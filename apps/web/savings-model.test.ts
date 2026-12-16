@@ -126,13 +126,13 @@ test("evaluateRightSizing enforces trust boundaries, OOM/throttling guardrails, 
   });
   expect(risky.ram).toMatchObject({ status: "oom-risk", atCeiling: false });
   expect(risky.ram.recommendedMiB).toBeGreaterThan(2048);
-  expect(risky.ram.warning).toContain("OOM risk");
+  expect(risky.ram.warning).toContain("Memory may run out");
   expect(risky.cpu).toMatchObject({ status: "cpu-throttled", atCeiling: false });
   expect(risky.cpu.recommendedMillis).toBeGreaterThan(2000);
-  expect(risky.cpu.warning).toContain("CPU throttling");
+  expect(risky.cpu.warning).toContain("CPU is the limit");
   expect(risky.estimatedMonthlySavingsMicrodollars).toBeNull();
 
-  // When already at Bunny pod ceiling (explicitly or via unset limits), emit atCeiling with null target instead of recommending same value.
+  // When already at Bunny runner ceiling (explicitly or via unset limits), emit atCeiling with null target instead of recommending same value.
   const atCeiling = evaluateRightSizing({
     cpu: cpuPeak,
     ram: ramPeak,
@@ -141,9 +141,9 @@ test("evaluateRightSizing enforces trust boundaries, OOM/throttling guardrails, 
     insights: riskyInsights,
   });
   expect(atCeiling.ram).toMatchObject({ status: "oom-risk", atCeiling: true, recommendedMiB: null });
-  expect(atCeiling.ram.warning).toContain("already at the Bunny pod maximum memory");
+  expect(atCeiling.ram.warning).toContain("already at Bunny's maximum memory");
   expect(atCeiling.cpu).toMatchObject({ status: "cpu-throttled", atCeiling: true, recommendedMillis: null });
-  expect(atCeiling.cpu.warning).toContain("already at the Bunny pod maximum CPU");
+  expect(atCeiling.cpu.warning).toContain("already at Bunny's maximum CPU");
 });
 
 test("evaluateScaleToZeroAction enforces visibility rules across scaling modes, maximums, and idle metrics", () => {

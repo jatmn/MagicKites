@@ -34,11 +34,11 @@ function reply(data: unknown, status = 200): Response {
 }
 
 const assumptions = [
-  "CPU is priced per consumed core-hour, from Bunny's CPU percent of each pod's allocation.",
-  `Memory is priced per 64 MB block-hour, rounding each measured bucket's average up to whole ${ramBlockBytes / 1024 / 1024} MiB blocks. Bunny's own rounding and overhead are pilot checks.`,
-  "Egress is Bunny's traffic chart, priced per decimal GB using Bunny's regional tiers on the built-in default card ($0.01 EU/NA, $0.03 Asia/Oceania, $0.045 South America, $0.06 Middle East/Africa and unknown regions), or a single fleet-wide rate when a custom rate card is active. Whether it counts only billable outbound traffic is a pilot check.",
-  "Volumes, reserved IPs, Buildkite, the manager and its database are outside the runner estimate.",
-  "Missing minutes are reported as gaps and are not priced as zero.",
+  "CPU is priced per consumed core-hour, from Bunny's CPU usage measurements.",
+  `Memory is priced per GB-hour, billed by Bunny in ${ramBlockBytes / 1024 / 1024} MB increments.`,
+  "Data sent out is measured from Bunny's traffic chart per GB, using Bunny's regional prices by default ($0.01 EU/NA, $0.03 Asia/Oceania, $0.045 South America, $0.06 Middle East/Africa and other regions), or one flat price when custom prices are set.",
+  "Persistent volumes, reserved IPs, Buildkite, MagicKites itself, and its database aren't included in the runner estimate.",
+  "Missing minutes appear as gaps and aren't priced as zero.",
 ];
 
 const defaultRateCardPayload = {

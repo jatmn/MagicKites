@@ -390,7 +390,7 @@ test("signed-in admin keeps navigation, identity, Settings, and Setup usable whi
   cleanup.push(() => dashboard.stop());
 
   // Initial /v1/fleet fails with 503: sidebar and account identity must still be visible.
-  await waitFor(() => harness.elements.get("notice")!.textContent.includes("Fleet observations are still loading. Retrying…"));
+  await waitFor(() => harness.elements.get("notice")!.textContent.includes("Runner status is still loading. Retrying…"));
   expect(harness.elements.get("dashboard-navigation")!.hidden).toBe(false);
   const navHtml = harness.html("dashboard-navigation");
   expect(navHtml).toContain('href="#/pools"');
@@ -452,7 +452,7 @@ test("Settings recovers fleet-dependent panels on its own when /v1/fleet comes b
   const noSessionHarness = createDashboardHarness();
   noSessionHarness.setFetch(() => Response.json({ error: "session-unavailable" }, { status: 503 }));
   const noSessionDash = startDashboard({ createContainerRoot: noSessionHarness.createContainerRoot, retryDelayMs: 1_000 });
-  await waitFor(() => noSessionHarness.elements.get("notice")!.textContent.includes("session is temporarily unavailable"));
+  await waitFor(() => noSessionHarness.elements.get("notice")!.textContent.includes("sign-in couldn't be checked"));
   expect(noSessionHarness.elements.get("dashboard-navigation")!.hidden).toBe(true);
   expect(noSessionHarness.elements.get("identity")!.hidden).toBe(true);
   noSessionDash.stop();
@@ -478,7 +478,7 @@ test("Settings recovers fleet-dependent panels on its own when /v1/fleet comes b
   cleanup.push(() => settingsDash.stop());
 
   await waitFor(() =>
-    settingsHarness.elements.get("notice")!.textContent.includes("Fleet observations are still loading. Retrying…") &&
+    settingsHarness.elements.get("notice")!.textContent.includes("Runner status is still loading. Retrying…") &&
     settingsHarness.html("fleet-capacity").includes("Save fleet capacity"));
   expect(settingsHarness.elements.get("dashboard-navigation")!.hidden).toBe(false);
   expect(settingsHarness.elements.get("identity")!.hidden).toBe(false);
@@ -603,7 +603,7 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
   expect(budgetsHtml).toContain("Pool pool-a");
   expect(budgetsHtml).toContain("Pool pool-b");
   expect(budgetsHtml).not.toContain("Usage isn’t priced yet.");
-  expect(budgetsHtml).toContain("Priced with Bunny default rates");
+  expect(budgetsHtml).toContain("Priced with Bunny standard prices");
   expect(budgetsHtml).toContain('id="usage-panel-budgets" aria-labelledby="usage-tab-budgets" class="usage-tab-panel">');
   expect(budgetsHtml).toContain('id="usage-panel-by-pool" aria-labelledby="usage-tab-by-pool" class="usage-tab-panel" hidden=""');
   expect(budgetsHtml).toContain('id="usage-panel-by-region" aria-labelledby="usage-tab-by-region" class="usage-tab-panel" hidden=""');
@@ -781,7 +781,7 @@ test("header and nav alert badges count only open unacknowledged non-info alerts
   await waitFor(() =>
     harness.html("alerts").includes("ci-01&#x27;s pod is failed.") &&
     harness.html("dashboard-navigation").includes("1 open alert") &&
-    harness.html("command-strip").includes("1 alert (1 crit)"));
+    harness.html("command-strip").includes("1 alert (1 critical)"));
   expect(harness.html("alerts")).toContain("Alerts (1 open)");
   expect(harness.html("alerts")).toContain("×2");
 
@@ -878,7 +878,7 @@ test("Analytics tabs persist in the URL across reloads, keep focus on tab switch
   harness.navigate("#/analytics/regions");
   const regionsHtml = harness.html("history");
   expect(regionsHtml).toContain('id="analytics-panel-regions"');
-  expect(regionsHtml).toContain('<a href="#/savings">Compare regional transfer rates in Savings →</a>');
+  expect(regionsHtml).toContain('<a href="#/savings">Compare regional data prices in Savings →</a>');
 
   // 3. Reloading on #/analytics/jobs restores the Jobs tab from the URL hash.
   harness.navigate("#/analytics/jobs");
@@ -898,25 +898,25 @@ test("Analytics tabs persist in the URL across reloads, keep focus on tab switch
 
 test("describeFleetLoadError maps every structured 503 reason, timeout, network, and parse/render error to plain-language banners", () => {
   expect(describeFleetLoadError({ kind: "http", target: "fleet", status: 503, reason: "store-timeout", hasExistingFleet: false }))
-    .toEqual({ message: "The manager's database did not answer in time. Retrying…", tone: "warning", retry: true });
+    .toEqual({ message: "MagicKites' database didn't answer in time. Retrying…", tone: "warning", retry: true });
   expect(describeFleetLoadError({ kind: "http", target: "fleet", status: 503, reason: "store-unavailable", hasExistingFleet: false }))
-    .toEqual({ message: "The manager's database is temporarily unavailable. Retrying…", tone: "warning", retry: true });
+    .toEqual({ message: "MagicKites' database is temporarily unavailable. Retrying…", tone: "warning", retry: true });
   expect(describeFleetLoadError({ kind: "http", target: "fleet", status: 503, reason: "provider-auth", hasExistingFleet: false }))
-    .toEqual({ message: "A provider API token was rejected. Check the manager's Bunny and Buildkite credentials.", tone: "error", retry: true });
+    .toEqual({ message: "A Bunny or Buildkite API token was rejected. Check MagicKites' configured credentials.", tone: "error", retry: true });
   expect(describeFleetLoadError({ kind: "http", target: "fleet", status: 503, reason: "rate-limited", hasExistingFleet: false }))
-    .toEqual({ message: "A provider API rate limit was reached. Retrying shortly…", tone: "warning", retry: true });
+    .toEqual({ message: "A Bunny or Buildkite API rate limit was reached. Retrying shortly…", tone: "warning", retry: true });
   expect(describeFleetLoadError({ kind: "http", target: "fleet", status: 503, reason: "starting", hasExistingFleet: false }))
-    .toEqual({ message: "The manager is starting up. Retrying…", tone: "loading", retry: true });
+    .toEqual({ message: "MagicKites is starting up. Retrying…", tone: "loading", retry: true });
   expect(describeFleetLoadError({ kind: "http", target: "fleet", status: 503, reason: "budget", hasExistingFleet: false }))
-    .toEqual({ message: "Fleet observations are still loading. Retrying…", tone: "loading", retry: true });
+    .toEqual({ message: "Runner status is still loading. Retrying…", tone: "loading", retry: true });
   expect(describeFleetLoadError({ kind: "http", target: "fleet", status: 503, reason: "internal", hasExistingFleet: false }))
-    .toEqual({ message: "Fleet could not load because the manager hit an unexpected error. Use Refresh to retry.", tone: "error", retry: true });
+    .toEqual({ message: "Runner status couldn't load because MagicKites hit an unexpected error. Use Refresh to try again.", tone: "error", retry: true });
   expect(describeFleetLoadError({ kind: "http", target: "fleet", status: 503, reason: "internal", hasExistingFleet: true }))
-    .toEqual({ message: "Live refresh failed because the manager hit an unexpected error. Showing last known fleet state.", tone: "error", retry: true });
+    .toEqual({ message: "Live refresh failed because MagicKites hit an unexpected error. Showing last known runner status.", tone: "error", retry: true });
   expect(describeFleetLoadError({ kind: "timeout", target: "fleet", hasExistingFleet: false }))
-    .toEqual({ message: "The manager did not answer in time. Retrying…", tone: "warning", retry: true });
+    .toEqual({ message: "MagicKites didn't respond in time. Retrying…", tone: "warning", retry: true });
   expect(describeFleetLoadError({ kind: "network", target: "fleet", hasExistingFleet: false }))
-    .toEqual({ message: "Could not reach the manager. Retrying…", tone: "warning", retry: true });
+    .toEqual({ message: "MagicKites didn't respond. Retrying…", tone: "warning", retry: true });
   expect(describeFleetLoadError({ kind: "parse", target: "fleet", hasExistingFleet: false }))
     .toMatchObject({ tone: "error", retry: false });
   expect(describeFleetLoadError({ kind: "render", target: "fleet", hasExistingFleet: true }))
@@ -985,7 +985,7 @@ test("malformed /v1/fleet response shows an error banner, logs to console, and d
   cleanup.push(() => dashboard.stop());
 
   await waitFor(() => harness.elements.get("notice")!.dataset.tone === "error");
-  expect(harness.elements.get("notice")!.textContent).toContain("could not read or display");
+  expect(harness.elements.get("notice")!.textContent).toContain("couldn't read MagicKites' response");
   expect(errorsLogged.length).toBeGreaterThan(0);
   // Sidebar remains usable and no silent auto-retry occurs.
   expect(harness.elements.get("dashboard-navigation")!.hidden).toBe(false);
@@ -1023,9 +1023,9 @@ test("fleet-access-changed triggers an immediate re-read, and pool provider auth
 
   await waitFor(() =>
     fleetCalls === 2 &&
-    harness.elements.get("notice")!.textContent.includes("Buildkite API token rejected (HTTP 401)"));
+    harness.elements.get("notice")!.textContent.includes("Buildkite API token rejected"));
   expect(harness.elements.get("notice")!.dataset.tone).toBe("error");
-  expect(harness.html("dashboard-page-intro")).toContain("Buildkite API token rejected (HTTP 401)");
+  expect(harness.html("dashboard-page-intro")).toContain("Buildkite API token rejected");
 });
 
 test("structured 503 store-timeout renders plain-language database timeout banner and 401 from /v1/fleet shows sign-in prompt", async () => {
@@ -1046,7 +1046,7 @@ test("structured 503 store-timeout renders plain-language database timeout banne
   const dashboard = startDashboard({ createContainerRoot: harness.createContainerRoot, retryDelayMs: 25 });
   cleanup.push(() => dashboard.stop());
 
-  await waitFor(() => harness.elements.get("notice")!.textContent.includes("database did not answer in time"));
+  await waitFor(() => harness.elements.get("notice")!.textContent.includes("database didn't answer in time"));
   expect(harness.elements.get("dashboard-navigation")!.hidden).toBe(false);
 
   mode = "unauth";

@@ -91,10 +91,10 @@ test("registration verification problems surface even without a completed Bunny 
   ];
   const alerts = computeAlerts({ pools: [starting], facts: { ...healthy, registration }, budgets: [], now });
   expect(alerts).toContainEqual(expect.objectContaining({
-    kind: "registration-read-failed", runnerId: "runner-a", message: "Buildkite could not be read while verifying ci-01 (forbidden).",
+    kind: "registration-read-failed", runnerId: "runner-a", message: "Couldn't check Buildkite while verifying ci-01.",
   }));
   expect(alerts).toContainEqual(expect.objectContaining({
-    kind: "registration-timeout", runnerId: "runner-b", message: "ci-02 did not verify its Buildkite registration within 15 minutes.",
+    kind: "registration-timeout", runnerId: "runner-b", message: "ci-02 didn't connect to Buildkite within 15 minutes.",
   }));
 });
 
@@ -151,7 +151,7 @@ test("budget holds and warnings raise alerts for the scopes given", () => {
   const stale = { ...base, scope: { kind: "pool" as const, id: "pool-b" }, hold: null, usage: { ...base.usage, coveredThroughMs: now - 60 * 60_000 } };
   const alerts = computeAlerts({ pools: [], facts: healthy, budgets: [{ ...base, hold: null }, { ...base, scope: { kind: "fleet", id: "*" }, hold }, stale], now });
   expect(alerts.map(({ kind, severity }) => [kind, severity])).toEqual([["budget-warning", "warning"], ["budget-hold", "critical"], ["budget-usage-stale", "warning"]]);
-  expect(alerts[1]!.message).toContain("drained to zero");
+  expect(alerts[1]!.message).toContain("runners are shutting down");
 });
 
 test("the alerts request answers within its budget even when the session lookup is slow", async () => {
@@ -552,7 +552,7 @@ test("missing Bunny Statistics permission raises one specific alert and suppress
     kind: "bunny-statistics-permission-missing",
     severity: "warning",
     link: "#/settings",
-    message: expect.stringContaining("Bunny key lacks Statistics permission: CPU, RAM and cost readings disabled"),
+    message: expect.stringContaining("MagicKites' Bunny key is missing the Statistics permission, so CPU, memory, and cost readings are turned off"),
   }));
   // pool-a's failures were caused by missing Statistics permission, so generic warnings are suppressed.
   expect(alerts.find((a) => a.kind === "metrics-collection-unavailable" && a.poolId === "pool-a")).toBeUndefined();

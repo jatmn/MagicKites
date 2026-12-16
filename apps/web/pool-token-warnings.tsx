@@ -1,8 +1,8 @@
 import type { AgentTokenWarningCode } from "../../packages/providers/buildkite.ts";
 
 export const agentTokenPreflightHint =
-  "On save, the manager checks the token against the Buildkite organization, cluster and queue. " +
-  "If it’s unverified, confirm the first runner registers before scaling out.";
+  "When you save, MagicKites checks the token against your Buildkite organization, cluster and queue. " +
+  "If it couldn't be checked, confirm the first runner connects before scaling up.";
 
 export type PoolTokenWarningCode = AgentTokenWarningCode | "scaling-policy-unconfirmed";
 
@@ -18,34 +18,34 @@ interface WarningClassification {
   unverified?: boolean;
 }
 
-const defaultNextStep = "Confirm the first runner registers in Fleet and review Activity before scaling out.";
+const defaultNextStep = "Confirm the first runner connects to Buildkite in Fleet and review Activity before scaling up.";
 
 const codeClassifications: Record<PoolTokenWarningCode, WarningClassification> = {
   "token-unverified": {
-    label: "Token verification",
+    label: "Token check",
     tone: "attention",
     unverified: true,
-    nextStep: "Start one runner and confirm it connects in Fleet before scaling out.",
+    nextStep: "Start one runner and confirm it connects to Buildkite before scaling up.",
   },
   "token-missing-run-jobs": {
-    label: "Token permission",
+    label: "Token permissions",
     tone: "critical",
-    nextStep: "Enable the Run jobs permission on this Buildkite agent token or rotate it.",
+    nextStep: "Turn on the Run jobs permission on this Buildkite agent token, or replace it.",
   },
   "queue-dispatch-paused": {
-    label: "Queue dispatch",
+    label: "Queue paused",
     tone: "attention",
-    nextStep: "Resume job dispatch for this queue in Buildkite when ready to run jobs.",
+    nextStep: "Unpause this queue in Buildkite when you're ready to run jobs.",
   },
   "token-ip-allow-list": {
-    label: "IP allow list",
+    label: "Allowed IP addresses",
     tone: "attention",
-    nextStep: "Verify the runner container’s outbound IP address is permitted by the token’s IP allow list.",
+    nextStep: "Check that the runner's outbound IP address is allowed by the token's IP list.",
   },
   "scaling-policy-unconfirmed": {
-    label: "Scaling policy",
+    label: "Scaling settings",
     tone: "attention",
-    nextStep: "Open the pool’s Settings and save a scaling policy so runners can start.",
+    nextStep: "Open the pool's Settings and save scaling settings so runners can start.",
   },
 };
 
@@ -70,7 +70,7 @@ export function classifyPoolTokenWarning(warning: string, code?: string): Warnin
   if (/dispatch is paused/i.test(warning)) return codeClassifications["queue-dispatch-paused"];
   if (/ip allow list|ip restriction/i.test(warning)) return codeClassifications["token-ip-allow-list"];
   if (/scaling policy/i.test(warning)) return codeClassifications["scaling-policy-unconfirmed"];
-  return { label: "Preflight notice", tone: "attention" };
+  return { label: "Check before you scale", tone: "attention" };
 }
 
 export function PoolTokenWarnings({ warnings = [], warningDetails }: {
@@ -87,7 +87,7 @@ export function PoolTokenWarnings({ warnings = [], warningDetails }: {
   const summaryBadge = hasCritical
     ? { label: "Action required", className: "badge critical" }
     : hasUnverified
-      ? { label: "Unverified token", className: "badge attention" }
+      ? { label: "Token not checked", className: "badge attention" }
       : { label: "Review required", className: "badge attention" };
   const steps = Array.from(new Set(items.map((item) => item.nextStep).filter((step): step is string => Boolean(step))));
   if (steps.length === 0) steps.push(defaultNextStep);

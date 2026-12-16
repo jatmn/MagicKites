@@ -1,5 +1,6 @@
 import type { RunnerActionGates } from "../manager/fleet/routes.ts";
-import { describeOperationCode } from "./activity-model.ts";
+import { describeOperationCode, describeOperationPhase } from "./activity-model.ts";
+import { maintenanceLabels, runnerActionLabels, shellLabels } from "./dashboard-labels.ts";
 import type { ContainerRow } from "./fleet-model.ts";
 import { createRoot } from "react-dom/client";
 import { fetchResponse } from "./queries.ts";
@@ -7,10 +8,10 @@ import { send, type EditorSession } from "./settings.ts";
 import { Button } from "./ui/button.tsx";
 
 const actions = {
-  "pause-agent": "Pause agent",
-  "resume-agent": "Resume agent",
-  "replace-runner": "Replace runner",
-  "retire-runner": "Retire runner",
+  "pause-agent": runnerActionLabels["pause-agent"],
+  "resume-agent": runnerActionLabels["resume-agent"],
+  "replace-runner": runnerActionLabels["replace-runner"],
+  "retire-runner": runnerActionLabels["retire-runner"],
 } as const;
 type Action = keyof typeof actions;
 
@@ -95,11 +96,11 @@ export function createRunnerActions(panel: HTMLElement, onChanged: () => void) {
       const connected = row.agent?.connection === "connected";
       const retirementChecks = gates?.missingRetirementChecks ?? [];
       const missingRetirementRelease = row.runner.upgradeRegistrationTimedOut === true && !row.runner.release;
-      const hint = !gates?.writesEnabled ? "Provider writes are disabled or unavailable."
-        : retirementChecks.length ? "Replacement and retirement require verified provider checks."
-        : !connected ? "A connected agent is required."
+      const hint = !gates?.writesEnabled ? `${shellLabels.writesOff}.`
+        : retirementChecks.length ? runnerActionLabels.requiresChecks
+        : !connected ? runnerActionLabels.requiresConnected
         : missingRetirementRelease && session.capabilities.pool.includes("retire-runner")
-          ? "Retirement needs a Buildkite registration with a runner release tag." : "";
+          ? runnerActionLabels.requiresVersionTag : "";
       const choices = (Object.keys(actions) as Action[]).filter((action) => session.capabilities.pool.includes(action));
       const enabled = (action: Action) => {
         const agentReady = action === "pause-agent" ? row.agent?.paused === false
@@ -133,7 +134,7 @@ export function createRunnerActions(panel: HTMLElement, onChanged: () => void) {
       try {
         const response = await fetchResponse(`/v1/operations/${encodeURIComponent(id)}`);
         if (response.status === 401 || response.status === 403 || response.status === 404) {
-          state.message = "This operation is no longer available here.";
+          state.message = "This action is no longer available here.";
           state.operationId = null;
           setVisibilityListening(false);
           return;
@@ -142,16 +143,16 @@ export function createRunnerActions(panel: HTMLElement, onChanged: () => void) {
         const { operation } = await response.json() as { operation: {
           phase: string; finishedAt: number | null; errorCode: string | null; uncertain: boolean;
         } };
-        const phase = operation.phase.replaceAll("_", " ");
-        const reason = describeOperationCode(operation.errorCode) ?? operation.errorCode;
-        state.message = `Operation ${phase}${reason ? ` (${reason})` : ""}.`;
+        const statusText = describeOperationPhase(operation.phase, operation.finishedAt !== null);
+        const reason = describeOperationCode(operation.errorCode);
+        state.message = reason ? `${statusText}: ${reason}.` : `${statusText}.`;
         if (operation.finishedAt !== null && !operation.uncertain) {
           state.operationId = null;
           setVisibilityListening(false);
           if (states.get(key) === state) onChanged();
         }
       } catch {
-        state.message = "Operation accepted. Waiting for a status update…";
+        state.message = runnerActionLabels.requestReceived;
       } finally {
         state.reading = false;
         if (current() && state.operationId === id && !document.hidden) {
@@ -168,33 +169,33 @@ export function createRunnerActions(panel: HTMLElement, onChanged: () => void) {
       if (!current() || state.pending === null || state.submitting) return;
       const { action, key: requestKey, revision } = state.pending;
       state.submitting = true;
-      state.message = "Submitting operation…";
+      state.message = maintenanceLabels.sending;
       redraw();
       try {
         const response = await send(`/v1/pools/${encodeURIComponent(row.pool.id)}/operations`, session, "POST",
           { action, runnerId: row.runner.id, revision }, { "Idempotency-Key": requestKey });
         if (response.status === 429) {
-          state.message = "The manager is rate limiting requests. Retry to check the same request.";
+          state.message = runnerActionLabels.rateLimited;
           return;
         }
         const data = await response.json() as { error?: string; operationId?: string };
         if (response.status === 202 && data.operationId) {
           state.operationId = data.operationId;
           state.pending = null;
-          state.message = "Operation accepted.";
+          state.message = runnerActionLabels.requestReceived;
           if (current()) setVisibilityListening(true);
           if (states.get(key) === state) onChanged();
           void readProgress(state.operationId);
         } else if (response.status < 500) {
           state.pending = null;
-          state.message = data.error === "writes-disabled" ? "Provider writes are disabled."
-            : data.error === "retirement-not-verified" ? "Retirement checks are still pending."
-            : response.status === 409 ? "The pool changed or another operation is active. Review the refreshed runner."
-            : "The manager refused this operation.";
+          state.message = data.error === "writes-disabled" ? `${shellLabels.writesOff}.`
+            : data.error === "retirement-not-verified" ? maintenanceLabels.safetyChecksPending
+            : response.status === 409 ? "The pool changed or another action is running. Review the refreshed runner."
+            : runnerActionLabels.refused;
           if (states.get(key) === state) onChanged();
         } else throw new Error("submit-unavailable");
       } catch {
-        state.message = "The result is unknown. Retry to check the same request.";
+        state.message = runnerActionLabels.noResponse;
       } finally {
         state.submitting = false;
         redraw();

@@ -116,13 +116,13 @@ export const RUNNER_SIZE_PRESETS: ReadonlyArray<RunnerPresetDefinition> = [
 
 export function formatCores(cores: number): string {
   const rounded = Math.round(cores * 1_000) / 1_000;
-  return `${rounded} vCPU`;
+  return `${rounded} ${rounded === 1 ? "core" : "cores"}`;
 }
 
 export function formatMemoryMiB(mib: number): string {
-  if (mib >= 1_024 && mib % 256 === 0) return `${Math.round((mib / 1_024) * 100) / 100} GiB`;
-  if (mib >= 1_024) return `${mib} MiB (${(mib / 1_024).toFixed(1)} GiB)`;
-  return `${mib} MiB`;
+  if (mib >= 1_024 && mib % 256 === 0) return `${Math.round((mib / 1_024) * 100) / 100} GB`;
+  if (mib >= 1_024) return `${mib} MB (${(mib / 1_024).toFixed(1)} GB)`;
+  return `${mib} MB`;
 }
 
 /**
@@ -312,7 +312,7 @@ export function validatePodLayout(
       issues.push({
         field: "runnerResources.limits.cpuMillis",
         code: "runner-cpu-exceeds-maximum",
-        message: `Runner CPU (${formatCoresForMessage(runnerLimits.cpuMillis)}) exceeds the per-pod maximum (${formatCoresForMessage(maxCpuMillis)}).`,
+        message: `Runner CPU (${formatCoresForMessage(runnerLimits.cpuMillis)}) is above Bunny's maximum (${formatCoresForMessage(maxCpuMillis)}).`,
       });
     }
   }
@@ -322,13 +322,13 @@ export function validatePodLayout(
       issues.push({
         field: "runnerResources.limits.memoryMiB",
         code: "invalid-runner-memory",
-        message: `Enter runner maximum memory as whole MiB, up to ${maxMemoryMiB} MiB.`,
+        message: `Enter runner maximum memory as whole MB, up to ${maxMemoryMiB} MB.`,
       });
     } else if (runnerLimits.memoryMiB > maxMemoryMiB) {
       issues.push({
         field: "runnerResources.limits.memoryMiB",
         code: "runner-memory-exceeds-maximum",
-        message: `Runner memory (${runnerLimits.memoryMiB} MiB) exceeds the per-pod maximum (${maxMemoryMiB} MiB).`,
+        message: `Runner memory (${formatMemoryMiB(runnerLimits.memoryMiB)}) is above Bunny's maximum (${formatMemoryMiB(maxMemoryMiB)}).`,
       });
     }
   }
@@ -338,7 +338,7 @@ export function validatePodLayout(
     issues.push({
       field: "runnerResources.limits.ephemeralGiB",
       code: "ephemeral-disk-exceeds-maximum",
-      message: `Runner temporary disk (${layout.runnerEphemeralGiB} GiB) exceeds Bunny's fixed ${ephemeralStorageLimitGiB} GiB per-container limit.`,
+      message: `Runner temporary disk (${layout.runnerEphemeralGiB} GB) is above Bunny's fixed ${ephemeralStorageLimitGiB} GB limit.`,
     });
   }
 
@@ -388,7 +388,7 @@ export function validatePodLayout(
     issues.push({
       field: "extraContainers",
       code: "too-many-extra-containers",
-      message: `At most ${maxExtraContainersPerApp} extra containers are allowed per app.`,
+      message: `At most ${maxExtraContainersPerApp} extra services are allowed per runner.`,
     });
   }
 
@@ -403,8 +403,8 @@ export function validatePodLayout(
         field: `${prefix}.name`,
         code: "invalid-container-name",
         message: container.name === "runner"
-          ? `Extra container ${index + 1} cannot reuse the reserved name "runner".`
-          : `Extra container ${index + 1} needs a unique lowercase name (letters, digits and hyphens).`,
+          ? `Extra service ${index + 1} cannot reuse the reserved name "runner".`
+          : `Extra service ${index + 1} needs a unique lowercase name (letters, digits and hyphens).`,
       });
     } else {
       containerNames.add(container.name);
@@ -414,7 +414,7 @@ export function validatePodLayout(
       issues.push({
         field: `${prefix}.registryId`,
         code: "invalid-container-registry",
-        message: `Extra container "${container.name || index + 1}" needs a valid Bunny registry ID, "dockerhub", or "github".`,
+        message: `Extra service "${container.name || index + 1}" needs a valid Bunny registry ID, "dockerhub", or "github".`,
       });
     }
 
@@ -423,28 +423,28 @@ export function validatePodLayout(
       issues.push({
         field: `${prefix}.image.namespace`,
         code: "invalid-container-image",
-        message: `Extra container "${container.name || index + 1}" needs a valid image namespace.`,
+        message: `Extra service "${container.name || index + 1}" needs a valid image owner.`,
       });
     }
     if (!image || typeof image.name !== "string" || image.name.length > 100 || !imagePartPattern.test(image.name)) {
       issues.push({
         field: `${prefix}.image.name`,
         code: "invalid-container-image",
-        message: `Extra container "${container.name || index + 1}" needs a valid image name.`,
+        message: `Extra service "${container.name || index + 1}" needs a valid image name.`,
       });
     }
     if (!image || typeof image.tag !== "string" || image.tag.length > 128 || !imageTagPattern.test(image.tag)) {
       issues.push({
         field: `${prefix}.image.tag`,
         code: "invalid-container-image",
-        message: `Extra container "${container.name || index + 1}" needs a valid image tag.`,
+        message: `Extra service "${container.name || index + 1}" needs a valid image version name.`,
       });
     }
     if (!image || typeof image.digest !== "string" || !digestPattern.test(image.digest)) {
       issues.push({
         field: `${prefix}.image.digest`,
         code: "invalid-container-digest",
-        message: `Extra container "${container.name || index + 1}" needs a pinned Linux AMD64 sha256 digest.`,
+        message: `Extra service "${container.name || index + 1}" needs an exact Linux AMD64 image version (sha256:…).`,
       });
     }
 
@@ -453,7 +453,7 @@ export function validatePodLayout(
         issues.push({
           field: `${prefix}.environment`,
           code: "invalid-container-env",
-          message: `Extra container "${container.name || index + 1}" environment must be a map of strings.`,
+          message: `Extra service "${container.name || index + 1}" environment must be a list of key-value pairs.`,
         });
       } else {
         for (const [key, value] of Object.entries(container.environment)) {
@@ -461,7 +461,7 @@ export function validatePodLayout(
             issues.push({
               field: `${prefix}.environment`,
               code: "invalid-container-env",
-              message: `Extra container "${container.name || index + 1}" has an invalid environment variable "${key}".`,
+              message: `Extra service "${container.name || index + 1}" has an invalid environment variable "${key}".`,
             });
             break;
           }
@@ -476,7 +476,7 @@ export function validatePodLayout(
         issues.push({
           field: `${prefix}.${keyListField}`,
           code: "invalid-container-env",
-          message: `Extra container "${container.name || index + 1}" has an invalid environment variable name.`,
+          message: `Extra service "${container.name || index + 1}" has an invalid environment variable name.`,
         });
       }
     }
@@ -485,7 +485,7 @@ export function validatePodLayout(
       issues.push({
         field: `${prefix}.cpuMillis`,
         code: "invalid-container-cpu",
-        message: `Extra container "${container.name || index + 1}" CPU must be between 0.001 and ${formatCoresForMessage(maxCpuMillis)}.`,
+        message: `Extra service "${container.name || index + 1}" CPU must be between 0.001 and ${formatCoresForMessage(maxCpuMillis)}.`,
       });
     } else {
       extraCpuMillis += container.cpuMillis;
@@ -495,7 +495,7 @@ export function validatePodLayout(
       issues.push({
         field: `${prefix}.memoryMiB`,
         code: "invalid-container-memory",
-        message: `Extra container "${container.name || index + 1}" memory must be a whole number from 1 to ${maxMemoryMiB} MiB.`,
+        message: `Extra service "${container.name || index + 1}" memory must be a whole number from 1 to ${maxMemoryMiB} MB.`,
       });
     } else {
       extraMemoryMiB += container.memoryMiB;
@@ -513,7 +513,7 @@ export function validatePodLayout(
         issues.push({
           field: `${prefix}.readinessProbe`,
           code: "invalid-readiness-probe",
-          message: `Extra container "${container.name || index + 1}" has an invalid readiness probe configuration.`,
+          message: `Extra service "${container.name || index + 1}" has an invalid readiness check configuration.`,
         });
       }
     }
@@ -525,7 +525,7 @@ export function validatePodLayout(
           issues.push({
             field: `${prefix}.volumeMounts`,
             code: "invalid-volume-mount",
-            message: `Extra container "${container.name || index + 1}" mount "${mount.mountPath}" must reference a configured volume with a unique absolute path.`,
+            message: `Extra service "${container.name || index + 1}" mount "${mount.mountPath}" must reference a configured volume with a unique absolute path.`,
           });
           break;
         }
@@ -542,14 +542,14 @@ export function validatePodLayout(
         issues.push({
           field: "extraContainers",
           code: "pod-cpu-exceeds-maximum",
-          message: `Total pod CPU (${formatCoresForMessage(totalCpuMillis)} across runner + extra containers) exceeds the per-pod maximum (${formatCoresForMessage(maxCpuMillis)}).`,
+          message: `Total CPU (${formatCoresForMessage(totalCpuMillis)} across runner and extra services) is above Bunny's maximum (${formatCoresForMessage(maxCpuMillis)}).`,
         });
       }
     } else if (extraCpuMillis >= maxCpuMillis) {
       issues.push({
         field: "extraContainers",
         code: "pod-cpu-exceeds-maximum",
-        message: `Extra containers allocate ${formatCoresForMessage(extraCpuMillis)}, leaving no CPU headroom within the per-pod maximum (${formatCoresForMessage(maxCpuMillis)}).`,
+        message: `Extra services use ${formatCoresForMessage(extraCpuMillis)}, leaving no CPU room within Bunny's maximum (${formatCoresForMessage(maxCpuMillis)}).`,
       });
     }
 
@@ -559,14 +559,14 @@ export function validatePodLayout(
         issues.push({
           field: "extraContainers",
           code: "pod-memory-exceeds-maximum",
-          message: `Total pod memory (${totalMemoryMiB} MiB across runner + extra containers) exceeds the per-pod maximum (${maxMemoryMiB} MiB).`,
+          message: `Total memory (${formatMemoryMiB(totalMemoryMiB)} across runner and extra services) is above Bunny's maximum (${formatMemoryMiB(maxMemoryMiB)}).`,
         });
       }
     } else if (extraMemoryMiB >= maxMemoryMiB) {
       issues.push({
         field: "extraContainers",
         code: "pod-memory-exceeds-maximum",
-        message: `Extra containers allocate ${extraMemoryMiB} MiB, leaving no memory headroom within the per-pod maximum (${maxMemoryMiB} MiB).`,
+        message: `Extra services use ${formatMemoryMiB(extraMemoryMiB)}, leaving no memory room within Bunny's maximum (${formatMemoryMiB(maxMemoryMiB)}).`,
       });
     }
   }

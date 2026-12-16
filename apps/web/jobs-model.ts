@@ -199,13 +199,13 @@ export function computeReorderPlan(
 export function formatWaitSeconds(seconds: number | null): string {
   if (seconds === null || !Number.isFinite(seconds) || seconds < 0) return "—";
   const total = Math.floor(seconds);
-  if (total < 60) return `${total}s`;
+  if (total < 60) return `${total} s`;
   const minutes = Math.floor(total / 60);
   const secs = total % 60;
-  if (minutes < 60) return secs === 0 ? `${minutes}m` : `${minutes}m ${secs}s`;
+  if (minutes < 60) return secs === 0 ? `${minutes} min` : `${minutes} min ${secs} s`;
   const hours = Math.floor(minutes / 60);
   const mins = minutes % 60;
-  return mins === 0 ? `${hours}h` : `${hours}h ${mins}m`;
+  return mins === 0 ? `${hours} h` : `${hours} h ${mins} min`;
 }
 
 export function safeExternalJobUrl(value: string | null | undefined): string | null {

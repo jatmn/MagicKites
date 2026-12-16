@@ -7,7 +7,7 @@ export const dashboardSections = [
   { id: "setup", label: "New pool" },
   { id: "activity", label: "Activity" },
   { id: "history", label: "Analytics" },
-  { id: "usage", label: "Usage" },
+  { id: "usage", label: "Costs" },
   { id: "savings", label: "Savings" },
   { id: "releases", label: "Releases" },
   { id: "settings", label: "Settings" },
@@ -18,7 +18,7 @@ export const usageTabs = [
   { id: "by-pool", label: "By pool" },
   { id: "by-region", label: "By region" },
   { id: "budgets", label: "Budgets" },
-  { id: "rates", label: "Rates" },
+  { id: "rates", label: "Bunny prices" },
 ] as const;
 
 export type UsageTab = typeof usageTabs[number]["id"];
@@ -30,7 +30,7 @@ export const analyticsTabs = [
   { id: "runners", label: "Runners" },
   { id: "cost", label: "Cost" },
   { id: "regions", label: "Regions" },
-  { id: "operations", label: "Operations" },
+  { id: "operations", label: "Scaling actions" },
 ] as const;
 
 export type AnalyticsTab = typeof analyticsTabs[number]["id"];
@@ -171,7 +171,7 @@ export const navigationShortcuts: ReadonlyArray<{ key: string; section: Dashboar
   { key: "p", section: "pools", label: "Pools" },
   { key: "a", section: "activity", label: "Activity" },
   { key: "h", section: "history", label: "Analytics" },
-  { key: "u", section: "usage", label: "Usage" },
+  { key: "u", section: "usage", label: "Costs" },
   { key: "s", section: "savings", label: "Savings" },
   { key: "r", section: "releases", label: "Releases" },
   { key: "t", section: "settings", label: "Settings" },

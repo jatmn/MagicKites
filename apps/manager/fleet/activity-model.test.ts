@@ -10,28 +10,28 @@ test("describes operations with their progress and who started them, and setting
     at: 1, kind: "operation" as const, poolId: "pool-a", actor: "github:1234", action: "scale",
     operation: { id: "op", phase: "apply", reason: "manual", target: { runners: 2 }, errorCode: null, finished: false, uncertain: false, lastOutcome: null, ...overrides },
   });
-  expect(describeActivity(operation({}))).toBe("scale to 2 on pool pool-a, in progress (apply), started by GitHub user 1234.");
+  expect(describeActivity(operation({}))).toBe("Scale pool to 2 on pool pool-a, in progress, started by GitHub user 1234.");
   expect(describeActivity({ ...operation({ phase: "deferred", finished: true, errorCode: "budget-hold" }), actor: "system:control-loop" }))
-    .toBe("scale to 2 on pool pool-a, deferred: budget-hold, started by the control loop.");
+    .toBe("Scale pool to 2 on pool pool-a, postponed: spending stop is active, started by automatic scaling.");
   expect(describeActivity({ ...operation({ phase: "deferred", finished: true, errorCode: "pool-ceiling" }), actor: "system:control-loop" }))
-    .toBe("scale to 2 on pool pool-a, deferred: pool maximum runners reached, started by the control loop.");
+    .toBe("Scale pool to 2 on pool pool-a, postponed: pool maximum runners reached, started by automatic scaling.");
   expect(describeActivity({ ...operation({ phase: "deferred", finished: true, errorCode: "fleet-ceiling" }), actor: "system:control-loop" }))
-    .toBe("scale to 2 on pool pool-a, deferred: fleet maximum runners reached, started by the control loop.");
+    .toBe("Scale pool to 2 on pool pool-a, postponed: fleet maximum runners reached, started by automatic scaling.");
   expect(describeActivity(operation({ phase: "verify", lastOutcome: "registration-unknown-forbidden" })))
-    .toContain("in progress (verify): Buildkite could not be read (forbidden)");
+    .toContain("in progress: Buildkite didn't respond");
   expect(describeActivity(operation({ phase: "needs_attention", finished: true, errorCode: "registration-timeout" })))
-    .toContain("needs attention: Buildkite registration did not verify within 15 minutes");
+    .toContain("needs attention: runner didn't connect to Buildkite within 15 minutes");
   expect(describeActivity({ ...operation({ phase: "needs_attention", finished: true, uncertain: true }) }))
     .toContain("needs attention, still being confirmed");
   expect(describeActivity({ at: 1, kind: "settings", poolId: "pool-a", actor: "github:7", action: "override" }))
     .toBe("Start or stop changed on pool pool-a by GitHub user 7.");
   expect(describeActivity({ at: 1, kind: "budget", poolId: null, actor: "system:control-loop", action: "hold-latched" }))
-    .toBe("Budget hold latched for the fleet by the control loop.");
+    .toBe("Spending stopped for the fleet by automatic scaling.");
 });
 
 test("describes a capacity change", () => {
   expect(describeActivity({ at: 1, kind: "capacity", poolId: null, actor: "github:7", action: "fleet-capacity" }))
-    .toBe("Capacity limits or scaling changed for the fleet by GitHub user 7.");
+    .toBe("Runner limits or scaling changed for the fleet by GitHub user 7.");
 });
 
 test("matches control-loop entries under Needs attention and filters by search and pool", () => {
@@ -66,13 +66,13 @@ test("matches control-loop entries under Needs attention and filters by search a
   expect(filterActivityEntries(entries, "all", "", "__fleet__").map((e) => e.action)).toEqual(["hold-latched"]);
 
   expect(operationDurationMs(entries[0]!)).toBe(45_000);
-  expect(formatOperationDuration(45_000)).toBe("45s");
-  expect(formatOperationDuration(250)).toBe("<1s");
+  expect(formatOperationDuration(45_000)).toBe("45 s");
+  expect(formatOperationDuration(250)).toBe("<1 s");
   expect(operationDurationMs(entries[1]!)).toBeNull();
 
   const csv = activityToCsv(entries.slice(0, 2));
-  expect(csv).toContain("45000");
-  expect(csv).toContain("runner-app-missing");
+  expect(csv).toContain("45.0");
+  expect(csv).toContain("runner app missing");
   const json = JSON.parse(activityToJson(entries.slice(0, 1))) as Array<{ durationMs: number; action: string }>;
   expect(json[0]).toMatchObject({ durationMs: 45_000, action: "scale" });
 });

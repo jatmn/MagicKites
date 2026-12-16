@@ -13,10 +13,12 @@ import {
   evaluateRightSizing, evaluateScaleToZeroAction, formatTransferGb, idleSpend, sizing,
   type PoolEfficiencyRow, type RegionalTransferComparison,
 } from "./savings-model.ts";
+import { costsLabels, savingsLabels } from "./dashboard-labels.ts";
 import { dashboardHref } from "./dashboard-navigation.ts";
 import { Badge } from "./fleet-view.tsx";
 import { Card, CardTitle } from "./ui/card.tsx";
 import { Button } from "./ui/button.tsx";
+import { InfoTip } from "./ui/info-tip.tsx";
 
 const LazyRegionalTransferDonut = lazy(() => import("./analytics-chart.tsx")
   .then(({ RegionalTransferDonut }) => ({ default: RegionalTransferDonut }))
@@ -35,7 +37,7 @@ function useReport<T>(path: string, enabled = true) {
 
 const money = (usd: number) => formatMicrodollars(Math.round(usd * 1_000_000));
 const formatCores = (mcpu: number) => `${Number((mcpu / 1000).toFixed(2))} cores`;
-const formatGiB = (mib: number) => `${Number((mib / 1024).toFixed(2))} GiB`;
+const formatGb = (mib: number) => `${Number((mib / 1024).toFixed(2))} GB`;
 const bytesPerMiB = 1024 * 1024;
 const alignedHour = () => Math.floor(Date.now() / 3_600_000) * 3_600_000;
 
@@ -88,21 +90,21 @@ export function PoolEfficiencyLeaderboard({
   return <Card>
     <div className="panel-section-heading">
       <div>
-        <CardTitle>Pool efficiency leaderboard · 7 days</CardTitle>
-        <p className="muted">Ranked by observed idle waste descending to highlight pools that would benefit from scaling to zero when idle.</p>
+        <CardTitle>{savingsLabels.leaderboardTitle}</CardTitle>
+        <p className="muted">{savingsLabels.leaderboardSubtext}</p>
       </div>
     </div>
     {statusText && <p className="muted" role="status">{statusText}</p>}
-    <div className="table-wrap" tabIndex={0} role="region" aria-label="Pool efficiency leaderboard">
+    <div className="table-wrap" tabIndex={0} role="region" aria-label={savingsLabels.leaderboardTitle}>
       <table className="data-table">
         <thead><tr>
           <th scope="col">Pool</th>
           <th scope="col">Scaling</th>
-          <th scope="col" className="numeric">7d spend</th>
-          <th scope="col" className="numeric">Idle waste</th>
+          <th scope="col" className="numeric">{savingsLabels.spent7d}</th>
+          <th scope="col" className="numeric">{savingsLabels.idleCost}</th>
           <th scope="col" className="numeric">Jobs (pass / fail)</th>
           <th scope="col" className="numeric">Cost / job</th>
-          <th scope="col" className="numeric">Cost / build-min</th>
+          <th scope="col" className="numeric">{savingsLabels.costPerBuildMinute}</th>
           {(applyScaleToZero || openSettings) && <th scope="col">Actions</th>}
         </tr></thead>
         <tbody>
@@ -239,7 +241,7 @@ export default function Savings({
 
   return <div className="savings">
     <Card>
-      <div className="savings-header"><CardTitle>Runner economics</CardTitle>
+      <div className="savings-header"><CardTitle>{savingsLabels.pageTitle}</CardTitle>
         <div className="flex flex-wrap items-center gap-2">
           <label>Scope <select value={pool?.id ?? ""} onChange={event => {
             select(event.target.value); setOverhead(""); setFraction(50); setScaleStatus("");
@@ -250,19 +252,19 @@ export default function Savings({
           <Button type="button" onClick={refreshAll}>Refresh</Button>
         </div>
       </div>
-      {(week.isPending || usage.isPending) && <p role="status">Reading usage…</p>}
-      {failed.length > 0 && <p role="alert">Some readings could not refresh. Showing available data.{" "}
+      {(week.isPending || usage.isPending) && <p role="status">Loading costs…</p>}
+      {failed.length > 0 && <p role="alert">Some figures couldn&apos;t refresh. Showing available data.{" "}
         <Button onClick={refreshAll}>Retry</Button></p>}
       <dl className="stat-tiles">
         <div><dt>Month to date</dt><dd>{totals?.pricedMinutes.any ? formatMicrodollars(totals.cost.total) : "—"}
-          <small>{coverage == null ? "No measured runner time" : coverage + "% measured · priced minutes only"}</small></dd></div>
-        <div><dt>Observed idle cost · 7 days</dt><dd>{idle ? money(idle.amount) : "—"}
-          <small>{idle ? idle.buckets + " of " + idle.expected + " hours priced · includes paused time" : "Needs activity and prices"}</small></dd></div>
-        <div><dt>Cost per success · 7 days</dt><dd>{unit ? money(unit.amount) : "—"}
-          <small>{unit ? unit.count + " successful jobs in matched intervals" : "Needs matched costs and successful jobs"}</small></dd></div>
+          <small>{coverage == null ? "No measured runner time" : `${coverage}% of runner time has a price`}</small></dd></div>
+        <div><dt>{savingsLabels.idleCost7d}</dt><dd>{idle ? money(idle.amount) : "—"}
+          <small>{idle ? `${idle.buckets} of ${idle.expected} hours priced · includes paused time` : savingsLabels.addPricesNotice}</small></dd></div>
+        <div><dt>{savingsLabels.costPerSuccess7d}</dt><dd>{unit ? money(unit.amount) : "—"}
+          <small>{unit ? `${unit.count} successful jobs in matched hours` : "Needs matched costs and successful jobs"}</small></dd></div>
       </dl>
-      {data && <p className="muted">{describeForecast(data.estimate)}. Estimates exclude unmeasured time.
-        {" "}<a href="#/usage">View rates and coverage</a></p>}
+      {data && <p className="muted">{describeForecast(data.estimate)}. Estimates leave out unmeasured time.
+        {" "}<a href="#/usage">View prices and coverage</a></p>}
       {data?.provider.monthlyCost != null && <details><summary>Bunny reported {data.provider.monthlyCost.toLocaleString()} across {data.provider.apps} apps</summary>
         <p className="muted">{data.provider.note}</p></details>}
     </Card>
@@ -277,12 +279,12 @@ export default function Savings({
     />}
     <div className="savings-grid">
       <Card><CardTitle>What if idle time fell?</CardTitle>
-        <label>Share of observed idle cost removed <strong>{fraction}%</strong>
+        <label>{savingsLabels.shareIdleRemoved} <strong>{fraction}%</strong>
           <input type="range" min="0" max="100" step="5" value={fraction} onChange={e => setFraction(e.target.valueAsNumber)} /></label>
         <output>{idle ? money(idle.amount * fraction / 100) : "—"}</output>
         <p className="muted">{partialIdle
-          ? `Partial estimate based on ${idle.buckets} of ${idle.expected} hours. Gaps are excluded.`
-          : "Potential reduction over the past seven days."} Cold starts, cache misses and drain time can reduce savings.</p>
+          ? `Rough estimate: only ${idle.buckets} of ${idle.expected} hours had data.`
+          : "Potential reduction over the past 7 days."} {savingsLabels.coldStartsNote}</p>
         <div className="dashboard-page-actions">
           {pool && applyScaleToZero && selectedAction && (
             selectedAction.kind === "action" ? <span className="inline-flex flex-wrap items-center gap-2">
@@ -297,24 +299,24 @@ export default function Savings({
               <small className="muted">{selectedAction.detail}</small>
             </span> : <span className="muted text-xs">{selectedAction.text}</span>
           )}
-          {pool && openSettings ? <Button onClick={() => openSettings(pool)}>Tune scaling policy</Button>
-            : <a href="#/settings">Review scaling profiles →</a>}
+          {pool && openSettings ? <Button onClick={() => openSettings(pool)}>{savingsLabels.adjustScaling}</Button>
+            : <a href="#/settings">{savingsLabels.reviewPresetsLink}</a>}
         </div>
         {scaleStatus && <p className="muted" role="status">{scaleStatus}</p>}
       </Card>
-      <Card><CardTitle>Monthly operating cost</CardTitle>
-        <label className="field">Manager and database share (USD)
-          <input inputMode="decimal" placeholder="Enter monthly overhead" value={overhead}
+      <Card><CardTitle>{savingsLabels.totalMonthlyCost}</CardTitle>
+        <label className="field">{savingsLabels.hostingCostLabel}
+          <input inputMode="decimal" placeholder={savingsLabels.hostingCostPlaceholder} value={overhead}
             aria-invalid={!!overhead && extra === null} onChange={e => setOverhead(e.target.value)} /></label>
         <output>{forecast && extra !== null ? formatMicrodollars(forecast.monthEndMicrodollars + extra) : "—"}</output>
-        <p className="muted">{overhead && extra === null ? "Enter a nonnegative dollar amount." :
-          "Runner forecast plus your overhead for this scope. Inputs stay in this view."}</p>
+        <p className="muted">{overhead && extra === null ? "Enter a dollar amount of 0 or more." :
+          "Runner forecast plus your hosting cost for this scope. Inputs stay in this view."}</p>
       </Card>
     </div>
     <Card><CardTitle>Runner sizing</CardTitle>
-      {!pool ? <p>Select a pool to review individual runner peaks.</p> : <>
-        <p>{pool.name} · {pool.region} · last seven days
-          {pool.resourceLimits ? ` · current limits: ${pool.resourceLimits.cpuMillis != null ? formatCores(pool.resourceLimits.cpuMillis) : "pod max"} CPU, ${pool.resourceLimits.memoryMiB != null ? formatGiB(pool.resourceLimits.memoryMiB) : "pod max"} RAM` : " · using full Bunny pod maximum"}</p>
+      {!pool ? <p>Select a pool to review individual runner usage.</p> : <>
+        <p>{pool.name} · {pool.region} · last 7 days
+          {pool.resourceLimits ? ` · current limits: ${pool.resourceLimits.cpuMillis != null ? formatCores(pool.resourceLimits.cpuMillis) : "Bunny's maximum"} CPU, ${pool.resourceLimits.memoryMiB != null ? formatGb(pool.resourceLimits.memoryMiB) : "Bunny's maximum"} memory` : " · using Bunny's maximum"}</p>
         <RunnerSizing
           poolId={pool.id}
           runners={pool.runners}
@@ -337,7 +339,7 @@ export default function Savings({
 function RegionalTransferFootnote() {
   return <p className="usage-footnote transfer-footnote">
     <a href={regionalEgress.source} target="_blank" rel="noopener noreferrer">Bunny regional prices</a> checked {regionalEgress.checked}.
-    {" "}Assumes all observed traffic is billable. Bunny bills CDN traffic separately.
+    {" "}Assumes all measured traffic is billable. Bunny bills CDN traffic separately.
     Check latency and residency before moving a workload.
   </p>;
 }
@@ -388,14 +390,14 @@ export function RegionalTransferCard({ comparison }: { comparison: RegionalTrans
     return <Card className="transfer-card">
       <div className="panel-section-heading">
         <div>
-          <CardTitle>Regional transfer comparison</CardTitle>
-          <p className="muted">Outbound traffic split and Bunny regional egress rates for this month so far.</p>
+          <CardTitle>{savingsLabels.dataSentByRegionTitle} <InfoTip text={costsLabels.dataSentOutTooltip} /></CardTitle>
+          <p className="muted">Data sent out and Bunny&apos;s regional prices for this month so far.</p>
         </div>
       </div>
       <div className="transfer-empty" data-state={comparison.state}>
         <div className="transfer-empty-metric">
           <strong className="transfer-empty-value">{comparison.formattedTotal}</strong>
-          <span className="muted">outbound this month</span>
+          <span className="muted">sent out this month</span>
           {comparison.state === "low" && cost && (
             <TransferAmount
               text={cost.text}
@@ -409,11 +411,11 @@ export function RegionalTransferCard({ comparison }: { comparison: RegionalTrans
         </div>
         <p className="muted">
           {comparison.state === "empty"
-            ? "No outbound transfer recorded this month yet."
-            : `Low outbound traffic this month (under ${lowTransferThresholdLabel}). Regional charts and per-tier cost comparisons appear once transfer reaches ${lowTransferThresholdLabel}.`}
+            ? "No data sent out recorded this month yet."
+            : `Low traffic this month (under ${lowTransferThresholdLabel}). Regional charts and price comparisons appear once data sent out reaches ${lowTransferThresholdLabel}.`}
           {comparison.savedRateMicrodollarsPerGb !== null
-            ? ` Active custom rate: ${formatMicrodollars(comparison.savedRateMicrodollarsPerGb)}/GB.`
-            : " Using built-in Bunny regional egress rates."}
+            ? ` Active custom price: ${formatMicrodollars(comparison.savedRateMicrodollarsPerGb)}/GB.`
+            : " Using Bunny's standard regional prices."}
         </p>
       </div>
       <RegionalTransferFootnote />
@@ -423,15 +425,15 @@ export function RegionalTransferCard({ comparison }: { comparison: RegionalTrans
   return <Card className="transfer-card">
     <div className="panel-section-heading">
       <div>
-        <CardTitle>Regional transfer comparison</CardTitle>
+        <CardTitle>{savingsLabels.dataSentByRegionTitle} <InfoTip text={costsLabels.dataSentOutTooltip} /></CardTitle>
         <p className="muted">
-          Estimated egress cost for this month’s <strong>{comparison.formattedTotal}</strong> outbound so far across Bunny regional pricing tiers.
+          Estimated cost for this month’s <strong>{comparison.formattedTotal}</strong> sent out so far across Bunny&apos;s regional prices.
         </p>
       </div>
     </div>
     <div className="transfer-comparison-grid">
-      <section className="transfer-chart-panel" aria-label="Outbound traffic by pricing region">
-        <h3 className="transfer-subhead">Outbound traffic by region</h3>
+      <section className="transfer-chart-panel" aria-label="Data sent out by pricing region">
+        <h3 className="transfer-subhead">Data sent out by region</h3>
         <Suspense fallback={<div className="transfer-donut-frame">
           <div className="transfer-donut-chart" />
           <p className="analytics-chart-empty" role="status">Loading chart…</p>
@@ -462,21 +464,21 @@ export function RegionalTransferCard({ comparison }: { comparison: RegionalTrans
         </ul>
       </section>
 
-      <section className="transfer-rates-panel" aria-label="Per-region rate comparison">
+      <section className="transfer-rates-panel" aria-label="Price comparison by region">
         <div className="transfer-rates-head">
-          <h3 className="transfer-subhead">Per-region rate comparison</h3>
+          <h3 className="transfer-subhead">Price comparison by region</h3>
           <span className="muted transfer-baseline-note">
             {comparison.baselineKind === "saved"
-              ? `Compared to saved rate (${formatMicrodollars(comparison.baselineRateMicrodollarsPerGb)}/GB)`
-              : `Compared to lowest tier (${formatMicrodollars(comparison.baselineRateMicrodollarsPerGb)}/GB)`}
+              ? `Compared to saved price (${formatMicrodollars(comparison.baselineRateMicrodollarsPerGb)}/GB)`
+              : `Compared to lowest region (${formatMicrodollars(comparison.baselineRateMicrodollarsPerGb)}/GB)`}
           </span>
         </div>
-        <div className="table-wrap" tabIndex={0} role="region" aria-label="Regional egress rate comparison">
+        <div className="table-wrap" tabIndex={0} role="region" aria-label="Regional data price comparison">
           <table className="data-table transfer-rates-table">
             <thead>
               <tr>
                 <th scope="col">Pricing region</th>
-                <th scope="col">Rate / GB</th>
+                <th scope="col">Price / GB</th>
                 <th scope="col" className="numeric">vs. {comparison.baselineKind === "saved" ? "current" : "lowest"}</th>
                 <th scope="col" className="numeric">Est. cost to date</th>
               </tr>
@@ -563,7 +565,7 @@ export function RunnerSizing(props: RunnerSizingProps) {
 
 function formatSampleCounts(metricSamples: number, jobSamples: number): string {
   const parts: string[] = [];
-  if (metricSamples > 0) parts.push(`${metricSamples} bucket${metricSamples === 1 ? "" : "s"}`);
+  if (metricSamples > 0) parts.push(`${metricSamples} reading${metricSamples === 1 ? "" : "s"}`);
   if (jobSamples > 0) parts.push(`${jobSamples} job${jobSamples === 1 ? "" : "s"}`);
   return parts.join(" · ");
 }
@@ -579,7 +581,7 @@ function ConfidenceBadge({
 }) {
   const counts = formatSampleCounts(metricSamples, jobSamples);
   return <Badge
-    label={`${confidence === "high" ? "High" : "Partial"}${counts ? ` · ${counts}` : ""}`}
+    label={`${confidence === "high" ? savingsLabels.highConfidence : savingsLabels.lowConfidence}${counts ? ` · ${counts}` : ""}`}
     tone={confidence === "high" ? "good" : "attention"}
   />;
 }
@@ -596,10 +598,10 @@ function ObservedSizing({
   const resources = useReport<AnalyticsDashboardResponse>(
     "/v1/analytics?range=7d&group=runner&metrics=cpuPeak,ramPeak&pool=" + encodeURIComponent(poolId),
   );
-  if (resources.isPending) return <p role="status">Reading runner peaks…</p>;
+  if (resources.isPending) return <p role="status">{savingsLabels.loadingRunnerUsage}</p>;
   const report = resources.data;
   const failure = resources.isError && <p role="alert">
-    {report ? "Couldn’t refresh runner peaks. Showing the last readings." : "Couldn’t load runner peaks."}{" "}
+    {report ? "Couldn't refresh runner usage. Showing the last readings." : savingsLabels.couldntLoadRunnerUsage}{" "}
     <Button onClick={() => void resources.refetch()}>Retry</Button>
   </p>;
   if (!report && !jobInsights) return failure;
@@ -631,58 +633,58 @@ function ObservedSizing({
 
   return <>
     {failure}
-    {seriesLimited && <p className="muted">Runner series were truncated for high-churn ephemeral runners; showing available peak coverage{jobInsights ? " combined with runner-reported job telemetry" : ""}.</p>}
-    {runners.length === 0 && (cpu || ram) && <p>No runners are active. Use peaks from retired runners to size the next scale-up.</p>}
+    {seriesLimited && <p className="muted">{savingsLabels.shortLivedOmitted}</p>}
+    {runners.length === 0 && (cpu || ram) && <p>No runners are running right now. Use peaks from finished runners to size the next scale-up.</p>}
     {advice.ram.warning && <div className="notice" data-tone="error" role="alert">{advice.ram.warning}</div>}
     {advice.cpu.warning && <div className="notice" data-tone="warning" role="alert">{advice.cpu.warning}</div>}
     {advice.estimatedMonthlySavingsMicrodollars !== null && (
       <p className="notice" role="status">
-        Estimated envelope reduction: up to <strong>{formatMicrodollars(advice.estimatedMonthlySavingsMicrodollars)}/mo</strong> from tightening over-provisioned limits (actual Bunny charges follow consumed usage).
+        You could save up to <strong>{formatMicrodollars(advice.estimatedMonthlySavingsMicrodollars)}/mo</strong> by lowering limits that are higher than needed (actual Bunny charges follow what runners use).
       </p>
     )}
     <ul className="grid gap-2 pl-5 my-2">
       <li>
         {advice.cpu.status === "cpu-throttled" ? <>
-          <strong>CPU throttled:</strong>{" "}
-          {cpu ? `CPU peaked at ${Math.ceil(cpu.peak)} mCPU (${formatCores(Math.ceil(cpu.peak))}). ` : ""}
+          <strong>{savingsLabels.cpuIsTheLimit}</strong>{" "}
+          {cpu ? `CPU peaked at ${formatCores(Math.ceil(cpu.peak))}. ` : ""}
           {advice.cpu.atCeiling
-            ? "Already at the Bunny pod maximum CPU — split jobs or reduce per-job concurrency."
+            ? `${savingsLabels.atMaxCpu} — split jobs or lower per-job concurrency.`
             : advice.cpu.recommendedMillis !== null
-              ? `Consider raising CPU to ${formatCores(advice.cpu.recommendedMillis)} (${advice.cpu.recommendedMillis} mCPU).`
-              : "Do not shrink CPU."}
+              ? `Consider raising CPU to ${formatCores(advice.cpu.recommendedMillis)}.`
+              : "Don't shrink CPU."}
           {" "}{advice.cpu.confidence && <ConfidenceBadge confidence={advice.cpu.confidence} metricSamples={advice.cpu.metricSamples} jobSamples={advice.cpu.jobSamples} />}
         </> : cpu ? <>
-          CPU peaked at {Math.ceil(cpu.peak)} mCPU ({formatCores(Math.ceil(cpu.peak))}). Review a{" "}
-          {formatCores(advice.cpu.recommendedMillis ?? cpu.suggested)} ({advice.cpu.recommendedMillis ?? cpu.suggested} mCPU) limit
+          CPU peaked at {formatCores(Math.ceil(cpu.peak))}. Consider a{" "}
+          {formatCores(advice.cpu.recommendedMillis ?? cpu.suggested)} limit
           {advice.cpu.status === "advisory-only"
-            ? (advice.cpu.metricSamples > 0 ? " (advisory — runner telemetry peaked above metric target)" : " (advisory from runner-reported jobs only)")
-            : advice.cpu.headroomPercent !== null ? ` (${advice.cpu.headroomPercent}% headroom)` : ""}.
+            ? ` ${savingsLabels.basedOnJobsReported}`
+            : advice.cpu.headroomPercent !== null ? ` (${advice.cpu.headroomPercent}% spare)` : ""}.
           {" "}<ConfidenceBadge confidence={cpu.confidence} metricSamples={cpu.metricSamples} jobSamples={cpu.jobSamples} />
-        </> : "Insufficient CPU samples."}
+        </> : "Not enough CPU readings yet."}
       </li>
       <li>
         {advice.ram.status === "oom-risk" ? <>
-          <strong>OOM risk:</strong>{" "}
-          {ram ? `Memory peaked at ${Math.ceil(ram.peak)} MiB (${formatGiB(Math.ceil(ram.peak))}). ` : ""}
+          <strong>{savingsLabels.memoryMayRunOut}</strong>{" "}
+          {ram ? `Memory peaked at ${formatGb(Math.ceil(ram.peak))}. ` : ""}
           {advice.ram.atCeiling
-            ? "Already at the Bunny pod maximum memory — split jobs or reduce per-job memory usage."
+            ? `${savingsLabels.atMaxMemory} — split jobs or reduce per-job memory use.`
             : advice.ram.recommendedMiB !== null
-              ? `Do not shrink memory — raise limit to ${formatGiB(advice.ram.recommendedMiB)} (${advice.ram.recommendedMiB} MiB).`
-              : "Do not shrink memory."}
+              ? `Don't shrink memory — raise limit to ${formatGb(advice.ram.recommendedMiB)}.`
+              : "Don't shrink memory."}
           {" "}{advice.ram.confidence && <ConfidenceBadge confidence={advice.ram.confidence} metricSamples={advice.ram.metricSamples} jobSamples={advice.ram.jobSamples} />}
         </> : ram ? <>
-          Memory peaked at {Math.ceil(ram.peak)} MiB ({formatGiB(Math.ceil(ram.peak))}). Review a{" "}
-          {formatGiB(advice.ram.recommendedMiB ?? ram.suggested)} ({advice.ram.recommendedMiB ?? ram.suggested} MiB) limit
+          Memory peaked at {formatGb(Math.ceil(ram.peak))}. Consider a{" "}
+          {formatGb(advice.ram.recommendedMiB ?? ram.suggested)} limit
           {advice.ram.status === "advisory-only"
-            ? (advice.ram.metricSamples > 0 ? " (advisory — runner telemetry peaked above metric target)" : " (advisory from runner-reported jobs only)")
-            : advice.ram.headroomPercent !== null ? ` (${advice.ram.headroomPercent}% headroom)` : ""}.
+            ? ` ${savingsLabels.basedOnJobsReported}`
+            : advice.ram.headroomPercent !== null ? ` (${advice.ram.headroomPercent}% spare)` : ""}.
           {" "}<ConfidenceBadge confidence={ram.confidence} metricSamples={ram.metricSamples} jobSamples={ram.jobSamples} />
-        </> : "Insufficient memory samples."}
+        </> : "Not enough memory readings yet."}
       </li>
     </ul>
     <p className="muted">
-      Over-provisioned savings estimates are sized from Bunny metric buckets (adding 25% headroom) and are never created or inflated by runner-reported job telemetry, which never feeds billing or budgets. Runner-reported telemetry acts conservatively as an advisory safety veto that can suppress shrink recommendations and savings estimates when OOM kills, CPU throttling, or runner-reported peaks exceed the metric-derived target.
-      Compare with pod limits before changing new runners. A lower CPU limit can extend builds.
+      Suggested sizes add 25% spare capacity above peak usage from Bunny. If jobs reported running out of memory or hitting the CPU limit, MagicKites won&apos;t suggest shrinking.
+      Compare with Bunny&apos;s maximum before changing new runners. A lower CPU limit can make builds slower.
     </p>
   </>;
 }

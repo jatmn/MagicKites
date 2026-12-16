@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ComponentProps, type FormEvent, type ReactNode, type RefObject } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { poolSettingsLabels } from "./dashboard-labels.ts";
 import { DialogHeading, openDialog } from "./dialog-view.tsx";
 import type { FleetResponse } from "./fleet-model.ts";
 import {
@@ -37,9 +38,12 @@ const fieldLabels: Record<string, string> = {
   timeZone: "Time zone", weekdays: "Working days", startMinute: "Opens", endMinute: "Closes",
   openingTarget: "Runners at opening", count: "Runners while started",
   operatingMaximum: "Maximum runners right now", adminCeiling: "Maximum runners", mode: "Mode",
-  fixedCount: "Runners (Fixed)", idleMin: "Minimum running while idle", busyTarget: "Target while jobs are running",
-  poolIdleMinutes: "Scale down after the pool is idle (minutes)",
-  shutdownQuietMinutes: "Quiet time before shutdown (minutes)", runnerRefreshMinutes: "Refresh a runner after idle (minutes)",
+  fixedCount: poolSettingsLabels.numberOfRunners,
+  idleMin: poolSettingsLabels.keptReadyWhenIdle,
+  busyTarget: poolSettingsLabels.runnersWhileBusy,
+  poolIdleMinutes: poolSettingsLabels.waitBeforeScalingDown,
+  shutdownQuietMinutes: poolSettingsLabels.waitBeforeShutdown,
+  runnerRefreshMinutes: poolSettingsLabels.replaceIdleAfter,
 };
 const fieldError = ({ error, field }: { error: string; field: string }) =>
   fieldLabels[field] ? `${fieldLabels[field]}: ${error}` : error;
@@ -125,7 +129,7 @@ function Schedule({ current, enabled, save, message, status, invalid, recheck }:
         {supportedTimeZones.length > 0 && <datalist id="magickites-timezones">
           {supportedTimeZones.map((tz) => <option key={tz} value={tz} />)}
         </datalist>}
-        <span className="muted field-hint">An IANA name such as Europe/Berlin or America/New_York.</span>
+        <span className="muted field-hint">{poolSettingsLabels.timeZoneHint}</span>
       </label>
       <fieldset className="weekdays">
         <legend>Working days</legend>
@@ -204,59 +208,59 @@ export function PoolBurstinessCard({ summary, idleRate = "" }: {
   const usd = (n: number) => n.toLocaleString(undefined, { style: "currency", currency: "USD", maximumFractionDigits: 2 });
   const bursty = estimate !== null && summary.activePercent <= 50 && estimate >= 4;
   const badge = estimate === null
-    ? { tone: "inactive", label: "Collecting baseline (<12h observed)" }
+    ? { tone: "inactive", label: poolSettingsLabels.notEnoughHistory }
     : bursty
-    ? { tone: "good", label: "Strong scale-to-zero candidate" }
+    ? { tone: "good", label: poolSettingsLabels.goodFitScaleToZero }
     : summary.activePercent >= 80
-    ? { tone: "active", label: "Steady workload" }
-    : { tone: "active", label: "Moderate burstiness" };
+    ? { tone: "active", label: poolSettingsLabels.steadyWorkload }
+    : { tone: "active", label: poolSettingsLabels.mixedWorkload };
 
-  return <div className="mt-2 grid gap-2 rounded-md border border-[var(--border)] bg-[var(--surface)] p-3" aria-label="24h activity and burstiness">
+  return <div className="mt-2 grid gap-2 rounded-md border border-[var(--border)] bg-[var(--surface)] p-3" aria-label={poolSettingsLabels.last24Hours}>
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <strong className="text-sm">24h activity &amp; burstiness</strong>
+      <strong className="text-sm">{poolSettingsLabels.last24Hours}</strong>
       <span className={`badge ${badge.tone}`}>
         {badge.label}
       </span>
     </div>
     <dl className="stat-tiles">
       <div>
-        <dt>Active buckets</dt>
+        <dt>{poolSettingsLabels.activePeriods}</dt>
         <dd>
           {summary.activePercent}%
-          <small>{summary.activeBuckets} of {summary.measuredBuckets} intervals busy</small>
+          <small>{summary.activeBuckets} of {summary.measuredBuckets} periods busy</small>
         </dd>
       </div>
       <div>
-        <dt>Longest idle gap</dt>
+        <dt>{poolSettingsLabels.longestNoJobs}</dt>
         <dd>
           {formatDurationMinutes(summary.longestIdleGapMinutes)}
-          <small>Continuous zero-job stretch</small>
+          <small>Longest quiet stretch</small>
         </dd>
       </div>
       <div>
-        <dt>Job bursts</dt>
+        <dt>{poolSettingsLabels.busySpells}</dt>
         <dd>
           {summary.burstCount}
-          <small>{summary.peakBusy > 0 ? `Peak ${summary.peakBusy} busy` : "No busy intervals observed"}</small>
+          <small>{summary.peakBusy > 0 ? `Peak ${summary.peakBusy} busy` : "No busy periods yet"}</small>
         </dd>
       </div>
       <div>
-        <dt>Est. idle hours saved / day</dt>
+        <dt>{poolSettingsLabels.idleHoursSavedPerDay}</dt>
         <dd>
-          {estimate !== null ? `${estimate}h` : "—"}
+          {estimate !== null ? `${estimate} h` : "—"}
           <small>
             {estimate !== null ? <>
-              Queue/Economy vs Fixed ({summary.baselineRunners} {summary.baselineRunners === 1 ? "runner" : "runners"})
+              {poolSettingsLabels.scaleToZeroVsAlwaysOn} ({summary.baselineRunners} {summary.baselineRunners === 1 ? "runner" : "runners"})
               {dailyUsd !== null ? ` · ~${usd(dailyUsd)}/day (${usd(dailyUsd * 30)}/mo)` : ""}
-            </> : `Needs at least 12h observed (${summary.observedHours}h so far)`}
+            </> : `Needs at least 12 hours of history (${summary.observedHours} h so far)`}
           </small>
         </dd>
       </div>
     </dl>
     {estimate === null ? <p className="muted text-xs">
-      Observed {summary.observedHours}h so far; daily savings estimates appear once at least 12h of activity is recorded.
+      {summary.observedHours} h of history so far; daily savings estimates appear once at least 12 hours of activity is recorded.
     </p> : summary.observedHours < 23.5 && <p className="muted text-xs">
-      Extrapolated to 24h from {summary.observedHours}h of observed activity; excludes runner startup time.
+      Estimated for 24 hours from {summary.observedHours} h of history; doesn&apos;t include runner startup time.
     </p>}
   </div>;
 }
@@ -268,9 +272,9 @@ export function ScalingLimits({
   current: Pick<SettingsView, "effectiveOperatingMaximum" | "operatingMaximum" | "adminCeiling">;
   onOpenCapacity?: () => void;
 }) {
-  return <dl className="scaling-limits" aria-label="Effective runner limits">
+  return <dl className="scaling-limits" aria-label="Runner limits">
     <div>
-      <dt>Effective limit</dt>
+      <dt>{poolSettingsLabels.runnersAllowedNow}</dt>
       <dd>{current.effectiveOperatingMaximum}</dd>
     </div>
     <div>
@@ -394,16 +398,17 @@ export function Scaling({
         <label className="field">Mode<select name="mode" value={values.mode} disabled={!enabled}
           aria-invalid={invalid === "mode" || undefined}
           onChange={(event) => edit("mode", event.target.value)}>
-          {!current.scaling && <option value="">No policy saved</option>}
-          <option value="fixed">Fixed</option><option value="activity">Scale on job activity</option>
-          <option value="queue">Queue · scale to zero</option>
+          {!current.scaling && <option value="">No settings saved</option>}
+          <option value="fixed">{poolSettingsLabels.modeFixed}</option>
+          <option value="activity">{poolSettingsLabels.modeActivity}</option>
+          <option value="queue">{poolSettingsLabels.modeQueue}</option>
         </select></label>
         {!hasMode ? (
           <div className="field scaling-unconfigured">
             <span>Runners</span>
             <p className="muted field-hint">{current.scalingInvalid
-              ? "Saved policy is invalid. Choose a mode to replace it."
-              : "Choose a scaling mode to configure runners."}</p>
+              ? "Saved scaling settings aren't valid. Choose a mode to replace them."
+              : "Choose a scaling mode to set up runners."}</p>
           </div>
         ) : values.mode === "fixed" ? number("fixedCount", 1, true, countLimitHint) : <>
           {values.mode === "activity" && number("idleMin", 1, true, countLimitHint)}
@@ -414,18 +419,19 @@ export function Scaling({
       <ScalingLimits current={current} onOpenCapacity={onOpenCapacity} />
       {values.mode === "queue" && <p className="form-help">{queueScalingHint}</p>}
       {clamps.length > 0 && <div className="notice scaling-clamps" data-tone="warning">
+        <p>{poolSettingsLabels.limitsAppliedNotice}</p>
         {clamps.map((line, index) => <p key={index}>{line}</p>)}
       </div>}
       {(hasMode || advancedDraft) && <details className="advanced-settings" ref={advancedFields}>
         <summary>Advanced scaling</summary>
         <div className="form-grid">
           {number("shutdownQuietMinutes", 0)}
-          {number("runnerRefreshMinutes", 1, false, "Leave blank to keep warm caches.")}
+          {number("runnerRefreshMinutes", 1, false, poolSettingsLabels.replaceIdleHint)}
         </div>
       </details>}
       {enabled && <>
         {conflicting && <div>
-          <p className="notice" data-tone="warning">The saved scaling policy changed. Review the current values before reapplying your edits.</p>
+          <p className="notice" data-tone="warning">The saved scaling settings changed. Review the current values before reapplying your edits.</p>
           <Button onClick={reapply}>Reapply my scaling edits</Button>
         </div>}
         {incompatible.length > 0 && <div>
@@ -438,38 +444,38 @@ export function Scaling({
           }}>Discard edits for the other mode</Button>
         </div>}
         <div className="form-footer">
-          <Button type="submit" variant="default" disabled={!hasMode}>Save policy</Button>
+          <Button type="submit" variant="default" disabled={!hasMode}>Save scaling</Button>
           {status}
         </div>
       </>}
     </form>
     {enabled && maximum > 0 && <details className="profile-preview" open={preview} onToggle={event => setPreview(event.currentTarget.open)}>
-      <summary>Quick scaling presets &amp; 24h activity</summary>
-      <p className="muted">Pick a preset to fill the scaling form above (Economy saves the most on Bunny.net by scaling to zero after 2 min idle):</p>
+      <summary>Quick scaling presets &amp; last 24 hours</summary>
+      <p className="muted">Pick a preset to fill the scaling form above ({poolSettingsLabels.presetScaleToZero2Min} saves the most on Bunny.net):</p>
       <div className="profile-choices">
-        <Button onClick={() => profile("economy")} title="Scale to 0 after 2 min idle · lowest Bunny cost">Economy · 2 min</Button>
-        <Button disabled={cooldown === undefined} onClick={() => profile("balanced")} title="Scale to 0 with cooldown tuned from 24h job gaps">
-          Balanced{cooldown !== undefined && " · " + (cooldown ?? defaultBalancedMinutes) + " min"}
+        <Button onClick={() => profile("economy")} title={poolSettingsLabels.presetScaleToZero2MinTooltip}>{poolSettingsLabels.presetScaleToZero2Min}</Button>
+        <Button disabled={cooldown === undefined} onClick={() => profile("balanced")} title={poolSettingsLabels.presetTunedTooltip}>
+          {poolSettingsLabels.presetTuned}{cooldown !== undefined && " · " + (cooldown ?? defaultBalancedMinutes) + " min"}
         </Button>
-        <Button onClick={() => profile("performance")} title="Keep 1 warm runner for instant job starts">Performance · 1 warm</Button>
-        <Button disabled={!current.schedule} onClick={() => profile("scheduled")} title="Fixed runners during scheduled working hours">Scheduled</Button>
+        <Button onClick={() => profile("performance")} title={poolSettingsLabels.presetKeep1Tooltip}>{poolSettingsLabels.presetKeep1}</Button>
+        <Button disabled={!current.schedule} onClick={() => profile("scheduled")} title={poolSettingsLabels.presetWorkingHoursTooltip}>{poolSettingsLabels.presetWorkingHours}</Button>
         <Button onClick={() => setDraft({})}>Reset to saved</Button>
       </div>
       {(preview || activityReport !== undefined) && (activity.isError && !activity.isFetching && activityReport === undefined ?
-        <p role="alert">Couldn’t load activity for Balanced. <Button onClick={() => void activity.refetch()}>Retry</Button></p> :
-        cooldown === undefined ? <p role="status">Loading activity for Balanced…</p> :
+        <p role="alert">Couldn&apos;t load activity for the tuned preset. <Button onClick={() => void activity.refetch()}>Retry</Button></p> :
+        cooldown === undefined ? <p role="status">Loading activity for the tuned preset…</p> :
         <p className="muted">{cooldown === null ?
-          "Fewer than three observed gaps in the last day. Balanced defaults to ten minutes." :
-          "Balanced uses gaps between bursts in the last 24 hours."}</p>)}
+          "Fewer than three quiet gaps in the last day, so this defaults to 10 min." :
+          "Uses the gaps between busy spells in the last 24 hours."}</p>)}
       {burstiness && <PoolBurstinessCard summary={burstiness} idleRate={idleRate} />}
-      <p className="muted">{current.schedule ? "Scheduled uses the existing opening target. All profiles respect your saved hours." :
-        "Set working hours under Schedule to enable Scheduled."} Edit any field for a custom policy.</p>
-      <label className="field">Estimated idle USD per runner-hour
+      <p className="muted">{current.schedule ? "Working hours uses your opening runner count. All presets respect your saved hours." :
+        "Set working hours under Schedule to enable Working hours."} Edit any field to customize.</p>
+      <label className="field">{poolSettingsLabels.idleCostPerHour}
         <input type="number" min="0" step="any" placeholder="Optional" value={idleRate} onChange={e => setIdleRate(e.target.value)} /></label>
       {warm !== null && Number.isSafeInteger(warm) && warm >= (values.mode === "queue" ? 0 : 1) && warm <= maximum &&
-        estimate(showSchedule ? "Fixed draft without schedule" : "Warm floor while open", warm)}
-      {showSchedule && estimate("During scheduled hours", scheduled)}
-      <p className="muted">Excludes cooldowns and startup.</p>
+        estimate(showSchedule ? "Runners without schedule" : poolSettingsLabels.keptReadyWhileOpen, warm)}
+      {showSchedule && estimate("During working hours", scheduled)}
+      <p className="muted">{poolSettingsLabels.excludesWaitAndStartup}</p>
     </details>}
   </Section>;
 }
@@ -600,7 +606,7 @@ function PoolSettings({ poolId, session, onSaved, active, dismiss, options }: {
       const response = await send(path(setting), session, "PUT", { ...payload, ...revision }).catch(() => null);
       if (!active()) return;
       if (!response) {
-        setStatus({ text: "The manager didn't confirm the save. Reload settings before trying again.", reveal: true });
+        setStatus({ text: "MagicKites didn't confirm the save. Reload settings before trying again.", reveal: true });
         setRetry(true);
         return;
       }
@@ -724,7 +730,7 @@ function PoolSettings({ poolId, session, onSaved, active, dismiss, options }: {
       </div>
       <div hidden={page !== "Schedule"}>
         {!view.scaling && <p className="notice" data-tone="warning">
-          Save a scaling policy under Scaling before setting working hours.{" "}
+          Save scaling settings under Scaling before setting working hours.{" "}
           <Button onClick={() => setPage("Scaling")}>Go to Scaling</Button>
         </p>}
         <Schedule current={view} enabled={can("edit-schedule") && view.scaling !== null} save={save}
@@ -734,15 +740,15 @@ function PoolSettings({ poolId, session, onSaved, active, dismiss, options }: {
       </div>
       <div hidden={page !== "Capacity"}>
         <Section title="Capacity">
-          <p className="muted">Effective runner limit: <strong>{view.effectiveOperatingMaximum}</strong> (lower of Maximum runners right now and the pool Maximum runners cap).</p>
-          <CapacityField label="Maximum runners right now" button="Save limit" hint={`Temporary day-to-day cap. Cannot exceed Maximum runners (${view.adminCeiling ?? "not set"}).`}
+          <p className="muted">{poolSettingsLabels.runnersAllowedNow}: <strong>{view.effectiveOperatingMaximum}</strong> (lower of Maximum runners right now and Maximum runners).</p>
+          <CapacityField label="Maximum runners right now" button="Save limit" hint={`Day-to-day limit. Can't be above Maximum runners (${view.adminCeiling ?? "not set"}).`}
             value={view.operatingMaximum} enabled={can("set-operating-limit")}
             onSave={numberSave("operating-limit", "operatingMaximum", view.policyRevision, "maximum runners right now")}
             status={statusFor("operating-limit")} invalid={invalid("operating-limit") !== undefined} message={notify("operating-limit")}
             recheck={recheck("operating-limit")} />
         </Section>
         {can("set-capacity-ceiling") && <Section title="Admin">
-          <CapacityField label="Maximum runners" button="Save maximum" hint="Hard cap on how many runners this pool can start. Lowering it limits active targets without changing the saved scaling policy."
+          <CapacityField label="Maximum runners" button="Save maximum" hint="Hard cap on how many runners this pool can start. Lowering it limits active targets without changing the saved scaling settings."
             value={view.adminCeiling} enabled onSave={numberSave("ceiling", "adminCeiling", view.policyRevision, "maximum runners")}
             status={statusFor("ceiling")} invalid={invalid("ceiling") !== undefined} message={notify("ceiling")}
             recheck={recheck("ceiling")} />
@@ -750,10 +756,10 @@ function PoolSettings({ poolId, session, onSaved, active, dismiss, options }: {
       </div>
       {view.history.length > 0 && <details className="dialog-section"><summary>Recent settings changes</summary>
         <ul className="settings-history">{view.history.slice(0, 5).map((event, index) => <li key={index}>
-          {dateTime.format(new Date(event.occurredAt))}: {event.kind} changed by {event.actor}
+          {dateTime.format(new Date(event.occurredAt))}: {event.kind.replace(/[-_]+/g, " ")} changed by {event.actor}
         </li>)}</ul>
       </details>}
-      {view.changedBy && <p className="muted">Capacity policy last changed by {view.changedBy}
+      {view.changedBy && <p className="muted">Runner limits last changed by {view.changedBy}
         {view.changedAt ? ` on ${dateTime.format(new Date(view.changedAt))}` : ""}.</p>}
     </div>}
   </>;

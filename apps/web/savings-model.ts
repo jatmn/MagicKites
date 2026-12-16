@@ -209,14 +209,14 @@ export function evaluateRightSizing(input: {
     let recommendedMiB: number | null = null;
     let warning: string;
     if (atCeiling) {
-      const ceilingGiB = Number((maxRam! / 1024).toFixed(2));
-      warning = `OOM risk: ${oomKills} OOM kill${oomKills === 1 ? "" : "s"} reported in runner job telemetry over the last 7 days. This pool is already at the Bunny pod maximum memory (${ceilingGiB} GiB); consider splitting jobs or reducing per-job memory usage.`;
+      const ceilingGb = Number((maxRam! / 1024).toFixed(2));
+      warning = `Memory may run out: ${oomKills} ${oomKills === 1 ? "job was" : "jobs were"} stopped for running out of memory in the last 7 days. This pool is already at Bunny's maximum memory (${ceilingGb} GB); consider splitting jobs or reducing per-job memory use.`;
     } else {
       const base = Math.max(currentRam ?? 0, input.ram?.peak ?? 0);
       let target = base > 0 ? Math.ceil(base * 1.5 / 64) * 64 : 1024;
       if (currentRam !== null && target <= currentRam) target = Math.ceil((currentRam + 256) / 64) * 64;
       recommendedMiB = clampRam(target);
-      warning = `OOM risk: ${oomKills} OOM kill${oomKills === 1 ? "" : "s"} reported in runner job telemetry over the last 7 days. Increase memory instead of shrinking.`;
+      warning = `Memory may run out: ${oomKills} ${oomKills === 1 ? "job was" : "jobs were"} stopped for running out of memory in the last 7 days. Increase memory instead of shrinking.`;
     }
     ramAdvice = {
       status: "oom-risk",
@@ -286,13 +286,13 @@ export function evaluateRightSizing(input: {
     let warning: string;
     if (atCeiling) {
       const ceilingCores = Number((maxCpu! / 1000).toFixed(2));
-      warning = `CPU throttling detected (${throttledJobs} throttled job${throttledJobs === 1 ? "" : "s"}, ${throttledSeconds.toFixed(1)}s throttled in runner telemetry). This pool is already at the Bunny pod maximum CPU (${ceilingCores} cores); consider splitting jobs or reducing per-job concurrency.`;
+      warning = `CPU is the limit: ${throttledJobs} ${throttledJobs === 1 ? "job was" : "jobs were"} slowed down (${throttledSeconds.toFixed(1)} s total) in the last 7 days. This pool is already at Bunny's maximum CPU (${ceilingCores} cores); consider splitting jobs or lowering per-job concurrency.`;
     } else {
       const base = Math.max(currentCpu ?? 0, input.cpu?.peak ?? 0);
       let target = base > 0 ? Math.ceil(base * 1.25 / 100) * 100 : 1000;
       if (currentCpu !== null && target <= currentCpu) target = Math.ceil((currentCpu + 500) / 100) * 100;
       recommendedMillis = clampCpu(target);
-      warning = `CPU throttling detected (${throttledJobs} throttled job${throttledJobs === 1 ? "" : "s"}, ${throttledSeconds.toFixed(1)}s throttled in runner telemetry). Raise CPU cores instead of shrinking.`;
+      warning = `CPU is the limit: ${throttledJobs} ${throttledJobs === 1 ? "job was" : "jobs were"} slowed down (${throttledSeconds.toFixed(1)} s total) in the last 7 days. Raise CPU cores instead of shrinking.`;
     }
     cpuAdvice = {
       status: "cpu-throttled",
@@ -455,7 +455,7 @@ function describePoolScaling(pool: PoolLeaderboardInput): string {
   }
   if (pool.scalingMode === undefined && pool.desired === 0 && (pool.observed ?? 0) === 0) return "Scale-to-zero (idle)";
   if (pool.desired !== null && pool.desired !== undefined) return `Active (target ${pool.desired})`;
-  return "Observed";
+  return "Active";
 }
 
 /** Decide whether a pool should offer the Scale to zero when idle action or plain-language status text. */

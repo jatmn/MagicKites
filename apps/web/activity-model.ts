@@ -1,7 +1,8 @@
-/** Activity and alert entries as the manager sends them, and their wording. */
+/** Activity and alert entries as MagicKites sends them, and their wording. */
 
 import { describePolicyIssues } from "../../packages/control/activity/policy.ts";
 import type { InventoryFailure } from "../../packages/control/store/operations.ts";
+import { activityLabels } from "./dashboard-labels.ts";
 import { csvCell, formatDuration } from "./fleet-model.ts";
 
 export type AlertSeverity = "critical" | "warning" | "info";
@@ -151,7 +152,7 @@ export function safeAlertLink(alert: AlertView): { href: string; label: string }
     ? (alert.runnerName ? `View ${alert.runnerName} in pool →` : "View pool →")
     : href.startsWith("#/jobs") ? "View jobs →"
     : href === "#/usage/budgets" ? "View budgets →"
-    : href.startsWith("#/usage") ? "View usage →"
+    : href.startsWith("#/usage") ? "View costs →"
     : href === "#/settings" ? "Open settings →"
     : href === "#/activity" ? "View activity →"
     : "Open details →";
@@ -207,9 +208,67 @@ export function operationDurationMs(entry: ActivityView): number | null {
 }
 
 export function formatOperationDuration(ms: number): string {
-  if (!Number.isFinite(ms) || ms < 0) return "0s";
-  if (ms < 1_000) return "<1s";
+  if (!Number.isFinite(ms) || ms < 0) return "0 s";
+  if (ms < 1_000) return "<1 s";
   return formatDuration(ms);
+}
+
+export function describeOperationPhase(phase: string, finished: boolean): string {
+  if (!finished) {
+    if (phase === "queued" || phase === "pending") return "waiting to start";
+    if (phase === "deferred") return "postponed";
+    if (phase === "needs_attention") return "needs attention";
+    return "in progress";
+  }
+  if (phase === "done") return "done";
+  if (phase === "deferred") return "postponed";
+  if (phase === "needs_attention") return "needs attention";
+  if (phase === "failed") return "failed";
+  if (phase === "canceled" || phase === "cancelled") return "canceled";
+  return "finished";
+}
+
+export function describeEventKind(kind: string): string {
+  switch (kind) {
+    case "operation": return activityLabels.categories.operation;
+    case "control-loop": return activityLabels.categories["control-loop"];
+    case "settings": return activityLabels.categories.settings;
+    case "capacity": return activityLabels.categories.capacity;
+    case "release": return activityLabels.categories.release;
+    case "budget": return activityLabels.categories.budget;
+    default: return "Activity";
+  }
+}
+
+export function describeOperationAction(action: string): string {
+  switch (action) {
+    case "pause-agent": return "Pause runner";
+    case "resume-agent": return "Resume runner";
+    case "replace-runner": return "Replace runner";
+    case "retire-runner": return "Shut down runner";
+    case "scale":
+    case "scale-pool": return "Scale pool";
+    case "scale-up": return "Add runners";
+    case "scale-down": return "Remove runners";
+    case "power-off": return "Turn pool off";
+    case "power-on": return "Turn pool on";
+    case "rollout":
+    case "release-rollout": return "Update runner version";
+    case "pause-all": return "Pause all runners";
+    case "drain-all":
+    case "stop-all": return "Stop all runners";
+    case "create-pool": return "Create pool";
+    case "delete-pool": return "Delete pool";
+    case "update-pool": return "Update runner setup";
+    case "cancel-job": return "Cancel job";
+    case "reorder-job": return "Move job in queue";
+    case "retry-job": return "Retry job";
+    case "retry-build": return "Retry failed jobs";
+    case "pause-intake": return "Pause pool intake";
+    case "resume-intake": return "Resume pool intake";
+    case "set-wait-threshold": return "Change wait alert";
+    default: return action.replace(/[-_]+/g, " ");
+  }
 }
 
 export function activityCategory(entry: ActivityView): { label: string; tone?: string } {
@@ -217,21 +276,21 @@ export function activityCategory(entry: ActivityView): { label: string; tone?: s
     case "operation": {
       const op = entry.operation;
       if (op && (op.phase === "needs_attention" || op.phase === "deferred" || op.errorCode !== null || op.inventoryFailure)) {
-        return { label: "Operation", tone: "attention" };
+        return { label: activityLabels.categories.operation, tone: "attention" };
       }
-      if (op?.finished && op.phase === "done") return { label: "Operation", tone: "good" };
-      return { label: "Operation", tone: "active" };
+      if (op?.finished && op.phase === "done") return { label: activityLabels.categories.operation, tone: "good" };
+      return { label: activityLabels.categories.operation, tone: "active" };
     }
     case "control-loop":
-      return { label: "Control loop", tone: "attention" };
+      return { label: activityLabels.categories["control-loop"], tone: "attention" };
     case "settings":
-      return { label: "Settings" };
+      return { label: activityLabels.categories.settings };
     case "capacity":
-      return { label: "Capacity" };
+      return { label: activityLabels.categories.capacity };
     case "release":
-      return { label: "Release" };
+      return { label: activityLabels.categories.release };
     case "budget":
-      return { label: "Budget", tone: entry.action === "hold-latched" ? "critical" : undefined };
+      return { label: activityLabels.categories.budget, tone: entry.action === "hold-latched" ? "critical" : undefined };
   }
 }
 
@@ -261,17 +320,17 @@ export function filterActivityEntries(
 }
 
 export function activityToCsv(entries: readonly ActivityView[]): string {
-  const header = ["Timestamp", "Category", "Pool", "Actor", "Action", "DurationMs", "Summary"];
+  const header = [...activityLabels.csvHeaders];
   const lines = [header.join(",")];
   for (const entry of entries) {
     const duration = operationDurationMs(entry);
     lines.push([
       new Date(entry.at).toISOString(),
-      entry.kind,
+      activityCategory(entry).label,
       entry.poolId ?? "fleet",
-      entry.actor,
-      entry.action,
-      duration,
+      who(entry.actor),
+      describeOperationAction(entry.action),
+      duration === null ? "" : (duration / 1_000).toFixed(1),
       describeActivity(entry),
     ].map(csvCell).join(","));
   }
@@ -292,15 +351,14 @@ export function activityToJson(entries: readonly ActivityView[]): string {
   })), null, 2);
 }
 
-export function describeInventoryFailure({ kind, retries, status, providerCode }: InventoryFailure): string {
-  const details = [kind, status === undefined ? undefined : `HTTP ${status}`, providerCode].filter(Boolean);
-  return `Could not read Bunny app inventory (${details.join(", ")}), ${retries} failed ${retries === 1 ? "attempt" : "attempts"}.`;
+export function describeInventoryFailure({ retries }: InventoryFailure): string {
+  return `Couldn't list runners on Bunny (${retries} failed ${retries === 1 ? "attempt" : "attempts"}).`;
 }
 
 function who(actor: string): string {
   if (actor.startsWith("github:")) return `GitHub user ${actor.slice(7)}`;
-  if (actor === "system:control-loop") return "the control loop";
-  if (actor === "system:operation-engine") return "the engine";
+  if (actor === "system:control-loop") return "automatic scaling";
+  if (actor === "system:operation-engine" || actor === "system:manager") return "MagicKites";
   return actor.replace(/^system:/, "");
 }
 
@@ -308,12 +366,28 @@ export function describeOperationCode(code: string | null | undefined): string |
   if (!code) return null;
   if (code === "pool-ceiling") return "pool maximum runners reached";
   if (code === "fleet-ceiling") return "fleet maximum runners reached";
-  if (code === "pod-resource-limit-exceeded") return "pod resource limits exceed Bunny's per-pod maximum";
-  if (code === "ephemeral-storage-high") return "ephemeral storage near 10 GiB limit";
-  if (code === "container-unhealthy") return "extra container unhealthy; replacing runner";
-  if (code === "container-unhealthy-rate-limited") return "extra container replacement rate-limited; runner paused";
-  if (code === "container-digest-mismatch") return "deployed container digests do not match pool pin";
-  if (code === "container-env-unreadable") return "sealed sidecar environment could not be decrypted";
+  if (code === "pod-resource-limit-exceeded") return "runner size limits are above Bunny's maximum";
+  if (code === "ephemeral-storage-high") return "temporary disk almost full (10 GB limit)";
+  if (code === "container-unhealthy") return "an extra service stopped responding; replacing runner";
+  if (code === "container-unhealthy-rate-limited") return "too many extra service replacements; runner paused";
+  if (code === "container-digest-mismatch") return "deployed runner image doesn't match the pool's chosen version";
+  if (code === "container-env-unreadable") return "saved sidecar environment couldn't be read";
+  if (code === "delete-ownership-unconfirmed") return "couldn't confirm this pool owns the Bunny app";
+  if (code === "writes-disabled") return "changes to Bunny are turned off";
+  if (code === "budget-hold") return "spending stop is active";
+  if (code === "quota-hold") return "Bunny app limit reached";
+  return null;
+}
+
+function describeRawReason(code: string | null | undefined): string | null {
+  if (!code) return null;
+  const known = describeOperationCode(code);
+  if (known) return known;
+  if (code.startsWith("registration-unknown-")) return "Buildkite didn't respond";
+  if (code === "registration-timeout") return "runner didn't connect to Buildkite within 15 minutes";
+  if (/^delete-app-refused/.test(code)) return "Bunny refused to delete the runner";
+  if (/^pause-agent-refused/.test(code)) return "Buildkite refused to pause the runner";
+  if (/^resume-agent-refused/.test(code)) return "Buildkite refused to resume the runner";
   return null;
 }
 
@@ -336,7 +410,7 @@ export function describeActivity(entry: ActivityView): string {
         const fallback = detail.requeueFailed === true
           ? " (canceled, requeue failed)"
           : detail.fallbackUsed === true ? " (cancel and requeue)" : "";
-        return `Reordered job ${label}${fromPos && toPos ? ` from ${fromPos} to ${toPos}` : ""}${fallback} on ${where}, started by ${who(entry.actor)}.`;
+        return `Moved job ${label}${fromPos && toPos ? ` from ${fromPos} to ${toPos}` : ""}${fallback} on ${where}, started by ${who(entry.actor)}.`;
       }
       if (entry.action === "retry-job") {
         const hp = detail.highPriority === true ? " with high priority" : "";
@@ -354,61 +428,57 @@ export function describeActivity(entry: ActivityView): string {
       if (entry.action === "set-wait-threshold") {
         const seconds = typeof detail.thresholdSeconds === "number" ? detail.thresholdSeconds : null;
         const duration = seconds !== null ? formatDuration(seconds * 1_000) : "updated threshold";
-        return `Set queue wait alert threshold to ${duration} on ${where}, started by ${who(entry.actor)}.`;
+        return `Set queue wait alert to ${duration} on ${where}, started by ${who(entry.actor)}.`;
       }
       return `Resumed pool intake on ${where}, started by ${who(entry.actor)}.`;
     }
     const runners = typeof target === "object" && target !== null && "runners" in target ? ` to ${(target as { runners: number }).runners}` : "";
     const code = finished ? errorCode : lastOutcome;
-    const registrationError = code?.startsWith("registration-unknown-")
-      ? `Buildkite could not be read (${code.slice("registration-unknown-".length)})`
-      : code === "registration-timeout" ? "Buildkite registration did not verify within 15 minutes" : null;
-    const writeRefusal = code && /^(pause-agent|resume-agent|delete-app)-refused-([a-z-]+?)(?:-http-(\d+))?$/.exec(code);
+    const writeRefusal = code && /^(pause-agent|resume-agent|delete-app)-refused-/.exec(code);
     const refusal = writeRefusal
-      ? `${writeRefusal[1] === "delete-app" ? "Bunny refused to delete the app" : writeRefusal[1] === "pause-agent"
-        ? "Buildkite refused to pause the agent" : "Buildkite refused to resume the agent"}${refusedRunner ? ` for ${refusedRunner}` : ""} (${writeRefusal[2]}${writeRefusal[3] ? `, HTTP ${writeRefusal[3]}` : ""})`
+      ? `${writeRefusal[1] === "delete-app" ? "Bunny refused to delete the runner" : writeRefusal[1] === "pause-agent"
+        ? "Buildkite refused to pause the runner" : "Buildkite refused to resume the runner"}${refusedRunner ? ` for ${refusedRunner}` : ""}`
       : null;
-    const capacityLimit = describeOperationCode(code);
-    const latest = registrationError ?? refusal ?? capacityLimit ?? lastOutcome;
-    const state = !finished ? `in progress (${phase})${latest ? `: ${latest}` : ""}`
+    const reason = refusal ?? describeRawReason(code);
+    const phaseLabel = describeOperationPhase(phase, finished);
+    const state = !finished
+      ? `${phaseLabel}${reason ? `: ${reason}` : ""}`
       : phase === "done" ? "done"
-      : `${phase.replace("_", " ")}${errorCode ? `: ${registrationError ?? refusal ?? capacityLimit ?? errorCode}` : ""}`;
-    const confirmation = uncertain
-      ? `, still being confirmed${finished && lastOutcome && lastOutcome !== errorCode ? ` (${lastOutcome})` : ""}`
-      : "";
-    const activity = `${entry.action}${runners} on ${where}, ${state}${confirmation}, started by ${who(entry.actor)}.`;
+      : `${phaseLabel}${reason ? `: ${reason}` : ""}`;
+    const confirmation = uncertain ? ", still being confirmed" : "";
+    const activity = `${describeOperationAction(entry.action)}${runners} on ${where}, ${state}${confirmation}, started by ${who(entry.actor)}.`;
     if (inventoryFailure) return `${activity} ${describeInventoryFailure(inventoryFailure)}`;
     if (lastOutcome === "delete-ownership-unconfirmed") {
-      return `${activity} Could not confirm the pool still owns the Bunny app. The manager withheld the delete.`;
+      return `${activity} Couldn't confirm this pool owns the Bunny app, so MagicKites didn't delete it.`;
     }
     return activity;
   }
   if (entry.kind === "control-loop" && entry.action === "runner-app-missing") {
     const { runnerName } = (entry.detail ?? {}) as { runnerName?: string };
-    return `The manager removed ${runnerName ? `runner ${runnerName}` : "a runner"} from ${where} after Bunny reported its app missing.`;
+    return `MagicKites removed ${runnerName ? `runner ${runnerName}` : "a runner"} from ${where} because Bunny no longer has it.`;
   }
   if (entry.kind === "control-loop" && entry.action === "pod-evicted") {
-    const { podId, runnerName, reason } = (entry.detail ?? {}) as { podId?: string; runnerName?: string; reason?: string };
-    return `Pod ${podId ?? "unknown"} for ${runnerName ? `runner ${runnerName}` : "a runner"} on ${where} was evicted (${reason ?? "ephemeral-storage-evicted"}).`;
+    const { runnerName } = (entry.detail ?? {}) as { runnerName?: string };
+    return `${runnerName ? `Runner ${runnerName}` : "A runner"} on ${where} was stopped because it ran out of temporary disk space.`;
   }
   if (entry.kind === "control-loop" && Array.isArray(entry.detail)) return describePolicyIssues(entry.detail, where);
   if (entry.kind === "release") {
     const { version, previousVersion } = (entry.detail ?? {}) as { version?: string; previousVersion?: string | null };
-    return `Release for ${where} changed${previousVersion ? ` from ${previousVersion}` : ""} to ${version ?? "another release"} by ${who(entry.actor)}.`;
+    return `Version for ${where} changed${previousVersion ? ` from ${previousVersion}` : ""} to ${version ?? "another version"} by ${who(entry.actor)}.`;
   }
-  if (entry.kind === "capacity") return `Capacity limits or scaling changed for ${where} by ${who(entry.actor)}.`;
+  if (entry.kind === "capacity") return `Runner limits or scaling changed for ${where} by ${who(entry.actor)}.`;
   if (entry.kind === "settings" && (entry.action === "power-off" || entry.action === "power-on")) {
     return `Pool ${entry.poolId} was turned ${entry.action === "power-off" ? "off" : "on"} by ${who(entry.actor)}.`;
   }
   if (entry.kind === "settings") return `${entry.action === "schedule" ? "Schedule" : "Start or stop"} changed on ${where} by ${who(entry.actor)}.`;
   const budget: Record<string, string> = {
     "policy-changed": "Budget changed",
-    "hold-latched": "Budget hold latched",
-    "hold-released": "Budget hold released",
-    "rate-card-added": "Custom rate card added",
-    "rate-card-replaced": "Custom rate card replaced",
-    "rate-card-retired": "Custom rate card retired",
-    "default-rate-card-updated": "Bunny default rate card updated",
+    "hold-latched": "Spending stopped",
+    "hold-released": "Spending stop lifted",
+    "rate-card-added": "Custom Bunny prices added",
+    "rate-card-replaced": "Custom Bunny prices changed",
+    "rate-card-retired": "Custom Bunny prices removed",
+    "default-rate-card-updated": "Bunny standard prices updated",
   };
-  return `${budget[entry.action] ?? entry.action} for ${where} by ${who(entry.actor)}.`;
+  return `${budget[entry.action] ?? describeOperationAction(entry.action)} for ${where} by ${who(entry.actor)}.`;
 }

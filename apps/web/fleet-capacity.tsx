@@ -1,11 +1,13 @@
 import type { FormEvent, ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { capacityLabels } from "./dashboard-labels.ts";
 import type { FleetResponse } from "./fleet-model.ts";
 import { NumberField, wholeNumber } from "./pool-settings.tsx";
 import { fetchJson, queries } from "./queries.ts";
 import { failure, send, type EditorSession } from "./settings.ts";
 import { Button } from "./ui/button.tsx";
 import { CardTitle } from "./ui/card.tsx";
+import { InfoTip } from "./ui/info-tip.tsx";
 
 export type BunnyPermissionName = "Read" | "Statistics";
 export type BunnyPermissionCheckId = "listApps" | "getApp" | "getCharts" | "getSummary";
@@ -98,57 +100,56 @@ export function FleetCeilingMeter({ snapshot, fleetCeiling, applicationQuota }: 
   applicationQuota: number | null;
 }) {
   const usage = fleetCeilingUtilization(snapshot, fleetCeiling);
-  const badge = usage.fleetCeiling === null ? { tone: "inactive", label: "Maximum not set" }
-    : usage.fleetCeiling === 0 ? { tone: "critical", label: "Maximum set to 0" }
-    : usage.atCeiling ? { tone: "critical", label: "At fleet maximum" }
-    : usage.nearCeiling ? { tone: "attention", label: "Near maximum (≥85%)" }
-    : { tone: "good", label: "Headroom available" };
+  const badge = usage.fleetCeiling === null ? { tone: "inactive", label: capacityLabels.maxNotSet }
+    : usage.fleetCeiling === 0 ? { tone: "critical", label: capacityLabels.maxZero }
+    : usage.atCeiling ? { tone: "critical", label: capacityLabels.atMaximum }
+    : usage.nearCeiling ? { tone: "attention", label: capacityLabels.closeToMaximum }
+    : { tone: "good", label: capacityLabels.roomToAdd };
   const meterMax = usage.fleetCeiling !== null && usage.fleetCeiling > 0 ? usage.fleetCeiling : 1;
   const meterValue = usage.fleetCeiling !== null ? Math.min(usage.activeRunners, meterMax) : 0;
 
-  return <section className="grid gap-2.5 mb-3" aria-label="Fleet maximum runners utilization">
+  return <section className="grid gap-2.5 mb-3" aria-label={capacityLabels.maxAllPools}>
     <div className="panel-section-heading">
-      <h3>Fleet maximum runners utilization</h3>
+      <h3>{capacityLabels.maxAllPools}</h3>
       <span className={`badge ${badge.tone}`}>{badge.label}</span>
     </div>
     <dl className="stat-tiles">
       <div>
-        <dt>Runners vs fleet maximum</dt>
+        <dt>Runners vs maximum</dt>
         <dd>
           {usage.activeRunners} / {usage.fleetCeiling ?? "—"}
           {usage.fleetCeiling !== null && <meter className="metric-track mt-1.5" min={0} max={meterMax} value={meterValue}
-            aria-label={`Fleet maximum runners utilization: ${usage.activeRunners} of ${usage.fleetCeiling} runners (${usage.percent}%)`} />}
+            aria-label={`Maximum runners (all pools): ${usage.activeRunners} of ${usage.fleetCeiling} runners (${usage.percent}%)`} />}
           <small>{usage.observedRunners !== null && usage.observedRunners !== usage.inFlightRunners
-            ? `${usage.inFlightRunners} in flight · ${usage.observedRunners} observed running`
-            : `${usage.inFlightRunners} running / in-flight`}</small>
+            ? `${usage.inFlightRunners} ${capacityLabels.startingOrRunning} · ${usage.observedRunners} reported by Bunny`
+            : `${usage.inFlightRunners} ${capacityLabels.startingOrRunning}`}</small>
         </dd>
       </div>
       <div>
-        <dt>Allocated</dt>
+        <dt>{capacityLabels.used}</dt>
         <dd>
           {usage.percent === null ? "—" : `${usage.percent}%`}
-          <small>{usage.fleetCeiling === null ? "Set a fleet maximum below" : `of ${usage.fleetCeiling}-runner maximum`}</small>
+          <small>{usage.fleetCeiling === null ? "Set a maximum below" : `of ${usage.fleetCeiling}-runner maximum`}</small>
         </dd>
       </div>
       <div>
-        <dt>Remaining headroom</dt>
+        <dt>{capacityLabels.runnersYouCanAdd}</dt>
         <dd>
           {usage.headroom === null ? "—" : usage.headroom}
-          <small>{usage.headroom === null ? "Unbounded"
-            : usage.headroom === 1 ? "1 runner slot remaining"
-            : `${usage.headroom} runner slots remaining`}</small>
+          <small>{usage.headroom === null ? capacityLabels.noLimit
+            : `${usage.headroom} more ${usage.headroom === 1 ? "runner" : "runners"} allowed`}</small>
         </dd>
       </div>
     </dl>
     {usage.nearCeiling && usage.fleetCeiling !== null && <p className="notice !mb-0" data-tone="warning">
       {usage.fleetCeiling === 0
-        ? "Fleet maximum runners is set to 0. No new runners can start until the maximum is raised."
+        ? "Maximum runners (all pools) is set to 0. No new runners can start until the maximum is raised."
         : usage.atCeiling
-        ? `Fleet is at its ${usage.fleetCeiling}-runner maximum. Raise the maximum or wait for idle runners to retire before new builds start.`
-        : `Fleet is using ${usage.percent}% of its ${usage.fleetCeiling}-runner maximum (${usage.headroom} ${usage.headroom === 1 ? "slot" : "slots"} remaining).`}
+        ? `Your fleet is at its ${usage.fleetCeiling}-runner maximum. Raise the maximum or wait for idle runners to shut down before new builds start.`
+        : `Your fleet is using ${usage.percent}% of its ${usage.fleetCeiling}-runner maximum (${usage.headroom} more ${usage.headroom === 1 ? "runner" : "runners"} allowed).`}
     </p>}
     {applicationQuota !== null && usage.fleetCeiling !== null && usage.fleetCeiling > applicationQuota && <p className="muted text-xs">
-      Fleet maximum runners ({usage.fleetCeiling}) exceeds the Bunny application quota ({applicationQuota}); Bunny quota will cap scale-out first.
+      Maximum runners ({usage.fleetCeiling}) is above the Bunny app limit ({applicationQuota}); Bunny's limit will cap scale-out first.
     </p>}
   </section>;
 }
@@ -166,14 +167,13 @@ function permissionCheckBadge(check: BunnyPermissionCheckView): { tone: string; 
   }
 }
 
-function permissionCheckDetail(check: BunnyPermissionCheckView): string | null {
-  if (check.detail) return check.detail;
-  if (!check.failure) return null;
+function permissionCheckTooltip(check: BunnyPermissionCheckView): string | undefined {
+  if (!check.failure) return undefined;
   const parts = [
     check.failure.status === undefined ? undefined : `HTTP ${check.failure.status}`,
     check.failure.providerCode ?? check.failure.kind,
   ].filter(Boolean);
-  return parts.length > 0 ? parts.join(" · ") : null;
+  return parts.length > 0 ? parts.join(" · ") : undefined;
 }
 
 export function BunnyPermissionsHealth({ report, checking = false, error = "", onRecheck }: {
@@ -190,7 +190,7 @@ export function BunnyPermissionsHealth({ report, checking = false, error = "", o
     : hasUnavailable
       ? { tone: "attention", label: "Check unavailable" }
       : hasSkipped
-        ? { tone: "inactive", label: "Partially verified" }
+        ? { tone: "inactive", label: "Some checks skipped" }
         : { tone: "good", label: "All checked permissions OK" };
 
   return <section className="grid gap-2.5 mt-4" aria-label="Bunny API key permissions">
@@ -204,31 +204,32 @@ export function BunnyPermissionsHealth({ report, checking = false, error = "", o
       </div>
     </div>
     {missing.length > 0 && <p className="notice !mb-0" data-tone="warning" role="alert">
-      Bunny API key is missing required Magic Containers permission{missing.length === 1 ? "" : "s"}:{" "}
+      Bunny API key is missing required Bunny permission{missing.length === 1 ? "" : "s"}:{" "}
       <strong>{missing.join(", ")}</strong>.
       {missing.includes("Statistics")
-        ? " CPU, RAM and cost readings are disabled until the key is rotated."
-        : " App inventory reads require Read access."}
-      {" "}Bunny scoped key permissions cannot be edited after creation.{" "}
-      <a href={bunnyKeyRotationRunbookUrl} target="_blank" rel="noreferrer">Rotate the Bunny scoped API key →</a>
+        ? " CPU, memory, and cost readings are turned off until the key is replaced."
+        : " Listing runners requires Read access."}
+      {" "}Bunny API key permissions can't be edited after creation.{" "}
+      <a href={bunnyKeyRotationRunbookUrl} target="_blank" rel="noreferrer">Replace the Bunny API key →</a>
     </p>}
     {error && <p className="notice !mb-0" data-tone="error" role="status">{error}</p>}
     <dl className="stat-tiles">
       {report.checks.map((check) => {
         const badge = permissionCheckBadge(check);
-        const detail = permissionCheckDetail(check);
+        const detail = check.detail ?? (check.status === "missing-permission" ? "Permission denied by Bunny" : check.status === "unavailable" ? "Bunny couldn't be reached" : null);
+        const techTooltip = permissionCheckTooltip(check);
         return <div key={check.id}>
           <dt>{check.label} ({check.permission})</dt>
           <dd>
-            <span className={`badge ${badge.tone}`}>{badge.label}</span>
-            {detail && <small>{detail}</small>}
+            <span className={`badge ${badge.tone}`} title={techTooltip}>{badge.label}</span>
+            {detail && <small title={techTooltip}>{detail}</small>}
           </dd>
         </div>;
       })}
     </dl>
     <p className="muted text-xs">
-      Required scoped permissions: Create, Read, Delete, Statistics on {"{\"MagicContainers\":[\"*\"]}"} with Global Allow off.{" "}
-      <a href={bunnyKeyRotationRunbookUrl} target="_blank" rel="noreferrer">Key rotation runbook →</a>
+      Required permissions: Create, Read, Delete, Statistics for all Bunny apps with Global Allow off.{" "}
+      <a href={bunnyKeyRotationRunbookUrl} target="_blank" rel="noreferrer">Key replacement guide →</a>
     </p>
   </section>;
 }
@@ -282,9 +283,9 @@ export function createFleetCapacity(container: HTMLElement, options?: FleetCapac
       {current && <form key={formKey} className="settings-form" inert={saving || obsolete}
         onInput={() => { dirty = true; }} onSubmit={(event) => void save(event, current.revision)}>
         <div className="form-grid">
-          <NumberField label="Bunny application quota" name="quota" defaultValue={current.applicationQuota ?? ""}
-            hint="From the Bunny dashboard. Counts every app in the account." />
-          <NumberField label="Fleet maximum runners" name="ceiling" defaultValue={current.fleetCeiling ?? ""}
+          <NumberField label={capacityLabels.bunnyAppLimit} name="quota" defaultValue={current.applicationQuota ?? ""}
+            hint={capacityLabels.bunnyAppLimitTooltip} />
+          <NumberField label={capacityLabels.maxAllPools} name="ceiling" defaultValue={current.fleetCeiling ?? ""}
             hint="The most runners all pools together can run." />
         </div>
         <Button type="submit" variant="default">Save fleet capacity</Button>
@@ -389,7 +390,7 @@ export function createFleetCapacity(container: HTMLElement, options?: FleetCapac
     obsolete = false;
     dirty = false;
     status = message || (next.actorId === "bunny-quota-error"
-      ? "Bunny refused a runner at its application limit. Enter the quota to admit runners again." : "");
+      ? "Bunny refused to start a runner because your account's app limit is reached. Enter the Bunny app limit to start runners again." : "");
     render();
     return true;
   }
@@ -417,7 +418,7 @@ export function createFleetCapacity(container: HTMLElement, options?: FleetCapac
     const quota = wholeNumber(String(fields.get("quota") ?? ""));
     const ceiling = wholeNumber(String(fields.get("ceiling") ?? ""));
     if (quota === null || ceiling === null) {
-      status = "Enter both the quota and the fleet maximum runners as whole numbers.";
+      status = "Enter both the Bunny app limit and the maximum runners as whole numbers.";
       render();
       return;
     }
@@ -435,7 +436,7 @@ export function createFleetCapacity(container: HTMLElement, options?: FleetCapac
         dirty = false;
         await load(response.ok ? "Saved." : "Fleet capacity changed before this save.", false, true);
       } else {
-        const message = response ? await failure(response) : "The manager didn't answer.";
+        const message = response ? await failure(response) : "MagicKites didn't respond.";
         if (lifetime === generation) status = message;
       }
     } finally {

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
+import { releasesLabels } from "./dashboard-labels.ts";
 import { fetchJson, queries } from "./queries.ts";
 import { failure, send, type EditorSession } from "./settings.ts";
 import {
@@ -9,18 +10,19 @@ import {
 } from "./releases-model.ts";
 import { Button } from "./ui/button.tsx";
 import { CardTitle } from "./ui/card.tsx";
+import { InfoTip, MissingDash } from "./ui/info-tip.tsx";
 
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
-const releasesUnavailable = "Releases are unavailable right now.";
+const releasesUnavailable = "Versions aren't available right now.";
 type Change = (pool: PoolReleaseView, version: string, digest: string, reducedCapacity: boolean, verb: string) => void;
-/** Typed release pins by pool, kept across reloads until a change for that pool is accepted. */
+/** Typed version choices by pool, kept across reloads until a change for that pool is accepted. */
 type Drafts = Map<string, { version: string; digest: string }>;
 
 const filterLabels: ReadonlyArray<{ id: PoolReleaseFilter; label: string }> = [
   { id: "all", label: "All" },
   { id: "outdated", label: "Outdated" },
   { id: "up-to-date", label: "Up to date" },
-  { id: "upgrading", label: "Upgrading" },
+  { id: "upgrading", label: releasesLabels.updating },
 ];
 
 function PoolRelease({ pool, latest, capabilities, change, drafts }: {
@@ -36,9 +38,9 @@ function PoolRelease({ pool, latest, capabilities, change, drafts }: {
   const previousShort = shortDigest(pool.previous?.digest ?? null);
   const driftBadge = info.drift === "latest" ? { tone: "good", label: "On latest" }
     : info.drift === "outdated" ? { tone: "attention", label: "Outdated" }
-    : info.drift === "unpinned" ? { tone: "inactive", label: "Unpinned" }
-    : info.drift === "unknown" ? { tone: "inactive", label: "Pinned" }
-    : { tone: "active", label: "Custom pin" };
+    : info.drift === "unpinned" ? { tone: "inactive", label: releasesLabels.notSetToVersion }
+    : info.drift === "unknown" ? { tone: "inactive", label: releasesLabels.versionSet }
+    : { tone: "active", label: releasesLabels.customVersion };
 
   return <li className="release-pool">
     <div className="pool-heading">
@@ -46,20 +48,20 @@ function PoolRelease({ pool, latest, capabilities, change, drafts }: {
       <div className="pool-badges">
         <span className={`badge ${driftBadge.tone}`}>{driftBadge.label}</span>
         {info.upgrading && <span className="badge attention">
-          Upgrading · {info.staleRunners} stale {info.staleRunners === 1 ? "runner" : "runners"}
+          {releasesLabels.updating} · {info.staleRunners} older {info.staleRunners === 1 ? "runner" : "runners"}
         </span>}
         {pool.runners > 0 && !info.upgrading && <span className="badge good">
-          {info.onTargetRunners}/{pool.runners} on target
+          {info.onTargetRunners}/{pool.runners} on chosen version
         </span>}
       </div>
     </div>
 
     <div className="flex flex-wrap items-center gap-2 text-xs">
       {pool.digest && targetShort ? <span className="badge inactive" title={pool.digest}>
-        Target digest <code className="font-mono">{targetShort}</code>
-      </span> : <span className="badge inactive">No pinned digest</span>}
+        Chosen image ID <code className="font-mono">{targetShort}</code>
+      </span> : <span className="badge inactive">{releasesLabels.noVersionSet}</span>}
       {latest && pool.digest && (pool.digest === latest.digest
-        ? <span className="badge good" title={latest.digest}>Matches latest</span>
+        ? <span className="badge good" title={latest.digest}>{releasesLabels.sameAsLatest}</span>
         : latestShort && <span className="badge active" title={latest.digest}>
           Latest <code className="font-mono">{latestShort}</code>
         </span>)}
@@ -70,20 +72,20 @@ function PoolRelease({ pool, latest, capabilities, change, drafts }: {
 
     {pool.runners > 0 && info.rolloutPercent !== null && <div className="grid gap-1">
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <span className="muted">Rollout progress</span>
+        <span className="muted">{releasesLabels.updateProgress}</span>
         <span className="font-medium tabular-nums">
-          {info.rolloutPercent}% on target ({info.onTargetRunners} on target · {info.staleRunners} stale)
+          {info.rolloutPercent}% on chosen version ({info.onTargetRunners} updated · {info.staleRunners} older)
         </span>
       </div>
       <meter className="metric-track" min={0} max={pool.runners} value={info.onTargetRunners}
-        aria-label={`Pool ${pool.poolId} rollout progress: ${info.onTargetRunners} of ${pool.runners} runners on target digest`} />
+        aria-label={`Pool ${pool.poolId} update progress: ${info.onTargetRunners} of ${pool.runners} runners on chosen version`} />
     </div>}
 
     {(upgrade || previous || info.upgrading) && <p className="muted text-xs">{describeRolloutSafety(pool)}</p>}
 
     {(upgrade || previous) && <div className="settings-actions">
       {upgrade && <>
-        <Button variant="default" onClick={() => change(pool, upgrade.version, upgrade.digest, reduced, "Upgrade")}>Upgrade to {upgrade.version}</Button>
+        <Button variant="default" onClick={() => change(pool, upgrade.version, upgrade.digest, reduced, "Update")}>Update to {upgrade.version}</Button>
         <label className="field-check">
           <input type="checkbox" checked={reduced} onChange={(event) => setReduced(event.target.checked)} />
           Allow one fewer runner while replacing, if the pool is full
@@ -93,8 +95,8 @@ function PoolRelease({ pool, latest, capabilities, change, drafts }: {
         Go back to {previous.version}</Button>}
     </div>}
     {capabilities.includes("change-pool-release") && capabilities.includes("upgrade") && (pool.digest === null
-      ? <p className="muted">Pool {pool.poolId} needs a pinned runner image before its release can be changed.</p>
-      : <form className="settings-form release-pin" aria-label={`Set the release for pool ${pool.poolId}`} onInput={(event) => {
+      ? <p className="muted">Pool {pool.poolId} needs a chosen runner image before its version can be changed.</p>
+      : <form className="settings-form release-pin" aria-label={`Set the version for pool ${pool.poolId}`} onInput={(event) => {
         const fields = new FormData(event.currentTarget);
         drafts?.set(pool.poolId, { version: String(fields.get("version") ?? ""), digest: String(fields.get("digest") ?? "") });
       }} onSubmit={(event) => {
@@ -106,13 +108,14 @@ function PoolRelease({ pool, latest, capabilities, change, drafts }: {
           <label className="field">Version
             <input name="version" required maxLength={128} defaultValue={draft?.version ?? pool.version} />
           </label>
-          <label className="field">Linux AMD64 image digest
+          <label className="field">
+            <span>{releasesLabels.imageIdLabel} <InfoTip text={releasesLabels.imageIdTooltip} /></span>
             <input name="digest" required maxLength={71} pattern="sha256:[0-9a-f]{64}" defaultValue={draft?.digest ?? pool.digest} />
           </label>
         </div>
         <div className="form-footer">
-          <Button type="submit">Set release</Button>
-          <span className="muted field-hint">Any version and digest, such as an unpublished pilot build.</span>
+          <Button type="submit">Set version</Button>
+          <span className="muted field-hint">{releasesLabels.customVersionHint}</span>
         </div>
       </form>)}
   </li>;
@@ -147,13 +150,13 @@ export function ReleaseDetails({ view, capabilities, change, drafts, initialQuer
   return <>
     {notice && <p className="notice" data-tone="warning">{notice}</p>}
     <dl className="price-list">
-      <div><dt>This manager runs</dt><dd>{view.manager.version}</dd></div>
-      <div><dt>Latest published release</dt><dd>{latest ? <>
+      <div><dt>{releasesLabels.magicKitesVersion}</dt><dd>{view.manager.version}</dd></div>
+      <div><dt>Latest published version</dt><dd>{latest ? <>
         {latest.version}{latest.prerelease ? " (prerelease)" : ""}{" "}
         {latest.url.startsWith("https://github.com/") &&
           <a href={latest.url} rel="noopener noreferrer" target="_blank">Release page</a>}
       </> : "None found"}</dd></div>
-      <div><dt>Published</dt><dd>{latest?.publishedAt ? dateTime.format(Date.parse(latest.publishedAt)) : "Unknown"}</dd></div>
+      <div><dt>Published</dt><dd>{latest?.publishedAt ? dateTime.format(Date.parse(latest.publishedAt)) : <MissingDash reason="Publish date not reported" />}</dd></div>
       <div><dt>Last checked</dt><dd>{view.checkedAt ? dateTime.format(view.checkedAt) : "Not yet"}</dd></div>
     </dl>
     {problem && <p className="muted">{problem}</p>}
@@ -162,32 +165,32 @@ export function ReleaseDetails({ view, capabilities, change, drafts, initialQuer
 
     {view.pools.length > 0 && <section className="panel-section" aria-labelledby="fleet-drift-heading">
       <div className="panel-section-heading">
-        <h3 id="fleet-drift-heading">Fleet version drift</h3>
+        <h3 id="fleet-drift-heading">{releasesLabels.runnerVersions}</h3>
         <span className={`badge ${headerTone}`}>
           {!summary.latestKnown
-            ? `${summary.targetConvergedPercent}% on pool target · latest release unknown`
+            ? `${summary.targetConvergedPercent}% on pool's chosen version · latest version unavailable`
             : hasCustomOrUnpinned
-              ? `${summary.targetConvergedPercent}% on pool target · ${summary.onLatestPools} / ${summary.totalPools} pools on latest`
-              : `${coveragePercent}% rollout complete`}
+              ? `${summary.targetConvergedPercent}% on pool's chosen version · ${summary.onLatestPools} / ${summary.totalPools} pools on latest`
+              : `${coveragePercent}% updated`}
         </span>
       </div>
       <dl className="stat-tiles">
         <div>
-          <dt>{showTargetCoverage ? "On pool target" : "Rollout completion"}</dt>
+          <dt>{showTargetCoverage ? releasesLabels.onPoolChosenVersion : releasesLabels.updateProgress}</dt>
           <dd>
             {coveragePercent}%
             <meter className="metric-track mt-1.5" min={0} max={100}
               value={coveragePercent}
               aria-label={showTargetCoverage
-                ? `On pool target: ${coveragePercent}%`
-                : `Fleet rollout completion: ${coveragePercent}%`} />
+                ? `On the pool's chosen version: ${coveragePercent}%`
+                : `Update progress: ${coveragePercent}%`} />
             <small>{!summary.latestKnown
               ? (summary.totalRunners > 0
-                ? `${summary.onTargetRunners} of ${summary.totalRunners} runners on pool target · latest release unknown`
-                : "Latest release unknown")
+                ? `${summary.onTargetRunners} of ${summary.totalRunners} runners on chosen version · latest version unavailable`
+                : "Latest version unavailable")
               : hasCustomOrUnpinned
                 ? (summary.totalRunners > 0
-                  ? `${summary.onTargetRunners} of ${summary.totalRunners} runners on pool target · ${summary.onLatestRunners} on latest`
+                  ? `${summary.onTargetRunners} of ${summary.totalRunners} runners on chosen version · ${summary.onLatestRunners} on latest`
                   : `${summary.onLatestPools} / ${summary.totalPools} pools on latest`)
                 : (summary.totalRunners > 0
                   ? `${summary.onLatestRunners} of ${summary.totalRunners} runners on latest`
@@ -200,31 +203,31 @@ export function ReleaseDetails({ view, capabilities, change, drafts, initialQuer
             {summary.latestKnown ? `${summary.onLatestPools} / ${summary.totalPools}` : `${summary.unknownPools} / ${summary.totalPools}`}
             <small>
               {summary.latestKnown
-                ? `${summary.onLatestPools} / ${summary.totalPools} pools on latest · ${summary.outdatedPools} outdated · ${summary.customPools} custom · ${summary.unpinnedPools} unpinned`
-                : `${summary.unknownPools} pinned · ${summary.unpinnedPools} unpinned · latest release unknown`}
+                ? `${summary.onLatestPools} / ${summary.totalPools} pools on latest · ${summary.outdatedPools} outdated · ${summary.customPools} custom · ${summary.unpinnedPools} not set`
+                : `${summary.unknownPools} version set · ${summary.unpinnedPools} not set · latest version unavailable`}
             </small>
           </dd>
         </div>
         <div>
-          <dt>Runners by rollout state</dt>
+          <dt>{releasesLabels.runnersByUpdateStatus}</dt>
           <dd>
             {summary.totalRunners}
             <small>
               {summary.latestKnown ? <>
                 {summary.onLatestRunners} on latest
-                {summary.customOrUnpinnedRunners > 0 ? ` · ${summary.customOrUnpinnedRunners} custom/unpinned` : ""}
-                {` · ${summary.outdatedRunners} outdated · ${summary.upgradingRunners} upgrading`}
-              </> : `${summary.onTargetRunners} on pool target · ${summary.upgradingRunners} upgrading · latest unknown`}
+                {summary.customOrUnpinnedRunners > 0 ? ` · ${summary.customOrUnpinnedRunners} custom or not set` : ""}
+                {` · ${summary.outdatedRunners} outdated · ${summary.upgradingRunners} updating`}
+              </> : `${summary.onTargetRunners} on chosen version · ${summary.upgradingRunners} updating · latest version unavailable`}
             </small>
           </dd>
         </div>
         <div>
-          <dt>Active rollouts</dt>
+          <dt>{releasesLabels.updatesInProgress}</dt>
           <dd>
             {summary.upgradingPools}
             <small>{summary.upgradingPools === 0
               ? "No pools currently replacing runners"
-              : `${summary.upgradingRunners} stale ${summary.upgradingRunners === 1 ? "runner" : "runners"} replacing`}</small>
+              : `${summary.upgradingRunners} ${summary.upgradingRunners === 1 ? "runner" : "runners"} being replaced`}</small>
           </dd>
         </div>
       </dl>
@@ -232,15 +235,15 @@ export function ReleaseDetails({ view, capabilities, change, drafts, initialQuer
 
     {view.pools.length > 0 ? <section className="panel-section" aria-labelledby="pool-releases-heading">
       <div className="panel-section-heading">
-        <h3 id="pool-releases-heading">Pool releases</h3>
+        <h3 id="pool-releases-heading">Pool versions</h3>
         <p className="muted">Showing {visiblePools.length} of {view.pools.length} {view.pools.length === 1 ? "pool" : "pools"}</p>
       </div>
       <div className="filters panel-filters">
         <label className="search">Search pools
-          <input type="search" value={query} placeholder="Pool ID, version, or digest…"
+          <input type="search" value={query} placeholder="Pool ID, version, or image ID…"
             onChange={(event) => setQuery(event.target.value)} />
         </label>
-        <div className="flex flex-wrap items-end gap-1.5 col-span-full" role="group" aria-label="Filter pools by release status">
+        <div className="flex flex-wrap items-end gap-1.5 col-span-full" role="group" aria-label="Filter pools by version status">
           {filterLabels.map(({ id, label }) => <Button key={id} variant={filter === id ? "default" : "outline"}
             aria-pressed={filter === id} onClick={() => setFilter(id)}>
             {label} ({filterCounts[id]})
@@ -278,7 +281,7 @@ export function createReleases(container: HTMLElement) {
     const messages: string[] = [];
     for (const [id, outcome] of releaseOutcomes) {
       if (outcome.unconfirmed) {
-        messages.push(`The manager didn't confirm the release change for pool ${id}. Check its release before trying again.`);
+        messages.push(`MagicKites didn't confirm the version change for pool ${id}. Check its version before trying again.`);
       }
     }
     if (changeStatus) messages.push(changeStatus);
@@ -302,7 +305,7 @@ export function createReleases(container: HTMLElement) {
       { revision: pool.revision, version, digest, reducedCapacity }).catch(() => null);
     const refusal = response?.status === 409 ? await response.clone().json().catch(() => null) as { error?: string } | null : null;
     const message = !response ? "" : response.ok ? `Pool ${pool.poolId} is moving to ${version}.`
-      : refusal?.error === "unchanged" ? `Pool ${pool.poolId} already runs ${version} with that digest.` : await failure(response);
+      : refusal?.error === "unchanged" ? `Pool ${pool.poolId} already runs ${version} with that image ID.` : await failure(response);
     if (accessGeneration !== generation) return;
     if (response?.ok && drafts.get(pool.poolId) === submitted) drafts.delete(pool.poolId);
     if ((releaseOutcomes.get(pool.poolId)?.attempt ?? 0) < attempt) {

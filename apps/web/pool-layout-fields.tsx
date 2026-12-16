@@ -95,10 +95,10 @@ export function PoolLayoutFields({
     const name = container.image.name.trim();
     const tag = container.image.tag.trim();
     if (!registryId || !namespace || !name || !tag) {
-      setDigestStatus((prev) => ({ ...prev, [index]: { state: "error", message: "Enter registry, namespace, image name, and tag first." } }));
+      setDigestStatus((prev) => ({ ...prev, [index]: { state: "error", message: "Enter image registry, image owner, image name, and version name first." } }));
       return;
     }
-    setDigestStatus((prev) => ({ ...prev, [index]: { state: "loading", message: "Resolving Linux AMD64 digest…" } }));
+    setDigestStatus((prev) => ({ ...prev, [index]: { state: "loading", message: "Looking up exact Linux AMD64 image version…" } }));
     try {
       const response = await read(imageDigestPath(registryId, { namespace, name }, tag));
       if (!response.ok) throw new Error("lookup-failed");
@@ -113,11 +113,11 @@ export function PoolLayoutFields({
           current.image.tag.trim() === tag) {
         updateContainer(index, { image: { ...current.image, digest: preview.digest } });
       }
-      setDigestStatus((prev) => ({ ...prev, [index]: { state: "ok", message: "Resolved linux/amd64 digest." } }));
+      setDigestStatus((prev) => ({ ...prev, [index]: { state: "ok", message: "Found Linux AMD64 image version." } }));
     } catch {
       setDigestStatus((prev) => ({
         ...prev,
-        [index]: { state: "error", message: "Could not look up digest automatically. Paste a verified linux/amd64 sha256 digest." },
+        [index]: { state: "error", message: "Couldn't look up the exact image version automatically. Paste a Linux AMD64 sha256 image ID." },
       }));
     }
   }
@@ -138,29 +138,29 @@ export function PoolLayoutFields({
 
   const remainingCpuLabel = headroom.remainingCpuMillis >= 0
     ? `${formatCores(headroom.remainingCpuMillis / 1_000)} remaining`
-    : `${formatCores(Math.abs(headroom.remainingCpuMillis) / 1_000)} over pod maximum`;
+    : `${formatCores(Math.abs(headroom.remainingCpuMillis) / 1_000)} above Bunny's maximum`;
   const remainingMemLabel = headroom.remainingMemoryMiB >= 0
     ? `${formatMemoryMiB(headroom.remainingMemoryMiB)} remaining`
-    : `${formatMemoryMiB(Math.abs(headroom.remainingMemoryMiB))} over pod maximum`;
+    : `${formatMemoryMiB(Math.abs(headroom.remainingMemoryMiB))} above Bunny's maximum`;
 
   return <div className="grid gap-3">
     <div className="grid gap-2 rounded-md border border-[var(--border)] bg-[var(--surface)] p-3 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <strong>Pod resource headroom ({headroom.containerCount} {headroom.containerCount === 1 ? "container" : "containers"})</strong>
+        <strong>Total runner resources ({headroom.containerCount} {headroom.containerCount === 1 ? "service" : "services"})</strong>
         <span className={`badge ${headroom.overLimit ? "critical" : "good"}`}>
-          {headroom.overLimit ? "Exceeds pod maximum" : "Within pod maximum"}
+          {headroom.overLimit ? "Above Bunny's maximum" : "Within Bunny's maximum"}
         </span>
       </div>
       <dl className="price-list">
         <div>
-          <dt>Total pod CPU</dt>
+          <dt>Total CPU</dt>
           <dd>
             {formatCores(headroom.totalCpuMillis / 1_000)} / {formatCores(headroom.maxCpuMillis / 1_000)}
             <span className="muted font-normal"> · {remainingCpuLabel}</span>
           </dd>
         </div>
         <div>
-          <dt>Total pod memory</dt>
+          <dt>Total memory</dt>
           <dd>
             {formatMemoryMiB(headroom.totalMemoryMiB)} / {formatMemoryMiB(headroom.maxMemoryMiB)}
             <span className="muted font-normal"> · {remainingMemLabel}</span>
@@ -169,7 +169,7 @@ export function PoolLayoutFields({
         <div>
           <dt>Temporary disk</dt>
           <dd>
-            {headroom.ephemeralPerContainerGiB} GiB per container (fixed, wiped on replacement; smaller than GitHub&apos;s 14 GB default)
+            {headroom.ephemeralPerContainerGiB} GB per service (fixed, wiped when the runner stops; smaller than GitHub&apos;s 14 GB default)
           </dd>
         </div>
         <div>
@@ -188,7 +188,7 @@ export function PoolLayoutFields({
 
     <div className="grid gap-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <strong>Optional extra containers (sidecars)</strong>
+        <strong>Optional extra services (sidecars)</strong>
         <div className="flex flex-wrap gap-1.5">
           {postgresTemplate && !extraContainers.some((entry) => entry.name === "postgres") && <Button
             variant="outline"
@@ -207,27 +207,27 @@ export function PoolLayoutFields({
             disabled={disabled || extraContainers.length >= maxExtraContainersPerApp}
             className="!min-h-7 !px-2.5 !py-1 !text-xs"
             onClick={() => onExtraContainersChange([...extraContainers, defaultExtraContainer(extraContainers.length)])}
-          >Add container</Button>
+          >Add service</Button>
         </div>
       </div>
       <p className="muted field-hint">
-        Leave empty for a single-container runner (default). Sidecars share the pod network on <code>localhost</code> and share the pod&apos;s CPU and memory maximum. Sidecar environment values are encrypted at rest and never shown again after saving. Every container must be ready for the runner to be healthy.
+        Leave empty for a runner on its own (default). Sidecars share the network on <code>localhost</code> and share the runner&apos;s CPU and memory maximum. Sidecar environment values are encrypted at rest and never shown again after saving. Every service must be ready for the runner to be healthy.
       </p>
       {extraContainers.map((container, index) => {
         const keptKeys = container.keepEnvironmentKeys ?? [];
         const lookup = digestStatus[index];
         return <fieldset className="form-group" key={`${container.name}-${index}`} disabled={disabled}>
-          <legend>Extra container {index + 1}: {container.name || "unnamed"}</legend>
+          <legend>Extra service {index + 1}: {container.name || "unnamed"}</legend>
           <div className="form-grid">
-            <label className="field">Container name
+            <label className="field">Service name
               <input name={`extraName${index}`} value={container.name} required
                 onChange={(event) => updateContainer(index, { name: event.target.value })} />
             </label>
-            <label className="field">Registry ID
+            <label className="field">Image registry
               <input name={`extraRegistry${index}`} value={container.registryId} required
                 onChange={(event) => updateContainer(index, { registryId: event.target.value })} />
             </label>
-            <label className="field">Image namespace
+            <label className="field">Image owner
               <input name={`extraNamespace${index}`} value={container.image.namespace} required
                 onChange={(event) => updateContainer(index, { image: { ...container.image, namespace: event.target.value } })} />
             </label>
@@ -235,18 +235,18 @@ export function PoolLayoutFields({
               <input name={`extraImageName${index}`} value={container.image.name} required
                 onChange={(event) => updateContainer(index, { image: { ...container.image, name: event.target.value } })} />
             </label>
-            <label className="field">Image tag
+            <label className="field">Image version name
               <input name={`extraTag${index}`} value={container.image.tag} required
                 onChange={(event) => updateContainer(index, { image: { ...container.image, tag: event.target.value } })} />
             </label>
-            <label className="field">Linux AMD64 digest
+            <label className="field">Exact image version (Linux AMD64)
               <div className="flex flex-wrap gap-1.5">
                 <input name={`extraDigest${index}`} value={container.image.digest} placeholder="sha256:..." required
                   onChange={(event) => updateContainer(index, { image: { ...container.image, digest: event.target.value } })} />
                 <Button variant="outline" className="!min-h-7 !px-2.5 !py-1 !text-xs"
                   disabled={disabled || lookup?.state === "loading"}
                   onClick={() => void resolveDigestFor(index)}>
-                  {lookup?.state === "loading" ? "Looking up…" : "Look up digest"}
+                  {lookup?.state === "loading" ? "Looking up…" : "Look up exact version"}
                 </Button>
               </div>
               {lookup?.message && <span className={lookup.state === "error" ? "field-error" : "muted field-hint"}>{lookup.message}</span>}
@@ -259,14 +259,14 @@ export function PoolLayoutFields({
                   updateContainer(index, { cpuMillis: Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed * 1_000) : 0 });
                 }} />
             </label>
-            <label className="field">Memory share (MiB)
+            <label className="field">Memory share (MB)
               <input name={`extraMemory${index}`} type="number" min={1} max={Math.floor(ceiling.memoryBytes / (2 ** 20))} step={1}
                 value={container.memoryMiB}
                 onChange={(event) => updateContainer(index, { memoryMiB: Number(event.target.value) })} />
             </label>
             <div className="field">
               <span>Temporary disk</span>
-              <span className="muted field-hint">{ephemeralStorageLimitGiB} GiB (fixed per container)</span>
+              <span className="muted field-hint">{ephemeralStorageLimitGiB} GB (fixed per service)</span>
             </div>
             <label className="field">Readiness probe port (optional)
               <input name={`extraProbePort${index}`} type="number" min={1} max={65_535} step={1}
@@ -312,7 +312,7 @@ export function PoolLayoutFields({
             </div>
           </div>
           <Button variant="destructive" onClick={() => onExtraContainersChange(extraContainers.filter((_, idx) => idx !== index))}>
-            Remove container
+            Remove service
           </Button>
         </fieldset>;
       })}

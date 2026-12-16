@@ -1,6 +1,7 @@
 import { QueryObserver } from "@tanstack/react-query";
 import { useMemo, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { shellLabels } from "./dashboard-labels.ts";
 import { dashboardHref } from "./dashboard-navigation.ts";
 import { bytes, count, formatDuration } from "./fleet-model.ts";
 import { Badge, formatUsage, LocalTime, useSecondClock } from "./fleet-view.tsx";
@@ -22,6 +23,7 @@ import { fetchJson, queries } from "./queries.ts";
 import { failure, formatFailure, send, type FailureBody } from "./settings.ts";
 import { Button } from "./ui/button.tsx";
 import { Card, CardTitle } from "./ui/card.tsx";
+import { MissingDash } from "./ui/info-tip.tsx";
 
 export type JobIconName =
   | "cancel"
@@ -214,13 +216,13 @@ function sessionForSend(session: JobsSession) {
 }
 
 const waitThresholdChoices = [
-  { seconds: 60, label: "1m" },
-  { seconds: 120, label: "2m" },
-  { seconds: 300, label: "5m" },
-  { seconds: 600, label: "10m" },
-  { seconds: 900, label: "15m" },
-  { seconds: 1_800, label: "30m" },
-  { seconds: 3_600, label: "1h" },
+  { seconds: 60, label: "1 min" },
+  { seconds: 120, label: "2 min" },
+  { seconds: 300, label: "5 min" },
+  { seconds: 600, label: "10 min" },
+  { seconds: 900, label: "15 min" },
+  { seconds: 1_800, label: "30 min" },
+  { seconds: 3_600, label: "1 h" },
 ] as const;
 
 function PoolQueueCard({
@@ -248,7 +250,7 @@ function PoolQueueCard({
   const thresholdBusy = busyKey === `threshold:${pool.poolId}`;
   const startDisabled = !canScale || !pool.canStartRunner || busyKey !== null;
   const startTooltip = !writesEnabled
-    ? "Provider writes are off"
+    ? shellLabels.writesOff
     : !canManagePoolJobs(session, pool.poolId, "scale")
       ? "Manager access required to start a runner"
       : !pool.canStartRunner
@@ -368,7 +370,7 @@ export function JobsPanel({
     try {
       await task();
     } catch {
-      setFeedback({ message: "Could not reach the manager to complete that action.", tone: "error" });
+      setFeedback({ message: "MagicKites didn't respond. Try that action again.", tone: "error" });
     } finally {
       setBusyKey(null);
     }
@@ -558,7 +560,7 @@ export function JobsPanel({
   function requestCancelAndReplace(job: RunningJobView) {
     setConfirmation({
       title: `Cancel job and replace runner ${job.runnerName ?? ""}?`,
-      description: `This cancels "${job.label}" in Buildkite and starts replacing runner ${job.runnerName ?? job.runnerId ?? ""} with a fresh container.`,
+      description: `This cancels "${job.label}" in Buildkite and starts replacing runner ${job.runnerName ?? job.runnerId ?? ""} with a fresh runner.`,
       confirmLabel: "Cancel & replace runner",
       tone: "danger",
       execute: () => executeCancelAndReplace(job),
@@ -597,7 +599,7 @@ export function JobsPanel({
             {pool.poolName} <span className="pill-count">{count(pool.runningCount + pool.queueDepth)}</span>
           </button>)}
       </div>
-      {!data.writesEnabled && <Badge tone="attention" label="Provider writes are off" />}
+      {!data.writesEnabled && <Badge tone="attention" label={shellLabels.writesOff} title={shellLabels.writesOffTooltip} />}
     </div>
 
     {feedback && <p className="notice" data-tone={feedback.tone} role="status">{feedback.message}</p>}
@@ -674,7 +676,7 @@ export function JobsPanel({
                     {job.poolId
                       ? <a href={dashboardHref({ section: "pools", poolId: job.poolId })}>{job.poolName ?? job.poolId}</a>
                       : <span className="muted">Unmatched</span>}
-                    <small className="muted">{job.runnerName ?? job.agentName ?? "Runner unknown"}</small>
+                    <small className="muted">{job.runnerName ?? job.agentName ?? <MissingDash reason="Buildkite didn't report a runner" />}</small>
                   </div>
                 </td>
                 <td>
@@ -685,9 +687,9 @@ export function JobsPanel({
                 </td>
                 <td>
                   {usage ? <div className="job-usage-cell">
-                    <small>RAM: {formatUsage(usage.memoryBytes, usage.memoryLimitBytes, bytes)}</small>
+                    <small>Memory: {formatUsage(usage.memoryBytes, usage.memoryLimitBytes, bytes)}</small>
                     <small>Disk: {formatUsage(usage.diskBytes, usage.diskLimitBytes, bytes)}</small>
-                  </div> : <span className="muted">Unavailable</span>}
+                  </div> : <MissingDash reason="Runner usage isn't available right now" />}
                 </td>
                 <td>
                   <div className="job-actions-cell">
@@ -709,7 +711,7 @@ export function JobsPanel({
                     <IconButton
                       icon="replace"
                       label={`Cancel ${job.label} and replace runner ${job.runnerName ?? ""}`.trim()}
-                      tooltip={canReplace ? "Cancel job and replace runner" : "Requires runner replacement access and verified retirement checks"}
+                      tooltip={canReplace ? "Cancel job and replace runner" : "Requires runner replacement access and verified safety checks"}
                       tone="danger"
                       disabled={!canReplace || busyKey !== null}
                       busy={busyKey === `replace:${job.id}`}
@@ -892,7 +894,7 @@ export function JobsPanel({
                           tone={job.state === "canceled" ? "attention" : "critical"}
                         />
                       </td>
-                      <td>{job.failureReason ?? "Unknown failure"}</td>
+                      <td>{job.failureReason ?? <MissingDash reason="Buildkite didn't report a failure reason" />}</td>
                       <td><LocalTime value={job.finishedAt} /></td>
                       <td>
                         <div className="job-actions-cell">

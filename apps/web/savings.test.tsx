@@ -27,13 +27,13 @@ test("only an observed pool mounts the sizing query, even when the runner list i
   expect(paused).not.toContain("Insufficient");
   expect(queries.getQueryState(queryKey)).toBeUndefined();
 
-  expect(render([])).toContain("Reading runner peaks");
+  expect(render([])).toContain("Loading runner usage");
   expect(queries.getQueryState(queryKey)).toBeDefined();
   queries.setQueryData(queryKey, empty);
   const observed = render([]);
-  expect(observed).toContain("Insufficient CPU samples");
-  expect(observed).toContain("Insufficient memory samples");
-  expect(observed).not.toContain("retired runners");
+  expect(observed).toContain("Not enough CPU readings yet");
+  expect(observed).toContain("Not enough memory readings yet");
+  expect(observed).not.toContain("finished runners");
 });
 
 test("historical peaks and retry are available only while the pool is observed", async () => {
@@ -54,13 +54,13 @@ test("historical peaks and retry are available only while the pool is observed",
   expect(paused).not.toContain("Retry");
   const observed = render([]);
   expect(observed).toContain("Retry");
-  expect(observed).toContain("peaks from retired runners");
-  expect(observed).toContain("CPU peaked at 1000 mCPU");
-  expect(observed).toContain("Insufficient memory samples");
+  expect(observed).toContain("peaks from finished runners");
+  expect(observed).toContain("CPU peaked at 1 core");
+  expect(observed).toContain("Not enough memory readings yet");
 });
 
-test("ephemeral pools with sparse samples or seriesLimited still size with partial confidence and job telemetry guardrails", () => {
-  // Sparse ephemeral runner (only 2 intervals) + seriesLimited -> still renders recommendation with Partial badge.
+test("ephemeral pools with sparse samples or seriesLimited still size with low confidence and job telemetry guardrails", () => {
+  // Sparse ephemeral runner (only 2 intervals) + seriesLimited -> still renders recommendation with Low confidence badge.
   const sparsePeak = {
     from: 0, to: 2, width: 1, rateCardMissing: false, previous: null, events: [], moreEvents: false,
     current: [{ id: "ephemeral-1", label: "Ephemeral", points: [{ at: 0, value: 0.8, samples: 1 }, { at: 1, value: 1.0, samples: 1 }] }],
@@ -79,21 +79,21 @@ test("ephemeral pools with sparse samples or seriesLimited still size with parti
   const riskyHtml = renderToStaticMarkup(
     <RunnerSizing poolId="pool-a" runners={[]} resourceLimits={{ cpuMillis: 2000, memoryMiB: 2048 }} jobInsights={insights} />,
   );
-  expect(riskyHtml).toContain("Partial · 2 buckets · 5 jobs");
-  expect(riskyHtml).toContain("OOM risk");
-  expect(riskyHtml).toContain("Do not shrink memory");
-  expect(riskyHtml).toContain("CPU throttling detected");
+  expect(riskyHtml).toContain("Low confidence · 2 readings · 5 jobs");
+  expect(riskyHtml).toContain("Memory may run out");
+  expect(riskyHtml).toContain("Don&#x27;t shrink memory");
+  expect(riskyHtml).toContain("CPU is the limit");
   expect(riskyHtml).toContain("Consider raising CPU");
 
-  // When already at Bunny pod ceiling, renders ceiling-specific guidance instead of suggesting raising to the same value.
+  // When already at Bunny runner ceiling, renders ceiling-specific guidance instead of suggesting raising to the same value.
   const ceilingHtml = renderToStaticMarkup(
     <RunnerSizing poolId="pool-a" runners={[]} podCeiling={{ cpuMillis: 4000, memoryBytes: 8 * 1024 ** 3 }} jobInsights={insights} />,
   );
-  expect(ceilingHtml).toContain("Already at the Bunny pod maximum CPU");
-  expect(ceilingHtml).toContain("Already at the Bunny pod maximum memory");
+  expect(ceilingHtml).toContain("Already at Bunny&#x27;s maximum CPU");
+  expect(ceilingHtml).toContain("Already at Bunny&#x27;s maximum memory");
   expect(ceilingHtml).not.toContain("Consider raising CPU");
 
-  // Clean telemetry on an over-provisioned pool shows headroom and estimated monthly savings from Bunny metric buckets.
+  // Clean telemetry on an over-provisioned pool shows spare capacity and estimated monthly savings.
   const cleanHtml = renderToStaticMarkup(
     <RunnerSizing
       poolId="pool-a"
@@ -103,9 +103,9 @@ test("ephemeral pools with sparse samples or seriesLimited still size with parti
       monthlyRunnerHours={100}
     />,
   );
-  expect(cleanHtml).toContain("Partial · 2 buckets");
-  expect(cleanHtml).toContain("75% headroom");
-  expect(cleanHtml).toContain("Estimated envelope reduction");
+  expect(cleanHtml).toContain("Low confidence · 2 readings");
+  expect(cleanHtml).toContain("75% spare");
+  expect(cleanHtml).toContain("You could save up to");
 });
 
 test("PoolEfficiencyLeaderboard renders plain-language scale-to-zero action only on eligible idle-waste pools", () => {
@@ -140,7 +140,7 @@ test("PoolEfficiencyLeaderboard renders plain-language scale-to-zero action only
       openSettings={() => {}}
     />,
   );
-  expect(html).toContain("Pool efficiency leaderboard");
+  expect(html).toContain("Pools ranked by idle cost (last 7 days)");
   expect(html.toLowerCase()).not.toContain("economy");
   expect(html.indexOf("Idle Pool")).toBeLessThan(html.indexOf("Lean Pool"));
   expect(html).toContain("75% idle");
@@ -313,7 +313,7 @@ test("buildTransferDonutOptions uses theme palette tokens for donut slices and t
   );
   expect(donutHtml).toContain('class="transfer-donut-chart"');
   expect(donutHtml).toContain('role="img"');
-  expect(donutHtml).toContain('aria-label="Outbound transfer by pricing region: 12.4 GB total. Europe and North America 10 GB (81%), Asia and Oceania 2.4 GB (19%)"');
+  expect(donutHtml).toContain('aria-label="Data sent out by pricing region: 12.4 GB total. Europe and North America 10 GB (81%), Asia and Oceania 2.4 GB (19%)"');
   expect(donutHtml).toContain("<strong>12.4 GB</strong>");
 });
 
@@ -325,11 +325,11 @@ test("RegionalTransferCard renders compact empty and low-traffic states with dyn
       savedEgressMicrodollarsPerGb: null,
     })} />,
   );
-  expect(emptyHtml).toContain("Regional transfer comparison");
+  expect(emptyHtml).toContain("Data sent out, by region");
   expect(emptyHtml).toContain('data-state="empty"');
   expect(emptyHtml).toContain("0 MB");
-  expect(emptyHtml).toContain("No outbound transfer recorded this month yet.");
-  expect(emptyHtml).toContain("Using built-in Bunny regional egress rates.");
+  expect(emptyHtml).toContain("No data sent out recorded this month yet.");
+  expect(emptyHtml).toContain("Using Bunny&#x27;s standard regional prices.");
   expect(emptyHtml).not.toContain("transfer-donut-chart");
   expect(emptyHtml).not.toContain("Loading chart");
   expect(emptyHtml).not.toContain("transfer-rates-table");
@@ -393,11 +393,11 @@ test("RegionalTransferCard renders month-to-date labels, lazy donut slot, keyboa
     })} />,
   );
   expect(multiHtml).toContain("12.4 GB");
-  expect(multiHtml).toContain("outbound so far");
-  expect(multiHtml).toContain("Outbound traffic by region");
+  expect(multiHtml).toContain("sent out so far");
+  expect(multiHtml).toContain("Data sent out by region");
   expect(multiHtml).toContain("(DE, NY)");
   expect(multiHtml).toContain("(SG)");
-  expect(multiHtml).toContain("Per-region rate comparison");
+  expect(multiHtml).toContain("Price comparison by region");
   expect(multiHtml).toContain("Est. cost to date");
   expect(multiHtml).not.toContain("Est. month cost");
   expect(multiHtml).not.toContain("/mo");
@@ -447,7 +447,7 @@ test("Savings page wires regional transfer card from usage data for both zero an
   try {
     queries.setQueryData(usageKey, baseUsage(0, []));
     const zeroHtml = renderToStaticMarkup(<Savings pools={[]} />);
-    expect(zeroHtml).toContain("Regional transfer comparison");
+    expect(zeroHtml).toContain("Data sent out, by region");
     expect(zeroHtml).toContain('data-state="empty"');
     expect(zeroHtml).toContain("0 MB");
 

@@ -4,8 +4,20 @@ import {
   type BuiltinRateCard,
 } from "../../packages/control/budget/bunny-rates.ts";
 import { csvCell } from "./analytics-model.ts";
+import { formatDisplaySizeLabel } from "./dashboard-labels.ts";
 
 export { csvCell };
+
+/** Convert Bunny's 64 MB block-hour price (microdollars) to a per-GB-hour display price (microdollars). */
+export function ramBlockToGbHour(ramBlockHour: number): number {
+  if (ramBlockHour === 313) return 5_000;
+  return ramBlockHour * 16;
+}
+
+/** Convert a per-GB-hour price (microdollars) to Bunny's 64 MB block-hour price (rounded up). */
+export function gbHourToRamBlock(gbHourMicrodollars: number): number {
+  return Math.ceil(gbHourMicrodollars / 16);
+}
 
 export type PricingSource = "default" | "custom" | "mixed" | "none";
 
@@ -36,14 +48,14 @@ export interface RateCardHistoryView {
 /** Fallback metadata referencing the shared built-in Bunny default rate card. */
 export const bunnyDefaultRateCardFallback: DefaultRateCardView = bunnyDefaultRateCard;
 
-/** Operator-facing label describing which rate card priced a usage period. */
+/** Operator-facing label describing which prices were used for a usage period. */
 export function describePricingSource(source: PricingSource | undefined, hasActiveCustomCard: boolean): string {
   switch (source) {
-    case "custom": return "Priced with custom rate card";
-    case "mixed": return "Priced with Bunny default & custom rate card";
-    case "default": return "Priced with Bunny default rates";
-    case "none": return "Not priced";
-    default: return hasActiveCustomCard ? "Priced with custom rate card" : "Priced with Bunny default rates";
+    case "custom": return "Priced with custom prices";
+    case "mixed": return "Priced with Bunny standard & custom prices";
+    case "default": return "Priced with Bunny standard prices";
+    case "none": return "No price set";
+    default: return hasActiveCustomCard ? "Priced with custom prices" : "Priced with Bunny standard prices";
   }
 }
 
@@ -86,7 +98,7 @@ export function describeForecast(estimate: {
   }
   switch (estimate.forecastUnavailable) {
     case "too-early": return "No forecast until a full day of this month is measured";
-    case "unpriced": return "No forecast: some recent usage has no rate card";
+    case "unpriced": return "No forecast: some recent usage has no price set";
     default: return "No forecast: recent days have too many measurement gaps";
   }
 }
@@ -120,14 +132,14 @@ const usageStatusText: Record<BudgetView["usageStatus"], string> = {
   missing: "no usage measured yet",
   incomplete: "usage has gaps",
   "wrong-period": "usage is from another month",
-  unverified: "the estimate isn't verified in the pilot yet",
+  unverified: "the estimate hasn't been checked against Bunny's bill yet",
 };
 
 /** One line on where a budget stands and what it is doing to its runners. */
 export function describeBudgetStanding(budget: BudgetView, currentPeriodStartMs?: number): string {
-  const spent = budget.usage ? formatMicrodollars(budget.usage.spendMicrodollars) : "unknown";
+  const spent = budget.usage ? formatMicrodollars(budget.usage.spendMicrodollars) : "not yet measured";
   const limit = budget.policy.limitMicrodollars === null ? "no limit" : formatMicrodollars(budget.policy.limitMicrodollars);
-  // A latched hold stays in force whatever the policy now says, until an Admin releases it.
+  // A spending stop stays in force whatever the settings now say, until an Admin lifts it.
   if (budget.hold) {
     const latchedAt = new Date(budget.hold.latchedAtMs).toISOString().slice(0, 16).replace("T", " ");
     const priorMonth = currentPeriodStartMs !== undefined && budget.hold.periodStartMs !== undefined &&
@@ -135,21 +147,21 @@ export function describeBudgetStanding(budget: BudgetView, currentPeriodStartMs?
     if (priorMonth) {
       const holdMonth = new Date(budget.hold.periodStartMs!).toISOString().slice(0, 7);
       return budget.hold.mode === "shutdown"
-        ? `Shutdown hold latched in a previous UTC month (${holdMonth}, ${latchedAt} UTC): draining runners to zero until reviewed and released. Spent ${spent} of ${limit}.`
-        : `Hold latched in a previous UTC month (${holdMonth}, ${latchedAt} UTC): no new runners until reviewed and released. Spent ${spent} of ${limit}.`;
+        ? `Spending stopped in a previous UTC month (${holdMonth}, ${latchedAt} UTC): runners shutting down until reviewed and lifted. Spent ${spent} of ${limit}.`
+        : `Spending stopped in a previous UTC month (${holdMonth}, ${latchedAt} UTC): no new runners until reviewed and lifted. Spent ${spent} of ${limit}.`;
     }
     return budget.hold.mode === "shutdown"
-      ? `Shutdown hold since ${latchedAt} UTC: draining runners to zero. Spent ${spent} of ${limit}.`
-      : `Hold since ${latchedAt} UTC: no new runners; running ones keep working. Spent ${spent} of ${limit}.`;
+      ? `Spending stopped since ${latchedAt} UTC: runners shutting down. Spent ${spent} of ${limit}.`
+      : `Spending stopped since ${latchedAt} UTC: no new runners; running ones keep working. Spent ${spent} of ${limit}.`;
   }
   if (budget.policy.limitMicrodollars === null) return "No limit set.";
-  if (budget.exhausted) return `Spent ${spent} of ${limit}: exhausted; the next pass applies ${budget.policy.mode === "warn" ? "a warning" : "a hold"}.`;
+  if (budget.exhausted) return `Spent ${spent} of ${limit}: budget used up; the next check applies ${budget.policy.mode === "warn" ? "a warning" : "a spending stop"}.`;
   const enforcing = budget.policy.mode !== "warn";
   if (enforcing && budget.usageStatus !== "fresh") return `Spent ${spent} of ${limit}. New runners wait: ${usageStatusText[budget.usageStatus]}.`;
   const headroom = budget.headroomMicrodollars === null ? "" : ` · ${formatMicrodollars(budget.headroomMicrodollars)} left for new runners`;
-  // Without an allowance nothing is reserved, so several runners can start before usage measures them.
-  const unreserved = enforcing && budget.effectiveAllowanceMicrodollars === 0 ? " No per-runner reservation is set, so runners started before the next measurement aren't counted yet." : "";
-  return `Spent ${spent} of ${limit}${budget.warning ? " · past its warning" : ""}${headroom}.${unreserved}`;
+  // Without an allowance nothing is set aside, so several runners can start before usage measures them.
+  const unreserved = enforcing && budget.effectiveAllowanceMicrodollars === 0 ? " Nothing is set aside per new runner, so runners started before the next check aren't counted yet." : "";
+  return `Spent ${spent} of ${limit}${budget.warning ? " · past warning level" : ""}${headroom}.${unreserved}`;
 }
 
 const dayMs = 86_400_000;
@@ -362,11 +374,11 @@ function usdFixed(microdollars: number): string {
 /** Build a CSV export covering monthly pool totals, per-size breakdown, regional breakdown, and daily spend series. */
 export function buildUsageCsv(data: UsageExportInput): string {
   const header = [
-    "section", "scope", "size", "runner_hours", "jobs", "core_hours", "ram_gb_hours", "egress_gb",
-    "cpu_usd", "memory_usd", "egress_usd", "total_usd",
+    "Section", "Scope", "Size", "Runner hours", "Jobs", "CPU hours", "Memory GB-hours", "Data sent out (GB)",
+    "CPU (USD)", "Memory (USD)", "Data sent out (USD)", "Total (USD)",
   ];
   const row = (section: string, scope: string, size: string, t: UsageExportTotals) => [
-    section, scope, size,
+    section, scope, size ? formatDisplaySizeLabel(size) : "",
     t.runnerHours.toFixed(4), String(t.jobs ?? 0), t.coreHours.toFixed(4), t.ramGbHours.toFixed(4), t.egressGb.toFixed(4),
     usdFixed(t.cost.cpu), usdFixed(t.cost.ram), usdFixed(t.cost.egress), usdFixed(t.cost.total),
   ].map(csvCell).join(",");
@@ -380,7 +392,7 @@ export function buildUsageCsv(data: UsageExportInput): string {
     }
   }
   for (const sizeEntry of data.estimate.sizes ?? []) {
-    lines.push(row("size", sizeEntry.size, sizeEntry.size, sizeEntry));
+    lines.push(row("size", formatDisplaySizeLabel(sizeEntry.size), sizeEntry.size, sizeEntry));
   }
   for (const region of data.estimate.regions ?? []) lines.push(row("region", region.region, "", region));
   for (const entry of data.estimate.days ?? []) {

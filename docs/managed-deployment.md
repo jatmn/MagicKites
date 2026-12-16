@@ -517,27 +517,27 @@ verified so the pool can drain. If the pool is on, choose **Turn pool off**.
 Wait for the pool to empty. Saving requires all operations for the pool to
 finish and any pending effects on Bunny or Buildkite to be confirmed.
 
-Save the new limits in **Runner configuration**. If the save is blocked,
-check **Activity** for recent pool operations marked **in progress** or
-**still being confirmed**. After saving, choose **Turn pool on** only if you
-turned the pool off for this update. This returns the pool to its saved
-scaling policy.
+Save the new limits in **Runner setup**. If the save is blocked,
+check **Activity** for recent pool actions marked **in progress** or
+**still being confirmed**. After saving, turn the pool back on only if you
+turned it off for this update. This returns the pool to its saved
+scaling settings.
 
-An override applies to the numeric slot in the runner name and carries forward
-when that slot is reused. Each blank override field inherits the pool default.
-A blank pool default leaves that resource governed by Bunny's per-pod maximum.
+Per-runner limits apply to the **Runner number** in the runner name and carry forward
+when that number is reused. Leave a field blank to use the pool limit.
+Leave the pool limit blank to use Bunny's maximum for that resource.
 
-Bunny provides a fixed maximum per pod. It is normally **8 cores and 32 GiB**
-and is **1 core and 4 GiB** on trial accounts, plus a fixed **10 GiB**
-temporary disk per container (wiped on replacement; smaller than GitHub's 14 GB
-default). For each resource, the manager keeps the last verified account
-maximum through read failures and uses an observed app allocation only until it
+Bunny provides a fixed maximum per runner. It is normally **8 cores and 32 GB**
+and is **1 core and 4 GB** on trial accounts, plus a fixed **10 GB**
+temporary disk per service (wiped when the runner stops; smaller than GitHub's 14 GB
+default). For each resource, MagicKites keeps the last verified account
+maximum through read failures and uses a live app allocation only until it
 verifies the account maximum. Without either value, the trial allowance is the
 validation maximum. All saved, new, and edited limits—summed across the primary
-`runner` container and any optional extra containers—must fit that active
+runner and any optional extra services—must fit that active
 maximum; there is no grandfather bypass for previously saved over-limit pools.
-If an existing saved pool exceeds the active per-pod maximum, Fleet and Runner
-configuration flag it and the engine refuses to create new runners until the
+If an existing saved pool exceeds Bunny's maximum, Fleet and **Runner
+setup** flag it and MagicKites refuses to create new runners until the
 limits are lowered and saved. Fleet shows observed pod usage, per-container
 status and restarts, the settings resolved at runner launch, and the Bunny pod
 maximum. Pod readings use the app overview's allocation when available, and
@@ -600,8 +600,8 @@ MagicKites uses one operator-facing name for each capacity and resource limit:
 | **Maximum runners right now** | Pool (Manager or Admin) | Temporary day-to-day cap on live runners in the pool. Cannot exceed the pool's **Maximum runners**. |
 | **Fleet maximum runners** | Installation (Admin) | Hard cap on total runners across all managed pools combined. |
 | **Bunny application quota** | Installation (Admin) | Total Bunny Magic Containers apps allowed in the account, including the manager and any non-runner apps. |
-| **Maximum CPU** | Pool default or runner slot | Per-runner CPU limit in cores (0.001-core increments), up to Bunny's per-pod maximum CPU (normally 8 cores, or 1 core on trial accounts). |
-| **Maximum memory** | Pool default or runner slot | Per-runner memory limit in whole MiB, up to Bunny's per-pod maximum memory (normally 32 GiB, or 4 GiB on trial accounts). |
+| **Maximum CPU** | Pool default or runner number | Per-runner CPU limit in cores (0.001-core increments), up to Bunny's maximum CPU (normally 8 cores, or 1 core on trial accounts). |
+| **Maximum memory** | Pool default or runner number | Per-runner memory limit in whole MB, up to Bunny's maximum memory (normally 32 GB, or 4 GB on trial accounts). |
 
 ## Validate retirement after the first smoke build
 
@@ -623,7 +623,7 @@ stream latency, in the [pilot record](../buildkite-magic-containers-plan.md#pilo
 
 ## Scale an idle queue to zero
 
-For a dedicated self-hosted queue that can tolerate cold starts, choose **Queue · scale to zero**
+For a dedicated self-hosted queue that can tolerate cold starts, choose **Follow waiting jobs, down to zero**
 in Setup or the pool’s scaling settings. While a pool uses Queue mode, no other unarchived
 pool can use the same Buildkite queue. If existing pools share it, automatic queue scaling
 holds the current count and raises an Activity warning. Move the other pools to separate
@@ -649,13 +649,13 @@ RAM in hourly 64 MB blocks including overhead. Removing a runner saves its futur
 usage, not its full CPU allocation. A continuously idle 512 MB workload for 720 hours
 at $0.005 per GB-hour would cost about $1.80 in RAM alone (eight blocks at $0.005/16).
 Weigh that against extra downloads, cache misses and queue delays. The manager stays on.
-The dashboard estimates runner costs and uses one egress rate across regions. Check the
-actual account bill, especially when outbound traffic crosses pricing zones. Use
-**Savings** to compare idle spend, egress pricing, and per-runner sizing observations,
-switch pools with observed idle waste to **Scale to zero when idle** (after 2 min idle)
-directly from the pool efficiency leaderboard, and preview scale-to-zero (2 min idle),
-**Balanced**, **Performance**, and **Scheduled** drafts under **Settings → Scaling**
-before applying policy changes.
+The dashboard estimates runner costs under **Costs** and uses Bunny's standard regional prices (or your custom price across regions). Check the
+actual account bill, especially when data sent out crosses pricing zones. Use
+**Savings** to compare idle costs, **Data sent out, by region** pricing, and per-runner sizing suggestions,
+switch pools with idle cost to **Scale to zero when idle** (after 2 min idle)
+directly from **Pools ranked by idle cost (last 7 days)**, and preview **Scale to zero · 2 min idle**,
+**Scale to zero · tuned to your jobs**, **Keep 1 runner ready**, and **Working hours** presets under **Settings → Scaling**
+before saving changes.
 
 ## Pilot an upgrade and rollback
 
@@ -689,10 +689,10 @@ before applying policy changes.
    pipeline uses SSH deploy-key checkout, authorize it in the secret's access
    policy and add `checkout.ssh_secret` to the upload and smoke steps.
    [Manager setup reference](../apps/manager/server/README.md)
-4. Sign in as a pool Admin. The dashboard offers discovered releases for
-   upgrades. For an unpublished image, open **Releases**, enter the second
-   image's version and Linux AMD64 digest in the pool's release form, and
-   choose **Set release**. The form starts with the pool's current release
+4. Sign in as a pool Admin. The dashboard offers discovered versions for
+   updates. For an unpublished image, open **Releases**, enter the second
+   image's **Version** and **Image ID (digest), Linux AMD64** in the pool's version form, and
+   choose **Set version**. The form starts with the pool's current version
    and keeps the create-first path.
 5. Follow the operation in Activity. Confirm that the new runner registers
    and passes the smoke job before the old one retires. Use the

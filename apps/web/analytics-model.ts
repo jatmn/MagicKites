@@ -38,11 +38,11 @@ export function formatDurationSeconds(seconds: number | null | undefined): strin
   if (seconds < 3600) {
     const mins = Math.floor(seconds / 60);
     const secs = Math.round(seconds % 60);
-    return secs === 60 ? `${mins + 1}m` : secs === 0 ? `${mins}m` : `${mins}m ${secs}s`;
+    return secs === 60 ? `${mins + 1} min` : secs === 0 ? `${mins} min` : `${mins} min ${secs} s`;
   }
   const hrs = Math.floor(seconds / 3600);
   const mins = Math.round((seconds % 3600) / 60);
-  return mins === 60 ? `${hrs + 1}h` : mins === 0 ? `${hrs}h` : `${hrs}h ${mins}m`;
+  return mins === 60 ? `${hrs + 1} h` : mins === 0 ? `${hrs} h` : `${hrs} h ${mins} min`;
 }
 
 export function formatDurationPair(

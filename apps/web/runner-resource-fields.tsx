@@ -3,11 +3,13 @@ import {
   bytesPerMiB, ephemeralStorageLimitGiB, invalidRunnerLimit,
   type PodResourceCeiling, type PoolExtraContainer, type RunnerResourceLimits,
 } from "../../packages/control/store/runner-resources.ts";
+import { resourceFieldLabels } from "./dashboard-labels.ts";
 import {
   computeResourceEnvelope, defaultMemoryMiBForCpu, formatMemoryMiB, parseCpuCores, parseMemoryMiB, runnerSizePresets,
   type ResourceEnvelopeSummary, type ResourcePreset,
 } from "./runner-presets.ts";
 import { Button } from "./ui/button.tsx";
+import { InfoTip } from "./ui/info-tip.tsx";
 
 export {
   computeResourceEnvelope, formatMemoryMiB, runnerSizePresets,
@@ -86,41 +88,41 @@ export function ResourceLimitFields({ ceiling, limits, prefix, errors = {}, maxR
     ? defaultMemoryMiBForCpu(parsedCpu, ceiling)
     : null;
   const memoryPlaceholder = isOverride
-    ? "Inherit pool limit"
+    ? "Use pool limit"
     : legacyCpuOnlyUnchanged
-      ? "Pod maximum (unset)"
+      ? "Bunny's maximum (not set)"
       : cpuMemoryDefault
-        ? `${cpuMemoryDefault.memoryMiB} (4 GiB/vCPU default)`
-        : "4 GiB/vCPU if CPU set";
+        ? `${cpuMemoryDefault.memoryMiB} (4 GB/core default)`
+        : "4 GB/core if CPU set";
   const emptyOverride = isOverride && cpuText.trim() === "" && memoryText.trim() === "";
-  const sizingBadge = envelope.sizing === "invalid" ? { tone: "critical", label: "Invalid limit" }
+  const sizingBadge = envelope.sizing === "invalid" ? { tone: "critical", label: resourceFieldLabels.invalidLimit }
     : emptyOverride ? { tone: "attention", label: "Set at least one limit" }
-    : envelope.sizing === "above-ceiling" ? { tone: "critical", label: "Exceeds pod maximum" }
-    : envelope.sizing === "near-ceiling" ? { tone: "attention", label: "Near pod maximum" }
-    : { tone: "good", label: "Right-sized" };
-  const cpuOrigin = envelope.cpuSource === "pool" ? " (inherited from pool)"
-    : envelope.cpuSource === "ceiling" ? (isOverride ? " (inherited from pool)" : " (pod maximum)") : "";
-  const memoryOrigin = envelope.memorySource === "pool" ? " (inherited from pool)"
+    : envelope.sizing === "above-ceiling" ? { tone: "critical", label: resourceFieldLabels.aboveMax }
+    : envelope.sizing === "near-ceiling" ? { tone: "attention", label: resourceFieldLabels.closeToMax }
+    : { tone: "good", label: resourceFieldLabels.goodSize };
+  const cpuOrigin = envelope.cpuSource === "pool" ? " (from pool)"
+    : envelope.cpuSource === "ceiling" ? (isOverride ? " (from pool)" : " (Bunny's maximum)") : "";
+  const memoryOrigin = envelope.memorySource === "pool" ? " (from pool)"
     : envelope.memorySource === "cpu-default"
-      ? (envelope.memoryDefaultCapped ? " (4 GiB/vCPU, capped to pod maximum)" : " (default 4 GiB/vCPU)")
-    : envelope.memorySource === "ceiling" ? (isOverride ? " (inherited from pool)" : " (pod maximum)") : "";
+      ? (envelope.memoryDefaultCapped ? " (4 GB/core, limited to Bunny's maximum)" : " (default 4 GB/core)")
+    : envelope.memorySource === "ceiling" ? (isOverride ? " (from pool)" : " (Bunny's maximum)") : "";
 
   return <>
-    <label className="field">Maximum CPU (cores)
+    <label className="field">{resourceFieldLabels.cpuLimitCores}
       <LimitInput name={`${prefix}Cpu`} error={errors[`${prefix}Cpu`]} type="number" min={0.001} max={cpuMax} step={0.001}
         value={cpuText} onChange={(event) => updateValues(event.target.value, memoryText)} />
     </label>
-    <label className="field">Maximum memory (MiB)
+    <label className="field">{resourceFieldLabels.memoryLimitMb}
       <LimitInput name={`${prefix}Memory`} error={errors[`${prefix}Memory`]} type="number" min={1} max={memoryMax} step={1}
         placeholder={memoryPlaceholder}
         value={memoryText} onChange={(event) => updateValues(cpuText, event.target.value)} />
     </label>
     <div className="col-span-full grid gap-2 rounded-md border border-[var(--border)] bg-[var(--surface)] p-3 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <strong>Provisioned envelope</strong>
+        <strong>{resourceFieldLabels.resultingSize}</strong>
         <span className={`badge ${sizingBadge.tone}`}>{sizingBadge.label}</span>
       </div>
-      <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Quick resource presets">
+      <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Quick runner sizes">
         {presets.map((preset) => {
           const active = preset.available && cpuText === String(preset.cpuMillis / 1_000) && memoryText === String(preset.memoryMiB);
           return <Button key={preset.id} variant={active ? "default" : "outline"}
@@ -141,32 +143,32 @@ export function ResourceLimitFields({ ceiling, limits, prefix, errors = {}, maxR
         })}
         {!isOverride && (cpuText !== "" || memoryText !== "") && <Button variant="outline"
           className="!min-h-7 !px-2.5 !py-1 !text-xs"
-          onClick={() => updateValues("", "")}>Use pod maximum</Button>}
+          onClick={() => updateValues("", "")}>{resourceFieldLabels.useBunnyMax}</Button>}
       </div>
       <dl className="price-list">
         <div>
-          <dt>Maximum CPU</dt>
+          <dt>{resourceFieldLabels.cpuEachGets}</dt>
           <dd>{envelope.effectiveCpuCores !== null
             ? `${Math.round(envelope.effectiveCpuCores * 1_000) / 1_000} cores${cpuOrigin}`
             : "Invalid"}
-            {envelope.cpuCeilingPercent !== null && <span className="muted font-normal"> · {envelope.cpuCeilingPercent}% of pod maximum CPU</span>}
+            {envelope.cpuCeilingPercent !== null && <span className="muted font-normal"> · {envelope.cpuCeilingPercent}% of Bunny&apos;s maximum CPU</span>}
           </dd>
         </div>
         <div>
-          <dt>Maximum memory</dt>
+          <dt>{resourceFieldLabels.memoryEachGets}</dt>
           <dd>{envelope.effectiveMemoryMiB !== null
-            ? `${envelope.effectiveMemoryMiB} MiB${memoryOrigin}`
+            ? `${formatMemoryMiB(envelope.effectiveMemoryMiB)}${memoryOrigin}`
             : "Invalid"}
-            {envelope.memoryBlocks64MiB !== null && <span className="muted font-normal"> · {envelope.memoryBlocks64MiB} × 64 MiB blocks</span>}
-            {envelope.memoryCeilingPercent !== null && <span className="muted font-normal"> · {envelope.memoryCeilingPercent}% of pod maximum memory</span>}
+            {envelope.memoryBlocks64MiB !== null && <span className="muted font-normal"> · {envelope.memoryBlocks64MiB} × 64 MB blocks</span>}
+            {envelope.memoryCeilingPercent !== null && <span className="muted font-normal"> · {envelope.memoryCeilingPercent}% of Bunny&apos;s maximum memory</span>}
           </dd>
         </div>
         <div>
-          <dt>Temporary disk</dt>
-          <dd>{ephemeralStorageLimitGiB} GiB per container <span className="muted font-normal">(fixed, wiped on replacement; smaller than GitHub&apos;s 14 GB default)</span></dd>
+          <dt>{resourceFieldLabels.tempDiskLabel} <InfoTip text={resourceFieldLabels.tempDiskTooltip} /></dt>
+          <dd>{ephemeralStorageLimitGiB} GB per runner <span className="muted font-normal">(fixed, wiped when the runner stops; smaller than GitHub&apos;s 14 GB default)</span></dd>
         </div>
         {envelope.poolMaxRunners !== null && envelope.poolMaxCpuCores !== null && envelope.poolMaxMemoryMiB !== null && <div>
-          <dt>Pool max envelope ({envelope.poolMaxRunners} {envelope.poolMaxRunners === 1 ? "runner" : "runners"})</dt>
+          <dt>Pool total ({envelope.poolMaxRunners} {envelope.poolMaxRunners === 1 ? "runner" : "runners"})</dt>
           <dd>{envelope.poolMaxCpuCores} cores · {formatMemoryMiB(envelope.poolMaxMemoryMiB)}
             {envelope.poolMaxMemoryBlocks64MiB !== null && <span className="muted font-normal"> ({envelope.poolMaxMemoryBlocks64MiB} blocks)</span>}
           </dd>
@@ -208,7 +210,7 @@ export function readResourceLimits(
     throw Object.assign(new Error(`Enter CPU in increments of 0.001 cores, up to ${ceiling.cpuMillis / 1_000} cores.`), { field: `${prefix}Cpu` });
   }
   if (invalid === "memoryMiB") {
-    throw Object.assign(new Error(`Enter memory as whole MiB, up to ${Math.floor(ceiling.memoryBytes / bytesPerMiB)} MiB.`), { field: `${prefix}Memory` });
+    throw Object.assign(new Error(`Enter memory as whole MB, up to ${Math.floor(ceiling.memoryBytes / bytesPerMiB)} MB.`), { field: `${prefix}Memory` });
   }
   return result;
 }

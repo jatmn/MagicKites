@@ -2,6 +2,7 @@ import { useMemo, useState, useSyncExternalStore } from "react";
 import type { AnalyticsSummary } from "../../packages/metrics/analytics.ts";
 import { countOpenAlerts, type AlertsPayload } from "./activity-model.ts";
 import { commandStripLabels } from "./analytics-labels.ts";
+import { fleetLabels, shellLabels, streamLabels } from "./dashboard-labels.ts";
 import { analyticsNumber, formatDurationSeconds } from "./analytics-model.ts";
 import { dashboardHref, dashboardSections, type DashboardRoute, type FleetPeriod } from "./dashboard-navigation.ts";
 import {
@@ -15,6 +16,7 @@ import { formatWaitSeconds, type PoolQueueSummaryView } from "./jobs-model.ts";
 import { queries } from "./queries.ts";
 import { Button } from "./ui/button.tsx";
 import { Card, CardTitle } from "./ui/card.tsx";
+import { InfoTip } from "./ui/info-tip.tsx";
 
 const navIcons = {
   fleet: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
@@ -71,14 +73,19 @@ export function StreamStatusPill({ mode, updatedAt }: { mode: StreamMode; update
   const elapsed = updatedAt !== null ? Math.max(0, now - updatedAt) : null;
   const stale = elapsed !== null && elapsed > staleThresholdMs;
   const tone = stale ? "stale" : mode;
-  const label = stale ? "Stale"
-    : mode === "sse" ? "Live · SSE"
-    : mode === "reconnecting" ? "Reconnecting…"
-    : "Polling";
+  const label = stale ? streamLabels.outOfDate
+    : mode === "sse" ? streamLabels.live
+    : mode === "reconnecting" ? streamLabels.reconnecting
+    : streamLabels.polling;
+  const modeTooltip = stale ? streamLabels.outOfDateTooltip
+    : mode === "sse" ? streamLabels.liveTooltip
+    : mode === "polling" ? streamLabels.pollingTooltip
+    : undefined;
   const ageText = elapsed === null ? ""
     : elapsed < 2_000 ? "Updated just now"
     : `Updated ${formatDuration(elapsed)} ago`;
-  return <div className="stream-status-wrap" title={updatedAt ? `Last updated at ${timeShort.format(updatedAt)}` : undefined}>
+  const titleParts = [modeTooltip, updatedAt ? `Last updated at ${timeShort.format(updatedAt)}` : undefined].filter(Boolean);
+  return <div className="stream-status-wrap" title={titleParts.length ? titleParts.join(" ") : undefined}>
     <span className={`stream-pill stream-pill-${tone}`} role="status">
       <span className="stream-dot" aria-hidden="true" />
       {label}
@@ -128,7 +135,7 @@ export function summarizeFleetHealth(data: FleetResponse, alertData: AlertsPaylo
     const reasons: string[] = [];
     if (open > 0) reasons.push(`${open} open ${open === 1 ? "alert" : "alerts"}`);
     if (attentionPools > 0) reasons.push(`${attentionPools} ${attentionPools === 1 ? "pool needs" : "pools need"} attention`);
-    if (data.runnerActions?.writesEnabled === false) reasons.push("writes off");
+    if (data.runnerActions?.writesEnabled === false) reasons.push("changes to Bunny turned off");
     return { label: "Attention", tone: "attention", detail: reasons.join(" · "), attentionPools, unavailablePools };
   }
   return {
@@ -185,7 +192,7 @@ export function collectFleetAttentionItems(
         items.push({
           id: `pool-status:${pool.id}`,
           severity: "attention",
-          label: `${pool.name}: container status unavailable`,
+          label: `${pool.name}: couldn't check runners`,
           detail: pool.region,
           href,
         });
@@ -201,7 +208,7 @@ export function collectFleetAttentionItems(
         items.push({
           id: `pool-capped:${pool.id}`,
           severity: "attention",
-          label: `${pool.name}: capped at ${pool.capped.maximum} of ${pool.capped.requested} requested runners`,
+          label: `${pool.name}: limited to ${pool.capped.maximum} of ${pool.capped.requested} runners`,
           detail: pool.region,
           href,
         });
@@ -211,7 +218,7 @@ export function collectFleetAttentionItems(
       items.push({
         id: "writes-disabled",
         severity: "attention",
-        label: "Provider writes are turned off",
+        label: shellLabels.writesOff,
         detail: "Settings",
         href: dashboardHref({ section: "settings" }),
       });
@@ -276,7 +283,7 @@ function CommandStripAlerts() {
   const { open, critical } = countOpenAlerts(data);
   const label = data
     ? open === 0 ? "0 alerts"
-      : `${open} ${open === 1 ? "alert" : "alerts"}${critical ? ` (${critical} crit)` : ""}`
+      : `${open} ${open === 1 ? "alert" : "alerts"}${critical ? ` (${critical} critical)` : ""}`
     : state?.status === "error" ? "Alerts unavailable" : "Alerts…";
   const tone = critical ? "critical" : state?.status === "error" || open > 0 ? "attention" : data ? "good" : undefined;
   return <a href={dashboardHref({ section: "activity" })} className="command-strip-alerts" title="Jump to Activity & Alerts (g a)">
@@ -301,7 +308,7 @@ export function CommandStrip({ data }: { data: FleetResponse }) {
     : `${formatDashCount(totals.busyAgents)} / ${formatDashCount(totals.idleAgents)} / ${formatDashCount(totals.connectedAgents)}`;
   const runnersTitle = runnersAllMissing
     ? commandStripLabels.unavailableRunnersTooltip
-    : "Busy / Idle / Connected runners";
+    : commandStripLabels.runnersTooltip;
   const configuredCpu = totals.configuredCpuCores ?? null;
   const configuredRam = totals.configuredRamBytes ?? null;
   const cpuUsed = configuredCpu !== null ? (totals.configuredUsedCpuCores ?? totals.cpuCores) : totals.cpuCores;
@@ -324,38 +331,38 @@ export function CommandStrip({ data }: { data: FleetResponse }) {
       <Badge tone={health.tone} label={health.label} title={health.detail} />
     </div>
     <div className="command-kpi">
-      <span className="command-kpi-label">{commandStripLabels.runners}</span>
+      <span className="command-kpi-label">{commandStripLabels.runners} <InfoTip text={commandStripLabels.runnersTooltip} /></span>
       <strong className={`command-kpi-value${runnersAllMissing ? " command-kpi-empty" : ""}`} title={runnersTitle}>
         {runnersValue}
       </strong>
     </div>
     <div className="command-kpi">
-      <span className="command-kpi-label">{commandStripLabels.fleetCpu}</span>
+      <span className="command-kpi-label">{commandStripLabels.fleetCpu} <InfoTip text={commandStripLabels.fleetCpuTooltip} /></span>
       <strong className={`command-kpi-value${cpuText === "—" ? " command-kpi-empty" : ""}`}
         title={cpuText === "—" ? commandStripLabels.unavailableCpuTooltip : (cpuCoverage ?? undefined)}>
         {cpuText}
       </strong>
       {cpuCoverage && <small className="muted">{cpuCoverage}</small>}
-      <MetricTrack metric="cpu" label="Fleet CPU utilization against configured limit" value={cpuUsed} limit={configuredCpu} format={cores} />
+      <MetricTrack metric="cpu" label="CPU in use against limit" value={cpuUsed} limit={configuredCpu} format={cores} />
     </div>
     <div className="command-kpi">
-      <span className="command-kpi-label">{commandStripLabels.fleetRam}</span>
+      <span className="command-kpi-label">{commandStripLabels.fleetRam} <InfoTip text={commandStripLabels.fleetRamTooltip} /></span>
       <strong className={`command-kpi-value${ramText === "—" ? " command-kpi-empty" : ""}`}
         title={ramText === "—" ? commandStripLabels.unavailableRamTooltip : (ramCoverage ?? undefined)}>
         {ramText}
       </strong>
       {ramCoverage && <small className="muted">{ramCoverage}</small>}
-      <MetricTrack metric="ram" label="Fleet RAM utilization against configured limit" value={ramUsed} limit={configuredRam} format={bytes} />
+      <MetricTrack metric="ram" label="Memory in use against limit" value={ramUsed} limit={configuredRam} format={bytes} />
     </div>
     <div className="command-kpi">
-      <span className="command-kpi-label">{commandStripLabels.shuttingDown}</span>
+      <span className="command-kpi-label">{commandStripLabels.shuttingDown} <InfoTip text={commandStripLabels.shuttingDownTooltip} /></span>
       <strong className={`command-kpi-value${(totals.drainingRunners ?? 0) > 0 ? " kpi-attention" : shuttingDownValue === "—" ? " command-kpi-empty" : ""}`}
-        title={shuttingDownValue === "—" ? commandStripLabels.unavailableShuttingDownTooltip : undefined}>
+        title={shuttingDownValue === "—" ? commandStripLabels.unavailableShuttingDownTooltip : commandStripLabels.shuttingDownTooltip}>
         {shuttingDownValue}
       </strong>
     </div>
     {unreporting > 0 && <div className="command-kpi">
-      <Badge tone="attention" label={`${unreporting} ${unreporting === 1 ? "pool" : "pools"} not reporting`} />
+      <Badge tone="attention" label={`${unreporting} ${unreporting === 1 ? "pool" : "pools"} couldn't be checked`} />
     </div>}
     {health.attentionPools > 0 && <div className="command-kpi">
       <span className="command-kpi-label">{commandStripLabels.poolsNeedingAttention}</span>
@@ -385,16 +392,16 @@ export function FleetAttention({ data, canCreate, canSeeUsage = false }: { data:
         <a href="#/activity">View activity →</a>
         {canSeeUsage && <> · <a href="#/savings">Cost savings →</a></>}
       </span>
-      {unavailable > 0 && <Badge tone="attention" label={`${unavailable} ${unavailable === 1 ? "pool" : "pools"} with unavailable observations`} />}
-      {data.runnerActions?.writesEnabled === false && <Badge tone="attention" label="Provider writes are off" />}
+      {unavailable > 0 && <Badge tone="attention" label={`${unavailable} ${unavailable === 1 ? "pool" : "pools"} couldn't be checked`} />}
+      {data.runnerActions?.writesEnabled === false && <Badge tone="attention" label={shellLabels.writesOff} title={shellLabels.writesOffTooltip} />}
       {overLimitPools.length > 0 && <div className="notice policy-notice" data-tone="error" role="alert">
         <p>
           <strong>
             {overLimitPools.length === 1
-              ? `Pool ${overLimitPools[0]!.name} exceeds the active per-app resource maximum.`
-              : `${overLimitPools.length} pools exceed the active per-app resource maximum.`}
+              ? `Pool ${overLimitPools[0]!.name} is above Bunny's maximum.`
+              : `${overLimitPools.length} pools are above Bunny's maximum.`}
           </strong>{" "}
-          New runners are blocked until Runner configuration is updated.
+          New runners are blocked until {fleetLabels.runnerSetup} is updated.
         </p>
         <div className="flex flex-wrap gap-2">
           {overLimitPools.map((pool) => (
@@ -504,7 +511,7 @@ export function PoolDirectory({ pools, settings, power, canCreate = false, title
     <div className="panel-section-heading">
       <div className="pool-directory-title">
         <CardTitle id="pool-directory-heading">{title ?? (settings ? "Pool settings" : "Runner pools")}</CardTitle>
-        {unreporting > 0 && <Badge tone="attention" label={`${unreporting} ${unreporting === 1 ? "pool" : "pools"} not reporting`} />}
+        {unreporting > 0 && <Badge tone="attention" label={`${unreporting} ${unreporting === 1 ? "pool" : "pools"} couldn't be checked`} />}
       </div>
       <div className="table-heading-actions">
         {onPeriodChange && <FleetPeriodPicker period={period} onChange={onPeriodChange} />}
@@ -516,8 +523,8 @@ export function PoolDirectory({ pools, settings, power, canCreate = false, title
         {([
           ["all", "All", counts.all],
           ["active", "Active", counts.active],
-          ["off", "Off / Draining", counts.off],
-          ["attention", "Attention", counts.attention],
+          ["off", fleetLabels.offOrShuttingDown, counts.off],
+          ["attention", fleetLabels.needsAttention, counts.attention],
         ] as const).map(([id, label, total]) =>
           <button key={id} type="button" className={`filter-pill${id === "attention" && total > 0 ? " filter-pill-attention" : ""}`}
             aria-pressed={statusFilter === id} onClick={() => setStatusFilter(id)}>
@@ -575,30 +582,30 @@ export function PoolDirectory({ pools, settings, power, canCreate = false, title
             </p>
             <div className="pool-directory-metrics">
               <div className="mini-metric">
-                <span>Busy / Conn: <strong>{count(agents.busy)}/{count(agents.connected)}</strong></span>
-                <MetricTrack metric="jobs" label={`${pool.name} busy agents`} value={agents.busy} limit={agents.connected} format={count} />
+                <span>{fleetLabels.busyConnected} <strong>{agents.busy === null && agents.connected === null ? "—" : `${count(agents.busy)}/${count(agents.connected)}`}</strong></span>
+                <MetricTrack metric="jobs" label={`${pool.name} busy runners`} value={agents.busy} limit={agents.connected} format={count} />
               </div>
               <div className="mini-metric">
                 <span className="runner-metric-value">
                   CPU: <strong>{formatPercent(overview.cpuCores, overview.cpuLimitCores)}</strong>
                   <LimitAttentionBadge ratio={overview.cpuRatio} metric="cpu" />
                 </span>
-                <MetricTrack metric="cpu" label={`${pool.name} CPU utilization against configured limit`} value={overview.cpuCores} limit={overview.cpuLimitCores} format={cores} />
+                <MetricTrack metric="cpu" label={`${pool.name} CPU use against limit`} value={overview.cpuCores} limit={overview.cpuLimitCores} format={cores} />
               </div>
               <div className="mini-metric">
                 <span className="runner-metric-value">
-                  RAM: <strong>{formatPercent(overview.ramBytes, overview.ramLimitBytes)}</strong>
+                  Memory: <strong>{formatPercent(overview.ramBytes, overview.ramLimitBytes)}</strong>
                   <LimitAttentionBadge ratio={overview.ramRatio} metric="ram" />
                 </span>
-                <MetricTrack metric="ram" label={`${pool.name} RAM utilization against configured limit`} value={overview.ramBytes} limit={overview.ramLimitBytes} format={bytes} />
+                <MetricTrack metric="ram" label={`${pool.name} memory use against limit`} value={overview.ramBytes} limit={overview.ramLimitBytes} format={bytes} />
               </div>
             </div>
           </div>
           <div className="directory-actions">
             <PoolObservation pool={pool} includeWarnings />
             {enforcement && <Badge label={enforcement.label} tone={enforcement.tone} title={enforcement.title} />}
-            {pool.capped && <Badge tone="attention" label={`Capped ${count(pool.capped.maximum)}/${count(pool.capped.requested)}`}
-              title={`Scaling asks for ${pool.capped.requested} runners, capped at ${pool.capped.maximum}`} />}
+            {pool.capped && <Badge tone="attention" label={`Limited to ${count(pool.capped.maximum)} of ${count(pool.capped.requested)} runners`}
+              title={`Scaling asked for ${pool.capped.requested} runners but the pool's maximum is ${pool.capped.maximum}.`} />}
             <PoolPowerSwitch pool={pool} controls={power} />
             {settings && <Button aria-haspopup="dialog" aria-label={`Settings for ${pool.name}`}
               onClick={() => settings(pool)}>Settings</Button>}
@@ -656,7 +663,7 @@ export function DashboardPageSlots() {
       <section id="history" className="panel" aria-label="Analytics" hidden></section>
     </div>
     <div data-dashboard-section="usage" hidden>
-      <section id="usage" className="panel" aria-label="Usage" hidden></section>
+      <section id="usage" className="panel" aria-label="Costs" hidden></section>
     </div>
     <div data-dashboard-section="activity" hidden>
       <section id="alerts" className="panel" aria-label="Alerts" hidden></section>

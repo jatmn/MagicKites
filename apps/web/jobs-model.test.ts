@@ -53,10 +53,10 @@ test("computeReorderPlan orders by priority then queuedAt and plans up, down, an
 
 test("formatWaitSeconds, safeExternalJobUrl, and groupFailedJobsByBuild handle edge cases", () => {
   expect(formatWaitSeconds(null)).toBe("—");
-  expect(formatWaitSeconds(42)).toBe("42s");
-  expect(formatWaitSeconds(120)).toBe("2m");
-  expect(formatWaitSeconds(312)).toBe("5m 12s");
-  expect(formatWaitSeconds(3660)).toBe("1h 1m");
+  expect(formatWaitSeconds(42)).toBe("42 s");
+  expect(formatWaitSeconds(120)).toBe("2 min");
+  expect(formatWaitSeconds(312)).toBe("5 min 12 s");
+  expect(formatWaitSeconds(3660)).toBe("1 h 1 min");
 
   expect(safeExternalJobUrl("https://buildkite.com/org/pipe/builds/1#job")).toBe("https://buildkite.com/org/pipe/builds/1#job");
   expect(safeExternalJobUrl("https://evil.example/phish")).toBeNull();

@@ -217,14 +217,13 @@ export function computeAlerts(input: {
   const startupFailure = input.inventoryStartupFailure;
   if (startupFailure) {
     const { kind, status, providerCode } = startupFailure;
-    const details = [kind, status === undefined ? undefined : `HTTP ${status}`, providerCode].filter(Boolean);
     alerts.push({
       key: "inventory-startup-failed",
       kind: "inventory-startup-failed",
       severity: "warning",
       link: "#/settings",
       eventFingerprint: `${kind}:${status ?? ""}:${providerCode ?? ""}`,
-      message: `The startup check could not list Bunny apps (${details.join(", ")}). Check the Magic Containers read scope and wildcard app resource.`,
+      message: "MagicKites couldn't list your Bunny apps. Check that its Bunny key has Read access for all apps.",
     });
   }
   const metricsForbidden = new Set(input.collectionFailures?.metricsForbidden);
@@ -236,17 +235,20 @@ export function computeAlerts(input: {
       severity: "warning",
       link: "#/settings",
       eventFingerprint: "bunny-statistics-permission-missing",
-      message: "Bunny key lacks Statistics permission: CPU, RAM and cost readings disabled. Rotate the Bunny scoped API key to include Statistics; see Settings for details.",
+      message: "MagicKites' Bunny key is missing the Statistics permission, so CPU, memory, and cost readings are turned off. Replace the Bunny API key with one that includes Statistics; see Settings for details.",
     });
   }
   if (facts.heartbeatAt === null || now - facts.heartbeatAt > heartbeatLateMs) {
+    const minutesAgo = facts.heartbeatAt === null ? 0 : Math.round((now - facts.heartbeatAt) / minute);
     alerts.push({
       key: "heartbeat-late",
       kind: "heartbeat-late",
       severity: "critical",
       link: "#/activity",
       eventFingerprint: `heartbeat:${facts.heartbeatAt ?? "none"}`,
-      message: facts.heartbeatAt === null ? "The control loop hasn't run yet." : `The control loop last ran ${Math.round((now - facts.heartbeatAt) / minute)} minutes ago.`,
+      message: facts.heartbeatAt === null
+        ? "Automatic scaling hasn't started yet."
+        : `Automatic scaling last ran ${minutesAgo} ${minutesAgo === 1 ? "minute" : "minutes"} ago.`,
     });
   }
   if (facts.quotaHold) {
@@ -256,10 +258,11 @@ export function computeAlerts(input: {
       severity: "critical",
       link: "#/settings",
       eventFingerprint: "quota-hold",
-      message: "Bunny refused a runner at its application limit. No runner starts until an Admin enters the quota again.",
+      message: "Bunny refused to start a runner because your account's app limit is reached. No new runner starts until an admin updates the limit in Settings.",
     });
   }
   for (const operation of facts.overdue) {
+    const minutesLate = Math.round((now - operation.deadline) / minute);
     alerts.push({
       key: stableAlertKey(["operation-overdue", operation.poolId, operation.kind]),
       kind: "operation-overdue",
@@ -268,7 +271,7 @@ export function computeAlerts(input: {
       ...poolInfo(operation.poolId),
       link: poolLink(operation.poolId),
       eventFingerprint: `op:${operation.id}`,
-      message: `A ${operation.kind} operation is still running ${Math.round((now - operation.deadline) / minute)} minutes past its deadline.`,
+      message: `A scaling action is ${minutesLate} ${minutesLate === 1 ? "minute" : "minutes"} late.`,
     });
   }
   const registrationReadFailures = new Set<string>();
@@ -285,7 +288,7 @@ export function computeAlerts(input: {
         runnerName,
         link: poolLink(poolId),
         eventFingerprint: `timeout:${runnerId}`,
-        message: `${runnerName} did not verify its Buildkite registration within 15 minutes.`,
+        message: `${runnerName} didn't connect to Buildkite within 15 minutes.`,
       });
     } else {
       const reason = outcome.slice("registration-unknown-".length);
@@ -300,7 +303,7 @@ export function computeAlerts(input: {
         runnerName,
         link: poolLink(poolId),
         eventFingerprint: `read-failed:${runnerId}:${reason}`,
-        message: `Buildkite could not be read while verifying ${runnerName} (${reason}).`,
+        message: `Couldn't check Buildkite while verifying ${runnerName}.`,
       });
     }
   }
@@ -315,7 +318,7 @@ export function computeAlerts(input: {
       ...poolInfo(poolId),
       link: poolLink(poolId),
       eventFingerprint: `obs:${observation}`,
-      message: "Queue scaling is on hold. Assign this pool a dedicated Buildkite queue or change its scaling mode.",
+      message: "Scale-to-zero is paused. Assign this pool a dedicated Buildkite queue or change its scaling mode.",
     });
     if (observation === "queue-metrics") alerts.push({
       key: stableAlertKey(["loop-buildkite-unavailable", poolId, observation]),
@@ -325,7 +328,7 @@ export function computeAlerts(input: {
       ...poolInfo(poolId),
       link: poolLink(poolId),
       eventFingerprint: `obs:${observation}`,
-      message: "Queue scaling is on hold. Check Buildkite advanced queue metrics, dispatch and queue access.",
+      message: "Scale-to-zero is paused. Check that this Buildkite queue is active and accessible.",
     });
     if (observation === "agent-list" || observation === "agent-status") alerts.push({
       key: stableAlertKey(["loop-buildkite-unavailable", poolId, observation]),
@@ -336,8 +339,8 @@ export function computeAlerts(input: {
       link: poolLink(poolId),
       eventFingerprint: `obs:${observation}`,
       message: observation === "agent-list"
-        ? "The control loop could not list the pool’s Buildkite agents."
-        : "The control loop could not confirm the pool’s Buildkite job activity.",
+        ? "Automatic scaling couldn't list this pool's Buildkite agents."
+        : "Automatic scaling couldn't confirm this pool's Buildkite job activity.",
     });
     if (budget === "budget-unavailable" || budget === "budget-usage-unavailable") alerts.push({
       key: stableAlertKey([budget, poolId]),
@@ -348,8 +351,8 @@ export function computeAlerts(input: {
       link: "#/usage/budgets",
       eventFingerprint: `budget:${budget}`,
       message: budget === "budget-unavailable"
-        ? "The control loop could not read budgets, so it paused scaling decisions for the pool."
-        : "The control loop could not check budget usage, so the pool cannot start more runners.",
+        ? "Automatic scaling couldn't read budgets, so scaling is paused for this pool."
+        : "Automatic scaling couldn't check budget spending, so this pool can't start more runners.",
     });
   }
   if (facts.databaseBytes !== null && facts.databaseBytes > databaseLimitBytes * 0.7) {
@@ -359,7 +362,7 @@ export function computeAlerts(input: {
       severity: "warning",
       link: "#/settings",
       eventFingerprint: "database-size",
-      message: `The manager's database is at ${Math.round(facts.databaseBytes / databaseLimitBytes * 100)}% of Bunny Database's 1 GB limit.`,
+      message: `MagicKites' database is at ${Math.round(facts.databaseBytes / databaseLimitBytes * 100)}% of Bunny Database's 1 GB limit.`,
     });
   }
   if (input.budgets === null) alerts.push({
@@ -368,7 +371,7 @@ export function computeAlerts(input: {
     severity: "warning",
     link: "#/usage/budgets",
     eventFingerprint: "budget-details-unavailable",
-    message: "Budget details could not be loaded.",
+    message: "Budget details couldn't be loaded.",
   });
   for (const budget of input.budgets ?? []) {
     const name = budget.scope.kind === "fleet" ? "The fleet budget" : `Pool ${budget.scope.id}'s budget`;
@@ -383,7 +386,7 @@ export function computeAlerts(input: {
         ...poolInfo(poolId),
         link: "#/usage/budgets",
         eventFingerprint: `hold:${budget.holdGeneration}:${budget.hold.mode}:${budget.hold.latchedAtMs}`,
-        message: budget.hold.mode === "shutdown" ? `${name} is exhausted: its runners are being drained to zero.` : `${name} is exhausted: no new runners start.`,
+        message: budget.hold.mode === "shutdown" ? `${name} is used up: its runners are shutting down.` : `${name} is used up: no new runners will start.`,
       });
     } else {
       const standing = describeBudget(budget, now);
@@ -408,7 +411,7 @@ export function computeAlerts(input: {
           ...poolInfo(poolId),
           link: "#/usage/budgets",
           eventFingerprint: `stale:${standing.usageStatus}:${budget.usage?.coveredThroughMs ?? 0}`,
-          message: `${name} has no current usage (${standing.usageStatus}), so no new runners start.`,
+          message: `${name} has no current usage data, so no new runners start.`,
         });
       }
     }
@@ -434,7 +437,7 @@ export function computeAlerts(input: {
         poolName: pool.name,
         link,
         eventFingerprint: limitIssues.map((issue) => `${issue.code}:${issue.field}`).sort().join("|"),
-        message: `Pool ${pool.name} exceeds Bunny's per-pod maximum (${limitIssues[0]!.message}). New runners are blocked until Runner configuration is updated.`,
+        message: `Pool ${pool.name} is above Bunny's maximum (${limitIssues[0]!.message}). New runners are blocked until Runner setup is updated.`,
       });
     }
     const policyNotice = pool.control?.policyNotice;
@@ -462,7 +465,7 @@ export function computeAlerts(input: {
         poolName: pool.name,
         link,
         eventFingerprint: `inv:${inventoryFailure.kind}:${inventoryFailure.retries}`,
-        message: `Could not read Bunny app inventory for ${pool.name} (${inventoryFailure.kind}, ${inventoryFailure.retries} failed ${inventoryFailure.retries === 1 ? "attempt" : "attempts"}).`,
+        message: `Couldn't list ${pool.name}'s runners on Bunny (${inventoryFailure.retries} failed ${inventoryFailure.retries === 1 ? "try" : "tries"}).`,
       });
     }
     if (failedMetrics.has(pool.id) && !metricsForbidden.has(pool.id)) alerts.push({
@@ -502,7 +505,7 @@ export function computeAlerts(input: {
         poolName: pool.name,
         link: `#/jobs?pool=${encodeURIComponent(pool.id)}`,
         eventFingerprint: `queue-wait:${pool.id}:${queueSummary.oldestWaitAlertThresholdSeconds}`,
-        message: `${pool.name} has ${queueSummary.queueDepth} waiting ${queueSummary.queueDepth === 1 ? "job" : "jobs"} (oldest waiting ${waitMin}m, threshold ${thresholdMin}m).`,
+        message: `${pool.name} has ${queueSummary.queueDepth} waiting ${queueSummary.queueDepth === 1 ? "job" : "jobs"} (oldest waiting ${waitMin} min, threshold ${thresholdMin} min).`,
       });
     }
     if (!pool.current) {
@@ -514,7 +517,7 @@ export function computeAlerts(input: {
         poolName: pool.name,
         link,
         eventFingerprint: "unobserved",
-        message: `Pool ${pool.name} can't be observed at Bunny right now.`,
+        message: `Pool ${pool.name} can't be checked on Bunny right now.`,
       });
       continue;
     }
@@ -527,7 +530,7 @@ export function computeAlerts(input: {
         poolName: pool.name,
         link,
         eventFingerprint: `stale:${pool.lastObservedAt}`,
-        message: `Pool ${pool.name}'s observations are out of date.`,
+        message: `Pool ${pool.name}'s status is out of date.`,
       });
     }
     const pods = pool.current.runners.flatMap((runner) => runner.pods.map((pod) => ({ runner, pod })));
@@ -563,7 +566,7 @@ export function computeAlerts(input: {
           severity: "critical",
           ...where,
           eventFingerprint: `evicted:${reason}`,
-          message: `${runner.name}'s pod was evicted (${reason}).`,
+          message: `${runner.name} was stopped by Bunny because it ran out of temporary disk or resources.`,
         });
       } else if (settled && !isBunnyReadyStatus(pod.status)) {
         alerts.push({
@@ -572,7 +575,7 @@ export function computeAlerts(input: {
           severity: "critical",
           ...where,
           eventFingerprint: `status:${pod.status}`,
-          message: `${runner.name}'s pod is ${pod.status.toLowerCase()}.`,
+          message: `${runner.name} is ${pod.status.toLowerCase()}.`,
         });
       }
       const restarts = pod.containers.reduce((sum, { restarts: count }) => sum + (count ?? 0), 0);
@@ -586,7 +589,9 @@ export function computeAlerts(input: {
           severity: "critical",
           ...where,
           eventFingerprint: `unready:${unreadyContainers.map(({ name, status }) => `${name}:${status ?? "unready"}`).sort().join(",")}`,
-          message: `${runner.name} has unready container${unreadyContainers.length === 1 ? "" : "s"}: ${names}.`,
+          message: pod.containers.length > 1
+            ? `${runner.name} has ${unreadyContainers.length === 1 ? "a service that isn't ready" : "services that aren't ready"}: ${names}.`
+            : `${runner.name} isn't ready.`,
         });
       }
       if (restarts > 0 && (down || restarts >= repeatedRestarts)) {
@@ -596,7 +601,7 @@ export function computeAlerts(input: {
           severity: "warning",
           ...where,
           eventFingerprint: `restarts:${restarts}:${down ? "down" : "up"}`,
-          message: down ? `${runner.name}'s container is restarting (${restarts} so far).` : `${runner.name}'s container has restarted ${restarts} times.`,
+          message: down ? `${runner.name} is restarting (${restarts} so far).` : `${runner.name} has restarted ${restarts} times.`,
         });
       }
       if (pod.ephemeralBytes !== null && pod.ephemeralLimitBytes && pod.ephemeralBytes > pod.ephemeralLimitBytes * ephemeralStorageWarningRatio) {
@@ -610,8 +615,8 @@ export function computeAlerts(input: {
           ...where,
           eventFingerprint: critical ? "storage-critical" : "storage-high",
           message: critical
-            ? `${runner.name} is at ${pct}% of its ephemeral storage limit (≥90%); pause and replace to avoid pod eviction.`
-            : `${runner.name} is using over 80% (${pct}%) of its ephemeral storage.`,
+            ? `${runner.name} has used ${pct}% of its temporary disk (90% or more); pause and replace it soon.`
+            : `${runner.name} has used over 80% (${pct}%) of its temporary disk.`,
         });
       }
       if (settled && agentsReadable && pod.agentAmbiguous) {
@@ -622,7 +627,7 @@ export function computeAlerts(input: {
           severity: "warning",
           ...where,
           eventFingerprint: "agent-ambiguous",
-          message: `More than one Buildkite agent claims ${runner.name}'s pod.`,
+          message: `Two Buildkite agents are using the name ${runner.name}.`,
         });
       } else if (settled && agentsReadable && !pod.agentStatusUnavailable && (pod.agent === null || pod.agent === "unknown")) {
         // The queue list holds only connected agents, so this pod has none: never registered, or gone.
@@ -632,7 +637,7 @@ export function computeAlerts(input: {
           severity: "warning",
           ...where,
           eventFingerprint: "unregistered-pod",
-          message: `${runner.name}'s pod has no connected Buildkite agent.`,
+          message: `${runner.name} hasn't connected to Buildkite.`,
         });
       } else if (pod.agent !== null && pod.agent !== "unknown" && pod.agent.connection === "offline") {
         alerts.push({
@@ -641,7 +646,7 @@ export function computeAlerts(input: {
           severity: "warning",
           ...where,
           eventFingerprint: "agent-disconnected",
-          message: `${runner.name}'s agent is disconnected.`,
+          message: `${runner.name}'s Buildkite agent is disconnected.`,
         });
       }
     }

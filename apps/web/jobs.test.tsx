@@ -175,13 +175,13 @@ test("JobsPanel renders running jobs, waiting queue, recent failed retries, and 
   expect(html).toContain("App CI");
   expect(html).toContain("acme/app");
   expect(html).toContain("ci-01");
-  expect(html).toContain("RAM: 2 GiB / 4 GiB (50%)");
-  expect(html).toContain("Disk: 3 GiB / 20 GiB (15%)");
+  expect(html).toContain("Memory: 2 GB / 4 GB (50%)");
+  expect(html).toContain("Disk: 3 GB / 20 GB (15%)");
 
   // Waiting queue content
   expect(html).toContain("Waiting queue");
   expect(html).toContain("Queue depth 2");
-  expect(html).toContain("Oldest wait 7m");
+  expect(html).toContain("Oldest wait 7 min");
   expect(html).toContain("Starting a runner");
   expect(html).toContain("Pool at its maximum runners");
 
@@ -282,7 +282,7 @@ test("PoolCard, PoolDirectory, and RunnerDetail show current job or Idle plus qu
   expect(busyPoolHtml).toContain("Current job:");
   expect(busyPoolHtml).toContain("Unit tests");
   expect(busyPoolHtml).toContain("Queue: 2");
-  expect(busyPoolHtml).toContain("Oldest wait 7m");
+  expect(busyPoolHtml).toContain("Oldest wait 7 min");
 
   const idlePoolHtml = renderToStaticMarkup(<PoolsPanel pool={idlePool} status="" actions={actions} />);
   expect(idlePoolHtml).toContain("Current job:");
@@ -292,7 +292,7 @@ test("PoolCard, PoolDirectory, and RunnerDetail show current job or Idle plus qu
     <PoolDirectory pools={[busyPool]} queueSummaries={new Map([["pool-a", samplePoolSummary]])} />,
   );
   expect(directoryHtml).toContain("Running: Unit tests");
-  expect(directoryHtml).toContain("2 waiting · oldest 7m");
+  expect(directoryHtml).toContain("2 waiting · oldest 7 min");
 
   const makeRow = (pool: Pool): ContainerRow => ({
     key: "runner-1:pod-1:c-1",
@@ -338,7 +338,7 @@ test("navigation routes and activity formatting support #/jobs, pool query param
       uncertain: false,
       lastOutcome: "ok",
     },
-  })).toBe("Reordered job Deploy from #3 to #1 (cancel and requeue) on pool pool-a, started by GitHub user 100.");
+  })).toBe("Moved job Deploy from #3 to #1 (cancel and requeue) on pool pool-a, started by GitHub user 100.");
 
   expect(describeActivity({
     at: 2,
@@ -356,7 +356,7 @@ test("navigation routes and activity formatting support #/jobs, pool query param
       uncertain: false,
       lastOutcome: "ok",
     },
-  })).toBe("Set queue wait alert threshold to 10m on pool pool-a, started by GitHub user 100.");
+  })).toBe("Set queue wait alert to 10 min on pool pool-a, started by GitHub user 100.");
 });
 
 test("Analytics OverviewStatusHeader and Jobs DrilldownKpis render live queue depth and oldest wait scoped by pool", () => {
@@ -365,9 +365,9 @@ test("Analytics OverviewStatusHeader and Jobs DrilldownKpis render live queue de
   const overviewHtml = renderToStaticMarkup(
     <OverviewStatusHeader summary={undefined} canSeeCost={false} compare={false} liveQueue={liveQueue} />,
   );
-  expect(overviewHtml).toContain("Queue depth");
+  expect(overviewHtml).toContain("Jobs waiting");
   expect(overviewHtml).toContain(">2<");
-  expect(overviewHtml).toContain("Oldest wait 7m");
+  expect(overviewHtml).toContain("Oldest wait 7 min");
   expect(overviewHtml).toContain("Over threshold");
   expect(overviewHtml).toContain('href="#/jobs"');
   expect(overviewHtml.toLowerCase()).not.toContain("ceiling");
@@ -375,27 +375,27 @@ test("Analytics OverviewStatusHeader and Jobs DrilldownKpis render live queue de
   const jobsTabHtml = renderToStaticMarkup(
     <DrilldownKpis tab="jobs" summary={undefined} reports={{}} containers={undefined} canSeeCost={false} compare={false} liveQueue={liveQueue} />,
   );
-  expect(jobsTabHtml).toContain("2 waiting · oldest 7m");
+  expect(jobsTabHtml).toContain("2 waiting · oldest 7 min");
   expect(jobsTabHtml).toContain("Over threshold");
   expect(jobsTabHtml.toLowerCase()).not.toContain("ceiling");
 });
 
-test("readReorderResponse reads the response body once and preserves server error codes when message is absent", async () => {
-  // Error response with code but no message MUST preserve server error code (not double-read body).
+test("readReorderResponse reads the response body once and maps known server error codes to plain language", async () => {
+  // Error response with code but no message maps to plain language (without double-reading body).
   const notFound = await readReorderResponse(Response.json({ error: "job-not-found" }, { status: 404 }));
   expect(notFound).toEqual({
     kind: "error",
-    message: "The change was refused (job-not-found).",
+    message: "The change couldn't be saved. That job could not be found. It may have already finished.",
     canceled: false,
   });
 
-  // Partial cancel-and-requeue failure without message still surfaces error code and canceled flag.
+  // Partial cancel-and-requeue failure without message surfaces plain message and canceled flag.
   const partialFailure = await readReorderResponse(
     Response.json({ error: "reorder-requeue-failed", canceled: true }, { status: 502 }),
   );
   expect(partialFailure).toEqual({
     kind: "error",
-    message: "The change was refused (reorder-requeue-failed).",
+    message: "The change couldn't be saved. The job was canceled, but Buildkite couldn't put it back in the queue.",
     canceled: true,
   });
 

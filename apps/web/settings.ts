@@ -1,3 +1,5 @@
+import { serverErrorReasons, serverFieldLabels } from "./dashboard-labels.ts";
+
 export interface EditorSession {
   csrfToken: string;
   capabilities: { pool: string[]; installation: string[] };
@@ -23,6 +25,16 @@ export interface FailureBody {
   message?: string;
 }
 
+function resolveFieldLabel(field: string | undefined, labels: Readonly<Record<string, string>>): string | undefined {
+  if (!field) return undefined;
+  if (Object.hasOwn(labels, field)) return labels[field];
+  const leaf = field.includes(".") ? field.slice(field.lastIndexOf(".") + 1) : field;
+  if (Object.hasOwn(labels, leaf)) return labels[leaf];
+  if (Object.hasOwn(serverFieldLabels, field)) return serverFieldLabels[field];
+  if (Object.hasOwn(serverFieldLabels, leaf)) return serverFieldLabels[leaf];
+  return undefined;
+}
+
 /** Format a failed write from its HTTP status and already-parsed JSON body. */
 export function formatFailure(
   status: number,
@@ -32,10 +44,13 @@ export function formatFailure(
   if (status === 409) return "Someone else changed these settings. They have been reloaded.";
   if (status === 403) return "Your role doesn't allow this change.";
   const body = data ?? {};
-  const label = body.field && Object.hasOwn(labels, body.field) ? labels[body.field] : undefined;
+  const label = resolveFieldLabel(body.field, labels);
   if (body.message) return label ? `${label}: ${body.message}` : body.message;
-  if (body.field) return `Check ${label ?? body.field}.`;
-  return body.error ? `The change was refused (${body.error}).` : "The change couldn't be saved.";
+  if (body.field) return label ? `Check ${label}.` : "Check the highlighted field.";
+  if (body.error && Object.hasOwn(serverErrorReasons, body.error)) {
+    return `The change couldn't be saved. ${serverErrorReasons[body.error]}`;
+  }
+  return "The change couldn't be saved.";
 }
 
 /** A short message for a failed write, naming the field when the server did, by its label when one is given. */
