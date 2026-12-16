@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { GitHubGrants } from "../auth/grants.ts";
 import type { PoolSnapshot } from "../fleet/routes.ts";
 import { pilotGates } from "../../../packages/control/engine/engine.ts";
+import { recordAnalyticsJobsBatch } from "../../../packages/control/store/analytics-collection.ts";
+import type { JobHistoryPage } from "../../../packages/control/store/job-history.ts";
 import { readActivity } from "../../../packages/control/store/activity.ts";
 import { createPool } from "../../../packages/control/store/operations.ts";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
@@ -364,6 +366,7 @@ async function createTestHarness(options: {
 
   return {
     store,
+    lease,
     route,
     pools,
     liveSnapshot,
@@ -957,4 +960,83 @@ test("pre-aborted caller skips starting shared live fetch and caller disconnect 
   } finally {
     process.off("unhandledRejection", onUnhandled);
   }
+});
+
+test("history retains collected identity and supports exact filters, literal search and UTC finish dates", async () => {
+  const { store, lease, get } = await createTestHarness({ listLiveJobs: false });
+  const at = Date.parse("2026-12-01T00:00:00Z");
+  const job = {
+    id: runningJobId, source: "buildkite" as const, pipelineName: "App CI", pipelineSlug: "app", repository: "org/app",
+    branch: "feature/100%", buildNumber: 17, buildId, label: "Unit tests", webUrl: "https://buildkite.com/org/app/builds/17",
+    exitStatus: 1, outcome: "soft-failed" as const, runnableAt: at - 5000, startedAt: at - 3000, finishedAt: at,
+  };
+  await recordAnalyticsJobsBatch(store, lease, [{
+    agent: { runnerId: "runner-1", poolId: "pool-a", id: agentAId, graphqlId: "agent", region: "DE", createdAt: at - 60000, sizeLabel: "Small" },
+    result: { connectedAt: null, complete: true, jobs: [job] }, now: at, readStartedAt: at,
+  }]);
+  await store.runBatch([{
+    sql: `INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, started_at, finished_at, outcome, source, build_id)
+      VALUES ('other', 'runner-1', 'pool-a', 'DE', 0, $later, 'passed', 'github', '7'),
+             ('old', 'runner-1', 'pool-a', 'DE', 0, $earlier, 'failed', NULL, NULL)`,
+    args: { $later: at + 86_400_000, $earlier: at - 1 },
+  }]);
+  const history = async (params: Record<string, string>) => {
+    const response = await get("/v1/jobs/history?" + new URLSearchParams(params), 300);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toContain("no-store");
+    return (await response.json() as JobHistoryPage).jobs;
+  };
+  const filters = {
+    pool: "pool-a", pipeline: "App CI", repository: "org/app", branch: job.branch, state: "soft-failed",
+    source: "buildkite", runner: "runner-1", size: "Small", build: buildId, q: "uNIT", from: "2026-12-01", to: "2026-12-01",
+  };
+  const { runnableAt, ...identity } = job;
+  expect(await history(filters)).toEqual([{
+    ...identity, queuedAt: runnableAt, poolId: "pool-a", runnerId: "runner-1", sizeLabel: "Small", waitMs: 2000, durationMs: 3000,
+  }]);
+  for (const [key, value] of Object.entries(filters)) {
+    expect((await history({ [key]: value })).map(row => row.id)).toContain(job.id);
+    const replacement = ({ state: "passed", source: "github", pool: "pool-b", from: "2026-12-02", to: "2026-11-30" } as Record<string, string>)[key] ?? "missing";
+    expect((await history({ [key]: replacement })).map(row => row.id)).not.toContain(job.id);
+  }
+  const searches: Record<string, string>[] = [{ pipeline: "app" }, { q: "100%" }, { q: "FEATURE" }];
+  for (const params of searches) {
+    expect((await history(params)).map(row => row.id)).toEqual([job.id]);
+  }
+  expect(await history({ q: "' OR 1=1 --" })).toEqual([]);
+  expect(await history({ ...filters, branch: "main" })).toEqual([]);
+  expect((await history({ source: "github" }))[0]?.buildId).toBe("7");
+  expect((await history({})).at(-1)).toMatchObject({ id: "old", source: null, label: null, waitMs: null, exitStatus: null });
+});
+
+test("history scopes every cursor before limiting and rejects invalid fields", async () => {
+  const { store, get } = await createTestHarness({ grants: "100:admin:*,200:read-only:pool-a,300:read-only:pool-b,400:read-only:pool-a,400:read-only:missing" });
+  await store.runBatch([{
+    sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at)
+      SELECT 'runner-b', 'pool-b', 1, 'gpu-01', 'app-b', release_digest, 'ready', 'seed-b', 0 FROM runners`,
+  }, {
+    sql: `WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n < 101)
+      INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, started_at, finished_at, outcome, branch)
+      SELECT printf('id-%03d', n), 'runner-1', 'pool-a', 'DE', 0, 10, 'timed-out', 'main' FROM ids
+      UNION ALL SELECT 'hidden', 'runner-b', 'pool-b', 'DE', 0, 11, 'canceled', 'private'`,
+  }]);
+  const path = "/v1/jobs/history";
+  expect((await get(path, 0)).status).toBe(401);
+  expect((await get(path + "?pool=pool-b", 200)).status).toBe(404);
+  expect(await (await get(path + "?branch=private", 200)).json()).toMatchObject({ jobs: [], next: null });
+  expect(await (await get(path + "?q=private", 200)).json()).toMatchObject({ jobs: [], next: null });
+  expect((await (await get(path + "?state=canceled", 300)).json() as JobHistoryPage).jobs[0]?.id).toBe("hidden");
+  for (const query of ["from=2026-02-30", "from=2026-12-01&to=2026-11-27", "state=no", "source=unknown", "before=abc", "pool=pool-a&pool=pool-b"]) {
+    expect((await get(path + "?" + query)).status).toBe(400);
+  }
+  const page = await (await get(path, 200)).json() as JobHistoryPage;
+  const multi = await (await get(path + "?state=timed-out", 400)).json() as JobHistoryPage;
+  expect(multi.jobs).toEqual(page.jobs);
+  expect(page.jobs).toHaveLength(100);
+  expect(page.jobs[0]!.id).toBe("id-101");
+  expect(JSON.stringify(page)).not.toContain("private");
+  expect(page.next).toBe("10:id-002");
+  const second = await (await get(path + "?before=" + encodeURIComponent(page.next!), 200)).json() as JobHistoryPage;
+  expect(second.jobs.map(row => row.id)).toEqual(["id-001"]);
+  expect(second.next).toBeNull();
 });

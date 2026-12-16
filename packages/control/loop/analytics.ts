@@ -17,7 +17,7 @@ export interface AnalyticsCollection {
   log?: (event: string, detail: Record<string, string>) => void;
 }
 
-// The 25-job document costs roughly 54 points at Buildkite's default weighting.
+// Eight 25-job pages budgeted at 200 points each stay below the 5,000-point user limit per five minutes.
 const readsPerSlot = 8;
 
 /** Independent of scaling. Scope each provider read to a recently matched managed registration. */

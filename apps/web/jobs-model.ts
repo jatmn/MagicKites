@@ -211,11 +211,11 @@ export function formatWaitSeconds(seconds: number | null): string {
   return mins === 0 ? `${hours} h` : `${hours} h ${mins} min`;
 }
 
-export function safeExternalJobUrl(value: string | null | undefined): string | null {
+export function safeExternalJobUrl(value: string | null | undefined, source: "buildkite" | "github" = "buildkite"): string | null {
   if (!value) return null;
   try {
     const url = new URL(value);
-    return url.protocol === "https:" && url.origin === "https://buildkite.com" && !url.username && !url.password
+    return url.protocol === "https:" && url.origin === (source === "github" ? "https://github.com" : "https://buildkite.com") && !url.username && !url.password
       ? url.href : null;
   } catch {
     return null;

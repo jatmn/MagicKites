@@ -36,6 +36,9 @@ const statusFields = `{
   }`;
 const agentStatusQuery = `query AgentStatus($slug: ID!) { agent(slug: $slug) ${statusFields} }`;
 
+// Four additional objects per command (build, pipeline, repository, step).
+// Allow 200 points per page including connection overhead at default weights.
+const analyticsPageReserve = 200;
 const agentJobsQuery = `query AgentAnalyticsJobs($slug: ID!) {
   agent(slug: $slug) {
     id
@@ -47,6 +50,9 @@ const agentJobsQuery = `query AgentAnalyticsJobs($slug: ID!) {
         node {
           ... on JobTypeCommand {
             uuid agent { uuid } runnableAt startedAt finishedAt canceledAt state passed softFailed
+            label url exitStatus step { key }
+            build { number uuid branch }
+            pipeline { name slug repository { url } }
           }
         }
       }
@@ -55,6 +61,16 @@ const agentJobsQuery = `query AgentAnalyticsJobs($slug: ID!) {
 }`;
 
 export interface BuildkiteJobFact {
+  source?: "buildkite" | "github";
+  pipelineName?: string | null;
+  pipelineSlug?: string | null;
+  repository?: string | null;
+  branch?: string | null;
+  buildNumber?: number | null;
+  buildId?: string | null;
+  label?: string | null;
+  webUrl?: string | null;
+  exitStatus?: number | null;
   id: string;
   runnableAt: number | null;
   startedAt: number;
@@ -282,6 +298,23 @@ function parseRepositoryLabel(value: unknown): string | null {
   } catch {
     return /^[\w.-]+\/[\w.-]+$/.test(trimmed) ? trimmed.replace(/\.git$/i, "") : null;
   }
+}
+
+function jobIdentity(node: Record<string, unknown>) {
+  const build = node.build == null ? {} : object(node.build);
+  const pipeline = node.pipeline == null ? {} : object(node.pipeline);
+  const repository = pipeline.repository == null ? null : object(pipeline.repository).url;
+  const key = node.step == null ? null : object(node.step).key;
+  const optional = (value: unknown) => typeof value === "string" && value.trim() ? value : null;
+  const status = typeof node.exitStatus === "string" && /^-?\d+$/.test(node.exitStatus) ? Number(node.exitStatus) : null;
+  return {
+    source: "buildkite" as const,
+    pipelineName: optional(pipeline.name), pipelineSlug: optional(pipeline.slug),
+    repository: parseRepositoryLabel(repository), branch: optional(build.branch),
+    buildNumber: typeof build.number === "number" && Number.isSafeInteger(build.number) ? build.number : null,
+    buildId: optional(build.uuid), label: optional(node.label) ?? optional(key),
+    webUrl: safeBuildkiteUrl(node.url), exitStatus: Number.isSafeInteger(status) ? status : null,
+  };
 }
 
 function parseOptionalTimestampMs(value: unknown): number | null {
@@ -1168,7 +1201,7 @@ export class BuildkiteReadClient {
     for (const [scope, reserve] of [["RateLimit-User", 1_000], ["RateLimit", 4_000]] as const) {
       const remaining = response.headers.get(`${scope}-Remaining`);
       const reset = response.headers.get(`${scope}-Reset`);
-      if (remaining === null || !/^\d+$/.test(remaining) || Number(remaining) > reserve + 55) continue;
+      if (remaining === null || !/^\d+$/.test(remaining) || Number(remaining) > reserve + analyticsPageReserve) continue;
       const reportedDelay = reset !== null && /^\d+$/.test(reset) ? Number(reset) * 1_000 : NaN;
       waitMs = Math.max(waitMs, Number.isSafeInteger(reportedDelay) ? Math.max(1_000, reportedDelay) : 300_000);
     }
@@ -1216,6 +1249,7 @@ export class BuildkiteReadClient {
         throw new ProviderError("invalid-response");
       }
       jobs.push({
+        ...jobIdentity(node),
         id: uuid(node.uuid), startedAt, finishedAt, runnableAt: runnableAt !== null && runnableAt <= startedAt ? runnableAt : null,
         outcome: node.state === "TIMED_OUT" ? "timed-out" : node.state === "CANCELED" ? "canceled"
           : node.softFailed ? "soft-failed" : node.passed ? "passed" : "failed",

@@ -331,11 +331,16 @@ test("reads completed command facts only from the requested Buildkite registrati
   const startedAt = "2026-11-28T08:01:00Z";
   const runnableAt = "2026-11-28T08:00:00Z";
   const finishedAt = "2026-11-28T08:03:00Z";
-  const node = { uuid: jobId, agent: { uuid: firstId }, runnableAt, startedAt, finishedAt, state: "FINISHED", passed: false, softFailed: true };
+  const node = { uuid: jobId, agent: { uuid: firstId }, runnableAt, startedAt, finishedAt, state: "FINISHED", passed: false, softFailed: true,
+    build: { uuid: secondId, number: 7, branch: "fix/tests" }, pipeline: { name: "App CI", slug: "app", repository: { url: "git@github.com:org/app.git" } },
+    label: null, step: { key: "unit" }, url: "https://buildkite.com/org/app/builds/7#" + jobId, exitStatus: "0" };
   await withFixture(async (request) => {
     const body = await request.json() as { query: string; variables: { slug: string } };
     expect(body.variables.slug).toBe(`${organization}/${firstId}`);
     expect(body.query).toContain("jobs(first: 25, type: [COMMAND])");
+    expect(body.query).toContain("build { number uuid branch }");
+    expect(body.query).toContain("pipeline { name slug repository { url } }");
+    expect(body.query).toContain("label url exitStatus step { key }");
     return Response.json({ data: { agent: { id: graphqlId, uuid: firstId, connectedAt: runnableAt, jobs: {
       pageInfo: { hasNextPage: true },
       edges: [{ node }, { node: { ...node, agent: { uuid: secondId } } }, { node: { ...node, state: "RUNNING" } }],
@@ -343,6 +348,8 @@ test("reads completed command facts only from the requested Buildkite registrati
   }, async (client) => {
     expect(await client.getAgentJobs({ id: firstId, graphqlId })).toEqual({
       connectedAt: Date.parse(runnableAt), complete: false, jobs: [{
+        source: "buildkite", buildId: secondId, buildNumber: 7, branch: "fix/tests", pipelineName: "App CI", pipelineSlug: "app",
+        repository: "org/app", label: "unit", webUrl: node.url, exitStatus: 0,
         id: jobId, outcome: "soft-failed", runnableAt: Date.parse(runnableAt), startedAt: Date.parse(startedAt), finishedAt: Date.parse(finishedAt),
       }],
     });
@@ -375,18 +382,20 @@ test("reserves low GraphQL quota for status reads and stops retrying analytics",
     expect(jobReads).toBe(1);
   });
 
-  await withFixture(async (request) => {
-    if (request.method === "GET") return Response.json(firstRegistration());
-    const { query } = await request.json() as { query: string };
-    expect(query).toContain("AgentStatus");
-    return Response.json({ data: { agent: graphqlAgent() } }, { headers: {
-      "RateLimit-Remaining": "3950", "RateLimit-Reset": "30",
-    } });
-  }, async (client) => {
-    const registration = await client.getAgent(firstId);
-    await client.getAgentStatus(registration);
-    await expect(client.getAgentJobs(registration)).rejects.toMatchObject({ kind: "rate-limited" });
-  });
+  for (const remaining of ["3950", "4160"]) {
+    await withFixture(async (request) => {
+      if (request.method === "GET") return Response.json(firstRegistration());
+      const { query } = await request.json() as { query: string };
+      expect(query).toContain("AgentStatus");
+      return Response.json({ data: { agent: graphqlAgent() } }, { headers: {
+        "RateLimit-Remaining": remaining, "RateLimit-Reset": "30",
+      } });
+    }, async (client) => {
+      const registration = await client.getAgent(firstId);
+      await client.getAgentStatus(registration);
+      await expect(client.getAgentJobs(registration)).rejects.toMatchObject({ kind: "rate-limited" });
+    });
+  }
 });
 
 const preflightQueue = { clusterId: firstId, queueId, queueKey: "fixture-queue" };
