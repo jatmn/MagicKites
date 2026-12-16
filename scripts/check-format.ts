@@ -208,6 +208,11 @@ export function findOverlappingFormatLines(
   return [...overlapping].toSorted((a, b) => a - b);
 }
 
+export type GitRunner = (
+  repoRoot: string,
+  args: string[],
+) => { ok: boolean; stdout: string; stderr: string };
+
 function runGit(
   repoRoot: string,
   args: string[],
@@ -227,24 +232,23 @@ function runGit(
 export function resolveDiffBaseRef(
   repoRoot: string,
   explicitBaseRef?: string,
+  git: GitRunner = runGit,
 ): string | null {
-  const candidates = [
-    explicitBaseRef?.trim(),
-    process.env.LINT_BASE_REF?.trim(),
-    "origin/main",
-    "main",
-    "HEAD",
-  ].filter((value): value is string => Boolean(value));
+  const explicit =
+    explicitBaseRef?.trim() || process.env.LINT_BASE_REF?.trim() || "";
+  // When an explicit base ref is supplied (for example via LINT_BASE_REF in CI),
+  // never fall back silently to HEAD if that ref cannot be resolved.
+  const candidates = explicit ? [explicit] : ["origin/main", "main", "HEAD"];
 
   for (const ref of candidates) {
-    const verify = runGit(repoRoot, [
+    const verify = git(repoRoot, [
       "rev-parse",
       "--verify",
       "--quiet",
       `${ref}^{commit}`,
     ]);
     if (!verify.ok) continue;
-    const mergeBase = runGit(repoRoot, ["merge-base", ref, "HEAD"]);
+    const mergeBase = git(repoRoot, ["merge-base", ref, "HEAD"]);
     if (mergeBase.ok && mergeBase.stdout.trim()) {
       return mergeBase.stdout.trim();
     }
@@ -262,63 +266,77 @@ interface ChangedFileEntry {
 function collectChangedFiles(
   repoRoot: string,
   baseRef: string,
-): ChangedFileEntry[] {
+  git: GitRunner,
+): { files: ChangedFileEntry[]; error?: string } {
   const byFile = new Map<string, ChangedFileEntry>();
-  const status = runGit(repoRoot, [
+  const status = git(repoRoot, [
     "diff",
     "--name-status",
     "--diff-filter=ACMR",
     baseRef,
   ]);
-  if (status.ok) {
-    for (const rawLine of status.stdout.split(/\r?\n/)) {
-      const line = rawLine.trim();
-      if (!line) continue;
-      const parts = line.split("\t");
-      const code = parts[0] ?? "";
-      if (code.startsWith("R")) {
-        const prevFile = parts[1];
-        const file = parts[2];
-        if (!file || !isFormattableFile(file)) continue;
-        byFile.set(file, {
-          file,
-          added: false,
-          ...(prevFile ? { prevFile } : {}),
-        });
-        continue;
-      }
-      if (code.startsWith("C")) {
-        const file = parts[2];
-        if (!file || !isFormattableFile(file)) continue;
-        byFile.set(file, { file, added: true });
-        continue;
-      }
-      const file = parts[1];
+  if (!status.ok) {
+    return {
+      files: [],
+      error: `Could not list changed files against ${baseRef}: ${status.stderr.trim() || "git diff failed"}.`,
+    };
+  }
+  for (const rawLine of status.stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const parts = line.split("\t");
+    const code = parts[0] ?? "";
+    if (code.startsWith("R")) {
+      const prevFile = parts[1];
+      const file = parts[2];
       if (!file || !isFormattableFile(file)) continue;
-      byFile.set(file, { file, added: code === "A" });
+      byFile.set(file, {
+        file,
+        added: false,
+        ...(prevFile ? { prevFile } : {}),
+      });
+      continue;
     }
+    if (code.startsWith("C")) {
+      const file = parts[2];
+      if (!file || !isFormattableFile(file)) continue;
+      byFile.set(file, { file, added: true });
+      continue;
+    }
+    const file = parts[1];
+    if (!file || !isFormattableFile(file)) continue;
+    byFile.set(file, { file, added: code === "A" });
   }
 
-  const untracked = runGit(repoRoot, [
+  const untracked = git(repoRoot, [
     "ls-files",
     "--others",
     "--exclude-standard",
   ]);
-  if (untracked.ok) {
-    for (const rawLine of untracked.stdout.split(/\r?\n/)) {
-      const file = rawLine.trim();
-      if (!file || !isFormattableFile(file)) continue;
-      byFile.set(file, { file, added: true });
-    }
+  if (!untracked.ok) {
+    return {
+      files: [],
+      error: `Could not list untracked files: ${untracked.stderr.trim() || "git ls-files failed"}.`,
+    };
+  }
+  for (const rawLine of untracked.stdout.split(/\r?\n/)) {
+    const file = rawLine.trim();
+    if (!file || !isFormattableFile(file)) continue;
+    byFile.set(file, { file, added: true });
   }
 
-  return [...byFile.values()].toSorted((a, b) => a.file.localeCompare(b.file));
+  return {
+    files: [...byFile.values()].toSorted((a, b) =>
+      a.file.localeCompare(b.file),
+    ),
+  };
 }
 
 export function checkFormatting(options: {
   repoRoot: string;
   scope: FormatScope;
   baseRef?: string;
+  runGitImpl?: GitRunner;
 }): FormatCheckResult {
   if (options.scope === "all") {
     const check = Bun.spawnSync([process.execPath, "fmt", "--check"], {
@@ -347,12 +365,32 @@ export function checkFormatting(options: {
     };
   }
 
-  const baseRef = resolveDiffBaseRef(options.repoRoot, options.baseRef);
+  const git = options.runGitImpl ?? runGit;
+  const baseRef = resolveDiffBaseRef(options.repoRoot, options.baseRef, git);
   if (!baseRef) {
-    return { scope: "changed-lines", checkedFiles: 0, failures: [] };
+    return {
+      scope: "changed-lines",
+      checkedFiles: 0,
+      failures: [
+        {
+          file: ".",
+          reason:
+            "Could not resolve a Git base ref for changed-lines formatting check (ensure LINT_BASE_REF, origin/main, main, or HEAD resolves to a commit).",
+        },
+      ],
+    };
   }
 
-  const changedFiles = collectChangedFiles(options.repoRoot, baseRef);
+  const collected = collectChangedFiles(options.repoRoot, baseRef, git);
+  if (collected.error) {
+    return {
+      scope: "changed-lines",
+      checkedFiles: 0,
+      failures: [{ file: ".", reason: collected.error }],
+    };
+  }
+
+  const changedFiles = collected.files;
   const failures: FormatCheckFailure[] = [];
 
   for (const entry of changedFiles) {
@@ -373,8 +411,14 @@ export function checkFormatting(options: {
     const diffArgs = entry.prevFile
       ? ["diff", "-U0", "-M", baseRef, "--", entry.prevFile, entry.file]
       : ["diff", "-U0", baseRef, "--", entry.file];
-    const diff = runGit(options.repoRoot, diffArgs);
-    if (!diff.ok) continue;
+    const diff = git(options.repoRoot, diffArgs);
+    if (!diff.ok) {
+      failures.push({
+        file: entry.file,
+        reason: `Could not compute changed lines via git diff: ${diff.stderr.trim() || "git diff failed"}.`,
+      });
+      continue;
+    }
     const changedLines = parseChangedLineNumbers(diff.stdout);
     const overlapping = findOverlappingFormatLines(
       original,

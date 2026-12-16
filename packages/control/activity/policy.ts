@@ -151,8 +151,10 @@ export function observePool(
       idleSince = newerFinish ? Math.max(previous.idleSince, finish) : previous.idleSince;
     }
   }
+  const { latestFinishJobIds: _sampleLatestFinishJobIds, ...sampleBase } =
+    sample;
   return {
-    ...sample,
+    ...sampleBase,
     activeJobIds,
     latestFinish: newerFinish ? finish : previous?.latestFinish ?? null,
     ...(latestFinishJobIds !== undefined ? { latestFinishJobIds } : {}),

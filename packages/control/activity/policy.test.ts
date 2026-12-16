@@ -258,3 +258,42 @@ test("clamps growth and reductions against pool, fleet, account and budget limit
   expect(clampCapacity(0, { ...limits, allowedIncreaseByBudget: 0 })).toBe(0);
   expect(clampCapacity(5, { ...limits, fleetRemainingForPool: -1 })).toBe(0);
 });
+
+test("observePool does not retain stray latestFinishJobIds from input sample", () => {
+  const withoutFinish = observePool(
+    null,
+    {
+      observedAt: time("10:00"),
+      complete: true,
+      activeJobIds: [],
+      hiddenActiveJob: false,
+      latestFinish: null,
+      latestFinishJobIds: ["orphan"],
+    },
+    2 * minute,
+  );
+  expect(withoutFinish.latestFinish).toBeNull();
+  expect(withoutFinish.latestFinishJobIds).toBeUndefined();
+  expect("latestFinishJobIds" in withoutFinish).toBe(false);
+
+  const { latestFinishJobIds: _omit, ...legacyPrevious } = sample(
+    null,
+    time("10:00"),
+    time("10:00"),
+  );
+  const olderSample = observePool(
+    legacyPrevious,
+    {
+      observedAt: time("10:01"),
+      complete: true,
+      activeJobIds: [],
+      hiddenActiveJob: false,
+      latestFinish: time("09:55"),
+      latestFinishJobIds: ["orphan-older"],
+    },
+    2 * minute,
+  );
+  expect(olderSample.latestFinish).toBe(time("10:00"));
+  expect(olderSample.latestFinishJobIds).toBeUndefined();
+  expect("latestFinishJobIds" in olderSample).toBe(false);
+});

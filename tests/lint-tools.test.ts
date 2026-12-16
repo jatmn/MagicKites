@@ -384,6 +384,81 @@ test("check-format enforces bun fmt only on changed lines in PR 1 mode and whole
   expect(renamedClean.failures).toEqual([]);
 });
 
+test("check-format fails closed when Git base cannot resolve or git diff fails", () => {
+  // 1. Non-git directory (resolveDiffBaseRef returns null).
+  const nonGitDir = makeTempDir("magickites-fmt-nongit-");
+  writeRel(nonGitDir, "src/a.ts", "export const a={x:1}\n");
+  const missingBase = checkFormatting({
+    repoRoot: nonGitDir,
+    scope: "changed-lines",
+  });
+  expect(missingBase.failures).toHaveLength(1);
+  expect(missingBase.failures[0]?.reason).toContain(
+    "Could not resolve a Git base ref",
+  );
+
+  // 2. Explicit invalid baseRef does not silently fall back to HEAD.
+  const repoDir = makeTempDir("magickites-fmt-failclosed-");
+  runGit(repoDir, ["init", "-q"]);
+  writeRel(repoDir, "src/existing.ts", "export const a={x:1}\n");
+  runGit(repoDir, ["add", "."]);
+  runGit(repoDir, ["commit", "-q", "-m", "base"]);
+
+  const badExplicitBase = checkFormatting({
+    repoRoot: repoDir,
+    scope: "changed-lines",
+    baseRef: "refs/heads/does-not-exist",
+  });
+  expect(badExplicitBase.failures).toHaveLength(1);
+  expect(badExplicitBase.failures[0]?.reason).toContain(
+    "Could not resolve a Git base ref",
+  );
+
+  // 3. Per-file git diff failure records an error instead of skipping the file.
+  const failedPerFileDiff = checkFormatting({
+    repoRoot: repoDir,
+    scope: "changed-lines",
+    baseRef: "HEAD",
+    runGitImpl: (_cwd, args) => {
+      if (args[0] === "rev-parse") {
+        return { ok: true, stdout: "deadbeef\n", stderr: "" };
+      }
+      if (args[0] === "merge-base") {
+        return { ok: true, stdout: "deadbeef\n", stderr: "" };
+      }
+      if (args[0] === "diff" && args[1] === "--name-status") {
+        return { ok: true, stdout: "M\tsrc/existing.ts\n", stderr: "" };
+      }
+      if (args[0] === "ls-files") {
+        return { ok: true, stdout: "", stderr: "" };
+      }
+      return { ok: false, stdout: "", stderr: "fatal: bad object" };
+    },
+  });
+  expect(failedPerFileDiff.failures).toHaveLength(1);
+  expect(failedPerFileDiff.failures[0]?.file).toBe("src/existing.ts");
+  expect(failedPerFileDiff.failures[0]?.reason).toContain(
+    "Could not compute changed lines via git diff",
+  );
+
+  // 4. Failed changed-file listing (`git diff --name-status`) also fails closed.
+  const failedNameStatus = checkFormatting({
+    repoRoot: repoDir,
+    scope: "changed-lines",
+    baseRef: "HEAD",
+    runGitImpl: (_cwd, args) => {
+      if (args[0] === "rev-parse" || args[0] === "merge-base") {
+        return { ok: true, stdout: "deadbeef\n", stderr: "" };
+      }
+      return { ok: false, stdout: "", stderr: "fatal: unable to read tree" };
+    },
+  });
+  expect(failedNameStatus.failures).toHaveLength(1);
+  expect(failedNameStatus.failures[0]?.reason).toContain(
+    "Could not list changed files",
+  );
+});
+
 test("oxlint baseline comparison rejects regressions and ratchets down when counts shrink", () => {
   const baseline = {
     "apps/web/view.tsx": {
