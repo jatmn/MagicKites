@@ -11,6 +11,9 @@ own Bunny account and control their credentials, capacity, and update timing.
 | **Manual** | One Linux AMD64 runner app per Buildkite agent. Each app has one replica in one region and connects outbound to Buildkite. | Run jobs on a self-hosted queue and manage capacity from the Bunny and Buildkite dashboards. [Deploy a manual runner](docs/quickstart.md). |
 | **Managed** | A separate manager app with an HTTPS endpoint and a dedicated Bunny Database. The manager creates and retires runner apps through the Bunny and Buildkite APIs. | Run a fleet with schedules, scaling, and a shared operator dashboard. [Deploy the manager](docs/managed-deployment.md). |
 
+Managed pools can also [run GitHub Actions jobs directly](docs/github-actions-routing.md)
+or share capacity between GitHub Actions and Buildkite.
+
 The repository is preparing for private pilots. There is no published GitHub
 release yet. Use the source-build instructions in either guide to push a pinned
 Linux AMD64 image to a registry Bunny can pull from. Managed mode starts with

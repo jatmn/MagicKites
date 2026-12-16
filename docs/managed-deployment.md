@@ -7,6 +7,10 @@ Bunny deployment, a self-hosted Buildkite queue, and a trusted pilot repository.
 Run the local preflight before deploying and use the dashboard's guided setup
 to create the first pool.
 
+For GitHub Actions or shared pools, see
+[Direct GitHub Actions routing](github-actions-routing.md) for deployment
+differences, runner images and GitHub App setup.
+
 ## Build and publish pilot images
 
 Use Bun 1.4.4, Bash 4 or newer, and Docker Buildx with Linux AMD64 support.

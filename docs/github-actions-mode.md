@@ -7,7 +7,8 @@ Choose the execution mode with `RUNNER_MODE`.
   runner using GitHub's just-in-time (JIT) registration API, runs a single job,
   cleans up ephemeral workspace state, and exits.
 - [`RUNNER_MODE=supervised`](supervised-runner.md) accepts one manager-issued work
-  order at a time. This mode is staged for the dispatch work in #225.
+  order at a time. For manager-driven GitHub and shared pools, follow
+  [Direct GitHub Actions routing alongside Buildkite](github-actions-routing.md).
 
 Any unrecognized `RUNNER_MODE` value is rejected immediately with exit code `64`.
 

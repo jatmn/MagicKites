@@ -2,6 +2,9 @@
 
 This walkthrough deploys one runner through the Bunny and Buildkite dashboards. For scheduled or automatically scaled pools—which use a [scoped Bunny API key](bunny-api-key.md) (`BUNNY_API_KEY`) with Magic Containers **Create**, **Read**, **Delete**, and **Statistics** permissions on `{"MagicContainers":["*"]}` and `GlobalAllow` off—see the [manager deployment guide](managed-deployment.md). Use a disposable self-hosted queue and a trusted pilot repository. Jobs share the agent's user and writable directories for the lifetime of the container. Bunny runners have no local Docker daemon—for container image builds, see the [remote BuildKit builder and supported matrix guide](remote-builder.md), or route Compose and Testcontainers jobs to a non-Bunny queue. Review [Bunny runner limits](runner-limits.md) before sizing images or heavy CI workloads.
 
+To route GitHub Actions jobs through the manager, see
+[Direct GitHub Actions routing alongside Buildkite](github-actions-routing.md).
+
 ## Build and check the image
 
 From the project checkout, use the Bun version in `package.json`, Bash 4 or newer on `PATH`, and a Docker builder that supports Linux AMD64.
