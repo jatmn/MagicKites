@@ -848,6 +848,7 @@ export function createFleetReader(sources: FleetSources) {
         name: pool.poolId,
         queue: pool.queueKey,
         region: pool.region,
+        ...(pool.imageVariant ? { imageVariant: pool.imageVariant } : {}),
         ...(pool.runnerResources ? { resourceLimits: pool.runnerResources.limits, runnerResources: pool.runnerResources } : {}),
         ...(pool.extraContainers?.length ? { extraContainers: pool.extraContainers } : {}),
         ...(pool.volumes?.length ? { volumes: pool.volumes } : {}),

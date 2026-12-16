@@ -104,6 +104,7 @@ function present(policy: PoolPolicy, now: number, events: PoolEvents = []) {
     settingsVersion: settingsVersion(policy),
     policyRevision: policy.policyRevision,
     powerOff: policy.powerOff,
+    ...(policy.imageVariant ? { imageVariant: policy.imageVariant } : {}),
     schedule,
     override,
     availability,

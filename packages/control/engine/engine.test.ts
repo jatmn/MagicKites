@@ -3851,3 +3851,57 @@ test("replace-runner refreshing a 1x1 remainder in a 10-runner packed pool (3x3 
     { id: newRemainder.id, state: "ready" },
   ]);
 });
+
+test("pool imageVariant resolves the runner image on create and replace while default pools stay unchanged", async () => {
+  const f = await fixture({ quota: 10, fleetCeiling: 5, poolCeiling: 3 });
+
+  // Default pool (image_variant IS NULL) keeps its configured base image unchanged.
+  const defaultOp = await f.submit("pool-a", "scale", { runners: 1 });
+  expect((await advance(f.deps, defaultOp)).outcome).toBe("created");
+  expect(f.calls.create[0]!.image).toEqual({
+    namespace: "jatmn",
+    name: "runner",
+    tag: "0.2.0",
+    digest,
+  });
+
+  // Pool configured with imageVariant "rust" derives canonical tag `0.2.0-rust` when no explicit override map is set.
+  expect(await setEmptyPoolConfiguration(f.store, {
+    poolId: "pool-b", revision: 1, actor: "1234", now: f.deps.now(), imageVariant: "rust",
+  })).toBe("saved");
+  const rustOp = await f.submit("pool-b", "scale", { runners: 1 });
+  expect((await advance(f.deps, rustOp)).outcome).toBe("created");
+  expect(f.calls.create[1]!.image).toEqual({
+    namespace: "jatmn",
+    name: "runner",
+    tag: "0.2.0-rust",
+    digest,
+  });
+
+  // Register the created rust runner so we can replace it, and verify explicit per-variant overrides apply on replace.
+  const rustRunner = f.runners("pool-b")[0]!;
+  f.registrations.push({
+    id: "agent-rust-1", graphqlId: "gql-rust-1", name: rustRunner.name, queue: "queue-pool-b",
+    connectionState: "connected", jobId: null, lastJobFinishedAt: null,
+    bunnyAppId: rustRunner.appId!, bunnyPodId: `pod-${rustRunner.appId!}`, bunnyRegion: "DE", runnerRelease: "0.2.0",
+  });
+  f.advanceTime(15_000);
+  expect((await advance(f.deps, rustOp)).outcome).toBe("registered");
+  expect((await advance(f.deps, rustOp)).outcome).toBe("done");
+
+  const rustDigest = `sha256:${"e".repeat(64)}`;
+  f.deps.runnerImageVariants = {
+    rust: { namespace: "jatmn", name: "runner-rust", tag: "0.2.0-rust", digest: rustDigest },
+  };
+  const replaceOp = await f.submit("pool-b", "replace-runner", { runnerId: rustRunner.id }, rustRunner.id);
+  expect((await advance(f.deps, replaceOp)).outcome).toBe("replacement-first");
+  expect((await advance(f.deps, replaceOp)).outcome).toBe("created");
+  expect(f.calls.create[2]!.image).toEqual({
+    namespace: "jatmn",
+    name: "runner-rust",
+    tag: "0.2.0-rust",
+    digest: rustDigest,
+  });
+  const replacementRunner = f.store.listPools(["pool-b"])[0]!.runners.find((r) => r.runnerId !== rustRunner.id)!;
+  expect(replacementRunner.releaseDigest).toBe(rustDigest);
+});

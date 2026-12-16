@@ -3,26 +3,35 @@ import {
   computePodHeadroom,
   defaultMaxReplicasPerAppPerRegion,
   defaultMultiRunnerHeadroomMiB,
+  DEFAULT_RUNNER_IMAGE_VARIANT,
   defaultPodResourceCeiling,
   ephemeralStorageLimitGiB,
   estimatePersistentVolumeMonthlyMicrodollars,
   estimatePersistentVolumeMonthlyUsd,
   invalidRunnerLimit,
   isPodIdle,
+  isRunnerImageVariant,
   maxPersistentVolumeSizeGb,
   maxPersistentVolumesPerApp,
   minimumPodResourceCeiling,
+  parseRunnerImageVariant,
+  parseRunnerImageVariantMap,
   parseStoredRunnerResources,
   planPodScaling,
   planRunnerPacking,
   podPackingLimitsFromCeiling,
   redactExtraContainers,
   redactRemoteBuilder,
+  resolvePoolRunnerImage,
+  RUNNER_IMAGE_VARIANT_IDS,
+  RUNNER_IMAGE_VARIANTS,
+  runnerImageVariantDefinition,
   selectPodsToScaleDown,
   selectPodsToScaleUp,
   validatePodLayout,
   validatePoolResources,
   validateRemoteBuilder,
+  variantImageTag,
   type PoolExtraContainer,
   type RunningPodState,
 } from "./runner-resources.ts";
@@ -685,4 +694,64 @@ test("planPodScaling enforces pod-unit busy-sibling safety, remainder-first-up, 
     scaleDown: [{ podId: "pri-old", appIndex: 1, role: "primary", runnersRemoved: 3 }],
     blockedByBusySibling: 1,
   });
+});
+
+test("runner image variant catalog defines canonical IDs, validates inputs, and resolves variant images cleanly", () => {
+  expect(RUNNER_IMAGE_VARIANT_IDS).toEqual(["base", "bun", "rust", "node", "lua", "cpp"]);
+  expect(RUNNER_IMAGE_VARIANTS.map((v) => v.id)).toEqual([...RUNNER_IMAGE_VARIANT_IDS]);
+  expect(DEFAULT_RUNNER_IMAGE_VARIANT).toBe("base");
+  expect(runnerImageVariantDefinition(undefined).id).toBe("base");
+  expect(runnerImageVariantDefinition(null).id).toBe("base");
+  expect(runnerImageVariantDefinition("rust").name).toBe("Rust");
+
+  for (const id of RUNNER_IMAGE_VARIANT_IDS) {
+    expect(isRunnerImageVariant(id)).toBe(true);
+    expect(parseRunnerImageVariant(id)).toEqual({ ok: true, value: id });
+  }
+  expect(parseRunnerImageVariant(undefined)).toEqual({ ok: true, value: null });
+  expect(parseRunnerImageVariant(null)).toEqual({ ok: true, value: null });
+  for (const invalid of ["", "python", "RUST", 42, {}]) {
+    expect(isRunnerImageVariant(invalid)).toBe(false);
+    expect(parseRunnerImageVariant(invalid)).toMatchObject({ ok: false, code: "invalid-image-variant" });
+  }
+
+  const pool = {
+    registryId: "4821",
+    desiredVersion: "0.2.0",
+    image: { namespace: "jatmn", name: "runner", digest },
+  };
+  // Default / unset / base keeps the configured image unchanged.
+  expect(resolvePoolRunnerImage(pool)).toEqual({
+    registryId: "4821", namespace: "jatmn", name: "runner", tag: "0.2.0", digest,
+  });
+  expect(resolvePoolRunnerImage({ ...pool, imageVariant: "base" })).toEqual({
+    registryId: "4821", namespace: "jatmn", name: "runner", tag: "0.2.0", digest,
+  });
+
+  // Non-default variant derives `<tag>-<variant>` without double-suffixing when no override map is provided.
+  expect(variantImageTag("0.2.0", "rust")).toBe("0.2.0-rust");
+  expect(variantImageTag("0.2.0-rust", "rust")).toBe("0.2.0-rust");
+  expect(resolvePoolRunnerImage({ ...pool, imageVariant: "rust" })).toEqual({
+    registryId: "4821", namespace: "jatmn", name: "runner", tag: "0.2.0-rust", digest,
+  });
+
+  // Explicit per-variant overrides replace specified fields while inheriting defaults.
+  const rustDigest = `sha256:${"c".repeat(64)}`;
+  const overrides = parseRunnerImageVariantMap(JSON.stringify({
+    rust: { name: "runner-rust", digest: rustDigest },
+    bun: { tag: "0.2.0-bun", digest: rustDigest },
+  }));
+  expect(overrides).not.toBeNull();
+  expect(resolvePoolRunnerImage({ ...pool, imageVariant: "rust" }, overrides!)).toEqual({
+    registryId: "4821", namespace: "jatmn", name: "runner-rust", tag: "0.2.0", digest: rustDigest,
+  });
+  expect(resolvePoolRunnerImage({ ...pool, imageVariant: "bun" }, overrides!)).toEqual({
+    registryId: "4821", namespace: "jatmn", name: "runner", tag: "0.2.0-bun", digest: rustDigest,
+  });
+
+  // Invalid variant maps are rejected cleanly.
+  expect(parseRunnerImageVariantMap("not-json")).toBeNull();
+  expect(parseRunnerImageVariantMap(JSON.stringify({ python: { tag: "1.0" } }))).toBeNull();
+  expect(parseRunnerImageVariantMap(JSON.stringify({ rust: {} }))).toBeNull();
+  expect(parseRunnerImageVariantMap(JSON.stringify({ rust: { digest: "bad" } }))).toBeNull();
 });

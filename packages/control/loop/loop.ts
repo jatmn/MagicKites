@@ -11,12 +11,14 @@ import { GuardFailedError, type BatchRunner } from "../store/batch.ts";
 import { isShutdownRecovery, type LeaseIdentity, type OperationSubmission, type OperationSubmissionResult } from "../store/contracts.ts";
 import { recordPodEviction } from "../store/activity.ts";
 import {
+  DEFAULT_RUNNER_IMAGE_VARIANT,
   ephemeralStorageCriticalRatio,
   ephemeralStorageLimitBytes,
   planPodScaling,
   planRunnerPacking,
   type PodPackingLimits,
   type PodScalingDecision,
+  type RunnerImageVariantMap,
   type RunnerPackingPlan,
   type RunningPodContainerState,
   type RunningPodState,
@@ -71,6 +73,8 @@ export interface LoopDependencies {
   writesEnabled: boolean;
   /** BK_BUNNY_VERIFIED. Reductions and refreshes retire runners, which needs every retirement pilot check. */
   verified: ReadonlySet<PilotGate>;
+  /** Optional per-variant runner image overrides (`BK_BUNNY_VARIANT_IMAGES_JSON`). */
+  runnerImageVariants?: RunnerImageVariantMap;
   now(): number;
   log?: (event: string, detail?: Record<string, string | number>) => void;
 }
@@ -134,6 +138,14 @@ interface Observed {
 }
 
 const evictedStatusPattern = /evict/i;
+
+function effectiveLoopPoolDigest(pool: LoopPool, variantImages?: RunnerImageVariantMap): string | null {
+  if (pool.imageDigest === null) return null;
+  if (pool.imageVariant && pool.imageVariant !== DEFAULT_RUNNER_IMAGE_VARIANT) {
+    return variantImages?.[pool.imageVariant]?.digest ?? pool.imageDigest;
+  }
+  return pool.imageDigest;
+}
 
 type BunnyOverview = Awaited<ReturnType<BunnyClient["getOverview"]>>;
 type BunnyApp = Awaited<ReturnType<BunnyClient["getApp"]>>;
@@ -508,16 +520,17 @@ async function observe(
         }
       }
     }
-    if (bunny.getApp && pool.extraContainers?.length && pool.imageDigest) {
+    const expectedDigest = effectiveLoopPoolDigest(pool, deps.runnerImageVariants);
+    if (bunny.getApp && pool.extraContainers?.length && expectedDigest) {
       const digestCandidates = observableRunners.filter(
-        (runner) => runner.state === "ready" && runner.releaseDigest === pool.imageDigest,
+        (runner) => runner.state === "ready" && runner.releaseDigest === expectedDigest,
       );
       const apps = await Promise.all(digestCandidates.map(async (runner) => ({
         runner,
         app: await readApp(runner.appId),
       })));
       for (const { runner, app } of apps) {
-        if (app && !allContainersMatchDigests(app.containers, pool.imageDigest, pool.extraContainers)) {
+        if (app && !allContainersMatchDigests(app.containers, expectedDigest, pool.extraContainers)) {
           driftedRunners.add(runner.runnerId);
         }
       }
@@ -835,7 +848,7 @@ async function passPool(
     // pool's size after a superseded replacement, and the next pass replaces its runner on the release left.
     if (shutdownDrain) await supersedeOperation(deps.store, lease, active.id, now);
     // A pool sized by hand still moves to its new release, one replacement at a time.
-    const upgradable = !active && outdatedRunners(pool, observed).length > 0 && deps.writesEnabled && !missingPilotGates(deps.verified).length &&
+    const upgradable = !active && outdatedRunners(pool, observed, deps.runnerImageVariants).length > 0 && deps.writesEnabled && !missingPilotGates(deps.verified).length &&
       observed.activity.complete && pool.runners.every(({ state }) => state === "ready") &&
       pool.poolCeiling !== null && fleetCeiling !== null;
     result = shutdownDrain ? { poolId: pool.poolId, outcome: "superseded" }
@@ -1076,7 +1089,7 @@ async function passPool(
         const atSteady = targetFor(recorded.steady);
         return stopPending && atSteady.demand.reason === "closed" ? recorded.steady : atSteady.target;
       })();
-      const stale = staleUpgrade(active, pool) || !active.finished && active.initiatorType === "system" &&
+      const stale = staleUpgrade(active, pool, deps.runnerImageVariants) || !active.finished && active.initiatorType === "system" &&
         (active.kind === "replace-runner"
           ? (steadyTarget === null ? target < occupied - activeCapacity || target > occupied : steadyTarget !== recorded.steady)
           // A scale is judged by its kind of drain too: a budget shutdown pauses busy runners, an ordinary one doesn't.
@@ -1111,7 +1124,7 @@ async function passPool(
       result = { ...await guardHighDiskRunner(deps, lease, pool, observed, occupied, budget, fleetCeiling, fleetOccupied, missing, now), demand, target };
     } else if (observed.unhealthySidecarRunners.length > 0 && deps.writesEnabled) {
       result = { ...await replaceUnhealthySidecarRunner(deps, lease, pool, observed, occupied, budget, fleetCeiling, fleetOccupied, missing, now), demand, target };
-    } else if (outdatedRunners(pool, observed).length && deps.writesEnabled && !missing.length && observed.activity.complete &&
+    } else if (outdatedRunners(pool, observed, deps.runnerImageVariants).length && deps.writesEnabled && !missing.length && observed.activity.complete &&
         pool.runners.every(({ state }) => state === "ready")) {
       // A pool on a new release replaces its runners one at a time: create on the new release, verify it registers,
       // then drain one idle runner on the old release. Only one replacement holds the pool at a time.
@@ -1234,12 +1247,12 @@ async function stopWithoutPolicy(deps: LoopDependencies, lease: LeaseIdentity, p
  * A control-loop upgrade still running toward a release the pool has since moved off, as a rollback does.
  * Only a pool with a scaling policy supersedes it, since its policy then restores the pool's size.
  */
-function staleUpgrade(active: NonNullable<LoopPool["activeCapacityOperation"]>, pool: LoopPool): boolean {
+function staleUpgrade(active: NonNullable<LoopPool["activeCapacityOperation"]>, pool: LoopPool, variantImages?: RunnerImageVariantMap): boolean {
   if (active.finished || active.initiatorType !== "system" || active.kind !== "replace-runner") return false;
   const recorded = JSON.parse(active.target) as { upgrade?: boolean; digest?: string };
   const digest = active.rollbackDigest ?? recorded.digest;
   // Smoke verification handles the changed pin and can drain the temporary successor itself.
-  return active.step !== "smoke" && recorded.upgrade === true && digest !== undefined && digest !== pool.imageDigest;
+  return active.step !== "smoke" && recorded.upgrade === true && digest !== undefined && digest !== effectiveLoopPoolDigest(pool, variantImages);
 }
 
 /**
@@ -1345,9 +1358,10 @@ async function replaceUnhealthySidecarRunner(
 }
 
 /** Ready runners created from a release or sidecar digest other than the pool's current pin. */
-function outdatedRunners(pool: LoopPool, observed?: Observed) {
-  return pool.imageDigest === null ? [] : pool.runners.filter(
-    ({ runnerId, releaseDigest }) => releaseDigest !== pool.imageDigest || (observed?.driftedRunners.has(runnerId) ?? false),
+function outdatedRunners(pool: LoopPool, observed?: Observed, variantImages?: RunnerImageVariantMap) {
+  const expectedDigest = effectiveLoopPoolDigest(pool, variantImages);
+  return expectedDigest === null ? [] : pool.runners.filter(
+    ({ runnerId, releaseDigest }) => releaseDigest !== expectedDigest || (observed?.driftedRunners.has(runnerId) ?? false),
   );
 }
 
@@ -1368,7 +1382,7 @@ async function upgrade(
   fleetOccupied: number,
   now: number,
 ): Promise<PassDecision> {
-  const candidate = outdatedRunners(pool, observed).find(({ runnerId }) => observed.idleRunners.has(runnerId));
+  const candidate = outdatedRunners(pool, observed, deps.runnerImageVariants).find(({ runnerId }) => observed.idleRunners.has(runnerId));
   if (!candidate) return { poolId: pool.poolId, outcome: "upgrade-waiting-for-idle" };
   // Every replacement creates a runner, retiring first or not, so a budget that stops growth stops the upgrade.
   if (!budget.mayGrow) return { poolId: pool.poolId, outcome: "upgrade-waiting-for-budget" };
@@ -1382,8 +1396,9 @@ async function upgrade(
     [...observed.workingRunners].some((runnerId) => runnerId !== candidate.runnerId);
   if (!room && !retireFirst) return { poolId: pool.poolId, outcome: "upgrade-waiting-for-room" };
   // The operation names the release it moves to, so a later release change supersedes it.
-  const submitted = await submit(deps, lease, pool, `upgrade:${candidate.runnerId}:${pool.imageDigest}`, "replace-runner",
-    { runnerId: candidate.runnerId, steady, upgrade: true, digest: pool.imageDigest, ...(retireFirst ? { retireFirst: true } : {}) },
+  const targetDigest = effectiveLoopPoolDigest(pool, deps.runnerImageVariants);
+  const submitted = await submit(deps, lease, pool, `upgrade:${candidate.runnerId}:${targetDigest}`, "replace-runner",
+    { runnerId: candidate.runnerId, steady, upgrade: true, digest: targetDigest, ...(retireFirst ? { retireFirst: true } : {}) },
     candidate.runnerId, now, "upgrade");
   return submitted;
 }

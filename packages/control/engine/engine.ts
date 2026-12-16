@@ -39,14 +39,17 @@ import {
   isAllowedRemoteBuilderCredentialKey,
   planRunnerPacking,
   podPackingLimitsFromCeiling,
+  resolvePoolRunnerImage,
   resolveRunnerLimits,
   runnerCapacityFromLimits,
   selectPodsToScaleUp,
   validatePodLayout,
   validateRemoteBuilder,
+  variantImageDigests,
   type PodPackingLimits,
   type PodResourceCeiling,
   type PoolExtraContainer,
+  type RunnerImageVariantMap,
   type RunnerResourceLimits,
   type RunningPodState,
   type StoredRunnerLimits,
@@ -114,6 +117,8 @@ export interface EngineDependencies {
   readPodPackingLimits?: () => Promise<PodPackingLimits>;
   /** Optional per-region replica limit override when deriving packing limits from readPodCeiling. */
   maxReplicasPerAppPerRegion?: number;
+  /** Optional per-variant runner image overrides (`BK_BUNNY_VARIANT_IMAGES_JSON`). */
+  runnerImageVariants?: RunnerImageVariantMap;
   now(): number;
   newId(): string;
 }
@@ -203,6 +208,10 @@ type SmokeProgress = Carried & {
 
 function isReleaseUpgrade(operation: EngineOperation): boolean {
   return operation.kind === "replace-runner" && (operation.target as { upgrade?: boolean }).upgrade === true;
+}
+
+function effectivePoolDigest(pool: EngineState["pool"], variantImages?: RunnerImageVariantMap): string | null {
+  return resolvePoolRunnerImage(pool, variantImages)?.digest ?? null;
 }
 
 type AgentProgress =
@@ -759,7 +768,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
         };
         const smoke: SmokeProgress = { ...carry, step: "smoke", runnerId: runner.runnerId, target };
         if (pool.powerOff) return deferSmokeReadback(step, { ...smoke, triggerPending: true, pausedForShutdown: true }, "upgrade-smoke-pool-off");
-        if (runner.releaseDigest !== pool.image?.digest) {
+        if (runner.releaseDigest !== effectivePoolDigest(pool, deps.runnerImageVariants)) {
           return step.wait("verify", { ...smoke, triggerPending: true }, now, "upgrade-smoke-pin-changed");
         }
         return startUpgradeSmoke(step, smoke, runner);
@@ -813,7 +822,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     const old = state.runners.find(({ runnerId }) => runnerId === progress.thenRetire);
     if (!old || old.state !== "ready" || !old.appId) return step.finish("done", null);
     const successor = live.find(({ runnerId }) => runnerId === progress.successor);
-    if (isReleaseUpgrade(state.operation) && successor && successor.releaseDigest !== pool.image?.digest) {
+    if (isReleaseUpgrade(state.operation) && successor && successor.releaseDigest !== effectivePoolDigest(pool, deps.runnerImageVariants)) {
       return reverseUpgrade(step, successor, old) ?? step.finish("deferred", "upgrade-smoke-superseded");
     }
     // A superseded replacement keeps both runners rather than starting a drain it couldn't finish.
@@ -844,7 +853,8 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   const poolLimit = Math.min(target, limits.poolCeiling, limits.operatingMaximum ?? limits.poolCeiling);
   if (liveCapacity >= poolLimit) return step.finish("deferred", "pool-ceiling");
   if (limits.fleetOccupied >= limits.fleetCeiling) return step.finish("deferred", "fleet-ceiling");
-  if (!pool.image) return step.finish("needs_attention", "pool-image-missing");
+  const resolvedImage = resolvePoolRunnerImage(pool, deps.runnerImageVariants);
+  if (!resolvedImage) return step.finish("needs_attention", "pool-image-missing");
 
   let apps: Awaited<ReturnType<typeof deps.bunny.listApps>>;
   try {
@@ -983,7 +993,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
         uncertain: true,
         outcome: "create-intent",
         insertRunner: {
-          runnerId, poolId: pool.poolId, slot, plannedName, releaseDigest: pool.image.digest, releaseVersion: pool.desiredVersion,
+          runnerId, poolId: pool.poolId, slot, plannedName, releaseDigest: resolvedImage.digest, releaseVersion: pool.desiredVersion,
           createRequestKey: `${state.operation.id}:${slot}`, createdAt: now,
           target, accountApps: apps.length, listedIds: apps.map(app => app.id), telemetryTokenHash: telemetry?.hash,
           resourceLimits: storedLimits,
@@ -1064,8 +1074,8 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     const created = await deps.bunnyWrite.createRunnerApp({
       name: plannedName,
       region: pool.region,
-      registryId: pool.registryId,
-      image: { namespace: pool.image.namespace, name: pool.image.name, tag: pool.desiredVersion, digest: pool.image.digest },
+      registryId: resolvedImage.registryId,
+      image: { namespace: resolvedImage.namespace, name: resolvedImage.name, tag: resolvedImage.tag, digest: resolvedImage.digest },
       environment: {
         ...remoteBuilderEnv,
         BUILDKITE_AGENT_TOKEN: agentToken,
@@ -1141,6 +1151,7 @@ async function startUpgradeSmoke(step: Stepper, progress: SmokeProgress, runner:
     target = { ...target, agentId: registered.id, podId: registered.bunnyPodId };
   }
   const digest = runner.releaseDigest;
+  const variantDigests = variantImageDigests(deps.runnerImageVariants);
   const intentAt = deps.now();
   const resumed = operation.finishedAt !== null || (progress.triggerPending && intentAt >= operation.deadline);
   const deadline = resumed ? intentAt + registrationTimeoutMs : operation.deadline;
@@ -1151,10 +1162,10 @@ async function startUpgradeSmoke(step: Stepper, progress: SmokeProgress, runner:
   const nextAt = intentAt + pollMs;
   await step.commit({
     phase: "verify", progress: intended, nextAt, uncertain: true, outcome: "upgrade-smoke-intent",
-    ...(resumed ? { resumeUpgrade: { digest, deadline } } : {}),
+    ...(resumed ? { resumeUpgrade: { digest, deadline, ...(variantDigests ? { variantDigests } : {}) } } : {}),
   });
   // A dropped response never resends the build. The operation ID is its durable lookup key.
-  const check = await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId, digest).catch(() => null);
+  const check = await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId, digest, variantDigests).catch(() => null);
   if (check && !check.lease) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
   if (!check || check.hold || !check.pinMatches || deps.now() >= Math.min(deadline, intentAt + dispatchWindowMs)) {
     return step.wait("verify", { ...intended, triggerPending: true }, nextAt, "upgrade-smoke-trigger-withheld");
@@ -1219,7 +1230,7 @@ async function verifyUpgradeSmoke(step: Stepper, progress: SmokeProgress): Promi
   }
   const updateRunner = { runnerId: runner.runnerId, state: "ready" as const, expectedState: runner.state };
   const original = state.runners.find(({ runnerId }) => runnerId === progress.thenRetire);
-  const pinned = runner.releaseDigest === state.pool.image?.digest;
+  const pinned = runner.releaseDigest === effectivePoolDigest(state.pool, deps.runnerImageVariants);
   if (!pinned) {
     const rollback = reverseUpgrade(step, runner, original, progress);
     if (rollback) return rollback;
@@ -1259,12 +1270,13 @@ async function verifyUpgradeSmoke(step: Stepper, progress: SmokeProgress): Promi
       if (finished && original?.state !== "ready") {
         return step.later(now + reconcileMs, "upgrade-smoke-original-retiring");
       }
+      const variantDigests = variantImageDigests(deps.runnerImageVariants);
       await step.commit({
         phase: "inspect", progress: { restoreTo: progress.restoreTo, thenRetire: progress.thenRetire,
           successor: progress.thenRetire ? runner.runnerId : progress.successor,
           ...(progress.replacePacking ? { replacePacking: progress.replacePacking } : {}) },
         nextAt: now, outcome: "upgrade-smoke-passed", updateRunner,
-        ...(finished ? { resumeUpgrade: { digest: runner.releaseDigest, deadline: now + retirementWindowMs } } : {}),
+        ...(finished ? { resumeUpgrade: { digest: runner.releaseDigest, deadline: now + retirementWindowMs, ...(variantDigests ? { variantDigests } : {}) } } : {}),
       });
       return { nextAt: now, outcome: "upgrade-smoke-passed" };
     }
@@ -1281,7 +1293,7 @@ async function verifyUpgradeSmoke(step: Stepper, progress: SmokeProgress): Promi
 
 function reverseUpgrade(step: Stepper, runner: EngineRunner, original?: EngineRunner, smoke?: SmokeProgress): Promise<AdvanceResult> | null {
   const { deps, state } = step;
-  const digest = state.pool.image?.digest;
+  const digest = effectivePoolDigest(state.pool, deps.runnerImageVariants);
   if (!digest || !runner.appId || !deps.writesEnabled || !deps.authorized(state.operation) ||
       missingPilotGates(deps.verified).length) return null;
   const originalMissing = smoke?.parkedForPinChange && smoke.triggerPending && state.operationRunnerAppMissing;
@@ -1910,8 +1922,9 @@ async function chooseRetirement(
     return step.later(now + pollMs, coolingDown ? "pool-power-drain-backoff" : "no-idle-runner");
   }
   // Runners on an older release go first: by image digest, as the control loop's upgrades judge it.
+  const expectedDigest = effectivePoolDigest(state.pool, deps.runnerImageVariants);
   const current = (candidate: Candidate) =>
-    (state.pool.image ? candidate.runner.releaseDigest === state.pool.image.digest
+    (expectedDigest ? candidate.runner.releaseDigest === expectedDigest
       : candidate.registration.runnerRelease === state.pool.desiredVersion) ? 1 : 0;
   const idleSince = (candidate: Candidate) =>
     Math.max(...candidate.allRegistrations.map((reg) => reg.lastJobFinishedAt ? Date.parse(reg.lastJobFinishedAt) : 0));
@@ -2166,7 +2179,8 @@ async function commitRetirement(
     manualCleanup?: true;
   } = {},
 ): Promise<AdvanceResult> {
-  const { now } = step;
+  const { now, deps } = step;
+  const variantDigests = variantImageDigests(deps.runnerImageVariants);
   await step.commit({
     phase: "drain", progress: {
       step: "retire", runnerId: runner.runnerId, retirement, restoreTo,
@@ -2176,7 +2190,7 @@ async function commitRetirement(
       wasStarting: runner.state === "starting" || undefined,
       manualCleanup,
     },
-    nextAt: now, resumeUpgrade: rollback && { digest: rollback.digest, deadline: rollback.deadline },
+    nextAt: now, resumeUpgrade: rollback && { digest: rollback.digest, deadline: rollback.deadline, ...(variantDigests ? { variantDigests } : {}) },
     outcome: "retirement-started", updateRunner: { runnerId: runner.runnerId, state: "draining", expectedState: runner.state },
   });
   return { nextAt: now, outcome: "retirement-started" };
@@ -2375,8 +2389,9 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       // The lease check comes last, so no read after it can outlast the lease. A shutdown's resend also needs
       // its hold, read in the same statement; withheld, the resend time goes back to what it was, so the
       // settle window isn't restarted for a delete that never went out.
+      const variantDigests = variantImageDigests(deps.runnerImageVariants);
       const check = progress.rollbackDigest !== undefined
-        ? await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId, progress.rollbackDigest)
+        ? await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId, progress.rollbackDigest, variantDigests)
           .then(({ lease, hold, pinMatches }) => ({ lease, hold: !hold && pinMatches })).catch(() => null)
         : shutdown
         ? await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId).catch(() => null)
@@ -2413,7 +2428,7 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
   const holdReleased = shutdown && await shutdownHeld() === false ||
     fleetStop && (await checkFleetStop())?.hold === false ||
     manualCleanup && await shutdownHeld() === true ||
-    progress.rollbackDigest !== undefined && (state.pool.image?.digest !== progress.rollbackDigest || await shutdownHeld() === true);
+    progress.rollbackDigest !== undefined && (effectivePoolDigest(state.pool, deps.runnerImageVariants) !== progress.rollbackDigest || await shutdownHeld() === true);
   // A released hold ends a shutdown drain whether the operation still runs or reads back, so its pause is released.
   const effectiveDeadline = finished
     ? (holdReleased ? Math.max(plan.earliestAt + 1, Math.min(plan.deadline, now)) : plan.deadline)
@@ -2509,7 +2524,7 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       // can't land between the two; one that can't be read withholds them. Its own resume still goes out.
       let dispatchDeadline = effectiveDeadline;
       if (progress.rollbackDigest !== undefined && command.kind !== "resume-agent") {
-        const check = await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId, progress.rollbackDigest).catch(() => null);
+        const check = await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId, progress.rollbackDigest, variantImageDigests(deps.runnerImageVariants)).catch(() => null);
         if (!check) return skip("budget-unknown");
         if (!check.lease) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
         if (check.hold || !check.pinMatches) return skip("superseded");

@@ -1,5 +1,6 @@
 import {
-  bytesPerMiB, estimatePersistentVolumeMonthlyUsd, persistentVolumeThroughputMBps,
+  bytesPerMiB, DEFAULT_RUNNER_IMAGE_VARIANT, estimatePersistentVolumeMonthlyUsd,
+  persistentVolumeThroughputMBps, runnerImageVariantDefinition,
 } from "../../packages/control/store/runner-resources.ts";
 import { Component, createRef, memo, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { describePolicyIssues } from "../../packages/control/activity/policy.ts";
@@ -414,6 +415,9 @@ export function PoolObservation({ pool, includeWarnings = false }: { pool: PoolW
   const status = !observed ? fleetLabels.cantCheckRunners : pool.observed === 0 ? fleetLabels.noRunners : fleetLabels.runnersChecked;
   return <span className="pool-badges">
     <Badge label={status} tone={observed ? undefined : "attention"} />
+    {pool.imageVariant && pool.imageVariant !== DEFAULT_RUNNER_IMAGE_VARIANT && (
+      <Badge label={`${runnerImageVariantDefinition(pool.imageVariant).name} image`} />
+    )}
     {pool.observationStale && <Badge tone="attention" label={`Last checked ${formatDuration(pool.observationStale.ageMs)} ago`} />}
     {pool.providerAuthErrors?.map((issue) => (
       <Badge key={`${issue.provider}-${issue.status}`} tone="critical" label={describeProviderAuthIssue(issue)} />

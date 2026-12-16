@@ -1,8 +1,8 @@
 /// <reference path="./sql.d.ts" />
 import { Buffer } from "node:buffer";
 import {
-  parseStoredRunnerResources, redactExtraContainers, redactRemoteBuilder,
-  type PoolExtraContainer, type PoolRemoteBuilder, type PoolRunnerResources, type PoolVolume, type RunnerResourceLimits,
+  isRunnerImageVariant, parseStoredRunnerResources, redactExtraContainers, redactRemoteBuilder,
+  type PoolExtraContainer, type PoolRemoteBuilder, type PoolRunnerResources, type PoolVolume, type RunnerImageVariantId, type RunnerResourceLimits,
 } from "./runner-resources.ts";
 import { fleetStopPredicate } from "./policy.ts";
 // A text import keeps the SQL inside a bundled manager.
@@ -32,6 +32,7 @@ import migration022 from "../migrations/022.sql" with { type: "text" };
 import migration023 from "../migrations/023.sql" with { type: "text" };
 import migration024 from "../migrations/024.sql" with { type: "text" };
 import migration025 from "../migrations/025.sql" with { type: "text" };
+import migration026 from "../migrations/026.sql" with { type: "text" };
 
 export const migrations = [
   { version: 1, sql: migration001 },
@@ -59,6 +60,7 @@ export const migrations = [
   { version: 23, sql: migration023 },
   { version: 24, sql: migration024 },
   { version: 25, sql: migration025 },
+  { version: 26, sql: migration026 },
 ];
 
 // The lease must exist before a manager can fence the application migrations.
@@ -415,6 +417,7 @@ export interface PoolRecord {
   region: string;
   namePattern: string;
   desiredVersion: string;
+  imageVariant?: RunnerImageVariantId;
   powerOff?: true;
   runnerResources?: PoolRunnerResources;
   extraContainers?: PoolExtraContainer[];
@@ -423,7 +426,8 @@ export interface PoolRecord {
   runners: RunnerRecord[];
 }
 
-export type PoolRecordRow = Omit<PoolRecord, "runners" | "powerOff" | "runnerResources" | "extraContainers" | "volumes" | "remoteBuilder"> & {
+export type PoolRecordRow = Omit<PoolRecord, "runners" | "powerOff" | "imageVariant" | "runnerResources" | "extraContainers" | "volumes" | "remoteBuilder"> & {
+  imageVariant: string | null;
   powerOff: number;
   runnerResourcesJson: string | null;
   extraContainersJson: string | null;
@@ -438,7 +442,8 @@ const selectedPool = "($all = 1 OR pool_id IN (SELECT value FROM json_each($pool
 
 export const listPoolsSql = `
   SELECT pool_id AS poolId, revision, queue_id AS queueId, queue_key AS queueKey, region,
-    name_pattern AS namePattern, desired_version AS desiredVersion, power_off AS powerOff,
+    name_pattern AS namePattern, desired_version AS desiredVersion, image_variant AS imageVariant,
+    power_off AS powerOff,
     runner_resources_json AS runnerResourcesJson,
     extra_containers_json AS extraContainersJson,
     volumes_json AS volumesJson,
@@ -467,8 +472,9 @@ export function assemblePools(
   pools: readonly PoolRecordRow[],
   runners: readonly (RunnerRecordRow)[],
 ): PoolRecord[] {
-  const byPool = new Map(pools.map(({ powerOff, runnerResourcesJson, extraContainersJson, volumesJson, remoteBuilderJson, ...pool }) => [pool.poolId, {
-    ...pool, ...(powerOff === 1 ? { powerOff: true as const } : {}),
+  const byPool = new Map(pools.map(({ imageVariant, powerOff, runnerResourcesJson, extraContainersJson, volumesJson, remoteBuilderJson, ...pool }) => [pool.poolId, {
+    ...pool, ...(isRunnerImageVariant(imageVariant) ? { imageVariant } : {}),
+    ...(powerOff === 1 ? { powerOff: true as const } : {}),
     ...(runnerResourcesJson ? { runnerResources: parseStoredRunnerResources(runnerResourcesJson) } : {}),
     ...(extraContainersJson ? { extraContainers: redactExtraContainers(JSON.parse(extraContainersJson) as PoolExtraContainer[]) } : {}),
     ...(volumesJson ? { volumes: JSON.parse(volumesJson) as PoolVolume[] } : {}),

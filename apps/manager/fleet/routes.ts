@@ -1,6 +1,6 @@
 import {
   bytesPerMiB, defaultPodResourceCeiling, deriveSizeLabel, redactExtraContainers, redactRemoteBuilder, validatePoolResources,
-  type PodResourceCeiling, type PoolExtraContainer, type PoolRemoteBuilder, type PoolRunnerResources, type PoolVolume, type RunnerResourceLimits,
+  type PodResourceCeiling, type PoolExtraContainer, type PoolRemoteBuilder, type PoolRunnerResources, type PoolVolume, type RunnerImageVariantId, type RunnerResourceLimits,
 } from "../../../packages/control/store/runner-resources.ts";
 import type { PoolControlFacts } from "../../../packages/control/store/activity.ts";
 import type { PoolScalingMode } from "../../../packages/control/store/policy.ts";
@@ -188,6 +188,7 @@ export interface PoolSnapshot {
   readonly name: string;
   readonly queue: string;
   readonly region: string;
+  readonly imageVariant?: RunnerImageVariantId;
   readonly resourceLimits?: RunnerResourceLimits;
   readonly runnerResources?: PoolRunnerResources;
   readonly extraContainers?: readonly PoolExtraContainer[];
@@ -433,6 +434,7 @@ function projectPool(
     name: pool.name,
     queue: pool.queue,
     region: pool.region,
+    ...(pool.imageVariant ? { imageVariant: pool.imageVariant } : {}),
     podCeiling,
     ...(pool.resourceLimits ? { resourceLimits: pool.resourceLimits } : {}),
     ...(pool.extraContainers?.length ? { extraContainers: redactExtraContainers(pool.extraContainers) } : {}),

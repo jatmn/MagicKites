@@ -1,13 +1,21 @@
 import { GuardFailedError, guard, type BatchRow, type BatchRunner, type BatchStatement } from "./batch";
 import { occupyingStates } from "./operations";
+import { isRunnerImageVariant, type RunnerImageVariantId } from "./runner-resources.ts";
 
 const occupying = occupyingStates.map((state) => `'${state}'`).join(", ");
 
 const replacementNeeded = `EXISTS (SELECT 1 FROM runners WHERE pool_id = $poolId
   AND deleted_at IS NULL AND state IN (${occupying}) AND release_digest IS NOT $digest)`;
 
+const effectiveDigestExpr = `coalesce(
+  CASE WHEN p2.image_variant IS NOT NULL AND $variantDigests IS NOT NULL
+    THEN json_extract($variantDigests, '$.' || p2.image_variant) END,
+  p2.image_digest
+)`;
+
 function poolReleasesSql(filterP: string, filterP2: string, extraRunnerSelect = "", extraOuterSelect = ""): string {
   return `SELECT p.pool_id AS poolId, p.cluster_id AS clusterId, p.revision, p.desired_version AS version, p.image_digest AS digest,
+      p.image_variant AS imageVariant,
       p.image_namespace AS imageNamespace, p.image_name AS imageName, p.registry_id AS registryId,
       r.previous_version AS previousVersion, r.previous_digest AS previousDigest, r.reduced_capacity AS reduced,
       r.actor_id AS actor, r.changed_at AS changedAt,
@@ -19,7 +27,7 @@ function poolReleasesSql(filterP: string, filterP2: string, extraRunnerSelect = 
       LEFT JOIN (
         SELECT rn.pool_id,
           count(*) AS runners,
-          sum(CASE WHEN rn.release_digest IS NOT p2.image_digest THEN 1 ELSE 0 END) AS outdated${extraRunnerSelect}
+          sum(CASE WHEN rn.release_digest IS NOT ${effectiveDigestExpr} THEN 1 ELSE 0 END) AS outdated${extraRunnerSelect}
         FROM runners AS rn
         JOIN pools AS p2 ON p2.pool_id = rn.pool_id
         WHERE rn.deleted_at IS NULL AND rn.state IN (${occupying})
@@ -47,6 +55,7 @@ function parsePoolRelease(row: BatchRow): PoolRelease {
   return {
     poolId: String(row.poolId), clusterId: String(row.clusterId), revision: Number(row.revision), version: String(row.version),
     digest: row.digest === null ? null : String(row.digest),
+    ...(isRunnerImageVariant(row.imageVariant) ? { imageVariant: row.imageVariant } : {}),
     previous: typeof row.previousVersion === "string" && typeof row.previousDigest === "string"
       ? { version: row.previousVersion, digest: row.previousDigest } : null,
     reducedCapacity: Number(row.reduced) === 1,
@@ -115,11 +124,12 @@ export async function setPoolRelease(
 export async function applyPoolRelease(
   store: BatchRunner,
   change: PoolReleaseChange,
+  variantDigests?: Partial<Record<RunnerImageVariantId, string>>,
 ): Promise<{ status: "saved"; pool: PoolRelease } | { status: "revision-conflict" | "runner-inventory-changed" }> {
   try {
     const results = await store.runBatch([
       ...poolReleaseWriteStatements(change),
-      { sql: singlePoolReleaseSql, args: { $poolId: change.poolId } },
+      { sql: singlePoolReleaseSql, args: { $poolId: change.poolId, $variantDigests: variantDigests ? JSON.stringify(variantDigests) : null } },
     ]);
     return { status: "saved", pool: parsePoolRelease(results.at(-1)![0]!) };
   } catch (error) {
@@ -136,6 +146,7 @@ export interface PoolRelease {
   revision: number;
   version: string;
   digest: string | null;
+  imageVariant?: RunnerImageVariantId;
   /** The release the last change replaced, for a rollback. */
   previous: { version: string; digest: string } | null;
   reducedCapacity: boolean;
@@ -155,10 +166,11 @@ export async function readPoolReleaseWithReplacement(
   store: BatchRunner,
   poolId: string,
   digest: string,
+  variantDigests?: Partial<Record<RunnerImageVariantId, string>>,
 ): Promise<{ pool: PoolRelease; needsReplacement: boolean } | null> {
   const [rows] = await store.runBatch([{
     sql: singlePoolReleaseWithReplacementSql,
-    args: { $poolId: poolId, $digest: digest },
+    args: { $poolId: poolId, $digest: digest, $variantDigests: variantDigests ? JSON.stringify(variantDigests) : null },
   }]);
   const row = rows![0];
   if (!row) return null;
@@ -168,13 +180,18 @@ export async function readPoolReleaseWithReplacement(
   };
 }
 
-export async function readPoolReleases(store: BatchRunner, poolIds: "*" | readonly string[]): Promise<PoolRelease[]> {
+export async function readPoolReleases(
+  store: BatchRunner,
+  poolIds: "*" | readonly string[],
+  variantDigests?: Partial<Record<RunnerImageVariantId, string>>,
+): Promise<PoolRelease[]> {
   if (poolIds !== "*" && poolIds.length === 0) return [];
+  const $variantDigests = variantDigests ? JSON.stringify(variantDigests) : null;
   const statement: BatchStatement = poolIds === "*"
-    ? { sql: allPoolReleasesSql }
+    ? { sql: allPoolReleasesSql, args: { $variantDigests } }
     : poolIds.length === 1
-      ? { sql: singlePoolReleaseSql, args: { $poolId: poolIds[0]! } }
-      : { sql: selectedPoolReleasesSql, args: { $pools: JSON.stringify(poolIds) } };
+      ? { sql: singlePoolReleaseSql, args: { $poolId: poolIds[0]!, $variantDigests } }
+      : { sql: selectedPoolReleasesSql, args: { $pools: JSON.stringify(poolIds), $variantDigests } };
   const [rows] = await store.runBatch([statement]);
   return rows!.map(parsePoolRelease);
 }

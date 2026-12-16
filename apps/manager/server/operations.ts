@@ -10,10 +10,10 @@ import type { AgentTokenPreflight, BuildkitePoolQueue, BuildkiteReadClient, Buil
 import type { BunnyClient, BunnyPermissionsReport } from "../../../packages/providers/bunny.ts";
 import {
   defaultMaxReplicasPerAppPerRegion, isRemoteBuilderEmpty, minimumPodResourceCeiling, invalidRunnerLimit, maxRunnerSlot,
-  planRunnerPacking, podPackingLimitsFromCeiling, validatePoolResources, validateRemoteBuilder,
+  parseRunnerImageVariant, planRunnerPacking, podPackingLimitsFromCeiling, validatePoolResources, validateRemoteBuilder, variantImageTag,
   type ContainerReadinessProbe, type PodPackingHeadroom, type PodResourceCeiling, type PoolExtraContainer,
-  type PoolRemoteBuilder, type PoolRunnerResources, type PoolVolume, type PoolVolumeMount, type RunnerPackingSidecar,
-  type RunnerPresetId, type RunnerResourceLimits,
+  type PoolRemoteBuilder, type PoolRunnerResources, type PoolVolume, type PoolVolumeMount, type RunnerImageVariantId,
+  type RunnerPackingSidecar, type RunnerPresetId, type RunnerResourceLimits,
 } from "../../../packages/control/store/runner-resources.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
 import type { OperationSubmission, OperationSubmissionResult, PoolRecord } from "../../../packages/control/store/contracts.ts";
@@ -741,6 +741,17 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       }
     } : await options.secrets.seal(poolId, agentToken);
 
+    const desiredVersion = textField(image, "tag", imageTag);
+    let imageVariant: RunnerImageVariantId | null | undefined;
+    if (Object.hasOwn(body, "imageVariant")) {
+      const parsed = parseRunnerImageVariant(body.imageVariant);
+      if (!parsed.ok) throw new RequestError(400, parsed.code, "imageVariant", parsed.message);
+      imageVariant = parsed.value;
+      if (imageVariant && variantImageTag(desiredVersion, imageVariant).length > 128) {
+        throw new RequestError(400, "invalid-field", "tag");
+      }
+    }
+
     let created: Awaited<ReturnType<typeof createPool>>;
     try {
       created = await createPool(options.store, {
@@ -749,7 +760,8 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
         region: textField(body, "region", regionPattern, 32),
         registryId: textField(body, "registryId", printable),
         namePattern,
-        desiredVersion: textField(image, "tag", imageTag),
+        desiredVersion,
+        ...(imageVariant !== undefined ? { imageVariant } : {}),
         image: {
           namespace: textField(image, "namespace", imagePart),
           name: textField(image, "name", imagePart),
@@ -846,6 +858,12 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       require(user, "set-pool-region", poolId);
       change.region = textField(body, "region", regionPattern, 32);
     }
+    if (Object.hasOwn(body, "imageVariant")) {
+      require(user, "set-runner-resources", poolId);
+      const parsed = parseRunnerImageVariant(body.imageVariant);
+      if (!parsed.ok) throw new RequestError(400, parsed.code, "imageVariant", parsed.message);
+      change.imageVariant = parsed.value;
+    }
     if (Object.hasOwn(body, "queue")) {
       require(user, "change-pool-queue", poolId);
       const queue = object(body.queue);
@@ -917,6 +935,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       }
     }
     if (!change.name && !change.region && !change.token && !change.runnerResources &&
+        change.imageVariant === undefined &&
         change.extraContainers === undefined && change.volumes === undefined && change.remoteBuilder === undefined) {
       throw new RequestError(400, "empty-configuration-change");
     }

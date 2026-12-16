@@ -14,12 +14,13 @@ import {
 import { Icon } from "./icons.tsx";
 import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 import {
-  bytesPerMiB, defaultMaxReplicasPerAppPerRegion, defaultPodResourceCeiling, ephemeralStorageLimitGiB,
+  bytesPerMiB, DEFAULT_RUNNER_IMAGE_VARIANT, defaultMaxReplicasPerAppPerRegion, defaultPodResourceCeiling, ephemeralStorageLimitGiB,
   minimumPodResourceCeiling, planRunnerPacking, podPackingLimitsFromCeiling, validatePodLayout,
-  type PodResourceCeiling, type PoolExtraContainer, type PoolVolume, type RunnerResourceLimits,
+  type PodResourceCeiling, type PoolExtraContainer, type PoolVolume, type RunnerImageVariantId, type RunnerResourceLimits,
 } from "../../packages/control/store/runner-resources.ts";
 import { PoolLayoutFields } from "./pool-layout-fields.tsx";
 import { parseMaxRunnersPerPodText, RunnerPackingPreview } from "./runner-packing-preview.tsx";
+import { RunnerImageVariantPicker } from "./runner-image-variant.tsx";
 import {
   buildRemoteBuilderPayload, emptyRemoteBuilderDraft, RemoteBuilderFields,
   validateRemoteBuilderDraft, type RemoteBuilderDraft,
@@ -42,7 +43,7 @@ const fieldLabels = {
   id: "Pool ID", namePattern: "Runner name template", region: "Region", adminCeiling: "Maximum runners",
   clusterId: "Buildkite cluster", queueId: "Buildkite queue", queueKey: "Queue name", agentToken: "Buildkite agent token (one queue only)",
   registryId: "Image registry", repository: "Image repository", namespace: "Image owner", imageName: "Image name",
-  tag: "Image version name (tag)", digest: "Exact image version (digest)", runnerSize: "Runner size",
+  tag: "Image version name (tag)", digest: "Exact image version (digest)", imageVariant: "Runner image variant", runnerSize: "Runner size",
   poolLimitCpu: resourceFieldLabels.cpuLimitCores, poolLimitMemory: resourceFieldLabels.memoryLimitMb,
   maxRunnersPerPod: "Max runners per group",
   mode: "Scaling mode", fixedCount: poolSettingsLabels.numberOfRunners,
@@ -256,7 +257,7 @@ export function SearchablePicker({
 
 // Only these status and error pairs establish that the manager did not mint.
 const generationRefusals = new Map<string, number>([
-  ["invalid-body", 400], ["invalid-field", 400], ["invalid-remote-builder", 400], ["authentication-required", 401], ["forbidden", 403],
+  ["invalid-body", 400], ["invalid-field", 400], ["invalid-remote-builder", 400], ["invalid-image-variant", 400], ["authentication-required", 401], ["forbidden", 403],
   ["agent-token-generation-disabled", 403], ["pool-exists", 409], ["pool-creation-in-progress", 409],
   ["name-pattern-overlaps", 409], ["name-pattern-app-conflict", 409], ["queue-key-mismatch", 409],
   ["json-required", 415], ["queue-in-use", 422], ["agent-token-creation-refused", 422],
@@ -311,6 +312,7 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
   const [manualImage, setManualImage] = useState(false);
   const [manualImageParts, setManualImageParts] = useState({ namespace: "", name: "" });
   const [tag, setTag] = useState("");
+  const [imageVariant, setImageVariant] = useState<RunnerImageVariantId>(DEFAULT_RUNNER_IMAGE_VARIANT);
   const [repositoryChoices, setRepositoryChoices] = useState<BunnyImageRepository[]>([]);
   const [tagChoices, setTagChoices] = useState<string[]>([]);
   const [repoLookup, setRepoLookup] = useState<LookupState>("idle");
@@ -820,6 +822,7 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
         region: trimmedRegion,
         registryId: trimmedRegistry,
         image: { ...imageRepository, tag: trimmedTag, digest: pinnedDigest },
+        imageVariant,
         adminCeiling: maxRunners,
         limits,
         maxRunnersPerPod: parsedGroupCap.value,
@@ -913,6 +916,7 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
     hasAgentToken: Boolean(agentToken.trim()),
     registryLabel,
     imageRepository,
+    imageVariant,
     tag,
     digest: pinnedDigest,
     digestLoading: digestLookup === "loading",
@@ -1147,6 +1151,18 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
             Enter image manually
           </label>
         </div>
+
+        <RunnerImageVariantPicker
+          id="create-pool-imageVariant"
+          value={imageVariant}
+          disabled={pending}
+          error={errors.imageVariant}
+          onChange={(nextVariant) => {
+            setDirty(true);
+            setImageVariant(nextVariant);
+            setFieldError("imageVariant", undefined);
+          }}
+        />
 
         <details className="advanced-settings" open={advancedImageOpen} onToggle={(event) => setAdvancedImageOpen(event.currentTarget.open)}>
           <summary>Manual registry ID &amp; image ID override</summary>
@@ -1474,6 +1490,7 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
           <div><dt>Pool</dt><dd>{summary.poolText}</dd></div>
           <div><dt>Queue</dt><dd>{summary.queueText}</dd></div>
           <div><dt>Image</dt><dd>{summary.imageText}</dd></div>
+          <div><dt>Image variant</dt><dd>{summary.variantText}</dd></div>
           <div><dt>Exact image version</dt><dd>{summary.digestText}</dd></div>
           <div><dt>Region</dt><dd>{summary.regionText}</dd></div>
           <div><dt>Runner size</dt><dd>{summary.sizeText}</dd></div>

@@ -4,6 +4,7 @@ import type { BatchRunner } from "../../../packages/control/store/batch.ts";
 import {
   applyPoolRelease, readPoolReleases, readPoolReleaseWithReplacement, type PoolRelease,
 } from "../../../packages/control/store/releases.ts";
+import { variantImageDigests, type RunnerImageVariantMap } from "../../../packages/control/store/runner-resources.ts";
 import { digestPattern, versionPattern } from "../../../packages/providers/release-manifest.ts";
 import { ReleaseCheckError, type PublishedRelease, type ReleaseChannel } from "../../../packages/providers/releases.ts";
 
@@ -141,6 +142,7 @@ export interface ReleaseRoutesOptions {
    * registry are offered a published release.
    */
   releaseRegistryId?: string;
+  runnerImageVariants?: RunnerImageVariantMap;
   upgradeSmoke?: { matchesCluster(clusterId: string): Promise<boolean> };
   now?: () => number;
   /** Called after an accepted change, so the control loop starts replacing runners at once. */
@@ -203,11 +205,12 @@ function presentPool(pool: PoolRelease, latest: PublishedRelease | null, registr
  */
 export function createReleaseRoutes(options: ReleaseRoutesOptions) {
   const now = options.now ?? Date.now;
+  const variantDigests = variantImageDigests(options.runnerImageVariants);
 
   async function list(user: AuthenticatedPrincipal): Promise<Response> {
     const grant = options.grants.summarize(user.githubUserId);
     if (!grant) throw new RequestError(401, "authentication-required");
-    const pools = (await readPoolReleases(options.store, grant.pools === "*" ? "*" : grant.pools))
+    const pools = (await readPoolReleases(options.store, grant.pools === "*" ? "*" : grant.pools, variantDigests))
       .filter((pool) => options.grants.allows(user.githubUserId, "view-policy", { kind: "pool", poolId: pool.poolId }));
     const { release, checkedAt, error } = options.watcher.state;
     const manager = options.managerRelease;
@@ -239,7 +242,7 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
     if (typeof version !== "string" || version.length > 128) throw new RequestError(400, "invalid-field", "version");
     if (typeof digest !== "string" || !digestPattern.test(digest)) throw new RequestError(400, "invalid-field", "digest");
     if (reducedCapacity !== undefined && typeof reducedCapacity !== "boolean") throw new RequestError(400, "invalid-field", "reducedCapacity");
-    const currentState = await readPoolReleaseWithReplacement(options.store, poolId, digest);
+    const currentState = await readPoolReleaseWithReplacement(options.store, poolId, digest, variantDigests);
     if (!currentState) throw new RequestError(404, "not-found");
     const { pool: current, needsReplacement } = currentState;
     // Going back to the release the last change replaced is a rollback; anything else is an upgrade.
@@ -266,9 +269,9 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
     const applied = await applyPoolRelease(options.store, {
       poolId, expectedRevision: revision, version, digest, reducedCapacity: reducedCapacity === true,
       actorId: String(user.githubUserId), now: now(), requireNoReplacement: !needsReplacement,
-    });
+    }, variantDigests);
     if (applied.status !== "saved") {
-      const [latest] = await readPoolReleases(options.store, [poolId]);
+      const [latest] = await readPoolReleases(options.store, [poolId], variantDigests);
       return reply({ error: applied.status, pool: latest && presentPool(latest, options.watcher.state.release, options.releaseRegistryId) }, 409);
     }
     options.onChanged?.();

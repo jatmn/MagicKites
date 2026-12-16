@@ -57,6 +57,7 @@ async function fixture(options: {
   writes?: boolean;
   verified?: PilotGate[];
   poolArchiveEnabled?: boolean;
+  runnerImageVariants?: ManagerParts["config"]["runnerImageVariants"];
   streamIntervalMs?: number;
   poolSaveBudgetMs?: number;
   log?: ManagerParts["log"];
@@ -79,6 +80,7 @@ async function fixture(options: {
 
   const calls = { overview: 0, agents: 0, status: 0, direct: 0 };
   const created: Array<{ id: string; name: string; status: string }> = [];
+  const createdRequests: Array<Parameters<ManagerParts["bunnyWrite"]["createRunnerApp"]>[0]> = [];
   const providers = {
     overview: async (_appId: string): Promise<ReturnType<typeof overview>> => overview(),
     agents: async (_queue: string) => [registration()],
@@ -126,6 +128,7 @@ async function fixture(options: {
       verified: new Set(options.verified ?? []),
       // The seeded pools pull through this registry.
       releaseRegistryId: "registry",
+      ...(options.runnerImageVariants ? { runnerImageVariants: options.runnerImageVariants } : {}),
     },
     store: {
       claimLease: (holderId, ttlMs) => store.claimLease(holderId, ttlMs),
@@ -161,6 +164,7 @@ async function fixture(options: {
     },
     bunnyWrite: {
       createRunnerApp: async (request) => {
+        createdRequests.push(request);
         const app = { id: `app-${created.length + 1}`, name: request.name, status: "active" };
         created.push(app);
         return { id: app.id };
@@ -207,7 +211,7 @@ async function fixture(options: {
     return manager.app(new Request(`http://10.0.0.5:3000${path}`, { ...init, headers }), init.peer ?? "203.0.113.1");
   };
   return {
-    ...manager, parts, store, observe, calls, providers, send, directory, created,
+    ...manager, parts, store, observe, calls, providers, send, directory, created, createdRequests,
     advance(ms: number) { now += ms; },
   };
 }
@@ -5280,5 +5284,142 @@ test("createManager wires live readPodPackingLimits into ControlLoop and Operati
     name: "packed-01",
     runnerContainers: 3,
     replicas: 3,
+  });
+});
+
+test("pool imageVariant persists on create/update, rejects unknown variants with 400, and resolves Bunny runner images", async () => {
+  const rustDigest = `sha256:${"e".repeat(64)}`;
+  const f = await fixture({
+    grants: "1234:admin:*",
+    writes: true,
+    verified: [...pilotGates],
+    runnerImageVariants: {
+      rust: { name: "runner-rust", tag: "0.2.0-rust", digest: rustDigest },
+    },
+  });
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  const cookie = write(null).headers.Cookie;
+
+  // Reject unknown variant on pool create with 400 invalid-image-variant.
+  const badCreate = await f.send("/v1/pools", write({
+    ...newPool,
+    id: "pool-bad",
+    namePattern: "bad-%02d",
+    imageVariant: "python",
+  }));
+  expect(badCreate.status).toBe(400);
+  expect(await badCreate.json()).toMatchObject({
+    error: "invalid-image-variant",
+    field: "imageVariant",
+  });
+
+  // Create one default pool (omitted imageVariant) and one Rust variant pool.
+  expect((await f.send("/v1/pools", write({
+    ...newPool,
+    id: "pool-default",
+    namePattern: "def-%02d",
+  }))).status).toBe(201);
+  expect((await f.send("/v1/pools", write({
+    ...newPool,
+    id: "pool-rust",
+    queueId: "22222222-2222-4222-8222-222222222222",
+    queueKey: "ci-rust",
+    namePattern: "rust-%02d",
+    imageVariant: "rust",
+  }))).status).toBe(201);
+
+  // Configuration, settings, and fleet reflect imageVariant cleanly (and leave default pool unset).
+  const defaultCfg = await (await f.send("/v1/pools/pool-default/configuration", { headers: { Cookie: cookie } })).json();
+  expect(defaultCfg.configuration.imageVariant).toBeUndefined();
+  const rustCfg = await (await f.send("/v1/pools/pool-rust/configuration", { headers: { Cookie: cookie } })).json();
+  expect(rustCfg.configuration.imageVariant).toBe("rust");
+  const rustSettings = await (await f.send("/v1/pools/pool-rust/settings", { headers: { Cookie: cookie } })).json();
+  expect(rustSettings.settings.imageVariant).toBe("rust");
+  const fleet = await (await f.send("/v1/fleet", { headers: { Cookie: cookie } })).json();
+  expect(fleet.pools.find((p: { id: string }) => p.id === "pool-default").imageVariant).toBeUndefined();
+  expect(fleet.pools.find((p: { id: string }) => p.id === "pool-rust").imageVariant).toBe("rust");
+
+  // Reject unknown variant on configuration update with 400 invalid-image-variant.
+  const badEdit = await f.send("/v1/pools/pool-default/configuration", write({
+    revision: 0,
+    imageVariant: "go",
+  }, "PUT"));
+  expect(badEdit.status).toBe(400);
+  expect(await badEdit.json()).toMatchObject({
+    error: "invalid-image-variant",
+    field: "imageVariant",
+  });
+
+  // Set fleet capacity and scale both pools by 1 to verify Bunny receives the exact resolved images.
+  expect((await f.send("/v1/policies/fleet", write({
+    revision: 0, applicationQuota: 10, fleetCeiling: 5,
+  }, "PUT"))).status).toBe(200);
+
+  const scaleDefault = await f.send("/v1/pools/pool-default/operations", {
+    ...write({ action: "scale", runners: 1, revision: 1 }),
+    headers: { ...write({ action: "scale", runners: 1, revision: 1 }).headers, "Idempotency-Key": "scale-default-variant-1" },
+  });
+  expect(scaleDefault.status).toBe(202);
+  const scaleRust = await f.send("/v1/pools/pool-rust/operations", {
+    ...write({ action: "scale", runners: 1, revision: 1 }),
+    headers: { ...write({ action: "scale", runners: 1, revision: 1 }).headers, "Idempotency-Key": "scale-rust-variant-1" },
+  });
+  expect(scaleRust.status).toBe(202);
+  cleanup.push(() => f.pump.stop());
+
+  await f.pump.pass();
+  await f.pump.pass();
+  expect(f.createdRequests).toHaveLength(2);
+  expect(f.createdRequests.find((req) => req.name === "def-01")?.image).toEqual({
+    namespace: newPool.image.namespace,
+    name: newPool.image.name,
+    tag: newPool.image.tag,
+    digest: newPool.image.digest,
+  });
+  expect(f.createdRequests.find((req) => req.name === "rust-01")?.image).toEqual({
+    namespace: newPool.image.namespace,
+    name: "runner-rust",
+    tag: "0.2.0-rust",
+    digest: rustDigest,
+  });
+
+  // Empty pool can switch variants via PUT /v1/pools/:id/configuration, auditing in /v1/activity, and derives `<tag>-bun`.
+  expect((await f.send("/v1/pools", write({
+    ...newPool,
+    id: "pool-switch",
+    queueId: "33333333-3333-4333-8333-333333333333",
+    queueKey: "ci-switch",
+    namePattern: "sw-%02d",
+  }))).status).toBe(201);
+  const switchRes = await f.send("/v1/pools/pool-switch/configuration", write({
+    revision: 0,
+    imageVariant: "bun",
+  }, "PUT"));
+  expect(switchRes.status).toBe(200);
+  expect((await switchRes.json()).configuration.imageVariant).toBe("bun");
+
+  const activity = await (await f.send("/v1/activity", { headers: { Cookie: cookie } })).json();
+  expect(activity.activity).toContainEqual(expect.objectContaining({
+    kind: "operation",
+    poolId: "pool-switch",
+    action: "pool-configuration",
+    operation: expect.objectContaining({
+      phase: "done",
+      target: expect.objectContaining({ imageVariant: "bun" }),
+    }),
+  }));
+
+  const scaleBun = await f.send("/v1/pools/pool-switch/operations", {
+    ...write({ action: "scale", runners: 1, revision: 1 }),
+    headers: { ...write({ action: "scale", runners: 1, revision: 1 }).headers, "Idempotency-Key": "scale-bun-variant-1" },
+  });
+  expect(scaleBun.status).toBe(202);
+  await f.pump.pass();
+  expect(f.createdRequests.find((req) => req.name === "sw-01")?.image).toEqual({
+    namespace: newPool.image.namespace,
+    name: newPool.image.name,
+    tag: `${newPool.image.tag}-bun`,
+    digest: newPool.image.digest,
   });
 });
