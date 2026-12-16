@@ -155,11 +155,12 @@ verify_runner() {
         exit 1
     fi
 
-    local expected_license_sha
+    local expected_license_sha expected_versions_sha
     expected_license_sha=$(hash_file LICENSE.md)
+    expected_versions_sha=$(hash_file runner/versions.env)
     # Variables in the command expand inside the container.
     # shellcheck disable=SC2016
-    "${run[@]}" --env "EXPECTED_LICENSE_SHA=$expected_license_sha" --entrypoint /bin/bash "$image" -eu -c '
+    "${run[@]}" --env "EXPECTED_LICENSE_SHA=$expected_license_sha" --env "EXPECTED_VERSIONS_SHA=$expected_versions_sha" --entrypoint /bin/bash "$image" -eu -c '
         test "$(id -un)" = buildkite-agent
         test "$(id -u)" -ne 0
         for directory in "$HOME" "$TMPDIR" /var/lib/buildkite-agent/builds /var/lib/buildkite-agent/plugins; do
@@ -167,6 +168,7 @@ verify_runner() {
             rm -- "$probe"
         done
         test ! -w "$BUILDKITE_AGENT_CONFIG"
+        test ! -w /etc/buildkite-agent/versions.env
         test ! -w /etc/buildkite-agent/hooks
         test ! -w /usr/local/bin/bunny-buildkite-entrypoint
         # Runner helpers and telemetry hooks are installed read-only.
@@ -179,10 +181,14 @@ verify_runner() {
         done
         sh -n /usr/local/bin/bunny-telemetry-reporter
         sh -n /usr/local/bin/bunny-cleanup-job
-        for tool in python3 curl nice du tr sed sort head tail; do command -v "$tool" > /dev/null; done
+        for tool in git python3 curl jq zip unzip xz zstd crane nice du tr sed sort head tail; do command -v "$tool" > /dev/null; done
+        dpkg -s libatomic1 ca-certificates > /dev/null
+        . /etc/buildkite-agent/versions.env
+        test "$(crane version)" = "$CRANE_VERSION"
         # With telemetry unset the reporter exits at once.
         env -u BK_BUNNY_TELEMETRY_URL /usr/local/bin/bunny-telemetry-reporter
         test "$(sha256sum /usr/share/doc/magickites/LICENSE.md | cut -d" " -f1)" = "$EXPECTED_LICENSE_SHA"
+        test "$(sha256sum /etc/buildkite-agent/versions.env | cut -d" " -f1)" = "$EXPECTED_VERSIONS_SHA"
     '
 
     local cgroup_memory
@@ -270,6 +276,7 @@ verify_manager() {
 case "${1-}" in
     packages) verify_packages ;;
     runner) verify_runner ;;
+    runner-variants) shift; bash runner/smoke-variants.sh "$@" ;;
     manager) verify_manager ;;
-    *) printf 'Usage: %s {packages|runner|manager}\n' "$0" >&2; exit 2 ;;
+    *) printf 'Usage: %s {packages|runner|runner-variants|manager}\n' "$0" >&2; exit 2 ;;
 esac
