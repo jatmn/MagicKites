@@ -1,3 +1,4 @@
+import { createAccess } from "./access.ts";
 import { AnalyticsLive, liveAnalyticsBucket } from "./analytics-live.ts";
 import { GitHubAuth, type SessionStore } from "../auth/github.ts";
 import type { Capability } from "../auth/grants.ts";
@@ -94,7 +95,9 @@ export function createManager(parts: ManagerParts) {
   const { config } = parts;
   const warmEnabled = parts.warmObservations ?? true;
   let warmOnSignIn = (_scope: { allPools: true } | { poolIds: readonly string[] }) => {};
+  const access = createAccess(parts.store, config.grants, parts.now ?? Date.now, parts.githubFetch);
   const auth = new GitHubAuth({
+    access,
     publicUrl: config.publicUrl,
     clientId: config.githubClientId,
     clientSecret: config.githubClientSecret,
@@ -106,10 +109,8 @@ export function createManager(parts: ManagerParts) {
     fetch: parts.githubFetch,
     now: parts.now,
     log: parts.log,
-    onSignIn: ({ githubUserId }) => {
+    onSignIn: (_, grant) => {
       if (!warmEnabled) return;
-      const grant = config.grants.summarize(githubUserId);
-      if (!grant) return;
       warmOnSignIn(grant.pools === "*" ? { allPools: true } : { poolIds: grant.pools });
     },
   });
@@ -306,8 +307,7 @@ export function createManager(parts: ManagerParts) {
     async authorize(request) {
       // A store failure rejects here, and the fleet route answers 503.
       const principal = await auth.readPrincipal(request);
-      // Grants come from the environment on every request, not from the session.
-      const grant = principal && config.grants.summarize(principal.githubUserId);
+      const grant = principal && config.grants.summarize(principal);
       return principal && grant ? { githubUserId: principal.githubUserId, pools: grant.pools } : null;
     },
     readPools,
@@ -502,10 +502,17 @@ export function createManager(parts: ManagerParts) {
       writesEnabled: config.writesEnabled,
       // Recheck the initiator's current grant before each new mutation.
       // The control loop acts on stored policy. A person's operation needs their current grant.
-      authorized: (operation) => operation.initiatorType === "system" || (operation.initiatorType === "github" &&
-        ((operation.target as { fleetPause?: boolean }).fleetPause !== true ||
-          config.grants.allows(Number(operation.initiatorId), "pause-fleet", { kind: "installation" })) &&
-        config.grants.allows(Number(operation.initiatorId), operation.kind as Capability, { kind: "pool", poolId: operation.poolId })),
+      authorized: async operation => {
+        if (operation.initiatorType === "system") return true;
+        if (operation.initiatorType !== "github") return false;
+        const githubUserId = Number(operation.initiatorId);
+        const grant = await access.resolve(githubUserId);
+        if (!grant) return false;
+        const actor = { githubUserId, grant };
+        return ((operation.target as { fleetPause?: boolean }).fleetPause !== true ||
+          config.grants.allows(actor, "pause-fleet", { kind: "installation" })) &&
+          config.grants.allows(actor, operation.kind as Capability, { kind: "pool", poolId: operation.poolId });
+      },
       verified: config.verified,
       parallelStarts: config.parallelStarts,
       terminationGracePeriodSeconds: 60,
@@ -708,6 +715,7 @@ export function createManager(parts: ManagerParts) {
   invalidateActivity = activity.invalidate;
   const app = createManagerApp({
     publicUrl: config.publicUrl,
+    access: request => access.handle(request, auth),
     auth: (request, peer) => auth.handle(request, () => {
       const wait = logoutReads.blockedFor(peer);
       if (!wait) logoutReads.hit(peer);
@@ -733,7 +741,7 @@ export function createManager(parts: ManagerParts) {
       async authorize(request) {
         try {
           const principal = await auth.readPrincipal(request);
-          const grant = principal && config.grants.summarize(principal.githubUserId);
+          const grant = principal && config.grants.summarize(principal);
           if (!principal || !grant) {
             return Response.json({ error: "authentication-required" }, { status: 401, headers: { "Cache-Control": "private, no-store" } });
           }

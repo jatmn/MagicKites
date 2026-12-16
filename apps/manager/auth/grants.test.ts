@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { GitHubGrants, type AuthorizationScope, type Capability } from "./grants.ts";
+import { combineGrants, GitHubGrants, type AuthorizationScope, type Capability } from "./grants.ts";
 
 const pool = (poolId: string): AuthorizationScope => ({ kind: "pool", poolId });
 const installation: AuthorizationScope = { kind: "installation" };
@@ -42,7 +42,7 @@ test("requires the explicit wildcard for fleet-wide policy and spend", () => {
   expect(grants.capabilitiesFor(101, installation)).toEqual([]);
   expect(grants.capabilitiesFor(102, installation)).toEqual([
     "view-usage", "view-policy", "create-pool", "pause-fleet", "stop-fleet", "set-capacity-ceiling",
-    "set-application-quota", "edit-budget-policy", "raise-budget", "release-hold", "manage-alerts",
+    "set-application-quota", "edit-budget-policy", "raise-budget", "release-hold", "manage-alerts", "manage-users",
   ]);
   expect(grants.capabilitiesFor(103, installation)).toEqual(["view-usage", "view-policy", "pause-fleet"]);
   expect(grants.capabilitiesFor(104, installation)).toEqual(["view-usage", "view-policy"]);
@@ -130,4 +130,29 @@ test("memoizes frozen grant summaries for configured accounts and returns null f
   expect(grants.hasInstallationAdmin()).toBe(true);
   expect(new GitHubGrants("101:admin:linux").hasInstallationAdmin()).toBe(false);
   expect(new GitHubGrants("").hasInstallationAdmin()).toBe(false);
+});
+
+test("uniform built-in grants keep their role label and mixed grants retain exact scopes", () => {
+  const admin = combineGrants(null, [{ role: "admin", pool: "*" }], []);
+  expect(admin).toEqual(new GitHubGrants("101:admin:*").summarize(101));
+  const base = new GitHubGrants("101:manager:linux").summarize(101);
+  const team = combineGrants(base, [{ role: "manager", pool: "mac" }], []);
+  expect(team).toEqual(new GitHubGrants("101:manager:linux,101:manager:mac").summarize(101));
+  const mixed = combineGrants(base, [{ role: "read-only", pool: "mac" }], []);
+  expect(mixed?.scopes?.scale).toEqual(["linux"]);
+  expect(mixed?.pools).toEqual(["linux", "mac"]);
+});
+
+test("explicit permission sets can delegate individual budget actions within one pool", () => {
+  const grants = new GitHubGrants("");
+  const grant = combineGrants(null, [{ role: "Budget", pool: "linux" }], [
+    { name: "Budget", capabilities: ["raise-budget", "release-hold", "manage-alerts"] },
+  ])!;
+  const principal = { githubUserId: 101, grant };
+  for (const action of ["raise-budget", "release-hold", "manage-alerts"] as const) {
+    expect(grants.allows(principal, action, pool("linux"))).toBe(true);
+    expect(grants.allows(principal, action, pool("mac"))).toBe(false);
+    expect(grants.allows(principal, action, installation)).toBe(false);
+  }
+  expect(grants.allows(principal, "delete-pool", pool("linux"))).toBe(false);
 });

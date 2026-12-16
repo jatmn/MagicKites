@@ -4,7 +4,7 @@ import { maintenanceLabels, runnerActionLabels, shellLabels } from "./dashboard-
 import type { ContainerRow } from "./fleet-model.ts";
 import { createRoot } from "react-dom/client";
 import { fetchResponse } from "./queries.ts";
-import { send, type EditorSession } from "./settings.ts";
+import { send, poolCapabilities, type EditorSession } from "./settings.ts";
 import type { IconName } from "./icons.tsx";
 import { IconButton } from "./ui/icon-button.tsx";
 
@@ -107,9 +107,9 @@ export function createRunnerActions(panel: HTMLElement, onChanged: () => void) {
       const hint = !gates?.writesEnabled ? `${shellLabels.writesOff}.`
         : retirementChecks.length ? runnerActionLabels.requiresChecks
         : !connected ? runnerActionLabels.requiresConnected
-        : missingRetirementRelease && session.capabilities.pool.includes("retire-runner")
+        : missingRetirementRelease && poolCapabilities(session, row.pool.id).includes("retire-runner")
           ? runnerActionLabels.requiresVersionTag : "";
-      const choices = (Object.keys(actions) as Action[]).filter((action) => session.capabilities.pool.includes(action));
+      const choices = (Object.keys(actions) as Action[]).filter((action) => poolCapabilities(session, row.pool.id).includes(action));
       const enabled = (action: Action) => {
         const agentReady = action === "pause-agent" ? row.agent?.paused === false
           : action === "resume-agent" ? row.agent?.paused === true
@@ -231,7 +231,7 @@ export function createRunnerActions(panel: HTMLElement, onChanged: () => void) {
       states.clear();
     },
     update(row: ContainerRow, session: EditorSession | null, gates: RunnerActionGates | undefined) {
-      if (!session || !session.capabilities.pool.some((capability) => Object.hasOwn(actions, capability))) return clear();
+      if (!session || !poolCapabilities(session, row.pool.id).some((capability) => Object.hasOwn(actions, capability))) return clear();
       const key = JSON.stringify([row.pool.id, row.runner.id, session.csrfToken]);
       if (selected !== key) {
         clear();

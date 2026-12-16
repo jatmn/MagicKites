@@ -37,6 +37,7 @@ export interface SessionRecord {
   /** Unix epoch milliseconds. */
   absoluteExpiresAt: number;
   revokedAt: number | null;
+  accessRevision?: number;
 }
 
 /** Durable stores must reclaim expired records, including revoked records, as sessions are added. */
@@ -55,6 +56,10 @@ interface GitHubAuthOptions {
   sessionKey: string;
   grants: GitHubGrants;
   sessions: SessionStore;
+  access?: {
+    signIn(record: SessionRecord, inviteHash: string | undefined, signal: AbortSignal): Promise<GrantSummary | null>;
+    resolve(accountId: number, revision: number): Promise<GrantSummary | null>;
+  };
   idleSeconds?: number;
   maxSeconds?: number;
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
@@ -67,10 +72,11 @@ interface GitHubAuthOptions {
   /** Structured event logger (names, counts, timings only; never secrets). */
   log?: (event: string, detail?: Record<string, string | number>) => void;
   /** Invoked after a sign-in session is created (e.g. to warm the fleet observation cache). */
-  onSignIn?: (identity: { githubUserId: number; login: string }) => void;
+  onSignIn?: (identity: { githubUserId: number; login: string }, grant: GrantSummary) => void;
 }
 
 interface Transaction {
+  inviteHash?: string;
   state: string;
   verifier: string;
   expiresAt: number;
@@ -80,6 +86,7 @@ export interface AuthenticatedPrincipal {
   githubUserId: number;
   login: string;
   role: GrantSummary["role"];
+  grant?: GrantSummary;
 }
 
 function originFrom(value: string): URL {
@@ -231,7 +238,7 @@ export class GitHubAuth {
   readonly #callbackUrl: string;
   readonly #callbackUrlBytes: Uint8Array<ArrayBuffer>;
   readonly #key: Promise<CryptoKey>;
-  readonly #config: Pick<GitHubAuthOptions, "clientId" | "clientSecret" | "grants" | "sessions">;
+  readonly #config: Pick<GitHubAuthOptions, "clientId" | "clientSecret" | "grants" | "sessions" | "access">;
   readonly #fetch: NonNullable<GitHubAuthOptions["fetch"]>;
   readonly #now: () => number;
   readonly #storeTimeoutMs: number;
@@ -252,7 +259,7 @@ export class GitHubAuth {
     sessionCacheTtlMs = defaultSessionCacheTtlMs,
     oauthCallbackTimeoutMs = defaultOAuthCallbackTimeoutMs,
     log, onSignIn,
-    clientId, clientSecret, grants, sessions,
+    clientId, clientSecret, grants, sessions, access,
   }: GitHubAuthOptions) {
     this.#origin = originFrom(publicUrl);
     this.#originPrefix = `${this.#origin.origin}/`;
@@ -269,14 +276,15 @@ export class GitHubAuth {
       throw new RangeError("Invalid SESSION_MAX_LIFETIME_SECONDS");
     }
     this.#key = crypto.subtle.importKey("raw", key, "AES-GCM", false, ["encrypt", "decrypt"]);
-    this.#config = { clientId, clientSecret, grants, sessions };
+    this.#config = { clientId, clientSecret, grants, sessions, access };
     this.#fetch = fetch;
     this.#now = now;
     this.#storeTimeoutMs = storeTimeoutMs;
     this.#idleMs = idleSeconds * 1000;
     this.#maxMs = maxSeconds * 1000;
     this.#touchThrottleMs = Math.min(touchThrottleMs, Math.floor(this.#idleMs / 2));
-    this.#sessionCacheTtlMs = sessionCacheTtlMs;
+    // A managed session lookup reads the current policy revision and revocation together.
+    this.#sessionCacheTtlMs = access ? 0 : sessionCacheTtlMs;
     this.#oauthCallbackTimeoutMs = oauthCallbackTimeoutMs;
     this.#log = log;
     this.#onSignIn = onSignIn;
@@ -309,7 +317,15 @@ export class GitHubAuth {
       // Session reads and browser mutations share the same canonical origin.
       switch (url.pathname) {
         case "/auth/github/start":
+          if (url.searchParams.has("invite")) return fail(400, "invalid-invite");
           if (request.method === "GET") return await this.#start(request);
+          if (request.method === "POST") {
+            if (request.headers.get("Origin") !== this.#origin.origin) return fail(403, "invalid-origin");
+            if (request.headers.get("Content-Type")?.split(";")[0]?.trim() !== "text/plain") return fail(415, "invalid-invite");
+            const invite = await request.text();
+            if (!tokenPattern.test(invite)) return fail(400, "invalid-invite");
+            return await this.#start(request, digest(invite));
+          }
           break;
         case "/auth/github/callback":
           if (request.method === "GET") return await this.#callback(request, url);
@@ -344,10 +360,16 @@ export class GitHubAuth {
       return null;
     }
     const { githubUserId, login } = session.record;
-    const role = this.#config.grants.roleFor(githubUserId);
-    if (!role) return null;
+    const grant = await this.#currentGrant(session.record);
+    if (!grant) return null;
     await this.#touchSession(session.record, session.now);
-    return { githubUserId, login, role };
+    return { githubUserId, login, role: grant.role, ...(this.#config.access ? { grant } : {}) };
+  }
+
+  #currentGrant(record: SessionRecord) {
+    return this.#config.access
+      ? this.#config.access.resolve(record.githubUserId, record.accessRevision ?? 0)
+      : this.#config.grants.summarize(record.githubUserId);
   }
 
   #csrfHeader(request: Request): string | null {
@@ -357,7 +379,7 @@ export class GitHubAuth {
       : null;
   }
 
-  async #start(request: Request): Promise<Response> {
+  async #start(request: Request, inviteHash?: string): Promise<Response> {
     const cookieNames = new Set((request.headers.get("Cookie") ?? "").split(";")
       .map((cookie) => cookie.trim().split("=", 1)[0]));
     const offset = transactionCookies.findIndex((_, step) => {
@@ -370,6 +392,7 @@ export class GitHubAuth {
     this.#nextTransactionSlot = (index + 1) % transactionCookies.length;
 
     const transaction: Transaction = {
+      inviteHash,
       state: `${index}${randomToken().slice(1)}`,
       verifier: randomToken(),
       expiresAt: this.#now() + transactionSeconds * 1000,
@@ -393,6 +416,8 @@ export class GitHubAuth {
 
     const headers = noStoreHeaders();
     headers.append("Set-Cookie", cookiesFor(transactionCookies[index]!, cookieValue, transactionSeconds));
+    // The dashboard navigates after the same-origin POST. Never forward its body to GitHub.
+    if (inviteHash) return Response.json({ location: url.href }, { headers });
     return redirect(url.href, headers);
   }
 
@@ -417,6 +442,7 @@ export class GitHubAuth {
       ) return null;
 
       return {
+        inviteHash: parsed.inviteHash,
         state: parsed.state,
         verifier: parsed.verifier,
         expiresAt: parsed.expiresAt,
@@ -492,10 +518,6 @@ export class GitHubAuth {
         logSignIn("github-failed");
         return fail(502, "github-authentication-failed", headers);
       }
-      if (!this.#config.grants.roleFor(identity.id)) {
-        logSignIn("access-denied");
-        return fail(403, "access-denied", headers);
-      }
 
       const writeStart = performance.now();
       try {
@@ -512,14 +534,28 @@ export class GitHubAuth {
           absoluteExpiresAt,
           revokedAt: null,
         };
-        await withStoreDeadline(
-          (signal) => this.#config.sessions.create(record, signal),
+        const grant = await withStoreDeadline(
+          async (signal) => {
+            if (this.#config.access) return this.#config.access.signIn(record, transaction.inviteHash, signal);
+            const configured = this.#config.grants.summarize(identity.id);
+            if (configured) await this.#config.sessions.create(record, signal);
+            return configured;
+          },
           this.#storeTimeoutMs,
           deadlineController.signal,
         );
         sessionWriteMs = performance.now() - writeStart;
+        if (!grant) {
+          logSignIn("access-denied");
+          if (!request.headers.get("Accept")?.includes("text/html")) return fail(403, "access-denied", headers);
+          headers.set("Content-Type", "text/html; charset=utf-8");
+          return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+            <title>No access · MagicKites</title><main><h1>No access</h1><p>Your GitHub account has no access to this installation.
+            Contact an installation administrator for access, then <a href="/auth/github/start">sign in again</a>.</p></main></html>`,
+            { status: 403, headers });
+        }
         logSignIn("ok");
-        this.#onSignIn?.({ githubUserId: identity.id, login: identity.login });
+        this.#onSignIn?.({ githubUserId: identity.id, login: identity.login }, grant);
         const maxAge = Math.max(0, Math.floor((Math.min(expiresAt, absoluteExpiresAt) - now) / 1000));
         headers.append("Set-Cookie", cookiesFor(sessionCookie, sessionToken, maxAge));
         return redirect("/", headers);
@@ -618,7 +654,7 @@ export class GitHubAuth {
     const key = digest(token);
     const now = this.#now();
     const { entries, inFlight } = this.#cache;
-    const cached = entries.get(key);
+    const cached = this.#config.access ? undefined : entries.get(key);
     if (cached) {
       if (
         cached.cachedUntil > now &&
@@ -631,7 +667,8 @@ export class GitHubAuth {
       entries.delete(key);
     }
 
-    let lookup = inFlight.get(key);
+    // A managed request must observe changes committed since an earlier lookup started.
+    let lookup = this.#config.access ? undefined : inFlight.get(key);
     if (!lookup) {
       const epoch = this.#cache.epoch;
       lookup = withStoreDeadline((signal) => this.#config.sessions.find(key, signal), this.#storeTimeoutMs)
@@ -650,7 +687,7 @@ export class GitHubAuth {
         .finally(() => {
           if (inFlight.get(key) === lookup) inFlight.delete(key);
         });
-      inFlight.set(key, lookup);
+      if (!this.#config.access) inFlight.set(key, lookup);
     }
     const record = await lookup;
     const postNow = this.#now();
@@ -696,7 +733,7 @@ export class GitHubAuth {
       return fail(401, "authentication-required", headers);
     }
     const { githubUserId, login } = session.record;
-    const grant = this.#config.grants.summarize(githubUserId);
+    const grant = await this.#currentGrant(session.record);
     if (!grant) {
       setTiming();
       return fail(401, "authentication-required", headers);

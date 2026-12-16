@@ -206,7 +206,7 @@ export function createMetricsRoutes(options: MetricsRoutesOptions) {
     try {
       const user = await options.readPrincipal(request);
       if (!user) return reply({ error: "authentication-required" }, 401);
-      const grant = options.grants.summarize(user.githubUserId);
+      const grant = options.grants.summarize(user);
       if (!grant) return reply({ error: "authentication-required" }, 401);
       const url = new URL(request.url);
       const params = url.searchParams;
@@ -237,7 +237,7 @@ export function createMetricsRoutes(options: MetricsRoutesOptions) {
       let poolIds: "*" | string[] = allPools ? "*" : [...grant.pools];
       let scope: MetricScope = { kind: "fleet" };
       if (scopeKind === "pool") {
-        if (!options.grants.allows(user.githubUserId, "view-status", { kind: "pool", poolId: scopeId })) {
+        if (!options.grants.allows(user, "view-status", { kind: "pool", poolId: scopeId })) {
           return reply({ error: "not-found" }, 404);
         }
         poolIds = [scopeId];

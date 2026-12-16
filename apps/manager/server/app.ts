@@ -40,6 +40,7 @@ export interface ManagerAppOptions {
   releases: Handler;
   /** `GET /v1/jobs` and `POST /v1/jobs/*`. */
   jobs?: Handler;
+  access?: Handler;
   assets: ReadonlyMap<string, StaticAsset>;
   /** False until this manager has applied or confirmed the schema. */
   ready(): boolean;
@@ -50,7 +51,7 @@ export interface ManagerAppOptions {
 const authRoutes = new Set(["/auth/github/start", "/auth/github/callback", "/auth/logout", "/v1/session"]);
 const loginRoutes = new Set(["/auth/github/start", "/auth/github/callback"]);
 const contentSecurityPolicy = [
-  "default-src 'none'", "script-src 'self'", "style-src 'self'", "img-src 'self' data:",
+  "default-src 'none'", "script-src 'self'", "style-src 'self'", "img-src 'self' data: https://avatars.githubusercontent.com",
   "connect-src 'self'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'",
 ].join("; ");
 const hashedAsset = /^\/[A-Za-z0-9_.-]+-[a-z0-9]{8}\.(?:js|css)$/;
@@ -329,12 +330,13 @@ export function createManagerApp(options: ManagerAppOptions) {
       /^\/v1\/runners\/[^/]+\/logs$/.test(path);
     const isStream = path === "/v1/stream";
     const isRelease = path === "/v1/releases" || /^\/v1\/pools\/[^/]+\/release$/.test(path);
+    const isAccess = path === "/v1/access" && options.access;
     const isJobs = Boolean(options.jobs) && (path === "/v1/jobs" || path.startsWith("/v1/jobs/"));
     const isPolicy = /^\/v1\/pools\/[^/]+\/(?:settings|schedule|override|operating-limit|scaling-policy|ceiling)$/.test(path);
     const isFleet = !isOperations && !isPolicy && !isRelease &&
       (path === "/v1/fleet" || path === "/v1/pools" || path.startsWith("/v1/pools/"));
 
-    if (authRoutes.has(path) || isFleet || isOperations || isPolicy || isMetrics || isUsage || isBudget || isQueueEvent || isTelemetry || isActivity || isStream || isRelease || isJobs) {
+    if (isAccess || authRoutes.has(path) || isFleet || isOperations || isPolicy || isMetrics || isUsage || isBudget || isQueueEvent || isTelemetry || isActivity || isStream || isRelease || isJobs) {
       if (!options.ready()) {
         const reason = options.startupReason?.() ?? "starting";
         return {
@@ -350,13 +352,14 @@ export function createManagerApp(options: ManagerAppOptions) {
         options.limits.login.hit(peer);
       }
       // Only credentialed API requests can use the denial budget.
-      const credentialedApi = (isFleet || isOperations || isPolicy || isMetrics || isStream || isUsage || isBudget || isActivity || isRelease || isJobs || path === "/v1/session") && request.headers.has("Cookie");
+      const credentialedApi = (isAccess || isFleet || isOperations || isPolicy || isMetrics || isStream || isUsage || isBudget || isActivity || isRelease || isJobs || path === "/v1/session") && request.headers.has("Cookie");
       if (credentialedApi) {
         const wait = options.limits.denied.blockedFor(peer);
         if (wait) return { response: json(429, "rate-limited", { "Retry-After": String(wait) }), cacheable: false };
       }
 
-      const response = await (isOperations ? options.operations(canonical)
+      const response = await (isAccess ? isAccess(canonical)
+        : isOperations ? options.operations(canonical)
         : isPolicy ? options.policies(canonical)
         : isMetrics ? options.metrics(canonical)
         : isStream ? options.stream(canonical)

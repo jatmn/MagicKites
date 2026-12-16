@@ -1,5 +1,5 @@
 import type { AuthenticatedPrincipal } from "../auth/github.ts";
-import type { AuthorizationScope, Capability, GitHubGrants } from "../auth/grants.ts";
+import { allowedPools, type AuthorizationScope, type Capability, type GitHubGrants } from "../auth/grants.ts";
 import { budgetStateOf, budgetUsageMaxAgeMs, describeBudget } from "../../../packages/control/budget/admission.ts";
 import { releaseBudgetHold, utcBudgetPeriod, type BudgetMode } from "../../../packages/control/budget/budget.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
@@ -118,14 +118,19 @@ export function createBudgetRoutes(options: BudgetRoutesOptions) {
     return { stored, fleet };
   }
 
+  function canView(user: AuthenticatedPrincipal, scope: AuthorizationScope) {
+    return options.grants.allows(user, "view-policy", scope) && options.grants.allows(user, "view-usage", scope);
+  }
+
   async function list(user: AuthenticatedPrincipal): Promise<Response> {
-    const grant = options.grants.summarize(user.githubUserId);
+    const grant = options.grants.summarize(user);
     if (!grant) throw new RequestError(401, "authentication-required");
     const time = now();
-    const { fleet, pools } = await readBudgets(options.store, grant.pools === "*" ? "*" : grant.pools);
+    const visiblePools = allowedPools(grant, "view-policy");
+    const { fleet, pools } = await readBudgets(options.store, visiblePools);
     // The fleet's spend covers every pool, so only a caller with every pool sees it.
-    const visible = [...(grant.pools === "*" ? [fleet] : []), ...pools.values()]
-      .filter((stored) => options.grants.allows(user.githubUserId, "view-policy", authorizationScope(stored.scope)));
+    const visible = [...(visiblePools === "*" ? [fleet] : []), ...pools.values()]
+      .filter((stored) => canView(user, authorizationScope(stored.scope)));
     const period = utcBudgetPeriod(time);
     const eventsByScope = await readBudgetEventsForScopes(options.store, visible.map((stored) => stored.scope));
     return reply({
@@ -137,8 +142,8 @@ export function createBudgetRoutes(options: BudgetRoutesOptions) {
 
   async function save(request: Request, user: AuthenticatedPrincipal, scope: BudgetScopeKey): Promise<Response> {
     const where = authorizationScope(scope);
-    const can = (capability: Capability) => options.grants.allows(user.githubUserId, capability, where);
-    if (scope.kind === "pool" && !can("view-policy")) throw new RequestError(404, "not-found");
+    const can = (capability: Capability) => options.grants.allows(user, capability, where);
+    if (!canView(user, where)) throw new RequestError(404, "not-found");
     if (!can("edit-budget-policy")) throw new RequestError(403, "forbidden");
     const body = await readJson(request);
     const revision = amount(body, "revision", false)!;
@@ -173,8 +178,8 @@ export function createBudgetRoutes(options: BudgetRoutesOptions) {
 
   async function release(request: Request, user: AuthenticatedPrincipal, scope: BudgetScopeKey): Promise<Response> {
     const where = authorizationScope(scope);
-    if (scope.kind === "pool" && !options.grants.allows(user.githubUserId, "view-policy", where)) throw new RequestError(404, "not-found");
-    if (!options.grants.allows(user.githubUserId, "release-hold", where)) throw new RequestError(403, "forbidden");
+    if (!canView(user, where)) throw new RequestError(404, "not-found");
+    if (!options.grants.allows(user, "release-hold", where)) throw new RequestError(403, "forbidden");
     const body = await readJson(request);
     for (const field of ["policyRevision", "holdGeneration"]) {
       if (typeof body[field] !== "number" || !Number.isSafeInteger(body[field])) throw new RequestError(400, "invalid-field", field);
@@ -190,7 +195,7 @@ export function createBudgetRoutes(options: BudgetRoutesOptions) {
         expectedPolicyRevision: body.policyRevision as number,
         expectedHoldGeneration: body.holdGeneration as number,
       },
-      () => options.grants.allows(user.githubUserId, "release-hold", where),
+      () => options.grants.allows(user, "release-hold", where),
     );
     if (!outcome.released) {
       const status = outcome.reason === "acknowledgement-required" ? 400 : 409;

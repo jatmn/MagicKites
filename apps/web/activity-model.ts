@@ -1,3 +1,4 @@
+import { poolCapabilities, type PoolScopes } from "./settings.ts";
 /** Activity and alert entries as MagicKites sends them, and their wording. */
 
 import { describePolicyIssues } from "../../packages/control/activity/policy.ts";
@@ -44,6 +45,7 @@ export interface AlertsPayload {
 }
 
 export interface AlertSession {
+  scopes?: PoolScopes;
   role?: "read-only" | "manager" | "admin";
   pools?: "*" | readonly string[];
   csrfToken: string;
@@ -122,12 +124,12 @@ export function filterAlertsByStatus(payload: AlertsPayload | undefined, filter:
 export function canManageAlert(session: AlertSession | null, alert: AlertView): boolean {
   if (!session || !alert.key) return false;
   if (alert.poolId) {
-    const hasPoolAdmin = session.capabilities.pool.includes("manage-alerts") || session.role === "admin";
+    const hasPoolAdmin = poolCapabilities(session, alert.poolId).includes("manage-alerts") || (!session.scopes && session.role === "admin");
     const inPoolScope = session.pools === undefined || session.pools === "*" || session.pools.includes(alert.poolId);
     return hasPoolAdmin && inPoolScope;
   }
   return session.capabilities.installation.includes("manage-alerts") ||
-    (session.role === "admin" && session.pools === "*");
+    (!session.scopes && session.role === "admin" && session.pools === "*");
 }
 
 export function safeAlertLink(alert: AlertView): { href: string; label: string } | null {

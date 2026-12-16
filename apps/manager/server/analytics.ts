@@ -14,7 +14,7 @@ import type { BatchStatement } from "../../../packages/control/store/batch.ts";
 import { tierWidths } from "../../../packages/control/store/metrics.ts";
 import type { AnalyticsSelection } from "../../../packages/control/store/analytics-scope.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
-import type { GrantSummary } from "../auth/grants.ts";
+import { allowedPools, type GrantSummary } from "../auth/grants.ts";
 import { liveAnalyticsBucket, type AnalyticsLive } from "./analytics-live.ts";
 
 const minute = 60_000;
@@ -139,12 +139,26 @@ export async function readAnalytics(store: BatchRunner, grant: GrantSummary, par
   if (!Object.hasOwn(analyticsDimensions, group)) return reply({ error: "invalid-group" }, 400);
   selection.group = group as AnalyticsSelection["group"];
   const many = params.has("metrics");
-  const metrics = [...new Set(many ? params.get("metrics")!.split(",") : [params.get("metric") ?? "runners"])] as AnalyticsMetric[];
+  let metrics = [...new Set(many ? params.get("metrics")!.split(",") : [params.get("metric") ?? "runners"])] as AnalyticsMetric[];
   if (metrics.length > maxMetricsPerRequest || metrics.some((metric) => !Object.hasOwn(analyticsMetrics, metric))) {
     return reply({ error: "invalid-metric" }, 400);
   }
-  const canSeeCost = grant.capabilities.installation.includes("view-usage") || grant.capabilities.pool.includes("view-usage");
-  if (!canSeeCost && metrics.some((metric) => analyticsMetrics[metric].type === "cost")) return reply({ error: "not-found" }, 404);
+  // Costs need both status and usage access. Keep the wider status selection for sibling metrics.
+  let costSelection = selection;
+  const usage = allowedPools(grant, "view-usage");
+  const canSeeCost = usage === "*" || (selection.filters.pool
+    ? usage.includes(selection.filters.pool)
+    : grant.pools !== "*" && grant.pools.length > 0 && grant.pools.every(id => usage.includes(id)));
+  if (!canSeeCost && metrics.some((metric) => analyticsMetrics[metric].type === "cost")) {
+    const visible = selection.filters.pool ? [] : grant.pools === "*" ? usage : grant.pools.filter(id => usage.includes(id));
+    if (visible.length) {
+      costSelection = { ...selection, pools: visible };
+    } else {
+      metrics = metrics.filter(metric => analyticsMetrics[metric].type !== "cost");
+      if (!metrics.length) return reply({ error: "not-found" }, 404);
+    }
+  }
+  const selectionFor = (metric: AnalyticsMetric) => analyticsMetrics[metric].type === "cost" ? costSelection : selection;
   let request: MetricsRangeRequest;
   const preset = params.get("range") ?? (params.has("from") ? "custom" : "24h");
   if (presets.has(preset)) request = { preset: preset as Exclude<MetricsRangeRequest, { from: number } | { timeZone: string }>["preset"], now };
@@ -183,8 +197,10 @@ export async function readAnalytics(store: BatchRunner, grant: GrantSummary, par
 
   const liveTo = bucketStart(now, liveAnalyticsBucket);
   const liveFrom = liveTo - 5 * minute;
-  const liveCurrentAll = preset === "5m" && live ? live.readMany(selection, liveFrom, liveTo, metrics) : null;
-  const livePriorAll = liveCurrentAll && compare ? live!.readMany(selection, liveFrom - 5 * minute, liveFrom, metrics) : null;
+  // Live observations contain only status data. Pricing always uses the stored cost scope.
+  const liveMetrics = preset === "5m" && live ? metrics.filter(metric => analyticsMetrics[metric].type !== "cost") : [];
+  const liveCurrentAll = liveMetrics.length ? live!.readMany(selection, liveFrom, liveTo, liveMetrics) : null;
+  const livePriorAll = liveCurrentAll && compare ? live!.readMany(selection, liveFrom - 5 * minute, liveFrom, liveMetrics) : null;
   const shorter = preset === "5m" || preset === "30m";
 
   interface PlannedMetric {
@@ -262,9 +278,12 @@ export async function readAnalytics(store: BatchRunner, grant: GrantSummary, par
 
   const eventsIdx = batchStatements.push(buildAnalyticsEventsQuery(selection, interval.from, preset === "5m" ? now : interval.to)) - 1;
 
-  const metricPlan = planCoalescedAnalyticsQueries(selection, storedRequests);
-  const metricsStart = batchStatements.length;
-  batchStatements.push(...metricPlan.statements);
+  const metricPlans = [];
+  for (const [scope, requests] of Map.groupBy(storedRequests, ({ metric }) => selectionFor(metric))) {
+    const plan = planCoalescedAnalyticsQueries(scope, requests);
+    metricPlans.push({ plan, start: batchStatements.length });
+    batchStatements.push(...plan.statements);
+  }
 
   const batchResults = await store.runBatch(batchStatements);
   const choices = choiceBuilt
@@ -273,10 +292,16 @@ export async function readAnalytics(store: BatchRunner, grant: GrantSummary, par
   const events = parseAnalyticsEventRows(batchResults[eventsIdx]!);
   // The built-in Bunny default rate card is active from install whenever no custom card overrides it.
   const rateCardMissing = false;
-  const { values: extracted, retryRequests } = metricPlan.extract(batchResults.slice(metricsStart));
+  const extracted = new Map<string, AnalyticsValue[] | Error>();
+  const retryRequests: AnalyticsMetricRequest[] = [];
+  for (const { plan, start } of metricPlans) {
+    const result = plan.extract(batchResults.slice(start, start + plan.statements.length));
+    for (const [key, values] of result.values) extracted.set(key, values);
+    retryRequests.push(...result.retryRequests);
+  }
   if (retryRequests.length) {
     const retryPairs = retryRequests.flatMap((req) => {
-      const stmt = buildAnalyticsValueQuery(selection, req.range, req.metric);
+      const stmt = buildAnalyticsValueQuery(selectionFor(req.metric), req.range, req.metric);
       return stmt ? [{ req, stmt }] : [];
     });
     const retryResults = retryPairs.length ? await store.runBatch(retryPairs.map(({ stmt }) => stmt)) : [];

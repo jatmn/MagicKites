@@ -235,7 +235,9 @@ BK_BUNNY_PARALLEL_STARTS=3
 
 Grants are a comma-separated list of `numeric-id:role:pool-id` entries. Use
 `read-only`, `manager`, or `admin` for the role and `*` for installation-wide
-access. Dashboard sessions slide on activity for 7 days (`SESSION_IDLE_TIMEOUT_SECONDS`,
+access. Keep an `admin:*` entry for recovery. Manage additional users, teams,
+permission sets and invites in [Users](../apps/manager/auth/README.md#manage-access)
+without redeploying. Dashboard sessions slide on activity for 7 days (`SESSION_IDLE_TIMEOUT_SECONDS`,
 default `604800`, allowed `900`–`2592000`) up to a 30-day absolute maximum lifetime
 (`SESSION_MAX_LIFETIME_SECONDS`, default `2592000`, at least the idle timeout and at
 most `7776000`); set either optional variable to tune them.

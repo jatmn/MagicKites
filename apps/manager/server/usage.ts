@@ -1,5 +1,5 @@
 import type { AuthenticatedPrincipal } from "../auth/github.ts";
-import type { GitHubGrants } from "../auth/grants.ts";
+import { allowedPools, type GitHubGrants } from "../auth/grants.ts";
 import type { PilotGate } from "../../../packages/control/engine/engine.ts";
 import { utcBudgetPeriod } from "../../../packages/control/budget/budget.ts";
 import { bunnyDefaultRateCard, ramBlockBytes } from "../../../packages/control/budget/usage.ts";
@@ -73,7 +73,7 @@ export function createUsageRoutes(options: UsageRoutesOptions) {
   const now = options.now ?? Date.now;
 
   async function usage(request: Request, user: AuthenticatedPrincipal): Promise<Response> {
-    const grant = options.grants.summarize(user.githubUserId);
+    const grant = options.grants.summarize(user);
     if (!grant || !grant.capabilities.installation.includes("view-usage") && !grant.capabilities.pool.includes("view-usage")) {
       return reply({ error: "forbidden" }, 403);
     }
@@ -93,10 +93,10 @@ export function createUsageRoutes(options: UsageRoutesOptions) {
       period = utcBudgetPeriod(start);
     }
     // Pools outside the grant are left out before anything is summed.
-    let poolIds: "*" | string[] = grant.pools === "*" ? "*" : [...grant.pools];
+    let poolIds = allowedPools(grant, "view-usage");
     const pool = params.get("pool");
     if (pool !== null) {
-      if (!options.grants.allows(user.githubUserId, "view-usage", { kind: "pool", poolId: pool })) {
+      if (!options.grants.allows(user, "view-usage", { kind: "pool", poolId: pool })) {
         return reply({ error: "not-found" }, 404);
       }
       poolIds = [pool];
@@ -147,7 +147,7 @@ export function createUsageRoutes(options: UsageRoutesOptions) {
   }
 
   async function rateCard(request: Request, user: AuthenticatedPrincipal): Promise<Response> {
-    if (!options.grants.allows(user.githubUserId, "edit-budget-policy", { kind: "installation" })) {
+    if (!options.grants.allows(user, "edit-budget-policy", { kind: "installation" })) {
       return reply({ error: "forbidden" }, 403);
     }
     if (!request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json")) {
@@ -206,7 +206,7 @@ export function createUsageRoutes(options: UsageRoutesOptions) {
   }
 
   async function retire(request: Request, user: AuthenticatedPrincipal): Promise<Response> {
-    if (!options.grants.allows(user.githubUserId, "edit-budget-policy", { kind: "installation" })) {
+    if (!options.grants.allows(user, "edit-budget-policy", { kind: "installation" })) {
       return reply({ error: "forbidden" }, 403);
     }
     if (!request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json")) {

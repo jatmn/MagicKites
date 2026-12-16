@@ -1,6 +1,25 @@
 import { humanizeCode, serverErrorReasons, serverFieldLabels } from "./dashboard-labels.ts";
 
-export interface EditorSession {
+export type PoolScopes = Partial<Record<string, "*" | readonly string[]>>;
+
+interface PoolAccess {
+  pools?: "*" | readonly string[];
+  scopes?: PoolScopes;
+}
+
+export function poolCapabilities(session: PoolAccess & { capabilities: { pool: readonly string[] } }, id: string) {
+  // Built-in roles share a single pool list. Mixed grants specify it per action.
+  if (!session.scopes) {
+    const { pools } = session;
+    return pools === undefined || pools === "*" || pools.includes(id) ? session.capabilities.pool : [];
+  }
+  return session.capabilities.pool.filter(action => {
+    const scope = session.scopes?.[action];
+    return scope === "*" || scope?.includes(id);
+  });
+}
+
+export interface EditorSession extends PoolAccess {
   csrfToken: string;
   capabilities: { pool: string[]; installation: string[] };
 }
