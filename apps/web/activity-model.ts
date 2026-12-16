@@ -424,6 +424,8 @@ const operationCodeMessages: Readonly<Record<string, string>> = {
   "container-unhealthy-rate-limited": "too many extra service replacements; runner paused",
   "container-digest-mismatch": "deployed runner image doesn't match the pool's chosen version",
   "container-env-unreadable": "saved sidecar environment couldn't be read",
+  "invalid-remote-builder": "remote image builder settings aren't valid",
+  "remote-builder-credentials-unreadable": "saved remote image builder credentials couldn't be read",
   "delete-ownership-unconfirmed": "couldn't confirm this pool owns the Bunny app",
   "upgrade-smoke-failed": "test job on the new runner version failed",
   "upgrade-smoke-unconfirmed": "test job on the new runner version wasn't confirmed",

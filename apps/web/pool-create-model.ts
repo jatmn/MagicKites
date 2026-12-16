@@ -1,7 +1,7 @@
 import type { BunnyImageRepository, BunnyRegionChoice } from "../../packages/providers/bunny.ts";
 import {
   bytesPerMiB, invalidRunnerLimit, validatePodLayout,
-  type PodResourceCeiling, type PoolExtraContainer, type PoolVolume, type RunnerResourceLimits,
+  type PodResourceCeiling, type PoolExtraContainer, type PoolRemoteBuilder, type PoolVolume, type RunnerResourceLimits,
 } from "../../packages/control/store/runner-resources.ts";
 import { describeBunnyRegionCode } from "./bunny-regions.ts";
 import {
@@ -267,6 +267,7 @@ export function buildCreatePoolPayload(input: {
   limits: RunnerResourceLimits;
   extraContainers?: readonly PoolExtraContainer[];
   volumes?: readonly PoolVolume[];
+  remoteBuilder?: PoolRemoteBuilder | null;
   scalingPolicy?: Record<string, unknown>;
 }): Record<string, unknown> {
   return {
@@ -288,6 +289,7 @@ export function buildCreatePoolPayload(input: {
     runnerResources: { limits: input.limits, overrides: [] },
     ...(input.extraContainers?.length ? { extraContainers: input.extraContainers } : {}),
     ...(input.volumes?.length ? { volumes: input.volumes } : {}),
+    ...(input.remoteBuilder ? { remoteBuilder: input.remoteBuilder } : {}),
     ...(input.scalingPolicy ? { scalingPolicy: input.scalingPolicy } : {}),
   };
 }

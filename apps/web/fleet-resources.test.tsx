@@ -8,9 +8,17 @@ import { FleetTotals, initialRunnerTableState, PoolsPanel, RunnerTable } from ".
 import { RunnerDetail } from "./runner-detail.tsx";
 import { PoolLayoutFields } from "./pool-layout-fields.tsx";
 import {
+  buildRemoteBuilderPayload, emptyRemoteBuilderDraft, remoteBuilderDraftFromConfig,
+  RemoteBuilderFields, validateRemoteBuilderDraft,
+} from "./remote-builder-fields.tsx";
+import {
   computeResourceEnvelope, readResourceLimits, ResourceLimitFields, runnerLimitsGuideUrl, runnerSizePresets,
 } from "./runner-resource-fields.tsx";
-import { defaultPodResourceCeiling, minimumPodResourceCeiling } from "../../packages/control/store/runner-resources.ts";
+import {
+  ALLOWED_REMOTE_BUILDER_CREDENTIAL_KEYS,
+  defaultPodResourceCeiling,
+  minimumPodResourceCeiling,
+} from "../../packages/control/store/runner-resources.ts";
 
 test("renders observed usage against configured runner limits without leaking Bunny pod maximums onto Fleet or Pool cards", async () => {
   const route = createFleetRoutes({
@@ -843,4 +851,110 @@ test("FleetTotals & CommandStrip display partial configured-limit coverage, canc
   expect(unconfiguredDetail).toContain("No limit set");
   expect(unconfiguredDetail).not.toContain("Bunny pod maximum");
   expect(unconfiguredDetail).not.toContain("<meter");
+});
+
+test("RemoteBuilderFields renders plain-language no-Docker note, preserves masked credentials, validates endpoints, and clears cleanly", async () => {
+  const initialDraft = remoteBuilderDraftFromConfig({
+    dockerHost: "tcp://docker.internal:2376",
+    buildkitHost: "tls://buildkit.internal:1234",
+    credentialsConfigured: true,
+    credentialKeys: ["BUILDKIT_TLS_CA", "BUILDKIT_TLS_KEY"],
+  });
+  expect(initialDraft).toEqual({
+    dockerHost: "tcp://docker.internal:2376",
+    buildkitHost: "tls://buildkit.internal:1234",
+    keepCredentialKeys: ["BUILDKIT_TLS_CA", "BUILDKIT_TLS_KEY"],
+    credentialRows: [],
+  });
+  expect(validateRemoteBuilderDraft(initialDraft)).toEqual([]);
+  expect(buildRemoteBuilderPayload(initialDraft)).toEqual({
+    dockerHost: "tcp://docker.internal:2376",
+    buildkitHost: "tls://buildkit.internal:1234",
+    keepCredentialKeys: ["BUILDKIT_TLS_CA", "BUILDKIT_TLS_KEY"],
+  });
+
+  // Rotating one key drops it from keepCredentialKeys while keeping other saved keys intact.
+  const rotatedDraft = {
+    ...initialDraft,
+    credentialRows: [{ id: 1, key: "BUILDKIT_TLS_KEY", value: "new-key-value" }],
+  };
+  expect(buildRemoteBuilderPayload(rotatedDraft)).toEqual({
+    dockerHost: "tcp://docker.internal:2376",
+    buildkitHost: "tls://buildkit.internal:1234",
+    keepCredentialKeys: ["BUILDKIT_TLS_CA"],
+    credentials: { BUILDKIT_TLS_KEY: "new-key-value" },
+  });
+
+  // Clearing returns null so PUT /v1/pools/:id/configuration clears remote_builder_json.
+  expect(buildRemoteBuilderPayload(emptyRemoteBuilderDraft())).toBeNull();
+
+  // Invalid endpoint with embedded credentials surfaces live validation alert in rendered markup.
+  const badDraft = {
+    dockerHost: "",
+    buildkitHost: "tcp://user:pass@buildkit.internal:1234",
+    keepCredentialKeys: ["BUILDKIT_TLS_KEY"],
+    credentialRows: [],
+  };
+  const issues = validateRemoteBuilderDraft(badDraft);
+  expect(issues).toContainEqual(expect.objectContaining({
+    code: "invalid-remote-builder",
+    field: "remoteBuilder.buildkitHost",
+  }));
+
+  const html = renderToStaticMarkup(
+    <RemoteBuilderFields draft={badDraft} onChange={() => {}} />,
+  );
+  expect(html).toContain("Bunny runners have no local Docker daemon.");
+  expect(html).toContain("Saved credentials (values hidden; kept unless removed or replaced):");
+  expect(html).toContain("BUILDKIT_TLS_KEY");
+  expect(html).toContain("must not embed credentials in the endpoint URL");
+  expect(html.replace(/<[^>]+>/g, " ").toLowerCase()).not.toContain("ceiling");
+
+  // Fleet route + PoolsPanel display configured remote builder endpoints without leaking secrets.
+  const route = createFleetRoutes({
+    authorize: async () => ({ githubUserId: 1, pools: "*" }),
+    readTargetLimit: async () => null,
+    readPools: async () => [{
+      id: "pool-bk", revision: 1, name: "BuildKit pool", queue: "ci-build", region: "DE",
+      inFlight: 0, lastObservedAt: Date.now(), queueAgents: [],
+      remoteBuilder: {
+        buildkitHost: "tls://buildkit.internal:1234",
+        credentials: { BUILDKIT_TLS_KEY: "should-never-leak" },
+        sealedCredentials: "v1:should-never-leak",
+      },
+      current: { runners: [] },
+    }],
+  });
+  const fleetText = await (await route(new Request("https://example.invalid/v1/fleet"))).text();
+  expect(fleetText).not.toContain("should-never-leak");
+  expect(fleetText).not.toContain("v1:");
+  const fleet = JSON.parse(fleetText) as FleetResponse;
+  const panelHtml = renderToStaticMarkup(
+    <PoolsPanel
+      pool={fleet.pools[0]!}
+      status=""
+      actions={{ deleting: new Set(), power: { changes: new Map(), gates: undefined, allowed: () => false, change: () => {} } }}
+    />,
+  );
+  expect(panelHtml).toContain("Remote image builder");
+  expect(panelHtml).toContain("tls://buildkit.internal:1234");
+  expect(panelHtml).toContain("(credentials saved)");
+
+  // Add builder credential button is disabled once every allowlisted credential key is already used across saved and pending rows.
+  const allKeysUsedHtml = renderToStaticMarkup(
+    <RemoteBuilderFields
+      draft={{
+        dockerHost: "",
+        buildkitHost: "tcp://buildkit.internal:1234",
+        keepCredentialKeys: [...ALLOWED_REMOTE_BUILDER_CREDENTIAL_KEYS.slice(0, 14)],
+        credentialRows: ALLOWED_REMOTE_BUILDER_CREDENTIAL_KEYS.slice(14).map((key, index) => ({
+          id: index + 1,
+          key,
+          value: "val",
+        })),
+      }}
+      onChange={() => {}}
+    />,
+  );
+  expect(allKeysUsedHtml).toMatch(/<button\b[^>]*\bdisabled=""[^>]*>[\s\S]*?Add builder credential<\/span><\/button>/);
 });

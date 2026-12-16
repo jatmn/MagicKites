@@ -490,6 +490,7 @@ export function createManager(parts: ManagerParts) {
       upgradeSmoke: parts.upgradeSmoke,
       openAgentToken: (poolId, sealed) => secrets.open(poolId, sealed),
       openContainerEnv: (poolId, containerName, sealed) => secrets.openContainerEnv(poolId, containerName, sealed),
+      openRemoteBuilderCredentials: (poolId, sealed) => secrets.openRemoteBuilderCredentials(poolId, sealed),
       writesEnabled: config.writesEnabled,
       // Recheck the initiator's current grant before each new mutation.
       // The control loop acts on stored policy. A person's operation needs their current grant.

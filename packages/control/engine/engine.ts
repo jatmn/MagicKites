@@ -35,8 +35,10 @@ import {
   bytesPerMiB,
   defaultPodResourceCeiling,
   deriveSizeLabel,
+  isAllowedRemoteBuilderCredentialKey,
   resolveRunnerLimits,
   validatePodLayout,
+  validateRemoteBuilder,
   type PodResourceCeiling,
   type PoolExtraContainer,
   type RunnerResourceLimits,
@@ -83,6 +85,8 @@ export interface EngineDependencies {
   openAgentToken(poolId: string, sealed: Uint8Array): Promise<string>;
   /** Decrypt an extra container's sealed environment map for a runner's sidecar template. */
   openContainerEnv?(poolId: string, containerName: string, sealed: string): Promise<Record<string, string>>;
+  /** Decrypt a pool's sealed remote builder credentials for a runner's environment. */
+  openRemoteBuilderCredentials?(poolId: string, sealed: string): Promise<Record<string, string>>;
   /** BK_BUNNY_WRITES. While off, operations finish before any new mutation; readbacks continue. */
   writesEnabled: boolean;
   /** Whether the operation's initiator still holds the grant to start it, checked before each new mutation. */
@@ -678,6 +682,9 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   if (layoutIssues.length > 0) {
     return step.finish("needs_attention", "pod-resource-limit-exceeded");
   }
+  if (pool.remoteBuilder && validateRemoteBuilder(pool.remoteBuilder).length > 0) {
+    return step.finish("needs_attention", "invalid-remote-builder");
+  }
   if (apps.some(({ name }) => name === plannedName)) {
     // An app the database doesn't know already has this name.
     return step.finish("needs_attention", "runner-name-taken");
@@ -716,6 +723,26 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     } catch {
       return step.finish("needs_attention", "container-env-unreadable");
     }
+  }
+  const remoteBuilderEnv: Record<string, string> = {};
+  if (pool.remoteBuilder) {
+    if (pool.remoteBuilder.sealedCredentials) {
+      let unsealed: Record<string, string>;
+      try {
+        if (!deps.openRemoteBuilderCredentials) throw new Error("openRemoteBuilderCredentials-unavailable");
+        unsealed = await deps.openRemoteBuilderCredentials(pool.poolId, pool.remoteBuilder.sealedCredentials);
+      } catch {
+        return step.finish("needs_attention", "remote-builder-credentials-unreadable");
+      }
+      for (const [key, value] of Object.entries(unsealed)) {
+        if (!isAllowedRemoteBuilderCredentialKey(key) || typeof value !== "string" || value.includes("\0")) {
+          return step.finish("needs_attention", "invalid-remote-builder");
+        }
+        remoteBuilderEnv[key] = value;
+      }
+    }
+    if (pool.remoteBuilder.dockerHost) remoteBuilderEnv.DOCKER_HOST = pool.remoteBuilder.dockerHost;
+    if (pool.remoteBuilder.buildkitHost) remoteBuilderEnv.BUILDKIT_HOST = pool.remoteBuilder.buildkitHost;
   }
 
   // Budgets: a hold, stale or missing usage under an enforcing budget, or too
@@ -828,6 +855,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
       registryId: pool.registryId,
       image: { namespace: pool.image.namespace, name: pool.image.name, tag: pool.desiredVersion, digest: pool.image.digest },
       environment: {
+        ...remoteBuilderEnv,
         BUILDKITE_AGENT_TOKEN: agentToken,
         BUILDKITE_AGENT_QUEUE: pool.queueKey,
         BUILDKITE_AGENT_NAME: plannedName,

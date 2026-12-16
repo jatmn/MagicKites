@@ -56,6 +56,56 @@ export interface PoolVolume {
   runnerMountPath?: string;
 }
 
+export interface PoolRemoteBuilder {
+  /** Optional remote Docker daemon endpoint (`DOCKER_HOST`), e.g. `tcp://builder.internal:2376`. */
+  dockerHost?: string;
+  /** Optional remote BuildKit endpoint (`BUILDKIT_HOST`), e.g. `tls://buildkit.internal:1234`. */
+  buildkitHost?: string;
+  /** Write-only builder credential env vars; encrypted at rest and never returned by APIs. */
+  credentials?: Record<string, string>;
+  /** Sorted credential variable names configured on this builder (keys only, never values). */
+  credentialKeys?: string[];
+  /** Whether one or more encrypted builder credentials are saved (safe read-only indicator). */
+  credentialsConfigured?: boolean;
+  /** Existing saved credential variable names to preserve untouched on pool edits. */
+  keepCredentialKeys?: string[];
+  /** Server-side AES-256-GCM ciphertext stored in `pools.remote_builder_json`; never returned by APIs. */
+  sealedCredentials?: string;
+}
+
+/**
+ * Strict allowlist of credential environment variable names permitted on a pool's
+ * remote builder. Reserved Buildkite, runner, POSIX, and linker variables (such as
+ * `BUILDKITE_AGENT_TOKEN`, `PATH`, `LD_PRELOAD`, `DOCKER_HOST`, `BUILDKIT_HOST`)
+ * are never permitted here.
+ */
+export const ALLOWED_REMOTE_BUILDER_CREDENTIAL_KEYS = [
+  "BUILDKIT_TLS_CA",
+  "BUILDKIT_TLS_CERT",
+  "BUILDKIT_TLS_KEY",
+  "BUILDKIT_TLS_SERVER_NAME",
+  "BUILDKIT_AUTH_TOKEN",
+  "BUILDKIT_BEARER_TOKEN",
+  "DOCKER_TLS_VERIFY",
+  "DOCKER_CERT_PATH",
+  "DOCKER_TLS_CA",
+  "DOCKER_TLS_CERT",
+  "DOCKER_TLS_KEY",
+  "DOCKER_AUTH_CONFIG",
+  "BUILDX_BUILDER_TOKEN",
+  "BUILDX_BUILDER_SSH_KEY",
+  "BUILDX_BUILDER_KNOWN_HOSTS",
+  "REMOTE_BUILDER_TOKEN",
+] as const;
+
+export type RemoteBuilderCredentialKey = (typeof ALLOWED_REMOTE_BUILDER_CREDENTIAL_KEYS)[number];
+
+const allowedRemoteBuilderCredentialKeySet = new Set<string>(ALLOWED_REMOTE_BUILDER_CREDENTIAL_KEYS);
+
+export function isAllowedRemoteBuilderCredentialKey(key: string): key is RemoteBuilderCredentialKey {
+  return allowedRemoteBuilderCredentialKeySet.has(key);
+}
+
 export interface PodResourceCeiling {
   cpuMillis: number;
   memoryBytes: number;
@@ -211,6 +261,303 @@ export function redactExtraContainers(
       ...(sortedKeys.length ? { environmentKeys: sortedKeys } : {}),
     };
   });
+}
+
+/**
+ * Strip plaintext credential values and sealed ciphertexts from remote builder
+ * settings before returning them in API responses, Fleet snapshots, or audit logs.
+ */
+export function redactRemoteBuilder(
+  builder: PoolRemoteBuilder | null | undefined,
+): PoolRemoteBuilder | undefined {
+  if (!builder) return undefined;
+  const keys = new Set<string>([
+    ...(builder.credentialKeys ?? []),
+    ...(builder.keepCredentialKeys ?? []),
+    ...Object.keys(builder.credentials ?? {}),
+  ]);
+  const sortedKeys = [...keys].sort();
+  if (!builder.dockerHost && !builder.buildkitHost && sortedKeys.length === 0) {
+    return undefined;
+  }
+  return {
+    ...(builder.dockerHost ? { dockerHost: builder.dockerHost } : {}),
+    ...(builder.buildkitHost ? { buildkitHost: builder.buildkitHost } : {}),
+    credentialsConfigured: sortedKeys.length > 0,
+    ...(sortedKeys.length ? { credentialKeys: sortedKeys } : {}),
+  };
+}
+
+export function isRemoteBuilderEmpty(builder: PoolRemoteBuilder | null | undefined): boolean {
+  if (!builder) return true;
+  return builder.dockerHost === undefined &&
+    builder.buildkitHost === undefined &&
+    (!builder.credentials || Object.keys(builder.credentials).length === 0) &&
+    (!builder.keepCredentialKeys || builder.keepCredentialKeys.length === 0) &&
+    (!builder.credentialKeys || builder.credentialKeys.length === 0) &&
+    !builder.sealedCredentials;
+}
+
+const maxRemoteBuilderEndpointLength = 512;
+const maxRemoteBuilderCredentialValueLength = 65_536;
+const remoteBuilderDisallowedChars = /[\s\x00-\x1f\x7f`$"';|&<>()\\]/;
+const remoteBuilderSchemePattern = /^([a-z][a-z0-9+.-]*):\/\/(.*)$/;
+const dnsLabelPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+const ipv4Pattern = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
+const ipv6BodyPattern = /^[0-9a-fA-F:]+$/;
+const sshUsernamePattern = /^[A-Za-z0-9._-]{1,64}$/;
+const allowedRemoteBuilderSchemes = new Set(["tcp", "tls", "ssh"]);
+
+function isValidRemoteBuilderHost(host: string): boolean {
+  if (!host || host.length > 253) return false;
+  if (host.startsWith("[") && host.endsWith("]")) {
+    const inner = host.slice(1, -1);
+    return inner.length >= 2 && inner.includes(":") && ipv6BodyPattern.test(inner);
+  }
+  if (ipv4Pattern.test(host)) return true;
+  const labels = host.split(".");
+  if (labels.some((label) => !dnsLabelPattern.test(label))) return false;
+  // Reject all-numeric last label (invalid DNS TLD / malformed IPv4 like 1.2.3.999).
+  const last = labels[labels.length - 1]!;
+  return !/^\d+$/.test(last);
+}
+
+function parseRemoteHostPort(hostPort: string, requirePort: boolean): { host: string; port?: number } | null {
+  if (!hostPort) return null;
+  let host: string;
+  let portText: string | undefined;
+  if (hostPort.startsWith("[")) {
+    const close = hostPort.indexOf("]");
+    if (close < 0) return null;
+    host = hostPort.slice(0, close + 1);
+    const rest = hostPort.slice(close + 1);
+    if (rest === "") {
+      portText = undefined;
+    } else if (rest.startsWith(":")) {
+      portText = rest.slice(1);
+    } else {
+      return null;
+    }
+  } else {
+    const firstColon = hostPort.indexOf(":");
+    const lastColon = hostPort.lastIndexOf(":");
+    if (firstColon !== lastColon) return null;
+    if (firstColon >= 0) {
+      host = hostPort.slice(0, firstColon);
+      portText = hostPort.slice(firstColon + 1);
+    } else {
+      host = hostPort;
+    }
+  }
+  if (!isValidRemoteBuilderHost(host)) return null;
+  if (portText === undefined) {
+    return requirePort ? null : { host };
+  }
+  if (!/^\d{1,5}$/.test(portText)) return null;
+  const port = Number(portText);
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65_535) return null;
+  return { host, port };
+}
+
+function validateRemoteBuilderEndpoint(
+  value: unknown,
+  kind: "dockerHost" | "buildkitHost",
+): PodLayoutIssue | null {
+  const field = `remoteBuilder.${kind}`;
+  const label = kind === "dockerHost" ? "DOCKER_HOST" : "BUILDKIT_HOST";
+  if (typeof value !== "string" || value.trim().length === 0) {
+    return {
+      field,
+      code: "invalid-remote-builder",
+      message: `Enter a non-empty ${label} endpoint or omit it.`,
+    };
+  }
+  if (value.length > maxRemoteBuilderEndpointLength || remoteBuilderDisallowedChars.test(value)) {
+    return {
+      field,
+      code: "invalid-remote-builder",
+      message: `${label} cannot contain spaces, control characters, or shell punctuation.`,
+    };
+  }
+  const match = remoteBuilderSchemePattern.exec(value);
+  if (!match) {
+    return {
+      field,
+      code: "invalid-remote-builder",
+      message: `${label} must be a valid remote endpoint URL (for example ${kind === "dockerHost" ? "tcp://builder.internal:2376" : "tls://buildkit.internal:1234"}).`,
+    };
+  }
+  const scheme = match[1]!;
+  const rest = match[2]!;
+  if (!allowedRemoteBuilderSchemes.has(scheme)) {
+    return {
+      field,
+      code: "invalid-remote-builder",
+      message: `${label} must use tcp://, tls://, or ssh://.`,
+    };
+  }
+  if (rest.includes("#")) {
+    return {
+      field,
+      code: "invalid-remote-builder",
+      message: `${label} cannot include a URL fragment.`,
+    };
+  }
+
+  const slashIdx = rest.indexOf("/");
+  const queryIdx = rest.indexOf("?");
+  if (slashIdx >= 0 && (queryIdx < 0 || slashIdx < queryIdx)) {
+    return {
+      field,
+      code: "invalid-remote-builder",
+      message: `${label} cannot include a path after the host.`,
+    };
+  }
+  const authority = queryIdx >= 0 ? rest.slice(0, queryIdx) : rest;
+  const query = queryIdx >= 0 ? rest.slice(queryIdx + 1) : undefined;
+
+  if (query !== undefined) {
+    return {
+      field,
+      code: "invalid-remote-builder",
+      message: `${label} cannot include query parameters for ${scheme}:// endpoints.`,
+    };
+  }
+
+  if (scheme === "tcp" || scheme === "tls") {
+    if (authority.includes("@")) {
+      return {
+        field,
+        code: "invalid-remote-builder",
+        message: `${label} must not embed credentials in the endpoint URL. Store credentials separately.`,
+      };
+    }
+    if (!parseRemoteHostPort(authority, true)) {
+      return {
+        field,
+        code: "invalid-remote-builder",
+        message: `${label} must include a valid host and port (for example ${scheme}://builder.internal:${scheme === "tls" ? "1234" : "2376"}).`,
+      };
+    }
+    return null;
+  }
+
+  // ssh://[user@]host[:port] — allow optional SSH login username, never passwords or ":".
+  let hostPort = authority;
+  if (authority.includes("@")) {
+    const firstAt = authority.indexOf("@");
+    const lastAt = authority.lastIndexOf("@");
+    if (firstAt !== lastAt) {
+      return {
+        field,
+        code: "invalid-remote-builder",
+        message: `${label} must not embed credentials in the endpoint URL. Store credentials separately.`,
+      };
+    }
+    const userinfo = authority.slice(0, firstAt);
+    hostPort = authority.slice(firstAt + 1);
+    if (!userinfo || userinfo.includes(":")) {
+      return {
+        field,
+        code: "invalid-remote-builder",
+        message: `${label} must not embed credentials in the endpoint URL. Store credentials separately.`,
+      };
+    }
+    if (!sshUsernamePattern.test(userinfo)) {
+      return {
+        field,
+        code: "invalid-remote-builder",
+        message: `${label} has an invalid SSH username.`,
+      };
+    }
+  }
+  if (!parseRemoteHostPort(hostPort, false)) {
+    return {
+      field,
+      code: "invalid-remote-builder",
+      message: `${label} must include a valid host and optional port (for example ssh://builder@builder.internal:22).`,
+    };
+  }
+  return null;
+}
+
+/**
+ * Validate a pool's optional remote image builder endpoints and credential keys.
+ * Rejects malformed URLs, control characters, shell metacharacters, embedded
+ * credentials in URLs, and disallowed/reserved environment variable names.
+ */
+export function validateRemoteBuilder(
+  builder: PoolRemoteBuilder | null | undefined,
+): PodLayoutIssue[] {
+  if (builder === null || builder === undefined) return [];
+  if (typeof builder !== "object" || Array.isArray(builder)) {
+    return [{
+      field: "remoteBuilder",
+      code: "invalid-remote-builder",
+      message: "Remote image builder settings must be an object.",
+    }];
+  }
+  const issues: PodLayoutIssue[] = [];
+  if (builder.dockerHost !== undefined) {
+    const issue = validateRemoteBuilderEndpoint(builder.dockerHost, "dockerHost");
+    if (issue) issues.push(issue);
+  }
+  if (builder.buildkitHost !== undefined) {
+    const issue = validateRemoteBuilderEndpoint(builder.buildkitHost, "buildkitHost");
+    if (issue) issues.push(issue);
+  }
+  let hasCredentials = Boolean(builder.sealedCredentials);
+  if (builder.credentials !== undefined) {
+    if (typeof builder.credentials !== "object" || builder.credentials === null || Array.isArray(builder.credentials)) {
+      issues.push({
+        field: "remoteBuilder.credentials",
+        code: "invalid-remote-builder",
+        message: "Builder credentials must be a map of variable names to string values.",
+      });
+    } else {
+      const entries = Object.entries(builder.credentials);
+      if (entries.length > 0) hasCredentials = true;
+      for (const [key, value] of entries) {
+        if (!isAllowedRemoteBuilderCredentialKey(key)) {
+          issues.push({
+            field: "remoteBuilder.credentials",
+            code: "invalid-remote-builder",
+            message: `Credential variable "${key}" isn't allowed for a remote image builder.`,
+          });
+          break;
+        }
+        if (typeof value !== "string" || value.length === 0 || value.includes("\0") || value.length > maxRemoteBuilderCredentialValueLength) {
+          issues.push({
+            field: "remoteBuilder.credentials",
+            code: "invalid-remote-builder",
+            message: `Credential "${key}" must be a non-empty value without null bytes.`,
+          });
+          break;
+        }
+      }
+    }
+  }
+  for (const keyListField of ["credentialKeys", "keepCredentialKeys"] as const) {
+    const list = builder[keyListField];
+    if (list === undefined) continue;
+    if (!Array.isArray(list) || list.some((key) => typeof key !== "string" || !isAllowedRemoteBuilderCredentialKey(key))) {
+      issues.push({
+        field: `remoteBuilder.${keyListField}`,
+        code: "invalid-remote-builder",
+        message: "Remote image builder credential list includes a disallowed variable name.",
+      });
+    } else if (list.length > 0) {
+      hasCredentials = true;
+    }
+  }
+  if (hasCredentials && builder.dockerHost === undefined && builder.buildkitHost === undefined) {
+    issues.push({
+      field: "remoteBuilder.buildkitHost",
+      code: "invalid-remote-builder",
+      message: "Set a DOCKER_HOST or BUILDKIT_HOST endpoint when saving builder credentials.",
+    });
+  }
+  return issues;
 }
 
 const containerNamePattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;

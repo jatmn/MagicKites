@@ -1,6 +1,6 @@
 import {
-  bytesPerMiB, defaultPodResourceCeiling, deriveSizeLabel, redactExtraContainers, validatePoolResources,
-  type PodResourceCeiling, type PoolExtraContainer, type PoolRunnerResources, type PoolVolume, type RunnerResourceLimits,
+  bytesPerMiB, defaultPodResourceCeiling, deriveSizeLabel, redactExtraContainers, redactRemoteBuilder, validatePoolResources,
+  type PodResourceCeiling, type PoolExtraContainer, type PoolRemoteBuilder, type PoolRunnerResources, type PoolVolume, type RunnerResourceLimits,
 } from "../../../packages/control/store/runner-resources.ts";
 import type { PoolControlFacts } from "../../../packages/control/store/activity.ts";
 import type { PoolScalingMode } from "../../../packages/control/store/policy.ts";
@@ -192,6 +192,7 @@ export interface PoolSnapshot {
   readonly runnerResources?: PoolRunnerResources;
   readonly extraContainers?: readonly PoolExtraContainer[];
   readonly volumes?: readonly PoolVolume[];
+  readonly remoteBuilder?: PoolRemoteBuilder;
   /** The pool's saved scaling policy mode, or null when none is saved. */
   readonly scalingMode?: PoolScalingMode;
   /** The pool's current effective runner maximum after pool limits apply. */
@@ -436,6 +437,7 @@ function projectPool(
     ...(pool.resourceLimits ? { resourceLimits: pool.resourceLimits } : {}),
     ...(pool.extraContainers?.length ? { extraContainers: redactExtraContainers(pool.extraContainers) } : {}),
     ...(pool.volumes?.length ? { volumes: pool.volumes } : {}),
+    ...(pool.remoteBuilder ? { remoteBuilder: redactRemoteBuilder(pool.remoteBuilder) } : {}),
     ...(layoutIssues.length ? { podLimitsExceeded: layoutIssues.map((issue) => issue.message) } : {}),
     ...(pool.scalingMode !== undefined ? { scalingMode: pool.scalingMode } : {}),
     ...(pool.effectiveOperatingMaximum !== undefined ? { effectiveOperatingMaximum: pool.effectiveOperatingMaximum } : {}),

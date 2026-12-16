@@ -34,7 +34,7 @@ export const shellLabels = {
 
 export const fleetLabels = {
   runnerSetup: "Runner setup",
-  runnerSetupTooltip: "Queue, region, name template and size limits.",
+  runnerSetupTooltip: "Queue, region, name template, size limits and remote image builder.",
   targetRunnersTooltip: "The number the scaling settings aim for.",
   runnersSeenTooltip: "Runners Bunny currently reports.",
   lastChecked: "Last checked",
@@ -211,6 +211,22 @@ export const resourceFieldLabels = {
   runnerLimitsGuideLink: "Runner limits guide",
 } as const;
 
+export const remoteBuilderLabels = {
+  heading: "Remote image builder",
+  noLocalDockerNote: "Bunny runners have no local Docker daemon. Point image builds to a remote BuildKit or Docker builder here, or leave blank if this pool doesn't build images.",
+  buildkitHostLabel: "BuildKit builder endpoint (BUILDKIT_HOST, optional)",
+  buildkitHostHint: "Remote BuildKit address (tcp://, tls://, or ssh://). Don't include passwords in the URL.",
+  dockerHostLabel: "Docker builder endpoint (DOCKER_HOST, optional)",
+  dockerHostHint: "Remote Docker address (tcp://, tls://, or ssh://). Don't include passwords in the URL.",
+  credentialsHeading: "Builder credentials (encrypted, write-only)",
+  credentialsHint: "Saved credentials are encrypted at rest and never shown again after saving.",
+  savedCredentialsLabel: "Saved credentials (values hidden; kept unless removed or replaced):",
+  addCredential: "Add builder credential",
+  clearBuilder: "Clear remote image builder",
+  variableLabel: "Credential variable",
+  valueLabel: "Secret value",
+} as const;
+
 export const activityLabels = {
   categories: {
     operation: "Runner action",
@@ -348,6 +364,8 @@ export const serverErrorReasons: Readonly<Record<string, string>> = {
   "retirement-not-verified": "The safety checks before removing runners aren't finished yet.",
   "invalid-body": "Check the values you entered and try again.",
   "invalid-field": "Check the highlighted value and try again.",
+  "invalid-remote-builder": "Check the remote image builder endpoint and credentials.",
+  "remote-builder-credentials-unreadable": "Saved remote image builder credentials couldn't be read.",
   "pool-exists": "A pool with that ID already exists.",
   "pool-creation-in-progress": "A pool with this ID or name template is still being saved. Check Pools, then try again.",
   "name-pattern-overlaps": "Choose a name template that doesn't overlap another pool.",
@@ -413,6 +431,11 @@ export const serverFieldLabels: Readonly<Record<string, string>> = {
   egressGb: "Data sent out price",
   version: "Version",
   thresholdSeconds: "Wait alert threshold",
+  remoteBuilder: "Remote image builder",
+  "remoteBuilder.dockerHost": "Docker builder endpoint",
+  "remoteBuilder.buildkitHost": "BuildKit builder endpoint",
+  "remoteBuilder.credentials": "Builder credentials",
+  "remoteBuilder.keepCredentialKeys": "Saved builder credentials",
 };
 
 /**
@@ -524,6 +547,7 @@ export function allDisplayedDashboardLabels(): string[] {
     runnerDetailLabels,
     poolSettingsLabels,
     resourceFieldLabels,
+    remoteBuilderLabels,
     activityLabels,
     costsLabels,
     savingsLabels,
