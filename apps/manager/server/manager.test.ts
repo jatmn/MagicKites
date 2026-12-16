@@ -7902,7 +7902,24 @@ test("GitHub pool creation commits the selected route atomically with the App re
   expect(f.store.listPools("*")).toHaveLength(0);
   f.observe.run("INSERT INTO github_installations VALUES (1, 'org', 'Organization', NULL)");
   f.observe.run("INSERT INTO github_repositories (repository_id, installation_id, full_name, private) VALUES (7, 1, 'org/app', 1)");
-  expect((await create({ ...settings, revision: 1 })).status).toBe(409);
+  const staleApp = await create({ ...settings, revision: 1 });
+  expect(staleApp.status).toBe(409);
+  expect(await staleApp.json()).toMatchObject({ error: "revision-conflict", field: "githubRouting",
+    message: "GitHub settings changed. Reopen New pool and try again." });
+
+  // Change access after preflight, just before committing the pool and route.
+  const runBatch = f.parts.store.runBatch;
+  f.parts.store.runBatch = statements => {
+    if (statements.some(({ sql }) => sql.includes("INSERT INTO pools ("))) {
+      f.parts.store.runBatch = runBatch;
+      f.observe.run("UPDATE access_policy SET revision = revision + 1 WHERE id = 1");
+    }
+    return runBatch(statements);
+  };
+  const staleAccess = await create(settings);
+  expect(staleAccess.status).toBe(409);
+  expect(await staleAccess.json()).toEqual({ error: "revision-conflict", message: "Access changed. Refresh and try again." });
+  expect(f.store.listPools("*")).toHaveLength(0);
   expect((await create(settings)).status).toBe(201);
   const { revision, ...expected } = settings;
   expect(await (await f.send(appSettings, { headers: write(null).headers })).json()).toMatchObject({

@@ -820,7 +820,10 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     } catch (error) {
       if (githubRouting && error instanceof GuardFailedError) {
         if (error.guard === "github-route-repositories") throw new RequestError(400, "invalid-field", "githubRouting", "Select known repositories.");
-        if (error.guard === "github-revision" || error.guard === "access-revision") {
+        if (error.guard === "access-revision") {
+          throw new RequestError(409, "revision-conflict", undefined, "Access changed. Refresh and try again.");
+        }
+        if (error.guard === "github-revision") {
           throw new RequestError(409, "revision-conflict", "githubRouting", "GitHub settings changed. Reopen New pool and try again.");
         }
       }

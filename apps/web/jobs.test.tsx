@@ -571,11 +571,12 @@ test("pool detail matches live Jobs, Fleet counts and filters, including paused 
 test("Jobs shows GitHub priority, provider links and pool-specific reorder availability", () => {
   const panel = (priorityEnabled: boolean) => renderToStaticMarkup(<JobsPanel session={managerSession} data={{
     ...sampleJobsResponse, waiting: [sampleJobsResponse.waiting[0]!, {
-      ...sampleJobsResponse.waiting[1]!, source: "github", receiptId: 12, priorityEnabled, prioritySource: "manual",
+      ...sampleJobsResponse.waiting[1]!, source: "github", receiptId: 12, policyState: "allowed", priorityEnabled, prioritySource: "manual",
       webUrl: "https://github.com/acme/app/actions/runs/45/job/5", buildId: "45", priority: 2,
     }],
   }} />);
   const html = panel(true);
+  expect(html).toContain(">Allowed<");
   expect(html).toContain("GitHub run #45 · Priority 2 (manual)");
   expect(html).toContain("Open Package in GitHub");
   expect(html).not.toContain("Cancel waiting job Package");
@@ -606,12 +607,15 @@ test("shared pool overview uses the selected Jobs rows and keeps GitHub evidence
   const summary = { ...samplePoolSummary, currentJobs: [running], awaitingApproval: 5 };
   const jobs: JobsResponse = { ...sampleJobsResponse, pools: [summary], running: [running], waiting: [
     { ...sampleJobsResponse.waiting[0]!, source: "github", policyState: "approved", agentQueryRules: ["linux", "x64"] },
-    { ...sampleJobsResponse.waiting[1]!, source: "buildkite" },
+    { ...sampleJobsResponse.waiting[1]!, source: "buildkite", receiptId: 12 },
     { ...sampleJobsResponse.waiting[0]!, source: "github", poolId: "other" },
   ] };
   const panel = renderToStaticMarkup(<JobsPanel data={jobs} session={managerSession} selectedPoolId={pool.id} />);
   for (const label of [">Buildkite<", ">GitHub<", "Labels · linux, x64", "Tags · queue=ci-linux", ">Approved<",
     "5 awaiting approval", "Open Actions in GitHub", running.webUrl]) expect(panel).toContain(label);
+  const buildkite = panel.split("</tr>").find(row => row.includes("Tags · queue=ci-linux"));
+  expect(buildkite).toContain(">Buildkite<");
+  expect(buildkite).not.toMatch(/>(Allowed|Approved)</);
   expect(panel).not.toContain("Cancel running job Actions");
   const view = renderToStaticMarkup(<PoolOverview pool={pool} jobs={jobs} period="1h" />);
   expect(view).toContain("Running</span><strong>1</strong><small>Buildkite 0 · GitHub 1");

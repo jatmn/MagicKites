@@ -735,7 +735,7 @@ export function JobsPanel({
                   </div>
                 </td>
                 <td>
-                  {job.source && !job.providerOnly && <Badge label={job.policyState === "approved" ? "Approved" : "Allowed"} tone="good" />}
+                  {github && job.policyState && <Badge label={job.policyState === "approved" ? "Approved" : "Allowed"} tone="good" />}
                   <Badge label={job.waitingReason} tone={waitingReasonTone(job.waitingReason)} />
                 </td>
                 <td>
