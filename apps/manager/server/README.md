@@ -252,8 +252,11 @@ the idle runner through the same guarded rollout used for domain changes.
 The operation reason is `supervisor-credential-expired`.
 
 Both routes require HTTPS on the canonical host and share the per-runner
-rate limit. Before lookup the manager allows 30 requests per minute per
-credential digest, so runners behind one proxy have separate allowances.
+rate limit across rotations. The manager limits lookups to 30 per minute
+per credential digest. Each connecting address can have up to 60 failed
+or pending checks for unfamiliar credentials in a minute. Successful checks
+release their slots. Established runners behind that proxy can still renew.
+The manager rechecks their current scopes, expiry and revocation every time.
 For an HTTP origin behind the CDN, configure
 [`RUNNER_HTTPS_PROXY_IPS`](../../../docs/managed-deployment.md#troubleshoot-runner-telemetry)
 before using shared runners. GitHub-only pools remain inactive until job dispatch is available.

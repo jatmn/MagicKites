@@ -33,7 +33,7 @@ export interface ManagerAppOptions {
   /** `GET /v1/budgets`, budget edits and hold release. */
   budgets: Handler;
   /** Legacy telemetry and supervisor telemetry/renewal, with runner bearer tokens. */
-  telemetry: Handler;
+  telemetry(request: Request, peer: string): Promise<Response>;
   queueEvent?(request: Request, peer: string): Promise<Response>;
   /** `GET /v1/activity`, `GET /v1/alerts` and `GET /v1/runners/{id}/logs`. */
   activity: Handler;
@@ -97,6 +97,19 @@ export class RateLimiter {
   blockedFor(key: string): number {
     const window = this.#current(key);
     return window.count < this.limit ? 0 : Math.max(1, Math.ceil((window.start + this.windowMs - this.now()) / 1000));
+  }
+
+  /** Count an in-flight check immediately. Successful checks refund only their original window. */
+  reserve(key: string): number | (() => void) {
+    const wait = this.blockedFor(key);
+    if (wait) return wait;
+    const window = this.#current(key);
+    window.count++;
+    let held = true;
+    return () => {
+      if (held) window.count--;
+      held = false;
+    };
   }
 
   hit(key: string): void {
@@ -391,7 +404,7 @@ export function createManagerApp(options: ManagerAppOptions) {
         : isUsage ? options.usage(canonical)
         : isBudget ? options.budgets(canonical)
         : isQueueEvent ? isQueueEvent(canonical, peer)
-        : isTelemetry ? options.telemetry(canonical)
+        : isTelemetry ? options.telemetry(canonical, peer)
         : isActivity ? options.activity(canonical)
         : isRelease ? options.releases(canonical)
         : isJobs ? options.jobs!(canonical)

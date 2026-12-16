@@ -6040,3 +6040,42 @@ test("repeated rejected supervisor requests at a shared proxy do not consume a d
   expect((await renew(unknown.token)).status).toBe(429);
   expect((await renew(first.token)).status).toBe(200);
 });
+
+test("supervisor lookup failures share a peer budget while known runners still renew and revalidate", async () => {
+  const peers = ["203.0.113.1", "203.0.113.2"];
+  const f = await fixture({ runnerHttpsProxyIps: peers });
+  await f.lease.step();
+  seed(f.observe);
+  f.observe.run("UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'");
+  const first = mintRunnerToken();
+  await f.store.runBatch([issueRunnerCredential("runner-a", first.hash)]);
+  const renew = (token: string, peer = peers[0]!) => f.send("/v1/runner/renew", {
+    method: "POST", peer, headers: {
+      Authorization: "Bearer " + token, "X-Forwarded-Proto": "https",
+      "X-MagicKites-Runner-Id": "runner-a", "X-MagicKites-App-Id": "app-a",
+    },
+  });
+  const current = await renew(first.token);
+  expect(current.status).toBe(200);
+  const unknown = [mintRunnerToken(), mintRunnerToken()];
+  for (const fixture of unknown) {
+    for (let n = 0; n < 30; n++) expect((await renew(fixture.token)).status).toBe(401);
+  }
+  const other = mintRunnerToken();
+  const limited = await renew(other.token);
+  expect(limited.status).toBe(429);
+  expect(limited.headers.get("Retry-After")).toBe("60");
+  expect((await renew(other.token, peers[1])).status).toBe(401);
+  const second = await renew(await current.text());
+  expect(second.status).toBe(200);
+  const third = await renew(await second.text());
+  expect(third.status).toBe(200);
+  const active = await third.text();
+  // All rotations still use the same authenticated runner allowance.
+  expect((await renew(active)).status).toBe(429);
+  f.advance(5_000);
+  f.observe.run("UPDATE runner_credentials SET revoked_at = 1");
+  expect((await renew(active)).status).toBe(401);
+  f.advance(55_000);
+  expect((await renew(other.token)).status).toBe(401);
+});

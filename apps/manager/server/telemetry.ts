@@ -24,7 +24,6 @@ const podPattern = /^[A-Za-z0-9._-]{1,128}$/;
 const jobPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const executablePattern = /^[A-Za-z0-9._+-]{1,32}$/;
 const textDecoder = new TextDecoder();
-const textEncoder = new TextEncoder();
 
 /** How the runner enforces configured CPU/memory limits. */
 export type LimitEnforcement = "cgroup-v2" | "supervisor" | "none";
@@ -177,9 +176,19 @@ export function createTelemetryRoute(options: {
   now?: () => number;
 }) {
   const now = options.now ?? Date.now;
-  // A proxy may serve the entire fleet. Limit repeated proofs before lookup,
-  // then use the stable runner budget across successful rotations.
   const proofs = new RateLimiter(30, 60_000, now);
+  const failures = new RateLimiter(60, 60_000, now);
+  // Admission hints only. A shared proxy's failure budget must not interrupt
+  // established runners. Every request still checks live authorization in the store.
+  const established = new Set<string>();
+  function remember(key: string) {
+    established.delete(key);
+    if (established.size >= 10_000) established.delete(established.values().next().value!);
+    established.add(key);
+  }
+  const digest = (token: string) => new Bun.CryptoHasher("sha256").update(token).digest();
+  const limited = (wait: number) =>
+    Response.json({ error: "rate-limited" }, { status: 429, headers: { "Retry-After": String(wait) } });
   // Share in-flight reads and keep successful lists for a minute. An unavailable list is not evidence of absence.
   const live = new Map<string, { at: number; pods: Promise<readonly string[]> }>();
   // Once a pod is verified to belong to an app, that pairing is immutable; cache it to skip DB lookups on 10s reports.
@@ -198,7 +207,7 @@ export function createTelemetryRoute(options: {
     live.set(appId, { at: time, pods });
     return pods;
   };
-  return async function handle(request: Request): Promise<Response> {
+  return async function handle(request: Request, peer: string): Promise<Response> {
     try {
       if (request.method !== "POST") throw new Refused(405, "method-not-allowed");
       // A browser's cookies never authenticate a report.
@@ -210,22 +219,34 @@ export function createTelemetryRoute(options: {
       const renew = path === "/v1/runner/renew";
       if (!renew && !request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json")) throw new Refused(415, "json-required");
       const text = renew ? "" : await readBody(request);
-      const hash = new Uint8Array(new Bun.CryptoHasher("sha256").update(textEncoder.encode(token)).digest());
+      const hash = new Uint8Array(digest(token));
       const proof = {
         runnerId: request.headers.get("X-MagicKites-Runner-Id") ?? "",
         appId: request.headers.get("X-MagicKites-App-Id") ?? "",
         hash,
       };
+      const key = Buffer.from(hash).toString("hex");
+      const identity = (hex: string) => `${proof.runnerId}:${proof.appId}:${hex}`;
       let runner: TelemetryRunner | null;
       if (path.startsWith("/v1/runner/")) {
         if (!podPattern.test(proof.runnerId) || !podPattern.test(proof.appId)) throw new Refused(401, "invalid-token");
-        const key = Buffer.from(hash).toString("hex");
+        const hint = identity(key);
+        const refund = established.has(hint) ? undefined : failures.reserve(peer);
+        if (typeof refund === "number") return limited(refund);
         const wait = proofs.blockedFor(key);
-        if (wait) return Response.json({ error: "rate-limited" }, { status: 429, headers: { "Retry-After": String(wait) } });
+        if (wait) {
+          refund?.();
+          return limited(wait);
+        }
         proofs.hit(key);
         runner = await authenticateRunner(options.store, proof, "telemetry:write");
+        if (runner) {
+          refund?.();
+          remember(hint);
+        } else {
+          established.delete(hint);
+        }
       } else {
-        const key = Buffer.from(hash).toString("hex");
         runner = options.telemetry.known(key);
         if (!runner) {
           if (!options.telemetry.lookup()) {
@@ -241,7 +262,9 @@ export function createTelemetryRoute(options: {
       }
       if (renew) {
         const next = await rotateRunnerCredential(options.store, proof);
+        established.delete(identity(key));
         if (!next) throw new Refused(401, "invalid-token");
+        remember(identity(digest(next).toString("hex")));
         return new Response(next);
       }
       let body: Record<string, unknown>;

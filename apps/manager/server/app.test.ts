@@ -326,3 +326,22 @@ test("createFleetReader settles promptly even when provider reads reject asynchr
   expect(snapshot?.id).toBe("pool-reject");
   expect(snapshot?.current).toBeNull();
 });
+
+test("in-flight reservations count immediately and a late refund cannot affect a new window", () => {
+  let now = 0;
+  const limiter = new RateLimiter(2, 1_000, () => now);
+  const pending = limiter.reserve("peer");
+  const success = limiter.reserve("peer");
+  if (typeof pending !== "function" || typeof success !== "function") throw new Error("expected two slots");
+  expect(limiter.reserve("peer")).toBe(1);
+  success();
+  success();
+  expect(limiter.blockedFor("peer")).toBe(0);
+  limiter.hit("peer");
+  expect(limiter.blockedFor("peer")).toBe(1);
+  now = 1_000;
+  limiter.hit("peer");
+  limiter.hit("peer");
+  pending();
+  expect(limiter.blockedFor("peer")).toBe(1);
+});
