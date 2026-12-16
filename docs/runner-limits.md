@@ -49,14 +49,19 @@ Two implementation details in the MagicKites runner image matter when using `/tm
 1. **`TMPDIR` defaults to disk, not `/tmp`:** `runner/Dockerfile` sets `TMPDIR=/var/lib/buildkite-agent/tmp`, which lives on the 10 GiB container disk. Point build directories or caches (such as `CARGO_TARGET_DIR`) to `/tmp/...` explicitly if you want them on `tmpfs`.
 2. **How `runner/cleanup-job.sh` currently handles `/tmp`:** After every job (`--post-job`), `cleanup-job.sh` deletes entries in `/tmp` owned by `buildkite-agent`. In addition, `measure_ephemeral_bytes` currently includes `$BK_BUNNY_SYSTEM_TMP_DIR` (`/tmp` by default) when computing the pre-job and post-job disk guard totals. While a job is running, files in `/tmp` use pod RAM rather than Bunny's 10 GiB disk; between jobs, automatic `pre-exit` cleanup clears runner-owned `/tmp` files before the next job's pre-job guard runs. Do not rely on leaving large files in `/tmp` across jobs, because they will either be cleaned up or count toward the pre-job 90% guard.
 
-### No Docker
+### No Docker daemon
 
-Bunny Magic Containers does not provide a local Docker daemon:
+Bunny Magic Containers does not provide a local Docker daemon (`dockerd`):
 
-- No local `dockerd` or local `docker build`
-- No job-started service containers (Docker-in-Docker, Docker Compose, or Testcontainers) — tracked in [Issue #164](https://github.com/jatmn/MagicKites/issues/164)
+- No local `dockerd` socket on the base runner
+- No job-started service containers (Docker-in-Docker, Docker Compose, or Testcontainers)
 
-For container image builds, configure a **remote BuildKit builder** (`BUILDKIT_HOST` / `DOCKER_HOST` and encrypted builder credentials) on the pool or build `RUN`-less images natively with `crane`—see the [remote BuildKit builder and supported workload matrix](remote-builder.md). If jobs need a database or cache service such as Postgres or Redis, configure a static sidecar container on the pool using MagicKites multi-container pools ([Issue #166](https://github.com/jatmn/MagicKites/issues/166); see the [Postgres sidecar guide](quickstart.md#multi-container-sidecars-postgres-on-localhost-and-storage-guidance)) or start the service binary directly inside the job. Route Docker Compose and Testcontainers jobs to a non-Bunny queue.
+For Docker image builds, MagicKites supports two paths depending on the container runtime:
+
+- **In-pod rootless BuildKit (`builder-runner`):** On container hosts that provide a multi-ID user namespace with a full 65,536 subordinate UID/GID range, the `builder-runner` variant in [`runner/Dockerfile`](../runner/Dockerfile) ([Toolchain runner image variants](runner-variants.md#builder-runner)) runs rootless `buildkitd` as `buildkite-agent` with `docker buildx` wired to its local Unix socket and enforces pool CPU/memory limits on `buildkitd` and its children. At startup, `builder-runner` runs a pre-flight subordinate ID check and fails fast without starting `buildkitd` in single-ID user namespaces (such as gVisor).
+- **Remote BuildKit builder or `crane`:** On runtimes without subordinate ID support (such as Bunny Magic Containers under gVisor), configure a **remote BuildKit builder** (`BUILDKIT_HOST` / `DOCKER_HOST` and encrypted builder credentials) on the pool or build `RUN`-less images natively with `crane`—see the [remote BuildKit builder and supported workload matrix](remote-builder.md).
+
+If jobs need a database or cache service such as Postgres or Redis, configure a static sidecar container on the pool using MagicKites multi-container pools ([Issue #166](https://github.com/jatmn/MagicKites/issues/166); see the [Postgres sidecar guide](quickstart.md#multi-container-sidecars-postgres-on-localhost-and-storage-guidance)) or start the service binary directly inside the job. Route Docker Compose and Testcontainers jobs to a non-Bunny queue.
 
 ### gVisor sandbox differences
 
@@ -122,9 +127,10 @@ MagicKites enforces post-job cleanup after every job (pass, fail, or cancel) via
 - **Timing-sensitive tests:** Add targeted retries (for example `cargo nextest run --retries 2`) for tests that are sensitive to gVisor scheduling or syscall latency.
 - **`fakeroot` + `chown` (`EINVAL` vs `EPERM`):** For builds that run `fakeroot` (such as OpenWrt `apk` rootfs assembly), compile and load a small `LD_PRELOAD` shim that intercepts `chown`, `fchown`, `lchown`, and `fchownat` and translates `EINVAL` to `EPERM` so `fakeroot` treats the single-UID user-namespace error the same way it treats `EPERM` on a standard Linux host.
 
-### 8. Use a remote BuildKit builder or run Docker-dependent steps elsewhere
+### 8. Use `builder-runner`, a remote BuildKit builder, or non-Bunny queues for Docker workloads
 
-- For Dockerfile image builds with `RUN` steps, configure a remote BuildKit builder on the pool and use `docker buildx --driver remote` (see [remote BuildKit builder and supported matrix](remote-builder.md)); for images without `RUN` steps, build natively and push with `crane`.
+- For Docker image builds on container hosts that provide a full 65,536 subordinate UID/GID range, use the [`builder-runner`](runner-variants.md#builder-runner) variant, which runs rootless `buildkitd` and exposes `docker buildx` while keeping all job steps non-root.
+- On runtimes with a single-ID user namespace (such as gVisor on Bunny Magic Containers, where `builder-runner`'s pre-flight check exits early), configure a remote BuildKit builder on the pool and use `docker buildx --driver remote` (see [remote BuildKit builder and supported matrix](remote-builder.md)); for images without `RUN` steps, build natively and push with `crane`.
 - Send Docker Compose, Testcontainers, Windows, macOS, `arm64`, GPU, and > 8 vCPU / > 32 GiB workloads to existing non-Bunny Buildkite queues.
 - For integration tests that only need a known service such as Postgres or Redis, either add a static sidecar container to the pool in MagicKites (**Create pool** or **Runner setup**) or launch the service binary directly inside the job step.
 

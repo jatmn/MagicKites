@@ -277,6 +277,7 @@ case "${1-}" in
     packages) verify_packages ;;
     runner) verify_runner ;;
     runner-variants) shift; bash runner/smoke-variants.sh "$@" ;;
+    builder) bash runner/smoke-builder.sh ;;
     manager) verify_manager ;;
-    *) printf 'Usage: %s {packages|runner|runner-variants|manager}\n' "$0" >&2; exit 2 ;;
+    *) printf 'Usage: %s {packages|runner|runner-variants|builder|manager}\n' "$0" >&2; exit 2 ;;
 esac
