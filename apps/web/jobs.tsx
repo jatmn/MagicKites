@@ -21,9 +21,12 @@ import {
 } from "./jobs-model.ts";
 import { fetchJson, queries } from "./queries.ts";
 import { failure, formatFailure, send, type FailureBody } from "./settings.ts";
-import { Button } from "./ui/button.tsx";
 import { Card, CardTitle } from "./ui/card.tsx";
+import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 import { MissingDash } from "./ui/info-tip.tsx";
+import { OverflowMenu } from "./ui/overflow-menu.tsx";
+
+export { IconButton };
 
 export type JobIconName =
   | "cancel"
@@ -37,73 +40,6 @@ export type JobIconName =
   | "retry"
   | "retry-high"
   | "external";
-
-const iconPaths: Record<JobIconName, string> = {
-  cancel: "M18 6 6 18M6 6l12 12",
-  replace: "M21 12a9 9 0 0 1-15.3 6.4M3 12a9 9 0 0 1 15.3-6.4M21 4v5h-5M3 20v-5h5",
-  start: "M7 5l12 7-12 7V5z",
-  pause: "M7 5h4v14H7zM13 5h4v14h-4z",
-  resume: "M7 5l12 7-12 7V5z",
-  "move-up": "M12 19V5M5 12l7-7 7 7",
-  "move-down": "M12 5v14M19 12l-7 7-7-7",
-  "move-top": "M5 4h14M12 20V8M6 14l6-6 6 6",
-  retry: "M21 12a9 9 0 1 1-2.64-6.36M21 4v6h-6",
-  "retry-high": "M13 2 4 14h7l-1 8 9-12h-7l1-8z",
-  external: "M14 4h6v6M10 14 20 4M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5",
-};
-
-/** Compact accessible icon button (or external anchor) with crisp inline SVG, aria-label, and tooltip. */
-export function IconButton({
-  icon,
-  label,
-  tooltip,
-  tone = "default",
-  disabled = false,
-  busy = false,
-  href,
-  onClick,
-}: {
-  icon: JobIconName;
-  label: string;
-  tooltip?: string;
-  tone?: "default" | "primary" | "danger";
-  disabled?: boolean;
-  busy?: boolean;
-  href?: string;
-  onClick?: () => void;
-}) {
-  const titleText = tooltip ?? label;
-  const toneClass = tone === "danger" ? " icon-button-danger" : tone === "primary" ? " icon-button-primary" : "";
-  const svg = <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
-    strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d={iconPaths[icon]} />
-  </svg>;
-
-  if (href) {
-    return <a
-      className={`icon-button${toneClass}`}
-      href={href}
-      target="_blank"
-      rel="noopener noreferrer"
-      aria-label={label}
-      title={titleText}
-    >
-      {svg}
-    </a>;
-  }
-
-  return <button
-    type="button"
-    className={`icon-button${toneClass}`}
-    aria-label={label}
-    title={titleText}
-    aria-busy={busy || undefined}
-    disabled={disabled || busy}
-    onClick={onClick}
-  >
-    {svg}
-  </button>;
-}
 
 function LiveElapsedCell({ since }: { since: number | null }) {
   const now = useSecondClock();
@@ -146,10 +82,10 @@ function ConfirmationBanner({
       <p id="jobs-confirm-desc">{confirmation.description}</p>
     </div>
     <div className="jobs-confirm-actions">
-      <Button variant="outline" disabled={busy} onClick={onCancel}>Keep as is</Button>
-      <Button variant={confirmation.tone === "danger" ? "destructive" : "default"} disabled={busy} onClick={onConfirm}>
+      <ActionButton icon="close" variant="outline" disabled={busy} onClick={onCancel}>Keep as is</ActionButton>
+      <ActionButton icon={confirmation.tone === "danger" ? "cancel" : "check"} variant={confirmation.tone === "danger" ? "destructive" : "default"} disabled={busy} onClick={onConfirm}>
         {busy ? "Working…" : confirmation.confirmLabel}
-      </Button>
+      </ActionButton>
     </div>
   </div>;
 }
@@ -265,9 +201,10 @@ function PoolQueueCard({
         <a className="jobs-pool-name" href={dashboardHref({ section: "pools", poolId: pool.poolId })}>{pool.poolName}</a>
         <p className="muted jobs-pool-sub">{pool.queue} · {count(pool.inFlight)}/{pool.effectiveOperatingMaximum === null ? "—" : count(pool.effectiveOperatingMaximum)} runners</p>
       </div>
-      <div className="job-actions-cell">
+      <div className="job-actions-cell icon-group icon-group-card">
         <IconButton
           icon="start"
+          size="card"
           label={`Start runner now in ${pool.poolName}`}
           tooltip={startTooltip}
           tone="primary"
@@ -277,6 +214,7 @@ function PoolQueueCard({
         />
         <IconButton
           icon={pool.intakePaused ? "resume" : "pause"}
+          size="card"
           label={intakeLabel}
           tooltip={canPause ? intakeLabel : "Manager access required to change pool intake"}
           disabled={!canPause || busyKey !== null}
@@ -692,15 +630,17 @@ export function JobsPanel({
                   </div> : <MissingDash reason="Runner usage isn't available right now" />}
                 </td>
                 <td>
-                  <div className="job-actions-cell">
+                  <div className="job-actions-cell icon-group icon-group-row">
                     {extUrl && <IconButton
                       icon="external"
+                      size="row"
                       label={`Open ${job.label} in Buildkite`}
                       tooltip="Open in Buildkite"
                       href={extUrl}
                     />}
                     <IconButton
                       icon="cancel"
+                      size="row"
                       label={`Cancel running job ${job.label}`}
                       tooltip={canCancel ? "Cancel job" : "Manager access required to cancel jobs"}
                       tone="danger"
@@ -710,6 +650,7 @@ export function JobsPanel({
                     />
                     <IconButton
                       icon="replace"
+                      size="row"
                       label={`Cancel ${job.label} and replace runner ${job.runnerName ?? ""}`.trim()}
                       tooltip={canReplace ? "Cancel job and replace runner" : "Requires runner replacement access and verified safety checks"}
                       tone="danger"
@@ -783,15 +724,17 @@ export function JobsPanel({
                   <Badge label={job.waitingReason} tone={waitingReasonTone(job.waitingReason)} />
                 </td>
                 <td>
-                  <div className="job-actions-cell">
+                  <div className="job-actions-cell icon-group icon-group-row">
                     {extUrl && <IconButton
                       icon="external"
+                      size="row"
                       label={`Open ${job.label} in Buildkite`}
                       tooltip="Open in Buildkite"
                       href={extUrl}
                     />}
                     <IconButton
                       icon="move-top"
+                      size="row"
                       label={`Move ${job.label} to top of queue`}
                       tooltip={atTop ? "Already at top of queue" : "Move to top"}
                       disabled={!canManage || atTop || busyKey !== null}
@@ -799,29 +742,37 @@ export function JobsPanel({
                       onClick={() => void executeReorder(job, "top")}
                     />
                     <IconButton
-                      icon="move-up"
-                      label={`Move ${job.label} up in queue`}
-                      tooltip={atTop ? "Already at top of queue" : "Move up"}
-                      disabled={!canManage || atTop || busyKey !== null}
-                      busy={busyKey === `reorder:${job.id}`}
-                      onClick={() => void executeReorder(job, "up")}
-                    />
-                    <IconButton
-                      icon="move-down"
-                      label={`Move ${job.label} down in queue`}
-                      tooltip={atBottom ? "Already at bottom of queue" : "Move down"}
-                      disabled={!canManage || atBottom || busyKey !== null}
-                      busy={busyKey === `reorder:${job.id}`}
-                      onClick={() => void executeReorder(job, "down")}
-                    />
-                    <IconButton
                       icon="cancel"
+                      size="row"
                       label={`Cancel waiting job ${job.label}`}
                       tooltip={canManage ? "Cancel waiting job" : "Manager access required to cancel jobs"}
                       tone="danger"
                       disabled={!canManage || busyKey !== null}
                       busy={busyKey === `cancel:${job.id}`}
                       onClick={() => requestCancelWaiting(job)}
+                    />
+                    <OverflowMenu
+                      size="row"
+                      label={`More queue actions for ${job.label}`}
+                      tooltip="More queue actions"
+                      items={[
+                        {
+                          id: "move-up",
+                          icon: "move-up",
+                          label: "Move up in queue",
+                          tooltip: atTop ? "Already at top of queue" : `Move ${job.label} up in queue`,
+                          disabled: !canManage || atTop || busyKey !== null,
+                          onSelect: () => { void executeReorder(job, "up"); },
+                        },
+                        {
+                          id: "move-down",
+                          icon: "move-down",
+                          label: "Move down in queue",
+                          tooltip: atBottom ? "Already at bottom of queue" : `Move ${job.label} down in queue`,
+                          disabled: !canManage || atBottom || busyKey !== null,
+                          onSelect: () => { void executeReorder(job, "down"); },
+                        },
+                      ]}
                     />
                   </div>
                 </td>
@@ -846,16 +797,19 @@ export function JobsPanel({
                 <strong>{group.pipelineName} #{group.buildNumber}</strong>
                 {group.repository && <span className="muted"> · {group.repository}</span>}
               </div>
-              <div className="job-actions-cell">
-                <Button
-                  variant="outline"
+              <div className="job-actions-cell icon-group icon-group-card">
+                <IconButton
+                  icon="retry"
+                  size="card"
+                  label={`Retry all ${group.jobs.length} failed jobs in ${group.pipelineName} #${group.buildNumber}`}
+                  tooltip={`Retry all failed (${group.jobs.length})`}
                   disabled={!canRetryBuild || busyKey !== null}
+                  busy={busyKey === `retry-build:${group.pipelineSlug}:${group.buildNumber}:normal`}
                   onClick={() => void executeRetryBuild(group, false)}
-                >
-                  Retry all failed ({group.jobs.length})
-                </Button>
+                />
                 <IconButton
                   icon="retry-high"
+                  size="card"
                   label={`Retry all failed jobs in ${group.pipelineName} #${group.buildNumber} with high priority`}
                   tooltip="Retry all failed with high priority"
                   tone="primary"
@@ -897,15 +851,17 @@ export function JobsPanel({
                       <td>{job.failureReason ?? <MissingDash reason="Buildkite didn't report a failure reason" />}</td>
                       <td><LocalTime value={job.finishedAt} /></td>
                       <td>
-                        <div className="job-actions-cell">
+                        <div className="job-actions-cell icon-group icon-group-row">
                           {extUrl && <IconButton
                             icon="external"
+                            size="row"
                             label={`Open original job ${job.label} in Buildkite`}
                             tooltip="Open original job in Buildkite"
                             href={extUrl}
                           />}
                           <IconButton
                             icon="retry"
+                            size="row"
                             label={`Retry job ${job.label}`}
                             tooltip={canRetry ? "Retry job" : "Manager access required to retry jobs"}
                             disabled={!canRetry || busyKey !== null}
@@ -914,6 +870,7 @@ export function JobsPanel({
                           />
                           <IconButton
                             icon="retry-high"
+                            size="row"
                             label={`Retry job ${job.label} with high priority`}
                             tooltip={canRetry ? "Retry with high priority" : "Manager access required to retry jobs"}
                             tone="primary"

@@ -5,7 +5,8 @@ import type { ContainerRow } from "./fleet-model.ts";
 import { createRoot } from "react-dom/client";
 import { fetchResponse } from "./queries.ts";
 import { send, type EditorSession } from "./settings.ts";
-import { Button } from "./ui/button.tsx";
+import type { IconName } from "./icons.tsx";
+import { IconButton } from "./ui/icon-button.tsx";
 
 const actions = {
   "pause-agent": runnerActionLabels["pause-agent"],
@@ -14,6 +15,13 @@ const actions = {
   "retire-runner": runnerActionLabels["retire-runner"],
 } as const;
 type Action = keyof typeof actions;
+
+const actionIcons: Record<Action, IconName> = {
+  "pause-agent": "pause",
+  "resume-agent": "resume",
+  "replace-runner": "replace",
+  "retire-runner": "stop",
+};
 
 interface Submission {
   readonly action: Action;
@@ -114,16 +122,21 @@ export function createRunnerActions(panel: HTMLElement, onChanged: () => void) {
       root.render(<>
         <h3>Runner actions</h3>
         <p className="muted">{hint}</p>
-        <div className="settings-actions">{choices.map((action) => <Button key={action}
-          variant={action === "retire-runner" ? "destructive" : "outline"} disabled={!enabled(action)} onClick={() => {
+        <div className="settings-actions icon-group icon-group-card">{choices.map((action) => <IconButton key={action}
+          icon={actionIcons[action]}
+          size="card"
+          label={actions[action]}
+          tooltip={actions[action]}
+          tone={action === "retire-runner" || action === "replace-runner" ? "danger" : "default"}
+          disabled={!enabled(action)} onClick={() => {
             if (!current() || !enabled(action) || row.pool.revision === null) return;
             const job = row.agent?.job;
             const detail = job ? ` Current job: ${job.label}.` : "";
             if (!window.confirm(`${actions[action]} for ${row.runner.name} in ${row.pool.name}?${detail}`)) return;
             state.pending = { action, key: crypto.randomUUID(), revision: row.pool.revision };
             void submit();
-          }}>{actions[action]}</Button>)}</div>
-        {state.pending && !state.submitting && <Button onClick={() => void submit()}>Retry submission</Button>}
+          }} />)}</div>
+        {state.pending && !state.submitting && <IconButton icon="retry" size="card" label="Retry submission" tooltip="Retry submission" onClick={() => void submit()} />}
         <p role="status" className="notice">{state.message}</p>
       </>);
     }

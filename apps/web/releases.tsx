@@ -8,8 +8,10 @@ import {
   registryNotice, shortDigest, summarizeFleetRollout,
   type PoolReleaseFilter, type PoolReleaseView, type ReleasesView,
 } from "./releases-model.ts";
+import { Icon } from "./icons.tsx";
 import { Button } from "./ui/button.tsx";
 import { CardTitle } from "./ui/card.tsx";
+import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 import { InfoTip, MissingDash } from "./ui/info-tip.tsx";
 
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -85,14 +87,14 @@ function PoolRelease({ pool, latest, capabilities, change, drafts }: {
 
     {(upgrade || previous) && <div className="settings-actions">
       {upgrade && <>
-        <Button variant="default" onClick={() => change(pool, upgrade.version, upgrade.digest, reduced, "Update")}>Update to {upgrade.version}</Button>
+        <ActionButton icon="upgrade" variant="default" onClick={() => change(pool, upgrade.version, upgrade.digest, reduced, "Update")}>Update to {upgrade.version}</ActionButton>
         <label className="field-check">
           <input type="checkbox" checked={reduced} onChange={(event) => setReduced(event.target.checked)} />
           Allow one fewer runner while replacing, if the pool is full
         </label>
       </>}
-      {previous && <Button onClick={() => change(pool, previous.version, previous.digest, pool.reducedCapacity, "Move")}>
-        Go back to {previous.version}</Button>}
+      {previous && <ActionButton icon="undo" variant="outline" onClick={() => change(pool, previous.version, previous.digest, pool.reducedCapacity, "Move")}>
+        Go back to {previous.version}</ActionButton>}
     </div>}
     {capabilities.includes("change-pool-release") && capabilities.includes("upgrade") && (pool.digest === null
       ? <p className="muted">Pool {pool.poolId} needs a chosen runner image before its version can be changed.</p>
@@ -114,7 +116,7 @@ function PoolRelease({ pool, latest, capabilities, change, drafts }: {
           </label>
         </div>
         <div className="form-footer">
-          <Button type="submit">Set version</Button>
+          <ActionButton icon="save" type="submit" variant="default">Set version</ActionButton>
           <span className="muted field-hint">{releasesLabels.customVersionHint}</span>
         </div>
       </form>)}
@@ -154,7 +156,7 @@ export function ReleaseDetails({ view, capabilities, change, drafts, initialQuer
       <div><dt>Latest published version</dt><dd>{latest ? <>
         {latest.version}{latest.prerelease ? " (prerelease)" : ""}{" "}
         {latest.url.startsWith("https://github.com/") &&
-          <a href={latest.url} rel="noopener noreferrer" target="_blank">Release page</a>}
+          <a className="job-link" href={latest.url} rel="noopener noreferrer" target="_blank"><span>Release page</span><Icon name="external" size={13} /></a>}
       </> : "None found"}</dd></div>
       <div><dt>Published</dt><dd>{latest?.publishedAt ? dateTime.format(Date.parse(latest.publishedAt)) : <MissingDash reason="Publish date not reported" />}</dd></div>
       <div><dt>Last checked</dt><dd>{view.checkedAt ? dateTime.format(view.checkedAt) : "Not yet"}</dd></div>
@@ -255,7 +257,7 @@ export function ReleaseDetails({ view, capabilities, change, drafts, initialQuer
           latest={latest} capabilities={capabilities} change={change} drafts={drafts} />)}
       </ul> : <div className="empty">
         <strong>No pools match this filter.</strong>
-        <Button onClick={() => { setQuery(""); setFilter("all"); }}>Reset filters</Button>
+        <IconButton icon="filter-clear" size="card" label="Reset filters" tooltip="Reset filters" onClick={() => { setQuery(""); setFilter("all"); }} />
       </div>}
     </section> : <p className="muted">No pools are available to this account.</p>}
   </>;

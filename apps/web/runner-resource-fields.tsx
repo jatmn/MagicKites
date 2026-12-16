@@ -9,6 +9,7 @@ import {
   type ResourceEnvelopeSummary, type ResourcePreset,
 } from "./runner-presets.ts";
 import { Button } from "./ui/button.tsx";
+import { ActionButton } from "./ui/icon-button.tsx";
 import { InfoTip } from "./ui/info-tip.tsx";
 
 export {
@@ -141,9 +142,9 @@ export function ResourceLimitFields({ ceiling, limits, prefix, errors = {}, maxR
             </span>
           </Button>;
         })}
-        {!isOverride && (cpuText !== "" || memoryText !== "") && <Button variant="outline"
+        {!isOverride && (cpuText !== "" || memoryText !== "") && <ActionButton icon="reset" variant="outline"
           className="!min-h-7 !px-2.5 !py-1 !text-xs"
-          onClick={() => updateValues("", "")}>{resourceFieldLabels.useBunnyMax}</Button>}
+          onClick={() => updateValues("", "")}>{resourceFieldLabels.useBunnyMax}</ActionButton>}
       </div>
       <dl className="price-list">
         <div>

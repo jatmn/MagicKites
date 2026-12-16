@@ -17,6 +17,7 @@ import {
   type PoolBurstinessSummary, type ScalingDraft as Draft, type ScalingProfile, type SettingsView,
 } from "./settings-model.ts";
 import { Button } from "./ui/button.tsx";
+import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 const weekdayNames = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -104,7 +105,7 @@ const supportedTimeZones: readonly string[] = (() => {
   }
 })();
 
-function Schedule({ current, enabled, save, message, status, invalid, recheck }: {
+export function Schedule({ current, enabled, save, message, status, invalid, recheck }: {
   current: SettingsView; enabled: boolean; save: Save; message: Message; status: ReactNode; invalid?: string; recheck: Recheck;
 }) {
   const rename = { start: "startMinute", end: "endMinute" };
@@ -148,8 +149,8 @@ function Schedule({ current, enabled, save, message, status, invalid, recheck }:
         hint={`Up to ${current.effectiveOperatingMaximum} (Maximum runners right now: ${current.operatingMaximum ?? "not set"}, Maximum runners: ${current.adminCeiling ?? "not set"}).`}
         defaultValue={schedule?.openingTarget ?? 1} />
       {enabled && <div className="form-footer">
-        <Button variant="default" type="submit">Save schedule</Button>
-        {schedule && <Button onClick={() => void save("schedule", { schedule: null }, { settingsVersion })}>Turn schedule off</Button>}
+        <ActionButton icon="save" variant="default" type="submit">Save schedule</ActionButton>
+        {schedule && <IconButton icon="power" size="card" label="Turn schedule off" tooltip="Turn schedule off" onClick={() => void save("schedule", { schedule: null }, { settingsVersion })} />}
         {status}
       </div>}
     </form>
@@ -165,20 +166,25 @@ export function Override({ current, save, message, status, reporting, invalid }:
   // Clearing a stop without a scaling policy removes the button, but its result still shows here.
   if (!current.scaling) return stopped || reporting
     ? <Section title="Start or stop"><div className="settings-actions">
-      {stopped && <Button onClick={() => set(null)}>Clear stop override</Button>}{status}
+      {stopped && <IconButton icon="reset" size="card" label="Clear stop override" tooltip="Clear stop override" onClick={() => set(null)} />}{status}
     </div></Section>
     : null;
   return <Section title="Start or stop">
     <div className="settings-actions">
       <NumberField label="Runners while started (optional)" name="count" value={count} onChange={(event) => setCount(event.target.value)}
         min={1} required={false} aria-invalid={invalid === "count" || undefined} />
-      <Button onClick={() => {
-        const runners = count.trim() ? wholeNumber(count, 1) : null;
-        if (count.trim() && runners === null) message("Enter a whole number of runners, or leave it blank.", "error", "count");
-        else set({ kind: "open", count: runners });
-      }}>Start now</Button>
-      <Button variant="destructive" onClick={() => set({ kind: "stop" })}>Stop now</Button>
-      <Button onClick={() => set(null)}>Follow the schedule</Button>
+      <div className="icon-group icon-group-card">
+        <IconButton icon="start" size="card" tone="primary" label="Start now" tooltip="Start now" onClick={() => {
+          const runners = count.trim() ? wholeNumber(count, 1) : null;
+          if (count.trim() && runners === null) message("Enter a whole number of runners, or leave it blank.", "error", "count");
+          else set({ kind: "open", count: runners });
+        }} />
+        <IconButton icon="stop" size="card" tone="danger" label="Stop now" tooltip="Stop now" onClick={() => {
+          if (!window.confirm("Stop all runners in this pool now?")) return;
+          set({ kind: "stop" });
+        }} />
+        <IconButton icon="clock" size="card" label="Follow the schedule" tooltip="Follow the schedule" onClick={() => set(null)} />
+      </div>
       {status}
     </div>
   </Section>;
@@ -193,7 +199,7 @@ function CapacityField({ label, button, hint, enabled, value, onSave, status, in
     if (enabled) onSave(value("capacity"));
   }} onInvalid={(event) => reportInvalid(event, message)} onInput={(event) => recheck(event)}>
     <NumberField label={label} name="capacity" hint={hint} disabled={!enabled} defaultValue={value ?? ""} aria-invalid={invalid || undefined} />
-    {enabled && <div className="form-footer"><Button type="submit" variant="default">{button}</Button>{status}</div>}
+    {enabled && <div className="form-footer"><ActionButton icon="save" type="submit" variant="default">{button}</ActionButton>{status}</div>}
   </form>;
 }
 
@@ -286,7 +292,7 @@ export function ScalingLimits({
       <dd>{current.adminCeiling ?? "Not set"}</dd>
     </div>
     {onOpenCapacity && <div className="scaling-limits-action">
-      <Button variant="ghost" onClick={onOpenCapacity}>Edit limits</Button>
+      <IconButton icon="edit" size="row" tone="ghost" label="Edit limits" tooltip="Edit limits" onClick={onOpenCapacity} />
     </div>}
   </dl>;
 }
@@ -432,19 +438,19 @@ export function Scaling({
       {enabled && <>
         {conflicting && <div>
           <p className="notice" data-tone="warning">The saved scaling settings changed. Review the current values before reapplying your edits.</p>
-          <Button onClick={reapply}>Reapply my scaling edits</Button>
+          <ActionButton icon="undo" variant="outline" onClick={reapply}>Reapply my scaling edits</ActionButton>
         </div>}
         {incompatible.length > 0 && <div>
           <p className="notice" data-tone="warning">The selected mode can’t save some of your edits. Switch modes to keep them, or discard the edits for the other mode.</p>
-          <Button onClick={() => {
+          <ActionButton icon="delete" variant="outline" onClick={() => {
             const edits = { ...draft };
             for (const name of incompatible) delete edits[name];
             setDraft(edits);
             message("Review the remaining changes before saving.");
-          }}>Discard edits for the other mode</Button>
+          }}>Discard edits for the other mode</ActionButton>
         </div>}
         <div className="form-footer">
-          <Button type="submit" variant="default" disabled={!hasMode}>Save scaling</Button>
+          <ActionButton icon="save" type="submit" variant="default" disabled={!hasMode}>Save scaling</ActionButton>
           {status}
         </div>
       </>}
@@ -453,16 +459,16 @@ export function Scaling({
       <summary>Quick scaling presets &amp; last 24 hours</summary>
       <p className="muted">Pick a preset to fill the scaling form above ({poolSettingsLabels.presetScaleToZero2Min} saves the most on Bunny.net):</p>
       <div className="profile-choices">
-        <Button onClick={() => profile("economy")} title={poolSettingsLabels.presetScaleToZero2MinTooltip}>{poolSettingsLabels.presetScaleToZero2Min}</Button>
-        <Button disabled={cooldown === undefined} onClick={() => profile("balanced")} title={poolSettingsLabels.presetTunedTooltip}>
+        <ActionButton icon="apply" variant="outline" onClick={() => profile("economy")} tooltip={poolSettingsLabels.presetScaleToZero2MinTooltip}>{poolSettingsLabels.presetScaleToZero2Min}</ActionButton>
+        <ActionButton icon="apply" variant="outline" disabled={cooldown === undefined} onClick={() => profile("balanced")} tooltip={poolSettingsLabels.presetTunedTooltip}>
           {poolSettingsLabels.presetTuned}{cooldown !== undefined && " · " + (cooldown ?? defaultBalancedMinutes) + " min"}
-        </Button>
-        <Button onClick={() => profile("performance")} title={poolSettingsLabels.presetKeep1Tooltip}>{poolSettingsLabels.presetKeep1}</Button>
-        <Button disabled={!current.schedule} onClick={() => profile("scheduled")} title={poolSettingsLabels.presetWorkingHoursTooltip}>{poolSettingsLabels.presetWorkingHours}</Button>
-        <Button onClick={() => setDraft({})}>Reset to saved</Button>
+        </ActionButton>
+        <ActionButton icon="apply" variant="outline" onClick={() => profile("performance")} tooltip={poolSettingsLabels.presetKeep1Tooltip}>{poolSettingsLabels.presetKeep1}</ActionButton>
+        <ActionButton icon="apply" variant="outline" disabled={!current.schedule} onClick={() => profile("scheduled")} tooltip={poolSettingsLabels.presetWorkingHoursTooltip}>{poolSettingsLabels.presetWorkingHours}</ActionButton>
+        <IconButton icon="reset" size="card" label="Reset to saved" tooltip="Reset to saved" onClick={() => setDraft({})} />
       </div>
       {(preview || activityReport !== undefined) && (activity.isError && !activity.isFetching && activityReport === undefined ?
-        <p role="alert">Couldn&apos;t load activity for the tuned preset. <Button onClick={() => void activity.refetch()}>Retry</Button></p> :
+        <p role="alert">Couldn&apos;t load activity for the tuned preset. <IconButton icon="retry" size="row" label="Retry loading activity" tooltip="Retry" onClick={() => void activity.refetch()} /></p> :
         cooldown === undefined ? <p role="status">Loading activity for the tuned preset…</p> :
         <p className="muted">{cooldown === null ?
           "Fewer than three quiet gaps in the last day, so this defaults to 10 min." :
@@ -704,7 +710,7 @@ function PoolSettings({ poolId, session, onSaved, active, dismiss, options }: {
     <DialogHeading id={heading} close={dismiss} disabled={busy}>Pool settings · {poolId}</DialogHeading>
     <p className="notice" role="status" tabIndex={-1} ref={status.section ? undefined : statusTarget}
       data-tone={retry ? "error" : busy || !view ? "loading" : status.tone}>{status.section ? "" : status.text}</p>
-    {retry && !busy && <Button onClick={() => void reload()}>Reload settings</Button>}
+    {retry && !busy && <IconButton icon="refresh" size="card" label="Reload settings" tooltip="Reload settings" onClick={() => void reload()} />}
     {view && <div inert={busy || retry} key={formKey}
       data-dirty={hasPendingDraft ? "true" : undefined}
       data-busy={busy ? "true" : undefined}>
@@ -731,7 +737,7 @@ function PoolSettings({ poolId, session, onSaved, active, dismiss, options }: {
       <div hidden={page !== "Schedule"}>
         {!view.scaling && <p className="notice" data-tone="warning">
           Save scaling settings under Scaling before setting working hours.{" "}
-          <Button onClick={() => setPage("Scaling")}>Go to Scaling</Button>
+          <ActionButton icon="arrow-right" variant="outline" onClick={() => setPage("Scaling")}>Go to Scaling</ActionButton>
         </p>}
         <Schedule current={view} enabled={can("edit-schedule") && view.scaling !== null} save={save}
           message={notify("schedule")} status={statusFor("schedule")} invalid={invalid("schedule")} recheck={recheck("schedule")} />

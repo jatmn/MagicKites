@@ -25,9 +25,11 @@ import {
 import type { FleetResponse } from "./fleet-model.ts";
 import { Badge } from "./fleet-view.tsx";
 import { formatBucket } from "./history-model.ts";
+import { Icon } from "./icons.tsx";
 import { formatWaitSeconds, type PoolQueueSummaryView } from "./jobs-model.ts";
 import { queries } from "./queries.ts";
 import { Button } from "./ui/button.tsx";
+import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 import { TabBar } from "./ui/tabs.tsx";
 import { formatMicrodollars } from "./usage-model.ts";
 
@@ -1146,13 +1148,13 @@ export function AnalyticsDashboard({
         {allowStack && <label><input type="checkbox" checked={stacked} onChange={(event) => setStacked(event.target.checked)} /> Stacked</label>}
         <label title="Show vertical markers on charts when scaling or runner actions happened."><input type="checkbox" checked={showEvents} onChange={(event) => setShowEvents(event.target.checked)} /> Show activity markers</label>
         <label><input type="checkbox" checked={fullRange} onChange={(event) => setFullRange(event.target.checked)} /> {analyticsMetaLabels.fullRangeToggle}</label>
-        {hasData && !series.isError && <>
-          <Button onClick={() => downloadCsv(exportReports)}>Download CSV</Button>
-          <Button onClick={downloadJson}>Download JSON</Button>
-        </>}
+        {hasData && !series.isError && <div className="icon-group icon-group-toolbar">
+          <IconButton icon="export-csv" size="toolbar" label="Download analytics as CSV" tooltip="Download CSV" onClick={() => downloadCsv(exportReports)} />
+          <IconButton icon="export-json" size="toolbar" label="Download analytics as JSON" tooltip="Download JSON" onClick={downloadJson} />
+        </div>}
       </div>
       <p className="muted analytics-status" role="status">{status}</p>
-      {series.isError && <Button onClick={() => void series.refetch()}>Retry analytics</Button>}
+      {series.isError && <IconButton icon="retry" size="card" label="Retry analytics" tooltip="Retry analytics" onClick={() => void series.refetch()} />}
       {ratesMissing && <p>Add your Bunny prices in Costs to see costs.</p>}
       {active && detailData && !series.isError && <>
         <ReportChart data={detailData} title={customDefinition.label} unit={customDefinition.unit}
@@ -1182,21 +1184,28 @@ export function AnalyticsDashboard({
           title="Show the entire selected range instead of fitting from the first data point">
           {analyticsMetaLabels.fullRangeToggle}
         </Button>
-        <Button type="button" className="analytics-header-toggle" aria-expanded={filtersOpen}
-          aria-controls={filterBarId} onClick={() => setFiltersOpen((prev) => !prev)}>
-          Filters
-          {activeApplicableFilters.length > 0 && <span className="analytics-filter-badge">{activeApplicableFilters.length}</span>}
-        </Button>
+        <IconButton icon="filter" size="toolbar" className="analytics-header-toggle"
+          label={activeApplicableFilters.length > 0 ? `Filters (${activeApplicableFilters.length} active)` : "Filters"}
+          tooltip="Filters"
+          expanded={filtersOpen}
+          controls={filterBarId}
+          badge={activeApplicableFilters.length > 0 ? activeApplicableFilters.length : undefined}
+          onClick={() => setFiltersOpen((prev) => !prev)} />
       </div>
       <details className="analytics-overflow">
-        <summary className="button secondary analytics-overflow-trigger">Options</summary>
+        <summary className="button secondary analytics-overflow-trigger action-button" title="Chart options and exports">
+          <Icon name="more" size={16} />
+          <span>Options</span>
+        </summary>
         <div className="analytics-overflow-menu">
           <label><input type="checkbox" checked={compare} onChange={(event) => setCompare(event.target.checked)} /> Compare previous period</label>
           {allowStack && <label><input type="checkbox" checked={stacked} onChange={(event) => setStacked(event.target.checked)} /> Stacked</label>}
           <label title="Show vertical markers on charts when scaling or runner actions happened."><input type="checkbox" checked={showEvents} onChange={(event) => setShowEvents(event.target.checked)} /> Show activity markers</label>
-          <div className="analytics-overflow-actions">
-            <Button type="button" disabled={!hasData || series.isError} onClick={() => downloadCsv(exportReports)}>Download CSV</Button>
-            <Button type="button" disabled={!hasData || series.isError} onClick={downloadJson}>Download JSON</Button>
+          <div className="analytics-overflow-actions icon-group icon-group-toolbar">
+            <IconButton icon="export-csv" size="toolbar" label="Download analytics as CSV" tooltip="Download CSV"
+              disabled={!hasData || series.isError} onClick={() => downloadCsv(exportReports)} />
+            <IconButton icon="export-json" size="toolbar" label="Download analytics as JSON" tooltip="Download JSON"
+              disabled={!hasData || series.isError} onClick={downloadJson} />
           </div>
         </div>
       </details>
@@ -1215,24 +1224,28 @@ export function AnalyticsDashboard({
     }}>
       <label>From (local time)<input type="datetime-local" value={from} onChange={(event) => setFrom(event.target.value)} required /></label>
       <label>To (local time)<input type="datetime-local" value={to} onChange={(event) => setTo(event.target.value)} required /></label>
-      <Button type="submit">Apply dates</Button>
+      <ActionButton icon="apply" type="submit" variant="default">Apply dates</ActionButton>
     </form>}
 
     {activeApplicableFilters.length > 0 && <div className="analytics-filter-chips" role="list" aria-label="Active filters">
       {activeApplicableFilters.map(({ id, dimensionLabel, valueLabel }) => (
         <span key={id} className="analytics-filter-chip" role="listitem">
           <span>{dimensionLabel}: <strong>{valueLabel}</strong></span>
-          <button type="button" className="analytics-chip-remove"
-            aria-label={`Remove ${dimensionLabel} filter`}
-            onClick={() => setFilters({ ...filters, [id]: undefined })}>×</button>
+          <IconButton icon="close" size="row" tone="ghost" className="analytics-chip-remove"
+            label={`Remove ${dimensionLabel} filter`}
+            tooltip={`Remove ${dimensionLabel} filter`}
+            onClick={() => setFilters({ ...filters, [id]: undefined })} />
         </span>
       ))}
-      {activeApplicableFilters.length > 1 && <button type="button" className="inline-link-button analytics-clear-filters"
+      {activeApplicableFilters.length > 1 && <IconButton icon="filter-clear" size="row" tone="ghost"
+        className="analytics-clear-filters"
+        label="Clear all filters"
+        tooltip="Clear filters"
         onClick={() => {
           const next = { ...filters };
           for (const { id } of activeApplicableFilters) next[id] = undefined;
           setFilters(next);
-        }}>Clear filters</button>}
+        }} />}
     </div>}
 
     {filtersOpen && <div id={filterBarId} className="analytics-filter-bar">
@@ -1258,8 +1271,8 @@ export function AnalyticsDashboard({
     <AnalyticsTabs activeTab={shownTab} canSeeCost={canSeeCost} onSelectTab={selectTab} />
 
     <p className="muted analytics-status" role="status">{status}</p>
-    {choices.isError && <p className="muted">Some historical filters are unavailable. <Button onClick={() => void choices.refetch()}>Retry filters</Button></p>}
-    {series.isError && <Button onClick={() => void series.refetch()}>Retry analytics</Button>}
+    {choices.isError && <p className="muted">Some historical filters are unavailable. <IconButton icon="retry" size="row" label="Retry filters" tooltip="Retry filters" onClick={() => void choices.refetch()} /></p>}
+    {series.isError && <IconButton icon="retry" size="card" label="Retry analytics" tooltip="Retry analytics" onClick={() => void series.refetch()} />}
     {ratesMissing && <p><a href="#/usage">Add your Bunny prices in Costs to see costs</a></p>}
     {hasPrior && <p className="muted">Previous period · {analyticsDate.format(hasPrior.from)} to {analyticsDate.format(hasPrior.to)}</p>}
     <div role="tabpanel" id={`analytics-panel-${shownTab}`} aria-labelledby={`analytics-tab-${shownTab}`} className="analytics-tab-panel">
@@ -1414,7 +1427,7 @@ export function AnalyticsDashboard({
             </span>{" "}</>}
             <span>{metricDisplay[selectedMetric].tooltip ?? metricCoverage[customDefinition.type]}</span>
           </p>
-          {customSeries.isError && <p className="muted">{customSeries.error.message} <Button onClick={() => void customSeries.refetch()}>Retry metric</Button></p>}
+          {customSeries.isError && <p className="muted">{customSeries.error.message} <IconButton icon="retry" size="row" label="Retry metric" tooltip="Retry metric" onClick={() => void customSeries.refetch()} /></p>}
           {customDetailData && !customSeries.isError && <div className="analytics-panel">
             <div className="analytics-panel-head">
               <div className="analytics-panel-title">
@@ -1433,7 +1446,7 @@ export function AnalyticsDashboard({
         </section>}
 
         {active && shownTab === "runners" && containers.data && <ContainerTimes summary={containers.data} />}
-        {active && shownTab === "runners" && containers.isError && <p className="muted">Runner uptime isn&apos;t available right now. <Button onClick={() => void containers.refetch()}>Retry</Button></p>}
+        {active && shownTab === "runners" && containers.isError && <p className="muted">Runner uptime isn&apos;t available right now. <IconButton icon="retry" size="row" label="Retry loading runner uptime" tooltip="Retry" onClick={() => void containers.refetch()} /></p>}
       </>}
     </div>
 

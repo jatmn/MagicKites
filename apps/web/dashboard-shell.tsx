@@ -3,7 +3,7 @@ import { flushSync } from "react-dom";
 import { useState } from "react";
 import { navigationShortcuts, rememberDashboardDestination } from "./dashboard-navigation.ts";
 import { DashboardPageSlots } from "./dashboard-pages.tsx";
-import { Button } from "./ui/button.tsx";
+import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 
 type Theme = "system" | "light" | "dark";
 const themeKey = "magickites.theme";
@@ -41,7 +41,7 @@ function ThemeControl({ initial }: { initial: Theme }) {
   </label>;
 }
 
-function DashboardShell({ theme }: { theme: Theme }) {
+export function DashboardShell({ theme }: { theme: Theme }) {
   return <>
       <a className="skip-link" href="#main" onClick={(event) => {
         event.preventDefault();
@@ -63,7 +63,7 @@ function DashboardShell({ theme }: { theme: Theme }) {
             <div id="identity" className="identity" hidden>
               <span id="account-name"></span>
               <span className="role" id="account-role"></span>
-              <Button id="sign-out" variant="ghost" type="button">Sign out</Button>
+              <IconButton id="sign-out" icon="sign-out" label="Sign out" tooltip="Sign out" tone="ghost" size="toolbar" />
             </div>
             <ThemeControl initial={theme} />
           </div>
@@ -75,12 +75,8 @@ function DashboardShell({ theme }: { theme: Theme }) {
           <h1 id="dashboard-page-heading" tabIndex={-1}>Fleet</h1>
           <div className="refresh-controls">
             <div id="fleet-update" className="update" hidden></div>
-            <Button id="shortcuts-trigger" variant="ghost" type="button" aria-haspopup="dialog" title="Keyboard shortcuts (?)" hidden>?</Button>
-            <Button id="refresh" hidden>
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-                <path d="M21 4v6h-6M21 10a9 9 0 1 0 0 5" />
-              </svg>Refresh
-            </Button>
+            <IconButton id="shortcuts-trigger" icon="keyboard" label="Keyboard shortcuts" tooltip="Keyboard shortcuts (?)" tone="ghost" size="toolbar" hasPopup="dialog" hidden />
+            <IconButton id="refresh" icon="refresh" label="Refresh" tooltip="Refresh (r)" size="toolbar" hidden />
           </div>
         </div>
         <div id="command-strip" hidden />
@@ -88,8 +84,8 @@ function DashboardShell({ theme }: { theme: Theme }) {
         <section id="sign-in" className="sign-in panel" aria-labelledby="sign-in-heading" hidden>
           <h2 id="sign-in-heading">Sign in to view your fleet</h2>
           <p>Use a GitHub account with access to this installation.</p>
-          <Button variant="default" asChild><a href="/auth/github/start"
-            onClick={() => rememberDashboardDestination(window)}>Sign in with GitHub</a></Button>
+          <ActionButton icon="sign-in" variant="default" href="/auth/github/start" external={false}
+            onClick={() => rememberDashboardDestination(window)}>Sign in with GitHub</ActionButton>
         </section>
 
         <DashboardPageSlots />
@@ -103,7 +99,7 @@ function DashboardShell({ theme }: { theme: Theme }) {
         <div className="dialog-head">
           <h2 id="detail-heading">Runner details</h2>
           <form method="dialog">
-            <Button type="submit" autoFocus>Close</Button>
+            <IconButton type="submit" icon="close" label="Close" tooltip="Close" size="card" autoFocus />
           </form>
         </div>
         <div id="detail-content"></div>
@@ -114,7 +110,7 @@ function DashboardShell({ theme }: { theme: Theme }) {
         <div className="dialog-head">
           <h2 id="shortcuts-heading">Keyboard shortcuts</h2>
           <form method="dialog">
-            <Button type="submit" autoFocus>Close</Button>
+            <IconButton type="submit" icon="close" label="Close" tooltip="Close" size="card" autoFocus />
           </form>
         </div>
         <div className="shortcuts-body">

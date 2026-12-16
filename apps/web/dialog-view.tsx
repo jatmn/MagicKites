@@ -1,7 +1,7 @@
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import type { ReactNode } from "react";
-import { Button } from "./ui/button.tsx";
+import { IconButton } from "./ui/icon-button.tsx";
 
 export interface DialogRect {
   left: number;
@@ -73,9 +73,10 @@ function restoreFocus(target: HTMLElement | null) {
 export function DialogHeading({ id, children, close, disabled, cancel }: {
   id: string; children: ReactNode; close: () => void; disabled?: boolean; cancel?: boolean;
 }) {
+  const dismissLabel = cancel ? "Cancel" : "Close";
   return <div className="dialog-head">
     <h2 id={id}>{children}</h2>
-    <Button data-dialog-dismiss="" onClick={close} disabled={disabled}>{cancel ? "Cancel" : "Close"}</Button>
+    <IconButton icon="close" label={dismissLabel} tooltip={dismissLabel} size="card" data-dialog-dismiss="" onClick={close} disabled={disabled} />
   </div>;
 }
 

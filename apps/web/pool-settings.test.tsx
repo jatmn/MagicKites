@@ -26,6 +26,7 @@ import { resetQueries } from "./queries.ts";
 import { policyFromFields, scalingFields, scalingProfileDraft, type SettingsView } from "./settings-model.ts";
 import type { AnalyticsResponse } from "../../packages/metrics/analytics.ts";
 import { Button } from "./ui/button.tsx";
+import { IconButton } from "./ui/icon-button.tsx";
 
 const cleanup: Array<() => void> = [];
 afterEach(() => {
@@ -139,10 +140,10 @@ test("the pool card's scaling warnings open that pool's settings", async () => {
   const panel = (pool: Pool, settings?: (pool: Pool) => void) =>
     <PoolsPanel pool={pool} status="" actions={{ deleting: new Set(), power, settings }} />;
   const openButton = (pool: Pool, settings: (pool: Pool) => void) =>
-    find(panel(pool, settings), ({ type, props }) => type === Button && props.children === "Open Settings");
+    find(panel(pool, settings), ({ type, props }) => type === IconButton && props.label === "Open pool settings");
 
   expect(renderToStaticMarkup(panel(missing!, () => {})))
-    .toMatch(/Automatic scaling is paused because no scaling policy is saved\.<\/p><button[^>]*>Open Settings</);
+    .toMatch(/Automatic scaling is paused because no scaling policy is saved\.<\/p><button[^>]*aria-label="Open pool settings"[^>]*title="Open Settings"/);
   expect(renderToStaticMarkup(panel(missing!))).not.toContain("Open Settings");
   expect(renderToStaticMarkup(panel(capped!, () => {})))
     .toContain("Scaling asks for 3 runners, but this pool&#x27;s maximum runners right now is 2.");
@@ -195,7 +196,7 @@ test("profile preview distinguishes the fixed draft from scheduled capacity and 
     reapply={() => {}} enabled save={async () => {}} message={() => {}} status={null} />);
   expect(form).toContain("Runners without schedule · 2");
   expect(form).toContain("During working hours · 4");
-  expect(form).toMatch(/<button[^>]*disabled[^>]*>Scale to zero · tuned to your jobs<\/button>/);
+  expect(form).toMatch(/<button[^>]*disabled=""[^>]*>(?:<svg[\s\S]*?<\/svg>)?<span>Scale to zero · tuned to your jobs<\/span><\/button>/);
   expect(form).not.toContain("Scale to zero · tuned to your jobs · 10 min");
 });
 
@@ -305,7 +306,7 @@ test("places Mode, Runners, and inline limits before the collapsed presets and L
   expect(html).toContain("Edit limits");
 
   const editLimits = find(<ScalingLimits current={current} onOpenCapacity={openCapacity} />,
-    ({ type, props }) => type === Button && props.children === "Edit limits");
+    ({ type, props }) => type === IconButton && props.label === "Edit limits");
   expect(editLimits).toBeDefined();
   (editLimits!.props.onClick as () => void)();
   expect(openCapacity).toHaveBeenCalledTimes(1);
@@ -322,7 +323,7 @@ test("unconfigured pool opens as No settings saved and requires an explicit mode
     reapply={() => {}} enabled save={save} message={message} status={null} />);
   expect(unconfiguredHtml).toContain('<option value="" selected="">No settings saved</option>');
   expect(unconfiguredHtml).not.toContain('name="fixedCount"');
-  expect(unconfiguredHtml).toMatch(/<button[^>]*type="submit"[^>]*disabled=""[^>]*>Save scaling<\/button>/);
+  expect(unconfiguredHtml).toMatch(/<button[^>]*type="submit"[^>]*disabled=""[^>]*>(?:<svg[\s\S]*?<\/svg>)?<span>Save scaling<\/span><\/button>/);
 
   // Even a direct form submit cannot silently create a policy without a chosen mode.
   submitScalingPolicy(scalingFields(settings.scaling), [], settings, true, save, message);
@@ -334,7 +335,7 @@ test("unconfigured pool opens as No settings saved and requires an explicit mode
     conflicting={null} reapply={() => {}} enabled save={async () => {}} message={() => {}} status={null} />);
   expect(invalidHtml).toContain('<option value="" selected="">No settings saved</option>');
   expect(invalidHtml).toContain("Saved scaling settings aren&#x27;t valid. Choose a mode to replace them.");
-  expect(invalidHtml).toMatch(/<button[^>]*type="submit"[^>]*disabled=""[^>]*>Save scaling<\/button>/);
+  expect(invalidHtml).toMatch(/<button[^>]*type="submit"[^>]*disabled=""[^>]*>(?:<svg[\s\S]*?<\/svg>)?<span>Save scaling<\/span><\/button>/);
 
   // Once the operator explicitly chooses a mode, Runners appears, Save enables, and submitting saves.
   let savedPromise: Promise<void> | null = null;
@@ -345,7 +346,7 @@ test("unconfigured pool opens as No settings saved and requires an explicit mode
   const chosenHtml = renderToStaticMarkup(<Scaling current={settings} draft={{ mode: "fixed" }} setDraft={() => {}} conflicting={null}
     reapply={() => {}} enabled save={chosenSave} message={() => {}} status={null} />);
   expect(chosenHtml).toContain('name="fixedCount"');
-  expect(chosenHtml).not.toMatch(/<button[^>]*type="submit"[^>]*disabled=""[^>]*>Save scaling<\/button>/);
+  expect(chosenHtml).not.toMatch(/<button[^>]*type="submit"[^>]*disabled=""[^>]*>(?:<svg[\s\S]*?<\/svg>)?<span>Save scaling<\/span><\/button>/);
 
   submitScalingPolicy({ ...scalingFields(settings.scaling), mode: "fixed" }, [], settings, true, (name, payload, revision) => {
     savedPromise = chosenSave(name, payload, revision);

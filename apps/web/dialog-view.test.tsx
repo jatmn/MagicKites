@@ -12,6 +12,7 @@ import {
 } from "./dialog-view.tsx";
 import { PoolTokenWarnings } from "./pool-token-warnings.tsx";
 import { Button } from "./ui/button.tsx";
+import { IconButton } from "./ui/icon-button.tsx";
 
 const dialogRect: DialogRect = { left: 100, top: 80, right: 500, bottom: 380, width: 400, height: 300 };
 
@@ -164,9 +165,10 @@ test("DialogHeading renders Close or Cancel with dismiss marker, disabled state,
   const closeHtml = renderToStaticMarkup(closeTree);
   expect(closeHtml).toContain('<h2 id="settings-heading">Pool settings</h2>');
   expect(closeHtml).toContain('data-dialog-dismiss=""');
-  expect(closeHtml).toContain(">Close</button>");
+  expect(closeHtml).toContain('aria-label="Close"');
+  expect(closeHtml).toContain('title="Close"');
 
-  const button = find(closeTree, ({ type }) => type === Button);
+  const button = find(closeTree, ({ type }) => type === IconButton || type === Button);
   (button!.props.onClick as () => void)();
   expect(onClose).toHaveBeenCalledTimes(1);
 
@@ -174,7 +176,7 @@ test("DialogHeading renders Close or Cancel with dismiss marker, disabled state,
     <DialogHeading id="create-heading" close={() => {}} disabled cancel>Create pool</DialogHeading>,
   );
   expect(cancelHtml).toContain('id="create-heading">Create pool</h2>');
-  expect(cancelHtml).toMatch(/<button[^>]*data-dialog-dismiss=""[^>]*disabled=""[^>]*>Cancel<\/button>/);
+  expect(cancelHtml).toMatch(/<button[^>]*aria-label="Cancel"[^>]*title="Cancel"[^>]*data-dialog-dismiss=""[^>]*disabled=""/);
 });
 
 test("isBackdropClick distinguishes genuine outside pointer clicks from interior, border, and synthetic clicks", () => {

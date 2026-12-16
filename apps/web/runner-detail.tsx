@@ -7,7 +7,7 @@ import {
 } from "./fleet-model.ts";
 import { fetchJson } from "./queries.ts";
 import type { RunningJobView } from "./jobs-model.ts";
-import { Button } from "./ui/button.tsx";
+import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 import { InfoTip, MissingDash } from "./ui/info-tip.tsx";
 
 const logWindows = [
@@ -222,18 +222,21 @@ function RunnerLogs({ runnerId, pod, container }: { runnerId: string; pod: strin
         }} />
         {runnerDetailLabels.liveLogsLabel}
       </label>
-      <div className="dashboard-page-actions log-actions">
-        <Button type="submit" disabled={loading}>{logs === null ? "Show recent logs" : "Refresh logs"}</Button>
-        {nextOffset !== null && <Button type="button" disabled={loading} onClick={() => {
+      <div className="dashboard-page-actions log-actions icon-group icon-group-card">
+        {logs === null
+          ? <ActionButton icon="logs" type="submit" variant="default" disabled={loading}>Show recent logs</ActionButton>
+          : <IconButton icon="refresh" type="submit" size="card" label="Refresh logs" tooltip="Refresh logs" disabled={loading} busy={loading} />}
+        {nextOffset !== null && <IconButton icon="clock" size="card" label="Load older logs" tooltip="Load older" disabled={loading} onClick={() => {
           setAutoTail(false);
           void readLogs("older");
-        }}>Load older</Button>}
+        }} />}
         {hasLines && logs && <>
-          <Button type="button" onClick={() => void navigator.clipboard?.writeText(logs).then(() => setMessage("Copied logs.")).catch(() => {})}>Copy logs</Button>
-          <Button type="button" onClick={() => {
+          <IconButton icon="copy" size="card" label="Copy logs" tooltip="Copy logs"
+            onClick={() => void navigator.clipboard?.writeText(logs).then(() => setMessage("Copied logs.")).catch(() => {})} />
+          <IconButton icon="download" size="card" label="Download log file" tooltip="Download .log" onClick={() => {
             downloadTextFile(`${runnerId}-${container}.log`, logs, "text/plain;charset=utf-8");
             setMessage("Downloaded log file.");
-          }}>Download .log</Button>
+          }} />
         </>}
       </div>
     </form>

@@ -17,7 +17,7 @@ import { costsLabels, savingsLabels } from "./dashboard-labels.ts";
 import { dashboardHref } from "./dashboard-navigation.ts";
 import { Badge } from "./fleet-view.tsx";
 import { Card, CardTitle } from "./ui/card.tsx";
-import { Button } from "./ui/button.tsx";
+import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 import { InfoTip } from "./ui/info-tip.tsx";
 
 const LazyRegionalTransferDonut = lazy(() => import("./analytics-chart.tsx")
@@ -131,21 +131,23 @@ export function PoolEfficiencyLeaderboard({
               <td className="numeric">{row.costPerJobUsd !== null ? money(row.costPerJobUsd) : "—"}</td>
               <td className="numeric">{row.costPerBuildMinuteUsd !== null ? money(row.costPerBuildMinuteUsd) : "—"}</td>
               {(applyScaleToZero || openSettings) && <td>
-                {target && <div className="row-actions items-center">
+                {target && <div className="row-actions items-center icon-group icon-group-row">
                   {applyScaleToZero && onApplyScaleToZero && action && (
                     action.kind === "action" ? <span className="inline-flex flex-col items-end gap-0.5">
-                      <Button
+                      <ActionButton
+                        icon="apply"
                         variant="default"
                         disabled={busy}
                         aria-label={`Scale ${row.poolName} to zero when idle (${action.detail})`}
                         onClick={() => onApplyScaleToZero(target)}
                       >
                         {busy ? "Saving…" : action.label}
-                      </Button>
+                      </ActionButton>
                       <small className="muted">{action.detail}</small>
                     </span> : <span className="muted text-xs">{action.text}</span>
                   )}
-                  {openSettings && <Button onClick={() => openSettings(target)}>Settings</Button>}
+                  {openSettings && <IconButton icon="settings" size="row" hasPopup="dialog"
+                    label={`Settings for ${row.poolName}`} tooltip="Settings" onClick={() => openSettings(target)} />}
                 </div>}
               </td>}
             </tr>;
@@ -249,12 +251,12 @@ export default function Savings({
             <option value="">All visible pools</option>
             {pools.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select></label>
-          <Button type="button" onClick={refreshAll}>Refresh</Button>
+          <IconButton icon="refresh" size="toolbar" label="Refresh savings" tooltip="Refresh" onClick={refreshAll} />
         </div>
       </div>
       {(week.isPending || usage.isPending) && <p role="status">Loading costs…</p>}
       {failed.length > 0 && <p role="alert">Some figures couldn&apos;t refresh. Showing available data.{" "}
-        <Button onClick={refreshAll}>Retry</Button></p>}
+        <IconButton icon="retry" size="row" label="Retry loading savings" tooltip="Retry" onClick={refreshAll} /></p>}
       <dl className="stat-tiles">
         <div><dt>Month to date</dt><dd>{totals?.pricedMinutes.any ? formatMicrodollars(totals.cost.total) : "—"}
           <small>{coverage == null ? "No measured runner time" : `${coverage}% of runner time has a price`}</small></dd></div>
@@ -288,18 +290,19 @@ export default function Savings({
         <div className="dashboard-page-actions">
           {pool && applyScaleToZero && selectedAction && (
             selectedAction.kind === "action" ? <span className="inline-flex flex-wrap items-center gap-2">
-              <Button
+              <ActionButton
+                icon="apply"
                 variant="default"
                 disabled={scaleBusyPoolId === pool.id}
                 aria-label={`Scale ${pool.name} to zero when idle (${selectedAction.detail})`}
                 onClick={() => triggerApplyScaleToZero(pool)}
               >
                 {scaleBusyPoolId === pool.id ? "Saving…" : selectedAction.label}
-              </Button>
+              </ActionButton>
               <small className="muted">{selectedAction.detail}</small>
             </span> : <span className="muted text-xs">{selectedAction.text}</span>
           )}
-          {pool && openSettings ? <Button onClick={() => openSettings(pool)}>{savingsLabels.adjustScaling}</Button>
+          {pool && openSettings ? <ActionButton icon="settings" variant="outline" onClick={() => openSettings(pool)}>{savingsLabels.adjustScaling}</ActionButton>
             : <a href="#/settings">{savingsLabels.reviewPresetsLink}</a>}
         </div>
         {scaleStatus && <p className="muted" role="status">{scaleStatus}</p>}
@@ -327,7 +330,7 @@ export default function Savings({
           monthlyRunnerHours={projectedMonthlyRunnerHours}
         />
         <div className="dashboard-page-actions">
-          {openConfiguration && <Button onClick={() => openConfiguration(pool)}>Open runner limits</Button>}
+          {openConfiguration && <ActionButton icon="wrench" variant="outline" onClick={() => openConfiguration(pool)}>Open runner limits</ActionButton>}
           <a href={dashboardHref({ section: "pools", poolId: pool.id })}>Open pool →</a>
         </div>
       </>}
@@ -602,7 +605,7 @@ function ObservedSizing({
   const report = resources.data;
   const failure = resources.isError && <p role="alert">
     {report ? "Couldn't refresh runner usage. Showing the last readings." : savingsLabels.couldntLoadRunnerUsage}{" "}
-    <Button onClick={() => void resources.refetch()}>Retry</Button>
+    <IconButton icon="retry" size="row" label="Retry loading runner sizing" tooltip="Retry" onClick={() => void resources.refetch()} />
   </p>;
   if (!report && !jobInsights) return failure;
 

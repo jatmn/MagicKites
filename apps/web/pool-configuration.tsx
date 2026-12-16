@@ -7,7 +7,7 @@ import { send, type EditorSession } from "./settings.ts";
 import {
   agentTokenPreflightHint, PoolTokenWarnings, preflightWarningDetails, type PoolTokenWarningDetail,
 } from "./pool-token-warnings.tsx";
-import { Button } from "./ui/button.tsx";
+import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 import {
   maxRunnerSlot, validatePoolResources,
   type PodResourceCeiling, type PoolExtraContainer, type PoolRunnerResources, type PoolVolume,
@@ -277,15 +277,15 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
             <ResourceLimitFields ceiling={loaded.podCeiling} limits={initial} prefix={`override${key}`} errors={errors}
               isOverride inheritedLimits={poolLimits} />
           </div>
-          <Button variant="destructive" onClick={() => {
+          <IconButton icon="delete" size="row" tone="danger" label="Remove runner override" tooltip="Remove override" onClick={() => {
             markFormDirty();
             setOverrideRows((rows) => rows.filter((row) => row.key !== key));
-          }}>Remove</Button>
+          }} />
         </fieldset>)}
-        <Button disabled={overrideRows.length >= maxRunnerSlot} onClick={() => {
+        <ActionButton icon="plus" variant="outline" disabled={overrideRows.length >= maxRunnerSlot} onClick={() => {
           markFormDirty();
           setOverrideRows((rows) => [...rows, { key: nextRow.current++ }]);
-        }}>Add limits for one runner</Button>
+        }}>Add limits for one runner</ActionButton>
       </fieldset>}
       <fieldset className="form-group" disabled={pending}>
         <legend>Buildkite queue</legend>
@@ -310,7 +310,7 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
         </label>}
       </fieldset>
       <div className="form-footer dialog-footer">
-        <Button type="submit" variant="default" disabled={pending}>Save runner setup</Button>
+        <ActionButton icon="save" type="submit" variant="default" disabled={pending}>Save runner setup</ActionButton>
         <p className="notice" role="status" data-tone={pending ? "loading" : "error"}>{status}</p>
       </div>
     </form>}

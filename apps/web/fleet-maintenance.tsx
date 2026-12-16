@@ -5,8 +5,8 @@ import { maintenanceLabels, shellLabels } from "./dashboard-labels.ts";
 import { DialogHeading, openDialog } from "./dialog-view.tsx";
 import type { FleetResponse, ContainerRow } from "./fleet-model.ts";
 import { send, type EditorSession } from "./settings.ts";
-import { Button } from "./ui/button.tsx";
 import { CardTitle } from "./ui/card.tsx";
+import { ActionButton } from "./ui/icon-button.tsx";
 
 const actions = {
   pause: { capability: "pause-fleet", label: maintenanceLabels.pauseAll, variant: "default",
@@ -125,7 +125,7 @@ export function FleetPreview({ snapshot, action, dialog, onChanged, active }: {
       })}</ul>}
     </li>)}</ul>
     <div className="form-footer dialog-footer">
-      <Button variant={variant} disabled={pending} onClick={() => void submit()}>{label}</Button>
+      <ActionButton icon={action === "stop" ? "stop" : "pause"} variant={variant} disabled={pending} onClick={() => void submit()}>{label}</ActionButton>
       <p role="status" className="notice">{status}</p>
     </div>
   </>;
@@ -175,13 +175,16 @@ export function createFleetMaintenance(
         <CardTitle>Fleet maintenance</CardTitle>
         <p className="form-help">Each action shows the pools, runners, and running jobs it affects before you confirm it.</p>
         <MaintenanceSummaryStrip pools={pools} rows={rows} />
-        <div className="settings-actions">{visible.map((action) => <Button key={action} disabled={disabled}
-          variant={action === "stop" ? "destructive" : "outline"} onClick={() => {
-          const confirmed = snapshot;
-          if (!confirmed || dialog.open) return;
-          openDialog(dialog, heading, (active) =>
-            <FleetPreview snapshot={confirmed} action={action} dialog={dialog} onChanged={onChanged} active={active} />);
-        }}>{actions[action].label}</Button>)}</div>
+        <div className="settings-actions">{visible.map((action) => <ActionButton key={action}
+          icon={action === "stop" ? "stop" : "pause"} disabled={disabled}
+          variant={action === "stop" ? "destructive" : "outline"}
+          tooltip={actions[action].explanation}
+          onClick={() => {
+            const confirmed = snapshot;
+            if (!confirmed || dialog.open) return;
+            openDialog(dialog, heading, (active) =>
+              <FleetPreview snapshot={confirmed} action={action} dialog={dialog} onChanged={onChanged} active={active} />);
+          }}>{actions[action].label}</ActionButton>)}</div>
       </>);
     },
   };

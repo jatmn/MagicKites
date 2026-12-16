@@ -16,6 +16,7 @@ import { fetchJson, queries } from "./queries.ts";
 import { failure, send } from "./settings.ts";
 import { Button } from "./ui/button.tsx";
 import { CardTitle } from "./ui/card.tsx";
+import { IconButton } from "./ui/icon-button.tsx";
 
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 const refreshMs = 60_000;
@@ -215,17 +216,13 @@ export function AlertsPanel({ data, session, onUpdated, initialFilter = "open" }
             {label} <span className="pill-count">{total}</span>
           </button>)}
       </div>
-      {manageableKeys.length > 0 && <div className="alerts-bulk-actions">
+      {manageableKeys.length > 0 && <div className="alerts-bulk-actions icon-group icon-group-toolbar">
         {filter === "open" && manageableActionableOpenKeys.length > 0 && (
-          <Button type="button" variant="outline" disabled={busy}
-            onClick={() => void mutate("acknowledge", manageableActionableOpenKeys)}>
-            Acknowledge all
-          </Button>
+          <IconButton icon="check-all" size="toolbar" label="Acknowledge all open alerts" tooltip="Acknowledge all" disabled={busy}
+            onClick={() => void mutate("acknowledge", manageableActionableOpenKeys)} />
         )}
-        <Button type="button" variant="outline" disabled={busy}
-          onClick={() => void mutate("dismiss", manageableKeys)}>
-          Dismiss all
-        </Button>
+        <IconButton icon="dismiss-all" size="toolbar" label="Dismiss all visible alerts" tooltip="Dismiss all" disabled={busy}
+          onClick={() => void mutate("dismiss", manageableKeys)} />
       </div>}
     </div>
     {feedback && (
@@ -278,19 +275,17 @@ export function AlertsPanel({ data, session, onUpdated, initialFilter = "open" }
                 {link && <a className="alert-link" href={link.href}>{link.label}</a>}
               </div>
             </div>
-            {canManage && status !== "resolved" && <div className="alert-actions">
+            {canManage && status !== "resolved" && <div className="alert-actions icon-group icon-group-row">
               {status === "open" && alert.severity !== "info" && (
-                <Button type="button" variant="outline" disabled={busy}
-                  aria-label={`Acknowledge alert: ${alert.message}`}
-                  onClick={() => void mutate("acknowledge", [alert.key!])}>
-                  Acknowledge
-                </Button>
+                <IconButton icon="check" size="row" disabled={busy}
+                  label={`Acknowledge alert: ${alert.message}`}
+                  tooltip="Acknowledge alert"
+                  onClick={() => void mutate("acknowledge", [alert.key!])} />
               )}
-              <Button type="button" variant="outline" disabled={busy}
-                aria-label={`Dismiss alert: ${alert.message}`}
-                onClick={() => void mutate("dismiss", [alert.key!])}>
-                Dismiss
-              </Button>
+              <IconButton icon="close" size="row" disabled={busy}
+                label={`Dismiss alert: ${alert.message}`}
+                tooltip="Dismiss alert"
+                onClick={() => void mutate("dismiss", [alert.key!])} />
             </div>}
           </li>;
         })}
@@ -351,9 +346,11 @@ function ActivityTable({ entries }: { entries: ActivityView[] }) {
         ] as const).map(([id, label]) =>
           <Button key={id} aria-pressed={filter === id} onClick={() => setFilter(id)}>{label}</Button>)}
       </div>
-      {filtered.length > 0 && <div className="export-actions">
-        <Button type="button" variant="outline" onClick={() => downloadTextFile("magickites-activity.csv", activityToCsv(filtered), "text/csv;charset=utf-8")}>Export CSV</Button>
-        <Button type="button" variant="outline" onClick={() => downloadTextFile("magickites-activity.json", activityToJson(filtered), "application/json;charset=utf-8")}>Export JSON</Button>
+      {filtered.length > 0 && <div className="export-actions icon-group icon-group-toolbar">
+        <IconButton icon="export-csv" size="toolbar" label="Export activity as CSV" tooltip="Export CSV"
+          onClick={() => downloadTextFile("magickites-activity.csv", activityToCsv(filtered), "text/csv;charset=utf-8")} />
+        <IconButton icon="export-json" size="toolbar" label="Export activity as JSON" tooltip="Export JSON"
+          onClick={() => downloadTextFile("magickites-activity.json", activityToJson(filtered), "application/json;charset=utf-8")} />
       </div>}
     </div>
     <div className="filters panel-filters activity-filters">
