@@ -16,6 +16,7 @@ export const dashboardSections = [
 
 export const usageTabs = [
   { id: "overview", label: "Overview" },
+  { id: "history", label: "History" },
   { id: "by-pool", label: "By pool" },
   { id: "by-region", label: "By region" },
   { id: "budgets", label: "Budgets" },

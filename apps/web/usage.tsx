@@ -18,6 +18,7 @@ import {
 import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 import { InfoTip } from "./ui/info-tip.tsx";
 import { TabBar } from "./ui/tabs.tsx";
+import { buildUsageHistoryCsv, UsageHistoryPanel, type HistoryReport } from "./usage-history.tsx";
 import { AnalyticsDashboard } from "./history.tsx";
 import { CardTitle } from "./ui/card.tsx";
 
@@ -34,6 +35,7 @@ export interface UsageSizeEntry extends UsageTotals {
 export interface UsageResponse {
   period: { start: number; end: number; current: boolean };
   estimate: {
+    from?: number;
     through: number;
     totals: UsageTotals;
     pools: UsagePoolEntry[];
@@ -1104,6 +1106,8 @@ export function UsageDetails({ data, budgets, currentPeriodStart, pool, tab, onS
 
   return <div className="usage-details">
     <div role="tabpanel" id="usage-panel-overview" aria-labelledby="usage-tab-overview" className="usage-tab-panel" hidden={tab !== "overview"}>
+      {data.estimate.from != null && data.estimate.from > data.period.start &&
+        <p className="muted">Partial month. Retained measurements start {dateTime.format(data.estimate.from)}.</p>}
       <SpendAnomalyBanner anomaly={anomaly} />
       <UsageSummary data={data} hasRateCard={Boolean(latest)} />
       {priced && <BudgetRunwayStrip data={data} budget={activeBudget} />}
@@ -1183,6 +1187,7 @@ export function createUsage(container: HTMLElement, options?: CreateUsageOptions
   let tab: UsageTab = "overview";
   let status = "";
   let notice: Notice | null = null;
+  let history: HistoryReport | null = null;
   let report: { data: UsageResponse; budgets: BudgetView[] | null; currentPeriodStart?: number; pool: string } | null = null;
   let request = 0;
   let accessGeneration = 0;
@@ -1197,9 +1202,17 @@ export function createUsage(container: HTMLElement, options?: CreateUsageOptions
 
   function setTab(next: UsageTab) {
     if (tab === next) return;
+    const leavingHistory = tab === "history";
     tab = next;
     for (const dialog of container.querySelectorAll<HTMLDialogElement>("dialog[open]")) dialog.close();
-    render();
+    if (leavingHistory) {
+      request++;
+      foreground = 0;
+      status = "";
+      if (report && (report.pool !== pool || utcDate(report.data.period.start).slice(0, 7) !== month)) report = null;
+    }
+    if (active && session && (tab === "history" || (leavingHistory && !report))) void load();
+    else render();
   }
 
   function selectTab(next: UsageTab) {
@@ -1234,7 +1247,7 @@ export function createUsage(container: HTMLElement, options?: CreateUsageOptions
       ? {
         pools,
         billing: {
-          from: report.data.period.start,
+          from: report.data.estimate.from ?? report.data.period.start,
           to: Math.min(Math.floor(Date.now() / 300_000) * 300_000, report.data.period.end),
           pool: report.pool,
           live: report.data.period.current,
@@ -1248,20 +1261,33 @@ export function createUsage(container: HTMLElement, options?: CreateUsageOptions
       </div>
       <div className="usage-toolbar">
         <div className="filters panel-filters">
-          <label>Month (UTC)<select value={month} onChange={(event) => { month = event.target.value; void load(); }}>
+          {tab !== "history" && <label>Month (UTC)<select value={month} onChange={(event) => { month = event.target.value; void load(); }}>
             {months.map((value) => <option key={value}>{value}</option>)}
-          </select></label>
+            {month && !months.includes(month) && <option value={month}>{month} · History</option>}
+          </select></label>}
           <label>Pool<select value={pool} onChange={(event) => { pool = event.target.value; void load(); }}>
             <option value="">All pools</option>
             {pools.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
           </select></label>
         </div>
-        <div className="export-actions icon-group icon-group-toolbar">
+        {tab === "history"
+          ? <IconButton icon="export-csv" size="toolbar" label="Export usage history as CSV" tooltip="Export history CSV"
+            disabled={!history?.months.length} onClick={() => {
+              if (history) downloadText(`usage-history${pool ? "-" + pool : ""}.csv`, buildUsageHistoryCsv(history), "text/csv;charset=utf-8");
+            }} />
+          : <div className="export-actions icon-group icon-group-toolbar">
           <IconButton icon="export-csv" size="toolbar" label="Export costs as CSV" tooltip="Export CSV" disabled={!report} onClick={() => exportReport("csv")} />
           <IconButton icon="export-json" size="toolbar" label="Export costs as JSON" tooltip="Export JSON" disabled={!report} onClick={() => exportReport("json")} />
-        </div>
+        </div>}
       </div>
       <UsageTabs activeTab={tab} onSelectTab={selectTab} />
+      {tab === "history" && <div role="tabpanel" id="usage-panel-history" aria-labelledby="usage-tab-history" className="usage-tab-panel">
+        {history && <UsageHistoryPanel key={pool} data={history} open={(selected, poolId) => {
+          month = selected;
+          if (poolId) pool = poolId;
+          selectTab("overview");
+        }} />}
+      </div>}
       {report && <UsageDetails key={renderKey} {...report} tab={tab} onSelectTab={selectTab} editor={editor}
         dirty={() => { dialogDirty = true; }} inlineDirty={() => { inlineDirty = true; }} inlineClear={() => { inlineDirty = false; }}
         notice={notice} costOverTime={costOverTime} />}
@@ -1276,18 +1302,33 @@ export function createUsage(container: HTMLElement, options?: CreateUsageOptions
     if (!active || !session || (background && foreground)) return;
     const current = ++request;
     const scope = pool;
+    const isHistory = tab === "history";
     if (!background) {
+      if (isHistory) history = null;
       foreground = current;
       status = "Loading…";
       render();
     }
-    const params = new URLSearchParams({ month });
+    const params = new URLSearchParams(isHistory ? { history: "1" } : { month });
+    if (!isHistory && !months.includes(month)) params.set("history", "1");
     if (scope) params.set("pool", scope);
-    const queryKey = ["manager-usage", month, scope] as const;
+    const queryKey = ["manager-usage", isHistory ? "history" : month, scope] as const;
     try {
       if (section || force) {
-        await queries.cancelQueries({ queryKey, exact: true });
-        queries.removeQueries({ queryKey, exact: true });
+        // Rate changes and refreshed usage affect both tabs and every pool.
+        queries.removeQueries({ queryKey: ["manager-usage"] });
+      }
+      if (isHistory) {
+        const data = await queries.fetchQuery({
+          queryKey, staleTime: background || force ? 0 : 60_000,
+          queryFn: ({ signal }) => fetchJson<HistoryReport>(`/v1/usage?${params}`, signal),
+        });
+        if (current !== request) return;
+        history = data;
+        if (force && !editing()) report = null;
+        status = "";
+        render();
+        return;
       }
       const result = await queries.fetchQuery({
         queryKey,
@@ -1371,7 +1412,7 @@ export function createUsage(container: HTMLElement, options?: CreateUsageOptions
       session = next;
       pools = choices;
       months = recentMonths(Date.now());
-      if (!months.includes(month)) month = months[0]!;
+      if (!months.includes(month) && !history?.months.some(row => row.month === month)) month = months[0]!;
       if (!pools.some(({ id }) => id === pool)) pool = "";
       container.hidden = false;
       if (active) {
@@ -1388,6 +1429,7 @@ export function createUsage(container: HTMLElement, options?: CreateUsageOptions
       dialogDirty = false;
       session = null;
       report = null;
+      history = null;
       status = "";
       notice = null;
       container.hidden = true;

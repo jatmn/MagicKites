@@ -13,6 +13,7 @@ import { readActivity } from "./activity";
 import { readAnalyticsValues, readPoolHealth } from "./analytics";
 import { loadLoopState } from "./loop";
 import { readUsagePeriodInputs } from "./usage";
+import { readUsageHistory } from "./usage-history";
 
 const referenceUrl = process.env.CONTROL_STORE_REFERENCE_URL;
 const upgradeReferenceUrl = process.env.CONTROL_STORE_UPGRADE_REFERENCE_URL;
@@ -523,6 +524,11 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
   const history = await readPodMinutes(second, { poolIds: ["pool-engine"], metric: "cpuCores", from: 0, to: 180_000 });
   expect(history.rows).toEqual([expect.objectContaining({ podId: "pod-engine", minuteStart: 60_000, value: 1 })]);
   expect(history.pods).toEqual([expect.objectContaining({ podId: "pod-engine", poolId: "pool-engine" })]);
+
+  expect(await readUsageHistory(second, ["pool-engine"], 0, 180_000)).toMatchObject({
+    months: [{ month: "1970-01", peak: 1, peakAt: 60_000, partial: true }],
+    series: [{ at: 60_000, count: 1 }],
+  });
 
   // The lease and a pool's shutdown hold come back from one statement.
   expect(await leaseAndShutdownHold(second, takeover, "pool-engine")).toEqual({ lease: true, hold: false });

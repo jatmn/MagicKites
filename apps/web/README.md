@@ -2,6 +2,8 @@
 
 The dashboard opens on **Fleet**, which summarizes running resources and open alerts. Use the section links for **Pools**, **Jobs**, **New pool**, **Activity**, **Analytics**, **Costs**, **Savings**, **Releases**, and **Settings**. Each section can be bookmarked, and each pool has a detail link in **Pools**.
 
+**Costs → History** compares UTC months with recorded usage over the last 400 days. The earliest month may have only partial data. Expand a month for its pools, select a month or pool to open its overview, or export all rows as CSV. The chart marks the first daily maximum across the selected range. Runner hours and peaks use observed pod lifetimes from first sighting through the last observed minute. This matches Analytics running runners at minute resolution. Wider Analytics buckets average the count and can smooth out short peaks. Delayed collection marks the month partial without extending a pod’s observed lifetime. Jobs count when they finish. Partial rows warn of missing usage measurements. Idle and busy estimates also need sampled activity.
+
 Installation Admins can open **Settings → GitHub App** to [connect an App](../manager/server/README.md#github-app-settings).
 Enable each public or private repository individually. **Refresh from GitHub** reconciles the selected repositories.
 **Reload settings** reads the saved selection. Replacing App credentials disables all repositories. Pool restrictions remain in place.

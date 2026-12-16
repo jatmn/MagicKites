@@ -6,6 +6,7 @@ import {
   BudgetRunwayStrip, createUsage, DailySpendChart, RateCardForm, RegionalUsageTable, SpendAnomalyBanner,
   UsageDetails, UsageTable, UsageTabs, type UsageResponse,
 } from "./usage.tsx";
+import { buildUsageHistoryCsv, UsageHistoryPanel, type HistoryReport } from "./usage-history.tsx";
 import { bunnyDefaultRateCardFallback } from "./usage-model.ts";
 import type { ReactElement } from "react";
 
@@ -149,7 +150,7 @@ test("renders spend anomaly banner, budget runway overrun warning, daily spend b
   expect(unpricedRegionsHtml).toContain("GB-h");
 });
 
-test("UsageDetails splits sections into five tabs, prices immediately with Bunny default rates, and renders custom rate card management & history", () => {
+test("UsageDetails splits monthly sections into tabs, prices immediately with Bunny default rates, and renders custom rate card management & history", () => {
   const day = 86_400_000;
   const start = Date.UTC(2026, 10, 1);
   const end = Date.UTC(2026, 11, 1);
@@ -234,6 +235,7 @@ test("UsageDetails splits sections into five tabs, prices immediately with Bunny
   const tabsHtml = renderToStaticMarkup(<UsageTabs activeTab="by-pool" onSelectTab={() => {}} />);
   expect(tabsHtml).toContain('role="tablist"');
   expect(tabsHtml).toContain('href="#/usage/overview"');
+  expect(tabsHtml).toContain('href="#/usage/history"');
   expect(tabsHtml).toContain('href="#/usage/by-pool"');
   expect(tabsHtml).toContain('href="#/usage/by-region"');
   expect(tabsHtml).toContain('href="#/usage/budgets"');
@@ -514,4 +516,29 @@ test("UsageTable supports Group by Pool/Size drill-down and CSV/JSON exports inc
     ["Slim · 1 vCPU / 5 GiB", 4],
     ["Standard · 2 vCPU / 8 GiB", 6],
   ]);
+});
+
+test("history exports the monthly and pool rows, marks the peak and compares adjacent months only", () => {
+  const at = Date.UTC(2027, 0, 2, 1);
+  const row = { runnerHours: 12.25, jobs: 3, jobMinutes: 42, peak: 4, peakAt: at,
+    cost: 12_000_000, idleCost: 8_000_000, busyCost: 4_000_000, partial: false };
+  const prior = { ...row, peak: 3, peakAt: Date.UTC(2026, 11, 1), cost: 10_000_000, idleCost: null, busyCost: null };
+  const data: HistoryReport = {
+    source: "unverified",
+    months: [
+      { ...row, month: "2027-01", pools: [{ ...row, poolId: "=A,B" }] },
+      { ...prior, month: "2026-12", pools: [{ ...prior, poolId: "=A,B" }] },
+      { ...prior, month: "2026-10", partial: true, peak: null, peakAt: null, cost: null, pools: [] },
+    ],
+    series: [{ at: prior.peakAt, count: 3 }, { at, count: 4 }],
+  };
+  const html = renderToStaticMarkup(<UsageHistoryPanel data={data} open={() => {}} />);
+  for (const text of ["2027-01", "12.25", "42", "Peak 4", "2027-01-02 01:00", "+$2.00", "Partial",
+    "Pools in 2027-01", "Open 2027-01 overview", "<circle", "<title>2027-01-02 01:00 UTC · 4 running</title>"]) expect(html).toContain(text);
+  const csv = buildUsageHistoryCsv(data).trim().split("\r\n");
+  expect(csv).toHaveLength(6);
+  expect(csv[1]).toBe("2027-01,,12.2500,3,42.0000,4,2027-01-02 01:00,12.000000,2.000000,8.000000,4.000000,Complete");
+  expect(csv[2]).toBe(csv[1]!.replace(",,", ",\"'=A,B\","));
+  expect(csv[3]).toContain("10.000000,,,,Complete");
+  expect(csv[5]).toEndWith(",,,,,,,Partial");
 });

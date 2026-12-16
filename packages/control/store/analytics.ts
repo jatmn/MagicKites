@@ -66,7 +66,7 @@ const jobResourceColumns = {
   runner: "j.runner_id",
   region: "coalesce(p.region, (SELECT region FROM pods WHERE runner_id = j.runner_id AND first_seen_at <= j.reported_at ORDER BY first_seen_at DESC LIMIT 1))",
 };
-const unconfirmedPod = `r.state IN ('starting', 'ready', 'draining') AND coalesce((
+export const unconfirmedPod = `r.state IN ('starting', 'ready', 'draining') AND coalesce((
   SELECT position FROM metric_watermarks WHERE name = 'collected:' || p.app_id), 0) <= p.last_seen_at + ${confirmAfterMs}`;
 // A still-deleting runner is not sufficient evidence that its pod ended.
 const podEnded = `r.deleted_at IS NOT NULL OR coalesce((
@@ -489,13 +489,17 @@ function resourcesPair(
   };
 }
 
+// Observed running time ends after the last sampled minute, even when
+// collection is pending. Cost coverage separately expects further measurements.
+export const observedPodStopSql = "p.last_seen_at + 60000";
+
 function lifetimesMulti(selection: AnalyticsSelection, range: AnalyticsRange, fields: readonly ("hours" | "lifetime" | "active")[]): BatchStatement {
   const scope = analyticFilter(selection, podColumns);
   const group = analyticGroup(selection, podColumns);
-  const base = `SELECT ${group} AS id, p.first_seen_at AS first, p.last_seen_at + 60000 AS through,
+  const base = `SELECT ${group} AS id, p.first_seen_at AS first, ${observedPodStopSql} AS through,
     (${podEnded}) AS ended
     FROM pods AS p JOIN runners AS r ON r.runner_id = p.runner_id
-    WHERE p.first_seen_at < $to AND p.last_seen_at + 60000 >= $from AND ${scope.sql}`;
+    WHERE p.first_seen_at < $to AND ${observedPodStopSql} >= $from AND ${scope.sql}`;
   if (fields.length === 1 && fields[0] === "lifetime") {
     return {
       sql: `WITH observed AS (${base})
@@ -674,6 +678,29 @@ function providerCosts(selection: AnalyticsSelection, range: AnalyticsRange): Ba
   };
 }
 
+/** Microdollars for a measured metric row m, rate t and pod p. */
+export function metricCostSql() {
+  // Basic SQLite works on both adapters, including builds without the optional ceil() function.
+  const memBlocks = `CAST(m.average / ${ramBlockBytes}.0 AS INTEGER)`;
+  const rounded = `(${memBlocks} + (m.average > ${memBlocks} * ${ramBlockBytes}))`;
+  return `CASE m.metric
+          WHEN 'cpuCores' THEN m.average * m.complete_minutes / 60.0 * t.cpu_core_hour
+          WHEN 'ramBytes' THEN coalesce(m.total, ${rounded} * m.complete_minutes) / 60.0 * t.ram_block_hour
+          WHEN 'outboundBytes' THEN m.average * m.complete_minutes / 1e9 * coalesce(t.custom_egress_gb, ${bunnyDefaultEgressSql("p.region")}) END`;
+}
+
+/** Use only known activity, counting paused time as idle in both cost views. */
+export function idleSharesSql(scope: string) {
+  return `idleByFive AS (
+      SELECT r.runner_id AS runner, a.slot AS at, avg((${workload}) = 'idle' OR (${workload}) = 'paused') AS idleShare
+      ${sampleRows} WHERE a.slot >= $from AND a.slot + 300000 <= $to AND ${scope} AND r.runner_id IS NOT NULL
+      GROUP BY r.runner_id, a.slot HAVING count(${workload}) = count(r.runner_id)
+    ), idleByHour AS (
+      SELECT runner, (at / ${hour}) * ${hour} AS at, avg(idleShare) AS idleShare
+      FROM idleByFive GROUP BY runner, (at / ${hour}) * ${hour}
+    )`;
+}
+
 function costsMulti(selection: AnalyticsSelection, range: AnalyticsRange, fields: readonly string[]): BatchStatement {
   const scope = analyticFilter(selection, podColumns);
   const group = analyticGroup(selection, podColumns);
@@ -684,9 +711,6 @@ function costsMulti(selection: AnalyticsSelection, range: AnalyticsRange, fields
   const wantIdle = fields.includes("idleCost") || fields.includes("busyCost");
   const useFineIdle = wantIdle && (range.bucketMilliseconds <= hour || !!range.fineCost);
   const wantDenoms = fields.includes("perJob") || fields.includes("perBuildMinute");
-  // Basic SQLite works on both adapters, including builds without the optional ceil() function.
-  const memBlocks = `CAST(m.average / ${ramBlockBytes}.0 AS INTEGER)`;
-  const rounded = `(${memBlocks} + (m.average > ${memBlocks} * ${ramBlockBytes}))`;
   const idleExpr = "coalesce(i5.idleShare, ih.idleShare)";
   const selectCols: string[] = [];
   if (fields.includes("cost") || fields.includes("cumulativeCost")) selectCols.push("priced.spend AS v_cost");
@@ -791,24 +815,14 @@ function costsMulti(selection: AnalyticsSelection, range: AnalyticsRange, fields
       UNION ALL SELECT id, runner, pod, region, started, 'five-minute' FROM podEdges
     ), native AS (
       SELECT p.id, p.runner, p.pod, t.started AS bucket_start, t.width AS nativeWidth,
-        sum(CASE m.metric
-          WHEN 'cpuCores' THEN m.average * m.complete_minutes / 60.0 * t.cpu_core_hour
-          WHEN 'ramBytes' THEN coalesce(m.total, ${rounded} * m.complete_minutes) / 60.0 * t.ram_block_hour
-          WHEN 'outboundBytes' THEN m.average * m.complete_minutes / 1e9 * coalesce(t.custom_egress_gb, ${bunnyDefaultEgressSql("p.region")}) END) / 1e6 AS cost,
+        sum(${metricCostSql()}) / 1e6 AS cost,
         count(m.metric) = 3 AND min(m.average IS NOT NULL AND t.effective_from IS NOT NULL AND m.complete_minutes = m.expected_minutes) AS complete
       FROM podSlots AS p
       JOIN ratedSlots AS t ON t.tier = p.tier AND t.started = p.started
       LEFT JOIN metric_buckets AS m ON m.scope_kind = 'pod' AND m.scope_id = p.pod AND m.tier = t.tier
         AND m.bucket_start = t.started AND m.metric IN ('cpuCores', 'ramBytes', 'outboundBytes')
       GROUP BY p.id, p.runner, p.pod, t.started, t.width
-    )${wantIdle ? `, idleByFive AS (
-      SELECT r.runner_id AS runner, a.slot AS at, avg((${workload}) = 'idle' OR (${workload}) = 'paused') AS idleShare
-      ${sampleRows} WHERE a.slot >= $from AND a.slot + 300000 <= $to AND ${idleScope.sql} AND r.runner_id IS NOT NULL
-      GROUP BY r.runner_id, a.slot HAVING count(${workload}) = count(r.runner_id)
-    ), idleByHour AS (
-      SELECT runner, (at / ${hour}) * ${hour} AS at, avg(idleShare) AS idleShare
-      FROM idleByFive GROUP BY runner, (at / ${hour}) * ${hour}
-    )` : ""}, priced AS (
+    )${wantIdle ? `, ${idleSharesSql(idleScope.sql)}` : ""}, priced AS (
       SELECT n.id, ${bucket("n.bucket_start")} AS at,
         sum(n.cost) AS spend,
         ${wantIdle ? `sum(n.cost * ${idleExpr}) AS idleSpend,
