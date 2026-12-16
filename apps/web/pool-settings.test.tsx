@@ -768,6 +768,24 @@ test("createFleetCapacity displays Bunny permissions health for installation vie
   view.hide();
 });
 
+test("Runner setup shows the saved GitHub route without queue or token fields", () => {
+  const html = renderToStaticMarkup(
+    <RunnerConfiguration
+      poolId="actions"
+      session={{ csrfToken: "tok", capabilities: { installation: [], pool: ["change-pool-queue", "change-agent-token"] } }}
+      onSaved={() => {}} active={() => true} dismiss={() => {}}
+      initialLoaded={{
+        podCeiling: defaultPodResourceCeiling,
+        configuration: { revision: 1, routingBackend: "github", namePattern: "gh-%d", region: "DE",
+          clusterId: null, queueId: null, queueKey: null },
+      }}
+    />,
+  );
+  expect(html).toContain('<option value="github" selected="">GitHub Actions</option>');
+  expect(html).not.toContain('name="queueId"');
+  expect(html).not.toContain('name="agentToken"');
+});
+
 test("PoolSettings ImageVariantSection and RunnerConfiguration render all image variants, default to Base, and submit changes", async () => {
   const pool = await poolRoutes(2);
   const initialSettings = await pool.settings();

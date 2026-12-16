@@ -100,6 +100,11 @@ test("CreatePool renders picker-driven dropdowns, grouped regions, Slim GitHub-m
     />,
   );
 
+  expect(html).toContain('name="routingBackend"');
+  expect(html).toContain('<option value="buildkite" selected="">Buildkite</option>');
+  expect(html).toContain('<option value="github">GitHub Actions</option>');
+  expect(html).toContain('<option value="shared">');
+
   // Picker-driven searchable image repository & tag comboboxes with manual toggle, no helper buttons.
   expect(html).toContain('role="combobox"');
   expect(html).toContain('name="repository"');
@@ -296,7 +301,7 @@ test("inline validation and pre-create summary track readiness accurately", () =
   expect(incomplete.missing).toContain("region");
 
   const digest = `sha256:${"a".repeat(64)}`;
-  const ready = summarizePoolCreate({
+  const settings: Parameters<typeof summarizePoolCreate>[0] = {
     poolId: "ci-linux",
     namePattern: "ci-linux-%02d",
     queueKey: "ci-linux",
@@ -321,7 +326,11 @@ test("inline validation and pre-create summary track readiness accurately", () =
     idleMin: "1",
     busyTarget: "1",
     poolIdleMinutes: "2",
-  });
+  };
+  const ready = summarizePoolCreate(settings);
+  const github = summarizePoolCreate({ ...settings, routingBackend: "github", hasQueue: false, generateToken: false });
+  expect(github.ready).toBe(true);
+  expect(github.queueText).toBe("GitHub Actions");
   expect(ready.ready).toBe(true);
   expect(ready.missing).toEqual([]);
   expect(ready.regionText).toBe("Los Angeles, US (LA)");
@@ -426,6 +435,22 @@ test("end-to-end picker-driven Create pool flow discovers options, picks dropdow
     limits: limits.value,
     scalingPolicy: scaling.value,
   });
+
+  // A switch to GitHub after selecting a queue must strip even a pending token generation request.
+  const github = buildCreatePoolPayload({
+    routingBackend: "github", id: "actions", namePattern: "actions-%02d",
+    clusterId, queueId, queueKey: chosenQueue.key, agentToken: "unused", generateAgentToken: true,
+    region: chosenRegion.value, registryId: chosenRegistry,
+    image: { ...chosenRepo, tag: chosenTag, digest: digestPreview.digest }, adminCeiling: 2, limits: limits.value,
+  });
+  for (const field of ["clusterId", "queueId", "queueKey", "agentToken", "generateAgentToken"]) {
+    expect(github).not.toHaveProperty(field);
+  }
+  const createdGithub = await routes(new Request("https://example.invalid/v1/pools", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(github),
+  }));
+  expect(createdGithub.status).toBe(201);
+  expect(store.listPools(["actions"])[0]).toMatchObject({ routingBackend: "github", queueId: null, queueKey: null });
 
   // 7. Submit POST /v1/pools and verify the created pool in SQLite has explicit Slim limits and region LA.
   const created = await routes(new Request("https://example.invalid/v1/pools", {

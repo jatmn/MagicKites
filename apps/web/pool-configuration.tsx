@@ -13,6 +13,8 @@ import {
   type PodResourceCeiling, type PoolExtraContainer, type PoolRemoteBuilder, type PoolRunnerResources, type PoolVolume,
   type RunnerImageVariantId, type RunnerResourceLimits, type RunnerResourceOverride,
 } from "../../packages/control/store/runner-resources.ts";
+import type { RoutingBackendId } from "../../packages/control/store/contracts.ts";
+import { PoolRouting } from "./pool-routing.tsx";
 import { PoolLayoutFields } from "./pool-layout-fields.tsx";
 import {
   buildRemoteBuilderPayload, emptyRemoteBuilderDraft, remoteBuilderDraftFromConfig,
@@ -26,9 +28,10 @@ export interface Configuration {
   revision: number;
   namePattern: string;
   region: string;
-  clusterId: string;
-  queueId: string;
-  queueKey: string;
+  routingBackend?: RoutingBackendId;
+  clusterId: string | null;
+  queueId: string | null;
+  queueKey: string | null;
   imageVariant?: RunnerImageVariantId | null;
   runnerResources?: PoolRunnerResources;
   extraContainers?: PoolExtraContainer[];
@@ -74,6 +77,10 @@ export function RunnerConfiguration({ poolId, session, onSaved, active, dismiss,
     initialLoaded?.configuration.remoteBuilder ? remoteBuilderDraftFromConfig(initialLoaded.configuration.remoteBuilder) : emptyRemoteBuilderDraft(),
   );
   const current = loaded?.configuration;
+  const [selectedRoute, setSelectedRoute] = useState<RoutingBackendId>();
+  const savedRoute = current?.routingBackend ?? "buildkite";
+  const routingBackend = selectedRoute ?? savedRoute;
+  const needsQueue = routingBackend !== "github";
   const [overrideRows, setOverrideRows] = useState<{ key: number; initial?: RunnerResourceOverride }[]>(
     () => (initialLoaded?.configuration.runnerResources?.overrides ?? []).map((initial, key) => ({ key, initial })),
   );
@@ -135,7 +142,8 @@ export function RunnerConfiguration({ poolId, session, onSaved, active, dismiss,
     const change: Record<string, unknown> = {};
     if (can("set-runner-name-pattern") && name !== current.namePattern) change.namePattern = name;
     if (can("set-pool-region") && region !== current.region) change.region = region;
-    if (can("change-pool-queue") && Object.entries(queue).some(([name, value]) => value !== current[name as keyof typeof queue])) {
+    if (routingBackend !== savedRoute) change.routingBackend = routingBackend;
+    if (needsQueue && can("change-pool-queue") && Object.entries(queue).some(([name, value]) => value !== current[name as keyof typeof queue])) {
       change.queue = queue;
     }
     if (can("set-runner-resources")) {
@@ -207,7 +215,7 @@ export function RunnerConfiguration({ poolId, session, onSaved, active, dismiss,
         return;
       }
     }
-    if (can("change-agent-token") && (change.queue || token)) {
+    if (needsQueue && can("change-agent-token") && (change.queue || token)) {
       if (!token || !confirmed) {
         if (!token) setErrors({ agentToken: "Enter the new Buildkite agent token for this queue." });
         setStatus("Enter the new agent token and confirm the selected queue.");
@@ -260,7 +268,7 @@ export function RunnerConfiguration({ poolId, session, onSaved, active, dismiss,
   function input(label: string, name: keyof Omit<Configuration, "revision" | "imageVariant" | "runnerResources" | "extraContainers" | "volumes" | "remoteBuilder">, allowed: boolean, resetConfirm = false) {
     const error = errors[name];
     return <label className="field">{label}
-      <input name={name} defaultValue={current?.[name]} disabled={!allowed} required autoComplete="off"
+      <input name={name} defaultValue={current?.[name] ?? ""} disabled={!allowed} required autoComplete="off"
         aria-invalid={error ? true : undefined} aria-describedby={error ? `runner-configuration-${name}-error` : undefined}
         onInput={resetConfirm ? () => setConfirmed(false) : undefined} />
       {error && <span className="field-error" id={`runner-configuration-${name}-error`}>{error}</span>}
@@ -388,7 +396,13 @@ export function RunnerConfiguration({ poolId, session, onSaved, active, dismiss,
         />
       </fieldset>}
       <fieldset className="form-group" disabled={pending}>
-        <legend>Buildkite queue</legend>
+        <legend>Job routing</legend>
+        <PoolRouting value={routingBackend} disabled={!can("change-pool-queue") || !can("change-agent-token")}
+          onChange={(next) => { markFormDirty(); setSelectedRoute(next); setConfirmed(false); setStatus(""); }} />
+        {!needsQueue && savedRoute !== "github" && <p className="notice" data-tone="attention">
+          Saving removes the stored Buildkite queue and agent token. Switching back requires a new token.
+        </p>}
+        {needsQueue && <>
         <div className="form-grid">
           {input("Buildkite cluster", "clusterId", can("change-pool-queue"), true)}
           {input("Buildkite queue", "queueId", can("change-pool-queue"), true)}
@@ -399,7 +413,7 @@ export function RunnerConfiguration({ poolId, session, onSaved, active, dismiss,
               aria-describedby={`runner-configuration-token-hint${errors.agentToken ? " runner-configuration-agentToken-error" : ""}`}
               onInput={() => setConfirmed(false)} />
             <span className="muted field-hint" id="runner-configuration-token-hint">
-              Leave blank to keep the current token. Changing queues requires a new token. {agentTokenPreflightHint}
+              {savedRoute === "github" ? "Enter a token for this queue." : "Leave blank to keep the current token. Changing queues requires a new token."} {agentTokenPreflightHint}
             </span>
             {errors.agentToken && <span className="field-error" id="runner-configuration-agentToken-error">{errors.agentToken}</span>}
           </label>}
@@ -408,6 +422,7 @@ export function RunnerConfiguration({ poolId, session, onSaved, active, dismiss,
           <input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
           I selected the new token for this queue.
         </label>}
+        </>}
       </fieldset>
       <div className="form-footer dialog-footer">
         <ActionButton icon="save" type="submit" variant="default" disabled={pending}>Save runner setup</ActionButton>

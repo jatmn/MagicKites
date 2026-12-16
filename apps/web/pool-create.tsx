@@ -18,6 +18,8 @@ import {
   minimumPodResourceCeiling, planRunnerPacking, podPackingLimitsFromCeiling, validatePodLayout,
   type PodResourceCeiling, type PoolExtraContainer, type PoolVolume, type RunnerImageVariantId, type RunnerResourceLimits,
 } from "../../packages/control/store/runner-resources.ts";
+import type { RoutingBackendId } from "../../packages/control/store/contracts.ts";
+import { PoolRouting } from "./pool-routing.tsx";
 import { PoolLayoutFields } from "./pool-layout-fields.tsx";
 import { parseMaxRunnersPerPodText, RunnerPackingPreview } from "./runner-packing-preview.tsx";
 import { RunnerImageVariantPicker } from "./runner-image-variant.tsx";
@@ -289,6 +291,8 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
   const podCeiling = choices === undefined
     ? defaultPodResourceCeiling
     : (choices?.podCeiling ?? minimumPodResourceCeiling);
+  const [routingBackend, setRoutingBackend] = useState<RoutingBackendId>("buildkite");
+  const needsQueue = routingBackend !== "github";
   const [queues, setQueues] = useState<BuildkiteQueueChoice[] | null>();
   const [queue, setQueue] = useState(() => ({
     ...emptyQueue,
@@ -358,7 +362,7 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
   const currentPin = pin?.identity === imageIdentity ? pin : undefined;
   const pinnedDigest = currentPin?.digest.trim() ?? "";
   const hasManualPin = currentPin?.source === "manual" && digestPattern.test(pinnedDigest);
-  const defaults = queueDefaults(queue.queueKey);
+  const defaults = queueDefaults(needsQueue ? queue.queueKey : "");
   const effectivePoolId = poolId ?? defaults.id;
   const effectiveNamePattern = namePattern ?? defaults.namePattern;
   const regionGroups = groupBunnyRegions(choices?.regions);
@@ -433,7 +437,7 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
   }, [active, initialChoices]);
 
   // Discover Buildkite queues for the selected cluster.
-  const discoverQueue = !!choices?.clusters?.length && !manualQueue;
+  const discoverQueue = needsQueue && !!choices?.clusters?.length && !manualQueue;
   useEffect(() => {
     setQueues(undefined);
     if (!discoverQueue || !queue.clusterId) return;
@@ -695,13 +699,13 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
     const trimmedRegistry = registryId.trim();
     const trimmedTag = tag.trim();
 
-    if (!queue.clusterId || !queue.queueId || !queue.queueKey) {
+    if (needsQueue && (!queue.clusterId || !queue.queueId || !queue.queueKey)) {
       setStatus("Choose a Buildkite queue or enter its details manually.");
       setFocusField(discoverQueue ? (queue.clusterId ? "queueId" : "clusterId") : "clusterId");
       return;
     }
-    const mint = generateToken && !generationUnconfirmed;
-    if (!mint && !agentToken.trim()) {
+    const mint = needsQueue && generateToken && !generationUnconfirmed;
+    if (needsQueue && !mint && !agentToken.trim()) {
       showFieldError("agentToken", "Enter a Buildkite agent token for this queue.");
       return;
     }
@@ -814,7 +818,7 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
     try {
       setStatus("Creating pool…");
       const response = await send("/v1/pools", session, "POST", buildCreatePoolPayload({
-        id: trimmedId,
+        id: trimmedId, routingBackend,
         ...queue,
         generateAgentToken: mint,
         agentToken,
@@ -908,6 +912,7 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
   }
 
   const summary = summarizePoolCreate({
+    routingBackend,
     poolId: effectivePoolId,
     namePattern: effectiveNamePattern,
     queueKey: queue.queueKey,
@@ -986,7 +991,14 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
       }}
     >
       <fieldset className="form-group" disabled={pending}>
-        <legend>1. Buildkite queue &amp; token</legend>
+        <legend>1. Job routing</legend>
+        <PoolRouting value={routingBackend} onChange={(next) => {
+          setDirty(true);
+          setRoutingBackend(next);
+          setStatus("");
+          if (next === "github") setAgentToken("");
+        }} />
+        {needsQueue && <>
         <div className="form-grid">
           {discoverQueue ? <>
             <label className="field">Cluster
@@ -1055,6 +1067,7 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
           },
           hint: "Restrict the token to the selected queue in Buildkite. " + agentTokenPreflightHint,
         })}
+        </>}
       </fieldset>
 
       <fieldset className="form-group" disabled={pending}>
@@ -1420,7 +1433,7 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
               validateField("id", event.target.value);
             },
             onBlur: (event) => validateField("id", event.target.value),
-            hint: "Auto-filled from the queue. Lowercase letters, digits and hyphens.",
+            hint: needsQueue ? "Auto-filled from the queue. Lowercase letters, digits and hyphens." : "Lowercase letters, digits and hyphens.",
           })}
           {field("namePattern", {
             maxLength: 64,
@@ -1431,7 +1444,7 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
               validateField("namePattern", event.target.value);
             },
             onBlur: (event) => validateField("namePattern", event.target.value),
-            hint: "Auto-filled from the queue. Include a number placeholder such as %02d.",
+            hint: needsQueue ? "Auto-filled from the queue. Include a number placeholder such as %02d." : "Include a number placeholder such as %02d.",
           })}
         </div>
         <label className="field-check">
@@ -1439,8 +1452,8 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
           Save scaling settings with the pool (recommended: follow waiting jobs, down to zero)
         </label>
         {initialPolicy ? <>
-          <p className="muted">{scalingMode === "queue"
-            ? queueScalingHint
+          <p className="muted">{!needsQueue ? "These settings take effect once GitHub Actions dispatch is available."
+            : scalingMode === "queue" ? queueScalingHint
             : "Runner counts can't be above maximum runners. New pools start on; starting runners needs changes to Bunny turned on."}</p>
           <div className="form-grid">
             {field("mode", { value: scalingMode, onChange: (event) => changeScalingMode(event.target.value), choices: scalingModes })}
@@ -1488,7 +1501,7 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
         </div>
         <dl className="pool-summary-grid">
           <div><dt>Pool</dt><dd>{summary.poolText}</dd></div>
-          <div><dt>Queue</dt><dd>{summary.queueText}</dd></div>
+          <div><dt>{needsQueue ? "Queue" : "Route"}</dt><dd>{summary.queueText}</dd></div>
           <div><dt>Image</dt><dd>{summary.imageText}</dd></div>
           <div><dt>Image variant</dt><dd>{summary.variantText}</dd></div>
           <div><dt>Exact image version</dt><dd>{summary.digestText}</dd></div>

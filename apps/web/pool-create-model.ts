@@ -1,3 +1,4 @@
+import type { RoutingBackendId } from "../../packages/control/store/contracts.ts";
 import type { BunnyImageRepository, BunnyRegionChoice } from "../../packages/providers/bunny.ts";
 import {
   bytesPerMiB, DEFAULT_RUNNER_IMAGE_VARIANT, invalidRunnerLimit, maxRunnerSlot, runnerImageVariantDefinition, validatePodLayout,
@@ -261,6 +262,7 @@ export function imageDigestPath(registryId: string, repository: BunnyImageReposi
 }
 
 export function buildCreatePoolPayload(input: {
+  routingBackend?: RoutingBackendId;
   id: string;
   clusterId: string;
   queueId: string;
@@ -282,10 +284,13 @@ export function buildCreatePoolPayload(input: {
 }): Record<string, unknown> {
   return {
     id: input.id.trim(),
-    clusterId: input.clusterId,
-    queueId: input.queueId,
-    queueKey: input.queueKey,
-    ...(input.generateAgentToken ? { generateAgentToken: true } : { agentToken: input.agentToken.trim() }),
+    ...(input.routingBackend ? { routingBackend: input.routingBackend } : {}),
+    ...(input.routingBackend === "github" ? {} : {
+      clusterId: input.clusterId,
+      queueId: input.queueId,
+      queueKey: input.queueKey,
+      ...(input.generateAgentToken ? { generateAgentToken: true } : { agentToken: input.agentToken.trim() }),
+    }),
     namePattern: input.namePattern.trim(),
     region: input.region.trim(),
     registryId: input.registryId.trim(),
@@ -310,6 +315,7 @@ export function buildCreatePoolPayload(input: {
 }
 
 export interface PoolCreateSummaryInput {
+  routingBackend?: RoutingBackendId;
   poolId: string;
   namePattern: string;
   queueKey: string;
@@ -357,8 +363,9 @@ export interface PoolCreateSummary {
 export function summarizePoolCreate(input: PoolCreateSummaryInput): PoolCreateSummary {
   const missing: string[] = [];
 
-  if (!input.hasQueue) missing.push("Buildkite queue");
-  if (!input.generateToken && !input.hasAgentToken) missing.push("Buildkite agent token");
+  const github = input.routingBackend === "github";
+  if (!github && !input.hasQueue) missing.push("Buildkite queue");
+  if (!github && !input.generateToken && !input.hasAgentToken) missing.push("Buildkite agent token");
   if (!input.registryLabel) missing.push("image registry");
   if (!input.imageRepository) missing.push("image repository");
   if (!input.tag.trim()) missing.push("image version name");
@@ -389,10 +396,10 @@ export function summarizePoolCreate(input: PoolCreateSummaryInput): PoolCreateSu
   const namePattern = input.namePattern.trim();
   const poolText = poolId
     ? `${poolId}${namePattern ? ` (${namePattern})` : ""}`
-    : "Choose a queue to auto-fill";
+    : github ? "Enter a pool ID" : "Choose a queue to auto-fill";
 
   const tokenStatus = input.generateToken ? "auto-generated token" : input.hasAgentToken ? "token provided" : "token required";
-  const queueText = input.hasQueue ? `${input.queueKey.trim()} · ${tokenStatus}` : "Not selected";
+  const queueText = github ? "GitHub Actions" : input.hasQueue ? `${input.queueKey.trim()} · ${tokenStatus}` : "Not selected";
 
   const repoText = input.imageRepository ? `${input.imageRepository.namespace}/${input.imageRepository.name}` : "";
   const tagText = input.tag.trim();

@@ -1643,6 +1643,76 @@ const newPool = {
   image: { namespace: "jatmn", name: "runner", tag: "0.2.0", digest: `sha256:${"c".repeat(64)}` },
 };
 
+test("GitHub-only setup skips Buildkite checks, persists across reads and never dispatches to Buildkite", async () => {
+  const preflight = mock(async () => Response.json({}));
+  const f = await fixture({ grants: "1234:admin:*", writes: true, preflightFetch: preflight, poolArchiveEnabled: true });
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  const { clusterId, queueId, queueKey, agentToken, ...pool } = newPool;
+  const create = (body: object) => f.send("/v1/pools", write(body));
+  for (const routingBackend of [undefined, "buildkite", "shared"]) {
+    expect(await (await create({ ...newPool, routingBackend, agentToken: undefined })).json())
+      .toMatchObject({ error: "invalid-field", field: "agentToken" });
+  }
+  expect(await (await create({ ...newPool, routingBackend: "other" })).json()).toMatchObject({ field: "routingBackend" });
+  const github = { ...pool, routingBackend: "github" };
+  for (const fields of [{ clusterId }, { queueId }, { queueKey }, { agentToken }, { generateAgentToken: true }]) {
+    expect((await create({ ...github, ...fields })).status).toBe(400);
+  }
+  const created = await create(github);
+  expect(created.status).toBe(201);
+  expect(await created.json()).not.toHaveProperty("agentTokenPreflight");
+  const path = "/v1/pools/pool-c/configuration";
+  const headers = write(null).headers;
+  const configuration = await (await f.send(path, { headers })).json();
+  expect(configuration.configuration).toMatchObject({ routingBackend: "github", clusterId: null, queueId: null, queueKey: null });
+  expect((await f.send(path, write({ revision: 0, agentToken, confirmedQueueToken: true }, "PUT"))).status).toBe(400);
+  expect(await (await f.send("/v1/fleet", { headers })).json()).toMatchObject({
+    pools: [{ id: pool.id, routingBackend: "github", queueAgents: [] }],
+  });
+  const scale = await f.send("/v1/pools/pool-c/operations",
+    write({ action: "scale", runners: 1, revision: 0 }, "POST", { "Idempotency-Key": "scale-github-1" }));
+  expect(await scale.json()).toMatchObject({ error: "conflict-routing_unavailable" });
+  expect(f.store.listPools("*")).toMatchObject([{ routingBackend: "github", queueId: null }]);
+  await f.loop.pass();
+  expect(f.calls.agents).toBe(0);
+  expect(preflight).not.toHaveBeenCalled();
+  expect(f.created).toHaveLength(0);
+  expect((await f.send("/v1/pools/pool-c", write({ revision: 0 }, "DELETE"))).status).toBe(204);
+  expect(f.observe.query("SELECT encrypted_agent_token FROM pools WHERE pool_id = 'pool-c'").get())
+    .toEqual({ encrypted_agent_token: null });
+});
+
+test("route edits are fenced by live runners and revision, and remove or restore all queue credentials together", async () => {
+  const f = await fixture({ grants: "1234:admin:*" });
+  await f.lease.step();
+  seed(f.observe);
+  const write = await sessionWithCsrf(f.send);
+  const edit = async (pool: string, body: object) =>
+    (await f.send(`/v1/pools/${pool}/configuration`, write(body, "PUT"))).json();
+  const move = { revision: 0, routingBackend: "github" };
+  expect(await edit("pool-a", move)).toEqual({ error: "pool-not-empty" });
+  expect(await edit("pool-b", move)).toMatchObject({ configuration: { revision: 1, routingBackend: "github" } });
+  const binding = () => f.observe.query(`SELECT org_slug, cluster_id, queue_id, queue_key,
+    encrypted_agent_token IS NOT NULL AS hasToken FROM pools WHERE pool_id = 'pool-b'`).get();
+  expect(binding()).toEqual({ org_slug: null, cluster_id: null, queue_id: null, queue_key: null, hasToken: 0 });
+  expect(await edit("pool-b", move)).toEqual({ error: "revision-conflict" });
+  const shared = { revision: 1, routingBackend: "shared" };
+  const { clusterId, queueId, queueKey, agentToken } = newPool;
+  const queue = { clusterId, queueId, queueKey };
+  expect(await edit("pool-b", shared)).toMatchObject({ error: "invalid-field", field: "queue" });
+  expect(await edit("pool-b", { ...shared, queue, confirmedQueueToken: true })).toMatchObject({ field: "agentToken" });
+  expect(await edit("pool-b", { ...shared, queue, confirmedQueueToken: true, agentToken })).toMatchObject({
+    configuration: { ...queue, revision: 2, routingBackend: "shared" }, agentTokenPreflight: { status: "verified" },
+  });
+  expect(binding()).toEqual({ org_slug: f.parts.config.buildkiteOrg, cluster_id: clusterId, queue_id: queueId, queue_key: queueKey, hasToken: 1 });
+  expect(await edit("pool-b", { revision: 2, routingBackend: "buildkite" }))
+    .toMatchObject({ configuration: { ...queue, revision: 3, routingBackend: "buildkite" } });
+  const events = f.observe.query("SELECT target_json FROM operations WHERE kind = 'pool-configuration' ORDER BY rowid").all();
+  expect(JSON.stringify(events)).not.toContain(agentToken);
+  expect(events).toHaveLength(3);
+});
+
 test.each([401, 403])("pool creation cannot save an agent token rejected with HTTP %i", async (status) => {
   const log = mock(() => {});
   const f = await fixture({ grants: "1234:admin:*", log, preflightFetch: async (url) => {
@@ -3981,6 +4051,10 @@ test("releases: everyone sees the latest release and their pools; only an Admin 
   seed(f.observe);
   f.observe.run("UPDATE pools SET image_namespace = 'jatmn', image_name = 'runner' WHERE pool_id = 'pool-b'");
   await f.lease.step();
+  expect(f.observe.query("SELECT image_namespace, image_name, image_digest FROM pools WHERE pool_id = 'pool-b'").get())
+    .toEqual({ image_namespace: "jatmn", image_name: "runner", image_digest: null });
+  expect(() => f.observe.run("UPDATE pools SET image_name = 'other' WHERE pool_id = 'pool-b'"))
+    .toThrow("pools_image_pin_complete");
   // Pool A was created with a tag that isn't SemVer.
   f.observe.run(`UPDATE pools SET desired_version = 'v0.1.0', image_namespace = 'jatmn', image_name = 'runner',
     image_digest = ? WHERE pool_id = 'pool-a'`, [digest("a")]);

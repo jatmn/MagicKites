@@ -245,6 +245,7 @@ export function createFleetReader(sources: FleetSources) {
     pool: PoolRecord,
     onBackgroundComplete: (registrations: Registration[]) => void,
   ): Promise<{ registrations: Registration[] | null; authError: ProviderAuthIssue | null }> {
+    if (pool.queueId === null) return { registrations: [], authError: null };
     try {
       const listOptions: RegistrationListOptions = {
         firstPageTimeoutMs: 2_000,
@@ -276,7 +277,7 @@ export function createFleetReader(sources: FleetSources) {
     startDirect: StartDirect,
     waitForStatus = true,
   ): Promise<void> {
-    if (appId === null) return;
+    if (appId === null || pool.queueId === null) return;
     const key = podKey(appId, podId);
     const knownId = known.get(key);
     const routing = routingBackendFor(pool);
@@ -865,7 +866,8 @@ export function createFleetReader(sources: FleetSources) {
         id: pool.poolId,
         revision: pool.revision,
         name: pool.poolId,
-        queue: pool.queueKey,
+        queue: pool.queueKey ?? "GitHub Actions",
+        routingBackend: pool.routingBackend,
         region: pool.region,
         ...(pool.imageVariant ? { imageVariant: pool.imageVariant } : {}),
         ...(pool.runnerResources ? { resourceLimits: pool.runnerResources.limits, runnerResources: pool.runnerResources } : {}),

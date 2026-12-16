@@ -6,7 +6,7 @@ export const fleetStopReason = "fleet-stop";
 export const fleetStopPredicate = `override_kind IS 'stop' AND override_until IS NULL AND stop_reason IS '${fleetStopReason}'`;
 
 /** Queue demand belongs to a single pool. Check both sides inside the write transaction. */
-export function queueAssignmentGuard(poolId: string, change: { clusterId?: string; queueId?: string; scalingJson?: string }) {
+export function queueAssignmentGuard(poolId: string, change: { clusterId?: string | null; queueId?: string | null; scalingJson?: string }) {
   const currentMode = (id: string) => `(SELECT CASE WHEN json_valid(scaling_json) THEN json_extract(scaling_json, '$.mode') END
     FROM capacity_policy WHERE scope_kind = 'pool' AND scope_id = ${id} ORDER BY revision DESC LIMIT 1)`;
   // A policy-only edit must always be able to leave Queue mode on an already shared queue.

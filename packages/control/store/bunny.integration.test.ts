@@ -243,7 +243,7 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
     ) VALUES ('runner-b', 'pool-b', 1, 'ci-1', 'app-b', 'fixture-digest', 'ready', 'fixture-request', 1000)
   `).run();
   expect(await first.listPools(["pool-b", "missing"])).toEqual([{
-    poolId: "pool-b", revision: 0, queueId: "queue-id", queueKey: "queue-key", region: "DE", namePattern: "ci-%d",
+    poolId: "pool-b", revision: 0, routingBackend: "buildkite", queueId: "queue-id", queueKey: "queue-key", region: "DE", namePattern: "ci-%d",
     desiredVersion: "0.1.0",
     runners: [{
       runnerId: "runner-b", slot: 1, plannedName: "ci-1", appId: "app-b", releaseDigest: "fixture-digest", state: "ready",
@@ -617,12 +617,45 @@ test.skipIf(!upgradeReferenceUrl)("upgrades a pre-024 sqld database with histori
     ),
   ], { mode: "immediate" });
 
-  // Apply 024..latest through BunnyControlStore's real Hrana migration path.
+  // Keep real dependents across the pool rebuild, including a second pool with different token bytes.
+  await observer.batch([
+    observer.prepare(`INSERT INTO pools (pool_id, org_slug, cluster_id, queue_id, queue_key, region, registry_id,
+      name_pattern, encrypted_agent_token, desired_version) VALUES
+      ('pool-b', 'org-b', 'cluster-b', 'id-b', 'key-b', 'US', 'registry', 'more-%d', x'00FF', '0.2.0')`),
+    observer.prepare(`INSERT INTO operations (id, pool_id, runner_id, request_key, request_hash, expected_revision,
+      kind, affects_capacity, target_json, initiator_type, initiator_id, reason, policy_revision, phase, next_at, deadline)
+      VALUES ('op', 'pool-a', 'r-slim', 'req', 'hash', 0, 'replace-runner', 1, '{}', 'github', '1', 'test', 0, 'inspect', 1, 2)`),
+    observer.prepare(`INSERT INTO pool_releases (pool_id, revision, version, digest, reduced_capacity, actor_id, changed_at)
+      VALUES ('pool-b', 1, '0.2.0', ?, 0, '1', 1000)`).bind("sha256:" + "a".repeat(64)),
+  ], { mode: "immediate" });
+  const poolColumns = "pool_id, org_slug, cluster_id, queue_id, queue_key, hex(encrypted_agent_token) AS token";
+  const oldPools = await observer.prepare(`SELECT ${poolColumns} FROM pools ORDER BY pool_id`).all();
+  const schema = () => observer.prepare(`SELECT name, sql FROM sqlite_schema WHERE
+    (type = 'index' AND tbl_name = 'pools') OR (type = 'trigger' AND sql LIKE '%FROM pools%') ORDER BY name`).all();
+  const before = await schema();
+
+  // Hrana commits each migration separately. Make the pool swap fail at its final foreign-key check.
+  await observer.batch([
+    observer.prepare("CREATE TABLE orphan_fixture (pool_id TEXT REFERENCES pools(pool_id))"),
+    observer.prepare("INSERT INTO orphan_fixture VALUES ('missing')"),
+  ], { mode: "immediate", foreignKeys: false });
+  await expect(store.applyMigrations(lease)).rejects.toBeInstanceOf(BunnyControlStoreError);
+  expect(await observer.prepare("SELECT max(version) AS version FROM schema_migrations").first("version")).toBe(28);
+  expect(await observer.prepare("SELECT name FROM pragma_table_info('pools') WHERE name = 'routing_backend'").all()).toEqual([]);
+  expect(await schema()).toEqual(before);
+  expect(await observer.prepare(`SELECT ${poolColumns} FROM pools ORDER BY pool_id`).all()).toEqual(oldPools);
+  await observer.prepare("DROP TABLE orphan_fixture").run();
   expect(await store.applyMigrations(lease)).toBe(true);
   expect(await observer.prepare("SELECT version FROM schema_migrations ORDER BY version").all()).toEqual(
     migrations.map(({ version }) => ({ version })),
   );
 
+  expect(await observer.prepare(`SELECT ${poolColumns}, routing_backend FROM pools ORDER BY pool_id`).all())
+    .toEqual(oldPools.map((row) => ({ ...row, routing_backend: "buildkite" })));
+  expect(await schema()).toEqual(before);
+  expect(await observer.prepare("SELECT * FROM pragma_foreign_key_check").all()).toEqual([]);
+  expect(await observer.prepare("SELECT runner_id FROM operations WHERE id = 'op'").all()).toEqual([{ runner_id: "r-slim" }]);
+  expect(await observer.prepare("SELECT version FROM pool_releases WHERE pool_id = 'pool-b'").all()).toEqual([{ version: "0.2.0" }]);
   expect(await observer.prepare("SELECT runner_id AS id, size_label AS label FROM runners ORDER BY slot").all()).toEqual([
     { id: "r-slim", label: "Slim · 1 vCPU / 5 GiB" },
     { id: "r-std", label: "Standard · 2 vCPU / 8 GiB" },

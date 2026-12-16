@@ -1,5 +1,5 @@
 import { guard, GuardFailedError, leaseGuard, type BatchRow, type BatchRunner, type BatchStatement } from "./batch";
-import type { LeaseIdentity } from "./contracts";
+import type { LeaseIdentity, RoutingBackendId } from "./contracts";
 import {
   deriveSizeLabel, isRunnerImageVariant, parseStoredRunnerResources, redactExtraContainers, redactRemoteBuilder, runnerCapacityFromLimits,
   type PoolExtraContainer, type PoolRemoteBuilder, type PoolRunnerResources, type PoolVolume, type RunnerImageVariantId, type RunnerResourceLimits, type StoredRunnerLimits,
@@ -268,7 +268,8 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
           image_digest AS imageDigest, power_off AS powerOff, runner_resources_json AS runnerResourcesJson,
           extra_containers_json AS extraContainersJson, volumes_json AS volumesJson,
           remote_builder_json AS remoteBuilderJson
-        FROM pools JOIN operations ON operations.pool_id = pools.pool_id WHERE operations.id = $id`,
+        FROM pools JOIN operations ON operations.pool_id = pools.pool_id
+        WHERE operations.id = $id AND pools.routing_backend <> 'github'`,
       args,
     },
     {
@@ -768,14 +769,15 @@ export async function findOperationByKey(store: BatchRunner, poolId: string, req
 
 export interface NewPool {
   poolId: string;
-  orgSlug: string;
-  clusterId: string;
-  queueId: string;
-  queueKey: string;
+  routingBackend?: RoutingBackendId;
+  orgSlug: string | null;
+  clusterId: string | null;
+  queueId: string | null;
+  queueKey: string | null;
   region: string;
   registryId: string;
   namePattern: string;
-  encryptedAgentToken: Uint8Array;
+  encryptedAgentToken: Uint8Array | null;
   desiredVersion: string;
   imageVariant?: RunnerImageVariantId | null;
   image: { namespace: string; name: string; digest: string };
@@ -822,7 +824,7 @@ export async function createPool(
   const poolAvailable = [
     guard("pool-absent", "NOT EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId)", args),
     guard("prefix-free", `NOT EXISTS (SELECT 1 FROM pools WHERE archived_at IS NULL AND ${matchesPrefix(poolNamePrefix)})`, prefix),
-    queueAssignmentGuard(pool.poolId, pool),
+    ...(pool.routingBackend === "github" ? [] : [queueAssignmentGuard(pool.poolId, pool)]),
   ];
   const noClaim = guard("pool-creation-in-progress", `NOT ${claimsPrefix} AND NOT EXISTS (
     SELECT 1 FROM pool_creation_claims WHERE pool_id = $poolId AND expires_at > {{now}})`, { ...args, ...prefix });
@@ -854,13 +856,13 @@ export async function createPool(
       claimed ? guard("pool-creation-claim-lost", `EXISTS (SELECT 1 FROM pool_creation_claims
         WHERE pool_id = $poolId AND owner = $owner AND expires_at > {{now}})`, claimArgs) : noClaim,
       {
-        sql: `INSERT INTO pools (pool_id, org_slug, cluster_id, queue_id, queue_key, region, registry_id,
+        sql: `INSERT INTO pools (pool_id, routing_backend, org_slug, cluster_id, queue_id, queue_key, region, registry_id,
             name_pattern, encrypted_agent_token, desired_version, image_variant, image_namespace, image_name, image_digest,
             runner_resources_json, extra_containers_json, volumes_json, remote_builder_json)
-          VALUES ($poolId, $org, $cluster, $queueId, $queueKey, $region, $registry, $pattern, $token,
+          VALUES ($poolId, $routing, $org, $cluster, $queueId, $queueKey, $region, $registry, $pattern, $token,
             $version, $imageVariant, $namespace, $name, $digest, $runnerResources, $extraContainers, $volumes, $remoteBuilder)`,
         args: {
-          ...args, $org: pool.orgSlug, $cluster: pool.clusterId, $queueId: pool.queueId,
+          ...args, $routing: pool.routingBackend ?? "buildkite", $org: pool.orgSlug, $cluster: pool.clusterId, $queueId: pool.queueId,
           $queueKey: pool.queueKey, $region: pool.region, $registry: pool.registryId,
           $pattern: pool.namePattern, $token: token, $version: pool.desiredVersion,
           $imageVariant: pool.imageVariant ?? null,
@@ -897,7 +899,7 @@ export async function createPool(
 
 export async function readPoolConfiguration(store: BatchRunner, poolId: string) {
   const [rows] = await store.runBatch([{
-    sql: `SELECT revision, cluster_id AS clusterId, queue_id AS queueId, queue_key AS queueKey,
+    sql: `SELECT revision, routing_backend AS routingBackend, cluster_id AS clusterId, queue_id AS queueId, queue_key AS queueKey,
       name_pattern AS namePattern, region, image_variant AS imageVariant, runner_resources_json AS runnerResourcesJson,
       extra_containers_json AS extraContainersJson, volumes_json AS volumesJson,
       remote_builder_json AS remoteBuilderJson
@@ -909,7 +911,9 @@ export async function readPoolConfiguration(store: BatchRunner, poolId: string) 
   const { revision, imageVariant, runnerResourcesJson, extraContainersJson, volumesJson, remoteBuilderJson, ...configuration } = row;
   return {
     ...configuration, revision: integer(revision),
-    clusterId: text(configuration.clusterId), queueId: text(configuration.queueId), queueKey: text(configuration.queueKey),
+    routingBackend: configuration.routingBackend as RoutingBackendId,
+    clusterId: optionalText(configuration.clusterId), queueId: optionalText(configuration.queueId),
+    queueKey: optionalText(configuration.queueKey),
     ...(isRunnerImageVariant(imageVariant) ? { imageVariant } : {}),
     ...(typeof runnerResourcesJson === "string" ? { runnerResources: parseStoredRunnerResources(runnerResourcesJson) } : {}),
     ...(typeof extraContainersJson === "string" ? { extraContainers: redactExtraContainers(JSON.parse(extraContainersJson) as PoolExtraContainer[]) } : {}),
@@ -944,6 +948,8 @@ export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
   actor: string;
   now: number;
   name?: { pattern: string; prefix: string };
+  routingBackend?: RoutingBackendId;
+  orgSlug?: string;
   queue?: { clusterId: string; queueId: string; queueKey: string };
   token?: Uint8Array;
   region?: string;
@@ -979,8 +985,12 @@ export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
       ...eligible,
       {
         sql: `UPDATE pools SET revision = revision + 1, name_pattern = coalesce($pattern, name_pattern),
-          cluster_id = coalesce($cluster, cluster_id), queue_id = coalesce($queue, queue_id),
-          queue_key = coalesce($queueKey, queue_key), encrypted_agent_token = coalesce($token, encrypted_agent_token),
+          routing_backend = coalesce($routing, routing_backend),
+          org_slug = CASE WHEN $routing = 'github' THEN NULL ELSE coalesce($org, org_slug) END,
+          cluster_id = CASE WHEN $routing = 'github' THEN NULL ELSE coalesce($cluster, cluster_id) END,
+          queue_id = CASE WHEN $routing = 'github' THEN NULL ELSE coalesce($queue, queue_id) END,
+          queue_key = CASE WHEN $routing = 'github' THEN NULL ELSE coalesce($queueKey, queue_key) END,
+          encrypted_agent_token = CASE WHEN $routing = 'github' THEN NULL ELSE coalesce($token, encrypted_agent_token) END,
           region = coalesce($region, region),
           image_variant = CASE WHEN $setImageVariant = 1 THEN $imageVariant ELSE image_variant END,
           runner_resources_json = coalesce($runnerResources, runner_resources_json),
@@ -988,7 +998,8 @@ export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
           volumes_json = CASE WHEN $setVolumes = 1 THEN $volumes ELSE volumes_json END,
           remote_builder_json = CASE WHEN $setRemoteBuilder = 1 THEN $remoteBuilder ELSE remote_builder_json END
           WHERE pool_id = $poolId`,
-        args: { ...args, $pattern: change.name?.pattern ?? null, $cluster: change.queue?.clusterId ?? null,
+        args: { ...args, $routing: change.routingBackend ?? null, $org: change.orgSlug ?? null,
+          $pattern: change.name?.pattern ?? null, $cluster: change.queue?.clusterId ?? null,
           $queue: change.queue?.queueId ?? null, $queueKey: change.queue?.queueKey ?? null,
           $token: change.token ?? null, $region: change.region ?? null,
           $setImageVariant: change.imageVariant !== undefined ? 1 : 0,
@@ -1007,7 +1018,7 @@ export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
           VALUES ($id, $poolId, $id, $id, $revision, 'pool-configuration', 0,
             $target, 'github', $actor, 'pool-configuration', 0, 'done', $now, $now, $now, $now)`,
         args: { ...args, $id: auditId, $revision: change.revision, $actor: change.actor, $now: change.now,
-          $target: JSON.stringify({ namePattern: change.name?.pattern, queue: change.queue, region: change.region,
+          $target: JSON.stringify({ namePattern: change.name?.pattern, routingBackend: change.routingBackend, queue: change.queue, region: change.region,
             ...(change.imageVariant !== undefined ? { imageVariant: change.imageVariant } : {}),
             runnerResources: change.runnerResources, extraContainers: redactExtraContainers(change.extraContainers), volumes: change.volumes,
             ...(change.remoteBuilder !== undefined
@@ -1039,7 +1050,8 @@ export async function archivePool(
         AND (finished_at IS NULL OR provider_effect_uncertain = 1))`, args),
       {
         sql: `UPDATE pools SET archived_at = $now, archived_by = $actor, revision = revision + 1,
-          encrypted_agent_token = X'00', remote_builder_json = NULL WHERE pool_id = $poolId`,
+          encrypted_agent_token = CASE WHEN routing_backend = 'github' THEN NULL ELSE X'00' END,
+          remote_builder_json = NULL WHERE pool_id = $poolId`,
         args: { ...args, $now: now, $actor: actorId },
       },
     ]);
