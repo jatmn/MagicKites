@@ -988,7 +988,8 @@ export function createJobs(
     },
     setRoute(route: Extract<DashboardRoute, { section: "jobs" }>) {
       const poolId = route.poolId ?? "";
-      if (selectedPoolId === poolId && historyQuery === route.historyQuery && build === route.build) return;
+      if (selectedPoolId === poolId && historyQuery === route.historyQuery &&
+          build?.source === route.build?.source && build?.id === route.build?.id) return;
       build = route.build;
       historyQuery = route.historyQuery;
       selectedPoolId = poolId;
