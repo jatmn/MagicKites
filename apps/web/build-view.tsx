@@ -81,6 +81,27 @@ function Waterfall({ job, origin, span }: { job: BuildRow; origin: number; span:
   </>;
 }
 
+function runnerContainers(fleet?: ContainerRow[]) {
+  const index = new Map<string, ContainerRow[]>();
+  for (const row of fleet ?? []) {
+    if (!/^runner(?:-[1-9]\d*)?$/.test(row.container.name)) continue;
+    const rows = index.get(row.runner.id);
+    if (rows) rows.push(row);
+    else index.set(row.runner.id, [row]);
+  }
+  return index;
+}
+
+function buildRunners(job: BuildRow, index: Map<string, ContainerRow[]>) {
+  const rows = job.runnerId ? index.get(job.runnerId)?.filter(row => row.pool.id === job.poolId) ?? [] : [];
+  const pod = job.telemetry?.podId;
+  if (pod) return rows.filter(row => row.pod.id === pod);
+  if (job.outcome !== "running") return rows;
+  const active = rows.filter(row => row.agent?.job?.id === job.id);
+  if (active.length) return active;
+  return job.agentId ? rows.filter(row => row.agent?.id === job.agentId) : rows;
+}
+
 const pageSize = 100;
 
 export function BuildReport({ build, report, timeline, runners, partial = false }: {
@@ -90,7 +111,7 @@ export function BuildReport({ build, report, timeline, runners, partial = false 
   const [offset, setOffset] = useState(0);
   const page = Math.min(offset, Math.max(0, Math.floor((rows.length - 1) / pageSize) * pageSize));
   const fleet = runners?.rows();
-  const byId = useMemo(() => new Map(fleet?.map(row => [row.runner.id, row])), [fleet]);
+  const byId = useMemo(() => runnerContainers(fleet), [fleet]);
   const first = rows[0];
   if (!first) return <p className="muted">No jobs found for this build in the pools you can view.</p>;
   const summary = (value: typeof wait) => <>
@@ -127,8 +148,8 @@ export function BuildReport({ build, report, timeline, runners, partial = false 
         </tr></thead>
         <tbody>{rows.slice(page, page + pageSize).map(job => {
           const url = safeExternalJobUrl(job.webUrl, build.source);
-          const match = job.runnerId ? byId.get(job.runnerId) : undefined;
-          const runner = match?.pool.id === job.poolId ? match : undefined;
+          const matches = buildRunners(job, byId);
+          const runner = matches[0];
           const label = job.label || job.id;
           return <tr key={job.id}>
             <td>{url ? <a href={url} target="_blank" rel="noopener noreferrer">{label}</a> : label}
@@ -136,15 +157,18 @@ export function BuildReport({ build, report, timeline, runners, partial = false 
               <small>{job.queuedAt === null ? "Queued time unknown" : <>Queued <LocalTime value={job.queuedAt} /></>}</small>
             </td>
             <td>{job.poolId}
-              <div>{runner && runners
+              <div>{runner && runners && matches.length === 1
                 ? <Button variant="ghost" onClick={() => runners.open(runner)}>{runner.worker}</Button>
-                : job.runnerId ? <details><summary>{job.runnerId}</summary>
-                  <small>Live details unavailable.</small>
+                : job.runnerId ? <details><summary>{job.runnerId}{matches.length > 1 && ` · ${matches.length} containers`}</summary>
+                  {runners && matches.length ? matches.map(row =>
+                    <Button key={row.key} variant="ghost" onClick={() => runners.open(row)}>
+                      {row.pod.id} · {row.container.name}
+                    </Button>) : <small>Live details unavailable.</small>}
                   {job.telemetry?.connectedAt != null && <small>
                     Connected <LocalTime value={job.telemetry.connectedAt} /> after {duration(job.telemetry.startupMs)}
                   </small>}
                   <a href={jobHistoryHref(new URLSearchParams({ pool: job.poolId, runner: job.runnerId }))}>Runner job history</a>
-                </details> : job.outcome === "waiting" ? "Unassigned" : "Runner unknown"}</div>
+                </details> : job.outcome === "waiting" ? "Unassigned" : job.runnerName ?? job.agentName ?? "Runner unknown"}</div>
               <small>{job.sizeLabel ?? (runner && !job.telemetry ? runnerSizeLabel(runner) : "Size unknown")}</small>
             </td>
             <td><Badge label={outcomes[job.outcome]} tone={tones[job.outcome]} />

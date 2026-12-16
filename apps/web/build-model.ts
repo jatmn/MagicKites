@@ -10,6 +10,9 @@ interface Attempt {
   buildNumber: number | null;
   poolId: string;
   runnerId: string | null;
+  agentId?: string | null;
+  agentName?: string | null;
+  runnerName?: string | null;
   sizeLabel: string | null;
   queuedAt: number | null;
   startedAt: number | null;

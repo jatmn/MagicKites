@@ -4,6 +4,7 @@ import type { BuildJob } from "../../packages/control/store/job-history.ts";
 import { buildReport } from "./build-model.ts";
 import { BuildReport, loadBuild } from "./build-view.tsx";
 import { buildHref, dashboardHref, parseDashboardRoute, type BuildRef } from "./dashboard-navigation.ts";
+import type { ContainerRow } from "./fleet-model.ts";
 import type { JobsResponse } from "./jobs-model.ts";
 
 const original = globalThis.fetch;
@@ -16,7 +17,7 @@ const job: BuildJob = {
   label: "Test", webUrl: "https://buildkite.com/acme/app/builds/42#attempt-1",
   runnerId: "runner-a", poolId: "pool-a", sizeLabel: "Small", outcome: "failed", exitStatus: 1,
   queuedAt: 0, startedAt: 2000, finishedAt: 10000, waitMs: 2000, durationMs: 8000,
-  connectedAt: 1500, startupMs: 1000, checkoutMs: 250, artifactMs: 750,
+  podId: "pod-a", connectedAt: 1500, startupMs: 1000, checkoutMs: 250, artifactMs: 750,
 };
 const parallel: BuildJob = {
   ...job, id: "other-job", poolId: "pool-b", runnerId: "runner-b", outcome: "passed",
@@ -52,6 +53,29 @@ test("parallel pools share a waterfall origin, registration is nested, totals co
   }
 });
 
+function runnerRow(pod: string, name: string, pool = job.poolId) {
+  return {
+    key: [pool, pod, name].join("/"), worker: pod + "-" + name, runner: { id: job.runnerId, sizeLabel: "Small" },
+    pool: { id: pool }, pod: { id: pod }, container: { name }, agent: { id: pod, job: { id: pod + "-job" } },
+  } as ContainerRow;
+}
+
+test("runner links respect the recorded pod, exclude sidecars and offer a choice for packed runners", () => {
+  const rows = [runnerRow("pod-a", "runner-1"), runnerRow("pod-a", "cache"),
+    runnerRow("pod-b", "runner"), runnerRow("pod-a", "runner", "other-pool")];
+  const render = (attempt: BuildJob) => renderToStaticMarkup(<BuildReport build={build} timeline
+    report={buildReport(build, [attempt])} runners={{ rows: () => rows, open() {} }} />);
+  expect(render(job)).toContain("pod-a-runner-1");
+  expect(render({ ...job, podId: "retired" })).toContain("Runner job history");
+  rows.push(runnerRow("pod-a", "runner-2"));
+  const packed = render(job);
+  expect(packed).toContain("2 containers");
+  expect(packed).toContain("pod-a · runner-1");
+  expect(packed).toContain("pod-a · runner-2");
+  expect(packed).not.toContain("cache");
+  expect(packed).not.toContain("pod-b");
+});
+
 test("retries remain distinct and take precedence over stale live data while waiting and running use snapshot time", () => {
   const base = {
     id: job.id, poolId: job.poolId, poolName: "A", queue: null, repository: null, webUrl: null,
@@ -69,6 +93,15 @@ test("retries remain distinct and take precedence over stale live data while wai
       waitingReason: "Starting a runner", waitSeconds: 5 }],
     recentFailed: [],
   };
+  const running = buildReport(build, [], {
+    ...snapshot, waiting: [], running: [{ ...live, id: "pod-a-job" }, { ...live, id: "retry", agentId: "pod-b" },
+      { ...live, id: "unmapped", runnerId: null, runnerName: null, agentName: "Known agent" }],
+  });
+  const html = renderToStaticMarkup(<BuildReport build={build} timeline={false} report={running}
+    runners={{ rows: () => [runnerRow("pod-a", "runner"), runnerRow("pod-b", "runner")], open() {} }} />);
+  expect(html).toContain("pod-a-runner");
+  expect(html).toContain("pod-b-runner");
+  expect(html).toContain("Known agent");
   const report = buildReport(build, [job], snapshot);
   expect(report.rows.map(row => row.id)).toEqual([job.id, "retry", "waiting"]);
   expect(report.rows[0]?.outcome).toBe("failed");

@@ -1065,9 +1065,9 @@ test("build detail joins only the same job, runner and pool and scopes every att
   for (const query of ["source=github", "build=run", "source=other&build=run", "source=github&build=run&state=failed"]) {
     expect((await get("/v1/jobs/build?" + query, 100)).status).toBe(400);
   }
-  const first = { id: runningJobId, checkoutMs: 250, artifactMs: 1000, connectedAt: 3000, startupMs: 1500 };
+  const first = { id: runningJobId, podId: "one", checkoutMs: 250, artifactMs: 1000, connectedAt: 3000, startupMs: 1500 };
   expect(await (await get(path, 100)).json()).toMatchObject({
-    jobs: [{ id: "retry", checkoutMs: null, artifactMs: null, connectedAt: null, startupMs: null }, first], next: null,
+    jobs: [{ id: "retry", podId: null, checkoutMs: null, artifactMs: null, connectedAt: null, startupMs: null }, first], next: null,
   });
   for (const cursor of ["", "&before=12000:retry"]) {
     expect(await (await get(path + cursor, 200)).json()).toMatchObject({ jobs: [first], access: { pools: ["pool-a"] } });

@@ -25,6 +25,7 @@ export interface FinishedJob {
 }
 
 export interface BuildJob extends FinishedJob {
+  podId: string | null;
   checkoutMs: number | null;
   artifactMs: number | null;
   connectedAt: number | null;
@@ -102,7 +103,7 @@ export async function readJobHistory(
   // Bound the page before looking up optional runner telemetry. A job ID alone
   // cannot identify the reporting runner or authorize its resource data.
   const sql = includePhases ? `SELECT page.*,
-      j.checkout_seconds * 1000 AS checkoutMs, j.artifact_seconds * 1000 AS artifactMs,
+      j.pod_id AS podId, j.checkout_seconds * 1000 AS checkoutMs, j.artifact_seconds * 1000 AS artifactMs,
       r.connected_at AS connectedAt, r.duration_ms AS startupMs
     FROM (${page}) AS page
     LEFT JOIN job_resources j ON j.job_id = page.id AND j.runner_id = page.runnerId AND j.pool_id = page.poolId
