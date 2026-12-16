@@ -754,7 +754,7 @@ const RunnerRow = memo(function RunnerRow({ row, open }: { row: ContainerRow; op
       </small>
     </td>
     <td>
-      <span className="runner-size">{size === "No limit" ? "Bunny maximum" : size}</span>
+      <span className="runner-size">{size}</span>
       {enforcement && <small>Limits: {enforcement.status === "unverified" ? "Awaiting limit report"
         : <Badge label={enforcement.label} tone={enforcement.tone} title={enforcement.title} />}</small>}
     </td>

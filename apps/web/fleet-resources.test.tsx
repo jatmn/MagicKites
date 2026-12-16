@@ -850,6 +850,8 @@ test("FleetTotals & CommandStrip display partial configured-limit coverage, canc
   expect(configuredDetail).toContain("4 GB / 8 GB (50%)");
   expect(configuredDetail).not.toContain("Bunny maximum");
 
+  const byMaximum = selectRows(rows, { ...initialRunnerTableState.filter, size: "Bunny maximum" }, "worker", "ascending");
+  expect(byMaximum.map(row => row.runner.id)).toEqual(["r2"]);
   const unconfiguredDetail = renderToStaticMarkup(<RunnerDetail row={rows[1]!} viewLogs={false} />);
   expect(unconfiguredDetail).toContain("CPU used / limit");
   expect(unconfiguredDetail).toContain("Memory used / limit");
