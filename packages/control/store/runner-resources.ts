@@ -1269,11 +1269,18 @@ export function validatePoolResources(
   },
   ceiling: PodResourceCeiling = defaultPodResourceCeiling,
 ): PodLayoutIssue[] {
-  const issues = validatePodLayout({
-    runnerLimits: input.runnerResources?.limits,
-    extraContainers: input.extraContainers,
-    volumes: input.volumes,
-  }, ceiling);
+  const issues = validatePodLayout(
+    {
+      ...(input.runnerResources?.limits !== undefined
+        ? { runnerLimits: input.runnerResources.limits }
+        : {}),
+      ...(input.extraContainers !== undefined
+        ? { extraContainers: input.extraContainers }
+        : {}),
+      ...(input.volumes !== undefined ? { volumes: input.volumes } : {}),
+    },
+    ceiling,
+  );
 
   const maxRunnersPerPod = input.runnerResources?.maxRunnersPerPod;
   if (maxRunnersPerPod !== undefined &&
@@ -1287,11 +1294,16 @@ export function validatePoolResources(
 
   for (const override of input.runnerResources?.overrides ?? []) {
     const resolved = resolveRunnerLimits(input.runnerResources, override.slot);
-    const overrideIssues = validatePodLayout({
-      runnerLimits: resolved,
-      extraContainers: input.extraContainers,
-      volumes: [],
-    }, ceiling);
+    const overrideIssues = validatePodLayout(
+      {
+        runnerLimits: resolved,
+        ...(input.extraContainers !== undefined
+          ? { extraContainers: input.extraContainers }
+          : {}),
+        volumes: [],
+      },
+      ceiling,
+    );
     for (const issue of overrideIssues) {
       if (issue.field.startsWith("extraContainers") && issues.some((existing) => existing.code === issue.code && existing.message === issue.message)) {
         continue;

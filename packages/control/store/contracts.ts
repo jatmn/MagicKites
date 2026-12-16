@@ -507,16 +507,60 @@ export function assemblePools(
   pools: readonly PoolRecordRow[],
   runners: readonly (RunnerRecordRow)[],
 ): PoolRecord[] {
-  const byPool = new Map(pools.map(({ imageVariant, powerOff, runnerResourcesJson, extraContainersJson, volumesJson, remoteBuilderJson, ...pool }) => [pool.poolId, {
-    ...pool, ...(isRunnerImageVariant(imageVariant) ? { imageVariant } : {}),
-    ...(powerOff === 1 ? { powerOff: true as const } : {}),
-    ...(runnerResourcesJson ? { runnerResources: parseStoredRunnerResources(runnerResourcesJson) } : {}),
-    ...(extraContainersJson ? { extraContainers: redactExtraContainers(JSON.parse(extraContainersJson) as PoolExtraContainer[]) } : {}),
-    ...(volumesJson ? { volumes: JSON.parse(volumesJson) as PoolVolume[] } : {}),
-    ...(remoteBuilderJson ? { remoteBuilder: redactRemoteBuilder(JSON.parse(remoteBuilderJson) as PoolRemoteBuilder) } : {}),
-    runners: [] as RunnerRecord[],
-  }]));
-  for (const { poolId, upgradeRegistrationTimedOut, resourceLimitsJson, sizeLabel, releaseVersion, ...runner } of runners) {
+  const byPool = new Map(
+    pools.map(
+      ({
+        imageVariant,
+        powerOff,
+        runnerResourcesJson,
+        extraContainersJson,
+        volumesJson,
+        remoteBuilderJson,
+        ...pool
+      }) => [
+        pool.poolId,
+        {
+          ...pool,
+          ...(isRunnerImageVariant(imageVariant) ? { imageVariant } : {}),
+          ...(powerOff === 1 ? { powerOff: true as const } : {}),
+          ...(runnerResourcesJson
+            ? {
+                runnerResources:
+                  parseStoredRunnerResources(runnerResourcesJson),
+              }
+            : {}),
+          ...(extraContainersJson
+            ? (() => {
+                const extraContainers = redactExtraContainers(
+                  JSON.parse(extraContainersJson) as PoolExtraContainer[],
+                );
+                return extraContainers ? { extraContainers } : {};
+              })()
+            : {}),
+          ...(volumesJson
+            ? { volumes: JSON.parse(volumesJson) as PoolVolume[] }
+            : {}),
+          ...(remoteBuilderJson
+            ? (() => {
+                const remoteBuilder = redactRemoteBuilder(
+                  JSON.parse(remoteBuilderJson) as PoolRemoteBuilder,
+                );
+                return remoteBuilder ? { remoteBuilder } : {};
+              })()
+            : {}),
+          runners: [] as RunnerRecord[],
+        },
+      ],
+    ),
+  );
+  for (const {
+    poolId,
+    upgradeRegistrationTimedOut,
+    resourceLimitsJson,
+    sizeLabel,
+    releaseVersion,
+    ...runner
+  } of runners) {
     byPool.get(poolId)?.runners.push({
       ...runner,
       ...(releaseVersion ? { releaseVersion } : {}),

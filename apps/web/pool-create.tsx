@@ -84,10 +84,26 @@ async function setupRead<T>(path: string, signal?: AbortSignal): Promise<T> {
   return await response.json() as T;
 }
 
-function CreateField({ name, hint, error, choices, value, onChange, onBlur, ...input }: Omit<ComponentProps<"input">, "name" | "onChange" | "onBlur"> & {
-  name: FieldName; hint?: string; error?: string; choices?: readonly Choice[];
-  onChange?: (event: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => void;
-  onBlur?: (event: FocusEvent<HTMLInputElement | HTMLSelectElement>) => void;
+function CreateField({
+  name,
+  hint,
+  error,
+  choices,
+  value,
+  onChange,
+  onBlur,
+  ...input
+}: Omit<ComponentProps<"input">, "name" | "onChange" | "onBlur"> & {
+  name: FieldName;
+  hint?: string | undefined;
+  error?: string | undefined;
+  choices?: readonly Choice[] | undefined;
+  onChange?:
+    | ((event: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => void)
+    | undefined;
+  onBlur?:
+    | ((event: FocusEvent<HTMLInputElement | HTMLSelectElement>) => void)
+    | undefined;
 }) {
   const id = `create-pool-${name}`;
   const description = [hint && `${id}-hint`, error && `${id}-error`].filter(Boolean).join(" ");
@@ -121,12 +137,12 @@ export function SearchablePicker({
   placeholder: string;
   loadingPlaceholder: string;
   emptyMessage: string;
-  hint?: string;
-  error?: string;
+  hint?: string | undefined;
+  error?: string | undefined;
   onSelect: (value: string) => void;
-  onQueryChange?: (query: string) => void;
-  onRetry?: () => void;
-  onBlurValidate?: () => void;
+  onQueryChange?: ((query: string) => void) | undefined;
+  onRetry?: (() => void) | undefined;
+  onBlurValidate?: (() => void) | undefined;
 }) {
   const id = `create-pool-${name}`;
   const listboxId = `${id}-listbox`;
@@ -788,12 +804,24 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
     const remoteBuilder = buildRemoteBuilderPayload(remoteBuilderDraft);
     const packingCheck = planRunnerPacking({
       runnerCount: maxRunners,
-      cpuMillis: limits.cpuMillis,
-      memoryMiB: limits.memoryMiB,
-      extraContainers: extraContainers.map(({ name, cpuMillis, memoryMiB }) => ({ name, cpuMillis, memoryMiB })),
+      ...(limits.cpuMillis !== undefined
+        ? { cpuMillis: limits.cpuMillis }
+        : {}),
+      ...(limits.memoryMiB !== undefined
+        ? { memoryMiB: limits.memoryMiB }
+        : {}),
+      extraContainers: extraContainers.map(
+        ({ name, cpuMillis, memoryMiB }) => ({ name, cpuMillis, memoryMiB }),
+      ),
       region: trimmedRegion,
-      maxRunnersPerPod: parsedGroupCap.value,
-      limits: podPackingLimitsFromCeiling(podCeiling, choices?.maxReplicasPerAppPerRegion ?? defaultMaxReplicasPerAppPerRegion),
+      ...(parsedGroupCap.value !== undefined
+        ? { maxRunnersPerPod: parsedGroupCap.value }
+        : {}),
+      limits: podPackingLimitsFromCeiling(
+        podCeiling,
+        choices?.maxReplicasPerAppPerRegion ??
+          defaultMaxReplicasPerAppPerRegion,
+      ),
     });
     if (!packingCheck.ok) {
       setStatus(packingCheck.message);

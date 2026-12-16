@@ -221,11 +221,14 @@ export function readConfig(environment: Record<string, string | undefined>): Man
   }
 
   if (missing.length || invalid.length || !grants) throw new ConfigError(missing, invalid);
+  const bunnyCnameTarget = value("BUNNY_CNAME_TARGET").toLowerCase();
+  const webhookSecret = value("BK_BUNNY_WEBHOOK_SECRET");
+  const upgradeSmokePipeline = value("BK_BUNNY_UPGRADE_SMOKE_PIPELINE");
   return {
     publicUrl: new URL(value("PUBLIC_URL")).origin,
     extraHosts,
     ...(runnerHttpsProxyIps.length ? { runnerHttpsProxyIps } : {}),
-    bunnyCnameTarget: value("BUNNY_CNAME_TARGET").toLowerCase() || undefined,
+    ...(bunnyCnameTarget ? { bunnyCnameTarget } : {}),
     port,
     githubClientId: value("GITHUB_CLIENT_ID"),
     githubClientSecret: value("GITHUB_CLIENT_SECRET"),
@@ -235,10 +238,12 @@ export function readConfig(environment: Record<string, string | undefined>): Man
     secretsKey: value("SECRETS_KEY"),
     grants,
     bunnyApiKey: value("BUNNY_API_KEY"),
-    ...(dns || pull ? { bunnyZones: { dns, pull } } : {}),
+    ...(dns || pull
+      ? { bunnyZones: { ...(dns ? { dns } : {}), ...(pull ? { pull } : {}) } }
+      : {}),
     buildkiteApiToken: value("BUILDKITE_API_TOKEN"),
     buildkiteOrg: value("BUILDKITE_ORG"),
-    webhookSecret: value("BK_BUNNY_WEBHOOK_SECRET") || undefined,
+    ...(webhookSecret ? { webhookSecret } : {}),
     databaseUrl: value("BUNNY_DATABASE_URL"),
     databaseAuthToken: value("BUNNY_DATABASE_AUTH_TOKEN"),
     writesEnabled: value("BK_BUNNY_WRITES") === "on",
@@ -253,6 +258,6 @@ export function readConfig(environment: Record<string, string | undefined>): Man
     managerRelease: environment.BK_BUNNY_MANAGER_RELEASE?.trim() || "dev",
     ...(releaseRegistryId ? { releaseRegistryId } : {}),
     ...(runnerImageVariants ? { runnerImageVariants } : {}),
-    upgradeSmokePipeline: value("BK_BUNNY_UPGRADE_SMOKE_PIPELINE") || undefined,
+    ...(upgradeSmokePipeline ? { upgradeSmokePipeline } : {}),
   };
 }

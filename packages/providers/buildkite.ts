@@ -424,7 +424,18 @@ function parseLiveJob(
   const retriedInJobUrl = retriedInJobId && build.webUrl ? `${build.webUrl}#${retriedInJobId}` : null;
   const queuedAt = parseOptionalTimestampMs(job.runnable_at) ?? parseOptionalTimestampMs(job.created_at);
   const startedAt = parseOptionalTimestampMs(job.started_at);
-  const finishedAt = parseOptionalTimestampMs(job.finished_at) ?? (state === "canceled" ? parseOptionalTimestampMs(job.canceled_at) : null);
+  const finishedAt =
+    parseOptionalTimestampMs(job.finished_at) ??
+    (state === "canceled" ? parseOptionalTimestampMs(job.canceled_at) : null);
+
+  const acquisitionOrder =
+    job.state === "scheduled" &&
+    Array.isArray(job.agent_query_rules) &&
+    rules.length === job.agent_query_rules.length &&
+    (rules.length === 0 ||
+      (rules.length === 1 && /^queue=[^*?]+$/.test(rules[0]!)))
+      ? receiptOrder
+      : undefined;
 
   return {
     id,
@@ -439,9 +450,7 @@ function parseLiveJob(
     webUrl,
     queue: extractQueueFromRules(rules),
     agentQueryRules: rules,
-    acquisitionOrder: job.state === "scheduled" && Array.isArray(job.agent_query_rules)
-      && rules.length === job.agent_query_rules.length && (rules.length === 0 ||
-        (rules.length === 1 && /^queue=[^*?]+$/.test(rules[0]!))) ? receiptOrder : undefined,
+    ...(acquisitionOrder !== undefined ? { acquisitionOrder } : {}),
     priority,
     queuedAt,
     startedAt,
@@ -490,8 +499,12 @@ function nextPage(link: string | null, request: URL, currentPage: number): numbe
   // Commas in URI targets or quoted parameters are part of the same link.
   const links = link.matchAll(/(?:^|,)\s*<([^>]*)>((?:[^",]|"(?:[^"\\]|\\.)*")*)/g);
   for (const [, href, parameters] of links) {
-    const attributes = parameters.matchAll(/;\s*([^\s=;]+)(?:\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s;]+)))?/g);
-    const rel = [...attributes].find(([, name]) => name.toLowerCase() === "rel");
+    const attributes = (parameters ?? "").matchAll(
+      /;\s*([^\s=;]+)(?:\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s;]+)))?/g,
+    );
+    const rel = [...attributes].find(
+      ([, name]) => name?.toLowerCase() === "rel",
+    );
     const relations = rel?.[2]?.replace(/\\(.)/g, "$1") ?? rel?.[3];
     if (!relations?.toLowerCase().split(/\s+/).includes("next")) continue;
     if (nextHref !== undefined) throw new ProviderError("invalid-response");
@@ -804,8 +817,12 @@ export class BuildkiteReadClient {
       let nextHref: string | undefined;
       const links = link.matchAll(/(?:^|,)\s*<([^>]*)>((?:[^",]|"(?:[^"\\]|\\.)*")*)/g);
       for (const [, href, parameters] of links) {
-        const attributes = parameters.matchAll(/;\s*([^\s=;]+)(?:\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s;]+)))?/g);
-        const rel = [...attributes].find(([, name]) => name.toLowerCase() === "rel");
+        const attributes = (parameters ?? "").matchAll(
+          /;\s*([^\s=;]+)(?:\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s;]+)))?/g,
+        );
+        const rel = [...attributes].find(
+          ([, name]) => name?.toLowerCase() === "rel",
+        );
         const relations = rel?.[2]?.replace(/\\(.)/g, "$1") ?? rel?.[3];
         if (!relations?.toLowerCase().split(/\s+/).includes("next")) continue;
         if (nextHref !== undefined) throw new ProviderError("invalid-response");
@@ -1638,13 +1655,20 @@ export class BuildkiteWriteClient {
     const failed: Array<{ jobId: string; error: string }> = [];
     for (const jobId of uniqueIds) {
       try {
-        retried.push(await this.retryJob({
-          pipelineSlug: request.pipelineSlug,
-          buildNumber: request.buildNumber,
-          jobId,
-          priority: request.priority,
-          highPriority,
-        }, signal));
+        retried.push(
+          await this.retryJob(
+            {
+              pipelineSlug: request.pipelineSlug,
+              buildNumber: request.buildNumber,
+              jobId,
+              ...(request.priority !== undefined
+                ? { priority: request.priority }
+                : {}),
+              highPriority,
+            },
+            signal,
+          ),
+        );
       } catch (error) {
         failed.push({
           jobId,

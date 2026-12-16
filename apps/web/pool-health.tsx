@@ -78,8 +78,18 @@ function Spark({ buckets, bins, wait = false }: { buckets: PoolHealth["buckets"]
 
 const points = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1, signDisplay: "exceptZero" });
 
-export const PoolHealthRow = memo(function PoolHealthRow({ poolId, period, health, bins, status }: {
-  poolId: string; period: FleetPeriod; health?: PoolHealth; bins?: number; status: string;
+export const PoolHealthRow = memo(function PoolHealthRow({
+  poolId,
+  period,
+  health,
+  bins,
+  status,
+}: {
+  poolId: string;
+  period: FleetPeriod;
+  health?: PoolHealth | undefined;
+  bins?: number | undefined;
+  status: string;
 }) {
   if (!bins || !health) return <p className="pool-health-note muted">{!bins ? status : `No finished jobs recorded in the last ${period}`}</p>;
   const href = dashboardHref({ section: "history", tab: "jobs", poolId, period });

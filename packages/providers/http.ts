@@ -80,9 +80,9 @@ export function providerErrorKind(error: unknown): ProviderErrorKind | "unexpect
 interface ReadOptions {
   url: URL;
   fetch: ProviderFetch;
-  meter?: ReturnType<ApiMeter>;
+  meter?: ReturnType<ApiMeter> | undefined;
   headers: HeadersInit;
-  signal?: AbortSignal;
+  signal?: AbortSignal | undefined;
   successStatus?: number;
   /** Status-only permission probes must not parse sensitive or unbounded response bodies. */
   discardBody?: boolean;
@@ -205,7 +205,7 @@ export async function readProviderResponse(options: ReadOptions): Promise<{ data
         method,
         redirect: "error",
         headers,
-        body,
+        ...(body !== undefined ? { body } : {}),
         signal,
       });
       if (options.successStatus === undefined ? response.ok : response.status === options.successStatus) {
@@ -295,12 +295,12 @@ interface WriteOptions {
   url: URL;
   method: "POST" | "PUT" | "DELETE";
   fetch: ProviderFetch;
-  meter?: ReturnType<ApiMeter>;
+  meter?: ReturnType<ApiMeter> | undefined;
   headers: HeadersInit;
   body?: unknown;
-  signal?: AbortSignal;
+  signal?: AbortSignal | undefined;
   /** Override the default 10s mutation deadline (primarily for tests). */
-  timeoutMs?: number;
+  timeoutMs?: number | undefined;
   /** Map provider-specific statuses, such as a quota response, before the defaults. */
   classify?: (status: number) => ProviderErrorKind | undefined;
   /** Extract safe details and check whether the error indicates the write may have applied. */
@@ -378,7 +378,7 @@ export async function sendProviderWrite(options: WriteOptions): Promise<{ status
       // replying. A fresh connection keeps each write to one attempt.
       keepalive: false,
       headers,
-      body,
+      ...(body !== undefined ? { body } : {}),
       signal,
     });
   } catch {

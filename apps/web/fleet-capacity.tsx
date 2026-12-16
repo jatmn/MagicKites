@@ -7,7 +7,6 @@ import { fetchJson, queries } from "./queries.ts";
 import { failure, send, type EditorSession } from "./settings.ts";
 import { CardTitle } from "./ui/card.tsx";
 import { ActionButton, IconButton } from "./ui/icon-button.tsx";
-import { InfoTip } from "./ui/info-tip.tsx";
 
 import type {
   BunnyPermissionCheck as BunnyPermissionCheckView, BunnyPermissionsReport as BunnyPermissionsReportView,
@@ -344,7 +343,12 @@ export function createFleetCapacity(container: HTMLElement, options?: FleetCapac
         return;
       }
       if (policy && !obsolete && editing()) {
-        policy = { ...policy, bunnyPermissions: next.bunnyPermissions, domains: next.domains };
+        const { domains: _previousDomains, ...rest } = policy;
+        policy = {
+          ...rest,
+          bunnyPermissions: next.bunnyPermissions,
+          ...(next.domains !== undefined ? { domains: next.domains } : {}),
+        };
       } else {
         policy = next;
         formKey++;
@@ -402,7 +406,16 @@ export function createFleetCapacity(container: HTMLElement, options?: FleetCapac
     if (preserveDraft && policy && !obsolete && editing()) {
       const permissionsChanged = JSON.stringify(policy.bunnyPermissions ?? null) !== JSON.stringify(next.bunnyPermissions ?? null);
       const domainsChanged = JSON.stringify(policy.domains) !== JSON.stringify(next.domains);
-      if (permissionsChanged || domainsChanged) policy = { ...policy, bunnyPermissions: next.bunnyPermissions, domains: next.domains };
+      if (permissionsChanged || domainsChanged) {
+        const { bunnyPermissions: _bp, domains: _d, ...rest } = policy;
+        policy = {
+          ...rest,
+          ...(next.bunnyPermissions !== undefined
+            ? { bunnyPermissions: next.bunnyPermissions }
+            : {}),
+          ...(next.domains !== undefined ? { domains: next.domains } : {}),
+        };
+      }
       const snapshotChanged = prevSnapshot?.inFlightRunners !== fleetSnapshot?.inFlightRunners
         || prevSnapshot?.observedRunners !== fleetSnapshot?.observedRunners
         || (prevSnapshot === null) !== (fleetSnapshot === null);

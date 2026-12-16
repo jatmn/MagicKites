@@ -422,7 +422,15 @@ export async function readAlertFacts(
     ? (options.databaseBytes ?? null)
     : await readDatabaseBytes(store);
   return {
-    apiPressure: pressure?.map(row => ({ provider: String(row.provider), api: String(row.api), scope: String(row.scope) })),
+    ...(pressure
+      ? {
+          apiPressure: pressure.map((row) => ({
+            provider: String(row.provider),
+            api: String(row.api),
+            scope: String(row.scope),
+          })),
+        }
+      : {}),
     githubStale: Number(github![0]?.stale ?? 0),
     heartbeatAt: heartbeat === null || heartbeat === undefined ? null : Number(heartbeat),
     overdue: overdue!.map((row) => ({ id: String(row.id), poolId: String(row.poolId), kind: String(row.kind), deadline: Number(row.deadline) })),

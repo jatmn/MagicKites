@@ -104,8 +104,18 @@ function buildRunners(job: BuildRow, index: Map<string, ContainerRow[]>) {
 
 const pageSize = 100;
 
-export function BuildReport({ build, report, timeline, runners, partial = false }: {
-  build: BuildRef; report: ReturnType<typeof buildReport>; timeline: boolean; runners?: RunnerLookup; partial?: boolean;
+export function BuildReport({
+  build,
+  report,
+  timeline,
+  runners,
+  partial = false,
+}: {
+  build: BuildRef;
+  report: ReturnType<typeof buildReport>;
+  timeline: boolean;
+  runners?: RunnerLookup | undefined;
+  partial?: boolean | undefined;
 }) {
   const { rows, origin, span, elapsed, wait, run, active } = report;
   const [offset, setOffset] = useState(0);
@@ -187,8 +197,16 @@ export function BuildReport({ build, report, timeline, runners, partial = false 
   </>;
 }
 
-export function BuildView({ build, access, snapshot, runners }: {
-  build: BuildRef; access: Access; snapshot?: JobsResponse; runners?: RunnerLookup;
+export function BuildView({
+  build,
+  access,
+  snapshot,
+  runners,
+}: {
+  build: BuildRef;
+  access: Access;
+  snapshot?: JobsResponse | undefined;
+  runners?: RunnerLookup | undefined;
 }) {
   const [timeline, setTimeline] = useState(false);
   const live = snapshot && snapshot.queueReadable !== false && sameJobsAccess(snapshot.access, access) ? snapshot : undefined;

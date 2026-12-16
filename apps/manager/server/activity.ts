@@ -269,7 +269,7 @@ export function computeAlerts(input: {
       kind: "inventory-startup-failed",
       severity: "warning",
       link: "#/settings",
-      technicalDetail: technicalDetail || undefined,
+      ...(technicalDetail ? { technicalDetail } : {}),
       eventFingerprint: `${kind}:${status ?? ""}:${providerCode ?? ""}`,
       message: `MagicKites couldn't list your Bunny apps: ${cause}`,
     });
@@ -430,7 +430,7 @@ export function computeAlerts(input: {
         key: stableAlertKey(["budget-hold", scopeTarget]),
         kind: "budget-hold",
         severity: "critical",
-        poolId,
+        ...(poolId !== undefined ? { poolId } : {}),
         ...poolInfo(poolId),
         link: "#/usage/budgets",
         eventFingerprint: `hold:${budget.holdGeneration}:${budget.hold.mode}:${budget.hold.latchedAtMs}`,
@@ -438,16 +438,17 @@ export function computeAlerts(input: {
       });
     } else {
       const standing = describeBudget(budget, now);
-      if (standing.warning) alerts.push({
-        key: stableAlertKey(["budget-warning", scopeTarget]),
-        kind: "budget-warning",
-        severity: "warning",
-        poolId,
-        ...poolInfo(poolId),
-        link: "#/usage/budgets",
-        eventFingerprint: `warn:${budget.policy.revision}:${budget.usage?.periodStartMs ?? 0}`,
-        message: `${name} has passed its warning level.`,
-      });
+      if (standing.warning)
+        alerts.push({
+          key: stableAlertKey(["budget-warning", scopeTarget]),
+          kind: "budget-warning",
+          severity: "warning",
+          ...(poolId !== undefined ? { poolId } : {}),
+          ...poolInfo(poolId),
+          link: "#/usage/budgets",
+          eventFingerprint: `warn:${budget.policy.revision}:${budget.usage?.periodStartMs ?? 0}`,
+          message: `${name} has passed its warning level.`,
+        });
       // An enforcing budget without current usage stops new runners; that's worth knowing before anyone wonders why.
       const enforcing = budget.policy.mode !== "warn" && budget.policy.limitMicrodollars !== null;
       if (enforcing && standing.usageStatus !== "fresh") {
@@ -455,7 +456,7 @@ export function computeAlerts(input: {
           key: stableAlertKey(["budget-usage-stale", scopeTarget]),
           kind: "budget-usage-stale",
           severity: "warning",
-          poolId,
+          ...(poolId !== undefined ? { poolId } : {}),
           ...poolInfo(poolId),
           link: "#/usage/budgets",
           eventFingerprint: `stale:${standing.usageStatus}:${budget.usage?.coveredThroughMs ?? 0}`,
@@ -471,11 +472,21 @@ export function computeAlerts(input: {
     const poolIdleOff = isPoolIdleOff(pool.id);
     const link = poolLink(pool.id);
     const poolLimitCeiling = input.podCeiling ?? defaultPodResourceCeiling;
-    const limitIssues = validatePoolResources({
-      runnerResources: pool.runnerResources ?? (pool.resourceLimits ? { limits: pool.resourceLimits, overrides: [] } : undefined),
-      extraContainers: pool.extraContainers,
-      volumes: pool.volumes,
-    }, poolLimitCeiling);
+    const runnerResources =
+      pool.runnerResources ??
+      (pool.resourceLimits
+        ? { limits: pool.resourceLimits, overrides: [] }
+        : undefined);
+    const limitIssues = validatePoolResources(
+      {
+        ...(runnerResources !== undefined ? { runnerResources } : {}),
+        ...(pool.extraContainers !== undefined
+          ? { extraContainers: pool.extraContainers }
+          : {}),
+        ...(pool.volumes !== undefined ? { volumes: pool.volumes } : {}),
+      },
+      poolLimitCeiling,
+    );
     if (limitIssues.length > 0) {
       alerts.push({
         key: stableAlertKey(["pod-limits-exceeded", pool.id]),
@@ -822,9 +833,19 @@ export function createActivityRoutes(options: ActivityRoutesOptions) {
       // The fleet budget covers every pool's spend, so only a caller with every pool sees it.
       const visible = budgets && [...(poolIds === "*" ? [budgets.fleet] : []), ...budgets.pools.values()];
       const computedAlerts = computeAlerts({
-        pools, facts: { ...rawFacts, databaseBytes }, budgets: visible, podCeiling, queueSummaries, now: time, collectionFailures,
-        inventoryStartupFailure: startupFailure,
-        statisticsPermissionMissing,
+        pools,
+        facts: { ...rawFacts, databaseBytes },
+        budgets: visible,
+        podCeiling,
+        queueSummaries,
+        now: time,
+        ...(collectionFailures !== undefined ? { collectionFailures } : {}),
+        ...(startupFailure !== undefined
+          ? { inventoryStartupFailure: startupFailure }
+          : {}),
+        ...(statisticsPermissionMissing !== undefined
+          ? { statisticsPermissionMissing }
+          : {}),
       });
       const technicalByKey = new Map(
         computedAlerts.filter((a) => a.technicalDetail).map((a) => [a.key, a.technicalDetail!]),
@@ -913,7 +934,13 @@ export function createActivityRoutes(options: ActivityRoutesOptions) {
     try {
       // Lines go straight to the caller: never stored, never written to the server's own log.
       const result = await options.bunny.getLogs(runner.appId, {
-        from: new Date(from), to: new Date(to), pod, container, search, limit, offset,
+        from: new Date(from),
+        to: new Date(to),
+        ...(pod !== undefined ? { pod } : {}),
+        ...(container !== undefined ? { container } : {}),
+        ...(search !== undefined ? { search } : {}),
+        limit,
+        offset,
       });
       return reply(result);
     } catch {

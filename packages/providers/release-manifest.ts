@@ -55,10 +55,12 @@ export function validRepository(value: unknown): value is string {
   if (typeof value !== "string" || value.length > 255) return false;
 
   const [authority, ...path] = value.split("/");
+  if (!authority) return false;
   const registry = /^(\[[0-9a-f:]+\]|[0-9a-z][0-9a-z.-]*)(?::([0-9]{1,5}))?$/.exec(authority);
   if (!registry || registry[0] !== authority || path.length === 0) return false;
 
   const [, host, port] = registry;
+  if (!host) return false;
   if (port && (Number(port) < 1 || Number(port) > 65535)) return false;
   if (host.startsWith("[")) {
     if (isIP(host.slice(1, -1)) !== 6) return false;

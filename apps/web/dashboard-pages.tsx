@@ -464,10 +464,15 @@ function poolNeedsAttention(pool: Pool): boolean {
 }
 
 export function PoolDirectory({ pools, settings, canViewSettings, power, canCreate = false, title, queueSummaries, period = "24h", onPeriodChange }: {
-  canViewSettings?: (pool: Pool) => boolean;
-  pools: readonly Pool[]; settings?: (pool: Pool) => void; power?: PowerControls; canCreate?: boolean; title?: string;
-  queueSummaries?: ReadonlyMap<string, PoolQueueSummaryView>;
-  period?: FleetPeriod; onPeriodChange?: (period: FleetPeriod) => void;
+  canViewSettings?: ((pool: Pool) => boolean) | undefined;
+  pools: readonly Pool[];
+  settings?: ((pool: Pool) => void) | undefined;
+  power?: PowerControls | undefined;
+  canCreate?: boolean;
+  title?: string | undefined;
+  queueSummaries?: ReadonlyMap<string, PoolQueueSummaryView> | undefined;
+  period?: FleetPeriod;
+  onPeriodChange?: ((period: FleetPeriod) => void) | undefined;
 }) {
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<HealthSort>("default");
@@ -634,7 +639,7 @@ export function PoolUnavailable({ status }: { status: string }) {
   </Card>;
 }
 
-export function SetupPage({ create }: { create?: () => void }) {
+export function SetupPage({ create }: { create?: (() => void) | undefined }) {
   return <Card className="setup-page" aria-labelledby="setup-action-heading">
     <CardTitle id="setup-action-heading">Create a pool</CardTitle>
     {create ? <>

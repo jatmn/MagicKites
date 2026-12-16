@@ -110,7 +110,9 @@ run_cleanup() {
     # 2. Remove job temp files under job_tmp_dir and owned files in /tmp
     # (never touching $state or agent-level files outside job_tmp_dir).
     clean_directory_contents "$job_tmp_dir" || _failed=1
-    mkdir -p -m 0700 -- "$job_tmp_dir" 2>/dev/null || true
+    if mkdir -p -- "$job_tmp_dir" 2>/dev/null; then
+        chmod 0700 -- "$job_tmp_dir" 2>/dev/null || true
+    fi
 
     if safe_dir "$sys_tmp_dir" && [ -d "$sys_tmp_dir" ] && [ ! -L "$sys_tmp_dir" ]; then
         _uid=$(id -u 2>/dev/null || printf '')

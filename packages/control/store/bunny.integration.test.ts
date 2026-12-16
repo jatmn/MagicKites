@@ -518,8 +518,14 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
   await expect(commitOperationStep(second, takeover, {
     ...runnerStep, expectedGeneration: 1, insertRunner: { ...runnerStep.insertRunner, runnerId: "second", slot: 2, plannedName: "engine-02" },
   })).rejects.toBeInstanceOf(GuardFailedError);
-  await expect(commitOperationStep(second, initialLease, { ...runnerStep, expectedGeneration: 1, insertRunner: undefined }))
-    .rejects.toMatchObject({ guard: "lease" });
+  const { insertRunner: _ignoredInsertRunner, ...runnerStepWithoutInsert } =
+    runnerStep;
+  await expect(
+    commitOperationStep(second, initialLease, {
+      ...runnerStepWithoutInsert,
+      expectedGeneration: 1,
+    }),
+  ).rejects.toMatchObject({ guard: "lease" });
   expect(await observer.prepare("SELECT runner_id, state FROM runners WHERE pool_id = 'pool-engine'").all())
     .toEqual([{ runner_id: "engine-runner", state: "creating" }]);
   expect((await loadEngineState(second, engineOperation.operationId))!.operation)

@@ -259,7 +259,11 @@ export function buildAnalyticsChartOptions({
     }
   }
 
-  const series: Options["series"] = hasData ? all.flatMap(({ from, lines, shift, prior }) => lines.map(({ id, label: seriesLabel, points }) => {
+  const series: Array<
+    BarSeriesOption | LineSeriesOption | ScatterSeriesOption
+  > = hasData
+    ? all.flatMap(({ from, lines, shift, prior }) =>
+        lines.map(({ id, label: seriesLabel, points }) => {
     const name = (duplicate.get(seriesLabel)!.size > 1 ? `${seriesLabel} (${id})` : seriesLabel) + (prior ? " (previous period)" : "");
     const samples = points.map(({ at, to, value, sourceFrom, sourceTo }) => {
       const start = Math.max(at, from);
@@ -271,7 +275,15 @@ export function buildAnalyticsChartOptions({
     if (stacked && id !== overlay && !isSpark) {
       return {
         ...item, type: "bar" as const, stack: prior ? "prior" : "current",
-        itemStyle: prior ? { color: "transparent", borderColor: color, borderWidth: 2 } : undefined,
+        ...(prior
+          ? {
+              itemStyle: {
+                color: "transparent",
+                borderColor: color,
+                borderWidth: 2,
+              },
+            }
+          : {}),
       };
     }
     if (nonNullCount <= 2 && id !== overlay) {
@@ -307,6 +319,10 @@ export function buildAnalyticsChartOptions({
     data: data.events.map((event) => ({ event, value: [event.at, 0], itemStyle: { color: palette.events[event.kind] } })),
   });
 
+  // ECharts merges yAxis options on reused instances, so clearing `min: 0` requires
+  // an explicit `min: undefined` own-property rather than omitting `min`.
+  const autoAxisMin = undefined as unknown as number;
+
   if (isSpark) {
     return {
       animation: false,
@@ -314,7 +330,11 @@ export function buildAnalyticsChartOptions({
       legend: { show: false },
       tooltip: { show: false },
       xAxis: { type: "time", min: xRange.min, max: xRange.max, show: false },
-      yAxis: { type: "value", min: hasNegative ? undefined : 0, show: false },
+      yAxis: {
+        type: "value",
+        min: hasNegative ? autoAxisMin : 0,
+        show: false,
+      },
       dataZoom: [],
       toolbox: { show: false },
       series,
@@ -374,7 +394,7 @@ export function buildAnalyticsChartOptions({
       name: yAxisName,
       nameGap: 10,
       splitNumber: 4,
-      min: hasNegative ? undefined : 0,
+      min: hasNegative ? autoAxisMin : 0,
       ...(hasData ? {} : { max: 1, interval: 1 }),
       nameTextStyle: { color: textColor, align: "left" },
       axisLabel: {
@@ -477,7 +497,16 @@ export function AnalyticsChart({ data, label, unit, stacked, overlay, link, full
     const host = element.current;
     if (!instance || !host) return;
     const palette = paletteRef.current ?? (paletteRef.current = resolveChartPalette(host));
-    const options = buildAnalyticsChartOptions({ data, unit, stacked, overlay, palette, isNarrow, fullRange, variant });
+    const options = buildAnalyticsChartOptions({
+      data,
+      unit,
+      stacked,
+      ...(overlay !== undefined ? { overlay } : {}),
+      palette,
+      isNarrow,
+      fullRange,
+      variant,
+    });
     instance.setOption(options, { replaceMerge: ["series", "dataZoom"] });
   }, [data, unit, stacked, overlay, themeRevision, isNarrow, fullRange, variant, collapsedEmpty]);
 

@@ -215,7 +215,7 @@ test("collects final usage for the exact runner and requires newer evidence befo
     undefined, finalUsage({ podId: "other" }), finalUsage({ finalized: false }),
     finalUsage({ collectedAt: start + 10_000 }), finalUsage({ activityGeneration: 2 }),
   ]) {
-    expect(step(state, settled, { usage })).toEqual({
+    expect(step(state, settled, usage === undefined ? {} : { usage })).toEqual({
       kind: "collect-final-usage", appId: plan.appId, podId: plan.podId, agentId: plan.agentId,
       activityGeneration: 1, after: observation.observedAt,
     });

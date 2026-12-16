@@ -144,8 +144,16 @@ export async function loadAssets(directory: string): Promise<Map<string, StaticA
       const compressedGzip = Bun.gzipSync(raw);
       if (compressedGzip.byteLength < raw.byteLength) gzip = new Blob([compressedGzip]);
     }
-    if (entry.name === "index.html") assets.set("/", { body, br, gzip, type, immutable: false });
-    else if (hashedAsset.test(`/${entry.name}`)) assets.set(`/${entry.name}`, { body, br, gzip, type, immutable: true });
+    const asset = {
+      body,
+      ...(br !== undefined ? { br } : {}),
+      ...(gzip !== undefined ? { gzip } : {}),
+      type,
+    };
+    if (entry.name === "index.html")
+      assets.set("/", { ...asset, immutable: false });
+    else if (hashedAsset.test(`/${entry.name}`))
+      assets.set(`/${entry.name}`, { ...asset, immutable: true });
   }
   if (!assets.has("/")) throw new Error("The manager UI build has no index.html");
   return assets;
@@ -211,10 +219,19 @@ function domainRouter(publicUrl: string, extraHosts: readonly string[] = []) {
     const url = new URL(origin);
     url.pathname = incoming.pathname;
     url.search = incoming.search;
-    if (host !== origin.host && url.pathname.startsWith("/v1/runner/")) return json(421, "invalid-host", headers);
-    if (host !== origin.host && url.pathname === "/github/events") return json(421, "invalid-host", headers);
-    if (host !== origin.host && !url.pathname.startsWith("/v1/") && url.pathname !== "/readyz") {
-      const redirect = new Response(null, { status: 307, headers });
+    if (host !== origin.host && url.pathname.startsWith("/v1/runner/"))
+      return json(421, "invalid-host", headers);
+    if (host !== origin.host && url.pathname === "/github/events")
+      return json(421, "invalid-host", headers);
+    if (
+      host !== origin.host &&
+      !url.pathname.startsWith("/v1/") &&
+      url.pathname !== "/readyz"
+    ) {
+      const redirect = new Response(null, {
+        status: 307,
+        ...(headers !== undefined ? { headers } : {}),
+      });
       redirect.headers.set("Location", url.href);
       return redirect;
     }

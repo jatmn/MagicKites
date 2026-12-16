@@ -15,20 +15,20 @@ import { InfoTip } from "./ui/info-tip.tsx";
 
 export interface RunnerPackingPreviewProps {
   runnerCount: number | null;
-  runnerLimits?: RunnerResourceLimits;
-  extraContainers?: readonly PoolExtraContainer[];
-  region?: string;
+  runnerLimits?: RunnerResourceLimits | undefined;
+  extraContainers?: readonly PoolExtraContainer[] | undefined;
+  region?: string | undefined;
   ceiling: PodResourceCeiling;
-  maxReplicasPerAppPerRegion?: number;
+  maxReplicasPerAppPerRegion?: number | undefined;
   /** Parsed numeric maxRunnersPerPod (used when not editing via maxRunnersPerPodText). */
-  maxRunnersPerPod?: number;
+  maxRunnersPerPod?: number | undefined;
   /** Controlled text value for the optional "Max runners per group" input. */
-  maxRunnersPerPodText?: string;
-  maxRunnersPerPodError?: string;
-  maxRunnersPerPodInputName?: string;
-  disabled?: boolean;
-  onMaxRunnersPerPodChange?: (value: string) => void;
-  onMaxRunnersPerPodBlur?: (value: string) => void;
+  maxRunnersPerPodText?: string | undefined;
+  maxRunnersPerPodError?: string | undefined;
+  maxRunnersPerPodInputName?: string | undefined;
+  disabled?: boolean | undefined;
+  onMaxRunnersPerPodChange?: ((value: string) => void) | undefined;
+  onMaxRunnersPerPodBlur?: ((value: string) => void) | undefined;
 }
 
 export function parseMaxRunnersPerPodText(raw: string): { value?: number; error?: string } {
@@ -67,17 +67,27 @@ export function RunnerPackingPreview({
     .filter((entry) => Number.isFinite(entry.cpuMillis) && entry.cpuMillis >= 1 && Number.isFinite(entry.memoryMiB) && entry.memoryMiB >= 1)
     .map(({ name, cpuMillis, memoryMiB }) => ({ name, cpuMillis, memoryMiB }));
 
-  const plan = runnerCount !== null && runnerCount >= 0
-    ? planRunnerPacking({
-      runnerCount,
-      cpuMillis: runnerLimits?.cpuMillis,
-      memoryMiB: runnerLimits?.memoryMiB,
-      extraContainers: sidecars,
-      region,
-      maxRunnersPerPod: effectiveMaxRunnersPerPod,
-      limits: podPackingLimitsFromCeiling(ceiling, maxReplicasPerAppPerRegion),
-    })
-    : null;
+  const plan =
+    runnerCount !== null && runnerCount >= 0
+      ? planRunnerPacking({
+          runnerCount,
+          ...(runnerLimits?.cpuMillis !== undefined
+            ? { cpuMillis: runnerLimits.cpuMillis }
+            : {}),
+          ...(runnerLimits?.memoryMiB !== undefined
+            ? { memoryMiB: runnerLimits.memoryMiB }
+            : {}),
+          extraContainers: sidecars,
+          ...(region !== undefined ? { region } : {}),
+          ...(effectiveMaxRunnersPerPod !== undefined
+            ? { maxRunnersPerPod: effectiveMaxRunnersPerPod }
+            : {}),
+          limits: podPackingLimitsFromCeiling(
+            ceiling,
+            maxReplicasPerAppPerRegion,
+          ),
+        })
+      : null;
 
   const showInput = onMaxRunnersPerPodChange !== undefined || maxRunnersPerPodInputName !== undefined;
   const hintId = `${inputId}-hint`;

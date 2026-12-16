@@ -30,7 +30,12 @@ export function createGitHubApp(options: {
   const { store, secrets, now } = options;
   const send = (url: URL, init: RequestInit) => (options.fetch ?? fetch)(url.href, init);
   const provider = githubAppProvider(send, now);
-  const reconcile = createGitHubReconciler({ store, now, fetch: send, log: options.log, wake: options.wake,
+  const reconcile = createGitHubReconciler({
+    store,
+    now,
+    fetch: send,
+    ...(options.log !== undefined ? { log: options.log } : {}),
+    ...(options.wake !== undefined ? { wake: options.wake } : {}),
     onJobs: () => { void processPending(); },
     token: (repository, fetch) => repositoryToken(repository, "jobs", githubAppProvider(fetch, now)),
   });
@@ -178,7 +183,19 @@ export function createGitHubApp(options: {
             const details = await provider.jobRun(bearer, String(job.repository), Number(job.job_id), Number(job.run_id),
               job.run_attempt === null ? null : Number(job.run_attempt), job.created_at === null ? null : Number(job.created_at),
               job.check_policy ? { repository: repo, pullToken: () => repositoryToken(repo, "pulls") } : undefined);
-            await store.runBatch([completeRun(repo, Number(job.installation_id), Number(job.job_id), Number(job.run_id), details)]);
+            const { evidence, ...detailsBase } = details;
+            await store.runBatch([
+              completeRun(
+                repo,
+                Number(job.installation_id),
+                Number(job.job_id),
+                Number(job.run_id),
+                {
+                  ...detailsBase,
+                  ...(evidence !== undefined ? { evidence } : {}),
+                },
+              ),
+            ]);
             options.wake?.();
           } catch {
             if (Number(job.lookup_attempts) < maxAttempts) options.log?.("github-job-retry");

@@ -40,23 +40,38 @@ function liveLimitsFromText(
   };
 }
 
-function LimitInput({ name, error, ...input }: ComponentProps<"input"> & { name: string; error?: string }) {
-  return <>
-    <input name={name} aria-invalid={error ? true : undefined} aria-describedby={error ? `${name}-error` : undefined} {...input} />
-    {error && <span className="field-error" id={`${name}-error`}>{error}</span>}
-  </>;
+function LimitInput({
+  name,
+  error,
+  ...input
+}: ComponentProps<"input"> & { name: string; error?: string | undefined }) {
+  return (
+    <>
+      <input
+        name={name}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error ? `${name}-error` : undefined}
+        {...input}
+      />
+      {error && (
+        <span className="field-error" id={`${name}-error`}>
+          {error}
+        </span>
+      )}
+    </>
+  );
 }
 
 export function ResourceLimitFields({ ceiling, limits, prefix, errors = {}, maxRunners, isOverride = false, inheritedLimits, extraContainers, onLimitsChange }: {
   ceiling: PodResourceCeiling;
-  limits?: RunnerResourceLimits;
+  limits?: RunnerResourceLimits | undefined;
   prefix: string;
-  errors?: Partial<Record<string, string>>;
-  maxRunners?: number | null;
-  isOverride?: boolean;
-  inheritedLimits?: RunnerResourceLimits | null;
-  extraContainers?: readonly PoolExtraContainer[];
-  onLimitsChange?: (limits: RunnerResourceLimits) => void;
+  errors?: Partial<Record<string, string>> | undefined;
+  maxRunners?: number | null | undefined;
+  isOverride?: boolean | undefined;
+  inheritedLimits?: RunnerResourceLimits | null | undefined;
+  extraContainers?: readonly PoolExtraContainer[] | undefined;
+  onLimitsChange?: ((limits: RunnerResourceLimits) => void) | undefined;
 }) {
   const [cpuText, setCpuText] = useState(limits?.cpuMillis === undefined ? "" : String(limits.cpuMillis / 1_000));
   const [memoryText, setMemoryText] = useState(limits?.memoryMiB === undefined ? "" : String(limits.memoryMiB));

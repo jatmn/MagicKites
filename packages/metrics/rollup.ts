@@ -270,7 +270,9 @@ export function rollupMinuteSeries(request: MinuteRollupRequest): { pods: PodHis
       region: pod.region,
       workerName: pod.workerName,
       activeFrom: pod.activeFrom,
-      activeUntil: pod.activeUntil,
+      ...(pod.activeUntil !== undefined
+        ? { activeUntil: pod.activeUntil }
+        : {}),
     });
   }
   return { pods, points };

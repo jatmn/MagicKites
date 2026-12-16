@@ -227,8 +227,11 @@ test("returns private empty and sanitized error responses", async () => {
   const deniedBackEnd = createFleetRoutes({
     readTargetLimit: async () => null,
     authorize: async () => ({ githubUserId, pools: ["pool-a"] }),
-    readPools: async () => { throw new Error("private provider body"); },
-    log: (event, detail) => logged.push({ event, detail }),
+    readPools: async () => {
+      throw new Error("private provider body");
+    },
+    log: (event, detail) =>
+      logged.push(detail === undefined ? { event } : { event, detail }),
   });
   const response = await deniedBackEnd(new Request("https://ci.example.test/v1/pools"));
   isPrivate(response, 503);
@@ -255,7 +258,8 @@ test("returns private empty and sanitized error responses", async () => {
     readTargetLimit: async () => null,
     authorize: async () => { throw new TypeError("secret session token"); },
     readPools: async () => [],
-    log: (event, detail) => logged.push({ event, detail }),
+    log: (event, detail) =>
+      logged.push(detail === undefined ? { event } : { event, detail }),
   });
   const authFailed = await brokenAuth(new Request("https://ci.example.test/v1/fleet"));
   isPrivate(authFailed, 503);
@@ -499,8 +503,11 @@ test("classifies every structured 503 reason without leaking secrets, URLs, or r
     const route = createFleetRoutes({
       authorize: async () => ({ githubUserId, pools: "*" }),
       readTargetLimit: async () => null,
-      readPools: async () => { throw error; },
-      log: (event, detail) => logged.push({ event, detail }),
+      readPools: async () => {
+        throw error;
+      },
+      log: (event, detail) =>
+        logged.push(detail === undefined ? { event } : { event, detail }),
     });
     const response = await route(new Request("https://ci.example.test/v1/fleet"));
     isPrivate(response, 503);

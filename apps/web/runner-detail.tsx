@@ -8,7 +8,7 @@ import {
 import { fetchJson } from "./queries.ts";
 import type { RunningJobView } from "./jobs-model.ts";
 import { ActionButton, IconButton } from "./ui/icon-button.tsx";
-import { InfoTip, MissingDash } from "./ui/info-tip.tsx";
+import { MissingDash } from "./ui/info-tip.tsx";
 
 const logWindows = [
   { id: "15m", label: "Last 15 minutes", ms: 15 * 60_000 },
@@ -238,7 +238,15 @@ function formatLimitEnforcement(mode: "cgroup-v2" | "supervisor" | "none"): stri
   }
 }
 
-export function RunnerDetail({ row, viewLogs, liveJob }: { row: ContainerRow; viewLogs: boolean; liveJob?: RunningJobView }) {
+export function RunnerDetail({
+  row,
+  viewLogs,
+  liveJob,
+}: {
+  row: ContainerRow;
+  viewLogs: boolean;
+  liveJob?: RunningJobView | undefined;
+}) {
   const { pool, runner, pod, container } = row;
   const lifecycle = resolveRowLifecycle(row);
   const agent = displayAgent(row);

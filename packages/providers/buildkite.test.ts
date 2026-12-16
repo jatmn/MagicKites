@@ -425,7 +425,9 @@ function preflightFixture({
   const reads: string[] = [];
   const agentToken = "fake-agent-credential";
   const client = new BuildkiteReadClient({
-    organization, token, tokenReadTimeoutMs,
+    organization,
+    token,
+    ...(tokenReadTimeoutMs !== undefined ? { tokenReadTimeoutMs } : {}),
     async fetch(url, init) {
       reads.push(url.pathname);
       expect(init.method).toBe("GET");

@@ -262,27 +262,48 @@ async function createTestHarness(options: {
     },
     grants,
     store,
-    readPools: async (scope) => "allPools" in scope ? pools : pools.filter((p) => scope.poolIds.includes(p.id)),
-    reported: (podId) => podId === "pod-1" ? {
-      receivedAt: currentTime,
-      memoryBytes: 2 * 1024 ** 3,
-      memoryPressure: null,
-      oomKills: 0,
-      throttledSeconds: 0,
-      buildsBytes: 1_500_000_000,
-      leftovers: [],
-      job: null,
-    } : null,
-    buildkite: {
-      listLiveJobs: options.listLiveJobs === false ? undefined : options.listLiveJobs ?? (async () => liveSnapshot),
-    },
+    readPools: async (scope) =>
+      "allPools" in scope
+        ? pools
+        : pools.filter((p) => scope.poolIds.includes(p.id)),
+    reported: (podId) =>
+      podId === "pod-1"
+        ? {
+            receivedAt: currentTime,
+            memoryBytes: 2 * 1024 ** 3,
+            memoryPressure: null,
+            oomKills: 0,
+            throttledSeconds: 0,
+            buildsBytes: 1_500_000_000,
+            leftovers: [],
+            job: null,
+          }
+        : null,
+    buildkite:
+      options.listLiveJobs === false
+        ? {}
+        : { listLiveJobs: options.listLiveJobs ?? (async () => liveSnapshot) },
     buildkiteWrite: {
       pauseAgent: async (agentId, req) => {
         calls.pausedAgents.push(agentId);
-        calls.pauseRequests.push({ agentId, note: req.note, timeoutInMinutes: req.timeoutInMinutes });
+        calls.pauseRequests.push({
+          agentId,
+          note: req.note,
+          ...(req.timeoutInMinutes !== undefined
+            ? { timeoutInMinutes: req.timeoutInMinutes }
+            : {}),
+        });
       },
-      resumeAgent: async (agentId) => { calls.resumedAgents.push(agentId); },
-      cancelJob: async (ref) => { calls.canceled.push({ pipelineSlug: ref.pipelineSlug, buildNumber: ref.buildNumber, jobId: ref.jobId }); },
+      resumeAgent: async (agentId) => {
+        calls.resumedAgents.push(agentId);
+      },
+      cancelJob: async (ref) => {
+        calls.canceled.push({
+          pipelineSlug: ref.pipelineSlug,
+          buildNumber: ref.buildNumber,
+          jobId: ref.jobId,
+        });
+      },
       reprioritizeJob: async (req): Promise<BuildkiteReprioritizeResult> => {
         calls.reprioritized.push(req);
         if (!inPlaceReorder && !req.allowFallback) {

@@ -22,10 +22,25 @@ function fixture() {
     return [name, path];
   })) as Record<"cgroup" | "proc" | "builds" | "state" | "bin" | "posts", string>;
   writeFileSync(join(dirs.cgroup, "memory.current"), "1000\n");
-  writeFileSync(join(dirs.cgroup, "memory.events"), "low 0\nhigh 0\noom 2\noom_kill 2\n");
-  writeFileSync(join(dirs.cgroup, "cpu.stat"), "usage_usec 5000000\nuser_usec 4000000\nthrottled_usec 1500000\n");
-  writeFileSync(join(dirs.cgroup, "memory.pressure"), "some avg10=1.25 avg60=0.50 avg300=0.10 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n");
-  for (const [pid, name] of [["1", "buildkite-agent"], ["20", "node"], ["21", "bash"], ["22", "bad name"], ["23", "bunny-telemetry"]]) {
+  writeFileSync(
+    join(dirs.cgroup, "memory.events"),
+    "low 0\nhigh 0\noom 2\noom_kill 2\n",
+  );
+  writeFileSync(
+    join(dirs.cgroup, "cpu.stat"),
+    "usage_usec 5000000\nuser_usec 4000000\nthrottled_usec 1500000\n",
+  );
+  writeFileSync(
+    join(dirs.cgroup, "memory.pressure"),
+    "some avg10=1.25 avg60=0.50 avg300=0.10 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
+  );
+  for (const [pid, name] of [
+    ["1", "buildkite-agent"],
+    ["20", "node"],
+    ["21", "bash"],
+    ["22", "bad name"],
+    ["23", "bunny-telemetry"],
+  ] as const) {
     mkdirSync(join(dirs.proc, pid));
     writeFileSync(join(dirs.proc, pid, "comm"), `${name}\n`);
   }

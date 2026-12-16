@@ -137,7 +137,9 @@ export class ControlLoop {
       this.#metricsJob = (async () => {
         const collected = await collectMetrics({
           ...metrics,
-          log: this.#options.log,
+          ...(this.#options.log !== undefined
+            ? { log: this.#options.log }
+            : {}),
           onOutcome: (outcome) => {
             if (this.#options.holdsLease()) {
               this.#failedMetricsPools = outcome.nonForbiddenFailedPools;
@@ -148,15 +150,21 @@ export class ControlLoop {
               this.#options.onStatisticsObservation?.({
                 check: "getCharts",
                 status: "missing-permission",
-                appId: outcome.appId,
-                failure: outcome.forbiddenFailure,
+                ...(outcome.appId !== undefined
+                  ? { appId: outcome.appId }
+                  : {}),
+                ...(outcome.forbiddenFailure !== undefined
+                  ? { failure: outcome.forbiddenFailure }
+                  : {}),
               });
             } else if (outcome.chartsSucceeded) {
               if (this.#options.holdsLease()) this.#costsForbiddenPools = [];
               this.#options.onStatisticsObservation?.({
                 check: "getCharts",
                 status: "ok",
-                appId: outcome.appId,
+                ...(outcome.appId !== undefined
+                  ? { appId: outcome.appId }
+                  : {}),
               });
             }
           },
@@ -172,7 +180,7 @@ export class ControlLoop {
     if (usage && !this.#costJob && !this.#stopped) {
       this.#costJob = collectCostSnapshots({
         ...usage,
-        log: this.#options.log,
+        ...(this.#options.log !== undefined ? { log: this.#options.log } : {}),
         onOutcome: (outcome) => {
           if (this.#options.holdsLease()) {
             this.#failedCostPools = outcome.nonForbiddenFailedPools;
@@ -183,15 +191,17 @@ export class ControlLoop {
             this.#options.onStatisticsObservation?.({
               check: "getSummary",
               status: "missing-permission",
-              appId: outcome.appId,
-              failure: outcome.forbiddenFailure,
+              ...(outcome.appId !== undefined ? { appId: outcome.appId } : {}),
+              ...(outcome.forbiddenFailure !== undefined
+                ? { failure: outcome.forbiddenFailure }
+                : {}),
             });
           } else if (outcome.summarySucceeded) {
             if (this.#options.holdsLease()) this.#metricsForbiddenPools = [];
             this.#options.onStatisticsObservation?.({
               check: "getSummary",
               status: "ok",
-              appId: outcome.appId,
+              ...(outcome.appId !== undefined ? { appId: outcome.appId } : {}),
             });
           }
         },

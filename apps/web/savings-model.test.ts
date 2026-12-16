@@ -136,7 +136,6 @@ test("evaluateRightSizing enforces trust boundaries, OOM/throttling guardrails, 
   const atCeiling = evaluateRightSizing({
     cpu: cpuPeak,
     ram: ramPeak,
-    limits: undefined,
     podCeiling: { cpuMillis: 4000, memoryBytes: 8 * 1024 ** 3 },
     insights: riskyInsights,
   });

@@ -15,7 +15,13 @@ export function poolOverviewPath(poolId: string, period: FleetPeriod) {
   return `/v1/analytics?${new URLSearchParams({ poolOverview: "1", pool: poolId, range: period })}`;
 }
 
-const PoolActivity = memo(function PoolActivity({ data, status }: { data?: PoolAnalyticsOverview; status: string }) {
+const PoolActivity = memo(function PoolActivity({
+  data,
+  status,
+}: {
+  data?: PoolAnalyticsOverview | undefined;
+  status: string;
+}) {
   if (!data) return <p className="muted">{status}</p>;
   const measured = data.current.filter(series => series.points.some(point => point.value !== null));
   const runners = measured.some(series => series.id !== "waiting");
@@ -52,8 +58,20 @@ export function runnerSegments(pool: Pool) {
   return segments;
 }
 
-function Metric({ label, value, reason, href, alert, sources }: {
-  label: string; value?: string | null; reason: string; href: string; alert?: string; sources?: string;
+function Metric({
+  label,
+  value,
+  reason,
+  href,
+  alert,
+  sources,
+}: {
+  label: string;
+  value?: string | null | undefined;
+  reason: string;
+  href: string;
+  alert?: string | undefined;
+  sources?: string | undefined;
 }) {
   return <a className="pool-tile" href={href} data-alert={alert ? "true" : undefined}>
     <span>{label}</span>{value != null ? <strong>{value}</strong> : <small>{reason}</small>}
@@ -62,8 +80,16 @@ function Metric({ label, value, reason, href, alert, sources }: {
   </a>;
 }
 
-export const PoolOverview = memo(function PoolOverview({ pool, jobs, period, onRunnerFilter }: {
-  pool: Pool; jobs?: JobsResponse; period: FleetPeriod; onRunnerFilter?: (state: PoolState) => void;
+export const PoolOverview = memo(function PoolOverview({
+  pool,
+  jobs,
+  period,
+  onRunnerFilter,
+}: {
+  pool: Pool;
+  jobs?: JobsResponse | undefined;
+  period: FleetPeriod;
+  onRunnerFilter?: ((state: PoolState) => void) | undefined;
 }) {
   const path = poolOverviewPath(pool.id, period);
   const result = useQuery({

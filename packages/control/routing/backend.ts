@@ -161,7 +161,15 @@ class SupervisedBackend extends BuildkiteBackend {
         bunnyAppId: String(row.app_id), bunnyPodId: null, bunnyRegion: String(row.region),
         runnerRelease: String(row.release_version), connectionState, jobId, checkedIn,
         // An active reservation occupies the runner before a job actually starts.
-        supervisor: this.control.fleet ? (!jobId ? "checked-in" : row.running ? "running" : "reserved") : undefined,
+        ...(this.control.fleet
+          ? {
+              supervisor: !jobId
+                ? "checked-in"
+                : row.running
+                  ? "running"
+                  : "reserved",
+            }
+          : {}),
         lastJobFinishedAt: row.last_finish === null ? null : new Date(Number(row.last_finish)).toISOString(),
         supervisorStatus: {
           connectionState, activity: jobId ? { kind: "busy", jobId } : { kind: "idle" },

@@ -293,8 +293,11 @@ test("buildTransferDonutOptions uses theme palette tokens for donut slices and t
     expect(series.radius).toEqual(["58%", "86%"]);
     expect(series.itemStyle.borderColor).toBe(palette.surface!);
     expect(series.data).toHaveLength(2);
-    expect(series.data[0]!.itemStyle.color).toBe(palette.series[0]);
-    expect(series.data[1]!.itemStyle.color).toBe(palette.series[1]);
+    const [firstSeries, secondSeries] = palette.series;
+    expect(firstSeries).toBeDefined();
+    expect(secondSeries).toBeDefined();
+    expect(series.data[0]!.itemStyle.color).toBe(firstSeries ?? "");
+    expect(series.data[1]!.itemStyle.color).toBe(secondSeries ?? "");
 
     const tooltip = options.tooltip as {
       backgroundColor: string;

@@ -5,10 +5,12 @@
   "packageManager": "bun@1.4.4",
   "scripts": {
     "check": "bun check --no-script",
+    "lint": "bun scripts/lint.ts",
     "image:build": "docker buildx build --platform linux/amd64 --load --build-arg \"RUNNER_RELEASE=${RUNNER_RELEASE:-dev}\" --tag \"${RUNNER_IMAGE:-bk-bunny:dev}\" --build-context project=. ./runner",
     "manager:build": "docker buildx build --platform linux/amd64 --load --build-arg \"MANAGER_RELEASE=${MANAGER_RELEASE:-dev}\" --tag \"${MANAGER_IMAGE:-bk-bunny-manager:dev}\" --file apps/manager/Dockerfile ."
   },
   "devDependencies": {
-    "@types/bun": "1.4.5"
+    "@types/bun": "1.4.5",
+    "oxlint": "1.98.0"
   }
 }

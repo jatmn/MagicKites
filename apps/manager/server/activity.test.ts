@@ -616,10 +616,16 @@ test("API pressure is admin only, uses the alert lifecycle and clears after reco
     readPools: async () => [], bunny: { getLogs: async () => ({ items: [], nextOffset: null }) },
   });
   const get = async (id = 1, action?: string, key?: string) => {
-    const response = await route(new Request("https://manager.test/v1/alerts" + (action ? "/" + action : ""), {
-      headers: { "x-id": String(id), "Content-Type": "application/json" },
-      method: action ? "POST" : "GET", body: action ? JSON.stringify({ keys: [key] }) : undefined,
-    }));
+    const response = await route(
+      new Request(
+        "https://manager.test/v1/alerts" + (action ? "/" + action : ""),
+        {
+          headers: { "x-id": String(id), "Content-Type": "application/json" },
+          method: action ? "POST" : "GET",
+          ...(action ? { body: JSON.stringify({ keys: [key] }) } : {}),
+        },
+      ),
+    );
     expect(response.status).toBe(200);
     return response.json();
   };

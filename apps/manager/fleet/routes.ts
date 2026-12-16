@@ -441,11 +441,21 @@ function projectPool(
   period: FleetPeriod = "24h",
   periodJobs?: ReadonlyMap<string, PoolPeriodJobs> | null,
 ) {
-  const layoutIssues = validatePoolResources({
-    runnerResources: pool.runnerResources ?? (pool.resourceLimits ? { limits: pool.resourceLimits, overrides: [] } : undefined),
-    extraContainers: pool.extraContainers,
-    volumes: pool.volumes,
-  }, podCeiling);
+  const runnerResources =
+    pool.runnerResources ??
+    (pool.resourceLimits
+      ? { limits: pool.resourceLimits, overrides: [] }
+      : undefined);
+  const layoutIssues = validatePoolResources(
+    {
+      ...(runnerResources !== undefined ? { runnerResources } : {}),
+      ...(pool.extraContainers !== undefined
+        ? { extraContainers: pool.extraContainers }
+        : {}),
+      ...(pool.volumes !== undefined ? { volumes: pool.volumes } : {}),
+    },
+    podCeiling,
+  );
   const { counts, jobsRunningNow } = poolRunnerCounts(pool);
   const jobRecord = periodJobs ? (periodJobs.get(pool.id) ?? { jobsRun: 0, passed: 0, failed: 0, canceled: 0 }) : null;
   const projectRunner = ({ id, name, state, upgradeRegistrationTimedOut, release, recordedRelease, digest, pods, resourceLimits, replicasByRegion, sizeLabel }: RunnerSnapshot) => {
@@ -826,7 +836,12 @@ export function createFleetRoutes({
         snapshots = snapshot.pools;
         if (snapshot.limits) {
           const { account, ...packing } = snapshot.limits;
-          limits = includeTargetLimit && authorized.canViewFleetPolicy ? { ...packing, account } : packing;
+          limits =
+            includeTargetLimit &&
+            authorized.canViewFleetPolicy &&
+            account !== undefined
+              ? { ...packing, account }
+              : packing;
         }
         targetLimit = includeTargetLimit ? snapshot.targetLimit : null;
         archivedPools = includeArchived ? snapshot.archivedPools : undefined;

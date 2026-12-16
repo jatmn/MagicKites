@@ -275,7 +275,7 @@ test("rejects unsafe runner template fields before publication and omits secret 
     const generated = await readFile(templatePath, "utf8");
     const secret = "dummy-stored-token";
     const pinnedImage = runnerManifest.repository + "@" + runnerManifest.digest;
-    const invalidTemplates = [
+    const invalidTemplates: ReadonlyArray<readonly [string, string]> = [
       [generated.replace('"secret": true', '"secret": true, "default": "' + secret + '"'), "unsupported field"],
       [generated.replace('"BUILDKITE_AGENT_TOKEN": {', '"BUILDKITE_AGENT_TOKEN": "' + secret + '", "BUILDKITE_AGENT_TOKEN": {'), "duplicate field"],
       [generated.replace('"endpoints": []', '"endpoints": [{ "kind": "cdn", "port": 3000 }]'), "0 endpoints"],

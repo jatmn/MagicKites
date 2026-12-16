@@ -80,12 +80,12 @@ export function PoolEfficiencyLeaderboard({
 }: {
   rows: readonly PoolEfficiencyRow[];
   pools: readonly Pool[];
-  capabilities?: (pool: Pool) => readonly string[];
-  applyScaleToZero?: (pool: Pool) => Promise<string>;
-  openSettings?: (pool: Pool) => void;
-  busyPoolId?: string | null;
-  onApplyScaleToZero?: (pool: Pool) => void;
-  statusText?: string;
+  capabilities?: ((pool: Pool) => readonly string[]) | undefined;
+  applyScaleToZero?: ((pool: Pool) => Promise<string>) | undefined;
+  openSettings?: ((pool: Pool) => void) | undefined;
+  busyPoolId?: string | null | undefined;
+  onApplyScaleToZero?: ((pool: Pool) => void) | undefined;
+  statusText?: string | undefined;
 }) {
   if (!rows.length) return null;
   const poolMap = new Map(pools.map((p) => [p.id, p]));
@@ -169,10 +169,10 @@ export default function Savings({
   applyScaleToZero,
 }: {
   pools: readonly Pool[];
-  capabilities?: (pool: Pool) => readonly string[];
-  openSettings?: (pool: Pool) => void;
-  openConfiguration?: (pool: Pool) => void;
-  applyScaleToZero?: (pool: Pool) => Promise<string>;
+  capabilities?: ((pool: Pool) => readonly string[]) | undefined;
+  openSettings?: ((pool: Pool) => void) | undefined;
+  openConfiguration?: ((pool: Pool) => void) | undefined;
+  applyScaleToZero?: ((pool: Pool) => Promise<string>) | undefined;
 }) {
   const [selected, select] = useState<string | null>(null);
   const [fraction, setFraction] = useState(50);
@@ -205,12 +205,17 @@ export default function Savings({
   const data = usage.data;
   const totals = data?.estimate.totals;
   const savedRate = data && activeRateCard(data.rateCards, to);
-  const effectiveRate = savedRate ?? data?.defaultRateCard ?? bunnyDefaultRateCardFallback;
-  const regionalTransfer = totals ? buildRegionalTransferComparison({
-    totalEgressGb: totals.egressGb,
-    regions: data?.estimate.regions,
-    savedEgressMicrodollarsPerGb: savedRate?.egressGb ?? null,
-  }) : null;
+  const effectiveRate =
+    savedRate ?? data?.defaultRateCard ?? bunnyDefaultRateCardFallback;
+  const regionalTransfer = totals
+    ? buildRegionalTransferComparison({
+        totalEgressGb: totals.egressGb,
+        ...(data?.estimate.regions !== undefined
+          ? { regions: data.estimate.regions }
+          : {}),
+        savedEgressMicrodollarsPerGb: savedRate?.egressGb ?? null,
+      })
+    : null;
   const coverage = totals && coveragePercent(totals);
   const reports = week.data?.seriesLimited.length ? undefined : week.data?.reports;
   const idle = idleSpend(reports?.idleCost);
@@ -622,23 +627,27 @@ function ObservedSizing({
 
   const cpu = sizing(report?.reports.cpuPeak, runners, 1000, 100, {
     telemetryPeak: cpuTelemetryPeak,
-    telemetryJobs: jobInsights?.jobCount,
+    ...(jobInsights?.jobCount !== undefined
+      ? { telemetryJobs: jobInsights.jobCount }
+      : {}),
     seriesLimited,
   });
   const ram = sizing(report?.reports.ramPeak, runners, 1024, 64, {
     telemetryPeak: ramTelemetryPeak,
-    telemetryJobs: jobInsights?.jobCount,
+    ...(jobInsights?.jobCount !== undefined
+      ? { telemetryJobs: jobInsights.jobCount }
+      : {}),
     seriesLimited,
   });
 
   const advice = evaluateRightSizing({
     cpu,
     ram,
-    limits: resourceLimits,
-    podCeiling,
-    insights: jobInsights,
-    rateCard,
-    monthlyRunnerHours,
+    ...(resourceLimits !== undefined ? { limits: resourceLimits } : {}),
+    ...(podCeiling !== undefined ? { podCeiling } : {}),
+    ...(jobInsights !== undefined ? { insights: jobInsights } : {}),
+    ...(rateCard !== undefined ? { rateCard } : {}),
+    ...(monthlyRunnerHours !== undefined ? { monthlyRunnerHours } : {}),
   });
 
   return <>

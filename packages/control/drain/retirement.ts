@@ -370,7 +370,13 @@ function releasePause(
   }
   if (state.phase.kind === "release" && input.now >= phase.verifyBy) {
     return transition(state, {
-      kind: "needs-attention", unresolved: "owned-pause", pause: phase.pause, reason: phase.reason, observeAfter: phase.observeAfter,
+      kind: "needs-attention",
+      unresolved: "owned-pause",
+      pause: phase.pause,
+      reason: phase.reason,
+      ...(phase.observeAfter !== undefined
+        ? { observeAfter: phase.observeAfter }
+        : {}),
     });
   }
   const knownActivity = agent && (agent.activity === "idle" || agent.activity === "assigned"
