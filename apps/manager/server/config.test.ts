@@ -182,3 +182,19 @@ test("optional Bunny zone keys require distinct secrets and matching zone IDs", 
     expect(failure(overrides).message).not.toContain("fixture");
   }
 });
+
+test("validates bare, distinct DNS names and an HTTPS origin before listening", () => {
+  expect(readConfig({
+    ...environment, PUBLIC_URL: "https://CI.example.org/",
+    PUBLIC_EXTRA_HOSTS: "old.example.org, Endpoint.example.org", BUNNY_CNAME_TARGET: "ZONE.example.org",
+  })).toMatchObject({
+    publicUrl: "https://ci.example.org", extraHosts: ["old.example.org", "endpoint.example.org"], bunnyCnameTarget: "zone.example.org",
+  });
+  for (const value of ["https://*.example.org", "https://ci..example.org", "https://ci.example.org/a/..", "https://ci.example.org/?", "https://ci.example.org/#"]) {
+    expect(failure({ PUBLIC_URL: value }).message).toContain("HTTPS origin");
+  }
+  for (const value of ["CI-ADMIN.example.test", "a.org,A.org", "a.org,", "https://a.org", "a.org:443", "*.org", "a..org", "-a.org"]) {
+    expect(failure({ PUBLIC_EXTRA_HOSTS: value }).invalid).toEqual(["PUBLIC_EXTRA_HOSTS"]);
+  }
+  expect(failure({ BUNNY_CNAME_TARGET: "bad.org/path" }).invalid).toEqual(["BUNNY_CNAME_TARGET"]);
+});

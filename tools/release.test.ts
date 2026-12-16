@@ -112,7 +112,7 @@ test("generates both digest-pinned templates from the tagged commit and verifies
       expect(runner.containers[0].environment[key]).toBeUndefined();
     }
     expect(manager.containers[0].environment.BK_BUNNY_WEBHOOK_SECRET).toEqual({ required: false, secret: true });
-    for (const key of ["BK_BUNNY_TRIM_IDLE", "BK_BUNNY_PARALLEL_STARTS", "SESSION_IDLE_TIMEOUT_SECONDS", "SESSION_MAX_LIFETIME_SECONDS"]) {
+    for (const key of ["PUBLIC_EXTRA_HOSTS", "BUNNY_CNAME_TARGET", "BK_BUNNY_TRIM_IDLE", "BK_BUNNY_PARALLEL_STARTS", "SESSION_IDLE_TIMEOUT_SECONDS", "SESSION_MAX_LIFETIME_SECONDS"]) {
       expect(manager.containers[0].environment[key]).toEqual({ required: false, secret: false });
     }
     expect(releaseCommand(directory, "validate", "--directory", "assets").exitCode).toBe(0);
@@ -139,6 +139,8 @@ test("generates both digest-pinned templates from the tagged commit and verifies
     delete environment.BUNNY_DNS_ZONE_ID;
     delete environment.BUNNY_PULLZONE_API_KEY;
     delete environment.BUNNY_PULLZONE_ID;
+    delete environment.PUBLIC_EXTRA_HOSTS;
+    delete environment.BUNNY_CNAME_TARGET;
     const previous = JSON.stringify(manager);
     await writeFile(managerPath, previous);
     await writeFile(sumsPath, sums.replace(sha(safeManagerTemplate), sha(previous)));

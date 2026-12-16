@@ -53,7 +53,7 @@ import { GitHubReleaseClient } from "../../../packages/providers/releases.ts";
 import { providerFailure, type ProviderFailure } from "../../../packages/providers/http.ts";
 
 export interface ManagerParts {
-  config: Partial<Pick<ManagerConfig, "webhookSecret">> & Pick<ManagerConfig,
+  config: Partial<Pick<ManagerConfig, "webhookSecret" | "extraHosts" | "bunnyCnameTarget">> & Pick<ManagerConfig,
     "publicUrl" | "githubClientId" | "githubClientSecret" | "sessionKey" | "secretsKey" | "grants" |
     "writesEnabled" | "buildkiteOrg" | "verified"> &
     Partial<Pick<ManagerConfig,
@@ -540,8 +540,12 @@ export function createManager(parts: ManagerParts) {
       store: parts.store, lease: () => lease.lease, buildkite: parts.buildkite,
       bunny: {
         getOverview: readCachedOverview,
-        getApp: (appId) => parts.bunny.getApp(appId),
+        getApp: (appId, signal, urls) => parts.bunny.getApp(appId, signal, urls),
       },
+      telemetryMigration: config.extraHosts?.length ? {
+        previousUrls: new Set(config.extraHosts.map((host) => `https://${host}/v1/telemetry`)),
+        byApp: new Map(),
+      } : undefined,
       now, log: parts.log,
       trimIdleRunners: config.trimIdleRunners,
       readPodPackingLimits,
@@ -569,6 +573,12 @@ export function createManager(parts: ManagerParts) {
     log: parts.log,
   });
   const operations = createOperationRoutes({
+    domains: {
+      publicUrl: config.publicUrl,
+      extraHosts: config.extraHosts ?? [],
+      cnameTarget: config.bunnyCnameTarget,
+      callbackUrl: auth.callbackUrl,
+    },
     readPrincipal: (request) => auth.readPrincipal(request),
     grants: config.grants,
     store: parts.store,
@@ -735,6 +745,7 @@ export function createManager(parts: ManagerParts) {
   });
   invalidateActivity = activity.invalidate;
   const app = createManagerApp({
+    extraHosts: config.extraHosts,
     publicUrl: config.publicUrl,
     access: request => access.handle(request, auth),
     auth: (request, peer) => auth.handle(request, () => {

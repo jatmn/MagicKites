@@ -18,8 +18,9 @@ type TemplateKind = "runner" | "manager";
 
 const webhookKey = "BK_BUNNY_WEBHOOK_SECRET";
 const sessionKeys = ["SESSION_IDLE_TIMEOUT_SECONDS", "SESSION_MAX_LIFETIME_SECONDS"];
+const domainKeys = ["PUBLIC_EXTRA_HOSTS", "BUNNY_CNAME_TARGET"];
 const zoneKeys = ["BUNNY_DNS_API_KEY", "BUNNY_DNS_ZONE_ID", "BUNNY_PULLZONE_API_KEY", "BUNNY_PULLZONE_ID"];
-const managerExtensions = [...zoneKeys, "BK_BUNNY_TRIM_IDLE", "BK_BUNNY_PARALLEL_STARTS", webhookKey, ...sessionKeys];
+const managerExtensions = [...zoneKeys, ...domainKeys, "BK_BUNNY_TRIM_IDLE", "BK_BUNNY_PARALLEL_STARTS", webhookKey, ...sessionKeys];
 const environmentKeys = {
   runner: ["BUILDKITE_AGENT_TOKEN", "BUILDKITE_AGENT_QUEUE", "BUILDKITE_AGENT_NAME"],
   manager: [
@@ -78,11 +79,11 @@ function validateTemplate(value: unknown, kind: TemplateKind, image?: string) {
     throw new ReleaseError(`${kind} image must match the manifest's digest-pinned reference`);
   }
 
-  // Older pinned releases can predate the burst settings, the webhook, or session timeout settings.
+  // Older pinned releases can predate the burst, webhook, session timeout or domain settings.
   const extra = kind === "manager" ? managerExtensions : [];
   const environment = checkedRecord(container.environment, `${kind} environment`, environmentKeys[kind], extra);
   const legacy = image !== undefined && extra.every(key => !Object.hasOwn(environment, key));
-  const optionalInPinned = new Set([webhookKey, ...sessionKeys, ...zoneKeys]);
+  const optionalInPinned = new Set([webhookKey, ...sessionKeys, ...zoneKeys, ...domainKeys]);
   for (const key of legacy ? environmentKeys[kind] : [...environmentKeys[kind], ...extra]) {
     if (image !== undefined && optionalInPinned.has(key) && !Object.hasOwn(environment, key)) continue;
     const writesSwitch = key === "BK_BUNNY_WRITES";

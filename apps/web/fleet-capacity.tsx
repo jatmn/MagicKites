@@ -26,6 +26,7 @@ interface Policy {
   fleetCeiling: number | null;
   actorId: string | null;
   bunnyPermissions?: BunnyPermissionsReportView | null;
+  domains?: { publicUrl: string; extraHosts: readonly string[]; cnameTarget?: string; callbackUrl: string };
 }
 
 export interface FleetCapacitySnapshot {
@@ -166,6 +167,27 @@ function permissionCheckTooltip(check: BunnyPermissionCheckView): string | undef
   return parts.length > 0 ? parts.join(" · ") : undefined;
 }
 
+export function DomainSettings({ domains, secureOrigin = globalThis.isSecureContext ? globalThis.location?.origin : undefined }: {
+  domains: NonNullable<Policy["domains"]>;
+  secureOrigin?: string;
+}) {
+  const hostname = new URL(domains.publicUrl).hostname;
+  return <section className="grid gap-2.5 mt-4 [overflow-wrap:anywhere]" aria-label="Manager domain">
+    <h3>Manager domain</h3>
+    <p>Public URL <a href={domains.publicUrl}>{domains.publicUrl}</a></p>
+    <p>Extra hosts <code>{domains.extraHosts.join(", ") || "None"}</code></p>
+    <ol className="list-decimal pl-5 grid gap-2">
+      <li>Add <code>{hostname}</code> to the endpoint’s pull zone. Point its CNAME to{" "}
+        <code>{domains.cnameTarget ?? "the target shown under Hostnames in Bunny"}</code>. Use flattening at the apex.</li>
+      <li>Certificate status — {secureOrigin === domains.publicUrl
+        ? "HTTPS active in this browser" : "Unverified from this page"}. Check issuance and Force SSL in Bunny.</li>
+      <li>Register the GitHub OAuth callback <code>{domains.callbackUrl}</code></li>
+    </ol>
+    <p>Redeploy the manager to change <code>PUBLIC_URL</code>, <code>PUBLIC_EXTRA_HOSTS</code> or{" "}
+      <code>BUNNY_CNAME_TARGET</code>. Keep the old host active until all runners have moved.</p>
+  </section>;
+}
+
 export function BunnyPermissionsHealth({ report, checking = false, error = "", onRecheck }: {
   report: BunnyPermissionsReportView;
   checking?: boolean;
@@ -301,6 +323,7 @@ export function createFleetCapacity(container: HTMLElement, options?: FleetCapac
       <p className="notice fleet-capacity-status" role="status"
         data-tone={saving ? "loading" : status === "Saved." ? undefined : "error"}>{status}</p>
       {retry && <IconButton icon="retry" size="card" label="Retry loading fleet capacity" tooltip="Retry" disabled={reloading} onClick={() => void retryLoad()} />}
+      {current?.domains && <DomainSettings domains={current.domains} />}
       {permissions && <BunnyPermissionsHealth report={permissions} checking={recheckingPermissions}
         error={permissionsError} onRecheck={() => void recheckPermissions()} />}
     </>);
@@ -321,7 +344,7 @@ export function createFleetCapacity(container: HTMLElement, options?: FleetCapac
         return;
       }
       if (policy && !obsolete && editing()) {
-        policy = { ...policy, bunnyPermissions: next.bunnyPermissions };
+        policy = { ...policy, bunnyPermissions: next.bunnyPermissions, domains: next.domains };
       } else {
         policy = next;
         formKey++;
@@ -378,7 +401,8 @@ export function createFleetCapacity(container: HTMLElement, options?: FleetCapac
     }
     if (preserveDraft && policy && !obsolete && editing()) {
       const permissionsChanged = JSON.stringify(policy.bunnyPermissions ?? null) !== JSON.stringify(next.bunnyPermissions ?? null);
-      if (permissionsChanged) policy = { ...policy, bunnyPermissions: next.bunnyPermissions };
+      const domainsChanged = JSON.stringify(policy.domains) !== JSON.stringify(next.domains);
+      if (permissionsChanged || domainsChanged) policy = { ...policy, bunnyPermissions: next.bunnyPermissions, domains: next.domains };
       const snapshotChanged = prevSnapshot?.inFlightRunners !== fleetSnapshot?.inFlightRunners
         || prevSnapshot?.observedRunners !== fleetSnapshot?.observedRunners
         || (prevSnapshot === null) !== (fleetSnapshot === null);
@@ -386,7 +410,7 @@ export function createFleetCapacity(container: HTMLElement, options?: FleetCapac
         retry = false;
         status = message;
         render();
-      } else if (snapshotChanged || permissionsChanged) {
+      } else if (snapshotChanged || permissionsChanged || domainsChanged) {
         render();
       }
       return true;

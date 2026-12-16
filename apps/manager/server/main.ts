@@ -27,7 +27,7 @@ try {
 // Open the HTTP listener before database bootstrap so probes and browsers get
 // immediate 503 "starting" answers while the database connection retries.
 let databaseFailed = false;
-const starting = createStartingHandler(config.publicUrl, () => databaseFailed);
+const starting = createStartingHandler(config.publicUrl, () => databaseFailed, config.extraHosts);
 let activeManager: ReturnType<typeof createManager> | null = null;
 
 const server = Bun.serve({

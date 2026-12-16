@@ -291,6 +291,11 @@ export class GitHubAuth {
     this.#cache = cacheForStore(sessions);
   }
 
+  /** The exact redirect URI used for both OAuth steps. */
+  get callbackUrl(): string {
+    return this.#callbackUrl;
+  }
+
   /** Evict a token hash from the short-lived in-memory lookup cache immediately. */
   invalidateSession(tokenHash: string): void {
     this.#cache.epoch++;

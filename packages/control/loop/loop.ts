@@ -70,6 +70,8 @@ export interface LoopDependencies {
   buildkite: Pick<BuildkiteReadClient, "listAgents" | "getAgentStatus"> & Partial<Pick<BuildkiteReadClient, "getQueueDemand" | "getAgentStatuses">>;
   /** Optional Bunny read client used to record pod evictions, check sidecar health/digests, and replace failing runners. */
   bunny?: Pick<BunnyClient, "getOverview"> & Partial<Pick<BunnyClient, "getApp">>;
+  /** While aliases are active, check each immutable runner app once per deployment. */
+  telemetryMigration?: { previousUrls: ReadonlySet<string>; byApp: Map<string, boolean> };
   /** BK_BUNNY_WRITES. With writes off, the loop observes but submits nothing. */
   writesEnabled: boolean;
   /** BK_BUNNY_VERIFIED. Reductions and refreshes retire runners, which needs every retirement pilot check. */
@@ -134,8 +136,8 @@ interface Observed {
   unhealthySidecarRunners: Array<{ runnerId: string; podId: string; containerName: string; reason: string }>;
   /** First-seen timestamps of currently unready extra containers (for grace-window tracking). */
   unhealthyContainers: Record<string, number>;
-  /** Ready runners whose live Bunny container digests no longer match the pool's pinned runner + sidecar digests. */
-  driftedRunners: Set<string>;
+  /** Ready runners with outdated container digests or a previous telemetry endpoint. */
+  driftedRunners: Map<string, "release" | "telemetry">;
 }
 
 const evictedStatusPattern = /evict/i;
@@ -408,7 +410,7 @@ async function observe(
   const highDiskRunners: Observed["highDiskRunners"] = [];
   const unhealthySidecarRunners: Observed["unhealthySidecarRunners"] = [];
   const unhealthyContainers: Record<string, number> = {};
-  const driftedRunners = new Set<string>();
+  const driftedRunners: Observed["driftedRunners"] = new Map();
   const previousUnhealthy = previous?.unhealthyContainers ?? {};
   if (deps.bunny) {
     const bunny = deps.bunny;
@@ -424,7 +426,7 @@ async function observe(
       if (!bunny.getApp) return Promise.resolve(null);
       let pending = bunnyCache?.apps.get(appId);
       if (!pending) {
-        pending = bunny.getApp(appId).catch(() => null);
+        pending = bunny.getApp(appId, undefined, deps.telemetryMigration?.previousUrls).catch(() => null);
         bunnyCache?.apps.set(appId, pending);
       }
       return pending;
@@ -519,19 +521,25 @@ async function observe(
     }
     const expectedDigest = effectiveLoopPoolDigest(pool, deps.runnerImageVariants);
     const expectedRunnerContainerDigest = isImageDigestPin(expectedDigest) ? expectedDigest : undefined;
-    if (bunny.getApp && pool.extraContainers?.length && pool.imageDigest) {
-      const digestCandidates = observableRunners.filter(
+    const migration = deps.telemetryMigration;
+    if (bunny.getApp && (pool.extraContainers?.length || migration) && pool.imageDigest) {
+      const candidates = observableRunners.filter(
         (runner) => runner.state === "ready" && (expectedDigest === null || runner.releaseDigest === expectedDigest),
       );
-      const apps = await Promise.all(digestCandidates.map(async (runner) => ({
-        runner,
-        app: await readApp(runner.appId),
-      })));
-      for (const { runner, app } of apps) {
-        if (app && !allContainersMatchDigests(app.containers, expectedRunnerContainerDigest, pool.extraContainers)) {
-          driftedRunners.add(runner.runnerId);
+      await Promise.all(candidates.map(async (runner) => {
+        const { appId } = runner;
+        if (pool.extraContainers?.length || !migration?.byApp.has(appId)) {
+          const app = await readApp(appId);
+          if (!app) return;
+          migration?.byApp.set(appId, app.containers.some((container) =>
+            container.previousTelemetry && !pool.extraContainers?.some((extra) => extra.name === container.name)));
+          if (pool.extraContainers?.length && !allContainersMatchDigests(app.containers, expectedRunnerContainerDigest, pool.extraContainers)) {
+            driftedRunners.set(runner.runnerId, "release");
+            return;
+          }
         }
-      }
+        if (migration?.byApp.get(appId)) driftedRunners.set(runner.runnerId, "telemetry");
+      }));
     }
   }
   return {
@@ -739,6 +747,12 @@ export async function runPass(deps: LoopDependencies): Promise<PoolPassResult[]>
   if (!lease) return [];
   const now = deps.now();
   const state = await loadLoopState(deps.store);
+  if (deps.telemetryMigration?.byApp.size) {
+    const live = new Set(state.pools.flatMap((pool) => pool.runners.map((runner) => runner.appId)));
+    for (const id of deps.telemetryMigration.byApp.keys()) {
+      if (!live.has(id)) deps.telemetryMigration.byApp.delete(id);
+    }
+  }
   // Budgets first: a hold or missing usage under an enforcing budget applies to this pass's targets.
   const budgets = await evaluateBudgets(deps, lease).catch((error: unknown) => {
     deps.log?.("loop-budget-read-error", { error: providerErrorKind(error) });
@@ -1355,7 +1369,7 @@ async function replaceUnhealthySidecarRunner(
   return { poolId: pool.poolId, outcome: "container-unhealthy-waiting" };
 }
 
-/** Ready runners created from a release or sidecar digest other than the pool's current pin. */
+/** Runners needing a guarded rollout for a release, sidecar or manager domain change. */
 function outdatedRunners(pool: LoopPool, observed?: Observed, variantImages?: RunnerImageVariantMap) {
   const expectedDigest = effectiveLoopPoolDigest(pool, variantImages);
   return pool.imageDigest === null ? [] : pool.runners.filter(
@@ -1388,6 +1402,12 @@ async function upgrade(
   const candidateCapacity = candidate.containersPerPod * candidate.replicas;
   const room = steady + candidateCapacity <= Math.min(pool.poolCeiling!, pool.operatingMaximum ?? pool.poolCeiling!) &&
     fleetOccupied + candidateCapacity <= fleetCeiling;
+  // A domain-only refresh keeps the image pin. Require space to register its successor first.
+  if (observed.driftedRunners.get(candidate.runnerId) === "telemetry") {
+    if (!room) return { poolId: pool.poolId, outcome: "upgrade-waiting-for-room" };
+    return submit(deps, lease, pool, `telemetry:${candidate.runnerId}`, "replace-runner",
+      { runnerId: candidate.runnerId, steady }, candidate.runnerId, now, "telemetry-migration");
+  }
   // Retiring first is allowed only with another runner left working (connected and not paused), so a
   // successor that never registers can't leave the pool with none. The approval goes to the engine even with
   // room under the ceilings, since a full account quota can still leave no room to create first.

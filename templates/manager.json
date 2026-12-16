@@ -17,6 +17,8 @@
       "name": "manager",
       "environment": {
         "PUBLIC_URL": { "required": true, "secret": false },
+        "PUBLIC_EXTRA_HOSTS": { "required": false, "secret": false },
+        "BUNNY_CNAME_TARGET": { "required": false, "secret": false },
         "GITHUB_CLIENT_ID": { "required": true, "secret": false },
         "GITHUB_CLIENT_SECRET": { "required": true, "secret": true },
         "SESSION_KEY": { "required": true, "secret": true },

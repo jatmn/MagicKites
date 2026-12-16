@@ -3985,3 +3985,41 @@ test("unpinned non-default variant runs upgrade smoke to completion without pin-
   expect(remaining[0]!.runnerId).not.toBe(original!.id);
   expect(remaining[0]!.releaseDigest).toBe("tag:0.3.0-rust");
 });
+
+test("a domain move rolls an idle runner onto the new telemetry URL without changing the image", async () => {
+  const f = await fixture();
+  const previous = "https://old.example.org/v1/telemetry";
+  f.deps.telemetryUrl = previous;
+  await poolOf(f, 1);
+  f.deps.telemetryUrl = "https://ci.example.org/v1/telemetry";
+  const old = f.registrations[0]!;
+  const agent = f.agentState(old.id);
+  agent.busy = true;
+  let reads = 0;
+  const { BunnyClient } = await import("../../providers/bunny.ts");
+  const bunny = new BunnyClient({ accessKey: "fixture", fetch: async (url) => {
+    reads++;
+    const app = f.apps.find(({ id }) => url.toString().endsWith("/" + id))!;
+    const { environment } = f.calls.create.find(({ name }) => name === app.name)!;
+    return Response.json({ ...app, containerTemplates: [{
+      id: "template", name: "runner", image: "runner:0.2.0", imageDigest: digest,
+      environmentVariables: Object.entries(environment).map(([name, value]) => ({ name, value })),
+    }] });
+  } });
+  const loop = {
+    ...f.deps, store: f.store, bunny: { ...f.deps.bunny, getApp: bunny.getApp.bind(bunny) },
+    telemetryMigration: { previousUrls: new Set([previous]), byApp: new Map<string, boolean>() },
+  };
+  expect((await runPass(loop))[0]?.outcome).toBe("upgrade-waiting-for-idle");
+  expect(f.calls.remove).toEqual([]);
+  agent.busy = false;
+  f.advanceTime(60_000);
+  const [move] = await runPass(loop);
+  expect(move?.outcome).toBe("submitted");
+  expect(reads).toBe(1);
+  await run(f, move!.operationId!);
+  expect(f.calls.remove).toEqual([old.bunnyAppId!]);
+  expect(f.calls.create.map(({ environment }) => environment.BK_BUNNY_TELEMETRY_URL)).toEqual([previous, f.deps.telemetryUrl]);
+  expect((await runPass(loop))[0]?.outcome).toBe("no-policy");
+  expect(loop.telemetryMigration.byApp.has(old.bunnyAppId!)).toBe(false);
+});

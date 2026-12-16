@@ -112,15 +112,21 @@ function parseAppItem(value: unknown) {
   };
 }
 
-function parseApp(value: unknown) {
+function parseApp(value: unknown, previousTelemetryUrls?: ReadonlySet<string>) {
   const app = record(value);
   return {
     ...parseAppItem(app),
     containers: items(app.containerTemplates).map((item) => {
       const container = record(item);
+      const name = text(container.name);
+      // Project only the result of the comparison. Never retain the environment or its credentials.
+      const previousTelemetry = previousTelemetryUrls && /^runner(?:-[1-9][0-9]*)?$/.test(name) &&
+        Array.isArray(container.environmentVariables) && container.environmentVariables.some((entry) =>
+          entry?.name === "BK_BUNNY_TELEMETRY_URL" && previousTelemetryUrls.has(entry.value));
       return {
         id: text(container.id),
-        name: text(container.name),
+        name,
+        ...(previousTelemetry ? { previousTelemetry: true } : {}),
         image: text(container.image),
         imageDigest: optionalText(container.imageDigest),
       };
@@ -482,8 +488,8 @@ export class BunnyClient {
     throw new ProviderError("invalid-response");
   }
 
-  async getApp(appId: string, signal?: AbortSignal) {
-    const app = parseApp(await this.#read(appPath(appId), undefined, signal));
+  async getApp(appId: string, signal?: AbortSignal, previousTelemetryUrls?: ReadonlySet<string>) {
+    const app = parseApp(await this.#read(appPath(appId), undefined, signal), previousTelemetryUrls);
     if (app.id !== appId) throw new ProviderError("invalid-response");
     return app;
   }
