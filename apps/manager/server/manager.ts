@@ -1,3 +1,4 @@
+import { createGitHubApp } from "./github-app.ts";
 import { createAccess } from "./access.ts";
 import { AnalyticsLive, liveAnalyticsBucket } from "./analytics-live.ts";
 import { GitHubAuth, type SessionStore } from "../auth/github.ts";
@@ -388,6 +389,7 @@ export function createManager(parts: ManagerParts) {
   });
   const logoutReads = new RateLimiter(120, 60_000, parts.now);
   const secrets = new SecretBox(config.secretsKey);
+  const githubApp = createGitHubApp({ store: parts.store, secrets, auth, now, adminGuard: access.adminGuard, fetch: parts.githubFetch });
   let invalidateActivity = () => {};
   let syncPausedIntake: () => Promise<void> = async () => {};
   let inventoryStartupFailure: ProviderFailure | null = null;
@@ -749,6 +751,8 @@ export function createManager(parts: ManagerParts) {
     runnerFailure: status => parts.log?.("runner-request-failed", { status }),
     publicUrl: config.publicUrl,
     access: request => access.handle(request, auth),
+    githubSettings: githubApp.settings,
+    githubEvent: githubApp.events,
     auth: (request, peer) => auth.handle(request, () => {
       const wait = logoutReads.blockedFor(peer);
       if (!wait) logoutReads.hit(peer);
@@ -809,5 +813,5 @@ export function createManager(parts: ManagerParts) {
       denied: new RateLimiter(120, 60_000, parts.now),
     },
   });
-  return { app, lease, pump, loop, releaseWatcher, checkInventoryAtStartup };
+  return { app, lease, pump, loop, releaseWatcher, checkInventoryAtStartup, githubApp };
 }
