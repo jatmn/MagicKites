@@ -19,13 +19,14 @@ import {
 import {
   containerRows, describeFleetAuthNotice, describeFleetLoadError, type ContainerRow, type FleetLoadErrorInfo, type FleetResponse, type Pool,
 } from "./fleet-model.ts";
-import { send } from "./settings.ts";
+import { poolCapabilities, send, type PoolScopes } from "./settings.ts";
 import { createActivity, createAlerts } from "./activity.tsx";
 import type { ActivityView, AlertsPayload } from "./activity-model.ts";
 import type { JobsResponse, PoolQueueSummaryView, RunningJobView } from "./jobs-model.ts";
 
 type FleetAccess = FleetResponse["access"];
 type Session = FleetAccess & {
+  scopes?: PoolScopes;
   login: string;
   role: "read-only" | "manager" | "admin";
   csrfToken: string;
@@ -47,6 +48,7 @@ type RunnerDetailBundle = {
 const roleLabels: Record<Session["role"], string> = {
   "read-only": "Read-only", manager: "Manager", admin: "Admin",
 };
+const Users = lazy(() => import("./users.tsx"));
 const Savings = lazy(() => import("./savings.tsx").catch(() => ({
   default: () => <p role="alert">Couldn’t load Savings. <a href="./#/savings" onClick={() => location.reload()}>Reload</a></p>,
 })));
@@ -618,7 +620,7 @@ export function startDashboard(options?: StartDashboardOptions) {
       return;
     }
     accountName.textContent = currentSession.login;
-    accountRole.textContent = roleLabels[currentSession.role];
+    accountRole.textContent = currentSession.scopes ? "Custom access" : roleLabels[currentSession.role];
     identity.hidden = false;
   }
 
@@ -748,7 +750,7 @@ export function startDashboard(options?: StartDashboardOptions) {
   function poolPowerControls(session: Session | null, data: FleetResponse): PowerControls {
     return {
       changes: poolPowerChanges,
-      allowed: (off) => session?.capabilities.pool.includes(off ? "start-pool" : "stop-pool") ?? false,
+      allowed: (off, id) => !!session && poolCapabilities(session, id).includes(off ? "start-pool" : "stop-pool"),
       change: (target, off, revision) => {
         if (session) void changePower(target, off, revision, session);
       },
@@ -767,7 +769,7 @@ export function startDashboard(options?: StartDashboardOptions) {
       }
       return;
     }
-    const caps = session.capabilities;
+    const caps = poolCapabilities(session, pool.id);
     poolsMounted = true;
     pools.render(<PoolsPanel pool={pool} writesEnabled={data.runnerActions?.writesEnabled}
       queueSummary={poolQueueSummaries()?.get(pool.id)}
@@ -775,13 +777,13 @@ export function startDashboard(options?: StartDashboardOptions) {
       status={poolActionStatus.get(pool.id) ?? ""} actions={{
       deleting: deletingPools,
       power: poolPowerControls(session, data),
-      settings: caps.pool.includes("view-policy")
+      settings: caps.includes("view-policy")
         ? (pool) => openSettingsDialog(pool, session, pool.id)
         : undefined,
-      configure: caps.pool.includes("set-runner-resources") || caps.pool.includes("set-runner-name-pattern")
+      configure: caps.includes("set-runner-resources") || caps.includes("set-runner-name-pattern")
         ? (pool) => openConfigurationDialog(pool, session, pool.id)
         : undefined,
-      remove: data.poolArchiveEnabled && caps.pool.includes("delete-pool") ? (pool) => void removePool(pool, session) : undefined,
+      remove: data.poolArchiveEnabled && caps.includes("delete-pool") ? (pool) => void removePool(pool, session) : undefined,
     }} />);
   }
 
@@ -850,6 +852,7 @@ export function startDashboard(options?: StartDashboardOptions) {
       document.title = `${title} · MagicKites`;
     }
     const canSeeUsage = hasUsageAccess(session);
+    const manageUsers = session?.capabilities.installation.includes("manage-users") ?? false;
     if (section === "history") {
       const analyticsTab = route.section === "history" ? (route.tab ?? "overview") : "overview";
       if (historyView) {
@@ -900,10 +903,10 @@ export function startDashboard(options?: StartDashboardOptions) {
       jobsView.setVisible(false);
     }
     navigation.hidden = !section;
-    const navKey = section ? `${section}\0${poolId ?? ""}\0${canCreate ? 1 : 0}\0${canSeeUsage ? 1 : 0}` : "";
+    const navKey = section ? `${section}\0${poolId ?? ""}\0${canCreate ? 1 : 0}\0${canSeeUsage ? 1 : 0}\0${manageUsers}` : "";
     if (navKey !== lastNavKey) {
       lastNavKey = navKey;
-      navigationRoot.render(section ? <DashboardNav route={route} canCreate={canCreate} canSeeUsage={canSeeUsage} /> : null);
+      navigationRoot.render(section ? <DashboardNav manageUsers={manageUsers} route={route} canCreate={canCreate} canSeeUsage={canSeeUsage} /> : null);
     }
     for (const slot of sectionSlots) {
       slot.hidden = !section || slot.dataset.dashboardSection !== section || (section === "pools" && !pool);
@@ -922,6 +925,7 @@ export function startDashboard(options?: StartDashboardOptions) {
       lastTotalsData = null;
     }
     const canViewPolicy = session?.capabilities.pool.includes("view-policy") ?? false;
+    const canViewSettings = (pool: Pool) => !!session && poolCapabilities(session, pool.id).includes("view-policy");
     const canEditScaling = session?.capabilities.pool.includes("edit-scaling-policy") ?? false;
     const canEditConfig = session ? (session.capabilities.pool.includes("set-runner-resources") || session.capabilities.pool.includes("set-runner-name-pattern")) : false;
     const powerControls = data ? poolPowerControls(session, data) : undefined;
@@ -929,7 +933,8 @@ export function startDashboard(options?: StartDashboardOptions) {
     if ((section === "usage" || section === "savings") && !canSeeUsage) lead = <p>This account doesn’t have access to costs.</p>;
     else if (section === "savings" && data && session) {
       lead = <Suspense fallback={<p role="status">Loading savings…</p>}><Savings
-        pools={data.pools}
+        pools={data.pools.filter(pool => poolCapabilities(session, pool.id).includes("view-usage"))}
+        capabilities={pool => poolCapabilities(session, pool.id)}
         openSettings={canViewPolicy ? (target) => openSettingsDialog(target, session, "savings") : undefined}
         openConfiguration={canEditConfig ? (target) => openConfigurationDialog(target, session, "savings") : undefined}
         applyScaleToZero={canEditScaling ? (target) => applyScaleToZeroScaling(target, session) : undefined}
@@ -938,7 +943,7 @@ export function startDashboard(options?: StartDashboardOptions) {
       const fleetRows = ensureRows();
       lead = <>
         <FleetAttention data={data} canCreate={canCreate} canSeeUsage={canSeeUsage} />
-        {data.pools.length > 0 && fleetRows.length === 0 && <PoolDirectory pools={data.pools} title="Pools (scaled to zero)"
+        {data.pools.length > 0 && fleetRows.length === 0 && <PoolDirectory pools={data.pools} canViewSettings={canViewSettings} title="Pools (scaled to zero)"
           queueSummaries={poolQueueSummaries()}
           period={fleetPeriod} onPeriodChange={changeFleetPeriod}
           power={powerControls}
@@ -946,12 +951,16 @@ export function startDashboard(options?: StartDashboardOptions) {
       </>;
     } else if (section === "pools" && data && !pool) {
       lead = poolId ? <PoolUnavailable status={poolActionStatus.get(poolId) ?? ""} /> : <PoolDirectory
-        pools={data.pools} title="Runner pools" canCreate={canCreate}
+        pools={data.pools} canViewSettings={canViewSettings} title="Runner pools" canCreate={canCreate}
         queueSummaries={poolQueueSummaries()}
         period={fleetPeriod} onPeriodChange={changeFleetPeriod}
         power={powerControls}
         settings={canViewPolicy && session ? (target) => openSettingsDialog(target, session, "pools") : undefined}
       />;
+    } else if (section === "users" && session) {
+      lead = manageUsers ? <Suspense fallback={<p role="status">Loading users…</p>}>
+        <Users key={session.githubUserId} session={session} pools={data?.pools ?? []} />
+      </Suspense> : <p>Only installation administrators can manage users.</p>;
     } else if (section === "setup" && session) {
       const create = canCreate ? () => openCreationDialog(session) : undefined;
       lead = <SetupPage create={create} />;
@@ -960,7 +969,7 @@ export function startDashboard(options?: StartDashboardOptions) {
         create();
       }
     } else if (section === "settings" && data && session && canViewPolicy) {
-      lead = <PoolDirectory pools={data.pools} power={powerControls}
+      lead = <PoolDirectory pools={data.pools.filter(canViewSettings)} power={powerControls}
         settings={(target) => openSettingsDialog(target, session, "settings")} />;
     }
     if (section !== "setup") autoOpenedSetup = false;
@@ -1137,7 +1146,7 @@ export function startDashboard(options?: StartDashboardOptions) {
       key={row.key}
       row={row}
       liveJob={findLiveJobForRow(row)}
-      viewLogs={currentSession?.capabilities.pool.includes("view-logs") === true}
+      viewLogs={!!currentSession && poolCapabilities(currentSession, row.pool.id).includes("view-logs")}
     />);
   }
 
@@ -1246,6 +1255,7 @@ export function startDashboard(options?: StartDashboardOptions) {
       const scopeChanged = (previous !== null && !sameAccess(previous, session))
         || (displayedAccess !== null && !sameAccess(displayedAccess, session));
       const grantsChanged = previous !== null && (previous.role !== session.role ||
+        JSON.stringify(previous.scopes) !== JSON.stringify(session.scopes) ||
         !sameCapabilities(previous.capabilities.pool, session.capabilities.pool) ||
         !sameCapabilities(previous.capabilities.installation, session.capabilities.installation));
       if (scopeChanged || grantsChanged) {

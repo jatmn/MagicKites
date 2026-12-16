@@ -415,7 +415,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
   async function deletePoolRoute(request: Request, poolId: string): Promise<Response> {
     const user = await principal(request);
     const scope = { kind: "pool", poolId } as const;
-    if (!options.grants.allows(user.githubUserId, "view-status", scope)) throw new RequestError(404, "not-found");
+    if (!options.grants.allows(user, "view-status", scope)) throw new RequestError(404, "not-found");
     require(user, "delete-pool", poolId);
     if (!options.poolArchiveEnabled) throw new RequestError(403, "pool-archive-disabled");
     const body = await readJson(request);
@@ -428,7 +428,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
   async function poolPowerRoute(request: Request, poolId: string): Promise<Response> {
     if (request.method !== "PUT") throw new RequestError(405, "method-not-allowed");
     const user = await principal(request);
-    if (!options.grants.allows(user.githubUserId, "view-status", { kind: "pool", poolId })) throw new RequestError(404, "not-found");
+    if (!options.grants.allows(user, "view-status", { kind: "pool", poolId })) throw new RequestError(404, "not-found");
     const body = await readJson(request);
     if (typeof body.off !== "boolean") throw new RequestError(400, "invalid-field", "off");
     require(user, body.off ? "stop-pool" : "start-pool", poolId);
@@ -447,7 +447,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
 
   function require(user: AuthenticatedPrincipal, capability: Capability, poolId?: string): void {
     const scope = poolId === undefined ? { kind: "installation" as const } : { kind: "pool" as const, poolId };
-    if (!options.grants.allows(user.githubUserId, capability, scope)) throw new RequestError(403, "forbidden");
+    if (!options.grants.allows(user, capability, scope)) throw new RequestError(403, "forbidden");
   }
 
   async function sealExtraContainersForPool(
@@ -836,7 +836,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
   async function poolConfigurationRoute(request: Request, poolId: string): Promise<Response> {
     const deadline = performance.now() + poolSaveBudgetMs;
     const user = await principal(request);
-    if (!options.grants.allows(user.githubUserId, "view-status", { kind: "pool", poolId })) throw new RequestError(404, "not-found");
+    if (!options.grants.allows(user, "view-status", { kind: "pool", poolId })) throw new RequestError(404, "not-found");
     if (request.method === "GET") {
       const configuration = await readPoolConfiguration(options.store, poolId);
       return configuration
@@ -1060,7 +1060,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     const user = await principal(request);
     const view = await readOperationView(options.store, operationId);
     // Resolve the owning pool first; an operation outside the grant is not found.
-    if (!view || !options.grants.allows(user.githubUserId, "view-status", { kind: "pool", poolId: view.poolId })) {
+    if (!view || !options.grants.allows(user, "view-status", { kind: "pool", poolId: view.poolId })) {
       return reply({ error: "not-found" }, 404);
     }
     return reply({ operation: view });
@@ -1069,7 +1069,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
   async function planPoolRoute(request: Request): Promise<Response> {
     if (request.method !== "POST") throw new RequestError(405, "method-not-allowed");
     const user = await principal(request);
-    if (!options.grants.summarize(user.githubUserId)) throw new RequestError(403, "forbidden");
+    if (!options.grants.summarize(user)) throw new RequestError(403, "forbidden");
     const body = await readJson(request);
     const runnerCount = count(body, "runnerCount", 0, maxRunnerSlot);
     let presetId: RunnerPresetId | undefined;

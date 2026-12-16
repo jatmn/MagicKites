@@ -103,7 +103,7 @@ export interface EngineDependencies {
   /** BK_BUNNY_WRITES. While off, operations finish before any new mutation; readbacks continue. */
   writesEnabled: boolean;
   /** Whether the operation's initiator still holds the grant to start it, checked before each new mutation. */
-  authorized(operation: EngineOperation): boolean;
+  authorized(operation: EngineOperation): boolean | Promise<boolean>;
   /** Pilot checks the operator recorded in BK_BUNNY_VERIFIED. Retirement needs the retirement checks. */
   verified: ReadonlySet<PilotGate>;
   terminationGracePeriodSeconds: number;
@@ -827,7 +827,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     if (!old || old.state !== "ready" || !old.appId) return step.finish("done", null);
     const successor = live.find(({ runnerId }) => runnerId === progress.successor);
     if (isReleaseUpgrade(state.operation) && successor && successor.releaseDigest !== effectivePoolDigest(pool, deps.runnerImageVariants)) {
-      return reverseUpgrade(step, successor, old) ?? step.finish("deferred", "upgrade-smoke-superseded");
+      return await reverseUpgrade(step, successor, old) ?? step.finish("deferred", "upgrade-smoke-superseded");
     }
     // A superseded replacement keeps both runners rather than starting a drain it couldn't finish.
     if (now >= state.operation.deadline) return step.finish("deferred", "deadline");
@@ -844,7 +844,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   if (now >= state.operation.deadline) return step.finish("deferred", "deadline");
   // Readbacks above still run with writes off. Only new mutations stop here.
   if (!deps.writesEnabled) return step.finish("deferred", "writes-disabled");
-  if (!deps.authorized(state.operation)) return step.finish("deferred", "authorization-revoked");
+  if (!await deps.authorized(state.operation)) return step.finish("deferred", "authorization-revoked");
   const stopped = await leaseAndFleetStop(deps.store, step.lease, pool.poolId);
   if (stopped.powerOff || stopped.hold) return step.finish("deferred", stopped.powerOff ? "pool-off" : "fleet-stopped");
 
@@ -1138,7 +1138,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
 
 async function startUpgradeSmoke(step: Stepper, progress: SmokeProgress, runner: EngineRunner): Promise<AdvanceResult> {
   const { deps, state, operation, now } = step;
-  if (!deps.upgradeSmoke || !deps.writesEnabled || !deps.authorized(operation)) {
+  if (!deps.upgradeSmoke || !deps.writesEnabled || !await deps.authorized(operation)) {
     if (operation.finishedAt !== null || progress.triggerPending) {
       return step.later(now + reconcileMs, "upgrade-smoke-trigger-withheld");
     }
@@ -1241,7 +1241,7 @@ async function verifyUpgradeSmoke(step: Stepper, progress: SmokeProgress): Promi
   const original = state.runners.find(({ runnerId }) => runnerId === progress.thenRetire);
   const pinned = runner.releaseDigest === effectivePoolDigest(state.pool, deps.runnerImageVariants);
   if (!pinned) {
-    const rollback = reverseUpgrade(step, runner, original, progress);
+    const rollback = await reverseUpgrade(step, runner, original, progress);
     if (rollback) return rollback;
     if (progress.triggerPending) {
       if (progress.thenRetire && state.operationRunnerAppMissing && (!finished || !progress.parkedForPinChange)) {
@@ -1300,10 +1300,10 @@ async function verifyUpgradeSmoke(step: Stepper, progress: SmokeProgress): Promi
   return step.later(now + pollMs, waiting);
 }
 
-function reverseUpgrade(step: Stepper, runner: EngineRunner, original?: EngineRunner, smoke?: SmokeProgress): Promise<AdvanceResult> | null {
+async function reverseUpgrade(step: Stepper, runner: EngineRunner, original?: EngineRunner, smoke?: SmokeProgress): Promise<AdvanceResult | null> {
   const { deps, state } = step;
   const digest = effectivePoolDigest(state.pool, deps.runnerImageVariants);
-  if (!digest || !runner.appId || !deps.writesEnabled || !deps.authorized(state.operation) ||
+  if (!digest || !runner.appId || !deps.writesEnabled || !await deps.authorized(state.operation) ||
       missingPilotGates(deps.verified).length) return null;
   const originalMissing = smoke?.parkedForPinChange && smoke.triggerPending && state.operationRunnerAppMissing;
   if (!originalMissing && (!original?.appId || original.state !== "ready" ||
@@ -1372,7 +1372,7 @@ async function agentPause(step: Stepper): Promise<AdvanceResult> {
   }
 
   if (!deps.writesEnabled) return step.finish("deferred", "writes-disabled");
-  if (!deps.authorized(state.operation)) return step.finish("deferred", "authorization-revoked");
+  if (!await deps.authorized(state.operation)) return step.finish("deferred", "authorization-revoked");
   if (registrations.length !== 1) return step.finish("deferred", "registration-unknown");
   const registration = registrations[0]!;
   const timeoutMinutes = typeof target.timeoutMinutes === "number" ? target.timeoutMinutes : 60;
@@ -1475,8 +1475,8 @@ const pauseExpiryMarginMs = 15 * minute;
 /** How long an accepted but unconfirmed delete may take before a still-running app counts as kept. */
 const deleteSettleMs = 2 * 60 * minute;
 
-function drainGates(deps: EngineDependencies, operation: EngineOperation): DrainGates {
-  const authorized = deps.authorized(operation);
+async function drainGates(deps: EngineDependencies, operation: EngineOperation): Promise<DrainGates> {
+  const authorized = await deps.authorized(operation);
   return {
     writesEnabled: deps.writesEnabled,
     registrationMappingVerified: deps.verified.has("registration-mapping"),
@@ -1834,7 +1834,7 @@ async function chooseRetirement(
   const missing = missingPilotGates(deps.verified);
   if (missing.length) return step.finish("deferred", "retirement-not-verified");
   if (!deps.writesEnabled) return step.finish("deferred", "writes-disabled");
-  if (!deps.authorized(state.operation)) return step.finish("deferred", "authorization-revoked");
+  if (!await deps.authorized(state.operation)) return step.finish("deferred", "authorization-revoked");
   if (now >= state.operation.deadline) return step.finish("deferred", "deadline");
   let registrations: BuildkiteRegistration[];
   try {
@@ -1998,7 +1998,7 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
   const missing = missingPilotGates(step.deps.verified);
   if (missing.length) return step.finish("deferred", "retirement-not-verified");
   if (!step.deps.writesEnabled) return step.finish("deferred", "writes-disabled");
-  if (!step.deps.authorized(state.operation)) return step.finish("deferred", "authorization-revoked");
+  if (!await step.deps.authorized(state.operation)) return step.finish("deferred", "authorization-revoked");
   const target = state.operation.target as { shutdown?: boolean; fleetStop?: boolean; recoveryLane?: string };
   if (isReleaseUpgrade(state.operation)) {
     if (!step.deps.upgradeSmoke) return step.finish("deferred", "upgrade-smoke-not-configured");
@@ -2331,8 +2331,8 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
   const observation = await observeDrain(deps, state, progress.retirement);
   // Decide after observing, so the observation is never newer than the decision.
   const now = deps.now();
-  const input = (current: DrainObservation, usage = progress.usage) => ({
-    now: deps.now(), gates: drainGates(deps, state.operation), observation: current, usage,
+  const input = async (current: DrainObservation, usage = progress.usage) => ({
+    gates: await drainGates(deps, state.operation), now: deps.now(), observation: current, usage,
   });
 
   // A retirement left unresolved past its pause's lifetime. The pause has
@@ -2380,7 +2380,7 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       (agent.state === "disconnected" || agent.state === "lost" || agent.state === "stopped") && deps.writesEnabled &&
       missingPilotGates(deps.verified).length === 0 &&
       // A new delete needs the initiator's current grant; without it the operation only reads back.
-      deps.authorized(state.operation) &&
+      await deps.authorized(state.operation) &&
       now >= settleFrom + deleteSettleMs;
     const successor = stranded && progress.rollbackDigest !== undefined && progress.successor
       ? await successorWorking(deps, state, progress.successor) : "working";
@@ -2451,7 +2451,7 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
   // which bounds the pause it may hold, so a later readback doesn't treat that pause as expired early.
   const keepPlan = (next: RetirementState): RetirementState =>
     next.plan.deadline === plan.deadline ? next : { ...next, plan: { ...next.plan, deadline: plan.deadline } };
-  const raw = advanceRetirement(retirement, { ...input(observation), now });
+  const raw = advanceRetirement(retirement, await input(observation));
   const decision = "state" in raw ? { ...raw, state: keepPlan(raw.state) } : raw;
   switch (decision.kind) {
     case "wait":
@@ -2507,7 +2507,7 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       if (sparePause && effectiveDeadline - deps.now() < minSpareWindowMs) return skip("stale-surplus");
       // Re-read the providers just before sending: the same decision must still follow.
       const fresh = await observeDrain(deps, state, progress.retirement);
-      const recheck = advanceRetirement(progress.retirement, input(fresh));
+      const recheck = advanceRetirement(progress.retirement, await input(fresh));
       if (recheck.kind !== "mutate" || recheck.command.kind !== command.kind) return skip("dispatch-rechecked");
       // A create-first replacement deletes the original only while its successor is connected.
       // An automatic retire-first upgrade deletes the original only if the successor would still be admitted

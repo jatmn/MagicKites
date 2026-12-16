@@ -1,3 +1,4 @@
+import { poolCapabilities, type PoolScopes } from "./settings.ts";
 /** Pure view-model types and helpers for live running jobs, the waiting queue, and recent failed/canceled jobs. */
 
 export type WaitingReason =
@@ -119,6 +120,7 @@ export interface JobsResponse {
 }
 
 export interface JobsSession {
+  scopes?: PoolScopes;
   role: "read-only" | "manager" | "admin";
   pools: "*" | readonly string[];
   csrfToken: string;
@@ -255,7 +257,7 @@ export function canManagePoolJobs(session: JobsSession | null, poolId: string | 
   if (!session) return false;
   if (poolId !== null) {
     const allowedPool = session.pools === "*" || session.pools.includes(poolId);
-    return allowedPool && session.capabilities.pool.includes(capability);
+    return allowedPool && poolCapabilities(session, poolId).includes(capability);
   }
   return session.pools === "*" && session.capabilities.installation.includes("pause-fleet");
 }

@@ -1,6 +1,17 @@
 import { humanizeCode, serverErrorReasons, serverFieldLabels } from "./dashboard-labels.ts";
 
+export type PoolScopes = Partial<Record<string, "*" | readonly string[]>>;
+
+export function poolCapabilities(session: { scopes?: PoolScopes; capabilities: { pool: readonly string[] } }, id: string) {
+  if (!session.scopes) return session.capabilities.pool;
+  return session.capabilities.pool.filter(action => {
+    const scope = session.scopes?.[action];
+    return scope === "*" || scope?.includes(id);
+  });
+}
+
 export interface EditorSession {
+  scopes?: PoolScopes;
   csrfToken: string;
   capabilities: { pool: string[]; installation: string[] };
 }

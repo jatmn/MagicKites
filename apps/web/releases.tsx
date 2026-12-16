@@ -2,7 +2,7 @@ import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { releasesLabels } from "./dashboard-labels.ts";
 import { fetchJson, queries } from "./queries.ts";
-import { failure, send, type EditorSession } from "./settings.ts";
+import { failure, send, poolCapabilities, type EditorSession } from "./settings.ts";
 import {
   checkProblem, describePoolRelease, describeRolloutSafety, filterPoolReleases, managerNotice, poolRolloutInfo,
   registryNotice, shortDigest, summarizeFleetRollout,
@@ -122,8 +122,8 @@ function PoolRelease({ pool, latest, capabilities, change, drafts }: {
   </li>;
 }
 
-export function ReleaseDetails({ view, capabilities, change, drafts, initialQuery = "", initialFilter = "all" }: {
-  view: ReleasesView; capabilities: string[]; change: Change; drafts?: Drafts;
+export function ReleaseDetails({ view, capabilities, session, change, drafts, initialQuery = "", initialFilter = "all" }: {
+  view: ReleasesView; capabilities: string[]; session?: EditorSession; change: Change; drafts?: Drafts;
   initialQuery?: string; initialFilter?: PoolReleaseFilter;
 }) {
   const [query, setQuery] = useState(initialQuery);
@@ -253,7 +253,7 @@ export function ReleaseDetails({ view, capabilities, change, drafts, initialQuer
       </div>
       {visiblePools.length > 0 ? <ul className="releases">
         {visiblePools.map((pool) => <PoolRelease key={pool.poolId} pool={pool}
-          latest={latest} capabilities={capabilities} change={change} drafts={drafts} />)}
+          latest={latest} capabilities={session ? [...poolCapabilities(session, pool.poolId)] : capabilities} change={change} drafts={drafts} />)}
       </ul> : <div className="empty">
         <strong>No pools match this filter.</strong>
         <IconButton icon="filter-clear" size="card" label="Reset filters" tooltip="Reset filters" onClick={() => { setQuery(""); setFilter("all"); }} />
@@ -290,7 +290,7 @@ export function createReleases(container: HTMLElement) {
     root.render(<>
       <CardTitle>Installed versions</CardTitle>
       <p className="muted" role="status">{messages.join(" ")}</p>
-      {view && <ReleaseDetails key={renderKey} view={view} capabilities={session?.capabilities.pool ?? []}
+      {view && <ReleaseDetails key={renderKey} session={session ?? undefined} view={view} capabilities={session?.capabilities.pool ?? []}
         change={(...args) => void change(...args)} drafts={drafts} />}
     </>);
   }

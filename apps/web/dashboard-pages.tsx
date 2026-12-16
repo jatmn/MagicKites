@@ -36,11 +36,11 @@ function NavAlertsBadge() {
   </span>;
 }
 
-export function DashboardNav({ route, canCreate, canSeeUsage }: {
-  route: DashboardRoute; canCreate: boolean; canSeeUsage: boolean;
+export function DashboardNav({ route, canCreate, canSeeUsage, manageUsers }: {
+  route: DashboardRoute; canCreate: boolean; canSeeUsage: boolean; manageUsers?: boolean;
 }) {
   return <nav className="dashboard-navigation" aria-label="Dashboard sections">
-    {dashboardSections.filter(({ id }) => (id !== "setup" || canCreate) && ((id !== "usage" && id !== "savings") || canSeeUsage)).map(({ id, label }) =>
+    {dashboardSections.filter(({ id }) => (id !== "users" || manageUsers) && (id !== "setup" || canCreate) && ((id !== "usage" && id !== "savings") || canSeeUsage)).map(({ id, label }) =>
       <a key={id} href={dashboardHref({ section: id })} data-section={id}
         aria-current={route.section === id ? (route.section === "pools" && route.poolId ? "location" : "page") : undefined}>
         <Icon name={id} size={18} strokeWidth={1.8} />
@@ -462,7 +462,8 @@ function poolNeedsAttention(pool: Pool): boolean {
   return pool.status !== "observed" || pool.agentsReadable === false || Boolean(pool.control?.policyNotice || pool.control?.inventoryFailure || pool.capped || pool.providerAuthErrors?.length || pool.podLimitsExceeded?.length);
 }
 
-export function PoolDirectory({ pools, settings, power, canCreate = false, title, queueSummaries, period = "24h", onPeriodChange }: {
+export function PoolDirectory({ pools, settings, canViewSettings, power, canCreate = false, title, queueSummaries, period = "24h", onPeriodChange }: {
+  canViewSettings?: (pool: Pool) => boolean;
   pools: readonly Pool[]; settings?: (pool: Pool) => void; power?: PowerControls; canCreate?: boolean; title?: string;
   queueSummaries?: ReadonlyMap<string, PoolQueueSummaryView>;
   period?: FleetPeriod; onPeriodChange?: (period: FleetPeriod) => void;
@@ -595,7 +596,7 @@ export function PoolDirectory({ pools, settings, power, canCreate = false, title
             {pool.capped && <Badge tone="attention" label={`Limited to ${count(pool.capped.maximum)} of ${count(pool.capped.requested)} runners`}
               title={`Scaling asked for ${pool.capped.requested} runners but the pool's maximum is ${pool.capped.maximum}.`} />}
             <PoolPowerSwitch pool={pool} controls={power} />
-            {settings && <IconButton icon="settings" size="row" hasPopup="dialog" label={`Settings for ${pool.name}`}
+            {settings && (!canViewSettings || canViewSettings(pool)) && <IconButton icon="settings" size="row" hasPopup="dialog" label={`Settings for ${pool.name}`}
               tooltip="Pool settings" onClick={() => settings(pool)} />}
           </div>
           <PoolPowerFeedback pool={pool} controls={power} />

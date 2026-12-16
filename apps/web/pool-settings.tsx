@@ -10,7 +10,7 @@ import {
 import { fetchJson, queries, read } from "./queries.ts";
 import type { AnalyticsResponse } from "../../packages/metrics/analytics.ts";
 import { suggestedCooldown } from "./savings-model.ts";
-import { failure, firstInvalid, send, type EditorSession } from "./settings.ts";
+import { failure, firstInvalid, send, poolCapabilities, type EditorSession } from "./settings.ts";
 import {
   defaultBalancedMinutes, describeAvailability, describeScalingClamps, formatDurationMinutes, minutesToTime,
   policyFromFields, queueScalingHint, scalingFields, scalingProfileDraft, scheduleFromFields, summarizePoolBurstiness,
@@ -630,7 +630,7 @@ function PoolSettings({ poolId, session, onSaved, active, dismiss, options }: {
   const saving = useRef(false);
   const statusTarget = useRef<HTMLParagraphElement>(null);
   const path = (setting: string) => `/v1/pools/${encodeURIComponent(poolId)}/${setting}`;
-  const can = (capability: string) => session.capabilities.pool.includes(capability);
+  const can = (capability: string) => poolCapabilities(session, poolId).includes(capability);
 
   async function apply(response: Response | null, message: Feedback, applyingDraft: Draft): Promise<boolean> {
     if (!response?.ok) return false;

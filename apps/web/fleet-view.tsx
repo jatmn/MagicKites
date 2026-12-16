@@ -333,7 +333,7 @@ export type PowerChanges = ReadonlyMap<string, { pending: boolean; message: stri
 
 export interface PowerControls<TPool extends PoolPowerTarget = PoolWithPower> {
   changes: PowerChanges;
-  allowed: (off: boolean) => boolean;
+  allowed: (off: boolean, id: string) => boolean;
   change: (pool: TPool, off: boolean, revision: number) => void;
   gates: FleetResponse["runnerActions"];
 }
@@ -353,7 +353,7 @@ export function PoolPowerSwitch<TPool extends PoolPowerTarget = PoolWithPower>({
   const state = !off ? "on" : remaining > 0 ? "draining" : "off";
   const label = state === "on" ? "On" : state === "draining" ? "Shutting down" : "Off";
   const pending = controls?.changes.get(pool.id)?.pending === true;
-  const canToggle = Boolean(controls && revision !== null && controls.allowed(off));
+  const canToggle = Boolean(controls && revision !== null && controls.allowed(off, pool.id));
   const detail = state === "draining"
     ? `Shutting down ${remaining} ${remaining === 1 ? "runner" : "runners"}`
     : undefined;

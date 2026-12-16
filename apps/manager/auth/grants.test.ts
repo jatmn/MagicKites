@@ -42,7 +42,7 @@ test("requires the explicit wildcard for fleet-wide policy and spend", () => {
   expect(grants.capabilitiesFor(101, installation)).toEqual([]);
   expect(grants.capabilitiesFor(102, installation)).toEqual([
     "view-usage", "view-policy", "create-pool", "pause-fleet", "stop-fleet", "set-capacity-ceiling",
-    "set-application-quota", "edit-budget-policy", "raise-budget", "release-hold", "manage-alerts",
+    "set-application-quota", "edit-budget-policy", "raise-budget", "release-hold", "manage-alerts", "manage-users",
   ]);
   expect(grants.capabilitiesFor(103, installation)).toEqual(["view-usage", "view-policy", "pause-fleet"]);
   expect(grants.capabilitiesFor(104, installation)).toEqual(["view-usage", "view-policy"]);

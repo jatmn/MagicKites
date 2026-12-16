@@ -3,7 +3,7 @@ import type { AgentTokenPreflight } from "../../packages/providers/buildkite.ts"
 import { fleetLabels, remoteBuilderLabels, resourceFieldLabels } from "./dashboard-labels.ts";
 import { DialogHeading, openDialog } from "./dialog-view.tsx";
 import { readJson } from "./queries.ts";
-import { send, type EditorSession } from "./settings.ts";
+import { send, poolCapabilities, type EditorSession } from "./settings.ts";
 import {
   agentTokenPreflightHint, PoolTokenWarnings, preflightWarningDetails, type PoolTokenWarningDetail,
 } from "./pool-token-warnings.tsx";
@@ -88,7 +88,7 @@ export function RunnerConfiguration({ poolId, session, onSaved, active, dismiss,
   const markFormDirty = () => {
     formRef.current?.querySelector("input")?.dispatchEvent(new Event("change", { bubbles: true }));
   };
-  const can = (capability: string) => session.capabilities.pool.includes(capability);
+  const can = (capability: string) => poolCapabilities(session, poolId).includes(capability);
   const path = `/v1/pools/${encodeURIComponent(poolId)}/configuration`;
 
   const canViewPolicy = can("view-policy");

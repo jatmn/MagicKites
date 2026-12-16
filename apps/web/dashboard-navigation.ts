@@ -11,6 +11,7 @@ export const dashboardSections = [
   { id: "savings", label: "Savings" },
   { id: "releases", label: "Releases" },
   { id: "settings", label: "Settings" },
+  { id: "users", label: "Users" },
 ] as const;
 
 export const usageTabs = [

@@ -1,5 +1,5 @@
 import type { AuthenticatedPrincipal } from "../auth/github.ts";
-import type { GitHubGrants } from "../auth/grants.ts";
+import { allowedPools, type GitHubGrants } from "../auth/grants.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
 import {
   applyPoolRelease, readPoolReleases, readPoolReleaseWithReplacement, type PoolRelease,
@@ -219,10 +219,10 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
   const variantPins = variantPinOverrides(options.runnerImageVariants);
 
   async function list(user: AuthenticatedPrincipal): Promise<Response> {
-    const grant = options.grants.summarize(user.githubUserId);
+    const grant = options.grants.summarize(user);
     if (!grant) throw new RequestError(401, "authentication-required");
-    const pools = (await readPoolReleases(options.store, grant.pools === "*" ? "*" : grant.pools, variantPins))
-      .filter((pool) => options.grants.allows(user.githubUserId, "view-policy", { kind: "pool", poolId: pool.poolId }));
+    const pools = (await readPoolReleases(options.store, allowedPools(grant, "view-policy"), variantPins))
+      .filter((pool) => options.grants.allows(user, "view-policy", { kind: "pool", poolId: pool.poolId }));
     const { release, checkedAt, error } = options.watcher.state;
     const manager = options.managerRelease;
     return reply({
@@ -245,8 +245,8 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
 
   async function change(request: Request, user: AuthenticatedPrincipal, poolId: string): Promise<Response> {
     const where = { kind: "pool", poolId } as const;
-    if (!options.grants.allows(user.githubUserId, "view-policy", where)) throw new RequestError(404, "not-found");
-    if (!options.grants.allows(user.githubUserId, "change-pool-release", where)) throw new RequestError(403, "forbidden");
+    if (!options.grants.allows(user, "view-policy", where)) throw new RequestError(404, "not-found");
+    if (!options.grants.allows(user, "change-pool-release", where)) throw new RequestError(403, "forbidden");
     const body = await readJson(request);
     const { revision, version, digest, reducedCapacity } = body;
     if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0) throw new RequestError(400, "invalid-field", "revision");
@@ -261,7 +261,7 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
     // A new release is SemVer without build metadata, since the version is also the image tag. A rollback
     // names the recorded release exactly, which may be a tag such as `v0.1.0` the pool was created with.
     if (!rollingBack && (!versionPattern.test(version) || version.includes("+"))) throw new RequestError(400, "invalid-field", "version");
-    if (!options.grants.allows(user.githubUserId, rollingBack ? "rollback" : "upgrade", where)) throw new RequestError(403, "forbidden");
+    if (!options.grants.allows(user, rollingBack ? "rollback" : "upgrade", where)) throw new RequestError(403, "forbidden");
     // Changing a release requires an existing image pin. Published releases also require a matching registry and repository.
     const published = options.watcher.state.release;
     if (current.image === null ||

@@ -953,10 +953,10 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     capability: Capability,
   ): string {
     if (poolId !== null) {
-      if (!options.grants.allows(user.githubUserId, "view-status", { kind: "pool", poolId })) {
+      if (!options.grants.allows(user, "view-status", { kind: "pool", poolId })) {
         throw new RequestError(404, "not-found");
       }
-      if (!options.grants.allows(user.githubUserId, capability, { kind: "pool", poolId })) {
+      if (!options.grants.allows(user, capability, { kind: "pool", poolId })) {
         throw new RequestError(403, "forbidden");
       }
       return poolId;
@@ -964,7 +964,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     // Unmatched jobs belong to no MagicKites-managed pool: pool-scoped callers get 404,
     // and all-pool callers are refused cleanly so every mutation has a durable pool audit trail.
     if (grant.pools !== "*") throw new RequestError(404, "not-found");
-    if (!options.grants.allows(user.githubUserId, "pause-fleet", { kind: "installation" })) {
+    if (!options.grants.allows(user, "pause-fleet", { kind: "installation" })) {
       throw new RequestError(403, "forbidden");
     }
     throw new RequestError(422, "unmatched-job", undefined, "This job does not match any MagicKites-managed pool. Manage it directly in Buildkite.");
@@ -1459,8 +1459,8 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       const derivedPoolId = derivedPool?.id ?? null;
       if (derivedPoolId === null) continue;
       if (explicitPoolId !== null && derivedPoolId !== explicitPoolId) continue;
-      if (!options.grants.allows(user.githubUserId, "view-status", { kind: "pool", poolId: derivedPoolId })) continue;
-      if (!options.grants.allows(user.githubUserId, "pause-agent", { kind: "pool", poolId: derivedPoolId })) continue;
+      if (!options.grants.allows(user, "view-status", { kind: "pool", poolId: derivedPoolId })) continue;
+      if (!options.grants.allows(user, "pause-agent", { kind: "pool", poolId: derivedPoolId })) continue;
       authorizedJobs.push({ job, poolId: derivedPoolId });
     }
     if (authorizedJobs.length === 0) {
@@ -1505,7 +1505,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     try {
       const user = await options.readPrincipal(request);
       if (!user) return reply({ error: "authentication-required" }, 401);
-      const grant = options.grants.summarize(user.githubUserId);
+      const grant = options.grants.summarize(user);
       if (!grant) return reply({ error: "authentication-required" }, 401);
 
       if (path === "/v1/jobs") {
@@ -1515,7 +1515,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
           if (!poolIdPattern.test(requestedPool) || requestedPool === "." || requestedPool === "..") {
             return reply({ error: "invalid-field", field: "pool" }, 400);
           }
-          if (!options.grants.allows(user.githubUserId, "view-status", { kind: "pool", poolId: requestedPool })) {
+          if (!options.grants.allows(user, "view-status", { kind: "pool", poolId: requestedPool })) {
             return reply({ error: "not-found" }, 404);
           }
         }

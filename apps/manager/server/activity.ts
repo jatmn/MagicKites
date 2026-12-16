@@ -1,5 +1,5 @@
 import type { AuthenticatedPrincipal } from "../auth/github.ts";
-import type { GitHubGrants, GrantSummary } from "../auth/grants.ts";
+import { allowedPools, type GitHubGrants, type GrantSummary } from "../auth/grants.ts";
 import type { PoolSnapshot } from "../fleet/routes.ts";
 import { describeBudget } from "../../../packages/control/budget/admission.ts";
 import { describePolicyIssues } from "../../../packages/control/activity/policy.ts";
@@ -179,6 +179,21 @@ function buildAlertsSnapshot(reconciled: { active: ReconciledAlert[]; resolved: 
       info,
     },
   };
+}
+
+function canSeeEvent(grant: GrantSummary, event: { kind: string; poolId?: string | null }) {
+  if (event.kind !== "budget" && !event.kind.startsWith("budget-")) return true;
+  const pools = allowedPools(grant, "view-usage");
+  return pools === "*" || Boolean(event.poolId && pools.includes(event.poolId));
+}
+
+// Filter after reconciliation so hiding an alert from a viewer never resolves it for another user.
+function visibleAlerts(grant: GrantSummary, snapshot: AlertsSnapshot) {
+  if (!grant.scopes) return snapshot;
+  return buildAlertsSnapshot({
+    active: snapshot.alerts.filter(alert => canSeeEvent(grant, alert)),
+    resolved: snapshot.resolved.filter(alert => canSeeEvent(grant, alert)),
+  });
 }
 
 function reply(data: unknown, status = 200): Response {
@@ -837,11 +852,11 @@ export function createActivityRoutes(options: ActivityRoutesOptions) {
 
   async function logs(request: Request, user: AuthenticatedPrincipal, runnerId: string): Promise<Response> {
     const runner = await readRunnerApp(options.store, runnerId);
-    if (!runner || !options.grants.allows(user.githubUserId, "view-status", { kind: "pool", poolId: runner.poolId })) {
+    if (!runner || !options.grants.allows(user, "view-status", { kind: "pool", poolId: runner.poolId })) {
       return reply({ error: "not-found" }, 404);
     }
     // Container output can include agent and hook output, so only Managers and Admins see it.
-    if (!options.grants.allows(user.githubUserId, "view-logs", { kind: "pool", poolId: runner.poolId })) return reply({ error: "forbidden" }, 403);
+    if (!options.grants.allows(user, "view-logs", { kind: "pool", poolId: runner.poolId })) return reply({ error: "forbidden" }, 403);
     if (!runner.appId) return reply({ items: [], nextOffset: null });
     const params = new URL(request.url).searchParams;
     const time = now();
@@ -925,18 +940,19 @@ export function createActivityRoutes(options: ActivityRoutesOptions) {
     const existing = await readAlertStatesByKeys(options.store, keys);
     if (existing.length === 0) return reply({ error: "not-found" }, 404);
     for (const row of existing) {
+      if (!canSeeEvent(grant, row)) return reply({ error: "not-found" }, 404);
       if (row.poolId !== null) {
-        if (!options.grants.allows(user.githubUserId, "view-status", { kind: "pool", poolId: row.poolId })) {
+        if (!options.grants.allows(user, "view-status", { kind: "pool", poolId: row.poolId })) {
           return reply({ error: "not-found" }, 404);
         }
-        if (!options.grants.allows(user.githubUserId, "manage-alerts", { kind: "pool", poolId: row.poolId })) {
+        if (!options.grants.allows(user, "manage-alerts", { kind: "pool", poolId: row.poolId })) {
           return reply({ error: "forbidden" }, 403);
         }
       } else {
         if (grant.pools !== "*" && fleetOnlyAlertKinds.has(row.kind)) {
           return reply({ error: "not-found" }, 404);
         }
-        if (!options.grants.allows(user.githubUserId, "manage-alerts", { kind: "installation" })) {
+        if (!options.grants.allows(user, "manage-alerts", { kind: "installation" })) {
           return reply({ error: "forbidden" }, 403);
         }
       }
@@ -955,7 +971,7 @@ export function createActivityRoutes(options: ActivityRoutesOptions) {
     const poolIds = grant.pools === "*" ? "*" as const : [...grant.pools];
     const scopeKey = scopeCacheKey(grant);
     const access = { githubUserId: user.githubUserId, pools: poolIds };
-    const snapshot = await readScopedAlerts(scopeKey, poolIds, deadline);
+    const snapshot = visibleAlerts(grant, await readScopedAlerts(scopeKey, poolIds, deadline));
     return reply({ access, ...snapshot, updated: updatedKeys });
   }
 
@@ -971,7 +987,7 @@ export function createActivityRoutes(options: ActivityRoutesOptions) {
     try {
       const user = await options.readPrincipal(request);
       if (!user) return reply({ error: "authentication-required" }, 401);
-      const grant = options.grants.summarize(user.githubUserId);
+      const grant = options.grants.summarize(user);
       if (!grant) return reply({ error: "authentication-required" }, 401);
       if (isAlertMutation) {
         return await mutateAlerts(
@@ -985,14 +1001,14 @@ export function createActivityRoutes(options: ActivityRoutesOptions) {
       const access = { githubUserId: user.githubUserId, pools: poolIds };
       if (path === "/v1/activity") return reply({
         access,
-        activity: await readScopedActivity(scopeKey, poolIds),
+        activity: (await readScopedActivity(scopeKey, poolIds)).filter(entry => canSeeEvent(grant, entry)),
       });
       if (path === "/v1/alerts") {
         const statusParam = url.searchParams.get("status");
         if (statusParam !== null && !["open", "acknowledged", "resolved", "all"].includes(statusParam)) {
           return reply({ error: "invalid-field", field: "status" }, 400);
         }
-        const snapshot = await readScopedAlerts(scopeKey, poolIds, deadline);
+        const snapshot = visibleAlerts(grant, await readScopedAlerts(scopeKey, poolIds, deadline));
         const alerts = statusParam === null ? snapshot.alerts
           : statusParam === "open" ? snapshot.alerts.filter((alert) => alert.status === "open")
           : statusParam === "acknowledged" ? snapshot.alerts.filter((alert) => alert.status === "acknowledged")

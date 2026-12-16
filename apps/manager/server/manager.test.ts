@@ -54,6 +54,7 @@ function registration(overrides: Record<string, unknown> = {}) {
 
 async function fixture(options: {
   grants?: string;
+  identity?: { id: number; login: string };
   writes?: boolean;
   verified?: PilotGate[];
   poolArchiveEnabled?: boolean;
@@ -198,9 +199,15 @@ async function fixture(options: {
     holderId: "manager-a",
     fleetResponseBudgetMs: 100,
     now: () => now,
-    githubFetch: async (url) => url.includes("access_token")
-      ? Response.json({ access_token: "fixture-github-token", token_type: "bearer", scope: "" })
-      : Response.json({ id: 1234, login: "octo" }),
+    githubFetch: async (url, init) => {
+      if (url.includes("access_token")) {
+        const code = (init.body as URLSearchParams).get("code");
+        return Response.json({ access_token: code, token_type: "bearer", scope: "" });
+      }
+      if (url.endsWith("/users/pending")) return Response.json({ type: "User", id: 5678, login: "pending" });
+      const id = Number(new Headers(init.headers).get("Authorization")?.split(" ")[1]);
+      return Response.json(id ? { id, login: `account-${id}` } : options.identity ?? { id: 1234, login: "octo" });
+    },
   };
   const manager = createManager(parts);
   cleanup.push(() => manager.lease.stop(), () => manager.loop.stop());
@@ -243,6 +250,153 @@ async function signIn(send: Awaited<ReturnType<typeof fixture>>["send"]): Promis
   expect(callback.headers.get("Location")).toBe("/");
   return callback.headers.get("Set-Cookie")!.split(";")[0]!;
 }
+
+async function accessFixture(writes = false) {
+  const identity = { id: 1234, login: "octo" };
+  const f = await fixture({ grants: "1234:admin:*", identity, writes, streamIntervalMs: 10 });
+  await f.lease.step();
+  const admin = await sessionWithCsrf(f.send);
+  const directory = async () => (await f.send("/v1/access", { headers: admin({}).headers })).json();
+  const edit = async (change: Record<string, unknown>, status = 200) => {
+    const response = await f.send("/v1/access", admin({ revision: (await directory()).revision, ...change }));
+    expect(response.status).toBe(status);
+    return response.json();
+  };
+  const callback = async (id: number, link?: string) => {
+    identity.id = id;
+    identity.login = `account-${id}`;
+    const start = await f.send("/auth/github/start" + (link ? "?invite=" + link : ""));
+    const state = new URL(start.headers.get("Location")!).searchParams.get("state");
+    return f.send(`/auth/github/callback?code=${id}&state=${state}`, {
+      headers: { Cookie: start.headers.get("Set-Cookie")!.split(";")[0]!, Accept: "text/html" },
+    });
+  };
+  return { ...f, admin, directory, edit, callback, identity };
+}
+
+test("access requests, named grants, scoped teams and immediate revocation use the real session and fleet paths", async () => {
+  const { send, edit, directory, callback, observe, admin } = await accessFixture();
+  seed(observe);
+  const denied = await callback(321);
+  expect(denied.status).toBe(403);
+  expect(await denied.text()).toContain("No access");
+  expect(denied.headers.get("Set-Cookie")).toBeNull();
+  expect(observe.query("SELECT * FROM web_sessions WHERE github_user_id=321").all()).toEqual([]);
+  expect((await directory()).requests).toMatchObject([{ id: 321, login: "account-321" }]);
+  await edit({ action: "ignore", id: 321 });
+  expect((await directory()).requests).toHaveLength(0);
+  await callback(321);
+  await edit({ action: "permission", name: "Observer", capabilities: ["view-status", "view-policy", "create-pool", "manage-users"] });
+  await edit({ action: "approve", id: 321, grants: [{ role: "Observer", pool: "pool-a" }] });
+  const cookie = await signIn(send);
+  const get = (path: string) => send(path, { headers: { Cookie: cookie } });
+  expect((await get("/v1/access")).status).toBe(403);
+  expect((await directory()).events).toContainEqual(expect.objectContaining({ actor: 321, action: "Denied access management" }));
+  expect((await send("/v1/access", { method: "POST", headers: { Cookie: admin({}).headers.Cookie } })).status).toBe(401);
+  expect((await get("/v1/session")).status).toBe(200);
+  expect((await get("/v1/usage")).status).toBe(403);
+  expect((await get("/v1/pools/pool-b")).status).toBe(404);
+  await edit({ action: "team", name: "Operators", members: [321], grants: [{ role: "manager", pool: "pool-b" }] });
+  const current = await (await get("/v1/session")).json();
+  expect(current.capabilities.installation).toEqual([]);
+  expect(current.scopes.scale).toEqual(["pool-b"]);
+  expect((await (await get("/v1/budgets")).json()).budgets.map((b: { scope: { poolId: string } }) => b.scope.poolId)).toEqual(["pool-b"]);
+  expect((await get("/v1/usage?pool=pool-a")).status).toBe(404);
+  expect((await get("/v1/usage?pool=pool-b")).status).toBe(200);
+  expect((await get("/v1/pools/pool-b")).status).toBe(200);
+  expect((await get("/v1/runners/runner-a/logs")).status).toBe(403);
+  expect((await get("/v1/analytics?metric=cost&pool=pool-a")).status).toBe(404);
+  expect((await get("/v1/analytics?metrics=cost,passed&group=pool")).status).toBe(200);
+  await edit({ action: "delete-team", name: "Operators" });
+  expect((await get("/v1/pools/pool-b")).status).toBe(404);
+  const stream = await get("/v1/stream?skipInitial=1");
+  const reader = stream.body!.getReader();
+  await edit({ action: "suspend", id: 321 });
+  expect((await get("/v1/session")).status).toBe(401);
+  expect((await get("/v1/fleet")).status).toBe(401);
+  let events = "";
+  for (let i = 0; i < 5; i++) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    events += new TextDecoder().decode(chunk.value);
+  }
+  await reader.cancel();
+  expect(events).toContain("event: end");
+  await edit({ action: "resume", id: 321 });
+  expect((await get("/v1/session")).status).toBe(401);
+  const again = await signIn(send);
+  await edit({ action: "remove", id: 321 });
+  expect((await send("/v1/session", { headers: { Cookie: again } })).status).toBe(401);
+  await edit({ action: "suspend", id: 1234 }, 400);
+  await edit({ action: "remove", id: 1234 }, 400);
+  expect((await send("/v1/access", admin({ action: "update", revision: 0 }))).status).toBe(409);
+  expect((await directory()).events).toContainEqual(expect.objectContaining({ actor: 321, action: "Denied sign-in" }));
+  expect((await directory()).events).toContainEqual(expect.objectContaining({ actor: 1234, action: "suspend" }));
+});
+
+test("a queued scale operation rechecks the initiating team's current grants before dispatch", async () => {
+  const f = await accessFixture(true);
+  cleanup.push(() => f.pump.stop());
+  await f.loop.stop();
+  // Hold the scheduled pass until after the team has been edited.
+  f.pump.kick = () => {};
+  expect((await f.send("/v1/pools", f.admin(newPool))).status).toBe(201);
+  await f.send("/v1/policies/fleet", f.admin({ applicationQuota: 10, fleetCeiling: 4, revision: 0 }, "PUT"));
+  await f.edit({ action: "add", login: "pending", grants: [{ role: "read-only", pool: "pool-c" }] });
+  await f.edit({ action: "team", name: "Operators", members: [5678], grants: [{ role: "manager", pool: "pool-c" }] });
+  f.identity.id = 5678;
+  const write = await sessionWithCsrf(f.send);
+  const response = await f.send("/v1/pools/pool-c/operations",
+    write({ action: "scale", runners: 1, revision: 1 }, "POST", { "Idempotency-Key": "team-scale" }));
+  expect(response.status).toBe(202);
+  await f.edit({ action: "delete-team", name: "Operators" });
+  await f.pump.pass();
+  expect(f.observe.query("SELECT phase, error_code FROM operations WHERE kind='scale'").get())
+    .toEqual({ phase: "deferred", error_code: "authorization-revoked" });
+  expect(f.created).toHaveLength(0);
+  await f.edit({ action: "update", id: 5678, grants: [] });
+  await f.edit({ action: "update", id: 5678, grants: [{ role: "manager", pool: "pool-c" }] });
+  expect((await f.send("/v1/session", { headers: write({}).headers })).status).toBe(401);
+});
+
+test("links are single-use and expire, login invites follow numeric IDs through renames", async () => {
+  const { edit, directory, callback, advance } = await accessFixture();
+  const invite = { action: "invite", grants: [{ role: "read-only", pool: "pool-a" }], hours: 1 };
+  const { link } = await edit(invite);
+  expect(JSON.stringify(await directory())).not.toContain(link);
+  const redeemed = await Promise.all([callback(32, link), callback(33, link)]);
+  expect(redeemed.map(r => r.status).sort()).toEqual([302, 403]);
+  expect((await directory()).invites).toHaveLength(0);
+  const { link: expired } = await edit(invite);
+  advance(3_600_000);
+  expect((await callback(34, expired)).status).toBe(403);
+  await edit({ ...invite, login: "pending" });
+  await edit({ ...invite, login: "pending", grants: [{ role: "manager", pool: "pool-b" }] });
+  expect((await callback(35)).status).toBe(403);
+  expect((await callback(5678)).status).toBe(302);
+  expect((await directory()).users).toContainEqual(expect.objectContaining({
+    id: 5678, login: "account-5678", active: true,
+    direct: [{ role: "read-only", pool: "pool-a" }, { role: "manager", pool: "pool-b" }],
+  }));
+});
+
+test("an installation Admin added by login cannot remove the final Admin after bootstrap changes", async () => {
+  const { parts, edit, identity, send, lease } = await accessFixture();
+  await edit({ action: "add", login: "pending", grants: [{ role: "admin", pool: "*" }] });
+  identity.id = 5678;
+  identity.login = "renamed";
+  const write = await sessionWithCsrf(send);
+  await lease.stop();
+  const manager = createManager({ ...parts, config: { ...parts.config, grants: new GitHubGrants("") } });
+  cleanup.push(() => manager.lease.stop(), () => manager.loop.stop());
+  await manager.lease.step();
+  const init = write({ revision: 1, action: "update", id: 5678, grants: [] });
+  const response = await manager.app(new Request(publicUrl + "/v1/access", {
+    ...init, headers: { ...init.headers, Host: new URL(publicUrl).host },
+  }), "127.0.0.1");
+  expect(response.status).toBe(409);
+  expect(await response.text()).toContain("Keep at least one installation Admin");
+});
 
 function isPrivate(response: Response) {
   expect(response.headers.get("Cache-Control")).toBe("private, no-store");

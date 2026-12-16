@@ -7,7 +7,7 @@ import { DialogHeading } from "./dialog-view.tsx";
 import { Badge } from "./fleet-view.tsx";
 import { Icon } from "./icons.tsx";
 import { fetchJson, queries } from "./queries.ts";
-import { failure, send, type EditorSession } from "./settings.ts";
+import { failure, send, poolCapabilities, type EditorSession } from "./settings.ts";
 import {
   activeRateCard, buildUsageCsv, buildUsageJson, bunnyDefaultRateCardFallback, computeBudgetRunway,
   coveragePercent, dailyBurnRate, describeBudgetStanding, describePricingSource, detectSpendAnomaly,
@@ -421,7 +421,7 @@ function BudgetDialog({ budget, currentPeriodStart, editor, dirty, close }: {
   const poolId = budget.scope.kind === "pool" ? budget.scope.poolId : null;
   const fleet = poolId === null;
   const path = fleet ? "/v1/budgets/fleet" : `/v1/budgets/pools/${encodeURIComponent(poolId)}`;
-  const capabilities = fleet ? editor.session.capabilities.installation : editor.session.capabilities.pool;
+  const capabilities = budget.scope.kind === "fleet" ? editor.session.capabilities.installation : poolCapabilities(editor.session, budget.scope.poolId);
 
   async function releaseHold() {
     if (!confirmed) {
@@ -513,7 +513,7 @@ function BudgetRow({ budget, currentPeriodStart, editor, edit }: {
   budget: BudgetView; currentPeriodStart?: number; editor: Editor; edit: () => void;
 }) {
   const fleet = budget.scope.kind === "fleet";
-  const capabilities = fleet ? editor.session.capabilities.installation : editor.session.capabilities.pool;
+  const capabilities = budget.scope.kind === "fleet" ? editor.session.capabilities.installation : poolCapabilities(editor.session, budget.scope.poolId);
   const canEdit = capabilities.includes("edit-budget-policy");
   const canRelease = budget.hold !== null && capabilities.includes("release-hold");
   const { limitMicrodollars, warningMicrodollars, reserveMicrodollars, runnerAllowanceMicrodollars } = budget.policy;

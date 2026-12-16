@@ -140,8 +140,8 @@ export function createPolicyRoutes(options: PolicyRoutesOptions) {
     const user = await options.readPrincipal(request);
     if (!user) throw new RequestError(401, "authentication-required");
     // A pool outside the grant is reported as missing, as on the read routes.
-    if (!options.grants.allows(user.githubUserId, "view-policy", { kind: "pool", poolId })) throw new RequestError(404, "not-found");
-    if (!options.grants.allows(user.githubUserId, capability, { kind: "pool", poolId })) throw new RequestError(403, "forbidden");
+    if (!options.grants.allows(user, "view-policy", { kind: "pool", poolId })) throw new RequestError(404, "not-found");
+    if (!options.grants.allows(user, capability, { kind: "pool", poolId })) throw new RequestError(403, "forbidden");
     return user;
   }
 

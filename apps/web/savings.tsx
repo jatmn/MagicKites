@@ -71,6 +71,7 @@ export async function runScaleToZeroApply(target: { name: string }, apply: () =>
 export function PoolEfficiencyLeaderboard({
   rows,
   pools,
+  capabilities,
   applyScaleToZero,
   openSettings,
   busyPoolId,
@@ -79,6 +80,7 @@ export function PoolEfficiencyLeaderboard({
 }: {
   rows: readonly PoolEfficiencyRow[];
   pools: readonly Pool[];
+  capabilities?: (pool: Pool) => readonly string[];
   applyScaleToZero?: (pool: Pool) => Promise<string>;
   openSettings?: (pool: Pool) => void;
   busyPoolId?: string | null;
@@ -111,6 +113,7 @@ export function PoolEfficiencyLeaderboard({
           {rows.map((row) => {
             const target = poolMap.get(row.poolId);
             const busy = busyPoolId === row.poolId;
+            const allowed = target && capabilities?.(target);
             const action = row.scaleToZeroAction ?? (target ? evaluateScaleToZeroAction(target, row) : undefined);
             return <tr key={row.poolId}>
               <th scope="row">
@@ -132,7 +135,7 @@ export function PoolEfficiencyLeaderboard({
               <td className="numeric">{row.costPerBuildMinuteUsd !== null ? money(row.costPerBuildMinuteUsd) : "—"}</td>
               {(applyScaleToZero || openSettings) && <td>
                 {target && <div className="row-actions items-center icon-group icon-group-row">
-                  {applyScaleToZero && onApplyScaleToZero && action && (
+                  {applyScaleToZero && onApplyScaleToZero && action && (!allowed || allowed.includes("edit-scaling-policy")) && (
                     action.kind === "action" ? <span className="inline-flex flex-col items-end gap-0.5">
                       <ActionButton
                         icon="apply"
@@ -146,7 +149,7 @@ export function PoolEfficiencyLeaderboard({
                       <small className="muted">{action.detail}</small>
                     </span> : <span className="muted text-xs">{action.text}</span>
                   )}
-                  {openSettings && <IconButton icon="settings" size="row" hasPopup="dialog"
+                  {openSettings && (!allowed || allowed.includes("view-policy")) && <IconButton icon="settings" size="row" hasPopup="dialog"
                     label={`Settings for ${row.poolName}`} tooltip="Settings" onClick={() => openSettings(target)} />}
                 </div>}
               </td>}
@@ -160,11 +163,13 @@ export function PoolEfficiencyLeaderboard({
 
 export default function Savings({
   pools,
+  capabilities,
   openSettings,
   openConfiguration,
   applyScaleToZero,
 }: {
   pools: readonly Pool[];
+  capabilities?: (pool: Pool) => readonly string[];
   openSettings?: (pool: Pool) => void;
   openConfiguration?: (pool: Pool) => void;
   applyScaleToZero?: (pool: Pool) => Promise<string>;
@@ -189,6 +194,7 @@ export default function Savings({
   const pool = selected === null
     ? (pools.length === 1 ? pools[0] : undefined)
     : pools.find(p => p.id === selected);
+  const allowed = pool && capabilities?.(pool);
   const scope = pool ? "&pool=" + encodeURIComponent(pool.id) : "";
   const usage = useReport<UsageResponse>("/v1/usage?" + scope.slice(1));
   const week = useReport<AnalyticsDashboardResponse>(`/v1/analytics?from=${to - 7 * 86_400_000}&to=${to}&group=fleet&metrics=cost,idleCost,passed` + scope);
@@ -273,6 +279,7 @@ export default function Savings({
     {pools.length > 0 && <PoolEfficiencyLeaderboard
       rows={leaderboardRows}
       pools={pools}
+      capabilities={capabilities}
       applyScaleToZero={applyScaleToZero}
       openSettings={openSettings}
       busyPoolId={scaleBusyPoolId}
@@ -288,7 +295,7 @@ export default function Savings({
           ? `Rough estimate: only ${idle.buckets} of ${idle.expected} hours had data.`
           : "Potential reduction over the past 7 days."} {savingsLabels.coldStartsNote}</p>
         <div className="dashboard-page-actions">
-          {pool && applyScaleToZero && selectedAction && (
+          {pool && applyScaleToZero && selectedAction && (!allowed || allowed.includes("edit-scaling-policy")) && (
             selectedAction.kind === "action" ? <span className="inline-flex flex-wrap items-center gap-2">
               <ActionButton
                 icon="apply"
@@ -302,7 +309,7 @@ export default function Savings({
               <small className="muted">{selectedAction.detail}</small>
             </span> : <span className="muted text-xs">{selectedAction.text}</span>
           )}
-          {pool && openSettings ? <ActionButton icon="settings" variant="outline" onClick={() => openSettings(pool)}>{savingsLabels.adjustScaling}</ActionButton>
+          {pool && openSettings && (!allowed || allowed.includes("view-policy")) ? <ActionButton icon="settings" variant="outline" onClick={() => openSettings(pool)}>{savingsLabels.adjustScaling}</ActionButton>
             : <a href="#/settings">{savingsLabels.reviewPresetsLink}</a>}
         </div>
         {scaleStatus && <p className="muted" role="status">{scaleStatus}</p>}
@@ -330,7 +337,7 @@ export default function Savings({
           monthlyRunnerHours={projectedMonthlyRunnerHours}
         />
         <div className="dashboard-page-actions">
-          {openConfiguration && <ActionButton icon="wrench" variant="outline" onClick={() => openConfiguration(pool)}>Open runner limits</ActionButton>}
+          {openConfiguration && (!allowed || allowed.includes("set-runner-resources") || allowed.includes("set-runner-name-pattern")) && <ActionButton icon="wrench" variant="outline" onClick={() => openConfiguration(pool)}>Open runner limits</ActionButton>}
           <a href={dashboardHref({ section: "pools", poolId: pool.id })}>Open pool →</a>
         </div>
       </>}

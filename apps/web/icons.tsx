@@ -22,6 +22,8 @@ export const iconPaths = {
   releases: "M3 3h10l9 9-10 10-9-9zM8 8h.1",
   settings: "M3 7h4m4 0h10M3 17h10m4 0h4M7 5h4v4H7zM13 15h4v4h-4z",
 
+  users: "M15 21v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2M12 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 3a4 4 0 0 1 0 8m1 3a5 5 0 0 1 5 5v2",
+
   // Common dashboard actions
   refresh: "M21 4v6h-6M21 10a9 9 0 1 0 0 5",
   retry: "M21 12a9 9 0 1 1-2.64-6.36M21 4v6h-6",

@@ -14,7 +14,7 @@ import type { BatchStatement } from "../../../packages/control/store/batch.ts";
 import { tierWidths } from "../../../packages/control/store/metrics.ts";
 import type { AnalyticsSelection } from "../../../packages/control/store/analytics-scope.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
-import type { GrantSummary } from "../auth/grants.ts";
+import { allowedPools, type GrantSummary } from "../auth/grants.ts";
 import { liveAnalyticsBucket, type AnalyticsLive } from "./analytics-live.ts";
 
 const minute = 60_000;
@@ -143,8 +143,17 @@ export async function readAnalytics(store: BatchRunner, grant: GrantSummary, par
   if (metrics.length > maxMetricsPerRequest || metrics.some((metric) => !Object.hasOwn(analyticsMetrics, metric))) {
     return reply({ error: "invalid-metric" }, 400);
   }
-  const canSeeCost = grant.capabilities.installation.includes("view-usage") || grant.capabilities.pool.includes("view-usage");
-  if (!canSeeCost && metrics.some((metric) => analyticsMetrics[metric].type === "cost")) return reply({ error: "not-found" }, 404);
+  // A multi-metric response must never include spend for a status-only pool.
+  const usage = allowedPools(grant, "view-usage");
+  const canSeeCost = usage === "*" || (selection.filters.pool
+    ? usage.includes(selection.filters.pool)
+    : grant.pools !== "*" && grant.pools.length > 0 && grant.pools.every(id => usage.includes(id)));
+  if (!canSeeCost && metrics.some((metric) => analyticsMetrics[metric].type === "cost")) {
+    if (selection.filters.pool) return reply({ error: "not-found" }, 404);
+    const visible = grant.pools === "*" ? usage : grant.pools.filter(id => usage.includes(id));
+    if (!visible.length) return reply({ error: "not-found" }, 404);
+    selection.pools = visible;
+  }
   let request: MetricsRangeRequest;
   const preset = params.get("range") ?? (params.has("from") ? "custom" : "24h");
   if (presets.has(preset)) request = { preset: preset as Exclude<MetricsRangeRequest, { from: number } | { timeZone: string }>["preset"], now };

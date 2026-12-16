@@ -33,6 +33,7 @@ import migration023 from "../migrations/023.sql" with { type: "text" };
 import migration024 from "../migrations/024.sql" with { type: "text" };
 import migration025 from "../migrations/025.sql" with { type: "text" };
 import migration026 from "../migrations/026.sql" with { type: "text" };
+import migration027 from "../migrations/027.sql" with { type: "text" };
 
 export const migrations = [
   { version: 1, sql: migration001 },
@@ -61,6 +62,7 @@ export const migrations = [
   { version: 24, sql: migration024 },
   { version: 25, sql: migration025 },
   { version: 26, sql: migration026 },
+  { version: 27, sql: migration027 },
 ];
 
 // The lease must exist before a manager can fence the application migrations.
@@ -97,6 +99,7 @@ export interface SessionRecord {
   expiresAt: number;
   absoluteExpiresAt: number;
   revokedAt: number | null;
+  accessRevision?: number;
 }
 
 export interface SessionStore {
@@ -121,7 +124,7 @@ export const insertSessionSql = `
 export const findSessionSql = `
   SELECT token_hash AS tokenHash, github_user_id AS githubUserId, github_login AS login,
     csrf_verifier AS csrfVerifier, expires_at AS expiresAt, absolute_expires_at AS absoluteExpiresAt,
-    revoked_at AS revokedAt
+    revoked_at AS revokedAt, (SELECT revision FROM access_policy WHERE id = 1) AS accessRevision
   FROM web_sessions WHERE token_hash = ?
 `;
 
@@ -182,6 +185,7 @@ export function readSession(row: SessionRow | undefined | null): SessionRecord |
     csrfVerifier: Buffer.from(row.csrfVerifier).toString("base64url"),
     expiresAt: sessionTime(row.expiresAt),
     absoluteExpiresAt: sessionTime(row.absoluteExpiresAt),
+    ...(row.accessRevision ? { accessRevision: row.accessRevision } : {}),
     revokedAt: row.revokedAt === null ? null : sessionTime(row.revokedAt),
   };
 }
