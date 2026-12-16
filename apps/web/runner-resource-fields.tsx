@@ -19,6 +19,9 @@ export {
 /** A limit the form refused, naming the input to mark beside its message. */
 export type LimitError = Error & { field?: string };
 
+export const runnerLimitsGuideUrl =
+  "https://github.com/jatmn/MagicKites/blob/main/docs/runner-limits.md";
+
 function liveLimitsFromText(
   cpuText: string,
   memoryText: string,
@@ -174,6 +177,10 @@ export function ResourceLimitFields({ ceiling, limits, prefix, errors = {}, maxR
           </dd>
         </div>}
       </dl>
+      <p className="m-0 muted">
+        {resourceFieldLabels.runnerLimitsNote}{" "}
+        <a href={runnerLimitsGuideUrl} target="_blank" rel="noopener noreferrer">{resourceFieldLabels.runnerLimitsGuideLink}</a>
+      </p>
     </div>
   </>;
 }

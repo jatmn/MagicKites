@@ -1,6 +1,6 @@
 # Run a Buildkite agent on Bunny Magic Containers
 
-This walkthrough deploys one runner through the Bunny and Buildkite dashboards. For scheduled or automatically scaled pools—which use a scoped Bunny API key (`BUNNY_API_KEY`) with Magic Containers **Create**, **Read**, **Delete**, and **Statistics** permissions on `{"MagicContainers":["*"]}` and `GlobalAllow` off—see the [manager deployment guide](managed-deployment.md). Use a disposable self-hosted queue and a trusted pilot repository. Jobs share the agent's user and writable directories for the lifetime of the container. Jobs that need Docker, Compose, or Testcontainers need a different queue or a remote service.
+This walkthrough deploys one runner through the Bunny and Buildkite dashboards. For scheduled or automatically scaled pools—which use a scoped Bunny API key (`BUNNY_API_KEY`) with Magic Containers **Create**, **Read**, **Delete**, and **Statistics** permissions on `{"MagicContainers":["*"]}` and `GlobalAllow` off—see the [manager deployment guide](managed-deployment.md). Use a disposable self-hosted queue and a trusted pilot repository. Jobs share the agent's user and writable directories for the lifetime of the container. Jobs that need Docker, Compose, or Testcontainers need a different queue or a remote service. Review [Bunny runner limits](runner-limits.md) before sizing images or heavy CI workloads.
 
 ## Build and check the image
 
@@ -293,6 +293,9 @@ The optional `bun-runner` build target adds the same pinned Bun toolchain used b
 the manager. The image build runs `bun --version` as the runner user and
 requires 1.4.4. The ordinary runner skips this stage. Build from the repository root with
 a unique release tag and push and pin its registry digest as in the main guide.
+For guidance on baking toolchains, browsers, and static archives into derived
+runner images to stay within Bunny's 10 GiB disk cap, see
+[Bunny runner limits](runner-limits.md#2-bake-toolchains-and-static-inputs-into-the-runner-image).
 
 ```sh
 docker buildx build --platform linux/amd64 --target bun-runner \
@@ -399,3 +402,6 @@ failures hit the replacement cap).
   volumes provide **10 MB/s read/write throughput** and cost **$0.10/GB-month**
   per runner—use them for large caches or datasets that outgrow 10 GB
   temporary disk rather than IOPS-heavy build scratch directories.
+- **Full sizing and sandbox guide:** See [Bunny runner limits](runner-limits.md)
+  for measured disk, `/tmp` tmpfs, peak memory, gVisor workarounds, and speed
+  comparisons against GitHub-hosted runners.
