@@ -62,9 +62,12 @@ bun run check
 bun test
 ```
 
-For the HTTP integration test, run the official
-[`libsql-server-v0.24.32` release](https://github.com/tursodatabase/libsql/releases/tag/libsql-server-v0.24.32)
-with an empty disposable database and a loopback listener. Then run
+For the HTTP integration test, run `bash scripts/verify.sh control-store` from
+the repository root (which starts disposable loopback
+[`libsql-server-v0.24.32`](https://github.com/tursodatabase/libsql/releases/tag/libsql-server-v0.24.32)
+containers matching Bunny Database's SQLite 3.45.1 engine and runs every
+migration plus the pre-024 upgrade path). You can also run `libsql-server-v0.24.32`
+manually with an empty disposable database and a loopback listener, then run
 `CONTROL_STORE_REFERENCE_URL=http://127.0.0.1:8080 bun test`, substituting the
 listener port you chose. The test writes fixture data and requires a fresh
 database each time.

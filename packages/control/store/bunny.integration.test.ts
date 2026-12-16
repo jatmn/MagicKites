@@ -2,15 +2,31 @@ import { connect, Database, ENV_DATABASE_AUTH_TOKEN, ENV_DATABASE_URL } from "@b
 import { expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { BunnyControlStore, BunnyControlStoreError } from "./bunny";
-import type { OperationSubmission } from "./contracts";
+import { migrations, type OperationSubmission } from "./contracts";
 import { GuardFailedError } from "./batch";
 import { archivePool, commitOperationStep, createPool, leaseAndShutdownHold, loadEngineState, markRunnerAppMissing, setFleetCapacity } from "./operations";
 import { readPodMinutes, recordPodMinutes } from "./metrics";
 import { readPoolReleases, setPoolRelease } from "./releases";
 import { readActivity } from "./activity";
+import { readAnalyticsValues } from "./analytics";
 import { loadLoopState } from "./loop";
+import { readUsagePeriodInputs } from "./usage";
 
 const referenceUrl = process.env.CONTROL_STORE_REFERENCE_URL;
+const upgradeReferenceUrl = process.env.CONTROL_STORE_UPGRADE_REFERENCE_URL;
+const expectedSqliteVersion = process.env.CONTROL_STORE_EXPECTED_SQLITE_VERSION;
+
+function requireLoopbackReferenceUrl(raw: string): URL {
+  const url = new URL(raw);
+  if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.port === "") {
+    throw new Error("The reference test requires a disposable loopback sqld instance");
+  }
+  return url;
+}
+
+function splitMigrationStatements(sql: string): string[] {
+  return sql.trim().split(/;\r?\n/).map((statement) => statement.trim()).filter(Boolean);
+}
 
 test("opening the Bunny store supplies a transport deadline by default", async () => {
   const observed = Promise.withResolvers<AbortSignal | null>();
@@ -165,13 +181,14 @@ test("BunnyControlStore preserves TIMEOUT client error code without leaking raw 
 });
 
 test.skipIf(!referenceUrl)("runs the control store contract through the official SDK and sqld", async () => {
-  const url = new URL(referenceUrl!);
-  if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.port === "") {
-    throw new Error("The reference test requires a disposable loopback sqld instance");
-  }
+  const url = requireLoopbackReferenceUrl(referenceUrl!);
 
   const config = { url: url.toString(), authToken: "", timeout: 5_000 };
   const observer = connect(config);
+  if (expectedSqliteVersion) {
+    const version = await observer.prepare<{ version: string }>("SELECT sqlite_version() AS version").first("version");
+    expect(version).toBe(expectedSqliteVersion);
+  }
   if (await observer.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").first()) {
     throw new Error("The reference database must be empty");
   }
@@ -208,7 +225,9 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
   await observer.prepare("DROP TABLE runners").run();
   expect(await second.applyMigrations(takeover)).toBe(true);
   expect(await first.applyMigrations(takeover)).toBe(true);
-  expect(await observer.prepare("SELECT version FROM schema_migrations").all()).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }, { version: 5 }, { version: 6 }, { version: 7 }, { version: 8 }, { version: 9 }, { version: 10 }, { version: 11 }, { version: 12 }, { version: 13 }, { version: 14 }, { version: 15 }, { version: 16 }, { version: 17 }, { version: 18 }, { version: 19 }, { version: 20 }, { version: 21 }, { version: 22 }]);
+  expect(await observer.prepare("SELECT version FROM schema_migrations ORDER BY version").all()).toEqual(
+    migrations.map(({ version }) => ({ version })),
+  );
   // A newer manager's additive version doesn't stop this one.
   await observer.prepare("INSERT INTO schema_migrations (version, applied_at) VALUES (99, 0)").run();
   expect(await second.applyMigrations(takeover)).toBe(true);
@@ -522,4 +541,137 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
   await expect(insertWithoutArchiveCheck("after-archive", "pool-archive")).rejects.toThrow("pool is archived");
 
   expect(await second.releaseLease(takeover)).toBe(true);
+}, 20_000);
+
+test.skipIf(!upgradeReferenceUrl)("upgrades a pre-024 sqld database with historical rows through migration 024 and later", async () => {
+  const url = requireLoopbackReferenceUrl(upgradeReferenceUrl!);
+  const config = { url: url.toString(), authToken: "", timeout: 5_000 };
+  const observer = connect(config);
+  if (expectedSqliteVersion) {
+    const version = await observer.prepare<{ version: string }>("SELECT sqlite_version() AS version").first("version");
+    expect(version).toBe(expectedSqliteVersion);
+  }
+  if (await observer.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").first()) {
+    throw new Error("The upgrade reference database must be empty");
+  }
+
+  const store = await BunnyControlStore.open(config);
+  const lease = (await store.claimLease("upgrade-manager", 60_000))!;
+
+  // Apply migrations 1..23 to reproduce the live store state before migration 024.
+  for (const entry of migrations.filter((migration) => migration.version < 24)) {
+    await observer.batch([
+      ...splitMigrationStatements(entry.sql).map((sql) => observer.prepare(sql)),
+      observer.prepare("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)").bind(entry.version, 1_000),
+    ], { mode: "immediate" });
+  }
+
+  await observer.prepare(`
+    INSERT INTO pools (
+      pool_id, org_slug, cluster_id, queue_id, queue_key, region, registry_id,
+      name_pattern, encrypted_agent_token, desired_version
+    ) VALUES ('pool-a', 'org', 'cluster', 'queue-id', 'queue-key', 'DE', 'registry', 'ci-%d', x'CAFE', '0.1.0')
+  `).run();
+
+  const insertRunnerSql = `
+    INSERT INTO runners (
+      runner_id, pool_id, slot, planned_name, app_id, release_digest, release_version,
+      state, create_request_key, created_at, resource_limits_json
+    ) VALUES (?, 'pool-a', ?, ?, ?, 'sha256:${"a".repeat(64)}', '0.1.0', 'ready', ?, 1000, ?)
+  `;
+  const runners: Array<[string, number, string, string, string, string | null]> = [
+    ["r-slim", 1, "ci-1", "app-1", "k1", JSON.stringify({ cpuMillis: 1_000, memoryMiB: 5_120 })],
+    ["r-std", 2, "ci-2", "app-2", "k2", JSON.stringify({ cpuMillis: 2_000, memoryMiB: 8_192 })],
+    ["r-std-2", 3, "ci-3", "app-3", "k3", JSON.stringify({ cpuMillis: 2_000, memoryMiB: 8_192 })],
+    ["r-large", 4, "ci-4", "app-4", "k4", JSON.stringify({ cpuMillis: 4_000, memoryMiB: 16_384 })],
+    ["r-xl", 5, "ci-5", "app-5", "k5", JSON.stringify({ cpuMillis: 8_000, memoryMiB: 32_768 })],
+    ["r-custom", 6, "ci-6", "app-6", "k6", JSON.stringify({ cpuMillis: 1_250, memoryMiB: 512 })],
+    ["r-legacy-cores", 7, "ci-7", "app-7", "k7", JSON.stringify({ cpuCores: 3, memoryMiB: 6_144 })],
+    ["r-null", 8, "ci-8", "app-8", "k8", null],
+  ];
+  await observer.batch(
+    runners.map((params) => observer.prepare(insertRunnerSql).bind(...params)),
+    { mode: "immediate" },
+  );
+
+  const slot = 300_000;
+  await observer.batch([
+    observer.prepare(`
+      INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, started_at, finished_at, outcome)
+      VALUES
+        ('j-std', 'r-std', 'pool-a', 'DE', 300000, 360000, 'passed'),
+        ('j-null', 'r-null', 'pool-a', 'DE', 300000, 360000, 'passed')
+    `),
+    observer.prepare(`
+      INSERT INTO analytics_samples (pool_id, slot, observed_at, region, runners_json)
+      VALUES
+        ('pool-a', ?, ?, 'DE', ?),
+        ('pool-a', ?, ?, 'DE', ?),
+        ('pool-a', ?, ?, 'DE', ?),
+        ('pool-a', ?, ?, 'DE', ?),
+        ('pool-a', ?, ?, 'DE', ?)
+    `).bind(
+      slot, slot + 10_000, JSON.stringify([{ id: "r-std", state: "ready" }]),
+      slot + 300_000, slot + 310_000, JSON.stringify([{ id: "r-null", state: "ready" }]),
+      slot + 600_000, slot + 610_000, JSON.stringify([{ id: "r-std", state: "ready" }, { id: "r-std-2", state: "busy" }]),
+      slot + 900_000, slot + 910_000, JSON.stringify([{ id: "r-slim", state: "ready" }, { id: "r-std", state: "busy" }]),
+      slot + 1_200_000, slot + 1_210_000, "[]",
+    ),
+  ], { mode: "immediate" });
+
+  // Apply 024..latest through BunnyControlStore's real Hrana migration path.
+  expect(await store.applyMigrations(lease)).toBe(true);
+  expect(await observer.prepare("SELECT version FROM schema_migrations ORDER BY version").all()).toEqual(
+    migrations.map(({ version }) => ({ version })),
+  );
+
+  expect(await observer.prepare("SELECT runner_id AS id, size_label AS label FROM runners ORDER BY slot").all()).toEqual([
+    { id: "r-slim", label: "Slim · 1 vCPU / 5 GiB" },
+    { id: "r-std", label: "Standard · 2 vCPU / 8 GiB" },
+    { id: "r-std-2", label: "Standard · 2 vCPU / 8 GiB" },
+    { id: "r-large", label: "Large · 4 vCPU / 16 GiB" },
+    { id: "r-xl", label: "XL · 8 vCPU / 32 GiB" },
+    { id: "r-custom", label: "Custom · 1.25 vCPU / 512 MiB" },
+    { id: "r-legacy-cores", label: "Custom · 3 vCPU / 6 GiB" },
+    { id: "r-null", label: null },
+  ]);
+
+  expect(await observer.prepare("SELECT job_id AS id, size_label AS label FROM analytics_jobs ORDER BY job_id").all()).toEqual([
+    { id: "j-null", label: null },
+    { id: "j-std", label: "Standard · 2 vCPU / 8 GiB" },
+  ]);
+
+  expect(await observer.prepare("SELECT slot, size_label AS label FROM analytics_samples ORDER BY slot").all()).toEqual([
+    { slot, label: "Standard · 2 vCPU / 8 GiB" },
+    { slot: slot + 300_000, label: null },
+    { slot: slot + 600_000, label: "Standard · 2 vCPU / 8 GiB" },
+    { slot: slot + 900_000, label: null },
+    { slot: slot + 1_200_000, label: null },
+  ]);
+
+  const analyticsSizes = await readAnalyticsValues(
+    store,
+    { pools: "*", group: "size", filters: {} },
+    { from: slot, to: slot + 600_000, bucketMilliseconds: 300_000, readTier: "five-minute", native: true, now: slot + 600_000 },
+    "passed",
+  );
+  expect(
+    analyticsSizes
+      .map(({ id, at, value }) => [id, at, value])
+      .sort((a, b) => String(a[0]).localeCompare(String(b[0])) || Number(a[1]) - Number(b[1])),
+  ).toEqual([
+    ["Standard · 2 vCPU / 8 GiB", slot, 1],
+    ["Unknown", slot, 1],
+    ["Unknown", slot + 300_000, 0],
+  ]);
+
+  const usageInputs = await readUsagePeriodInputs(store, {
+    poolIds: "*", from: slot, end: slot + 600_000, now: slot + 600_000,
+  });
+  expect(usageInputs.jobs.map(({ size, jobs }) => [size, jobs]).sort()).toEqual([
+    ["Standard · 2 vCPU / 8 GiB", 1],
+    ["Unknown", 1],
+  ]);
+
+  expect(await store.releaseLease(lease)).toBe(true);
 }, 20_000);

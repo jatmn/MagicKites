@@ -69,12 +69,11 @@ WHERE size_label IS NULL;
 -- limits remain NULL and report as 'Unknown'.
 UPDATE analytics_samples
 SET size_label = (
-  SELECT min(r.size_label)
+  SELECT CASE WHEN count(DISTINCT r.size_label) = 1 THEN min(r.size_label) END
   FROM json_each(analytics_samples.runners_json) AS s
   JOIN runners AS r
     ON r.pool_id = analytics_samples.pool_id
    AND r.runner_id = json_extract(s.value, '$.id')
   WHERE r.size_label IS NOT NULL
-  HAVING count(DISTINCT r.size_label) = 1
 )
 WHERE size_label IS NULL;

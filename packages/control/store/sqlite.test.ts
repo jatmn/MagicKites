@@ -907,6 +907,7 @@ test("migration 024 backfills size_label on runners, analytics_jobs, and analyti
     `);
     insertRunner.run("r-slim", 1, "ci-1", "app-1", "k1", JSON.stringify({ cpuMillis: 1_000, memoryMiB: 5_120 }));
     insertRunner.run("r-std", 2, "ci-2", "app-2", "k2", JSON.stringify({ cpuMillis: 2_000, memoryMiB: 8_192 }));
+    insertRunner.run("r-std-2", 8, "ci-8", "app-8", "k8", JSON.stringify({ cpuMillis: 2_000, memoryMiB: 8_192 }));
     insertRunner.run("r-large", 3, "ci-3", "app-3", "k3", JSON.stringify({ cpuMillis: 4_000, memoryMiB: 16_384 }));
     insertRunner.run("r-xl", 4, "ci-4", "app-4", "k4", JSON.stringify({ cpuMillis: 8_000, memoryMiB: 32_768 }));
     insertRunner.run("r-custom", 5, "ci-5", "app-5", "k5", JSON.stringify({ cpuMillis: 1_250, memoryMiB: 512 }));
@@ -924,10 +925,14 @@ test("migration 024 backfills size_label on runners, analytics_jobs, and analyti
       INSERT INTO analytics_samples (pool_id, slot, observed_at, region, runners_json)
       VALUES
         ('pool-a', ?, ?, 'DE', ?),
+        ('pool-a', ?, ?, 'DE', ?),
+        ('pool-a', ?, ?, 'DE', ?),
         ('pool-a', ?, ?, 'DE', ?)
     `, [
       slot, slot + 10_000, JSON.stringify([{ id: "r-std", state: "ready" }]),
       slot + 300_000, slot + 310_000, JSON.stringify([{ id: "r-null", state: "ready" }]),
+      slot + 600_000, slot + 610_000, JSON.stringify([{ id: "r-std", state: "ready" }, { id: "r-std-2", state: "busy" }]),
+      slot + 900_000, slot + 910_000, JSON.stringify([{ id: "r-slim", state: "ready" }, { id: "r-std", state: "busy" }]),
     ]);
 
     // Now apply migration 024 via the normal migration path.
@@ -942,6 +947,7 @@ test("migration 024 backfills size_label on runners, analytics_jobs, and analyti
       { id: "r-custom", label: "Custom · 1.25 vCPU / 512 MiB" },
       { id: "r-legacy-cores", label: "Custom · 3 vCPU / 6 GiB" },
       { id: "r-null", label: null },
+      { id: "r-std-2", label: "Standard · 2 vCPU / 8 GiB" },
     ]);
 
     const jobLabels = observe.query("SELECT job_id AS id, size_label AS label FROM analytics_jobs ORDER BY job_id").all();
@@ -954,6 +960,8 @@ test("migration 024 backfills size_label on runners, analytics_jobs, and analyti
     expect(sampleLabels).toEqual([
       { slot, label: "Standard · 2 vCPU / 8 GiB" },
       { slot: slot + 300_000, label: null },
+      { slot: slot + 600_000, label: "Standard · 2 vCPU / 8 GiB" },
+      { slot: slot + 900_000, label: null },
     ]);
 
     // Analytics & usage queries report NULL historical size_label as 'Unknown' (never 'Default').
