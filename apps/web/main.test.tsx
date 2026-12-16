@@ -664,8 +664,14 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
   await waitFor(() => usageRequests.at(-1) === "/v1/usage?month=2026-11&pool=pool-a");
   expect(window.location.hash).toBe("#/usage/overview");
 
+  // Refreshing Overview must also invalidate the recent History query.
+  await waitFor(() => harness.html("usage").includes(">pool-a</th>"));
+  const beforeRefresh = usageRequests.length;
+  for (const listener of harness.elements.get("refresh")!.listeners.get("click") ?? []) listener(new Event("click"));
+  await waitFor(() => usageRequests.length > beforeRefresh);
   harness.navigate("#/usage/history");
   await waitFor(() => harness.html("usage").includes("Peak 3"));
+  expect(usageRequests.filter(url => url === "/v1/usage?history=1&pool=pool-a")).toHaveLength(2);
   const older = findReactElement(harness.rendered.get("usage"), el => typeof el.props.open === "function" && !!el.props.data);
   const tail = new Date(Date.now() - 400 * 86_400_000).toISOString().slice(0, 7);
   (older!.props.open as (month: string) => void)(tail);

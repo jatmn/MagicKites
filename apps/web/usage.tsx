@@ -1315,8 +1315,8 @@ export function createUsage(container: HTMLElement, options?: CreateUsageOptions
     const queryKey = ["manager-usage", isHistory ? "history" : month, scope] as const;
     try {
       if (section || force) {
-        await queries.cancelQueries({ queryKey, exact: true });
-        queries.removeQueries({ queryKey, exact: true });
+        // Rate changes and refreshed usage affect both tabs and every pool.
+        queries.removeQueries({ queryKey: ["manager-usage"] });
       }
       if (isHistory) {
         const data = await queries.fetchQuery({
@@ -1325,6 +1325,7 @@ export function createUsage(container: HTMLElement, options?: CreateUsageOptions
         });
         if (current !== request) return;
         history = data;
+        if (force && !editing()) report = null;
         status = "";
         render();
         return;

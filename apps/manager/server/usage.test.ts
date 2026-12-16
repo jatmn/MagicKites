@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GitHubGrants } from "../auth/grants.ts";
+import { readAnalyticsValues } from "../../../packages/control/store/analytics.ts";
+import { readUsageHistory } from "../../../packages/control/store/usage-history.ts";
 import { createPool } from "../../../packages/control/store/operations.ts";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
 import { recordJobResources } from "../../../packages/control/store/telemetry.ts";
@@ -189,10 +191,6 @@ test("Costs history uses scoped pod lifetimes, monthly prices and completed jobs
     cost: 61_200, partial: true, pools: [{ poolId: "pool-a", peak: 1 }, { poolId: "pool-b", peak: 1, cost: null }],
   });
   expect(all.months[1]).toMatchObject({ month: "2026-11", peak: 1, peakAt: month - minute, partial: true, cost: null });
-  for (const row of all.months) {
-    const points = all.series.filter((point: { at: number }) => new Date(point.at).toISOString().startsWith(row.month));
-    expect(row.peak).toBe(Math.max(...points.map((point: { count: number }) => point.count)));
-  }
   const scoped = await (await get("2")).json();
   expect(scoped.months[0]).toMatchObject({
     month: "2026-12", peak: 1, peakAt: month, runnerHours: 1, jobs: 1, jobMinutes: 1,
@@ -247,4 +245,37 @@ test("Costs History includes retained days before the picker and clips the oldes
   const overview = await request("history=1&month=2025-11");
   expect(overview.status).toBe(200);
   expect(await overview.json()).toMatchObject({ period: { start: Date.UTC(2025, 10, 1) }, estimate: { from, complete: false } });
+});
+
+test("History peaks match Analytics running runners while collection stalls and after it resumes", async () => {
+  const { store } = await setup();
+  const minute = 60_000;
+  const from = Date.UTC(2026, 11, 1);
+  const to = from + 6 * minute;
+  // The first pod's collection stalls. Extending it to the end of the
+  // range would count three runners when the two later pods overlap.
+  await store.runBatch([{
+    sql: `INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at) VALUES
+      ('pending', 'runner-pool-a', 'app-pool-a', 'DE', $from, $from),
+      ('later', 'runner-pool-b', 'app-pool-b', 'DE', $second, $fourth),
+      ('overlap', 'runner-pool-b', 'app-pool-b', 'DE', $fourth, $fourth)`,
+    args: { $from: from, $second: from + minute, $fourth: from + 3 * minute },
+  }, {
+    sql: "INSERT INTO metric_watermarks (name, position) VALUES ('collected:app-pool-b', $now)",
+    args: { $now: now },
+  }]);
+  async function compare() {
+    const active = await readAnalyticsValues(store, { group: "fleet", pools: "*", filters: {} },
+      { from, to, now, native: true, readTier: "minute", bucketMilliseconds: minute }, "activePods");
+    expect(active.map(row => row.value).sort()).toEqual([1, 1, 1, 2]);
+    const peak = Math.max(...active.map(row => row.value!));
+    const peakAt = active.find(row => row.value === peak)!.at;
+    const history = await readUsageHistory(store, "*", from, to);
+    expect(history.months).toMatchObject([{ peak, peakAt, partial: true }]);
+    expect(history.series).toEqual([{ at: peakAt, count: peak }]);
+  }
+  await compare();
+  await store.runBatch([{ sql: "INSERT INTO metric_watermarks (name, position) VALUES ('collected:app-pool-a', $now)",
+    args: { $now: now } }]);
+  await compare();
 });

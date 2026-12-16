@@ -22,8 +22,9 @@ export interface UsageRoutesOptions {
   onChanged?: () => void;
 }
 
-/** Default picker window. History also includes the retained tail of older months. */
+/** History follows the 400-day retention of hourly pricing buckets and completed jobs. */
 const historyRetentionMs = 400 * 86_400_000;
+/** Default picker window. Older retained months open through History. */
 const oldestMonths = 13;
 /** A rate in microdollars may not exceed $1,000 per unit. */
 const maxRate = 1_000_000_000;

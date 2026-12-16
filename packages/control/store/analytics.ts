@@ -489,13 +489,17 @@ function resourcesPair(
   };
 }
 
+// Observed running time ends after the last sampled minute, even when
+// collection is pending. Cost coverage separately expects further measurements.
+export const observedPodStopSql = "p.last_seen_at + 60000";
+
 function lifetimesMulti(selection: AnalyticsSelection, range: AnalyticsRange, fields: readonly ("hours" | "lifetime" | "active")[]): BatchStatement {
   const scope = analyticFilter(selection, podColumns);
   const group = analyticGroup(selection, podColumns);
-  const base = `SELECT ${group} AS id, p.first_seen_at AS first, p.last_seen_at + 60000 AS through,
+  const base = `SELECT ${group} AS id, p.first_seen_at AS first, ${observedPodStopSql} AS through,
     (${podEnded}) AS ended
     FROM pods AS p JOIN runners AS r ON r.runner_id = p.runner_id
-    WHERE p.first_seen_at < $to AND p.last_seen_at + 60000 >= $from AND ${scope.sql}`;
+    WHERE p.first_seen_at < $to AND ${observedPodStopSql} >= $from AND ${scope.sql}`;
   if (fields.length === 1 && fields[0] === "lifetime") {
     return {
       sql: `WITH observed AS (${base})

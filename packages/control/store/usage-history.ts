@@ -1,5 +1,5 @@
 import { bunnyDefaultRateCard } from "../budget/usage.ts";
-import { idleSharesSql, metricCostSql, unconfirmedPod } from "./analytics.ts";
+import { idleSharesSql, metricCostSql, observedPodStopSql, unconfirmedPod } from "./analytics.ts";
 import type { BatchRunner } from "./batch.ts";
 import type { PoolSelection } from "./contracts.ts";
 import { tierWidths } from "./metrics.ts";
@@ -34,9 +34,9 @@ export interface UsageHistory {
 const concurrency = `WITH RECURSIVE days(at) AS (
     SELECT $from - ($from % ${day}) UNION ALL SELECT at + ${day} FROM days WHERE at + ${day} < $to
   ), observed AS (
-    SELECT r.pool_id AS pool, max(p.first_seen_at, $from) AS first, min(p.last_seen_at + 60000, $to) AS stop
+    SELECT r.pool_id AS pool, max(p.first_seen_at, $from) AS first, min(${observedPodStopSql}, $to) AS stop
     FROM pods p JOIN runners r ON r.runner_id = p.runner_id
-    WHERE p.first_seen_at < $to AND p.last_seen_at + 60000 > $from AND ${visible("r.pool_id")}
+    WHERE p.first_seen_at < $to AND ${observedPodStopSql} > $from AND ${visible("r.pool_id")}
   ), changes AS (
     SELECT pool, first AS at, 1 AS delta FROM observed
     UNION ALL SELECT pool, stop, -1 FROM observed
@@ -102,6 +102,7 @@ type Accumulator = ReturnType<typeof accumulator>;
 
 function totals(row: Accumulator): UsageHistoryTotals {
   const cost = row.amounts.size ? [...row.amounts.values()].reduce((sum, value) => sum + Math.round(value), 0) : null;
+  // Each observed pod-minute needs CPU, RAM and outbound traffic for a complete price.
   const partial = !row.runtime || !row.complete || row.minutes * 60000 !== row.runtime * 3;
   const idleCost = partial || row.idle === null || cost === null ? null : Math.min(cost, Math.round(row.idle));
   return {
@@ -127,9 +128,9 @@ export async function readUsageHistory(
     { sql: `SELECT pool_id AS pool, ${month("observed_at")} AS period, NULL AS missingFrom
       FROM cost_snapshots WHERE observed_at >= $from AND observed_at < $to AND ${visible("pool_id")}
       GROUP BY pool_id, period
-      UNION ALL SELECT r.pool_id, NULL, max($from, min(p.last_seen_at) + 60000)
+      UNION ALL SELECT r.pool_id, NULL, max($from, min(${observedPodStopSql}))
       FROM pods p JOIN runners r ON r.runner_id = p.runner_id
-      WHERE ${unconfirmedPod} AND p.last_seen_at + 60000 < $to AND ${visible("r.pool_id")}
+      WHERE ${unconfirmedPod} AND ${observedPodStopSql} < $to AND ${visible("r.pool_id")}
       GROUP BY r.pool_id
       UNION ALL SELECT r.pool_id, NULL, max($from, min(r.created_at))
       FROM runners r WHERE r.deleted_at IS NULL AND r.app_id IS NOT NULL
