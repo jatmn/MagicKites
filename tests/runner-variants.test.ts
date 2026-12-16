@@ -90,6 +90,8 @@ test("runner/versions.env pins every base digest, toolchain version, and SHA256 
     "DOCKER_CLI_SHA256",
     "DOCKER_BUILDX_VERSION",
     "DOCKER_BUILDX_SHA256",
+    "GITHUB_ACTIONS_RUNNER_VERSION",
+    "GITHUB_ACTIONS_RUNNER_SHA256",
   ];
 
   for (const key of requiredKeys) {
@@ -123,6 +125,7 @@ test("runner/Dockerfile matches versions.env digests and keeps every runner vari
     "lua-runner",
     "cpp-runner",
     "cpp-openwrt-runner",
+    "github-actions-runner",
     "runner",
   ];
   for (const stageName of expectedVariants) {
@@ -156,7 +159,8 @@ test("runner/Dockerfile matches versions.env digests and keeps every runner vari
 });
 
 test("smoke script, verify script, and CI workflow wire runner-variants cleanly", () => {
-  for (const scriptPath of [smokeScriptPath, verifyScriptPath]) {
+  const ghaEntrypointPath = resolve(repoRoot, "runner/github-actions-entrypoint.sh");
+  for (const scriptPath of [smokeScriptPath, verifyScriptPath, ghaEntrypointPath]) {
     const syntax = Bun.spawnSync(["bash", "-n", scriptPath]);
     expect(syntax.exitCode, syntax.stderr.toString()).toBe(0);
   }
@@ -207,6 +211,7 @@ test("docs/runner-variants.md reflects every pinned version from runner/versions
     versions.ROOTLESSKIT_VERSION!,
     versions.DOCKER_CLI_VERSION!,
     versions.DOCKER_BUILDX_VERSION!,
+    versions.GITHUB_ACTIONS_RUNNER_VERSION!,
   ];
 
   for (const ver of documentedVersions) {

@@ -48,6 +48,7 @@ RUN --mount=type=bind,source=.,target=/tmp/build-ctx \
     install -m 0444 "$RUNNER_CTX/github_known_hosts" /etc/ssh/magickites_github_known_hosts; \
     install -m 0444 "$RUNNER_CTX/github_ssh_config" /etc/ssh/ssh_config.d/50-magickites-github.conf; \
     install -m 0555 "$RUNNER_CTX/entrypoint.sh" /usr/local/bin/bunny-buildkite-entrypoint; \
+    install -m 0555 "$RUNNER_CTX/github-actions-entrypoint.sh" /usr/local/bin/bunny-github-actions-entrypoint; \
     install -m 0555 "$RUNNER_CTX/bootstrap.sh" /usr/local/bin/bunny-buildkite-bootstrap; \
     install -m 0555 "$RUNNER_CTX/supervise-bootstrap.py" /usr/local/bin/bunny-supervise-bootstrap; \
     install -m 0555 "$RUNNER_CTX/limit-job.py" /usr/local/bin/bunny-limit-job; \
@@ -329,5 +330,36 @@ RUN set -eu; \
 USER root
 ENTRYPOINT ["/usr/local/bin/bunny-builder-entrypoint"]
 CMD ["start"]
+
+FROM base AS github-actions-runner
+USER root
+RUN set -eu; \
+    . /etc/buildkite-agent/versions.env; \
+    export DEBIAN_FRONTEND=noninteractive; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        libicu74 \
+        libkrb5-3 \
+        libssl3t64 \
+        libstdc++6 \
+        zlib1g; \
+    rm -rf /var/lib/apt/lists/*; \
+    tmp="$(mktemp -d)"; \
+    trap 'rm -rf "$tmp"' EXIT; \
+    curl -fsSL "https://github.com/actions/runner/releases/download/v${GITHUB_ACTIONS_RUNNER_VERSION}/actions-runner-linux-x64-${GITHUB_ACTIONS_RUNNER_VERSION}.tar.gz" -o "$tmp/actions-runner.tar.gz"; \
+    printf '%s  %s\n' "${GITHUB_ACTIONS_RUNNER_SHA256}" "$tmp/actions-runner.tar.gz" | sha256sum -c -; \
+    install -d -m 0755 /opt/actions-runner; \
+    tar -xzf "$tmp/actions-runner.tar.gz" -C /opt/actions-runner; \
+    chmod -R a+rX /opt/actions-runner; \
+    install -d -m 0750 -o buildkite-agent -g buildkite-agent \
+        /opt/actions-runner/_diag \
+        /opt/actions-runner/_work
+ENV RUNNER_MODE=github-actions \
+    GITHUB_ACTIONS_RUNNER_DIR=/opt/actions-runner \
+    GITHUB_ACTIONS_WORK_DIR=/var/lib/buildkite-agent/builds
+USER buildkite-agent:buildkite-agent
+RUN set -eu; \
+    . /etc/buildkite-agent/versions.env; \
+    test "$("${GITHUB_ACTIONS_RUNNER_DIR}/bin/Runner.Listener" --version)" = "${GITHUB_ACTIONS_RUNNER_VERSION}"
 
 FROM base AS runner

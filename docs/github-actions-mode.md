@@ -1,0 +1,154 @@
+# GitHub Actions runner mode (just-in-time registration)
+
+MagicKites runners support two execution modes controlled by `RUNNER_MODE`:
+
+- `RUNNER_MODE=buildkite` (default) — runs the Buildkite agent entrypoint unchanged.
+- `RUNNER_MODE=github-actions` — registers an ephemeral self-hosted GitHub Actions
+  runner using GitHub's just-in-time (JIT) registration API, runs a single job,
+  cleans up ephemeral workspace state, and exits.
+
+Any unrecognized `RUNNER_MODE` value is rejected immediately with exit code `64`.
+
+## `github-actions-runner` image target
+
+The multi-stage [`runner/Dockerfile`](../runner/Dockerfile) includes a
+`github-actions-runner` target built directly on `base`. It keeps the shared
+non-root `buildkite-agent` user (`uid 10001`), base utilities, entrypoint
+wrapper, post-job disk cleanup, and job resource limit supervisor, and adds:
+
+- **Pinned `actions/runner`:** `2.339.0` (Linux x64, SHA256-verified from
+  [`runner/versions.env`](../runner/versions.env)) installed read-only under
+  `/opt/actions-runner` with writable `/opt/actions-runner/_diag`,
+  `/opt/actions-runner/_work`, and `/var/lib/buildkite-agent/builds`
+- **Ubuntu 24.04 `.NET` runtime dependencies:** `libicu74`, `libkrb5-3`,
+  `libssl3t64`, `libstdc++6`, `zlib1g`
+- **Default environment:** `RUNNER_MODE=github-actions`,
+  `GITHUB_ACTIONS_RUNNER_DIR=/opt/actions-runner`,
+  `GITHUB_ACTIONS_WORK_DIR=/var/lib/buildkite-agent/builds`
+
+Build and smoke-test the image locally from the repository root:
+
+```sh
+docker buildx build --platform linux/amd64 --target github-actions-runner \
+  --build-arg RUNNER_RELEASE=0.1.0-gha.1 \
+  --tag registry.example.org/ci/runner-gha:0.1.0-gha.1 \
+  --load -f runner/Dockerfile .
+
+bash runner/smoke-variants.sh github-actions-runner
+```
+
+The `github-actions-runner` image still contains the Buildkite agent binary and
+can switch back to Buildkite mode by setting `RUNNER_MODE=buildkite`.
+
+## Configuration
+
+### Mode 1: In-container JIT registration (token + scope)
+
+Provide a GitHub Personal Access Token or GitHub App installation token with
+self-hosted runner management permission (`Administration: write` for repository
+scope or `Self-hosted runners: write` for organization scope) via an environment
+variable or a mounted secret file:
+
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `RUNNER_MODE` | Yes (default on `github-actions-runner`) | `buildkite` | Set to `github-actions` to enable GitHub Actions JIT mode. |
+| `GITHUB_ACTIONS_TOKEN` | One of token or `*_FILE` | — | GitHub PAT or installation token used to mint a JIT config and remove the runner on termination. |
+| `GITHUB_ACTIONS_TOKEN_FILE` | One of token or `*_FILE` | — | Path to a readable file containing the token (leading/trailing whitespace is stripped). Set only one of `GITHUB_ACTIONS_TOKEN` or `GITHUB_ACTIONS_TOKEN_FILE`. |
+| `GITHUB_ACTIONS_SCOPE` | Yes | — | Registration scope: `org` or `repo`. |
+| `GITHUB_ACTIONS_ORG` | When scope is `org` | — | Target GitHub organization login (calls `/orgs/{org}/actions/runners/...`). |
+| `GITHUB_ACTIONS_REPO` | When scope is `repo` | — | Target repository in `owner/repo` format (calls `/repos/{owner}/{repo}/actions/runners/...`). |
+| `GITHUB_API_URL` | No | `https://api.github.com` | Base URL for the GitHub REST API (override for GitHub Enterprise Server or local testing). |
+| `GITHUB_ACTIONS_RUNNER_NAME` | No | `magickites-<pod-or-host>` | Runner name registered with GitHub (up to 64 characters). |
+| `GITHUB_ACTIONS_LABELS` | No | `self-hosted,linux,x64,magickites` | Comma-separated runner labels applied to the JIT registration. |
+| `GITHUB_ACTIONS_RUNNER_GROUP_ID` | No | `1` | Positive integer runner group ID. |
+| `GITHUB_ACTIONS_WORK_DIR` | No | `/var/lib/buildkite-agent/builds` | Working directory passed as `work_folder` and cleaned by `cleanup-job.sh` after the job. |
+| `GITHUB_ACTIONS_API_TIMEOUT` | No | `30` | Timeout in seconds for GitHub API registration and removal calls. |
+| `BK_BUNNY_JOB_CPU_MILLIS` | No | Unset | Optional CPU limit in millicores enforced through `bunny-limit-job`. |
+| `BK_BUNNY_JOB_MEMORY_MIB` | No | Unset | Optional memory limit in MiB enforced through `bunny-limit-job`. |
+
+Example container environment for an organization-scoped runner:
+
+```dotenv
+RUNNER_MODE=github-actions
+GITHUB_ACTIONS_SCOPE=org
+GITHUB_ACTIONS_ORG=example-org
+GITHUB_ACTIONS_TOKEN_FILE=/run/secrets/github_actions_token
+GITHUB_ACTIONS_LABELS=self-hosted,linux,x64,magickites
+```
+
+Example container environment for a repository-scoped runner:
+
+```dotenv
+RUNNER_MODE=github-actions
+GITHUB_ACTIONS_SCOPE=repo
+GITHUB_ACTIONS_REPO=octocat/hello-world
+GITHUB_ACTIONS_TOKEN=<scoped-installation-token>
+```
+
+### Mode 2: Pre-minted JIT config
+
+When an upstream controller or orchestrator mints the JIT configuration before
+starting the container, pass the encoded config directly without giving the
+container a GitHub API token:
+
+| Variable | Required | Description |
+| --- | --- | --- |
+| `GITHUB_ACTIONS_JIT_CONFIG` | One of JIT config or `*_FILE` | Pre-encoded JIT configuration string returned by `generate-jitconfig`. |
+| `GITHUB_ACTIONS_JIT_CONFIG_FILE` | One of JIT config or `*_FILE` | Path to a readable file containing the pre-encoded JIT configuration. |
+| `GITHUB_ACTIONS_RUNNER_ID` | No | Optional numeric runner ID (paired with token + scope) if you also want the container to call `DELETE` on termination signals. |
+
+## Ephemeral one-job lifecycle
+
+1. **Validate configuration:** The entrypoint checks `RUNNER_MODE`, credentials,
+   scope, labels, runner group ID, resource limits, and `/opt/actions-runner/run.sh`
+   before making any GitHub API call. Invalid or missing settings exit `64`
+   immediately.
+2. **Request JIT config:** When no pre-minted JIT config is provided, the
+   entrypoint calls:
+   - Organization scope: `POST ${GITHUB_API_URL}/orgs/${GITHUB_ACTIONS_ORG}/actions/runners/generate-jitconfig`
+   - Repository scope: `POST ${GITHUB_API_URL}/repos/${GITHUB_ACTIONS_REPO}/actions/runners/generate-jitconfig`
+   with JSON `{ name, runner_group_id, labels, work_folder }` and validates the
+   returned `runner.id` and `encoded_jit_config`. Any HTTP error, invalid JSON,
+   or missing field prints a redacted diagnostic to stderr and exits non-zero
+   without starting `actions/runner`.
+3. **Run one job:** The entrypoint launches
+   `/opt/actions-runner/run.sh --jitconfig <encoded_jit_config>` (wrapped with
+   `bunny-limit-job` when `BK_BUNNY_JOB_CPU_MILLIS` or `BK_BUNNY_JOB_MEMORY_MIB`
+   is set). Because JIT runners are ephemeral by design in GitHub Actions, the
+   runner executes at most one job and then exits.
+4. **Post-job cleanup:** After `actions/runner` finishes, the entrypoint runs
+   `/usr/local/bin/bunny-cleanup-job --post-job` against
+   `GITHUB_ACTIONS_WORK_DIR`, job temp directories, and user workspace caches,
+   then exits with the runner's exit code.
+
+## Signal handling and deregistration
+
+When the container receives `SIGTERM` or `SIGINT` (for example during a Bunny
+Magic Containers scale-down or replacement):
+
+1. The entrypoint forwards the signal to the running `actions/runner` child
+   process and waits for it to stop.
+2. If the entrypoint registered the runner (or received a runner ID alongside
+   credentials), it removes the registration via:
+   - `DELETE ${GITHUB_API_URL}/orgs/${GITHUB_ACTIONS_ORG}/actions/runners/${RUNNER_ID}`
+   - `DELETE ${GITHUB_API_URL}/repos/${GITHUB_ACTIONS_REPO}/actions/runners/${RUNNER_ID}`
+   (`404 Not Found` is treated as already removed.)
+3. It runs `/usr/local/bin/bunny-cleanup-job --post-job` and exits `0`.
+
+## Security boundaries
+
+- **Non-root execution:** `actions/runner` and all workflow steps execute as the
+  unprivileged `buildkite-agent` user (`uid 10001`). Runner binaries under
+  `/opt/actions-runner` and `/usr/local/bin/bunny-*` stay read-only.
+- **No secrets in job environment or disk:** `GITHUB_ACTIONS_TOKEN`,
+  `GITHUB_ACTIONS_TOKEN_FILE`, `GITHUB_ACTIONS_JIT_CONFIG`, and
+  `GITHUB_ACTIONS_JIT_CONFIG_FILE` are scrubbed from the environment before
+  starting `actions/runner`. API tokens pass to the Python HTTP helper over an
+  in-memory stdin pipe rather than command-line arguments or temporary files.
+- **Redacted diagnostics:** Tokens, `Authorization` / `Bearer` headers, and
+  `encoded_jit_config` values are never logged to stdout or stderr on success or
+  failure; API error messages are scrubbed before output.
+- **Trusted workloads:** As with Buildkite mode, Bunny Magic Containers provide
+  no local Docker daemon and enforce a fixed 10 GiB per-container temporary disk
+  limit. Review [Bunny runner limits](runner-limits.md) and
+  [toolchain runner variants](runner-variants.md) before sizing workloads.

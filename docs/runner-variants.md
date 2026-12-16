@@ -53,6 +53,7 @@ Building without `--target` produces the lean `runner` stage directly from
 | `cpp-runner` | Native C/C++ and Go builds | `build-essential`, `cmake`, `ninja-build`, `gcc`, `clang`, `file`, `binutils`, `libssl-dev`, `libzmq3-dev`, `conan` `2.35.0`, Go `1.25.14`, `shellcheck`, `pipx` |
 | `cpp-openwrt-runner` | Optional OpenWrt build add-on over `cpp-runner` | All `cpp-runner` tools plus `gawk`, `gettext`, `libncurses-dev`, `python3-setuptools`, `wget`, `zlib1g-dev` |
 | `builder-runner` | In-pod Docker image builds via rootless BuildKit | BuildKit `0.35.2` (`buildkitd`, `buildctl`, `buildkit-runc`), `rootlesskit` `3.4.0`, Docker CLI `29.10.2`, `docker-buildx` `0.39.1`, `uidmap`, `fuse-overlayfs` |
+| `github-actions-runner` | Ephemeral self-hosted GitHub Actions JIT runner (`RUNNER_MODE=github-actions`) | `actions/runner` `2.339.0`, `libicu74`, `libkrb5-3`, `libssl3t64`, `libstdc++6`, `zlib1g` |
 
 ### `bun-runner`
 
@@ -203,6 +204,16 @@ RUN set -eu; \
 USER buildkite-agent:buildkite-agent
 ```
 
+### `github-actions-runner`
+
+Installs the SHA256-verified Linux x64 `actions/runner` `2.339.0` archive into
+`/opt/actions-runner` alongside Ubuntu 24.04 `.NET` runtime dependencies
+(`libicu74`, `libkrb5-3`, `libssl3t64`, `libstdc++6`, `zlib1g`) and sets
+`RUNNER_MODE=github-actions` by default while staying on the non-root
+`buildkite-agent` user (`uid 10001`). See the
+[GitHub Actions runner mode guide](github-actions-mode.md) for JIT registration,
+credential files, signal deregistration, and post-job cleanup details.
+
 ## Building and smoke-testing variants
 
 Build any variant for Linux AMD64 from the repository root:
@@ -217,12 +228,13 @@ docker buildx build --platform linux/amd64 --target rust-runner \
 The legacy context form (`--build-context project=. ./runner`) also continues
 to work for every target.
 
-Run the local smoke check across all five toolchain variants (`bun-runner`,
-`rust-runner`, `node-runner`, `lua-runner`, `cpp-runner`), pass specific
-targets, or run the dedicated `builder-runner` verification script (which
-builds `builder-runner` and verifies building the vendored fixtures under
-`tests/fixtures/builder/`, `apps/manager/Dockerfile`, and `runner/Dockerfile`
-through `docker buildx` with no push):
+Run the local smoke check across all six default variants (`bun-runner`,
+`rust-runner`, `node-runner`, `lua-runner`, `cpp-runner`,
+`github-actions-runner`), pass specific targets, or run the dedicated
+`builder-runner` verification script (which builds `builder-runner` and
+verifies building the vendored fixtures under `tests/fixtures/builder/`,
+`apps/manager/Dockerfile`, and `runner/Dockerfile` through `docker buildx` with
+no push):
 
 ```sh
 bash scripts/verify.sh runner-variants
