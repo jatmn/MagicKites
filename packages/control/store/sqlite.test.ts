@@ -1102,7 +1102,9 @@ test("pool routing rebuild checks foreign keys before commit and preserves exist
     observe.run(`INSERT INTO pool_releases (pool_id, revision, version, digest, reduced_capacity, actor_id, changed_at)
       VALUES ('pool-b', 5, '0.1.0', ?, 0, '1', 1000)`, ["sha256:" + "a".repeat(64)]);
     const read = (table: string) => observe.query<Record<string, unknown>, []>(`SELECT * FROM ${table} ORDER BY rowid`).all();
-    const schema = () => observe.query("SELECT name, sql FROM sqlite_schema WHERE type IN ('index', 'trigger') ORDER BY name").all();
+    observe.run(`INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, started_at, finished_at, outcome)
+      VALUES ('prior', 'one', 'pool-a', 'DE', 100, 200, 'passed')`);
+    const schema = () => observe.query<{ name: string; sql: string | null }, []>("SELECT name, sql FROM sqlite_schema WHERE type IN ('index', 'trigger') ORDER BY name").all();
     const pools = read("pools");
     const before = schema();
     const children = () => ["runners", "operations", "pool_releases"].map(read);
@@ -1118,7 +1120,20 @@ test("pool routing rebuild checks foreign keys before commit and preserves exist
     expect(first.applyMigrations(lease)).toBe(true);
     expect(read("pools")).toEqual(pools.map((row) => ({ ...row, routing_backend: "buildkite", legacy_image_pin: null })));
     expect(children()).toEqual(history);
-    expect(schema()).toEqual(before);
+    // Migration 030 replaces two indexes for cursor pagination. Every other existing object must survive.
+    const replaced = new Set(["analytics_jobs_time", "analytics_jobs_pool_finished"]);
+    expect(schema()).toEqual(expect.arrayContaining(before.filter(row => !replaced.has(row.name))));
+    const columns = (name: string) => observe.query<{ name: string }, [string]>(
+      "SELECT name FROM pragma_index_info(?) ORDER BY seqno",
+    ).all(name).map(row => row.name);
+    expect(columns("analytics_jobs_time")).toEqual(["finished_at", "job_id"]);
+    expect(columns("analytics_jobs_pool_finished")).toEqual(["pool_id", "finished_at", "job_id"]);
+    expect(columns("analytics_jobs_build")).toEqual(["source", "build_id", "finished_at", "job_id"]);
+    expect(read("analytics_jobs")).toEqual([{
+      job_id: "prior", runner_id: "one", pool_id: "pool-a", region: "DE", started_at: 100, finished_at: 200,
+      outcome: "passed", runnable_at: null, size_label: null, source: null, pipeline_name: null, pipeline_slug: null,
+      repository: null, branch: null, build_number: null, build_id: null, label: null, web_url: null, exit_status: null,
+    }]);
     expect(observe.query("PRAGMA foreign_key_check").all()).toEqual([]);
     for (const value of ["github", "other"]) {
       expect(() => observe.run("UPDATE pools SET routing_backend = ?", [value])).toThrow();
