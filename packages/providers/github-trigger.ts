@@ -77,10 +77,11 @@ export async function triggerEvidence(run: TriggerRun, repository: number, url: 
         if (lookupNumber) {
           const details = result.data as Pull;
           pull = details?.number === number && agrees(details) ? details : undefined;
-        } else if (Array.isArray(result.data) && result.data.length === 1 && !result.headers.has("link")) {
-          const candidate = result.data[0] as Pull;
-          if (candidate && agrees(candidate) && candidate.head?.sha === sha &&
-              (!run.head_branch || candidate.head?.ref === run.head_branch)) pull = candidate;
+        } else if (Array.isArray(result.data) && !result.headers.has("link")) {
+          // A fork can reuse the branch for a later PR with a different head.
+          const matches = (result.data as Pull[]).filter(candidate => candidate && agrees(candidate) &&
+            candidate.head?.sha === sha && (!run.head_branch || candidate.head?.ref === run.head_branch));
+          if (matches.length === 1) pull = matches[0];
         }
       } catch (error) {
         // A missing PR or an invalid optional permission leaves the author

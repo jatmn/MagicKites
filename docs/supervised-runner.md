@@ -108,9 +108,11 @@ on a `pull_request` run, the manager [filters the base repository's pull request
 by head owner and branch](https://docs.github.com/en/rest/pulls/pulls#list-pull-requests).
 If either field is unavailable, it checks [pull requests associated with the
 commit](https://docs.github.com/en/rest/commits/commits#list-pull-requests-associated-with-a-commit).
-It accepts only a single match with the same base and head repositories, head SHA
-and, when supplied, head branch. Missing or conflicting evidence leaves the
-author unknown. **Contributors only** allows verified owners, members and
+The manager checks the base and head repositories, head SHA and, when supplied,
+head branch before counting matches. It accepts exactly one match on a complete
+result page. Ambiguous or paginated results leave the author unknown.
+
+**Contributors only** allows verified owners, members and
 collaborators. It blocks everyone else, including known outside contributors
 and unknown authors. **Require approval** holds every fork for a decision,
 including forks from known members.

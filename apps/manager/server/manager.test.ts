@@ -7596,7 +7596,14 @@ test("GitHub policy resolves an unlinked fork by owner and branch only with one 
   const branch = "fix/queue+urgent";
   const pull = { number: 19, base: { repo: { id: 2 } }, head: { repo: { id: 99 }, ref: branch, sha },
     user: { login: "member" }, author_association: "MEMBER" };
-  const results = [[pull], [{ ...pull, head: { ...pull.head, sha: "e".repeat(40) } }], [pull, { ...pull, number: 20 }]];
+  const newer = { ...pull, number: 20, head: { ...pull.head, sha: "e".repeat(40) }, user: { login: "other" } };
+  const results = [
+    { pulls: [pull] },
+    { pulls: [newer] },
+    { pulls: [pull, { ...pull, number: 20 }] },
+    { pulls: [newer, pull] },
+    { pulls: [newer, pull], link: '<https://api.github.com/repos/team/app/pulls?page=2>; rel="next"' },
+  ];
   const paths: string[] = [];
   const f = await webhookFixture(async (url, init) => {
     if (url.endsWith("/access_tokens")) return JSON.parse(String(init.body)).permissions.pull_requests
@@ -7605,7 +7612,8 @@ test("GitHub policy resolves an unlinked fork by owner and branch only with one 
       event: "pull_request", head_repository: { id: 99, owner: { login: "fork-owner" } },
       head_sha: sha, head_branch: branch, pull_requests: [] });
     paths.push(url + " " + new Headers(init.headers).get("Authorization"));
-    return Response.json(url.includes("/commits/") ? [] : results[paths.length - 1]);
+    const { pulls, link } = results[paths.length - 1]!;
+    return Response.json(url.includes("/commits/") ? [] : pulls, link ? { headers: { Link: link } } : undefined);
   });
   seed(f.observe);
   f.observe.run("UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'");
@@ -7617,6 +7625,8 @@ test("GitHub policy resolves an unlinked fork by owner and branch only with one 
   expect(f.observe.query("SELECT trigger_actor, policy_result FROM github_policy ORDER BY job_id").all()).toEqual([
     { trigger_actor: "member", policy_result: "allowed" },
     { trigger_actor: null, policy_result: "blocked-actor" },
+    { trigger_actor: null, policy_result: "blocked-actor" },
+    { trigger_actor: "member", policy_result: "allowed" },
     { trigger_actor: null, policy_result: "blocked-actor" },
   ]);
   expect(paths).toEqual(results.map(() =>
