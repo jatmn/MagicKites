@@ -315,6 +315,17 @@ test("places Mode, Runners, and inline limits before the collapsed presets and L
   expect(openCapacity).toHaveBeenCalledTimes(1);
 });
 
+test("GitHub-only scaling offers Fixed and Activity without queue presets", async () => {
+  const current = await (await poolRoutes(3)).settings();
+  const html = renderToStaticMarkup(<Scaling current={{ ...current, routingBackend: "github" }} draft={{}}
+    setDraft={() => {}} conflicting={null} reapply={() => {}} enabled save={async () => {}} message={() => {}} status={null} />);
+  expect(html).toContain('value="fixed"');
+  expect(html).toContain('value="activity"');
+  expect(html).not.toContain('value="queue"');
+  expect(html).not.toContain("Scale to zero");
+  expect(html).toContain("Keep 1 runner ready");
+});
+
 test("unconfigured pool opens as No settings saved and requires an explicit mode choice to save", async () => {
   const pool = await poolRoutes(3);
   const settings = await pool.settings();
@@ -766,6 +777,24 @@ test("createFleetCapacity displays Bunny permissions health for installation vie
   expect(renderToStaticMarkup(rendered)).toContain("All checked permissions OK");
 
   view.hide();
+});
+
+test("Runner setup shows the saved GitHub route without queue or token fields", () => {
+  const html = renderToStaticMarkup(
+    <RunnerConfiguration
+      poolId="actions"
+      session={{ csrfToken: "tok", capabilities: { installation: [], pool: ["change-pool-queue", "change-agent-token"] } }}
+      onSaved={() => {}} active={() => true} dismiss={() => {}}
+      initialLoaded={{
+        podCeiling: defaultPodResourceCeiling,
+        configuration: { revision: 1, routingBackend: "github", namePattern: "gh-%d", region: "DE",
+          clusterId: null, queueId: null, queueKey: null },
+      }}
+    />,
+  );
+  expect(html).toContain('<option value="github" selected="">GitHub Actions</option>');
+  expect(html).not.toContain('name="queueId"');
+  expect(html).not.toContain('name="agentToken"');
 });
 
 test("PoolSettings ImageVariantSection and RunnerConfiguration render all image variants, default to Base, and submit changes", async () => {

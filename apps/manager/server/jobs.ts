@@ -323,7 +323,7 @@ function matchPoolForJob(
 ): PoolSnapshot | null {
   const targetQueue = job.queue ?? (job.agentQueryRules.length === 0 ? "default" : null);
   if (!targetQueue) return null;
-  return pools.find((pool) => pool.queue === targetQueue) ?? null;
+  return pools.find((pool) => pool.routingBackend !== "github" && pool.queue === targetQueue) ?? null;
 }
 
 function poolHasStartingRunner(pool: PoolSnapshot): boolean {

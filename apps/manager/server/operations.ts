@@ -16,7 +16,7 @@ import {
   type RunnerPackingSidecar, type RunnerPresetId, type RunnerResourceLimits,
 } from "../../../packages/control/store/runner-resources.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
-import type { OperationSubmission, OperationSubmissionResult, PoolRecord } from "../../../packages/control/store/contracts.ts";
+import type { OperationSubmission, OperationSubmissionResult, PoolRecord, RoutingBackendId } from "../../../packages/control/store/contracts.ts";
 import { applyFleetMaintenance } from "../../../packages/control/store/fleet-maintenance.ts";
 import { setPoolPower } from "../../../packages/control/store/policy.ts";
 import {
@@ -96,6 +96,19 @@ class RequestError extends Error {
   constructor(readonly status: number, readonly code: string, readonly field?: string, readonly detail?: string) {
     super(code);
   }
+}
+
+function routingBackend(value: unknown): RoutingBackendId {
+  if (value === "buildkite" || value === "github" || value === "shared") return value;
+  throw new RequestError(400, "invalid-field", "routingBackend");
+}
+
+function buildkiteQueue(input: Record<string, unknown>): BuildkitePoolQueue {
+  return {
+    clusterId: textField(input, "clusterId", uuid),
+    queueId: textField(input, "queueId", uuid),
+    queueKey: textField(input, "queueKey", queueKeyPattern, 100),
+  };
 }
 
 function reply(data: unknown, status = 200): Response {
@@ -683,15 +696,19 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     const poolId = textField(body, "id", poolIdPattern, 63);
     const namePattern = textField(body, "namePattern", namePatternChars, 64);
     if (!validNamePattern(namePattern)) throw new RequestError(400, "invalid-field", "namePattern");
+    const route = body.routingBackend === undefined ? "buildkite" : routingBackend(body.routingBackend);
     const generate = body.generateAgentToken === true;
+    if (route === "github") {
+      for (const key of ["clusterId", "queueId", "queueKey", "agentToken"]) {
+        if (body[key] != null) throw new RequestError(400, "invalid-field", key);
+      }
+      if (generate) throw new RequestError(400, "invalid-field", "generateAgentToken");
+    }
     if ((body.generateAgentToken !== undefined && typeof body.generateAgentToken !== "boolean") ||
         (generate && body.agentToken !== undefined)) throw new RequestError(400, "invalid-field", "agentToken");
     const generateToken = options.setup?.createQueueAgentToken;
     if (generate && (!options.writesEnabled || !generateToken)) throw new RequestError(403, "agent-token-generation-disabled");
-    const clusterId = textField(body, "clusterId", uuid);
-    const queueId = textField(body, "queueId", uuid);
-    // The drain decisions bind to the queue key, so it takes the same identifier form.
-    const queueKey = textField(body, "queueKey", queueKeyPattern, 100);
+    const queue = route === "github" ? null : buildkiteQueue(body);
     const podCeiling = (Object.hasOwn(body, "runnerResources") || Object.hasOwn(body, "extraContainers") || Object.hasOwn(body, "volumes"))
       ? await readPodCeiling()
       : undefined;
@@ -719,9 +736,10 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
         throw error;
       }
     }
-    const agentToken = generate ? undefined : textField(body, "agentToken", printable, 512);
+    const agentToken = !queue || generate ? undefined : textField(body, "agentToken", printable, 512);
     let agentTokenPreflight: AgentTokenPreflight | undefined;
-    const encryptedAgentToken = agentToken === undefined ? async () => {
+    const encryptedAgentToken = !queue ? null : agentToken === undefined ? async () => {
+      const { clusterId, queueId, queueKey } = queue;
       const remaining = Math.floor(deadline - performance.now());
       if (remaining <= 0 || request.signal.aborted) throw new RequestError(503, "queue-verification-unavailable", "queueId");
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(remaining)]);
@@ -756,8 +774,9 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     let created: Awaited<ReturnType<typeof createPool>>;
     try {
       created = await createPool(options.store, {
-        poolId, clusterId, queueId, queueKey, encryptedAgentToken,
-        orgSlug: options.organization,
+        poolId, routingBackend: route, encryptedAgentToken,
+        orgSlug: queue ? options.organization : null,
+        clusterId: queue?.clusterId ?? null, queueId: queue?.queueId ?? null, queueKey: queue?.queueKey ?? null,
         region: textField(body, "region", regionPattern, 32),
         registryId: textField(body, "registryId", printable),
         namePattern,
@@ -780,7 +799,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       }, async () => {
         await Promise.all([
           verifyNamePattern(namePattern, deadline, request.signal),
-          agentToken === undefined ? undefined : verifyPastedAgentToken(agentToken, { clusterId, queueId, queueKey }, deadline, request.signal)
+          !queue || agentToken === undefined ? undefined : verifyPastedAgentToken(agentToken, queue, deadline, request.signal)
             .then((result) => { agentTokenPreflight = result; }),
         ]);
       });
@@ -795,6 +814,8 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
         return reply({ error: "pool-exists" }, 409);
       case "pool-creation-in-progress":
         return reply({ error: created }, 409);
+      case "queue-routing-required":
+        throw new RequestError(422, created, "scalingPolicy.mode", "Choose Fixed or Activity scaling for a GitHub-only pool.");
       case "queue-in-use":
         throw new RequestError(422, created, "queueId", "Queue scaling requires a dedicated queue. Choose a different queue.");
       case "prefix-overlap":
@@ -867,13 +888,14 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       if (!parsed.ok) throw new RequestError(400, parsed.code, "imageVariant", parsed.message);
       change.imageVariant = parsed.value;
     }
+    if (Object.hasOwn(body, "routingBackend")) {
+      require(user, "change-pool-queue", poolId);
+      require(user, "change-agent-token", poolId);
+      change.routingBackend = routingBackend(body.routingBackend);
+    }
     if (Object.hasOwn(body, "queue")) {
       require(user, "change-pool-queue", poolId);
-      const queue = object(body.queue);
-      change.queue = {
-        clusterId: textField(queue, "clusterId", uuid), queueId: textField(queue, "queueId", uuid),
-        queueKey: textField(queue, "queueKey", queueKeyPattern, 100),
-      };
+      change.queue = buildkiteQueue(object(body.queue));
     }
     let loadedConfiguration: Awaited<ReturnType<typeof readPoolConfiguration>> | undefined;
     const editsLayout = Object.hasOwn(body, "runnerResources") || Object.hasOwn(body, "extraContainers") || Object.hasOwn(body, "volumes");
@@ -919,25 +941,35 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       }
     }
     let agentTokenPreflight: AgentTokenPreflight | undefined;
-    if (change.queue || Object.hasOwn(body, "agentToken")) {
+    const updatesToken = change.queue || Object.hasOwn(body, "agentToken");
+    if (change.routingBackend || updatesToken) {
       require(user, "change-agent-token", poolId);
-      if (body.confirmedQueueToken !== true) throw new RequestError(400, "confirm-token-scope", "confirmedQueueToken");
-      const token = textField(body, "agentToken", printable, 512);
       const current = loadedConfiguration ?? await readPoolConfiguration(options.store, poolId);
       if (!current) throw new RequestError(404, "not-found");
       if (current.revision !== revision) throw new RequestError(409, "revision-conflict");
-      const queue = change.queue ?? {
-        clusterId: String(current.clusterId), queueId: String(current.queueId), queueKey: String(current.queueKey),
-      };
-      agentTokenPreflight = await verifyPastedAgentToken(token, queue, deadline, request.signal);
-      change.token = await options.secrets.seal(poolId, token);
-      if (performance.now() >= deadline || request.signal.aborted) {
-        const message = "The pool save expired after the Buildkite agent token preflight. Try again.";
-        options.log?.("agent-token-preflight", { status: "rejected", message });
-        throw new RequestError(503, "agent-token-preflight-timeout", "agentToken", message);
+      const route = change.routingBackend ?? current.routingBackend;
+      if (route === "github") {
+        if (updatesToken) throw new RequestError(400, "invalid-field", change.queue ? "queue" : "agentToken");
+      } else if (updatesToken || current.routingBackend === "github") {
+        if (current.routingBackend === "github") {
+          if (!change.queue) throw new RequestError(400, "invalid-field", "queue");
+          change.orgSlug = options.organization;
+        }
+        if (body.confirmedQueueToken !== true) throw new RequestError(400, "confirm-token-scope", "confirmedQueueToken");
+        const token = textField(body, "agentToken", printable, 512);
+        const queue = change.queue ?? {
+          clusterId: current.clusterId!, queueId: current.queueId!, queueKey: current.queueKey!,
+        };
+        agentTokenPreflight = await verifyPastedAgentToken(token, queue, deadline, request.signal);
+        change.token = await options.secrets.seal(poolId, token);
+        if (performance.now() >= deadline || request.signal.aborted) {
+          const message = "The pool save expired after the Buildkite agent token preflight. Try again.";
+          options.log?.("agent-token-preflight", { status: "rejected", message });
+          throw new RequestError(503, "agent-token-preflight-timeout", "agentToken", message);
+        }
       }
     }
-    if (!change.name && !change.region && !change.token && !change.runnerResources &&
+    if (!change.name && !change.region && !change.token && !change.routingBackend && !change.runnerResources &&
         change.imageVariant === undefined &&
         change.extraContainers === undefined && change.volumes === undefined && change.remoteBuilder === undefined) {
       throw new RequestError(400, "empty-configuration-change");
@@ -947,6 +979,9 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     if (result === "saved") {
       const [configuration, podCeiling] = await Promise.all([readPoolConfiguration(options.store, poolId), readPodCeiling()]);
       return reply({ configuration, podCeiling, maxReplicasPerAppPerRegion, agentTokenPreflight });
+    }
+    if (result === "queue-routing-required") {
+      throw new RequestError(422, result, "routingBackend", "Save Fixed or Activity scaling before switching to GitHub-only routing.");
     }
     if (result === "queue-in-use") {
       throw new RequestError(422, result, "queueId", "Queue scaling requires a dedicated queue. Choose a different queue.");

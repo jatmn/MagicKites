@@ -37,6 +37,15 @@ indexes. A manager accepts a history that extends its own list, so an image
 from the previous release can be rolled back onto a schema the newer release
 migrated. A history that differs from its own list stops startup.
 
+Pool routing adds a defaulted `routing_backend` and relaxes the Buildkite
+columns only for GitHub-only pools. The migration rebuilds `pools` in the
+existing fenced transaction, defers foreign keys across the swap and
+checks all references before commit. Existing pools retain their Buildkite
+settings and encrypted token bytes. Keep every pool on Buildkite while
+any manager eligible for takeover or rollback requires a queue and token
+for every pool. Switch to GitHub-only routing only after upgrading those
+managers.
+
 Migration 10 adds pool archival. New archives are off by default while a
 pre-archive manager is still eligible for rollback or takeover. Enable
 `BK_BUNNY_POOL_ARCHIVE=on` once every eligible image supports archival. After

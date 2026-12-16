@@ -38,7 +38,37 @@ A pod's agent is the single registration on the pool's queue whose `bunny-app-id
 
 Browser writes need the session's `X-CSRF-Token` and the exact `Origin`, as for logout.
 
-`GET /v1/pools/{id}/configuration` returns the current queue, region, name pattern and revision without the token. A Manager can change the name pattern, and a pool Admin can also change the region, queue or agent token through `PUT`. Queue changes require a new agent token. Both queue changes and token rotations require `confirmedQueueToken: true` and run the [agent token preflight](#agent-token-preflight). The pool must be empty with no active or unresolved operations. A changed name pattern is checked against existing Bunny apps before it is saved. A matching app returns `409 name-pattern-app-conflict` and an unavailable inventory returns `503 app-inventory-unavailable`. The next runner uses the saved settings. Each save records its actor and changed fields in Activity.
+Use **Job routing** in **Create pool** or **Runner setup**. The API accepts
+`routingBackend` on `POST /v1/pools` and on configuration `PUT`. New pools
+default to `buildkite`. Both `buildkite` and `shared` use the configured
+Buildkite organization and require a queue and a token. Shared pools
+currently run Buildkite jobs only.
+
+For `github`, omit `clusterId`, `queueId`, `queueKey`, `agentToken` and
+`generateAgentToken` on creation. GitHub-only pools are saved for setup.
+Until GitHub dispatch is available they stay out of reconciliation, and
+new runner operations return `409 conflict-routing_unavailable`. The
+manager still uses its existing installation environment.
+
+GitHub-only pools support Fixed and Activity scaling. Create pool defaults
+to Fixed with one runner for that route. If a pool uses Queue scaling,
+save Fixed or Activity before switching it to GitHub. The manager rejects
+incompatible creates, route changes and scaling updates with
+`422 queue-routing-required`.
+
+Upgrade every manager eligible for takeover or rollback before saving
+GitHub-only pools. Earlier versions expect a queue and agent token on
+every pool. To roll back to one of those versions, first switch all
+GitHub-only pools back to Buildkite with valid queue settings and tokens.
+
+To change routes, send `revision` and `routingBackend` for an empty,
+settled pool. This requires both queue and token change permissions.
+Switching to `github` clears the stored Buildkite settings. To switch
+back, include `queue` with `clusterId`, `queueId` and `queueKey`, plus
+`agentToken` and `confirmedQueueToken: true`. The manager checks and
+encrypts the replacement token before saving.
+
+`GET /v1/pools/{id}/configuration` returns the routing backend, current queue, region, name pattern and revision without the token. A Manager can change the name pattern, and a pool Admin can also change the region, queue or agent token through `PUT`. Queue changes require a new agent token. Both queue changes and token rotations require `confirmedQueueToken: true` and run the [agent token preflight](#agent-token-preflight). The pool must be empty with no active or unresolved operations. A changed name pattern is checked against existing Bunny apps before it is saved. A matching app returns `409 name-pattern-app-conflict` and an unavailable inventory returns `503 app-inventory-unavailable`. The next runner uses the saved settings. Each save records its actor and changed fields in Activity.
 
 A pool Admin can send `DELETE /v1/pools/{id}` with its current `revision` when `BK_BUNNY_POOL_ARCHIVE=on`. This archives an empty pool with no active or unresolved operations, removes its stored agent credential, and records the actor. Historical data and the old ID are retained. Conflicting revisions, remaining runners or unresolved operations return `409`. This action uses no provider writes.
 
@@ -55,7 +85,7 @@ After the first archive, keep using archive-aware rollback targets even if you t
 | `GET /v1/setup/image-repositories` | Admin, installation-wide | Discover up to 25 repositories in the chosen `registryId`. Specify a `prefix` for public registry searches. |
 | `GET /v1/setup/image-tags` | Admin, installation-wide | List up to 100 choices from the first page of tags for `registryId`, `namespace` and `name`. Operators can type an older tag directly. |
 | `GET /v1/setup/image-digest` | Admin, installation-wide | Read the Linux AMD64 manifest digest for `registryId`, `namespace`, `name` and `tag` using Bunny's configuration suggestions. The editor previews that exact digest before saving it. |
-| `POST /v1/pools` | Admin, installation-wide | `id`, `clusterId` and `queueId` (UUIDs), `queueKey`, `region`, `registryId`, `namePattern` (for example `managed-linux-%02d`), either `agentToken` or `generateAgentToken: true`, `image` (`namespace`, `name`, `tag`, `digest`) and `adminCeiling` (**Maximum runners**), and optionally a Fixed or Activity `scalingPolicy`, validated against that maximum and saved with the first policy revision; a refused field is `400 invalid-field` naming `scalingPolicy.<field>`, and the `201` reports `scalingPolicy` as `saved` or `missing`. Without one the pool only observes until a policy is saved. The token is sealed with `SECRETS_KEY` and bound to the pool ID. The pool starts at revision 0 with **Maximum runners right now** (`operatingMaximum`) equal to **Maximum runners** (`adminCeiling`). The manager [checks pasted tokens](#agent-token-preflight) even with provider writes off. Generation requires writes on and a confirmed Buildkite queue binding, and keeps the generated token server-side. `201`, `409` if the ID exists or the prefix overlaps another pool's. A matching Bunny app returns `409 name-pattern-app-conflict` and an unavailable inventory returns `503 app-inventory-unavailable`. |
+| `POST /v1/pools` | Admin, installation-wide | For the default Buildkite route, `id`, `clusterId` and `queueId` (UUIDs), `queueKey`, `region`, `registryId`, `namePattern` (for example `managed-linux-%02d`), either `agentToken` or `generateAgentToken: true`, `image` (`namespace`, `name`, `tag`, `digest`) and `adminCeiling` (**Maximum runners**), and optionally a Fixed or Activity `scalingPolicy`, validated against that maximum and saved with the first policy revision; a refused field is `400 invalid-field` naming `scalingPolicy.<field>`, and the `201` reports `scalingPolicy` as `saved` or `missing`. Without one the pool only observes until a policy is saved. The token is sealed with `SECRETS_KEY` and bound to the pool ID. The pool starts at revision 0 with **Maximum runners right now** (`operatingMaximum`) equal to **Maximum runners** (`adminCeiling`). The manager [checks pasted tokens](#agent-token-preflight) even with provider writes off. Generation requires writes on and a confirmed Buildkite queue binding, and keeps the generated token server-side. `201`, `409` if the ID exists or the prefix overlaps another pool's. A matching Bunny app returns `409 name-pattern-app-conflict` and an unavailable inventory returns `503 app-inventory-unavailable`. |
 | `GET /v1/policies/fleet`, `PUT /v1/policies/fleet` | Read: any installation-wide grant. Write: Admin | `applicationQuota` (the Bunny application quota from the dashboard), `fleetCeiling` (**Fleet maximum runners**), the `revision` the editor read, and the latest `bunnyPermissions` health report (pass `?checkPermissions=1` on `GET` to re-probe live). Every revision is kept with its actor, and every pool's revision advances so an operation computed from the old fleet maximum is refused. `409` returns the current one. |
 | `POST /v1/pools/{id}/operations` | Manager or Admin for the pool | An `Idempotency-Key` header and `{ "action": "scale", "runners": n, "revision": r }`, `retire-runner` or `replace-runner` with `runnerId`, `pause-agent` with `runnerId` and optional `timeoutMinutes` (default 60), or `resume-agent` with `runnerId`. `202` with `operationId`. Replaying the same key and payload returns the original ID, even after the pool or its limits changed; a different payload under that key or an out-of-date revision is `409`. `403` while writes are off. A scale target above the pool's **Maximum runners right now** is `422`. A scale-down, retirement or replacement is `409` `retirement-not-verified`, with the missing checks, until `BK_BUNNY_VERIFIED` lists every retirement pilot check. |
 | `GET /v1/pools/{id}/settings` | Anyone with the pool's grant | The schedule, manual override, availability now, next transition, **Maximum runners** (`adminCeiling`), **Maximum runners right now** (`operatingMaximum`) and scaling policy, with saved values shown as stored and as they apply after clamping. |

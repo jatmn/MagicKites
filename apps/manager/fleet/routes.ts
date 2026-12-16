@@ -191,6 +191,7 @@ export interface PoolSnapshot {
   readonly revision?: number;
   readonly name: string;
   readonly queue: string;
+  readonly routingBackend?: "buildkite" | "github" | "shared";
   readonly region: string;
   readonly imageVariant?: RunnerImageVariantId;
   readonly resourceLimits?: RunnerResourceLimits;
@@ -443,6 +444,7 @@ function projectPool(
     revision: pool.revision ?? null,
     name: pool.name,
     queue: pool.queue,
+    ...(pool.routingBackend ? { routingBackend: pool.routingBackend } : {}),
     region: pool.region,
     ...(pool.imageVariant ? { imageVariant: pool.imageVariant } : {}),
     podCeiling,
