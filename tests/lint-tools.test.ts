@@ -847,10 +847,52 @@ test("check-web-rules requires PageHeader and EmptyState to be imported from app
       "",
     ].join("\n"),
   );
+  // Hard-coded colors inside @keyframes MUST still be caught.
+  writeRel(
+    root,
+    "apps/web/keyframes.css",
+    ["@keyframes pulse {", "  from {", "    color: #fff;", "  }", "}", ""].join(
+      "\n",
+    ),
+  );
+  // Package imports ahead of shared UI imports (named or default, with or without semicolons) must resolve cleanly.
+  writeRel(
+    root,
+    "apps/web/pages/with-pkg-imports.tsx",
+    [
+      'import { useState } from "react";',
+      'import type { ReactNode } from "react"',
+      'import { PageHeader } from "../ui/page-header";',
+      "export function NamedPage({ children }: { children?: ReactNode }) {",
+      "  const [count] = useState(0);",
+      "  return <><PageHeader title={String(count)} />{children}</>;",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  writeRel(
+    root,
+    "apps/web/pages/with-default-import.tsx",
+    [
+      'import { useMemo } from "react"',
+      'import PageHeader from "../ui/page-header.tsx";',
+      "export function DefaultPage() {",
+      '  const title = useMemo(() => "Pools", []);',
+      "  return <PageHeader title={title} />;",
+      "}",
+      "",
+    ].join("\n"),
+  );
 
   const res = checkWebRules({
     repoRoot: root,
-    trackedFiles: ["apps/web/pages/spoof.tsx", "apps/web/selectors.css"],
+    trackedFiles: [
+      "apps/web/pages/spoof.tsx",
+      "apps/web/pages/with-pkg-imports.tsx",
+      "apps/web/pages/with-default-import.tsx",
+      "apps/web/selectors.css",
+      "apps/web/keyframes.css",
+    ],
     baseline: emptyBaseline,
   });
 
@@ -872,6 +914,21 @@ test("check-web-rules requires PageHeader and EmptyState to be imported from app
   expect(res.errors.some((err) => err.includes("apps/web/selectors.css"))).toBe(
     false,
   );
+  expect(
+    res.errors.some((err) =>
+      err.includes("apps/web/keyframes.css: hardcoded-color"),
+    ),
+  ).toBe(true);
+  expect(
+    res.errors.some((err) =>
+      err.includes("apps/web/pages/with-pkg-imports.tsx"),
+    ),
+  ).toBe(false);
+  expect(
+    res.errors.some((err) =>
+      err.includes("apps/web/pages/with-default-import.tsx"),
+    ),
+  ).toBe(false);
 });
 
 test("validateBaselineShrinkOnly rejects increases across oxlint, styles, and web baselines while allowing decreases", () => {

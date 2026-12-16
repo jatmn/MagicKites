@@ -1022,7 +1022,7 @@ function collectSharedUiImports(
     .replace(/\/\/[^\r\n]*/g, "");
 
   const importRe =
-    /(?:^|\n)[ \t]*import[ \t]+(?!type\b)([\s\S]{1,800}?)[ \t]+from[ \t]+["'](\.[^"'\r\n]+)["']/g;
+    /(?:^|\n)[ \t]*import[ \t]+(?!type\b)([^;"']{1,800}?)[ \t]+from[ \t]+["'](\.[^"'\r\n]+)["']/g;
 
   for (const match of stripped.matchAll(importRe)) {
     const clause = (match[1] ?? "").trim();
@@ -1567,10 +1567,16 @@ function extractCssDeclarations(
         const isContainerAt =
           isAtRule &&
           /^@(?:media|supports|layer|container|scope)\b/i.test(header);
-        if (!isAtRule) {
+        const isKeyframesAt =
+          isAtRule && /^@(?:-[a-z]+-)?keyframes\b/i.test(header);
+        const isDeclarationAt =
+          isAtRule && /^@(?:font-face|page|property)\b/i.test(header);
+        if (!isAtRule || isDeclarationAt) {
           scanBody(inner, true);
         } else if (isContainerAt) {
           scanBody(inner, inRuleBody);
+        } else if (isKeyframesAt) {
+          scanBody(inner, false);
         }
         continue;
       }
