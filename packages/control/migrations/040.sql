@@ -7,6 +7,13 @@ ALTER TABLE pools ADD COLUMN priority_aging_minutes INTEGER CHECK (priority_agin
 ALTER TABLE queue_receipts ADD COLUMN manual_pool_id TEXT REFERENCES pools(pool_id);
 ALTER TABLE queue_receipts ADD COLUMN manual_priority INTEGER;
 ALTER TABLE queue_receipts ADD COLUMN priority_set_by INTEGER;
+-- A move borrows the target's FIFO position. Signed offsets place manual
+-- entries on either side of it without changing receipt or provider facts.
+ALTER TABLE queue_receipts ADD COLUMN manual_order_at INTEGER;
+ALTER TABLE queue_receipts ADD COLUMN manual_order_seq INTEGER;
+ALTER TABLE queue_receipts ADD COLUMN manual_offset INTEGER;
+CREATE INDEX manual_receipt_order ON queue_receipts(manual_pool_id, manual_order_seq)
+    WHERE manual_pool_id IS NOT NULL;
 
 DROP VIEW github_dispatch;
 DROP VIEW github_open_routes;
@@ -89,6 +96,9 @@ FROM queue_receipts q LEFT JOIN github_jobs g ON g.job_id = q.github_id;
 CREATE VIEW queue_priorities AS
 SELECT j.id, j.received_seq, j.pool_id, j.source, j.external_id, j.repository_id, j.labels_json,
        j.arrived_at, j.state, j.runner_id, p.priority_enabled,
+       CASE WHEN p.priority_enabled AND q.manual_pool_id = j.pool_id THEN q.manual_order_at ELSE j.arrived_at END AS order_at,
+       CASE WHEN p.priority_enabled AND q.manual_pool_id = j.pool_id THEN q.manual_order_seq ELSE j.received_seq END AS order_seq,
+       CASE WHEN p.priority_enabled AND q.manual_pool_id = j.pool_id THEN q.manual_offset ELSE 0 END AS order_offset,
        CASE WHEN p.priority_enabled AND j.state = 'waiting'
          THEN j.arrived_at + p.priority_aging_minutes * 60000 END AS age_at,
        CASE WHEN p.priority_enabled AND q.manual_pool_id = j.pool_id THEN q.priority_set_by END AS priority_set_by,
@@ -103,6 +113,8 @@ SELECT j.id, j.received_seq, j.pool_id, j.source, j.external_id, j.repository_id
 FROM dispatch_queue j JOIN pools p USING (pool_id) JOIN receipt_priorities q ON q.id = j.id;
 
 DROP VIEW routed_jobs;
+-- Match the production databaseTime expression. Direct view queries use
+-- database time even when a local adapter injects a test clock.
 CREATE VIEW routed_jobs AS
 WITH jobs AS (
     SELECT id, received_seq, pool_id, source, external_id, repository_id, labels_json, arrived_at,
@@ -131,7 +143,10 @@ SELECT jobs.id, jobs.received_seq, jobs.pool_id, jobs.source, jobs.external_id, 
     jobs.labels_json, jobs.arrived_at, jobs.priority, jobs.state, jobs.runner_id,
     j.event AS trigger_event, j.trigger_actor, j.trigger_association, j.is_fork,
     g.policy_result, a.approved_by, a.approved_at, x.rejected_by, x.rejected_at,
-    jobs.priority_source, jobs.priority_set_by
+    jobs.priority_source, jobs.priority_set_by,
+    CASE WHEN jobs.priority_source = 'manual' THEN q.manual_order_at ELSE jobs.arrived_at END AS order_at,
+    CASE WHEN jobs.priority_source = 'manual' THEN q.manual_order_seq ELSE jobs.received_seq END AS order_seq,
+    CASE WHEN jobs.priority_source = 'manual' THEN q.manual_offset ELSE 0 END AS order_offset
 FROM jobs JOIN queue_receipts q ON q.id = jobs.id
 LEFT JOIN github_jobs j ON j.job_id = q.github_id
 LEFT JOIN github_policy g ON g.job_id = q.github_id AND g.pool_id = jobs.pool_id

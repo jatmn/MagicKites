@@ -107,6 +107,9 @@ Equal priorities still use arrival and receipt order.
   `magickites-priority-low` (−1) to a workflow’s `runs-on` labels.
   Leave these labels out of pool settings. They travel with the GitHub runner
   registration even when priority is off and count toward the 100-label limit.
+  Fork workflows can also request high priority. Once a job passes the pool’s
+  fork policy, its labels count just like those from the base repository.
+  Use a separate pool if untrusted jobs should never outrank trusted work.
 - **Honor Buildkite job priority** uses the signed Buildkite priority in a
   shared pool. Otherwise Buildkite jobs start at 0.
 - Optionally enter a whole number of minutes to raise each waiting job by
@@ -114,9 +117,10 @@ Equal priorities still use arrival and receipt order.
 
 With writes enabled, pool Managers and Admins can move a waiting job up,
 down or to the top in **Jobs**. Manual priorities override automatic values
-in that pool and survive provider refreshes. A move within a tie can also
-adjust adjacent jobs to preserve their relative order. These moves change
-only MagicKites dispatch. Moving a job in a Buildkite-only pool continues to
+in that pool and survive provider refreshes. A move places the selected job
+beside its target at the same effective priority. Other jobs keep their
+priorities and arrival times. These moves change only MagicKites dispatch.
+Moving a job in a Buildkite-only pool continues to
 change its priority in Buildkite. [Strict FIFO](../../docs/supervised-runner.md#choosing-a-job)
 still requires unique labels when priority is on.
 

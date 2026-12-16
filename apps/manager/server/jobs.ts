@@ -21,6 +21,7 @@ import {
 import { ProviderWriteError } from "../../../packages/providers/http.ts";
 
 export type WaitingReason =
+  | "Waiting in Buildkite"
   | "All runners busy"
   | "Starting a runner"
   | "Pool at its maximum runners"
@@ -76,6 +77,7 @@ export interface WaitingJobItem {
   agentQueryRules: readonly string[];
   source?: "buildkite" | "github";
   receiptId?: number;
+  providerOnly?: boolean;
   priorityEnabled?: boolean;
   prioritySource?: string;
   priority: number;
@@ -818,29 +820,19 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
 
     type Waiting = Omit<WaitingJobItem, "position" | "poolId" | "poolName" | "waitingReason" | "waitSeconds">;
     const waitingByBucket = new Map<string, Waiting[]>();
-    for (const job of live?.waiting ?? []) {
-      const pool = matchPoolForJob(job, pools);
-      if (pool?.routingBackend === "shared") continue; // Use the same receipts as supervisor claims.
-      const poolId = pool?.id ?? null;
-      if (optionsFilter?.poolId && poolId !== optionsFilter.poolId) continue;
-      if (poolId !== null ? !allowedPools.has(poolId) : !canSeeUnmatched) continue;
-      const bucket = poolId ?? "__unmatched__";
-      const list = waitingByBucket.get(bucket) ?? [];
-      list.push(job);
-      waitingByBucket.set(bucket, list);
-    }
-
     const supervised = pools.filter(pool => pool.routingBackend === "shared" || pool.routingBackend === "github");
+    const provider = live && supervised.some(pool => pool.routingBackend === "shared")
+      ? new Map(live.waiting.map(job => [job.id, job])) : null;
     if (supervised.length) {
-      if (live && supervised.some(pool => pool.routingBackend === "shared")) await options.refreshSharedJobs?.(live);
+      if (live && provider) await options.refreshSharedJobs?.(live);
       const orders = await waitingOrders(options.store, supervised.map(pool => pool.id));
-      const provider = new Map(live?.waiting.map(job => [job.id, job]));
       for (const row of orders) {
         const poolId = String(row.pool_id);
         const id = String(row.external_id);
         const github = row.source === "github";
-        const job = github ? null : provider.get(id);
+        const job = github ? null : provider?.get(id);
         if (!github && !job) continue;
+        if (job) provider?.delete(id);
         const list = waitingByBucket.get(poolId) ?? [];
         list.push({
           ...(job ?? {
@@ -854,6 +846,19 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         });
         waitingByBucket.set(poolId, list);
       }
+    }
+
+    for (const job of provider?.values() ?? live?.waiting ?? []) {
+      const pool = matchPoolForJob(job, pools);
+      const poolId = pool?.id ?? null;
+      if (optionsFilter?.poolId && poolId !== optionsFilter.poolId) continue;
+      if (poolId !== null ? !allowedPools.has(poolId) : !canSeeUnmatched) continue;
+      const bucket = poolId ?? "__unmatched__";
+      const list = waitingByBucket.get(bucket) ?? [];
+      // Keep live Buildkite rows without a waiting receipt (e.g. extra tag
+      // constraints) visible after the local queue, outside its move controls.
+      list.push(pool?.routingBackend === "shared" ? { ...job, source: "buildkite", providerOnly: true } : job);
+      waitingByBucket.set(bucket, list);
     }
 
     const poolById = new Map(pools.map((pool) => [pool.id, pool]));
@@ -894,11 +899,12 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
           queue: job.queue ?? pool?.queue ?? null,
           agentQueryRules: job.agentQueryRules,
           priority: job.priority,
-          source: job.source, receiptId: job.receiptId, priorityEnabled: job.priorityEnabled, prioritySource: job.prioritySource,
+          source: job.source, receiptId: job.receiptId, providerOnly: job.providerOnly,
+          priorityEnabled: job.priorityEnabled, prioritySource: job.prioritySource,
           position: index + 1,
           queuedAt: job.queuedAt,
           waitSeconds,
-          waitingReason,
+          waitingReason: job.providerOnly ? "Waiting in Buildkite" : waitingReason,
         });
       });
     }

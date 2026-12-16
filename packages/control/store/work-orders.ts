@@ -57,7 +57,7 @@ const accepting = `coalesce(r.supervisor_paused_at + r.supervisor_pause_minutes 
 // A receipt ages once, regardless of how many refreshes or retries it sees.
 const waitingQueue = `SELECT *, base_priority + coalesce({{now}} > age_at, 0) AS priority
                       FROM queue_priorities WHERE state = 'waiting'`;
-const queueOrder = "j.priority DESC, j.arrived_at, j.received_seq";
+const queueOrder = "j.priority DESC, j.order_at, j.order_seq, j.order_offset";
 
 export async function waitingOrders(store: BatchRunner, pools: string[]) {
   const [jobs] = await store.runBatch([{
@@ -74,13 +74,13 @@ export async function waitingOrders(store: BatchRunner, pools: string[]) {
 
 export async function moveWaitingOrder(store: BatchRunner, poolId: string, receiptId: number,
   direction: "up" | "down" | "top", actor: number) {
-  const queue = `SELECT json_group_array(json_array(id, arrived_at, priority, base_priority)) AS snapshot
+  const queue = `SELECT json_group_array(json_array(id, priority, base_priority, order_at, order_seq, order_offset)) AS snapshot
                  FROM (SELECT * FROM (${waitingQueue}) j WHERE pool_id = $pool AND priority_enabled
                        ORDER BY ${queueOrder})`;
   const [rows] = await store.runBatch([{ sql: queue, args: { $pool: poolId } }]);
   const snapshot = String(rows![0]!.snapshot);
-  const jobs = (JSON.parse(snapshot) as number[][]).map(([id, arrival, priority, base]) => ({
-    id: id!, arrival: arrival!, priority: priority!, age: priority! - base!,
+  const jobs = (JSON.parse(snapshot) as number[][]).map(([id, priority, base, at, seq, offset]) => ({
+    id: id!, priority: priority!, age: priority! - base!, at: at!, seq: seq!, offset: offset!,
   }));
   const index = jobs.findIndex(job => job.id === receiptId);
   if (index < 0) return null;
@@ -91,33 +91,30 @@ export async function moveWaitingOrder(store: BatchRunner, poolId: string, recei
     return { moved: false, oldPosition: index + 1, newPosition: index + 1, priority: current.priority };
   }
 
-  // Move exactly one place even inside a FIFO tie. Adjust only neighbors that
-  // would otherwise be passed, stopping as soon as the existing order holds.
-  const changes = [];
-  const before = (a: typeof current, b: typeof current) => a.arrival < b.arrival || (a.arrival === b.arrival && a.id < b.id);
-  let neighbor = jobs[target]!;
-  let priority = neighbor.priority;
-  for (let i = target; i >= 0 && i < jobs.length; i += step) {
-    const job = i === target ? current : jobs[i]!;
-    if (step === 1 ? before(job, neighbor) : before(neighbor, job)) priority -= step;
-    if (i !== target && (job.priority - priority) * step <= 0) break;
-    changes.push({ id: job.id, base: priority - job.age });
-    neighbor = job;
-  }
-  // Claims, routing edits, aging and concurrent moves invalidate a stale plan.
+  // Natural receipts occupy offset zero at their own FIFO position. Insert
+  // beside the target, moving only existing manual offsets away from zero.
+  // No other job inherits a manual priority or loses its automatic source.
+  const neighbor = jobs[target]!;
+  const side = Math.sign(neighbor.offset) || step;
+  const offset = neighbor.offset + (side === step ? step : 0);
+  const position = { $pool: poolId, $at: neighbor.at, $seq: neighbor.seq, $offset: offset };
   try {
     await store.runBatch([
       guard("queue", `(${queue}) = $snapshot`, { $pool: poolId, $snapshot: snapshot }),
-      { sql: `UPDATE queue_receipts SET manual_priority = change.value ->> '$.base',
-                priority_set_by = $actor, manual_pool_id = $pool
-              FROM json_each($changes) change WHERE queue_receipts.id = change.value ->> '$.id'`,
-        args: { $pool: poolId, $actor: actor, $changes: JSON.stringify(changes) } },
+      { sql: `UPDATE queue_receipts SET manual_offset = manual_offset + $side
+              WHERE manual_pool_id = $pool AND manual_order_at = $at AND manual_order_seq = $seq
+                AND manual_offset * $side >= $offset * $side`,
+        args: { ...position, $side: side } },
+      { sql: `UPDATE queue_receipts SET manual_priority = $base, priority_set_by = $actor, manual_pool_id = $pool,
+                manual_order_at = $at, manual_order_seq = $seq, manual_offset = $offset
+              WHERE id = $id`,
+        args: { ...position, $base: neighbor.priority - current.age, $actor: actor, $id: receiptId } },
     ]);
   } catch (error) {
     if (error instanceof GuardFailedError && error.guard === "queue") return null;
     throw error;
   }
-  return { moved: true, oldPosition: index + 1, newPosition: target + 1, priority: changes[0]!.base + current.age };
+  return { moved: true, oldPosition: index + 1, newPosition: target + 1, priority: neighbor.priority };
 }
 
 export async function reserveOrder(store: BatchRunner, lease: LeaseIdentity, proof: RunnerProof, backend: string) {

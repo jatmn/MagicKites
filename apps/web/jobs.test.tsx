@@ -583,3 +583,14 @@ test("Jobs shows GitHub priority, provider links and pool-specific reorder avail
   expect(html.match(top)?.[0]).not.toContain("disabled");
   expect(panel(false).match(top)?.[0]).toContain("disabled");
 });
+
+test("Jobs keeps provider-only shared work visible without offering local reorder", () => {
+  const html = renderToStaticMarkup(<JobsPanel session={managerSession} data={{
+    ...sampleJobsResponse, waiting: [sampleJobsResponse.waiting[0]!, {
+      ...sampleJobsResponse.waiting[1]!, source: "buildkite", providerOnly: true, waitingReason: "Waiting in Buildkite",
+    }],
+  }} />);
+  expect(html).toContain("Waiting in Buildkite");
+  expect(html).toContain("Cancel waiting job Package");
+  expect(html.match(/<button[^>]*aria-label="Move Package to top of queue"[^>]*>/)?.[0]).toContain("disabled");
+});

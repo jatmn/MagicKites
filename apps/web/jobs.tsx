@@ -290,6 +290,7 @@ export function JobsPanel({
   const waitingCountByPool = useMemo(() => {
     const counts = new Map<string, number>();
     for (const job of scoped.waiting) {
+      if (job.providerOnly) continue;
       const key = job.poolId ?? "__unmatched__";
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
@@ -691,16 +692,16 @@ export function JobsPanel({
               const extUrl = safeExternalJobUrl(job.webUrl, job.source);
               const bucketSize = waitingCountByPool.get(job.poolId ?? "__unmatched__") ?? 1;
               const canManage = data.writesEnabled && job.poolId !== null && canManagePoolJobs(session, job.poolId, "pause-agent");
-              const canReorder = canManage && (!job.receiptId || (job.priorityEnabled && session?.role !== "read-only"));
+              const canReorder = canManage && !job.providerOnly && (!job.receiptId || (job.priorityEnabled && session?.role !== "read-only"));
               const atTop = job.position <= 1;
               const atBottom = job.position >= bucketSize;
               return <tr key={job.id}>
-                <td><strong>#{job.position}</strong></td>
+                <td><strong>{job.providerOnly ? "—" : `#${job.position}`}</strong></td>
                 <td>
                   <div className="job-title-cell">
                     <strong>{job.label}</strong>
                     <small className="muted">
-                      {github ? `GitHub run #${job.buildId}` : <>{job.receiptId && "Buildkite · "}<BuildLink job={job} /></>}
+                      {github ? `GitHub run #${job.buildId}` : <>{job.source === "buildkite" && "Buildkite · "}<BuildLink job={job} /></>}
                       {job.priorityEnabled === false ? " · FIFO" : job.prioritySource
                         ? ` · Priority ${job.priority} (${job.prioritySource})` : job.priority !== 0 ? ` · Priority ${job.priority}` : ""}
                     </small>
@@ -739,7 +740,7 @@ export function JobsPanel({
                       icon="move-top"
                       size="row"
                       label={`Move ${job.label} to top of queue`}
-                      tooltip={job.priorityEnabled === false ? "Priority is off for this pool" : atTop ? "Already at top of queue" : "Move to top"}
+                      tooltip={job.providerOnly ? "Outside the managed queue" : job.priorityEnabled === false ? "Priority is off for this pool" : atTop ? "Already at top of queue" : "Move to top"}
                       disabled={!canReorder || atTop || busyKey !== null}
                       busy={busyKey === `reorder:${job.id}`}
                       onClick={() => void executeReorder(job, "top")}
