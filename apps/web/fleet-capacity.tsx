@@ -9,25 +9,13 @@ import { CardTitle } from "./ui/card.tsx";
 import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 import { InfoTip } from "./ui/info-tip.tsx";
 
-export type BunnyPermissionName = "Read" | "Statistics";
-export type BunnyPermissionCheckId = "listApps" | "getApp" | "getCharts" | "getSummary";
-export type BunnyPermissionCheckStatus = "ok" | "missing-permission" | "unavailable" | "skipped";
+import type {
+  BunnyPermissionCheck as BunnyPermissionCheckView, BunnyPermissionsReport as BunnyPermissionsReportView,
+} from "../../packages/providers/bunny.ts";
+export type { BunnyPermissionCheckView, BunnyPermissionsReportView };
+export type { BunnyPermissionName, BunnyPermissionCheckId, BunnyPermissionCheckStatus } from "../../packages/providers/bunny.ts";
 
-export interface BunnyPermissionCheckView {
-  id: BunnyPermissionCheckId;
-  label: string;
-  permission: BunnyPermissionName;
-  status: BunnyPermissionCheckStatus;
-  failure?: { kind: string; status?: number; providerCode?: string };
-  detail?: string;
-}
-
-export interface BunnyPermissionsReportView {
-  checkedAt: number;
-  probedAppId: string | null;
-  checks: readonly BunnyPermissionCheckView[];
-  missingPermissions: readonly BunnyPermissionName[];
-}
+const bunnyKeyGuideUrl = "https://github.com/jatmn/MagicKites/blob/main/docs/bunny-api-key.md";
 
 export const bunnyKeyRotationRunbookUrl =
   "https://github.com/jatmn/MagicKites/blob/main/docs/managed-deployment.md#rotating-a-bunny-scoped-api-key";
@@ -158,6 +146,8 @@ function permissionCheckBadge(check: BunnyPermissionCheckView): { tone: string; 
   switch (check.status) {
     case "ok":
       return { tone: "good", label: "OK" };
+    case "over-broad":
+      return { tone: "critical", label: "Too broad" };
     case "missing-permission":
       return { tone: "critical", label: `Missing ${check.permission}` };
     case "unavailable":
@@ -183,15 +173,19 @@ export function BunnyPermissionsHealth({ report, checking = false, error = "", o
   onRecheck?: () => void;
 }) {
   const missing = report.missingPermissions;
+  const zoneMissing = missing.includes("DnsZone.Read") || missing.includes("PullZone.Read");
+  const overBroad = report.checks.some((check) => check.status === "over-broad");
   const hasUnavailable = report.checks.some((check) => check.status === "unavailable");
   const hasSkipped = report.checks.some((check) => check.status === "skipped");
-  const overall = missing.length > 0
-    ? { tone: "critical", label: `Missing ${missing.join(", ")}` }
-    : hasUnavailable
-      ? { tone: "attention", label: "Check unavailable" }
-      : hasSkipped
-        ? { tone: "inactive", label: "Some checks skipped" }
-        : { tone: "good", label: "All checked permissions OK" };
+  const overall = overBroad
+    ? { tone: "critical", label: "Too broad" }
+    : missing.length > 0
+      ? { tone: "critical", label: `Missing ${missing.join(", ")}` }
+      : hasUnavailable
+        ? { tone: "attention", label: "Check unavailable" }
+        : hasSkipped
+          ? { tone: "inactive", label: "Some checks skipped" }
+          : { tone: "good", label: "All checked permissions OK" };
 
   return <section className="grid gap-2.5 mt-4" aria-label="Bunny API key permissions">
     <div className="panel-section-heading">
@@ -202,20 +196,26 @@ export function BunnyPermissionsHealth({ report, checking = false, error = "", o
           tooltip={checking ? "Checking permissions…" : "Re-check permissions"} disabled={checking} busy={checking} onClick={onRecheck} />}
       </div>
     </div>
+    {overBroad && <p className="notice !mb-0" data-tone="warning" role="alert">
+      Bunny key is broader than MagicKites needs.{" "}
+      <a href={bunnyKeyGuideUrl} target="_blank" rel="noreferrer">
+        Review the required scopes and replace the affected key →
+      </a>
+    </p>}
     {missing.length > 0 && <p className="notice !mb-0" data-tone="warning" role="alert">
       Bunny API key is missing required Bunny permission{missing.length === 1 ? "" : "s"}:{" "}
       <strong>{missing.join(", ")}</strong>.
-      {missing.includes("Statistics")
-        ? " CPU, memory, and cost readings are turned off until the key is replaced."
-        : " Listing runners requires Read access."}
+      {missing.includes("Statistics") && " CPU, memory, and cost readings are turned off until the key is replaced."}
+      {missing.includes("Read") && " Listing runners requires Read access."}
+      {zoneMissing && " Check the selected zone and its key."}
       {" "}Bunny API key permissions can't be edited after creation.{" "}
-      <a href={bunnyKeyRotationRunbookUrl} target="_blank" rel="noreferrer">Replace the Bunny API key →</a>
+      <a href={zoneMissing ? bunnyKeyGuideUrl : bunnyKeyRotationRunbookUrl} target="_blank" rel="noreferrer">Replace the Bunny API key →</a>
     </p>}
     {error && <p className="notice !mb-0" data-tone="error" role="status">{error}</p>}
     <dl className="stat-tiles">
       {report.checks.map((check) => {
         const badge = permissionCheckBadge(check);
-        const detail = check.detail ?? (check.status === "missing-permission" ? "Permission denied by Bunny" : check.status === "unavailable" ? "Bunny couldn't be reached" : null);
+        const detail = check.detail ?? (check.status === "missing-permission" ? "Permission denied by Bunny" : check.status === "unavailable" ? "Bunny could not confirm access" : null);
         const techTooltip = permissionCheckTooltip(check);
         return <div key={check.id}>
           <dt>{check.label} ({check.permission})</dt>
@@ -227,7 +227,7 @@ export function BunnyPermissionsHealth({ report, checking = false, error = "", o
       })}
     </dl>
     <p className="muted text-xs">
-      Required permissions: Create, Read, Delete, Statistics for all Bunny apps with Global Allow off.{" "}
+      Manager key requires Create, Read, Delete and Statistics for all Bunny apps with Global Allow off. Create and Delete are never tested.{" "}
       <a href={bunnyKeyRotationRunbookUrl} target="_blank" rel="noreferrer">Key replacement guide →</a>
     </p>
   </section>;

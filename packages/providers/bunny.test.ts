@@ -318,9 +318,15 @@ test("reads the account's per-pod ceilings from Bunny limits", async () => {
   });
 });
 
+const deniedZoneChecks = [
+  { id: "listDnsZones", label: "Manager key · DNS zones", permission: "No access", status: "ok" },
+  { id: "listPullZones", label: "Manager key · pull zones", permission: "No access", status: "ok" },
+] as const;
+
 test("probeBunnyPermissions verifies listApps, getApp, statistics charts with fromDate and granularity, and cost summary", async () => {
   const fixedNow = Date.parse("2026-11-28T12:15:00Z");
   await withBunny((url) => {
+    if (url.pathname === "/dnszone" || url.pathname === "/pullzone") return new Response(null, { status: 403 });
     if (url.pathname === "/mc/apps") {
       return Response.json({
         items: [
@@ -353,6 +359,7 @@ test("probeBunnyPermissions verifies listApps, getApp, statistics charts with fr
         { id: "getApp", label: "Read app", permission: "Read", status: "ok" },
         { id: "getCharts", label: "Metrics charts", permission: "Statistics", status: "ok" },
         { id: "getSummary", label: "Cost summary", permission: "Statistics", status: "ok" },
+        ...deniedZoneChecks,
       ],
       missingPermissions: [],
     });
@@ -362,6 +369,7 @@ test("probeBunnyPermissions verifies listApps, getApp, statistics charts with fr
 test("probeBunnyPermissions reports missing Statistics permission on 403 scopedApiKey.forbidden while distinguishing 5xx errors", async () => {
   const fixedNow = Date.parse("2026-11-28T12:15:00Z");
   await withBunny((url) => {
+    if (url.pathname === "/dnszone" || url.pathname === "/pullzone") return new Response(null, { status: 403 });
     if (url.pathname === "/mc/apps") {
       return Response.json({ items: [{ id: "runner-a", name: "ci-01", status: "active" }], cursor: null });
     }
@@ -387,10 +395,12 @@ test("probeBunnyPermissions reports missing Statistics permission on 403 scopedA
         id: "getSummary", label: "Cost summary", permission: "Statistics", status: "missing-permission",
         failure: { kind: "forbidden", status: 403, providerCode: "scopedApiKey.forbidden" },
       },
+      ...deniedZoneChecks,
     ]);
   });
 
   await withBunny((url) => {
+    if (url.pathname === "/dnszone" || url.pathname === "/pullzone") return new Response(null, { status: 403 });
     if (url.pathname === "/mc/apps") {
       return Response.json({ items: [{ id: "runner-a", name: "ci-01", status: "active" }], cursor: null });
     }
@@ -417,11 +427,12 @@ test("probeBunnyPermissions reports missing Statistics permission on 403 scopedA
 test("probeBunnyPermissions handles zero-app accounts gracefully without falsely flagging missing Statistics", async () => {
   const fixedNow = Date.parse("2026-11-28T12:15:00Z");
   await withBunny((url) => {
+    if (url.pathname === "/dnszone" || url.pathname === "/pullzone") return new Response(null, { status: 403 });
     expect(url.pathname).toBe("/mc/apps");
     return Response.json({ items: [], cursor: null });
   }, async (client, requested) => {
     const report = await probeBunnyPermissions(client, { now: () => fixedNow });
-    expect(requested).toHaveLength(1);
+    expect(requested).toHaveLength(3);
     expect(report.probedAppId).toBeNull();
     expect(report.missingPermissions).toEqual([]);
     expect(report.checks.map((check) => [check.id, check.status])).toEqual([
@@ -429,6 +440,8 @@ test("probeBunnyPermissions handles zero-app accounts gracefully without falsely
       ["getApp", "skipped"],
       ["getCharts", "skipped"],
       ["getSummary", "skipped"],
+      ["listDnsZones", "ok"],
+      ["listPullZones", "ok"],
     ]);
   });
 });
@@ -437,7 +450,7 @@ test("probeBunnyPermissions flags missing Read on 403 listApps and skips per-app
   const fixedNow = Date.parse("2026-11-28T12:15:00Z");
   await withBunny(() => Response.json({ errorKey: "scopedApiKey.forbidden" }, { status: 403 }), async (client, requested) => {
     const report = await probeBunnyPermissions(client, { now: () => fixedNow });
-    expect(requested).toHaveLength(1);
+    expect(requested).toHaveLength(3);
     expect(report.probedAppId).toBeNull();
     expect(report.missingPermissions).toEqual(["Read"]);
     expect(report.checks.map((check) => [check.id, check.status])).toEqual([
@@ -445,6 +458,24 @@ test("probeBunnyPermissions flags missing Read on 403 listApps and skips per-app
       ["getApp", "skipped"],
       ["getCharts", "skipped"],
       ["getSummary", "skipped"],
+      ["listDnsZones", "ok"],
+      ["listPullZones", "ok"],
     ]);
+  });
+});
+
+test("a manager key with empty resources can still be too broad, and 401 is inconclusive", async () => {
+  await withBunny((url) => {
+    if (url.pathname === "/dnszone") return new Response("private response");
+    if (url.pathname === "/pullzone") return new Response(null, { status: 401 });
+    return Response.json({ errorKey: "scopedApiKey.forbidden" }, { status: 403 });
+  }, async (client) => {
+    const report = await probeBunnyPermissions(client);
+    expect(report.missingPermissions).toEqual(["Read"]);
+    expect(report.checks.slice(4)).toMatchObject([
+      { id: "listDnsZones", status: "over-broad" },
+      { id: "listPullZones", status: "unavailable", failure: { status: 401 } },
+    ]);
+    expect(JSON.stringify(report)).not.toContain("private");
   });
 });

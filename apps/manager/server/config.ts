@@ -1,4 +1,5 @@
 import { Buffer } from "node:buffer";
+import type { BunnyZoneKeys } from "../../../packages/providers/bunny.ts";
 import { GitHubGrants } from "../auth/grants.ts";
 import { pilotGates, type PilotGate } from "../../../packages/control/engine/engine.ts";
 import {
@@ -16,6 +17,7 @@ export interface ManagerConfig {
   secretsKey: string;
   grants: GitHubGrants;
   bunnyApiKey: string;
+  bunnyZones?: BunnyZoneKeys;
   buildkiteApiToken: string;
   buildkiteOrg: string;
   webhookSecret?: string;
@@ -120,6 +122,17 @@ export function readConfig(environment: Record<string, string | undefined>): Man
   check("SESSION_KEY", isKey);
   check("SECRETS_KEY", isKey);
   check("BUNNY_API_KEY", (key) => printable.test(key));
+  const zoneKey = (keyName: string, idName: string) => {
+    const accessKey = value(keyName);
+    const zoneId = value(idName);
+    if (!accessKey && !zoneId) return undefined;
+    if (!printable.test(accessKey) || accessKey === value("BUNNY_API_KEY")) invalid.push(keyName);
+    if (!/^[1-9]\d*$/.test(zoneId)) invalid.push(idName);
+    return { accessKey, zoneId };
+  };
+  const dns = zoneKey("BUNNY_DNS_API_KEY", "BUNNY_DNS_ZONE_ID");
+  const pull = zoneKey("BUNNY_PULLZONE_API_KEY", "BUNNY_PULLZONE_ID");
+  if (dns?.accessKey && dns.accessKey === pull?.accessKey) invalid.push("BUNNY_PULLZONE_API_KEY");
   // Reject short or obviously repetitive keys. Randomness must come from the token generator.
   check("BK_BUNNY_WEBHOOK_SECRET", (secret) => secret.length >= 32 && printable.test(secret) &&
     new Set(secret).size >= 8 && !(secret + secret).slice(1, -1).includes(secret));
@@ -195,6 +208,7 @@ export function readConfig(environment: Record<string, string | undefined>): Man
     secretsKey: value("SECRETS_KEY"),
     grants,
     bunnyApiKey: value("BUNNY_API_KEY"),
+    ...(dns || pull ? { bunnyZones: { dns, pull } } : {}),
     buildkiteApiToken: value("BUILDKITE_API_TOKEN"),
     buildkiteOrg: value("BUILDKITE_ORG"),
     webhookSecret: value("BK_BUNNY_WEBHOOK_SECRET") || undefined,

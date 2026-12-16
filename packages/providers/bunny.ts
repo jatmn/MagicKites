@@ -293,6 +293,11 @@ export interface BunnyImageReference extends BunnyImageRepository {
   tag: string;
 }
 
+export interface BunnyZoneKeys {
+  dns?: { accessKey: string; zoneId: string };
+  pull?: { accessKey: string; zoneId: string };
+}
+
 export class BunnyClient {
   #accessKey: string;
   #fetch: ProviderFetch;
@@ -319,6 +324,45 @@ export class BunnyClient {
           body.errorKey === "scopedApiKey.forbidden" ? body.errorKey : undefined,
       },
     });
+  }
+
+  /** Probe only the configured keys. Discard zone contents without decoding them. */
+  async checkKeyScopes(zones: BunnyZoneKeys = {}, signal?: AbortSignal): Promise<BunnyPermissionCheck[]> {
+    const check = async (
+      id: BunnyPermissionCheckId, label: string, permission: BunnyPermissionCheck["permission"],
+      path: string, accessKey: string,
+    ): Promise<BunnyPermissionCheck> => {
+      const meta = { id, label, permission };
+      const deny = permission === "No access";
+      try {
+        await readProviderJson({
+          url: new URL(path, apiRoot), headers: { AccessKey: accessKey }, fetch: this.#fetch,
+          signal, successStatus: 200, discardBody: true, retry: false,
+        });
+        return { ...meta, status: deny ? "over-broad" : "ok" };
+      } catch (error) {
+        const failure = providerFailure(error);
+        if (failure.status !== 403) return { ...meta, status: "unavailable", failure };
+        return deny ? { ...meta, status: "ok" } : { ...meta, status: "missing-permission", failure };
+      }
+    };
+    const checks = [
+      check("listDnsZones", "Manager key · DNS zones", "No access", "/dnszone", this.#accessKey),
+      check("listPullZones", "Manager key · pull zones", "No access", "/pullzone", this.#accessKey),
+    ];
+    if (zones.dns) {
+      checks.push(
+        check("getDnsZone", "DNS key · selected zone", "DnsZone.Read", `/dnszone/${encodeURIComponent(zones.dns.zoneId)}`, zones.dns.accessKey),
+        check("dnsApps", "DNS key · apps", "No access", "/mc/apps", zones.dns.accessKey),
+      );
+    }
+    if (zones.pull) {
+      checks.push(
+        check("getPullZone", "Pull key · selected zone", "PullZone.Read", `/pullzone/${encodeURIComponent(zones.pull.zoneId)}`, zones.pull.accessKey),
+        check("pullApps", "Pull key · apps", "No access", "/mc/apps", zones.pull.accessKey),
+      );
+    }
+    return Promise.all(checks);
   }
 
   async getPodLimits(signal?: AbortSignal): Promise<{ cpuMillis: number | null; memoryBytes: number | null }> {
@@ -489,14 +533,15 @@ export class BunnyClient {
   }
 }
 
-export type BunnyPermissionName = "Read" | "Statistics";
-export type BunnyPermissionCheckId = "listApps" | "getApp" | "getCharts" | "getSummary";
-export type BunnyPermissionCheckStatus = "ok" | "missing-permission" | "unavailable" | "skipped";
+export type BunnyPermissionName = "Read" | "Statistics" | "DnsZone.Read" | "PullZone.Read";
+export type BunnyPermissionCheckId = "listApps" | "getApp" | "getCharts" | "getSummary"
+  | "listDnsZones" | "listPullZones" | "getDnsZone" | "dnsApps" | "getPullZone" | "pullApps";
+export type BunnyPermissionCheckStatus = "ok" | "missing-permission" | "over-broad" | "unavailable" | "skipped";
 
 export interface BunnyPermissionCheck {
   readonly id: BunnyPermissionCheckId;
   readonly label: string;
-  readonly permission: BunnyPermissionName;
+  readonly permission: BunnyPermissionName | "No access";
   readonly status: BunnyPermissionCheckStatus;
   readonly failure?: ProviderFailure;
   readonly detail?: string;
@@ -509,9 +554,10 @@ export interface BunnyPermissionsReport {
   readonly missingPermissions: readonly BunnyPermissionName[];
 }
 
-export type BunnyPermissionProbeClient = Pick<BunnyClient, "listApps" | "getApp" | "getCharts" | "getSummary">;
+export type BunnyPermissionProbeClient = Pick<BunnyClient, "listApps" | "getApp" | "getCharts" | "getSummary" | "checkKeyScopes">;
 
 export interface ProbeBunnyPermissionsOptions {
+  zones?: BunnyZoneKeys;
   /** Preferred app ID to probe when available (for example a managed runner app). */
   preferredAppId?: string | null;
   /** Clock used for checkedAt and the statistics/charts query window. */
@@ -536,7 +582,7 @@ export function isBunnyMissingPermissionFailure(failure: ProviderFailure): boole
 
 export function missingBunnyPermissions(checks: readonly BunnyPermissionCheck[]): BunnyPermissionName[] {
   const missing: BunnyPermissionName[] = [];
-  for (const permission of ["Read", "Statistics"] as const) {
+  for (const permission of ["Read", "Statistics", "DnsZone.Read", "PullZone.Read"] as const) {
     if (checks.some((check) => check.permission === permission && check.status === "missing-permission")) {
       missing.push(permission);
     }
@@ -560,7 +606,8 @@ function classifyPermissionProbeFailure(
 /**
  * Non-destructive read-only probe of the Bunny scoped API key permissions
  * required by the manager: list apps (Read), read one app (Read), statistics
- * charts with fromDate and granularity (Statistics), and cost summary (Statistics).
+ * charts with fromDate and granularity (Statistics), cost summary (Statistics)
+ * and product boundaries, even when app listing fails or returns no apps.
  */
 export async function probeBunnyPermissions(
   client: BunnyPermissionProbeClient,
@@ -570,6 +617,7 @@ export async function probeBunnyPermissions(
   const signal = options.signal;
   const preferredAppId = options.preferredAppId?.trim() || null;
 
+  const scopeChecks = client.checkKeyScopes(options.zones, signal);
   let listCheck: BunnyPermissionCheck;
   let listedApps: Array<{ id: string }> | null = null;
   try {
@@ -594,6 +642,7 @@ export async function probeBunnyPermissions(
       { id: "getApp", label: "Read app", permission: "Read", status: "skipped", detail },
       { id: "getCharts", label: "Metrics charts", permission: "Statistics", status: "skipped", detail },
       { id: "getSummary", label: "Cost summary", permission: "Statistics", status: "skipped", detail },
+      ...await scopeChecks,
     ];
     return {
       checkedAt,
@@ -623,7 +672,7 @@ export async function probeBunnyPermissions(
     ),
   ]);
 
-  const checks: BunnyPermissionCheck[] = [listCheck, appCheck, chartsCheck, summaryCheck];
+  const checks: BunnyPermissionCheck[] = [listCheck, appCheck, chartsCheck, summaryCheck, ...await scopeChecks];
   return {
     checkedAt,
     probedAppId,
