@@ -20,6 +20,7 @@ import {
   type BuildkiteRetryRequest,
   type BuildkiteRetryResult,
 } from "../../../packages/providers/buildkite.ts";
+import { ProviderError } from "../../../packages/providers/http.ts";
 import { computeAlerts } from "./activity.ts";
 import {
   classifyWaitingReason,
@@ -178,6 +179,7 @@ async function createTestHarness(
       | false
       | ((opts?: {
           signal?: AbortSignal;
+          force?: boolean;
         }) => Promise<BuildkiteLiveJobsSnapshot>);
     nowMs?: number;
     thresholdSeconds?: number;
@@ -1491,6 +1493,96 @@ test("reorder cancel-and-requeue partial failure returns structured 502 and reco
     canceled: true,
     requeueFailed: true,
   });
+});
+
+test("failing live job reads back off, alert only once they repeat, and recover", async () => {
+  let reads = 0;
+  let failure: ProviderError | null = new ProviderError("unavailable");
+  const h = await createTestHarness({
+    listLiveJobs: async () => {
+      reads++;
+      if (failure) throw failure;
+      return h.liveSnapshot;
+    },
+  });
+  const poll = async () => (await h.get("/v1/jobs", 100)).status;
+  expect(await poll()).toBe(503);
+  expect(h.route.liveJobsAlert()).toBeNull();
+  // Each poll inside the backoff reuses the failure without calling Buildkite.
+  h.advance(14_999);
+  expect(await poll()).toBe(503);
+  expect(await h.route.readQueueSummaries({ allPools: true })).toEqual(
+    new Map(),
+  );
+  expect(reads).toBe(1);
+  h.advance(1);
+  expect(await poll()).toBe(503);
+  expect(reads).toBe(2);
+  h.advance(30_000);
+  expect(await poll()).toBe(503);
+  expect(reads).toBe(3);
+  expect(h.route.liveJobsAlert()).toEqual({ kind: "unavailable" });
+  // Missing access waits the longest backoff, then a working token clears it.
+  h.advance(60_000);
+  failure = new ProviderError("not-found", 200);
+  expect(await poll()).toBe(503);
+  expect(h.route.liveJobsAlert()).toEqual({ kind: "not-found", status: 200 });
+  h.advance(299_999);
+  expect(await poll()).toBe(503);
+  expect(reads).toBe(4);
+  failure = null;
+  h.advance(1);
+  expect(await poll()).toBe(200);
+  expect(reads).toBe(5);
+  expect(h.route.liveJobsAlert()).toBeNull();
+});
+
+test("live job reads keep the Buildkite client as the method receiver", async () => {
+  const h = await createTestHarness({
+    // Like BuildkiteReadClient, the method needs its object.
+    async listLiveJobs(this: unknown) {
+      if (this === undefined) throw new TypeError("unbound listLiveJobs");
+      return h.liveSnapshot;
+    },
+  });
+  expect((await h.get("/v1/jobs", 100)).status).toBe(200);
+});
+
+test("a GraphQL quota pause shows the last snapshot but claims wait, and job actions read through any backoff", async () => {
+  const forced: (boolean | undefined)[] = [];
+  let failure: ProviderError | null = null;
+  const h = await createTestHarness({
+    listLiveJobs: async ({ force } = {}) => {
+      forced.push(force);
+      if (failure && !force) throw failure;
+      return h.liveSnapshot;
+    },
+  });
+  const waiting = async () =>
+    (await (await h.get("/v1/jobs", 100)).json()).waiting.length;
+  expect(await waiting()).toBeGreaterThan(0);
+  failure = new ProviderError("rate-limited", undefined, 120_000);
+  h.advance(15_000);
+  // The Jobs page keeps the last snapshot during the pause.
+  expect(await waiting()).toBeGreaterThan(0);
+  expect(forced).toEqual([false, false]);
+  // Claims, the control loop and oldest-wait alerts never act on it.
+  await expect(h.route.readLiveJobs()).rejects.toMatchObject({ status: 503 });
+  expect(await h.route.readQueueSummaries({ allPools: true })).toEqual(
+    new Map(),
+  );
+  // A job action still reads Buildkite, which refreshes the snapshot.
+  expect(await h.route.readLiveJobs(undefined, true)).toBe(h.liveSnapshot);
+  expect(forced).toEqual([false, false, true]);
+  // The last snapshot is shown for at most five minutes past its expiry.
+  h.advance(315_000);
+  expect((await h.get("/v1/jobs", 100)).status).toBe(503);
+  // A transient failure's backoff doesn't hold back job actions either.
+  failure = new ProviderError("unavailable");
+  h.advance(300_000);
+  expect((await h.get("/v1/jobs", 100)).status).toBe(503);
+  expect(await h.route.readLiveJobs(undefined, true)).toBe(h.liveSnapshot);
+  expect(forced).toEqual([false, false, true, false, false, true]);
 });
 
 test("aborting one caller on GET /v1/jobs does not abort a concurrent caller sharing the in-flight live jobs fetch", async () => {

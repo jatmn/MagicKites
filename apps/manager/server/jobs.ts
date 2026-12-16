@@ -40,8 +40,14 @@ import {
   type BuildkiteLiveJobsSnapshot,
   type BuildkiteReadClient,
   type BuildkiteWriteClient,
+  type LiveJobQueue,
 } from "../../../packages/providers/buildkite.ts";
-import { ProviderWriteError } from "../../../packages/providers/http.ts";
+import {
+  ProviderError,
+  ProviderWriteError,
+  providerFailure,
+  type ProviderFailure,
+} from "../../../packages/providers/http.ts";
 
 export type WaitingReason =
   | "Waiting in Buildkite"
@@ -200,6 +206,8 @@ export interface JobsRoutesOptions {
   refreshSharedJobs?(live: BuildkiteLiveJobsSnapshot): Promise<void>;
   reported?(podId: string): ReportedSnapshot | null;
   buildkite: Partial<Pick<BuildkiteReadClient, "listLiveJobs">>;
+  /** The pools' cluster queues, which scope live Buildkite job reads. */
+  liveJobQueues?(): Promise<readonly LiveJobQueue[]>;
   buildkiteWrite: Partial<
     Pick<
       BuildkiteWriteClient,
@@ -223,8 +231,16 @@ export interface JobsRoutesOptions {
 export const defaultOldestWaitAlertThresholdSeconds = 300;
 const minOldestWaitAlertThresholdSeconds = 30;
 const maxOldestWaitAlertThresholdSeconds = 86_400;
-const liveCacheTtlMs = 5_000;
+// Each GraphQL read costs complexity points from a quota shared with scaling reads.
+const liveCacheTtlMs = 15_000;
+/** How long past its expiry the last snapshot may be shown during a quota pause. */
+const liveStaleMaxMs = 300_000;
 const liveReadTimeoutMs = 5_000;
+/** Retry a failing live jobs read after 15s, doubling up to five minutes. */
+const liveRetryBaseMs = 15_000;
+const liveRetryMaxMs = 300_000;
+/** A transient failure becomes an alert once it repeats this many times in a row. */
+const liveFailureAlertAfter = 3;
 const hour = 3_600_000;
 /** Renew paused intake agents every 24h, well ahead of Buildkite's 7-day (10,080m) pause maximum. */
 export const intakePauseRenewIntervalMs = 24 * hour;
@@ -242,6 +258,42 @@ class RequestError extends Error {
   ) {
     super(code);
   }
+}
+
+/** Access failures need an operator change, so they never clear by retrying. */
+function isAccessFailure(failure: ProviderFailure): boolean {
+  return (
+    failure.kind === "unauthorized" ||
+    failure.kind === "forbidden" ||
+    failure.kind === "not-found"
+  );
+}
+
+/** One sentence naming why Buildkite jobs can't be read and what to change. */
+export function describeLiveJobsFailure(failure: ProviderFailure): string {
+  switch (failure.kind) {
+    case "unauthorized":
+      return "Couldn't read Buildkite jobs: Buildkite rejected the manager's API token. Replace BUILDKITE_API_TOKEN with a valid token.";
+    case "forbidden":
+      return "Couldn't read Buildkite jobs: the manager's API token doesn't have GraphQL access. Enable GraphQL API access on the token.";
+    case "not-found":
+      return "Couldn't read Buildkite jobs: the manager's API token can't read the organization in BUILDKITE_ORG. Give the token access to that organization.";
+    case "rate-limited":
+      return "Couldn't read Buildkite jobs: Buildkite's GraphQL quota is nearly used up. MagicKites will try again after it resets.";
+    case "unavailable":
+      return "Couldn't read Buildkite jobs: Buildkite was temporarily unavailable. MagicKites will try again.";
+    default:
+      return "Couldn't read Buildkite jobs: Buildkite returned a response MagicKites couldn't read. MagicKites will try again.";
+  }
+}
+
+function liveJobsUnavailable(failure: ProviderFailure): RequestError {
+  return new RequestError(
+    503,
+    "jobs-unavailable",
+    undefined,
+    describeLiveJobsFailure(failure),
+  );
 }
 
 function reply(data: unknown, status = 200): Response {
@@ -682,6 +734,39 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     expiresAt: number;
   } | null = null;
   let liveJobsInFlight: Promise<BuildkiteLiveJobsSnapshot> | null = null;
+  // The latest failed live jobs read. Reads wait until `retryAt` so a
+  // missing permission isn't requested again on every poll.
+  let liveJobsFailure: {
+    failure: ProviderFailure;
+    consecutive: number;
+    retryAt: number;
+  } | null = null;
+
+  function recordLiveJobsFailure(error: unknown): ProviderFailure {
+    const failure = providerFailure(error);
+    const consecutive = (liveJobsFailure?.consecutive ?? 0) + 1;
+    const backoff = isAccessFailure(failure)
+      ? liveRetryMaxMs
+      : Math.min(liveRetryMaxMs, liveRetryBaseMs * 2 ** (consecutive - 1));
+    const providerDelay =
+      error instanceof ProviderError ? (error.retryAfterMs ?? 0) : 0;
+    liveJobsFailure = {
+      failure,
+      consecutive,
+      retryAt:
+        now() + Math.max(backoff, Math.min(providerDelay, liveRetryMaxMs)),
+    };
+    return failure;
+  }
+
+  /** A failed read that needs attention: missing access, or one that keeps failing. */
+  function liveJobsAlert(): ProviderFailure | null {
+    if (!liveJobsFailure) return null;
+    const { failure, consecutive } = liveJobsFailure;
+    return isAccessFailure(failure) || consecutive >= liveFailureAlertAfter
+      ? failure
+      : null;
+  }
 
   function invalidateCache() {
     cachedLiveJobs = null;
@@ -916,30 +1001,64 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     });
   }
 
+  /** The last snapshot, shown while Buildkite's GraphQL quota recovers. */
+  function staleLiveJobs(time: number): BuildkiteLiveJobsSnapshot | null {
+    return liveJobsFailure?.failure.kind === "rate-limited" &&
+      cachedLiveJobs &&
+      time < cachedLiveJobs.expiresAt + liveStaleMaxMs
+      ? cachedLiveJobs.value
+      : null;
+  }
+
+  function isStaleLiveJobs(snapshot: BuildkiteLiveJobsSnapshot): boolean {
+    return (
+      cachedLiveJobs?.value === snapshot && now() >= cachedLiveJobs.expiresAt
+    );
+  }
+
+  /**
+   * Job actions force a fresh read. The Jobs page may get the last snapshot
+   * during a quota pause; claims, alerts and the control loop never use it.
+   */
   async function readLiveJobs(
     callerSignal?: AbortSignal,
     force = false,
+    display = false,
   ): Promise<BuildkiteLiveJobsSnapshot | null> {
     if (!options.buildkite.listLiveJobs) return null;
+    const listLiveJobs = options.buildkite.listLiveJobs.bind(options.buildkite);
     if (callerSignal?.aborted) throw new RequestError(503, "jobs-unavailable");
     const time = now();
     if (!force && cachedLiveJobs && time < cachedLiveJobs.expiresAt) {
       return cachedLiveJobs.value;
+    }
+    if (!force && liveJobsFailure && time < liveJobsFailure.retryAt) {
+      const stale = display ? staleLiveJobs(time) : null;
+      if (stale) return stale;
+      throw liveJobsUnavailable(liveJobsFailure.failure);
     }
     let shared = !force ? liveJobsInFlight : null;
     if (!shared) {
       // Detach the shared provider fetch from any individual caller's AbortSignal so one disconnect
       // never aborts concurrent viewers sharing the same in-flight read.
       const internalSignal = AbortSignal.timeout(liveReadTimeoutMs);
-      const promise = options.buildkite
-        .listLiveJobs({ signal: internalSignal })
-        .then((snapshot) => {
-          cachedLiveJobs = {
-            value: snapshot,
-            expiresAt: now() + liveCacheTtlMs,
-          };
-          return snapshot;
-        })
+      const promise = Promise.resolve(options.liveJobQueues?.() ?? [])
+        .then((queues) =>
+          listLiveJobs({ queues, signal: internalSignal, force }),
+        )
+        .then(
+          (snapshot) => {
+            cachedLiveJobs = {
+              value: snapshot,
+              expiresAt: now() + liveCacheTtlMs,
+            };
+            liveJobsFailure = null;
+            return snapshot;
+          },
+          (error: unknown) => {
+            throw liveJobsUnavailable(recordLiveJobsFailure(error));
+          },
+        )
         .finally(() => {
           if (liveJobsInFlight === promise) liveJobsInFlight = null;
         });
@@ -948,7 +1067,13 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       if (!force) liveJobsInFlight = promise;
       shared = promise;
     }
-    return raceCallerSignal(shared, callerSignal);
+    const read = raceCallerSignal(shared, callerSignal);
+    if (force || !display) return read;
+    return read.catch((error: unknown) => {
+      const stale = callerSignal?.aborted ? null : staleLiveJobs(now());
+      if (stale) return stale;
+      throw error;
+    });
   }
 
   async function buildSnapshot(
@@ -961,7 +1086,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     const [pools, budgets, live] = await Promise.all([
       options.readPools(scope),
       readBudgets(options.store, poolScope).catch(() => null),
-      readLiveJobs(optionsFilter?.signal, optionsFilter?.force),
+      readLiveJobs(optionsFilter?.signal, optionsFilter?.force, true),
     ]);
     // Pause any newly connected unpaused agents in pools whose intake is paused.
     void syncPausedIntake(pools).catch(() => {});
@@ -1023,7 +1148,8 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         : null;
     let approvals: Map<string, number> | undefined;
     if (supervised.length) {
-      if (live && provider) await options.refreshSharedJobs?.(live);
+      if (live && provider && !isStaleLiveJobs(live))
+        await options.refreshSharedJobs?.(live);
       const byId = new Map(supervised.map((pool) => [pool.id, pool]));
       const orders = await dashboardOrders(options.store, [...byId.keys()]);
       approvals = orders.approvals;
@@ -1305,6 +1431,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     await ensureSettingsLoaded();
     const [pools, live] = await Promise.all([
       options.readPools(scope),
+      // Oldest-wait alerts measure against now, so they never use an old snapshot.
       readLiveJobs().catch(() => null),
     ]);
     if (!live) return new Map();
@@ -2403,5 +2530,6 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     readQueueSummaries,
     invalidateCache,
     syncPausedIntake,
+    liveJobsAlert,
   });
 }

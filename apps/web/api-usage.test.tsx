@@ -4,7 +4,7 @@ import { safeAlertLink } from "./activity-model.ts";
 import { parseDashboardRoute } from "./dashboard-navigation.ts";
 import { ApiReport } from "./api-usage.tsx";
 
-test("API usage links to Settings and shows quota headroom, missing headers, combined purposes and failures", () => {
+test("API usage links to Settings and shows quota headroom, missing headers, combined purposes and failures with their causes", () => {
   const link = safeAlertLink({
     kind: "api-rate-limit",
     severity: "warning",
@@ -70,6 +70,22 @@ test("API usage links to Settings and shows quota headroom, missing headers, com
             errors: 0,
           },
         ],
+        errorCauses: [
+          {
+            provider: "Bunny",
+            api: "REST",
+            purpose: "fleet",
+            cause: "HTTP 503",
+            lastAt: 30_000,
+          },
+          {
+            provider: "Bunny",
+            api: "REST",
+            purpose: "fleet",
+            cause: "No response",
+            lastAt: 20_000,
+          },
+        ],
       }}
     />,
   );
@@ -86,6 +102,7 @@ test("API usage links to Settings and shows quota headroom, missing headers, com
     "75%",
     "25%",
     "Requests per minute",
+    '<td class="numeric">2<span class="muted"> · HTTP 503, No response</span></td>',
   ]) {
     expect(html).toContain(text);
   }
@@ -110,6 +127,7 @@ test("API usage labels log reads separately from fleet observations", () => {
             errors: 0,
           },
         ],
+        errorCauses: [],
       }}
     />,
   );

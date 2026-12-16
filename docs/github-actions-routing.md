@@ -135,7 +135,7 @@ Set pool and fleet limits and a Fixed target of one. Complete the
 Run a trusted job with the pool’s labels. Check **Jobs** for its repository,
 labels and position, then confirm the runner and result in GitHub Actions.
 
-For a shared pool, give the manager’s Buildkite API token `read_builds` and
+For a shared pool, give the manager’s Buildkite API token GraphQL access and
 `write_clusters` for job discovery and token creation. Use queue-only job
 rules. Ambiguous queue keys and extra agent tag constraints prevent direct
 acquisition. See [how the supervisor chooses a job](supervised-runner.md#choosing-a-job).

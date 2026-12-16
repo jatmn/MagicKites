@@ -1,6 +1,6 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { BuildkiteReadClient, BuildkiteWriteClient } from "./buildkite.ts";
-import type { ProviderFetch } from "./http.ts";
+import type { ApiMeter, ProviderFetch } from "./http.ts";
 
 const organization = "runner-pilot";
 const token = "fixture-token";
@@ -34,6 +34,7 @@ function firstRegistration() {
 async function withFixture(
   handler: (request: Request) => Response | Promise<Response>,
   exercise: (client: BuildkiteReadClient) => Promise<void>,
+  meter?: ApiMeter,
 ) {
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: handler });
   const fetch: ProviderFetch = (upstream, init) => {
@@ -46,7 +47,14 @@ async function withFixture(
   };
 
   try {
-    await exercise(new BuildkiteReadClient({ organization, token, fetch }));
+    await exercise(
+      new BuildkiteReadClient({
+        organization,
+        token,
+        fetch,
+        ...(meter ? { meter } : {}),
+      }),
+    );
   } finally {
     await server.stop(true);
   }
@@ -1405,152 +1413,407 @@ async function withWriteFixture(
   }
 }
 
-test("listLiveJobs returns running, priority-sorted waiting, and recent failed/canceled jobs", async () => {
-  const buildA = "00000000-0000-4000-8000-000000000101";
-  const buildB = "00000000-0000-4000-8000-000000000102";
+function liveJob(
+  id: string,
+  state: string,
+  fields: Record<string, unknown> = {},
+) {
+  return {
+    id: `Job---${id.slice(-3)}`,
+    uuid: id,
+    label: null,
+    state,
+    passed: false,
+    softFailed: false,
+    exitStatus: null,
+    url: null,
+    agentQueryRules: ["queue=ci-linux"],
+    runnableAt: null,
+    createdAt: null,
+    startedAt: null,
+    finishedAt: null,
+    canceledAt: null,
+    priority: { number: 0 },
+    step: null,
+    agent: null,
+    build: {
+      uuid: "00000000-0000-4000-8000-000000000101",
+      number: 42,
+      url: "https://buildkite.com/runner-pilot/app/builds/42",
+      state: "RUNNING",
+    },
+    pipeline: {
+      slug: "app",
+      name: "App CI",
+      repository: { url: "https://token-secret@github.com/acme/app.git" },
+    },
+    ...fields,
+  };
+}
+
+const liveQueueId = "00000000-0000-4000-8000-000000000302";
+const liveQueues = [
+  { clusterId: "00000000-0000-4000-8000-000000000301", queueId: liveQueueId },
+];
+const liveQueueGraphqlId = "ClusterQueue---302";
+
+/** Answer the cluster queue lookup that scopes live job reads. */
+function withLiveFixture(
+  handler: (request: Request) => Response | Promise<Response>,
+  exercise: (client: BuildkiteReadClient) => Promise<void>,
+  meter?: ApiMeter,
+) {
+  return withFixture(
+    async (request) => {
+      const { query } = (await request.clone().json()) as { query: string };
+      if (!query.includes("LiveJobQueues")) return handler(request);
+      return Response.json({
+        data: {
+          organization: {
+            cluster: {
+              queues: {
+                edges: [
+                  {
+                    node: {
+                      id: liveQueueGraphqlId,
+                      uuid: liveQueueId,
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        },
+      });
+    },
+    exercise,
+    meter,
+  );
+}
+
+function liveJobsPage(
+  nodes: unknown[],
+  pageInfo: { hasNextPage: boolean; endCursor: string | null } = {
+    hasNextPage: false,
+    endCursor: null,
+  },
+) {
+  return Response.json({
+    data: {
+      organization: {
+        jobs: { pageInfo, edges: nodes.map((node) => ({ node })) },
+      },
+    },
+  });
+}
+
+test("listLiveJobs reads running, waiting and recent failed jobs over GraphQL instead of the REST builds list", async () => {
   const runningId = "00000000-0000-4000-8000-000000000201";
   const waitLowId = "00000000-0000-4000-8000-000000000202";
   const waitHighId = "00000000-0000-4000-8000-000000000203";
   const failedId = "00000000-0000-4000-8000-000000000204";
   const canceledId = "00000000-0000-4000-8000-000000000205";
+  const passedId = "00000000-0000-4000-8000-000000000206";
+  const laterPassedId = "00000000-0000-4000-8000-000000000207";
+  const requests: string[] = [];
+  const observations: string[] = [];
 
-  await withFixture(
-    (request) => {
+  await withLiveFixture(
+    async (request) => {
       const url = new URL(request.url);
-      const states = url.searchParams.getAll("state[]");
-      if (states.includes("running")) {
-        return Response.json([
-          {
-            id: buildA,
-            number: 42,
-            web_url: "https://buildkite.com/runner-pilot/app/builds/42",
-            pipeline: {
-              slug: "app",
-              name: "App CI",
-              repository: "https://token-secret@github.com/acme/app.git",
-            },
-            jobs: [
-              {
-                id: runningId,
-                graphql_id: "Job---running",
-                type: "script",
-                name: ":test_tube: Unit tests",
-                state: "running",
-                web_url: `https://buildkite.com/runner-pilot/app/builds/42#${runningId}`,
-                agent_query_rules: ["queue=ci-linux", "arch=amd64"],
-                priority: 0,
-                runnable_at: "2026-12-15T10:00:00Z",
-                started_at: "2026-12-15T10:00:10Z",
-                agent: { id: firstId, name: "ci-linux-01" },
-              },
-              {
-                id: "00000000-0000-4000-8000-000000000299",
-                type: "waiter",
-                state: "waiting",
-              },
-            ],
-          },
+      requests.push(
+        `${request.method} ${request.headers.get("X-Fixture-Origin")}${url.pathname}`,
+      );
+      const { query, variables } = (await request.json()) as {
+        query: string;
+        variables: Record<string, unknown>;
+      };
+      expect(variables).toEqual({
+        slug: organization,
+        queues: [liveQueueGraphqlId],
+        first: query.includes("passed: false") ? 30 : 100,
+      });
+      expect(query).toContain("type: [COMMAND]");
+      if (query.includes("state: [RUNNING]")) {
+        return liveJobsPage([
+          liveJob(runningId, "RUNNING", {
+            label: ":test_tube: Unit tests",
+            url: `https://buildkite.com/runner-pilot/app/builds/42#${runningId}`,
+            agentQueryRules: ["queue=ci-linux", "arch=amd64"],
+            runnableAt: "2026-12-15T10:00:00Z",
+            startedAt: "2026-12-15T10:00:10Z",
+            agent: { uuid: firstId, name: "ci-linux-01" },
+            step: { key: "unit" },
+          }),
         ]);
       }
-      if (states.includes("scheduled")) {
-        return Response.json([
-          {
-            id: buildA,
-            number: 42,
-            web_url: "https://buildkite.com/runner-pilot/app/builds/42",
-            pipeline: {
-              slug: "app",
-              name: "App CI",
-              repository: "https://token-secret@github.com/acme/app.git",
-            },
-            jobs: [
-              {
-                id: waitLowId,
-                type: "script",
-                name: "Lint",
-                state: "scheduled",
-                agent_query_rules: ["queue=ci-linux"],
-                priority: 0,
-                runnable_at: "2026-12-15T10:01:00Z",
-              },
-              {
-                id: waitHighId,
-                type: "script",
-                name: "Deploy preview",
-                state: "scheduled",
-                agent_query_rules: ["queue=ci-linux"],
-                priority: 10,
-                runnable_at: "2026-12-15T10:02:00Z",
-              },
-            ],
-          },
+      if (
+        query.includes(
+          "state: [SCHEDULED, LIMITED, ASSIGNED, ACCEPTED, WAITING]",
+        )
+      ) {
+        return liveJobsPage([
+          liveJob(waitLowId, "SCHEDULED", {
+            label: "Lint",
+            runnableAt: "2026-12-15T10:01:00Z",
+          }),
+          liveJob(waitHighId, "SCHEDULED", {
+            label: "Deploy preview",
+            priority: { number: 10 },
+            runnableAt: "2026-12-15T10:02:00Z",
+          }),
         ]);
       }
-      return Response.json([
-        {
-          id: buildB,
-          number: 41,
-          web_url: "https://buildkite.com/runner-pilot/app/builds/41",
+      expect(query).toContain("passed: false");
+      return liveJobsPage([
+        liveJob(failedId, "FINISHED", {
+          label: "Integration",
+          exitStatus: "137",
+          finishedAt: "2026-12-15T09:50:00Z",
+          build: {
+            uuid: "00000000-0000-4000-8000-000000000102",
+            number: 41,
+            url: "https://buildkite.com/runner-pilot/app/builds/41",
+            state: "FAILED",
+          },
           pipeline: {
             slug: "app",
             name: "App CI",
-            repository: "git@github.com:acme/app.git",
+            repository: { url: "git@github.com:acme/app.git" },
           },
-          jobs: [
-            {
-              id: failedId,
-              type: "script",
-              name: "Integration",
-              state: "failed",
-              exit_status: 137,
-              agent_query_rules: ["queue=ci-linux"],
-              finished_at: "2026-12-15T09:50:00Z",
-            },
-            {
-              id: canceledId,
-              type: "script",
-              name: "E2E",
-              state: "canceled",
-              agent_query_rules: ["queue=ci-linux"],
-              canceled_at: "2026-12-15T09:55:00Z",
-            },
-          ],
-        },
+        }),
+        liveJob(canceledId, "CANCELED", {
+          label: "E2E",
+          canceledAt: "2026-12-15T09:55:00Z",
+          build: { ...liveJob(canceledId, "").build, state: "CANCELED" },
+        }),
+        liveJob(passedId, "FINISHED", { passed: true }),
+        // A failure whose build passed after a retry isn't a recent failure.
+        liveJob(laterPassedId, "FINISHED", {
+          finishedAt: "2026-12-15T09:58:00Z",
+          build: { ...liveJob(laterPassedId, "").build, state: "PASSED" },
+        }),
       ]);
     },
     async (client) => {
-      const snapshot = await client.listLiveJobs();
+      const snapshot = await client.listLiveJobs({ queues: liveQueues });
       expect(snapshot.running).toHaveLength(1);
       expect(snapshot.running[0]).toMatchObject({
         id: runningId,
+        graphqlId: "Job---201",
+        buildId: "00000000-0000-4000-8000-000000000101",
         buildNumber: 42,
         pipelineSlug: "app",
         pipelineName: "App CI",
         repository: "acme/app",
         label: ":test_tube: Unit tests",
+        state: "running",
         queue: "ci-linux",
+        agentQueryRules: ["queue=ci-linux", "arch=amd64"],
         agentId: firstId,
         agentName: "ci-linux-01",
+        queuedAt: Date.parse("2026-12-15T10:00:00Z"),
+        startedAt: Date.parse("2026-12-15T10:00:10Z"),
+        stepKey: "unit",
         webUrl: `https://buildkite.com/runner-pilot/app/builds/42#${runningId}`,
       });
-      expect(snapshot.waiting.map((j) => j.id)).toEqual([
-        waitHighId,
-        waitLowId,
+      expect(snapshot.running[0]).not.toHaveProperty("acquisitionOrder");
+      expect(
+        snapshot.waiting.map((job) => [job.id, job.priority, job.webUrl]),
+      ).toEqual([
+        [
+          waitHighId,
+          10,
+          `https://buildkite.com/runner-pilot/app/builds/42#${waitHighId}`,
+        ],
+        [
+          waitLowId,
+          0,
+          `https://buildkite.com/runner-pilot/app/builds/42#${waitLowId}`,
+        ],
+      ]);
+      expect(snapshot.waiting.map((job) => job.acquisitionOrder)).toEqual([
+        2, 1,
       ]);
       expect(
         snapshot.recentFailed.map((j) => ({
           id: j.id,
+          state: j.state,
           reason: j.failureReason,
         })),
       ).toEqual([
-        { id: canceledId, reason: "Canceled" },
+        { id: canceledId, state: "canceled", reason: "Canceled" },
         {
           id: failedId,
+          state: "failed",
           reason: "Exited with status 137 (killed / out of memory)",
         },
       ]);
     },
+    (purpose, api = "REST") =>
+      () => {
+        observations.push(`${purpose}/${api}`);
+      },
   );
+  expect(requests).toEqual(
+    Array.from({ length: 3 }, () => `POST ${graphQLOrigin}/v1`),
+  );
+  // One more request finds the cluster queue's GraphQL ID.
+  expect(observations).toEqual(Array.from({ length: 4 }, () => "jobs/GraphQL"));
+});
+
+function queueEdge(id: string, uuid: string) {
+  return { node: { id, uuid } };
+}
+
+test("listLiveJobs reads only the pools' cluster queues and looks up their GraphQL IDs once", async () => {
+  const lookups: unknown[] = [];
+  const scopes: unknown[] = [];
+  await withFixture(
+    async (request) => {
+      const { query, variables } = (await request.json()) as {
+        query: string;
+        variables: Record<string, unknown>;
+      };
+      if (!query.includes("LiveJobQueues")) {
+        scopes.push(variables.queues);
+        return liveJobsPage([]);
+      }
+      lookups.push(variables.cluster);
+      return Response.json({
+        data: {
+          organization: {
+            cluster: {
+              queues: {
+                edges: [
+                  queueEdge("ClusterQueue---other", firstId),
+                  queueEdge(liveQueueGraphqlId, liveQueueId.toUpperCase()),
+                ],
+              },
+            },
+          },
+        },
+      });
+    },
+    async (client) => {
+      // Without pools there is nothing to ask Buildkite.
+      expect(await client.listLiveJobs({ queues: [] })).toEqual({
+        running: [],
+        waiting: [],
+        recentFailed: [],
+      });
+      expect(lookups).toEqual([]);
+      await client.listLiveJobs({ queues: liveQueues, force: true });
+      await client.listLiveJobs({ queues: liveQueues, force: true });
+    },
+  );
+  expect(lookups).toEqual([liveQueues[0]?.clusterId]);
+  expect(scopes).toEqual(Array.from({ length: 6 }, () => [liveQueueGraphqlId]));
+});
+
+test("listLiveJobs reports a token that can't use GraphQL or see the organization", async () => {
+  const cases = [
+    [() => new Response(null, { status: 403 }), "forbidden"],
+    [() => new Response(null, { status: 401 }), "unauthorized"],
+    [() => Response.json({ data: { organization: null } }), "not-found"],
+    [
+      () => Response.json({ errors: [{ message: "Field doesn't exist" }] }),
+      "invalid-response",
+    ],
+  ] as const;
+  await Promise.all(
+    cases.map(([response, kind]) =>
+      withFixture(response, async (client) => {
+        await expect(
+          client.listLiveJobs({ queues: liveQueues }),
+        ).rejects.toMatchObject({ kind });
+      }),
+    ),
+  );
+});
+
+function at(time: string) {
+  setSystemTime(new Date(`2026-12-15T${time}Z`));
+}
+
+test("listLiveJobs reuses recent failures for a minute and waits near the GraphQL quota reserve unless forced", async () => {
+  const failedId = "00000000-0000-4000-8000-000000000208";
+  const reads: string[] = [];
+  let remaining = "4900";
+  try {
+    at("10:00:00");
+    await withLiveFixture(
+      async (request) => {
+        const { query } = (await request.json()) as { query: string };
+        const failed = query.includes("passed: false");
+        reads.push(
+          failed
+            ? "failed"
+            : query.includes("state: [RUNNING]")
+              ? "running"
+              : "waiting",
+        );
+        const page = await liveJobsPage(
+          failed
+            ? [
+                liveJob(failedId, "FINISHED", {
+                  build: { ...liveJob(failedId, "").build, state: "FAILED" },
+                }),
+              ]
+            : [],
+        ).json();
+        return Response.json(page, {
+          headers: {
+            "RateLimit-User-Remaining": remaining,
+            "RateLimit-User-Reset": "120",
+          },
+        });
+      },
+      async (client) => {
+        const failedReads = () => reads.filter((r) => r === "failed").length;
+        const failedIds = async (force = false) =>
+          (
+            await client.listLiveJobs({ queues: liveQueues, force })
+          ).recentFailed.map((j) => j.id);
+
+        expect(await failedIds()).toEqual([failedId]);
+        at("10:00:59");
+        expect(await failedIds()).toEqual([failedId]);
+        expect(failedReads()).toBe(1);
+        at("10:01:00");
+        await client.listLiveJobs({ queues: liveQueues });
+        expect(failedReads()).toBe(2);
+
+        // This read leaves 1,000 points, inside the reserve kept for scaling.
+        remaining = "1000";
+        await client.listLiveJobs({ queues: liveQueues });
+        const sent = reads.length;
+        const waiting = client.listLiveJobs({ queues: liveQueues });
+        await expect(waiting).rejects.toMatchObject({ kind: "rate-limited" });
+        const { retryAfterMs } = (await waiting.catch((e: unknown) => e)) as {
+          retryAfterMs: number;
+        };
+        expect(retryAfterMs).toBeGreaterThan(110_000);
+        expect(retryAfterMs).toBeLessThanOrEqual(120_000);
+        expect(reads).toHaveLength(sent);
+
+        // A job action still reads everything, recent failures included.
+        expect(await failedIds(true)).toEqual([failedId]);
+        expect(reads.slice(sent).toSorted()).toEqual([
+          "failed",
+          "running",
+          "waiting",
+        ]);
+
+        at("10:03:01");
+        remaining = "4900";
+        await client.listLiveJobs({ queues: liveQueues });
+        expect(reads).toHaveLength(sent + 6);
+      },
+    );
+  } finally {
+    setSystemTime();
+  }
 });
 
 test("reprioritizeJob succeeds in place, signals unsupported-in-place, and falls back to cancel+requeue when allowed", async () => {
@@ -1727,68 +1990,38 @@ test("retryJob and retryFailedJobsInBuild support normal and high priority retri
   expect(bodies).toEqual([{ priority: 100 }, null, null]);
 });
 
-test("listLiveJobs paginates scheduled builds to find the true oldest waiting job", async () => {
-  const build1 = "00000000-0000-4000-8000-000000000601";
-  const build2 = "00000000-0000-4000-8000-000000000602";
+test("listLiveJobs follows GraphQL cursors to find the oldest waiting job", async () => {
   const newerJob = "00000000-0000-4000-8000-000000000701";
   const oldestJob = "00000000-0000-4000-8000-000000000702";
-  const scheduledPages: string[] = [];
+  const cursors: unknown[] = [];
 
-  await withFixture(
-    (request) => {
-      const url = new URL(request.url);
-      const states = url.searchParams.getAll("state[]");
-      if (!states.includes("scheduled")) return Response.json([]);
-      const page = url.searchParams.get("page") ?? "1";
-      scheduledPages.push(page);
-      if (page === "1") {
-        const nextUrl = `${restOrigin}/v2/organizations/${organization}/builds?state[]=scheduled&per_page=100&page=2`;
-        return Response.json(
+  await withLiveFixture(
+    async (request) => {
+      const { query, variables } = (await request.json()) as {
+        query: string;
+        variables: Record<string, unknown>;
+      };
+      if (!query.includes("SCHEDULED")) return liveJobsPage([]);
+      cursors.push(variables.after);
+      if (variables.after === undefined) {
+        return liveJobsPage(
           [
-            {
-              id: build1,
-              number: 100,
-              web_url: "https://buildkite.com/runner-pilot/app/builds/100",
-              pipeline: { slug: "app", name: "App CI" },
-              jobs: [
-                {
-                  id: newerJob,
-                  type: "script",
-                  name: "Newer queued",
-                  state: "scheduled",
-                  agent_query_rules: ["queue=ci-linux"],
-                  priority: 0,
-                  runnable_at: "2026-12-15T10:10:00Z",
-                },
-              ],
-            },
+            liveJob(newerJob, "SCHEDULED", {
+              runnableAt: "2026-12-15T10:10:00Z",
+            }),
           ],
-          { headers: { Link: `<${nextUrl}>; rel="next"` } },
+          { hasNextPage: true, endCursor: "cursor-1" },
         );
       }
-      return Response.json([
-        {
-          id: build2,
-          number: 99,
-          web_url: "https://buildkite.com/runner-pilot/app/builds/99",
-          pipeline: { slug: "app", name: "App CI" },
-          jobs: [
-            {
-              id: oldestJob,
-              type: "script",
-              name: "Oldest queued",
-              state: "scheduled",
-              agent_query_rules: ["queue=ci-linux"],
-              priority: 0,
-              runnable_at: "2026-12-15T09:00:00Z",
-            },
-          ],
-        },
+      return liveJobsPage([
+        liveJob(oldestJob, "SCHEDULED", {
+          runnableAt: "2026-12-15T09:00:00Z",
+        }),
       ]);
     },
     async (client) => {
-      const snapshot = await client.listLiveJobs();
-      expect(scheduledPages).toEqual(["1", "2"]);
+      const snapshot = await client.listLiveJobs({ queues: liveQueues });
+      expect(cursors).toEqual([undefined, "cursor-1"]);
       expect(snapshot.waiting.map((j) => j.id)).toEqual([oldestJob, newerJob]);
     },
   );
@@ -1825,7 +2058,7 @@ test("reprioritizeJob returns structured requeue-failed status when fallback can
   );
 });
 
-test("API usage counts each attempted request, including retries, GraphQL errors and writes", async () => {
+test("API usage counts each attempted request, including retries, GraphQL errors and writes, with each error's cause", async () => {
   const observations: string[] = [];
   const responses = [
     new Response(null, { status: 429, headers: { "Retry-After": "0" } }),
@@ -1853,8 +2086,10 @@ test("API usage counts each attempted request, including retries, GraphQL errors
     fetch: async () => responses.shift()!,
     meter:
       (purpose: string, api = "REST") =>
-      (outcome: string) => {
-        observations.push([purpose, api, outcome].join("/"));
+      (outcome: string, _headers?: Headers, cause?: string) => {
+        observations.push(
+          [purpose, api, outcome, ...(cause ? [cause] : [])].join("/"),
+        );
       },
   };
   const client = new BuildkiteReadClient(options);
@@ -1867,9 +2102,9 @@ test("API usage counts each attempted request, including retries, GraphQL errors
   expect(responses).toHaveLength(0);
   expect(observations).toEqual([
     "fleet/REST/rate-limited",
-    "fleet/REST/error",
+    "fleet/REST/error/HTTP 503",
     "fleet/REST/success",
-    "analytics/GraphQL/error",
+    "analytics/GraphQL/error/GraphQL error",
     "scaling/REST/success",
     "setup/REST/success",
     "setup/GraphQL/success",

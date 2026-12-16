@@ -142,6 +142,7 @@ void (async () => {
   };
   // The dashboard remains available when Bunny's app inventory is down or the key is mis-scoped.
   void manager.checkInventoryAtStartup();
+  void manager.checkJobsAtStartup();
   manager.lease.start(() => {
     log("incompatible-migration-history");
     process.exit(1);
