@@ -1,6 +1,6 @@
 import { leaseGuard, type BatchRow, type BatchRunner, type BatchStatement } from "./batch.ts";
 import type { LeaseIdentity } from "./contracts.ts";
-import type { BuildkiteAgentJobs } from "../../providers/buildkite.ts";
+import type { RegistrationJobs } from "../routing/backend.ts";
 
 export const analyticsSampleMs = 5 * 60_000;
 const day = 86_400_000;
@@ -31,7 +31,7 @@ export interface AnalyticsAgent {
 
 export interface AnalyticsJobRecord {
   agent: AnalyticsAgent;
-  result: BuildkiteAgentJobs;
+  result: RegistrationJobs;
   readStartedAt: number;
   now: number;
 }
