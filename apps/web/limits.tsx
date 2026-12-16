@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import {
-  ephemeralStorageCriticalRatio, ephemeralStorageLimitBytes, planRunnerPacking, podPackingLimitsFromCeiling,
+  bytesPerMiB, ephemeralStorageCriticalRatio, ephemeralStorageLimitBytes, planRunnerPacking, podPackingLimitsFromCeiling,
 } from "../../packages/control/store/runner-resources.ts";
 import { bytes, cores, count, type FleetResponse, type Pool } from "./fleet-model.ts";
 import { Badge, LocalTime } from "./fleet-view.tsx";
@@ -47,11 +47,33 @@ function PoolLimits({ pool, limits, selected }: { pool: Pool; limits: Limits; se
     ? "Bunny denied access to the app overview."
     : !current ? "Waiting for a current Bunny observation."
     : pods.length ? "Bunny did not report this reading." : "No pods to measure.";
-  const plan = cpuMillis && memoryBytes ? planRunnerPacking({
-    runnerCount: 1, ...pool.resourceLimits, maxRunnersPerPod: pool.maxRunnersPerPod,
-    extraContainers: pool.extraContainers, limits: podPackingLimitsFromCeiling({ cpuMillis, memoryBytes }, replicaLimit),
-  }) : null;
+  const packing = cpuMillis && memoryBytes ? podPackingLimitsFromCeiling({ cpuMillis, memoryBytes }, replicaLimit) : null;
+  const supervised = pool.routingBackend === "github" || pool.routingBackend === "shared";
+  const size = (resources: Pool["resourceLimits"]) => packing && planRunnerPacking({
+    runnerCount: 1, cpuMillis: resources?.cpuMillis, memoryMiB: resources?.memoryMiB,
+    maxRunnersPerPod: supervised ? 1 : pool.maxRunnersPerPod, extraContainers: pool.extraContainers, limits: packing,
+  });
+  const plan = size(pool.resourceLimits);
   const missingLimit = "Bunny did not report the pod maximum. The planner uses a safe minimum.";
+  // Stored sizes can differ from the current defaults. Replicas are separate
+  // pods, while sidecars and the planner's multi-runner reserve apply once.
+  let reservedCpu: number | null = null;
+  let reservedMemory: number | null = null;
+  let reservationReason = !packing ? missingLimit : !runners ? unavailable : "No runner apps to measure.";
+  for (const runner of runners ?? []) {
+    const stored = runner.resourceLimits;
+    const layout = stored?.cpuMillis !== undefined || stored?.memoryMiB !== undefined ? size(stored) : plan;
+    if (!layout?.ok) {
+      reservationReason = layout?.message ?? missingLimit;
+      reservedCpu = reservedMemory = null;
+      break;
+    }
+    const count = stored?.containersPerPod ?? 1;
+    const cpu = layout.runnerCpuMillis * count + layout.sidecarCpuMillis;
+    const memory = layout.runnerMemoryMiB * count + layout.sidecarMemoryMiB;
+    reservedCpu = Math.max(reservedCpu ?? 0, cpu + (count > 1 ? layout.headroomUsed.cpuMillis : 0));
+    reservedMemory = Math.max(reservedMemory ?? 0, memory + (count > 1 ? layout.headroomUsed.memoryMiB : 0));
+  }
   const disk = peak(pods.map(pod => pod.reported?.ephemeralUsedBytes));
   const podDisk = pods.reduce<(typeof pods)[number] | undefined>((max, pod) =>
     (pod.ephemeralBytes ?? -1) > (max?.ephemeralBytes ?? -1) ? pod : max, undefined);
@@ -79,10 +101,10 @@ function PoolLimits({ pool, limits, selected }: { pool: Pool; limits: Limits; se
     <Limit label="Runners per pod" used={runners ? peak(runners.map(r => r.resourceLimits?.containersPerPod ?? 1)) ?? 0 : null}
       maximum={plan?.ok ? plan.effectiveMaxRunnersPerPod : null}
       reason={!plan ? missingLimit : !plan.ok ? plan.message : unavailable} effect="More runners require another pod." />
-    <Limit label="Pod CPU" used={peak(pods.map(pod => pod.cpuCores))} maximum={cpuMillis && cpuMillis / 1_000}
-      format={cores} effect="New runners cannot fit on a full pod." reason={cpuMillis ? unavailable : missingLimit} />
-    <Limit label="Pod memory" used={peak(pods.map(pod => pod.ramBytes))} maximum={memoryBytes}
-      format={bytes} effect="New runners cannot fit on a full pod." reason={memoryBytes ? unavailable : missingLimit} />
+    <Limit label="Pod CPU" used={reservedCpu === null ? null : reservedCpu / 1_000} maximum={cpuMillis && cpuMillis / 1_000}
+      format={cores} effect="New runners cannot fit on a full pod." reason={reservationReason} />
+    <Limit label="Pod memory" used={reservedMemory === null ? null : reservedMemory * bytesPerMiB} maximum={memoryBytes}
+      format={bytes} effect="New runners cannot fit on a full pod." reason={reservationReason} />
     <Limit label="Temporary disk per container" used={disk ?? podDisk?.ephemeralBytes}
       maximum={disk !== null ? ephemeralStorageLimitBytes : podDisk?.ephemeralLimitBytes || ephemeralStorageLimitBytes} format={bytes}
       note={disk !== null ? "Runner report" : podDisk ? "Bunny pod reading only. Container breakdown unavailable." : undefined}
@@ -106,7 +128,7 @@ export function CapacityLimits({ data, pools, selected, editable }: {
       </ActionButton>}
     </div>
     {!limits ? <p>Limits are unavailable. Refresh the fleet snapshot.</p> : <>
-      <p className="muted">Close starts at 80%. Pod readings show the highest current value reported in each pool.</p>
+      <p className="muted">Close starts at 80%. Pod CPU and memory show the largest reservation per pool, including sidecars and packing overhead.</p>
       {inventory && <p>Last Bunny app inventory <LocalTime value={inventory.at} /></p>}
       <div className="table-wrap" role="region" aria-label="Capacity by pool and region" tabIndex={0}>
         <table className="data-table">

@@ -383,8 +383,7 @@ export function createFleetCapacity(container: HTMLElement, options?: FleetCapac
     if (current !== request) return true;
     const prevSnapshot = fleetSnapshot;
     if (fleet?.totals) {
-      const occupied = fleet.limits?.account?.occupiedRunners;
-      fleetSnapshot = occupied !== undefined ? { inFlightRunners: occupied, observedRunners: null } : {
+      fleetSnapshot = {
         inFlightRunners: fleet.totals.inFlightRunners,
         observedRunners: fleet.totals.observedRunners,
       };

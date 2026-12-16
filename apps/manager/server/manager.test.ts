@@ -4928,6 +4928,21 @@ test("alert acknowledge and dismiss routes enforce CSRF, origin, and admin role 
   expect(afterDismiss.alerts.some((a: { key: string }) => a.key === unregistered.key)).toBe(false);
 });
 
+test("fleet limits with global policy access and scoped status omit account totals", async () => {
+  const { send, edit, callback, observe } = await accessFixture();
+  seed(observe);
+  await callback(321);
+  await edit({ action: "permission", name: "Policy", capabilities: ["view-policy"] });
+  await edit({ action: "permission", name: "Status", capabilities: ["view-status"] });
+  await edit({ action: "approve", id: 321, grants: [{ role: "Policy", pool: "*" }, { role: "Status", pool: "pool-a" }] });
+  const headers = { Cookie: await signIn(send) };
+  const session = await (await send("/v1/session", { headers })).json();
+  expect(session.capabilities.installation).toContain("view-policy");
+  const fleet = await (await send("/v1/fleet", { headers })).json();
+  expect(fleet.access.pools).toEqual(["pool-a"]);
+  expect(fleet.limits.account).toBeUndefined();
+});
+
 test("fleet limits reuse inventory, count packed runners and scope account usage", async () => {
   for (const grants of ["1234:read-only:*", "1234:read-only:pool-a"]) {
     const f = await fixture({ grants, maxReplicasPerAppPerRegion: 5 });
