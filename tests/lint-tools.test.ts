@@ -10,9 +10,15 @@ import {
 } from "../scripts/check-styles.ts";
 import { findUnusedTypeScriptFiles } from "../scripts/check-unused.ts";
 import {
+  checkWebRules,
+  type WebRulesBaseline,
+} from "../scripts/check-web-rules.ts";
+import {
   aggregateOxlintCounts,
   compareOxlintAgainstBaseline,
   findUncoveredTsconfigFiles,
+  validateBaselineShrinkOnly,
+  type LintBaseline,
 } from "../scripts/lint.ts";
 import { ensureNativeTool, TOOL_MANIFEST } from "../scripts/lint-tools.ts";
 
@@ -563,4 +569,436 @@ test("lint-tools manifest pins SHA256 hashes for every platform and rejects corr
       fetchImpl: badFetch,
     }),
   ).rejects.toThrow("SHA256 mismatch");
+});
+
+test("check-styles exempts separate vendor pseudo-element rules from duplicate declaration blocks", () => {
+  const root = makeTempDir("magickites-vendor-css-");
+  writeRel(
+    root,
+    "apps/web/styles.css",
+    [
+      "meter.metric-track::-webkit-meter-optimum-value {",
+      "  background: currentColor;",
+      "  border-radius: inherit;",
+      "}",
+      "meter.metric-track::-moz-meter-bar {",
+      "  background: currentColor;",
+      "  border-radius: inherit;",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  const res = checkStylesAndDirectives({
+    repoRoot: root,
+    cssFiles: ["apps/web/styles.css"],
+    sourceFiles: [],
+    baseline: {
+      cssMaxLines: 8,
+      duplicateDeclarationBlocks: {},
+      duplicateSelectors: {},
+      allowedPagePrefixedSelectors: [],
+    },
+  });
+  expect(res.errors).toEqual([]);
+  expect(res.snapshot.duplicateDeclarationBlocks).toEqual({});
+});
+
+test("check-web-rules rejects raw paragraphs, raw text children, raw controls, static styles, hard-coded colors/font-sizes, bare placeholders, and missing page headers", () => {
+  const root = makeTempDir("magickites-web-rules-");
+  const emptyBaseline: WebRulesBaseline = {
+    violations: {},
+    semanticControlExceptions: [],
+  };
+
+  // Compliant shared UI components and compliant routed page pass with zero violations.
+  writeRel(
+    root,
+    "apps/web/ui/button.tsx",
+    'export function Button({ children }: { children: string }) { return <button type="button">{children}</button>; }\n',
+  );
+  writeRel(
+    root,
+    "apps/web/ui/page-header.tsx",
+    "export function PageHeader({ title }: { title: string }) { return <header><h1>{title}</h1></header>; }\n",
+  );
+  writeRel(
+    root,
+    "apps/web/ui/empty-state.tsx",
+    "export function EmptyState({ reason }: { reason: string }) { return <section><p>Unavailable</p><p>{reason}</p></section>; }\n",
+  );
+  writeRel(
+    root,
+    "apps/web/pages/clean.tsx",
+    [
+      'import { Button } from "../ui/button.tsx";',
+      'import { EmptyState } from "../ui/empty-state.tsx";',
+      'import { PageHeader } from "../ui/page-header.tsx";',
+      "export function CleanPage({ pct, status }: { pct: number; status: string }) {",
+      '  if (status === "unavailable") return <EmptyState reason="Connect a queue to start." />;',
+      "  return (",
+      "    <>",
+      '      <PageHeader title="Pools" />',
+      '      <div className="bg-[var(--surface)] border-[var(--border)]" style={{ width: `${pct}%`, flexGrow: pct }}>',
+      "        <Button>Create pool</Button>",
+      "      </div>",
+      "    </>",
+      "  );",
+      "}",
+      "",
+    ].join("\n"),
+  );
+
+  const cleanTracked = [
+    "apps/web/ui/button.tsx",
+    "apps/web/ui/page-header.tsx",
+    "apps/web/ui/empty-state.tsx",
+    "apps/web/pages/clean.tsx",
+  ];
+  const cleanResult = checkWebRules({
+    repoRoot: root,
+    trackedFiles: cleanTracked,
+    baseline: emptyBaseline,
+  });
+  expect(cleanResult.errors).toEqual([]);
+  expect(cleanResult.violations).toEqual([]);
+
+  // Add a violating routed page with sample violations across every rule.
+  writeRel(
+    root,
+    "apps/web/pages/bad.tsx",
+    [
+      "export function BadPage() {",
+      "  return (",
+      '    <section className="bg-[#123456] text-[14px]" style={{ marginTop: 8, color: "#ff0000", fontSize: "13px" }}>',
+      "      Loose page text",
+      "      <p>Explanatory paragraph</p>",
+      "      <button>Save</button>",
+      "      <table><tbody><tr><td>None found</td></tr></tbody></table>",
+      "      <dialog />",
+      "      <select />",
+      "      <input />",
+      "      <textarea />",
+      "      <span>Not checked</span>",
+      '      <span>{"unavailable"}</span>',
+      '      <svg><path fill="#abcdef" /></svg>',
+      "    </section>",
+      "  );",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  writeRel(
+    root,
+    "apps/web/bad-model.ts",
+    'export const item = { label: "Not checked" };\n',
+  );
+  writeRel(
+    root,
+    "apps/web/bad.css",
+    ".bad { color: #ff0000; font-size: 13px; }\n",
+  );
+
+  const dirtyTracked = [
+    ...cleanTracked,
+    "apps/web/pages/bad.tsx",
+    "apps/web/bad-model.ts",
+    "apps/web/bad.css",
+  ];
+  const dirtyResult = checkWebRules({
+    repoRoot: root,
+    trackedFiles: dirtyTracked,
+    baseline: emptyBaseline,
+  });
+
+  const expectedRules = [
+    "apps/web/pages/bad.tsx: raw-paragraph",
+    "apps/web/pages/bad.tsx: raw-text-child",
+    "apps/web/pages/bad.tsx: raw-control:button",
+    "apps/web/pages/bad.tsx: raw-control:table",
+    "apps/web/pages/bad.tsx: raw-control:dialog",
+    "apps/web/pages/bad.tsx: raw-control:select",
+    "apps/web/pages/bad.tsx: raw-control:input",
+    "apps/web/pages/bad.tsx: raw-control:textarea",
+    "apps/web/pages/bad.tsx: inline-style",
+    "apps/web/pages/bad.tsx: hardcoded-color",
+    "apps/web/pages/bad.tsx: hardcoded-font-size",
+    "apps/web/pages/bad.tsx: bare-placeholder",
+    "apps/web/pages/bad.tsx: missing-page-header",
+    "apps/web/bad-model.ts: bare-placeholder",
+    "apps/web/bad.css: hardcoded-color",
+    "apps/web/bad.css: hardcoded-font-size",
+  ];
+  for (const snippet of expectedRules) {
+    expect(
+      dirtyResult.errors.some((err) => err.includes(snippet)),
+      `expected error containing "${snippet}", got:\n${dirtyResult.errors.join("\n")}`,
+    ).toBe(true);
+  }
+});
+
+test("check-web-rules supports semantic control allowlist entries with reasons and ratchets shrinking baselines", () => {
+  const root = makeTempDir("magickites-web-allowlist-");
+  writeRel(
+    root,
+    "apps/web/splitter.tsx",
+    'export function Splitter() { return <button aria-label="Resize panel" />; }\n',
+  );
+  const tracked = ["apps/web/splitter.tsx"];
+
+  // Valid semantic exception with reason passes.
+  const allowed = checkWebRules({
+    repoRoot: root,
+    trackedFiles: tracked,
+    baseline: {
+      violations: {},
+      semanticControlExceptions: [
+        {
+          file: "apps/web/splitter.tsx",
+          tag: "button",
+          count: 1,
+          reason: "Resize handle for split pane, not a button control",
+        },
+      ],
+    },
+  });
+  expect(allowed.errors).toEqual([]);
+
+  // Missing/short reason is rejected.
+  const shortReason = checkWebRules({
+    repoRoot: root,
+    trackedFiles: tracked,
+    baseline: {
+      violations: {},
+      semanticControlExceptions: [
+        {
+          file: "apps/web/splitter.tsx",
+          tag: "button",
+          count: 1,
+          reason: "ok",
+        },
+      ],
+    },
+  });
+  expect(
+    shortReason.errors.some((err) => err.includes("must include a reason")),
+  ).toBe(true);
+
+  // Shrinking baseline forces --update-baseline when counts improve.
+  const canShrink = checkWebRules({
+    repoRoot: root,
+    trackedFiles: tracked,
+    baseline: {
+      violations: {
+        "apps/web/splitter.tsx": { "raw-control:button": 2 },
+      },
+      semanticControlExceptions: [],
+    },
+  });
+  expect(
+    canShrink.errors.some((err) =>
+      err.includes("web rules baseline can shrink"),
+    ),
+  ).toBe(true);
+});
+
+test("check-web-rules requires PageHeader and EmptyState to be imported from apps/web/ui/, catches span/heading/list raw text, and ignores CSS ID selectors", () => {
+  const root = makeTempDir("magickites-web-hardening-");
+  const emptyBaseline: WebRulesBaseline = {
+    violations: {},
+    semanticControlExceptions: [],
+  };
+
+  // Page-local PageHeader and EmptyState must NOT satisfy shared component rules.
+  writeRel(
+    root,
+    "apps/web/pages/spoof.tsx",
+    [
+      "function PageHeader({ title }: { title: string }) {",
+      "  return <header><h1>{title}</h1></header>;",
+      "}",
+      "function EmptyState({ label }: { label: string }) {",
+      "  return <div>{label}</div>;",
+      "}",
+      "export function SpoofPage() {",
+      "  return (",
+      "    <main>",
+      '      <PageHeader title="Spoof" />',
+      '      <EmptyState label="Unavailable" />',
+      "      <span>Loose inline text</span>",
+      "      <h2>Loose heading</h2>",
+      "      <ul><li>Loose list item</li></ul>",
+      "    </main>",
+      "  );",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  // CSS ID selectors starting with hex letters must NOT trip the color check.
+  writeRel(
+    root,
+    "apps/web/selectors.css",
+    [
+      "#add-row {",
+      "  margin: 0;",
+      "}",
+      "#feed-panel {",
+      "  color: var(--ink);",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  // Hard-coded colors inside @keyframes MUST still be caught.
+  writeRel(
+    root,
+    "apps/web/keyframes.css",
+    ["@keyframes pulse {", "  from {", "    color: #fff;", "  }", "}", ""].join(
+      "\n",
+    ),
+  );
+  // Package imports ahead of shared UI imports (named or default, with or without semicolons) must resolve cleanly.
+  writeRel(
+    root,
+    "apps/web/pages/with-pkg-imports.tsx",
+    [
+      'import { useState } from "react";',
+      'import type { ReactNode } from "react"',
+      'import { PageHeader } from "../ui/page-header";',
+      "export function NamedPage({ children }: { children?: ReactNode }) {",
+      "  const [count] = useState(0);",
+      "  return <><PageHeader title={String(count)} />{children}</>;",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  writeRel(
+    root,
+    "apps/web/pages/with-default-import.tsx",
+    [
+      'import { useMemo } from "react"',
+      'import PageHeader from "../ui/page-header.tsx";',
+      "export function DefaultPage() {",
+      '  const title = useMemo(() => "Pools", []);',
+      "  return <PageHeader title={title} />;",
+      "}",
+      "",
+    ].join("\n"),
+  );
+
+  const res = checkWebRules({
+    repoRoot: root,
+    trackedFiles: [
+      "apps/web/pages/spoof.tsx",
+      "apps/web/pages/with-pkg-imports.tsx",
+      "apps/web/pages/with-default-import.tsx",
+      "apps/web/selectors.css",
+      "apps/web/keyframes.css",
+    ],
+    baseline: emptyBaseline,
+  });
+
+  expect(
+    res.errors.some((err) =>
+      err.includes("apps/web/pages/spoof.tsx: missing-page-header"),
+    ),
+  ).toBe(true);
+  expect(
+    res.errors.some((err) =>
+      err.includes("apps/web/pages/spoof.tsx: bare-placeholder"),
+    ),
+  ).toBe(true);
+  expect(
+    res.errors.some((err) =>
+      err.includes("apps/web/pages/spoof.tsx: raw-text-child has 3"),
+    ),
+  ).toBe(true);
+  expect(res.errors.some((err) => err.includes("apps/web/selectors.css"))).toBe(
+    false,
+  );
+  expect(
+    res.errors.some((err) =>
+      err.includes("apps/web/keyframes.css: hardcoded-color"),
+    ),
+  ).toBe(true);
+  expect(
+    res.errors.some((err) =>
+      err.includes("apps/web/pages/with-pkg-imports.tsx"),
+    ),
+  ).toBe(false);
+  expect(
+    res.errors.some((err) =>
+      err.includes("apps/web/pages/with-default-import.tsx"),
+    ),
+  ).toBe(false);
+});
+
+test("validateBaselineShrinkOnly rejects increases across oxlint, styles, and web baselines while allowing decreases", () => {
+  const existing: LintBaseline = {
+    formatScope: "all",
+    oxlint: { "apps/web/a.tsx": { "eslint(no-shadow)": 2 } },
+    styles: {
+      cssMaxLines: 100,
+      duplicateDeclarationBlocks: {},
+      duplicateSelectors: { ".dup": 2 },
+      allowedPagePrefixedSelectors: [".fleet-old"],
+    },
+    web: {
+      violations: { "apps/web/a.tsx": { "raw-paragraph": 3 } },
+      semanticControlExceptions: [],
+    },
+  };
+
+  // Shrinking counts pass.
+  const shrunk: LintBaseline = {
+    formatScope: "all",
+    oxlint: { "apps/web/a.tsx": { "eslint(no-shadow)": 1 } },
+    styles: {
+      cssMaxLines: 90,
+      duplicateDeclarationBlocks: {},
+      duplicateSelectors: {},
+      allowedPagePrefixedSelectors: [],
+    },
+    web: {
+      violations: { "apps/web/a.tsx": { "raw-paragraph": 1 } },
+      semanticControlExceptions: [],
+    },
+  };
+  expect(validateBaselineShrinkOnly(existing, shrunk)).toEqual([]);
+
+  // Raising any count or adding a new selector/file fails.
+  const raised: LintBaseline = {
+    formatScope: "all",
+    oxlint: { "apps/web/a.tsx": { "eslint(no-shadow)": 3 } },
+    styles: {
+      cssMaxLines: 101,
+      duplicateDeclarationBlocks: { "a:1; b:2": 2 },
+      duplicateSelectors: { ".dup": 3 },
+      allowedPagePrefixedSelectors: [".fleet-old", ".fleet-new"],
+    },
+    web: {
+      violations: {
+        "apps/web/a.tsx": { "raw-paragraph": 4 },
+        "apps/web/b.tsx": { "inline-style": 1 },
+      },
+      semanticControlExceptions: [],
+    },
+  };
+  const regressions = validateBaselineShrinkOnly(existing, raised);
+  expect(regressions.length).toBe(7);
+  expect(regressions.some((r) => r.includes("oxlint"))).toBe(true);
+  expect(regressions.some((r) => r.includes("styles.cssMaxLines"))).toBe(true);
+  expect(
+    regressions.some((r) => r.includes("styles.duplicateDeclarationBlocks")),
+  ).toBe(true);
+  expect(regressions.some((r) => r.includes("styles.duplicateSelectors"))).toBe(
+    true,
+  );
+  expect(
+    regressions.some((r) => r.includes("styles.allowedPagePrefixedSelectors")),
+  ).toBe(true);
+  expect(
+    regressions.some((r) => r.includes("web.violations apps/web/a.tsx")),
+  ).toBe(true);
+  expect(
+    regressions.some((r) => r.includes("web.violations apps/web/b.tsx")),
+  ).toBe(true);
 });

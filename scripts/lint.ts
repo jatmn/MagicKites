@@ -14,12 +14,14 @@ import {
   type StylesBaseline,
 } from "./check-styles.ts";
 import { findUnusedTypeScriptFiles } from "./check-unused.ts";
+import { checkWebRules, type WebRulesBaseline } from "./check-web-rules.ts";
 import { ensureNativeTool } from "./lint-tools.ts";
 
 export interface LintBaseline {
   formatScope: FormatScope;
   oxlint: Record<string, Record<string, number>>;
   styles: StylesBaseline;
+  web: WebRulesBaseline;
 }
 
 export interface OxlintDiagnostic {
@@ -354,6 +356,75 @@ async function runNativeLinters(
   return errors;
 }
 
+export function validateBaselineShrinkOnly(
+  existing: Partial<LintBaseline>,
+  next: LintBaseline,
+): string[] {
+  const regressions: string[] = [];
+
+  if (existing.oxlint) {
+    for (const [file, rules] of Object.entries(next.oxlint)) {
+      const allowedRules = existing.oxlint[file] ?? {};
+      for (const [rule, count] of Object.entries(rules)) {
+        const allowed = allowedRules[rule] ?? 0;
+        if (count > allowed) {
+          regressions.push(`oxlint ${file} ${rule}: ${allowed} -> ${count}`);
+        }
+      }
+    }
+  }
+
+  if (existing.styles) {
+    if (next.styles.cssMaxLines > existing.styles.cssMaxLines) {
+      regressions.push(
+        `styles.cssMaxLines: ${existing.styles.cssMaxLines} -> ${next.styles.cssMaxLines}`,
+      );
+    }
+    for (const [sig, count] of Object.entries(
+      next.styles.duplicateDeclarationBlocks,
+    )) {
+      const allowed = existing.styles.duplicateDeclarationBlocks[sig] ?? 0;
+      if (count > allowed) {
+        regressions.push(
+          `styles.duplicateDeclarationBlocks { ${sig} }: ${allowed} -> ${count}`,
+        );
+      }
+    }
+    for (const [sel, count] of Object.entries(next.styles.duplicateSelectors)) {
+      const allowed = existing.styles.duplicateSelectors[sel] ?? 0;
+      if (count > allowed) {
+        regressions.push(
+          `styles.duplicateSelectors ${sel}: ${allowed} -> ${count}`,
+        );
+      }
+    }
+    const existingAllowed = new Set(
+      existing.styles.allowedPagePrefixedSelectors,
+    );
+    for (const sel of next.styles.allowedPagePrefixedSelectors) {
+      if (!existingAllowed.has(sel)) {
+        regressions.push(`styles.allowedPagePrefixedSelectors added ${sel}`);
+      }
+    }
+  }
+
+  if (existing.web) {
+    for (const [file, rules] of Object.entries(next.web.violations)) {
+      const allowedRules = existing.web.violations[file] ?? {};
+      for (const [rule, count] of Object.entries(rules)) {
+        const allowed = allowedRules[rule] ?? 0;
+        if (count > allowed) {
+          regressions.push(
+            `web.violations ${file} ${rule}: ${allowed} -> ${count}`,
+          );
+        }
+      }
+    }
+  }
+
+  return regressions;
+}
+
 async function main(): Promise<void> {
   const repoRoot = resolve(import.meta.dir, "..");
   const baselinePath = resolve(repoRoot, "scripts/lint-baseline.json");
@@ -384,6 +455,16 @@ async function main(): Promise<void> {
         allowedPagePrefixedSelectors: [],
       },
     });
+    const semanticControlExceptions =
+      existing.web?.semanticControlExceptions ?? [];
+    const webProbe = checkWebRules({
+      repoRoot,
+      trackedFiles,
+      baseline: {
+        violations: {},
+        semanticControlExceptions,
+      },
+    });
     const nextBaseline: LintBaseline = {
       formatScope: existing.formatScope === "all" ? "all" : "changed-lines",
       oxlint: oxlintCounts,
@@ -394,7 +475,18 @@ async function main(): Promise<void> {
         duplicateSelectors: styleProbe.snapshot.duplicateSelectors,
         allowedPagePrefixedSelectors: styleProbe.snapshot.pagePrefixedSelectors,
       },
+      web: {
+        violations: webProbe.counts,
+        semanticControlExceptions,
+      },
     };
+    const regressions = validateBaselineShrinkOnly(existing, nextBaseline);
+    if (regressions.length > 0) {
+      console.error(
+        `Refusing to raise scripts/lint-baseline.json (${regressions.length} increase${regressions.length === 1 ? "" : "s"}):\n  ${regressions.slice(0, 15).join("\n  ")}${regressions.length > 15 ? `\n  … and ${regressions.length - 15} more` : ""}\nFix the new violations instead of raising the baseline.`,
+      );
+      process.exit(1);
+    }
     const formatted = Bun.spawnSync(
       [process.execPath, "fmt", "--stdin-filepath=scripts/lint-baseline.json"],
       {
@@ -412,7 +504,7 @@ async function main(): Promise<void> {
         : `${JSON.stringify(nextBaseline, null, 2)}\n`;
     writeFileSync(baselinePath, content, "utf8");
     console.log(
-      `Updated scripts/lint-baseline.json (${(oxlintJson.diagnostics ?? []).length} oxlint diagnostics across ${Object.keys(oxlintCounts).length} files, ${styleProbe.snapshot.totalCssLines} CSS lines).`,
+      `Updated scripts/lint-baseline.json (${(oxlintJson.diagnostics ?? []).length} oxlint diagnostics across ${Object.keys(oxlintCounts).length} files, ${styleProbe.snapshot.totalCssLines} CSS lines, ${webProbe.violations.length} web-rule violations across ${Object.keys(webProbe.counts).length} files).`,
     );
     return;
   }
@@ -475,7 +567,23 @@ async function main(): Promise<void> {
     );
   }
 
-  // 4. Unused TS/TSX files
+  // 4. Dashboard page-template & UI-stack rules (shrinking allowlist)
+  const webResult = checkWebRules({
+    repoRoot,
+    trackedFiles,
+    baseline: baseline.web ?? { violations: {}, semanticControlExceptions: [] },
+  });
+  if (webResult.errors.length > 0) {
+    failures.push(
+      `check-web-rules (${webResult.errors.length} errors):\n  ${webResult.errors.join("\n  ")}`,
+    );
+  } else {
+    console.log(
+      `✓ check-web-rules (0 new violations; ${webResult.violations.length} baseline-tracked)`,
+    );
+  }
+
+  // 5. Unused TS/TSX files
   const unusedFiles = findUnusedTypeScriptFiles({ repoRoot, trackedFiles });
   if (unusedFiles.length > 0) {
     failures.push(
@@ -485,7 +593,7 @@ async function main(): Promise<void> {
     console.log("✓ check-unused (0 unused TS/TSX files)");
   }
 
-  // 5. Complete tsconfig coverage for every tracked .ts, .tsx, and scripts/*.mjs
+  // 6. Complete tsconfig coverage for every tracked .ts, .tsx, and scripts/*.mjs
   const uncovered = findUncoveredTsconfigFiles(repoRoot, trackedFiles);
   if (uncovered.length > 0) {
     failures.push(
@@ -497,7 +605,7 @@ async function main(): Promise<void> {
     );
   }
 
-  // 6. Native linters: shellcheck, actionlint, hadolint
+  // 7. Native linters: shellcheck, actionlint, hadolint
   const nativeErrors = await runNativeLinters(repoRoot, trackedFiles);
   if (nativeErrors.length > 0) {
     failures.push(...nativeErrors);

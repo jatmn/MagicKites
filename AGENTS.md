@@ -1,0 +1,42 @@
+# Agent Rules
+
+Follow these rules for every change in this repository. For any dashboard change under `apps/web/`, also read and follow [apps/web/AGENTS.md](apps/web/AGENTS.md).
+
+## Repository basics
+
+- **Layout:** `apps/web` (dashboard UI), `apps/manager/{auth,fleet,server}` (manager API, server, image), `packages/control/{activity,budget,drain,engine,loop,routing,schedule,store}` (control plane), `packages/metrics`, `packages/providers`, `runner/` (runner image and scripts), `tools/` (release and preflight CLI), `scripts/` (lint and verification), `tests/`, and `docs/`.
+- **Build and test:** Use Bun `1.4.4`. Run `bun run lint` at the repo root, `bun run check` and `bun test` in affected packages, `bun run build` in `apps/web` for dashboard changes, or `bash scripts/verify.sh packages` for all packages. Image and integration checks run via `bash scripts/verify.sh {runner|runner-variants|builder|manager|control-store}`.
+- **Titles:** Use conventional-commit titles in plain language (for example `feat(web): ...`, `fix(control): ...`, `docs(agents): ...`, `ci: ...`).
+
+## Checks before pushing
+
+- Run `bun run lint` before pushing, plus `bun run check` and `bun test` in every affected package.
+- Never add a lint or type suppression (`@ts-ignore`, `@ts-expect-error`, `oxlint-disable*`, `eslint-disable*`, `bun-fmt-ignore`, `prettier-ignore`) to get CI green. Any justified suppression must include an inline reason on the same or immediately preceding line.
+- Never raise counts or budgets in `scripts/lint-baseline.json`. When you clear existing violations, run `bun scripts/lint.ts --update-baseline` to lock in the lower baseline.
+
+## Bun native, fast tools
+
+- Use Bun for installs, scripts, type-checking (`bun check`), formatting (`bun fmt`), and tests (`bun test`).
+- Use the fastest native option for other tooling, Rust first (such as `oxlint`), then other compiled native binaries (`shellcheck`, `actionlint`, `hadolint`).
+- Any Node-based tool requires an explicit justification in the PR description.
+
+## Use the stack first and reuse styles and components
+
+- Build with the repository's existing stack, shared primitives, styles, and tokens instead of adding one-off markup, custom CSS, or parallel frameworks.
+- Reuse existing shared styles and components before creating anything new. Dashboard UI rules are enforced in CI and documented in [apps/web/AGENTS.md](apps/web/AGENTS.md).
+
+## Public repo rule
+
+- Never commit real deployment domains, hostnames, IPs, account or resource IDs, image digests, tokens, secrets, or screenshots.
+- Use `example.org` and clearly synthetic placeholder values in docs, tests, and examples.
+
+## PR text
+
+- One problem per PR.
+- Use a conventional-commit title in plain language.
+- State the problem in a sentence or two, summarize what changed, and describe how it was verified. "Tests pass" alone is not verification.
+
+## Docs
+
+- Write only what the code cannot show.
+- Rewrite or remove stale text instead of appending another account.

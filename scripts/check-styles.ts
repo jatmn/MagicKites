@@ -675,6 +675,8 @@ function sortedRecord(
   return Object.fromEntries(entries);
 }
 
+const VENDOR_PSEUDO_ELEMENT_RE = /::-(?:webkit|moz|ms|o)-/i;
+
 export function analyzeCssFiles(
   repoRoot: string,
   cssFiles: readonly string[],
@@ -692,7 +694,13 @@ export function analyzeCssFiles(
 
     const blocks = parseCssBlocks(relPath, content);
     for (const block of blocks) {
-      if (block.declarations.length >= 2) {
+      // Vendor pseudo-elements (e.g., ::-webkit-meter-optimum-value and
+      // ::-moz-meter-bar) cannot be combined in one selector list because
+      // browsers drop the entire rule on an unrecognized pseudo-element.
+      if (
+        block.declarations.length >= 2 &&
+        !VENDOR_PSEUDO_ELEMENT_RE.test(block.selector)
+      ) {
         const signature = block.declarations
           .toSorted((a, b) => a.localeCompare(b))
           .join("; ");

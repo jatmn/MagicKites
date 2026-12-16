@@ -898,46 +898,11 @@
     }
   },
   "styles": {
-    "cssMaxLines": 4031,
-    "duplicateDeclarationBlocks": {
-      "align-items:center; color:var(--muted); display:inline-flex; font-size:var(--text-sm); font-weight:600; gap:var(--space-2)": 2,
-      "align-items:center; display:flex; flex-wrap:wrap; gap:0.3rem": 2,
-      "align-items:center; display:flex; flex-wrap:wrap; gap:0.45rem": 4,
-      "align-items:center; display:flex; flex-wrap:wrap; gap:0.4rem": 3,
-      "align-items:center; display:flex; flex-wrap:wrap; gap:0.55rem 1rem": 2,
-      "align-items:center; display:flex; flex-wrap:wrap; gap:0.5rem 1rem; justify-content:space-between": 2,
-      "align-items:center; display:flex; flex-wrap:wrap; gap:var(--space-2)": 4,
-      "align-items:center; display:flex; flex-wrap:wrap; gap:var(--space-2) var(--space-4)": 2,
-      "align-items:center; display:flex; flex-wrap:wrap; gap:var(--space-3); justify-content:space-between": 2,
-      "align-items:center; display:inline-flex; gap:0.3rem": 2,
-      "background:currentColor; border-radius:inherit": 2,
-      "background:var(--accent-soft); border-color:var(--accent-border); color:var(--accent)": 3,
-      "background:var(--accent-soft); color:var(--accent)": 3,
-      "background:var(--action); border-color:var(--action); color:var(--action-ink)": 2,
-      "background:var(--error-soft); color:var(--error)": 5,
-      "background:var(--info-soft); color:var(--info)": 2,
-      "background:var(--input-bg); border-radius:var(--radius); border:1px solid var(--field-border); color:var(--ink); font-size:var(--text-sm); padding:var(--space-1) var(--space-2)": 2,
-      "background:var(--paper); border-color:var(--accent-border)": 2,
-      "background:var(--paper); border-color:var(--accent-border); color:var(--accent)": 2,
-      "background:var(--surface); color:var(--ink)": 3,
-      "background:var(--warn-soft); color:var(--warn)": 3,
-      "color:var(--ink); font-weight:650": 2,
-      "color:var(--muted); cursor:help": 2,
-      "color:var(--muted); font-size:0.72rem": 2,
-      "color:var(--muted); font-size:0.78rem; font-weight:650": 2,
-      "color:var(--muted); font-size:0.8rem": 2,
-      "cursor:not-allowed; opacity:0.45": 2,
-      "display:grid; gap:0.75rem": 4,
-      "font-size:0.85rem; margin:0": 2,
-      "font-size:var(--text-base); margin:0": 2,
-      "font-variant-numeric:tabular-nums; font-weight:650": 2,
-      "font-weight:600; text-decoration:none": 2,
-      "outline-offset:2px; outline:3px solid var(--focus)": 3
-    },
+    "cssMaxLines": 3847,
+    "duplicateDeclarationBlocks": {},
     "duplicateSelectors": {
       ".first-pool": 2,
-      ".settings-actions > [role=\"status\"]": 2,
-      ".total-value": 2
+      ".settings-actions > [role=\"status\"]": 2
     },
     "allowedPagePrefixedSelectors": [
       ".activity-badges",
@@ -1175,5 +1140,240 @@
       ".usage-tabs",
       ".usage-toolbar"
     ]
+  },
+  "web": {
+    "violations": {
+      "apps/web/activity.tsx": {
+        "missing-page-header": 1,
+        "raw-control:button": 2,
+        "raw-control:input": 1,
+        "raw-control:select": 1,
+        "raw-control:table": 1,
+        "raw-paragraph": 13,
+        "raw-text-child": 11
+      },
+      "apps/web/analytics-chart.tsx": {
+        "hardcoded-color": 30,
+        "hardcoded-font-size": 1,
+        "raw-paragraph": 1,
+        "raw-text-child": 3
+      },
+      "apps/web/api-usage.tsx": {
+        "missing-page-header": 1,
+        "raw-control:select": 2,
+        "raw-control:table": 1,
+        "raw-paragraph": 7,
+        "raw-text-child": 5
+      },
+      "apps/web/build-view.tsx": {
+        "missing-page-header": 1,
+        "raw-control:table": 1,
+        "raw-paragraph": 6,
+        "raw-text-child": 26
+      },
+      "apps/web/dashboard-navigation.css": {
+        "hardcoded-font-size": 12
+      },
+      "apps/web/dashboard-pages.tsx": {
+        "missing-page-header": 1,
+        "raw-control:button": 1,
+        "raw-control:input": 1,
+        "raw-control:select": 1,
+        "raw-paragraph": 12,
+        "raw-text-child": 4
+      },
+      "apps/web/dashboard-shell.tsx": {
+        "raw-control:dialog": 5,
+        "raw-control:select": 1,
+        "raw-paragraph": 2,
+        "raw-text-child": 6
+      },
+      "apps/web/fleet-capacity.tsx": {
+        "bare-placeholder": 1,
+        "raw-paragraph": 11,
+        "raw-text-child": 13
+      },
+      "apps/web/fleet-maintenance.tsx": {
+        "raw-paragraph": 4,
+        "raw-text-child": 19
+      },
+      "apps/web/fleet-model.ts": {
+        "bare-placeholder": 3
+      },
+      "apps/web/fleet-view.tsx": {
+        "raw-control:button": 5,
+        "raw-control:input": 1,
+        "raw-control:select": 1,
+        "raw-control:table": 1,
+        "raw-paragraph": 12,
+        "raw-text-child": 23
+      },
+      "apps/web/github-app.tsx": {
+        "missing-page-header": 1,
+        "raw-control:input": 13,
+        "raw-control:select": 3,
+        "raw-control:table": 1,
+        "raw-control:textarea": 1,
+        "raw-paragraph": 16,
+        "raw-text-child": 6
+      },
+      "apps/web/github-holds.tsx": {
+        "raw-control:table": 1,
+        "raw-paragraph": 3,
+        "raw-text-child": 4
+      },
+      "apps/web/history.tsx": {
+        "missing-page-header": 1,
+        "raw-control:input": 9,
+        "raw-control:select": 6,
+        "raw-control:table": 2,
+        "raw-paragraph": 25,
+        "raw-text-child": 16
+      },
+      "apps/web/job-history.tsx": {
+        "missing-page-header": 1,
+        "raw-control:input": 5,
+        "raw-control:select": 1,
+        "raw-control:table": 1,
+        "raw-paragraph": 4
+      },
+      "apps/web/jobs.tsx": {
+        "missing-page-header": 1,
+        "raw-control:button": 2,
+        "raw-control:select": 1,
+        "raw-control:table": 3,
+        "raw-paragraph": 9,
+        "raw-text-child": 13
+      },
+      "apps/web/limits.tsx": {
+        "bare-placeholder": 4,
+        "missing-page-header": 1,
+        "raw-control:table": 1,
+        "raw-paragraph": 4
+      },
+      "apps/web/main.tsx": {
+        "raw-paragraph": 10
+      },
+      "apps/web/pool-configuration.tsx": {
+        "raw-control:input": 4,
+        "raw-paragraph": 7,
+        "raw-text-child": 3
+      },
+      "apps/web/pool-create.tsx": {
+        "missing-page-header": 1,
+        "raw-control:button": 1,
+        "raw-control:input": 8,
+        "raw-control:select": 5,
+        "raw-paragraph": 19,
+        "raw-text-child": 5
+      },
+      "apps/web/pool-health.tsx": {
+        "raw-paragraph": 2,
+        "raw-text-child": 9
+      },
+      "apps/web/pool-layout-fields.tsx": {
+        "raw-control:input": 12,
+        "raw-control:textarea": 1,
+        "raw-paragraph": 2,
+        "raw-text-child": 10
+      },
+      "apps/web/pool-overview.tsx": {
+        "bare-placeholder": 1,
+        "missing-page-header": 1,
+        "raw-control:button": 1,
+        "raw-paragraph": 13,
+        "raw-text-child": 7
+      },
+      "apps/web/pool-routing.tsx": {
+        "raw-control:select": 1,
+        "raw-text-child": 1
+      },
+      "apps/web/pool-settings.tsx": {
+        "raw-control:input": 6,
+        "raw-control:select": 1,
+        "raw-paragraph": 25,
+        "raw-text-child": 13
+      },
+      "apps/web/releases.tsx": {
+        "bare-placeholder": 1,
+        "missing-page-header": 1,
+        "raw-control:button": 1,
+        "raw-control:input": 4,
+        "raw-paragraph": 9,
+        "raw-text-child": 18
+      },
+      "apps/web/remote-builder-fields.tsx": {
+        "raw-control:input": 3,
+        "raw-control:select": 1,
+        "raw-control:textarea": 1,
+        "raw-paragraph": 3
+      },
+      "apps/web/runner-actions.tsx": {
+        "raw-paragraph": 2,
+        "raw-text-child": 1
+      },
+      "apps/web/runner-detail.tsx": {
+        "raw-control:input": 2,
+        "raw-control:select": 2,
+        "raw-paragraph": 1,
+        "raw-text-child": 6
+      },
+      "apps/web/runner-image-variant.tsx": {
+        "raw-control:select": 1,
+        "raw-paragraph": 2
+      },
+      "apps/web/runner-packing-preview.tsx": {
+        "raw-control:input": 1,
+        "raw-paragraph": 4,
+        "raw-text-child": 25
+      },
+      "apps/web/runner-resource-fields.tsx": {
+        "raw-control:input": 1,
+        "raw-paragraph": 1,
+        "raw-text-child": 13
+      },
+      "apps/web/savings.tsx": {
+        "missing-page-header": 1,
+        "raw-control:input": 2,
+        "raw-control:select": 1,
+        "raw-control:table": 2,
+        "raw-paragraph": 24,
+        "raw-text-child": 20
+      },
+      "apps/web/styles.css": {
+        "hardcoded-font-size": 108
+      },
+      "apps/web/ui/overflow-menu.tsx": {
+        "inline-style": 2
+      },
+      "apps/web/usage-history.tsx": {
+        "hardcoded-font-size": 2,
+        "raw-control:button": 1,
+        "raw-control:select": 1,
+        "raw-control:table": 1,
+        "raw-paragraph": 6,
+        "raw-text-child": 2
+      },
+      "apps/web/usage.tsx": {
+        "hardcoded-font-size": 2,
+        "missing-page-header": 1,
+        "raw-control:button": 3,
+        "raw-control:dialog": 1,
+        "raw-control:input": 5,
+        "raw-control:select": 3,
+        "raw-control:table": 4,
+        "raw-paragraph": 28,
+        "raw-text-child": 26
+      },
+      "apps/web/users.tsx": {
+        "missing-page-header": 1,
+        "raw-control:input": 9,
+        "raw-control:select": 2,
+        "raw-control:table": 1,
+        "raw-paragraph": 7,
+        "raw-text-child": 2
+      }
+    },
+    "semanticControlExceptions": []
   }
 }
