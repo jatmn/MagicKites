@@ -146,8 +146,11 @@ Strict mode trades workflow maintenance and possible idle time for tighter
 ordering. The manager withholds ambiguous registrations. Best-effort pools
 hold jobs using the reserved label. GitHub accepts runners offering a
 superset of requested labels, so a new job asking only for `self-hosted`
-can still take a runner. Separate PR labels can prevent a
-[held job from blocking other work](supervised-runner.md#when-a-queued-workflow-blocks-a-runner).
+can still take a runner. To prevent a
+[held PR job from blocking other work](supervised-runner.md#when-a-queued-workflow-blocks-a-runner),
+require a label in the PR job’s `runs-on` that this pool’s runners do not
+offer. Give the intended PR runners that label. Adding a unique label only
+to the other jobs still lets the PR job match those runners.
 
 **Priority is off by default.** In **Pool routing → Queue priority**, turn
 on **Enable priority** to serve higher values first and use FIFO within a
