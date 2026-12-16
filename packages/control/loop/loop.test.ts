@@ -1718,3 +1718,87 @@ test("pod-level scaling never removes a pod with a busy sibling and scales remai
     },
   });
 });
+
+test("control loop reads live readPodPackingLimits, groups packed apps accurately without skewing replica counts, and dispatches packing actions", async () => {
+  const f = await fixture(
+    { mode: "queue", busyTarget: 10, poolIdleMinutes: 2, shutdownQuietMinutes: 0, runnerRefreshMinutes: null },
+    { ceiling: 10 },
+  );
+  f.observe.run("UPDATE pools SET runner_resources_json = ? WHERE pool_id = 'pool-a'", [
+    JSON.stringify({ limits: { cpuMillis: 2_000, memoryMiB: 8_192 }, overrides: [] }),
+  ]);
+  // Production wiring: async readPodPackingLimits (not static podPackingLimits).
+  f.deps.readPodPackingLimits = async () => podPackingLimitsFromCeiling(defaultPodResourceCeiling, 10);
+
+  // Add a legacy/mismatched 2-container pod (does NOT match planned 3/pod primary or 1/pod remainder)
+  // to verify Non-blocking #2: it must NOT steal App 1 or App 2 replica slots in selectPodsToScaleUp!
+  f.observe.query(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state,
+    create_request_key, created_at, resource_limits_json) VALUES ('legacy-packed', 'pool-a', 1, 'ci-01', 'app-legacy', ?, 'ready', 'k-leg', 1, ?)`)
+    .run(digest, JSON.stringify({ cpuMillis: 2_000, memoryMiB: 8_192, containersPerPod: 2, replicas: 1 }));
+  for (let i = 1; i <= 2; i++) {
+    const id = crypto.randomUUID();
+    f.registrations.push({
+      id, graphqlId: "QWdlbnQ=", name: `ci-01-c${i}`, queue: "ci-linux", connectionState: "connected",
+      bunnyAppId: "app-legacy", bunnyPodId: "pod-legacy-1", bunnyRegion: "DE", runnerRelease: "0.2.0",
+      jobId: null, lastJobFinishedAt: new Date(f.now - 5 * minute).toISOString(),
+    });
+    f.status.set(id, { busy: `job-leg-${i}`, paused: false });
+  }
+
+  // Queue wants 3 runners (deficit = 1 over the 2 running legacy runners) -> picks remainder App 2 (1/pod) because legacy pod did NOT consume App 2's slot!
+  f.deps.buildkite.getQueueDemand = async () => ({ jobs: 3, at: f.now });
+  const [res] = await runPass(f.deps);
+  expect(res).toMatchObject({
+    poolId: "pool-a",
+    outcome: "submitted",
+    target: 3,
+    podScaling: {
+      direction: "up",
+      targetRunners: 3,
+      scaleUp: [{ appIndex: 2, role: "remainder", addReplicas: 1, runnersAdded: 1 }],
+    },
+  });
+  const op = f.operations().at(-1)!;
+  expect(JSON.parse(op.target)).toMatchObject({
+    runners: 3,
+    packing: [{ appIndex: 2, role: "remainder", containersPerPod: 1, replicas: 1 }],
+  });
+  f.finishAll();
+
+  // Also test scale-down dispatch includes ordered retireRunnerIds (primary packed app first, remainder last).
+  f.observe.run("DELETE FROM runners WHERE runner_id = 'legacy-packed'");
+  f.registrations.length = 0;
+  f.observe.query(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state,
+    create_request_key, created_at, resource_limits_json) VALUES ('packed-pri', 'pool-a', 2, 'ci-02', 'app-pri', ?, 'ready', 'k-pri', 1, ?)`)
+    .run(digest, JSON.stringify({ cpuMillis: 2_000, memoryMiB: 8_192, containersPerPod: 3, replicas: 1, packingAppIndex: 1, packingRole: "primary" }));
+  f.observe.query(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state,
+    create_request_key, created_at, resource_limits_json) VALUES ('packed-rem', 'pool-a', 3, 'ci-03', 'app-rem', ?, 'ready', 'k-rem', 1, ?)`)
+    .run(digest, JSON.stringify({ cpuMillis: 2_000, memoryMiB: 8_192, containersPerPod: 1, replicas: 1, packingAppIndex: 2, packingRole: "remainder" }));
+  for (let i = 1; i <= 3; i++) {
+    const id = crypto.randomUUID();
+    f.registrations.push({
+      id, graphqlId: "QWdlbnQ=", name: `ci-02-c${i}`, queue: "ci-linux", connectionState: "connected",
+      bunnyAppId: "app-pri", bunnyPodId: "pod-pri-1", bunnyRegion: "DE", runnerRelease: "0.2.0",
+      jobId: null, lastJobFinishedAt: new Date(f.now - 5 * minute).toISOString(),
+    });
+    f.status.set(id, { busy: null, paused: false });
+  }
+  const remAgentId = crypto.randomUUID();
+  f.registrations.push({
+    id: remAgentId, graphqlId: "QWdlbnQ=", name: "ci-03", queue: "ci-linux", connectionState: "connected",
+    bunnyAppId: "app-rem", bunnyPodId: "pod-rem-1", bunnyRegion: "DE", runnerRelease: "0.2.0",
+    jobId: null, lastJobFinishedAt: new Date(f.now - 5 * minute).toISOString(),
+  });
+  f.status.set(remAgentId, { busy: null, paused: false });
+
+  f.deps.buildkite.getQueueDemand = async () => ({ jobs: 0, at: f.now });
+  await runPass(f.deps);
+  f.advance(2 * minute + 1_000);
+  const [downRes] = await runPass(f.deps);
+  expect(downRes).toMatchObject({ poolId: "pool-a", outcome: "submitted", target: 0 });
+  const downOp = f.operations().at(-1)!;
+  expect(JSON.parse(downOp.target)).toMatchObject({
+    runners: 0,
+    retireRunnerIds: ["packed-pri", "packed-rem"],
+  });
+});

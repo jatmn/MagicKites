@@ -3,6 +3,27 @@ export interface RunnerResourceLimits {
   memoryMiB?: number;
 }
 
+/**
+ * Stored per-runner-row resource limits (`runners.resource_limits_json`),
+ * optionally carrying pod-packing metadata when provisioned as a packed
+ * multi-container or multi-replica app.
+ */
+export interface StoredRunnerLimits extends RunnerResourceLimits {
+  containersPerPod?: number;
+  replicas?: number;
+  packingAppIndex?: number;
+  packingRole?: "primary" | "remainder";
+}
+
+/** Total Buildkite runner agents represented by one stored runner app row. */
+export function runnerCapacityFromLimits(limits?: StoredRunnerLimits | null): number {
+  const containers = typeof limits?.containersPerPod === "number" && Number.isSafeInteger(limits.containersPerPod) && limits.containersPerPod >= 1
+    ? limits.containersPerPod : 1;
+  const replicas = typeof limits?.replicas === "number" && Number.isSafeInteger(limits.replicas) && limits.replicas >= 1
+    ? limits.replicas : 1;
+  return containers * replicas;
+}
+
 export interface RunnerResourceOverride extends RunnerResourceLimits {
   slot: number;
 }
@@ -1325,6 +1346,19 @@ export function planRunnerPacking(input: RunnerPackingInput): RunnerPackingResul
     }
   }
 
+  const hasExplicitCpu = input.cpuMillis !== undefined || input.cpuCores !== undefined;
+  const hasExplicitMemory = input.memoryMiB !== undefined;
+
+  let runnerMemoryMiB: number | undefined;
+  if (input.memoryMiB !== undefined) {
+    if (!Number.isFinite(input.memoryMiB) || input.memoryMiB < 1) {
+      return { ok: false, code: "invalid-runner-size", message: "Runner memory must be a positive number." };
+    }
+    runnerMemoryMiB = Math.round(input.memoryMiB);
+  } else if (preset) {
+    runnerMemoryMiB = preset.memoryMiB;
+  }
+
   let runnerCpuMillis: number;
   if (input.cpuMillis !== undefined) {
     if (!Number.isFinite(input.cpuMillis) || input.cpuMillis < 1) {
@@ -1338,20 +1372,21 @@ export function planRunnerPacking(input: RunnerPackingInput): RunnerPackingResul
     runnerCpuMillis = Math.round(input.cpuCores * 1_000);
   } else if (preset) {
     runnerCpuMillis = preset.cpuMillis;
+  } else if (hasExplicitMemory && runnerMemoryMiB !== undefined) {
+    // Memory-only sizing: derive proportional CPU using the standard 4 GiB / vCPU ratio.
+    const derivedCores = Math.max(0.25, Math.min(limits.maxPodCpuCores, runnerMemoryMiB / 4_096));
+    runnerCpuMillis = Math.max(1, Math.round(derivedCores * 1_000));
   } else {
     runnerCpuMillis = Math.max(1, maxPodCpuMillis - sidecarCpuMillis - (explicitHeadroom?.cpuMillis ?? 0));
   }
 
-  let runnerMemoryMiB: number;
-  if (input.memoryMiB !== undefined) {
-    if (!Number.isFinite(input.memoryMiB) || input.memoryMiB < 1) {
-      return { ok: false, code: "invalid-runner-size", message: "Runner memory must be a positive number." };
+  if (runnerMemoryMiB === undefined) {
+    if (hasExplicitCpu) {
+      // CPU-only sizing: derive proportional memory using the standard 4 GiB / vCPU ratio.
+      runnerMemoryMiB = Math.max(1, Math.min(maxPodMemoryMiB, Math.round((runnerCpuMillis / 1_000) * 4_096)));
+    } else {
+      runnerMemoryMiB = Math.max(1, maxPodMemoryMiB - sidecarMemoryMiB - (explicitHeadroom?.memoryMiB ?? 0));
     }
-    runnerMemoryMiB = Math.round(input.memoryMiB);
-  } else if (preset) {
-    runnerMemoryMiB = preset.memoryMiB;
-  } else {
-    runnerMemoryMiB = Math.max(1, maxPodMemoryMiB - sidecarMemoryMiB - (explicitHeadroom?.memoryMiB ?? 0));
   }
 
   const rawAvailCpuMillis = maxPodCpuMillis - sidecarCpuMillis;

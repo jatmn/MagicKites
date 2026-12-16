@@ -1,10 +1,10 @@
 import { leaseGuard, type BatchRow, type BatchRunner } from "./batch";
 import { startupReadback, type LeaseIdentity } from "./contracts";
-import { occupyingStates, type RegistrationTimeout } from "./operations";
+import { occupyingStates, runnerCapacitySql, type RegistrationTimeout } from "./operations";
 import type { AnalyticsRunnerSample } from "./analytics-collection.ts";
 import { fleetStopPredicate } from "./policy.ts";
 import {
-  deriveSizeLabel, parseStoredRunnerResources, type PoolRunnerResources, type RunnerResourceLimits,
+  deriveSizeLabel, parseStoredRunnerResources, type PoolRunnerResources, type StoredRunnerLimits,
 } from "./runner-resources.ts";
 
 const occupying = occupyingStates.map((state) => `'${state}'`).join(", ");
@@ -21,6 +21,14 @@ export interface LoopRunner {
   releaseDigest: string;
   releaseVersion: string | null;
   sizeLabel: string | null;
+  /** Number of runner containers inside each pod of this app (1 for single-runner apps). */
+  containersPerPod: number;
+  /** Number of pod replicas for this app (1 for single-replica apps). */
+  replicas: number;
+  /** 1-based planned app index recorded when provisioned by the packing planner, if any. */
+  packingAppIndex: number | null;
+  /** Planned app role recorded when provisioned by the packing planner, if any. */
+  packingRole: "primary" | "remainder" | null;
   registrationTimeout: RegistrationTimeout | null;
   abandonedScale?: boolean;
   powerDrainRetryAt: number | null;
@@ -89,7 +97,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
   const [fleet, pools, runners] = await store.runBatch([
     {
       sql: `SELECT ${latestPolicy("admin_ceiling", "fleet", "'*'")} AS fleetCeiling,
-        (SELECT count(*) FROM runners WHERE deleted_at IS NULL AND state IN (${occupying})) AS fleetOccupied`,
+        coalesce((SELECT sum(${runnerCapacitySql}) FROM runners WHERE deleted_at IS NULL AND state IN (${occupying})), 0) AS fleetOccupied`,
     },
     {
       sql: `SELECT pools.pool_id AS poolId, pools.revision, cluster_id AS clusterId, queue_id AS queueId, queue_key AS queueKey, region,
@@ -146,6 +154,20 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
   const byPool = new Map<string, LoopRunner[]>();
   for (const row of runners!) {
     const list = byPool.get(String(row.poolId)) ?? [];
+    const parsedLimits = typeof row.resourceLimitsJson === "string"
+      ? JSON.parse(row.resourceLimitsJson) as StoredRunnerLimits
+      : null;
+    const containersPerPod = typeof parsedLimits?.containersPerPod === "number" &&
+        Number.isSafeInteger(parsedLimits.containersPerPod) && parsedLimits.containersPerPod >= 1
+      ? parsedLimits.containersPerPod : 1;
+    const replicas = typeof parsedLimits?.replicas === "number" &&
+        Number.isSafeInteger(parsedLimits.replicas) && parsedLimits.replicas >= 1
+      ? parsedLimits.replicas : 1;
+    const packingAppIndex = typeof parsedLimits?.packingAppIndex === "number" &&
+        Number.isSafeInteger(parsedLimits.packingAppIndex) && parsedLimits.packingAppIndex >= 1
+      ? parsedLimits.packingAppIndex : null;
+    const packingRole = parsedLimits?.packingRole === "primary" || parsedLimits?.packingRole === "remainder"
+      ? parsedLimits.packingRole : null;
     list.push({
       runnerId: String(row.runnerId),
       plannedName: String(row.plannedName),
@@ -153,9 +175,11 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
       state: String(row.state),
       releaseDigest: String(row.releaseDigest),
       releaseVersion: optionalText(row.releaseVersion),
-      sizeLabel: optionalText(row.sizeLabel) ?? (typeof row.resourceLimitsJson === "string"
-        ? deriveSizeLabel(JSON.parse(row.resourceLimitsJson) as RunnerResourceLimits)
-        : null),
+      sizeLabel: optionalText(row.sizeLabel) ?? (parsedLimits ? deriveSizeLabel(parsedLimits) : null),
+      containersPerPod,
+      replicas,
+      packingAppIndex,
+      packingRole,
       registrationTimeout: row.registrationTimeout === "scale" || row.registrationTimeout === "upgrade"
         ? row.registrationTimeout : null,
       powerDrainRetryAt: optionalInt(row.powerDrainRetryAt),

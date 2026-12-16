@@ -408,6 +408,26 @@ test("planRunnerPacking handles exact fits, zero headroom, XL single-runner pods
   expect(empty.totalApps).toBe(0);
   expect(empty.totalPods).toBe(0);
   expect(empty.totalRunners).toBe(0);
+
+  // Memory-only sizing derives proportional CPU (4 GiB/vCPU): 10 × 8192 MiB -> 2 vCPU -> 3/pod × 3 + 1/pod × 1.
+  const memoryOnly = planRunnerPacking({ runnerCount: 10, memoryMiB: 8_192 });
+  expect(memoryOnly.ok).toBe(true);
+  if (!memoryOnly.ok) throw new Error("expected valid plan");
+  expect(memoryOnly.runnerCpuMillis).toBe(2_000);
+  expect(memoryOnly.runnersPerPod).toBe(3);
+  expect(memoryOnly.remainderRunners).toBe(1);
+  expect(memoryOnly.apps.map((a) => ({ role: a.role, c: a.containersPerPod, r: a.replicas }))).toEqual([
+    { role: "primary", c: 3, r: 3 },
+    { role: "remainder", c: 1, r: 1 },
+  ]);
+
+  // CPU-only sizing similarly derives proportional memory (4 GiB/vCPU).
+  const cpuOnly = planRunnerPacking({ runnerCount: 10, cpuCores: 2 });
+  expect(cpuOnly.ok).toBe(true);
+  if (!cpuOnly.ok) throw new Error("expected valid plan");
+  expect(cpuOnly.runnerMemoryMiB).toBe(8_192);
+  expect(cpuOnly.runnersPerPod).toBe(3);
+  expect(cpuOnly.remainderRunners).toBe(1);
 });
 
 test("planRunnerPacking accounts for sidecars, maxRunnersPerPod cap, replica-limit splits, and custom provider limits", () => {

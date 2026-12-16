@@ -462,3 +462,76 @@ test("createRunnerApp adds extra containers and persistent volumes when configur
     [{ name: "postgres", image: { digest: pgDigest } }],
   )).toBe(false);
 });
+
+test("createRunnerApp packs multiple runner containers and replicas while preserving single-container apps", async () => {
+  const seen: unknown[] = [];
+  const pgDigest = `sha256:${"e".repeat(64)}`;
+  const client = new BunnyWriteClient({
+    accessKey: "bunny-key",
+    fetch: async (_input, init) => {
+      seen.push(JSON.parse(String(init?.body)));
+      return Response.json({ id: `app-packed-${seen.length}` }, { status: 201 });
+    },
+  });
+
+  // Packed multi-container + multi-replica app (3 runner containers × 3 replicas + sidecar).
+  await client.createRunnerApp({
+    ...runner,
+    runnerContainers: 3,
+    replicas: 3,
+    extraContainers: [{
+      name: "postgres",
+      registryId: "dockerhub",
+      image: { namespace: "library", name: "postgres", tag: "16-alpine", digest: pgDigest },
+    }],
+  });
+
+  // Single-runner app keeps exact legacy shape ("runner", min: 1, max: 1).
+  await client.createRunnerApp({ ...runner, runnerContainers: 1, replicas: 1 });
+
+  const packed = seen[0] as {
+    autoScaling: { min: number; max: number };
+    containerTemplates: Array<{ name: string; environmentVariables: Array<{ name: string; value: string }> }>;
+  };
+  expect(packed.autoScaling).toEqual({ min: 3, max: 3 });
+  expect(packed.containerTemplates.map((t) => t.name)).toEqual(["runner-1", "runner-2", "runner-3", "postgres"]);
+  for (let i = 1; i <= 3; i++) {
+    const env = Object.fromEntries(packed.containerTemplates[i - 1]!.environmentVariables.map(({ name, value }) => [name, value]));
+    expect(env.BUILDKITE_AGENT_NAME).toBe(`${runner.name}-c${i}`);
+    expect(env.BUILDKITE_AGENT_SPAWN).toBe("1");
+  }
+
+  const single = seen[1] as {
+    autoScaling: { min: number; max: number };
+    containerTemplates: Array<{ name: string }>;
+  };
+  expect(single.autoScaling).toEqual({ min: 1, max: 1 });
+  expect(single.containerTemplates.map((t) => t.name)).toEqual(["runner"]);
+
+  // Rejects invalid runnerContainers, invalid replicas, and extra container colliding with runner-2.
+  expect(await writeFailure(client.createRunnerApp({ ...runner, runnerContainers: 0 })))
+    .toMatchObject({ kind: "invalid-request", details: { uncertain: false } });
+  expect(await writeFailure(client.createRunnerApp({ ...runner, replicas: 0 })))
+    .toMatchObject({ kind: "invalid-request", details: { uncertain: false } });
+  expect(await writeFailure(client.createRunnerApp({
+    ...runner,
+    runnerContainers: 3,
+    extraContainers: [{
+      name: "runner-2",
+      registryId: "dockerhub",
+      image: { namespace: "library", name: "postgres", tag: "16-alpine", digest: pgDigest },
+    }],
+  }))).toMatchObject({ kind: "invalid-request", details: { uncertain: false } });
+
+  // allContainersMatchDigests handles packed runner-1..runner-3 + sidecars.
+  expect(allContainersMatchDigests(
+    [
+      { name: "runner-1", imageDigest: runner.image.digest },
+      { name: "runner-2", imageDigest: runner.image.digest },
+      { name: "runner-3", imageDigest: runner.image.digest },
+      { name: "postgres", imageDigest: pgDigest },
+    ],
+    runner.image.digest,
+    [{ name: "postgres", image: { digest: pgDigest } }],
+  )).toBe(true);
+});

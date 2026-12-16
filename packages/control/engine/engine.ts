@@ -33,15 +33,23 @@ import {
 } from "../drain/retirement.ts";
 import {
   bytesPerMiB,
+  defaultMaxReplicasPerAppPerRegion,
   defaultPodResourceCeiling,
   deriveSizeLabel,
   isAllowedRemoteBuilderCredentialKey,
+  planRunnerPacking,
+  podPackingLimitsFromCeiling,
   resolveRunnerLimits,
+  runnerCapacityFromLimits,
+  selectPodsToScaleUp,
   validatePodLayout,
   validateRemoteBuilder,
+  type PodPackingLimits,
   type PodResourceCeiling,
   type PoolExtraContainer,
   type RunnerResourceLimits,
+  type RunningPodState,
+  type StoredRunnerLimits,
 } from "../store/runner-resources.ts";
 import { freeSlot, namePrefix, runnerName } from "./names.ts";
 
@@ -102,6 +110,10 @@ export interface EngineDependencies {
   telemetryUrl?: string;
   /** Active per-pod hard maximum from Bunny; defaults to 8 vCPU / 32 GiB when unset. */
   readPodCeiling?: () => Promise<PodResourceCeiling>;
+  /** Optional live pod + replica packing limits from provider capabilities and config. */
+  readPodPackingLimits?: () => Promise<PodPackingLimits>;
+  /** Optional per-region replica limit override when deriving packing limits from readPodCeiling. */
+  maxReplicasPerAppPerRegion?: number;
   now(): number;
   newId(): string;
 }
@@ -424,11 +436,146 @@ function occupying(runner: EngineRunner): boolean {
   return (occupyingStates as readonly string[]).includes(runner.state);
 }
 
+interface ScalePackingStep {
+  appIndex: number;
+  role: "primary" | "remainder";
+  containersPerPod: number;
+  replicas: number;
+}
+
+function runnerCapacity(runner: Pick<EngineRunner, "resourceLimits">): number {
+  return runnerCapacityFromLimits(runner.resourceLimits);
+}
+
+function totalCapacity(runners: readonly Pick<EngineRunner, "resourceLimits">[]): number {
+  return runners.reduce((sum, runner) => sum + runnerCapacity(runner), 0);
+}
+
+async function resolveNextPackingStep(
+  step: Stepper,
+  live: readonly EngineRunner[],
+  target: number,
+  poolLimit: number,
+  podCeiling: PodResourceCeiling,
+): Promise<{
+  containersPerPod: number;
+  replicas: number;
+  packingAppIndex?: number;
+  packingRole?: "primary" | "remainder";
+}> {
+  const { deps, state } = step;
+  const { pool, limits } = state;
+  const progress = state.operation.progress as ScaleProgress;
+  const requested = state.operation.target as {
+    packing?: ScalePackingStep | readonly ScalePackingStep[];
+  };
+  const liveCapacity = totalCapacity(live);
+  const fleetRemaining = limits.fleetCeiling !== null ? Math.max(0, limits.fleetCeiling - limits.fleetOccupied) : Number.MAX_SAFE_INTEGER;
+  const headroomRunners = Math.min(target - liveCapacity, poolLimit - liveCapacity, fleetRemaining);
+  if (headroomRunners <= 0 || ("thenRetire" in progress && progress.thenRetire) || state.operation.kind !== "scale") {
+    return { containersPerPod: 1, replicas: 1 };
+  }
+
+  // 1. Honor explicit packing actions dispatched by the control loop's planPodScaling.
+  if (requested.packing) {
+    const steps = Array.isArray(requested.packing) ? requested.packing : [requested.packing];
+    const usedReplicasByApp = new Map<number, number>();
+    for (const runner of live) {
+      const idx = runner.resourceLimits?.packingAppIndex;
+      if (idx !== undefined) {
+        usedReplicasByApp.set(idx, (usedReplicasByApp.get(idx) ?? 0) + (runner.resourceLimits?.replicas ?? 1));
+      }
+    }
+    for (const entry of steps) {
+      if (!entry || !Number.isSafeInteger(entry.containersPerPod) || entry.containersPerPod < 1 ||
+          !Number.isSafeInteger(entry.replicas) || entry.replicas < 1) continue;
+      if (entry.containersPerPod > headroomRunners) continue;
+      const fitReplicas = Math.min(entry.replicas, Math.floor(headroomRunners / entry.containersPerPod));
+      if (fitReplicas >= 1) {
+        return {
+          containersPerPod: entry.containersPerPod,
+          replicas: fitReplicas,
+          packingAppIndex: entry.appIndex,
+          packingRole: entry.role,
+        };
+      }
+    }
+  }
+
+  // 2. When readPodPackingLimits is configured and the pool has uniform runnerResources (no slot overrides),
+  // compute the packing plan automatically so direct scale operations also pack multi-container pods & replicas.
+  const resources = pool.runnerResources;
+  const hasUniformResources = Boolean(
+    deps.readPodPackingLimits &&
+    resources &&
+    resources.overrides.length === 0 &&
+    (resources.limits.cpuMillis !== undefined || resources.limits.memoryMiB !== undefined || resources.maxRunnersPerPod !== undefined),
+  );
+  if (!hasUniformResources || !resources) {
+    return { containersPerPod: 1, replicas: 1 };
+  }
+
+  const packingLimits = deps.readPodPackingLimits
+    ? await deps.readPodPackingLimits()
+    : podPackingLimitsFromCeiling(podCeiling, deps.maxReplicasPerAppPerRegion ?? defaultMaxReplicasPerAppPerRegion);
+  const planMaxRunners = Math.max(target, Math.min(limits.poolCeiling ?? target, limits.operatingMaximum ?? limits.poolCeiling ?? target));
+  const plan = planRunnerPacking({
+    runnerCount: planMaxRunners,
+    cpuMillis: resources.limits.cpuMillis,
+    memoryMiB: resources.limits.memoryMiB,
+    extraContainers: (pool.extraContainers ?? []).map(({ name, cpuMillis, memoryMiB }) => ({ name, cpuMillis, memoryMiB })),
+    region: pool.region,
+    maxRunnersPerPod: resources.maxRunnersPerPod,
+    limits: packingLimits,
+  });
+  if (!plan.ok || (plan.runnersPerPod <= 1 && plan.totalPods <= 1 && plan.remainderRunners === 0)) {
+    return { containersPerPod: 1, replicas: 1 };
+  }
+
+  const existingPods: RunningPodState[] = [];
+  for (const runner of live) {
+    const c = runner.resourceLimits?.containersPerPod ?? 1;
+    const r = runner.resourceLimits?.replicas ?? 1;
+    const appIndex = runner.resourceLimits?.packingAppIndex
+      ?? plan.apps.find((a) => a.containersPerPod === c)?.index
+      ?? 0;
+    const role = runner.resourceLimits?.packingRole
+      ?? plan.apps.find((a) => a.index === appIndex)?.role
+      ?? "primary";
+    for (let rep = 0; rep < r; rep++) {
+      existingPods.push({
+        podId: `${runner.runnerId}:${rep}`,
+        appIndex,
+        role,
+        containers: Array.from({ length: c }, (_, idx) => ({ runnerId: `${runner.runnerId}:${rep}:${idx}`, busy: false })),
+      });
+    }
+  }
+  const scaleUp = selectPodsToScaleUp(plan, existingPods, Math.min(target, liveCapacity + headroomRunners));
+  const nextAction = scaleUp[0];
+  if (!nextAction) return { containersPerPod: 1, replicas: 1 };
+  const plannedApp = plan.apps.find((a) => a.index === nextAction.appIndex);
+  if (!plannedApp) return { containersPerPod: 1, replicas: 1 };
+  const fitReplicas = Math.min(nextAction.addReplicas, Math.floor(headroomRunners / plannedApp.containersPerPod));
+  if (fitReplicas < 1) return { containersPerPod: 1, replicas: 1 };
+  return {
+    containersPerPod: plannedApp.containersPerPod,
+    replicas: fitReplicas,
+    packingAppIndex: plannedApp.index,
+    packingRole: plannedApp.role,
+  };
+}
+
 async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> {
   const { deps, state, now } = step;
   const { pool } = state;
   const progress = state.operation.progress as ScaleProgress;
-  const requested = state.operation.target as { runners?: unknown; shutdown?: boolean; fleetStop?: boolean };
+  const requested = state.operation.target as {
+    runners?: unknown;
+    shutdown?: boolean;
+    fleetStop?: boolean;
+    retireRunnerIds?: readonly string[];
+  };
   const requestedTarget = restoreTo ?? progress.restoreTo ?? requested.runners;
   if (typeof requestedTarget !== "number" || !Number.isSafeInteger(requestedTarget) || requestedTarget < 0) {
     return step.finish("needs_attention", "invalid-target");
@@ -443,10 +590,11 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     restoreTo: progress.restoreTo, thenRetire: progress.thenRetire, successor: progress.successor, manualCleanup: progress.manualCleanup,
   };
   const live = state.runners.filter(occupying);
+  const liveCapacity = totalCapacity(live);
   // If reconciliation removed the original, a create-first replacement only needs its steady size.
   const target = progress.thenRetire && !state.runners.some(({ runnerId }) => runnerId === progress.thenRetire)
     ? requestedTarget - 1 : requestedTarget;
-  const budgetShutdown = live.length > target && requested.shutdown === true;
+  const budgetShutdown = liveCapacity > target && requested.shutdown === true;
   if (budgetShutdown && progress.step !== "create") {
     const check = await leaseAndShutdownHold(deps.store, step.lease, pool.poolId);
     if (!check.lease) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
@@ -456,7 +604,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   }
   // A person can choose to empty the pool after shutdown removed the original.
   // Drain an unverified app directly instead of promoting it from registration.
-  if (target === 0 && live.length > 0 && state.operation.kind === "scale" && state.operation.initiatorType !== "system" &&
+  if (target === 0 && liveCapacity > 0 && state.operation.kind === "scale" && state.operation.initiatorType !== "system" &&
       (progress.step === undefined || progress.step === "verify") &&
       (progress.manualCleanup || live.some(({ state }) => state === "starting"))) {
     const check = await leaseAndShutdownHold(deps.store, step.lease, pool.poolId);
@@ -504,7 +652,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     return step.afterInventoryRead(now + pollMs, "readback-pending");
   }
 
-  if (live.length > target && requested.fleetStop === true) {
+  if (liveCapacity > target && requested.fleetStop === true) {
     const stop = await leaseAndFleetStop(deps.store, step.lease, pool.poolId);
     if (!stop.lease) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
     if (!stop.hold) return step.finish("deferred", "fleet-stop-cleared");
@@ -543,8 +691,9 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     }
     // Verify against the release the runner was created with, even if the pool changed pins.
     const release = runner.releaseVersion ?? pool.desiredVersion;
+    const expectedAgents = runnerCapacity(runner);
     const matches = registrations.filter((registration) => matchesRunnerRegistration(registration, runner.appId, pool.queueKey, release));
-    const registered = matches[0];
+    const registered = matches.length >= expectedAgents ? matches[0] : undefined;
     if (registered) {
       if (pool.extraContainers?.length) {
         let overview: Awaited<ReturnType<typeof deps.bunny.getOverview>>;
@@ -600,7 +749,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     .sort((a, b) => a.registrationSince - b.registrationSince);
   const window = deps.parallelStarts ?? 1;
   const belongs = (r: EngineRunner) => r.createRequestKey === state.operation.id + ":" + r.slot;
-  const canOverlap = state.operation.kind === "scale" && window > 1 && live.length < target &&
+  const canOverlap = state.operation.kind === "scale" && window > 1 && liveCapacity < target &&
     pending.length < window && pending.every(r => r.appId && belongs(r) && now < r.registrationSince + registrationTimeoutMs) &&
     live.every(r => r.state === "ready" || (r.state === "starting" && !r.registrationTimeout));
 
@@ -616,14 +765,14 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   }
   // Occupancy can allow growth before every app is ready, but should not take
   // ready capacity away on a normal reduction while a registration is unresolved.
-  if (live.length >= target && live.some((runner) => runner.state === "starting" && runner.registrationTimeout)) {
+  if (liveCapacity >= target && live.some((runner) => runner.state === "starting" && runner.registrationTimeout)) {
     return step.finish("needs_attention", "registration-timeout");
   }
-  if (live.length > target) {
+  if (liveCapacity > target) {
     return chooseRetirement(step, live, budgetShutdown ? "shutdown" : "ordinary");
   }
   if ("spare" in requested) return step.finish("done", null);
-  if (live.length === target && progress.thenRetire && live.every(({ state: runnerState }) => runnerState === "ready")) {
+  if (liveCapacity === target && progress.thenRetire && live.every(({ state: runnerState }) => runnerState === "ready")) {
     // The successor is ready: retire the runner being replaced.
     const old = state.runners.find(({ runnerId }) => runnerId === progress.thenRetire);
     if (!old || old.state !== "ready" || !old.appId) return step.finish("done", null);
@@ -635,7 +784,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     if (now >= state.operation.deadline) return step.finish("deferred", "deadline");
     return startRetirement(step, old, { successor: progress.successor });
   }
-  if (live.length === target) {
+  if (liveCapacity === target) {
     return live.every(({ state: runnerState }) => runnerState === "ready")
       ? step.finish("done", null)
       : step.finish("deferred", "runners-not-ready");
@@ -654,7 +803,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     return step.finish("deferred", "capacity-policy-missing");
   }
   const poolLimit = Math.min(target, limits.poolCeiling, limits.operatingMaximum ?? limits.poolCeiling);
-  if (live.length >= poolLimit) return step.finish("deferred", "pool-ceiling");
+  if (liveCapacity >= poolLimit) return step.finish("deferred", "pool-ceiling");
   if (limits.fleetOccupied >= limits.fleetCeiling) return step.finish("deferred", "fleet-ceiling");
   if (!pool.image) return step.finish("needs_attention", "pool-image-missing");
 
@@ -674,8 +823,17 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   const plannedName = runnerName(pool.namePattern, slot);
   const resourceLimits = resolveRunnerLimits(pool.runnerResources, slot);
   const podCeiling = deps.readPodCeiling ? await deps.readPodCeiling() : defaultPodResourceCeiling;
+  const packingStep = await resolveNextPackingStep(step, live, target, poolLimit, podCeiling);
+  const { containersPerPod, replicas } = packingStep;
+  const addingCapacity = containersPerPod * replicas;
+  const podCombinedLimits: RunnerResourceLimits = containersPerPod > 1
+    ? {
+      ...(resourceLimits.cpuMillis !== undefined ? { cpuMillis: resourceLimits.cpuMillis * containersPerPod } : {}),
+      ...(resourceLimits.memoryMiB !== undefined ? { memoryMiB: resourceLimits.memoryMiB * containersPerPod } : {}),
+    }
+    : resourceLimits;
   const layoutIssues = validatePodLayout({
-    runnerLimits: resourceLimits,
+    runnerLimits: podCombinedLimits,
     extraContainers: pool.extraContainers,
     volumes: pool.volumes,
   }, podCeiling);
@@ -685,6 +843,19 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   if (pool.remoteBuilder && validateRemoteBuilder(pool.remoteBuilder).length > 0) {
     return step.finish("needs_attention", "invalid-remote-builder");
   }
+  const hasPackingMeta = containersPerPod > 1 || replicas > 1 || packingStep.packingAppIndex !== undefined;
+  const storedLimits: StoredRunnerLimits | undefined =
+    Object.keys(resourceLimits).length > 0 || hasPackingMeta
+      ? {
+        ...resourceLimits,
+        ...(hasPackingMeta ? {
+          containersPerPod,
+          replicas,
+          ...(packingStep.packingAppIndex !== undefined ? { packingAppIndex: packingStep.packingAppIndex } : {}),
+          ...(packingStep.packingRole !== undefined ? { packingRole: packingStep.packingRole } : {}),
+        } : {}),
+      }
+      : undefined;
   if (apps.some(({ name }) => name === plannedName)) {
     // An app the database doesn't know already has this name.
     return step.finish("needs_attention", "runner-name-taken");
@@ -774,7 +945,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
           runnerId, poolId: pool.poolId, slot, plannedName, releaseDigest: pool.image.digest, releaseVersion: pool.desiredVersion,
           createRequestKey: `${state.operation.id}:${slot}`, createdAt: now,
           target, accountApps: apps.length, listedIds: apps.map(app => app.id), telemetryTokenHash: telemetry?.hash,
-          resourceLimits: Object.keys(resourceLimits).length ? resourceLimits : undefined,
+          resourceLimits: storedLimits,
           sizeLabel: deriveSizeLabel(resourceLimits) ?? undefined,
         },
       });
@@ -837,7 +1008,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   try {
     const dispatchCeiling = deps.readPodCeiling ? await deps.readPodCeiling() : podCeiling;
     if (validatePodLayout({
-      runnerLimits: resourceLimits,
+      runnerLimits: podCombinedLimits,
       extraContainers: pool.extraContainers,
       volumes: pool.volumes,
     }, dispatchCeiling).length > 0) {
@@ -864,6 +1035,8 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
         ...(telemetry ? { BK_BUNNY_TELEMETRY_URL: deps.telemetryUrl!, BK_BUNNY_TELEMETRY_TOKEN: telemetry.token } : {}),
       },
       terminationGracePeriodSeconds: deps.terminationGracePeriodSeconds,
+      ...(containersPerPod > 1 ? { runnerContainers: containersPerPod } : {}),
+      ...(replicas > 1 ? { replicas } : {}),
       ...(resolvedExtraContainers?.length ? { extraContainers: resolvedExtraContainers } : {}),
       ...(pool.volumes?.length ? { volumes: pool.volumes } : {}),
     });
@@ -888,7 +1061,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   }
   // Persist each app ID before filling another slot. Once full, verify the
   // oldest first so later admissions never restart its registration clock.
-  const fill = canOverlap && live.length + 1 < target && pending.length + 1 < window;
+  const fill = canOverlap && liveCapacity + addingCapacity < target && pending.length + 1 < window;
   const first = pending[0];
   const acknowledgedAt = deps.now();
   const nextAt = fill ? acknowledgedAt : acknowledgedAt + pollMs;
@@ -1422,14 +1595,80 @@ export function runnerResourceWeight(limits: RunnerResourceLimits | undefined): 
   return cpuMillis * cpuWeightUnit + memoryMiB * memoryWeightUnit;
 }
 
-/** Pick an idle runner to retire: an outdated release first, then highest resource envelope, then idle longest. */
+/** Safely retire a packed multi-container app only when every sibling runner container in the app is idle. */
+async function retirePackedApp(
+  step: Stepper,
+  runner: EngineRunner,
+  registrations: readonly BuildkiteRegistration[],
+  shutdown: boolean,
+  progress: Pick<ScaleProgress, "restoreTo" | "manualCleanup">,
+): Promise<AdvanceResult> {
+  const { deps, state, now } = step;
+  const appId = runner.appId!;
+  const note = `MagicKites draining packed pod ${runner.plannedName} (${state.operation.id})`;
+  const timeoutInMinutes = shutdown ? 360 : 10;
+  const pausedIds: string[] = [];
+
+  try {
+    for (const registration of registrations) {
+      await deps.buildkiteWrite.pauseAgent(registration.id, { note, timeoutInMinutes });
+      pausedIds.push(registration.id);
+    }
+  } catch {
+    for (const id of pausedIds) {
+      await deps.buildkiteWrite.resumeAgent(id).catch(() => {});
+    }
+    return step.later(now + pollMs, "packed-pod-pause-failed");
+  }
+
+  // Re-verify EVERY sibling container in the pod is still idle after the pause barrier.
+  const rechecked = await Promise.all(
+    registrations.map((registration) => deps.buildkite.getAgentStatus(registration).catch(() => null)),
+  );
+  const anyBusy = rechecked.some((status) => !status || status.activity.kind !== "idle");
+  if (anyBusy) {
+    if (!shutdown) {
+      for (const id of pausedIds) {
+        await deps.buildkiteWrite.resumeAgent(id).catch(() => {});
+      }
+      return step.later(now + pollMs, "busy-sibling-protected");
+    }
+    return step.later(now + pollMs, "waiting-for-busy-sibling");
+  }
+
+  try {
+    await deps.bunnyWrite.deleteApp(appId);
+  } catch (error) {
+    if (!(error instanceof ProviderWriteError && error.kind === "not-found")) {
+      return step.later(now + pollMs, `packed-pod-delete-${errorKind(error)}`);
+    }
+  }
+  const deletedAt = deps.now();
+  await step.commit({
+    phase: "inspect",
+    progress,
+    nextAt: deletedAt,
+    outcome: "packed-pod-retired",
+    updateRunner: { runnerId: runner.runnerId, state: "deleted", expectedState: runner.state, deletedAt },
+  });
+  return { nextAt: deletedAt, outcome: "packed-pod-retired" };
+}
+
+/** Pick an idle runner (or whole idle packed pod) to retire: planned order, outdated release, highest resource envelope, then idle longest. */
 async function chooseRetirement(
   step: Stepper, live: readonly EngineRunner[], mode: "ordinary" | "shutdown" | "manual-cleanup" | "fleet-stop" = "ordinary",
 ): Promise<AdvanceResult> {
   const { deps, state, now } = step;
   const shutdown = mode === "shutdown";
   const powerDrain = shutdown && state.pool.powerOff;
-  const { spare, expires } = state.operation.target as { spare?: Spare; expires?: number };
+  const { spare, expires, retireRunnerIds } = state.operation.target as {
+    spare?: Spare;
+    expires?: number;
+    retireRunnerIds?: readonly string[];
+  };
+  const plannedOrder = Array.isArray(retireRunnerIds) && retireRunnerIds.length > 0 && !shutdown && mode === "ordinary"
+    ? new Map(retireRunnerIds.map((id, index) => [id, index]))
+    : null;
   const deadline = spare ? Math.min(expires ?? 0, state.operation.deadline) : state.operation.deadline;
   if (spare && deadline - now < minSpareWindowMs) return step.finish("deferred", "stale-surplus");
   const progress = { restoreTo: (state.operation.progress as ScaleProgress).restoreTo, manualCleanup: mode === "manual-cleanup" || undefined } as const;
@@ -1444,12 +1683,14 @@ async function chooseRetirement(
   } catch {
     return step.later(now + pollMs, "registration-unknown");
   }
-  const candidates: Array<{ runner: EngineRunner; registration: BuildkiteRegistration }> = [];
-  const busy: typeof candidates = [];
-  const eligible: Array<{ runner: EngineRunner; registration: BuildkiteRegistration }> = [];
+  type Candidate = { runner: EngineRunner; registration: BuildkiteRegistration; allRegistrations: BuildkiteRegistration[] };
+  const candidates: Candidate[] = [];
+  const busy: Candidate[] = [];
+  const eligible: Candidate[] = [];
   let coolingDown = false;
   for (const runner of live) {
     if (spare && runner.runnerId !== spare.runnerId) continue;
+    if (plannedOrder && !plannedOrder.has(runner.runnerId)) continue;
     if ((runner.state !== "ready" && !(mode !== "ordinary" && runner.state === "starting")) || !runner.appId) continue;
     if (powerDrain && runner.powerDrainRetryAt !== null && runner.powerDrainRetryAt > now) {
       coolingDown = true;
@@ -1471,26 +1712,35 @@ async function chooseRetirement(
         return { nextAt, outcome: "starting-app-absent" };
       }
     }
-    // A drain binds to the registration's release tag, so one without it can't be retired safely.
-    if (matches.length !== 1 || matches[0]!.connectionState !== "connected" || !matches[0]!.runnerRelease) continue;
-    if (spare && (runner.activityGeneration !== spare.generation || matches[0]!.id !== spare.agentId ||
-        spareFinish(matches[0]!, now) !== spare.finished)) return step.finish("deferred", "stale-surplus");
-    eligible.push({ runner, registration: matches[0]! });
+    const expectedAgents = runnerCapacity(runner);
+    if (expectedAgents === 1) {
+      // A drain binds to the registration's release tag, so one without it can't be retired safely.
+      if (matches.length !== 1 || matches[0]!.connectionState !== "connected" || !matches[0]!.runnerRelease) continue;
+      if (spare && (runner.activityGeneration !== spare.generation || matches[0]!.id !== spare.agentId ||
+          spareFinish(matches[0]!, now) !== spare.finished)) return step.finish("deferred", "stale-surplus");
+      eligible.push({ runner, registration: matches[0]!, allRegistrations: [matches[0]!] });
+    } else {
+      // Packed multi-container app: every sibling agent must be connected with a release tag.
+      const connected = matches.filter((m) => m.connectionState === "connected" && Boolean(m.runnerRelease));
+      if (connected.length < expectedAgents) continue;
+      eligible.push({ runner, registration: connected[0]!, allRegistrations: connected });
+    }
   }
-  const statuses: (Awaited<ReturnType<typeof deps.buildkite.getAgentStatus>> | null)[] = new Array(eligible.length).fill(null);
+  const flatRegistrations = eligible.flatMap((entry) => entry.allRegistrations);
+  const flatStatuses: (Awaited<ReturnType<typeof deps.buildkite.getAgentStatus>> | null)[] = new Array(flatRegistrations.length).fill(null);
   const missingIndices: number[] = [];
-  if (deps.buildkite.getAgentStatuses && eligible.length > 1) {
-    for (let offset = 0; offset < eligible.length; offset += 8) {
-      const slice = eligible.slice(offset, offset + 8);
+  if (deps.buildkite.getAgentStatuses && flatRegistrations.length > 1) {
+    for (let offset = 0; offset < flatRegistrations.length; offset += 8) {
+      const slice = flatRegistrations.slice(offset, offset + 8);
       try {
-        const batch = await deps.buildkite.getAgentStatuses(slice.map(({ registration }) => registration));
-        for (let j = 0; j < slice.length; j++) statuses[offset + j] = batch[j] ?? null;
+        const batch = await deps.buildkite.getAgentStatuses(slice);
+        for (let j = 0; j < slice.length; j++) flatStatuses[offset + j] = batch[j] ?? null;
       } catch {
         for (let j = 0; j < slice.length; j++) missingIndices.push(offset + j);
       }
     }
   } else {
-    for (let i = 0; i < eligible.length; i++) missingIndices.push(i);
+    for (let i = 0; i < flatRegistrations.length; i++) missingIndices.push(i);
   }
   if (missingIndices.length > 0) {
     let cursor = 0;
@@ -1498,16 +1748,22 @@ async function chooseRetirement(
     await Promise.all(Array.from({ length: workers }, async () => {
       while (cursor < missingIndices.length) {
         const idx = missingIndices[cursor++]!;
-        statuses[idx] = await deps.buildkite.getAgentStatus(eligible[idx]!.registration).catch(() => null);
+        flatStatuses[idx] = await deps.buildkite.getAgentStatus(flatRegistrations[idx]!).catch(() => null);
       }
     }));
   }
-  for (let i = 0; i < eligible.length; i++) {
-    const status = statuses[i];
+  let statusOffset = 0;
+  for (const entry of eligible) {
+    const entryStatuses = flatStatuses.slice(statusOffset, statusOffset + entry.allRegistrations.length);
+    statusOffset += entry.allRegistrations.length;
     // A paused runner is never chosen, and a busy one only by a shutdown, once no runner is idle.
-    if (!status || status.paused) continue;
-    if (status.activity.kind === "idle") candidates.push(eligible[i]!);
-    else if (status.activity.kind === "busy") busy.push(eligible[i]!);
+    // For packed multi-container pods, ALL sibling containers must be idle for ordinary spin-down!
+    if (entryStatuses.some((status) => !status || status.paused)) continue;
+    if (entryStatuses.every((status) => status!.activity.kind === "idle")) {
+      candidates.push(entry);
+    } else if (entryStatuses.some((status) => status!.activity.kind === "busy")) {
+      busy.push(entry);
+    }
   }
   // A pause, a busy agent or missing identity invalidates this particular idle proof.
   // Never reuse it if the same registration becomes available again between passes.
@@ -1516,24 +1772,34 @@ async function chooseRetirement(
     return step.later(now + pollMs, coolingDown ? "pool-power-drain-backoff" : "no-idle-runner");
   }
   // Runners on an older release go first: by image digest, as the control loop's upgrades judge it.
-  const current = (candidate: { runner: EngineRunner; registration: BuildkiteRegistration }) =>
+  const current = (candidate: Candidate) =>
     (state.pool.image ? candidate.runner.releaseDigest === state.pool.image.digest
       : candidate.registration.runnerRelease === state.pool.desiredVersion) ? 1 : 0;
-  const idleSince = (candidate: { registration: BuildkiteRegistration }) =>
-    candidate.registration.lastJobFinishedAt ? Date.parse(candidate.registration.lastJobFinishedAt) : 0;
-  const costWeight = (candidate: { runner: EngineRunner }) =>
+  const idleSince = (candidate: Candidate) =>
+    Math.max(...candidate.allRegistrations.map((reg) => reg.lastJobFinishedAt ? Date.parse(reg.lastJobFinishedAt) : 0));
+  const costWeight = (candidate: Candidate) =>
     runnerResourceWeight(candidate.runner.resourceLimits ?? resolveRunnerLimits(state.pool.runnerResources, candidate.runner.slot));
-  const compare = (a: (typeof candidates)[number], b: (typeof candidates)[number]) =>
-    Number(a.runner.state === "starting") - Number(b.runner.state === "starting") ||
-    current(a) - current(b) ||
-    costWeight(b) - costWeight(a) ||
-    idleSince(a) - idleSince(b) ||
-    b.runner.slot - a.runner.slot;
+  const compare = (a: Candidate, b: Candidate) => {
+    if (plannedOrder) {
+      const aOrder = plannedOrder.get(a.runner.runnerId) ?? Number.MAX_SAFE_INTEGER;
+      const bOrder = plannedOrder.get(b.runner.runnerId) ?? Number.MAX_SAFE_INTEGER;
+      if (aOrder !== bOrder) return aOrder - bOrder;
+    }
+    return Number(a.runner.state === "starting") - Number(b.runner.state === "starting") ||
+      current(a) - current(b) ||
+      costWeight(b) - costWeight(a) ||
+      idleSince(a) - idleSince(b) ||
+      b.runner.slot - a.runner.slot;
+  };
   candidates.sort(compare);
   // If no idle runner can be bound, shutdown can pause a busy runner while its job finishes.
   if (shutdown) candidates.push(...busy.sort(compare));
   // Take the best runner that can be bound; one whose identity can't be read is left untouched.
-  for (const { runner } of candidates) {
+  for (const candidate of candidates) {
+    const { runner, allRegistrations } = candidate;
+    if (runnerCapacity(runner) > 1) {
+      return retirePackedApp(step, runner, allRegistrations, shutdown, progress);
+    }
     const bound = await bindRetirement(step, runner, shutdown, deadline);
     if (spare && (deadline - deps.now() < minSpareWindowMs || typeof bound !== "string" && bound.plan.agentId !== spare.agentId)) {
       return step.finish("deferred", "stale-surplus");

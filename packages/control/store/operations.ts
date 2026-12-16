@@ -1,8 +1,8 @@
 import { guard, GuardFailedError, leaseGuard, type BatchRow, type BatchRunner, type BatchStatement } from "./batch";
 import type { LeaseIdentity } from "./contracts";
 import {
-  deriveSizeLabel, parseStoredRunnerResources, redactExtraContainers, redactRemoteBuilder,
-  type PoolExtraContainer, type PoolRemoteBuilder, type PoolRunnerResources, type PoolVolume, type RunnerResourceLimits,
+  deriveSizeLabel, parseStoredRunnerResources, redactExtraContainers, redactRemoteBuilder, runnerCapacityFromLimits,
+  type PoolExtraContainer, type PoolRemoteBuilder, type PoolRunnerResources, type PoolVolume, type StoredRunnerLimits,
 } from "./runner-resources.ts";
 import { fleetStopPredicate, queueAssignmentGuard } from "./policy.ts";
 import { confirmAfterMs, missingAppRevision, rewindPodRollups } from "./metrics.ts";
@@ -11,6 +11,9 @@ import type { ProviderFailure } from "../../providers/http.ts";
 /** Runner states that occupy capacity, from creation intent until deletion is confirmed. */
 export const occupyingStates = ["creating", "starting", "ready", "draining", "deleting"] as const;
 const occupying = occupyingStates.map((state) => `'${state}'`).join(", ");
+/** Number of Buildkite runner agents represented by one `runners` row (1 for single-runner apps, containersPerPod * replicas for packed apps). */
+export const runnerCapacitySql =
+  "coalesce(CAST(json_extract(resource_limits_json, '$.containersPerPod') AS INTEGER), 1) * coalesce(CAST(json_extract(resource_limits_json, '$.replicas') AS INTEGER), 1)";
 const stoppedPool = `EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND ${fleetStopPredicate})`;
 const poweredOffPool = "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND power_off = 1)";
 const pendingStep = `(finished_at IS NULL OR provider_effect_uncertain = 1
@@ -113,8 +116,8 @@ export interface EngineRunner {
   powerDrainRetryAt: number | null;
   /** The control loop's activity generation for the runner, or 0 before it observed one. */
   activityGeneration: number;
-  /** Effective CPU/memory limits captured when the runner was created, if any. */
-  resourceLimits?: RunnerResourceLimits;
+  /** Effective CPU/memory limits (and optional packing metadata) captured when the runner was created, if any. */
+  resourceLimits?: StoredRunnerLimits;
   /** Effective size label captured when the runner was created, if any. */
   sizeLabel?: string;
 }
@@ -257,7 +260,7 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
           ${latestPolicy("admin_ceiling", "fleet", "'*'")} AS fleetCeiling,
           ${latestPolicy("admin_ceiling", "pool", "(SELECT pool_id FROM operations WHERE id = $id)")} AS poolCeiling,
           ${latestPolicy("operating_maximum", "pool", "(SELECT pool_id FROM operations WHERE id = $id)")} AS operatingMaximum,
-          (SELECT count(*) FROM runners WHERE deleted_at IS NULL AND state IN (${occupying})) AS fleetOccupied,
+          coalesce((SELECT sum(${runnerCapacitySql}) FROM runners WHERE deleted_at IS NULL AND state IN (${occupying})), 0) AS fleetOccupied,
           (SELECT count(*) FROM runners WHERE deleted_at IS NULL AND state = 'creating' AND app_id IS NULL) AS pendingCreates`,
       args,
     },
@@ -305,7 +308,7 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
       powerDrainRetryAt: optionalInteger(runner.powerDrainRetryAt),
       activityGeneration: integer(runner.activityGeneration),
       ...(typeof runner.resourceLimitsJson === "string"
-        ? { resourceLimits: JSON.parse(runner.resourceLimitsJson) as RunnerResourceLimits }
+        ? { resourceLimits: JSON.parse(runner.resourceLimitsJson) as StoredRunnerLimits }
         : {}),
       ...(typeof runner.sizeLabel === "string" ? { sizeLabel: runner.sizeLabel } : {}),
     })),
@@ -358,7 +361,7 @@ export interface NewRunner {
   listedIds?: string[];
   /** SHA-256 of the runner's telemetry token, when it reports telemetry. */
   telemetryTokenHash?: Uint8Array;
-  resourceLimits?: RunnerResourceLimits;
+  resourceLimits?: StoredRunnerLimits;
   sizeLabel?: string | null;
 }
 
@@ -485,19 +488,21 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
     // Re-read the current policy here, so a ceiling or quota an Admin lowered
     // since the step started applies, and pools that share the fleet ceiling
     // can't both take its last place.
-    const poolCount = `(SELECT count(*) FROM runners WHERE deleted_at IS NULL AND pool_id = $poolId AND state IN (${occupying}))`;
+    const poolCount = `coalesce((SELECT sum(${runnerCapacitySql}) FROM runners WHERE deleted_at IS NULL AND pool_id = $poolId AND state IN (${occupying})), 0)`;
+    const fleetCount = `coalesce((SELECT sum(${runnerCapacitySql}) FROM runners WHERE deleted_at IS NULL AND state IN (${occupying})), 0)`;
+    const adding = runnerCapacityFromLimits(runner.resourceLimits);
     statements.push(guard("capacity", `
-      ${poolCount} < $target
-      AND ${poolCount} < ${latestPolicy("admin_ceiling", "pool", "$poolId")}
-      AND ${poolCount} < coalesce(${latestPolicy("operating_maximum", "pool", "$poolId")}, ${latestPolicy("admin_ceiling", "pool", "$poolId")})
-      AND (SELECT count(*) FROM runners WHERE deleted_at IS NULL AND state IN (${occupying})) < ${latestPolicy("admin_ceiling", "fleet", "'*'")}
+      ${poolCount} + $adding <= $target
+      AND ${poolCount} + $adding <= ${latestPolicy("admin_ceiling", "pool", "$poolId")}
+      AND ${poolCount} + $adding <= coalesce(${latestPolicy("operating_maximum", "pool", "$poolId")}, ${latestPolicy("admin_ceiling", "pool", "$poolId")})
+      AND ${fleetCount} + $adding <= ${latestPolicy("admin_ceiling", "fleet", "'*'")}
       AND $accountApps + (SELECT count(*) FROM runners WHERE deleted_at IS NULL AND state = 'creating' AND app_id IS NULL)
         + (SELECT count(*) FROM runners WHERE deleted_at IS NULL AND state IN (${occupying}) AND app_id IS NOT NULL
           AND $listed IS NOT NULL AND app_id NOT IN (SELECT value FROM json_each($listed)))
         < ${latestPolicy("application_quota", "fleet", "'*'")}
       AND NOT ${stoppedPool}
       AND NOT ${poweredOffPool}
-    `, { $poolId: runner.poolId, $target: runner.target, $accountApps: runner.accountApps,
+    `, { $poolId: runner.poolId, $target: runner.target, $adding: adding, $accountApps: runner.accountApps,
       $listed: runner.listedIds ? JSON.stringify(runner.listedIds) : null }), {
       sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, release_digest, release_version, state,
           create_request_key, created_at, telemetry_token_hash, resource_limits_json, size_label)

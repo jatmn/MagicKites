@@ -5211,4 +5211,74 @@ test("POST /v1/pools/plan computes packing plans from live provider limits and p
     },
     maxReplicasPerAppPerRegion: 10,
   });
+
+  // Memory-only POST /v1/pools/plan (no CPU or preset) derives proportional CPU (4 GiB/vCPU) -> 3/pod × 3 + 1/pod × 1.
+  const memoryOnlyRes = await f.send("/v1/pools/plan", write({ runnerCount: 10, memoryMiB: 8_192 }));
+  expect(memoryOnlyRes.status).toBe(200);
+  expect(await memoryOnlyRes.json()).toMatchObject({
+    plan: {
+      ok: true,
+      runnerCpuMillis: 2_000,
+      runnersPerPod: 3,
+      remainderRunners: 1,
+      totalApps: 2,
+      totalPods: 4,
+      totalRunners: 10,
+      apps: [
+        { role: "primary", containersPerPod: 3, replicas: 3, runners: 9 },
+        { role: "remainder", containersPerPod: 1, replicas: 1, runners: 1 },
+      ],
+    },
+  });
+});
+
+test("createManager wires live readPodPackingLimits into ControlLoop and OperationPump for end-to-end packed provisioning", async () => {
+  const createdRequests: Array<Parameters<import("../../../packages/providers/bunny.ts").BunnyWriteClient["createRunnerApp"]>[0]> = [];
+  const f = await fixture({
+    grants: "1234:admin:*",
+    writes: true,
+    setupFetch: async () => Response.json({ maxCpuMilliCoresPerPod: 8_000, maxMemoryBytesPerPod: 32 * 2 ** 30 }),
+  });
+  const origCreate = f.parts.bunnyWrite.createRunnerApp;
+  f.parts.bunnyWrite.createRunnerApp = async (request) => {
+    createdRequests.push(request);
+    return origCreate(request);
+  };
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+
+  // Fleet allows 20 runners across 10 apps; pool requests 10 Standard runners (2 vCPU / 8 GiB) with Fixed=10.
+  expect((await f.send("/v1/policies/fleet", write({ applicationQuota: 10, fleetCeiling: 20, revision: 0 }, "PUT"))).status).toBe(200);
+  const createPoolRes = await f.send("/v1/pools", write({
+    ...newPool,
+    id: "pool-packed",
+    namePattern: "packed-%02d",
+    adminCeiling: 10,
+    runnerResources: { limits: { cpuMillis: 2_000, memoryMiB: 8_192 }, overrides: [] },
+    scalingPolicy: { mode: "fixed", fixedCount: 10, shutdownQuietMinutes: 0, runnerRefreshMinutes: null },
+  }));
+  expect(createPoolRes.status).toBe(201);
+
+  // Control loop runs with live readPodPackingLimits wired from manager -> submits scale op with packed app plan!
+  await f.loop.pass();
+  await f.loop.stop();
+  const submittedOp = f.observe.query("SELECT target_json AS target FROM operations WHERE pool_id = 'pool-packed'").get() as { target: string } | null;
+  expect(submittedOp).not.toBeNull();
+  expect(JSON.parse(submittedOp!.target)).toMatchObject({
+    runners: 10,
+    packing: [
+      { appIndex: 1, role: "primary", containersPerPod: 3, replicas: 3 },
+      { appIndex: 2, role: "remainder", containersPerPod: 1, replicas: 1 },
+    ],
+  });
+
+  // Operation pump executes the first packed create -> sends runnerContainers: 3, replicas: 3 to Bunny!
+  await f.pump.pass();
+  await f.pump.stop();
+  expect(createdRequests).toHaveLength(1);
+  expect(createdRequests[0]).toMatchObject({
+    name: "packed-01",
+    runnerContainers: 3,
+    replicas: 3,
+  });
 });
