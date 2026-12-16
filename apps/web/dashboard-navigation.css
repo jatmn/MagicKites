@@ -39,10 +39,6 @@
   background: var(--warn-soft);
   color: var(--warn);
 }
-.dashboard-navigation .nav-badge.critical {
-  background: var(--error-soft);
-  color: var(--error);
-}
 .masthead :focus-visible {
   outline-color: var(--focus);
 }
@@ -143,12 +139,6 @@
   text-decoration-thickness: 0.12em;
 }
 
-.pool-directory,
-.setup-page {
-  display: grid;
-  gap: 0.75rem;
-}
-
 .dashboard-pool-directory {
   list-style: none;
   padding: 0;
@@ -213,10 +203,6 @@
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
-.mini-metric strong {
-  color: var(--ink);
-  font-weight: 650;
-}
 
 .pool-health {
   display: grid;
@@ -234,6 +220,7 @@
   gap: 0.1rem;
   align-content: start;
 }
+.mini-metric strong,
 .pool-health strong {
   color: var(--ink);
   font-weight: 650;
