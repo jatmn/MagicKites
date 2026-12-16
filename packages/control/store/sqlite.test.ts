@@ -1128,7 +1128,7 @@ test("pool routing rebuild checks foreign keys before commit and preserves exist
     ).all(name).map(row => row.name);
     expect(columns("analytics_jobs_time")).toEqual(["finished_at", "job_id"]);
     expect(columns("analytics_jobs_pool_finished")).toEqual(["pool_id", "finished_at", "job_id"]);
-    expect(columns("analytics_jobs_build")).toEqual(["source", "build_id", "finished_at", "job_id"]);
+    expect(columns("analytics_jobs_build")).toEqual(["build_id", "finished_at", "job_id"]);
     expect(read("analytics_jobs")).toEqual([{
       job_id: "prior", runner_id: "one", pool_id: "pool-a", region: "DE", started_at: 100, finished_at: 200,
       outcome: "passed", runnable_at: null, size_label: null, source: null, pipeline_name: null, pipeline_slug: null,

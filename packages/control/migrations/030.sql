@@ -15,4 +15,4 @@ DROP INDEX analytics_jobs_time;
 CREATE INDEX analytics_jobs_time ON analytics_jobs (finished_at, job_id);
 DROP INDEX analytics_jobs_pool_finished;
 CREATE INDEX analytics_jobs_pool_finished ON analytics_jobs (pool_id, finished_at, job_id);
-CREATE INDEX analytics_jobs_build ON analytics_jobs (source, build_id, finished_at, job_id) WHERE build_id IS NOT NULL;
+CREATE INDEX analytics_jobs_build ON analytics_jobs (build_id, finished_at, job_id) WHERE build_id IS NOT NULL;
