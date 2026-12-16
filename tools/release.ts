@@ -18,7 +18,8 @@ type TemplateKind = "runner" | "manager";
 
 const webhookKey = "BK_BUNNY_WEBHOOK_SECRET";
 const sessionKeys = ["SESSION_IDLE_TIMEOUT_SECONDS", "SESSION_MAX_LIFETIME_SECONDS"];
-const managerExtensions = ["BK_BUNNY_TRIM_IDLE", "BK_BUNNY_PARALLEL_STARTS", webhookKey, ...sessionKeys];
+const zoneKeys = ["BUNNY_DNS_API_KEY", "BUNNY_DNS_ZONE_ID", "BUNNY_PULLZONE_API_KEY", "BUNNY_PULLZONE_ID"];
+const managerExtensions = [...zoneKeys, "BK_BUNNY_TRIM_IDLE", "BK_BUNNY_PARALLEL_STARTS", webhookKey, ...sessionKeys];
 const environmentKeys = {
   runner: ["BUILDKITE_AGENT_TOKEN", "BUILDKITE_AGENT_QUEUE", "BUILDKITE_AGENT_NAME"],
   manager: [
@@ -35,7 +36,7 @@ const optionalKeys = new Set([...managerExtensions, "BUILDKITE_AGENT_NAME", "BK_
 
 const secretKeys = new Set([
   "BUILDKITE_AGENT_TOKEN", "GITHUB_CLIENT_SECRET", "SESSION_KEY", "SECRETS_KEY",
-  "BUNNY_API_KEY", "BUILDKITE_API_TOKEN", "BUNNY_DATABASE_AUTH_TOKEN", webhookKey,
+  "BUNNY_API_KEY", "BUNNY_DNS_API_KEY", "BUNNY_PULLZONE_API_KEY", "BUILDKITE_API_TOKEN", "BUNNY_DATABASE_AUTH_TOKEN", webhookKey,
 ]);
 
 function validateTemplate(value: unknown, kind: TemplateKind, image?: string) {
@@ -81,12 +82,17 @@ function validateTemplate(value: unknown, kind: TemplateKind, image?: string) {
   const extra = kind === "manager" ? managerExtensions : [];
   const environment = checkedRecord(container.environment, `${kind} environment`, environmentKeys[kind], extra);
   const legacy = image !== undefined && extra.every(key => !Object.hasOwn(environment, key));
-  const optionalInPinned = new Set([webhookKey, ...sessionKeys]);
+  const optionalInPinned = new Set([webhookKey, ...sessionKeys, ...zoneKeys]);
   for (const key of legacy ? environmentKeys[kind] : [...environmentKeys[kind], ...extra]) {
     if (image !== undefined && optionalInPinned.has(key) && !Object.hasOwn(environment, key)) continue;
     const writesSwitch = key === "BK_BUNNY_WRITES";
     const promptFields = writesSwitch ? ["required", "secret", "default"] : ["required", "secret"];
-    const prompt = checkedRecord(environment[key], key, promptFields);
+    const docs = key === "BUNNY_API_KEY";
+    const prompt = checkedRecord(environment[key], key, promptFields, docs ? ["documentation"] : []);
+    if (docs && (image === undefined || prompt.documentation !== undefined) &&
+        prompt.documentation !== "https://github.com/jatmn/MagicKites/blob/main/docs/bunny-api-key.md") {
+      throw new ReleaseError("invalid Bunny permission guide");
+    }
     if (prompt.required !== !optionalKeys.has(key) || prompt.secret !== secretKeys.has(key)) {
       throw new ReleaseError(`invalid environment prompt for ${key}`);
     }

@@ -151,6 +151,7 @@ async function fixture(options: {
     },
     bunny: {
       getOverview: async (appId) => (calls.overview++, providers.overview(appId)),
+      checkKeyScopes: async () => [],
       listApps: async () => created.map((app) => ({ ...app })),
       getApp: async () => { throw new ProviderError("not-found"); },
       getCharts: async () => providers.charts(),
@@ -4785,6 +4786,80 @@ test("GET /v1/fleet includes each pool's scalingMode and effectiveOperatingMaxim
   expect(fleet.pools).toContainEqual(expect.objectContaining({
     id: "pool-b", scalingMode: null, effectiveOperatingMaximum: 0,
   }));
+});
+
+test("Bunny scope checks isolate keys and refresh every time, but warn only on changes or recurrence", async () => {
+  const events: Array<{ event: string; detail?: Record<string, string | number> }> = [];
+  const f = await fixture({ grants: "1234:admin:*", log: (event, detail) => events.push({ event, detail }) });
+  f.parts.config.bunnyZones = {
+    dns: { accessKey: "fixture-dns", zoneId: "1" }, pull: { accessKey: "fixture-pull", zoneId: "2" },
+  };
+  const calls: string[] = [];
+  let scoped = false;
+  let pullDenied = false;
+  const client = new BunnyClient({
+    accessKey: "fixture-manager",
+    fetch: async (url, init) => {
+      const key = new Headers(init.headers).get("AccessKey");
+      calls.push(`${init.method} ${key} ${url.pathname}`);
+      const allowed = (!pullDenied && url.pathname === "/pullzone/2") || (scoped
+        ? url.pathname === "/dnszone/1"
+        : url.pathname === "/pullzone" || key === "fixture-dns" && url.pathname === "/mc/apps");
+      return Response.json({ body: "fixture-private" }, { status: allowed ? 200 : 403 });
+    },
+  });
+  f.parts.bunny.checkKeyScopes = client.checkKeyScopes.bind(client);
+  await f.checkInventoryAtStartup();
+  expect(calls.sort()).toEqual([
+    "GET fixture-dns /dnszone/1", "GET fixture-dns /mc/apps",
+    "GET fixture-manager /dnszone", "GET fixture-manager /pullzone",
+    "GET fixture-pull /mc/apps", "GET fixture-pull /pullzone/2",
+  ]);
+  expect(events).toContainEqual(expect.objectContaining({
+    event: "bunny-permissions-over-broad",
+    detail: expect.objectContaining({
+      checks: "listPullZones,dnsApps", message: expect.stringContaining("BUNNY_API_KEY, BUNNY_DNS_API_KEY"),
+    }),
+  }));
+  await f.lease.step();
+  const headers = { Cookie: await signIn(f.send) };
+  const policy = async (refresh = "") => (await (await f.send("/v1/policies/fleet" + refresh, { headers })).json()).bunnyPermissions;
+  const initial = await policy();
+  expect(initial.missingPermissions).toEqual(["DnsZone.Read"]);
+  expect(initial.checks.slice(4)).toMatchObject([
+    { id: "listDnsZones", status: "ok" }, { id: "listPullZones", status: "over-broad" },
+    { id: "getDnsZone", status: "missing-permission" }, { id: "dnsApps", status: "over-broad" },
+    { id: "getPullZone", status: "ok" }, { id: "pullApps", status: "ok" },
+  ]);
+  expect(JSON.stringify([initial, events])).not.toContain("fixture-");
+  const breadthWarnings = () => events.filter(e => e.event === "bunny-permissions-over-broad");
+  await policy("?checkPermissions=1");
+  expect(breadthWarnings()).toHaveLength(1);
+  const zoneGuide = "docs/bunny-api-key.md#optional-custom-domain-keys";
+  expect(events).toContainEqual({
+    event: "bunny-permissions-missing",
+    detail: { level: "warn", missing: "DnsZone.Read", runbook: zoneGuide, message: expect.stringContaining("BUNNY_DNS_API_KEY") },
+  });
+  scoped = true;
+  const fixed = await policy("?checkPermissions=1");
+  expect(fixed.missingPermissions).toEqual([]);
+  expect(fixed.checks.slice(4).map((c: { status: string }) => c.status)).toEqual(Array(6).fill("ok"));
+  pullDenied = true;
+  expect((await policy("?checkPermissions=1")).missingPermissions).toEqual(["PullZone.Read"]);
+  expect(events).toContainEqual({
+    event: "bunny-permissions-missing",
+    detail: { level: "warn", missing: "PullZone.Read", runbook: zoneGuide, message: expect.stringContaining("BUNNY_PULLZONE_API_KEY") },
+  });
+  pullDenied = false;
+  scoped = false;
+  expect((await policy("?checkPermissions=1")).missingPermissions).toEqual(["DnsZone.Read"]);
+  expect(breadthWarnings()).toHaveLength(2);
+  const global = new BunnyClient({ accessKey: "fixture-manager", fetch: async () => new Response(null, { status: 200 }) });
+  f.parts.bunny.checkKeyScopes = global.checkKeyScopes.bind(global);
+  const all = await policy("?checkPermissions=1");
+  expect(breadthWarnings()).toHaveLength(3);
+  expect(breadthWarnings().at(-1)?.detail?.message).toContain("BUNNY_API_KEY, BUNNY_DNS_API_KEY, BUNNY_PULLZONE_API_KEY");
+  expect(JSON.stringify([all, events])).not.toContain("fixture-");
 });
 
 test("startup Bunny permission probe logs missing Statistics with runbook, exposes Settings health check, alerts installation viewers, and clears after re-check", async () => {

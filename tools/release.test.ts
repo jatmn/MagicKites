@@ -105,6 +105,12 @@ test("generates both digest-pinned templates from the tagged commit and verifies
     expect(manager.containers[0].image).toBe(runnerManifest.repository + "-manager@" + managerMetadata.managerDigest);
     expect(manager.endpoints).toEqual([{ kind: "cdn", container: "manager", port: 3000 }]);
     expect(manager.containers[0].environment.BK_BUNNY_WRITES.default).toBe("off");
+    const environment = manager.containers[0].environment;
+    expect(environment.BUNNY_API_KEY.documentation).toContain("/docs/bunny-api-key.md");
+    for (const key of ["BUNNY_DNS_API_KEY", "BUNNY_PULLZONE_API_KEY"]) {
+      expect(environment[key]).toEqual({ required: false, secret: true });
+      expect(runner.containers[0].environment[key]).toBeUndefined();
+    }
     expect(manager.containers[0].environment.BK_BUNNY_WEBHOOK_SECRET).toEqual({ required: false, secret: true });
     for (const key of ["BK_BUNNY_TRIM_IDLE", "BK_BUNNY_PARALLEL_STARTS", "SESSION_IDLE_TIMEOUT_SECONDS", "SESSION_MAX_LIFETIME_SECONDS"]) {
       expect(manager.containers[0].environment[key]).toEqual({ required: false, secret: false });
@@ -127,7 +133,12 @@ test("generates both digest-pinned templates from the tagged commit and verifies
     const sumsPath = join(directory, "assets/SHA256SUMS");
     const sums = await readFile(sumsPath, "utf8");
     const sha = (content: string) => createHash("sha256").update(content).digest("hex");
-    delete manager.containers[0].environment.BK_BUNNY_WEBHOOK_SECRET;
+    delete environment.BK_BUNNY_WEBHOOK_SECRET;
+    delete environment.BUNNY_API_KEY.documentation;
+    delete environment.BUNNY_DNS_API_KEY;
+    delete environment.BUNNY_DNS_ZONE_ID;
+    delete environment.BUNNY_PULLZONE_API_KEY;
+    delete environment.BUNNY_PULLZONE_ID;
     const previous = JSON.stringify(manager);
     await writeFile(managerPath, previous);
     await writeFile(sumsPath, sums.replace(sha(safeManagerTemplate), sha(previous)));

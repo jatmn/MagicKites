@@ -56,6 +56,8 @@ interface ReadOptions {
   headers: HeadersInit;
   signal?: AbortSignal;
   successStatus?: number;
+  /** Status-only permission probes must not parse sensitive or unbounded response bodies. */
+  discardBody?: boolean;
   getRateLimitDelayMs?: (headers: Headers) => number | undefined;
   /** Low-priority reads may leave retries to the caller's collection schedule. */
   retry?: boolean;
@@ -179,7 +181,9 @@ export async function readProviderResponse(options: ReadOptions): Promise<{ data
         signal,
       });
       if (options.successStatus === undefined ? response.ok : response.status === options.successStatus) {
-        const data: unknown = await response.json();
+        const data: unknown = options.discardBody
+          ? await drainBody(response, maxErrorBodyBytes, signal)
+          : await response.json();
         if (options.signal?.aborted) break;
         return { data, headers: response.headers };
       }

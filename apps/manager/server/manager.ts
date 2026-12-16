@@ -58,11 +58,11 @@ export interface ManagerParts {
     "writesEnabled" | "buildkiteOrg" | "verified"> &
     Partial<Pick<ManagerConfig,
       "releaseRepository" | "releaseChannel" | "managerRelease" | "releaseRegistryId" |
-      "runnerImageVariants" |
+      "runnerImageVariants" | "bunnyZones" |
       "parallelStarts" | "maxReplicasPerAppPerRegion" | "trimIdleRunners" | "poolArchiveEnabled" |
       "sessionIdleTimeoutSeconds" | "sessionMaxLifetimeSeconds">>;
   store: SessionStore & LeaseStore & FleetSources["store"] & OperationRoutesOptions["store"];
-  bunny: FleetSources["bunny"] & EngineDependencies["bunny"] & Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "getCharts" | "getSummary" | "getLogs"> &
+  bunny: FleetSources["bunny"] & EngineDependencies["bunny"] & Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "getCharts" | "getSummary" | "getLogs" | "checkKeyScopes"> &
     Partial<Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "listRegistries" | "listRegions" | "listImageRepositories" | "listImageTags" | "resolveImageDigest" | "getPodLimits">>;
   buildkite: FleetSources["buildkite"] & EngineDependencies["buildkite"] &
     Pick<import("../../../packages/providers/buildkite.ts").BuildkiteReadClient, "preflightAgentToken"> &
@@ -397,6 +397,7 @@ export function createManager(parts: ManagerParts) {
   let permissionProbeInFlight: Promise<BunnyPermissionsReport> | null = null;
   const checkVersions: Record<BunnyPermissionCheckId, number> = {
     listApps: 0, getApp: 0, getCharts: 0, getSummary: 0,
+    listDnsZones: 0, listPullZones: 0, getDnsZone: 0, dnsApps: 0, getPullZone: 0, pullApps: 0,
   };
 
   function defaultPermissionChecks(): BunnyPermissionCheck[] {
@@ -409,14 +410,20 @@ export function createManager(parts: ManagerParts) {
     ];
   }
 
-  function logMissingBunnyPermissions(missing: readonly string[]) {
-    if (missing.length === 0) return;
-    parts.log?.("bunny-permissions-missing", {
-      level: "warn",
-      missing: missing.join(","),
-      runbook: bunnyRotationRunbookPath,
-      message: `Bunny API key is missing Magic Containers ${missing.join(", ")} permission. Rotate the scoped key: ${bunnyRotationRunbookPath}`,
-    });
+  function logMissingBunnyPermissions(missing: BunnyPermissionsReport["missingPermissions"]) {
+    const zoneGuide = "docs/bunny-api-key.md#optional-custom-domain-keys";
+    function warn(key: string, permissions: readonly string[], runbook: string) {
+      parts.log?.("bunny-permissions-missing", {
+        level: "warn",
+        missing: permissions.join(","),
+        runbook,
+        message: `${key} is missing ${permissions.join(", ")}. Check the resource selection and permissions. See ${runbook}`,
+      });
+    }
+    const manager = missing.filter(p => p === "Read" || p === "Statistics");
+    if (manager.length) warn("BUNNY_API_KEY", manager, bunnyRotationRunbookPath);
+    if (missing.includes("DnsZone.Read")) warn("BUNNY_DNS_API_KEY", ["DnsZone.Read"], zoneGuide);
+    if (missing.includes("PullZone.Read")) warn("BUNNY_PULLZONE_API_KEY", ["PullZone.Read"], zoneGuide);
   }
 
   function updatePermissionFromLive(
@@ -637,7 +644,8 @@ export function createManager(parts: ManagerParts) {
         getApp: (appId, signal) => parts.bunny.getApp(appId, signal),
         getCharts: (appId, query, signal) => parts.bunny.getCharts(appId, query, signal),
         getSummary: (appId, signal) => parts.bunny.getSummary(appId, signal),
-      }, { preferredAppId, now, signal: options.signal });
+        checkKeyScopes: (zones, signal) => parts.bunny.checkKeyScopes(zones, signal),
+      }, { preferredAppId, now, signal: options.signal, zones: config.bunnyZones });
 
       const listCheck = report.checks.find((check) => check.id === "listApps");
       if (listCheck && listCheck.status !== "ok" && listCheck.failure) {
@@ -667,6 +675,19 @@ export function createManager(parts: ManagerParts) {
         checks: mergedChecks,
         missingPermissions: missing,
       };
+      const excessiveIds = (checks: readonly BunnyPermissionCheck[]) =>
+        checks.filter(check => check.status === "over-broad").map(check => check.id).join(",");
+      const excessive = excessiveIds(mergedChecks);
+      if (excessive && excessive !== excessiveIds(bunnyPermissions?.checks ?? [])) {
+        const names = new Set(mergedChecks.flatMap(check =>
+          check.status === "over-broad" && check.keyName ? [check.keyName] : []));
+        parts.log?.("bunny-permissions-over-broad", {
+          level: "warn",
+          checks: excessive,
+          runbook: "docs/bunny-api-key.md",
+          message: "Bunny key is broader than MagicKites needs." + (names.size ? ` Check ${[...names].join(", ")}.` : ""),
+        });
+      }
       bunnyPermissions = next;
       if (!missing.includes("Statistics")) {
         loop.clearStatisticsForbidden();
@@ -677,13 +698,13 @@ export function createManager(parts: ManagerParts) {
       invalidateActivity();
       return next;
     })();
-    if (!options.isStartup) {
-      permissionProbeInFlight = probe.finally(() => {
-        if (permissionProbeInFlight === probe) permissionProbeInFlight = null;
-      });
-      return permissionProbeInFlight;
+    if (options.isStartup) return probe;
+    permissionProbeInFlight = probe;
+    try {
+      return await probe;
+    } finally {
+      permissionProbeInFlight = null;
     }
-    return probe;
   }
 
   async function checkInventoryAtStartup(): Promise<void> {

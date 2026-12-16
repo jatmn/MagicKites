@@ -622,6 +622,38 @@ test("BunnyPermissionsHealth renders all checks, warning banner with runbook lin
   expect(missingHtml).toContain("Re-check permissions");
   expect(missingHtml.toLowerCase()).not.toContain("ceiling");
 
+  const zoneOnly = renderToStaticMarkup(<BunnyPermissionsHealth report={{
+    ...missingStats, checks: [], missingPermissions: ["DnsZone.Read", "PullZone.Read"],
+  }} />);
+  expect(zoneOnly).toContain("BUNNY_DNS_API_KEY");
+  expect(zoneOnly).toContain("BUNNY_PULLZONE_API_KEY");
+  expect(zoneOnly).toContain("docs/bunny-api-key.md#optional-custom-domain-keys");
+  expect(zoneOnly).not.toContain("Replace the Bunny API key");
+  const mixed = renderToStaticMarkup(<BunnyPermissionsHealth report={{
+    ...missingStats, missingPermissions: ["Statistics", "PullZone.Read"],
+  }} />);
+  expect(mixed).toContain("BUNNY_API_KEY");
+  expect(mixed).toContain("BUNNY_PULLZONE_API_KEY");
+  expect(mixed).not.toContain("BUNNY_DNS_API_KEY");
+  expect(mixed).toContain(bunnyKeyRotationRunbookUrl);
+  expect(mixed).toContain("docs/bunny-api-key.md#optional-custom-domain-keys");
+
+  const tooBroad = renderToStaticMarkup(<BunnyPermissionsHealth report={{
+    ...missingStats, missingPermissions: [], checks: [
+      { id: "listDnsZones", label: "Manager key · DNS zones", permission: "No access", status: "over-broad", keyName: "BUNNY_API_KEY" },
+      { id: "listPullZones", label: "Manager key · pull zones", permission: "No access", status: "over-broad", keyName: "BUNNY_API_KEY" },
+      { id: "dnsApps", label: "DNS key · apps", permission: "No access", status: "over-broad", keyName: "BUNNY_DNS_API_KEY" },
+      { id: "pullApps", label: "Pull key · apps", permission: "No access", status: "over-broad", keyName: "BUNNY_PULLZONE_API_KEY" },
+      { id: "getDnsZone", label: "DNS key · selected zone", permission: "DnsZone.Read", status: "ok" },
+    ],
+  }} />);
+  expect(tooBroad).toContain("Bunny key is broader than MagicKites needs");
+  expect(tooBroad).toContain("/docs/bunny-api-key.md");
+  expect(tooBroad).toContain("BUNNY_API_KEY, BUNNY_DNS_API_KEY, BUNNY_PULLZONE_API_KEY");
+  expect(tooBroad.match(/BUNNY_API_KEY/g)).toHaveLength(1);
+  expect(tooBroad).toContain("DNS key · selected zone");
+  expect(tooBroad).not.toContain("All checked permissions OK");
+
   const zeroApp: BunnyPermissionsReportView = {
     checkedAt: 1_800_000_000_000,
     probedAppId: null,

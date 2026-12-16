@@ -167,3 +167,18 @@ test("parses optional BK_BUNNY_VARIANT_IMAGES_JSON and rejects invalid variant m
     expect(error.message).not.toContain(bad);
   }
 });
+
+test("optional Bunny zone keys require distinct secrets and matching zone IDs", () => {
+  const dns = { BUNNY_DNS_API_KEY: "fixture-dns", BUNNY_DNS_ZONE_ID: "1" };
+  const pull = { BUNNY_PULLZONE_API_KEY: "fixture-pull", BUNNY_PULLZONE_ID: "2" };
+  expect(readConfig({ ...environment, ...dns, ...pull }).bunnyZones).toEqual({
+    dns: { accessKey: "fixture-dns", zoneId: "1" }, pull: { accessKey: "fixture-pull", zoneId: "2" },
+  });
+  for (const overrides of [
+    { BUNNY_DNS_API_KEY: dns.BUNNY_DNS_API_KEY }, { BUNNY_PULLZONE_ID: pull.BUNNY_PULLZONE_ID },
+    { ...dns, BUNNY_DNS_ZONE_ID: "../mc/apps" }, { ...pull, BUNNY_PULLZONE_API_KEY: environment.BUNNY_API_KEY },
+    { ...pull, ...dns, BUNNY_PULLZONE_API_KEY: dns.BUNNY_DNS_API_KEY },
+  ]) {
+    expect(failure(overrides).message).not.toContain("fixture");
+  }
+});
