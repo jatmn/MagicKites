@@ -269,6 +269,16 @@ test("statuses and actions use distinct hue families in both light and dark them
   }
 });
 
+test.each([".icon-button", "#shortcuts-trigger", ".pool-power-switch"])("%s keeps a visible control boundary", (selector) => {
+  const rule = stylesCss.split(selector + " {")[1]?.split("}")[0] ?? "";
+  const border = requireToken(/border:\s*[^;]*var\((--[\w-]+)\)/.exec(rule)?.[1] ?? "");
+  for (const mode of ["light", "dark"] as const) {
+    for (const surface of ["--page", "--paper", "--surface"]) {
+      expect(contrastRatio(border[mode], requireToken(surface)[mode])).toBeGreaterThanOrEqual(3);
+    }
+  }
+});
+
 test("sidebar, theme picker, pills, and layout rules use theme tokens instead of hard-coded colors", () => {
   const stripCommentsAndCustomProps = (css: string) =>
     css
