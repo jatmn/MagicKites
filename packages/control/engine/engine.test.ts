@@ -6262,6 +6262,62 @@ test("engine provisions packed multi-container runner apps with replicas, enforc
   ]);
 });
 
+test("the control loop promotes a packed app that registers every agent after its registration timeout", async () => {
+  const f = await fixture({ quota: 10, fleetCeiling: 20, poolCeiling: 10 });
+  const [pool] = f.store.listPools(["pool-a"]);
+  if (!pool) throw new Error("pool-a is missing");
+  expect(
+    await setEmptyPoolConfiguration(f.store, {
+      poolId: "pool-a",
+      revision: pool.revision,
+      actor: "fixture-actor",
+      now: f.now,
+      runnerResources: {
+        limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
+        overrides: [],
+      },
+    }),
+  ).toBe("saved");
+  f.deps.readPodCeiling = async () => defaultPodResourceCeiling;
+  f.deps.readPodPackingLimits = async () =>
+    podPackingLimitsFromCeiling(defaultPodResourceCeiling, 10);
+  const id = await f.submit("pool-a", "scale", {
+    runners: 3,
+    packing: [
+      { appIndex: 1, role: "primary", containersPerPod: 3, replicas: 1 },
+    ],
+  });
+  expect((await advance(f.deps, id)).outcome).toBe("created");
+  const appId = f.runners()[0]?.appId;
+  if (!appId) throw new Error("the packed app was not recorded");
+  const register = (i: number) =>
+    f.registrations.push({
+      id: `agent-${i}`,
+      graphqlId: `gql-${i}`,
+      name: `pool-a-01-c${i}`,
+      queue: "queue-pool-a",
+      connectionState: "connected",
+      jobId: null,
+      lastJobFinishedAt: null,
+      bunnyAppId: appId,
+      bunnyPodId: "pod-1",
+      bunnyRegion: "DE",
+      runnerRelease: "0.2.0",
+    });
+  register(1);
+  f.advanceTime(15 * 60_000);
+  expect((await advance(f.deps, id)).outcome).toBe("registration-timeout");
+
+  const loop = { ...f.deps, store: f.store };
+  register(2);
+  await runPass(loop);
+  expect(f.runners().map(({ state }) => state)).toEqual(["starting"]);
+
+  register(3);
+  await runPass(loop);
+  expect(f.runners().map(({ state }) => state)).toEqual(["ready"]);
+});
+
 test("replace-runner completes cleanly on a packed multi-container app without stalling on replacement-preflight-unknown", async () => {
   const f = await fixture({ quota: 10, fleetCeiling: 20, poolCeiling: 10 });
   expect(

@@ -1281,7 +1281,7 @@
         "bare-placeholder": 1,
         "missing-page-header": 1,
         "raw-control:button": 1,
-        "raw-paragraph": 13,
+        "raw-paragraph": 12,
         "raw-text-child": 7
       },
       "apps/web/pool-routing.tsx": {
