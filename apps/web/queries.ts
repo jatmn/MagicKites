@@ -56,8 +56,8 @@ export async function parseErrorBody(response: Response): Promise<{ error?: stri
     if (!body || typeof body !== "object" || Array.isArray(body)) return {};
     const record = body as Record<string, unknown>;
     return {
-      error: typeof record.error === "string" ? record.error : undefined,
-      reason: typeof record.reason === "string" ? record.reason : undefined,
+      ...(typeof record.error === "string" ? { error: record.error } : {}),
+      ...(typeof record.reason === "string" ? { reason: record.reason } : {}),
     };
   } catch {
     return {};

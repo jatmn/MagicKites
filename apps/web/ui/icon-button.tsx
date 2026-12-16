@@ -16,29 +16,31 @@ export interface IconButtonProps {
   /** Accessible name announced by screen readers (`aria-label`). */
   label: string;
   /** Hover tooltip (`title`). Defaults to `label` so every icon button always has a tooltip. */
-  tooltip?: string;
-  tone?: IconButtonTone;
-  size?: IconButtonSize;
-  disabled?: boolean;
-  busy?: boolean;
-  pressed?: boolean;
-  expanded?: boolean;
-  controls?: string;
-  hasPopup?: ComponentProps<"button">["aria-haspopup"];
-  href?: string;
-  external?: boolean;
-  type?: "button" | "submit" | "reset";
-  id?: string;
-  hidden?: boolean;
-  autoFocus?: boolean;
-  tabIndex?: number;
-  className?: string;
+  tooltip?: string | undefined;
+  tone?: IconButtonTone | undefined;
+  size?: IconButtonSize | undefined;
+  disabled?: boolean | undefined;
+  busy?: boolean | undefined;
+  pressed?: boolean | undefined;
+  expanded?: boolean | undefined;
+  controls?: string | undefined;
+  hasPopup?: ComponentProps<"button">["aria-haspopup"] | undefined;
+  href?: string | undefined;
+  external?: boolean | undefined;
+  type?: "button" | "submit" | "reset" | undefined;
+  id?: string | undefined;
+  hidden?: boolean | undefined;
+  autoFocus?: boolean | undefined;
+  tabIndex?: number | undefined;
+  className?: string | undefined;
   /** Optional compact numeric indicator (e.g., active filter count). */
-  badge?: ReactNode;
-  "data-dialog-dismiss"?: string;
-  onClick?: MouseEventHandler<HTMLButtonElement | HTMLAnchorElement>;
-  onMouseDown?: MouseEventHandler<HTMLButtonElement | HTMLAnchorElement>;
-  buttonRef?: Ref<HTMLButtonElement>;
+  badge?: ReactNode | undefined;
+  "data-dialog-dismiss"?: string | undefined;
+  onClick?:
+    MouseEventHandler<HTMLButtonElement | HTMLAnchorElement> | undefined;
+  onMouseDown?:
+    MouseEventHandler<HTMLButtonElement | HTMLAnchorElement> | undefined;
+  buttonRef?: Ref<HTMLButtonElement> | undefined;
 }
 
 /** Compact accessible icon button (or icon link) with crisp inline SVG, aria-label, and tooltip. */

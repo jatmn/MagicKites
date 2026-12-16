@@ -10,6 +10,11 @@ export const PULLFROG_VERSION = '0.1.138';
 // Action inputs become individual environment strings. Stay comfortably below
 // Linux's per-string exec limit, including JSON escaping and multibyte text.
 const MAX_PAYLOAD_BYTES = 64 * 1024;
+/**
+ * @param {string | undefined} eventName
+ * @param {string | undefined} actor
+ * @param {any} event
+ */
 export function isOwnerCommand(eventName, actor, event) {
   if (eventName !== 'issue_comment' || event?.action !== 'created') return false;
   if (actor !== 'jatmn' || event?.sender?.id !== OWNER_ID) return false;
@@ -17,14 +22,20 @@ export function isOwnerCommand(eventName, actor, event) {
   if (event?.comment?.user?.id !== OWNER_ID) return false;
 
   const body = event.comment.body;
-  if (typeof body !== 'string') return false;
-  const firstLine = body.split(/\r?\n/, 1)[0];
+  if (typeof body !== "string") return false;
+  const firstLine = body.split(/\r?\n/, 1)[0] ?? "";
   const command = /^ {0,3}@pullfrog[ \t]+([^\r\n]+)$/i.exec(firstLine);
-  if (command === null) return false;
+  if (command === null || command[1] === undefined) return false;
   const instruction = command[1].replace(/\p{Default_Ignorable_Code_Point}/gu, '').trimStart();
   return /^[\p{L}\p{N}]/u.test(instruction);
 }
 
+/**
+ * @param {string | undefined} eventName
+ * @param {string | undefined} actor
+ * @param {any} event
+ * @param {string | undefined} [eventPath]
+ */
 export function ownerCommandPayload(eventName, actor, event, eventPath) {
   if (!isOwnerCommand(eventName, actor, event)) return undefined;
   const issueNumber = event.issue?.number;
@@ -75,6 +86,10 @@ const REVIEW_TRIGGERS = new Set([
   'pull_request_synchronize',
 ]);
 
+/**
+ * @param {any} payload
+ * @param {{ apiUrl: string | undefined; repository: string | undefined; token: string | undefined }} config
+ */
 export async function isAuthorizedReview(payload, { apiUrl, repository, token }) {
   const event = payload?.event;
   if (payload?.['~pullfrog'] !== true || event?.is_pr !== true ||
@@ -102,20 +117,34 @@ export async function isAuthorizedReview(payload, { apiUrl, repository, token })
       await response.body?.cancel();
     } catch (error) {
       lastError = error;
-      if (!(error instanceof TypeError || error?.name === 'TimeoutError' || error?.name === 'AbortError')) break;
+      const errorName =
+        error instanceof Error ||
+        (typeof error === "object" && error !== null && "name" in error)
+          ? /** @type {{ name?: unknown }} */ (error).name
+          : undefined;
+      if (!(
+        error instanceof TypeError ||
+        errorName === "TimeoutError" ||
+        errorName === "AbortError"
+      ))
+        break;
     }
   }
   throw new Error(`Could not verify PR #${event.issue_number} author.`, { cause: lastError });
 }
 
 async function reviewMain() {
-  const authorized = await isAuthorizedReview(JSON.parse(process.env.PULLFROG_PROMPT), {
+  const prompt = process.env.PULLFROG_PROMPT;
+  if (!prompt) throw new Error("Missing PULLFROG_PROMPT");
+  const authorized = await isAuthorizedReview(JSON.parse(prompt), {
     apiUrl: process.env.GITHUB_API_URL,
     repository: process.env.GITHUB_REPOSITORY,
     token: process.env.GH_TOKEN,
   });
   if (authorized) {
-    appendFileSync(process.env.GITHUB_OUTPUT, 'authorized=true\n');
+    const outputPath = process.env.GITHUB_OUTPUT;
+    if (!outputPath) throw new Error("Missing GITHUB_OUTPUT");
+    appendFileSync(outputPath, "authorized=true\n");
   } else {
     console.log('Skipping automatic review. The dispatch must target an owner-authored PR.');
   }
@@ -128,10 +157,22 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   }
   if (process.env.GITHUB_RUN_ATTEMPT !== '1' ||
       process.env.GITHUB_TRIGGERING_ACTOR !== 'jatmn') process.exit(0);
-  const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
-  const payload = ownerCommandPayload(process.env.GITHUB_EVENT_NAME, process.env.GITHUB_ACTOR, event, process.env.GITHUB_EVENT_PATH);
+  const eventPath = process.env.GITHUB_EVENT_PATH;
+  if (!eventPath) process.exit(1);
+  const event = JSON.parse(readFileSync(eventPath, "utf8"));
+  const payload = ownerCommandPayload(
+    process.env.GITHUB_EVENT_NAME,
+    process.env.GITHUB_ACTOR,
+    event,
+    eventPath,
+  );
   if (payload) {
+    const outputPath = process.env.GITHUB_OUTPUT;
+    if (!outputPath) process.exit(1);
     // JSON.stringify escapes newlines in owner text so it cannot add output keys.
-    appendFileSync(process.env.GITHUB_OUTPUT, `payload=${JSON.stringify(payload)}\nauthorized=true\n`);
+    appendFileSync(
+      outputPath,
+      `payload=${JSON.stringify(payload)}\nauthorized=true\n`,
+    );
   }
 }

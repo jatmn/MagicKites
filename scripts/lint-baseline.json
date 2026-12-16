@@ -1,0 +1,1179 @@
+{
+  "formatScope": "changed-lines",
+  "oxlint": {
+    "apps/manager/auth/github.test.ts": {
+      "eslint(no-await-in-loop)": 17,
+      "eslint(no-shadow)": 3,
+      "typescript(no-non-null-assertion)": 21
+    },
+    "apps/manager/auth/github.ts": {
+      "typescript(no-non-null-assertion)": 2
+    },
+    "apps/manager/auth/grants.test.ts": {
+      "typescript(no-non-null-assertion)": 5
+    },
+    "apps/manager/auth/grants.ts": {
+      "eslint(no-control-regex)": 1,
+      "typescript(no-non-null-assertion)": 2
+    },
+    "apps/manager/fleet/activity-model.test.ts": {
+      "typescript(no-non-null-assertion)": 12,
+      "unicorn(consistent-function-scoping)": 1
+    },
+    "apps/manager/fleet/fleet-model.test.ts": {
+      "typescript(no-non-null-assertion)": 89,
+      "unicorn(consistent-function-scoping)": 1,
+      "unicorn(prefer-array-find)": 1
+    },
+    "apps/manager/fleet/maintenance-preview.ts": {
+      "unicorn(no-array-sort)": 1
+    },
+    "apps/manager/fleet/releases-model.test.ts": {
+      "typescript(no-non-null-assertion)": 3
+    },
+    "apps/manager/fleet/routes.test.ts": {
+      "eslint(no-await-in-loop)": 2,
+      "eslint(no-shadow)": 1
+    },
+    "apps/manager/fleet/routes.ts": {
+      "eslint(no-control-regex)": 1,
+      "eslint(no-shadow)": 1,
+      "typescript(no-non-null-assertion)": 1
+    },
+    "apps/manager/fleet/settings-model.test.ts": {
+      "unicorn(consistent-function-scoping)": 1
+    },
+    "apps/manager/server/access.ts": {
+      "eslint(no-shadow)": 1,
+      "typescript(no-non-null-assertion)": 5,
+      "unicorn(consistent-function-scoping)": 1
+    },
+    "apps/manager/server/activity.test.ts": {
+      "eslint(no-await-in-loop)": 1,
+      "typescript(no-non-null-assertion)": 6,
+      "unicorn(no-array-reverse)": 1
+    },
+    "apps/manager/server/activity.ts": {
+      "oxc(no-map-spread)": 1,
+      "typescript(no-non-null-assertion)": 4,
+      "unicorn(no-array-sort)": 11
+    },
+    "apps/manager/server/analytics-live.ts": {
+      "typescript(no-non-null-assertion)": 5,
+      "unicorn(prefer-set-has)": 1
+    },
+    "apps/manager/server/analytics.test.ts": {
+      "eslint(no-await-in-loop)": 10,
+      "eslint(no-shadow)": 5,
+      "typescript(no-non-null-assertion)": 112,
+      "unicorn(no-array-fill-with-reference-type)": 1,
+      "unicorn(no-array-sort)": 1
+    },
+    "apps/manager/server/analytics.ts": {
+      "eslint(no-control-regex)": 1,
+      "typescript(no-non-null-assertion)": 17,
+      "unicorn(no-array-sort)": 1
+    },
+    "apps/manager/server/app.test.ts": {
+      "eslint(no-await-in-loop)": 3,
+      "typescript(no-non-null-assertion)": 1,
+      "unicorn(consistent-function-scoping)": 2
+    },
+    "apps/manager/server/app.ts": {
+      "eslint(no-await-in-loop)": 3,
+      "typescript(no-non-null-assertion)": 4
+    },
+    "apps/manager/server/budgets.test.ts": {
+      "typescript(no-non-null-assertion)": 1
+    },
+    "apps/manager/server/budgets.ts": {
+      "typescript(no-non-null-assertion)": 4,
+      "unicorn(consistent-function-scoping)": 1
+    },
+    "apps/manager/server/config.ts": {
+      "eslint(no-shadow)": 3
+    },
+    "apps/manager/server/github-app.ts": {
+      "eslint(no-await-in-loop)": 11,
+      "eslint(preserve-caught-error)": 1,
+      "typescript(no-non-null-assertion)": 13,
+      "unicorn(consistent-function-scoping)": 1
+    },
+    "apps/manager/server/github-reconcile.ts": {
+      "eslint(no-await-in-loop)": 6,
+      "eslint(no-shadow)": 1,
+      "typescript(no-non-null-assertion)": 8
+    },
+    "apps/manager/server/jobs.test.ts": {
+      "eslint(no-await-in-loop)": 10,
+      "oxc(no-map-spread)": 2,
+      "typescript(no-non-null-assertion)": 9,
+      "unicorn(no-array-fill-with-reference-type)": 1,
+      "unicorn(no-array-reverse)": 1
+    },
+    "apps/manager/server/jobs.ts": {
+      "eslint(no-await-in-loop)": 4,
+      "eslint(no-control-regex)": 1,
+      "oxc(no-map-spread)": 1,
+      "typescript(no-non-null-assertion)": 6,
+      "unicorn(consistent-function-scoping)": 4,
+      "unicorn(no-array-sort)": 1,
+      "unicorn(no-useless-spread)": 1
+    },
+    "apps/manager/server/lease-pump.test.ts": {
+      "unicorn(consistent-function-scoping)": 1
+    },
+    "apps/manager/server/loop.test.ts": {
+      "unicorn(consistent-function-scoping)": 1
+    },
+    "apps/manager/server/main.ts": {
+      "eslint(no-shadow)": 1
+    },
+    "apps/manager/server/manager.test.ts": {
+      "eslint(no-await-in-loop)": 117,
+      "eslint(no-shadow)": 11,
+      "typescript(no-explicit-any)": 2,
+      "typescript(no-non-null-assertion)": 123,
+      "unicorn(consistent-function-scoping)": 5,
+      "unicorn(no-array-fill-with-reference-type)": 4,
+      "unicorn(no-array-reverse)": 2,
+      "unicorn(no-array-sort)": 11,
+      "unicorn(prefer-set-has)": 1
+    },
+    "apps/manager/server/manager.ts": {
+      "eslint(no-shadow)": 1,
+      "oxc(no-map-spread)": 1,
+      "typescript(no-non-null-assertion)": 11,
+      "unicorn(consistent-function-scoping)": 7
+    },
+    "apps/manager/server/metrics.test.ts": {
+      "eslint(no-await-in-loop)": 1,
+      "typescript(no-non-null-assertion)": 26,
+      "unicorn(no-array-reverse)": 1
+    },
+    "apps/manager/server/metrics.ts": {
+      "oxc(no-map-spread)": 2,
+      "typescript(no-non-null-assertion)": 8,
+      "unicorn(no-array-sort)": 1
+    },
+    "apps/manager/server/observe.ts": {
+      "eslint(no-await-in-loop)": 2,
+      "eslint(no-shadow)": 3,
+      "oxc(no-map-spread)": 4,
+      "typescript(no-non-null-assertion)": 2,
+      "unicorn(consistent-function-scoping)": 3
+    },
+    "apps/manager/server/operations.ts": {
+      "eslint(no-shadow)": 1,
+      "typescript(no-non-null-assertion)": 16,
+      "unicorn(no-array-sort)": 3
+    },
+    "apps/manager/server/policies.ts": {
+      "typescript(no-non-null-assertion)": 2
+    },
+    "apps/manager/server/pump.ts": {
+      "eslint(no-await-in-loop)": 2
+    },
+    "apps/manager/server/queue-webhook.test.ts": {
+      "eslint(no-await-in-loop)": 2
+    },
+    "apps/manager/server/queue-webhook.ts": {
+      "typescript(no-non-null-assertion)": 5,
+      "unicorn(consistent-function-scoping)": 2
+    },
+    "apps/manager/server/releases.test.ts": {
+      "eslint(no-await-in-loop)": 1,
+      "typescript(no-non-null-assertion)": 1,
+      "unicorn(no-array-reverse)": 1
+    },
+    "apps/manager/server/releases.ts": {
+      "typescript(no-non-null-assertion)": 3
+    },
+    "apps/manager/server/scheduling.test.ts": {
+      "typescript(no-non-null-assertion)": 3,
+      "unicorn(consistent-function-scoping)": 4
+    },
+    "apps/manager/server/stream.test.ts": {
+      "eslint(no-await-in-loop)": 3,
+      "typescript(no-non-null-assertion)": 6
+    },
+    "apps/manager/server/stream.ts": {
+      "typescript(no-non-null-assertion)": 1
+    },
+    "apps/manager/server/telemetry.ts": {
+      "eslint(no-await-in-loop)": 2,
+      "typescript(no-non-null-assertion)": 1,
+      "unicorn(consistent-function-scoping)": 2
+    },
+    "apps/manager/server/usage.test.ts": {
+      "eslint(no-await-in-loop)": 2,
+      "typescript(no-non-null-assertion)": 3,
+      "unicorn(no-array-reverse)": 1,
+      "unicorn(no-array-sort)": 1
+    },
+    "apps/manager/server/work-orders.ts": {
+      "unicorn(consistent-function-scoping)": 2
+    },
+    "apps/web/activity-model.ts": {
+      "typescript(no-non-null-assertion)": 1,
+      "unicorn(prefer-string-starts-ends-with)": 3
+    },
+    "apps/web/activity.tsx": {
+      "eslint(no-shadow)": 1,
+      "jsx-a11y(no-noninteractive-tabindex)": 1,
+      "jsx-a11y(prefer-tag-over-role)": 7,
+      "react(no-array-index-key)": 1,
+      "typescript(no-non-null-assertion)": 4,
+      "unicorn(no-array-sort)": 1
+    },
+    "apps/web/analytics-chart.tsx": {
+      "jsx-a11y(prefer-tag-over-role)": 5,
+      "react-hooks(rules-of-hooks)": 1,
+      "react(exhaustive-effect-dependencies)": 2,
+      "react(set-state-in-effect)": 1,
+      "typescript(no-non-null-assertion)": 10
+    },
+    "apps/web/analytics-labels.test.ts": {
+      "typescript(no-non-null-assertion)": 29
+    },
+    "apps/web/analytics-model.ts": {
+      "oxc(no-map-spread)": 1,
+      "typescript(no-non-null-assertion)": 1
+    },
+    "apps/web/api-usage.test.tsx": {
+      "typescript(no-non-null-assertion)": 1
+    },
+    "apps/web/api-usage.tsx": {
+      "jsx-a11y(no-noninteractive-tabindex)": 1,
+      "jsx-a11y(prefer-tag-over-role)": 2,
+      "typescript(no-non-null-assertion)": 2
+    },
+    "apps/web/build-model.ts": {
+      "typescript(no-non-null-assertion)": 1
+    },
+    "apps/web/build-view.tsx": {
+      "eslint(no-await-in-loop)": 1,
+      "eslint(no-shadow)": 1,
+      "jsx-a11y(no-noninteractive-tabindex)": 1,
+      "jsx-a11y(prefer-tag-over-role)": 5
+    },
+    "apps/web/dashboard-navigation.ts": {
+      "eslint(no-control-regex)": 3,
+      "typescript(no-non-null-assertion)": 1
+    },
+    "apps/web/dashboard-pages.tsx": {
+      "jsx-a11y(prefer-tag-over-role)": 4,
+      "typescript(no-non-null-assertion)": 2,
+      "unicorn(consistent-function-scoping)": 1,
+      "unicorn(no-array-sort)": 1
+    },
+    "apps/web/dashboard-shell.tsx": {
+      "jsx-a11y(prefer-tag-over-role)": 1
+    },
+    "apps/web/dialog-view.test.tsx": {
+      "typescript(no-non-null-assertion)": 1,
+      "unicorn(no-useless-spread)": 1
+    },
+    "apps/web/fleet-capacity.tsx": {
+      "jsx-a11y(prefer-tag-over-role)": 2
+    },
+    "apps/web/fleet-maintenance.tsx": {
+      "jsx-a11y(prefer-tag-over-role)": 1
+    },
+    "apps/web/fleet-model.ts": {
+      "typescript(no-non-null-assertion)": 4,
+      "unicorn(no-array-sort)": 1
+    },
+    "apps/web/fleet-resources.test.tsx": {
+      "typescript(no-non-null-assertion)": 20,
+      "unicorn(no-useless-spread)": 1
+    },
+    "apps/web/fleet-view.tsx": {
+      "eslint(no-shadow)": 3,
+      "jsx-a11y(no-noninteractive-tabindex)": 1,
+      "jsx-a11y(prefer-tag-over-role)": 7,
+      "react-hooks(exhaustive-deps)": 1,
+      "react(exhaustive-effect-dependencies)": 1,
+      "react(hooks)": 2,
+      "typescript(no-non-null-assertion)": 1,
+      "unicorn(consistent-function-scoping)": 3,
+      "unicorn(no-array-sort)": 1
+    },
+    "apps/web/github-app.tsx": {
+      "jsx-a11y(no-noninteractive-tabindex)": 1,
+      "jsx-a11y(prefer-tag-over-role)": 2,
+      "react-hooks(exhaustive-deps)": 1,
+      "react(exhaustive-effect-dependencies)": 1,
+      "react(set-state-in-effect)": 1,
+      "typescript(no-non-null-assertion)": 1
+    },
+    "apps/web/github-holds.tsx": {
+      "jsx-a11y(no-noninteractive-tabindex)": 1,
+      "jsx-a11y(prefer-tag-over-role)": 2
+    },
+    "apps/web/history-model.test.ts": {
+      "typescript(no-non-null-assertion)": 8,
+      "unicorn(consistent-function-scoping)": 1
+    },
+    "apps/web/history.test.tsx": {
+      "react-hooks(rules-of-hooks)": 1,
+      "typescript(no-non-null-assertion)": 8
+    },
+    "apps/web/history.tsx": {
+      "eslint(no-shadow)": 5,
+      "jsx-a11y(no-noninteractive-tabindex)": 4,
+      "jsx-a11y(prefer-tag-over-role)": 11,
+      "oxc(no-map-spread)": 2,
+      "typescript(no-non-null-assertion)": 6,
+      "unicorn(consistent-function-scoping)": 1,
+      "unicorn(no-array-sort)": 1
+    },
+    "apps/web/icon-buttons.test.tsx": {
+      "typescript(no-non-null-assertion)": 17,
+      "unicorn(consistent-function-scoping)": 1
+    },
+    "apps/web/job-history.test.tsx": {
+      "typescript(no-non-null-assertion)": 1
+    },
+    "apps/web/job-history.tsx": {
+      "eslint(no-await-in-loop)": 1,
+      "jsx-a11y(prefer-tag-over-role)": 2,
+      "react(refs)": 2,
+      "unicorn(consistent-function-scoping)": 1
+    },
+    "apps/web/jobs-model.ts": {
+      "typescript(no-non-null-assertion)": 4,
+      "unicorn(no-array-sort)": 1
+    },
+    "apps/web/jobs.test.tsx": {
+      "oxc(no-map-spread)": 1,
+      "typescript(no-non-null-assertion)": 36,
+      "unicorn(consistent-function-scoping)": 2
+    },
+    "apps/web/jobs.tsx": {
+      "jsx-a11y(prefer-tag-over-role)": 4
+    },
+    "apps/web/limits.tsx": {
+      "eslint(no-shadow)": 1,
+      "jsx-a11y(no-noninteractive-tabindex)": 1,
+      "jsx-a11y(prefer-tag-over-role)": 1
+    },
+    "apps/web/main.test.tsx": {
+      "eslint(no-await-in-loop)": 1,
+      "oxc(no-map-spread)": 1,
+      "typescript(no-non-null-assertion)": 68,
+      "unicorn(no-array-reverse)": 5,
+      "unicorn(no-useless-spread)": 1
+    },
+    "apps/web/main.tsx": {
+      "eslint(no-shadow)": 9,
+      "eslint(no-unsafe-finally)": 2,
+      "jsx-a11y(prefer-tag-over-role)": 4,
+      "unicorn(consistent-function-scoping)": 2
+    },
+    "apps/web/pool-configuration.tsx": {
+      "eslint(no-shadow)": 2,
+      "jsx-a11y(prefer-tag-over-role)": 2,
+      "oxc(no-map-spread)": 2,
+      "typescript(no-non-null-assertion)": 5,
+      "unicorn(no-array-sort)": 1
+    },
+    "apps/web/pool-create-model.ts": {
+      "typescript(no-non-null-assertion)": 2
+    },
+    "apps/web/pool-create.test.tsx": {
+      "typescript(no-non-null-assertion)": 19,
+      "unicorn(no-array-reverse)": 1
+    },
+    "apps/web/pool-create.tsx": {
+      "eslint(no-shadow)": 1,
+      "jsx-a11y(click-events-have-key-events)": 1,
+      "jsx-a11y(no-noninteractive-element-to-interactive-role)": 2,
+      "jsx-a11y(prefer-tag-over-role)": 4,
+      "react(exhaustive-effect-dependencies)": 3,
+      "react(set-state-in-effect)": 5,
+      "typescript(no-non-null-assertion)": 14,
+      "unicorn(consistent-function-scoping)": 1
+    },
+    "apps/web/pool-health.test.tsx": {
+      "typescript(no-non-null-assertion)": 3
+    },
+    "apps/web/pool-health.tsx": {
+      "jsx-a11y(prefer-tag-over-role)": 1,
+      "unicorn(no-array-sort)": 1
+    },
+    "apps/web/pool-layout-fields.tsx": {
+      "react(no-array-index-key)": 2,
+      "react(refs)": 1
+    },
+    "apps/web/pool-overview.tsx": {
+      "eslint(no-shadow)": 1,
+      "jsx-a11y(prefer-tag-over-role)": 1
+    },
+    "apps/web/pool-power.test.tsx": {
+      "typescript(no-non-null-assertion)": 17,
+      "unicorn(no-array-reverse)": 1
+    },
+    "apps/web/pool-settings.test.tsx": {
+      "typescript(no-non-null-assertion)": 18,
+      "unicorn(no-array-reverse)": 1
+    },
+    "apps/web/pool-settings.tsx": {
+      "eslint(no-shadow)": 1,
+      "jsx-a11y(control-has-associated-label)": 1,
+      "jsx-a11y(prefer-tag-over-role)": 5,
+      "react-hooks(exhaustive-deps)": 1,
+      "react(capitalized-calls)": 1,
+      "react(exhaustive-effect-dependencies)": 1,
+      "react(no-array-index-key)": 2,
+      "react(no-object-type-as-default-prop)": 1,
+      "react(set-state-in-effect)": 3,
+      "typescript(no-non-null-assertion)": 1,
+      "unicorn(consistent-function-scoping)": 2
+    },
+    "apps/web/pool-token-warnings.tsx": {
+      "jsx-a11y(prefer-tag-over-role)": 1,
+      "react(no-array-index-key)": 1,
+      "react(no-object-type-as-default-prop)": 1
+    },
+    "apps/web/releases.test.tsx": {
+      "typescript(no-non-null-assertion)": 1
+    },
+    "apps/web/releases.tsx": {
+      "jsx-a11y(prefer-tag-over-role)": 2
+    },
+    "apps/web/remote-builder-fields.tsx": {
+      "react(no-object-type-as-default-prop)": 1
+    },
+    "apps/web/runner-actions.tsx": {
+      "jsx-a11y(prefer-tag-over-role)": 1
+    },
+    "apps/web/runner-detail.test.tsx": {
+      "typescript(no-non-null-assertion)": 4
+    },
+    "apps/web/runner-detail.tsx": {
+      "jsx-a11y(prefer-tag-over-role)": 1,
+      "react(jsx-key)": 8,
+      "react(purity)": 1
+    },
+    "apps/web/runner-presets.ts": {
+      "oxc(no-map-spread)": 1
+    },
+    "apps/web/runner-resource-fields.tsx": {
+      "jsx-a11y(prefer-tag-over-role)": 1,
+      "react(hooks)": 1,
+      "react(no-object-type-as-default-prop)": 1
+    },
+    "apps/web/savings-model.test.ts": {
+      "typescript(no-non-null-assertion)": 1,
+      "unicorn(consistent-function-scoping)": 1
+    },
+    "apps/web/savings-model.ts": {
+      "oxc(no-map-spread)": 1,
+      "typescript(no-non-null-assertion)": 9,
+      "unicorn(no-array-sort)": 2
+    },
+    "apps/web/savings.test.tsx": {
+      "typescript(no-non-null-assertion)": 4,
+      "unicorn(consistent-function-scoping)": 3
+    },
+    "apps/web/savings.tsx": {
+      "jsx-a11y(control-has-associated-label)": 1,
+      "jsx-a11y(no-noninteractive-tabindex)": 2,
+      "jsx-a11y(prefer-tag-over-role)": 9
+    },
+    "apps/web/settings-model.ts": {
+      "eslint(no-shadow)": 1,
+      "typescript(no-non-null-assertion)": 1,
+      "unicorn(no-array-sort)": 1
+    },
+    "apps/web/terminology.test.tsx": {
+      "typescript(no-non-null-assertion)": 10,
+      "unicorn(no-array-reverse)": 1
+    },
+    "apps/web/theme-contrast.test.ts": {
+      "typescript(no-non-null-assertion)": 8,
+      "unicorn(consistent-function-scoping)": 1
+    },
+    "apps/web/ui/card.tsx": {
+      "jsx-a11y(heading-has-content)": 1
+    },
+    "apps/web/ui/icon-button.tsx": {
+      "jsx-a11y(no-autofocus)": 1
+    },
+    "apps/web/ui/info-tip.tsx": {
+      "jsx-a11y(no-noninteractive-tabindex)": 1,
+      "jsx-a11y(prefer-tag-over-role)": 1
+    },
+    "apps/web/ui/overflow-menu.tsx": {
+      "jsx-a11y(interactive-supports-focus)": 1,
+      "react(exhaustive-effect-dependencies)": 1,
+      "react(hooks)": 4,
+      "react(refs)": 1,
+      "react(set-state-in-effect)": 1,
+      "typescript(no-non-null-assertion)": 1
+    },
+    "apps/web/ui/tabs.tsx": {
+      "typescript(no-non-null-assertion)": 1
+    },
+    "apps/web/usage-history.tsx": {
+      "jsx-a11y(no-noninteractive-tabindex)": 1,
+      "jsx-a11y(prefer-tag-over-role)": 1,
+      "typescript(no-non-null-assertion)": 2,
+      "unicorn(consistent-function-scoping)": 2
+    },
+    "apps/web/usage-model.ts": {
+      "oxc(no-map-spread)": 1,
+      "typescript(no-non-null-assertion)": 2,
+      "unicorn(consistent-function-scoping)": 1,
+      "unicorn(no-array-sort)": 1
+    },
+    "apps/web/usage.test.tsx": {
+      "typescript(no-non-null-assertion)": 7,
+      "unicorn(consistent-function-scoping)": 1
+    },
+    "apps/web/usage.tsx": {
+      "jsx-a11y(no-noninteractive-tabindex)": 4,
+      "jsx-a11y(prefer-tag-over-role)": 12,
+      "oxc(no-map-spread)": 1,
+      "react(no-array-index-key)": 1,
+      "react(purity)": 2,
+      "typescript(no-non-null-assertion)": 6,
+      "unicorn(consistent-function-scoping)": 2,
+      "unicorn(no-array-sort)": 2
+    },
+    "apps/web/users.test.tsx": {
+      "typescript(no-non-null-assertion)": 4,
+      "unicorn(consistent-function-scoping)": 1
+    },
+    "apps/web/users.tsx": {
+      "jsx-a11y(prefer-tag-over-role)": 1,
+      "react-hooks(exhaustive-deps)": 1,
+      "react(exhaustive-effect-dependencies)": 1,
+      "react(no-array-index-key)": 1,
+      "react(purity)": 1,
+      "react(set-state-in-effect)": 1,
+      "typescript(no-non-null-assertion)": 5
+    },
+    "packages/control/activity/policy.ts": {
+      "unicorn(no-array-sort)": 3
+    },
+    "packages/control/budget/admission.ts": {
+      "unicorn(consistent-function-scoping)": 1
+    },
+    "packages/control/budget/budget.test.ts": {
+      "unicorn(consistent-function-scoping)": 1
+    },
+    "packages/control/budget/usage.test.ts": {
+      "eslint(no-shadow)": 5,
+      "oxc(no-map-spread)": 2,
+      "typescript(no-non-null-assertion)": 3,
+      "unicorn(consistent-function-scoping)": 2
+    },
+    "packages/control/budget/usage.ts": {
+      "oxc(no-map-spread)": 5,
+      "typescript(no-non-null-assertion)": 15,
+      "unicorn(no-array-sort)": 8
+    },
+    "packages/control/engine/engine.test.ts": {
+      "eslint(no-await-in-loop)": 72,
+      "eslint(no-shadow)": 4,
+      "eslint(no-unused-expressions)": 1,
+      "oxc(no-map-spread)": 1,
+      "typescript(no-non-null-assertion)": 541,
+      "unicorn(consistent-function-scoping)": 2,
+      "unicorn(no-array-reverse)": 1,
+      "unicorn(prefer-array-find)": 1
+    },
+    "packages/control/engine/engine.ts": {
+      "eslint(no-await-in-loop)": 12,
+      "eslint(no-shadow)": 4,
+      "typescript(no-non-null-assertion)": 43,
+      "unicorn(no-array-sort)": 2,
+      "unicorn(no-new-array)": 1
+    },
+    "packages/control/engine/names.ts": {
+      "typescript(no-non-null-assertion)": 1
+    },
+    "packages/control/loop/analytics.ts": {
+      "eslint(no-await-in-loop)": 1,
+      "typescript(no-non-null-assertion)": 1
+    },
+    "packages/control/loop/budget.ts": {
+      "typescript(no-non-null-assertion)": 12,
+      "unicorn(consistent-function-scoping)": 3,
+      "unicorn(no-array-sort)": 1
+    },
+    "packages/control/loop/loop.test.ts": {
+      "eslint(no-await-in-loop)": 11,
+      "eslint(no-shadow)": 2,
+      "typescript(no-non-null-assertion)": 58,
+      "unicorn(no-array-reverse)": 1,
+      "unicorn(no-array-sort)": 1
+    },
+    "packages/control/loop/loop.ts": {
+      "eslint(no-await-in-loop)": 6,
+      "eslint(no-shadow)": 1,
+      "oxc(no-map-spread)": 1,
+      "typescript(no-non-null-assertion)": 27,
+      "unicorn(no-array-sort)": 2
+    },
+    "packages/control/loop/metrics.test.ts": {
+      "eslint(no-await-in-loop)": 6,
+      "typescript(no-non-null-assertion)": 2,
+      "unicorn(consistent-function-scoping)": 1,
+      "unicorn(no-array-reverse)": 2
+    },
+    "packages/control/loop/metrics.ts": {
+      "eslint(no-await-in-loop)": 4,
+      "typescript(no-non-null-assertion)": 2
+    },
+    "packages/control/loop/usage.test.ts": {
+      "typescript(no-non-null-assertion)": 1,
+      "unicorn(no-array-reverse)": 1
+    },
+    "packages/control/loop/usage.ts": {
+      "eslint(no-await-in-loop)": 1
+    },
+    "packages/control/routing/backend.ts": {
+      "typescript(no-non-null-assertion)": 1
+    },
+    "packages/control/schedule/schedule.ts": {
+      "typescript(no-non-null-assertion)": 1,
+      "unicorn(no-array-sort)": 1
+    },
+    "packages/control/store/activity.test.ts": {
+      "eslint(no-await-in-loop)": 6,
+      "typescript(no-non-null-assertion)": 5,
+      "unicorn(no-array-reverse)": 1
+    },
+    "packages/control/store/activity.ts": {
+      "typescript(no-non-null-assertion)": 21,
+      "unicorn(no-array-sort)": 1
+    },
+    "packages/control/store/analytics-collection.ts": {
+      "typescript(no-non-null-assertion)": 2
+    },
+    "packages/control/store/analytics-events.ts": {
+      "typescript(no-non-null-assertion)": 1
+    },
+    "packages/control/store/analytics.ts": {
+      "typescript(no-non-null-assertion)": 16,
+      "unicorn(no-array-sort)": 1
+    },
+    "packages/control/store/batch.ts": {
+      "eslint(no-shadow)": 1
+    },
+    "packages/control/store/budget.test.ts": {
+      "typescript(no-non-null-assertion)": 29,
+      "unicorn(no-array-reverse)": 1,
+      "unicorn(no-array-sort)": 2
+    },
+    "packages/control/store/budget.ts": {
+      "typescript(no-non-null-assertion)": 8
+    },
+    "packages/control/store/bunny.integration.test.ts": {
+      "eslint(no-await-in-loop)": 6,
+      "eslint(no-shadow)": 1,
+      "oxc(no-map-spread)": 1,
+      "typescript(no-non-null-assertion)": 17,
+      "unicorn(no-array-sort)": 4
+    },
+    "packages/control/store/bunny.ts": {
+      "eslint(no-await-in-loop)": 2,
+      "typescript(no-non-null-assertion)": 3
+    },
+    "packages/control/store/contracts.ts": {
+      "typescript(triple-slash-reference)": 1
+    },
+    "packages/control/store/github-app.ts": {
+      "oxc(no-map-spread)": 1,
+      "typescript(no-non-null-assertion)": 8
+    },
+    "packages/control/store/github-approvals.ts": {
+      "typescript(no-non-null-assertion)": 4
+    },
+    "packages/control/store/github-routes.ts": {
+      "eslint(no-control-regex)": 2,
+      "oxc(no-map-spread)": 1,
+      "typescript(no-non-null-assertion)": 5
+    },
+    "packages/control/store/job-history.ts": {
+      "typescript(no-non-null-assertion)": 2
+    },
+    "packages/control/store/job-insights.test.ts": {
+      "eslint(no-await-in-loop)": 2,
+      "typescript(no-non-null-assertion)": 3,
+      "unicorn(no-array-reverse)": 1
+    },
+    "packages/control/store/job-insights.ts": {
+      "unicorn(no-array-sort)": 1
+    },
+    "packages/control/store/loop.ts": {
+      "eslint(no-shadow)": 1,
+      "oxc(no-map-spread)": 3,
+      "typescript(no-non-null-assertion)": 12
+    },
+    "packages/control/store/metrics.ts": {
+      "eslint(no-shadow)": 1,
+      "typescript(no-non-null-assertion)": 11
+    },
+    "packages/control/store/operations.ts": {
+      "oxc(no-map-spread)": 1,
+      "typescript(no-non-null-assertion)": 24
+    },
+    "packages/control/store/policy.ts": {
+      "typescript(no-non-null-assertion)": 4
+    },
+    "packages/control/store/releases.ts": {
+      "typescript(no-non-null-assertion)": 5
+    },
+    "packages/control/store/runner-credentials.ts": {
+      "typescript(no-non-null-assertion)": 2
+    },
+    "packages/control/store/runner-resources.test.ts": {
+      "typescript(no-non-null-assertion)": 13
+    },
+    "packages/control/store/runner-resources.ts": {
+      "eslint(no-control-regex)": 1,
+      "eslint(no-unmodified-loop-condition)": 1,
+      "oxc(no-map-spread)": 1,
+      "typescript(no-non-null-assertion)": 6,
+      "unicorn(consistent-function-scoping)": 1,
+      "unicorn(no-array-sort)": 3
+    },
+    "packages/control/store/sqlite.test.ts": {
+      "oxc(no-map-spread)": 2,
+      "typescript(no-non-null-assertion)": 38,
+      "unicorn(consistent-function-scoping)": 2,
+      "unicorn(no-array-reverse)": 1,
+      "unicorn(no-array-sort)": 4
+    },
+    "packages/control/store/sqlite.ts": {
+      "typescript(no-non-null-assertion)": 1
+    },
+    "packages/control/store/telemetry.ts": {
+      "typescript(no-non-null-assertion)": 3,
+      "unicorn(consistent-function-scoping)": 1
+    },
+    "packages/control/store/usage-history.ts": {
+      "eslint(no-shadow)": 1,
+      "oxc(no-map-spread)": 2,
+      "typescript(no-non-null-assertion)": 8,
+      "unicorn(no-array-sort)": 2
+    },
+    "packages/control/store/usage.ts": {
+      "typescript(no-non-null-assertion)": 20
+    },
+    "packages/control/store/work-orders.ts": {
+      "typescript(no-non-null-assertion)": 16,
+      "unicorn(no-array-sort)": 1
+    },
+    "packages/metrics/ranges.test.ts": {
+      "eslint(no-shadow)": 1
+    },
+    "packages/metrics/rollup.test.ts": {
+      "typescript(no-non-null-assertion)": 1
+    },
+    "packages/metrics/rollup.ts": {
+      "eslint(no-shadow)": 2,
+      "typescript(no-non-null-assertion)": 2,
+      "unicorn(no-array-sort)": 1
+    },
+    "packages/providers/buildkite.test.ts": {
+      "eslint(no-await-in-loop)": 3,
+      "eslint(no-underscore-dangle)": 1,
+      "typescript(no-non-null-assertion)": 5,
+      "unicorn(no-array-sort)": 2
+    },
+    "packages/providers/buildkite.ts": {
+      "eslint(no-await-in-loop)": 7,
+      "eslint(no-control-regex)": 1,
+      "eslint(no-shadow)": 3,
+      "typescript(no-non-null-assertion)": 3,
+      "unicorn(consistent-function-scoping)": 3
+    },
+    "packages/providers/bunny.test.ts": {
+      "typescript(no-non-null-assertion)": 7
+    },
+    "packages/providers/bunny.ts": {
+      "eslint(no-await-in-loop)": 1,
+      "eslint(no-shadow)": 3,
+      "oxc(no-map-spread)": 1,
+      "typescript(no-non-null-assertion)": 4
+    },
+    "packages/providers/github-app.ts": {
+      "eslint(no-await-in-loop)": 7,
+      "eslint(no-shadow)": 1,
+      "typescript(no-non-null-assertion)": 2,
+      "unicorn(consistent-function-scoping)": 3
+    },
+    "packages/providers/github-trigger.ts": {
+      "typescript(no-non-null-assertion)": 2
+    },
+    "packages/providers/http.ts": {
+      "eslint(no-await-in-loop)": 9,
+      "typescript(no-non-null-assertion)": 1
+    },
+    "packages/providers/releases.test.ts": {
+      "typescript(no-non-null-assertion)": 1,
+      "unicorn(consistent-function-scoping)": 1
+    },
+    "packages/providers/releases.ts": {
+      "eslint(no-await-in-loop)": 2
+    },
+    "packages/providers/upgrade-smoke.ts": {
+      "typescript(no-non-null-assertion)": 2
+    },
+    "packages/providers/writes.test.ts": {
+      "eslint(no-await-in-loop)": 2,
+      "typescript(no-non-null-assertion)": 15,
+      "unicorn(consistent-function-scoping)": 2
+    },
+    "scripts/pullfrog-command-check.mjs": {
+      "eslint(no-await-in-loop)": 4
+    },
+    "scripts/pullfrog-command-check.test.mjs": {
+      "eslint(no-await-in-loop)": 4,
+      "eslint(no-shadow)": 1
+    },
+    "tests/cache-pipeline.test.ts": {
+      "typescript(no-non-null-assertion)": 1
+    },
+    "tests/runner-builder.test.ts": {
+      "eslint(no-await-in-loop)": 1,
+      "typescript(no-non-null-assertion)": 1
+    },
+    "tests/runner-cleanup.test.ts": {
+      "unicorn(no-array-reverse)": 1
+    },
+    "tests/runner-entrypoint.test.ts": {
+      "eslint(no-await-in-loop)": 3,
+      "eslint(no-shadow)": 1,
+      "typescript(no-non-null-assertion)": 1,
+      "unicorn(consistent-function-scoping)": 1,
+      "unicorn(no-array-sort)": 2
+    },
+    "tests/runner-github-actions.test.ts": {
+      "eslint(no-await-in-loop)": 1,
+      "typescript(no-non-null-assertion)": 6,
+      "unicorn(no-array-reverse)": 1
+    },
+    "tests/runner-supervisor.test.ts": {
+      "eslint(no-await-in-loop)": 2,
+      "unicorn(consistent-function-scoping)": 2
+    },
+    "tests/runner-telemetry.test.ts": {
+      "eslint(no-shadow)": 1,
+      "typescript(no-non-null-assertion)": 3,
+      "unicorn(consistent-function-scoping)": 1,
+      "unicorn(no-array-sort)": 3
+    },
+    "tests/runner-variants.test.ts": {
+      "typescript(no-non-null-assertion)": 27
+    },
+    "tools/managed-preflight.test.ts": {
+      "typescript(no-non-null-assertion)": 6,
+      "unicorn(no-array-sort)": 4
+    },
+    "tools/managed-preflight.ts": {
+      "typescript(no-non-null-assertion)": 3
+    },
+    "tools/release.test.ts": {
+      "eslint(no-await-in-loop)": 4,
+      "unicorn(consistent-function-scoping)": 1,
+      "unicorn(no-array-sort)": 1
+    },
+    "tools/release.ts": {
+      "eslint(no-await-in-loop)": 1
+    },
+    "tools/stacks-preview.test.ts": {
+      "eslint(no-await-in-loop)": 2,
+      "oxc(no-map-spread)": 2,
+      "unicorn(consistent-function-scoping)": 1,
+      "unicorn(no-array-fill-with-reference-type)": 1
+    },
+    "tools/stacks-preview.ts": {
+      "typescript(no-non-null-assertion)": 1
+    }
+  },
+  "styles": {
+    "cssMaxLines": 2302,
+    "duplicateDeclarationBlocks": {
+      "align-items:center; color:var(--muted); display:inline-flex; font-size:var(--text-sm); font-weight:600; gap:var(--space-2)": 2,
+      "align-items:center; display:flex; flex-wrap:wrap; gap:.3rem": 2,
+      "align-items:center; display:flex; flex-wrap:wrap; gap:.45rem": 4,
+      "align-items:center; display:flex; flex-wrap:wrap; gap:.4rem": 3,
+      "align-items:center; display:flex; flex-wrap:wrap; gap:.55rem 1rem": 2,
+      "align-items:center; display:flex; flex-wrap:wrap; gap:.5rem 1rem; justify-content:space-between": 2,
+      "align-items:center; display:flex; flex-wrap:wrap; gap:var(--space-2)": 4,
+      "align-items:center; display:flex; flex-wrap:wrap; gap:var(--space-2) var(--space-4)": 2,
+      "align-items:center; display:flex; flex-wrap:wrap; gap:var(--space-3); justify-content:space-between": 2,
+      "align-items:center; display:inline-flex; gap:.3rem": 2,
+      "background:currentColor; border-radius:inherit": 2,
+      "background:var(--accent-soft); border-color:var(--accent-border); color:var(--accent)": 3,
+      "background:var(--accent-soft); color:var(--accent)": 3,
+      "background:var(--action); border-color:var(--action); color:var(--action-ink)": 2,
+      "background:var(--error-soft); color:var(--error)": 5,
+      "background:var(--info-soft); color:var(--info)": 2,
+      "background:var(--input-bg); border-radius:var(--radius); border:1px solid var(--field-border); color:var(--ink); font-size:var(--text-sm); padding:var(--space-1) var(--space-2)": 2,
+      "background:var(--paper); border-color:var(--accent-border)": 2,
+      "background:var(--paper); border-color:var(--accent-border); color:var(--accent)": 2,
+      "background:var(--surface); color:var(--ink)": 3,
+      "background:var(--warn-soft); color:var(--warn)": 3,
+      "color:var(--ink); font-weight:650": 2,
+      "color:var(--muted); cursor:help": 2,
+      "color:var(--muted); font-size:.72rem": 2,
+      "color:var(--muted); font-size:.78rem; font-weight:650": 2,
+      "color:var(--muted); font-size:.8rem": 2,
+      "cursor:not-allowed; opacity:.45": 2,
+      "display:grid; gap:.75rem": 4,
+      "font-size:.85rem; margin:0": 2,
+      "font-size:var(--text-base); margin:0": 2,
+      "font-variant-numeric:tabular-nums; font-weight:650": 2,
+      "font-weight:600; text-decoration:none": 2,
+      "outline-offset:2px; outline:3px solid var(--focus)": 3
+    },
+    "duplicateSelectors": {
+      ".first-pool": 2,
+      ".settings-actions > [role=\"status\"]": 2,
+      ".total-value": 2
+    },
+    "allowedPagePrefixedSelectors": [
+      ".activity-badges",
+      ".activity-count",
+      ".activity-filters",
+      ".activity-link",
+      ".activity-table",
+      ".activity-toolbar",
+      ".alert-actions",
+      ".alert-count-pill",
+      ".alert-head",
+      ".alert-link",
+      ".alert-message",
+      ".alert-meta",
+      ".alert-row-main",
+      ".alerts-bulk-actions",
+      ".alerts-toolbar",
+      ".analytics-actions",
+      ".analytics-attention",
+      ".analytics-attention-item",
+      ".analytics-attention-link",
+      ".analytics-attention-list",
+      ".analytics-brush-hint",
+      ".analytics-chart",
+      ".analytics-chart-empty",
+      ".analytics-chart-empty-row",
+      ".analytics-chart-frame",
+      ".analytics-chart-spark",
+      ".analytics-chart-spark-empty",
+      ".analytics-chart-toolbar",
+      ".analytics-chart-wrap",
+      ".analytics-chip-remove",
+      ".analytics-clear-filters",
+      ".analytics-coverage-note",
+      ".analytics-dashboard",
+      ".analytics-detail",
+      ".analytics-field-label",
+      ".analytics-filter-badge",
+      ".analytics-filter-bar",
+      ".analytics-filter-chip",
+      ".analytics-filter-chips",
+      ".analytics-filters",
+      ".analytics-grid",
+      ".analytics-header",
+      ".analytics-header-controls",
+      ".analytics-header-toggle",
+      ".analytics-help",
+      ".analytics-lifetimes",
+      ".analytics-metric-picker",
+      ".analytics-overflow",
+      ".analytics-overflow-actions",
+      ".analytics-overflow-menu",
+      ".analytics-overflow-trigger",
+      ".analytics-overview-kpis",
+      ".analytics-overview-kpis-5",
+      ".analytics-panel",
+      ".analytics-panel-head",
+      ".analytics-panel-meta",
+      ".analytics-panel-title",
+      ".analytics-range-field",
+      ".analytics-spark-grid",
+      ".analytics-spark-head",
+      ".analytics-spark-tile",
+      ".analytics-spark-title",
+      ".analytics-spark-value",
+      ".analytics-stat-card",
+      ".analytics-stat-card-link",
+      ".analytics-stat-detail",
+      ".analytics-stat-empty",
+      ".analytics-stat-label",
+      ".analytics-stat-link",
+      ".analytics-stat-tone-attention",
+      ".analytics-stat-tone-critical",
+      ".analytics-stat-tone-good",
+      ".analytics-stat-value",
+      ".analytics-status",
+      ".analytics-subsection",
+      ".analytics-subsection-head",
+      ".analytics-summary",
+      ".analytics-tab",
+      ".analytics-tab-kpis",
+      ".analytics-tab-panel",
+      ".analytics-tabs",
+      ".analytics-tool-button",
+      ".build-axis",
+      ".build-heading",
+      ".build-legend",
+      ".build-phases",
+      ".build-switch",
+      ".build-table",
+      ".build-track",
+      ".dashboard-navigation",
+      ".dashboard-overview",
+      ".dashboard-page-actions",
+      ".dashboard-pool-directory",
+      ".fleet-attention",
+      ".fleet-period-picker",
+      ".github-label-sets",
+      ".history-chart",
+      ".job-actions-cell",
+      ".job-cell",
+      ".job-link",
+      ".job-title-cell",
+      ".job-usage-cell",
+      ".jobs-actions-col",
+      ".jobs-confirm-actions",
+      ".jobs-confirm-body",
+      ".jobs-confirm-dialog",
+      ".jobs-heading-badges",
+      ".jobs-page",
+      ".jobs-pool-card",
+      ".jobs-pool-card-head",
+      ".jobs-pool-name",
+      ".jobs-pool-stats",
+      ".jobs-pool-sub",
+      ".jobs-section",
+      ".jobs-section-title",
+      ".jobs-summary-grid",
+      ".jobs-table",
+      ".jobs-threshold-control",
+      ".jobs-toolbar",
+      ".maintenance-preview",
+      ".pool-actions",
+      ".pool-badges",
+      ".pool-card",
+      ".pool-create-summary",
+      ".pool-create-summary-head",
+      ".pool-create-toggles",
+      ".pool-current-job",
+      ".pool-current-job-label",
+      ".pool-current-job-main",
+      ".pool-current-job-queue",
+      ".pool-details",
+      ".pool-directory",
+      ".pool-directory-controls",
+      ".pool-directory-job-pill",
+      ".pool-directory-main",
+      ".pool-directory-metrics",
+      ".pool-directory-title",
+      ".pool-directory-title-row",
+      ".pool-heading",
+      ".pool-health",
+      ".pool-health-note",
+      ".pool-live",
+      ".pool-metric",
+      ".pool-overview",
+      ".pool-power",
+      ".pool-power-notice",
+      ".pool-power-status",
+      ".pool-power-switch",
+      ".pool-power-thumb",
+      ".pool-power-track",
+      ".pool-search-field",
+      ".pool-settings-availability",
+      ".pool-settings-bar",
+      ".pool-settings-label",
+      ".pool-settings-note",
+      ".pool-settings-power",
+      ".pool-stack",
+      ".pool-summary-grid",
+      ".pool-tile",
+      ".pool-tiles",
+      ".rate-card-actions",
+      ".rate-card-confirm",
+      ".rate-card-head",
+      ".rate-card-item",
+      ".rate-card-list",
+      ".rate-card-title",
+      ".release-notes",
+      ".release-pin",
+      ".release-pool",
+      ".runner-current-job",
+      ".runner-current-job-body",
+      ".runner-current-job-head",
+      ".runner-current-job-idle",
+      ".runner-metric",
+      ".runner-metric-value",
+      ".runner-size",
+      ".runner-size-summary",
+      ".runner-size-summary-head",
+      ".runner-table",
+      ".savings-grid",
+      ".savings-header",
+      ".savings-rates",
+      ".scaling-clamps",
+      ".scaling-limits",
+      ".scaling-limits-action",
+      ".scaling-unconfigured",
+      ".settings-actions",
+      ".settings-dialog",
+      ".settings-form",
+      ".settings-pages",
+      ".setup-page",
+      ".transfer-baseline-note",
+      ".transfer-card",
+      ".transfer-chart-panel",
+      ".transfer-comparison-grid",
+      ".transfer-cost",
+      ".transfer-cost-subcent",
+      ".transfer-diff-higher",
+      ".transfer-diff-lower",
+      ".transfer-diff-to-date",
+      ".transfer-donut-center",
+      ".transfer-donut-chart",
+      ".transfer-donut-frame",
+      ".transfer-empty",
+      ".transfer-empty-metric",
+      ".transfer-empty-value",
+      ".transfer-exact-trigger",
+      ".transfer-footnote",
+      ".transfer-rate-bar",
+      ".transfer-rate-cell",
+      ".transfer-rate-current",
+      ".transfer-rate-track",
+      ".transfer-rate-value",
+      ".transfer-rates-head",
+      ".transfer-rates-panel",
+      ".transfer-rates-table",
+      ".transfer-slice-legend",
+      ".transfer-slice-metrics",
+      ".transfer-slice-name",
+      ".transfer-subhead",
+      ".transfer-swatch",
+      ".transfer-tier-label",
+      ".usage-details",
+      ".usage-expand-toggle",
+      ".usage-footnote",
+      ".usage-group-bar",
+      ".usage-header",
+      ".usage-status",
+      ".usage-subrow",
+      ".usage-subrow-label",
+      ".usage-tab",
+      ".usage-tab-panel",
+      ".usage-tabs",
+      ".usage-toolbar"
+    ]
+  }
+}

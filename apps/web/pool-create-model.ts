@@ -147,7 +147,11 @@ export function resolveCreateResourceLimits(
 export function validatePoolCreateField(
   name: string,
   rawValue: string,
-  context: { ceiling: PodResourceCeiling; maxRunners: number | null; idleMin?: string } = {
+  context: {
+    ceiling: PodResourceCeiling;
+    maxRunners: number | null;
+    idleMin?: string | undefined;
+  } = {
     ceiling: { cpuMillis: 8_000, memoryBytes: 32 * 2 ** 30 },
     maxRunners: null,
   },
@@ -262,8 +266,8 @@ export function imageDigestPath(registryId: string, repository: BunnyImageReposi
 }
 
 export function buildCreatePoolPayload(input: {
-  routingBackend?: RoutingBackendId;
-  githubRouting?: object;
+  routingBackend?: RoutingBackendId | undefined;
+  githubRouting?: object | undefined;
   id: string;
   clusterId: string;
   queueId: string;
@@ -274,14 +278,14 @@ export function buildCreatePoolPayload(input: {
   region: string;
   registryId: string;
   image: BunnyImageRepository & { tag: string; digest: string };
-  imageVariant?: RunnerImageVariantId;
+  imageVariant?: RunnerImageVariantId | undefined;
   adminCeiling: number;
   limits: RunnerResourceLimits;
-  maxRunnersPerPod?: number;
-  extraContainers?: readonly PoolExtraContainer[];
-  volumes?: readonly PoolVolume[];
-  remoteBuilder?: PoolRemoteBuilder | null;
-  scalingPolicy?: Record<string, unknown>;
+  maxRunnersPerPod?: number | undefined;
+  extraContainers?: readonly PoolExtraContainer[] | undefined;
+  volumes?: readonly PoolVolume[] | undefined;
+  remoteBuilder?: PoolRemoteBuilder | null | undefined;
+  scalingPolicy?: Record<string, unknown> | undefined;
 }): Record<string, unknown> {
   return {
     id: input.id.trim(),
@@ -385,12 +389,20 @@ export function summarizePoolCreate(input: PoolCreateSummaryInput): PoolCreateSu
   );
   if ("error" in resolvedSize) {
     missing.push("runner size");
-  } else if ((input.extraContainers?.length ?? 0) > 0 || (input.volumes?.length ?? 0) > 0) {
-    const layoutIssues = validatePodLayout({
-      runnerLimits: resolvedSize.value,
-      extraContainers: input.extraContainers,
-      volumes: input.volumes,
-    }, input.podCeiling);
+  } else if (
+    (input.extraContainers?.length ?? 0) > 0 ||
+    (input.volumes?.length ?? 0) > 0
+  ) {
+    const layoutIssues = validatePodLayout(
+      {
+        runnerLimits: resolvedSize.value,
+        ...(input.extraContainers !== undefined
+          ? { extraContainers: input.extraContainers }
+          : {}),
+        ...(input.volumes !== undefined ? { volumes: input.volumes } : {}),
+      },
+      input.podCeiling,
+    );
     if (layoutIssues.length > 0) missing.push("runner service limits");
   }
 

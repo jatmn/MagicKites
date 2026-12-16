@@ -5,8 +5,11 @@ import { AnalyticsLive, liveAnalyticsBucket } from "./analytics-live.ts";
 import { GitHubAuth, type SessionStore } from "../auth/github.ts";
 import type { Capability } from "../auth/grants.ts";
 import {
-  defaultMaxReplicasPerAppPerRegion, defaultPodResourceCeiling, minimumPodResourceCeiling,
-  podPackingLimitsFromCeiling, type PodPackingLimits, type PodResourceCeiling,
+  defaultMaxReplicasPerAppPerRegion,
+  minimumPodResourceCeiling,
+  podPackingLimitsFromCeiling,
+  type PodPackingLimits,
+  type PodResourceCeiling,
 } from "../../../packages/control/store/runner-resources.ts";
 import { createFleetRoutes, classifyFleetError, fleetPeriodMs, type FleetPeriod, type PoolPeriodJobs, type PoolSnapshot } from "../fleet/routes.ts";
 import { parsePoolPeriodJobCounts, poolPeriodJobCountsStatement, readPoolPeriodJobCounts } from "../../../packages/control/store/analytics.ts";
@@ -105,15 +108,20 @@ export function buildkiteProviders(
     return {
       buildkite: { listAgents: unavailable, getAgent: unavailable, getAgentStatus: unavailable, preflightAgentToken: unavailable },
       buildkiteWrite: { pauseAgent: unavailable, resumeAgent: unavailable },
-      upgradeSmoke: undefined,
     };
   }
   const credentials = { organization: config.buildkiteOrg, token: config.buildkiteApiToken, meter };
   return {
     buildkite: new BuildkiteReadClient(credentials),
     buildkiteWrite: new BuildkiteWriteClient(credentials),
-    upgradeSmoke: config.upgradeSmokePipeline
-      ? new BuildkiteUpgradeSmoke({ ...credentials, pipeline: config.upgradeSmokePipeline }) : undefined,
+    ...(config.upgradeSmokePipeline
+      ? {
+          upgradeSmoke: new BuildkiteUpgradeSmoke({
+            ...credentials,
+            pipeline: config.upgradeSmokePipeline,
+          }),
+        }
+      : {}),
   };
 }
 
@@ -131,11 +139,15 @@ export function createManager(parts: ManagerParts) {
     sessionKey: config.sessionKey,
     grants: config.grants,
     sessions: parts.store,
-    idleSeconds: config.sessionIdleTimeoutSeconds,
-    maxSeconds: config.sessionMaxLifetimeSeconds,
-    fetch: parts.githubFetch,
-    now: parts.now,
-    log: parts.log,
+    ...(config.sessionIdleTimeoutSeconds !== undefined
+      ? { idleSeconds: config.sessionIdleTimeoutSeconds }
+      : {}),
+    ...(config.sessionMaxLifetimeSeconds !== undefined
+      ? { maxSeconds: config.sessionMaxLifetimeSeconds }
+      : {}),
+    ...(parts.githubFetch !== undefined ? { fetch: parts.githubFetch } : {}),
+    ...(parts.now !== undefined ? { now: parts.now } : {}),
+    ...(parts.log !== undefined ? { log: parts.log } : {}),
     onSignIn: (_, grant) => {
       if (!warmEnabled) return;
       warmOnSignIn(grant.pools === "*" ? { allPools: true } : { poolIds: grant.pools });
@@ -198,11 +210,18 @@ export function createManager(parts: ManagerParts) {
   let lastAllPoolsSignature: string | null = null;
   // One fleet reader, so the dashboard and the alerts share provider observations.
   const observePools = createFleetReader({
-    store: parts.store, buildkite: parts.buildkite, now: parts.now,
-    bunny: { async getOverview(appId) {
-      return rememberOverview(appId, await parts.bunny.getOverview(appId));
-    } },
-    responseBudgetMs: parts.fleetResponseBudgetMs, log: parts.log,
+    store: parts.store,
+    buildkite: parts.buildkite,
+    ...(parts.now !== undefined ? { now: parts.now } : {}),
+    bunny: {
+      async getOverview(appId) {
+        return rememberOverview(appId, await parts.bunny.getOverview(appId));
+      },
+    },
+    ...(parts.fleetResponseBudgetMs !== undefined
+      ? { responseBudgetMs: parts.fleetResponseBudgetMs }
+      : {}),
+    ...(parts.log !== undefined ? { log: parts.log } : {}),
   });
   warmOnSignIn = (scope) => {
     void observePools.warm(scope);
@@ -318,15 +337,28 @@ export function createManager(parts: ManagerParts) {
         maxReplicasPerAppPerRegion,
         // Keep unread dimensions distinguishable from the planner's safe minimum.
         podCeiling: { ...observedApp, ...verifiedAccount },
-        account: capacity && {
-          fleetCeiling: capacity.fleetCeiling,
-          applicationQuota: capacity.applicationQuota,
-          pendingCreates: pools.reduce((sum, pool) => sum + (pool.pendingCreates ?? 0), 0),
-          occupiedRunners: pools.reduce((sum, pool) => sum + (pool.occupiedRunners ?? 0), 0),
-          inventory: inventory && { count: inventory.ids.size, at: inventory.at },
-        },
+        ...(capacity
+          ? {
+              account: {
+                fleetCeiling: capacity.fleetCeiling,
+                applicationQuota: capacity.applicationQuota,
+                pendingCreates: pools.reduce(
+                  (sum, pool) => sum + (pool.pendingCreates ?? 0),
+                  0,
+                ),
+                occupiedRunners: pools.reduce(
+                  (sum, pool) => sum + (pool.occupiedRunners ?? 0),
+                  0,
+                ),
+                inventory: inventory && {
+                  count: inventory.ids.size,
+                  at: inventory.at,
+                },
+              },
+            }
+          : {}),
       },
-      archivedPools,
+      ...(archivedPools !== undefined ? { archivedPools } : {}),
       ...(periodJobs !== undefined ? { periodJobs } : {}),
       timings: { storeMs, observeMs },
     };
@@ -344,8 +376,13 @@ export function createManager(parts: ManagerParts) {
       return readPoolPeriodJobCounts(parts.store, selection, time - fleetPeriodMs[period], time);
     },
     reported: (podId) => telemetry.latest(podId),
-    poolArchiveEnabled: config.poolArchiveEnabled,
-    runnerActions: { writesEnabled: config.writesEnabled, missingRetirementChecks: missingPilotGates(config.verified) },
+    ...(config.poolArchiveEnabled !== undefined
+      ? { poolArchiveEnabled: config.poolArchiveEnabled }
+      : {}),
+    runnerActions: {
+      writesEnabled: config.writesEnabled,
+      missingRetirementChecks: missingPilotGates(config.verified),
+    },
     async authorize(request) {
       // A store failure rejects here, and the fleet route answers 503.
       const principal = await auth.readPrincipal(request);
@@ -358,7 +395,7 @@ export function createManager(parts: ManagerParts) {
     readPools,
     readTargetLimit: async () => null,
     readFleetSnapshot: readFleetBatch,
-    log: parts.log,
+    ...(parts.log !== undefined ? { log: parts.log } : {}),
   });
   // The dashboard gives each request nine seconds. Answer within seven:
   // provider waits shrink to what the session lookup and pool read left, and
@@ -417,14 +454,22 @@ export function createManager(parts: ManagerParts) {
   const lease = new LeaseKeeper({
     store: parts.store,
     holderId: parts.holderId,
-    log: parts.log,
-    routingReady: config.buildkiteOrg ? undefined : async () => {
-      const [rows] = await parts.store.runBatch([{
-        sql: "SELECT 1 FROM pools WHERE archived_at IS NULL AND routing_backend <> 'github' LIMIT 1",
-      }]);
-      return rows!.length === 0;
+    ...(parts.log !== undefined ? { log: parts.log } : {}),
+    ...(!config.buildkiteOrg
+      ? {
+          routingReady: async () => {
+            const [rows] = await parts.store.runBatch([
+              {
+                sql: "SELECT 1 FROM pools WHERE archived_at IS NULL AND routing_backend <> 'github' LIMIT 1",
+              },
+            ]);
+            return rows!.length === 0;
+          },
+        }
+      : {}),
+    onHeld: (lease, acquired) => {
+      void githubApp.reconcile(lease, acquired);
     },
-    onHeld: (lease, acquired) => { void githubApp.reconcile(lease, acquired); },
     onSchemaReady: async () => {
       try {
         const result = await syncBuiltinRateCard(parts.store, bunnyDefaultRateCard, now());
@@ -442,7 +487,9 @@ export function createManager(parts: ManagerParts) {
   const secrets = new SecretBox(config.secretsKey);
   const githubApp = createGitHubApp({
     wake: () => loop.wake(), store: parts.store, secrets, auth, now,
-    adminGuard: access.adminGuard, log: parts.log, fetch: parts.githubFetch,
+    adminGuard: access.adminGuard,
+    ...(parts.log !== undefined ? { log: parts.log } : {}),
+    ...(parts.githubFetch !== undefined ? { fetch: parts.githubFetch } : {}),
   });
   let invalidateActivity = () => {};
   let syncPausedIntake: () => Promise<void> = async () => {};
@@ -576,7 +623,9 @@ export function createManager(parts: ManagerParts) {
       },
       buildkite: parts.buildkite,
       buildkiteWrite: parts.buildkiteWrite,
-      upgradeSmoke: parts.upgradeSmoke,
+      ...(parts.upgradeSmoke !== undefined
+        ? { upgradeSmoke: parts.upgradeSmoke }
+        : {}),
       openAgentToken: (poolId, sealed) => secrets.open(poolId, sealed),
       openContainerEnv: (poolId, containerName, sealed) => secrets.openContainerEnv(poolId, containerName, sealed),
       openRemoteBuilderCredentials: (poolId, sealed) => secrets.openRemoteBuilderCredentials(poolId, sealed),
@@ -595,19 +644,23 @@ export function createManager(parts: ManagerParts) {
           config.grants.allows(actor, operation.kind as Capability, { kind: "pool", poolId: operation.poolId });
       },
       verified: config.verified,
-      parallelStarts: config.parallelStarts,
+      ...(config.parallelStarts !== undefined
+        ? { parallelStarts: config.parallelStarts }
+        : {}),
       terminationGracePeriodSeconds: 60,
       telemetryUrl,
       readPodCeiling,
       readPodPackingLimits,
       maxReplicasPerAppPerRegion,
-      runnerImageVariants: config.runnerImageVariants,
+      ...(config.runnerImageVariants !== undefined
+        ? { runnerImageVariants: config.runnerImageVariants }
+        : {}),
       now,
       newId: () => crypto.randomUUID(),
     },
     // Hold off until the schema is ready, as well as holding the lease.
     holdsLease: () => lease.lease !== null && lease.schemaReady,
-    log: parts.log,
+    ...(parts.log !== undefined ? { log: parts.log } : {}),
   });
   const workOrders = createWorkOrders({
     store: parts.store, lease: () => lease.lease, writesEnabled: config.writesEnabled, now,
@@ -623,18 +676,44 @@ export function createManager(parts: ManagerParts) {
       },
       telemetryUrl,
       refreshLegacyTelemetry: Boolean(config.extraHosts?.length),
-      now, log: parts.log,
-      trimIdleRunners: config.trimIdleRunners,
+      now,
+      ...(parts.log !== undefined ? { log: parts.log } : {}),
+      ...(config.trimIdleRunners !== undefined
+        ? { trimIdleRunners: config.trimIdleRunners }
+        : {}),
       readPodPackingLimits,
-      writesEnabled: config.writesEnabled, verified: config.verified,
-      runnerImageVariants: config.runnerImageVariants,
+      writesEnabled: config.writesEnabled,
+      verified: config.verified,
+      ...(config.runnerImageVariants !== undefined
+        ? { runnerImageVariants: config.runnerImageVariants }
+        : {}),
     },
-    metrics: { store: parts.store, lease: () => lease.lease, bunny: parts.bunny, now },
-    usage: { store: parts.store, lease: () => lease.lease, bunny: parts.bunny, now },
-    analytics: parts.buildkite.getAgentJobs ? {
-      store: parts.store, lease: () => lease.lease, now, log: parts.log,
-      buildkite: { getAgentJobs: (agent, signal) => parts.buildkite.getAgentJobs!(agent, signal) },
-    } : undefined,
+    metrics: {
+      store: parts.store,
+      lease: () => lease.lease,
+      bunny: parts.bunny,
+      now,
+    },
+    usage: {
+      store: parts.store,
+      lease: () => lease.lease,
+      bunny: parts.bunny,
+      now,
+    },
+    ...(parts.buildkite.getAgentJobs
+      ? {
+          analytics: {
+            store: parts.store,
+            lease: () => lease.lease,
+            now,
+            ...(parts.log !== undefined ? { log: parts.log } : {}),
+            buildkite: {
+              getAgentJobs: (agent, signal) =>
+                parts.buildkite.getAgentJobs!(agent, signal),
+            },
+          },
+        }
+      : {}),
     holdsLease: () => lease.lease !== null && lease.schemaReady,
     onSubmitted: () => pump.kick(),
     onPass: () => {
@@ -649,18 +728,25 @@ export function createManager(parts: ManagerParts) {
         observation.check,
         observation.status === "ok"
           ? { status: "ok" }
-          : { status: "missing-permission", failure: observation.failure },
+          : {
+              status: "missing-permission",
+              ...(observation.failure !== undefined
+                ? { failure: observation.failure }
+                : {}),
+            },
         observation.appId,
       );
     },
-    log: parts.log,
+    ...(parts.log !== undefined ? { log: parts.log } : {}),
   });
   const operations = createOperationRoutes({
     adminGuard: access.adminGuard,
     domains: {
       publicUrl: config.publicUrl,
       extraHosts: config.extraHosts ?? [],
-      cnameTarget: config.bunnyCnameTarget,
+      ...(config.bunnyCnameTarget !== undefined
+        ? { cnameTarget: config.bunnyCnameTarget }
+        : {}),
       callbackUrl: auth.callbackUrl,
     },
     readPrincipal: (request) => auth.readPrincipal(request),
@@ -668,7 +754,9 @@ export function createManager(parts: ManagerParts) {
     store: parts.store,
     secrets,
     writesEnabled: config.writesEnabled,
-    poolArchiveEnabled: config.poolArchiveEnabled,
+    ...(config.poolArchiveEnabled !== undefined
+      ? { poolArchiveEnabled: config.poolArchiveEnabled }
+      : {}),
     verified: config.verified,
     organization: config.buildkiteOrg,
     listApps: listInventory,
@@ -678,27 +766,64 @@ export function createManager(parts: ManagerParts) {
       if (refresh) return runPermissionProbe({ signal });
       return bunnyPermissions;
     },
-    poolSaveBudgetMs: parts.poolSaveBudgetMs,
-    preflightAgentToken: parts.buildkite.preflightAgentToken.bind(parts.buildkite),
-    queueKey: (clusterId, queueId, signal) => parts.buildkite.getQueueKey
-      ? parts.buildkite.getQueueKey(clusterId, queueId, signal) : Promise.reject(new Error("queue-verification-unavailable")),
+    ...(parts.poolSaveBudgetMs !== undefined
+      ? { poolSaveBudgetMs: parts.poolSaveBudgetMs }
+      : {}),
+    preflightAgentToken: parts.buildkite.preflightAgentToken.bind(
+      parts.buildkite,
+    ),
+    queueKey: (clusterId, queueId, signal) =>
+      parts.buildkite.getQueueKey
+        ? parts.buildkite.getQueueKey(clusterId, queueId, signal)
+        : Promise.reject(new Error("queue-verification-unavailable")),
     setup: {
-      releaseRegistryId: config.releaseRegistryId,
-      listClusters: parts.buildkite.listClusters?.bind(parts.buildkite),
-      listQueues: parts.buildkite.listQueues?.bind(parts.buildkite),
-      listRegistries: parts.bunny.listRegistries?.bind(parts.bunny),
-      listRegions: parts.bunny.listRegions?.bind(parts.bunny),
-      listImageRepositories: parts.bunny.listImageRepositories?.bind(parts.bunny),
-      listImageTags: parts.bunny.listImageTags?.bind(parts.bunny),
-      resolveImageDigest: parts.bunny.resolveImageDigest?.bind(parts.bunny),
-      createQueueAgentToken: parts.buildkiteWrite.createQueueAgentToken?.bind(parts.buildkiteWrite),
+      ...(config.releaseRegistryId !== undefined
+        ? { releaseRegistryId: config.releaseRegistryId }
+        : {}),
+      ...(parts.buildkite.listClusters
+        ? { listClusters: parts.buildkite.listClusters.bind(parts.buildkite) }
+        : {}),
+      ...(parts.buildkite.listQueues
+        ? { listQueues: parts.buildkite.listQueues.bind(parts.buildkite) }
+        : {}),
+      ...(parts.bunny.listRegistries
+        ? { listRegistries: parts.bunny.listRegistries.bind(parts.bunny) }
+        : {}),
+      ...(parts.bunny.listRegions
+        ? { listRegions: parts.bunny.listRegions.bind(parts.bunny) }
+        : {}),
+      ...(parts.bunny.listImageRepositories
+        ? {
+            listImageRepositories: parts.bunny.listImageRepositories.bind(
+              parts.bunny,
+            ),
+          }
+        : {}),
+      ...(parts.bunny.listImageTags
+        ? { listImageTags: parts.bunny.listImageTags.bind(parts.bunny) }
+        : {}),
+      ...(parts.bunny.resolveImageDigest
+        ? {
+            resolveImageDigest: parts.bunny.resolveImageDigest.bind(
+              parts.bunny,
+            ),
+          }
+        : {}),
+      ...(parts.buildkiteWrite.createQueueAgentToken
+        ? {
+            createQueueAgentToken:
+              parts.buildkiteWrite.createQueueAgentToken.bind(
+                parts.buildkiteWrite,
+              ),
+          }
+        : {}),
     },
     now,
     onSubmitted: () => { invalidateActivity(); pump.kick(); },
     onFleetCapacityChanged: () => { invalidateActivity(); loop.kick(); },
     onFleetStopped: () => { invalidateActivity(); loop.kick(); },
     onPoolPowerChanged: () => { invalidateActivity(); pump.kick(); loop.kick(); },
-    log: parts.log,
+    ...(parts.log !== undefined ? { log: parts.log } : {}),
   });
   const policies = createPolicyRoutes({
     readPrincipal: (request) => auth.readPrincipal(request),
@@ -723,7 +848,7 @@ export function createManager(parts: ManagerParts) {
     source: parts.releases ?? new GitHubReleaseClient({ repository: config.releaseRepository ?? "jatmn/MagicKites" }),
     channel: config.releaseChannel ?? "stable",
     now,
-    log: parts.log,
+    ...(parts.log !== undefined ? { log: parts.log } : {}),
   });
   async function runPermissionProbe(options: { isStartup?: boolean; signal?: AbortSignal } = {}): Promise<BunnyPermissionsReport> {
     if (!options.isStartup && permissionProbeInFlight) return permissionProbeInFlight;
@@ -733,13 +858,26 @@ export function createManager(parts: ManagerParts) {
       const preferredAppId = lease.schemaReady
         ? await listActiveRunnerApps(parts.store).then((apps) => apps[0]?.appId ?? null, () => null)
         : null;
-      const report = await probeBunnyPermissions({
-        listApps: (signal) => listInventory(signal, "setup"),
-        getApp: (appId, signal) => parts.bunny.getApp(appId, signal, "setup"),
-        getCharts: (appId, query, signal) => parts.bunny.getCharts(appId, query, signal, "setup"),
-        getSummary: (appId, signal) => parts.bunny.getSummary(appId, signal, "setup"),
-        checkKeyScopes: (zones, signal) => parts.bunny.checkKeyScopes(zones, signal),
-      }, { preferredAppId, now, signal: options.signal, zones: config.bunnyZones });
+      const report = await probeBunnyPermissions(
+        {
+          listApps: (signal) => listInventory(signal, "setup"),
+          getApp: (appId, signal) => parts.bunny.getApp(appId, signal, "setup"),
+          getCharts: (appId, query, signal) =>
+            parts.bunny.getCharts(appId, query, signal, "setup"),
+          getSummary: (appId, signal) =>
+            parts.bunny.getSummary(appId, signal, "setup"),
+          checkKeyScopes: (zones, signal) =>
+            parts.bunny.checkKeyScopes(zones, signal),
+        },
+        {
+          preferredAppId,
+          now,
+          ...(options.signal !== undefined ? { signal: options.signal } : {}),
+          ...(config.bunnyZones !== undefined
+            ? { zones: config.bunnyZones }
+            : {}),
+        },
+      );
 
       const listCheck = report.checks.find((check) => check.id === "listApps");
       if (listCheck && listCheck.status !== "ok" && listCheck.failure) {
@@ -819,11 +957,16 @@ export function createManager(parts: ManagerParts) {
     buildkiteWrite: config.buildkiteOrg ? parts.buildkiteWrite : {},
     writesEnabled: config.writesEnabled,
     verified: config.verified,
-    oldestWaitAlertThresholdSeconds: parts.oldestWaitAlertThresholdSeconds,
+    ...(parts.oldestWaitAlertThresholdSeconds !== undefined
+      ? {
+          oldestWaitAlertThresholdSeconds:
+            parts.oldestWaitAlertThresholdSeconds,
+        }
+      : {}),
     now,
     onSubmitted: () => { invalidateActivity(); pump.kick(); },
     onChanged: () => { invalidateActivity(); },
-    log: parts.log,
+    ...(parts.log !== undefined ? { log: parts.log } : {}),
   });
   syncPausedIntake = async () => { await jobs.syncPausedIntake(); };
   const activity = createActivityRoutes({
@@ -834,9 +977,13 @@ export function createManager(parts: ManagerParts) {
   });
   invalidateActivity = activity.invalidate;
   const app = createManagerApp({
-    extraHosts: config.extraHosts,
-    runnerHttpsProxyIps: config.runnerHttpsProxyIps,
-    runnerFailure: status => parts.log?.("runner-request-failed", { status }),
+    ...(config.extraHosts !== undefined
+      ? { extraHosts: config.extraHosts }
+      : {}),
+    ...(config.runnerHttpsProxyIps !== undefined
+      ? { runnerHttpsProxyIps: config.runnerHttpsProxyIps }
+      : {}),
+    runnerFailure: (status) => parts.log?.("runner-request-failed", { status }),
     publicUrl: config.publicUrl,
     access: request => access.handle(request, auth),
     githubSettings: githubApp.settings,
@@ -863,9 +1010,19 @@ export function createManager(parts: ManagerParts) {
     usage,
     budgets,
     jobs,
-    queueEvent: config.webhookSecret ? queueWebhook(config.webhookSecret, now, () => { jobs.invalidateCache(); loop.wake(); }) : undefined,
+    ...(config.webhookSecret
+      ? {
+          queueEvent: queueWebhook(config.webhookSecret, now, () => {
+            jobs.invalidateCache();
+            loop.wake();
+          }),
+        }
+      : {}),
     telemetry: createTelemetryRoute({
-      store: parts.store, telemetry, now, log: parts.log,
+      store: parts.store,
+      telemetry,
+      now,
+      ...(parts.log !== undefined ? { log: parts.log } : {}),
       workOrders,
       livePods: async (appId) => (await parts.bunny.getOverview(appId)).regions.flatMap(({ pods }) => pods.map(({ name }) => name)),
     }),
@@ -894,15 +1051,31 @@ export function createManager(parts: ManagerParts) {
           return Response.json({ error: "fleet-unavailable", reason }, { status: 503, headers: { "Cache-Control": "private, no-store", "Retry-After": "5" } });
         }
       },
-      intervalMs: parts.streamIntervalMs,
-      log: parts.log,
+      ...(parts.streamIntervalMs !== undefined
+        ? { intervalMs: parts.streamIntervalMs }
+        : {}),
+      ...(parts.log !== undefined ? { log: parts.log } : {}),
     }),
     releases: createReleaseRoutes({
-      readPrincipal: (request) => auth.readPrincipal(request), grants: config.grants, store: parts.store,
-      watcher: releaseWatcher, managerRelease: config.managerRelease ?? "dev", releaseRegistryId: config.releaseRegistryId,
-      runnerImageVariants: config.runnerImageVariants, now,
-      upgradeSmoke: parts.upgradeSmoke,
-      onChanged: () => { invalidateActivity(); loop.kick(); },
+      readPrincipal: (request) => auth.readPrincipal(request),
+      grants: config.grants,
+      store: parts.store,
+      watcher: releaseWatcher,
+      managerRelease: config.managerRelease ?? "dev",
+      ...(config.releaseRegistryId !== undefined
+        ? { releaseRegistryId: config.releaseRegistryId }
+        : {}),
+      ...(config.runnerImageVariants !== undefined
+        ? { runnerImageVariants: config.runnerImageVariants }
+        : {}),
+      now,
+      ...(parts.upgradeSmoke !== undefined
+        ? { upgradeSmoke: parts.upgradeSmoke }
+        : {}),
+      onChanged: () => {
+        invalidateActivity();
+        loop.kick();
+      },
     }),
     assets: parts.assets,
     ready: () => lease.schemaReady,

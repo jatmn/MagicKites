@@ -738,7 +738,14 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     const extraContainers = Object.hasOwn(body, "extraContainers") ? parseExtraContainers(body.extraContainers) : undefined;
     const volumes = Object.hasOwn(body, "volumes") ? parseVolumes(body.volumes) : undefined;
     if (podCeiling) {
-      assertValidPoolLayout({ runnerResources, extraContainers, volumes }, podCeiling);
+      assertValidPoolLayout(
+        {
+          ...(runnerResources !== undefined ? { runnerResources } : {}),
+          ...(extraContainers !== undefined ? { extraContainers } : {}),
+          ...(volumes !== undefined ? { volumes } : {}),
+        },
+        podCeiling,
+      );
     }
     const sealedExtraContainers = extraContainers?.length
       ? await sealExtraContainersForPool(poolId, extraContainers)
@@ -795,36 +802,57 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
 
     let created: Awaited<ReturnType<typeof createPool>>;
     try {
-      created = await createPool(options.store, {
-        poolId, routingBackend: route, encryptedAgentToken, githubRouting,
-        orgSlug: queue ? options.organization : null,
-        clusterId: queue?.clusterId ?? null, queueId: queue?.queueId ?? null, queueKey: queue?.queueKey ?? null,
-        region: textField(body, "region", regionPattern, 32),
-        registryId: textField(body, "registryId", printable),
-        namePattern,
-        desiredVersion,
-        ...(imageVariant !== undefined ? { imageVariant } : {}),
-        image: {
-          namespace: textField(image, "namespace", imagePart),
-          name: textField(image, "name", imagePart),
-          digest: textField(image, "digest", imageDigestPattern, 71),
+      created = await createPool(
+        options.store,
+        {
+          poolId,
+          routingBackend: route,
+          encryptedAgentToken,
+          ...(githubRouting !== undefined ? { githubRouting } : {}),
+          orgSlug: queue ? options.organization : null,
+          clusterId: queue?.clusterId ?? null,
+          queueId: queue?.queueId ?? null,
+          queueKey: queue?.queueKey ?? null,
+          region: textField(body, "region", regionPattern, 32),
+          registryId: textField(body, "registryId", printable),
+          namePattern,
+          desiredVersion,
+          ...(imageVariant !== undefined ? { imageVariant } : {}),
+          image: {
+            namespace: textField(image, "namespace", imagePart),
+            name: textField(image, "name", imagePart),
+            digest: textField(image, "digest", imageDigestPattern, 71),
+          },
+          adminCeiling,
+          ...(runnerResources !== undefined ? { runnerResources } : {}),
+          ...(sealedExtraContainers !== undefined
+            ? { extraContainers: sealedExtraContainers }
+            : {}),
+          ...(volumes !== undefined ? { volumes } : {}),
+          ...(sealedRemoteBuilder
+            ? { remoteBuilder: sealedRemoteBuilder }
+            : {}),
+          ...(scalingJson !== undefined ? { scalingJson } : {}),
+          actorId: String(user.githubUserId),
+          now: now(),
+          namePrefix: namePrefix(namePattern),
         },
-        adminCeiling,
-        runnerResources,
-        extraContainers: sealedExtraContainers,
-        volumes,
-        ...(sealedRemoteBuilder ? { remoteBuilder: sealedRemoteBuilder } : {}),
-        scalingJson,
-        actorId: String(user.githubUserId),
-        now: now(),
-        namePrefix: namePrefix(namePattern),
-      }, async () => {
-        await Promise.all([
-          verifyNamePattern(namePattern, deadline, request.signal),
-          !queue || agentToken === undefined ? undefined : verifyPastedAgentToken(agentToken, queue, deadline, request.signal)
-            .then((result) => { agentTokenPreflight = result; }),
-        ]);
-      });
+        async () => {
+          await Promise.all([
+            verifyNamePattern(namePattern, deadline, request.signal),
+            !queue || agentToken === undefined
+              ? undefined
+              : verifyPastedAgentToken(
+                  agentToken,
+                  queue,
+                  deadline,
+                  request.signal,
+                ).then((result) => {
+                  agentTokenPreflight = result;
+                }),
+          ]);
+        },
+      );
     } catch (error) {
       if (githubRouting && error instanceof GuardFailedError) {
         if (error.guard === "github-route-repositories") throw new RequestError(400, "invalid-field", "githubRouting", "Select known repositories.");
@@ -945,11 +973,23 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       if (Object.hasOwn(body, "volumes")) {
         change.volumes = parseVolumes(body.volumes);
       }
-      assertValidPoolLayout({
-        runnerResources: change.runnerResources ?? saved.runnerResources,
-        extraContainers: change.extraContainers ?? saved.extraContainers,
-        volumes: change.volumes ?? saved.volumes,
-      }, podCeiling);
+      const layoutRunnerResources =
+        change.runnerResources ?? saved.runnerResources;
+      const layoutExtraContainers =
+        change.extraContainers ?? saved.extraContainers;
+      const layoutVolumes = change.volumes ?? saved.volumes;
+      assertValidPoolLayout(
+        {
+          ...(layoutRunnerResources !== undefined
+            ? { runnerResources: layoutRunnerResources }
+            : {}),
+          ...(layoutExtraContainers !== undefined
+            ? { extraContainers: layoutExtraContainers }
+            : {}),
+          ...(layoutVolumes !== undefined ? { volumes: layoutVolumes } : {}),
+        },
+        podCeiling,
+      );
       if (change.extraContainers !== undefined) {
         const existingStored = await readStoredExtraContainers(options.store, poolId);
         change.extraContainers = await sealExtraContainersForPool(poolId, change.extraContainers, existingStored);
@@ -1094,7 +1134,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     const runnerId = "runnerId" in action ? action.runnerId : undefined;
     const result = await options.store.submitOperation({
       poolId,
-      runnerId,
+      ...(runnerId !== undefined ? { runnerId } : {}),
       requestKey: key,
       requestHash,
       expectedRevision,
@@ -1195,14 +1235,14 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     const limits = podPackingLimitsFromCeiling(podCeiling, maxReplicasPerAppPerRegion);
     const plan = planRunnerPacking({
       runnerCount,
-      presetId,
-      cpuMillis,
-      cpuCores,
-      memoryMiB,
-      extraContainers,
-      region,
-      maxRunnersPerPod,
-      podHeadroom,
+      ...(presetId !== undefined ? { presetId } : {}),
+      ...(cpuMillis !== undefined ? { cpuMillis } : {}),
+      ...(cpuCores !== undefined ? { cpuCores } : {}),
+      ...(memoryMiB !== undefined ? { memoryMiB } : {}),
+      ...(extraContainers !== undefined ? { extraContainers } : {}),
+      ...(region !== undefined ? { region } : {}),
+      ...(maxRunnersPerPod !== undefined ? { maxRunnersPerPod } : {}),
+      ...(podHeadroom !== undefined ? { podHeadroom } : {}),
       limits,
     });
     if (!plan.ok) {

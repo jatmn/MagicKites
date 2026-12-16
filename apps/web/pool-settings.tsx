@@ -36,7 +36,14 @@ type Tone = "error" | "warning";
  * `native` marks the browser's refusal of a field: it keeps focus on that field, and editing the field
  * rechecks it, unlike a manager refusal, which stays until the next save.
  */
-type Feedback = { text: string; section?: Setting; tone?: Tone; reveal?: boolean; field?: string; native?: boolean };
+type Feedback = {
+  text: string;
+  section?: Setting | undefined;
+  tone?: Tone | undefined;
+  reveal?: boolean | undefined;
+  field?: string | undefined;
+  native?: boolean | undefined;
+};
 type Message = (text: string, tone?: Tone, field?: string, native?: boolean) => void;
 type Recheck = (event: FormEvent<HTMLFormElement>, rename?: Record<string, string>) => void;
 type Save = (name: Setting, payload: Record<string, unknown>, revision: Record<string, unknown>) => Promise<void>;
@@ -78,8 +85,16 @@ export function wholeNumber(text: string, min = 0): number | null {
   return text.trim() && Number.isSafeInteger(value) && value >= min ? value : null;
 }
 
-export function NumberField({ label, hint, id, min = 0, required = true, ...input }: ComponentProps<"input"> & {
-  label: string; hint?: string;
+export function NumberField({
+  label,
+  hint,
+  id,
+  min = 0,
+  required = true,
+  ...input
+}: ComponentProps<"input"> & {
+  label: string;
+  hint?: string | undefined;
 }) {
   const generatedId = useId();
   const controlId = id ?? generatedId;
@@ -113,8 +128,22 @@ const supportedTimeZones: readonly string[] = (() => {
   }
 })();
 
-export function Schedule({ current, enabled, save, message, status, invalid, recheck }: {
-  current: SettingsView; enabled: boolean; save: Save; message: Message; status: ReactNode; invalid?: string; recheck: Recheck;
+export function Schedule({
+  current,
+  enabled,
+  save,
+  message,
+  status,
+  invalid,
+  recheck,
+}: {
+  current: SettingsView;
+  enabled: boolean;
+  save: Save;
+  message: Message;
+  status: ReactNode;
+  invalid?: string | undefined;
+  recheck: Recheck;
 }) {
   const rename = { start: "startMinute", end: "endMinute" };
   const { schedule, settingsVersion } = current;
@@ -165,8 +194,20 @@ export function Schedule({ current, enabled, save, message, status, invalid, rec
   </Section>;
 }
 
-export function Override({ current, save, message, status, reporting, invalid }: {
-  current: SettingsView; save: Save; message: Message; status: ReactNode; reporting: boolean; invalid?: string;
+export function Override({
+  current,
+  save,
+  message,
+  status,
+  reporting,
+  invalid,
+}: {
+  current: SettingsView;
+  save: Save;
+  message: Message;
+  status: ReactNode;
+  reporting: boolean;
+  invalid?: string | undefined;
 }) {
   const [count, setCount] = useState(String(current.override?.count ?? ""));
   const set = (override: Record<string, unknown> | null) => void save("override", { override }, { settingsVersion: current.settingsVersion });
@@ -284,7 +325,7 @@ export function ScalingLimits({
   onOpenCapacity,
 }: {
   current: Pick<SettingsView, "effectiveOperatingMaximum" | "operatingMaximum" | "adminCeiling">;
-  onOpenCapacity?: () => void;
+  onOpenCapacity?: (() => void) | undefined;
 }) {
   return <dl className="scaling-limits" aria-label="Runner limits">
     <div>
@@ -327,9 +368,19 @@ export function Scaling({
   current, draft, setDraft, conflicting, reapply, enabled, save, message, status, invalid, recheck = () => {},
   activityReport, onOpenCapacity,
 }: {
-  current: SettingsView; draft: Draft; setDraft: (draft: Draft) => void; conflicting: Draft | null;
-  reapply: () => void; enabled: boolean; save: Save; message: Message; status: ReactNode; invalid?: string; recheck?: Recheck;
-  activityReport?: AnalyticsResponse; onOpenCapacity?: () => void;
+  current: SettingsView;
+  draft: Draft;
+  setDraft: (draft: Draft) => void;
+  conflicting: Draft | null;
+  reapply: () => void;
+  enabled: boolean;
+  save: Save;
+  message: Message;
+  status: ReactNode;
+  invalid?: string | undefined;
+  recheck?: Recheck;
+  activityReport?: AnalyticsResponse | undefined;
+  onOpenCapacity?: (() => void) | undefined;
 }) {
   const [preview, setPreview] = useState(false);
   const previewPool = enabled && preview && activityReport === undefined ? current.poolId : null;
@@ -517,7 +568,7 @@ export function ImageVariantSection({
   enabled: boolean;
   save: Save;
   status: ReactNode;
-  invalid?: string;
+  invalid?: string | undefined;
 }) {
   const [draft, setDraft] = useState<{ revision: number; saved: RunnerImageVariantId; value: RunnerImageVariantId } | null>(null);
   const { saved, selected } = resolveSelectedImageVariant(draft, current);
@@ -555,10 +606,10 @@ export async function refusal(response: Response, section: Setting): Promise<Fee
 }
 
 export interface PoolPowerSnapshot {
-  poolName?: string;
-  power?: PoolPowerState;
-  change?: { pending: boolean; message: string };
-  gates?: FleetResponse["runnerActions"];
+  poolName?: string | undefined;
+  power?: PoolPowerState | undefined;
+  change?: { pending: boolean; message: string } | undefined;
+  gates?: FleetResponse["runnerActions"] | undefined;
 }
 
 export interface PoolPowerBridge {
@@ -579,9 +630,9 @@ export function PoolSettingsHeader({
   powerControls,
 }: {
   view: SettingsView;
-  poolName?: string;
-  livePower?: PoolPowerState;
-  powerControls?: PowerControls<PoolPowerTarget>;
+  poolName?: string | undefined;
+  livePower?: PoolPowerState | undefined;
+  powerControls?: PowerControls<PoolPowerTarget> | undefined;
 }) {
   const powerOff = livePower ? livePower.off : (typeof view.powerOff === "boolean" ? view.powerOff : undefined);
   const powerTarget: PoolPowerTarget | null = powerOff !== undefined
@@ -611,15 +662,15 @@ export function PoolSettingsHeader({
 
 function PoolSettings({ poolId, session, onSaved, active, dismiss, options }: {
   poolId: string; session: EditorSession; onSaved: () => void; active: () => boolean; dismiss: () => void;
-  options?: PoolSettingsOptions;
+  options?: PoolSettingsOptions | undefined;
 }) {
   const [view, setView] = useState<SettingsView | null>(null);
   const [layoutConfig, setLayoutConfig] = useState<{
-    region?: string;
-    runnerResources?: PoolRunnerResources;
-    extraContainers?: PoolExtraContainer[];
+    region?: string | undefined;
+    runnerResources?: PoolRunnerResources | undefined;
+    extraContainers?: PoolExtraContainer[] | undefined;
     podCeiling: PodResourceCeiling;
-    maxReplicasPerAppPerRegion?: number;
+    maxReplicasPerAppPerRegion?: number | undefined;
   } | null>(null);
   const [status, setStatus] = useState<Feedback>({ text: "Loading settings…" });
   const [retry, setRetry] = useState(false);

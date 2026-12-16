@@ -39,7 +39,7 @@ export async function send(path: string, session: EditorSession, method: string,
     headers: body === undefined
       ? { "X-CSRF-Token": session.csrfToken, ...headers }
       : { "Content-Type": "application/json", "X-CSRF-Token": session.csrfToken, ...headers },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     signal: AbortSignal.timeout(9_000),
   });
 }

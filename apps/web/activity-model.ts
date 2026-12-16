@@ -294,7 +294,10 @@ export function activityCategory(entry: ActivityView): { label: string; tone?: s
     case "release":
       return { label: activityLabels.categories.release };
     case "budget":
-      return { label: activityLabels.categories.budget, tone: entry.action === "hold-latched" ? "critical" : undefined };
+      return {
+        label: activityLabels.categories.budget,
+        ...(entry.action === "hold-latched" ? { tone: "critical" } : {}),
+      };
   }
 }
 

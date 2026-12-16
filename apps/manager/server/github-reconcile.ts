@@ -91,10 +91,23 @@ export function createGitHubReconciler(options: {
     const cache: Partial<Record<"queued" | "in_progress", RunCache>> = JSON.parse(String(row.reconcile_etag ?? "{}"));
     const seen = new Set<number>();
     const runs = new Set<string>();
-    const save = (job: Omit<WorkflowJob, "repository" | "installation">) => recordJob({ ...job, repository, installation });
+    const save = (
+      job: Omit<WorkflowJob, "repository" | "installation" | "metadata"> & {
+        metadata?: WorkflowJob["metadata"] | undefined;
+      },
+    ) => {
+      const { metadata, ...rest } = job;
+      return recordJob({
+        ...rest,
+        ...(metadata !== undefined ? { metadata } : {}),
+        repository,
+        installation,
+      });
+    };
     for (const status of ["queued", "in_progress"] as const) {
       const result = await reader.runs(status, cache[status]);
-      cache[status] = result.cache;
+      if (result.cache !== undefined) cache[status] = result.cache;
+      else delete cache[status];
       for (const run of result.rows) {
         const key = run.id + "/" + run.attempt;
         if (runs.has(key)) continue;

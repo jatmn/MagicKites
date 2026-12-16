@@ -7,7 +7,11 @@ FROM scratch AS project
 # Base image digest is mirrored in runner/versions.env (checked by smoke and unit tests).
 FROM ghcr.io/buildkite/agent:4.13.0-ubuntu-24.04@sha256:d444fff8f3ed02a6db9ee27051e89994e7b978bc9eeecc94a7fec3403f173553 AS base
 
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
 # Shared baseline utilities baked into every runner variant so jobs never need sudo apt-get.
+# Ubuntu security updates supersede exact apt versions; base image digest is pinned in runner/versions.env.
+# hadolint ignore=DL3008
 RUN set -eu; \
     export DEBIAN_FRONTEND=noninteractive; \
     apt-get update; \
@@ -96,6 +100,8 @@ RUN . /etc/buildkite-agent/versions.env && test "$(bun --version)" = "${BUN_VERS
 
 FROM base AS rust-runner
 USER root
+# Ubuntu security updates supersede exact apt versions; Rust/sccache versions are pinned in runner/versions.env.
+# hadolint ignore=DL3008
 RUN set -eu; \
     . /etc/buildkite-agent/versions.env; \
     export DEBIAN_FRONTEND=noninteractive; \
@@ -170,7 +176,12 @@ ENV PATH="/opt/node/default/bin:${PATH}"
 USER buildkite-agent:buildkite-agent
 RUN set -eu; \
     . /etc/buildkite-agent/versions.env; \
-    eval "default_node_version=\${NODE${NODE_DEFAULT_MAJOR}_VERSION}"; \
+    case "${NODE_DEFAULT_MAJOR}" in \
+        22) default_node_version="${NODE22_VERSION}" ;; \
+        24) default_node_version="${NODE24_VERSION}" ;; \
+        26) default_node_version="${NODE26_VERSION}" ;; \
+        *) printf 'Unsupported NODE_DEFAULT_MAJOR: %s\n' "${NODE_DEFAULT_MAJOR}" >&2; exit 1 ;; \
+    esac; \
     test "$(node22 --version)" = "v${NODE22_VERSION}"; \
     test "$(node24 --version)" = "v${NODE24_VERSION}"; \
     test "$(node26 --version)" = "v${NODE26_VERSION}"; \
@@ -182,6 +193,8 @@ RUN set -eu; \
 
 FROM base AS lua-runner
 USER root
+# Ubuntu security updates supersede exact apt versions; StyLua/actionlint/ruff versions are pinned in runner/versions.env.
+# hadolint ignore=DL3008
 RUN set -eu; \
     . /etc/buildkite-agent/versions.env; \
     export DEBIAN_FRONTEND=noninteractive; \
@@ -215,6 +228,8 @@ RUN set -eu; \
 
 FROM base AS cpp-runner
 USER root
+# Ubuntu security updates supersede exact apt versions; Go/Conan versions are pinned in runner/versions.env.
+# hadolint ignore=DL3008
 RUN set -eu; \
     . /etc/buildkite-agent/versions.env; \
     export DEBIAN_FRONTEND=noninteractive; \
@@ -259,6 +274,8 @@ RUN set -eu; \
 # Optional OpenWrt add-on layer extending cpp-runner.
 FROM cpp-runner AS cpp-openwrt-runner
 USER root
+# Ubuntu security updates supersede exact apt versions; base image digest is pinned in runner/versions.env.
+# hadolint ignore=DL3008
 RUN set -eu; \
     export DEBIAN_FRONTEND=noninteractive; \
     apt-get update; \
@@ -278,6 +295,8 @@ USER buildkite-agent:buildkite-agent
 # for both rootless buildkitd and all Buildkite agent / job processes.
 FROM base AS builder-runner
 USER root
+# Ubuntu security updates supersede exact apt versions; BuildKit/rootlesskit/Docker versions are pinned in runner/versions.env.
+# hadolint ignore=DL3008
 RUN --mount=type=bind,source=.,target=/tmp/build-ctx \
     set -eu; \
     if [ -f /tmp/build-ctx/builder-entrypoint.sh ]; then \
@@ -328,12 +347,16 @@ RUN set -eu; \
     docker buildx version | grep -Fq "v${DOCKER_BUILDX_VERSION}"; \
     command -v newuidmap newgidmap fuse-overlayfs setpriv > /dev/null; \
     bash -n /usr/local/bin/bunny-builder-entrypoint
+# Entrypoint starts as root solely to configure /etc/subuid and immediately drops to buildkite-agent (uid 10001).
+# hadolint ignore=DL3002
 USER root
 ENTRYPOINT ["/usr/local/bin/bunny-builder-entrypoint"]
 CMD ["start"]
 
 FROM base AS github-actions-runner
 USER root
+# Ubuntu security updates supersede exact apt versions; GitHub Actions runner version is pinned in runner/versions.env.
+# hadolint ignore=DL3008
 RUN set -eu; \
     . /etc/buildkite-agent/versions.env; \
     export DEBIAN_FRONTEND=noninteractive; \

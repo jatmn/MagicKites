@@ -35,7 +35,9 @@ export class ReleaseWatcher {
   readonly #channel: ReleaseChannel;
   readonly #now: () => number;
   readonly #intervalMs: number;
-  readonly #log?: (event: string, detail?: Record<string, string | number>) => void;
+  readonly #log?:
+    | ((event: string, detail?: Record<string, string | number>) => void)
+    | undefined;
   #state: ReleaseCheck = { release: null, checkedAt: null, error: null };
   #timer: ReturnType<typeof setTimeout> | null = null;
   #running: Promise<void> | null = null;

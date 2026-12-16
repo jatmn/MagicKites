@@ -183,7 +183,13 @@ export function UnroutedList({ jobs }: Pick<UnroutedPage, "jobs">) {
   </div>;
 }
 
-function UnroutedJobs({ viewer, revision }: { viewer: number; revision?: number }) {
+function UnroutedJobs({
+  viewer,
+  revision,
+}: {
+  viewer: number;
+  revision?: number | undefined;
+}) {
   const [before, setBefore] = useState<number | null>(null);
   const [includeHosted, setIncludeHosted] = useState(false);
   const url = path + "?unrouted=1" + (includeHosted ? "&includeHosted=1" : "") + (before === null ? "" : "&before=" + before);

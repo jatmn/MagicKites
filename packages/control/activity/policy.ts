@@ -155,7 +155,7 @@ export function observePool(
     ...sample,
     activeJobIds,
     latestFinish: newerFinish ? finish : previous?.latestFinish ?? null,
-    latestFinishJobIds,
+    ...(latestFinishJobIds !== undefined ? { latestFinishJobIds } : {}),
     state,
     idleSince,
     generation: (previous?.generation ?? 0) + Number(newJob || newerFinish || tiedCompletion || lostEvidence),

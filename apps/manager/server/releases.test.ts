@@ -99,7 +99,9 @@ async function createFixture(options: {
     watcher,
     managerRelease: "0.1.0",
     releaseRegistryId: "reg-1",
-    upgradeSmoke: options.upgradeSmoke,
+    ...(options.upgradeSmoke !== undefined
+      ? { upgradeSmoke: options.upgradeSmoke }
+      : {}),
     now: () => now,
   });
 

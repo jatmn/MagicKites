@@ -340,8 +340,13 @@ class Stepper {
     const finished = createUnconfirmed || operation.finishedAt !== null;
     await this.commit({
       phase: createUnconfirmed ? "needs_attention" : this.phase,
-      progress: { ...progress, inventoryFailure }, outcome, nextAt, finished,
-      finishedAt: operation.finishedAt ?? undefined,
+      progress: { ...progress, inventoryFailure },
+      outcome,
+      nextAt,
+      finished,
+      ...(operation.finishedAt !== null
+        ? { finishedAt: operation.finishedAt }
+        : {}),
       uncertain: createUnconfirmed || operation.uncertain,
       errorCode: createUnconfirmed ? "create-unconfirmed" : operation.errorCode,
     });
@@ -353,8 +358,16 @@ class Stepper {
     const progress = operation.progress as { inventoryFailure?: InventoryFailure };
     if (!progress.inventoryFailure) return this.later(nextAt, outcome);
     await this.commit({
-      phase: this.phase, progress, nextAt, outcome, finished: operation.finishedAt !== null,
-      finishedAt: operation.finishedAt ?? undefined, uncertain: operation.uncertain, errorCode: operation.errorCode,
+      phase: this.phase,
+      progress,
+      nextAt,
+      outcome,
+      finished: operation.finishedAt !== null,
+      ...(operation.finishedAt !== null
+        ? { finishedAt: operation.finishedAt }
+        : {}),
+      uncertain: operation.uncertain,
+      errorCode: operation.errorCode,
     });
     return { nextAt, outcome };
   }
@@ -560,11 +573,19 @@ async function resolveNextPackingStep(
   const planMaxRunners = Math.max(target, Math.min(limits.poolCeiling ?? target, limits.operatingMaximum ?? limits.poolCeiling ?? target));
   const plan = planRunnerPacking({
     runnerCount: planMaxRunners,
-    cpuMillis: resources.limits.cpuMillis,
-    memoryMiB: resources.limits.memoryMiB,
-    extraContainers: (pool.extraContainers ?? []).map(({ name, cpuMillis, memoryMiB }) => ({ name, cpuMillis, memoryMiB })),
+    ...(resources.limits.cpuMillis !== undefined
+      ? { cpuMillis: resources.limits.cpuMillis }
+      : {}),
+    ...(resources.limits.memoryMiB !== undefined
+      ? { memoryMiB: resources.limits.memoryMiB }
+      : {}),
+    extraContainers: (pool.extraContainers ?? []).map(
+      ({ name, cpuMillis, memoryMiB }) => ({ name, cpuMillis, memoryMiB }),
+    ),
     region: pool.region,
-    maxRunnersPerPod: resources.maxRunnersPerPod,
+    ...(resources.maxRunnersPerPod !== undefined
+      ? { maxRunnersPerPod: resources.maxRunnersPerPod }
+      : {}),
     limits: packingLimits,
   });
   if (!plan.ok || (plan.runnersPerPod <= 1 && plan.totalPods <= 1 && plan.remainderRunners === 0)) {
@@ -626,9 +647,21 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     return step.finish("deferred", "pool-off");
   }
   const carry: Carried = {
-    restoreTo: progress.restoreTo, thenRetire: progress.thenRetire, successor: progress.successor,
-    manualCleanup: progress.manualCleanup,
-    ...(progress.replacePacking ? { replacePacking: progress.replacePacking } : {}),
+    ...(progress.restoreTo !== undefined
+      ? { restoreTo: progress.restoreTo }
+      : {}),
+    ...(progress.thenRetire !== undefined
+      ? { thenRetire: progress.thenRetire }
+      : {}),
+    ...(progress.successor !== undefined
+      ? { successor: progress.successor }
+      : {}),
+    ...(progress.manualCleanup !== undefined
+      ? { manualCleanup: progress.manualCleanup }
+      : {}),
+    ...(progress.replacePacking
+      ? { replacePacking: progress.replacePacking }
+      : {}),
   };
   const live = state.runners.filter(occupying);
   const liveCapacity = totalCapacity(live);
@@ -830,9 +863,18 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     // A superseded replacement keeps both runners rather than starting a drain it couldn't finish.
     if (now >= state.operation.deadline) return step.finish("deferred", "deadline");
     if (runnerCapacity(old) > 1) {
-      return startPackedRetirement(step, old, { successor: progress.successor, finishOnDelete: true });
+      return startPackedRetirement(step, old, {
+        ...(progress.successor !== undefined
+          ? { successor: progress.successor }
+          : {}),
+        finishOnDelete: true,
+      });
     }
-    return startRetirement(step, old, { successor: progress.successor });
+    return startRetirement(
+      step,
+      old,
+      progress.successor !== undefined ? { successor: progress.successor } : {},
+    );
   }
   if (liveCapacity === target) {
     return live.every(({ state: runnerState }) => runnerState === "ready")
@@ -877,19 +919,31 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   const packingStep = await resolveNextPackingStep(step, live, target, poolLimit, podCeiling);
   const { containersPerPod, replicas } = packingStep;
   const addingCapacity = containersPerPod * replicas;
-  if (liveCapacity + addingCapacity > poolLimit) return step.finish("deferred", "pool-ceiling");
-  if (limits.fleetOccupied + addingCapacity > limits.fleetCeiling) return step.finish("deferred", "fleet-ceiling");
-  const podCombinedLimits: RunnerResourceLimits = containersPerPod > 1
-    ? {
-      ...(resourceLimits.cpuMillis !== undefined ? { cpuMillis: resourceLimits.cpuMillis * containersPerPod } : {}),
-      ...(resourceLimits.memoryMiB !== undefined ? { memoryMiB: resourceLimits.memoryMiB * containersPerPod } : {}),
-    }
-    : resourceLimits;
-  const layoutIssues = validatePodLayout({
-    runnerLimits: podCombinedLimits,
-    extraContainers: pool.extraContainers,
-    volumes: pool.volumes,
-  }, podCeiling);
+  if (liveCapacity + addingCapacity > poolLimit)
+    return step.finish("deferred", "pool-ceiling");
+  if (limits.fleetOccupied + addingCapacity > limits.fleetCeiling)
+    return step.finish("deferred", "fleet-ceiling");
+  const podCombinedLimits: RunnerResourceLimits =
+    containersPerPod > 1
+      ? {
+          ...(resourceLimits.cpuMillis !== undefined
+            ? { cpuMillis: resourceLimits.cpuMillis * containersPerPod }
+            : {}),
+          ...(resourceLimits.memoryMiB !== undefined
+            ? { memoryMiB: resourceLimits.memoryMiB * containersPerPod }
+            : {}),
+        }
+      : resourceLimits;
+  const layoutIssues = validatePodLayout(
+    {
+      runnerLimits: podCombinedLimits,
+      ...(pool.extraContainers !== undefined
+        ? { extraContainers: pool.extraContainers }
+        : {}),
+      ...(pool.volumes !== undefined ? { volumes: pool.volumes } : {}),
+    },
+    podCeiling,
+  );
   if (layoutIssues.length > 0) {
     return step.finish("needs_attention", "pod-resource-limit-exceeded");
   }
@@ -990,6 +1044,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     // The reads above may have taken the operation past its deadline.
     if (intentAt >= state.operation.deadline) return step.finish("deferred", "deadline");
     try {
+      const sizeLabel = deriveSizeLabel(resourceLimits);
       await step.commit({
         budget: admission,
         phase: "apply",
@@ -1001,10 +1056,18 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
           runnerId, poolId: pool.poolId, slot, plannedName, releaseDigest: runnerImageReleasePin(resolvedImage), releaseVersion: pool.desiredVersion,
           createRequestKey: `${state.operation.id}:${slot}`, createdAt: now,
           target, accountApps: apps.length, listedIds: apps.map(app => app.id),
-          ...(supervisor ? { credentialHash: telemetry!.hash } : { telemetryTokenHash: telemetry?.hash }),
-          telemetryUrl: deps.telemetryUrl,
-          resourceLimits: storedLimits,
-          sizeLabel: deriveSizeLabel(resourceLimits) ?? undefined,
+          ...(supervisor
+            ? { credentialHash: telemetry!.hash }
+            : telemetry?.hash !== undefined
+              ? { telemetryTokenHash: telemetry.hash }
+              : {}),
+          ...(deps.telemetryUrl !== undefined
+            ? { telemetryUrl: deps.telemetryUrl }
+            : {}),
+          ...(storedLimits !== undefined
+            ? { resourceLimits: storedLimits }
+            : {}),
+          ...(sizeLabel ? { sizeLabel } : {}),
         },
       });
       break;
@@ -1064,20 +1127,43 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
 
   let appId: string;
   try {
-    const dispatchCeiling = deps.readPodCeiling ? await deps.readPodCeiling() : podCeiling;
-    if (validatePodLayout({
-      runnerLimits: podCombinedLimits,
-      extraContainers: pool.extraContainers,
-      volumes: pool.volumes,
-    }, dispatchCeiling).length > 0) {
-      return step.finish("needs_attention", "pod-resource-limit-exceeded",
-        { updateRunner: { runnerId, state: "deleted", deletedAt: deps.now() } });
+    const dispatchCeiling = deps.readPodCeiling
+      ? await deps.readPodCeiling()
+      : podCeiling;
+    if (
+      validatePodLayout(
+        {
+          runnerLimits: podCombinedLimits,
+          ...(pool.extraContainers !== undefined
+            ? { extraContainers: pool.extraContainers }
+            : {}),
+          ...(pool.volumes !== undefined ? { volumes: pool.volumes } : {}),
+        },
+        dispatchCeiling,
+      ).length > 0
+    ) {
+      return step.finish("needs_attention", "pod-resource-limit-exceeded", {
+        updateRunner: { runnerId, state: "deleted", deletedAt: deps.now() },
+      });
     }
-    const extraCpuMillis = (pool.extraContainers ?? []).reduce((sum, entry) => sum + entry.cpuMillis, 0);
-    const extraMemoryMiB = (pool.extraContainers ?? []).reduce((sum, entry) => sum + entry.memoryMiB, 0);
-    const jobCpuMillis = resourceLimits.cpuMillis ?? (pool.extraContainers?.length ? dispatchCeiling.cpuMillis - extraCpuMillis : undefined);
-    const jobMemoryMiB = resourceLimits.memoryMiB ?? (pool.extraContainers?.length
-      ? Math.floor(dispatchCeiling.memoryBytes / bytesPerMiB) - extraMemoryMiB : undefined);
+    const extraCpuMillis = (pool.extraContainers ?? []).reduce(
+      (sum, entry) => sum + entry.cpuMillis,
+      0,
+    );
+    const extraMemoryMiB = (pool.extraContainers ?? []).reduce(
+      (sum, entry) => sum + entry.memoryMiB,
+      0,
+    );
+    const jobCpuMillis =
+      resourceLimits.cpuMillis ??
+      (pool.extraContainers?.length
+        ? dispatchCeiling.cpuMillis - extraCpuMillis
+        : undefined);
+    const jobMemoryMiB =
+      resourceLimits.memoryMiB ??
+      (pool.extraContainers?.length
+        ? Math.floor(dispatchCeiling.memoryBytes / bytesPerMiB) - extraMemoryMiB
+        : undefined);
     const created = await deps.bunnyWrite.createRunnerApp({
       name: plannedName,
       region: pool.region,
@@ -1165,12 +1251,21 @@ async function startUpgradeSmoke(step: Stepper, progress: SmokeProgress, runner:
   const digest = runner.releaseDigest;
   const variantPins = variantPinOverrides(deps.runnerImageVariants);
   const intentAt = deps.now();
-  const resumed = operation.finishedAt !== null || (progress.triggerPending && intentAt >= operation.deadline);
-  const deadline = resumed ? intentAt + registrationTimeoutMs : operation.deadline;
-  if (intentAt >= deadline) return step.finish("needs_attention", "upgrade-smoke-trigger-deadline");
-  const intended: SmokeProgress = {
-    ...progress, target, triggerPending: undefined, pausedForShutdown: undefined, parkedForPinChange: undefined,
-  };
+  const resumed =
+    operation.finishedAt !== null ||
+    (progress.triggerPending && intentAt >= operation.deadline);
+  const deadline = resumed
+    ? intentAt + registrationTimeoutMs
+    : operation.deadline;
+  if (intentAt >= deadline)
+    return step.finish("needs_attention", "upgrade-smoke-trigger-deadline");
+  const {
+    triggerPending: _tp,
+    pausedForShutdown: _pfs,
+    parkedForPinChange: _pfp,
+    ...cleanProgress
+  } = progress;
+  const intended: SmokeProgress = { ...cleanProgress, target };
   const nextAt = intentAt + pollMs;
   await step.commit({
     phase: "verify", progress: intended, nextAt, uncertain: true, outcome: "upgrade-smoke-intent",
@@ -1201,7 +1296,11 @@ async function deferSmokeReadback(
     phase: operation.finishedAt === null ? "deferred" : operation.phase,
     finished: true, finishedAt: operation.finishedAt ?? now,
     errorCode: operation.finishedAt === null ? outcome : operation.errorCode,
-    uncertain: false, progress, nextAt, outcome, updateRunner,
+    uncertain: false,
+    progress,
+    nextAt,
+    outcome,
+    ...(updateRunner !== undefined ? { updateRunner } : {}),
   });
   return { nextAt, outcome };
 }
@@ -1211,11 +1310,20 @@ async function restoreSmokeReadback(
 ): Promise<AdvanceResult> {
   const { operation, now } = step;
   const finished = operation.finishedAt !== null;
+  const { pausedForShutdown: _pausedForShutdown, ...restoredProgress } =
+    progress;
   await step.commit({
     phase: finished ? operation.phase : "verify",
-    finished, finishedAt: operation.finishedAt ?? undefined, errorCode: operation.errorCode,
+    finished,
+    ...(operation.finishedAt !== null
+      ? { finishedAt: operation.finishedAt }
+      : {}),
+    errorCode: operation.errorCode,
     uncertain: finished || !progress.triggerPending,
-    progress: { ...progress, pausedForShutdown: undefined }, nextAt: now, outcome, updateRunner,
+    progress: restoredProgress,
+    nextAt: now,
+    outcome,
+    ...(updateRunner !== undefined ? { updateRunner } : {}),
   });
   return { nextAt: now, outcome };
 }
@@ -1334,7 +1442,12 @@ async function retireAbandonedSuccessor(
       : step.finish("done", null, { updateRunner });
   }
   return commitRetirement(step, runner, retirement, {
-    successor, rollback: { digest, deadline, unverifiedSmoke },
+    ...(successor !== undefined ? { successor } : {}),
+    rollback: {
+      digest,
+      deadline,
+      ...(unverifiedSmoke !== undefined ? { unverifiedSmoke } : {}),
+    },
   });
 }
 
@@ -1812,8 +1925,12 @@ async function startPackedRetirement(
     registrations,
     options.shutdown ?? false,
     {
-      restoreTo: options.restoreTo,
-      ...(options.replacePacking ? { replacePacking: options.replacePacking } : {}),
+      ...(options.restoreTo !== undefined
+        ? { restoreTo: options.restoreTo }
+        : {}),
+      ...(options.replacePacking
+        ? { replacePacking: options.replacePacking }
+        : {}),
     },
     options.finishOnDelete ?? false,
   );
@@ -1964,8 +2081,22 @@ async function chooseRetirement(
   // Take the best runner that can be bound; one whose identity can't be read is left untouched.
   for (const candidate of candidates) {
     const { runner, allRegistrations } = candidate;
+    const carryProgress = {
+      ...(progress.restoreTo !== undefined
+        ? { restoreTo: progress.restoreTo }
+        : {}),
+      ...(progress.manualCleanup !== undefined
+        ? { manualCleanup: progress.manualCleanup }
+        : {}),
+    };
     if (runnerCapacity(runner) > 1) {
-      return retirePackedApp(step, runner, allRegistrations, shutdown, progress);
+      return retirePackedApp(
+        step,
+        runner,
+        allRegistrations,
+        shutdown,
+        carryProgress,
+      );
     }
     const bound = await bindRetirement(step, runner, shutdown, deadline);
     if (spare && (deadline - deps.now() < minSpareWindowMs || typeof bound !== "string" && bound.plan.agentId !== spare.agentId)) {
@@ -1979,7 +2110,8 @@ async function chooseRetirement(
       });
       return { nextAt, outcome: "runner-app-missing" };
     }
-    if (typeof bound !== "string") return commitRetirement(step, runner, bound, progress);
+    if (typeof bound !== "string")
+      return commitRetirement(step, runner, bound, carryProgress);
   }
   return step.later(now + pollMs, "retirement-identity-unknown");
 }
@@ -2111,9 +2243,17 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
     if (occupied > poolLimit) return step.finish("deferred", "pool-ceiling");
     // Without headroom, a person's replacement retires first and creates after: capacity dips meanwhile.
     if (expectedAgents > 1) {
-      return startPackedRetirement(step, runner, { restoreTo: occupied, replacePacking, inventoryRead: true });
+      return startPackedRetirement(step, runner, {
+        restoreTo: occupied,
+        ...(replacePacking !== undefined ? { replacePacking } : {}),
+        inventoryRead: true,
+      });
     }
-    return startRetirement(step, runner, { restoreTo: occupied, replacePacking, inventoryRead: true });
+    return startRetirement(step, runner, {
+      restoreTo: occupied,
+      ...(replacePacking !== undefined ? { replacePacking } : {}),
+      inventoryRead: true,
+    });
   }
   if (runnerCapacity(runner) > 1) {
     return startPackedRetirement(step, runner, { finishOnDelete: true });
@@ -2201,16 +2341,39 @@ async function commitRetirement(
   const { now, deps } = step;
   const variantPins = variantPinOverrides(deps.runnerImageVariants);
   await step.commit({
-    phase: "drain", progress: {
-      step: "retire", runnerId: runner.runnerId, retirement, restoreTo,
+    phase: "drain",
+    progress: {
+      step: "retire",
+      runnerId: runner.runnerId,
+      retirement,
+      ...(restoreTo !== undefined ? { restoreTo } : {}),
       ...(replacePacking ? { replacePacking } : {}),
-      successor,
-      rollbackDigest: rollback?.digest, unverifiedSmoke: rollback?.unverifiedSmoke,
-      wasStarting: runner.state === "starting" || undefined,
-      manualCleanup,
+      ...(successor !== undefined ? { successor } : {}),
+      ...(rollback?.digest !== undefined
+        ? { rollbackDigest: rollback.digest }
+        : {}),
+      ...(rollback?.unverifiedSmoke !== undefined
+        ? { unverifiedSmoke: rollback.unverifiedSmoke }
+        : {}),
+      ...(runner.state === "starting" ? { wasStarting: true } : {}),
+      ...(manualCleanup !== undefined ? { manualCleanup } : {}),
     },
-    nextAt: now, resumeUpgrade: rollback && { digest: rollback.digest, deadline: rollback.deadline, ...(variantPins ? { variantPins } : {}) },
-    outcome: "retirement-started", updateRunner: { runnerId: runner.runnerId, state: "draining", expectedState: runner.state },
+    nextAt: now,
+    ...(rollback
+      ? {
+          resumeUpgrade: {
+            digest: rollback.digest,
+            deadline: rollback.deadline,
+            ...(variantPins ? { variantPins } : {}),
+          },
+        }
+      : {}),
+    outcome: "retirement-started",
+    updateRunner: {
+      runnerId: runner.runnerId,
+      state: "draining",
+      expectedState: runner.state,
+    },
   });
   return { nextAt: now, outcome: "retirement-started" };
 }
@@ -2256,7 +2419,11 @@ async function startRetirement(
       ? step.afterInventoryRead(now + pollMs, "retirement-identity-unknown")
       : step.later(now + pollMs, "retirement-identity-unknown");
   }
-  return commitRetirement(step, runner, bound, { restoreTo, replacePacking, successor });
+  return commitRetirement(step, runner, bound, {
+    ...(restoreTo !== undefined ? { restoreTo } : {}),
+    ...(replacePacking !== undefined ? { replacePacking } : {}),
+    ...(successor !== undefined ? { successor } : {}),
+  });
 }
 
 /** Advance a runner's retirement by one drain decision. */
@@ -2328,7 +2495,12 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       nextAt: extra.nextAt,
       uncertain: finished || holdsEffect(retirement),
       outcome: extra.outcome,
-      updateRunner: { ...runnerChange(retirement, extra.at), powerDrainRetryAt: extra.powerDrainRetryAt },
+      updateRunner: {
+        ...runnerChange(retirement, extra.at),
+        ...(extra.powerDrainRetryAt !== undefined
+          ? { powerDrainRetryAt: extra.powerDrainRetryAt }
+          : {}),
+      },
       ...(finished ? { finished: true, finishedAt: state.operation.finishedAt!, errorCode: state.operation.errorCode } : {}),
     });
 
@@ -2342,7 +2514,10 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
   // Decide after observing, so the observation is never newer than the decision.
   const now = deps.now();
   const input = async (current: DrainObservation, usage = progress.usage) => ({
-    gates: await drainGates(deps, state.operation), now: deps.now(), observation: current, usage,
+    gates: await drainGates(deps, state.operation),
+    now: deps.now(),
+    observation: current,
+    ...(usage !== undefined ? { usage } : {}),
   });
 
   // A retirement left unresolved past its pause's lifetime. The pause has
@@ -2507,7 +2682,14 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
         progress = { ...progress, retirement: decision.state,
           ...(refusal ? { refusal, refusedRunner: decision.state.plan.appName } : {}),
         };
-        await record(skipped, { nextAt: at, outcome, at, powerDrainRetryAt: refusal && shutdown ? at + powerDrainRetryMs : undefined });
+        await record(skipped, {
+          nextAt: at,
+          outcome,
+          at,
+          ...(refusal && shutdown
+            ? { powerDrainRetryAt: at + powerDrainRetryMs }
+            : {}),
+        });
         return { nextAt: at, outcome };
       };
       const { command } = decision;

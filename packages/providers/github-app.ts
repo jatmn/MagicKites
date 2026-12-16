@@ -175,11 +175,20 @@ export interface RunCache { tag: string; runs: Run[] }
 function parseRun(value: unknown): Run {
   const row = value as { id: number; run_attempt: number; event?: string; actor?: { login: string }; triggering_actor?: { login: string } };
   check(positive(row?.id) && positive(row.run_attempt));
-  const login = (user?: { login: string }) => typeof user?.login === "string" ? user.login : null;
+  const login = (user?: { login: string }) =>
+    typeof user?.login === "string" ? user.login : null;
+  const metadata =
+    typeof row.event === "string" && row.event
+      ? {
+          event: row.event,
+          actor: login(row.actor),
+          triggeringActor: login(row.triggering_actor),
+        }
+      : undefined;
   return {
-    id: row.id, attempt: row.run_attempt,
-    metadata: typeof row.event === "string" && row.event
-      ? { event: row.event, actor: login(row.actor), triggeringActor: login(row.triggering_actor) } : undefined,
+    id: row.id,
+    attempt: row.run_attempt,
+    ...(metadata !== undefined ? { metadata } : {}),
   };
 }
 

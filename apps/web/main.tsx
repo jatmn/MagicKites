@@ -3,8 +3,14 @@ import { createRoot } from "react-dom/client";
 import { CapacityLimits } from "./limits.tsx";
 import { isInvite, startInvite } from "./invite.ts";
 import {
-  FleetTotals, PoolsPanel, RunnerTable, initialRunnerTableState, powerChangeMessage,
-  type PoolPowerTarget, type PoolWithPower, type PowerControls, type RunnerTableState,
+  FleetTotals,
+  PoolsPanel,
+  RunnerTable,
+  initialRunnerTableState,
+  powerChangeMessage,
+  type PoolPowerTarget,
+  type PowerControls,
+  type RunnerTableState,
 } from "./fleet-view.tsx";
 import { createRouteDialogs, type openDialog } from "./dialog-view.tsx";
 import {
@@ -1445,11 +1451,20 @@ export function startDashboard(options?: StartDashboardOptions) {
         : classifyTransportError(error, accountLoaded ? "/v1/fleet" : "/v1/session", controller.signal);
       const info: FleetLoadErrorInfo = {
         kind: classified.kind,
-        target: classified.endpoint === "/v1/session" || !accountLoaded ? "session" : "fleet",
-        status: classified.status,
-        reason: classified.reason,
+        target:
+          classified.endpoint === "/v1/session" || !accountLoaded
+            ? "session"
+            : "fleet",
+        ...(classified.status !== undefined
+          ? { status: classified.status }
+          : {}),
+        ...(classified.reason !== undefined
+          ? { reason: classified.reason }
+          : {}),
         hasExistingFleet: fleetData !== null,
-        retryAfterSeconds: classified.retryAfterSeconds,
+        ...(classified.retryAfterSeconds !== undefined
+          ? { retryAfterSeconds: classified.retryAfterSeconds }
+          : {}),
       };
       const noticeInfo = describeFleetLoadError(info);
       // Keep the last known fleet rendered during transient blips instead of wiping the screen blank.

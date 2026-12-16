@@ -265,7 +265,7 @@ cleanup() {
     stop_buildkitd
 }
 
-# shellcheck disable=SC2317
+# shellcheck disable=SC2317,SC2329 # invoked indirectly via trap
 handle_signal() {
     local sig=$1 code=$2
     if [[ -n ${agent_pid-} ]] && kill -0 "$agent_pid" 2>/dev/null; then

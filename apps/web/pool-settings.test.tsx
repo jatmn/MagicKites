@@ -28,7 +28,6 @@ import { RunnerConfiguration } from "./pool-configuration.tsx";
 import { resetQueries } from "./queries.ts";
 import { policyFromFields, scalingFields, scalingProfileDraft, type SettingsView } from "./settings-model.ts";
 import type { AnalyticsResponse } from "../../packages/metrics/analytics.ts";
-import { Button } from "./ui/button.tsx";
 import { IconButton } from "./ui/icon-button.tsx";
 
 const cleanup: Array<() => void> = [];

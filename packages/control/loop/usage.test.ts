@@ -32,8 +32,17 @@ async function fixture() {
     desiredVersion: "0.2.0", image: { namespace: "jatmn", name: "runner", digest }, adminCeiling: 3, actorId: "1", now,
     namePrefix: "ci-",
   });
-  await setFleetCapacity(store, { applicationQuota: 10, fleetCeiling: 10, expectedRevision: 0, actorId: "1", now });
-  for (const [id, app] of [["runner-1", "app-1"], ["runner-2", "app-2"]]) {
+  await setFleetCapacity(store, {
+    applicationQuota: 10,
+    fleetCeiling: 10,
+    expectedRevision: 0,
+    actorId: "1",
+    now,
+  });
+  for (const [id, app] of [
+    ["runner-1", "app-1"],
+    ["runner-2", "app-2"],
+  ] as const) {
     observe.run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key,
       created_at) VALUES ('${id}', 'pool-a', ${id.at(-1)}, 'ci-0${id.at(-1)}', '${app}', '${digest}', 'ready', 'k-${id}', 1)`);
   }

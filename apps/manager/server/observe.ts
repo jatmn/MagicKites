@@ -380,28 +380,60 @@ export function createFleetReader(sources: FleetSources) {
     };
     const previous = new Map(observation.lastKnownCurrent?.runners.map((runner) => [runner.id, runner.pods]));
     const observedAt = now();
-    const runners = await Promise.all(live.map(async (runner, index) => {
-      const overview = overviews[index];
-      const pods = overview ? await Promise.all(overview.regions.flatMap(({ region, pods }) =>
-        pods.map(async (pod) => {
-          await readPodRegistration(pool, runner.appId, pod.name, registrations, known, remember, queue, startDirect);
-          const prior = previous.get(runner.runnerId)?.find((p) => p.id === pod.name && p.region === region);
-          return podSnapshot(pod, region, overview, prior, observedAt);
-        }))) : [];
-      const sizeLabel = runner.sizeLabel ?? deriveSizeLabel(runner.resourceLimits ?? pool.runnerResources?.limits) ?? undefined;
-      return {
-        id: runner.runnerId,
-        replicasByRegion: overview ? regionalReplicas(overview, pool.region) : undefined,
-        name: runner.plannedName,
-        state: runner.state,
-        ...(runner.upgradeRegistrationTimedOut ? { upgradeRegistrationTimedOut: true as const } : {}),
-        release: "",
-        digest: isImageDigestPin(runner.releaseDigest) ? runner.releaseDigest : null,
-        ...(runner.resourceLimits ? { resourceLimits: runner.resourceLimits } : {}),
-        ...(sizeLabel ? { sizeLabel } : {}),
-        pods,
-      };
-    }));
+    const runners = await Promise.all(
+      live.map(async (runner, index) => {
+        const overview = overviews[index];
+        const pods = overview
+          ? await Promise.all(
+              overview.regions.flatMap(({ region, pods }) =>
+                pods.map(async (pod) => {
+                  await readPodRegistration(
+                    pool,
+                    runner.appId,
+                    pod.name,
+                    registrations,
+                    known,
+                    remember,
+                    queue,
+                    startDirect,
+                  );
+                  const prior = previous
+                    .get(runner.runnerId)
+                    ?.find((p) => p.id === pod.name && p.region === region);
+                  return podSnapshot(pod, region, overview, prior, observedAt);
+                }),
+              ),
+            )
+          : [];
+        const sizeLabel =
+          runner.sizeLabel ??
+          deriveSizeLabel(
+            runner.resourceLimits ?? pool.runnerResources?.limits,
+          ) ??
+          undefined;
+        const replicasByRegion = overview
+          ? regionalReplicas(overview, pool.region)
+          : undefined;
+        return {
+          id: runner.runnerId,
+          ...(replicasByRegion !== undefined ? { replicasByRegion } : {}),
+          name: runner.plannedName,
+          state: runner.state,
+          ...(runner.upgradeRegistrationTimedOut
+            ? { upgradeRegistrationTimedOut: true as const }
+            : {}),
+          release: "",
+          digest: isImageDigestPin(runner.releaseDigest)
+            ? runner.releaseDigest
+            : null,
+          ...(runner.resourceLimits
+            ? { resourceLimits: runner.resourceLimits }
+            : {}),
+          ...(sizeLabel ? { sizeLabel } : {}),
+          pods,
+        };
+      }),
+    );
     return { runners, registrations: keep, listedMatches };
   }
 
@@ -521,7 +553,7 @@ export function createFleetReader(sources: FleetSources) {
       }
       read.confirmed = version;
       if (read.agentId) queue.agents?.delete(read.agentId);
-      read.agentId = undefined;
+      delete read.agentId;
       // Listed observations take precedence over a conflicting direct result.
       if (registration && !queue.agents?.has(id)) {
         queue.agents?.set(id, { registration, snapshot: agentSnapshot(registration, null), direct: true });
@@ -894,34 +926,58 @@ export function createFleetReader(sources: FleetSources) {
       }
 
       const providerAuthErrors: ProviderAuthIssue[] = [];
-      if (observation.bunnyAuthError) providerAuthErrors.push(observation.bunnyAuthError);
+      if (observation.bunnyAuthError)
+        providerAuthErrors.push(observation.bunnyAuthError);
       if (queue.authError) providerAuthErrors.push(queue.authError);
 
       return {
-        id: pool.poolId,
-        revision: pool.revision,
-        name: pool.poolId,
-        queue: pool.queueKey ?? "GitHub Actions",
-        routingBackend: pool.routingBackend,
-        region: pool.region,
-        ...(pool.imageVariant ? { imageVariant: pool.imageVariant } : {}),
-        ...(pool.runnerResources ? { resourceLimits: pool.runnerResources.limits, runnerResources: pool.runnerResources } : {}),
-        ...(pool.extraContainers?.length ? { extraContainers: pool.extraContainers } : {}),
-        ...(pool.volumes?.length ? { volumes: pool.volumes } : {}),
-        ...(pool.remoteBuilder ? { remoteBuilder: pool.remoteBuilder } : {}),
-        occupiedRunners: pool.runners.reduce((sum, runner) =>
-          sum + (occupying.has(runner.state) ? runnerCapacityFromLimits(runner.resourceLimits) : 0), 0),
-        pendingCreates: pool.runners.filter(runner => runner.state === "creating" && runner.appId === null).length,
-        inFlight: pool.runners.filter((runner) => liveStates.has(runner.state)).length,
-        power: { off: pool.powerOff === true, remaining: pool.runners.length },
-        lastObservedAt,
-        ...(observationStale ? { observationStale } : {}),
-        ...(providerAuthErrors.length > 0 ? { providerAuthErrors } : {}),
-        queueAgents,
-        ...(lastKnown ? { lastKnownRunners: lastKnown.runners } : {}),
-        current: projectedCurrent,
-      };
-    });
+          id: pool.poolId,
+          revision: pool.revision,
+          name: pool.poolId,
+          queue: pool.queueKey ?? "GitHub Actions",
+          ...(pool.routingBackend !== undefined
+            ? { routingBackend: pool.routingBackend }
+            : {}),
+          region: pool.region,
+          ...(pool.imageVariant ? { imageVariant: pool.imageVariant } : {}),
+          ...(pool.runnerResources
+            ? {
+                resourceLimits: pool.runnerResources.limits,
+                runnerResources: pool.runnerResources,
+              }
+            : {}),
+          ...(pool.extraContainers?.length
+            ? { extraContainers: pool.extraContainers }
+            : {}),
+          ...(pool.volumes?.length ? { volumes: pool.volumes } : {}),
+          ...(pool.remoteBuilder ? { remoteBuilder: pool.remoteBuilder } : {}),
+          occupiedRunners: pool.runners.reduce(
+            (sum, runner) =>
+              sum +
+              (occupying.has(runner.state)
+                ? runnerCapacityFromLimits(runner.resourceLimits)
+                : 0),
+            0,
+          ),
+          pendingCreates: pool.runners.filter(
+            (runner) => runner.state === "creating" && runner.appId === null,
+          ).length,
+          inFlight: pool.runners.filter((runner) =>
+            liveStates.has(runner.state),
+          ).length,
+          power: {
+            off: pool.powerOff === true,
+            remaining: pool.runners.length,
+          },
+          lastObservedAt,
+          ...(observationStale ? { observationStale } : {}),
+          ...(providerAuthErrors.length > 0 ? { providerAuthErrors } : {}),
+          queueAgents,
+          ...(lastKnown ? { lastKnownRunners: lastKnown.runners } : {}),
+          current: projectedCurrent,
+        };
+      },
+    );
   }
 
   return Object.assign(readPools, {

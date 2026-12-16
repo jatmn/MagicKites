@@ -45,7 +45,13 @@ const allFilterKeys: readonly AnalyticsFilter[] = ["pool", "runner", "size", "re
 
 const costOnly = (metric: AnalyticsMetric) => analyticsMetrics[metric].type === "cost";
 type PoolChoice = { id: string; name: string };
-type ChartPanel = { title: string; metrics: readonly AnalyticsMetric[]; stack?: boolean; defaultStacked?: boolean; help?: string };
+type ChartPanel = {
+  title: string;
+  metrics: readonly AnalyticsMetric[];
+  stack?: boolean | undefined;
+  defaultStacked?: boolean | undefined;
+  help?: string | undefined;
+};
 
 const filtersByTab: Record<AnalyticsTab, readonly AnalyticsFilter[]> = {
   overview: ["pool", "runner", "size", "region", "release"],
@@ -365,13 +371,13 @@ function DeltaBadge({ current, previous, polarity, unit }: {
 export function StatCard({ label, value, empty, valueTitle, help, badges, detail, href, tone }: {
   label: string;
   value: string;
-  empty?: boolean;
-  valueTitle?: string;
-  help?: string;
+  empty?: boolean | undefined;
+  valueTitle?: string | undefined;
+  help?: string | undefined;
   badges?: ReactNode;
-  detail?: string;
-  href?: string;
-  tone?: "good" | "attention" | "critical";
+  detail?: string | undefined;
+  href?: string | undefined;
+  tone?: "good" | "attention" | "critical" | undefined;
 }) {
   const valueClass = empty
     ? "analytics-stat-empty"
@@ -449,10 +455,10 @@ export function summarizeLiveQueue(
 
 export function OverviewStatusHeader({ summary, fleet, canSeeCost, compare, liveQueue }: {
   summary: AnalyticsSummary | undefined;
-  fleet?: FleetResponse | null;
+  fleet?: FleetResponse | null | undefined;
   canSeeCost: boolean;
   compare: boolean;
-  liveQueue?: LiveQueueStats;
+  liveQueue?: LiveQueueStats | undefined;
 }) {
   const alertState = useAlertsSnapshot();
   const alertData = alertState?.data;
@@ -611,9 +617,9 @@ export function DrilldownKpis({ tab, summary, reports, containers, canSeeCost, c
   containers: ContainerSummary | undefined;
   canSeeCost: boolean;
   compare: boolean;
-  liveQueue?: LiveQueueStats;
-  fleet?: FleetResponse | null;
-  runnersBySize?: AnalyticsResponse;
+  liveQueue?: LiveQueueStats | undefined;
+  fleet?: FleetResponse | null | undefined;
+  runnersBySize?: AnalyticsResponse | undefined;
 }) {
   const prev = compare ? summary?.previous ?? null : null;
   if (tab === "jobs") {
@@ -809,14 +815,14 @@ export function ContainerTimes({ summary }: { summary: ContainerSummary }) {
 export function AnalyticsPanel({ title, metrics, stack, merged, runnerReported, seriesLimited, stacked, link, fullRange = false, help }: {
   title: string;
   metrics: readonly AnalyticsMetric[];
-  stack?: boolean;
+  stack?: boolean | undefined;
   merged: AnalyticsResponse | undefined;
   runnerReported: boolean;
   seriesLimited: boolean;
   stacked: boolean;
   link: string;
-  fullRange?: boolean;
-  help?: string;
+  fullRange?: boolean | undefined;
+  help?: string | undefined;
 }) {
   return <section className="analytics-panel" aria-label={title}>
     <div className="analytics-panel-head">
@@ -858,8 +864,8 @@ export function AnalyticsTabs({ activeTab, canSeeCost, onSelectTab }: {
 }
 
 export function OverviewNeedsAttention({ fleet, summary }: {
-  fleet?: FleetResponse | null;
-  summary?: AnalyticsSummary | null;
+  fleet?: FleetResponse | null | undefined;
+  summary?: AnalyticsSummary | null | undefined;
 }) {
   const alertState = useAlertsSnapshot();
   const alertData = alertState?.data;
@@ -887,14 +893,16 @@ export function AnalyticsDashboard({
 }: {
   pools: readonly PoolChoice[];
   active: boolean;
-  billing?: { from: number; to: number; pool: string; live?: boolean };
+  billing?:
+    | { from: number; to: number; pool: string; live?: boolean | undefined }
+    | undefined;
   canSeeCost: boolean;
-  tab?: AnalyticsTab;
-  initialPool?: string;
-  initialPeriod?: FleetPeriod;
-  onSelectTab?: (tab: AnalyticsTab) => void;
-  fleet?: FleetResponse | null;
-  queueSummaries?: readonly PoolQueueSummaryView[];
+  tab?: AnalyticsTab | undefined;
+  initialPool?: string | undefined;
+  initialPeriod?: FleetPeriod | undefined;
+  onSelectTab?: ((tab: AnalyticsTab) => void) | undefined;
+  fleet?: FleetResponse | null | undefined;
+  queueSummaries?: readonly PoolQueueSummaryView[] | undefined;
 }) {
   const link = useId();
   const filterBarId = useId();
@@ -1103,7 +1111,7 @@ export function AnalyticsDashboard({
       group: effectiveGroup,
       range: billing ? `${billing.from}-${billing.to}` : range,
       filters: billing ? { ...filters, pool: billing.pool } : filters,
-      summary: summary.data,
+      ...(summary.data !== undefined ? { summary: summary.data } : {}),
       events,
       reports: exportReports,
     });
@@ -1137,7 +1145,10 @@ export function AnalyticsDashboard({
           const items = choices.data?.[id] ?? [];
           const missing = filters[id] && !items.some((item) => item.id === filters[id]) ? filters[id] : undefined;
           return <label key={id}>{analyticsDimensions[id]}<select value={filters[id] ?? ""} onChange={(event) => {
-            setFilters({ ...filters, [id]: event.target.value || undefined });
+            const next = { ...filters };
+            if (event.target.value) next[id] = event.target.value;
+            else delete next[id];
+            setFilters(next);
           }}>
             <option value="">All</option>
             {missing && <option value={missing}>{missing}</option>}
@@ -1236,7 +1247,12 @@ export function AnalyticsDashboard({
           <IconButton icon="close" size="row" tone="ghost" className="analytics-chip-remove"
             label={`Remove ${dimensionLabel} filter`}
             tooltip={`Remove ${dimensionLabel} filter`}
-            onClick={() => setFilters({ ...filters, [id]: undefined })} />
+            onClick={() => {
+              const next = { ...filters };
+              delete next[id];
+              setFilters(next);
+            }}
+          />
         </span>
       ))}
       {activeApplicableFilters.length > 1 && <IconButton icon="filter-clear" size="row" tone="ghost"
@@ -1245,7 +1261,7 @@ export function AnalyticsDashboard({
         tooltip="Clear filters"
         onClick={() => {
           const next = { ...filters };
-          for (const { id } of activeApplicableFilters) next[id] = undefined;
+          for (const { id } of activeApplicableFilters) delete next[id];
           setFilters(next);
         }} />}
     </div>}
@@ -1260,7 +1276,10 @@ export function AnalyticsDashboard({
             : choices.data?.[id] ?? [];
           const missing = filters[id] && !items.some((item) => item.id === filters[id]) ? filters[id] : undefined;
           return <label key={id}>{analyticsDimensions[id]}<select value={filters[id] ?? ""} onChange={(event) => {
-            setFilters({ ...filters, [id]: event.target.value || undefined });
+            const next = { ...filters };
+            if (event.target.value) next[id] = event.target.value;
+            else delete next[id];
+            setFilters(next);
           }}>
             <option value="">All</option>
             {missing && <option value={missing}>{missing}</option>}

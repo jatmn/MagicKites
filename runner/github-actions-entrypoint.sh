@@ -201,7 +201,8 @@ if [[ ${MAGICKITES_SUPERVISED_JOB-} == 1 ]]; then
     # The listener writes JIT files next to bin/. Keep the image read-only
     # and dispose of the registration even if run.sh is killed mid-job.
     job_tmp=${BK_BUNNY_JOB_TMP_DIR:-${BK_BUNNY_TMP_DIR:-/var/lib/buildkite-agent/tmp}/job}
-    mkdir -p -m 0700 -- "$job_tmp"
+    mkdir -p -- "$job_tmp"
+    chmod 0700 -- "$job_tmp"
     scratch=$(mktemp -d -- "$job_tmp/actions.XXXXXXXX")
     cp -R --reflink=auto -- "$runner_dir"/{bin,run.sh,run-helper.sh.template} "$scratch/"
     ln -s -- "$runner_dir/externals" "$scratch/externals"
@@ -218,7 +219,7 @@ forwarded_signal=false
 deregistered=false
 cleaned_up=false
 
-# shellcheck disable=SC2317
+# shellcheck disable=SC2317,SC2329 # invoked indirectly via trap
 on_signal() {
     local sig=$1
     if [[ -z $caught_signal ]]; then

@@ -280,11 +280,23 @@ export function RunnerConfiguration({ poolId, session, onSaved, active, dismiss,
     <PoolTokenWarnings warningDetails={savedWarnings} />
   </>;
 
-  const savedOverLimitIssues = loaded && current ? validatePoolResources({
-    runnerResources: current.runnerResources,
-    extraContainers: current.extraContainers,
-    volumes: current.volumes,
-  }, loaded.podCeiling) : [];
+  const savedOverLimitIssues =
+    loaded && current
+      ? validatePoolResources(
+          {
+            ...(current.runnerResources !== undefined
+              ? { runnerResources: current.runnerResources }
+              : {}),
+            ...(current.extraContainers !== undefined
+              ? { extraContainers: current.extraContainers }
+              : {}),
+            ...(current.volumes !== undefined
+              ? { volumes: current.volumes }
+              : {}),
+          },
+          loaded.podCeiling,
+        )
+      : [];
 
   return <>
     <DialogHeading id={heading} close={dismiss} disabled={pending}>{fleetLabels.runnerSetup} · {poolId}</DialogHeading>

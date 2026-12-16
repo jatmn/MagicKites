@@ -57,6 +57,18 @@ function defaultVolume(index: number): PoolVolume {
 
 type LookupStatus = { state: "loading" | "ok" | "error"; message?: string };
 
+function applyPatch<T extends object>(
+  item: T,
+  patch: { [K in keyof T]?: T[K] | undefined },
+): T {
+  const next = { ...item } as Record<string, unknown>;
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) delete next[key];
+    else next[key] = value;
+  }
+  return next as T;
+}
+
 export function PoolLayoutFields({
   ceiling,
   runnerLimits,
@@ -81,12 +93,28 @@ export function PoolLayoutFields({
   const latestContainers = useRef(extraContainers);
   latestContainers.current = extraContainers;
 
-  function updateContainer(index: number, patch: Partial<PoolExtraContainer>) {
-    onExtraContainersChange(latestContainers.current.map((item, idx) => (idx === index ? { ...item, ...patch } : item)));
+  function updateContainer(
+    index: number,
+    patch: {
+      [K in keyof PoolExtraContainer]?: PoolExtraContainer[K] | undefined;
+    },
+  ) {
+    onExtraContainersChange(
+      latestContainers.current.map((item, idx) =>
+        idx === index ? applyPatch(item, patch) : item,
+      ),
+    );
   }
 
-  function updateVolume(index: number, patch: Partial<PoolVolume>) {
-    onVolumesChange(volumes.map((item, idx) => (idx === index ? { ...item, ...patch } : item)));
+  function updateVolume(
+    index: number,
+    patch: { [K in keyof PoolVolume]?: PoolVolume[K] | undefined },
+  ) {
+    onVolumesChange(
+      volumes.map((item, idx) =>
+        idx === index ? applyPatch(item, patch) : item,
+      ),
+    );
   }
 
   async function resolveDigestFor(index: number, target?: PoolExtraContainer) {

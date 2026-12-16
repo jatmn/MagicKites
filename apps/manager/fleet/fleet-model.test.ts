@@ -84,7 +84,9 @@ test("lists observed runners and combines the worker, pool, region, state and re
 
 test("retains unmanaged queue agents and measures pool usage strictly against configured limits, never provider maximums", () => {
   const [pool] = samplePools();
-  const runner = pool.runners![1]!;
+  if (!pool) throw new Error("expected sample pool");
+  const runner = pool.runners?.[1];
+  if (!runner) throw new Error("expected sample runner");
   const managed = {
     id: "agent-2", name: "Build Agent 2", connection: "connected", activity: "idle", paused: false,
     job: null, managed: true, podId: "pod-2", region: "LA",
@@ -184,8 +186,14 @@ test("retains the runner name and pod measurements while Buildkite connection is
 
 test("includes shutting-down runners with unavailable connection in the Shutting down filter", () => {
   const [pool] = samplePools();
-  const [runner] = pool.runners!.filter((runner) => runner.state === "draining");
-  const pods = runner.pods.map((pod) => ({ ...pod, agent: "unknown" as const }));
+  if (!pool) throw new Error("expected sample pool");
+  const [runner] = (pool.runners ?? []).filter(
+    (entry) => entry.state === "draining",
+  );
+  if (!runner) throw new Error("expected draining runner");
+  const pods = runner.pods.map((pod) =>
+    Object.assign({}, pod, { agent: "unknown" as const }),
+  );
   const rows = containerRows([{ ...pool, runners: [{ ...runner, pods }] }]);
 
   const draining = selectRows(rows, { ...filters, state: "Shutting down" }, "worker", "ascending");
@@ -423,26 +431,76 @@ test("derives every real runner lifecycle state from combined Bunny, manager, an
   }], now)[0]).toMatchObject({ state: "Stopped", lifecycle: { tone: "inactive", detail: "Exited" } });
 
   // 10. Failed: image pull error, CrashLoopBackOff, OOM/exit code, and connection timeout.
-  expect(describeRunnerLifecycle({
-    pool: basePool!, runner: { state: "starting" },
-    pod: { ...basePod, status: "Pending" },
-    container: { ...basePod.containers[0]!, status: "ImagePullBackOff", ready: false },
-  }, now)).toMatchObject({ state: "Failed", tone: "critical", detail: "Image pull failed" });
-  expect(describeRunnerLifecycle({
-    pool: basePool!, runner: { state: "ready" },
-    pod: { ...basePod, status: "Running" },
-    container: { ...basePod.containers[0]!, status: "CrashLoopBackOff", ready: false },
-  }, now)).toMatchObject({ state: "Failed", tone: "critical", detail: "Restarting repeatedly" });
-  expect(describeRunnerLifecycle({
-    pool: basePool!, runner: { state: "ready" },
-    pod: { ...basePod, status: "Running" },
-    container: { ...basePod.containers[0]!, status: undefined, ready: false, exitCode: 137 },
-  }, now)).toMatchObject({ state: "Failed", tone: "critical", detail: "Ran out of memory (exit code 137)" });
-  expect(describeRunnerLifecycle({
-    pool: basePool!, runner: { state: "starting", upgradeRegistrationTimedOut: true },
-    pod: basePod,
-    container: basePod.containers[0]!,
-  }, now)).toMatchObject({ state: "Failed", tone: "critical", detail: "Didn't connect to Buildkite in time" });
+  expect(
+    describeRunnerLifecycle(
+      {
+        pool: basePool!,
+        runner: { state: "starting" },
+        pod: { ...basePod, status: "Pending" },
+        container: {
+          ...basePod.containers[0]!,
+          status: "ImagePullBackOff",
+          ready: false,
+        },
+      },
+      now,
+    ),
+  ).toMatchObject({
+    state: "Failed",
+    tone: "critical",
+    detail: "Image pull failed",
+  });
+  expect(
+    describeRunnerLifecycle(
+      {
+        pool: basePool!,
+        runner: { state: "ready" },
+        pod: { ...basePod, status: "Running" },
+        container: {
+          ...basePod.containers[0]!,
+          status: "CrashLoopBackOff",
+          ready: false,
+        },
+      },
+      now,
+    ),
+  ).toMatchObject({
+    state: "Failed",
+    tone: "critical",
+    detail: "Restarting repeatedly",
+  });
+  const { status: _omittedStatus, ...containerWithoutStatus } =
+    basePod.containers[0]!;
+  expect(
+    describeRunnerLifecycle(
+      {
+        pool: basePool!,
+        runner: { state: "ready" },
+        pod: { ...basePod, status: "Running" },
+        container: { ...containerWithoutStatus, ready: false, exitCode: 137 },
+      },
+      now,
+    ),
+  ).toMatchObject({
+    state: "Failed",
+    tone: "critical",
+    detail: "Ran out of memory (exit code 137)",
+  });
+  expect(
+    describeRunnerLifecycle(
+      {
+        pool: basePool!,
+        runner: { state: "starting", upgradeRegistrationTimedOut: true },
+        pod: basePod,
+        container: basePod.containers[0]!,
+      },
+      now,
+    ),
+  ).toMatchObject({
+    state: "Failed",
+    tone: "critical",
+    detail: "Didn't connect to Buildkite in time",
+  });
 
   // 11. Status unavailable: strictly reserved for runners not yet reported by either Bunny or Buildkite.
   expect(containerRows([{

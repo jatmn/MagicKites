@@ -113,7 +113,7 @@ type StoredPoolActivity = PoolActivity & {
 
 interface Observed {
   activity: PoolActivity;
-  runners: (RunnerActivityUpdate & { listedFinish: number | null | undefined })[];
+  runners: (RunnerActivityUpdate & { listedFinish?: number | null })[];
   recoveredRegistrations: Array<{ runnerId: string; appId: string }>;
   analytics: AnalyticsRunnerSample[];
   readFailure?: "agent-list" | "agent-status" | "queue-metrics" | "shared-queue";
@@ -341,14 +341,23 @@ async function observe(
         idleRunners.add(runner.runnerId);
       }
       const previousActivity = runner.activity;
-      const lastFinishedAt = appLatestFinish ?? previousActivity?.lastFinishedAt ?? null;
-      const newSpell = lastFinishedAt !== null && lastFinishedAt !== previousActivity?.lastFinishedAt;
-      const newJob = firstBusyJob !== null && firstBusyJob !== previousActivity?.activeJobId;
-      const generation = (previousActivity?.generation ?? 0) + Number(newSpell || newJob);
+      const lastFinishedAt =
+        appLatestFinish ?? previousActivity?.lastFinishedAt ?? null;
+      const newSpell =
+        lastFinishedAt !== null &&
+        lastFinishedAt !== previousActivity?.lastFinishedAt;
+      const newJob =
+        firstBusyJob !== null && firstBusyJob !== previousActivity?.activeJobId;
+      const generation =
+        (previousActivity?.generation ?? 0) + Number(newSpell || newJob);
+      const listedFinish =
+        deps.trimIdleRunners && registration
+          ? spareFinish(registration, observedAt)
+          : undefined;
       runners.push({
         runnerId: runner.runnerId,
         generation,
-        listedFinish: deps.trimIdleRunners && registration ? spareFinish(registration, observedAt) : undefined,
+        ...(listedFinish !== undefined ? { listedFinish } : {}),
         activeJobId: firstBusyJob,
         lastJobId: previousActivity?.lastJobId ?? null,
         lastFinishedAt,
@@ -396,15 +405,23 @@ async function observe(
 
     // A new finish time starts a new idle spell for that runner, which may then be refreshed once.
     const previousActivity = runner.activity;
-    const lastFinishedAt = finishedAt ?? previousActivity?.lastFinishedAt ?? null;
-    const newSpell = lastFinishedAt !== null && lastFinishedAt !== previousActivity?.lastFinishedAt;
-    const newJob = busyJob !== null && busyJob !== previousActivity?.activeJobId;
-    const generation = (previousActivity?.generation ?? 0) + Number(newSpell || newJob);
+    const lastFinishedAt =
+      finishedAt ?? previousActivity?.lastFinishedAt ?? null;
+    const newSpell =
+      lastFinishedAt !== null &&
+      lastFinishedAt !== previousActivity?.lastFinishedAt;
+    const newJob =
+      busyJob !== null && busyJob !== previousActivity?.activeJobId;
+    const generation =
+      (previousActivity?.generation ?? 0) + Number(newSpell || newJob);
+    const listedFinish = deps.trimIdleRunners
+      ? spareFinish(registration, observedAt)
+      : undefined;
     runners.push({
       runnerId: runner.runnerId,
       generation,
       // Automatic refresh keeps its historical finish. Trimming needs the current listing.
-      listedFinish: deps.trimIdleRunners ? spareFinish(registration, observedAt) : undefined,
+      ...(listedFinish !== undefined ? { listedFinish } : {}),
       activeJobId: busyJob,
       // Buildkite's list gives the last finish time but not which job finished.
       lastJobId: previousActivity?.lastJobId ?? null,
@@ -559,7 +576,17 @@ async function observe(
     }
   }
   return {
-    activity, runners, idleRunners, busyRunners, runnerPodIds, busyPodIds, observedPods, workingRunners, recoveredRegistrations, readFailure, analytics,
+    activity,
+    runners,
+    idleRunners,
+    busyRunners,
+    runnerPodIds,
+    busyPodIds,
+    observedPods,
+    workingRunners,
+    recoveredRegistrations,
+    ...(readFailure !== undefined ? { readFailure } : {}),
+    analytics,
     highDiskRunners, unhealthySidecarRunners, unhealthyContainers, driftedRunners,
   };
 }
@@ -584,12 +611,18 @@ export function evaluatePoolPodScaling(
     .map(({ name, cpuMillis, memoryMiB }) => ({ name, cpuMillis, memoryMiB }));
   const plan = planRunnerPacking({
     runnerCount: maxRunners,
-    cpuMillis: pool.runnerResources?.limits.cpuMillis,
-    memoryMiB: pool.runnerResources?.limits.memoryMiB,
+    ...(pool.runnerResources?.limits.cpuMillis !== undefined
+      ? { cpuMillis: pool.runnerResources.limits.cpuMillis }
+      : {}),
+    ...(pool.runnerResources?.limits.memoryMiB !== undefined
+      ? { memoryMiB: pool.runnerResources.limits.memoryMiB }
+      : {}),
     extraContainers: sidecars,
     region: pool.region,
-    maxRunnersPerPod: pool.runnerResources?.maxRunnersPerPod,
-    limits,
+    ...(pool.runnerResources?.maxRunnersPerPod !== undefined
+      ? { maxRunnersPerPod: pool.runnerResources.maxRunnersPerPod }
+      : {}),
+    ...(limits !== undefined ? { limits } : {}),
   });
   if (!plan.ok) return null;
 
@@ -869,15 +902,52 @@ async function passPool(
   } else if ((budget.shutdown || pool.fleetStop) && (pool.activeCapacityOperation?.startupReadback || idleRecoveryAvailable)) {
     // Keep startup readback fenced while draining other runners. When it finishes under Off,
     // a newly ready idle runner can still drain beside a busy recovery.
-    const ready = pool.runners.filter(({ state, appId }) => state === "ready" && appId !== null);
-    const reason = budget.shutdown ? "budget-shutdown-recovery" : "fleet-stop-recovery";
-    const candidate = await shutdownRecoveryCandidate(deps, pool, ready, observed, now, reason);
-    const stopTarget = budget.shutdown ? { shutdown: true } : { fleetStop: true };
-    result = candidate && deps.writesEnabled && !missingPilotGates(deps.verified).length
-      ? await submit(deps, lease, pool, candidate.intentId, "retire-runner",
-        { runnerId: candidate.runner.runnerId, ...stopTarget, recoveryLane: candidate.lane, idleRetry: candidate.idleRetry },
-        candidate.runner.runnerId, now, reason)
-      : { poolId: pool.poolId, outcome: "operation-active", operationId: activeRecovery ?? pool.activeCapacityOperation?.id };
+    const ready = pool.runners.filter(
+      ({ state, appId }) => state === "ready" && appId !== null,
+    );
+    const reason = budget.shutdown
+      ? "budget-shutdown-recovery"
+      : "fleet-stop-recovery";
+    const candidate = await shutdownRecoveryCandidate(
+      deps,
+      pool,
+      ready,
+      observed,
+      now,
+      reason,
+    );
+    const stopTarget = budget.shutdown
+      ? { shutdown: true }
+      : { fleetStop: true };
+    const fallbackOperationId =
+      activeRecovery ?? pool.activeCapacityOperation?.id;
+    result =
+      candidate &&
+      deps.writesEnabled &&
+      !missingPilotGates(deps.verified).length
+        ? await submit(
+            deps,
+            lease,
+            pool,
+            candidate.intentId,
+            "retire-runner",
+            {
+              runnerId: candidate.runner.runnerId,
+              ...stopTarget,
+              recoveryLane: candidate.lane,
+              idleRetry: candidate.idleRetry,
+            },
+            candidate.runner.runnerId,
+            now,
+            reason,
+          )
+        : {
+            poolId: pool.poolId,
+            outcome: "operation-active",
+            ...(fallbackOperationId !== undefined
+              ? { operationId: fallbackOperationId }
+              : {}),
+          };
   } else if (activeRecovery) {
     result = { poolId: pool.poolId, outcome: "operation-active", operationId: activeRecovery };
   } else if (budget.shutdown && (!policy || pool.poolCeiling === null || fleetCeiling === null)) {
@@ -936,7 +1006,14 @@ async function passPool(
     // The target for a given number of managed runners, so a refresh can be judged at its steady size.
     const targetFor = (managedCount: number) => {
       const demand = poolDemand({
-        policy: policy!, availability, queue, activity: observed.activity, now, freshnessMs: poolObservationFreshnessMs, managedCount, opening,
+        policy: policy!,
+        availability,
+        ...(queue !== undefined ? { queue } : {}),
+        activity: observed.activity,
+        now,
+        freshnessMs: poolObservationFreshnessMs,
+        managedCount,
+        opening,
         // A shutdown hold drains the pool to zero through the usual retirement path.
         shutdownHold: budget.shutdown,
       });
@@ -1201,31 +1278,62 @@ async function passPool(
   // A shutdown can work toward zero even when there is no policy or a recovery operation is active.
   const target = pass.target ?? (!budget.unavailable && (budget.shutdown || pool.fleetStop) ? 0 : null);
   // Say when the pool's own ceiling or operating maximum holds it below what scaling asks for.
-  const poolMaximum = pool.poolCeiling === null ? null : Math.min(pool.poolCeiling, pool.operatingMaximum ?? pool.poolCeiling);
-  const requested = policy && pass.demand ? intendedRunners(policy, pass.demand) : null;
-  const capped = requested !== null && poolMaximum !== null && requested > poolMaximum ? { requested, maximum: poolMaximum } : undefined;
-  const capacityTarget = target === null || !budget.targetBudgets ? undefined : {
-    count: target, revision: submittedRevision ?? pool.revision, budgets: budget.targetBudgets, ...(capped ? { capped } : {}),
-  };
+  const poolMaximum =
+    pool.poolCeiling === null
+      ? null
+      : Math.min(pool.poolCeiling, pool.operatingMaximum ?? pool.poolCeiling);
+  const requested =
+    policy && pass.demand ? intendedRunners(policy, pass.demand) : null;
+  const capped =
+    requested !== null && poolMaximum !== null && requested > poolMaximum
+      ? { requested, maximum: poolMaximum }
+      : undefined;
+  const capacityTarget =
+    target === null || !budget.targetBudgets
+      ? undefined
+      : {
+          count: target,
+          revision: submittedRevision ?? pool.revision,
+          budgets: budget.targetBudgets,
+          ...(capped ? { capped } : {}),
+        };
+  const queueIdleSince =
+    queue?.jobs === 0 &&
+    (pool.routingBackend === "buildkite" ||
+      (observed.activity.complete && observed.activity.state === "idle"))
+      ? queue.idleSince
+      : undefined;
+  const budgetFailure =
+    budget.unavailable || budget.reason === "budget-unavailable"
+      ? "budget-unavailable"
+      : budget.usageCheckFailed
+        ? "budget-usage-unavailable"
+        : undefined;
+  const abandonedBefore = pool.runners.some(
+    (r) => r.abandonedScale && !r.registrationTimeout,
+  )
+    ? now - registrationTimeoutMs
+    : undefined;
   await recordObservation(deps.store, lease, {
     poolId: pool.poolId,
     activity: observed.activity,
     snapshot: {
       ...observed.activity,
-      policyNotice,
-      capacityTarget,
-      spares: spares.length ? spares : undefined,
-      unhealthyContainers: Object.keys(observed.unhealthyContainers).length ? observed.unhealthyContainers : undefined,
-      queueIdleSince: queue?.jobs === 0 && (pool.routingBackend === "buildkite" ||
-        (observed.activity.complete && observed.activity.state === "idle")) ? queue.idleSince : undefined,
-      observationFailure: observed.readFailure,
-      budgetFailure: budget.unavailable || budget.reason === "budget-unavailable" ? "budget-unavailable"
-        : budget.usageCheckFailed ? "budget-usage-unavailable" : undefined,
+      ...(policyNotice !== undefined ? { policyNotice } : {}),
+      ...(capacityTarget !== undefined ? { capacityTarget } : {}),
+      ...(spares.length ? { spares } : {}),
+      ...(Object.keys(observed.unhealthyContainers).length
+        ? { unhealthyContainers: observed.unhealthyContainers }
+        : {}),
+      ...(queueIdleSince !== undefined ? { queueIdleSince } : {}),
+      ...(observed.readFailure !== undefined
+        ? { observationFailure: observed.readFailure }
+        : {}),
+      ...(budgetFailure !== undefined ? { budgetFailure } : {}),
     },
     analytics: { region: pool.region, runners: observed.analytics },
     recoveredRegistrations: observed.recoveredRegistrations,
-    abandonedBefore: pool.runners.some(r => r.abandonedScale && !r.registrationTimeout)
-      ? now - registrationTimeoutMs : undefined,
+    ...(abandonedBefore !== undefined ? { abandonedBefore } : {}),
     runners: observed.runners.map((runner) => refreshed && runner.runnerId === result.refreshRunnerId
       ? { ...runner, refreshedGeneration: runner.generation, refreshOperationId: result.operationId! }
       : runner),
@@ -1525,7 +1633,7 @@ async function submit(
   const result = await deps.store.submitOperation({
     fence: lease,
     poolId: pool.poolId,
-    runnerId,
+    ...(runnerId !== undefined ? { runnerId } : {}),
     requestKey,
     requestHash: requestKey,
     expectedRevision: pool.revision,

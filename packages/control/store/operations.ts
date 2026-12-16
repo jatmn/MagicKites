@@ -2,8 +2,18 @@ import { guard, GuardFailedError, leaseGuard, type BatchRow, type BatchRunner, t
 import { issueRunnerCredential } from "./runner-credentials.ts";
 import type { LeaseIdentity, RoutingBackendId } from "./contracts";
 import {
-  deriveSizeLabel, isRunnerImageVariant, parseStoredRunnerResources, redactExtraContainers, redactRemoteBuilder, runnerCapacityFromLimits,
-  type PoolExtraContainer, type PoolRemoteBuilder, type PoolRunnerResources, type PoolVolume, type RunnerImageVariantId, type RunnerResourceLimits, type StoredRunnerLimits,
+  deriveSizeLabel,
+  isRunnerImageVariant,
+  parseStoredRunnerResources,
+  redactExtraContainers,
+  redactRemoteBuilder,
+  runnerCapacityFromLimits,
+  type PoolExtraContainer,
+  type PoolRemoteBuilder,
+  type PoolRunnerResources,
+  type PoolVolume,
+  type RunnerImageVariantId,
+  type StoredRunnerLimits,
   type VariantPinOverrides,
 } from "./runner-resources.ts";
 import { fleetStopPredicate, queueAssignmentGuard } from "./policy.ts";

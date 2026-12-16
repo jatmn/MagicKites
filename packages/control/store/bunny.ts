@@ -195,12 +195,13 @@ export class BunnyControlStore implements SessionStore, BatchRunner {
       },
       { preconnect: baseFetch.preconnect },
     );
+    const authToken = config.authToken ?? process.env[ENV_DATABASE_AUTH_TOKEN];
     const options: Config = {
       ...config,
       fetch: signalAwareFetch,
       url: config.url || process.env[ENV_DATABASE_URL] || "",
-      authToken: config.authToken ?? process.env[ENV_DATABASE_AUTH_TOKEN],
-      headers: config.headers && { ...config.headers },
+      ...(authToken !== undefined ? { authToken } : {}),
+      ...(config.headers ? { headers: { ...config.headers } } : {}),
       timeout: config.timeout ?? 5_000,
     };
     const database = new Database(options);

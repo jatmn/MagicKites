@@ -110,9 +110,13 @@ export async function readReorderResponse(response: Response): Promise<ReorderOu
   if (response.status === 409 && body?.requiresFallback) {
     return {
       kind: "requires-fallback",
-      message: body.message,
-      oldPosition: body.oldPosition,
-      newPosition: body.newPosition,
+      ...(body.message !== undefined ? { message: body.message } : {}),
+      ...(body.oldPosition !== undefined
+        ? { oldPosition: body.oldPosition }
+        : {}),
+      ...(body.newPosition !== undefined
+        ? { newPosition: body.newPosition }
+        : {}),
     };
   }
   if (!response.ok) {
@@ -124,8 +128,12 @@ export async function readReorderResponse(response: Response): Promise<ReorderOu
   }
   return {
     kind: "ok",
-    oldPosition: body?.oldPosition,
-    newPosition: body?.newPosition,
+    ...(body?.oldPosition !== undefined
+      ? { oldPosition: body.oldPosition }
+      : {}),
+    ...(body?.newPosition !== undefined
+      ? { newPosition: body.newPosition }
+      : {}),
     fallbackUsed: body?.fallbackUsed === true,
   };
 }

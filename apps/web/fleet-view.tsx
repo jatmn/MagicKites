@@ -114,8 +114,20 @@ export function LimitAttentionBadge({ ratio, metric }: { ratio: number | null; m
   />;
 }
 
-export function Badge({ label, tone, title }: { label: string; tone?: string; title?: string }) {
-  return <span className={tone ? `badge ${tone}` : "badge"} title={title}>{label}</span>;
+export function Badge({
+  label,
+  tone,
+  title,
+}: {
+  label: string;
+  tone?: string | undefined;
+  title?: string | undefined;
+}) {
+  return (
+    <span className={tone ? `badge ${tone}` : "badge"} title={title}>
+      {label}
+    </span>
+  );
 }
 
 export function LocalTime({ value }: { value: number | null }) {
@@ -123,8 +135,29 @@ export function LocalTime({ value }: { value: number | null }) {
   return <time dateTime={new Date(value).toISOString()}>{dateTime.format(value)}</time>;
 }
 
-export function Stat({ label, help, children }: { label: string; help?: string; children: ReactNode }) {
-  return <div><dt>{label}{help && <>{" "}<InfoTip text={help} /></>}</dt><dd>{children}</dd></div>;
+export function Stat({
+  label,
+  help,
+  children,
+}: {
+  label: string;
+  help?: string | undefined;
+  children: ReactNode;
+}) {
+  return (
+    <div>
+      <dt>
+        {label}
+        {help && (
+          <>
+            {" "}
+            <InfoTip text={help} />
+          </>
+        )}
+      </dt>
+      <dd>{children}</dd>
+    </div>
+  );
 }
 
 export function MetricTrack({ metric, label, value, limit, format }: {
@@ -137,8 +170,24 @@ export function MetricTrack({ metric, label, value, limit, format }: {
       aria-label={label} aria-valuetext={`${format(value)} of ${format(limit)}`} />;
 }
 
-function TotalCard({ title, help, value, valueTitle, badge, details, chart, headerExtra }: {
-  title: string; help?: string; value: string; valueTitle?: string; badge?: ReactNode; details: Record<string, string>; chart?: ReactNode; headerExtra?: ReactNode;
+function TotalCard({
+  title,
+  help,
+  value,
+  valueTitle,
+  badge,
+  details,
+  chart,
+  headerExtra,
+}: {
+  title: string;
+  help?: string | undefined;
+  value: string;
+  valueTitle?: string | undefined;
+  badge?: ReactNode;
+  details: Record<string, string>;
+  chart?: ReactNode;
+  headerExtra?: ReactNode;
 }) {
   return <article className="total">
     <div className="total-head">
@@ -252,7 +301,13 @@ function LiveElapsed({ since, prefix }: { since: number; prefix?: string }) {
   </span>;
 }
 
-export function JobLink({ job, source }: { job: Job; source?: "buildkite" | "github" }) {
+export function JobLink({
+  job,
+  source,
+}: {
+  job: Job;
+  source?: "buildkite" | "github" | undefined;
+}) {
   const href = safeExternalJobUrl(job.webUrl, source);
   return href
     ? <a className="job-link" href={href} target="_blank" rel="noopener noreferrer">
@@ -353,7 +408,13 @@ export function poolPowerBlocked(pool: Pick<PoolPowerTarget, "power">, gates: Fl
   return null;
 }
 
-export function PoolPowerSwitch<TPool extends PoolPowerTarget = PoolWithPower>({ pool, controls }: { pool: TPool; controls?: PowerControls<TPool> }) {
+export function PoolPowerSwitch<TPool extends PoolPowerTarget = PoolWithPower>({
+  pool,
+  controls,
+}: {
+  pool: TPool;
+  controls?: PowerControls<TPool> | undefined;
+}) {
   const { power, revision } = pool;
   if (!power) return null;
   const { off, remaining } = power;
@@ -388,7 +449,15 @@ export function PoolPowerSwitch<TPool extends PoolPowerTarget = PoolWithPower>({
   </button>;
 }
 
-export function PoolPowerFeedback<TPool extends PoolPowerTarget = PoolWithPower>({ pool, controls }: { pool: TPool; controls?: PowerControls<TPool> }) {
+export function PoolPowerFeedback<
+  TPool extends PoolPowerTarget = PoolWithPower,
+>({
+  pool,
+  controls,
+}: {
+  pool: TPool;
+  controls?: PowerControls<TPool> | undefined;
+}) {
   if (!pool.power) return null;
   const blocked = poolPowerBlocked(pool, controls?.gates);
   const message = controls?.changes.get(pool.id)?.message ?? "";
@@ -407,9 +476,9 @@ function PoolPower({ pool, controls }: { pool: PoolWithPower; controls: PowerCon
 }
 
 interface PoolActions {
-  settings?: (pool: Pool) => void;
-  configure?: (pool: Pool) => void;
-  remove?: (pool: Pool) => void;
+  settings?: ((pool: Pool) => void) | undefined;
+  configure?: ((pool: Pool) => void) | undefined;
+  remove?: ((pool: Pool) => void) | undefined;
   deleting: ReadonlySet<string>;
   power: PowerControls;
 }
@@ -505,11 +574,29 @@ export function RestartDetail({ container }: { container: ContainerRow["containe
   </small>;
 }
 
-function SettingsNotice({ open, poolName, children }: { open?: () => void; poolName: string; children: ReactNode }) {
-  return <div className="notice policy-notice" data-tone="warning">
-    <p>{children}</p>
-    {open && <IconButton icon="settings" size="card" label={`Open pool settings for ${poolName}`} tooltip={`Open settings for ${poolName}`} onClick={open} />}
-  </div>;
+function SettingsNotice({
+  open,
+  poolName,
+  children,
+}: {
+  open?: (() => void) | undefined;
+  poolName: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="notice policy-notice" data-tone="warning">
+      <p>{children}</p>
+      {open && (
+        <IconButton
+          icon="settings"
+          size="card"
+          label={`Open pool settings for ${poolName}`}
+          tooltip={`Open settings for ${poolName}`}
+          onClick={open}
+        />
+      )}
+    </div>
+  );
 }
 
 function poolRunningJobsFromFleet(pool: Pool): Array<{ id: string; label: string; webUrl: string | null; startedAt: number | null; runnerName: string | null }> {
@@ -545,8 +632,16 @@ function poolRunningJobsFromFleet(pool: Pool): Array<{ id: string; label: string
   return jobs;
 }
 
-function PoolCard({ pool, actions, queueSummary, period = "24h" }: {
-  pool: Pool; actions: PoolActions; queueSummary?: PoolQueueSummaryView; period?: FleetPeriod;
+function PoolCard({
+  pool,
+  actions,
+  queueSummary,
+  period = "24h",
+}: {
+  pool: Pool;
+  actions: PoolActions;
+  queueSummary?: PoolQueueSummaryView | undefined;
+  period?: FleetPeriod | undefined;
 }) {
   const overview = poolOverview(pool);
   const enforcement = poolLimitEnforcement(pool);
@@ -690,12 +785,26 @@ function PoolCard({ pool, actions, queueSummary, period = "24h" }: {
   </li>;
 }
 
-export function PoolsPanel({ pool, actions, writesEnabled, status, queueSummary, jobs, onRunnerFilter, period = "24h", onPeriodChange }: {
-  pool: Pool; actions: PoolActions; writesEnabled?: boolean; status: string;
-  queueSummary?: PoolQueueSummaryView;
-  jobs?: JobsResponse;
-  onRunnerFilter?: (state: PoolState) => void;
-  period?: FleetPeriod; onPeriodChange?: (period: FleetPeriod) => void;
+export function PoolsPanel({
+  pool,
+  actions,
+  writesEnabled,
+  status,
+  queueSummary,
+  jobs,
+  onRunnerFilter,
+  period = "24h",
+  onPeriodChange,
+}: {
+  pool: Pool;
+  actions: PoolActions;
+  writesEnabled?: boolean | undefined;
+  status: string;
+  queueSummary?: PoolQueueSummaryView | undefined;
+  jobs?: JobsResponse | undefined;
+  onRunnerFilter?: ((state: PoolState) => void) | undefined;
+  period?: FleetPeriod | undefined;
+  onPeriodChange?: ((period: FleetPeriod) => void) | undefined;
 }) {
   return <Card aria-labelledby="pools-heading">
     <div className="section-heading">
@@ -796,21 +905,34 @@ class RunnerRows extends Component<RunnerRowsProps> {
   private readonly body = createRef<HTMLTableSectionElement>();
 
   // Read focus immediately before React mutates the table.
-  getSnapshotBeforeUpdate(): RowFocus | null {
+  override getSnapshotBeforeUpdate(): RowFocus | null {
     const control = document.activeElement;
     if (!(control instanceof HTMLElement) || !this.body.current?.contains(control)) return null;
     const rowKey = control.closest("tr")?.dataset.rowKey;
     return rowKey === undefined ? null : { control, rowKey };
   }
 
-  componentDidUpdate(_props: RunnerRowsProps, _state: unknown, focus: RowFocus | null) {
-    if (!focus || focus.control.isConnected || document.activeElement !== document.body) return;
-    const row = Array.from(this.body.current?.rows ?? []).find((entry) => entry.dataset.rowKey === focus.rowKey);
-    const control = row?.querySelector<HTMLButtonElement>(".worker-button") ?? this.props.search.current;
+  override componentDidUpdate(
+    _props: RunnerRowsProps,
+    _state: unknown,
+    focus: RowFocus | null,
+  ) {
+    if (
+      !focus ||
+      focus.control.isConnected ||
+      document.activeElement !== document.body
+    )
+      return;
+    const row = Array.from(this.body.current?.rows ?? []).find(
+      (entry) => entry.dataset.rowKey === focus.rowKey,
+    );
+    const control =
+      row?.querySelector<HTMLButtonElement>(".worker-button") ??
+      this.props.search.current;
     control?.focus({ preventScroll: true });
   }
 
-  render() {
+  override render() {
     const { rows, open } = this.props;
     return <tbody id="containers" ref={this.body}>
       {rows.map((row) => <RunnerRow key={row.key} row={row} open={open} />)}

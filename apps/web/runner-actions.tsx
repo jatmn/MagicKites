@@ -35,7 +35,7 @@ interface ActionState {
   submitting: boolean;
   reading: boolean;
   message: string;
-  timer?: ReturnType<typeof setTimeout>;
+  timer?: ReturnType<typeof setTimeout> | undefined;
 }
 
 export function createRunnerActions(panel: HTMLElement, onChanged: () => void) {

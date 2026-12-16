@@ -3,6 +3,11 @@ set -euo pipefail
 
 cd -- "$(git rev-parse --show-toplevel)"
 
+verify_lint() {
+    bun install --frozen-lockfile --prefer-offline > /dev/null
+    bun run lint
+}
+
 verify_packages() {
     git ls-files -z -- package.json ':(glob)tools/**/package.json' \
         ':(glob)packages/**/package.json' ':(glob)apps/**/package.json' | {
@@ -94,6 +99,9 @@ verify_packages() {
         done
         if (( failed )); then return 1; fi
     }
+    if [[ "${VERIFY_SKIP_LINT:-0}" != "1" ]]; then
+        verify_lint
+    fi
 }
 
 hash_file() {
@@ -340,11 +348,12 @@ verify_control_store() {
 }
 
 case "${1-}" in
+    lint) verify_lint ;;
     packages) verify_packages ;;
     control-store) verify_control_store ;;
     runner) verify_runner ;;
     runner-variants) shift; bash runner/smoke-variants.sh "$@" ;;
     builder) bash runner/smoke-builder.sh ;;
     manager) verify_manager ;;
-    *) printf 'Usage: %s {packages|control-store|runner|runner-variants|builder|manager}\n' "$0" >&2; exit 2 ;;
+    *) printf 'Usage: %s {lint|packages|control-store|runner|runner-variants|builder|manager}\n' "$0" >&2; exit 2 ;;
 esac

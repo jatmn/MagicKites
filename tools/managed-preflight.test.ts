@@ -53,17 +53,26 @@ function fakeProvider(overrides: Record<string, unknown | Response> = {}) {
     },
     ...overrides,
   };
-  const request: typeof fetch = Object.assign(async (value: RequestInfo | URL, init?: RequestInit) => {
-    const url = new URL(String(value));
-    const headers = new Headers(init?.headers);
-    calls.push({
-      url, method: init?.method, body: init?.body?.toString(), redirect: init?.redirect,
-      auth: headers.get("Authorization") ?? headers.get("AccessKey"),
-    });
-    if (!Object.hasOwn(bodies, url.pathname)) throw new Error("Unexpected fixture path");
-    const result = bodies[url.pathname];
-    return result instanceof Response ? result : Response.json(result);
-  }, { preconnect: fetch.preconnect });
+  const request: typeof fetch = Object.assign(
+    async (value: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(value));
+      const headers = new Headers(init?.headers);
+      calls.push({
+        url,
+        ...(init?.method !== undefined ? { method: init.method } : {}),
+        ...(init?.body !== undefined && init.body !== null
+          ? { body: init.body.toString() }
+          : {}),
+        ...(init?.redirect !== undefined ? { redirect: init.redirect } : {}),
+        auth: headers.get("Authorization") ?? headers.get("AccessKey"),
+      });
+      if (!Object.hasOwn(bodies, url.pathname))
+        throw new Error("Unexpected fixture path");
+      const result = bodies[url.pathname];
+      return result instanceof Response ? result : Response.json(result);
+    },
+    { preconnect: fetch.preconnect },
+  );
   return { request, calls };
 }
 

@@ -215,7 +215,8 @@ leftovers_val() {
     _lcount=0
     for _lcomm in "$proc"/[0-9]*/comm; do
         _lname=
-        [ -r "$_lcomm" ] && { IFS= read -r _lname < "$_lcomm" 2>/dev/null || [ -n "$_lname" ]; } || continue
+        [ -r "$_lcomm" ] || continue
+        IFS= read -r _lname < "$_lcomm" 2>/dev/null || [ -n "$_lname" ] || continue
         case $_lname in
             # The agent, shells and the reporter's own tools aren't leftovers.
             buildkite-agent|bash|sh|dash|sleep|cat|du|curl|sort|head|tail|tr|sed|timeout|tini|dumb-init|bunny-*) continue ;;

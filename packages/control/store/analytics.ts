@@ -1126,8 +1126,15 @@ export function buildAnalyticsSpendQuery(selection: AnalyticsSelection, range: A
 }
 
 /** Sum every priced measurement, retaining whether the stated period had gaps. */
-export async function readAnalyticsSpend(store: BatchRunner, selection: AnalyticsSelection, range: AnalyticsRange) {
-  const [[row]] = await store.runBatch([buildAnalyticsSpendQuery(selection, range)]);
+export async function readAnalyticsSpend(
+  store: BatchRunner,
+  selection: AnalyticsSelection,
+  range: AnalyticsRange,
+) {
+  const [rows] = await store.runBatch([
+    buildAnalyticsSpendQuery(selection, range),
+  ]);
+  const row = rows?.[0];
   return {
     value: row!.value === null ? null : Number(row!.value),
     incomplete: Number(row!.incomplete) === 1,

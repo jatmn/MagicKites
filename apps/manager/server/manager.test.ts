@@ -60,26 +60,27 @@ function registration(overrides: Record<string, unknown> = {}) {
 }
 
 async function fixture(options: {
-  githubOnly?: boolean;
-  grants?: string;
-  identity?: { id: number; login: string };
-  extraHosts?: string[];
-  runnerHttpsProxyIps?: string[];
-  bunnyCnameTarget?: string;
-  writes?: boolean;
-  verified?: PilotGate[];
-  poolArchiveEnabled?: boolean;
-  runnerImageVariants?: ManagerParts["config"]["runnerImageVariants"];
-  streamIntervalMs?: number;
-  poolSaveBudgetMs?: number;
-  log?: ManagerParts["log"];
-  githubAppFetch?: ManagerParts["githubFetch"];
-  webhookSecret?: string;
-  setupFetch?: ProviderFetch;
-  preflightFetch?: ProviderFetch;
-  analyticsJobs?: ManagerParts["buildkite"]["getAgentJobs"];
-  maxReplicasPerAppPerRegion?: number;
-  warmObservations?: boolean;
+  githubOnly?: boolean | undefined;
+  grants?: string | undefined;
+  identity?: { id: number; login: string } | undefined;
+  extraHosts?: string[] | undefined;
+  runnerHttpsProxyIps?: string[] | undefined;
+  bunnyCnameTarget?: string | undefined;
+  writes?: boolean | undefined;
+  verified?: PilotGate[] | undefined;
+  poolArchiveEnabled?: boolean | undefined;
+  runnerImageVariants?:
+    ManagerParts["config"]["runnerImageVariants"] | undefined;
+  streamIntervalMs?: number | undefined;
+  poolSaveBudgetMs?: number | undefined;
+  log?: ManagerParts["log"] | undefined;
+  githubAppFetch?: ManagerParts["githubFetch"] | undefined;
+  webhookSecret?: string | undefined;
+  setupFetch?: ProviderFetch | undefined;
+  preflightFetch?: ProviderFetch | undefined;
+  analyticsJobs?: ManagerParts["buildkite"]["getAgentJobs"] | undefined;
+  maxReplicasPerAppPerRegion?: number | undefined;
+  warmObservations?: boolean | undefined;
 } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "manager-server-"));
   cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
@@ -121,23 +122,41 @@ async function fixture(options: {
     }),
   };
   const bunnySetup = options.setupFetch && new BunnyClient({ accessKey: "fixture-bunny-key", fetch: options.setupFetch });
-  const buildkiteOptions = { organization: "example-org", token: "fixture-buildkite-api-token", fetch: options.setupFetch };
+  const buildkiteOptions = {
+    organization: "example-org",
+    token: "fixture-buildkite-api-token",
+    ...(options.setupFetch !== undefined ? { fetch: options.setupFetch } : {}),
+  };
   const buildkiteSetup = options.setupFetch && new BuildkiteReadClient(buildkiteOptions);
   const buildkitePreflight = options.preflightFetch && new BuildkiteReadClient({ ...buildkiteOptions, fetch: options.preflightFetch });
   const buildkiteSetupWrite = options.setupFetch && new BuildkiteWriteClient(buildkiteOptions);
   const parts: ManagerParts = {
-    streamIntervalMs: options.streamIntervalMs,
-    poolSaveBudgetMs: options.poolSaveBudgetMs,
-    log: options.log,
+    ...(options.streamIntervalMs !== undefined
+      ? { streamIntervalMs: options.streamIntervalMs }
+      : {}),
+    ...(options.poolSaveBudgetMs !== undefined
+      ? { poolSaveBudgetMs: options.poolSaveBudgetMs }
+      : {}),
+    ...(options.log !== undefined ? { log: options.log } : {}),
     warmObservations: options.warmObservations ?? false,
     config: {
-      maxReplicasPerAppPerRegion: options.maxReplicasPerAppPerRegion,
+      ...(options.maxReplicasPerAppPerRegion !== undefined
+        ? { maxReplicasPerAppPerRegion: options.maxReplicasPerAppPerRegion }
+        : {}),
       publicUrl,
-      extraHosts: options.extraHosts,
-      runnerHttpsProxyIps: options.runnerHttpsProxyIps,
-      bunnyCnameTarget: options.bunnyCnameTarget,
+      ...(options.extraHosts !== undefined
+        ? { extraHosts: options.extraHosts }
+        : {}),
+      ...(options.runnerHttpsProxyIps !== undefined
+        ? { runnerHttpsProxyIps: options.runnerHttpsProxyIps }
+        : {}),
+      ...(options.bunnyCnameTarget !== undefined
+        ? { bunnyCnameTarget: options.bunnyCnameTarget }
+        : {}),
       githubClientId: "fixture-client",
-      webhookSecret: options.webhookSecret,
+      ...(options.webhookSecret !== undefined
+        ? { webhookSecret: options.webhookSecret }
+        : {}),
       githubClientSecret: "fixture-secret",
       sessionKey: Buffer.alloc(32, 7).toString("base64url"),
       secretsKey: Buffer.alloc(32, 8).toString("base64url"),
@@ -176,12 +195,17 @@ async function fixture(options: {
       getCharts: async () => providers.charts(),
       getSummary: async () => ({ monthlyCost: 1.25 }),
       getLogs: async (appId, query) => providers.logs(appId, query),
-      getPodLimits: bunnySetup?.getPodLimits.bind(bunnySetup),
-      listRegistries: bunnySetup?.listRegistries.bind(bunnySetup),
-      listRegions: bunnySetup?.listRegions.bind(bunnySetup),
-      listImageRepositories: bunnySetup?.listImageRepositories.bind(bunnySetup),
-      listImageTags: bunnySetup?.listImageTags.bind(bunnySetup),
-      resolveImageDigest: bunnySetup?.resolveImageDigest.bind(bunnySetup),
+      ...(bunnySetup
+        ? {
+            getPodLimits: bunnySetup.getPodLimits.bind(bunnySetup),
+            listRegistries: bunnySetup.listRegistries.bind(bunnySetup),
+            listRegions: bunnySetup.listRegions.bind(bunnySetup),
+            listImageRepositories:
+              bunnySetup.listImageRepositories.bind(bunnySetup),
+            listImageTags: bunnySetup.listImageTags.bind(bunnySetup),
+            resolveImageDigest: bunnySetup.resolveImageDigest.bind(bunnySetup),
+          }
+        : {}),
     },
     bunnyWrite: {
       createRunnerApp: async (request) => {
@@ -192,8 +216,18 @@ async function fixture(options: {
       },
       deleteApp: async () => {},
     },
-    buildkiteWrite: { pauseAgent: async () => {}, resumeAgent: async () => {},
-      createQueueAgentToken: buildkiteSetupWrite?.createQueueAgentToken.bind(buildkiteSetupWrite) },
+    buildkiteWrite: {
+      pauseAgent: async () => {},
+      resumeAgent: async () => {},
+      ...(buildkiteSetupWrite
+        ? {
+            createQueueAgentToken:
+              buildkiteSetupWrite.createQueueAgentToken.bind(
+                buildkiteSetupWrite,
+              ),
+          }
+        : {}),
+    },
     upgradeSmoke: {
       matchesCluster: async () => {
         if (providers.smokePipelineUnavailable) throw new Error("smoke pipeline unavailable");
@@ -206,9 +240,15 @@ async function fixture(options: {
       preflightAgentToken: buildkitePreflight?.preflightAgentToken.bind(buildkitePreflight) ??
         (async () => ({ status: "verified", warnings: [] })),
       getQueueKey: buildkiteSetup?.getQueueKey.bind(buildkiteSetup) ?? (async () => "changed"),
-      listClusters: buildkiteSetup?.listClusters.bind(buildkiteSetup),
-      listQueues: buildkiteSetup?.listQueues.bind(buildkiteSetup),
-      getAgentJobs: options.analyticsJobs,
+      ...(buildkiteSetup
+        ? {
+            listClusters: buildkiteSetup.listClusters.bind(buildkiteSetup),
+            listQueues: buildkiteSetup.listQueues.bind(buildkiteSetup),
+          }
+        : {}),
+      ...(options.analyticsJobs !== undefined
+        ? { getAgentJobs: options.analyticsJobs }
+        : {}),
       listAgents: async (queue) => (calls.agents++, providers.agents(queue)),
       getAgent: async (id) => (calls.direct++, providers.agent(id)),
       getAgentStatus: async (registration) => (calls.status++, providers.status(registration)),
@@ -239,7 +279,13 @@ async function fixture(options: {
   const manager = createManager(parts);
   cleanup.push(() => manager.lease.stop(), () => manager.loop.stop());
   // The CDN connects over HTTP and forwards the public Host header.
-  const send = (path: string, init: RequestInit & { host?: string; peer?: string } = {}) => {
+  const send = (
+    path: string,
+    init: RequestInit & {
+      host?: string | undefined;
+      peer?: string | undefined;
+    } = {},
+  ) => {
     const headers = new Headers(init.headers);
     headers.set("Host", init.host ?? "ci-admin.example.test");
     return manager.app(new Request(`http://10.0.0.5:3000${path}`, { ...init, headers }), init.peer ?? "203.0.113.1");
@@ -1602,7 +1648,10 @@ test("slow session and pool reads end in a 503 within the request budget", async
   await f.lease.step();
   seed(f.observe);
   const session = await signIn(f.send);
-  const logged: Array<{ event: string; detail?: Record<string, string | number> }> = [];
+  const logged: Array<{
+    event: string;
+    detail?: Record<string, string | number> | undefined;
+  }> = [];
   const slow = createManager({
     ...f.parts,
     fleetBudgetMs: 100,
@@ -1666,7 +1715,10 @@ test("database reads that finish in time still leave room for a partial response
 });
 
 test("a session store failure answers 503 and leaves the viewer signed in", async () => {
-  const logged: Array<{ event: string; detail?: Record<string, string | number> }> = [];
+  const logged: Array<{
+    event: string;
+    detail?: Record<string, string | number> | undefined;
+  }> = [];
   const { send, lease, observe, providers } = await fixture({
     log: (event, detail) => logged.push({ event, detail }),
   });
@@ -3170,7 +3222,10 @@ test("pool settings editors check role, revision and limits, and a lower ceiling
 });
 
 test("the manager surfaces an invalid scaling policy in the fleet, alerts and Activity while allowing it to be replaced", async () => {
-  const events: Array<{ event: string; detail?: Record<string, string | number> }> = [];
+  const events: Array<{
+    event: string;
+    detail?: Record<string, string | number> | undefined;
+  }> = [];
   const f = await fixture({ grants: "1234:admin:*", log: (event, detail) => events.push({ event, detail }) });
   await f.lease.step();
   const write = await sessionWithCsrf(f.send);
@@ -3219,7 +3274,10 @@ test("the manager surfaces an invalid scaling policy in the fleet, alerts and Ac
 
 test("a failed Bunny startup inventory check is logged and visible to installation-wide viewers before any operation", async () => {
   for (const grants of ["1234:admin:*", "1234:read-only:pool-a"]) {
-    const events: Array<{ event: string; detail?: Record<string, string | number> }> = [];
+    const events: Array<{
+    event: string;
+    detail?: Record<string, string | number> | undefined;
+  }> = [];
     const f = await fixture({ grants, log: (event, detail) => events.push({ event, detail }) });
     f.parts.bunny.listApps = async () => { throw new ProviderError("forbidden", 403, undefined, "scopedApiKey.forbidden"); };
     await f.checkInventoryAtStartup();
@@ -3247,7 +3305,10 @@ test("a failed Bunny startup inventory check is logged and visible to installati
 });
 
 test.each([false, true])("a successful operation inventory read clears the startup warning (late failure: %s)", async (lateFailure) => {
-  const events: Array<{ event: string; detail?: Record<string, string | number> }> = [];
+  const events: Array<{
+    event: string;
+    detail?: Record<string, string | number> | undefined;
+  }> = [];
   const f = await fixture({ grants: "1234:admin:*", writes: true, log: (event, detail) => events.push({ event, detail }) });
   await f.lease.step();
   const write = await sessionWithCsrf(f.send);
@@ -5014,7 +5075,10 @@ test("GET /v1/fleet includes each pool's scalingMode and effectiveOperatingMaxim
 });
 
 test("Bunny scope checks isolate keys and refresh every time, but warn only on changes or recurrence", async () => {
-  const events: Array<{ event: string; detail?: Record<string, string | number> }> = [];
+  const events: Array<{
+    event: string;
+    detail?: Record<string, string | number> | undefined;
+  }> = [];
   const f = await fixture({ grants: "1234:admin:*", log: (event, detail) => events.push({ event, detail }) });
   f.parts.config.bunnyZones = {
     dns: { accessKey: "fixture-dns", zoneId: "1" }, pull: { accessKey: "fixture-pull", zoneId: "2" },
@@ -5088,7 +5152,10 @@ test("Bunny scope checks isolate keys and refresh every time, but warn only on c
 });
 
 test("startup Bunny permission probe logs missing Statistics with runbook, exposes Settings health check, alerts installation viewers, and clears after re-check", async () => {
-  const events: Array<{ event: string; detail?: Record<string, string | number> }> = [];
+  const events: Array<{
+    event: string;
+    detail?: Record<string, string | number> | undefined;
+  }> = [];
   const f = await fixture({
     grants: "1234:admin:*",
     log: (event, detail) => events.push({ event, detail }),
@@ -5177,7 +5244,10 @@ test("startup Bunny permission probe logs missing Statistics with runbook, expos
 });
 
 test("zero-app startup skips per-app probes, live 403 collection raises the specific Statistics alert (keeping transient errors), and live 200 clears it", async () => {
-  const events: Array<{ event: string; detail?: Record<string, string | number> }> = [];
+  const events: Array<{
+    event: string;
+    detail?: Record<string, string | number> | undefined;
+  }> = [];
   const f = await fixture({
     grants: "1234:admin:*",
     log: (event, detail) => events.push({ event, detail }),
@@ -5350,7 +5420,10 @@ test("manager wires sliding session timeouts and rejects invalid session env var
 });
 
 test("GET /v1/fleet combines pools, control facts, capacity, and archived pools into one runBatch round trip and emits Server-Timing + fleet-request log", async () => {
-  const logged: Array<{ event: string; detail?: Record<string, string | number> }> = [];
+  const logged: Array<{
+    event: string;
+    detail?: Record<string, string | number> | undefined;
+  }> = [];
   const f = await fixture({ grants: "1234:admin:*", log: (event, detail) => logged.push({ event, detail }) });
   await f.lease.step();
   seed(f.observe);
@@ -5472,7 +5545,10 @@ test("surfaces pool-level providerAuthErrors on Bunny and Buildkite 401/403 with
 });
 
 test("isolates period job count query failures so GET /v1/fleet still succeeds with jobsRun null", async () => {
-  const logged: Array<{ event: string; detail?: Record<string, string | number> }> = [];
+  const logged: Array<{
+    event: string;
+    detail?: Record<string, string | number> | undefined;
+  }> = [];
   const f = await fixture({ grants: "1234:admin:*", log: (event, detail) => logged.push({ event, detail }) });
   await f.lease.step();
   seed(f.observe);
@@ -5498,7 +5574,10 @@ test("isolates period job count query failures so GET /v1/fleet still succeeds w
 });
 
 test("remote builder validates endpoints and credential keys, seals at rest, preserves on edit, clears cleanly, and injects env into createRunnerApp", async () => {
-  const logged: Array<{ event: string; detail?: Record<string, string | number> }> = [];
+  const logged: Array<{
+    event: string;
+    detail?: Record<string, string | number> | undefined;
+  }> = [];
   const f = await fixture({
     grants: "1234:admin:*",
     writes: true,
@@ -7932,7 +8011,9 @@ test("GitHub policy retries temporary collaborator failures and caches only defi
     if (url.endsWith("/collaborators/dev")) {
       checks.push(new Headers(init.headers).get("Authorization")!);
       if (checks.length === 3) throw new Error("temporary network outage");
-      return new Response(null, { status: [503, 429, 0, 403, 204][checks.length - 1] });
+      return new Response(null, {
+        status: [503, 429, 0, 403, 204][checks.length - 1] ?? 500,
+      });
     }
     return Response.json({ id: 456, run_attempt: 2, event: "push", actor: { login: "dev" } });
   });

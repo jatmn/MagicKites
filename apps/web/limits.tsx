@@ -10,9 +10,22 @@ import { ActionButton } from "./ui/icon-button.tsx";
 type Limits = NonNullable<FleetResponse["limits"]>;
 type Reading = number | null | undefined;
 
-function Limit({ label, used, maximum, format = count, effect, reason, note }: {
-  label: string; used: Reading; maximum: Reading; format?: (n: number) => string;
-  effect: string; reason?: string; note?: string;
+function Limit({
+  label,
+  used,
+  maximum,
+  format = count,
+  effect,
+  reason,
+  note,
+}: {
+  label: string;
+  used: Reading;
+  maximum: Reading;
+  format?: ((n: number) => string) | undefined;
+  effect: string;
+  reason?: string | undefined;
+  note?: string | undefined;
 }) {
   const remaining = used == null || maximum == null ? null : Math.max(0, maximum - used);
   const reached = remaining === 0;
@@ -45,14 +58,37 @@ function PoolLimits({ pool, limits, selected }: { pool: Pool; limits: Limits; se
   const pods = runners?.flatMap(runner => runner.pods) ?? [];
   const unavailable = pool.providerAuthErrors?.some(error => error.provider === "bunny")
     ? "Bunny denied access to the app overview."
-    : !current ? "Waiting for a current Bunny observation."
-    : pods.length ? "Bunny did not report this reading." : "No pods to measure.";
-  const packing = cpuMillis && memoryBytes ? podPackingLimitsFromCeiling({ cpuMillis, memoryBytes }, replicaLimit) : null;
-  const supervised = pool.routingBackend === "github" || pool.routingBackend === "shared";
-  const size = (resources: Pool["resourceLimits"]) => packing && planRunnerPacking({
-    runnerCount: 1, cpuMillis: resources?.cpuMillis, memoryMiB: resources?.memoryMiB,
-    maxRunnersPerPod: supervised ? 1 : pool.maxRunnersPerPod, extraContainers: pool.extraContainers, limits: packing,
-  });
+    : !current
+      ? "Waiting for a current Bunny observation."
+      : pods.length
+        ? "Bunny did not report this reading."
+        : "No pods to measure.";
+  const packing =
+    cpuMillis && memoryBytes
+      ? podPackingLimitsFromCeiling({ cpuMillis, memoryBytes }, replicaLimit)
+      : null;
+  const supervised =
+    pool.routingBackend === "github" || pool.routingBackend === "shared";
+  const size = (resources: Pool["resourceLimits"]) =>
+    packing &&
+    planRunnerPacking({
+      runnerCount: 1,
+      ...(resources?.cpuMillis !== undefined
+        ? { cpuMillis: resources.cpuMillis }
+        : {}),
+      ...(resources?.memoryMiB !== undefined
+        ? { memoryMiB: resources.memoryMiB }
+        : {}),
+      ...(supervised
+        ? { maxRunnersPerPod: 1 }
+        : pool.maxRunnersPerPod !== undefined
+          ? { maxRunnersPerPod: pool.maxRunnersPerPod }
+          : {}),
+      ...(pool.extraContainers !== undefined
+        ? { extraContainers: pool.extraContainers }
+        : {}),
+      limits: packing,
+    });
   const plan = size(pool.resourceLimits);
   const missingLimit = "Bunny did not report the pod maximum. The planner uses a safe minimum.";
   // Stored sizes can differ from the current defaults. Replicas are separate
@@ -114,8 +150,16 @@ function PoolLimits({ pool, limits, selected }: { pool: Pool; limits: Limits; se
   </tbody>;
 }
 
-export function CapacityLimits({ data, pools, selected, editable }: {
-  data: FleetResponse; pools: Pool[]; selected?: string; editable: boolean;
+export function CapacityLimits({
+  data,
+  pools,
+  selected,
+  editable,
+}: {
+  data: FleetResponse;
+  pools: Pool[];
+  selected?: string | undefined;
+  editable: boolean;
 }) {
   const { limits } = data;
   const account = limits?.account;

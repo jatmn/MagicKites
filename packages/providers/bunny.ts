@@ -892,7 +892,7 @@ export class BunnyWriteClient {
   #accessKey: string;
   #fetch: ProviderFetch;
   readonly #http: ReturnType<typeof providerHttp>;
-  #writeTimeoutMs?: number;
+  #writeTimeoutMs?: number | undefined;
 
   constructor(options: BunnyClientOptions) {
     if (typeof options.accessKey !== "string" || !/^[\x21-\x7e]+$/.test(options.accessKey)) {

@@ -121,10 +121,18 @@ export function JobHistory({ query, access, pools }: { query: string; access: Ac
       exporting.current = null;
     }
   }
+  const poolFilter = params.get("pool");
   return <Card className="jobs-section">
     <div className="jobs-toolbar">
       <CardTitle>Job history</CardTitle>
-      <a href={dashboardHref({ section: "jobs", poolId: params.get("pool") ?? undefined })}>Live jobs →</a>
+      <a
+        href={dashboardHref({
+          section: "jobs",
+          ...(poolFilter ? { poolId: poolFilter } : {}),
+        })}
+      >
+        Live jobs →
+      </a>
     </div>
     <form onSubmit={event => {
       event.preventDefault();

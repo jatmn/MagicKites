@@ -1454,8 +1454,13 @@ test("control loop replaces runners with failing extra containers, rate-limits r
     memoryMiB: 2_048,
   }])]);
   const { runnerId } = f.addRunner();
-  const logs: Array<{ event: string; detail?: Record<string, string | number> }> = [];
-  f.deps.log = (event, detail) => { logs.push({ event, detail }); };
+  const logs: Array<{
+    event: string;
+    detail?: Record<string, string | number>;
+  }> = [];
+  f.deps.log = (event, detail) => {
+    logs.push(detail === undefined ? { event } : { event, detail });
+  };
 
   // 1. Failing sidecar triggers replace-runner with reason container-unhealthy.
   let pgStatus = "CrashLoopBackOff";

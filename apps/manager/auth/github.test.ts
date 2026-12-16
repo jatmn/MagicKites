@@ -659,7 +659,8 @@ test("OAuth callback logs step timings, invokes onSignIn, and enforces overall d
   const { options } = fixture();
   const auth = new GitHubAuth({
     ...options,
-    log: (event, detail) => logged.push({ event, detail }),
+    log: (event, detail) =>
+      logged.push(detail === undefined ? { event } : { event, detail }),
     onSignIn: (identity) => signedIn.push(identity),
   });
   await signIn(auth);
@@ -680,10 +681,16 @@ test("OAuth callback logs step timings, invokes onSignIn, and enforces overall d
   const slowAuth = new GitHubAuth({
     ...options,
     oauthCallbackTimeoutMs: 60,
-    log: (event, detail) => slowLogged.push({ event, detail }),
-    fetch: (_url, init) => new Promise<Response>((_, reject) => {
-      init.signal?.addEventListener("abort", () => reject(init.signal?.reason ?? new Error("aborted")), { once: true });
-    }),
+    log: (event, detail) =>
+      slowLogged.push(detail === undefined ? { event } : { event, detail }),
+    fetch: (_url, init) =>
+      new Promise<Response>((_, reject) => {
+        init.signal?.addEventListener(
+          "abort",
+          () => reject(init.signal?.reason ?? new Error("aborted")),
+          { once: true },
+        );
+      }),
   });
   const flow = await start(slowAuth);
   const started = performance.now();

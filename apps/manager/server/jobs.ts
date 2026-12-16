@@ -923,8 +923,20 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
           queue: job.queue ?? pool?.queue ?? null,
           agentQueryRules: job.agentQueryRules,
           priority: job.priority,
-          source: job.source, policyState: job.policyState, receiptId: job.receiptId, providerOnly: job.providerOnly,
-          priorityEnabled: job.priorityEnabled, prioritySource: job.prioritySource,
+          ...(job.source !== undefined ? { source: job.source } : {}),
+          ...(job.policyState !== undefined
+            ? { policyState: job.policyState }
+            : {}),
+          ...(job.receiptId !== undefined ? { receiptId: job.receiptId } : {}),
+          ...(job.providerOnly !== undefined
+            ? { providerOnly: job.providerOnly }
+            : {}),
+          ...(job.priorityEnabled !== undefined
+            ? { priorityEnabled: job.priorityEnabled }
+            : {}),
+          ...(job.prioritySource !== undefined
+            ? { prioritySource: job.prioritySource }
+            : {}),
           position: index + 1,
           queuedAt: job.queuedAt,
           waitSeconds,
@@ -997,16 +1009,28 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         canStartRunner,
         inFlight: pool.inFlight,
         effectiveOperatingMaximum: effectiveMax,
-        currentJobs: poolRunning.map((job) => ({
-          source: job.source,
-          id: job.id,
-          label: job.label,
-          webUrl: job.webUrl,
-          startedAt: job.startedAt,
-          runnerId: job.runnerId,
-          runnerName: job.runnerName,
-          pipelineName: job.pipelineName,
-        })),
+        currentJobs: poolRunning.map((job) => {
+          const entry: {
+            source?: typeof job.source;
+            id: typeof job.id;
+            label: typeof job.label;
+            webUrl: typeof job.webUrl;
+            startedAt: typeof job.startedAt;
+            runnerId: typeof job.runnerId;
+            runnerName: typeof job.runnerName;
+            pipelineName: typeof job.pipelineName;
+          } = {
+            id: job.id,
+            label: job.label,
+            webUrl: job.webUrl,
+            startedAt: job.startedAt,
+            runnerId: job.runnerId,
+            runnerName: job.runnerName,
+            pipelineName: job.pipelineName,
+          };
+          if (job.source !== undefined) entry.source = job.source;
+          return entry;
+        }),
       };
     });
 
@@ -1526,20 +1550,25 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       priority = Math.min(10_000, Math.max(100, highestWaiting + 10));
     }
 
-    const retried = await options.buildkiteWrite.retryJob({
-      pipelineSlug,
-      buildNumber,
-      jobId,
-      priority: highPriority ? priority : undefined,
-      highPriority,
-    }, request.signal);
+    const retried = await options.buildkiteWrite.retryJob(
+      {
+        pipelineSlug,
+        buildNumber,
+        jobId,
+        ...(highPriority ? { priority } : {}),
+        highPriority,
+      },
+      request.signal,
+    );
 
-    const label = typeof body.label === "string" && body.label.trim()
-      ? body.label.trim().slice(0, 200)
-      : resolved.job.label;
-    const failureReason = typeof body.failureReason === "string" && body.failureReason.trim()
-      ? body.failureReason.trim().slice(0, 200)
-      : resolved.job.failureReason;
+    const label =
+      typeof body.label === "string" && body.label.trim()
+        ? body.label.trim().slice(0, 200)
+        : resolved.job.label;
+    const failureReason =
+      typeof body.failureReason === "string" && body.failureReason.trim()
+        ? body.failureReason.trim().slice(0, 200)
+        : resolved.job.failureReason;
     await recordAudit(user, poolId, "retry-job", {
       originalJobId: jobId,
       newJobId: retried.jobId,
@@ -1605,13 +1634,16 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       priority = Math.min(10_000, Math.max(100, highestWaiting + 10));
     }
 
-    const result = await options.buildkiteWrite.retryFailedJobsInBuild({
-      pipelineSlug,
-      buildNumber,
-      jobIds: authorizedJobs.map(({ job }) => job.id),
-      priority,
-      highPriority,
-    }, request.signal);
+    const result = await options.buildkiteWrite.retryFailedJobsInBuild(
+      {
+        pipelineSlug,
+        buildNumber,
+        jobIds: authorizedJobs.map(({ job }) => job.id),
+        ...(priority !== undefined ? { priority } : {}),
+        highPriority,
+      },
+      request.signal,
+    );
 
     const auditedPools = new Set(authorizedJobs.map(({ poolId }) => poolId));
     for (const poolId of auditedPools) {
@@ -1696,11 +1728,17 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         const poolIds = grant.pools === "*" ? "*" as const : [...grant.pools];
         const scope = requestedPool
           ? { poolIds: [requestedPool] }
-          : grant.pools === "*" ? { allPools: true as const } : { poolIds: grant.pools };
-        const snapshot = await buildSnapshot(scope, { githubUserId: user.githubUserId, pools: poolIds }, {
-          poolId: requestedPool || undefined,
-          signal: request.signal,
-        });
+          : grant.pools === "*"
+            ? { allPools: true as const }
+            : { poolIds: grant.pools };
+        const snapshot = await buildSnapshot(
+          scope,
+          { githubUserId: user.githubUserId, pools: poolIds },
+          {
+            ...(requestedPool ? { poolId: requestedPool } : {}),
+            signal: request.signal,
+          },
+        );
         return reply(snapshot);
       }
 

@@ -157,10 +157,26 @@ async function fixture(options: { quota?: number; fleetCeiling?: number; poolCei
   async function submit(poolId: string, kind: string, target: unknown, runnerId?: string) {
     const revision = (observe.query("SELECT revision FROM pools WHERE pool_id = ?").get(poolId) as { revision: number }).revision;
     const result = store.submitOperation({
-      poolId, runnerId, requestKey: `key-${++keys}`, requestHash: `hash-${keys}`, expectedRevision: revision, kind,
-      affectsCapacity: kind === "scale" || kind === "retire-runner" || kind === "replace-runner", targetJson: JSON.stringify(target),
-      initiatorType: kind === "scale" && (target as { shutdown?: boolean })?.shutdown === true ? "system" : "github",
-      initiatorId: "1234", reason: "test", policyRevision: 1, deadline: now + 3_600_000,
+      poolId,
+      ...(runnerId !== undefined ? { runnerId } : {}),
+      requestKey: `key-${++keys}`,
+      requestHash: `hash-${keys}`,
+      expectedRevision: revision,
+      kind,
+      affectsCapacity:
+        kind === "scale" ||
+        kind === "retire-runner" ||
+        kind === "replace-runner",
+      targetJson: JSON.stringify(target),
+      initiatorType:
+        kind === "scale" &&
+        (target as { shutdown?: boolean })?.shutdown === true
+          ? "system"
+          : "github",
+      initiatorId: "1234",
+      reason: "test",
+      policyRevision: 1,
+      deadline: now + 3_600_000,
     });
     if (result.status !== "accepted") throw new Error(`submission ${result.status}`);
     return result.operationId;

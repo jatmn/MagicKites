@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import type { BigIntStats } from "node:fs";
 import { lstat, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { isIP } from "node:net";
 import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 
@@ -10,8 +9,12 @@ export {
   runnerImageReference, validRepository, versionPattern, type ReleaseManifest,
 } from "../packages/providers/release-manifest";
 import {
-  checkedRecord, commitPattern, digestPattern, managerImageReference, matches, parseReleaseManifest, ReleaseError,
-  runnerImageReference, validRepository, versionPattern, type ReleaseManifest,
+  checkedRecord,
+  managerImageReference,
+  parseReleaseManifest,
+  ReleaseError,
+  runnerImageReference,
+  type ReleaseManifest,
 } from "../packages/providers/release-manifest";
 
 type TemplateKind = "runner" | "manager";

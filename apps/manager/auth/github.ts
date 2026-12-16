@@ -275,8 +275,17 @@ export class GitHubAuth {
     if (!Number.isSafeInteger(maxSeconds) || maxSeconds < idleSeconds || !Number.isSafeInteger(maxSeconds * 1000)) {
       throw new RangeError("Invalid SESSION_MAX_LIFETIME_SECONDS");
     }
-    this.#key = crypto.subtle.importKey("raw", key, "AES-GCM", false, ["encrypt", "decrypt"]);
-    this.#config = { clientId, clientSecret, grants, sessions, access };
+    this.#key = crypto.subtle.importKey("raw", key, "AES-GCM", false, [
+      "encrypt",
+      "decrypt",
+    ]);
+    this.#config = {
+      clientId,
+      clientSecret,
+      grants,
+      sessions,
+      ...(access !== undefined ? { access } : {}),
+    };
     this.#fetch = fetch;
     this.#now = now;
     this.#storeTimeoutMs = storeTimeoutMs;
@@ -397,7 +406,7 @@ export class GitHubAuth {
     this.#nextTransactionSlot = (index + 1) % transactionCookies.length;
 
     const transaction: Transaction = {
-      inviteHash,
+      ...(inviteHash !== undefined ? { inviteHash } : {}),
       state: `${index}${randomToken().slice(1)}`,
       verifier: randomToken(),
       expiresAt: this.#now() + transactionSeconds * 1000,
@@ -447,7 +456,9 @@ export class GitHubAuth {
       ) return null;
 
       return {
-        inviteHash: parsed.inviteHash,
+        ...(parsed.inviteHash !== undefined
+          ? { inviteHash: parsed.inviteHash }
+          : {}),
         state: parsed.state,
         verifier: parsed.verifier,
         expiresAt: parsed.expiresAt,

@@ -26,8 +26,18 @@ const filterLabels: ReadonlyArray<{ id: PoolReleaseFilter; label: string }> = [
   { id: "upgrading", label: releasesLabels.updating },
 ];
 
-function PoolRelease({ pool, latest, capabilities, change, drafts }: {
-  pool: PoolReleaseView; latest: ReleasesView["latest"]; capabilities: string[]; change: Change; drafts?: Drafts;
+function PoolRelease({
+  pool,
+  latest,
+  capabilities,
+  change,
+  drafts,
+}: {
+  pool: PoolReleaseView;
+  latest: ReleasesView["latest"];
+  capabilities: string[];
+  change: Change;
+  drafts?: Drafts | undefined;
 }) {
   const draft = drafts?.get(pool.poolId);
   const [reduced, setReduced] = useState(false);
@@ -122,9 +132,22 @@ function PoolRelease({ pool, latest, capabilities, change, drafts }: {
   </li>;
 }
 
-export function ReleaseDetails({ view, capabilities, session, change, drafts, initialQuery = "", initialFilter = "all" }: {
-  view: ReleasesView; capabilities: string[]; session?: EditorSession; change: Change; drafts?: Drafts;
-  initialQuery?: string; initialFilter?: PoolReleaseFilter;
+export function ReleaseDetails({
+  view,
+  capabilities,
+  session,
+  change,
+  drafts,
+  initialQuery = "",
+  initialFilter = "all",
+}: {
+  view: ReleasesView;
+  capabilities: string[];
+  session?: EditorSession | undefined;
+  change: Change;
+  drafts?: Drafts | undefined;
+  initialQuery?: string | undefined;
+  initialFilter?: PoolReleaseFilter | undefined;
 }) {
   const [query, setQuery] = useState(initialQuery);
   const [filter, setFilter] = useState<PoolReleaseFilter>(initialFilter);

@@ -19,7 +19,7 @@ export function RunnerImageVariantPicker({
   label?: string;
   value: RunnerImageVariantId | null | undefined;
   disabled?: boolean;
-  error?: string;
+  error?: string | undefined;
   onChange?: (variant: RunnerImageVariantId) => void;
 }) {
   const effective: RunnerImageVariantId = value ?? DEFAULT_RUNNER_IMAGE_VARIANT;

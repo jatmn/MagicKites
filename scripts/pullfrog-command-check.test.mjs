@@ -86,6 +86,7 @@ test('rejects edits and unrelated events', () => {
 
 test('supplies native PR check context and preserves issue-only commands', () => {
   const pr = ownerCommandPayload('issue_comment', 'jatmn', ownerComment);
+  assert.ok(pr);
   assert.equal(pr['~pullfrog'], true);
   assert.equal(pr.version, PULLFROG_VERSION);
   assert.equal(pr.triggerer, 'jatmn');
@@ -99,11 +100,12 @@ test('supplies native PR check context and preserves issue-only commands', () =>
   assert.match(pr.prompt, /pull\/97#issuecomment-5816388832/);
   assert.equal(pr.event.body, null);
   assert.ok(pr.prompt.includes(ownerComment.comment.body));
-  assert.equal(pr.checkRun, undefined); // Never impersonate a managed run/check.
+  assert.equal("checkRun" in pr, false); // Never impersonate a managed run/check.
 
   const issue = ownerCommandPayload('issue_comment', 'jatmn', {
     ...ownerComment, issue: { number: 98 },
   });
+  assert.ok(issue);
   assert.equal(issue.event.is_pr, undefined);
   assert.equal(issue.event.issue_number, 98);
   assert.match(issue.prompt, /issues\/98#issuecomment-5816388832/);
@@ -138,8 +140,9 @@ test('CLI serializes arbitrary owner text without injecting workflow outputs', (
     assert.equal(result.status, 0, result.stderr);
     const lines = readFileSync(outputPath, 'utf8').trimEnd().split('\n');
     assert.equal(lines.length, 2);
-    assert.equal(lines[1], 'authorized=true');
-    const payload = JSON.parse(lines[0].slice('payload='.length));
+    assert.equal(lines[1], "authorized=true");
+    const firstLine = lines[0] ?? "";
+    const payload = JSON.parse(firstLine.slice("payload=".length));
     assert.equal(payload.event.body, null);
     assert.ok(payload.prompt.includes(body));
     assert.equal(payload.event.is_pr, true);
@@ -168,16 +171,22 @@ test('large PR and issue commands use the original snapshot and fit action input
         assert.equal(build.status, 0, build.stderr);
         const lines = readFileSync(outputPath, 'utf8').trimEnd().split('\n');
         assert.equal(lines.length, 2);
-        assert.equal(lines[1], 'authorized=true');
-        const input = lines[0].slice('payload='.length);
+        assert.equal(lines[1], "authorized=true");
+        const input = (lines[0] ?? "").slice("payload=".length);
         const payload = JSON.parse(input);
         assert.ok(Buffer.byteLength(input) <= 64 * 1024);
         assert.ok(payload.prompt.includes(JSON.stringify(eventPath)));
         assert.match(payload.prompt, /read the full comment\.body/);
         assert.equal(payload.event.body, null);
         assert.equal(payload.event.issue_number, issue.number);
-        assert.equal(payload.event.is_pr, issue.pull_request ? true : undefined);
-        assert.equal(JSON.parse(readFileSync(eventPath, 'utf8')).comment.body, body);
+        assert.equal(
+          payload.event.is_pr,
+          "pull_request" in issue && issue.pull_request ? true : undefined,
+        );
+        assert.equal(
+          JSON.parse(readFileSync(eventPath, "utf8")).comment.body,
+          body,
+        );
         // Reproduce the runner's single INPUT_PROMPT environment transport.
         const launch = spawnSync(process.execPath, ['-e',
           'const p = JSON.parse(process.env.INPUT_PROMPT); process.stdout.write(String(p.event.issue_number))'], {
@@ -193,6 +202,10 @@ test('large PR and issue commands use the original snapshot and fit action input
   }
 });
 
+/**
+ * @param {string} source
+ * @param {string} commentMarker
+ */
 function codeLines(source, commentMarker) {
   return source.split('\n').filter((line) => {
     const trimmed = line.trim();
@@ -204,6 +217,7 @@ test('fixed admin authorPermission stays coupled to the owner checks', () => {
   const helper = codeLines(readFileSync(new URL('./pullfrog-command-check.mjs', import.meta.url), 'utf8'), '//');
   const workflow = codeLines(readFileSync(new URL('../.github/workflows/pullfrog.yml', import.meta.url), 'utf8'), '#');
   const payload = ownerCommandPayload('issue_comment', 'jatmn', ownerComment);
+  assert.ok(payload);
   assert.equal(payload.event.authorPermission, 'admin');
   assert.match(helper, /authorPermission: 'admin'/);
   // These are the checks that make the fixed value safe. Removing any of them
@@ -243,6 +257,10 @@ test('workflow uses the verified payload, matching pinned action, and owner-only
   assert.doesNotMatch(workflow, /\$\{\{\s*secrets\.|OPENCODE_API_KEY|PULLFROG_MODEL/);
 });
 
+/**
+ * @param {unknown} event
+ * @param {Record<string, string>} [overrides]
+ */
 function run(event, overrides = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'pullfrog-test-'));
   try {
@@ -269,7 +287,11 @@ test('invisible Unicode instructions cannot authorize issue or PR commands', () 
       const result = run({ ...ownerComment, issue,
         comment: { ...ownerComment.comment, body: `@pullfrog ${filler}` } });
       assert.equal(result.status, 0, result.stderr);
-      assert.equal(result.output, '', `invisible instruction U+${filler.codePointAt(0).toString(16)}`);
+      assert.equal(
+        result.output,
+        "",
+        `invisible instruction U+${(filler.codePointAt(0) ?? 0).toString(16)}`,
+      );
     }
   }
 });
@@ -310,6 +332,7 @@ function review(trigger = 'pull_request_opened', fields = {}) {
 }
 
 test('accepts opening a PR, marking it ready, and pushing to it, including drafts', async (t) => {
+  /** @type {ReadonlyArray<readonly [string, boolean]>} */
   const cases = [
     ['pull_request_opened', false],
     ['pull_request_opened', true],
@@ -318,12 +341,23 @@ test('accepts opening a PR, marking it ready, and pushing to it, including draft
     ['pull_request_synchronize', true],
   ];
   for (const [trigger, draft] of cases) {
-    const fetch = t.mock.method(globalThis, 'fetch', async (url, { headers, signal }) => {
-      assert.equal(url, 'https://api.github.test/repos/jatmn/MagicKites/pulls/7');
-      assert.equal(headers.Authorization, 'Bearer fixture-token');
-      assert.ok(signal instanceof AbortSignal);
-      return Response.json({ user: reviewOwner, draft });
-    });
+    const fetch = t.mock.method(
+      globalThis,
+      "fetch",
+      /** @param {string | URL | Request} url @param {RequestInit} [init] */
+      async (url, init) => {
+        const headers = /** @type {Record<string, string> | undefined} */ (
+          init?.headers
+        );
+        assert.equal(
+          url,
+          "https://api.github.test/repos/jatmn/MagicKites/pulls/7",
+        );
+        assert.equal(headers?.Authorization, "Bearer fixture-token");
+        assert.ok(init?.signal instanceof AbortSignal);
+        return Response.json({ user: reviewOwner, draft });
+      },
+    );
     try {
       assert.equal(await isAuthorizedReview(review(trigger), api), true, trigger);
       assert.equal(fetch.mock.callCount(), 1);
@@ -358,12 +392,28 @@ test('requires both author identifiers, even when the owner pushes', async (t) =
 
 test('retries a timed-out response body and an upstream failure', async (t) => {
   const timeout = t.mock.method(AbortSignal, 'timeout', () => AbortSignal.abort(new DOMException('timed out', 'TimeoutError')));
+  /** @type {Array<(signal: AbortSignal | null | undefined) => Promise<Response>>} */
   const responses = [
-    async (signal) => ({ ok: true, json: async () => signal.throwIfAborted() }),
+    async (signal) =>
+      /** @type {Response} */ (
+        /** @type {unknown} */ ({
+          ok: true,
+          json: async () => signal?.throwIfAborted(),
+        })
+      ),
     async () => new Response(null, { status: 503 }),
     async () => Response.json({ user: reviewOwner }),
   ];
-  const fetch = t.mock.method(globalThis, 'fetch', async (_url, { signal }) => responses.shift()(signal));
+  const fetch = t.mock.method(
+    globalThis,
+    "fetch",
+    /** @param {string | URL | Request} _url @param {RequestInit} [init] */
+    async (_url, init) => {
+      const next = responses.shift();
+      assert.ok(next);
+      return next(init?.signal);
+    },
+  );
   assert.equal(await isAuthorizedReview(review(), api), true);
   assert.equal(fetch.mock.callCount(), 3);
   assert.deepEqual(timeout.mock.calls.map((call) => call.arguments), [[10_000], [10_000], [10_000]]);
@@ -386,7 +436,11 @@ test('fails immediately for access errors and rate limits', async (t) => {
   const fetch = t.mock.method(globalThis, 'fetch', async () => new Response(null, errors.shift()));
   for (const [index, status] of [403, 429, 503].entries()) {
     await assert.rejects(isAuthorizedReview(review(), api), (error) => {
-      assert.equal(error.cause.message, `GitHub HTTP ${status}`);
+      const cause = error instanceof Error ? error.cause : undefined;
+      assert.equal(
+        cause instanceof Error ? cause.message : undefined,
+        `GitHub HTTP ${status}`,
+      );
       return true;
     });
     assert.equal(fetch.mock.callCount(), index + 1);
@@ -398,6 +452,7 @@ test('requires verified author on the automatic review step', () => {
   const [, automatic] = workflow.split('\n  auto-review:\n');
   assert.ok(automatic, 'Expected the automatic review job');
   const job = automatic.split(/^ {2}\S/m, 1)[0];
+  assert.ok(job);
   const condition = job.match(/^ {4}if: >-\n((?: {6}\S[^\n]*\n)+)/m)?.[1];
   assert.ok(condition?.split('\n').includes("      github.repository == 'jatmn/MagicKites' &&"));
   const steps = job.split(/^ {6}- /m);

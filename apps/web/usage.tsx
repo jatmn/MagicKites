@@ -104,7 +104,16 @@ function UsageDialog({ title, close, children }: { title: string; close: () => v
   </dialog>;
 }
 
-function MoneyField({ label, hint, error, ...input }: ComponentProps<"input"> & { label: string; hint?: string; error?: string }) {
+function MoneyField({
+  label,
+  hint,
+  error,
+  ...input
+}: ComponentProps<"input"> & {
+  label: string;
+  hint?: string | undefined;
+  error?: string | undefined;
+}) {
   const id = useId();
   const describedBy = [hint && `${id}-hint`, error && `${id}-error`].filter(Boolean).join(" ") || undefined;
   return <div className="field">
@@ -154,10 +163,10 @@ export function RateCardForm({ periodStart, hasExistingCards, defaultCard, repla
   periodStart: number;
   hasExistingCards: boolean;
   defaultCard: DefaultRateCardView;
-  replacing?: RateCardView;
+  replacing?: RateCardView | undefined;
   editor: Editor;
-  inDialog?: boolean;
-  dirty?: () => void;
+  inDialog?: boolean | undefined;
+  dirty?: (() => void) | undefined;
 }) {
   const [status, setStatus] = useState<{ text: string; tone: NoticeTone }>({ text: "", tone: "info" });
   const [errors, setErrors] = useState<Errors>({});
@@ -252,14 +261,14 @@ function RateCardSection({ defaultCard, customCards, history, latest, canEdit, a
   defaultCard: DefaultRateCardView;
   customCards: readonly RateCardView[];
   history: readonly RateCardHistoryView[];
-  latest?: RateCardView;
+  latest?: RateCardView | undefined;
   canEdit: boolean;
   add: () => void;
   replace: (card: RateCardView) => void;
   editor: Editor;
-  inlineDirty?: () => void;
-  inlineClear?: () => void;
-  notice?: string;
+  inlineDirty?: (() => void) | undefined;
+  inlineClear?: (() => void) | undefined;
+  notice?: string | undefined;
 }) {
   const heading = useId();
   const [confirmRetire, setConfirmRetire] = useState<number | null>(null);
@@ -412,8 +421,18 @@ function budgetState(budget: BudgetView): { label: string; tone?: string } {
 
 const modeLabels: Record<BudgetView["policy"]["mode"], string> = costsLabels.budgetModes;
 
-function BudgetDialog({ budget, currentPeriodStart, editor, dirty, close }: {
-  budget: BudgetView; currentPeriodStart?: number; editor: Editor; dirty?: () => void; close: () => void;
+function BudgetDialog({
+  budget,
+  currentPeriodStart,
+  editor,
+  dirty,
+  close,
+}: {
+  budget: BudgetView;
+  currentPeriodStart?: number | undefined;
+  editor: Editor;
+  dirty?: (() => void) | undefined;
+  close: () => void;
 }) {
   const [confirmed, setConfirmed] = useState(false);
   const [holdStatus, setHoldStatus] = useState("");
@@ -511,8 +530,16 @@ function BudgetDialog({ budget, currentPeriodStart, editor, dirty, close }: {
   </UsageDialog>;
 }
 
-function BudgetRow({ budget, currentPeriodStart, editor, edit }: {
-  budget: BudgetView; currentPeriodStart?: number; editor: Editor; edit: () => void;
+function BudgetRow({
+  budget,
+  currentPeriodStart,
+  editor,
+  edit,
+}: {
+  budget: BudgetView;
+  currentPeriodStart?: number | undefined;
+  editor: Editor;
+  edit: () => void;
 }) {
   const fleet = budget.scope.kind === "fleet";
   const capabilities = budget.scope.kind === "fleet" ? editor.session.capabilities.installation : poolCapabilities(editor.session, budget.scope.poolId);
@@ -541,8 +568,20 @@ function BudgetRow({ budget, currentPeriodStart, editor, edit }: {
   </tr>;
 }
 
-function Budgets({ budgets, currentPeriodStart, pool, editor, dirty, notice }: {
-  budgets: BudgetView[] | null; currentPeriodStart?: number; pool: string; editor: Editor; dirty?: () => void; notice?: string;
+function Budgets({
+  budgets,
+  currentPeriodStart,
+  pool,
+  editor,
+  dirty,
+  notice,
+}: {
+  budgets: BudgetView[] | null;
+  currentPeriodStart?: number | undefined;
+  pool: string;
+  editor: Editor;
+  dirty?: (() => void) | undefined;
+  notice?: string | undefined;
 }) {
   const [editing, setEditing] = useState<string | null>(null);
   const heading = useId();
@@ -1081,16 +1120,21 @@ function CostOverTimeDisclosure({ pools, billing }: {
 export function UsageDetails({ data, budgets, currentPeriodStart, pool, tab, onSelectTab: _onSelectTab, editor, dirty, inlineDirty, inlineClear, notice, costOverTime }: {
   data: UsageResponse;
   budgets: BudgetView[] | null;
-  currentPeriodStart?: number;
+  currentPeriodStart?: number | undefined;
   pool: string;
   tab: UsageTab;
   onSelectTab: (tab: UsageTab) => void;
   editor: Editor;
   dirty: () => void;
-  inlineDirty?: () => void;
-  inlineClear?: () => void;
+  inlineDirty?: (() => void) | undefined;
+  inlineClear?: (() => void) | undefined;
   notice: Notice | null;
-  costOverTime?: { pools: readonly { id: string; name: string }[]; billing: { from: number; to: number; pool: string; live: boolean } };
+  costOverTime?:
+    | {
+        pools: readonly { id: string; name: string }[];
+        billing: { from: number; to: number; pool: string; live: boolean };
+      }
+    | undefined;
 }) {
   const [rateDialog, setRateDialog] = useState<{ mode: "add" } | { mode: "replace"; card: RateCardView } | null>(null);
   const now = Date.now();
@@ -1188,7 +1232,12 @@ export function createUsage(container: HTMLElement, options?: CreateUsageOptions
   let status = "";
   let notice: Notice | null = null;
   let history: HistoryReport | null = null;
-  let report: { data: UsageResponse; budgets: BudgetView[] | null; currentPeriodStart?: number; pool: string } | null = null;
+  let report: {
+    data: UsageResponse;
+    budgets: BudgetView[] | null;
+    currentPeriodStart?: number | undefined;
+    pool: string;
+  } | null = null;
   let request = 0;
   let accessGeneration = 0;
   let renderKey = 0;

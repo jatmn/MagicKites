@@ -6,9 +6,9 @@
  */
 export interface BatchStatement {
   readonly sql: string;
-  readonly args?: Readonly<Record<string, unknown>>;
+  readonly args?: Readonly<Record<string, unknown>> | undefined;
   /** Set on guard statements so a failure names the precondition. */
-  readonly guard?: string;
+  readonly guard?: string | undefined;
 }
 
 export type BatchRow = Record<string, unknown>;
