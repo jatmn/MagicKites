@@ -106,6 +106,9 @@ test.each([
   ["BK_BUNNY_TRIM_IDLE", "0"],
   ["BK_BUNNY_PARALLEL_STARTS", "0"],
   ["BK_BUNNY_PARALLEL_STARTS", "9"],
+  ["BK_BUNNY_MAX_REPLICAS_PER_APP", "0"],
+  ["BK_BUNNY_MAX_REPLICAS_PER_APP", "101"],
+  ["BK_BUNNY_MAX_REPLICAS_PER_APP", "ten"],
   ["BK_BUNNY_VERIFIED", "resume,everything"],
   ["SESSION_IDLE_TIMEOUT_SECONDS", "899"],
   ["SESSION_IDLE_TIMEOUT_SECONDS", "2592001"],
@@ -132,4 +135,9 @@ test("rejects SESSION_MAX_LIFETIME_SECONDS below a custom SESSION_IDLE_TIMEOUT_S
 test("accepts a loopback reference database over plain HTTP", () => {
   expect(readConfig({ ...environment, BUNNY_DATABASE_URL: "http://127.0.0.1:8080" }).databaseUrl)
     .toBe("http://127.0.0.1:8080");
+});
+
+test("reads BK_BUNNY_MAX_REPLICAS_PER_APP with default 10", () => {
+  expect(readConfig(environment).maxReplicasPerAppPerRegion).toBe(10);
+  expect(readConfig({ ...environment, BK_BUNNY_MAX_REPLICAS_PER_APP: "25" }).maxReplicasPerAppPerRegion).toBe(25);
 });

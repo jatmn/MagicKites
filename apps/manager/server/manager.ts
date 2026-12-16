@@ -1,7 +1,9 @@
 import { AnalyticsLive, liveAnalyticsBucket } from "./analytics-live.ts";
 import { GitHubAuth, type SessionStore } from "../auth/github.ts";
 import type { Capability } from "../auth/grants.ts";
-import { defaultPodResourceCeiling, minimumPodResourceCeiling, type PodResourceCeiling } from "../../../packages/control/store/runner-resources.ts";
+import {
+  defaultMaxReplicasPerAppPerRegion, defaultPodResourceCeiling, minimumPodResourceCeiling, type PodResourceCeiling,
+} from "../../../packages/control/store/runner-resources.ts";
 import { createFleetRoutes, classifyFleetError, fleetPeriodMs, type FleetPeriod, type PoolPeriodJobs, type PoolSnapshot } from "../fleet/routes.ts";
 import { parsePoolPeriodJobCounts, poolPeriodJobCountsStatement, readPoolPeriodJobCounts } from "../../../packages/control/store/analytics.ts";
 import { missingPilotGates, type EngineDependencies } from "../../../packages/control/engine/engine.ts";
@@ -54,7 +56,7 @@ export interface ManagerParts {
     "writesEnabled" | "buildkiteOrg" | "verified"> &
     Partial<Pick<ManagerConfig,
       "releaseRepository" | "releaseChannel" | "managerRelease" | "releaseRegistryId" |
-      "parallelStarts" | "trimIdleRunners" | "poolArchiveEnabled" |
+      "parallelStarts" | "maxReplicasPerAppPerRegion" | "trimIdleRunners" | "poolArchiveEnabled" |
       "sessionIdleTimeoutSeconds" | "sessionMaxLifetimeSeconds">>;
   store: SessionStore & LeaseStore & FleetSources["store"] & OperationRoutesOptions["store"];
   bunny: FleetSources["bunny"] & EngineDependencies["bunny"] & Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "getCharts" | "getSummary" | "getLogs"> &
@@ -552,6 +554,7 @@ export function createManager(parts: ManagerParts) {
     organization: config.buildkiteOrg,
     listApps: listInventory,
     readPodCeiling,
+    maxReplicasPerAppPerRegion: config.maxReplicasPerAppPerRegion ?? defaultMaxReplicasPerAppPerRegion,
     readBunnyPermissions: async ({ refresh, signal }) => {
       if (refresh) return runPermissionProbe({ signal });
       return bunnyPermissions;

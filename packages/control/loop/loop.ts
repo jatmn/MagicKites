@@ -10,7 +10,16 @@ import { evaluateSchedule, parseSchedule, resolveAvailability, type ScheduleStat
 import { GuardFailedError, type BatchRunner } from "../store/batch.ts";
 import { isShutdownRecovery, type LeaseIdentity, type OperationSubmission, type OperationSubmissionResult } from "../store/contracts.ts";
 import { recordPodEviction } from "../store/activity.ts";
-import { ephemeralStorageCriticalRatio, ephemeralStorageLimitBytes } from "../store/runner-resources.ts";
+import {
+  ephemeralStorageCriticalRatio,
+  ephemeralStorageLimitBytes,
+  planPodScaling,
+  planRunnerPacking,
+  type PodPackingLimits,
+  type PodScalingDecision,
+  type RunnerPackingPlan,
+  type RunningPodState,
+} from "../store/runner-resources.ts";
 import { allContainersMatchDigests, isBunnyContainerReady, type BunnyClient } from "../../providers/bunny.ts";
 import {
   idleRecoveryRetriesExhausted,
@@ -48,6 +57,8 @@ type MaybePromise<T> = T | Promise<T>;
 
 export interface LoopDependencies {
   trimIdleRunners?: boolean;
+  /** Optional provider/config pod & replica limits for pod-level packing and scaling. */
+  podPackingLimits?: PodPackingLimits;
   store: BatchRunner & { submitOperation(command: OperationSubmission): MaybePromise<OperationSubmissionResult> };
   lease(): LeaseIdentity | null;
   buildkite: Pick<BuildkiteReadClient, "listAgents" | "getAgentStatus"> & Partial<Pick<BuildkiteReadClient, "getQueueDemand" | "getAgentStatuses">>;
@@ -72,6 +83,8 @@ export interface PoolPassResult {
   /** Why the pool's budgets stop it growing, when they do. */
   budget?: string;
   policyIssues?: readonly PoolPolicyIssue[];
+  /** Whole-pod scaling decision when multi-container pod packing is active for this pool. */
+  podScaling?: PodScalingDecision;
 }
 
 type PassDecision = PoolPassResult & { submittedRevision?: number };
@@ -90,6 +103,12 @@ interface Observed {
   readFailure?: "agent-list" | "agent-status" | "queue-metrics" | "shared-queue";
   /** Runners whose single registration is connected and idle. */
   idleRunners: Set<string>;
+  /** Runners whose single registration is connected and busy. */
+  busyRunners: Set<string>;
+  /** Map of runnerId -> Bunny pod ID when observed on Buildkite. */
+  runnerPodIds: Map<string, string>;
+  /** Bunny pod IDs that contain at least one busy runner container. */
+  busyPodIds: Set<string>;
   /** Runners whose single registration is connected, readable and not paused: they take or run jobs. */
   workingRunners: Set<string>;
   /** Ready runners whose pod ephemeral usage reached the critical replacement threshold (>= 90%). */
@@ -142,6 +161,9 @@ async function observe(
   let hiddenActiveJob = false;
   const activeJobIds: string[] = [];
   const idleRunners = new Set<string>();
+  const busyRunners = new Set<string>();
+  const runnerPodIds = new Map<string, string>();
+  const busyPodIds = new Set<string>();
   const workingRunners = new Set<string>();
   const runners: Observed["runners"] = [];
   const analytics: AnalyticsRunnerSample[] = [];
@@ -154,7 +176,11 @@ async function observe(
     const batch = pool.runners.slice(i, i + statusBatchSize);
     const entries = batch.map(runner => {
       const matches = runner.appId ? byApp.get(runner.appId) ?? [] : [];
-      const registration = matches.length === 1 && matches[0]!.connectionState === "connected" ? matches[0]! : null;
+      const registration = matches.length === 1 && matches[0]!.connectionState === "connected"
+        ? matches[0]!
+        : matches.length > 1
+          ? matches.find((m) => m.name === runner.plannedName && m.connectionState === "connected") ?? null
+          : null;
       return { runner, matches, registration };
     });
     const registrations = entries.flatMap(e => e.registration ? [e.registration] : []);
@@ -217,8 +243,11 @@ async function observe(
       latestFinish = Math.max(latestFinish ?? 0, finishedAt);
     }
     if (!status.paused) workingRunners.add(runner.runnerId);
+    if (registration.bunnyPodId) runnerPodIds.set(runner.runnerId, registration.bunnyPodId);
     const busyJob = status.activity.kind === "busy" ? status.activity.jobId : null;
     if (status.activity.kind === "busy") {
+      busyRunners.add(runner.runnerId);
+      if (registration.bunnyPodId) busyPodIds.add(registration.bunnyPodId);
       if (busyJob) activeJobIds.push(busyJob);
       else hiddenActiveJob = true;
     } else if (!status.paused) {
@@ -375,9 +404,71 @@ async function observe(
     }
   }
   return {
-    activity, runners, idleRunners, workingRunners, recoveredRegistrations, readFailure, analytics,
+    activity, runners, idleRunners, busyRunners, runnerPodIds, busyPodIds, workingRunners, recoveredRegistrations, readFailure, analytics,
     highDiskRunners, unhealthySidecarRunners, unhealthyContainers, driftedRunners,
   };
+}
+
+/**
+ * Group a pool's observed runners into pods, build its packing plan for the
+ * pool's effective maximum, and compute a whole-pod scaling decision.
+ */
+export function evaluatePoolPodScaling(
+  pool: Pick<LoopPool, "poolCeiling" | "operatingMaximum" | "region" | "runnerResources" | "extraContainers" | "runners">,
+  observed: Pick<Observed, "idleRunners" | "runnerPodIds" | "runners">,
+  desiredRunners: number,
+  limits?: PodPackingLimits,
+): { plan: RunnerPackingPlan; decision: PodScalingDecision } | null {
+  if (pool.poolCeiling === null) return null;
+  const maxRunners = Math.min(pool.poolCeiling, pool.operatingMaximum ?? pool.poolCeiling);
+  const sidecars = (pool.extraContainers ?? [])
+    .filter((entry): entry is { name: string; cpuMillis: number; memoryMiB: number; image: { digest: string } } =>
+      typeof entry.cpuMillis === "number" && entry.cpuMillis > 0 &&
+      typeof entry.memoryMiB === "number" && entry.memoryMiB > 0)
+    .map(({ name, cpuMillis, memoryMiB }) => ({ name, cpuMillis, memoryMiB }));
+  const plan = planRunnerPacking({
+    runnerCount: maxRunners,
+    cpuMillis: pool.runnerResources?.limits.cpuMillis,
+    memoryMiB: pool.runnerResources?.limits.memoryMiB,
+    extraContainers: sidecars,
+    region: pool.region,
+    maxRunnersPerPod: pool.runnerResources?.maxRunnersPerPod,
+    limits,
+  });
+  if (!plan.ok) return null;
+
+  const evidenceById = new Map(observed.runners.map((r) => [r.runnerId, r]));
+  const podGroups = new Map<string, Array<{ runnerId: string; busy: boolean; idleSince: number | null }>>();
+  for (const runner of pool.runners) {
+    const podId = observed.runnerPodIds.get(runner.runnerId) ?? `runner:${runner.runnerId}`;
+    const group = podGroups.get(podId) ?? [];
+    const busy = !observed.idleRunners.has(runner.runnerId);
+    const idleSince = evidenceById.get(runner.runnerId)?.lastFinishedAt ?? null;
+    group.push({ runnerId: runner.runnerId, busy, idleSince });
+    podGroups.set(podId, group);
+  }
+
+  const remainderApp = plan.apps.find((app) => app.role === "remainder");
+  const primaryApps = plan.apps.filter((app) => app.role === "primary");
+  const assignedByApp = new Map<number, number>();
+  const runningPods: RunningPodState[] = [];
+  for (const [podId, containers] of podGroups) {
+    let matchedApp = remainderApp && containers.length === remainderApp.containersPerPod &&
+        (assignedByApp.get(remainderApp.index) ?? 0) < remainderApp.replicas
+      ? remainderApp
+      : primaryApps.find((app) =>
+          containers.length === app.containersPerPod && (assignedByApp.get(app.index) ?? 0) < app.replicas);
+    if (!matchedApp) {
+      matchedApp = plan.apps.find((app) => (assignedByApp.get(app.index) ?? 0) < app.replicas) ?? plan.apps[0];
+    }
+    const appIndex = matchedApp?.index ?? 1;
+    const role = matchedApp?.role ?? "primary";
+    assignedByApp.set(appIndex, (assignedByApp.get(appIndex) ?? 0) + 1);
+    runningPods.push({ podId, appIndex, role, containers });
+  }
+
+  const decision = planPodScaling(plan, runningPods, desiredRunners);
+  return { plan, decision };
 }
 
 /** The runners the scaling policy asks for, before the pool's limits and any runners it keeps. */
@@ -586,6 +677,9 @@ async function passPool(
       const canStart = observedThrough + poolObservationFreshnessMs - now >= minSpareWindowMs;
       for (const { runnerId, agent, activity } of observed.analytics) {
         if (!agent || activity !== "idle" && !(activity === "paused" && bound?.runnerId === runnerId)) continue;
+        // Spin-down safety: never trim an idle runner when a sibling runner in the same pod is busy.
+        const podId = observed.runnerPodIds.get(runnerId);
+        if (podId && observed.busyPodIds.has(podId)) continue;
         const last = byId.get(runnerId);
         const runner = evidence.get(runnerId);
         if (runner?.listedFinish === undefined) continue;
@@ -606,6 +700,46 @@ async function passPool(
           target = reduced.target;
           demand = reduced.demand;
         } else trim = undefined;
+      }
+    }
+    let podScaling: PodScalingDecision | undefined;
+    if (!budget.shutdown && !fleetStop) {
+      const podCounts = new Map<string, number>();
+      for (const podId of observed.runnerPodIds.values()) {
+        podCounts.set(podId, (podCounts.get(podId) ?? 0) + 1);
+      }
+      const hasMultiRunnerPod = [...podCounts.values()].some((count) => count > 1);
+      const hasPackingConfig = Boolean(deps.podPackingLimits && pool.runnerResources && (
+        pool.runnerResources.limits.cpuMillis !== undefined ||
+        pool.runnerResources.limits.memoryMiB !== undefined ||
+        pool.runnerResources.maxRunnersPerPod !== undefined
+      ));
+      if (hasMultiRunnerPod || hasPackingConfig) {
+        const evaluated = evaluatePoolPodScaling(pool, observed, target, deps.podPackingLimits);
+        if (evaluated && (hasMultiRunnerPod || evaluated.plan.runnersPerPod > 1 || evaluated.plan.remainderRunners > 0)) {
+          const fleetRemainingForPool = Math.max(0, fleetCeiling - (fleetOccupied - occupied));
+          const maxAllowed = budget.mayGrow
+            ? Math.min(pool.poolCeiling, pool.operatingMaximum ?? pool.poolCeiling, fleetRemainingForPool)
+            : occupied;
+          let decision = evaluated.decision;
+          if (decision.direction === "up" && decision.targetRunners > maxAllowed) {
+            const capped = evaluatePoolPodScaling(pool, observed, Math.max(occupied, maxAllowed), deps.podPackingLimits);
+            decision = capped && capped.decision.targetRunners <= maxAllowed
+              ? capped.decision
+              : {
+                direction: "steady",
+                desiredRunners: decision.desiredRunners,
+                currentRunners: decision.currentRunners,
+                targetRunners: occupied,
+                scaleUp: [],
+                scaleDown: [],
+                blockedByBusySibling: 0,
+              };
+          }
+          podScaling = decision;
+          // Respect busy-sibling spin-down safety and whole-pod step sizing.
+          target = decision.targetRunners;
+        }
       }
     }
     // A scheduled close keeps dispatch open for the quiet time, so a late job
@@ -660,7 +794,7 @@ async function passPool(
       const scaleTarget = trim ? { runners: target, spare: trim, expires: Math.min(at, queue!.at) + poolObservationFreshnessMs }
         : demand.reason === "shutdown-hold" ? { runners: target, shutdown: true }
         : fleetStop ? { runners: target, fleetStop: true } : { runners: target };
-      result = { ...await submit(deps, lease, pool, intent, "scale", scaleTarget, undefined, now), demand, target };
+      result = { ...await submit(deps, lease, pool, intent, "scale", scaleTarget, undefined, now), demand, target, ...(podScaling ? { podScaling } : {}) };
     } else if (observed.highDiskRunners.some(({ runnerId }) => observed.workingRunners.has(runnerId)) && deps.writesEnabled) {
       result = { ...await guardHighDiskRunner(deps, lease, pool, observed, occupied, budget, fleetCeiling, fleetOccupied, missing, now), demand, target };
     } else if (observed.unhealthySidecarRunners.length > 0 && deps.writesEnabled) {
@@ -678,7 +812,7 @@ async function passPool(
       // Refresh only from complete evidence, at a settled target, with every runner ready.
       result = { ...await refresh(deps, lease, pool, policy, observed, occupied, now), demand, target };
     } else {
-      result = { poolId: pool.poolId, outcome: "steady", demand, target };
+      result = { poolId: pool.poolId, outcome: "steady", demand, target, ...(podScaling ? { podScaling } : {}) };
     }
   }
 

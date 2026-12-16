@@ -24,6 +24,8 @@ export interface ManagerConfig {
   poolArchiveEnabled: boolean;
   parallelStarts?: number;
   trimIdleRunners?: boolean;
+  /** BK_BUNNY_MAX_REPLICAS_PER_APP: maximum pod replicas per Bunny app in one region (default 10). */
+  maxReplicasPerAppPerRegion?: number;
   /** BK_BUNNY_VERIFIED: the pilot checks the operator has recorded. Runner retirement needs the retirement checks. */
   verified: ReadonlySet<PilotGate>;
   assetsDirectory: string;
@@ -122,6 +124,7 @@ export function readConfig(environment: Record<string, string | undefined>): Man
   check("BUNNY_DATABASE_AUTH_TOKEN", (token) => printable.test(token));
   check("BK_BUNNY_WRITES", (writes) => writes === "off" || writes === "on");
   check("BK_BUNNY_PARALLEL_STARTS", (value) => /^[1-8]$/.test(value));
+  check("BK_BUNNY_MAX_REPLICAS_PER_APP", (value) => /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 100);
   check("BK_BUNNY_TRIM_IDLE", (value) => value === "on" || value === "off");
   check("BK_BUNNY_POOL_ARCHIVE", (archive) => archive === "off" || archive === "on");
   check("BK_BUNNY_UPGRADE_SMOKE_PIPELINE", (slug) => /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(slug));
@@ -186,6 +189,7 @@ export function readConfig(environment: Record<string, string | undefined>): Man
     databaseAuthToken: value("BUNNY_DATABASE_AUTH_TOKEN"),
     writesEnabled: value("BK_BUNNY_WRITES") === "on",
     parallelStarts: Number(value("BK_BUNNY_PARALLEL_STARTS") || 3),
+    maxReplicasPerAppPerRegion: Number(value("BK_BUNNY_MAX_REPLICAS_PER_APP") || 10),
     trimIdleRunners: value("BK_BUNNY_TRIM_IDLE") !== "off",
     poolArchiveEnabled: value("BK_BUNNY_POOL_ARCHIVE") === "on",
     verified: new Set(verified as PilotGate[]),

@@ -164,7 +164,7 @@ returns the configured `git@github.com:OWNER/REPO.git` URL.
    ```
 
    `pilot-runner=one` routes a job to this runner during the two-app test. The runner adds the `bunny-app-id`, `bunny-pod-id`, `bunny-region`, and `runner-release` tags. Set the queue only with `BUILDKITE_AGENT_QUEUE`. Leave `queue` and the four runner-managed keys out of custom tags. [Bunny app metadata](https://bunny.net/docs/magic-containers/app-metadata)
-3. Deploy, then check **Regions and Scaling** and set both the minimum and maximum replicas to **1**. Add capacity with a separate app and agent name for each runner. [Autoscaling settings](https://bunny.net/docs/magic-containers/autoscaling)
+3. Deploy, then check **Regions and Scaling** and set both the minimum and maximum replicas to **1** for this single-runner manual pilot. When scaling beyond one runner, see [planning apps, containers, and replicas](#planning-apps-containers-and-replicas) instead of creating one Bunny app per runner. [Autoscaling settings](https://bunny.net/docs/magic-containers/autoscaling)
 4. In the Buildkite queue, confirm that `ci-linux-01` is connected on `ci-linux` and has the expected Bunny tags and `runner-release`. Compare the app and pod IDs with Bunny. If registration fails, check the Bunny container logs, the queue key, and the token's queue access and **Run jobs** permission.
 
 ## Optional runner resource limits
@@ -228,6 +228,42 @@ cgroup v2 controllers nor the job limit supervisor are available. Jobs on
 external services need limits set there. For a manager-controlled pool, set the
 defaults and runner-slot overrides in the
 [manager dashboard](managed-deployment.md#runner-cpu-and-memory-limits).
+
+### Planning apps, containers, and replicas
+
+When you request a pool's maximum runner count and per-runner size, MagicKites
+computes a packed layout of Bunny apps, runner containers per pod, and replicas
+before you create the pool (visible in **Create pool**, **Runner setup**,
+**Pool settings**, and via `POST /v1/pools/plan`):
+
+- **One agent per container, shared pod CPU and memory:** Every runner
+  container runs exactly one Buildkite agent and receives its own fixed 10 GiB
+  ephemeral disk. Containers inside the same pod (including optional sidecars
+  such as Postgres or Redis) share the pod's CPU and memory maximum. When
+  packing multiple runners into one pod, MagicKites reserves a default 2 GiB
+  memory buffer for pod overhead and RAM-backed `/tmp` (single-runner pods such
+  as **XL** can still use the full pod maximum).
+- **Fewest apps using replicas, plus at most one remainder app:** MagicKites
+  packs full pods up to what fits in one pod (or your optional
+  `maxRunnersPerPod` limit), scales identical pods with replicas up to the
+  configured per-region replica limit (default **10**, configurable via
+  `BK_BUNNY_MAX_REPLICAS_PER_APP`), and adds a smaller remainder app only when
+  the requested runner count does not divide evenly. For example, requesting
+  **10 Standard runners** (`2 cores / 8 GB` each) on an `8 cores / 32 GB` pod
+  packs **3 runners per pod** into **App 1** (`3 runners/pod × 3 replicas = 9
+  runners`) plus **App 2 (remainder)** (`1 runner/pod × 1 replica = 1 runner`).
+- **Pod-sized scale step and busy-sibling spin-down safety:** Containers inside
+  one pod share a lifecycle and scale in unison. Scaling up adds whole pods up
+  to the planned maximum, and scaling down removes a pod **only when every
+  runner container inside that pod is idle**—a single running job keeps the
+  whole pod (and its idle siblings) alive until the job finishes. When a plan
+  includes a smaller remainder app, the remainder pod scales **first up** for
+  small queues and **last down** when returning to zero.
+- **Tuning `maxRunnersPerPod` (Max runners per group):** Leaving **Max runners
+  per group** blank packs as many runners as fit per pod, which minimizes Bunny
+  app count. Lowering it (down to `1`) shrinks the scaling step and reduces the
+  chance that one long-running job keeps idle siblings running, at the cost of
+  more pods (and more apps once replicas exceed the per-region replica limit).
 
 ## Runner telemetry
 

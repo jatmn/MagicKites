@@ -31,6 +31,7 @@ import { PoolTokenWarnings } from "./pool-token-warnings.tsx";
 import { checkProblem, describeRolloutSafety, managerNotice, registryNotice } from "./releases-model.ts";
 import { ReleaseDetails } from "./releases.tsx";
 import { RunnerDetail } from "./runner-detail.tsx";
+import { RunnerPackingPreview } from "./runner-packing-preview.tsx";
 import { ResourceLimitFields } from "./runner-resource-fields.tsx";
 import Savings, { PoolEfficiencyLeaderboard, RegionalTransferCard, RunnerSizing } from "./savings.tsx";
 import { buildRegionalTransferComparison } from "./savings-model.ts";
@@ -544,6 +545,19 @@ test("rendered dashboard components and CSV exports contain zero banned jargon (
       },
       capabilities: ["upgrade", "change-pool-release"],
       change: () => {},
+    }))],
+    ["RunnerPackingPreview(remainder)", renderToStaticMarkup(createElement(RunnerPackingPreview, {
+      runnerCount: 10,
+      runnerLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
+      ceiling: { cpuMillis: 8_000, memoryBytes: 32 * 2 ** 30 },
+      maxRunnersPerPodText: "",
+      maxRunnersPerPodInputName: "maxRunnersPerPod",
+      onMaxRunnersPerPodChange: () => {},
+    }))],
+    ["RunnerPackingPreview(overflow)", renderToStaticMarkup(createElement(RunnerPackingPreview, {
+      runnerCount: 2,
+      runnerLimits: { cpuMillis: 10_000, memoryMiB: 8_192 },
+      ceiling: { cpuMillis: 8_000, memoryBytes: 32 * 2 ** 30 },
     }))],
   ] as const;
 

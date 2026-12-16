@@ -1533,6 +1533,7 @@ test("pool setup discovers authorized provider choices and a pinned image withou
     registries: [{ id: "4821", name: "Runner images" }],
     regions: [{ id: "DE", name: "Frankfurt", hasCapacity: true }, { id: "NY", name: "New York", hasCapacity: false }],
     releaseRegistryId: "registry", canGenerateAgentToken: true, podCeiling: minimumPodResourceCeiling,
+    maxReplicasPerAppPerRegion: 10,
   });
   const queues = await f.send(`/v1/setup/queues?clusterId=${newPool.clusterId}`, { headers });
   expect(await queues.json()).toEqual({ queues: [{ id: queueId, key: "ci-linux" }] });
@@ -5105,4 +5106,109 @@ test("remote builder validates endpoints and credential keys, seals at rest, pre
   expect(clearedCfg.configuration.remoteBuilder).toBeUndefined();
   const clearedRow = f.observe.query("SELECT remote_builder_json AS json FROM pools WHERE pool_id = 'pool-b'").get() as { json: string | null };
   expect(clearedRow.json).toBeNull();
+});
+
+test("POST /v1/pools/plan computes packing plans from live provider limits and pool configuration persists maxRunnersPerPod", async () => {
+  const f = await fixture({
+    grants: "1234:admin:*",
+    setupFetch: async () => Response.json({ maxCpuMilliCoresPerPod: 8_000, maxMemoryBytesPerPod: 32 * 2 ** 30 }),
+  });
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  const headers = { Cookie: write(null).headers.Cookie };
+
+  // Unauthenticated request gets 401.
+  expect((await f.send("/v1/pools/plan", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ runnerCount: 10, presetId: "standard" }),
+  })).status).toBe(401);
+
+  // 10 Standard runners (2 vCPU / 8 GiB) on 8 vCPU / 32 GiB -> 3×3 primary + 1×1 remainder.
+  const planRes = await f.send("/v1/pools/plan", write({ runnerCount: 10, presetId: "standard", region: "DE" }));
+  expect(planRes.status).toBe(200);
+  expect(await planRes.json()).toMatchObject({
+    podCeiling: { cpuMillis: 8_000, memoryBytes: 32 * 2 ** 30 },
+    plan: {
+      ok: true,
+      region: "DE",
+      totalApps: 2,
+      totalPods: 4,
+      totalRunners: 10,
+      runnersPerPod: 3,
+      remainderRunners: 1,
+      apps: [
+        { index: 1, role: "primary", containersPerPod: 3, replicas: 3, runners: 9, scaleStep: 3 },
+        { index: 2, role: "remainder", containersPerPod: 1, replicas: 1, runners: 1, scaleStep: 1 },
+      ],
+    },
+  });
+
+  // Sidecar + maxRunnersPerPod respected.
+  const sidecarPlanRes = await f.send("/v1/pools/plan", write({
+    runnerCount: 5,
+    presetId: "standard",
+    maxRunnersPerPod: 2,
+    extraContainers: [{ name: "postgres", cpuMillis: 1_000, memoryMiB: 2_048 }],
+  }));
+  expect(sidecarPlanRes.status).toBe(200);
+  expect(await sidecarPlanRes.json()).toMatchObject({
+    plan: {
+      ok: true,
+      effectiveMaxRunnersPerPod: 2,
+      totalApps: 2,
+      totalPods: 3,
+      totalRunners: 5,
+      apps: [
+        { role: "primary", containersPerPod: 2, sidecarContainersPerPod: 1, replicas: 2, runners: 4 },
+        { role: "remainder", containersPerPod: 1, sidecarContainersPerPod: 1, replicas: 1, runners: 1 },
+      ],
+    },
+  });
+
+  // Size exceeding live pod limit returns 422 size-exceeds-pod-limit.
+  const tooLargeRes = await f.send("/v1/pools/plan", write({
+    runnerCount: 2,
+    cpuCores: 10,
+    memoryMiB: 8_192,
+  }));
+  expect(tooLargeRes.status).toBe(422);
+  expect(await tooLargeRes.json()).toMatchObject({ error: "size-exceeds-pod-limit" });
+
+  // Creating a pool persists runnerResources.maxRunnersPerPod without any new SQLite migration, and PUT updates/clears it.
+  const createRes = await f.send("/v1/pools", write({
+    ...newPool,
+    runnerResources: { limits: { cpuMillis: 2_000, memoryMiB: 8_192 }, overrides: [], maxRunnersPerPod: 2 },
+  }));
+  expect(createRes.status).toBe(201);
+  const cfgGet = await f.send(`/v1/pools/${newPool.id}/configuration`, { headers });
+  expect(cfgGet.status).toBe(200);
+  expect(await cfgGet.json()).toMatchObject({
+    configuration: {
+      runnerResources: { limits: { cpuMillis: 2_000, memoryMiB: 8_192 }, overrides: [], maxRunnersPerPod: 2 },
+    },
+    maxReplicasPerAppPerRegion: 10,
+  });
+
+  // Rejects invalid maxRunnersPerPod (0).
+  const invalidPut = await f.send(`/v1/pools/${newPool.id}/configuration`, write({
+    revision: 0,
+    runnerResources: { limits: { cpuMillis: 2_000, memoryMiB: 8_192 }, overrides: [], maxRunnersPerPod: 0 },
+  }, "PUT"));
+  expect(invalidPut.status).toBe(400);
+  expect(await invalidPut.json()).toMatchObject({ error: "invalid-field", field: "runnerResources.maxRunnersPerPod" });
+
+  // Updating maxRunnersPerPod persists cleanly.
+  const validPut = await f.send(`/v1/pools/${newPool.id}/configuration`, write({
+    revision: 0,
+    runnerResources: { limits: { cpuMillis: 2_000, memoryMiB: 8_192 }, overrides: [], maxRunnersPerPod: 1 },
+  }, "PUT"));
+  expect(validPut.status).toBe(200);
+  expect(await validPut.json()).toMatchObject({
+    configuration: {
+      revision: 1,
+      runnerResources: { limits: { cpuMillis: 2_000, memoryMiB: 8_192 }, overrides: [], maxRunnersPerPod: 1 },
+    },
+    maxReplicasPerAppPerRegion: 10,
+  });
 });
