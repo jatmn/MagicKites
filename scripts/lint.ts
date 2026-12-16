@@ -356,6 +356,75 @@ async function runNativeLinters(
   return errors;
 }
 
+export function validateBaselineShrinkOnly(
+  existing: Partial<LintBaseline>,
+  next: LintBaseline,
+): string[] {
+  const regressions: string[] = [];
+
+  if (existing.oxlint) {
+    for (const [file, rules] of Object.entries(next.oxlint)) {
+      const allowedRules = existing.oxlint[file] ?? {};
+      for (const [rule, count] of Object.entries(rules)) {
+        const allowed = allowedRules[rule] ?? 0;
+        if (count > allowed) {
+          regressions.push(`oxlint ${file} ${rule}: ${allowed} -> ${count}`);
+        }
+      }
+    }
+  }
+
+  if (existing.styles) {
+    if (next.styles.cssMaxLines > existing.styles.cssMaxLines) {
+      regressions.push(
+        `styles.cssMaxLines: ${existing.styles.cssMaxLines} -> ${next.styles.cssMaxLines}`,
+      );
+    }
+    for (const [sig, count] of Object.entries(
+      next.styles.duplicateDeclarationBlocks,
+    )) {
+      const allowed = existing.styles.duplicateDeclarationBlocks[sig] ?? 0;
+      if (count > allowed) {
+        regressions.push(
+          `styles.duplicateDeclarationBlocks { ${sig} }: ${allowed} -> ${count}`,
+        );
+      }
+    }
+    for (const [sel, count] of Object.entries(next.styles.duplicateSelectors)) {
+      const allowed = existing.styles.duplicateSelectors[sel] ?? 0;
+      if (count > allowed) {
+        regressions.push(
+          `styles.duplicateSelectors ${sel}: ${allowed} -> ${count}`,
+        );
+      }
+    }
+    const existingAllowed = new Set(
+      existing.styles.allowedPagePrefixedSelectors,
+    );
+    for (const sel of next.styles.allowedPagePrefixedSelectors) {
+      if (!existingAllowed.has(sel)) {
+        regressions.push(`styles.allowedPagePrefixedSelectors added ${sel}`);
+      }
+    }
+  }
+
+  if (existing.web) {
+    for (const [file, rules] of Object.entries(next.web.violations)) {
+      const allowedRules = existing.web.violations[file] ?? {};
+      for (const [rule, count] of Object.entries(rules)) {
+        const allowed = allowedRules[rule] ?? 0;
+        if (count > allowed) {
+          regressions.push(
+            `web.violations ${file} ${rule}: ${allowed} -> ${count}`,
+          );
+        }
+      }
+    }
+  }
+
+  return regressions;
+}
+
 async function main(): Promise<void> {
   const repoRoot = resolve(import.meta.dir, "..");
   const baselinePath = resolve(repoRoot, "scripts/lint-baseline.json");
@@ -411,6 +480,13 @@ async function main(): Promise<void> {
         semanticControlExceptions,
       },
     };
+    const regressions = validateBaselineShrinkOnly(existing, nextBaseline);
+    if (regressions.length > 0) {
+      console.error(
+        `Refusing to raise scripts/lint-baseline.json (${regressions.length} increase${regressions.length === 1 ? "" : "s"}):\n  ${regressions.slice(0, 15).join("\n  ")}${regressions.length > 15 ? `\n  … and ${regressions.length - 15} more` : ""}\nFix the new violations instead of raising the baseline.`,
+      );
+      process.exit(1);
+    }
     const formatted = Bun.spawnSync(
       [process.execPath, "fmt", "--stdin-filepath=scripts/lint-baseline.json"],
       {

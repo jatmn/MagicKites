@@ -17,6 +17,8 @@ import {
   aggregateOxlintCounts,
   compareOxlintAgainstBaseline,
   findUncoveredTsconfigFiles,
+  validateBaselineShrinkOnly,
+  type LintBaseline,
 } from "../scripts/lint.ts";
 import { ensureNativeTool, TOOL_MANIFEST } from "../scripts/lint-tools.ts";
 
@@ -796,5 +798,150 @@ test("check-web-rules supports semantic control allowlist entries with reasons a
     canShrink.errors.some((err) =>
       err.includes("web rules baseline can shrink"),
     ),
+  ).toBe(true);
+});
+
+test("check-web-rules requires PageHeader and EmptyState to be imported from apps/web/ui/, catches span/heading/list raw text, and ignores CSS ID selectors", () => {
+  const root = makeTempDir("magickites-web-hardening-");
+  const emptyBaseline: WebRulesBaseline = {
+    violations: {},
+    semanticControlExceptions: [],
+  };
+
+  // Page-local PageHeader and EmptyState must NOT satisfy shared component rules.
+  writeRel(
+    root,
+    "apps/web/pages/spoof.tsx",
+    [
+      "function PageHeader({ title }: { title: string }) {",
+      "  return <header><h1>{title}</h1></header>;",
+      "}",
+      "function EmptyState({ label }: { label: string }) {",
+      "  return <div>{label}</div>;",
+      "}",
+      "export function SpoofPage() {",
+      "  return (",
+      "    <main>",
+      '      <PageHeader title="Spoof" />',
+      '      <EmptyState label="Unavailable" />',
+      "      <span>Loose inline text</span>",
+      "      <h2>Loose heading</h2>",
+      "      <ul><li>Loose list item</li></ul>",
+      "    </main>",
+      "  );",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  // CSS ID selectors starting with hex letters must NOT trip the color check.
+  writeRel(
+    root,
+    "apps/web/selectors.css",
+    [
+      "#add-row {",
+      "  margin: 0;",
+      "}",
+      "#feed-panel {",
+      "  color: var(--ink);",
+      "}",
+      "",
+    ].join("\n"),
+  );
+
+  const res = checkWebRules({
+    repoRoot: root,
+    trackedFiles: ["apps/web/pages/spoof.tsx", "apps/web/selectors.css"],
+    baseline: emptyBaseline,
+  });
+
+  expect(
+    res.errors.some((err) =>
+      err.includes("apps/web/pages/spoof.tsx: missing-page-header"),
+    ),
+  ).toBe(true);
+  expect(
+    res.errors.some((err) =>
+      err.includes("apps/web/pages/spoof.tsx: bare-placeholder"),
+    ),
+  ).toBe(true);
+  expect(
+    res.errors.some((err) =>
+      err.includes("apps/web/pages/spoof.tsx: raw-text-child has 3"),
+    ),
+  ).toBe(true);
+  expect(res.errors.some((err) => err.includes("apps/web/selectors.css"))).toBe(
+    false,
+  );
+});
+
+test("validateBaselineShrinkOnly rejects increases across oxlint, styles, and web baselines while allowing decreases", () => {
+  const existing: LintBaseline = {
+    formatScope: "all",
+    oxlint: { "apps/web/a.tsx": { "eslint(no-shadow)": 2 } },
+    styles: {
+      cssMaxLines: 100,
+      duplicateDeclarationBlocks: {},
+      duplicateSelectors: { ".dup": 2 },
+      allowedPagePrefixedSelectors: [".fleet-old"],
+    },
+    web: {
+      violations: { "apps/web/a.tsx": { "raw-paragraph": 3 } },
+      semanticControlExceptions: [],
+    },
+  };
+
+  // Shrinking counts pass.
+  const shrunk: LintBaseline = {
+    formatScope: "all",
+    oxlint: { "apps/web/a.tsx": { "eslint(no-shadow)": 1 } },
+    styles: {
+      cssMaxLines: 90,
+      duplicateDeclarationBlocks: {},
+      duplicateSelectors: {},
+      allowedPagePrefixedSelectors: [],
+    },
+    web: {
+      violations: { "apps/web/a.tsx": { "raw-paragraph": 1 } },
+      semanticControlExceptions: [],
+    },
+  };
+  expect(validateBaselineShrinkOnly(existing, shrunk)).toEqual([]);
+
+  // Raising any count or adding a new selector/file fails.
+  const raised: LintBaseline = {
+    formatScope: "all",
+    oxlint: { "apps/web/a.tsx": { "eslint(no-shadow)": 3 } },
+    styles: {
+      cssMaxLines: 101,
+      duplicateDeclarationBlocks: { "a:1; b:2": 2 },
+      duplicateSelectors: { ".dup": 3 },
+      allowedPagePrefixedSelectors: [".fleet-old", ".fleet-new"],
+    },
+    web: {
+      violations: {
+        "apps/web/a.tsx": { "raw-paragraph": 4 },
+        "apps/web/b.tsx": { "inline-style": 1 },
+      },
+      semanticControlExceptions: [],
+    },
+  };
+  const regressions = validateBaselineShrinkOnly(existing, raised);
+  expect(regressions.length).toBe(7);
+  expect(regressions.some((r) => r.includes("oxlint"))).toBe(true);
+  expect(regressions.some((r) => r.includes("styles.cssMaxLines"))).toBe(true);
+  expect(
+    regressions.some((r) => r.includes("styles.duplicateDeclarationBlocks")),
+  ).toBe(true);
+  expect(regressions.some((r) => r.includes("styles.duplicateSelectors"))).toBe(
+    true,
+  );
+  expect(
+    regressions.some((r) => r.includes("styles.allowedPagePrefixedSelectors")),
+  ).toBe(true);
+  expect(
+    regressions.some((r) => r.includes("web.violations apps/web/a.tsx")),
+  ).toBe(true);
+  expect(
+    regressions.some((r) => r.includes("web.violations apps/web/b.tsx")),
   ).toBe(true);
 });

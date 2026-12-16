@@ -51,6 +51,16 @@ const PAGE_BODY_CONTAINERS: ReadonlySet<string> = new Set([
   "ul",
   "ol",
   "dl",
+  "li",
+  "span",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "small",
+  "blockquote",
   "Card",
 ]);
 
@@ -149,9 +159,8 @@ const TW_ARBITRARY_COLOR_RE =
   /\b(?:text|bg|border|border-[trblxy]|fill|stroke|ring|outline|decoration|accent|caret|from|via|to|divide|placeholder|shadow)-\[(?:#[0-9a-fA-F]{3,8}|(?:rgba?|hsla?|oklch|oklab|lch|lab|hwb)\([^\]]+\))\]/i;
 const TW_ARBITRARY_FONT_SIZE_RE =
   /\btext-\[\d+(?:\.\d+)?(?:px|rem|em|pt|%|ch|vw|vh)\]/i;
-const CSS_HARDCODED_COLOR_RE =
-  /(?:#(?:[0-9a-fA-F]{3,8})\b|\b(?:rgba?|hsla?|oklch|oklab|lch|lab|hwb)\s*\(|:\s*(?:white|black)\b)/i;
-const CSS_FONT_SIZE_RE = /\bfont-size\s*:\s*([^;{}]+)/gi;
+const CSS_VALUE_HARDCODED_COLOR_RE =
+  /(?:#(?:[0-9a-fA-F]{3,8})\b|\b(?:rgba?|hsla?|oklch|oklab|lch|lab|hwb)\s*\(|\b(?:white|black)\b)/i;
 
 const tsxTranspiler = new Bun.Transpiler({
   loader: "tsx",
@@ -987,7 +996,106 @@ function inspectChildExpr(
   }
 }
 
+interface SharedUiImports {
+  headerLocalNames: Set<string>;
+  emptyLocalNames: Set<string>;
+  uiNamespaces: Set<string>;
+}
+
+/**
+ * Resolve static imports in `file` that point under `apps/web/ui/` so shared
+ * page-header and empty-state exemptions only match genuine shared UI
+ * components and cannot be bypassed by page-local helper functions with the
+ * same name.
+ */
+function collectSharedUiImports(
+  repoRoot: string,
+  file: string,
+  source: string,
+): SharedUiImports {
+  const headerLocalNames = new Set<string>();
+  const emptyLocalNames = new Set<string>();
+  const uiNamespaces = new Set<string>();
+
+  const stripped = source
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\/\/[^\r\n]*/g, "");
+
+  const importRe =
+    /(?:^|\n)[ \t]*import[ \t]+(?!type\b)([\s\S]{1,800}?)[ \t]+from[ \t]+["'](\.[^"'\r\n]+)["']/g;
+
+  for (const match of stripped.matchAll(importRe)) {
+    const clause = (match[1] ?? "").trim();
+    const specifier = (match[2] ?? "").split(/[?#]/, 1)[0] ?? "";
+    if (!clause || !specifier.startsWith(".")) continue;
+
+    const targetAbs = resolve(repoRoot, dirname(file), specifier);
+    const targetRel = toPosixPath(relative(repoRoot, targetAbs));
+    if (!isSharedUiFile(targetRel)) continue;
+
+    const isHeaderModule = /(?:page-header|page-template|page-shell)/i.test(
+      targetRel,
+    );
+    const isEmptyModule = /(?:empty|unavailable)/i.test(targetRel);
+
+    const nsMatch = clause.match(/^\*\s+as\s+([a-zA-Z_$][a-zA-Z0-9_$]*)$/);
+    if (nsMatch?.[1]) {
+      uiNamespaces.add(nsMatch[1]);
+      continue;
+    }
+
+    const defaultMatch = clause.match(/^([a-zA-Z_$][a-zA-Z0-9_$]*)\b/);
+    if (defaultMatch?.[1]) {
+      const local = defaultMatch[1];
+      if (SHARED_HEADER_COMPONENTS.has(local) || isHeaderModule) {
+        headerLocalNames.add(local);
+      }
+      if (SHARED_EMPTY_COMPONENTS.has(local) || isEmptyModule) {
+        emptyLocalNames.add(local);
+      }
+    }
+
+    const namedMatch = clause.match(/\{([\s\S]*)\}/);
+    if (namedMatch?.[1]) {
+      for (const rawSpec of namedMatch[1].split(",")) {
+        const spec = rawSpec.trim();
+        if (!spec || spec.startsWith("type ")) continue;
+        const parts = spec.split(/\s+as\s+/);
+        const imported = (parts[0] ?? "").trim();
+        const local = (parts[1] ?? imported).trim();
+        if (!imported || !local) continue;
+        if (SHARED_HEADER_COMPONENTS.has(imported)) {
+          headerLocalNames.add(local);
+        }
+        if (SHARED_EMPTY_COMPONENTS.has(imported)) {
+          emptyLocalNames.add(local);
+        }
+      }
+    }
+  }
+
+  return { headerLocalNames, emptyLocalNames, uiNamespaces };
+}
+
+function matchesSharedUiComponent(
+  componentTag: string | null,
+  localNames: ReadonlySet<string>,
+  uiNamespaces: ReadonlySet<string>,
+  allowedLeafNames: ReadonlySet<string>,
+): boolean {
+  if (componentTag === null) return false;
+  if (localNames.has(componentTag)) return true;
+  const dot = componentTag.indexOf(".");
+  if (dot > 0) {
+    const ns = componentTag.slice(0, dot);
+    const leaf = componentTag.slice(dot + 1);
+    return uiNamespaces.has(ns) && allowedLeafNames.has(leaf);
+  }
+  return false;
+}
+
 function analyzeTsOrTsxFile(
+  repoRoot: string,
   file: string,
   source: string,
   isRoutedPage: boolean,
@@ -997,6 +1105,13 @@ function analyzeTsOrTsxFile(
   const isUiFile = isSharedUiFile(file);
   const isIconsFile = file === "apps/web/icons.tsx";
   const isEmptyFile = isSharedEmptyComponentFile(file);
+  const sharedUiImports = isTsx
+    ? collectSharedUiImports(repoRoot, file, source)
+    : {
+        headerLocalNames: new Set<string>(),
+        emptyLocalNames: new Set<string>(),
+        uiNamespaces: new Set<string>(),
+      };
 
   const transpiled = isTsx
     ? tsxTranspiler.transformSync(source)
@@ -1042,7 +1157,14 @@ function analyzeTsOrTsxFile(
 
     const componentLeaf =
       componentTag !== null ? trailingIdent(componentTag) : null;
-    if (componentLeaf !== null && SHARED_HEADER_COMPONENTS.has(componentLeaf)) {
+    if (
+      matchesSharedUiComponent(
+        componentTag,
+        sharedUiImports.headerLocalNames,
+        sharedUiImports.uiNamespaces,
+        SHARED_HEADER_COMPONENTS,
+      )
+    ) {
       rendersSharedHeader = true;
     }
 
@@ -1092,7 +1214,12 @@ function analyzeTsOrTsxFile(
           isFragmentIdent(componentTag)));
     const isEmptyComponent =
       isEmptyFile ||
-      (componentLeaf !== null && SHARED_EMPTY_COMPONENTS.has(componentLeaf));
+      matchesSharedUiComponent(
+        componentTag,
+        sharedUiImports.emptyLocalNames,
+        sharedUiImports.uiNamespaces,
+        SHARED_EMPTY_COMPONENTS,
+      );
     const tagLabel = intrinsicTag ?? componentTag ?? "Fragment";
 
     for (const prop of props) {
@@ -1286,11 +1413,178 @@ function analyzeTsOrTsxFile(
     violations.push({
       file,
       rule: "missing-page-header",
-      detail: "Routed page does not render the shared PageHeader component",
+      detail:
+        "Routed page does not render a shared PageHeader imported from apps/web/ui/",
     });
   }
 
   return violations;
+}
+
+/**
+ * Extract CSS `property: value` declarations from rule bodies only (never from
+ * selector headers such as `#add-row` or `@media` conditions) so ID selectors
+ * cannot be mistaken for hex colors.
+ */
+function extractCssDeclarations(
+  source: string,
+): Array<{ prop: string; value: string }> {
+  const withoutComments = source.replace(/\/\*[\s\S]*?\*\//g, "");
+  const declarations: Array<{ prop: string; value: string }> = [];
+
+  const scanBody = (body: string, inRuleBody: boolean): void => {
+    let i = 0;
+    let buf = "";
+    let parenDepth = 0;
+    let inSingle = false;
+    let inDouble = false;
+
+    const flushDecl = (raw: string): void => {
+      if (!inRuleBody) return;
+      const trimmed = raw.trim();
+      const colon = trimmed.indexOf(":");
+      if (colon <= 0) return;
+      const prop = trimmed.slice(0, colon).trim().toLowerCase();
+      const value = trimmed.slice(colon + 1).trim();
+      if (prop && value) {
+        declarations.push({ prop, value });
+      }
+    };
+
+    while (i < body.length) {
+      const ch = body[i];
+      if (ch === undefined) break;
+
+      if (inSingle) {
+        buf += ch;
+        if (ch === "\\" && i + 1 < body.length) {
+          buf += body[i + 1] ?? "";
+          i += 2;
+          continue;
+        }
+        if (ch === "'") inSingle = false;
+        i += 1;
+        continue;
+      }
+      if (inDouble) {
+        buf += ch;
+        if (ch === "\\" && i + 1 < body.length) {
+          buf += body[i + 1] ?? "";
+          i += 2;
+          continue;
+        }
+        if (ch === '"') inDouble = false;
+        i += 1;
+        continue;
+      }
+      if (ch === "'") {
+        inSingle = true;
+        buf += ch;
+        i += 1;
+        continue;
+      }
+      if (ch === '"') {
+        inDouble = true;
+        buf += ch;
+        i += 1;
+        continue;
+      }
+      if (ch === "(") {
+        parenDepth += 1;
+        buf += ch;
+        i += 1;
+        continue;
+      }
+      if (ch === ")" && parenDepth > 0) {
+        parenDepth -= 1;
+        buf += ch;
+        i += 1;
+        continue;
+      }
+      if (ch === ";" && parenDepth === 0) {
+        flushDecl(buf);
+        buf = "";
+        i += 1;
+        continue;
+      }
+      if (ch === "{" && parenDepth === 0) {
+        const header = buf.trim();
+        buf = "";
+        let depth = 1;
+        let inner = "";
+        i += 1;
+        let bSingle = false;
+        let bDouble = false;
+        while (i < body.length && depth > 0) {
+          const bch = body[i];
+          if (bch === undefined) break;
+          if (bSingle) {
+            inner += bch;
+            if (bch === "\\" && i + 1 < body.length) {
+              inner += body[i + 1] ?? "";
+              i += 2;
+              continue;
+            }
+            if (bch === "'") bSingle = false;
+            i += 1;
+            continue;
+          }
+          if (bDouble) {
+            inner += bch;
+            if (bch === "\\" && i + 1 < body.length) {
+              inner += body[i + 1] ?? "";
+              i += 2;
+              continue;
+            }
+            if (bch === '"') bDouble = false;
+            i += 1;
+            continue;
+          }
+          if (bch === "'") {
+            bSingle = true;
+            inner += bch;
+            i += 1;
+            continue;
+          }
+          if (bch === '"') {
+            bDouble = true;
+            inner += bch;
+            i += 1;
+            continue;
+          }
+          if (bch === "{") depth += 1;
+          else if (bch === "}") {
+            depth -= 1;
+            i += 1;
+            if (depth === 0) break;
+            inner += bch;
+            continue;
+          }
+          inner += bch;
+          i += 1;
+        }
+        const isAtRule = header.startsWith("@");
+        const isContainerAt =
+          isAtRule &&
+          /^@(?:media|supports|layer|container|scope)\b/i.test(header);
+        if (!isAtRule) {
+          scanBody(inner, true);
+        } else if (isContainerAt) {
+          scanBody(inner, inRuleBody);
+        }
+        continue;
+      }
+      buf += ch;
+      i += 1;
+    }
+
+    if (buf.trim().length > 0) {
+      flushDecl(buf);
+    }
+  };
+
+  scanBody(withoutComments, false);
+  return declarations;
 }
 
 function analyzeCssHardcodedValues(
@@ -1298,36 +1592,33 @@ function analyzeCssHardcodedValues(
   source: string,
 ): WebRuleViolation[] {
   const violations: WebRuleViolation[] = [];
-  const stripped = source
-    .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/--[a-z0-9-]+\s*:[^;{}]+;/gi, "");
+  for (const { prop, value } of extractCssDeclarations(source)) {
+    if (prop.startsWith("--")) continue;
 
-  for (const match of stripped.matchAll(CSS_FONT_SIZE_RE)) {
-    const val = (match[1] ?? "").trim();
-    if (
-      !val ||
-      val.includes("var(--") ||
-      ALLOWED_COLOR_KEYWORDS.has(val.toLowerCase())
-    ) {
-      continue;
+    if (prop === "font-size") {
+      if (
+        !value.includes("var(--") &&
+        !ALLOWED_COLOR_KEYWORDS.has(value.toLowerCase())
+      ) {
+        violations.push({
+          file,
+          rule: "hardcoded-font-size",
+          detail: `Hard-coded CSS font-size: ${value}`,
+        });
+      }
     }
-    violations.push({
-      file,
-      rule: "hardcoded-font-size",
-      detail: `Hard-coded CSS font-size: ${val}`,
-    });
-  }
 
-  const colorMatches = stripped.match(
-    new RegExp(CSS_HARDCODED_COLOR_RE.source, "gi"),
-  );
-  if (colorMatches) {
-    for (const hit of colorMatches) {
-      violations.push({
-        file,
-        rule: "hardcoded-color",
-        detail: `Hard-coded CSS color "${hit.trim()}"`,
-      });
+    const colorMatches = value.match(
+      new RegExp(CSS_VALUE_HARDCODED_COLOR_RE.source, "gi"),
+    );
+    if (colorMatches) {
+      for (const hit of colorMatches) {
+        violations.push({
+          file,
+          rule: "hardcoded-color",
+          detail: `Hard-coded CSS color "${hit.trim()}" in ${prop}`,
+        });
+      }
     }
   }
 
@@ -1383,7 +1674,12 @@ export function scanWebRules(options: {
 
     if (file.endsWith(".tsx") || file.endsWith(".ts")) {
       violations.push(
-        ...analyzeTsOrTsxFile(file, source, routedPages.has(file)),
+        ...analyzeTsOrTsxFile(
+          options.repoRoot,
+          file,
+          source,
+          routedPages.has(file),
+        ),
       );
     } else if (file.endsWith(".css")) {
       violations.push(...analyzeCssHardcodedValues(file, source));

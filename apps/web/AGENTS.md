@@ -5,9 +5,10 @@ Read the repository-wide rules in [../../AGENTS.md](../../AGENTS.md) first. Befo
 ## UI stack
 
 - Build dashboard pages from **shadcn/ui components on Radix** in `apps/web/ui/`, styled with **Tailwind v4** utilities on the shared design tokens, on **React 19**. Use **TanStack Query** for data fetching and **ECharts** for charts.
-- If `apps/web/ui/` does not have a needed component, add it to `apps/web/ui/` as a shadcn/ui component, with a test, in the same PR.
+- Currently implemented primitives in `apps/web/ui/`: `Button` (`button.tsx`), `Card` / `CardTitle` (`card.tsx`), `IconButton` / `ActionButton` (`icon-button.tsx`), `InfoTip` / `MissingDash` (`info-tip.tsx`), `OverflowMenu` (`overflow-menu.tsx`), and `TabBar` (`tabs.tsx`). Remaining shared-layer primitives (`PageHeader`, `StatCard`, data table, status badge, attention list, `EmptyState`, form section, side menu, and the "Technical details" disclosure) land under `#268`.
+- If `apps/web/ui/` does not yet have a needed component, add it to `apps/web/ui/` as a shadcn/ui component, with a test, in the same PR.
 - Components in `apps/web/ui/` own their look. Pages pick a `variant` or `size` and do not restyle a shared component with extra classes. Layout classes (width, flex, margin, position) belong on the parent. A new generic look becomes a new variant of the shared component.
-- `apps/web/styles.css` holds only design tokens and base styles. Do not add page-specific CSS classes or selectors.
+- `apps/web/styles.css` is reserved for design tokens and base styles only — do not add page-specific CSS classes or selectors. Legacy page-prefixed selectors are frozen in `scripts/lint-baseline.json` and shrink to zero during `#268`.
 - Do not add another UI framework or component library without a decided issue.
 
 ## Use the stack first
@@ -27,12 +28,12 @@ Dashboard work uses the stack above.
 
 ## Page template
 
-- Every routed page uses the shared page template: shared page header (title plus optional page-level actions), optional sub-navigation, then content made only of shared components (`StatCard`, data table, status badge, attention list, empty/unavailable state, form section). No raw text nodes or `<p>` paragraphs directly in page bodies.
+- Every routed page uses the shared page template (landed in `#268` or added to `apps/web/ui/` first): shared page header (`PageHeader` from `apps/web/ui/`, title plus optional page-level actions), optional sub-navigation, then content made only of shared components (`StatCard`, data table, status badge, attention list, `EmptyState` / unavailable state, form section). No raw text nodes or `<p>` paragraphs directly in page bodies.
 - One job per page. Place new information on the page whose job it is, or on a new drill-down page or route, never appended as another section or line of text on an existing page.
 - Text budget: a short title, no explanatory paragraphs, and help only in a help tip (`InfoTip`) or a docs link. Every number has a label, with no slash-separated values.
-- Buttons use the shared button variants (`primary`, `secondary`, `danger`) with visible labels. Icon-only buttons are allowed only for universal toolbar actions with an accessible name.
-- Unavailable or empty states use the shared empty/unavailable component with a reason and a next step. A bare `"unavailable"`, `"Not checked"`, or `"None found"` is never allowed.
-- Put digests, IDs, and raw timestamps behind the shared "Technical details" disclosure.
+- Buttons use the shared `Button` variants in `apps/web/ui/button.tsx` — primary (`variant="default"`), secondary (`variant="outline"`), and danger (`variant="destructive"`), plus `variant="ghost"` for subtle actions — with visible labels. Icon-only buttons (`IconButton`) are allowed only for universal toolbar actions with an accessible name.
+- Unavailable or empty states use the shared `EmptyState` / unavailable component in `apps/web/ui/` with a reason and a next step. A bare `"unavailable"`, `"Not checked"`, or `"None found"` is never allowed.
+- Put digests, IDs, and raw timestamps behind the shared "Technical details" disclosure (to be shared under `apps/web/ui/` in `#268`).
 - Analytics is the visual reference: new pages reuse its tab bar, cards, and type scale.
 - Use design tokens and Tailwind utilities only — no static inline `style` props and no hard-coded colors or font sizes (runtime-computed values such as dynamic widths or coordinates are allowed).
 
@@ -43,8 +44,8 @@ Dashboard work uses the stack above.
 - Raw string children and `<p>` elements in page components outside shared components fail.
 - Static inline `style` props and hard-coded color or font-size values fail (runtime-computed values are allowed).
 - Raw `<button>`, `<table>`, `<dialog>`, `<select>`, `<input>`, or `<textarea>` in `.tsx` files outside `apps/web/ui/` fail unless explicitly allowlisted as a non-control element (such as a resize handle or semantic row).
-- Bare `"unavailable"`, `"Not checked"`, or `"None found"` placeholders outside the shared empty/unavailable component fail.
-- Routed pages that do not render the shared page header fail.
+- Bare `"unavailable"`, `"Not checked"`, or `"None found"` placeholders outside the shared empty/unavailable component in `apps/web/ui/` fail.
+- Routed pages that do not render a shared page header imported from `apps/web/ui/` fail.
 - Duplicate CSS declaration blocks, duplicate selectors, CSS line-budget growth, and unallowlisted page-prefixed CSS selectors fail.
 
-Existing pre-refactor violations live in `scripts/lint-baseline.json`, which shrinks strictly downward to zero as pages convert under `#268`. Run `bun scripts/lint.ts --update-baseline` after removing violations.
+Existing pre-refactor violations live in `scripts/lint-baseline.json`, which shrinks strictly downward to zero as pages convert under `#268`. Run `bun scripts/lint.ts --update-baseline` after removing violations; `--update-baseline` refuses any increase.

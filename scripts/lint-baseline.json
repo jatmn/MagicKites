@@ -1150,25 +1150,26 @@
         "raw-control:select": 1,
         "raw-control:table": 1,
         "raw-paragraph": 13,
-        "raw-text-child": 4
+        "raw-text-child": 11
       },
       "apps/web/analytics-chart.tsx": {
         "hardcoded-color": 30,
         "hardcoded-font-size": 1,
-        "raw-paragraph": 1
+        "raw-paragraph": 1,
+        "raw-text-child": 3
       },
       "apps/web/api-usage.tsx": {
         "missing-page-header": 1,
         "raw-control:select": 2,
         "raw-control:table": 1,
         "raw-paragraph": 7,
-        "raw-text-child": 3
+        "raw-text-child": 5
       },
       "apps/web/build-view.tsx": {
         "missing-page-header": 1,
         "raw-control:table": 1,
         "raw-paragraph": 6,
-        "raw-text-child": 3
+        "raw-text-child": 26
       },
       "apps/web/dashboard-navigation.css": {
         "hardcoded-font-size": 12
@@ -1179,20 +1180,22 @@
         "raw-control:input": 1,
         "raw-control:select": 1,
         "raw-paragraph": 12,
-        "raw-text-child": 2
+        "raw-text-child": 4
       },
       "apps/web/dashboard-shell.tsx": {
         "raw-control:dialog": 5,
         "raw-control:select": 1,
-        "raw-paragraph": 2
+        "raw-paragraph": 2,
+        "raw-text-child": 6
       },
       "apps/web/fleet-capacity.tsx": {
         "bare-placeholder": 1,
         "raw-paragraph": 11,
-        "raw-text-child": 2
+        "raw-text-child": 13
       },
       "apps/web/fleet-maintenance.tsx": {
-        "raw-paragraph": 4
+        "raw-paragraph": 4,
+        "raw-text-child": 19
       },
       "apps/web/fleet-model.ts": {
         "bare-placeholder": 3
@@ -1203,7 +1206,7 @@
         "raw-control:select": 1,
         "raw-control:table": 1,
         "raw-paragraph": 12,
-        "raw-text-child": 3
+        "raw-text-child": 23
       },
       "apps/web/github-app.tsx": {
         "missing-page-header": 1,
@@ -1211,7 +1214,8 @@
         "raw-control:select": 3,
         "raw-control:table": 1,
         "raw-control:textarea": 1,
-        "raw-paragraph": 16
+        "raw-paragraph": 16,
+        "raw-text-child": 6
       },
       "apps/web/github-holds.tsx": {
         "raw-control:table": 1,
@@ -1224,7 +1228,7 @@
         "raw-control:select": 6,
         "raw-control:table": 2,
         "raw-paragraph": 25,
-        "raw-text-child": 2
+        "raw-text-child": 16
       },
       "apps/web/job-history.tsx": {
         "missing-page-header": 1,
@@ -1238,7 +1242,8 @@
         "raw-control:button": 2,
         "raw-control:select": 1,
         "raw-control:table": 3,
-        "raw-paragraph": 9
+        "raw-paragraph": 9,
+        "raw-text-child": 13
       },
       "apps/web/limits.tsx": {
         "bare-placeholder": 4,
@@ -1252,37 +1257,42 @@
       "apps/web/pool-configuration.tsx": {
         "raw-control:input": 4,
         "raw-paragraph": 7,
-        "raw-text-child": 1
+        "raw-text-child": 3
       },
       "apps/web/pool-create.tsx": {
         "missing-page-header": 1,
         "raw-control:button": 1,
         "raw-control:input": 8,
         "raw-control:select": 5,
-        "raw-paragraph": 19
+        "raw-paragraph": 19,
+        "raw-text-child": 5
       },
       "apps/web/pool-health.tsx": {
-        "raw-paragraph": 2
+        "raw-paragraph": 2,
+        "raw-text-child": 9
       },
       "apps/web/pool-layout-fields.tsx": {
         "raw-control:input": 12,
         "raw-control:textarea": 1,
-        "raw-paragraph": 2
+        "raw-paragraph": 2,
+        "raw-text-child": 10
       },
       "apps/web/pool-overview.tsx": {
         "bare-placeholder": 1,
         "missing-page-header": 1,
         "raw-control:button": 1,
-        "raw-paragraph": 13
+        "raw-paragraph": 13,
+        "raw-text-child": 7
       },
       "apps/web/pool-routing.tsx": {
-        "raw-control:select": 1
+        "raw-control:select": 1,
+        "raw-text-child": 1
       },
       "apps/web/pool-settings.tsx": {
         "raw-control:input": 6,
         "raw-control:select": 1,
         "raw-paragraph": 25,
-        "raw-text-child": 4
+        "raw-text-child": 13
       },
       "apps/web/releases.tsx": {
         "bare-placeholder": 1,
@@ -1290,7 +1300,7 @@
         "raw-control:button": 1,
         "raw-control:input": 4,
         "raw-paragraph": 9,
-        "raw-text-child": 2
+        "raw-text-child": 18
       },
       "apps/web/remote-builder-fields.tsx": {
         "raw-control:input": 3,
@@ -1299,13 +1309,14 @@
         "raw-paragraph": 3
       },
       "apps/web/runner-actions.tsx": {
-        "raw-paragraph": 2
+        "raw-paragraph": 2,
+        "raw-text-child": 1
       },
       "apps/web/runner-detail.tsx": {
         "raw-control:input": 2,
         "raw-control:select": 2,
         "raw-paragraph": 1,
-        "raw-text-child": 2
+        "raw-text-child": 6
       },
       "apps/web/runner-image-variant.tsx": {
         "raw-control:select": 1,
@@ -1314,11 +1325,12 @@
       "apps/web/runner-packing-preview.tsx": {
         "raw-control:input": 1,
         "raw-paragraph": 4,
-        "raw-text-child": 5
+        "raw-text-child": 25
       },
       "apps/web/runner-resource-fields.tsx": {
         "raw-control:input": 1,
-        "raw-paragraph": 1
+        "raw-paragraph": 1,
+        "raw-text-child": 13
       },
       "apps/web/savings.tsx": {
         "missing-page-header": 1,
@@ -1326,7 +1338,7 @@
         "raw-control:select": 1,
         "raw-control:table": 2,
         "raw-paragraph": 24,
-        "raw-text-child": 10
+        "raw-text-child": 20
       },
       "apps/web/styles.css": {
         "hardcoded-font-size": 108
@@ -1339,7 +1351,8 @@
         "raw-control:button": 1,
         "raw-control:select": 1,
         "raw-control:table": 1,
-        "raw-paragraph": 6
+        "raw-paragraph": 6,
+        "raw-text-child": 2
       },
       "apps/web/usage.tsx": {
         "hardcoded-font-size": 2,
@@ -1350,14 +1363,15 @@
         "raw-control:select": 3,
         "raw-control:table": 4,
         "raw-paragraph": 28,
-        "raw-text-child": 6
+        "raw-text-child": 26
       },
       "apps/web/users.tsx": {
         "missing-page-header": 1,
         "raw-control:input": 9,
         "raw-control:select": 2,
         "raw-control:table": 1,
-        "raw-paragraph": 7
+        "raw-paragraph": 7,
+        "raw-text-child": 2
       }
     },
     "semanticControlExceptions": []
