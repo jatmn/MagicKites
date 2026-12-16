@@ -14,10 +14,12 @@ import {
 import { Icon } from "./icons.tsx";
 import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 import {
-  bytesPerMiB, defaultPodResourceCeiling, ephemeralStorageLimitGiB, minimumPodResourceCeiling, validatePodLayout,
+  bytesPerMiB, defaultMaxReplicasPerAppPerRegion, defaultPodResourceCeiling, ephemeralStorageLimitGiB,
+  minimumPodResourceCeiling, planRunnerPacking, podPackingLimitsFromCeiling, validatePodLayout,
   type PodResourceCeiling, type PoolExtraContainer, type PoolVolume, type RunnerResourceLimits,
 } from "../../packages/control/store/runner-resources.ts";
 import { PoolLayoutFields } from "./pool-layout-fields.tsx";
+import { parseMaxRunnersPerPodText, RunnerPackingPreview } from "./runner-packing-preview.tsx";
 import {
   buildRemoteBuilderPayload, emptyRemoteBuilderDraft, RemoteBuilderFields,
   validateRemoteBuilderDraft, type RemoteBuilderDraft,
@@ -42,6 +44,7 @@ const fieldLabels = {
   registryId: "Image registry", repository: "Image repository", namespace: "Image owner", imageName: "Image name",
   tag: "Image version name (tag)", digest: "Exact image version (digest)", runnerSize: "Runner size",
   poolLimitCpu: resourceFieldLabels.cpuLimitCores, poolLimitMemory: resourceFieldLabels.memoryLimitMb,
+  maxRunnersPerPod: "Max runners per group",
   mode: "Scaling mode", fixedCount: poolSettingsLabels.numberOfRunners,
   idleMin: poolSettingsLabels.keptReadyWhenIdle, busyTarget: poolSettingsLabels.runnersWhileBusy,
   poolIdleMinutes: poolSettingsLabels.waitBeforeScalingDown,
@@ -59,6 +62,7 @@ export interface SetupOptions {
   releaseRegistryId: string | null;
   canGenerateAgentToken: boolean;
   podCeiling: PodResourceCeiling;
+  maxReplicasPerAppPerRegion?: number;
 }
 
 const emptyQueue = { clusterId: "", queueId: "", queueKey: "" };
@@ -328,6 +332,7 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
   const [extraContainers, setExtraContainers] = useState<PoolExtraContainer[]>([]);
   const [volumes, setVolumes] = useState<PoolVolume[]>([]);
   const [remoteBuilderDraft, setRemoteBuilderDraft] = useState<RemoteBuilderDraft>(() => emptyRemoteBuilderDraft());
+  const [maxRunnersPerPodText, setMaxRunnersPerPodText] = useState("");
   const [adminCeiling, setAdminCeiling] = useState("2");
   const [initialPolicy, setInitialPolicy] = useState(true);
   const [scalingMode, setScalingMode] = useState("queue");
@@ -744,6 +749,11 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
       return;
     }
     const limits: RunnerResourceLimits = resolvedLimits.value;
+    const parsedGroupCap = parseMaxRunnersPerPodText(maxRunnersPerPodText);
+    if (parsedGroupCap.error) {
+      showFieldError("maxRunnersPerPod", parsedGroupCap.error);
+      return;
+    }
     const layoutIssues = validatePodLayout({ runnerLimits: limits, extraContainers, volumes }, podCeiling);
     if (layoutIssues.length > 0) {
       setStatus(layoutIssues[0]!.message);
@@ -755,6 +765,19 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
       return;
     }
     const remoteBuilder = buildRemoteBuilderPayload(remoteBuilderDraft);
+    const packingCheck = planRunnerPacking({
+      runnerCount: maxRunners,
+      cpuMillis: limits.cpuMillis,
+      memoryMiB: limits.memoryMiB,
+      extraContainers: extraContainers.map(({ name, cpuMillis, memoryMiB }) => ({ name, cpuMillis, memoryMiB })),
+      region: trimmedRegion,
+      maxRunnersPerPod: parsedGroupCap.value,
+      limits: podPackingLimitsFromCeiling(podCeiling, choices?.maxReplicasPerAppPerRegion ?? defaultMaxReplicasPerAppPerRegion),
+    });
+    if (!packingCheck.ok) {
+      setStatus(packingCheck.message);
+      return;
+    }
 
     let scalingPolicy: Record<string, unknown> | undefined;
     if (initialPolicy) {
@@ -799,6 +822,7 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
         image: { ...imageRepository, tag: trimmedTag, digest: pinnedDigest },
         adminCeiling: maxRunners,
         limits,
+        maxRunnersPerPod: parsedGroupCap.value,
         extraContainers,
         volumes,
         remoteBuilder,
@@ -1311,6 +1335,25 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
             Temporary runner disk: {ephemeralStorageLimitGiB} GB per runner (fixed, wiped when the runner stops; smaller than GitHub&apos;s 14 GB default).
           </p>
         </div>
+
+        <RunnerPackingPreview
+          runnerCount={maxRunners}
+          runnerLimits={liveRunnerLimits}
+          extraContainers={extraContainers}
+          region={region}
+          ceiling={podCeiling}
+          maxReplicasPerAppPerRegion={choices?.maxReplicasPerAppPerRegion}
+          maxRunnersPerPodText={maxRunnersPerPodText}
+          maxRunnersPerPodError={errors.maxRunnersPerPod}
+          maxRunnersPerPodInputName="maxRunnersPerPod"
+          disabled={pending}
+          onMaxRunnersPerPodChange={(next) => {
+            setDirty(true);
+            setMaxRunnersPerPodText(next);
+            validateField("maxRunnersPerPod", next);
+          }}
+          onMaxRunnersPerPodBlur={(next) => validateField("maxRunnersPerPod", next)}
+        />
 
         <details className="advanced-settings">
           <summary>

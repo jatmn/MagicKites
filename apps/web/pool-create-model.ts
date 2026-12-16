@@ -1,6 +1,6 @@
 import type { BunnyImageRepository, BunnyRegionChoice } from "../../packages/providers/bunny.ts";
 import {
-  bytesPerMiB, invalidRunnerLimit, validatePodLayout,
+  bytesPerMiB, invalidRunnerLimit, maxRunnerSlot, validatePodLayout,
   type PodResourceCeiling, type PoolExtraContainer, type PoolRemoteBuilder, type PoolVolume, type RunnerResourceLimits,
 } from "../../packages/control/store/runner-resources.ts";
 import { describeBunnyRegionCode } from "./bunny-regions.ts";
@@ -222,6 +222,14 @@ export function validatePoolCreateField(
       if (!value || !Number.isSafeInteger(n) || n < 1) return "Enter a whole number of at least 1 minute.";
       return undefined;
     }
+    case "maxRunnersPerPod": {
+      if (!value) return undefined;
+      const n = Number(value);
+      if (!/^\d+$/.test(value) || !Number.isSafeInteger(n) || n < 1 || n > maxRunnerSlot) {
+        return `Enter a whole number from 1 to ${maxRunnerSlot}, or leave blank.`;
+      }
+      return undefined;
+    }
     default:
       return undefined;
   }
@@ -265,6 +273,7 @@ export function buildCreatePoolPayload(input: {
   image: BunnyImageRepository & { tag: string; digest: string };
   adminCeiling: number;
   limits: RunnerResourceLimits;
+  maxRunnersPerPod?: number;
   extraContainers?: readonly PoolExtraContainer[];
   volumes?: readonly PoolVolume[];
   remoteBuilder?: PoolRemoteBuilder | null;
@@ -286,7 +295,11 @@ export function buildCreatePoolPayload(input: {
       digest: input.image.digest.trim(),
     },
     adminCeiling: input.adminCeiling,
-    runnerResources: { limits: input.limits, overrides: [] },
+    runnerResources: {
+      limits: input.limits,
+      overrides: [],
+      ...(input.maxRunnersPerPod !== undefined ? { maxRunnersPerPod: input.maxRunnersPerPod } : {}),
+    },
     ...(input.extraContainers?.length ? { extraContainers: input.extraContainers } : {}),
     ...(input.volumes?.length ? { volumes: input.volumes } : {}),
     ...(input.remoteBuilder ? { remoteBuilder: input.remoteBuilder } : {}),

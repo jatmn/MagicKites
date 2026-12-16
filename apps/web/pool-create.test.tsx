@@ -15,6 +15,7 @@ import {
   summarizePoolCreate, validatePoolCreateField,
 } from "./pool-create-model.ts";
 import { CreatePool, SearchablePicker, type SetupOptions } from "./pool-create.tsx";
+import { RunnerPackingPreview } from "./runner-packing-preview.tsx";
 import { runnerSizePresets } from "./runner-presets.ts";
 import { ResourceLimitFields } from "./runner-resource-fields.tsx";
 import { policyFromFields } from "./settings-model.ts";
@@ -562,4 +563,93 @@ test("Create pool and Pool settings share identical preset lists, GitHub labels,
       expect(createHtml).not.toContain(`<option value="${preset.id}" disabled="">`);
     }
   }
+});
+
+test("RunnerPackingPreview shows apps, scale step, remainder, maxRunnersPerPod cap, and overflow warnings before creation", () => {
+  // 10 Standard runners (2 cores / 8 GB) on 8 cores / 32 GB -> 2 apps (3×3 primary + 1×1 remainder).
+  const remainderHtml = renderToStaticMarkup(
+    <RunnerPackingPreview
+      runnerCount={10}
+      runnerLimits={{ cpuMillis: 2_000, memoryMiB: 8_192 }}
+      ceiling={defaultPodResourceCeiling}
+      maxRunnersPerPodText=""
+      maxRunnersPerPodInputName="maxRunnersPerPod"
+      onMaxRunnersPerPodChange={() => {}}
+    />,
+  );
+  expect(remainderHtml).toContain("Planned layout");
+  expect(remainderHtml).toContain("Max runners per group (optional)");
+  expect(remainderHtml).toContain("2 apps");
+  expect(remainderHtml).toContain("3 runners per unit");
+  expect(remainderHtml).toContain("1 runner in remainder unit");
+  expect(remainderHtml).toContain("App 1:");
+  expect(remainderHtml).toContain("App 2 (remainder):");
+  expect(remainderHtml).toContain("4 units");
+  expect(remainderHtml).toContain("20 cores · 80 GB");
+
+  // maxRunnersPerPod = 1 lowers the scale step to 1 runner per unit (10 replicas).
+  const cappedHtml = renderToStaticMarkup(
+    <RunnerPackingPreview
+      runnerCount={10}
+      runnerLimits={{ cpuMillis: 2_000, memoryMiB: 8_192 }}
+      ceiling={defaultPodResourceCeiling}
+      maxRunnersPerPod={1}
+    />,
+  );
+  expect(cappedHtml).toContain("1 app");
+  expect(cappedHtml).toContain("1 runner per unit");
+  expect(cappedHtml).toContain("10 replicas");
+
+  // Size + sidecar exceeding per-unit limit renders a clear alert warning.
+  const overflowHtml = renderToStaticMarkup(
+    <RunnerPackingPreview
+      runnerCount={4}
+      runnerLimits={{ cpuMillis: 6_000, memoryMiB: 24_576 }}
+      extraContainers={[{
+        name: "postgres",
+        registryId: "dockerhub",
+        image: { namespace: "library", name: "postgres", tag: "16-alpine", digest: `sha256:${"a".repeat(64)}` },
+        cpuMillis: 4_000,
+        memoryMiB: 12_288,
+      }]}
+      ceiling={defaultPodResourceCeiling}
+    />,
+  );
+  expect(overflowHtml).toContain("Won&#x27;t fit in one unit");
+  expect(overflowHtml).toContain('role="alert"');
+  expect(overflowHtml).toContain("exceeds the per-unit limit");
+
+  // CreatePool renders the live packing preview and buildCreatePoolPayload persists maxRunnersPerPod.
+  const createHtml = renderToStaticMarkup(
+    <CreatePool
+      dialog={fakeDialog}
+      session={session}
+      refresh={() => {}}
+      active={() => true}
+      dismiss={() => {}}
+      initialChoices={sampleChoices}
+    />,
+  );
+  expect(createHtml).toContain("Planned layout");
+  expect(createHtml).toContain('name="maxRunnersPerPod"');
+  const payload = buildCreatePoolPayload({
+    id: "packed-pool",
+    clusterId: "11111111-1111-4111-8111-111111111111",
+    queueId: "22222222-2222-4222-8222-222222222222",
+    queueKey: "ci-packed",
+    generateAgentToken: true,
+    agentToken: "",
+    namePattern: "ci-packed-%02d",
+    region: "DE",
+    registryId: "42",
+    image: { namespace: "jatmn", name: "runner", tag: "0.4.0", digest: `sha256:${"d".repeat(64)}` },
+    adminCeiling: 10,
+    limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
+    maxRunnersPerPod: 2,
+  });
+  expect(payload.runnerResources).toEqual({
+    limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
+    overrides: [],
+    maxRunnersPerPod: 2,
+  });
 });

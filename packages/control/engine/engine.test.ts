@@ -18,6 +18,7 @@ import type { BuildkiteRegistration } from "../../providers/buildkite.ts";
 import type { RunnerAppRequest } from "../../providers/bunny.ts";
 import { ProviderError, ProviderWriteError } from "../../providers/http.ts";
 import { advance, pilotGates, runnerResourceWeight, type EngineDependencies } from "./engine.ts";
+import { defaultPodResourceCeiling, podPackingLimitsFromCeiling } from "../store/runner-resources.ts";
 import { namePrefix, runnerName, validNamePattern } from "./names.ts";
 import { SecretBox } from "./secrets.ts";
 
@@ -3631,4 +3632,222 @@ test("remote builder blocks createRunnerApp when credentials are unreadable or c
   const op2 = await f.submit("pool-a", "scale", { runners: 1 });
   expect(await advance(f.deps, op2)).toEqual({ nextAt: null, outcome: "invalid-remote-builder" });
   expect(f.calls.create).toEqual([]);
+});
+
+test("engine provisions packed multi-container runner apps with replicas, enforces busy-sibling spin-down safety, and retires primary before remainder", async () => {
+  const f = await fixture({ quota: 10, fleetCeiling: 20, poolCeiling: 10 });
+  expect(await setEmptyPoolConfiguration(f.store, {
+    poolId: "pool-a",
+    revision: f.store.listPools(["pool-a"])[0]!.revision,
+    actor: "fixture-actor",
+    now: f.now,
+    runnerResources: { limits: { cpuMillis: 2_000, memoryMiB: 8_192 }, overrides: [] },
+  })).toBe("saved");
+  f.deps.readPodCeiling = async () => defaultPodResourceCeiling;
+  f.deps.readPodPackingLimits = async () => podPackingLimitsFromCeiling(defaultPodResourceCeiling, 10);
+
+  // 1. Scale from 0 -> 10 Standard runners: provisions ONLY 2 Bunny apps (App 1: 3 containers × 3 replicas = 9; App 2: 1 container × 1 replica = 1).
+  const opUp = await f.submit("pool-a", "scale", { runners: 10 });
+  expect((await advance(f.deps, opUp)).outcome).toBe("created");
+  expect(f.calls.create).toHaveLength(1);
+  expect(f.calls.create[0]).toMatchObject({ runnerContainers: 3, replicas: 3 });
+
+  const primaryAppId = f.runners()[0]!.appId!;
+  // Only 2 of 9 agents registered -> verify stays pending until all 9 agents register.
+  for (let i = 1; i <= 2; i++) {
+    f.registrations.push({
+      id: `pri-agent-${i}`, graphqlId: `gql-pri-${i}`, name: `pool-a-01-c${i}`, queue: "queue-pool-a",
+      connectionState: "connected", jobId: null, lastJobFinishedAt: null,
+      bunnyAppId: primaryAppId, bunnyPodId: `pod-pri-${Math.ceil(i / 3)}`, bunnyRegion: "DE", runnerRelease: "0.2.0",
+    });
+  }
+  f.advanceTime(15_000);
+  expect((await advance(f.deps, opUp)).outcome).toBe("registration-pending");
+
+  // Register remaining 7 agents (total 9 across 3 replicas × 3 containers) -> promotes primary app to ready!
+  for (let i = 3; i <= 9; i++) {
+    f.registrations.push({
+      id: `pri-agent-${i}`, graphqlId: `gql-pri-${i}`, name: `pool-a-01-c${i}`, queue: "queue-pool-a",
+      connectionState: "connected", jobId: null, lastJobFinishedAt: null,
+      bunnyAppId: primaryAppId, bunnyPodId: `pod-pri-${Math.ceil(i / 3)}`, bunnyRegion: "DE", runnerRelease: "0.2.0",
+    });
+  }
+  f.advanceTime(15_000);
+  expect((await advance(f.deps, opUp)).outcome).toBe("registered");
+
+  // Next step creates the 1-runner remainder app (no runnerContainers/replicas > 1, exact single-runner shape).
+  expect((await advance(f.deps, opUp)).outcome).toBe("created");
+  expect(f.calls.create).toHaveLength(2);
+  expect(f.calls.create[1]!.runnerContainers).toBeUndefined();
+  expect(f.calls.create[1]!.replicas).toBeUndefined();
+  const remainderAppId = f.runners()[1]!.appId!;
+  f.registrations.push({
+    id: "rem-agent-1", graphqlId: "gql-rem-1", name: "pool-a-02", queue: "queue-pool-a",
+    connectionState: "connected", jobId: null, lastJobFinishedAt: null,
+    bunnyAppId: remainderAppId, bunnyPodId: "pod-rem-1", bunnyRegion: "DE", runnerRelease: "0.2.0",
+  });
+  f.advanceTime(15_000);
+  expect((await advance(f.deps, opUp)).outcome).toBe("registered");
+  expect((await advance(f.deps, opUp)).outcome).toBe("done");
+  expect(f.runners().filter((r) => r.state === "ready")).toHaveLength(2);
+
+  // 2. Busy-sibling spin-down safety: 1 of 9 agents in the packed primary app is busy; remainder is idle.
+  // Asking to retire ONLY the packed primary app refuses while any sibling is busy!
+  const primaryRunnerId = f.runners()[0]!.id;
+  const remainderRunnerId = f.runners()[1]!.id;
+  const busyAgents = new Set<string>(["pri-agent-4"]);
+  const origGetStatus = f.deps.buildkite.getAgentStatus;
+  f.deps.buildkite.getAgentStatus = async (reg) => {
+    const base = await origGetStatus(reg);
+    return busyAgents.has(reg.id)
+      ? { ...base, activity: { kind: "busy", jobId: "job-busy-sibling" } }
+      : base;
+  };
+  const opBlocked = await f.submit("pool-a", "scale", { runners: 1, retireRunnerIds: [primaryRunnerId] });
+  expect((await advance(f.deps, opBlocked)).outcome).toBe("no-idle-runner");
+  expect(f.calls.remove).toEqual([]);
+
+  // 3. Once ALL siblings in the packed primary app become idle, primary app retires cleanly while remainder stays ready!
+  busyAgents.clear();
+  f.advanceTime(15_000);
+  expect((await advance(f.deps, opBlocked)).outcome).toBe("packed-pod-retired");
+  expect(f.calls.remove).toEqual([primaryAppId]);
+  expect((await advance(f.deps, opBlocked)).outcome).toBe("done");
+  expect(f.runners().map((r) => ({ id: r.id, state: r.state }))).toEqual([
+    { id: primaryRunnerId, state: "deleted" },
+    { id: remainderRunnerId, state: "ready" },
+  ]);
+});
+
+test("replace-runner completes cleanly on a packed multi-container app without stalling on replacement-preflight-unknown", async () => {
+  const f = await fixture({ quota: 10, fleetCeiling: 20, poolCeiling: 10 });
+  expect(await setEmptyPoolConfiguration(f.store, {
+    poolId: "pool-a",
+    revision: f.store.listPools(["pool-a"])[0]!.revision,
+    actor: "fixture-actor",
+    now: f.now,
+    runnerResources: { limits: { cpuMillis: 2_000, memoryMiB: 8_192 }, overrides: [] },
+  })).toBe("saved");
+  f.deps.readPodCeiling = async () => defaultPodResourceCeiling;
+  f.deps.readPodPackingLimits = async () => podPackingLimitsFromCeiling(defaultPodResourceCeiling, 10);
+
+  // Seed one ready packed 3x1 primary app (3 containers in 1 pod).
+  const opUp = await f.submit("pool-a", "scale", {
+    runners: 3,
+    packing: [{ appIndex: 1, role: "primary", containersPerPod: 3, replicas: 1 }],
+  });
+  expect((await advance(f.deps, opUp)).outcome).toBe("created");
+  const oldRunner = f.runners()[0]!;
+  const oldAppId = oldRunner.appId!;
+  for (let i = 1; i <= 3; i++) {
+    f.registrations.push({
+      id: `old-agent-${i}`, graphqlId: `gql-old-${i}`, name: `pool-a-01-c${i}`, queue: "queue-pool-a",
+      connectionState: "connected", jobId: null, lastJobFinishedAt: null,
+      bunnyAppId: oldAppId, bunnyPodId: "pod-old-1", bunnyRegion: "DE", runnerRelease: "0.2.0",
+    });
+  }
+  f.advanceTime(15_000);
+  expect((await advance(f.deps, opUp)).outcome).toBe("registered");
+  expect((await advance(f.deps, opUp)).outcome).toBe("done");
+
+  // Replace the packed 3x1 app (create-first since 3 + 3 = 6 <= poolCeiling 10).
+  const opReplace = await f.submit("pool-a", "replace-runner", { runnerId: oldRunner.id }, oldRunner.id);
+  expect((await advance(f.deps, opReplace)).outcome).toBe("replacement-first");
+  expect((await advance(f.deps, opReplace)).outcome).toBe("created");
+  expect(f.calls.create).toHaveLength(2);
+  expect(f.calls.create[1]).toMatchObject({ runnerContainers: 3 });
+
+  const newRunner = f.runners().find((r) => r.id !== oldRunner.id)!;
+  const newAppId = newRunner.appId!;
+  for (let i = 1; i <= 3; i++) {
+    f.registrations.push({
+      id: `new-agent-${i}`, graphqlId: `gql-new-${i}`, name: `pool-a-02-c${i}`, queue: "queue-pool-a",
+      connectionState: "connected", jobId: null, lastJobFinishedAt: null,
+      bunnyAppId: newAppId, bunnyPodId: "pod-new-1", bunnyRegion: "DE", runnerRelease: "0.2.0",
+    });
+  }
+  f.advanceTime(15_000);
+  expect((await advance(f.deps, opReplace)).outcome).toBe("registered");
+  // Retiring the old packed app deletes oldAppId and finishes cleanly to done.
+  expect((await advance(f.deps, opReplace)).outcome).toBe("done");
+  expect(f.calls.remove).toEqual([oldAppId]);
+  expect(f.runners().map((r) => ({ id: r.id, state: r.state }))).toEqual([
+    { id: oldRunner.id, state: "deleted" },
+    { id: newRunner.id, state: "ready" },
+  ]);
+  const storedLimits = f.observe.query("SELECT resource_limits_json FROM runners WHERE runner_id = ?").get(newRunner.id) as {
+    resource_limits_json: string;
+  };
+  expect(JSON.parse(storedLimits.resource_limits_json)).toMatchObject({
+    containersPerPod: 3,
+    replicas: 1,
+    packingAppIndex: 1,
+    packingRole: "primary",
+  });
+});
+
+test("replace-runner refreshing a 1x1 remainder in a 10-runner packed pool (3x3 + 1x1) uses total agent capacity for restoreTo and never shrinks the 3x3 app", async () => {
+  const f = await fixture({ quota: 10, fleetCeiling: 20, poolCeiling: 12 });
+  expect(await setEmptyPoolConfiguration(f.store, {
+    poolId: "pool-a",
+    revision: f.store.listPools(["pool-a"])[0]!.revision,
+    actor: "fixture-actor",
+    now: f.now,
+    runnerResources: { limits: { cpuMillis: 2_000, memoryMiB: 8_192 }, overrides: [] },
+  })).toBe("saved");
+  f.deps.readPodCeiling = async () => defaultPodResourceCeiling;
+  f.deps.readPodPackingLimits = async () => podPackingLimitsFromCeiling(defaultPodResourceCeiling, 10);
+
+  // Provision 10 runners as 3x3 primary (1 row, 9 agents) + 1x1 remainder (1 row, 1 agent).
+  const opUp = await f.submit("pool-a", "scale", {
+    runners: 10,
+    packing: [
+      { appIndex: 1, role: "primary", containersPerPod: 3, replicas: 3 },
+      { appIndex: 2, role: "remainder", containersPerPod: 1, replicas: 1 },
+    ],
+  });
+  expect((await advance(f.deps, opUp)).outcome).toBe("created");
+  const primaryRunner = f.runners()[0]!;
+  for (let i = 1; i <= 9; i++) {
+    f.registrations.push({
+      id: `pri-${i}`, graphqlId: `gql-pri-${i}`, name: `pool-a-01-c${i}`, queue: "queue-pool-a",
+      connectionState: "connected", jobId: null, lastJobFinishedAt: null,
+      bunnyAppId: primaryRunner.appId!, bunnyPodId: `pod-pri-${Math.ceil(i / 3)}`, bunnyRegion: "DE", runnerRelease: "0.2.0",
+    });
+  }
+  f.advanceTime(15_000);
+  expect((await advance(f.deps, opUp)).outcome).toBe("registered");
+
+  expect((await advance(f.deps, opUp)).outcome).toBe("created");
+  const remainderRunner = f.runners()[1]!;
+  f.register(remainderRunner.appId!);
+  f.advanceTime(15_000);
+  expect((await advance(f.deps, opUp)).outcome).toBe("registered");
+  expect((await advance(f.deps, opUp)).outcome).toBe("done");
+
+  // Refresh the 1x1 remainder app: occupied must be 10 (not 2 rows!), so restoreTo must be 11 (not 3!).
+  const opRefresh = await f.submit("pool-a", "replace-runner", { runnerId: remainderRunner.id, steady: 10 }, remainderRunner.id);
+  expect((await advance(f.deps, opRefresh)).outcome).toBe("replacement-first");
+  const opRow = f.observe.query("SELECT progress_json FROM operations WHERE id = ?").get(opRefresh) as { progress_json: string };
+  expect(JSON.parse(opRow.progress_json)).toMatchObject({
+    restoreTo: 11,
+    thenRetire: remainderRunner.id,
+    replacePacking: { appIndex: 2, role: "remainder", containersPerPod: 1, replicas: 1 },
+  });
+
+  // Next step creates the replacement 1x1 remainder (never retiring or touching the 3x3 primary app!).
+  expect((await advance(f.deps, opRefresh)).outcome).toBe("created");
+  const newRemainder = f.runners().find((r) => r.id !== primaryRunner.id && r.id !== remainderRunner.id)!;
+  f.register(newRemainder.appId!);
+  f.advanceTime(15_000);
+  expect((await advance(f.deps, opRefresh)).outcome).toBe("registered");
+  expect((await run(f, opRefresh, false, 40)).at(-1)).toBe("done");
+
+  // Only the old 1x1 remainder was deleted; the 3x3 primary app stayed untouched and ready (total 10 runners preserved!).
+  expect(f.calls.remove).toEqual([remainderRunner.appId!]);
+  expect(f.runners().map((r) => ({ id: r.id, state: r.state }))).toEqual([
+    { id: primaryRunner.id, state: "ready" },
+    { id: remainderRunner.id, state: "deleted" },
+    { id: newRemainder.id, state: "ready" },
+  ]);
 });

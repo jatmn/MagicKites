@@ -18,6 +18,10 @@ import {
 } from "./settings-model.ts";
 import { Button } from "./ui/button.tsx";
 import { ActionButton, IconButton } from "./ui/icon-button.tsx";
+import type {
+  PodResourceCeiling, PoolExtraContainer, PoolRunnerResources,
+} from "../../packages/control/store/runner-resources.ts";
+import { RunnerPackingPreview } from "./runner-packing-preview.tsx";
 
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 const weekdayNames = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -552,6 +556,13 @@ function PoolSettings({ poolId, session, onSaved, active, dismiss, options }: {
   options?: PoolSettingsOptions;
 }) {
   const [view, setView] = useState<SettingsView | null>(null);
+  const [layoutConfig, setLayoutConfig] = useState<{
+    region?: string;
+    runnerResources?: PoolRunnerResources;
+    extraContainers?: PoolExtraContainer[];
+    podCeiling: PodResourceCeiling;
+    maxReplicasPerAppPerRegion?: number;
+  } | null>(null);
   const [status, setStatus] = useState<Feedback>({ text: "Loading settings…" });
   const [retry, setRetry] = useState(false);
   const [pending, setPending] = useState(false);
@@ -591,7 +602,25 @@ function PoolSettings({ poolId, session, onSaved, active, dismiss, options }: {
     setRetry(true);
   }
 
-  useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    void load();
+    void read(path("configuration")).then(async (response) => {
+      if (!response.ok || !active()) return;
+      const data = await response.json().catch(() => null) as {
+        configuration?: { region?: string; runnerResources?: PoolRunnerResources; extraContainers?: PoolExtraContainer[] };
+        podCeiling?: PodResourceCeiling;
+        maxReplicasPerAppPerRegion?: number;
+      } | null;
+      if (!active() || !data?.podCeiling) return;
+      setLayoutConfig({
+        region: data.configuration?.region,
+        runnerResources: data.configuration?.runnerResources,
+        extraContainers: data.configuration?.extraContainers,
+        podCeiling: data.podCeiling,
+        maxReplicasPerAppPerRegion: data.maxReplicasPerAppPerRegion,
+      });
+    }, () => {});
+  }, []);
   useEffect(() => {
     const bridge = options?.power;
     if (!bridge) return;
@@ -747,6 +776,15 @@ function PoolSettings({ poolId, session, onSaved, active, dismiss, options }: {
       <div hidden={page !== "Capacity"}>
         <Section title="Capacity">
           <p className="muted">{poolSettingsLabels.runnersAllowedNow}: <strong>{view.effectiveOperatingMaximum}</strong> (lower of Maximum runners right now and Maximum runners).</p>
+          {layoutConfig && <RunnerPackingPreview
+            runnerCount={view.effectiveOperatingMaximum}
+            runnerLimits={layoutConfig.runnerResources?.limits}
+            extraContainers={layoutConfig.extraContainers}
+            region={layoutConfig.region}
+            ceiling={layoutConfig.podCeiling}
+            maxReplicasPerAppPerRegion={layoutConfig.maxReplicasPerAppPerRegion}
+            maxRunnersPerPod={layoutConfig.runnerResources?.maxRunnersPerPod}
+          />}
           <CapacityField label="Maximum runners right now" button="Save limit" hint={`Day-to-day limit. Can't be above Maximum runners (${view.adminCeiling ?? "not set"}).`}
             value={view.operatingMaximum} enabled={can("set-operating-limit")}
             onSave={numberSave("operating-limit", "operatingMaximum", view.policyRevision, "maximum runners right now")}

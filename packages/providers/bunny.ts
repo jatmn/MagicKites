@@ -675,6 +675,10 @@ export interface RunnerAppRequest {
   extraContainers?: readonly ExtraContainerRequest[];
   /** Optional persistent volumes (at most 2 per app, 1..100 GB each). */
   volumes?: readonly AppVolumeRequest[];
+  /** Number of Buildkite runner containers inside each pod (default 1; 1 agent per container, each gets its own 10 GiB disk). */
+  runnerContainers?: number;
+  /** Number of pod replicas for this app in the target region (default 1). */
+  replicas?: number;
 }
 
 /** Check whether an app's containers match the expected runner and extra container digests. */
@@ -684,9 +688,15 @@ export function allContainersMatchDigests(
   extraContainers: readonly { name: string; image: { digest: string } }[] = [],
 ): boolean {
   const byName = new Map(appContainers.map((container) => [container.name, container.imageDigest]));
-  if (byName.get("runner") !== runnerDigest) return false;
-  if (byName.size !== 1 + extraContainers.length) return false;
-  return extraContainers.every((extra) => byName.get(extra.name) === extra.image.digest);
+  const extraNames = new Set(extraContainers.map((extra) => extra.name));
+  if (!extraContainers.every((extra) => byName.get(extra.name) === extra.image.digest)) return false;
+  const runnerEntries = [...byName.entries()].filter(([name]) => !extraNames.has(name));
+  if (runnerEntries.length === 0) return false;
+  if (runnerEntries.length === 1) {
+    return runnerEntries[0]![0] === "runner" && runnerEntries[0]![1] === runnerDigest;
+  }
+  const expectedNames = new Set(Array.from({ length: runnerEntries.length }, (_, i) => `runner-${i + 1}`));
+  return runnerEntries.every(([name, digest]) => expectedNames.has(name) && digest === runnerDigest);
 }
 
 const appNamePattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
@@ -750,9 +760,18 @@ function validateRunnerApp(request: RunnerAppRequest): void {
     volumeNames.add(volume.name);
   }
 
+  const runnerContainers = request.runnerContainers ?? 1;
+  const replicas = request.replicas ?? 1;
+  if (!Number.isSafeInteger(runnerContainers) || runnerContainers < 1 || runnerContainers > 32) throw invalidWrite();
+  if (!Number.isSafeInteger(replicas) || replicas < 1 || replicas > 100) throw invalidWrite();
+
   const extraContainers = request.extraContainers ?? [];
   if (!Array.isArray(extraContainers) || extraContainers.length > 4) throw invalidWrite();
-  const containerNames = new Set<string>(["runner"]);
+  const containerNames = new Set<string>(
+    runnerContainers === 1
+      ? ["runner"]
+      : Array.from({ length: runnerContainers }, (_, index) => `runner-${index + 1}`),
+  );
   for (const extra of extraContainers) {
     const validExtra =
       typeof extra.name === "string" && containerLabelPattern.test(extra.name) && !containerNames.has(extra.name) &&
@@ -817,15 +836,51 @@ export class BunnyWriteClient {
     this.#writeTimeoutMs = options.writeTimeoutMs;
   }
 
-  /** Create one single-replica runner app (with optional extra containers and persistent volumes), and deploy it. */
+  /** Create one runner app (single or multi-container packed pods, with optional replicas, sidecars, and volumes), and deploy it. */
   async createRunnerApp(request: RunnerAppRequest): Promise<{ id: string }> {
     validateRunnerApp(request);
     const { image } = request;
+    const runnerContainers = request.runnerContainers ?? 1;
+    const replicas = request.replicas ?? 1;
     const volumes = request.volumes ?? [];
     const extraContainers = request.extraContainers ?? [];
     const runnerVolumeMounts = volumes
       .filter((volume) => typeof volume.runnerMountPath === "string" && volume.runnerMountPath.length > 0)
       .map((volume) => ({ name: volume.name, mountPath: volume.runnerMountPath! }));
+    const baseAgentName = request.environment.BUILDKITE_AGENT_NAME ?? request.name;
+    const runnerTemplates = runnerContainers === 1
+      ? [{
+        name: "runner",
+        imageNamespace: image.namespace,
+        imageName: image.name,
+        imageTag: image.tag,
+        imageDigest: image.digest,
+        imageRegistryId: request.registryId,
+        imagePullPolicy: "ifNotPresent",
+        environmentVariables: Object.entries(request.environment).map(([name, value]) => ({ name, value })),
+        endpoints: [],
+        volumeMounts: runnerVolumeMounts,
+      }]
+      : Array.from({ length: runnerContainers }, (_, index) => {
+        const slotIndex = index + 1;
+        const containerEnv: Record<string, string> = {
+          ...request.environment,
+          BUILDKITE_AGENT_NAME: `${baseAgentName}-c${slotIndex}`,
+          BUILDKITE_AGENT_SPAWN: "1",
+        };
+        return {
+          name: `runner-${slotIndex}`,
+          imageNamespace: image.namespace,
+          imageName: image.name,
+          imageTag: image.tag,
+          imageDigest: image.digest,
+          imageRegistryId: request.registryId,
+          imagePullPolicy: "ifNotPresent",
+          environmentVariables: Object.entries(containerEnv).map(([name, value]) => ({ name, value })),
+          endpoints: [],
+          volumeMounts: runnerVolumeMounts,
+        };
+      });
     const extraTemplates = extraContainers.map((extra) => ({
       name: extra.name,
       imageNamespace: extra.image.namespace,
@@ -869,7 +924,7 @@ export class BunnyWriteClient {
       body: {
         name: request.name,
         runtimeType: "shared",
-        autoScaling: { min: 1, max: 1 },
+        autoScaling: { min: replicas, max: replicas },
         regionSettings: {
           requiredRegionIds: [request.region],
           allowedRegionIds: [request.region],
@@ -877,18 +932,7 @@ export class BunnyWriteClient {
         },
         terminationGracePeriodSeconds: request.terminationGracePeriodSeconds,
         deploy: true,
-        containerTemplates: [{
-          name: "runner",
-          imageNamespace: image.namespace,
-          imageName: image.name,
-          imageTag: image.tag,
-          imageDigest: image.digest,
-          imageRegistryId: request.registryId,
-          imagePullPolicy: "ifNotPresent",
-          environmentVariables: Object.entries(request.environment).map(([name, value]) => ({ name, value })),
-          endpoints: [],
-          volumeMounts: runnerVolumeMounts,
-        }, ...extraTemplates],
+        containerTemplates: [...runnerTemplates, ...extraTemplates],
         volumes: volumes.map((volume) => ({ name: volume.name, size: volume.sizeGb })),
       },
       // Bunny documents 409 for a reached application count limit.

@@ -18,6 +18,7 @@ import { loadLoopState } from "../store/loop.ts";
 import { collectMetrics } from "./metrics.ts";
 import { collectCostSnapshots } from "./usage.ts";
 import { runPass, type LoopDependencies } from "./loop.ts";
+import { defaultPodResourceCeiling, podPackingLimitsFromCeiling } from "../store/runner-resources.ts";
 import { pilotGates } from "../engine/engine.ts";
 
 const queueId = "4f7a3c2e-1b2d-4e5f-8a9b-0c1d2e3f4a5b";
@@ -1563,4 +1564,316 @@ test("control loop replaces runners with failing extra containers, rate-limits r
     event: "loop-pod-eviction-record-error",
     detail: expect.objectContaining({ error: "disk-io-error", pod: "pod-evict-err" }),
   }));
+});
+
+test("pod-level scaling never removes a pod with a busy sibling and scales remainder first-up / last-down through scale-to-zero", async () => {
+  // Pool ceiling = 10 Standard runners (2 cores / 8 GB) on 8 cores / 32 GB (3/pod primary × 3 + 1/pod remainder × 1).
+  const f = await fixture(
+    { mode: "queue", busyTarget: 10, poolIdleMinutes: 2, shutdownQuietMinutes: 0, runnerRefreshMinutes: null },
+    { ceiling: 10 },
+  );
+  f.observe.run("UPDATE pools SET runner_resources_json = ? WHERE pool_id = 'pool-a'", [
+    JSON.stringify({ limits: { cpuMillis: 2_000, memoryMiB: 8_192 }, overrides: [] }),
+  ]);
+  f.deps.podPackingLimits = podPackingLimitsFromCeiling(defaultPodResourceCeiling, 10);
+  f.deps.trimIdleRunners = true;
+
+  let queuedJobs = 1;
+  f.deps.buildkite.getQueueDemand = async () => ({ jobs: queuedJobs, at: f.now });
+
+  // 1. Scale up from 0 with 1 queued job -> picks remainder pod FIRST (target = 1, not 3!).
+  const [upOne] = await runPass(f.deps);
+  expect(upOne).toMatchObject({
+    poolId: "pool-a",
+    outcome: "submitted",
+    target: 1,
+    podScaling: {
+      direction: "up",
+      targetRunners: 1,
+      scaleUp: [{ appIndex: 2, role: "remainder", addReplicas: 1, runnersAdded: 1 }],
+    },
+  });
+  f.finishAll();
+
+  // Helper to attach multi-container runners sharing a Bunny pod ID.
+  let slotSeq = 0;
+  function addPod(appPrefix: string, podId: string, count: number, lastFinishedAt: number | null) {
+    const created: Array<{ runnerId: string; agentId: string }> = [];
+    for (let i = 0; i < count; i++) {
+      const slot = ++slotSeq;
+      const runnerId = `pod-runner-${slot}`;
+      const name = `ci-${String(slot).padStart(2, "0")}`;
+      const appId = `${appPrefix}-${slot}`;
+      f.observe.query(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state,
+        create_request_key, created_at) VALUES (?, 'pool-a', ?, ?, ?, ?, 'ready', ?, 1)`)
+        .run(runnerId, slot, name, appId, digest, `pk-${slot}`);
+      const agentId = crypto.randomUUID();
+      f.registrations.push({
+        id: agentId, graphqlId: "QWdlbnQ=", name, queue: "ci-linux", connectionState: "connected",
+        bunnyAppId: appId, bunnyPodId: podId, bunnyRegion: "DE", runnerRelease: "0.2.0", jobId: null,
+        lastJobFinishedAt: lastFinishedAt === null ? null : new Date(lastFinishedAt).toISOString(),
+      });
+      created.push({ runnerId, agentId });
+    }
+    return created;
+  }
+
+  // 2. Remainder pod (1 runner) is running and busy; queue spikes to 4 -> adds 1 primary pod (+3 -> target 4).
+  const remPod = addPod("app-rem", "pod-rem-1", 1, f.now - 5 * minute);
+  f.status.set(remPod[0]!.agentId, { busy: "job-1", paused: false });
+  queuedJobs = 4;
+  const [upFour] = await runPass(f.deps);
+  expect(upFour).toMatchObject({
+    poolId: "pool-a",
+    outcome: "submitted",
+    target: 4,
+    podScaling: {
+      direction: "up",
+      targetRunners: 4,
+      scaleUp: [{ appIndex: 1, role: "primary", addReplicas: 1, runnersAdded: 3 }],
+    },
+  });
+  f.finishAll();
+
+  // 3. Spin-down safety: primary pod (3 runners) has 1 busy sibling + 2 idle siblings; remainder pod is idle.
+  // Queue drops to 1 (the single running job in primary pod). Idle siblings in the busy primary pod must NEVER be trimmed!
+  const priPod = addPod("app-pri", "pod-pri-1", 3, f.now - 10 * minute);
+  f.status.set(remPod[0]!.agentId, { busy: null, paused: false });
+  f.status.set(priPod[0]!.agentId, { busy: "job-long", paused: false });
+  f.status.set(priPod[1]!.agentId, { busy: null, paused: false });
+  f.status.set(priPod[2]!.agentId, { busy: null, paused: false });
+  queuedJobs = 1;
+  // Pass 1 records spare baseline; advance past poolIdleMinutes (2m).
+  await runPass(f.deps);
+  f.advance(2 * minute + 1_000);
+  // Only the idle remainder pod can be trimmed, leaving the 3-runner busy pod intact (target = 3, NOT 2 or 1!).
+  const [busySiblingProtected] = await runPass(f.deps);
+  expect(busySiblingProtected).toMatchObject({
+    poolId: "pool-a",
+    outcome: "submitted",
+    target: 3,
+    podScaling: {
+      direction: "down",
+      targetRunners: 3,
+      scaleDown: [{ podId: "pod-rem-1", appIndex: 2, role: "remainder", runnersRemoved: 1 }],
+    },
+  });
+  f.finishAll();
+
+  // 4. With ONLY the busy 3-runner pod left (1 busy + 2 idle), even after idle timeout with 1 job,
+  // trimIdleRunners skips the idle siblings because their pod has a busy sibling (stays steady at 3).
+  f.observe.run("DELETE FROM runners WHERE runner_id = ?", [remPod[0]!.runnerId]);
+  f.registrations.splice(f.registrations.findIndex((r) => r.id === remPod[0]!.agentId), 1);
+  f.advance(3 * minute);
+  const [stillProtected] = await runPass(f.deps);
+  expect(stillProtected).toMatchObject({
+    poolId: "pool-a",
+    outcome: "steady",
+    target: 3,
+    podScaling: {
+      direction: "steady",
+      targetRunners: 3,
+      scaleDown: [],
+    },
+  });
+
+  // 4b. Even when a manual stop override asks for 0 runners, the busy sibling blocks spinning down the 3-runner pod!
+  f.observe.run("UPDATE pools SET override_kind = 'stop' WHERE pool_id = 'pool-a'");
+  const [stopBlockedByBusy] = await runPass(f.deps);
+  expect(stopBlockedByBusy).toMatchObject({
+    poolId: "pool-a",
+    outcome: "steady",
+    target: 3,
+    podScaling: {
+      direction: "steady",
+      desiredRunners: 0,
+      targetRunners: 3,
+      scaleDown: [],
+      blockedByBusySibling: 1,
+    },
+  });
+  f.observe.run("UPDATE pools SET override_kind = NULL WHERE pool_id = 'pool-a'");
+
+  // 5. Remainder-last-down & scale-to-zero: both primary pod (3, all idle) and remainder pod (1, all idle) are idle.
+  // Queue drops to 0 and idle timeout elapses -> primary pod removed BEFORE remainder pod to reach 0!
+  const remPod2 = addPod("app-rem", "pod-rem-2", 1, f.now - 5 * minute);
+  f.status.set(priPod[0]!.agentId, { busy: null, paused: false });
+  f.status.set(remPod2[0]!.agentId, { busy: null, paused: false });
+  queuedJobs = 0;
+  await runPass(f.deps);
+  f.advance(2 * minute + 1_000);
+  const [scaleToZero] = await runPass(f.deps);
+  expect(scaleToZero).toMatchObject({
+    poolId: "pool-a",
+    outcome: "submitted",
+    target: 0,
+    podScaling: {
+      direction: "down",
+      targetRunners: 0,
+      scaleDown: [
+        { podId: "pod-pri-1", appIndex: 1, role: "primary", runnersRemoved: 3 },
+        { podId: "pod-rem-2", appIndex: 2, role: "remainder", runnersRemoved: 1 },
+      ],
+      blockedByBusySibling: 0,
+    },
+  });
+});
+
+test("control loop reads live readPodPackingLimits, groups packed apps accurately without skewing replica counts, and dispatches packing actions", async () => {
+  const f = await fixture(
+    { mode: "queue", busyTarget: 10, poolIdleMinutes: 2, shutdownQuietMinutes: 0, runnerRefreshMinutes: null },
+    { ceiling: 10 },
+  );
+  f.observe.run("UPDATE pools SET runner_resources_json = ? WHERE pool_id = 'pool-a'", [
+    JSON.stringify({ limits: { cpuMillis: 2_000, memoryMiB: 8_192 }, overrides: [] }),
+  ]);
+  // Production wiring: async readPodPackingLimits (not static podPackingLimits).
+  f.deps.readPodPackingLimits = async () => podPackingLimitsFromCeiling(defaultPodResourceCeiling, 10);
+
+  // Add a legacy/mismatched 2-container pod (does NOT match planned 3/pod primary or 1/pod remainder)
+  // to verify Non-blocking #2: it must NOT steal App 1 or App 2 replica slots in selectPodsToScaleUp!
+  f.observe.query(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state,
+    create_request_key, created_at, resource_limits_json) VALUES ('legacy-packed', 'pool-a', 1, 'ci-01', 'app-legacy', ?, 'ready', 'k-leg', 1, ?)`)
+    .run(digest, JSON.stringify({ cpuMillis: 2_000, memoryMiB: 8_192, containersPerPod: 2, replicas: 1 }));
+  for (let i = 1; i <= 2; i++) {
+    const id = crypto.randomUUID();
+    f.registrations.push({
+      id, graphqlId: "QWdlbnQ=", name: `ci-01-c${i}`, queue: "ci-linux", connectionState: "connected",
+      bunnyAppId: "app-legacy", bunnyPodId: "pod-legacy-1", bunnyRegion: "DE", runnerRelease: "0.2.0",
+      jobId: null, lastJobFinishedAt: new Date(f.now - 5 * minute).toISOString(),
+    });
+    f.status.set(id, { busy: `job-leg-${i}`, paused: false });
+  }
+
+  // Queue wants 3 runners (deficit = 1 over the 2 running legacy runners) -> picks remainder App 2 (1/pod) because legacy pod did NOT consume App 2's slot!
+  f.deps.buildkite.getQueueDemand = async () => ({ jobs: 3, at: f.now });
+  const [res] = await runPass(f.deps);
+  expect(res).toMatchObject({
+    poolId: "pool-a",
+    outcome: "submitted",
+    target: 3,
+    podScaling: {
+      direction: "up",
+      targetRunners: 3,
+      scaleUp: [{ appIndex: 2, role: "remainder", addReplicas: 1, runnersAdded: 1 }],
+    },
+  });
+  const op = f.operations().at(-1)!;
+  expect(JSON.parse(op.target)).toMatchObject({
+    runners: 3,
+    packing: [{ appIndex: 2, role: "remainder", containersPerPod: 1, replicas: 1 }],
+  });
+  f.finishAll();
+
+  // Also test scale-down dispatch includes ordered retireRunnerIds (primary packed app first, remainder last).
+  f.observe.run("DELETE FROM runners WHERE runner_id = 'legacy-packed'");
+  f.registrations.length = 0;
+  f.observe.query(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state,
+    create_request_key, created_at, resource_limits_json) VALUES ('packed-pri', 'pool-a', 2, 'ci-02', 'app-pri', ?, 'ready', 'k-pri', 1, ?)`)
+    .run(digest, JSON.stringify({ cpuMillis: 2_000, memoryMiB: 8_192, containersPerPod: 3, replicas: 1, packingAppIndex: 1, packingRole: "primary" }));
+  f.observe.query(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state,
+    create_request_key, created_at, resource_limits_json) VALUES ('packed-rem', 'pool-a', 3, 'ci-03', 'app-rem', ?, 'ready', 'k-rem', 1, ?)`)
+    .run(digest, JSON.stringify({ cpuMillis: 2_000, memoryMiB: 8_192, containersPerPod: 1, replicas: 1, packingAppIndex: 2, packingRole: "remainder" }));
+  for (let i = 1; i <= 3; i++) {
+    const id = crypto.randomUUID();
+    f.registrations.push({
+      id, graphqlId: "QWdlbnQ=", name: `ci-02-c${i}`, queue: "ci-linux", connectionState: "connected",
+      bunnyAppId: "app-pri", bunnyPodId: "pod-pri-1", bunnyRegion: "DE", runnerRelease: "0.2.0",
+      jobId: null, lastJobFinishedAt: new Date(f.now - 5 * minute).toISOString(),
+    });
+    f.status.set(id, { busy: null, paused: false });
+  }
+  const remAgentId = crypto.randomUUID();
+  f.registrations.push({
+    id: remAgentId, graphqlId: "QWdlbnQ=", name: "ci-03", queue: "ci-linux", connectionState: "connected",
+    bunnyAppId: "app-rem", bunnyPodId: "pod-rem-1", bunnyRegion: "DE", runnerRelease: "0.2.0",
+    jobId: null, lastJobFinishedAt: new Date(f.now - 5 * minute).toISOString(),
+  });
+  f.status.set(remAgentId, { busy: null, paused: false });
+
+  f.deps.buildkite.getQueueDemand = async () => ({ jobs: 0, at: f.now });
+  await runPass(f.deps);
+  f.advance(2 * minute + 1_000);
+  const [downRes] = await runPass(f.deps);
+  expect(downRes).toMatchObject({ poolId: "pool-a", outcome: "submitted", target: 0 });
+  const downOp = f.operations().at(-1)!;
+  expect(JSON.parse(downOp.target)).toMatchObject({
+    runners: 0,
+    retireRunnerIds: ["packed-pri", "packed-rem"],
+  });
+});
+
+test("multi-replica scale-down never deletes a 3x3 packed app for a partial replica reduction, and retires it only when all 3 replicas are selected", async () => {
+  const f = await fixture(fixed(7), { ceiling: 10 });
+  f.observe.run("UPDATE pools SET runner_resources_json = ? WHERE pool_id = 'pool-a'", [
+    JSON.stringify({ limits: { cpuMillis: 2_000, memoryMiB: 8_192 }, overrides: [] }),
+  ]);
+  f.deps.readPodPackingLimits = async () => podPackingLimitsFromCeiling(defaultPodResourceCeiling, 10);
+
+  // Seed a 10-runner pool packed as 3x3 primary (1 app, 3 replicas x 3 containers = 9) + 1x1 remainder (1 app, 1 runner).
+  f.observe.query(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state,
+    create_request_key, created_at, resource_limits_json) VALUES ('packed-pri', 'pool-a', 1, 'ci-01', 'app-pri', ?, 'ready', 'k-pri', 1, ?)`)
+    .run(digest, JSON.stringify({ cpuMillis: 2_000, memoryMiB: 8_192, containersPerPod: 3, replicas: 3, packingAppIndex: 1, packingRole: "primary" }));
+  f.observe.query(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state,
+    create_request_key, created_at, resource_limits_json) VALUES ('packed-rem', 'pool-a', 2, 'ci-02', 'app-rem', ?, 'ready', 'k-rem', 1, ?)`)
+    .run(digest, JSON.stringify({ cpuMillis: 2_000, memoryMiB: 8_192, containersPerPod: 1, replicas: 1, packingAppIndex: 2, packingRole: "remainder" }));
+
+  for (let rep = 1; rep <= 3; rep++) {
+    for (let c = 1; c <= 3; c++) {
+      const id = `pri-r${rep}-c${c}`;
+      f.registrations.push({
+        id, graphqlId: "QWdlbnQ=", name: `ci-01-r${rep}-c${c}`, queue: "ci-linux", connectionState: "connected",
+        bunnyAppId: "app-pri", bunnyPodId: `pod-pri-${rep}`, bunnyRegion: "DE", runnerRelease: "0.2.0",
+        jobId: null, lastJobFinishedAt: new Date(f.now - 5 * minute).toISOString(),
+      });
+      f.status.set(id, { busy: null, paused: false });
+    }
+  }
+  f.registrations.push({
+    id: "rem-1", graphqlId: "QWdlbnQ=", name: "ci-02", queue: "ci-linux", connectionState: "connected",
+    bunnyAppId: "app-rem", bunnyPodId: "pod-rem-1", bunnyRegion: "DE", runnerRelease: "0.2.0",
+    jobId: null, lastJobFinishedAt: new Date(f.now - 5 * minute).toISOString(),
+  });
+  f.status.set("rem-1", { busy: null, paused: false });
+
+  // 1. Target 7 (only 1 of 3 primary replicas selected in planPodScaling): must NOT delete the 3x3 app (would drop 10 -> 1 and rebuild!).
+  const [partial] = await runPass(f.deps);
+  expect(partial).toMatchObject({
+    poolId: "pool-a",
+    outcome: "steady",
+    target: 10,
+    podScaling: {
+      direction: "steady",
+      targetRunners: 10,
+      scaleDown: [],
+    },
+  });
+  expect(f.operations()).toHaveLength(0);
+
+  // 2. Target 1 (all 3 replicas of 3x3 primary selected, remainder stays): retires packed-pri cleanly while keeping packed-rem!
+  f.observe.query("UPDATE capacity_policy SET scaling_json = ? WHERE scope_id = 'pool-a'").run(JSON.stringify(fixed(1)));
+  const [dropPrimary] = await runPass(f.deps);
+  expect(dropPrimary).toMatchObject({
+    poolId: "pool-a",
+    outcome: "submitted",
+    target: 1,
+  });
+  expect(JSON.parse(f.operations().at(-1)!.target)).toMatchObject({
+    runners: 1,
+    retireRunnerIds: ["packed-pri"],
+  });
+  f.finishAll();
+
+  // 3. Target 0 (manual stop override; all 3 primary replicas + 1x1 remainder all idle & selected): retires primary first, remainder last -> 0!
+  f.observe.run("UPDATE pools SET override_kind = 'stop' WHERE pool_id = 'pool-a'");
+  const [toZero] = await runPass(f.deps);
+  expect(toZero).toMatchObject({
+    poolId: "pool-a",
+    outcome: "submitted",
+    target: 0,
+  });
+  expect(JSON.parse(f.operations().at(-1)!.target)).toMatchObject({
+    runners: 0,
+    retireRunnerIds: ["packed-pri", "packed-rem"],
+  });
 });

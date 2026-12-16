@@ -227,6 +227,23 @@ export const remoteBuilderLabels = {
   valueLabel: "Secret value",
 } as const;
 
+export const packingPlanLabels = {
+  heading: "Planned layout",
+  headingTooltip: "How MagicKites packs your requested runners into Bunny apps, multi-container pods, and replicas. Each runner container runs one Buildkite agent with its own 10 GB temporary disk.",
+  maxRunnersPerGroupLabel: "Max runners per group (optional)",
+  maxRunnersPerGroupTooltip: "Limit how many runner containers share one pod. Packing more runners into one pod uses fewer Bunny apps, while keeping fewer runners per pod lets idle runners spin down sooner because a pod stays up while any runner inside it is busy.",
+  maxRunnersPerGroupHint: "Leave blank to pack as many runners as fit. Lower values scale down in smaller steps.",
+  maxRunnersPerGroupPlaceholder: "Auto (pack full)",
+  appsLabel: "Bunny apps",
+  scaleStepLabel: "Scale step",
+  scaleStepTooltip: "Scaling adds or removes one whole pod at a time. A pod spins down only when every runner container inside it is idle. Any smaller remainder app scales up first and spins down last.",
+  totalUnitsLabel: "Total units",
+  totalResourcesLabel: "Planned CPU & memory",
+  cannotFitBadge: "Won't fit in one unit",
+  readyBadge: "Ready to plan",
+  emptyHint: "Set maximum runners to 1 or more to preview the planned layout.",
+} as const;
+
 export const activityLabels = {
   categories: {
     operation: "Runner action",
@@ -548,6 +565,7 @@ export function allDisplayedDashboardLabels(): string[] {
     poolSettingsLabels,
     resourceFieldLabels,
     remoteBuilderLabels,
+    packingPlanLabels,
     activityLabels,
     costsLabels,
     savingsLabels,

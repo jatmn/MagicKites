@@ -18,6 +18,7 @@ import {
   buildRemoteBuilderPayload, emptyRemoteBuilderDraft, remoteBuilderDraftFromConfig,
   RemoteBuilderFields, validateRemoteBuilderDraft, type RemoteBuilderDraft,
 } from "./remote-builder-fields.tsx";
+import { parseMaxRunnersPerPodText, RunnerPackingPreview } from "./runner-packing-preview.tsx";
 import { readResourceLimits, ResourceLimitFields, type LimitError } from "./runner-resource-fields.tsx";
 
 interface Configuration {
@@ -47,9 +48,14 @@ const fieldLabels: Record<string, string> = {
 function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
   poolId: string; session: EditorSession; onSaved: () => void; active: () => boolean; dismiss: () => void;
 }) {
-  const [loaded, setLoaded] = useState<{ configuration: Configuration; podCeiling: PodResourceCeiling }>();
+  const [loaded, setLoaded] = useState<{
+    configuration: Configuration;
+    podCeiling: PodResourceCeiling;
+    maxReplicasPerAppPerRegion?: number;
+  }>();
   const [maxRunners, setMaxRunners] = useState<number | null>(null);
   const [poolLimits, setPoolLimits] = useState<RunnerResourceLimits>({});
+  const [maxRunnersPerPodText, setMaxRunnersPerPodText] = useState("");
   const [extraContainers, setExtraContainers] = useState<PoolExtraContainer[]>([]);
   const [volumes, setVolumes] = useState<PoolVolume[]>([]);
   const [remoteBuilderDraft, setRemoteBuilderDraft] = useState<RemoteBuilderDraft>(() => emptyRemoteBuilderDraft());
@@ -75,6 +81,8 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
       if (!active()) return;
       setLoaded(data);
       setPoolLimits(data.configuration.runnerResources?.limits ?? {});
+      setMaxRunnersPerPodText(data.configuration.runnerResources?.maxRunnersPerPod !== undefined
+        ? String(data.configuration.runnerResources.maxRunnersPerPod) : "");
       setExtraContainers((data.configuration.extraContainers ?? []).map((entry) => ({
         ...entry,
         ...(entry.environmentKeys?.length ? { keepEnvironmentKeys: [...entry.environmentKeys] } : {}),
@@ -131,7 +139,15 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
           }
           return { slot, ...override };
         }).sort((a, b) => a.slot - b.slot);
-        const next = { limits, overrides };
+        const parsedGroupCap = parseMaxRunnersPerPodText(value("poolMaxRunnersPerPod"));
+        if (parsedGroupCap.error) {
+          throw Object.assign(new Error(parsedGroupCap.error), { field: "poolMaxRunnersPerPod" });
+        }
+        const next: PoolRunnerResources = {
+          limits,
+          overrides,
+          ...(parsedGroupCap.value !== undefined ? { maxRunnersPerPod: parsedGroupCap.value } : {}),
+        };
         const layoutIssues = validatePoolResources({
           runnerResources: next,
           extraContainers,
@@ -275,6 +291,19 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
         <p className="muted">Pick a runner size or enter custom limits. {resourceFieldLabels.leaveBlankMaxHint} Enter CPU alone to default memory to 4 GB per core.</p>
         <div className="form-grid"><ResourceLimitFields ceiling={loaded.podCeiling} limits={current.runnerResources?.limits}
           prefix="poolLimit" errors={errors} maxRunners={maxRunners} extraContainers={extraContainers} onLimitsChange={setPoolLimits} /></div>
+        <RunnerPackingPreview
+          runnerCount={maxRunners}
+          runnerLimits={poolLimits}
+          extraContainers={extraContainers}
+          region={current.region}
+          ceiling={loaded.podCeiling}
+          maxReplicasPerAppPerRegion={loaded.maxReplicasPerAppPerRegion}
+          maxRunnersPerPodText={maxRunnersPerPodText}
+          maxRunnersPerPodError={errors.poolMaxRunnersPerPod}
+          maxRunnersPerPodInputName="poolMaxRunnersPerPod"
+          disabled={pending}
+          onMaxRunnersPerPodChange={(next) => { markFormDirty(); setMaxRunnersPerPodText(next); }}
+        />
         <PoolLayoutFields
           ceiling={loaded.podCeiling}
           runnerLimits={poolLimits}

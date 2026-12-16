@@ -195,7 +195,8 @@ export function createStartingHandler(publicUrl: string) {
     const { pathname } = new URL(request.url);
     const isApi = pathname.startsWith("/v1/") || pathname.startsWith("/auth/") || pathname === "/readyz";
     if (isApi) {
-      const isFleet = pathname === "/v1/fleet" || pathname === "/v1/pools" || /^\/v1\/pools\/[^/]+$/.test(pathname);
+      const isFleet = pathname === "/v1/fleet" || pathname === "/v1/pools" ||
+        (pathname !== "/v1/pools/plan" && /^\/v1\/pools\/[^/]+$/.test(pathname));
       return Response.json(
         isFleet ? { error: "fleet-unavailable", reason: "starting" } : { error: "starting", reason: "starting" },
         { status: 503, headers: { ...baseHeaders, "Retry-After": "5" } },
@@ -306,7 +307,8 @@ export function createManagerApp(options: ManagerAppOptions) {
     url.search = incoming.search;
     const canonical = new Request(url, request);
     const path = url.pathname;
-    const isOperations = path.startsWith("/v1/setup/") || (path === "/v1/pools" && request.method === "POST") ||
+    const isOperations = path.startsWith("/v1/setup/") || path === "/v1/pools/plan" ||
+      (path === "/v1/pools" && request.method === "POST") ||
       /^\/v1\/pools\/[^/]+\/(?:configuration|power)$/.test(path) ||
       path === "/v1/fleet/operations" ||
       (request.method === "DELETE" && /^\/v1\/pools\/[^/]+$/.test(path)) ||

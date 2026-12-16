@@ -3,6 +3,27 @@ export interface RunnerResourceLimits {
   memoryMiB?: number;
 }
 
+/**
+ * Stored per-runner-row resource limits (`runners.resource_limits_json`),
+ * optionally carrying pod-packing metadata when provisioned as a packed
+ * multi-container or multi-replica app.
+ */
+export interface StoredRunnerLimits extends RunnerResourceLimits {
+  containersPerPod?: number;
+  replicas?: number;
+  packingAppIndex?: number;
+  packingRole?: "primary" | "remainder";
+}
+
+/** Total Buildkite runner agents represented by one stored runner app row. */
+export function runnerCapacityFromLimits(limits?: StoredRunnerLimits | null): number {
+  const containers = typeof limits?.containersPerPod === "number" && Number.isSafeInteger(limits.containersPerPod) && limits.containersPerPod >= 1
+    ? limits.containersPerPod : 1;
+  const replicas = typeof limits?.replicas === "number" && Number.isSafeInteger(limits.replicas) && limits.replicas >= 1
+    ? limits.replicas : 1;
+  return containers * replicas;
+}
+
 export interface RunnerResourceOverride extends RunnerResourceLimits {
   slot: number;
 }
@@ -10,6 +31,8 @@ export interface RunnerResourceOverride extends RunnerResourceLimits {
 export interface PoolRunnerResources {
   limits: RunnerResourceLimits;
   overrides: RunnerResourceOverride[];
+  /** Optional cap on how many runner containers are packed into one pod (>= 1). Defaults to full packing when omitted. */
+  maxRunnersPerPod?: number;
 }
 
 export interface ContainerReadinessProbe {
@@ -152,6 +175,10 @@ export const persistentVolumeMicrodollarsPerGbMonth = 100_000;
 export const persistentVolumeThroughputMBps = 10;
 export const maxExtraContainersPerApp = 4;
 export const maxRunnerSlot = 1_000;
+/** Default Bunny Magic Containers replica limit per app in a single region (overridable via config/provider limits). */
+export const defaultMaxReplicasPerAppPerRegion = 10;
+/** Default RAM headroom (2 GiB) reserved when packing multiple runners into one pod for OS + RAM-backed `/tmp`. */
+export const defaultMultiRunnerHeadroomMiB = 2_048;
 
 /**
  * Shared runner size presets aligned with GitHub-hosted Linux runner shapes.
@@ -606,6 +633,7 @@ export function parseStoredRunnerResources(raw: string): PoolRunnerResources {
   const parsed = JSON.parse(raw) as {
     limits?: Record<string, unknown>;
     overrides?: Array<Record<string, unknown>>;
+    maxRunnersPerPod?: unknown;
   };
   const pickLimits = (source: Record<string, unknown> | undefined): RunnerResourceLimits => {
     const out: RunnerResourceLimits = {};
@@ -619,9 +647,16 @@ export function parseStoredRunnerResources(raw: string): PoolRunnerResources {
         typeof entry === "object" && entry !== null && typeof entry.slot === "number")
       .map((entry) => ({ slot: entry.slot, ...pickLimits(entry) }))
     : [];
+  const maxRunnersPerPod = typeof parsed?.maxRunnersPerPod === "number" &&
+      Number.isSafeInteger(parsed.maxRunnersPerPod) &&
+      parsed.maxRunnersPerPod >= 1 &&
+      parsed.maxRunnersPerPod <= maxRunnerSlot
+    ? parsed.maxRunnersPerPod
+    : undefined;
   return {
     limits: pickLimits(parsed?.limits),
     overrides,
+    ...(maxRunnersPerPod !== undefined ? { maxRunnersPerPod } : {}),
   };
 }
 
@@ -976,6 +1011,16 @@ export function validatePoolResources(
     volumes: input.volumes,
   }, ceiling);
 
+  const maxRunnersPerPod = input.runnerResources?.maxRunnersPerPod;
+  if (maxRunnersPerPod !== undefined &&
+      (!Number.isSafeInteger(maxRunnersPerPod) || maxRunnersPerPod < 1 || maxRunnersPerPod > maxRunnerSlot)) {
+    issues.push({
+      field: "runnerResources.maxRunnersPerPod",
+      code: "invalid-max-runners-per-pod",
+      message: `Enter max runners per group as a whole number from 1 to ${maxRunnerSlot}.`,
+    });
+  }
+
   for (const override of input.runnerResources?.overrides ?? []) {
     const resolved = resolveRunnerLimits(input.runnerResources, override.slot);
     const overrideIssues = validatePodLayout({
@@ -1059,5 +1104,692 @@ export function computePodHeadroom(
     volumeMonthlyUsd: estimatePersistentVolumeMonthlyUsd(volumes),
     overLimit: issues.length > 0 || remainingCpuMillis < 0 || remainingMemoryMiB < 0,
     issues,
+  };
+}
+
+export interface PodPackingLimits {
+  /** Maximum CPU cores per pod (e.g. 8 on standard accounts, 1 on trial). */
+  maxPodCpuCores: number;
+  /** Maximum memory per pod in MiB (e.g. 32768 on standard accounts, 4096 on trial). */
+  maxPodMemoryMiB: number;
+  /** Maximum replicas per app in a single region (e.g. 10 on Bunny Magic Containers). */
+  maxReplicasPerAppPerRegion: number;
+}
+
+export interface RunnerPackingSidecar {
+  name?: string;
+  cpuMillis: number;
+  memoryMiB: number;
+}
+
+export interface PodPackingHeadroom {
+  cpuMillis?: number;
+  memoryMiB?: number;
+}
+
+export interface RunnerPackingInput {
+  /** Requested maximum number of runners (>= 0; 0 yields an empty plan). */
+  runnerCount: number;
+  /** Optional preset ID from RUNNER_SIZE_PRESETS (alternative to explicit CPU/memory). */
+  presetId?: RunnerPresetId;
+  /** Per-runner CPU in millicores. */
+  cpuMillis?: number;
+  /** Per-runner CPU in cores (alternative to cpuMillis). */
+  cpuCores?: number;
+  /** Per-runner memory in MiB. */
+  memoryMiB?: number;
+  /** Optional sidecar containers sharing the pod's CPU and memory (each gets its own 10 GiB disk). */
+  extraContainers?: readonly RunnerPackingSidecar[];
+  /** Optional target region code (e.g. "DE", "LA"). */
+  region?: string;
+  /** Optional cap on runner containers packed per pod (>= 1). Defaults to full packing when omitted. */
+  maxRunnersPerPod?: number;
+  /**
+   * Optional pod headroom (CPU/RAM reserved for pod overhead and RAM-backed `/tmp`).
+   * When omitted, single-runner pods may use the full pod limit while multi-runner pods
+   * reserve `defaultMultiRunnerHeadroomMiB` (2 GiB) of memory.
+   */
+  podHeadroom?: PodPackingHeadroom;
+  /** Provider/config pod and replica limits (never hard-coded inside the algorithm). */
+  limits?: PodPackingLimits;
+}
+
+export type RunnerPackingErrorCode =
+  | "invalid-runner-count"
+  | "invalid-runner-size"
+  | "invalid-max-runners-per-pod"
+  | "invalid-limits"
+  | "invalid-headroom"
+  | "invalid-sidecar"
+  | "size-exceeds-pod-limit";
+
+export interface RunnerPackingError {
+  ok: false;
+  code: RunnerPackingErrorCode;
+  message: string;
+  detail?: {
+    requiredCpuMillis?: number;
+    availableCpuMillis?: number;
+    requiredMemoryMiB?: number;
+    availableMemoryMiB?: number;
+  };
+}
+
+export interface PlannedRunnerApp {
+  /** 1-based app index within the plan. */
+  index: number;
+  /** "primary" for full-sized packed pods, "remainder" for the smaller tail app. */
+  role: "primary" | "remainder";
+  /** Number of Buildkite runner containers inside each pod of this app (1 agent per container). */
+  containersPerPod: number;
+  /** Number of extra sidecar containers inside each pod of this app. */
+  sidecarContainersPerPod: number;
+  /** Total containers inside each pod (`containersPerPod + sidecarContainersPerPod`). */
+  totalContainersPerPod: number;
+  /** Maximum pod replicas for this app in the target region (1..limits.maxReplicasPerAppPerRegion). */
+  replicas: number;
+  /** Maximum runners provided by this app (`containersPerPod * replicas`). */
+  runners: number;
+  /** Scaling step when adding or removing one pod replica of this app. */
+  scaleStep: number;
+  /** Total allocated CPU cores per pod (runners + sidecars). */
+  podCpuCores: number;
+  /** Total allocated memory per pod in MiB (runners + sidecars). */
+  podMemoryMiB: number;
+  /** Total maximum CPU cores across all replicas of this app. */
+  totalCpuCores: number;
+  /** Total maximum memory in MiB across all replicas of this app. */
+  totalMemoryMiB: number;
+  /** Fixed ephemeral disk per container in GiB (10 GiB on Bunny Magic Containers). */
+  diskGiBPerContainer: number;
+}
+
+export interface RunnerPackingPlan {
+  ok: true;
+  region: string | null;
+  requestedRunners: number;
+  runnerCpuMillis: number;
+  runnerMemoryMiB: number;
+  sidecarCount: number;
+  sidecarCpuMillis: number;
+  sidecarMemoryMiB: number;
+  /** Maximum runners that fit in one pod before applying `maxRunnersPerPod`. */
+  maxFitPerPod: number;
+  /** Effective cap on runners per pod after applying `maxRunnersPerPod` (when set). */
+  effectiveMaxRunnersPerPod: number;
+  /** Primary pod runner count (0 when requestedRunners === 0). */
+  runnersPerPod: number;
+  /** Remainder pod runner count (0 when requestedRunners divides evenly). */
+  remainderRunners: number;
+  /** Planned apps forming the pool's maximum layout. */
+  apps: PlannedRunnerApp[];
+  totalApps: number;
+  totalPods: number;
+  totalRunners: number;
+  totalCpuCores: number;
+  totalMemoryMiB: number;
+  diskGiBPerContainer: number;
+  headroomUsed: { cpuMillis: number; memoryMiB: number };
+  limitsUsed: PodPackingLimits;
+}
+
+export type RunnerPackingResult = RunnerPackingPlan | RunnerPackingError;
+
+export function podPackingLimitsFromCeiling(
+  ceiling: PodResourceCeiling = defaultPodResourceCeiling,
+  maxReplicasPerAppPerRegion = defaultMaxReplicasPerAppPerRegion,
+): PodPackingLimits {
+  return {
+    maxPodCpuCores: ceiling.cpuMillis / 1_000,
+    maxPodMemoryMiB: Math.floor(ceiling.memoryBytes / bytesPerMiB),
+    maxReplicasPerAppPerRegion,
+  };
+}
+
+function roundCpuCoresFromMillis(millis: number): number {
+  return Math.round(millis) / 1_000;
+}
+
+/**
+ * Plan the Bunny apps, runner containers per pod, and replicas per app for a
+ * requested maximum runner count and per-runner size.
+ *
+ * Placement rules:
+ * - One Buildkite agent per runner container (each gets its own 10 GiB disk).
+ * - Runner containers and sidecars in one pod share the pod's CPU and memory
+ *   minus configured headroom.
+ * - Replicas copy the whole pod up to `limits.maxReplicasPerAppPerRegion`.
+ * - Prefer fewest apps: pack identical full pods up to `effectiveMaxRunnersPerPod`,
+ *   split full pods across apps at the replica limit, and add at most one smaller
+ *   remainder app when `runnerCount % runnersPerPod > 0`.
+ */
+export function planRunnerPacking(input: RunnerPackingInput): RunnerPackingResult {
+  const limits: PodPackingLimits = input.limits ?? podPackingLimitsFromCeiling();
+  if (
+    !Number.isFinite(limits.maxPodCpuCores) || limits.maxPodCpuCores <= 0 ||
+    !Number.isFinite(limits.maxPodMemoryMiB) || limits.maxPodMemoryMiB < 1 ||
+    !Number.isSafeInteger(limits.maxReplicasPerAppPerRegion) || limits.maxReplicasPerAppPerRegion < 1
+  ) {
+    return {
+      ok: false,
+      code: "invalid-limits",
+      message: "Per-unit CPU, memory, and replica limits must be positive numbers.",
+    };
+  }
+
+  const maxPodCpuMillis = Math.floor(limits.maxPodCpuCores * 1_000);
+  const maxPodMemoryMiB = Math.floor(limits.maxPodMemoryMiB);
+  if (maxPodCpuMillis < 1 || maxPodMemoryMiB < 1) {
+    return {
+      ok: false,
+      code: "invalid-limits",
+      message: "Per-unit CPU and memory limits must be positive.",
+    };
+  }
+
+  if (!Number.isSafeInteger(input.runnerCount) || input.runnerCount < 0) {
+    return {
+      ok: false,
+      code: "invalid-runner-count",
+      message: "Requested runner count must be a whole number of 0 or more.",
+    };
+  }
+
+  if (input.maxRunnersPerPod !== undefined &&
+      (!Number.isSafeInteger(input.maxRunnersPerPod) || input.maxRunnersPerPod < 1)) {
+    return {
+      ok: false,
+      code: "invalid-max-runners-per-pod",
+      message: "Max runners per group must be a whole number of at least 1.",
+    };
+  }
+
+  const extraContainers = input.extraContainers ?? [];
+  let sidecarCpuMillis = 0;
+  let sidecarMemoryMiB = 0;
+  for (const sidecar of extraContainers) {
+    if (!Number.isFinite(sidecar.cpuMillis) || sidecar.cpuMillis < 1 ||
+        !Number.isFinite(sidecar.memoryMiB) || sidecar.memoryMiB < 1) {
+      return {
+        ok: false,
+        code: "invalid-sidecar",
+        message: `Extra service${sidecar.name ? ` "${sidecar.name}"` : ""} must have positive CPU and memory shares.`,
+      };
+    }
+    sidecarCpuMillis += Math.round(sidecar.cpuMillis);
+    sidecarMemoryMiB += Math.round(sidecar.memoryMiB);
+  }
+
+  let explicitHeadroom: { cpuMillis: number; memoryMiB: number } | null = null;
+  if (input.podHeadroom !== undefined) {
+    const cpu = input.podHeadroom.cpuMillis ?? 0;
+    const mem = input.podHeadroom.memoryMiB ?? 0;
+    if (!Number.isFinite(cpu) || cpu < 0 || !Number.isFinite(mem) || mem < 0) {
+      return {
+        ok: false,
+        code: "invalid-headroom",
+        message: "Reserved CPU and memory buffer must be 0 or greater.",
+      };
+    }
+    explicitHeadroom = { cpuMillis: Math.round(cpu), memoryMiB: Math.round(mem) };
+  }
+
+  let preset: RunnerPresetDefinition | undefined;
+  if (input.presetId !== undefined) {
+    preset = RUNNER_SIZE_PRESETS.find((entry) => entry.id === input.presetId);
+    if (!preset) {
+      return {
+        ok: false,
+        code: "invalid-runner-size",
+        message: `Unrecognized runner size preset "${String(input.presetId)}".`,
+      };
+    }
+  }
+
+  const hasExplicitCpu = input.cpuMillis !== undefined || input.cpuCores !== undefined;
+  const hasExplicitMemory = input.memoryMiB !== undefined;
+
+  let runnerMemoryMiB: number | undefined;
+  if (input.memoryMiB !== undefined) {
+    if (!Number.isFinite(input.memoryMiB) || input.memoryMiB < 1) {
+      return { ok: false, code: "invalid-runner-size", message: "Runner memory must be a positive number." };
+    }
+    runnerMemoryMiB = Math.round(input.memoryMiB);
+  } else if (preset) {
+    runnerMemoryMiB = preset.memoryMiB;
+  }
+
+  let runnerCpuMillis: number;
+  if (input.cpuMillis !== undefined) {
+    if (!Number.isFinite(input.cpuMillis) || input.cpuMillis < 1) {
+      return { ok: false, code: "invalid-runner-size", message: "Runner CPU must be a positive number." };
+    }
+    runnerCpuMillis = Math.round(input.cpuMillis);
+  } else if (input.cpuCores !== undefined) {
+    if (!Number.isFinite(input.cpuCores) || input.cpuCores <= 0 || Math.round(input.cpuCores * 1_000) < 1) {
+      return { ok: false, code: "invalid-runner-size", message: "Runner CPU must be a positive number." };
+    }
+    runnerCpuMillis = Math.round(input.cpuCores * 1_000);
+  } else if (preset) {
+    runnerCpuMillis = preset.cpuMillis;
+  } else if (hasExplicitMemory && runnerMemoryMiB !== undefined) {
+    // Memory-only sizing: derive proportional CPU using the standard 4 GiB / vCPU ratio.
+    const derivedCores = Math.max(0.25, Math.min(limits.maxPodCpuCores, runnerMemoryMiB / 4_096));
+    runnerCpuMillis = Math.max(1, Math.round(derivedCores * 1_000));
+  } else {
+    runnerCpuMillis = Math.max(1, maxPodCpuMillis - sidecarCpuMillis - (explicitHeadroom?.cpuMillis ?? 0));
+  }
+
+  if (runnerMemoryMiB === undefined) {
+    if (hasExplicitCpu) {
+      // CPU-only sizing: derive proportional memory using the standard 4 GiB / vCPU ratio.
+      runnerMemoryMiB = Math.max(1, Math.min(maxPodMemoryMiB, Math.round((runnerCpuMillis / 1_000) * 4_096)));
+    } else {
+      runnerMemoryMiB = Math.max(1, maxPodMemoryMiB - sidecarMemoryMiB - (explicitHeadroom?.memoryMiB ?? 0));
+    }
+  }
+
+  const rawAvailCpuMillis = maxPodCpuMillis - sidecarCpuMillis;
+  const rawAvailMemoryMiB = maxPodMemoryMiB - sidecarMemoryMiB;
+
+  let maxFitPerPod: number;
+  let headroomUsed: { cpuMillis: number; memoryMiB: number };
+
+  if (explicitHeadroom !== null) {
+    const availCpuMillis = rawAvailCpuMillis - explicitHeadroom.cpuMillis;
+    const availMemoryMiB = rawAvailMemoryMiB - explicitHeadroom.memoryMiB;
+    if (availCpuMillis < runnerCpuMillis || availMemoryMiB < runnerMemoryMiB) {
+      const reqCpu = runnerCpuMillis + sidecarCpuMillis + explicitHeadroom.cpuMillis;
+      const reqMem = runnerMemoryMiB + sidecarMemoryMiB + explicitHeadroom.memoryMiB;
+      return {
+        ok: false,
+        code: "size-exceeds-pod-limit",
+        message: `One runner${extraContainers.length ? " plus extra services" : ""} (${formatCores(reqCpu / 1_000)} / ${formatMemoryMiB(reqMem)}) exceeds the per-unit limit (${formatCores(maxPodCpuMillis / 1_000)} / ${formatMemoryMiB(maxPodMemoryMiB)}).`,
+        detail: {
+          requiredCpuMillis: runnerCpuMillis,
+          availableCpuMillis: Math.max(0, availCpuMillis),
+          requiredMemoryMiB: runnerMemoryMiB,
+          availableMemoryMiB: Math.max(0, availMemoryMiB),
+        },
+      };
+    }
+    maxFitPerPod = Math.min(
+      Math.floor(availCpuMillis / runnerCpuMillis),
+      Math.floor(availMemoryMiB / runnerMemoryMiB),
+    );
+    headroomUsed = explicitHeadroom;
+  } else {
+    if (rawAvailCpuMillis < runnerCpuMillis || rawAvailMemoryMiB < runnerMemoryMiB) {
+      const reqCpu = runnerCpuMillis + sidecarCpuMillis;
+      const reqMem = runnerMemoryMiB + sidecarMemoryMiB;
+      return {
+        ok: false,
+        code: "size-exceeds-pod-limit",
+        message: `One runner${extraContainers.length ? " plus extra services" : ""} (${formatCores(reqCpu / 1_000)} / ${formatMemoryMiB(reqMem)}) exceeds the per-unit limit (${formatCores(maxPodCpuMillis / 1_000)} / ${formatMemoryMiB(maxPodMemoryMiB)}).`,
+        detail: {
+          requiredCpuMillis: runnerCpuMillis,
+          availableCpuMillis: Math.max(0, rawAvailCpuMillis),
+          requiredMemoryMiB: runnerMemoryMiB,
+          availableMemoryMiB: Math.max(0, rawAvailMemoryMiB),
+        },
+      };
+    }
+    const rawFit = Math.min(
+      Math.floor(rawAvailCpuMillis / runnerCpuMillis),
+      Math.floor(rawAvailMemoryMiB / runnerMemoryMiB),
+    );
+    if (rawFit <= 1) {
+      maxFitPerPod = 1;
+      headroomUsed = { cpuMillis: 0, memoryMiB: 0 };
+    } else {
+      const bufferMiB = maxPodMemoryMiB > defaultMultiRunnerHeadroomMiB ? defaultMultiRunnerHeadroomMiB : 0;
+      const bufferedAvailMem = rawAvailMemoryMiB - bufferMiB;
+      const bufferedFit = bufferedAvailMem >= runnerMemoryMiB
+        ? Math.min(Math.floor(rawAvailCpuMillis / runnerCpuMillis), Math.floor(bufferedAvailMem / runnerMemoryMiB))
+        : 1;
+      maxFitPerPod = Math.max(1, bufferedFit);
+      headroomUsed = maxFitPerPod > 1 ? { cpuMillis: 0, memoryMiB: bufferMiB } : { cpuMillis: 0, memoryMiB: 0 };
+    }
+  }
+
+  const effectiveMaxRunnersPerPod = input.maxRunnersPerPod !== undefined
+    ? Math.min(maxFitPerPod, input.maxRunnersPerPod)
+    : maxFitPerPod;
+
+  const region = input.region?.trim() ? input.region.trim() : null;
+  const limitsUsed: PodPackingLimits = {
+    maxPodCpuCores: roundCpuCoresFromMillis(maxPodCpuMillis),
+    maxPodMemoryMiB,
+    maxReplicasPerAppPerRegion: limits.maxReplicasPerAppPerRegion,
+  };
+
+  if (input.runnerCount === 0) {
+    return {
+      ok: true,
+      region,
+      requestedRunners: 0,
+      runnerCpuMillis,
+      runnerMemoryMiB,
+      sidecarCount: extraContainers.length,
+      sidecarCpuMillis,
+      sidecarMemoryMiB,
+      maxFitPerPod,
+      effectiveMaxRunnersPerPod,
+      runnersPerPod: 0,
+      remainderRunners: 0,
+      apps: [],
+      totalApps: 0,
+      totalPods: 0,
+      totalRunners: 0,
+      totalCpuCores: 0,
+      totalMemoryMiB: 0,
+      diskGiBPerContainer: ephemeralStorageLimitGiB,
+      headroomUsed,
+      limitsUsed,
+    };
+  }
+
+  const runnersPerPod = Math.min(input.runnerCount, effectiveMaxRunnersPerPod);
+  const fullPods = Math.floor(input.runnerCount / runnersPerPod);
+  const remainderRunners = input.runnerCount % runnersPerPod;
+  const apps: PlannedRunnerApp[] = [];
+
+  const pushApp = (role: "primary" | "remainder", containersPerPod: number, replicas: number) => {
+    const podCpuMillis = containersPerPod * runnerCpuMillis + sidecarCpuMillis;
+    const podMemoryMiB = containersPerPod * runnerMemoryMiB + sidecarMemoryMiB;
+    const runners = containersPerPod * replicas;
+    apps.push({
+      index: apps.length + 1,
+      role,
+      containersPerPod,
+      sidecarContainersPerPod: extraContainers.length,
+      totalContainersPerPod: containersPerPod + extraContainers.length,
+      replicas,
+      runners,
+      scaleStep: containersPerPod,
+      podCpuCores: roundCpuCoresFromMillis(podCpuMillis),
+      podMemoryMiB,
+      totalCpuCores: roundCpuCoresFromMillis(podCpuMillis * replicas),
+      totalMemoryMiB: podMemoryMiB * replicas,
+      diskGiBPerContainer: ephemeralStorageLimitGiB,
+    });
+  };
+
+  let remainingFullPods = fullPods;
+  while (remainingFullPods > 0) {
+    const replicas = Math.min(remainingFullPods, limits.maxReplicasPerAppPerRegion);
+    pushApp("primary", runnersPerPod, replicas);
+    remainingFullPods -= replicas;
+  }
+
+  if (remainderRunners > 0) {
+    pushApp("remainder", remainderRunners, 1);
+  }
+
+  const totalPods = apps.reduce((sum, app) => sum + app.replicas, 0);
+  const totalRunners = apps.reduce((sum, app) => sum + app.runners, 0);
+  const totalCpuMillis = apps.reduce((sum, app) => sum + Math.round(app.totalCpuCores * 1_000), 0);
+  const totalMemoryMiB = apps.reduce((sum, app) => sum + app.totalMemoryMiB, 0);
+
+  return {
+    ok: true,
+    region,
+    requestedRunners: input.runnerCount,
+    runnerCpuMillis,
+    runnerMemoryMiB,
+    sidecarCount: extraContainers.length,
+    sidecarCpuMillis,
+    sidecarMemoryMiB,
+    maxFitPerPod,
+    effectiveMaxRunnersPerPod,
+    runnersPerPod,
+    remainderRunners,
+    apps,
+    totalApps: apps.length,
+    totalPods,
+    totalRunners,
+    totalCpuCores: roundCpuCoresFromMillis(totalCpuMillis),
+    totalMemoryMiB,
+    diskGiBPerContainer: ephemeralStorageLimitGiB,
+    headroomUsed,
+    limitsUsed,
+  };
+}
+
+export interface RunningPodContainerState {
+  runnerId: string;
+  busy: boolean;
+  /** Optional timestamp (ms) when this runner became idle (for longest-idle pod selection). */
+  idleSince?: number | null;
+}
+
+export interface RunningPodState {
+  /** Stable identifier for this running pod / replica. */
+  podId: string;
+  /** 1-based planned app index matching `PlannedRunnerApp.index`. */
+  appIndex: number;
+  /** "primary" or "remainder" matching `PlannedRunnerApp.role`. */
+  role: "primary" | "remainder";
+  /** Runner containers currently hosted inside this pod. */
+  containers: readonly RunningPodContainerState[];
+}
+
+export interface PodScaleUpAction {
+  appIndex: number;
+  role: "primary" | "remainder";
+  addReplicas: number;
+  runnersAdded: number;
+}
+
+export interface PodScaleDownAction {
+  podId: string;
+  appIndex: number;
+  role: "primary" | "remainder";
+  runnersRemoved: number;
+}
+
+export interface PodScalingDecision {
+  direction: "up" | "down" | "steady";
+  /** Desired runner count clamped to `[0, plan.totalRunners]`. */
+  desiredRunners: number;
+  /** Current total running runner containers across all active pods. */
+  currentRunners: number;
+  /** Resulting total runners after applying whole-pod actions. */
+  targetRunners: number;
+  /** Whole-pod replica additions (empty unless direction === "up"). */
+  scaleUp: PodScaleUpAction[];
+  /** Whole-pod removals in priority order (empty unless direction === "down"). */
+  scaleDown: PodScaleDownAction[];
+  /** Count of running pods blocked from removal because at least one sibling runner is busy. */
+  blockedByBusySibling: number;
+}
+
+/** A pod is eligible for spin-down ONLY when every runner container inside it is idle. */
+export function isPodIdle(pod: RunningPodState): boolean {
+  return pod.containers.length > 0 && pod.containers.every((container) => !container.busy);
+}
+
+/**
+ * Select whole pods (replicas) to spin up to cover `desiredRunners` up to `plan.totalRunners`.
+ * Prefers the smaller remainder app first for small queues (when the remainder pod covers
+ * the remaining deficit), and fills up with primary pods up to each app's planned replica limit.
+ */
+export function selectPodsToScaleUp(
+  plan: RunnerPackingPlan,
+  runningPods: readonly RunningPodState[],
+  desiredRunners: number,
+): PodScaleUpAction[] {
+  const clampedDesired = Math.max(0, Math.min(Math.floor(desiredRunners), plan.totalRunners));
+  const currentRunners = runningPods.reduce((sum, pod) => sum + pod.containers.length, 0);
+  let deficit = clampedDesired - currentRunners;
+  if (deficit <= 0 || plan.apps.length === 0) return [];
+
+  const activeByApp = new Map<number, number>();
+  for (const pod of runningPods) {
+    activeByApp.set(pod.appIndex, (activeByApp.get(pod.appIndex) ?? 0) + 1);
+  }
+  const remainingByApp = new Map<number, number>();
+  for (const app of plan.apps) {
+    remainingByApp.set(app.index, Math.max(0, app.replicas - (activeByApp.get(app.index) ?? 0)));
+  }
+
+  const remainderApps = plan.apps.filter((app) => app.role === "remainder");
+  const primaryApps = plan.apps.filter((app) => app.role === "primary");
+  const additions = new Map<number, PodScaleUpAction>();
+
+  const recordAdd = (app: PlannedRunnerApp) => {
+    const left = remainingByApp.get(app.index) ?? 0;
+    if (left <= 0) return false;
+    remainingByApp.set(app.index, left - 1);
+    const existing = additions.get(app.index);
+    if (existing) {
+      existing.addReplicas += 1;
+      existing.runnersAdded += app.containersPerPod;
+    } else {
+      additions.set(app.index, {
+        appIndex: app.index,
+        role: app.role,
+        addReplicas: 1,
+        runnersAdded: app.containersPerPod,
+      });
+    }
+    deficit -= app.containersPerPod;
+    return true;
+  };
+
+  while (deficit > 0) {
+    // Remainder-first-up for small queues or when the remainder pod finishes the remaining deficit.
+    const fittingRemainder = remainderApps.find(
+      (app) => (remainingByApp.get(app.index) ?? 0) > 0 && app.containersPerPod >= deficit,
+    );
+    if (fittingRemainder && recordAdd(fittingRemainder)) continue;
+
+    const nextPrimary = primaryApps.find((app) => (remainingByApp.get(app.index) ?? 0) > 0);
+    if (nextPrimary && recordAdd(nextPrimary)) continue;
+
+    const anyRemainder = remainderApps.find((app) => (remainingByApp.get(app.index) ?? 0) > 0);
+    if (anyRemainder && recordAdd(anyRemainder)) continue;
+
+    break;
+  }
+
+  return [...additions.values()];
+}
+
+function podIdleTimestamp(pod: RunningPodState): number {
+  let latest = -Infinity;
+  for (const container of pod.containers) {
+    if (typeof container.idleSince === "number" && Number.isFinite(container.idleSince)) {
+      if (container.idleSince > latest) latest = container.idleSince;
+    } else {
+      return Infinity;
+    }
+  }
+  return latest;
+}
+
+/**
+ * Select whole idle pods to spin down toward `desiredRunners`.
+ * - Never selects a pod with any busy runner container (busy sibling keeps the whole pod running).
+ * - Removes primary pods BEFORE removing the smaller remainder pod (remainder scales last down to 0).
+ */
+export function selectPodsToScaleDown(
+  plan: RunnerPackingPlan,
+  runningPods: readonly RunningPodState[],
+  desiredRunners: number,
+): { scaleDown: PodScaleDownAction[]; blockedByBusySibling: number } {
+  const clampedDesired = Math.max(0, Math.min(Math.floor(desiredRunners), plan.totalRunners));
+  const currentRunners = runningPods.reduce((sum, pod) => sum + pod.containers.length, 0);
+  if (clampedDesired >= currentRunners) {
+    return { scaleDown: [], blockedByBusySibling: 0 };
+  }
+
+  const idlePods: RunningPodState[] = [];
+  let busyPodCount = 0;
+  for (const pod of runningPods) {
+    if (isPodIdle(pod)) idlePods.push(pod);
+    else if (pod.containers.length > 0) busyPodCount += 1;
+  }
+
+  // Primary pods first (higher appIndex first), remainder pod last, longest-idle first within role.
+  idlePods.sort((a, b) => {
+    if (a.role !== b.role) return a.role === "primary" ? -1 : 1;
+    if (a.appIndex !== b.appIndex) return b.appIndex - a.appIndex;
+    const aIdle = podIdleTimestamp(a);
+    const bIdle = podIdleTimestamp(b);
+    if (aIdle !== bIdle) return aIdle - bIdle;
+    return a.podId.localeCompare(b.podId);
+  });
+
+  const scaleDown: PodScaleDownAction[] = [];
+  let remainingRunners = currentRunners;
+  for (const pod of idlePods) {
+    if (remainingRunners <= clampedDesired) break;
+    if (remainingRunners - pod.containers.length >= clampedDesired) {
+      scaleDown.push({
+        podId: pod.podId,
+        appIndex: pod.appIndex,
+        role: pod.role,
+        runnersRemoved: pod.containers.length,
+      });
+      remainingRunners -= pod.containers.length;
+    }
+  }
+
+  return {
+    scaleDown,
+    blockedByBusySibling: remainingRunners > clampedDesired ? busyPodCount : 0,
+  };
+}
+
+/**
+ * Compute whole-pod spin-up or spin-down scaling actions for a packed pool.
+ * Supports scale-to-zero and scaling back up cleanly while honoring pod-level
+ * busy-sibling safety and remainder-first-up / remainder-last-down priority.
+ */
+export function planPodScaling(
+  plan: RunnerPackingPlan,
+  runningPods: readonly RunningPodState[],
+  desiredRunners: number,
+): PodScalingDecision {
+  const clampedDesired = Math.max(0, Math.min(Math.floor(desiredRunners), plan.totalRunners));
+  const currentRunners = runningPods.reduce((sum, pod) => sum + pod.containers.length, 0);
+
+  if (clampedDesired > currentRunners) {
+    const scaleUp = selectPodsToScaleUp(plan, runningPods, clampedDesired);
+    const added = scaleUp.reduce((sum, action) => sum + action.runnersAdded, 0);
+    return {
+      direction: added > 0 ? "up" : "steady",
+      desiredRunners: clampedDesired,
+      currentRunners,
+      targetRunners: currentRunners + added,
+      scaleUp,
+      scaleDown: [],
+      blockedByBusySibling: 0,
+    };
+  }
+
+  if (clampedDesired < currentRunners) {
+    const { scaleDown, blockedByBusySibling } = selectPodsToScaleDown(plan, runningPods, clampedDesired);
+    const removed = scaleDown.reduce((sum, action) => sum + action.runnersRemoved, 0);
+    return {
+      direction: removed > 0 ? "down" : "steady",
+      desiredRunners: clampedDesired,
+      currentRunners,
+      targetRunners: currentRunners - removed,
+      scaleUp: [],
+      scaleDown,
+      blockedByBusySibling,
+    };
+  }
+
+  return {
+    direction: "steady",
+    desiredRunners: clampedDesired,
+    currentRunners,
+    targetRunners: currentRunners,
+    scaleUp: [],
+    scaleDown: [],
+    blockedByBusySibling: 0,
   };
 }

@@ -9,9 +9,11 @@ import { ProviderError, ProviderWriteError } from "../../../packages/providers/h
 import type { AgentTokenPreflight, BuildkitePoolQueue, BuildkiteReadClient, BuildkiteWriteClient } from "../../../packages/providers/buildkite.ts";
 import type { BunnyClient, BunnyPermissionsReport } from "../../../packages/providers/bunny.ts";
 import {
-  isRemoteBuilderEmpty, minimumPodResourceCeiling, invalidRunnerLimit, maxRunnerSlot, validatePoolResources, validateRemoteBuilder,
-  type ContainerReadinessProbe, type PodResourceCeiling, type PoolExtraContainer, type PoolRemoteBuilder, type PoolRunnerResources,
-  type PoolVolume, type PoolVolumeMount, type RunnerResourceLimits,
+  defaultMaxReplicasPerAppPerRegion, isRemoteBuilderEmpty, minimumPodResourceCeiling, invalidRunnerLimit, maxRunnerSlot,
+  planRunnerPacking, podPackingLimitsFromCeiling, validatePoolResources, validateRemoteBuilder,
+  type ContainerReadinessProbe, type PodPackingHeadroom, type PodResourceCeiling, type PoolExtraContainer,
+  type PoolRemoteBuilder, type PoolRunnerResources, type PoolVolume, type PoolVolumeMount, type RunnerPackingSidecar,
+  type RunnerPresetId, type RunnerResourceLimits,
 } from "../../../packages/control/store/runner-resources.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
 import type { OperationSubmission, OperationSubmissionResult, PoolRecord } from "../../../packages/control/store/contracts.ts";
@@ -52,6 +54,7 @@ export interface OperationRoutesOptions {
     Pick<BunnyClient, "listRegistries" | "listRegions" | "listImageRepositories" | "listImageTags" | "resolveImageDigest"> &
     Pick<BuildkiteWriteClient, "createQueueAgentToken">> & { releaseRegistryId?: string };
   readPodCeiling?(): Promise<PodResourceCeiling>;
+  maxReplicasPerAppPerRegion?: number;
   readBunnyPermissions?(options: { refresh: boolean; signal: AbortSignal }): Promise<BunnyPermissionsReport | null>;
   listApps(signal?: AbortSignal): Promise<readonly { name: string }[]>;
   poolSaveBudgetMs?: number;
@@ -178,7 +181,19 @@ function parseRunnerResources(input: unknown, ceiling: PodResourceCeiling): Pool
     if (Object.keys(values).length === 0) throw new RequestError(400, "invalid-field", `${field}.overrides`);
     return { slot, ...values };
   });
-  return { limits: defaults, overrides: overrides.sort((a, b) => a.slot - b.slot) };
+  let maxRunnersPerPod: number | undefined;
+  if (Object.hasOwn(config, "maxRunnersPerPod") && config.maxRunnersPerPod !== undefined && config.maxRunnersPerPod !== null) {
+    const value = config.maxRunnersPerPod;
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > maxRunnerSlot) {
+      throw new RequestError(400, "invalid-field", `${field}.maxRunnersPerPod`);
+    }
+    maxRunnersPerPod = value;
+  }
+  return {
+    limits: defaults,
+    overrides: overrides.sort((a, b) => a.slot - b.slot),
+    ...(maxRunnersPerPod !== undefined ? { maxRunnersPerPod } : {}),
+  };
 }
 
 function parseVolumes(input: unknown): PoolVolume[] {
@@ -387,6 +402,7 @@ function parseAction(body: Record<string, unknown>): Action {
 export function createOperationRoutes(options: OperationRoutesOptions) {
   const now = options.now ?? Date.now;
   const readPodCeiling = options.readPodCeiling ?? (async () => minimumPodResourceCeiling);
+  const maxReplicasPerAppPerRegion = options.maxReplicasPerAppPerRegion ?? defaultMaxReplicasPerAppPerRegion;
   // The editor gives the request nine seconds. Leave time for the guarded save and response.
   const poolSaveBudgetMs = options.poolSaveBudgetMs ?? 7_000;
 
@@ -611,6 +627,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
           registries,
           regions,
           podCeiling,
+          maxReplicasPerAppPerRegion,
           releaseRegistryId: setup?.releaseRegistryId ?? null,
           canGenerateAgentToken: options.writesEnabled && setup?.createQueueAgentToken !== undefined,
         });
@@ -810,7 +827,9 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     if (!options.grants.allows(user.githubUserId, "view-status", { kind: "pool", poolId })) throw new RequestError(404, "not-found");
     if (request.method === "GET") {
       const configuration = await readPoolConfiguration(options.store, poolId);
-      return configuration ? reply({ configuration, podCeiling: await readPodCeiling() }) : reply({ error: "not-found" }, 404);
+      return configuration
+        ? reply({ configuration, podCeiling: await readPodCeiling(), maxReplicasPerAppPerRegion })
+        : reply({ error: "not-found" }, 404);
     }
     if (request.method !== "PUT") throw new RequestError(405, "method-not-allowed");
     const body = await readJson(request);
@@ -905,7 +924,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       (pattern) => verifyNamePattern(pattern, deadline, request.signal));
     if (result === "saved") {
       const [configuration, podCeiling] = await Promise.all([readPoolConfiguration(options.store, poolId), readPodCeiling()]);
-      return reply({ configuration, podCeiling, agentTokenPreflight });
+      return reply({ configuration, podCeiling, maxReplicasPerAppPerRegion, agentTokenPreflight });
     }
     if (result === "queue-in-use") {
       throw new RequestError(422, result, "queueId", "Queue scaling requires a dedicated queue. Choose a different queue.");
@@ -1028,11 +1047,97 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     return reply({ operation: view });
   }
 
+  async function planPoolRoute(request: Request): Promise<Response> {
+    if (request.method !== "POST") throw new RequestError(405, "method-not-allowed");
+    const user = await principal(request);
+    if (!options.grants.summarize(user.githubUserId)) throw new RequestError(403, "forbidden");
+    const body = await readJson(request);
+    const runnerCount = count(body, "runnerCount", 0, maxRunnerSlot);
+    let presetId: RunnerPresetId | undefined;
+    if (Object.hasOwn(body, "presetId") && body.presetId !== undefined && body.presetId !== null) {
+      if (typeof body.presetId !== "string") throw new RequestError(400, "invalid-field", "presetId");
+      presetId = body.presetId as RunnerPresetId;
+    }
+    let cpuMillis: number | undefined;
+    if (Object.hasOwn(body, "cpuMillis") && body.cpuMillis !== undefined && body.cpuMillis !== null) {
+      if (typeof body.cpuMillis !== "number") throw new RequestError(400, "invalid-field", "cpuMillis");
+      cpuMillis = body.cpuMillis;
+    }
+    let cpuCores: number | undefined;
+    if (Object.hasOwn(body, "cpuCores") && body.cpuCores !== undefined && body.cpuCores !== null) {
+      if (typeof body.cpuCores !== "number") throw new RequestError(400, "invalid-field", "cpuCores");
+      cpuCores = body.cpuCores;
+    }
+    let memoryMiB: number | undefined;
+    if (Object.hasOwn(body, "memoryMiB") && body.memoryMiB !== undefined && body.memoryMiB !== null) {
+      if (typeof body.memoryMiB !== "number") throw new RequestError(400, "invalid-field", "memoryMiB");
+      memoryMiB = body.memoryMiB;
+    }
+    let maxRunnersPerPod: number | undefined;
+    if (Object.hasOwn(body, "maxRunnersPerPod") && body.maxRunnersPerPod !== undefined && body.maxRunnersPerPod !== null) {
+      maxRunnersPerPod = count(body, "maxRunnersPerPod", 1, maxRunnerSlot);
+    }
+    let region: string | undefined;
+    if (Object.hasOwn(body, "region") && body.region !== undefined && body.region !== null && body.region !== "") {
+      region = textField(body, "region", regionPattern, 32);
+    }
+    let extraContainers: RunnerPackingSidecar[] | undefined;
+    if (Object.hasOwn(body, "extraContainers") && body.extraContainers !== undefined && body.extraContainers !== null) {
+      if (!Array.isArray(body.extraContainers)) throw new RequestError(400, "invalid-field", "extraContainers");
+      extraContainers = body.extraContainers.map((raw, index) => {
+        const item = object(raw);
+        if (typeof item.cpuMillis !== "number") throw new RequestError(400, "invalid-field", `extraContainers[${index}].cpuMillis`);
+        if (typeof item.memoryMiB !== "number") throw new RequestError(400, "invalid-field", `extraContainers[${index}].memoryMiB`);
+        const name = typeof item.name === "string" ? item.name.trim() : undefined;
+        return { ...(name ? { name } : {}), cpuMillis: item.cpuMillis, memoryMiB: item.memoryMiB };
+      });
+    }
+    let podHeadroom: PodPackingHeadroom | undefined;
+    if (Object.hasOwn(body, "podHeadroom") && body.podHeadroom !== undefined && body.podHeadroom !== null) {
+      const hr = object(body.podHeadroom);
+      if (hr.cpuMillis !== undefined && typeof hr.cpuMillis !== "number") {
+        throw new RequestError(400, "invalid-field", "podHeadroom.cpuMillis");
+      }
+      if (hr.memoryMiB !== undefined && typeof hr.memoryMiB !== "number") {
+        throw new RequestError(400, "invalid-field", "podHeadroom.memoryMiB");
+      }
+      podHeadroom = {
+        ...(hr.cpuMillis !== undefined ? { cpuMillis: hr.cpuMillis } : {}),
+        ...(hr.memoryMiB !== undefined ? { memoryMiB: hr.memoryMiB } : {}),
+      };
+    }
+
+    const podCeiling = await readPodCeiling();
+    const limits = podPackingLimitsFromCeiling(podCeiling, maxReplicasPerAppPerRegion);
+    const plan = planRunnerPacking({
+      runnerCount,
+      presetId,
+      cpuMillis,
+      cpuCores,
+      memoryMiB,
+      extraContainers,
+      region,
+      maxRunnersPerPod,
+      podHeadroom,
+      limits,
+    });
+    if (!plan.ok) {
+      const status = plan.code === "size-exceeds-pod-limit" ? 422 : 400;
+      return reply({
+        error: plan.code,
+        message: plan.message,
+        ...(plan.detail ? { detail: plan.detail } : {}),
+      }, status);
+    }
+    return reply({ plan, podCeiling });
+  }
+
   return async function handle(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const { pathname } = url;
     try {
       if (pathname.startsWith("/v1/setup/")) return await setupRoute(request, url);
+      if (pathname === "/v1/pools/plan") return await planPoolRoute(request);
       if (pathname === "/v1/pools") {
         if (request.method === "POST") return await createPoolRoute(request);
         return reply({ error: "not-found" }, 404);

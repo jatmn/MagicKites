@@ -1,7 +1,10 @@
 import { AnalyticsLive, liveAnalyticsBucket } from "./analytics-live.ts";
 import { GitHubAuth, type SessionStore } from "../auth/github.ts";
 import type { Capability } from "../auth/grants.ts";
-import { defaultPodResourceCeiling, minimumPodResourceCeiling, type PodResourceCeiling } from "../../../packages/control/store/runner-resources.ts";
+import {
+  defaultMaxReplicasPerAppPerRegion, defaultPodResourceCeiling, minimumPodResourceCeiling,
+  podPackingLimitsFromCeiling, type PodPackingLimits, type PodResourceCeiling,
+} from "../../../packages/control/store/runner-resources.ts";
 import { createFleetRoutes, classifyFleetError, fleetPeriodMs, type FleetPeriod, type PoolPeriodJobs, type PoolSnapshot } from "../fleet/routes.ts";
 import { parsePoolPeriodJobCounts, poolPeriodJobCountsStatement, readPoolPeriodJobCounts } from "../../../packages/control/store/analytics.ts";
 import { missingPilotGates, type EngineDependencies } from "../../../packages/control/engine/engine.ts";
@@ -54,7 +57,7 @@ export interface ManagerParts {
     "writesEnabled" | "buildkiteOrg" | "verified"> &
     Partial<Pick<ManagerConfig,
       "releaseRepository" | "releaseChannel" | "managerRelease" | "releaseRegistryId" |
-      "parallelStarts" | "trimIdleRunners" | "poolArchiveEnabled" |
+      "parallelStarts" | "maxReplicasPerAppPerRegion" | "trimIdleRunners" | "poolArchiveEnabled" |
       "sessionIdleTimeoutSeconds" | "sessionMaxLifetimeSeconds">>;
   store: SessionStore & LeaseStore & FleetSources["store"] & OperationRoutesOptions["store"];
   bunny: FleetSources["bunny"] & EngineDependencies["bunny"] & Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "getCharts" | "getSummary" | "getLogs"> &
@@ -136,6 +139,10 @@ export function createManager(parts: ManagerParts) {
       cpuMillis: verifiedAccount.cpuMillis ?? observedApp.cpuMillis ?? minimumPodResourceCeiling.cpuMillis,
       memoryBytes: verifiedAccount.memoryBytes ?? observedApp.memoryBytes ?? minimumPodResourceCeiling.memoryBytes,
     };
+  }
+  const maxReplicasPerAppPerRegion = config.maxReplicasPerAppPerRegion ?? defaultMaxReplicasPerAppPerRegion;
+  async function readPodPackingLimits(): Promise<PodPackingLimits> {
+    return podPackingLimitsFromCeiling(await readPodCeiling(), maxReplicasPerAppPerRegion);
   }
   type BunnyOverview = Awaited<ReturnType<ManagerParts["bunny"]["getOverview"]>>;
   const recentOverviews = new Map<string, { at: number; overview: BunnyOverview }>();
@@ -503,6 +510,8 @@ export function createManager(parts: ManagerParts) {
       terminationGracePeriodSeconds: 60,
       telemetryUrl: new URL("/v1/telemetry", config.publicUrl).href,
       readPodCeiling,
+      readPodPackingLimits,
+      maxReplicasPerAppPerRegion,
       now,
       newId: () => crypto.randomUUID(),
     },
@@ -519,6 +528,7 @@ export function createManager(parts: ManagerParts) {
       },
       now, log: parts.log,
       trimIdleRunners: config.trimIdleRunners,
+      readPodPackingLimits,
       writesEnabled: config.writesEnabled, verified: config.verified,
     },
     metrics: { store: parts.store, lease: () => lease.lease, bunny: parts.bunny, now },
@@ -552,6 +562,7 @@ export function createManager(parts: ManagerParts) {
     organization: config.buildkiteOrg,
     listApps: listInventory,
     readPodCeiling,
+    maxReplicasPerAppPerRegion,
     readBunnyPermissions: async ({ refresh, signal }) => {
       if (refresh) return runPermissionProbe({ signal });
       return bunnyPermissions;
