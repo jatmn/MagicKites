@@ -44,6 +44,8 @@ export interface ManagerAppOptions {
   /** `GET /v1/jobs` and `POST /v1/jobs/*`. */
   jobs?: Handler;
   access?: Handler;
+  githubSettings?: Handler;
+  githubEvent?(request: Request, peer: string): Promise<Response>;
   assets: ReadonlyMap<string, StaticAsset>;
   /** False until this manager has applied or confirmed the schema. */
   ready(): boolean;
@@ -209,6 +211,7 @@ function domainRouter(publicUrl: string, extraHosts: readonly string[] = []) {
     url.pathname = incoming.pathname;
     url.search = incoming.search;
     if (host !== origin.host && url.pathname.startsWith("/v1/runner/")) return json(421, "invalid-host", headers);
+    if (host !== origin.host && url.pathname === "/github/events") return json(421, "invalid-host", headers);
     if (host !== origin.host && !url.pathname.startsWith("/v1/") && url.pathname !== "/readyz") {
       const redirect = new Response(null, { status: 307, headers });
       redirect.headers.set("Location", url.href);
@@ -368,13 +371,14 @@ export function createManagerApp(options: ManagerAppOptions) {
       /^\/v1\/runners\/[^/]+\/logs$/.test(path);
     const isStream = path === "/v1/stream";
     const isRelease = path === "/v1/releases" || /^\/v1\/pools\/[^/]+\/release$/.test(path);
-    const isAccess = path === "/v1/access" && options.access;
+    const isAccess = path === "/v1/settings/github-app" ? options.githubSettings : path === "/v1/access" && options.access;
+    const isGitHubEvent = path === "/github/events" && options.githubEvent;
     const isJobs = Boolean(options.jobs) && (path === "/v1/jobs" || path.startsWith("/v1/jobs/"));
     const isPolicy = /^\/v1\/pools\/[^/]+\/(?:settings|schedule|override|operating-limit|scaling-policy|ceiling)$/.test(path);
     const isFleet = !isOperations && !isPolicy && !isRelease &&
       (path === "/v1/fleet" || path === "/v1/pools" || path.startsWith("/v1/pools/"));
 
-    if (isAccess || authRoutes.has(path) || isFleet || isOperations || isPolicy || isMetrics || isUsage || isBudget || isQueueEvent || isTelemetry || isActivity || isStream || isRelease || isJobs) {
+    if (isGitHubEvent || isAccess || authRoutes.has(path) || isFleet || isOperations || isPolicy || isMetrics || isUsage || isBudget || isQueueEvent || isTelemetry || isActivity || isStream || isRelease || isJobs) {
       if (!options.ready()) {
         const reason = options.startupReason?.() ?? "starting";
         return {
@@ -397,6 +401,7 @@ export function createManagerApp(options: ManagerAppOptions) {
       }
 
       const response = await (isAccess ? isAccess(canonical)
+        : isGitHubEvent ? isGitHubEvent(canonical, peer)
         : isOperations ? options.operations(canonical)
         : isPolicy ? options.policies(canonical)
         : isMetrics ? options.metrics(canonical)

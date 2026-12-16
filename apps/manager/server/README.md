@@ -24,6 +24,30 @@ Follow the [Bunny API key guide](../../../docs/bunny-api-key.md) for `BUNNY_API_
 - Per connecting address, sign-in starts and callbacks are limited to 30 a minute. After 120 denied (`401` or `403`) API requests carrying cookies, subsequent cookie-bearing requests to the browser API routes get `429` for the rest of the minute. Behind the CDN the connecting address is the edge server, so one client flooding an edge can lock out API access for signed-in users that edge serves for up to a minute. These limits only protect the session store and GitHub. Add per-client limits with [Bunny Shield rate limiting](https://bunny.net/docs/shield/rate-limiting) on the endpoint. Bodies are capped at 64 KiB.
 - Logout has a separate per-address budget of 120 session lookups a minute. Requests that fail the initial origin, CSRF header or cookie checks use no lookup.
 
+## GitHub App settings
+
+The optional GitHub App is independent of the OAuth App used to sign in. It needs no new manager environment variables.
+Register a GitHub App for personal accounts or organizations and configure its webhook as JSON at
+`https://<PUBLIC_URL host>/github/events`. Set a webhook secret and use the same value in **Settings → GitHub App**.
+GitHub sends installation and repository-selection events automatically. Forward the original body,
+`X-GitHub-Event` and `X-Hub-Signature-256` unchanged. Only the canonical host accepts the webhook.
+The endpoint returns 404 until configured. As with other manager routes, requests are limited to 64 KiB.
+Refresh manually after an oversized or missed delivery.
+
+Install the App on the intended accounts and select the repositories it may access.
+An installation Admin supplies the numeric App ID, downloaded PEM private key and webhook secret.
+The manager validates the inventory before replacing settings. It encrypts the three values together
+with `SECRETS_KEY` and never returns them. `GET /v1/settings/github-app` returns the installation directory
+and a revision. Admin changes use `POST` with that revision and the session CSRF token.
+
+Discovery uses a temporary metadata-read token to enumerate each installation’s selected repositories.
+For [job reads and registration](https://docs.github.com/en/rest/actions/self-hosted-runners),
+the manager requests [installation tokens](https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app)
+for one enabled repository and one purpose at a time. Grant Actions read for job reads, Administration write for
+repository registration, and Self-hosted runners write on the organization only for organization registration.
+Personal installations always use repository registration. Tokens stay in manager memory and are refreshed
+on demand within one minute of expiry. This setup alone does not dispatch jobs.
+
 ## Lease and schema
 
 On startup the server claims the manager lease in Bunny Database, applies pending migrations while holding it, and renews it every 10 seconds with a 30-second expiry. Sign-in, fleet and operation routes return `503` until this process has applied or confirmed the schema. During startup the dashboard reports database connection failures, lease waits or failures, and pending or failed migrations from the readiness response. The UI files are served at once. If the migration history is incompatible, the server attempts to release the lease, logs `incompatible-migration-history` and exits with status 1. A second manager started during a redeploy waits for the lease. On `SIGTERM`, the server gives the control-loop pass up to 5 seconds and the operation step in flight up to 12 seconds before releasing the lease. A step cut short leaves its recorded intent for the next holder to read back. The server then stops accepting requests and gives in-flight requests up to 8 seconds.

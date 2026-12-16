@@ -49,6 +49,7 @@ type RunnerDetailBundle = {
 const roleLabels: Record<Session["role"], string> = {
   "read-only": "Read-only", manager: "Manager", admin: "Admin",
 };
+const GitHubApp = lazy(() => import("./github-app.tsx"));
 const Users = lazy(() => import("./users.tsx"));
 const Savings = lazy(() => import("./savings.tsx").catch(() => ({
   default: () => <p role="alert">Couldn’t load Savings. <a href="./#/savings" onClick={() => location.reload()}>Reload</a></p>,
@@ -1000,8 +1001,13 @@ export function startDashboard(options?: StartDashboardOptions) {
         create();
       }
     } else if (section === "settings" && data && session && canViewPolicy) {
-      lead = <PoolDirectory pools={data.pools.filter(canViewSettings)} power={powerControls}
-        settings={(target) => openSettingsDialog(target, session, "settings")} />;
+      lead = <>
+        {session.role === "admin" && session.pools === "*" && !session.scopes && <Suspense fallback={<p>Loading GitHub App settings…</p>}>
+          <GitHubApp key={session.githubUserId} session={session} />
+        </Suspense>}
+        <PoolDirectory pools={data.pools.filter(canViewSettings)} power={powerControls}
+          settings={(target) => openSettingsDialog(target, session, "settings")} />
+      </>;
     }
     if (section !== "setup") autoOpenedSetup = false;
     intro.hidden = lead === null;

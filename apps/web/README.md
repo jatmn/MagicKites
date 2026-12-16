@@ -2,6 +2,13 @@
 
 The dashboard opens on **Fleet**, which summarizes running resources and open alerts. Use the section links for **Pools**, **Jobs**, **New pool**, **Activity**, **Analytics**, **Costs**, **Savings**, **Releases**, and **Settings**. Each section can be bookmarked, and each pool has a detail link in **Pools**.
 
+Installation Admins can open **Settings → GitHub App** to [connect an App](../manager/server/README.md#github-app-settings).
+Enable each public or private repository individually. **Refresh from GitHub** reconciles the selected repositories.
+**Reload settings** reads the saved selection. Replacing App credentials clears all selections.
+Suspended installations lose access immediately on receipt of their signed event.
+After a suspension, a removal and reinstall, or a switch from all repositories to selected repositories
+without a list of removals, review the selection and enable the intended repositories again.
+
 Open **Jobs → Job history** for finished jobs recorded over the last 400 days. Search matches part of a job label or branch. Other text filters match exactly, including the pipeline name or slug. Finish dates include both selected UTC days. Choose **Apply filters** to bookmark the results. Select a job to open it at its provider, or a build to see its recorded jobs across the pools you can view. **Older jobs** advances through results. **Export CSV** starts at the newest match and includes all matching pages up to 5,000 jobs or about eight million characters. Narrow the filters if the export exceeds either limit.
 
 The collector samples recently verified agents, so some jobs may be missing. Older records show **Not recorded** for unavailable fields. GitHub history requires a workflow job collector.

@@ -16,19 +16,35 @@ export class SecretBox {
     this.#key = crypto.subtle.importKey("raw", key, "AES-GCM", false, ["encrypt", "decrypt"]);
   }
 
-  async seal(poolId: string, secret: string): Promise<Uint8Array> {
+  seal(poolId: string, secret: string) {
+    return this.#seal(`pool-agent-token:${poolId}`, secret);
+  }
+
+  open(poolId: string, sealed: Uint8Array) {
+    return this.#open(`pool-agent-token:${poolId}`, sealed);
+  }
+
+  sealGitHubApp(config: string) {
+    return this.#seal("github-app-config", config);
+  }
+
+  openGitHubApp(sealed: Uint8Array) {
+    return this.#open("github-app-config", sealed);
+  }
+
+  async #seal(context: string, secret: string): Promise<Uint8Array> {
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const sealed = await crypto.subtle.encrypt(
-      { name: "AES-GCM", iv, additionalData: text.encode(`pool-agent-token:${poolId}`) },
+      { name: "AES-GCM", iv, additionalData: text.encode(context) },
       await this.#key,
       text.encode(secret),
     );
     return Buffer.concat([iv, new Uint8Array(sealed)]);
   }
 
-  async open(poolId: string, sealed: Uint8Array): Promise<string> {
+  async #open(context: string, sealed: Uint8Array): Promise<string> {
     const opened = await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv: sealed.slice(0, 12), additionalData: text.encode(`pool-agent-token:${poolId}`) },
+      { name: "AES-GCM", iv: sealed.slice(0, 12), additionalData: text.encode(context) },
       await this.#key,
       sealed.slice(12),
     );

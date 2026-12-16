@@ -345,5 +345,9 @@ export function createAccess(store: BatchRunner, env: GitHubGrants, now: () => n
       return Response.json({ message: "Access settings unavailable." }, { status: 503 });
     }
   }
-  return { signIn, resolve, handle };
+  async function adminGuard(id: number) {
+    const { policy, revision } = await load();
+    return administrators(policy, env).includes(id) ? revisionGuard(revision) : null;
+  }
+  return { signIn, resolve, handle, adminGuard };
 }

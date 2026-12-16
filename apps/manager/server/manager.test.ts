@@ -1,3 +1,4 @@
+import { createHmac, generateKeyPairSync, verify } from "node:crypto";
 import { Database } from "bun:sqlite";
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -66,6 +67,7 @@ async function fixture(options: {
   streamIntervalMs?: number;
   poolSaveBudgetMs?: number;
   log?: ManagerParts["log"];
+  githubAppFetch?: ManagerParts["githubFetch"];
   setupFetch?: ProviderFetch;
   preflightFetch?: ProviderFetch;
   analyticsJobs?: ManagerParts["buildkite"]["getAgentJobs"];
@@ -208,6 +210,9 @@ async function fixture(options: {
     fleetResponseBudgetMs: 100,
     now: () => now,
     githubFetch: async (url, init) => {
+      if (options.githubAppFetch && /^https:\/\/api\.github\.com\/(app|installation)\//.test(url)) {
+        return options.githubAppFetch(url, init);
+      }
       if (url.includes("access_token")) {
         const code = (init.body as URLSearchParams).get("code");
         return Response.json({ access_token: code, token_type: "bearer", scope: "" });
@@ -6078,4 +6083,148 @@ test("supervisor lookup failures share a peer budget while known runners still r
   expect((await renew(active)).status).toBe(401);
   f.advance(55_000);
   expect((await renew(other.token)).status).toBe(401);
+});
+
+const appSettings = "/v1/settings/github-app";
+
+test("an unconfigured manager leaves GitHub webhooks off and requires an installation Admin and CSRF for setup", async () => {
+  for (const grants of ["1234:admin:pool-a", "1234:manager:*"]) {
+    const f = await fixture({ grants });
+    await f.lease.step();
+    const editor = await sessionWithCsrf(f.send);
+    expect((await f.send("/github/events", { method: "POST" })).status).toBe(404);
+    expect((await f.send(appSettings)).status).toBe(401);
+    expect((await f.send(appSettings, { headers: editor({}).headers })).status).toBe(403);
+    expect((await f.send(appSettings, editor({}))).status).toBe(403);
+    expect((await f.send(appSettings, editor({}, "POST", { "X-CSRF-Token": "" }))).status).toBe(401);
+  }
+});
+
+test("GitHub App settings discover selected repositories, isolate token permissions and revoke on signed events", async () => {
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const config = {
+    appId: "456", privateKey: privateKey.export({ format: "pem", type: "pkcs1" }).toString(),
+    webhookSecret: "fixture-webhook-secret",
+  };
+  const installations = [
+    { id: 10, account: { login: "sam", type: "User" }, suspended_at: null },
+    { id: 20, account: { login: "team", type: "Organization" }, suspended_at: null },
+  ];
+  const requests: object[] = [];
+  const logs: unknown[] = [];
+  let failInventory = false;
+  let removed = [{ id: 2 }];
+  let mutateDuringRequest: (() => Promise<void>) | undefined;
+  const f = await fixture({
+    grants: "1234:admin:*", extraHosts: ["old.example.test"], log: (...row) => logs.push(row),
+    githubAppFetch: async (url, init) => {
+      const { pathname, searchParams } = new URL(url);
+      const bearer = new Headers(init.headers).get("Authorization")!.slice(7);
+      expect(init.redirect).toBe("error");
+      if (pathname === "/installation/repositories") {
+        if (failInventory) return new Response("private-provider-detail", { status: 403 });
+        if (bearer === "metadata-10") return Response.json({ repositories: [{ id: 1, full_name: "sam/app", private: false }] });
+        expect(bearer).toBe("metadata-20");
+        return searchParams.get("page") === "1"
+          ? Response.json({ repositories: [{ id: 2, full_name: "team/app", private: true }] },
+            { headers: { Link: '<https://api.github.com/installation/repositories?per_page=100&page=2>; rel="next"' } })
+          : Response.json({ repositories: [{ id: 3, full_name: "team/lib", private: false }] });
+      }
+      const [header, payload, signature] = bearer.split(".");
+      expect(verify("RSA-SHA256", Buffer.from(header + "." + payload), publicKey, Buffer.from(signature!, "base64url"))).toBe(true);
+      const claims = JSON.parse(Buffer.from(payload!, "base64url").toString());
+      expect(claims.iss).toBe(config.appId);
+      expect(claims.exp - claims.iat).toBeLessThanOrEqual(600);
+      if (pathname === "/app/installations") return Response.json(installations);
+      if (pathname === "/app/installations/20") return Response.json(installations[1]);
+      expect(pathname).toMatch(/^\/app\/installations\/(10|20)\/access_tokens$/);
+      const body = JSON.parse(String(init.body));
+      const expires_at = new Date(f.parts.now!() + 3_600_000).toISOString();
+      if (body.permissions.metadata) {
+        expect(body).toEqual({ permissions: { metadata: "read" } });
+        return Response.json({ token: "metadata-" + pathname.split("/")[3], expires_at });
+      }
+      requests.push(body);
+      await mutateDuringRequest?.();
+      return Response.json({ token: "fixture-installation-" + requests.length, expires_at });
+    },
+  });
+  await f.lease.step();
+  const editor = await sessionWithCsrf(f.send);
+  const read = async () => (await f.send(appSettings, { headers: editor({}).headers })).json();
+  const change = async (body: object, status = 200) => {
+    const response = await f.send(appSettings, editor({ revision: (await read()).revision, ...body }));
+    expect(response.status).toBe(status);
+    const data = await response.json();
+    expect(JSON.stringify(data)).not.toMatch(/PRIVATE KEY|fixture-webhook|fixture-installation|private-provider-detail|metadata-10|456/);
+    return data;
+  };
+  const event = async (action: string, name = "installation", secret = config.webhookSecret, host?: string) => {
+    const body = JSON.stringify({ action, installation: { id: 20, app_id: 456 }, repositories_removed: removed });
+    return f.send("/github/events", { method: "POST", host, body, headers: {
+      "X-GitHub-Event": name, "X-Hub-Signature-256": "sha256=" + createHmac("sha256", secret).update(body).digest("hex"),
+    } });
+  };
+  expect(await read()).toMatchObject({ revision: 0, configured: false, repositories: [] });
+  const inventory = await change({ action: "configure", ...config });
+  expect(inventory.installations.map((row: { type: string }) => row.type)).toEqual(["User", "Organization"]);
+  expect(inventory.repositories.map((row: { enabled: number }) => row.enabled)).toEqual([0, 0, 0]);
+  const blob = f.observe.query<{ encrypted_config: Uint8Array }, []>("SELECT encrypted_config FROM github_app_config").get()!;
+  expect(Buffer.from(blob.encrypted_config).toString()).not.toContain(config.webhookSecret);
+  const box = new SecretBox(f.parts.config.secretsKey);
+  expect(JSON.parse(await box.openGitHubApp(blob.encrypted_config))).toEqual(config);
+  await expect(box.open("github-app-config", blob.encrypted_config)).rejects.toThrow();
+
+  const token = f.githubApp.repositoryToken;
+  const enable = (id: number) => change({ action: "repository", id, enabled: true });
+  await expect(token(1, "jobs")).rejects.toThrow();
+  await enable(1);
+  await change({ action: "repository", id: 2, enabled: true, revision: 1 }, 409);
+  await enable(2);
+  await expect(token(1, "org-jit")).rejects.toThrow();
+  expect(await Promise.all([token(1, "jobs"), token(1, "jobs")])).toEqual(["fixture-installation-1", "fixture-installation-1"]);
+  expect(await token(1, "jobs")).toBe("fixture-installation-1");
+  await token(1, "repo-jit");
+  await token(2, "org-jit");
+  expect(requests).toEqual([
+    { repository_ids: [1], permissions: { actions: "read" } },
+    { repository_ids: [1], permissions: { administration: "write" } },
+    { repository_ids: [2], permissions: { organization_self_hosted_runners: "write" } },
+  ]);
+  f.advance(3_550_000);
+  expect(await token(1, "jobs")).toBe("fixture-installation-4");
+  failInventory = true;
+  await change({ action: "refresh" }, 503);
+  expect((await read()).repositories[1].enabled).toBe(1);
+  expect((await event("suspend", "installation", "other")).status).toBe(401);
+  expect((await event("suspend", "installation", config.webhookSecret, "old.example.test")).status).toBe(421);
+  expect((await event("suspend")).status).toBe(204);
+  expect((await read()).repositories[1].enabled).toBe(0);
+  await expect(token(2, "org-jit")).rejects.toThrow();
+  await change({ action: "repository", id: 2, enabled: true }, 409);
+  failInventory = false;
+  expect((await event("unsuspend")).status).toBe(204);
+  expect((await read()).repositories[1].enabled).toBe(0);
+  await enable(2);
+  expect((await event("removed", "installation_repositories")).status).toBe(204);
+  expect((await read()).repositories.map((row: { id: number }) => row.id)).toEqual([1, 3]);
+  expect((await event("added", "installation_repositories")).status).toBe(204);
+  expect((await read()).repositories[1].enabled).toBe(0);
+  await enable(2);
+  expect((await change({ action: "refresh" })).repositories[1].enabled).toBe(1);
+  removed = [];
+  failInventory = true;
+  expect((await event("removed", "installation_repositories")).status).toBe(503);
+  await expect(token(2, "jobs")).rejects.toThrow();
+  failInventory = false;
+  expect((await event("removed", "installation_repositories")).status).toBe(204);
+  expect((await read()).repositories[1].enabled).toBe(0);
+  await enable(2);
+  mutateDuringRequest = async () => { expect((await event("deleted")).status).toBe(204); };
+  await expect(token(2, "jobs")).rejects.toThrow();
+  expect((await read()).repositories).toEqual([expect.objectContaining({ id: 1, enabled: 1 })]);
+  await expect(token(2, "jobs")).rejects.toThrow();
+  expect((await change({ action: "configure", ...config })).repositories[0].enabled).toBe(0);
+  await expect(token(1, "jobs")).rejects.toThrow();
+  expect(JSON.stringify(logs)).not.toMatch(/PRIVATE KEY|fixture-webhook|fixture-installation|private-provider-detail/);
 });
