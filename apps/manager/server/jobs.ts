@@ -2,7 +2,8 @@ import type { AuthenticatedPrincipal } from "../auth/github.ts";
 import type { Capability, GitHubGrants, GrantSummary } from "../auth/grants.ts";
 import type { PoolSnapshot, ReportedSnapshot } from "../fleet/routes.ts";
 import { missingPilotGates, type PilotGate } from "../../../packages/control/engine/engine.ts";
-import type { BatchRunner } from "../../../packages/control/store/batch.ts";
+import { decideJob, heldJobs } from "../../../packages/control/store/github-approvals.ts";
+import { GuardFailedError, type BatchRunner, type BatchStatement } from "../../../packages/control/store/batch.ts";
 import { readBudgets, type StoredBudget } from "../../../packages/control/store/budget.ts";
 import type { OperationSubmission, OperationSubmissionResult } from "../../../packages/control/store/contracts.ts";
 import { readJobHistory, type JobHistoryFilters } from "../../../packages/control/store/job-history.ts";
@@ -136,6 +137,7 @@ export interface PoolQueueAlertSummary {
 }
 
 export interface JobsSnapshot {
+  githubPolicy?: boolean;
   queueReadable: boolean;
   access: { githubUserId: number; pools: "*" | readonly string[] };
   running: RunningJobItem[];
@@ -148,6 +150,8 @@ export interface JobsSnapshot {
 }
 
 export interface JobsRoutesOptions {
+  approvalGuard?(user: number, pool: string): Promise<BatchStatement | null>;
+  onJobDecision?: () => void;
   readPrincipal(request: Request): Promise<AuthenticatedPrincipal | null>;
   grants: GitHubGrants;
   store: BatchRunner & {
@@ -939,6 +943,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
 
     return {
       access,
+      ...(pools.some(pool => pool.routingBackend === "github" || pool.routingBackend === "shared") ? { githubPolicy: true } : {}),
       queueReadable: live !== null,
       running,
       waiting,
@@ -1549,6 +1554,35 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       if (!user) return reply({ error: "authentication-required" }, 401);
       const grant = options.grants.summarize(user);
       if (!grant) return reply({ error: "authentication-required" }, 401);
+
+      if (path === "/v1/jobs/github-policy") {
+        if (request.method === "GET") {
+          const pool = url.searchParams.get("pool");
+          if (pool && !options.grants.allows(user, "view-status", { kind: "pool", poolId: pool })) {
+            return reply({ error: "forbidden" }, 403);
+          }
+          const before = url.searchParams.has("before") ? Number(url.searchParams.get("before")) : null;
+          if (before !== null && (!Number.isSafeInteger(before) || before <= 0)) return reply({ error: "invalid-cursor" }, 400);
+          return reply({ ...await heldJobs(options.store, pool ? [pool] : grant.pools, before), writesEnabled: options.writesEnabled });
+        }
+        if (request.method !== "POST") return reply({ error: "method-not-allowed" }, 405);
+        if (!options.writesEnabled) return reply({ error: "writes-disabled" }, 403);
+        const { poolId, id, receipt, action, revision } = await readJson(request);
+        if (typeof poolId !== "string" || !poolIdPattern.test(poolId) || (action !== "approve" && action !== "reject")
+          || typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0
+          || typeof receipt !== "number" || !Number.isSafeInteger(receipt) || receipt <= 0
+          || typeof revision !== "number" || !Number.isSafeInteger(revision)) return reply({ error: "invalid-field" }, 400);
+        const access = await options.approvalGuard?.(user.githubUserId, poolId);
+        if (!access) return reply({ error: "forbidden" }, 403);
+        try {
+          await decideJob(options.store, access, user.githubUserId, { poolId, id, receipt, action, revision });
+          options.onJobDecision?.();
+          return reply({ ok: true });
+        } catch (error) {
+          if (error instanceof GuardFailedError) return reply({ error: "job-changed" }, 409);
+          throw error;
+        }
+      }
 
       const buildDetail = path === "/v1/jobs/build";
       if (path === "/v1/jobs" || path === "/v1/jobs/history" || buildDetail) {

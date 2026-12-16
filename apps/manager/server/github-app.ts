@@ -5,9 +5,10 @@ import type { SecretBox } from "../../../packages/control/engine/secrets.ts";
 import type { LeaseIdentity } from "../../../packages/control/store/contracts.ts";
 import { guard, leaseGuard, GuardFailedError, type BatchRunner, type BatchStatement } from "../../../packages/control/store/batch.ts";
 import { appDirectory, changeApp, inventoryGuard, readApp, revisionGuard, syncInventory } from "../../../packages/control/store/github-app.ts";
-import { routeChanges, unroutedJobs } from "../../../packages/control/store/github-routes.ts";
-import { completeRun, maxAttempts, nextJob, nextRefresh, pendingWork, receipt, recordJob, refreshPending } from "../../../packages/control/store/github-jobs.ts";
+import { routeChanges, unroutedJobs, validForkPolicy } from "../../../packages/control/store/github-routes.ts";
+import { completeRun, maxAttempts, nextJob, nextRefresh, pendingWork, receipt, recordJob, refreshPending, schedulePolicy } from "../../../packages/control/store/github-jobs.ts";
 import { githubAppProvider, workflowIdentity, type AppConfig, type AppPurpose } from "../../../packages/providers/github-app.ts";
+import { ProviderError } from "../../../packages/providers/http.ts";
 import { createGitHubReconciler } from "./github-reconcile.ts";
 import { RateLimiter } from "./app.ts";
 
@@ -30,6 +31,7 @@ export function createGitHubApp(options: {
   const send = (url: URL, init: RequestInit) => (options.fetch ?? fetch)(url.href, init);
   const provider = githubAppProvider(send, now);
   const reconcile = createGitHubReconciler({ store, now, fetch: send, log: options.log, wake: options.wake,
+    onJobs: () => { void processPending(); },
     token: (repository, fetch) => repositoryToken(repository, "jobs", githubAppProvider(fetch, now)),
   });
   const failures = new RateLimiter(30, 60_000, now);
@@ -55,8 +57,10 @@ export function createGitHubApp(options: {
     tokens.set(key, request);
     try {
       return (await request).token;
-    } catch {
+    } catch (error) {
       tokens.delete(key);
+      // The policy lookup distinguishes a refused optional permission from a temporary outage.
+      if (purpose === "pulls" && error instanceof ProviderError) throw error;
       throw new Error("GitHub repository unavailable");
     }
   }
@@ -84,13 +88,18 @@ export function createGitHubApp(options: {
         if (!routing) return failure(400, "Check pool order, label sets and allowed repositories.");
         changes.push(...routing);
       } else if (body.action === "repository") {
-        if (!id(body.id) || typeof body.enabled !== "boolean") return failure(400, "Check the repository.");
+        if (!id(body.id) || typeof body.enabled !== "boolean" ||
+          (body.forkPolicyOverride !== undefined && !validForkPolicy(body.forkPolicyOverride))) {
+          return failure(400, "Check the repository and fork policy.");
+        }
         changes.push({
-          sql: `UPDATE github_repositories SET enabled = $enabled, reconcile_etag = NULL, last_reconciled_at = NULL,
+          sql: `UPDATE github_repositories SET enabled = $enabled,
+                fork_policy_override = CASE WHEN $change THEN $policy ELSE fork_policy_override END, reconcile_etag = NULL, last_reconciled_at = NULL,
                 reconcile_started_at = CASE WHEN $enabled THEN {{now}} END, reconcile_after = NULL
                 WHERE repository_id = $id
                 AND installation_id IN (SELECT installation_id FROM github_installations WHERE suspended_at IS NULL)`,
-          args: { $id: body.id, $enabled: Number(body.enabled) },
+          args: { $id: body.id, $enabled: Number(body.enabled),
+            $change: Number(body.forkPolicyOverride !== undefined), $policy: body.forkPolicyOverride ?? null },
         }, guard("github-repository", "changes() = 1"));
       } else if (body.action === "configure" || body.action === "refresh") {
         let config: AppConfig;
@@ -119,7 +128,7 @@ export function createGitHubApp(options: {
       } else return failure(400, "Unknown GitHub App change.");
       await changeApp(store, revisionGuard(body.revision), changes, body.action === "repository" || body.action === "routing" ? "selection" : "inventory");
       tokens.clear();
-      if (body.action === "repository" && body.enabled) void processPending();
+      if (body.action === "routing" || (body.action === "repository" && body.enabled)) void processPending();
       options.wake?.();
       return Response.json(await appDirectory(store, admin));
     } catch (error) {
@@ -144,7 +153,7 @@ export function createGitHubApp(options: {
     try {
       while (again) {
         again = false;
-        const [refreshes, jobs, outstanding] = await store.runBatch([nextRefresh, nextJob, pendingWork]);
+        const [, refreshes, jobs, outstanding] = await store.runBatch([schedulePolicy, nextRefresh, nextJob, pendingWork]);
         const wait = outstanding![0]!.delay;
         resumeAt = wait === null ? Infinity : now() + Number(wait);
         const refresh = refreshes![0], job = jobs![0];
@@ -167,7 +176,8 @@ export function createGitHubApp(options: {
             const repo = Number(job.repository_id);
             const bearer = await repositoryToken(repo, "jobs");
             const details = await provider.jobRun(bearer, String(job.repository), Number(job.job_id), Number(job.run_id),
-              job.run_attempt === null ? null : Number(job.run_attempt), job.created_at === null ? null : Number(job.created_at));
+              job.run_attempt === null ? null : Number(job.run_attempt), job.created_at === null ? null : Number(job.created_at),
+              job.check_policy ? { repository: repo, pullToken: () => repositoryToken(repo, "pulls") } : undefined);
             await store.runBatch([completeRun(repo, Number(job.installation_id), Number(job.job_id), Number(job.run_id), details)]);
             options.wake?.();
           } catch {
@@ -292,7 +302,10 @@ export function createGitHubApp(options: {
           createdAt, statusAt, labels: job.labels, status: action, conclusion: job.conclusion ?? null, runnerName: job.runner_name ?? null,
         })]);
         if (result.at(-1)!.length) options.wake?.();
-        if (result.at(-1)![0]?.lookup_at != null) void processPending();
+        const saved = result.at(-1)![0];
+        if (saved && (saved.lookup_at != null || (saved.evidence_event == null && ["waiting", "queued"].includes(action)))) {
+          void processPending();
+        }
         return reply(204);
       }
       if (String(payload.installation.app_id) !== config.appId) return reply(400);

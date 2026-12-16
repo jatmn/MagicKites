@@ -8,7 +8,7 @@ import { GuardFailedError } from "./batch";
 import { issueRunnerCredential, mintRunnerToken } from "./runner-credentials";
 import { reserveOrder, dispatchOrder, reportOrder } from "./work-orders";
 import { githubRegistration, routeChanges, routeDirectory } from "./github-routes";
-import { nextJob, nextRefresh, pendingWork, receipt, recordJob } from "./github-jobs";
+import { completeRun, nextJob, nextRefresh, pendingWork, receipt, recordJob } from "./github-jobs";
 import { archivePool, commitOperationStep, createPool, leaseAndShutdownHold, loadEngineState, markRunnerAppMissing, setFleetCapacity } from "./operations";
 import { readPodMinutes, recordPodMinutes } from "./metrics";
 import { readPoolReleases, setPoolRelease } from "./releases";
@@ -294,6 +294,12 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
   await first.runBatch([issueRunnerCredential(proof.runnerId, proof.hash),
     recordJob({ ...job, metadata: { event: "push", actor: "test", triggeringActor: null } })]);
   await expect(reserveOrder(first, initialLease, proof, "shared")).rejects.toMatchObject({ guard: "lease" });
+  // Event metadata alone does not prove the actor's association.
+  expect(await reserveOrder(second, takeover, proof, "shared")).toBeUndefined();
+  await first.runBatch([completeRun(job.repository, job.installation, job.id, job.run, {
+    event: "push", actor: "test", triggeringActor: null, attempt: job.attempt, createdAt: job.createdAt,
+    evidence: { actor: "test", association: "MEMBER", fork: false },
+  })]);
   const order = await reserveOrder(second, takeover, proof, "shared");
   expect(order).toMatchObject({ labels_json: '["Linux"]', repository_id: 5 });
   expect(await reserveOrder(first, takeover, proof, "shared")).toBeUndefined();

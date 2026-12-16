@@ -1,7 +1,7 @@
 import { guard, type BatchRunner, type BatchStatement } from "./batch.ts";
 
 export const routeDirectory: BatchStatement = {
-  sql: `SELECT p.pool_id AS poolId, p.revision AS poolRevision, p.strict_fifo AS strictFifo, l.position,
+  sql: `SELECT p.pool_id AS poolId, p.revision AS poolRevision, p.strict_fifo AS strictFifo, p.fork_policy AS forkPolicy, l.position,
           (SELECT json_group_array(json(labels_json)) FROM
             (SELECT labels_json FROM pool_label_routes WHERE pool_id = p.pool_id ORDER BY ordinal)) AS sets,
           (SELECT json_group_array(repository_id) FROM pool_repositories WHERE pool_id = p.pool_id) AS repos
@@ -17,8 +17,14 @@ export function labelKeys(labels: string[]) {
 // magickites-job-* belongs to strict FIFO. It cannot make a pool more specific.
 const reserved = /^(?:ubuntu|windows|macos|xcode|magickites-job)-/i;
 
+export function validForkPolicy(value: unknown): value is string | null {
+  return value === null || (typeof value === "string"
+    && ["block-forks", "contributors-only", "require-approval", "allow-all"].includes(value));
+}
+
 export function routeChanges(body: Record<string, unknown>): BatchStatement[] | null {
   const { poolId, poolRevision, position, labelSets, repositories } = body;
+  if (body.forkPolicy !== undefined && !validForkPolicy(body.forkPolicy)) return null;
   if (body.strictFifo !== undefined && typeof body.strictFifo !== "boolean") return null;
   if (typeof poolId !== "string" || !poolId || !Number.isSafeInteger(poolRevision)
       || typeof position !== "number" || !Number.isSafeInteger(position) || position < 0
@@ -39,6 +45,9 @@ export function routeChanges(body: Record<string, unknown>): BatchStatement[] | 
     guard("github-route-repositories", `NOT EXISTS (
       SELECT 1 FROM json_each($repositories) WHERE value NOT IN (SELECT repository_id FROM github_repositories)
       AND value NOT IN (SELECT repository_id FROM pool_repositories WHERE pool_id = $pool))`, selection),
+    ...(body.forkPolicy === undefined ? [] : [{
+      sql: "UPDATE pools SET fork_policy = $policy WHERE pool_id = $pool", args: { ...args, $policy: body.forkPolicy },
+    }]),
     ...(body.strictFifo === undefined ? [] : [{
       sql: "UPDATE pools SET strict_fifo = $strict WHERE pool_id = $pool", args: { ...args, $strict: Number(body.strictFifo) },
     }]),
