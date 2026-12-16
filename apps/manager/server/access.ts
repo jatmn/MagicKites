@@ -125,6 +125,16 @@ export function createAccess(store: BatchRunner, env: GitHubGrants, now: () => n
         last_sign_in = coalesce(excluded.last_sign_in, access_identities.last_sign_in), requested_at = excluded.requested_at`,
       args: { $id: id, $login: login, $allowed: grant ? 1 : 0, $request: !grant && !user?.suspended ? 1 : 0 },
     }, audit(id, grant ? "Signed in" : "Denied sign-in", login));
+    if (!grant && !user?.suspended) {
+      // Limit first-time requests independently of profiles for existing users.
+      statements.push({
+        sql: `DELETE FROM access_identities WHERE account_id IN (
+          SELECT account_id FROM access_identities
+          WHERE last_sign_in IS NULL AND requested_at IS NOT NULL
+          ORDER BY requested_at DESC, account_id DESC LIMIT -1 OFFSET 1000
+        )`,
+      });
+    }
     if (grant) {
       // Use the same insert and validation as SessionStore.create, in the invite transaction.
       const args = insertSessionArgs(record);
@@ -218,7 +228,12 @@ export function createAccess(store: BatchRunner, env: GitHubGrants, now: () => n
         const uid = account.id;
         const user = policy.users.find(u => u.id === uid);
         if (action === "add") valid(!known(uid), "Edit this account in Users.");
-        statements.push({ sql: "UPDATE access_identities SET requested_at = NULL WHERE account_id = $id", args: { $id: uid } });
+        statements.push({
+          sql: action === "remove" || (action === "ignore" && !known(uid))
+            ? "DELETE FROM access_identities WHERE account_id = $id"
+            : "UPDATE access_identities SET requested_at = NULL WHERE account_id = $id",
+          args: { $id: uid },
+        });
         if (action === "remove" || action === "suspend") {
           valid(env.roleFor(uid) !== "admin", "Environment Admins are protected.");
           if (action === "remove") {
@@ -305,7 +320,9 @@ export function createAccess(store: BatchRunner, env: GitHubGrants, now: () => n
       const user = await auth.readPrincipal(request);
       if (!user) return Response.json({ error: "authentication-required" }, { status: 401 });
       if (!env.allows(user, "manage-users", { kind: "installation" })) {
-        await store.runBatch([audit(user.githubUserId, "Denied access management", request.method)]);
+        if (request.method === "POST") {
+          await store.runBatch([audit(user.githubUserId, "Denied access management", request.method)]);
+        }
         throw new AccessError("Forbidden.", 403);
       }
       const { policy, revision } = await load();

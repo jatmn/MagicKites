@@ -3,10 +3,11 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { analyticsSeriesLimit } from "../../../packages/control/store/analytics.ts";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
 import type { BatchRunner, BatchStatement } from "../../../packages/control/store/batch.ts";
 import type { AnalyticsDashboardResponse, AnalyticsResponse, AnalyticsSummary } from "../../../packages/metrics/analytics.ts";
-import { GitHubGrants } from "../auth/grants.ts";
+import { combineGrants, GitHubGrants } from "../auth/grants.ts";
 import type { PoolSnapshot } from "../fleet/routes.ts";
 import { AnalyticsLive } from "./analytics-live.ts";
 import { readAnalytics } from "./analytics.ts";
@@ -15,7 +16,7 @@ const minute = 60_000;
 const hour = 60 * minute;
 const now = 1_800_000_000_000;
 
-async function withStore(exercise: (db: Database, read: (query: string, live?: AnalyticsLive, all?: boolean) => Promise<Response>) => Promise<void>) {
+async function withStore(exercise: (db: Database, read: (query: string, live?: AnalyticsLive, all?: boolean) => Promise<Response>, store: BatchRunner) => Promise<void>) {
   const directory = mkdtempSync(join(tmpdir(), "analytics-test-"));
   const path = join(directory, "analytics.db");
   const store = new SqliteControlStore(path, () => now, { synchronous: "OFF", journalMode: "MEMORY" });
@@ -32,7 +33,7 @@ async function withStore(exercise: (db: Database, read: (query: string, live?: A
         VALUES (?, ?, 1, ?, ?, 'sha256:fixture', 'ready', 'key', 1, '1.0.0')`, [pool, pool, `ci-${pool}`, `app-${pool}`]);
     }
     const installation = new GitHubGrants("1:read-only:*").summarize(1)!;
-    await exercise(db, (params, live, all) => readAnalytics(store, all ? installation : grant, new URLSearchParams(params), now, live));
+    await exercise(db, (params, live, all) => readAnalytics(store, all ? installation : grant, new URLSearchParams(params), now, live), store);
   } finally {
     store.close();
     db.close();
@@ -213,6 +214,79 @@ test("Savings aggregates cost and idle spend only for granted pools", async () =
       const { reports } = await (await read(query + scope, undefined, all)).json() as AnalyticsDashboardResponse;
       for (const metric of ["cost", "idleCost"] as const) expect(reports[metric]!.current[0]!.points[0]!.value).toBe(expected);
     }
+  });
+});
+
+test("mixed analytics keep current, prior and live status for both pools while costs cover only the usage grant", async () => {
+  await withStore(async (db, _, store) => {
+    const grant = combineGrants(null, [{ role: "Observer", pool: "*" }, { role: "read-only", pool: "b" }],
+      [{ name: "Observer", capabilities: ["view-status"] }])!;
+    const live = new AnalyticsLive();
+    for (const at of [now - 5 * minute - 10_000, now - 10_000]) {
+      live.record([poolSnapshot("a", 1, at), poolSnapshot("b", 2, at)], at, true);
+      for (const pool of ["a", "b"]) {
+        db.run("INSERT INTO cost_snapshots VALUES (?, ?, ?, ?)", [`app-${pool}`, pool, at, pool === "a" ? 90 : 7]);
+        db.run(`INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, runnable_at, started_at, finished_at, outcome)
+          VALUES (?, ?, ?, 'DE', ?, ?, ?, 'passed')`, [pool + at, pool, pool, at - 1000, at - 500, at]);
+      }
+    }
+    let calls = 0;
+    const counted: BatchRunner = { runBatch(statements) { calls++; return store.runBatch(statements); } };
+    const read = (query: string) => readAnalytics(counted, grant, new URLSearchParams(query), now, live);
+    const query = "metrics=providerCost,passed,cpuCores&compare=1&range=5m";
+    const { reports } = await (await read(query + "&group=pool")).json() as AnalyticsDashboardResponse;
+    expect(calls).toBe(1);
+    for (const metric of ["passed", "cpuCores", "providerCost"] as const) {
+      const report = reports[metric]!;
+      const visible = metric === "providerCost" ? ["b"] : ["a", "b"];
+      expect(report.source).toBe(metric === "cpuCores" ? "live" : "stored");
+      expect(report.current.map(s => s.id)).toEqual(visible);
+      expect(report.previous!.series.map(s => s.id)).toEqual(visible);
+    }
+    const fleet = await (await read(query)).json() as AnalyticsDashboardResponse;
+    for (const [metric, expected] of [["providerCost", 7], ["passed", 2], ["cpuCores", 3]] as const) {
+      const report = fleet.reports[metric]!;
+      expect(report.current[0]!.points.at(-1)!.value).toBe(expected);
+      expect(report.previous!.series[0]!.points.at(-1)!.value).toBe(expected);
+    }
+    const statusOnly = await (await read(query + "&pool=a")).json() as AnalyticsDashboardResponse;
+    expect(statusOnly.reports.providerCost).toBeUndefined();
+    expect(statusOnly.reports.passed!.current[0]!.points.at(-1)!.value).toBe(1);
+    expect((await read("metric=providerCost&pool=a")).status).toBe(404);
+    const observer = combineGrants(null, [{ role: "Observer", pool: "*" }],
+      [{ name: "Observer", capabilities: ["view-status"] }])!;
+    const noUsage = await readAnalytics(store, observer, new URLSearchParams(query), now, live);
+    const data = await noUsage.json() as AnalyticsDashboardResponse;
+    expect(data.reports.providerCost).toBeUndefined();
+    expect(data.reports.passed!.current[0]!.points.at(-1)!.value).toBe(2);
+    expect((await read("metric=passed&pool=a")).status).toBe(200);
+    const filtered = await (await read(query + "&pool=b")).json() as AnalyticsDashboardResponse;
+    expect(filtered.reports.cpuCores!.current[0]!.points.at(-1)!.value).toBe(2);
+    expect(filtered.reports.providerCost!.current[0]!.points.at(-1)!.value).toBe(7);
+  });
+});
+
+test("sparse status retries retain the wider pool scope alongside cost metrics", async () => {
+  await withStore(async (db, _, store) => {
+    const grant = combineGrants(null, [{ role: "Observer", pool: "a" }, { role: "read-only", pool: "b" }],
+      [{ name: "Observer", capabilities: ["view-status"] }])!;
+    db.run(`INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, runnable_at, started_at, finished_at, outcome)
+      VALUES ('only', 'a', 'a', 'DE', ?, ?, ?, 'passed')`, [now - 3000, now - 2000, now - 1000]);
+    let calls = 0;
+    const overflow: BatchRunner = {
+      async runBatch(statements) {
+        calls++;
+        const rows = await store.runBatch(statements);
+        // Simulate reaching the coalesced SQL limit before the sparse passed event was read.
+        return rows.map((result, i) => statements[i]!.sql.includes("AS v_failed") && statements[i]!.sql.includes("AS v_passed")
+          ? Array(analyticsSeriesLimit * 721 + 1).fill({ v_failed: 1, v_passed: 0, isCovered: 0 }) : result);
+      },
+    };
+    const response = await readAnalytics(overflow, grant, new URLSearchParams("metrics=failed,passed,cost&group=pool"), now);
+    const { reports, seriesLimited } = await response.json() as AnalyticsDashboardResponse;
+    expect(calls).toBe(2);
+    expect(seriesLimited).toEqual(["failed"]);
+    expect(reports.passed!.current.map(s => s.id)).toEqual(["a"]);
   });
 });
 

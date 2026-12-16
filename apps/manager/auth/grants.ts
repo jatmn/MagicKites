@@ -240,6 +240,18 @@ export function combineGrants(
     }
   }
   if (!scopes.size && !installation.size) return null;
+  // Only use a built-in label when every action covers exactly the role's pools.
+  const status = scopes.get("view-status");
+  const pool = poolCapabilitiesByRole[role];
+  const global = status === "*" ? installationCapabilitiesByRole[role] : emptyCapabilities;
+  if (status && scopes.size === pool.length && installation.size === global.length &&
+      global.every(action => installation.has(action)) && pool.every(action => {
+        const ids = scopes.get(action);
+        if (ids === "*" || status === "*") return ids === status;
+        return ids?.size === status.size && status.isSubsetOf(ids);
+      })) {
+    return { role, pools: status === "*" ? "*" : [...status], capabilities: { pool, installation: global } };
+  }
   const resolved: GrantSummary["scopes"] = {};
   for (const [key, value] of scopes) resolved[key] = value === "*" ? "*" : [...value];
   return {

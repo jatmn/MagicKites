@@ -1,5 +1,6 @@
 import { lazy, Suspense, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { isInvite, startInvite } from "./invite.ts";
 import {
   FleetTotals, PoolsPanel, RunnerTable, initialRunnerTableState, powerChangeMessage,
   type PoolPowerTarget, type PoolWithPower, type PowerControls, type RunnerTableState,
@@ -95,6 +96,19 @@ export interface StartDashboardOptions {
 }
 
 export function startDashboard(options?: StartDashboardOptions) {
+  if (isInvite(window.location.hash)) {
+    const controller = new AbortController();
+    window.addEventListener("hashchange", () => window.location.reload(), { signal: controller.signal });
+    const notice = byId("notice");
+    notice.textContent = "Starting GitHub sign-in…";
+    void startInvite(window, controller.signal).catch(() => {
+      if (controller.signal.aborted) return;
+      notice.dataset.tone = "error";
+      notice.textContent = "Couldn’t start GitHub sign-in. Reopen the invitation link to try again.";
+      byId("sign-in").hidden = false;
+    });
+    return { stop: () => controller.abort() };
+  }
   const makeRoot = options?.createContainerRoot ?? createRoot;
   const retryDelayMs = options?.retryDelayMs ?? 10_000;
   const dialogOptions = options?.createContainerRoot
@@ -1460,6 +1474,8 @@ export function startDashboard(options?: StartDashboardOptions) {
     detailKey = null;
   });
   const onHashChange = () => {
+    // Following an invite in this tab can be a fragment-only navigation.
+    if (isInvite(window.location.hash)) return window.location.reload();
     const previousSection = route.section;
     const previousPeriod = fleetPeriod;
     editorOpenSeq++;

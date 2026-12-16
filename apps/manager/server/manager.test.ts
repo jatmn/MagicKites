@@ -265,8 +265,13 @@ async function accessFixture(writes = false) {
   const callback = async (id: number, link?: string) => {
     identity.id = id;
     identity.login = `account-${id}`;
-    const start = await f.send("/auth/github/start" + (link ? "?invite=" + link : ""));
-    const state = new URL(start.headers.get("Location")!).searchParams.get("state");
+    const start = await f.send("/auth/github/start", link ? {
+      method: "POST", headers: { Origin: publicUrl, "Content-Type": "text/plain" }, body: link,
+    } : {});
+    expect(start.status).toBe(link ? 200 : 302);
+    const location = link ? (await start.json()).location : start.headers.get("Location")!;
+    if (link) expect(location).not.toContain(link);
+    const state = new URL(location).searchParams.get("state");
     return f.send(`/auth/github/callback?code=${id}&state=${state}`, {
       headers: { Cookie: start.headers.get("Set-Cookie")!.split(";")[0]!, Accept: "text/html" },
     });
@@ -290,7 +295,11 @@ test("access requests, named grants, scoped teams and immediate revocation use t
   await edit({ action: "approve", id: 321, grants: [{ role: "Observer", pool: "pool-a" }] });
   const cookie = await signIn(send);
   const get = (path: string) => send(path, { headers: { Cookie: cookie } });
+  const beforeRead = (await directory()).events;
   expect((await get("/v1/access")).status).toBe(403);
+  expect((await directory()).events).toEqual(beforeRead);
+  const deniedEdit = await sessionWithCsrf(send);
+  expect((await send("/v1/access", deniedEdit({ action: "suspend", id: 1234 }))).status).toBe(403);
   expect((await directory()).events).toContainEqual(expect.objectContaining({ actor: 321, action: "Denied access management" }));
   expect((await send("/v1/access", { method: "POST", headers: { Cookie: admin({}).headers.Cookie } })).status).toBe(401);
   expect((await get("/v1/session")).status).toBe(200);
@@ -332,6 +341,25 @@ test("access requests, named grants, scoped teams and immediate revocation use t
   expect((await send("/v1/access", admin({ action: "update", revision: 0 }))).status).toBe(409);
   expect((await directory()).events).toContainEqual(expect.objectContaining({ actor: 321, action: "Denied sign-in" }));
   expect((await directory()).events).toContainEqual(expect.objectContaining({ actor: 1234, action: "suspend" }));
+});
+
+test("access history and first-time requests stay bounded while retaining signed-in profiles", async () => {
+  const { observe, callback, edit } = await accessFixture();
+  observe.exec(`
+    WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 1000)
+    INSERT INTO access_identities (account_id, login, requested_at) SELECT n, 'pending', n FROM seq;
+    WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 9999)
+    INSERT INTO access_events (at, actor, action, detail) SELECT n, 321, 'Denied sign-in', 'pending' FROM seq;
+  `);
+  expect((await callback(2001)).status).toBe(403);
+  expect(observe.query("SELECT count(*) AS n FROM access_events").get()).toEqual({ n: 10000 });
+  expect(observe.query("SELECT action, actor FROM access_events ORDER BY id DESC LIMIT 1").get())
+    .toEqual({ action: "Denied sign-in", actor: 2001 });
+  expect(observe.query("SELECT count(*) AS n FROM access_identities WHERE requested_at IS NOT NULL").get()).toEqual({ n: 1000 });
+  expect(observe.query("SELECT account_id FROM access_identities WHERE account_id = 1").get()).toBeNull();
+  await edit({ action: "ignore", id: 2001 });
+  expect(observe.query("SELECT account_id FROM access_identities WHERE account_id = 2001").get()).toBeNull();
+  expect(observe.query("SELECT login FROM access_identities WHERE account_id = 1234").get()).toEqual({ login: "octo" });
 });
 
 test("a queued scale operation rechecks the initiating team's current grants before dispatch", async () => {
@@ -397,8 +425,11 @@ test("an invite remains pending while its permission set grants nothing in the i
 });
 
 test("an installation Admin added by login cannot remove the final Admin after bootstrap changes", async () => {
-  const { parts, edit, identity, send, lease } = await accessFixture();
+  const { parts, edit, identity, send, lease, callback } = await accessFixture();
   await edit({ action: "add", login: "pending", grants: [{ role: "admin", pool: "*" }] });
+  await edit({ action: "permission", name: "Delegates", capabilities: ["manage-users"] });
+  expect((await callback(321)).status).toBe(403);
+  await edit({ action: "approve", id: 321, grants: [{ role: "Delegates", pool: "*" }] });
   identity.id = 5678;
   identity.login = "renamed";
   const write = await sessionWithCsrf(send);
@@ -406,7 +437,7 @@ test("an installation Admin added by login cannot remove the final Admin after b
   const manager = createManager({ ...parts, config: { ...parts.config, grants: new GitHubGrants("") } });
   cleanup.push(() => manager.lease.stop(), () => manager.loop.stop());
   await manager.lease.step();
-  const init = write({ revision: 1, action: "update", id: 5678, grants: [] });
+  const init = write({ revision: 3, action: "update", id: 5678, grants: [] });
   const response = await manager.app(new Request(publicUrl + "/v1/access", {
     ...init, headers: { ...init.headers, Host: new URL(publicUrl).host },
   }), "127.0.0.1");
@@ -658,6 +689,9 @@ test("rate-limits sign-in starts and repeated denials per client address", async
   }
   const limited = await send("/auth/github/start", { peer: "198.51.100.7" });
   expect(limited.status).toBe(429);
+  expect((await send("/auth/github/start", {
+    peer: "198.51.100.7", method: "POST", headers: { Origin: publicUrl, "Content-Type": "text/plain" }, body: "a".repeat(43),
+  })).status).toBe(429);
   expect(Number(limited.headers.get("Retry-After"))).toBeGreaterThan(0);
   expect((await send("/auth/github/start", { peer: "198.51.100.8" })).status).toBe(302);
 

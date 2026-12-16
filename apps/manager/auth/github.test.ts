@@ -867,3 +867,59 @@ test("logout does not extend the session before revoking it", async () => {
   expect(cookie(response, "__Host-bk-bunny-session")).toContain("Max-Age=0");
   expect(touches).toHaveLength(0);
 });
+
+test("invite start requires a same-origin POST and binds only the digest to a valid OAuth callback", async () => {
+  const { options, requests } = fixture();
+  const logs: unknown[] = [];
+  const accepted: (string | undefined)[] = [];
+  const auth = new GitHubAuth({
+    ...options,
+    log: (...args) => logs.push(args),
+    access: {
+      async resolve() { return null; },
+      async signIn(record, inviteHash) {
+        accepted.push(inviteHash);
+        return options.grants.summarize(record.githubUserId);
+      },
+    },
+  });
+  const invite = Buffer.alloc(32, 123).toString("base64url");
+  const endpoint = "/auth/github/start";
+  const post = (origin: string, body = invite, type = "text/plain") => request(endpoint, {
+    method: "POST", headers: { Origin: origin, "Content-Type": type }, body,
+  });
+  for (const [incoming, status] of [
+    [request(endpoint + "?invite=" + invite), 400],
+    [post("https://other.example"), 403],
+    [post(""), 403],
+    [post(publicUrl, "short"), 400],
+    [post(publicUrl, invite, "application/json"), 415],
+  ] as const) {
+    const rejected = await auth.handle(incoming);
+    expect(rejected.status).toBe(status);
+    expect(rejected.headers.getSetCookie()).toEqual([]);
+    expect(await rejected.text()).not.toContain(invite);
+  }
+  const response = await auth.handle(post(publicUrl));
+  expect(response.status).toBe(200);
+  expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+  const location = new URL((await response.json()).location);
+  expect(location.origin + location.pathname).toBe("https://github.com/login/oauth/authorize");
+  expect(location.href).not.toContain(invite);
+  const cookie = response.headers.getSetCookie()[0]!;
+  assertCookieSecurity(cookie);
+  expect(cookie).not.toContain(invite);
+  const transaction = cookie.split(";")[0]!;
+  const state = location.searchParams.get("state")!;
+  const mismatch = state.slice(0, -1) + (state.endsWith("a") ? "b" : "a");
+  expect((await auth.handle(callback(mismatch, transaction))).status).toBe(400);
+  expect(accepted).toEqual([]);
+  expect(requests).toEqual([]);
+  expect((await auth.handle(callback(state, transaction))).status).toBe(302);
+  expect(accepted).toEqual([createHash("sha256").update(invite).digest("base64url")]);
+  expect(JSON.stringify(logs)).not.toContain(invite);
+  for (const { url, init } of requests) {
+    expect(url).not.toContain(invite);
+    expect(String(init.body)).not.toContain(invite);
+  }
+});

@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import type { Binding, GrantSummary, PermissionSet } from "../manager/auth/grants.ts";
 import { fetchResponse } from "./queries.ts";
+import { inviteUrl } from "./invite.ts";
 import { send, type EditorSession } from "./settings.ts";
 import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 
@@ -80,7 +81,7 @@ export default function Users({ session, pools }: { session: EditorSession; pool
         if ([401, 403, 409].includes(response.status)) await refresh();
         return;
       }
-      if (result.link) setLink(new URL("/auth/github/start?invite=" + result.link, location.origin).href);
+      if (result.link) setLink(inviteUrl(location.origin, result.link));
       setMessage("Access settings saved.");
       await refresh();
     } catch {

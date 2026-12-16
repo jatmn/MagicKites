@@ -317,7 +317,15 @@ export class GitHubAuth {
       // Session reads and browser mutations share the same canonical origin.
       switch (url.pathname) {
         case "/auth/github/start":
+          if (url.searchParams.has("invite")) return fail(400, "invalid-invite");
           if (request.method === "GET") return await this.#start(request);
+          if (request.method === "POST") {
+            if (request.headers.get("Origin") !== this.#origin.origin) return fail(403, "invalid-origin");
+            if (request.headers.get("Content-Type")?.split(";")[0]?.trim() !== "text/plain") return fail(415, "invalid-invite");
+            const invite = await request.text();
+            if (!tokenPattern.test(invite)) return fail(400, "invalid-invite");
+            return await this.#start(request, digest(invite));
+          }
           break;
         case "/auth/github/callback":
           if (request.method === "GET") return await this.#callback(request, url);
@@ -371,7 +379,7 @@ export class GitHubAuth {
       : null;
   }
 
-  async #start(request: Request): Promise<Response> {
+  async #start(request: Request, inviteHash?: string): Promise<Response> {
     const cookieNames = new Set((request.headers.get("Cookie") ?? "").split(";")
       .map((cookie) => cookie.trim().split("=", 1)[0]));
     const offset = transactionCookies.findIndex((_, step) => {
@@ -383,10 +391,8 @@ export class GitHubAuth {
     // Rotate before the first await so back-to-back starts can use different slots.
     this.#nextTransactionSlot = (index + 1) % transactionCookies.length;
 
-    const invite = new URL(request.url).searchParams.get("invite");
-    if (invite !== null && !tokenPattern.test(invite)) return fail(400, "invalid-invite");
     const transaction: Transaction = {
-      ...(invite ? { inviteHash: digest(invite) } : {}),
+      inviteHash,
       state: `${index}${randomToken().slice(1)}`,
       verifier: randomToken(),
       expiresAt: this.#now() + transactionSeconds * 1000,
@@ -410,6 +416,8 @@ export class GitHubAuth {
 
     const headers = noStoreHeaders();
     headers.append("Set-Cookie", cookiesFor(transactionCookies[index]!, cookieValue, transactionSeconds));
+    // The dashboard navigates after the same-origin POST. Never forward its body to GitHub.
+    if (inviteHash) return Response.json({ location: url.href }, { headers });
     return redirect(url.href, headers);
   }
 

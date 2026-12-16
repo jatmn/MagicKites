@@ -24,3 +24,10 @@ CREATE TABLE access_events (
 ) STRICT;
 
 CREATE INDEX web_sessions_account ON web_sessions (github_user_id);
+
+-- A primary-key range delete keeps append cost independent of the audit history.
+CREATE TRIGGER access_events_retention AFTER INSERT ON access_events
+BEGIN DELETE FROM access_events WHERE id <= NEW.id - 10000; END;
+
+CREATE INDEX access_pending ON access_identities (requested_at DESC, account_id DESC)
+WHERE last_sign_in IS NULL AND requested_at IS NOT NULL;
