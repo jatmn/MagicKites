@@ -626,6 +626,7 @@ export function createManager(parts: ManagerParts) {
     log: parts.log,
   });
   const operations = createOperationRoutes({
+    adminGuard: access.adminGuard,
     domains: {
       publicUrl: config.publicUrl,
       extraHosts: config.extraHosts ?? [],

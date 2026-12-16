@@ -7889,3 +7889,61 @@ test("GitHub policy resolves an unlinked fork by owner and branch only with one 
   expect(paths).toEqual(results.map(() =>
     "https://api.github.com/repos/team/app/pulls?head=fork-owner%3Afix%2Fqueue%2Burgent&state=all&per_page=2 Bearer read-pulls"));
 });
+
+test("GitHub pool creation commits the selected route atomically with the App revision", async () => {
+  const f = await fixture({ grants: "1234:admin:*" });
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  const { clusterId, queueId, queueKey, agentToken, ...pool } = newPool;
+  const settings = { revision: 0, labelSets: [["self-hosted", "linux"]], position: 4, strictFifo: true,
+    priorityEnabled: true, priorityAgingMinutes: 5, forkPolicy: "require-approval", repositories: [7] };
+  const create = (githubRouting: object) => f.send("/v1/pools", write({ ...pool, routingBackend: "github", githubRouting }));
+  expect((await create(settings)).status).toBe(400);
+  expect(f.store.listPools("*")).toHaveLength(0);
+  f.observe.run("INSERT INTO github_installations VALUES (1, 'org', 'Organization', NULL)");
+  f.observe.run("INSERT INTO github_repositories (repository_id, installation_id, full_name, private) VALUES (7, 1, 'org/app', 1)");
+  const staleApp = await create({ ...settings, revision: 1 });
+  expect(staleApp.status).toBe(409);
+  expect(await staleApp.json()).toMatchObject({ error: "revision-conflict", field: "githubRouting",
+    message: "GitHub settings changed. Reopen New pool and try again." });
+
+  // Change access after preflight, just before committing the pool and route.
+  const runBatch = f.parts.store.runBatch;
+  f.parts.store.runBatch = statements => {
+    if (statements.some(({ sql }) => sql.includes("INSERT INTO pools ("))) {
+      f.parts.store.runBatch = runBatch;
+      f.observe.run("UPDATE access_policy SET revision = revision + 1 WHERE id = 1");
+    }
+    return runBatch(statements);
+  };
+  const staleAccess = await create(settings);
+  expect(staleAccess.status).toBe(409);
+  expect(await staleAccess.json()).toEqual({ error: "revision-conflict", message: "Access changed. Refresh and try again." });
+  expect(f.store.listPools("*")).toHaveLength(0);
+  expect((await create(settings)).status).toBe(201);
+  const { revision, ...expected } = settings;
+  expect(await (await f.send(appSettings, { headers: write(null).headers })).json()).toMatchObject({
+    revision: 1, routes: [{ ...expected, poolId: pool.id, poolRevision: 0 }],
+  });
+});
+
+test("Fleet separates supervisor reservations from the actual GitHub job in Jobs", async () => {
+  const f = await dispatchFixture();
+  f.observe.run("UPDATE runners SET supervised = 1, supervisor_seen_at = ? WHERE pool_id = 'pool-a'", [f.parts.now!()]);
+  const { headers } = (await sessionWithCsrf(f.send))({});
+  const read = async (path: string) => (await f.send(path, { headers })).json();
+  await f.postJob(120);
+  await f.postJob(121);
+  const claim = await (await f.a()).json();
+  expect(claim.source).toBe("github");
+  expect((await f.a({ event: "started", claimId: claim.claimId })).status).toBe(204);
+  const fleet = await read("/v1/fleet");
+  expect(fleet.pools[0].queueAgents).toContainEqual(expect.objectContaining({ supervisor: "reserved", activity: "busy", job: null }));
+  expect(fleet.pools[0].counts).toMatchObject({ busy: 1, jobsRunningNow: 0 });
+  await f.postJob(121, "in_progress", { runner_name: claim.runnerName, started_at: new Date(f.parts.now!()).toISOString() });
+  f.advance(10_001);
+  const active = await read("/v1/fleet");
+  expect(active.pools[0].counts.jobsRunningNow).toBe(1);
+  expect(active.pools[0].queueAgents).toContainEqual(expect.objectContaining({ supervisor: "running" }));
+  expect((await read("/v1/jobs?pool=pool-a")).running).toMatchObject([{ id: "121", source: "github", runnerId: "runner-a" }]);
+});

@@ -21,7 +21,7 @@ import {
 import {
   containerRows, describeFleetAuthNotice, describeFleetLoadError, type ContainerRow, type FleetLoadErrorInfo, type FleetResponse, type Pool, type PoolState,
 } from "./fleet-model.ts";
-import { poolCapabilities, send, type PoolScopes } from "./settings.ts";
+import { isInstallationAdmin, poolCapabilities, send, type PoolScopes } from "./settings.ts";
 import { createActivity, createAlerts } from "./activity.tsx";
 import type { ActivityView, AlertsPayload } from "./activity-model.ts";
 import type { JobsResponse, PoolQueueSummaryView, RunningJobView } from "./jobs-model.ts";
@@ -806,7 +806,7 @@ export function startDashboard(options?: StartDashboardOptions) {
     const jobs = !jobsUnavailable && jobsData && sameAccess(session, jobsData.access) ? jobsData : undefined;
     pools.render(<PoolsPanel pool={pool} writesEnabled={data.runnerActions?.writesEnabled}
       key={fleetAccessGeneration} jobs={jobs}
-      queueSummary={jobs?.queueReadable === false ? undefined : jobs?.pools.find(summary => summary.poolId === pool.id)}
+      queueSummary={jobs?.queueReadable === false && pool.routingBackend !== "github" ? undefined : jobs?.pools.find(summary => summary.poolId === pool.id)}
       onRunnerFilter={selectPoolRunners}
       period={fleetPeriod} onPeriodChange={changeFleetPeriod}
       status={poolActionStatus.get(pool.id) ?? ""} actions={{
@@ -1004,7 +1004,7 @@ export function startDashboard(options?: StartDashboardOptions) {
         create();
       }
     } else if (section === "settings" && session && canViewPolicy) {
-      const admin = session.role === "admin" && session.pools === "*" && !session.scopes;
+      const admin = isInstallationAdmin(session);
       const visible = data?.pools.filter(canViewSettings) ?? [];
       lead = <>
         {admin && <Suspense fallback={<p>Loading API usage…</p>}>

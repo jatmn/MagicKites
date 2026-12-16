@@ -10,7 +10,8 @@ import {
 import { fetchJson, queries, read } from "./queries.ts";
 import type { AnalyticsResponse } from "../../packages/metrics/analytics.ts";
 import { suggestedCooldown } from "./savings-model.ts";
-import { failure, firstInvalid, send, poolCapabilities, type EditorSession } from "./settings.ts";
+import GitHubApp from "./github-app.tsx";
+import { isInstallationAdmin, failure, firstInvalid, send, poolCapabilities, type EditorSession } from "./settings.ts";
 import {
   defaultBalancedMinutes, describeAvailability, describeScalingClamps, formatDurationMinutes, minutesToTime,
   policyFromFields, queueScalingHint, scalingFields, scalingProfileDraft, scheduleFromFields, summarizePoolBurstiness,
@@ -624,7 +625,8 @@ function PoolSettings({ poolId, session, onSaved, active, dismiss, options }: {
   const [retry, setRetry] = useState(false);
   const [pending, setPending] = useState(false);
   const [powerSnapshot, setPowerSnapshot] = useState<PoolPowerSnapshot | null>(() => options?.power?.snapshot() ?? null);
-  const [page, setPage] = useState<"Scaling" | "Schedule" | "Capacity" | "Image">("Scaling");
+  const [page, setPage] = useState<"Scaling" | "Schedule" | "Capacity" | "Image" | "Routing">("Scaling");
+  const [routingOpened, setRoutingOpened] = useState(false);
   const [formKey, setFormKey] = useState(0);
   const [draft, setDraft] = useState<Draft>({});
   const [conflicting, setConflicting] = useState<Draft | null>(null);
@@ -814,7 +816,12 @@ function PoolSettings({ poolId, session, onSaved, active, dismiss, options }: {
           <Button key={name} aria-pressed={page === name} onClick={() => setPage(name)}>
             {name}{name === "Scaling" && Object.keys(draft).length > 0 ? " •" : ""}
           </Button>)}
+        {(view.routingBackend === "github" || view.routingBackend === "shared") && isInstallationAdmin(session) &&
+          <Button aria-pressed={page === "Routing"} onClick={() => { setRoutingOpened(true); setPage("Routing"); }}>Routing</Button>}
       </div>
+      {routingOpened && isInstallationAdmin(session) && <div hidden={page !== "Routing"}>
+        <GitHubApp session={session} onlyPool={poolId} />
+      </div>}
       <div hidden={page !== "Scaling"}>
         <Scaling current={view} draft={draft} setDraft={setDraft} conflicting={conflicting}
           reapply={() => {

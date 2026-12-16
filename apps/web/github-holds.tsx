@@ -56,7 +56,9 @@ export function HeldJobs({ jobs, session, busy, writesEnabled, decide }: {
   </div>;
 }
 
-export function GitHubHolds({ session, poolId }: { session: JobsSession & { githubUserId: number }; poolId: string }) {
+export function GitHubHolds({ session, poolId, onDecision }: {
+  session: JobsSession & { githubUserId: number }; poolId: string; onDecision(): void;
+}) {
   const [before, setBefore] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -73,6 +75,7 @@ export function GitHubHolds({ session, poolId }: { session: JobsSession & { gith
       const response = await send(path, { csrfToken: session.csrfToken, capabilities: {
         pool: [...session.capabilities.pool], installation: [...session.capabilities.installation],
       } }, "POST", { id: job.id, poolId: job.poolId, receipt: job.receipt, revision: job.revision, action });
+      if (response.ok) onDecision();
       setMessage(response.ok ? "Decision recorded for job #" + job.id : "Decision failed. Check your access and the current job.");
     } catch {
       setMessage("Couldn’t confirm the decision. Check the current job.");

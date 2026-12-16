@@ -1106,3 +1106,44 @@ test("only pool managers can move waiting receipts, including one place within a
   }
   expect(h.calls.reprioritized).toHaveLength(0);
 });
+
+test("shared Jobs preserves dispatch order, actual GitHub matches and scoped approval totals beyond one page", async () => {
+  const h = await createTestHarness({ pools: [
+    makePoolSnapshot({ id: "pool-a", name: "Mixed", queue: "ci-linux", routingBackend: "shared" }),
+    makePoolSnapshot({ id: "pool-b", name: "Other", queue: "ci-gpu", routingBackend: "shared", current: null, queueAgents: [] }),
+  ] });
+  await h.store.runBatch([
+    { sql: "UPDATE pools SET routing_backend = 'shared', priority_enabled = 1, fork_policy = 'require-approval'" },
+    { sql: "INSERT INTO github_installations VALUES (1, 'org', 'Organization', NULL)" },
+    { sql: `INSERT INTO github_repositories (repository_id, installation_id, full_name, private, enabled)
+            VALUES (1, 1, 'org/app', 1, 1), (2, 1, 'org/forks', 1, 1)` },
+    { sql: `INSERT INTO queue_receipts (buildkite_id, pool_id, queue_key, state, arrived_at)
+            VALUES ($one, 'pool-a', 'ci-linux', 'waiting', 100), ($two, 'pool-a', 'ci-linux', 'waiting', 300)`,
+      args: { $one: waitingJob1Id, $two: waitingJob2Id } },
+    { sql: `INSERT INTO github_jobs (job_id, repository_id, installation_id, run_id, labels, created_at, status,
+            received_at, event, evidence_event, trigger_association, is_fork)
+            SELECT n, CASE WHEN n > 2 THEN 2 ELSE 1 END, 1, 11, '["linux","self-hosted","x64","magickites"]',
+              200, 'queued', 200, 'push', 'push', 'NONE', 1
+            FROM (WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n < 53) SELECT n FROM ids)` },
+    { sql: "INSERT INTO github_approvals SELECT id, 'pool-a', 100, 201 FROM queue_receipts WHERE github_id = 1" },
+    { sql: `INSERT INTO runner_claims (claim_id, runner_id, job_id, pool_id, repository_id, claimed_at, expires_at,
+            jit_runner_name, dispatched_at)
+            SELECT 'claim', 'runner-1', id, 'pool-a', 1, 201, 999, 'jit', 202 FROM queue_receipts WHERE github_id = 2` },
+    { sql: "UPDATE github_jobs SET status = 'in_progress', started_at = 203, runner_name = 'jit' WHERE job_id = 2" },
+  ]);
+  const snapshot = await (await h.get("/v1/jobs", 200)).json();
+  expect(snapshot.pools).toMatchObject([{ poolId: "pool-a", awaitingApproval: 51, runningCount: 2, queueDepth: 4 }]);
+  expect(snapshot.waiting).toMatchObject([
+    { id: waitingJob1Id, source: "buildkite", position: 1 },
+    { id: "1", source: "github", position: 2, queuedAt: 200, policyState: "approved",
+      agentQueryRules: ["linux", "self-hosted", "x64", "magickites"] },
+    { id: waitingJob2Id, source: "buildkite", position: 3 },
+    { id: waitingJob3Id, providerOnly: true },
+  ]);
+  expect(snapshot.running).toMatchObject([{ source: "buildkite" },
+    { id: "2", source: "github", runnerId: "runner-1", startedAt: 203, webUrl: "https://github.com/org/app/actions/runs/11/job/2" }]);
+  expect((await h.get("/v1/jobs?pool=pool-b", 200)).status).toBe(404);
+  expect(await (await h.get("/v1/jobs?pool=pool-b")).json()).toMatchObject({
+    pools: [{ awaitingApproval: 0 }], running: [], waiting: [{ id: poolBJobId }],
+  });
+});

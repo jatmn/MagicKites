@@ -255,7 +255,7 @@ export function RunnerDetail({ row, viewLogs, liveJob }: { row: ContainerRow; vi
       <span className="pool-current-job-label">{jobLabel}</span>
     </div>
     <div className="runner-current-job-body">
-      <strong><JobLink job={currentJob} /></strong>
+      <strong><JobLink job={currentJob} source={liveJob?.source} /></strong>
       {liveJob && <span className="muted"> · {liveJob.pipelineName}{liveJob.buildNumber ? ` #${liveJob.buildNumber}` : ""}{liveJob.repository ? ` (${liveJob.repository})` : ""}</span>}
       {currentJob.startedAt !== null && <span className="muted"> · Started <LocalTime value={currentJob.startedAt} />
         {!staleJob && ` (${formatDuration(Math.max(0, Date.now() - currentJob.startedAt))})`}</span>}

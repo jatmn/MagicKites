@@ -2098,6 +2098,7 @@ a.meta-pill:hover { text-decoration: underline; color: var(--accent); }
 .pool-live { display: grid; gap: var(--space-4); grid-template-columns: repeat(auto-fit, minmax(min(100%, 23rem), 1fr)); }
 .pool-tiles { display: grid; gap: var(--space-2); grid-template-columns: repeat(6, minmax(0, 1fr)); margin-top: var(--space-2); }
 .pool-live .pool-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.pool-live .pool-tiles:has(> :nth-child(4)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .pool-overview .pool-tile {
   display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; text-align: left;
   min-width: 0; padding: .65rem .75rem; gap: .15rem; white-space: normal; overflow-wrap: anywhere;

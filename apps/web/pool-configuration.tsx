@@ -399,6 +399,10 @@ export function RunnerConfiguration({ poolId, session, onSaved, active, dismiss,
         <legend>Job routing</legend>
         <PoolRouting value={routingBackend} disabled={!can("change-pool-queue") || !can("change-agent-token")}
           onChange={(next) => { markFormDirty(); setSelectedRoute(next); setConfirmed(false); setStatus(""); }} />
+        {routingBackend !== "buildkite" && <p className="muted">
+          Installation Admins can edit label sets, repositories, FIFO, priority and fork policy in Pool settings → Routing.
+          {savedRoute === "buildkite" && " Saving restores any previous GitHub settings. New routes allow all enabled repositories by default."}
+        </p>}
         {!needsQueue && savedRoute !== "github" && <p className="notice" data-tone="attention">
           Saving removes the stored Buildkite queue and agent token. Switching back requires a new token.
         </p>}

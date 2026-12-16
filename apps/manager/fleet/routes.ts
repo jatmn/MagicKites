@@ -102,6 +102,7 @@ interface JobSnapshot {
 }
 
 interface AgentSnapshot {
+  readonly supervisor?: "checked-in" | "reserved" | "running";
   readonly id: string;
   readonly name: string;
   readonly connection: "connected" | "offline" | "unknown";
@@ -317,8 +318,8 @@ function buildkiteLink(value: string | null): string | null {
   }
 }
 
-function projectAgent({ id, name, connection, activity, paused, job }: AgentSnapshot): AgentSnapshot {
-  return { id, name, connection, activity, paused, job: job && {
+function projectAgent({ id, name, connection, activity, paused, job, supervisor }: AgentSnapshot): AgentSnapshot {
+  return { id, name, connection, activity, paused, ...(supervisor ? { supervisor } : {}), job: job && {
     id: job.id, label: job.label, startedAt: job.startedAt, webUrl: buildkiteLink(job.webUrl),
   } };
 }
@@ -367,7 +368,7 @@ function poolRunnerCounts(pool: PoolSnapshot) {
     if (activityKnown) {
       busyAgents = connected.filter((agent) => agent.activity === "busy" || agent.job !== null).length;
       if (pausedKnown) idleAgents = connected.filter((agent) => agent.activity === "idle" && !agent.paused).length;
-      jobsRunningNow = busyAgents;
+      jobsRunningNow = busyAgents - connected.filter(agent => agent.supervisor === "reserved").length;
     }
     if (pausedKnown) {
       pausedAgents = connected.filter((agent) => agent.paused === true).length;
@@ -620,6 +621,7 @@ function makeFleet(
 
   let connectedAgents = 0;
   let busyAgents = 0;
+  let reservedAgents = 0;
   let idleAgents = 0;
   let pausedAgents = 0;
   let reliablyActive = hasReadableQueue;
@@ -627,6 +629,7 @@ function makeFleet(
   for (const agent of queueAgents.values()) {
     if (agent.connection !== "connected") continue;
     connectedAgents++;
+    if (agent.supervisor === "reserved") reservedAgents++;
     if (agent.activity === "unknown") reliablyActive = false;
     else if (agent.activity === "busy") busyAgents++;
     else if (agent.activity === "idle") idleAgents++;
@@ -685,7 +688,7 @@ function makeFleet(
       drainingRunners: hasObserved ? drainingRunners : null,
       unregisteredPods: registrationKnown ? unregisteredPods : null,
       totalRestarts: hasObserved ? totalRestarts : null,
-      jobsRunningNow: reliablyActive ? busyAgents : null,
+      jobsRunningNow: reliablyActive ? busyAgents - reservedAgents : null,
       jobsRun: periodJobsKnown ? totalJobsRun : null,
       jobsPassed: periodJobsKnown ? totalJobsPassed : null,
       jobsFailed: periodJobsKnown ? totalJobsFailed : null,

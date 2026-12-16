@@ -71,7 +71,18 @@ The [manager server](../manager/server/README.md) builds this page into its imag
 
 ## GitHub pool routing
 
-In **Settings → GitHub App → Pool routing**, choose a GitHub or shared pool.
+Installation Admins can configure GitHub or shared pools in **New pool**,
+**Pool settings → Routing** or **Settings → GitHub App → Pool routing**.
+**Runner setup** changes the routing backend for an empty pool. Switching back
+from Buildkite restores the previous selection, or the defaults for a new route.
+
+**Jobs** shows the managed queue in serving order with provider, repository,
+requested labels or tags, arrival, priority and policy status. Held jobs are separate.
+Approving a job allows it to enter the queue once other holds clear.
+The pool overview counts only jobs needing a dashboard decision under **Awaiting approval**.
+Shared pools break down running, waiting and starting work by provider.
+A supervisor shown as **Reserved** is busy but the job start is still unconfirmed.
+
 The default set is `self-hosted,linux,x64,magickites`. Enter one comma-separated set per line.
 For example, give a light pool `self-hosted,linux,x64,magickites-light` and a heavy pool
 `self-hosted,linux,x64,magickites-heavy`. Clear **All enabled repositories** to restrict
@@ -92,7 +103,7 @@ pool requests a unique per-job label. Among eligible sets the lowest pool order 
 followed by pool ID and set order. Switching to Buildkite disables routing and
 preserves the settings for a later switch back.
 
-Use **Unrouted GitHub jobs** to check unmatched queued jobs. Only installation
+Use **Unrouted GitHub jobs** under **Jobs → All pools** or GitHub App settings to check unmatched queued jobs. Only installation
 Admins can see them because they belong to no pool. GitHub-hosted image labels
 starting with `ubuntu-`, `windows-`, `macos-` or `xcode-` rule out a match.
 Select **Include GitHub-hosted jobs** to see these jobs too. Conflicting requests

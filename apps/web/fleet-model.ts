@@ -22,7 +22,9 @@ export type RunnerState =
   | "Pulling image"
   | "Booting"
   | "Connecting to Buildkite"
+  | "Waiting for check-in"
   | "Idle"
+  | "Reserved"
   | "Running job"
   | "Shutting down"
   | "Stopped"
@@ -41,7 +43,7 @@ export interface RunnerLifecycle {
 }
 
 export interface LifecycleInput {
-  pool: Pick<Pool, "status" | "agentsReadable" | "lastObservedAt" | "power">;
+  pool: Pick<Pool, "status" | "agentsReadable" | "lastObservedAt" | "power" | "routingBackend">;
   runner: Pick<Runner, "state" | "upgradeRegistrationTimedOut">;
   pod: Pick<Pod, "id" | "status" | "agent" | "agentAmbiguous" | "agentStatusUnavailable" | "lastKnownAgent" | "containers">;
   container: Pick<Container, "id" | "name" | "status" | "ready" | "restarts" | "exitCode">;
@@ -135,7 +137,9 @@ export function describeRunnerLifecycle(input: LifecycleInput, now = Date.now())
   let tone: LifecycleTone;
   let detail: string | null = null;
 
-  const readFailure = pool.agentsReadable === false ? "MagicKites couldn't read Buildkite agents"
+  const routed = pool.routingBackend === "github" || pool.routingBackend === "shared";
+  const readFailure = routed && (pool.agentsReadable === false || pod.agentStatusUnavailable) ? "Runner status unavailable"
+    : pool.agentsReadable === false ? "MagicKites couldn't read Buildkite agents"
     : pod.agentStatusUnavailable ? "MagicKites couldn't read Buildkite status" : null;
   const failure = describeFailure(runner, pod, container);
   const cleanStop = stoppedStatus(pod.status, container.status);
@@ -148,11 +152,12 @@ export function describeRunnerLifecycle(input: LifecycleInput, now = Date.now())
   } else if (runner.state === "draining") {
     state = "Shutting down";
     tone = "attention";
-    if (effectiveAgent?.activity === "busy" || effectiveAgent?.job) detail = "Finishing current job";
+    if (effectiveAgent?.supervisor === "reserved") detail = "Waiting for reservation to clear";
+    else if (effectiveAgent?.activity === "busy" || effectiveAgent?.job) detail = "Finishing current job";
     else if (effectiveAgent?.paused) detail = "Runner paused";
-    else if (pod.agentAmbiguous) detail = "Two Buildkite agents are using this runner's name";
+    else if (pod.agentAmbiguous) detail = routed ? "More than one registration matched" : "Two Buildkite agents are using this runner's name";
     else if (readFailure && !agentStaleAt) detail = readFailure;
-    else if (pod.agent === "unknown" && !effectiveAgent) detail = "Buildkite connection not confirmed";
+    else if (pod.agent === "unknown" && !effectiveAgent) detail = routed ? "Check-in unconfirmed" : "Buildkite connection not confirmed";
   } else if (effectiveAgent?.connection === "connected" && effectiveAgent.paused === true) {
     state = "Shutting down";
     tone = "attention";
@@ -183,6 +188,10 @@ export function describeRunnerLifecycle(input: LifecycleInput, now = Date.now())
       state = "Failed";
       tone = "critical";
       detail = `Service ${unreadySibling.name} is not ready${unreadySibling.status ? ` (${unreadySibling.status})` : ""}`;
+    } else if (effectiveAgent.supervisor === "reserved") {
+      state = "Reserved";
+      tone = "active";
+      detail = "Waiting for a job to start";
     } else if (effectiveAgent.activity === "busy" || effectiveAgent.job !== null) {
       state = "Running job";
       tone = "active";
@@ -216,7 +225,7 @@ export function describeRunnerLifecycle(input: LifecycleInput, now = Date.now())
     } else {
       state = "Status unavailable";
       tone = "";
-      detail = "Not yet reported by Bunny or Buildkite";
+      detail = routed ? "Runner not yet reported" : "Not yet reported by Bunny or Buildkite";
     }
   } else if (!container.ready) {
     if (unknownStatusPattern.test(combinedStatus) && runner.state !== "creating" && runner.state !== "starting") {
@@ -254,16 +263,21 @@ export function describeRunnerLifecycle(input: LifecycleInput, now = Date.now())
     detail = starting ? null : "The runner is up but hasn't connected to Buildkite";
   }
 
+  if (routed && state === "Connecting to Buildkite") {
+    state = "Waiting for check-in";
+    detail = pod.agentAmbiguous ? "More than one runner registration matched" : "No confirmed check-in for this pod";
+  }
+  if (routed && runner.upgradeRegistrationTimedOut) detail = "Runner check-in timed out";
   const staleAt = bunnyStaleAt !== null && agentStaleAt !== null
     ? Math.min(bunnyStaleAt, agentStaleAt)
     : (bunnyStaleAt ?? agentStaleAt);
 
   if (staleAt !== null) {
     const outageDetail = bunnyStaleAt !== null && agentStaleAt !== null
-      ? "Bunny and Buildkite temporarily unreachable"
+      ? routed ? "Bunny and runner status unavailable" : "Bunny and Buildkite temporarily unreachable"
       : bunnyStaleAt !== null
       ? "Bunny temporarily unreachable"
-      : readFailure ?? "Buildkite temporarily unreachable";
+      : readFailure ?? (routed ? "Runner status unavailable" : "Buildkite temporarily unreachable");
     return {
       state,
       label: formatStaleLifecycleLabel(state, staleAt, now),
@@ -276,7 +290,10 @@ export function describeRunnerLifecycle(input: LifecycleInput, now = Date.now())
 
   return {
     state,
-    label: state,
+    label: routed && runner.state === "draining" && state === "Shutting down" ? "Draining"
+      : effectiveAgent?.supervisor && state === "Idle" ? "Checked in"
+      : effectiveAgent?.supervisor && effectiveAgent.paused && state === "Shutting down" ? "Paused"
+      : state,
     tone,
     detail,
     stale: false,
@@ -708,7 +725,7 @@ export function rowHealthBadges(row: ContainerRow): HealthBadge[] {
 export function rowNeedsAttention(row: ContainerRow): boolean {
   const lifecycle = resolveRowLifecycle(row);
   return lifecycle.state === "Failed" || lifecycle.state === "Status unavailable" || lifecycle.stale ||
-    (lifecycle.state === "Connecting to Buildkite" && row.runner.state !== "starting" && row.runner.state !== "creating") ||
+    ((lifecycle.state === "Connecting to Buildkite" || lifecycle.state === "Waiting for check-in") && row.runner.state !== "starting" && row.runner.state !== "creating") ||
     (lifecycle.state === "Stopped" && lifecycle.tone === "attention") ||
     (row.pod.id !== "" && !row.container.ready &&
       lifecycle.state !== "Stopped" && lifecycle.state !== "Creating runner" &&
@@ -737,7 +754,7 @@ export function matchesQuickStatus(row: ContainerRow, quickStatus: QuickStatusFi
     return matchesPoolAgent(row.pod.agent, quickStatus);
   }
   switch (quickStatus) {
-    case "busy": return row.state === "Running job";
+    case "busy": return row.state === "Running job" || row.state === "Reserved";
     case "idle": return row.state === "Idle";
     case "draining": return row.state === "Shutting down";
     case "attention": return rowNeedsAttention(row);
@@ -836,6 +853,8 @@ export function sameRunnerRow(a: ContainerRow, b: ContainerRow): boolean {
     a.worker === b.worker &&
     a.state === b.state &&
     aLife.state === bLife.state &&
+    aLife.label === bLife.label &&
+    a.pool.routingBackend === b.pool.routingBackend &&
     aLife.tone === bLife.tone &&
     aLife.detail === bLife.detail &&
     aLife.stale === bLife.stale &&
