@@ -1,7 +1,7 @@
 import { connect, Database, ENV_DATABASE_AUTH_TOKEN, ENV_DATABASE_URL } from "@bunny.net/database-client";
 import { expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { BunnyControlStore, BunnyControlStoreError } from "./bunny";
+import { BunnyControlStore, BunnyControlStoreError, ddlStatements } from "./bunny";
 import { migrations, type OperationSubmission } from "./contracts";
 import { GuardFailedError } from "./batch";
 import { archivePool, commitOperationStep, createPool, leaseAndShutdownHold, loadEngineState, markRunnerAppMissing, setFleetCapacity } from "./operations";
@@ -22,10 +22,6 @@ function requireLoopbackReferenceUrl(raw: string): URL {
     throw new Error("The reference test requires a disposable loopback sqld instance");
   }
   return url;
-}
-
-function splitMigrationStatements(sql: string): string[] {
-  return sql.trim().split(/;\r?\n/).map((statement) => statement.trim()).filter(Boolean);
 }
 
 test("opening the Bunny store supplies a transport deadline by default", async () => {
@@ -561,7 +557,7 @@ test.skipIf(!upgradeReferenceUrl)("upgrades a pre-024 sqld database with histori
   // Apply migrations 1..23 to reproduce the live store state before migration 024.
   for (const entry of migrations.filter((migration) => migration.version < 24)) {
     await observer.batch([
-      ...splitMigrationStatements(entry.sql).map((sql) => observer.prepare(sql)),
+      ...ddlStatements(entry.sql).map((sql) => observer.prepare(sql)),
       observer.prepare("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)").bind(entry.version, 1_000),
     ], { mode: "immediate" });
   }
@@ -609,13 +605,15 @@ test.skipIf(!upgradeReferenceUrl)("upgrades a pre-024 sqld database with histori
         ('pool-a', ?, ?, 'DE', ?),
         ('pool-a', ?, ?, 'DE', ?),
         ('pool-a', ?, ?, 'DE', ?),
+        ('pool-a', ?, ?, 'DE', ?),
         ('pool-a', ?, ?, 'DE', ?)
     `).bind(
-      slot, slot + 10_000, JSON.stringify([{ id: "r-std", state: "ready" }]),
-      slot + 300_000, slot + 310_000, JSON.stringify([{ id: "r-null", state: "ready" }]),
-      slot + 600_000, slot + 610_000, JSON.stringify([{ id: "r-std", state: "ready" }, { id: "r-std-2", state: "busy" }]),
-      slot + 900_000, slot + 910_000, JSON.stringify([{ id: "r-slim", state: "ready" }, { id: "r-std", state: "busy" }]),
-      slot + 1_200_000, slot + 1_210_000, "[]",
+      slot, slot + 10_000, JSON.stringify([{ runnerId: "r-std", activity: "idle", state: "ready" }]),
+      slot + 300_000, slot + 310_000, JSON.stringify([{ runnerId: "r-null", activity: "idle", state: "ready" }]),
+      slot + 600_000, slot + 610_000, JSON.stringify([{ runnerId: "r-std", activity: "idle", state: "ready" }, { runnerId: "r-std-2", activity: "busy", state: "ready" }]),
+      slot + 900_000, slot + 910_000, JSON.stringify([{ runnerId: "r-slim", activity: "idle", state: "ready" }, { runnerId: "r-std", activity: "busy", state: "ready" }]),
+      slot + 1_200_000, slot + 1_210_000, JSON.stringify([{ runnerId: "r-std", activity: "idle", state: "ready" }, { runnerId: "r-null", activity: "busy", state: "ready" }]),
+      slot + 1_500_000, slot + 1_510_000, "[]",
     ),
   ], { mode: "immediate" });
 
@@ -647,6 +645,30 @@ test.skipIf(!upgradeReferenceUrl)("upgrades a pre-024 sqld database with histori
     { slot: slot + 600_000, label: "Standard · 2 vCPU / 8 GiB" },
     { slot: slot + 900_000, label: null },
     { slot: slot + 1_200_000, label: null },
+    { slot: slot + 1_500_000, label: null },
+  ]);
+
+  // Verify sample-backed analytics across the entire seeded window, including multi-runner,
+  // mixed-size, and mixed labelled+unlabelled samples.
+  const sampleRunnersBySize = await readAnalyticsValues(
+    store,
+    { pools: "*", group: "size", filters: {} },
+    { from: slot, to: slot + 1_800_000, bucketMilliseconds: 300_000, readTier: "five-minute", native: true, now: slot + 1_800_000 },
+    "runners",
+  );
+  expect(
+    sampleRunnersBySize
+      .map(({ id, at, value }) => [id, at, value])
+      .sort((a, b) => Number(a[1]) - Number(b[1]) || String(a[0]).localeCompare(String(b[0]))),
+  ).toEqual([
+    ["Standard · 2 vCPU / 8 GiB", slot, 1],
+    ["Unknown", slot + 300_000, 1],
+    ["Standard · 2 vCPU / 8 GiB", slot + 600_000, 2],
+    ["Slim · 1 vCPU / 5 GiB", slot + 900_000, 1],
+    ["Standard · 2 vCPU / 8 GiB", slot + 900_000, 1],
+    ["Standard · 2 vCPU / 8 GiB", slot + 1_200_000, 1],
+    ["Unknown", slot + 1_200_000, 1],
+    ["Unknown", slot + 1_500_000, 0],
   ]);
 
   const analyticsSizes = await readAnalyticsValues(
@@ -662,7 +684,6 @@ test.skipIf(!upgradeReferenceUrl)("upgrades a pre-024 sqld database with histori
   ).toEqual([
     ["Standard · 2 vCPU / 8 GiB", slot, 1],
     ["Unknown", slot, 1],
-    ["Unknown", slot + 300_000, 0],
   ]);
 
   const usageInputs = await readUsagePeriodInputs(store, {

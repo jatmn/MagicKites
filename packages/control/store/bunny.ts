@@ -92,7 +92,7 @@ function leaseArgs(lease: LeaseIdentity) {
 
 // The bootstrap and initial DDL are versioned scripts with one statement per
 // block. Keep their own line breaks when constructing the Hrana statements.
-function ddlStatements(sql: string): string[] {
+export function ddlStatements(sql: string): string[] {
   return sql.trim().split(/;\r?\n/).map((statement) => statement.trim()).filter(Boolean);
 }
 

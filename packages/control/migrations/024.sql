@@ -63,17 +63,22 @@ SET size_label = (
 )
 WHERE size_label IS NULL;
 
--- Backfill analytics_samples.size_label when every recorded runner in runners_json shares
--- a single non-null backfilled size_label. Mixed-size samples remain NULL so per-runner
--- queries resolve each runner's own backfilled runners.size_label; samples with no recorded
--- limits remain NULL and report as 'Unknown'.
+-- Backfill analytics_samples.size_label only when every runner entry in runners_json
+-- resolves to the same non-null backfilled size_label. Samples with mixed sizes,
+-- any unlabelled/missing runner, or no runners remain NULL so per-runner queries
+-- resolve each runner's own runners.size_label (or 'Unknown' when NULL) instead of
+-- inheriting another runner's size from analytics_samples.size_label.
 UPDATE analytics_samples
 SET size_label = (
-  SELECT CASE WHEN count(DISTINCT r.size_label) = 1 THEN min(r.size_label) END
+  SELECT CASE
+    WHEN count(*) > 0
+     AND count(r.size_label) = count(*)
+     AND count(DISTINCT r.size_label) = 1
+    THEN min(r.size_label)
+  END
   FROM json_each(analytics_samples.runners_json) AS s
-  JOIN runners AS r
+  LEFT JOIN runners AS r
     ON r.pool_id = analytics_samples.pool_id
-   AND r.runner_id = json_extract(s.value, '$.id')
-  WHERE r.size_label IS NOT NULL
+   AND r.runner_id = json_extract(s.value, '$.runnerId')
 )
 WHERE size_label IS NULL;

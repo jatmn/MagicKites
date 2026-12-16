@@ -302,8 +302,11 @@ export async function recordObservation(
     ? analytics.runners.flatMap(({ runnerId, region, agent, sizeLabel }) =>
       agent ? [{ runnerId, region: region ?? analytics.region, agent, ...(sizeLabel ? { sizeLabel } : {}) }] : [])
     : undefined;
-  const distinctSampleSizes = analytics
-    ? [...new Set(analytics.runners.map(({ sizeLabel }) => sizeLabel).filter((v): v is string => typeof v === "string" && v.length > 0))]
+  const allRunnersLabelled = analytics !== undefined
+    && analytics.runners.length > 0
+    && analytics.runners.every(({ sizeLabel }) => typeof sizeLabel === "string" && sizeLabel.length > 0);
+  const distinctSampleSizes = allRunnersLabelled
+    ? [...new Set(analytics.runners.map(({ sizeLabel }) => sizeLabel as string))]
     : [];
   const sampleSizeLabel = distinctSampleSizes.length === 1 ? distinctSampleSizes[0]! : null;
   const snapshot = observation.snapshot !== undefined

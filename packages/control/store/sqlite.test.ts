@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readAnalyticsValues } from "./analytics";
+import { recordObservation } from "./loop";
 import { readAllPodMinutes, readPodMinutes, recordPodMinutes, type PodMinuteRow } from "./metrics";
 import { recordJobResources } from "./telemetry";
 import {
@@ -927,12 +928,16 @@ test("migration 024 backfills size_label on runners, analytics_jobs, and analyti
         ('pool-a', ?, ?, 'DE', ?),
         ('pool-a', ?, ?, 'DE', ?),
         ('pool-a', ?, ?, 'DE', ?),
+        ('pool-a', ?, ?, 'DE', ?),
+        ('pool-a', ?, ?, 'DE', ?),
         ('pool-a', ?, ?, 'DE', ?)
     `, [
-      slot, slot + 10_000, JSON.stringify([{ id: "r-std", state: "ready" }]),
-      slot + 300_000, slot + 310_000, JSON.stringify([{ id: "r-null", state: "ready" }]),
-      slot + 600_000, slot + 610_000, JSON.stringify([{ id: "r-std", state: "ready" }, { id: "r-std-2", state: "busy" }]),
-      slot + 900_000, slot + 910_000, JSON.stringify([{ id: "r-slim", state: "ready" }, { id: "r-std", state: "busy" }]),
+      slot, slot + 10_000, JSON.stringify([{ runnerId: "r-std", activity: "idle", state: "ready" }]),
+      slot + 300_000, slot + 310_000, JSON.stringify([{ runnerId: "r-null", activity: "idle", state: "ready" }]),
+      slot + 600_000, slot + 610_000, JSON.stringify([{ runnerId: "r-std", activity: "idle", state: "ready" }, { runnerId: "r-std-2", activity: "busy", state: "ready" }]),
+      slot + 900_000, slot + 910_000, JSON.stringify([{ runnerId: "r-slim", activity: "idle", state: "ready" }, { runnerId: "r-std", activity: "busy", state: "ready" }]),
+      slot + 1_200_000, slot + 1_210_000, JSON.stringify([{ runnerId: "r-std", activity: "idle", state: "ready" }, { runnerId: "r-null", activity: "busy", state: "ready" }]),
+      slot + 1_500_000, slot + 1_510_000, "[]",
     ]);
 
     // Now apply migration 024 via the normal migration path.
@@ -962,7 +967,50 @@ test("migration 024 backfills size_label on runners, analytics_jobs, and analyti
       { slot: slot + 300_000, label: null },
       { slot: slot + 600_000, label: "Standard · 2 vCPU / 8 GiB" },
       { slot: slot + 900_000, label: null },
+      { slot: slot + 1_200_000, label: null },
+      { slot: slot + 1_500_000, label: null },
     ]);
+
+    // Sample-backed analytics resolve each runner's own size across single, multi-runner,
+    // mixed-size, and mixed labelled+unlabelled samples (never mislabeling r-null as Standard).
+    const sampleRunnersBySize = await readAnalyticsValues(
+      first,
+      { pools: "*", group: "size", filters: {} },
+      { from: slot, to: slot + 1_800_000, bucketMilliseconds: 300_000, readTier: "five-minute", native: true, now: slot + 1_800_000 },
+      "runners",
+    );
+    expect(
+      sampleRunnersBySize
+        .map(({ id, at, value }) => [id, at, value])
+        .sort((a, b) => Number(a[1]) - Number(b[1]) || String(a[0]).localeCompare(String(b[0]))),
+    ).toEqual([
+      ["Standard · 2 vCPU / 8 GiB", slot, 1],
+      ["Unknown", slot + 300_000, 1],
+      ["Standard · 2 vCPU / 8 GiB", slot + 600_000, 2],
+      ["Slim · 1 vCPU / 5 GiB", slot + 900_000, 1],
+      ["Standard · 2 vCPU / 8 GiB", slot + 900_000, 1],
+      ["Standard · 2 vCPU / 8 GiB", slot + 1_200_000, 1],
+      ["Unknown", slot + 1_200_000, 1],
+      ["Unknown", slot + 1_500_000, 0],
+    ]);
+
+    // Live recordObservation obeys the same invariant: a mixed labelled + unlabelled sample keeps size_label NULL.
+    await recordObservation(first, lease, {
+      poolId: "pool-a",
+      activity: { generation: 1, state: "active", observedAt: slot + 1_810_000, idleSince: null },
+      snapshot: {},
+      runners: [],
+      analytics: {
+        region: "DE",
+        runners: [
+          { runnerId: "r-std", activity: "idle", region: "DE", state: "ready", sizeLabel: "Standard · 2 vCPU / 8 GiB" },
+          { runnerId: "r-null", activity: "busy", region: "DE", state: "ready", sizeLabel: null },
+        ],
+      },
+    });
+    expect(
+      observe.query("SELECT size_label AS label FROM analytics_samples WHERE slot = ?").get(slot + 1_800_000),
+    ).toEqual({ label: null });
 
     // Analytics & usage queries report NULL historical size_label as 'Unknown' (never 'Default').
     const analyticsSizes = await readAnalyticsValues(
