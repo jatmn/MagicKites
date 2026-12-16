@@ -6,11 +6,14 @@ const primary = guard("github-app", "EXISTS (SELECT 1 FROM github_app_config WHE
 export const revisionGuard = (revision: number) =>
   guard("github-revision", "(SELECT revision FROM github_app_config WHERE id = 1) = $revision", { $revision: revision });
 
+export const inventoryGuard = (revision: number) =>
+  guard("github-inventory", "(SELECT inventory_revision FROM github_app_config WHERE id = 1) = $revision", { $revision: revision });
+
 export async function readApp(store: BatchRunner, repository?: number) {
   const [, rows] = await store.runBatch([primary, {
     sql: repository === undefined
-      ? "SELECT revision, encrypted_config FROM github_app_config WHERE id = 1"
-      : `SELECT revision, encrypted_config, installation_id, account_type
+      ? "SELECT revision, inventory_revision, encrypted_config FROM github_app_config WHERE id = 1"
+      : `SELECT revision, inventory_revision, encrypted_config, installation_id, account_type
          FROM github_app_config CROSS JOIN github_repositories JOIN github_installations USING (installation_id)
          WHERE repository_id = $repo AND enabled = 1 AND suspended_at IS NULL`,
     args: repository === undefined ? {} : { $repo: repository },
@@ -18,7 +21,7 @@ export async function readApp(store: BatchRunner, repository?: number) {
   const row = rows![0];
   if (!row?.encrypted_config) return null;
   return {
-    revision: Number(row.revision),
+    revision: Number(row.revision), inventoryRevision: Number(row.inventory_revision),
     sealed: new Uint8Array(row.encrypted_config as ArrayBuffer),
     installationId: Number(row.installation_id), personal: row.account_type === "User",
   };
@@ -35,11 +38,16 @@ export async function appDirectory(store: BatchRunner) {
   return { revision: Number(config![0]!.revision), configured: !!config![0]!.configured, installations, repositories };
 }
 
-export async function changeApp(store: BatchRunner, expected: BatchStatement, changes: BatchStatement[]) {
-  const results = await store.runBatch([expected, ...changes,
-    { sql: "UPDATE github_app_config SET revision = revision + 1 WHERE id = 1 RETURNING revision" },
-  ]);
-  return Number(results.at(-1)![0]!.revision);
+export async function changeApp(
+  store: BatchRunner, expected: BatchStatement, changes: BatchStatement[], kind: "inventory" | "selection" = "inventory",
+) {
+  // Every write invalidates credentials and stale forms. Inventory upserts preserve the latest selection.
+  const results = await store.runBatch([expected, ...changes, {
+    sql: `UPDATE github_app_config SET revision = revision + 1, inventory_revision = inventory_revision + $increment
+          WHERE id = 1 RETURNING inventory_revision`,
+    args: { $increment: kind === "selection" ? 0 : 1 },
+  }]);
+  return Number(results.at(-1)![0]!.inventory_revision);
 }
 
 /** Apply complete snapshots only. A suspended installation retains its visible, disabled repository list. */

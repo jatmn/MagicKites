@@ -2,6 +2,8 @@
 CREATE TABLE github_app_config (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     revision INTEGER NOT NULL DEFAULT 0,
+    -- Repository opt-ins invalidate credentials but keep provider snapshots valid.
+    inventory_revision INTEGER NOT NULL DEFAULT 0,
     encrypted_config BLOB
 ) STRICT;
 INSERT INTO github_app_config (id) VALUES (1);

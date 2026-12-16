@@ -1,8 +1,9 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import type { GitHubAuth } from "../auth/github.ts";
 import type { SecretBox } from "../../../packages/control/engine/secrets.ts";
 import { guard, GuardFailedError, type BatchRunner, type BatchStatement } from "../../../packages/control/store/batch.ts";
-import { appDirectory, changeApp, readApp, revisionGuard, syncInventory } from "../../../packages/control/store/github-app.ts";
+import { appDirectory, changeApp, inventoryGuard, readApp, revisionGuard, syncInventory } from "../../../packages/control/store/github-app.ts";
 import { githubAppProvider, type AppConfig, type AppPurpose } from "../../../packages/providers/github-app.ts";
 import { RateLimiter } from "./app.ts";
 
@@ -93,7 +94,7 @@ export function createGitHubApp(options: {
         signal.throwIfAborted();
         changes.push(...syncInventory(installations, repositories));
       } else return failure(400, "Unknown GitHub App change.");
-      await changeApp(store, revisionGuard(body.revision), changes);
+      await changeApp(store, revisionGuard(body.revision), changes, body.action === "repository" ? "selection" : "inventory");
       tokens.clear();
       return Response.json(await appDirectory(store));
     } catch (error) {
@@ -150,24 +151,27 @@ export function createGitHubApp(options: {
         if (!removed.length) refreshAt = revision;
       } else {
         // Fetch current membership instead of trusting additions or unsuspension in a delayed delivery.
-        refreshAt = app.revision;
+        refreshAt = app.inventoryRevision;
       }
       tokens.clear();
       if (refreshAt !== undefined) {
         const signal = AbortSignal.timeout(8000);
-        const refresh = async (revision: number) => {
+        let backoff = 100;
+        for (;;) {
           const { installations, repositories } = await provider.inventory(config, signal, installation);
           signal.throwIfAborted();
-          await changeApp(store, revisionGuard(revision), syncInventory(installations, repositories, installation));
-        };
-        try {
-          await refresh(refreshAt);
-        } catch (error) {
-          if (!(error instanceof GuardFailedError) || error.guard !== "github-revision") throw error;
-          // A concurrent edit invalidated the snapshot. Retry once under the original App and deadline.
-          const current = await readApp(store);
-          if (!current || !Buffer.from(current.sealed).equals(app.sealed)) throw error;
-          await refresh(current.revision);
+          try {
+            await changeApp(store, inventoryGuard(refreshAt), syncInventory(installations, repositories, installation));
+            break;
+          } catch (error) {
+            if (!(error instanceof GuardFailedError) || error.guard !== "github-inventory") throw error;
+            // Competing membership writes require a fresh snapshot. Share one deadline across all attempts.
+            await delay(backoff, undefined, { signal });
+            backoff = Math.min(backoff * 2, 2000);
+            const current = await readApp(store);
+            if (!current || !Buffer.from(current.sealed).equals(app.sealed)) throw error;
+            refreshAt = current.inventoryRevision;
+          }
         }
       }
       return reply(204);

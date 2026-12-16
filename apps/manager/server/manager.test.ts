@@ -6233,11 +6233,26 @@ test("GitHub App settings discover selected repositories, isolate token permissi
   expect((await event("removed", "installation_repositories")).status).toBe(204);
   expect((await read()).repositories.map((row: { enabled: number }) => row.enabled)).toEqual([0, 0, 0]);
 
-  // A concurrent edit during discovery invalidates that snapshot. Fetch a fresh one before applying it.
+  // Selection changes commute with inventory updates, even on the installation being refreshed.
   let discoveries = 0;
-  duringDiscovery = async () => { if (++discoveries === 1) await enable(1); };
+  duringDiscovery = async () => {
+    if (++discoveries <= 2) {
+      await enable(1);
+      await enable(3);
+    }
+  };
   expect((await event("added", "installation_repositories")).status).toBe(204);
-  expect(discoveries).toBe(2);
+  expect(discoveries).toBe(1);
+  expect((await read()).repositories.map((row: { enabled: number }) => row.enabled)).toEqual([1, 0, 1]);
+
+  // Actual membership writes invalidate the snapshot, including a second change during rediscovery.
+  discoveries = 0;
+  duringDiscovery = async () => {
+    if (++discoveries <= 2) await change({ action: "refresh" });
+  };
+  expect((await event("removed", "installation_repositories")).status).toBe(204);
+  expect(discoveries).toBe(3);
+  expect((await read()).repositories.map((row: { enabled: number }) => row.enabled)).toEqual([1, 0, 0]);
   duringDiscovery = undefined;
   await enable(2);
   mutateDuringRequest = async () => { expect((await event("deleted")).status).toBe(204); };
