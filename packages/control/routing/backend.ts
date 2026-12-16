@@ -33,7 +33,7 @@ export interface RoutingBackend {
   holdIntake(writer: Writer, id: string, request: PauseRequest): Promise<void>;
   releaseIntake(writer: Writer, id: string): Promise<void>;
   bootstrapEnvironment(agentToken: string, queueKey: string, name: string): Record<string, string>;
-  cleanupStaleRegistration(source: Source<RoutingLookup>, id: string): Promise<StaleState>;
+  readAbsentRegistrationState(source: Source<RoutingLookup>, id: string): Promise<StaleState>;
 }
 
 /** A connected registration proves readiness for an ordinary runner on its expected release. */
@@ -92,7 +92,7 @@ export class BuildkiteBackend implements RoutingBackend {
     };
   }
 
-  async cleanupStaleRegistration(source: Source<RoutingLookup>, id: string): Promise<StaleState> {
+  async readAbsentRegistrationState(source: Source<RoutingLookup>, id: string): Promise<StaleState> {
     // Buildkite removes stale registrations itself. Absence from a queue listing
     // isn't proof of removal, so verify the agent directly before retiring it.
     try {
@@ -107,7 +107,10 @@ export class BuildkiteBackend implements RoutingBackend {
 
 const buildkite = new BuildkiteBackend();
 
-/** All pools use Buildkite. The backend is stateless and shared across passes. */
+/**
+ * The pool identifies which backend to select once per-pool routing lands (#216).
+ * Until then, all pools share one stateless Buildkite backend.
+ */
 export function routingBackendFor(_pool: { poolId: string }): RoutingBackend {
   return buildkite;
 }

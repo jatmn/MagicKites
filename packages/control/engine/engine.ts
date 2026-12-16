@@ -431,6 +431,7 @@ export function allPodContainersReady(
   });
 }
 
+// Preserve the existing engine import for callers during the routing refactor.
 export { matchesRunnerRegistration } from "../routing/backend.ts";
 
 export interface Spare {
@@ -1604,7 +1605,7 @@ async function observeDrain(deps: EngineDependencies, state: EngineState, retire
             : { state: "unpaused" },
         };
       } else {
-        agent = { state: await routing.cleanupStaleRegistration(deps, plan.agentId), agentId: plan.agentId };
+        agent = { state: await routing.readAbsentRegistrationState(deps, plan.agentId), agentId: plan.agentId };
       }
     } catch {
       membership = { complete: false, matchingAgentIds: [] };
