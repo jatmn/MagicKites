@@ -135,6 +135,7 @@ export interface PoolQueueAlertSummary {
 }
 
 export interface JobsSnapshot {
+  queueReadable: boolean;
   access: { githubUserId: number; pools: "*" | readonly string[] };
   running: RunningJobItem[];
   waiting: WaitingJobItem[];
@@ -898,6 +899,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
 
     return {
       access,
+      queueReadable: live !== null,
       running,
       waiting,
       recentFailed,

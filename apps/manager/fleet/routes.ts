@@ -348,7 +348,7 @@ function poolRunnerCounts(pool: PoolSnapshot) {
     const pausedKnown = connected.every((agent) => agent.paused !== null);
     if (activityKnown) {
       busyAgents = connected.filter((agent) => agent.activity === "busy" || agent.job !== null).length;
-      idleAgents = connected.filter((agent) => agent.activity === "idle" && !agent.paused).length;
+      if (pausedKnown) idleAgents = connected.filter((agent) => agent.activity === "idle" && !agent.paused).length;
       jobsRunningNow = busyAgents;
     }
     if (pausedKnown) {
@@ -368,6 +368,7 @@ function poolRunnerCounts(pool: PoolSnapshot) {
   let podIdle = 0;
   let podPaused = 0;
   let podActivityKnown = true;
+  let podPauseKnown = true;
   for (const runner of pool.current.runners) {
     if (runner.state === "creating" || runner.state === "starting") starting++;
     else if (runner.state === "draining" || runner.state === "deleting") draining++;
@@ -381,6 +382,7 @@ function poolRunnerCounts(pool: PoolSnapshot) {
         if (pod.agent === "unknown") {
           podActivityKnown = false;
         } else if (pod.agent && pod.agent.connection === "connected") {
+          if (pod.agent.paused === null) podPauseKnown = false;
           if (pod.agent.activity === "unknown") podActivityKnown = false;
           else if (pod.agent.activity === "busy" || pod.agent.job !== null) runnerBusy = true;
           else if (pod.agent.paused) runnerPaused = true;
@@ -392,9 +394,12 @@ function poolRunnerCounts(pool: PoolSnapshot) {
       else if (runnerIdle) podIdle++;
     }
   }
-  const busy = busyAgents !== null ? busyAgents : (podActivityKnown && pool.current.agentsReadable !== false ? podBusy : null);
-  const idle = idleAgents !== null ? idleAgents : (podActivityKnown && pool.current.agentsReadable !== false ? podIdle : null);
-  const paused = pausedAgents !== null ? pausedAgents : (podActivityKnown && pool.current.agentsReadable !== false ? podPaused : null);
+  // Pod counters are only populated when the queue registration list is absent.
+  // Preserve unknown queue fields instead of replacing them with untouched zeroes.
+  const usePods = pool.queueAgents === null && podActivityKnown && pool.current.agentsReadable !== false;
+  const busy = usePods ? podBusy : busyAgents;
+  const idle = usePods && podPauseKnown ? podIdle : idleAgents;
+  const paused = usePods && podPauseKnown ? podPaused : pausedAgents;
   const runningNow = jobsRunningNow ?? busy;
   return {
     counts: {

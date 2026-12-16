@@ -210,11 +210,12 @@ function yAxisEmbeddedUnit(unit: string): boolean {
 }
 
 export function buildAnalyticsChartOptions({
-  data, unit, stacked, palette, isNarrow, fullRange = false, variant = "full",
+  data, unit, stacked, overlay, palette, isNarrow, fullRange = false, variant = "full",
 }: {
   data: AnalyticsResponse;
   unit: string;
   stacked: boolean;
+  overlay?: string;
   palette: ChartPalette;
   isNarrow: boolean;
   fullRange?: boolean;
@@ -267,13 +268,13 @@ export function buildAnalyticsChartOptions({
     const nonNullCount = points.filter(({ value }) => value !== null).length;
     const color = palette.series[(groupIndex.get(id) ?? 0) % palette.series.length]!;
     const item = { id: JSON.stringify([prior, id]), name, data: samples, encode: { x: 0, y: 1 }, color };
-    if (stacked && !isSpark) {
+    if (stacked && id !== overlay && !isSpark) {
       return {
         ...item, type: "bar" as const, stack: prior ? "prior" : "current",
         itemStyle: prior ? { color: "transparent", borderColor: color, borderWidth: 2 } : undefined,
       };
     }
-    if (nonNullCount <= 2) {
+    if (nonNullCount <= 2 && id !== overlay) {
       return {
         ...item,
         type: "scatter" as const,
@@ -287,7 +288,8 @@ export function buildAnalyticsChartOptions({
       connectNulls: false,
       symbol: "circle",
       symbolSize: isSpark ? 0 : 5,
-      showSymbol: !isSpark && nonNullCount < 40,
+      showSymbol: !isSpark && (id === overlay || nonNullCount < 40),
+      ...(id === overlay ? { z: 4, itemStyle: { borderWidth: 1, borderColor: palette.paper } } : {}),
       lineStyle: { type: prior ? "dashed" as const : "solid" as const, width: isSpark ? 1.75 : (prior ? 1.5 : 2) },
       ...(isSpark ? { areaStyle: { opacity: 0.14 } } : {}),
     };
@@ -394,11 +396,12 @@ export function buildAnalyticsChartOptions({
   };
 }
 
-export function AnalyticsChart({ data, label, unit, stacked, link, fullRange = false, variant = "full" }: {
+export function AnalyticsChart({ data, label, unit, stacked, overlay, link, fullRange = false, variant = "full" }: {
   data: AnalyticsResponse;
   label: string;
   unit: string;
   stacked: boolean;
+  overlay?: string;
   link?: string;
   fullRange?: boolean;
   variant?: AnalyticsChartVariant;
@@ -474,9 +477,9 @@ export function AnalyticsChart({ data, label, unit, stacked, link, fullRange = f
     const host = element.current;
     if (!instance || !host) return;
     const palette = paletteRef.current ?? (paletteRef.current = resolveChartPalette(host));
-    const options = buildAnalyticsChartOptions({ data, unit, stacked, palette, isNarrow, fullRange, variant });
+    const options = buildAnalyticsChartOptions({ data, unit, stacked, overlay, palette, isNarrow, fullRange, variant });
     instance.setOption(options, { replaceMerge: ["series", "dataZoom"] });
-  }, [data, unit, stacked, themeRevision, isNarrow, fullRange, variant, collapsedEmpty]);
+  }, [data, unit, stacked, overlay, themeRevision, isNarrow, fullRange, variant, collapsedEmpty]);
 
   useEffect(() => {
     if (!interactive && brush) setBrush(false);

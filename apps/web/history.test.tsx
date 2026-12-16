@@ -642,3 +642,34 @@ test("chart options auto-fit with 5% leading pad, honor Full range, place legend
   expect(formatAdaptiveYAxisTick(1.25, "USD", 5)).toBe("$1.25");
   expect(formatAdaptiveYAxisTick(95, "%", 100)).toBe("95%");
 });
+
+test("pool activity stacks runners, preserves gaps in the waiting line and draws scale markers in both themes", () => {
+  const { from, width } = emptyReport;
+  const data = {
+    ...emptyReport, to: from + 3 * width,
+    current: ["Busy", "Paused", "Waiting"].map(label => ({
+      id: label.toLowerCase(), label,
+      points: [1, null, 2].map((value, i) => ({ at: from + i * width, value, samples: value === null ? 0 : 1 })),
+    })),
+    events: [{ at: from, id: "op:123:1", kind: "scale" as const, action: "scale", outcome: null, poolId: "a" }],
+  };
+  for (const palette of [samplePalette, {
+    ...samplePalette, text: "#b9c0ca", paper: "#2a2e34", series: ["#5ee3b3", "#8cb8ff", "#ffb366"],
+  }]) {
+    const options = buildAnalyticsChartOptions({ data, palette, stacked: true, unit: "count",
+      isNarrow: palette !== samplePalette, overlay: "waiting", fullRange: true });
+    expect(options.series).toMatchObject([
+      { type: "bar", stack: "current" }, { type: "bar", stack: "current" },
+      { type: "line", connectNulls: false, showSymbol: true, color: palette.series[2] },
+      { id: "events", type: "scatter", symbol: "triangle" },
+    ]);
+    const chart = init(null, null, { renderer: "svg", ssr: true, width: palette === samplePalette ? 900 : 360, height: 320 });
+    try {
+      chart.setOption(options);
+      const svg = chart.renderToSVGString();
+      for (const color of palette.series.slice(0, 3)) expect(svg).toContain(color);
+    } finally {
+      chart.dispose();
+    }
+  }
+});

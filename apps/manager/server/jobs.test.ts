@@ -139,7 +139,7 @@ async function createTestHarness(options: {
   live?: BuildkiteLiveJobsSnapshot;
   inPlaceReorder?: boolean;
   requeueFail?: boolean;
-  listLiveJobs?: (opts?: { signal?: AbortSignal }) => Promise<BuildkiteLiveJobsSnapshot>;
+  listLiveJobs?: false | ((opts?: { signal?: AbortSignal }) => Promise<BuildkiteLiveJobsSnapshot>);
   nowMs?: number;
   thresholdSeconds?: number;
 } = {}) {
@@ -272,7 +272,7 @@ async function createTestHarness(options: {
       job: null,
     } : null,
     buildkite: {
-      listLiveJobs: options.listLiveJobs ?? (async () => liveSnapshot),
+      listLiveJobs: options.listLiveJobs === false ? undefined : options.listLiveJobs ?? (async () => liveSnapshot),
     },
     buildkiteWrite: {
       pauseAgent: async (agentId, req) => {
@@ -404,6 +404,13 @@ test("computeReorderTarget computes priorities and positions for up, down, and t
   expect(computeReorderTarget(queue, "c", "down")).toEqual({ oldPosition: 3, newPosition: 3, targetPriority: 0, moved: false });
 });
 
+test("jobs identifies when a fleet-only fallback cannot report queue depth", async () => {
+  const h = await createTestHarness({ listLiveJobs: false });
+  const result = await (await h.get("/v1/jobs", 200)).json() as JobsSnapshot;
+  expect(result.queueReadable).toBe(false);
+  expect(result.pools.map(pool => pool.poolId)).toEqual(["pool-a"]);
+});
+
 test("GET /v1/jobs returns live running, waiting with reasons, recent failed, runner usage, and enforces grant scoping", async () => {
   const h = await createTestHarness();
 
@@ -411,6 +418,7 @@ test("GET /v1/jobs returns live running, waiting with reasons, recent failed, ru
   const adminRes = await h.get("/v1/jobs", 100);
   expect(adminRes.status).toBe(200);
   const adminBody = await adminRes.json() as JobsSnapshot;
+  expect(adminBody.queueReadable).toBe(true);
   expect(adminBody.running).toHaveLength(1);
   expect(adminBody.running[0]).toMatchObject({
     id: runningJobId,

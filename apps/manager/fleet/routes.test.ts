@@ -184,6 +184,7 @@ test("reports unknown agent state separately from an unregistered pod and saniti
   const { read } = fixture({ allPools: true }, [pool]);
   const data = await (await read("/v1/fleet")).json();
   expect(data.totals).toMatchObject({ connectedAgents: 2, busyAgents: null, idleAgents: null, pausedAgents: null, unregisteredPods: 1, ramBytes: null });
+  expect(data.pools[0].counts).toMatchObject({ busy: null, idle: null, paused: null, jobsRunningNow: null });
   const projectedPods = data.pools[0].runners[0].pods;
   expect(projectedPods[0].agent.job.webUrl).toBeNull();
   expect(projectedPods[1].agent.job.webUrl).toBeNull();

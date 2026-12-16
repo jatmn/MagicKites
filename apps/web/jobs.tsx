@@ -889,7 +889,7 @@ export function createJobs(
     createContainerRoot?: (container: HTMLElement) => PanelRoot;
     onMutated?: () => void;
     onSelectPool?: (poolId: string) => void;
-    onData?: (data: JobsResponse | undefined) => void;
+    onData?: (data: JobsResponse | undefined, unavailable?: boolean) => void;
   },
 ) {
   const root = (options?.createContainerRoot ?? createRoot)(container);
@@ -940,7 +940,7 @@ export function createJobs(
     unsubscribe = observer.subscribe(({ data, isError }) => {
       if (data !== undefined) {
         lastData = data;
-        options?.onData?.(data);
+        options?.onData?.(data, isError);
       }
       lastStatus = isError ? "Live jobs and queue are unavailable right now." : "";
       draw();
@@ -948,7 +948,7 @@ export function createJobs(
     const { data, isError } = observer.getCurrentResult();
     if (data !== undefined) {
       lastData = data;
-      options?.onData?.(data);
+      options?.onData?.(data, isError);
     }
     lastStatus = isError ? "Live jobs and queue are unavailable right now." : "";
     draw();

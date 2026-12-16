@@ -18,7 +18,7 @@ import {
 } from "./queries.ts";
 
 import {
-  containerRows, describeFleetAuthNotice, describeFleetLoadError, type ContainerRow, type FleetLoadErrorInfo, type FleetResponse, type Pool,
+  containerRows, describeFleetAuthNotice, describeFleetLoadError, type ContainerRow, type FleetLoadErrorInfo, type FleetResponse, type Pool, type PoolState,
 } from "./fleet-model.ts";
 import { poolCapabilities, send, type PoolScopes } from "./settings.ts";
 import { createActivity, createAlerts } from "./activity.tsx";
@@ -205,6 +205,7 @@ export function startDashboard(options?: StartDashboardOptions) {
   let releasesView: ReleasesView | null = null;
   let jobsView: JobsView | null = null;
   let jobsData: JobsResponse | undefined;
+  let jobsUnavailable = false;
   let fleetCapacityView: FleetCapacityView | null = null;
   let maintenanceView: FleetMaintenanceView | null = null;
   let runnerDetailBundle: RunnerDetailBundle | null = null;
@@ -246,8 +247,9 @@ export function startDashboard(options?: StartDashboardOptions) {
           route = parseDashboardRoute(nextHash);
         }
       },
-      onData: (next) => {
+      onData: (next, unavailable) => {
         jobsData = next;
+        jobsUnavailable = !!unavailable;
         historyView?.setQueueSummaries(next?.pools);
         if (fleetData && !signedOut) {
           renderPools();
@@ -326,7 +328,7 @@ export function startDashboard(options?: StartDashboardOptions) {
       if (generation !== fleetAccessGeneration || !currentSession) return;
       syncHistoryPools(currentSession);
       view.setFleet(fleetData);
-      view.setTab(route.section === "history" ? (route.tab ?? "overview") : "overview");
+      if (route.section === "history") view.setTab(route.tab ?? "overview", route.poolId, route.period);
       view.setActive(activeSection() === "history");
     }).catch(() => {
       if (generation === fleetAccessGeneration && activeSection() === "history") {
@@ -772,6 +774,18 @@ export function startDashboard(options?: StartDashboardOptions) {
     };
   }
 
+  function selectPoolRunners(state: PoolState) {
+    const pool = visiblePool();
+    if (!pool || !currentSession) return;
+    runnerTableStates.set(pool.id, {
+      ...initialRunnerTableState,
+      filter: { ...initialRunnerTableState.filter, quickStatus: `pool-${state}` },
+    });
+    renderRunnerTable();
+    fleet.scrollIntoView({ block: "start" });
+    document.getElementById("worker-search")?.focus({ preventScroll: true });
+  }
+
   function renderPools() {
     const session = currentSession;
     const data = fleetData;
@@ -785,8 +799,11 @@ export function startDashboard(options?: StartDashboardOptions) {
     }
     const caps = poolCapabilities(session, pool.id);
     poolsMounted = true;
+    const jobs = !jobsUnavailable && jobsData && sameAccess(session, jobsData.access) ? jobsData : undefined;
     pools.render(<PoolsPanel pool={pool} writesEnabled={data.runnerActions?.writesEnabled}
-      queueSummary={poolQueueSummaries()?.get(pool.id)}
+      key={fleetAccessGeneration} jobs={jobs}
+      queueSummary={jobs?.queueReadable === false ? undefined : jobs?.pools.find(summary => summary.poolId === pool.id)}
+      onRunnerFilter={selectPoolRunners}
       period={fleetPeriod} onPeriodChange={changeFleetPeriod}
       status={poolActionStatus.get(pool.id) ?? ""} actions={{
       deleting: deletingPools,
@@ -872,7 +889,7 @@ export function startDashboard(options?: StartDashboardOptions) {
       if (historyView) {
         if (session) syncHistoryPools(session);
         historyView.setFleet(data);
-        historyView.setTab(analyticsTab);
+        if (route.section === "history") historyView.setTab(analyticsTab, route.poolId, route.period);
         historyView.setActive(true);
       } else ensureHistory();
     } else {
@@ -1502,6 +1519,7 @@ export function startDashboard(options?: StartDashboardOptions) {
   function triggerRefresh() {
     void poll(true);
     usageView?.refresh();
+    if (visiblePool()) void queries.invalidateQueries({ queryKey: ["pool-overview"] });
     if (route.section === "savings") void queries.invalidateQueries({ queryKey: ["savings"] });
     if (route.section === "history") void queries.invalidateQueries({ queryKey: ["manager-history"] });
     if (route.section === "settings" && currentSession) {

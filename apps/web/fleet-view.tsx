@@ -9,7 +9,7 @@ import { commandStripLabels, fleetSummaryLabels } from "./analytics-labels.ts";
 import { fleetLabels, shellLabels } from "./dashboard-labels.ts";
 import {
   bytes, containerStatusLabel, cores, count, describeProviderAuthIssue, displayAgent, downloadTextFile, formatDuration,
-  formatStaleLifecycleLabel, metricFraction, poolLimitEnforcement, poolOverview, resolveRowLifecycle,
+  formatStaleLifecycleLabel, matchesPoolAgent, metricFraction, poolDetailCounts, poolLimitEnforcement, poolOverview, poolStateLabels, type PoolState, resolveRowLifecycle,
   rowHealthBadges, rowNeedsAttention, runnerConfiguredLimits, runnerLimitEnforcement, runnerSizeLabel, runnerVersion,
   runnersToCsv, runnersToJson, safeJobUrl, sameRunnerRow, selectRows, type ContainerRow, type Filters,
   type FleetResponse, type Job, type LifecycleTone, type Pool,
@@ -17,7 +17,8 @@ import {
 } from "./fleet-model.ts";
 import { dashboardHref, fleetPeriods, type FleetPeriod } from "./dashboard-navigation.ts";
 import { Icon } from "./icons.tsx";
-import { formatWaitSeconds, type PoolQueueSummaryView } from "./jobs-model.ts";
+import { formatWaitSeconds, type JobsResponse, type PoolQueueSummaryView } from "./jobs-model.ts";
+import { PoolOverview } from "./pool-overview.tsx";
 import { Card, CardTitle } from "./ui/card.tsx";
 import { IconButton } from "./ui/icon-button.tsx";
 import { InfoTip, MissingDash } from "./ui/info-tip.tsx";
@@ -290,9 +291,9 @@ function JobContent({ agent, lifecycle }: {
   return "Job status unavailable";
 }
 
-function QueueAgents({ agents }: { agents: NonNullable<Pool["queueAgents"]> }) {
+function QueueAgents({ agents, heading = fleetLabels.unmanagedHeading }: { agents: NonNullable<Pool["queueAgents"]>; heading?: string }) {
   return <section className="queue-agents">
-    <h4>{fleetLabels.unmanagedHeading}</h4>
+    <h4>{heading}</h4>
     <ul>{agents.map((agent) => {
       const label = agent.paused ? "Shutting down"
         : agent.activity === "busy" || agent.job ? "Running job"
@@ -538,19 +539,11 @@ function PoolCard({ pool, actions, queueSummary, period = "24h" }: {
   const enforcement = poolLimitEnforcement(pool);
   const { settings } = actions;
   const openSettings = settings && (() => settings(pool));
-  const agents = pool.queueAgents;
-  const connected = agents?.length ?? null;
-  const busy = pool.counts?.busy ?? (agents && agents.every(({ activity }) => activity !== "unknown")
-    ? agents.filter(({ activity }) => activity === "busy").length : null);
+  const { connected, busy } = poolDetailCounts(pool);
   const activeJobs = queueSummary ? queueSummary.currentJobs : poolRunningJobsFromFleet(pool);
   const leadJob = activeJobs[0] ?? null;
-  const idle = pool.counts?.idle ?? null;
-  const active = pool.counts?.active ?? pool.observed;
-  const starting = pool.counts?.starting ?? null;
-  const draining = pool.counts?.draining ?? null;
   const jobsPeriod = pool.jobs?.period ?? period;
   const jobsRunningNow = pool.jobs?.runningNow ?? busy;
-  const dash = (value: number | null | undefined) => value == null ? "—" : count(value);
   const poolTotalCpu = overview.poolDesiredCpuCores !== null
     ? `${cores(overview.poolDesiredCpuCores)} (${count(pool.desired)} target${pool.effectiveOperatingMaximum !== undefined ? ` · max ${count(pool.effectiveOperatingMaximum)} runners` : ""})`
     : (pool.effectiveOperatingMaximum !== undefined ? `Max ${count(pool.effectiveOperatingMaximum)} runners` : null);
@@ -588,19 +581,14 @@ function PoolCard({ pool, actions, queueSummary, period = "24h" }: {
         {overview.poolSize ? overview.poolSize.label : "No limit set"}
       </Stat>
       <Stat label="Runners by size">
-        {overview.runnersBySize.counts.length > 0 ? overview.runnersBySize.summary : "None running"}
-      </Stat>
-      <Stat label="Runner status" help={fleetLabels.runnersSeenTooltip}>
-        {pool.status === "observed"
-          ? `${dash(active)} active · ${dash(busy)} busy · ${dash(idle)} idle · ${dash(starting)} starting · ${dash(draining)} shutting down`
-          : "Not reporting"}
+        {pool.runners === null ? "Pool not reporting" : overview.runnersBySize.counts.length > 0 ? overview.runnersBySize.summary : "None running"}
       </Stat>
       <Stat label={fleetSummaryLabels.targetRunners} help={fleetLabels.targetRunnersTooltip}>
-        {count(pool.desired)}
+        {pool.desired == null ? "No current scaling target" : count(pool.desired)}
         {pool.effectiveOperatingMaximum !== undefined && <small> · max {count(pool.effectiveOperatingMaximum)}</small>}
       </Stat>
       <Stat label={`${fleetSummaryLabels.jobsRun} (${formatPeriodLabel(jobsPeriod)})`}>
-        {dash(pool.jobs?.jobsRun)}
+        {pool.jobs?.jobsRun == null ? "Job history unavailable" : count(pool.jobs.jobsRun)}
         <small>
           {jobsRunningNow !== null ? ` · ${count(jobsRunningNow)} running now` : ""}
           {pool.jobs?.passed != null && pool.jobs?.failed != null
@@ -609,7 +597,7 @@ function PoolCard({ pool, actions, queueSummary, period = "24h" }: {
         </small>
       </Stat>
       <Stat label="Runners busy / connected" help={fleetLabels.busyShareTooltip}><div className="pool-metric">
-        {count(busy)} / {count(connected)}
+        {busy == null || connected == null ? "Agent status unavailable" : `${count(busy)} / ${count(connected)}`}
         <MetricTrack metric="jobs" label="Share of connected runners that are busy" value={busy} limit={connected} format={count} />
       </div></Stat>
       <Stat label={fleetLabels.poolCpuUse}><div className="pool-metric">
@@ -685,9 +673,11 @@ function PoolCard({ pool, actions, queueSummary, period = "24h" }: {
   </li>;
 }
 
-export function PoolsPanel({ pool, actions, writesEnabled, status, queueSummary, period = "24h", onPeriodChange }: {
+export function PoolsPanel({ pool, actions, writesEnabled, status, queueSummary, jobs, onRunnerFilter, period = "24h", onPeriodChange }: {
   pool: Pool; actions: PoolActions; writesEnabled?: boolean; status: string;
   queueSummary?: PoolQueueSummaryView;
+  jobs?: JobsResponse;
+  onRunnerFilter?: (state: PoolState) => void;
   period?: FleetPeriod; onPeriodChange?: (period: FleetPeriod) => void;
 }) {
   return <Card aria-labelledby="pools-heading">
@@ -700,6 +690,7 @@ export function PoolsPanel({ pool, actions, writesEnabled, status, queueSummary,
       {writesEnabled === false && <p className="muted">{shellLabels.writesOff} <InfoTip text={shellLabels.writesOffTooltip} /></p>}
     </div>
     <p className="notice" role="status">{status}</p>
+    <PoolOverview pool={pool} jobs={jobs} period={period} onRunnerFilter={onRunnerFilter} />
     <ul className="pools"><PoolCard key={pool.id} pool={pool} actions={actions} queueSummary={queueSummary} period={period} /></ul>
   </Card>;
 }
@@ -866,6 +857,12 @@ export function RunnerTable({ rows, pools, completeCoverage, open, state, onChan
     return { all: rows.length, busy, idle, draining, attention };
   }, [rows]);
   const quickStatus: QuickStatusFilter = activeFilter.quickStatus ?? "";
+  const unmatched = useMemo(() => {
+    if (!quickStatus.startsWith("pool-") || pools.length !== 1 || activeFilter.worker || activeFilter.size ||
+        activeFilter.region || activeFilter.state || activeFilter.release) return [];
+    const represented = new Set(rows.flatMap(row => row.pool.runners && row.agent ? [row.agent.id] : []));
+    return pools[0]!.queueAgents?.filter(agent => !represented.has(agent.id) && matchesPoolAgent(agent, quickStatus)) ?? [];
+  }, [activeFilter, pools, quickStatus, rows]);
   const labels: Record<Filter, string> = { pool: "Pool", size: "Size", region: "Region", state: "Status", release: "Version" };
   const allOptionLabels: Record<Filter, string> = {
     pool: "All pools",
@@ -888,7 +885,11 @@ export function RunnerTable({ rows, pools, completeCoverage, open, state, onChan
         </div>}
       </div>
     </div>
-    {rows.length > 0 && <div className="quick-filters" role="group" aria-label="Quick runner status filter">
+    {(rows.length > 0 || quickStatus.startsWith("pool-")) && <div className="quick-filters" role="group" aria-label="Quick runner status filter">
+      {quickStatus.startsWith("pool-") && <button type="button" className="filter-pill" aria-pressed="true"
+        onClick={() => setFilter({ ...filter, quickStatus: "" })}>
+        {poolStateLabels[quickStatus.slice(5) as PoolState]} ×
+      </button>}
       {([
         ["", "All", quickCounts.all],
         ["busy", "Busy", quickCounts.busy],
@@ -928,7 +929,8 @@ export function RunnerTable({ rows, pools, completeCoverage, open, state, onChan
         <RunnerRows rows={visible} open={open} search={search} />
       </table>
     </div>
-    {!visible.length && <div className="empty" role="status">
+    {unmatched.length > 0 && <QueueAgents agents={unmatched} heading="Matching agents without a runner row" />}
+    {!visible.length && !unmatched.length && <div className="empty" role="status">
       <strong>{rows.length ? fleetLabels.noRunnersMatch
         : completeCoverage ? fleetLabels.noRunnersRunning
         : fleetLabels.somePoolsCantCheck}</strong>
