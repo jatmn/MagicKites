@@ -282,7 +282,8 @@ CMD ["start"]
 FROM base AS github-actions-runner
 USER root
 # GitHub Actions runner mode (not a language image): adds the actions/runner listener to
-# the shared image. Pullfrog workflows run here too; the shared image has Node 24 and gh.
+# the shared image. Pullfrog workflows run here too: the shared image has gh and installs
+# Node 24 on first use, so it needs network access the first time.
 # Ubuntu security updates supersede exact apt versions; GitHub Actions runner version is pinned in runner/versions.env.
 # hadolint ignore=DL3008
 RUN set -eu; \

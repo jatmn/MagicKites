@@ -62,8 +62,12 @@ Ubuntu 24.04 and pick up security updates when the image is rebuilt.
 
 The first call to one of these commands downloads it, which takes a few seconds,
 and later jobs on the same runner reuse it until the runner is replaced.
-Downloads are verified against upstream checksums and land on the runner's
-writable disk, so a job pays only for the toolchains it uses.
+Downloads land on the runner's writable disk, so a job pays only for the
+toolchains it uses. This repository pins their default versions, not their
+checksums. `rustup` checks Rust downloads against the release manifest, and
+mise applies whatever checksum checks its backend for each tool supports.
+`runner/versions.env` pins checksums only for the mise release itself and for
+what the image bakes in.
 
 - **Rust:** `rustup` defaults to the pinned release with the minimal profile.
   List `clippy`, `rustfmt` or extra targets in `rust-toolchain.toml`
@@ -132,8 +136,9 @@ and pinned toolchains into the runner image:
 
 - Preserves the non-root job security boundary without granting container-wide
   package management privileges to CI scripts.
-- Keeps builds reproducible by pinning base image digests, release versions,
-  and SHA256 checksums in [`runner/versions.env`](../runner/versions.env).
+- Keeps the image reproducible by pinning base image digests, release versions,
+  and SHA256 checksums for everything baked in, in
+  [`runner/versions.env`](../runner/versions.env).
 - Avoids re-downloading compilers and system libraries, which a non-root job
   could not install anyway.
   See [Bunny runner limits](runner-limits.md#2-bake-toolchains-and-static-inputs-into-the-runner-image).
