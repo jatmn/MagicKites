@@ -71,25 +71,28 @@ interface Route {
   repositories: number[];
 }
 
-export function RouteEditor({ route, repositories, busy, save }: {
-  route: Route; repositories: Directory["repositories"]; busy: boolean; save(route: Route): void;
+type RouteFields = Omit<Route, "poolId" | "poolRevision">;
+
+export function routeValues(values: FormData): RouteFields | null {
+  const repositories = values.has("allRepositories") ? [] : values.getAll("allowedRepository").map(Number);
+  if (!values.has("allRepositories") && !repositories.length) return null;
+  const labelSets = String(values.get("sets")).split("\n").filter(line => line.trim())
+    .map(line => line.split(",").map(label => label.trim()));
+  return { forkPolicy: String(values.get("forkPolicy")) || null,
+    strictFifo: values.has("strictFifo"), priorityEnabled: values.has("priorityEnabled"),
+    honorBuildkitePriority: values.has("honorBuildkitePriority"),
+    priorityAgingMinutes: values.get("age") ? Number(values.get("age")) : null,
+    position: Number(values.get("position")), labelSets, repositories };
+}
+
+function RoutingFields({ route, repositories, busy }: {
+  route: RouteFields; repositories: Directory["repositories"]; busy?: boolean;
 }) {
   const [all, setAll] = useState(!route.repositories.length);
   const [selection, setSelection] = useState(route.repositories);
   const names = new Map(repositories.map(repo => [repo.id, repo.fullName + (repo.enabled ? "" : " (disabled)")]));
   for (const id of route.repositories) if (!names.has(id)) names.set(id, "Unavailable repository #" + id);
-  return <form className="settings-form" onSubmit={event => {
-    event.preventDefault();
-    if (!all && !selection.length) return;
-    const values = new FormData(event.currentTarget);
-    const labelSets = String(values.get("sets")).split("\n").filter(line => line.trim())
-      .map(line => line.split(",").map(label => label.trim()));
-    save({ ...route, forkPolicy: String(values.get("forkPolicy")) || null,
-      strictFifo: values.has("strictFifo"), priorityEnabled: values.has("priorityEnabled"),
-      honorBuildkitePriority: values.has("honorBuildkitePriority"),
-      priorityAgingMinutes: values.get("age") ? Number(values.get("age")) : null,
-      position: Number(values.get("position")), labelSets, repositories: all ? [] : selection });
-  }}>
+  return <>
     <label className="field">Label sets
       <textarea className="github-label-sets" required name="sets" rows={3} defaultValue={route.labelSets.map(set => set.join(", ")).join("\n")} />
       <span>One set per line, with commas between labels. Match the workflow’s labels exactly, ignoring case, order, priority and per-job FIFO labels.</span>
@@ -122,16 +125,42 @@ export function RouteEditor({ route, repositories, busy, save }: {
       the GitHub queue. Use separate labels for pull requests or cancel the held pull request workflow in GitHub.</p>
     <fieldset className="choice">
       <legend>Allowed repositories</legend>
-      <label><input type="checkbox" checked={all} onChange={event => setAll(event.target.checked)} />
+      <label><input type="checkbox" name="allRepositories" checked={all} onChange={event => setAll(event.target.checked)} />
         All enabled repositories, including future ones</label>
       {!all && [...names].map(([id, name]) => <label key={id}>
-        <input type="checkbox" checked={selection.includes(id)} onChange={event => setSelection(event.target.checked
+        <input type="checkbox" name="allowedRepository" value={id} checked={selection.includes(id)} onChange={event => setSelection(event.target.checked
           ? [...selection, id] : selection.filter(value => value !== id))} /> {name}
       </label>)}
       {!all && !selection.length && <small>Choose at least one repository.</small>}
     </fieldset>
-    <Button type="submit" disabled={busy || (!all && !selection.length)}>Save pool routing</Button>
+    {busy !== undefined && <Button type="submit" disabled={busy || (!all && !selection.length)}>Save pool routing</Button>}
+  </>;
+}
+
+export function RouteEditor({ route, repositories, busy, save }: {
+  route: Route; repositories: Directory["repositories"]; busy: boolean; save(route: Route): void;
+}) {
+  return <form className="settings-form" onSubmit={event => {
+    event.preventDefault();
+    const fields = routeValues(new FormData(event.currentTarget));
+    if (fields) save({ ...route, ...fields });
+  }}>
+    <RoutingFields route={route} repositories={repositories} busy={busy} />
   </form>;
+}
+
+export function NewPoolRoute() {
+  const directory = useQuery({
+    queryKey: ["new-pool-routing"], queryFn: ({ signal }) => fetchJson<Directory>(path, signal), gcTime: 0,
+  }, queries);
+  if (directory.isError) return <p role="alert">Couldn’t load GitHub routing.
+    <Button type="button" onClick={() => void directory.refetch()}>Retry</Button></p>;
+  if (!directory.data) return <p>Loading GitHub routing…</p>;
+  return <>
+    <input type="hidden" name="githubRevision" value={directory.data.revision} />
+    <RoutingFields repositories={directory.data.repositories}
+      route={{ labelSets: [["self-hosted", "linux", "x64", "magickites"]], position: 100, repositories: [] }} />
+  </>;
 }
 
 interface UnroutedPage {
@@ -154,7 +183,7 @@ export function UnroutedList({ jobs }: Pick<UnroutedPage, "jobs">) {
   </div>;
 }
 
-function UnroutedJobs({ viewer, revision }: { viewer: number; revision: number }) {
+function UnroutedJobs({ viewer, revision }: { viewer: number; revision?: number }) {
   const [before, setBefore] = useState<number | null>(null);
   const [includeHosted, setIncludeHosted] = useState(false);
   const url = path + "?unrouted=1" + (includeHosted ? "&includeHosted=1" : "") + (before === null ? "" : "&before=" + before);
@@ -178,13 +207,20 @@ function UnroutedJobs({ viewer, revision }: { viewer: number; revision: number }
   </>;
 }
 
-export default function GitHubApp({ session }: { session: EditorSession & { githubUserId: number } }) {
+export function UnroutedSection({ viewer, revision }: { viewer: number; revision?: number }) {
+  const [showJobs, setShowJobs] = useState(false);
+  return <details onToggle={event => setShowJobs(event.currentTarget.open)}>
+    <summary>Unrouted GitHub jobs</summary>
+    {showJobs && <UnroutedJobs key={revision} viewer={viewer} revision={revision} />}
+  </details>;
+}
+
+export default function GitHubApp({ session, onlyPool }: { session: EditorSession & { githubUserId: number }; onlyPool?: string }) {
   const [data, setData] = useState<Directory>();
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [poolId, setPoolId] = useState("");
-  const [showJobs, setShowJobs] = useState(false);
-  const route = data?.routes.find(row => row.poolId === poolId) ?? data?.routes[0];
+  const route = data?.routes.find(row => row.poolId === (onlyPool ?? poolId)) ?? (onlyPool ? undefined : data?.routes[0]);
 
   async function update(change?: object, signal?: AbortSignal) {
     setBusy(true);
@@ -215,6 +251,19 @@ export default function GitHubApp({ session }: { session: EditorSession & { gith
     return () => controller.abort();
   }, []);
 
+  const editor = route && data && <RouteEditor key={JSON.stringify([route.poolId, data.revision])} route={route}
+    repositories={data.repositories} busy={busy} save={value => void update({ action: "routing", ...value })} />;
+  const controls = <div className="settings-actions">
+    {!onlyPool && data?.configured && <Button disabled={busy} onClick={() => void update({ action: "refresh" })}>Refresh from GitHub</Button>}
+    <Button disabled={busy} onClick={() => void update()}>Reload settings</Button>
+    <p role="status">{busy ? "Loading GitHub App settings…" : message}</p>
+  </div>;
+  if (onlyPool) return <div data-busy={busy || undefined}>
+    <p>Change the routing backend in Runner setup. Allow all can expose self-hosted runners to untrusted code.</p>
+    {data && !route && <p role="alert">This pool no longer has a GitHub route.</p>}
+    {editor}
+    {controls}
+  </div>;
   return <Card>
     <CardTitle>GitHub App</CardTitle>
     <p>Choose which repositories MagicKites can use. New repositories start disabled.
@@ -257,19 +306,11 @@ export default function GitHubApp({ session }: { session: EditorSession & { gith
               {data.routes.map(row => <option key={row.poolId} value={row.poolId}>{row.poolId} · order {row.position}</option>)}
             </select>
           </label>
-          <RouteEditor key={JSON.stringify([route.poolId, data.revision])} route={route}
-            repositories={data.repositories} busy={busy} save={value => void update({ action: "routing", ...value })} />
+          {editor}
         </> : <p>Create a GitHub or shared pool to configure routing.</p>}
       </details>
-      <details onToggle={event => setShowJobs(event.currentTarget.open)}>
-        <summary>Unrouted GitHub jobs</summary>
-        {showJobs && <UnroutedJobs key={data.revision} viewer={session.githubUserId} revision={data.revision} />}
-      </details>
+      <UnroutedSection viewer={session.githubUserId} revision={data.revision} />
     </>}
-    <div className="settings-actions">
-      {data?.configured && <Button disabled={busy} onClick={() => void update({ action: "refresh" })}>Refresh from GitHub</Button>}
-      <Button disabled={busy} onClick={() => void update()}>Reload settings</Button>
-      <p role="status">{busy ? "Loading GitHub App settings…" : message}</p>
-    </div>
+    {controls}
   </Card>;
 }

@@ -820,6 +820,7 @@ export async function createPool(
   store: BatchRunner,
   pool: Omit<NewPool, "encryptedAgentToken"> & {
     namePrefix: string;
+    githubRouting?: { guards: BatchStatement[]; changes: BatchStatement[] };
     encryptedAgentToken: NewPool["encryptedAgentToken"] | (() => Promise<NewPool["encryptedAgentToken"]>);
   },
   verifyName?: () => Promise<void>,
@@ -827,6 +828,7 @@ export async function createPool(
   const args = { $poolId: pool.poolId };
   const prefix = { $prefix: pool.namePrefix };
   const poolAvailable = [
+    ...(pool.githubRouting?.guards ?? []),
     guard("pool-absent", "NOT EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId)", args),
     guard("prefix-free", `NOT EXISTS (SELECT 1 FROM pools WHERE archived_at IS NULL AND ${matchesPrefix(poolNamePrefix)})`, prefix),
     ...(pool.routingBackend === "github" ? [] : [queueAssignmentGuard(pool.poolId, pool)]),
@@ -884,6 +886,10 @@ export async function createPool(
           VALUES ('pool', $poolId, 1, $ceiling, $ceiling, $scaling, 'github', $actor, $now)`,
         args: { ...args, $ceiling: pool.adminCeiling, $scaling: pool.scalingJson ?? null, $actor: pool.actorId, $now: pool.now },
       },
+      // Never publish a default, unrestricted route before applying the submitted selection.
+      ...(pool.githubRouting ? [...pool.githubRouting.changes, {
+        sql: "UPDATE github_app_config SET revision = revision + 1 WHERE id = 1",
+      }] : []),
       ...(claimed ? [releaseClaim] : []),
     ]);
   } catch (error) {

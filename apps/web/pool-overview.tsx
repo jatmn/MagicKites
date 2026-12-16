@@ -52,11 +52,12 @@ export function runnerSegments(pool: Pool) {
   return segments;
 }
 
-function Metric({ label, value, reason, href, alert }: {
-  label: string; value?: string | null; reason: string; href: string; alert?: string;
+function Metric({ label, value, reason, href, alert, sources }: {
+  label: string; value?: string | null; reason: string; href: string; alert?: string; sources?: string;
 }) {
   return <a className="pool-tile" href={href} data-alert={alert ? "true" : undefined}>
     <span>{label}</span>{value != null ? <strong>{value}</strong> : <small>{reason}</small>}
+    {sources && <small>{sources}</small>}
     {alert && <small>{alert}</small>}
   </a>;
 }
@@ -73,9 +74,17 @@ export const PoolOverview = memo(function PoolOverview({ pool, jobs, period, onR
   const data = result.isError ? undefined : result.data;
   const status = result.isError ? "Analytics unavailable" : "Loading analytics…";
   const summary = jobs?.pools.find(entry => entry.poolId === pool.id);
-  const queue = jobs?.queueReadable === false ? undefined : summary;
-  const running = jobs?.queueReadable === false ? pool.jobs?.runningNow : summary?.runningCount;
-  const starting = queue && jobs?.waiting.filter(job => job.poolId === pool.id && job.waitingReason === "Starting a runner").length;
+  const shared = pool.routingBackend === "shared";
+  const github = pool.routingBackend === "github";
+  const queue = jobs?.queueReadable === false && !github ? undefined : summary;
+  const running = jobs?.queueReadable === false && !github && !shared ? pool.jobs?.runningNow : queue?.runningCount;
+  const waiting = jobs?.waiting.filter(job => job.poolId === pool.id);
+  const starting = waiting?.filter(job => job.waitingReason === "Starting a runner");
+  function sources(rows?: { source?: string }[]) {
+    if (!shared || !summary || !rows) return;
+    const actions = rows.filter(job => job.source === "github").length;
+    return `Buildkite ${queue ? count(rows.length - actions) : "unavailable"} · GitHub ${count(actions)}`;
+  }
   const jobsHref = dashboardHref({ section: "jobs", poolId: pool.id });
   const waitsHref = dashboardHref({ section: "history", tab: "jobs", poolId: pool.id, period });
   const missingWait = data ? "No recorded waits" : status;
@@ -111,9 +120,14 @@ export const PoolOverview = memo(function PoolOverview({ pool, jobs, period, onR
       <section>
         <h3>Jobs now</h3>
         <div className="pool-tiles">
-          <Metric label="Running" value={running != null ? count(running) : null} reason="Jobs unavailable" href={jobsHref} />
-          <Metric label="Waiting" value={queue && count(queue.queueDepth)} reason="Queue unavailable" href={jobsHref} />
-          <Metric label="Starting" value={starting != null ? count(starting) : null} reason="Queue unavailable" href={jobsHref} />
+          <Metric label="Running" value={running != null ? count(running) : null} reason="Jobs unavailable" href={jobsHref}
+            sources={sources(summary?.currentJobs)} />
+          <Metric label="Waiting" value={queue && count(queue.queueDepth)} reason="Queue unavailable" href={jobsHref}
+            sources={sources(waiting)} />
+          <Metric label="Starting" value={queue && starting && count(starting.length)} reason="Queue unavailable" href={jobsHref}
+            sources={sources(starting)} />
+          {(shared || github) && <Metric label="Awaiting approval" href={jobsHref} reason="Approvals unavailable"
+            value={summary?.awaitingApproval != null ? count(summary.awaitingApproval) : null} />}
         </div>
         <p>Starting jobs are included in waiting while a runner starts.{summary?.intakePaused && " Intake paused."}</p>
       </section>

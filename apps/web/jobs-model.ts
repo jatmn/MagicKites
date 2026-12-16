@@ -22,6 +22,7 @@ export interface RunningJobUsage {
 
 export interface RunningJobView {
   id: string;
+  source?: "buildkite" | "github";
   graphqlId: string | null;
   buildId: string;
   buildNumber: number;
@@ -57,6 +58,7 @@ export interface WaitingJobView {
   queue: string | null;
   agentQueryRules: readonly string[];
   source?: "buildkite" | "github";
+  policyState?: "allowed" | "approved";
   receiptId?: number;
   providerOnly?: boolean;
   priorityEnabled?: boolean;
@@ -95,6 +97,7 @@ export interface PoolCurrentJobView {
   startedAt: number | null;
   runnerId: string | null;
   runnerName: string | null;
+  source?: "buildkite" | "github";
   pipelineName: string;
 }
 
@@ -102,6 +105,8 @@ export interface PoolQueueSummaryView {
   poolId: string;
   poolName: string;
   queue: string;
+  sharedQueueIncomplete?: boolean;
+  awaitingApproval?: number;
   runningCount: number;
   queueDepth: number;
   oldestWaitSeconds: number | null;

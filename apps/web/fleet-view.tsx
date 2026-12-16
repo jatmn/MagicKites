@@ -17,7 +17,7 @@ import {
 } from "./fleet-model.ts";
 import { dashboardHref, fleetPeriods, type FleetPeriod } from "./dashboard-navigation.ts";
 import { Icon } from "./icons.tsx";
-import { formatWaitSeconds, type JobsResponse, type PoolQueueSummaryView } from "./jobs-model.ts";
+import { formatWaitSeconds, safeExternalJobUrl, type JobsResponse, type PoolQueueSummaryView, type PoolCurrentJobView } from "./jobs-model.ts";
 import { PoolOverview } from "./pool-overview.tsx";
 import { PoolHealthDetail } from "./pool-health.tsx";
 import { Card, CardTitle } from "./ui/card.tsx";
@@ -61,7 +61,9 @@ export const stateStyles: Record<RunnerState, LifecycleTone> = {
   "Pulling image": "active",
   Booting: "active",
   "Connecting to Buildkite": "active",
+  "Waiting for check-in": "active",
   Idle: "good",
+  Reserved: "active",
   "Running job": "active",
   "Shutting down": "attention",
   Stopped: "inactive",
@@ -250,11 +252,11 @@ function LiveElapsed({ since, prefix }: { since: number; prefix?: string }) {
   </span>;
 }
 
-export function JobLink({ job }: { job: Job }) {
-  const href = safeJobUrl(job.webUrl);
+export function JobLink({ job, source }: { job: Job; source?: "buildkite" | "github" }) {
+  const href = safeExternalJobUrl(job.webUrl, source);
   return href
     ? <a className="job-link" href={href} target="_blank" rel="noopener noreferrer">
-      <span>{job.label || "Open job in Buildkite"}</span>
+      <span>{job.label || (source === "github" ? "Open job in GitHub" : "Open job in Buildkite")}</span>
       <Icon name="external" size={13} />
     </a>
     : job.label || "Job label unavailable";
@@ -296,7 +298,10 @@ function QueueAgents({ agents, heading = fleetLabels.unmanagedHeading }: { agent
   return <section className="queue-agents">
     <h4>{heading}</h4>
     <ul>{agents.map((agent) => {
-      const label = agent.paused ? "Shutting down"
+      const label = agent.supervisor && agent.paused ? "Paused"
+        : agent.supervisor === "reserved" ? "Reserved"
+        : agent.supervisor === "checked-in" ? "Checked in"
+        : agent.paused ? "Shutting down"
         : agent.activity === "busy" || agent.job ? "Running job"
         : agent.activity === "idle" ? "Idle"
         : "Connected";
@@ -409,10 +414,17 @@ interface PoolActions {
   power: PowerControls;
 }
 
+function RouteBadge({ pool }: { pool: Pool }) {
+  if (pool.routingBackend === "github") return <Badge label="GitHub" />;
+  if (pool.routingBackend === "shared") return <Badge label="Shared · Buildkite and GitHub" />;
+  return null;
+}
+
 export function PoolObservation({ pool, includeWarnings = false }: { pool: PoolWithPower; includeWarnings?: boolean }) {
   const observed = pool.status === "observed";
   const status = !observed ? fleetLabels.cantCheckRunners : pool.observed === 0 ? fleetLabels.noRunners : fleetLabels.runnersChecked;
   return <span className="pool-badges">
+    <RouteBadge pool={pool} />
     <Badge label={status} tone={observed ? undefined : "attention"} />
     {pool.imageVariant && pool.imageVariant !== DEFAULT_RUNNER_IMAGE_VARIANT && (
       <Badge label={`${runnerImageVariantDefinition(pool.imageVariant).name} image`} />
@@ -541,10 +553,11 @@ function PoolCard({ pool, actions, queueSummary, period = "24h" }: {
   const { settings } = actions;
   const openSettings = settings && (() => settings(pool));
   const { connected, busy } = poolDetailCounts(pool);
-  const activeJobs = queueSummary ? queueSummary.currentJobs : poolRunningJobsFromFleet(pool);
+  const activeJobs: (Job & Pick<PoolCurrentJobView, "source">)[] = queueSummary ? queueSummary.currentJobs : poolRunningJobsFromFleet(pool);
   const leadJob = activeJobs[0] ?? null;
   const jobsPeriod = pool.jobs?.period ?? period;
-  const jobsRunningNow = pool.jobs?.runningNow ?? busy;
+  const routed = pool.routingBackend === "github" || pool.routingBackend === "shared";
+  const jobsRunningNow = routed ? queueSummary?.runningCount ?? null : pool.jobs?.runningNow ?? busy;
   const poolTotalCpu = overview.poolDesiredCpuCores !== null
     ? `${cores(overview.poolDesiredCpuCores)} (${count(pool.desired)} target${pool.effectiveOperatingMaximum !== undefined ? ` · max ${count(pool.effectiveOperatingMaximum)} runners` : ""})`
     : (pool.effectiveOperatingMaximum !== undefined ? `Max ${count(pool.effectiveOperatingMaximum)} runners` : null);
@@ -557,10 +570,11 @@ function PoolCard({ pool, actions, queueSummary, period = "24h" }: {
       <div className="pool-current-job-main">
         <span className="pool-current-job-label">Current job:</span>
         {leadJob ? <>
-          <JobLink job={{ id: leadJob.id, label: leadJob.label, startedAt: leadJob.startedAt, webUrl: leadJob.webUrl }} />
+          <JobLink job={leadJob} source={leadJob.source} />
           {leadJob.startedAt !== null && <LiveElapsed since={leadJob.startedAt} />}
           {activeJobs.length > 1 && <Badge label={`+${activeJobs.length - 1} more`} tone="active" />}
-        </> : <Badge label="Idle" tone="good" />}
+        </> : routed && (!queueSummary || busy)
+          ? <Badge label="Job details unavailable" /> : <Badge label="Idle" tone="good" />}
       </div>
       <div className="pool-current-job-queue">
         {queueSummary && <>
@@ -646,7 +660,8 @@ function PoolCard({ pool, actions, queueSummary, period = "24h" }: {
     {pool.desired !== null && pool.inFlight !== pool.desired && <p className="notice">{pool.inFlight < pool.desired
       ? fleetLabels.belowTarget
       : fleetLabels.aboveTarget}</p>}
-    {pool.queueAgents === null && <p className="notice" data-tone="warning">{fleetLabels.buildkiteQueueUnavailable}</p>}
+    {pool.queueAgents === null && <p className="notice" data-tone="warning">{routed
+      ? "Runner registrations unavailable." : fleetLabels.buildkiteQueueUnavailable}</p>}
     {pool.control?.policyNotice && <SettingsNotice
       poolName={pool.name}
       // Only the fleet maximum is set outside the pool's settings.
@@ -741,6 +756,7 @@ const RunnerRow = memo(function RunnerRow({ row, open }: { row: ContainerRow; op
   return <tr data-row-key={row.key}>
     <td>
       <strong className="worker-name">{row.worker}</strong>
+      <RouteBadge pool={row.pool} />
       <small>
         <a href={dashboardHref({ section: "pools", poolId: row.pool.id })}>{row.pool.name}</a> · {row.pod.region}
         {row.pod.containers.length > 1 && ` · ${row.container.name}`}

@@ -594,3 +594,89 @@ test("Jobs keeps provider-only shared work visible without offering local reorde
   expect(html).toContain("Cancel waiting job Package");
   expect(html.match(/<button[^>]*aria-label="Move Package to top of queue"[^>]*>/)?.[0]).toContain("disabled");
 });
+
+test("shared pool overview uses the selected Jobs rows and keeps GitHub evidence during a Buildkite outage", () => {
+  const pool: Pool = {
+    id: "pool-a", revision: 1, name: "Mixed", queue: "ci-linux", routingBackend: "shared", region: "DE",
+    status: "observed", desired: 0, inFlight: 0, observed: 0, lastObservedAt: null,
+    podCeiling: defaultPodResourceCeiling, agentsReadable: true, queueAgents: [], runners: [],
+  };
+  const running = { ...sampleRunning, source: "github" as const, id: "12", buildId: "34", label: "Actions",
+    webUrl: "https://github.com/acme/app/actions/runs/34/job/12" };
+  const summary = { ...samplePoolSummary, currentJobs: [running], awaitingApproval: 5 };
+  const jobs: JobsResponse = { ...sampleJobsResponse, pools: [summary], running: [running], waiting: [
+    { ...sampleJobsResponse.waiting[0]!, source: "github", policyState: "approved", agentQueryRules: ["linux", "x64"] },
+    { ...sampleJobsResponse.waiting[1]!, source: "buildkite" },
+    { ...sampleJobsResponse.waiting[0]!, source: "github", poolId: "other" },
+  ] };
+  const panel = renderToStaticMarkup(<JobsPanel data={jobs} session={managerSession} selectedPoolId={pool.id} />);
+  for (const label of [">Buildkite<", ">GitHub<", "Labels · linux, x64", "Tags · queue=ci-linux", ">Approved<",
+    "5 awaiting approval", "Open Actions in GitHub", running.webUrl]) expect(panel).toContain(label);
+  expect(panel).not.toContain("Cancel running job Actions");
+  const view = renderToStaticMarkup(<PoolOverview pool={pool} jobs={jobs} period="1h" />);
+  expect(view).toContain("Running</span><strong>1</strong><small>Buildkite 0 · GitHub 1");
+  expect(view).toContain("Waiting</span><strong>2</strong><small>Buildkite 1 · GitHub 1");
+  expect(view).toContain("Starting</span><strong>1</strong><small>Buildkite 0 · GitHub 1");
+  expect(view).toContain("Awaiting approval</span><strong>5");
+  const offline = { ...jobs, queueReadable: false, waiting: [jobs.waiting[0]!], pools: [{ ...summary, queueDepth: 1 }] };
+  const missing = renderToStaticMarkup(<PoolOverview pool={pool} jobs={offline} period="1h" />);
+  expect(missing).toContain("Queue unavailable</small><small>Buildkite unavailable · GitHub 1");
+  expect(missing).toContain("Awaiting approval</span><strong>5");
+  const github = renderToStaticMarkup(<PoolOverview pool={{ ...pool, routingBackend: "github" }} jobs={offline} period="1h" />);
+  expect(github).toContain("Waiting</span><strong>1");
+  expect(github).not.toContain("Buildkite unavailable");
+  const unavailable = renderToStaticMarkup(<PoolOverview pool={pool} period="1h" />);
+  expect(unavailable).toContain("Approvals unavailable");
+});
+
+test("Fleet and pools distinguish supervisor check-in, active work, drain and an unconfirmed registration", async () => {
+  const route = createFleetRoutes({
+    authorize: async () => ({ githubUserId: 1, pools: "*" }), readTargetLimit: async () => null,
+    readPools: async () => [{
+      id: "actions", name: "Actions", queue: "actions", routingBackend: "github", region: "DE",
+      inFlight: 5, lastObservedAt: null, queueAgents: [],
+      current: { agentsReadable: true, runners: ["idle", "busy", "drain", "unknown", "reserved"].map(id => ({
+        id, name: id, state: id === "drain" ? "draining" as const : "ready" as const, release: "", digest: null,
+        pods: [{
+          id, region: "DE", firstSeenAt: null, status: "running", containers: [{ id, name: id, ready: true, restarts: 0, exitCode: null }],
+          agent: id === "unknown" ? "unknown" as const : {
+            id, name: id, connection: "connected" as const, paused: false, job: null,
+            supervisor: id === "idle" ? "checked-in" as const : id === "reserved" ? "reserved" as const : "running" as const,
+            activity: id === "idle" ? "idle" as const : "busy" as const,
+          },
+          cpuCores: null, cpuLimitCores: null, ramBytes: null, ramLimitBytes: null,
+          ephemeralBytes: null, ephemeralLimitBytes: null, egressBytesPerSecond: null,
+        }],
+      })) },
+    }],
+  });
+  const { pools } = await (await route(new Request("https://example.invalid/v1/fleet"))).json() as FleetResponse;
+  const html = renderToStaticMarkup(<RunnerTable rows={containerRows(pools)} pools={pools} completeCoverage
+    open={() => {}} state={initialRunnerTableState} onChange={() => {}} />);
+  for (const state of ["GitHub", "Checked in", "Reserved", "Running job", "Draining", "Waiting for check-in"]) expect(html).toContain(">" + state + "<");
+  expect(html).not.toContain("Connecting to Buildkite");
+  const directory = renderToStaticMarkup(<PoolDirectory pools={[{ ...pools[0]!, routingBackend: "shared" }]} />);
+  expect(directory).toContain("Shared · Buildkite and GitHub");
+});
+
+test("unrouted GitHub jobs are available only to installation admins in the all-pools view", () => {
+  const queryKey = ["manager-panel", "/v1/jobs"];
+  queries.setQueryData(queryKey, { ...sampleJobsResponse, githubPolicy: true });
+  let html = "";
+  const jobs = createJobs({ hidden: true } as HTMLElement, {
+    createContainerRoot: () => ({ render(node) { html = renderToStaticMarkup(node); } }),
+  });
+  try {
+    const admin = { ...managerSession, ...sampleJobsResponse.access, role: "admin" as const };
+    jobs.setSession({ ...admin, pools: ["pool-a"] });
+    jobs.setVisible(true);
+    expect(html).not.toContain("Unrouted GitHub jobs");
+    jobs.setSession(admin);
+    expect(html).toContain("Unrouted GitHub jobs");
+    jobs.setRoute({ section: "jobs", poolId: "pool-a" });
+    expect(html).not.toContain("Unrouted GitHub jobs");
+  } finally {
+    jobs.hide();
+    queries.removeQueries({ queryKey });
+  }
+});

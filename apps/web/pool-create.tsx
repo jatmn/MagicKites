@@ -7,7 +7,8 @@ import { DialogHeading, openDialog, type OpenDialogOptions } from "./dialog-view
 import type { AgentTokenPreflight, BuildkiteClusterChoice, BuildkiteQueueChoice } from "../../packages/providers/buildkite.ts";
 import type { BunnyImageRepository, BunnyRegionChoice, BunnyRegistryChoice } from "../../packages/providers/bunny.ts";
 import { read } from "./queries.ts";
-import { send, type EditorSession } from "./settings.ts";
+import { NewPoolRoute, routeValues } from "./github-app.tsx";
+import { isInstallationAdmin, send, type EditorSession } from "./settings.ts";
 import {
   agentTokenPreflightHint, PoolTokenWarnings, preflightWarningDetails, type PoolTokenWarningDetail,
 } from "./pool-token-warnings.tsx";
@@ -261,7 +262,7 @@ export function SearchablePicker({
 const generationRefusals = new Map<string, number>([
   ["invalid-body", 400], ["invalid-field", 400], ["invalid-remote-builder", 400], ["invalid-image-variant", 400], ["authentication-required", 401], ["forbidden", 403],
   ["agent-token-generation-disabled", 403], ["pool-exists", 409], ["pool-creation-in-progress", 409],
-  ["name-pattern-overlaps", 409], ["name-pattern-app-conflict", 409], ["queue-key-mismatch", 409],
+  ["name-pattern-overlaps", 409], ["name-pattern-app-conflict", 409], ["queue-key-mismatch", 409], ["revision-conflict", 409],
   ["json-required", 415], ["queue-in-use", 422], ["agent-token-creation-refused", 422],
   ["app-inventory-unavailable", 503], ["queue-verification-unavailable", 503],
 ]);
@@ -293,6 +294,7 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
     : (choices?.podCeiling ?? minimumPodResourceCeiling);
   const [routingBackend, setRoutingBackend] = useState<RoutingBackendId>("buildkite");
   const needsQueue = routingBackend !== "github";
+  const editRouting = routingBackend !== "buildkite" && isInstallationAdmin(session);
   const [queues, setQueues] = useState<BuildkiteQueueChoice[] | null>();
   const [queue, setQueue] = useState(() => ({
     ...emptyQueue,
@@ -694,6 +696,16 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (saving.current) return;
+    let githubRouting;
+    if (editRouting) {
+      const values = new FormData(event.currentTarget);
+      const fields = routeValues(values);
+      if (!values.has("githubRevision") || !fields) {
+        setStatus(values.has("githubRevision") ? "Choose at least one repository." : "Load GitHub routing before creating this pool.");
+        return;
+      }
+      githubRouting = { ...fields, revision: Number(values.get("githubRevision")) };
+    }
     const trimmedId = effectivePoolId.trim();
     const trimmedPattern = effectiveNamePattern.trim();
     const trimmedRegion = region.trim();
@@ -819,7 +831,7 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
     try {
       setStatus("Creating pool…");
       const response = await send("/v1/pools", session, "POST", buildCreatePoolPayload({
-        id: trimmedId, routingBackend,
+        id: trimmedId, routingBackend, githubRouting,
         ...queue,
         generateAgentToken: mint,
         agentToken,
@@ -999,6 +1011,7 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
           setStatus("");
           if (next === "github") setAgentToken("");
         }} />
+        {editRouting && <NewPoolRoute />}
         {needsQueue && <>
         <div className="form-grid">
           {discoverQueue ? <>

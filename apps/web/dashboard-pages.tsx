@@ -551,8 +551,10 @@ export function PoolDirectory({ pools, settings, canViewSettings, power, canCrea
         const poolTotalSummary = overview.poolDesiredCpuCores !== null && overview.poolDesiredRamBytes !== null
           ? `Pool total ${cores(overview.poolDesiredCpuCores)} / ${bytes(overview.poolDesiredRamBytes)}`
           : null;
+        const routed = pool.routingBackend === "github" || pool.routingBackend === "shared";
+        const runningNow = routed ? (queueSummary?.sharedQueueIncomplete ? undefined : queueSummary?.runningCount) : pool.jobs?.runningNow;
         const jobsSummary = pool.jobs?.jobsRun != null
-          ? `${count(pool.jobs.jobsRun)} jobs (${pool.jobs.period})${pool.jobs.runningNow != null ? ` · ${count(pool.jobs.runningNow)} running` : ""}`
+          ? `${count(pool.jobs.jobsRun)} jobs (${pool.jobs.period})${runningNow != null ? ` · ${count(runningNow)} running` : ""}`
           : null;
         return <li key={pool.id} className="pool-directory-item">
           <div className="pool-directory-main">
@@ -561,8 +563,10 @@ export function PoolDirectory({ pools, settings, canViewSettings, power, canCrea
               <span className="pool-directory-job-pill">
                 {firstRunningJob
                   ? <Badge label={`Running: ${firstRunningJob.label}`} tone="active" />
-                  : <Badge label="Idle" tone="good" />}
-                {queueSummary && queueSummary.queueDepth > 0 && <Badge
+                  : routed && (runningNow == null || pool.counts?.busy)
+                  ? <Badge label="Job details unavailable" /> : <Badge label="Idle" tone="good" />}
+                {queueSummary?.sharedQueueIncomplete ? <Badge label="Buildkite queue unavailable" tone="attention" />
+                  : queueSummary && queueSummary.queueDepth > 0 && <Badge
                   label={`${count(queueSummary.queueDepth)} waiting${queueSummary.oldestWaitSeconds !== null ? ` · oldest ${formatWaitSeconds(queueSummary.oldestWaitSeconds)}` : ""}`}
                   tone={queueSummary.waitThresholdExceeded ? "critical" : "attention"}
                 />}

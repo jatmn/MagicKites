@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { HeldJobs } from "./github-holds.tsx";
-import { Repositories, RouteEditor, UnroutedList } from "./github-app.tsx";
+import { queries } from "./queries.ts";
+import { NewPoolRoute, Repositories, RouteEditor, routeValues, UnroutedList } from "./github-app.tsx";
 
 test("GitHub App settings separate personal repositories from suspended organizations", () => {
   const data = {
@@ -44,6 +45,29 @@ test("GitHub App routing shows ordered sets, retained restrictions and actionabl
   expect(html).toContain("https://github.com/org/app/actions/runs/9/job/42");
   expect(html).toContain("self-hosted, other");
   expect(html).not.toContain("Cancel");
+});
+
+test("new pool routing uses the current App revision and never saves an empty restricted list as all repositories", () => {
+  const queryKey = ["new-pool-routing"];
+  queries.setQueryData(queryKey, { revision: 9, repositories: [] });
+  try {
+    const html = renderToStaticMarkup(<NewPoolRoute />);
+    expect(html).toContain('name="githubRevision" value="9"');
+    expect(html).toContain("self-hosted, linux, x64, magickites");
+    expect(html).not.toContain("<form");
+    const values = new FormData();
+    for (const [key, value] of Object.entries({
+      sets: "self-hosted, linux\nfast", position: "10", forkPolicy: "require-approval", strictFifo: "on",
+      priorityEnabled: "on", honorBuildkitePriority: "on", age: "30",
+    })) values.set(key, value);
+    expect(routeValues(values)).toBeNull();
+    values.set("allowedRepository", "7");
+    expect(routeValues(values)).toEqual({ labelSets: [["self-hosted", "linux"], ["fast"]], position: 10,
+      repositories: [7], forkPolicy: "require-approval", strictFifo: true, priorityEnabled: true,
+      honorBuildkitePriority: true, priorityAgingMinutes: 30 });
+  } finally {
+    queries.removeQueries({ queryKey });
+  }
 });
 
 test("held jobs explain the trigger and hide approval actions outside the granted pool", () => {

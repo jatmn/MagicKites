@@ -154,6 +154,7 @@ function agentSnapshot(
 ): Exclude<AgentSnapshot, "unknown" | null> {
   const detailedConnection = status ? connection(status.connectionState) : "unknown";
   const connected = detailedConnection === "unknown" ? connection(registration.connectionState) : detailedConnection;
+  const { supervisor } = registration;
   const restJob = connected === "connected" ? registration.jobId : null;
   const activity = status?.activity.kind ?? (restJob ? "busy" : "unknown");
   const jobId = status?.activity.kind === "busy" ? status.activity.jobId ?? restJob : status ? null : restJob;
@@ -163,8 +164,9 @@ function agentSnapshot(
     connection: connected,
     activity: activity === "busy" ? "busy" : activity === "idle" ? "idle" : "unknown",
     paused: status?.paused ?? null,
-    // The read adapters supply only the job ID. Its label and link come later.
-    job: jobId ? { id: jobId, label: jobId, startedAt: null, webUrl: null } : null,
+    // A supervisor reports a claim ID. Only the Jobs feed can identify the actual provider job.
+    ...(supervisor ? { supervisor } : {}),
+    job: jobId && !supervisor ? { id: jobId, label: jobId, startedAt: null, webUrl: null } : null,
   };
 }
 

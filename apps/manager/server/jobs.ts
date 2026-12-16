@@ -3,8 +3,8 @@ import type { Capability, GitHubGrants, GrantSummary } from "../auth/grants.ts";
 import type { PoolSnapshot, ReportedSnapshot } from "../fleet/routes.ts";
 import { missingPilotGates, type PilotGate } from "../../../packages/control/engine/engine.ts";
 import { decideJob, heldJobs } from "../../../packages/control/store/github-approvals.ts";
-import { GuardFailedError, type BatchRunner, type BatchStatement } from "../../../packages/control/store/batch.ts";
-import { moveWaitingOrder, waitingOrders } from "../../../packages/control/store/work-orders.ts";
+import { GuardFailedError, type BatchRow, type BatchRunner, type BatchStatement } from "../../../packages/control/store/batch.ts";
+import { dashboardOrders, moveWaitingOrder } from "../../../packages/control/store/work-orders.ts";
 import { readBudgets, type StoredBudget } from "../../../packages/control/store/budget.ts";
 import type { OperationSubmission, OperationSubmissionResult } from "../../../packages/control/store/contracts.ts";
 import { readJobHistory, type JobHistoryFilters } from "../../../packages/control/store/job-history.ts";
@@ -41,6 +41,7 @@ export interface RunningJobUsage {
 
 export interface RunningJobItem {
   id: string;
+  source?: "buildkite" | "github";
   graphqlId: string | null;
   buildId: string;
   buildNumber: number;
@@ -76,6 +77,7 @@ export interface WaitingJobItem {
   queue: string | null;
   agentQueryRules: readonly string[];
   source?: "buildkite" | "github";
+  policyState?: "allowed" | "approved";
   receiptId?: number;
   providerOnly?: boolean;
   priorityEnabled?: boolean;
@@ -114,6 +116,7 @@ export interface PoolCurrentJobSummary {
   startedAt: number | null;
   runnerId: string | null;
   runnerName: string | null;
+  source?: "buildkite" | "github";
   pipelineName: string;
 }
 
@@ -121,6 +124,8 @@ export interface PoolQueueSummary {
   poolId: string;
   poolName: string;
   queue: string;
+  sharedQueueIncomplete?: boolean;
+  awaitingApproval?: number;
   runningCount: number;
   queueDepth: number;
   oldestWaitSeconds: number | null;
@@ -823,10 +828,31 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     const supervised = pools.filter(pool => pool.routingBackend === "shared" || pool.routingBackend === "github");
     const provider = live && supervised.some(pool => pool.routingBackend === "shared")
       ? new Map(live.waiting.map(job => [job.id, job])) : null;
+    let approvals: Map<string, number> | undefined;
     if (supervised.length) {
       if (live && provider) await options.refreshSharedJobs?.(live);
-      const orders = await waitingOrders(options.store, supervised.map(pool => pool.id));
-      for (const row of orders) {
+      const byId = new Map(supervised.map(pool => [pool.id, pool]));
+      const orders = await dashboardOrders(options.store, [...byId.keys()]);
+      approvals = orders.approvals;
+      for (const job of running) {
+        if (job.poolId && byId.has(job.poolId)) job.source = "buildkite";
+      }
+      const githubJob = (row: BatchRow, id: string) => ({
+        id, graphqlId: null, buildId: String(row.run_id), buildNumber: Number(row.run_id), pipelineSlug: "",
+        pipelineName: String(row.workflow ?? "GitHub Actions"), repository: String(row.full_name),
+        label: String(row.label ?? `GitHub job #${id}`), queue: null,
+        webUrl: `https://github.com/${row.full_name}/actions/runs/${row.run_id}/job/${id}`,
+      });
+      for (const row of orders.running) {
+        const pool = byId.get(String(row.pool_id))!;
+        running.push({
+          ...githubJob(row, String(row.job_id)), source: "github", poolId: pool.id, poolName: pool.name,
+          runnerId: String(row.runner_id), runnerName: String(row.planned_name), agentId: null, agentName: null,
+          queuedAt: row.created_at == null ? null : Number(row.created_at),
+          startedAt: row.started_at == null ? null : Number(row.started_at), runnerUsage: null,
+        });
+      }
+      for (const row of orders.waiting) {
         const poolId = String(row.pool_id);
         const id = String(row.external_id);
         const github = row.source === "github";
@@ -836,10 +862,8 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         const list = waitingByBucket.get(poolId) ?? [];
         list.push({
           ...(job ?? {
-            id, graphqlId: null, buildId: String(row.run_id), buildNumber: Number(row.run_id), pipelineSlug: "",
-            pipelineName: String(row.workflow ?? "GitHub Actions"), repository: String(row.full_name),
-            label: String(row.label ?? `GitHub job #${id}`), queue: null, agentQueryRules: [],
-            webUrl: `https://github.com/${row.full_name}/actions/runs/${row.run_id}/job/${id}`,
+            ...githubJob(row, id), agentQueryRules: JSON.parse(String(row.labels)),
+            policyState: row.approved_at == null ? "allowed" : "approved",
           }),
           receiptId: Number(row.id), source: github ? "github" : "buildkite", queuedAt: Number(row.arrived_at),
           priority: Number(row.priority), priorityEnabled: !!row.priority_enabled, prioritySource: String(row.priority_source),
@@ -899,7 +923,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
           queue: job.queue ?? pool?.queue ?? null,
           agentQueryRules: job.agentQueryRules,
           priority: job.priority,
-          source: job.source, receiptId: job.receiptId, providerOnly: job.providerOnly,
+          source: job.source, policyState: job.policyState, receiptId: job.receiptId, providerOnly: job.providerOnly,
           priorityEnabled: job.priorityEnabled, prioritySource: job.prioritySource,
           position: index + 1,
           queuedAt: job.queuedAt,
@@ -961,6 +985,9 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         poolId: pool.id,
         poolName: pool.name,
         queue: pool.queue,
+        ...(pool.routingBackend === "shared" || pool.routingBackend === "github"
+          ? { awaitingApproval: approvals?.get(pool.id) ?? 0 } : {}),
+        ...(pool.routingBackend === "shared" && !live ? { sharedQueueIncomplete: true } : {}),
         runningCount: poolRunning.length,
         queueDepth: poolWaiting.length,
         oldestWaitSeconds,
@@ -971,6 +998,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         inFlight: pool.inFlight,
         effectiveOperatingMaximum: effectiveMax,
         currentJobs: poolRunning.map((job) => ({
+          source: job.source,
           id: job.id,
           label: job.label,
           webUrl: job.webUrl,

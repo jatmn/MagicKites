@@ -2,6 +2,7 @@ import { QueryObserver } from "@tanstack/react-query";
 import { useMemo, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { shellLabels } from "./dashboard-labels.ts";
+import { UnroutedSection } from "./github-app.tsx";
 import { GitHubHolds } from "./github-holds.tsx";
 import { JobHistory, jobHistoryHref } from "./job-history.tsx";
 import { BuildView, type RunnerLookup } from "./build-view.tsx";
@@ -23,7 +24,7 @@ import {
   type WaitingJobView,
 } from "./jobs-model.ts";
 import { fetchJson, queries } from "./queries.ts";
-import { failure, formatFailure, send, type FailureBody } from "./settings.ts";
+import { failure, formatFailure, isInstallationAdmin, send, type FailureBody } from "./settings.ts";
 import { Card, CardTitle } from "./ui/card.tsx";
 import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 import { MissingDash } from "./ui/info-tip.tsx";
@@ -214,6 +215,7 @@ function PoolQueueCard({
     <div className="jobs-pool-stats">
       <Badge label={`${count(pool.runningCount)} running`} tone={pool.runningCount > 0 ? "active" : undefined} />
       <Badge label={`${count(pool.queueDepth)} waiting`} tone={pool.queueDepth > 0 ? "attention" : "good"} />
+      {!!pool.awaitingApproval && <Badge label={`${count(pool.awaitingApproval)} awaiting approval`} tone="attention" />}
       {pool.oldestWaitSeconds !== null && <Badge
         label={`Oldest wait ${formatWaitSeconds(pool.oldestWaitSeconds)}`}
         tone={pool.waitThresholdExceeded ? "critical" : undefined}
@@ -537,6 +539,9 @@ export function JobsPanel({
       {!data.writesEnabled && <Badge tone="attention" label={shellLabels.writesOff} title={shellLabels.writesOffTooltip} />}
     </div>
 
+    {scoped.pools.some(pool => pool.sharedQueueIncomplete) && <p className="notice" data-tone="warning">
+      Buildkite is unavailable. Shared pool counts and positions show only known jobs.
+    </p>}
     {feedback && <p className="notice" data-tone={feedback.tone} role="status">{feedback.message}</p>}
 
     {confirmation && <ConfirmationBanner
@@ -586,7 +591,9 @@ export function JobsPanel({
           </thead>
           <tbody>
             {scoped.running.map((job) => {
-              const extUrl = safeExternalJobUrl(job.webUrl);
+              const github = job.source === "github";
+              const provider = github ? "GitHub" : "Buildkite";
+              const extUrl = safeExternalJobUrl(job.webUrl, job.source);
               const canCancel = data.writesEnabled && job.poolId !== null && canManagePoolJobs(session, job.poolId, "pause-agent");
               const canReplace = data.writesEnabled &&
                 data.missingRetirementChecks.length === 0 &&
@@ -597,7 +604,8 @@ export function JobsPanel({
                 <td>
                   <div className="job-title-cell">
                     <strong>{job.label}</strong>
-                    <small className="muted"><BuildLink job={job} /></small>
+                    {job.source && <Badge label={provider} />}
+                    <small className="muted">{github ? `GitHub run #${job.buildId}` : <BuildLink job={job} />}</small>
                   </div>
                 </td>
                 <td>
@@ -631,11 +639,11 @@ export function JobsPanel({
                     {extUrl && <IconButton
                       icon="external"
                       size="row"
-                      label={`Open ${job.label} in Buildkite`}
-                      tooltip="Open in Buildkite"
+                      label={`Open ${job.label} in ${provider}`}
+                      tooltip={`Open in ${provider}`}
                       href={extUrl}
                     />}
-                    <IconButton
+                    {!github && <IconButton
                       icon="cancel"
                       size="row"
                       label={`Cancel running job ${job.label}`}
@@ -644,8 +652,8 @@ export function JobsPanel({
                       disabled={!canCancel || busyKey !== null}
                       busy={busyKey === `cancel:${job.id}`}
                       onClick={() => requestCancelRunning(job)}
-                    />
-                    <IconButton
+                    />}
+                    {!github && <IconButton
                       icon="replace"
                       size="row"
                       label={`Cancel ${job.label} and replace runner ${job.runnerName ?? ""}`.trim()}
@@ -654,7 +662,7 @@ export function JobsPanel({
                       disabled={!canReplace || busyKey !== null}
                       busy={busyKey === `replace:${job.id}`}
                       onClick={() => requestCancelAndReplace(job)}
-                    />
+                    />}
                   </div>
                 </td>
               </tr>;
@@ -700,8 +708,9 @@ export function JobsPanel({
                 <td>
                   <div className="job-title-cell">
                     <strong>{job.label}</strong>
+                    {job.source && <Badge label={provider} />}
                     <small className="muted">
-                      {github ? `GitHub run #${job.buildId}` : <>{job.source === "buildkite" && "Buildkite · "}<BuildLink job={job} /></>}
+                      {github ? `GitHub run #${job.buildId}` : <BuildLink job={job} />}
                       {job.priorityEnabled === false ? " · FIFO" : job.prioritySource
                         ? ` · Priority ${job.priority} (${job.prioritySource})` : job.priority !== 0 ? ` · Priority ${job.priority}` : ""}
                     </small>
@@ -711,6 +720,7 @@ export function JobsPanel({
                   <div className="job-title-cell">
                     <span>{job.pipelineName}</span>
                     {job.repository && <small className="muted">{job.repository}</small>}
+                    {job.source && <small className="muted">{github ? "Labels" : "Tags"} · {job.agentQueryRules.join(", ") || "None"}</small>}
                   </div>
                 </td>
                 <td>
@@ -725,6 +735,7 @@ export function JobsPanel({
                   </div>
                 </td>
                 <td>
+                  {job.source && !job.providerOnly && <Badge label={job.policyState === "approved" ? "Approved" : "Allowed"} tone="good" />}
                   <Badge label={job.waitingReason} tone={waitingReasonTone(job.waitingReason)} />
                 </td>
                 <td>
@@ -947,15 +958,19 @@ export function createJobs(
       root.render(<JobHistory key={key} query={historyQuery} access={currentSession} pools={lastData?.pools ?? []} />);
       return;
     }
+    const githubPool = selectedPoolId ? lastData?.pools.some(pool =>
+      pool.poolId === selectedPoolId && pool.awaitingApproval !== undefined) : lastData?.githubPolicy;
     root.render(<>
       <div className="jobs-toolbar">
         <CardTitle>Running jobs &amp; waiting queue</CardTitle>
         <a href={jobHistoryHref(new URLSearchParams(selectedPoolId ? { pool: selectedPoolId } : {}))}>Job history →</a>
       </div>
       {lastStatus && <p className="muted" role="status">{lastStatus}</p>}
-      {currentSession && (lastData?.githubPolicy || lastStatus) && <GitHubHolds
+      {currentSession && (lastStatus || githubPool) && <GitHubHolds
         key={JSON.stringify([currentSession.githubUserId, currentSession.pools, selectedPoolId])}
-        session={currentSession} poolId={selectedPoolId} />}
+        session={currentSession} poolId={selectedPoolId} onDecision={() => void observer.refetch()} />}
+      {currentSession && lastData?.githubPolicy && !selectedPoolId && isInstallationAdmin(currentSession) &&
+        <UnroutedSection key={currentSession.githubUserId} viewer={currentSession.githubUserId} />}
       {lastData ? <JobsPanel
         data={lastData}
         session={currentSession}

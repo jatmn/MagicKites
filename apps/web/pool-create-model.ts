@@ -263,6 +263,7 @@ export function imageDigestPath(registryId: string, repository: BunnyImageReposi
 
 export function buildCreatePoolPayload(input: {
   routingBackend?: RoutingBackendId;
+  githubRouting?: object;
   id: string;
   clusterId: string;
   queueId: string;
@@ -285,6 +286,7 @@ export function buildCreatePoolPayload(input: {
   return {
     id: input.id.trim(),
     ...(input.routingBackend ? { routingBackend: input.routingBackend } : {}),
+    ...(input.githubRouting && input.routingBackend && input.routingBackend !== "buildkite" ? { githubRouting: input.githubRouting } : {}),
     ...(input.routingBackend === "github" ? {} : {
       clusterId: input.clusterId,
       queueId: input.queueId,

@@ -19,7 +19,13 @@ export function poolCapabilities(session: PoolAccess & { capabilities: { pool: r
   });
 }
 
+export function isInstallationAdmin(session: PoolAccess & { role?: string; githubUserId?: number }): session is typeof session & { githubUserId: number } {
+  return session.role === "admin" && session.pools === "*" && !session.scopes && session.githubUserId !== undefined;
+}
+
 export interface EditorSession extends PoolAccess {
+  role?: string;
+  githubUserId?: number;
   csrfToken: string;
   capabilities: { pool: string[]; installation: string[] };
 }

@@ -15,7 +15,9 @@ import {
   type PoolRemoteBuilder, type PoolRunnerResources, type PoolVolume, type PoolVolumeMount, type RunnerImageVariantId,
   type RunnerPackingSidecar, type RunnerPresetId, type RunnerResourceLimits,
 } from "../../../packages/control/store/runner-resources.ts";
-import type { BatchRunner } from "../../../packages/control/store/batch.ts";
+import { revisionGuard } from "../../../packages/control/store/github-app.ts";
+import { routeChanges } from "../../../packages/control/store/github-routes.ts";
+import { GuardFailedError, type BatchRunner, type BatchStatement } from "../../../packages/control/store/batch.ts";
 import type { OperationSubmission, OperationSubmissionResult, PoolRecord, RoutingBackendId } from "../../../packages/control/store/contracts.ts";
 import { applyFleetMaintenance } from "../../../packages/control/store/fleet-maintenance.ts";
 import { setPoolPower } from "../../../packages/control/store/policy.ts";
@@ -40,6 +42,7 @@ export interface OperationRoutesOptions {
   /** Rejects when the session store is unavailable; null means not signed in. */
   readPrincipal(request: Request): Promise<AuthenticatedPrincipal | null>;
   grants: GitHubGrants;
+  adminGuard?(user: number): Promise<BatchStatement | null>;
   store: BatchRunner & {
     submitOperation(command: OperationSubmission): MaybePromise<OperationSubmissionResult>;
     listPools(scope: "*"): MaybePromise<PoolRecord[]>;
@@ -697,6 +700,17 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     const namePattern = textField(body, "namePattern", namePatternChars, 64);
     if (!validNamePattern(namePattern)) throw new RequestError(400, "invalid-field", "namePattern");
     const route = body.routingBackend === undefined ? "buildkite" : routingBackend(body.routingBackend);
+    let githubRouting;
+    if (body.githubRouting !== undefined) {
+      const admin = await options.adminGuard?.(user.githubUserId);
+      if (!admin) throw new RequestError(403, "forbidden");
+      const fields = object(body.githubRouting);
+      const changes = routeChanges({ ...fields, poolId, poolRevision: 0 });
+      if (route === "buildkite" || !changes || typeof fields.revision !== "number" || !Number.isSafeInteger(fields.revision)) {
+        throw new RequestError(400, "invalid-field", "githubRouting", "Check label sets, priority, allowed repositories and fork policy.");
+      }
+      githubRouting = { guards: [admin, revisionGuard(fields.revision)], changes };
+    }
     const generate = body.generateAgentToken === true;
     if (route === "github") {
       for (const key of ["clusterId", "queueId", "queueKey", "agentToken"]) {
@@ -774,7 +788,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     let created: Awaited<ReturnType<typeof createPool>>;
     try {
       created = await createPool(options.store, {
-        poolId, routingBackend: route, encryptedAgentToken,
+        poolId, routingBackend: route, encryptedAgentToken, githubRouting,
         orgSlug: queue ? options.organization : null,
         clusterId: queue?.clusterId ?? null, queueId: queue?.queueId ?? null, queueKey: queue?.queueKey ?? null,
         region: textField(body, "region", regionPattern, 32),
@@ -804,6 +818,12 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
         ]);
       });
     } catch (error) {
+      if (githubRouting && error instanceof GuardFailedError) {
+        if (error.guard === "github-route-repositories") throw new RequestError(400, "invalid-field", "githubRouting", "Select known repositories.");
+        if (error.guard === "github-revision" || error.guard === "access-revision") {
+          throw new RequestError(409, "revision-conflict", "githubRouting", "GitHub settings changed. Reopen New pool and try again.");
+        }
+      }
       if (error instanceof UnconfirmedPoolTokenWrite) throw new RequestError(503, "agent-token-creation-unconfirmed");
       throw error;
     }

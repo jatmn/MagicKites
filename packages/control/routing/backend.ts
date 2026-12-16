@@ -16,7 +16,7 @@ export type RoutingWrites = Pick<BuildkiteWriteClient, "pauseAgent" | "resumeAge
 type Source<T> = { buildkite: T };
 type Writer = { buildkiteWrite: RoutingWrites };
 
-export type Registration = BuildkiteRegistration;
+export type Registration = BuildkiteRegistration & { supervisor?: "checked-in" | "reserved" | "running" };
 export type RegistrationStatus = BuildkiteAgentStatus;
 export type RegistrationJobs = BuildkiteAgentJobs;
 export type RegistrationListOptions = ListAgentsOptions;
@@ -133,6 +133,8 @@ class SupervisedBackend extends BuildkiteBackend {
               r.supervisor_seen_at, r.supervisor_pause_note, r.supervisor_paused_at, r.supervisor_pause_minutes,
               r.supervisor_paused_at + r.supervisor_pause_minutes * 60000 > {{now}} AS paused,
               rc.expires_at <= {{now}} AS expired, rc.revoked_at, c.claim_id,
+              (c.jit_runner_name IS NULL AND c.wrapper_started_at IS NOT NULL) OR EXISTS (
+                SELECT 1 FROM github_jobs WHERE job_id = c.actual_github_id AND status = 'in_progress') AS running,
               (SELECT max(finished_at) FROM runner_claims WHERE runner_id = r.runner_id) AS last_finish
             FROM runners r JOIN pools p USING (pool_id)
             LEFT JOIN runner_credentials rc USING (runner_id)
@@ -158,6 +160,8 @@ class SupervisedBackend extends BuildkiteBackend {
         id, graphqlId: id, name: String(row.planned_name), queue: this.pool.queueKey ?? this.pool.poolId,
         bunnyAppId: String(row.app_id), bunnyPodId: null, bunnyRegion: String(row.region),
         runnerRelease: String(row.release_version), connectionState, jobId, checkedIn,
+        // An active reservation occupies the runner before a job actually starts.
+        supervisor: this.control.fleet ? (!jobId ? "checked-in" : row.running ? "running" : "reserved") : undefined,
         lastJobFinishedAt: row.last_finish === null ? null : new Date(Number(row.last_finish)).toISOString(),
         supervisorStatus: {
           connectionState, activity: jobId ? { kind: "busy", jobId } : { kind: "idle" },
