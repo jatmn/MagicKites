@@ -999,6 +999,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
           runnerId, poolId: pool.poolId, slot, plannedName, releaseDigest: runnerImageReleasePin(resolvedImage), releaseVersion: pool.desiredVersion,
           createRequestKey: `${state.operation.id}:${slot}`, createdAt: now,
           target, accountApps: apps.length, listedIds: apps.map(app => app.id), telemetryTokenHash: telemetry?.hash,
+          telemetryUrl: deps.telemetryUrl,
           resourceLimits: storedLimits,
           sizeLabel: deriveSizeLabel(resourceLimits) ?? undefined,
         },

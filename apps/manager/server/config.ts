@@ -8,6 +8,8 @@ import {
 
 export interface ManagerConfig {
   publicUrl: string;
+  extraHosts: readonly string[];
+  bunnyCnameTarget?: string;
   port: number;
   githubClientId: string;
   githubClientSecret: string;
@@ -68,6 +70,9 @@ export class ConfigError extends Error {
     const parts = [
       missing.length ? `missing required environment variables: ${missing.join(" ")}` : "",
       invalid.length ? `invalid environment variables: ${invalid.join(" ")}` : "",
+      invalid.includes("PUBLIC_URL") ? "PUBLIC_URL must be an HTTPS origin without credentials, path, query or fragment" : "",
+      invalid.includes("PUBLIC_EXTRA_HOSTS") ? "PUBLIC_EXTRA_HOSTS must list distinct DNS names separated by commas, excluding the PUBLIC_URL hostname" : "",
+      invalid.includes("BUNNY_CNAME_TARGET") ? "BUNNY_CNAME_TARGET must be the pull zone DNS name" : "",
     ].filter(Boolean);
     super(parts.join("; "));
     this.name = "ConfigError";
@@ -80,11 +85,16 @@ function isKey(value: string): boolean {
   return bytes.byteLength === 32 && bytes.toString("base64url") === value;
 }
 
+function isHostname(value: string): boolean {
+  return value.length <= 253 && value.split(".").every((part) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(part));
+}
+
 function isOrigin(value: string): boolean {
+  // Reject even paths the URL parser would normalize away, such as /a/..
+  if (!/^https:\/\/[^/?#\\@\s]+\/?$/i.test(value)) return false;
   try {
     const url = new URL(value);
-    return url.protocol === "https:" && !url.username && !url.password &&
-      url.pathname === "/" && !url.search && !url.hash && !value.endsWith("#") && !value.endsWith("?");
+    return url.protocol === "https:" && (url.hostname.startsWith("[") || isHostname(url.hostname));
   } catch {
     return false;
   }
@@ -117,6 +127,13 @@ export function readConfig(environment: Record<string, string | undefined>): Man
   };
 
   check("PUBLIC_URL", isOrigin);
+  const extraHosts = value("PUBLIC_EXTRA_HOSTS")
+    ? value("PUBLIC_EXTRA_HOSTS").split(",").map((host) => host.trim().toLowerCase()) : [];
+  if (!extraHosts.every(isHostname) || new Set(extraHosts).size !== extraHosts.length ||
+      (isOrigin(value("PUBLIC_URL")) && extraHosts.includes(new URL(value("PUBLIC_URL")).hostname))) {
+    invalid.push("PUBLIC_EXTRA_HOSTS");
+  }
+  check("BUNNY_CNAME_TARGET", isHostname);
   check("GITHUB_CLIENT_ID", (id) => printable.test(id));
   check("GITHUB_CLIENT_SECRET", (secret) => printable.test(secret));
   check("SESSION_KEY", isKey);
@@ -198,7 +215,9 @@ export function readConfig(environment: Record<string, string | undefined>): Man
 
   if (missing.length || invalid.length || !grants) throw new ConfigError(missing, invalid);
   return {
-    publicUrl: value("PUBLIC_URL"),
+    publicUrl: new URL(value("PUBLIC_URL")).origin,
+    extraHosts,
+    bunnyCnameTarget: value("BUNNY_CNAME_TARGET").toLowerCase() || undefined,
     port,
     githubClientId: value("GITHUB_CLIENT_ID"),
     githubClientSecret: value("GITHUB_CLIENT_SECRET"),

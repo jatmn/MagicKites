@@ -55,6 +55,7 @@ export interface OperationRoutesOptions {
     Pick<BuildkiteWriteClient, "createQueueAgentToken">> & { releaseRegistryId?: string };
   readPodCeiling?(): Promise<PodResourceCeiling>;
   maxReplicasPerAppPerRegion?: number;
+  domains?: { publicUrl: string; extraHosts: readonly string[]; cnameTarget?: string; callbackUrl: string };
   readBunnyPermissions?(options: { refresh: boolean; signal: AbortSignal }): Promise<BunnyPermissionsReport | null>;
   listApps(signal?: AbortSignal): Promise<readonly { name: string }[]>;
   poolSaveBudgetMs?: number;
@@ -816,7 +817,9 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
           }).catch(() => null)
           : Promise.resolve(undefined),
       ]);
-      return reply(bunnyPermissions === undefined ? capacity : { ...capacity, bunnyPermissions });
+      const domains = options.grants.allows(user, "set-application-quota", { kind: "installation" })
+        ? options.domains : undefined;
+      return reply({ ...capacity, bunnyPermissions, domains });
     }
     require(user, "set-application-quota");
     require(user, "set-capacity-ceiling");

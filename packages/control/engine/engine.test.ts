@@ -4031,3 +4031,55 @@ test("unpinned non-default variant runs upgrade smoke to completion without pin-
   expect(remaining[0]!.runnerId).not.toBe(original!.id);
   expect(remaining[0]!.releaseDigest).toBe("tag:0.3.0-rust");
 });
+
+test("a domain move rolls an idle runner onto the new telemetry URL without changing the image", async () => {
+  const f = await fixture();
+  const previous = "https://old.example.org/v1/telemetry";
+  f.deps.telemetryUrl = previous;
+  await poolOf(f, 1);
+  f.deps.telemetryUrl = "https://ci.example.org/v1/telemetry";
+  const old = f.registrations[0]!;
+  const agent = f.agentState(old.id);
+  agent.busy = true;
+  // No environment readback from the provider is available.
+  const loop = { ...f.deps, store: f.store, refreshLegacyTelemetry: true };
+  expect((await runPass(loop))[0]?.outcome).toBe("upgrade-waiting-for-idle");
+  expect(f.calls.remove).toEqual([]);
+  agent.busy = false;
+  f.advanceTime(60_000);
+  const [move] = await runPass(loop);
+  expect(move?.outcome).toBe("submitted");
+  await run(f, move!.operationId!);
+  expect(f.calls.remove).toEqual([old.bunnyAppId!]);
+  expect(f.calls.create.map(({ environment }) => environment.BK_BUNNY_TELEMETRY_URL)).toEqual([previous, f.deps.telemetryUrl]);
+  expect((await runPass(loop))[0]?.outcome).toBe("no-policy");
+  expect(f.observe.query("SELECT telemetry_url FROM runners WHERE state = 'ready'").get())
+    .toEqual({ telemetry_url: f.deps.telemetryUrl });
+});
+
+test("legacy reporting runners refresh once with aliases and a usable base image", async () => {
+  const f = await fixture();
+  f.deps.telemetryUrl = "https://ci.example.org/v1/telemetry";
+  await poolOf(f, 1);
+  const loop = { ...f.deps, store: f.store, refreshLegacyTelemetry: true };
+  f.observe.run("UPDATE runners SET telemetry_url = NULL");
+  expect((await runPass({ ...loop, refreshLegacyTelemetry: false }))[0]?.outcome).toBe("no-policy");
+  const [move] = await runPass(loop);
+  expect(move?.outcome).toBe("submitted");
+  await run(f, move!.operationId!);
+  expect((await runPass({ ...loop }))[0]?.outcome).toBe("no-policy");
+  expect(f.calls.create).toHaveLength(2);
+  expect(f.calls.remove).toHaveLength(1);
+});
+
+test("domain moves skip runners without telemetry or pools without a configured base image", async () => {
+  const f = await fixture();
+  await poolOf(f, 1);
+  const loop = { ...f.deps, store: f.store, telemetryUrl: "https://ci.example.org/v1/telemetry", refreshLegacyTelemetry: true };
+  expect((await runPass(loop))[0]?.outcome).toBe("no-policy");
+  f.observe.run("UPDATE runners SET telemetry_url = 'https://old.example.org/v1/telemetry', telemetry_token_hash = zeroblob(32)");
+  f.observe.run("UPDATE pools SET image_digest = NULL, image_namespace = NULL, image_name = NULL");
+  expect((await runPass(loop))[0]?.outcome).toBe("no-policy");
+  expect(f.calls.remove).toEqual([]);
+  expect(f.calls.create).toHaveLength(1);
+});

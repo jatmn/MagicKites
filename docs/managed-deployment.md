@@ -191,7 +191,8 @@ bun --no-env-file -e '
 ```
 
 Add these variables to that file and replace the placeholders. Use the HTTPS
-origin alone for `PUBLIC_URL`. Keep this file out of source control, and run
+origin alone for `PUBLIC_URL`. For [custom domains](#configure-a-custom-domain),
+you can also set `PUBLIC_EXTRA_HOSTS` and `BUNNY_CNAME_TARGET`. Keep this file out of source control, and run
 the following commands in a shell without older manager variables exported.
 
 ```dotenv
@@ -306,7 +307,7 @@ manager origin sends `Cache-Control: private, no-store` for application
 responses. Set **Cache Expiration Time** to
 **Respect Origin Cache-Control** and disable **Cache Error Responses**. Use
 **Override Cache Time** set to `0`. Use **Match Any** with the exact root
-URLs of the public and default hostnames and the request URL patterns
+URLs of the public, default and extra hostnames and the request URL patterns
 `*/auth/*` and `*/v1/*`.
 Keep content-hashed UI assets outside those rules. Remove competing cache
 rules for the application paths and purge existing cached application
@@ -325,9 +326,87 @@ checks.
 [Bunny edge and browser cache times](https://bunny.net/docs/cdn/edge-rules/custom-cache-time#cache-time-vs-browser-cache-time) ·
 [Bunny browser header rule](https://bunny.net/docs/api-reference/core/pull-zone/addupdate-edge-rule)
 
-Once the edge rules are active and the purge has finished, attach the public
-HTTPS hostname under the operator-only restriction. From an IP outside the
-allowlist, check that the restriction covers the public and default Bunny
+### Configure a custom domain
+
+Use a hostname you control. The example uses `ci.example.org`. Keep the
+[CDN endpoint](https://bunny.net/docs/magic-containers/endpoints) restricted
+and finish the cache policy and purge above before attaching a hostname.
+
+1. Open the endpoint's Pull Zone in Bunny. Under **General → Hostnames**, add
+   `ci.example.org`. Copy the exact CNAME target Bunny displays. The example
+   below calls that target `zone.example.org`.
+2. For a subdomain, create a DNS-only CNAME named `ci` pointing to that target.
+   At the apex (`example.org`), use Bunny DNS CNAME flattening at `@` or an
+   equivalent ALIAS record. If your DNS service lacks flattening, use a
+   subdomain. [Bunny custom hostname guide](https://bunny.net/docs/cdn/custom-hostname)
+3. Wait for DNS to resolve. Under **Hostnames**, enable SSL, select **Add
+   Free Let's Encrypt Certificate** and complete validation. Once active,
+   turn on **Force SSL** for the hostname. Keep the container connection
+   HTTP on port 3000. [Certificate setup](https://bunny.net/docs/cdn/ssl-setup)
+4. Set `PUBLIC_URL=https://ci.example.org` (or `https://example.org` for
+   the apex). Use only an HTTPS origin, without credentials, path, query or
+   fragment. Optionally set `BUNNY_CNAME_TARGET=zone.example.org` to show
+   the DNS target in Settings. This value alone never authorizes a host.
+5. Register `https://ci.example.org/auth/github/callback` in the GitHub
+   OAuth App, substituting your actual origin. Update its homepage as well.
+   For a move, select **Add callback URL** and keep the previous callback
+   during the transition. [GitHub OAuth App settings](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app)
+6. Redeploy the manager for environment changes. After the checks below,
+   an installation Admin can open **Settings → Manager domain** to verify
+   the DNS target, canonical URL, extra hosts, HTTPS connection in this
+   browser and exact GitHub callback. Check certificate issuance and renewal
+   in the Pull Zone.
+
+#### Move an existing installation
+
+Before switching, route both names to the same manager with TLS and the same
+cache and forwarding rules. Keep the old name in the manager environment
+during the move. For example, use these settings for the new manager.
+
+```dotenv
+PUBLIC_URL=https://ci.example.org
+PUBLIC_EXTRA_HOSTS=old.example.org,endpoint.example.org
+BUNNY_CNAME_TARGET=zone.example.org
+```
+
+Extra hosts are distinct, comma-separated DNS names without schemes, paths,
+ports, wildcards or the canonical host. Include the provider's default host
+only if you want it accepted. Dashboard and sign-in requests on an extra
+host receive a temporary redirect to the canonical URL. Sign in again on
+that origin. API calls, including telemetry, keep their ordinary authentication
+checks and run directly on either name.
+
+Keep the old DNS record, TLS and alias active while runners still report
+there. The manager stores the telemetry URL it assigns to each new runner.
+During reconciliation it compares that URL with the current canonical URL.
+It replaces idle runners one at a time, subject to writes, retirement
+verification, budgets and spare capacity. The successor registers with
+Buildkite as usual and reports to the new canonical URL.
+
+Older reporting runners have no stored URL. Enabling any extra host
+refreshes those runners once, even if they already use the canonical URL.
+Plan for the temporary cost of a successor. A pool without a base image
+cannot create a successor. Select a pinned base image before the move.
+If a pool is full, allow headroom or wait for its next release rollout.
+
+Before removing the alias, check the control database with the read-only
+query below. Replace `https://ci.example.org` with your new `PUBLIC_URL`
+and keep the `/v1/telemetry` path so the comparison uses the full telemetry
+endpoint. Wait for zero rows and confirm fresh reports on the new host.
+
+```sql
+SELECT pool_id, runner_id FROM runners
+WHERE deleted_at IS NULL AND telemetry_token_hash IS NOT NULL
+  AND telemetry_url IS NOT 'https://ci.example.org/v1/telemetry';
+```
+
+Then remove the alias and old OAuth callback, redeploy the manager and
+retire the old hostname.
+
+### Verify hostname access
+
+Keep the operator-only restriction in place. From an IP outside the
+allowlist, check that the restriction covers the public, default and extra
 hostnames. Wait for the manager to acquire the database lease and apply its
 migrations. Run the
 [CDN response check](#check-responses-through-the-cdn) from an allowed IP.
@@ -397,7 +476,7 @@ resuming sign-in. Keep the restriction in place if the check failed.
   private fleet response as the enrolled user. Request the same URL from
   another client without that session and confirm it cannot read the private
   response. Check the default Bunny hostname too. The server returns `421`
-  for a host that differs from `PUBLIC_URL`. Check that fleet and activity
+  for any host outside `PUBLIC_URL` and `PUBLIC_EXTRA_HOSTS`. Check that fleet and activity
   events arrive promptly through the CDN.
 - When the CDN and read-only access checks pass, set `BK_BUNNY_WRITES=on`
   and redeploy the same disposable manager app. Leave `BK_BUNNY_VERIFIED` unset

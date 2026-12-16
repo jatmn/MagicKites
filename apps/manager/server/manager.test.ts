@@ -55,6 +55,8 @@ function registration(overrides: Record<string, unknown> = {}) {
 async function fixture(options: {
   grants?: string;
   identity?: { id: number; login: string };
+  extraHosts?: string[];
+  bunnyCnameTarget?: string;
   writes?: boolean;
   verified?: PilotGate[];
   poolArchiveEnabled?: boolean;
@@ -118,6 +120,8 @@ async function fixture(options: {
     warmObservations: options.warmObservations ?? false,
     config: {
       publicUrl,
+      extraHosts: options.extraHosts,
+      bunnyCnameTarget: options.bunnyCnameTarget,
       githubClientId: "fixture-client",
       githubClientSecret: "fixture-secret",
       sessionKey: Buffer.alloc(32, 7).toString("base64url"),
@@ -3693,7 +3697,7 @@ test("budgets: Admins edit them, only all-pool callers see the fleet's, and a ho
 });
 
 test("telemetry takes only a live runner's own token, for its own pod, and shows as reported by the runner", async () => {
-  const f = await fixture({ grants: "1234:read-only:*" });
+  const f = await fixture({ grants: "1234:read-only:*", extraHosts: ["old.example.org"] });
   await f.lease.step();
   seed(f.observe);
   f.observe.run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at)
@@ -3707,7 +3711,8 @@ test("telemetry takes only a live runner's own token, for its own pod, and shows
     f.observe.run(`INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at) VALUES ('${pod}', '${runner}', '${app}', 'DE', 1, 1)`);
   }
   const job = "0f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f";
-  const report = (body: unknown, headers: Record<string, string> = {}, bearer = token) => f.send("/v1/telemetry", {
+  const report = (body: unknown, headers: Record<string, string> = {}, bearer = token, host?: string) => f.send("/v1/telemetry", {
+    host,
     method: "POST", headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json", ...headers },
     body: typeof body === "string" ? body : JSON.stringify(body),
   });
@@ -3728,7 +3733,7 @@ test("telemetry takes only a live runner's own token, for its own pod, and shows
   expect((await report({ ...sample, pod: "pod-b", sample: { limitEnforcement: "bogus" } }, {}, other)).status).toBe(400);
 
   f.advance(20_000);
-  expect((await report(sample)).status).toBe(204);
+  expect((await report(sample, {}, token, "old.example.org")).status).toBe(204);
   // A runner resending a finished job doesn't record it twice.
   f.advance(20_000);
   expect((await report(sample)).status).toBe(204);
@@ -5803,4 +5808,41 @@ test("pool imageVariant persists on create/update, rejects unknown variants with
   const bunPoolDetail = await (await f.send("/v1/pools/pool-switch", { headers: { Cookie: cookie } })).json();
   expect(bunPoolDetail.pool.runners).toHaveLength(1);
   expect(bunPoolDetail.pool.runners[0].digest).toBeNull();
+});
+
+test("aliases redirect the UI and auth to the configured origin and serve authorized API calls directly", async () => {
+  const host = "OLD.example.org";
+  const { send, lease } = await fixture({ grants: "1234:admin:*", extraHosts: ["old.example.org"], bunnyCnameTarget: "zone.example.org" });
+  await lease.step();
+  for (const path of ["/?pool=a", "//unexpected.example.org/", "/auth/github/start", "/auth/github/callback?state=a&code=b", "/auth/logout"]) {
+    const response = await send(path, { host });
+    expect(response.status).toBe(307);
+    expect(response.headers.get("Location")).toBe(publicUrl + path);
+    isPrivate(response);
+  }
+  const oauth = new URL((await send("/auth/github/start")).headers.get("Location")!);
+  expect(oauth.searchParams.get("redirect_uri")).toBe(publicUrl + "/auth/github/callback");
+  const headers = { Cookie: await signIn(send) };
+  const policy = await send("/v1/policies/fleet", { host, headers });
+  expect(policy.status).toBe(200);
+  expect((await policy.json()).domains).toEqual({
+    publicUrl, extraHosts: ["old.example.org"], cnameTarget: "zone.example.org",
+    callbackUrl: oauth.searchParams.get("redirect_uri"),
+  });
+  expect((await send("/v1/session", { host })).status).toBe(401);
+  const viewer = await fixture({ grants: "1234:read-only:*" });
+  await viewer.lease.step();
+  const read = await viewer.send("/v1/policies/fleet", { headers: { Cookie: await signIn(viewer.send) } });
+  expect(read.status).toBe(200);
+  expect(await read.json()).not.toHaveProperty("domains");
+});
+
+test("an installation Admin added in Users sees the domain checklist", async () => {
+  const { edit, identity, send } = await accessFixture();
+  await edit({ action: "add", login: "pending", grants: [{ role: "admin", pool: "*" }] });
+  identity.id = 5678;
+  identity.login = "pending";
+  const policy = await send("/v1/policies/fleet", { headers: { Cookie: await signIn(send) } });
+  expect(policy.status).toBe(200);
+  expect((await policy.json()).domains).toMatchObject({ publicUrl, callbackUrl: publicUrl + "/auth/github/callback" });
 });

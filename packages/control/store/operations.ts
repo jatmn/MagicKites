@@ -393,6 +393,7 @@ export interface NewRunner {
   listedIds?: string[];
   /** SHA-256 of the runner's telemetry token, when it reports telemetry. */
   telemetryTokenHash?: Uint8Array;
+  telemetryUrl?: string;
   resourceLimits?: StoredRunnerLimits;
   sizeLabel?: string | null;
 }
@@ -542,12 +543,13 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
     `, { $poolId: runner.poolId, $target: runner.target, $adding: adding, $accountApps: runner.accountApps,
       $listed: runner.listedIds ? JSON.stringify(runner.listedIds) : null }), {
       sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, release_digest, release_version, state,
-          create_request_key, created_at, telemetry_token_hash, resource_limits_json, size_label)
-        VALUES ($runnerId, $poolId, $slot, $plannedName, $releaseDigest, $releaseVersion, 'creating', $requestKey, $createdAt, $tokenHash, $resourceLimits, $sizeLabel)`,
+          create_request_key, created_at, telemetry_token_hash, telemetry_url, resource_limits_json, size_label)
+        VALUES ($runnerId, $poolId, $slot, $plannedName, $releaseDigest, $releaseVersion, 'creating', $requestKey, $createdAt, $tokenHash, $telemetryUrl, $resourceLimits, $sizeLabel)`,
       args: {
         $runnerId: runner.runnerId, $poolId: runner.poolId, $slot: runner.slot,
         $plannedName: runner.plannedName, $releaseDigest: runner.releaseDigest, $releaseVersion: runner.releaseVersion,
         $requestKey: runner.createRequestKey, $createdAt: runner.createdAt, $tokenHash: runner.telemetryTokenHash ?? null,
+        $telemetryUrl: runner.telemetryUrl ?? null,
         $resourceLimits: runner.resourceLimits ? JSON.stringify(runner.resourceLimits) : null,
         $sizeLabel: runner.sizeLabel ?? deriveSizeLabel(runner.resourceLimits),
       },

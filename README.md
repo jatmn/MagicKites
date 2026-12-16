@@ -16,7 +16,7 @@ release yet. Use the source-build instructions in either guide to push a pinned
 Linux AMD64 image to a registry Bunny can pull from. Managed mode starts with
 provider writes off. Validate the relevant provider behavior on disposable
 resources before enabling writes on your installation.
-[Provider capability record](docs/provider-capabilities.md) · [GitHub releases](https://github.com/jatmn/MagicKites/releases)
+[Project website](https://magickites.app) · [Custom domains](docs/managed-deployment.md#configure-a-custom-domain) · [Provider capability record](docs/provider-capabilities.md) · [GitHub releases](https://github.com/jatmn/MagicKites/releases)
 
 Use the runner for trusted shell workloads. Jobs share the agent's container
 and writable directories. Bunny runners have no local Docker daemon; configure a

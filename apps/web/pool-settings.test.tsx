@@ -12,7 +12,7 @@ import { createPool } from "../../packages/control/store/operations.ts";
 import { defaultPodResourceCeiling, RUNNER_IMAGE_VARIANTS } from "../../packages/control/store/runner-resources.ts";
 import { SqliteControlStore } from "../../packages/control/store/sqlite.ts";
 import {
-  bunnyKeyRotationRunbookUrl, BunnyPermissionsHealth, createFleetCapacity, FleetCeilingMeter, fleetCeilingUtilization,
+  bunnyKeyRotationRunbookUrl, BunnyPermissionsHealth, DomainSettings, createFleetCapacity, FleetCeilingMeter, fleetCeilingUtilization,
   type BunnyPermissionsReportView,
 } from "./fleet-capacity.tsx";
 import { safeAlertLink } from "./activity-model.ts";
@@ -879,4 +879,16 @@ test("PoolSettings ImageVariantSection and RunnerConfiguration render all image 
     />,
   );
   expect(cardHtml).toContain("Rust image");
+});
+
+test("the installation checklist gives exact DNS, HTTPS and OAuth instructions", () => {
+  const domains = {
+    publicUrl: "https://ci.example.org", extraHosts: ["old.example.org"], cnameTarget: "zone.example.org",
+    callbackUrl: "https://ci.example.org/auth/github/callback",
+  };
+  const shown = renderToStaticMarkup(<DomainSettings domains={domains} secureOrigin={domains.publicUrl} />);
+  for (const text of ["CNAME", domains.cnameTarget, domains.callbackUrl, "old.example.org", "HTTPS active", "Redeploy"]) {
+    expect(shown).toContain(text);
+  }
+  expect(renderToStaticMarkup(<DomainSettings domains={domains} secureOrigin="https://old.example.org" />)).toContain("Unverified");
 });

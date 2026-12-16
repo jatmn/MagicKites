@@ -205,7 +205,14 @@ test("createFleetReader caps concurrent Bunny getOverview calls at 6 across over
 
 test("startup readiness serves 503 starting for API calls and auto-retrying HTML for browsers, and recovers via backoff", async () => {
   const { BootstrapExhaustedError, bootstrapWithBackoff, createStartingHandler } = await import("./app.ts");
-  const starting = createStartingHandler("https://ci-admin.example.test");
+  let failed = false;
+  const starting = createStartingHandler("https://ci-admin.example.test", () => failed, ["old.example.org"]);
+  const alias = (path: string) => starting(new Request("http://manager" + path, { headers: { Host: "old.example.org" } }));
+  expect((await alias("/auth/github/start")).headers.get("Location")).toBe("https://ci-admin.example.test/auth/github/start");
+  expect((await alias("/v1/telemetry")).status).toBe(503);
+  failed = true;
+  expect(await (await alias("/readyz")).json()).toMatchObject({ reason: "startup-database-failed" });
+  failed = false;
 
   // Rejects foreign Host even while booting.
   const wrongHost = await starting(new Request("http://10.0.0.5:3000/", { headers: { Host: "evil.example" } }));

@@ -15,6 +15,7 @@ export interface StaticAsset {
 
 export interface ManagerAppOptions {
   publicUrl: string;
+  extraHosts?: readonly string[];
   /** GitHub sign-in, logout and `GET /v1/session`. */
   auth(request: Request, peer: string): Promise<Response>;
   /** `GET /v1/fleet`, `GET /v1/pools` and `GET /v1/pools/{id}`. */
@@ -180,12 +181,33 @@ const startingPageHtml = (failed: boolean) => [
 
 const startingPageCsp = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'";
 
+/** The CDN terminates TLS. Trust only a configured Host, never a forwarded origin. */
+function domainRouter(publicUrl: string, extraHosts: readonly string[] = []) {
+  const origin = new URL(publicUrl);
+  const aliases = new Set(extraHosts);
+  return (request: Request, headers?: HeadersInit): URL | Response => {
+    const host = request.headers.get("Host")?.toLowerCase().replace(/:443$/, "");
+    if (!host || (host !== origin.host && !aliases.has(host))) return json(421, "invalid-host", headers);
+    const incoming = new URL(request.url);
+    // Assign the parts so a path such as //other.example can't change the origin.
+    const url = new URL(origin);
+    url.pathname = incoming.pathname;
+    url.search = incoming.search;
+    if (host !== origin.host && !url.pathname.startsWith("/v1/") && url.pathname !== "/readyz") {
+      const redirect = new Response(null, { status: 307, headers });
+      redirect.headers.set("Location", url.href);
+      return redirect;
+    }
+    return url;
+  };
+}
+
 /**
  * Fallback HTTP handler served while the manager is opening its database.
  * Answers 503 `starting` for API calls and a small auto-retrying HTML page for browsers.
  */
-export function createStartingHandler(publicUrl: string, databaseFailed = () => false) {
-  const origin = new URL(publicUrl);
+export function createStartingHandler(publicUrl: string, databaseFailed = () => false, extraHosts?: readonly string[]) {
+  const resolve = domainRouter(publicUrl, extraHosts);
   return async function fetch(request: Request): Promise<Response> {
     const baseHeaders = {
       "Cache-Control": "private, no-store",
@@ -193,11 +215,9 @@ export function createStartingHandler(publicUrl: string, databaseFailed = () => 
       "Referrer-Policy": "no-referrer",
       "X-Frame-Options": "DENY",
     };
-    const host = request.headers.get("Host")?.toLowerCase();
-    if (host !== origin.host) {
-      return Response.json({ error: "invalid-host" }, { status: 421, headers: baseHeaders });
-    }
-    const { pathname } = new URL(request.url);
+    const target = resolve(request, baseHeaders);
+    if (target instanceof Response) return target;
+    const { pathname } = target;
     const reason = databaseFailed() ? "startup-database-failed" : "starting";
     const isApi = pathname.startsWith("/v1/") || pathname.startsWith("/auth/") || pathname === "/readyz";
     if (isApi) {
@@ -300,18 +320,14 @@ export async function bootstrapWithBackoff<T>(
  * before any handler reads it.
  */
 export function createManagerApp(options: ManagerAppOptions) {
-  const origin = new URL(options.publicUrl);
+  const resolve = domainRouter(options.publicUrl, options.extraHosts);
 
   async function route(request: Request, peer: string): Promise<{ response: Response; cacheable: boolean }> {
-    const host = request.headers.get("Host")?.toLowerCase();
-    if (host !== origin.host) return { response: json(421, "invalid-host"), cacheable: false };
-
-    const incoming = new URL(request.url);
-    // Assign the parts so a path such as //other.example can't change the origin.
-    const url = new URL(origin);
-    url.pathname = incoming.pathname;
-    url.search = incoming.search;
+    const url = resolve(request);
+    if (url instanceof Response) return { response: url, cacheable: false };
     const canonical = new Request(url, request);
+    // The browser's Origin remains intact for CSRF checks.
+    canonical.headers.set("Host", url.host);
     const path = url.pathname;
     const isOperations = path.startsWith("/v1/setup/") || path === "/v1/pools/plan" ||
       (path === "/v1/pools" && request.method === "POST") ||
