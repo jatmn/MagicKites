@@ -106,7 +106,8 @@ export function createAccess(store: BatchRunner, env: GitHubGrants, now: () => n
     const user = policy.users.find(u => u.id === id);
     const time = now();
     const accepted = user?.suspended ? [] : policy.invites.filter(i =>
-      i.expiresAt > time && (i.target?.id === id || (inviteHash && i.hash === inviteHash)));
+      i.expiresAt > time && (i.target?.id === id || (inviteHash && i.hash === inviteHash)) &&
+      combineGrants(null, i.grants, policy.permissions));
     const statements: BatchStatement[] = [revisionGuard(revision)];
     if (accepted.length) {
       const grants = accepted.flatMap(i => i.grants);

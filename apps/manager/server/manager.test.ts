@@ -380,6 +380,22 @@ test("links are single-use and expire, login invites follow numeric IDs through 
   }));
 });
 
+test("an invite remains pending while its permission set grants nothing in the invited pool", async () => {
+  const { edit, directory, callback } = await accessFixture();
+  const permission = { action: "permission", name: "Observer", capabilities: ["view-status"] };
+  await edit(permission);
+  const { link } = await edit({ action: "invite", grants: [{ role: "Observer", pool: "pool-a" }], hours: 1 });
+  await edit({ ...permission, capabilities: ["create-pool"] });
+  expect((await callback(32, link)).status).toBe(403);
+  const pending = await directory();
+  expect(pending.invites).toHaveLength(1);
+  expect(pending.events).not.toContainEqual(expect.objectContaining({ action: "Accepted invite" }));
+  await edit(permission);
+  expect((await callback(33, link)).status).toBe(302);
+  expect((await directory()).invites).toHaveLength(0);
+  expect((await callback(32)).status).toBe(403);
+});
+
 test("an installation Admin added by login cannot remove the final Admin after bootstrap changes", async () => {
   const { parts, edit, identity, send, lease } = await accessFixture();
   await edit({ action: "add", login: "pending", grants: [{ role: "admin", pool: "*" }] });
