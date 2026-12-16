@@ -106,6 +106,8 @@ test("generates both digest-pinned templates from the tagged commit and verifies
     expect(manager.endpoints).toEqual([{ kind: "cdn", container: "manager", port: 3000 }]);
     expect(manager.containers[0].environment.BK_BUNNY_WRITES.default).toBe("off");
     const environment = manager.containers[0].environment;
+    expect(environment.BUILDKITE_API_TOKEN).toEqual({ required: false, secret: true });
+    expect(environment.BUILDKITE_ORG).toEqual({ required: false, secret: false });
     expect(environment.BUNNY_API_KEY.documentation).toContain("/docs/bunny-api-key.md");
     for (const key of ["BUNNY_DNS_API_KEY", "BUNNY_PULLZONE_API_KEY"]) {
       expect(environment[key]).toEqual({ required: false, secret: true });
@@ -133,6 +135,8 @@ test("generates both digest-pinned templates from the tagged commit and verifies
     const sumsPath = join(directory, "assets/SHA256SUMS");
     const sums = await readFile(sumsPath, "utf8");
     const sha = (content: string) => createHash("sha256").update(content).digest("hex");
+    environment.BUILDKITE_API_TOKEN.required = true;
+    environment.BUILDKITE_ORG.required = true;
     delete environment.BK_BUNNY_WEBHOOK_SECRET;
     delete environment.BUNNY_API_KEY.documentation;
     delete environment.BUNNY_DNS_API_KEY;

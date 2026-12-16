@@ -1,12 +1,10 @@
 import { hostname } from "node:os";
 import { createApiUsage } from "../../../packages/control/store/api-usage.ts";
 import { BunnyControlStore } from "../../../packages/control/store/bunny.ts";
-import { BuildkiteReadClient, BuildkiteWriteClient } from "../../../packages/providers/buildkite.ts";
-import { BuildkiteUpgradeSmoke } from "../../../packages/providers/upgrade-smoke.ts";
 import { BunnyClient, BunnyWriteClient } from "../../../packages/providers/bunny.ts";
 import { BootstrapExhaustedError, bootstrapWithBackoff, createStartingHandler, loadAssets } from "./app.ts";
 import { ConfigError, readConfig, type ManagerConfig } from "./config.ts";
-import { createManager } from "./manager.ts";
+import { buildkiteProviders, createManager } from "./manager.ts";
 
 // Events carry names and counts only, never request data or provider bodies.
 function log(event: string, detail: Record<string, string | number> = {}): void {
@@ -82,18 +80,12 @@ void (async () => {
 
   const usage = createApiUsage(store);
   const bunnyCredentials = { accessKey: config.bunnyApiKey, meter: usage.client("Bunny") };
-  const buildkiteCredentials = {
-    organization: config.buildkiteOrg, token: config.buildkiteApiToken, meter: usage.client("Buildkite"),
-  };
   const manager = createManager({
     config,
     store,
     bunny: new BunnyClient(bunnyCredentials),
-    buildkite: new BuildkiteReadClient(buildkiteCredentials),
     bunnyWrite: new BunnyWriteClient(bunnyCredentials),
-    buildkiteWrite: new BuildkiteWriteClient(buildkiteCredentials),
-    upgradeSmoke: config.upgradeSmokePipeline
-      ? new BuildkiteUpgradeSmoke({ ...buildkiteCredentials, pipeline: config.upgradeSmokePipeline }) : undefined,
+    ...buildkiteProviders(config, usage.client("Buildkite")),
     assets,
     holderId: `${process.env.BUNNYNET_MC_PODID || hostname()}:${crypto.randomUUID()}`,
     log,

@@ -1116,6 +1116,12 @@ export function describeFleetLoadError(info: FleetLoadErrorInfo): FleetNotice {
         tone: "warning",
         retry: true,
       };
+    case "buildkite-configuration-required":
+      return {
+        message: "An active pool uses Buildkite. Set BUILDKITE_ORG and BUILDKITE_API_TOKEN on the manager and restart it.",
+        tone: "error",
+        retry: true,
+      };
     case "startup-database-failed":
     case "startup-lease-failed":
     case "startup-migration-failed": {

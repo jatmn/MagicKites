@@ -32,7 +32,8 @@ const environmentKeys = {
 };
 
 // Variables an installation may leave unset.
-const optionalKeys = new Set([...managerExtensions, "BUILDKITE_AGENT_NAME", "BK_BUNNY_VERIFIED", "BK_BUNNY_RELEASE_REPOSITORY", "BK_BUNNY_RELEASE_CHANNEL",
+const buildkitePair = ["BUILDKITE_API_TOKEN", "BUILDKITE_ORG"];
+const optionalKeys = new Set([...managerExtensions, ...buildkitePair, "BUILDKITE_AGENT_NAME", "BK_BUNNY_VERIFIED", "BK_BUNNY_RELEASE_REPOSITORY", "BK_BUNNY_RELEASE_CHANNEL",
   "BK_BUNNY_RELEASE_REGISTRY_ID", "BK_BUNNY_UPGRADE_SMOKE_PIPELINE"]);
 
 const secretKeys = new Set([
@@ -84,6 +85,9 @@ function validateTemplate(value: unknown, kind: TemplateKind, image?: string) {
   const environment = checkedRecord(container.environment, `${kind} environment`, environmentKeys[kind], extra);
   const legacy = image !== undefined && extra.every(key => !Object.hasOwn(environment, key));
   const optionalInPinned = new Set([webhookKey, ...sessionKeys, ...zoneKeys, ...domainKeys]);
+  // Older pinned manager templates require both Buildkite prompts.
+  const pinnedPair = image !== undefined && kind === "manager" &&
+    buildkitePair.every(key => (environment[key] as { required?: unknown } | null)?.required === true);
   for (const key of legacy ? environmentKeys[kind] : [...environmentKeys[kind], ...extra]) {
     if (image !== undefined && optionalInPinned.has(key) && !Object.hasOwn(environment, key)) continue;
     const writesSwitch = key === "BK_BUNNY_WRITES";
@@ -94,7 +98,8 @@ function validateTemplate(value: unknown, kind: TemplateKind, image?: string) {
         prompt.documentation !== "https://github.com/jatmn/MagicKites/blob/main/docs/bunny-api-key.md") {
       throw new ReleaseError("invalid Bunny permission guide");
     }
-    if (prompt.required !== !optionalKeys.has(key) || prompt.secret !== secretKeys.has(key)) {
+    const required = !optionalKeys.has(key) || (pinnedPair && buildkitePair.includes(key));
+    if (prompt.required !== required || prompt.secret !== secretKeys.has(key)) {
       throw new ReleaseError(`invalid environment prompt for ${key}`);
     }
     if (writesSwitch && prompt.default !== "off") throw new ReleaseError("manager writes must default to off");

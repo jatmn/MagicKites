@@ -7,11 +7,13 @@ import { ProviderError, providerErrorKind } from "../packages/providers/http.ts"
 
 const usage = `Usage:
   bun --no-env-file --env-file=<private-env-file> tools/managed-preflight.ts
-      --cluster <uuid> --queue <key> --region <code> --registry <id>
+      [--cluster <uuid> --queue <key>] --region <code> --registry <id>
       --manager-image <namespace/name:tag> --runner-image <namespace/name:tag>
       [--private-github <owner/repo>] [--generate-agent-token] [--json]
 
-Use the planned manager environment. For private GitHub.com App checkout, an
+Use the planned manager environment. Buildkite requires --cluster and --queue.
+For GitHub-only deployments omit both, --private-github and --generate-agent-token.
+For private GitHub.com App checkout through Buildkite, an
 optional BUILDKITE_PREFLIGHT_REPOSITORY_TOKEN can read repository connections
 without granting that scope to the deployed manager. Use --generate-agent-token
 to check write_clusters for dashboard token generation. Use --json for
@@ -58,8 +60,8 @@ function readOptions(args: string[]) {
   const { cluster, queue, region, registry, "private-github": repository, "generate-agent-token": generateAgentToken, json } = values;
   const manager = imageReference(values["manager-image"]);
   const runner = imageReference(values["runner-image"]);
-  if (!cluster || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(cluster) ||
-      !queue || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(queue) ||
+  if ((cluster !== undefined && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(cluster)) ||
+      (queue !== undefined && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(queue)) ||
       !region || !/^[A-Za-z0-9-]{1,32}$/.test(region) ||
       !registry || !/^(?:[0-9]{1,20}|dockerhub|github)$/.test(registry) || !manager || !runner ||
       (repository !== undefined && !/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(repository))) {
@@ -107,66 +109,24 @@ async function checkGitHubRepository(reader: BuildkiteReadClient, repository: st
   `The token cannot read Buildkite repository connections. Use an organization-admin preflight token with read_organization_repository_connections or verify directly. ${settings}`);
 }
 
-export async function runManagedPreflight(
-  args: string[],
-  environment: Record<string, string | undefined>,
-  report: (message: string) => void = console.log,
-  request: typeof fetch = fetch,
-): Promise<number> {
-  if (args.length === 1 && args[0] === "--help") {
-    report(usage);
-    return 0;
-  }
-  const wantsJson = args.includes("--json");
-  let options: ReturnType<typeof readOptions>;
-  try {
-    options = readOptions(args);
-  } catch {
-    const detail = "Provide the cluster UUID, queue key, region, registry, and both image references. Use owner/repo for an optional private GitHub checkout.";
-    if (wantsJson) return emitJson(report, [fail("options", detail)], 64, detail);
-    report(`FAIL ${detail}`);
-    report(usage);
-    return 64;
-  }
-  let config: ReturnType<typeof readConfig>;
-  try {
-    config = readConfig(environment);
-  } catch (error) {
-    const detail = `Manager environment. ${error instanceof ConfigError ? error.message : "Could not validate variables."} Update the planned manager environment and rerun.`;
-    if (options.json) return emitJson(report, [fail("environment", detail)], 64, detail);
-    report(`FAIL ${detail}`);
-    return 64;
-  }
-  if (!config.grants.hasInstallationAdmin()) {
-    const detail = "Manager grants. Add the initial numeric GitHub account ID as <id>:admin:* in BK_BUNNY_GRANTS.";
-    if (options.json) return emitJson(report, [fail("grants", detail)], 64, detail);
-    report(`FAIL ${detail}`);
-    return 64;
-  }
-  const repositoryToken = environment.BUILDKITE_PREFLIGHT_REPOSITORY_TOKEN?.trim() || config.buildkiteApiToken;
-  if (options.repository && !/^[\x21-\x7e]+$/.test(repositoryToken)) {
-    const detail = "BUILDKITE_PREFLIGHT_REPOSITORY_TOKEN. Use a valid token or leave it unset for the manual check.";
-    if (options.json) return emitJson(report, [fail("repository-token", detail)], 64, detail);
-    report(`FAIL ${detail}`);
-    return 64;
-  }
-
-  const envCheck = pass("environment", "Manager environment and installation Admin grant are valid.");
-  if (!options.json) report(`${envCheck.status} ${envCheck.detail}`);
-  const signal = AbortSignal.timeout(25_000);
-  const bunny = new BunnyClient({ accessKey: config.bunnyApiKey, fetch: request });
+function buildkiteChecks(
+  config: ReturnType<typeof readConfig>, options: ReturnType<typeof readOptions>,
+  repositoryToken: string, request: typeof fetch, signal: AbortSignal,
+) {
+  const { cluster } = options;
+  if (!cluster) return [];
   const buildkite = new BuildkiteReadClient({ organization: config.buildkiteOrg, token: config.buildkiteApiToken, fetch: request });
   const queue = runCheck("buildkite-queue", async () => {
-    const choice = (await buildkite.listQueues(options.cluster, signal)).find(({ key }) => key === options.queue);
+    const choice = (await buildkite.listQueues(cluster, signal)).find(({ key }) => key === options.queue);
     if (!choice) return fail("buildkite-queue", "Buildkite queue is not visible. Create a self-hosted queue with that key in the selected cluster and check read_clusters access.");
-    const settings = await buildkite.getQueueSetup(options.cluster, choice.id, signal);
+    const settings = await buildkite.getQueueSetup(cluster, choice.id, signal);
     if (settings.key !== options.queue || settings.hosted) return fail("buildkite-queue", "Buildkite queue changed or is hosted. Select the intended self-hosted queue and rerun.");
     if (settings.dispatchPaused) return fail("buildkite-queue", "Buildkite queue dispatch is paused. Resume dispatch in the queue settings for the pilot.");
     if (options.repository && !settings.useGithubAppToken) return fail("buildkite-queue", "Buildkite queue has GitHub App checkout off. Enable Use GitHub App token for checkout in the queue settings.");
     return pass("buildkite-queue", "Buildkite self-hosted queue is visible and dispatch is on." +
       (options.repository ? " GitHub App token checkout is enabled." : ""));
   }, "Could not verify the Buildkite queue. Check BUILDKITE_ORG, the cluster UUID, read_clusters, and GraphQL access for the token.");
-  const results = await Promise.all([
+  return [
     runCheck("buildkite-token-scopes", async () => {
       const scopes = await buildkite.getAccessTokenScopes(signal);
       const required = ["read_agents", "read_clusters", "graphql"];
@@ -187,6 +147,67 @@ export async function runManagedPreflight(
       new BuildkiteReadClient({ organization: config.buildkiteOrg, token: repositoryToken, fetch: request }),
       options.repository, signal,
     ) : Promise.resolve(manual("github-repository", "For GitHub.com private checkout with Buildkite App tokens, rerun with --private-github owner/repo. For other checkout methods, verify your pipeline's credentials.")),
+  ];
+}
+
+export async function runManagedPreflight(
+  args: string[],
+  environment: Record<string, string | undefined>,
+  report: (message: string) => void = console.log,
+  request: typeof fetch = fetch,
+): Promise<number> {
+  if (args.length === 1 && args[0] === "--help") {
+    report(usage);
+    return 0;
+  }
+  const wantsJson = args.includes("--json");
+  let options: ReturnType<typeof readOptions>;
+  try {
+    options = readOptions(args);
+  } catch {
+    const detail = "Provide the region, registry and both image references. For Buildkite, include a cluster UUID and queue key. Use owner/repo for an optional private GitHub checkout.";
+    if (wantsJson) return emitJson(report, [fail("options", detail)], 64, detail);
+    report(`FAIL ${detail}`);
+    report(usage);
+    return 64;
+  }
+  let config: ReturnType<typeof readConfig>;
+  try {
+    config = readConfig(environment);
+  } catch (error) {
+    const detail = `Manager environment. ${error instanceof ConfigError ? error.message : "Could not validate variables."} Update the planned manager environment and rerun.`;
+    if (options.json) return emitJson(report, [fail("environment", detail)], 64, detail);
+    report(`FAIL ${detail}`);
+    return 64;
+  }
+  if (!config.grants.hasInstallationAdmin()) {
+    const detail = "Manager grants. Add the initial numeric GitHub account ID as <id>:admin:* in BK_BUNNY_GRANTS.";
+    if (options.json) return emitJson(report, [fail("grants", detail)], 64, detail);
+    report(`FAIL ${detail}`);
+    return 64;
+  }
+  const preflightToken = environment.BUILDKITE_PREFLIGHT_REPOSITORY_TOKEN?.trim();
+  if (config.buildkiteOrg ? !options.cluster || !options.queue
+    : options.cluster || options.queue || options.repository || options.generateAgentToken || preflightToken) {
+    const detail = "Supply --cluster and --queue for Buildkite. Omit all Buildkite options and tokens for GitHub-only deployments.";
+    if (options.json) return emitJson(report, [fail("options", detail)], 64, detail);
+    report(`FAIL ${detail}`);
+    return 64;
+  }
+  const repositoryToken = preflightToken || config.buildkiteApiToken;
+  if (options.repository && !/^[\x21-\x7e]+$/.test(repositoryToken)) {
+    const detail = "BUILDKITE_PREFLIGHT_REPOSITORY_TOKEN. Use a valid token or leave it unset for the manual check.";
+    if (options.json) return emitJson(report, [fail("repository-token", detail)], 64, detail);
+    report(`FAIL ${detail}`);
+    return 64;
+  }
+
+  const envCheck = pass("environment", "Manager environment and installation Admin grant are valid.");
+  if (!options.json) report(`${envCheck.status} ${envCheck.detail}`);
+  const signal = AbortSignal.timeout(25_000);
+  const bunny = new BunnyClient({ accessKey: config.bunnyApiKey, fetch: request });
+  const results = await Promise.all([
+    ...buildkiteChecks(config, options, repositoryToken, request, signal),
     runCheck("bunny-apps", async () => {
       await bunny.listApps(signal);
       return pass("bunny-apps", "Bunny key can read the complete app inventory.");
@@ -222,7 +243,8 @@ export async function runManagedPreflight(
   if (options.repository) {
     manualChecks.push(manual("pipeline-github-connection", "Confirm the pilot pipeline uses the full-access GitHub connection for its repository."));
   }
-  manualChecks.push(manual("pipeline-target", "Confirm the pipeline uses the intended repository, cluster and queue. If pasting an agent token, confirm it permits checkout and jobs."));
+  if (config.buildkiteOrg) manualChecks.push(manual("pipeline-target", "Confirm the pipeline uses the intended repository, cluster and queue. If pasting an agent token, confirm it permits checkout and jobs."));
+  else manualChecks.push(manual("github-app", "Configure the GitHub App and enable the intended repositories in Settings."));
 
   const failed = checks.some(({ status }) => status === "FAIL");
   const exitCode = failed ? 1 : 0;

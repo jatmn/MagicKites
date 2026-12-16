@@ -53,7 +53,9 @@ import { createActivityRoutes } from "./activity.ts";
 import { createJobsRoutes } from "./jobs.ts";
 import { createReleaseRoutes, ReleaseWatcher, type ReleaseSource } from "./releases.ts";
 import { GitHubReleaseClient } from "../../../packages/providers/releases.ts";
-import { providerFailure, type ProviderFailure } from "../../../packages/providers/http.ts";
+import { BuildkiteReadClient, BuildkiteWriteClient } from "../../../packages/providers/buildkite.ts";
+import { BuildkiteUpgradeSmoke } from "../../../packages/providers/upgrade-smoke.ts";
+import { providerFailure, type ApiMeter, type ProviderFailure } from "../../../packages/providers/http.ts";
 
 export interface ManagerParts {
   config: Partial<Pick<ManagerConfig, "webhookSecret" | "runnerHttpsProxyIps" | "extraHosts" | "bunnyCnameTarget">> & Pick<ManagerConfig,
@@ -68,11 +70,11 @@ export interface ManagerParts {
   bunny: FleetSources["bunny"] & EngineDependencies["bunny"] & Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "getCharts" | "getSummary" | "getLogs" | "checkKeyScopes"> &
     Partial<Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "listRegistries" | "listRegions" | "listImageRepositories" | "listImageTags" | "resolveImageDigest" | "getPodLimits">>;
   buildkite: FleetSources["buildkite"] & EngineDependencies["buildkite"] &
-    Pick<import("../../../packages/providers/buildkite.ts").BuildkiteReadClient, "preflightAgentToken"> &
-    Partial<Pick<import("../../../packages/providers/buildkite.ts").BuildkiteReadClient, "getQueueKey" | "getAgentJobs" | "listClusters" | "listQueues" | "listLiveJobs">>;
+    Pick<BuildkiteReadClient, "preflightAgentToken"> &
+    Partial<Pick<BuildkiteReadClient, "getQueueKey" | "getAgentJobs" | "listClusters" | "listQueues" | "listLiveJobs">>;
   bunnyWrite: EngineDependencies["bunnyWrite"];
   buildkiteWrite: EngineDependencies["buildkiteWrite"] &
-    Partial<Pick<import("../../../packages/providers/buildkite.ts").BuildkiteWriteClient, "createQueueAgentToken" | "cancelJob" | "reprioritizeJob" | "retryJob" | "retryFailedJobsInBuild">>;
+    Partial<Pick<BuildkiteWriteClient, "createQueueAgentToken" | "cancelJob" | "reprioritizeJob" | "retryJob" | "retryFailedJobsInBuild">>;
   oldestWaitAlertThresholdSeconds?: number;
   upgradeSmoke?: EngineDependencies["upgradeSmoke"];
   assets: ReadonlyMap<string, StaticAsset>;
@@ -91,6 +93,28 @@ export interface ManagerParts {
   releases?: ReleaseSource;
   /** Warm the observation cache at startup and on sign-in callback (true by default). */
   warmObservations?: boolean;
+}
+
+export function buildkiteProviders(
+  config: Pick<ManagerConfig, "buildkiteOrg" | "buildkiteApiToken" | "upgradeSmokePipeline">, meter: ApiMeter,
+): Pick<ManagerParts, "buildkite" | "buildkiteWrite" | "upgradeSmoke"> {
+  if (!config.buildkiteOrg) {
+    // The engine requires these methods for legacy agents. Never advertise
+    // optional capabilities (live jobs, analytics, discovery or token creation).
+    const unavailable = async (): Promise<never> => { throw new Error("Buildkite is not configured"); };
+    return {
+      buildkite: { listAgents: unavailable, getAgent: unavailable, getAgentStatus: unavailable, preflightAgentToken: unavailable },
+      buildkiteWrite: { pauseAgent: unavailable, resumeAgent: unavailable },
+      upgradeSmoke: undefined,
+    };
+  }
+  const credentials = { organization: config.buildkiteOrg, token: config.buildkiteApiToken, meter };
+  return {
+    buildkite: new BuildkiteReadClient(credentials),
+    buildkiteWrite: new BuildkiteWriteClient(credentials),
+    upgradeSmoke: config.upgradeSmokePipeline
+      ? new BuildkiteUpgradeSmoke({ ...credentials, pipeline: config.upgradeSmokePipeline }) : undefined,
+  };
 }
 
 /** Compose sign-in, the read-only fleet routes, the UI and the lease on one origin. */
@@ -394,6 +418,12 @@ export function createManager(parts: ManagerParts) {
     store: parts.store,
     holderId: parts.holderId,
     log: parts.log,
+    routingReady: config.buildkiteOrg ? undefined : async () => {
+      const [rows] = await parts.store.runBatch([{
+        sql: "SELECT 1 FROM pools WHERE archived_at IS NULL AND routing_backend <> 'github' LIMIT 1",
+      }]);
+      return rows!.length === 0;
+    },
     onHeld: (lease, acquired) => { void githubApp.reconcile(lease, acquired); },
     onSchemaReady: async () => {
       try {
@@ -786,7 +816,7 @@ export function createManager(parts: ManagerParts) {
     },
     reported: (podId) => telemetry.latest(podId),
     buildkite: parts.buildkite,
-    buildkiteWrite: parts.buildkiteWrite,
+    buildkiteWrite: config.buildkiteOrg ? parts.buildkiteWrite : {},
     writesEnabled: config.writesEnabled,
     verified: config.verified,
     oldestWaitAlertThresholdSeconds: parts.oldestWaitAlertThresholdSeconds,
