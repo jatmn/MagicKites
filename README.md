@@ -24,11 +24,10 @@ resources before enabling writes on your installation.
 Use the runner for trusted shell workloads. Jobs share the agent's container
 and writable directories. Bunny runners have no local Docker daemon; configure a
 [remote BuildKit builder](docs/remote-builder.md) for container image builds (or
-route Compose, Testcontainers, Windows, macOS, `arm64`, GPU, and > 8 vCPU /
-
-> 32 GiB jobs to non-Bunny queues). See the
-> [Bunny runner limits guide](docs/runner-limits.md) for measured disk, `/tmp`,
-> memory, gVisor, and sizing guidance.
+route Compose, Testcontainers, Windows, macOS, `arm64`, GPU,
+and > 8 vCPU / > 32 GiB jobs to non-Bunny queues). See the
+[Bunny runner limits guide](docs/runner-limits.md) for measured disk, `/tmp`,
+memory, gVisor, and sizing guidance.
 
 ## Implemented on `main`
 
