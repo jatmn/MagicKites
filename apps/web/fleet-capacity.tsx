@@ -174,7 +174,9 @@ export function BunnyPermissionsHealth({ report, checking = false, error = "", o
 }) {
   const missing = report.missingPermissions;
   const managerMissing = missing.filter(p => p === "Read" || p === "Statistics");
-  const overBroad = report.checks.some((check) => check.status === "over-broad");
+  const excessive = report.checks.filter(check => check.status === "over-broad");
+  const overBroad = excessive.length > 0;
+  const keys = new Set(excessive.flatMap(check => check.keyName ? [check.keyName] : []));
   const hasUnavailable = report.checks.some((check) => check.status === "unavailable");
   const hasSkipped = report.checks.some((check) => check.status === "skipped");
   const overall = overBroad
@@ -198,6 +200,7 @@ export function BunnyPermissionsHealth({ report, checking = false, error = "", o
     </div>
     {overBroad && <p className="notice !mb-0" data-tone="warning" role="alert">
       Bunny key is broader than MagicKites needs.{" "}
+      {keys.size > 0 && <>Check <code>{[...keys].join(", ")}</code>.{" "}</>}
       <a href={bunnyKeyGuideUrl} target="_blank" rel="noreferrer">
         Review the required scopes and replace the affected key →
       </a>

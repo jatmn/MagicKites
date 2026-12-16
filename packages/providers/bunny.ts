@@ -329,37 +329,39 @@ export class BunnyClient {
   /** Probe only the configured keys. Discard zone contents without decoding them. */
   async checkKeyScopes(zones: BunnyZoneKeys = {}, signal?: AbortSignal): Promise<BunnyPermissionCheck[]> {
     const check = async (
-      id: BunnyPermissionCheckId, label: string, permission: BunnyPermissionCheck["permission"],
+      id: BunnyPermissionCheckId, label: string, expected: BunnyPermissionName | { deny: BunnyKeyName },
       path: string, accessKey: string,
     ): Promise<BunnyPermissionCheck> => {
+      const permission = typeof expected === "string" ? expected : "No access" as const;
       const meta = { id, label, permission };
-      const deny = permission === "No access";
       try {
         await readProviderJson({
           url: new URL(path, apiRoot), headers: { AccessKey: accessKey }, fetch: this.#fetch,
           signal, successStatus: 200, discardBody: true, retry: false,
         });
-        return { ...meta, status: deny ? "over-broad" : "ok" };
+        return typeof expected === "string"
+          ? { ...meta, status: "ok" }
+          : { ...meta, status: "over-broad", keyName: expected.deny };
       } catch (error) {
         const failure = providerFailure(error);
         if (failure.status !== 403) return { ...meta, status: "unavailable", failure };
-        return deny ? { ...meta, status: "ok" } : { ...meta, status: "missing-permission", failure };
+        return typeof expected === "string" ? { ...meta, status: "missing-permission", failure } : { ...meta, status: "ok" };
       }
     };
     const checks = [
-      check("listDnsZones", "Manager key · DNS zones", "No access", "/dnszone", this.#accessKey),
-      check("listPullZones", "Manager key · pull zones", "No access", "/pullzone", this.#accessKey),
+      check("listDnsZones", "Manager key · DNS zones", { deny: "BUNNY_API_KEY" }, "/dnszone", this.#accessKey),
+      check("listPullZones", "Manager key · pull zones", { deny: "BUNNY_API_KEY" }, "/pullzone", this.#accessKey),
     ];
     if (zones.dns) {
       checks.push(
         check("getDnsZone", "DNS key · selected zone", "DnsZone.Read", `/dnszone/${encodeURIComponent(zones.dns.zoneId)}`, zones.dns.accessKey),
-        check("dnsApps", "DNS key · apps", "No access", "/mc/apps", zones.dns.accessKey),
+        check("dnsApps", "DNS key · apps", { deny: "BUNNY_DNS_API_KEY" }, "/mc/apps", zones.dns.accessKey),
       );
     }
     if (zones.pull) {
       checks.push(
         check("getPullZone", "Pull key · selected zone", "PullZone.Read", `/pullzone/${encodeURIComponent(zones.pull.zoneId)}`, zones.pull.accessKey),
-        check("pullApps", "Pull key · apps", "No access", "/mc/apps", zones.pull.accessKey),
+        check("pullApps", "Pull key · apps", { deny: "BUNNY_PULLZONE_API_KEY" }, "/mc/apps", zones.pull.accessKey),
       );
     }
     return Promise.all(checks);
@@ -538,7 +540,11 @@ export type BunnyPermissionCheckId = "listApps" | "getApp" | "getCharts" | "getS
   | "listDnsZones" | "listPullZones" | "getDnsZone" | "dnsApps" | "getPullZone" | "pullApps";
 export type BunnyPermissionCheckStatus = "ok" | "missing-permission" | "over-broad" | "unavailable" | "skipped";
 
+type BunnyKeyName = "BUNNY_API_KEY" | "BUNNY_DNS_API_KEY" | "BUNNY_PULLZONE_API_KEY";
+
 export interface BunnyPermissionCheck {
+  /** Only the name of the setting that unexpectedly allowed a read. */
+  readonly keyName?: BunnyKeyName;
   readonly id: BunnyPermissionCheckId;
   readonly label: string;
   readonly permission: BunnyPermissionName | "No access";

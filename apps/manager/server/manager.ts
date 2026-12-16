@@ -672,11 +672,13 @@ export function createManager(parts: ManagerParts) {
         checks.filter(check => check.status === "over-broad").map(check => check.id).join(",");
       const excessive = excessiveIds(mergedChecks);
       if (excessive && excessive !== excessiveIds(bunnyPermissions?.checks ?? [])) {
+        const names = new Set(mergedChecks.flatMap(check =>
+          check.status === "over-broad" && check.keyName ? [check.keyName] : []));
         parts.log?.("bunny-permissions-over-broad", {
           level: "warn",
           checks: excessive,
           runbook: "docs/bunny-api-key.md",
-          message: "Bunny key is broader than MagicKites needs",
+          message: "Bunny key is broader than MagicKites needs." + (names.size ? ` Check ${[...names].join(", ")}.` : ""),
         });
       }
       bunnyPermissions = next;

@@ -4584,7 +4584,7 @@ test("GET /v1/fleet includes each pool's scalingMode and effectiveOperatingMaxim
   }));
 });
 
-test("Bunny scope checks isolate zone credentials, warn at startup and repeat on each Settings refresh", async () => {
+test("Bunny scope checks isolate keys and refresh every time, but warn only on changes or recurrence", async () => {
   const events: Array<{ event: string; detail?: Record<string, string | number> }> = [];
   const f = await fixture({ grants: "1234:admin:*", log: (event, detail) => events.push({ event, detail }) });
   f.parts.config.bunnyZones = {
@@ -4612,7 +4612,10 @@ test("Bunny scope checks isolate zone credentials, warn at startup and repeat on
     "GET fixture-pull /mc/apps", "GET fixture-pull /pullzone/2",
   ]);
   expect(events).toContainEqual(expect.objectContaining({
-    event: "bunny-permissions-over-broad", detail: expect.objectContaining({ checks: "listPullZones,dnsApps" }),
+    event: "bunny-permissions-over-broad",
+    detail: expect.objectContaining({
+      checks: "listPullZones,dnsApps", message: expect.stringContaining("BUNNY_API_KEY, BUNNY_DNS_API_KEY"),
+    }),
   }));
   await f.lease.step();
   const headers = { Cookie: await signIn(f.send) };
@@ -4647,6 +4650,12 @@ test("Bunny scope checks isolate zone credentials, warn at startup and repeat on
   scoped = false;
   expect((await policy("?checkPermissions=1")).missingPermissions).toEqual(["DnsZone.Read"]);
   expect(breadthWarnings()).toHaveLength(2);
+  const global = new BunnyClient({ accessKey: "fixture-manager", fetch: async () => new Response(null, { status: 200 }) });
+  f.parts.bunny.checkKeyScopes = global.checkKeyScopes.bind(global);
+  const all = await policy("?checkPermissions=1");
+  expect(breadthWarnings()).toHaveLength(3);
+  expect(breadthWarnings().at(-1)?.detail?.message).toContain("BUNNY_API_KEY, BUNNY_DNS_API_KEY, BUNNY_PULLZONE_API_KEY");
+  expect(JSON.stringify([all, events])).not.toContain("fixture-");
 });
 
 test("startup Bunny permission probe logs missing Statistics with runbook, exposes Settings health check, alerts installation viewers, and clears after re-check", async () => {
