@@ -152,6 +152,8 @@ type RetireProgress = {
   usage?: FinalUsageReceipt;
   /** For a replacement, the pool size to restore once the old runner is gone. */
   restoreTo?: number;
+  /** For a packed replacement, the packing geometry to preserve on the successor. */
+  replacePacking?: ScalePackingStep;
   /** A create-first replacement's successor, which must still be connected before the original is deleted. */
   successor?: string;
   /** Retire a superseded successor only while this pin still stands. */
@@ -174,7 +176,13 @@ type RetireProgress = {
  * the pool to; `thenRetire` is the runner a create-first replacement retires
  * once its successor is ready.
  */
-type Carried = { restoreTo?: number; thenRetire?: string; successor?: string; manualCleanup?: true };
+type Carried = {
+  restoreTo?: number;
+  thenRetire?: string;
+  successor?: string;
+  manualCleanup?: true;
+  replacePacking?: ScalePackingStep;
+};
 
 type ScaleProgress =
   | ({ step?: undefined } & Carried)
@@ -451,6 +459,21 @@ function totalCapacity(runners: readonly Pick<EngineRunner, "resourceLimits">[])
   return runners.reduce((sum, runner) => sum + runnerCapacity(runner), 0);
 }
 
+function runnerPackingStep(runner: EngineRunner): ScalePackingStep | undefined {
+  const limits = runner.resourceLimits;
+  const containersPerPod = limits?.containersPerPod ?? 1;
+  const replicas = limits?.replicas ?? 1;
+  if (containersPerPod <= 1 && replicas <= 1 && limits?.packingAppIndex === undefined && limits?.packingRole === undefined) {
+    return undefined;
+  }
+  return {
+    appIndex: limits?.packingAppIndex ?? 0,
+    role: limits?.packingRole ?? "primary",
+    containersPerPod,
+    replicas,
+  };
+}
+
 async function resolveNextPackingStep(
   step: Stepper,
   live: readonly EngineRunner[],
@@ -466,6 +489,14 @@ async function resolveNextPackingStep(
   const { deps, state } = step;
   const { pool, limits } = state;
   const progress = state.operation.progress as ScaleProgress;
+  if ("replacePacking" in progress && progress.replacePacking) {
+    return {
+      containersPerPod: progress.replacePacking.containersPerPod,
+      replicas: progress.replacePacking.replicas,
+      packingAppIndex: progress.replacePacking.appIndex,
+      packingRole: progress.replacePacking.role,
+    };
+  }
   const requested = state.operation.target as {
     packing?: ScalePackingStep | readonly ScalePackingStep[];
   };
@@ -587,13 +618,18 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     return step.finish("deferred", "pool-off");
   }
   const carry: Carried = {
-    restoreTo: progress.restoreTo, thenRetire: progress.thenRetire, successor: progress.successor, manualCleanup: progress.manualCleanup,
+    restoreTo: progress.restoreTo, thenRetire: progress.thenRetire, successor: progress.successor,
+    manualCleanup: progress.manualCleanup,
+    ...(progress.replacePacking ? { replacePacking: progress.replacePacking } : {}),
   };
   const live = state.runners.filter(occupying);
   const liveCapacity = totalCapacity(live);
+  const replacedCapacity = progress.replacePacking
+    ? progress.replacePacking.containersPerPod * progress.replacePacking.replicas
+    : 1;
   // If reconciliation removed the original, a create-first replacement only needs its steady size.
   const target = progress.thenRetire && !state.runners.some(({ runnerId }) => runnerId === progress.thenRetire)
-    ? requestedTarget - 1 : requestedTarget;
+    ? Math.max(0, requestedTarget - replacedCapacity) : requestedTarget;
   const budgetShutdown = liveCapacity > target && requested.shutdown === true;
   if (budgetShutdown && progress.step !== "create") {
     const check = await leaseAndShutdownHold(deps.store, step.lease, pool.poolId);
@@ -716,7 +752,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
         }
       }
       if (isReleaseUpgrade(state.operation)) {
-        if (matches.length !== 1 || !registered.bunnyPodId) return retry("upgrade-smoke-pod-unknown");
+        if (matches.length !== expectedAgents || !registered.bunnyPodId) return retry("upgrade-smoke-pod-unknown");
         const target = {
           requestId: state.operation.id, appId: runner.appId, podId: registered.bunnyPodId,
           queue: pool.queueKey, agentId: registered.id,
@@ -782,6 +818,9 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     }
     // A superseded replacement keeps both runners rather than starting a drain it couldn't finish.
     if (now >= state.operation.deadline) return step.finish("deferred", "deadline");
+    if (runnerCapacity(old) > 1) {
+      return startPackedRetirement(step, old, { successor: progress.successor, finishOnDelete: true });
+    }
     return startRetirement(step, old, { successor: progress.successor });
   }
   if (liveCapacity === target) {
@@ -826,6 +865,8 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   const packingStep = await resolveNextPackingStep(step, live, target, poolLimit, podCeiling);
   const { containersPerPod, replicas } = packingStep;
   const addingCapacity = containersPerPod * replicas;
+  if (liveCapacity + addingCapacity > poolLimit) return step.finish("deferred", "pool-ceiling");
+  if (limits.fleetOccupied + addingCapacity > limits.fleetCeiling) return step.finish("deferred", "fleet-ceiling");
   const podCombinedLimits: RunnerResourceLimits = containersPerPod > 1
     ? {
       ...(resourceLimits.cpuMillis !== undefined ? { cpuMillis: resourceLimits.cpuMillis * containersPerPod } : {}),
@@ -1220,7 +1261,8 @@ async function verifyUpgradeSmoke(step: Stepper, progress: SmokeProgress): Promi
       }
       await step.commit({
         phase: "inspect", progress: { restoreTo: progress.restoreTo, thenRetire: progress.thenRetire,
-          successor: progress.thenRetire ? runner.runnerId : progress.successor },
+          successor: progress.thenRetire ? runner.runnerId : progress.successor,
+          ...(progress.replacePacking ? { replacePacking: progress.replacePacking } : {}) },
         nextAt: now, outcome: "upgrade-smoke-passed", updateRunner,
         ...(finished ? { resumeUpgrade: { digest: runner.releaseDigest, deadline: now + retirementWindowMs } } : {}),
       });
@@ -1601,7 +1643,8 @@ async function retirePackedApp(
   runner: EngineRunner,
   registrations: readonly BuildkiteRegistration[],
   shutdown: boolean,
-  progress: Pick<ScaleProgress, "restoreTo" | "manualCleanup">,
+  progress: Pick<ScaleProgress, "restoreTo" | "manualCleanup" | "replacePacking">,
+  finishOnDelete = false,
 ): Promise<AdvanceResult> {
   const { deps, state, now } = step;
   const appId = runner.appId!;
@@ -1644,14 +1687,109 @@ async function retirePackedApp(
     }
   }
   const deletedAt = deps.now();
+  const updateRunner = { runnerId: runner.runnerId, state: "deleted" as const, expectedState: runner.state, deletedAt };
+  if (finishOnDelete) {
+    return step.finish("done", null, { updateRunner });
+  }
   await step.commit({
     phase: "inspect",
     progress,
     nextAt: deletedAt,
     outcome: "packed-pod-retired",
-    updateRunner: { runnerId: runner.runnerId, state: "deleted", expectedState: runner.state, deletedAt },
+    updateRunner,
   });
   return { nextAt: deletedAt, outcome: "packed-pod-retired" };
+}
+
+/** Verify identity, sibling idleness, and optional successor health before retiring a packed app. */
+async function startPackedRetirement(
+  step: Stepper,
+  runner: EngineRunner,
+  options: {
+    restoreTo?: number;
+    replacePacking?: ScalePackingStep;
+    successor?: string;
+    shutdown?: boolean;
+    finishOnDelete?: boolean;
+    inventoryRead?: true;
+  } = {},
+): Promise<AdvanceResult> {
+  const { deps, state, now } = step;
+  const appId = runner.appId!;
+  const app = await deps.bunny.getApp(appId).catch((error: unknown) =>
+    errorKind(error) === "not-found" ? null : undefined);
+  if (app === null) {
+    const nextAt = deps.now();
+    const updateRunner = missingAppRunnerChange(runner, nextAt);
+    if (options.finishOnDelete || options.restoreTo === undefined) {
+      return step.finish("done", null, { updateRunner });
+    }
+    await step.commit({
+      phase: "inspect",
+      progress: {
+        restoreTo: options.restoreTo,
+        ...(options.replacePacking ? { replacePacking: options.replacePacking } : {}),
+      },
+      nextAt,
+      outcome: "runner-app-missing",
+      updateRunner,
+    });
+    return { nextAt, outcome: "runner-app-missing" };
+  }
+  if (!app) {
+    return options.inventoryRead
+      ? step.afterInventoryRead(now + pollMs, "retirement-identity-unknown")
+      : step.later(now + pollMs, "retirement-identity-unknown");
+  }
+  let registrations: BuildkiteRegistration[];
+  try {
+    registrations = (await deps.buildkite.listAgents(state.pool.queueId)).filter(
+      (reg) => reg.bunnyAppId === appId && reg.connectionState === "connected",
+    );
+  } catch {
+    return options.inventoryRead
+      ? step.afterInventoryRead(now + pollMs, "retirement-identity-unknown")
+      : step.later(now + pollMs, "retirement-identity-unknown");
+  }
+  const expectedAgents = runnerCapacity(runner);
+  if (registrations.length < expectedAgents) {
+    if (now >= state.operation.deadline) return step.finish("deferred", "retirement-identity-unknown");
+    return options.inventoryRead
+      ? step.afterInventoryRead(now + pollMs, "retirement-identity-unknown")
+      : step.later(now + pollMs, "retirement-identity-unknown");
+  }
+  const statuses = await Promise.all(
+    registrations.map((reg) => deps.buildkite.getAgentStatus(reg).catch(() => null)),
+  );
+  if (statuses.some((status) => !status)) {
+    return options.inventoryRead
+      ? step.afterInventoryRead(now + pollMs, "retirement-identity-unknown")
+      : step.later(now + pollMs, "retirement-identity-unknown");
+  }
+  if (!options.shutdown && statuses.some((status) => status!.paused)) {
+    return step.finish("deferred", "retirement-pre-existing-pause");
+  }
+  if (!options.shutdown && statuses.some((status) => status!.activity.kind !== "idle")) {
+    return step.later(now + pollMs, "busy-sibling-protected");
+  }
+  if (options.successor) {
+    const health = await successorWorking(deps, state, options.successor);
+    if (health !== "working") {
+      return step.later(now + pollMs, typeof health === "object"
+        ? `successor-health-read-${health.error}` : "successor-unhealthy");
+    }
+  }
+  return retirePackedApp(
+    step,
+    runner,
+    registrations,
+    options.shutdown ?? false,
+    {
+      restoreTo: options.restoreTo,
+      ...(options.replacePacking ? { replacePacking: options.replacePacking } : {}),
+    },
+    options.finishOnDelete ?? false,
+  );
 }
 
 /** Pick an idle runner (or whole idle packed pod) to retire: planned order, outdated release, highest resource envelope, then idle longest. */
@@ -1857,6 +1995,12 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
       if (!stop.lease) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
       if (!stop.hold) return step.finish("deferred", "fleet-stop-cleared");
     }
+    if (runnerCapacity(runner) > 1) {
+      return startPackedRetirement(step, runner, {
+        shutdown: target.shutdown === true && target.recoveryLane !== "idle",
+        finishOnDelete: true,
+      });
+    }
     const bound = await bindRetirement(step, runner, target.shutdown === true && target.recoveryLane !== "idle");
     if (bound === "absent") return step.finish("done", null, { updateRunner: missingAppRunnerChange(runner, step.deps.now()) });
     if (typeof bound === "string") return step.finish("deferred", "retirement-identity-unknown");
@@ -1880,19 +2024,39 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
     }
     // The original must be identifiable and its pause state known before a successor is created;
     // otherwise both apps could be left running when the drain later declines.
-    if (registrations.length !== 1) return step.afterInventoryRead(now + pollMs, "replacement-preflight-unknown");
-    const status = await deps.buildkite.getAgentStatus(registrations[0]!).catch(() => null);
-    if (!status) return step.afterInventoryRead(now + pollMs, "replacement-preflight-unknown");
-    if (status.paused) return step.finish("deferred", "retirement-pre-existing-pause");
-    const occupied = state.runners.filter(occupying).length;
+    const expectedAgents = runnerCapacity(runner);
+    const preflightRegs = expectedAgents === 1
+      ? registrations
+      : registrations.filter((reg) => reg.connectionState === "connected");
+    if (expectedAgents === 1 ? preflightRegs.length !== 1 : preflightRegs.length < expectedAgents) {
+      return step.afterInventoryRead(now + pollMs, "replacement-preflight-unknown");
+    }
+    const statuses = await Promise.all(
+      preflightRegs.map((reg) => deps.buildkite.getAgentStatus(reg).catch(() => null)),
+    );
+    if (statuses.some((status) => !status)) {
+      return step.afterInventoryRead(now + pollMs, "replacement-preflight-unknown");
+    }
+    if (statuses.some((status) => status!.paused)) {
+      return step.finish("deferred", "retirement-pre-existing-pause");
+    }
+    const occupied = totalCapacity(state.runners.filter(occupying));
+    const replacePacking = runnerPackingStep(runner);
     const { limits } = state;
     const poolLimit = Math.min(limits.poolCeiling ?? 0, limits.operatingMaximum ?? limits.poolCeiling ?? 0);
     // The account quota counts too: a full account needs the original's app slot back first.
     const quotaRoom = limits.applicationQuota !== null && apps.length + limits.pendingCreates < limits.applicationQuota;
-    if (occupied < poolLimit && limits.fleetCeiling !== null && limits.fleetOccupied < limits.fleetCeiling && quotaRoom) {
+    if (occupied + expectedAgents <= poolLimit && limits.fleetCeiling !== null &&
+        limits.fleetOccupied + expectedAgents <= limits.fleetCeiling && quotaRoom) {
       // Headroom allows the successor first, so healthy capacity never dips.
       await step.commit({
-        phase: "inspect", progress: { restoreTo: occupied + 1, thenRetire: runner.runnerId }, nextAt: now,
+        phase: "inspect",
+        progress: {
+          restoreTo: occupied + expectedAgents,
+          thenRetire: runner.runnerId,
+          ...(replacePacking ? { replacePacking } : {}),
+        },
+        nextAt: now,
         outcome: "replacement-first",
       });
       return { nextAt: now, outcome: "replacement-first" };
@@ -1914,10 +2078,16 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
     if (limits.applicationQuota === null || apps.length - 1 + limits.pendingCreates >= limits.applicationQuota) {
       return step.finish("deferred", "application-quota");
     }
-    if (limits.fleetCeiling === null || limits.fleetOccupied - 1 >= limits.fleetCeiling) return step.finish("deferred", "fleet-ceiling");
-    if (occupied - 1 >= poolLimit) return step.finish("deferred", "pool-ceiling");
-    // Without headroom, a person's replacement retires first and creates after: capacity dips by one meanwhile.
-    return startRetirement(step, runner, { restoreTo: occupied, inventoryRead: true });
+    if (limits.fleetCeiling === null || limits.fleetOccupied > limits.fleetCeiling) return step.finish("deferred", "fleet-ceiling");
+    if (occupied > poolLimit) return step.finish("deferred", "pool-ceiling");
+    // Without headroom, a person's replacement retires first and creates after: capacity dips meanwhile.
+    if (expectedAgents > 1) {
+      return startPackedRetirement(step, runner, { restoreTo: occupied, replacePacking, inventoryRead: true });
+    }
+    return startRetirement(step, runner, { restoreTo: occupied, replacePacking, inventoryRead: true });
+  }
+  if (runnerCapacity(runner) > 1) {
+    return startPackedRetirement(step, runner, { finishOnDelete: true });
   }
   return startRetirement(step, runner);
 }
@@ -1988,8 +2158,9 @@ async function commitRetirement(
   step: Stepper,
   runner: EngineRunner,
   retirement: RetirementState,
-  { restoreTo, successor, rollback, manualCleanup }: {
+  { restoreTo, replacePacking, successor, rollback, manualCleanup }: {
     restoreTo?: number;
+    replacePacking?: ScalePackingStep;
     successor?: string;
     rollback?: NonNullable<OperationStep["resumeUpgrade"]> & { unverifiedSmoke?: SmokeProgress };
     manualCleanup?: true;
@@ -1998,7 +2169,9 @@ async function commitRetirement(
   const { now } = step;
   await step.commit({
     phase: "drain", progress: {
-      step: "retire", runnerId: runner.runnerId, retirement, restoreTo, successor,
+      step: "retire", runnerId: runner.runnerId, retirement, restoreTo,
+      ...(replacePacking ? { replacePacking } : {}),
+      successor,
       rollbackDigest: rollback?.digest, unverifiedSmoke: rollback?.unverifiedSmoke,
       wasStarting: runner.state === "starting" || undefined,
       manualCleanup,
@@ -2016,7 +2189,12 @@ function missingAppRunnerChange(runner: EngineRunner, deletedAt: number): NonNul
 async function startRetirement(
   step: Stepper,
   runner: EngineRunner,
-  { restoreTo, successor, inventoryRead }: { restoreTo?: number; successor?: string; inventoryRead?: true } = {},
+  { restoreTo, replacePacking, successor, inventoryRead }: {
+    restoreTo?: number;
+    replacePacking?: ScalePackingStep;
+    successor?: string;
+    inventoryRead?: true;
+  } = {},
 ): Promise<AdvanceResult> {
   const { state, now } = step;
   const bound = await bindRetirement(step, runner);
@@ -2025,7 +2203,13 @@ async function startRetirement(
     const nextAt = step.deps.now();
     const updateRunner = missingAppRunnerChange(runner, nextAt);
     if (restoreTo === undefined) return step.finish("done", null, { updateRunner });
-    await step.commit({ phase: "inspect", progress: { restoreTo }, nextAt, outcome: "runner-app-missing", updateRunner });
+    await step.commit({
+      phase: "inspect",
+      progress: { restoreTo, ...(replacePacking ? { replacePacking } : {}) },
+      nextAt,
+      outcome: "runner-app-missing",
+      updateRunner,
+    });
     return { nextAt, outcome: "runner-app-missing" };
   }
   if (bound === "unknown") {
@@ -2039,7 +2223,7 @@ async function startRetirement(
       ? step.afterInventoryRead(now + pollMs, "retirement-identity-unknown")
       : step.later(now + pollMs, "retirement-identity-unknown");
   }
-  return commitRetirement(step, runner, bound, { restoreTo, successor });
+  return commitRetirement(step, runner, bound, { restoreTo, replacePacking, successor });
 }
 
 /** Advance a runner's retirement by one drain decision. */
@@ -2401,7 +2585,12 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
         }
         // Scale and replacement continue from the new pool size.
         await step.commit({
-          phase: "inspect", progress: { restoreTo: progress.restoreTo, manualCleanup: progress.manualCleanup },
+          phase: "inspect",
+          progress: {
+            restoreTo: progress.restoreTo,
+            manualCleanup: progress.manualCleanup,
+            ...(progress.replacePacking ? { replacePacking: progress.replacePacking } : {}),
+          },
           nextAt: now, outcome: "retired",
           updateRunner: runnerChange(decision.state, now),
         });

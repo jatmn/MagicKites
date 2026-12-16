@@ -990,6 +990,44 @@ async function passPool(
               }] : [];
             });
           } else if (decision.direction === "down" && decision.scaleDown.length > 0) {
+            const runnerById = new Map(pool.runners.map((r) => [r.runnerId, r]));
+            const observedPodsByOwner = new Map<string, number>();
+            for (const ownerId of evaluated.podOwners.values()) {
+              observedPodsByOwner.set(ownerId, (observedPodsByOwner.get(ownerId) ?? 0) + 1);
+            }
+            const selectedPodsByOwner = new Map<string, number>();
+            for (const action of decision.scaleDown) {
+              const ownerId = evaluated.podOwners.get(action.podId);
+              if (!ownerId) continue;
+              selectedPodsByOwner.set(ownerId, (selectedPodsByOwner.get(ownerId) ?? 0) + 1);
+            }
+            // A Bunny app is deleted as a whole unit, so a multi-replica packed app can only be
+            // retired when every one of its replicas is idle and selected for scale-down.
+            // Never delete a multi-replica app for a partial replica reduction.
+            const fullySelectedOwners = new Set<string>();
+            for (const [ownerId, selectedCount] of selectedPodsByOwner) {
+              const owner = runnerById.get(ownerId);
+              const totalPods = Math.max(observedPodsByOwner.get(ownerId) ?? 0, owner?.replicas ?? 1);
+              if (selectedCount >= totalPods) {
+                fullySelectedOwners.add(ownerId);
+              }
+            }
+            const executableScaleDown = decision.scaleDown.filter((action) => {
+              const ownerId = evaluated.podOwners.get(action.podId);
+              return ownerId !== undefined && fullySelectedOwners.has(ownerId);
+            });
+            if (executableScaleDown.length !== decision.scaleDown.length) {
+              const removedRunners = executableScaleDown.reduce((sum, action) => sum + action.runnersRemoved, 0);
+              decision = {
+                ...decision,
+                direction: executableScaleDown.length > 0 ? "down" : "steady",
+                targetRunners: Math.max(0, occupied - removedRunners),
+                scaleDown: executableScaleDown,
+              };
+              podScaling = decision;
+              target = decision.targetRunners;
+              trim = undefined;
+            }
             const seen = new Set<string>();
             const orderedIds: string[] = [];
             for (const action of decision.scaleDown) {
@@ -1028,7 +1066,11 @@ async function passPool(
       // successor doesn't count, but a policy that now wants another runner at
       // that size (a busy job, a higher count) or fewer (a stop) supersedes it.
       // A scheduled close still in its quiet time keeps it, as it keeps the pool.
-      const recorded = JSON.parse(active.target) as { runners?: number; steady?: number; shutdown?: boolean; fleetStop?: boolean };
+      const recorded = JSON.parse(active.target) as {
+        runnerId?: string; runners?: number; steady?: number; shutdown?: boolean; fleetStop?: boolean;
+      };
+      const activeRunner = recorded.runnerId ? pool.runners.find((r) => r.runnerId === recorded.runnerId) : undefined;
+      const activeCapacity = activeRunner ? activeRunner.containersPerPod * activeRunner.replicas : 1;
       const steadyTarget = (() => {
         if (recorded.steady === undefined) return null;
         const atSteady = targetFor(recorded.steady);
@@ -1036,7 +1078,7 @@ async function passPool(
       })();
       const stale = staleUpgrade(active, pool) || !active.finished && active.initiatorType === "system" &&
         (active.kind === "replace-runner"
-          ? (steadyTarget === null ? target < occupied - 1 || target > occupied : steadyTarget !== recorded.steady)
+          ? (steadyTarget === null ? target < occupied - activeCapacity || target > occupied : steadyTarget !== recorded.steady)
           // A scale is judged by its kind of drain too: a budget shutdown pauses busy runners, an ordinary one doesn't.
           : recorded.runners !== target || (recorded.shutdown === true) !== (demand.reason === "shutdown-hold") ||
             (recorded.fleetStop === true) !== fleetStop);
@@ -1077,10 +1119,10 @@ async function passPool(
     } else if (deps.writesEnabled && !missing.length && observed.activity.complete && budget.mayGrow &&
         (demand.reason === "fixed" || demand.reason === "warm" || demand.reason === "manual") &&
         pool.runners.every(({ state }) => state === "ready") &&
-        // A refresh creates the successor first, so it needs room for one more runner.
+        // A refresh creates the successor first, so it needs room for at least one runner.
         occupied < Math.min(pool.poolCeiling, pool.operatingMaximum ?? pool.poolCeiling) && fleetOccupied < fleetCeiling) {
       // Refresh only from complete evidence, at a settled target, with every runner ready.
-      result = { ...await refresh(deps, lease, pool, policy, observed, occupied, now), demand, target };
+      result = { ...await refresh(deps, lease, pool, policy, observed, occupied, fleetCeiling, fleetOccupied, now), demand, target };
     } else {
       result = { poolId: pool.poolId, outcome: "steady", demand, target, ...(podScaling ? { podScaling } : {}) };
     }
@@ -1171,7 +1213,7 @@ async function shutdownRecoveryCandidate(
 
 /** Drain a pool with no scaling policy after a fleet stop or under a budget shutdown hold. */
 async function stopWithoutPolicy(deps: LoopDependencies, lease: LeaseIdentity, pool: LoopPool, now: number, shutdown: boolean): Promise<PassDecision> {
-  const occupied = pool.runners.length;
+  const occupied = pool.runners.reduce((sum, r) => sum + r.containersPerPod * r.replicas, 0);
   const active = pool.activeCapacityOperation;
   if (active) {
     const recorded = JSON.parse(active.target) as { runners?: number; shutdown?: boolean };
@@ -1221,8 +1263,11 @@ async function guardHighDiskRunner(
   const highDisk = [...observed.highDiskRunners]
     .filter(({ runnerId }) => observed.workingRunners.has(runnerId))
     .sort((a, b) => b.ratio - a.ratio)[0]!;
+  const highDiskRunner = pool.runners.find((r) => r.runnerId === highDisk.runnerId);
+  const candidateCapacity = highDiskRunner ? highDiskRunner.containersPerPod * highDiskRunner.replicas : 1;
   const canReplace = missingGates.length === 0 && budget.mayGrow && observed.idleRunners.has(highDisk.runnerId);
-  const room = steady < Math.min(pool.poolCeiling!, pool.operatingMaximum ?? pool.poolCeiling!) && fleetOccupied < fleetCeiling;
+  const room = steady + candidateCapacity <= Math.min(pool.poolCeiling!, pool.operatingMaximum ?? pool.poolCeiling!) &&
+    fleetOccupied + candidateCapacity <= fleetCeiling;
   if (canReplace && room) {
     return submit(
       deps, lease, pool, `disk-replace:${highDisk.runnerId}:${highDisk.podId}`, "replace-runner",
@@ -1278,7 +1323,10 @@ async function replaceUnhealthySidecarRunner(
     }
     return { poolId: pool.poolId, outcome: "container-unhealthy-rate-limited" };
   }
-  const room = steady < Math.min(pool.poolCeiling!, pool.operatingMaximum ?? pool.poolCeiling!) && fleetOccupied < fleetCeiling;
+  const candidateRunner = pool.runners.find((r) => r.runnerId === candidate.runnerId);
+  const candidateCapacity = candidateRunner ? candidateRunner.containersPerPod * candidateRunner.replicas : 1;
+  const room = steady + candidateCapacity <= Math.min(pool.poolCeiling!, pool.operatingMaximum ?? pool.poolCeiling!) &&
+    fleetOccupied + candidateCapacity <= fleetCeiling;
   const retireFirst = [...observed.workingRunners].some((runnerId) => runnerId !== candidate.runnerId);
   if (missingGates.length === 0 && budget.mayGrow && (room || retireFirst)) {
     return submit(
@@ -1324,7 +1372,9 @@ async function upgrade(
   if (!candidate) return { poolId: pool.poolId, outcome: "upgrade-waiting-for-idle" };
   // Every replacement creates a runner, retiring first or not, so a budget that stops growth stops the upgrade.
   if (!budget.mayGrow) return { poolId: pool.poolId, outcome: "upgrade-waiting-for-budget" };
-  const room = steady < Math.min(pool.poolCeiling!, pool.operatingMaximum ?? pool.poolCeiling!) && fleetOccupied < fleetCeiling;
+  const candidateCapacity = candidate.containersPerPod * candidate.replicas;
+  const room = steady + candidateCapacity <= Math.min(pool.poolCeiling!, pool.operatingMaximum ?? pool.poolCeiling!) &&
+    fleetOccupied + candidateCapacity <= fleetCeiling;
   // Retiring first is allowed only with another runner left working (connected and not paused), so a
   // successor that never registers can't leave the pool with none. The approval goes to the engine even with
   // room under the ceilings, since a full account quota can still leave no room to create first.
@@ -1346,17 +1396,25 @@ async function refresh(
   policy: ScalingPolicy,
   observed: Observed,
   steady: number,
+  fleetCeiling: number,
+  fleetOccupied: number,
   now: number,
 ): Promise<PassDecision> {
   const { observedAt } = observed.activity;
   if (policy.runnerRefreshMinutes === null || observedAt > now || now - observedAt > poolObservationFreshnessMs) {
     return { poolId: pool.poolId, outcome: "steady" };
   }
-  const due = observed.runners.filter((runner) =>
-    observed.idleRunners.has(runner.runnerId) && runner.lastFinishedAt !== null &&
-    observedAt >= runner.lastFinishedAt + policy.runnerRefreshMinutes! * minute &&
-    runner.refreshedGeneration !== runner.generation)
-    .sort((a, b) => a.lastFinishedAt! - b.lastFinishedAt!);
+  const poolMax = Math.min(pool.poolCeiling!, pool.operatingMaximum ?? pool.poolCeiling!);
+  const runnerById = new Map(pool.runners.map((r) => [r.runnerId, r]));
+  const due = observed.runners.filter((runner) => {
+    const info = runnerById.get(runner.runnerId);
+    const capacity = info ? info.containersPerPod * info.replicas : 1;
+    return observed.idleRunners.has(runner.runnerId) && runner.lastFinishedAt !== null &&
+      observedAt >= runner.lastFinishedAt + policy.runnerRefreshMinutes! * minute &&
+      runner.refreshedGeneration !== runner.generation &&
+      steady + capacity <= poolMax &&
+      fleetOccupied + capacity <= fleetCeiling;
+  }).sort((a, b) => a.lastFinishedAt! - b.lastFinishedAt!);
   const runner = due[0];
   if (!runner) return { poolId: pool.poolId, outcome: "steady" };
   const submitted = await submit(deps, lease, pool, `refresh:${runner.runnerId}:${runner.generation}`, "replace-runner",

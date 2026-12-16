@@ -1802,3 +1802,78 @@ test("control loop reads live readPodPackingLimits, groups packed apps accuratel
     retireRunnerIds: ["packed-pri", "packed-rem"],
   });
 });
+
+test("multi-replica scale-down never deletes a 3x3 packed app for a partial replica reduction, and retires it only when all 3 replicas are selected", async () => {
+  const f = await fixture(fixed(7), { ceiling: 10 });
+  f.observe.run("UPDATE pools SET runner_resources_json = ? WHERE pool_id = 'pool-a'", [
+    JSON.stringify({ limits: { cpuMillis: 2_000, memoryMiB: 8_192 }, overrides: [] }),
+  ]);
+  f.deps.readPodPackingLimits = async () => podPackingLimitsFromCeiling(defaultPodResourceCeiling, 10);
+
+  // Seed a 10-runner pool packed as 3x3 primary (1 app, 3 replicas x 3 containers = 9) + 1x1 remainder (1 app, 1 runner).
+  f.observe.query(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state,
+    create_request_key, created_at, resource_limits_json) VALUES ('packed-pri', 'pool-a', 1, 'ci-01', 'app-pri', ?, 'ready', 'k-pri', 1, ?)`)
+    .run(digest, JSON.stringify({ cpuMillis: 2_000, memoryMiB: 8_192, containersPerPod: 3, replicas: 3, packingAppIndex: 1, packingRole: "primary" }));
+  f.observe.query(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state,
+    create_request_key, created_at, resource_limits_json) VALUES ('packed-rem', 'pool-a', 2, 'ci-02', 'app-rem', ?, 'ready', 'k-rem', 1, ?)`)
+    .run(digest, JSON.stringify({ cpuMillis: 2_000, memoryMiB: 8_192, containersPerPod: 1, replicas: 1, packingAppIndex: 2, packingRole: "remainder" }));
+
+  for (let rep = 1; rep <= 3; rep++) {
+    for (let c = 1; c <= 3; c++) {
+      const id = `pri-r${rep}-c${c}`;
+      f.registrations.push({
+        id, graphqlId: "QWdlbnQ=", name: `ci-01-r${rep}-c${c}`, queue: "ci-linux", connectionState: "connected",
+        bunnyAppId: "app-pri", bunnyPodId: `pod-pri-${rep}`, bunnyRegion: "DE", runnerRelease: "0.2.0",
+        jobId: null, lastJobFinishedAt: new Date(f.now - 5 * minute).toISOString(),
+      });
+      f.status.set(id, { busy: null, paused: false });
+    }
+  }
+  f.registrations.push({
+    id: "rem-1", graphqlId: "QWdlbnQ=", name: "ci-02", queue: "ci-linux", connectionState: "connected",
+    bunnyAppId: "app-rem", bunnyPodId: "pod-rem-1", bunnyRegion: "DE", runnerRelease: "0.2.0",
+    jobId: null, lastJobFinishedAt: new Date(f.now - 5 * minute).toISOString(),
+  });
+  f.status.set("rem-1", { busy: null, paused: false });
+
+  // 1. Target 7 (only 1 of 3 primary replicas selected in planPodScaling): must NOT delete the 3x3 app (would drop 10 -> 1 and rebuild!).
+  const [partial] = await runPass(f.deps);
+  expect(partial).toMatchObject({
+    poolId: "pool-a",
+    outcome: "steady",
+    target: 10,
+    podScaling: {
+      direction: "steady",
+      targetRunners: 10,
+      scaleDown: [],
+    },
+  });
+  expect(f.operations()).toHaveLength(0);
+
+  // 2. Target 1 (all 3 replicas of 3x3 primary selected, remainder stays): retires packed-pri cleanly while keeping packed-rem!
+  f.observe.query("UPDATE capacity_policy SET scaling_json = ? WHERE scope_id = 'pool-a'").run(JSON.stringify(fixed(1)));
+  const [dropPrimary] = await runPass(f.deps);
+  expect(dropPrimary).toMatchObject({
+    poolId: "pool-a",
+    outcome: "submitted",
+    target: 1,
+  });
+  expect(JSON.parse(f.operations().at(-1)!.target)).toMatchObject({
+    runners: 1,
+    retireRunnerIds: ["packed-pri"],
+  });
+  f.finishAll();
+
+  // 3. Target 0 (manual stop override; all 3 primary replicas + 1x1 remainder all idle & selected): retires primary first, remainder last -> 0!
+  f.observe.run("UPDATE pools SET override_kind = 'stop' WHERE pool_id = 'pool-a'");
+  const [toZero] = await runPass(f.deps);
+  expect(toZero).toMatchObject({
+    poolId: "pool-a",
+    outcome: "submitted",
+    target: 0,
+  });
+  expect(JSON.parse(f.operations().at(-1)!.target)).toMatchObject({
+    runners: 0,
+    retireRunnerIds: ["packed-pri", "packed-rem"],
+  });
+});
