@@ -14,7 +14,6 @@ import { downloadTextFile } from "./fleet-model.ts";
 import { Badge } from "./fleet-view.tsx";
 import { fetchJson, queries } from "./queries.ts";
 import { failure, send } from "./settings.ts";
-import { Button } from "./ui/button.tsx";
 import { CardTitle } from "./ui/card.tsx";
 import { IconButton } from "./ui/icon-button.tsx";
 
@@ -336,7 +335,7 @@ function ActivityTable({ entries }: { entries: ActivityView[] }) {
   if (!entries.length) return <p className="muted">Nothing has happened yet.</p>;
   return <>
     <div className="activity-toolbar">
-      <div className="analytics-actions" role="group" aria-label="Filter activity">
+      <div className="quick-filters" role="group" aria-label="Filter activity">
         {([
           ["all", activityLabels.filterAll],
           ["operation", activityLabels.filterActions],
@@ -344,7 +343,7 @@ function ActivityTable({ entries }: { entries: ActivityView[] }) {
           ["budget", activityLabels.filterBudgets],
           ["attention", activityLabels.filterAttention],
         ] as const).map(([id, label]) =>
-          <Button key={id} aria-pressed={filter === id} onClick={() => setFilter(id)}>{label}</Button>)}
+          <button key={id} type="button" className="filter-pill" aria-pressed={filter === id} onClick={() => setFilter(id)}>{label}</button>)}
       </div>
       {filtered.length > 0 && <div className="export-actions icon-group icon-group-toolbar">
         <IconButton icon="export-csv" size="toolbar" label="Export activity as CSV" tooltip="Export CSV"

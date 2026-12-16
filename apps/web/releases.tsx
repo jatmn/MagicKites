@@ -9,7 +9,6 @@ import {
   type PoolReleaseFilter, type PoolReleaseView, type ReleasesView,
 } from "./releases-model.ts";
 import { Icon } from "./icons.tsx";
-import { Button } from "./ui/button.tsx";
 import { CardTitle } from "./ui/card.tsx";
 import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 import { InfoTip, MissingDash } from "./ui/info-tip.tsx";
@@ -245,11 +244,11 @@ export function ReleaseDetails({ view, capabilities, change, drafts, initialQuer
           <input type="search" value={query} placeholder="Pool ID, version, or image ID…"
             onChange={(event) => setQuery(event.target.value)} />
         </label>
-        <div className="flex flex-wrap items-end gap-1.5 col-span-full" role="group" aria-label="Filter pools by version status">
-          {filterLabels.map(({ id, label }) => <Button key={id} variant={filter === id ? "default" : "outline"}
+        <div className="quick-filters col-span-full" role="group" aria-label="Filter pools by version status">
+          {filterLabels.map(({ id, label }) => <button key={id} type="button" className="filter-pill"
             aria-pressed={filter === id} onClick={() => setFilter(id)}>
             {label} ({filterCounts[id]})
-          </Button>)}
+          </button>)}
         </div>
       </div>
       {visiblePools.length > 0 ? <ul className="releases">
