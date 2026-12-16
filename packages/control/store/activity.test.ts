@@ -323,9 +323,50 @@ test("API usage replays ambiguous commits once, combines managers and minutes, a
   await one.flush();
   expect((await read("1h")).buckets).toHaveLength(2);
   expect((await read("24h")).buckets).toMatchObject([{ requests: 4, limited: 1, errors: 1 }]);
+  // A lost acknowledgement during compaction must not duplicate the hour.
+  f.advance(25 * 3_600_000);
+  lost = true;
+  record("success");
+  await expect(one.flush()).rejects.toThrow("lost acknowledgement");
+  await one.flush();
+  expect((await read("24h")).buckets).toMatchObject([{ requests: 1 }]);
+  expect((await read("30d")).buckets).toMatchObject([
+    { requests: 4, limited: 1, errors: 1 }, { requests: 1, limited: 0, errors: 0 },
+  ]);
+  expect((await f.store.runBatch([{ sql: "SELECT count(*) AS n FROM api_usage_minutes" }]))[0]).toEqual([{ n: 1 }]);
+  expect((await f.store.runBatch([{ sql: "SELECT requests, limited, errors FROM api_usage_hours" }]))[0])
+    .toEqual([{ requests: 4, limited: 1, errors: 1 }]);
   f.advance(31 * 86_400_000);
   record("success");
   await one.flush();
   expect((await read("30d")).buckets).toMatchObject([{ requests: 1 }]);
+  expect((await f.store.runBatch([{ sql: "SELECT count(*) AS n FROM api_usage_hours" }]))[0]).toEqual([{ n: 0 }]);
   expect((await f.store.runBatch([{ sql: "SELECT count(*) AS n FROM api_usage_minutes" }]))[0]).toEqual([{ n: 1 }]);
+});
+
+test("API usage compacts a full month once across the minute and hour boundary", async () => {
+  const f = await fixture(0);
+  const minute = 60_000;
+  f.advance(59 * minute);
+  // One observation per minute, including the minute just outside the window.
+  await f.store.runBatch([{
+    sql: `WITH RECURSIVE points(at) AS (
+            SELECT $now - 43200 * 60000 UNION ALL SELECT at + 60000 FROM points WHERE at < $now - 60000
+          ) INSERT INTO api_usage_minutes
+          SELECT at, 'Bunny', 'REST', 'logs', 'prior', 1, 0, 0, NULL FROM points`,
+    args: { $now: f.now },
+  }]);
+  const usage = createApiUsage(f.store, () => f.now);
+  usage.client("Bunny")("logs")("error");
+  await usage.flush();
+  const read = (range: "1h" | "24h" | "30d") => readApiUsage(f.store, f.now, range, { sql: "SELECT 1" });
+  const month = await read("30d");
+  expect(month.buckets.map(row => row.requests)).toEqual(Array(30).fill(1440));
+  expect(month.buckets.at(-1)?.errors).toBe(1);
+  expect((await read("24h")).buckets.map(row => row.requests)).toEqual(Array(24).fill(60));
+  expect((await read("1h")).buckets.map(row => row.requests)).toEqual(Array(60).fill(1));
+  const [counts] = await f.store.runBatch([{
+    sql: "SELECT (SELECT count(*) FROM api_usage_minutes) AS minutes, (SELECT count(*) FROM api_usage_hours) AS hours",
+  }]);
+  expect(counts).toEqual([{ minutes: 1500, hours: 695 }]);
 });

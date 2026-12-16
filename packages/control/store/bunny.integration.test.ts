@@ -544,12 +544,19 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
     series: [{ at: 60_000, count: 1 }],
   });
 
-  const usageMeter = createApiUsage(first, () => 120_000);
+  let usageTime = 120_000;
+  const usageMeter = createApiUsage(first, () => usageTime);
   usageMeter.client("Bunny")("fleet")("rate-limited", new Headers({ "RateLimit-Remaining": "0" }));
   await usageMeter.flush();
   expect(await readApiUsage(second, 121_000, "1h", { sql: "SELECT 1" })).toMatchObject({
     quotas: [{ remaining: 0 }], buckets: [{ requests: 1, limited: 1, at: 120_000 }],
   });
+
+  usageTime += 25 * 3_600_000;
+  usageMeter.client("Bunny")("logs")("success");
+  await usageMeter.flush();
+  expect((await readApiUsage(second, usageTime, "30d", { sql: "SELECT 1" })).buckets)
+    .toMatchObject([{ purpose: "fleet", requests: 1, limited: 1 }, { purpose: "logs", requests: 1, limited: 0 }]);
 
   // The lease and a pool's shutdown hold come back from one statement.
   expect(await leaseAndShutdownHold(second, takeover, "pool-engine")).toEqual({ lease: true, hold: false });

@@ -21,7 +21,16 @@ test("API usage links to Settings and shows quota headroom, missing headers, com
     ],
   }} />);
   for (const text of ["80% used", "20 of 100 remaining", "Reset ", "42 points", "No rate-limit headers reported.",
-    "8 requests", "Fleet observation", "6 requests · 1 rate-limited · 2 errors", "75%", "25%", "Requests per minute"]) {
+    "8 requests", "Fleet observation", "Jobs", "6 requests · 1 rate-limited · 2 errors", "75%", "25%", "Requests per minute"]) {
     expect(html).toContain(text);
   }
+});
+
+test("API usage labels log reads separately from fleet observations", () => {
+  const html = renderToStaticMarkup(<ApiReport data={{
+    from: 0, to: 1_000, width: 60_000, quotas: [],
+    buckets: [{ at: 0, provider: "Bunny", api: "REST", purpose: "logs", requests: 1, limited: 0, errors: 0 }],
+  }} />);
+  expect(html).toContain("Runner logs");
+  expect(html).not.toContain("Fleet observation");
 });

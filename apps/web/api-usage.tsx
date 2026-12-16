@@ -6,7 +6,7 @@ import { Card, CardTitle } from "./ui/card.tsx";
 
 type Bucket = ApiUsageReport["buckets"][number];
 const purposes = {
-  fleet: "Fleet observation", jobs: "Jobs", analytics: "Analytics", scaling: "Scaling writes",
+  fleet: "Fleet observation", logs: "Runner logs", jobs: "Jobs", analytics: "Analytics", scaling: "Scaling writes",
   releases: "Releases", setup: "Setup",
 };
 const number = new Intl.NumberFormat();

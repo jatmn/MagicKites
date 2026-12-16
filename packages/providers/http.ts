@@ -2,10 +2,22 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 export type ProviderFetch = (url: URL, init: RequestInit) => Promise<Response>;
 
-export type ApiPurpose = "fleet" | "jobs" | "analytics" | "scaling" | "releases" | "setup";
+export type ApiPurpose = "fleet" | "logs" | "jobs" | "analytics" | "scaling" | "releases" | "setup";
 export type ApiKind = "REST" | "GraphQL";
 export type ApiOutcome = "success" | "rate-limited" | "error";
 export type ApiMeter = (purpose: ApiPurpose, api?: ApiKind) => (outcome: ApiOutcome, headers?: Headers) => void;
+
+type Metered<T> = Omit<T, "meter"> & { purpose: ApiPurpose; api?: ApiKind };
+
+/** Bind the manager meter once. Every Buildkite and Bunny call must name its purpose. */
+export function providerHttp(meter?: ApiMeter) {
+  const observe = ({ purpose, api }: { purpose: ApiPurpose; api?: ApiKind }) => meter?.(purpose, api);
+  return {
+    readJson: (options: Metered<ReadOptions>) => readProviderJson({ ...options, meter: observe(options) }),
+    readResponse: (options: Metered<ReadOptions>) => readProviderResponse({ ...options, meter: observe(options) }),
+    write: (options: Metered<WriteOptions>) => sendProviderWrite({ ...options, meter: observe(options) }),
+  };
+}
 
 // Report one HTTP attempt, including retries and transport failures. Never
 // pass a URL, request headers or a provider payload to the meter.

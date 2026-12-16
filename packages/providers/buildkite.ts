@@ -1,5 +1,5 @@
 import { Buffer } from "node:buffer";
-import { invalidWrite, ProviderError, ProviderWriteError, readProviderJson, readProviderResponse, sendProviderWrite, type ApiMeter, type ProviderFetch } from "./http.ts";
+import { invalidWrite, ProviderError, ProviderWriteError, providerHttp, type ApiMeter, type ProviderFetch } from "./http.ts";
 
 const restOrigin = "https://api.buildkite.com";
 const agentOrigin = restOrigin.replace("https://api.", "https://agent.");
@@ -630,7 +630,7 @@ export class BuildkiteReadClient {
   readonly #organization: string;
   readonly #agentsUrl: URL;
   readonly #fetch: ProviderFetch;
-  readonly #meter?: ApiMeter;
+  readonly #http: ReturnType<typeof providerHttp>;
   readonly #headers: Headers;
   readonly #tokenReadTimeoutMs: number;
   #analyticsBlockedUntil = 0;
@@ -646,7 +646,7 @@ export class BuildkiteReadClient {
     this.#organization = organization;
     this.#agentsUrl = new URL(`/v2/organizations/${organization}/agents`, restOrigin);
     this.#fetch = fetch;
-    this.#meter = meter;
+    this.#http = providerHttp(meter);
     this.#headers = new Headers({ Accept: "application/json", Authorization: `Bearer ${token}` });
     this.#tokenReadTimeoutMs = timeout;
   }
@@ -654,8 +654,8 @@ export class BuildkiteReadClient {
   async #getQueue(clusterId: string, queueId: string, signal?: AbortSignal, purpose: "setup" | "fleet" = "setup") {
     if (!uuidPattern.test(clusterId) || !uuidPattern.test(queueId)) throw new ProviderError("invalid-request");
     const url = new URL(`/v2/organizations/${this.#organization}/clusters/${clusterId}/queues/${queueId}`, restOrigin);
-    const queue = object(await readProviderJson({
-      meter: this.#meter?.(purpose),
+    const queue = object(await this.#http.readJson({
+      purpose,
       url, headers: this.#headers, fetch: this.#fetch, getRateLimitDelayMs: buildkiteRateLimitDelayMs, signal,
     }));
     if (text(queue.id).toLowerCase() !== queueId.toLowerCase()) throw new ProviderError("invalid-response");
@@ -676,8 +676,8 @@ export class BuildkiteReadClient {
       identity = { id: text(queue.graphql_id), key: text(queue.key), expires: Date.now() + 300_000 };
     }
     const { id, key } = identity;
-    const envelope = object(await readProviderJson({
-      meter: this.#meter?.(purpose, "GraphQL"),
+    const envelope = object(await this.#http.readJson({
+      purpose, api: "GraphQL",
       url: new URL(graphQLEndpoint), headers: this.#headers, fetch: this.#fetchGraphQL, signal,
       getRateLimitDelayMs: buildkiteRateLimitDelayMs,
       body: {
@@ -723,8 +723,8 @@ export class BuildkiteReadClient {
   }
 
   async getAccessTokenScopes(signal?: AbortSignal): Promise<string[]> {
-    const token = object(await readProviderJson({
-      meter: this.#meter?.("setup"),
+    const token = object(await this.#http.readJson({
+      purpose: "setup",
       url: new URL("/v2/access-token", restOrigin), headers: this.#headers, fetch: this.#fetch, signal,
       getRateLimitDelayMs: buildkiteRateLimitDelayMs,
     }));
@@ -736,8 +736,8 @@ export class BuildkiteReadClient {
     Promise<"available" | "missing-provider" | "missing-repository" | "unverified"> {
     if (!/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(repository)) throw new ProviderError("invalid-request");
     const collection = `/v2/organizations/${this.#organization}/repository_connections`;
-    const read = (url: URL) => readProviderJson({
-      meter: this.#meter?.("setup"),
+    const read = (url: URL) => this.#http.readJson({
+      purpose: "setup",
       url, headers: this.#headers, fetch: this.#fetch, signal, getRateLimitDelayMs: buildkiteRateLimitDelayMs,
     });
     const response = await read(new URL(collection, restOrigin));
@@ -841,10 +841,10 @@ export class BuildkiteReadClient {
       let page: number | null = 1;
       while (page !== null) {
         url.searchParams.set("page", String(page));
-        const { data, headers } = await readProviderResponse({
+        const { data, headers } = await this.#http.readResponse({
           url,
           headers: this.#headers,
-          meter: this.#meter?.("jobs"),
+          purpose: "jobs",
           fetch: this.#fetch,
           signal: options.signal,
           getRateLimitDelayMs: buildkiteRateLimitDelayMs,
@@ -920,10 +920,10 @@ export class BuildkiteReadClient {
   async preflightAgentToken(
     agentToken: string, { clusterId, queueId, queueKey }: BuildkitePoolQueue, signal: AbortSignal, now = Date.now,
   ): Promise<AgentTokenPreflight | AgentTokenRejection> {
-    const identityRead = readProviderJson({
+    const identityRead = this.#http.readJson({
       url: new URL("/v3/token", agentOrigin),
       headers: { Authorization: `Token ${agentToken}` },
-      meter: this.#meter?.("setup"),
+      purpose: "setup",
       fetch: this.#fetch,
       signal: AbortSignal.any([signal, AbortSignal.timeout(this.#tokenReadTimeoutMs)]),
       retry: false,
@@ -995,8 +995,8 @@ export class BuildkiteReadClient {
       // Buildkite otherwise returns 404 for revoked tokens.
       url.searchParams.set("include_revoked", "true");
       // Buildkite can hide token details without the relevant cluster permissions.
-      const scope = await readProviderJson({
-        meter: this.#meter?.("setup"),
+      const scope = await this.#http.readJson({
+        purpose: "setup",
         url, headers: this.#headers, fetch: this.#fetch,
         signal: AbortSignal.any([signal, AbortSignal.timeout(this.#tokenReadTimeoutMs)]),
         retry: false, successStatus: 200,
@@ -1085,8 +1085,8 @@ export class BuildkiteReadClient {
         let next: number | null = startPage;
         while (next !== null && !bgSignal.aborted) {
           bgUrl.searchParams.set("page", String(next));
-          const { data, headers } = await readProviderResponse({
-            meter: this.#meter?.("fleet"),
+          const { data, headers } = await this.#http.readResponse({
+            purpose: "fleet",
             url: bgUrl, headers: this.#headers, fetch: this.#fetch, signal: bgSignal,
             getRateLimitDelayMs: buildkiteRateLimitDelayMs, retry: false,
           });
@@ -1121,8 +1121,8 @@ export class BuildkiteReadClient {
       const budgetSignal = AbortSignal.timeout(Math.max(1, Math.floor(pageTimeout)));
       const pageSignal = callerSignal ? AbortSignal.any([callerSignal, budgetSignal]) : budgetSignal;
       try {
-        const { data, headers } = await readProviderResponse({
-          meter: this.#meter?.("fleet"),
+        const { data, headers } = await this.#http.readResponse({
+          purpose: "fleet",
           url, headers: this.#headers, fetch: this.#fetch, signal: pageSignal,
           getRateLimitDelayMs: buildkiteRateLimitDelayMs,
         });
@@ -1160,8 +1160,8 @@ export class BuildkiteReadClient {
     let page: number | null = 1;
     while (page !== null) {
       url.searchParams.set("page", String(page));
-      const { data, headers } = await readProviderResponse({
-        meter: this.#meter?.(purpose),
+      const { data, headers } = await this.#http.readResponse({
+        purpose,
         url, headers: this.#headers, fetch: this.#fetch, signal,
         getRateLimitDelayMs: buildkiteRateLimitDelayMs,
       });
@@ -1180,8 +1180,8 @@ export class BuildkiteReadClient {
   async getAgent(agentId: string, signal?: AbortSignal): Promise<BuildkiteRegistration> {
     if (!uuidPattern.test(agentId)) throw new ProviderError("invalid-request");
     const url = new URL(`${this.#agentsUrl.href}/${agentId}`);
-    const agent = parseRegistration(await readProviderJson({
-      meter: this.#meter?.("fleet"),
+    const agent = parseRegistration(await this.#http.readJson({
+      purpose: "fleet",
       url, headers: this.#headers, fetch: this.#fetch, signal,
       getRateLimitDelayMs: buildkiteRateLimitDelayMs,
     }));
@@ -1233,8 +1233,8 @@ export class BuildkiteReadClient {
   async getAgentJobs(registration: Pick<BuildkiteRegistration, "id" | "graphqlId">, signal?: AbortSignal): Promise<BuildkiteAgentJobs> {
     if (!uuidPattern.test(registration.id) || !registration.graphqlId) throw new ProviderError("invalid-request");
     if (Date.now() < this.#analyticsBlockedUntil) throw new ProviderError("rate-limited");
-    const envelope = object(await readProviderJson({
-      meter: this.#meter?.("analytics", "GraphQL"),
+    const envelope = object(await this.#http.readJson({
+      purpose: "analytics", api: "GraphQL",
       url: new URL(graphQLEndpoint), headers: this.#headers, fetch: this.#fetchGraphQL, signal, retry: false,
       body: { query: agentJobsQuery, variables: { slug: `${this.#organization}/${registration.id}` } },
       getRateLimitDelayMs: buildkiteRateLimitDelayMs,
@@ -1287,8 +1287,8 @@ export class BuildkiteReadClient {
       query: agentStatusQuery,
       variables: { slug: `${this.#organization}/${registration.id}` },
     };
-    const envelope = object(await readProviderJson({
-      meter: this.#meter?.("fleet", "GraphQL"),
+    const envelope = object(await this.#http.readJson({
+      purpose: "fleet", api: "GraphQL",
       url: new URL(graphQLEndpoint), headers: this.#headers, fetch: this.#fetchGraphQL, body, signal,
       getRateLimitDelayMs: buildkiteRateLimitDelayMs,
     }));
@@ -1306,8 +1306,8 @@ export class BuildkiteReadClient {
     const variables = Object.fromEntries(registrations.map((r, i) => ["s" + i, this.#organization + "/" + r.id]));
     const args = registrations.map((_, i) => "$s" + i + ": ID!").join(", ");
     const selections = registrations.map((_, i) => `a${i}: agent(slug: $s${i}) ${statusFields}`).join("\n");
-    const envelope = object(await readProviderJson({
-      meter: this.#meter?.("fleet", "GraphQL"),
+    const envelope = object(await this.#http.readJson({
+      purpose: "fleet", api: "GraphQL",
       url: new URL(graphQLEndpoint), headers: this.#headers, fetch: this.#fetchGraphQL, signal,
       body: { query: `query AgentStatuses(${args}) { ${selections} }`, variables },
       getRateLimitDelayMs: buildkiteRateLimitDelayMs,
@@ -1377,7 +1377,7 @@ export class BuildkiteWriteClient {
   readonly #organization: string;
   readonly #agentsUrl: URL;
   readonly #fetch: ProviderFetch;
-  readonly #meter?: ApiMeter;
+  readonly #http: ReturnType<typeof providerHttp>;
   readonly #headers: Headers;
 
   constructor({ organization, token, meter, fetch = globalThis.fetch }: BuildkiteReadOptions) {
@@ -1390,7 +1390,7 @@ export class BuildkiteWriteClient {
     this.#organization = organization;
     this.#agentsUrl = new URL(`/v2/organizations/${organization}/agents`, restOrigin);
     this.#fetch = fetch;
-    this.#meter = meter;
+    this.#http = providerHttp(meter);
     this.#headers = new Headers({ Authorization: `Bearer ${token}` });
   }
 
@@ -1398,10 +1398,10 @@ export class BuildkiteWriteClient {
   async createQueueAgentToken(clusterId: string, queueId: string, description: string, signal: AbortSignal,
     expiresAt?: string, purpose: "setup" | "jobs" = "setup"): Promise<string> {
     if (!uuidPattern.test(clusterId) || !uuidPattern.test(queueId) || !/^[ -~]{1,100}$/.test(description)) throw invalidWrite();
-    const { status, data } = await sendProviderWrite({
+    const { status, data } = await this.#http.write({
       url: new URL(`/v2/organizations/${this.#organization}/clusters/${clusterId}/tokens`, restOrigin),
       method: "POST",
-      meter: this.#meter?.(purpose),
+      purpose,
       fetch: this.#fetch,
       headers: this.#headers,
       signal,
@@ -1420,10 +1420,10 @@ export class BuildkiteWriteClient {
 
   async #send(agentId: string, action: "pause" | "resume", body?: unknown): Promise<void> {
     if (typeof agentId !== "string" || !uuidPattern.test(agentId)) throw invalidWrite();
-    await sendProviderWrite({
+    await this.#http.write({
       url: new URL(`${this.#agentsUrl.href}/${agentId}/${action}`),
       method: "PUT",
-      meter: this.#meter?.("scaling"),
+      purpose: "scaling",
       fetch: this.#fetch,
       headers: this.#headers,
       body,
@@ -1467,10 +1467,10 @@ export class BuildkiteWriteClient {
   async cancelJob(ref: BuildkiteJobRef, signal?: AbortSignal): Promise<void> {
     this.#validateJobRef(ref);
     try {
-      await sendProviderWrite({
+      await this.#http.write({
         url: this.#jobUrl(ref, "cancel"),
         method: "PUT",
-        meter: this.#meter?.("jobs"),
+        purpose: "jobs",
         fetch: this.#fetch,
         headers: this.#headers,
         signal,
@@ -1483,10 +1483,10 @@ export class BuildkiteWriteClient {
         typeof ref.graphqlId === "string" &&
         ref.graphqlId.trim().length > 0
       ) {
-        const { status, data } = await sendProviderWrite({
+        const { status, data } = await this.#http.write({
           url: new URL(graphQLEndpoint),
           method: "POST",
-          meter: this.#meter?.("jobs", "GraphQL"),
+          purpose: "jobs", api: "GraphQL",
           fetch: this.#fetch,
           headers: this.#headers,
           signal,
@@ -1517,10 +1517,10 @@ export class BuildkiteWriteClient {
     if (!Number.isSafeInteger(priority) || priority < minJobPriority || priority > maxJobPriority) {
       throw invalidWrite();
     }
-    const { status, data } = await sendProviderWrite({
+    const { status, data } = await this.#http.write({
       url: this.#jobUrl(request, "retry"),
       method: "PUT",
-      meter: this.#meter?.("jobs"),
+      purpose: "jobs",
       fetch: this.#fetch,
       headers: this.#headers,
       signal,
@@ -1555,10 +1555,10 @@ export class BuildkiteWriteClient {
       throw invalidWrite();
     }
     try {
-      await sendProviderWrite({
+      await this.#http.write({
         url: this.#jobUrl(request, "priority"),
         method: "PUT",
-        meter: this.#meter?.("jobs"),
+        purpose: "jobs",
         fetch: this.#fetch,
         headers: this.#headers,
         signal,

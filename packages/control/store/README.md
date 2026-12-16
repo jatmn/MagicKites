@@ -52,8 +52,11 @@ Provider credentials and JIT payloads stay outside the ledger.
 
 The manager batches outgoing API counts every 15 seconds. Each process writes
 its own cumulative minute totals. Replaying a batch after an ambiguous commit
-keeps one copy, and concurrent managers contribute separate counts. SQL groups
-the last 30 days on read. The next flush prunes older counts. A crash may lose
+keeps one copy, and concurrent managers contribute separate counts. Each flush
+moves complete hours older than the 24-hour view into hourly totals across
+writers in the same transaction. The 30-day view combines those totals with
+recent minutes across 720 hours including the current hour. The flush also
+prunes expired hours. A crash may lose
 unflushed observations. During a database outage the manager retries up to one
 hour of counters in memory. Only the latest numeric quota sample per scope is
 stored, separately from request counts.

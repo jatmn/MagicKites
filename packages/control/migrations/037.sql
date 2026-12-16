@@ -13,6 +13,18 @@ CREATE TABLE api_usage_minutes (
     PRIMARY KEY (minute, provider, api, purpose, writer)
 ) STRICT, WITHOUT ROWID;
 
+-- Once the short views no longer need the minutes, combine all writers.
+CREATE TABLE api_usage_hours (
+    hour INTEGER NOT NULL,
+    provider TEXT NOT NULL,
+    api TEXT NOT NULL,
+    purpose TEXT NOT NULL,
+    requests INTEGER NOT NULL,
+    limited INTEGER NOT NULL,
+    errors INTEGER NOT NULL,
+    PRIMARY KEY (hour, provider, api, purpose)
+) STRICT, WITHOUT ROWID;
+
 CREATE TABLE api_quotas (
     provider TEXT NOT NULL,
     api TEXT NOT NULL,

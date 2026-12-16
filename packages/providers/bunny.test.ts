@@ -479,3 +479,14 @@ test("a manager key with empty resources can still be too broad, and 401 is inco
     expect(JSON.stringify(report)).not.toContain("private");
   });
 });
+
+test("runner log requests are metered separately from fleet observation", async () => {
+  const observed: string[] = [];
+  const client = new BunnyClient({
+    accessKey: fixtureKey,
+    fetch: async () => Response.json({ items: [] }),
+    meter: purpose => outcome => { observed.push(purpose + "/" + outcome); },
+  });
+  await client.getLogs("runner-a", range);
+  expect(observed).toEqual(["logs/success"]);
+});

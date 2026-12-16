@@ -1,5 +1,5 @@
 import {
-  invalidWrite, ProviderError, providerFailure, ProviderWriteError, readProviderJson, sendProviderWrite,
+  invalidWrite, ProviderError, providerFailure, ProviderWriteError, providerHttp,
   type ProviderFailure, type ApiMeter, type ProviderFetch,
 } from "./http.ts";
 
@@ -302,7 +302,7 @@ export interface BunnyZoneKeys {
 export class BunnyClient {
   #accessKey: string;
   #fetch: ProviderFetch;
-  readonly #meter?: ApiMeter;
+  readonly #http: ReturnType<typeof providerHttp>;
 
   constructor(options: BunnyClientOptions) {
     if (typeof options.accessKey !== "string" || !/^[\x21-\x7e]+$/.test(options.accessKey)) {
@@ -310,15 +310,16 @@ export class BunnyClient {
     }
     this.#accessKey = options.accessKey;
     this.#fetch = options.fetch ?? globalThis.fetch;
-    this.#meter = options.meter;
+    this.#http = providerHttp(options.meter);
   }
 
-  async #read(path: string, query?: URLSearchParams, signal?: AbortSignal, purpose: "analytics" | "fleet" | "setup" = "fleet") {
+  async #read(path: string, query: URLSearchParams | undefined, signal: AbortSignal | undefined,
+    purpose: "analytics" | "fleet" | "setup" | "logs") {
     const url = new URL(path, apiRoot);
     if (query) url.search = query.toString();
-    return readProviderJson({
+    return this.#http.readJson({
       url,
-      meter: this.#meter?.(purpose),
+      purpose,
       fetch: this.#fetch,
       signal,
       headers: { AccessKey: this.#accessKey },
@@ -339,8 +340,8 @@ export class BunnyClient {
       const permission = typeof expected === "string" ? expected : "No access" as const;
       const meta = { id, label, permission };
       try {
-        await readProviderJson({
-          meter: this.#meter?.("setup"),
+        await this.#http.readJson({
+          purpose: "setup",
           url: new URL(path, apiRoot), headers: { AccessKey: accessKey }, fetch: this.#fetch,
           signal, successStatus: 200, discardBody: true, retry: false,
         });
@@ -401,8 +402,8 @@ export class BunnyClient {
   }
 
   async #readRegistry(path: string, body: object, signal?: AbortSignal) {
-    return readProviderJson({
-      meter: this.#meter?.("releases"),
+    return this.#http.readJson({
+      purpose: "releases",
       url: new URL(`registries/${path}`, apiRoot), fetch: this.#fetch, signal,
       headers: { AccessKey: this.#accessKey }, body,
     });
@@ -525,7 +526,7 @@ export class BunnyClient {
     query.set("limit", String(limit));
     query.set("offset", String(offset));
 
-    const result = record(await this.#read(`${appPath(appId)}/logs`, query, signal));
+    const result = record(await this.#read(`${appPath(appId)}/logs`, query, signal, "logs"));
     const logs = items(result.items);
     const nextOffset = result.meta == null ? null : optionalCount(record(result.meta).nextOffset);
     if (logs.length > limit ||
@@ -890,7 +891,7 @@ function inspectBunnyError(body: unknown) {
 export class BunnyWriteClient {
   #accessKey: string;
   #fetch: ProviderFetch;
-  readonly #meter?: ApiMeter;
+  readonly #http: ReturnType<typeof providerHttp>;
   #writeTimeoutMs?: number;
 
   constructor(options: BunnyClientOptions) {
@@ -899,7 +900,7 @@ export class BunnyWriteClient {
     }
     this.#accessKey = options.accessKey;
     this.#fetch = options.fetch ?? globalThis.fetch;
-    this.#meter = options.meter;
+    this.#http = providerHttp(options.meter);
     this.#writeTimeoutMs = options.writeTimeoutMs;
   }
 
@@ -982,10 +983,10 @@ export class BunnyWriteClient {
         },
       } : {}),
     }));
-    const { status, data } = await sendProviderWrite({
+    const { status, data } = await this.#http.write({
       url: new URL("apps", apiRoot),
       method: "POST",
-      meter: this.#meter?.("scaling"),
+      purpose: "scaling",
       fetch: this.#fetch,
       timeoutMs: this.#writeTimeoutMs,
       headers: { AccessKey: this.#accessKey },
@@ -1022,10 +1023,10 @@ export class BunnyWriteClient {
    */
   async deleteApp(appId: string): Promise<void> {
     if (typeof appId !== "string" || !/^[a-z0-9_-]+$/i.test(appId)) throw invalidWrite();
-    await sendProviderWrite({
+    await this.#http.write({
       url: new URL(appPath(appId), apiRoot),
       method: "DELETE",
-      meter: this.#meter?.("scaling"),
+      purpose: "scaling",
       fetch: this.#fetch,
       timeoutMs: this.#writeTimeoutMs,
       headers: { AccessKey: this.#accessKey },

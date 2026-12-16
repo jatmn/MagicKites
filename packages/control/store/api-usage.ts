@@ -85,6 +85,9 @@ export function createApiUsage(store: BatchRunner, now = Date.now) {
 
   async function save() {
     const time = now();
+    const currentHour = time - time % hour;
+    const compactBefore = currentHour - day;
+    const retainFrom = currentHour + hour - retention;
     // Cap the retry buffer if the control store is offline for an extended period.
     for (const [key, row] of minutes) if (row.at < time - hour) minutes.delete(key);
     const snapshot = [...minutes].map(([key, row]) => ({ key, row, requests: row.requests }));
@@ -109,7 +112,18 @@ export function createApiUsage(store: BatchRunner, now = Date.now) {
           WHERE excluded.observed_at >= observed_at`,
         args: { $quotas: JSON.stringify([...quotas.values()]) },
       }, {
-        sql: "DELETE FROM api_usage_minutes WHERE minute < $cutoff", args: { $cutoff: time - retention },
+        // Fold closed hours outside the 24h view and the 1h retry buffer.
+        // Moving the rows in one transaction makes retries and concurrent flushes safe.
+        sql: `INSERT INTO api_usage_hours
+          SELECT minute / ${hour} * ${hour} AS start, provider, api, purpose,
+            sum(requests), sum(limited), sum(errors)
+          FROM api_usage_minutes WHERE minute >= $from AND minute < $before
+          GROUP BY start, provider, api, purpose`,
+        args: { $from: retainFrom, $before: compactBefore },
+      }, {
+        sql: "DELETE FROM api_usage_minutes WHERE minute < $before", args: { $before: compactBefore },
+      }, {
+        sql: "DELETE FROM api_usage_hours WHERE hour < $from", args: { $from: retainFrom },
       }]);
       for (const { key, row, requests } of snapshot) {
         if (row.at + minute <= time && row.requests === requests) minutes.delete(key);
@@ -132,14 +146,21 @@ export const apiWindows = { "1h": [hour, minute], "24h": [day, hour], "30d": [re
 
 export async function readApiUsage(store: BatchRunner, now: number, range: keyof typeof apiWindows, admin: BatchStatement): Promise<ApiUsageReport> {
   const [duration, width] = apiWindows[range];
-  const from = now - now % minute + minute - duration;
+  // The long view spans 720 hour slots including the current partial hour.
+  const resolution = range === "30d" ? hour : minute;
+  const from = now - now % resolution + resolution - duration;
+  const recent = `SELECT minute AS slot, provider, api, purpose, requests, limited, errors
+    FROM api_usage_minutes WHERE minute >= $from AND minute <= $now`;
+  const source = range === "30d" ? `${recent}
+    UNION ALL SELECT hour, provider, api, purpose, requests, limited, errors
+    FROM api_usage_hours WHERE hour >= $from AND hour <= $now` : recent;
   const [, quotas, buckets] = await store.runBatch([admin, {
     sql: `SELECT provider, api, scope, observed_at AS observedAt, quota_limit AS "limit",
       remaining, reset_at AS resetAt, complexity FROM api_quotas ORDER BY provider, api, scope`,
   }, {
-    sql: `SELECT $from + (minute - $from) / $width * $width AS at, provider, api, purpose,
+    sql: `SELECT $from + (slot - $from) / $width * $width AS at, provider, api, purpose,
       sum(requests) AS requests, sum(limited) AS limited, sum(errors) AS errors
-      FROM api_usage_minutes WHERE minute >= $from AND minute <= $now
+      FROM (${source})
       GROUP BY at, provider, api, purpose ORDER BY at, provider, api, purpose`,
     args: { $from: from, $now: now, $width: width },
   }]);
