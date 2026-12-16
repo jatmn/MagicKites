@@ -68,6 +68,7 @@ async function fixture(options: {
   poolSaveBudgetMs?: number;
   log?: ManagerParts["log"];
   githubAppFetch?: ManagerParts["githubFetch"];
+  webhookSecret?: string;
   setupFetch?: ProviderFetch;
   preflightFetch?: ProviderFetch;
   analyticsJobs?: ManagerParts["buildkite"]["getAgentJobs"];
@@ -128,6 +129,7 @@ async function fixture(options: {
       runnerHttpsProxyIps: options.runnerHttpsProxyIps,
       bunnyCnameTarget: options.bunnyCnameTarget,
       githubClientId: "fixture-client",
+      webhookSecret: options.webhookSecret,
       githubClientSecret: "fixture-secret",
       sessionKey: Buffer.alloc(32, 7).toString("base64url"),
       secretsKey: Buffer.alloc(32, 8).toString("base64url"),
@@ -210,7 +212,7 @@ async function fixture(options: {
     fleetResponseBudgetMs: 100,
     now: () => now,
     githubFetch: async (url, init) => {
-      if (options.githubAppFetch && /^https:\/\/api\.github\.com\/(app|installation)\//.test(url)) {
+      if (options.githubAppFetch && /^https:\/\/api\.github\.com\/(app|installation|repos)\//.test(url)) {
         return options.githubAppFetch(url, init);
       }
       if (url.includes("access_token")) {
@@ -6165,9 +6167,12 @@ test("GitHub App settings discover selected repositories, isolate token permissi
   };
   const event = async (action: string, name = "installation", secret = config.webhookSecret, host?: string) => {
     const body = JSON.stringify({ action, installation: { id: 20, app_id: 456 }, repositories_removed: removed });
-    return f.send("/github/events", { method: "POST", host, body, headers: {
-      "X-GitHub-Event": name, "X-Hub-Signature-256": "sha256=" + createHmac("sha256", secret).update(body).digest("hex"),
+    const response = await f.send("/github/events", { method: "POST", host, body, headers: {
+      "X-GitHub-Event": name, "X-GitHub-Delivery": crypto.randomUUID(),
+      "X-Hub-Signature-256": "sha256=" + createHmac("sha256", secret).update(body).digest("hex"),
     } });
+    await f.githubApp.processPending();
+    return response;
   };
   expect(await read()).toMatchObject({ revision: 0, configured: false, repositories: [] });
   const inventory = await change({ action: "configure", ...config });
@@ -6218,9 +6223,17 @@ test("GitHub App settings discover selected repositories, isolate token permissi
   expect((await change({ action: "refresh" })).repositories[1].enabled).toBe(1);
   removed = [];
   failInventory = true;
-  expect((await event("removed", "installation_repositories")).status).toBe(503);
+  expect((await event("removed", "installation_repositories")).status).toBe(204);
   await expect(token(2, "jobs")).rejects.toThrow();
+  expect((await read()).repositories).toHaveLength(1);
+  // A specific removal cannot cancel the pending discovery of other selected repositories.
+  removed = [{ id: 4 }];
+  expect((await event("removed", "installation_repositories")).status).toBe(204);
+  removed = [];
   failInventory = false;
+  f.advance(60_000);
+  await createManager(f.parts).githubApp.processPending();
+  expect((await read()).repositories.map((row: { enabled: number }) => row.enabled)).toEqual([1, 0, 0]);
   // An administrator updates another installation after signature verification but before revocation.
   const runBatch = f.store.runBatch.bind(f.store);
   f.store.runBatch = async statements => {
@@ -6265,8 +6278,158 @@ test("GitHub App settings discover selected repositories, isolate token permissi
     discoveries++;
     expect((await change({ action: "configure", ...config })).repositories[0].enabled).toBe(0);
   };
-  expect((await event("created")).status).toBe(503);
+  expect((await event("created")).status).toBe(204);
+  expect(f.observe.query("SELECT delivery_id FROM github_webhook_deliveries WHERE refresh_at IS NOT NULL").all()).toEqual([]);
   expect(discoveries).toBe(1);
   await expect(token(1, "jobs")).rejects.toThrow();
   expect(JSON.stringify(logs)).not.toMatch(/PRIVATE KEY|fixture-webhook|fixture-installation|private-provider-detail/);
+});
+
+async function webhookFixture(fetch?: ManagerParts["githubFetch"]) {
+  const f = await fixture({ webhookSecret: "buildkite-fixture", githubAppFetch: fetch, extraHosts: ["alias.example.test"] });
+  await f.lease.step();
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const config = {
+    appId: "456", webhookSecret: "github-fixture",
+    privateKey: privateKey.export({ format: "pem", type: "pkcs1" }).toString(),
+  };
+  const sealed = await new SecretBox(f.parts.config.secretsKey).sealGitHubApp(JSON.stringify(config));
+  f.observe.run("UPDATE github_app_config SET encrypted_config = ?", [sealed]);
+  f.observe.run("INSERT INTO github_installations VALUES (20, 'team', 'Organization', NULL)");
+  f.observe.run("INSERT INTO github_repositories VALUES (2, 20, 'team/app', 1, 1, NULL)");
+  const post = (event: string, payload: object, delivery = String(crypto.randomUUID()), peer?: string, host?: string) => {
+    const body = JSON.stringify(payload);
+    return f.send("/github/events", { method: "POST", body, peer, host, headers: {
+      "X-GitHub-Event": event, "X-GitHub-Delivery": delivery,
+      "X-Hub-Signature-256": "sha256=" + createHmac("sha256", config.webhookSecret).update(body).digest("hex"),
+    } });
+  };
+  return { ...f, post };
+}
+
+test("GitHub webhook admission enforces the event list, size, delivery ID and separate signature budgets", async () => {
+  const f = await webhookFixture();
+  expect((await f.post("push", {})).status).toBe(400);
+  expect((await f.post("ping", {}, "")).status).toBe(400);
+  expect((await f.post("ping", { message: "x".repeat(65536) })).status).toBe(413);
+  expect((await f.post("ping", {}, "alias", "peer", "alias.example.test")).status).toBe(421);
+  expect((await f.post("workflow_job", { action: "queued" })).status).toBe(400);
+  const body = "{}";
+  const github = "sha256=" + createHmac("sha256", "github-fixture").update(body).digest("hex");
+  const buildkite = "timestamp=1800000000,signature=" +
+    createHmac("sha256", "buildkite-fixture").update("1800000000." + body).digest("hex");
+  expect((await f.send("/v1/buildkite/events", {
+    method: "POST", body, headers: { "X-Hub-Signature-256": github },
+  })).status).toBe(401);
+  for (let i = 0; i < 30; i++) {
+    expect((await f.send("/github/events", {
+      method: "POST", body, peer: "bad", headers: { "X-Buildkite-Signature": buildkite },
+    })).status).toBe(401);
+  }
+  expect((await f.post("ping", {}, "test", "bad")).status).toBe(429);
+  expect((await f.post("ping", {}, "test")).status).toBe(204);
+  f.advance(60_000);
+  expect((await f.post("ping", {}, "test", "bad")).status).toBe(204);
+  expect(f.observe.query("SELECT delivery_id, event FROM github_webhook_deliveries").all()).toEqual([
+    { delivery_id: "test", event: "ping" },
+  ]);
+  f.advance(7 * 86_400_000);
+  await f.post("ping", {}, "new");
+  expect(f.observe.query("SELECT delivery_id FROM github_webhook_deliveries").all()).toEqual([{ delivery_id: "new" }]);
+});
+
+const jobPayload = (action: string, fields: object = {}) => ({
+  action, installation: { id: 20 }, repository: { id: 2, full_name: "team/app" }, sender: { login: "unrelated" },
+  workflow_job: {
+    id: 123, run_id: 456, run_attempt: 2, labels: ["self-hosted", "linux"], created_at: "2026-08-20T12:03:00Z",
+    status: action, conclusion: null, runner_name: null, ...fields,
+  },
+});
+
+test("GitHub webhook acknowledges a durable job before run discovery, dedupes and preserves newer states", async () => {
+  const release = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  const f = await webhookFixture(async (url, init) => {
+    const path = new URL(url).pathname;
+    calls.push(path);
+    if (path === "/app/installations/20/access_tokens") {
+      expect(JSON.parse(String(init.body))).toEqual({ permissions: { actions: "read" }, repository_ids: [2] });
+      return Response.json({ token: "read-jobs", expires_at: "2030-01-01T00:00:00Z" });
+    }
+    expect(new Headers(init.headers).get("Authorization")).toBe("Bearer read-jobs");
+    await release.promise;
+    return Response.json({ id: 456, run_attempt: 2, event: "issue_comment",
+      actor: { login: "author" }, triggering_actor: { login: "rerunner" } });
+  });
+  const rows = () => f.observe.query("SELECT * FROM github_jobs").all();
+  const send = (action: string, delivery: string, fields?: object) => f.post("workflow_job", jobPayload(action, fields), delivery);
+  try {
+    const replies = await Promise.all([send("waiting", "first"), send("waiting", "first")]);
+    expect(replies.map(r => r.status)).toEqual([204, 204]);
+    expect(rows()).toEqual([expect.objectContaining({
+      job_id: 123, run_id: 456, run_attempt: 2, repository_id: 2, installation_id: 20, labels: '["self-hosted","linux"]',
+      created_at: Date.parse("2026-08-20T12:03:00Z"), status: "waiting", event: null, actor: null,
+    })]);
+    expect((await send("completed", "first")).status).toBe(204);
+    expect(rows()[0]).toMatchObject({ status: "waiting" });
+    await send("queued", "second");
+    expect(rows()[0]).toMatchObject({ status: "queued" });
+    await send("in_progress", "third", { runner_name: "mk-1" });
+    await send("queued", "late");
+    expect(rows()[0]).toMatchObject({ status: "in_progress", runner_name: "mk-1" });
+    await send("completed", "done", { conclusion: "success" });
+    await send("in_progress", "late-start");
+  } finally {
+    release.resolve();
+    await f.githubApp.processPending();
+  }
+  expect(calls).toEqual(["/app/installations/20/access_tokens", "/repos/team/app/actions/runs/456/attempts/2"]);
+  expect(rows()).toEqual([expect.objectContaining({
+    status: "completed", conclusion: "success", runner_name: "mk-1",
+    event: "issue_comment", actor: "author", triggering_actor: "rerunner", lookup_at: null,
+  })]);
+  expect(f.observe.query("SELECT COUNT(*) AS n FROM github_webhook_deliveries").get()).toEqual({ n: 6 });
+  // Another job for this exact attempt can reuse run metadata without another GitHub call.
+  expect((await send("queued", "sibling", { id: 124 })).status).toBe(204);
+  await f.githubApp.processPending();
+  expect(calls).toHaveLength(2);
+  expect(rows()).toContainEqual(expect.objectContaining({ job_id: 124, event: "issue_comment", actor: "author" }));
+});
+
+test("GitHub webhook ignores unavailable repositories and recovers missing attempts after a manager restart", async () => {
+  const calls: string[] = [];
+  let offline = true;
+  const f = await webhookFixture(async url => {
+    const path = new URL(url).pathname;
+    calls.push(path);
+    if (offline) return new Response(null, { status: 503 });
+    if (path === "/app/installations/20/access_tokens") return Response.json({ token: "fixture", expires_at: "2030-01-01T00:00:00Z" });
+    if (path === "/repos/team/app/actions/jobs/123") {
+      return Response.json({ id: 123, run_id: 456, run_attempt: 3, created_at: "2026-12-01T00:00:00Z" });
+    }
+    return Response.json({ id: 456, run_attempt: 3, event: "pull_request_review", actor: { login: "author" } });
+  });
+  const payload = jobPayload("queued", { run_attempt: undefined, created_at: undefined });
+  const rows = () => f.observe.query("SELECT * FROM github_jobs").all();
+  f.observe.run("UPDATE github_repositories SET enabled = 0");
+  await f.post("workflow_job", payload, "off");
+  f.observe.run("UPDATE github_repositories SET enabled = 1");
+  await f.post("workflow_job", payload, "off");
+  await f.post("workflow_job", { ...payload, installation: { id: 22 } });
+  f.observe.run("UPDATE github_installations SET suspended_at = 1");
+  await f.post("workflow_job", payload);
+  f.observe.run("UPDATE github_installations SET suspended_at = NULL");
+  expect(rows()).toEqual([]);
+  expect(calls).toEqual([]);
+  expect((await f.post("workflow_job", payload, "accepted")).status).toBe(204);
+  await f.githubApp.processPending();
+  expect(rows()[0]).toMatchObject({ job_id: 123, status: "queued", run_attempt: null, event: null });
+  offline = false;
+  f.advance(60_000);
+  const replacement = createManager(f.parts);
+  await replacement.githubApp.processPending();
+  expect(calls.slice(-2)).toEqual(["/repos/team/app/actions/jobs/123", "/repos/team/app/actions/runs/456/attempts/3"]);
+  expect(rows()).toEqual([expect.objectContaining({
+    job_id: 123, created_at: Date.parse("2026-12-01T00:00:00Z"), run_attempt: 3, event: "pull_request_review", actor: "author",
+  })]);
 });

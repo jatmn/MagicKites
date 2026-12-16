@@ -389,7 +389,7 @@ export function createManager(parts: ManagerParts) {
   });
   const logoutReads = new RateLimiter(120, 60_000, parts.now);
   const secrets = new SecretBox(config.secretsKey);
-  const githubApp = createGitHubApp({ store: parts.store, secrets, auth, now, adminGuard: access.adminGuard, fetch: parts.githubFetch });
+  const githubApp = createGitHubApp({ store: parts.store, secrets, auth, now, adminGuard: access.adminGuard, log: parts.log, fetch: parts.githubFetch });
   let invalidateActivity = () => {};
   let syncPausedIntake: () => Promise<void> = async () => {};
   let inventoryStartupFailure: ProviderFailure | null = null;
@@ -561,7 +561,10 @@ export function createManager(parts: ManagerParts) {
     } : undefined,
     holdsLease: () => lease.lease !== null && lease.schemaReady,
     onSubmitted: () => pump.kick(),
-    onPass: () => syncPausedIntake(),
+    onPass: () => {
+      githubApp.resumePending();
+      return syncPausedIntake();
+    },
     onStatisticsObservation: (observation) => {
       updatePermissionFromLive(
         observation.check,

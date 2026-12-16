@@ -4,6 +4,7 @@ import type { GitHubAuth } from "../auth/github.ts";
 import type { SecretBox } from "../../../packages/control/engine/secrets.ts";
 import { guard, GuardFailedError, type BatchRunner, type BatchStatement } from "../../../packages/control/store/batch.ts";
 import { appDirectory, changeApp, inventoryGuard, readApp, revisionGuard, syncInventory } from "../../../packages/control/store/github-app.ts";
+import { completeRun, nextJob, nextRefresh, pendingWork, receipt, recordJob } from "../../../packages/control/store/github-jobs.ts";
 import { githubAppProvider, type AppConfig, type AppPurpose } from "../../../packages/providers/github-app.ts";
 import { RateLimiter } from "./app.ts";
 
@@ -18,6 +19,7 @@ function failure(status: number, message: string) {
 export function createGitHubApp(options: {
   store: BatchRunner; secrets: SecretBox; auth: GitHubAuth; now: () => number;
   adminGuard(user: number): Promise<BatchStatement | null>;
+  log?: (event: string) => void;
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
 }) {
   const { store, secrets, now } = options;
@@ -80,7 +82,8 @@ export function createGitHubApp(options: {
           }
           config = { appId, privateKey, webhookSecret };
           // Changing the trust root requires a fresh opt-in, even if the new App can see the same repos.
-          changes.push({ sql: "DELETE FROM github_installations" }, {
+          changes.push({ sql: "UPDATE github_webhook_deliveries SET refresh_at = NULL WHERE refresh_at IS NOT NULL" },
+            { sql: "DELETE FROM github_installations" }, {
             sql: "UPDATE github_app_config SET encrypted_config = $sealed WHERE id = 1",
             args: { $sealed: await secrets.sealGitHubApp(JSON.stringify(config)) },
           });
@@ -103,10 +106,106 @@ export function createGitHubApp(options: {
     }
   }
 
+  // A pass after restart picks up unfinished work. Coalesce simultaneous deliveries while draining it.
+  let running: Promise<void> | undefined;
+  let again = false;
+  let recover = true;
+  function processPending(): Promise<void> {
+    again = true;
+    return running ??= drain();
+  }
+
+  async function drain() {
+    try {
+      while (again) {
+        again = false;
+        const [refreshes, jobs, outstanding] = await store.runBatch([nextRefresh, nextJob, pendingWork]);
+        recover = !!outstanding![0]!.pending;
+        const refresh = refreshes![0], job = jobs![0];
+        if (refresh) {
+          await refreshInstallation(String(refresh.delivery_id), Number(refresh.installation_id))
+            .catch(() => options.log?.("github-inventory-retry"));
+        }
+        if (job) {
+          try {
+            const repo = Number(job.repository_id);
+            const bearer = await repositoryToken(repo, "jobs");
+            const details = await provider.jobRun(bearer, String(job.repository), Number(job.job_id), Number(job.run_id),
+              job.run_attempt === null ? null : Number(job.run_attempt), job.created_at === null ? null : Number(job.created_at));
+            await store.runBatch([completeRun(repo, Number(job.installation_id), Number(job.job_id), Number(job.run_id), details)]);
+          } catch {
+            options.log?.("github-job-retry");
+          }
+        }
+        if (job || refresh) again = true;
+      }
+    } catch {
+      recover = true;
+      options.log?.("github-processing-retry");
+    } finally {
+      running = undefined;
+    }
+  }
+
+  // Check once after startup, then only while there is durable retry work.
+  function resumePending() {
+    if (recover) void processPending();
+  }
+
+  async function refreshInstallation(delivery: string, installation: number) {
+    const app = await readApp(store);
+    if (!app) return;
+    const config = await open(app.sealed);
+    const signal = AbortSignal.timeout(8000);
+    let backoff = 100;
+    let refreshAt = app.inventoryRevision;
+    for (;;) {
+      const { installations, repositories } = await provider.inventory(config, signal, installation);
+      signal.throwIfAborted();
+      try {
+        await changeApp(store, inventoryGuard(refreshAt), [
+          { sql: "UPDATE github_webhook_deliveries SET refresh_at = NULL WHERE delivery_id = $id AND refresh_at IS NOT NULL",
+            args: { $id: delivery } },
+          guard("github-refresh", "changes() = 1"),
+          ...syncInventory(installations, repositories, installation),
+        ]);
+        tokens.clear();
+        return;
+      } catch (error) {
+        if (!(error instanceof GuardFailedError) || error.guard !== "github-inventory") throw error;
+        // Competing membership writes require a fresh snapshot. Share one deadline across all attempts.
+        await delay(backoff, undefined, { signal });
+        backoff = Math.min(backoff * 2, 2000);
+        const current = await readApp(store);
+        if (!current || !Buffer.from(current.sealed).equals(app.sealed)) throw error;
+        refreshAt = current.inventoryRevision;
+      }
+    }
+  }
+
   async function events(request: Request, peer: string): Promise<Response> {
+    // Two control-store requests can otherwise consume GitHub's full ten-second deadline.
+    // A late commit is safe to redeliver because it includes the delivery receipt.
+    let timer: ReturnType<typeof setTimeout>;
+    const deadline = new Promise<Response>(resolve => {
+      timer = setTimeout(() => resolve(new Response(null, { status: 503 })), 8000);
+    });
+    try {
+      return await Promise.race([accept(request, peer), deadline]);
+    } finally {
+      clearTimeout(timer!);
+    }
+  }
+
+  async function accept(request: Request, peer: string): Promise<Response> {
     const reply = (status: number) => new Response(null, { status });
     try {
-      if (failures.blockedFor(peer)) return reply(429);
+      const limited = () => {
+        const wait = failures.blockedFor(peer);
+        return wait ? new Response(null, { status: 429, headers: { "Retry-After": String(wait) } }) : null;
+      };
+      const blocked = limited();
+      if (blocked) return blocked;
       const app = await readApp(store);
       if (!app) return reply(404);
       if (request.method !== "POST") return reply(405);
@@ -114,70 +213,86 @@ export function createGitHubApp(options: {
       const signature = /^sha256=([a-f0-9]{64})$/.exec(request.headers.get("X-Hub-Signature-256") ?? "");
       const bytes = new Uint8Array(await request.arrayBuffer());
       if (bytes.length > 65536) return reply(413);
+      const remaining = limited();
+      if (remaining) return remaining;
       if (!signature || !timingSafeEqual(Buffer.from(signature[1]!, "hex"),
         createHmac("sha256", config.webhookSecret).update(bytes).digest())) {
         failures.hit(peer);
         return reply(401);
       }
       const event = request.headers.get("X-GitHub-Event");
-      if (event !== "installation" && event !== "installation_repositories") return reply(204);
+      const delivery = request.headers.get("X-GitHub-Delivery") ?? "";
+      if (!/^[a-zA-Z0-9_-]{1,128}$/.test(delivery) || !event ||
+        !["workflow_job", "installation", "installation_repositories", "ping"].includes(event)) return reply(400);
       const payload = JSON.parse(new TextDecoder().decode(bytes));
-      const installation = payload?.installation?.id;
-      if (!id(installation) || String(payload.installation.app_id) !== config.appId) return reply(400);
-      const action = payload.action;
-      // Revocation must commit even when GitHub is offline or a concurrent inventory refresh was in flight.
       const sameApp = guard("github-app", "(SELECT encrypted_config FROM github_app_config WHERE id = 1) = $sealed",
         { $sealed: app.sealed });
+      if (event === "ping") {
+        await store.runBatch([sameApp, ...receipt(delivery, event)]);
+        return reply(204);
+      }
+      const installation = payload?.installation?.id;
+      if (!id(installation)) return reply(400);
+      const action = payload.action;
+      if (event === "workflow_job") {
+        const job = payload.workflow_job;
+        const repository = payload.repository?.id;
+        const createdAt = job?.created_at == null ? null : Date.parse(job.created_at);
+        if ((payload.installation.app_id != null && String(payload.installation.app_id) !== config.appId) ||
+          !id(repository) || !id(job?.id) || !id(job.run_id) || (job.run_attempt != null && !id(job.run_attempt)) ||
+          !["waiting", "queued", "in_progress", "completed"].includes(action) ||
+          (createdAt !== null && (typeof job.created_at !== "string" || !Number.isFinite(createdAt))) ||
+          !Array.isArray(job.labels) || !job.labels.every((label: unknown) => typeof label === "string") ||
+          (job.conclusion != null && typeof job.conclusion !== "string") ||
+          (job.runner_name != null && typeof job.runner_name !== "string")) return reply(400);
+        const result = await store.runBatch([sameApp, ...receipt(delivery, event), recordJob({
+          id: job.id, repository, installation, run: job.run_id, attempt: job.run_attempt ?? null,
+          createdAt, labels: job.labels, status: action, conclusion: job.conclusion ?? null, runnerName: job.runner_name ?? null,
+        })]);
+        if (result.at(-1)![0]?.lookup_at != null) void processPending();
+        return reply(204);
+      }
+      if (String(payload.installation.app_id) !== config.appId) return reply(400);
+      // Revoke before acknowledgement. A later cancellation also fences an older discovery in flight.
       const args = { $id: installation };
-      let refreshAt: number | undefined;
-
+      const changes: BatchStatement[] = [];
+      let refresh = false;
       if (event === "installation" && action === "deleted") {
-        await changeApp(store, sameApp, [{ sql: "DELETE FROM github_installations WHERE installation_id = $id", args }]);
+        changes.push({ sql: "DELETE FROM github_installations WHERE installation_id = $id", args });
       } else if (event === "installation" && action === "suspend") {
-        await changeApp(store, sameApp, [
+        changes.push(
           { sql: "UPDATE github_installations SET suspended_at = {{now}} WHERE installation_id = $id", args },
           { sql: "UPDATE github_repositories SET enabled = 0 WHERE installation_id = $id", args },
-        ]);
+        );
       } else if (event === "installation_repositories" && action === "removed") {
         // GitHub sends an empty list when an installation switches from all repositories to selected.
-        const removed = payload.repositories_removed?.map((repo: { id: number }) => repo.id);
-        if (!Array.isArray(removed) || !removed.every(id)) return reply(400);
-        const revision = await changeApp(store, sameApp, [{
+        if (!Array.isArray(payload.repositories_removed)) return reply(400);
+        const removed = payload.repositories_removed.map((repo: { id: number }) => repo?.id);
+        if (!removed.every(id)) return reply(400);
+        changes.push({
           sql: `DELETE FROM github_repositories WHERE installation_id = $id
                 AND ($removed = '[]' OR repository_id IN (SELECT value FROM json_each($removed)))`,
           args: { ...args, $removed: JSON.stringify(removed) },
-        }]);
-        // Re-discover just the selected repositories as disabled after the revocation commits.
-        if (!removed.length) refreshAt = revision;
-      } else {
-        // Fetch current membership instead of trusting additions or unsuspension in a delayed delivery.
-        refreshAt = app.inventoryRevision;
-      }
-      tokens.clear();
-      if (refreshAt !== undefined) {
-        const signal = AbortSignal.timeout(8000);
-        let backoff = 100;
-        for (;;) {
-          const { installations, repositories } = await provider.inventory(config, signal, installation);
-          signal.throwIfAborted();
-          try {
-            await changeApp(store, inventoryGuard(refreshAt), syncInventory(installations, repositories, installation));
-            break;
-          } catch (error) {
-            if (!(error instanceof GuardFailedError) || error.guard !== "github-inventory") throw error;
-            // Competing membership writes require a fresh snapshot. Share one deadline across all attempts.
-            await delay(backoff, undefined, { signal });
-            backoff = Math.min(backoff * 2, 2000);
-            const current = await readApp(store);
-            if (!current || !Buffer.from(current.sealed).equals(app.sealed)) throw error;
-            refreshAt = current.inventoryRevision;
-          }
-        }
-      }
+        });
+        refresh = !removed.length;
+      } else refresh = true;
+      const deliveryChanges = receipt(delivery, event, refresh ? installation : undefined);
+      if (changes.length) {
+        await changeApp(store, sameApp, [
+          ...deliveryChanges,
+          ...(event === "installation" ? [{
+            sql: "UPDATE github_webhook_deliveries SET refresh_at = NULL WHERE installation_id = $id AND refresh_at IS NOT NULL", args,
+          }] : []),
+          ...changes,
+        ]);
+        tokens.clear();
+      } else await store.runBatch([sameApp, ...deliveryChanges]);
+      if (refresh) void processPending();
       return reply(204);
     } catch (error) {
+      if (error instanceof GuardFailedError && error.guard === "github-duplicate") return reply(204);
       return reply(error instanceof SyntaxError ? 400 : 503);
     }
   }
-  return { settings, events, repositoryToken };
+  return { settings, events, repositoryToken, processPending, resumePending };
 }
