@@ -1190,3 +1190,32 @@ test("reprioritizeJob returns structured requeue-failed status when fallback can
     });
   });
 });
+
+test("API usage counts each attempted request, including retries, GraphQL errors and writes", async () => {
+  const observations: string[] = [];
+  const responses = [
+    new Response(null, { status: 429, headers: { "Retry-After": "0" } }),
+    new Response(null, { status: 503, headers: { "Retry-After": "0" } }),
+    Response.json([]),
+    Response.json({ errors: [{ message: "failed" }] }),
+    new Response(null, { status: 204 }),
+    Response.json({ id: queueId, graphql_id: graphqlId, key: "ci-linux" }),
+    Response.json({ data: { node: {
+      id: graphqlId, uuid: queueId, key: "ci-linux", hosted: false, dispatchPaused: false, useGithubAppToken: true,
+    } } }),
+  ];
+  const options = {
+    token, organization, fetch: async () => responses.shift()!,
+    meter: (purpose: string, api = "REST") => (outcome: string) => { observations.push([purpose, api, outcome].join("/")); },
+  };
+  const client = new BuildkiteReadClient(options);
+  expect(await client.listAgents(queueId)).toEqual([]);
+  await expect(client.getAgentJobs({ id: firstId, graphqlId })).rejects.toThrow();
+  await new BuildkiteWriteClient(options).resumeAgent(firstId);
+  await client.getQueueSetup(firstId, queueId);
+  expect(responses).toHaveLength(0);
+  expect(observations).toEqual([
+    "fleet/REST/rate-limited", "fleet/REST/error", "fleet/REST/success",
+    "analytics/GraphQL/error", "scaling/REST/success", "setup/REST/success", "setup/GraphQL/success",
+  ]);
+});

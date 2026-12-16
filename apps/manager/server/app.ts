@@ -45,6 +45,7 @@ export interface ManagerAppOptions {
   jobs?: Handler;
   access?: Handler;
   githubSettings?: Handler;
+  apiUsage?: Handler;
   githubEvent?(request: Request, peer: string): Promise<Response>;
   assets: ReadonlyMap<string, StaticAsset>;
   /** False until this manager has applied or confirmed the schema. */
@@ -372,7 +373,8 @@ export function createManagerApp(options: ManagerAppOptions) {
       /^\/v1\/runners\/[^/]+\/logs$/.test(path);
     const isStream = path === "/v1/stream";
     const isRelease = path === "/v1/releases" || /^\/v1\/pools\/[^/]+\/release$/.test(path);
-    const isAccess = path === "/v1/settings/github-app" ? options.githubSettings : path === "/v1/access" && options.access;
+    const isAccess = path === "/v1/settings/api-usage" ? options.apiUsage
+      : path === "/v1/settings/github-app" ? options.githubSettings : path === "/v1/access" && options.access;
     const isGitHubEvent = path === "/github/events" && options.githubEvent;
     const isJobs = Boolean(options.jobs) && (path === "/v1/jobs" || path.startsWith("/v1/jobs/"));
     const isPolicy = /^\/v1\/pools\/[^/]+\/(?:settings|schedule|override|operating-limit|scaling-policy|ceiling)$/.test(path);

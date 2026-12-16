@@ -122,7 +122,7 @@ export async function collectMetrics(deps: MetricsDependencies): Promise<{ apps:
           charts = await chartsPromise;
         } else {
           const [overview, fetchedCharts] = await Promise.all([
-            deps.bunny.getOverview(appId),
+            deps.bunny.getOverview(appId, undefined, "analytics"),
             chartsPromise,
           ]);
           allocation = overview.limits.cpuCores;

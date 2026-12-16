@@ -1,4 +1,5 @@
 import { hostname } from "node:os";
+import { createApiUsage } from "../../../packages/control/store/api-usage.ts";
 import { BunnyControlStore } from "../../../packages/control/store/bunny.ts";
 import { BuildkiteReadClient, BuildkiteWriteClient } from "../../../packages/providers/buildkite.ts";
 import { BuildkiteUpgradeSmoke } from "../../../packages/providers/upgrade-smoke.ts";
@@ -28,6 +29,7 @@ try {
 // immediate 503 "starting" answers while the database connection retries.
 let databaseFailed = false;
 const starting = createStartingHandler(config.publicUrl, () => databaseFailed, config.extraHosts);
+let stopUsage: (() => Promise<void>) | undefined;
 let activeManager: ReturnType<typeof createManager> | null = null;
 
 const server = Bun.serve({
@@ -78,13 +80,17 @@ void (async () => {
   }
   if (!store || bootstrapAbort.signal.aborted) return;
 
-  const buildkiteCredentials = { organization: config.buildkiteOrg, token: config.buildkiteApiToken };
+  const usage = createApiUsage(store);
+  const bunnyCredentials = { accessKey: config.bunnyApiKey, meter: usage.client("Bunny") };
+  const buildkiteCredentials = {
+    organization: config.buildkiteOrg, token: config.buildkiteApiToken, meter: usage.client("Buildkite"),
+  };
   const manager = createManager({
     config,
     store,
-    bunny: new BunnyClient({ accessKey: config.bunnyApiKey }),
+    bunny: new BunnyClient(bunnyCredentials),
     buildkite: new BuildkiteReadClient(buildkiteCredentials),
-    bunnyWrite: new BunnyWriteClient({ accessKey: config.bunnyApiKey }),
+    bunnyWrite: new BunnyWriteClient(bunnyCredentials),
     buildkiteWrite: new BuildkiteWriteClient(buildkiteCredentials),
     upgradeSmoke: config.upgradeSmokePipeline
       ? new BuildkiteUpgradeSmoke({ ...buildkiteCredentials, pipeline: config.upgradeSmokePipeline }) : undefined,
@@ -93,6 +99,9 @@ void (async () => {
     log,
   });
   activeManager = manager;
+  const flush = () => usage.flush().catch(() => log("api-usage-save-failed", { level: "warn" }));
+  const timer = setInterval(flush, 15_000);
+  stopUsage = () => { clearInterval(timer); return flush(); };
   // The dashboard remains available when Bunny's app inventory is down or the key is mis-scoped.
   void manager.checkInventoryAtStartup();
   manager.lease.start(() => {
@@ -128,6 +137,7 @@ async function shutdown(signal: string): Promise<void> {
     new Promise<false>((resolve) => setTimeout(resolve, 8_000, false)),
   ]);
   if (!drained) await server.stop(true);
+  if (stopUsage) await Promise.race([stopUsage(), new Promise(resolve => setTimeout(resolve, 2_000))]);
   process.exit(0);
 }
 process.on("SIGTERM", () => void shutdown("SIGTERM"));

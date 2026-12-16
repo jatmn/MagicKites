@@ -2,6 +2,21 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 export type ProviderFetch = (url: URL, init: RequestInit) => Promise<Response>;
 
+export type ApiPurpose = "fleet" | "jobs" | "analytics" | "scaling" | "releases" | "setup";
+export type ApiKind = "REST" | "GraphQL";
+export type ApiOutcome = "success" | "rate-limited" | "error";
+export type ApiMeter = (purpose: ApiPurpose, api?: ApiKind) => (outcome: ApiOutcome, headers?: Headers) => void;
+
+// Report one HTTP attempt, including retries and transport failures. Never
+// pass a URL, request headers or a provider payload to the meter.
+function report(meter: ReturnType<ApiMeter> | undefined, response?: Response, parsed = false, data?: unknown) {
+  if (!meter) return;
+  const errors = data && typeof data === "object" && "errors" in data ? data.errors : null;
+  const outcome = response?.status === 429 ? "rate-limited"
+    : parsed && response?.ok && !(Array.isArray(errors) && errors.length) ? "success" : "error";
+  try { meter(outcome, response?.headers); } catch { /* Metrics cannot change a provider result. */ }
+}
+
 export type ProviderErrorKind =
   | "unauthorized"
   | "forbidden"
@@ -53,6 +68,7 @@ export function providerErrorKind(error: unknown): ProviderErrorKind | "unexpect
 interface ReadOptions {
   url: URL;
   fetch: ProviderFetch;
+  meter?: ReturnType<ApiMeter>;
   headers: HeadersInit;
   signal?: AbortSignal;
   successStatus?: number;
@@ -184,10 +200,13 @@ export async function readProviderResponse(options: ReadOptions): Promise<{ data
         const data: unknown = options.discardBody
           ? await drainBody(response, maxErrorBodyBytes, signal)
           : await response.json();
+        report(options.meter, response, true, data);
         if (options.signal?.aborted) break;
         return { data, headers: response.headers };
       }
+      report(options.meter, response);
     } catch (error) {
+      report(options.meter, response);
       if (options.signal?.aborted) break;
       if (response && error instanceof SyntaxError) {
         throw new ProviderError("invalid-response", response.status);
@@ -264,6 +283,7 @@ interface WriteOptions {
   url: URL;
   method: "POST" | "PUT" | "DELETE";
   fetch: ProviderFetch;
+  meter?: ReturnType<ApiMeter>;
   headers: HeadersInit;
   body?: unknown;
   signal?: AbortSignal;
@@ -350,23 +370,28 @@ export async function sendProviderWrite(options: WriteOptions): Promise<{ status
       signal,
     });
   } catch {
+    report(options.meter);
     throw new ProviderWriteError("unavailable", undefined, { uncertain: true });
   }
 
   if (response.ok) {
     if (response.status === 204 || response.headers.get("Content-Length") === "0") {
+      report(options.meter, response, true);
       await response.body?.cancel().catch(() => {});
       return { status: response.status, data: undefined };
     }
     try {
       const data = await readBoundedJson(response, maxSuccessBodyBytes);
+      report(options.meter, response, true, data);
       return { status: response.status, data };
     } catch {
+      report(options.meter, response);
       // The provider accepted the write, but its answer can't be read.
       throw new ProviderWriteError("invalid-response", response.status, { uncertain: true });
     }
   }
 
+  report(options.meter, response);
   const kind = options.classify?.(response.status) ?? statusKind(response.status);
   const retryAfterMs = kind === "rate-limited" ? retryAfterDelayMs(response.headers.get("Retry-After")) : undefined;
   const error = options.inspectError ? await readErrorBody(response, signal, false) : { body: undefined };

@@ -1,3 +1,4 @@
+import { createApiUsage } from "../../../packages/control/store/api-usage.ts";
 import { createHmac, generateKeyPairSync, verify } from "node:crypto";
 import { Database } from "bun:sqlite";
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
@@ -6930,7 +6931,9 @@ async function dispatchFixture(onJit?: () => void) {
 test("supervisor FIFO claims the earlier shared job, fences both runners and reconciles the actual GitHub start", async () => {
   const f = await dispatchFixture();
   const tokens: Record<string, unknown>[] = [];
+  const purposes: string[] = [];
   const options = { organization: "example-org", token: "fixture",
+    meter: (purpose: string) => () => { purposes.push(purpose); },
     fetch: async (url: URL, init: RequestInit) => {
       if (url.pathname.endsWith("/tokens")) {
         const body = JSON.parse(String(init.body));
@@ -6957,6 +6960,7 @@ test("supervisor FIFO claims the earlier shared job, fences both runners and rec
   const order = await first.json();
   expect(order).toMatchObject({ action: "run", jobId, source: "buildkite", agentToken: "order-token" });
   expect(tokens[0]).toMatchObject({ allow_all_queues: false, allowed_queue_ids: [queueId] });
+  expect(purposes.at(-1)).toBe("jobs");
   expect(Date.parse(String(tokens[0]!.expires_at)) - f.parts.now!()).toBe(300_000);
   expect((await f.a()).status).toBe(204);
   const next = await (await f.b()).json();
@@ -7121,4 +7125,56 @@ test("supervisor FIFO grants one bounded grace period for the actual GitHub star
   await f.postJob(120, "in_progress", { runner_name: runnerName, started_at: new Date(f.parts.now!()).toISOString() });
   expect(await report("heartbeat")).toBe(204);
   expect(expiry()).toEqual({ expires_at: f.parts.now!() + 60_000 });
+});
+
+test("API usage reports only safe quota numbers and counts to installation admins without requesting provider data", async () => {
+  const { send, store, parts, admin, calls } = await accessFixture();
+  const path = "/v1/settings/api-usage";
+  const headers = admin({}).headers;
+  const usage = createApiUsage(store, parts.now);
+  let attempts = 0;
+  const buildkite = new BuildkiteReadClient({
+    meter: usage.client("Buildkite"), organization: "fixture", token: "fixture-secret",
+    fetch: async () => {
+      attempts++;
+      return Response.json({ errors: [{ message: "fixture-secret" }] }, { status: 429, headers: {
+        "RateLimit-Limit": "20000", "RateLimit-Remaining": "2000", "RateLimit-Reset": "40",
+        "RateLimit-User-Limit": "5000", "RateLimit-User-Remaining": "0", "RateLimit-User-Reset": "120",
+        "RateLimit-Complexity-Actual": "87", "Set-Cookie": "fixture-secret",
+      } });
+    },
+  });
+  const bunny = new BunnyClient({
+    meter: usage.client("Bunny"), accessKey: "fixture-secret", fetch: async () => {
+      attempts++;
+      return Response.json({ monthlyCost: 1.23 }, { headers: { "RateLimit-Limit": "fixture-secret", "RateLimit-Remaining": "-1" } });
+    },
+  });
+  for (let i = 0; i < 2; i++) {
+    await expect(buildkite.getAgentJobs({ id: agentId, graphqlId: "fixture-secret" })).rejects.toMatchObject({ kind: "rate-limited" });
+  }
+  await bunny.getSummary("fixture-secret");
+  await usage.flush();
+  const before = { ...calls };
+  expect((await send(path)).status).toBe(401);
+  expect((await send(path + "?range=all", { headers })).status).toBe(400);
+  const response = await send(path + "?range=1h", { headers });
+  expect(response.status).toBe(200);
+  const report = await response.json();
+  expect(JSON.stringify(report)).not.toContain("fixture-secret");
+  expect(report.buckets).toMatchObject([
+    { provider: "Buildkite", purpose: "analytics", api: "GraphQL", requests: 1, limited: 1 },
+    { provider: "Bunny", purpose: "analytics", api: "REST", requests: 1, limited: 0 },
+  ]);
+  expect(report.quotas).toMatchObject([
+    { scope: "organization", limit: 20000, remaining: 2000, resetAt: parts.now!() + 40_000 },
+    { scope: "query", complexity: 87 },
+    { scope: "user", limit: 5000, remaining: 0, resetAt: parts.now!() + 120_000 },
+  ]);
+  expect(attempts).toBe(2);
+  expect(calls).toEqual(before);
+  const restricted = await fixture({ grants: "1234:admin:pool-a,200:admin:*" });
+  await restricted.lease.step();
+  const cookie = await signIn(restricted.send);
+  expect((await restricted.send(path, { headers: { Cookie: cookie } })).status).toBe(403);
 });

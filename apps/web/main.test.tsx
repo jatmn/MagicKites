@@ -409,7 +409,8 @@ test("signed-in admin keeps navigation, identity, Settings, and Setup usable whi
   expect(harness.sectionSlot("settings").hidden).toBe(false);
   await waitFor(() => harness.html("fleet-capacity").includes("Save fleet capacity"));
   expect(harness.elements.get("fleet-capacity")!.hidden).toBe(false);
-  expect(harness.html("dashboard-page-intro")).toBe("");
+  expect(harness.html("dashboard-page-intro")).toContain("API usage");
+  expect(harness.html("dashboard-page-intro")).not.toContain("Linux AMD64");
   expect(harness.elements.get("fleet-maintenance")!.hidden).toBe(true);
 
   // Admin can open Setup while /v1/fleet is returning 503, and retries must not close the dialog.
@@ -482,7 +483,8 @@ test("Settings recovers fleet-dependent panels on its own when /v1/fleet comes b
     settingsHarness.html("fleet-capacity").includes("Save fleet capacity"));
   expect(settingsHarness.elements.get("dashboard-navigation")!.hidden).toBe(false);
   expect(settingsHarness.elements.get("identity")!.hidden).toBe(false);
-  expect(settingsHarness.html("dashboard-page-intro")).toBe("");
+  expect(settingsHarness.html("dashboard-page-intro")).toContain("API usage");
+  expect(settingsHarness.html("dashboard-page-intro")).not.toContain("Linux AMD64");
   expect(settingsHarness.elements.get("fleet-maintenance")!.hidden).toBe(true);
 
   fleetAvailable = true;

@@ -1,3 +1,4 @@
+import { createApiUsage, readApiUsage } from "./api-usage.ts";
 import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -292,4 +293,39 @@ test("reconcileAlertStates isolates pool-scoped callers from other pools and fle
     ["budget-hold:fleet", "open"],
     ["provider-stale:pool-1", "open"],
   ]);
+});
+
+test("API usage replays ambiguous commits once, combines managers and minutes, and prunes old data", async () => {
+  const f = await fixture(0);
+  const read = (range: "1h" | "24h" | "30d") => readApiUsage(f.store, f.now, range, { sql: "SELECT 1" });
+  let lost = true;
+  const one = createApiUsage({ async runBatch(batch) {
+    const rows = await f.store.runBatch(batch);
+    if (lost) {
+      lost = false;
+      throw new Error("lost acknowledgement");
+    }
+    return rows;
+  } }, () => f.now);
+  const two = createApiUsage(f.store, () => f.now);
+  const record = one.client("Buildkite")("jobs");
+  record("rate-limited", new Headers({ "RateLimit-Remaining": "0", "RateLimit-Limit": "100" }));
+  await expect(one.flush()).rejects.toThrow("lost acknowledgement");
+  record("success");
+  f.advance(1_000);
+  two.client("Buildkite")("jobs")("error", new Headers({ "RateLimit-Limit": "100", "RateLimit-Remaining": "98" }));
+  await two.flush();
+  await one.flush();
+  expect((await read("1h")).buckets).toMatchObject([{ requests: 3, limited: 1, errors: 1 }]);
+  expect((await read("1h")).quotas).toMatchObject([{ limit: 100, remaining: 98 }]);
+  f.advance(60_000);
+  record("success");
+  await one.flush();
+  expect((await read("1h")).buckets).toHaveLength(2);
+  expect((await read("24h")).buckets).toMatchObject([{ requests: 4, limited: 1, errors: 1 }]);
+  f.advance(31 * 86_400_000);
+  record("success");
+  await one.flush();
+  expect((await read("30d")).buckets).toMatchObject([{ requests: 1 }]);
+  expect((await f.store.runBatch([{ sql: "SELECT count(*) AS n FROM api_usage_minutes" }]))[0]).toEqual([{ n: 1 }]);
 });

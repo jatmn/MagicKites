@@ -67,6 +67,7 @@ export function analyticsEventHref(event: ActivityLink): string {
 }
 
 export function parseDashboardRoute(fragment: string): DashboardRoute {
+  if (fragment === "#/settings/api-usage") return { section: "settings" };
   if (fragment === "#/jobs/history" || fragment.startsWith("#/jobs/history?")) {
     const params = new URLSearchParams(fragment.slice("#/jobs/history".length));
     return { section: "jobs", historyQuery: params.toString() };

@@ -1,3 +1,4 @@
+import { createApiUsage, readApiUsage } from "./api-usage";
 import { connect, Database, ENV_DATABASE_AUTH_TOKEN, ENV_DATABASE_URL } from "@bunny.net/database-client";
 import { expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
@@ -541,6 +542,13 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
   expect(await readUsageHistory(second, ["pool-engine"], 0, 180_000)).toMatchObject({
     months: [{ month: "1970-01", peak: 1, peakAt: 60_000, partial: true }],
     series: [{ at: 60_000, count: 1 }],
+  });
+
+  const usageMeter = createApiUsage(first, () => 120_000);
+  usageMeter.client("Bunny")("fleet")("rate-limited", new Headers({ "RateLimit-Remaining": "0" }));
+  await usageMeter.flush();
+  expect(await readApiUsage(second, 121_000, "1h", { sql: "SELECT 1" })).toMatchObject({
+    quotas: [{ remaining: 0 }], buckets: [{ requests: 1, limited: 1, at: 120_000 }],
   });
 
   // The lease and a pool's shutdown hold come back from one statement.
