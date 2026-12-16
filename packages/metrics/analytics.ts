@@ -181,3 +181,18 @@ export interface PoolAnalyticsOverview extends AnalyticsResponse {
   queueWaitP50Seconds: number | null;
   queueWaitP95Seconds: number | null;
 }
+
+/** Only buckets with recorded completions are present. A null wait means no runnable times. */
+export interface PoolHealth extends Pick<AnalyticsSummaryKpis, "totalJobs" | "successRate" |
+  "durationP50Seconds" | "durationP95Seconds" | "queueWaitP50Seconds" | "queueWaitP95Seconds"> {
+  poolId: string;
+  previousSuccessRate: number | null;
+  buckets: { index: number; passed: number; failed: number; canceled: number; waitSeconds: number | null }[];
+}
+
+export interface PoolHealthResponse {
+  from: number;
+  to: number;
+  bucketCount: number;
+  pools: PoolHealth[];
+}

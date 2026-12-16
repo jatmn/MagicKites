@@ -14,6 +14,7 @@ import {
 } from "./fleet-view.tsx";
 import { Icon } from "./icons.tsx";
 import { formatWaitSeconds, type PoolQueueSummaryView } from "./jobs-model.ts";
+import { healthSorts, PoolHealthRow, sortByHealth, usePoolHealth, type HealthSort } from "./pool-health.tsx";
 import { queries } from "./queries.ts";
 import { Card, CardTitle } from "./ui/card.tsx";
 import { ActionButton, IconButton } from "./ui/icon-button.tsx";
@@ -469,6 +470,8 @@ export function PoolDirectory({ pools, settings, canViewSettings, power, canCrea
   period?: FleetPeriod; onPeriodChange?: (period: FleetPeriod) => void;
 }) {
   const [search, setSearch] = useState("");
+  const [sort, setSort] = useState<HealthSort>("default");
+  const { data: health, status } = usePoolHealth(period, !!onPeriodChange && pools.length > 0);
   const [statusFilter, setStatusFilter] = useState<PoolStatusFilter>("all");
   const counts = useMemo(() => {
     let active = 0;
@@ -495,6 +498,7 @@ export function PoolDirectory({ pools, settings, canViewSettings, power, canCrea
         pool.region.toLowerCase().includes(query);
     });
   }, [pools, search, statusFilter]);
+  const sorted = useMemo(() => sortByHealth(filtered, sort, health?.byPool), [filtered, sort, health]);
 
   return <Card className="pool-directory" aria-labelledby="pool-directory-heading">
     <div className="panel-section-heading">
@@ -520,13 +524,19 @@ export function PoolDirectory({ pools, settings, canViewSettings, power, canCrea
             {label} <span className="pill-count">{count(total)}</span>
           </button>)}
       </div>
+      {onPeriodChange && <label className="pool-search-field">Sort pools
+        <select value={sort} onChange={event => setSort(event.target.value as HealthSort)}>
+          {Object.entries(healthSorts).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+        </select>
+      </label>}
       <label className="pool-search-field">Search pools
         <input id="pool-search" type="search" value={search} placeholder="Filter by name, queue, region…" autoComplete="off"
           onChange={(event) => setSearch(event.target.value)} />
       </label>
     </div>}
+    {onPeriodChange && health && pools.length > 0 && <p className="pool-health-note muted">{health.caption}</p>}
     {pools.length > 0 ? (filtered.length > 0 ? <ul className="dashboard-pool-directory">
-      {filtered.map((pool) => {
+      {sorted.map((pool) => {
         const overview = poolOverview(pool);
         const agents = poolAgentCounts(pool);
         const enforcement = poolLimitEnforcement(pool);
@@ -589,6 +599,8 @@ export function PoolDirectory({ pools, settings, canViewSettings, power, canCrea
                 <MetricTrack metric="ram" label={`${pool.name} memory use against limit`} value={overview.ramBytes} limit={overview.ramLimitBytes} format={bytes} />
               </div>
             </div>
+            {onPeriodChange && <PoolHealthRow poolId={pool.id} period={period} health={health?.byPool.get(pool.id)}
+              bins={health?.bucketCount} status={status} />}
           </div>
           <div className="directory-actions">
             <PoolObservation pool={pool} includeWarnings />

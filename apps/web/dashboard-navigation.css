@@ -112,7 +112,7 @@
   font-weight: 650;
   min-width: min(100%, 15rem);
 }
-.pool-search-field input {
+.pool-search-field :is(input, select) {
   border: 1px solid var(--field-border);
   border-radius: .4rem;
   padding: .38rem .55rem;
@@ -131,6 +131,24 @@
 }
 .mini-metric { display: grid; gap: .2rem; font-size: .75rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 .mini-metric strong { color: var(--ink); font-weight: 650; }
+
+.pool-health {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: .55rem 1rem;
+  margin-block: .65rem .25rem;
+  border-top: 1px solid var(--border);
+  padding-block-start: .55rem;
+  font-variant-numeric: tabular-nums;
+  font-size: .76rem;
+  color: var(--muted);
+}
+.pool-health > * { display: grid; gap: .1rem; align-content: start; }
+.pool-health strong { color: var(--ink); font-weight: 650; }
+.pool-health svg { width: 100%; height: 1.5rem; max-width: 15rem; }
+.pool-health [data-trend="good"] { color: var(--accent); }
+.pool-health [data-trend="bad"] { color: var(--error); }
+.pool-health-note { margin-top: .55rem; font-size: .8rem; }
 
 .dashboard-page-actions {
   display: flex;
