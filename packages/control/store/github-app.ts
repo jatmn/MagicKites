@@ -33,7 +33,7 @@ export async function appDirectory(store: BatchRunner, admin: BatchStatement) {
     { sql: "SELECT revision, encrypted_config IS NOT NULL AS configured FROM github_app_config WHERE id = 1" },
     { sql: `SELECT installation_id AS id, account_login AS login, account_type AS type, suspended_at AS suspendedAt
             FROM github_installations ORDER BY account_login COLLATE NOCASE` },
-    { sql: `SELECT repository_id AS id, installation_id AS installationId, full_name AS fullName, private, enabled
+    { sql: `SELECT repository_id AS id, installation_id AS installationId, full_name AS fullName, private, enabled, fork_policy_override AS forkPolicyOverride
             FROM github_repositories ORDER BY installation_id, full_name COLLATE NOCASE` },
     routeDirectory,
   ]);
@@ -87,7 +87,8 @@ export function syncInventory(installations: Installation[], repositories: Repos
         ON CONFLICT(repository_id) DO UPDATE SET full_name = excluded.full_name, private = excluded.private,
           installation_id = excluded.installation_id,
           enabled = enabled AND installation_id = excluded.installation_id AND private = excluded.private,
-          fork_policy_override = CASE WHEN installation_id = excluded.installation_id THEN fork_policy_override END`,
+          fork_policy_override = CASE WHEN installation_id = excluded.installation_id AND private = excluded.private
+            THEN fork_policy_override END`,
       args: { $repos: repos },
     },
   ];

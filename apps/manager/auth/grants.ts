@@ -31,6 +31,7 @@ const capabilityPolicy = {
   scale: ["manager", "pool"],
   "set-runner-name-pattern": ["manager", "pool"],
   "set-runner-resources": ["manager", "pool"],
+  "approve-github-job": ["manager", "pool"],
 
   "create-pool": ["admin", "installation"],
   "pause-fleet": ["manager", "installation"],

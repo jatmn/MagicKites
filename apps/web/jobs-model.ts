@@ -109,6 +109,7 @@ export interface PoolQueueSummaryView {
 }
 
 export interface JobsResponse {
+  githubPolicy?: boolean;
   queueReadable?: boolean;
   access: { githubUserId: number; pools: "*" | readonly string[] };
   running: RunningJobView[];

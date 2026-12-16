@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { HeldJobs } from "./github-holds.tsx";
 import { Repositories, RouteEditor, UnroutedList } from "./github-app.tsx";
 
 test("GitHub App settings separate personal repositories from suspended organizations", () => {
@@ -17,6 +18,7 @@ test("GitHub App settings separate personal repositories from suspended organiza
   const html = renderToStaticMarkup(<Repositories data={data} busy={false} toggle={() => {}} />);
   expect(html).toContain("octo · Personal · 1 of 1 enabled");
   expect(html).toContain("octo/app · Public");
+  expect(html).toContain("Use pool policy");
   expect(html).toContain("team · Organization · Suspended");
   expect(html).toContain("team/lib · Private");
   expect(html.match(/checked=/g)).toHaveLength(1);
@@ -30,6 +32,9 @@ test("GitHub App routing shows ordered sets, retained restrictions and actionabl
   expect(form).toContain('value="11"');
   expect(form).toContain("Unavailable repository #9");
   expect(form).toContain("Strict FIFO");
+  for (const policy of ["block-forks", "contributors-only", "require-approval", "allow-all"]) {
+    expect(form).toContain('value="' + policy + '"');
+  }
   expect(form).toContain("Best-effort pools hold jobs");
   expect(form).toContain("pull_request");
   const strict = renderToStaticMarkup(<RouteEditor route={{ ...route, strictFifo: true }} repositories={[]} busy={false} save={() => {}} />);
@@ -39,4 +44,22 @@ test("GitHub App routing shows ordered sets, retained restrictions and actionabl
   expect(html).toContain("https://github.com/org/app/actions/runs/9/job/42");
   expect(html).toContain("self-hosted, other");
   expect(html).not.toContain("Cancel");
+});
+
+test("held jobs explain the trigger and hide approval actions outside the granted pool", () => {
+  const job = { id: 42, receipt: 7, revision: 9, runId: 100, poolId: "linux", repository: "team/app",
+    policy: "require-approval", event: "issue_comment", actor: "octo", association: null, fork: 1, reason: "needs-approval" };
+  const render = (pool: string) => renderToStaticMarkup(<HeldJobs jobs={[job, { ...job, id: 43, reason: "github-waiting" },
+    { ...job, id: 44, reason: "rejected", rejectedAt: 1, rejectedBy: 123 }]}
+    session={{ role: "manager", pools: "*", scopes: { "approve-github-job": [pool] }, csrfToken: "",
+      capabilities: { pool: ["approve-github-job"], installation: [] } }}
+    busy={false} writesEnabled={true} decide={() => {}} />);
+  const admin = render("linux");
+  expect(admin).toContain("https://github.com/team/app/actions/runs/100/job/42");
+  expect(admin).toContain("issue_comment · octo · Unknown association · Fork");
+  expect(admin).toContain("Waiting for GitHub");
+  expect(admin).toContain("Rejected by #123");
+  expect(admin.match(/>Approve</g)).toHaveLength(1);
+  expect(admin.match(/>Reject</g)).toHaveLength(1);
+  expect(render("mac")).not.toContain(">Approve<");
 });

@@ -1938,8 +1938,10 @@ test.each(["shared", "github"])("%s ledger wakes from zero and waits for both qu
   f.observe.run("INSERT INTO github_installations(installation_id, account_login, account_type) VALUES (1, 'team', 'Organization')");
   f.observe.run("INSERT INTO github_repositories(repository_id, installation_id, full_name, private, enabled) VALUES (1, 1, 'team/repo', 1, 1)");
   const job = (id: number, event: string) => f.observe.run(`INSERT INTO github_jobs
-    (job_id, repository_id, installation_id, run_id, event, labels, created_at, status, received_at)
-    VALUES (?, 1, 1, ?, ?, '["self-hosted","linux","x64","magickites"]', 1, 'queued', 2)`, [id, id, event]);
+    (job_id, repository_id, installation_id, run_id, event, labels, created_at, status, received_at,
+      evidence_event, trigger_actor, trigger_association, is_fork)
+    VALUES (?, 1, 1, ?, ?, '["self-hosted","linux","x64","magickites"]', 1, 'queued', 2, ?, 'dev', ?, ?)`,
+    [id, id, event, event, event === "pull_request" ? "NONE" : "MEMBER", Number(event === "pull_request")]);
   let providerReads = 0;
   f.deps.buildkite.listAgents = f.deps.buildkite.getQueueDemand = async () => {
     providerReads++;
@@ -1949,6 +1951,7 @@ test.each(["shared", "github"])("%s ledger wakes from zero and waits for both qu
   f.deps.refreshSharedJobs = async () => { refreshes++; };
   const pass = async () => (await runPass(f.deps))[0]!;
   job(1, "pull_request");
+  expect(f.observe.query("SELECT policy_result FROM github_policy").get()).toEqual({ policy_result: "blocked-actor" });
   expect((await pass()).target).toBe(0);
   f.observe.run("UPDATE github_jobs SET status = 'completed', conclusion = 'cancelled'");
   job(2, "push");

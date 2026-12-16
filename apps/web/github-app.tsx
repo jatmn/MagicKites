@@ -11,11 +11,21 @@ interface Directory {
   configured: boolean;
   revision: number;
   installations: { id: number; login: string; type: "User" | "Organization"; suspendedAt: number | null }[];
-  repositories: { id: number; installationId: number; fullName: string; enabled: number; private: number }[];
+  repositories: { id: number; installationId: number; fullName: string; enabled: number; private: number; forkPolicyOverride?: string | null }[];
+}
+
+function PolicyOptions({ inherit }: { inherit: string }) {
+  return <>
+    <option value="">{inherit}</option>
+    <option value="block-forks">Block forks</option>
+    <option value="contributors-only">Contributors only</option>
+    <option value="require-approval">Require approval</option>
+    <option value="allow-all">Allow all</option>
+  </>;
 }
 
 export function Repositories({ data, busy, toggle }: {
-  data: Pick<Directory, "installations" | "repositories">; busy: boolean; toggle(id: number, enabled: boolean): void;
+  data: Pick<Directory, "installations" | "repositories">; busy: boolean; toggle(id: number, enabled: boolean, forkPolicyOverride?: string | null): void;
 }) {
   const byInstallation = new Map<number, Directory["repositories"]>();
   for (const repo of data.repositories) {
@@ -37,6 +47,12 @@ export function Repositories({ data, busy, toggle }: {
             onChange={event => toggle(row.id, event.target.checked)} />
           {" "}{row.fullName} · {row.private ? "Private" : "Public"}
         </label>
+        {!suspended && <label>Fork policy
+          <select value={row.forkPolicyOverride ?? ""} disabled={busy}
+            onChange={event => toggle(row.id, !!row.enabled, event.target.value || null)}>
+            <PolicyOptions inherit="Use pool policy" />
+          </select>
+        </label>}
       </div>)}
     </details>;
   })}</>;
@@ -46,6 +62,7 @@ interface Route {
   poolId: string;
   poolRevision: number;
   strictFifo?: boolean;
+  forkPolicy?: string | null;
   position: number;
   labelSets: string[][];
   repositories: number[];
@@ -64,11 +81,18 @@ export function RouteEditor({ route, repositories, busy, save }: {
     const values = new FormData(event.currentTarget);
     const labelSets = String(values.get("sets")).split("\n").filter(line => line.trim())
       .map(line => line.split(",").map(label => label.trim()));
-    save({ ...route, strictFifo: values.has("strictFifo"), position: Number(values.get("position")), labelSets, repositories: all ? [] : selection });
+    save({ ...route, forkPolicy: String(values.get("forkPolicy")) || null,
+      strictFifo: values.has("strictFifo"), position: Number(values.get("position")), labelSets, repositories: all ? [] : selection });
   }}>
     <label className="field">Label sets
       <textarea className="github-label-sets" required name="sets" rows={3} defaultValue={route.labelSets.map(set => set.join(", ")).join("\n")} />
       <span>One set per line, with commas between labels. Match the workflow’s labels exactly, ignoring case, order and per-job FIFO labels.</span>
+    </label>
+    <label className="field">Fork policy
+      <select name="forkPolicy" defaultValue={route.forkPolicy ?? ""}>
+        <PolicyOptions inherit="Repository defaults" />
+      </select>
+      <span>Repository overrides take precedence. Review jobs from forks or non-contributors on Jobs when approval is required.</span>
     </label>
     <label className="field">Pool order
       <input name="position" type="number" min="0" step="1" required defaultValue={route.position} />
@@ -177,7 +201,9 @@ export default function GitHubApp({ session }: { session: EditorSession & { gith
 
   return <Card>
     <CardTitle>GitHub App</CardTitle>
-    <p>Choose which repositories MagicKites can use. New repositories start disabled.</p>
+    <p>Choose which repositories MagicKites can use. New repositories start disabled.
+      By default, private repositories require contributors and public repositories block forks.
+      Allow all can expose self-hosted runners to untrusted code.</p>
     {data && <details key={String(data.configured)} open={!data.configured}>
       <summary>{data.configured ? "Replace App credentials" : "Connect a GitHub App"}</summary>
       <p>Use <code>{location.origin}/github/events</code> as the App’s JSON webhook URL.</p>
@@ -205,7 +231,7 @@ export default function GitHubApp({ session }: { session: EditorSession & { gith
       </form>
     </details>}
     {data?.configured && <Repositories data={data} busy={busy}
-      toggle={(id, enabled) => void update({ action: "repository", id, enabled })} />}
+      toggle={(id, enabled, forkPolicyOverride) => void update({ action: "repository", id, enabled, forkPolicyOverride })} />}
     {data?.configured && <>
       <details>
         <summary>Pool routing</summary>

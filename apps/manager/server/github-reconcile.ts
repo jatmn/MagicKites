@@ -73,6 +73,7 @@ export function createGitHubReconciler(options: {
   store: BatchRunner; fetch: ProviderFetch; now: () => number;
   token: (repository: number, fetch: ProviderFetch) => Promise<string>;
   wake?: () => void;
+  onJobs(): void;
   log?: (event: string) => void;
 }) {
   async function scan(row: BatchRow, lease: LeaseIdentity) {
@@ -186,6 +187,7 @@ export function createGitHubReconciler(options: {
     // Give outstanding jobs a final direct lookup before local expiry removes
     // them from the open set. A throttled installation must still age out.
     await options.store.runBatch([leaseGuard(lease), expire]);
+    if (groups.size) options.onJobs();
   }
 
   let next = 0;

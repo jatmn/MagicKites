@@ -1,3 +1,4 @@
+import { login, triggerEvidence, type TriggerRun } from "./github-trigger.ts";
 import { createPrivateKey, sign } from "node:crypto";
 import { ProviderError, readProviderJson, readProviderResponse, sendProviderWrite, type ProviderFetch } from "./http.ts";
 
@@ -9,7 +10,7 @@ export interface Installation {
   suspendedAt: number | null;
 }
 export interface Repository { id: number; fullName: string; private: boolean; installationId: number }
-export type AppPurpose = "jobs" | "repo-jit" | "org-jit";
+export type AppPurpose = "pulls" | "jobs" | "repo-jit" | "org-jit";
 
 function check(ok: unknown): asserts ok {
   if (!ok) throw new ProviderError("invalid-response");
@@ -100,14 +101,14 @@ export function githubAppProvider(fetch: ProviderFetch, now: () => number) {
 
   function repositoryToken(config: AppConfig, installation: number, repository: number, purpose: AppPurpose) {
     const permissions: Record<AppPurpose, Record<string, string>> = {
-      jobs: { actions: "read" }, "repo-jit": { administration: "write" },
+      pulls: { pull_requests: "read" }, jobs: { actions: "read" }, "repo-jit": { administration: "write" },
       "org-jit": { organization_self_hosted_runners: "write" },
     };
     return token(config, installation, permissions[purpose], AbortSignal.timeout(5000), repository);
   }
   /** A workflow_job delivery omits the run's trigger and actors. Never use the sender as the run actor. */
   async function jobRun(bearer: string, repository: string, job: number, run: number,
-    attempt: number | null, createdAt: number | null) {
+    attempt: number | null, createdAt: number | null, policy?: { repository: number; pullToken(): Promise<string> }) {
     check(/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repository));
     const signal = AbortSignal.timeout(8000);
     const get = (path: string) => readProviderJson({
@@ -120,12 +121,11 @@ export function githubAppProvider(fetch: ProviderFetch, now: () => number) {
       createdAt ??= Date.parse(row.created_at);
       check(positive(attempt) && Number.isFinite(createdAt));
     }
-    const data = await get("runs/" + run + "/attempts/" + attempt) as {
-      id: number; run_attempt: number; event: string; actor?: { login: string }; triggering_actor?: { login: string };
-    };
+    const data = await get("runs/" + run + "/attempts/" + attempt) as TriggerRun;
     check(data?.id === run && data.run_attempt === attempt && typeof data.event === "string" && data.event);
-    const login = (user?: { login: string }) => typeof user?.login === "string" ? user.login : null;
-    return { attempt, createdAt, event: data.event, actor: login(data.actor), triggeringActor: login(data.triggering_actor) };
+    const evidence = policy ? await triggerEvidence(data, policy.repository, api + "/repos/" + repository,
+      fetch, headers(bearer), async () => headers(await policy.pullToken()), signal) : undefined;
+    return { attempt, createdAt, event: data.event, actor: login(data.actor), triggeringActor: login(data.triggering_actor), evidence };
   }
 
   async function jit(bearer: string, repository: string, name: string, labels: string[]) {

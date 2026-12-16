@@ -739,6 +739,8 @@ export function createManager(parts: ManagerParts) {
     await runPermissionProbe({ isStartup: true });
   }
   const jobs = createJobsRoutes({
+    approvalGuard: access.approvalGuard,
+    onJobDecision: () => loop.wake(),
     readPrincipal: (request) => auth.readPrincipal(request),
     grants: config.grants,
     store: parts.store,

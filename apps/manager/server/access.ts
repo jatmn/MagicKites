@@ -349,5 +349,14 @@ export function createAccess(store: BatchRunner, env: GitHubGrants, now: () => n
     const { policy, revision } = await load();
     return administrators(policy, env).includes(id) ? revisionGuard(revision) : null;
   }
-  return { signIn, resolve, handle, adminGuard };
+  async function approvalGuard(id: number, poolId: string) {
+    const { policy, revision } = await load();
+    const grant = effective(policy, env, id);
+    const scope = { kind: "pool", poolId } as const;
+    if (!grant) return null;
+    const subject = { githubUserId: id, grant };
+    return env.allows(subject, "view-status", scope) && env.allows(subject, "approve-github-job", scope)
+      ? revisionGuard(revision) : null;
+  }
+  return { signIn, resolve, handle, adminGuard, approvalGuard };
 }

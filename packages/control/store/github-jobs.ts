@@ -34,15 +34,17 @@ export function recordJob(job: WorkflowJob): BatchStatement {
   const keys = labelKeys(job.labels);
   return {
     sql: `INSERT INTO github_jobs (job_id, repository_id, installation_id, run_id, run_attempt, created_at,
-             started_at, completed_at, workflow, branch, label, labels, label_keys, status, conclusion, runner_name, status_at, event, actor, triggering_actor, received_at, lookup_at)
+             started_at, completed_at, workflow, branch, label, labels, label_keys, status, conclusion, runner_name, status_at, event, actor, triggering_actor,
+             trigger_actor, trigger_association, is_fork, evidence_event, received_at, lookup_at)
           SELECT $job, r.repository_id, r.installation_id, $run, $attempt, $created,
                  $started, $completed, $workflow, $branch, $label, $labels, $keys, $status, $conclusion, $runner,
                  $at, coalesce($event, prior.event), coalesce($actor, prior.actor), coalesce($trigger, prior.triggering_actor),
+                 prior.trigger_actor, prior.trigger_association, prior.is_fork, prior.evidence_event,
                  {{now}}, CASE WHEN coalesce($event, prior.event) IS NULL OR $created IS NULL THEN {{now}} END
           FROM github_repositories r JOIN github_installations USING (installation_id)
           LEFT JOIN github_jobs prior ON prior.job_id = (
             SELECT job_id FROM github_jobs WHERE repository_id = $repository AND installation_id = $installation
-              AND run_id = $run AND run_attempt = $attempt AND event IS NOT NULL LIMIT 1)
+              AND run_id = $run AND run_attempt = $attempt AND event IS NOT NULL ORDER BY evidence_event IS NULL LIMIT 1)
           WHERE r.repository_id = $repository AND r.installation_id = $installation AND enabled = 1 AND suspended_at IS NULL
           ON CONFLICT(job_id) DO UPDATE SET
             received_at = excluded.received_at, status = excluded.status, direct_after = NULL,
@@ -52,7 +54,7 @@ export function recordJob(job: WorkflowJob): BatchStatement {
             status_at = coalesce(excluded.status_at, status_at),
             event = coalesce(excluded.event, event), actor = coalesce(excluded.actor, actor),
             triggering_actor = coalesce(excluded.triggering_actor, triggering_actor),
-            lookup_at = CASE WHEN excluded.lookup_at IS NULL THEN NULL ELSE lookup_at END,
+            lookup_at = CASE WHEN excluded.lookup_at IS NULL AND excluded.evidence_event IS NOT NULL THEN NULL ELSE lookup_at END,
             runner_name = coalesce(excluded.runner_name, runner_name), labels = excluded.labels, label_keys = excluded.label_keys,
             run_attempt = coalesce(run_attempt, excluded.run_attempt), created_at = coalesce(created_at, excluded.created_at)
           WHERE repository_id = excluded.repository_id AND installation_id = excluded.installation_id
@@ -74,7 +76,7 @@ export function recordJob(job: WorkflowJob): BatchStatement {
                  OR (created_at IS NULL AND excluded.created_at IS NOT NULL)
                  OR (event IS NULL AND excluded.event IS NOT NULL)
                  OR (actor IS NULL AND excluded.actor IS NOT NULL)
-                 OR (triggering_actor IS NULL AND excluded.triggering_actor IS NOT NULL)) RETURNING lookup_at`,
+                 OR (triggering_actor IS NULL AND excluded.triggering_actor IS NOT NULL)) RETURNING lookup_at, evidence_event`,
     args: {
       $job: job.id, $repository: job.repository, $installation: job.installation, $run: job.run, $attempt: job.attempt,
       $started: job.startedAt ?? null, $completed: job.status === "completed" ? job.statusAt : null,
@@ -107,10 +109,21 @@ export const nextRefresh: BatchStatement = {
 const eligibleJobs = `FROM github_jobs j JOIN github_repositories r USING (repository_id, installation_id)
           JOIN github_installations USING (installation_id) WHERE enabled = 1 AND suspended_at IS NULL`;
 
+// An older manager or a poll may have recorded the run without author evidence.
+// Only request this extra lookup for jobs with a matching active pool.
+export const schedulePolicy: BatchStatement = {
+  sql: `UPDATE github_jobs SET lookup_at = {{now}}
+        WHERE status IN ('queued', 'waiting') AND evidence_event IS NULL
+          AND lookup_at IS NULL AND lookup_failed_at IS NULL
+          AND EXISTS (SELECT 1 FROM github_open_routes g WHERE g.job_id = github_jobs.job_id AND g.pool_id IS NOT NULL)`,
+};
+
 export const nextJob: BatchStatement = {
   sql: `UPDATE github_jobs SET ${reserve("lookup")}
         WHERE job_id = (SELECT job_id ${eligibleJobs} AND lookup_at <= {{now}} ORDER BY lookup_at LIMIT 1)
         RETURNING job_id, repository_id, installation_id, run_id, run_attempt, created_at, lookup_at, lookup_attempts,
+          EXISTS (SELECT 1 FROM github_open_routes g WHERE g.job_id = github_jobs.job_id
+            AND g.pool_id IS NOT NULL) AS check_policy,
           (SELECT full_name FROM github_repositories WHERE repository_id = github_jobs.repository_id) AS repository`,
 };
 
@@ -129,15 +142,19 @@ export function refreshPending(delivery: string, attempt: number): BatchStatemen
 }
 
 export function completeRun(repository: number, installation: number, job: number, run: number,
-  details: { attempt: number; createdAt: number; event: string; actor: string | null; triggeringActor: string | null }): BatchStatement {
+  details: RunMetadata & { attempt: number; createdAt: number;
+    evidence?: { actor: string | null; association: string | null; fork: boolean | null } }): BatchStatement {
   return {
     sql: `UPDATE github_jobs SET run_attempt = $attempt, event = $event, actor = $actor, triggering_actor = $trigger,
+            trigger_actor = $author, trigger_association = $association, is_fork = $fork, evidence_event = $evidence,
             created_at = CASE WHEN job_id = $job THEN $created ELSE created_at END, lookup_at = NULL
           WHERE repository_id = $repository AND installation_id = $installation AND run_id = $run AND lookup_at IS NOT NULL
             AND ((job_id = $job AND run_attempt IS NULL) OR (run_attempt = $attempt AND (job_id = $job OR created_at IS NOT NULL)))
             AND EXISTS (SELECT 1 FROM github_repositories JOIN github_installations USING (installation_id)
               WHERE repository_id = $repository AND installation_id = $installation AND enabled = 1 AND suspended_at IS NULL)`,
     args: { $job: job, $run: run, $attempt: details.attempt, $repository: repository, $installation: installation,
+      $author: details.evidence?.actor ?? null, $association: details.evidence?.association ?? null,
+      $fork: details.evidence?.fork == null ? null : Number(details.evidence.fork), $evidence: details.evidence ? details.event : null,
       $event: details.event, $actor: details.actor, $trigger: details.triggeringActor, $created: details.createdAt },
   };
 }

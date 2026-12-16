@@ -6930,7 +6930,8 @@ async function dispatchFixture(onJit?: () => void, remove?: (url: string) => Res
   const f = await webhookFixture(async (url, init) => {
     if (url.endsWith("/access_tokens")) return pollToken();
     if (url.endsWith("/runs/457/attempts/2")) return Response.json({ id: 457, run_attempt: 2, event: "pull_request" });
-    if (url.endsWith("/runs/456/attempts/2")) return Response.json({ id: 456, run_attempt: 2, event: "push" });
+    if (url.endsWith("/runs/456/attempts/2")) return Response.json({ id: 456, run_attempt: 2, event: "push", actor: { login: "dev" } });
+    if (url.endsWith("/collaborators/dev")) return new Response(null, { status: 204 });
     if (init.method === "DELETE") {
       deletions.push(url);
       return remove?.(url) ?? new Response(null, { status: 204 });
@@ -7312,4 +7313,175 @@ test("a JIT response crossing a lease change leaves cleanup evidence but cannot 
   expect(f.deletions).toEqual(["https://api.github.com/repos/team/app/actions/runners/1"]);
   await expect(releaseOrder(f.store, previous, row.claim_id, 1, false)).rejects.toMatchObject({ guard: "lease" });
   expect(f.observe.query("SELECT jit_runner_id FROM runner_claims").get()).toEqual({ jit_runner_id: null });
+});
+
+const heldPath = "/v1/jobs/github-policy";
+
+test("GitHub policy applies repository defaults, pool settings, admin overrides and final JIT rechecks", async () => {
+  const f = await dispatchFixture(() => f.observe.run("UPDATE github_repositories SET fork_policy_override = 'contributors-only'"));
+  const editor = await sessionWithCsrf(f.send);
+  const read = async () => (await f.send(appSettings, { headers: editor({}).headers })).json();
+  const change = async (body: object) => f.send(appSettings, editor({ revision: (await read()).revision, ...body }));
+  const state = () => f.observe.query("SELECT state, policy_result, trigger_event FROM routed_jobs WHERE external_id = '120'").get();
+  await f.postJob(120, "queued", { run_id: 457 });
+  expect(state()).toEqual({ state: "approval", policy_result: "blocked-actor", trigger_event: "pull_request" });
+  expect((await f.a()).status).toBe(204);
+  f.observe.run("UPDATE github_repositories SET private = 0");
+  expect(state()).toMatchObject({ policy_result: "blocked-fork" });
+  const route = (await read()).routes[0];
+  expect((await change({ action: "routing", ...route, forkPolicy: "unsafe" })).status).toBe(400);
+  expect((await change({ action: "routing", ...route, forkPolicy: "require-approval" })).status).toBe(200);
+  expect(state()).toMatchObject({ state: "approval", policy_result: "needs-approval" });
+  const override = (value: string | null) => change({ action: "repository", id: 2, enabled: true, forkPolicyOverride: value });
+  expect((await override("unknown")).status).toBe(400);
+  expect((await override("allow-all")).status).toBe(200);
+  expect(state()).toMatchObject({ state: "waiting", policy_result: "allowed" });
+  expect((await f.a()).status).toBe(204);
+  expect(f.registrations).toHaveLength(1);
+  expect(state()).toMatchObject({ state: "approval", policy_result: "blocked-actor" });
+  expect((await override(null)).status).toBe(200);
+  expect(state()).toMatchObject({ policy_result: "needs-approval" });
+});
+
+test("GitHub policy uses the comment or review author and the pull author, never the rerun initiator", async () => {
+  const linked = { number: 11, head: { repo: { id: 99 } }, base: { repo: { id: 2 } } };
+  const records = [
+    { event: "issue_comment", actor: { login: "owner" }, triggering_actor: { login: "rerun" } },
+    { event: "issue_comment", actor: { login: "guest" }, triggering_actor: { login: "owner" } },
+    { event: "pull_request_review", review: { user: { login: "reviewer" }, author_association: "MEMBER" } },
+    { event: "pull_request_review_comment", comment: { user: { login: "other" }, author_association: "NONE" } },
+    { event: "pull_request", actor: { login: "owner" } },
+    { event: "push", actor: { login: "owner" }, head_repository: { id: 2 } },
+    { event: "schedule", actor: { login: "owner" } },
+    { event: "workflow_dispatch", actor: { login: "guest" } },
+    { event: "pull_request", actor: { login: "owner" }, pull_requests: [] },
+    { event: "issue_comment", comment: { user: { login: "owner" }, author_association: "OWNER" } },
+  ];
+  const checked: string[] = [];
+  const f = await webhookFixture(async (url, init) => {
+    if (url.endsWith("/access_tokens")) {
+      if (JSON.parse(String(init.body)).permissions.pull_requests) {
+        expect(JSON.parse(String(init.body))).toEqual({ permissions: { pull_requests: "read" }, repository_ids: [2] });
+        return Response.json({ token: "read-pulls", expires_at: "2030-01-01T00:00:00Z" });
+      }
+      return pollToken();
+    }
+    if (url.endsWith("/pulls/11")) {
+      expect(new Headers(init.headers).get("Authorization")).toBe("Bearer read-pulls");
+      return Response.json({ ...linked, user: { login: "guest" }, author_association: "CONTRIBUTOR" });
+    }
+    if (url.includes("/collaborators/")) {
+      checked.push(url.split("/").at(-1)!);
+      return new Response(null, { status: url.endsWith("/owner") ? 204 : 404 });
+    }
+    const id = Number(url.split("/").at(-3));
+    return Response.json({ id, run_attempt: 2, repository: { id: 2 }, pull_requests: [linked], ...records[id - 100] });
+  });
+  seed(f.observe);
+  f.observe.run("UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'");
+  for (let i = 0; i < records.length; i++) {
+    const fields = { id: 200 + i, run_id: 100 + i, labels: ["self-hosted", "linux", "x64", "magickites"] };
+    expect((await f.post("workflow_job", jobPayload("queued", fields))).status).toBe(204);
+  }
+  await f.githubApp.processPending();
+  const results = f.observe.query("SELECT trigger_actor, trigger_association, is_fork, policy_result FROM github_policy ORDER BY job_id").all();
+  expect(results).toEqual([
+    { trigger_actor: "owner", trigger_association: "COLLABORATOR", is_fork: 1, policy_result: "allowed" },
+    { trigger_actor: "guest", trigger_association: null, is_fork: 1, policy_result: "blocked-actor" },
+    { trigger_actor: "reviewer", trigger_association: "MEMBER", is_fork: 1, policy_result: "allowed" },
+    { trigger_actor: "other", trigger_association: "NONE", is_fork: 1, policy_result: "blocked-actor" },
+    { trigger_actor: "guest", trigger_association: "CONTRIBUTOR", is_fork: 1, policy_result: "blocked-actor" },
+    ...["push", "schedule"].map(() => ({ trigger_actor: "owner", trigger_association: "COLLABORATOR", is_fork: 0, policy_result: "allowed" })),
+    { trigger_actor: "guest", trigger_association: null, is_fork: 0, policy_result: "blocked-actor" },
+    { trigger_actor: null, trigger_association: null, is_fork: null, policy_result: "blocked-actor" },
+    { trigger_actor: "owner", trigger_association: "OWNER", is_fork: 1, policy_result: "allowed" },
+  ]);
+  expect(checked.sort()).toEqual(["guest", "guest", "owner", "owner", "owner"]);
+  f.observe.run("UPDATE pools SET fork_policy = 'block-forks' WHERE pool_id = 'pool-a'");
+  expect(f.observe.query("SELECT job_id FROM github_policy WHERE policy_result = 'allowed' ORDER BY job_id").all())
+    .toEqual([{ job_id: 205 }, { job_id: 206 }, { job_id: 207 }]);
+  f.observe.run("UPDATE pools SET fork_policy = 'require-approval' WHERE pool_id = 'pool-a'");
+  expect(f.observe.query("SELECT job_id FROM github_policy WHERE policy_result = 'allowed' ORDER BY job_id").all())
+    .toEqual([{ job_id: 205 }, { job_id: 206 }]);
+});
+
+test("GitHub policy distinguishes GitHub waiting, approval and terminal rejection with exact pool grants", async () => {
+  const f = await dispatchFixture();
+  const editor = await sessionWithCsrf(f.send);
+  const read = async () => (await f.send(heldPath, { headers: editor({}).headers })).json();
+  const decision = (row: object, action: string) => f.send(heldPath, editor({ ...row, action }));
+  f.observe.run("UPDATE pools SET fork_policy = 'require-approval' WHERE pool_id = 'pool-a'");
+  await f.postJob(120, "waiting", { run_id: 457 });
+  const waiting = (await read()).jobs[0];
+  expect(waiting).toMatchObject({ reason: "github-waiting", id: 120 });
+  expect(f.observe.query("SELECT state FROM dispatch_queue").all()).toEqual([]);
+  expect((await decision(waiting, "approve")).status).toBe(409);
+  await f.postJob(120, "queued", { run_id: 457 });
+  const pending = (await read()).jobs[0];
+  expect(pending).toMatchObject({ reason: "needs-approval", poolId: "pool-a" });
+  const wake = mock(() => {});
+  f.loop.wake = wake;
+  expect(f.observe.query("SELECT state FROM dispatch_queue").all()).toEqual([{ state: "approval" }]);
+  expect((await decision({ ...pending, poolId: "pool-b" }, "approve")).status).toBe(409);
+  expect((await decision({ ...pending, revision: pending.revision + 1 }, "approve")).status).toBe(409);
+  expect(wake).not.toHaveBeenCalled();
+  expect((await decision(pending, "approve")).status).toBe(200);
+  expect((await decision(pending, "reject")).status).toBe(409);
+  expect(wake).toHaveBeenCalledTimes(1);
+  expect(f.observe.query("SELECT approved_by, approved_at, state FROM routed_jobs").get())
+    .toEqual({ approved_by: 1234, approved_at: f.parts.now!(), state: "waiting" });
+  await f.postJob(121, "queued", { run_id: 457 });
+  const second = (await read()).jobs.find((job: { id: number }) => job.id === 121);
+  expect((await decision(second, "reject")).status).toBe(200);
+  f.observe.run("UPDATE pools SET fork_policy = 'allow-all' WHERE pool_id = 'pool-a'");
+  expect((await decision(second, "approve")).status).toBe(409);
+  expect((await read()).jobs).toMatchObject([{ id: 121, rejectedBy: 1234, rejectedAt: f.parts.now!(), reason: "rejected" },
+    { id: 120, reason: "overlap" }]);
+  expect(f.observe.query("SELECT * FROM dispatch_queue WHERE state = 'waiting'").all()).toEqual([]);
+  expect((await f.a()).status).toBe(204);
+  await f.postJob(121, "completed", { run_id: 457, conclusion: "cancelled", completed_at: new Date(f.parts.now!()).toISOString() });
+  expect((await f.a()).status).toBe(200);
+});
+
+test("GitHub policy checks per-pool permission before approving, listing or rejecting", async () => {
+  for (const [grant, visible, status] of [["read-only:pool-a", true, 403], ["manager:pool-b", false, 403],
+    ["manager:pool-a", true, 200]] as const) {
+    const f = await webhookFixture(async url => url.endsWith("/access_tokens") ? pollToken()
+      : Response.json({ id: 456, run_attempt: 2, event: "pull_request" }), undefined, "1234:" + grant, true);
+    seed(f.observe);
+    f.observe.run("UPDATE pools SET routing_backend = 'shared', fork_policy = 'require-approval' WHERE pool_id = 'pool-a'");
+    await f.post("workflow_job", jobPayload("queued", { labels: ["self-hosted", "linux", "x64", "magickites"] }));
+    await f.githubApp.processPending();
+    const editor = await sessionWithCsrf(f.send);
+    const headers = editor({}).headers;
+    const list = await (await f.send(heldPath, { headers })).json();
+    expect(list.jobs).toHaveLength(visible ? 1 : 0);
+    expect((await f.send(heldPath + "?pool=pool-a", { headers })).status).toBe(visible ? 200 : 403);
+    const body = { action: "approve", id: 123, receipt: 1, revision: 0, poolId: "pool-a" };
+    expect((await f.send(heldPath, editor(body, "POST", { "X-CSRF-Token": "" }))).status).toBe(401);
+    expect((await f.send(heldPath, editor(body))).status).toBe(status);
+  }
+});
+
+test("GitHub policy enriches a polled attempt once and reuses the evidence for sibling jobs", async () => {
+  let checks = 0;
+  const f = await webhookFixture(async url => {
+    if (url.endsWith("/access_tokens")) return pollToken();
+    if (url.endsWith("/collaborators/octo")) {
+      checks++;
+      return new Response(null, { status: 204 });
+    }
+    if (url.endsWith("/attempts/2")) return Response.json(pollRun);
+    if (url.includes("/runs?")) return Response.json({ workflow_runs: url.includes("status=queued") ? [pollRun] : [] });
+    const job = { ...pollJob, labels: ["self-hosted", "linux", "x64", "magickites"] };
+    return Response.json({ jobs: [job, { ...job, id: 124 }] });
+  });
+  seed(f.observe);
+  f.observe.run("UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'");
+  await renewFor(f, 60);
+  await f.githubApp.processPending();
+  expect(f.observe.query("SELECT state FROM dispatch_queue").all()).toEqual([{ state: "waiting" }, { state: "waiting" }]);
+  await renewFor(f, 60);
+  await f.githubApp.processPending();
+  expect(checks).toBe(1);
 });

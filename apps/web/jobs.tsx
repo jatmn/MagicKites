@@ -2,6 +2,7 @@ import { QueryObserver } from "@tanstack/react-query";
 import { useMemo, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { shellLabels } from "./dashboard-labels.ts";
+import { GitHubHolds } from "./github-holds.tsx";
 import { JobHistory, jobHistoryHref } from "./job-history.tsx";
 import { BuildView, type RunnerLookup } from "./build-view.tsx";
 import { buildHref, dashboardHref, type BuildRef, type DashboardRoute } from "./dashboard-navigation.ts";
@@ -942,6 +943,9 @@ export function createJobs(
         <a href={jobHistoryHref(new URLSearchParams(selectedPoolId ? { pool: selectedPoolId } : {}))}>Job history →</a>
       </div>
       {lastStatus && <p className="muted" role="status">{lastStatus}</p>}
+      {currentSession && (lastData?.githubPolicy || lastStatus) && <GitHubHolds
+        key={JSON.stringify([currentSession.githubUserId, currentSession.pools, selectedPoolId])}
+        session={currentSession} poolId={selectedPoolId} />}
       {lastData ? <JobsPanel
         data={lastData}
         session={currentSession}

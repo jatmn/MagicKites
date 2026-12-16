@@ -78,17 +78,55 @@ label within GitHub’s 100-label limit. The manager withholds ambiguous
 registrations, including a strict job that another known queued job could
 take. GitHub matches any workflow asking for a subset of the offered labels,
 so an unlabelled workflow arriving later can still interfere. Restrict these
-runners to trusted repositories and workflows. Pending the
-[contributor policy](https://github.com/jatmn/MagicKites/issues/227),
-only private repositories with confirmed `push`, `schedule` or
-`workflow_dispatch` triggers are eligible. Unknown or stale jobs stay held.
+runners to trusted repositories and workflows.
+
+### Fork policy and approvals
+
+In **Settings → GitHub App**, explicitly enable each repository. New
+repositories start disabled, including public ones. A change in visibility
+disables the repository and clears its override. Use **Pool routing → Fork
+policy** to choose a policy for a GitHub or shared pool. A repository override
+takes precedence over the pool setting. With both unset, private repositories
+use **Contributors only** and public repositories use **Block forks**.
+
+| Policy | Who can run |
+| --- | --- |
+| Block forks | Only jobs with a known base-repository head. An unknown PR head stays blocked. |
+| Contributors only | A verified owner, member or collaborator, including a qualifying comment author on a fork PR. |
+| Require approval | A verified contributor on a known base-repository job runs directly. Other jobs need a decision. |
+| Allow all | Any job with complete run metadata, subject to the ordinary queue and GitHub checks. |
+
+Self-hosted runners can execute untrusted code. Read GitHub’s [secure use
+guidance](https://docs.github.com/en/actions/reference/security/secure-use)
+before enabling public repositories. Keep GitHub's own fork approvals enabled.
+
+The manager looks up the [workflow run attempt](https://docs.github.com/en/rest/actions/workflow-runs)
+with Actions read access. For pull requests it uses the linked PR author and
+head repository. Grant the App **Pull requests → Read-only** so it can look up
+the author when the run includes only the PR number. If there is no unambiguous
+PR, the manager cannot establish the author's association. For comments and
+reviews it uses the author and association when supplied, or the original
+[run actor](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts)
+when GitHub omits the comment or review. A rerun does not promote the person
+who requested it to original author. For an identified actor without an
+association, the manager checks [repository collaborator status](https://docs.github.com/en/rest/collaborators/collaborators)
+with Metadata read access. Only a positive result counts. Missing or unavailable
+evidence counts as a non-contributor. Push, schedule and manual dispatch events
+on the repository count as base jobs.
+
+Open **Jobs → Held GitHub jobs** to inspect the reason and follow the job link
+before deciding. A manager or admin for the matching pool can approve or reject
+a pending job when writes are enabled. The manager records the account ID and
+time. An approval applies only to that job and pool. Rejection permanently
+denies the job a MagicKites runner. GitHub's own waiting state cannot be
+overridden here. The job must first reach GitHub's queued state.
 
 ### When a queued workflow blocks a runner
 
 GitHub chooses the job for each registration. A queued `pull_request` job
 can take a runner whose labels satisfy all of its requirements, even when
-the manager intended it for a push. Until the contributor policy is available,
-the manager withholds those registrations in the same repository. A job
+the manager intended it for a push. The manager withholds those
+registrations while an overlapping job is held in the same repository. A job
 asking only for `self-hosted` can therefore idle every matching GitHub
 runner until that job leaves the queue. The manager does not cancel it.
 Other repositories, disjoint label sets and eligible Buildkite jobs can
