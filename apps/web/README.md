@@ -2,6 +2,10 @@
 
 The dashboard opens on **Fleet**, which summarizes running resources and open alerts. Use the section links for **Pools**, **Jobs**, **New pool**, **Activity**, **Analytics**, **Costs**, **Savings**, **Releases**, and **Settings**. Each section can be bookmarked, and each pool has a detail link in **Pools**.
 
+On a pool detail page, choose a runner state to filter the runner table or a job count to open that pool in **Jobs**. Starting jobs are part of the waiting count. The oldest wait is live. Median and 95th percentile waits cover completed jobs for the selected hour, day, week or 30 days. Follow either wait to open **Analytics** with the same pool and period.
+
+The activity bars average complete runner observations. A runner shutting down while finishing a job counts once in the shutdown segment. The line reconstructs the highest number of jobs waiting at once in each interval from recorded queue and start times. It excludes unfinished jobs and can understate earlier peaks while work is in progress. Gaps indicate missing evidence. Scaling markers link to **Activity**.
+
 An installation Admin can create a pool from **New pool**, including on a new installation with no pools. Creation saves the pool's runner setup and **Maximum runners**, and scaling settings if chosen. Without scaling settings, no runners start: open the pool's details and choose **Settings** to save them, or use **Open Settings** on the pool's scaling warning. The pool card also warns, with the same action, when **Maximum runners right now** holds it below what its scaling settings ask for. From **Settings**, open a pool directly and choose **Scaling**, **Schedule** or **Capacity**. Each section shows its save result next to its Save button.
 
 The **Runner details** dialog offers authorized users **Pause runner**, **Resume runner**, **Replace runner**, and **Shut down runner** for the selected runner. The panel shows Bunny-write and safety-check gates and tracks the action after submission. The Activity panel also shows runner actions after the dialog closes.

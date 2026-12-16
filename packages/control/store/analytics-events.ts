@@ -5,7 +5,7 @@ import { analyticFilter, releaseValue, sizeValue, type AnalyticsSelection } from
 export const analyticsEventLimit = 60;
 
 export function buildAnalyticsEventsQuery(
-  selection: AnalyticsSelection, from: number, to: number, id: string | null = null,
+  selection: AnalyticsSelection, from: number, to: number, id: string | null = null, scaleOnly = false,
 ): BatchStatement {
   const operationScope = analyticFilter(selection, {
     pool: "o.pool_id", runner: "r.runner_id", size: sizeValue,
@@ -44,6 +44,7 @@ export function buildAnalyticsEventsQuery(
       FROM pod_evictions AS eviction WHERE eviction.occurred_at >= $from AND eviction.occurred_at < $to
         AND ${evictionScope.sql}
     ) SELECT * FROM events WHERE kind IS NOT NULL AND ($id IS NULL OR id = $id)
+      ${scaleOnly ? "AND action = 'scale'" : ""}
       ORDER BY at DESC, id LIMIT $limit`,
     args: { ...operationScope.args, ...releaseScope.args, ...powerScope.args, ...evictionScope.args, $from: from, $to: to, $id: id, $limit: id ? 1 : analyticsEventLimit + 1 },
   };

@@ -17,7 +17,7 @@ import {
   mergeChartReports, selectEventPanelIndex,
 } from "./analytics-model.ts";
 import {
-  analyticsEventHref, analyticsTabs, dashboardHref, type AnalyticsTab,
+  analyticsEventHref, analyticsTabs, dashboardHref, type AnalyticsTab, type FleetPeriod,
 } from "./dashboard-navigation.ts";
 import {
   collectFleetAttentionItems, formatDashCount, summarizeFleetHealth, useAlertsSnapshot,
@@ -883,13 +883,15 @@ export function OverviewNeedsAttention({ fleet, summary }: {
 
 /** History and monthly cost use the same authorized analytics and CSV contract. */
 export function AnalyticsDashboard({
-  pools, active, billing, canSeeCost, tab: controlledTab, onSelectTab, fleet, queueSummaries,
+  pools, active, billing, canSeeCost, tab: controlledTab, onSelectTab, fleet, queueSummaries, initialPool, initialPeriod,
 }: {
   pools: readonly PoolChoice[];
   active: boolean;
   billing?: { from: number; to: number; pool: string; live?: boolean };
   canSeeCost: boolean;
   tab?: AnalyticsTab;
+  initialPool?: string;
+  initialPeriod?: FleetPeriod;
   onSelectTab?: (tab: AnalyticsTab) => void;
   fleet?: FleetResponse | null;
   queueSummaries?: readonly PoolQueueSummaryView[];
@@ -899,11 +901,11 @@ export function AnalyticsDashboard({
   const [internalTab, setInternalTab] = useState<AnalyticsTab>("overview");
   const [customMetric, setCustomMetric] = useState<AnalyticsMetric>(billing ? "cost" : "runners");
   const [group, setGroup] = useState<AnalyticsDimension>("fleet");
-  const [range, setRange] = useState<keyof typeof ranges>("24h");
+  const [range, setRange] = useState<keyof typeof ranges>(initialPeriod ?? "24h");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [custom, setCustom] = useState<{ from: number; to: number }>();
-  const [filters, setFilters] = useState<AnalyticsFilters>({});
+  const [filters, setFilters] = useState<AnalyticsFilters>(initialPool ? { pool: initialPool } : {});
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [fullRange, setFullRange] = useState(false);
   const [compare, setCompare] = useState(false);
@@ -1467,6 +1469,8 @@ export function createHistory(container: HTMLElement, options?: CreateHistoryOpt
   let active = false;
   let canSeeCost = false;
   let tab: AnalyticsTab = "overview";
+  let initialPool: string | undefined;
+  let initialPeriod: FleetPeriod | undefined;
   let fleet: FleetResponse | null = null;
 
   function selectTab(next: AnalyticsTab) {
@@ -1484,6 +1488,7 @@ export function createHistory(container: HTMLElement, options?: CreateHistoryOpt
     if (!pools) return;
     root.render(<AnalyticsDashboard
       key={generation}
+      initialPool={initialPool} initialPeriod={initialPeriod}
       pools={pools}
       active={active}
       canSeeCost={canSeeCost}
@@ -1500,8 +1505,12 @@ export function createHistory(container: HTMLElement, options?: CreateHistoryOpt
       container.hidden = false;
       render();
     },
-    setTab(next: AnalyticsTab) {
-      if (tab === next) return;
+    setTab(next: AnalyticsTab, poolId?: string, period?: FleetPeriod) {
+      if (poolId && (!active || poolId !== initialPool || period !== initialPeriod)) {
+        initialPool = poolId;
+        initialPeriod = period;
+        generation++;
+      } else if (tab === next) return;
       tab = next;
       render();
     },
@@ -1524,6 +1533,7 @@ export function createHistory(container: HTMLElement, options?: CreateHistoryOpt
       pools = null;
       fleet = null;
       tab = "overview";
+      initialPool = initialPeriod = undefined;
       queueSummaries = undefined;
       container.hidden = true;
       root.render(null);

@@ -4,8 +4,11 @@ import { defaultPodResourceCeiling } from "../../packages/control/store/runner-r
 import { describeActivity, safeAlertLink } from "./activity-model.ts";
 import { dashboardHref, parseDashboardRoute, resolveGoShortcut } from "./dashboard-navigation.ts";
 import { PoolDirectory } from "./dashboard-pages.tsx";
-import type { ContainerRow, Pool } from "./fleet-model.ts";
-import { PoolsPanel } from "./fleet-view.tsx";
+import { createFleetRoutes } from "../manager/fleet/routes.ts";
+import { containerRows, matchesQuickStatus, type ContainerRow, type FleetResponse, type Pool, type PoolState } from "./fleet-model.ts";
+import { PoolOverview, poolOverviewPath, runnerSegments } from "./pool-overview.tsx";
+import { queries } from "./queries.ts";
+import { initialRunnerTableState, PoolsPanel, RunnerTable } from "./fleet-view.tsx";
 import { DrilldownKpis, OverviewStatusHeader, summarizeLiveQueue } from "./history.tsx";
 import type { JobsResponse, JobsSession, PoolQueueSummaryView, RunningJobView } from "./jobs-model.ts";
 import { JobsPanel, readReorderResponse } from "./jobs.tsx";
@@ -428,4 +431,83 @@ test("readReorderResponse reads the response body once and maps known server err
     newPosition: 1,
     fallbackUsed: true,
   });
+});
+
+test("pool detail matches live Jobs, Fleet counts and filters, including paused runners finishing work", async () => {
+  const agents = ["busy", "idle", "paused", "offline"].map((name, i) => ({
+    name, id: name, podId: name, region: "DE", managed: true, job: null,
+    activity: i === 0 ? "busy" as const : "idle" as const, paused: i === 0 || i === 2,
+    connection: i === 3 ? "offline" as const : "connected" as const,
+  }));
+  const route = createFleetRoutes({
+    authorize: async () => ({ githubUserId: 100, pools: ["pool-a"] }),
+    readTargetLimit: async () => null,
+    readPools: async () => [{
+      id: "pool-a", name: "Linux", revision: 1, queue: "ci-linux", region: "DE", lastObservedAt: null,
+      inFlight: 5, queueAgents: agents, current: { agentsReadable: true, runners: [
+        ...agents.slice(0, 3).map(agent => ({
+          id: agent.id, name: agent.name, state: "ready" as const, release: "", digest: null,
+          pods: [{
+            id: agent.id, region: "DE", firstSeenAt: null, status: "running", agent, containers: [],
+            cpuCores: null, cpuLimitCores: null, ramBytes: null, ramLimitBytes: null,
+            ephemeralBytes: null, ephemeralLimitBytes: null, egressBytesPerSecond: null,
+          }],
+        })),
+        { id: "start", name: "start", state: "creating", release: "", digest: null, pods: [] },
+        { id: "stop", name: "stop", state: "deleting", release: "", digest: null, pods: [] },
+      ] },
+    }],
+  });
+  const pool = ((await (await route(new Request("https://example.invalid/v1/fleet"))).json()) as FleetResponse).pools[0]!;
+  const jobs = { ...sampleJobsResponse, waiting: [
+    ...sampleJobsResponse.waiting, { ...sampleJobsResponse.waiting[0]!, poolId: "other" },
+  ] };
+  const key = ["pool-overview", poolOverviewPath(pool.id, "7d")];
+  queries.setQueryData(key, { current: [], events: [], queueWaitP50Seconds: 0, queueWaitP95Seconds: 65 });
+  try {
+    const html = renderToStaticMarkup(<PoolOverview pool={pool} jobs={jobs} period="7d" />);
+    const counts = { connected: 3, busy: 1, idle: 1, paused: 2, starting: 1, draining: 1 };
+    for (const state of Object.keys(counts) as PoolState[]) {
+      expect(html).toMatch(new RegExp(`data-state="${state}"[^>]*><span>[^<]+</span><strong>${counts[state]}</strong>`));
+      expect(containerRows([pool]).filter(row => matchesQuickStatus(row, `pool-${state}`))).toHaveLength(counts[state]);
+    }
+    const unavailable = { ...pool, runners: null, lastKnownRunners: pool.runners ?? [], lastObservedAt: Date.now() };
+    const staleRows = containerRows([unavailable]);
+    expect(staleRows).toHaveLength(5);
+    expect(staleRows.some(row => matchesQuickStatus(row, "pool-busy"))).toBe(false);
+    const filtered = renderToStaticMarkup(<RunnerTable pools={[unavailable]} rows={staleRows} completeCoverage={false}
+      open={() => {}} onChange={() => {}} state={{ ...initialRunnerTableState,
+        filter: { ...initialRunnerTableState.filter, quickStatus: "pool-paused" } }} />);
+    expect(filtered).toContain("Matching agents without a runner row");
+    expect(filtered).toContain("<strong>paused</strong>");
+    expect(filtered).not.toContain("<strong>idle</strong>");
+    expect(runnerSegments(pool)).toEqual({ busy: 1, idle: 1, paused: 1, starting: 1, draining: 1, unknown: 0 });
+    expect(html).toContain('href="#/jobs?pool=pool-a"><span>Running</span><strong>1');
+    expect(html).toContain('href="#/jobs?pool=pool-a"><span>Waiting</span><strong>2');
+    expect(html).toContain('href="#/jobs?pool=pool-a"><span>Starting</span><strong>1');
+    expect(html).toContain('data-alert="true"><span>Oldest now</span><strong>7 min</strong><small>Alert at 5 min');
+    expect(html).toContain('href="#/analytics/jobs?pool=pool-a&amp;period=7d"><span>Median</span><strong>0 s');
+    expect(html).toContain('95th percentile</span><strong>1 min 5 s');
+    expect(html).toContain("No complete runner observations");
+    expect(html).not.toContain("—");
+    const missing = renderToStaticMarkup(<PoolOverview pool={{ ...pool, runners: null, queueAgents: null, counts: null }}
+      jobs={{ ...jobs, queueReadable: false }} period="24h" />);
+    expect(missing).toContain("Pool not reporting");
+    expect(missing).toContain("Queue unavailable");
+    expect(missing).toContain("Loading analytics");
+    expect(missing).not.toContain("1 min 5 s");
+    expect(missing).not.toContain("—");
+    const empty = renderToStaticMarkup(<PoolOverview pool={pool} jobs={{ ...jobs, waiting: [],
+      pools: [{ ...samplePoolSummary, queueDepth: 0, oldestWaitSeconds: null, waitThresholdExceeded: false }] }} period="7d" />);
+    expect(empty).toContain("No jobs waiting");
+    expect(empty).toContain("Waiting</span><strong>0");
+    expect(empty).not.toContain("Alert at");
+    for (const period of ["1h", "24h", "7d", "30d"] as const) {
+      const link = { section: "history", tab: "jobs", poolId: "a&b", period } as const;
+      expect(parseDashboardRoute(dashboardHref(link))).toEqual(link);
+      expect(poolOverviewPath(link.poolId, period)).toBe(`/v1/analytics?poolOverview=1&pool=a%26b&range=${period}`);
+    }
+  } finally {
+    queries.removeQueries({ queryKey: key });
+  }
 });

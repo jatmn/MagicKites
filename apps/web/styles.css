@@ -2069,3 +2069,37 @@ a.meta-pill:hover { text-decoration: underline; color: var(--accent); }
   font-weight: 500;
   color: var(--muted);
 }
+
+.pool-overview { display: grid; gap: var(--space-4); padding: 0 var(--panel-space) var(--panel-space); }
+.pool-overview section { min-width: 0; }
+.pool-overview h3 { font-size: var(--text-base); margin: 0; }
+.pool-overview p { font-size: var(--text-xs); color: var(--muted); margin: var(--space-1) 0 0; }
+.pool-live { display: grid; gap: var(--space-4); grid-template-columns: repeat(auto-fit, minmax(min(100%, 23rem), 1fr)); }
+.pool-tiles { display: grid; gap: var(--space-2); grid-template-columns: repeat(6, minmax(0, 1fr)); margin-top: var(--space-2); }
+.pool-live .pool-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.pool-overview .pool-tile {
+  display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; text-align: left;
+  min-width: 0; padding: .65rem .75rem; gap: .15rem; white-space: normal; overflow-wrap: anywhere;
+  border: 1px solid var(--border); border-radius: .6rem; background: var(--paper); color: var(--ink);
+  text-decoration: none; font-size: var(--text-sm); font-weight: 500; font-variant-numeric: tabular-nums;
+}
+.pool-overview .pool-tile:hover { background: var(--surface); border-color: var(--field-border); }
+.pool-overview .pool-tile[data-alert] { color: var(--error); background: var(--error-soft); border-color: currentColor; }
+.pool-tile strong { font-size: var(--text-kpi); line-height: 1.25; }
+.pool-tile small { font-size: var(--text-xs); }
+.pool-overview [data-state="busy"] { --segment: var(--analytics-series-1); }
+.pool-overview [data-state="idle"] { --segment: var(--analytics-series-2); }
+.pool-overview [data-state="paused"] { --segment: var(--analytics-series-3); }
+.pool-overview [data-state="starting"] { --segment: var(--analytics-series-4); }
+.pool-overview [data-state="draining"] { --segment: var(--analytics-series-5); }
+.pool-tile[data-state]:not([data-state="connected"]) span::before {
+  content: ""; display: inline-block; width: .55rem; height: .55rem; margin-inline-end: .35rem;
+  border-radius: 50%; background: var(--segment);
+}
+.pool-stack { display: flex; gap: 2px; height: .55rem; margin-top: .5rem; border-radius: 1rem; overflow: hidden; }
+.pool-stack span { background: var(--segment, var(--quiet-border)); }
+@media (max-width: 58rem) {
+  .pool-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .pool-overview .pool-tile { padding: .5rem; }
+  .pool-tile strong { font-size: var(--text-lg); }
+}

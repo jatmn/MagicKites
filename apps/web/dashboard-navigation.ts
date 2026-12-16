@@ -51,7 +51,7 @@ export type DashboardRoute =
   | { section: "activity"; event?: ActivityLink }
   | { section: "pools"; poolId?: string; period?: FleetPeriod }
   | { section: "usage"; tab?: UsageTab }
-  | { section: "history"; tab?: AnalyticsTab };
+  | { section: "history"; tab?: AnalyticsTab; poolId?: string; period?: FleetPeriod };
 
 type ActivityLink = Pick<AnalyticsEvent, "at" | "id">;
 
@@ -93,10 +93,16 @@ export function parseDashboardRoute(fragment: string): DashboardRoute {
   const section = dashboardSections.find(({ id }) => fragment === `#/${id}`);
   if (section) return { section: section.id };
   if (fragment === "#/analytics") return { section: "history" };
-  const analyticsTab = /^#\/(?:analytics|history)\/([a-z-]+)$/.exec(fragment);
+  const analyticsTab = /^#\/(?:analytics|history)\/([a-z-]+)$/.exec(baseFragment);
   if (analyticsTab) {
     const tab = analyticsTabs.find(({ id }) => id === analyticsTab[1]);
-    if (tab) return { section: "history", tab: tab.id };
+    if (tab) {
+      const poolId = queryParams?.get("pool");
+      if (poolId && /^[^/\\,*:\s\x00-\x1f\x7f]{1,128}$/.test(poolId) && poolId !== "." && poolId !== "..") {
+        return { section: "history", tab: tab.id, poolId, period: period ?? "24h" };
+      }
+      return { section: "history", tab: tab.id };
+    }
   }
   const usageTab = /^#\/usage\/([a-z-]+)$/.exec(fragment);
   if (usageTab) {
@@ -122,7 +128,10 @@ export function dashboardHref(route: DashboardRoute): string {
   if (route.section === "jobs" && route.poolId) return `#/jobs?${new URLSearchParams({ pool: route.poolId })}`;
   if (route.section === "activity" && route.event) return analyticsEventHref(route.event);
   if (route.section === "usage" && route.tab !== undefined) return `#/usage/${route.tab}`;
-  if (route.section === "history" && route.tab !== undefined) return `#/analytics/${route.tab}`;
+  if (route.section === "history" && route.tab !== undefined) {
+    const query = route.poolId ? `?${new URLSearchParams({ pool: route.poolId, period: route.period ?? "24h" })}` : "";
+    return `#/analytics/${route.tab}${query}`;
+  }
   if (route.section === "fleet") {
     return route.period && route.period !== "24h" ? `#/fleet?period=${route.period}` : "#/fleet";
   }

@@ -176,3 +176,8 @@ export interface AnalyticsSummary extends Partial<AnalyticsSummaryKpis> {
   moreContainers?: boolean;
   lifetimeCounts?: number[];
 }
+
+export interface PoolAnalyticsOverview extends AnalyticsResponse {
+  queueWaitP50Seconds: number | null;
+  queueWaitP95Seconds: number | null;
+}

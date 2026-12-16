@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { analyticsSeriesLimit } from "../../../packages/control/store/analytics.ts";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
 import type { BatchRunner, BatchStatement } from "../../../packages/control/store/batch.ts";
-import type { AnalyticsDashboardResponse, AnalyticsResponse, AnalyticsSummary } from "../../../packages/metrics/analytics.ts";
+import type { AnalyticsDashboardResponse, AnalyticsResponse, AnalyticsSummary, PoolAnalyticsOverview } from "../../../packages/metrics/analytics.ts";
 import { combineGrants, GitHubGrants } from "../auth/grants.ts";
 import type { PoolSnapshot } from "../fleet/routes.ts";
 import { AnalyticsLive } from "./analytics-live.ts";
@@ -761,5 +761,73 @@ test("analytics groups and filters by recorded runner size_label and preserves h
     const stdFailed = await report(await read(`metric=failed&size=${encodeURIComponent("Standard · 2 vCPU / 8 GiB")}&from=${from}&to=${to}`));
     const stdFailedTotal = stdFailed.current.flatMap((s) => s.points).reduce((acc, p) => acc + (p.value ?? 0), 0);
     expect(stdFailedTotal).toBe(1);
+  });
+});
+
+test("pool overview reuses scoped summary waits, preserves missing data and sweeps recorded queue spans", async () => {
+  await withStore(async (db, read, store) => {
+    const query = "poolOverview=1&range=1h&pool=a";
+    expect((await read("poolOverview=1&range=1h")).status).toBe(400);
+    expect((await read("poolOverview=1&range=1h&pool=b")).status).toBe(404);
+    expect((await read(query + "&runner=b")).status).toBe(400);
+    const empty = await (await read(query)).json() as PoolAnalyticsOverview;
+    expect(empty.queueWaitP50Seconds).toBeNull();
+    expect(empty.current.every(series => series.points.every(point => point.value === null))).toBe(true);
+
+    const from = now - hour;
+    const job = (id: string, start: number, end: number, pool = "a") =>
+      db.run(`INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, runnable_at, started_at, finished_at, outcome)
+        VALUES (?, ?, ?, 'DE', ?, ?, ?, 'passed')`, [id, pool, pool, from + start * minute, from + end * minute, from + end * minute + 1000]);
+    job("before", -6, -1);
+    job("overlap", -4, 11);
+    job("first", 1, 3);
+    job("next", 3, 4);
+    job("zero", 16, 16);
+    job("hidden", 0, 30, "b");
+    job("future", 42, 61);
+    for (const pool of ["a", "b"]) {
+      db.run(`INSERT INTO operations (id, pool_id, request_key, request_hash, expected_revision, kind,
+        affects_capacity, target_json, initiator_type, initiator_id, reason, policy_revision, phase, next_at, deadline)
+        VALUES (?, ?, 'key', 'hash', 0, 'scale', 1, '{}', 'system', 'test', 'test', 0, 'inspect', 1, 2)`, [pool, pool]);
+      db.run("INSERT INTO operation_events VALUES (?, 1, ?, 'system', 'test', NULL, 'inspect', NULL)", [pool, from + 500]);
+    }
+    db.run(`INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, runnable_at, started_at, finished_at, outcome)
+      VALUES ('unknown','a','a','DE',NULL,?,?, 'passed')`, [from + 25 * minute, from + 26 * minute]);
+    for (const [i, state, activity] of [[0, "ready", "paused"], [1, "draining", "busy"], [2, "starting", null], [3, "ready", null]] as const) {
+      const slot = from + i * 5 * minute;
+      db.run("INSERT INTO analytics_samples (pool_id, slot, observed_at, region, runners_json) VALUES ('a', ?, ?, 'DE', ?)",
+        [slot, slot + 1, JSON.stringify([{ runnerId: "a", state, activity }])]);
+    }
+    let batches = 0;
+    const response = await readAnalytics({ runBatch: async (batch) => {
+      batches++;
+      return store.runBatch(batch);
+    } }, new GitHubGrants("1:read-only:*").summarize(1)!, new URLSearchParams(query), now);
+    expect(batches).toBe(1);
+    const data = await response.json() as PoolAnalyticsOverview;
+    const values = (id: string) => data.current.find(series => series.id === id)!.points.map(p => p.value);
+    expect(values("waiting")).toEqual([2, 1, 1, 0, null, null, null, null, null, null, null, null]);
+    expect(values("paused").slice(0, 5)).toEqual([1, 0, 0, null, null]);
+    expect(data.events).toEqual([{ id: "op:a:1", at: from + 500, kind: "scale", action: "scale", outcome: null, poolId: "a" }]);
+    expect(values("busy")[1]).toBe(0);
+    expect(values("draining")[1]).toBe(1);
+    expect(values("starting")[2]).toBe(1);
+    for (const range of ["1h", "24h", "7d", "30d"]) {
+      const result = await (await read(`poolOverview=1&range=${range}&pool=a`)).json() as PoolAnalyticsOverview;
+      const summary = await (await read(`summary=1&range=${range}&pool=a`)).json() as AnalyticsSummary;
+      expect(result.queueWaitP50Seconds).toBe(summary.queueWaitP50Seconds ?? null);
+      expect(result.queueWaitP95Seconds).toBe(summary.queueWaitP95Seconds ?? null);
+      expect(result.current.every(s => s.points.length === Math.ceil((result.to - result.from) / result.width))).toBe(true);
+      expect(result.current.find(s => s.id === "waiting")!.points.some(p => p.value === 2)).toBe(true);
+    }
+    // The rolling period ends at the last whole minute. A job which was
+    // waiting then and has since finished contributes up to that boundary.
+    db.run(`INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, runnable_at, started_at, finished_at, outcome)
+      VALUES ('crosses-end', 'a', 'a', 'DE', ?, ?, ?, 'passed')`, [now - minute, now + 5000, now + 8000]);
+    const recent = await readAnalytics(store, new GitHubGrants("1:read-only:a").summarize(1)!,
+      new URLSearchParams(query), now + 10_000);
+    const clipped = await recent.json() as PoolAnalyticsOverview;
+    expect(clipped.to).toBe(now);
+    expect(clipped.current.find(s => s.id === "waiting")!.points.at(-1)?.value).toBe(1);
   });
 });

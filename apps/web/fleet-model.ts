@@ -467,7 +467,11 @@ export function metricFraction(value: number | null, limit: number | null): numb
   return Math.min(1, value / limit);
 }
 
-export type QuickStatusFilter = "" | "busy" | "idle" | "draining" | "attention";
+export const poolStateLabels = {
+  connected: "Connected", busy: "Busy", idle: "Idle", paused: "Paused", starting: "Starting", draining: "Shutting down",
+} as const;
+export type PoolState = keyof typeof poolStateLabels;
+export type QuickStatusFilter = "" | "busy" | "idle" | "draining" | "attention" | `pool-${PoolState}`;
 
 export interface Filters {
   worker: string;
@@ -693,7 +697,25 @@ export function rowNeedsAttention(row: ContainerRow): boolean {
     rowHealthBadges(row).length > 0;
 }
 
+export function matchesPoolAgent(agent: Pod["agent"], quickStatus: QuickStatusFilter): boolean {
+  if (!agent || agent === "unknown" || agent.connection !== "connected") return false;
+  switch (quickStatus) {
+    case "pool-connected": return true;
+    case "pool-busy": return agent.activity === "busy" || !!agent.job;
+    case "pool-idle": return agent.activity === "idle" && agent.paused === false;
+    case "pool-paused": return agent.paused === true;
+    default: return false;
+  }
+}
+
 export function matchesQuickStatus(row: ContainerRow, quickStatus: QuickStatusFilter | undefined): boolean {
+  // Lifecycle text can describe a stale observation. Pool tiles only count live readings.
+  if (quickStatus?.startsWith("pool-")) {
+    if (row.pool.runners === null) return false;
+    if (quickStatus === "pool-starting") return row.runner.state === "creating" || row.runner.state === "starting";
+    if (quickStatus === "pool-draining") return row.runner.state === "draining" || row.runner.state === "deleting";
+    return matchesPoolAgent(row.pod.agent, quickStatus);
+  }
   switch (quickStatus) {
     case "busy": return row.state === "Running job";
     case "idle": return row.state === "Idle";

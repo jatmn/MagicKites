@@ -1,12 +1,12 @@
 import {
   analyticsDimensions, analyticsMetrics, type AnalyticsDashboardResponse, type AnalyticsFilter, type AnalyticsMetric,
-  type AnalyticsResponse, type AnalyticsSeries, type AnalyticsSummary,
+  type AnalyticsResponse, type AnalyticsSeries, type AnalyticsSummary, type PoolAnalyticsOverview,
 } from "../../../packages/metrics/analytics.ts";
 import { bucketStart, isTimestamp, planMetricsReads, selectMetricsRange, type MetricsRange, type MetricsRangeRequest } from "../../../packages/metrics/ranges.ts";
 import { analyticsEventLimit, buildAnalyticsEventsQuery, parseAnalyticsEventRows, readAnalyticsEvents } from "../../../packages/control/store/analytics-events.ts";
 import {
   analyticsSeriesLimit, buildAnalyticsChoicesQueries, buildAnalyticsSpendQuery, buildAnalyticsSummaryQueries,
-  buildAnalyticsValueQuery, parseAnalyticsChoicesRows, parseAnalyticsSummaryKpis, parseAnalyticsValueRows,
+  buildAnalyticsValueQuery, buildPoolStateQuery, buildPoolWaitingQuery, parseAnalyticsChoicesRows, parseAnalyticsSummaryKpis, parseAnalyticsValueRows,
   planCoalescedAnalyticsQueries, readAnalyticsChoices, readAnalyticsContainerTimes, TooManyAnalyticsSeries,
   type AnalyticsMetricRequest, type AnalyticsRange, type AnalyticsValue,
 } from "../../../packages/control/store/analytics.ts";
@@ -116,6 +116,36 @@ async function summary(
   };
 }
 
+async function poolOverview(store: BatchRunner, selection: AnalyticsSelection, interval: MetricsRange, now: number) {
+  const width = Math.max(fiveMinutes, interval.bucketMilliseconds);
+  const range = { ...interval, now, native: false, bucketMilliseconds: width };
+  const { from, to } = range;
+  // The first summary statement is the same completed-job population and exact
+  // percentiles as Analytics. Skip pricing, registration and telemetry scans.
+  const [jobs, states, waiting, actions] = await store.runBatch([
+    buildAnalyticsSummaryQueries(selection, from, to)[0]!,
+    buildPoolStateQuery(selection, range),
+    buildPoolWaitingQuery(selection, range),
+    buildAnalyticsEventsQuery(selection, from, to, null, true),
+  ]);
+  const { queueWaitP50Seconds, queueWaitP95Seconds } = parseAnalyticsSummaryKpis([jobs!]);
+  const labels = new Map([
+    ["busy", "Busy"], ["idle", "Idle"], ["paused", "Paused"], ["starting", "Starting"],
+    ["draining", "Shutting down"], ["waiting", "Waiting jobs (peak)"],
+  ]);
+  const current = [...labels].map(([id, label]) => {
+    const rows = id === "waiting" ? waiting! : states!;
+    const values = rows.map(row => ({ id, at: Number(row.at), value: Number(row[id]), samples: Number(row.samples ?? 1) }));
+    return mapSeries(values, range, labels, false)[0] ?? { id, label, points: [] };
+  });
+  const events = parseAnalyticsEventRows(actions!);
+  return reply({
+    from, to, width, current, previous: null, rateCardMissing: false, queueWaitP50Seconds, queueWaitP95Seconds,
+    events: events.slice(0, analyticsEventLimit),
+    moreEvents: events.length > analyticsEventLimit,
+  } satisfies PoolAnalyticsOverview);
+}
+
 export async function readAnalytics(store: BatchRunner, grant: GrantSummary, params: URLSearchParams, now: number, live?: AnalyticsLive): Promise<Response> {
   const selection: AnalyticsSelection = { pools: grant.pools, group: "fleet", filters: {} };
   for (const dimension of dimensions) {
@@ -179,6 +209,11 @@ export async function readAnalytics(store: BatchRunner, grant: GrantSummary, par
     return reply({ error: "invalid-range" }, 400);
   }
   const compare = params.get("compare") === "1";
+  if (params.get("poolOverview") === "1") {
+    if (!selection.filters.pool || Object.keys(selection.filters).length !== 1 || group !== "fleet" ||
+        compare || !["1h", "24h", "7d", "30d"].includes(preset)) return reply({ error: "invalid-pool-overview" }, 400);
+    return poolOverview(store, selection, interval, now);
+  }
   if (params.get("summary") === "1") return reply(await summary(store, selection, interval, now, canSeeCost, compare, live));
   if (params.get("containers") === "1") return reply(await readAnalyticsContainerTimes(store, selection, interval.from, interval.to));
 

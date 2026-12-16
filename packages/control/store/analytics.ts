@@ -1169,3 +1169,57 @@ export async function readPoolPeriodJobCounts(
   const [rows] = await store.runBatch([poolPeriodJobCountsStatement(poolIds, from, to)]);
   return parsePoolPeriodJobCounts(rows!);
 }
+
+/** Each runner contributes to exactly one segment. Lifecycle transitions take
+ * precedence over work (a shutting-down runner may still be finishing a job). */
+export function buildPoolStateQuery(selection: AnalyticsSelection, range: AnalyticsRange): BatchStatement {
+  const scope = analyticFilter(selection, samplesColumns);
+  const states = ["busy", "idle", "paused", "starting", "draining"];
+  return {
+    sql: `WITH observations AS (
+      SELECT a.slot, a.observed_at, s.value AS runner,
+        CASE WHEN (${runnerState}) IN ('creating', 'starting') THEN 'starting'
+          WHEN (${runnerState}) IN ('draining', 'deleting') THEN 'draining'
+          ELSE ${workload} END AS status
+      ${sampleRows}
+      WHERE a.slot >= $from / 300000 * 300000 AND a.slot < $to
+        AND a.observed_at >= $from AND a.observed_at < $to AND ${scope.sql}
+    ), counts AS (
+      SELECT slot, observed_at, ${states.map(state =>
+        `sum(CASE WHEN status = '${state}' THEN 1 ELSE 0 END) AS ${state}`).join(", ")}
+      FROM observations GROUP BY slot, observed_at HAVING count(runner) = count(status)
+    )
+    SELECT ${bucket("observed_at")} AS at, count(*) AS samples,
+      ${states.map(state => `avg(${state}) AS ${state}`).join(", ")}
+    FROM counts GROUP BY at ORDER BY at`,
+    args: { ...scope.args, ...rangeArgs(range) },
+  };
+}
+
+/** Sweep recorded [runnable, started) intervals plus one boundary per output
+ * bucket. Coalescing simultaneous arrivals and starts avoids a phantom peak.
+ * A gap is unknown unless a recorded job explicitly started immediately. */
+export function buildPoolWaitingQuery(selection: AnalyticsSelection, range: AnalyticsRange): BatchStatement {
+  const scope = analyticFilter(selection, jobColumns);
+  return {
+    sql: `WITH RECURSIVE boundaries(t) AS (
+      SELECT $from UNION ALL SELECT t + $width FROM boundaries WHERE t + $width < $to
+    ), waits AS (
+      SELECT max(a.runnable_at, $from) AS arrival, a.started_at AS departure,
+        a.runnable_at = a.started_at AS immediate
+      FROM analytics_jobs AS a JOIN runners AS r USING (runner_id)
+      WHERE a.finished_at >= $from AND a.finished_at <= $now AND ${scope.sql}
+        AND a.runnable_at < $to AND a.started_at >= $from
+    ), changes(t, delta, immediate) AS (
+      SELECT arrival, 1, immediate FROM waits
+      UNION ALL SELECT departure, -1, 0 FROM waits WHERE departure < $to
+      UNION ALL SELECT t, 0, 0 FROM boundaries
+    ), depth AS (
+      SELECT t, sum(sum(delta)) OVER (ORDER BY t) AS waiting, max(immediate) AS immediate
+      FROM changes GROUP BY t
+    )
+    SELECT ${bucket("t")} AS at, max(waiting) AS waiting FROM depth
+    GROUP BY at HAVING max(waiting) > 0 OR max(immediate) = 1 ORDER BY at`,
+    args: { ...scope.args, ...rangeArgs(range), $now: range.now },
+  };
+}
