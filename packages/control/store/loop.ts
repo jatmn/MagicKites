@@ -20,6 +20,8 @@ export interface LoopRunner {
   state: string;
   /** The image digest the runner was created from. */
   releaseDigest: string;
+  telemetryUrl?: string | null;
+  legacyTelemetry?: boolean;
   releaseVersion: string | null;
   sizeLabel: string | null;
   /** Number of runner containers inside each pod of this app (1 for single-runner apps). */
@@ -139,6 +141,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
     {
       sql: `SELECT runners.pool_id AS poolId, runners.runner_id AS runnerId, runners.planned_name AS plannedName, app_id AS appId, state,
           release_digest AS releaseDigest, release_version AS releaseVersion, registration_timeout AS registrationTimeout,
+          telemetry_url AS telemetryUrl, telemetry_url IS NULL AND telemetry_token_hash IS NOT NULL AS legacyTelemetry,
           power_drain_retry_at AS powerDrainRetryAt, size_label AS sizeLabel, resource_limits_json AS resourceLimitsJson,
           state = 'starting' AND EXISTS (
             SELECT 1 FROM operations o WHERE o.id = substr(runners.create_request_key, 1, instr(runners.create_request_key, ':') - 1)
@@ -176,6 +179,8 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
       appId: optionalText(row.appId),
       state: String(row.state),
       releaseDigest: String(row.releaseDigest),
+      telemetryUrl: optionalText(row.telemetryUrl),
+      legacyTelemetry: int(row.legacyTelemetry) === 1,
       releaseVersion: optionalText(row.releaseVersion),
       sizeLabel: optionalText(row.sizeLabel) ?? (parsedLimits ? deriveSizeLabel(parsedLimits) : null),
       containersPerPod,

@@ -377,14 +377,31 @@ that origin. API calls, including telemetry, keep their ordinary authentication
 checks and run directly on either name.
 
 Keep the old DNS record, TLS and alias active while runners still report
-there. On reconciliation the manager checks deployed runner environments
-for old telemetry URLs. It replaces idle runners one at a time, subject to
-writes, retirement verification, budgets and spare capacity. The successor
-registers with Buildkite as usual and reports to the new canonical URL.
-Release rollouts pick up the URL too. If a pool is full, allow headroom
-or wait for its next rollout. Confirm all apps use the new telemetry URL
-before removing the alias and old OAuth callback, redeploying the manager
-and retiring the old hostname.
+there. The manager stores the telemetry URL it assigns to each new runner.
+During reconciliation it compares that URL with the current canonical URL.
+It replaces idle runners one at a time, subject to writes, retirement
+verification, budgets and spare capacity. The successor registers with
+Buildkite as usual and reports to the new canonical URL.
+
+Older reporting runners have no stored URL. Enabling any extra host
+refreshes those runners once, even if they already use the canonical URL.
+Plan for the temporary cost of a successor. A pool without a base image
+cannot create a successor. Select a pinned base image before the move.
+If a pool is full, allow headroom or wait for its next release rollout.
+
+Before removing the alias, verify that each reporting runner was created
+with the new URL. You can check the control database with this read-only
+query, substituting your canonical URL. Wait for zero rows and confirm
+fresh reports on the new host.
+
+```sql
+SELECT pool_id, runner_id FROM runners
+WHERE deleted_at IS NULL AND telemetry_token_hash IS NOT NULL
+  AND telemetry_url IS NOT 'https://ci.example.org/v1/telemetry';
+```
+
+Then remove the alias and old OAuth callback, redeploy the manager and
+retire the old hostname.
 
 ### Verify hostname access
 

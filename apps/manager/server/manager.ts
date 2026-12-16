@@ -490,6 +490,7 @@ export function createManager(parts: ManagerParts) {
     }
     return apps;
   }
+  const telemetryUrl = new URL("/v1/telemetry", config.publicUrl).href;
   const pump = new OperationPump({
     engine: {
       store: parts.store,
@@ -523,7 +524,7 @@ export function createManager(parts: ManagerParts) {
       verified: config.verified,
       parallelStarts: config.parallelStarts,
       terminationGracePeriodSeconds: 60,
-      telemetryUrl: new URL("/v1/telemetry", config.publicUrl).href,
+      telemetryUrl,
       readPodCeiling,
       readPodPackingLimits,
       maxReplicasPerAppPerRegion,
@@ -540,12 +541,10 @@ export function createManager(parts: ManagerParts) {
       store: parts.store, lease: () => lease.lease, buildkite: parts.buildkite,
       bunny: {
         getOverview: readCachedOverview,
-        getApp: (appId, signal, urls) => parts.bunny.getApp(appId, signal, urls),
+        getApp: (appId) => parts.bunny.getApp(appId),
       },
-      telemetryMigration: config.extraHosts?.length ? {
-        previousUrls: new Set(config.extraHosts.map((host) => `https://${host}/v1/telemetry`)),
-        byApp: new Map(),
-      } : undefined,
+      telemetryUrl,
+      refreshLegacyTelemetry: Boolean(config.extraHosts?.length),
       now, log: parts.log,
       trimIdleRunners: config.trimIdleRunners,
       readPodPackingLimits,

@@ -70,8 +70,10 @@ export interface LoopDependencies {
   buildkite: Pick<BuildkiteReadClient, "listAgents" | "getAgentStatus"> & Partial<Pick<BuildkiteReadClient, "getQueueDemand" | "getAgentStatuses">>;
   /** Optional Bunny read client used to record pod evictions, check sidecar health/digests, and replace failing runners. */
   bunny?: Pick<BunnyClient, "getOverview"> & Partial<Pick<BunnyClient, "getApp">>;
-  /** While aliases are active, check each immutable runner app once per deployment. */
-  telemetryMigration?: { previousUrls: ReadonlySet<string>; byApp: Map<string, boolean> };
+  /** Canonical endpoint used by the engine for newly created runners. */
+  telemetryUrl?: string;
+  /** With aliases enabled, refresh reporting runners created before URLs were recorded once. */
+  refreshLegacyTelemetry?: boolean;
   /** BK_BUNNY_WRITES. With writes off, the loop observes but submits nothing. */
   writesEnabled: boolean;
   /** BK_BUNNY_VERIFIED. Reductions and refreshes retire runners, which needs every retirement pilot check. */
@@ -426,7 +428,7 @@ async function observe(
       if (!bunny.getApp) return Promise.resolve(null);
       let pending = bunnyCache?.apps.get(appId);
       if (!pending) {
-        pending = bunny.getApp(appId, undefined, deps.telemetryMigration?.previousUrls).catch(() => null);
+        pending = bunny.getApp(appId).catch(() => null);
         bunnyCache?.apps.set(appId, pending);
       }
       return pending;
@@ -521,25 +523,28 @@ async function observe(
     }
     const expectedDigest = effectiveLoopPoolDigest(pool, deps.runnerImageVariants);
     const expectedRunnerContainerDigest = isImageDigestPin(expectedDigest) ? expectedDigest : undefined;
-    const migration = deps.telemetryMigration;
-    if (bunny.getApp && (pool.extraContainers?.length || migration) && pool.imageDigest) {
-      const candidates = observableRunners.filter(
+    if (deps.telemetryUrl && expectedDigest !== null) {
+      for (const runner of observableRunners) {
+        if (runner.state !== "ready" || runner.releaseDigest !== expectedDigest) continue;
+        const stale = runner.telemetryUrl ? runner.telemetryUrl !== deps.telemetryUrl
+          : runner.legacyTelemetry && deps.refreshLegacyTelemetry;
+        if (stale) driftedRunners.set(runner.runnerId, "telemetry");
+      }
+    }
+    // A simultaneous sidecar change still needs the full release checks.
+    if (bunny.getApp && pool.extraContainers?.length && pool.imageDigest) {
+      const digestCandidates = observableRunners.filter(
         (runner) => runner.state === "ready" && (expectedDigest === null || runner.releaseDigest === expectedDigest),
       );
-      await Promise.all(candidates.map(async (runner) => {
-        const { appId } = runner;
-        if (pool.extraContainers?.length || !migration?.byApp.has(appId)) {
-          const app = await readApp(appId);
-          if (!app) return;
-          migration?.byApp.set(appId, app.containers.some((container) =>
-            container.previousTelemetry && !pool.extraContainers?.some((extra) => extra.name === container.name)));
-          if (pool.extraContainers?.length && !allContainersMatchDigests(app.containers, expectedRunnerContainerDigest, pool.extraContainers)) {
-            driftedRunners.set(runner.runnerId, "release");
-            return;
-          }
+      const apps = await Promise.all(digestCandidates.map(async (runner) => ({
+        runner,
+        app: await readApp(runner.appId),
+      })));
+      for (const { runner, app } of apps) {
+        if (app && !allContainersMatchDigests(app.containers, expectedRunnerContainerDigest, pool.extraContainers)) {
+          driftedRunners.set(runner.runnerId, "release");
         }
-        if (migration?.byApp.get(appId)) driftedRunners.set(runner.runnerId, "telemetry");
-      }));
+      }
     }
   }
   return {
@@ -747,12 +752,6 @@ export async function runPass(deps: LoopDependencies): Promise<PoolPassResult[]>
   if (!lease) return [];
   const now = deps.now();
   const state = await loadLoopState(deps.store);
-  if (deps.telemetryMigration?.byApp.size) {
-    const live = new Set(state.pools.flatMap((pool) => pool.runners.map((runner) => runner.appId)));
-    for (const id of deps.telemetryMigration.byApp.keys()) {
-      if (!live.has(id)) deps.telemetryMigration.byApp.delete(id);
-    }
-  }
   // Budgets first: a hold or missing usage under an enforcing budget applies to this pass's targets.
   const budgets = await evaluateBudgets(deps, lease).catch((error: unknown) => {
     deps.log?.("loop-budget-read-error", { error: providerErrorKind(error) });
