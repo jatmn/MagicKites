@@ -17,7 +17,7 @@ if ! grep -Fq "FROM ${BUN_TOOLCHAIN_IMAGE} AS bun-toolchain" runner/Dockerfile; 
     exit 1
 fi
 
-default_variants=(bun-runner rust-runner node-runner lua-runner cpp-runner github-actions-runner)
+default_variants=(bun-runner rust-runner node-runner lua-runner cpp-runner github-actions-runner pullfrog-runner)
 if (( $# > 0 )); then
     variants=("$@")
 else
@@ -26,10 +26,10 @@ fi
 
 for variant in "${variants[@]}"; do
     case "$variant" in
-        runner|bun-runner|rust-runner|node-runner|lua-runner|cpp-runner|cpp-openwrt-runner|builder-runner|github-actions-runner) ;;
+        runner|bun-runner|rust-runner|node-runner|lua-runner|cpp-runner|cpp-openwrt-runner|builder-runner|github-actions-runner|pullfrog-runner) ;;
         *)
             printf 'Unknown runner variant: %s\n' "$variant" >&2
-            printf 'Usage: %s [runner|bun-runner|rust-runner|node-runner|lua-runner|cpp-runner|cpp-openwrt-runner|builder-runner|github-actions-runner]...\n' "$0" >&2
+            printf 'Usage: %s [runner|bun-runner|rust-runner|node-runner|lua-runner|cpp-runner|cpp-openwrt-runner|builder-runner|github-actions-runner|pullfrog-runner]...\n' "$0" >&2
             exit 2
             ;;
     esac
@@ -113,7 +113,7 @@ for variant in "${variants[@]}"; do
     run=(docker run --rm --platform linux/amd64 --pull never --network none --label "$label")
 
     # 1. Verify entrypoint works and fails secret-safely without credentials.
-    if [[ "$variant" == github-actions-runner ]]; then
+    if [[ "$variant" == github-actions-runner || "$variant" == pullfrog-runner ]]; then
         gh_ver=$("${run[@]}" "$image" --version)
         printf 'entrypoint --version (github-actions): %s\n' "$gh_ver"
         [[ "$gh_ver" == "${GITHUB_ACTIONS_RUNNER_VERSION}" ]]
@@ -275,7 +275,7 @@ for variant in "${variants[@]}"; do
                     dpkg -s libncurses-dev python3-setuptools zlib1g-dev > /dev/null
                 fi
                 ;;
-            github-actions-runner)
+            github-actions-runner|pullfrog-runner)
                 test "${RUNNER_MODE-}" = github-actions
                 test "${GITHUB_ACTIONS_RUNNER_DIR-}" = /opt/actions-runner
                 test "${GITHUB_ACTIONS_WORK_DIR-}" = /var/lib/buildkite-agent/builds
@@ -293,6 +293,16 @@ for variant in "${variants[@]}"; do
                 gha_ver=$("${GITHUB_ACTIONS_RUNNER_DIR}/bin/Runner.Listener" --version)
                 printf "actions/runner %s\n" "$gha_ver"
                 test "$gha_ver" = "$GITHUB_ACTIONS_RUNNER_VERSION"
+                if [[ "$VARIANT" == pullfrog-runner ]]; then
+                    test "$(node --version)" = "v$NODE24_VERSION"
+                    first_line npx --version
+                    gh_ver=$(first_line gh --version)
+                    printf "%s\n" "$gh_ver"
+                    [[ "$gh_ver" == "gh version $GH_VERSION "* ]]
+                    first_line tar --version
+                    first_line gzip --version
+                    if command -v sudo; then exit 1; fi
+                fi
                 ;;
         esac
     '
