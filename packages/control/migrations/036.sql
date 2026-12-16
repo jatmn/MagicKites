@@ -15,6 +15,7 @@ CREATE TABLE queue_receipts (
     arrived_at INTEGER,
     priority INTEGER,
     observed_at INTEGER,
+    retry_after INTEGER,
     state TEXT CHECK (state IN ('waiting', 'running', 'expired', 'completed')),
     CHECK ((github_id IS NULL) <> (buildkite_id IS NULL))
 ) STRICT;
@@ -32,6 +33,7 @@ CREATE TABLE runner_claims (
     claimed_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL,
     dispatched_at INTEGER,
+    wrapper_started_at INTEGER,
     finished_at INTEGER,
     released INTEGER NOT NULL DEFAULT 0 CHECK (released IN (0, 1)),
     jit_runner_id INTEGER,

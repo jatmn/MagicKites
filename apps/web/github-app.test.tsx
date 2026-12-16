@@ -30,6 +30,8 @@ test("GitHub App routing shows ordered sets, retained restrictions and actionabl
   expect(form).toContain('value="11"');
   expect(form).toContain("Unavailable repository #9");
   expect(form).toContain("Strict FIFO");
+  expect(form).toContain("Best-effort pools hold jobs");
+  expect(form).toContain("pull_request");
   const strict = renderToStaticMarkup(<RouteEditor route={{ ...route, strictFifo: true }} repositories={[]} busy={false} save={() => {}} />);
   expect(strict.match(/checked=/g)).toHaveLength(2);
   expect(form.match(/checked=/g)).toHaveLength(1);

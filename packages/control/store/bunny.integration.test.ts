@@ -296,7 +296,8 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
   expect(order).toMatchObject({ labels_json: '["Linux"]', repository_id: 5 });
   expect(await reserveOrder(first, takeover, proof, "shared")).toBeUndefined();
   expect(await dispatchOrder(first, takeover, proof, order!, 42)).toBe(true);
-  expect(await reportOrder(second, takeover, proof, String(order!.claim_id), true)).toBe(true);
+  expect(await reportOrder(second, takeover, proof, String(order!.claim_id), "started")).toBe(true);
+  expect(await reportOrder(second, takeover, proof, String(order!.claim_id), "finished")).toBe(true);
   await first.runBatch([recordJob({ ...job, labels: ["linux", "gpu"] })]);
   expect(await githubRegistration(second, "pool-b", 13)).toBeNull();
   await first.runBatch([{ sql: "UPDATE pools SET routing_backend = 'buildkite' WHERE pool_id = 'pool-b'" }]);

@@ -46,7 +46,7 @@ export function createWorkOrders(options: {
           || (!finished && event !== "started" && event !== "heartbeat")
           || (finished && (typeof cleanupOk !== "boolean" || typeof cancelled !== "boolean"
             || !Number.isSafeInteger(exitStatus)))) return empty(400);
-        if (!await reportOrder(store, lease, proof, claimId, finished)) return empty(409);
+        if (!await reportOrder(store, lease, proof, claimId, event)) return empty(409);
         return runner.state === "draining" || !options.writesEnabled || (finished && !cleanupOk) ? drain() : empty();
       }
       const { waitSeconds } = body;
@@ -58,6 +58,7 @@ export function createWorkOrders(options: {
       if (!reservation) return empty();
       const claimId = String(reservation.claim_id);
       let sent = false;
+      let provisioned = false;
       let jitId: number | null = null;
       try {
         let order;
@@ -76,10 +77,11 @@ export function createWorkOrders(options: {
         }
         const payload = JSON.stringify({ action: "run", claimId, ...order });
         if (Buffer.byteLength(payload) > 96 * 1024) return empty(503);
+        provisioned = true;
         sent = await dispatchOrder(store, lease, proof, reservation, jitId);
         return sent ? new Response(payload, { headers: { "Content-Type": "application/json" } }) : empty();
       } finally {
-        if (!sent) await releaseOrder(store, lease, claimId, jitId);
+        if (!sent) await releaseOrder(store, lease, claimId, jitId, !provisioned);
       }
     } catch (error) {
       // Neither provider diagnostics nor work order credentials may reach logs.

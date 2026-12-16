@@ -4,6 +4,10 @@ import type { LeaseIdentity } from "./contracts.ts";
 import { runnerGuard, type RunnerProof } from "./runner-credentials.ts";
 
 const startWindow = 60_000;
+const registrationRetry = 30_000;
+// The listener can spend its first minute waiting for GitHub to assign work.
+// Allow another minute for the event or reconciliation to confirm the match.
+const githubStartGrace = 120_000;
 
 /** A single provider snapshot serves every shared pool. Never acquire a job
  * with an extra tag constraint or infer a pool from an ambiguous queue key. */
@@ -54,7 +58,9 @@ export async function reserveOrder(store: BatchRunner, lease: LeaseIdentity, pro
               CASE WHEN j.source = 'github' THEN 'mk-' || $claim END
             FROM runners r JOIN pools p USING (pool_id) JOIN dispatch_queue j USING (pool_id)
             WHERE r.runner_id = $runnerId AND p.routing_backend = $backend AND ${accepting}
-              AND j.state = 'waiting' AND NOT EXISTS (
+              AND j.state = 'waiting'
+              AND NOT EXISTS (SELECT 1 FROM queue_receipts q WHERE q.id = j.id AND q.retry_after > {{now}})
+              AND NOT EXISTS (
                 SELECT 1 FROM runner_claims WHERE runner_id = r.runner_id AND finished_at IS NULL)
             ORDER BY j.arrived_at, j.received_seq, j.source, j.external_id LIMIT 1`,
       args: { $claim: claim, $runnerId: proof.runnerId, $backend: backend } },
@@ -92,9 +98,17 @@ export async function dispatchOrder(store: BatchRunner, lease: LeaseIdentity, pr
   return rows!.length > 0;
 }
 
-export async function releaseOrder(store: BatchRunner, lease: LeaseIdentity, claim: string, jitId: number | null) {
+export async function releaseOrder(store: BatchRunner, lease: LeaseIdentity, claim: string,
+  jitId: number | null, retry: boolean) {
+  // Defer only the failed receipt, preserving arrival order across provider refreshes.
+  const defer = {
+    sql: `UPDATE queue_receipts SET retry_after = {{now}} + ${registrationRetry}
+          WHERE id = (SELECT job_id FROM runner_claims WHERE claim_id = $claim
+            AND dispatched_at IS NULL AND released = 0 AND expires_at > {{now}})`,
+    args: { $claim: claim },
+  };
   // A registration may already exist even when its order cannot be delivered.
-  await store.runBatch([leaseGuard(lease), jitId === null ? {
+  await store.runBatch([leaseGuard(lease), ...(retry ? [defer] : []), jitId === null ? {
     sql: "DELETE FROM runner_claims WHERE claim_id = $claim AND dispatched_at IS NULL", args: { $claim: claim },
   } : {
     sql: `UPDATE runner_claims SET released = 1, finished_at = {{now}}, jit_runner_id = $jit
@@ -102,7 +116,9 @@ export async function releaseOrder(store: BatchRunner, lease: LeaseIdentity, cla
   }]);
 }
 
-export async function reportOrder(store: BatchRunner, lease: LeaseIdentity, proof: RunnerProof, claim: string, finished: boolean) {
+export async function reportOrder(store: BatchRunner, lease: LeaseIdentity, proof: RunnerProof, claim: string,
+  event: "started" | "heartbeat" | "finished") {
+  const finished = event === "finished";
   const args = { $claim: claim, $runnerId: proof.runnerId };
   const result = await store.runBatch([
     leaseGuard(lease), runnerGuard(proof, "work-order:report"),
@@ -114,11 +130,14 @@ export async function reportOrder(store: BatchRunner, lease: LeaseIdentity, proo
     }] : []),
     { sql: `UPDATE runner_claims SET ${finished ? `finished_at = coalesce(finished_at, {{now}}),
         released = CASE WHEN jit_runner_name IS NULL OR actual_github_id IS NOT NULL THEN 1 ELSE released END` :
-        `expires_at = CASE WHEN jit_runner_name IS NULL OR actual_github_id IS NOT NULL
-                         THEN {{now}} + ${startWindow} ELSE expires_at END`}
+        `expires_at = CASE
+          WHEN jit_runner_name IS NULL OR actual_github_id IS NOT NULL THEN {{now}} + ${startWindow}
+          WHEN $started AND wrapper_started_at IS NULL THEN {{now}} + ${githubStartGrace}
+          ELSE expires_at END,
+        wrapper_started_at = coalesce(wrapper_started_at, CASE WHEN $started THEN {{now}} END)`}
             WHERE claim_id = $claim AND runner_id = $runnerId AND dispatched_at IS NOT NULL
               ${finished ? "" : "AND finished_at IS NULL AND expires_at > {{now}}"}
-            RETURNING runner_id`, args },
+            RETURNING runner_id`, args: finished ? args : { ...args, $started: Number(event === "started") } },
   ]);
   return result.at(-1)!.length > 0;
 }

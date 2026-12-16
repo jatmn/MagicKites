@@ -76,8 +76,10 @@ export function RouteEditor({ route, repositories, busy, save }: {
     </label>
     <label className="choice">
       <input name="strictFifo" type="checkbox" defaultChecked={route.strictFifo} /> Strict FIFO
-      <small>Each workflow job needs a unique magickites-job-* label. Leave off for best-effort FIFO.</small>
+      <small>Strict mode requires a unique magickites-job-* label on every job. Best-effort pools hold jobs with that label.</small>
     </label>
+    <p className="muted">A queued pull_request job can block matching runners in the same repository until it leaves
+      the GitHub queue. Use separate labels for pull requests or cancel the held pull request workflow in GitHub.</p>
     <fieldset className="choice">
       <legend>Allowed repositories</legend>
       <label><input type="checkbox" checked={all} onChange={event => setAll(event.target.checked)} />

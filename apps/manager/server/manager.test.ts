@@ -6890,7 +6890,8 @@ async function dispatchFixture(onJit?: () => void) {
   const registrations: { name: string; labels: string[]; work_folder: string }[] = [];
   const f = await webhookFixture(async (url, init) => {
     if (url.endsWith("/access_tokens")) return pollToken();
-    if (url.endsWith("/attempts/2")) return Response.json({ id: 456, run_attempt: 2, event: "push" });
+    if (url.endsWith("/runs/457/attempts/2")) return Response.json({ id: 457, run_attempt: 2, event: "pull_request" });
+    if (url.endsWith("/runs/456/attempts/2")) return Response.json({ id: 456, run_attempt: 2, event: "push" });
     if (url === "https://api.github.com/repos/team/app/actions/runners/generate-jitconfig") {
       const data = JSON.parse(String(init.body));
       registrations.push(data);
@@ -7061,4 +7062,63 @@ test("supervisor FIFO withholds a JIT registration that could pick up an unroute
   await f.postJob(122, "queued", { labels: ["self-hosted"] });
   expect((await f.a()).status).toBe(204);
   expect(f.registrations).toHaveLength(0);
+});
+
+test("supervisor FIFO holds only matching registrations until the pull request job leaves the queue", async () => {
+  const f = await dispatchFixture();
+  f.observe.run(`INSERT INTO pool_label_route_settings (pool_id, position, ordinal, labels_json)
+    VALUES ('pool-a', 100, 1, '["self-hosted","linux","arm64"]')`);
+  await f.postJob(120, "queued", { run_id: 457 });
+  await f.postJob(121);
+  await f.postJob(122, "queued", { labels: ["self-hosted", "linux", "arm64"] });
+  expect((await f.a()).status).toBe(200);
+  expect(f.registrations[0]?.labels).toContain("arm64");
+  expect((await f.b()).status).toBe(204);
+  await f.postJob(120, "completed", { run_id: 457, conclusion: "cancelled", completed_at: new Date(f.parts.now!()).toISOString() });
+  expect((await f.b()).status).toBe(200);
+  expect(f.registrations[1]?.labels).toContain("x64");
+});
+
+test("supervisor FIFO holds reserved labels on a best-effort pool", async () => {
+  const f = await dispatchFixture();
+  await f.postJob(120, "queued", { labels: [...f.labels, "magickites-job-test"] });
+  expect((await f.a()).status).toBe(204);
+  expect(f.registrations).toHaveLength(0);
+});
+
+test("supervisor FIFO skips a refused order briefly and retries it in original order", async () => {
+  let refuse = true;
+  const f = await dispatchFixture(() => {
+    if (refuse) throw new Error("registration unavailable");
+  });
+  await f.postJob(120);
+  await f.postJob(121);
+  await f.postJob(122);
+  expect((await f.a()).status).toBe(503);
+  refuse = false;
+  expect((await f.b()).status).toBe(200);
+  const claimed = () => f.observe.query("SELECT external_id FROM routed_jobs WHERE state = 'claimed' ORDER BY id").all();
+  expect(claimed()).toEqual([{ external_id: "121" }]);
+  for (let i = 0; i < 3; i++) { f.advance(10_000); await f.lease.step(); }
+  expect((await f.a()).status).toBe(200);
+  expect(claimed()).toEqual([{ external_id: "120" }, { external_id: "121" }]);
+});
+
+test("supervisor FIFO grants one bounded grace period for the actual GitHub start", async () => {
+  const f = await dispatchFixture();
+  await f.postJob(120);
+  const { claimId, runnerName } = await (await f.a()).json();
+  const report = async (event: string) => (await f.a({ claimId, event })).status;
+  const expiry = () => f.observe.query("SELECT expires_at FROM runner_claims WHERE claim_id = ?").get(claimId);
+  expect(await report("started")).toBe(204);
+  const deadline = expiry();
+  expect(deadline).toEqual({ expires_at: f.parts.now!() + 120_000 });
+  for (let i = 0; i < 7; i++) { f.advance(10_000); await f.lease.step(); }
+  expect(await report("heartbeat")).toBe(204);
+  expect(await report("started")).toBe(204);
+  expect(expiry()).toEqual(deadline);
+  expect((await f.b()).status).toBe(204);
+  await f.postJob(120, "in_progress", { runner_name: runnerName, started_at: new Date(f.parts.now!()).toISOString() });
+  expect(await report("heartbeat")).toBe(204);
+  expect(expiry()).toEqual({ expires_at: f.parts.now!() + 60_000 });
 });

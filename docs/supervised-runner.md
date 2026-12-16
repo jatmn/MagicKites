@@ -20,9 +20,16 @@ The manager chooses the oldest eligible job by GitHub creation time or
 Buildkite runnable time (creation time if absent), then first receipt, source
 and job ID. The receipt survives retries. Only the lease holder can assign
 work with writes enabled. It checks the runner and job again after contacting
-the provider. A reservation expires after 60 seconds without a confirmed
-start. The supervisor’s launch report starts the Buildkite heartbeat.
-GitHub confirms the actual job through the workflow job event or polling.
+the provider. If token creation or JIT registration fails, the manager skips
+that receipt for 30 seconds. Other eligible jobs can proceed. The failed
+job keeps its arrival time when the delay ends.
+
+An unanswered order expires after 60 seconds. The supervisor’s launch
+report starts the Buildkite heartbeat. For GitHub, the first launch report
+allows 120 seconds for pickup and confirmation by workflow event or polling.
+Repeated launch reports and heartbeats cannot extend this deadline until
+GitHub confirms which job started. If confirmation never arrives, the
+supervisor stops the listener when the manager refuses its next report.
 The manager matches its runner name and returns a displaced job to its
 original place. A late completion can still populate job history.
 
@@ -46,6 +53,28 @@ runners to trusted repositories and workflows. Pending the
 [contributor policy](https://github.com/jatmn/MagicKites/issues/227),
 only private repositories with confirmed `push`, `schedule` or
 `workflow_dispatch` triggers are eligible. Unknown or stale jobs stay held.
+
+### When a queued workflow blocks a runner
+
+GitHub chooses the job for each registration. A queued `pull_request` job
+can take a runner whose labels satisfy all of its requirements, even when
+the manager intended it for a push. Until the contributor policy is available,
+the manager withholds those registrations in the same repository. A job
+asking only for `self-hosted` can therefore idle every matching GitHub
+runner until that job leaves the queue. The manager does not cancel it.
+Other repositories, disjoint label sets and eligible Buildkite jobs can
+still run.
+
+Check the repository’s Actions queue for overlapping requirements. Cancel
+the held workflow in GitHub if appropriate, or let it finish on another
+eligible runner. The next completion event or polling update clears the
+hold. For future runs, give pull requests a distinct required label that
+these runners do not offer. A strict label alone cannot exclude a workflow
+asking only for the ordinary labels.
+
+Best-effort pools also hold jobs requesting a reserved `magickites-job-*`
+label. Remove it from those workflows or enable strict mode after every
+matching workflow has adopted a unique per-job label.
 
 ## Launch contract
 
