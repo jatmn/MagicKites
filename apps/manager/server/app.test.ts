@@ -222,6 +222,12 @@ test("startup readiness serves 503 starting for API calls and auto-retrying HTML
   expect(html).toContain("Starting…");
   expect(html).toContain('http-equiv="refresh"');
 
+  const blocked = createStartingHandler("https://ci-admin.example.test", () => true);
+  const headers = { Host: "ci-admin.example.test" };
+  expect(await (await blocked(new Request("http://10.0.0.5:3000/", { headers }))).text()).toContain("could not connect to its database");
+  expect(await (await blocked(new Request("http://10.0.0.5:3000/v1/session", { headers }))).json())
+    .toEqual({ error: "starting", reason: "startup-database-failed" });
+
   // API calls and /readyz get structured 503 starting JSON.
   const fleetRes = await starting(new Request("http://10.0.0.5:3000/v1/fleet", {
     headers: { Host: "ci-admin.example.test" },

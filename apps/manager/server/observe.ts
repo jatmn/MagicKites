@@ -168,20 +168,33 @@ function agentSnapshot(
   };
 }
 
-function podSnapshot(pod: Pod, region: string, overview: Overview) {
+type ObservedPod = NonNullable<PoolSnapshot["current"]>["runners"][number]["pods"][number];
+
+function podSnapshot(pod: Pod, region: string, overview: Overview, previous: ObservedPod | undefined, observedAt: number) {
   return {
     id: pod.name,
     region,
     firstSeenAt: null,
     status: pod.status,
-    containers: pod.containers.map((container) => ({
-      id: container.id,
-      name: container.name,
-      status: container.status,
-      ready: isBunnyContainerReady(container),
-      restarts: container.restarts,
-      exitCode: container.exitCode,
-    })),
+    containers: pod.containers.map((container) => {
+      // Bunny supplies a counter, not the event time. Keep the first observation
+      // of an increase until another restart, replacement or counter reset.
+      const prior = previous?.containers.find((c) => c.id === container.id && c.name === container.name);
+      const restartObservedAt = container.restarts && prior?.restarts != null
+        ? container.restarts > prior.restarts ? observedAt
+          : container.restarts === prior.restarts ? prior.restartObservedAt : undefined
+        : undefined;
+      return {
+        id: container.id,
+        name: container.name,
+        status: container.status,
+        ready: isBunnyContainerReady(container),
+        restarts: container.restarts,
+        exitCode: container.exitCode,
+        ...(container.reason ? { reason: container.reason } : {}),
+        ...(restartObservedAt !== undefined ? { restartObservedAt } : {}),
+      };
+    }),
     agent: "unknown" as const,
     cpuCores: pod.cpuCores,
     cpuLimitCores: overview.limits.cpuCores,
@@ -351,12 +364,15 @@ export function createFleetReader(sources: FleetSources) {
         if (listed) listedMatches.set(key, id);
       }
     };
+    const previous = new Map(observation.lastKnownCurrent?.runners.map((runner) => [runner.id, runner.pods]));
+    const observedAt = now();
     const runners = await Promise.all(live.map(async (runner, index) => {
       const overview = overviews[index];
       const pods = overview ? await Promise.all(overview.regions.flatMap(({ region, pods }) =>
         pods.map(async (pod) => {
           await readPodRegistration(pool, runner.appId, pod.name, registrations, known, remember, queue, startDirect);
-          return podSnapshot(pod, region, overview);
+          const prior = previous.get(runner.runnerId)?.find((p) => p.id === pod.name && p.region === region);
+          return podSnapshot(pod, region, overview, prior, observedAt);
         }))) : [];
       const sizeLabel = runner.sizeLabel ?? deriveSizeLabel(runner.resourceLimits ?? pool.runnerResources?.limits) ?? undefined;
       return {
@@ -665,10 +681,11 @@ export function createFleetReader(sources: FleetSources) {
       const key = podKey(bunnyAppId, bunnyPodId);
       matches.set(key, matches.has(key) ? null : entry);
     }
-    const appIds = new Map(pool.runners.map(({ runnerId, appId }) => [runnerId, appId]));
+    const records = new Map(pool.runners.map((runner) => [runner.runnerId, runner]));
     const liveKeys = new Set<string>();
     const runners = observed.runners.map((runner) => {
-      const appId = appIds.get(runner.id);
+      const record = records.get(runner.id);
+      const appId = record?.appId;
       const releases = new Set<string | null>();
       const pods = runner.pods.map((pod) => {
         const key = appId ? podKey(appId, pod.id) : null;
@@ -709,7 +726,11 @@ export function createFleetReader(sources: FleetSources) {
         };
       });
       const [release] = releases;
-      return { ...runner, release: releases.size === 1 && release ? release : "", pods };
+      return {
+        ...runner, release: releases.size === 1 && release ? release : "",
+        ...(record?.releaseVersion ? { recordedRelease: record.releaseVersion } : {}),
+        pods,
+      };
     });
     if (isLiveCurrent) {
       for (const key of observation.lastKnownAgents.keys()) {

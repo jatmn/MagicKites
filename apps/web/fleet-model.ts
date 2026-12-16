@@ -135,6 +135,8 @@ export function describeRunnerLifecycle(input: LifecycleInput, now = Date.now())
   let tone: LifecycleTone;
   let detail: string | null = null;
 
+  const readFailure = pool.agentsReadable === false ? "MagicKites couldn't read Buildkite agents"
+    : pod.agentStatusUnavailable ? "MagicKites couldn't read Buildkite status" : null;
   const failure = describeFailure(runner, pod, container);
   const cleanStop = stoppedStatus(pod.status, container.status);
   const combinedStatus = container.status?.trim() || pod.status.trim();
@@ -149,7 +151,7 @@ export function describeRunnerLifecycle(input: LifecycleInput, now = Date.now())
     if (effectiveAgent?.activity === "busy" || effectiveAgent?.job) detail = "Finishing current job";
     else if (effectiveAgent?.paused) detail = "Runner paused";
     else if (pod.agentAmbiguous) detail = "Two Buildkite agents are using this runner's name";
-    else if (pod.agentStatusUnavailable && !agentStaleAt) detail = "Couldn't check Buildkite";
+    else if (readFailure && !agentStaleAt) detail = readFailure;
     else if (pod.agent === "unknown" && !effectiveAgent) detail = "Buildkite connection not confirmed";
   } else if (effectiveAgent?.connection === "connected" && effectiveAgent.paused === true) {
     state = "Shutting down";
@@ -184,14 +186,14 @@ export function describeRunnerLifecycle(input: LifecycleInput, now = Date.now())
     } else if (effectiveAgent.activity === "busy" || effectiveAgent.job !== null) {
       state = "Running job";
       tone = "active";
-      if (pod.agentStatusUnavailable && !agentStaleAt) detail = "Couldn't check Buildkite";
+      if (readFailure && !agentStaleAt) detail = readFailure;
     } else if (effectiveAgent.activity === "idle") {
       state = "Idle";
       tone = "good";
     } else {
-      state = "Idle";
+      state = "Status unavailable";
       tone = "attention";
-      detail = pod.agentStatusUnavailable ? "Couldn't check Buildkite" : null;
+      detail = readFailure ?? "Buildkite hasn't reported job activity";
     }
   } else if (combinedStatus && pullingStatusPattern.test(combinedStatus)) {
     state = "Pulling image";
@@ -241,10 +243,10 @@ export function describeRunnerLifecycle(input: LifecycleInput, now = Date.now())
     state = "Connecting to Buildkite";
     tone = "attention";
     detail = "Two Buildkite agents are using this runner's name";
-  } else if (pod.agent === "unknown" && pool.agentsReadable === false) {
-    state = "Connecting to Buildkite";
+  } else if (pod.agent === "unknown" && readFailure) {
+    state = "Status unavailable";
     tone = "attention";
-    detail = "Couldn't reach Buildkite";
+    detail = readFailure;
   } else {
     state = "Connecting to Buildkite";
     const starting = runner.state === "starting" || runner.state === "creating";
@@ -261,9 +263,7 @@ export function describeRunnerLifecycle(input: LifecycleInput, now = Date.now())
       ? "Bunny and Buildkite temporarily unreachable"
       : bunnyStaleAt !== null
       ? "Bunny temporarily unreachable"
-      : pod.agentStatusUnavailable
-      ? "Buildkite status temporarily unreachable"
-      : "Buildkite temporarily unreachable";
+      : readFailure ?? "Buildkite temporarily unreachable";
     return {
       state,
       label: formatStaleLifecycleLabel(state, staleAt, now),
@@ -293,7 +293,7 @@ export function resolveRowLifecycle(row: ContainerRow, now = Date.now()): Runner
 }
 
 export function displayAgent(row: ContainerRow): Agent | null {
-  if (row.agent) return row.agent;
+  if (row.agent && !(row.pod.agentStatusUnavailable && row.agent.activity === "unknown" && row.pod.lastKnownAgent)) return row.agent;
   return resolveRowLifecycle(row).stale ? row.pod.lastKnownAgent?.agent ?? null : null;
 }
 
@@ -376,9 +376,15 @@ function sumReadings(readings: readonly (number | null)[]): number | null {
   return total;
 }
 
+/** Never substitute the desired pool release during an upgrade. Leave the
+ * registration tag separate for retirement eligibility. */
+export function runnerVersion(runner: Runner): string {
+  return runner.recordedRelease ?? runner.release;
+}
+
 export function runnerSizeLabel(row: Pick<ContainerRow, "runner" | "pool">): string {
   const raw = row.runner.sizeLabel ?? deriveSizeLabel(row.runner.resourceLimits ?? row.pool.resourceLimits);
-  return raw ? formatDisplaySizeLabel(raw) : "No limit";
+  return raw ? formatDisplaySizeLabel(raw) : "Bunny maximum";
 }
 
 export function runnerConfiguredLimits(row: Pick<ContainerRow, "runner" | "pool">): {
@@ -707,7 +713,7 @@ export function matchesSearch(row: ContainerRow, rawQuery: string): boolean {
     row.runner.id.toLowerCase().includes(query) ||
     row.pool.name.toLowerCase().includes(query) ||
     runnerSizeLabel(row).toLowerCase().includes(query) ||
-    row.runner.release.toLowerCase().includes(query);
+    runnerVersion(row.runner).toLowerCase().includes(query);
 }
 
 export type SortField = "worker" | "size" | "state" | "cpu" | "ram" | "release";
@@ -719,7 +725,7 @@ const sortValues: Record<SortField, (row: ContainerRow) => number | string | nul
   state: (row) => row.state,
   cpu: (row) => row.pod.cpuCores,
   ram: (row) => row.pod.ramBytes,
-  release: (row) => row.runner.release,
+  release: (row) => runnerVersion(row.runner),
 };
 
 const numericCollator = new Intl.Collator(undefined, { numeric: true });
@@ -742,7 +748,7 @@ export function filterContainers(row: ContainerRow, filters: Filters): boolean {
     (!filters.size || runnerSizeLabel(row) === filters.size) &&
     (!filters.region || pod.region === filters.region) &&
     (!filters.state || state === filters.state) &&
-    (!filters.release || runner.release === filters.release);
+    (!filters.release || runnerVersion(runner) === filters.release);
 }
 
 export function compareContainers(a: ContainerRow, b: ContainerRow, field: SortField, direction: SortDirection): number {
@@ -761,7 +767,7 @@ export function selectRows(
     (!filters.size || runnerSizeLabel(row) === filters.size) &&
     (!filters.region || row.pod.region === filters.region) &&
     (!filters.state || row.state === filters.state) &&
-    (!filters.release || row.runner.release === filters.release));
+    (!filters.release || runnerVersion(row.runner) === filters.release));
   return filtered.sort((a, b) => compareContainers(a, b, field, direction));
 }
 
@@ -802,6 +808,7 @@ export function sameRunnerRow(a: ContainerRow, b: ContainerRow): boolean {
     a.runner.state === b.runner.state &&
     a.runner.upgradeRegistrationTimedOut === b.runner.upgradeRegistrationTimedOut &&
     a.runner.release === b.runner.release &&
+    a.runner.recordedRelease === b.runner.recordedRelease &&
     a.runner.sizeLabel === b.runner.sizeLabel &&
     a.runner.resourceLimits?.cpuMillis === b.runner.resourceLimits?.cpuMillis &&
     a.runner.resourceLimits?.memoryMiB === b.runner.resourceLimits?.memoryMiB &&
@@ -836,6 +843,8 @@ export function sameRunnerRow(a: ContainerRow, b: ContainerRow): boolean {
     a.container.status === b.container.status &&
     a.container.restarts === b.container.restarts &&
     a.container.exitCode === b.container.exitCode &&
+    a.container.reason === b.container.reason &&
+    a.container.restartObservedAt === b.container.restartObservedAt &&
     a.agent?.activity === b.agent?.activity &&
     a.agent?.job?.id === b.agent?.job?.id &&
     a.agent?.job?.label === b.agent?.job?.label &&
@@ -879,7 +888,7 @@ export function runnersToCsv(rows: readonly ContainerRow[]): string {
       row.agent?.job?.startedAt ? new Date(row.agent.job.startedAt).toISOString() : "",
       row.pod.id,
       row.runner.id,
-      row.runner.release,
+      runnerVersion(row.runner),
       row.pod.cpuCores,
       configured.cpuCores,
       row.pod.ramBytes,
@@ -912,7 +921,7 @@ export function runnersToJson(rows: readonly ContainerRow[]): string {
       } : null,
       podId: row.pod.id,
       runnerId: row.runner.id,
-      release: row.runner.release,
+      release: runnerVersion(row.runner),
       firstSeenAt: row.pod.firstSeenAt,
       cpuCores: row.pod.cpuCores,
       cpuLimitCores: configured.cpuCores,
@@ -1046,6 +1055,17 @@ export function describeFleetLoadError(info: FleetLoadErrorInfo): FleetNotice {
         tone: "warning",
         retry: true,
       };
+    case "startup-database-failed":
+    case "startup-lease-failed":
+    case "startup-migration-failed": {
+      const stage = info.reason === "startup-migration-failed" ? "database migration"
+        : info.reason === "startup-lease-failed" ? "startup lease request" : "database connection";
+      return { message: `Startup blocked: the ${stage} failed. Check MagicKites logs. Retrying…`, tone: "error", retry: true };
+    }
+    case "startup-waiting-for-lease":
+      return { message: "Waiting for the startup lease. Retrying…", tone: "loading", retry: true };
+    case "startup-migrating":
+      return { message: "MagicKites is updating the database. Retrying…", tone: "loading", retry: true };
     case "starting":
       return {
         message: "MagicKites is starting up. Retrying…",

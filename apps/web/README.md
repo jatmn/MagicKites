@@ -34,7 +34,7 @@ bun test
 
 Analytics keeps the existing metric, scope and range selectors. The chart shares a cursor between average and peak lines and supports zooming into buckets without treating missing measurements as zero.
 
-The [manager server](../manager/server/README.md) builds this page into its image and serves it at `/` with `Cache-Control: private, no-store`, alongside the API and GitHub sign-in routes. Only the content-hashed JavaScript and CSS files are cacheable. `index.html` declares `<meta name="color-scheme" content="light dark">` so dark-mode browsers avoid a light flash on initial load while keeping strict CSP with no inline scripts or styles; if dashboard initialization throws, `entry.ts` displays an error alert with a **Reload** button. Missing provider readings are displayed as `—` with an explanatory tooltip.
+The [manager server](../manager/server/README.md) builds this page into its image and serves it at `/` with `Cache-Control: private, no-store`, alongside the API and GitHub sign-in routes. Only the content-hashed JavaScript and CSS files are cacheable. `index.html` declares `<meta name="color-scheme" content="light dark">` so dark-mode browsers avoid a light flash on initial load while keeping strict CSP with no inline scripts or styles; if dashboard initialization throws, `entry.ts` displays an error alert with a **Reload** button. Fleet health and summary cards explain missing readings inline. Runner details distinguish configured limits from Bunny pod maximums. The manager records when it first observes a restart counter increase for the same container. Bunny supplies no exact restart time, so a nonzero count at first observation has an unknown time.
 
 ## Savings and scaling presets
 

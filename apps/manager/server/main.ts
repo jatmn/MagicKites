@@ -26,7 +26,8 @@ try {
 
 // Open the HTTP listener before database bootstrap so probes and browsers get
 // immediate 503 "starting" answers while the database connection retries.
-const starting = createStartingHandler(config.publicUrl);
+let databaseFailed = false;
+const starting = createStartingHandler(config.publicUrl, () => databaseFailed);
 let activeManager: ReturnType<typeof createManager> | null = null;
 
 const server = Bun.serve({
@@ -58,6 +59,7 @@ void (async () => {
         signal: bootstrapAbort.signal,
         maxWaitMs: maxBootstrapWaitMs,
         onRetry: (attempt, delayMs) => {
+          databaseFailed = true;
           // Database errors can carry connection details, so report only the attempt and backoff.
           log("database-unavailable", { level: "warn", attempt, retryInMs: delayMs });
         },

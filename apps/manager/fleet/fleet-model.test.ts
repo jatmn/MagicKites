@@ -96,9 +96,10 @@ test("retains unmanaged queue agents and measures pool usage strictly against co
     poolSize: null,
     runnersBySize: { counts: [{ label: "No limit", shortName: "No limit", count: 1 }], summary: "1 × No limit" },
   });
-  // JSON export also strictly reports configured limits (null when unset), never Bunny pod maximums.
-  const exported = JSON.parse(runnersToJson(containerRows([{ ...pool, runners: [runner] }])));
-  expect(exported[0]).toMatchObject({ size: "No limit", cpuLimitCores: null, ramLimitBytes: null });
+  // Size follows the filter label, but numeric limits still mean configured limits.
+  const rows = selectRows(containerRows([{ ...pool, runners: [runner] }]), { ...filters, size: "Bunny maximum" }, "worker", "ascending");
+  expect(runnersToCsv(rows)).toContain(",Bunny maximum,");
+  expect(JSON.parse(runnersToJson(rows))[0]).toMatchObject({ size: "Bunny maximum", cpuLimitCores: null, ramLimitBytes: null });
   // With configured resourceLimits, poolOverview computes limits from configured values, not Bunny's pod maximum.
   const configuredPool = {
     ...pool,
@@ -160,8 +161,8 @@ test("retains the runner name and pod measurements while Buildkite connection is
   }]);
   expect(rows[0]).toMatchObject({
     worker: "ci-1",
-    state: "Connecting to Buildkite",
-    lifecycle: { detail: "Couldn't reach Buildkite", stale: false },
+    state: "Status unavailable",
+    lifecycle: { detail: "MagicKites couldn't read Buildkite agents", stale: false },
     pod: { cpuCores: 0 },
   });
 
@@ -481,7 +482,7 @@ test("preserves stale last-known lifecycle state with age during transient Build
       tone: "attention",
       stale: true,
       lastSeenAt: now - 40_000,
-      detail: "Buildkite temporarily unreachable",
+      detail: "MagicKites couldn't read Buildkite agents",
     },
   });
   expect(rowNeedsAttention(bkOutageRows[0]!)).toBe(true);
@@ -505,7 +506,7 @@ test("preserves stale last-known lifecycle state with age during transient Build
     lifecycle: {
       label: "Running job, last seen 25 s ago",
       stale: true,
-      detail: "Buildkite status temporarily unreachable",
+      detail: "MagicKites couldn't read Buildkite status",
     },
   });
 
