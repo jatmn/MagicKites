@@ -315,14 +315,15 @@ test("places Mode, Runners, and inline limits before the collapsed presets and L
   expect(openCapacity).toHaveBeenCalledTimes(1);
 });
 
-test("GitHub-only scaling offers Fixed and Activity without queue presets", async () => {
+test("GitHub-only scaling offers queue presets alongside Fixed and Activity", async () => {
   const current = await (await poolRoutes(3)).settings();
   const html = renderToStaticMarkup(<Scaling current={{ ...current, routingBackend: "github" }} draft={{}}
     setDraft={() => {}} conflicting={null} reapply={() => {}} enabled save={async () => {}} message={() => {}} status={null} />);
   expect(html).toContain('value="fixed"');
   expect(html).toContain('value="activity"');
-  expect(html).not.toContain('value="queue"');
-  expect(html).not.toContain("Scale to zero");
+  expect(html).toContain('value="queue"');
+  expect(html).not.toContain("Needs a dedicated Buildkite queue");
+  expect(html).toContain("Scale to zero");
   expect(html).toContain("Keep 1 runner ready");
 });
 

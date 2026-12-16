@@ -34,7 +34,7 @@ import {
 import { policyFromFields, queueScalingHint } from "./settings-model.ts";
 import { groupBunnyRegions } from "./bunny-regions.ts";
 import {
-  buildCreatePoolPayload, createScalingMode, defaultRunnerSizeForCeiling, digestPattern, filterPickerChoices, imageDigestPath,
+  buildCreatePoolPayload, defaultRunnerSizeForCeiling, digestPattern, filterPickerChoices, imageDigestPath,
   imagePartPattern, imagePrefixPattern, imageRepositoriesPath, imageTagsPath, isPublicRegistry,
   parseRepository, presetForSize, queueDefaults, resolveCreateResourceLimits, summarizePoolCreate,
   tagLookupLimit, validatePoolCreateField, type RunnerSizeChoice,
@@ -262,7 +262,7 @@ const generationRefusals = new Map<string, number>([
   ["invalid-body", 400], ["invalid-field", 400], ["invalid-remote-builder", 400], ["invalid-image-variant", 400], ["authentication-required", 401], ["forbidden", 403],
   ["agent-token-generation-disabled", 403], ["pool-exists", 409], ["pool-creation-in-progress", 409],
   ["name-pattern-overlaps", 409], ["name-pattern-app-conflict", 409], ["queue-key-mismatch", 409],
-  ["json-required", 415], ["queue-in-use", 422], ["queue-routing-required", 422], ["agent-token-creation-refused", 422],
+  ["json-required", 415], ["queue-in-use", 422], ["agent-token-creation-refused", 422],
   ["app-inventory-unavailable", 503], ["queue-verification-unavailable", 503],
 ]);
 
@@ -342,7 +342,7 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
   const [adminCeiling, setAdminCeiling] = useState("2");
   const [initialPolicy, setInitialPolicy] = useState(true);
   const [preferredMode, setScalingMode] = useState<string>();
-  const scalingMode = createScalingMode(routingBackend, preferredMode);
+  const scalingMode = preferredMode ?? "queue";
   const [fixedCount, setFixedCount] = useState("1");
   const [idleMin, setIdleMin] = useState("1");
   const [busyTarget, setBusyTarget] = useState("1");
@@ -1450,14 +1450,13 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
         </div>
         <label className="field-check">
           <input type="checkbox" checked={initialPolicy} onChange={(event) => { setDirty(true); setInitialPolicy(event.target.checked); }} />
-          Save scaling settings with the pool{needsQueue && " (recommended: follow waiting jobs, down to zero)"}
+          Save scaling settings with the pool
         </label>
         {initialPolicy ? <>
-          <p className="muted">{!needsQueue ? "These settings take effect once GitHub Actions dispatch is available."
-            : scalingMode === "queue" ? queueScalingHint
+          <p className="muted">{scalingMode === "queue" ? queueScalingHint(routingBackend)
             : "Runner counts can't be above maximum runners. New pools start on; starting runners needs changes to Bunny turned on."}</p>
           <div className="form-grid">
-            {field("mode", { value: scalingMode, onChange: (event) => changeScalingMode(event.target.value), choices: needsQueue ? scalingModes : scalingModes.filter(mode => mode.value !== "queue") })}
+            {field("mode", { value: scalingMode, onChange: (event) => changeScalingMode(event.target.value), choices: scalingModes })}
             {scalingMode === "fixed"
               ? field("fixedCount", {
                 type: "number", min: 1, max: maxRunners ?? undefined, step: 1, value: fixedCount,

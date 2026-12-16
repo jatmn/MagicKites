@@ -1,9 +1,38 @@
 # Supervised runner
 
-`RUNNER_MODE=supervised` runs one manager-issued order at a time. The runner
-image and manager support this opt-in protocol. Managed launches still use
-Buildkite registration for readiness. [Supervised startup and scaling](https://github.com/jatmn/MagicKites/issues/226)
-must switch readiness and draining together before managed dispatch can be enabled.
+`RUNNER_MODE=supervised` runs one manager-issued order at a time.
+
+## Managed pools
+
+Before enabling writes on GitHub or shared pools, build and publish the
+[`github-actions-runner` target](github-actions-mode.md#github-actions-runner-image-target)
+and pin its Linux AMD64 digest in the pool. Keep the base image selection
+unless an override also includes both agents. The manager preserves your
+registry and pin. The supervised entrypoint checks for the Actions listener
+before renewing its bootstrap credential. Configure the canonical HTTPS
+manager URL and [trusted proxy addresses](managed-deployment.md#troubleshoot-runner-telemetry)
+if TLS terminates upstream. Upgrade all eligible managers before switching.
+Leave room under the pool, fleet and app limits for one replacement.
+The manager replaces legacy shared agents individually when idle, after
+the new supervisor checks in. Buildkite pools keep their usual startup,
+queue metrics and registration-based drain.
+
+Queue scaling counts eligible waiting, reserved and running work once per
+job. Shared pools refresh the Buildkite snapshot even at zero runners.
+Signed webhook events and changes from polling wake the control loop.
+Approval holds and queued jobs cancelled before pickup contribute no demand.
+The pool can reach zero after the queue and runners stay idle together for
+the configured interval. Schedules, budgets and capacity limits still apply.
+
+A supervisor checks in by renewing its credential. A draining runner can
+finish its current order but cannot receive another. GitHub handles a
+running cancellation and the supervisor reports the exit. Claims expire
+even when no runner polls. Confirmed app loss settles running work locally
+and releases unstarted reservations. The manager removes stale and
+undelivered registrations using the GitHub runner IDs it created, with
+[repository Administration write permission](https://docs.github.com/en/rest/actions/self-hosted-runners#delete-a-self-hosted-runner-from-a-repository).
+Cleanup waits for repository access if the installation is suspended or
+the repository is disabled.
 
 ## Choosing a job
 

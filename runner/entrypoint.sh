@@ -268,6 +268,11 @@ case ${RUNNER_MODE:-buildkite} in
     supervised)
         [[ ${1-start} == start && $# -le 1 ]] || fail "supervised mode expects start"
         [[ -n $supervisor_token ]] || fail "missing MAGICKITES_RUNNER_TOKEN"
+        # A Buildkite-only image has the supervisor but cannot accept GitHub work.
+        # Fail before credential renewal, which is the manager's readiness signal.
+        actions_dir=${GITHUB_ACTIONS_RUNNER_DIR:-/opt/actions-runner}
+        [[ -x $actions_dir/run.sh && -x $actions_dir/bin/Runner.Listener ]] ||
+            fail "supervised mode requires the github-actions-runner image target with the GitHub Actions listener"
         exec /usr/local/bin/bunny-runner-supervisor <<<"$supervisor_token"
         ;;
     github-actions)

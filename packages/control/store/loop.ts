@@ -22,6 +22,7 @@ export interface LoopRunner {
   releaseDigest: string;
   telemetryUrl?: string | null;
   legacyTelemetry?: boolean;
+  supervised?: boolean;
   supervisorExpired?: boolean;
   releaseVersion: string | null;
   sizeLabel: string | null;
@@ -137,13 +138,13 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
         FROM pools LEFT JOIN pool_activity ON pool_activity.pool_id = pools.pool_id
           LEFT JOIN operations AS active ON active.pool_id = pools.pool_id AND active.affects_capacity = 1
             AND (active.finished_at IS NULL OR active.provider_effect_uncertain = 1)
-        WHERE pools.archived_at IS NULL AND pools.routing_backend <> 'github'
+        WHERE pools.archived_at IS NULL
         ORDER BY pools.pool_id`,
     },
     {
       sql: `SELECT runners.pool_id AS poolId, runners.runner_id AS runnerId, runners.planned_name AS plannedName, app_id AS appId, state,
           release_digest AS releaseDigest, release_version AS releaseVersion, registration_timeout AS registrationTimeout,
-          telemetry_url AS telemetryUrl, telemetry_url IS NULL AND telemetry_token_hash IS NOT NULL AS legacyTelemetry,
+          supervised, telemetry_url AS telemetryUrl, telemetry_url IS NULL AND telemetry_token_hash IS NOT NULL AS legacyTelemetry,
           EXISTS (SELECT 1 FROM runner_credentials c WHERE c.runner_id = runners.runner_id
             AND c.revoked_at IS NULL AND c.expires_at <= {{now}}) AS supervisorExpired,
           power_drain_retry_at AS powerDrainRetryAt, size_label AS sizeLabel, resource_limits_json AS resourceLimitsJson,
@@ -185,6 +186,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
       releaseDigest: String(row.releaseDigest),
       telemetryUrl: optionalText(row.telemetryUrl),
       legacyTelemetry: int(row.legacyTelemetry) === 1,
+      supervised: row.supervised === 1,
       supervisorExpired: int(row.supervisorExpired) === 1,
       releaseVersion: optionalText(row.releaseVersion),
       sizeLabel: optionalText(row.sizeLabel) ?? (parsedLimits ? deriveSizeLabel(parsedLimits) : null),
@@ -214,10 +216,10 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
       poolId: String(row.poolId),
       routingBackend: row.routingBackend as RoutingBackendId,
       revision: int(row.revision),
-      clusterId: String(row.clusterId),
-      queueId: String(row.queueId),
-      queueKey: String(row.queueKey),
-      sharedQueue: int(row.queueUsers) > 1,
+      clusterId: String(row.clusterId ?? ""),
+      queueId: String(row.queueId ?? row.poolId),
+      queueKey: String(row.queueKey ?? row.poolId),
+      sharedQueue: row.queueId !== null && int(row.queueUsers) > 1,
       region: String(row.region),
       desiredVersion: String(row.desiredVersion),
       ...(isRunnerImageVariant(row.imageVariant) ? { imageVariant: row.imageVariant } : {}),

@@ -46,7 +46,7 @@ function analyticsAgentsStatement(now: number): BatchStatement {
       JOIN pools AS p ON p.pool_id = latest.pool_id AND p.archived_at IS NULL
       CROSS JOIN json_each(latest.snapshot_json, '$.analyticsAgents') AS sample
       JOIN runners AS r ON r.runner_id = sample.value ->> '$.runnerId' AND r.pool_id = latest.pool_id AND r.deleted_at IS NULL
-      WHERE latest.observed_at >= $cutoff
+      WHERE latest.observed_at >= $cutoff AND r.supervised = 0
         AND coalesce(sample.value ->> '$.agent.id', '') <> ''
         AND coalesce(sample.value ->> '$.agent.graphqlId', '') <> ''
       ORDER BY r.runner_id`,

@@ -1686,13 +1686,13 @@ test("GitHub-only setup skips Buildkite checks, persists across reads and never 
   });
   const scale = await f.send("/v1/pools/pool-c/operations",
     write({ action: "scale", runners: 1, revision: 0 }, "POST", { "Idempotency-Key": "scale-github-1" }));
-  expect(await scale.json()).toMatchObject({ error: "conflict-routing_unavailable" });
+  expect(scale.status).toBe(202);
   expect(f.store.listPools("*")).toMatchObject([{ routingBackend: "github", queueId: null }]);
   await f.loop.pass();
   expect(f.calls.agents).toBe(0);
   expect(preflight).not.toHaveBeenCalled();
-  expect(f.created).toHaveLength(0);
-  expect((await f.send("/v1/pools/pool-c", write({ revision: 0 }, "DELETE"))).status).toBe(204);
+  f.observe.run("UPDATE operations SET finished_at = 1, phase = 'done' WHERE pool_id = 'pool-c'");
+  expect((await f.send("/v1/pools/pool-c", write({ revision: 1 }, "DELETE"))).status).toBe(204);
   expect(f.observe.query("SELECT encrypted_agent_token FROM pools WHERE pool_id = 'pool-c'").get())
     .toEqual({ encrypted_agent_token: null });
 });
@@ -2760,7 +2760,7 @@ test("the control loop turns a stored scaling policy into a system operation the
 
 const queueScaling = { mode: "queue", busyTarget: 2, poolIdleMinutes: 5, shutdownQuietMinutes: 0, runnerRefreshMinutes: null };
 
-test("GitHub routing and Queue scaling exclude each other on creation, policy saves and route changes", async () => {
+test("GitHub routing and Queue scaling work together on creation, policy saves and route changes", async () => {
   const f = await fixture({ grants: "1234:admin:*" });
   await f.loop.stop();
   await f.lease.step();
@@ -2773,19 +2773,12 @@ test("GitHub routing and Queue scaling exclude each other on creation, policy sa
     write({ routingBackend: "github", revision }, "PUT"));
   const save = (revision: number, policy: object) =>
     f.send("/v1/pools/pool-c/scaling-policy", write({ revision, policy }, "PUT"));
-  const refused = async (response: Response, field: string) => {
-    expect(response.status).toBe(422);
-    expect(await response.json()).toMatchObject({ error: "queue-routing-required", field });
-  };
-  await refused(await create({ ...github, scalingPolicy: queueScaling }), "scalingPolicy.mode");
-  expect(f.store.listPools("*")).toHaveLength(0);
-  expect((await create({ ...newPool, routingBackend: "shared", scalingPolicy: queueScaling })).status).toBe(201);
-  await refused(await route(0), "routingBackend");
-  expect(f.store.listPools("*")[0]).toMatchObject({ revision: 0, routingBackend: "shared", queueId });
+  expect((await create({ ...github, scalingPolicy: queueScaling })).status).toBe(201);
+  expect(await settings()).toMatchObject({ routingBackend: "github", scaling: { mode: "queue" } });
   expect((await save(1, { mode: "fixed", fixedCount: 1, shutdownQuietMinutes: 0, runnerRefreshMinutes: null })).status).toBe(200);
-  expect((await route(1)).status).toBe(200);
-  await refused(await save(2, queueScaling), "mode");
-  expect(await settings()).toMatchObject({ routingBackend: "github", policyRevision: 2, scaling: { mode: "fixed", fixedCount: 1 } });
+  expect((await save(2, queueScaling)).status).toBe(200);
+  expect((await route(2)).status).toBe(200);
+  expect(await settings()).toMatchObject({ routingBackend: "github", policyRevision: 3, scaling: { mode: "queue" } });
 });
 
 test("Queue scaling reserves its Buildkite queue across creation, policy edits and queue moves", async () => {
@@ -6887,12 +6880,17 @@ test("an unchanged poll restores missing Unicode routing keys once after migrati
   expect(route()).toEqual(restored);
 });
 
-async function dispatchFixture(onJit?: () => void) {
+async function dispatchFixture(onJit?: () => void, remove?: (url: string) => Response) {
+  const deletions: string[] = [];
   const registrations: { name: string; labels: string[]; work_folder: string }[] = [];
   const f = await webhookFixture(async (url, init) => {
     if (url.endsWith("/access_tokens")) return pollToken();
     if (url.endsWith("/runs/457/attempts/2")) return Response.json({ id: 457, run_attempt: 2, event: "pull_request" });
     if (url.endsWith("/runs/456/attempts/2")) return Response.json({ id: 456, run_attempt: 2, event: "push" });
+    if (init.method === "DELETE") {
+      deletions.push(url);
+      return remove?.(url) ?? new Response(null, { status: 204 });
+    }
     if (url === "https://api.github.com/repos/team/app/actions/runners/generate-jitconfig") {
       const data = JSON.parse(String(init.body));
       registrations.push(data);
@@ -6925,7 +6923,7 @@ async function dispatchFixture(onJit?: () => void) {
     await f.githubApp.processPending();
   };
   f.parts.buildkite.listLiveJobs = async () => ({ waiting: [], running: [], recentFailed: [] });
-  return { ...f, a: await runner("a"), b: await runner("b"), registrations, labels, postJob };
+  return { ...f, a: await runner("a"), b: await runner("b"), registrations, deletions, labels, postJob };
 }
 
 test("supervisor FIFO claims the earlier shared job, fences both runners and reconciles the actual GitHub start", async () => {
@@ -7177,4 +7175,89 @@ test("API usage reports only safe quota numbers and counts to installation admin
   await restricted.lease.step();
   const cookie = await signIn(restricted.send);
   expect((await restricted.send(path, { headers: { Cookie: cookie } })).status).toBe(403);
+});
+
+test("supervisor cleanup retires only a missing app's own JIT registration, tolerating an earlier removal", async () => {
+  const f = await dispatchFixture(undefined, () => new Response(null, { status: 404 }));
+  await f.postJob(121);
+  await f.postJob(122);
+  const first = await (await f.a()).json();
+  await f.b();
+  await f.postJob(121, "in_progress", { runner_name: first.runnerName, started_at: new Date(f.parts.now!()).toISOString() });
+  const cleanup = () => f.githubApp.cleanupJit(f.lease.lease!);
+  await cleanup();
+  expect(f.deletions).toEqual([]);
+  f.observe.run("UPDATE runners SET app_missing = 1 WHERE runner_id = 'runner-a'");
+  expect(f.observe.query("SELECT state FROM routed_jobs WHERE external_id = '121'").get()).toEqual({ state: "completed" });
+  expect(f.observe.query("SELECT released FROM runner_claims WHERE runner_id = 'runner-a'").get()).toEqual({ released: 1 });
+  await expect(f.githubApp.cleanupJit({ ...f.lease.lease!, fence: 100 })).rejects.toThrow();
+  await cleanup();
+  await cleanup();
+  expect(f.deletions).toEqual(["https://api.github.com/repos/team/app/actions/runners/1"]);
+  expect(f.observe.query("SELECT jit_runner_id, released FROM runner_claims WHERE runner_id = 'runner-b'").get())
+    .toEqual({ jit_runner_id: 2, released: 0 });
+});
+
+test("supervisor cleanup retries an undeliverable JIT registration after the drain wins the handoff", async () => {
+  let errors = 1;
+  const f = await dispatchFixture(() => f.observe.run("UPDATE runners SET state = 'draining' WHERE runner_id = 'runner-a'"),
+    () => new Response(null, { status: errors-- ? 503 : 204 }));
+  await f.postJob(121);
+  expect((await f.a()).status).toBe(204);
+  expect((await f.a()).status).toBe(204);
+  expect(f.registrations).toHaveLength(1);
+  const cleanup = () => f.githubApp.cleanupJit(f.lease.lease!);
+  await expect(cleanup()).rejects.toThrow();
+  await cleanup();
+  expect(f.deletions).toHaveLength(1);
+  f.observe.run("UPDATE runner_claims SET jit_cleanup_after = 0");
+  await cleanup();
+  expect(f.deletions).toEqual(Array(2).fill("https://api.github.com/repos/team/app/actions/runners/1"));
+  expect(f.observe.query("SELECT state FROM dispatch_queue").get()).toEqual({ state: "waiting" });
+});
+
+test("supervisor webhooks wake shared demand and refresh Buildkite jobs even at zero", async () => {
+  const f = await dispatchFixture();
+  f.observe.run("UPDATE runners SET state = 'deleted', deleted_at = 10");
+  const wake = mock(() => {});
+  f.loop.wake = wake;
+  await f.postJob(120);
+  expect(wake).toHaveBeenCalled();
+  await f.loop.pass();
+  expect(f.observe.query("SELECT source FROM dispatch_queue").all()).toEqual([{ source: "github" }]);
+  const client = new BuildkiteReadClient({ organization: "example-org", token: "fixture", fetch: async url =>
+    Response.json(url.searchParams.get("state[]") === "scheduled" ? [{
+      id: agentId, number: 1, pipeline: { slug: "ci" }, jobs: [
+        { id: jobId, state: "scheduled", agent_query_rules: ["queue=ci-linux"], priority: 0,
+          runnable_at: new Date(f.parts.now!() - 8000).toISOString() },
+      ],
+    }] : []),
+  });
+  f.parts.buildkite.listLiveJobs = client.listLiveJobs.bind(client);
+  const timestamp = Math.floor(f.parts.now!() / 1000);
+  const body = JSON.stringify({ event: "job.scheduled" });
+  const signature = createHmac("sha256", "buildkite-fixture").update(timestamp + "." + body).digest("hex");
+  wake.mockClear();
+  const response = await f.send("/v1/buildkite/events", { method: "POST", body, headers: {
+    "x-buildkite-signature": "timestamp=" + timestamp + ", signature=" + signature,
+  } });
+  expect(response.status).toBe(202);
+  expect(wake).toHaveBeenCalledTimes(1);
+  await f.loop.pass();
+  expect(f.observe.query("SELECT source FROM dispatch_queue ORDER BY source").all()).toEqual([{ source: "buildkite" }, { source: "github" }]);
+});
+
+test("a JIT response crossing a lease change leaves cleanup evidence but cannot release or dispatch", async () => {
+  const f = await dispatchFixture(() => f.advance(60_001));
+  await f.postJob(125);
+  expect((await f.a()).status).toBe(503);
+  expect(f.observe.query("SELECT jit_runner_id, dispatched_at, released FROM runner_claims").get())
+    .toEqual({ jit_runner_id: 1, dispatched_at: null, released: 0 });
+  expect(f.deletions).toEqual([]);
+  await f.lease.step();
+  await f.lease.step();
+  await f.loop.pass();
+  await f.githubApp.cleanupJit(f.lease.lease!);
+  expect(f.observe.query("SELECT released FROM runner_claims").get()).toEqual({ released: 1 });
+  expect(f.deletions).toEqual(["https://api.github.com/repos/team/app/actions/runners/1"]);
 });

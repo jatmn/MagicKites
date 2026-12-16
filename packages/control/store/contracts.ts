@@ -44,6 +44,7 @@ import migration034 from "../migrations/034.sql" with { type: "text" };
 import migration035 from "../migrations/035.sql" with { type: "text" };
 import migration036 from "../migrations/036.sql" with { type: "text" };
 import migration037 from "../migrations/037.sql" with { type: "text" };
+import migration038 from "../migrations/038.sql" with { type: "text" };
 
 export const migrations = [
   { version: 1, sql: migration001 },
@@ -83,6 +84,7 @@ export const migrations = [
   { version: 35, sql: migration035 },
   { version: 36, sql: migration036 },
   { version: 37, sql: migration037 },
+  { version: 38, sql: migration038 },
 ];
 
 // The lease must exist before a manager can fence the application migrations.
@@ -233,7 +235,7 @@ export interface OperationSubmission {
 
 export type OperationSubmissionResult =
   | { status: "accepted"; operationId: string; replayed: boolean }
-  | { status: "conflict"; reason: "request_key" | "revision" | "pool_off" | "routing_unavailable"; currentRevision: number }
+  | { status: "conflict"; reason: "request_key" | "revision" | "pool_off"; currentRevision: number }
   | { status: "conflict"; reason: "active_operation"; currentRevision: number; activeOperationId: string }
   | { status: "not_found"; resource: "pool" | "runner" }
   | { status: "lease_lost" };
@@ -263,7 +265,6 @@ export interface SubmissionState {
   priorHash: string | null;
   runnerExists: 0 | 1;
   blockedByPower: 0 | 1;
-  routingBackend: RoutingBackendId;
   activeId: string | null;
 }
 
@@ -282,7 +283,7 @@ export function startupReadback(operation: string): string {
 }
 
 export const submissionStateSql = `
-  SELECT pools.revision, pools.routing_backend AS routingBackend, prior.id AS priorId, prior.request_hash AS priorHash,
+  SELECT pools.revision, prior.id AS priorId, prior.request_hash AS priorHash,
     (pools.power_off = 1 AND $requiresPower = 1) AS blockedByPower,
     ($runnerId IS NULL OR EXISTS(
       SELECT 1 FROM runners WHERE pool_id = $poolId AND runner_id = $runnerId
@@ -358,8 +359,6 @@ export function alreadyDecided(
   if (currentRevision !== command.expectedRevision) {
     return { status: "conflict", reason: "revision", currentRevision };
   }
-  // Until GitHub dispatch lands, a GitHub-only pool has no usable agent backend.
-  if (state.routingBackend === "github") return { status: "conflict", reason: "routing_unavailable", currentRevision };
   if (blockedByPower === 1) return { status: "conflict", reason: "pool_off", currentRevision };
   if (!runnerExists) return { status: "not_found", resource: "runner" };
   if (activeId !== null) {
@@ -383,7 +382,7 @@ export const insertOperationSql = `
     SELECT 1 FROM (${submissionStateSql}) AS state
     WHERE state.priorId IS NULL AND state.revision = $expectedRevision
       AND state.revision < ${Number.MAX_SAFE_INTEGER}
-      AND state.routingBackend <> 'github' AND state.runnerExists = 1 AND state.blockedByPower = 0 AND state.activeId IS NULL
+      AND state.runnerExists = 1 AND state.blockedByPower = 0 AND state.activeId IS NULL
   )
 `;
 

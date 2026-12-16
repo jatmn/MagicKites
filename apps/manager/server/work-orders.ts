@@ -14,10 +14,11 @@ export function createWorkOrders(options: {
   lease(): LeaseIdentity | null;
   writesEnabled: boolean;
   now(): number;
+  wake(): void;
   readLiveJobs(): Promise<BuildkiteLiveJobsSnapshot | null>;
   buildkite: Partial<Pick<BuildkiteWriteClient, "createQueueAgentToken">>;
   jit(repositoryId: number, repository: string, name: string, labels: string[]): Promise<{ id: number; config: string }>;
-}): WorkOrders {
+}) {
   const { store } = options;
   // Coalesce concurrent polls. Only apply each shared Jobs cache entry once.
   let synced: { snapshot: BuildkiteLiveJobsSnapshot; fence: number; done: Promise<void> } | undefined;
@@ -35,7 +36,7 @@ export function createWorkOrders(options: {
 
   const empty = (status = 204) => new Response(null, { status });
   const drain = () => Response.json({ action: "drain" });
-  return async (proof, runner, claim, body) => {
+  const handle: WorkOrders = async (proof, runner, claim, body) => {
     const lease = options.lease();
     if (!lease) return empty(503);
     try {
@@ -47,11 +48,14 @@ export function createWorkOrders(options: {
           || (finished && (typeof cleanupOk !== "boolean" || typeof cancelled !== "boolean"
             || !Number.isSafeInteger(exitStatus)))) return empty(400);
         if (!await reportOrder(store, lease, proof, claimId, event)) return empty(409);
-        return runner.state === "draining" || !options.writesEnabled || (finished && !cleanupOk) ? drain() : empty();
+        if (event !== "heartbeat") options.wake();
+        return !options.writesEnabled || (finished && !cleanupOk) ? drain() : empty();
       }
       const { waitSeconds } = body;
       if (typeof waitSeconds !== "number" || !Number.isInteger(waitSeconds) || waitSeconds < 0 || waitSeconds > 20) return empty(400);
-      if (runner.state === "draining") return drain();
+      // Keep the bound pod alive while the engine confirms the idle barrier
+      // and collects final usage. Exiting here can restart the app on a new pod.
+      if (runner.state === "draining") return empty();
       if (!options.writesEnabled) return empty();
       if (runner.backend === "shared") await refresh(lease);
       const reservation = await reserveOrder(store, lease, proof, runner.backend);
@@ -88,4 +92,5 @@ export function createWorkOrders(options: {
       return empty(error instanceof GuardFailedError && error.guard === "runner" ? 401 : 503);
     }
   };
+  return Object.assign(handle, { refresh });
 }

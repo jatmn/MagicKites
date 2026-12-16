@@ -61,6 +61,14 @@ unflushed observations. During a database outage the manager retries up to one
 hour of counters in memory. Only the latest numeric quota sample per scope is
 stored, separately from request counts.
 
+Migration 038 records the supervised launch mode separately from the
+authenticated `supervisor_seen_at` check-in. Old shared apps keep their
+Buildkite registrations until replaced. A supervised intake pause and a
+claim are checked on the same store clock. Confirmed app loss releases
+reservations and settles only attributed work. The manager retains a
+returned GitHub runner ID for cleanup and spaces failed retries at least
+one minute apart.
+
 Migrations must be additive: new tables, nullable or defaulted columns, and
 indexes. A manager accepts a history that extends its own list, so an image
 from the previous release can be rolled back onto a schema the newer release

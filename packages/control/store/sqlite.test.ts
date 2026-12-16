@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite";
+import { ddlStatements } from "./bunny.ts";
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readAnalyticsValues } from "./analytics";
@@ -133,7 +134,7 @@ test("only the current fence applies the schema and records each migration once"
     expect(tableExists(observe, "web_sessions")).toBe(true);
     setTime(1_150);
     expect(second.applyMigrations(current)).toBe(true);
-    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_100 }, { version: 2, applied_at: 1_100 }, { version: 3, applied_at: 1_100 }, { version: 4, applied_at: 1_100 }, { version: 5, applied_at: 1_100 }, { version: 6, applied_at: 1_100 }, { version: 7, applied_at: 1_100 }, { version: 8, applied_at: 1_100 }, { version: 9, applied_at: 1_100 }, { version: 10, applied_at: 1_100 }, { version: 11, applied_at: 1_100 }, { version: 12, applied_at: 1_100 }, { version: 13, applied_at: 1_100 }, { version: 14, applied_at: 1_100 }, { version: 15, applied_at: 1_100 }, { version: 16, applied_at: 1_100 }, { version: 17, applied_at: 1_100 }, { version: 18, applied_at: 1_100 }, { version: 19, applied_at: 1_100 }, { version: 20, applied_at: 1_100 }, { version: 21, applied_at: 1_100 }, { version: 22, applied_at: 1_100 }, { version: 23, applied_at: 1_100 }, { version: 24, applied_at: 1_100 }, { version: 25, applied_at: 1_100 }, { version: 26, applied_at: 1_100 }, { version: 27, applied_at: 1_100 }, { version: 28, applied_at: 1_100 }, { version: 29, applied_at: 1_100 }, { version: 30, applied_at: 1_100 }, { version: 31, applied_at: 1_100 }, { version: 32, applied_at: 1_100 }, { version: 33, applied_at: 1_100 }, { version: 34, applied_at: 1_100 }, { version: 35, applied_at: 1_100 }, { version: 36, applied_at: 1_100 }, { version: 37, applied_at: 1_100 }]);
+    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_100 }, { version: 2, applied_at: 1_100 }, { version: 3, applied_at: 1_100 }, { version: 4, applied_at: 1_100 }, { version: 5, applied_at: 1_100 }, { version: 6, applied_at: 1_100 }, { version: 7, applied_at: 1_100 }, { version: 8, applied_at: 1_100 }, { version: 9, applied_at: 1_100 }, { version: 10, applied_at: 1_100 }, { version: 11, applied_at: 1_100 }, { version: 12, applied_at: 1_100 }, { version: 13, applied_at: 1_100 }, { version: 14, applied_at: 1_100 }, { version: 15, applied_at: 1_100 }, { version: 16, applied_at: 1_100 }, { version: 17, applied_at: 1_100 }, { version: 18, applied_at: 1_100 }, { version: 19, applied_at: 1_100 }, { version: 20, applied_at: 1_100 }, { version: 21, applied_at: 1_100 }, { version: 22, applied_at: 1_100 }, { version: 23, applied_at: 1_100 }, { version: 24, applied_at: 1_100 }, { version: 25, applied_at: 1_100 }, { version: 26, applied_at: 1_100 }, { version: 27, applied_at: 1_100 }, { version: 28, applied_at: 1_100 }, { version: 29, applied_at: 1_100 }, { version: 30, applied_at: 1_100 }, { version: 31, applied_at: 1_100 }, { version: 32, applied_at: 1_100 }, { version: 33, applied_at: 1_100 }, { version: 34, applied_at: 1_100 }, { version: 35, applied_at: 1_100 }, { version: 36, applied_at: 1_100 }, { version: 37, applied_at: 1_100 }, { version: 38, applied_at: 1_100 }]);
   });
 });
 
@@ -147,7 +148,7 @@ test("rolls back partial DDL and migration history when schema application fails
 
     observe.run("DROP TABLE runners");
     expect(first.applyMigrations(lease)).toBe(true);
-    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_000 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }, { version: 4, applied_at: 1_000 }, { version: 5, applied_at: 1_000 }, { version: 6, applied_at: 1_000 }, { version: 7, applied_at: 1_000 }, { version: 8, applied_at: 1_000 }, { version: 9, applied_at: 1_000 }, { version: 10, applied_at: 1_000 }, { version: 11, applied_at: 1_000 }, { version: 12, applied_at: 1_000 }, { version: 13, applied_at: 1_000 }, { version: 14, applied_at: 1_000 }, { version: 15, applied_at: 1_000 }, { version: 16, applied_at: 1_000 }, { version: 17, applied_at: 1_000 }, { version: 18, applied_at: 1_000 }, { version: 19, applied_at: 1_000 }, { version: 20, applied_at: 1_000 }, { version: 21, applied_at: 1_000 }, { version: 22, applied_at: 1_000 }, { version: 23, applied_at: 1_000 }, { version: 24, applied_at: 1_000 }, { version: 25, applied_at: 1_000 }, { version: 26, applied_at: 1_000 }, { version: 27, applied_at: 1_000 }, { version: 28, applied_at: 1_000 }, { version: 29, applied_at: 1_000 }, { version: 30, applied_at: 1_000 }, { version: 31, applied_at: 1_000 }, { version: 32, applied_at: 1_000 }, { version: 33, applied_at: 1_000 }, { version: 34, applied_at: 1_000 }, { version: 35, applied_at: 1_000 }, { version: 36, applied_at: 1_000 }, { version: 37, applied_at: 1_000 }]);
+    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_000 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }, { version: 4, applied_at: 1_000 }, { version: 5, applied_at: 1_000 }, { version: 6, applied_at: 1_000 }, { version: 7, applied_at: 1_000 }, { version: 8, applied_at: 1_000 }, { version: 9, applied_at: 1_000 }, { version: 10, applied_at: 1_000 }, { version: 11, applied_at: 1_000 }, { version: 12, applied_at: 1_000 }, { version: 13, applied_at: 1_000 }, { version: 14, applied_at: 1_000 }, { version: 15, applied_at: 1_000 }, { version: 16, applied_at: 1_000 }, { version: 17, applied_at: 1_000 }, { version: 18, applied_at: 1_000 }, { version: 19, applied_at: 1_000 }, { version: 20, applied_at: 1_000 }, { version: 21, applied_at: 1_000 }, { version: 22, applied_at: 1_000 }, { version: 23, applied_at: 1_000 }, { version: 24, applied_at: 1_000 }, { version: 25, applied_at: 1_000 }, { version: 26, applied_at: 1_000 }, { version: 27, applied_at: 1_000 }, { version: 28, applied_at: 1_000 }, { version: 29, applied_at: 1_000 }, { version: 30, applied_at: 1_000 }, { version: 31, applied_at: 1_000 }, { version: 32, applied_at: 1_000 }, { version: 33, applied_at: 1_000 }, { version: 34, applied_at: 1_000 }, { version: 35, applied_at: 1_000 }, { version: 36, applied_at: 1_000 }, { version: 37, applied_at: 1_000 }, { version: 38, applied_at: 1_000 }]);
   });
 });
 
@@ -507,7 +508,7 @@ test("upgrades a version 1 store in place and keeps its rows", () => {
     addRunner(observe, "existing", "pool-a", 1, "app-a");
 
     expect(first.applyMigrations(lease)).toBe(true);
-    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 500 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }, { version: 4, applied_at: 1_000 }, { version: 5, applied_at: 1_000 }, { version: 6, applied_at: 1_000 }, { version: 7, applied_at: 1_000 }, { version: 8, applied_at: 1_000 }, { version: 9, applied_at: 1_000 }, { version: 10, applied_at: 1_000 }, { version: 11, applied_at: 1_000 }, { version: 12, applied_at: 1_000 }, { version: 13, applied_at: 1_000 }, { version: 14, applied_at: 1_000 }, { version: 15, applied_at: 1_000 }, { version: 16, applied_at: 1_000 }, { version: 17, applied_at: 1_000 }, { version: 18, applied_at: 1_000 }, { version: 19, applied_at: 1_000 }, { version: 20, applied_at: 1_000 }, { version: 21, applied_at: 1_000 }, { version: 22, applied_at: 1_000 }, { version: 23, applied_at: 1_000 }, { version: 24, applied_at: 1_000 }, { version: 25, applied_at: 1_000 }, { version: 26, applied_at: 1_000 }, { version: 27, applied_at: 1_000 }, { version: 28, applied_at: 1_000 }, { version: 29, applied_at: 1_000 }, { version: 30, applied_at: 1_000 }, { version: 31, applied_at: 1_000 }, { version: 32, applied_at: 1_000 }, { version: 33, applied_at: 1_000 }, { version: 34, applied_at: 1_000 }, { version: 35, applied_at: 1_000 }, { version: 36, applied_at: 1_000 }, { version: 37, applied_at: 1_000 }]);
+    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 500 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }, { version: 4, applied_at: 1_000 }, { version: 5, applied_at: 1_000 }, { version: 6, applied_at: 1_000 }, { version: 7, applied_at: 1_000 }, { version: 8, applied_at: 1_000 }, { version: 9, applied_at: 1_000 }, { version: 10, applied_at: 1_000 }, { version: 11, applied_at: 1_000 }, { version: 12, applied_at: 1_000 }, { version: 13, applied_at: 1_000 }, { version: 14, applied_at: 1_000 }, { version: 15, applied_at: 1_000 }, { version: 16, applied_at: 1_000 }, { version: 17, applied_at: 1_000 }, { version: 18, applied_at: 1_000 }, { version: 19, applied_at: 1_000 }, { version: 20, applied_at: 1_000 }, { version: 21, applied_at: 1_000 }, { version: 22, applied_at: 1_000 }, { version: 23, applied_at: 1_000 }, { version: 24, applied_at: 1_000 }, { version: 25, applied_at: 1_000 }, { version: 26, applied_at: 1_000 }, { version: 27, applied_at: 1_000 }, { version: 28, applied_at: 1_000 }, { version: 29, applied_at: 1_000 }, { version: 30, applied_at: 1_000 }, { version: 31, applied_at: 1_000 }, { version: 32, applied_at: 1_000 }, { version: 33, applied_at: 1_000 }, { version: 34, applied_at: 1_000 }, { version: 35, applied_at: 1_000 }, { version: 36, applied_at: 1_000 }, { version: 37, applied_at: 1_000 }, { version: 38, applied_at: 1_000 }]);
     expect(observe.query("SELECT runner_id, telemetry_token_hash FROM runners").all())
       .toEqual([{ runner_id: "existing", telemetry_token_hash: null }]);
     expect(observe.query("SELECT image_namespace, image_name, image_digest FROM pools WHERE pool_id = 'pool-a'").get())
@@ -1119,6 +1120,8 @@ test("pool routing rebuild checks foreign keys before commit and preserves exist
     observe.run("UPDATE runners SET pool_id = 'pool-a'");
     expect(first.applyMigrations(lease)).toBe(true);
     expect(read("pools")).toEqual(pools.map((row) => ({ ...row, routing_backend: "buildkite", legacy_image_pin: null, strict_fifo: 0 })));
+    history[0] = history[0]!.map(row => ({ ...row, supervised: 0, supervisor_seen_at: null,
+      supervisor_pause_note: null, supervisor_paused_at: null, supervisor_pause_minutes: null }));
     expect(children()).toEqual(history);
     // Migration 030 replaces two indexes for cursor pagination. Every other existing object must survive.
     const replaced = new Set(["analytics_jobs_time", "analytics_jobs_pool_finished"]);
@@ -1145,4 +1148,18 @@ test("pool routing rebuild checks foreign keys before commit and preserves exist
       expect(() => observe.run("UPDATE pools SET routing_backend = ?, encrypted_agent_token = x''", [route])).toThrow();
     }
   });
+});
+
+test("supervisor migration statements are independently executable through the Bunny DDL splitter", () => {
+  const db = new Database(":memory:");
+  try {
+    for (const migration of migrations) {
+      if (migration.version < 37) db.exec(migration.sql);
+      else for (const statement of ddlStatements(migration.sql)) db.run(statement);
+    }
+    expect(db.query("SELECT name FROM sqlite_schema WHERE type = 'trigger' AND name = 'supervisor_missing'").get())
+      .toEqual({ name: "supervisor_missing" });
+  } finally {
+    db.close();
+  }
 });

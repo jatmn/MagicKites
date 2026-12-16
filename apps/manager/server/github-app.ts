@@ -2,7 +2,8 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { GitHubAuth } from "../auth/github.ts";
 import type { SecretBox } from "../../../packages/control/engine/secrets.ts";
-import { guard, GuardFailedError, type BatchRunner, type BatchStatement } from "../../../packages/control/store/batch.ts";
+import type { LeaseIdentity } from "../../../packages/control/store/contracts.ts";
+import { guard, leaseGuard, GuardFailedError, type BatchRunner, type BatchStatement } from "../../../packages/control/store/batch.ts";
 import { appDirectory, changeApp, inventoryGuard, readApp, revisionGuard, syncInventory } from "../../../packages/control/store/github-app.ts";
 import { routeChanges, unroutedJobs } from "../../../packages/control/store/github-routes.ts";
 import { completeRun, maxAttempts, nextJob, nextRefresh, pendingWork, receipt, recordJob, refreshPending } from "../../../packages/control/store/github-jobs.ts";
@@ -21,13 +22,14 @@ function failure(status: number, message: string) {
 export function createGitHubApp(options: {
   store: BatchRunner; secrets: SecretBox; auth: GitHubAuth; now: () => number;
   adminGuard(user: number): Promise<BatchStatement | null>;
+  wake?: () => void;
   log?: (event: string) => void;
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
 }) {
   const { store, secrets, now } = options;
   const send = (url: URL, init: RequestInit) => (options.fetch ?? fetch)(url.href, init);
   const provider = githubAppProvider(send, now);
-  const reconcile = createGitHubReconciler({ store, now, fetch: send, log: options.log,
+  const reconcile = createGitHubReconciler({ store, now, fetch: send, log: options.log, wake: options.wake,
     token: (repository, fetch) => repositoryToken(repository, "jobs", githubAppProvider(fetch, now)),
   });
   const failures = new RateLimiter(30, 60_000, now);
@@ -118,6 +120,7 @@ export function createGitHubApp(options: {
       await changeApp(store, revisionGuard(body.revision), changes, body.action === "repository" || body.action === "routing" ? "selection" : "inventory");
       tokens.clear();
       if (body.action === "repository" && body.enabled) void processPending();
+      options.wake?.();
       return Response.json(await appDirectory(store, admin));
     } catch (error) {
       if (error instanceof GuardFailedError && error.guard === "github-route-repositories") {
@@ -166,6 +169,7 @@ export function createGitHubApp(options: {
             const details = await provider.jobRun(bearer, String(job.repository), Number(job.job_id), Number(job.run_id),
               job.run_attempt === null ? null : Number(job.run_attempt), job.created_at === null ? null : Number(job.created_at));
             await store.runBatch([completeRun(repo, Number(job.installation_id), Number(job.job_id), Number(job.run_id), details)]);
+            options.wake?.();
           } catch {
             if (Number(job.lookup_attempts) < maxAttempts) options.log?.("github-job-retry");
           }
@@ -287,6 +291,7 @@ export function createGitHubApp(options: {
           ...workflowIdentity(job), id: job.id, repository, installation, run: job.run_id, attempt: job.run_attempt ?? null,
           createdAt, statusAt, labels: job.labels, status: action, conclusion: job.conclusion ?? null, runnerName: job.runner_name ?? null,
         })]);
+        if (result.at(-1)!.length) options.wake?.();
         if (result.at(-1)![0]?.lookup_at != null) void processPending();
         return reply(204);
       }
@@ -325,6 +330,7 @@ export function createGitHubApp(options: {
         ]);
         tokens.clear();
       } else await store.runBatch([sameApp, ...deliveryChanges]);
+      options.wake?.();
       if (refresh) void processPending();
       return reply(204);
     } catch (error) {
@@ -335,5 +341,38 @@ export function createGitHubApp(options: {
   async function jit(repositoryId: number, repository: string, name: string, labels: string[]) {
     return provider.jit(await repositoryToken(repositoryId, "repo-jit"), repository, name, labels);
   }
-  return { settings, events, repositoryToken, processPending, resumePending, reconcile, jit };
+  // Only an ID returned for the exact, locally generated claim name can
+  // enter cleanup. Never look up a registration by a user-provided name.
+  async function cleanupJit(lease: LeaseIdentity) {
+    const [, rows] = await store.runBatch([leaseGuard(lease), {
+      sql: `SELECT c.claim_id, c.repository_id, c.jit_runner_id, repo.full_name, a.revision
+            FROM runner_claims c JOIN runners r USING (runner_id)
+            JOIN github_repositories repo ON repo.repository_id = c.repository_id
+            JOIN github_installations i USING (installation_id) CROSS JOIN github_app_config a
+            WHERE c.jit_runner_id IS NOT NULL AND c.jit_runner_name = 'mk-' || c.claim_id
+              AND c.released = 1 AND (c.jit_cleanup_after IS NULL OR c.jit_cleanup_after <= {{now}})
+              AND (c.dispatched_at IS NULL OR r.app_missing = 1 OR r.deleted_at IS NOT NULL
+                   OR (c.wrapper_started_at IS NULL AND c.actual_github_id IS NULL AND c.expires_at <= {{now}}))
+              AND repo.enabled = 1 AND i.suspended_at IS NULL AND a.encrypted_config IS NOT NULL
+            ORDER BY c.jit_cleanup_after, c.claimed_at LIMIT 4`,
+    }]);
+    await Promise.all(rows!.map(async row => {
+      const args = { $claim: row.claim_id, $id: row.jit_runner_id };
+      const fence = [leaseGuard(lease), revisionGuard(Number(row.revision))];
+      const [, , claimed] = await store.runBatch([...fence, {
+        sql: `UPDATE runner_claims SET jit_cleanup_after = {{now}} + 60000
+              WHERE claim_id = $claim AND jit_runner_id = $id
+                AND (jit_cleanup_after IS NULL OR jit_cleanup_after <= {{now}}) RETURNING claim_id`, args,
+      }]);
+      if (!claimed!.length) return;
+      const token = await repositoryToken(Number(row.repository_id), "repo-jit");
+      await store.runBatch(fence);
+      await provider.removeJit(token, String(row.full_name), Number(row.jit_runner_id));
+      await store.runBatch([leaseGuard(lease), {
+        sql: "UPDATE runner_claims SET jit_runner_id = NULL WHERE claim_id = $claim AND jit_runner_id = $id", args,
+      }]);
+    }));
+  }
+
+  return { settings, events, repositoryToken, processPending, resumePending, reconcile, jit, cleanupJit };
 }

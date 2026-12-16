@@ -201,7 +201,11 @@ async function run(f: Awaited<ReturnType<typeof fixture>>, id: string, registerN
     if (result.nextAt === null) return outcomes;
     if (registerNew) {
       for (const runner of f.runners()) {
-        if (runner.appId && !f.registrations.some((registration) => registration.bunnyAppId === runner.appId)) f.register(runner.appId);
+        if (runner.appId && !f.registrations.some((registration) => registration.bunnyAppId === runner.appId)) {
+          if (f.calls.create.some(call => call.environment.MAGICKITES_RUNNER_ID === runner.id)) {
+            f.observe.run("UPDATE runners SET supervisor_seen_at = ? WHERE runner_id = ? AND supervisor_seen_at IS NULL", [f.now, runner.id]);
+          } else f.register(runner.appId);
+        }
       }
     }
     if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
@@ -4099,7 +4103,9 @@ test("shared runners get distinct supervisor credentials and retire them with th
     const { environment } = f.calls.create[index]!;
     expect(environment.MAGICKITES_RUNNER_ID).toBe(runner.id);
     expect(environment.MAGICKITES_MANAGER_URL).toBe("https://ci-admin.example.test");
-    expect(environment.BUILDKITE_AGENT_TOKEN).toBe("agent-token-pool-a");
+    expect(environment).not.toHaveProperty("BUILDKITE_AGENT_TOKEN");
+    expect(environment.RUNNER_MODE).toBe("supervised");
+    expect(environment.BUILDKITE_AGENT_QUEUE).toBe("queue-pool-a");
     expect(environment).not.toHaveProperty("BK_BUNNY_TELEMETRY_TOKEN");
     const token = environment.MAGICKITES_RUNNER_TOKEN!;
     expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
@@ -4126,10 +4132,9 @@ test("a shared runner that loses its rotated credential is replaced only after e
   f.deps.telemetryUrl = "https://ci.example.org/v1/telemetry";
   await poolOf(f, 1);
   const loop = { ...f.deps, store: f.store };
-  const agent = f.agentState(f.registrations[0]!.id);
   const old = f.calls.create[0]!.environment;
   const proof = {
-    runnerId: old.MAGICKITES_RUNNER_ID!, appId: f.registrations[0]!.bunnyAppId!,
+    runnerId: old.MAGICKITES_RUNNER_ID!, appId: f.runners()[0]!.appId!,
     hash: new Uint8Array(new Bun.CryptoHasher("sha256").update(old.MAGICKITES_RUNNER_TOKEN!).digest()),
   };
   // Simulate the response being lost or a restart restoring only the initial environment.
@@ -4138,10 +4143,11 @@ test("a shared runner that loses its rotated credential is replaced only after e
   f.advanceTime(15 * 60_000 - 1);
   expect((await runPass(loop))[0]?.outcome).toBe("no-policy");
   f.advanceTime(1);
-  agent.busy = true;
+  f.observe.run("INSERT INTO queue_receipts(buildkite_id, pool_id) VALUES ('test-job', 'pool-a')");
+  f.observe.run(`INSERT INTO runner_claims(claim_id, runner_id, pool_id, job_id, claimed_at, expires_at)
+    VALUES ('claim', ?, 'pool-a', 1, ?, ?)`, [proof.runnerId, f.now, f.now + 60_000]);
   expect((await runPass(loop))[0]?.outcome).toBe("upgrade-waiting-for-idle");
   expect(f.calls.remove).toEqual([]);
-  agent.busy = false;
   f.advanceTime(60_000);
   const [replacement] = await runPass(loop);
   expect(replacement?.outcome).toBe("submitted");
@@ -4168,4 +4174,80 @@ test("a shared runner moves to the new canonical host before credential expiry",
     "https://old.example.org", "https://ci.example.org",
   ]);
   expect((await runPass(loop))[0]?.outcome).toBe("no-policy");
+});
+
+test("GitHub-only readiness needs authenticated renewal and drains without Buildkite", async () => {
+  const f = await fixture();
+  f.observe.run(`UPDATE pools SET routing_backend = 'github', org_slug = NULL, cluster_id = NULL, queue_id = NULL,
+    queue_key = NULL, encrypted_agent_token = NULL, image_name = 'github-actions-runner' WHERE pool_id = 'pool-a'`);
+  f.deps.telemetryUrl = "https://ci.example.org/v1/telemetry";
+  f.deps.openAgentToken = async () => { throw new Error("unexpected decryption"); };
+  f.deps.buildkite.listAgents = async () => { throw new Error("unexpected Buildkite request"); };
+  const op = await f.submit("pool-a", "scale", { runners: 1 });
+  await advance(f.deps, op);
+  const { environment, image } = f.calls.create[0]!;
+  expect(image).toMatchObject({ name: "github-actions-runner", digest });
+  expect(environment.RUNNER_MODE).toBe("supervised");
+  expect(environment).not.toHaveProperty("BUILDKITE_AGENT_TOKEN");
+  expect(environment).not.toHaveProperty("BUILDKITE_AGENT_QUEUE");
+  f.advanceTime(10_000);
+  expect((await advance(f.deps, op)).outcome).toBe("registration-pending");
+  const runner = f.runners()[0]!;
+  const proof = { runnerId: runner.id, appId: runner.appId!,
+    hash: new Uint8Array(new Bun.CryptoHasher("sha256").update(environment.MAGICKITES_RUNNER_TOKEN!).digest()) };
+  expect(await rotateRunnerCredential(f.store, { ...proof, appId: "wrong" })).toBeNull();
+  expect(f.observe.query("SELECT supervisor_seen_at FROM runners").get()).toEqual({ supervisor_seen_at: null });
+  expect(await rotateRunnerCredential(f.store, proof)).toBeTruthy();
+  expect(f.observe.query("SELECT supervisor_seen_at FROM runners").get()).toEqual({ supervisor_seen_at: f.now });
+  expect((await run(f, op, false)).at(-1)).toBe("done");
+  expect(f.runners()[0]!.state).toBe("ready");
+  await poolOf(f, 0);
+  expect(f.calls.pause).toEqual([]);
+  expect(f.calls.remove).toEqual([runner.appId!]);
+});
+
+test("existing shared Buildkite agents migrate after idle behind a checked-in successor", async () => {
+  const f = await fixture();
+  const [old] = await poolOf(f, 1);
+  f.observe.run("UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'");
+  f.deps.telemetryUrl = "https://ci.example.org/v1/telemetry";
+  const agent = f.agentState(f.registrations[0]!.id);
+  agent.busy = true;
+  const loop = { ...f.deps, store: f.store };
+  expect((await runPass(loop))[0]?.outcome).toBe("upgrade-waiting-for-idle");
+  agent.busy = false;
+  const [migration] = await runPass(loop);
+  expect(migration?.outcome).toBe("submitted");
+  expect((await run(f, migration!.operationId!)).at(-1)).toBe("done");
+  expect(f.calls.remove).toEqual([old!.appId!]);
+  expect(f.calls.pause).toHaveLength(1);
+  expect(f.calls.create[1]?.environment.RUNNER_MODE).toBe("supervised");
+  expect((await runPass(loop))[0]?.outcome).toBe("no-policy");
+});
+
+test("a supervised shutdown closes intake while an active order finishes, then deletes its app", async () => {
+  const f = await fixture();
+  f.observe.run("UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'");
+  f.deps.telemetryUrl = "https://ci.example.org/v1/telemetry";
+  const [runner] = await poolOf(f, 1);
+  await fleetBudget(f, { limit: 1, spend: 2, allowance: 0, hold: shutdownHold(f.now) });
+  f.observe.run("INSERT INTO queue_receipts(buildkite_id, pool_id) VALUES ('test-job', 'pool-a')");
+  f.observe.run(`INSERT INTO runner_claims(claim_id, runner_id, pool_id, job_id, claimed_at, expires_at, dispatched_at)
+    VALUES ('claim', ?, 'pool-a', 1, ?, ?, ?)`, [runner!.id, f.now, f.now + 600_000, f.now]);
+  const op = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
+  let waited = false;
+  for (let i = 0; i < 40; i++) {
+    const result = await advance(f.deps, op);
+    if (result.outcome === "drain-job-running") {
+      expect(f.calls.remove).toEqual([]);
+      expect(f.runners()[0]!.state).toBe("draining");
+      waited = true;
+      f.observe.run("UPDATE runner_claims SET finished_at = ?, released = 1", [f.now]);
+    }
+    if (result.nextAt === null) break;
+    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
+  }
+  expect(waited).toBe(true);
+  expect(f.calls.pause).toEqual([]);
+  expect(f.calls.remove).toEqual([runner!.appId!]);
 });

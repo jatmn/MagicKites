@@ -11,7 +11,7 @@ import { readPoolPolicy } from "../../packages/control/store/policy.ts";
 import { SqliteControlStore } from "../../packages/control/store/sqlite.ts";
 import { describeBunnyRegionCode, formatBunnyRegion, groupBunnyRegions } from "./bunny-regions.ts";
 import {
-  buildCreatePoolPayload, createScalingMode, defaultRunnerSize, defaultRunnerSizeForCeiling, filterPickerChoices, imageDigestPath,
+  buildCreatePoolPayload, defaultRunnerSize, defaultRunnerSizeForCeiling, filterPickerChoices, imageDigestPath,
   imageRepositoriesPath, imageTagsPath, queueDefaults, resolveCreateResourceLimits,
   summarizePoolCreate, validatePoolCreateField,
 } from "./pool-create-model.ts";
@@ -438,11 +438,8 @@ test("end-to-end picker-driven Create pool flow discovers options, picks dropdow
   });
 
   // A switch to GitHub after selecting a queue must strip even a pending token generation request.
-  expect(createScalingMode("buildkite")).toBe("queue");
-  expect(createScalingMode("shared")).toBe("queue");
-  expect(createScalingMode("github", "activity")).toBe("activity");
   const githubScaling = policyFromFields({
-    mode: createScalingMode("github"), fixedCount: "1", idleMin: "1", busyTarget: "1",
+    mode: "queue", fixedCount: "1", idleMin: "1", busyTarget: "1",
     poolIdleMinutes: "2", shutdownQuietMinutes: "10", runnerRefreshMinutes: "",
   });
   if ("error" in githubScaling) throw new Error(githubScaling.error);
@@ -461,7 +458,7 @@ test("end-to-end picker-driven Create pool flow discovers options, picks dropdow
   }));
   expect(createdGithub.status).toBe(201);
   const savedGithub = await readPoolPolicy(store, "actions");
-  expect(JSON.parse(savedGithub!.scalingJson!)).toMatchObject({ mode: "fixed", fixedCount: 1 });
+  expect(JSON.parse(savedGithub!.scalingJson!)).toMatchObject({ mode: "queue", busyTarget: 1 });
   expect(store.listPools(["actions"])[0]).toMatchObject({ routingBackend: "github", queueId: null, queueKey: null });
 
   // 7. Submit POST /v1/pools and verify the created pool in SQLite has explicit Slim limits and region LA.

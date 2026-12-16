@@ -392,7 +392,10 @@ export function createManager(parts: ManagerParts) {
   });
   const logoutReads = new RateLimiter(120, 60_000, parts.now);
   const secrets = new SecretBox(config.secretsKey);
-  const githubApp = createGitHubApp({ store: parts.store, secrets, auth, now, adminGuard: access.adminGuard, log: parts.log, fetch: parts.githubFetch });
+  const githubApp = createGitHubApp({
+    wake: () => loop.wake(), store: parts.store, secrets, auth, now,
+    adminGuard: access.adminGuard, log: parts.log, fetch: parts.githubFetch,
+  });
   let invalidateActivity = () => {};
   let syncPausedIntake: () => Promise<void> = async () => {};
   let inventoryStartupFailure: ProviderFailure | null = null;
@@ -541,8 +544,13 @@ export function createManager(parts: ManagerParts) {
     holdsLease: () => lease.lease !== null && lease.schemaReady,
     log: parts.log,
   });
+  const workOrders = createWorkOrders({
+    store: parts.store, lease: () => lease.lease, writesEnabled: config.writesEnabled, now,
+    wake: () => loop.wake(), readLiveJobs: () => jobs.readLiveJobs(), buildkite: parts.buildkiteWrite, jit: githubApp.jit,
+  });
   const loop = new ControlLoop({
     loop: {
+      refreshSharedJobs: workOrders.refresh,
       store: parts.store, lease: () => lease.lease, buildkite: parts.buildkite,
       bunny: {
         getOverview: readCachedOverview,
@@ -566,6 +574,9 @@ export function createManager(parts: ManagerParts) {
     onSubmitted: () => pump.kick(),
     onPass: () => {
       githubApp.resumePending();
+      if (config.writesEnabled && lease.lease) {
+        void githubApp.cleanupJit(lease.lease).catch(() => parts.log?.("github-jit-cleanup-error"));
+      }
       return syncPausedIntake();
     },
     onStatisticsObservation: (observation) => {
@@ -781,13 +792,10 @@ export function createManager(parts: ManagerParts) {
     usage,
     budgets,
     jobs,
-    queueEvent: config.webhookSecret ? queueWebhook(config.webhookSecret, now, () => loop.wake()) : undefined,
+    queueEvent: config.webhookSecret ? queueWebhook(config.webhookSecret, now, () => { jobs.invalidateCache(); loop.wake(); }) : undefined,
     telemetry: createTelemetryRoute({
       store: parts.store, telemetry, now, log: parts.log,
-      workOrders: createWorkOrders({
-        store: parts.store, lease: () => lease.lease, writesEnabled: config.writesEnabled, now,
-        readLiveJobs: jobs.readLiveJobs, buildkite: parts.buildkiteWrite, jit: githubApp.jit,
-      }),
+      workOrders,
       livePods: async (appId) => (await parts.bunny.getOverview(appId)).regions.flatMap(({ pods }) => pods.map(({ name }) => name)),
     }),
     activity,

@@ -141,7 +141,21 @@ export function githubAppProvider(fetch: ProviderFetch, now: () => number) {
     return { id: result.runner.id, config: result.encoded_jit_config };
   }
 
-  return { inventory, repositoryToken, jobRun, jit };
+  async function removeJit(bearer: string, repository: string, runner: number) {
+    check(/^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_.-]+$/.test(repository) && !/\/\.{1,2}$/.test(repository) && positive(runner));
+    try {
+      const { status } = await sendProviderWrite({
+        fetch, signal: AbortSignal.timeout(8000), method: "DELETE", headers: headers(bearer),
+        url: new URL(api + "/repos/" + repository + "/actions/runners/" + runner),
+      });
+      check(status === 204);
+    } catch (error) {
+      // A one-job registration may already have been removed by GitHub.
+      if (!(error instanceof ProviderError && error.kind === "not-found")) throw error;
+    }
+  }
+
+  return { inventory, repositoryToken, jobRun, jit, removeJit };
 }
 
 /** Keep a small, typed subset of the job identity shared by deliveries and polling. */

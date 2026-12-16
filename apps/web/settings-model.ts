@@ -111,7 +111,10 @@ export function scalingProfileDraft(
   return { ...next, mode: "queue", poolIdleMinutes: String(minutes) };
 }
 
-export const queueScalingHint = "Starts one runner for each waiting or running job, up to the maximum, and shuts them all down after the idle time. The next build waits for a runner to start. Needs a dedicated Buildkite queue.";
+export function queueScalingHint(route?: string) {
+  const hint = "Starts one runner for each eligible waiting or running job, up to the maximum, and shuts them all down after the idle time. The next build waits for a runner to start.";
+  return route === "github" ? hint : hint + " Needs a dedicated Buildkite queue.";
+}
 
 /** Build a scaling policy payload. Refresh left blank means off. */
 export function policyFromFields(fields: {
