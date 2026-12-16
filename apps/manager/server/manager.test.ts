@@ -6427,8 +6427,16 @@ test("a GitHub-only manager refuses existing Buildkite and shared pools before s
     f.observe.run("UPDATE pools SET routing_backend = ?", [route]);
     await f.lease.step();
     expect(f.lease.lease).toBeNull();
-    expect(await (await f.send("/v1/fleet")).json()).toMatchObject({ reason: "buildkite-configuration-required" });
+    for (const path of ["/v1/session", "/v1/fleet"]) {
+      const response = await f.send(path);
+      expect(response.status).toBe(503);
+      expect(await response.json()).toMatchObject({ reason: "buildkite-configuration-required" });
+    }
   }
+  f.observe.run("UPDATE pools SET archived_at = 1");
+  await f.lease.step();
+  expect(f.lease.schemaReady).toBe(true);
+  expect((await f.send("/v1/fleet")).status).toBe(401);
 });
 
 test("a GitHub-only manager scales from zero and dispatches jobs for two repositories including a private user repo", async () => {

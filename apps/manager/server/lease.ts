@@ -127,7 +127,7 @@ export class LeaseKeeper {
       this.#timer = null;
       if (this.#stopped) return;
       const run = this.step().catch(async (error: unknown) => {
-        // Before readiness the only operation after a successful claim is migration.
+        // Startup checks the schema and any deployment-specific routing requirements.
         // Keep the failure visible until a claim request succeeds.
         if (!this.#schemaReady) this.#startupFailure = this.#lease ? "startup-migration-failed" : "startup-lease-failed";
         if (error instanceof IncompatibleMigrationHistoryError) {

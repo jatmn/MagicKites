@@ -1030,6 +1030,10 @@ test("describeFleetLoadError maps every structured 503 reason, timeout, network,
     .toEqual({ message: "A Bunny or Buildkite API token was rejected. Check MagicKites' configured credentials.", tone: "error", retry: true });
   expect(describeFleetLoadError({ kind: "http", target: "fleet", status: 503, reason: "rate-limited", hasExistingFleet: false }))
     .toEqual({ message: "A Bunny or Buildkite API rate limit was reached. Retrying shortly…", tone: "warning", retry: true });
+  for (const target of ["session", "fleet"] as const) {
+    expect(describeFleetLoadError({ kind: "http", target, status: 503, reason: "buildkite-configuration-required", hasExistingFleet: false }))
+      .toMatchObject({ message: expect.stringContaining("BUILDKITE_ORG and BUILDKITE_API_TOKEN"), tone: "error", retry: true });
+  }
   expect(describeFleetLoadError({ kind: "http", target: "session", status: 503, reason: "startup-migration-failed", hasExistingFleet: false }))
     .toMatchObject({ message: expect.stringContaining("database migration failed"), tone: "error", retry: true });
   expect(describeFleetLoadError({ kind: "http", target: "fleet", status: 503, reason: "starting", hasExistingFleet: false }))
