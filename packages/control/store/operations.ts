@@ -1,7 +1,7 @@
 import { guard, GuardFailedError, leaseGuard, type BatchRow, type BatchRunner, type BatchStatement } from "./batch";
 import type { LeaseIdentity } from "./contracts";
 import {
-  deriveSizeLabel, redactExtraContainers,
+  deriveSizeLabel, parseStoredRunnerResources, redactExtraContainers,
   type PoolExtraContainer, type PoolRunnerResources, type PoolVolume, type RunnerResourceLimits,
 } from "./runner-resources.ts";
 import { fleetStopPredicate, queueAssignmentGuard } from "./policy.ts";
@@ -280,7 +280,7 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
       encryptedAgentToken: bytes(pool.token),
       desiredVersion: text(pool.desiredVersion),
       powerOff: pool.powerOff === 1,
-      ...(typeof pool.runnerResourcesJson === "string" ? { runnerResources: JSON.parse(pool.runnerResourcesJson) as PoolRunnerResources } : {}),
+      ...(typeof pool.runnerResourcesJson === "string" ? { runnerResources: parseStoredRunnerResources(pool.runnerResourcesJson) } : {}),
       ...(typeof pool.extraContainersJson === "string" ? { extraContainers: JSON.parse(pool.extraContainersJson) as PoolExtraContainer[] } : {}),
       ...(typeof pool.volumesJson === "string" ? { volumes: JSON.parse(pool.volumesJson) as PoolVolume[] } : {}),
       image: imageParts.every((part) => typeof part === "string")
@@ -849,7 +849,7 @@ export async function readPoolConfiguration(store: BatchRunner, poolId: string) 
   return {
     ...configuration, revision: integer(revision),
     clusterId: text(configuration.clusterId), queueId: text(configuration.queueId), queueKey: text(configuration.queueKey),
-    ...(typeof runnerResourcesJson === "string" ? { runnerResources: JSON.parse(runnerResourcesJson) as PoolRunnerResources } : {}),
+    ...(typeof runnerResourcesJson === "string" ? { runnerResources: parseStoredRunnerResources(runnerResourcesJson) } : {}),
     ...(typeof extraContainersJson === "string" ? { extraContainers: redactExtraContainers(JSON.parse(extraContainersJson) as PoolExtraContainer[]) } : {}),
     ...(typeof volumesJson === "string" ? { volumes: JSON.parse(volumesJson) as PoolVolume[] } : {}),
   };

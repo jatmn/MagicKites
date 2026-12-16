@@ -176,8 +176,10 @@ environment variables. For example, `1500` means 1.5 cores and `2048` means
 2 GiB. Use positive whole numbers within your account's per-pod maximum. Omit either
 variable to leave that resource at Bunny's pod maximum.
 
-The image derives a spawn cap from whole CPU cores with a minimum of one.
-The runner starts at most one agent per pod. With writable cgroup v2
+The runner enforces one Buildkite agent per container and rejects
+`BUILDKITE_AGENT_SPAWN` values other than `1`, `--spawn*` CLI flags, and
+`BUILDKITE_AGENT_SPAWN_PER_CPU` / `BUILDKITE_AGENT_SPAWN_WITH_PRIORITY` because
+all processes in one container share its 10 GiB ephemeral disk. With writable cgroup v2
 controllers, the bundled bootstrap puts native job processes in a limited
 child cgroup while the agent and telemetry reporter stay under the pod's own
 maximum. When writable cgroup v2 controllers are unavailable or read-only
@@ -212,9 +214,11 @@ job's process tree via `/proc` every 50 ms:
   and `NODE_OPTIONS` (`--max-old-space-size` at 75% of memory). `RLIMIT_AS`
   stays off so runtimes with large virtual address reservations work normally.
 - **Runtime caveats under gVisor:** `/proc/meminfo` still reports Bunny's pod
-  maximum, container filesystem writes remain bounded by Bunny's pod ephemeral
-  storage limit, and processes daemonized out of a job after its bootstrap
-  exits are no longer tracked once the userspace supervisor returns.
+  maximum, each container's writable filesystem remains bounded by Bunny's
+  10 GiB per-container ephemeral disk limit (while Bunny's overview API reports
+  a single per-pod figure and `df` inside the container reports ~8 PiB), and
+  processes daemonized out of a job after its bootstrap exits are no longer
+  tracked once the userspace supervisor returns.
 
 Telemetry reads throttling from the job cgroup when the latest job attached to
 its CPU quota, reads peak RSS, OOM kills, CPU throttling, and enforcement mode
@@ -383,9 +387,11 @@ failures hit the replacement cap).
 
 ### Temporary disk (10 GB cap), automatic cleanup, and persistent volumes
 
-- **Fixed 10 GB temporary disk per service:** Each service gets 10 GB of
-  temporary storage that is wiped when the runner stops. This is smaller than
-  GitHub-hosted runners' 14 GB default.
+- **Fixed 10 GB temporary disk per service:** Each service gets its own 10 GB
+  of temporary storage that is wiped when the runner stops (sidecars do not use
+  up the runner's 10 GB). This is smaller than GitHub-hosted runners' 14 GB
+  default. Bunny's API exposes only a single per-pod disk reading, not the sum
+  of every service in a multi-service runner.
 - **Forced post-job cleanup and pre-job guard:** After every job (pass, fail,
   or cancel), the built-in `pre-exit` hook runs `/usr/local/bin/bunny-cleanup-job`
   to remove the job's build checkout, job `/tmp` files, and workspace caches

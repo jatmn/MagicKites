@@ -622,19 +622,22 @@ export function rowHealthBadges(row: ContainerRow): HealthBadge[] {
   const { ephemeralBytes, ephemeralLimitBytes } = row.pod;
   if (ephemeralBytes !== null && ephemeralLimitBytes !== null && ephemeralLimitBytes > 0) {
     const ratio = ephemeralBytes / ephemeralLimitBytes;
+    const diskTitle = row.pod.containers.length > 1
+      ? `Temporary disk ${Math.round(ratio * 100)}% used (Bunny per-pod figure — not the sum of all containers; each container has its own 10 GB temporary disk).`
+      : `Temporary disk ${Math.round(ratio * 100)}% used (Bunny figure). Scratch space for checkouts, build files and caches; wiped when the runner stops.`;
     if (ratio >= 0.9) {
       badges.push({
         kind: "disk",
         label: "Disk almost full (90% or more)",
         tone: "critical",
-        title: `Temporary disk ${Math.round(ratio * 100)}% used. Scratch space for checkouts, build files and caches; wiped when the runner stops.`,
+        title: diskTitle,
       });
     } else if (ratio >= 0.8) {
       badges.push({
         kind: "disk",
         label: "Disk almost full (over 80%)",
         tone: "attention",
-        title: `Temporary disk ${Math.round(ratio * 100)}% used. Scratch space for checkouts, build files and caches; wiped when the runner stops.`,
+        title: diskTitle,
       });
     }
   }

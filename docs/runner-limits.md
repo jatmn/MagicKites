@@ -8,8 +8,17 @@ Bunny Magic Containers runs Buildkite agents inside gVisor-sandboxed containers 
 
 Each container on Bunny Magic Containers gets a fixed **10 GiB** ephemeral writable filesystem (smaller than GitHub-hosted runners' 14 GiB default). Exceeding 10 GiB causes Bunny to evict the pod and fail the running job.
 
+- **Per-container scope (not shared across the pod):** The 10 GiB cap is enforced **per container**, not shared across the pod. In December 15, 2026 probe runs, a two-container pod held **6 GiB** of real data in each container (**~12 GiB** total across the pod) for **~4 minutes** with no eviction and no restarts.
+- **Replicas and sidecars:** Each replica is its own pod with its own 10 GiB per container (in probe runs, two replicas each held **6 GiB** of a 10 GiB limit). Sidecar containers (such as Postgres or Redis) each get their own 10 GiB and do not consume the runner container's disk, though all containers in a pod still share the pod's CPU and memory maximum.
+- **Shared overlay inside one container and the one-agent-per-container rule:** Every process inside a single container shares one writable overlay—`/`, `$HOME`, the agent's build and temp directories (`/var/lib/buildkite-agent/builds` and `/var/lib/buildkite-agent/tmp`), and `/var/tmp` all count toward the same 10 GiB cap. Because a single CI job can peak around **~7 GiB** on disk, running two Buildkite agents inside one container would share one 10 GiB overlay and risk eviction under ordinary load. MagicKites therefore enforces **one agent per container**: `runner/entrypoint.sh` sets `BUILDKITE_AGENT_SPAWN=1` and rejects any multi-agent spawn setting or CLI flag.
+- **Three ways to add capacity:** One Bunny app can hold several runner containers (one agent each, each with its own 10 GiB), so you can add capacity in three ways:
+  1. **More runner containers in one app** — each container runs one agent with its own 10 GiB disk; the pod's CPU and memory maximum decide how many fit (remembering that `/tmp` is RAM-backed and counts against pod memory).
+  2. **More replicas** — each replica is its own pod with its own 10 GiB per container and its own pod CPU and memory.
+  3. **More apps** — MagicKites managed pools scale by creating one runner app per runner (`min: 1, max: 1`), giving each runner its own pod and 10 GiB per container.
 - **Pre-job overhead:** Fixed runner checkout and toolchain setup consumed roughly **2.1–2.4 GiB** on disk before the job's build step started, leaving about **7.6–7.9 GiB** of writable disk for build output and caches.
-- **Automatic cleanup and disk guard:** MagicKites' runner image runs `runner/cleanup-job.sh` (`/usr/local/bin/bunny-cleanup-job`) via the built-in `pre-exit` hook after every job (pass, fail, or cancel) to remove build checkouts, job temp files, runner-owned `/tmp` files, and common `$HOME` package caches without touching preinstalled image layers. Before starting a new job, the `environment` hook checks writable disk usage, warns at **80%**, and refuses new jobs at or above **90%** of the 10 GiB limit to prevent eviction. In managed mode, Fleet and Alerts surface 80% / 90% warnings, the control loop pauses or replaces runners at ≥90%, and pod evictions are recorded as `pod-evicted`. See [temporary disk, automatic cleanup, and persistent volumes](quickstart.md#temporary-disk-10-gb-cap-automatic-cleanup-and-persistent-volumes).
+- **Bunny API per-pod disk figure caveat:** Bunny's app overview exposes `ephemeralStorageUsageBytes` and `ephemeralStorageLimitBytes` as a **single per-pod figure**, with no per-container breakdown. In the two-container 6 + 6 GiB measurement, `ephemeralStorageUsageBytes` stayed at one container's **6 GiB** while both containers held 6 GiB, and the limit reported **`10,737,418,240` bytes** (10 GiB) for the whole pod. Dashboard disk readings, alerts, and the manager's 80% / 90% checks reflect that single per-pod figure; for multi-container pods (such as a runner plus a Postgres or Redis sidecar), do **not** read it as the sum of every container in the pod.
+- **`df` / `statvfs` 8 PiB caveat:** Because Bunny enforces the 10 GiB limit from outside the container, `df` and `statvfs` inside the container report roughly **8 PiB** of space. Telemetry, the pre-job disk guard (`runner/cleanup-job.sh`), and pipeline scripts must measure **used bytes on the overlay** (for example with `du`), never free space from `df`.
+- **Automatic cleanup and disk guard:** MagicKites' runner image runs `runner/cleanup-job.sh` (`/usr/local/bin/bunny-cleanup-job`) via the built-in `pre-exit` hook after every job (pass, fail, or cancel) to remove build checkouts, job temp files, runner-owned `/tmp` files, and common `$HOME` package caches without touching preinstalled image layers. Before starting a new job, the `environment` hook measures writable overlay usage with `du`, warns at **80%**, and refuses new jobs at or above **90%** of the 10 GiB limit to prevent eviction. In managed mode, Fleet and Alerts surface 80% / 90% warnings from Bunny's per-pod disk figure, the control loop pauses or replaces runners at ≥90%, and pod evictions are recorded as `pod-evicted`. See [temporary disk, automatic cleanup, and persistent volumes](quickstart.md#temporary-disk-10-gb-cap-automatic-cleanup-and-persistent-volumes).
 
 ### CPU and memory
 
@@ -109,6 +118,45 @@ MagicKites enforces post-job cleanup after every job (pass, fail, or cancel) via
 
 - Send `docker build`, image push, Docker Compose, and Testcontainers steps to a non-Bunny Buildkite queue (for example a VM runner or hosted queue).
 - For integration tests that only need a known service such as Postgres or Redis, either add a static sidecar container to the pool in MagicKites (**Create pool** or **Runner setup**) or launch the service binary directly inside the job step.
+
+## Small and heavy pools
+
+Run pools of different sizes side by side by creating **one MagicKites pool per runner size**, each on its own Buildkite queue:
+
+- **Light pool (for example `ci-small`):** Use **Slim** (`1 core / 5 GB`) or **Standard** (`2 cores / 8 GB`) with a higher runner cap for docs, website builds, formatting, and lint steps. Light pools usually fit comfortably on **Slim**.
+- **Heavy pool (for example `ci-heavy`):** Use **Large** (`4 cores / 16 GB`) or **XL** (`8 cores / 32 GB`) with a lower runner cap for Rust/C++ compile, test, and firmware lanes that approach ~7 GiB on disk and need extra RAM (remembering that `/tmp` counts against pod memory when you put build output there).
+
+Each pool scales up and idles down independently. Buildkite only assigns a job to agents listening on the step's requested queue (`agents: queue:`), so a quick docs or lint step on `ci-small` never occupies a heavy runner on `ci-heavy`. Combine queue routing with `if_changed` (or a dynamic pipeline upload script) so docs-only or website-only changes skip heavy compile and test steps altogether:
+
+```yaml
+steps:
+  - label: "Docs & website check"
+    if_changed:
+      - "docs/**"
+      - "website/**"
+      - "README.md"
+    agents:
+      queue: ci-small
+    command: bun run docs:check
+
+  - label: "Lint"
+    agents:
+      queue: ci-small
+    command: bun run lint
+
+  - label: "Rust workspace tests"
+    if_changed:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/**"
+    agents:
+      queue: ci-heavy
+    command: |
+      export CARGO_TARGET_DIR="/tmp/cargo-target"
+      cargo nextest run
+```
+
+> **One queue per pool:** Create a separate Buildkite queue and MagicKites pool for each size tier. A Buildkite queue in Queue scaling mode (**Follow waiting jobs, down to zero**) cannot be shared between two unarchived MagicKites pools.
 
 ## Expected speed vs GitHub-hosted runners
 

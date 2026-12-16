@@ -9,6 +9,7 @@ import {
   maxPersistentVolumeSizeGb,
   maxPersistentVolumesPerApp,
   minimumPodResourceCeiling,
+  parseStoredRunnerResources,
   redactExtraContainers,
   validatePodLayout,
   validatePoolResources,
@@ -172,4 +173,35 @@ test("redactExtraContainers strips plaintext env and sealed ciphertexts while ke
   expect(redacted![0]!.environmentKeys).toEqual(["POSTGRES_DB", "POSTGRES_PASSWORD", "POSTGRES_USER"]);
   expect(JSON.stringify(redacted)).not.toContain("super-secret-value");
   expect(JSON.stringify(redacted)).not.toContain("v1:ciphertext");
+});
+
+test("parseStoredRunnerResources strips legacy spawn fields while preserving valid limits and overrides", () => {
+  const legacyJson = JSON.stringify({
+    spawn: 4,
+    agentSpawn: 3,
+    limits: { cpuMillis: 2_000, memoryMiB: 8_192, spawn: 4 },
+    overrides: [{ slot: 1, cpuMillis: 4_000, spawnCount: 2 }],
+  });
+  expect(parseStoredRunnerResources(legacyJson)).toEqual({
+    limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
+    overrides: [{ slot: 1, cpuMillis: 4_000 }],
+  });
+});
+
+test("validatePodLayout rejects multi-agent Buildkite spawn env vars on extra containers", () => {
+  expect(validatePodLayout({
+    extraContainers: [postgresSidecar({ environment: { BUILDKITE_AGENT_SPAWN: "2" } })],
+  })).toContainEqual(expect.objectContaining({
+    field: "extraContainers[0].environment",
+    code: "invalid-container-spawn",
+  }));
+  expect(validatePodLayout({
+    extraContainers: [postgresSidecar({ environment: { BUILDKITE_AGENT_SPAWN_PER_CPU: "1" } })],
+  })).toContainEqual(expect.objectContaining({
+    field: "extraContainers[0].environment",
+    code: "invalid-container-spawn",
+  }));
+  expect(validatePodLayout({
+    extraContainers: [postgresSidecar({ environment: { BUILDKITE_AGENT_SPAWN: "1" } })],
+  })).toEqual([]);
 });

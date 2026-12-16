@@ -797,8 +797,10 @@ function staleUpgrade(active: NonNullable<LoopPool["activeCapacityOperation"]>, 
 }
 
 /**
- * Pause or replace a runner whose pod ephemeral storage reached >= 90% of its
- * fixed 10 GiB limit, preventing the next job from triggering pod eviction.
+ * Pause or replace a runner whose Bunny-reported ephemeral disk reading reached
+ * >= 90% of its 10 GiB limit, preventing the next job from triggering pod
+ * eviction. (Bunny's overview API reports a single per-pod disk figure even
+ * though the 10 GiB cap is enforced per container.)
  */
 async function guardHighDiskRunner(
   deps: LoopDependencies,

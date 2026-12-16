@@ -4354,6 +4354,71 @@ test("pool configuration API validates and persists extra containers and persist
   expect(decrypted).toEqual({ POSTGRES_PASSWORD: secretPassword, POSTGRES_USER: "ci_rotated" });
 });
 
+test("pool create and configuration routes reject multi-agent spawn > 1 while staying backward-compatible with legacy DB rows", async () => {
+  const f = await fixture({ grants: "1234:admin:*", writes: true });
+  await f.lease.step();
+  seed(f.observe);
+  // Simulate a legacy DB row that stored spawn > 1 in runner_resources_json.
+  f.observe.run("UPDATE pools SET runner_resources_json = ? WHERE pool_id = 'pool-b'", [
+    JSON.stringify({ spawn: 4, limits: { cpuMillis: 500, memoryMiB: 1_024, spawn: 4 }, overrides: [] }),
+  ]);
+  const write = await sessionWithCsrf(f.send);
+  const headers = { Cookie: write(null).headers.Cookie };
+
+  // Existing legacy row still reads cleanly with spawn stripped.
+  const cfgRes = await f.send("/v1/pools/pool-b/configuration", { headers });
+  expect(cfgRes.status).toBe(200);
+  const cfgBody = await cfgRes.json();
+  expect(cfgBody.configuration.runnerResources).toEqual({ limits: { cpuMillis: 500, memoryMiB: 1_024 }, overrides: [] });
+
+  // PUT rejects top-level spawn > 1, runnerResources.limits.spawn > 1, and extra container BUILDKITE_AGENT_SPAWN="2".
+  const rejectTop = await f.send("/v1/pools/pool-b/configuration", write({
+    revision: 0,
+    spawn: 2,
+    runnerResources: { limits: { cpuMillis: 500, memoryMiB: 1_024 }, overrides: [] },
+  }, "PUT"));
+  expect(rejectTop.status).toBe(400);
+  expect(await rejectTop.json()).toMatchObject({ error: "invalid-field", field: "spawn" });
+
+  const rejectNested = await f.send("/v1/pools/pool-b/configuration", write({
+    revision: 0,
+    runnerResources: { limits: { cpuMillis: 500, memoryMiB: 1_024, agentSpawn: 3 }, overrides: [] },
+  }, "PUT"));
+  expect(rejectNested.status).toBe(400);
+  expect(await rejectNested.json()).toMatchObject({ error: "invalid-field", field: "runnerResources.limits.agentSpawn" });
+
+  const rejectExtraEnv = await f.send("/v1/pools/pool-b/configuration", write({
+    revision: 0,
+    extraContainers: [{
+      name: "sidecar",
+      registryId: "dockerhub",
+      image: { namespace: "library", name: "postgres", tag: "16-alpine", digest: `sha256:${"c".repeat(64)}` },
+      environment: { BUILDKITE_AGENT_SPAWN: "2" },
+      cpuMillis: 500,
+      memoryMiB: 1_024,
+    }],
+  }, "PUT"));
+  expect(rejectExtraEnv.status).toBe(400);
+  expect(await rejectExtraEnv.json()).toMatchObject({ error: "invalid-field", field: "extraContainers[0].environment" });
+
+  // POST /v1/pools rejects spawnCount > 1 with HTTP 400.
+  const rejectCreate = await f.send("/v1/pools", write({
+    id: "pool-multi-spawn",
+    spawnCount: 2,
+    namePattern: "multi-%02d",
+    clusterId: "11111111-1111-4111-8111-111111111111",
+    queueId: "22222222-2222-4222-8222-222222222222",
+    queueKey: "ci-multi",
+    region: "DE",
+    registryId: "1",
+    agentToken: "bkua_fixture_token",
+    image: { namespace: "jatmn", name: "runner", tag: "0.2.0", digest: `sha256:${"a".repeat(64)}` },
+    adminCeiling: 2,
+  }));
+  expect(rejectCreate.status).toBe(400);
+  expect(await rejectCreate.json()).toMatchObject({ error: "invalid-field", field: "spawnCount" });
+});
+
 test("unknown Bunny account limits use the same trial ceiling fallback across Fleet, Alerts, Save, and Engine", async () => {
   const f = await fixture({
     grants: "1234:admin:*",

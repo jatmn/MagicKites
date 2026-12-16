@@ -126,8 +126,26 @@ function count(input: Record<string, unknown>, field: string, min: number, max: 
   return value;
 }
 
+const unsupportedSpawnFields = ["spawn", "agentSpawn", "spawnCount"] as const;
+
+function rejectMultiAgentSpawn(input: Record<string, unknown>, prefix = ""): void {
+  for (const key of unsupportedSpawnFields) {
+    if (!Object.hasOwn(input, key)) continue;
+    const value = input[key];
+    if (value !== undefined && value !== 1) {
+      throw new RequestError(
+        400,
+        "invalid-field",
+        prefix ? `${prefix}.${key}` : key,
+        "Each runner runs one Buildkite agent; multiple agents per runner are not supported.",
+      );
+    }
+  }
+}
+
 function parseRunnerResources(input: unknown, ceiling: PodResourceCeiling): PoolRunnerResources {
   function limits(input: Record<string, unknown>, prefix: string): RunnerResourceLimits {
+    rejectMultiAgentSpawn(input, prefix);
     const result: RunnerResourceLimits = {};
     for (const field of ["cpuMillis", "memoryMiB"] as const) {
       if (!Object.hasOwn(input, field)) continue;
@@ -142,6 +160,7 @@ function parseRunnerResources(input: unknown, ceiling: PodResourceCeiling): Pool
 
   const field = "runnerResources";
   const config = object(input);
+  rejectMultiAgentSpawn(config, field);
   const defaults = limits(object(config.limits), `${field}.limits`);
   if (!Array.isArray(config.overrides) || config.overrides.length > maxRunnerSlot) {
     throw new RequestError(400, "invalid-field", `${field}.overrides`);
@@ -535,6 +554,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     const user = await principal(request);
     require(user, "create-pool");
     const body = await readJson(request);
+    rejectMultiAgentSpawn(body);
     const image = object(body.image);
     const poolId = textField(body, "id", poolIdPattern, 63);
     const namePattern = textField(body, "namePattern", namePatternChars, 64);
@@ -683,6 +703,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     }
     if (request.method !== "PUT") throw new RequestError(405, "method-not-allowed");
     const body = await readJson(request);
+    rejectMultiAgentSpawn(body);
     const revision = count(body, "revision", 0, Number.MAX_SAFE_INTEGER - 1);
     const change: Parameters<typeof setEmptyPoolConfiguration>[1] = { poolId, revision, actor: String(user.githubUserId), now: now() };
     if (Object.hasOwn(body, "namePattern")) {

@@ -297,7 +297,41 @@ test("no displayed Analytics, Dashboard, Navigation, Error, Alert, or CSV label 
     }),
     ...computeAlerts({
       now: 1_700_000_000_000,
-      pools: sampleFleet.pools as never,
+      pools: [
+        ...sampleFleet.pools,
+        {
+          ...sampleFleet.pools[0]!,
+          id: "pool-multi",
+          current: {
+            runners: [{
+              id: "r-multi",
+              name: "ci-multi-01",
+              state: "ready",
+              release: "0.2.0",
+              digest: null,
+              pods: [{
+                id: "p-multi",
+                region: "DE",
+                firstSeenAt: null,
+                status: "Running",
+                containers: [
+                  { id: "c1", name: "runner", ready: true, restarts: 0, exitCode: null },
+                  { id: "c2", name: "postgres", ready: true, restarts: 0, exitCode: null },
+                ],
+                agent: null,
+                cpuCores: 1,
+                cpuLimitCores: 2,
+                ramBytes: 512 * 1024 ** 2,
+                ramLimitBytes: 1024 ** 3,
+                ephemeralBytes: 920 * 1024 ** 2,
+                ephemeralLimitBytes: 1024 ** 3,
+                egressBytesPerSecond: null,
+                reported: null,
+              }],
+            }],
+          },
+        },
+      ] as never,
       budgets: null,
       inventoryStartupFailure: { kind: "http", status: 403, providerCode: "forbidden" } as never,
       statisticsPermissionMissing: true,
@@ -342,6 +376,19 @@ test("rendered dashboard components and CSV exports contain zero banned jargon (
     ["PoolsPanel", renderToStaticMarkup(createElement(PoolsPanel, { pool: sampleFleet.pools[0]!, status: "", writesEnabled: false, actions: { deleting: new Set<string>(), power: { changes: new Map(), gates: undefined, allowed: () => false, change: () => {} } } }))],
     ["RunnerTable", renderToStaticMarkup(createElement(RunnerTable, { rows, pools: sampleFleet.pools, completeCoverage: false, open: () => {}, state: initialRunnerTableState, onChange: () => {} }))],
     ["RunnerDetail", renderToStaticMarkup(createElement(RunnerDetail, { row: rows[0]!, viewLogs: false }))],
+    ["RunnerDetail(multi-service)", renderToStaticMarkup(createElement(RunnerDetail, {
+      row: {
+        ...rows[0]!,
+        pod: {
+          ...rows[0]!.pod,
+          containers: [
+            { id: "c1", name: "runner", ready: true, restarts: 0, exitCode: null },
+            { id: "c2", name: "postgres", ready: true, restarts: 0, exitCode: null },
+          ],
+        },
+      },
+      viewLogs: false,
+    }))],
     ["FleetCeilingMeter", renderToStaticMarkup(createElement(FleetCeilingMeter, { snapshot: { inFlightRunners: 2, observedRunners: 1 }, fleetCeiling: 5, applicationQuota: 10 }))],
     ["BunnyPermissionsHealth", renderToStaticMarkup(createElement(BunnyPermissionsHealth, {
       report: {
@@ -532,6 +579,8 @@ test("unmapped error, operation, field, and release-check codes are humanized in
 test("plain-language tooltips preserve technical definitions where operators need them", () => {
   expect(metricDisplay.ephemeralStorageBytes.label).toBe("Runner disk (temporary)");
   expect(metricDisplay.ephemeralStorageBytes.tooltip).toContain("ephemeral storage");
+  expect(metricDisplay.ephemeralStorageBytes.tooltip).toContain("single per-pod figure");
+  expect(analyticsKpiLabels.runnerDisk.tooltip).toContain("single per-pod figure");
   expect(analyticsKpiLabels.jobDuration.label).toContain("typical / slowest 5%");
   expect(analyticsKpiLabels.jobDuration.tooltip).toContain("p50");
   expect(analyticsKpiLabels.jobDuration.tooltip).toContain("p95");
