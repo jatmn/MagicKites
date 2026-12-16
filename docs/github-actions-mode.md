@@ -76,6 +76,77 @@ bash runner/smoke-variants.sh github-actions-runner
 The `github-actions-runner` image still contains the Buildkite agent binary and
 can switch back to Buildkite mode by setting `RUNNER_MODE=buildkite`.
 
+## Pullfrog on a managed GitHub pool
+
+Build the `pullfrog-runner` target in place of `github-actions-runner` above.
+It adds Node 24 with `npm` and `npx`, and the GitHub CLI (`gh`). It inherits
+Git, curl, jq, CA certificates, tar and gzip, and runs without `sudo`.
+Run `bash runner/smoke-variants.sh pullfrog-runner`, publish the image and
+pin its Linux AMD64 digest in a [supervised pool](supervised-runner.md#managed-pools).
+
+Enable your repository in **Settings → GitHub App**. Under **Pool routing**,
+assign the pool the same [labels](../apps/web/README.md#github-pool-routing)
+as the job. Comment, review and dispatch workflows all arrive as ordinary
+`workflow_job` events. A job can occupy a runner for the full
+`timeout-minutes` (65 here). Give long runs a dedicated pool and label
+if they would delay light jobs.
+
+For a fork PR, [Contributors only](supervised-runner.md#fork-policy-and-approvals)
+allows a verified owner’s comment or review even when someone else opened
+the PR. **Block forks** holds jobs with a fork or unknown head. Keep GitHub’s
+own approvals in place and restrict the pool to trusted workflows.
+
+After [setting up Pullfrog](https://github.com/pullfrog/pullfrog#readme),
+put this example on the default branch in `.github/workflows/pullfrog.yml`.
+Replace `octocat/hello-world` and the labels. In this personally owned
+repository, the owner can comment `@pullfrog review` on a PR to request a
+review. The job checks out the trusted default branch and gives the action
+a fixed request with the PR number.
+
+```yaml
+name: Pullfrog
+on:
+  issue_comment:
+    types: [created]
+
+jobs:
+  pullfrog:
+    if: >-
+      github.repository == 'octocat/hello-world' &&
+      github.event.issue.pull_request &&
+      github.run_attempt == 1 &&
+      github.event.comment.user.id == github.event.repository.owner.id &&
+      github.event.comment.body == '@pullfrog review'
+    runs-on: [self-hosted, linux, x64, magickites-light]
+    timeout-minutes: 65
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: pullfrog/pullfrog@9eb4e93d38160a21b0e85b759ab8ea9fecaf5e58 # v0.1.138
+        with:
+          prompt: Review pull request ${{ github.event.issue.number }} and post your findings there.
+          push: disabled
+          shell: restricted
+```
+
+The action uses the job’s GitHub token and OIDC. This example uses Pullfrog’s
+encrypted credential store. If you use GitHub Actions secrets, pass provider
+keys only to the action step. Keep workflow secrets and model keys out of
+MagicKites settings, runner configuration and logs.
+
+Allow outbound HTTPS (TCP 443) to the manager and
+[GitHub’s runner endpoints](https://docs.github.com/en/actions/reference/runners/self-hosted-runners#communication),
+including `github.com`, `api.github.com`, `codeload.github.com`,
+`*.actions.githubusercontent.com`, `results-receiver.actions.githubusercontent.com`
+and `*.blob.core.windows.net`. Include Pullfrog (`pullfrog.com` and
+`uploads.pullfrog.com`), `registry.npmjs.org` for its CLI, your agent’s
+download hosts and the configured model provider APIs.
+
 ## Configuration
 
 ### Mode 1: In-container JIT registration (token + scope)

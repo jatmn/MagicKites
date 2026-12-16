@@ -365,4 +365,21 @@ RUN set -eu; \
     . /etc/buildkite-agent/versions.env; \
     test "$("${GITHUB_ACTIONS_RUNNER_DIR}/bin/Runner.Listener" --version)" = "${GITHUB_ACTIONS_RUNNER_VERSION}"
 
+FROM github-actions-runner AS pullfrog-runner
+# Pullfrog bootstraps its CLI with npx. Copy the full pinned Node 24 tree.
+COPY --from=node-runner /opt/node/24 /opt/node/24
+ENV PATH="/opt/node/24/bin:$PATH"
+USER root
+RUN set -eu; \
+    . /etc/buildkite-agent/versions.env; \
+    tmp="$(mktemp -d)"; \
+    trap 'rm -rf "$tmp"' EXIT; \
+    archive="gh_${GH_VERSION}_linux_amd64"; \
+    curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/$archive.tar.gz" -o "$tmp/gh.tar.gz"; \
+    printf '%s  %s\n' "$GH_SHA256" "$tmp/gh.tar.gz" | sha256sum -c -; \
+    tar -xzf "$tmp/gh.tar.gz" -C "$tmp" "$archive/bin/gh" "$archive/LICENSE"; \
+    install -m 0555 "$tmp/$archive/bin/gh" /usr/local/bin/gh; \
+    install -m 0444 "$tmp/$archive/LICENSE" /usr/share/doc/magickites/gh-LICENSE
+USER buildkite-agent:buildkite-agent
+
 FROM base AS runner

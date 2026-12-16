@@ -54,6 +54,7 @@ Building without `--target` produces the lean `runner` stage directly from
 | `cpp-openwrt-runner` | Optional OpenWrt build add-on over `cpp-runner` | All `cpp-runner` tools plus `gawk`, `gettext`, `libncurses-dev`, `python3-setuptools`, `wget`, `zlib1g-dev` |
 | `builder-runner` | In-pod Docker image builds via rootless BuildKit | BuildKit `0.35.2` (`buildkitd`, `buildctl`, `buildkit-runc`), `rootlesskit` `3.4.0`, Docker CLI `29.10.2`, `docker-buildx` `0.39.1`, `uidmap`, `fuse-overlayfs` |
 | `github-actions-runner` | Ephemeral self-hosted GitHub Actions JIT runner (`RUNNER_MODE=github-actions`) | `actions/runner` `2.339.0`, `libicu74`, `libkrb5-3`, `libssl3t64`, `libstdc++6`, `zlib1g` |
+| [`pullfrog-runner`](github-actions-mode.md#pullfrog-on-a-managed-github-pool) | Pullfrog workflows on direct GitHub runners | All `github-actions-runner` tools plus Node `24.24.0` with npm and npx, GitHub CLI `2.107.0` |
 
 ### `bun-runner`
 
@@ -228,9 +229,9 @@ docker buildx build --platform linux/amd64 --target rust-runner \
 The legacy context form (`--build-context project=. ./runner`) also continues
 to work for every target.
 
-Run the local smoke check across all six default variants (`bun-runner`,
+Run the local smoke check across all seven default variants (`bun-runner`,
 `rust-runner`, `node-runner`, `lua-runner`, `cpp-runner`,
-`github-actions-runner`), pass specific targets, or run the dedicated
+`github-actions-runner`, `pullfrog-runner`), pass specific targets, or run the dedicated
 `builder-runner` verification script (which builds `builder-runner` and
 verifies building the vendored fixtures under `tests/fixtures/builder/`,
 `apps/manager/Dockerfile`, and `runner/Dockerfile` through `docker buildx` with
