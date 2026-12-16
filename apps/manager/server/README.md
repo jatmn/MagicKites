@@ -61,13 +61,34 @@ Check App access and provider availability. Refresh installation settings manual
 retries ran out. Missing run details can remain unknown for that job. A later revocation or
 replacement can cancel an inventory refresh, logged as `github-inventory-superseded` when
 it interrupts a request.
-Workflow jobs are recorded for future routing. They do not change pool capacity.
+Queued workflow jobs are matched against current pool routes. They do not change pool capacity or dispatch runners.
 
 Install the App on the intended accounts and select the repositories it may access.
 An installation Admin supplies the numeric App ID, downloaded PEM private key and webhook secret.
 The manager validates the inventory before replacing settings. It encrypts the three values together
 with `SECRETS_KEY` and never returns them. `GET /v1/settings/github-app` returns the installation directory
 and a revision. Admin changes use `POST` with that revision and the session CSRF token.
+
+**Upgrading to migration 035.** Each existing GitHub or shared pool receives
+the `self-hosted,linux,x64,magickites` set at order 100, initially allowing
+all enabled repositories. Review these defaults in **Settings → GitHub App →
+Pool routing** and restrict repositories before enabling dispatch.
+Switching through Buildkite preserves saved sets, order and restrictions.
+
+The directory also includes `routes` for GitHub and shared pools. Save one pool with
+`POST /v1/settings/github-app` and the current App and pool revisions. This request selects the light pool.
+
+```json
+{"action":"routing","revision":7,"poolId":"light","poolRevision":1,"position":10,"labelSets":[["self-hosted","linux","x64","magickites-light"]],"repositories":[123]}
+```
+
+An empty `repositories` array allows every enabled repository. Removed IDs stay on
+the list until an Admin changes it. An unknown new ID returns 400.
+A stale revision returns 409. Installation Admins
+can read `GET /v1/settings/github-app?unrouted=1` for up to 50 currently queued jobs
+without a matching pool. Add `includeHosted=1` for GitHub-hosted jobs that
+do not request `self-hosted`. Pass `next` as `before` for the next page. See the
+[pool routing rules](../../web/README.md#github-pool-routing).
 
 Discovery uses a temporary metadata-read token to enumerate each installation’s selected repositories.
 For [job reads and registration](https://docs.github.com/en/rest/actions/self-hosted-runners),

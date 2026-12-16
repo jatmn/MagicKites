@@ -4,6 +4,7 @@ import type { GitHubAuth } from "../auth/github.ts";
 import type { SecretBox } from "../../../packages/control/engine/secrets.ts";
 import { guard, GuardFailedError, type BatchRunner, type BatchStatement } from "../../../packages/control/store/batch.ts";
 import { appDirectory, changeApp, inventoryGuard, readApp, revisionGuard, syncInventory } from "../../../packages/control/store/github-app.ts";
+import { routeChanges, unroutedJobs } from "../../../packages/control/store/github-routes.ts";
 import { completeRun, maxAttempts, nextJob, nextRefresh, pendingWork, receipt, recordJob, refreshPending } from "../../../packages/control/store/github-jobs.ts";
 import { githubAppProvider, type AppConfig, type AppPurpose } from "../../../packages/providers/github-app.ts";
 import { createGitHubReconciler } from "./github-reconcile.ts";
@@ -64,13 +65,23 @@ export function createGitHubApp(options: {
       if (!user) return failure(401, "Sign in again.");
       const admin = await options.adminGuard(user.githubUserId);
       if (!admin) return failure(403, "An installation Admin is required.");
-      if (request.method === "GET") return Response.json(await appDirectory(store));
+      if (request.method === "GET") {
+        const query = new URL(request.url).searchParams;
+        if (!query.has("unrouted")) return Response.json(await appDirectory(store, admin));
+        const before = query.has("before") ? Number(query.get("before")) : null;
+        if (before !== null && !id(before)) return failure(400, "Check the job cursor.");
+        return Response.json(await unroutedJobs(store, admin, before, query.get("includeHosted") === "1"));
+      }
       if (request.method !== "POST") return failure(405, "Method not allowed.");
       if (!request.headers.get("Content-Type")?.startsWith("application/json")) return failure(415, "Use JSON.");
       const body = await request.json().catch(() => null);
       if (!Number.isSafeInteger(body?.revision)) return failure(400, "Missing settings revision.");
       const changes: BatchStatement[] = [admin];
-      if (body.action === "repository") {
+      if (body.action === "routing") {
+        const routing = routeChanges(body);
+        if (!routing) return failure(400, "Check pool order, label sets and allowed repositories.");
+        changes.push(...routing);
+      } else if (body.action === "repository") {
         if (!id(body.id) || typeof body.enabled !== "boolean") return failure(400, "Check the repository.");
         changes.push({
           sql: `UPDATE github_repositories SET enabled = $enabled, reconcile_etag = NULL, last_reconciled_at = NULL,
@@ -104,11 +115,14 @@ export function createGitHubApp(options: {
         signal.throwIfAborted();
         changes.push(...syncInventory(installations, repositories));
       } else return failure(400, "Unknown GitHub App change.");
-      await changeApp(store, revisionGuard(body.revision), changes, body.action === "repository" ? "selection" : "inventory");
+      await changeApp(store, revisionGuard(body.revision), changes, body.action === "repository" || body.action === "routing" ? "selection" : "inventory");
       tokens.clear();
       if (body.action === "repository" && body.enabled) void processPending();
-      return Response.json(await appDirectory(store));
+      return Response.json(await appDirectory(store, admin));
     } catch (error) {
+      if (error instanceof GuardFailedError && error.guard === "github-route-repositories") {
+        return failure(400, "Select known repositories for this pool.");
+      }
       if (error instanceof GuardFailedError) return failure(409, "Settings changed. Reload and try again.");
       return failure(503, "Couldn’t update GitHub App settings. Check the App credentials and availability.");
     }

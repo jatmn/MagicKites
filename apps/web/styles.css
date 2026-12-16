@@ -539,7 +539,7 @@ dialog::backdrop { background: var(--backdrop); }
 .settings-actions > .field { flex: 1 1 12rem; }
 .settings-actions > [role="status"] { flex-basis: 100%; }
 .field { display: grid; gap: .25rem; font-size: .82rem; color: var(--muted); }
-.field input, .field select {
+.field input, .field select, .field .github-label-sets {
   color: var(--ink);
   background: var(--input-bg);
   min-width: 0;

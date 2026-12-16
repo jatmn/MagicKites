@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { Repositories } from "./github-app.tsx";
+import { Repositories, RouteEditor, UnroutedList } from "./github-app.tsx";
 
 test("GitHub App settings separate personal repositories from suspended organizations", () => {
   const data = {
@@ -21,4 +21,17 @@ test("GitHub App settings separate personal repositories from suspended organiza
   expect(html).toContain("team/lib · Private");
   expect(html.match(/checked=/g)).toHaveLength(1);
   expect(html.match(/disabled=/g)).toHaveLength(1);
+});
+
+test("GitHub App routing shows ordered sets, retained restrictions and actionable unrouted job details", () => {
+  const route = { poolId: "light", poolRevision: 4, position: 11, labelSets: [["self-hosted", "light"], ["small"]], repositories: [9] };
+  const form = renderToStaticMarkup(<RouteEditor route={route} repositories={[]} busy={false} save={() => {}} />);
+  expect(form).toContain("self-hosted, light\nsmall");
+  expect(form).toContain('value="11"');
+  expect(form).toContain("Unavailable repository #9");
+  expect(form.match(/checked=/g)).toHaveLength(1);
+  const html = renderToStaticMarkup(<UnroutedList jobs={[{ id: 42, runId: 9, repository: "org/app", labels: ["self-hosted", "other"] }]} />);
+  expect(html).toContain("https://github.com/org/app/actions/runs/9/job/42");
+  expect(html).toContain("self-hosted, other");
+  expect(html).not.toContain("Cancel");
 });
