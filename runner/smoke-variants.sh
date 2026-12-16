@@ -17,7 +17,7 @@ if ! grep -Fq "FROM ${BUN_TOOLCHAIN_IMAGE} AS bun-toolchain" runner/Dockerfile; 
     exit 1
 fi
 
-default_variants=(bun-runner rust-runner node-runner lua-runner cpp-runner)
+default_variants=(bun-runner rust-runner node-runner lua-runner cpp-runner github-actions-runner)
 if (( $# > 0 )); then
     variants=("$@")
 else
@@ -26,10 +26,10 @@ fi
 
 for variant in "${variants[@]}"; do
     case "$variant" in
-        runner|bun-runner|rust-runner|node-runner|lua-runner|cpp-runner|cpp-openwrt-runner|builder-runner) ;;
+        runner|bun-runner|rust-runner|node-runner|lua-runner|cpp-runner|cpp-openwrt-runner|builder-runner|github-actions-runner) ;;
         *)
             printf 'Unknown runner variant: %s\n' "$variant" >&2
-            printf 'Usage: %s [runner|bun-runner|rust-runner|node-runner|lua-runner|cpp-runner|cpp-openwrt-runner|builder-runner]...\n' "$0" >&2
+            printf 'Usage: %s [runner|bun-runner|rust-runner|node-runner|lua-runner|cpp-runner|cpp-openwrt-runner|builder-runner|github-actions-runner]...\n' "$0" >&2
             exit 2
             ;;
     esac
@@ -112,16 +112,41 @@ for variant in "${variants[@]}"; do
 
     run=(docker run --rm --platform linux/amd64 --pull never --network none --label "$label")
 
-    # 1. Verify Buildkite agent entrypoint works and fails secret-safely without credentials.
-    agent_ver=$("${run[@]}" "$image" --version)
-    printf 'entrypoint --version: %s\n' "$agent_ver"
-    [[ "$agent_ver" == "buildkite-agent version ${BUILDKITE_AGENT_VERSION}"* ]]
+    # 1. Verify entrypoint works and fails secret-safely without credentials.
+    if [[ "$variant" == github-actions-runner ]]; then
+        gh_ver=$("${run[@]}" "$image" --version)
+        printf 'entrypoint --version (github-actions): %s\n' "$gh_ver"
+        [[ "$gh_ver" == "${GITHUB_ACTIONS_RUNNER_VERSION}" ]]
 
-    start_status=0
-    start_out=$("${run[@]}" "$image" start 2>&1) || start_status=$?
-    if [[ "$start_status" != 64 || "$start_out" != *'missing required environment variables: BUILDKITE_AGENT_TOKEN BUILDKITE_AGENT_QUEUE'* ]]; then
-        printf 'Variant %s: expected exit 64 missing-config from entrypoint, got exit %s: %s\n' "$variant" "$start_status" "$start_out" >&2
-        exit 1
+        start_status=0
+        start_out=$("${run[@]}" "$image" start 2>&1) || start_status=$?
+        if [[ "$start_status" != 64 || "$start_out" != *'missing required environment variables: GITHUB_ACTIONS_TOKEN GITHUB_ACTIONS_SCOPE'* ]]; then
+            printf 'Variant %s: expected exit 64 missing-config from github-actions entrypoint, got exit %s: %s\n' "$variant" "$start_status" "$start_out" >&2
+            exit 1
+        fi
+
+        # Confirm Buildkite mode remains intact when explicitly selected.
+        agent_ver=$("${run[@]}" --env RUNNER_MODE=buildkite "$image" --version)
+        printf 'entrypoint --version (buildkite): %s\n' "$agent_ver"
+        [[ "$agent_ver" == "buildkite-agent version ${BUILDKITE_AGENT_VERSION}"* ]]
+
+        bk_status=0
+        bk_out=$("${run[@]}" --env RUNNER_MODE=buildkite "$image" start 2>&1) || bk_status=$?
+        if [[ "$bk_status" != 64 || "$bk_out" != *'missing required environment variables: BUILDKITE_AGENT_TOKEN BUILDKITE_AGENT_QUEUE'* ]]; then
+            printf 'Variant %s: expected exit 64 missing-config in buildkite mode, got exit %s: %s\n' "$variant" "$bk_status" "$bk_out" >&2
+            exit 1
+        fi
+    else
+        agent_ver=$("${run[@]}" "$image" --version)
+        printf 'entrypoint --version: %s\n' "$agent_ver"
+        [[ "$agent_ver" == "buildkite-agent version ${BUILDKITE_AGENT_VERSION}"* ]]
+
+        start_status=0
+        start_out=$("${run[@]}" "$image" start 2>&1) || start_status=$?
+        if [[ "$start_status" != 64 || "$start_out" != *'missing required environment variables: BUILDKITE_AGENT_TOKEN BUILDKITE_AGENT_QUEUE'* ]]; then
+            printf 'Variant %s: expected exit 64 missing-config from entrypoint, got exit %s: %s\n' "$variant" "$start_status" "$start_out" >&2
+            exit 1
+        fi
     fi
 
     # 2. Verify non-root user, shared base utilities, and variant-specific pinned toolchains.
@@ -249,6 +274,25 @@ for variant in "${variants[@]}"; do
                     first_line wget --version
                     dpkg -s libncurses-dev python3-setuptools zlib1g-dev > /dev/null
                 fi
+                ;;
+            github-actions-runner)
+                test "${RUNNER_MODE-}" = github-actions
+                test "${GITHUB_ACTIONS_RUNNER_DIR-}" = /opt/actions-runner
+                test "${GITHUB_ACTIONS_WORK_DIR-}" = /var/lib/buildkite-agent/builds
+                test -x /usr/local/bin/bunny-github-actions-entrypoint
+                test ! -w /usr/local/bin/bunny-github-actions-entrypoint
+                test -x /opt/actions-runner/run.sh
+                test ! -w /opt/actions-runner/run.sh
+                test -x /opt/actions-runner/run-helper.sh
+                test -w /opt/actions-runner/run-helper.sh
+                cp -f /opt/actions-runner/run-helper.sh.template /opt/actions-runner/run-helper.sh
+                test -w /opt/actions-runner/_diag
+                test -w /opt/actions-runner/_work
+                test -w "$GITHUB_ACTIONS_WORK_DIR"
+                dpkg -s libicu74 libkrb5-3 libssl3t64 libstdc++6 zlib1g > /dev/null
+                gha_ver=$("${GITHUB_ACTIONS_RUNNER_DIR}/bin/Runner.Listener" --version)
+                printf "actions/runner %s\n" "$gha_ver"
+                test "$gha_ver" = "$GITHUB_ACTIONS_RUNNER_VERSION"
                 ;;
         esac
     '

@@ -243,6 +243,16 @@ start_telemetry() {
     unset BK_BUNNY_TELEMETRY_URL BK_BUNNY_TELEMETRY_TOKEN
 }
 
+case ${RUNNER_MODE:-buildkite} in
+    buildkite) ;;
+    github-actions)
+        exec "${BUNNY_GITHUB_ACTIONS_ENTRYPOINT:-/usr/local/bin/bunny-github-actions-entrypoint}" "$@"
+        ;;
+    *)
+        fail "RUNNER_MODE must be buildkite or github-actions"
+        ;;
+esac
+
 if [[ ${1-} == start ]] && configure_start "${@:2}"; then
     unset BK_BUNNY_JOB_CPU_CGROUP BK_BUNNY_LIMIT_ENFORCEMENT
     limit_native_jobs "${@:2}"
