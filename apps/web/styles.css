@@ -1876,9 +1876,8 @@ a.meta-pill:hover { border-color: var(--accent); color: var(--accent); }
   align-items: center;
 }
 .overflow-menu-popover {
-  position: absolute;
-  top: calc(100% + var(--space-1));
-  z-index: 30;
+  position: fixed;
+  z-index: 50;
   min-width: 12.5rem;
   display: grid;
   gap: .15rem;
@@ -1888,8 +1887,10 @@ a.meta-pill:hover { border-color: var(--accent); color: var(--accent); }
   border-radius: .55rem;
   box-shadow: 0 .5rem 1.5rem var(--dialog-shadow);
 }
-.overflow-menu-end { right: 0; }
-.overflow-menu-start { left: 0; }
+.worker-name {
+  display: block;
+  font-weight: 600;
+}
 .overflow-menu-item {
   display: flex;
   align-items: center;

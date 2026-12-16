@@ -140,11 +140,11 @@ test("the pool card's scaling warnings open that pool's settings", async () => {
   const panel = (pool: Pool, settings?: (pool: Pool) => void) =>
     <PoolsPanel pool={pool} status="" actions={{ deleting: new Set(), power, settings }} />;
   const openButton = (pool: Pool, settings: (pool: Pool) => void) =>
-    find(panel(pool, settings), ({ type, props }) => type === IconButton && props.label === "Open pool settings");
+    find(panel(pool, settings), ({ type, props }) => type === IconButton && props.label === `Open pool settings for ${pool.name}`);
 
   expect(renderToStaticMarkup(panel(missing!, () => {})))
-    .toMatch(/Automatic scaling is paused because no scaling policy is saved\.<\/p><button[^>]*aria-label="Open pool settings"[^>]*title="Open Settings"/);
-  expect(renderToStaticMarkup(panel(missing!))).not.toContain("Open Settings");
+    .toMatch(/Automatic scaling is paused because no scaling policy is saved\.<\/p><button[^>]*aria-label="Open pool settings for Pool"[^>]*title="Open settings for Pool"/);
+  expect(renderToStaticMarkup(panel(missing!))).not.toContain("Open pool settings for Pool");
   expect(renderToStaticMarkup(panel(capped!, () => {})))
     .toContain("Scaling asks for 3 runners, but this pool&#x27;s maximum runners right now is 2.");
 

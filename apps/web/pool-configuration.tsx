@@ -265,23 +265,29 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
           onVolumesChange={(next) => { markFormDirty(); setVolumes(next); }}
         />
         <p className="muted">{resourceFieldLabels.runnerNumberHint} Leave a field blank to use the pool limit.</p>
-        {overrideRows.map(({ key, initial }) => <fieldset className="form-group" key={key}>
-          <legend>{resourceFieldLabels.limitsForOneRunner}</legend>
-          <div className="form-grid">
-            <label className="field">{resourceFieldLabels.runnerNumber}
-              <input name={`overrideSlot${key}`} type="number" min={1} max={maxRunnerSlot} step={1}
-                defaultValue={initial?.slot} required aria-invalid={errors[`overrideSlot${key}`] ? true : undefined}
-                aria-describedby={errors[`overrideSlot${key}`] ? `overrideSlot${key}-error` : undefined} />
-              {errors[`overrideSlot${key}`] && <span className="field-error" id={`overrideSlot${key}-error`}>{errors[`overrideSlot${key}`]}</span>}
-            </label>
-            <ResourceLimitFields ceiling={loaded.podCeiling} limits={initial} prefix={`override${key}`} errors={errors}
-              isOverride inheritedLimits={poolLimits} />
-          </div>
-          <IconButton icon="delete" size="row" tone="danger" label="Remove runner override" tooltip="Remove override" onClick={() => {
-            markFormDirty();
-            setOverrideRows((rows) => rows.filter((row) => row.key !== key));
-          }} />
-        </fieldset>)}
+        {overrideRows.map(({ key, initial }, index) => {
+          const overrideLabel = initial?.slot ? `runner ${initial.slot}` : `row ${index + 1}`;
+          return <fieldset className="form-group" key={key}>
+            <legend>{resourceFieldLabels.limitsForOneRunner}</legend>
+            <div className="form-grid">
+              <label className="field">{resourceFieldLabels.runnerNumber}
+                <input name={`overrideSlot${key}`} type="number" min={1} max={maxRunnerSlot} step={1}
+                  defaultValue={initial?.slot} required aria-invalid={errors[`overrideSlot${key}`] ? true : undefined}
+                  aria-describedby={errors[`overrideSlot${key}`] ? `overrideSlot${key}-error` : undefined} />
+                {errors[`overrideSlot${key}`] && <span className="field-error" id={`overrideSlot${key}-error`}>{errors[`overrideSlot${key}`]}</span>}
+              </label>
+              <ResourceLimitFields ceiling={loaded.podCeiling} limits={initial} prefix={`override${key}`} errors={errors}
+                isOverride inheritedLimits={poolLimits} />
+            </div>
+            <IconButton icon="delete" size="row" tone="danger"
+              label={`Remove runner override for ${overrideLabel}`}
+              tooltip={`Remove override for ${overrideLabel}`}
+              onClick={() => {
+                markFormDirty();
+                setOverrideRows((rows) => rows.filter((row) => row.key !== key));
+              }} />
+          </fieldset>;
+        })}
         <ActionButton icon="plus" variant="outline" disabled={overrideRows.length >= maxRunnerSlot} onClick={() => {
           markFormDirty();
           setOverrideRows((rows) => [...rows, { key: nextRow.current++ }]);

@@ -26,7 +26,8 @@ import Savings, { PoolEfficiencyLeaderboard } from "./savings.tsx";
 import type { SettingsView } from "./settings-model.ts";
 import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 import {
-  attachOverflowMenuDismiss, nextOverflowMenuIndex, OverflowMenu, type OverflowMenuItem,
+  attachOverflowMenuDismiss, computeOverflowMenuPosition, nextOverflowMenuIndex, OverflowMenu,
+  type OverflowMenuItem,
 } from "./ui/overflow-menu.tsx";
 import { bunnyDefaultRateCardFallback } from "./usage-model.ts";
 import { RateCardForm, UsageDetails, type UsageResponse } from "./usage.tsx";
@@ -770,10 +771,34 @@ test("icon buttons enforce unified 24x24 icon set, context sizes (row/card/toolb
   expect(actionHtml).toContain('aria-hidden="true"');
   expect(actionHtml).toContain("<span>Save settings</span>");
 
-  // Stylesheet guarantees visible focus ring using theme token (no hardcoded colors)
+  // Stylesheet guarantees visible focus ring using theme token (no hardcoded colors) and fixed portal positioning
   const stylesCss = readFileSync(resolve(import.meta.dir, "styles.css"), "utf8");
   expect(stylesCss).toMatch(/\.icon-button:focus-visible\s*\{[^}]*outline:\s*3px solid var\(--focus\)/);
   expect(stylesCss).toMatch(/\.overflow-menu-item:focus-visible\s*\{[^}]*outline:\s*3px solid var\(--focus\)/);
+  expect(stylesCss).toMatch(/\.overflow-menu-popover\s*\{[^}]*position:\s*fixed/);
+
+  // RunnerTable renders ONE inspect button and ONE external job link per row (no duplicate controls)
+  const rows = containerRows([samplePool]);
+  const runnerTableHtml = renderToStaticMarkup(
+    <RunnerTable rows={rows} pools={[samplePool]} completeCoverage open={() => {}} state={initialRunnerTableState} onChange={() => {}} />,
+  );
+  expect(runnerTableHtml.match(/aria-label="Inspect runner ci-01"/g)?.length).toBe(1);
+  expect(runnerTableHtml.match(/class="[^"]*\bworker-button\b/g)?.length).toBe(1);
+  expect(runnerTableHtml.match(/href="https:\/\/buildkite\.com\/acme\/app\/builds\/42#job-1"/g)?.length).toBe(1);
+
+  // PoolsPanel warning notice includes unique pool name in accessible label
+  const poolsHtml = renderToStaticMarkup(
+    <PoolsPanel
+      pool={samplePool}
+      status=""
+      actions={{
+        deleting: new Set(),
+        power: { changes: new Map(), gates: undefined, allowed: () => false, change: () => {} },
+        settings: () => {},
+      }}
+    />,
+  );
+  expect(poolsHtml).toContain('aria-label="Open pool settings for Linux AMD64"');
 });
 
 test("destructive icon buttons keep red danger styling, tooltip, and confirmation step", () => {
@@ -827,7 +852,7 @@ test("destructive icon buttons keep red danger styling, tooltip, and confirmatio
   }
 });
 
-test("OverflowMenu renders accessible trigger & menu items with icons, handles keyboard navigation, and closes on Escape or outside click", () => {
+test("OverflowMenu portals open menu to document.body with fixed viewport-clamped positioning, supports busy state, keyboard nav, and dismisses on outside click, Escape, scroll, or resize", () => {
   const onMoveUp = mock(() => {});
   const onDelete = mock(() => {});
   const items: OverflowMenuItem[] = [
@@ -844,14 +869,80 @@ test("OverflowMenu renders accessible trigger & menu items with icons, handles k
   expect(closedHtml).toContain('title="More actions"');
   expect(closedHtml).not.toContain('role="menu"');
 
-  // Open state renders menu popover with accessible icon+label menuitems
+  // Busy state disables trigger, announces aria-busy, and keeps menu closed
+  const busyHtml = renderToStaticMarkup(<OverflowMenu label="More actions" items={items} busy defaultOpen />);
+  expect(busyHtml).toContain('aria-busy="true"');
+  expect(busyHtml).toContain('disabled=""');
+  expect(busyHtml).toContain('aria-expanded="false"');
+  expect(busyHtml).not.toContain('role="menu"');
+
+  // SSR fallback (no document.body) still renders fixed-position menu with accessible icon+label menuitems
   const openHtml = renderToStaticMarkup(<OverflowMenu label="More actions" items={items} defaultOpen />);
   expect(openHtml).toContain('aria-expanded="true"');
   expect(openHtml).toContain('role="menu"');
+  expect(openHtml).toContain("position:fixed");
   expect(openHtml).toContain('role="menuitem"');
   expect(openHtml).toContain("Move up in queue");
   expect(openHtml).toContain("overflow-menu-item-danger");
   expect(openHtml).toMatch(/<button[^>]*role="menuitem"[^>]*disabled=""[^>]*><svg[^>]*aria-hidden="true"[^>]*>[\s\S]*?<\/svg><span>Move down in queue<\/span><\/button>/);
+
+  // When document.body exists (browser inside an overflow:auto table container), the open menu portals to document.body
+  const originalDocument = globalThis.document;
+  const fakeBody = { nodeType: 1, tagName: "BODY" } as unknown as HTMLElement;
+  (globalThis as unknown as { document: { body: HTMLElement } }).document = { body: fakeBody };
+  try {
+    let capturedPortalTree: ReactElement<{ children: ReactNode[] }> | null = null;
+    function CaptureMenu() {
+      capturedPortalTree = OverflowMenu({ label: "More actions", items, defaultOpen: true }) as ReactElement<{ children: ReactNode[] }> | null;
+      return null;
+    }
+    renderToStaticMarkup(<CaptureMenu />);
+    expect(capturedPortalTree).not.toBeNull();
+    const containerChildren = capturedPortalTree!.props.children;
+    const portalNode = containerChildren[1] as { $$typeof?: symbol; containerInfo?: unknown; children?: ReactElement<Record<string, unknown>> };
+    expect(portalNode).toBeDefined();
+    expect(portalNode.containerInfo).toBe(fakeBody);
+    expect(portalNode.children?.props.role).toBe("menu");
+    expect((portalNode.children?.props.style as { position?: string })?.position).toBe("fixed");
+
+    // Clicking an enabled portaled menu item invokes its handler; disabled items do not
+    const menuButtons = (portalNode.children?.props.children as Array<ReactElement<Record<string, unknown>>>);
+    (menuButtons[0]!.props.onClick as () => void)();
+    expect(onMoveUp).toHaveBeenCalledTimes(1);
+    (menuButtons[1]!.props.onClick as () => void)();
+    expect(onDelete).not.toHaveBeenCalled();
+    (menuButtons[2]!.props.onClick as () => void)();
+    expect(onDelete).toHaveBeenCalledTimes(1);
+  } finally {
+    (globalThis as unknown as { document: typeof originalDocument }).document = originalDocument;
+  }
+
+  // Viewport positioning: right-aligned below trigger when room exists
+  const belowPos = computeOverflowMenuPosition(
+    { top: 100, bottom: 130, left: 700, right: 730, width: 30, height: 30 },
+    { width: 1000, height: 800 },
+    { width: 200, height: 84 },
+    "end",
+  );
+  expect(belowPos).toEqual({ top: 134, left: 530, placement: "bottom" });
+
+  // Auto-flips above trigger on last table rows near bottom edge of viewport
+  const flippedPos = computeOverflowMenuPosition(
+    { top: 730, bottom: 760, left: 700, right: 730, width: 30, height: 30 },
+    { width: 1000, height: 800 },
+    { width: 200, height: 84 },
+    "end",
+  );
+  expect(flippedPos).toEqual({ top: 642, left: 530, placement: "top" });
+
+  // Clamps horizontally within viewport when near left or right edges
+  const leftClamped = computeOverflowMenuPosition(
+    { top: 100, bottom: 130, left: 10, right: 40, width: 30, height: 30 },
+    { width: 400, height: 800 },
+    { width: 200, height: 84 },
+    "end",
+  );
+  expect(leftClamped.left).toBe(8);
 
   // Empty item list renders nothing
   expect(renderToStaticMarkup(<OverflowMenu label="Empty" items={[]} />)).toBe("");
@@ -865,39 +956,46 @@ test("OverflowMenu renders accessible trigger & menu items with icons, handles k
   expect(nextOverflowMenuIndex(1, 3, "last")).toBe(2);
   expect(nextOverflowMenuIndex(0, 0, "next")).toBe(-1);
 
-  // Outside click and Escape dismissal listeners
-  const listeners = new Map<string, Set<EventListener>>();
-  const fakeDoc = {
+  // Outside click, Escape, scroll, and resize dismissal listeners (including portaled menu node)
+  const docListeners = new Map<string, Set<EventListener>>();
+  const winListeners = new Map<string, Set<EventListener>>();
+  const makeTarget = (map: Map<string, Set<EventListener>>) => ({
     addEventListener(type: string, fn: EventListener) {
-      const set = listeners.get(type) ?? new Set();
+      const set = map.get(type) ?? new Set();
       set.add(fn);
-      listeners.set(type, set);
+      map.set(type, set);
     },
     removeEventListener(type: string, fn: EventListener) {
-      listeners.get(type)?.delete(fn);
+      map.get(type)?.delete(fn);
     },
-  };
-  const insideTarget = {} as EventTarget;
+  });
+  const fakeDoc = makeTarget(docListeners);
+  const fakeWin = makeTarget(winListeners);
+  const triggerTarget = {} as EventTarget;
+  const portaledMenuTarget = {} as EventTarget;
   const outsideTarget = {} as EventTarget;
   const closes: boolean[] = [];
   const detach = attachOverflowMenuDismiss(
     fakeDoc as unknown as Document,
-    (target) => target === insideTarget,
+    (target) => target === triggerTarget || target === portaledMenuTarget,
     (restoreFocus) => closes.push(restoreFocus),
+    fakeWin as unknown as Window,
+    (target) => target === portaledMenuTarget,
   );
 
-  // Inside pointerdown does NOT close
-  for (const fn of listeners.get("pointerdown") ?? []) fn({ target: insideTarget } as Event);
+  // Pointerdown inside trigger or inside portaled menu does NOT dismiss before item onClick runs
+  for (const fn of docListeners.get("pointerdown") ?? []) fn({ target: triggerTarget } as Event);
+  for (const fn of docListeners.get("pointerdown") ?? []) fn({ target: portaledMenuTarget } as Event);
   expect(closes).toEqual([]);
 
   // Outside pointerdown closes without stealing focus
-  for (const fn of listeners.get("pointerdown") ?? []) fn({ target: outsideTarget } as Event);
+  for (const fn of docListeners.get("pointerdown") ?? []) fn({ target: outsideTarget } as Event);
   expect(closes).toEqual([false]);
 
   // Escape key closes and restores focus to trigger
   let prevented = false;
   let stopped = false;
-  for (const fn of listeners.get("keydown") ?? []) {
+  for (const fn of docListeners.get("keydown") ?? []) {
     fn({
       key: "Escape",
       preventDefault: () => { prevented = true; },
@@ -908,15 +1006,19 @@ test("OverflowMenu renders accessible trigger & menu items with icons, handles k
   expect(stopped).toBe(true);
   expect(closes).toEqual([false, true]);
 
-  // Non-Escape key does not close
-  for (const fn of listeners.get("keydown") ?? []) {
-    fn({ key: "Enter", preventDefault: () => {}, stopPropagation: () => {} } as unknown as Event);
-  }
+  // Scroll inside menu itself does NOT close; outer table/window scroll and resize close cleanly
+  for (const fn of winListeners.get("scroll") ?? []) fn({ target: portaledMenuTarget } as Event);
   expect(closes).toEqual([false, true]);
+  for (const fn of winListeners.get("scroll") ?? []) fn({ target: outsideTarget } as Event);
+  expect(closes).toEqual([false, true, false]);
+  for (const fn of winListeners.get("resize") ?? []) fn({} as Event);
+  expect(closes).toEqual([false, true, false, false]);
 
   // Detach removes all listeners cleanly
   detach();
-  expect(listeners.get("pointerdown")?.size ?? 0).toBe(0);
-  expect(listeners.get("mousedown")?.size ?? 0).toBe(0);
-  expect(listeners.get("keydown")?.size ?? 0).toBe(0);
+  expect(docListeners.get("pointerdown")?.size ?? 0).toBe(0);
+  expect(docListeners.get("mousedown")?.size ?? 0).toBe(0);
+  expect(docListeners.get("keydown")?.size ?? 0).toBe(0);
+  expect(winListeners.get("scroll")?.size ?? 0).toBe(0);
+  expect(winListeners.get("resize")?.size ?? 0).toBe(0);
 });

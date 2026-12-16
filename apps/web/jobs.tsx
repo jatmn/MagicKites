@@ -26,21 +26,6 @@ import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 import { MissingDash } from "./ui/info-tip.tsx";
 import { OverflowMenu } from "./ui/overflow-menu.tsx";
 
-export { IconButton };
-
-export type JobIconName =
-  | "cancel"
-  | "replace"
-  | "start"
-  | "pause"
-  | "resume"
-  | "move-up"
-  | "move-down"
-  | "move-top"
-  | "retry"
-  | "retry-high"
-  | "external";
-
 function LiveElapsedCell({ since }: { since: number | null }) {
   const now = useSecondClock();
   if (since === null) return <span>—</span>;
@@ -755,6 +740,7 @@ export function JobsPanel({
                       size="row"
                       label={`More queue actions for ${job.label}`}
                       tooltip="More queue actions"
+                      busy={busyKey === `reorder:${job.id}`}
                       items={[
                         {
                           id: "move-up",

@@ -508,7 +508,7 @@ export function AnalyticsChart({ data, label, unit, stacked, link, fullRange = f
     {interactive && <div className="analytics-chart-toolbar icon-group icon-group-row">
       {brush && <span className="muted analytics-brush-hint">Drag across the chart to zoom</span>}
       <IconButton icon="zoom" size="row" className="analytics-tool-button" pressed={brush}
-        label={brush ? "Turn off brush zoom" : "Brush zoom"} tooltip="Brush to zoom"
+        label="Brush zoom" tooltip="Brush to zoom"
         onClick={() => applyBrush(!brush)} />
       <IconButton icon="reset" size="row" className="analytics-tool-button"
         label="Reset chart zoom" tooltip="Reset zoom"

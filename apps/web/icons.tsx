@@ -1,5 +1,10 @@
 import type { SVGProps } from "react";
 
+// Shared path geometry for semantic icon aliases (close/cancel, start/resume, check/apply).
+const xPath = "M18 6 6 18M6 6l12 12";
+const playPath = "M7 5l12 7-12 7V5z";
+const checkPath = "M20 6 9 17l-5-5";
+
 /**
  * Single unified 24×24 stroke SVG icon catalog for the MagicKites dashboard (#179).
  * All icons share uniform stroke geometry and inherit `currentColor` from their parent control.
@@ -23,12 +28,12 @@ export const iconPaths = {
   "retry-high": "M13 2 4 14h7l-1 8 9-12h-7l1-8z",
   edit: "M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z",
   delete: "M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6",
-  cancel: "M18 6 6 18M6 6l12 12",
-  close: "M18 6 6 18M6 6l12 12",
+  cancel: xPath,
+  close: xPath,
   stop: "M6 6h12v12H6z",
-  start: "M7 5l12 7-12 7V5z",
+  start: playPath,
   pause: "M7 5h4v14H7zM13 5h4v14h-4z",
-  resume: "M7 5l12 7-12 7V5z",
+  resume: playPath,
   replace: "M21 12a9 9 0 0 1-15.3 6.4M3 12a9 9 0 0 1 15.3-6.4M21 4v5h-5M3 20v-5h5",
   external: "M14 4h6v6M10 14 20 4M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5",
   copy: "M9 9h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2zM5 15H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v1",
@@ -37,7 +42,7 @@ export const iconPaths = {
   "chevron-right": "m9 6 6 6-6 6",
   "chevron-down": "m6 9 6 6 6-6",
   "chevron-up": "m18 15-6-6-6 6",
-  check: "M20 6 9 17l-5-5",
+  check: checkPath,
   "check-all": "M18 6 7 17l-5-5M22 10l-7.5 7.5L13 16",
   "dismiss-all": "M3 6h12M3 12h9M3 18h6M16 14l5 5M21 14l-5 5",
   download: "M12 3v12M7 10l5 5 5-5M4 19h16",
@@ -45,7 +50,7 @@ export const iconPaths = {
   "export-json": "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5zM14 3v5h5M10 12c-1 0-1.5.5-1.5 1.5S8 15 7.5 15c.5 0 1 .5 1 1.5S9 18 10 18M14 12c1 0 1.5.5 1.5 1.5s.5 1.5 1 1.5c-.5 0-1 .5-1 1.5S15 18 14 18",
   plus: "M12 5v14M5 12h14",
   save: "M5 3h11l3 3v15H5V3zM8 3v5h7V3M8 21v-7h8v7",
-  apply: "M20 6 9 17l-5-5",
+  apply: checkPath,
   more: "M5 12h.01M12 12h.01M19 12h.01",
   "move-up": "M12 19V5M5 12l7-7 7 7",
   "move-down": "M12 5v14M19 12l-7 7-7-7",

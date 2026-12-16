@@ -17,7 +17,6 @@ import {
 import { dashboardHref, fleetPeriods, type FleetPeriod } from "./dashboard-navigation.ts";
 import { Icon } from "./icons.tsx";
 import { formatWaitSeconds, type PoolQueueSummaryView } from "./jobs-model.ts";
-import { Button } from "./ui/button.tsx";
 import { Card, CardTitle } from "./ui/card.tsx";
 import { IconButton } from "./ui/icon-button.tsx";
 import { InfoTip, MissingDash } from "./ui/info-tip.tsx";
@@ -284,7 +283,7 @@ function JobContent({ agent, lifecycle }: {
 }) {
   if (agent?.job) {
     return <span className="job-cell">
-      <JobLink job={agent.job} />
+      <span>{agent.job.label || "Job label unavailable"}</span>
       {agent.job.startedAt !== null && <LiveElapsed since={agent.job.startedAt} />}
     </span>;
   }
@@ -483,10 +482,10 @@ function RunnerResourceReading({ reading, metric, enforcement }: {
   </div>;
 }
 
-function SettingsNotice({ open, children }: { open?: () => void; children: ReactNode }) {
+function SettingsNotice({ open, poolName, children }: { open?: () => void; poolName: string; children: ReactNode }) {
   return <div className="notice policy-notice" data-tone="warning">
     <p>{children}</p>
-    {open && <IconButton icon="settings" size="card" label="Open pool settings" tooltip="Open Settings" onClick={open} />}
+    {open && <IconButton icon="settings" size="card" label={`Open pool settings for ${poolName}`} tooltip={`Open settings for ${poolName}`} onClick={open} />}
   </div>;
 }
 
@@ -647,11 +646,12 @@ function PoolCard({ pool, actions, queueSummary, period = "24h" }: {
       : fleetLabels.aboveTarget}</p>}
     {pool.queueAgents === null && <p className="notice" data-tone="warning">{fleetLabels.buildkiteQueueUnavailable}</p>}
     {pool.control?.policyNotice && <SettingsNotice
+      poolName={pool.name}
       // Only the fleet maximum is set outside the pool's settings.
       open={pool.control.policyNotice.issues.some((issue) => issue !== "missing-fleet-ceiling") ? openSettings : undefined}>
       {describePolicyIssues(pool.control.policyNotice.issues)}
     </SettingsNotice>}
-    {pool.capped && <SettingsNotice open={openSettings}>
+    {pool.capped && <SettingsNotice poolName={pool.name} open={openSettings}>
       Scaling asks for {count(pool.capped.requested)} runners, but this pool's maximum runners right now is {count(pool.capped.maximum)}.
     </SettingsNotice>}
     {pool.control?.inventoryFailure && <p className="notice" data-tone="error">{describeInventoryFailure(pool.control.inventoryFailure)}</p>}
@@ -734,7 +734,7 @@ const RunnerRow = memo(function RunnerRow({ row, open }: { row: ContainerRow; op
   const jobHref = shownAgent?.job ? safeJobUrl(shownAgent.job.webUrl) : null;
   return <tr data-row-key={row.key}>
     <td>
-      <Button className="worker-button" variant="ghost" aria-haspopup="dialog" onClick={() => open(row)}>{row.worker}</Button>
+      <strong className="worker-name">{row.worker}</strong>
       <small>
         <a href={dashboardHref({ section: "pools", poolId: row.pool.id })}>{row.pool.name}</a> · {row.pod.region}
         {row.pod.containers.length > 1 && ` · ${row.container.name}`}
@@ -749,7 +749,7 @@ const RunnerRow = memo(function RunnerRow({ row, open }: { row: ContainerRow; op
     <td>{row.runner.release || <MissingDash reason="Buildkite didn't report a version for this runner" />}</td>
     <td>
       <div className="icon-group icon-group-row">
-        <IconButton icon="info" size="row" hasPopup="dialog" label={`Inspect runner ${row.worker}`}
+        <IconButton className="worker-button" icon="info" size="row" hasPopup="dialog" label={`Inspect runner ${row.worker}`}
           tooltip="Runner details" onClick={() => open(row)} />
         {jobHref && <IconButton icon="external" size="row"
           label={`Open job ${shownAgent?.job?.label || row.worker} in Buildkite`}
