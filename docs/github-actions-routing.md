@@ -13,14 +13,31 @@ Choose **Job routing** per pool in **New pool → Create pool**.
 | GitHub Actions | Jobs from one or more enabled repositories | Select repositories and labels. Omit the pool’s Buildkite queue and agent token. |
 | Shared | Buildkite and GitHub jobs in one queue | Configure both routes with a dedicated Buildkite queue key and a queue-scoped agent token. |
 
-The [manager](managed-deployment.md#prepare-manager-credentials) currently requires `BUILDKITE_ORG` and
-`BUILDKITE_API_TOKEN` at startup even if every pool uses GitHub Actions.
-
 Upgrade every manager eligible for takeover before switching routes. To
 change an existing pool, drain it, let outstanding operations settle and use
 **Runner setup**. Switching to GitHub Actions clears the pool’s Buildkite
 settings. Supply the queue and token again before rolling back to a
 [manager that requires them on every pool](../apps/manager/server/README.md#pools-and-operations).
+
+## Deploy with GitHub Actions only
+
+For a new installation, follow [managed deployment](managed-deployment.md)
+for the database, Bunny credentials, dashboard sign-in and HTTPS endpoint.
+Skip Buildkite queue setup. **New pool** selects GitHub Actions automatically. Leave `BUILDKITE_ORG`, `BUILDKITE_API_TOKEN`,
+`BK_BUNNY_WEBHOOK_SECRET` and `BK_BUNNY_UPGRADE_SMOKE_PIPELINE` unset.
+
+Run the [managed preflight](managed-deployment.md#run-the-managed-preflight)
+with just `--region`, `--registry`, `--manager-image` and `--runner-image`.
+Leave `BUILDKITE_PREFLIGHT_REPOSITORY_TOKEN` unset. Use the supervised
+runner image described below. The preflight checks Bunny
+resources. Verify GitHub App access separately when you enable repositories.
+
+For Buildkite or shared pools, set **both** `BUILDKITE_ORG` and `BUILDKITE_API_TOKEN`
+and follow the [Buildkite setup](managed-deployment.md#prepare-manager-credentials).
+Before removing both settings from an existing deployment, switch all
+active pools to GitHub Actions or archive the pools that still use Buildkite.
+Otherwise the manager reports `buildkite-configuration-required` and stays
+unavailable until you restore the settings and restart it.
 
 ## Connect a GitHub App
 
