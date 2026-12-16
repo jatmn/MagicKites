@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { BunnyControlStore, BunnyControlStoreError, ddlStatements } from "./bunny";
 import { migrations, type OperationSubmission } from "./contracts";
 import { GuardFailedError } from "./batch";
+import { nextJob, nextRefresh, pendingWork, receipt, recordJob } from "./github-jobs";
 import { archivePool, commitOperationStep, createPool, leaseAndShutdownHold, loadEngineState, markRunnerAppMissing, setFleetCapacity } from "./operations";
 import { readPodMinutes, recordPodMinutes } from "./metrics";
 import { readPoolReleases, setPoolRelease } from "./releases";
@@ -224,6 +225,28 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
   expect(await observer.prepare("SELECT version FROM schema_migrations ORDER BY version").all()).toEqual(
     migrations.map(({ version }) => ({ version })),
   );
+  // The hosted batch adapter must keep changes() and duplicate rollback local to the receipt transaction.
+  const delivery = receipt("delivery-1", "workflow_job");
+  const job = {
+    id: 13, repository: 5, installation: 3, run: 9, attempt: 1, createdAt: 1000,
+    labels: ["linux"], status: "queued", conclusion: null, runnerName: null,
+  };
+  await first.runBatch([
+    { sql: "INSERT INTO github_installations VALUES (3, 'test', 'Organization', NULL)" },
+    { sql: "INSERT INTO github_repositories VALUES (5, 3, 'test/app', 1, 1, NULL)" },
+    ...delivery, recordJob(job),
+  ]);
+  await expect(second.runBatch([...delivery, recordJob({ ...job, status: "completed" })]))
+    .rejects.toMatchObject({ guard: "github-duplicate" });
+  expect((await second.runBatch([nextJob]))[0]![0]).toMatchObject({ job_id: 13, repository: "test/app" });
+  const [reserved, pending] = await first.runBatch([nextJob, pendingWork]);
+  expect(reserved).toEqual([]);
+  expect(Number(pending![0]!.delay)).toBeGreaterThan(0);
+  await first.runBatch([...receipt("installation-1", "installation", 3)]);
+  expect((await second.runBatch([nextRefresh]))[0]![0]).toMatchObject({ refresh_attempts: 1, installation_id: 3 });
+  expect((await first.runBatch([nextRefresh]))[0]).toEqual([]);
+  expect(await observer.prepare("SELECT status FROM github_jobs WHERE job_id = 13").first("status")).toBe("queued");
+
   // A newer manager's additive version doesn't stop this one.
   await observer.prepare("INSERT INTO schema_migrations (version, applied_at) VALUES (99, 0)").run();
   expect(await second.applyMigrations(takeover)).toBe(true);

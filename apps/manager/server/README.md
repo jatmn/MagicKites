@@ -29,10 +29,39 @@ Follow the [Bunny API key guide](../../../docs/bunny-api-key.md) for `BUNNY_API_
 The optional GitHub App is independent of the OAuth App used to sign in. It needs no new manager environment variables.
 Register a GitHub App for personal accounts or organizations and configure its webhook as JSON at
 `https://<PUBLIC_URL host>/github/events`. Set a webhook secret and use the same value in **Settings → GitHub App**.
-GitHub sends installation and repository-selection events automatically. Forward the original body,
-`X-GitHub-Event` and `X-Hub-Signature-256` unchanged. Only the canonical host accepts the webhook.
+Subscribe to [Workflow job](https://docs.github.com/en/webhooks/webhook-events-and-payloads#workflow_job)
+with Actions read permission. The endpoint also accepts `ping`, `installation` and
+`installation_repositories`. Forward the original body, `X-GitHub-Delivery`, `X-GitHub-Event`
+and `X-Hub-Signature-256` unchanged. Only the canonical host accepts the webhook.
 The endpoint returns 404 until configured. As with other manager routes, requests are limited to 64 KiB.
-Refresh manually after an oversized or missed delivery.
+Refresh installation settings manually after an oversized or missed inventory delivery.
+
+**Upgrade forwarders first.** Before upgrading the manager, configure every proxy on
+`/github/events` to preserve those three headers and the raw body. A missing delivery ID
+rejects even a signed revocation. Check the delivery in GitHub after rollout. For a missed
+revocation, restore forwarding and redeliver the original event through the proxy. Confirm
+HTTP 204 and verify in Settings that the affected repositories are disabled or removed.
+Repeated delivery of the same ID has no additional effect. Unsubscribe from unsupported
+events to avoid intentional HTTP 400 responses.
+
+A 204 acknowledges a durable receipt or a duplicate. The manager prunes delivery IDs older than
+seven days in batches as new deliveries arrive, preserving receipts with pending inventory work.
+Job rows expire 400 days after their last accepted update. Removing a repository deletes its
+interim rows immediately. The manager commits revocations and eligible job changes with the receipt. A 503 means the manager could not confirm the commit within its eight-second budget.
+Redeliver with the same delivery ID. Invalid signatures return 401 and repeated failures return 429.
+Unknown events and missing delivery IDs return 400.
+
+The manager records jobs only for enabled repositories on the matching, active installation.
+Waiting jobs remain separate from queued work. Installation discovery and
+[run attempt](https://docs.github.com/en/rest/actions/workflow-runs#get-a-workflow-run-attempt)
+lookups happen in the background. Both survive a restart and allow eight attempts.
+Retry delays double from one minute to 64 minutes. After the final reservation expires,
+`github-inventory-exhausted` or `github-job-exhausted` records that automatic retries stopped.
+Check App access and provider availability. Refresh installation settings manually if inventory
+retries ran out. Missing run details can remain unknown for that job. A later revocation or
+replacement can cancel an inventory refresh, logged as `github-inventory-superseded` when
+it interrupts a request.
+Workflow jobs are recorded for future routing. They do not change pool capacity.
 
 Install the App on the intended accounts and select the repositories it may access.
 An installation Admin supplies the numeric App ID, downloaded PEM private key and webhook secret.

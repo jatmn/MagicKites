@@ -105,5 +105,28 @@ export function githubAppProvider(fetch: ProviderFetch, now: () => number) {
     };
     return token(config, installation, permissions[purpose], AbortSignal.timeout(5000), repository);
   }
-  return { inventory, repositoryToken };
+  /** A workflow_job delivery omits the run's trigger and actors. Never use the sender as the run actor. */
+  async function jobRun(bearer: string, repository: string, job: number, run: number,
+    attempt: number | null, createdAt: number | null) {
+    check(/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repository));
+    const signal = AbortSignal.timeout(8000);
+    const get = (path: string) => readProviderJson({
+      fetch, signal, url: new URL(api + "/repos/" + repository + "/actions/" + path), headers: headers(bearer), retry: false,
+    });
+    if (attempt === null || createdAt === null) {
+      const row = await get("jobs/" + job) as { id: number; run_id: number; run_attempt: number; created_at: string };
+      check(row?.id === job && row.run_id === run);
+      attempt ??= row.run_attempt;
+      createdAt ??= Date.parse(row.created_at);
+      check(positive(attempt) && Number.isFinite(createdAt));
+    }
+    const data = await get("runs/" + run + "/attempts/" + attempt) as {
+      id: number; run_attempt: number; event: string; actor?: { login: string }; triggering_actor?: { login: string };
+    };
+    check(data?.id === run && data.run_attempt === attempt && typeof data.event === "string" && data.event);
+    const login = (user?: { login: string }) => typeof user?.login === "string" ? user.login : null;
+    return { attempt, createdAt, event: data.event, actor: login(data.actor), triggeringActor: login(data.triggering_actor) };
+  }
+
+  return { inventory, repositoryToken, jobRun };
 }
