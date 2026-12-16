@@ -45,7 +45,10 @@ interval=${BK_BUNNY_TELEMETRY_INTERVAL:-10}
 # Stop after this many rounds; 0 runs until the container stops.
 rounds=${BK_BUNNY_TELEMETRY_ROUNDS:-0}
 
-[ -n "$url" ] && [ -n "$token" ] && [ -n "$pod" ] || exit 0
+[ -n "$pod" ] || exit 0
+if [ "${1-}" != --managed ]; then
+    [ -n "$url" ] && [ -n "$token" ] || exit 0
+fi
 case $pod in *[!A-Za-z0-9._-]*) exit 0 ;; esac
 umask 077
 mkdir -p "$state/jobs" || exit 0
@@ -61,7 +64,7 @@ supervisor_post() {
             --header 'Content-Type: application/json' "$@" 2>/dev/null
 }
 
-if [ -z "$manager" ]; then
+if [ -z "$manager" ] && [ "${1-}" != --managed ]; then
     config=$state/curl.conf
     printf 'header = "Authorization: Bearer %s"\nheader = "Content-Type: application/json"\n' "$token" > "$config" || exit 0
     unset BK_BUNNY_TELEMETRY_TOKEN token
@@ -475,7 +478,21 @@ while :; do
 
     # Short timeouts, and no ~/.curlrc (-q), which job code could write. Accepted: the records are
     # done. Refused as malformed: they never will be, so drop them. Otherwise keep them for later.
-    if [ -n "$manager" ]; then
+    if [ "${1-}" = --managed ]; then
+        # The work-order supervisor owns renewal and HTTPS. Use its private pipes
+        # so neither the reporter nor a job needs the rotating credential.
+        cat "$state/report.json" || exit 0
+        printf '\n'
+        # A finish hook can send USR1 while the request is in flight. Some
+        # shells interrupt read with the same status as EOF on that signal.
+        woke=0
+        trap 'woke=1' USR1
+        while ! IFS= read -r status; do
+            [ "$woke" = 1 ] || exit 0
+            woke=0
+        done
+        trap ':' USR1
+    elif [ -n "$manager" ]; then
         # Rotate on first contact, then ten minutes into each fifteen-minute lifetime.
         # A transient failure leaves the current token in use and retries on the next report.
         now=$(date +%s)

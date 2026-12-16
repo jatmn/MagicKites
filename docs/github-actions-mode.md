@@ -1,11 +1,13 @@
 # GitHub Actions runner mode (just-in-time registration)
 
-MagicKites runners support two execution modes controlled by `RUNNER_MODE`:
+Choose the execution mode with `RUNNER_MODE`.
 
 - `RUNNER_MODE=buildkite` (default) — runs the Buildkite agent entrypoint unchanged.
 - `RUNNER_MODE=github-actions` — registers an ephemeral self-hosted GitHub Actions
   runner using GitHub's just-in-time (JIT) registration API, runs a single job,
   cleans up ephemeral workspace state, and exits.
+- [`RUNNER_MODE=supervised`](supervised-runner.md) accepts one manager-issued work
+  order at a time. This mode is staged for the dispatch work in #225.
 
 Any unrecognized `RUNNER_MODE` value is rejected immediately with exit code `64`.
 

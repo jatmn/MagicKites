@@ -1,0 +1,234 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const root = mkdtempSync(join(tmpdir(), "runner-supervisor-"));
+const cert = join(root, "cert.pem");
+const key = join(root, "key.pem");
+const bootstrap = "a".repeat(43);
+const buildkite = {
+  action: "run", claimId: "a", source: "buildkite",
+  jobId: "0f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f", agentToken: "order-only",
+};
+const github = { action: "run", claimId: "b", source: "github", runnerName: "jit-name", jitConfig: "encodedJIT==" };
+
+beforeAll(() => {
+  const result = Bun.spawnSync(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+    "-nodes", "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
+    "-keyout", key, "-out", cert]);
+  expect(result.exitCode).toBe(0);
+});
+
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+interface Options {
+  env?: Record<string, string | undefined>;
+  cancel?: boolean;
+  signal?: boolean;
+  rejectFinish?: boolean;
+  drain?: boolean;
+  failCleanup?: boolean;
+  idleSignal?: boolean;
+  rotate?: boolean;
+  lateAdoption?: boolean;
+  wakeReporter?: boolean;
+  ignoreStop?: boolean;
+}
+
+async function run(orders: object[], options: Options = {}) {
+  const dir = mkdtempSync(join(root, "case-"));
+  const state = join(dir, "telemetry");
+  const tmp = join(dir, "tmp");
+  const trace = join(dir, "trace");
+  const file = (name: string) => readFileSync(join(import.meta.dir, "../runner", name), "utf8");
+  const executable = (name: string, text: string) => writeFileSync(join(dir, name), text, { mode: 0o755 });
+  for (const path of ["tmp", "builds", "system", "home", "telemetry", "actions", "actions/bin", "actions/externals"]) {
+    mkdirSync(join(dir, path));
+  }
+
+  // Replace image-owned paths. Exercise the real mode switch, wrappers, reporter and cleanup.
+  executable("bunny-buildkite-entrypoint", file("entrypoint.sh")
+    .replaceAll("/usr/local/bin/", dir + "/").replaceAll("/etc/buildkite-agent/runner-release", join(dir, "release")));
+  writeFileSync(join(dir, "release"), "test\n");
+  executable("bunny-github-actions-entrypoint", file("github-actions-entrypoint.sh"));
+  executable("bunny-telemetry-reporter", file("telemetry.sh"));
+  executable("bunny-runner-supervisor", file("supervisor.py")
+    .replace("/usr/local/bin/", dir + "/")
+    .replace("STOP_SECONDS = 30", options.ignoreStop ? "STOP_SECONDS = 0.15" : "STOP_SECONDS = 30")
+    .replace("HEARTBEAT_SECONDS = 5", "HEARTBEAT_SECONDS = 0.15")
+    .replace("RENEW_SECONDS = 600", options.rotate ? "RENEW_SECONDS = 0.1" : "RENEW_SECONDS = 600"));
+  executable("pre-exit", file("hooks/pre-exit").replaceAll("/usr/local/bin/", dir + "/"));
+  executable("cleanup", file("cleanup-job.sh"));
+  executable("bunny-cleanup-job", [
+    "#!/bin/bash", "set -eu", '[[ $* == --post-job && -z ${BUILDKITE_AGENT_TOKEN-}${GITHUB_ACTIONS_JIT_CONFIG-}${MAGICKITES_RUNNER_TOKEN-} ]]',
+    'if [[ -e $TEST/active ]]; then ! kill -0 "$(tail -1 "$TEST/pids")" 2>/dev/null || exit 1; fi', 'echo cleanup >> "$TEST/trace"',
+    options.failCleanup ? "exit 1" : 'exec "$TEST/cleanup" "$@"',
+  ].join("\n"));
+  const start = [
+    "#!/bin/bash", "set -eu",
+    'echo $$ >> "$TEST/pids"',
+    '[[ -z ${MAGICKITES_RUNNER_TOKEN-}${MAGICKITES_RUNNER_FD-}${GITHUB_ACTIONS_TOKEN-}${BK_BUNNY_TELEMETRY_TOKEN-} ]]',
+    'mkdir "$TEST/active"', 'trap \'rmdir "$TEST/active"\' EXIT',
+    'trap \'echo stopped >> "$TEST/trace"; exit 15\' TERM',
+  ];
+  const wait = ["if [[ $TEST_WAIT == 1 ]]; then while true; do sleep .02; done; fi"];
+  executable("buildkite-agent-entrypoint", [
+    ...start, '[[ "$*" == "start --acquire-job ' + buildkite.jobId + ' --reflect-exit-status" ]]',
+    ...(options.ignoreStop ? ["trap '' TERM"] : []),
+    '[[ $BUILDKITE_AGENT_QUEUE == my-queue && $BUILDKITE_AGENT_SPAWN == 1 && $BUILDKITE_AGENT_TOKEN == order-only ]]',
+    '[[ -z ${GITHUB_ACTIONS_JIT_CONFIG-} ]]', 'echo buildkite >> "$TEST/trace"', ...wait,
+    'touch "$BK_BUNNY_BUILDS_DIR/checkout"', '"$TEST/pre-exit"', "exit 7",
+  ].join("\n"));
+  executable("actions/run-helper.sh.template", "#!/bin/sh\nexit 0\n");
+  executable("actions/run.sh", [
+    ...start, '[[ "$*" == "--jitconfig encodedJIT==" && $GITHUB_ACTIONS_RUNNER_NAME == jit-name ]]',
+    '[[ -z ${GITHUB_ACTIONS_JIT_CONFIG-}${BUILDKITE_AGENT_TOKEN-} && ! -e $BK_BUNNY_BUILDS_DIR/checkout ]]',
+    '[[ $0 == "$BK_BUNNY_TMP_DIR"/job/actions.*/run.sh ]]', 'touch "$(dirname "$0")/.runner"',
+    'echo github >> "$TEST/trace"', ...wait, "exit 0",
+  ].join("\n"));
+
+  let token = bootstrap;
+  let renewals = 0;
+  let renewAttempts = 0;
+  let telemetry = 0;
+  let claims = 0;
+  let badProofs = 0;
+  let refused = false;
+  const reports: Record<string, unknown>[] = [];
+  const timeline = () => existsSync(trace) ? readFileSync(trace, "utf8").trim().split("\n") : [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: 0, tls: { key: Bun.file(key), cert: Bun.file(cert) },
+    async fetch(req) {
+      const path = new URL(req.url).pathname;
+      if (req.method !== "POST" || req.headers.get("authorization") !== "Bearer " + token ||
+          req.headers.get("x-magickites-runner-id") !== "runner" || req.headers.get("x-magickites-app-id") !== "app") {
+        badProofs++;
+        return new Response(null, { status: 401 });
+      }
+      if (path === "/v1/runner/renew") {
+        if (++renewAttempts === 1 && options.lateAdoption) return new Response(null, { status: 401 });
+        token = String(++renewals).padStart(43, "b");
+        return new Response(token);
+      }
+      const body = await req.json() as Record<string, unknown>;
+      if (path === "/v1/runner/telemetry" && body.pod === "pod") {
+        telemetry++;
+        if (options.wakeReporter && telemetry === 1) {
+          process.kill(Number(readFileSync(join(state, "reporter.pid"), "utf8").trim()), "SIGUSR1");
+          await Bun.sleep(80);
+        }
+        return new Response(null, { status: 204 });
+      }
+      if (path === "/v1/runner/claim" && body.waitSeconds === 20) {
+        claims++;
+        if (options.idleSignal) {
+          proc.kill("SIGTERM");
+          await Bun.sleep(150);
+        }
+        const next = orders.shift();
+        if (next instanceof Response) return next;
+        return Response.json(next ?? { action: "drain" });
+      }
+      if (path === "/v1/runner/report") {
+        reports.push(body);
+        if (body.event === "heartbeat" && timeline().length) {
+          if (options.signal) proc.kill("SIGTERM");
+          if (options.cancel) return Response.json({ action: "cancel" });
+        }
+        if (body.event === "finished" && !refused && options.rejectFinish) {
+          refused = true;
+          return new Response(null, { status: 503 });
+        }
+        return Response.json({ action: options.drain ? "drain" : "continue" });
+      }
+      return new Response(null, { status: 400 });
+    },
+  });
+  const proc = Bun.spawn([join(dir, "bunny-buildkite-entrypoint"), "start"], {
+    stdout: "pipe", stderr: "pipe",
+    env: {
+      PATH: "/usr/bin:/bin", HOME: join(dir, "home"), TMPDIR: tmp, TEST: dir,
+      TEST_WAIT: options.cancel || options.signal ? "1" : "0", SSL_CERT_FILE: cert,
+      RUNNER_MODE: "supervised", MAGICKITES_MANAGER_URL: server.url.origin,
+      MAGICKITES_RUNNER_TOKEN: bootstrap, MAGICKITES_RUNNER_ID: "runner",
+      BUNNYNET_MC_APPID: "app", BUNNYNET_MC_PODID: "pod", BUILDKITE_AGENT_QUEUE: "my-queue",
+      BK_BUNNY_BUILDS_DIR: join(dir, "builds"), BK_BUNNY_TMP_DIR: tmp, BK_BUNNY_SYSTEM_TMP_DIR: join(dir, "system"),
+      BK_BUNNY_TELEMETRY_INTERVAL: options.wakeReporter ? "0.1" : "10",
+      BK_BUNNY_TELEMETRY_STATE: state, BK_BUNNY_TELEMETRY_BUILDS: join(dir, "builds"),
+      GITHUB_ACTIONS_RUNNER_DIR: join(dir, "actions"), GITHUB_ACTIONS_WORK_DIR: join(dir, "builds"),
+      BUNNY_CLEANUP_SCRIPT: join(dir, "bunny-cleanup-job"), ...options.env,
+    },
+  });
+  const timeout = setTimeout(() => proc.kill("SIGTERM"), 4000);
+  try {
+    const [code, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    const output = stdout + stderr + JSON.stringify(reports);
+    for (const value of [bootstrap, token, buildkite.agentToken, github.jitConfig]) expect(output).not.toContain(value);
+    expect(badProofs).toBe(0);
+    const pids = join(dir, "pids");
+    if (existsSync(pids)) {
+      for (const pid of readFileSync(pids, "utf8").trim().split("\n")) expect(existsSync("/proc/" + pid)).toBeFalse();
+    }
+    if (existsSync(join(state, "curl.conf"))) expect(readFileSync(join(state, "curl.conf"), "utf8")).toBe("");
+    if (!options.failCleanup && existsSync(join(tmp, "job"))) expect(readdirSync(join(tmp, "job"))).toEqual([]);
+    return { code, claims, renewals, renewAttempts, telemetry, reports, timeline: timeline() };
+  } finally {
+    clearTimeout(timeout);
+    await server.stop(true);
+  }
+}
+
+test("one provider at a time, exact acquisition and single JIT launch, cleanup before reuse and idempotent finish retries", async () => {
+  const result = await run([new Response(null, { status: 503 }), buildkite, github], { rejectFinish: true, wakeReporter: true });
+  expect(result).toMatchObject({ code: 0, renewals: 1, claims: 4, timeline: ["buildkite", "cleanup", "github", "cleanup"] });
+  expect(result.telemetry).toBeGreaterThan(1);
+  const finish = (claimId: string, exitStatus: number) => ({ claimId, event: "finished", exitStatus, cancelled: false, cleanupOk: true });
+  expect(result.reports.filter(({ event }) => event !== "heartbeat")).toEqual([
+    { claimId: "a", event: "started" }, finish("a", 7), finish("a", 7), { claimId: "b", event: "started" }, finish("b", 0),
+  ]);
+});
+
+test("manager cancellation reaches the running agent after renewal and cleanup precedes the next poll", async () => {
+  const result = await run([buildkite], { cancel: true, rotate: true });
+  expect(result.renewals).toBeGreaterThan(1);
+  expect(result).toMatchObject({ code: 0, claims: 2, timeline: ["buildkite", "stopped", "cleanup"] });
+  expect(result.reports.at(-1)).toEqual({ claimId: "a", event: "finished", exitStatus: 15, cancelled: true, cleanupOk: true });
+});
+
+test("SIGTERM drains the GitHub wrapper and never asks for another order", async () => {
+  const result = await run([github, buildkite], { signal: true });
+  expect(result).toMatchObject({ code: 0, claims: 1, timeline: ["github", "stopped", "cleanup"] });
+  expect(result.reports.at(-1)).toMatchObject({ event: "finished", cancelled: true, cleanupOk: true });
+});
+
+test("manager drain lets the current job finish, and idle SIGTERM ignores a late offer", async () => {
+  expect(await run([github, buildkite], { drain: true })).toMatchObject({ code: 0, claims: 1, timeline: ["github", "cleanup"] });
+  expect(await run([github], { idleSignal: true })).toMatchObject({ code: 0, claims: 1, timeline: [] });
+});
+
+test("cleanup failure reports the original status and prevents warm reuse", async () => {
+  const result = await run([buildkite, github], { failCleanup: true });
+  expect(result).toMatchObject({ code: 1, claims: 1, timeline: ["buildkite", "cleanup"] });
+  expect(result.reports.at(-1)).toMatchObject({ exitStatus: 7, cleanupOk: false });
+});
+
+test("malformed or mixed orders and static credentials never launch a provider", async () => {
+  for (const order of [{ ...buildkite, jobId: "not-a-uuid" }, { ...github, agentToken: "invalid" }, { ...github, jitConfig: "" }]) {
+    expect(await run([order])).toMatchObject({ code: 1, claims: 1, timeline: ["cleanup"] });
+  }
+  for (const env of [{ GITHUB_ACTIONS_TOKEN: "static" }, { BUILDKITE_AGENT_TOKEN: "static" }, { MAGICKITES_MANAGER_URL: "http://localhost" }]) {
+    expect(await run([buildkite], { env })).toMatchObject({ code: 64, claims: 0, timeline: [] });
+  }
+});
+
+test("initial renewal waits for app adoption, and a rejected current credential stops further claims", async () => {
+  const result = await run([new Response(null, { status: 401 }), github], { lateAdoption: true });
+  expect(result).toMatchObject({ code: 1, claims: 1, renewAttempts: 2, renewals: 1, timeline: [] });
+});
+
+test("a forced stop reports SIGKILL and retires the container even after successful cleanup", async () => {
+  const result = await run([buildkite, github], { cancel: true, ignoreStop: true });
+  expect(result).toMatchObject({ code: 0, claims: 1, timeline: ["buildkite", "cleanup"] });
+  expect(result.reports.at(-1)).toMatchObject({ exitStatus: 137, cancelled: true, cleanupOk: true });
+});

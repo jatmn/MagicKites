@@ -211,6 +211,8 @@ case $mode in
         used=$(measure_ephemeral_bytes)
         guard=$(guard_level "$used")
         write_cleanup_state "$outcome" "$used" "$used" "$guard"
+        # A failed sweep must keep a supervised container out of the next claim.
+        if [ "${MAGICKITES_SUPERVISED_JOB-}" = 1 ] && [ "$outcome" = failed ]; then exit 1; fi
         if [ "$guard" = warning ] || [ "$guard" = exceeded ]; then
             pct=$((used * 100 / limit_bytes))
             printf 'bunny runner: warning: ephemeral disk usage after cleanup is %s%% (%s / %s bytes)\n' "$pct" "$used" "$limit_bytes" >&2
