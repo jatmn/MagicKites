@@ -1520,6 +1520,7 @@ export function startDashboard(options?: StartDashboardOptions) {
     void poll(true);
     usageView?.refresh();
     if (visiblePool()) void queries.invalidateQueries({ queryKey: ["pool-overview"] });
+    void queries.invalidateQueries({ queryKey: ["pool-health"] });
     if (route.section === "savings") void queries.invalidateQueries({ queryKey: ["savings"] });
     if (route.section === "history") void queries.invalidateQueries({ queryKey: ["manager-history"] });
     if (route.section === "settings" && currentSession) {

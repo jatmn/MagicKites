@@ -36,6 +36,10 @@ bun run check
 bun test
 ```
 
+The **Pools** list and each pool page load job health separately from live runner status. Choose **1h**, **24h**, **7d** or **30d**. Job health uses the same completed intervals as Analytics. Its cutoff appears above the results, so recent live counts can be newer. The finished-job chart stacks passed, failed and canceled jobs. Success excludes cancellations and compares percentage points with the preceding period. Hover or focus the help beside median duration for the 95th percentile. Queue wait shows both percentiles and a chart of average wait per interval. Gaps indicate missing readings. Select either chart to open **Analytics → Jobs** with that pool and period.
+
+Use **Sort pools** to surface the lowest success rate, longest median duration or wait, or most completed jobs. Ties keep their original order and unavailable readings come last.
+
 Analytics keeps the existing metric, scope and range selectors. The chart shares a cursor between average and peak lines and supports zooming into buckets without treating missing measurements as zero.
 
 The [manager server](../manager/server/README.md) builds this page into its image and serves it at `/` with `Cache-Control: private, no-store`, alongside the API and GitHub sign-in routes. Only the content-hashed JavaScript and CSS files are cacheable. `index.html` declares `<meta name="color-scheme" content="light dark">` so dark-mode browsers avoid a light flash on initial load while keeping strict CSP with no inline scripts or styles; if dashboard initialization throws, `entry.ts` displays an error alert with a **Reload** button. Fleet health and summary cards explain missing readings inline. Runner details distinguish configured limits from Bunny pod maximums. The manager records when it first observes a restart counter increase for the same container. Bunny supplies no exact restart time, so a nonzero count at first observation has an unknown time.

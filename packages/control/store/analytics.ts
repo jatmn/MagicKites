@@ -1,6 +1,6 @@
 import {
   analyticsMetrics, type AnalyticsChoices, type AnalyticsContainerTime, type AnalyticsFilter,
-  type AnalyticsMetric, type AnalyticsSummaryKpis,
+  type AnalyticsMetric, type AnalyticsSummaryKpis, type PoolHealthResponse,
 } from "../../metrics/analytics.ts";
 import { planMetricsReads, type MetricsRange } from "../../metrics/ranges.ts";
 import type { BatchRunner, BatchStatement } from "./batch.ts";
@@ -1221,5 +1221,62 @@ export function buildPoolWaitingQuery(selection: AnalyticsSelection, range: Anal
     SELECT ${bucket("t")} AS at, max(waiting) AS waiting FROM depth
     GROUP BY at HAVING max(waiting) > 0 OR max(immediate) = 1 ORDER BY at`,
     args: { ...scope.args, ...rangeArgs(range), $now: range.now },
+  };
+}
+
+/** One row per visible pool with recorded completions. Rank only current jobs
+ * and aggregate sparse chart buckets in SQL to keep the response independent of job volume. */
+export async function readPoolHealth(
+  store: BatchRunner, selection: AnalyticsSelection, { from, to }: MetricsRange, bucketCount: number,
+): Promise<PoolHealthResponse> {
+  const scope = analyticFilter(selection, { pool: "a.pool_id" });
+  const [rows] = await store.runBatch([{
+    sql: `WITH jobs AS MATERIALIZED (
+      SELECT a.pool_id, outcome, CAST((finished_at - $from) / $width AS INTEGER) AS bin,
+        (finished_at - started_at) / 1000.0 AS duration, (started_at - runnable_at) / 1000.0 AS wait
+      FROM analytics_jobs AS a JOIN pools AS p USING (pool_id)
+      WHERE finished_at >= $from AND finished_at < $to AND p.archived_at IS NULL AND ${scope.sql}
+    ), prior AS (
+      SELECT a.pool_id, ${jobStatExpressions.successRate!.value} AS previousSuccessRate
+      FROM analytics_jobs AS a
+      WHERE finished_at >= $prior AND finished_at < $from AND ${scope.sql}
+      GROUP BY a.pool_id
+    ), durations AS (
+      SELECT pool_id, duration AS v, row_number() OVER (PARTITION BY pool_id ORDER BY duration) AS rn,
+        count(*) OVER (PARTITION BY pool_id) AS n FROM jobs
+    ), waits AS (
+      SELECT pool_id, wait AS v, row_number() OVER (PARTITION BY pool_id ORDER BY wait) AS rn,
+        count(*) OVER (PARTITION BY pool_id) AS n FROM jobs WHERE wait IS NOT NULL
+    ), durationStats AS (
+      SELECT pool_id, ${percentileExpr(0.5)} AS durationP50Seconds, ${percentileExpr(0.95)} AS durationP95Seconds
+      FROM durations GROUP BY pool_id
+    ), waitStats AS (
+      SELECT pool_id, ${percentileExpr(0.5)} AS queueWaitP50Seconds, ${percentileExpr(0.95)} AS queueWaitP95Seconds
+      FROM waits GROUP BY pool_id
+    ), bins AS (
+      SELECT pool_id, bin, ${jobCountExpressions.passed} AS passed, ${jobCountExpressions.failed} AS failed,
+        ${jobCountExpressions.canceled} AS canceled, avg(wait) AS waitSeconds
+      FROM jobs GROUP BY pool_id, bin
+    ), totals AS (
+      SELECT pool_id, sum(passed + failed + canceled) AS totalJobs,
+        100.0 * sum(passed) / nullif(sum(passed + failed), 0) AS successRate,
+        json_group_array(json_object('index', bin, 'passed', passed, 'failed', failed,
+          'canceled', canceled, 'waitSeconds', waitSeconds)) AS buckets
+      FROM bins GROUP BY pool_id
+    )
+    SELECT * FROM totals JOIN durationStats USING (pool_id)
+      LEFT JOIN waitStats USING (pool_id) LEFT JOIN prior USING (pool_id)
+    ORDER BY pool_id`,
+    args: { ...scope.args, $from: from, $to: to, $prior: Math.max(0, 2 * from - to), $width: (to - from) / bucketCount },
+  }]);
+  return {
+    from, to, bucketCount,
+    pools: rows!.map(row => ({
+      poolId: String(row.pool_id), totalJobs: Number(row.totalJobs), successRate: optionalNumber(row.successRate),
+      previousSuccessRate: optionalNumber(row.previousSuccessRate),
+      durationP50Seconds: optionalNumber(row.durationP50Seconds), durationP95Seconds: optionalNumber(row.durationP95Seconds),
+      queueWaitP50Seconds: optionalNumber(row.queueWaitP50Seconds), queueWaitP95Seconds: optionalNumber(row.queueWaitP95Seconds),
+      buckets: JSON.parse(String(row.buckets)),
+    })),
   };
 }

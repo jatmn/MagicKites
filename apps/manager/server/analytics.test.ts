@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { analyticsSeriesLimit } from "../../../packages/control/store/analytics.ts";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
 import type { BatchRunner, BatchStatement } from "../../../packages/control/store/batch.ts";
-import type { AnalyticsDashboardResponse, AnalyticsResponse, AnalyticsSummary, PoolAnalyticsOverview } from "../../../packages/metrics/analytics.ts";
+import type { AnalyticsDashboardResponse, AnalyticsResponse, AnalyticsSummary, PoolAnalyticsOverview, PoolHealthResponse } from "../../../packages/metrics/analytics.ts";
 import { combineGrants, GitHubGrants } from "../auth/grants.ts";
 import type { PoolSnapshot } from "../fleet/routes.ts";
 import { AnalyticsLive } from "./analytics-live.ts";
@@ -829,5 +829,59 @@ test("pool overview reuses scoped summary waits, preserves missing data and swee
     const clipped = await recent.json() as PoolAnalyticsOverview;
     expect(clipped.to).toBe(now);
     expect(clipped.current.find(s => s.id === "waiting")!.points.at(-1)?.value).toBe(1);
+  });
+});
+
+test("pool health scopes both windows, preserves missing waits and matches Analytics over all Fleet periods", async () => {
+  await withStore(async (db, read, store) => {
+    const job = (id: string, pool: string, ago: number, duration: number, wait: number | null, outcome: string) => {
+      const finish = now - ago;
+      const start = finish - duration * 1000;
+      db.run(`INSERT INTO analytics_jobs (job_id,runner_id,pool_id,region,runnable_at,started_at,finished_at,outcome)
+        VALUES (?, ?, ?, 'DE', ?, ?, ?, ?)`, [id, pool, pool, wait === null ? null : start - wait * 1000, start, finish, outcome]);
+    };
+    expect(await (await read("poolHealth=1&range=1h")).json()).toMatchObject({ pools: [] });
+    job("prior", "a", hour * 2, 5, null, "passed");
+    job("a1", "a", hour, 10, 0, "passed");
+    job("a2", "a", 59 * minute, 40, 4, "soft-failed");
+    job("a3", "a", minute, 20, null, "canceled");
+    job("future", "a", 0, 200, 100, "failed");
+    job("b1", "b", 2 * minute, 42, null, "canceled");
+    job("b2", "b", hour + 1, 40, 12, "timed-out");
+    for (const range of ["1h", "24h", "7d", "30d"]) {
+      const response = await read(`poolHealth=1&range=${range}`);
+      expect(response.status).toBe(200);
+      const report = await response.json() as PoolHealthResponse;
+      expect(report.pools.map(pool => pool.poolId)).toEqual(["a"]);
+      const pool = report.pools[0]!;
+      const summary = await (await read(`summary=1&compare=1&pool=a&range=${range}`)).json() as AnalyticsSummary;
+      expect(pool).toMatchObject({
+        totalJobs: summary.totalJobs, successRate: summary.successRate, previousSuccessRate: summary.previous?.successRate,
+        durationP50Seconds: summary.durationP50Seconds, durationP95Seconds: summary.durationP95Seconds,
+        queueWaitP50Seconds: summary.queueWaitP50Seconds, queueWaitP95Seconds: summary.queueWaitP95Seconds,
+      });
+      expect(report.bucketCount).toBeLessThanOrEqual(30);
+      if (range === "1h") {
+        expect(pool.previousSuccessRate).toBe(100);
+        expect(pool.successRate).toBe(50);
+        expect(pool.buckets).toEqual([
+          { index: 0, passed: 1, failed: 1, canceled: 0, waitSeconds: 2 },
+          { index: 11, passed: 0, failed: 0, canceled: 1, waitSeconds: null },
+        ]);
+      }
+    }
+    const all = await (await read("poolHealth=1&range=1h", undefined, true)).json() as PoolHealthResponse;
+    expect(all.pools.find(pool => pool.poolId === "b")).toMatchObject({
+      totalJobs: 1, successRate: null, previousSuccessRate: 0, queueWaitP50Seconds: null, queueWaitP95Seconds: null,
+    });
+    expect((await read("poolHealth=1&pool=b")).status).toBe(404);
+    expect((await read("poolHealth=1&range=90d")).status).toBe(400);
+    expect((await read("poolHealth=1&runner=a")).status).toBe(400);
+    let batches = 0;
+    const scoped = await readAnalytics({
+      runBatch: statements => { batches++; return store.runBatch(statements); },
+    }, new GitHubGrants("1:read-only:*").summarize(1)!, new URLSearchParams("poolHealth=1&pool=a&range=1h"), now);
+    expect(batches).toBe(1);
+    expect(((await scoped.json()) as PoolHealthResponse).pools.map(p => p.poolId)).toEqual(["a"]);
   });
 });

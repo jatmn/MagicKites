@@ -19,6 +19,7 @@ import { dashboardHref, fleetPeriods, type FleetPeriod } from "./dashboard-navig
 import { Icon } from "./icons.tsx";
 import { formatWaitSeconds, type JobsResponse, type PoolQueueSummaryView } from "./jobs-model.ts";
 import { PoolOverview } from "./pool-overview.tsx";
+import { PoolHealthDetail } from "./pool-health.tsx";
 import { Card, CardTitle } from "./ui/card.tsx";
 import { IconButton } from "./ui/icon-button.tsx";
 import { InfoTip, MissingDash } from "./ui/info-tip.tsx";
@@ -691,6 +692,7 @@ export function PoolsPanel({ pool, actions, writesEnabled, status, queueSummary,
     </div>
     <p className="notice" role="status">{status}</p>
     <PoolOverview pool={pool} jobs={jobs} period={period} onRunnerFilter={onRunnerFilter} />
+    <PoolHealthDetail poolId={pool.id} period={period} />
     <ul className="pools"><PoolCard key={pool.id} pool={pool} actions={actions} queueSummary={queueSummary} period={period} /></ul>
   </Card>;
 }

@@ -7,7 +7,7 @@ import { analyticsEventLimit, buildAnalyticsEventsQuery, parseAnalyticsEventRows
 import {
   analyticsSeriesLimit, buildAnalyticsChoicesQueries, buildAnalyticsSpendQuery, buildAnalyticsSummaryQueries,
   buildAnalyticsValueQuery, buildPoolStateQuery, buildPoolWaitingQuery, parseAnalyticsChoicesRows, parseAnalyticsSummaryKpis, parseAnalyticsValueRows,
-  planCoalescedAnalyticsQueries, readAnalyticsChoices, readAnalyticsContainerTimes, TooManyAnalyticsSeries,
+  planCoalescedAnalyticsQueries, readAnalyticsChoices, readAnalyticsContainerTimes, readPoolHealth, TooManyAnalyticsSeries,
   type AnalyticsMetricRequest, type AnalyticsRange, type AnalyticsValue,
 } from "../../../packages/control/store/analytics.ts";
 import type { BatchStatement } from "../../../packages/control/store/batch.ts";
@@ -215,6 +215,12 @@ export async function readAnalytics(store: BatchRunner, grant: GrantSummary, par
     return poolOverview(store, selection, interval, now);
   }
   if (params.get("summary") === "1") return reply(await summary(store, selection, interval, now, canSeeCost, compare, live));
+  if (params.get("poolHealth") === "1") {
+    const bins = { "1h": 12, "24h": 24, "7d": 28, "30d": 30 } as const;
+    if (!Object.hasOwn(bins, preset) || group !== "fleet" || compare ||
+        Object.keys(selection.filters).some(key => key !== "pool")) return reply({ error: "invalid-pool-health" }, 400);
+    return reply(await readPoolHealth(store, selection, interval, bins[preset as keyof typeof bins]));
+  }
   if (params.get("containers") === "1") return reply(await readAnalyticsContainerTimes(store, selection, interval.from, interval.to));
 
   const starting = compare ? Math.max(0, 2 * interval.from - interval.to) : interval.from;
