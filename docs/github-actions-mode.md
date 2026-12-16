@@ -79,9 +79,9 @@ can switch back to Buildkite mode by setting `RUNNER_MODE=buildkite`.
 
 ## Pullfrog on a managed GitHub pool
 
-Use the `github-actions-runner` image above. The shared image it builds on
-already has Node 24 with `npm` and `npx`, the GitHub CLI (`gh`), Git, curl, jq,
-CA certificates, tar and gzip, and runs without `sudo`. Publish the image and
+Use the `github-actions-runner` image above. The shared image it builds on has
+the GitHub CLI (`gh`), Git, curl, jq, CA certificates, tar and gzip, installs
+Node 24 with `npm` and `npx` on first use, and runs without `sudo`. Publish the image and
 pin its Linux AMD64 digest in a [supervised pool](supervised-runner.md#managed-pools).
 
 Enable your repository in **Settings → GitHub App**. Under **Pool routing**,

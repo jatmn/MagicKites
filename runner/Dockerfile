@@ -4,12 +4,13 @@
 # Passing --build-context project=. overrides this empty stage with the repository root.
 FROM scratch AS project
 
-# Bun toolchain digest is mirrored in runner/versions.env.
-FROM oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4 AS bun-toolchain
-
-# The shared runner image. Every pool runs it, whatever the repository's language,
-# so it carries the common toolchains. Layers go from least to most frequently
-# changed: apt packages, large pinned downloads, small tools, runner scripts.
+# The shared runner image. Every pool runs it, whatever the repository's language.
+# It bakes in what needs root (compilers, system libraries, Python, Lua) and keeps
+# language runtimes out of the image: rustup and mise install Rust, Node, pnpm, Bun
+# and Go on first use, at the version the project asks for. Image layers count
+# against Bunny's 10 GiB disk, so the image only carries what a job cannot install.
+# Layers go from least to most frequently changed: apt packages, installers, small
+# tools, runner scripts.
 # Base image digest is mirrored in runner/versions.env (checked by smoke and unit tests).
 FROM ghcr.io/buildkite/agent:4.13.0-ubuntu-24.04@sha256:d444fff8f3ed02a6db9ee27051e89994e7b978bc9eeecc94a7fec3403f173553 AS base
 
@@ -53,49 +54,38 @@ RUN set -eu; \
     useradd --uid 10001 --gid buildkite-agent --create-home --shell /bin/bash buildkite-agent; \
     install -d -m 0755 -o buildkite-agent -g buildkite-agent /opt/hostedtoolcache
 
-# Large pinned toolchains: Go, Node.js (22, 24 default, 26) with corepack and pnpm, and Bun.
-# The Buildkite agent base image already ships the Docker CLI with Buildx and Compose.
-COPY --from=bun-toolchain /usr/local/bin/bun /usr/local/bin/bun
+# On-demand runtimes. rustup (no toolchain baked in) defaults to the pinned Rust
+# release and honors rust-toolchain.toml; mise installs Node, pnpm, Bun and Go on
+# first use and honors .nvmrc, .node-version, .go-version, .bun-version, mise.toml
+# and .tool-versions. /usr/local/bin/mise is a small bootstrap that fetches the
+# pinned mise release on first use; the read-only fallback shims make each command
+# available before mise has installed it. The Buildkite agent base image already
+# ships the Docker CLI with Buildx and Compose.
 RUN --mount=type=bind,source=.,target=/tmp/build-ctx \
     set -eu; \
     if [ -f /tmp/build-ctx/versions.env ]; then \
-        . /tmp/build-ctx/versions.env; \
+        RUNNER_CTX=/tmp/build-ctx; \
     else \
-        . /tmp/build-ctx/runner/versions.env; \
+        RUNNER_CTX=/tmp/build-ctx/runner; \
     fi; \
-    tmp="$(mktemp -d)"; \
-    trap 'rm -rf "$tmp"' EXIT; \
-    curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" -o "$tmp/go.tar.gz"; \
-    printf '%s  %s\n' "${GO_SHA256}" "$tmp/go.tar.gz" | sha256sum -c -; \
-    tar -C /usr/local -xzf "$tmp/go.tar.gz"; \
-    rm -f "$tmp/go.tar.gz"; \
-    install_node() { \
-        major="$1"; version="$2"; sha="$3"; \
-        tarball="$tmp/node-v${version}.tar.xz"; \
-        curl -fsSL "https://nodejs.org/dist/v${version}/node-v${version}-linux-x64.tar.xz" -o "$tarball"; \
-        printf '%s  %s\n' "$sha" "$tarball" | sha256sum -c -; \
-        mkdir -p "/opt/node/${major}"; \
-        tar -xJf "$tarball" -C "/opt/node/${major}" --strip-components=1; \
-        rm -f "$tarball" "/opt/node/${major}/bin/corepack"; \
-        ln -sfn "/opt/node/${major}/bin/node" "/usr/local/bin/node${major}"; \
-    }; \
-    install_node 22 "${NODE22_VERSION}" "${NODE22_SHA256}"; \
-    install_node 24 "${NODE24_VERSION}" "${NODE24_SHA256}"; \
-    install_node 26 "${NODE26_VERSION}" "${NODE26_SHA256}"; \
-    ln -sfn "/opt/node/${NODE_DEFAULT_MAJOR}" /opt/node/default; \
-    curl -fsSL "https://registry.npmjs.org/corepack/-/corepack-${COREPACK_VERSION}.tgz" -o "$tmp/corepack.tgz"; \
-    printf '%s  %s\n' "${COREPACK_SHA256}" "$tmp/corepack.tgz" | sha256sum -c -; \
-    mkdir -p /opt/corepack; \
-    tar -xzf "$tmp/corepack.tgz" -C /opt/corepack --strip-components=1; \
-    chmod 0755 /opt/corepack/dist/corepack.js; \
-    ln -sfn /opt/corepack/dist/corepack.js /usr/local/bin/corepack; \
-    curl -fsSL "https://github.com/pnpm/pnpm/releases/download/v${PNPM_VERSION}/pnpm-linux-x64.tar.gz" -o "$tmp/pnpm.tar.gz"; \
-    printf '%s  %s\n' "${PNPM_SHA256}" "$tmp/pnpm.tar.gz" | sha256sum -c -; \
-    tar -xzf "$tmp/pnpm.tar.gz" -C "$tmp"; \
-    install -m 0555 "$tmp/pnpm" /usr/local/bin/pnpm
+    . "$RUNNER_CTX/versions.env"; \
+    install -m 0555 "$RUNNER_CTX/mise-bootstrap.sh" /usr/local/bin/mise; \
+    install -d -m 0755 /etc/buildkite-agent /usr/local/lib/mise/shims; \
+    for command in node npm npx corepack pnpm pnpx bun bunx go gofmt; do \
+        ln -s /usr/local/bin/mise "/usr/local/lib/mise/shims/${command}"; \
+    done; \
+    printf '%s\n' \
+        '[settings]' \
+        'idiomatic_version_file_enable_tools = ["node", "bun", "go"]' \
+        '' \
+        '[tools]' \
+        "node = \"${NODE_VERSION}\"" \
+        "pnpm = \"${PNPM_VERSION}\"" \
+        "bun = \"${BUN_VERSION}\"" \
+        "go = \"${GO_VERSION}\"" \
+        > /etc/buildkite-agent/mise.toml; \
+    chmod 0444 /etc/buildkite-agent/mise.toml
 
-# Rust through rustup, owned by the runner user so rust-toolchain.toml can fetch
-# other toolchains on demand. Only the pinned default toolchain is baked in.
 ENV RUSTUP_HOME=/home/buildkite-agent/.rustup \
     CARGO_HOME=/home/buildkite-agent/.cargo
 USER buildkite-agent:buildkite-agent
@@ -111,12 +101,9 @@ RUN --mount=type=bind,source=.,target=/tmp/build-ctx \
     curl -fsSL "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init" -o "$tmp/rustup-init"; \
     printf '%s  %s\n' "${RUSTUP_INIT_SHA256}" "$tmp/rustup-init" | sha256sum -c -; \
     chmod 0755 "$tmp/rustup-init"; \
-    "$tmp/rustup-init" -y --no-modify-path --profile minimal \
-        --default-toolchain "${RUST_TOOLCHAIN_VERSION}" \
-        -c clippy -c rustfmt \
-        -t x86_64-unknown-linux-musl -t aarch64-unknown-linux-musl; \
-    rm -rf "${RUSTUP_HOME}/downloads" "${RUSTUP_HOME}/tmp" \
-        "${RUSTUP_HOME}"/toolchains/*/share/doc "${RUSTUP_HOME}"/toolchains/*/share/man
+    "$tmp/rustup-init" -y --no-modify-path --profile minimal --default-toolchain none; \
+    printf '%s\n' 'version = "12"' "default_toolchain = \"${RUST_TOOLCHAIN_VERSION}\"" 'profile = "minimal"' \
+        > "${RUSTUP_HOME}/settings.toml"
 
 # Small pinned tools: gh, sccache, crane, StyLua, actionlint, ruff, and conan.
 USER root
@@ -209,22 +196,20 @@ ENV HOME=/home/buildkite-agent \
     BUILDKITE_CLEAN_CHECKOUT=true \
     RUNNER_TOOL_CACHE=/opt/hostedtoolcache \
     AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache \
-    PATH="/home/buildkite-agent/.cargo/bin:/opt/node/default/bin:/usr/local/go/bin:${PATH}"
+    MISE_GLOBAL_CONFIG_FILE=/etc/buildkite-agent/mise.toml \
+    MISE_DATA_DIR=/home/buildkite-agent/.local/share/mise \
+    MISE_TRUSTED_CONFIG_PATHS=/var/lib/buildkite-agent/builds \
+    PATH="/home/buildkite-agent/.cargo/bin:/home/buildkite-agent/.local/share/mise/shims:/usr/local/lib/mise/shims:${PATH}"
 
 WORKDIR /home/buildkite-agent
 USER buildkite-agent:buildkite-agent
 RUN set -eu; \
     . /etc/buildkite-agent/versions.env; \
-    case "${NODE_DEFAULT_MAJOR}" in \
-        22) default_node_version="${NODE22_VERSION}" ;; \
-        24) default_node_version="${NODE24_VERSION}" ;; \
-        26) default_node_version="${NODE26_VERSION}" ;; \
-        *) printf 'Unsupported NODE_DEFAULT_MAJOR: %s\n' "${NODE_DEFAULT_MAJOR}" >&2; exit 1 ;; \
-    esac; \
-    test "$(node --version)" = "v${default_node_version}"; \
-    test "$(bun --version)" = "${BUN_VERSION}"; \
-    rustc --version | grep -Fq "rustc ${RUST_TOOLCHAIN_VERSION} "; \
-    go version | grep -Fq "go${GO_VERSION} "; \
+    test -x /usr/local/bin/mise && test ! -e "${MISE_DATA_DIR}/bin"; \
+    # `rustup --version` installs the default toolchain unless auto-install is off.
+    RUSTUP_AUTO_INSTALL=0 rustup --version 2> /dev/null | grep -Fq "rustup ${RUSTUP_VERSION} "; \
+    grep -Fxq "default_toolchain = \"${RUST_TOOLCHAIN_VERSION}\"" "${RUSTUP_HOME}/settings.toml"; \
+    test ! -d "${RUSTUP_HOME}/toolchains" || test -z "$(ls -A "${RUSTUP_HOME}/toolchains")"; \
     test "$(crane version)" = "${CRANE_VERSION}"
 ENTRYPOINT ["/usr/local/bin/bunny-buildkite-entrypoint"]
 CMD ["start"]

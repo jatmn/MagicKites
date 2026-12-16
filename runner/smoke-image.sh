@@ -12,10 +12,6 @@ if ! grep -Fq "FROM ${BUILDKITE_AGENT_IMAGE} AS base" runner/Dockerfile; then
     printf 'runner/Dockerfile base image does not match BUILDKITE_AGENT_IMAGE in runner/versions.env\n' >&2
     exit 1
 fi
-if ! grep -Fq "FROM ${BUN_TOOLCHAIN_IMAGE} AS bun-toolchain" runner/Dockerfile; then
-    printf 'runner/Dockerfile bun-toolchain image does not match BUN_TOOLCHAIN_IMAGE in runner/versions.env\n' >&2
-    exit 1
-fi
 
 # The shared image and the GitHub Actions mode image built on it.
 default_targets=(runner github-actions-runner)
@@ -150,10 +146,12 @@ for target in "${targets[@]}"; do
         fi
     fi
 
-    # 2. Verify the non-root user, every shared toolchain at its pinned version, and
-    # that jobs can build with them offline.
+    # 2. Verify the non-root user, that language runtimes are not baked in, that they
+    # install on first use at the pinned defaults or the project's own versions, and
+    # that jobs build with every toolchain. Runtime installs need the network.
     # shellcheck disable=SC2016
-    "${run[@]}" --env "TARGET=$target" --entrypoint /bin/bash "$image" -euo pipefail -c '
+    docker run --rm --platform linux/amd64 --pull never --label "$label" \
+        --env "TARGET=$target" --entrypoint /bin/bash "$image" -euo pipefail -c '
         trap '\''printf "Smoke check failed: %s\n" "$BASH_COMMAND" >&2'\'' ERR
         . /etc/buildkite-agent/versions.env
 
@@ -171,7 +169,14 @@ for target in "${targets[@]}"; do
         test ! -w /etc/buildkite-agent/versions.env
         if command -v sudo; then exit 1; fi
 
-        printf "\n--- Shared image toolchain versions ---\n"
+        # Language runtimes stay out of the image; jobs install them on first use.
+        test ! -e /opt/node
+        test ! -e /usr/local/go
+        test ! -d "$RUSTUP_HOME/toolchains" || test -z "$(ls -A "$RUSTUP_HOME/toolchains")"
+        test ! -e "$MISE_DATA_DIR/bin"
+        [[ "$(RUSTUP_AUTO_INSTALL=0 rustup --version 2> /dev/null)" == *"rustup ${RUSTUP_VERSION}"* ]]
+
+        printf "\n--- Shared image toolchain versions (runtimes install on first use) ---\n"
         first_line git --version
         first_line gcc --version
         first_line g++ --version
@@ -212,30 +217,17 @@ for target in "${targets[@]}"; do
         printf "pipx %s\n" "$(pipx --version)"
         printf "corepack %s\n" "$(corepack --version)"
         first_line npx --version
-        first_line cargo clippy --version
-        rustfmt --version
-        rustup --version 2> /dev/null
+        first_line mise --version
 
+        # Pinned defaults when the project names no version.
         test "$(crane version)" = "$CRANE_VERSION"
-        test "$(bun --version)" = "$BUN_VERSION"
+        [[ "$(mise --version)" == "${MISE_VERSION} "* ]]
+        test "$(node --version)" = "v${NODE_VERSION}"
         test "$(pnpm --version)" = "$PNPM_VERSION"
-        test "$(corepack --version)" = "$COREPACK_VERSION"
-        eval "expected_default=v\${NODE${NODE_DEFAULT_MAJOR}_VERSION}"
-        test "$(node --version)" = "$expected_default"
-        test "$(node22 --version)" = "v${NODE22_VERSION}"
-        test "$(node24 --version)" = "v${NODE24_VERSION}"
-        test "$(node26 --version)" = "v${NODE26_VERSION}"
-        test "$(PATH="/opt/node/22/bin:$PATH" node --version)" = "v${NODE22_VERSION}"
-        PATH="/opt/node/22/bin:$PATH" npm --version > /dev/null
-        test "$(PATH="/opt/node/26/bin:$PATH" node --version)" = "v${NODE26_VERSION}"
-        PATH="/opt/node/26/bin:$PATH" npm --version > /dev/null
-        [[ "$(rustup --version 2> /dev/null)" == *"rustup ${RUSTUP_VERSION}"* ]]
+        test "$(bun --version)" = "$BUN_VERSION"
+        [[ "$(go version)" == "go version go${GO_VERSION} "* ]]
         [[ "$(rustc --version)" == "rustc ${RUST_TOOLCHAIN_VERSION} "* ]]
         [[ "$(sccache --version)" == "sccache ${SCCACHE_VERSION}"* ]]
-        targets=$(rustup target list --installed)
-        grep -Fxq "x86_64-unknown-linux-musl" <<< "$targets"
-        grep -Fxq "aarch64-unknown-linux-musl" <<< "$targets"
-        [[ "$(go version)" == "go version go${GO_VERSION} "* ]]
         [[ "$(first_line gh --version)" == "gh version $GH_VERSION "* ]]
         # The base image ships the Docker client with Buildx and Compose for jobs
         # that use a remote builder or their own container image.
@@ -245,6 +237,17 @@ for target in "${targets[@]}"; do
         [[ "$(first_line actionlint -version)" == "${ACTIONLINT_VERSION}"* ]]
         [[ "$(ruff --version)" == "ruff ${RUFF_VERSION}"* ]]
         [[ "$(conan --version)" == "Conan version ${CONAN_VERSION}"* ]]
+
+        # A checkout'\''s own version files win over the defaults.
+        project=/var/lib/buildkite-agent/builds/smoke-versions
+        mkdir -p "$project"
+        printf "22\n" > "$project/.nvmrc"
+        [[ "$(cd "$project" && node --version)" == v22.* ]]
+        printf "[toolchain]\nchannel = \"%s\"\ncomponents = [\"clippy\", \"rustfmt\"]\n" "$RUST_TOOLCHAIN_VERSION" > "$project/rust-toolchain.toml"
+        (cd "$project" && first_line cargo clippy --version && rustfmt --version)
+        printf "[tools]\ngo = \"1.24\"\n" > "$project/mise.toml"
+        [[ "$(cd "$project" && go version)" == "go version go1.24."* ]]
+        rm -rf -- "$project"
 
         # Writable homes for rustup, cargo and setup-* tool caches.
         test -w "$RUSTUP_HOME"
@@ -256,7 +259,7 @@ for target in "${targets[@]}"; do
         touch "$RUNNER_TOOL_CACHE/node/24.0.0/x64.complete"
         rm -rf -- "$RUNNER_TOOL_CACHE/node"
 
-        # Build a tiny project with each toolchain, offline, in one container.
+        # Build a tiny project with each toolchain, without fetching dependencies.
         work=$(mktemp -d)
         trap "rm -rf -- \"$work\"" EXIT
 
@@ -304,7 +307,7 @@ for target in "${targets[@]}"; do
             printf "actions/runner %s\n" "$gha_ver"
             test "$gha_ver" = "$GITHUB_ACTIONS_RUNNER_VERSION"
             # Pullfrog bootstraps its CLI with npx on Node 24 and uses gh, tar and gzip.
-            test "$(node24 --version)" = "v$NODE24_VERSION"
+            test "$(node --version)" = "v$NODE_VERSION"
             first_line tar --version
             first_line gzip --version
         fi

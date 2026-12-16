@@ -73,7 +73,7 @@ Bunny Magic Containers executes containers inside **gVisor** rather than on a st
 
 ### Minimal image contents
 
-Nothing is preinstalled in a runner container beyond what is baked into the runner image itself. The [shared runner image](runner-image.md#toolset) includes the Buildkite agent, Git, Bash, and the common language toolchains and build tools—it does **not** include browsers for browser tests or project-specific dependencies unless you bake them into a derived image.
+Nothing is preinstalled in a runner container beyond what is baked into the runner image itself. The [shared runner image](runner-image.md#toolset) includes the Buildkite agent, Git, Bash, compilers and build tools, and installs Rust, Node, Bun and Go on first use—it does **not** include browsers for browser tests or project-specific dependencies unless you bake them into a derived image.
 
 ## How to work within the limits
 
@@ -85,10 +85,10 @@ Run one job per crate, package, or test group instead of compiling and testing a
 
 ### 2. Bake toolchains and static inputs into the runner image
 
-Build a derived runner image that preinstalls the toolchains and static assets your jobs always need—for example Rust, nightly lint toolchains, Node, browsers, prebuilt host tools, or toolchain archives and source downloads. Start from the [shared runner image](runner-image.md#use-your-own-container-image), which already carries Rust, Node, Bun, Go, C/C++ and Lua toolchains.
+Build a derived runner image that preinstalls the toolchains and static assets your jobs always need—for example Rust, nightly lint toolchains, Node, browsers, prebuilt host tools, or toolchain archives and source downloads. Start from the [shared runner image](runner-image.md#use-your-own-container-image). It bakes in compilers and system libraries and installs Rust, Node, Bun and Go on first use, so bake a toolchain in only when every job needs it.
 
 - **Measured impact:** Preinstalling toolchains and archives saved **2–4.7 GiB** of writable disk per job and cut a cold OpenWrt build from **~27 min to ~14 min**.
-- **Open check:** Whether read-only image layers count toward Bunny's 10 GiB ephemeral disk cap still needs confirmation. When adding multi-gigabyte layers to a custom runner image, verify real disk headroom with a representative job on a live Bunny pod.
+- **Image layers count toward the 10 GiB disk:** A larger image leaves less room for jobs. Bake in only what every job needs, and let the rest install on first use (see [Installed on first use](runner-image.md#installed-on-first-use)).
 
 ### 3. Put build output or caches in `/tmp` on larger pools
 

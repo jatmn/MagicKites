@@ -1,10 +1,14 @@
 # Shared runner image
 
 MagicKites ships one shared runner image built from
-[`runner/Dockerfile`](../runner/Dockerfile). Every pool runs it. Like the
-`ubuntu-latest` image on GitHub-hosted runners, it carries a broad toolset so
-any repository can run on a shared pool without choosing an image. Pools have
-no toolchain variant to pick.
+[`runner/Dockerfile`](../runner/Dockerfile). Every pool runs it, and any
+repository can run on a shared pool without choosing an image. Pools have no
+toolchain variant to pick.
+
+Image layers count against each runner's 10 GiB disk, so the image bakes in only
+what a job cannot install itself: compilers, system libraries, Python and Lua,
+which need root. Rust, Node.js, pnpm, Bun and Go install on first use, at the
+version the project asks for.
 
 The image keeps the Buildkite agent entrypoint, hooks, post-job disk cleanup,
 resource limit supervisor, telemetry reporter, and the non-root
@@ -28,7 +32,7 @@ Pinned versions and SHA256 checksums live in
 [`runner/versions.env`](../runner/versions.env). Ubuntu packages come from
 Ubuntu 24.04 and pick up security updates when the image is rebuilt.
 
-### Base and agent
+### Baked into the image
 
 - Ubuntu 24.04 with Buildkite agent `4.13.0`
   (`ghcr.io/buildkite/agent:4.13.0-ubuntu-24.04`, pinned by digest)
@@ -36,61 +40,43 @@ Ubuntu 24.04 and pick up security updates when the image is rebuilt.
   image (client only; see [Use your own container image](#use-your-own-container-image))
 - `git`, `curl`, `ca-certificates`, `jq`, `zip`, `unzip`, `xz-utils`, `zstd`,
   `file`, `binutils`, `libatomic1`
+- C and C++: `build-essential` (`gcc`, `g++`, `make`), `clang`, `lld`,
+  `pkg-config`, `cmake`, `ninja-build`, `libssl-dev`, `libzmq3-dev`, and
+  `conan` `2.35.0`
+- Python: `python3`, `python3-venv`, `pipx`, `ruff` `0.17.3`
+- Lua: `lua5.2` with `liblua5.2-dev`, `luarocks`, `lua-check` (`luacheck`),
+  StyLua `2.5.2`
+- GitHub CLI (`gh`) `2.107.0`, `crane` `0.22.1`, `sccache` `0.21.0`,
+  `actionlint` `1.7.12`, `shellcheck`
+- Installers: `rustup` `1.29.3` and `mise` `2026.12.10`
 
-### C and C++
+### Installed on first use
 
-- `build-essential` (`gcc`, `g++`, `make`), `clang`, `lld`, `pkg-config`
-- `cmake`, `ninja-build`
-- `libssl-dev`, `libzmq3-dev`
-- `conan` `2.35.0` (installed with `pipx`)
+| Tool                                       | Default version | Project version file                                     |
+| ------------------------------------------ | --------------- | -------------------------------------------------------- |
+| Rust (`rustc`, `cargo`)                    | `1.100.1`       | `rust-toolchain.toml`                                    |
+| Node.js (`node`, `npm`, `npx`, `corepack`) | `24.24.0`       | `.nvmrc`, `.node-version`, `mise.toml`, `.tool-versions` |
+| pnpm                                       | `12.29.0`       | `mise.toml`, `.tool-versions`                            |
+| Bun                                        | `1.4.4`         | `.bun-version`, `mise.toml`, `.tool-versions`            |
+| Go (`go`, `gofmt`)                         | `1.25.14`       | `.go-version`, `mise.toml`, `.tool-versions`             |
 
-### Rust
+The first call to one of these commands downloads it, which takes a few seconds,
+and later jobs on the same runner reuse it until the runner is replaced.
+Downloads are verified against upstream checksums and land on the runner's
+writable disk, so a job pays only for the toolchains it uses.
 
-- `rustup` `1.29.3` with Rust `1.100.1` as the default toolchain, plus
-  `clippy` and `rustfmt`
-- Targets `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`
-- `sccache` `0.21.0`
-
-### Node.js and JavaScript
-
-- Node `22.24.0`, `24.24.0` (default on `PATH`), and `26.15.0` under
-  `/opt/node/<major>`, with `node22`, `node24`, and `node26` shortcuts
-- `npm` and `npx` from each Node release
-- `corepack` `0.37.0`, `pnpm` `12.29.0`
-- Bun `1.4.4`
-
-### Go
-
-- Go `1.25.14`
-
-### Python
-
-- `python3`, `python3-venv`, `pipx`
-- `ruff` `0.17.3`
-
-### Lua
-
-- `lua5.2` with `liblua5.2-dev`, `luarocks`
-- `lua-check` (`luacheck`), StyLua `2.5.2`
-
-### Other tools
-
-- GitHub CLI (`gh`) `2.107.0`
-- `crane` `0.22.1`
-- `actionlint` `1.7.12`, `shellcheck`
-
-## Other tool versions
-
-Rust follows a repository's `rust-toolchain.toml`. `rustup` and `cargo` live in
-`/home/buildkite-agent/.rustup` and `/home/buildkite-agent/.cargo`, owned by the
-runner user, so a job can install the toolchain it asks for.
-
-`RUNNER_TOOL_CACHE` and `AGENT_TOOLSDIRECTORY` point to the writable
-`/opt/hostedtoolcache`. GitHub Actions `setup-*` actions, such as
-`actions/setup-node` and `actions/setup-go`, install other versions there.
-
-For Node, put `/opt/node/22/bin` or `/opt/node/26/bin` first on `PATH` to switch
-releases inside a job.
+- **Rust:** `rustup` defaults to the pinned release with the minimal profile.
+  List `clippy`, `rustfmt` or extra targets in `rust-toolchain.toml`
+  (`components = ["clippy", "rustfmt"]`, `targets = [...]`), or run
+  `rustup component add clippy rustfmt`.
+- **Node.js, pnpm, Bun and Go:** [`mise`](https://mise.jdx.dev) installs them.
+  `/usr/local/bin/mise` is a small bootstrap that fetches the pinned,
+  checksum-verified mise release on first use. A `mise.toml` or
+  `.tool-versions` in the checkout can pin these and any other tool mise
+  supports; run `mise install` in a step to install them all up front.
+- **GitHub Actions:** `RUNNER_TOOL_CACHE` and `AGENT_TOOLSDIRECTORY` point to the
+  writable `/opt/hostedtoolcache`, so `setup-*` actions such as
+  `actions/setup-node` and `actions/setup-go` work as on GitHub-hosted runners.
 
 ## Use your own container image
 
@@ -131,13 +117,12 @@ USER buildkite-agent:buildkite-agent
 
 ## Image size
 
-The shared image is about 3.5 GiB uncompressed (`github-actions-runner` about
-3.9 GiB), against about 0.8 GiB for the old default image, so a new runner has
-more to pull. Pull time on Bunny has not been measured. Whether read-only
-image layers count toward Bunny's 10 GiB writable disk cap is still
-[an open check](runner-limits.md#2-bake-toolchains-and-static-inputs-into-the-runner-image).
-Run a representative job on a live pool before moving disk-heavy workloads to
-it.
+The shared image is about 1.6 GiB uncompressed (`github-actions-runner` about
+2.0 GiB), so a job starts with about 8.4 GiB of the 10 GiB disk free. Each
+toolchain a job installs takes more: roughly 0.6 GiB for Rust, 0.2 GiB for
+Node.js, 0.2 GiB for Go and 0.1 GiB for Bun, plus 0.2 GiB for mise itself.
+Toolchains stay installed for later jobs on the same runner, and the
+`environment` hook still refuses a job at 90% disk use.
 
 ## Why packages stay baked in instead of `sudo apt-get`
 
@@ -149,8 +134,8 @@ and pinned toolchains into the runner image:
   package management privileges to CI scripts.
 - Keeps builds reproducible by pinning base image digests, release versions,
   and SHA256 checksums in [`runner/versions.env`](../runner/versions.env).
-- Avoids re-downloading compilers and system libraries on every job and avoids
-  spending Bunny's 10 GiB writable ephemeral disk cap on toolchain downloads.
+- Avoids re-downloading compilers and system libraries, which a non-root job
+  could not install anyway.
   See [Bunny runner limits](runner-limits.md#2-bake-toolchains-and-static-inputs-into-the-runner-image).
 
 ## Central pinned versions manifest
@@ -172,8 +157,8 @@ Installs the SHA256-verified Linux x64 `actions/runner` `2.339.0` archive into
 [GitHub Actions runner mode guide](github-actions-mode.md) for JIT registration,
 credential files, signal deregistration, and post-job cleanup details.
 
-Pullfrog workflows use this target: the shared image already has Node 24 and the
-GitHub CLI. For managed GitHub or shared pools, see
+Pullfrog workflows use this target: the shared image has the GitHub CLI and
+installs Node 24 on first use. For managed GitHub or shared pools, see
 [Direct GitHub Actions routing](github-actions-routing.md).
 
 ## `builder-runner`
@@ -255,10 +240,13 @@ Add `--target github-actions-runner` or `--target builder-runner` for the other
 targets. The legacy context form (`--build-context project=. ./runner`) also
 continues to work for every target.
 
-The smoke check builds the shared image and `github-actions-runner`, prints the
-version of every tool, checks each pinned version, checks that the tool cache
-and Rust homes are writable by the non-root user, builds a tiny project with
-each toolchain offline, and prints each image's uncompressed size. The
+The smoke check builds the shared image and `github-actions-runner`, checks
+that no language runtime is baked in, prints the version of every tool (which
+installs the on-demand ones), checks each pinned default and that project
+version files override it, checks that the tool cache and Rust homes are
+writable by the non-root user, builds a tiny project with each toolchain, and
+prints each image's uncompressed size. It needs network access for the
+on-demand installs. The
 `builder-runner` script builds that target and verifies building the vendored
 fixtures under `tests/fixtures/builder/`, `apps/manager/Dockerfile`, and
 `runner/Dockerfile` through `docker buildx` with no push:

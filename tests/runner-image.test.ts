@@ -57,31 +57,22 @@ test("runner/versions.env pins every base digest, toolchain version, and SHA256 
     "CRANE_VERSION",
     "CRANE_SHA256",
     "BUN_VERSION",
-    "BUN_TOOLCHAIN_IMAGE",
+    "MISE_VERSION",
+    "MISE_SHA256",
     "RUSTUP_VERSION",
     "RUSTUP_INIT_SHA256",
     "RUST_TOOLCHAIN_VERSION",
+    "NODE_VERSION",
+    "PNPM_VERSION",
+    "GO_VERSION",
     "SCCACHE_VERSION",
     "SCCACHE_SHA256",
-    "NODE22_VERSION",
-    "NODE22_SHA256",
-    "NODE24_VERSION",
-    "NODE24_SHA256",
-    "NODE26_VERSION",
-    "NODE26_SHA256",
-    "NODE_DEFAULT_MAJOR",
-    "COREPACK_VERSION",
-    "COREPACK_SHA256",
-    "PNPM_VERSION",
-    "PNPM_SHA256",
     "STYLUA_VERSION",
     "STYLUA_SHA256",
     "ACTIONLINT_VERSION",
     "ACTIONLINT_SHA256",
     "RUFF_VERSION",
     "RUFF_SHA256",
-    "GO_VERSION",
-    "GO_SHA256",
     "CONAN_VERSION",
     "BUILDKIT_VERSION",
     "BUILDKIT_SHA256",
@@ -122,12 +113,10 @@ test("runner/Dockerfile builds one shared image and keeps every target non-root"
   const byName = new Map(stages.map((s) => [s.name, s]));
 
   expect(byName.get("base")?.from).toBe(versions.BUILDKITE_AGENT_IMAGE);
-  expect(byName.get("bun-toolchain")?.from).toBe(versions.BUN_TOOLCHAIN_IMAGE);
 
   // Runner images differ from the shared image only in runner mode, never in language.
   expect(stages.map((s) => s.name)).toEqual([
     "project",
-    "bun-toolchain",
     "base",
     "builder-runner",
     "github-actions-runner",
@@ -145,7 +134,7 @@ test("runner/Dockerfile builds one shared image and keeps every target non-root"
 
   const baseLines = byName.get("base")?.lines ?? [];
   const base = baseLines.join("\n");
-  // Every common toolchain lives in the shared image.
+  // The shared image bakes in what needs root and the installers for the rest.
   for (const tool of [
     "build-essential",
     "clang",
@@ -159,15 +148,15 @@ test("runner/Dockerfile builds one shared image and keeps every target non-root"
     "lua-check",
     "pipx",
     "shellcheck",
-    "COPY --from=bun-toolchain /usr/local/bin/bun /usr/local/bin/bun",
-    "go${GO_VERSION}.linux-amd64.tar.gz",
-    "install_node 22",
-    "install_node 24",
-    "install_node 26",
-    "pnpm-linux-x64.tar.gz",
-    "corepack-${COREPACK_VERSION}.tgz",
     "rustup-init",
-    "-c clippy -c rustfmt",
+    "--default-toolchain none",
+    'default_toolchain = \\"${RUST_TOOLCHAIN_VERSION}\\"',
+    'install -m 0555 "$RUNNER_CTX/mise-bootstrap.sh" /usr/local/bin/mise',
+    'node = \\"${NODE_VERSION}\\"',
+    'pnpm = \\"${PNPM_VERSION}\\"',
+    'bun = \\"${BUN_VERSION}\\"',
+    'go = \\"${GO_VERSION}\\"',
+    "MISE_GLOBAL_CONFIG_FILE=/etc/buildkite-agent/mise.toml",
     "sccache",
     "gh_${GH_VERSION}_linux_amd64",
     "go-containerregistry_Linux_x86_64.tar.gz",
@@ -179,6 +168,8 @@ test("runner/Dockerfile builds one shared image and keeps every target non-root"
   ]) {
     expect(base, `shared image installs ${tool}`).toContain(tool);
   }
+  // Language runtimes are installed on first use, never baked into the image.
+  expect(base).not.toMatch(/nodejs\.org\/dist|go\.dev\/dl|oven\/bun|-c clippy/);
   // base explicitly sets non-root USER and keeps ENTRYPOINT intact.
   const baseUsers = baseLines.filter((l) => /^USER\s+/i.test(l));
   expect(baseUsers[baseUsers.length - 1]).toBe(
@@ -258,10 +249,8 @@ test("docs/runner-image.md reflects every pinned version from runner/versions.en
     "RUSTUP_VERSION",
     "RUST_TOOLCHAIN_VERSION",
     "SCCACHE_VERSION",
-    "NODE22_VERSION",
-    "NODE24_VERSION",
-    "NODE26_VERSION",
-    "COREPACK_VERSION",
+    "MISE_VERSION",
+    "NODE_VERSION",
     "PNPM_VERSION",
     "STYLUA_VERSION",
     "ACTIONLINT_VERSION",

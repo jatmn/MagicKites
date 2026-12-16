@@ -333,18 +333,18 @@ isolate jobs or repositories. Keep unrelated trust domains on separate runners. 
 
 ### Shared runner image
 
-Every pool runs one shared runner image with the common toolchains already
-installed: C and C++, Rust, Node.js with npm, pnpm and Bun, Go, Python, Lua,
-the GitHub CLI and the Docker CLI. There is no image variant to pick. The
+Every pool runs one shared runner image. It bakes in C and C++ compilers,
+system libraries, Python, Lua, the GitHub CLI and the Docker CLI, and installs
+Rust, Node.js with npm and pnpm, Bun and Go on first use, at the version the
+project's own version files ask for. There is no image variant to pick. The
 [shared runner image](runner-image.md) page lists the toolset with versions and
 explains how a job uses its own container image when the shared image is not
 enough.
 
 ### Bun image and cache example
 
-The shared runner image includes the same pinned Bun toolchain used by the
-manager. The image build runs `bun --version` as the runner user and requires
-1.4.4. For ephemeral GitHub
+The shared runner image installs the same pinned Bun release the manager uses
+(1.4.4) the first time a job runs `bun`. For ephemeral GitHub
 Actions workflows using `RUNNER_MODE=github-actions` and just-in-time
 registration, see [GitHub Actions runner mode](github-actions-mode.md). Build from the repository root with
 a unique release tag and push and pin its registry digest as in the main guide.
