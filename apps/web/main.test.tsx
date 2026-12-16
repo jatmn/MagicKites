@@ -534,6 +534,12 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
       usageRequests.push(url);
       const params = new URLSearchParams(url.slice("/v1/usage?".length));
       const poolFilter = params.get("pool");
+      if (params.get("history") === "1") {
+        const prior = { month: "2026-11", runnerHours: 17, jobMinutes: 14, jobs: 2, peak: 3,
+          peakAt: start - 86_400_000, cost: null, idleCost: null, busyCost: null, partial: true };
+        return Response.json({ source: "unverified", series: [{ at: prior.peakAt, count: prior.peak }],
+          months: [{ ...prior, pools: [{ ...prior, poolId: poolFilter }] }] });
+      }
       const pools = poolFilter
         ? [{ poolId: poolFilter, ...baseTotals }]
         : [{ poolId: "pool-a", ...baseTotals }, { poolId: "pool-b", ...baseTotals }];
@@ -646,6 +652,17 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
   expect(filteredBudgetsHtml).toContain("Fleet (every pool)");
   expect(filteredBudgetsHtml).toContain("Pool pool-a");
   expect(filteredBudgetsHtml).not.toContain("Pool pool-b");
+
+  harness.navigate("#/usage/history");
+  await waitFor(() => harness.html("usage").includes("Peak 3"));
+  expect(usageRequests.at(-1)).toBe("/v1/usage?history=1&pool=pool-a");
+  expect(harness.html("usage")).toContain("Export usage history as CSV");
+  expect(harness.html("usage")).not.toContain("Month (UTC)<select");
+  const panel = findReactElement(harness.rendered.get("usage"), el => typeof el.props.open === "function" && !!el.props.data);
+  expect(panel).not.toBeNull();
+  (panel!.props.open as (month: string) => void)("2026-11");
+  await waitFor(() => usageRequests.at(-1) === "/v1/usage?month=2026-11&pool=pool-a");
+  expect(window.location.hash).toBe("#/usage/overview");
 
   // Navigating away from Usage (and between non-Usage hashes) still focuses the page heading.
   const headingFocusBeforeActivity = harness.elements.get("dashboard-page-heading")!.focusCalls;

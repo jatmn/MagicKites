@@ -5,6 +5,7 @@ import { utcBudgetPeriod } from "../../../packages/control/budget/budget.ts";
 import { bunnyDefaultRateCard, ramBlockBytes } from "../../../packages/control/budget/usage.ts";
 import { measurePeriod } from "../../../packages/control/loop/usage.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
+import { readUsageHistory } from "../../../packages/control/store/usage-history.ts";
 import { readPoolJobInsights } from "../../../packages/control/store/job-insights.ts";
 import {
   latestCostSnapshots, readRateCardHistory, readRateCards, retireRateCard, saveRateCard,
@@ -82,11 +83,11 @@ export function createUsageRoutes(options: UsageRoutesOptions) {
     const current = utcBudgetPeriod(time);
     let period = current;
     const month = params.get("month");
+    const oldest = new Date(current.startMs);
+    oldest.setUTCMonth(oldest.getUTCMonth() - oldestMonths + 1);
     if (month !== null) {
       const match = /^(\d{4})-(\d{2})$/.exec(month);
       const start = match ? Date.UTC(Number(match[1]), Number(match[2]) - 1, 1) : NaN;
-      const oldest = new Date(current.startMs);
-      oldest.setUTCMonth(oldest.getUTCMonth() - oldestMonths + 1);
       if (!match || Number(match[2]) < 1 || Number(match[2]) > 12 || start > current.startMs || start < oldest.getTime()) {
         return reply({ error: "invalid-field", field: "month" }, 400);
       }
@@ -100,6 +101,12 @@ export function createUsageRoutes(options: UsageRoutesOptions) {
         return reply({ error: "not-found" }, 404);
       }
       poolIds = [pool];
+    }
+
+    if (params.has("history")) {
+      if (params.get("history") !== "1" || month !== null) return reply({ error: "invalid-field", field: "history" }, 400);
+      const history = await readUsageHistory(options.store, poolIds, oldest.getTime(), time);
+      return reply({ ...history, source: options.verified.has("usage-estimate") ? "validated-estimate" : "unverified" });
     }
 
     const insightsTo = Math.min(time, period.endMs);

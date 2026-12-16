@@ -81,7 +81,7 @@ async function setup() {
     },
   });
 
-  return { route };
+  return { route, store };
 }
 
 test("GET /v1/usage returns runner-reported 7-day jobInsights scoped by RBAC and period", async () => {
@@ -136,4 +136,81 @@ test("GET /v1/usage returns runner-reported 7-day jobInsights scoped by RBAC and
   // Unauthenticated and ungranted requests still enforce auth boundaries.
   expect((await route(new Request("https://manager.test/v1/usage"))).status).toBe(401);
   expect((await route(new Request("https://manager.test/v1/usage", { headers: { "X-Test-User": "999" } }))).status).toBe(403);
+});
+
+test("Costs history uses scoped pod lifetimes, monthly prices and completed jobs across sources", async () => {
+  const { route, store } = await setup();
+  const month = Date.UTC(2026, 11, 1);
+  const minute = 60_000;
+  const hour = 60 * minute;
+  const get = (user = "1", params = "") => route(new Request("https://manager.test/v1/usage?history=1" + params,
+    { headers: user ? { "X-Test-User": user } : {} }));
+  expect((await get("")).status).toBe(401);
+  expect((await get("999")).status).toBe(403);
+  expect((await get("2", "&pool=pool-b")).status).toBe(404);
+  expect(await (await get()).json()).toMatchObject({ months: [], series: [] });
+
+  await store.runBatch([{
+    sql: `INSERT INTO metric_watermarks (name, position) VALUES
+      ('rollup:hourly', $now), ('rollup:five-minute', $now), ('collected:app-pool-a', $now), ('collected:app-pool-b', $now)`,
+    args: { $now: now },
+  }, {
+    sql: `INSERT INTO rate_cards (effective_from, cpu_core_hour, ram_block_hour, egress_gb, actor_id, changed_at)
+      VALUES ($month, 60000, 600, 10000, '1', $month)`,
+    args: { $month: month },
+  }, {
+    sql: `INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at) VALUES
+      ('one', 'runner-pool-a', 'app-pool-a', 'DE', $prev, $end),
+      ('two', 'runner-pool-b', 'app-pool-b', 'DE', $overlap, $end),
+      ('three', 'runner-pool-b', 'app-pool-b', 'DE', $next, $next)`,
+    args: { $prev: month - minute, $end: month + hour - minute, $overlap: month + hour - 2 * minute, $next: month + hour },
+  }, {
+    sql: `INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, started_at, finished_at, outcome, source) VALUES
+      ('a', 'runner-pool-a', 'pool-a', 'DE', $prev, $month, 'passed', 'github'),
+      ('b', 'runner-pool-b', 'pool-b', 'DE', $month, $end, 'failed', 'buildkite')`,
+    args: { $prev: month - minute, $month: month, $end: month + 2 * minute },
+  }, {
+    sql: `INSERT INTO analytics_samples (pool_id, slot, observed_at, region, runners_json)
+      VALUES ('pool-a', $month, $month, 'DE', '[{"runnerId":"runner-pool-a","activity":"idle"}]')`,
+    args: { $month: month },
+  }, {
+    sql: `INSERT INTO metric_buckets (tier, scope_kind, scope_id, metric, bucket_start, average, total,
+      expected_minutes, complete_minutes, fetched_at) VALUES
+      ('hourly', 'pod', 'one', 'cpuCores', $month, 1, NULL, 60, 60, $now),
+      ('hourly', 'pod', 'one', 'ramBytes', $month, 1, 120, 60, 60, $now),
+      ('hourly', 'pod', 'one', 'outboundBytes', $month, 0, NULL, 60, 60, $now),
+      ('five-minute', 'pod', 'one', 'cpuCores', $month, 99, NULL, 5, 5, $now)`,
+    args: { $month: month, $now: now },
+  }]);
+  const all = await (await get()).json();
+  expect(all.months).toHaveLength(2);
+  expect(all.months[0]).toMatchObject({
+    month: "2026-12", runnerHours: 1.05, jobs: 2, jobMinutes: 3, peak: 2, peakAt: month + hour - 2 * minute,
+    cost: 61_200, partial: true, pools: [{ poolId: "pool-a", peak: 1 }, { poolId: "pool-b", peak: 1, cost: null }],
+  });
+  expect(all.months[1]).toMatchObject({ month: "2026-11", peak: 1, peakAt: month - minute, partial: true, cost: null });
+  for (const row of all.months) {
+    const points = all.series.filter((point: { at: number }) => new Date(point.at).toISOString().startsWith(row.month));
+    expect(row.peak).toBe(Math.max(...points.map((point: { count: number }) => point.count)));
+  }
+  const scoped = await (await get("2")).json();
+  expect(scoped.months[0]).toMatchObject({
+    month: "2026-12", peak: 1, peakAt: month, runnerHours: 1, jobs: 1, jobMinutes: 1,
+    partial: false, cost: 61_200, idleCost: 61_200, busyCost: 0,
+  });
+  expect(JSON.stringify(scoped)).not.toContain("pool-b");
+  expect(await (await get("1", "&pool=pool-a")).json()).toEqual(scoped);
+  const overview = await (await route(new Request("https://manager.test/v1/usage?pool=pool-a", { headers: { "X-Test-User": "2" } }))).json();
+  expect(scoped.months[0].cost).toBe(overview.estimate.totals.cost.total);
+  await store.runBatch([
+    { sql: "DELETE FROM metric_watermarks WHERE name = 'collected:app-pool-a'" },
+    { sql: `INSERT INTO cost_snapshots (app_id, pool_id, observed_at, monthly_cost)
+      VALUES ('app-pool-a', 'pool-a', $oldest, 100), ('app-pool-b', 'pool-b', $other, 100)`,
+      args: { $oldest: Date.UTC(2025, 11, 1), $other: Date.UTC(2026, 2, 1) } },
+  ]);
+  const stalled = await (await get("2")).json();
+  expect(stalled.months).toHaveLength(3);
+  expect(stalled.months[0]).toMatchObject({ partial: true, peak: 1, runnerHours: 1, cost: 61_200, idleCost: null });
+  expect(stalled.months[2]).toMatchObject({ month: "2025-12", partial: true, cost: null, peak: null, runnerHours: null });
+  expect(stalled.series).toEqual(scoped.series);
 });
