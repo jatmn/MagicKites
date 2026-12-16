@@ -389,10 +389,10 @@ Plan for the temporary cost of a successor. A pool without a base image
 cannot create a successor. Select a pinned base image before the move.
 If a pool is full, allow headroom or wait for its next release rollout.
 
-Before removing the alias, verify that each reporting runner was created
-with the new URL. You can check the control database with this read-only
-query, substituting your canonical URL. Wait for zero rows and confirm
-fresh reports on the new host.
+Before removing the alias, check the control database with the read-only
+query below. Replace `https://ci.example.org` with your new `PUBLIC_URL`
+and keep the `/v1/telemetry` path so the comparison uses the full telemetry
+endpoint. Wait for zero rows and confirm fresh reports on the new host.
 
 ```sql
 SELECT pool_id, runner_id FROM runners
