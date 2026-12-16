@@ -921,7 +921,6 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       require(user, "change-pool-queue", poolId);
       require(user, "change-agent-token", poolId);
       change.routingBackend = routingBackend(body.routingBackend);
-      requireProvider(change.routingBackend);
     }
     if (Object.hasOwn(body, "queue")) {
       require(user, "change-pool-queue", poolId);
@@ -978,6 +977,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       if (!current) throw new RequestError(404, "not-found");
       if (current.revision !== revision) throw new RequestError(409, "revision-conflict");
       const route = change.routingBackend ?? current.routingBackend;
+      requireProvider(route);
       if (route === "github") {
         if (updatesToken) throw new RequestError(400, "invalid-field", change.queue ? "queue" : "agentToken");
       } else if (updatesToken || current.routingBackend === "github") {

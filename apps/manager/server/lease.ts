@@ -20,16 +20,16 @@ export interface LeaseKeeperOptions {
   log?: (event: string, detail?: Record<string, string | number>) => void;
   /** Signal background work after each successful claim or renewal. Never delay the next renewal. */
   onHeld?: (lease: ManagerLease, acquired: boolean) => void;
-  /** Check stored routes after migrations and on each takeover, before serving work. */
+  /** Check stored routes after migrations and on every renewal before scheduling work. */
   routingReady?: () => Promise<boolean>;
-  /** Called once right after migrations finish and schemaReady becomes true. */
+  /** Called whenever migrations and route checks restore schema readiness. */
   onSchemaReady?: (lease: ManagerLease) => void | Promise<void>;
 }
 
 /**
  * Claims the manager lease, applies pending migrations while holding it and
  * keeps renewing it. Only the holder will run the control loop. Requests that
- * need the schema wait until this manager has applied it once.
+ * need the schema wait for migration and any required route checks.
  */
 export class LeaseKeeper {
   readonly #store: LeaseStore;
@@ -88,11 +88,15 @@ export class LeaseKeeper {
       const renewed = await this.#store.renewLease(current, this.#ttlMs);
       if (renewed) {
         this.#lease = renewed;
+        if (!await this.#checkRouting(renewed)) return;
         if (!this.#stopped && this.#schemaReady) this.#onHeld?.(renewed, false);
         return;
       }
       this.#log?.("lease-lost", { fence: current.fence });
-      if (this.#lease === current) this.#lease = null;
+      if (this.#lease === current) {
+        this.#lease = null;
+        if (this.#routingReady) this.#schemaReady = false;
+      }
       if (this.#stopped) return;
     }
     const claimed = await this.#store.claimLease(this.#holderId, this.#ttlMs);
@@ -108,17 +112,25 @@ export class LeaseKeeper {
         this.#log?.("lease-lost", { fence: claimed.fence });
         return;
       }
-      if (this.#routingReady && !await this.#routingReady()) {
-        this.#startupFailure = "buildkite-configuration-required";
-        this.#log?.(this.#startupFailure, { level: "error" });
-        await this.#release();
-        return;
-      }
+      if (!await this.#checkRouting(claimed)) return;
       this.#schemaReady = true;
       this.#log?.("schema-ready", { fence: claimed.fence });
       await this.#onSchemaReady?.(claimed);
     }
     if (!this.#stopped && this.#lease === claimed && this.#schemaReady) this.#onHeld?.(claimed, true);
+  }
+
+  async #checkRouting(lease: ManagerLease): Promise<boolean> {
+    // Another manager can add a pool while this manager holds the lease.
+    if (!this.#routingReady) return true;
+    const ready = await this.#routingReady();
+    if (this.#lease !== lease || this.#stopped) return false;
+    if (ready) return true;
+    this.#schemaReady = false;
+    this.#startupFailure = "buildkite-configuration-required";
+    this.#log?.(this.#startupFailure, { level: "error" });
+    await this.#release();
+    return false;
   }
 
   #schedule(delay: number, onIncompatibleHistory: () => void): void {
@@ -137,6 +149,7 @@ export class LeaseKeeper {
           return;
         }
         // A failed renewal can't prove the lease is still held.
+        if (this.#routingReady) this.#schemaReady = false;
         this.#lease = null;
         this.#log?.("lease-error", { error: error instanceof Error ? error.name : "unknown" });
       }).finally(() => {

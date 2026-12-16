@@ -6439,6 +6439,43 @@ test("a GitHub-only manager refuses existing Buildkite and shared pools before s
   expect((await f.send("/v1/fleet")).status).toBe(401);
 });
 
+test("a GitHub-only manager gives up its lease when a Buildkite route appears before renewal", async () => {
+  const f = await fixture({ githubOnly: true });
+  await f.lease.step();
+  const fence = f.lease.lease!.fence;
+  await f.lease.step();
+  expect(f.lease.lease?.fence).toBe(fence);
+  expect(f.lease.schemaReady).toBe(true);
+
+  // Another manager can change the same store after this one has started.
+  seed(f.observe);
+  f.observe.run("UPDATE pools SET routing_backend = 'shared'");
+  await f.lease.step();
+  expect(f.lease.lease).toBeNull();
+  expect(f.lease.schemaReady).toBe(false);
+  expect(await (await f.send("/v1/session")).json()).toMatchObject({ reason: "buildkite-configuration-required" });
+  const takeover = f.store.claimLease("configured", 30_000)!;
+  expect(takeover.fence).toBeGreaterThan(fence);
+  f.store.releaseLease(takeover);
+  f.observe.run("UPDATE pools SET archived_at = 1");
+  await f.lease.step();
+  expect(f.lease.schemaReady).toBe(true);
+});
+
+test("a GitHub-only manager rejects token and queue edits on a stored Buildkite route before renewal", async () => {
+  const f = await fixture({ githubOnly: true, grants: "1234:admin:*", writes: true });
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  seed(f.observe);
+  const { clusterId, queueId, queueKey, agentToken } = newPool;
+  for (const queue of [undefined, { clusterId, queueId, queueKey }]) {
+    const response = await f.send("/v1/pools/pool-b/configuration",
+      write({ revision: 0, agentToken, queue, confirmedQueueToken: true }, "PUT"));
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: "buildkite-not-configured", field: "routingBackend" });
+  }
+});
+
 test("a GitHub-only manager scales from zero and dispatches jobs for two repositories including a private user repo", async () => {
   const registrations: string[] = [];
   const f = await webhookFixture(async (url, init) => {
