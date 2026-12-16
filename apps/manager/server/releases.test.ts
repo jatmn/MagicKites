@@ -4,12 +4,21 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GitHubGrants } from "../auth/grants.ts";
 import type { AuthenticatedPrincipal } from "../auth/github.ts";
-import type { BatchRunner, BatchStatement } from "../../../packages/control/store/batch.ts";
-import { archivePool, createPool } from "../../../packages/control/store/operations.ts";
+import type {
+  BatchRunner,
+  BatchStatement,
+} from "../../../packages/control/store/batch.ts";
+import {
+  archivePool,
+  createPool,
+} from "../../../packages/control/store/operations.ts";
 import { setPoolCapacity } from "../../../packages/control/store/policy.ts";
 import { readPoolReleaseWithReplacement } from "../../../packages/control/store/releases.ts";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
-import { ReleaseCheckError, type PublishedRelease } from "../../../packages/providers/releases.ts";
+import {
+  ReleaseCheckError,
+  type PublishedRelease,
+} from "../../../packages/providers/releases.ts";
 import { createReleaseRoutes, ReleaseWatcher } from "./releases.ts";
 
 const cleanup: Array<() => void> = [];
@@ -41,14 +50,22 @@ function publishedRelease(version: string, d: string): PublishedRelease {
   };
 }
 
-async function createFixture(options: {
-  upgradeSmoke?: { matchesCluster(clusterId: string): Promise<boolean> };
-  onRunBatch?: (callIndex: number, sqlite: SqliteControlStore) => Promise<void> | void;
-} = {}) {
+async function createFixture(
+  options: {
+    upgradeSmoke?: { matchesCluster(clusterId: string): Promise<boolean> };
+    onRunBatch?: (
+      callIndex: number,
+      sqlite: SqliteControlStore,
+    ) => Promise<void> | void;
+  } = {},
+) {
   const dir = mkdtempSync(join(tmpdir(), "releases-route-"));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   let now = 1_800_000_000_000;
-  const sqlite = new SqliteControlStore(join(dir, "store.sqlite"), () => now, { synchronous: "OFF", journalMode: "MEMORY" });
+  const sqlite = new SqliteControlStore(join(dir, "store.sqlite"), () => now, {
+    synchronous: "OFF",
+    journalMode: "MEMORY",
+  });
   cleanup.push(() => sqlite.close());
   const lease = sqlite.claimLease("releases-test", 86_400_000)!;
   sqlite.applyMigrations(lease);
@@ -58,9 +75,21 @@ async function createFixture(options: {
     ["pool-b", "4f7a3c2e-1b2d-4e5f-8a9b-0c1d2e3f4a5c", "b-", "b-%02d"],
   ] as const) {
     await createPool(sqlite, {
-      poolId, orgSlug: "o", clusterId: "c", queueId, queueKey: `q-${poolId}`, region: "DE",
-      registryId: "reg-1", namePattern: pattern, encryptedAgentToken: new Uint8Array([1]), desiredVersion: "0.1.0",
-      image: { namespace: "jatmn", name: "runner", digest: digest("a") }, adminCeiling: 3, actorId: "3", now, namePrefix: prefix,
+      poolId,
+      orgSlug: "o",
+      clusterId: "c",
+      queueId,
+      queueKey: `q-${poolId}`,
+      region: "DE",
+      registryId: "reg-1",
+      namePattern: pattern,
+      encryptedAgentToken: new Uint8Array([1]),
+      desiredVersion: "0.1.0",
+      image: { namespace: "jatmn", name: "runner", digest: digest("a") },
+      adminCeiling: 3,
+      actorId: "3",
+      now,
+      namePrefix: prefix,
     });
   }
 
@@ -73,7 +102,10 @@ async function createFixture(options: {
     },
   };
 
-  let latestRelease: PublishedRelease | null = publishedRelease("0.2.0", digest("b"));
+  let latestRelease: PublishedRelease | null = publishedRelease(
+    "0.2.0",
+    digest("b"),
+  );
   const watcher = new ReleaseWatcher({
     source: {
       async latest() {
@@ -86,13 +118,19 @@ async function createFixture(options: {
   });
   await watcher.check();
 
-  const grants = new GitHubGrants("1:read-only:pool-a,2:read-only:pool-b,3:admin:*,4:read-only:*");
+  const grants = new GitHubGrants(
+    "1:read-only:pool-a,2:read-only:pool-b,3:admin:*,4:read-only:*",
+  );
   const route = createReleaseRoutes({
     readPrincipal: async (request): Promise<AuthenticatedPrincipal | null> => {
       const id = request.headers.get("X-User-Id");
       if (!id) return null;
       const num = Number(id);
-      return { githubUserId: num, login: `user-${id}`, role: grants.roleFor(num) ?? "read-only" };
+      return {
+        githubUserId: num,
+        login: `user-${id}`,
+        role: grants.roleFor(num) ?? "read-only",
+      };
     },
     grants,
     store,
@@ -105,16 +143,24 @@ async function createFixture(options: {
     now: () => now,
   });
 
-  const get = (userId: number) => route(new Request("https://manager.example/v1/releases", {
-    headers: { "X-User-Id": String(userId) },
-  }));
+  const get = (userId: number) =>
+    route(
+      new Request("https://manager.example/v1/releases", {
+        headers: { "X-User-Id": String(userId) },
+      }),
+    );
 
   const put = (userId: number, poolId: string, body: Record<string, unknown>) =>
-    route(new Request(`https://manager.example/v1/pools/${poolId}/release`, {
-      method: "PUT",
-      headers: { "X-User-Id": String(userId), "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    }));
+    route(
+      new Request(`https://manager.example/v1/pools/${poolId}/release`, {
+        method: "PUT",
+        headers: {
+          "X-User-Id": String(userId),
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+      }),
+    );
 
   return {
     sqlite,
@@ -122,11 +168,21 @@ async function createFixture(options: {
     watcher,
     get,
     put,
-    get now() { return now; },
-    set now(value: number) { now = value; },
-    get batchCalls() { return batchCalls; },
-    resetBatchCalls() { batchCalls = 0; },
-    setLatestRelease(release: PublishedRelease | null) { latestRelease = release; },
+    get now() {
+      return now;
+    },
+    set now(value: number) {
+      now = value;
+    },
+    get batchCalls() {
+      return batchCalls;
+    },
+    resetBatchCalls() {
+      batchCalls = 0;
+    },
+    setLatestRelease(release: PublishedRelease | null) {
+      latestRelease = release;
+    },
   };
 }
 
@@ -137,19 +193,31 @@ test("GET /v1/releases enforces RBAC isolation and immediately reflects out-of-b
   // User 1 sees only pool-a; user 2 sees only pool-b; wildcard users see both.
   const r1 = await f.get(1);
   expect(r1.status).toBe(200);
-  expect((await r1.json()).pools).toMatchObject([{ poolId: "pool-a", revision: 0 }]);
+  expect((await r1.json()).pools).toMatchObject([
+    { poolId: "pool-a", revision: 0 },
+  ]);
   expect(f.batchCalls).toBe(1);
 
   const r2 = await f.get(2);
   expect(r2.status).toBe(200);
-  expect((await r2.json()).pools).toMatchObject([{ poolId: "pool-b", revision: 0 }]);
+  expect((await r2.json()).pools).toMatchObject([
+    { poolId: "pool-b", revision: 0 },
+  ]);
 
   const r4 = await f.get(4);
   expect(r4.status).toBe(200);
-  expect((await r4.json()).pools.map((p: { poolId: string }) => p.poolId)).toEqual(["pool-a", "pool-b"]);
+  expect(
+    (await r4.json()).pools.map((p: { poolId: string }) => p.poolId),
+  ).toEqual(["pool-a", "pool-b"]);
 
   // An external revision bump (e.g. policy edit) and pool archive must be visible immediately at the same timestamp.
-  await setPoolCapacity(f.sqlite, { poolId: "pool-a", expectedRevision: 1, operatingMaximum: 2, actorId: "3", now: f.now });
+  await setPoolCapacity(f.sqlite, {
+    poolId: "pool-a",
+    expectedRevision: 1,
+    operatingMaximum: 2,
+    actorId: "3",
+    now: f.now,
+  });
   expect(await archivePool(f.sqlite, "pool-b", 0, "3", f.now)).toBe("archived");
 
   const r3After = await (await f.get(3)).json();
@@ -162,16 +230,27 @@ test("PUT /v1/pools/:id/release commits in 2 DB batches, returns fresh state on 
   f.resetBatchCalls();
 
   // Save uses 2 DB batches: readPoolReleaseWithReplacement + applyPoolRelease (write + readback in one batch).
-  const updated = await f.put(3, "pool-a", { revision: 0, version: "0.2.0", digest: digest("b") });
+  const updated = await f.put(3, "pool-a", {
+    revision: 0,
+    version: "0.2.0",
+    digest: digest("b"),
+  });
   expect(updated.status).toBe(200);
   expect((await updated.json()).pool).toMatchObject({
-    poolId: "pool-a", version: "0.2.0", digest: digest("b"), revision: 1,
+    poolId: "pool-a",
+    version: "0.2.0",
+    digest: digest("b"),
+    revision: 1,
     previous: { version: "0.1.0", digest: digest("a") },
   });
   expect(f.batchCalls).toBe(2);
 
   // Stale revision returns 409 with the latest stored pool release.
-  const conflict = await f.put(3, "pool-a", { revision: 0, version: "0.3.0", digest: digest("c") });
+  const conflict = await f.put(3, "pool-a", {
+    revision: 0,
+    version: "0.3.0",
+    digest: digest("c"),
+  });
   expect(conflict.status).toBe(409);
   expect(await conflict.json()).toMatchObject({
     error: "revision-conflict",
@@ -182,30 +261,50 @@ test("PUT /v1/pools/:id/release commits in 2 DB batches, returns fresh state on 
   f.setLatestRelease(publishedRelease("0.3.0", digest("c")));
   await f.watcher.check();
   const listed = await (await f.get(1)).json();
-  expect(listed.latest).toMatchObject({ version: "0.3.0", digest: digest("c") });
-  expect(listed.pools[0]).toMatchObject({ poolId: "pool-a", version: "0.2.0", revision: 1, upgradeAvailable: true });
+  expect(listed.latest).toMatchObject({
+    version: "0.3.0",
+    digest: digest("c"),
+  });
+  expect(listed.pools[0]).toMatchObject({
+    poolId: "pool-a",
+    version: "0.2.0",
+    revision: 1,
+    upgradeAvailable: true,
+  });
 });
 
 test("PUT /v1/pools/:id/release enforces upgrade-smoke gating when needsReplacement is true and guards concurrent runner inventory changes", async () => {
   // 1. Live runner on older digest sets needsReplacement === true and requires configured, compatible upgradeSmoke.
   const noSmoke = await createFixture();
-  await noSmoke.sqlite.runBatch([{
-    sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, release_version,
+  await noSmoke.sqlite.runBatch([
+    {
+      sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, release_version,
             state, create_request_key, created_at)
           VALUES ('runner-old', 'pool-a', 1, 'a-01', 'app-old', $digest, '0.1.0', 'ready', 'req-old', $now)`,
-    args: { $digest: digest("a"), $now: noSmoke.now },
-  }]);
-  expect(await readPoolReleaseWithReplacement(noSmoke.sqlite, "pool-a", digest("b"))).toMatchObject({
+      args: { $digest: digest("a"), $now: noSmoke.now },
+    },
+  ]);
+  expect(
+    await readPoolReleaseWithReplacement(noSmoke.sqlite, "pool-a", digest("b")),
+  ).toMatchObject({
     needsReplacement: true,
     pool: { poolId: "pool-a", runners: 1, outdated: 0 },
   });
-  expect(await readPoolReleaseWithReplacement(noSmoke.sqlite, "pool-a", digest("a"))).toMatchObject({
+  expect(
+    await readPoolReleaseWithReplacement(noSmoke.sqlite, "pool-a", digest("a")),
+  ).toMatchObject({
     needsReplacement: false,
   });
 
-  const missingSmoke = await noSmoke.put(3, "pool-a", { revision: 0, version: "0.2.0", digest: digest("b") });
+  const missingSmoke = await noSmoke.put(3, "pool-a", {
+    revision: 0,
+    version: "0.2.0",
+    digest: digest("b"),
+  });
   expect(missingSmoke.status).toBe(409);
-  expect(await missingSmoke.json()).toEqual({ error: "upgrade-smoke-not-configured" });
+  expect(await missingSmoke.json()).toEqual({
+    error: "upgrade-smoke-not-configured",
+  });
 
   // 2. With upgradeSmoke configured, validate unavailable (503), cluster mismatch (409), and matching cluster (200).
   let smokeMode: "error" | "mismatch" | "ok" = "error";
@@ -219,27 +318,50 @@ test("PUT /v1/pools/:id/release enforces upgrade-smoke gating when needsReplacem
       },
     },
   });
-  await withSmoke.sqlite.runBatch([{
-    sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, release_version,
+  await withSmoke.sqlite.runBatch([
+    {
+      sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, release_version,
             state, create_request_key, created_at)
           VALUES ('runner-old', 'pool-a', 1, 'a-01', 'app-old', $digest, '0.1.0', 'ready', 'req-old', $now)`,
-    args: { $digest: digest("a"), $now: withSmoke.now },
-  }]);
+      args: { $digest: digest("a"), $now: withSmoke.now },
+    },
+  ]);
 
-  const unavailable = await withSmoke.put(3, "pool-a", { revision: 0, version: "0.2.0", digest: digest("b") });
+  const unavailable = await withSmoke.put(3, "pool-a", {
+    revision: 0,
+    version: "0.2.0",
+    digest: digest("b"),
+  });
   expect(unavailable.status).toBe(503);
-  expect(await unavailable.json()).toEqual({ error: "upgrade-smoke-pipeline-unavailable" });
+  expect(await unavailable.json()).toEqual({
+    error: "upgrade-smoke-pipeline-unavailable",
+  });
 
   smokeMode = "mismatch";
-  const mismatch = await withSmoke.put(3, "pool-a", { revision: 0, version: "0.2.0", digest: digest("b") });
+  const mismatch = await withSmoke.put(3, "pool-a", {
+    revision: 0,
+    version: "0.2.0",
+    digest: digest("b"),
+  });
   expect(mismatch.status).toBe(409);
-  expect(await mismatch.json()).toEqual({ error: "upgrade-smoke-cluster-mismatch" });
+  expect(await mismatch.json()).toEqual({
+    error: "upgrade-smoke-cluster-mismatch",
+  });
 
   smokeMode = "ok";
-  const accepted = await withSmoke.put(3, "pool-a", { revision: 0, version: "0.2.0", digest: digest("b") });
+  const accepted = await withSmoke.put(3, "pool-a", {
+    revision: 0,
+    version: "0.2.0",
+    digest: digest("b"),
+  });
   expect(accepted.status).toBe(200);
   expect((await accepted.json()).pool).toMatchObject({
-    poolId: "pool-a", version: "0.2.0", digest: digest("b"), revision: 1, runners: 1, outdated: 1,
+    poolId: "pool-a",
+    version: "0.2.0",
+    digest: digest("b"),
+    revision: 1,
+    runners: 1,
+    outdated: 1,
   });
   expect(checkedClusters).toEqual(["c", "c", "c"]);
 
@@ -251,21 +373,33 @@ test("PUT /v1/pools/:id/release enforces upgrade-smoke gating when needsReplacem
       // Call 1 is readPoolReleaseWithReplacement; inject a live runner right before call 2 (applyPoolRelease).
       if (callIndex === 2 && !injected) {
         injected = true;
-        await sqlite.runBatch([{
-          sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, release_version,
+        await sqlite.runBatch([
+          {
+            sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, release_version,
                   state, create_request_key, created_at)
                 VALUES ('runner-race', 'pool-a', 1, 'a-01', 'app-race', $digest, '0.1.0', 'ready', 'req-race', 1800000000000)`,
-          args: { $digest: digest("a") },
-        }]);
+            args: { $digest: digest("a") },
+          },
+        ]);
       }
     },
   });
   raced.resetBatchCalls();
-  const conflict = await raced.put(3, "pool-a", { revision: 0, version: "0.2.0", digest: digest("b") });
+  const conflict = await raced.put(3, "pool-a", {
+    revision: 0,
+    version: "0.2.0",
+    digest: digest("b"),
+  });
   expect(conflict.status).toBe(409);
   expect(await conflict.json()).toMatchObject({
     error: "runner-inventory-changed",
-    pool: { poolId: "pool-a", version: "0.1.0", revision: 0, runners: 1, outdated: 0 },
+    pool: {
+      poolId: "pool-a",
+      version: "0.1.0",
+      revision: 0,
+      runners: 1,
+      outdated: 0,
+    },
   });
 });
 
@@ -311,7 +445,11 @@ test("ReleaseWatcher.start() is idempotent, prevents duplicate timers across res
   // Without #runId, the stale start() chain's timer would leak past stop() and fire after 15ms.
   await Promise.resolve();
   watcher.stop();
-  expect(watcher.state).toMatchObject({ release: { manifest: { version: "0.9.0" } }, checkedAt: 100, error: null });
+  expect(watcher.state).toMatchObject({
+    release: { manifest: { version: "0.9.0" } },
+    checkedAt: 100,
+    error: null,
+  });
   await Bun.sleep(25);
   expect(checks).toBe(1);
 
@@ -327,7 +465,11 @@ test("ReleaseWatcher.start() is idempotent, prevents duplicate timers across res
 
   // Failed check keeps the last good release while recording error and checkedAt.
   expect(checks).toBe(2);
-  expect(watcher.state).toMatchObject({ release: { manifest: { version: "0.9.0" } }, checkedAt: 200, error: "unavailable" });
+  expect(watcher.state).toMatchObject({
+    release: { manifest: { version: "0.9.0" } },
+    checkedAt: 200,
+    error: "unavailable",
+  });
 
   await Bun.sleep(25);
   expect(checks).toBe(2);

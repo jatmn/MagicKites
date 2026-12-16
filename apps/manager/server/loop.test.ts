@@ -4,14 +4,45 @@ import { ControlLoop } from "./loop.ts";
 test("a slow metrics job neither delays a pass nor runs twice, and stop gives up on it after its wait", async () => {
   let metricReads = 0;
   // Every store read the metrics job makes hangs, as a stalled provider or database would.
-  const hung = { runBatch: () => { metricReads++; return new Promise<never>(() => {}); } };
+  const hung = {
+    runBatch: () => {
+      metricReads++;
+      return new Promise<never>(() => {});
+    },
+  };
   const loop = new ControlLoop({
     loop: {
-      store: { runBatch: async () => [], submitOperation: async () => ({ status: "lease_lost" as const }) },
-      lease: () => null, buildkite: { listAgents: async () => [], getAgentStatus: async () => { throw new Error("unused"); } },
-      writesEnabled: false, verified: new Set(), now: () => 0,
+      store: {
+        runBatch: async () => [],
+        submitOperation: async () => ({ status: "lease_lost" as const }),
+      },
+      lease: () => null,
+      buildkite: {
+        listAgents: async () => [],
+        getAgentStatus: async () => {
+          throw new Error("unused");
+        },
+      },
+      writesEnabled: false,
+      verified: new Set(),
+      now: () => 0,
     },
-    metrics: { store: hung, lease: () => ({ holderId: "a", fence: 1 }), bunny: { getApp: async () => { throw new Error("unexpected app lookup"); }, getOverview: async () => { throw new Error("unused"); }, getCharts: async () => { throw new Error("unused"); } }, now: () => 0 },
+    metrics: {
+      store: hung,
+      lease: () => ({ holderId: "a", fence: 1 }),
+      bunny: {
+        getApp: async () => {
+          throw new Error("unexpected app lookup");
+        },
+        getOverview: async () => {
+          throw new Error("unused");
+        },
+        getCharts: async () => {
+          throw new Error("unused");
+        },
+      },
+      now: () => 0,
+    },
     holdsLease: () => true,
     onSubmitted: () => {},
   });
@@ -32,13 +63,59 @@ test("a pending cost-sampling round doesn't hold up metric collection", async ()
   const lease = () => ({ holderId: "a", fence: 1 });
   const loop = new ControlLoop({
     loop: {
-      store: { runBatch: async () => [], submitOperation: async () => ({ status: "lease_lost" as const }) },
-      lease: () => null, buildkite: { listAgents: async () => [], getAgentStatus: async () => { throw new Error("unused"); } },
-      writesEnabled: false, verified: new Set(), now: () => 0,
+      store: {
+        runBatch: async () => [],
+        submitOperation: async () => ({ status: "lease_lost" as const }),
+      },
+      lease: () => null,
+      buildkite: {
+        listAgents: async () => [],
+        getAgentStatus: async () => {
+          throw new Error("unused");
+        },
+      },
+      writesEnabled: false,
+      verified: new Set(),
+      now: () => 0,
     },
     // Metric reads fail at once; cost reads hang.
-    metrics: { store: { runBatch: () => { metricReads++; return Promise.reject(new Error("down")); } }, lease, bunny: { getApp: async () => { throw new Error("unexpected app lookup"); }, getOverview: async () => { throw new Error("unused"); }, getCharts: async () => { throw new Error("unused"); } }, now: () => 0 },
-    usage: { store: { runBatch: () => { costReads++; return new Promise<never>(() => {}); } }, lease, bunny: { getApp: async () => { throw new Error("unexpected app lookup"); }, getSummary: async () => ({ monthlyCost: 0 }) }, now: () => 0 },
+    metrics: {
+      store: {
+        runBatch: () => {
+          metricReads++;
+          return Promise.reject(new Error("down"));
+        },
+      },
+      lease,
+      bunny: {
+        getApp: async () => {
+          throw new Error("unexpected app lookup");
+        },
+        getOverview: async () => {
+          throw new Error("unused");
+        },
+        getCharts: async () => {
+          throw new Error("unused");
+        },
+      },
+      now: () => 0,
+    },
+    usage: {
+      store: {
+        runBatch: () => {
+          costReads++;
+          return new Promise<never>(() => {});
+        },
+      },
+      lease,
+      bunny: {
+        getApp: async () => {
+          throw new Error("unexpected app lookup");
+        },
+        getSummary: async () => ({ monthlyCost: 0 }),
+      },
+      now: () => 0,
+    },
     holdsLease: () => true,
     onSubmitted: () => {},
   });
@@ -74,7 +151,10 @@ test("overlapping start, wake and kick never overlap a running pass, coalesce in
               secondStarted.resolve();
             }
             return statements.map((statement, index) =>
-              index === 0 && statement.sql.includes("fleetOccupied") ? [{ fleetCeiling: null, fleetOccupied: 0 }] : []);
+              index === 0 && statement.sql.includes("fleetOccupied")
+                ? [{ fleetCeiling: null, fleetOccupied: 0 }]
+                : [],
+            );
           } finally {
             active--;
           }
@@ -82,7 +162,12 @@ test("overlapping start, wake and kick never overlap a running pass, coalesce in
         submitOperation: async () => ({ status: "lease_lost" as const }),
       },
       lease: () => ({ holderId: "a", fence: 1 }),
-      buildkite: { listAgents: async () => [], getAgentStatus: async () => { throw new Error("unused"); } },
+      buildkite: {
+        listAgents: async () => [],
+        getAgentStatus: async () => {
+          throw new Error("unused");
+        },
+      },
       writesEnabled: false,
       verified: new Set(),
       now: () => 1_000_000,

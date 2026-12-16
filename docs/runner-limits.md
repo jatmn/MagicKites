@@ -177,12 +177,12 @@ steps:
 
 Measurements from December 15, 2026 compare a **cold Bunny runner (no cache)** against GitHub-hosted runners:
 
-| Workload | Cold Bunny runner (no cache) vs GitHub-hosted | Notes |
-| --- | --- | --- |
-| Rust CI lanes | Slightly slower than a warm GitHub cache; about the same after a dependency bump | When dependencies change and both environments rebuild cold, wall-clock times converge. |
-| Cold OpenWrt toolchain build | **~1.6–1.8× faster** | Benefits from AMD Zen 3 class ~3.65 GHz cores and up to 8 vCPU per pod. |
-| Staged OpenWrt build | **About the same time** | Pre-baking host tools/archives narrows cold-start overhead further (~27 min → ~14 min). |
-| Small incremental OpenWrt rebuilds | **~2× slower** | Feeds, source downloads, and notice generation dominate wall-clock time on a cold runner. |
+| Workload                           | Cold Bunny runner (no cache) vs GitHub-hosted                                    | Notes                                                                                     |
+| ---------------------------------- | -------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Rust CI lanes                      | Slightly slower than a warm GitHub cache; about the same after a dependency bump | When dependencies change and both environments rebuild cold, wall-clock times converge.   |
+| Cold OpenWrt toolchain build       | **~1.6–1.8× faster**                                                             | Benefits from AMD Zen 3 class ~3.65 GHz cores and up to 8 vCPU per pod.                   |
+| Staged OpenWrt build               | **About the same time**                                                          | Pre-baking host tools/archives narrows cold-start overhead further (~27 min → ~14 min).   |
+| Small incremental OpenWrt rebuilds | **~2× slower**                                                                   | Feeds, source downloads, and notice generation dominate wall-clock time on a cold runner. |
 
 ## Related guides
 

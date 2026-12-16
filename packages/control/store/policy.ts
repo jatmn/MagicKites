@@ -1,31 +1,58 @@
 import type { RoutingBackendId } from "./contracts";
 import { parseStoredScalingPolicy } from "../activity/policy.ts";
-import { guard, GuardFailedError, type BatchRow, type BatchRunner } from "./batch";
-import { isRunnerImageVariant, type RunnerImageVariantId } from "./runner-resources.ts";
+import {
+  guard,
+  GuardFailedError,
+  type BatchRow,
+  type BatchRunner,
+} from "./batch";
+import {
+  isRunnerImageVariant,
+  type RunnerImageVariantId,
+} from "./runner-resources.ts";
 
 export const fleetStopReason = "fleet-stop";
 export const fleetStopPredicate = `override_kind IS 'stop' AND override_until IS NULL AND stop_reason IS '${fleetStopReason}'`;
 
-const currentMode = (id: string) => `(SELECT CASE WHEN json_valid(scaling_json) THEN json_extract(scaling_json, '$.mode') END
+const currentMode = (
+  id: string,
+) => `(SELECT CASE WHEN json_valid(scaling_json) THEN json_extract(scaling_json, '$.mode') END
     FROM capacity_policy WHERE scope_kind = 'pool' AND scope_id = ${id} ORDER BY revision DESC LIMIT 1)`;
 
-const proposedMode = (scalingJson?: string) => scalingJson === undefined
-  ? currentMode("$poolId") : "json_extract($scaling, '$.mode')";
+const proposedMode = (scalingJson?: string) =>
+  scalingJson === undefined
+    ? currentMode("$poolId")
+    : "json_extract($scaling, '$.mode')";
 
 /** Queue demand belongs to a single pool. Check both sides inside the write transaction. */
-export function queueAssignmentGuard(poolId: string, change: { clusterId?: string | null; queueId?: string | null; scalingJson?: string }) {
+export function queueAssignmentGuard(
+  poolId: string,
+  change: {
+    clusterId?: string | null;
+    queueId?: string | null;
+    scalingJson?: string;
+  },
+) {
   // A policy-only edit must always be able to leave Queue mode on an already shared queue.
   const mode = proposedMode(change.scalingJson);
-  return guard("queue-in-use", `NOT EXISTS (
+  return guard(
+    "queue-in-use",
+    `NOT EXISTS (
     SELECT 1 FROM pools AS other
     WHERE other.pool_id <> $poolId AND other.archived_at IS NULL
       AND other.cluster_id = coalesce($cluster, (SELECT cluster_id FROM pools WHERE pool_id = $poolId)) COLLATE NOCASE
       AND other.queue_id = coalesce($queue, (SELECT queue_id FROM pools WHERE pool_id = $poolId)) COLLATE NOCASE
       AND (${mode} = 'queue' OR ($queue IS NOT NULL AND ${currentMode("other.pool_id")} = 'queue'))
-  )`, {
-    $poolId: poolId, $cluster: change.clusterId ?? null, $queue: change.queueId ?? null,
-    ...(change.scalingJson === undefined ? {} : { $scaling: change.scalingJson }),
-  });
+  )`,
+    {
+      $poolId: poolId,
+      $cluster: change.clusterId ?? null,
+      $queue: change.queueId ?? null,
+      ...(change.scalingJson === undefined
+        ? {}
+        : { $scaling: change.scalingJson }),
+    },
+  );
 }
 
 /** Settings and power changes share the same pool-scoped Activity read. */
@@ -44,7 +71,11 @@ export interface PoolPolicy {
   /** The pool settings revision that schedule and override edits must name. */
   revision: number;
   scheduleJson: string | null;
-  override: { kind: "open" | "stop"; count: number | null; until: number | null } | null;
+  override: {
+    kind: "open" | "stop";
+    count: number | null;
+    until: number | null;
+  } | null;
   fleetStop: boolean;
   powerOff: boolean;
   imageVariant: RunnerImageVariantId | null;
@@ -57,7 +88,8 @@ export interface PoolPolicy {
   changedAt: number | null;
 }
 
-const int = (value: unknown) => value === null || value === undefined ? null : Number(value);
+const int = (value: unknown) =>
+  value === null || value === undefined ? null : Number(value);
 
 const poolPolicySql = `SELECT p.pool_id AS poolId, p.revision, p.schedule_json AS scheduleJson, p.override_kind AS overrideKind,
     p.override_count AS overrideCount, p.override_until AS overrideUntil, (${fleetStopPredicate}) AS fleetStop,
@@ -89,26 +121,43 @@ function parsePoolPolicy(row: BatchRow): PoolPolicy {
     poolId: String(row.poolId),
     revision: Number(row.revision),
     routingBackend: row.routingBackend as RoutingBackendId,
-    scheduleJson: typeof row.scheduleJson === "string" ? row.scheduleJson : null,
-    override: row.overrideKind === "open" || row.overrideKind === "stop"
-      ? { kind: row.overrideKind, count: int(row.overrideCount), until: int(row.overrideUntil) }
-      : null,
+    scheduleJson:
+      typeof row.scheduleJson === "string" ? row.scheduleJson : null,
+    override:
+      row.overrideKind === "open" || row.overrideKind === "stop"
+        ? {
+            kind: row.overrideKind,
+            count: int(row.overrideCount),
+            until: int(row.overrideUntil),
+          }
+        : null,
     fleetStop: Number(row.fleetStop) === 1,
     powerOff: row.powerOff === 1,
-    imageVariant: isRunnerImageVariant(row.imageVariant) ? row.imageVariant : null,
-    policyRevision: row.policyRevision === null || row.policyRevision === undefined ? 0 : Number(row.policyRevision),
+    imageVariant: isRunnerImageVariant(row.imageVariant)
+      ? row.imageVariant
+      : null,
+    policyRevision:
+      row.policyRevision === null || row.policyRevision === undefined
+        ? 0
+        : Number(row.policyRevision),
     adminCeiling: int(row.adminCeiling),
     operatingMaximum: int(row.operatingMaximum),
     scalingJson: typeof row.scalingJson === "string" ? row.scalingJson : null,
-    changedBy: row.changedBy === null || row.changedBy === undefined ? null : String(row.changedBy),
+    changedBy:
+      row.changedBy === null || row.changedBy === undefined
+        ? null
+        : String(row.changedBy),
     changedAt: int(row.changedAt),
   };
 }
 
 function parsePoolEvent(row: BatchRow) {
   return {
-    occurredAt: Number(row.occurredAt), actor: `${row.actorType}:${row.actorId}`, kind: String(row.kind),
-    before: JSON.parse(String(row.beforeJson)), after: JSON.parse(String(row.afterJson)),
+    occurredAt: Number(row.occurredAt),
+    actor: `${row.actorType}:${row.actorId}`,
+    kind: String(row.kind),
+    before: JSON.parse(String(row.beforeJson)),
+    after: JSON.parse(String(row.afterJson)),
   };
 }
 
@@ -130,16 +179,24 @@ const poolPolicySummariesSql = `SELECT p.pool_id AS poolId, c.admin_ceiling AS a
 export function poolPolicySummariesStatement(poolIds: "*" | readonly string[]) {
   return {
     sql: poolPolicySummariesSql,
-    args: { $all: poolIds === "*" ? 1 : 0, $pools: JSON.stringify(poolIds === "*" ? [] : poolIds) },
+    args: {
+      $all: poolIds === "*" ? 1 : 0,
+      $pools: JSON.stringify(poolIds === "*" ? [] : poolIds),
+    },
   };
 }
 
-export function parsePoolPolicySummaries(rows: readonly Record<string, unknown>[]): Map<string, PoolPolicySummary> {
+export function parsePoolPolicySummaries(
+  rows: readonly Record<string, unknown>[],
+): Map<string, PoolPolicySummary> {
   const summaries = new Map<string, PoolPolicySummary>();
   for (const row of rows) {
     const ceiling = int(row.adminCeiling) ?? 0;
     const operatingMaximum = int(row.operatingMaximum);
-    const effectiveOperatingMaximum = Math.min(operatingMaximum ?? ceiling, ceiling);
+    const effectiveOperatingMaximum = Math.min(
+      operatingMaximum ?? ceiling,
+      ceiling,
+    );
     let scalingMode: PoolScalingMode = null;
     if (typeof row.scalingJson === "string") {
       try {
@@ -148,10 +205,19 @@ export function parsePoolPolicySummaries(rows: readonly Record<string, unknown>[
         scalingMode = "invalid";
       }
     }
-    const limitingPolicy = int(row.adminCeiling) === null ? null
-      : operatingMaximum === null || operatingMaximum > ceiling ? "adminCeiling"
-      : operatingMaximum < ceiling ? "operatingMaximum" : "both";
-    summaries.set(String(row.poolId), { scalingMode, effectiveOperatingMaximum, limitingPolicy });
+    const limitingPolicy =
+      int(row.adminCeiling) === null
+        ? null
+        : operatingMaximum === null || operatingMaximum > ceiling
+          ? "adminCeiling"
+          : operatingMaximum < ceiling
+            ? "operatingMaximum"
+            : "both";
+    summaries.set(String(row.poolId), {
+      scalingMode,
+      effectiveOperatingMaximum,
+      limitingPolicy,
+    });
   }
   return summaries;
 }
@@ -165,14 +231,23 @@ export async function readPoolPolicySummaries(
   return parsePoolPolicySummaries(rows!);
 }
 
-export async function readPoolPolicy(store: BatchRunner, poolId: string): Promise<PoolPolicy | null> {
-  const [pools] = await store.runBatch([{ sql: poolPolicySql, args: { $poolId: poolId } }]);
+export async function readPoolPolicy(
+  store: BatchRunner,
+  poolId: string,
+): Promise<PoolPolicy | null> {
+  const [pools] = await store.runBatch([
+    { sql: poolPolicySql, args: { $poolId: poolId } },
+  ]);
   const pool = pools![0];
   return pool ? parsePoolPolicy(pool) : null;
 }
 
 /** Read a pool's settings policy and latest history events in a single batch snapshot. */
-export async function readPoolPolicyWithEvents(store: BatchRunner, poolId: string, limit = 20) {
+export async function readPoolPolicyWithEvents(
+  store: BatchRunner,
+  poolId: string,
+  limit = 20,
+) {
   const [pools, events] = await store.runBatch([
     { sql: poolPolicySql, args: { $poolId: poolId } },
     { sql: poolEventsSql, args: { $poolId: poolId, $limit: limit } },
@@ -214,11 +289,17 @@ export async function setPoolAvailability(
             AND override_count IS $oldCount AND override_until IS $oldUntil
             AND (${fleetStopPredicate}) IS $oldFleetStop`,
         args: {
-          $poolId: change.poolId, $schedule: change.scheduleJson,
-          $kind: change.override?.kind ?? null, $count: change.override?.count ?? null, $until: change.override?.until ?? null,
-          $oldSchedule: expected.scheduleJson, $oldKind: expected.override?.kind ?? null,
-          $oldCount: expected.override?.count ?? null, $oldUntil: expected.override?.until ?? null,
-          $scheduleEdit: change.kind === "schedule" ? 1 : 0, $oldFleetStop: expected.fleetStop ? 1 : 0,
+          $poolId: change.poolId,
+          $schedule: change.scheduleJson,
+          $kind: change.override?.kind ?? null,
+          $count: change.override?.count ?? null,
+          $until: change.override?.until ?? null,
+          $oldSchedule: expected.scheduleJson,
+          $oldKind: expected.override?.kind ?? null,
+          $oldCount: expected.override?.count ?? null,
+          $oldUntil: expected.override?.until ?? null,
+          $scheduleEdit: change.kind === "schedule" ? 1 : 0,
+          $oldFleetStop: expected.fleetStop ? 1 : 0,
         },
       },
       guard("settings", "changes() = 1"),
@@ -226,9 +307,19 @@ export async function setPoolAvailability(
         sql: `INSERT INTO pool_events (pool_id, occurred_at, actor_type, actor_id, kind, before_json, after_json)
           VALUES ($poolId, $now, 'github', $actor, $eventKind, $before, $after)`,
         args: {
-          $poolId: change.poolId, $now: change.now, $actor: change.actorId, $eventKind: change.kind,
-          $before: JSON.stringify({ schedule: expected.scheduleJson && JSON.parse(expected.scheduleJson), override: expected.override }),
-          $after: JSON.stringify({ schedule: change.scheduleJson && JSON.parse(change.scheduleJson), override: change.override }),
+          $poolId: change.poolId,
+          $now: change.now,
+          $actor: change.actorId,
+          $eventKind: change.kind,
+          $before: JSON.stringify({
+            schedule:
+              expected.scheduleJson && JSON.parse(expected.scheduleJson),
+            override: expected.override,
+          }),
+          $after: JSON.stringify({
+            schedule: change.scheduleJson && JSON.parse(change.scheduleJson),
+            override: change.override,
+          }),
         },
       },
     ]);
@@ -244,19 +335,45 @@ export async function setPoolAvailability(
  * A saved change also returns the scaling policy stored when it committed.
  */
 export async function setPoolPower(
-  store: BatchRunner, poolId: string, revision: number, off: boolean, actorId: string, now: number,
-): Promise<{ outcome: "saved"; scalingJson: string | null } | "not-found" | "revision-conflict"> {
-  const args = { $poolId: poolId, $revision: revision, $off: Number(off), $now: now };
+  store: BatchRunner,
+  poolId: string,
+  revision: number,
+  off: boolean,
+  actorId: string,
+  now: number,
+): Promise<
+  | { outcome: "saved"; scalingJson: string | null }
+  | "not-found"
+  | "revision-conflict"
+> {
+  const args = {
+    $poolId: poolId,
+    $revision: revision,
+    $off: Number(off),
+    $now: now,
+  };
   try {
     const results = await store.runBatch([
-      guard("not-found", "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND archived_at IS NULL)", { $poolId: poolId }),
-      guard("revision-conflict", "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND revision = $revision)",
-        { $poolId: poolId, $revision: revision }),
+      guard(
+        "not-found",
+        "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND archived_at IS NULL)",
+        { $poolId: poolId },
+      ),
+      guard(
+        "revision-conflict",
+        "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND revision = $revision)",
+        { $poolId: poolId, $revision: revision },
+      ),
       {
         // Record a real transition before its guarded update, in the same transaction.
         sql: `INSERT INTO pool_power_events (pool_id, occurred_at, actor_id, power_off)
           SELECT pool_id, $now, $actor, $off FROM pools WHERE pool_id = $poolId AND power_off <> $off`,
-        args: { $poolId: poolId, $off: Number(off), $now: now, $actor: actorId },
+        args: {
+          $poolId: poolId,
+          $off: Number(off),
+          $now: now,
+          $actor: actorId,
+        },
       },
       {
         sql: `UPDATE pools SET power_off = $off, revision = revision + 1
@@ -277,9 +394,16 @@ export async function setPoolPower(
       },
     ]);
     const scalingJson = results.at(-1)?.[0]?.scalingJson;
-    return { outcome: "saved", scalingJson: typeof scalingJson === "string" ? scalingJson : null };
+    return {
+      outcome: "saved",
+      scalingJson: typeof scalingJson === "string" ? scalingJson : null,
+    };
   } catch (error) {
-    if (error instanceof GuardFailedError && (error.guard === "revision-conflict" || error.guard === "not-found")) return error.guard;
+    if (
+      error instanceof GuardFailedError &&
+      (error.guard === "revision-conflict" || error.guard === "not-found")
+    )
+      return error.guard;
     throw error;
   }
 }
@@ -302,10 +426,15 @@ export async function setPoolCapacity(
 ): Promise<number | null> {
   try {
     await store.runBatch([
-      guard("revision", `EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND archived_at IS NULL)
+      guard(
+        "revision",
+        `EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND archived_at IS NULL)
         AND coalesce((SELECT max(revision) FROM capacity_policy WHERE scope_kind = 'pool' AND scope_id = $poolId), 0) = $expected`,
-        { $poolId: change.poolId, $expected: change.expectedRevision }),
-      ...(change.scalingJson !== undefined ? [queueAssignmentGuard(change.poolId, change)] : []),
+        { $poolId: change.poolId, $expected: change.expectedRevision },
+      ),
+      ...(change.scalingJson !== undefined
+        ? [queueAssignmentGuard(change.poolId, change)]
+        : []),
       {
         sql: `WITH latest AS (
             SELECT admin_ceiling, operating_maximum, scaling_json
@@ -334,17 +463,25 @@ export async function setPoolCapacity(
             'github', $actor, $now
           FROM resolved`,
         args: {
-          $poolId: change.poolId, $expected: change.expectedRevision, $ceiling: change.adminCeiling ?? null,
-          $operating: change.operatingMaximum ?? null, $scaling: change.scalingJson ?? null,
-          $actor: change.actorId, $now: change.now,
+          $poolId: change.poolId,
+          $expected: change.expectedRevision,
+          $ceiling: change.adminCeiling ?? null,
+          $operating: change.operatingMaximum ?? null,
+          $scaling: change.scalingJson ?? null,
+          $actor: change.actorId,
+          $now: change.now,
         },
       },
       // Advance the pool revision too, so an operation computed from the old policy, such as one a
       // control-loop pass is about to submit, fails admission.
-      { sql: "UPDATE pools SET revision = revision + 1 WHERE pool_id = $poolId", args: { $poolId: change.poolId } },
+      {
+        sql: "UPDATE pools SET revision = revision + 1 WHERE pool_id = $poolId",
+        args: { $poolId: change.poolId },
+      },
     ]);
   } catch (error) {
-    if (error instanceof GuardFailedError && error.guard === "revision") return null;
+    if (error instanceof GuardFailedError && error.guard === "revision")
+      return null;
     throw error;
   }
   return change.expectedRevision + 1;

@@ -95,8 +95,8 @@ jq -r '"\(.repository)@\(.digest)"' release.json
      and enable **Read secrets** on the queue's agent token. Choose
      **Use remote URL** when creating the pipeline and enter
      `git@github.com:OWNER/REPO.git`.
-   [Buildkite checkout credentials](https://buildkite.com/docs/agent/self-hosted/code-access) ·
-   [GitHub deploy keys](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys#deploy-keys)
+     [Buildkite checkout credentials](https://buildkite.com/docs/agent/self-hosted/code-access) ·
+     [GitHub deploy keys](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys#deploy-keys)
 4. In your pilot repository, commit [the smoke example](../examples/smoke/.buildkite/pipeline.yml) at `.buildkite/pipeline.yml` in the repository root. Create a Buildkite pipeline for the repository in the same cluster as the queue. Use the YAML steps editor to configure its initial step. [Define pipeline steps](https://buildkite.com/docs/pipelines/configure/defining-steps)
 
 ```yaml
@@ -167,6 +167,7 @@ returns the configured `git@github.com:OWNER/REPO.git` URL.
    ```
 
    `pilot-runner=one` routes a job to this runner during the two-app test. The runner adds the `bunny-app-id`, `bunny-pod-id`, `bunny-region`, and `runner-release` tags. Set the queue only with `BUILDKITE_AGENT_QUEUE`. Leave `queue` and the four runner-managed keys out of custom tags. [Bunny app metadata](https://bunny.net/docs/magic-containers/app-metadata)
+
 3. Deploy, then check **Regions and Scaling** and set both the minimum and maximum replicas to **1** for this single-runner manual pilot. When scaling beyond one runner, see [planning apps, containers, and replicas](#planning-apps-containers-and-replicas) instead of creating one Bunny app per runner. [Autoscaling settings](https://bunny.net/docs/magic-containers/autoscaling)
 4. In the Buildkite queue, confirm that `ci-linux-01` is connected on `ci-linux` and has the expected Bunny tags and `runner-release`. Compare the app and pod IDs with Bunny. If registration fails, check the Bunny container logs, the queue key, and the token's queue access and **Run jobs** permission.
 
@@ -254,7 +255,7 @@ before you create the pool (visible in **Create pool**, **Runner setup**,
   the requested runner count does not divide evenly. For example, requesting
   **10 Standard runners** (`2 cores / 8 GB` each) on an `8 cores / 32 GB` pod
   packs **3 runners per pod** into **App 1** (`3 runners/pod × 3 replicas = 9
-  runners`) plus **App 2 (remainder)** (`1 runner/pod × 1 replica = 1 runner`).
+runners`) plus **App 2 (remainder)** (`1 runner/pod × 1 replica = 1 runner`).
 - **Pod-sized scale step and busy-sibling spin-down safety:** Containers inside
   one pod share a lifecycle and scale in unison. Scaling up adds whole pods up
   to the planned maximum, and scaling down removes a pod **only when every
@@ -278,14 +279,14 @@ Job code runs as the same user and can read or forge these reports, so the manag
 
 Start each build at the commit with the smoke pipeline. For optional scenarios, set `SMOKE_SCENARIO` under **New Build → Options → Environment Variables**. Keep the image version fixed across the checks. [Start a new build](https://buildkite.com/docs/pipelines/starting-a-new-build)
 
-| Check | What to observe |
-| --- | --- |
-| Checkout and artifact | Start with `SMOKE_SCENARIO` unset. Confirm a successful checkout of the private repository, an `x86_64` architecture check and Git version output. Download `smoke-output/runner.txt` from the job's **Artifacts** tab. Match its commit and agent name to the job and its pod ID to the agent's `bunny-pod-id` tag. |
-| Intentional failure | Start a build with `SMOKE_SCENARIO=failure`. Confirm the failure step reports exit status 23 and the build fails. |
-| Cancellation | Start a build with `SMOKE_SCENARIO=cancellation`. When the cancellation job prints `Ready to cancel`, cancel the build in Buildkite. Confirm the job is canceled, the agent stays or returns connected, and a fresh normal build runs successfully. |
-| Long job during a drain | Start a build with `SMOKE_SCENARIO=long`. The long job runs for three minutes and reports a heartbeat every 30 seconds. Use the agent and pod in its log to identify the runner and pause that agent while the job is still running, as described below. Confirm the same job succeeds and download `smoke-output/long-runner.txt` from its **Artifacts** tab. Match the commit, agent and pod in the artifact to the same job and runner. |
-| Restart | Record the Buildkite agent ID and its `bunny-pod-id` tag. Drain the agent using the maintenance procedure below, then restart the Bunny app. Confirm a connected agent with the same exact name and a new ID on the queue. Match its new `bunny-pod-id` tag to the running Bunny pod. Re-run the checkout and artifact job with the same pinned image. Confirm the job used the new agent ID with the [job lookup below](#verify-the-smoke-jobs-agent). |
-| Two named runners | On an account that allows at least two apps, deploy a second app with the same digest and queue, `BUILDKITE_AGENT_NAME=ci-linux-02` and `BUILDKITE_AGENT_TAGS=pilot-runner=two`. Start a build with `SMOKE_SCENARIO=parallel`. Verify both labeled jobs ran, check their execution times overlap, and compare their logs with the expected agent names and each agent's Bunny app and pod tags. |
+| Check                   | What to observe                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Checkout and artifact   | Start with `SMOKE_SCENARIO` unset. Confirm a successful checkout of the private repository, an `x86_64` architecture check and Git version output. Download `smoke-output/runner.txt` from the job's **Artifacts** tab. Match its commit and agent name to the job and its pod ID to the agent's `bunny-pod-id` tag.                                                                                                                                    |
+| Intentional failure     | Start a build with `SMOKE_SCENARIO=failure`. Confirm the failure step reports exit status 23 and the build fails.                                                                                                                                                                                                                                                                                                                                       |
+| Cancellation            | Start a build with `SMOKE_SCENARIO=cancellation`. When the cancellation job prints `Ready to cancel`, cancel the build in Buildkite. Confirm the job is canceled, the agent stays or returns connected, and a fresh normal build runs successfully.                                                                                                                                                                                                     |
+| Long job during a drain | Start a build with `SMOKE_SCENARIO=long`. The long job runs for three minutes and reports a heartbeat every 30 seconds. Use the agent and pod in its log to identify the runner and pause that agent while the job is still running, as described below. Confirm the same job succeeds and download `smoke-output/long-runner.txt` from its **Artifacts** tab. Match the commit, agent and pod in the artifact to the same job and runner.              |
+| Restart                 | Record the Buildkite agent ID and its `bunny-pod-id` tag. Drain the agent using the maintenance procedure below, then restart the Bunny app. Confirm a connected agent with the same exact name and a new ID on the queue. Match its new `bunny-pod-id` tag to the running Bunny pod. Re-run the checkout and artifact job with the same pinned image. Confirm the job used the new agent ID with the [job lookup below](#verify-the-smoke-jobs-agent). |
+| Two named runners       | On an account that allows at least two apps, deploy a second app with the same digest and queue, `BUILDKITE_AGENT_NAME=ci-linux-02` and `BUILDKITE_AGENT_TAGS=pilot-runner=two`. Start a build with `SMOKE_SCENARIO=parallel`. Verify both labeled jobs ran, check their execution times overlap, and compare their logs with the expected agent names and each agent's Bunny app and pod tags.                                                         |
 
 A lookup by the previous Buildkite agent ID may still show a `stopped` registration with the same name and old pod tag. Check that the registration is absent from the connected agents on the queue and receives no new jobs. The restart check can pass while the old record is still visible. [Buildkite agent lookup](https://buildkite.com/docs/apis/rest-api/agents#get-an-agent)
 
@@ -315,11 +316,11 @@ profile. On a manual runner set `BK_BUNNY_CHECKOUT` in the app environment.
 For a managed pool bake the setting into a derived runner image with its own
 version and digest. Existing pools continue to run their pinned image.
 
-| Profile | Use | Tradeoff |
-| --- | --- | --- |
-| `full` | Release, history and merge-base jobs | Fetches full history |
-| `shallow` | Jobs that only need recent source | Depth 50 can omit tags, old commits and merge bases |
-| `mirror` | Repeated trusted builds on one pod | Local Git objects consume ephemeral disk and disappear with the pod |
+| Profile   | Use                                  | Tradeoff                                                            |
+| --------- | ------------------------------------ | ------------------------------------------------------------------- |
+| `full`    | Release, history and merge-base jobs | Fetches full history                                                |
+| `shallow` | Jobs that only need recent source    | Depth 50 can omit tags, old commits and merge bases                 |
+| `mirror`  | Repeated trusted builds on one pod   | Local Git objects consume ephemeral disk and disappear with the pod |
 
 The `shallow` profile replaces `BUILDKITE_GIT_CLONE_FLAGS` with
 `-v --depth=50` and `BUILDKITE_GIT_FETCH_FLAGS` with `-v --prune --depth=50`.
@@ -334,14 +335,14 @@ isolate jobs or repositories. Keep unrelated trust domains on separate runners. 
 
 In managed deployments, each pool can select a runner image variant (`imageVariant`) in **Create pool**, **Pool settings → Image**, or **Runner setup** instead of installing large toolchains on every job. Existing pools with no variant set stay on their default runner image unchanged.
 
-| Variant (`imageVariant`) | Preinstalled toolchain | Best for |
-| --- | --- | --- |
-| `base` (default) | Standard Linux runner image | General shell scripts, Git checkouts, and lightweight CI jobs. |
-| `bun` | Base image with Bun | TypeScript, JavaScript, and Bun builds, tests, and web bundles. |
-| `rust` | Base image with Rust and Cargo | Rust crates, Cargo builds, Clippy checks, and workspace test suites. |
-| `node` | Base image with Node.js and npm | Node.js services, npm or pnpm builds, and frontend test suites. |
-| `lua` | Base image with Lua and LuaRocks | Lua scripts, embedded runtime libraries, and LuaRocks packages. |
-| `cpp` | Base image with C and C++ compilers and CMake | C and C++ builds with GCC or Clang, CMake, Make, and Ninja. |
+| Variant (`imageVariant`) | Preinstalled toolchain                        | Best for                                                             |
+| ------------------------ | --------------------------------------------- | -------------------------------------------------------------------- |
+| `base` (default)         | Standard Linux runner image                   | General shell scripts, Git checkouts, and lightweight CI jobs.       |
+| `bun`                    | Base image with Bun                           | TypeScript, JavaScript, and Bun builds, tests, and web bundles.      |
+| `rust`                   | Base image with Rust and Cargo                | Rust crates, Cargo builds, Clippy checks, and workspace test suites. |
+| `node`                   | Base image with Node.js and npm               | Node.js services, npm or pnpm builds, and frontend test suites.      |
+| `lua`                    | Base image with Lua and LuaRocks              | Lua scripts, embedded runtime libraries, and LuaRocks packages.      |
+| `cpp`                    | Base image with C and C++ compilers and CMake | C and C++ builds with GCC or Clang, CMake, Make, and Ninja.          |
 
 See [Choose a pool's runner image variant](managed-deployment.md#choose-a-pools-runner-image-variant) for API fields, tag conventions, and per-variant image overrides.
 

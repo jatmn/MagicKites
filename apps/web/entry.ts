@@ -17,7 +17,10 @@ function showStartupError() {
   target.hidden = false;
   target.dataset.tone = "error";
   target.setAttribute("role", "alert");
-  target.replaceChildren("Dashboard unavailable. Reload the page to retry. ", createReloadButton());
+  target.replaceChildren(
+    "Dashboard unavailable. Reload the page to retry. ",
+    createReloadButton(),
+  );
   if (!existing) {
     const container = document.getElementById("dashboard") ?? document.body;
     container?.replaceChildren(target);

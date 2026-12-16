@@ -76,109 +76,167 @@ function makeJob(overrides: Partial<BuildkiteLiveJob>): BuildkiteLiveJob {
   };
 }
 
-function makePoolSnapshot(overrides: Partial<PoolSnapshot> & { id: string; name: string; queue: string }): PoolSnapshot {
+function makePoolSnapshot(
+  overrides: Partial<PoolSnapshot> & {
+    id: string;
+    name: string;
+    queue: string;
+  },
+): PoolSnapshot {
   return {
     revision: 1,
     region: "DE",
     inFlight: 1,
     effectiveOperatingMaximum: 3,
     lastObservedAt: 1_700_000_600_000,
-    queueAgents: [{
-      id: agentAId,
-      name: "ci-01",
-      connection: "connected",
-      activity: "busy",
-      paused: false,
-      job: { id: runningJobId, label: "Unit tests", startedAt: 1_700_000_500_000, webUrl: null },
-      podId: "pod-1",
-      region: "DE",
-      managed: true,
-    }],
+    queueAgents: [
+      {
+        id: agentAId,
+        name: "ci-01",
+        connection: "connected",
+        activity: "busy",
+        paused: false,
+        job: {
+          id: runningJobId,
+          label: "Unit tests",
+          startedAt: 1_700_000_500_000,
+          webUrl: null,
+        },
+        podId: "pod-1",
+        region: "DE",
+        managed: true,
+      },
+    ],
     current: {
       agentsReadable: true,
-      runners: [{
-        id: "runner-1",
-        name: "ci-01",
-        state: "ready",
-        release: "0.2.0",
-        digest: null,
-        resourceLimits: { cpuMillis: 2_000, memoryMiB: 4_096 },
-        pods: [{
-          id: "pod-1",
-          region: "DE",
-          firstSeenAt: 1_700_000_000_000,
-          status: "running",
-          containers: [{ id: "c-1", name: "runner", ready: true, restarts: 0, exitCode: null }],
-          agent: {
-            id: agentAId,
-            name: "ci-01",
-            connection: "connected",
-            activity: "busy",
-            paused: false,
-            job: { id: runningJobId, label: "Unit tests", startedAt: 1_700_000_500_000, webUrl: null },
-          },
-          cpuCores: 1.2,
-          cpuLimitCores: 4,
-          ramBytes: 2 * 1024 ** 3,
-          ramLimitBytes: 8 * 1024 ** 3,
-          ephemeralBytes: 5 * 1024 ** 3,
-          ephemeralLimitBytes: 20 * 1024 ** 3,
-          egressBytesPerSecond: null,
-        }],
-      }],
+      runners: [
+        {
+          id: "runner-1",
+          name: "ci-01",
+          state: "ready",
+          release: "0.2.0",
+          digest: null,
+          resourceLimits: { cpuMillis: 2_000, memoryMiB: 4_096 },
+          pods: [
+            {
+              id: "pod-1",
+              region: "DE",
+              firstSeenAt: 1_700_000_000_000,
+              status: "running",
+              containers: [
+                {
+                  id: "c-1",
+                  name: "runner",
+                  ready: true,
+                  restarts: 0,
+                  exitCode: null,
+                },
+              ],
+              agent: {
+                id: agentAId,
+                name: "ci-01",
+                connection: "connected",
+                activity: "busy",
+                paused: false,
+                job: {
+                  id: runningJobId,
+                  label: "Unit tests",
+                  startedAt: 1_700_000_500_000,
+                  webUrl: null,
+                },
+              },
+              cpuCores: 1.2,
+              cpuLimitCores: 4,
+              ramBytes: 2 * 1024 ** 3,
+              ramLimitBytes: 8 * 1024 ** 3,
+              ephemeralBytes: 5 * 1024 ** 3,
+              ephemeralLimitBytes: 20 * 1024 ** 3,
+              egressBytesPerSecond: null,
+            },
+          ],
+        },
+      ],
     },
     ...overrides,
   };
 }
 
-async function createTestHarness(options: {
-  grants?: string;
-  userId?: number;
-  role?: "read-only" | "manager" | "admin";
-  writesEnabled?: boolean;
-  verified?: ReadonlySet<import("../../../packages/control/engine/engine.ts").PilotGate>;
-  pools?: PoolSnapshot[];
-  live?: BuildkiteLiveJobsSnapshot;
-  inPlaceReorder?: boolean;
-  requeueFail?: boolean;
-  listLiveJobs?: false | ((opts?: { signal?: AbortSignal }) => Promise<BuildkiteLiveJobsSnapshot>);
-  nowMs?: number;
-  thresholdSeconds?: number;
-} = {}) {
+async function createTestHarness(
+  options: {
+    grants?: string;
+    userId?: number;
+    role?: "read-only" | "manager" | "admin";
+    writesEnabled?: boolean;
+    verified?: ReadonlySet<
+      import("../../../packages/control/engine/engine.ts").PilotGate
+    >;
+    pools?: PoolSnapshot[];
+    live?: BuildkiteLiveJobsSnapshot;
+    inPlaceReorder?: boolean;
+    requeueFail?: boolean;
+    listLiveJobs?:
+      | false
+      | ((opts?: {
+          signal?: AbortSignal;
+        }) => Promise<BuildkiteLiveJobsSnapshot>);
+    nowMs?: number;
+    thresholdSeconds?: number;
+  } = {},
+) {
   const dir = mkdtempSync(join(tmpdir(), "jobs-route-"));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
-  const store = new SqliteControlStore(join(dir, "store.sqlite"), undefined, { synchronous: "OFF" });
+  const store = new SqliteControlStore(join(dir, "store.sqlite"), undefined, {
+    synchronous: "OFF",
+  });
   cleanup.push(() => store.close());
   const nowMs = options.nowMs ?? 1_700_000_600_000;
   const lease = store.claimLease("jobs-test", 60_000)!;
   store.applyMigrations(lease);
 
-  for (const [poolId, queueKey, prefix] of [["pool-a", "ci-linux", "ci-"], ["pool-b", "ci-gpu", "gpu-"]] as const) {
+  for (const [poolId, queueKey, prefix] of [
+    ["pool-a", "ci-linux", "ci-"],
+    ["pool-b", "ci-gpu", "gpu-"],
+  ] as const) {
     await createPool(store, {
       poolId,
       orgSlug: "org",
       clusterId: "00000000-0000-4000-8000-000000000010",
-      queueId: poolId === "pool-a" ? "00000000-0000-4000-8000-000000000011" : "00000000-0000-4000-8000-000000000012",
+      queueId:
+        poolId === "pool-a"
+          ? "00000000-0000-4000-8000-000000000011"
+          : "00000000-0000-4000-8000-000000000012",
       queueKey,
       region: "DE",
       registryId: "1",
       namePattern: `${prefix}%02d`,
       encryptedAgentToken: new Uint8Array([1, 2, 3]),
       desiredVersion: "0.2.0",
-      image: { namespace: "jatmn", name: "runner", digest: `sha256:${"a".repeat(64)}` },
+      image: {
+        namespace: "jatmn",
+        name: "runner",
+        digest: `sha256:${"a".repeat(64)}`,
+      },
       adminCeiling: 3,
-      scalingJson: JSON.stringify({ mode: "queue", busyTarget: 2, poolIdleMinutes: 5, shutdownQuietMinutes: 10, runnerRefreshMinutes: null }),
+      scalingJson: JSON.stringify({
+        mode: "queue",
+        busyTarget: 2,
+        poolIdleMinutes: 5,
+        shutdownQuietMinutes: 10,
+        runnerRefreshMinutes: null,
+      }),
       actorId: "100",
       now: nowMs,
       namePrefix: prefix,
     });
   }
   // Seed one ready runner in pool-a so replace-runner & capacity checks work against real SQLite rows.
-  await store.runBatch([{
-    sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at)
+  await store.runBatch([
+    {
+      sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at)
       VALUES ('runner-1', 'pool-a', 1, 'ci-01', 'app-1', $digest, 'ready', 'seed-1', $at)`,
-    args: { $digest: `sha256:${"a".repeat(64)}`, $at: nowMs - 60_000 },
-  }]);
+      args: { $digest: `sha256:${"a".repeat(64)}`, $at: nowMs - 60_000 },
+    },
+  ]);
 
   let currentTime = nowMs;
   const liveSnapshot: BuildkiteLiveJobsSnapshot = options.live ?? {
@@ -194,11 +252,38 @@ async function createTestHarness(options: {
       }),
     ],
     waiting: [
-      makeJob({ id: waitingJob1Id, label: "Lint", priority: 10, queuedAt: nowMs - 400_000 }),
-      makeJob({ id: waitingJob2Id, label: "Build", priority: 5, queuedAt: nowMs - 200_000 }),
-      makeJob({ id: waitingJob3Id, label: "Deploy", priority: 0, queuedAt: nowMs - 60_000 }),
-      makeJob({ id: poolBJobId, label: "GPU train", queue: "ci-gpu", agentQueryRules: ["queue=ci-gpu"], queuedAt: nowMs - 30_000 }),
-      makeJob({ id: unmatchedJobId, label: "macOS build", queue: "ci-macos", agentQueryRules: ["queue=ci-macos"], queuedAt: nowMs - 50_000 }),
+      makeJob({
+        id: waitingJob1Id,
+        label: "Lint",
+        priority: 10,
+        queuedAt: nowMs - 400_000,
+      }),
+      makeJob({
+        id: waitingJob2Id,
+        label: "Build",
+        priority: 5,
+        queuedAt: nowMs - 200_000,
+      }),
+      makeJob({
+        id: waitingJob3Id,
+        label: "Deploy",
+        priority: 0,
+        queuedAt: nowMs - 60_000,
+      }),
+      makeJob({
+        id: poolBJobId,
+        label: "GPU train",
+        queue: "ci-gpu",
+        agentQueryRules: ["queue=ci-gpu"],
+        queuedAt: nowMs - 30_000,
+      }),
+      makeJob({
+        id: unmatchedJobId,
+        label: "macOS build",
+        queue: "ci-macos",
+        agentQueryRules: ["queue=ci-macos"],
+        queuedAt: nowMs - 50_000,
+      }),
     ],
     recentFailed: [
       makeJob({
@@ -235,13 +320,26 @@ async function createTestHarness(options: {
   ];
 
   const calls = {
-    canceled: [] as Array<{ pipelineSlug: string; buildNumber: number; jobId: string }>,
+    canceled: [] as Array<{
+      pipelineSlug: string;
+      buildNumber: number;
+      jobId: string;
+    }>,
     pausedAgents: [] as string[],
-    pauseRequests: [] as Array<{ agentId: string; note: string; timeoutInMinutes?: number }>,
+    pauseRequests: [] as Array<{
+      agentId: string;
+      note: string;
+      timeoutInMinutes?: number;
+    }>,
     resumedAgents: [] as string[],
     reprioritized: [] as BuildkiteReprioritizeRequest[],
     retried: [] as BuildkiteRetryRequest[],
-    retriedBuilds: [] as Array<{ pipelineSlug: string; buildNumber: number; jobIds: readonly string[]; highPriority?: boolean }>,
+    retriedBuilds: [] as Array<{
+      pipelineSlug: string;
+      buildNumber: number;
+      jobIds: readonly string[];
+      highPriority?: boolean;
+    }>,
     submittedCount: 0,
     changedCount: 0,
   };
@@ -249,7 +347,9 @@ async function createTestHarness(options: {
   let inPlaceReorder = options.inPlaceReorder ?? true;
   let requeueFail = options.requeueFail ?? false;
 
-  const grants = new GitHubGrants(options.grants ?? "100:admin:*,200:manager:pool-a,300:read-only:*");
+  const grants = new GitHubGrants(
+    options.grants ?? "100:admin:*,200:manager:pool-a,300:read-only:*",
+  );
   const route = createJobsRoutes({
     readPrincipal: async (request) => {
       const userIdHeader = request.headers.get("X-Test-User");
@@ -257,7 +357,7 @@ async function createTestHarness(options: {
       if (uid === 0) return null;
       const csrf = request.headers.get("X-CSRF-Token");
       if (request.method !== "GET" && csrf !== "valid-csrf") return null;
-      const role = grants.roleFor(uid) ?? (options.role ?? "admin");
+      const role = grants.roleFor(uid) ?? options.role ?? "admin";
       return { githubUserId: uid, login: `user-${uid}`, role };
     },
     grants,
@@ -327,7 +427,12 @@ async function createTestHarness(options: {
           status: "reprioritized",
           priority: req.priority,
           fallbackUsed: !inPlaceReorder,
-          ...(!inPlaceReorder ? { newJobId: requeuedJobId, newJobUrl: `https://buildkite.com/org/app/builds/12#${requeuedJobId}` } : {}),
+          ...(!inPlaceReorder
+            ? {
+                newJobId: requeuedJobId,
+                newJobUrl: `https://buildkite.com/org/app/builds/12#${requeuedJobId}`,
+              }
+            : {}),
         };
       },
       retryJob: async (req): Promise<BuildkiteRetryResult> => {
@@ -342,7 +447,9 @@ async function createTestHarness(options: {
           highPriority: Boolean(req.highPriority),
         };
       },
-      retryFailedJobsInBuild: async (req): Promise<BuildkiteRetryBuildResult> => {
+      retryFailedJobsInBuild: async (
+        req,
+      ): Promise<BuildkiteRetryBuildResult> => {
         calls.retriedBuilds.push(req);
         return {
           pipelineSlug: req.pipelineSlug,
@@ -365,25 +472,38 @@ async function createTestHarness(options: {
     verified: options.verified ?? new Set(pilotGates),
     oldestWaitAlertThresholdSeconds: options.thresholdSeconds ?? 300,
     now: () => currentTime,
-    onSubmitted: () => { calls.submittedCount++; },
-    onChanged: () => { calls.changedCount++; },
+    onSubmitted: () => {
+      calls.submittedCount++;
+    },
+    onChanged: () => {
+      calls.changedCount++;
+    },
   });
 
-  const post = (path: string, body: unknown, userId = 100, csrf = "valid-csrf") =>
-    route(new Request(`https://ci.example.test${path}`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Test-User": String(userId),
-        ...(csrf ? { "X-CSRF-Token": csrf } : {}),
-      },
-      body: JSON.stringify(body),
-    }));
+  const post = (
+    path: string,
+    body: unknown,
+    userId = 100,
+    csrf = "valid-csrf",
+  ) =>
+    route(
+      new Request(`https://ci.example.test${path}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Test-User": String(userId),
+          ...(csrf ? { "X-CSRF-Token": csrf } : {}),
+        },
+        body: JSON.stringify(body),
+      }),
+    );
 
   const get = (path: string, userId = 100) =>
-    route(new Request(`https://ci.example.test${path}`, {
-      headers: { "X-Test-User": String(userId) },
-    }));
+    route(
+      new Request(`https://ci.example.test${path}`, {
+        headers: { "X-Test-User": String(userId) },
+      }),
+    );
 
   return {
     store,
@@ -394,25 +514,73 @@ async function createTestHarness(options: {
     calls,
     get,
     post,
-    setInPlaceReorder: (v: boolean) => { inPlaceReorder = v; },
-    setRequeueFail: (v: boolean) => { requeueFail = v; },
-    advance: (ms: number) => { currentTime += ms; },
+    setInPlaceReorder: (v: boolean) => {
+      inPlaceReorder = v;
+    },
+    setRequeueFail: (v: boolean) => {
+      requeueFail = v;
+    },
+    advance: (ms: number) => {
+      currentTime += ms;
+    },
   };
 }
 
 test("classifyWaitingReason maps all 6 plain-language waiting reasons deterministically", () => {
-  expect(classifyWaitingReason({ hasMatchingPool: false, intakePaused: false, overBudget: false, startingRunner: false, atMaximum: false }))
-    .toBe("No pool matches this job's tags");
-  expect(classifyWaitingReason({ hasMatchingPool: true, intakePaused: true, overBudget: true, startingRunner: true, atMaximum: true }))
-    .toBe("Pool intake paused");
-  expect(classifyWaitingReason({ hasMatchingPool: true, intakePaused: false, overBudget: true, startingRunner: true, atMaximum: true }))
-    .toBe("Over budget");
-  expect(classifyWaitingReason({ hasMatchingPool: true, intakePaused: false, overBudget: false, startingRunner: true, atMaximum: true }))
-    .toBe("Starting a runner");
-  expect(classifyWaitingReason({ hasMatchingPool: true, intakePaused: false, overBudget: false, startingRunner: false, atMaximum: true }))
-    .toBe("Pool at its maximum runners");
-  expect(classifyWaitingReason({ hasMatchingPool: true, intakePaused: false, overBudget: false, startingRunner: false, atMaximum: false }))
-    .toBe("All runners busy");
+  expect(
+    classifyWaitingReason({
+      hasMatchingPool: false,
+      intakePaused: false,
+      overBudget: false,
+      startingRunner: false,
+      atMaximum: false,
+    }),
+  ).toBe("No pool matches this job's tags");
+  expect(
+    classifyWaitingReason({
+      hasMatchingPool: true,
+      intakePaused: true,
+      overBudget: true,
+      startingRunner: true,
+      atMaximum: true,
+    }),
+  ).toBe("Pool intake paused");
+  expect(
+    classifyWaitingReason({
+      hasMatchingPool: true,
+      intakePaused: false,
+      overBudget: true,
+      startingRunner: true,
+      atMaximum: true,
+    }),
+  ).toBe("Over budget");
+  expect(
+    classifyWaitingReason({
+      hasMatchingPool: true,
+      intakePaused: false,
+      overBudget: false,
+      startingRunner: true,
+      atMaximum: true,
+    }),
+  ).toBe("Starting a runner");
+  expect(
+    classifyWaitingReason({
+      hasMatchingPool: true,
+      intakePaused: false,
+      overBudget: false,
+      startingRunner: false,
+      atMaximum: true,
+    }),
+  ).toBe("Pool at its maximum runners");
+  expect(
+    classifyWaitingReason({
+      hasMatchingPool: true,
+      intakePaused: false,
+      overBudget: false,
+      startingRunner: false,
+      atMaximum: false,
+    }),
+  ).toBe("All runners busy");
 });
 
 test("computeReorderTarget computes priorities and positions for up, down, and top", () => {
@@ -421,18 +589,43 @@ test("computeReorderTarget computes priorities and positions for up, down, and t
     { id: "b", priority: 5, queuedAt: 200 },
     { id: "c", priority: 0, queuedAt: 300 },
   ];
-  expect(computeReorderTarget(queue, "c", "up")).toEqual({ oldPosition: 3, newPosition: 2, targetPriority: 6, moved: true });
-  expect(computeReorderTarget(queue, "c", "top")).toEqual({ oldPosition: 3, newPosition: 1, targetPriority: 11, moved: true });
-  expect(computeReorderTarget(queue, "a", "down")).toEqual({ oldPosition: 1, newPosition: 2, targetPriority: 4, moved: true });
-  expect(computeReorderTarget(queue, "a", "up")).toEqual({ oldPosition: 1, newPosition: 1, targetPriority: 10, moved: false });
-  expect(computeReorderTarget(queue, "c", "down")).toEqual({ oldPosition: 3, newPosition: 3, targetPriority: 0, moved: false });
+  expect(computeReorderTarget(queue, "c", "up")).toEqual({
+    oldPosition: 3,
+    newPosition: 2,
+    targetPriority: 6,
+    moved: true,
+  });
+  expect(computeReorderTarget(queue, "c", "top")).toEqual({
+    oldPosition: 3,
+    newPosition: 1,
+    targetPriority: 11,
+    moved: true,
+  });
+  expect(computeReorderTarget(queue, "a", "down")).toEqual({
+    oldPosition: 1,
+    newPosition: 2,
+    targetPriority: 4,
+    moved: true,
+  });
+  expect(computeReorderTarget(queue, "a", "up")).toEqual({
+    oldPosition: 1,
+    newPosition: 1,
+    targetPriority: 10,
+    moved: false,
+  });
+  expect(computeReorderTarget(queue, "c", "down")).toEqual({
+    oldPosition: 3,
+    newPosition: 3,
+    targetPriority: 0,
+    moved: false,
+  });
 });
 
 test("jobs identifies when a fleet-only fallback cannot report queue depth", async () => {
   const h = await createTestHarness({ listLiveJobs: false });
-  const result = await (await h.get("/v1/jobs", 200)).json() as JobsSnapshot;
+  const result = (await (await h.get("/v1/jobs", 200)).json()) as JobsSnapshot;
   expect(result.queueReadable).toBe(false);
-  expect(result.pools.map(pool => pool.poolId)).toEqual(["pool-a"]);
+  expect(result.pools.map((pool) => pool.poolId)).toEqual(["pool-a"]);
 });
 
 test("GET /v1/jobs returns live running, waiting with reasons, recent failed, runner usage, and enforces grant scoping", async () => {
@@ -441,7 +634,7 @@ test("GET /v1/jobs returns live running, waiting with reasons, recent failed, ru
   // All-pool admin sees both pools and the unmatched job.
   const adminRes = await h.get("/v1/jobs", 100);
   expect(adminRes.status).toBe(200);
-  const adminBody = await adminRes.json() as JobsSnapshot;
+  const adminBody = (await adminRes.json()) as JobsSnapshot;
   expect(adminBody.queueReadable).toBe(true);
   expect(adminBody.running).toHaveLength(1);
   expect(adminBody.running[0]).toMatchObject({
@@ -481,72 +674,165 @@ test("GET /v1/jobs returns live running, waiting with reasons, recent failed, ru
   // Pool-scoped manager (pool-a only) NEVER sees pool-b or unmatched jobs.
   const scopedRes = await h.get("/v1/jobs", 200);
   expect(scopedRes.status).toBe(200);
-  const scopedBody = await scopedRes.json() as JobsSnapshot;
+  const scopedBody = (await scopedRes.json()) as JobsSnapshot;
   expect(scopedBody.pools.map((p) => p.poolId)).toEqual(["pool-a"]);
   expect(scopedBody.waiting.every((j) => j.poolId === "pool-a")).toBe(true);
-  expect(scopedBody.waiting.some((j) => j.id === poolBJobId || j.id === unmatchedJobId)).toBe(false);
+  expect(
+    scopedBody.waiting.some(
+      (j) => j.id === poolBJobId || j.id === unmatchedJobId,
+    ),
+  ).toBe(false);
 
   // Querying an unauthorized pool returns 404.
   expect((await h.get("/v1/jobs?pool=pool-b", 200)).status).toBe(404);
 
   // Over-budget pool reports "Over budget".
-  await h.store.runBatch([{
-    sql: `INSERT INTO budget_state (scope_kind, scope_id, hold_json, hold_generation, evaluated_at, version)
+  await h.store.runBatch([
+    {
+      sql: `INSERT INTO budget_state (scope_kind, scope_id, hold_json, hold_generation, evaluated_at, version)
       VALUES ('pool', 'pool-a', $hold, 1, $at, 1)`,
-    args: { $hold: JSON.stringify({ mode: "pause-starts", latchedAtMs: 1_700_000_000_000 }), $at: 1_700_000_600_000 },
-  }]);
+      args: {
+        $hold: JSON.stringify({
+          mode: "pause-starts",
+          latchedAtMs: 1_700_000_000_000,
+        }),
+        $at: 1_700_000_600_000,
+      },
+    },
+  ]);
   h.route.invalidateCache();
-  const budgetBody = await (await h.get("/v1/jobs?pool=pool-a", 100)).json() as JobsSnapshot;
+  const budgetBody = (await (
+    await h.get("/v1/jobs?pool=pool-a", 100)
+  ).json()) as JobsSnapshot;
   expect(budgetBody.waiting[0]?.waitingReason).toBe("Over budget");
 });
 
 test("enforces CSRF and read-only / pool-grant restrictions on all job action routes", async () => {
   const h = await createTestHarness();
   // Missing CSRF rejected with 401.
-  expect((await h.post("/v1/jobs/cancel", { jobId: runningJobId, pipelineSlug: "app", buildNumber: 12, poolId: "pool-a" }, 100, "")).status).toBe(401);
+  expect(
+    (
+      await h.post(
+        "/v1/jobs/cancel",
+        {
+          jobId: runningJobId,
+          pipelineSlug: "app",
+          buildNumber: 12,
+          poolId: "pool-a",
+        },
+        100,
+        "",
+      )
+    ).status,
+  ).toBe(401);
   // Read-only user gets 403 on mutations.
-  expect((await h.post("/v1/jobs/cancel", { jobId: runningJobId, pipelineSlug: "app", buildNumber: 12, poolId: "pool-a" }, 300)).status).toBe(403);
-  expect((await h.post("/v1/jobs/start-runner", { poolId: "pool-a" }, 300)).status).toBe(403);
-  expect((await h.post("/v1/jobs/intake", { poolId: "pool-a", paused: true }, 300)).status).toBe(403);
+  expect(
+    (
+      await h.post(
+        "/v1/jobs/cancel",
+        {
+          jobId: runningJobId,
+          pipelineSlug: "app",
+          buildNumber: 12,
+          poolId: "pool-a",
+        },
+        300,
+      )
+    ).status,
+  ).toBe(403);
+  expect(
+    (await h.post("/v1/jobs/start-runner", { poolId: "pool-a" }, 300)).status,
+  ).toBe(403);
+  expect(
+    (await h.post("/v1/jobs/intake", { poolId: "pool-a", paused: true }, 300))
+      .status,
+  ).toBe(403);
   // Pool-a manager cannot mutate pool-b (404).
-  expect((await h.post("/v1/jobs/start-runner", { poolId: "pool-b" }, 200)).status).toBe(404);
+  expect(
+    (await h.post("/v1/jobs/start-runner", { poolId: "pool-b" }, 200)).status,
+  ).toBe(404);
 });
 
 test("cancel, cancel-and-replace, start-runner, and intake pause/resume execute and write audit logs", async () => {
   const h = await createTestHarness();
 
   // 1. Cancel waiting job
-  const cancelRes = await h.post("/v1/jobs/cancel", {
-    jobId: waitingJob2Id, pipelineSlug: "app", buildNumber: 12, poolId: "pool-a", label: "Build",
-  }, 200);
+  const cancelRes = await h.post(
+    "/v1/jobs/cancel",
+    {
+      jobId: waitingJob2Id,
+      pipelineSlug: "app",
+      buildNumber: 12,
+      poolId: "pool-a",
+      label: "Build",
+    },
+    200,
+  );
   expect(cancelRes.status).toBe(200);
-  expect(h.calls.canceled).toContainEqual({ pipelineSlug: "app", buildNumber: 12, jobId: waitingJob2Id });
+  expect(h.calls.canceled).toContainEqual({
+    pipelineSlug: "app",
+    buildNumber: 12,
+    jobId: waitingJob2Id,
+  });
 
   // 2. Cancel running job and replace runner
-  const replaceRes = await h.post("/v1/jobs/cancel-and-replace", {
-    jobId: runningJobId, pipelineSlug: "app", buildNumber: 12, poolId: "pool-a", runnerId: "runner-1", label: "Unit tests",
-  }, 200);
+  const replaceRes = await h.post(
+    "/v1/jobs/cancel-and-replace",
+    {
+      jobId: runningJobId,
+      pipelineSlug: "app",
+      buildNumber: 12,
+      poolId: "pool-a",
+      runnerId: "runner-1",
+      label: "Unit tests",
+    },
+    200,
+  );
   expect(replaceRes.status).toBe(202);
-  const replaceBody = await replaceRes.json() as { canceled: boolean; operationId: string };
+  const replaceBody = (await replaceRes.json()) as {
+    canceled: boolean;
+    operationId: string;
+  };
   expect(replaceBody.canceled).toBe(true);
   expect(replaceBody.operationId).toBeTruthy();
 
   // 3. Start a runner now on pool-b (below maximum 3 -> scales from 0 occupied to 1)
-  const startRes = await h.post("/v1/jobs/start-runner", { poolId: "pool-b" }, 100);
+  const startRes = await h.post(
+    "/v1/jobs/start-runner",
+    { poolId: "pool-b" },
+    100,
+  );
   expect(startRes.status).toBe(202);
-  expect(await startRes.json()).toMatchObject({ poolId: "pool-b", targetRunners: 1 });
+  expect(await startRes.json()).toMatchObject({
+    poolId: "pool-b",
+    targetRunners: 1,
+  });
 
   // 4. Pause and resume pool intake
-  const pauseRes = await h.post("/v1/jobs/intake", { poolId: "pool-a", paused: true }, 200);
+  const pauseRes = await h.post(
+    "/v1/jobs/intake",
+    { poolId: "pool-a", paused: true },
+    200,
+  );
   expect(pauseRes.status).toBe(200);
-  expect(await pauseRes.json()).toMatchObject({ poolId: "pool-a", intakePaused: true, affectedAgents: [agentAId] });
+  expect(await pauseRes.json()).toMatchObject({
+    poolId: "pool-a",
+    intakePaused: true,
+    affectedAgents: [agentAId],
+  });
   expect(h.calls.pausedAgents).toEqual([agentAId]);
 
-  const pausedSnapshot = await (await h.get("/v1/jobs?pool=pool-a", 200)).json() as JobsSnapshot;
+  const pausedSnapshot = (await (
+    await h.get("/v1/jobs?pool=pool-a", 200)
+  ).json()) as JobsSnapshot;
   expect(pausedSnapshot.pools[0]?.intakePaused).toBe(true);
   expect(pausedSnapshot.waiting[0]?.waitingReason).toBe("Pool intake paused");
 
-  const resumeRes = await h.post("/v1/jobs/intake", { poolId: "pool-a", paused: false }, 200);
+  const resumeRes = await h.post(
+    "/v1/jobs/intake",
+    { poolId: "pool-a", paused: false },
+    200,
+  );
   expect(resumeRes.status).toBe(200);
   expect(h.calls.resumedAgents).toEqual([agentAId]);
 
@@ -562,19 +848,41 @@ test("reorder supports up/down/top in place and cancel-and-requeue fallback with
   const h = await createTestHarness({ inPlaceReorder: true });
 
   // In-place move-up
-  const upRes = await h.post("/v1/jobs/reorder", {
-    jobId: waitingJob3Id, pipelineSlug: "app", buildNumber: 12, poolId: "pool-a", direction: "up",
-  }, 200);
+  const upRes = await h.post(
+    "/v1/jobs/reorder",
+    {
+      jobId: waitingJob3Id,
+      pipelineSlug: "app",
+      buildNumber: 12,
+      poolId: "pool-a",
+      direction: "up",
+    },
+    200,
+  );
   expect(upRes.status).toBe(200);
   expect(await upRes.json()).toEqual({
-    moved: true, oldPosition: 3, newPosition: 2, priority: 6, fallbackUsed: false, newJobId: null, newJobUrl: null,
+    moved: true,
+    oldPosition: 3,
+    newPosition: 2,
+    priority: 6,
+    fallbackUsed: false,
+    newJobId: null,
+    newJobUrl: null,
   });
 
   // Switch provider to reject in-place reprioritization
   h.setInPlaceReorder(false);
-  const needsConfirmRes = await h.post("/v1/jobs/reorder", {
-    jobId: waitingJob3Id, pipelineSlug: "app", buildNumber: 12, poolId: "pool-a", direction: "top",
-  }, 200);
+  const needsConfirmRes = await h.post(
+    "/v1/jobs/reorder",
+    {
+      jobId: waitingJob3Id,
+      pipelineSlug: "app",
+      buildNumber: 12,
+      poolId: "pool-a",
+      direction: "top",
+    },
+    200,
+  );
   expect(needsConfirmRes.status).toBe(409);
   expect(await needsConfirmRes.json()).toMatchObject({
     error: "reprioritize-requires-requeue",
@@ -585,12 +893,26 @@ test("reorder supports up/down/top in place and cancel-and-requeue fallback with
   });
 
   // Confirmed fallback executes cancel + requeue and logs old/new positions
-  const fallbackRes = await h.post("/v1/jobs/reorder", {
-    jobId: waitingJob3Id, pipelineSlug: "app", buildNumber: 12, poolId: "pool-a", direction: "top", allowFallback: true,
-  }, 200);
+  const fallbackRes = await h.post(
+    "/v1/jobs/reorder",
+    {
+      jobId: waitingJob3Id,
+      pipelineSlug: "app",
+      buildNumber: 12,
+      poolId: "pool-a",
+      direction: "top",
+      allowFallback: true,
+    },
+    200,
+  );
   expect(fallbackRes.status).toBe(200);
   expect(await fallbackRes.json()).toMatchObject({
-    moved: true, oldPosition: 3, newPosition: 1, priority: 11, fallbackUsed: true, newJobId: requeuedJobId,
+    moved: true,
+    oldPosition: 3,
+    newPosition: 1,
+    priority: 11,
+    fallbackUsed: true,
+    newJobId: requeuedJobId,
   });
 
   const activity = await readActivity(h.store, ["pool-a"]);
@@ -606,9 +928,17 @@ test("reorder supports up/down/top in place and cancel-and-requeue fallback with
 test("retry and retry-build support normal and high priority retries and record audit entries", async () => {
   const h = await createTestHarness();
 
-  const retrySingle = await h.post("/v1/jobs/retry", {
-    jobId: failedJob1Id, pipelineSlug: "app", buildNumber: 11, poolId: "pool-a", highPriority: true,
-  }, 200);
+  const retrySingle = await h.post(
+    "/v1/jobs/retry",
+    {
+      jobId: failedJob1Id,
+      pipelineSlug: "app",
+      buildNumber: 11,
+      poolId: "pool-a",
+      highPriority: true,
+    },
+    200,
+  );
   expect(retrySingle.status).toBe(200);
   expect(await retrySingle.json()).toMatchObject({
     retried: {
@@ -619,12 +949,22 @@ test("retry and retry-build support normal and high priority retries and record 
     },
   });
 
-  const retryAll = await h.post("/v1/jobs/retry-build", {
-    pipelineSlug: "app", buildNumber: 11, poolId: "pool-a", highPriority: false,
-  }, 200);
+  const retryAll = await h.post(
+    "/v1/jobs/retry-build",
+    {
+      pipelineSlug: "app",
+      buildNumber: 11,
+      poolId: "pool-a",
+      highPriority: false,
+    },
+    200,
+  );
   expect(retryAll.status).toBe(200);
-  const retryAllBody = await retryAll.json() as BuildkiteRetryBuildResult;
-  expect(retryAllBody.retried.map((r) => r.originalJobId)).toEqual([failedJob1Id, failedJob2Id]);
+  const retryAllBody = (await retryAll.json()) as BuildkiteRetryBuildResult;
+  expect(retryAllBody.retried.map((r) => r.originalJobId)).toEqual([
+    failedJob1Id,
+    failedJob2Id,
+  ]);
 
   const activity = await readActivity(h.store, ["pool-a"]);
   expect(activity.some((e) => e.action === "retry-job")).toBe(true);
@@ -636,7 +976,13 @@ test("oldest-wait threshold surfaces a queue-wait-high alert in computeAlerts", 
   const summaries = await h.route.readQueueSummaries({ allPools: true });
   const alerts = computeAlerts({
     pools: h.pools,
-    facts: { heartbeatAt: 1_700_000_590_000, overdue: [], registration: [], quotaHold: false, databaseBytes: 1000 },
+    facts: {
+      heartbeatAt: 1_700_000_590_000,
+      overdue: [],
+      registration: [],
+      quotaHold: false,
+      databaseBytes: 1000,
+    },
     budgets: [],
     queueSummaries: summaries,
     now: 1_700_000_600_000,
@@ -656,12 +1002,20 @@ test("oldest-wait threshold surfaces a queue-wait-high alert in computeAlerts", 
   const laterSummaries = await h.route.readQueueSummaries({ allPools: true });
   const laterAlerts = computeAlerts({
     pools: h.pools,
-    facts: { heartbeatAt: 1_700_000_710_000, overdue: [], registration: [], quotaHold: false, databaseBytes: 1000 },
+    facts: {
+      heartbeatAt: 1_700_000_710_000,
+      overdue: [],
+      registration: [],
+      quotaHold: false,
+      databaseBytes: 1000,
+    },
     budgets: [],
     queueSummaries: laterSummaries,
     now: 1_700_000_720_000,
   });
-  expect(laterAlerts.find((a) => a.kind === "queue-wait-high")?.eventFingerprint).toBe("queue-wait:pool-a:300");
+  expect(
+    laterAlerts.find((a) => a.kind === "queue-wait-high")?.eventFingerprint,
+  ).toBe("queue-wait:pool-a:300");
 });
 
 test("rejects cross-pool spoofed poolId with 404 across cancel, cancel-and-replace, reorder, retry, and retry-build", async () => {
@@ -680,99 +1034,259 @@ test("rejects cross-pool spoofed poolId with 404 across cancel, cancel-and-repla
         queue: "ci-gpu",
         inFlight: 1,
         effectiveOperatingMaximum: 2,
-        queueAgents: [{
-          id: agentBId,
-          name: "gpu-01",
-          connection: "connected",
-          activity: "busy",
-          paused: false,
-          job: { id: poolBRunningId, label: "GPU run", startedAt: nowMs - 60_000, webUrl: null },
-          podId: "pod-b1",
-          region: "DE",
-          managed: true,
-        }],
+        queueAgents: [
+          {
+            id: agentBId,
+            name: "gpu-01",
+            connection: "connected",
+            activity: "busy",
+            paused: false,
+            job: {
+              id: poolBRunningId,
+              label: "GPU run",
+              startedAt: nowMs - 60_000,
+              webUrl: null,
+            },
+            podId: "pod-b1",
+            region: "DE",
+            managed: true,
+          },
+        ],
         current: {
           agentsReadable: true,
-          runners: [{
-            id: "runner-b1",
-            name: "gpu-01",
-            state: "ready",
-            release: "0.2.0",
-            digest: null,
-            pods: [{
-              id: "pod-b1",
-              region: "DE",
-              firstSeenAt: nowMs - 100_000,
-              status: "running",
-              containers: [{ id: "cb-1", name: "runner", ready: true, restarts: 0, exitCode: null }],
-              agent: {
-                id: agentBId,
-                name: "gpu-01",
-                connection: "connected",
-                activity: "busy",
-                paused: false,
-                job: { id: poolBRunningId, label: "GPU run", startedAt: nowMs - 60_000, webUrl: null },
-              },
-              cpuCores: 1, cpuLimitCores: 4, ramBytes: 1024 ** 3, ramLimitBytes: 8 * 1024 ** 3,
-              ephemeralBytes: null, ephemeralLimitBytes: null, egressBytesPerSecond: null,
-            }],
-          }],
+          runners: [
+            {
+              id: "runner-b1",
+              name: "gpu-01",
+              state: "ready",
+              release: "0.2.0",
+              digest: null,
+              pods: [
+                {
+                  id: "pod-b1",
+                  region: "DE",
+                  firstSeenAt: nowMs - 100_000,
+                  status: "running",
+                  containers: [
+                    {
+                      id: "cb-1",
+                      name: "runner",
+                      ready: true,
+                      restarts: 0,
+                      exitCode: null,
+                    },
+                  ],
+                  agent: {
+                    id: agentBId,
+                    name: "gpu-01",
+                    connection: "connected",
+                    activity: "busy",
+                    paused: false,
+                    job: {
+                      id: poolBRunningId,
+                      label: "GPU run",
+                      startedAt: nowMs - 60_000,
+                      webUrl: null,
+                    },
+                  },
+                  cpuCores: 1,
+                  cpuLimitCores: 4,
+                  ramBytes: 1024 ** 3,
+                  ramLimitBytes: 8 * 1024 ** 3,
+                  ephemeralBytes: null,
+                  ephemeralLimitBytes: null,
+                  egressBytesPerSecond: null,
+                },
+              ],
+            },
+          ],
         },
       }),
     ],
     live: {
       running: [
-        makeJob({ id: runningJobId, label: "Unit tests", state: "running", agentId: agentAId, agentName: "ci-01", startedAt: nowMs - 90_000 }),
-        makeJob({ id: poolBRunningId, label: "GPU run", state: "running", queue: "ci-gpu", agentQueryRules: ["queue=ci-gpu"], agentId: agentBId, agentName: "gpu-01", startedAt: nowMs - 60_000 }),
+        makeJob({
+          id: runningJobId,
+          label: "Unit tests",
+          state: "running",
+          agentId: agentAId,
+          agentName: "ci-01",
+          startedAt: nowMs - 90_000,
+        }),
+        makeJob({
+          id: poolBRunningId,
+          label: "GPU run",
+          state: "running",
+          queue: "ci-gpu",
+          agentQueryRules: ["queue=ci-gpu"],
+          agentId: agentBId,
+          agentName: "gpu-01",
+          startedAt: nowMs - 60_000,
+        }),
       ],
       waiting: [
-        makeJob({ id: waitingJob1Id, label: "Lint", priority: 10, queuedAt: nowMs - 400_000 }),
-        makeJob({ id: poolBJobId, label: "GPU train", queue: "ci-gpu", agentQueryRules: ["queue=ci-gpu"], queuedAt: nowMs - 30_000 }),
-        makeJob({ id: unmatchedJobId, label: "macOS build", queue: "ci-macos", agentQueryRules: ["queue=ci-macos"], queuedAt: nowMs - 50_000 }),
+        makeJob({
+          id: waitingJob1Id,
+          label: "Lint",
+          priority: 10,
+          queuedAt: nowMs - 400_000,
+        }),
+        makeJob({
+          id: poolBJobId,
+          label: "GPU train",
+          queue: "ci-gpu",
+          agentQueryRules: ["queue=ci-gpu"],
+          queuedAt: nowMs - 30_000,
+        }),
+        makeJob({
+          id: unmatchedJobId,
+          label: "macOS build",
+          queue: "ci-macos",
+          agentQueryRules: ["queue=ci-macos"],
+          queuedAt: nowMs - 50_000,
+        }),
       ],
       recentFailed: [
-        makeJob({ id: failedJob1Id, buildNumber: 11, label: "Integration", state: "failed", queue: "ci-linux", agentQueryRules: ["queue=ci-linux"], finishedAt: nowMs - 30_000 }),
-        makeJob({ id: poolBFailedId, buildNumber: 11, label: "GPU test", state: "failed", queue: "ci-gpu", agentQueryRules: ["queue=ci-gpu"], finishedAt: nowMs - 20_000 }),
+        makeJob({
+          id: failedJob1Id,
+          buildNumber: 11,
+          label: "Integration",
+          state: "failed",
+          queue: "ci-linux",
+          agentQueryRules: ["queue=ci-linux"],
+          finishedAt: nowMs - 30_000,
+        }),
+        makeJob({
+          id: poolBFailedId,
+          buildNumber: 11,
+          label: "GPU test",
+          state: "failed",
+          queue: "ci-gpu",
+          agentQueryRules: ["queue=ci-gpu"],
+          finishedAt: nowMs - 20_000,
+        }),
       ],
     },
   });
 
   // Pool-a manager (200) spoofs poolId: "pool-a" against pool-b jobs -> ALL 5 actions MUST fail with 404!
-  expect((await h.post("/v1/jobs/cancel", {
-    jobId: poolBRunningId, pipelineSlug: "app", buildNumber: 12, poolId: "pool-a",
-  }, 200)).status).toBe(404);
-  expect((await h.post("/v1/jobs/cancel-and-replace", {
-    jobId: poolBRunningId, pipelineSlug: "app", buildNumber: 12, poolId: "pool-a", runnerId: "runner-1",
-  }, 200)).status).toBe(404);
-  expect((await h.post("/v1/jobs/reorder", {
-    jobId: poolBJobId, pipelineSlug: "app", buildNumber: 12, poolId: "pool-a", direction: "top",
-  }, 200)).status).toBe(404);
-  expect((await h.post("/v1/jobs/retry", {
-    jobId: poolBFailedId, pipelineSlug: "app", buildNumber: 11, poolId: "pool-a",
-  }, 200)).status).toBe(404);
-  expect((await h.post("/v1/jobs/retry-build", {
-    pipelineSlug: "app", buildNumber: 11, poolId: "pool-a", jobIds: [poolBFailedId],
-  }, 200)).status).toBe(404);
+  expect(
+    (
+      await h.post(
+        "/v1/jobs/cancel",
+        {
+          jobId: poolBRunningId,
+          pipelineSlug: "app",
+          buildNumber: 12,
+          poolId: "pool-a",
+        },
+        200,
+      )
+    ).status,
+  ).toBe(404);
+  expect(
+    (
+      await h.post(
+        "/v1/jobs/cancel-and-replace",
+        {
+          jobId: poolBRunningId,
+          pipelineSlug: "app",
+          buildNumber: 12,
+          poolId: "pool-a",
+          runnerId: "runner-1",
+        },
+        200,
+      )
+    ).status,
+  ).toBe(404);
+  expect(
+    (
+      await h.post(
+        "/v1/jobs/reorder",
+        {
+          jobId: poolBJobId,
+          pipelineSlug: "app",
+          buildNumber: 12,
+          poolId: "pool-a",
+          direction: "top",
+        },
+        200,
+      )
+    ).status,
+  ).toBe(404);
+  expect(
+    (
+      await h.post(
+        "/v1/jobs/retry",
+        {
+          jobId: poolBFailedId,
+          pipelineSlug: "app",
+          buildNumber: 11,
+          poolId: "pool-a",
+        },
+        200,
+      )
+    ).status,
+  ).toBe(404);
+  expect(
+    (
+      await h.post(
+        "/v1/jobs/retry-build",
+        {
+          pipelineSlug: "app",
+          buildNumber: 11,
+          poolId: "pool-a",
+          jobIds: [poolBFailedId],
+        },
+        200,
+      )
+    ).status,
+  ).toBe(404);
   expect(h.calls.canceled).toEqual([]);
   expect(h.calls.reprioritized).toEqual([]);
   expect(h.calls.retried).toEqual([]);
   expect(h.calls.retriedBuilds).toEqual([]);
 
   // Multi-pool build #11 retry-build by pool-a manager ONLY retries pool-a's job, never pool-b's job!
-  const multiBuildRes = await h.post("/v1/jobs/retry-build", {
-    pipelineSlug: "app", buildNumber: 11,
-  }, 200);
+  const multiBuildRes = await h.post(
+    "/v1/jobs/retry-build",
+    {
+      pipelineSlug: "app",
+      buildNumber: 11,
+    },
+    200,
+  );
   expect(multiBuildRes.status).toBe(200);
   expect(h.calls.retriedBuilds).toHaveLength(1);
   expect(h.calls.retriedBuilds[0]?.jobIds).toEqual([failedJob1Id]);
 
   // Unmatched jobs reject cleanly (404 for pool-scoped manager, 422 for all-pool admin).
-  expect((await h.post("/v1/jobs/cancel", {
-    jobId: unmatchedJobId, pipelineSlug: "app", buildNumber: 12,
-  }, 200)).status).toBe(404);
-  expect((await h.post("/v1/jobs/cancel", {
-    jobId: unmatchedJobId, pipelineSlug: "app", buildNumber: 12,
-  }, 100)).status).toBe(422);
+  expect(
+    (
+      await h.post(
+        "/v1/jobs/cancel",
+        {
+          jobId: unmatchedJobId,
+          pipelineSlug: "app",
+          buildNumber: 12,
+        },
+        200,
+      )
+    ).status,
+  ).toBe(404);
+  expect(
+    (
+      await h.post(
+        "/v1/jobs/cancel",
+        {
+          jobId: unmatchedJobId,
+          pipelineSlug: "app",
+          buildNumber: 12,
+        },
+        100,
+      )
+    ).status,
+  ).toBe(422);
 });
 
 test("intake pause sends explicit 7-day max timeout, skips steady-state writes, pauses newly connected agents, and renews after 24h", async () => {
@@ -780,10 +1294,18 @@ test("intake pause sends explicit 7-day max timeout, skips steady-state writes, 
   const h = await createTestHarness();
 
   // 1. Initial pause sends explicit MAX_PAUSE_TIMEOUT_MINUTES (10,080m = 7 days).
-  const pauseRes = await h.post("/v1/jobs/intake", { poolId: "pool-a", paused: true }, 200);
+  const pauseRes = await h.post(
+    "/v1/jobs/intake",
+    { poolId: "pool-a", paused: true },
+    200,
+  );
   expect(pauseRes.status).toBe(200);
   expect(h.calls.pauseRequests).toEqual([
-    { agentId: agentAId, note: "magickites:intake-paused", timeoutInMinutes: MAX_PAUSE_TIMEOUT_MINUTES },
+    {
+      agentId: agentAId,
+      note: "magickites:intake-paused",
+      timeoutInMinutes: MAX_PAUSE_TIMEOUT_MINUTES,
+    },
   ]);
 
   // Mark agentA as paused in observed fleet state.
@@ -820,14 +1342,25 @@ test("intake pause sends explicit 7-day max timeout, skips steady-state writes, 
   const syncedNew = await h.route.syncPausedIntake();
   expect(syncedNew).toEqual([newAgentId]);
   expect(h.calls.pauseRequests).toEqual([
-    { agentId: agentAId, note: "magickites:intake-paused", timeoutInMinutes: MAX_PAUSE_TIMEOUT_MINUTES },
-    { agentId: newAgentId, note: "magickites:intake-paused", timeoutInMinutes: MAX_PAUSE_TIMEOUT_MINUTES },
+    {
+      agentId: agentAId,
+      note: "magickites:intake-paused",
+      timeoutInMinutes: MAX_PAUSE_TIMEOUT_MINUTES,
+    },
+    {
+      agentId: newAgentId,
+      note: "magickites:intake-paused",
+      timeoutInMinutes: MAX_PAUSE_TIMEOUT_MINUTES,
+    },
   ]);
 
   // Mark newAgent as paused; another steady-state pass emits ZERO writes.
   h.pools[0] = {
     ...h.pools[0]!,
-    queueAgents: (h.pools[0]!.queueAgents ?? []).map((a) => ({ ...a, paused: true })),
+    queueAgents: (h.pools[0]!.queueAgents ?? []).map((a) => ({
+      ...a,
+      paused: true,
+    })),
   };
   h.advance(60_000);
   expect(await h.route.syncPausedIntake()).toEqual([]);
@@ -838,8 +1371,16 @@ test("intake pause sends explicit 7-day max timeout, skips steady-state writes, 
   const renewed = await h.route.syncPausedIntake();
   expect(renewed).toEqual([agentAId, newAgentId]);
   expect(h.calls.pauseRequests.slice(2)).toEqual([
-    { agentId: agentAId, note: "magickites:intake-paused", timeoutInMinutes: MAX_PAUSE_TIMEOUT_MINUTES },
-    { agentId: newAgentId, note: "magickites:intake-paused", timeoutInMinutes: MAX_PAUSE_TIMEOUT_MINUTES },
+    {
+      agentId: agentAId,
+      note: "magickites:intake-paused",
+      timeoutInMinutes: MAX_PAUSE_TIMEOUT_MINUTES,
+    },
+    {
+      agentId: newAgentId,
+      note: "magickites:intake-paused",
+      timeoutInMinutes: MAX_PAUSE_TIMEOUT_MINUTES,
+    },
   ]);
 
   // Immediate follow-up after renewal emits ZERO writes.
@@ -847,7 +1388,11 @@ test("intake pause sends explicit 7-day max timeout, skips steady-state writes, 
   expect(h.calls.pauseRequests).toHaveLength(4);
 
   // 5. Resuming clears intake pause and emits no further pause writes.
-  const resumeRes = await h.post("/v1/jobs/intake", { poolId: "pool-a", paused: false }, 200);
+  const resumeRes = await h.post(
+    "/v1/jobs/intake",
+    { poolId: "pool-a", paused: false },
+    200,
+  );
   expect(resumeRes.status).toBe(200);
   expect(await h.route.syncPausedIntake()).toEqual([]);
   expect(h.calls.pauseRequests).toHaveLength(4);
@@ -857,37 +1402,82 @@ test("per-pool oldest-wait alert threshold persists via POST /v1/jobs/wait-thres
   const h = await createTestHarness({ thresholdSeconds: 300 });
 
   // Read-only forbidden (403), cross-pool manager 404.
-  expect((await h.post("/v1/jobs/wait-threshold", { poolId: "pool-a", thresholdSeconds: 600 }, 300)).status).toBe(403);
-  expect((await h.post("/v1/jobs/wait-threshold", { poolId: "pool-b", thresholdSeconds: 600 }, 200)).status).toBe(404);
+  expect(
+    (
+      await h.post(
+        "/v1/jobs/wait-threshold",
+        { poolId: "pool-a", thresholdSeconds: 600 },
+        300,
+      )
+    ).status,
+  ).toBe(403);
+  expect(
+    (
+      await h.post(
+        "/v1/jobs/wait-threshold",
+        { poolId: "pool-b", thresholdSeconds: 600 },
+        200,
+      )
+    ).status,
+  ).toBe(404);
 
   // Raise pool-a threshold to 600s (> 400s wait) -> alert clears.
-  const updateRes = await h.post("/v1/jobs/wait-threshold", { poolId: "pool-a", thresholdSeconds: 600 }, 200);
+  const updateRes = await h.post(
+    "/v1/jobs/wait-threshold",
+    { poolId: "pool-a", thresholdSeconds: 600 },
+    200,
+  );
   expect(updateRes.status).toBe(200);
-  expect(await updateRes.json()).toEqual({ poolId: "pool-a", oldestWaitAlertThresholdSeconds: 600 });
+  expect(await updateRes.json()).toEqual({
+    poolId: "pool-a",
+    oldestWaitAlertThresholdSeconds: 600,
+  });
 
-  const jobsAfter = await (await h.get("/v1/jobs?pool=pool-a", 200)).json() as JobsSnapshot;
+  const jobsAfter = (await (
+    await h.get("/v1/jobs?pool=pool-a", 200)
+  ).json()) as JobsSnapshot;
   expect(jobsAfter.pools[0]?.oldestWaitAlertThresholdSeconds).toBe(600);
   expect(jobsAfter.pools[0]?.waitThresholdExceeded).toBe(false);
 
   const summaries = await h.route.readQueueSummaries({ allPools: true });
   const alerts = computeAlerts({
     pools: h.pools,
-    facts: { heartbeatAt: 1_700_000_590_000, overdue: [], registration: [], quotaHold: false, databaseBytes: 1000 },
+    facts: {
+      heartbeatAt: 1_700_000_590_000,
+      overdue: [],
+      registration: [],
+      quotaHold: false,
+      databaseBytes: 1000,
+    },
     budgets: [],
     queueSummaries: summaries,
     now: 1_700_000_600_000,
   });
-  expect(alerts.find((a) => a.kind === "queue-wait-high" && a.poolId === "pool-a")).toBeUndefined();
+  expect(
+    alerts.find((a) => a.kind === "queue-wait-high" && a.poolId === "pool-a"),
+  ).toBeUndefined();
 
   const activity = await readActivity(h.store, ["pool-a"]);
   expect(activity.some((e) => e.action === "set-wait-threshold")).toBe(true);
 });
 
 test("reorder cancel-and-requeue partial failure returns structured 502 and records audit entry", async () => {
-  const h = await createTestHarness({ inPlaceReorder: false, requeueFail: true });
-  const res = await h.post("/v1/jobs/reorder", {
-    jobId: waitingJob3Id, pipelineSlug: "app", buildNumber: 12, poolId: "pool-a", direction: "top", allowFallback: true,
-  }, 200);
+  const h = await createTestHarness({
+    inPlaceReorder: false,
+    requeueFail: true,
+  });
+  const res = await h.post(
+    "/v1/jobs/reorder",
+    {
+      jobId: waitingJob3Id,
+      pipelineSlug: "app",
+      buildNumber: 12,
+      poolId: "pool-a",
+      direction: "top",
+      allowFallback: true,
+    },
+    200,
+  );
   expect(res.status).toBe(502);
   expect(await res.json()).toMatchObject({
     error: "reorder-requeue-failed",
@@ -897,7 +1487,10 @@ test("reorder cancel-and-requeue partial failure returns structured 502 and reco
   });
   const activity = await readActivity(h.store, ["pool-a"]);
   const entry = activity.find((e) => e.action === "reorder-job");
-  expect(entry?.operation?.target).toMatchObject({ canceled: true, requeueFailed: true });
+  expect(entry?.operation?.target).toMatchObject({
+    canceled: true,
+    requeueFailed: true,
+  });
 });
 
 test("aborting one caller on GET /v1/jobs does not abort a concurrent caller sharing the in-flight live jobs fetch", async () => {
@@ -915,13 +1508,17 @@ test("aborting one caller on GET /v1/jobs does not abort a concurrent caller sha
   });
 
   const acA = new AbortController();
-  const reqA = h.route(new Request("https://ci.example.test/v1/jobs", {
-    headers: { "X-Test-User": "100" },
-    signal: acA.signal,
-  }));
-  const reqB = h.route(new Request("https://ci.example.test/v1/jobs", {
-    headers: { "X-Test-User": "100" },
-  }));
+  const reqA = h.route(
+    new Request("https://ci.example.test/v1/jobs", {
+      headers: { "X-Test-User": "100" },
+      signal: acA.signal,
+    }),
+  );
+  const reqB = h.route(
+    new Request("https://ci.example.test/v1/jobs", {
+      headers: { "X-Test-User": "100" },
+    }),
+  );
 
   // Let both callers attach to the shared in-flight fetch, then abort caller A.
   await Bun.sleep(10);
@@ -933,7 +1530,7 @@ test("aborting one caller on GET /v1/jobs does not abort a concurrent caller sha
   expect(callsCount).toBe(1);
   expect(resA.status).toBe(503);
   expect(resB.status).toBe(200);
-  const bodyB = await resB.json() as JobsSnapshot;
+  const bodyB = (await resB.json()) as JobsSnapshot;
   expect(bodyB.running).toHaveLength(1);
 });
 
@@ -950,25 +1547,31 @@ test("pre-aborted caller skips starting shared live fetch and caller disconnect 
   });
 
   const unhandled: unknown[] = [];
-  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
   process.on("unhandledRejection", onUnhandled);
   try {
     // 1. Pre-aborted signal rejects immediately without starting a provider fetch.
     const preAborted = new AbortController();
     preAborted.abort();
-    const preRes = await h.route(new Request("https://ci.example.test/v1/jobs", {
-      headers: { "X-Test-User": "100" },
-      signal: preAborted.signal,
-    }));
+    const preRes = await h.route(
+      new Request("https://ci.example.test/v1/jobs", {
+        headers: { "X-Test-User": "100" },
+        signal: preAborted.signal,
+      }),
+    );
     expect(preRes.status).toBe(503);
     expect(callsCount).toBe(0);
 
     // 2. Caller aborts while shared fetch is in flight, and shared fetch later rejects -> zero unhandledRejection.
     const midAbort = new AbortController();
-    const pending = h.route(new Request("https://ci.example.test/v1/jobs", {
-      headers: { "X-Test-User": "100" },
-      signal: midAbort.signal,
-    }));
+    const pending = h.route(
+      new Request("https://ci.example.test/v1/jobs", {
+        headers: { "X-Test-User": "100" },
+        signal: midAbort.signal,
+      }),
+    );
     await Bun.sleep(10);
     expect(callsCount).toBe(1);
     midAbort.abort();
@@ -984,187 +1587,400 @@ test("pre-aborted caller skips starting shared live fetch and caller disconnect 
 });
 
 test("history retains collected identity and supports exact filters, literal search and UTC finish dates", async () => {
-  const { store, lease, get } = await createTestHarness({ listLiveJobs: false });
+  const { store, lease, get } = await createTestHarness({
+    listLiveJobs: false,
+  });
   const at = Date.parse("2026-12-01T00:00:00Z");
   const job = {
-    id: runningJobId, source: "buildkite" as const, pipelineName: "App CI", pipelineSlug: "app", repository: "org/app",
-    branch: "feature/100%", buildNumber: 17, buildId, label: "Unit tests", webUrl: "https://buildkite.com/org/app/builds/17",
-    exitStatus: 1, outcome: "soft-failed" as const, runnableAt: at - 5000, startedAt: at - 3000, finishedAt: at,
+    id: runningJobId,
+    source: "buildkite" as const,
+    pipelineName: "App CI",
+    pipelineSlug: "app",
+    repository: "org/app",
+    branch: "feature/100%",
+    buildNumber: 17,
+    buildId,
+    label: "Unit tests",
+    webUrl: "https://buildkite.com/org/app/builds/17",
+    exitStatus: 1,
+    outcome: "soft-failed" as const,
+    runnableAt: at - 5000,
+    startedAt: at - 3000,
+    finishedAt: at,
   };
-  await recordAnalyticsJobsBatch(store, lease, [{
-    agent: { runnerId: "runner-1", poolId: "pool-a", id: agentAId, graphqlId: "agent", region: "DE", createdAt: at - 60000, sizeLabel: "Small" },
-    result: { connectedAt: null, complete: true, jobs: [job] }, now: at, readStartedAt: at,
-  }]);
-  await store.runBatch([{
-    sql: `INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, started_at, finished_at, outcome, source, build_id)
+  await recordAnalyticsJobsBatch(store, lease, [
+    {
+      agent: {
+        runnerId: "runner-1",
+        poolId: "pool-a",
+        id: agentAId,
+        graphqlId: "agent",
+        region: "DE",
+        createdAt: at - 60000,
+        sizeLabel: "Small",
+      },
+      result: { connectedAt: null, complete: true, jobs: [job] },
+      now: at,
+      readStartedAt: at,
+    },
+  ]);
+  await store.runBatch([
+    {
+      sql: `INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, started_at, finished_at, outcome, source, build_id)
       VALUES ('other', 'runner-1', 'pool-a', 'DE', 0, $later, 'passed', 'github', '7'),
              ('old', 'runner-1', 'pool-a', 'DE', 0, $earlier, 'failed', NULL, NULL)`,
-    args: { $later: at + 86_400_000, $earlier: at - 1 },
-  }]);
+      args: { $later: at + 86_400_000, $earlier: at - 1 },
+    },
+  ]);
   const history = async (params: Record<string, string>) => {
-    const response = await get("/v1/jobs/history?" + new URLSearchParams(params), 300);
+    const response = await get(
+      "/v1/jobs/history?" + new URLSearchParams(params),
+      300,
+    );
     expect(response.status).toBe(200);
     expect(response.headers.get("Cache-Control")).toContain("no-store");
-    return (await response.json() as JobHistoryPage).jobs;
+    return ((await response.json()) as JobHistoryPage).jobs;
   };
   const filters = {
-    pool: "pool-a", pipeline: "App CI", repository: "org/app", branch: job.branch, state: "soft-failed",
-    source: "buildkite", runner: "runner-1", size: "Small", build: buildId, q: "uNIT", from: "2026-12-01", to: "2026-12-01",
+    pool: "pool-a",
+    pipeline: "App CI",
+    repository: "org/app",
+    branch: job.branch,
+    state: "soft-failed",
+    source: "buildkite",
+    runner: "runner-1",
+    size: "Small",
+    build: buildId,
+    q: "uNIT",
+    from: "2026-12-01",
+    to: "2026-12-01",
   };
   const { runnableAt, ...identity } = job;
-  expect(await history(filters)).toEqual([{
-    ...identity, queuedAt: runnableAt, poolId: "pool-a", runnerId: "runner-1", sizeLabel: "Small", waitMs: 2000, durationMs: 3000,
-  }]);
+  expect(await history(filters)).toEqual([
+    {
+      ...identity,
+      queuedAt: runnableAt,
+      poolId: "pool-a",
+      runnerId: "runner-1",
+      sizeLabel: "Small",
+      waitMs: 2000,
+      durationMs: 3000,
+    },
+  ]);
   for (const [key, value] of Object.entries(filters)) {
-    expect((await history({ [key]: value })).map(row => row.id)).toContain(job.id);
-    const replacement = ({ state: "passed", source: "github", pool: "pool-b", from: "2026-12-02", to: "2026-11-30" } as Record<string, string>)[key] ?? "missing";
-    expect((await history({ [key]: replacement })).map(row => row.id)).not.toContain(job.id);
+    expect((await history({ [key]: value })).map((row) => row.id)).toContain(
+      job.id,
+    );
+    const replacement =
+      (
+        {
+          state: "passed",
+          source: "github",
+          pool: "pool-b",
+          from: "2026-12-02",
+          to: "2026-11-30",
+        } as Record<string, string>
+      )[key] ?? "missing";
+    expect(
+      (await history({ [key]: replacement })).map((row) => row.id),
+    ).not.toContain(job.id);
   }
-  const searches: Record<string, string>[] = [{ pipeline: "app" }, { q: "100%" }, { q: "FEATURE" }];
+  const searches: Record<string, string>[] = [
+    { pipeline: "app" },
+    { q: "100%" },
+    { q: "FEATURE" },
+  ];
   for (const params of searches) {
-    expect((await history(params)).map(row => row.id)).toEqual([job.id]);
+    expect((await history(params)).map((row) => row.id)).toEqual([job.id]);
   }
   expect(await history({ q: "' OR 1=1 --" })).toEqual([]);
   expect(await history({ ...filters, branch: "main" })).toEqual([]);
   expect((await history({ source: "github" }))[0]?.buildId).toBe("7");
-  expect((await history({})).at(-1)).toMatchObject({ id: "old", source: null, label: null, waitMs: null, exitStatus: null });
+  expect((await history({})).at(-1)).toMatchObject({
+    id: "old",
+    source: null,
+    label: null,
+    waitMs: null,
+    exitStatus: null,
+  });
 });
 
 test("history scopes every cursor before limiting and rejects invalid fields", async () => {
-  const { store, get } = await createTestHarness({ grants: "100:admin:*,200:read-only:pool-a,300:read-only:pool-b,400:read-only:pool-a,400:read-only:missing" });
-  await store.runBatch([{
-    sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at)
+  const { store, get } = await createTestHarness({
+    grants:
+      "100:admin:*,200:read-only:pool-a,300:read-only:pool-b,400:read-only:pool-a,400:read-only:missing",
+  });
+  await store.runBatch([
+    {
+      sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at)
       SELECT 'runner-b', 'pool-b', 1, 'gpu-01', 'app-b', release_digest, 'ready', 'seed-b', 0 FROM runners`,
-  }, {
-    sql: `WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n < 101)
+    },
+    {
+      sql: `WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n < 101)
       INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, started_at, finished_at, outcome, branch)
       SELECT printf('id-%03d', n), 'runner-1', 'pool-a', 'DE', 0, 10, 'timed-out', 'main' FROM ids
       UNION ALL SELECT 'hidden', 'runner-b', 'pool-b', 'DE', 0, 11, 'canceled', 'private'`,
-  }]);
+    },
+  ]);
   const path = "/v1/jobs/history";
   expect((await get(path, 0)).status).toBe(401);
   expect((await get(path + "?pool=pool-b", 200)).status).toBe(404);
-  expect(await (await get(path + "?branch=private", 200)).json()).toMatchObject({ jobs: [], next: null });
-  expect(await (await get(path + "?q=private", 200)).json()).toMatchObject({ jobs: [], next: null });
-  expect((await (await get(path + "?state=canceled", 300)).json() as JobHistoryPage).jobs[0]?.id).toBe("hidden");
-  for (const query of ["from=2026-02-30", "from=2026-12-01&to=2026-11-27", "state=no", "source=unknown", "before=abc", "pool=pool-a&pool=pool-b"]) {
+  expect(await (await get(path + "?branch=private", 200)).json()).toMatchObject(
+    { jobs: [], next: null },
+  );
+  expect(await (await get(path + "?q=private", 200)).json()).toMatchObject({
+    jobs: [],
+    next: null,
+  });
+  expect(
+    (
+      (await (
+        await get(path + "?state=canceled", 300)
+      ).json()) as JobHistoryPage
+    ).jobs[0]?.id,
+  ).toBe("hidden");
+  for (const query of [
+    "from=2026-02-30",
+    "from=2026-12-01&to=2026-11-27",
+    "state=no",
+    "source=unknown",
+    "before=abc",
+    "pool=pool-a&pool=pool-b",
+  ]) {
     expect((await get(path + "?" + query)).status).toBe(400);
   }
-  const page = await (await get(path, 200)).json() as JobHistoryPage;
-  const multi = await (await get(path + "?state=timed-out", 400)).json() as JobHistoryPage;
+  const page = (await (await get(path, 200)).json()) as JobHistoryPage;
+  const multi = (await (
+    await get(path + "?state=timed-out", 400)
+  ).json()) as JobHistoryPage;
   expect(multi.jobs).toEqual(page.jobs);
   expect(page.jobs).toHaveLength(100);
   expect(page.jobs[0]!.id).toBe("id-101");
   expect(JSON.stringify(page)).not.toContain("private");
   expect(page.next).toBe("10:id-002");
-  const second = await (await get(path + "?before=" + encodeURIComponent(page.next!), 200)).json() as JobHistoryPage;
-  expect(second.jobs.map(row => row.id)).toEqual(["id-001"]);
+  const second = (await (
+    await get(path + "?before=" + encodeURIComponent(page.next!), 200)
+  ).json()) as JobHistoryPage;
+  expect(second.jobs.map((row) => row.id)).toEqual(["id-001"]);
   expect(second.next).toBeNull();
 });
 
 test("build detail joins only the same job, runner and pool and scopes every attempt and cursor", async () => {
-  const { store, get } = await createTestHarness({ grants: "100:admin:*,200:read-only:pool-a" });
-  await store.runBatch([{
-    sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at)
+  const { store, get } = await createTestHarness({
+    grants: "100:admin:*,200:read-only:pool-a",
+  });
+  await store.runBatch([
+    {
+      sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at)
       SELECT 'runner-b', 'pool-b', 1, 'gpu-01', 'app-b', release_digest, 'ready', 'seed-b', 0 FROM runners`,
-  }, {
-    sql: `INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, runnable_at, started_at, finished_at, outcome, source, build_id)
+    },
+    {
+      sql: `INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, runnable_at, started_at, finished_at, outcome, source, build_id)
       VALUES ($job, 'runner-1', 'pool-a', 'DE', 1000, 4000, 9000, 'failed', 'buildkite', 'run'),
              ('retry', 'runner-b', 'pool-b', 'DE', 9000, 10000, 12000, 'passed', 'buildkite', 'run'),
              ('other', 'runner-1', 'pool-a', 'DE', 1000, 4000, 9000, 'passed', 'github', 'run')`,
-    args: { $job: runningJobId },
-  }, {
-    sql: `INSERT INTO job_resources (job_id,runner_id,pool_id,pod_id,started_at,finished_at,checkout_seconds,artifact_seconds,reported_at)
+      args: { $job: runningJobId },
+    },
+    {
+      sql: `INSERT INTO job_resources (job_id,runner_id,pool_id,pod_id,started_at,finished_at,checkout_seconds,artifact_seconds,reported_at)
       VALUES ($job, 'runner-1', 'pool-a', 'one', 4, 9, 0.25, 1, 9000),
              ($job, 'runner-b', 'pool-b', 'two', 4, 9, 9, 9, 9000)`,
-    args: { $job: runningJobId },
-  }, {
-    sql: "INSERT INTO analytics_registrations VALUES ('runner-1','pool-a','DE',3000,1500)",
-  }]);
+      args: { $job: runningJobId },
+    },
+    {
+      sql: "INSERT INTO analytics_registrations VALUES ('runner-1','pool-a','DE',3000,1500)",
+    },
+  ]);
   const path = "/v1/jobs/build?source=buildkite&build=run";
   expect((await get(path, 0)).status).toBe(401);
-  for (const query of ["source=github", "build=run", "source=other&build=run", "source=github&build=run&state=failed"]) {
+  for (const query of [
+    "source=github",
+    "build=run",
+    "source=other&build=run",
+    "source=github&build=run&state=failed",
+  ]) {
     expect((await get("/v1/jobs/build?" + query, 100)).status).toBe(400);
   }
-  const first = { id: runningJobId, podId: "one", checkoutMs: 250, artifactMs: 1000, connectedAt: 3000, startupMs: 1500 };
+  const first = {
+    id: runningJobId,
+    podId: "one",
+    checkoutMs: 250,
+    artifactMs: 1000,
+    connectedAt: 3000,
+    startupMs: 1500,
+  };
   expect(await (await get(path, 100)).json()).toMatchObject({
-    jobs: [{ id: "retry", podId: null, checkoutMs: null, artifactMs: null, connectedAt: null, startupMs: null }, first], next: null,
+    jobs: [
+      {
+        id: "retry",
+        podId: null,
+        checkoutMs: null,
+        artifactMs: null,
+        connectedAt: null,
+        startupMs: null,
+      },
+      first,
+    ],
+    next: null,
   });
   for (const cursor of ["", "&before=12000:retry"]) {
-    expect(await (await get(path + cursor, 200)).json()).toMatchObject({ jobs: [first], access: { pools: ["pool-a"] } });
+    expect(await (await get(path + cursor, 200)).json()).toMatchObject({
+      jobs: [first],
+      access: { pools: ["pool-a"] },
+    });
   }
-  expect(await (await get(path + "&before=12000:retry", 100)).json()).toMatchObject({ jobs: [first] });
+  expect(
+    await (await get(path + "&before=12000:retry", 100)).json(),
+  ).toMatchObject({ jobs: [first] });
 });
 
 test("only pool managers can move waiting receipts, including one place within a FIFO tie", async () => {
   const h = await createTestHarness();
   await h.store.runBatch([
-    { sql: "UPDATE pools SET routing_backend = 'shared', priority_enabled = 1 WHERE pool_id = 'pool-a'" },
-    { sql: `INSERT INTO queue_receipts (buildkite_id, pool_id, queue_key, state, arrived_at)
-      SELECT value, 'pool-a', 'ci-linux', 'waiting', 100 FROM json_each('["one","two","three","four"]')` },
+    {
+      sql: "UPDATE pools SET routing_backend = 'shared', priority_enabled = 1 WHERE pool_id = 'pool-a'",
+    },
+    {
+      sql: `INSERT INTO queue_receipts (buildkite_id, pool_id, queue_key, state, arrived_at)
+      SELECT value, 'pool-a', 'ci-linux', 'waiting', 100 FROM json_each('["one","two","three","four"]')`,
+    },
   ]);
   const move = { receiptId: 3, poolId: "pool-a", direction: "up" };
   const path = "/v1/jobs/reorder";
   expect((await h.post(path, move, 300)).status).toBe(403);
-  expect((await h.post(path, { ...move, poolId: "pool-b" }, 200)).status).toBe(404);
+  expect((await h.post(path, { ...move, poolId: "pool-b" }, 200)).status).toBe(
+    404,
+  );
   expect((await h.post(path, move, 200)).status).toBe(200);
-  const ordered = async () => (await h.store.runBatch([{
-    sql: "SELECT id FROM routed_jobs ORDER BY priority DESC, order_at, order_seq, order_offset",
-  }]))[0]!.map(row => row.id);
+  const ordered = async () =>
+    (
+      await h.store.runBatch([
+        {
+          sql: "SELECT id FROM routed_jobs ORDER BY priority DESC, order_at, order_seq, order_offset",
+        },
+      ])
+    )[0]!.map((row) => row.id);
   expect(await ordered()).toEqual([1, 3, 2, 4]);
-  expect((await h.store.runBatch([{
-    sql: "SELECT priority, priority_source, priority_set_by FROM routed_jobs WHERE id <> 3",
-  }]))[0]).toEqual(Array(3).fill({ priority: 0, priority_source: "default", priority_set_by: null }));
-  expect((await h.post(path, { ...move, direction: "down" }, 200)).status).toBe(200);
+  expect(
+    (
+      await h.store.runBatch([
+        {
+          sql: "SELECT priority, priority_source, priority_set_by FROM routed_jobs WHERE id <> 3",
+        },
+      ])
+    )[0],
+  ).toEqual(
+    Array(3).fill({
+      priority: 0,
+      priority_source: "default",
+      priority_set_by: null,
+    }),
+  );
+  expect((await h.post(path, { ...move, direction: "down" }, 200)).status).toBe(
+    200,
+  );
   expect(await ordered()).toEqual([1, 2, 3, 4]);
   // Insert on both sides of an already moved receipt, including at the head.
   for (const [receiptId, direction, expected] of [
-    [4, "up", [1, 2, 4, 3]], [1, "down", [2, 1, 4, 3]],
-    [3, "top", [3, 2, 1, 4]], [4, "top", [4, 3, 2, 1]], [2, "up", [4, 2, 3, 1]],
+    [4, "up", [1, 2, 4, 3]],
+    [1, "down", [2, 1, 4, 3]],
+    [3, "top", [3, 2, 1, 4]],
+    [4, "top", [4, 3, 2, 1]],
+    [2, "up", [4, 2, 3, 1]],
   ] as const) {
-    expect((await h.post(path, { ...move, receiptId, direction }, 200)).status).toBe(200);
+    expect(
+      (await h.post(path, { ...move, receiptId, direction }, 200)).status,
+    ).toBe(200);
     expect(await ordered()).toEqual([...expected]);
   }
   expect(h.calls.reprioritized).toHaveLength(0);
 });
 
 test("shared Jobs preserves dispatch order, actual GitHub matches and scoped approval totals beyond one page", async () => {
-  const h = await createTestHarness({ pools: [
-    makePoolSnapshot({ id: "pool-a", name: "Mixed", queue: "ci-linux", routingBackend: "shared" }),
-    makePoolSnapshot({ id: "pool-b", name: "Other", queue: "ci-gpu", routingBackend: "shared", current: null, queueAgents: [] }),
-  ] });
+  const h = await createTestHarness({
+    pools: [
+      makePoolSnapshot({
+        id: "pool-a",
+        name: "Mixed",
+        queue: "ci-linux",
+        routingBackend: "shared",
+      }),
+      makePoolSnapshot({
+        id: "pool-b",
+        name: "Other",
+        queue: "ci-gpu",
+        routingBackend: "shared",
+        current: null,
+        queueAgents: [],
+      }),
+    ],
+  });
   await h.store.runBatch([
-    { sql: "UPDATE pools SET routing_backend = 'shared', priority_enabled = 1, fork_policy = 'require-approval'" },
-    { sql: "INSERT INTO github_installations VALUES (1, 'org', 'Organization', NULL)" },
-    { sql: `INSERT INTO github_repositories (repository_id, installation_id, full_name, private, enabled)
-            VALUES (1, 1, 'org/app', 1, 1), (2, 1, 'org/forks', 1, 1)` },
-    { sql: `INSERT INTO queue_receipts (buildkite_id, pool_id, queue_key, state, arrived_at)
+    {
+      sql: "UPDATE pools SET routing_backend = 'shared', priority_enabled = 1, fork_policy = 'require-approval'",
+    },
+    {
+      sql: "INSERT INTO github_installations VALUES (1, 'org', 'Organization', NULL)",
+    },
+    {
+      sql: `INSERT INTO github_repositories (repository_id, installation_id, full_name, private, enabled)
+            VALUES (1, 1, 'org/app', 1, 1), (2, 1, 'org/forks', 1, 1)`,
+    },
+    {
+      sql: `INSERT INTO queue_receipts (buildkite_id, pool_id, queue_key, state, arrived_at)
             VALUES ($one, 'pool-a', 'ci-linux', 'waiting', 100), ($two, 'pool-a', 'ci-linux', 'waiting', 300)`,
-      args: { $one: waitingJob1Id, $two: waitingJob2Id } },
-    { sql: `INSERT INTO github_jobs (job_id, repository_id, installation_id, run_id, labels, created_at, status,
+      args: { $one: waitingJob1Id, $two: waitingJob2Id },
+    },
+    {
+      sql: `INSERT INTO github_jobs (job_id, repository_id, installation_id, run_id, labels, created_at, status,
             received_at, event, evidence_event, trigger_association, is_fork)
             SELECT n, CASE WHEN n > 2 THEN 2 ELSE 1 END, 1, 11, '["linux","self-hosted","x64","magickites"]',
               200, 'queued', 200, 'push', 'push', 'NONE', 1
-            FROM (WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n < 53) SELECT n FROM ids)` },
-    { sql: "INSERT INTO github_approvals SELECT id, 'pool-a', 100, 201 FROM queue_receipts WHERE github_id = 1" },
-    { sql: `INSERT INTO runner_claims (claim_id, runner_id, job_id, pool_id, repository_id, claimed_at, expires_at,
+            FROM (WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n < 53) SELECT n FROM ids)`,
+    },
+    {
+      sql: "INSERT INTO github_approvals SELECT id, 'pool-a', 100, 201 FROM queue_receipts WHERE github_id = 1",
+    },
+    {
+      sql: `INSERT INTO runner_claims (claim_id, runner_id, job_id, pool_id, repository_id, claimed_at, expires_at,
             jit_runner_name, dispatched_at)
-            SELECT 'claim', 'runner-1', id, 'pool-a', 1, 201, 999, 'jit', 202 FROM queue_receipts WHERE github_id = 2` },
-    { sql: "UPDATE github_jobs SET status = 'in_progress', started_at = 203, runner_name = 'jit' WHERE job_id = 2" },
+            SELECT 'claim', 'runner-1', id, 'pool-a', 1, 201, 999, 'jit', 202 FROM queue_receipts WHERE github_id = 2`,
+    },
+    {
+      sql: "UPDATE github_jobs SET status = 'in_progress', started_at = 203, runner_name = 'jit' WHERE job_id = 2",
+    },
   ]);
   const snapshot = await (await h.get("/v1/jobs", 200)).json();
-  expect(snapshot.pools).toMatchObject([{ poolId: "pool-a", awaitingApproval: 51, runningCount: 2, queueDepth: 4 }]);
+  expect(snapshot.pools).toMatchObject([
+    { poolId: "pool-a", awaitingApproval: 51, runningCount: 2, queueDepth: 4 },
+  ]);
   expect(snapshot.waiting).toMatchObject([
     { id: waitingJob1Id, source: "buildkite", position: 1 },
-    { id: "1", source: "github", position: 2, queuedAt: 200, policyState: "approved",
-      agentQueryRules: ["linux", "self-hosted", "x64", "magickites"] },
+    {
+      id: "1",
+      source: "github",
+      position: 2,
+      queuedAt: 200,
+      policyState: "approved",
+      agentQueryRules: ["linux", "self-hosted", "x64", "magickites"],
+    },
     { id: waitingJob2Id, source: "buildkite", position: 3 },
     { id: waitingJob3Id, providerOnly: true },
   ]);
-  expect(snapshot.running).toMatchObject([{ source: "buildkite" },
-    { id: "2", source: "github", runnerId: "runner-1", startedAt: 203, webUrl: "https://github.com/org/app/actions/runs/11/job/2" }]);
+  expect(snapshot.running).toMatchObject([
+    { source: "buildkite" },
+    {
+      id: "2",
+      source: "github",
+      runnerId: "runner-1",
+      startedAt: 203,
+      webUrl: "https://github.com/org/app/actions/runs/11/job/2",
+    },
+  ]);
   expect((await h.get("/v1/jobs?pool=pool-b", 200)).status).toBe(404);
   expect(await (await h.get("/v1/jobs?pool=pool-b")).json()).toMatchObject({
-    pools: [{ awaitingApproval: 0 }], running: [], waiting: [{ id: poolBJobId }],
+    pools: [{ awaitingApproval: 0 }],
+    running: [],
+    waiting: [{ id: poolBJobId }],
   });
 });

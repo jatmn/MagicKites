@@ -6,10 +6,10 @@ own Bunny account and control their credentials, capacity, and update timing.
 
 ## Choose a deployment
 
-| Mode | What you deploy | When to use it |
-| --- | --- | --- |
-| **Manual** | One Linux AMD64 runner app per Buildkite agent. Each app has one replica in one region and connects outbound to Buildkite. | Run jobs on a self-hosted queue and manage capacity from the Bunny and Buildkite dashboards. [Deploy a manual runner](docs/quickstart.md). |
-| **Managed** | A separate manager app with an HTTPS endpoint and a dedicated Bunny Database. The manager creates and retires runner apps through the Bunny and Buildkite APIs. | Run a fleet with schedules, scaling, and a shared operator dashboard. [Deploy the manager](docs/managed-deployment.md). |
+| Mode        | What you deploy                                                                                                                                                 | When to use it                                                                                                                             |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Manual**  | One Linux AMD64 runner app per Buildkite agent. Each app has one replica in one region and connects outbound to Buildkite.                                      | Run jobs on a self-hosted queue and manage capacity from the Bunny and Buildkite dashboards. [Deploy a manual runner](docs/quickstart.md). |
+| **Managed** | A separate manager app with an HTTPS endpoint and a dedicated Bunny Database. The manager creates and retires runner apps through the Bunny and Buildkite APIs. | Run a fleet with schedules, scaling, and a shared operator dashboard. [Deploy the manager](docs/managed-deployment.md).                    |
 
 Managed pools can also [run GitHub Actions jobs directly](docs/github-actions-routing.md)
 or share capacity between GitHub Actions and Buildkite.
@@ -25,9 +25,10 @@ Use the runner for trusted shell workloads. Jobs share the agent's container
 and writable directories. Bunny runners have no local Docker daemon; configure a
 [remote BuildKit builder](docs/remote-builder.md) for container image builds (or
 route Compose, Testcontainers, Windows, macOS, `arm64`, GPU, and > 8 vCPU /
+
 > 32 GiB jobs to non-Bunny queues). See the
-[Bunny runner limits guide](docs/runner-limits.md) for measured disk, `/tmp`,
-memory, gVisor, and sizing guidance.
+> [Bunny runner limits guide](docs/runner-limits.md) for measured disk, `/tmp`,
+> memory, gVisor, and sizing guidance.
 
 ## Implemented on `main`
 

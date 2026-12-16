@@ -6,7 +6,10 @@ import { RunnerDetail } from "./runner-detail.tsx";
 
 function makeRow(
   reported: ContainerRow["pod"]["reported"],
-  resourceLimits: ContainerRow["runner"]["resourceLimits"] = { cpuMillis: 2_000, memoryMiB: 4_096 },
+  resourceLimits: ContainerRow["runner"]["resourceLimits"] = {
+    cpuMillis: 2_000,
+    memoryMiB: 4_096,
+  },
 ): ContainerRow {
   const pool: Pool = {
     id: "pool-a",
@@ -23,30 +26,42 @@ function makeRow(
     resourceLimits,
     agentsReadable: true,
     queueAgents: [],
-    runners: [{
-      id: "r-1",
-      name: "ci-01",
-      state: "ready",
-      release: "0.2.0",
-      digest: null,
-      resourceLimits,
-      pods: [{
-        id: "pod-1",
-        region: "DE",
-        firstSeenAt: null,
-        status: "running",
-        agent: null,
-        reported,
-        cpuCores: 0.5,
-        cpuLimitCores: 8,
-        ramBytes: 256 * 2 ** 20,
-        ramLimitBytes: 32 * 2 ** 30,
-        ephemeralBytes: null,
-        ephemeralLimitBytes: null,
-        egressBytesPerSecond: null,
-        containers: [{ id: "c-1", name: "runner", ready: true, restarts: 0, exitCode: null }],
-      }],
-    }],
+    runners: [
+      {
+        id: "r-1",
+        name: "ci-01",
+        state: "ready",
+        release: "0.2.0",
+        digest: null,
+        resourceLimits,
+        pods: [
+          {
+            id: "pod-1",
+            region: "DE",
+            firstSeenAt: null,
+            status: "running",
+            agent: null,
+            reported,
+            cpuCores: 0.5,
+            cpuLimitCores: 8,
+            ramBytes: 256 * 2 ** 20,
+            ramLimitBytes: 32 * 2 ** 30,
+            ephemeralBytes: null,
+            ephemeralLimitBytes: null,
+            egressBytesPerSecond: null,
+            containers: [
+              {
+                id: "c-1",
+                name: "runner",
+                ready: true,
+                restarts: 0,
+                exitCode: null,
+              },
+            ],
+          },
+        ],
+      },
+    ],
   };
   const runner = pool.runners![0]!;
   const pod = runner.pods[0]!;
@@ -75,18 +90,28 @@ test("distinguishes Job memory in use from Runner memory in use and reports plai
   };
 
   const supervisorHtml = renderToStaticMarkup(
-    <RunnerDetail row={makeRow({ ...baseReported, limitEnforcement: "supervisor" })} viewLogs={false} />,
+    <RunnerDetail
+      row={makeRow({ ...baseReported, limitEnforcement: "supervisor" })}
+      viewLogs={false}
+    />,
   );
   expect(supervisorHtml).toContain("<dt>Job memory in use</dt><dd>64 MB</dd>");
-  expect(supervisorHtml).toContain("<dt>Memory pressure (10 s)</dt><dd>12%</dd>");
+  expect(supervisorHtml).toContain(
+    "<dt>Memory pressure (10 s)</dt><dd>12%</dd>",
+  );
   expect(supervisorHtml).not.toContain("Container memory");
   expect(supervisorHtml).toContain("Enforced by runner");
   expect(supervisorHtml).toContain('class="badge good"');
   expect(supervisorHtml.toLowerCase()).not.toContain("ceiling");
 
   for (const mode of ["cgroup-v2", "none", undefined] as const) {
-    const reported = mode === undefined ? baseReported : { ...baseReported, limitEnforcement: mode };
-    const html = renderToStaticMarkup(<RunnerDetail row={makeRow(reported)} viewLogs={false} />);
+    const reported =
+      mode === undefined
+        ? baseReported
+        : { ...baseReported, limitEnforcement: mode };
+    const html = renderToStaticMarkup(
+      <RunnerDetail row={makeRow(reported)} viewLogs={false} />,
+    );
     expect(html).toContain("<dt>Runner memory in use</dt><dd>64 MB</dd>");
     expect(html).toContain("<dt>Memory pressure (10 s)</dt><dd>12%</dd>");
     if (mode === "cgroup-v2") {
@@ -105,7 +130,9 @@ test("distinguishes Job memory in use from Runner memory in use and reports plai
 });
 
 test("shows Not checked (never Enforced) when limits are configured but runner telemetry has not arrived yet", () => {
-  const html = renderToStaticMarkup(<RunnerDetail row={makeRow(null)} viewLogs={false} />);
+  const html = renderToStaticMarkup(
+    <RunnerDetail row={makeRow(null)} viewLogs={false} />,
+  );
   expect(html).toContain("<dt>Limit enforcement</dt>");
   expect(html).toContain(">Not checked<");
   expect(html).not.toContain(">Enforced<");

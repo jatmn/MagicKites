@@ -1,8 +1,16 @@
 /// <reference path="./sql.d.ts" />
 import { Buffer } from "node:buffer";
 import {
-  isRunnerImageVariant, parseStoredRunnerResources, redactExtraContainers, redactRemoteBuilder,
-  type PoolExtraContainer, type PoolRemoteBuilder, type PoolRunnerResources, type PoolVolume, type RunnerImageVariantId, type RunnerResourceLimits,
+  isRunnerImageVariant,
+  parseStoredRunnerResources,
+  redactExtraContainers,
+  redactRemoteBuilder,
+  type PoolExtraContainer,
+  type PoolRemoteBuilder,
+  type PoolRunnerResources,
+  type PoolVolume,
+  type RunnerImageVariantId,
+  type RunnerResourceLimits,
 } from "./runner-resources.ts";
 import { fleetStopPredicate } from "./policy.ts";
 // A text import keeps the SQL inside a bundled manager.
@@ -131,8 +139,16 @@ export interface SessionRecord {
 export interface SessionStore {
   create(record: SessionRecord, signal?: AbortSignal): Promise<void>;
   find(tokenHash: string, signal?: AbortSignal): Promise<SessionRecord | null>;
-  touch(tokenHash: string, expiresAt: number, signal?: AbortSignal): Promise<void>;
-  revoke(tokenHash: string, revokedAt: number, signal?: AbortSignal): Promise<void>;
+  touch(
+    tokenHash: string,
+    expiresAt: number,
+    signal?: AbortSignal,
+  ): Promise<void>;
+  revoke(
+    tokenHash: string,
+    revokedAt: number,
+    signal?: AbortSignal,
+  ): Promise<void>;
 }
 
 export type SessionRow = Omit<SessionRecord, "tokenHash" | "csrfVerifier"> & {
@@ -170,14 +186,20 @@ function sessionTime(value: number): number {
 }
 
 export function sessionDigest(value: string): Uint8Array {
-  if (!/^[A-Za-z0-9_-]{43}$/.test(value)) throw new RangeError("Invalid session digest");
+  if (!/^[A-Za-z0-9_-]{43}$/.test(value))
+    throw new RangeError("Invalid session digest");
   const bytes = Buffer.from(value, "base64url");
-  if (bytes.toString("base64url") !== value) throw new RangeError("Invalid session digest");
+  if (bytes.toString("base64url") !== value)
+    throw new RangeError("Invalid session digest");
   return bytes;
 }
 
 export function insertSessionArgs(record: SessionRecord) {
-  if (!Number.isSafeInteger(record.githubUserId) || record.githubUserId < 1 || !record.login.trim()) {
+  if (
+    !Number.isSafeInteger(record.githubUserId) ||
+    record.githubUserId < 1 ||
+    !record.login.trim()
+  ) {
     throw new RangeError("Invalid GitHub session identity");
   }
   return [
@@ -199,7 +221,9 @@ export function revokeSessionArgs(tokenHash: string, revokedAt: number) {
   return [sessionTime(revokedAt), sessionDigest(tokenHash)] as const;
 }
 
-export function readSession(row: SessionRow | undefined | null): SessionRecord | null {
+export function readSession(
+  row: SessionRow | undefined | null,
+): SessionRecord | null {
   if (!row) return null;
   if (row.tokenHash.byteLength !== 32 || row.csrfVerifier.byteLength !== 32) {
     throw new Error("Invalid stored session digest");
@@ -239,8 +263,17 @@ export interface OperationSubmission {
 
 export type OperationSubmissionResult =
   | { status: "accepted"; operationId: string; replayed: boolean }
-  | { status: "conflict"; reason: "request_key" | "revision" | "pool_off"; currentRevision: number }
-  | { status: "conflict"; reason: "active_operation"; currentRevision: number; activeOperationId: string }
+  | {
+      status: "conflict";
+      reason: "request_key" | "revision" | "pool_off";
+      currentRevision: number;
+    }
+  | {
+      status: "conflict";
+      reason: "active_operation";
+      currentRevision: number;
+      activeOperationId: string;
+    }
   | { status: "not_found"; resource: "pool" | "runner" }
   | { status: "lease_lost" };
 
@@ -273,7 +306,9 @@ export interface SubmissionState {
 }
 
 export function isShutdownRecovery(reason: string): boolean {
-  return reason === "budget-shutdown-recovery" || reason === "fleet-stop-recovery";
+  return (
+    reason === "budget-shutdown-recovery" || reason === "fleet-stop-recovery"
+  );
 }
 
 /** A drain can use the recovery lane while another operation only reads startup evidence. */
@@ -328,22 +363,39 @@ export const submissionStateSql = `
 
 export function submissionStateArgs(command: OperationSubmission) {
   const recoveryLane = isShutdownRecovery(command.reason)
-    ? (JSON.parse(command.targetJson) as { recoveryLane?: string }).recoveryLane ?? "busy"
+    ? ((JSON.parse(command.targetJson) as { recoveryLane?: string })
+        .recoveryLane ?? "busy")
     : null;
-  const scale = command.kind === "scale"
-    ? JSON.parse(command.targetJson) as { shutdown?: boolean; fleetStop?: boolean; runners?: number } | null
-    : null;
+  const scale =
+    command.kind === "scale"
+      ? (JSON.parse(command.targetJson) as {
+          shutdown?: boolean;
+          fleetStop?: boolean;
+          runners?: number;
+        } | null)
+      : null;
   return {
     $poolId: command.poolId,
     $runnerId: command.runnerId ?? null,
     $requestKey: command.requestKey,
     $affectsCapacity: Number(command.affectsCapacity),
-    $budgetShutdown: Number(command.initiatorType === "system" && scale?.shutdown === true),
-    $fleetStopScaleToZero: Number(command.initiatorType === "system" && scale?.fleetStop === true && scale.runners === 0),
-    $explicitScaleToZero: Number(command.initiatorType !== "system" && scale?.runners === 0),
+    $budgetShutdown: Number(
+      command.initiatorType === "system" && scale?.shutdown === true,
+    ),
+    $fleetStopScaleToZero: Number(
+      command.initiatorType === "system" &&
+        scale?.fleetStop === true &&
+        scale.runners === 0,
+    ),
+    $explicitScaleToZero: Number(
+      command.initiatorType !== "system" && scale?.runners === 0,
+    ),
     $recoveryLane: recoveryLane,
-    $requiresPower: Number(command.kind === "replace-runner" ||
-      (command.kind === "scale" && !(command.initiatorType === "system" && scale?.shutdown === true))),
+    $requiresPower: Number(
+      command.kind === "replace-runner" ||
+        (command.kind === "scale" &&
+          !(command.initiatorType === "system" && scale?.shutdown === true)),
+    ),
   };
 }
 
@@ -352,8 +404,16 @@ export function alreadyDecided(
   state: SubmissionState | undefined,
 ): OperationSubmissionResult | null {
   if (!state) return { status: "not_found", resource: "pool" };
-  const { revision: currentRevision, priorId, priorHash, runnerExists, blockedByPower, activeId } = state;
-  if (!Number.isSafeInteger(currentRevision)) throw new Error("Invalid pool revision");
+  const {
+    revision: currentRevision,
+    priorId,
+    priorHash,
+    runnerExists,
+    blockedByPower,
+    activeId,
+  } = state;
+  if (!Number.isSafeInteger(currentRevision))
+    throw new Error("Invalid pool revision");
   if (priorId !== null) {
     if (priorHash !== command.requestHash) {
       return { status: "conflict", reason: "request_key", currentRevision };
@@ -363,12 +423,19 @@ export function alreadyDecided(
   if (currentRevision !== command.expectedRevision) {
     return { status: "conflict", reason: "revision", currentRevision };
   }
-  if (blockedByPower === 1) return { status: "conflict", reason: "pool_off", currentRevision };
+  if (blockedByPower === 1)
+    return { status: "conflict", reason: "pool_off", currentRevision };
   if (!runnerExists) return { status: "not_found", resource: "runner" };
   if (activeId !== null) {
-    return { status: "conflict", reason: "active_operation", currentRevision, activeOperationId: activeId };
+    return {
+      status: "conflict",
+      reason: "active_operation",
+      currentRevision,
+      activeOperationId: activeId,
+    };
   }
-  if (!Number.isSafeInteger(currentRevision + 1)) throw new Error("The pool revision cannot advance");
+  if (!Number.isSafeInteger(currentRevision + 1))
+    throw new Error("The pool revision cannot advance");
   return null;
 }
 
@@ -390,7 +457,11 @@ export const insertOperationSql = `
   )
 `;
 
-export function insertOperationArgs(command: OperationSubmission, id: string, nextAt: number | null) {
+export function insertOperationArgs(
+  command: OperationSubmission,
+  id: string,
+  nextAt: number | null,
+) {
   return {
     ...submissionStateArgs(command),
     $id: id,
@@ -431,7 +502,13 @@ export interface RunnerRecord {
   sizeLabel?: string;
 }
 
-export type RunnerRecordRow = Omit<RunnerRecord, "upgradeRegistrationTimedOut" | "resourceLimits" | "sizeLabel" | "releaseVersion"> & {
+export type RunnerRecordRow = Omit<
+  RunnerRecord,
+  | "upgradeRegistrationTimedOut"
+  | "resourceLimits"
+  | "sizeLabel"
+  | "releaseVersion"
+> & {
   releaseVersion: string | null;
   poolId: string;
   upgradeRegistrationTimedOut: number | null;
@@ -461,7 +538,16 @@ export interface PoolRecord {
   runners: RunnerRecord[];
 }
 
-export type PoolRecordRow = Omit<PoolRecord, "runners" | "powerOff" | "imageVariant" | "runnerResources" | "extraContainers" | "volumes" | "remoteBuilder"> & {
+export type PoolRecordRow = Omit<
+  PoolRecord,
+  | "runners"
+  | "powerOff"
+  | "imageVariant"
+  | "runnerResources"
+  | "extraContainers"
+  | "volumes"
+  | "remoteBuilder"
+> & {
   imageVariant: string | null;
   powerOff: number;
   runnerResourcesJson: string | null;
@@ -473,7 +559,8 @@ export type PoolRecordRow = Omit<PoolRecord, "runners" | "powerOff" | "imageVari
 /** Every pool, or only the listed pool IDs. */
 export type PoolSelection = "*" | readonly string[];
 
-const selectedPool = "($all = 1 OR pool_id IN (SELECT value FROM json_each($poolIds)))";
+const selectedPool =
+  "($all = 1 OR pool_id IN (SELECT value FROM json_each($poolIds)))";
 
 export const listPoolsSql = `
   SELECT pool_id AS poolId, revision, routing_backend AS routingBackend, queue_id AS queueId, queue_key AS queueKey, region,
@@ -497,15 +584,22 @@ export const listRunnersSql = `
 `;
 
 export function listPoolsArgs(selection: PoolSelection) {
-  if (selection !== "*" && (!Array.isArray(selection) || selection.some((id) => typeof id !== "string"))) {
+  if (
+    selection !== "*" &&
+    (!Array.isArray(selection) ||
+      selection.some((id) => typeof id !== "string"))
+  ) {
     throw new TypeError("Select every pool with * or pass a list of pool IDs");
   }
-  return { $all: selection === "*" ? 1 : 0, $poolIds: JSON.stringify(selection === "*" ? [] : selection) };
+  return {
+    $all: selection === "*" ? 1 : 0,
+    $poolIds: JSON.stringify(selection === "*" ? [] : selection),
+  };
 }
 
 export function assemblePools(
   pools: readonly PoolRecordRow[],
-  runners: readonly (RunnerRecordRow)[],
+  runners: readonly RunnerRecordRow[],
 ): PoolRecord[] {
   const byPool = new Map(
     pools.map(
@@ -564,8 +658,16 @@ export function assemblePools(
     byPool.get(poolId)?.runners.push({
       ...runner,
       ...(releaseVersion ? { releaseVersion } : {}),
-      ...(upgradeRegistrationTimedOut ? { upgradeRegistrationTimedOut: true } : {}),
-      ...(resourceLimitsJson ? { resourceLimits: JSON.parse(resourceLimitsJson) as RunnerResourceLimits } : {}),
+      ...(upgradeRegistrationTimedOut
+        ? { upgradeRegistrationTimedOut: true }
+        : {}),
+      ...(resourceLimitsJson
+        ? {
+            resourceLimits: JSON.parse(
+              resourceLimitsJson,
+            ) as RunnerResourceLimits,
+          }
+        : {}),
       ...(sizeLabel ? { sizeLabel } : {}),
     });
   }

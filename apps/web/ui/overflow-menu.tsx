@@ -41,19 +41,31 @@ export function computeOverflowMenuPosition(
   menuSize: { width: number; height: number },
   align: "start" | "end" = "end",
 ): OverflowMenuPosition {
-  const rawLeft = align === "end"
-    ? triggerRect.right - menuSize.width
-    : triggerRect.left;
-  const maxLeft = Math.max(viewportMarginPx, viewport.width - menuSize.width - viewportMarginPx);
-  const left = Math.round(Math.max(viewportMarginPx, Math.min(rawLeft, maxLeft)));
+  const rawLeft =
+    align === "end" ? triggerRect.right - menuSize.width : triggerRect.left;
+  const maxLeft = Math.max(
+    viewportMarginPx,
+    viewport.width - menuSize.width - viewportMarginPx,
+  );
+  const left = Math.round(
+    Math.max(viewportMarginPx, Math.min(rawLeft, maxLeft)),
+  );
 
   const belowTop = triggerRect.bottom + menuGapPx;
   const aboveTop = triggerRect.top - menuGapPx - menuSize.height;
-  if (belowTop + menuSize.height > viewport.height - viewportMarginPx && aboveTop >= viewportMarginPx) {
+  if (
+    belowTop + menuSize.height > viewport.height - viewportMarginPx &&
+    aboveTop >= viewportMarginPx
+  ) {
     return { top: Math.round(aboveTop), left, placement: "top" };
   }
-  const maxTop = Math.max(viewportMarginPx, viewport.height - menuSize.height - viewportMarginPx);
-  const top = Math.round(Math.max(viewportMarginPx, Math.min(belowTop, maxTop)));
+  const maxTop = Math.max(
+    viewportMarginPx,
+    viewport.height - menuSize.height - viewportMarginPx,
+  );
+  const top = Math.round(
+    Math.max(viewportMarginPx, Math.min(belowTop, maxTop)),
+  );
   return { top, left, placement: "bottom" };
 }
 
@@ -143,16 +155,21 @@ export function OverflowMenu({
 
   const effectiveOpen = open && !disabled && !busy;
 
-  const measurePosition = (measuredMenu?: { width: number; height: number }) => {
+  const measurePosition = (measuredMenu?: {
+    width: number;
+    height: number;
+  }) => {
     if (typeof window === "undefined") return null;
     const rect = triggerRef.current?.getBoundingClientRect();
     if (!rect) return null;
-    const menuSize = measuredMenu && measuredMenu.width > 0 && measuredMenu.height > 0
-      ? measuredMenu
-      : {
-          width: estimatedMenuWidthPx,
-          height: items.length * estimatedItemHeightPx + estimatedMenuPaddingPx,
-        };
+    const menuSize =
+      measuredMenu && measuredMenu.width > 0 && measuredMenu.height > 0
+        ? measuredMenu
+        : {
+            width: estimatedMenuWidthPx,
+            height:
+              items.length * estimatedItemHeightPx + estimatedMenuPaddingPx,
+          };
     return computeOverflowMenuPosition(
       rect,
       { width: window.innerWidth, height: window.innerHeight },
@@ -166,11 +183,14 @@ export function OverflowMenu({
   }, [disabled, busy]);
 
   // Refine fixed coordinates after the portaled menu mounts so auto-flip and clamping use actual dimensions.
-  const useIsoLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+  const useIsoLayoutEffect =
+    typeof window !== "undefined" ? useLayoutEffect : useEffect;
   useIsoLayoutEffect(() => {
     if (!effectiveOpen) return;
     const menuRect = menuRef.current?.getBoundingClientRect();
-    const next = measurePosition(menuRect ? { width: menuRect.width, height: menuRect.height } : undefined);
+    const next = measurePosition(
+      menuRect ? { width: menuRect.width, height: menuRect.height } : undefined,
+    );
     if (next) setPosition(next);
   }, [effectiveOpen, align, items.length]);
 
@@ -180,7 +200,11 @@ export function OverflowMenu({
       document,
       (target) => {
         const node = target as Node | null;
-        return Boolean(node && (containerRef.current?.contains(node) || menuRef.current?.contains(node)));
+        return Boolean(
+          node &&
+          (containerRef.current?.contains(node) ||
+            menuRef.current?.contains(node)),
+        );
       },
       (restoreFocus) => {
         setOpen(false);
@@ -195,103 +219,130 @@ export function OverflowMenu({
 
   function focusItem(direction: "first" | "last" | "next" | "prev") {
     const nodes = Array.from(
-      menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled]):not([aria-disabled="true"])') ?? [],
+      menuRef.current?.querySelectorAll<HTMLElement>(
+        '[role="menuitem"]:not([disabled]):not([aria-disabled="true"])',
+      ) ?? [],
     );
-    const nextIndex = nextOverflowMenuIndex(nodes.indexOf(document.activeElement as HTMLElement), nodes.length, direction);
+    const nextIndex = nextOverflowMenuIndex(
+      nodes.indexOf(document.activeElement as HTMLElement),
+      nodes.length,
+      direction,
+    );
     if (nextIndex >= 0) nodes[nextIndex]!.focus();
   }
 
-  const menuElement = effectiveOpen ? <div
-    ref={menuRef}
-    id={menuId}
-    role="menu"
-    aria-label={label}
-    data-placement={position?.placement ?? "bottom"}
-    className={`overflow-menu-popover overflow-menu-${align}`}
-    style={position ? { position: "fixed", top: `${position.top}px`, left: `${position.left}px` } : { position: "fixed" }}
-    onKeyDown={(event) => {
-      if (event.key === "ArrowDown") {
-        event.preventDefault();
-        focusItem("next");
-      } else if (event.key === "ArrowUp") {
-        event.preventDefault();
-        focusItem("prev");
-      } else if (event.key === "Home") {
-        event.preventDefault();
-        focusItem("first");
-      } else if (event.key === "End") {
-        event.preventDefault();
-        focusItem("last");
-      } else if (event.key === "Tab") {
-        setOpen(false);
-      } else if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        setOpen(false);
-        triggerRef.current?.focus();
+  const menuElement = effectiveOpen ? (
+    <div
+      ref={menuRef}
+      id={menuId}
+      role="menu"
+      aria-label={label}
+      data-placement={position?.placement ?? "bottom"}
+      className={`overflow-menu-popover overflow-menu-${align}`}
+      style={
+        position
+          ? {
+              position: "fixed",
+              top: `${position.top}px`,
+              left: `${position.left}px`,
+            }
+          : { position: "fixed" }
       }
-    }}
-  >
-    {items.map((item) => {
-      const itemClass = `overflow-menu-item${item.tone === "danger" ? " overflow-menu-item-danger" : ""}`;
-      if (item.href && !item.disabled) {
-        const isExternal = /^https?:\/\//i.test(item.href);
-        return <a
-          key={item.id}
-          role="menuitem"
-          className={itemClass}
-          href={item.href}
-          target={isExternal ? "_blank" : undefined}
-          rel={isExternal ? "noopener noreferrer" : undefined}
-          title={item.tooltip ?? item.label}
-          onClick={() => setOpen(false)}
-        >
-          <Icon name={item.icon} size={15} />
-          <span>{item.label}</span>
-        </a>;
-      }
-      return <button
-        key={item.id}
-        type="button"
-        role="menuitem"
-        className={itemClass}
-        disabled={item.disabled}
-        title={item.tooltip ?? item.label}
-        onClick={() => {
-          if (item.disabled) return;
+      onKeyDown={(event) => {
+        if (event.key === "ArrowDown") {
+          event.preventDefault();
+          focusItem("next");
+        } else if (event.key === "ArrowUp") {
+          event.preventDefault();
+          focusItem("prev");
+        } else if (event.key === "Home") {
+          event.preventDefault();
+          focusItem("first");
+        } else if (event.key === "End") {
+          event.preventDefault();
+          focusItem("last");
+        } else if (event.key === "Tab") {
           setOpen(false);
-          item.onSelect?.();
-        }}
-      >
-        <Icon name={item.icon} size={15} />
-        <span>{item.label}</span>
-      </button>;
-    })}
-  </div> : null;
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          setOpen(false);
+          triggerRef.current?.focus();
+        }
+      }}
+    >
+      {items.map((item) => {
+        const itemClass = `overflow-menu-item${item.tone === "danger" ? " overflow-menu-item-danger" : ""}`;
+        if (item.href && !item.disabled) {
+          const isExternal = /^https?:\/\//i.test(item.href);
+          return (
+            <a
+              key={item.id}
+              role="menuitem"
+              className={itemClass}
+              href={item.href}
+              target={isExternal ? "_blank" : undefined}
+              rel={isExternal ? "noopener noreferrer" : undefined}
+              title={item.tooltip ?? item.label}
+              onClick={() => setOpen(false)}
+            >
+              <Icon name={item.icon} size={15} />
+              <span>{item.label}</span>
+            </a>
+          );
+        }
+        return (
+          <button
+            key={item.id}
+            type="button"
+            role="menuitem"
+            className={itemClass}
+            disabled={item.disabled}
+            title={item.tooltip ?? item.label}
+            onClick={() => {
+              if (item.disabled) return;
+              setOpen(false);
+              item.onSelect?.();
+            }}
+          >
+            <Icon name={item.icon} size={15} />
+            <span>{item.label}</span>
+          </button>
+        );
+      })}
+    </div>
+  ) : null;
 
   const canPortal = typeof document !== "undefined" && Boolean(document.body);
 
-  return <div ref={containerRef} className="overflow-menu" data-open={effectiveOpen ? "true" : "false"}>
-    <IconButton
-      buttonRef={triggerRef}
-      icon="more"
-      label={label}
-      tooltip={tooltip ?? label}
-      size={size}
-      disabled={disabled || busy}
-      busy={busy}
-      hasPopup="menu"
-      expanded={effectiveOpen}
-      controls={menuId}
-      onClick={() => {
-        if (effectiveOpen) {
-          setOpen(false);
-        } else {
-          setPosition(measurePosition());
-          setOpen(true);
-        }
-      }}
-    />
-    {menuElement && (canPortal ? createPortal(menuElement, document.body) : menuElement)}
-  </div>;
+  return (
+    <div
+      ref={containerRef}
+      className="overflow-menu"
+      data-open={effectiveOpen ? "true" : "false"}
+    >
+      <IconButton
+        buttonRef={triggerRef}
+        icon="more"
+        label={label}
+        tooltip={tooltip ?? label}
+        size={size}
+        disabled={disabled || busy}
+        busy={busy}
+        hasPopup="menu"
+        expanded={effectiveOpen}
+        controls={menuId}
+        onClick={() => {
+          if (effectiveOpen) {
+            setOpen(false);
+          } else {
+            setPosition(measurePosition());
+            setOpen(true);
+          }
+        }}
+      />
+      {menuElement &&
+        (canPortal ? createPortal(menuElement, document.body) : menuElement)}
+    </div>
+  );
 }

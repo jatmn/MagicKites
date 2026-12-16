@@ -13,9 +13,17 @@ export interface SettingsView {
   powerOff?: boolean;
   imageVariant?: RunnerImageVariantId | null;
   schedule: {
-    timeZone: string; weekdays: number[]; startMinute: number; endMinute: number; openingTarget: number;
+    timeZone: string;
+    weekdays: number[];
+    startMinute: number;
+    endMinute: number;
+    openingTarget: number;
   } | null;
-  override: { kind: "open" | "stop"; count: number | null; until: number | null } | null;
+  override: {
+    kind: "open" | "stop";
+    count: number | null;
+    until: number | null;
+  } | null;
   availability: { open: boolean; source: string; target?: number | null };
   /** The availability target after today's limits, or null. */
   effectiveTarget: number | null;
@@ -51,21 +59,34 @@ function whole(value: string, field: string, min: number): FieldResult<number> {
 
 /** Build a schedule payload from the form, or name the field to fix. */
 export function scheduleFromFields(fields: {
-  timeZone: string; weekdays: number[]; start: string; end: string; openingTarget: string;
+  timeZone: string;
+  weekdays: number[];
+  start: string;
+  end: string;
+  openingTarget: string;
 }): FieldResult<NonNullable<SettingsView["schedule"]>> {
-  if (!fields.timeZone.trim()) return { error: "Choose a time zone.", field: "timeZone" };
-  if (!fields.weekdays.length) return { error: "Choose at least one working day.", field: "weekdays" };
+  if (!fields.timeZone.trim())
+    return { error: "Choose a time zone.", field: "timeZone" };
+  if (!fields.weekdays.length)
+    return { error: "Choose at least one working day.", field: "weekdays" };
   const startMinute = timeToMinutes(fields.start);
-  if (startMinute === null) return { error: "Enter a start time such as 08:00.", field: "startMinute" };
+  if (startMinute === null)
+    return { error: "Enter a start time such as 08:00.", field: "startMinute" };
   const endMinute = timeToMinutes(fields.end);
   if (endMinute === null || endMinute <= startMinute) {
-    return { error: "Enter an end time later the same day.", field: "endMinute" };
+    return {
+      error: "Enter an end time later the same day.",
+      field: "endMinute",
+    };
   }
   const target = whole(fields.openingTarget, "openingTarget", 1);
   if ("error" in target) return target;
   return {
     value: {
-      timeZone: fields.timeZone.trim(), weekdays: [...new Set(fields.weekdays)].sort(), startMinute, endMinute,
+      timeZone: fields.timeZone.trim(),
+      weekdays: [...new Set(fields.weekdays)].sort(),
+      startMinute,
+      endMinute,
       openingTarget: target.value,
     },
   };
@@ -84,58 +105,91 @@ export function scalingFields(scaling: Record<string, unknown> | null) {
 }
 
 export type ScalingDraft = Partial<ReturnType<typeof scalingFields>>;
-export type ScalingProfile = "economy" | "balanced" | "performance" | "scheduled";
+export type ScalingProfile =
+  "economy" | "balanced" | "performance" | "scheduled";
 export const defaultBalancedMinutes = 10;
 
 /** Change only capacity and idle timing. Leave untouched advanced fields tied to the saved policy. */
 export function scalingProfileDraft(
   profile: ScalingProfile,
-  current: Pick<SettingsView, "effectiveOperatingMaximum" | "scaling" | "schedule">,
+  current: Pick<
+    SettingsView,
+    "effectiveOperatingMaximum" | "scaling" | "schedule"
+  >,
   draft: ScalingDraft,
   cooldown: number | null | undefined,
 ): ScalingDraft {
   const maximum = current.effectiveOperatingMaximum;
   // Only a successful report with too few observations (null) can use the default.
-  if (maximum < 1 || (profile === "balanced" && cooldown === undefined)) return draft;
+  if (maximum < 1 || (profile === "balanced" && cooldown === undefined))
+    return draft;
   const next: ScalingDraft = {};
-  if (draft.runnerRefreshMinutes !== undefined) next.runnerRefreshMinutes = draft.runnerRefreshMinutes;
-  if (draft.shutdownQuietMinutes !== undefined) next.shutdownQuietMinutes = draft.shutdownQuietMinutes;
+  if (draft.runnerRefreshMinutes !== undefined)
+    next.runnerRefreshMinutes = draft.runnerRefreshMinutes;
+  if (draft.shutdownQuietMinutes !== undefined)
+    next.shutdownQuietMinutes = draft.shutdownQuietMinutes;
   if (profile === "scheduled") {
     if (!current.schedule) return draft;
-    return { ...next, mode: "fixed", fixedCount: String(Math.min(maximum, current.schedule.openingTarget)) };
+    return {
+      ...next,
+      mode: "fixed",
+      fixedCount: String(Math.min(maximum, current.schedule.openingTarget)),
+    };
   }
-  const target = Number(current.scaling?.busyTarget ?? current.scaling?.fixedCount ?? 2);
+  const target = Number(
+    current.scaling?.busyTarget ?? current.scaling?.fixedCount ?? 2,
+  );
   next.busyTarget = String(Math.max(1, Math.min(maximum, target)));
-  if (profile === "performance") return { ...next, mode: "activity", idleMin: "1", poolIdleMinutes: "20" };
-  const minutes = profile === "economy" ? 2 : cooldown ?? defaultBalancedMinutes;
+  if (profile === "performance")
+    return { ...next, mode: "activity", idleMin: "1", poolIdleMinutes: "20" };
+  const minutes =
+    profile === "economy" ? 2 : (cooldown ?? defaultBalancedMinutes);
   return { ...next, mode: "queue", poolIdleMinutes: String(minutes) };
 }
 
 export function queueScalingHint(route?: string) {
-  const hint = "Starts one runner for each eligible waiting or running job, up to the maximum, and shuts them all down after the idle time. The next build waits for a runner to start.";
-  return route === "github" ? hint : hint + " Needs a dedicated Buildkite queue.";
+  const hint =
+    "Starts one runner for each eligible waiting or running job, up to the maximum, and shuts them all down after the idle time. The next build waits for a runner to start.";
+  return route === "github"
+    ? hint
+    : hint + " Needs a dedicated Buildkite queue.";
 }
 
 /** Build a scaling policy payload. Refresh left blank means off. */
 export function policyFromFields(fields: {
-  mode: string; fixedCount: string; idleMin: string; busyTarget: string; poolIdleMinutes: string;
-  shutdownQuietMinutes: string; runnerRefreshMinutes: string;
+  mode: string;
+  fixedCount: string;
+  idleMin: string;
+  busyTarget: string;
+  poolIdleMinutes: string;
+  shutdownQuietMinutes: string;
+  runnerRefreshMinutes: string;
 }): FieldResult<Record<string, unknown>> {
-  if (fields.mode !== "fixed" && fields.mode !== "activity" && fields.mode !== "queue") {
+  if (
+    fields.mode !== "fixed" &&
+    fields.mode !== "activity" &&
+    fields.mode !== "queue"
+  ) {
     return { error: "Choose a scaling mode before saving.", field: "mode" };
   }
   const quiet = whole(fields.shutdownQuietMinutes, "shutdownQuietMinutes", 0);
   if ("error" in quiet) return quiet;
   let runnerRefreshMinutes: number | null = null;
   if (fields.runnerRefreshMinutes.trim() !== "") {
-    const refresh = whole(fields.runnerRefreshMinutes, "runnerRefreshMinutes", 1);
+    const refresh = whole(
+      fields.runnerRefreshMinutes,
+      "runnerRefreshMinutes",
+      1,
+    );
     if ("error" in refresh) return refresh;
     runnerRefreshMinutes = refresh.value;
   }
   const common = { shutdownQuietMinutes: quiet.value, runnerRefreshMinutes };
   if (fields.mode === "fixed") {
     const fixed = whole(fields.fixedCount, "fixedCount", 1);
-    return "error" in fixed ? fixed : { value: { mode: "fixed", fixedCount: fixed.value, ...common } };
+    return "error" in fixed
+      ? fixed
+      : { value: { mode: "fixed", fixedCount: fixed.value, ...common } };
   }
   const queue = fields.mode === "queue";
   const idleMin = whole(queue ? "1" : fields.idleMin, "idleMin", 1);
@@ -145,54 +199,103 @@ export function policyFromFields(fields: {
   const poolIdle = whole(fields.poolIdleMinutes, "poolIdleMinutes", 1);
   if ("error" in poolIdle) return poolIdle;
   return {
-    value: { ...queue ? { mode: "queue" } : { mode: "activity", idleMin: idleMin.value },
-      busyTarget: busyTarget.value, poolIdleMinutes: poolIdle.value, ...common },
+    value: {
+      ...(queue
+        ? { mode: "queue" }
+        : { mode: "activity", idleMin: idleMin.value }),
+      busyTarget: busyTarget.value,
+      poolIdleMinutes: poolIdle.value,
+      ...common,
+    },
   };
 }
 
 /** Name which saved scaling values are currently clamped and which limit enforces them. */
 export function describeScalingClamps(
-  view: Pick<SettingsView, "scaling" | "effectiveScaling" | "operatingMaximum" | "adminCeiling" | "effectiveOperatingMaximum">,
+  view: Pick<
+    SettingsView,
+    | "scaling"
+    | "effectiveScaling"
+    | "operatingMaximum"
+    | "adminCeiling"
+    | "effectiveOperatingMaximum"
+  >,
   labels: Readonly<Record<string, string>> = {},
 ): string[] {
-  const { scaling, effectiveScaling, operatingMaximum, adminCeiling, effectiveOperatingMaximum } = view;
+  const {
+    scaling,
+    effectiveScaling,
+    operatingMaximum,
+    adminCeiling,
+    effectiveOperatingMaximum,
+  } = view;
   if (!scaling || !effectiveScaling) return [];
-  const opAtEffective = operatingMaximum !== null && operatingMaximum <= effectiveOperatingMaximum;
-  const ceilingAtEffective = adminCeiling !== null && adminCeiling <= effectiveOperatingMaximum;
-  const limitReason = opAtEffective && ceilingAtEffective
-    ? "by both Maximum runners and Maximum runners right now"
-    : opAtEffective ? "by Maximum runners right now"
-    : ceilingAtEffective ? "by Maximum runners"
-    : "by Runners allowed now";
+  const opAtEffective =
+    operatingMaximum !== null && operatingMaximum <= effectiveOperatingMaximum;
+  const ceilingAtEffective =
+    adminCeiling !== null && adminCeiling <= effectiveOperatingMaximum;
+  const limitReason =
+    opAtEffective && ceilingAtEffective
+      ? "by both Maximum runners and Maximum runners right now"
+      : opAtEffective
+        ? "by Maximum runners right now"
+        : ceilingAtEffective
+          ? "by Maximum runners"
+          : "by Runners allowed now";
   const orderedKeys = [
     "fixedCount",
     "idleMin",
     "busyTarget",
-    ...Object.keys(scaling).filter((key) => key !== "fixedCount" && key !== "idleMin" && key !== "busyTarget"),
+    ...Object.keys(scaling).filter(
+      (key) =>
+        key !== "fixedCount" && key !== "idleMin" && key !== "busyTarget",
+    ),
   ];
   const messages: string[] = [];
   for (const key of orderedKeys) {
     const saved = scaling[key];
     const effective = effectiveScaling[key];
-    if (typeof saved === "number" && typeof effective === "number" && effective !== saved) {
+    if (
+      typeof saved === "number" &&
+      typeof effective === "number" &&
+      effective !== saved
+    ) {
       const label = labels[key] ?? key;
-      const reason = effective === effectiveOperatingMaximum
-        ? limitReason
-        : `(runners allowed now: ${effectiveOperatingMaximum})`;
-      messages.push(`${label} is saved as ${saved}, limited to ${effective} ${reason}.`);
+      const reason =
+        effective === effectiveOperatingMaximum
+          ? limitReason
+          : `(runners allowed now: ${effectiveOperatingMaximum})`;
+      messages.push(
+        `${label} is saved as ${saved}, limited to ${effective} ${reason}.`,
+      );
     }
   }
   return messages;
 }
 
 /** One line describing whether the pool is open, why, and until when. */
-export function describeAvailability(view: SettingsView, format: (at: number) => string): string {
+export function describeAvailability(
+  view: SettingsView,
+  format: (at: number) => string,
+): string {
   const { availability, override, nextTransition } = view;
-  const source = availability.source === "override" ? "manual" : availability.source === "always" ? "no schedule" : "schedule";
+  const source =
+    availability.source === "override"
+      ? "manual"
+      : availability.source === "always"
+        ? "no schedule"
+        : "schedule";
   // Show the target the pool runs at after today's limits.
-  const target = availability.open && view.effectiveTarget !== null ? `, ${view.effectiveTarget} runners` : "";
-  const until = availability.source === "override" && override?.until ? ` until ${format(override.until)}`
-    : availability.source === "schedule" && nextTransition ? ` until ${format(nextTransition.at)}` : "";
+  const target =
+    availability.open && view.effectiveTarget !== null
+      ? `, ${view.effectiveTarget} runners`
+      : "";
+  const until =
+    availability.source === "override" && override?.until
+      ? ` until ${format(override.until)}`
+      : availability.source === "schedule" && nextTransition
+        ? ` until ${format(nextTransition.at)}`
+        : "";
   return `${availability.open ? "Open" : "Stopped"} (${source}${target})${until}`;
 }
 
@@ -230,10 +333,22 @@ export function summarizePoolBurstiness(
   baselineRunners = 1,
   cooldownMinutes = 2,
 ): PoolBurstinessSummary | null {
-  if (!report || !Number.isFinite(report.width) || report.width <= 0 || report.current.length !== 1) return null;
+  if (
+    !report ||
+    !Number.isFinite(report.width) ||
+    report.width <= 0 ||
+    report.current.length !== 1
+  )
+    return null;
   const widthMinutes = report.width / 60_000;
-  const baseline = Number.isFinite(baselineRunners) && baselineRunners >= 1 ? Math.floor(baselineRunners) : 1;
-  const cooldown = Number.isFinite(cooldownMinutes) && cooldownMinutes >= 0 ? cooldownMinutes : 2;
+  const baseline =
+    Number.isFinite(baselineRunners) && baselineRunners >= 1
+      ? Math.floor(baselineRunners)
+      : 1;
+  const cooldown =
+    Number.isFinite(cooldownMinutes) && cooldownMinutes >= 0
+      ? cooldownMinutes
+      : 2;
 
   let measuredBuckets = 0;
   let activeBuckets = 0;
@@ -268,7 +383,8 @@ export function summarizePoolBurstiness(
         pendingPostBurstCooldown = cooldown;
       }
       currentIdleBuckets++;
-      if (currentIdleBuckets > longestIdleBuckets) longestIdleBuckets = currentIdleBuckets;
+      if (currentIdleBuckets > longestIdleBuckets)
+        longestIdleBuckets = currentIdleBuckets;
       const cooldownUsed = Math.min(widthMinutes, pendingPostBurstCooldown);
       pendingPostBurstCooldown -= cooldownUsed;
       savedIdleMinutesPerRunner += Math.max(0, widthMinutes - cooldownUsed);
@@ -280,9 +396,15 @@ export function summarizePoolBurstiness(
   const observedHours = Math.round((observedMinutes / 60) * 10) / 10;
   const observedSavedHours = (savedIdleMinutesPerRunner / 60) * baseline;
   const dailyScale = observedMinutes > 0 ? (24 * 60) / observedMinutes : 0;
-  const estimatedIdleHoursSavedPerDay = observedMinutes >= minBurstinessBaselineMinutes
-    ? Math.round(Math.min(24 * baseline, Math.max(0, observedSavedHours * dailyScale)) * 10) / 10
-    : null;
+  const estimatedIdleHoursSavedPerDay =
+    observedMinutes >= minBurstinessBaselineMinutes
+      ? Math.round(
+          Math.min(
+            24 * baseline,
+            Math.max(0, observedSavedHours * dailyScale),
+          ) * 10,
+        ) / 10
+      : null;
 
   return {
     measuredBuckets,

@@ -12,7 +12,8 @@ export const streamLabels = {
   live: "Live",
   liveTooltip: "Updates arrive as they happen (live SSE connection).",
   polling: "Refreshing every few seconds",
-  pollingTooltip: "The live connection isn't available, so the page checks for updates on a timer.",
+  pollingTooltip:
+    "The live connection isn't available, so the page checks for updates on a timer.",
   outOfDate: "Out of date",
   outOfDateTooltip: "No update has arrived recently (stale).",
   reconnecting: "Reconnecting…",
@@ -22,19 +23,25 @@ export const shellLabels = {
   checkingSignIn: "Checking your sign-in…",
   runnerDetailsTitle: "Runner details",
   loadingRunners: "Loading runners…",
-  somePoolsUnavailable: "Some pools couldn't be checked, so totals may be incomplete.",
+  somePoolsUnavailable:
+    "Some pools couldn't be checked, so totals may be incomplete.",
   noPoolsReporting: "No pools could be checked right now.",
-  showingLastKnown: "Showing last known runner status while live updates refresh.",
-  runnersLoadFailed: "Runner status couldn't be loaded. Use Refresh to try again.",
-  sessionUnavailable: "Your sign-in couldn't be checked. Use Refresh to try again.",
+  showingLastKnown:
+    "Showing last known runner status while live updates refresh.",
+  runnersLoadFailed:
+    "Runner status couldn't be loaded. Use Refresh to try again.",
+  sessionUnavailable:
+    "Your sign-in couldn't be checked. Use Refresh to try again.",
   enableJavaScript: "Turn on JavaScript to use the dashboard.",
   writesOff: "Changes to Bunny are turned off",
-  writesOffTooltip: "MagicKites can read Bunny but can't create, change or delete runners until an admin turns this on (provider writes).",
+  writesOffTooltip:
+    "MagicKites can read Bunny but can't create, change or delete runners until an admin turns this on (provider writes).",
 } as const;
 
 export const fleetLabels = {
   runnerSetup: "Runner setup",
-  runnerSetupTooltip: "Queue, region, name template, size limits and remote image builder.",
+  runnerSetupTooltip:
+    "Queue, region, name template, size limits and remote image builder.",
   targetRunnersTooltip: "The number the scaling settings aim for.",
   runnersSeenTooltip: "Runners Bunny currently reports.",
   lastChecked: "Last checked",
@@ -49,7 +56,8 @@ export const fleetLabels = {
   unmanagedHeading: "Buildkite agents not started by MagicKites",
   unmanagedBadge: "Not managed by MagicKites",
   unmanagedMetricsUnavailable: "CPU and memory use isn't available.",
-  buildkiteQueueUnavailable: "Couldn't read this queue from Buildkite, so runner status, current jobs and versions may be missing.",
+  buildkiteQueueUnavailable:
+    "Couldn't read this queue from Buildkite, so runner status, current jobs and versions may be missing.",
   belowTarget: "Fewer runners are starting or running than the target.",
   aboveTarget: "More runners are starting or running than the target.",
   tableAriaLabel: "Runners table",
@@ -63,19 +71,44 @@ export const fleetLabels = {
   needsAttention: "Needs attention",
   busyConnected: "Busy / connected:",
   columns: {
-    runner: { label: "Runner", tooltip: "Runner name, pool, region, and how long it has been up." },
-    size: { label: "Size", tooltip: "CPU and memory size set for this runner." },
-    status: { label: "Status", tooltip: "Current lifecycle state from Bunny and Buildkite." },
-    job: { label: "Current job", tooltip: "The Buildkite job running right now, if any." },
-    cpu: { label: "CPU", tooltip: "Live CPU cores in use compared to the runner's CPU limit, from Bunny." },
-    memory: { label: "Memory", tooltip: "Live memory in use compared to the runner's memory limit, from Bunny." },
-    version: { label: "Version", tooltip: "Recorded runner version, or the version reported to Buildkite for older runners." },
+    runner: {
+      label: "Runner",
+      tooltip: "Runner name, pool, region, and how long it has been up.",
+    },
+    size: {
+      label: "Size",
+      tooltip: "CPU and memory size set for this runner.",
+    },
+    status: {
+      label: "Status",
+      tooltip: "Current lifecycle state from Bunny and Buildkite.",
+    },
+    job: {
+      label: "Current job",
+      tooltip: "The Buildkite job running right now, if any.",
+    },
+    cpu: {
+      label: "CPU",
+      tooltip:
+        "Live CPU cores in use compared to the runner's CPU limit, from Bunny.",
+    },
+    memory: {
+      label: "Memory",
+      tooltip:
+        "Live memory in use compared to the runner's memory limit, from Bunny.",
+    },
+    version: {
+      label: "Version",
+      tooltip:
+        "Recorded runner version, or the version reported to Buildkite for older runners.",
+    },
   },
 } as const;
 
 export const capacityLabels = {
   bunnyAppLimit: "Bunny app limit",
-  bunnyAppLimitTooltip: "How many apps your Bunny account allows. Each runner is one app.",
+  bunnyAppLimitTooltip:
+    "How many apps your Bunny account allows. Each runner is one app.",
   maxAllPools: "Maximum runners (all pools)",
   maxNotSet: "Maximum not set",
   maxZero: "Maximum set to 0",
@@ -90,12 +123,15 @@ export const capacityLabels = {
 
 export const maintenanceLabels = {
   pauseAll: "Pause all runners",
-  pauseAllExplanation: "Pause every runner for one hour. Running jobs can finish.",
+  pauseAllExplanation:
+    "Pause every runner for one hour. Running jobs can finish.",
   stopAll: "Finish jobs and stop all runners",
-  stopAllExplanation: "Stops every pool. Runners shut down as soon as they're idle.",
+  stopAllExplanation:
+    "Stops every pool. Runners shut down as soon as they're idle.",
   sending: "Sending…",
   somePoolsCantCheck: "Some pools couldn't be checked",
-  safetyChecksPending: "The safety checks before removing runners aren't finished yet.",
+  safetyChecksPending:
+    "The safety checks before removing runners aren't finished yet.",
   jobsFinishBeforeStop: "Running jobs finish before runners shut down",
   noJobsStopNow: "No running jobs; idle runners shut down right away",
   noJobsPauseNow: "No running jobs; runners pause right away",
@@ -107,9 +143,11 @@ export const runnerActionLabels = {
   "resume-agent": "Resume runner",
   "replace-runner": "Replace runner",
   "retire-runner": "Shut down runner",
-  requiresChecks: "Replacing or shutting down a runner needs the Bunny and Buildkite checks to pass first.",
+  requiresChecks:
+    "Replacing or shutting down a runner needs the Bunny and Buildkite checks to pass first.",
   requiresConnected: "The runner must be connected to Buildkite.",
-  requiresVersionTag: "Shutting down a runner needs it to be connected to Buildkite with a version tag.",
+  requiresVersionTag:
+    "Shutting down a runner needs it to be connected to Buildkite with a version tag.",
   requestReceived: "Request received. Waiting for the result…",
   rateLimited: "Too many requests. Wait a moment and try again.",
   refused: "MagicKites didn't allow this action.",
@@ -123,8 +161,10 @@ export const runnerDetailLabels = {
   memoryUsedLimit: "Memory used / limit",
   memoryLimit: "Memory limit",
   tempDiskUsedLimit: "Temporary disk used / limit",
-  tempDiskTooltip: "10 GB temporary disk per container, wiped when the runner stops (ephemeral storage). Bunny's API reports a single per-pod figure, not the sum of all containers in a multi-container pod.",
-  runnerTempDiskTooltip: "Temporary disk used inside the runner container, measured on disk (not df) and reported by the runner for diagnosis.",
+  tempDiskTooltip:
+    "10 GB temporary disk per container, wiped when the runner stops (ephemeral storage). Bunny's API reports a single per-pod figure, not the sum of all containers in a multi-container pod.",
+  runnerTempDiskTooltip:
+    "Temporary disk used inside the runner container, measured on disk (not df) and reported by the runner for diagnosis.",
   dataSentOut: "Data sent out",
   dataSentOutTooltip: "Network traffic leaving the runner (egress).",
   runnerHeading: "Runner",
@@ -135,7 +175,8 @@ export const runnerDetailLabels = {
   poolLastChecked: "Pool last checked",
   version: "Version",
   runnerImageId: "Runner image ID",
-  runnerImageIdTooltip: "The exact image version the runner started from (its digest).",
+  runnerImageIdTooltip:
+    "The exact image version the runner started from (its digest).",
   technicalDetails: "Technical details",
   servicesHeading: "Services",
   reportedHeading: "Reported by the runner",
@@ -155,13 +196,16 @@ export const runnerDetailLabels = {
 
 export const poolSettingsLabels = {
   presetScaleToZero2Min: "Scale to zero · 2 min idle",
-  presetScaleToZero2MinTooltip: "Removes every runner after 2 minutes with no jobs. Lowest cost.",
+  presetScaleToZero2MinTooltip:
+    "Removes every runner after 2 minutes with no jobs. Lowest cost.",
   presetTuned: "Scale to zero · tuned to your jobs",
-  presetTunedTooltip: "Waits as long as the usual gap between your job bursts over the last 24 hours.",
+  presetTunedTooltip:
+    "Waits as long as the usual gap between your job bursts over the last 24 hours.",
   presetKeep1: "Keep 1 runner ready",
   presetKeep1Tooltip: "Jobs start instantly, at the cost of one idle runner.",
   presetWorkingHours: "Working hours",
-  presetWorkingHoursTooltip: "Keep runners open during scheduled working hours.",
+  presetWorkingHoursTooltip:
+    "Keep runners open during scheduled working hours.",
   modeFixed: "Always N runners",
   modeActivity: "Follow running jobs",
   modeQueue: "Follow waiting jobs, down to zero",
@@ -171,7 +215,8 @@ export const poolSettingsLabels = {
   waitBeforeScalingDown: "Wait before scaling down (minutes)",
   waitBeforeShutdown: "Wait before shutting down (minutes)",
   replaceIdleAfter: "Replace idle runners after (minutes)",
-  replaceIdleHint: "Leave blank to keep idle runners, and their caches, running.",
+  replaceIdleHint:
+    "Leave blank to keep idle runners, and their caches, running.",
   notEnoughHistory: "Not enough history yet (needs 12 hours)",
   goodFitScaleToZero: "Good fit for scale to zero",
   steadyWorkload: "Steady workload",
@@ -184,10 +229,13 @@ export const poolSettingsLabels = {
   scaleToZeroVsAlwaysOn: "Scale to zero vs always on",
   idleCostPerHour: "Cost of one idle runner per hour (USD)",
   keptReadyWhileOpen: "Runners kept ready while open",
-  excludesWaitAndStartup: "Doesn't include the wait before scaling down or startup time.",
-  timeZoneHint: "Pick your time zone, for example Europe/Berlin or America/New_York.",
+  excludesWaitAndStartup:
+    "Doesn't include the wait before scaling down or startup time.",
+  timeZoneHint:
+    "Pick your time zone, for example Europe/Berlin or America/New_York.",
   runnersAllowedNow: "Runners allowed now",
-  limitsAppliedNotice: "Some saved values are above the current limits, so the limits are used instead.",
+  limitsAppliedNotice:
+    "Some saved values are above the current limits, so the limits are used instead.",
 } as const;
 
 export const resourceFieldLabels = {
@@ -202,25 +250,32 @@ export const resourceFieldLabels = {
   memoryLimitMb: "Memory limit (MB)",
   cpuLimitCores: "CPU limit (cores)",
   tempDiskLabel: "Temporary disk",
-  tempDiskTooltip: "10 GB temporary disk per container (service), wiped when the runner stops (ephemeral storage). Sidecars each get their own 10 GB; Bunny's API reports one per-pod disk figure.",
+  tempDiskTooltip:
+    "10 GB temporary disk per container (service), wiped when the runner stops (ephemeral storage). Sidecars each get their own 10 GB; Bunny's API reports one per-pod disk figure.",
   limitsForOneRunner: "Limits for one runner",
   runnerNumber: "Runner number",
   runnerNumberHint: "Applies to the runner with this number in its name.",
   leaveBlankMaxHint: "Leave blank to use Bunny's maximum for that resource.",
-  runnerLimitsNote: "Sizes set each runner's CPU and memory limits; temporary disk is 10 GB per runner.",
+  runnerLimitsNote:
+    "Sizes set each runner's CPU and memory limits; temporary disk is 10 GB per runner.",
   runnerLimitsGuideLink: "Runner limits guide",
 } as const;
 
 export const remoteBuilderLabels = {
   heading: "Remote image builder",
-  noLocalDockerNote: "Bunny runners have no local Docker daemon. Point image builds to a remote BuildKit or Docker builder here, or leave blank if this pool doesn't build images.",
+  noLocalDockerNote:
+    "Bunny runners have no local Docker daemon. Point image builds to a remote BuildKit or Docker builder here, or leave blank if this pool doesn't build images.",
   buildkitHostLabel: "BuildKit builder endpoint (BUILDKIT_HOST, optional)",
-  buildkitHostHint: "Remote BuildKit address (tcp://, tls://, or ssh://). Don't include passwords in the URL.",
+  buildkitHostHint:
+    "Remote BuildKit address (tcp://, tls://, or ssh://). Don't include passwords in the URL.",
   dockerHostLabel: "Docker builder endpoint (DOCKER_HOST, optional)",
-  dockerHostHint: "Remote Docker address (tcp://, tls://, or ssh://). Don't include passwords in the URL.",
+  dockerHostHint:
+    "Remote Docker address (tcp://, tls://, or ssh://). Don't include passwords in the URL.",
   credentialsHeading: "Builder credentials (encrypted, write-only)",
-  credentialsHint: "Saved credentials are encrypted at rest and never shown again after saving.",
-  savedCredentialsLabel: "Saved credentials (values hidden; kept unless removed or replaced):",
+  credentialsHint:
+    "Saved credentials are encrypted at rest and never shown again after saving.",
+  savedCredentialsLabel:
+    "Saved credentials (values hidden; kept unless removed or replaced):",
   addCredential: "Add builder credential",
   clearBuilder: "Clear remote image builder",
   variableLabel: "Credential variable",
@@ -229,14 +284,18 @@ export const remoteBuilderLabels = {
 
 export const packingPlanLabels = {
   heading: "Planned layout",
-  headingTooltip: "How MagicKites packs your requested runners into Bunny apps, multi-container pods, and replicas. Each runner container runs one Buildkite agent with its own 10 GB temporary disk.",
+  headingTooltip:
+    "How MagicKites packs your requested runners into Bunny apps, multi-container pods, and replicas. Each runner container runs one Buildkite agent with its own 10 GB temporary disk.",
   maxRunnersPerGroupLabel: "Max runners per group (optional)",
-  maxRunnersPerGroupTooltip: "Limit how many runner containers share one pod. Packing more runners into one pod uses fewer Bunny apps, while keeping fewer runners per pod lets idle runners spin down sooner because a pod stays up while any runner inside it is busy.",
-  maxRunnersPerGroupHint: "Leave blank to pack as many runners as fit. Lower values scale down in smaller steps.",
+  maxRunnersPerGroupTooltip:
+    "Limit how many runner containers share one pod. Packing more runners into one pod uses fewer Bunny apps, while keeping fewer runners per pod lets idle runners spin down sooner because a pod stays up while any runner inside it is busy.",
+  maxRunnersPerGroupHint:
+    "Leave blank to pack as many runners as fit. Lower values scale down in smaller steps.",
   maxRunnersPerGroupPlaceholder: "Auto (pack full)",
   appsLabel: "Bunny apps",
   scaleStepLabel: "Scale step",
-  scaleStepTooltip: "Scaling adds or removes one whole pod at a time. A pod spins down only when every runner container inside it is idle. Any smaller remainder app scales up first and spins down last.",
+  scaleStepTooltip:
+    "Scaling adds or removes one whole pod at a time. A pod spins down only when every runner container inside it is idle. Any smaller remainder app scales up first and spins down last.",
   totalUnitsLabel: "Total units",
   totalResourcesLabel: "Planned CPU & memory",
   cannotFitBadge: "Won't fit in one unit",
@@ -259,20 +318,30 @@ export const activityLabels = {
   filterBudgets: "Budgets",
   filterAttention: "Needs attention",
   searchPlaceholder: "Search activity",
-  csvHeaders: ["Timestamp", "Category", "Pool", "Who", "Action", "Duration (seconds)", "Summary"] as const,
+  csvHeaders: [
+    "Timestamp",
+    "Category",
+    "Pool",
+    "Who",
+    "Action",
+    "Duration (seconds)",
+    "Summary",
+  ] as const,
 } as const;
 
 export const costsLabels = {
   pageTitle: "Costs",
   pageTooltip: "Monthly cost and budgets.",
   bunnyPrices: "Bunny prices",
-  bunnyPricesTooltip: "The per-hour and per-GB prices MagicKites uses to estimate your bill (rate card).",
+  bunnyPricesTooltip:
+    "The per-hour and per-GB prices MagicKites uses to estimate your bill (rate card).",
   addPrices: "Add custom prices",
   changePrices: "Change custom prices",
   fillStandardPrices: "Fill in Bunny's standard prices",
   cpuPerCoreHour: "CPU, per core-hour (USD)",
   memoryPerGbHour: "Memory, per GB-hour (USD)",
-  memoryConversionHint: "MagicKites converts this to Bunny's 64 MB billing increments automatically.",
+  memoryConversionHint:
+    "MagicKites converts this to Bunny's 64 MB billing increments automatically.",
   dataSentOutPerGb: "Data sent out, per GB (USD)",
   dataSentOutTooltip: "Network traffic leaving the runners (egress).",
   budgetStatusColumn: "Status",
@@ -295,9 +364,11 @@ export const costsLabels = {
   stopLifted: "Stop lifted. Scaling resumes on its next check.",
   budgetSaved: "Budget saved. It applies right away.",
   safetyMargin: "Safety margin (USD)",
-  safetyMarginTooltip: "Counted as already spent so the budget runs out a little early.",
+  safetyMarginTooltip:
+    "Counted as already spent so the budget runs out a little early.",
   setAsidePerRunner: "Set aside per new runner (USD)",
-  setAsideTooltip: "Counted as already spent for each new runner until usage measures it.",
+  setAsideTooltip:
+    "Counted as already spent for each new runner until usage measures it.",
   bunnyBillThisMonth: "Bunny bill so far this month",
   bunnyBillTooltip: "Bunny's own figure; separate from our estimates.",
   noDataYet: "No data yet",
@@ -305,24 +376,38 @@ export const costsLabels = {
   spentPerDay: "Spent per day",
   daysUntilRunsOut: "Days until the budget runs out",
   regionalHeading: "Cost and data sent out by region",
-  regionalSubtext: "Your saved price is used for every region. Bunny's regional prices are shown for comparison.",
+  regionalSubtext:
+    "Your saved price is used for every region. Bunny's regional prices are shown for comparison.",
   bunnyPriceByRegion: "Bunny's price per GB by region",
   matchesBillTesting: "Matches Bunny's bill in testing",
   notCheckedAgainstBill: "Not yet checked against Bunny's bill",
   noPriceSet: "No price set",
   needsBunnyPrices: "Needs Bunny prices",
   columns: {
-    runnerHours: { label: "Runner hours", tooltip: "Total hours runners ran in this period, from Bunny." },
-    cpuHours: { label: "CPU hours", tooltip: "Total CPU core-hours used across runners, from Bunny." },
-    memoryGbHours: { label: "Memory GB-hours", tooltip: "Total memory gigabyte-hours used across runners, from Bunny." },
-    dataSentOutGb: { label: "Data sent out (GB)", tooltip: "Network traffic leaving the runners (egress), from Bunny." },
+    runnerHours: {
+      label: "Runner hours",
+      tooltip: "Total hours runners ran in this period, from Bunny.",
+    },
+    cpuHours: {
+      label: "CPU hours",
+      tooltip: "Total CPU core-hours used across runners, from Bunny.",
+    },
+    memoryGbHours: {
+      label: "Memory GB-hours",
+      tooltip: "Total memory gigabyte-hours used across runners, from Bunny.",
+    },
+    dataSentOutGb: {
+      label: "Data sent out (GB)",
+      tooltip: "Network traffic leaving the runners (egress), from Bunny.",
+    },
   },
 } as const;
 
 export const savingsLabels = {
   pageTitle: "Savings",
   leaderboardTitle: "Pools ranked by idle cost (last 7 days)",
-  leaderboardSubtext: "Pools that spent the most on idle runners come first. They're the best candidates for scale to zero.",
+  leaderboardSubtext:
+    "Pools that spent the most on idle runners come first. They're the best candidates for scale to zero.",
   spent7d: "Spent (7 days)",
   idleCost: "Idle cost",
   costPerBuildMinute: "Cost per build minute",
@@ -330,7 +415,8 @@ export const savingsLabels = {
   idleCost7d: "Idle cost (last 7 days)",
   costPerSuccess7d: "Cost per successful job (last 7 days)",
   shareIdleRemoved: "Share of idle cost removed",
-  coldStartsNote: "Slower job starts, empty caches and shutdown time can reduce savings.",
+  coldStartsNote:
+    "Slower job starts, empty caches and shutdown time can reduce savings.",
   totalMonthlyCost: "Total monthly cost",
   hostingCostLabel: "MagicKites hosting cost (USD)",
   hostingCostPlaceholder: "Enter monthly hosting cost",
@@ -363,7 +449,8 @@ export const releasesLabels = {
   updating: "Updating",
   imageIdLabel: "Image ID (digest), Linux AMD64",
   imageIdTooltip: "The exact image version, from your registry.",
-  customVersionHint: "Any version and image ID, for example a build you haven't published.",
+  customVersionHint:
+    "Any version and image ID, for example a build you haven't published.",
   magicKitesVersion: "MagicKites version",
   couldntCheckVersions: "Couldn't check for new versions.",
 } as const;
@@ -373,36 +460,53 @@ export const serverErrorReasons: Readonly<Record<string, string>> = {
   forbidden: "Your role doesn't allow this change.",
   unauthorized: "Sign in again to make this change.",
   "authentication-required": "Sign in again to make this change.",
-  "revision-conflict": "Someone else changed these settings. They have been reloaded.",
+  "revision-conflict":
+    "Someone else changed these settings. They have been reloaded.",
   conflict: "Someone else changed these settings. They have been reloaded.",
-  "pool-not-empty": "Wait for all runners in this pool to stop before making this change.",
-  "operation-active": "Wait for the current action to finish before trying again.",
+  "pool-not-empty":
+    "Wait for all runners in this pool to stop before making this change.",
+  "operation-active":
+    "Wait for the current action to finish before trying again.",
   "writes-disabled": "Changes to Bunny are turned off.",
-  "retirement-not-verified": "The safety checks before removing runners aren't finished yet.",
+  "retirement-not-verified":
+    "The safety checks before removing runners aren't finished yet.",
   "invalid-body": "Check the values you entered and try again.",
   "invalid-field": "Check the highlighted value and try again.",
-  "invalid-remote-builder": "Check the remote image builder endpoint and credentials.",
-  "remote-builder-credentials-unreadable": "Saved remote image builder credentials couldn't be read.",
+  "invalid-remote-builder":
+    "Check the remote image builder endpoint and credentials.",
+  "remote-builder-credentials-unreadable":
+    "Saved remote image builder credentials couldn't be read.",
   "invalid-image-variant": "Choose a supported runner image variant.",
   "pool-exists": "A pool with that ID already exists.",
-  "pool-creation-in-progress": "A pool with this ID or name template is still being saved. Check Pools, then try again.",
-  "name-pattern-overlaps": "Choose a name template that doesn't overlap another pool.",
-  "name-pattern-app-conflict": "Choose a name template that doesn't match an existing Bunny app.",
-  "queue-key-mismatch": "MagicKites couldn't confirm this Buildkite cluster and queue together.",
+  "pool-creation-in-progress":
+    "A pool with this ID or name template is still being saved. Check Pools, then try again.",
+  "name-pattern-overlaps":
+    "Choose a name template that doesn't overlap another pool.",
+  "name-pattern-app-conflict":
+    "Choose a name template that doesn't match an existing Bunny app.",
+  "queue-key-mismatch":
+    "MagicKites couldn't confirm this Buildkite cluster and queue together.",
   "queue-in-use": "Another pool already uses this Buildkite queue.",
-  "queue-verification-unavailable": "Couldn't check this queue in Buildkite right now. Try again.",
-  "app-inventory-unavailable": "Couldn't check existing Bunny apps right now. Try again.",
-  "exceeds-operating-maximum": "The value is above this pool's maximum runners right now.",
+  "queue-verification-unavailable":
+    "Couldn't check this queue in Buildkite right now. Try again.",
+  "app-inventory-unavailable":
+    "Couldn't check existing Bunny apps right now. Try again.",
+  "exceeds-operating-maximum":
+    "The value is above this pool's maximum runners right now.",
   "exceeds-pod-ceiling": "The value is above Bunny's maximum.",
   "still-exhausted": "Spending is still at the limit; raise the budget first.",
-  "usage-unavailable": "Cost data isn't current yet; try again once it updates.",
+  "usage-unavailable":
+    "Cost data isn't current yet; try again once it updates.",
   unchanged: "No changes were needed.",
   "rate-limited": "Too many requests. Wait a moment and try again.",
-  "agent-token-creation-refused": "Buildkite couldn't create the token. Check that your Buildkite API token can manage clusters, or paste an existing token.",
-  "agent-token-generation-disabled": "Automatic token creation is turned off. Paste an existing token instead.",
+  "agent-token-creation-refused":
+    "Buildkite couldn't create the token. Check that your Buildkite API token can manage clusters, or paste an existing token.",
+  "agent-token-generation-disabled":
+    "Automatic token creation is turned off. Paste an existing token instead.",
   "not-found": "That item could not be found.",
   "job-not-found": "That job could not be found. It may have already finished.",
-  "reorder-requeue-failed": "The job was canceled, but Buildkite couldn't put it back in the queue.",
+  "reorder-requeue-failed":
+    "The job was canceled, but Buildkite couldn't put it back in the queue.",
   "json-required": "The request couldn't be read. Refresh and try again.",
 };
 
@@ -472,7 +576,8 @@ export function formatDisplaySizeLabel(raw: string | null | undefined): string {
 
 function collectStrings(value: unknown, skipTooltipKeys: boolean): string[] {
   if (typeof value === "string") return [value];
-  if (Array.isArray(value)) return value.flatMap((item) => collectStrings(item, skipTooltipKeys));
+  if (Array.isArray(value))
+    return value.flatMap((item) => collectStrings(item, skipTooltipKeys));
   if (value && typeof value === "object") {
     const results: string[] = [];
     for (const [key, nested] of Object.entries(value)) {
@@ -493,7 +598,9 @@ export function humanizeCode(code: string | null | undefined): string {
   if (!code) return "";
   const trimmed = code.trim();
   if (!trimmed) return "";
-  const leaf = trimmed.includes(".") ? trimmed.slice(trimmed.lastIndexOf(".") + 1) : trimmed;
+  const leaf = trimmed.includes(".")
+    ? trimmed.slice(trimmed.lastIndexOf(".") + 1)
+    : trimmed;
   let text = leaf
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
@@ -556,23 +663,26 @@ export function humanizeCode(code: string | null | undefined): string {
 
 /** Collect all displayed labels (excluding tooltip-only strings) for automated plain-language policy (#165) audits. */
 export function allDisplayedDashboardLabels(): string[] {
-  return collectStrings([
-    streamLabels,
-    shellLabels,
-    fleetLabels,
-    capacityLabels,
-    maintenanceLabels,
-    runnerActionLabels,
-    runnerDetailLabels,
-    poolSettingsLabels,
-    resourceFieldLabels,
-    remoteBuilderLabels,
-    packingPlanLabels,
-    activityLabels,
-    costsLabels,
-    savingsLabels,
-    releasesLabels,
-    serverErrorReasons,
-    serverFieldLabels,
-  ], true);
+  return collectStrings(
+    [
+      streamLabels,
+      shellLabels,
+      fleetLabels,
+      capacityLabels,
+      maintenanceLabels,
+      runnerActionLabels,
+      runnerDetailLabels,
+      poolSettingsLabels,
+      resourceFieldLabels,
+      remoteBuilderLabels,
+      packingPlanLabels,
+      activityLabels,
+      costsLabels,
+      savingsLabels,
+      releasesLabels,
+      serverErrorReasons,
+      serverFieldLabels,
+    ],
+    true,
+  );
 }

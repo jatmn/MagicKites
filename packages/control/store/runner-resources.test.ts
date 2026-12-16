@@ -42,7 +42,9 @@ import {
 
 const digest = `sha256:${"a".repeat(64)}`;
 
-function postgresSidecar(overrides: Partial<PoolExtraContainer> = {}): PoolExtraContainer {
+function postgresSidecar(
+  overrides: Partial<PoolExtraContainer> = {},
+): PoolExtraContainer {
   return {
     name: "postgres",
     registryId: "dockerhub",
@@ -57,96 +59,193 @@ function postgresSidecar(overrides: Partial<PoolExtraContainer> = {}): PoolExtra
 
 test("enforces exact-limit vs 1-unit-over boundaries for CPU, memory, ephemeral disk, and persistent volumes", () => {
   // Exact standard pod maximum (8 vCPU / 32 GiB / 10 GiB ephemeral / 2 volumes × 100 GB) passes.
-  expect(validatePodLayout({
-    runnerLimits: { cpuMillis: 8_000, memoryMiB: 32_768 },
-    runnerEphemeralGiB: ephemeralStorageLimitGiB,
-    volumes: [
-      { name: "cache", sizeGb: maxPersistentVolumeSizeGb, runnerMountPath: "/var/lib/ci-cache" },
-      { name: "data", sizeGb: maxPersistentVolumeSizeGb, runnerMountPath: "/var/lib/ci-data" },
-    ],
-  }, defaultPodResourceCeiling)).toEqual([]);
+  expect(
+    validatePodLayout(
+      {
+        runnerLimits: { cpuMillis: 8_000, memoryMiB: 32_768 },
+        runnerEphemeralGiB: ephemeralStorageLimitGiB,
+        volumes: [
+          {
+            name: "cache",
+            sizeGb: maxPersistentVolumeSizeGb,
+            runnerMountPath: "/var/lib/ci-cache",
+          },
+          {
+            name: "data",
+            sizeGb: maxPersistentVolumeSizeGb,
+            runnerMountPath: "/var/lib/ci-data",
+          },
+        ],
+      },
+      defaultPodResourceCeiling,
+    ),
+  ).toEqual([]);
 
   // 1 millicore over CPU maximum rejected.
-  expect(validatePodLayout({
-    runnerLimits: { cpuMillis: 8_001, memoryMiB: 32_768 },
-  }, defaultPodResourceCeiling)).toEqual([
-    expect.objectContaining({ code: "runner-cpu-exceeds-maximum", field: "runnerResources.limits.cpuMillis" }),
+  expect(
+    validatePodLayout(
+      {
+        runnerLimits: { cpuMillis: 8_001, memoryMiB: 32_768 },
+      },
+      defaultPodResourceCeiling,
+    ),
+  ).toEqual([
+    expect.objectContaining({
+      code: "runner-cpu-exceeds-maximum",
+      field: "runnerResources.limits.cpuMillis",
+    }),
   ]);
 
   // 1 MiB over memory maximum rejected.
-  expect(validatePodLayout({
-    runnerLimits: { cpuMillis: 8_000, memoryMiB: 32_769 },
-  }, defaultPodResourceCeiling)).toEqual([
-    expect.objectContaining({ code: "runner-memory-exceeds-maximum", field: "runnerResources.limits.memoryMiB" }),
+  expect(
+    validatePodLayout(
+      {
+        runnerLimits: { cpuMillis: 8_000, memoryMiB: 32_769 },
+      },
+      defaultPodResourceCeiling,
+    ),
+  ).toEqual([
+    expect.objectContaining({
+      code: "runner-memory-exceeds-maximum",
+      field: "runnerResources.limits.memoryMiB",
+    }),
   ]);
 
   // 1 GiB over fixed 10 GiB ephemeral disk rejected on runner.
-  expect(validatePodLayout({
-    runnerLimits: { cpuMillis: 2_000, memoryMiB: 4_096 },
-    runnerEphemeralGiB: 11,
-  }, defaultPodResourceCeiling)).toEqual([
+  expect(
+    validatePodLayout(
+      {
+        runnerLimits: { cpuMillis: 2_000, memoryMiB: 4_096 },
+        runnerEphemeralGiB: 11,
+      },
+      defaultPodResourceCeiling,
+    ),
+  ).toEqual([
     expect.objectContaining({ code: "ephemeral-disk-exceeds-maximum" }),
   ]);
 
   // 1 volume over max 2 volumes rejected; 1 GB over 100 GB volume rejected.
-  expect(validatePodLayout({
-    runnerLimits: { cpuMillis: 2_000, memoryMiB: 4_096 },
-    volumes: [
-      { name: "v1", sizeGb: 10 },
-      { name: "v2", sizeGb: 10 },
-      { name: "v3", sizeGb: 10 },
-    ],
-  }, defaultPodResourceCeiling)).toEqual([
+  expect(
+    validatePodLayout(
+      {
+        runnerLimits: { cpuMillis: 2_000, memoryMiB: 4_096 },
+        volumes: [
+          { name: "v1", sizeGb: 10 },
+          { name: "v2", sizeGb: 10 },
+          { name: "v3", sizeGb: 10 },
+        ],
+      },
+      defaultPodResourceCeiling,
+    ),
+  ).toEqual([
     expect.objectContaining({ code: "too-many-volumes", field: "volumes" }),
   ]);
-  expect(validatePodLayout({
-    runnerLimits: { cpuMillis: 2_000, memoryMiB: 4_096 },
-    volumes: [{ name: "v1", sizeGb: 101 }],
-  }, defaultPodResourceCeiling)).toEqual([
-    expect.objectContaining({ code: "invalid-volume-size", field: "volumes[0].sizeGb" }),
+  expect(
+    validatePodLayout(
+      {
+        runnerLimits: { cpuMillis: 2_000, memoryMiB: 4_096 },
+        volumes: [{ name: "v1", sizeGb: 101 }],
+      },
+      defaultPodResourceCeiling,
+    ),
+  ).toEqual([
+    expect.objectContaining({
+      code: "invalid-volume-size",
+      field: "volumes[0].sizeGb",
+    }),
   ]);
   expect(maxPersistentVolumesPerApp).toBe(2);
 });
 
 test("validates summed CPU and memory across runner + extra containers and closes grandfather gap", () => {
   // Exact sum: 6 vCPU + 2 vCPU = 8 vCPU, 24 GiB + 8 GiB = 32 GiB -> allowed.
-  expect(validatePodLayout({
-    runnerLimits: { cpuMillis: 6_000, memoryMiB: 24_576 },
-    extraContainers: [postgresSidecar({ cpuMillis: 2_000, memoryMiB: 8_192 })],
-  }, defaultPodResourceCeiling)).toEqual([]);
+  expect(
+    validatePodLayout(
+      {
+        runnerLimits: { cpuMillis: 6_000, memoryMiB: 24_576 },
+        extraContainers: [
+          postgresSidecar({ cpuMillis: 2_000, memoryMiB: 8_192 }),
+        ],
+      },
+      defaultPodResourceCeiling,
+    ),
+  ).toEqual([]);
 
   // 1 millicore over summed CPU -> rejected.
-  expect(validatePodLayout({
-    runnerLimits: { cpuMillis: 6_000, memoryMiB: 24_576 },
-    extraContainers: [postgresSidecar({ cpuMillis: 2_001, memoryMiB: 8_192 })],
-  }, defaultPodResourceCeiling)).toEqual([
-    expect.objectContaining({ code: "pod-cpu-exceeds-maximum", field: "extraContainers" }),
+  expect(
+    validatePodLayout(
+      {
+        runnerLimits: { cpuMillis: 6_000, memoryMiB: 24_576 },
+        extraContainers: [
+          postgresSidecar({ cpuMillis: 2_001, memoryMiB: 8_192 }),
+        ],
+      },
+      defaultPodResourceCeiling,
+    ),
+  ).toEqual([
+    expect.objectContaining({
+      code: "pod-cpu-exceeds-maximum",
+      field: "extraContainers",
+    }),
   ]);
 
   // 1 MiB over summed memory -> rejected.
-  expect(validatePodLayout({
-    runnerLimits: { cpuMillis: 6_000, memoryMiB: 24_576 },
-    extraContainers: [postgresSidecar({ cpuMillis: 2_000, memoryMiB: 8_193 })],
-  }, defaultPodResourceCeiling)).toEqual([
-    expect.objectContaining({ code: "pod-memory-exceeds-maximum", field: "extraContainers" }),
+  expect(
+    validatePodLayout(
+      {
+        runnerLimits: { cpuMillis: 6_000, memoryMiB: 24_576 },
+        extraContainers: [
+          postgresSidecar({ cpuMillis: 2_000, memoryMiB: 8_193 }),
+        ],
+      },
+      defaultPodResourceCeiling,
+    ),
+  ).toEqual([
+    expect.objectContaining({
+      code: "pod-memory-exceeds-maximum",
+      field: "extraContainers",
+    }),
   ]);
 
   // Slot override combined with sidecar exceeding pod maximum is rejected.
-  const poolIssues = validatePoolResources({
-    runnerResources: {
-      limits: { cpuMillis: 4_000, memoryMiB: 16_384 },
-      overrides: [{ slot: 2, cpuMillis: 7_000 }],
+  const poolIssues = validatePoolResources(
+    {
+      runnerResources: {
+        limits: { cpuMillis: 4_000, memoryMiB: 16_384 },
+        overrides: [{ slot: 2, cpuMillis: 7_000 }],
+      },
+      extraContainers: [
+        postgresSidecar({ cpuMillis: 2_000, memoryMiB: 4_096 }),
+      ],
     },
-    extraContainers: [postgresSidecar({ cpuMillis: 2_000, memoryMiB: 4_096 })],
-  }, defaultPodResourceCeiling);
+    defaultPodResourceCeiling,
+  );
   expect(poolIssues).toEqual([
-    expect.objectContaining({ code: "pod-cpu-exceeds-maximum", field: "runnerResources.overrides.cpuMillis" }),
+    expect.objectContaining({
+      code: "pod-cpu-exceeds-maximum",
+      field: "runnerResources.overrides.cpuMillis",
+    }),
   ]);
 
   // Closed grandfather gap: invalidRunnerLimit never allows over-limit values.
-  expect(invalidRunnerLimit({ cpuMillis: 2_000, memoryMiB: 4_096 }, minimumPodResourceCeiling)).toBe("cpuMillis");
-  expect(invalidRunnerLimit({ cpuMillis: 1_000, memoryMiB: 4_097 }, minimumPodResourceCeiling)).toBe("memoryMiB");
-  expect(invalidRunnerLimit({ cpuMillis: 1_000, memoryMiB: 4_096 }, minimumPodResourceCeiling)).toBeUndefined();
+  expect(
+    invalidRunnerLimit(
+      { cpuMillis: 2_000, memoryMiB: 4_096 },
+      minimumPodResourceCeiling,
+    ),
+  ).toBe("cpuMillis");
+  expect(
+    invalidRunnerLimit(
+      { cpuMillis: 1_000, memoryMiB: 4_097 },
+      minimumPodResourceCeiling,
+    ),
+  ).toBe("memoryMiB");
+  expect(
+    invalidRunnerLimit(
+      { cpuMillis: 1_000, memoryMiB: 4_096 },
+      minimumPodResourceCeiling,
+    ),
+  ).toBeUndefined();
 });
 
 test("computes pod headroom and persistent volume monthly cost ($0.10/GB-month)", () => {
@@ -157,15 +256,22 @@ test("computes pod headroom and persistent volume monthly cost ($0.10/GB-month)"
   expect(estimatePersistentVolumeMonthlyUsd(volumes)).toBe(4);
   expect(estimatePersistentVolumeMonthlyMicrodollars(volumes)).toBe(4_000_000);
 
-  const headroom = computePodHeadroom({
-    runnerLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
-    extraContainers: [postgresSidecar({
-      cpuMillis: 1_000,
-      memoryMiB: 2_048,
-      volumeMounts: [{ volumeName: "pgdata", mountPath: "/var/lib/postgresql/data" }],
-    })],
-    volumes,
-  }, defaultPodResourceCeiling);
+  const headroom = computePodHeadroom(
+    {
+      runnerLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
+      extraContainers: [
+        postgresSidecar({
+          cpuMillis: 1_000,
+          memoryMiB: 2_048,
+          volumeMounts: [
+            { volumeName: "pgdata", mountPath: "/var/lib/postgresql/data" },
+          ],
+        }),
+      ],
+      volumes,
+    },
+    defaultPodResourceCeiling,
+  );
   expect(headroom).toMatchObject({
     totalCpuMillis: 3_000,
     remainingCpuMillis: 5_000,
@@ -185,7 +291,10 @@ test("computes pod headroom and persistent volume monthly cost ($0.10/GB-month)"
 test("redactExtraContainers strips plaintext env and sealed ciphertexts while keeping sorted keys", () => {
   const redacted = redactExtraContainers([
     postgresSidecar({
-      environment: { POSTGRES_USER: "ci", POSTGRES_PASSWORD: "super-secret-value" },
+      environment: {
+        POSTGRES_USER: "ci",
+        POSTGRES_PASSWORD: "super-secret-value",
+      },
       sealedEnvironment: "v1:ciphertext",
       keepEnvironmentKeys: ["POSTGRES_DB"],
     }),
@@ -194,7 +303,11 @@ test("redactExtraContainers strips plaintext env and sealed ciphertexts while ke
   expect(redacted![0]).not.toHaveProperty("environment");
   expect(redacted![0]).not.toHaveProperty("sealedEnvironment");
   expect(redacted![0]).not.toHaveProperty("keepEnvironmentKeys");
-  expect(redacted![0]!.environmentKeys).toEqual(["POSTGRES_DB", "POSTGRES_PASSWORD", "POSTGRES_USER"]);
+  expect(redacted![0]!.environmentKeys).toEqual([
+    "POSTGRES_DB",
+    "POSTGRES_PASSWORD",
+    "POSTGRES_USER",
+  ]);
   expect(JSON.stringify(redacted)).not.toContain("super-secret-value");
   expect(JSON.stringify(redacted)).not.toContain("v1:ciphertext");
 });
@@ -213,40 +326,69 @@ test("parseStoredRunnerResources strips legacy spawn fields while preserving val
 });
 
 test("validatePodLayout rejects multi-agent Buildkite spawn env vars on extra containers", () => {
-  expect(validatePodLayout({
-    extraContainers: [postgresSidecar({ environment: { BUILDKITE_AGENT_SPAWN: "2" } })],
-  })).toContainEqual(expect.objectContaining({
-    field: "extraContainers[0].environment",
-    code: "invalid-container-spawn",
-  }));
-  expect(validatePodLayout({
-    extraContainers: [postgresSidecar({ environment: { BUILDKITE_AGENT_SPAWN_PER_CPU: "1" } })],
-  })).toContainEqual(expect.objectContaining({
-    field: "extraContainers[0].environment",
-    code: "invalid-container-spawn",
-  }));
-  expect(validatePodLayout({
-    extraContainers: [postgresSidecar({ environment: { BUILDKITE_AGENT_SPAWN: "1" } })],
-  })).toEqual([]);
+  expect(
+    validatePodLayout({
+      extraContainers: [
+        postgresSidecar({ environment: { BUILDKITE_AGENT_SPAWN: "2" } }),
+      ],
+    }),
+  ).toContainEqual(
+    expect.objectContaining({
+      field: "extraContainers[0].environment",
+      code: "invalid-container-spawn",
+    }),
+  );
+  expect(
+    validatePodLayout({
+      extraContainers: [
+        postgresSidecar({
+          environment: { BUILDKITE_AGENT_SPAWN_PER_CPU: "1" },
+        }),
+      ],
+    }),
+  ).toContainEqual(
+    expect.objectContaining({
+      field: "extraContainers[0].environment",
+      code: "invalid-container-spawn",
+    }),
+  );
+  expect(
+    validatePodLayout({
+      extraContainers: [
+        postgresSidecar({ environment: { BUILDKITE_AGENT_SPAWN: "1" } }),
+      ],
+    }),
+  ).toEqual([]);
 });
 
 test("validateRemoteBuilder accepts valid endpoints and allowlisted credentials", () => {
   expect(validateRemoteBuilder(undefined)).toEqual([]);
   expect(validateRemoteBuilder(null)).toEqual([]);
-  expect(validateRemoteBuilder({
-    dockerHost: "tcp://builder.internal:2376",
-    buildkitHost: "tls://buildkit.internal:1234",
-    credentials: {
-      BUILDKIT_TLS_CA: "-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----",
-      BUILDKIT_TLS_CERT: "-----BEGIN CERTIFICATE-----\nCERT\n-----END CERTIFICATE-----",
-      BUILDKIT_TLS_KEY: "-----BEGIN PRIVATE KEY-----\nKEY\n-----END PRIVATE KEY-----",
-      DOCKER_TLS_VERIFY: "1",
-    },
-  })).toEqual([]);
-  expect(validateRemoteBuilder({ dockerHost: "tcp://10.0.0.5:2376" })).toEqual([]);
+  expect(
+    validateRemoteBuilder({
+      dockerHost: "tcp://builder.internal:2376",
+      buildkitHost: "tls://buildkit.internal:1234",
+      credentials: {
+        BUILDKIT_TLS_CA:
+          "-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----",
+        BUILDKIT_TLS_CERT:
+          "-----BEGIN CERTIFICATE-----\nCERT\n-----END CERTIFICATE-----",
+        BUILDKIT_TLS_KEY:
+          "-----BEGIN PRIVATE KEY-----\nKEY\n-----END PRIVATE KEY-----",
+        DOCKER_TLS_VERIFY: "1",
+      },
+    }),
+  ).toEqual([]);
+  expect(validateRemoteBuilder({ dockerHost: "tcp://10.0.0.5:2376" })).toEqual(
+    [],
+  );
   expect(validateRemoteBuilder({ dockerHost: "tcp://[::1]:2376" })).toEqual([]);
-  expect(validateRemoteBuilder({ dockerHost: "ssh://builder@builder.internal:22" })).toEqual([]);
-  expect(validateRemoteBuilder({ dockerHost: "ssh://builder.internal" })).toEqual([]);
+  expect(
+    validateRemoteBuilder({ dockerHost: "ssh://builder@builder.internal:22" }),
+  ).toEqual([]);
+  expect(
+    validateRemoteBuilder({ dockerHost: "ssh://builder.internal" }),
+  ).toEqual([]);
 });
 
 test("validateRemoteBuilder rejects malformed endpoints, embedded credentials, control chars, shell metachars, and disallowed credential keys", () => {
@@ -278,28 +420,58 @@ test("validateRemoteBuilder rejects malformed endpoints, embedded credentials, c
     "tcp://1.2.3.999:1234",
   ];
   for (const endpoint of badEndpoints) {
-    expect(validateRemoteBuilder({ buildkitHost: endpoint }), `should reject buildkitHost=${JSON.stringify(endpoint)}`).toContainEqual(
-      expect.objectContaining({ code: "invalid-remote-builder", field: "remoteBuilder.buildkitHost" }),
+    expect(
+      validateRemoteBuilder({ buildkitHost: endpoint }),
+      `should reject buildkitHost=${JSON.stringify(endpoint)}`,
+    ).toContainEqual(
+      expect.objectContaining({
+        code: "invalid-remote-builder",
+        field: "remoteBuilder.buildkitHost",
+      }),
     );
   }
-  expect(validateRemoteBuilder({ dockerHost: "kube-pod://buildkit-0" })).toContainEqual(
-    expect.objectContaining({ code: "invalid-remote-builder", field: "remoteBuilder.dockerHost" }),
+  expect(
+    validateRemoteBuilder({ dockerHost: "kube-pod://buildkit-0" }),
+  ).toContainEqual(
+    expect.objectContaining({
+      code: "invalid-remote-builder",
+      field: "remoteBuilder.dockerHost",
+    }),
   );
 
-  for (const disallowedKey of ["BUILDKITE_AGENT_TOKEN", "PATH", "LD_PRELOAD", "DOCKER_HOST", "BUILDKIT_HOST", "BK_BUNNY_TELEMETRY_TOKEN", "UNKNOWN_KEY"]) {
-    expect(validateRemoteBuilder({
-      buildkitHost: "tls://buildkit.internal:1234",
-      credentials: { [disallowedKey]: "value" },
-    }), `should reject credential key ${disallowedKey}`).toContainEqual(
-      expect.objectContaining({ code: "invalid-remote-builder", field: "remoteBuilder.credentials" }),
+  for (const disallowedKey of [
+    "BUILDKITE_AGENT_TOKEN",
+    "PATH",
+    "LD_PRELOAD",
+    "DOCKER_HOST",
+    "BUILDKIT_HOST",
+    "BK_BUNNY_TELEMETRY_TOKEN",
+    "UNKNOWN_KEY",
+  ]) {
+    expect(
+      validateRemoteBuilder({
+        buildkitHost: "tls://buildkit.internal:1234",
+        credentials: { [disallowedKey]: "value" },
+      }),
+      `should reject credential key ${disallowedKey}`,
+    ).toContainEqual(
+      expect.objectContaining({
+        code: "invalid-remote-builder",
+        field: "remoteBuilder.credentials",
+      }),
     );
   }
 
   // Credentials without any endpoint are rejected.
-  expect(validateRemoteBuilder({
-    credentials: { BUILDKIT_AUTH_TOKEN: "secret-token" },
-  })).toContainEqual(
-    expect.objectContaining({ code: "invalid-remote-builder", field: "remoteBuilder.buildkitHost" }),
+  expect(
+    validateRemoteBuilder({
+      credentials: { BUILDKIT_AUTH_TOKEN: "secret-token" },
+    }),
+  ).toContainEqual(
+    expect.objectContaining({
+      code: "invalid-remote-builder",
+      field: "remoteBuilder.buildkitHost",
+    }),
   );
 });
 
@@ -320,7 +492,9 @@ test("redactRemoteBuilder strips plaintext credentials and ciphertexts while exp
   expect(JSON.stringify(redacted)).not.toContain("super-secret-private-key");
   expect(JSON.stringify(redacted)).not.toContain("v1:ciphertext-data");
 
-  expect(redactRemoteBuilder({ buildkitHost: "tls://buildkit.internal:1234" })).toEqual({
+  expect(
+    redactRemoteBuilder({ buildkitHost: "tls://buildkit.internal:1234" }),
+  ).toEqual({
     buildkitHost: "tls://buildkit.internal:1234",
     credentialsConfigured: false,
   });
@@ -332,12 +506,18 @@ test("planRunnerPacking packs 10 × 8 GiB runners into 3×3 primary + 1×1 remai
     runnerCount: 10,
     presetId: "standard",
     region: "DE",
-    limits: podPackingLimitsFromCeiling(defaultPodResourceCeiling, defaultMaxReplicasPerAppPerRegion),
+    limits: podPackingLimitsFromCeiling(
+      defaultPodResourceCeiling,
+      defaultMaxReplicasPerAppPerRegion,
+    ),
   });
   expect(plan.ok).toBe(true);
   if (!plan.ok) throw new Error("expected valid plan");
   expect(plan.region).toBe("DE");
-  expect(plan.headroomUsed).toEqual({ cpuMillis: 0, memoryMiB: defaultMultiRunnerHeadroomMiB });
+  expect(plan.headroomUsed).toEqual({
+    cpuMillis: 0,
+    memoryMiB: defaultMultiRunnerHeadroomMiB,
+  });
   expect(plan.maxFitPerPod).toBe(3);
   expect(plan.runnersPerPod).toBe(3);
   expect(plan.remainderRunners).toBe(1);
@@ -388,7 +568,13 @@ test("planRunnerPacking handles exact fits, zero headroom, XL single-runner pods
   expect(exact.totalApps).toBe(1);
   expect(exact.totalPods).toBe(2);
   expect(exact.remainderRunners).toBe(0);
-  expect(exact.apps[0]).toMatchObject({ role: "primary", containersPerPod: 3, replicas: 2, runners: 6, scaleStep: 3 });
+  expect(exact.apps[0]).toMatchObject({
+    role: "primary",
+    containersPerPod: 3,
+    replicas: 2,
+    runners: 6,
+    scaleStep: 3,
+  });
 
   // Explicit 0 headroom packs 4 × 8 GiB = 32 GiB into one pod.
   const zeroHeadroom = planRunnerPacking({
@@ -402,7 +588,11 @@ test("planRunnerPacking handles exact fits, zero headroom, XL single-runner pods
   expect(zeroHeadroom.maxFitPerPod).toBe(4);
   expect(zeroHeadroom.totalApps).toBe(1);
   expect(zeroHeadroom.totalPods).toBe(2);
-  expect(zeroHeadroom.apps[0]).toMatchObject({ containersPerPod: 4, replicas: 2, runners: 8 });
+  expect(zeroHeadroom.apps[0]).toMatchObject({
+    containersPerPod: 4,
+    replicas: 2,
+    runners: 8,
+  });
 
   // XL preset (8 vCPU / 32 GiB) still fits 1 runner per pod with default headroom.
   const xl = planRunnerPacking({ runnerCount: 3, presetId: "xl" });
@@ -411,7 +601,11 @@ test("planRunnerPacking handles exact fits, zero headroom, XL single-runner pods
   expect(xl.maxFitPerPod).toBe(1);
   expect(xl.headroomUsed).toEqual({ cpuMillis: 0, memoryMiB: 0 });
   expect(xl.apps).toHaveLength(1);
-  expect(xl.apps[0]).toMatchObject({ containersPerPod: 1, replicas: 3, runners: 3 });
+  expect(xl.apps[0]).toMatchObject({
+    containersPerPod: 1,
+    replicas: 3,
+    runners: 3,
+  });
 
   // Empty plan for 0 runners.
   const empty = planRunnerPacking({ runnerCount: 0, presetId: "standard" });
@@ -429,7 +623,13 @@ test("planRunnerPacking handles exact fits, zero headroom, XL single-runner pods
   expect(memoryOnly.runnerCpuMillis).toBe(2_000);
   expect(memoryOnly.runnersPerPod).toBe(3);
   expect(memoryOnly.remainderRunners).toBe(1);
-  expect(memoryOnly.apps.map((a) => ({ role: a.role, c: a.containersPerPod, r: a.replicas }))).toEqual([
+  expect(
+    memoryOnly.apps.map((a) => ({
+      role: a.role,
+      c: a.containersPerPod,
+      r: a.replicas,
+    })),
+  ).toEqual([
     { role: "primary", c: 3, r: 3 },
     { role: "remainder", c: 1, r: 1 },
   ]);
@@ -478,7 +678,12 @@ test("planRunnerPacking accounts for sidecars, maxRunnersPerPod cap, replica-lim
   expect(capped.effectiveMaxRunnersPerPod).toBe(1);
   expect(capped.totalApps).toBe(1);
   expect(capped.totalPods).toBe(10);
-  expect(capped.apps[0]).toMatchObject({ containersPerPod: 1, replicas: 10, runners: 10, scaleStep: 1 });
+  expect(capped.apps[0]).toMatchObject({
+    containersPerPod: 1,
+    replicas: 10,
+    runners: 10,
+    scaleStep: 1,
+  });
 
   // Replica limit split (>10 replicas splits across multiple primary apps + remainder).
   const split = planRunnerPacking({
@@ -491,7 +696,15 @@ test("planRunnerPacking accounts for sidecars, maxRunnersPerPod cap, replica-lim
   expect(split.totalApps).toBe(3);
   expect(split.totalPods).toBe(12);
   expect(split.totalRunners).toBe(35);
-  expect(split.apps.map((a) => ({ index: a.index, role: a.role, c: a.containersPerPod, r: a.replicas, n: a.runners }))).toEqual([
+  expect(
+    split.apps.map((a) => ({
+      index: a.index,
+      role: a.role,
+      c: a.containersPerPod,
+      r: a.replicas,
+      n: a.runners,
+    })),
+  ).toEqual([
     { index: 1, role: "primary", c: 3, r: 10, n: 30 },
     { index: 2, role: "primary", c: 3, r: 1, n: 3 },
     { index: 3, role: "remainder", c: 2, r: 1, n: 2 },
@@ -503,13 +716,27 @@ test("planRunnerPacking accounts for sidecars, maxRunnersPerPod cap, replica-lim
     cpuCores: 1,
     memoryMiB: 4_096,
     podHeadroom: { cpuMillis: 0, memoryMiB: 0 },
-    limits: { maxPodCpuCores: 4, maxPodMemoryMiB: 16_384, maxReplicasPerAppPerRegion: 2 },
+    limits: {
+      maxPodCpuCores: 4,
+      maxPodMemoryMiB: 16_384,
+      maxReplicasPerAppPerRegion: 2,
+    },
   });
   expect(customLimits.ok).toBe(true);
   if (!customLimits.ok) throw new Error("expected valid plan");
-  expect(customLimits.limitsUsed).toEqual({ maxPodCpuCores: 4, maxPodMemoryMiB: 16_384, maxReplicasPerAppPerRegion: 2 });
+  expect(customLimits.limitsUsed).toEqual({
+    maxPodCpuCores: 4,
+    maxPodMemoryMiB: 16_384,
+    maxReplicasPerAppPerRegion: 2,
+  });
   expect(customLimits.maxFitPerPod).toBe(4);
-  expect(customLimits.apps.map((a) => ({ role: a.role, c: a.containersPerPod, r: a.replicas }))).toEqual([
+  expect(
+    customLimits.apps.map((a) => ({
+      role: a.role,
+      c: a.containersPerPod,
+      r: a.replicas,
+    })),
+  ).toEqual([
     { role: "primary", c: 4, r: 2 },
     { role: "remainder", c: 3, r: 1 },
   ]);
@@ -517,16 +744,25 @@ test("planRunnerPacking accounts for sidecars, maxRunnersPerPod cap, replica-lim
 
 test("planRunnerPacking rejects layouts that cannot fit 1 runner + sidecars + headroom in one pod", () => {
   // Exceeds standard pod CPU.
-  const tooWide = planRunnerPacking({ runnerCount: 2, cpuCores: 9, memoryMiB: 8_192 });
+  const tooWide = planRunnerPacking({
+    runnerCount: 2,
+    cpuCores: 9,
+    memoryMiB: 8_192,
+  });
   expect(tooWide).toMatchObject({ ok: false, code: "size-exceeds-pod-limit" });
 
   // Runner + sidecar exceeds standard pod memory.
   const sidecarOverflow = planRunnerPacking({
     runnerCount: 2,
     presetId: "large",
-    extraContainers: [{ name: "postgres", cpuMillis: 2_000, memoryMiB: 20_480 }],
+    extraContainers: [
+      { name: "postgres", cpuMillis: 2_000, memoryMiB: 20_480 },
+    ],
   });
-  expect(sidecarOverflow).toMatchObject({ ok: false, code: "size-exceeds-pod-limit" });
+  expect(sidecarOverflow).toMatchObject({
+    ok: false,
+    code: "size-exceeds-pod-limit",
+  });
 
   // Standard preset on trial pod ceiling (1 vCPU / 4 GiB).
   const trialTooSmall = planRunnerPacking({
@@ -534,7 +770,10 @@ test("planRunnerPacking rejects layouts that cannot fit 1 runner + sidecars + he
     presetId: "standard",
     limits: podPackingLimitsFromCeiling(minimumPodResourceCeiling),
   });
-  expect(trialTooSmall).toMatchObject({ ok: false, code: "size-exceeds-pod-limit" });
+  expect(trialTooSmall).toMatchObject({
+    ok: false,
+    code: "size-exceeds-pod-limit",
+  });
 
   // Explicit headroom leaves too little room for XL.
   const explicitHeadroomFail = planRunnerPacking({
@@ -542,7 +781,10 @@ test("planRunnerPacking rejects layouts that cannot fit 1 runner + sidecars + he
     presetId: "xl",
     podHeadroom: { cpuMillis: 0, memoryMiB: 2_048 },
   });
-  expect(explicitHeadroomFail).toMatchObject({ ok: false, code: "size-exceeds-pod-limit" });
+  expect(explicitHeadroomFail).toMatchObject({
+    ok: false,
+    code: "size-exceeds-pod-limit",
+  });
 });
 
 test("parseStoredRunnerResources and validatePoolResources persist and validate maxRunnersPerPod", () => {
@@ -556,15 +798,29 @@ test("parseStoredRunnerResources and validatePoolResources persist and validate 
     overrides: [],
     maxRunnersPerPod: 2,
   });
-  expect(validatePoolResources({
-    runnerResources: { limits: { cpuMillis: 2_000, memoryMiB: 8_192 }, overrides: [], maxRunnersPerPod: 2 },
-  })).toEqual([]);
-  expect(validatePoolResources({
-    runnerResources: { limits: { cpuMillis: 2_000, memoryMiB: 8_192 }, overrides: [], maxRunnersPerPod: 0 },
-  })).toContainEqual(expect.objectContaining({
-    field: "runnerResources.maxRunnersPerPod",
-    code: "invalid-max-runners-per-pod",
-  }));
+  expect(
+    validatePoolResources({
+      runnerResources: {
+        limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
+        overrides: [],
+        maxRunnersPerPod: 2,
+      },
+    }),
+  ).toEqual([]);
+  expect(
+    validatePoolResources({
+      runnerResources: {
+        limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
+        overrides: [],
+        maxRunnersPerPod: 0,
+      },
+    }),
+  ).toContainEqual(
+    expect.objectContaining({
+      field: "runnerResources.maxRunnersPerPod",
+      code: "invalid-max-runners-per-pod",
+    }),
+  );
 });
 
 test("planPodScaling enforces pod-unit busy-sibling safety, remainder-first-up, remainder-last-down, and scale-to-zero", () => {
@@ -579,14 +835,21 @@ test("planPodScaling enforces pod-unit busy-sibling safety, remainder-first-up, 
     desiredRunners: 1,
     currentRunners: 0,
     targetRunners: 1,
-    scaleUp: [{ appIndex: 2, role: "remainder", addReplicas: 1, runnersAdded: 1 }],
+    scaleUp: [
+      { appIndex: 2, role: "remainder", addReplicas: 1, runnersAdded: 1 },
+    ],
     scaleDown: [],
     blockedByBusySibling: 0,
   });
 
   // 2. Scale up further when remainder is already running (1 -> 4): adds 1 primary pod (+3).
   const runningRemainder: RunningPodState[] = [
-    { podId: "rem-1", appIndex: 2, role: "remainder", containers: [{ runnerId: "r-rem", busy: true }] },
+    {
+      podId: "rem-1",
+      appIndex: 2,
+      role: "remainder",
+      containers: [{ runnerId: "r-rem", busy: true }],
+    },
   ];
   const growToFour = planPodScaling(plan, runningRemainder, 4);
   expect(growToFour).toEqual({
@@ -594,7 +857,9 @@ test("planPodScaling enforces pod-unit busy-sibling safety, remainder-first-up, 
     desiredRunners: 4,
     currentRunners: 1,
     targetRunners: 4,
-    scaleUp: [{ appIndex: 1, role: "primary", addReplicas: 1, runnersAdded: 3 }],
+    scaleUp: [
+      { appIndex: 1, role: "primary", addReplicas: 1, runnersAdded: 3 },
+    ],
     scaleDown: [],
     blockedByBusySibling: 0,
   });
@@ -619,7 +884,9 @@ test("planPodScaling enforces pod-unit busy-sibling safety, remainder-first-up, 
     desiredRunners: 10,
     currentRunners: 4,
     targetRunners: 10,
-    scaleUp: [{ appIndex: 1, role: "primary", addReplicas: 2, runnersAdded: 6 }],
+    scaleUp: [
+      { appIndex: 1, role: "primary", addReplicas: 2, runnersAdded: 6 },
+    ],
     scaleDown: [],
     blockedByBusySibling: 0,
   });
@@ -674,16 +941,29 @@ test("planPodScaling enforces pod-unit busy-sibling safety, remainder-first-up, 
     role: "remainder",
     containers: [{ runnerId: "r-rem", busy: false, idleSince: 500 }],
   };
-  const downToOne = planPodScaling(plan, [idleRemainder, idlePrimaryNewer, idlePrimaryOlder], 1);
+  const downToOne = planPodScaling(
+    plan,
+    [idleRemainder, idlePrimaryNewer, idlePrimaryOlder],
+    1,
+  );
   expect(downToOne.direction).toBe("down");
   expect(downToOne.targetRunners).toBe(1);
-  expect(downToOne.scaleDown.map((a) => a.podId)).toEqual(["pri-old", "pri-new"]);
+  expect(downToOne.scaleDown.map((a) => a.podId)).toEqual([
+    "pri-old",
+    "pri-new",
+  ]);
 
   // 6. Scale-to-zero removes primary pods FIRST and remainder pod LAST, then scales cleanly back up from 0.
-  const downToZero = planPodScaling(plan, [idleRemainder, idlePrimaryNewer, idlePrimaryOlder], 0);
+  const downToZero = planPodScaling(
+    plan,
+    [idleRemainder, idlePrimaryNewer, idlePrimaryOlder],
+    0,
+  );
   expect(downToZero.direction).toBe("down");
   expect(downToZero.targetRunners).toBe(0);
-  expect(downToZero.scaleDown.map((a) => ({ podId: a.podId, role: a.role }))).toEqual([
+  expect(
+    downToZero.scaleDown.map((a) => ({ podId: a.podId, role: a.role })),
+  ).toEqual([
     { podId: "pri-old", role: "primary" },
     { podId: "pri-new", role: "primary" },
     { podId: "rem-1", role: "remainder" },
@@ -695,14 +975,25 @@ test("planPodScaling enforces pod-unit busy-sibling safety, remainder-first-up, 
     { appIndex: 2, role: "remainder", addReplicas: 1, runnersAdded: 1 },
   ]);
   expect(selectPodsToScaleDown(plan, [mixedPod, idlePrimaryOlder], 0)).toEqual({
-    scaleDown: [{ podId: "pri-old", appIndex: 1, role: "primary", runnersRemoved: 3 }],
+    scaleDown: [
+      { podId: "pri-old", appIndex: 1, role: "primary", runnersRemoved: 3 },
+    ],
     blockedByBusySibling: 1,
   });
 });
 
 test("runner image variant catalog defines canonical IDs, validates inputs, and resolves variant images cleanly", () => {
-  expect(RUNNER_IMAGE_VARIANT_IDS).toEqual(["base", "bun", "rust", "node", "lua", "cpp"]);
-  expect(RUNNER_IMAGE_VARIANTS.map((v) => v.id)).toEqual([...RUNNER_IMAGE_VARIANT_IDS]);
+  expect(RUNNER_IMAGE_VARIANT_IDS).toEqual([
+    "base",
+    "bun",
+    "rust",
+    "node",
+    "lua",
+    "cpp",
+  ]);
+  expect(RUNNER_IMAGE_VARIANTS.map((v) => v.id)).toEqual([
+    ...RUNNER_IMAGE_VARIANT_IDS,
+  ]);
   expect(DEFAULT_RUNNER_IMAGE_VARIANT).toBe("base");
   expect(runnerImageVariantDefinition(undefined).id).toBe("base");
   expect(runnerImageVariantDefinition(null).id).toBe("base");
@@ -716,7 +1007,10 @@ test("runner image variant catalog defines canonical IDs, validates inputs, and 
   expect(parseRunnerImageVariant(null)).toEqual({ ok: true, value: null });
   for (const invalid of ["", "python", "RUST", 42, {}]) {
     expect(isRunnerImageVariant(invalid)).toBe(false);
-    expect(parseRunnerImageVariant(invalid)).toMatchObject({ ok: false, code: "invalid-image-variant" });
+    expect(parseRunnerImageVariant(invalid)).toMatchObject({
+      ok: false,
+      code: "invalid-image-variant",
+    });
   }
 
   const pool = {
@@ -726,39 +1020,73 @@ test("runner image variant catalog defines canonical IDs, validates inputs, and 
   };
   // Default / unset / base keeps the configured image unchanged.
   expect(resolvePoolRunnerImage(pool)).toEqual({
-    registryId: "4821", namespace: "jatmn", name: "runner", tag: "0.2.0", digest,
+    registryId: "4821",
+    namespace: "jatmn",
+    name: "runner",
+    tag: "0.2.0",
+    digest,
   });
   expect(resolvePoolRunnerImage({ ...pool, imageVariant: "base" })).toEqual({
-    registryId: "4821", namespace: "jatmn", name: "runner", tag: "0.2.0", digest,
+    registryId: "4821",
+    namespace: "jatmn",
+    name: "runner",
+    tag: "0.2.0",
+    digest,
   });
 
   // Non-default variant derives `<tag>-<variant>` and omits digest (never inheriting the base image's digest!).
   expect(variantImageTag("0.2.0", "rust")).toBe("0.2.0-rust");
   expect(variantImageTag("0.2.0-rust", "rust")).toBe("0.2.0-rust");
-  const unpinnedRust = resolvePoolRunnerImage({ ...pool, imageVariant: "rust" });
+  const unpinnedRust = resolvePoolRunnerImage({
+    ...pool,
+    imageVariant: "rust",
+  });
   expect(unpinnedRust).toEqual({
-    registryId: "4821", namespace: "jatmn", name: "runner", tag: "0.2.0-rust",
+    registryId: "4821",
+    namespace: "jatmn",
+    name: "runner",
+    tag: "0.2.0-rust",
   });
   expect(unpinnedRust?.digest).toBeUndefined();
 
   // Explicit per-variant overrides replace specified fields while inheriting registry/namespace;
   // an override without a digest still omits digest rather than falling back to the base digest.
   const rustDigest = `sha256:${"c".repeat(64)}`;
-  const overrides = parseRunnerImageVariantMap(JSON.stringify({
-    rust: { name: "runner-rust", digest: rustDigest },
-    bun: { tag: "0.2.0-bun", digest: rustDigest },
-    node: { name: "runner-node" },
-  }));
+  const overrides = parseRunnerImageVariantMap(
+    JSON.stringify({
+      rust: { name: "runner-rust", digest: rustDigest },
+      bun: { tag: "0.2.0-bun", digest: rustDigest },
+      node: { name: "runner-node" },
+    }),
+  );
   expect(overrides).not.toBeNull();
-  expect(resolvePoolRunnerImage({ ...pool, imageVariant: "rust" }, overrides!)).toEqual({
-    registryId: "4821", namespace: "jatmn", name: "runner-rust", tag: "0.2.0", digest: rustDigest,
+  expect(
+    resolvePoolRunnerImage({ ...pool, imageVariant: "rust" }, overrides!),
+  ).toEqual({
+    registryId: "4821",
+    namespace: "jatmn",
+    name: "runner-rust",
+    tag: "0.2.0",
+    digest: rustDigest,
   });
-  expect(resolvePoolRunnerImage({ ...pool, imageVariant: "bun" }, overrides!)).toEqual({
-    registryId: "4821", namespace: "jatmn", name: "runner", tag: "0.2.0-bun", digest: rustDigest,
+  expect(
+    resolvePoolRunnerImage({ ...pool, imageVariant: "bun" }, overrides!),
+  ).toEqual({
+    registryId: "4821",
+    namespace: "jatmn",
+    name: "runner",
+    tag: "0.2.0-bun",
+    digest: rustDigest,
   });
-  const unpinnedNode = resolvePoolRunnerImage({ ...pool, imageVariant: "node" }, overrides!);
+  const unpinnedNode = resolvePoolRunnerImage(
+    { ...pool, imageVariant: "node" },
+    overrides!,
+  );
   expect(unpinnedNode).toEqual({
-    registryId: "4821", namespace: "jatmn", name: "runner-node", tag: "0.2.0",
+    registryId: "4821",
+    namespace: "jatmn",
+    name: "runner-node",
+    tag: "0.2.0",
   });
   expect(unpinnedNode?.digest).toBeUndefined();
 
@@ -770,19 +1098,57 @@ test("runner image variant catalog defines canonical IDs, validates inputs, and 
   expect(runnerImageReleasePin(resolvePoolRunnerImage(pool)!)).toBe(digest);
   expect(runnerImageReleasePin(unpinnedRust!)).toBe("tag:0.2.0-rust");
   expect(runnerImageReleasePin(unpinnedNode!)).toBe("tag:0.2.0");
-  expect(resolvePoolReleasePin({ desiredVersion: "0.2.0", imageDigest: digest })).toBe(digest);
-  expect(resolvePoolReleasePin({ desiredVersion: "0.2.0", imageDigest: digest, imageVariant: "base" })).toBe(digest);
-  expect(resolvePoolReleasePin({ desiredVersion: "0.2.0", imageDigest: digest, imageVariant: "rust" })).toBe("tag:0.2.0-rust");
-  expect(resolvePoolReleasePin({ desiredVersion: "0.2.0-rust", imageDigest: digest, imageVariant: "rust" })).toBe("tag:0.2.0-rust");
-  expect(resolvePoolReleasePin({ desiredVersion: "0.2.0", imageDigest: digest, imageVariant: "rust" }, overrides!)).toBe(rustDigest);
-  expect(resolvePoolReleasePin({ desiredVersion: "0.2.0", imageDigest: digest, imageVariant: "node" }, overrides!)).toBe("tag:0.2.0");
-  expect(resolvePoolReleasePin({ desiredVersion: "0.2.0", imageDigest: null, imageVariant: "rust" })).toBeNull();
-  expect(variantPinOverrides({
-    rust: { name: "runner-rust", digest: rustDigest },
-    bun: { tag: "custom-bun" },
-    node: { name: "runner-node" },
-    lua: { namespace: "alt" },
-  })).toEqual({
+  expect(
+    resolvePoolReleasePin({ desiredVersion: "0.2.0", imageDigest: digest }),
+  ).toBe(digest);
+  expect(
+    resolvePoolReleasePin({
+      desiredVersion: "0.2.0",
+      imageDigest: digest,
+      imageVariant: "base",
+    }),
+  ).toBe(digest);
+  expect(
+    resolvePoolReleasePin({
+      desiredVersion: "0.2.0",
+      imageDigest: digest,
+      imageVariant: "rust",
+    }),
+  ).toBe("tag:0.2.0-rust");
+  expect(
+    resolvePoolReleasePin({
+      desiredVersion: "0.2.0-rust",
+      imageDigest: digest,
+      imageVariant: "rust",
+    }),
+  ).toBe("tag:0.2.0-rust");
+  expect(
+    resolvePoolReleasePin(
+      { desiredVersion: "0.2.0", imageDigest: digest, imageVariant: "rust" },
+      overrides!,
+    ),
+  ).toBe(rustDigest);
+  expect(
+    resolvePoolReleasePin(
+      { desiredVersion: "0.2.0", imageDigest: digest, imageVariant: "node" },
+      overrides!,
+    ),
+  ).toBe("tag:0.2.0");
+  expect(
+    resolvePoolReleasePin({
+      desiredVersion: "0.2.0",
+      imageDigest: null,
+      imageVariant: "rust",
+    }),
+  ).toBeNull();
+  expect(
+    variantPinOverrides({
+      rust: { name: "runner-rust", digest: rustDigest },
+      bun: { tag: "custom-bun" },
+      node: { name: "runner-node" },
+      lua: { namespace: "alt" },
+    }),
+  ).toEqual({
     rust: rustDigest,
     bun: "tag:custom-bun",
     node: "bare",
@@ -790,7 +1156,11 @@ test("runner image variant catalog defines canonical IDs, validates inputs, and 
 
   // Invalid variant maps are rejected cleanly.
   expect(parseRunnerImageVariantMap("not-json")).toBeNull();
-  expect(parseRunnerImageVariantMap(JSON.stringify({ python: { tag: "1.0" } }))).toBeNull();
+  expect(
+    parseRunnerImageVariantMap(JSON.stringify({ python: { tag: "1.0" } })),
+  ).toBeNull();
   expect(parseRunnerImageVariantMap(JSON.stringify({ rust: {} }))).toBeNull();
-  expect(parseRunnerImageVariantMap(JSON.stringify({ rust: { digest: "bad" } }))).toBeNull();
+  expect(
+    parseRunnerImageVariantMap(JSON.stringify({ rust: { digest: "bad" } })),
+  ).toBeNull();
 });

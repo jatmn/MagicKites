@@ -1,14 +1,29 @@
 import { hostname } from "node:os";
 import { createApiUsage } from "../../../packages/control/store/api-usage.ts";
 import { BunnyControlStore } from "../../../packages/control/store/bunny.ts";
-import { BunnyClient, BunnyWriteClient } from "../../../packages/providers/bunny.ts";
-import { BootstrapExhaustedError, bootstrapWithBackoff, createStartingHandler, loadAssets } from "./app.ts";
+import {
+  BunnyClient,
+  BunnyWriteClient,
+} from "../../../packages/providers/bunny.ts";
+import {
+  BootstrapExhaustedError,
+  bootstrapWithBackoff,
+  createStartingHandler,
+  loadAssets,
+} from "./app.ts";
 import { ConfigError, readConfig, type ManagerConfig } from "./config.ts";
 import { buildkiteProviders, createManager } from "./manager.ts";
 
 // Events carry names and counts only, never request data or provider bodies.
-function log(event: string, detail: Record<string, string | number> = {}): void {
-  const line = JSON.stringify({ time: new Date().toISOString(), event, ...detail });
+function log(
+  event: string,
+  detail: Record<string, string | number> = {},
+): void {
+  const line = JSON.stringify({
+    time: new Date().toISOString(),
+    event,
+    ...detail,
+  });
   if (detail.level === "error") console.error(line);
   else if (detail.level === "warn") console.warn(line);
   else console.log(line);
@@ -26,7 +41,11 @@ try {
 // Open the HTTP listener before database bootstrap so probes and browsers get
 // immediate 503 "starting" answers while the database connection retries.
 let databaseFailed = false;
-const starting = createStartingHandler(config.publicUrl, () => databaseFailed, config.extraHosts);
+const starting = createStartingHandler(
+  config.publicUrl,
+  () => databaseFailed,
+  config.extraHosts,
+);
 let stopUsage: (() => Promise<void>) | undefined;
 let activeManager: ReturnType<typeof createManager> | null = null;
 
@@ -35,33 +54,53 @@ const server = Bun.serve({
   maxRequestBodySize: 64 * 1024,
   // Longer than the fleet reader's response budget, so a slow read still answers.
   idleTimeout: 30,
-  fetch: (request, server) => activeManager
-    ? activeManager.app(request, server.requestIP(request)?.address ?? "unknown")
-    : starting(request),
+  fetch: (request, server) =>
+    activeManager
+      ? activeManager.app(
+          request,
+          server.requestIP(request)?.address ?? "unknown",
+        )
+      : starting(request),
 });
-log("listening", { port: config.port, writes: config.writesEnabled ? "on" : "off", status: "starting" });
+log("listening", {
+  port: config.port,
+  writes: config.writesEnabled ? "on" : "off",
+  status: "starting",
+});
 
 const assets = await loadAssets(config.assetsDirectory);
 const bootstrapAbort = new AbortController();
 
 const rawMaxWaitMs = process.env.BUNNY_BOOTSTRAP_MAX_WAIT_MS?.trim();
-const parsedMaxWaitMs = rawMaxWaitMs && /^\d+$/.test(rawMaxWaitMs) ? Number(rawMaxWaitMs) : undefined;
-const maxBootstrapWaitMs = parsedMaxWaitMs && Number.isSafeInteger(parsedMaxWaitMs) && parsedMaxWaitMs >= 1_000
-  ? parsedMaxWaitMs
-  : 10 * 60 * 1_000;
+const parsedMaxWaitMs =
+  rawMaxWaitMs && /^\d+$/.test(rawMaxWaitMs) ? Number(rawMaxWaitMs) : undefined;
+const maxBootstrapWaitMs =
+  parsedMaxWaitMs &&
+  Number.isSafeInteger(parsedMaxWaitMs) &&
+  parsedMaxWaitMs >= 1_000
+    ? parsedMaxWaitMs
+    : 10 * 60 * 1_000;
 
 void (async () => {
   let store: BunnyControlStore | null;
   try {
     store = await bootstrapWithBackoff(
-      () => BunnyControlStore.open({ url: config.databaseUrl, authToken: config.databaseAuthToken }),
+      () =>
+        BunnyControlStore.open({
+          url: config.databaseUrl,
+          authToken: config.databaseAuthToken,
+        }),
       {
         signal: bootstrapAbort.signal,
         maxWaitMs: maxBootstrapWaitMs,
         onRetry: (attempt, delayMs) => {
           databaseFailed = true;
           // Database errors can carry connection details, so report only the attempt and backoff.
-          log("database-unavailable", { level: "warn", attempt, retryInMs: delayMs });
+          log("database-unavailable", {
+            level: "warn",
+            attempt,
+            retryInMs: delayMs,
+          });
         },
       },
     );
@@ -79,7 +118,10 @@ void (async () => {
   if (!store || bootstrapAbort.signal.aborted) return;
 
   const usage = createApiUsage(store);
-  const bunnyCredentials = { accessKey: config.bunnyApiKey, meter: usage.client("Bunny") };
+  const bunnyCredentials = {
+    accessKey: config.bunnyApiKey,
+    meter: usage.client("Bunny"),
+  };
   const manager = createManager({
     config,
     store,
@@ -91,9 +133,13 @@ void (async () => {
     log,
   });
   activeManager = manager;
-  const flush = () => usage.flush().catch(() => log("api-usage-save-failed", { level: "warn" }));
+  const flush = () =>
+    usage.flush().catch(() => log("api-usage-save-failed", { level: "warn" }));
   const timer = setInterval(flush, 15_000);
-  stopUsage = () => { clearInterval(timer); return flush(); };
+  stopUsage = () => {
+    clearInterval(timer);
+    return flush();
+  };
   // The dashboard remains available when Bunny's app inventory is down or the key is mis-scoped.
   void manager.checkInventoryAtStartup();
   manager.lease.start(() => {
@@ -129,7 +175,11 @@ async function shutdown(signal: string): Promise<void> {
     new Promise<false>((resolve) => setTimeout(resolve, 8_000, false)),
   ]);
   if (!drained) await server.stop(true);
-  if (stopUsage) await Promise.race([stopUsage(), new Promise(resolve => setTimeout(resolve, 2_000))]);
+  if (stopUsage)
+    await Promise.race([
+      stopUsage(),
+      new Promise((resolve) => setTimeout(resolve, 2_000)),
+    ]);
   process.exit(0);
 }
 process.on("SIGTERM", () => void shutdown("SIGTERM"));

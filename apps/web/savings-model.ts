@@ -1,18 +1,38 @@
-import type { AnalyticsDashboardResponse, AnalyticsResponse } from "../../packages/metrics/analytics.ts";
+import type {
+  AnalyticsDashboardResponse,
+  AnalyticsResponse,
+} from "../../packages/metrics/analytics.ts";
 import type { PoolScalingMode } from "../../packages/control/store/policy.ts";
 import {
-  formatMicrodollars, regionalEgress, regionalEgressForCode, type PoolJobInsightsView,
+  formatMicrodollars,
+  regionalEgress,
+  regionalEgressForCode,
+  type PoolJobInsightsView,
 } from "./usage-model.ts";
 
 export function measured(report?: AnalyticsResponse) {
-  return report?.current.flatMap(series => series.points.filter(p => p.value !== null && p.samples > 0)) ?? [];
+  return (
+    report?.current.flatMap((series) =>
+      series.points.filter((p) => p.value !== null && p.samples > 0),
+    ) ?? []
+  );
 }
 
 /** Only divide observations covering the same intervals. Empty and missing are distinct. */
-export function costPerPass(cost?: AnalyticsResponse, passed?: AnalyticsResponse) {
-  if (!cost || !passed || cost.rateCardMissing || cost.width % passed.width !== 0 ||
-      cost.from !== passed.from || cost.to !== passed.to) return null;
-  const jobs = new Map(measured(passed).map(p => [p.at, p]));
+export function costPerPass(
+  cost?: AnalyticsResponse,
+  passed?: AnalyticsResponse,
+) {
+  if (
+    !cost ||
+    !passed ||
+    cost.rateCardMissing ||
+    cost.width % passed.width !== 0 ||
+    cost.from !== passed.from ||
+    cost.to !== passed.to
+  )
+    return null;
+  const jobs = new Map(measured(passed).map((p) => [p.at, p]));
   let spend = 0;
   let count = 0;
   let buckets = 0;
@@ -38,11 +58,16 @@ export function costPerPass(cost?: AnalyticsResponse, passed?: AnalyticsResponse
 
 /** The fleet request spans whole hours. Count gaps even if an interval is omitted. */
 export function idleSpend(report?: AnalyticsResponse) {
-  if (!report || report.rateCardMissing || report.current.length !== 1) return null;
+  if (!report || report.rateCardMissing || report.current.length !== 1)
+    return null;
   const points = measured(report);
   if (!points.length) return null;
   const expected = Math.ceil((report.to - report.from) / report.width);
-  return { amount: points.reduce((sum, p) => sum + p.value!, 0), buckets: points.length, expected };
+  return {
+    amount: points.reduce((sum, p) => sum + p.value!, 0),
+    buckets: points.length,
+    expected,
+  };
 }
 
 export type SizingConfidence = "high" | "partial";
@@ -106,26 +131,41 @@ export function sizing(
     }
   }
 
-  const telemetryPeak = options?.telemetryPeak != null && Number.isFinite(options.telemetryPeak) && options.telemetryPeak > 0
-    ? options.telemetryPeak
-    : 0;
+  const telemetryPeak =
+    options?.telemetryPeak != null &&
+    Number.isFinite(options.telemetryPeak) &&
+    options.telemetryPeak > 0
+      ? options.telemetryPeak
+      : 0;
   const peak = Math.max(metricsPeak, telemetryPeak);
   if (peak <= 0) return null;
 
-  const allActiveMeasured = runners.every((runner) => measuredIds.has(runner.id));
-  const source: SizingResult["source"] = metricsPeak > 0 && telemetryPeak > 0
-    ? "combined"
-    : metricsPeak > 0 ? "metrics" : "job-telemetry";
-  const highConfidence = metricsPeak > 0 && measuredRunners > 0 && !report?.missingRunners &&
-    !options?.seriesLimited && allActiveMeasured && allDense;
-  const jobSamples = telemetryPeak > 0 ? Math.max(1, options?.telemetryJobs ?? 1) : 0;
+  const allActiveMeasured = runners.every((runner) =>
+    measuredIds.has(runner.id),
+  );
+  const source: SizingResult["source"] =
+    metricsPeak > 0 && telemetryPeak > 0
+      ? "combined"
+      : metricsPeak > 0
+        ? "metrics"
+        : "job-telemetry";
+  const highConfidence =
+    metricsPeak > 0 &&
+    measuredRunners > 0 &&
+    !report?.missingRunners &&
+    !options?.seriesLimited &&
+    allActiveMeasured &&
+    allDense;
+  const jobSamples =
+    telemetryPeak > 0 ? Math.max(1, options?.telemetryJobs ?? 1) : 0;
   const metricPeak = metricsPeak > 0 ? metricsPeak : null;
-  const metricSuggested = metricPeak !== null ? Math.ceil(metricPeak * 1.25 / step) * step : null;
+  const metricSuggested =
+    metricPeak !== null ? Math.ceil((metricPeak * 1.25) / step) * step : null;
 
   return {
     peak,
     metricPeak,
-    suggested: Math.ceil(peak * 1.25 / step) * step,
+    suggested: Math.ceil((peak * 1.25) / step) * step,
     metricSuggested,
     metricSamples,
     jobSamples,
@@ -135,8 +175,20 @@ export function sizing(
   };
 }
 
-export type CpuSizingStatus = "cpu-throttled" | "over-provisioned" | "under-provisioned" | "right-sized" | "advisory-only" | "insufficient";
-export type RamSizingStatus = "oom-risk" | "over-provisioned" | "under-provisioned" | "right-sized" | "advisory-only" | "insufficient";
+export type CpuSizingStatus =
+  | "cpu-throttled"
+  | "over-provisioned"
+  | "under-provisioned"
+  | "right-sized"
+  | "advisory-only"
+  | "insufficient";
+export type RamSizingStatus =
+  | "oom-risk"
+  | "over-provisioned"
+  | "under-provisioned"
+  | "right-sized"
+  | "advisory-only"
+  | "insufficient";
 
 export interface RightSizingAdvice {
   cpu: {
@@ -192,11 +244,16 @@ export function evaluateRightSizing(input: {
   const currentCpu = input.limits?.cpuMillis ?? null;
   const currentRam = input.limits?.memoryMiB ?? null;
   const ceilingCpu = input.podCeiling?.cpuMillis ?? null;
-  const ceilingRam = input.podCeiling ? Math.floor(input.podCeiling.memoryBytes / bytesPerMiB) : null;
-  const maxCpu = ceilingCpu !== null ? Math.floor(ceilingCpu / 100) * 100 : null;
+  const ceilingRam = input.podCeiling
+    ? Math.floor(input.podCeiling.memoryBytes / bytesPerMiB)
+    : null;
+  const maxCpu =
+    ceilingCpu !== null ? Math.floor(ceilingCpu / 100) * 100 : null;
   const maxRam = ceilingRam !== null ? Math.floor(ceilingRam / 64) * 64 : null;
-  const clampCpu = (value: number) => maxCpu !== null ? Math.min(value, maxCpu) : value;
-  const clampRam = (value: number) => maxRam !== null ? Math.min(value, maxRam) : value;
+  const clampCpu = (value: number) =>
+    maxCpu !== null ? Math.min(value, maxCpu) : value;
+  const clampRam = (value: number) =>
+    maxRam !== null ? Math.min(value, maxRam) : value;
 
   const oomKills = input.insights?.oomKills ?? 0;
   const throttledJobs = input.insights?.throttledJobs ?? 0;
@@ -205,7 +262,8 @@ export function evaluateRightSizing(input: {
   let ramAdvice: RightSizingAdvice["ram"];
   if (oomKills > 0) {
     const effectiveRam = currentRam ?? maxRam;
-    const atCeiling = maxRam !== null && effectiveRam !== null && effectiveRam >= maxRam;
+    const atCeiling =
+      maxRam !== null && effectiveRam !== null && effectiveRam >= maxRam;
     let recommendedMiB: number | null = null;
     let warning: string;
     if (atCeiling) {
@@ -213,29 +271,43 @@ export function evaluateRightSizing(input: {
       warning = `Memory may run out: ${oomKills} ${oomKills === 1 ? "job was" : "jobs were"} stopped for running out of memory in the last 7 days. This pool is already at Bunny's maximum memory (${ceilingGb} GB); consider splitting jobs or reducing per-job memory use.`;
     } else {
       const base = Math.max(currentRam ?? 0, input.ram?.peak ?? 0);
-      let target = base > 0 ? Math.ceil(base * 1.5 / 64) * 64 : 1024;
-      if (currentRam !== null && target <= currentRam) target = Math.ceil((currentRam + 256) / 64) * 64;
+      let target = base > 0 ? Math.ceil((base * 1.5) / 64) * 64 : 1024;
+      if (currentRam !== null && target <= currentRam)
+        target = Math.ceil((currentRam + 256) / 64) * 64;
       recommendedMiB = clampRam(target);
       warning = `Memory may run out: ${oomKills} ${oomKills === 1 ? "job was" : "jobs were"} stopped for running out of memory in the last 7 days. Increase memory instead of shrinking.`;
     }
     ramAdvice = {
       status: "oom-risk",
       peakMiB: input.ram ? Math.ceil(input.ram.peak) : null,
-      metricPeakMiB: input.ram?.metricPeak != null ? Math.ceil(input.ram.metricPeak) : null,
+      metricPeakMiB:
+        input.ram?.metricPeak != null ? Math.ceil(input.ram.metricPeak) : null,
       currentMiB: currentRam,
       recommendedMiB,
-      headroomPercent: currentRam && input.ram?.metricPeak != null ? Math.round((1 - input.ram.metricPeak / currentRam) * 100) : null,
+      headroomPercent:
+        currentRam && input.ram?.metricPeak != null
+          ? Math.round((1 - input.ram.metricPeak / currentRam) * 100)
+          : null,
       confidence: input.ram?.confidence ?? "partial",
       metricSamples: input.ram?.metricSamples ?? 0,
       jobSamples: input.ram?.jobSamples || (input.insights?.jobCount ?? 0),
       atCeiling,
       warning,
     };
-  } else if (input.ram && input.ram.metricPeak !== null && input.ram.metricSuggested !== null) {
+  } else if (
+    input.ram &&
+    input.ram.metricPeak !== null &&
+    input.ram.metricSuggested !== null
+  ) {
     const metricTargetMiB = clampRam(input.ram.metricSuggested);
     const telemetryVeto = input.ram.peak > metricTargetMiB;
-    const recommendedMiB = telemetryVeto ? clampRam(input.ram.suggested) : metricTargetMiB;
-    const headroomPercent = currentRam && currentRam > 0 ? Math.round((1 - input.ram.peak / currentRam) * 100) : null;
+    const recommendedMiB = telemetryVeto
+      ? clampRam(input.ram.suggested)
+      : metricTargetMiB;
+    const headroomPercent =
+      currentRam && currentRam > 0
+        ? Math.round((1 - input.ram.peak / currentRam) * 100)
+        : null;
     const status: RamSizingStatus = telemetryVeto
       ? "advisory-only"
       : currentRam !== null && metricTargetMiB < currentRam
@@ -273,15 +345,25 @@ export function evaluateRightSizing(input: {
     };
   } else {
     ramAdvice = {
-      status: "insufficient", peakMiB: null, metricPeakMiB: null, currentMiB: currentRam, recommendedMiB: null,
-      headroomPercent: null, confidence: null, metricSamples: 0, jobSamples: 0, atCeiling: false, warning: null,
+      status: "insufficient",
+      peakMiB: null,
+      metricPeakMiB: null,
+      currentMiB: currentRam,
+      recommendedMiB: null,
+      headroomPercent: null,
+      confidence: null,
+      metricSamples: 0,
+      jobSamples: 0,
+      atCeiling: false,
+      warning: null,
     };
   }
 
   let cpuAdvice: RightSizingAdvice["cpu"];
   if (throttledJobs > 0 || throttledSeconds >= 5) {
     const effectiveCpu = currentCpu ?? maxCpu;
-    const atCeiling = maxCpu !== null && effectiveCpu !== null && effectiveCpu >= maxCpu;
+    const atCeiling =
+      maxCpu !== null && effectiveCpu !== null && effectiveCpu >= maxCpu;
     let recommendedMillis: number | null = null;
     let warning: string;
     if (atCeiling) {
@@ -289,29 +371,43 @@ export function evaluateRightSizing(input: {
       warning = `CPU is the limit: ${throttledJobs} ${throttledJobs === 1 ? "job was" : "jobs were"} slowed down (${throttledSeconds.toFixed(1)} s total) in the last 7 days. This pool is already at Bunny's maximum CPU (${ceilingCores} cores); consider splitting jobs or lowering per-job concurrency.`;
     } else {
       const base = Math.max(currentCpu ?? 0, input.cpu?.peak ?? 0);
-      let target = base > 0 ? Math.ceil(base * 1.25 / 100) * 100 : 1000;
-      if (currentCpu !== null && target <= currentCpu) target = Math.ceil((currentCpu + 500) / 100) * 100;
+      let target = base > 0 ? Math.ceil((base * 1.25) / 100) * 100 : 1000;
+      if (currentCpu !== null && target <= currentCpu)
+        target = Math.ceil((currentCpu + 500) / 100) * 100;
       recommendedMillis = clampCpu(target);
       warning = `CPU is the limit: ${throttledJobs} ${throttledJobs === 1 ? "job was" : "jobs were"} slowed down (${throttledSeconds.toFixed(1)} s total) in the last 7 days. Raise CPU cores instead of shrinking.`;
     }
     cpuAdvice = {
       status: "cpu-throttled",
       peakMillis: input.cpu ? Math.ceil(input.cpu.peak) : null,
-      metricPeakMillis: input.cpu?.metricPeak != null ? Math.ceil(input.cpu.metricPeak) : null,
+      metricPeakMillis:
+        input.cpu?.metricPeak != null ? Math.ceil(input.cpu.metricPeak) : null,
       currentMillis: currentCpu,
       recommendedMillis,
-      headroomPercent: currentCpu && input.cpu?.metricPeak != null ? Math.round((1 - input.cpu.metricPeak / currentCpu) * 100) : null,
+      headroomPercent:
+        currentCpu && input.cpu?.metricPeak != null
+          ? Math.round((1 - input.cpu.metricPeak / currentCpu) * 100)
+          : null,
       confidence: input.cpu?.confidence ?? "partial",
       metricSamples: input.cpu?.metricSamples ?? 0,
       jobSamples: input.cpu?.jobSamples || (input.insights?.jobCount ?? 0),
       atCeiling,
       warning,
     };
-  } else if (input.cpu && input.cpu.metricPeak !== null && input.cpu.metricSuggested !== null) {
+  } else if (
+    input.cpu &&
+    input.cpu.metricPeak !== null &&
+    input.cpu.metricSuggested !== null
+  ) {
     const metricTargetMillis = clampCpu(input.cpu.metricSuggested);
     const telemetryVeto = input.cpu.peak > metricTargetMillis;
-    const recommendedMillis = telemetryVeto ? clampCpu(input.cpu.suggested) : metricTargetMillis;
-    const headroomPercent = currentCpu && currentCpu > 0 ? Math.round((1 - input.cpu.peak / currentCpu) * 100) : null;
+    const recommendedMillis = telemetryVeto
+      ? clampCpu(input.cpu.suggested)
+      : metricTargetMillis;
+    const headroomPercent =
+      currentCpu && currentCpu > 0
+        ? Math.round((1 - input.cpu.peak / currentCpu) * 100)
+        : null;
     const status: CpuSizingStatus = telemetryVeto
       ? "advisory-only"
       : currentCpu !== null && metricTargetMillis < currentCpu
@@ -348,26 +444,55 @@ export function evaluateRightSizing(input: {
     };
   } else {
     cpuAdvice = {
-      status: "insufficient", peakMillis: null, metricPeakMillis: null, currentMillis: currentCpu, recommendedMillis: null,
-      headroomPercent: null, confidence: null, metricSamples: 0, jobSamples: 0, atCeiling: false, warning: null,
+      status: "insufficient",
+      peakMillis: null,
+      metricPeakMillis: null,
+      currentMillis: currentCpu,
+      recommendedMillis: null,
+      headroomPercent: null,
+      confidence: null,
+      metricSamples: 0,
+      jobSamples: 0,
+      atCeiling: false,
+      warning: null,
     };
   }
 
   let estimatedMonthlySavingsMicrodollars: number | null = null;
-  if (input.rateCard && input.monthlyRunnerHours && input.monthlyRunnerHours > 0) {
-    const savedCpuCores = cpuAdvice.status === "over-provisioned" && currentCpu !== null && cpuAdvice.recommendedMillis !== null
-      ? Math.max(0, (currentCpu - cpuAdvice.recommendedMillis) / 1000)
-      : 0;
-    const savedRamBlocks = ramAdvice.status === "over-provisioned" && currentRam !== null && ramAdvice.recommendedMiB !== null
-      ? Math.max(0, Math.ceil(currentRam / 64) - Math.ceil(ramAdvice.recommendedMiB / 64))
-      : 0;
+  if (
+    input.rateCard &&
+    input.monthlyRunnerHours &&
+    input.monthlyRunnerHours > 0
+  ) {
+    const savedCpuCores =
+      cpuAdvice.status === "over-provisioned" &&
+      currentCpu !== null &&
+      cpuAdvice.recommendedMillis !== null
+        ? Math.max(0, (currentCpu - cpuAdvice.recommendedMillis) / 1000)
+        : 0;
+    const savedRamBlocks =
+      ramAdvice.status === "over-provisioned" &&
+      currentRam !== null &&
+      ramAdvice.recommendedMiB !== null
+        ? Math.max(
+            0,
+            Math.ceil(currentRam / 64) -
+              Math.ceil(ramAdvice.recommendedMiB / 64),
+          )
+        : 0;
     const estimated = Math.round(
-      input.monthlyRunnerHours * (savedCpuCores * input.rateCard.cpuCoreHour + savedRamBlocks * input.rateCard.ramBlockHour),
+      input.monthlyRunnerHours *
+        (savedCpuCores * input.rateCard.cpuCoreHour +
+          savedRamBlocks * input.rateCard.ramBlockHour),
     );
     if (estimated > 0) estimatedMonthlySavingsMicrodollars = estimated;
   }
 
-  return { cpu: cpuAdvice, ram: ramAdvice, estimatedMonthlySavingsMicrodollars };
+  return {
+    cpu: cpuAdvice,
+    ram: ramAdvice,
+    estimatedMonthlySavingsMicrodollars,
+  };
 }
 
 export interface PoolLeaderboardInput {
@@ -392,12 +517,20 @@ export interface ScaleToZeroMetrics {
 }
 
 export type ScaleToZeroActionState =
-  | { readonly kind: "action"; readonly label: "Scale to zero when idle"; readonly detail: "after 2 min idle" }
   | {
-    readonly kind: "status";
-    readonly reason: "already-scale-to-zero" | "maximum-zero" | "no-idle-data" | "no-idle-waste";
-    readonly text: string;
-  };
+      readonly kind: "action";
+      readonly label: "Scale to zero when idle";
+      readonly detail: "after 2 min idle";
+    }
+  | {
+      readonly kind: "status";
+      readonly reason:
+        | "already-scale-to-zero"
+        | "maximum-zero"
+        | "no-idle-data"
+        | "no-idle-waste";
+      readonly text: string;
+    };
 
 export interface PoolEfficiencyRow {
   poolId: string;
@@ -415,7 +548,10 @@ export interface PoolEfficiencyRow {
   scaleToZeroAction?: ScaleToZeroActionState;
 }
 
-function sumPoolMetric(report: AnalyticsResponse | undefined, poolId: string): number | null {
+function sumPoolMetric(
+  report: AnalyticsResponse | undefined,
+  poolId: string,
+): number | null {
   if (!report || report.rateCardMissing) return null;
   const series = report.current.find((s) => s.id === poolId);
   if (!series) return null;
@@ -429,7 +565,10 @@ function sumPoolMetric(report: AnalyticsResponse | undefined, poolId: string): n
   return count > 0 ? total : null;
 }
 
-function meanPoolMetric(report: AnalyticsResponse | undefined, poolId: string): number | null {
+function meanPoolMetric(
+  report: AnalyticsResponse | undefined,
+  poolId: string,
+): number | null {
   if (!report || report.rateCardMissing) return null;
   const series = report.current.find((s) => s.id === poolId);
   if (!series) return null;
@@ -446,41 +585,80 @@ function meanPoolMetric(report: AnalyticsResponse | undefined, poolId: string): 
 function describePoolScaling(pool: PoolLeaderboardInput): string {
   if (pool.power?.off) return "Powered off";
   const issues = pool.control?.policyNotice?.issues;
-  if (pool.scalingMode === "invalid" || issues?.includes("invalid-scaling-policy")) return "Invalid policy";
-  if (pool.scalingMode === null || issues?.includes("missing-scaling-policy")) return "No policy";
+  if (
+    pool.scalingMode === "invalid" ||
+    issues?.includes("invalid-scaling-policy")
+  )
+    return "Invalid policy";
+  if (pool.scalingMode === null || issues?.includes("missing-scaling-policy"))
+    return "No policy";
   if (pool.scalingMode === "queue") {
-    if (pool.desired === 0 && (pool.observed ?? 0) === 0) return "Scale-to-zero (idle)";
-    if (pool.desired !== null && pool.desired !== undefined) return `Scale-to-zero (target ${pool.desired})`;
+    if (pool.desired === 0 && (pool.observed ?? 0) === 0)
+      return "Scale-to-zero (idle)";
+    if (pool.desired !== null && pool.desired !== undefined)
+      return `Scale-to-zero (target ${pool.desired})`;
     return "Scale-to-zero";
   }
-  if (pool.scalingMode === undefined && pool.desired === 0 && (pool.observed ?? 0) === 0) return "Scale-to-zero (idle)";
-  if (pool.desired !== null && pool.desired !== undefined) return `Active (target ${pool.desired})`;
+  if (
+    pool.scalingMode === undefined &&
+    pool.desired === 0 &&
+    (pool.observed ?? 0) === 0
+  )
+    return "Scale-to-zero (idle)";
+  if (pool.desired !== null && pool.desired !== undefined)
+    return `Active (target ${pool.desired})`;
   return "Active";
 }
 
 /** Decide whether a pool should offer the Scale to zero when idle action or plain-language status text. */
 export function evaluateScaleToZeroAction(
-  pool: Pick<PoolLeaderboardInput, "scalingMode" | "effectiveOperatingMaximum" | "desired" | "observed" | "power" | "control">,
+  pool: Pick<
+    PoolLeaderboardInput,
+    | "scalingMode"
+    | "effectiveOperatingMaximum"
+    | "desired"
+    | "observed"
+    | "power"
+    | "control"
+  >,
   metrics: ScaleToZeroMetrics,
 ): ScaleToZeroActionState {
   const issues = pool.control?.policyNotice?.issues;
-  const missingOrInvalidPolicy = pool.scalingMode === null || pool.scalingMode === "invalid" ||
-    Boolean(issues?.includes("missing-scaling-policy") || issues?.includes("invalid-scaling-policy"));
+  const missingOrInvalidPolicy =
+    pool.scalingMode === null ||
+    pool.scalingMode === "invalid" ||
+    Boolean(
+      issues?.includes("missing-scaling-policy") ||
+      issues?.includes("invalid-scaling-policy"),
+    );
 
-  const alreadyScaleToZero = pool.scalingMode === "queue" || (
-    pool.scalingMode === undefined && (
-      metrics.scalingSummary?.startsWith("Scale-to-zero") ||
-      (!pool.power?.off && !missingOrInvalidPolicy && pool.desired === 0 && (pool.observed ?? 0) === 0)
-    )
-  );
+  const alreadyScaleToZero =
+    pool.scalingMode === "queue" ||
+    (pool.scalingMode === undefined &&
+      (metrics.scalingSummary?.startsWith("Scale-to-zero") ||
+        (!pool.power?.off &&
+          !missingOrInvalidPolicy &&
+          pool.desired === 0 &&
+          (pool.observed ?? 0) === 0)));
   if (alreadyScaleToZero) {
-    return { kind: "status", reason: "already-scale-to-zero", text: "Already scales to zero" };
+    return {
+      kind: "status",
+      reason: "already-scale-to-zero",
+      text: "Already scales to zero",
+    };
   }
 
-  const maximumZero = (pool.effectiveOperatingMaximum !== undefined && pool.effectiveOperatingMaximum < 1) ||
-    (pool.effectiveOperatingMaximum === undefined && Boolean(issues?.includes("missing-pool-ceiling")));
+  const maximumZero =
+    (pool.effectiveOperatingMaximum !== undefined &&
+      pool.effectiveOperatingMaximum < 1) ||
+    (pool.effectiveOperatingMaximum === undefined &&
+      Boolean(issues?.includes("missing-pool-ceiling")));
   if (maximumZero) {
-    return { kind: "status", reason: "maximum-zero", text: "Set maximum runners first" };
+    return {
+      kind: "status",
+      reason: "maximum-zero",
+      text: "Set maximum runners first",
+    };
   }
 
   const idleWaste = metrics.idleWasteUsd;
@@ -490,16 +668,25 @@ export function evaluateScaleToZeroAction(
 
   if (idleWaste <= 0) {
     const hasObservedUsage =
-      (metrics.spendUsd !== null && Number.isFinite(metrics.spendUsd) && metrics.spendUsd > 0) ||
-      (metrics.busyCostUsd !== undefined && metrics.busyCostUsd !== null && Number.isFinite(metrics.busyCostUsd) && metrics.busyCostUsd > 0) ||
-      ((metrics.passedJobs ?? 0) + (metrics.failedJobs ?? 0) > 0);
+      (metrics.spendUsd !== null &&
+        Number.isFinite(metrics.spendUsd) &&
+        metrics.spendUsd > 0) ||
+      (metrics.busyCostUsd !== undefined &&
+        metrics.busyCostUsd !== null &&
+        Number.isFinite(metrics.busyCostUsd) &&
+        metrics.busyCostUsd > 0) ||
+      (metrics.passedJobs ?? 0) + (metrics.failedJobs ?? 0) > 0;
     if (hasObservedUsage) {
       return { kind: "status", reason: "no-idle-waste", text: "No idle waste" };
     }
     return { kind: "status", reason: "no-idle-data", text: "No idle data yet" };
   }
 
-  return { kind: "action", label: "Scale to zero when idle", detail: "after 2 min idle" };
+  return {
+    kind: "action",
+    label: "Scale to zero when idle",
+    detail: "after 2 min idle",
+  };
 }
 
 /** Build a per-pool cost and efficiency leaderboard sorted by idle waste descending. */
@@ -514,13 +701,18 @@ export function buildPoolLeaderboard(
     const passedJobs = sumPoolMetric(reports?.passed, pool.id);
     const failedJobs = sumPoolMetric(reports?.failed, pool.id);
     const totalJobs = (passedJobs ?? 0) + (failedJobs ?? 0);
-    const idlePercent = spendUsd !== null && idleWasteUsd !== null && spendUsd > 0
-      ? Math.round((idleWasteUsd / spendUsd) * 100)
-      : null;
-    const costPerJobUsd = spendUsd !== null && totalJobs > 0
-      ? spendUsd / totalJobs
-      : meanPoolMetric(reports?.perJob, pool.id);
-    const costPerBuildMinuteUsd = meanPoolMetric(reports?.perBuildMinute, pool.id);
+    const idlePercent =
+      spendUsd !== null && idleWasteUsd !== null && spendUsd > 0
+        ? Math.round((idleWasteUsd / spendUsd) * 100)
+        : null;
+    const costPerJobUsd =
+      spendUsd !== null && totalJobs > 0
+        ? spendUsd / totalJobs
+        : meanPoolMetric(reports?.perJob, pool.id);
+    const costPerBuildMinuteUsd = meanPoolMetric(
+      reports?.perBuildMinute,
+      pool.id,
+    );
     const scalingSummary = describePoolScaling(pool);
 
     return {
@@ -560,7 +752,8 @@ export function buildPoolLeaderboard(
 
 /** Estimate short gaps between bursts. Missing observations split the history. */
 export function suggestedCooldown(report?: AnalyticsResponse) {
-  if (!report || report.width !== 300_000 || report.current.length !== 1) return null;
+  if (!report || report.width !== 300_000 || report.current.length !== 1)
+    return null;
   const gaps: number[] = [];
   let lastBusy: number | undefined;
   for (const p of report.current[0]!.points) {
@@ -576,7 +769,8 @@ export function suggestedCooldown(report?: AnalyticsResponse) {
   if (gaps.length < 3) return null;
   gaps.sort((a, b) => a - b);
   const middle = Math.floor(gaps.length / 2);
-  const median = gaps.length % 2 ? gaps[middle]! : (gaps[middle - 1]! + gaps[middle]!) / 2;
+  const median =
+    gaps.length % 2 ? gaps[middle]! : (gaps[middle - 1]! + gaps[middle]!) / 2;
   return Math.min(30, Math.ceil(median + 5));
 }
 
@@ -586,7 +780,9 @@ export const LOW_TRANSFER_THRESHOLD_GB = 0.001;
 const gbFine = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
 const gbCoarse = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
 const mbFine = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
-const wholeNumber = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
+const wholeNumber = new Intl.NumberFormat("en-US", {
+  maximumFractionDigits: 0,
+});
 const centsUsd = new Intl.NumberFormat("en-US", {
   style: "currency",
   currency: "USD",
@@ -685,7 +881,9 @@ export function formatTransferGb(egressGb: number): string {
 }
 
 /** Format a transfer cost in microdollars at readable precision. Below one cent shows "< $0.01" with exact value for hover. */
-export function formatTransferCost(microdollars: number): FormattedTransferCost {
+export function formatTransferCost(
+  microdollars: number,
+): FormattedTransferCost {
   if (!Number.isFinite(microdollars) || microdollars <= 0) {
     return { text: "$0.00", exact: "$0.00", subCent: false };
   }
@@ -701,8 +899,11 @@ export function formatTransferCost(microdollars: number): FormattedTransferCost 
   };
 }
 
-function formatSignedTransferCostDelta(deltaMicrodollars: number): FormattedTransferCostDelta | null {
-  if (!Number.isFinite(deltaMicrodollars) || deltaMicrodollars === 0) return null;
+function formatSignedTransferCostDelta(
+  deltaMicrodollars: number,
+): FormattedTransferCostDelta | null {
+  if (!Number.isFinite(deltaMicrodollars) || deltaMicrodollars === 0)
+    return null;
   const sign = deltaMicrodollars > 0 ? "+" : "-";
   const magnitude = formatTransferCost(Math.abs(deltaMicrodollars));
   return {
@@ -712,33 +913,48 @@ function formatSignedTransferCostDelta(deltaMicrodollars: number): FormattedTran
   };
 }
 
-const regionalTierEntries = Object.entries(regionalEgress.microdollarsPerGb) as Array<
-  [keyof typeof regionalEgress.microdollarsPerGb, number]
->;
-const regionalTierIndex = new Map<string, number>(regionalTierEntries.map(([zone], index) => [zone, index]));
+const regionalTierEntries = Object.entries(
+  regionalEgress.microdollarsPerGb,
+) as Array<[keyof typeof regionalEgress.microdollarsPerGb, number]>;
+const regionalTierIndex = new Map<string, number>(
+  regionalTierEntries.map(([zone], index) => [zone, index]),
+);
 const otherZoneSeriesIndex = regionalTierEntries.length;
 
 /** Build the pure view model for the Savings regional transfer comparison card. */
-export function buildRegionalTransferComparison(input: RegionalTransferInput): RegionalTransferComparison {
-  const totalEgressGb = Number.isFinite(input.totalEgressGb) && input.totalEgressGb > 0 ? input.totalEgressGb : 0;
-  const state: RegionalTransferComparison["state"] = totalEgressGb <= 0
-    ? "empty"
-    : totalEgressGb < LOW_TRANSFER_THRESHOLD_GB
-      ? "low"
-      : "active";
+export function buildRegionalTransferComparison(
+  input: RegionalTransferInput,
+): RegionalTransferComparison {
+  const totalEgressGb =
+    Number.isFinite(input.totalEgressGb) && input.totalEgressGb > 0
+      ? input.totalEgressGb
+      : 0;
+  const state: RegionalTransferComparison["state"] =
+    totalEgressGb <= 0
+      ? "empty"
+      : totalEgressGb < LOW_TRANSFER_THRESHOLD_GB
+        ? "low"
+        : "active";
   const formattedTotal = formatTransferGb(totalEgressGb);
 
-  const savedRate = input.savedEgressMicrodollarsPerGb != null &&
+  const savedRate =
+    input.savedEgressMicrodollarsPerGb != null &&
     Number.isFinite(input.savedEgressMicrodollarsPerGb) &&
     input.savedEgressMicrodollarsPerGb >= 0
-    ? input.savedEgressMicrodollarsPerGb
-    : null;
-  const lowestTierRate = Math.min(...regionalTierEntries.map(([, rate]) => rate));
-  const baselineKind: RegionalTransferComparison["baselineKind"] = savedRate !== null ? "saved" : "lowest-tier";
+      ? input.savedEgressMicrodollarsPerGb
+      : null;
+  const lowestTierRate = Math.min(
+    ...regionalTierEntries.map(([, rate]) => rate),
+  );
+  const baselineKind: RegionalTransferComparison["baselineKind"] =
+    savedRate !== null ? "saved" : "lowest-tier";
   const baselineRate = savedRate !== null ? savedRate : lowestTierRate;
-  const currentEstimatedCost = savedRate !== null ? formatTransferCost(totalEgressGb * savedRate) : null;
+  const currentEstimatedCost =
+    savedRate !== null ? formatTransferCost(totalEgressGb * savedRate) : null;
 
-  const savedMatchesTier = savedRate !== null && regionalTierEntries.some(([, rate]) => rate === savedRate);
+  const savedMatchesTier =
+    savedRate !== null &&
+    regionalTierEntries.some(([, rate]) => rate === savedRate);
   const rawRows: Array<{
     id: string;
     label: string;
@@ -760,7 +976,8 @@ export function buildRegionalTransferComparison(input: RegionalTransferInput): R
   }
   for (const [zone, rate] of regionalTierEntries) {
     const isCurrentRate = savedRate !== null && rate === savedRate;
-    const isBaseline = savedRate !== null ? isCurrentRate : rate === lowestTierRate;
+    const isBaseline =
+      savedRate !== null ? isCurrentRate : rate === lowestTierRate;
     rawRows.push({
       id: zone,
       label: zone,
@@ -771,7 +988,10 @@ export function buildRegionalTransferComparison(input: RegionalTransferInput): R
     });
   }
 
-  const maxRate = rawRows.reduce((max, row) => Math.max(max, row.rateMicrodollarsPerGb), 0);
+  const maxRate = rawRows.reduce(
+    (max, row) => Math.max(max, row.rateMicrodollarsPerGb),
+    0,
+  );
   const rateComparisons: RegionalRateComparisonRow[] = rawRows.map((row) => {
     const diffMicrodollarsPerGb = row.rateMicrodollarsPerGb - baselineRate;
     const diffPerGbLabel = row.isCurrentRate
@@ -783,34 +1003,44 @@ export function buildRegionalTransferComparison(input: RegionalTransferInput): R
           : diffMicrodollarsPerGb > 0
             ? `+${formatMicrodollars(diffMicrodollarsPerGb)}/GB`
             : `-${formatMicrodollars(-diffMicrodollarsPerGb)}/GB`;
-    const diffTone: RegionalRateComparisonRow["diffTone"] = diffMicrodollarsPerGb > 0
-      ? "higher"
-      : diffMicrodollarsPerGb < 0
-        ? "lower"
-        : "neutral";
+    const diffTone: RegionalRateComparisonRow["diffTone"] =
+      diffMicrodollarsPerGb > 0
+        ? "higher"
+        : diffMicrodollarsPerGb < 0
+          ? "lower"
+          : "neutral";
     return {
       ...row,
       formattedRate: `${formatMicrodollars(row.rateMicrodollarsPerGb)}/GB`,
       diffMicrodollarsPerGb,
       diffPerGbLabel,
       diffTone,
-      estimatedCost: formatTransferCost(totalEgressGb * row.rateMicrodollarsPerGb),
-      diffCostToDate: totalEgressGb > 0 && diffMicrodollarsPerGb !== 0
-        ? formatSignedTransferCostDelta(totalEgressGb * diffMicrodollarsPerGb)
-        : null,
-      barPercent: maxRate > 0 ? Math.round((row.rateMicrodollarsPerGb / maxRate) * 100) : 0,
+      estimatedCost: formatTransferCost(
+        totalEgressGb * row.rateMicrodollarsPerGb,
+      ),
+      diffCostToDate:
+        totalEgressGb > 0 && diffMicrodollarsPerGb !== 0
+          ? formatSignedTransferCostDelta(totalEgressGb * diffMicrodollarsPerGb)
+          : null,
+      barPercent:
+        maxRate > 0
+          ? Math.round((row.rateMicrodollarsPerGb / maxRate) * 100)
+          : 0,
     };
   });
 
   const trafficSlices: RegionalTransferSlice[] = [];
   if (state === "active") {
-    const grouped = new Map<string, {
-      zone: string;
-      egressGb: number;
-      regions: Set<string>;
-      rateMicrodollarsPerGb: number | null;
-      seriesIndex: number;
-    }>();
+    const grouped = new Map<
+      string,
+      {
+        zone: string;
+        egressGb: number;
+        regions: Set<string>;
+        rateMicrodollarsPerGb: number | null;
+        seriesIndex: number;
+      }
+    >();
 
     let groupedSum = 0;
     for (const entry of input.regions ?? []) {
@@ -818,7 +1048,9 @@ export function buildRegionalTransferComparison(input: RegionalTransferInput): R
       const code = entry.region.trim().toUpperCase();
       const tier = code ? regionalEgressForCode(code) : null;
       const zone = tier ? tier.zone : "Other regions";
-      const seriesIndex = tier ? (regionalTierIndex.get(tier.zone) ?? otherZoneSeriesIndex) : otherZoneSeriesIndex;
+      const seriesIndex = tier
+        ? (regionalTierIndex.get(tier.zone) ?? otherZoneSeriesIndex)
+        : otherZoneSeriesIndex;
       const existing = grouped.get(zone);
       if (existing) {
         existing.egressGb += entry.egressGb;
@@ -863,8 +1095,12 @@ export function buildRegionalTransferComparison(input: RegionalTransferInput): R
 
     const sliceTotal = groupedSum > 0 ? groupedSum : totalEgressGb;
     for (const bucket of grouped.values()) {
-      const sharePercent = sliceTotal > 0 ? (bucket.egressGb / sliceTotal) * 100 : 0;
-      const shareLabel = sharePercent > 0 && sharePercent < 1 ? "< 1%" : `${Math.round(sharePercent)}%`;
+      const sharePercent =
+        sliceTotal > 0 ? (bucket.egressGb / sliceTotal) * 100 : 0;
+      const shareLabel =
+        sharePercent > 0 && sharePercent < 1
+          ? "< 1%"
+          : `${Math.round(sharePercent)}%`;
       const sliceRate = bucket.rateMicrodollarsPerGb ?? savedRate;
       trafficSlices.push({
         zone: bucket.zone,
@@ -874,11 +1110,16 @@ export function buildRegionalTransferComparison(input: RegionalTransferInput): R
         shareLabel,
         regions: [...bucket.regions].sort(),
         rateMicrodollarsPerGb: bucket.rateMicrodollarsPerGb,
-        estimatedCost: sliceRate !== null ? formatTransferCost(bucket.egressGb * sliceRate) : null,
+        estimatedCost:
+          sliceRate !== null
+            ? formatTransferCost(bucket.egressGb * sliceRate)
+            : null,
         seriesIndex: bucket.seriesIndex,
       });
     }
-    trafficSlices.sort((a, b) => b.egressGb - a.egressGb || a.zone.localeCompare(b.zone));
+    trafficSlices.sort(
+      (a, b) => b.egressGb - a.egressGb || a.zone.localeCompare(b.zone),
+    );
   }
 
   return {

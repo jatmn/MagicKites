@@ -53,26 +53,39 @@ export interface AlertSession {
 }
 
 export function alertKey(alert: AlertView, index: number): string {
-  return alert.key ?? `${alert.kind}:${alert.poolId ?? ""}:${alert.podId ?? index}`;
+  return (
+    alert.key ?? `${alert.kind}:${alert.poolId ?? ""}:${alert.podId ?? index}`
+  );
 }
 
-export function openActionableAlerts(payload: AlertsPayload | undefined): AlertView[] {
+export function openActionableAlerts(
+  payload: AlertsPayload | undefined,
+): AlertView[] {
   if (!payload?.alerts) return [];
-  return payload.alerts.filter((alert) => (alert.status ?? "open") === "open" && alert.severity !== "info");
+  return payload.alerts.filter(
+    (alert) => (alert.status ?? "open") === "open" && alert.severity !== "info",
+  );
 }
 
-export function countOpenAlerts(payload: AlertsPayload | undefined): { open: number; critical: number } {
+export function countOpenAlerts(payload: AlertsPayload | undefined): {
+  open: number;
+  critical: number;
+} {
   if (!payload) return { open: 0, critical: 0 };
   if (typeof payload.openCount === "number") {
-    const critical = typeof payload.criticalOpenCount === "number"
-      ? payload.criticalOpenCount
-      : openActionableAlerts(payload).filter((alert) => alert.severity === "critical").length;
+    const critical =
+      typeof payload.criticalOpenCount === "number"
+        ? payload.criticalOpenCount
+        : openActionableAlerts(payload).filter(
+            (alert) => alert.severity === "critical",
+          ).length;
     return { open: payload.openCount, critical };
   }
   const openAlerts = openActionableAlerts(payload);
   return {
     open: openAlerts.length,
-    critical: openAlerts.filter((alert) => alert.severity === "critical").length,
+    critical: openAlerts.filter((alert) => alert.severity === "critical")
+      .length,
   };
 }
 
@@ -110,31 +123,54 @@ export function alertFilterCounts(payload: AlertsPayload | undefined): {
   };
 }
 
-export function filterAlertsByStatus(payload: AlertsPayload | undefined, filter: AlertStatusFilter): AlertView[] {
+export function filterAlertsByStatus(
+  payload: AlertsPayload | undefined,
+  filter: AlertStatusFilter,
+): AlertView[] {
   if (!payload) return [];
   if (filter === "open") {
-    return payload.alerts.filter((alert) => (alert.status ?? "open") === "open");
+    return payload.alerts.filter(
+      (alert) => (alert.status ?? "open") === "open",
+    );
   }
   if (filter === "acknowledged") {
     return payload.alerts.filter((alert) => alert.status === "acknowledged");
   }
-  return payload.resolved ?? payload.alerts.filter((alert) => alert.status === "resolved");
+  return (
+    payload.resolved ??
+    payload.alerts.filter((alert) => alert.status === "resolved")
+  );
 }
 
-export function canManageAlert(session: AlertSession | null, alert: AlertView): boolean {
+export function canManageAlert(
+  session: AlertSession | null,
+  alert: AlertView,
+): boolean {
   if (!session || !alert.key) return false;
   if (alert.poolId) {
-    const hasPoolAdmin = poolCapabilities(session, alert.poolId).includes("manage-alerts") || (!session.scopes && session.role === "admin");
-    const inPoolScope = session.pools === undefined || session.pools === "*" || session.pools.includes(alert.poolId);
+    const hasPoolAdmin =
+      poolCapabilities(session, alert.poolId).includes("manage-alerts") ||
+      (!session.scopes && session.role === "admin");
+    const inPoolScope =
+      session.pools === undefined ||
+      session.pools === "*" ||
+      session.pools.includes(alert.poolId);
     return hasPoolAdmin && inPoolScope;
   }
-  return session.capabilities.installation.includes("manage-alerts") ||
-    (!session.scopes && session.role === "admin" && session.pools === "*");
+  return (
+    session.capabilities.installation.includes("manage-alerts") ||
+    (!session.scopes && session.role === "admin" && session.pools === "*")
+  );
 }
 
-export function safeAlertLink(alert: AlertView): { href: string; label: string } | null {
+export function safeAlertLink(
+  alert: AlertView,
+): { href: string; label: string } | null {
   let href: string | null = null;
-  if (typeof alert.link === "string" && /^#\/[A-Za-z0-9/_%?=&.-]*$/.test(alert.link)) {
+  if (
+    typeof alert.link === "string" &&
+    /^#\/[A-Za-z0-9/_%?=&.-]*$/.test(alert.link)
+  ) {
     href = alert.link;
   } else if (alert.poolId) {
     href = `#/pools/${encodeURIComponent(alert.poolId)}`;
@@ -152,33 +188,55 @@ export function safeAlertLink(alert: AlertView): { href: string; label: string }
   }
   if (!href) return null;
   const label = href.startsWith("#/pools/")
-    ? (alert.runnerName ? `View ${alert.runnerName} in pool →` : "View pool →")
-    : href.startsWith("#/jobs") ? "View jobs →"
-    : href === "#/usage/budgets" ? "View budgets →"
-    : href.startsWith("#/usage") ? "View costs →"
-    : href === "#/settings/api-usage" ? "View API usage →"
-    : href === "#/settings" ? "Open settings →"
-    : href === "#/activity" ? "View activity →"
-    : "Open details →";
+    ? alert.runnerName
+      ? `View ${alert.runnerName} in pool →`
+      : "View pool →"
+    : href.startsWith("#/jobs")
+      ? "View jobs →"
+      : href === "#/usage/budgets"
+        ? "View budgets →"
+        : href.startsWith("#/usage")
+          ? "View costs →"
+          : href === "#/settings/api-usage"
+            ? "View API usage →"
+            : href === "#/settings"
+              ? "Open settings →"
+              : href === "#/activity"
+                ? "View activity →"
+                : "Open details →";
   return { href, label };
 }
 
 export interface ActivityView {
   at: number;
-  kind: "operation" | "settings" | "capacity" | "budget" | "release" | "control-loop";
+  kind:
+    | "operation"
+    | "settings"
+    | "capacity"
+    | "budget"
+    | "release"
+    | "control-loop";
   poolId: string | null;
   actor: string;
   action: string;
   detail?: unknown;
   operation?: {
-    id: string; phase: string; reason: string; target: unknown; errorCode: string | null;
-    finished: boolean; uncertain: boolean; startedAt?: number | null; lastOutcome: string | null;
+    id: string;
+    phase: string;
+    reason: string;
+    target: unknown;
+    errorCode: string | null;
+    finished: boolean;
+    uncertain: boolean;
+    startedAt?: number | null;
+    lastOutcome: string | null;
     refusedRunner?: string;
     inventoryFailure?: InventoryFailure;
   };
 }
 
-export type ActivityFilter = "all" | "operation" | "settings" | "budget" | "attention";
+export type ActivityFilter =
+  "all" | "operation" | "settings" | "budget" | "attention";
 
 const rateCardActivityActions = new Set([
   "rate-card-added",
@@ -187,26 +245,39 @@ const rateCardActivityActions = new Set([
   "default-rate-card-updated",
 ]);
 
-export function matchesActivityFilter(entry: ActivityView, filter: ActivityFilter): boolean {
+export function matchesActivityFilter(
+  entry: ActivityView,
+  filter: ActivityFilter,
+): boolean {
   if (filter === "all") return true;
   if (filter === "operation") return entry.kind === "operation";
   if (filter === "settings") {
-    return entry.kind === "settings" || entry.kind === "capacity" || entry.kind === "release" ||
-      (entry.kind === "budget" && rateCardActivityActions.has(entry.action));
+    return (
+      entry.kind === "settings" ||
+      entry.kind === "capacity" ||
+      entry.kind === "release" ||
+      (entry.kind === "budget" && rateCardActivityActions.has(entry.action))
+    );
   }
   if (filter === "budget") return entry.kind === "budget";
   if (entry.kind === "control-loop") return true;
   if (entry.kind === "budget" && entry.action === "hold-latched") return true;
-  return entry.kind === "operation" && entry.operation !== undefined && (
-    entry.operation.phase === "needs_attention" ||
-    entry.operation.phase === "deferred" ||
-    entry.operation.errorCode !== null ||
-    entry.operation.inventoryFailure !== undefined
+  return (
+    entry.kind === "operation" &&
+    entry.operation !== undefined &&
+    (entry.operation.phase === "needs_attention" ||
+      entry.operation.phase === "deferred" ||
+      entry.operation.errorCode !== null ||
+      entry.operation.inventoryFailure !== undefined)
   );
 }
 
 export function operationDurationMs(entry: ActivityView): number | null {
-  if (entry.kind !== "operation" || typeof entry.operation?.startedAt !== "number") return null;
+  if (
+    entry.kind !== "operation" ||
+    typeof entry.operation?.startedAt !== "number"
+  )
+    return null;
   const delta = entry.at - entry.operation.startedAt;
   return Number.isFinite(delta) && delta >= 0 ? delta : null;
 }
@@ -217,7 +288,10 @@ export function formatOperationDuration(ms: number): string {
   return formatDuration(ms);
 }
 
-export function describeOperationPhase(phase: string, finished: boolean): string {
+export function describeOperationPhase(
+  phase: string,
+  finished: boolean,
+): string {
   if (!finished) {
     if (phase === "queued" || phase === "pending") return "waiting to start";
     if (phase === "deferred") return "postponed";
@@ -234,59 +308,105 @@ export function describeOperationPhase(phase: string, finished: boolean): string
 
 export function describeEventKind(kind: string): string {
   switch (kind) {
-    case "operation": return activityLabels.categories.operation;
-    case "control-loop": return activityLabels.categories["control-loop"];
-    case "settings": return activityLabels.categories.settings;
-    case "capacity": return activityLabels.categories.capacity;
-    case "release": return activityLabels.categories.release;
-    case "budget": return activityLabels.categories.budget;
-    default: return "Activity";
+    case "operation":
+      return activityLabels.categories.operation;
+    case "control-loop":
+      return activityLabels.categories["control-loop"];
+    case "settings":
+      return activityLabels.categories.settings;
+    case "capacity":
+      return activityLabels.categories.capacity;
+    case "release":
+      return activityLabels.categories.release;
+    case "budget":
+      return activityLabels.categories.budget;
+    default:
+      return "Activity";
   }
 }
 
 export function describeOperationAction(action: string): string {
   switch (action) {
-    case "pause-agent": return "Pause runner";
-    case "resume-agent": return "Resume runner";
-    case "replace-runner": return "Replace runner";
-    case "retire-runner": return "Shut down runner";
+    case "pause-agent":
+      return "Pause runner";
+    case "resume-agent":
+      return "Resume runner";
+    case "replace-runner":
+      return "Replace runner";
+    case "retire-runner":
+      return "Shut down runner";
     case "scale":
-    case "scale-pool": return "Scale pool";
-    case "scale-up": return "Add runners";
-    case "scale-down": return "Remove runners";
-    case "power-off": return "Turn pool off";
-    case "power-on": return "Turn pool on";
+    case "scale-pool":
+      return "Scale pool";
+    case "scale-up":
+      return "Add runners";
+    case "scale-down":
+      return "Remove runners";
+    case "power-off":
+      return "Turn pool off";
+    case "power-on":
+      return "Turn pool on";
     case "rollout":
-    case "release-rollout": return "Update runner version";
-    case "pause-all": return "Pause all runners";
+    case "release-rollout":
+      return "Update runner version";
+    case "pause-all":
+      return "Pause all runners";
     case "drain-all":
-    case "stop-all": return "Stop all runners";
-    case "create-pool": return "Create pool";
-    case "delete-pool": return "Delete pool";
-    case "update-pool": return "Update runner setup";
-    case "cancel-job": return "Cancel job";
-    case "reorder-job": return "Move job in queue";
-    case "retry-job": return "Retry job";
-    case "retry-build": return "Retry failed jobs";
-    case "pause-intake": return "Pause pool intake";
-    case "resume-intake": return "Resume pool intake";
-    case "set-wait-threshold": return "Change wait alert";
-    default: return action.replace(/[-_]+/g, " ");
+    case "stop-all":
+      return "Stop all runners";
+    case "create-pool":
+      return "Create pool";
+    case "delete-pool":
+      return "Delete pool";
+    case "update-pool":
+      return "Update runner setup";
+    case "cancel-job":
+      return "Cancel job";
+    case "reorder-job":
+      return "Move job in queue";
+    case "retry-job":
+      return "Retry job";
+    case "retry-build":
+      return "Retry failed jobs";
+    case "pause-intake":
+      return "Pause pool intake";
+    case "resume-intake":
+      return "Resume pool intake";
+    case "set-wait-threshold":
+      return "Change wait alert";
+    default:
+      return action.replace(/[-_]+/g, " ");
   }
 }
 
-export function activityCategory(entry: ActivityView): { label: string; tone?: string } {
+export function activityCategory(entry: ActivityView): {
+  label: string;
+  tone?: string;
+} {
   switch (entry.kind) {
     case "operation": {
       const op = entry.operation;
-      if (op && (op.phase === "needs_attention" || op.phase === "deferred" || op.errorCode !== null || op.inventoryFailure)) {
-        return { label: activityLabels.categories.operation, tone: "attention" };
+      if (
+        op &&
+        (op.phase === "needs_attention" ||
+          op.phase === "deferred" ||
+          op.errorCode !== null ||
+          op.inventoryFailure)
+      ) {
+        return {
+          label: activityLabels.categories.operation,
+          tone: "attention",
+        };
       }
-      if (op?.finished && op.phase === "done") return { label: activityLabels.categories.operation, tone: "good" };
+      if (op?.finished && op.phase === "done")
+        return { label: activityLabels.categories.operation, tone: "good" };
       return { label: activityLabels.categories.operation, tone: "active" };
     }
     case "control-loop":
-      return { label: activityLabels.categories["control-loop"], tone: "attention" };
+      return {
+        label: activityLabels.categories["control-loop"],
+        tone: "attention",
+      };
     case "settings":
       return { label: activityLabels.categories.settings };
     case "capacity":
@@ -316,13 +436,15 @@ export function filterActivityEntries(
       return false;
     }
     if (!query) return true;
-    return describeActivity(entry).toLowerCase().includes(query) ||
+    return (
+      describeActivity(entry).toLowerCase().includes(query) ||
       entry.action.toLowerCase().includes(query) ||
       entry.actor.toLowerCase().includes(query) ||
       (entry.poolId ?? "fleet").toLowerCase().includes(query) ||
       (entry.operation?.id ?? "").toLowerCase().includes(query) ||
       (entry.operation?.phase ?? "").toLowerCase().includes(query) ||
-      (entry.operation?.errorCode ?? "").toLowerCase().includes(query);
+      (entry.operation?.errorCode ?? "").toLowerCase().includes(query)
+    );
   });
 }
 
@@ -331,48 +453,61 @@ export function activityToCsv(entries: readonly ActivityView[]): string {
   const lines = [header.join(",")];
   for (const entry of entries) {
     const duration = operationDurationMs(entry);
-    lines.push([
-      new Date(entry.at).toISOString(),
-      activityCategory(entry).label,
-      entry.poolId ?? "fleet",
-      who(entry.actor),
-      describeOperationAction(entry.action),
-      duration === null ? "" : (duration / 1_000).toFixed(1),
-      describeActivity(entry),
-    ].map(csvCell).join(","));
+    lines.push(
+      [
+        new Date(entry.at).toISOString(),
+        activityCategory(entry).label,
+        entry.poolId ?? "fleet",
+        who(entry.actor),
+        describeOperationAction(entry.action),
+        duration === null ? "" : (duration / 1_000).toFixed(1),
+        describeActivity(entry),
+      ]
+        .map(csvCell)
+        .join(","),
+    );
   }
   return `${lines.join("\n")}\n`;
 }
 
 export function activityToJson(entries: readonly ActivityView[]): string {
-  return JSON.stringify(entries.map((entry) => ({
-    at: entry.at,
-    timestamp: new Date(entry.at).toISOString(),
-    kind: entry.kind,
-    poolId: entry.poolId,
-    actor: entry.actor,
-    action: entry.action,
-    durationMs: operationDurationMs(entry),
-    summary: describeActivity(entry),
-    ...(entry.operation ? { operation: entry.operation } : {}),
-  })), null, 2);
+  return JSON.stringify(
+    entries.map((entry) => ({
+      at: entry.at,
+      timestamp: new Date(entry.at).toISOString(),
+      kind: entry.kind,
+      poolId: entry.poolId,
+      actor: entry.actor,
+      action: entry.action,
+      durationMs: operationDurationMs(entry),
+      summary: describeActivity(entry),
+      ...(entry.operation ? { operation: entry.operation } : {}),
+    })),
+    null,
+    2,
+  );
 }
 
-export function describeInventoryFailure({ kind, retries }: InventoryFailure): string {
-  const cause = kind === "forbidden" || kind === "unauthorized"
-    ? "Bunny rejected MagicKites' API key"
-    : kind === "rate-limited"
-      ? "Bunny rate-limited requests"
-      : kind === "unavailable"
-        ? "Bunny was temporarily unavailable"
-        : `Bunny returned an error (${humanizeCode(kind)})`;
+export function describeInventoryFailure({
+  kind,
+  retries,
+}: InventoryFailure): string {
+  const cause =
+    kind === "forbidden" || kind === "unauthorized"
+      ? "Bunny rejected MagicKites' API key"
+      : kind === "rate-limited"
+        ? "Bunny rate-limited requests"
+        : kind === "unavailable"
+          ? "Bunny was temporarily unavailable"
+          : `Bunny returned an error (${humanizeCode(kind)})`;
   return `Couldn't list runners on Bunny: ${cause} (${retries} failed ${retries === 1 ? "attempt" : "attempts"}).`;
 }
 
 function who(actor: string): string {
   if (actor.startsWith("github:")) return `GitHub user ${actor.slice(7)}`;
   if (actor === "system:control-loop") return "automatic scaling";
-  if (actor === "system:operation-engine" || actor === "system:manager") return "MagicKites";
+  if (actor === "system:operation-engine" || actor === "system:manager")
+    return "MagicKites";
   return actor.replace(/^system:/, "");
 }
 
@@ -406,13 +541,18 @@ const operationCodeMessages: Readonly<Record<string, string>> = {
   "unattributed-create": "new runner couldn't be matched to this pool",
   "pause-unconfirmed": "Buildkite didn't confirm pausing this runner",
   "resume-unconfirmed": "Buildkite didn't confirm resuming this runner",
-  "registration-unknown": "runner connection to Buildkite couldn't be confirmed",
-  "registration-timeout": "runner didn't connect to Buildkite within 15 minutes",
-  "retirement-not-verified": "safety checks before removing runners haven't passed yet",
+  "registration-unknown":
+    "runner connection to Buildkite couldn't be confirmed",
+  "registration-timeout":
+    "runner didn't connect to Buildkite within 15 minutes",
+  "retirement-not-verified":
+    "safety checks before removing runners haven't passed yet",
   "retirement-identity-invalid": "runner identity on Bunny didn't match",
-  "retirement-identity-unknown": "couldn't confirm which Bunny app belongs to this runner",
+  "retirement-identity-unknown":
+    "couldn't confirm which Bunny app belongs to this runner",
   "retirement-pre-existing-pause": "runner was already paused before removal",
-  "replacement-headroom": "not enough room under the runner limit to start a replacement first",
+  "replacement-headroom":
+    "not enough room under the runner limit to start a replacement first",
   "stale-surplus": "extra runner is no longer idle",
   "budget-hold": "spending stop is active",
   "budget-shutdown-active": "budget shutdown is active",
@@ -420,43 +560,65 @@ const operationCodeMessages: Readonly<Record<string, string>> = {
   "budget-exhausted": "monthly budget is used up",
   "budget-stale": "budget usage is out of date",
   "budget-missing": "budget usage hasn't been measured yet",
-  "budget-unverified": "budget estimate hasn't been checked against Bunny's bill yet",
+  "budget-unverified":
+    "budget estimate hasn't been checked against Bunny's bill yet",
   "budget-unpriced": "some recent usage has no price set",
   "quota-hold": "Bunny app limit reached",
   "writes-disabled": "changes to Bunny are turned off",
   "pod-resource-limit-exceeded": "runner size limits are above Bunny's maximum",
   "ephemeral-storage-high": "temporary disk almost full (10 GB limit)",
-  "container-unhealthy": "an extra service stopped responding; replacing runner",
-  "container-unhealthy-rate-limited": "too many extra service replacements; runner paused",
-  "container-digest-mismatch": "deployed runner image doesn't match the pool's chosen version",
+  "container-unhealthy":
+    "an extra service stopped responding; replacing runner",
+  "container-unhealthy-rate-limited":
+    "too many extra service replacements; runner paused",
+  "container-digest-mismatch":
+    "deployed runner image doesn't match the pool's chosen version",
   "container-env-unreadable": "saved sidecar environment couldn't be read",
   "invalid-remote-builder": "remote image builder settings aren't valid",
-  "remote-builder-credentials-unreadable": "saved remote image builder credentials couldn't be read",
-  "delete-ownership-unconfirmed": "couldn't confirm this pool owns the Bunny app",
+  "remote-builder-credentials-unreadable":
+    "saved remote image builder credentials couldn't be read",
+  "delete-ownership-unconfirmed":
+    "couldn't confirm this pool owns the Bunny app",
   "upgrade-smoke-failed": "test job on the new runner version failed",
-  "upgrade-smoke-unconfirmed": "test job on the new runner version wasn't confirmed",
+  "upgrade-smoke-unconfirmed":
+    "test job on the new runner version wasn't confirmed",
   "upgrade-smoke-superseded": "superseded by a newer version change",
   "upgrade-smoke-not-configured": "version test job isn't configured",
-  "upgrade-smoke-cluster-mismatch": "version test job is on a different Buildkite cluster",
+  "upgrade-smoke-cluster-mismatch":
+    "version test job is on a different Buildkite cluster",
   "upgrade-smoke-trigger-deadline": "timed out starting the version test job",
-  "upgrade-smoke-pool-off": "pool was turned off before the version test job ran",
+  "upgrade-smoke-pool-off":
+    "pool was turned off before the version test job ran",
 };
 
-export function describeOperationCode(code: string | null | undefined): string | null {
+export function describeOperationCode(
+  code: string | null | undefined,
+): string | null {
   if (!code) return null;
   const trimmed = code.trim();
   if (!trimmed) return null;
-  if (Object.hasOwn(operationCodeMessages, trimmed)) return operationCodeMessages[trimmed]!;
-  if (trimmed.startsWith("registration-unknown-")) return "Buildkite didn't respond";
-  if (/^delete-app-refused/.test(trimmed)) return "Bunny refused to delete the runner";
-  if (/^pause-agent-refused/.test(trimmed)) return "Buildkite refused to pause the runner";
-  if (/^resume-agent-refused/.test(trimmed)) return "Buildkite refused to resume the runner";
-  if (trimmed.startsWith("create-")) return `Bunny couldn't create the runner (${humanizeCode(trimmed.slice("create-".length))})`;
-  if (trimmed.startsWith("pause-")) return `Buildkite couldn't pause the runner (${humanizeCode(trimmed.slice("pause-".length))})`;
-  if (trimmed.startsWith("resume-")) return `Buildkite couldn't resume the runner (${humanizeCode(trimmed.slice("resume-".length))})`;
-  if (trimmed.startsWith("upgrade-smoke-")) return `version test job couldn't run (${humanizeCode(trimmed.slice("upgrade-smoke-".length))})`;
-  if (trimmed.startsWith("budget-")) return `blocked by budget (${humanizeCode(trimmed.slice("budget-".length))})`;
-  if (trimmed.startsWith("retirement-")) return `runner removal paused (${humanizeCode(trimmed.slice("retirement-".length))})`;
+  if (Object.hasOwn(operationCodeMessages, trimmed))
+    return operationCodeMessages[trimmed]!;
+  if (trimmed.startsWith("registration-unknown-"))
+    return "Buildkite didn't respond";
+  if (/^delete-app-refused/.test(trimmed))
+    return "Bunny refused to delete the runner";
+  if (/^pause-agent-refused/.test(trimmed))
+    return "Buildkite refused to pause the runner";
+  if (/^resume-agent-refused/.test(trimmed))
+    return "Buildkite refused to resume the runner";
+  if (trimmed.startsWith("create-"))
+    return `Bunny couldn't create the runner (${humanizeCode(trimmed.slice("create-".length))})`;
+  if (trimmed.startsWith("pause-"))
+    return `Buildkite couldn't pause the runner (${humanizeCode(trimmed.slice("pause-".length))})`;
+  if (trimmed.startsWith("resume-"))
+    return `Buildkite couldn't resume the runner (${humanizeCode(trimmed.slice("resume-".length))})`;
+  if (trimmed.startsWith("upgrade-smoke-"))
+    return `version test job couldn't run (${humanizeCode(trimmed.slice("upgrade-smoke-".length))})`;
+  if (trimmed.startsWith("budget-"))
+    return `blocked by budget (${humanizeCode(trimmed.slice("budget-".length))})`;
+  if (trimmed.startsWith("retirement-"))
+    return `runner removal paused (${humanizeCode(trimmed.slice("retirement-".length))})`;
   const humanized = humanizeCode(trimmed);
   return humanized || null;
 }
@@ -469,21 +631,53 @@ function describeRawReason(code: string | null | undefined): string | null {
 export function describeActivity(entry: ActivityView): string {
   const where = entry.poolId ? `pool ${entry.poolId}` : "the fleet";
   if (entry.kind === "operation" && entry.operation) {
-    const { phase, finished, errorCode, lastOutcome, uncertain, target, inventoryFailure, refusedRunner } = entry.operation;
-    if (entry.action === "cancel-job" || entry.action === "reorder-job" || entry.action === "retry-job" ||
-        entry.action === "retry-build" || entry.action === "pause-intake" || entry.action === "resume-intake" ||
-        entry.action === "set-wait-threshold") {
-      const detail = typeof target === "object" && target !== null ? target as Record<string, unknown> : {};
-      const label = typeof detail.label === "string" && detail.label ? detail.label : typeof detail.jobId === "string" ? detail.jobId : "job";
+    const {
+      phase,
+      finished,
+      errorCode,
+      lastOutcome,
+      uncertain,
+      target,
+      inventoryFailure,
+      refusedRunner,
+    } = entry.operation;
+    if (
+      entry.action === "cancel-job" ||
+      entry.action === "reorder-job" ||
+      entry.action === "retry-job" ||
+      entry.action === "retry-build" ||
+      entry.action === "pause-intake" ||
+      entry.action === "resume-intake" ||
+      entry.action === "set-wait-threshold"
+    ) {
+      const detail =
+        typeof target === "object" && target !== null
+          ? (target as Record<string, unknown>)
+          : {};
+      const label =
+        typeof detail.label === "string" && detail.label
+          ? detail.label
+          : typeof detail.jobId === "string"
+            ? detail.jobId
+            : "job";
       if (entry.action === "cancel-job") {
         return `Canceled job ${label}${detail.replaceRunner === true ? " and replaced runner" : ""} on ${where}, started by ${who(entry.actor)}.`;
       }
       if (entry.action === "reorder-job") {
-        const fromPos = typeof detail.oldPosition === "number" ? `#${detail.oldPosition}` : "";
-        const toPos = typeof detail.newPosition === "number" ? `#${detail.newPosition}` : "";
-        const fallback = detail.requeueFailed === true
-          ? " (canceled, requeue failed)"
-          : detail.fallbackUsed === true ? " (cancel and requeue)" : "";
+        const fromPos =
+          typeof detail.oldPosition === "number"
+            ? `#${detail.oldPosition}`
+            : "";
+        const toPos =
+          typeof detail.newPosition === "number"
+            ? `#${detail.newPosition}`
+            : "";
+        const fallback =
+          detail.requeueFailed === true
+            ? " (canceled, requeue failed)"
+            : detail.fallbackUsed === true
+              ? " (cancel and requeue)"
+              : "";
         return `Moved job ${label}${fromPos && toPos ? ` from ${fromPos} to ${toPos}` : ""}${fallback} on ${where}, started by ${who(entry.actor)}.`;
       }
       if (entry.action === "retry-job") {
@@ -491,8 +685,13 @@ export function describeActivity(entry: ActivityView): string {
         return `Retried job ${label}${hp} on ${where}, started by ${who(entry.actor)}.`;
       }
       if (entry.action === "retry-build") {
-        const count = Array.isArray(detail.retriedJobIds) ? detail.retriedJobIds.length : 0;
-        const buildNum = typeof detail.buildNumber === "number" ? ` #${detail.buildNumber}` : "";
+        const count = Array.isArray(detail.retriedJobIds)
+          ? detail.retriedJobIds.length
+          : 0;
+        const buildNum =
+          typeof detail.buildNumber === "number"
+            ? ` #${detail.buildNumber}`
+            : "";
         const hp = detail.highPriority === true ? " with high priority" : "";
         return `Retried ${count} failed ${count === 1 ? "job" : "jobs"} in build${buildNum}${hp} on ${where}, started by ${who(entry.actor)}.`;
       }
@@ -500,28 +699,45 @@ export function describeActivity(entry: ActivityView): string {
         return `Paused pool intake on ${where}, started by ${who(entry.actor)}.`;
       }
       if (entry.action === "set-wait-threshold") {
-        const seconds = typeof detail.thresholdSeconds === "number" ? detail.thresholdSeconds : null;
-        const duration = seconds !== null ? formatDuration(seconds * 1_000) : "updated threshold";
+        const seconds =
+          typeof detail.thresholdSeconds === "number"
+            ? detail.thresholdSeconds
+            : null;
+        const duration =
+          seconds !== null
+            ? formatDuration(seconds * 1_000)
+            : "updated threshold";
         return `Set queue wait alert to ${duration} on ${where}, started by ${who(entry.actor)}.`;
       }
       return `Resumed pool intake on ${where}, started by ${who(entry.actor)}.`;
     }
-    const runners = typeof target === "object" && target !== null && "runners" in target ? ` to ${(target as { runners: number }).runners}` : "";
+    const runners =
+      typeof target === "object" && target !== null && "runners" in target
+        ? ` to ${(target as { runners: number }).runners}`
+        : "";
     const code = finished ? errorCode : lastOutcome;
-    const writeRefusal = code && /^(pause-agent|resume-agent|delete-app)-refused-/.exec(code);
+    const writeRefusal =
+      code && /^(pause-agent|resume-agent|delete-app)-refused-/.exec(code);
     const refusal = writeRefusal
-      ? `${writeRefusal[1] === "delete-app" ? "Bunny refused to delete the runner" : writeRefusal[1] === "pause-agent"
-        ? "Buildkite refused to pause the runner" : "Buildkite refused to resume the runner"}${refusedRunner ? ` for ${refusedRunner}` : ""}`
+      ? `${
+          writeRefusal[1] === "delete-app"
+            ? "Bunny refused to delete the runner"
+            : writeRefusal[1] === "pause-agent"
+              ? "Buildkite refused to pause the runner"
+              : "Buildkite refused to resume the runner"
+        }${refusedRunner ? ` for ${refusedRunner}` : ""}`
       : null;
     const reason = refusal ?? describeRawReason(code);
     const phaseLabel = describeOperationPhase(phase, finished);
     const state = !finished
       ? `${phaseLabel}${reason ? `: ${reason}` : ""}`
-      : phase === "done" ? "done"
-      : `${phaseLabel}${reason ? `: ${reason}` : ""}`;
+      : phase === "done"
+        ? "done"
+        : `${phaseLabel}${reason ? `: ${reason}` : ""}`;
     const confirmation = uncertain ? ", still being confirmed" : "";
     const activity = `${describeOperationAction(entry.action)}${runners} on ${where}, ${state}${confirmation}, started by ${who(entry.actor)}.`;
-    if (inventoryFailure) return `${activity} ${describeInventoryFailure(inventoryFailure)}`;
+    if (inventoryFailure)
+      return `${activity} ${describeInventoryFailure(inventoryFailure)}`;
     if (lastOutcome === "delete-ownership-unconfirmed") {
       return `${activity} Couldn't confirm this pool owns the Bunny app, so MagicKites didn't delete it.`;
     }
@@ -535,16 +751,25 @@ export function describeActivity(entry: ActivityView): string {
     const { runnerName } = (entry.detail ?? {}) as { runnerName?: string };
     return `${runnerName ? `Runner ${runnerName}` : "A runner"} on ${where} was stopped because it ran out of temporary disk space.`;
   }
-  if (entry.kind === "control-loop" && Array.isArray(entry.detail)) return describePolicyIssues(entry.detail, where);
+  if (entry.kind === "control-loop" && Array.isArray(entry.detail))
+    return describePolicyIssues(entry.detail, where);
   if (entry.kind === "release") {
-    const { version, previousVersion } = (entry.detail ?? {}) as { version?: string; previousVersion?: string | null };
+    const { version, previousVersion } = (entry.detail ?? {}) as {
+      version?: string;
+      previousVersion?: string | null;
+    };
     return `Version for ${where} changed${previousVersion ? ` from ${previousVersion}` : ""} to ${version ?? "another version"} by ${who(entry.actor)}.`;
   }
-  if (entry.kind === "capacity") return `Runner limits or scaling changed for ${where} by ${who(entry.actor)}.`;
-  if (entry.kind === "settings" && (entry.action === "power-off" || entry.action === "power-on")) {
+  if (entry.kind === "capacity")
+    return `Runner limits or scaling changed for ${where} by ${who(entry.actor)}.`;
+  if (
+    entry.kind === "settings" &&
+    (entry.action === "power-off" || entry.action === "power-on")
+  ) {
     return `Pool ${entry.poolId} was turned ${entry.action === "power-off" ? "off" : "on"} by ${who(entry.actor)}.`;
   }
-  if (entry.kind === "settings") return `${entry.action === "schedule" ? "Schedule" : "Start or stop"} changed on ${where} by ${who(entry.actor)}.`;
+  if (entry.kind === "settings")
+    return `${entry.action === "schedule" ? "Schedule" : "Start or stop"} changed on ${where} by ${who(entry.actor)}.`;
   const budget: Record<string, string> = {
     "policy-changed": "Budget changed",
     "hold-latched": "Spending stopped",

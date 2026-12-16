@@ -156,7 +156,9 @@ export function classifyWaitingReason(input: {
   return "All runners busy";
 }
 
-export function waitingReasonTone(reason: WaitingReason): "critical" | "attention" | "active" | "inactive" {
+export function waitingReasonTone(
+  reason: WaitingReason,
+): "critical" | "attention" | "active" | "inactive" {
   switch (reason) {
     case "Over budget":
     case "No pool matches this job's tags":
@@ -172,11 +174,15 @@ export function waitingReasonTone(reason: WaitingReason): "critical" | "attentio
   }
 }
 
-export function sortWaitingJobs<T extends { id: string; priority: number; queuedAt: number | null }>(jobs: readonly T[]): T[] {
-  return [...jobs].sort((a, b) =>
-    b.priority - a.priority ||
-    (a.queuedAt ?? Number.MAX_SAFE_INTEGER) - (b.queuedAt ?? Number.MAX_SAFE_INTEGER) ||
-    a.id.localeCompare(b.id),
+export function sortWaitingJobs<
+  T extends { id: string; priority: number; queuedAt: number | null },
+>(jobs: readonly T[]): T[] {
+  return [...jobs].sort(
+    (a, b) =>
+      b.priority - a.priority ||
+      (a.queuedAt ?? Number.MAX_SAFE_INTEGER) -
+        (b.queuedAt ?? Number.MAX_SAFE_INTEGER) ||
+      a.id.localeCompare(b.id),
   );
 }
 
@@ -199,17 +205,49 @@ export function computeReorderPlan(
   const current = ordered[index]!;
   const oldPosition = index + 1;
   if (direction === "top") {
-    if (index === 0) return { oldPosition: 1, newPosition: 1, targetPriority: current.priority, moved: false };
-    return { oldPosition, newPosition: 1, targetPriority: Math.min(10_000, ordered[0]!.priority + 1), moved: true };
+    if (index === 0)
+      return {
+        oldPosition: 1,
+        newPosition: 1,
+        targetPriority: current.priority,
+        moved: false,
+      };
+    return {
+      oldPosition,
+      newPosition: 1,
+      targetPriority: Math.min(10_000, ordered[0]!.priority + 1),
+      moved: true,
+    };
   }
   if (direction === "up") {
-    if (index === 0) return { oldPosition: 1, newPosition: 1, targetPriority: current.priority, moved: false };
-    return { oldPosition, newPosition: index, targetPriority: Math.min(10_000, ordered[index - 1]!.priority + 1), moved: true };
+    if (index === 0)
+      return {
+        oldPosition: 1,
+        newPosition: 1,
+        targetPriority: current.priority,
+        moved: false,
+      };
+    return {
+      oldPosition,
+      newPosition: index,
+      targetPriority: Math.min(10_000, ordered[index - 1]!.priority + 1),
+      moved: true,
+    };
   }
   if (index === ordered.length - 1) {
-    return { oldPosition, newPosition: oldPosition, targetPriority: current.priority, moved: false };
+    return {
+      oldPosition,
+      newPosition: oldPosition,
+      targetPriority: current.priority,
+      moved: false,
+    };
   }
-  return { oldPosition, newPosition: oldPosition + 1, targetPriority: Math.max(-10_000, ordered[index + 1]!.priority - 1), moved: true };
+  return {
+    oldPosition,
+    newPosition: oldPosition + 1,
+    targetPriority: Math.max(-10_000, ordered[index + 1]!.priority - 1),
+    moved: true,
+  };
 }
 
 export function formatWaitSeconds(seconds: number | null): string {
@@ -218,18 +256,29 @@ export function formatWaitSeconds(seconds: number | null): string {
   if (total < 60) return `${total} s`;
   const minutes = Math.floor(total / 60);
   const secs = total % 60;
-  if (minutes < 60) return secs === 0 ? `${minutes} min` : `${minutes} min ${secs} s`;
+  if (minutes < 60)
+    return secs === 0 ? `${minutes} min` : `${minutes} min ${secs} s`;
   const hours = Math.floor(minutes / 60);
   const mins = minutes % 60;
   return mins === 0 ? `${hours} h` : `${hours} h ${mins} min`;
 }
 
-export function safeExternalJobUrl(value: string | null | undefined, source: "buildkite" | "github" = "buildkite"): string | null {
+export function safeExternalJobUrl(
+  value: string | null | undefined,
+  source: "buildkite" | "github" = "buildkite",
+): string | null {
   if (!value) return null;
   try {
     const url = new URL(value);
-    return url.protocol === "https:" && url.origin === (source === "github" ? "https://github.com" : "https://buildkite.com") && !url.username && !url.password
-      ? url.href : null;
+    return url.protocol === "https:" &&
+      url.origin ===
+        (source === "github"
+          ? "https://github.com"
+          : "https://buildkite.com") &&
+      !url.username &&
+      !url.password
+      ? url.href
+      : null;
   } catch {
     return null;
   }
@@ -245,7 +294,9 @@ export interface FailedBuildGroup {
   jobs: RecentFailedJobView[];
 }
 
-export function groupFailedJobsByBuild(jobs: readonly RecentFailedJobView[]): FailedBuildGroup[] {
+export function groupFailedJobsByBuild(
+  jobs: readonly RecentFailedJobView[],
+): FailedBuildGroup[] {
   const groups = new Map<string, FailedBuildGroup>();
   for (const job of jobs) {
     const key = `${job.pipelineSlug}#${job.buildNumber}`;
@@ -267,16 +318,28 @@ export function groupFailedJobsByBuild(jobs: readonly RecentFailedJobView[]): Fa
   return [...groups.values()];
 }
 
-export function canManagePoolJobs(session: JobsSession | null, poolId: string | null, capability = "pause-agent"): boolean {
+export function canManagePoolJobs(
+  session: JobsSession | null,
+  poolId: string | null,
+  capability = "pause-agent",
+): boolean {
   if (!session) return false;
   if (poolId !== null) {
     const allowedPool = session.pools === "*" || session.pools.includes(poolId);
-    return allowedPool && poolCapabilities(session, poolId).includes(capability);
+    return (
+      allowedPool && poolCapabilities(session, poolId).includes(capability)
+    );
   }
-  return session.pools === "*" && session.capabilities.installation.includes("pause-fleet");
+  return (
+    session.pools === "*" &&
+    session.capabilities.installation.includes("pause-fleet")
+  );
 }
 
-export function filterJobsByPool(data: JobsResponse, poolId: string): {
+export function filterJobsByPool(
+  data: JobsResponse,
+  poolId: string,
+): {
   running: RunningJobView[];
   waiting: WaitingJobView[];
   recentFailed: RecentFailedJobView[];

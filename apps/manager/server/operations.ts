@@ -1,24 +1,73 @@
 import type { AuthenticatedPrincipal } from "../auth/github.ts";
 import type { Capability, GitHubGrants } from "../auth/grants.ts";
 import { runnerSetDigest } from "../fleet/maintenance-preview.ts";
-import { parseScalingPolicy, parseStoredScalingPolicy, PolicyFieldError } from "../../../packages/control/activity/policy.ts";
-import { missingPilotGates, type PilotGate } from "../../../packages/control/engine/engine.ts";
-import { matchesRunnerName, namePrefix, validNamePattern } from "../../../packages/control/engine/names.ts";
-import type { SecretBox } from "../../../packages/control/engine/secrets.ts";
-import { ProviderError, ProviderWriteError } from "../../../packages/providers/http.ts";
-import type { AgentTokenPreflight, BuildkitePoolQueue, BuildkiteReadClient, BuildkiteWriteClient } from "../../../packages/providers/buildkite.ts";
-import type { BunnyClient, BunnyPermissionsReport } from "../../../packages/providers/bunny.ts";
 import {
-  defaultMaxReplicasPerAppPerRegion, isRemoteBuilderEmpty, minimumPodResourceCeiling, invalidRunnerLimit, maxRunnerSlot,
-  parseRunnerImageVariant, planRunnerPacking, podPackingLimitsFromCeiling, validatePoolResources, validateRemoteBuilder, variantImageTag,
-  type ContainerReadinessProbe, type PodPackingHeadroom, type PodResourceCeiling, type PoolExtraContainer,
-  type PoolRemoteBuilder, type PoolRunnerResources, type PoolVolume, type PoolVolumeMount, type RunnerImageVariantId,
-  type RunnerPackingSidecar, type RunnerPresetId, type RunnerResourceLimits,
+  parseScalingPolicy,
+  parseStoredScalingPolicy,
+  PolicyFieldError,
+} from "../../../packages/control/activity/policy.ts";
+import {
+  missingPilotGates,
+  type PilotGate,
+} from "../../../packages/control/engine/engine.ts";
+import {
+  matchesRunnerName,
+  namePrefix,
+  validNamePattern,
+} from "../../../packages/control/engine/names.ts";
+import type { SecretBox } from "../../../packages/control/engine/secrets.ts";
+import {
+  ProviderError,
+  ProviderWriteError,
+} from "../../../packages/providers/http.ts";
+import type {
+  AgentTokenPreflight,
+  BuildkitePoolQueue,
+  BuildkiteReadClient,
+  BuildkiteWriteClient,
+} from "../../../packages/providers/buildkite.ts";
+import type {
+  BunnyClient,
+  BunnyPermissionsReport,
+} from "../../../packages/providers/bunny.ts";
+import {
+  defaultMaxReplicasPerAppPerRegion,
+  isRemoteBuilderEmpty,
+  minimumPodResourceCeiling,
+  invalidRunnerLimit,
+  maxRunnerSlot,
+  parseRunnerImageVariant,
+  planRunnerPacking,
+  podPackingLimitsFromCeiling,
+  validatePoolResources,
+  validateRemoteBuilder,
+  variantImageTag,
+  type ContainerReadinessProbe,
+  type PodPackingHeadroom,
+  type PodResourceCeiling,
+  type PoolExtraContainer,
+  type PoolRemoteBuilder,
+  type PoolRunnerResources,
+  type PoolVolume,
+  type PoolVolumeMount,
+  type RunnerImageVariantId,
+  type RunnerPackingSidecar,
+  type RunnerPresetId,
+  type RunnerResourceLimits,
 } from "../../../packages/control/store/runner-resources.ts";
 import { revisionGuard } from "../../../packages/control/store/github-app.ts";
 import { routeChanges } from "../../../packages/control/store/github-routes.ts";
-import { GuardFailedError, type BatchRunner, type BatchStatement } from "../../../packages/control/store/batch.ts";
-import type { OperationSubmission, OperationSubmissionResult, PoolRecord, RoutingBackendId } from "../../../packages/control/store/contracts.ts";
+import {
+  GuardFailedError,
+  type BatchRunner,
+  type BatchStatement,
+} from "../../../packages/control/store/batch.ts";
+import type {
+  OperationSubmission,
+  OperationSubmissionResult,
+  PoolRecord,
+  RoutingBackendId,
+} from "../../../packages/control/store/contracts.ts";
 import { applyFleetMaintenance } from "../../../packages/control/store/fleet-maintenance.ts";
 import { setPoolPower } from "../../../packages/control/store/policy.ts";
 import {
@@ -44,7 +93,9 @@ export interface OperationRoutesOptions {
   grants: GitHubGrants;
   adminGuard?(user: number): Promise<BatchStatement | null>;
   store: BatchRunner & {
-    submitOperation(command: OperationSubmission): MaybePromise<OperationSubmissionResult>;
+    submitOperation(
+      command: OperationSubmission,
+    ): MaybePromise<OperationSubmissionResult>;
     listPools(scope: "*"): MaybePromise<PoolRecord[]>;
   };
   secrets: SecretBox;
@@ -53,17 +104,38 @@ export interface OperationRoutesOptions {
   /** Pilot checks recorded in BK_BUNNY_VERIFIED. Retirement needs the retirement checks. */
   verified: ReadonlySet<PilotGate>;
   organization: string;
-  setup?: Partial<Pick<BuildkiteReadClient, "listClusters" | "listQueues"> &
-    Pick<BunnyClient, "listRegistries" | "listRegions" | "listImageRepositories" | "listImageTags" | "resolveImageDigest"> &
-    Pick<BuildkiteWriteClient, "createQueueAgentToken">> & { releaseRegistryId?: string };
+  setup?: Partial<
+    Pick<BuildkiteReadClient, "listClusters" | "listQueues"> &
+      Pick<
+        BunnyClient,
+        | "listRegistries"
+        | "listRegions"
+        | "listImageRepositories"
+        | "listImageTags"
+        | "resolveImageDigest"
+      > &
+      Pick<BuildkiteWriteClient, "createQueueAgentToken">
+  > & { releaseRegistryId?: string };
   readPodCeiling?(): Promise<PodResourceCeiling>;
   maxReplicasPerAppPerRegion?: number;
-  domains?: { publicUrl: string; extraHosts: readonly string[]; cnameTarget?: string; callbackUrl: string };
-  readBunnyPermissions?(options: { refresh: boolean; signal: AbortSignal }): Promise<BunnyPermissionsReport | null>;
+  domains?: {
+    publicUrl: string;
+    extraHosts: readonly string[];
+    cnameTarget?: string;
+    callbackUrl: string;
+  };
+  readBunnyPermissions?(options: {
+    refresh: boolean;
+    signal: AbortSignal;
+  }): Promise<BunnyPermissionsReport | null>;
   listApps(signal?: AbortSignal): Promise<readonly { name: string }[]>;
   poolSaveBudgetMs?: number;
   preflightAgentToken: BuildkiteReadClient["preflightAgentToken"];
-  queueKey(clusterId: string, queueId: string, signal?: AbortSignal): Promise<string>;
+  queueKey(
+    clusterId: string,
+    queueId: string,
+    signal?: AbortSignal,
+  ): Promise<string>;
   now?: () => number;
   /** Called after an operation is accepted, so the engine can start at once. */
   onSubmitted?: () => void;
@@ -88,21 +160,29 @@ const imagePrefixPattern = /^[a-z0-9][a-z0-9./_-]*$/;
 const namePatternChars = /^[a-z0-9%-]+$/;
 const regionPattern = /^[A-Za-z0-9-]+$/;
 const runnerDigestPattern = /^[0-9a-f]{64}$/;
-const poolConfigurationPath = /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})\/configuration$/;
+const poolConfigurationPath =
+  /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})\/configuration$/;
 const poolPowerPath = /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})\/power$/;
 const poolPath = /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})$/;
-const poolOperationsPath = /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})\/operations$/;
+const poolOperationsPath =
+  /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})\/operations$/;
 const operationPath = /^\/v1\/operations\/([A-Za-z0-9-]{1,64})$/;
 const hour = 3_600_000;
 
 class RequestError extends Error {
-  constructor(readonly status: number, readonly code: string, readonly field?: string, readonly detail?: string) {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    readonly field?: string,
+    readonly detail?: string,
+  ) {
     super(code);
   }
 }
 
 function routingBackend(value: unknown): RoutingBackendId {
-  if (value === "buildkite" || value === "github" || value === "shared") return value;
+  if (value === "buildkite" || value === "github" || value === "shared")
+    return value;
   throw new RequestError(400, "invalid-field", "routingBackend");
 }
 
@@ -115,10 +195,15 @@ function buildkiteQueue(input: Record<string, unknown>): BuildkitePoolQueue {
 }
 
 function reply(data: unknown, status = 200): Response {
-  return Response.json(data, { status, headers: { "Cache-Control": "private, no-store" } });
+  return Response.json(data, {
+    status,
+    headers: { "Cache-Control": "private, no-store" },
+  });
 }
 
-function scalingPolicyState(json: string | null): "saved" | "missing" | "invalid" {
+function scalingPolicyState(
+  json: string | null,
+): "saved" | "missing" | "invalid" {
   if (json === null) return "missing";
   try {
     parseStoredScalingPolicy(json);
@@ -129,19 +214,37 @@ function scalingPolicyState(json: string | null): "saved" | "missing" | "invalid
 }
 
 function object(value: unknown): Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new RequestError(400, "invalid-body");
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    throw new RequestError(400, "invalid-body");
   return value as Record<string, unknown>;
 }
 
-function textField(input: Record<string, unknown>, field: string, pattern: RegExp, max = 128): string {
+function textField(
+  input: Record<string, unknown>,
+  field: string,
+  pattern: RegExp,
+  max = 128,
+): string {
   const value = input[field];
-  if (typeof value !== "string" || value.length > max || !pattern.test(value)) throw new RequestError(400, "invalid-field", field);
+  if (typeof value !== "string" || value.length > max || !pattern.test(value))
+    throw new RequestError(400, "invalid-field", field);
   return value;
 }
 
-function count(input: Record<string, unknown>, field: string, min: number, max: number, fallback?: number): number {
+function count(
+  input: Record<string, unknown>,
+  field: string,
+  min: number,
+  max: number,
+  fallback?: number,
+): number {
   const value = input[field] ?? fallback;
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min || value > max) {
+  if (
+    typeof value !== "number" ||
+    !Number.isSafeInteger(value) ||
+    value < min ||
+    value > max
+  ) {
     throw new RequestError(400, "invalid-field", field);
   }
   return value;
@@ -149,7 +252,10 @@ function count(input: Record<string, unknown>, field: string, min: number, max: 
 
 const unsupportedSpawnFields = ["spawn", "agentSpawn", "spawnCount"] as const;
 
-function rejectMultiAgentSpawn(input: Record<string, unknown>, prefix = ""): void {
+function rejectMultiAgentSpawn(
+  input: Record<string, unknown>,
+  prefix = "",
+): void {
   for (const key of unsupportedSpawnFields) {
     if (!Object.hasOwn(input, key)) continue;
     const value = input[key];
@@ -164,18 +270,26 @@ function rejectMultiAgentSpawn(input: Record<string, unknown>, prefix = ""): voi
   }
 }
 
-function parseRunnerResources(input: unknown, ceiling: PodResourceCeiling): PoolRunnerResources {
-  function limits(input: Record<string, unknown>, prefix: string): RunnerResourceLimits {
+function parseRunnerResources(
+  input: unknown,
+  ceiling: PodResourceCeiling,
+): PoolRunnerResources {
+  function limits(
+    input: Record<string, unknown>,
+    prefix: string,
+  ): RunnerResourceLimits {
     rejectMultiAgentSpawn(input, prefix);
     const result: RunnerResourceLimits = {};
     for (const field of ["cpuMillis", "memoryMiB"] as const) {
       if (!Object.hasOwn(input, field)) continue;
       const value = input[field];
-      if (typeof value !== "number") throw new RequestError(400, "invalid-field", `${prefix}.${field}`);
+      if (typeof value !== "number")
+        throw new RequestError(400, "invalid-field", `${prefix}.${field}`);
       result[field] = value;
     }
     const invalid = invalidRunnerLimit(result, ceiling);
-    if (invalid) throw new RequestError(400, "invalid-field", `${prefix}.${invalid}`);
+    if (invalid)
+      throw new RequestError(400, "invalid-field", `${prefix}.${invalid}`);
     return result;
   }
 
@@ -183,25 +297,44 @@ function parseRunnerResources(input: unknown, ceiling: PodResourceCeiling): Pool
   const config = object(input);
   rejectMultiAgentSpawn(config, field);
   const defaults = limits(object(config.limits), `${field}.limits`);
-  if (!Array.isArray(config.overrides) || config.overrides.length > maxRunnerSlot) {
+  if (
+    !Array.isArray(config.overrides) ||
+    config.overrides.length > maxRunnerSlot
+  ) {
     throw new RequestError(400, "invalid-field", `${field}.overrides`);
   }
   const slots = new Set<number>();
   const overrides = config.overrides.map((raw: unknown) => {
     const override = object(raw);
     const slot = override.slot;
-    if (typeof slot !== "number" || !Number.isInteger(slot) || slot < 1 || slot > maxRunnerSlot || slots.has(slot)) {
+    if (
+      typeof slot !== "number" ||
+      !Number.isInteger(slot) ||
+      slot < 1 ||
+      slot > maxRunnerSlot ||
+      slots.has(slot)
+    ) {
       throw new RequestError(400, "invalid-field", `${field}.overrides.slot`);
     }
     slots.add(slot);
     const values = limits(override, `${field}.overrides`);
-    if (Object.keys(values).length === 0) throw new RequestError(400, "invalid-field", `${field}.overrides`);
+    if (Object.keys(values).length === 0)
+      throw new RequestError(400, "invalid-field", `${field}.overrides`);
     return { slot, ...values };
   });
   let maxRunnersPerPod: number | undefined;
-  if (Object.hasOwn(config, "maxRunnersPerPod") && config.maxRunnersPerPod !== undefined && config.maxRunnersPerPod !== null) {
+  if (
+    Object.hasOwn(config, "maxRunnersPerPod") &&
+    config.maxRunnersPerPod !== undefined &&
+    config.maxRunnersPerPod !== null
+  ) {
     const value = config.maxRunnersPerPod;
-    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > maxRunnerSlot) {
+    if (
+      typeof value !== "number" ||
+      !Number.isSafeInteger(value) ||
+      value < 1 ||
+      value > maxRunnerSlot
+    ) {
       throw new RequestError(400, "invalid-field", `${field}.maxRunnersPerPod`);
     }
     maxRunnersPerPod = value;
@@ -214,27 +347,37 @@ function parseRunnerResources(input: unknown, ceiling: PodResourceCeiling): Pool
 }
 
 function parseVolumes(input: unknown): PoolVolume[] {
-  if (!Array.isArray(input)) throw new RequestError(400, "invalid-field", "volumes");
+  if (!Array.isArray(input))
+    throw new RequestError(400, "invalid-field", "volumes");
   return input.map((raw, index) => {
     const item = object(raw);
     const name = item.name;
     const sizeGb = item.sizeGb;
-    if (typeof name !== "string") throw new RequestError(400, "invalid-field", `volumes[${index}].name`);
-    if (typeof sizeGb !== "number") throw new RequestError(400, "invalid-field", `volumes[${index}].sizeGb`);
+    if (typeof name !== "string")
+      throw new RequestError(400, "invalid-field", `volumes[${index}].name`);
+    if (typeof sizeGb !== "number")
+      throw new RequestError(400, "invalid-field", `volumes[${index}].sizeGb`);
     const runnerMountPath = item.runnerMountPath;
     if (runnerMountPath !== undefined && typeof runnerMountPath !== "string") {
-      throw new RequestError(400, "invalid-field", `volumes[${index}].runnerMountPath`);
+      throw new RequestError(
+        400,
+        "invalid-field",
+        `volumes[${index}].runnerMountPath`,
+      );
     }
     return {
       name: name.trim(),
       sizeGb,
-      ...(runnerMountPath && runnerMountPath.trim() ? { runnerMountPath: runnerMountPath.trim() } : {}),
+      ...(runnerMountPath && runnerMountPath.trim()
+        ? { runnerMountPath: runnerMountPath.trim() }
+        : {}),
     };
   });
 }
 
 function parseExtraContainers(input: unknown): PoolExtraContainer[] {
-  if (!Array.isArray(input)) throw new RequestError(400, "invalid-field", "extraContainers");
+  if (!Array.isArray(input))
+    throw new RequestError(400, "invalid-field", "extraContainers");
   return input.map((raw, index) => {
     const item = object(raw);
     const prefix = `extraContainers[${index}]`;
@@ -242,13 +385,21 @@ function parseExtraContainers(input: unknown): PoolExtraContainer[] {
     const registryId = item.registryId;
     const cpuMillis = item.cpuMillis;
     const memoryMiB = item.memoryMiB;
-    if (typeof name !== "string") throw new RequestError(400, "invalid-field", `${prefix}.name`);
-    if (typeof registryId !== "string") throw new RequestError(400, "invalid-field", `${prefix}.registryId`);
-    if (typeof cpuMillis !== "number") throw new RequestError(400, "invalid-field", `${prefix}.cpuMillis`);
-    if (typeof memoryMiB !== "number") throw new RequestError(400, "invalid-field", `${prefix}.memoryMiB`);
+    if (typeof name !== "string")
+      throw new RequestError(400, "invalid-field", `${prefix}.name`);
+    if (typeof registryId !== "string")
+      throw new RequestError(400, "invalid-field", `${prefix}.registryId`);
+    if (typeof cpuMillis !== "number")
+      throw new RequestError(400, "invalid-field", `${prefix}.cpuMillis`);
+    if (typeof memoryMiB !== "number")
+      throw new RequestError(400, "invalid-field", `${prefix}.memoryMiB`);
     const image = object(item.image);
-    if (typeof image.namespace !== "string" || typeof image.name !== "string" ||
-        typeof image.tag !== "string" || typeof image.digest !== "string") {
+    if (
+      typeof image.namespace !== "string" ||
+      typeof image.name !== "string" ||
+      typeof image.tag !== "string" ||
+      typeof image.digest !== "string"
+    ) {
       throw new RequestError(400, "invalid-field", `${prefix}.image`);
     }
     let environment: Record<string, string> | undefined;
@@ -256,42 +407,80 @@ function parseExtraContainers(input: unknown): PoolExtraContainer[] {
       const envObj = object(item.environment);
       environment = {};
       for (const [key, value] of Object.entries(envObj)) {
-        if (typeof value !== "string") throw new RequestError(400, "invalid-field", `${prefix}.environment`);
+        if (typeof value !== "string")
+          throw new RequestError(400, "invalid-field", `${prefix}.environment`);
         environment[key] = value;
       }
     }
     let keepEnvironmentKeys: string[] | undefined;
     if (item.keepEnvironmentKeys !== undefined) {
-      if (!Array.isArray(item.keepEnvironmentKeys) || item.keepEnvironmentKeys.some((entry) => typeof entry !== "string")) {
-        throw new RequestError(400, "invalid-field", `${prefix}.keepEnvironmentKeys`);
+      if (
+        !Array.isArray(item.keepEnvironmentKeys) ||
+        item.keepEnvironmentKeys.some((entry) => typeof entry !== "string")
+      ) {
+        throw new RequestError(
+          400,
+          "invalid-field",
+          `${prefix}.keepEnvironmentKeys`,
+        );
       }
-      keepEnvironmentKeys = [...new Set(item.keepEnvironmentKeys.map((entry) => entry.trim()).filter(Boolean))];
+      keepEnvironmentKeys = [
+        ...new Set(
+          item.keepEnvironmentKeys.map((entry) => entry.trim()).filter(Boolean),
+        ),
+      ];
     }
     let readinessProbe: ContainerReadinessProbe | undefined;
     if (item.readinessProbe !== undefined) {
       const probe = object(item.readinessProbe);
-      if ((probe.type !== "tcp" && probe.type !== "http") || typeof probe.port !== "number") {
-        throw new RequestError(400, "invalid-field", `${prefix}.readinessProbe`);
+      if (
+        (probe.type !== "tcp" && probe.type !== "http") ||
+        typeof probe.port !== "number"
+      ) {
+        throw new RequestError(
+          400,
+          "invalid-field",
+          `${prefix}.readinessProbe`,
+        );
       }
       readinessProbe = {
         type: probe.type,
         port: probe.port,
         ...(typeof probe.path === "string" ? { path: probe.path } : {}),
-        ...(typeof probe.initialDelaySeconds === "number" ? { initialDelaySeconds: probe.initialDelaySeconds } : {}),
-        ...(typeof probe.periodSeconds === "number" ? { periodSeconds: probe.periodSeconds } : {}),
-        ...(typeof probe.timeoutSeconds === "number" ? { timeoutSeconds: probe.timeoutSeconds } : {}),
-        ...(typeof probe.failureThreshold === "number" ? { failureThreshold: probe.failureThreshold } : {}),
+        ...(typeof probe.initialDelaySeconds === "number"
+          ? { initialDelaySeconds: probe.initialDelaySeconds }
+          : {}),
+        ...(typeof probe.periodSeconds === "number"
+          ? { periodSeconds: probe.periodSeconds }
+          : {}),
+        ...(typeof probe.timeoutSeconds === "number"
+          ? { timeoutSeconds: probe.timeoutSeconds }
+          : {}),
+        ...(typeof probe.failureThreshold === "number"
+          ? { failureThreshold: probe.failureThreshold }
+          : {}),
       };
     }
     let volumeMounts: PoolVolumeMount[] | undefined;
     if (item.volumeMounts !== undefined) {
-      if (!Array.isArray(item.volumeMounts)) throw new RequestError(400, "invalid-field", `${prefix}.volumeMounts`);
+      if (!Array.isArray(item.volumeMounts))
+        throw new RequestError(400, "invalid-field", `${prefix}.volumeMounts`);
       volumeMounts = item.volumeMounts.map((mountRaw) => {
         const mount = object(mountRaw);
-        if (typeof mount.volumeName !== "string" || typeof mount.mountPath !== "string") {
-          throw new RequestError(400, "invalid-field", `${prefix}.volumeMounts`);
+        if (
+          typeof mount.volumeName !== "string" ||
+          typeof mount.mountPath !== "string"
+        ) {
+          throw new RequestError(
+            400,
+            "invalid-field",
+            `${prefix}.volumeMounts`,
+          );
         }
-        return { volumeName: mount.volumeName.trim(), mountPath: mount.mountPath.trim() };
+        return {
+          volumeName: mount.volumeName.trim(),
+          mountPath: mount.mountPath.trim(),
+        };
       });
     }
     return {
@@ -303,7 +492,9 @@ function parseExtraContainers(input: unknown): PoolExtraContainer[] {
         tag: image.tag.trim(),
         digest: image.digest.trim(),
       },
-      ...(environment && Object.keys(environment).length ? { environment } : {}),
+      ...(environment && Object.keys(environment).length
+        ? { environment }
+        : {}),
       ...(keepEnvironmentKeys?.length ? { keepEnvironmentKeys } : {}),
       cpuMillis,
       memoryMiB,
@@ -316,61 +507,122 @@ function parseExtraContainers(input: unknown): PoolExtraContainer[] {
 function parseRemoteBuilder(input: unknown): PoolRemoteBuilder | null {
   if (input === null) return null;
   if (typeof input !== "object" || Array.isArray(input)) {
-    throw new RequestError(400, "invalid-remote-builder", "remoteBuilder", "Remote image builder settings must be an object or null.");
+    throw new RequestError(
+      400,
+      "invalid-remote-builder",
+      "remoteBuilder",
+      "Remote image builder settings must be an object or null.",
+    );
   }
   const raw = input as Record<string, unknown>;
   const parsed: PoolRemoteBuilder = {};
   if (Object.hasOwn(raw, "dockerHost") && raw.dockerHost !== undefined) {
     if (typeof raw.dockerHost !== "string") {
-      throw new RequestError(400, "invalid-remote-builder", "remoteBuilder.dockerHost", "DOCKER_HOST must be a string.");
+      throw new RequestError(
+        400,
+        "invalid-remote-builder",
+        "remoteBuilder.dockerHost",
+        "DOCKER_HOST must be a string.",
+      );
     }
     parsed.dockerHost = raw.dockerHost;
   }
   if (Object.hasOwn(raw, "buildkitHost") && raw.buildkitHost !== undefined) {
     if (typeof raw.buildkitHost !== "string") {
-      throw new RequestError(400, "invalid-remote-builder", "remoteBuilder.buildkitHost", "BUILDKIT_HOST must be a string.");
+      throw new RequestError(
+        400,
+        "invalid-remote-builder",
+        "remoteBuilder.buildkitHost",
+        "BUILDKIT_HOST must be a string.",
+      );
     }
     parsed.buildkitHost = raw.buildkitHost;
   }
   if (Object.hasOwn(raw, "credentials") && raw.credentials !== undefined) {
-    if (typeof raw.credentials !== "object" || raw.credentials === null || Array.isArray(raw.credentials)) {
-      throw new RequestError(400, "invalid-remote-builder", "remoteBuilder.credentials", "Builder credentials must be a map of variable names to string values.");
+    if (
+      typeof raw.credentials !== "object" ||
+      raw.credentials === null ||
+      Array.isArray(raw.credentials)
+    ) {
+      throw new RequestError(
+        400,
+        "invalid-remote-builder",
+        "remoteBuilder.credentials",
+        "Builder credentials must be a map of variable names to string values.",
+      );
     }
     const creds: Record<string, string> = {};
-    for (const [key, value] of Object.entries(raw.credentials as Record<string, unknown>)) {
+    for (const [key, value] of Object.entries(
+      raw.credentials as Record<string, unknown>,
+    )) {
       if (typeof value !== "string") {
-        throw new RequestError(400, "invalid-remote-builder", "remoteBuilder.credentials", `Credential "${key}" must be a string.`);
+        throw new RequestError(
+          400,
+          "invalid-remote-builder",
+          "remoteBuilder.credentials",
+          `Credential "${key}" must be a string.`,
+        );
       }
       creds[key] = value;
     }
     if (Object.keys(creds).length > 0) parsed.credentials = creds;
   }
-  if (Object.hasOwn(raw, "keepCredentialKeys") && raw.keepCredentialKeys !== undefined) {
-    if (!Array.isArray(raw.keepCredentialKeys) || raw.keepCredentialKeys.some((entry) => typeof entry !== "string")) {
-      throw new RequestError(400, "invalid-remote-builder", "remoteBuilder.keepCredentialKeys", "keepCredentialKeys must be a list of credential variable names.");
+  if (
+    Object.hasOwn(raw, "keepCredentialKeys") &&
+    raw.keepCredentialKeys !== undefined
+  ) {
+    if (
+      !Array.isArray(raw.keepCredentialKeys) ||
+      raw.keepCredentialKeys.some((entry) => typeof entry !== "string")
+    ) {
+      throw new RequestError(
+        400,
+        "invalid-remote-builder",
+        "remoteBuilder.keepCredentialKeys",
+        "keepCredentialKeys must be a list of credential variable names.",
+      );
     }
     const kept = [...new Set(raw.keepCredentialKeys)];
     if (kept.length > 0) parsed.keepCredentialKeys = kept;
   }
   const issues = validateRemoteBuilder(parsed);
   if (issues.length > 0) {
-    throw new RequestError(400, "invalid-remote-builder", issues[0]!.field, issues[0]!.message);
+    throw new RequestError(
+      400,
+      "invalid-remote-builder",
+      issues[0]!.field,
+      issues[0]!.message,
+    );
   }
   return isRemoteBuilderEmpty(parsed) ? null : parsed;
 }
 
 function assertValidPoolLayout(
-  input: { runnerResources?: PoolRunnerResources; extraContainers?: readonly PoolExtraContainer[]; volumes?: readonly PoolVolume[] },
+  input: {
+    runnerResources?: PoolRunnerResources;
+    extraContainers?: readonly PoolExtraContainer[];
+    volumes?: readonly PoolVolume[];
+  },
   ceiling: PodResourceCeiling,
 ): void {
   const issues = validatePoolResources(input, ceiling);
   if (issues.length > 0) {
-    throw new RequestError(400, "invalid-field", issues[0]!.field, issues[0]!.message);
+    throw new RequestError(
+      400,
+      "invalid-field",
+      issues[0]!.field,
+      issues[0]!.message,
+    );
   }
 }
 
 async function readJson(request: Request): Promise<Record<string, unknown>> {
-  if (!request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json")) {
+  if (
+    !request.headers
+      .get("Content-Type")
+      ?.toLowerCase()
+      .startsWith("application/json")
+  ) {
     throw new RequestError(415, "json-required");
   }
   try {
@@ -405,7 +657,10 @@ function parseAction(body: Record<string, unknown>): Action {
     case "resume-agent":
     case "retire-runner":
     case "replace-runner":
-      return { action: body.action, runnerId: textField(body, "runnerId", runnerIdPattern) };
+      return {
+        action: body.action,
+        runnerId: textField(body, "runnerId", runnerIdPattern),
+      };
     default:
       throw new RequestError(400, "invalid-field", "action");
   }
@@ -419,13 +674,19 @@ function parseAction(body: Record<string, unknown>): Action {
 export function createOperationRoutes(options: OperationRoutesOptions) {
   function requireProvider(route: RoutingBackendId) {
     if (route !== "github" && !options.organization) {
-      throw new RequestError(409, "buildkite-not-configured", "routingBackend",
-        "Configure BUILDKITE_ORG and BUILDKITE_API_TOKEN before using Buildkite or shared routing.");
+      throw new RequestError(
+        409,
+        "buildkite-not-configured",
+        "routingBackend",
+        "Configure BUILDKITE_ORG and BUILDKITE_API_TOKEN before using Buildkite or shared routing.",
+      );
     }
   }
   const now = options.now ?? Date.now;
-  const readPodCeiling = options.readPodCeiling ?? (async () => minimumPodResourceCeiling);
-  const maxReplicasPerAppPerRegion = options.maxReplicasPerAppPerRegion ?? defaultMaxReplicasPerAppPerRegion;
+  const readPodCeiling =
+    options.readPodCeiling ?? (async () => minimumPodResourceCeiling);
+  const maxReplicasPerAppPerRegion =
+    options.maxReplicasPerAppPerRegion ?? defaultMaxReplicasPerAppPerRegion;
   // The editor gives the request nine seconds. Leave time for the guarded save and response.
   const poolSaveBudgetMs = options.poolSaveBudgetMs ?? 7_000;
 
@@ -435,42 +696,88 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     return found;
   }
 
-  async function deletePoolRoute(request: Request, poolId: string): Promise<Response> {
+  async function deletePoolRoute(
+    request: Request,
+    poolId: string,
+  ): Promise<Response> {
     const user = await principal(request);
     const scope = { kind: "pool", poolId } as const;
-    if (!options.grants.allows(user, "view-status", scope)) throw new RequestError(404, "not-found");
+    if (!options.grants.allows(user, "view-status", scope))
+      throw new RequestError(404, "not-found");
     require(user, "delete-pool", poolId);
-    if (!options.poolArchiveEnabled) throw new RequestError(403, "pool-archive-disabled");
+    if (!options.poolArchiveEnabled)
+      throw new RequestError(403, "pool-archive-disabled");
     const body = await readJson(request);
     const revision = count(body, "revision", 0, Number.MAX_SAFE_INTEGER - 1);
-    const result = await archivePool(options.store, poolId, revision, String(user.githubUserId), now());
-    if (result === "archived") return new Response(null, { status: 204, headers: { "Cache-Control": "private, no-store" } });
+    const result = await archivePool(
+      options.store,
+      poolId,
+      revision,
+      String(user.githubUserId),
+      now(),
+    );
+    if (result === "archived")
+      return new Response(null, {
+        status: 204,
+        headers: { "Cache-Control": "private, no-store" },
+      });
     return reply({ error: result }, result === "not-found" ? 404 : 409);
   }
 
-  async function poolPowerRoute(request: Request, poolId: string): Promise<Response> {
-    if (request.method !== "PUT") throw new RequestError(405, "method-not-allowed");
+  async function poolPowerRoute(
+    request: Request,
+    poolId: string,
+  ): Promise<Response> {
+    if (request.method !== "PUT")
+      throw new RequestError(405, "method-not-allowed");
     const user = await principal(request);
-    if (!options.grants.allows(user, "view-status", { kind: "pool", poolId })) throw new RequestError(404, "not-found");
+    if (!options.grants.allows(user, "view-status", { kind: "pool", poolId }))
+      throw new RequestError(404, "not-found");
     const body = await readJson(request);
-    if (typeof body.off !== "boolean") throw new RequestError(400, "invalid-field", "off");
+    if (typeof body.off !== "boolean")
+      throw new RequestError(400, "invalid-field", "off");
     require(user, body.off ? "stop-pool" : "start-pool", poolId);
     const revision = count(body, "revision", 0, Number.MAX_SAFE_INTEGER - 1);
     try {
-      const result = await setPoolPower(options.store, poolId, revision, body.off, String(user.githubUserId), now());
-      if (typeof result === "string") return reply({ error: result }, result === "not-found" ? 404 : 409);
+      const result = await setPoolPower(
+        options.store,
+        poolId,
+        revision,
+        body.off,
+        String(user.githubUserId),
+        now(),
+      );
+      if (typeof result === "string")
+        return reply({ error: result }, result === "not-found" ? 404 : 409);
       options.onPoolPowerChanged?.();
       // The fleet's controller facts can lag a policy save, so report the policy stored with the change.
-      return reply({ off: body.off, scalingPolicy: scalingPolicyState(result.scalingJson) }, 202);
+      return reply(
+        {
+          off: body.off,
+          scalingPolicy: scalingPolicyState(result.scalingJson),
+        },
+        202,
+      );
     } catch (error) {
-      options.log?.("pool-power-save-failed", { poolId, error: error instanceof Error ? error.name : "unknown" });
+      options.log?.("pool-power-save-failed", {
+        poolId,
+        error: error instanceof Error ? error.name : "unknown",
+      });
       throw error;
     }
   }
 
-  function require(user: AuthenticatedPrincipal, capability: Capability, poolId?: string): void {
-    const scope = poolId === undefined ? { kind: "installation" as const } : { kind: "pool" as const, poolId };
-    if (!options.grants.allows(user, capability, scope)) throw new RequestError(403, "forbidden");
+  function require(
+    user: AuthenticatedPrincipal,
+    capability: Capability,
+    poolId?: string,
+  ): void {
+    const scope =
+      poolId === undefined
+        ? { kind: "installation" as const }
+        : { kind: "pool" as const, poolId };
+    if (!options.grants.allows(user, capability, scope))
+      throw new RequestError(403, "forbidden");
   }
 
   async function sealExtraContainersForPool(
@@ -478,48 +785,74 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     containers: readonly PoolExtraContainer[],
     existingStored?: readonly PoolExtraContainer[],
   ): Promise<PoolExtraContainer[]> {
-    const existingByName = new Map((existingStored ?? []).map((entry) => [entry.name, entry]));
-    return Promise.all(containers.map(async (container, index) => {
-      const { environment, keepEnvironmentKeys, environmentKeys: _ignoredKeys, sealedEnvironment: _ignoredSealed, ...base } = container;
-      const merged: Record<string, string> = {};
-      if (keepEnvironmentKeys?.length) {
-        const prior = existingByName.get(container.name);
-        if (!prior) {
-          throw new RequestError(400, "invalid-field", `extraContainers[${index}].keepEnvironmentKeys`,
-            `Container "${container.name}" has no saved environment variables to keep.`);
-        }
-        let priorEnv: Record<string, string> = {};
-        if (prior.sealedEnvironment) {
-          try {
-            priorEnv = await options.secrets.openContainerEnv(poolId, container.name, prior.sealedEnvironment);
-          } catch {
-            throw new RequestError(500, "container-env-unreadable");
+    const existingByName = new Map(
+      (existingStored ?? []).map((entry) => [entry.name, entry]),
+    );
+    return Promise.all(
+      containers.map(async (container, index) => {
+        const {
+          environment,
+          keepEnvironmentKeys,
+          environmentKeys: _ignoredKeys,
+          sealedEnvironment: _ignoredSealed,
+          ...base
+        } = container;
+        const merged: Record<string, string> = {};
+        if (keepEnvironmentKeys?.length) {
+          const prior = existingByName.get(container.name);
+          if (!prior) {
+            throw new RequestError(
+              400,
+              "invalid-field",
+              `extraContainers[${index}].keepEnvironmentKeys`,
+              `Container "${container.name}" has no saved environment variables to keep.`,
+            );
           }
-        } else if (prior.environment) {
-          priorEnv = prior.environment;
-        }
-        for (const key of keepEnvironmentKeys) {
-          if (!Object.hasOwn(priorEnv, key)) {
-            throw new RequestError(400, "invalid-field", `extraContainers[${index}].keepEnvironmentKeys`,
-              `Saved environment variable "${key}" was not found on container "${container.name}".`);
+          let priorEnv: Record<string, string> = {};
+          if (prior.sealedEnvironment) {
+            try {
+              priorEnv = await options.secrets.openContainerEnv(
+                poolId,
+                container.name,
+                prior.sealedEnvironment,
+              );
+            } catch {
+              throw new RequestError(500, "container-env-unreadable");
+            }
+          } else if (prior.environment) {
+            priorEnv = prior.environment;
           }
-          merged[key] = priorEnv[key]!;
+          for (const key of keepEnvironmentKeys) {
+            if (!Object.hasOwn(priorEnv, key)) {
+              throw new RequestError(
+                400,
+                "invalid-field",
+                `extraContainers[${index}].keepEnvironmentKeys`,
+                `Saved environment variable "${key}" was not found on container "${container.name}".`,
+              );
+            }
+            merged[key] = priorEnv[key]!;
+          }
         }
-      }
-      if (environment) {
-        for (const [key, value] of Object.entries(environment)) {
-          merged[key] = value;
+        if (environment) {
+          for (const [key, value] of Object.entries(environment)) {
+            merged[key] = value;
+          }
         }
-      }
-      const keys = Object.keys(merged).sort();
-      if (keys.length === 0) return base;
-      const sealedEnvironment = await options.secrets.sealContainerEnv(poolId, container.name, merged);
-      return {
-        ...base,
-        sealedEnvironment,
-        environmentKeys: keys,
-      };
-    }));
+        const keys = Object.keys(merged).sort();
+        if (keys.length === 0) return base;
+        const sealedEnvironment = await options.secrets.sealContainerEnv(
+          poolId,
+          container.name,
+          merged,
+        );
+        return {
+          ...base,
+          sealedEnvironment,
+          environmentKeys: keys,
+        };
+      }),
+    );
   }
 
   async function sealRemoteBuilderForPool(
@@ -539,13 +872,20 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     const merged: Record<string, string> = {};
     if (keepCredentialKeys?.length) {
       if (!existingStored) {
-        throw new RequestError(400, "invalid-remote-builder", "remoteBuilder.keepCredentialKeys",
-          "No saved builder credentials exist to keep.");
+        throw new RequestError(
+          400,
+          "invalid-remote-builder",
+          "remoteBuilder.keepCredentialKeys",
+          "No saved builder credentials exist to keep.",
+        );
       }
       let priorCredentials: Record<string, string> = {};
       if (existingStored.sealedCredentials) {
         try {
-          priorCredentials = await options.secrets.openRemoteBuilderCredentials(poolId, existingStored.sealedCredentials);
+          priorCredentials = await options.secrets.openRemoteBuilderCredentials(
+            poolId,
+            existingStored.sealedCredentials,
+          );
         } catch {
           throw new RequestError(500, "remote-builder-credentials-unreadable");
         }
@@ -554,8 +894,12 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       }
       for (const key of keepCredentialKeys) {
         if (!Object.hasOwn(priorCredentials, key)) {
-          throw new RequestError(400, "invalid-remote-builder", "remoteBuilder.keepCredentialKeys",
-            `Saved builder credential "${key}" was not found.`);
+          throw new RequestError(
+            400,
+            "invalid-remote-builder",
+            "remoteBuilder.keepCredentialKeys",
+            `Saved builder credential "${key}" was not found.`,
+          );
         }
         merged[key] = priorCredentials[key]!;
       }
@@ -568,12 +912,15 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     const keys = Object.keys(merged).sort();
     const base: PoolRemoteBuilder = {
       ...(endpoints.dockerHost ? { dockerHost: endpoints.dockerHost } : {}),
-      ...(endpoints.buildkitHost ? { buildkitHost: endpoints.buildkitHost } : {}),
+      ...(endpoints.buildkitHost
+        ? { buildkitHost: endpoints.buildkitHost }
+        : {}),
     };
     if (keys.length === 0) {
       return base.dockerHost || base.buildkitHost ? base : null;
     }
-    const sealedCredentials = await options.secrets.sealRemoteBuilderCredentials(poolId, merged);
+    const sealedCredentials =
+      await options.secrets.sealRemoteBuilderCredentials(poolId, merged);
     return {
       ...base,
       sealedCredentials,
@@ -581,8 +928,16 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     };
   }
 
-  async function verifyNamePattern(pattern: string, deadline: number, signal: AbortSignal): Promise<void> {
-    const unavailable = new RequestError(503, "app-inventory-unavailable", "namePattern");
+  async function verifyNamePattern(
+    pattern: string,
+    deadline: number,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const unavailable = new RequestError(
+      503,
+      "app-inventory-unavailable",
+      "namePattern",
+    );
     const remaining = deadline - performance.now();
     if (remaining <= 0 || signal.aborted) throw unavailable;
     const timeout = new AbortController();
@@ -593,7 +948,10 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     const timer = setTimeout(() => timeout.abort(), remaining);
     let collides: boolean;
     try {
-      const apps = await Promise.race([options.listApps(readSignal), cancelled.promise]);
+      const apps = await Promise.race([
+        options.listApps(readSignal),
+        cancelled.promise,
+      ]);
       collides = apps.some(({ name }) => matchesRunnerName(pattern, name));
     } catch {
       throw unavailable;
@@ -609,34 +967,64 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
   }
 
   async function verifyPastedAgentToken(
-    token: string, queue: BuildkitePoolQueue, deadline: number, requestSignal: AbortSignal,
+    token: string,
+    queue: BuildkitePoolQueue,
+    deadline: number,
+    requestSignal: AbortSignal,
   ): Promise<AgentTokenPreflight> {
     const remaining = Math.floor(deadline - performance.now());
-    const timeoutMessage = "The pool save expired before the Buildkite agent token preflight completed. Try again.";
+    const timeoutMessage =
+      "The pool save expired before the Buildkite agent token preflight completed. Try again.";
     const timeout = () => {
-      options.log?.("agent-token-preflight", { status: "rejected", message: timeoutMessage });
-      return new RequestError(503, "agent-token-preflight-timeout", "agentToken", timeoutMessage);
+      options.log?.("agent-token-preflight", {
+        status: "rejected",
+        message: timeoutMessage,
+      });
+      return new RequestError(
+        503,
+        "agent-token-preflight-timeout",
+        "agentToken",
+        timeoutMessage,
+      );
     };
     if (remaining <= 0 || requestSignal.aborted) throw timeout();
-    const signal = AbortSignal.any([requestSignal, AbortSignal.timeout(remaining)]);
+    const signal = AbortSignal.any([
+      requestSignal,
+      AbortSignal.timeout(remaining),
+    ]);
     const result = await options.preflightAgentToken(token, queue, signal, now);
     if (requestSignal.aborted) throw timeout();
     if (result.status === "rejected") {
-      options.log?.("agent-token-preflight", { status: result.status, message: result.message });
-      throw new RequestError(result.code === "agent-token-queue-unavailable" ? 503 : 422, result.code, result.field, result.message);
+      options.log?.("agent-token-preflight", {
+        status: result.status,
+        message: result.message,
+      });
+      throw new RequestError(
+        result.code === "agent-token-queue-unavailable" ? 503 : 422,
+        result.code,
+        result.field,
+        result.message,
+      );
     }
     if (signal.aborted || performance.now() >= deadline) throw timeout();
-    options.log?.("agent-token-preflight", { status: result.status, message: result.warnings.join(" ") });
+    options.log?.("agent-token-preflight", {
+      status: result.status,
+      message: result.warnings.join(" "),
+    });
     return result;
   }
 
   async function setupRoute(request: Request, url: URL): Promise<Response> {
     const user = await principal(request);
     require(user, "create-pool");
-    if (request.method !== "GET") return reply({ error: "method-not-allowed" }, 405);
+    if (request.method !== "GET")
+      return reply({ error: "method-not-allowed" }, 405);
 
     const setup = options.setup;
-    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(poolSaveBudgetMs)]);
+    const signal = AbortSignal.any([
+      request.signal,
+      AbortSignal.timeout(poolSaveBudgetMs),
+    ]);
     switch (url.pathname) {
       case "/v1/setup/pool-options": {
         const [clusters, registries, regions, podCeiling] = await Promise.all([
@@ -653,20 +1041,35 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
           podCeiling,
           maxReplicasPerAppPerRegion,
           releaseRegistryId: setup?.releaseRegistryId ?? null,
-          canGenerateAgentToken: options.writesEnabled && setup?.createQueueAgentToken !== undefined,
+          canGenerateAgentToken:
+            options.writesEnabled && setup?.createQueueAgentToken !== undefined,
         });
       }
       case "/v1/setup/queues": {
-        const clusterId = textField(Object.fromEntries(url.searchParams), "clusterId", uuid);
-        const queues = await setup?.listQueues?.(clusterId, signal).catch(() => null);
-        return queues ? reply({ queues }) : reply({ error: "queue-discovery-unavailable" }, 503);
+        const clusterId = textField(
+          Object.fromEntries(url.searchParams),
+          "clusterId",
+          uuid,
+        );
+        const queues = await setup
+          ?.listQueues?.(clusterId, signal)
+          .catch(() => null);
+        return queues
+          ? reply({ queues })
+          : reply({ error: "queue-discovery-unavailable" }, 503);
       }
       case "/v1/setup/image-repositories": {
         const params = Object.fromEntries(url.searchParams);
         const registryId = textField(params, "registryId", setupRegistryId);
-        const prefix = params.prefix ? textField(params, "prefix", imagePrefixPattern, 100) : "";
-        const repositories = await setup?.listImageRepositories?.(registryId, prefix, signal).catch(() => null);
-        return repositories ? reply({ repositories }) : reply({ error: "image-repositories-unavailable" }, 503);
+        const prefix = params.prefix
+          ? textField(params, "prefix", imagePrefixPattern, 100)
+          : "";
+        const repositories = await setup
+          ?.listImageRepositories?.(registryId, prefix, signal)
+          .catch(() => null);
+        return repositories
+          ? reply({ repositories })
+          : reply({ error: "image-repositories-unavailable" }, 503);
       }
       case "/v1/setup/image-tags":
       case "/v1/setup/image-digest": {
@@ -677,15 +1080,27 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
           name: textField(params, "name", imagePart, 100),
         };
         if (url.pathname === "/v1/setup/image-tags") {
-          const tags = await setup?.listImageTags?.(registryId, repository, signal).catch(() => null);
-          return tags ? reply({ tags }) : reply({ error: "image-tags-unavailable" }, 503);
+          const tags = await setup
+            ?.listImageTags?.(registryId, repository, signal)
+            .catch(() => null);
+          return tags
+            ? reply({ tags })
+            : reply({ error: "image-tags-unavailable" }, 503);
         }
         const tag = textField(params, "tag", imageTag, 100);
         try {
-          const digest = await setup?.resolveImageDigest?.(registryId, { ...repository, tag }, signal);
-          if (digest && imageDigestPattern.test(digest)) return reply({ digest, platform: "linux/amd64" });
+          const digest = await setup?.resolveImageDigest?.(
+            registryId,
+            { ...repository, tag },
+            signal,
+          );
+          if (digest && imageDigestPattern.test(digest))
+            return reply({ digest, platform: "linux/amd64" });
         } catch (error) {
-          if (error instanceof ProviderError && (error.kind === "not-found" || error.status === 422)) {
+          if (
+            error instanceof ProviderError &&
+            (error.kind === "not-found" || error.status === 422)
+          ) {
             return reply({ error: "image-digest-unavailable" }, 422);
           }
         }
@@ -705,8 +1120,12 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     const image = object(body.image);
     const poolId = textField(body, "id", poolIdPattern, 63);
     const namePattern = textField(body, "namePattern", namePatternChars, 64);
-    if (!validNamePattern(namePattern)) throw new RequestError(400, "invalid-field", "namePattern");
-    const route = body.routingBackend === undefined ? "buildkite" : routingBackend(body.routingBackend);
+    if (!validNamePattern(namePattern))
+      throw new RequestError(400, "invalid-field", "namePattern");
+    const route =
+      body.routingBackend === undefined
+        ? "buildkite"
+        : routingBackend(body.routingBackend);
     requireProvider(route);
     let githubRouting;
     if (body.githubRouting !== undefined) {
@@ -714,29 +1133,58 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       if (!admin) throw new RequestError(403, "forbidden");
       const fields = object(body.githubRouting);
       const changes = routeChanges({ ...fields, poolId, poolRevision: 0 });
-      if (route === "buildkite" || !changes || typeof fields.revision !== "number" || !Number.isSafeInteger(fields.revision)) {
-        throw new RequestError(400, "invalid-field", "githubRouting", "Check label sets, priority, allowed repositories and fork policy.");
+      if (
+        route === "buildkite" ||
+        !changes ||
+        typeof fields.revision !== "number" ||
+        !Number.isSafeInteger(fields.revision)
+      ) {
+        throw new RequestError(
+          400,
+          "invalid-field",
+          "githubRouting",
+          "Check label sets, priority, allowed repositories and fork policy.",
+        );
       }
-      githubRouting = { guards: [admin, revisionGuard(fields.revision)], changes };
+      githubRouting = {
+        guards: [admin, revisionGuard(fields.revision)],
+        changes,
+      };
     }
     const generate = body.generateAgentToken === true;
     if (route === "github") {
       for (const key of ["clusterId", "queueId", "queueKey", "agentToken"]) {
-        if (body[key] != null) throw new RequestError(400, "invalid-field", key);
+        if (body[key] != null)
+          throw new RequestError(400, "invalid-field", key);
       }
-      if (generate) throw new RequestError(400, "invalid-field", "generateAgentToken");
+      if (generate)
+        throw new RequestError(400, "invalid-field", "generateAgentToken");
     }
-    if ((body.generateAgentToken !== undefined && typeof body.generateAgentToken !== "boolean") ||
-        (generate && body.agentToken !== undefined)) throw new RequestError(400, "invalid-field", "agentToken");
+    if (
+      (body.generateAgentToken !== undefined &&
+        typeof body.generateAgentToken !== "boolean") ||
+      (generate && body.agentToken !== undefined)
+    )
+      throw new RequestError(400, "invalid-field", "agentToken");
     const generateToken = options.setup?.createQueueAgentToken;
-    if (generate && (!options.writesEnabled || !generateToken)) throw new RequestError(403, "agent-token-generation-disabled");
+    if (generate && (!options.writesEnabled || !generateToken))
+      throw new RequestError(403, "agent-token-generation-disabled");
     const queue = route === "github" ? null : buildkiteQueue(body);
-    const podCeiling = (Object.hasOwn(body, "runnerResources") || Object.hasOwn(body, "extraContainers") || Object.hasOwn(body, "volumes"))
-      ? await readPodCeiling()
+    const podCeiling =
+      Object.hasOwn(body, "runnerResources") ||
+      Object.hasOwn(body, "extraContainers") ||
+      Object.hasOwn(body, "volumes")
+        ? await readPodCeiling()
+        : undefined;
+    const runnerResources = Object.hasOwn(body, "runnerResources")
+      ? parseRunnerResources(body.runnerResources, podCeiling!)
       : undefined;
-    const runnerResources = Object.hasOwn(body, "runnerResources") ? parseRunnerResources(body.runnerResources, podCeiling!) : undefined;
-    const extraContainers = Object.hasOwn(body, "extraContainers") ? parseExtraContainers(body.extraContainers) : undefined;
-    const volumes = Object.hasOwn(body, "volumes") ? parseVolumes(body.volumes) : undefined;
+    const extraContainers = Object.hasOwn(body, "extraContainers")
+      ? parseExtraContainers(body.extraContainers)
+      : undefined;
+    const volumes = Object.hasOwn(body, "volumes")
+      ? parseVolumes(body.volumes)
+      : undefined;
     if (podCeiling) {
       assertValidPoolLayout(
         {
@@ -750,52 +1198,104 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     const sealedExtraContainers = extraContainers?.length
       ? await sealExtraContainersForPool(poolId, extraContainers)
       : extraContainers;
-    const parsedRemoteBuilder = Object.hasOwn(body, "remoteBuilder") ? parseRemoteBuilder(body.remoteBuilder) : undefined;
-    const sealedRemoteBuilder = parsedRemoteBuilder !== undefined
-      ? await sealRemoteBuilderForPool(poolId, parsedRemoteBuilder)
+    const parsedRemoteBuilder = Object.hasOwn(body, "remoteBuilder")
+      ? parseRemoteBuilder(body.remoteBuilder)
       : undefined;
+    const sealedRemoteBuilder =
+      parsedRemoteBuilder !== undefined
+        ? await sealRemoteBuilderForPool(poolId, parsedRemoteBuilder)
+        : undefined;
     const adminCeiling = count(body, "adminCeiling", 1, 1_000);
     let scalingJson: string | undefined;
     if (Object.hasOwn(body, "scalingPolicy")) {
       // A new pool's operating maximum starts at its ceiling.
       try {
-        scalingJson = JSON.stringify(parseScalingPolicy(body.scalingPolicy, adminCeiling));
+        scalingJson = JSON.stringify(
+          parseScalingPolicy(body.scalingPolicy, adminCeiling),
+        );
       } catch (error) {
-        if (error instanceof PolicyFieldError) throw new RequestError(400, "invalid-field", `scalingPolicy.${error.field}`, error.message);
+        if (error instanceof PolicyFieldError)
+          throw new RequestError(
+            400,
+            "invalid-field",
+            `scalingPolicy.${error.field}`,
+            error.message,
+          );
         throw error;
       }
     }
-    const agentToken = !queue || generate ? undefined : textField(body, "agentToken", printable, 512);
+    const agentToken =
+      !queue || generate
+        ? undefined
+        : textField(body, "agentToken", printable, 512);
     let agentTokenPreflight: AgentTokenPreflight | undefined;
-    const encryptedAgentToken = !queue ? null : agentToken === undefined ? async () => {
-      const { clusterId, queueId, queueKey } = queue;
-      const remaining = Math.floor(deadline - performance.now());
-      if (remaining <= 0 || request.signal.aborted) throw new RequestError(503, "queue-verification-unavailable", "queueId");
-      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(remaining)]);
-      const providerKey = await options.queueKey(clusterId, queueId, signal).catch(() => null);
-      if (providerKey === null || signal.aborted) throw new RequestError(503, "queue-verification-unavailable", "queueId");
-      if (providerKey !== queueKey) throw new RequestError(409, "queue-key-mismatch", "queueKey");
+    const encryptedAgentToken = !queue
+      ? null
+      : agentToken === undefined
+        ? async () => {
+            const { clusterId, queueId, queueKey } = queue;
+            const remaining = Math.floor(deadline - performance.now());
+            if (remaining <= 0 || request.signal.aborted)
+              throw new RequestError(
+                503,
+                "queue-verification-unavailable",
+                "queueId",
+              );
+            const signal = AbortSignal.any([
+              request.signal,
+              AbortSignal.timeout(remaining),
+            ]);
+            const providerKey = await options
+              .queueKey(clusterId, queueId, signal)
+              .catch(() => null);
+            if (providerKey === null || signal.aborted)
+              throw new RequestError(
+                503,
+                "queue-verification-unavailable",
+                "queueId",
+              );
+            if (providerKey !== queueKey)
+              throw new RequestError(409, "queue-key-mismatch", "queueKey");
 
-      try {
-        const token = await generateToken!(clusterId, queueId, `MagicKites pool ${poolId}`, signal);
-        const encrypted = await options.secrets.seal(poolId, token);
-        if (signal.aborted || performance.now() >= deadline) throw new UnconfirmedPoolTokenWrite();
-        return encrypted;
-      } catch (error) {
-        if (error instanceof ProviderWriteError && !error.details.uncertain) {
-          throw new RequestError(422, "agent-token-creation-refused");
-        }
-        throw new UnconfirmedPoolTokenWrite();
-      }
-    } : await options.secrets.seal(poolId, agentToken);
+            try {
+              const token = await generateToken!(
+                clusterId,
+                queueId,
+                `MagicKites pool ${poolId}`,
+                signal,
+              );
+              const encrypted = await options.secrets.seal(poolId, token);
+              if (signal.aborted || performance.now() >= deadline)
+                throw new UnconfirmedPoolTokenWrite();
+              return encrypted;
+            } catch (error) {
+              if (
+                error instanceof ProviderWriteError &&
+                !error.details.uncertain
+              ) {
+                throw new RequestError(422, "agent-token-creation-refused");
+              }
+              throw new UnconfirmedPoolTokenWrite();
+            }
+          }
+        : await options.secrets.seal(poolId, agentToken);
 
     const desiredVersion = textField(image, "tag", imageTag);
     let imageVariant: RunnerImageVariantId | null | undefined;
     if (Object.hasOwn(body, "imageVariant")) {
       const parsed = parseRunnerImageVariant(body.imageVariant);
-      if (!parsed.ok) throw new RequestError(400, parsed.code, "imageVariant", parsed.message);
+      if (!parsed.ok)
+        throw new RequestError(
+          400,
+          parsed.code,
+          "imageVariant",
+          parsed.message,
+        );
       imageVariant = parsed.value;
-      if (imageVariant && variantImageTag(desiredVersion, imageVariant).length > 128) {
+      if (
+        imageVariant &&
+        variantImageTag(desiredVersion, imageVariant).length > 128
+      ) {
         throw new RequestError(400, "invalid-field", "tag");
       }
     }
@@ -855,29 +1355,62 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       );
     } catch (error) {
       if (githubRouting && error instanceof GuardFailedError) {
-        if (error.guard === "github-route-repositories") throw new RequestError(400, "invalid-field", "githubRouting", "Select known repositories.");
+        if (error.guard === "github-route-repositories")
+          throw new RequestError(
+            400,
+            "invalid-field",
+            "githubRouting",
+            "Select known repositories.",
+          );
         if (error.guard === "access-revision") {
-          throw new RequestError(409, "revision-conflict", undefined, "Access changed. Refresh and try again.");
+          throw new RequestError(
+            409,
+            "revision-conflict",
+            undefined,
+            "Access changed. Refresh and try again.",
+          );
         }
         if (error.guard === "github-revision") {
-          throw new RequestError(409, "revision-conflict", "githubRouting", "GitHub settings changed. Reopen New pool and try again.");
+          throw new RequestError(
+            409,
+            "revision-conflict",
+            "githubRouting",
+            "GitHub settings changed. Reopen New pool and try again.",
+          );
         }
       }
-      if (error instanceof UnconfirmedPoolTokenWrite) throw new RequestError(503, "agent-token-creation-unconfirmed");
+      if (error instanceof UnconfirmedPoolTokenWrite)
+        throw new RequestError(503, "agent-token-creation-unconfirmed");
       throw error;
     }
     switch (created) {
       case "created":
-        return reply({ poolId, revision: 0, scalingPolicy: scalingJson === undefined ? "missing" : "saved", agentTokenPreflight }, 201);
+        return reply(
+          {
+            poolId,
+            revision: 0,
+            scalingPolicy: scalingJson === undefined ? "missing" : "saved",
+            agentTokenPreflight,
+          },
+          201,
+        );
       case "exists":
         return reply({ error: "pool-exists" }, 409);
       case "pool-creation-in-progress":
         return reply({ error: created }, 409);
       case "queue-in-use":
-        throw new RequestError(422, created, "queueId", "Queue scaling requires a dedicated queue. Choose a different queue.");
+        throw new RequestError(
+          422,
+          created,
+          "queueId",
+          "Queue scaling requires a dedicated queue. Choose a different queue.",
+        );
       case "prefix-overlap":
         // Two pools whose name prefixes overlap could plan the same app name.
-        return reply({ error: "name-pattern-overlaps", field: "namePattern" }, 409);
+        return reply(
+          { error: "name-pattern-overlaps", field: "namePattern" },
+          409,
+        );
     }
   }
 
@@ -885,18 +1418,27 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     const user = await principal(request);
     if (request.method === "GET") {
       require(user, "view-policy");
-      const refresh = new URL(request.url).searchParams.get("checkPermissions") === "1";
+      const refresh =
+        new URL(request.url).searchParams.get("checkPermissions") === "1";
       const [capacity, bunnyPermissions] = await Promise.all([
         readFleetCapacity(options.store),
         options.readBunnyPermissions
-          ? options.readBunnyPermissions({
-            refresh,
-            signal: AbortSignal.any([request.signal, AbortSignal.timeout(poolSaveBudgetMs)]),
-          }).catch(() => null)
+          ? options
+              .readBunnyPermissions({
+                refresh,
+                signal: AbortSignal.any([
+                  request.signal,
+                  AbortSignal.timeout(poolSaveBudgetMs),
+                ]),
+              })
+              .catch(() => null)
           : Promise.resolve(undefined),
       ]);
-      const domains = options.grants.allows(user, "set-application-quota", { kind: "installation" })
-        ? options.domains : undefined;
+      const domains = options.grants.allows(user, "set-application-quota", {
+        kind: "installation",
+      })
+        ? options.domains
+        : undefined;
       return reply({ ...capacity, bunnyPermissions, domains });
     }
     require(user, "set-application-quota");
@@ -909,30 +1451,52 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       actorId: String(user.githubUserId),
       now: now(),
     });
-    if (revision === null) return reply({ error: "revision-conflict", ...await readFleetCapacity(options.store) }, 409);
+    if (revision === null)
+      return reply(
+        {
+          error: "revision-conflict",
+          ...(await readFleetCapacity(options.store)),
+        },
+        409,
+      );
     options.onFleetCapacityChanged?.();
     return reply({ revision });
   }
 
-  async function poolConfigurationRoute(request: Request, poolId: string): Promise<Response> {
+  async function poolConfigurationRoute(
+    request: Request,
+    poolId: string,
+  ): Promise<Response> {
     const deadline = performance.now() + poolSaveBudgetMs;
     const user = await principal(request);
-    if (!options.grants.allows(user, "view-status", { kind: "pool", poolId })) throw new RequestError(404, "not-found");
+    if (!options.grants.allows(user, "view-status", { kind: "pool", poolId }))
+      throw new RequestError(404, "not-found");
     if (request.method === "GET") {
       const configuration = await readPoolConfiguration(options.store, poolId);
       return configuration
-        ? reply({ configuration, podCeiling: await readPodCeiling(), maxReplicasPerAppPerRegion })
+        ? reply({
+            configuration,
+            podCeiling: await readPodCeiling(),
+            maxReplicasPerAppPerRegion,
+          })
         : reply({ error: "not-found" }, 404);
     }
-    if (request.method !== "PUT") throw new RequestError(405, "method-not-allowed");
+    if (request.method !== "PUT")
+      throw new RequestError(405, "method-not-allowed");
     const body = await readJson(request);
     rejectMultiAgentSpawn(body);
     const revision = count(body, "revision", 0, Number.MAX_SAFE_INTEGER - 1);
-    const change: Parameters<typeof setEmptyPoolConfiguration>[1] = { poolId, revision, actor: String(user.githubUserId), now: now() };
+    const change: Parameters<typeof setEmptyPoolConfiguration>[1] = {
+      poolId,
+      revision,
+      actor: String(user.githubUserId),
+      now: now(),
+    };
     if (Object.hasOwn(body, "namePattern")) {
       require(user, "set-runner-name-pattern", poolId);
       const pattern = textField(body, "namePattern", namePatternChars, 64);
-      if (!validNamePattern(pattern)) throw new RequestError(400, "invalid-field", "namePattern");
+      if (!validNamePattern(pattern))
+        throw new RequestError(400, "invalid-field", "namePattern");
       change.name = { pattern, prefix: namePrefix(pattern) };
     }
     if (Object.hasOwn(body, "region")) {
@@ -942,7 +1506,13 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     if (Object.hasOwn(body, "imageVariant")) {
       require(user, "set-runner-resources", poolId);
       const parsed = parseRunnerImageVariant(body.imageVariant);
-      if (!parsed.ok) throw new RequestError(400, parsed.code, "imageVariant", parsed.message);
+      if (!parsed.ok)
+        throw new RequestError(
+          400,
+          parsed.code,
+          "imageVariant",
+          parsed.message,
+        );
       change.imageVariant = parsed.value;
     }
     if (Object.hasOwn(body, "routingBackend")) {
@@ -954,18 +1524,26 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       require(user, "change-pool-queue", poolId);
       change.queue = buildkiteQueue(object(body.queue));
     }
-    let loadedConfiguration: Awaited<ReturnType<typeof readPoolConfiguration>> | undefined;
-    const editsLayout = Object.hasOwn(body, "runnerResources") || Object.hasOwn(body, "extraContainers") || Object.hasOwn(body, "volumes");
+    let loadedConfiguration:
+      Awaited<ReturnType<typeof readPoolConfiguration>> | undefined;
+    const editsLayout =
+      Object.hasOwn(body, "runnerResources") ||
+      Object.hasOwn(body, "extraContainers") ||
+      Object.hasOwn(body, "volumes");
     if (editsLayout) {
       require(user, "set-runner-resources", poolId);
       const saved = await readPoolConfiguration(options.store, poolId);
       if (!saved) throw new RequestError(404, "not-found");
-      if (saved.revision !== revision) throw new RequestError(409, "revision-conflict");
+      if (saved.revision !== revision)
+        throw new RequestError(409, "revision-conflict");
       loadedConfiguration = saved;
       const podCeiling = await readPodCeiling();
       // Never skip validation for unchanged saved values: close the grandfather gap.
       if (Object.hasOwn(body, "runnerResources")) {
-        change.runnerResources = parseRunnerResources(body.runnerResources, podCeiling);
+        change.runnerResources = parseRunnerResources(
+          body.runnerResources,
+          podCeiling,
+        );
       }
       if (Object.hasOwn(body, "extraContainers")) {
         change.extraContainers = parseExtraContainers(body.extraContainers);
@@ -991,145 +1569,266 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
         podCeiling,
       );
       if (change.extraContainers !== undefined) {
-        const existingStored = await readStoredExtraContainers(options.store, poolId);
-        change.extraContainers = await sealExtraContainersForPool(poolId, change.extraContainers, existingStored);
+        const existingStored = await readStoredExtraContainers(
+          options.store,
+          poolId,
+        );
+        change.extraContainers = await sealExtraContainersForPool(
+          poolId,
+          change.extraContainers,
+          existingStored,
+        );
       }
     }
     if (Object.hasOwn(body, "remoteBuilder")) {
       require(user, "set-runner-resources", poolId);
       const parsed = parseRemoteBuilder(body.remoteBuilder);
-      const current = loadedConfiguration ?? await readPoolConfiguration(options.store, poolId);
+      const current =
+        loadedConfiguration ??
+        (await readPoolConfiguration(options.store, poolId));
       if (!current) throw new RequestError(404, "not-found");
-      if (current.revision !== revision) throw new RequestError(409, "revision-conflict");
+      if (current.revision !== revision)
+        throw new RequestError(409, "revision-conflict");
       loadedConfiguration = current;
       if (parsed === null) {
         change.remoteBuilder = null;
       } else {
-        const existingStored = await readStoredRemoteBuilder(options.store, poolId);
-        change.remoteBuilder = await sealRemoteBuilderForPool(poolId, parsed, existingStored);
+        const existingStored = await readStoredRemoteBuilder(
+          options.store,
+          poolId,
+        );
+        change.remoteBuilder = await sealRemoteBuilderForPool(
+          poolId,
+          parsed,
+          existingStored,
+        );
       }
     }
     let agentTokenPreflight: AgentTokenPreflight | undefined;
     const updatesToken = change.queue || Object.hasOwn(body, "agentToken");
     if (change.routingBackend || updatesToken) {
       require(user, "change-agent-token", poolId);
-      const current = loadedConfiguration ?? await readPoolConfiguration(options.store, poolId);
+      const current =
+        loadedConfiguration ??
+        (await readPoolConfiguration(options.store, poolId));
       if (!current) throw new RequestError(404, "not-found");
-      if (current.revision !== revision) throw new RequestError(409, "revision-conflict");
+      if (current.revision !== revision)
+        throw new RequestError(409, "revision-conflict");
       const route = change.routingBackend ?? current.routingBackend;
       requireProvider(route);
       if (route === "github") {
-        if (updatesToken) throw new RequestError(400, "invalid-field", change.queue ? "queue" : "agentToken");
+        if (updatesToken)
+          throw new RequestError(
+            400,
+            "invalid-field",
+            change.queue ? "queue" : "agentToken",
+          );
       } else if (updatesToken || current.routingBackend === "github") {
         if (current.routingBackend === "github") {
-          if (!change.queue) throw new RequestError(400, "invalid-field", "queue");
+          if (!change.queue)
+            throw new RequestError(400, "invalid-field", "queue");
           change.orgSlug = options.organization;
         }
-        if (body.confirmedQueueToken !== true) throw new RequestError(400, "confirm-token-scope", "confirmedQueueToken");
+        if (body.confirmedQueueToken !== true)
+          throw new RequestError(
+            400,
+            "confirm-token-scope",
+            "confirmedQueueToken",
+          );
         const token = textField(body, "agentToken", printable, 512);
         const queue = change.queue ?? {
-          clusterId: current.clusterId!, queueId: current.queueId!, queueKey: current.queueKey!,
+          clusterId: current.clusterId!,
+          queueId: current.queueId!,
+          queueKey: current.queueKey!,
         };
-        agentTokenPreflight = await verifyPastedAgentToken(token, queue, deadline, request.signal);
+        agentTokenPreflight = await verifyPastedAgentToken(
+          token,
+          queue,
+          deadline,
+          request.signal,
+        );
         change.token = await options.secrets.seal(poolId, token);
         if (performance.now() >= deadline || request.signal.aborted) {
-          const message = "The pool save expired after the Buildkite agent token preflight. Try again.";
-          options.log?.("agent-token-preflight", { status: "rejected", message });
-          throw new RequestError(503, "agent-token-preflight-timeout", "agentToken", message);
+          const message =
+            "The pool save expired after the Buildkite agent token preflight. Try again.";
+          options.log?.("agent-token-preflight", {
+            status: "rejected",
+            message,
+          });
+          throw new RequestError(
+            503,
+            "agent-token-preflight-timeout",
+            "agentToken",
+            message,
+          );
         }
       }
     }
-    if (!change.name && !change.region && !change.token && !change.routingBackend && !change.runnerResources &&
-        change.imageVariant === undefined &&
-        change.extraContainers === undefined && change.volumes === undefined && change.remoteBuilder === undefined) {
+    if (
+      !change.name &&
+      !change.region &&
+      !change.token &&
+      !change.routingBackend &&
+      !change.runnerResources &&
+      change.imageVariant === undefined &&
+      change.extraContainers === undefined &&
+      change.volumes === undefined &&
+      change.remoteBuilder === undefined
+    ) {
       throw new RequestError(400, "empty-configuration-change");
     }
-    const result = await setEmptyPoolConfiguration(options.store, change,
-      (pattern) => verifyNamePattern(pattern, deadline, request.signal));
+    const result = await setEmptyPoolConfiguration(
+      options.store,
+      change,
+      (pattern) => verifyNamePattern(pattern, deadline, request.signal),
+    );
     if (result === "saved") {
-      const [configuration, podCeiling] = await Promise.all([readPoolConfiguration(options.store, poolId), readPodCeiling()]);
-      return reply({ configuration, podCeiling, maxReplicasPerAppPerRegion, agentTokenPreflight });
+      const [configuration, podCeiling] = await Promise.all([
+        readPoolConfiguration(options.store, poolId),
+        readPodCeiling(),
+      ]);
+      return reply({
+        configuration,
+        podCeiling,
+        maxReplicasPerAppPerRegion,
+        agentTokenPreflight,
+      });
     }
     if (result === "queue-in-use") {
-      throw new RequestError(422, result, "queueId", "Queue scaling requires a dedicated queue. Choose a different queue.");
+      throw new RequestError(
+        422,
+        result,
+        "queueId",
+        "Queue scaling requires a dedicated queue. Choose a different queue.",
+      );
     }
     return reply({ error: result }, result === "not-found" ? 404 : 409);
   }
 
   async function fleetOperationsRoute(request: Request): Promise<Response> {
-    if (request.method !== "POST") throw new RequestError(405, "method-not-allowed");
+    if (request.method !== "POST")
+      throw new RequestError(405, "method-not-allowed");
     const user = await principal(request);
     const body = await readJson(request);
-    if (body.action !== "pause" && body.action !== "stop") throw new RequestError(400, "invalid-field", "action");
+    if (body.action !== "pause" && body.action !== "stop")
+      throw new RequestError(400, "invalid-field", "action");
     require(user, body.action === "pause" ? "pause-fleet" : "stop-fleet");
     if (!options.writesEnabled) throw new RequestError(403, "writes-disabled");
     if (body.action === "stop") {
       const missing = missingPilotGates(options.verified);
-      if (missing.length) return reply({ error: "retirement-not-verified", missing }, 409);
+      if (missing.length)
+        return reply({ error: "retirement-not-verified", missing }, 409);
     }
-    if (!Array.isArray(body.pools) || body.pools.length < 1 || body.pools.length > 50) {
+    if (
+      !Array.isArray(body.pools) ||
+      body.pools.length < 1 ||
+      body.pools.length > 50
+    ) {
       throw new RequestError(400, "invalid-field", "pools");
     }
-    const expected = new Map<string, { revision: number; runnerDigest: string }>();
+    const expected = new Map<
+      string,
+      { revision: number; runnerDigest: string }
+    >();
     for (const entry of body.pools) {
       const item = object(entry);
       const id = textField(item, "id", poolIdPattern, 63);
-      if (expected.has(id)) throw new RequestError(400, "invalid-field", "pools");
+      if (expected.has(id))
+        throw new RequestError(400, "invalid-field", "pools");
       expected.set(id, {
         revision: count(item, "revision", 0, Number.MAX_SAFE_INTEGER - 1),
         runnerDigest: textField(item, "runnerDigest", runnerDigestPattern, 64),
       });
     }
     const pools = await options.store.listPools("*");
-    if (pools.length !== expected.size) return reply({ error: "fleet-changed" }, 409);
-    const matches = await Promise.all(pools.map(async ({ poolId, revision, runners }) => {
-      const preview = expected.get(poolId);
-      return preview?.revision === revision &&
-        preview.runnerDigest === await runnerSetDigest(runners.map(({ runnerId }) => runnerId));
-    }));
+    if (pools.length !== expected.size)
+      return reply({ error: "fleet-changed" }, 409);
+    const matches = await Promise.all(
+      pools.map(async ({ poolId, revision, runners }) => {
+        const preview = expected.get(poolId);
+        return (
+          preview?.revision === revision &&
+          preview.runnerDigest ===
+            (await runnerSetDigest(runners.map(({ runnerId }) => runnerId)))
+        );
+      }),
+    );
     if (matches.some((match) => !match)) {
       return reply({ error: "fleet-changed" }, 409);
     }
-    if (body.action === "pause" && pools.reduce((total, pool) => total + pool.runners.length, 0) > 100) {
+    if (
+      body.action === "pause" &&
+      pools.reduce((total, pool) => total + pool.runners.length, 0) > 100
+    ) {
       throw new RequestError(422, "fleet-too-large");
     }
-    const result = await applyFleetMaintenance(options.store, body.action, pools, String(user.githubUserId), now());
+    const result = await applyFleetMaintenance(
+      options.store,
+      body.action,
+      pools,
+      String(user.githubUserId),
+      now(),
+    );
     if (result !== "saved") return reply({ error: result }, 409);
     if (body.action === "pause") options.onSubmitted?.();
     else options.onFleetStopped?.();
     return reply({ action: body.action, pools: pools.length }, 202);
   }
 
-  async function submitRoute(request: Request, poolId: string): Promise<Response> {
+  async function submitRoute(
+    request: Request,
+    poolId: string,
+  ): Promise<Response> {
     const user = await principal(request);
     const key = request.headers.get("Idempotency-Key");
-    if (!key || !idempotencyKeyPattern.test(key)) throw new RequestError(400, "invalid-idempotency-key");
+    if (!key || !idempotencyKeyPattern.test(key))
+      throw new RequestError(400, "invalid-idempotency-key");
     const body = await readJson(request);
     const action = parseAction(body);
-    const expectedRevision = count(body, "revision", 0, Number.MAX_SAFE_INTEGER - 1);
+    const expectedRevision = count(
+      body,
+      "revision",
+      0,
+      Number.MAX_SAFE_INTEGER - 1,
+    );
     require(user, action.action, poolId);
     // Staged writes reject every mutation, an Admin's included.
     if (!options.writesEnabled) throw new RequestError(403, "writes-disabled");
     const { action: kind, ...target } = action;
-    const requestHash = sha256(JSON.stringify([kind, target, user.githubUserId]));
+    const requestHash = sha256(
+      JSON.stringify([kind, target, user.githubUserId]),
+    );
     // An authorized replay returns its original operation before today's limits apply.
     const prior = await findOperationByKey(options.store, poolId, key);
     if (prior) {
       return prior.requestHash === requestHash
         ? reply({ operationId: prior.id, replayed: true }, 202)
-        : reply({ error: "conflict-request_key", status: "conflict", reason: "request_key" }, 409);
+        : reply(
+            {
+              error: "conflict-request_key",
+              status: "conflict",
+              reason: "request_key",
+            },
+            409,
+          );
     }
-    let retires = action.action === "retire-runner" || action.action === "replace-runner";
+    let retires =
+      action.action === "retire-runner" || action.action === "replace-runner";
     if (action.action === "scale") {
       const capacity = await readPoolCapacity(options.store, poolId);
-      const maximum = Math.min(capacity.ceiling ?? 0, capacity.operatingMaximum ?? capacity.ceiling ?? 0);
+      const maximum = Math.min(
+        capacity.ceiling ?? 0,
+        capacity.operatingMaximum ?? capacity.ceiling ?? 0,
+      );
       // A request above the pool's limits is refused, never clamped.
-      if (action.runners > maximum) throw new RequestError(422, "exceeds-operating-maximum", "runners");
+      if (action.runners > maximum)
+        throw new RequestError(422, "exceeds-operating-maximum", "runners");
       retires = action.runners < capacity.occupied;
     }
     // Retirement deletes apps, so it stays unavailable until the operator records every retirement pilot check.
     const missing = retires ? missingPilotGates(options.verified) : [];
-    if (missing.length) return reply({ error: "retirement-not-verified", missing }, 409);
+    if (missing.length)
+      return reply({ error: "retirement-not-verified", missing }, 409);
 
     const runnerId = "runnerId" in action ? action.runnerId : undefined;
     const result = await options.store.submitOperation({
@@ -1139,18 +1838,28 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       requestHash,
       expectedRevision,
       kind,
-      affectsCapacity: kind === "scale" || kind === "replace-runner" || kind === "retire-runner",
+      affectsCapacity:
+        kind === "scale" ||
+        kind === "replace-runner" ||
+        kind === "retire-runner",
       targetJson: JSON.stringify(target),
       initiatorType: "github",
       initiatorId: String(user.githubUserId),
       reason: "api",
       policyRevision: expectedRevision,
-      deadline: now() + (kind === "pause-agent" || kind === "resume-agent" ? hour / 4 : 6 * hour),
+      deadline:
+        now() +
+        (kind === "pause-agent" || kind === "resume-agent"
+          ? hour / 4
+          : 6 * hour),
     });
     switch (result.status) {
       case "accepted":
         options.onSubmitted?.();
-        return reply({ operationId: result.operationId, replayed: result.replayed }, 202);
+        return reply(
+          { operationId: result.operationId, replayed: result.replayed },
+          202,
+        );
       case "conflict":
         return reply({ error: `conflict-${result.reason}`, ...result }, 409);
       case "not_found":
@@ -1161,63 +1870,127 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     }
   }
 
-  async function operationRoute(request: Request, operationId: string): Promise<Response> {
+  async function operationRoute(
+    request: Request,
+    operationId: string,
+  ): Promise<Response> {
     const user = await principal(request);
     const view = await readOperationView(options.store, operationId);
     // Resolve the owning pool first; an operation outside the grant is not found.
-    if (!view || !options.grants.allows(user, "view-status", { kind: "pool", poolId: view.poolId })) {
+    if (
+      !view ||
+      !options.grants.allows(user, "view-status", {
+        kind: "pool",
+        poolId: view.poolId,
+      })
+    ) {
       return reply({ error: "not-found" }, 404);
     }
     return reply({ operation: view });
   }
 
   async function planPoolRoute(request: Request): Promise<Response> {
-    if (request.method !== "POST") throw new RequestError(405, "method-not-allowed");
+    if (request.method !== "POST")
+      throw new RequestError(405, "method-not-allowed");
     const user = await principal(request);
-    if (!options.grants.summarize(user)) throw new RequestError(403, "forbidden");
+    if (!options.grants.summarize(user))
+      throw new RequestError(403, "forbidden");
     const body = await readJson(request);
     const runnerCount = count(body, "runnerCount", 0, maxRunnerSlot);
     let presetId: RunnerPresetId | undefined;
-    if (Object.hasOwn(body, "presetId") && body.presetId !== undefined && body.presetId !== null) {
-      if (typeof body.presetId !== "string") throw new RequestError(400, "invalid-field", "presetId");
+    if (
+      Object.hasOwn(body, "presetId") &&
+      body.presetId !== undefined &&
+      body.presetId !== null
+    ) {
+      if (typeof body.presetId !== "string")
+        throw new RequestError(400, "invalid-field", "presetId");
       presetId = body.presetId as RunnerPresetId;
     }
     let cpuMillis: number | undefined;
-    if (Object.hasOwn(body, "cpuMillis") && body.cpuMillis !== undefined && body.cpuMillis !== null) {
-      if (typeof body.cpuMillis !== "number") throw new RequestError(400, "invalid-field", "cpuMillis");
+    if (
+      Object.hasOwn(body, "cpuMillis") &&
+      body.cpuMillis !== undefined &&
+      body.cpuMillis !== null
+    ) {
+      if (typeof body.cpuMillis !== "number")
+        throw new RequestError(400, "invalid-field", "cpuMillis");
       cpuMillis = body.cpuMillis;
     }
     let cpuCores: number | undefined;
-    if (Object.hasOwn(body, "cpuCores") && body.cpuCores !== undefined && body.cpuCores !== null) {
-      if (typeof body.cpuCores !== "number") throw new RequestError(400, "invalid-field", "cpuCores");
+    if (
+      Object.hasOwn(body, "cpuCores") &&
+      body.cpuCores !== undefined &&
+      body.cpuCores !== null
+    ) {
+      if (typeof body.cpuCores !== "number")
+        throw new RequestError(400, "invalid-field", "cpuCores");
       cpuCores = body.cpuCores;
     }
     let memoryMiB: number | undefined;
-    if (Object.hasOwn(body, "memoryMiB") && body.memoryMiB !== undefined && body.memoryMiB !== null) {
-      if (typeof body.memoryMiB !== "number") throw new RequestError(400, "invalid-field", "memoryMiB");
+    if (
+      Object.hasOwn(body, "memoryMiB") &&
+      body.memoryMiB !== undefined &&
+      body.memoryMiB !== null
+    ) {
+      if (typeof body.memoryMiB !== "number")
+        throw new RequestError(400, "invalid-field", "memoryMiB");
       memoryMiB = body.memoryMiB;
     }
     let maxRunnersPerPod: number | undefined;
-    if (Object.hasOwn(body, "maxRunnersPerPod") && body.maxRunnersPerPod !== undefined && body.maxRunnersPerPod !== null) {
+    if (
+      Object.hasOwn(body, "maxRunnersPerPod") &&
+      body.maxRunnersPerPod !== undefined &&
+      body.maxRunnersPerPod !== null
+    ) {
       maxRunnersPerPod = count(body, "maxRunnersPerPod", 1, maxRunnerSlot);
     }
     let region: string | undefined;
-    if (Object.hasOwn(body, "region") && body.region !== undefined && body.region !== null && body.region !== "") {
+    if (
+      Object.hasOwn(body, "region") &&
+      body.region !== undefined &&
+      body.region !== null &&
+      body.region !== ""
+    ) {
       region = textField(body, "region", regionPattern, 32);
     }
     let extraContainers: RunnerPackingSidecar[] | undefined;
-    if (Object.hasOwn(body, "extraContainers") && body.extraContainers !== undefined && body.extraContainers !== null) {
-      if (!Array.isArray(body.extraContainers)) throw new RequestError(400, "invalid-field", "extraContainers");
+    if (
+      Object.hasOwn(body, "extraContainers") &&
+      body.extraContainers !== undefined &&
+      body.extraContainers !== null
+    ) {
+      if (!Array.isArray(body.extraContainers))
+        throw new RequestError(400, "invalid-field", "extraContainers");
       extraContainers = body.extraContainers.map((raw, index) => {
         const item = object(raw);
-        if (typeof item.cpuMillis !== "number") throw new RequestError(400, "invalid-field", `extraContainers[${index}].cpuMillis`);
-        if (typeof item.memoryMiB !== "number") throw new RequestError(400, "invalid-field", `extraContainers[${index}].memoryMiB`);
-        const name = typeof item.name === "string" ? item.name.trim() : undefined;
-        return { ...(name ? { name } : {}), cpuMillis: item.cpuMillis, memoryMiB: item.memoryMiB };
+        if (typeof item.cpuMillis !== "number")
+          throw new RequestError(
+            400,
+            "invalid-field",
+            `extraContainers[${index}].cpuMillis`,
+          );
+        if (typeof item.memoryMiB !== "number")
+          throw new RequestError(
+            400,
+            "invalid-field",
+            `extraContainers[${index}].memoryMiB`,
+          );
+        const name =
+          typeof item.name === "string" ? item.name.trim() : undefined;
+        return {
+          ...(name ? { name } : {}),
+          cpuMillis: item.cpuMillis,
+          memoryMiB: item.memoryMiB,
+        };
       });
     }
     let podHeadroom: PodPackingHeadroom | undefined;
-    if (Object.hasOwn(body, "podHeadroom") && body.podHeadroom !== undefined && body.podHeadroom !== null) {
+    if (
+      Object.hasOwn(body, "podHeadroom") &&
+      body.podHeadroom !== undefined &&
+      body.podHeadroom !== null
+    ) {
       const hr = object(body.podHeadroom);
       if (hr.cpuMillis !== undefined && typeof hr.cpuMillis !== "number") {
         throw new RequestError(400, "invalid-field", "podHeadroom.cpuMillis");
@@ -1232,7 +2005,10 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     }
 
     const podCeiling = await readPodCeiling();
-    const limits = podPackingLimitsFromCeiling(podCeiling, maxReplicasPerAppPerRegion);
+    const limits = podPackingLimitsFromCeiling(
+      podCeiling,
+      maxReplicasPerAppPerRegion,
+    );
     const plan = planRunnerPacking({
       runnerCount,
       ...(presetId !== undefined ? { presetId } : {}),
@@ -1247,11 +2023,14 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     });
     if (!plan.ok) {
       const status = plan.code === "size-exceeds-pod-limit" ? 422 : 400;
-      return reply({
-        error: plan.code,
-        message: plan.message,
-        ...(plan.detail ? { detail: plan.detail } : {}),
-      }, status);
+      return reply(
+        {
+          error: plan.code,
+          message: plan.message,
+          ...(plan.detail ? { detail: plan.detail } : {}),
+        },
+        status,
+      );
     }
     return reply({ plan, podCeiling });
   }
@@ -1260,42 +2039,52 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     const url = new URL(request.url);
     const { pathname } = url;
     try {
-      if (pathname.startsWith("/v1/setup/")) return await setupRoute(request, url);
+      if (pathname.startsWith("/v1/setup/"))
+        return await setupRoute(request, url);
       if (pathname === "/v1/pools/plan") return await planPoolRoute(request);
       if (pathname === "/v1/pools") {
         if (request.method === "POST") return await createPoolRoute(request);
         return reply({ error: "not-found" }, 404);
       }
-      if (pathname === "/v1/fleet/operations") return await fleetOperationsRoute(request);
+      if (pathname === "/v1/fleet/operations")
+        return await fleetOperationsRoute(request);
       if (pathname === "/v1/policies/fleet") {
-        if (request.method === "GET" || request.method === "PUT") return await fleetPolicyRoute(request);
+        if (request.method === "GET" || request.method === "PUT")
+          return await fleetPolicyRoute(request);
         return reply({ error: "method-not-allowed" }, 405);
       }
       if (pathname.startsWith("/v1/pools/")) {
         const configuration = poolConfigurationPath.exec(pathname);
-        if (configuration) return await poolConfigurationRoute(request, configuration[1]!);
+        if (configuration)
+          return await poolConfigurationRoute(request, configuration[1]!);
         const power = poolPowerPath.exec(pathname);
         if (power) return await poolPowerRoute(request, power[1]!);
         const submit = poolOperationsPath.exec(pathname);
         if (submit) {
-          if (request.method === "POST") return await submitRoute(request, submit[1]!);
+          if (request.method === "POST")
+            return await submitRoute(request, submit[1]!);
           return reply({ error: "method-not-allowed" }, 405);
         }
         const pool = poolPath.exec(pathname);
-        if (pool && request.method === "DELETE") return await deletePoolRoute(request, pool[1]!);
+        if (pool && request.method === "DELETE")
+          return await deletePoolRoute(request, pool[1]!);
         return reply({ error: "not-found" }, 404);
       }
       if (pathname.startsWith("/v1/operations/")) {
         const operation = operationPath.exec(pathname);
         if (operation) {
-          if (request.method === "GET") return await operationRoute(request, operation[1]!);
+          if (request.method === "GET")
+            return await operationRoute(request, operation[1]!);
           return reply({ error: "method-not-allowed" }, 405);
         }
       }
       return reply({ error: "not-found" }, 404);
     } catch (error) {
       if (error instanceof RequestError) {
-        return reply({ error: error.code, field: error.field, message: error.detail }, error.status);
+        return reply(
+          { error: error.code, field: error.field, message: error.detail },
+          error.status,
+        );
       }
       return reply({ error: "operations-unavailable" }, 503);
     }

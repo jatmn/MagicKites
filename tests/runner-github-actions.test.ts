@@ -14,7 +14,10 @@ import { join, resolve } from "node:path";
 
 const repoRoot = resolve(import.meta.dir, "..");
 const entrypointScript = resolve(repoRoot, "runner/entrypoint.sh");
-const ghaEntrypointScript = resolve(repoRoot, "runner/github-actions-entrypoint.sh");
+const ghaEntrypointScript = resolve(
+  repoRoot,
+  "runner/github-actions-entrypoint.sh",
+);
 const cleanupScript = resolve(repoRoot, "runner/cleanup-job.sh");
 
 const SECRET_TOKEN = "ghp_super_secret_token_12345";
@@ -72,7 +75,10 @@ beforeAll(() => {
         body,
       });
 
-      if (req.method === "POST" && url.pathname.endsWith("/actions/runners/generate-jitconfig")) {
+      if (
+        req.method === "POST" &&
+        url.pathname.endsWith("/actions/runners/generate-jitconfig")
+      ) {
         if (serverMode.kind === "http-error") {
           return new Response(serverMode.body, {
             status: serverMode.status,
@@ -88,7 +94,9 @@ beforeAll(() => {
         if (serverMode.kind === "missing-fields") {
           return Response.json(serverMode.payload, { status: 201 });
         }
-        const parsed = (body && typeof body === "object" ? body : {}) as { name?: string };
+        const parsed = (body && typeof body === "object" ? body : {}) as {
+          name?: string;
+        };
         return Response.json(
           {
             runner: {
@@ -103,7 +111,10 @@ beforeAll(() => {
         );
       }
 
-      if (req.method === "DELETE" && /\/actions\/runners\/\d+$/.test(url.pathname)) {
+      if (
+        req.method === "DELETE" &&
+        /\/actions\/runners\/\d+$/.test(url.pathname)
+      ) {
         onDeleteRequest?.();
         return new Response(null, { status: 204 });
       }
@@ -144,7 +155,9 @@ interface Sandbox {
   cleanupWrapper: string;
 }
 
-function createRunnerSandbox(opts: { waitForSignal?: boolean; exitCode?: number } = {}): Sandbox {
+function createRunnerSandbox(
+  opts: { waitForSignal?: boolean; exitCode?: number } = {},
+): Sandbox {
   const root = createTempDir("gha-runner-test-");
   const runnerDir = join(root, "actions-runner");
   const runnerBinDir = join(runnerDir, "bin");
@@ -153,7 +166,15 @@ function createRunnerSandbox(opts: { waitForSignal?: boolean; exitCode?: number 
   const sysTmpDir = join(root, "sys-tmp");
   const homeDir = join(root, "home");
   const stateDir = join(root, "telemetry");
-  for (const d of [runnerDir, runnerBinDir, workDir, join(tmpDir, "job"), sysTmpDir, homeDir, stateDir]) {
+  for (const d of [
+    runnerDir,
+    runnerBinDir,
+    workDir,
+    join(tmpDir, "job"),
+    sysTmpDir,
+    homeDir,
+    stateDir,
+  ]) {
     mkdirSync(d, { recursive: true });
   }
 
@@ -298,7 +319,10 @@ exit ${opts.exitCode ?? 0}
   };
 }
 
-function baseEnv(box: Sandbox, extra: Record<string, string> = {}): Record<string, string> {
+function baseEnv(
+  box: Sandbox,
+  extra: Record<string, string> = {},
+): Record<string, string> {
   return {
     PATH: process.env.PATH ?? "/usr/bin:/bin",
     HOME: box.homeDir,
@@ -390,7 +414,9 @@ test("org-scope JIT registration starts runner with --jitconfig, scrubs token fr
   // Real cleanup-job.sh wiped job checkout (including read-only dirs) and job tmp.
   expect(existsSync(join(box.workDir, "job-checkout"))).toBe(false);
   expect(existsSync(join(box.tmpDir, "job", "scratch.tmp"))).toBe(false);
-  expect(readFileSync(join(box.stateDir, "cleanup.state"), "utf8")).toContain("outcome=ok");
+  expect(readFileSync(join(box.stateDir, "cleanup.state"), "utf8")).toContain(
+    "outcome=ok",
+  );
 });
 
 test("repo-scope JIT registration uses /repos/{owner}/{repo} endpoint with default labels and runner group 1", async () => {
@@ -409,7 +435,9 @@ test("repo-scope JIT registration uses /repos/{owner}/{repo} endpoint with defau
 
   expect(recordedRequests).toHaveLength(1);
   expect(recordedRequests[0]!.method).toBe("POST");
-  expect(recordedRequests[0]!.path).toBe("/repos/octocat/hello-world/actions/runners/generate-jitconfig");
+  expect(recordedRequests[0]!.path).toBe(
+    "/repos/octocat/hello-world/actions/runners/generate-jitconfig",
+  );
   expect(recordedRequests[0]!.authorization).toBe(`Bearer ${SECRET_TOKEN}`);
   const reqBody = recordedRequests[0]!.body as Record<string, unknown>;
   expect(reqBody.runner_group_id).toBe(1);
@@ -443,7 +471,9 @@ test("supports mounted credential files (GITHUB_ACTIONS_TOKEN_FILE and GITHUB_AC
   expect(recordedRequests).toHaveLength(1);
   expect(recordedRequests[0]!.authorization).toBe(`Bearer ${SECRET_TOKEN}`);
   expect(readFileSync(box.runnerEnvLog, "utf8")).not.toContain(SECRET_TOKEN);
-  expect(readFileSync(box.runnerEnvLog, "utf8")).not.toContain("GITHUB_ACTIONS_TOKEN_FILE=");
+  expect(readFileSync(box.runnerEnvLog, "utf8")).not.toContain(
+    "GITHUB_ACTIONS_TOKEN_FILE=",
+  );
 
   // Pre-minted JIT config file skips POST generate-jitconfig completely.
   recordedRequests = [];
@@ -464,7 +494,9 @@ test("supports mounted credential files (GITHUB_ACTIONS_TOKEN_FILE and GITHUB_AC
     "--jitconfig",
     SECRET_JIT,
   ]);
-  expect(readFileSync(box2.runnerEnvLog, "utf8")).not.toContain("GITHUB_ACTIONS_JIT_CONFIG");
+  expect(readFileSync(box2.runnerEnvLog, "utf8")).not.toContain(
+    "GITHUB_ACTIONS_JIT_CONFIG",
+  );
   expect(existsSync(join(box2.workDir, "job-checkout"))).toBe(false);
 });
 
@@ -485,7 +517,9 @@ test.each([
     mode: {
       kind: "http-error" as const,
       status: 403,
-      body: JSON.stringify({ message: "Resource not accessible by integration" }),
+      body: JSON.stringify({
+        message: "Resource not accessible by integration",
+      }),
     },
     expectedDiag: "HTTP 403",
   },
@@ -510,27 +544,33 @@ test.each([
   },
   {
     name: "missing runner.id in response",
-    mode: { kind: "missing-fields" as const, payload: { runner: {}, encoded_jit_config: SECRET_JIT } },
+    mode: {
+      kind: "missing-fields" as const,
+      payload: { runner: {}, encoded_jit_config: SECRET_JIT },
+    },
     expectedDiag: "missing runner.id or encoded_jit_config",
   },
-])("failed registration ($name) exits non-zero with redacted error and never starts runner", async ({ mode, expectedDiag }) => {
-  serverMode = mode;
-  const box = createRunnerSandbox();
+])(
+  "failed registration ($name) exits non-zero with redacted error and never starts runner",
+  async ({ mode, expectedDiag }) => {
+    serverMode = mode;
+    const box = createRunnerSandbox();
 
-  const result = await runEntrypoint(
-    ["start"],
-    baseEnv(box, {
-      GITHUB_ACTIONS_TOKEN: SECRET_TOKEN,
-      GITHUB_ACTIONS_SCOPE: "org",
-      GITHUB_ACTIONS_ORG: "example-org",
-    }),
-  );
+    const result = await runEntrypoint(
+      ["start"],
+      baseEnv(box, {
+        GITHUB_ACTIONS_TOKEN: SECRET_TOKEN,
+        GITHUB_ACTIONS_SCOPE: "org",
+        GITHUB_ACTIONS_ORG: "example-org",
+      }),
+    );
 
-  expect(result.exitCode).not.toBe(0);
-  expect(result.stderr).toContain(expectedDiag);
-  assertNoSecretsLeaked(result.stdout, result.stderr);
-  expect(existsSync(box.runnerLog)).toBe(false);
-});
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr).toContain(expectedDiag);
+    assertNoSecretsLeaked(result.stdout, result.stderr);
+    expect(existsSync(box.runnerLog)).toBe(false);
+  },
+);
 
 test("rejects missing or invalid GitHub Actions config and unknown RUNNER_MODE without starting runner", () => {
   const box = createRunnerSandbox();
@@ -550,7 +590,9 @@ test("rejects missing or invalid GitHub Actions config and unknown RUNNER_MODE w
     }),
   });
   expect(badScope.exitCode).toBe(64);
-  expect(badScope.stderr.toString()).toContain("GITHUB_ACTIONS_SCOPE must be org or repo");
+  expect(badScope.stderr.toString()).toContain(
+    "GITHUB_ACTIONS_SCOPE must be org or repo",
+  );
   assertNoSecretsLeaked(badScope.stdout.toString(), badScope.stderr.toString());
   expect(existsSync(box.runnerLog)).toBe(false);
 
@@ -572,7 +614,9 @@ test("rejects missing or invalid GitHub Actions config and unknown RUNNER_MODE w
     }),
   });
   expect(badRepo.exitCode).toBe(64);
-  expect(badRepo.stderr.toString()).toContain("GITHUB_ACTIONS_REPO must be in owner/repo format");
+  expect(badRepo.stderr.toString()).toContain(
+    "GITHUB_ACTIONS_REPO must be in owner/repo format",
+  );
   expect(existsSync(box.runnerLog)).toBe(false);
 
   const longName = Bun.spawnSync(["bash", entrypointScript, "start"], {
@@ -584,7 +628,9 @@ test("rejects missing or invalid GitHub Actions config and unknown RUNNER_MODE w
     }),
   });
   expect(longName.exitCode).toBe(64);
-  expect(longName.stderr.toString()).toContain("GITHUB_ACTIONS_RUNNER_NAME must be at most 64 characters");
+  expect(longName.stderr.toString()).toContain(
+    "GITHUB_ACTIONS_RUNNER_NAME must be at most 64 characters",
+  );
   assertNoSecretsLeaked(longName.stdout.toString(), longName.stderr.toString());
   expect(existsSync(box.runnerLog)).toBe(false);
 
@@ -595,102 +641,124 @@ test("rejects missing or invalid GitHub Actions config and unknown RUNNER_MODE w
     }),
   });
   expect(unknownMode.exitCode).toBe(64);
-  expect(unknownMode.stderr.toString()).toContain("RUNNER_MODE must be buildkite or github-actions");
-  assertNoSecretsLeaked(unknownMode.stdout.toString(), unknownMode.stderr.toString());
+  expect(unknownMode.stderr.toString()).toContain(
+    "RUNNER_MODE must be buildkite or github-actions",
+  );
+  assertNoSecretsLeaked(
+    unknownMode.stdout.toString(),
+    unknownMode.stderr.toString(),
+  );
   expect(existsSync(box.runnerLog)).toBe(false);
 });
 
 test.each([
-  { signal: "SIGTERM" as const, scope: "org" as const, target: "signal-org", expectedDelete: "/orgs/signal-org/actions/runners/42" },
-  { signal: "SIGINT" as const, scope: "repo" as const, target: "octocat/signal-repo", expectedDelete: "/repos/octocat/signal-repo/actions/runners/42" },
-])("forwards $signal through run.sh -> run-helper.sh -> Runner.Listener, waits for listener exit, then DELETEs registration and cleans up ($scope scope)", async ({ signal, scope, target, expectedDelete }) => {
-  const box = createRunnerSandbox({ waitForSignal: true });
-  onDeleteRequest = () => {
-    appendFileSync(box.timelineLog, "api-delete\n");
-  };
-  const scopeEnv: Record<string, string> =
-    scope === "org"
-      ? { GITHUB_ACTIONS_SCOPE: "org", GITHUB_ACTIONS_ORG: target }
-      : { GITHUB_ACTIONS_SCOPE: "repo", GITHUB_ACTIONS_REPO: target };
+  {
+    signal: "SIGTERM" as const,
+    scope: "org" as const,
+    target: "signal-org",
+    expectedDelete: "/orgs/signal-org/actions/runners/42",
+  },
+  {
+    signal: "SIGINT" as const,
+    scope: "repo" as const,
+    target: "octocat/signal-repo",
+    expectedDelete: "/repos/octocat/signal-repo/actions/runners/42",
+  },
+])(
+  "forwards $signal through run.sh -> run-helper.sh -> Runner.Listener, waits for listener exit, then DELETEs registration and cleans up ($scope scope)",
+  async ({ signal, scope, target, expectedDelete }) => {
+    const box = createRunnerSandbox({ waitForSignal: true });
+    onDeleteRequest = () => {
+      appendFileSync(box.timelineLog, "api-delete\n");
+    };
+    const scopeEnv: Record<string, string> =
+      scope === "org"
+        ? { GITHUB_ACTIONS_SCOPE: "org", GITHUB_ACTIONS_ORG: target }
+        : { GITHUB_ACTIONS_SCOPE: "repo", GITHUB_ACTIONS_REPO: target };
 
-  const proc = Bun.spawn(["bash", entrypointScript, "start"], {
-    env: baseEnv(box, {
-      GITHUB_ACTIONS_TOKEN: SECRET_TOKEN,
-      BUNNY_CLEANUP_SCRIPT: box.cleanupWrapper,
-      ...scopeEnv,
-    }),
-    stdout: "pipe",
-    stderr: "pipe",
-  });
+    const proc = Bun.spawn(["bash", entrypointScript, "start"], {
+      env: baseEnv(box, {
+        GITHUB_ACTIONS_TOKEN: SECRET_TOKEN,
+        BUNNY_CLEANUP_SCRIPT: box.cleanupWrapper,
+        ...scopeEnv,
+      }),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
 
-  try {
-    for (let i = 0; i < 200 && !existsSync(box.readyFile); i++) {
-      await Bun.sleep(20);
-    }
-    expect(existsSync(box.readyFile)).toBe(true);
-
-    const listenerPid = Number(readFileSync(box.listenerPidFile, "utf8").trim());
-    expect(listenerPid).toBeGreaterThan(0);
-
-    proc.kill(signal);
-    const exitCode = await proc.exited;
-    const stdout = await new Response(proc.stdout).text();
-    const stderr = await new Response(proc.stderr).text();
-
-    expect(exitCode, stderr).toBe(0);
-    assertNoSecretsLeaked(stdout, stderr);
-
-    // Upstream run.sh (RUNNER_MANUALLY_TRAP_SIG=1) translates both TERM and INT
-    // into kill -INT -$PID for run-helper.sh + Runner.Listener.
-    expect(readFileSync(box.signalLog, "utf8").trim()).toBe("caught=INT");
-
-    // Verify exact ordering: Runner.Listener receives signal and finishes graceful
-    // shutdown with workDir intact BEFORE DELETE deregistration and cleanup run.
-    expect(readFileSync(box.timelineLog, "utf8").trim().split("\n")).toEqual([
-      "listener-signal:INT",
-      "work-intact-during-shutdown",
-      "listener-exited",
-      "api-delete",
-      "cleanup-start",
-    ]);
-
-    // Confirm Runner.Listener process is no longer alive.
-    let listenerAlive = false;
     try {
-      process.kill(listenerPid, 0);
-      listenerAlive = true;
-    } catch {
-      listenerAlive = false;
-    }
-    expect(listenerAlive).toBe(false);
+      for (let i = 0; i < 200 && !existsSync(box.readyFile); i++) {
+        await Bun.sleep(20);
+      }
+      expect(existsSync(box.readyFile)).toBe(true);
 
-    expect(recordedRequests.map((r) => `${r.method} ${r.path}`)).toEqual([
-      `POST ${expectedDelete.replace(/\/42$/, "/generate-jitconfig")}`,
-      `DELETE ${expectedDelete}`,
-    ]);
-    expect(recordedRequests[1]!.authorization).toBe(`Bearer ${SECRET_TOKEN}`);
+      const listenerPid = Number(
+        readFileSync(box.listenerPidFile, "utf8").trim(),
+      );
+      expect(listenerPid).toBeGreaterThan(0);
 
-    // Post-job cleanup wiped the work checkout after listener exited.
-    expect(existsSync(join(box.workDir, "job-checkout"))).toBe(false);
-    expect(readFileSync(join(box.stateDir, "cleanup.state"), "utf8")).toContain("outcome=ok");
-  } finally {
-    try {
-      proc.kill("SIGKILL");
-    } catch {
-      // Already exited
-    }
-    if (existsSync(box.listenerPidFile)) {
-      const pid = Number(readFileSync(box.listenerPidFile, "utf8").trim());
-      if (pid > 0) {
-        try {
-          process.kill(pid, "SIGKILL");
-        } catch {
-          // Already exited
+      proc.kill(signal);
+      const exitCode = await proc.exited;
+      const stdout = await new Response(proc.stdout).text();
+      const stderr = await new Response(proc.stderr).text();
+
+      expect(exitCode, stderr).toBe(0);
+      assertNoSecretsLeaked(stdout, stderr);
+
+      // Upstream run.sh (RUNNER_MANUALLY_TRAP_SIG=1) translates both TERM and INT
+      // into kill -INT -$PID for run-helper.sh + Runner.Listener.
+      expect(readFileSync(box.signalLog, "utf8").trim()).toBe("caught=INT");
+
+      // Verify exact ordering: Runner.Listener receives signal and finishes graceful
+      // shutdown with workDir intact BEFORE DELETE deregistration and cleanup run.
+      expect(readFileSync(box.timelineLog, "utf8").trim().split("\n")).toEqual([
+        "listener-signal:INT",
+        "work-intact-during-shutdown",
+        "listener-exited",
+        "api-delete",
+        "cleanup-start",
+      ]);
+
+      // Confirm Runner.Listener process is no longer alive.
+      let listenerAlive = false;
+      try {
+        process.kill(listenerPid, 0);
+        listenerAlive = true;
+      } catch {
+        listenerAlive = false;
+      }
+      expect(listenerAlive).toBe(false);
+
+      expect(recordedRequests.map((r) => `${r.method} ${r.path}`)).toEqual([
+        `POST ${expectedDelete.replace(/\/42$/, "/generate-jitconfig")}`,
+        `DELETE ${expectedDelete}`,
+      ]);
+      expect(recordedRequests[1]!.authorization).toBe(`Bearer ${SECRET_TOKEN}`);
+
+      // Post-job cleanup wiped the work checkout after listener exited.
+      expect(existsSync(join(box.workDir, "job-checkout"))).toBe(false);
+      expect(
+        readFileSync(join(box.stateDir, "cleanup.state"), "utf8"),
+      ).toContain("outcome=ok");
+    } finally {
+      try {
+        proc.kill("SIGKILL");
+      } catch {
+        // Already exited
+      }
+      if (existsSync(box.listenerPidFile)) {
+        const pid = Number(readFileSync(box.listenerPidFile, "utf8").trim());
+        if (pid > 0) {
+          try {
+            process.kill(pid, "SIGKILL");
+          } catch {
+            // Already exited
+          }
         }
       }
     }
-  }
-});
+  },
+);
 
 test("wraps actions/runner with bunny-limit-job when CPU or memory limits are configured", async () => {
   const box = createRunnerSandbox();
@@ -742,7 +810,9 @@ test("Buildkite mode remains the default when RUNNER_MODE is unset or set to bui
   const dir = createTempDir("gha-default-bk-");
   const patchedEntrypoint = join(dir, "entrypoint");
   const fakeUpstream = join(dir, "upstream");
-  writeFileSync(fakeUpstream, '#!/bin/sh\nprintf "upstream-arg=%s\\n" "$@"\n', { mode: 0o755 });
+  writeFileSync(fakeUpstream, '#!/bin/sh\nprintf "upstream-arg=%s\\n" "$@"\n', {
+    mode: 0o755,
+  });
   chmodSync(fakeUpstream, 0o755);
   writeFileSync(
     patchedEntrypoint,
@@ -764,7 +834,9 @@ test("Buildkite mode remains the default when RUNNER_MODE is unset or set to bui
       env: { PATH: process.env.PATH ?? "/usr/bin:/bin", ...modeEnv },
     });
     expect(startMissing.exitCode).toBe(64);
-    expect(startMissing.stderr.toString()).toContain("BUILDKITE_AGENT_TOKEN BUILDKITE_AGENT_QUEUE");
+    expect(startMissing.stderr.toString()).toContain(
+      "BUILDKITE_AGENT_TOKEN BUILDKITE_AGENT_QUEUE",
+    );
   }
 });
 
@@ -777,6 +849,8 @@ test("docs/github-actions-mode.md documents configuration and avoids prose ceili
   expect(content).toContain("GITHUB_ACTIONS_TOKEN_FILE");
   expect(content).toContain("GITHUB_ACTIONS_JIT_CONFIG");
   expect(content).toContain("generate-jitconfig");
-  const proseOnly = content.replace(/```[\s\S]*?```/g, " ").replace(/`[^`]*`/g, " ");
+  const proseOnly = content
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/`[^`]*`/g, " ");
   expect(proseOnly).not.toMatch(/\bceilings?\b/i);
 });

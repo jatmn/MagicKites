@@ -6,16 +6,36 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { GitHubGrants } from "../manager/auth/grants.ts";
 import { createOperationRoutes } from "../manager/server/operations.ts";
 import { SecretBox } from "../../packages/control/engine/secrets.ts";
-import { defaultPodResourceCeiling, minimumPodResourceCeiling, RUNNER_IMAGE_VARIANTS } from "../../packages/control/store/runner-resources.ts";
+import {
+  defaultPodResourceCeiling,
+  minimumPodResourceCeiling,
+  RUNNER_IMAGE_VARIANTS,
+} from "../../packages/control/store/runner-resources.ts";
 import { readPoolPolicy } from "../../packages/control/store/policy.ts";
 import { SqliteControlStore } from "../../packages/control/store/sqlite.ts";
-import { describeBunnyRegionCode, formatBunnyRegion, groupBunnyRegions } from "./bunny-regions.ts";
 import {
-  buildCreatePoolPayload, defaultRunnerSize, defaultRunnerSizeForCeiling, filterPickerChoices, imageDigestPath,
-  imageRepositoriesPath, imageTagsPath, queueDefaults, resolveCreateResourceLimits,
-  summarizePoolCreate, validatePoolCreateField,
+  describeBunnyRegionCode,
+  formatBunnyRegion,
+  groupBunnyRegions,
+} from "./bunny-regions.ts";
+import {
+  buildCreatePoolPayload,
+  defaultRunnerSize,
+  defaultRunnerSizeForCeiling,
+  filterPickerChoices,
+  imageDigestPath,
+  imageRepositoriesPath,
+  imageTagsPath,
+  queueDefaults,
+  resolveCreateResourceLimits,
+  summarizePoolCreate,
+  validatePoolCreateField,
 } from "./pool-create-model.ts";
-import { CreatePool, SearchablePicker, type SetupOptions } from "./pool-create.tsx";
+import {
+  CreatePool,
+  SearchablePicker,
+  type SetupOptions,
+} from "./pool-create.tsx";
 import { RunnerPackingPreview } from "./runner-packing-preview.tsx";
 import { runnerSizePresets } from "./runner-presets.ts";
 import { ResourceLimitFields } from "./runner-resource-fields.tsx";
@@ -28,7 +48,10 @@ afterEach(() => {
 
 const admin = { githubUserId: 1234, login: "admin", role: "admin" } as const;
 const grants = new GitHubGrants("1234:admin:*");
-const session = { csrfToken: "tok", capabilities: { installation: ["create-pool"], pool: [] } };
+const session = {
+  csrfToken: "tok",
+  capabilities: { installation: ["create-pool"], pool: [] },
+};
 const fakeDialog = {
   open: true,
   setAttribute() {},
@@ -38,7 +61,9 @@ const fakeDialog = {
 } as unknown as HTMLDialogElement;
 
 const sampleChoices: SetupOptions = {
-  clusters: [{ id: "11111111-1111-4111-8111-111111111111", name: "Primary CI" }],
+  clusters: [
+    { id: "11111111-1111-4111-8111-111111111111", name: "Primary CI" },
+  ],
   registries: [{ id: "42", name: "Org Container Registry" }],
   regions: [
     { id: "LA", name: "LA", hasCapacity: true },
@@ -53,7 +78,9 @@ const sampleChoices: SetupOptions = {
 };
 
 test("groups Bunny regions by geography with city, country and code and avoids bare repeated codes", () => {
-  expect(formatBunnyRegion({ id: "LA", name: "LA", hasCapacity: true })).toEqual({
+  expect(
+    formatBunnyRegion({ id: "LA", name: "LA", hasCapacity: true }),
+  ).toEqual({
     value: "LA",
     code: "LA",
     shortLabel: "Los Angeles, US (LA)",
@@ -61,15 +88,23 @@ test("groups Bunny regions by geography with city, country and code and avoids b
     hasCapacity: true,
     group: "North America",
   });
-  expect(formatBunnyRegion({ id: "DE", name: "DE", hasCapacity: true }).label).toBe("Frankfurt, DE (DE)");
-  expect(formatBunnyRegion({ id: "SG", name: "SG", hasCapacity: false }).label).toBe("Singapore, SG (SG) — capacity unavailable");
+  expect(
+    formatBunnyRegion({ id: "DE", name: "DE", hasCapacity: true }).label,
+  ).toBe("Frankfurt, DE (DE)");
+  expect(
+    formatBunnyRegion({ id: "SG", name: "SG", hasCapacity: false }).label,
+  ).toBe("Singapore, SG (SG) — capacity unavailable");
   // Unknown codes never produce repeated "ZZ (ZZ)" labels.
-  expect(formatBunnyRegion({ id: "ZZ", name: "ZZ", hasCapacity: true })).toMatchObject({
+  expect(
+    formatBunnyRegion({ id: "ZZ", name: "ZZ", hasCapacity: true }),
+  ).toMatchObject({
     shortLabel: "ZZ",
     label: "ZZ",
     group: "Other",
   });
-  expect(formatBunnyRegion({ id: "XX", name: "New Region", hasCapacity: true })).toMatchObject({
+  expect(
+    formatBunnyRegion({ id: "XX", name: "New Region", hasCapacity: true }),
+  ).toMatchObject({
     shortLabel: "New Region (XX)",
     label: "New Region (XX)",
     group: "Other",
@@ -82,19 +117,44 @@ test("groups Bunny regions by geography with city, country and code and avoids b
     { id: "NY", name: "NY", hasCapacity: true },
     { id: "ZZ", name: "ZZ", hasCapacity: true },
   ]);
-  expect(grouped.map((g) => g.group)).toEqual(["North America", "Europe", "Asia-Pacific", "Other"]);
-  expect(grouped[0]!.options.map((o) => o.label)).toEqual(["Los Angeles, US (LA)", "New York, US (NY)"]);
-  expect(grouped[1]!.options.map((o) => o.label)).toEqual(["Frankfurt, DE (DE)"]);
+  expect(grouped.map((g) => g.group)).toEqual([
+    "North America",
+    "Europe",
+    "Asia-Pacific",
+    "Other",
+  ]);
+  expect(grouped[0]!.options.map((o) => o.label)).toEqual([
+    "Los Angeles, US (LA)",
+    "New York, US (NY)",
+  ]);
+  expect(grouped[1]!.options.map((o) => o.label)).toEqual([
+    "Frankfurt, DE (DE)",
+  ]);
   expect(grouped[2]!.options.map((o) => o.label)).toEqual(["Sydney, AU (SYD)"]);
-  expect(describeBunnyRegionCode("LA", sampleChoices.regions)).toBe("Los Angeles, US (LA)");
+  expect(describeBunnyRegionCode("LA", sampleChoices.regions)).toBe(
+    "Los Angeles, US (LA)",
+  );
 });
 
 test("CreatePool selects GitHub Actions without queue fields when Buildkite is not configured", () => {
   const html = renderToStaticMarkup(
-    <CreatePool dialog={fakeDialog} session={session} refresh={() => {}} active={() => true} dismiss={() => {}}
-      initialChoices={{ ...sampleChoices, buildkiteConfigured: false, clusters: null, canGenerateAgentToken: false }} />,
+    <CreatePool
+      dialog={fakeDialog}
+      session={session}
+      refresh={() => {}}
+      active={() => true}
+      dismiss={() => {}}
+      initialChoices={{
+        ...sampleChoices,
+        buildkiteConfigured: false,
+        clusters: null,
+        canGenerateAgentToken: false,
+      }}
+    />,
   );
-  expect(html).toContain('<option value="github" selected="">GitHub Actions</option>');
+  expect(html).toContain(
+    '<option value="github" selected="">GitHub Actions</option>',
+  );
   expect(html).not.toContain('name="clusterId"');
   expect(html).not.toContain('name="agentToken"');
 });
@@ -112,7 +172,9 @@ test("CreatePool renders picker-driven dropdowns, grouped regions, Slim GitHub-m
   );
 
   expect(html).toContain('name="routingBackend"');
-  expect(html).toContain('<option value="buildkite" selected="">Buildkite</option>');
+  expect(html).toContain(
+    '<option value="buildkite" selected="">Buildkite</option>',
+  );
   expect(html).toContain('<option value="github">GitHub Actions</option>');
   expect(html).toContain('<option value="shared">');
 
@@ -136,14 +198,26 @@ test("CreatePool renders picker-driven dropdowns, grouped regions, Slim GitHub-m
 
   // Runner size dropdown uses shared GitHub-matched presets and defaults to Slim.
   expect(html).toContain('name="runnerSize"');
-  expect(html).toMatch(/<option value="slim" selected="">Slim · 1 core \/ 5 GB \(like ubuntu-slim\) \(default\)<\/option>/);
-  expect(html).toContain('<option value="standard">Standard · 2 cores / 8 GB (like ubuntu-latest (private))</option>');
-  expect(html).toContain('<option value="large">Large · 4 cores / 16 GB (like ubuntu-latest (public) / 4-core)</option>');
-  expect(html).toContain('<option value="xl">XL · 8 cores / 32 GB (like 8-core larger)</option>');
-  expect(html).toContain('<option value="custom">Custom CPU and memory…</option>');
+  expect(html).toMatch(
+    /<option value="slim" selected="">Slim · 1 core \/ 5 GB \(like ubuntu-slim\) \(default\)<\/option>/,
+  );
+  expect(html).toContain(
+    '<option value="standard">Standard · 2 cores / 8 GB (like ubuntu-latest (private))</option>',
+  );
+  expect(html).toContain(
+    '<option value="large">Large · 4 cores / 16 GB (like ubuntu-latest (public) / 4-core)</option>',
+  );
+  expect(html).toContain(
+    '<option value="xl">XL · 8 cores / 32 GB (like 8-core larger)</option>',
+  );
+  expect(html).toContain(
+    '<option value="custom">Custom CPU and memory…</option>',
+  );
   expect(html).toContain("1 core · 5 GB per runner · like ubuntu-slim");
   expect(html).toContain("Pool total (2 runners): 2 cores · 10 GB");
-  expect(html).toContain("10 GB per runner (fixed, wiped when the runner stops; smaller than GitHub&#x27;s 14 GB default)");
+  expect(html).toContain(
+    "10 GB per runner (fixed, wiped when the runner stops; smaller than GitHub&#x27;s 14 GB default)",
+  );
   expect(html).toContain("10 MB/s read/write");
   expect(html).toContain("$0.10/GB-month");
   // Custom CPU/memory inputs stay hidden until Custom is selected.
@@ -172,13 +246,18 @@ test("CreatePool renders picker-driven dropdowns, grouped regions, Slim GitHub-m
       refresh={() => {}}
       active={() => true}
       dismiss={() => {}}
-      initialChoices={{ ...sampleChoices, podCeiling: minimumPodResourceCeiling }}
+      initialChoices={{
+        ...sampleChoices,
+        podCeiling: minimumPodResourceCeiling,
+      }}
     />,
   );
   for (const preset of runnerSizePresets(minimumPodResourceCeiling)) {
     expect(trialHtml).toContain(`<option value="${preset.id}" disabled="">`);
   }
-  expect(trialHtml).toMatch(/<option value="custom" selected="">Custom CPU and memory…<\/option>/);
+  expect(trialHtml).toMatch(
+    /<option value="custom" selected="">Custom CPU and memory…<\/option>/,
+  );
   expect(trialHtml).toContain('name="poolLimitCpu"');
   expect(trialHtml).toContain('name="poolLimitMemory"');
   expect(trialHtml).toContain('placeholder="4096 (4 GB/core default)"');
@@ -192,17 +271,31 @@ test("CreatePool renders picker-driven dropdowns, grouped regions, Slim GitHub-m
       refresh={() => {}}
       active={() => true}
       dismiss={() => {}}
-      initialChoices={{ ...sampleChoices, podCeiling: { cpuMillis: 4_000, memoryBytes: 32 * 2 ** 30 } }}
+      initialChoices={{
+        ...sampleChoices,
+        podCeiling: { cpuMillis: 4_000, memoryBytes: 32 * 2 ** 30 },
+      }}
     />,
   );
-  expect(fourCoreHtml).toContain('<option value="xl" disabled="">XL · 8 cores / 32 GB (like 8-core larger) — Above Bunny&#x27;s maximum CPU (4 cores)</option>');
+  expect(fourCoreHtml).toContain(
+    '<option value="xl" disabled="">XL · 8 cores / 32 GB (like 8-core larger) — Above Bunny&#x27;s maximum CPU (4 cores)</option>',
+  );
 });
 
 test("SearchablePicker supports filtering without requiring typing to see options", () => {
-  const choices = ["jatmn/magickites-runner", "jatmn/linux-arm64", "ops/base-image"];
+  const choices = [
+    "jatmn/magickites-runner",
+    "jatmn/linux-arm64",
+    "ops/base-image",
+  ];
   expect(filterPickerChoices(choices, "")).toEqual(choices);
-  expect(filterPickerChoices(choices, "RUNNER")).toEqual(["jatmn/magickites-runner"]);
-  expect(filterPickerChoices(choices, "jatmn/")).toEqual(["jatmn/magickites-runner", "jatmn/linux-arm64"]);
+  expect(filterPickerChoices(choices, "RUNNER")).toEqual([
+    "jatmn/magickites-runner",
+  ]);
+  expect(filterPickerChoices(choices, "jatmn/")).toEqual([
+    "jatmn/magickites-runner",
+    "jatmn/linux-arm64",
+  ]);
   expect(filterPickerChoices(choices, "missing")).toEqual([]);
 
   const pickerHtml = renderToStaticMarkup(
@@ -229,55 +322,132 @@ test("runner size defaults to Slim, rejects unavailable presets, and defaults Cu
   expect(defaultRunnerSizeForCeiling(minimumPodResourceCeiling)).toBe("custom");
 
   // Default Slim, Large (16 GB), and XL (32 GB) presets resolve exact GitHub-matched limits.
-  expect(resolveCreateResourceLimits({ size: defaultRunnerSize, customCpu: "", customMemory: "" }, defaultPodResourceCeiling))
-    .toEqual({ value: { cpuMillis: 1_000, memoryMiB: 5_120 }, label: "Slim · 1 core / 5 GB (like ubuntu-slim)" });
-  expect(resolveCreateResourceLimits({ size: "large", customCpu: "", customMemory: "" }, defaultPodResourceCeiling))
-    .toEqual({ value: { cpuMillis: 4_000, memoryMiB: 16_384 }, label: "Large · 4 cores / 16 GB (like ubuntu-latest (public) / 4-core)" });
-  expect(resolveCreateResourceLimits({ size: "xl", customCpu: "", customMemory: "" }, defaultPodResourceCeiling))
-    .toEqual({ value: { cpuMillis: 8_000, memoryMiB: 32_768 }, label: "XL · 8 cores / 32 GB (like 8-core larger)" });
+  expect(
+    resolveCreateResourceLimits(
+      { size: defaultRunnerSize, customCpu: "", customMemory: "" },
+      defaultPodResourceCeiling,
+    ),
+  ).toEqual({
+    value: { cpuMillis: 1_000, memoryMiB: 5_120 },
+    label: "Slim · 1 core / 5 GB (like ubuntu-slim)",
+  });
+  expect(
+    resolveCreateResourceLimits(
+      { size: "large", customCpu: "", customMemory: "" },
+      defaultPodResourceCeiling,
+    ),
+  ).toEqual({
+    value: { cpuMillis: 4_000, memoryMiB: 16_384 },
+    label: "Large · 4 cores / 16 GB (like ubuntu-latest (public) / 4-core)",
+  });
+  expect(
+    resolveCreateResourceLimits(
+      { size: "xl", customCpu: "", customMemory: "" },
+      defaultPodResourceCeiling,
+    ),
+  ).toEqual({
+    value: { cpuMillis: 8_000, memoryMiB: 32_768 },
+    label: "XL · 8 cores / 32 GB (like 8-core larger)",
+  });
 
   // Unavailable presets are refused with a clear reason instead of silently clamping.
-  expect(resolveCreateResourceLimits({ size: "xl", customCpu: "", customMemory: "" }, { cpuMillis: 4_000, memoryBytes: 32 * 2 ** 30 }))
-    .toEqual({
-      field: "runnerSize",
-      error: "XL (8 cores / 32 GB) is unavailable: Above Bunny's maximum CPU (4 cores).",
-    });
-  expect(resolveCreateResourceLimits({ size: "slim", customCpu: "", customMemory: "" }, minimumPodResourceCeiling))
-    .toMatchObject({ field: "runnerSize" });
+  expect(
+    resolveCreateResourceLimits(
+      { size: "xl", customCpu: "", customMemory: "" },
+      { cpuMillis: 4_000, memoryBytes: 32 * 2 ** 30 },
+    ),
+  ).toEqual({
+    field: "runnerSize",
+    error:
+      "XL (8 cores / 32 GB) is unavailable: Above Bunny's maximum CPU (4 cores).",
+  });
+  expect(
+    resolveCreateResourceLimits(
+      { size: "slim", customCpu: "", customMemory: "" },
+      minimumPodResourceCeiling,
+    ),
+  ).toMatchObject({ field: "runnerSize" });
 
   // Custom mode requires CPU; blank memory defaults to 4 GB per core (capped to Bunny's maximum memory if needed).
-  expect(resolveCreateResourceLimits({ size: "custom", customCpu: "", customMemory: "2048" }, defaultPodResourceCeiling))
-    .toMatchObject({ field: "poolLimitCpu" });
-  expect(resolveCreateResourceLimits({ size: "custom", customCpu: "2", customMemory: "" }, defaultPodResourceCeiling))
-    .toEqual({
-      value: { cpuMillis: 2_000, memoryMiB: 8_192 },
-      label: "Custom (2 cores / 8 GB, 4 GB/core default)",
-    });
-  expect(resolveCreateResourceLimits({ size: "custom", customCpu: "4", customMemory: "" }, { cpuMillis: 4_000, memoryBytes: 8 * 2 ** 30 }))
-    .toEqual({
-      value: { cpuMillis: 4_000, memoryMiB: 8_192 },
-      label: "Custom (4 cores / 8 GB, limited to Bunny's maximum)",
-    });
-  expect(resolveCreateResourceLimits({ size: "custom", customCpu: "16", customMemory: "2048" }, defaultPodResourceCeiling))
-    .toMatchObject({ field: "poolLimitCpu" });
-  expect(resolveCreateResourceLimits({ size: "custom", customCpu: "1.5", customMemory: "2048" }, defaultPodResourceCeiling))
-    .toEqual({
-      value: { cpuMillis: 1_500, memoryMiB: 2_048 },
-      label: "Custom (1.5 cores / 2 GB)",
-    });
-  expect(validatePoolCreateField("poolLimitMemory", "", { ceiling: defaultPodResourceCeiling, maxRunners: 2 })).toBeUndefined();
-  expect(validatePoolCreateField("poolLimitMemory", "   ", { ceiling: defaultPodResourceCeiling, maxRunners: 2 })).toBeUndefined();
-  expect(validatePoolCreateField("poolLimitMemory", "1.5", { ceiling: defaultPodResourceCeiling, maxRunners: 2 })).toContain("whole MB");
+  expect(
+    resolveCreateResourceLimits(
+      { size: "custom", customCpu: "", customMemory: "2048" },
+      defaultPodResourceCeiling,
+    ),
+  ).toMatchObject({ field: "poolLimitCpu" });
+  expect(
+    resolveCreateResourceLimits(
+      { size: "custom", customCpu: "2", customMemory: "" },
+      defaultPodResourceCeiling,
+    ),
+  ).toEqual({
+    value: { cpuMillis: 2_000, memoryMiB: 8_192 },
+    label: "Custom (2 cores / 8 GB, 4 GB/core default)",
+  });
+  expect(
+    resolveCreateResourceLimits(
+      { size: "custom", customCpu: "4", customMemory: "" },
+      { cpuMillis: 4_000, memoryBytes: 8 * 2 ** 30 },
+    ),
+  ).toEqual({
+    value: { cpuMillis: 4_000, memoryMiB: 8_192 },
+    label: "Custom (4 cores / 8 GB, limited to Bunny's maximum)",
+  });
+  expect(
+    resolveCreateResourceLimits(
+      { size: "custom", customCpu: "16", customMemory: "2048" },
+      defaultPodResourceCeiling,
+    ),
+  ).toMatchObject({ field: "poolLimitCpu" });
+  expect(
+    resolveCreateResourceLimits(
+      { size: "custom", customCpu: "1.5", customMemory: "2048" },
+      defaultPodResourceCeiling,
+    ),
+  ).toEqual({
+    value: { cpuMillis: 1_500, memoryMiB: 2_048 },
+    label: "Custom (1.5 cores / 2 GB)",
+  });
+  expect(
+    validatePoolCreateField("poolLimitMemory", "", {
+      ceiling: defaultPodResourceCeiling,
+      maxRunners: 2,
+    }),
+  ).toBeUndefined();
+  expect(
+    validatePoolCreateField("poolLimitMemory", "   ", {
+      ceiling: defaultPodResourceCeiling,
+      maxRunners: 2,
+    }),
+  ).toBeUndefined();
+  expect(
+    validatePoolCreateField("poolLimitMemory", "1.5", {
+      ceiling: defaultPodResourceCeiling,
+      maxRunners: 2,
+    }),
+  ).toContain("whole MB");
 });
 
 test("inline validation and pre-create summary track readiness accurately", () => {
-  const ctx = { ceiling: defaultPodResourceCeiling, maxRunners: 2, idleMin: "1" };
+  const ctx = {
+    ceiling: defaultPodResourceCeiling,
+    maxRunners: 2,
+    idleMin: "1",
+  };
   expect(validatePoolCreateField("id", "Bad_ID", ctx)).toContain("lowercase");
   expect(validatePoolCreateField("id", "ci-linux", ctx)).toBeUndefined();
-  expect(validatePoolCreateField("namePattern", "ci-linux", ctx)).toContain("%02d");
-  expect(validatePoolCreateField("namePattern", "ci-linux-%02d", ctx)).toBeUndefined();
-  expect(validatePoolCreateField("adminCeiling", "0", ctx)).toContain("1 and 1000");
-  expect(validatePoolCreateField("busyTarget", "3", ctx)).toContain("maximum runners (2)");
+  expect(validatePoolCreateField("namePattern", "ci-linux", ctx)).toContain(
+    "%02d",
+  );
+  expect(
+    validatePoolCreateField("namePattern", "ci-linux-%02d", ctx),
+  ).toBeUndefined();
+  expect(validatePoolCreateField("adminCeiling", "0", ctx)).toContain(
+    "1 and 1000",
+  );
+  expect(validatePoolCreateField("busyTarget", "3", ctx)).toContain(
+    "maximum runners (2)",
+  );
   expect(validatePoolCreateField("busyTarget", "2", ctx)).toBeUndefined();
 
   const incomplete = summarizePoolCreate({
@@ -339,7 +509,12 @@ test("inline validation and pre-create summary track readiness accurately", () =
     poolIdleMinutes: "2",
   };
   const ready = summarizePoolCreate(settings);
-  const github = summarizePoolCreate({ ...settings, routingBackend: "github", hasQueue: false, generateToken: false });
+  const github = summarizePoolCreate({
+    ...settings,
+    routingBackend: "github",
+    hasQueue: false,
+    generateToken: false,
+  });
   expect(github.ready).toBe(true);
   expect(github.queueText).toBe("GitHub Actions");
   expect(ready.ready).toBe(true);
@@ -354,7 +529,11 @@ test("inline validation and pre-create summary track readiness accurately", () =
 test("end-to-end picker-driven Create pool flow discovers options, picks dropdowns without typing, and creates a pool with Slim preset limits", async () => {
   const directory = mkdtempSync(join(tmpdir(), "pool-create-e2e-"));
   cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
-  const store = new SqliteControlStore(join(directory, "store.sqlite"), undefined, { synchronous: "OFF" });
+  const store = new SqliteControlStore(
+    join(directory, "store.sqlite"),
+    undefined,
+    { synchronous: "OFF" },
+  );
   cleanup.push(() => store.close());
   store.applyMigrations(store.claimLease("pool-create-e2e", 60_000)!);
 
@@ -370,7 +549,11 @@ test("end-to-end picker-driven Create pool flow discovers options, picks dropdow
     organization: "org",
     secrets: new SecretBox(Buffer.alloc(32, 7).toString("base64url")),
     listApps: async () => [],
-    preflightAgentToken: async () => ({ status: "verified", warnings: [], warningDetails: [] }),
+    preflightAgentToken: async () => ({
+      status: "verified",
+      warnings: [],
+      warningDetails: [],
+    }),
     queueKey: async () => "ci-linux",
     readPodCeiling: async () => defaultPodResourceCeiling,
     setup: {
@@ -382,7 +565,9 @@ test("end-to-end picker-driven Create pool flow discovers options, picks dropdow
         { id: "LA", name: "LA", hasCapacity: true },
         { id: "DE", name: "DE", hasCapacity: true },
       ],
-      listImageRepositories: async () => [{ namespace: "jatmn", name: "runner" }],
+      listImageRepositories: async () => [
+        { namespace: "jatmn", name: "runner" },
+      ],
       listImageTags: async () => ["0.4.0", "0.3.9"],
       resolveImageDigest: async () => digest,
       createQueueAgentToken: async () => "bkua_generated_token",
@@ -390,7 +575,9 @@ test("end-to-end picker-driven Create pool flow discovers options, picks dropdow
   });
 
   // 1. Form opens: discovers clusters, registries, regions, podCeiling.
-  const options = await (await routes(new Request("https://example.invalid/v1/setup/pool-options"))).json() as SetupOptions;
+  const options = (await (
+    await routes(new Request("https://example.invalid/v1/setup/pool-options"))
+  ).json()) as SetupOptions;
   const chosenCluster = options.clusters![0]!;
   const chosenRegistry = options.releaseRegistryId!;
   const groupedRegions = groupBunnyRegions(options.regions);
@@ -398,36 +585,60 @@ test("end-to-end picker-driven Create pool flow discovers options, picks dropdow
   expect(chosenRegion.label).toBe("Los Angeles, US (LA)");
 
   // 2. Automatically discovers queues for the selected cluster.
-  const { queues } = await (await routes(
-    new Request(`https://example.invalid/v1/setup/queues?clusterId=${encodeURIComponent(chosenCluster.id)}`),
-  )).json() as { queues: Array<{ id: string; key: string }> };
+  const { queues } = (await (
+    await routes(
+      new Request(
+        `https://example.invalid/v1/setup/queues?clusterId=${encodeURIComponent(chosenCluster.id)}`,
+      ),
+    )
+  ).json()) as { queues: Array<{ id: string; key: string }> };
   const chosenQueue = queues[0]!;
   const identity = queueDefaults(chosenQueue.key);
 
   // 3. Automatically discovers repositories for the selected registry (no prefix needed for Bunny registry).
-  const { repositories } = await (await routes(
-    new Request(`https://example.invalid${imageRepositoriesPath(chosenRegistry)}`),
-  )).json() as { repositories: Array<{ namespace: string; name: string }> };
+  const { repositories } = (await (
+    await routes(
+      new Request(
+        `https://example.invalid${imageRepositoriesPath(chosenRegistry)}`,
+      ),
+    )
+  ).json()) as { repositories: Array<{ namespace: string; name: string }> };
   const chosenRepo = repositories[0]!;
 
   // 4. Automatically discovers tags for the picked repository.
-  const { tags } = await (await routes(
-    new Request(`https://example.invalid${imageTagsPath(chosenRegistry, chosenRepo)}`),
-  )).json() as { tags: string[] };
+  const { tags } = (await (
+    await routes(
+      new Request(
+        `https://example.invalid${imageTagsPath(chosenRegistry, chosenRepo)}`,
+      ),
+    )
+  ).json()) as { tags: string[] };
   const chosenTag = tags[0]!;
 
   // 5. Automatically resolves the Linux AMD64 digest for the picked tag.
-  const digestPreview = await (await routes(
-    new Request(`https://example.invalid${imageDigestPath(chosenRegistry, chosenRepo, chosenTag)}`),
-  )).json() as { digest: string; platform: string };
+  const digestPreview = (await (
+    await routes(
+      new Request(
+        `https://example.invalid${imageDigestPath(chosenRegistry, chosenRepo, chosenTag)}`,
+      ),
+    )
+  ).json()) as { digest: string; platform: string };
   expect(digestPreview).toEqual({ digest, platform: "linux/amd64" });
 
   // 6. Default runner size resolves to Slim (1 vCPU / 5 GiB), never blank / full pod ceiling.
-  const limits = resolveCreateResourceLimits({ size: defaultRunnerSize, customCpu: "", customMemory: "" }, options.podCeiling);
+  const limits = resolveCreateResourceLimits(
+    { size: defaultRunnerSize, customCpu: "", customMemory: "" },
+    options.podCeiling,
+  );
   if ("error" in limits) throw new Error(limits.error);
   const scaling = policyFromFields({
-    mode: "queue", fixedCount: "1", idleMin: "1", busyTarget: "1",
-    poolIdleMinutes: "2", shutdownQuietMinutes: "10", runnerRefreshMinutes: "",
+    mode: "queue",
+    fixedCount: "1",
+    idleMin: "1",
+    busyTarget: "1",
+    poolIdleMinutes: "2",
+    shutdownQuietMinutes: "10",
+    runnerRefreshMinutes: "",
   });
   if ("error" in scaling) throw new Error(scaling.error);
 
@@ -449,51 +660,97 @@ test("end-to-end picker-driven Create pool flow discovers options, picks dropdow
 
   // A switch to GitHub after selecting a queue must strip even a pending token generation request.
   const githubScaling = policyFromFields({
-    mode: "queue", fixedCount: "1", idleMin: "1", busyTarget: "1",
-    poolIdleMinutes: "2", shutdownQuietMinutes: "10", runnerRefreshMinutes: "",
+    mode: "queue",
+    fixedCount: "1",
+    idleMin: "1",
+    busyTarget: "1",
+    poolIdleMinutes: "2",
+    shutdownQuietMinutes: "10",
+    runnerRefreshMinutes: "",
   });
   if ("error" in githubScaling) throw new Error(githubScaling.error);
   const github = buildCreatePoolPayload({
     scalingPolicy: githubScaling.value,
-    routingBackend: "github", id: "actions", namePattern: "actions-%02d",
-    clusterId, queueId, queueKey: chosenQueue.key, agentToken: "unused", generateAgentToken: true,
-    region: chosenRegion.value, registryId: chosenRegistry,
-    image: { ...chosenRepo, tag: chosenTag, digest: digestPreview.digest }, adminCeiling: 2, limits: limits.value,
+    routingBackend: "github",
+    id: "actions",
+    namePattern: "actions-%02d",
+    clusterId,
+    queueId,
+    queueKey: chosenQueue.key,
+    agentToken: "unused",
+    generateAgentToken: true,
+    region: chosenRegion.value,
+    registryId: chosenRegistry,
+    image: { ...chosenRepo, tag: chosenTag, digest: digestPreview.digest },
+    adminCeiling: 2,
+    limits: limits.value,
   });
-  for (const field of ["clusterId", "queueId", "queueKey", "agentToken", "generateAgentToken"]) {
+  for (const field of [
+    "clusterId",
+    "queueId",
+    "queueKey",
+    "agentToken",
+    "generateAgentToken",
+  ]) {
     expect(github).not.toHaveProperty(field);
   }
-  const createdGithub = await routes(new Request("https://example.invalid/v1/pools", {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(github),
-  }));
+  const createdGithub = await routes(
+    new Request("https://example.invalid/v1/pools", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(github),
+    }),
+  );
   expect(createdGithub.status).toBe(201);
   const savedGithub = await readPoolPolicy(store, "actions");
-  expect(JSON.parse(savedGithub!.scalingJson!)).toMatchObject({ mode: "queue", busyTarget: 1 });
-  expect(store.listPools(["actions"])[0]).toMatchObject({ routingBackend: "github", queueId: null, queueKey: null });
+  expect(JSON.parse(savedGithub!.scalingJson!)).toMatchObject({
+    mode: "queue",
+    busyTarget: 1,
+  });
+  expect(store.listPools(["actions"])[0]).toMatchObject({
+    routingBackend: "github",
+    queueId: null,
+    queueKey: null,
+  });
 
   // 7. Submit POST /v1/pools and verify the created pool in SQLite has explicit Slim limits and region LA.
-  const created = await routes(new Request("https://example.invalid/v1/pools", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  }));
+  const created = await routes(
+    new Request("https://example.invalid/v1/pools", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  );
   expect(created.status).toBe(201);
-  const body = await created.json() as { poolId: string; revision: number; scalingPolicy: string };
+  const body = (await created.json()) as {
+    poolId: string;
+    revision: number;
+    scalingPolicy: string;
+  };
   expect(body.poolId).toBe("ci-linux");
   expect(body.scalingPolicy).toBe("saved");
 
-  const stored = store.listPools("*").find((pool) => pool.poolId === "ci-linux")!;
+  const stored = store
+    .listPools("*")
+    .find((pool) => pool.poolId === "ci-linux")!;
   expect(stored.region).toBe("LA");
   expect(stored.queueKey).toBe("ci-linux");
   expect(stored.namePattern).toBe("ci-linux-%02d");
   expect(stored.desiredVersion).toBe("0.4.0");
-  expect(stored.runnerResources).toEqual({ limits: { cpuMillis: 1_000, memoryMiB: 5_120 }, overrides: [] });
+  expect(stored.runnerResources).toEqual({
+    limits: { cpuMillis: 1_000, memoryMiB: 5_120 },
+    overrides: [],
+  });
 });
 
 test("end-to-end Create pool persists XL (32 GiB) preset and CPU-only Custom (4 GiB/vCPU default) limits in SQLite", async () => {
   const directory = mkdtempSync(join(tmpdir(), "pool-create-xl-e2e-"));
   cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
-  const store = new SqliteControlStore(join(directory, "store.sqlite"), undefined, { synchronous: "OFF" });
+  const store = new SqliteControlStore(
+    join(directory, "store.sqlite"),
+    undefined,
+    { synchronous: "OFF" },
+  );
   cleanup.push(() => store.close());
   store.applyMigrations(store.claimLease("pool-create-xl-e2e", 60_000)!);
 
@@ -512,59 +769,84 @@ test("end-to-end Create pool persists XL (32 GiB) preset and CPU-only Custom (4 
     organization: "org",
     secrets: new SecretBox(Buffer.alloc(32, 8).toString("base64url")),
     listApps: async () => [],
-    preflightAgentToken: async () => ({ status: "verified", warnings: [], warningDetails: [] }),
-    queueKey: async (_clusterId, queueId) => queueKeys.get(queueId) ?? "ci-unknown",
+    preflightAgentToken: async () => ({
+      status: "verified",
+      warnings: [],
+      warningDetails: [],
+    }),
+    queueKey: async (_clusterId, queueId) =>
+      queueKeys.get(queueId) ?? "ci-unknown",
     readPodCeiling: async () => defaultPodResourceCeiling,
   });
 
-  const xlLimits = resolveCreateResourceLimits({ size: "xl", customCpu: "", customMemory: "" }, defaultPodResourceCeiling);
+  const xlLimits = resolveCreateResourceLimits(
+    { size: "xl", customCpu: "", customMemory: "" },
+    defaultPodResourceCeiling,
+  );
   if ("error" in xlLimits) throw new Error(xlLimits.error);
-  const xlRes = await routes(new Request("https://example.invalid/v1/pools", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(buildCreatePoolPayload({
-      id: "ci-xl",
-      clusterId,
-      queueId: "22222222-2222-4222-8222-222222222222",
-      queueKey: "ci-xl",
-      generateAgentToken: false,
-      agentToken: "bkua_xl_token",
-      namePattern: "ci-xl-%02d",
-      region: "LA",
-      registryId: "42",
-      image: { namespace: "jatmn", name: "runner", tag: "0.4.0", digest },
-      adminCeiling: 2,
-      limits: xlLimits.value,
-    })),
-  }));
+  const xlRes = await routes(
+    new Request("https://example.invalid/v1/pools", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(
+        buildCreatePoolPayload({
+          id: "ci-xl",
+          clusterId,
+          queueId: "22222222-2222-4222-8222-222222222222",
+          queueKey: "ci-xl",
+          generateAgentToken: false,
+          agentToken: "bkua_xl_token",
+          namePattern: "ci-xl-%02d",
+          region: "LA",
+          registryId: "42",
+          image: { namespace: "jatmn", name: "runner", tag: "0.4.0", digest },
+          adminCeiling: 2,
+          limits: xlLimits.value,
+        }),
+      ),
+    }),
+  );
   expect(xlRes.status).toBe(201);
-  expect(store.listPools("*").find((pool) => pool.poolId === "ci-xl")?.runnerResources).toEqual({
+  expect(
+    store.listPools("*").find((pool) => pool.poolId === "ci-xl")
+      ?.runnerResources,
+  ).toEqual({
     limits: { cpuMillis: 8_000, memoryMiB: 32_768 },
     overrides: [],
   });
 
-  const customLimits = resolveCreateResourceLimits({ size: "custom", customCpu: "4", customMemory: "" }, defaultPodResourceCeiling);
+  const customLimits = resolveCreateResourceLimits(
+    { size: "custom", customCpu: "4", customMemory: "" },
+    defaultPodResourceCeiling,
+  );
   if ("error" in customLimits) throw new Error(customLimits.error);
-  const customRes = await routes(new Request("https://example.invalid/v1/pools", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(buildCreatePoolPayload({
-      id: "ci-custom",
-      clusterId,
-      queueId: "33333333-3333-4333-8333-333333333333",
-      queueKey: "ci-custom",
-      generateAgentToken: false,
-      agentToken: "bkua_custom_token",
-      namePattern: "ci-custom-%02d",
-      region: "DE",
-      registryId: "42",
-      image: { namespace: "jatmn", name: "runner", tag: "0.4.0", digest },
-      adminCeiling: 2,
-      limits: customLimits.value,
-    })),
-  }));
+  const customRes = await routes(
+    new Request("https://example.invalid/v1/pools", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(
+        buildCreatePoolPayload({
+          id: "ci-custom",
+          clusterId,
+          queueId: "33333333-3333-4333-8333-333333333333",
+          queueKey: "ci-custom",
+          generateAgentToken: false,
+          agentToken: "bkua_custom_token",
+          namePattern: "ci-custom-%02d",
+          region: "DE",
+          registryId: "42",
+          image: { namespace: "jatmn", name: "runner", tag: "0.4.0", digest },
+          adminCeiling: 2,
+          limits: customLimits.value,
+        }),
+      ),
+    }),
+  );
   expect(customRes.status).toBe(201);
-  expect(store.listPools("*").find((pool) => pool.poolId === "ci-custom")?.runnerResources).toEqual({
+  expect(
+    store.listPools("*").find((pool) => pool.poolId === "ci-custom")
+      ?.runnerResources,
+  ).toEqual({
     limits: { cpuMillis: 4_000, memoryMiB: 16_384 },
     overrides: [],
   });
@@ -604,7 +886,9 @@ test("Create pool and Pool settings share identical preset lists, GitHub labels,
       expect(settingsHtml).toContain(`aria-label="${escapedLabel}"`);
     } else {
       expect(createHtml).toContain(`<option value="${preset.id}"`);
-      expect(createHtml).not.toContain(`<option value="${preset.id}" disabled="">`);
+      expect(createHtml).not.toContain(
+        `<option value="${preset.id}" disabled="">`,
+      );
     }
   }
 });
@@ -649,13 +933,20 @@ test("RunnerPackingPreview shows apps, scale step, remainder, maxRunnersPerPod c
     <RunnerPackingPreview
       runnerCount={4}
       runnerLimits={{ cpuMillis: 6_000, memoryMiB: 24_576 }}
-      extraContainers={[{
-        name: "postgres",
-        registryId: "dockerhub",
-        image: { namespace: "library", name: "postgres", tag: "16-alpine", digest: `sha256:${"a".repeat(64)}` },
-        cpuMillis: 4_000,
-        memoryMiB: 12_288,
-      }]}
+      extraContainers={[
+        {
+          name: "postgres",
+          registryId: "dockerhub",
+          image: {
+            namespace: "library",
+            name: "postgres",
+            tag: "16-alpine",
+            digest: `sha256:${"a".repeat(64)}`,
+          },
+          cpuMillis: 4_000,
+          memoryMiB: 12_288,
+        },
+      ]}
       ceiling={defaultPodResourceCeiling}
     />,
   );
@@ -686,7 +977,12 @@ test("RunnerPackingPreview shows apps, scale step, remainder, maxRunnersPerPod c
     namePattern: "ci-packed-%02d",
     region: "DE",
     registryId: "42",
-    image: { namespace: "jatmn", name: "runner", tag: "0.4.0", digest: `sha256:${"d".repeat(64)}` },
+    image: {
+      namespace: "jatmn",
+      name: "runner",
+      tag: "0.4.0",
+      digest: `sha256:${"d".repeat(64)}`,
+    },
     adminCeiling: 10,
     limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
     maxRunnersPerPod: 2,
@@ -711,7 +1007,9 @@ test("CreatePool renders the runner image variant picker with Base default, work
   );
 
   expect(html).toContain('name="imageVariant"');
-  expect(html).toMatch(/<option value="base" selected="">Base \(default\) — Standard Linux runner image<\/option>/);
+  expect(html).toMatch(
+    /<option value="base" selected="">Base \(default\) — Standard Linux runner image<\/option>/,
+  );
   for (const variant of RUNNER_IMAGE_VARIANTS) {
     expect(html).toContain(`<option value="${variant.id}"`);
     expect(html).toContain(variant.workload);
@@ -722,52 +1020,104 @@ test("CreatePool renders the runner image variant picker with Base default, work
   const digest = `sha256:${"a".repeat(64)}`;
   const clusterId = "11111111-1111-4111-8111-111111111111";
   const basePayload = buildCreatePoolPayload({
-    id: "ci-base", clusterId, queueId: "44444444-4444-4444-8444-444444444444", queueKey: "ci-base",
-    generateAgentToken: false, agentToken: "bkua_base", namePattern: "base-%02d", region: "DE", registryId: "42",
-    image: { namespace: "jatmn", name: "runner", tag: "0.4.0", digest }, imageVariant: "base",
-    adminCeiling: 2, limits: { cpuMillis: 1_000, memoryMiB: 5_120 },
+    id: "ci-base",
+    clusterId,
+    queueId: "44444444-4444-4444-8444-444444444444",
+    queueKey: "ci-base",
+    generateAgentToken: false,
+    agentToken: "bkua_base",
+    namePattern: "base-%02d",
+    region: "DE",
+    registryId: "42",
+    image: { namespace: "jatmn", name: "runner", tag: "0.4.0", digest },
+    imageVariant: "base",
+    adminCeiling: 2,
+    limits: { cpuMillis: 1_000, memoryMiB: 5_120 },
   });
   expect(basePayload).not.toHaveProperty("imageVariant");
 
   const rustPayload = buildCreatePoolPayload({
-    id: "ci-rust", clusterId, queueId: "55555555-5555-4555-8555-555555555555", queueKey: "ci-rust",
-    generateAgentToken: false, agentToken: "bkua_rust", namePattern: "rust-%02d", region: "DE", registryId: "42",
-    image: { namespace: "jatmn", name: "runner", tag: "0.4.0", digest }, imageVariant: "rust",
-    adminCeiling: 2, limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
+    id: "ci-rust",
+    clusterId,
+    queueId: "55555555-5555-4555-8555-555555555555",
+    queueKey: "ci-rust",
+    generateAgentToken: false,
+    agentToken: "bkua_rust",
+    namePattern: "rust-%02d",
+    region: "DE",
+    registryId: "42",
+    image: { namespace: "jatmn", name: "runner", tag: "0.4.0", digest },
+    imageVariant: "rust",
+    adminCeiling: 2,
+    limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
   });
   expect(rustPayload.imageVariant).toBe("rust");
 
   // Submitting through createOperationRoutes persists the chosen variant.
   const directory = mkdtempSync(join(tmpdir(), "pool-create-variant-"));
   cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
-  const store = new SqliteControlStore(join(directory, "store.sqlite"), undefined, { synchronous: "OFF" });
+  const store = new SqliteControlStore(
+    join(directory, "store.sqlite"),
+    undefined,
+    { synchronous: "OFF" },
+  );
   cleanup.push(() => store.close());
   store.applyMigrations(store.claimLease("pool-create-variant-test", 60_000)!);
   const routes = createOperationRoutes({
-    readPrincipal: async () => admin, grants, store, writesEnabled: true, verified: new Set(), organization: "org",
+    readPrincipal: async () => admin,
+    grants,
+    store,
+    writesEnabled: true,
+    verified: new Set(),
+    organization: "org",
     secrets: new SecretBox(Buffer.alloc(32, 8).toString("base64url")),
     listApps: async () => [],
-    preflightAgentToken: async () => ({ status: "verified", warnings: [], warningDetails: [] }),
+    preflightAgentToken: async () => ({
+      status: "verified",
+      warnings: [],
+      warningDetails: [],
+    }),
     queueKey: async () => "ci-rust",
     readPodCeiling: async () => defaultPodResourceCeiling,
   });
 
-  const res = await routes(new Request("https://example.invalid/v1/pools", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(rustPayload),
-  }));
+  const res = await routes(
+    new Request("https://example.invalid/v1/pools", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(rustPayload),
+    }),
+  );
   expect(res.status).toBe(201);
   expect(store.listPools(["ci-rust"])[0]!.imageVariant).toBe("rust");
 
   // Pre-create summary reflects the selected variant name.
   const summary = summarizePoolCreate({
-    poolId: "ci-rust", namePattern: "rust-%02d", queueKey: "ci-rust", hasQueue: true,
-    generateToken: false, hasAgentToken: true, registryLabel: "Registry",
-    imageRepository: { namespace: "jatmn", name: "runner" }, imageVariant: "rust",
-    tag: "0.4.0", digest, digestLoading: false, region: "DE", regions: sampleChoices.regions,
-    size: "standard", customCpu: "", customMemory: "", podCeiling: defaultPodResourceCeiling,
-    maxRunners: 2, initialPolicy: true, scalingMode: "queue", fixedCount: "1", idleMin: "1", busyTarget: "1", poolIdleMinutes: "2",
+    poolId: "ci-rust",
+    namePattern: "rust-%02d",
+    queueKey: "ci-rust",
+    hasQueue: true,
+    generateToken: false,
+    hasAgentToken: true,
+    registryLabel: "Registry",
+    imageRepository: { namespace: "jatmn", name: "runner" },
+    imageVariant: "rust",
+    tag: "0.4.0",
+    digest,
+    digestLoading: false,
+    region: "DE",
+    regions: sampleChoices.regions,
+    size: "standard",
+    customCpu: "",
+    customMemory: "",
+    podCeiling: defaultPodResourceCeiling,
+    maxRunners: 2,
+    initialPolicy: true,
+    scalingMode: "queue",
+    fixedCount: "1",
+    idleMin: "1",
+    busyTarget: "1",
+    poolIdleMinutes: "2",
   });
   expect(summary.variantText).toBe("Rust");
 });

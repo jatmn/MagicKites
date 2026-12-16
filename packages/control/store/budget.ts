@@ -1,8 +1,16 @@
-import { guard, leaseGuard, GuardFailedError, type BatchRow, type BatchRunner, type BatchStatement } from "./batch";
+import {
+  guard,
+  leaseGuard,
+  GuardFailedError,
+  type BatchRow,
+  type BatchRunner,
+  type BatchStatement,
+} from "./batch";
 import type { LeaseIdentity } from "./contracts";
 import type { BudgetHold, BudgetMode, BudgetUsage } from "../budget/budget";
 
-export type BudgetScopeKey = { kind: "fleet"; id: "*" } | { kind: "pool"; id: string };
+export type BudgetScopeKey =
+  { kind: "fleet"; id: "*" } | { kind: "pool"; id: string };
 
 export interface StoredBudgetPolicy {
   /** Zero while the scope has never had a budget. */
@@ -31,8 +39,14 @@ export interface StoredBudget {
 }
 
 const noBudget: StoredBudgetPolicy = {
-  revision: 0, mode: "warn", limitMicrodollars: null, reserveMicrodollars: 0, warningMicrodollars: null,
-  runnerAllowanceMicrodollars: 0, actorId: null, changedAt: null,
+  revision: 0,
+  mode: "warn",
+  limitMicrodollars: null,
+  reserveMicrodollars: 0,
+  warningMicrodollars: null,
+  runnerAllowanceMicrodollars: 0,
+  actorId: null,
+  changedAt: null,
 };
 
 const readBudgetsSelect = `SELECT s.kind, s.id,
@@ -89,19 +103,40 @@ export async function readBudgets(
   let fleet: StoredBudget | null = null;
   const pools = new Map<string, StoredBudget>();
   for (const row of rows!) {
-    const policy: StoredBudgetPolicy = row.policyRevision !== null && row.policyRevision !== undefined ? {
-      revision: Number(row.policyRevision), mode: row.policyMode as BudgetMode,
-      limitMicrodollars: row.policyLimit === null ? null : Number(row.policyLimit), reserveMicrodollars: Number(row.policyReserve),
-      warningMicrodollars: row.policyWarning === null ? null : Number(row.policyWarning),
-      runnerAllowanceMicrodollars: Number(row.policyAllowance), actorId: String(row.policyActor), changedAt: Number(row.policyChangedAt),
-    } : noBudget;
+    const policy: StoredBudgetPolicy =
+      row.policyRevision !== null && row.policyRevision !== undefined
+        ? {
+            revision: Number(row.policyRevision),
+            mode: row.policyMode as BudgetMode,
+            limitMicrodollars:
+              row.policyLimit === null ? null : Number(row.policyLimit),
+            reserveMicrodollars: Number(row.policyReserve),
+            warningMicrodollars:
+              row.policyWarning === null ? null : Number(row.policyWarning),
+            runnerAllowanceMicrodollars: Number(row.policyAllowance),
+            actorId: String(row.policyActor),
+            changedAt: Number(row.policyChangedAt),
+          }
+        : noBudget;
     const budget: StoredBudget = {
-      scope: row.kind === "fleet" ? { kind: "fleet", id: "*" } : { kind: "pool", id: String(row.id) },
+      scope:
+        row.kind === "fleet"
+          ? { kind: "fleet", id: "*" }
+          : { kind: "pool", id: String(row.id) },
       policy,
-      hold: typeof row.hold === "string" ? JSON.parse(row.hold) as BudgetHold : null,
+      hold:
+        typeof row.hold === "string"
+          ? (JSON.parse(row.hold) as BudgetHold)
+          : null,
       holdGeneration: Number(row.holdGeneration),
-      usage: typeof row.usage === "string" ? JSON.parse(row.usage) as BudgetUsage : null,
-      evaluatedAt: row.evaluatedAt === null || row.evaluatedAt === undefined ? null : Number(row.evaluatedAt),
+      usage:
+        typeof row.usage === "string"
+          ? (JSON.parse(row.usage) as BudgetUsage)
+          : null,
+      evaluatedAt:
+        row.evaluatedAt === null || row.evaluatedAt === undefined
+          ? null
+          : Number(row.evaluatedAt),
       version: Number(row.version),
       reservedMicrodollars: Number(row.reserved),
     };
@@ -129,37 +164,63 @@ export async function setBudgetPolicy(
     now: number;
   },
 ): Promise<number | null> {
-  const args = { $kind: change.scope.kind, $id: change.scope.id, $expected: change.expectedRevision };
+  const args = {
+    $kind: change.scope.kind,
+    $id: change.scope.id,
+    $expected: change.expectedRevision,
+  };
   const detail = JSON.stringify({
-    revision: change.expectedRevision + 1, mode: change.mode, limitMicrodollars: change.limitMicrodollars,
-    reserveMicrodollars: change.reserveMicrodollars, warningMicrodollars: change.warningMicrodollars,
+    revision: change.expectedRevision + 1,
+    mode: change.mode,
+    limitMicrodollars: change.limitMicrodollars,
+    reserveMicrodollars: change.reserveMicrodollars,
+    warningMicrodollars: change.warningMicrodollars,
     runnerAllowanceMicrodollars: change.runnerAllowanceMicrodollars,
   });
   try {
     await store.runBatch([
-      guard("revision", `coalesce((SELECT max(revision) FROM budget_policy WHERE scope_kind = $kind AND scope_id = $id), 0) = $expected
-        AND ($kind = 'fleet' OR EXISTS (SELECT 1 FROM pools WHERE pool_id = $id AND archived_at IS NULL))`, args),
+      guard(
+        "revision",
+        `coalesce((SELECT max(revision) FROM budget_policy WHERE scope_kind = $kind AND scope_id = $id), 0) = $expected
+        AND ($kind = 'fleet' OR EXISTS (SELECT 1 FROM pools WHERE pool_id = $id AND archived_at IS NULL))`,
+        args,
+      ),
       {
         sql: `INSERT INTO budget_policy (scope_kind, scope_id, revision, mode, limit_microdollars, reserve_microdollars,
             warning_microdollars, runner_allowance_microdollars, actor_id, changed_at)
           VALUES ($kind, $id, $expected + 1, $mode, $limit, $reserve, $warning, $allowance, $actor, $now)`,
         args: {
-          ...args, $mode: change.mode, $limit: change.limitMicrodollars, $reserve: change.reserveMicrodollars,
-          $warning: change.warningMicrodollars, $allowance: change.runnerAllowanceMicrodollars, $actor: change.actorId,
+          ...args,
+          $mode: change.mode,
+          $limit: change.limitMicrodollars,
+          $reserve: change.reserveMicrodollars,
+          $warning: change.warningMicrodollars,
+          $allowance: change.runnerAllowanceMicrodollars,
+          $actor: change.actorId,
           $now: change.now,
         },
       },
       {
         sql: `INSERT INTO budget_events (scope_kind, scope_id, occurred_at, actor_type, actor_id, kind, detail_json)
           VALUES ($kind, $id, $now, 'github', $actor, 'policy-changed', $detail)`,
-        args: { $kind: change.scope.kind, $id: change.scope.id, $now: change.now, $actor: change.actorId, $detail: detail },
+        args: {
+          $kind: change.scope.kind,
+          $id: change.scope.id,
+          $now: change.now,
+          $actor: change.actorId,
+          $detail: detail,
+        },
       },
       // Advance the scope's version, so a create or a control-loop evaluation judged on the old policy is refused.
       {
         sql: `INSERT INTO budget_state (scope_kind, scope_id, hold_json, hold_generation, usage_json, evaluated_at, version)
           VALUES ($kind, $id, NULL, 0, NULL, $now, 1)
           ON CONFLICT (scope_kind, scope_id) DO UPDATE SET version = budget_state.version + 1`,
-        args: { $kind: change.scope.kind, $id: change.scope.id, $now: change.now },
+        args: {
+          $kind: change.scope.kind,
+          $id: change.scope.id,
+          $now: change.now,
+        },
       },
     ]);
   } catch (error) {
@@ -205,7 +266,11 @@ export async function recordBudgetEvaluations(
 ): Promise<void> {
   const statements: BatchStatement[] = [leaseGuard(lease)];
   if (evaluations.length > 1 && !hasDuplicateScopes(evaluations)) {
-    for (let offset = 0; offset < evaluations.length; offset += maxEvaluationChunk) {
+    for (
+      let offset = 0;
+      offset < evaluations.length;
+      offset += maxEvaluationChunk
+    ) {
       const chunk = evaluations.slice(offset, offset + maxEvaluationChunk);
       const guardChecks: string[] = [];
       const guardArgs: Record<string, unknown> = {};
@@ -222,7 +287,9 @@ export async function recordBudgetEvaluations(
         const h = `$h${i}`;
         const g = `$g${i}`;
         const u = `$u${i}`;
-        guardChecks.push(`coalesce((SELECT version FROM budget_state WHERE scope_kind = ${k} AND scope_id = ${id}), 0) = ${v}`);
+        guardChecks.push(
+          `coalesce((SELECT version FROM budget_state WHERE scope_kind = ${k} AND scope_id = ${id}), 0) = ${v}`,
+        );
         guardArgs[k] = evaluation.scope.kind;
         guardArgs[id] = evaluation.scope.id;
         guardArgs[v] = evaluation.expectedVersion;
@@ -232,17 +299,24 @@ export async function recordBudgetEvaluations(
         stateArgs[id] = evaluation.scope.id;
         stateArgs[h] = evaluation.hold ? JSON.stringify(evaluation.hold) : null;
         stateArgs[g] = evaluation.holdGeneration;
-        stateArgs[u] = evaluation.usage ? JSON.stringify(evaluation.usage) : null;
+        stateArgs[u] = evaluation.usage
+          ? JSON.stringify(evaluation.usage)
+          : null;
 
         if (evaluation.latched && evaluation.hold) {
           const e = eventValues.length;
           const ek = `$k${e}`;
           const ei = `$i${e}`;
           const ed = `$d${e}`;
-          eventValues.push(`(${ek}, ${ei}, $now, 'system', 'control-loop', 'hold-latched', ${ed})`);
+          eventValues.push(
+            `(${ek}, ${ei}, $now, 'system', 'control-loop', 'hold-latched', ${ed})`,
+          );
           eventArgs[ek] = evaluation.scope.kind;
           eventArgs[ei] = evaluation.scope.id;
-          eventArgs[ed] = JSON.stringify({ ...evaluation.hold, holdGeneration: evaluation.holdGeneration });
+          eventArgs[ed] = JSON.stringify({
+            ...evaluation.hold,
+            holdGeneration: evaluation.holdGeneration,
+          });
         }
       }
 
@@ -272,8 +346,11 @@ export async function recordBudgetEvaluations(
   for (const evaluation of evaluations) {
     const args = { $kind: evaluation.scope.kind, $id: evaluation.scope.id };
     statements.push(
-      guard("budget-version", `coalesce((SELECT version FROM budget_state WHERE scope_kind = $kind AND scope_id = $id), 0) = $version`,
-        { ...args, $version: evaluation.expectedVersion }),
+      guard(
+        "budget-version",
+        `coalesce((SELECT version FROM budget_state WHERE scope_kind = $kind AND scope_id = $id), 0) = $version`,
+        { ...args, $version: evaluation.expectedVersion },
+      ),
       {
         sql: `INSERT INTO budget_state (scope_kind, scope_id, hold_json, hold_generation, usage_json, evaluated_at, version)
           VALUES ($kind, $id, $hold, $generation, $usage, $now, 1)
@@ -281,8 +358,11 @@ export async function recordBudgetEvaluations(
             hold_generation = excluded.hold_generation, usage_json = excluded.usage_json,
             evaluated_at = excluded.evaluated_at, version = budget_state.version + 1`,
         args: {
-          ...args, $hold: evaluation.hold ? JSON.stringify(evaluation.hold) : null, $generation: evaluation.holdGeneration,
-          $usage: evaluation.usage ? JSON.stringify(evaluation.usage) : null, $now: now,
+          ...args,
+          $hold: evaluation.hold ? JSON.stringify(evaluation.hold) : null,
+          $generation: evaluation.holdGeneration,
+          $usage: evaluation.usage ? JSON.stringify(evaluation.usage) : null,
+          $now: now,
         },
       },
     );
@@ -290,7 +370,14 @@ export async function recordBudgetEvaluations(
       statements.push({
         sql: `INSERT INTO budget_events (scope_kind, scope_id, occurred_at, actor_type, actor_id, kind, detail_json)
           VALUES ($kind, $id, $now, 'system', 'control-loop', 'hold-latched', $detail)`,
-        args: { ...args, $now: now, $detail: JSON.stringify({ ...evaluation.hold, holdGeneration: evaluation.holdGeneration }) },
+        args: {
+          ...args,
+          $now: now,
+          $detail: JSON.stringify({
+            ...evaluation.hold,
+            holdGeneration: evaluation.holdGeneration,
+          }),
+        },
       });
     }
   }
@@ -317,10 +404,18 @@ export async function clearBudgetHold(
   const args = { $kind: release.scope.kind, $id: release.scope.id };
   try {
     await store.runBatch([
-      guard("budget-release", `EXISTS (SELECT 1 FROM budget_state WHERE scope_kind = $kind AND scope_id = $id
+      guard(
+        "budget-release",
+        `EXISTS (SELECT 1 FROM budget_state WHERE scope_kind = $kind AND scope_id = $id
           AND version = $version AND hold_generation = $generation AND hold_json IS NOT NULL)
         AND coalesce((SELECT max(revision) FROM budget_policy WHERE scope_kind = $kind AND scope_id = $id), 0) = $revision`,
-      { ...args, $version: release.expectedVersion, $generation: release.expectedHoldGeneration, $revision: release.expectedPolicyRevision }),
+        {
+          ...args,
+          $version: release.expectedVersion,
+          $generation: release.expectedHoldGeneration,
+          $revision: release.expectedPolicyRevision,
+        },
+      ),
       {
         sql: "UPDATE budget_state SET hold_json = NULL, version = version + 1 WHERE scope_kind = $kind AND scope_id = $id",
         args,
@@ -328,7 +423,12 @@ export async function clearBudgetHold(
       {
         sql: `INSERT INTO budget_events (scope_kind, scope_id, occurred_at, actor_type, actor_id, kind, detail_json)
           VALUES ($kind, $id, $now, 'github', $actor, 'hold-released', $detail)`,
-        args: { ...args, $now: release.now, $actor: release.actorId, $detail: JSON.stringify(release.detail) },
+        args: {
+          ...args,
+          $now: release.now,
+          $actor: release.actorId,
+          $detail: JSON.stringify(release.detail),
+        },
       },
     ]);
   } catch (error) {
@@ -345,16 +445,24 @@ const maxIndexedEventScopes = 32;
 
 function parseBudgetEvent(row: BatchRow) {
   return {
-    at: Number(row.at), actor: `${String(row.actorType)}:${String(row.actorId)}`, kind: String(row.kind),
+    at: Number(row.at),
+    actor: `${String(row.actorType)}:${String(row.actorId)}`,
+    kind: String(row.kind),
     detail: JSON.parse(String(row.detail)) as unknown,
   };
 }
 
-export async function readBudgetEvents(store: BatchRunner, scope: BudgetScopeKey, limit = 20) {
-  const [rows] = await store.runBatch([{
-    sql: scopeEventsSql,
-    args: { $kind: scope.kind, $id: scope.id, $limit: limit },
-  }]);
+export async function readBudgetEvents(
+  store: BatchRunner,
+  scope: BudgetScopeKey,
+  limit = 20,
+) {
+  const [rows] = await store.runBatch([
+    {
+      sql: scopeEventsSql,
+      args: { $kind: scope.kind, $id: scope.id, $limit: limit },
+    },
+  ]);
   return rows!.map(parseBudgetEvent);
 }
 
@@ -363,8 +471,16 @@ export async function readBudgetEventsForScopes(
   store: BatchRunner,
   scopes: readonly BudgetScopeKey[],
   limit = 20,
-): Promise<Map<string, Array<{ at: number; actor: string; kind: string; detail: unknown }>>> {
-  const result = new Map<string, Array<{ at: number; actor: string; kind: string; detail: unknown }>>();
+): Promise<
+  Map<
+    string,
+    Array<{ at: number; actor: string; kind: string; detail: unknown }>
+  >
+> {
+  const result = new Map<
+    string,
+    Array<{ at: number; actor: string; kind: string; detail: unknown }>
+  >();
   if (!scopes.length) return result;
   const unique: Array<{ key: string; scope: BudgetScopeKey }> = [];
   for (const scope of scopes) {
@@ -375,26 +491,34 @@ export async function readBudgetEventsForScopes(
     }
   }
   if (unique.length <= maxIndexedEventScopes) {
-    const batches = await store.runBatch(unique.map(({ scope }) => ({
-      sql: scopeEventsSql,
-      args: { $kind: scope.kind, $id: scope.id, $limit: limit },
-    })));
+    const batches = await store.runBatch(
+      unique.map(({ scope }) => ({
+        sql: scopeEventsSql,
+        args: { $kind: scope.kind, $id: scope.id, $limit: limit },
+      })),
+    );
     for (let i = 0; i < unique.length; i++) {
       result.set(unique[i]!.key, batches[i]!.map(parseBudgetEvent));
     }
     return result;
   }
   const includeFleet = unique.some(({ scope }) => scope.kind === "fleet");
-  const poolIds = unique.filter(({ scope }) => scope.kind === "pool").map(({ scope }) => scope.id);
+  const poolIds = unique
+    .filter(({ scope }) => scope.kind === "pool")
+    .map(({ scope }) => scope.id);
   const predicates: string[] = [];
   const args: Record<string, unknown> = { $limit: limit };
-  if (includeFleet) predicates.push("(scope_kind = 'fleet' AND scope_id = '*')");
+  if (includeFleet)
+    predicates.push("(scope_kind = 'fleet' AND scope_id = '*')");
   if (poolIds.length > 0) {
-    predicates.push("(scope_kind = 'pool' AND scope_id IN (SELECT value FROM json_each($pools)))");
+    predicates.push(
+      "(scope_kind = 'pool' AND scope_id IN (SELECT value FROM json_each($pools)))",
+    );
     args.$pools = JSON.stringify(poolIds);
   }
-  const [rows] = await store.runBatch([{
-    sql: `WITH ranked AS (
+  const [rows] = await store.runBatch([
+    {
+      sql: `WITH ranked AS (
       SELECT scope_kind AS scopeKind, scope_id AS scopeId, occurred_at AS at,
         actor_type AS actorType, actor_id AS actorId, kind, detail_json AS detail,
         row_number() OVER (PARTITION BY scope_kind, scope_id ORDER BY occurred_at DESC, rowid DESC) AS rn
@@ -403,8 +527,9 @@ export async function readBudgetEventsForScopes(
     )
     SELECT scopeKind, scopeId, at, actorType, actorId, kind, detail
     FROM ranked WHERE rn <= $limit ORDER BY scopeKind, scopeId, rn`,
-    args,
-  }]);
+      args,
+    },
+  ]);
   for (const row of rows!) {
     const key = `${String(row.scopeKind)}:${String(row.scopeId)}`;
     result.get(key)?.push(parseBudgetEvent(row));

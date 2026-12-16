@@ -21,14 +21,24 @@ export function createStreamRoute(options: {
   const lifetimeMs = options.lifetimeMs ?? 5 * 60_000;
   return async function handle(request: Request): Promise<Response> {
     if (request.method !== "GET") {
-      return Response.json({ error: "method-not-allowed" }, { status: 405, headers: { "Cache-Control": "private, no-store" } });
+      return Response.json(
+        { error: "method-not-allowed" },
+        { status: 405, headers: { "Cache-Control": "private, no-store" } },
+      );
     }
     const url = new URL(request.url);
     const dedupe = url.searchParams.get("dedupe") === "1";
-    const skipInitial = url.searchParams.get("skipInitial") === "1" && Boolean(options.authorize);
+    const skipInitial =
+      url.searchParams.get("skipInitial") === "1" && Boolean(options.authorize);
     const period = url.searchParams.get("period");
-    const fleetPath = period ? `/v1/fleet?period=${encodeURIComponent(period)}` : "/v1/fleet";
-    const routed = (path: string) => new Request(new URL(path, request.url), { headers: request.headers, signal: request.signal });
+    const fleetPath = period
+      ? `/v1/fleet?period=${encodeURIComponent(period)}`
+      : "/v1/fleet";
+    const routed = (path: string) =>
+      new Request(new URL(path, request.url), {
+        headers: request.headers,
+        signal: request.signal,
+      });
     const snapshot = () => options.fleet(routed(fleetPath));
 
     let first: Response | null = null;
@@ -67,7 +77,9 @@ export function createStreamRoute(options: {
         const send = (event: string, data: string) => {
           if (closed) return;
           try {
-            controller.enqueue(encoder.encode(`event: ${event}\ndata: ${data}\n\n`));
+            controller.enqueue(
+              encoder.encode(`event: ${event}\ndata: ${data}\n\n`),
+            );
           } catch {
             stop();
           }
@@ -81,7 +93,9 @@ export function createStreamRoute(options: {
             // Already closed.
           }
         };
-        const activityUnavailable = (detail: Record<string, string | number>) => {
+        const activityUnavailable = (
+          detail: Record<string, string | number>,
+        ) => {
           if (closed) return;
           options.log?.("activity-stream-unavailable", detail);
           send("activity-unavailable", "{}");
@@ -142,10 +156,17 @@ export function createStreamRoute(options: {
           fetching = true;
           try {
             const response = await snapshot().catch(() => null);
-            const body = response?.ok ? await response.text().catch(() => null) : null;
+            const body = response?.ok
+              ? await response.text().catch(() => null)
+              : null;
             if (body === null) {
               // The session ended or the fleet is unavailable: stop and let the client decide.
-              send("end", JSON.stringify({ status: response?.ok ? 503 : response?.status ?? 503 }));
+              send(
+                "end",
+                JSON.stringify({
+                  status: response?.ok ? 503 : (response?.status ?? 503),
+                }),
+              );
               close();
               return;
             }
@@ -199,7 +220,11 @@ export function createStreamRoute(options: {
       },
     });
     return new Response(stream, {
-      headers: { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "private, no-store", "X-Accel-Buffering": "no" },
+      headers: {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "private, no-store",
+        "X-Accel-Buffering": "no",
+      },
     });
   };
 }

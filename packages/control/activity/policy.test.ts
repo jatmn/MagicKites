@@ -31,16 +31,25 @@ function sample(
   jobIds: string[] = [],
   complete = true,
 ) {
-  return observePool(previous, {
-    observedAt,
-    complete,
-    activeJobIds: jobIds,
-    hiddenActiveJob: false,
-    latestFinish,
-  }, 2 * minute);
+  return observePool(
+    previous,
+    {
+      observedAt,
+      complete,
+      activeJobIds: jobIds,
+      hiddenActiveJob: false,
+      latestFinish,
+    },
+    2 * minute,
+  );
 }
 
-function demand(activity: PoolActivity | null, now: number, managedCount: number, opening = false) {
+function demand(
+  activity: PoolActivity | null,
+  now: number,
+  managedCount: number,
+  opening = false,
+) {
   return poolDemand({
     policy,
     availability: { open: true, source: "schedule", target: 2 },
@@ -78,14 +87,19 @@ test("allows a zero shutdown delay and disables refresh in Fixed mode", () => {
     runnerRefreshMinutes: null,
   };
   expect(parseScalingPolicy(fixed, 6)).toEqual(fixed);
-  expect(() => parseScalingPolicy({ ...fixed, idleMin: 1 }, 6)).toThrow(PolicyFieldError);
+  expect(() => parseScalingPolicy({ ...fixed, idleMin: 1 }, 6)).toThrow(
+    PolicyFieldError,
+  );
 });
 
 test("expands from two to five, then returns to two after the full idle hour", () => {
   const initial = sample(null, time("09:00"));
   expect(demand(initial, time("09:00"), 2, true).count).toBe(2);
   let current = sample(initial, time("09:05"), null, ["job-1"]);
-  expect(demand(current, time("09:05"), 2)).toMatchObject({ reason: "busy", count: 5 });
+  expect(demand(current, time("09:05"), 2)).toMatchObject({
+    reason: "busy",
+    count: 5,
+  });
   for (let at = time("09:06"); at < time("09:30"); at += minute) {
     const next = sample(current, at, null, ["job-1"]);
     expect(next.generation).toBe(current.generation);
@@ -97,11 +111,19 @@ test("expands from two to five, then returns to two after the full idle hour", (
     current = sample(current, at, latestFinish);
   }
   expect(demand(current, time("10:29"), 5)).toEqual({
-    count: 5, reason: "cooldown", nextAt: time("10:30"),
+    count: 5,
+    reason: "cooldown",
+    nextAt: time("10:30"),
   });
   current = sample(current, time("10:30"), latestFinish);
-  expect(demand(current, time("10:30"), 5)).toMatchObject({ count: 2, reason: "warm" });
-  expect(demand(null, time("15:00"), 5, true)).toMatchObject({ count: 2, reason: "warm" });
+  expect(demand(current, time("10:30"), 5)).toMatchObject({
+    count: 2,
+    reason: "warm",
+  });
+  expect(demand(null, time("15:00"), 5, true)).toMatchObject({
+    count: 2,
+    reason: "warm",
+  });
 });
 
 test("a new job arriving at the timer boundary invalidates the due reduction", () => {
@@ -115,15 +137,34 @@ test("a new job arriving at the timer boundary invalidates the due reduction", (
   current = sample(current, time("10:30"), time("09:30"), ["job-2"]);
   expect(current.generation).toBeGreaterThan(generationAtDecision);
   expect(current.idleSince).toBeNull();
-  expect(demand(current, time("10:30"), 5)).toMatchObject({ count: 5, reason: "busy" });
-  expect(shutdownQuietDeadline(current, policy, time("10:25"), time("10:30"), 2 * minute)).toBeNull();
+  expect(demand(current, time("10:30"), 5)).toMatchObject({
+    count: 5,
+    reason: "busy",
+  });
+  expect(
+    shutdownQuietDeadline(
+      current,
+      policy,
+      time("10:25"),
+      time("10:30"),
+      2 * minute,
+    ),
+  ).toBeNull();
 
   for (let at = time("10:31"); at < time("10:34"); at += minute) {
     current = sample(current, at, time("09:30"), ["job-2"]);
   }
   current = sample(current, time("10:34"), time("10:34"));
   expect(demand(current, time("10:34"), 5).nextAt).toBe(time("11:34"));
-  expect(shutdownQuietDeadline(current, policy, time("10:25"), time("10:34"), 2 * minute)).toBe(time("10:44"));
+  expect(
+    shutdownQuietDeadline(
+      current,
+      policy,
+      time("10:25"),
+      time("10:34"),
+      2 * minute,
+    ),
+  ).toBe(time("10:44"));
 });
 
 test("a completion between polls advances activity without an observed running job", () => {
@@ -147,20 +188,38 @@ test("a distinct job with the same finish time restarts both idle timers once", 
     latestFinishJobIds: ["job-a"],
   };
   const initial = observePool(null, observation, 2 * minute);
-  const previous = observePool(initial, { ...observation, observedAt }, 2 * minute);
-  const current = observePool(previous, {
-    ...observation, observedAt, latestFinishJobIds: ["job-b"],
-  }, 2 * minute);
+  const previous = observePool(
+    initial,
+    { ...observation, observedAt },
+    2 * minute,
+  );
+  const current = observePool(
+    previous,
+    {
+      ...observation,
+      observedAt,
+      latestFinishJobIds: ["job-b"],
+    },
+    2 * minute,
+  );
 
   expect(current.generation).toBe(previous.generation + 1);
   expect(demand(current, observedAt, 5).nextAt).toBe(observedAt + 60 * minute);
-  expect(shutdownQuietDeadline(current, policy, finish, observedAt, 2 * minute)).toBe(observedAt + 10 * minute);
+  expect(
+    shutdownQuietDeadline(current, policy, finish, observedAt, 2 * minute),
+  ).toBe(observedAt + 10 * minute);
 
   const restored: PoolActivity = JSON.parse(JSON.stringify(current));
   const noIdentities = sample(restored, time("10:01"), finish);
-  const repeated = observePool(noIdentities, {
-    ...observation, observedAt: time("10:02"), latestFinishJobIds: ["job-b", "job-a", "job-a"],
-  }, 2 * minute);
+  const repeated = observePool(
+    noIdentities,
+    {
+      ...observation,
+      observedAt: time("10:02"),
+      latestFinishJobIds: ["job-b", "job-a", "job-a"],
+    },
+    2 * minute,
+  );
   expect(repeated.generation).toBe(current.generation);
   expect(repeated.idleSince).toBe(observedAt);
 });
@@ -169,7 +228,15 @@ test("a partial completion history cannot start either idle timer early", () => 
   const busy = sample(null, time("10:00"), null, ["job-a", "job-b"]);
   const idle = sample(busy, time("10:02"), time("10:00") + 30_000);
   expect(demand(idle, time("10:02"), 5).nextAt).toBe(time("11:02"));
-  expect(shutdownQuietDeadline(idle, policy, time("10:00"), time("10:02"), 2 * minute)).toBe(time("10:12"));
+  expect(
+    shutdownQuietDeadline(
+      idle,
+      policy,
+      time("10:00"),
+      time("10:02"),
+      2 * minute,
+    ),
+  ).toBe(time("10:12"));
 
   const later = sample(idle, time("10:03"), time("10:01"));
   expect(later.idleSince).toBe(time("10:02"));
@@ -178,8 +245,16 @@ test("a partial completion history cannot start either idle timer early", () => 
 test("incomplete activity can request growth and holds already committed capacity", () => {
   const now = time("10:00");
   const active = sample(null, now, null, ["job"], false);
-  expect(demand(active, now, 2)).toEqual({ count: 5, reason: "busy", nextAt: null });
-  expect(demand(active, now, 8)).toEqual({ count: 8, reason: "busy", nextAt: null });
+  expect(demand(active, now, 2)).toEqual({
+    count: 5,
+    reason: "busy",
+    nextAt: null,
+  });
+  expect(demand(active, now, 8)).toEqual({
+    count: 8,
+    reason: "busy",
+    nextAt: null,
+  });
 });
 
 test("same-time observations can establish idleness after a job or incomplete poll", () => {
@@ -188,42 +263,75 @@ test("same-time observations can establish idleness after a job or incomplete po
   const unknown = sample(null, now, null, [], false);
   for (const previous of [busy, unknown]) {
     const idle = sample(previous, now);
-    expect(idle).toMatchObject({ state: "idle", complete: true, idleSince: now });
+    expect(idle).toMatchObject({
+      state: "idle",
+      complete: true,
+      idleSince: now,
+    });
     expect(sample(idle, now)).toBe(idle);
   }
 });
 
-test.each([
-  { state: "unknown" as const },
-  { complete: false },
-])("restored idle timestamp requires verified idle evidence (%j)", (change) => {
-  const now = time("10:00");
-  const activity = { ...sample(null, now), idleSince: time("08:00"), ...change };
-  expect(shutdownQuietDeadline(activity, policy, time("09:00"), now, 2 * minute)).toBeNull();
-  expect(demand(activity, now, 5)).toEqual({ count: 5, reason: "unknown", nextAt: null });
-});
+test.each([{ state: "unknown" as const }, { complete: false }])(
+  "restored idle timestamp requires verified idle evidence (%j)",
+  (change) => {
+    const now = time("10:00");
+    const activity = {
+      ...sample(null, now),
+      idleSince: time("08:00"),
+      ...change,
+    };
+    expect(
+      shutdownQuietDeadline(activity, policy, time("09:00"), now, 2 * minute),
+    ).toBeNull();
+    expect(demand(activity, now, 5)).toEqual({
+      count: 5,
+      reason: "unknown",
+      nextAt: null,
+    });
+  },
+);
 
 test("a missing observation or long gap requires a fresh quiet interval", () => {
   const previous = sample(null, time("10:00"), time("09:30"));
   const missing = sample(previous, time("10:01"), null, [], false);
   expect(missing.generation).toBeGreaterThan(previous.generation);
-  expect(demand(missing, time("10:01"), 5)).toEqual({ count: 5, reason: "unknown", nextAt: null });
+  expect(demand(missing, time("10:01"), 5)).toEqual({
+    count: 5,
+    reason: "unknown",
+    nextAt: null,
+  });
   const recovered = sample(missing, time("10:02"), time("09:30"));
   expect(demand(recovered, time("10:02"), 5).nextAt).toBe(time("11:02"));
   const afterGap = sample(recovered, time("10:10"), time("09:30"));
   expect(demand(afterGap, time("10:10"), 5).nextAt).toBe(time("11:10"));
-  expect(shutdownQuietDeadline(afterGap, policy, time("10:12"), time("10:13"), 2 * minute)).toBeNull();
+  expect(
+    shutdownQuietDeadline(
+      afterGap,
+      policy,
+      time("10:12"),
+      time("10:13"),
+      2 * minute,
+    ),
+  ).toBeNull();
 });
 
 test("a known but restricted active job prevents cooldown", () => {
-  const activity = observePool(null, {
-    observedAt: time("10:00"),
-    complete: true,
-    activeJobIds: [],
-    hiddenActiveJob: true,
-    latestFinish: null,
-  }, 2 * minute);
-  expect(demand(activity, time("10:00"), 2)).toMatchObject({ count: 5, reason: "busy" });
+  const activity = observePool(
+    null,
+    {
+      observedAt: time("10:00"),
+      complete: true,
+      activeJobIds: [],
+      hiddenActiveJob: true,
+      latestFinish: null,
+    },
+    2 * minute,
+  );
+  expect(demand(activity, time("10:00"), 2)).toMatchObject({
+    count: 5,
+    reason: "busy",
+  });
 });
 
 test("shutdown hold, schedule closure and pinned override precede activity", () => {
@@ -239,8 +347,12 @@ test("shutdown hold, schedule closure and pinned override precede activity", () 
   };
   const manual = { open: true, source: "override", target: 3 } as const;
   expect(poolDemand({ ...base, availability: manual }).count).toBe(3);
-  expect(poolDemand({ ...base, availability: manual, shutdownHold: true }).reason).toBe("shutdown-hold");
-  expect(poolDemand({ ...base, availability: { open: false } }).reason).toBe("closed");
+  expect(
+    poolDemand({ ...base, availability: manual, shutdownHold: true }).reason,
+  ).toBe("shutdown-hold");
+  expect(poolDemand({ ...base, availability: { open: false } }).reason).toBe(
+    "closed",
+  );
 });
 
 test("clamps growth and reductions against pool, fleet, account and budget limits", () => {

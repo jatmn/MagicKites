@@ -1,10 +1,17 @@
 import type { WorkOrders } from "./work-orders.ts";
 import { RateLimiter } from "./app.ts";
 import { providerErrorKind } from "../../../packages/providers/http.ts";
-import { authenticateRunner, rotateRunnerCredential } from "../../../packages/control/store/runner-credentials.ts";
+import {
+  authenticateRunner,
+  rotateRunnerCredential,
+} from "../../../packages/control/store/runner-credentials.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
 import {
-  findTelemetryRunner, podInApp, recordJobResources, type JobResources, type TelemetryRunner,
+  findTelemetryRunner,
+  podInApp,
+  recordJobResources,
+  type JobResources,
+  type TelemetryRunner,
 } from "../../../packages/control/store/telemetry.ts";
 
 /** A report may be at most this big. */
@@ -22,14 +29,19 @@ const lookupBurst = 100;
 
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
 const podPattern = /^[A-Za-z0-9._-]{1,128}$/;
-const jobPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const jobPattern =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const executablePattern = /^[A-Za-z0-9._+-]{1,32}$/;
 const textDecoder = new TextDecoder();
 
 /** How the runner enforces configured CPU/memory limits. */
 export type LimitEnforcement = "cgroup-v2" | "supervisor" | "none";
 
-const validLimitEnforcement = new Set<string>(["cgroup-v2", "supervisor", "none"]);
+const validLimitEnforcement = new Set<string>([
+  "cgroup-v2",
+  "supervisor",
+  "none",
+]);
 
 /** What a runner reported about its pod. Every value is the runner's own claim. */
 export interface ReportedDetail {
@@ -44,7 +56,11 @@ export interface ReportedDetail {
   cleanupOutcome?: "ok" | "failed" | null;
   postCleanupBytes?: number | null;
   ephemeralUsedBytes?: number | null;
-  job: { id: string; peakMemoryBytes: number | null; cpuSeconds: number | null } | null;
+  job: {
+    id: string;
+    peakMemoryBytes: number | null;
+    cpuSeconds: number | null;
+  } | null;
 }
 
 /**
@@ -71,14 +87,20 @@ export class TelemetryStore {
 
   remember(hash: string, runner: TelemetryRunner): void {
     const now = this.now();
-    if (this.#known.size > 10_000) for (const [key, entry] of this.#known) if (now - entry.at > knownMs) this.#known.delete(key);
+    if (this.#known.size > 10_000)
+      for (const [key, entry] of this.#known)
+        if (now - entry.at > knownMs) this.#known.delete(key);
     this.#known.set(hash, { runner, at: now });
   }
 
   /** Take one database lookup for a token not remembered; false while too many are being made. */
   lookup(): boolean {
     const now = this.now();
-    const tokens = Math.min(lookupBurst, this.#lookups.tokens + (now - this.#lookups.at) / 1000 * lookupsPerSecond);
+    const tokens = Math.min(
+      lookupBurst,
+      this.#lookups.tokens +
+        ((now - this.#lookups.at) / 1000) * lookupsPerSecond,
+    );
     this.#lookups = { tokens: tokens >= 1 ? tokens - 1 : tokens, at: now };
     return tokens >= 1;
   }
@@ -97,7 +119,9 @@ export class TelemetryStore {
   record(podId: string, detail: ReportedDetail): void {
     // Pods that stopped reporting are dropped as new ones arrive, so the map stays small.
     if (this.#latest.size > 1_000) {
-      for (const [id, entry] of this.#latest) if (detail.receivedAt - entry.receivedAt > freshMs) this.#latest.delete(id);
+      for (const [id, entry] of this.#latest)
+        if (detail.receivedAt - entry.receivedAt > freshMs)
+          this.#latest.delete(id);
     }
     this.#latest.set(podId, detail);
   }
@@ -106,7 +130,10 @@ export class TelemetryStore {
   allow(runnerId: string): boolean {
     const now = this.now();
     const bucket = this.#buckets.get(runnerId) ?? { tokens: burst, at: now };
-    const tokens = Math.min(burst, bucket.tokens + (now - bucket.at) / refillMs);
+    const tokens = Math.min(
+      burst,
+      bucket.tokens + (now - bucket.at) / refillMs,
+    );
     if (tokens < 1) {
       this.#buckets.set(runnerId, { tokens, at: now });
       return false;
@@ -114,28 +141,38 @@ export class TelemetryStore {
     this.#buckets.set(runnerId, { tokens: tokens - 1, at: now });
     // Forget runners that went quiet, so the map stays small.
     if (this.#buckets.size > 10_000) {
-      for (const [id, entry] of this.#buckets) if (now - entry.at > 10 * refillMs * burst) this.#buckets.delete(id);
+      for (const [id, entry] of this.#buckets)
+        if (now - entry.at > 10 * refillMs * burst) this.#buckets.delete(id);
     }
     return true;
   }
 }
 
 class Refused extends Error {
-  constructor(readonly status: number, readonly code: string) {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+  ) {
     super(code);
   }
 }
 
 function count(value: unknown, field: string): number | null {
   if (value === undefined || value === null) return null;
-  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > Number.MAX_SAFE_INTEGER) {
+  if (
+    typeof value !== "number" ||
+    !Number.isFinite(value) ||
+    value < 0 ||
+    value > Number.MAX_SAFE_INTEGER
+  ) {
     throw new Refused(400, `invalid-${field}`);
   }
   return value;
 }
 
 function object(value: unknown, field: string): Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Refused(400, `invalid-${field}`);
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    throw new Refused(400, `invalid-${field}`);
   return value as Record<string, unknown>;
 }
 
@@ -156,7 +193,9 @@ async function readBody(request: Request): Promise<string> {
     }
     chunks.push(value);
   }
-  return textDecoder.decode(chunks.length === 1 ? chunks[0] : Buffer.concat(chunks));
+  return textDecoder.decode(
+    chunks.length === 1 ? chunks[0] : Buffer.concat(chunks),
+  );
 }
 
 /**
@@ -195,14 +234,22 @@ export function createTelemetryRoute(options: {
   const established = new Set<string>();
   function remember(key: string) {
     established.delete(key);
-    if (established.size >= 10_000) established.delete(established.values().next().value!);
+    if (established.size >= 10_000)
+      established.delete(established.values().next().value!);
     established.add(key);
   }
-  const digest = (token: string) => new Bun.CryptoHasher("sha256").update(token).digest();
+  const digest = (token: string) =>
+    new Bun.CryptoHasher("sha256").update(token).digest();
   const limited = (wait: number) =>
-    Response.json({ error: "rate-limited" }, { status: 429, headers: { "Retry-After": String(wait) } });
+    Response.json(
+      { error: "rate-limited" },
+      { status: 429, headers: { "Retry-After": String(wait) } },
+    );
   // Share in-flight reads and keep successful lists for a minute. An unavailable list is not evidence of absence.
-  const live = new Map<string, { at: number; pods: Promise<readonly string[]> }>();
+  const live = new Map<
+    string,
+    { at: number; pods: Promise<readonly string[]> }
+  >();
   // Once a pod is verified to belong to an app, that pairing is immutable; cache it to skip DB lookups on 10s reports.
   const verifiedPods = new Map<string, number>();
   const verifiedPodTtlMs = 10 * 60_000;
@@ -210,28 +257,49 @@ export function createTelemetryRoute(options: {
     const time = now();
     const cached = live.get(appId);
     if (cached && time - cached.at < 60_000) return cached.pods;
-    if (live.size > 1_000) for (const [key, entry] of live) if (time - entry.at >= 60_000) live.delete(key);
-    const pods = Promise.resolve().then(() => options.livePods?.(appId) ?? []).catch((error: unknown) => {
-      if (live.get(appId)?.pods === pods) live.delete(appId);
-      options.log?.("telemetry-live-pods-error", { app: appId, error: providerErrorKind(error) });
-      throw new Refused(503, "live-pods-unavailable");
-    });
+    if (live.size > 1_000)
+      for (const [key, entry] of live)
+        if (time - entry.at >= 60_000) live.delete(key);
+    const pods = Promise.resolve()
+      .then(() => options.livePods?.(appId) ?? [])
+      .catch((error: unknown) => {
+        if (live.get(appId)?.pods === pods) live.delete(appId);
+        options.log?.("telemetry-live-pods-error", {
+          app: appId,
+          error: providerErrorKind(error),
+        });
+        throw new Refused(503, "live-pods-unavailable");
+      });
     live.set(appId, { at: time, pods });
     return pods;
   };
-  return async function handle(request: Request, peer: string): Promise<Response> {
+  return async function handle(
+    request: Request,
+    peer: string,
+  ): Promise<Response> {
     try {
-      if (request.method !== "POST") throw new Refused(405, "method-not-allowed");
+      if (request.method !== "POST")
+        throw new Refused(405, "method-not-allowed");
       // A browser's cookies never authenticate a report.
-      if (request.headers.has("Cookie")) throw new Refused(400, "cookies-not-accepted");
+      if (request.headers.has("Cookie"))
+        throw new Refused(400, "cookies-not-accepted");
       const authorization = request.headers.get("Authorization") ?? "";
-      const token = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
+      const token = authorization.startsWith("Bearer ")
+        ? authorization.slice(7)
+        : "";
       if (!tokenPattern.test(token)) throw new Refused(401, "invalid-token");
       const path = new URL(request.url).pathname;
       const claim = path === "/v1/runner/claim";
       const work = claim || path === "/v1/runner/report";
       const renew = path === "/v1/runner/renew";
-      if (!renew && !request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json")) throw new Refused(415, "json-required");
+      if (
+        !renew &&
+        !request.headers
+          .get("Content-Type")
+          ?.toLowerCase()
+          .startsWith("application/json")
+      )
+        throw new Refused(415, "json-required");
       const text = renew ? "" : await readBody(request);
       const hash = new Uint8Array(digest(token));
       const proof = {
@@ -240,12 +308,16 @@ export function createTelemetryRoute(options: {
         hash,
       };
       const key = Buffer.from(hash).toString("hex");
-      const identity = (hex: string) => `${proof.runnerId}:${proof.appId}:${hex}`;
+      const identity = (hex: string) =>
+        `${proof.runnerId}:${proof.appId}:${hex}`;
       let runner: TelemetryRunner | null;
       if (path.startsWith("/v1/runner/")) {
-        if (!podPattern.test(proof.runnerId) || !podPattern.test(proof.appId)) throw new Refused(401, "invalid-token");
+        if (!podPattern.test(proof.runnerId) || !podPattern.test(proof.appId))
+          throw new Refused(401, "invalid-token");
         const hint = identity(key);
-        const refund = established.has(hint) ? undefined : failures.reserve(peer);
+        const refund = established.has(hint)
+          ? undefined
+          : failures.reserve(peer);
         if (typeof refund === "number") return limited(refund);
         const limiter = work ? workProofs : proofs;
         const wait = limiter.blockedFor(key);
@@ -254,15 +326,28 @@ export function createTelemetryRoute(options: {
           return limited(wait);
         }
         limiter.hit(key);
-        const verified = await authenticateRunner(options.store, proof, work
-          ? claim ? "work-order:claim" : "work-order:report" : "telemetry:write");
+        const verified = await authenticateRunner(
+          options.store,
+          proof,
+          work
+            ? claim
+              ? "work-order:claim"
+              : "work-order:report"
+            : "telemetry:write",
+        );
         runner = verified;
         if (runner) {
           refund?.();
           remember(hint);
           if (work && verified) {
-            if (!options.workOrders) throw new Refused(503, "orders-unavailable");
-            return await options.workOrders(proof, verified, claim, parseBody(text));
+            if (!options.workOrders)
+              throw new Refused(503, "orders-unavailable");
+            return await options.workOrders(
+              proof,
+              verified,
+              claim,
+              parseBody(text),
+            );
           }
         } else {
           established.delete(hint);
@@ -271,7 +356,10 @@ export function createTelemetryRoute(options: {
         runner = options.telemetry.known(key);
         if (!runner) {
           if (!options.telemetry.lookup()) {
-            return Response.json({ error: "rate-limited" }, { status: 429, headers: { "Retry-After": "5" } });
+            return Response.json(
+              { error: "rate-limited" },
+              { status: 429, headers: { "Retry-After": "5" } },
+            );
           }
           runner = await findTelemetryRunner(options.store, hash);
           if (runner) options.telemetry.remember(key, runner);
@@ -279,7 +367,10 @@ export function createTelemetryRoute(options: {
       }
       if (!runner || !runner.appId) throw new Refused(401, "invalid-token");
       if (!options.telemetry.allow(runner.runnerId)) {
-        return Response.json({ error: "rate-limited" }, { status: 429, headers: { "Retry-After": "5" } });
+        return Response.json(
+          { error: "rate-limited" },
+          { status: 429, headers: { "Retry-After": "5" } },
+        );
       }
       if (renew) {
         const next = await rotateRunnerCredential(options.store, proof);
@@ -290,17 +381,25 @@ export function createTelemetryRoute(options: {
       }
       const body = parseBody(text);
       const pod = body.pod;
-      if (typeof pod !== "string" || !podPattern.test(pod)) throw new Refused(400, "invalid-pod");
+      if (typeof pod !== "string" || !podPattern.test(pod))
+        throw new Refused(400, "invalid-pod");
       // The pod must be one the manager has seen in this runner's app, stored or listed by Bunny now.
       const pairKey = `${runner.appId}\0${pod}`;
       const verifiedAt = verifiedPods.get(pairKey);
       const checkTime = now();
-      if (verifiedAt === undefined || checkTime - verifiedAt >= verifiedPodTtlMs) {
-        if (!await podInApp(options.store, pod, runner.appId) && !(await livePods(runner.appId)).includes(pod)) {
+      if (
+        verifiedAt === undefined ||
+        checkTime - verifiedAt >= verifiedPodTtlMs
+      ) {
+        if (
+          !(await podInApp(options.store, pod, runner.appId)) &&
+          !(await livePods(runner.appId)).includes(pod)
+        ) {
           throw new Refused(403, "unknown-pod");
         }
         if (verifiedPods.size > 4_000) {
-          for (const [k, at] of verifiedPods) if (checkTime - at >= verifiedPodTtlMs) verifiedPods.delete(k);
+          for (const [k, at] of verifiedPods)
+            if (checkTime - at >= verifiedPodTtlMs) verifiedPods.delete(k);
           if (verifiedPods.size > 4_000) verifiedPods.clear();
         }
         verifiedPods.set(pairKey, checkTime);
@@ -310,12 +409,24 @@ export function createTelemetryRoute(options: {
 
       const sample = object(body.sample ?? {}, "sample");
       const leftovers = sample.leftovers ?? [];
-      if (!Array.isArray(leftovers) || leftovers.length > 10 || !leftovers.every((name) => typeof name === "string" && executablePattern.test(name))) {
+      if (
+        !Array.isArray(leftovers) ||
+        leftovers.length > 10 ||
+        !leftovers.every(
+          (name) => typeof name === "string" && executablePattern.test(name),
+        )
+      ) {
         throw new Refused(400, "invalid-leftovers");
       }
       let limitEnforcement: LimitEnforcement | undefined;
-      if (sample.limitEnforcement !== undefined && sample.limitEnforcement !== null) {
-        if (typeof sample.limitEnforcement !== "string" || !validLimitEnforcement.has(sample.limitEnforcement)) {
+      if (
+        sample.limitEnforcement !== undefined &&
+        sample.limitEnforcement !== null
+      ) {
+        if (
+          typeof sample.limitEnforcement !== "string" ||
+          !validLimitEnforcement.has(sample.limitEnforcement)
+        ) {
           throw new Refused(400, "invalid-limit-enforcement");
         }
         limitEnforcement = sample.limitEnforcement as LimitEnforcement;
@@ -323,19 +434,33 @@ export function createTelemetryRoute(options: {
       let cleanupOutcome: "ok" | "failed" | null | undefined;
       if (Object.hasOwn(sample, "cleanupOutcome")) {
         if (sample.cleanupOutcome === null) cleanupOutcome = null;
-        else if (sample.cleanupOutcome === "ok" || sample.cleanupOutcome === "failed") cleanupOutcome = sample.cleanupOutcome;
+        else if (
+          sample.cleanupOutcome === "ok" ||
+          sample.cleanupOutcome === "failed"
+        )
+          cleanupOutcome = sample.cleanupOutcome;
         else throw new Refused(400, "invalid-cleanup-outcome");
       }
-      const postCleanupBytes = Object.hasOwn(sample, "postCleanupBytes") ? count(sample.postCleanupBytes, "sample") : undefined;
-      const ephemeralUsedBytes = Object.hasOwn(sample, "ephemeralUsedBytes") ? count(sample.ephemeralUsedBytes, "sample") : undefined;
+      const postCleanupBytes = Object.hasOwn(sample, "postCleanupBytes")
+        ? count(sample.postCleanupBytes, "sample")
+        : undefined;
+      const ephemeralUsedBytes = Object.hasOwn(sample, "ephemeralUsedBytes")
+        ? count(sample.ephemeralUsedBytes, "sample")
+        : undefined;
       let job: ReportedDetail["job"] = null;
       if (body.job !== undefined && body.job !== null) {
         const current = object(body.job, "job");
-        if (typeof current.id !== "string" || !jobPattern.test(current.id)) throw new Refused(400, "invalid-job");
-        job = { id: current.id, peakMemoryBytes: count(current.peakMemoryBytes, "job"), cpuSeconds: count(current.cpuSeconds, "job") };
+        if (typeof current.id !== "string" || !jobPattern.test(current.id))
+          throw new Refused(400, "invalid-job");
+        job = {
+          id: current.id,
+          peakMemoryBytes: count(current.peakMemoryBytes, "job"),
+          cpuSeconds: count(current.cpuSeconds, "job"),
+        };
       }
       const finished = body.finished ?? [];
-      if (!Array.isArray(finished) || finished.length > 3) throw new Refused(400, "invalid-finished");
+      if (!Array.isArray(finished) || finished.length > 3)
+        throw new Refused(400, "invalid-finished");
       const receivedAt = now();
       // An invalid finished record is skipped, not refused, so one bad record can't hold up the runner's reports.
       const jobs: JobResources[] = finished.flatMap((value) => {
@@ -348,10 +473,17 @@ export function createTelemetryRoute(options: {
       });
       function parseFinished(value: unknown): JobResources {
         const entry = object(value, "finished");
-        if (typeof entry.id !== "string" || !jobPattern.test(entry.id)) throw new Refused(400, "invalid-finished");
+        if (typeof entry.id !== "string" || !jobPattern.test(entry.id))
+          throw new Refused(400, "invalid-finished");
         const startedAt = count(entry.startedAt, "finished");
         const finishedAt = count(entry.finishedAt, "finished");
-        if (startedAt === null || finishedAt === null || !Number.isSafeInteger(startedAt) || !Number.isSafeInteger(finishedAt) || finishedAt < startedAt) {
+        if (
+          startedAt === null ||
+          finishedAt === null ||
+          !Number.isSafeInteger(startedAt) ||
+          !Number.isSafeInteger(finishedAt) ||
+          finishedAt < startedAt
+        ) {
           throw new Refused(400, "invalid-finished");
         }
         const integer = (field: string) => {
@@ -359,15 +491,28 @@ export function createTelemetryRoute(options: {
           return number === null ? null : Math.round(number);
         };
         const diskGrowth = entry.diskGrowthBytes;
-        if (diskGrowth !== undefined && diskGrowth !== null && (typeof diskGrowth !== "number" || !Number.isSafeInteger(diskGrowth))) {
+        if (
+          diskGrowth !== undefined &&
+          diskGrowth !== null &&
+          (typeof diskGrowth !== "number" || !Number.isSafeInteger(diskGrowth))
+        ) {
           throw new Refused(400, "invalid-finished");
         }
         return {
-          jobId: entry.id as string, runnerId: owner.runnerId, poolId: owner.poolId, podId, startedAt, finishedAt,
-          peakMemoryBytes: integer("peakMemoryBytes"), cpuSeconds: count(entry.cpuSeconds, "finished"),
-          diskGrowthBytes: typeof diskGrowth === "number" ? diskGrowth : null, oomKills: integer("oomKills"),
-          throttledSeconds: count(entry.throttledSeconds, "finished"), checkoutSeconds: count(entry.checkoutSeconds, "finished"),
-          artifactSeconds: count(entry.artifactSeconds, "finished"), reportedAt: receivedAt,
+          jobId: entry.id as string,
+          runnerId: owner.runnerId,
+          poolId: owner.poolId,
+          podId,
+          startedAt,
+          finishedAt,
+          peakMemoryBytes: integer("peakMemoryBytes"),
+          cpuSeconds: count(entry.cpuSeconds, "finished"),
+          diskGrowthBytes: typeof diskGrowth === "number" ? diskGrowth : null,
+          oomKills: integer("oomKills"),
+          throttledSeconds: count(entry.throttledSeconds, "finished"),
+          checkoutSeconds: count(entry.checkoutSeconds, "finished"),
+          artifactSeconds: count(entry.artifactSeconds, "finished"),
+          reportedAt: receivedAt,
         };
       }
 
@@ -388,7 +533,8 @@ export function createTelemetryRoute(options: {
       await recordJobResources(options.store, jobs, receivedAt);
       return new Response(null, { status: 204 });
     } catch (error) {
-      if (error instanceof Refused) return Response.json({ error: error.code }, { status: error.status });
+      if (error instanceof Refused)
+        return Response.json({ error: error.code }, { status: error.status });
       return Response.json({ error: "telemetry-unavailable" }, { status: 503 });
     }
   };

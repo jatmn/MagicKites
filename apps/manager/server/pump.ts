@@ -1,4 +1,7 @@
-import { advance, type EngineDependencies } from "../../../packages/control/engine/engine.ts";
+import {
+  advance,
+  type EngineDependencies,
+} from "../../../packages/control/engine/engine.ts";
 import { upcomingOperations } from "../../../packages/control/store/operations.ts";
 
 export interface PumpOptions {
@@ -15,7 +18,8 @@ export interface PumpOptions {
  * lease. Runs never overlap: a slow pass delays the next one.
  */
 export class OperationPump {
-  readonly #options: Required<Omit<PumpOptions, "log">> & Pick<PumpOptions, "log">;
+  readonly #options: Required<Omit<PumpOptions, "log">> &
+    Pick<PumpOptions, "log">;
   #timer: ReturnType<typeof setTimeout> | null = null;
   #timerImmediate = false;
   #running: Promise<void> | null = null;
@@ -87,14 +91,21 @@ export class OperationPump {
         if (result.nextAt !== null) next = Math.min(next, result.nextAt);
         const failure = result.inventoryFailure;
         this.#options.log?.("operation-step", {
-          operation: id, outcome: result.outcome,
-          ...(failure ? {
-            ...failure, level: failure.retries >= 3 ? "error" : "warn",
-          } : {}),
+          operation: id,
+          outcome: result.outcome,
+          ...(failure
+            ? {
+                ...failure,
+                level: failure.retries >= 3 ? "error" : "warn",
+              }
+            : {}),
         });
       } catch (error) {
         next = Math.min(next, engine.now() + intervalMs);
-        this.#options.log?.("operation-error", { operation: id, error: error instanceof Error ? error.name : "unknown" });
+        this.#options.log?.("operation-error", {
+          operation: id,
+          error: error instanceof Error ? error.name : "unknown",
+        });
       }
     }
     // Yield between immediately due steps. A missed kick is recovered within 30 seconds.
@@ -116,15 +127,19 @@ export class OperationPump {
       this.#timer = null;
       this.#timerImmediate = false;
       if (this.#stopped) return;
-      const run = this.#runPass().catch((error: unknown) => {
-        this.#options.log?.("pump-error", { error: error instanceof Error ? error.name : "unknown" });
-      }).finally(() => {
-        if (this.#running === run) this.#running = null;
-        if (this.#stopped) return;
-        const again = this.#again;
-        this.#again = false;
-        this.#schedule(again ? 0 : this.#nextDelay);
-      });
+      const run = this.#runPass()
+        .catch((error: unknown) => {
+          this.#options.log?.("pump-error", {
+            error: error instanceof Error ? error.name : "unknown",
+          });
+        })
+        .finally(() => {
+          if (this.#running === run) this.#running = null;
+          if (this.#stopped) return;
+          const again = this.#again;
+          this.#again = false;
+          this.#schedule(again ? 0 : this.#nextDelay);
+        });
       this.#running = run;
     }, delay);
   }
@@ -144,7 +159,9 @@ export class OperationPump {
     try {
       await Promise.race([
         running,
-        new Promise<void>((resolve) => { timer = setTimeout(resolve, waitMs); }),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, waitMs);
+        }),
       ]);
     } finally {
       clearTimeout(timer);

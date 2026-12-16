@@ -1,14 +1,26 @@
 import { describe, expect, test } from "bun:test";
 import {
-  analyticsTabs, dashboardHref, dashboardSections, isShortcutIgnoredTarget, navigationShortcuts,
-  parseDashboardRoute, rememberDashboardDestination, resolveGoShortcut, takeDashboardDestination, usageTabs,
+  analyticsTabs,
+  dashboardHref,
+  dashboardSections,
+  isShortcutIgnoredTarget,
+  navigationShortcuts,
+  parseDashboardRoute,
+  rememberDashboardDestination,
+  resolveGoShortcut,
+  takeDashboardDestination,
+  usageTabs,
 } from "../apps/web/dashboard-navigation.ts";
 
 describe("dashboard navigation", () => {
   test("gives every section a distinct bookmark and opens Fleet at the root", () => {
-    const links = dashboardSections.map(({ id }) => dashboardHref({ section: id }));
+    const links = dashboardSections.map(({ id }) =>
+      dashboardHref({ section: id }),
+    );
     expect(new Set(links).size).toBe(dashboardSections.length);
-    expect(links.map((href) => parseDashboardRoute(href).section)).toEqual(dashboardSections.map(({ id }) => id));
+    expect(links.map((href) => parseDashboardRoute(href).section)).toEqual(
+      dashboardSections.map(({ id }) => id),
+    );
     expect(parseDashboardRoute("")).toEqual({ section: "fleet" });
   });
 
@@ -46,10 +58,22 @@ describe("dashboard navigation", () => {
 
   test("handles invalid or unrelated fragments without an arbitrary pool route", () => {
     for (const hash of [
-      "#main", "#/unknown", "#/fleet/extra", "#/pools/", "#/pools/..",
-      "#/pools/a/b", "#/pools/a%2Fb", "#/pools/a%5Cb", "#/pools/a%00b", "#/pools/%",
-      "#/usage/", "#/usage/unknown", "#/usage/by-pool/extra",
-      "#/analytics/", "#/analytics/unknown", "#/analytics/jobs/extra",
+      "#main",
+      "#/unknown",
+      "#/fleet/extra",
+      "#/pools/",
+      "#/pools/..",
+      "#/pools/a/b",
+      "#/pools/a%2Fb",
+      "#/pools/a%5Cb",
+      "#/pools/a%00b",
+      "#/pools/%",
+      "#/usage/",
+      "#/usage/unknown",
+      "#/usage/by-pool/extra",
+      "#/analytics/",
+      "#/analytics/unknown",
+      "#/analytics/jobs/extra",
     ]) {
       expect(parseDashboardRoute(hash)).toEqual({ section: "fleet" });
     }
@@ -62,8 +86,12 @@ function browserWithSessionStorage(hash: string) {
     location: { hash },
     sessionStorage: {
       getItem: (key: string) => entries.get(key) ?? null,
-      removeItem: (key: string) => { entries.delete(key); },
-      setItem: (key: string, value: string) => { entries.set(key, value); },
+      removeItem: (key: string) => {
+        entries.delete(key);
+      },
+      setItem: (key: string, value: string) => {
+        entries.set(key, value);
+      },
     },
   };
 }
@@ -89,7 +117,9 @@ describe("dashboard destination after sign-in", () => {
   test("still works when the browser denies session storage", () => {
     const browser = {
       location: { hash: "#/activity" },
-      get sessionStorage(): Storage { throw new Error("Storage unavailable"); },
+      get sessionStorage(): Storage {
+        throw new Error("Storage unavailable");
+      },
     };
     expect(() => rememberDashboardDestination(browser)).not.toThrow();
     expect(takeDashboardDestination(browser)).toBeNull();
@@ -125,7 +155,9 @@ test("preserves an older analytics marker through sign-in and the Activity route
 describe("operator keyboard shortcuts", () => {
   test("maps all g+<key> navigation shortcuts to valid dashboard sections", () => {
     const valid = new Set(dashboardSections.map(({ id }) => id));
-    expect(navigationShortcuts.map(({ key, section }) => [key, section])).toEqual([
+    expect(
+      navigationShortcuts.map(({ key, section }) => [key, section]),
+    ).toEqual([
       ["f", "fleet"],
       ["j", "jobs"],
       ["p", "pools"],
@@ -148,7 +180,9 @@ describe("operator keyboard shortcuts", () => {
     expect(isShortcutIgnoredTarget({ tagName: "INPUT" })).toBe(true);
     expect(isShortcutIgnoredTarget({ tagName: "textarea" })).toBe(true);
     expect(isShortcutIgnoredTarget({ tagName: "SELECT" })).toBe(true);
-    expect(isShortcutIgnoredTarget({ tagName: "DIV", isContentEditable: true })).toBe(true);
+    expect(
+      isShortcutIgnoredTarget({ tagName: "DIV", isContentEditable: true }),
+    ).toBe(true);
     expect(isShortcutIgnoredTarget({ tagName: "BUTTON" }, true)).toBe(true);
     expect(isShortcutIgnoredTarget({ tagName: "BODY" }, false)).toBe(false);
     expect(isShortcutIgnoredTarget({ tagName: "BUTTON" }, false)).toBe(false);

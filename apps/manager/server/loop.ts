@@ -1,7 +1,20 @@
-import { collectAnalyticsJobs, type AnalyticsCollection } from "../../../packages/control/loop/analytics.ts";
-import { runPass, type LoopDependencies } from "../../../packages/control/loop/loop.ts";
-import { collectMetrics, rollupTiers, type MetricsDependencies } from "../../../packages/control/loop/metrics.ts";
-import { collectCostSnapshots, type UsageDependencies } from "../../../packages/control/loop/usage.ts";
+import {
+  collectAnalyticsJobs,
+  type AnalyticsCollection,
+} from "../../../packages/control/loop/analytics.ts";
+import {
+  runPass,
+  type LoopDependencies,
+} from "../../../packages/control/loop/loop.ts";
+import {
+  collectMetrics,
+  rollupTiers,
+  type MetricsDependencies,
+} from "../../../packages/control/loop/metrics.ts";
+import {
+  collectCostSnapshots,
+  type UsageDependencies,
+} from "../../../packages/control/loop/usage.ts";
 import type { ProviderFailure } from "../../../packages/providers/http.ts";
 
 const hintIntervalMs = 30_000;
@@ -97,7 +110,13 @@ export class ControlLoop {
     metricsForbidden: readonly string[];
     costsForbidden: readonly string[];
   } {
-    if (!this.#options.holdsLease()) return { metrics: [], costs: [], metricsForbidden: [], costsForbidden: [] };
+    if (!this.#options.holdsLease())
+      return {
+        metrics: [],
+        costs: [],
+        metricsForbidden: [],
+        costsForbidden: [],
+      };
     return {
       metrics: this.#failedMetricsPools,
       costs: this.#failedCostPools,
@@ -112,25 +131,40 @@ export class ControlLoop {
     const results = await runPass(this.#options.loop);
     for (const result of results) {
       this.#options.log?.("loop-pool", {
-        pool: result.poolId, outcome: result.outcome,
-        ...(result.policyIssues ? { policyIssues: result.policyIssues.join(",") } : {}),
-        ...(result.policyIssues?.includes("invalid-scaling-policy") ? { level: "error" } : {}),
+        pool: result.poolId,
+        outcome: result.outcome,
+        ...(result.policyIssues
+          ? { policyIssues: result.policyIssues.join(",") }
+          : {}),
+        ...(result.policyIssues?.includes("invalid-scaling-policy")
+          ? { level: "error" }
+          : {}),
         ...(result.budget ? { budget: result.budget } : {}),
-        ...(result.demand ? { demand: result.demand.count, demandReason: result.demand.reason } : {}),
+        ...(result.demand
+          ? { demand: result.demand.count, demandReason: result.demand.reason }
+          : {}),
         ...(result.target === undefined ? {} : { target: result.target }),
       });
     }
-    if (results.some(({ outcome }) => outcome === "submitted")) this.#options.onSubmitted();
+    if (results.some(({ outcome }) => outcome === "submitted"))
+      this.#options.onSubmitted();
     if (this.#options.onPass) {
       await Promise.resolve(this.#options.onPass()).catch((error: unknown) => {
-        this.#options.log?.("loop-hook-error", { error: error instanceof Error ? error.name : "unknown" });
+        this.#options.log?.("loop-hook-error", {
+          error: error instanceof Error ? error.name : "unknown",
+        });
       });
     }
     // Metrics and cost sampling each run as one job at a time, outside the pass and apart from each
     // other, so a slow cost read never holds up metrics. Their writes are fenced by the lease like the pass's.
     // Extra demand passes should not multiply expensive chart reads.
     const at = this.#options.loop.now();
-    if (scheduled && at >= this.#lastCollection && at - this.#lastCollection < this.#intervalMs) return;
+    if (
+      scheduled &&
+      at >= this.#lastCollection &&
+      at - this.#lastCollection < this.#intervalMs
+    )
+      return;
     this.#lastCollection = at;
     const { metrics, usage, analytics } = this.#options;
     if (metrics && !this.#metricsJob && !this.#stopped) {
@@ -144,7 +178,9 @@ export class ControlLoop {
             if (this.#options.holdsLease()) {
               this.#failedMetricsPools = outcome.nonForbiddenFailedPools;
               const nonForbidden = new Set(outcome.nonForbiddenFailedPools);
-              this.#metricsForbiddenPools = outcome.forbiddenPools.filter((poolId) => !nonForbidden.has(poolId));
+              this.#metricsForbiddenPools = outcome.forbiddenPools.filter(
+                (poolId) => !nonForbidden.has(poolId),
+              );
             }
             if (outcome.forbiddenPools.length > 0) {
               this.#options.onStatisticsObservation?.({
@@ -170,12 +206,21 @@ export class ControlLoop {
           },
         });
         const buckets = await rollupTiers(metrics);
-        this.#options.log?.("metrics", { apps: collected.apps, minutes: collected.minutes, failed: collected.failed, buckets });
-      })().catch((error: unknown) => {
-        this.#options.log?.("metrics-error", { error: error instanceof Error ? error.name : "unknown" });
-      }).finally(() => {
-        this.#metricsJob = null;
-      });
+        this.#options.log?.("metrics", {
+          apps: collected.apps,
+          minutes: collected.minutes,
+          failed: collected.failed,
+          buckets,
+        });
+      })()
+        .catch((error: unknown) => {
+          this.#options.log?.("metrics-error", {
+            error: error instanceof Error ? error.name : "unknown",
+          });
+        })
+        .finally(() => {
+          this.#metricsJob = null;
+        });
     }
     if (usage && !this.#costJob && !this.#stopped) {
       this.#costJob = collectCostSnapshots({
@@ -185,7 +230,9 @@ export class ControlLoop {
           if (this.#options.holdsLease()) {
             this.#failedCostPools = outcome.nonForbiddenFailedPools;
             const nonForbidden = new Set(outcome.nonForbiddenFailedPools);
-            this.#costsForbiddenPools = outcome.forbiddenPools.filter((poolId) => !nonForbidden.has(poolId));
+            this.#costsForbiddenPools = outcome.forbiddenPools.filter(
+              (poolId) => !nonForbidden.has(poolId),
+            );
           }
           if (outcome.forbiddenPools.length > 0) {
             this.#options.onStatisticsObservation?.({
@@ -205,21 +252,33 @@ export class ControlLoop {
             });
           }
         },
-      }).then((snapshots) => {
-        if (!snapshots) return;
-        this.#options.log?.("cost-snapshots", { apps: snapshots.apps, failed: snapshots.failed });
-      }).catch((error: unknown) => {
-        this.#options.log?.("cost-snapshots-error", { error: error instanceof Error ? error.name : "unknown" });
-      }).finally(() => {
-        this.#costJob = null;
-      });
+      })
+        .then((snapshots) => {
+          if (!snapshots) return;
+          this.#options.log?.("cost-snapshots", {
+            apps: snapshots.apps,
+            failed: snapshots.failed,
+          });
+        })
+        .catch((error: unknown) => {
+          this.#options.log?.("cost-snapshots-error", {
+            error: error instanceof Error ? error.name : "unknown",
+          });
+        })
+        .finally(() => {
+          this.#costJob = null;
+        });
     }
     if (analytics && !this.#analyticsJob && !this.#stopped) {
-      this.#analyticsJob = collectAnalyticsJobs(analytics).catch((error: unknown) => {
-        this.#options.log?.("analytics-collection-error", { error: error instanceof Error ? error.name : "unknown" });
-      }).finally(() => {
-        this.#analyticsJob = null;
-      });
+      this.#analyticsJob = collectAnalyticsJobs(analytics)
+        .catch((error: unknown) => {
+          this.#options.log?.("analytics-collection-error", {
+            error: error instanceof Error ? error.name : "unknown",
+          });
+        })
+        .finally(() => {
+          this.#analyticsJob = null;
+        });
     }
   }
 
@@ -237,26 +296,37 @@ export class ControlLoop {
         if (this.#hint === "fresh") {
           this.#hint = "recheck";
           this.#recheckAfter = this.#lastPass + minRecheckMs;
-        } else if (this.#hint === "recheck" && this.#lastPass >= this.#recheckAfter) {
+        } else if (
+          this.#hint === "recheck" &&
+          this.#lastPass >= this.#recheckAfter
+        ) {
           this.#hint = null;
         }
       } else {
         this.#hint = null;
       }
-      this.#running = this.pass(true).catch((error: unknown) => {
-        this.#options.log?.("loop-error", { error: error instanceof Error ? error.name : "unknown" });
-      }).finally(() => {
-        this.#running = null;
-        if (this.#stopped) return;
-        const again = this.#again;
-        this.#again = false;
-        const now = this.#options.loop.now();
-        const elapsed = now - this.#lastCollection;
-        const pollAt = elapsed >= 0 && elapsed < this.#intervalMs
-          ? this.#lastCollection + this.#intervalMs : now + this.#intervalMs;
-        const hintAt = this.#hint ? this.#lastPass + hintIntervalMs : Infinity;
-        this.#schedule(again ? 0 : Math.min(pollAt, hintAt));
-      });
+      this.#running = this.pass(true)
+        .catch((error: unknown) => {
+          this.#options.log?.("loop-error", {
+            error: error instanceof Error ? error.name : "unknown",
+          });
+        })
+        .finally(() => {
+          this.#running = null;
+          if (this.#stopped) return;
+          const again = this.#again;
+          this.#again = false;
+          const now = this.#options.loop.now();
+          const elapsed = now - this.#lastCollection;
+          const pollAt =
+            elapsed >= 0 && elapsed < this.#intervalMs
+              ? this.#lastCollection + this.#intervalMs
+              : now + this.#intervalMs;
+          const hintAt = this.#hint
+            ? this.#lastPass + hintIntervalMs
+            : Infinity;
+          this.#schedule(again ? 0 : Math.min(pollAt, hintAt));
+        });
     }, delay);
   }
 
@@ -268,8 +338,15 @@ export class ControlLoop {
     this.#timerAt = Infinity;
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
-      Promise.all([this.#running, this.#metricsJob, this.#costJob, this.#analyticsJob]),
-      new Promise<void>((resolve) => { if (Number.isFinite(waitMs)) timer = setTimeout(resolve, waitMs); }),
+      Promise.all([
+        this.#running,
+        this.#metricsJob,
+        this.#costJob,
+        this.#analyticsJob,
+      ]),
+      new Promise<void>((resolve) => {
+        if (Number.isFinite(waitMs)) timer = setTimeout(resolve, waitMs);
+      }),
     ]);
     clearTimeout(timer);
   }

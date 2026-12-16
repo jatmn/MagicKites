@@ -1,22 +1,38 @@
 import { guard, leaseGuard, type BatchRunner } from "../store/batch.ts";
 import type { LeaseIdentity } from "../store/contracts.ts";
 import type {
-  BuildkiteAgentJobs, BuildkiteAgentStatus, BuildkitePoolQueue, BuildkiteReadClient,
-  BuildkiteRegistration, BuildkiteWriteClient, ListAgentsOptions, PauseRequest,
+  BuildkiteAgentJobs,
+  BuildkiteAgentStatus,
+  BuildkitePoolQueue,
+  BuildkiteReadClient,
+  BuildkiteRegistration,
+  BuildkiteWriteClient,
+  ListAgentsOptions,
+  PauseRequest,
 } from "../../providers/buildkite.ts";
 import { ProviderError } from "../../providers/http.ts";
 
 // Keep the existing dependency shapes. Observation and analytics never need write access.
-export type RoutingReads = Pick<BuildkiteReadClient, "listAgents" | "getAgentStatus"> &
+export type RoutingReads = Pick<
+  BuildkiteReadClient,
+  "listAgents" | "getAgentStatus"
+> &
   Partial<Pick<BuildkiteReadClient, "getAgentStatuses">>;
 export type RoutingLookup = Pick<BuildkiteReadClient, "getAgent">;
-export type RoutingDemand = Partial<Pick<BuildkiteReadClient, "getQueueDemand">>;
+export type RoutingDemand = Partial<
+  Pick<BuildkiteReadClient, "getQueueDemand">
+>;
 export type RoutingJobReads = Pick<BuildkiteReadClient, "getAgentJobs">;
-export type RoutingWrites = Pick<BuildkiteWriteClient, "pauseAgent" | "resumeAgent">;
+export type RoutingWrites = Pick<
+  BuildkiteWriteClient,
+  "pauseAgent" | "resumeAgent"
+>;
 type Source<T> = { buildkite: T };
 type Writer = { buildkiteWrite: RoutingWrites };
 
-export type Registration = BuildkiteRegistration & { supervisor?: "checked-in" | "reserved" | "running" };
+export type Registration = BuildkiteRegistration & {
+  supervisor?: "checked-in" | "reserved" | "running";
+};
 export type RegistrationStatus = BuildkiteAgentStatus;
 export type RegistrationJobs = BuildkiteAgentJobs;
 export type RegistrationListOptions = ListAgentsOptions;
@@ -24,30 +40,78 @@ type RegistrationRef = Pick<Registration, "id" | "graphqlId">;
 type StaleState = "disconnected" | "lost" | "stopped" | "unknown";
 
 export interface RoutingBackend {
-  listRegistrations(source: Source<RoutingReads>, queueId: string, options?: RegistrationListOptions): Promise<Registration[]>;
-  readRegistration(source: Source<RoutingLookup>, id: string): Promise<Registration>;
-  status(source: Source<RoutingReads>, registration: Registration): Promise<RegistrationStatus>;
-  batchStatus(source: Source<RoutingReads>): ((registrations: Registration[]) => Promise<(RegistrationStatus | null)[]>) | undefined;
-  registrationJobs(source: Source<RoutingJobReads>, registration: RegistrationRef, signal: AbortSignal): Promise<RegistrationJobs>;
-  isReady(registration: Registration, appId: string | null, queueKey: string, release: string): boolean;
+  listRegistrations(
+    source: Source<RoutingReads>,
+    queueId: string,
+    options?: RegistrationListOptions,
+  ): Promise<Registration[]>;
+  readRegistration(
+    source: Source<RoutingLookup>,
+    id: string,
+  ): Promise<Registration>;
+  status(
+    source: Source<RoutingReads>,
+    registration: Registration,
+  ): Promise<RegistrationStatus>;
+  batchStatus(
+    source: Source<RoutingReads>,
+  ):
+    | ((
+        registrations: Registration[],
+      ) => Promise<(RegistrationStatus | null)[]>)
+    | undefined;
+  registrationJobs(
+    source: Source<RoutingJobReads>,
+    registration: RegistrationRef,
+    signal: AbortSignal,
+  ): Promise<RegistrationJobs>;
+  isReady(
+    registration: Registration,
+    appId: string | null,
+    queueKey: string,
+    release: string,
+  ): boolean;
   matchesPod(registration: Registration, appId: string, podId: string): boolean;
-  demand(source: Source<RoutingDemand>, pool: BuildkitePoolQueue, timeoutMs: number): Promise<{ at: number; jobs: number }> | undefined;
+  demand(
+    source: Source<RoutingDemand>,
+    pool: BuildkitePoolQueue,
+    timeoutMs: number,
+  ): Promise<{ at: number; jobs: number }> | undefined;
   holdIntake(writer: Writer, id: string, request: PauseRequest): Promise<void>;
   releaseIntake(writer: Writer, id: string): Promise<void>;
-  bootstrapEnvironment(agentToken: string, queueKey: string, name: string): Record<string, string>;
-  readAbsentRegistrationState(source: Source<RoutingLookup>, id: string): Promise<StaleState>;
+  bootstrapEnvironment(
+    agentToken: string,
+    queueKey: string,
+    name: string,
+  ): Record<string, string>;
+  readAbsentRegistrationState(
+    source: Source<RoutingLookup>,
+    id: string,
+  ): Promise<StaleState>;
 }
 
 /** A connected registration proves readiness for an ordinary runner on its expected release. */
 export function matchesRunnerRegistration(
-  registration: Registration, appId: string | null, queueKey: string, release: string,
+  registration: Registration,
+  appId: string | null,
+  queueKey: string,
+  release: string,
 ): boolean {
-  return appId !== null && registration.bunnyAppId === appId && registration.queue === queueKey &&
-    registration.runnerRelease === release && registration.connectionState === "connected";
+  return (
+    appId !== null &&
+    registration.bunnyAppId === appId &&
+    registration.queue === queueKey &&
+    registration.runnerRelease === release &&
+    registration.connectionState === "connected"
+  );
 }
 
 export class BuildkiteBackend implements RoutingBackend {
-  listRegistrations({ buildkite }: Source<RoutingReads>, queueId: string, ...options: [RegistrationListOptions?]) {
+  listRegistrations(
+    { buildkite }: Source<RoutingReads>,
+    queueId: string,
+    ...options: [RegistrationListOptions?]
+  ) {
     return buildkite.listAgents(queueId, ...options);
   }
 
@@ -63,17 +127,27 @@ export class BuildkiteBackend implements RoutingBackend {
     return buildkite.getAgentStatuses?.bind(buildkite);
   }
 
-  registrationJobs({ buildkite }: Source<RoutingJobReads>, registration: RegistrationRef, signal: AbortSignal) {
+  registrationJobs(
+    { buildkite }: Source<RoutingJobReads>,
+    registration: RegistrationRef,
+    signal: AbortSignal,
+  ) {
     return buildkite.getAgentJobs(registration, signal);
   }
 
   readonly isReady = matchesRunnerRegistration;
 
   matchesPod(registration: Registration, appId: string, podId: string) {
-    return registration.bunnyAppId === appId && registration.bunnyPodId === podId;
+    return (
+      registration.bunnyAppId === appId && registration.bunnyPodId === podId
+    );
   }
 
-  demand({ buildkite }: Source<RoutingDemand>, pool: BuildkitePoolQueue, timeoutMs: number) {
+  demand(
+    { buildkite }: Source<RoutingDemand>,
+    pool: BuildkitePoolQueue,
+    timeoutMs: number,
+  ) {
     // The client validates the queue and returns waiting + running jobs.
     return buildkite.getQueueDemand?.(pool, AbortSignal.timeout(timeoutMs));
   }
@@ -86,7 +160,11 @@ export class BuildkiteBackend implements RoutingBackend {
     return buildkiteWrite.resumeAgent(id);
   }
 
-  bootstrapEnvironment(agentToken: string, queueKey: string, name: string): Record<string, string> {
+  bootstrapEnvironment(
+    agentToken: string,
+    queueKey: string,
+    name: string,
+  ): Record<string, string> {
     return {
       BUILDKITE_AGENT_TOKEN: agentToken,
       BUILDKITE_AGENT_QUEUE: queueKey,
@@ -94,25 +172,40 @@ export class BuildkiteBackend implements RoutingBackend {
     };
   }
 
-  async readAbsentRegistrationState(source: Source<RoutingLookup>, id: string): Promise<StaleState> {
+  async readAbsentRegistrationState(
+    source: Source<RoutingLookup>,
+    id: string,
+  ): Promise<StaleState> {
     // Buildkite removes stale registrations itself. Absence from a queue listing
     // isn't proof of removal, so verify the agent directly before retiring it.
     try {
       const { connectionState } = await this.readRegistration(source, id);
-      return connectionState === "disconnected" || connectionState === "lost" || connectionState === "stopped"
-        ? connectionState : "unknown";
+      return connectionState === "disconnected" ||
+        connectionState === "lost" ||
+        connectionState === "stopped"
+        ? connectionState
+        : "unknown";
     } catch (error) {
-      return error instanceof ProviderError && error.kind === "not-found" ? "stopped" : "unknown";
+      return error instanceof ProviderError && error.kind === "not-found"
+        ? "stopped"
+        : "unknown";
     }
   }
 }
 
-type RoutePool = { poolId: string; routingBackend?: string; queueKey?: string | null };
+type RoutePool = {
+  poolId: string;
+  routingBackend?: string;
+  queueKey?: string | null;
+};
 type Control = { store: BatchRunner; lease?: LeaseIdentity; fleet?: boolean };
 const supervisorPrefix = "supervisor-";
 export const supervisorId = (runnerId: string) => supervisorPrefix + runnerId;
 export const isSupervisor = (id: string) => id.startsWith(supervisorPrefix);
-type Supervisor = Registration & { supervisorStatus: RegistrationStatus; checkedIn: boolean };
+type Supervisor = Registration & {
+  supervisorStatus: RegistrationStatus;
+  checkedIn: boolean;
+};
 
 /**
  * The app, credential and claim are the registration, readiness and activity
@@ -121,15 +214,24 @@ type Supervisor = Registration & { supervisorStatus: RegistrationStatus; checked
  * runner, nor an independent source of capacity.
  */
 class SupervisedBackend extends BuildkiteBackend {
-  constructor(private pool: RoutePool, private control: Control) { super(); }
+  constructor(
+    private pool: RoutePool,
+    private control: Control,
+  ) {
+    super();
+  }
 
   private async snapshot() {
     // Route through the primary. A lagging observation cannot prove that
     // a claim did not win the race to commit immediately before a drain.
     const [, rows] = await this.control.store.runBatch([
-      guard("supervisor-pool", "EXISTS (SELECT 1 FROM pools WHERE pool_id = $pool AND archived_at IS NULL)",
-        { $pool: this.pool.poolId }), {
-      sql: `SELECT r.runner_id, r.planned_name, r.app_id, r.release_version, p.region, r.supervised,
+      guard(
+        "supervisor-pool",
+        "EXISTS (SELECT 1 FROM pools WHERE pool_id = $pool AND archived_at IS NULL)",
+        { $pool: this.pool.poolId },
+      ),
+      {
+        sql: `SELECT r.runner_id, r.planned_name, r.app_id, r.release_version, p.region, r.supervised,
               r.supervisor_seen_at, r.supervisor_pause_note, r.supervisor_paused_at, r.supervisor_pause_minutes,
               r.supervisor_paused_at + r.supervisor_pause_minutes * 60000 > {{now}} AS paused,
               rc.expires_at <= {{now}} AS expired, rc.revoked_at, c.claim_id,
@@ -140,8 +242,9 @@ class SupervisedBackend extends BuildkiteBackend {
             LEFT JOIN runner_credentials rc USING (runner_id)
             LEFT JOIN runner_claims c ON c.runner_id = r.runner_id AND c.finished_at IS NULL
             WHERE r.pool_id = $pool AND r.deleted_at IS NULL AND r.app_id IS NOT NULL AND r.app_missing = 0`,
-      args: { $pool: this.pool.poolId },
-    }]);
+        args: { $pool: this.pool.poolId },
+      },
+    ]);
     const legacy = new Set<string>();
     const registrations: Supervisor[] = [];
     for (const row of rows!) {
@@ -152,14 +255,26 @@ class SupervisedBackend extends BuildkiteBackend {
       const id = supervisorId(String(row.runner_id));
       const jobId = row.claim_id ? String(row.claim_id) : null;
       // An expired bootstrap can still be retired safely. It cannot verify a create.
-      const checkedIn = row.supervisor_seen_at !== null && row.expired === 0 && row.revoked_at === null;
+      const checkedIn =
+        row.supervisor_seen_at !== null &&
+        row.expired === 0 &&
+        row.revoked_at === null;
       // The engine needs retirement evidence for stale apps. Fleet only lists active supervisors.
       if (this.control.fleet && !checkedIn) continue;
-      const connectionState = checkedIn || row.expired ? "connected" : "never_connected";
+      const connectionState =
+        checkedIn || row.expired ? "connected" : "never_connected";
       registrations.push({
-        id, graphqlId: id, name: String(row.planned_name), queue: this.pool.queueKey ?? this.pool.poolId,
-        bunnyAppId: String(row.app_id), bunnyPodId: null, bunnyRegion: String(row.region),
-        runnerRelease: String(row.release_version), connectionState, jobId, checkedIn,
+        id,
+        graphqlId: id,
+        name: String(row.planned_name),
+        queue: this.pool.queueKey ?? this.pool.poolId,
+        bunnyAppId: String(row.app_id),
+        bunnyPodId: null,
+        bunnyRegion: String(row.region),
+        runnerRelease: String(row.release_version),
+        connectionState,
+        jobId,
+        checkedIn,
         // An active reservation occupies the runner before a job actually starts.
         ...(this.control.fleet
           ? {
@@ -170,63 +285,120 @@ class SupervisedBackend extends BuildkiteBackend {
                   : "reserved",
             }
           : {}),
-        lastJobFinishedAt: row.last_finish === null ? null : new Date(Number(row.last_finish)).toISOString(),
+        lastJobFinishedAt:
+          row.last_finish === null
+            ? null
+            : new Date(Number(row.last_finish)).toISOString(),
         supervisorStatus: {
-          connectionState, activity: jobId ? { kind: "busy", jobId } : { kind: "idle" },
-          paused: Boolean(row.paused), pausedNote: row.paused ? String(row.supervisor_pause_note) : null,
-          pausedAt: row.paused ? new Date(Number(row.supervisor_paused_at)).toISOString() : null,
-          pausedTimeoutInMinutes: row.paused ? Number(row.supervisor_pause_minutes) : null,
+          connectionState,
+          activity: jobId ? { kind: "busy", jobId } : { kind: "idle" },
+          paused: Boolean(row.paused),
+          pausedNote: row.paused ? String(row.supervisor_pause_note) : null,
+          pausedAt: row.paused
+            ? new Date(Number(row.supervisor_paused_at)).toISOString()
+            : null,
+          pausedTimeoutInMinutes: row.paused
+            ? Number(row.supervisor_pause_minutes)
+            : null,
         },
       });
     }
     return { registrations, legacy };
   }
 
-  override async listRegistrations(source: Source<RoutingReads>, queueId: string, options?: RegistrationListOptions) {
+  override async listRegistrations(
+    source: Source<RoutingReads>,
+    queueId: string,
+    options?: RegistrationListOptions,
+  ) {
     const { registrations, legacy } = await this.snapshot();
-    if (this.pool.routingBackend === "github" || !legacy.size) return registrations;
-    const legacyAgents = (agents: Registration[]) => agents.filter(agent => agent.bunnyAppId && legacy.has(agent.bunnyAppId));
+    if (this.pool.routingBackend === "github" || !legacy.size)
+      return registrations;
+    const legacyAgents = (agents: Registration[]) =>
+      agents.filter(
+        (agent) => agent.bunnyAppId && legacy.has(agent.bunnyAppId),
+      );
     const notify = options?.onBackgroundComplete;
-    const agents = await super.listRegistrations(source, queueId, notify
-      ? { ...options, onBackgroundComplete: all => notify(legacyAgents(all)) } : options);
+    const agents = await super.listRegistrations(
+      source,
+      queueId,
+      notify
+        ? {
+            ...options,
+            onBackgroundComplete: (all) => notify(legacyAgents(all)),
+          }
+        : options,
+    );
     return [...registrations, ...legacyAgents(agents)];
   }
 
   override async readRegistration(source: Source<RoutingLookup>, id: string) {
     if (!isSupervisor(id)) return super.readRegistration(source, id);
-    const registration = (await this.snapshot()).registrations.find(r => r.id === id);
+    const registration = (await this.snapshot()).registrations.find(
+      (r) => r.id === id,
+    );
     if (!registration) throw new ProviderError("not-found");
     return registration;
   }
 
-  override readonly isReady = (r: Registration, app: string | null, queue: string, release: string) =>
-    (!isSupervisor(r.id) || (r as Supervisor).checkedIn) && matchesRunnerRegistration(r, app, queue, release);
+  override readonly isReady = (
+    r: Registration,
+    app: string | null,
+    queue: string,
+    release: string,
+  ) =>
+    (!isSupervisor(r.id) || (r as Supervisor).checkedIn) &&
+    matchesRunnerRegistration(r, app, queue, release);
 
-  override batchStatus() { return undefined; }
+  override batchStatus() {
+    return undefined;
+  }
 
-  override async status(source: Source<RoutingReads>, registration: Registration) {
-    if (!isSupervisor(registration.id)) return super.status(source, registration);
+  override async status(
+    source: Source<RoutingReads>,
+    registration: Registration,
+  ) {
+    if (!isSupervisor(registration.id))
+      return super.status(source, registration);
     return (registration as Supervisor).supervisorStatus;
   }
 
-  override bootstrapEnvironment(_token: string, queue: string, name: string): Record<string, string> {
-    return { RUNNER_MODE: "supervised", BUILDKITE_AGENT_NAME: name,
-      ...(this.pool.routingBackend === "shared" ? { BUILDKITE_AGENT_QUEUE: queue } : {}) };
+  override bootstrapEnvironment(
+    _token: string,
+    queue: string,
+    name: string,
+  ): Record<string, string> {
+    return {
+      RUNNER_MODE: "supervised",
+      BUILDKITE_AGENT_NAME: name,
+      ...(this.pool.routingBackend === "shared"
+        ? { BUILDKITE_AGENT_QUEUE: queue }
+        : {}),
+    };
   }
 
   private async pause(id: string, request?: PauseRequest) {
     if (!this.control.lease) throw new Error("Missing lease");
-    await this.control.store.runBatch([leaseGuard(this.control.lease), {
-      sql: `UPDATE runners SET supervisor_paused_at = CASE WHEN $note IS NOT NULL THEN {{now}} END,
+    await this.control.store.runBatch([
+      leaseGuard(this.control.lease),
+      {
+        sql: `UPDATE runners SET supervisor_paused_at = CASE WHEN $note IS NOT NULL THEN {{now}} END,
             supervisor_pause_note = $note, supervisor_pause_minutes = $minutes
             WHERE runner_id = $runner AND pool_id = $pool AND supervised = 1 AND deleted_at IS NULL`,
-      args: { $runner: id.slice(supervisorPrefix.length), $pool: this.pool.poolId,
-        $note: request?.note ?? null, $minutes: request ? request.timeoutInMinutes ?? 5 : null },
-    }]);
+        args: {
+          $runner: id.slice(supervisorPrefix.length),
+          $pool: this.pool.poolId,
+          $note: request?.note ?? null,
+          $minutes: request ? (request.timeoutInMinutes ?? 5) : null,
+        },
+      },
+    ]);
   }
 
   override holdIntake(writer: Writer, id: string, request: PauseRequest) {
-    return isSupervisor(id) ? this.pause(id, request) : super.holdIntake(writer, id, request);
+    return isSupervisor(id)
+      ? this.pause(id, request)
+      : super.holdIntake(writer, id, request);
   }
 
   override releaseIntake(writer: Writer, id: string) {
@@ -235,7 +407,12 @@ class SupervisedBackend extends BuildkiteBackend {
 }
 
 const buildkite = new BuildkiteBackend();
-export function routingBackendFor(pool: RoutePool, control?: Control): RoutingBackend {
-  return control && (pool.routingBackend === "github" || pool.routingBackend === "shared")
-    ? new SupervisedBackend(pool, control) : buildkite;
+export function routingBackendFor(
+  pool: RoutePool,
+  control?: Control,
+): RoutingBackend {
+  return control &&
+    (pool.routingBackend === "github" || pool.routingBackend === "shared")
+    ? new SupervisedBackend(pool, control)
+    : buildkite;
 }

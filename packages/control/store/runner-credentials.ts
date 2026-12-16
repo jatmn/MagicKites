@@ -1,16 +1,28 @@
 import { guard, type BatchRunner, type BatchStatement } from "./batch.ts";
 
-const scopes = ["work-order:claim", "work-order:report", "telemetry:write"] as const;
-export type RunnerScope = typeof scopes[number];
+const scopes = [
+  "work-order:claim",
+  "work-order:report",
+  "telemetry:write",
+] as const;
+export type RunnerScope = (typeof scopes)[number];
 const lifetimeMs = 15 * 60_000;
 
 export function mintRunnerToken() {
-  const token = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
-  return { token, hash: new Uint8Array(new Bun.CryptoHasher("sha256").update(token).digest()) };
+  const token = Buffer.from(
+    crypto.getRandomValues(new Uint8Array(32)),
+  ).toString("base64url");
+  return {
+    token,
+    hash: new Uint8Array(new Bun.CryptoHasher("sha256").update(token).digest()),
+  };
 }
 
 /** Commit the digest alongside its runner, before the provider call. */
-export function issueRunnerCredential(runnerId: string, hash: Uint8Array): BatchStatement {
+export function issueRunnerCredential(
+  runnerId: string,
+  hash: Uint8Array,
+): BatchStatement {
   return {
     sql: `INSERT INTO runner_credentials (runner_id, token_hash, scopes, issued_at, expires_at)
       VALUES ($runnerId, $hash, $scopes, {{now}}, {{now}} + ${lifetimeMs})`,
@@ -44,24 +56,43 @@ export function runnerGuard(proof: RunnerProof, scope: RunnerScope) {
 }
 
 /** Never cache this result. Rotation and revocation take effect at commit. */
-export async function authenticateRunner(store: BatchRunner, proof: RunnerProof, scope: RunnerScope) {
-  const [rows] = await store.runBatch([{
-    sql: `SELECT pool_id AS poolId, routing_backend AS backend, state FROM runners JOIN pools USING (pool_id)
+export async function authenticateRunner(
+  store: BatchRunner,
+  proof: RunnerProof,
+  scope: RunnerScope,
+) {
+  const [rows] = await store.runBatch([
+    {
+      sql: `SELECT pool_id AS poolId, routing_backend AS backend, state FROM runners JOIN pools USING (pool_id)
       WHERE runner_id = $runnerId AND ${scoped}`,
-    args: { ...proofArgs(proof), $scope: scope },
-  }]);
+      args: { ...proofArgs(proof), $scope: scope },
+    },
+  ]);
   const row = rows![0];
-  return row ? { runnerId: proof.runnerId, appId: proof.appId, poolId: String(row.poolId), backend: String(row.backend), state: String(row.state) } : null;
+  return row
+    ? {
+        runnerId: proof.runnerId,
+        appId: proof.appId,
+        poolId: String(row.poolId),
+        backend: String(row.backend),
+        state: String(row.state),
+      }
+    : null;
 }
 
 /** Compare and swap in one statement. A concurrent renewal cannot replay the old token or enlarge its scopes. */
-export async function rotateRunnerCredential(store: BatchRunner, proof: RunnerProof) {
+export async function rotateRunnerCredential(
+  store: BatchRunner,
+  proof: RunnerProof,
+) {
   const next = mintRunnerToken();
-  const [rows] = await store.runBatch([{
-    sql: `UPDATE runner_credentials SET rotated_from = token_hash, token_hash = $next,
+  const [rows] = await store.runBatch([
+    {
+      sql: `UPDATE runner_credentials SET rotated_from = token_hash, token_hash = $next,
         issued_at = {{now}}, expires_at = {{now}} + ${lifetimeMs}
       WHERE ${valid} RETURNING runner_id`,
-    args: { ...proofArgs(proof), $next: next.hash },
-  }]);
+      args: { ...proofArgs(proof), $next: next.hash },
+    },
+  ]);
   return rows!.length ? next.token : null;
 }

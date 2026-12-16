@@ -26,12 +26,16 @@ a runner name prefix.
 The [Bunny dashboard guide](https://bunny.net/docs/account/scoped-api-keys)
 describes an empty **Selected** list as allowing all resources. In the
 [November 2026 pilot](provider-capabilities.md#bunny-magic-containers),
-omitting resources or leaving them empty caused `GET /mc/apps` to return
-403. Choose **All** explicitly or use `*` as shown here.
+omitting resources or leaving them empty caused `GET /mc/apps` to return 403. Choose **All** explicitly or use `*` as shown here.
 
 ```json
 {
-  "Permissions": ["MagicContainers.Create", "MagicContainers.Read", "MagicContainers.Delete", "MagicContainers.Statistics"],
+  "Permissions": [
+    "MagicContainers.Create",
+    "MagicContainers.Read",
+    "MagicContainers.Delete",
+    "MagicContainers.Statistics"
+  ],
   "Resources": { "MagicContainers": ["*"] },
   "GlobalAllow": false
 }
@@ -43,19 +47,19 @@ These paths are relative to `https://api.bunny.net`. They cover the
 [Bunny client](../packages/providers/bunny.ts), including read-only registry
 queries that use POST.
 
-| Permission | Calls | Purpose |
-| --- | --- | --- |
-| `MagicContainers.Create` | `POST /mc/apps` | Provision a runner |
-| `MagicContainers.Read` | `GET /mc/apps`, `GET /mc/apps/{id}` | Inventory, ownership, image digest and deletion checks |
-| `MagicContainers.Read` | `GET /mc/apps/{id}/overview`, `GET /mc/apps/{id}/logs` | Fleet health and on-demand logs |
-| `MagicContainers.Read` | `GET /mc/limits`, `GET /mc/regions`, `GET /mc/registries` | Pool setup discovery |
-| `MagicContainers.Read` | `POST /mc/registries/public-images/search`, `POST /mc/registries/images`, `POST /mc/registries/tags/paged`, `POST /mc/registries/config-suggestions` | Find images and tags and resolve an image digest |
-| `MagicContainers.Delete` | `DELETE /mc/apps/{id}` | Retire a managed runner |
-| `MagicContainers.Statistics` | `GET /mc/apps/{id}/statistics/charts`, `GET /mc/apps/{id}/summary` | CPU, RAM, ephemeral disk, egress and monthly costs |
-| No access expected | `GET /dnszone`, `GET /pullzone` | Check that the manager key cannot list zones |
-| `DnsZone.Read` on the selected DNS zone | `GET /dnszone/{zoneId}` | Optional DNS key check |
-| `PullZone.Read` on the selected pull zone | `GET /pullzone/{id}` | Optional pull zone key check |
-| No access expected | `GET /mc/apps` with either optional key | Check isolation from Magic Containers |
+| Permission                                | Calls                                                                                                                                                | Purpose                                                |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| `MagicContainers.Create`                  | `POST /mc/apps`                                                                                                                                      | Provision a runner                                     |
+| `MagicContainers.Read`                    | `GET /mc/apps`, `GET /mc/apps/{id}`                                                                                                                  | Inventory, ownership, image digest and deletion checks |
+| `MagicContainers.Read`                    | `GET /mc/apps/{id}/overview`, `GET /mc/apps/{id}/logs`                                                                                               | Fleet health and on-demand logs                        |
+| `MagicContainers.Read`                    | `GET /mc/limits`, `GET /mc/regions`, `GET /mc/registries`                                                                                            | Pool setup discovery                                   |
+| `MagicContainers.Read`                    | `POST /mc/registries/public-images/search`, `POST /mc/registries/images`, `POST /mc/registries/tags/paged`, `POST /mc/registries/config-suggestions` | Find images and tags and resolve an image digest       |
+| `MagicContainers.Delete`                  | `DELETE /mc/apps/{id}`                                                                                                                               | Retire a managed runner                                |
+| `MagicContainers.Statistics`              | `GET /mc/apps/{id}/statistics/charts`, `GET /mc/apps/{id}/summary`                                                                                   | CPU, RAM, ephemeral disk, egress and monthly costs     |
+| No access expected                        | `GET /dnszone`, `GET /pullzone`                                                                                                                      | Check that the manager key cannot list zones           |
+| `DnsZone.Read` on the selected DNS zone   | `GET /dnszone/{zoneId}`                                                                                                                              | Optional DNS key check                                 |
+| `PullZone.Read` on the selected pull zone | `GET /pullzone/{id}`                                                                                                                                 | Optional pull zone key check                           |
+| No access expected                        | `GET /mc/apps` with either optional key                                                                                                              | Check isolation from Magic Containers                  |
 
 The pilot saw 401 for discovery of limits, regions and registries with a
 Magic Containers-only key. Use the Admin-supplied setup values if discovery
@@ -123,11 +127,11 @@ manually, use GET with the key in the `AccessKey` header. Keep tracing off,
 discard response bodies and display only the status. Use your own resources
 for the checks.
 
-| Key | Expect 200 | Expect 403 |
-| --- | --- | --- |
-| Manager | `/mc/apps`, `/mc/apps/{id}` for a runner, its charts and summary | `/pullzone`, `/dnszone` |
-| DNS | `/dnszone/{zoneId}` for its zone | `/dnszone/{otherZoneId}`, `/mc/apps` |
-| Pull zone | `/pullzone/{id}` for its zone | `/pullzone` (account-wide list), `/mc/apps` |
+| Key       | Expect 200                                                       | Expect 403                                  |
+| --------- | ---------------------------------------------------------------- | ------------------------------------------- |
+| Manager   | `/mc/apps`, `/mc/apps/{id}` for a runner, its charts and summary | `/pullzone`, `/dnszone`                     |
+| DNS       | `/dnszone/{zoneId}` for its zone                                 | `/dnszone/{otherZoneId}`, `/mc/apps`        |
+| Pull zone | `/pullzone/{id}` for its zone                                    | `/pullzone` (account-wide list), `/mc/apps` |
 
 The other DNS zone and the pull key's list check are manual. Per-app checks
 are skipped without an available app. A 200 where access should be denied

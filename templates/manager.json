@@ -27,7 +27,11 @@
         "SESSION_MAX_LIFETIME_SECONDS": { "required": false, "secret": false },
         "SECRETS_KEY": { "required": true, "secret": true },
         "BK_BUNNY_GRANTS": { "required": true, "secret": false },
-        "BUNNY_API_KEY": { "required": true, "secret": true, "documentation": "https://github.com/jatmn/MagicKites/blob/main/docs/bunny-api-key.md" },
+        "BUNNY_API_KEY": {
+          "required": true,
+          "secret": true,
+          "documentation": "https://github.com/jatmn/MagicKites/blob/main/docs/bunny-api-key.md"
+        },
         "BUNNY_DNS_API_KEY": { "required": false, "secret": true },
         "BUNNY_DNS_ZONE_ID": { "required": false, "secret": false },
         "BUNNY_PULLZONE_API_KEY": { "required": false, "secret": true },
@@ -36,7 +40,11 @@
         "BUILDKITE_ORG": { "required": false, "secret": false },
         "BUNNY_DATABASE_URL": { "required": true, "secret": false },
         "BUNNY_DATABASE_AUTH_TOKEN": { "required": true, "secret": true },
-        "BK_BUNNY_WRITES": { "required": true, "secret": false, "default": "off" },
+        "BK_BUNNY_WRITES": {
+          "required": true,
+          "secret": false,
+          "default": "off"
+        },
         "BK_BUNNY_VERIFIED": { "required": false, "secret": false },
         "BK_BUNNY_WEBHOOK_SECRET": { "required": false, "secret": true },
         "BK_BUNNY_TRIM_IDLE": { "required": false, "secret": false },
@@ -44,7 +52,10 @@
         "BK_BUNNY_RELEASE_REPOSITORY": { "required": false, "secret": false },
         "BK_BUNNY_RELEASE_CHANNEL": { "required": false, "secret": false },
         "BK_BUNNY_RELEASE_REGISTRY_ID": { "required": false, "secret": false },
-        "BK_BUNNY_UPGRADE_SMOKE_PIPELINE": { "required": false, "secret": false }
+        "BK_BUNNY_UPGRADE_SMOKE_PIPELINE": {
+          "required": false,
+          "secret": false
+        }
       }
     }
   ],

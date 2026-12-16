@@ -1,5 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -58,12 +66,14 @@ interface MockFixture {
   env: Record<string, string>;
 }
 
-function createBuilderMocks(options: {
-  probeFail?: boolean;
-  probeStderr?: string;
-  agentExitCode?: number;
-  agentSleepSeconds?: number;
-} = {}): MockFixture {
+function createBuilderMocks(
+  options: {
+    probeFail?: boolean;
+    probeStderr?: string;
+    agentExitCode?: number;
+    agentSleepSeconds?: number;
+  } = {},
+): MockFixture {
   const root = makeTempDir("magickites-builder-test-");
   const binDir = join(root, "bin");
   const logDir = join(root, "logs");
@@ -73,7 +83,14 @@ function createBuilderMocks(options: {
   const stateDir = join(root, "state/buildkit");
   const dockerConfigDir = join(root, "home/.docker");
 
-  Bun.spawnSync(["mkdir", "-p", binDir, logDir, join(root, "etc"), join(root, "home")]);
+  Bun.spawnSync([
+    "mkdir",
+    "-p",
+    binDir,
+    logDir,
+    join(root, "etc"),
+    join(root, "home"),
+  ]);
 
   const setprivBin = writeExecutable(
     join(binDir, "mock-setpriv"),
@@ -270,28 +287,45 @@ test("runner/Dockerfile, runner/versions.env, vendored fixtures, and CI scripts 
   const dockerfile = readFileSync(dockerfilePath, "utf8");
   expect(dockerfile).toContain("FROM base AS builder-runner");
   expect(dockerfile).toContain("bunny-builder-entrypoint");
-  expect(dockerfile).toContain('ENTRYPOINT ["/usr/local/bin/bunny-builder-entrypoint"]');
+  expect(dockerfile).toContain(
+    'ENTRYPOINT ["/usr/local/bin/bunny-builder-entrypoint"]',
+  );
   expect(dockerfile).toContain("uidmap");
   expect(dockerfile).toContain("fuse-overlayfs");
 
-  for (const scriptPath of [builderEntrypointPath, smokeBuilderPath, verifyScriptPath]) {
+  for (const scriptPath of [
+    builderEntrypointPath,
+    smokeBuilderPath,
+    verifyScriptPath,
+  ]) {
     const syntax = Bun.spawnSync(["bash", "-n", scriptPath]);
     expect(syntax.exitCode, syntax.stderr.toString()).toBe(0);
   }
 
-  const nonrootOwner = readFileSync(join(fixturesDir, "Dockerfile.nonroot-owner"), "utf8");
+  const nonrootOwner = readFileSync(
+    join(fixturesDir, "Dockerfile.nonroot-owner"),
+    "utf8",
+  );
   expect(nonrootOwner).toContain("/etc/shadow");
   expect(nonrootOwner).toContain("0:42");
   expect(nonrootOwner).toContain("chown 0:42");
 
-  const suppGroups = readFileSync(join(fixturesDir, "Dockerfile.supp-groups"), "utf8");
+  const suppGroups = readFileSync(
+    join(fixturesDir, "Dockerfile.supp-groups"),
+    "utf8",
+  );
   expect(suppGroups).toContain("groupadd");
   expect(suppGroups).toContain("chgrp");
   expect(suppGroups).toContain("id -G");
 
-  const secretsCache = readFileSync(join(fixturesDir, "Dockerfile.secrets-cache"), "utf8");
+  const secretsCache = readFileSync(
+    join(fixturesDir, "Dockerfile.secrets-cache"),
+    "utf8",
+  );
   expect(secretsCache).toContain("--mount=type=secret,id=github_token");
-  expect(secretsCache).toContain("--mount=type=cache,target=/var/cache/fixture");
+  expect(secretsCache).toContain(
+    "--mount=type=cache,target=/var/cache/fixture",
+  );
   expect(secretsCache).toContain("test ! -e /run/secrets/github_token");
 
   const verifyScript = readFileSync(verifyScriptPath, "utf8");
@@ -303,10 +337,16 @@ test("runner/Dockerfile, runner/versions.env, vendored fixtures, and CI scripts 
 
 test("builder-entrypoint.sh configures /etc/subuid and /etc/subgid idempotently while preserving other entries", () => {
   const fixture = createBuilderMocks();
-  writeFileSync(fixture.subuidPath, "otheruser:200000:65536\nbuildkite-agent:50000:1000\n", "utf8");
+  writeFileSync(
+    fixture.subuidPath,
+    "otheruser:200000:65536\nbuildkite-agent:50000:1000\n",
+    "utf8",
+  );
   writeFileSync(fixture.subgidPath, "otheruser:200000:65536\n", "utf8");
 
-  const first = Bun.spawnSync(["bash", builderEntrypointPath, "start"], { env: fixture.env });
+  const first = Bun.spawnSync(["bash", builderEntrypointPath, "start"], {
+    env: fixture.env,
+  });
   expect(first.exitCode, first.stderr.toString()).toBe(0);
 
   const expected = "otheruser:200000:65536\nbuildkite-agent:100000:65536\n";
@@ -314,7 +354,9 @@ test("builder-entrypoint.sh configures /etc/subuid and /etc/subgid idempotently 
   expect(readFileSync(fixture.subgidPath, "utf8")).toBe(expected);
 
   // Second run must keep files identical (idempotent).
-  const second = Bun.spawnSync(["bash", builderEntrypointPath, "start"], { env: fixture.env });
+  const second = Bun.spawnSync(["bash", builderEntrypointPath, "start"], {
+    env: fixture.env,
+  });
   expect(second.exitCode, second.stderr.toString()).toBe(0);
   expect(readFileSync(fixture.subuidPath, "utf8")).toBe(expected);
   expect(readFileSync(fixture.subgidPath, "utf8")).toBe(expected);
@@ -326,7 +368,9 @@ test("builder-entrypoint.sh fails clearly without starting buildkitd when subord
     probeStderr: "newuidmap: write to uid_map failed: Invalid argument",
   });
 
-  const result = Bun.spawnSync(["bash", builderEntrypointPath, "start"], { env: fixture.env });
+  const result = Bun.spawnSync(["bash", builderEntrypointPath, "start"], {
+    env: fixture.env,
+  });
   expect(result.exitCode).not.toBe(0);
 
   const stderr = result.stderr.toString();
@@ -353,9 +397,12 @@ test("the builder hands the supervisor bootstrap only to the agent wrapper over 
 test("builder-entrypoint.sh starts rootless buildkitd, configures buildx remote driver, drops to non-root, and tears down cleanly", () => {
   const fixture = createBuilderMocks({ agentExitCode: 0 });
 
-  const result = Bun.spawnSync(["bash", builderEntrypointPath, "start", "--tags", "builder=1"], {
-    env: fixture.env,
-  });
+  const result = Bun.spawnSync(
+    ["bash", builderEntrypointPath, "start", "--tags", "builder=1"],
+    {
+      env: fixture.env,
+    },
+  );
   expect(result.exitCode, result.stderr.toString()).toBe(0);
 
   // Runtime dir must be 0700.
@@ -364,7 +411,9 @@ test("builder-entrypoint.sh starts rootless buildkitd, configures buildx remote 
   // buildkitd received rootless flags and local Unix socket.
   const bkArgs = readFileSync(join(fixture.logDir, "buildkitd.args"), "utf8");
   expect(bkArgs).toContain("--rootless");
-  expect(bkArgs).toContain(`--addr unix://${fixture.runtimeDir}/buildkitd.sock`);
+  expect(bkArgs).toContain(
+    `--addr unix://${fixture.runtimeDir}/buildkitd.sock`,
+  );
   expect(bkArgs).toContain(`--root ${fixture.stateDir}`);
   expect(bkArgs).toContain("--oci-worker-no-process-sandbox");
 
@@ -379,21 +428,36 @@ test("builder-entrypoint.sh starts rootless buildkitd, configures buildx remote 
 
   // Agent received exported BuildKit/Buildx env vars and exact args.
   const agentEnv = readFileSync(join(fixture.logDir, "agent.env"), "utf8");
-  expect(agentEnv).toContain(`BUILDKIT_HOST=unix://${fixture.runtimeDir}/buildkitd.sock`);
+  expect(agentEnv).toContain(
+    `BUILDKIT_HOST=unix://${fixture.runtimeDir}/buildkitd.sock`,
+  );
   expect(agentEnv).toContain(`DOCKER_CONFIG=${fixture.dockerConfigDir}`);
   expect(agentEnv).toContain("BUILDX_BUILDER=magickites-local");
-  expect(readFileSync(join(fixture.logDir, "agent.args"), "utf8").trim()).toBe("start --tags builder=1");
+  expect(readFileSync(join(fixture.logDir, "agent.args"), "utf8").trim()).toBe(
+    "start --tags builder=1",
+  );
 
   // Privilege drop: rootlesskit/buildkitd ran without --no-new-privs; agent job ran WITH --no-new-privs.
-  const setprivLines = readFileSync(join(fixture.logDir, "setpriv.log"), "utf8").trim().split("\n");
-  const buildkitdDrop = setprivLines.find((line) => line.includes("mock-rootlesskit") && line.includes("mock-buildkitd"));
+  const setprivLines = readFileSync(join(fixture.logDir, "setpriv.log"), "utf8")
+    .trim()
+    .split("\n");
+  const buildkitdDrop = setprivLines.find(
+    (line) =>
+      line.includes("mock-rootlesskit") && line.includes("mock-buildkitd"),
+  );
   expect(buildkitdDrop).toBeDefined();
-  expect(buildkitdDrop).toContain("--reuid=10001 --regid=10001 --clear-groups --");
+  expect(buildkitdDrop).toContain(
+    "--reuid=10001 --regid=10001 --clear-groups --",
+  );
   expect(buildkitdDrop).not.toContain("--no-new-privs");
 
-  const agentDrop = setprivLines.find((line) => line.includes("mock-agent-entrypoint"));
+  const agentDrop = setprivLines.find((line) =>
+    line.includes("mock-agent-entrypoint"),
+  );
   expect(agentDrop).toBeDefined();
-  expect(agentDrop).toContain("--reuid=10001 --regid=10001 --clear-groups --no-new-privs --");
+  expect(agentDrop).toContain(
+    "--reuid=10001 --regid=10001 --clear-groups --no-new-privs --",
+  );
 
   // buildkitd was cleanly terminated on exit and socket removed.
   expect(existsSync(join(fixture.logDir, "buildkitd.stopped"))).toBe(true);
@@ -414,8 +478,12 @@ test("builder-entrypoint.sh applies pool CPU/memory limits (both CPU_MILLIS and 
   expect(readFileSync(join(f1.logDir, "limit-job.log"), "utf8")).toContain(
     "--cpu-millis 2500 --memory-mib 4096 --",
   );
-  expect(readFileSync(join(f1.logDir, "buildkitd.args"), "utf8")).toContain("--oci-max-parallelism=3");
-  expect(readFileSync(join(f1.logDir, "buildkitd.env"), "utf8")).toContain("GOMEMLIMIT=3686MiB");
+  expect(readFileSync(join(f1.logDir, "buildkitd.args"), "utf8")).toContain(
+    "--oci-max-parallelism=3",
+  );
+  expect(readFileSync(join(f1.logDir, "buildkitd.env"), "utf8")).toContain(
+    "GOMEMLIMIT=3686MiB",
+  );
 
   // Case 2: BK_BUNNY_JOB_CPU_CORES + BK_BUNNY_JOB_MEMORY_MIB (exported as BK_BUNNY_JOB_CPU_MILLIS to agent)
   const f2 = createBuilderMocks();
@@ -430,14 +498,22 @@ test("builder-entrypoint.sh applies pool CPU/memory limits (both CPU_MILLIS and 
   expect(readFileSync(join(f2.logDir, "limit-job.log"), "utf8")).toContain(
     "--cpu-millis 1500 --memory-mib 2048 --",
   );
-  expect(readFileSync(join(f2.logDir, "buildkitd.args"), "utf8")).toContain("--oci-max-parallelism=2");
-  expect(readFileSync(join(f2.logDir, "buildkitd.env"), "utf8")).toContain("GOMEMLIMIT=1843MiB");
-  expect(readFileSync(join(f2.logDir, "agent.env"), "utf8")).toContain("BK_BUNNY_JOB_CPU_MILLIS=1500");
+  expect(readFileSync(join(f2.logDir, "buildkitd.args"), "utf8")).toContain(
+    "--oci-max-parallelism=2",
+  );
+  expect(readFileSync(join(f2.logDir, "buildkitd.env"), "utf8")).toContain(
+    "GOMEMLIMIT=1843MiB",
+  );
+  expect(readFileSync(join(f2.logDir, "agent.env"), "utf8")).toContain(
+    "BK_BUNNY_JOB_CPU_MILLIS=1500",
+  );
 });
 
 test("builder-entrypoint.sh propagates agent exit status and tears down buildkitd on SIGTERM", async () => {
   const fFail = createBuilderMocks({ agentExitCode: 64 });
-  const rFail = Bun.spawnSync(["bash", builderEntrypointPath, "start"], { env: fFail.env });
+  const rFail = Bun.spawnSync(["bash", builderEntrypointPath, "start"], {
+    env: fFail.env,
+  });
   expect(rFail.exitCode).toBe(64);
   expect(existsSync(join(fFail.logDir, "buildkitd.stopped"))).toBe(true);
 
@@ -481,8 +557,12 @@ printf 'buildkite-agent version 4.13.0\\n'
     },
   });
   expect(result.exitCode, result.stderr.toString()).toBe(0);
-  expect(result.stdout.toString().trim()).toBe("buildkite-agent version 4.13.0");
-  expect(readFileSync(join(fixture.logDir, "fast-setpriv.log"), "utf8")).toContain(
+  expect(result.stdout.toString().trim()).toBe(
+    "buildkite-agent version 4.13.0",
+  );
+  expect(
+    readFileSync(join(fixture.logDir, "fast-setpriv.log"), "utf8"),
+  ).toContain(
     "--reuid=10001 --regid=10001 --clear-groups --no-new-privs -- /usr/local/bin/bunny-buildkite-entrypoint --version",
   );
   expect(existsSync(fixture.subuidPath)).toBe(false);

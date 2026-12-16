@@ -7,11 +7,11 @@ pools stay on Buildkite when you upgrade. No configuration change is needed.**
 
 Choose **Job routing** per pool in **New pool → Create pool**.
 
-| Route | What the pool serves | What to configure |
-| --- | --- | --- |
-| Buildkite (default) | Buildkite agents listening on their queue | Keep the [managed Buildkite setup](managed-deployment.md). |
-| GitHub Actions | Jobs from one or more enabled repositories | Select repositories and labels. Omit the pool’s Buildkite queue and agent token. |
-| Shared | Buildkite and GitHub jobs in one queue | Configure both routes with a dedicated Buildkite queue key and a queue-scoped agent token. |
+| Route               | What the pool serves                       | What to configure                                                                          |
+| ------------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------ |
+| Buildkite (default) | Buildkite agents listening on their queue  | Keep the [managed Buildkite setup](managed-deployment.md).                                 |
+| GitHub Actions      | Jobs from one or more enabled repositories | Select repositories and labels. Omit the pool’s Buildkite queue and agent token.           |
+| Shared              | Buildkite and GitHub jobs in one queue     | Configure both routes with a dedicated Buildkite queue key and a queue-scoped agent token. |
 
 Upgrade every manager eligible for takeover before switching routes. To
 change an existing pool, drain it, let outstanding operations settle and use
@@ -56,12 +56,12 @@ policy allows repository-level self-hosted runners.
    (`workflow_job`) and create the App. GitHub also sends `installation`
    and `installation_repositories` events automatically.
 
-   | Permission | Access | Purpose |
-   | --- | --- | --- |
-   | Metadata | Read-only (automatic) | Discover repositories and verify collaborators |
-   | Actions | Read-only | Receive job events and reconcile workflow runs and jobs |
-   | Pull requests | Read-only | Resolve PR authors and heads when the run lacks details |
-   | Administration | Read and write | Create and remove repository runner registrations |
+   | Permission     | Access                | Purpose                                                 |
+   | -------------- | --------------------- | ------------------------------------------------------- |
+   | Metadata       | Read-only (automatic) | Discover repositories and verify collaborators          |
+   | Actions        | Read-only             | Receive job events and reconcile workflow runs and jobs |
+   | Pull requests  | Read-only             | Resolve PR authors and heads when the run lacks details |
+   | Administration | Read and write        | Create and remove repository runner registrations       |
 
 4. Record the numeric **App ID**, generate a private key and save the PEM
    securely. In **Install App**, select your personal account or organization
@@ -99,8 +99,8 @@ In **Label sets**, enter one comma-separated set per line. The default is
 `self-hosted,linux,x64,magickites`. To reserve larger runners for heavy
 builds, give two pools different sets and use the corresponding workflow line.
 
-| Pool | Label set | Workflow job |
-| --- | --- | --- |
+| Pool  | Label set                                | Workflow job                                           |
+| ----- | ---------------------------------------- | ------------------------------------------------------ |
 | Light | `self-hosted,linux,x64,magickites-light` | `runs-on: [self-hosted, linux, x64, magickites-light]` |
 | Heavy | `self-hosted,linux,x64,magickites-heavy` | `runs-on: [self-hosted, linux, x64, magickites-heavy]` |
 
@@ -116,12 +116,12 @@ Set **Fork policy** on the pool or override it for a repository in **Settings
 → GitHub App**. The repository override wins. With neither set, the defaults
 depend on repository visibility.
 
-| Policy | Eligible jobs |
-| --- | --- |
-| Contributors only (private default) | A verified owner, member or collaborator, including a qualifying comment author on a fork PR |
-| Block forks (public default) | A known base-repository head. Forks and unknown heads stay blocked. |
-| Require approval | Verified contributors on known base jobs run directly. All others need a decision. |
-| Allow all | Any actor, subject to run verification and GitHub’s own gates. Untrusted code could run on your infrastructure. |
+| Policy                              | Eligible jobs                                                                                                   |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| Contributors only (private default) | A verified owner, member or collaborator, including a qualifying comment author on a fork PR                    |
+| Block forks (public default)        | A known base-repository head. Forks and unknown heads stay blocked.                                             |
+| Require approval                    | Verified contributors on known base jobs run directly. All others need a decision.                              |
+| Allow all                           | Any actor, subject to run verification and GitHub’s own gates. Untrusted code could run on your infrastructure. |
 
 Keep GitHub’s own approvals enabled. Under **Jobs → Held GitHub jobs**, a
 pool Manager or Admin with writes enabled can review the trigger and approve
@@ -156,7 +156,14 @@ targeting job and matrix entry, then turn on **Strict FIFO** in **Pool
 routing**. Use a different suffix for each job and matrix combination.
 
 ```yaml
-runs-on: [self-hosted, linux, x64, magickites-light, "magickites-job-${{ github.run_id }}-${{ github.run_attempt }}-lint"]
+runs-on:
+  [
+    self-hosted,
+    linux,
+    x64,
+    magickites-light,
+    "magickites-job-${{ github.run_id }}-${{ github.run_attempt }}-lint",
+  ]
 ```
 
 Strict mode trades workflow maintenance and possible idle time for tighter

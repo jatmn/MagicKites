@@ -44,8 +44,16 @@ export interface SessionRecord {
 export interface SessionStore {
   create(record: SessionRecord, signal?: AbortSignal): Promise<void>;
   find(tokenHash: string, signal?: AbortSignal): Promise<SessionRecord | null>;
-  touch(tokenHash: string, expiresAt: number, signal?: AbortSignal): Promise<void>;
-  revoke(tokenHash: string, revokedAt: number, signal?: AbortSignal): Promise<void>;
+  touch(
+    tokenHash: string,
+    expiresAt: number,
+    signal?: AbortSignal,
+  ): Promise<void>;
+  revoke(
+    tokenHash: string,
+    revokedAt: number,
+    signal?: AbortSignal,
+  ): Promise<void>;
 }
 
 interface GitHubAuthOptions {
@@ -57,7 +65,11 @@ interface GitHubAuthOptions {
   grants: GitHubGrants;
   sessions: SessionStore;
   access?: {
-    signIn(record: SessionRecord, inviteHash: string | undefined, signal: AbortSignal): Promise<GrantSummary | null>;
+    signIn(
+      record: SessionRecord,
+      inviteHash: string | undefined,
+      signal: AbortSignal,
+    ): Promise<GrantSummary | null>;
     resolve(accountId: number, revision: number): Promise<GrantSummary | null>;
   };
   idleSeconds?: number;
@@ -72,7 +84,10 @@ interface GitHubAuthOptions {
   /** Structured event logger (names, counts, timings only; never secrets). */
   log?: (event: string, detail?: Record<string, string | number>) => void;
   /** Invoked after a sign-in session is created (e.g. to warm the fleet observation cache). */
-  onSignIn?: (identity: { githubUserId: number; login: string }, grant: GrantSummary) => void;
+  onSignIn?: (
+    identity: { githubUserId: number; login: string },
+    grant: GrantSummary,
+  ) => void;
 }
 
 interface Transaction {
@@ -96,14 +111,23 @@ function originFrom(value: string): URL {
   } catch {
     throw new Error("Invalid PUBLIC_URL");
   }
-  if (url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
+  if (
+    url.protocol !== "https:" ||
+    url.username ||
+    url.password ||
+    url.pathname !== "/" ||
+    url.search ||
+    url.hash
+  ) {
     throw new Error("Invalid PUBLIC_URL");
   }
   return url;
 }
 
 function encode(value: ArrayBuffer | Uint8Array): string {
-  return Buffer.from(value instanceof ArrayBuffer ? new Uint8Array(value) : value).toString("base64url");
+  return Buffer.from(
+    value instanceof ArrayBuffer ? new Uint8Array(value) : value,
+  ).toString("base64url");
 }
 
 function randomToken(): string {
@@ -153,10 +177,17 @@ function readSessionToken(request: Request): string | null {
 }
 
 function noStoreHeaders(): Headers {
-  return new Headers({ "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer" });
+  return new Headers({
+    "Cache-Control": "private, no-store",
+    "Referrer-Policy": "no-referrer",
+  });
 }
 
-function fail(status: number, error: string, headers = noStoreHeaders()): Response {
+function fail(
+  status: number,
+  error: string,
+  headers = noStoreHeaders(),
+): Response {
   return Response.json({ error }, { status, headers });
 }
 
@@ -165,13 +196,16 @@ function redirect(location: string, headers: Headers): Response {
   return new Response(null, { status: 302, headers });
 }
 
-async function providerJson(response: Response): Promise<Record<string, unknown>> {
+async function providerJson(
+  response: Response,
+): Promise<Record<string, unknown>> {
   if (!response.ok) {
     void response.body?.cancel().catch(() => {});
     throw new Error("GitHub request failed");
   }
   const data: unknown = await response.json();
-  if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("Invalid GitHub response");
+  if (!data || typeof data !== "object" || Array.isArray(data))
+    throw new Error("Invalid GitHub response");
   return data as Record<string, unknown>;
 }
 
@@ -193,7 +227,8 @@ async function withStoreDeadline<T>(
   timeoutMs = sessionStoreTimeoutMs,
   parentSignal?: AbortSignal,
 ): Promise<T> {
-  if (parentSignal?.aborted) throw parentSignal.reason ?? new Error("Operation aborted");
+  if (parentSignal?.aborted)
+    throw parentSignal.reason ?? new Error("Operation aborted");
   const controller = new AbortController();
   const deadline = Promise.withResolvers<never>();
   const onParentAbort = () => {
@@ -238,7 +273,10 @@ export class GitHubAuth {
   readonly #callbackUrl: string;
   readonly #callbackUrlBytes: Uint8Array<ArrayBuffer>;
   readonly #key: Promise<CryptoKey>;
-  readonly #config: Pick<GitHubAuthOptions, "clientId" | "clientSecret" | "grants" | "sessions" | "access">;
+  readonly #config: Pick<
+    GitHubAuthOptions,
+    "clientId" | "clientSecret" | "grants" | "sessions" | "access"
+  >;
   readonly #fetch: NonNullable<GitHubAuthOptions["fetch"]>;
   readonly #now: () => number;
   readonly #storeTimeoutMs: number;
@@ -253,13 +291,22 @@ export class GitHubAuth {
   #nextTransactionSlot = 0;
 
   constructor({
-    publicUrl, sessionKey, fetch = globalThis.fetch, now = Date.now,
+    publicUrl,
+    sessionKey,
+    fetch = globalThis.fetch,
+    now = Date.now,
     sessionStoreTimeoutMs: storeTimeoutMs = sessionStoreTimeoutMs,
-    idleSeconds = defaultIdleSeconds, maxSeconds = defaultMaxSeconds,
+    idleSeconds = defaultIdleSeconds,
+    maxSeconds = defaultMaxSeconds,
     sessionCacheTtlMs = defaultSessionCacheTtlMs,
     oauthCallbackTimeoutMs = defaultOAuthCallbackTimeoutMs,
-    log, onSignIn,
-    clientId, clientSecret, grants, sessions, access,
+    log,
+    onSignIn,
+    clientId,
+    clientSecret,
+    grants,
+    sessions,
+    access,
   }: GitHubAuthOptions) {
     this.#origin = originFrom(publicUrl);
     this.#originPrefix = `${this.#origin.origin}/`;
@@ -267,12 +314,22 @@ export class GitHubAuth {
     this.#callbackUrlBytes = text.encode(this.#callbackUrl);
     if (!tokenPattern.test(sessionKey)) throw new Error("Invalid SESSION_KEY");
     const key = Uint8Array.from(Buffer.from(sessionKey, "base64url"));
-    if (key.byteLength !== 32 || encode(key) !== sessionKey) throw new Error("Invalid SESSION_KEY");
-    if (!clientId.trim() || !clientSecret.trim()) throw new Error("Missing GitHub OAuth credentials");
-    if (!Number.isSafeInteger(idleSeconds) || idleSeconds < 1 || !Number.isSafeInteger(idleSeconds * 1000)) {
+    if (key.byteLength !== 32 || encode(key) !== sessionKey)
+      throw new Error("Invalid SESSION_KEY");
+    if (!clientId.trim() || !clientSecret.trim())
+      throw new Error("Missing GitHub OAuth credentials");
+    if (
+      !Number.isSafeInteger(idleSeconds) ||
+      idleSeconds < 1 ||
+      !Number.isSafeInteger(idleSeconds * 1000)
+    ) {
       throw new RangeError("Invalid SESSION_IDLE_TIMEOUT_SECONDS");
     }
-    if (!Number.isSafeInteger(maxSeconds) || maxSeconds < idleSeconds || !Number.isSafeInteger(maxSeconds * 1000)) {
+    if (
+      !Number.isSafeInteger(maxSeconds) ||
+      maxSeconds < idleSeconds ||
+      !Number.isSafeInteger(maxSeconds * 1000)
+    ) {
       throw new RangeError("Invalid SESSION_MAX_LIFETIME_SECONDS");
     }
     this.#key = crypto.subtle.importKey("raw", key, "AES-GCM", false, [
@@ -291,7 +348,10 @@ export class GitHubAuth {
     this.#storeTimeoutMs = storeTimeoutMs;
     this.#idleMs = idleSeconds * 1000;
     this.#maxMs = maxSeconds * 1000;
-    this.#touchThrottleMs = Math.min(touchThrottleMs, Math.floor(this.#idleMs / 2));
+    this.#touchThrottleMs = Math.min(
+      touchThrottleMs,
+      Math.floor(this.#idleMs / 2),
+    );
     // A managed session lookup reads the current policy revision and revocation together.
     this.#sessionCacheTtlMs = access ? 0 : sessionCacheTtlMs;
     this.#oauthCallbackTimeoutMs = oauthCallbackTimeoutMs;
@@ -319,10 +379,16 @@ export class GitHubAuth {
 
   #isCanonical(request: Request): boolean {
     if (!this.#isCanonicalHost(request)) return false;
-    return request.url.startsWith(this.#originPrefix) || new URL(request.url).origin === this.#origin.origin;
+    return (
+      request.url.startsWith(this.#originPrefix) ||
+      new URL(request.url).origin === this.#origin.origin
+    );
   }
 
-  async handle(request: Request, limitLogoutRead?: () => number): Promise<Response> {
+  async handle(
+    request: Request,
+    limitLogoutRead?: () => number,
+  ): Promise<Response> {
     if (!this.#isCanonicalHost(request)) return fail(400, "invalid-host");
     const url = new URL(request.url);
     if (url.origin !== this.#origin.origin) return fail(400, "invalid-host");
@@ -331,24 +397,32 @@ export class GitHubAuth {
       // Session reads and browser mutations share the same canonical origin.
       switch (url.pathname) {
         case "/auth/github/start":
-          if (url.searchParams.has("invite")) return fail(400, "invalid-invite");
+          if (url.searchParams.has("invite"))
+            return fail(400, "invalid-invite");
           if (request.method === "GET") return await this.#start(request);
           if (request.method === "POST") {
-            if (request.headers.get("Origin") !== this.#origin.origin) return fail(403, "invalid-origin");
-            if (request.headers.get("Content-Type")?.split(";")[0]?.trim() !== "text/plain") return fail(415, "invalid-invite");
+            if (request.headers.get("Origin") !== this.#origin.origin)
+              return fail(403, "invalid-origin");
+            if (
+              request.headers.get("Content-Type")?.split(";")[0]?.trim() !==
+              "text/plain"
+            )
+              return fail(415, "invalid-invite");
             const invite = await request.text();
             if (!tokenPattern.test(invite)) return fail(400, "invalid-invite");
             return await this.#start(request, digest(invite));
           }
           break;
         case "/auth/github/callback":
-          if (request.method === "GET") return await this.#callback(request, url);
+          if (request.method === "GET")
+            return await this.#callback(request, url);
           break;
         case "/v1/session":
           if (request.method === "GET") return await this.#session(request);
           break;
         case "/auth/logout":
-          if (request.method === "POST") return await this.#logout(request, limitLogoutRead);
+          if (request.method === "POST")
+            return await this.#logout(request, limitLogoutRead);
           break;
         default:
           return fail(404, "not-found");
@@ -364,44 +438,64 @@ export class GitHubAuth {
    * Missing, expired or revoked credentials return null. A session store
    * failure rejects, so callers can answer 503 instead of signing the viewer out.
    */
-  async readPrincipal(request: Request): Promise<AuthenticatedPrincipal | null> {
+  async readPrincipal(
+    request: Request,
+  ): Promise<AuthenticatedPrincipal | null> {
     if (!this.#isCanonical(request)) return null;
     const safeMethod = request.method === "GET" || request.method === "HEAD";
     const csrf = safeMethod ? null : this.#csrfHeader(request);
     if (!safeMethod && csrf === null) return null;
     const session = await this.#readSession(readSessionToken(request));
-    if (!session || (csrf !== null && !equalToken(digest(csrf), session.record.csrfVerifier))) {
+    if (
+      !session ||
+      (csrf !== null && !equalToken(digest(csrf), session.record.csrfVerifier))
+    ) {
       return null;
     }
     const { githubUserId, login } = session.record;
     const grant = await this.#currentGrant(session.record);
     if (!grant) return null;
     await this.#touchSession(session.record, session.now);
-    return { githubUserId, login, role: grant.role, ...(this.#config.access ? { grant } : {}) };
+    return {
+      githubUserId,
+      login,
+      role: grant.role,
+      ...(this.#config.access ? { grant } : {}),
+    };
   }
 
   #currentGrant(record: SessionRecord) {
     return this.#config.access
-      ? this.#config.access.resolve(record.githubUserId, record.accessRevision ?? 0)
+      ? this.#config.access.resolve(
+          record.githubUserId,
+          record.accessRevision ?? 0,
+        )
       : this.#config.grants.summarize(record.githubUserId);
   }
 
   #csrfHeader(request: Request): string | null {
     const csrf = request.headers.get("X-CSRF-Token");
-    return csrf && tokenPattern.test(csrf) && request.headers.get("Origin") === this.#origin.origin
+    return csrf &&
+      tokenPattern.test(csrf) &&
+      request.headers.get("Origin") === this.#origin.origin
       ? csrf
       : null;
   }
 
   async #start(request: Request, inviteHash?: string): Promise<Response> {
-    const cookieNames = new Set((request.headers.get("Cookie") ?? "").split(";")
-      .map((cookie) => cookie.trim().split("=", 1)[0]));
+    const cookieNames = new Set(
+      (request.headers.get("Cookie") ?? "")
+        .split(";")
+        .map((cookie) => cookie.trim().split("=", 1)[0]),
+    );
     const offset = transactionCookies.findIndex((_, step) => {
-      const index = (this.#nextTransactionSlot + step) % transactionCookies.length;
+      const index =
+        (this.#nextTransactionSlot + step) % transactionCookies.length;
       return !cookieNames.has(transactionCookies[index]!);
     });
     if (offset === -1) return fail(429, "too-many-oauth-transactions");
-    const index = (this.#nextTransactionSlot + offset) % transactionCookies.length;
+    const index =
+      (this.#nextTransactionSlot + offset) % transactionCookies.length;
     // Rotate before the first await so back-to-back starts can use different slots.
     this.#nextTransactionSlot = (index + 1) % transactionCookies.length;
 
@@ -417,7 +511,9 @@ export class GitHubAuth {
       await this.#key,
       text.encode(JSON.stringify(transaction)),
     );
-    const cookieValue = Buffer.concat([iv, new Uint8Array(sealed)]).toString("base64url");
+    const cookieValue = Buffer.concat([iv, new Uint8Array(sealed)]).toString(
+      "base64url",
+    );
 
     const url = new URL(authorizeUrl);
     url.search = new URLSearchParams({
@@ -429,7 +525,10 @@ export class GitHubAuth {
     }).toString();
 
     const headers = noStoreHeaders();
-    headers.append("Set-Cookie", cookiesFor(transactionCookies[index]!, cookieValue, transactionSeconds));
+    headers.append(
+      "Set-Cookie",
+      cookiesFor(transactionCookies[index]!, cookieValue, transactionSeconds),
+    );
     // The dashboard navigates after the same-origin POST. Never forward its body to GitHub.
     if (inviteHash) return Response.json({ location: url.href }, { headers });
     return redirect(url.href, headers);
@@ -441,19 +540,28 @@ export class GitHubAuth {
     if (encode(bytes) !== value) return null;
     try {
       const opened = await crypto.subtle.decrypt(
-        { name: "AES-GCM", iv: bytes.slice(0, 12), additionalData: this.#callbackUrlBytes },
+        {
+          name: "AES-GCM",
+          iv: bytes.slice(0, 12),
+          additionalData: this.#callbackUrlBytes,
+        },
         await this.#key,
         bytes.slice(12),
       );
-      const parsed = JSON.parse(textDecoder.decode(opened)) as Partial<Transaction> | null;
+      const parsed = JSON.parse(
+        textDecoder.decode(opened),
+      ) as Partial<Transaction> | null;
       if (
         !parsed ||
-        typeof parsed.state !== "string" || !tokenPattern.test(parsed.state) ||
-        typeof parsed.verifier !== "string" || !tokenPattern.test(parsed.verifier) ||
+        typeof parsed.state !== "string" ||
+        !tokenPattern.test(parsed.state) ||
+        typeof parsed.verifier !== "string" ||
+        !tokenPattern.test(parsed.verifier) ||
         typeof parsed.expiresAt !== "number" ||
         !Number.isSafeInteger(parsed.expiresAt) ||
         parsed.expiresAt <= this.#now()
-      ) return null;
+      )
+        return null;
 
       return {
         ...(parsed.inviteHash !== undefined
@@ -473,7 +581,11 @@ export class GitHubAuth {
     const headers = noStoreHeaders();
     const params = url.searchParams;
     const state = params.get("state");
-    if (!state || !tokenPattern.test(state) || params.getAll("state").length !== 1) {
+    if (
+      !state ||
+      !tokenPattern.test(state) ||
+      params.getAll("state").length !== 1
+    ) {
       return fail(400, "invalid-oauth-transaction", headers);
     }
 
@@ -488,7 +600,12 @@ export class GitHubAuth {
 
     // Let the browser expire the slot. A late deletion could clear a newer transaction.
     const code = params.get("code");
-    if (!code || !oauthCodePattern.test(code) || params.getAll("code").length !== 1 || params.has("error")) {
+    if (
+      !code ||
+      !oauthCodePattern.test(code) ||
+      params.getAll("code").length !== 1 ||
+      params.has("error")
+    ) {
       return fail(400, "invalid-oauth-transaction", headers);
     }
 
@@ -514,7 +631,10 @@ export class GitHubAuth {
       if (request.headers.get("Accept")?.includes("text/html")) {
         const htmlHeaders = noStoreHeaders();
         htmlHeaders.set("Content-Type", "text/html; charset=utf-8");
-        return new Response(callbackTimeoutHtml(), { status: 504, headers: htmlHeaders });
+        return new Response(callbackTimeoutHtml(), {
+          status: 504,
+          headers: htmlHeaders,
+        });
       }
       return fail(504, "authentication-timeout", headers);
     };
@@ -522,7 +642,11 @@ export class GitHubAuth {
     try {
       let identity: { id: number; login: string };
       try {
-        const result = await this.#lookupIdentity(code, transaction.verifier, deadlineController.signal);
+        const result = await this.#lookupIdentity(
+          code,
+          transaction.verifier,
+          deadlineController.signal,
+        );
         identity = result.identity;
         tokenExchangeMs = result.tokenExchangeMs;
         userLookupMs = result.userLookupMs;
@@ -552,7 +676,12 @@ export class GitHubAuth {
         };
         const grant = await withStoreDeadline(
           async (signal) => {
-            if (this.#config.access) return this.#config.access.signIn(record, transaction.inviteHash, signal);
+            if (this.#config.access)
+              return this.#config.access.signIn(
+                record,
+                transaction.inviteHash,
+                signal,
+              );
             const configured = this.#config.grants.summarize(identity.id);
             if (configured) await this.#config.sessions.create(record, signal);
             return configured;
@@ -563,17 +692,29 @@ export class GitHubAuth {
         sessionWriteMs = performance.now() - writeStart;
         if (!grant) {
           logSignIn("access-denied");
-          if (!request.headers.get("Accept")?.includes("text/html")) return fail(403, "access-denied", headers);
+          if (!request.headers.get("Accept")?.includes("text/html"))
+            return fail(403, "access-denied", headers);
           headers.set("Content-Type", "text/html; charset=utf-8");
-          return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+          return new Response(
+            `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
             <title>No access · MagicKites</title><main><h1>No access</h1><p>Your GitHub account has no access to this installation.
             Contact an installation administrator for access, then <a href="/auth/github/start">sign in again</a>.</p></main></html>`,
-            { status: 403, headers });
+            { status: 403, headers },
+          );
         }
         logSignIn("ok");
-        this.#onSignIn?.({ githubUserId: identity.id, login: identity.login }, grant);
-        const maxAge = Math.max(0, Math.floor((Math.min(expiresAt, absoluteExpiresAt) - now) / 1000));
-        headers.append("Set-Cookie", cookiesFor(sessionCookie, sessionToken, maxAge));
+        this.#onSignIn?.(
+          { githubUserId: identity.id, login: identity.login },
+          grant,
+        );
+        const maxAge = Math.max(
+          0,
+          Math.floor((Math.min(expiresAt, absoluteExpiresAt) - now) / 1000),
+        );
+        headers.append(
+          "Set-Cookie",
+          cookiesFor(sessionCookie, sessionToken, maxAge),
+        );
         return redirect("/", headers);
       } catch {
         sessionWriteMs = performance.now() - writeStart;
@@ -593,24 +734,37 @@ export class GitHubAuth {
     code: string,
     verifier: string,
     callbackSignal: AbortSignal,
-  ): Promise<{ identity: { id: number; login: string }; tokenExchangeMs: number; userLookupMs: number }> {
+  ): Promise<{
+    identity: { id: number; login: string };
+    tokenExchangeMs: number;
+    userLookupMs: number;
+  }> {
     const tokenStart = performance.now();
-    const tokenResponse = await providerJson(await this.#fetch(tokenUrl, {
-      method: "POST",
-      redirect: "error",
-      signal: AbortSignal.any([callbackSignal, AbortSignal.timeout(5000)]),
-      headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        client_id: this.#config.clientId,
-        client_secret: this.#config.clientSecret,
-        redirect_uri: this.#callbackUrl,
-        code,
-        code_verifier: verifier,
+    const tokenResponse = await providerJson(
+      await this.#fetch(tokenUrl, {
+        method: "POST",
+        redirect: "error",
+        signal: AbortSignal.any([callbackSignal, AbortSignal.timeout(5000)]),
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams({
+          client_id: this.#config.clientId,
+          client_secret: this.#config.clientSecret,
+          redirect_uri: this.#callbackUrl,
+          code,
+          code_verifier: verifier,
+        }),
       }),
-    }));
+    );
     const tokenExchangeMs = performance.now() - tokenStart;
     const token = tokenResponse.access_token;
-    if (typeof token !== "string" || !accessTokenPattern.test(token) || tokenResponse.token_type !== "bearer") {
+    if (
+      typeof token !== "string" ||
+      !accessTokenPattern.test(token) ||
+      tokenResponse.token_type !== "bearer"
+    ) {
       throw new Error("Invalid GitHub OAuth response");
     }
     // A reused OAuth app can receive scopes from an earlier authorization.
@@ -619,20 +773,28 @@ export class GitHubAuth {
     }
 
     const userStart = performance.now();
-    const { id, login } = await providerJson(await this.#fetch(userUrl, {
-      method: "GET",
-      redirect: "error",
-      signal: AbortSignal.any([callbackSignal, AbortSignal.timeout(5000)]),
-      headers: {
-        Accept: "application/vnd.github+json",
-        Authorization: `Bearer ${token}`,
-        "User-Agent": "buildkite-magic-containers",
-        "X-GitHub-Api-Version": "2026-03-10",
-      },
-    }));
+    const { id, login } = await providerJson(
+      await this.#fetch(userUrl, {
+        method: "GET",
+        redirect: "error",
+        signal: AbortSignal.any([callbackSignal, AbortSignal.timeout(5000)]),
+        headers: {
+          Accept: "application/vnd.github+json",
+          Authorization: `Bearer ${token}`,
+          "User-Agent": "buildkite-magic-containers",
+          "X-GitHub-Api-Version": "2026-03-10",
+        },
+      }),
+    );
     const userLookupMs = performance.now() - userStart;
-    if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1 ||
-        typeof login !== "string" || !login || login.length > 128) {
+    if (
+      typeof id !== "number" ||
+      !Number.isSafeInteger(id) ||
+      id < 1 ||
+      typeof login !== "string" ||
+      !login ||
+      login.length > 128
+    ) {
       throw new Error("Invalid GitHub identity");
     }
     return { identity: { id, login }, tokenExchangeMs, userLookupMs };
@@ -640,8 +802,14 @@ export class GitHubAuth {
 
   #cacheSession(key: string, record: SessionRecord, now: number): void {
     if (this.#sessionCacheTtlMs <= 0) return;
-    const effectiveExpiry = Math.min(record.expiresAt, record.absoluteExpiresAt);
-    const cachedUntil = Math.min(now + this.#sessionCacheTtlMs, effectiveExpiry);
+    const effectiveExpiry = Math.min(
+      record.expiresAt,
+      record.absoluteExpiresAt,
+    );
+    const cachedUntil = Math.min(
+      now + this.#sessionCacheTtlMs,
+      effectiveExpiry,
+    );
     if (cachedUntil <= now) return;
     const { entries } = this.#cache;
     entries.delete(key);
@@ -663,9 +831,12 @@ export class GitHubAuth {
     entries.set(key, { record, cachedUntil });
   }
 
-  async #readSession(
-    token: string | null,
-  ): Promise<{ record: SessionRecord; token: string; now: number; source: "cache" | "store" } | null> {
+  async #readSession(token: string | null): Promise<{
+    record: SessionRecord;
+    token: string;
+    now: number;
+    source: "cache" | "store";
+  } | null> {
     if (!token) return null;
     const key = digest(token);
     const now = this.#now();
@@ -687,13 +858,20 @@ export class GitHubAuth {
     let lookup = this.#config.access ? undefined : inFlight.get(key);
     if (!lookup) {
       const epoch = this.#cache.epoch;
-      lookup = withStoreDeadline((signal) => this.#config.sessions.find(key, signal), this.#storeTimeoutMs)
+      lookup = withStoreDeadline(
+        (signal) => this.#config.sessions.find(key, signal),
+        this.#storeTimeoutMs,
+      )
         .then((record) => {
           const checkNow = this.#now();
           if (
-            record && record.tokenHash === key && record.revokedAt === null &&
-            Number.isSafeInteger(record.expiresAt) && record.expiresAt > checkNow &&
-            Number.isSafeInteger(record.absoluteExpiresAt) && record.absoluteExpiresAt > checkNow &&
+            record &&
+            record.tokenHash === key &&
+            record.revokedAt === null &&
+            Number.isSafeInteger(record.expiresAt) &&
+            record.expiresAt > checkNow &&
+            Number.isSafeInteger(record.absoluteExpiresAt) &&
+            record.absoluteExpiresAt > checkNow &&
             epoch === this.#cache.epoch
           ) {
             this.#cacheSession(key, record, checkNow);
@@ -708,25 +886,48 @@ export class GitHubAuth {
     const record = await lookup;
     const postNow = this.#now();
     if (
-      !record || record.tokenHash !== key || record.revokedAt !== null ||
-      !Number.isSafeInteger(record.expiresAt) || record.expiresAt <= postNow ||
-      !Number.isSafeInteger(record.absoluteExpiresAt) || record.absoluteExpiresAt <= postNow
-    ) return null;
+      !record ||
+      record.tokenHash !== key ||
+      record.revokedAt !== null ||
+      !Number.isSafeInteger(record.expiresAt) ||
+      record.expiresAt <= postNow ||
+      !Number.isSafeInteger(record.absoluteExpiresAt) ||
+      record.absoluteExpiresAt <= postNow
+    )
+      return null;
 
     return { record, token, now: postNow, source: "store" };
   }
 
   async #touchSession(record: SessionRecord, now: number): Promise<number> {
     const unclampedExpiresAt = now + this.#idleMs;
-    const targetExpiresAt = Math.min(unclampedExpiresAt, record.absoluteExpiresAt);
-    if (targetExpiresAt > record.expiresAt && unclampedExpiresAt - record.expiresAt > this.#touchThrottleMs) {
+    const targetExpiresAt = Math.min(
+      unclampedExpiresAt,
+      record.absoluteExpiresAt,
+    );
+    if (
+      targetExpiresAt > record.expiresAt &&
+      unclampedExpiresAt - record.expiresAt > this.#touchThrottleMs
+    ) {
       const epoch = this.#cache.epoch;
       await withStoreDeadline(
-        (signal) => this.#config.sessions.touch(record.tokenHash, targetExpiresAt, signal),
+        (signal) =>
+          this.#config.sessions.touch(
+            record.tokenHash,
+            targetExpiresAt,
+            signal,
+          ),
         this.#storeTimeoutMs,
       );
-      if (epoch === this.#cache.epoch && this.#cache.entries.has(record.tokenHash)) {
-        this.#cacheSession(record.tokenHash, { ...record, expiresAt: targetExpiresAt }, now);
+      if (
+        epoch === this.#cache.epoch &&
+        this.#cache.entries.has(record.tokenHash)
+      ) {
+        this.#cacheSession(
+          record.tokenHash,
+          { ...record, expiresAt: targetExpiresAt },
+          now,
+        );
       }
       return targetExpiresAt;
     }
@@ -757,10 +958,19 @@ export class GitHubAuth {
 
     const expiresAt = await this.#touchSession(session.record, session.now);
     const maxAge = Math.max(0, Math.floor((expiresAt - session.now) / 1000));
-    headers.append("Set-Cookie", cookiesFor(sessionCookie, session.token, maxAge));
+    headers.append(
+      "Set-Cookie",
+      cookiesFor(sessionCookie, session.token, maxAge),
+    );
     setTiming();
     return Response.json(
-      { githubUserId, login, expiresAt, ...grant, csrfToken: csrfFor(session.token) },
+      {
+        githubUserId,
+        login,
+        expiresAt,
+        ...grant,
+        csrfToken: csrfFor(session.token),
+      },
       { headers },
     );
   }
@@ -780,10 +990,19 @@ export class GitHubAuth {
     }
     const session = await this.#readSession(token);
     if (!session) return fail(401, "authentication-required");
-    if (!equalToken(digest(csrf), session.record.csrfVerifier)) return fail(403, "invalid-csrf");
+    if (!equalToken(digest(csrf), session.record.csrfVerifier))
+      return fail(403, "invalid-csrf");
 
     this.invalidateSession(session.record.tokenHash);
-    await withStoreDeadline((signal) => this.#config.sessions.revoke(session.record.tokenHash, this.#now(), signal), this.#storeTimeoutMs);
+    await withStoreDeadline(
+      (signal) =>
+        this.#config.sessions.revoke(
+          session.record.tokenHash,
+          this.#now(),
+          signal,
+        ),
+      this.#storeTimeoutMs,
+    );
     this.invalidateSession(session.record.tokenHash);
     const headers = noStoreHeaders();
     headers.append("Set-Cookie", cookiesFor(sessionCookie, "", 0));

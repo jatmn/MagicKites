@@ -1,12 +1,20 @@
 import {
-  IncompatibleMigrationHistoryError, type LeaseIdentity, type ManagerLease,
+  IncompatibleMigrationHistoryError,
+  type LeaseIdentity,
+  type ManagerLease,
 } from "../../../packages/control/store/contracts.ts";
 
 type MaybePromise<T> = T | Promise<T>;
 
 export interface LeaseStore {
-  claimLease(holderId: string, ttlMs: number): MaybePromise<ManagerLease | null>;
-  renewLease(lease: LeaseIdentity, ttlMs: number): MaybePromise<ManagerLease | null>;
+  claimLease(
+    holderId: string,
+    ttlMs: number,
+  ): MaybePromise<ManagerLease | null>;
+  renewLease(
+    lease: LeaseIdentity,
+    ttlMs: number,
+  ): MaybePromise<ManagerLease | null>;
   releaseLease(lease: LeaseIdentity): MaybePromise<boolean>;
   applyMigrations(lease: LeaseIdentity): MaybePromise<boolean>;
 }
@@ -42,13 +50,26 @@ export class LeaseKeeper {
   readonly #onSchemaReady?: LeaseKeeperOptions["onSchemaReady"];
   #lease: ManagerLease | null = null;
   #schemaReady = false;
-  #startupFailure: "startup-lease-failed" | "startup-migration-failed" | "buildkite-configuration-required" | null = null;
+  #startupFailure:
+    | "startup-lease-failed"
+    | "startup-migration-failed"
+    | "buildkite-configuration-required"
+    | null = null;
   #timer: ReturnType<typeof setTimeout> | null = null;
   #stopped = false;
   #running: Promise<void> | null = null;
   #releasing: Promise<void> | null = null;
 
-  constructor({ store, holderId, ttlMs = 30_000, intervalMs = 10_000, log, onSchemaReady, onHeld, routingReady }: LeaseKeeperOptions) {
+  constructor({
+    store,
+    holderId,
+    ttlMs = 30_000,
+    intervalMs = 10_000,
+    log,
+    onSchemaReady,
+    onHeld,
+    routingReady,
+  }: LeaseKeeperOptions) {
     if (!holderId.trim() || !(intervalMs > 0 && intervalMs * 2 < ttlMs)) {
       throw new RangeError("The lease must outlive two renewal intervals");
     }
@@ -67,7 +88,10 @@ export class LeaseKeeper {
   }
 
   get startupReason() {
-    return this.#startupFailure ?? (this.#lease ? "startup-migrating" : "startup-waiting-for-lease");
+    return (
+      this.#startupFailure ??
+      (this.#lease ? "startup-migrating" : "startup-waiting-for-lease")
+    );
   }
 
   /** The current lease, if this manager still holds it. */
@@ -88,7 +112,7 @@ export class LeaseKeeper {
       const renewed = await this.#store.renewLease(current, this.#ttlMs);
       if (renewed) {
         this.#lease = renewed;
-        if (!await this.#checkRouting(renewed)) return;
+        if (!(await this.#checkRouting(renewed))) return;
         if (!this.#stopped && this.#schemaReady) this.#onHeld?.(renewed, false);
         return;
       }
@@ -107,17 +131,18 @@ export class LeaseKeeper {
     this.#log?.("lease-claimed", { fence: claimed.fence });
     if (this.#stopped) return;
     if (!this.#schemaReady) {
-      if (!await this.#store.applyMigrations(claimed)) {
+      if (!(await this.#store.applyMigrations(claimed))) {
         if (this.#lease === claimed) this.#lease = null;
         this.#log?.("lease-lost", { fence: claimed.fence });
         return;
       }
-      if (!await this.#checkRouting(claimed)) return;
+      if (!(await this.#checkRouting(claimed))) return;
       this.#schemaReady = true;
       this.#log?.("schema-ready", { fence: claimed.fence });
       await this.#onSchemaReady?.(claimed);
     }
-    if (!this.#stopped && this.#lease === claimed && this.#schemaReady) this.#onHeld?.(claimed, true);
+    if (!this.#stopped && this.#lease === claimed && this.#schemaReady)
+      this.#onHeld?.(claimed, true);
   }
 
   async #checkRouting(lease: ManagerLease): Promise<boolean> {
@@ -138,24 +163,34 @@ export class LeaseKeeper {
     this.#timer = setTimeout(() => {
       this.#timer = null;
       if (this.#stopped) return;
-      const run = this.step().catch(async (error: unknown) => {
-        // Startup checks the schema and any deployment-specific routing requirements.
-        // Keep the failure visible until a claim request succeeds.
-        if (!this.#schemaReady) this.#startupFailure = this.#lease ? "startup-migration-failed" : "startup-lease-failed";
-        if (error instanceof IncompatibleMigrationHistoryError) {
-          this.#stopped = true;
-          await this.#release().catch(() => this.#log?.("lease-release-failed"));
-          onIncompatibleHistory();
-          return;
-        }
-        // A failed renewal can't prove the lease is still held.
-        if (this.#routingReady) this.#schemaReady = false;
-        this.#lease = null;
-        this.#log?.("lease-error", { error: error instanceof Error ? error.name : "unknown" });
-      }).finally(() => {
-        if (this.#running === run) this.#running = null;
-        if (!this.#stopped) this.#schedule(this.#intervalMs, onIncompatibleHistory);
-      });
+      const run = this.step()
+        .catch(async (error: unknown) => {
+          // Startup checks the schema and any deployment-specific routing requirements.
+          // Keep the failure visible until a claim request succeeds.
+          if (!this.#schemaReady)
+            this.#startupFailure = this.#lease
+              ? "startup-migration-failed"
+              : "startup-lease-failed";
+          if (error instanceof IncompatibleMigrationHistoryError) {
+            this.#stopped = true;
+            await this.#release().catch(() =>
+              this.#log?.("lease-release-failed"),
+            );
+            onIncompatibleHistory();
+            return;
+          }
+          // A failed renewal can't prove the lease is still held.
+          if (this.#routingReady) this.#schemaReady = false;
+          this.#lease = null;
+          this.#log?.("lease-error", {
+            error: error instanceof Error ? error.name : "unknown",
+          });
+        })
+        .finally(() => {
+          if (this.#running === run) this.#running = null;
+          if (!this.#stopped)
+            this.#schedule(this.#intervalMs, onIncompatibleHistory);
+        });
       this.#running = run;
     }, delay);
   }
@@ -178,7 +213,9 @@ export class LeaseKeeper {
       await this.#releasing;
       return;
     }
-    const release = Promise.resolve(this.#store.releaseLease(lease)).then(() => {});
+    const release = Promise.resolve(this.#store.releaseLease(lease)).then(
+      () => {},
+    );
     this.#releasing = release;
     try {
       await release;

@@ -29,36 +29,70 @@ export interface OpenDialogOptions {
   sync?: (fn: () => void) => void;
 }
 
-const dismissBlockSelector = '[data-busy="true"], [data-dialog-dismiss]:disabled, .dialog-head button:disabled';
+const dismissBlockSelector =
+  '[data-busy="true"], [data-dialog-dismiss]:disabled, .dialog-head button:disabled';
 const dirtySelector = '[data-dirty="true"]';
 
-function isPointOutsideRect(rect: DialogRect, clientX: number, clientY: number): boolean {
+function isPointOutsideRect(
+  rect: DialogRect,
+  clientX: number,
+  clientY: number,
+): boolean {
   if (rect.width <= 0 || rect.height <= 0) return false;
-  return clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom;
+  return (
+    clientX < rect.left ||
+    clientX > rect.right ||
+    clientY < rect.top ||
+    clientY > rect.bottom
+  );
 }
 
-export function isBackdropClick(rect: DialogRect, pointer: DialogPointer): boolean {
+export function isBackdropClick(
+  rect: DialogRect,
+  pointer: DialogPointer,
+): boolean {
   if (pointer.button !== undefined && pointer.button !== 0) return false;
   // Synthetic/keyboard clicks and native <select> popups can report (0, 0) or detail === 0.
-  if (pointer.detail === 0 || (pointer.clientX === 0 && pointer.clientY === 0)) return false;
+  if (pointer.detail === 0 || (pointer.clientX === 0 && pointer.clientY === 0))
+    return false;
   return isPointOutsideRect(rect, pointer.clientX, pointer.clientY);
 }
 
-export function isDialogDismissBlocked(dialog: Pick<HTMLDialogElement, "getAttribute" | "querySelector">): boolean {
-  if (dialog.getAttribute("closedby") === "none" || dialog.getAttribute("data-busy") === "true") return true;
+export function isDialogDismissBlocked(
+  dialog: Pick<HTMLDialogElement, "getAttribute" | "querySelector">,
+): boolean {
+  if (
+    dialog.getAttribute("closedby") === "none" ||
+    dialog.getAttribute("data-busy") === "true"
+  )
+    return true;
   return Boolean(dialog.querySelector?.(dismissBlockSelector));
 }
 
-export function isDialogDirty(dialog: Pick<HTMLDialogElement, "getAttribute" | "querySelector">): boolean {
-  return dialog.getAttribute("data-dirty") === "true" || Boolean(dialog.querySelector?.(dirtySelector));
+export function isDialogDirty(
+  dialog: Pick<HTMLDialogElement, "getAttribute" | "querySelector">,
+): boolean {
+  return (
+    dialog.getAttribute("data-dirty") === "true" ||
+    Boolean(dialog.querySelector?.(dirtySelector))
+  );
 }
 
 function activeFocusable(dialog: HTMLDialogElement): HTMLElement | null {
-  const doc = dialog.ownerDocument ?? (typeof document !== "undefined" ? document : null);
+  const doc =
+    dialog.ownerDocument ?? (typeof document !== "undefined" ? document : null);
   const active = doc?.activeElement ?? null;
-  if (!active || active === dialog || active === doc?.body || active === doc?.documentElement) return null;
+  if (
+    !active ||
+    active === dialog ||
+    active === doc?.body ||
+    active === doc?.documentElement
+  )
+    return null;
   if (dialog.contains?.(active)) return null;
-  return typeof (active as HTMLElement).focus === "function" ? (active as HTMLElement) : null;
+  return typeof (active as HTMLElement).focus === "function"
+    ? (active as HTMLElement)
+    : null;
 }
 
 function restoreFocus(target: HTMLElement | null) {
@@ -70,14 +104,34 @@ function restoreFocus(target: HTMLElement | null) {
   }
 }
 
-export function DialogHeading({ id, children, close, disabled, cancel }: {
-  id: string; children: ReactNode; close: () => void; disabled?: boolean; cancel?: boolean;
+export function DialogHeading({
+  id,
+  children,
+  close,
+  disabled,
+  cancel,
+}: {
+  id: string;
+  children: ReactNode;
+  close: () => void;
+  disabled?: boolean;
+  cancel?: boolean;
 }) {
   const dismissLabel = cancel ? "Cancel" : "Close";
-  return <div className="dialog-head">
-    <h2 id={id}>{children}</h2>
-    <IconButton icon="close" label={dismissLabel} tooltip={dismissLabel} size="card" data-dialog-dismiss="" onClick={close} disabled={disabled} />
-  </div>;
+  return (
+    <div className="dialog-head">
+      <h2 id={id}>{children}</h2>
+      <IconButton
+        icon="close"
+        label={dismissLabel}
+        tooltip={dismissLabel}
+        size="card"
+        data-dialog-dismiss=""
+        onClick={close}
+        disabled={disabled}
+      />
+    </div>
+  );
 }
 
 export function openDialog(
@@ -134,12 +188,21 @@ export function openDialog(
       pointerDownInside = true;
       return;
     }
-    pointerDownInside = event.target !== dialog || !isPointOutsideRect(dialog.getBoundingClientRect(), event.clientX, event.clientY);
+    pointerDownInside =
+      event.target !== dialog ||
+      !isPointOutsideRect(
+        dialog.getBoundingClientRect(),
+        event.clientX,
+        event.clientY,
+      );
   }
 
   function onFormEdit(event: Event) {
-    const tag = (event.target as { tagName?: string } | null)?.tagName?.toUpperCase();
-    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") formDirty = true;
+    const tag = (
+      event.target as { tagName?: string } | null
+    )?.tagName?.toUpperCase();
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT")
+      formDirty = true;
   }
 
   function onFormReset() {
@@ -149,9 +212,11 @@ export function openDialog(
   function onClick(event: MouseEvent) {
     const startedInside = pointerDownInside;
     pointerDownInside = false;
-    if (startedInside || suspended || !dialog.open || event.target !== dialog) return;
+    if (startedInside || suspended || !dialog.open || event.target !== dialog)
+      return;
     if (!isBackdropClick(dialog.getBoundingClientRect(), event)) return;
-    if (formDirty || isDialogDirty(dialog) || isDialogDismissBlocked(dialog)) return;
+    if (formDirty || isDialogDirty(dialog) || isDialogDismissBlocked(dialog))
+      return;
     dismiss();
   }
 
@@ -164,7 +229,9 @@ export function openDialog(
   dialog.addEventListener("change", onFormEdit);
   dialog.addEventListener("reset", onFormReset);
   try {
-    sync(() => root.render(render(() => mounted && (dialog.open || suspended), dismiss)));
+    sync(() =>
+      root.render(render(() => mounted && (dialog.open || suspended), dismiss)),
+    );
     dialog.showModal();
   } catch (error) {
     mounted = false;
@@ -196,7 +263,11 @@ export function openDialog(
 }
 
 type DialogControls = ReturnType<typeof openDialog>;
-type RouteDialog = { scope: string; dialog: HTMLDialogElement; controls: DialogControls };
+type RouteDialog = {
+  scope: string;
+  dialog: HTMLDialogElement;
+  controls: DialogControls;
+};
 
 export function createRouteDialogs(placeholder: HTMLDialogElement) {
   const drafts = new Map<string, RouteDialog>();
@@ -229,7 +300,13 @@ export function createRouteDialogs(placeholder: HTMLDialogElement) {
   return {
     suspendOutside,
     show,
-    open(scope: string, mount: (dialog: HTMLDialogElement, onDismiss: () => void) => DialogControls) {
+    open(
+      scope: string,
+      mount: (
+        dialog: HTMLDialogElement,
+        onDismiss: () => void,
+      ) => DialogControls,
+    ) {
       show(scope);
       if (visible?.scope === scope) return;
       const dialog = placeholder.cloneNode(false) as HTMLDialogElement;

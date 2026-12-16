@@ -74,63 +74,80 @@ export function IconButton({
   const classes = [
     "icon-button",
     `icon-button-${size}`,
-    tone === "danger" ? "icon-button-danger"
-      : tone === "primary" ? "icon-button-primary"
-      : tone === "ghost" ? "icon-button-ghost"
-      : "",
+    tone === "danger"
+      ? "icon-button-danger"
+      : tone === "primary"
+        ? "icon-button-primary"
+        : tone === "ghost"
+          ? "icon-button-ghost"
+          : "",
     className ?? "",
-  ].filter(Boolean).join(" ");
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   const svg = <Icon name={icon} size={iconPixelSize[size]} />;
 
   if (href) {
     const isExternal = external ?? /^https?:\/\//i.test(href);
-    return <a
+    return (
+      <a
+        id={id}
+        hidden={hidden}
+        className={classes}
+        href={href}
+        target={isExternal ? "_blank" : undefined}
+        rel={isExternal ? "noopener noreferrer" : undefined}
+        aria-label={label}
+        title={titleText}
+        data-icon-button=""
+        data-icon-size={size}
+        data-icon-tone={tone}
+        onClick={onClick}
+        onMouseDown={onMouseDown}
+      >
+        {svg}
+        {badge !== undefined && badge !== null && (
+          <span className="icon-button-badge" aria-hidden="true">
+            {badge}
+          </span>
+        )}
+      </a>
+    );
+  }
+
+  return (
+    <button
+      ref={buttonRef}
       id={id}
+      type={type}
       hidden={hidden}
+      autoFocus={autoFocus}
+      tabIndex={tabIndex}
       className={classes}
-      href={href}
-      target={isExternal ? "_blank" : undefined}
-      rel={isExternal ? "noopener noreferrer" : undefined}
       aria-label={label}
       title={titleText}
+      aria-busy={busy || undefined}
+      aria-pressed={pressed}
+      aria-expanded={expanded}
+      aria-controls={controls}
+      aria-haspopup={hasPopup}
       data-icon-button=""
       data-icon-size={size}
       data-icon-tone={tone}
+      data-dialog-dismiss={dialogDismiss}
+      disabled={disabled || busy}
       onClick={onClick}
       onMouseDown={onMouseDown}
     >
       {svg}
-      {badge !== undefined && badge !== null && <span className="icon-button-badge" aria-hidden="true">{badge}</span>}
-    </a>;
-  }
-
-  return <button
-    ref={buttonRef}
-    id={id}
-    type={type}
-    hidden={hidden}
-    autoFocus={autoFocus}
-    tabIndex={tabIndex}
-    className={classes}
-    aria-label={label}
-    title={titleText}
-    aria-busy={busy || undefined}
-    aria-pressed={pressed}
-    aria-expanded={expanded}
-    aria-controls={controls}
-    aria-haspopup={hasPopup}
-    data-icon-button=""
-    data-icon-size={size}
-    data-icon-tone={tone}
-    data-dialog-dismiss={dialogDismiss}
-    disabled={disabled || busy}
-    onClick={onClick}
-    onMouseDown={onMouseDown}
-  >
-    {svg}
-    {badge !== undefined && badge !== null && <span className="icon-button-badge" aria-hidden="true">{badge}</span>}
-  </button>;
+      {badge !== undefined && badge !== null && (
+        <span className="icon-button-badge" aria-hidden="true">
+          {badge}
+        </span>
+      )}
+    </button>
+  );
 }
 
 /** Primary or flow-starting button that keeps icon + visible text so calls to action stay obvious. */
@@ -153,26 +170,41 @@ export function ActionButton({
 }) {
   const classes = className ? `action-button ${className}` : "action-button";
   const resolvedTitle = tooltip ?? title;
-  const content = <>
-    <Icon name={icon} size={16} />
-    <span>{children}</span>
-  </>;
+  const content = (
+    <>
+      <Icon name={icon} size={16} />
+      <span>{children}</span>
+    </>
+  );
   if (href) {
     const isExternal = external ?? /^https?:\/\//i.test(href);
-    return <Button variant={variant} className={classes} asChild>
-      <a
-        href={href}
-        target={isExternal ? "_blank" : undefined}
-        rel={isExternal ? "noopener noreferrer" : undefined}
-        title={resolvedTitle}
-        aria-label={props["aria-label"]}
-        onClick={onClick as unknown as MouseEventHandler<HTMLAnchorElement> | undefined}
-      >
-        {content}
-      </a>
-    </Button>;
+    return (
+      <Button variant={variant} className={classes} asChild>
+        <a
+          href={href}
+          target={isExternal ? "_blank" : undefined}
+          rel={isExternal ? "noopener noreferrer" : undefined}
+          title={resolvedTitle}
+          aria-label={props["aria-label"]}
+          onClick={
+            onClick as unknown as
+              MouseEventHandler<HTMLAnchorElement> | undefined
+          }
+        >
+          {content}
+        </a>
+      </Button>
+    );
   }
-  return <Button variant={variant} className={classes} title={resolvedTitle} onClick={onClick} {...props}>
-    {content}
-  </Button>;
+  return (
+    <Button
+      variant={variant}
+      className={classes}
+      title={resolvedTitle}
+      onClick={onClick}
+      {...props}
+    >
+      {content}
+    </Button>
+  );
 }

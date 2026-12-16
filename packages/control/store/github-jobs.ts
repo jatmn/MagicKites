@@ -4,29 +4,54 @@ import { guard, type BatchStatement } from "./batch.ts";
 const day = 86_400_000;
 export const maxAttempts = 8;
 
-export function receipt(delivery: string, event: string, refresh?: number): BatchStatement[] {
+export function receipt(
+  delivery: string,
+  event: string,
+  refresh?: number,
+): BatchStatement[] {
   return [
-    { sql: `DELETE FROM github_webhook_deliveries WHERE delivery_id IN (
+    {
+      sql: `DELETE FROM github_webhook_deliveries WHERE delivery_id IN (
               SELECT delivery_id FROM github_webhook_deliveries
-              WHERE refresh_at IS NULL AND received_at < {{now}} - ${7 * day} ORDER BY received_at LIMIT 64)` },
-    { sql: `DELETE FROM github_jobs WHERE job_id IN (
-              SELECT job_id FROM github_jobs WHERE received_at < {{now}} - ${400 * day} ORDER BY received_at LIMIT 64)` },
-    { sql: `INSERT INTO github_webhook_deliveries (delivery_id, event, received_at, installation_id, refresh_at)
+              WHERE refresh_at IS NULL AND received_at < {{now}} - ${7 * day} ORDER BY received_at LIMIT 64)`,
+    },
+    {
+      sql: `DELETE FROM github_jobs WHERE job_id IN (
+              SELECT job_id FROM github_jobs WHERE received_at < {{now}} - ${400 * day} ORDER BY received_at LIMIT 64)`,
+    },
+    {
+      sql: `INSERT INTO github_webhook_deliveries (delivery_id, event, received_at, installation_id, refresh_at)
             VALUES ($id, $event, {{now}}, $installation, CASE WHEN $installation IS NOT NULL THEN {{now}} END)
-            ON CONFLICT DO NOTHING`, args: { $id: delivery, $event: event, $installation: refresh ?? null } },
+            ON CONFLICT DO NOTHING`,
+      args: { $id: delivery, $event: event, $installation: refresh ?? null },
+    },
     guard("github-duplicate", "changes() = 1"),
   ];
 }
 
 export interface RunMetadata {
-  event: string; actor: string | null; triggeringActor: string | null;
+  event: string;
+  actor: string | null;
+  triggeringActor: string | null;
 }
 
 export interface WorkflowJob {
-  startedAt?: number | null; workflow?: string | null; branch?: string | null; label?: string | null;
-  statusAt: number | null; metadata?: RunMetadata;
-  id: number; repository: number; installation: number; run: number; attempt: number | null;
-  createdAt: number | null; labels: string[]; status: string; conclusion: string | null; runnerName: string | null;
+  startedAt?: number | null;
+  workflow?: string | null;
+  branch?: string | null;
+  label?: string | null;
+  statusAt: number | null;
+  metadata?: RunMetadata;
+  id: number;
+  repository: number;
+  installation: number;
+  run: number;
+  attempt: number | null;
+  createdAt: number | null;
+  labels: string[];
+  status: string;
+  conclusion: string | null;
+  runnerName: string | null;
 }
 
 /** Both sources use the same attempt, timestamp and lifecycle guards. Ignore unchanged poll snapshots. */
@@ -78,12 +103,26 @@ export function recordJob(job: WorkflowJob): BatchStatement {
                  OR (actor IS NULL AND excluded.actor IS NOT NULL)
                  OR (triggering_actor IS NULL AND excluded.triggering_actor IS NOT NULL)) RETURNING lookup_at, evidence_event`,
     args: {
-      $job: job.id, $repository: job.repository, $installation: job.installation, $run: job.run, $attempt: job.attempt,
-      $started: job.startedAt ?? null, $completed: job.status === "completed" ? job.statusAt : null,
-      $workflow: job.workflow ?? null, $branch: job.branch ?? null, $label: job.label ?? null,
-      $created: job.createdAt, $labels: JSON.stringify(job.labels), $keys: keys ? JSON.stringify(keys) : null, $status: job.status,
-      $conclusion: job.conclusion, $runner: job.runnerName, $at: job.statusAt,
-      $event: job.metadata?.event ?? null, $actor: job.metadata?.actor ?? null, $trigger: job.metadata?.triggeringActor ?? null,
+      $job: job.id,
+      $repository: job.repository,
+      $installation: job.installation,
+      $run: job.run,
+      $attempt: job.attempt,
+      $started: job.startedAt ?? null,
+      $completed: job.status === "completed" ? job.statusAt : null,
+      $workflow: job.workflow ?? null,
+      $branch: job.branch ?? null,
+      $label: job.label ?? null,
+      $created: job.createdAt,
+      $labels: JSON.stringify(job.labels),
+      $keys: keys ? JSON.stringify(keys) : null,
+      $status: job.status,
+      $conclusion: job.conclusion,
+      $runner: job.runnerName,
+      $at: job.statusAt,
+      $event: job.metadata?.event ?? null,
+      $actor: job.metadata?.actor ?? null,
+      $trigger: job.metadata?.triggeringActor ?? null,
     },
   };
 }
@@ -133,7 +172,10 @@ export const pendingWork: BatchStatement = {
           UNION ALL SELECT min(lookup_at) AS due ${eligibleJobs} AND lookup_at IS NOT NULL)`,
 };
 
-export function refreshPending(delivery: string, attempt: number): BatchStatement {
+export function refreshPending(
+  delivery: string,
+  attempt: number,
+): BatchStatement {
   return {
     sql: `SELECT 1 FROM github_webhook_deliveries
           WHERE delivery_id = $id AND refresh_attempts = $attempt AND refresh_at IS NOT NULL`,
@@ -141,9 +183,21 @@ export function refreshPending(delivery: string, attempt: number): BatchStatemen
   };
 }
 
-export function completeRun(repository: number, installation: number, job: number, run: number,
-  details: RunMetadata & { attempt: number; createdAt: number;
-    evidence?: { actor: string | null; association: string | null; fork: boolean | null } }): BatchStatement {
+export function completeRun(
+  repository: number,
+  installation: number,
+  job: number,
+  run: number,
+  details: RunMetadata & {
+    attempt: number;
+    createdAt: number;
+    evidence?: {
+      actor: string | null;
+      association: string | null;
+      fork: boolean | null;
+    };
+  },
+): BatchStatement {
   return {
     sql: `UPDATE github_jobs SET run_attempt = $attempt, event = $event, actor = $actor, triggering_actor = $trigger,
             trigger_actor = $author, trigger_association = $association, is_fork = $fork, evidence_event = $evidence,
@@ -152,9 +206,21 @@ export function completeRun(repository: number, installation: number, job: numbe
             AND ((job_id = $job AND run_attempt IS NULL) OR (run_attempt = $attempt AND (job_id = $job OR created_at IS NOT NULL)))
             AND EXISTS (SELECT 1 FROM github_repositories JOIN github_installations USING (installation_id)
               WHERE repository_id = $repository AND installation_id = $installation AND enabled = 1 AND suspended_at IS NULL)`,
-    args: { $job: job, $run: run, $attempt: details.attempt, $repository: repository, $installation: installation,
-      $author: details.evidence?.actor ?? null, $association: details.evidence?.association ?? null,
-      $fork: details.evidence?.fork == null ? null : Number(details.evidence.fork), $evidence: details.evidence ? details.event : null,
-      $event: details.event, $actor: details.actor, $trigger: details.triggeringActor, $created: details.createdAt },
+    args: {
+      $job: job,
+      $run: run,
+      $attempt: details.attempt,
+      $repository: repository,
+      $installation: installation,
+      $author: details.evidence?.actor ?? null,
+      $association: details.evidence?.association ?? null,
+      $fork:
+        details.evidence?.fork == null ? null : Number(details.evidence.fork),
+      $evidence: details.evidence ? details.event : null,
+      $event: details.event,
+      $actor: details.actor,
+      $trigger: details.triggeringActor,
+      $created: details.createdAt,
+    },
   };
 }

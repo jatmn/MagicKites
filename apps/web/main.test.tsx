@@ -41,10 +41,14 @@ afterEach(() => {
   for (const step of cleanup.splice(0).reverse()) step();
 });
 
-async function waitFor(condition: () => boolean, timeoutMs = 2_000): Promise<void> {
+async function waitFor(
+  condition: () => boolean,
+  timeoutMs = 2_000,
+): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!condition()) {
-    if (Date.now() > deadline) throw new Error("Timed out waiting for dashboard condition");
+    if (Date.now() > deadline)
+      throw new Error("Timed out waiting for dashboard condition");
     await Bun.sleep(5);
   }
 }
@@ -94,7 +98,10 @@ function createDashboardHarness(initialHash = "") {
     },
   };
 
-  function makeElement(id: string, opts: { hidden?: boolean; section?: string } = {}): FakeElement {
+  function makeElement(
+    id: string,
+    opts: { hidden?: boolean; section?: string } = {},
+  ): FakeElement {
     const el: FakeElement = {
       id,
       hidden: opts.hidden ?? false,
@@ -199,8 +206,18 @@ function createDashboardHarness(initialHash = "") {
     if (id === "pool-create" || id === "settings") liveDialogsById.set(id, el);
   }
 
-  for (const section of ["fleet", "pools", "history", "usage", "activity", "releases", "settings"]) {
-    sectionSlots.push(makeElement(`slot-${section}`, { hidden: true, section }));
+  for (const section of [
+    "fleet",
+    "pools",
+    "history",
+    "usage",
+    "activity",
+    "releases",
+    "settings",
+  ]) {
+    sectionSlots.push(
+      makeElement(`slot-${section}`, { hidden: true, section }),
+    );
   }
 
   const fakeWindow = {
@@ -213,8 +230,12 @@ function createDashboardHarness(initialHash = "") {
     },
     sessionStorage: {
       getItem: (key: string) => sessionStorageMap.get(key) ?? null,
-      setItem: (key: string, value: string) => { sessionStorageMap.set(key, value); },
-      removeItem: (key: string) => { sessionStorageMap.delete(key); },
+      setItem: (key: string, value: string) => {
+        sessionStorageMap.set(key, value);
+      },
+      removeItem: (key: string) => {
+        sessionStorageMap.delete(key);
+      },
     },
     addEventListener(type: string, listener: EventListener) {
       const set = winListeners.get(type) ?? new Set<EventListener>();
@@ -261,16 +282,24 @@ function createDashboardHarness(initialHash = "") {
     elements,
     rendered,
     liveDialogsById,
-    sectionSlot: (name: string) => sectionSlots.find((slot) => slot.dataset.dashboardSection === name)!,
+    sectionSlot: (name: string) =>
+      sectionSlots.find((slot) => slot.dataset.dashboardSection === name)!,
     html: (id: string) => {
       const node = rendered.get(id);
-      return node === null || node === undefined ? "" : renderToStaticMarkup(node);
+      return node === null || node === undefined
+        ? ""
+        : renderToStaticMarkup(node);
     },
     navigate,
     createContainerRoot,
     setFetch(handler: (url: string) => Promise<Response> | Response) {
       globalThis.fetch = (async (input: string | URL | Request) => {
-        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const url =
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
         return await handler(url);
       }) as unknown as typeof fetch;
     },
@@ -284,7 +313,13 @@ const adminSession = {
   role: "admin" as const,
   csrfToken: "csrf-token",
   capabilities: {
-    installation: ["create-pool", "set-application-quota", "pause-fleet", "stop-fleet", "view-usage"],
+    installation: [
+      "create-pool",
+      "set-application-quota",
+      "pause-fleet",
+      "stop-fleet",
+      "view-usage",
+    ],
     pool: ["view-policy", "edit-scaling-policy", "view-usage"],
   },
 };
@@ -314,51 +349,70 @@ const healthyFleet: FleetResponse = {
     ramUtilizationRatio: 0.5,
     egressBytesPerSecond: 100,
   },
-  pools: [{
-    id: "pool-a",
-    revision: 1,
-    name: "Linux AMD64",
-    queue: "ci-linux",
-    region: "DE",
-    podCeiling: { cpuMillis: 2_000, memoryBytes: 2 * 1024 ** 3 },
-    desired: 2,
-    inFlight: 1,
-    observed: 1,
-    status: "observed",
-    lastObservedAt: 1_800_000_000_000,
-    agentsReadable: true,
-    queueAgents: [],
-    runners: [{
-      id: "runner-1",
-      name: "ci-01",
-      state: "ready",
-      release: "0.2.0",
-      digest: `sha256:${"a".repeat(64)}`,
-      pods: [{
-        id: "pod-1",
-        region: "DE",
-        firstSeenAt: 1_799_999_000_000,
-        status: "Running",
-        containers: [{ id: "c-1", name: "runner", ready: true, restarts: 0, exitCode: null }],
-        agent: {
-          id: "agent-1",
+  pools: [
+    {
+      id: "pool-a",
+      revision: 1,
+      name: "Linux AMD64",
+      queue: "ci-linux",
+      region: "DE",
+      podCeiling: { cpuMillis: 2_000, memoryBytes: 2 * 1024 ** 3 },
+      desired: 2,
+      inFlight: 1,
+      observed: 1,
+      status: "observed",
+      lastObservedAt: 1_800_000_000_000,
+      agentsReadable: true,
+      queueAgents: [],
+      runners: [
+        {
+          id: "runner-1",
           name: "ci-01",
-          connection: "connected",
-          activity: "busy",
-          paused: false,
-          job: { id: "job-1", label: "Build", startedAt: 1_799_999_500_000, webUrl: null },
+          state: "ready",
+          release: "0.2.0",
+          digest: `sha256:${"a".repeat(64)}`,
+          pods: [
+            {
+              id: "pod-1",
+              region: "DE",
+              firstSeenAt: 1_799_999_000_000,
+              status: "Running",
+              containers: [
+                {
+                  id: "c-1",
+                  name: "runner",
+                  ready: true,
+                  restarts: 0,
+                  exitCode: null,
+                },
+              ],
+              agent: {
+                id: "agent-1",
+                name: "ci-01",
+                connection: "connected",
+                activity: "busy",
+                paused: false,
+                job: {
+                  id: "job-1",
+                  label: "Build",
+                  startedAt: 1_799_999_500_000,
+                  webUrl: null,
+                },
+              },
+              cpuCores: 1,
+              cpuLimitCores: 2,
+              ramBytes: 512 * 1024 * 1024,
+              ramLimitBytes: 1024 * 1024 * 1024,
+              ephemeralBytes: null,
+              ephemeralLimitBytes: null,
+              egressBytesPerSecond: 100,
+              reported: null,
+            },
+          ],
         },
-        cpuCores: 1,
-        cpuLimitCores: 2,
-        ramBytes: 512 * 1024 * 1024,
-        ramLimitBytes: 1024 * 1024 * 1024,
-        ephemeralBytes: null,
-        ephemeralLimitBytes: null,
-        egressBytesPerSecond: 100,
-        reported: null,
-      }],
-    }],
-  }],
+      ],
+    },
+  ],
   runnerActions: { writesEnabled: true, missingRetirementChecks: [] },
 };
 
@@ -367,28 +421,62 @@ test("a capped pool links to its own runner limit alongside app, region and pod 
   const pool = healthyFleet.pools[0]!;
   const runner = pool.runners![0]!;
   const fleet: FleetResponse = {
-    ...healthyFleet, totals: { ...healthyFleet.totals, observedRunners: 3 },
+    ...healthyFleet,
+    totals: { ...healthyFleet.totals, observedRunners: 3 },
     limits: {
-      maxReplicasPerAppPerRegion: 5, podCeiling: { cpuMillis: 4_000, memoryBytes: 16 * 2 ** 30 },
-      account: { fleetCeiling: 20, applicationQuota: 3, occupiedRunners: 16, pendingCreates: 1, inventory: { count: 2, at: 1_800_000_000_000 } },
+      maxReplicasPerAppPerRegion: 5,
+      podCeiling: { cpuMillis: 4_000, memoryBytes: 16 * 2 ** 30 },
+      account: {
+        fleetCeiling: 20,
+        applicationQuota: 3,
+        occupiedRunners: 16,
+        pendingCreates: 1,
+        inventory: { count: 2, at: 1_800_000_000_000 },
+      },
     },
-    pools: [{
-      ...pool, occupiedRunners: 16, limitingPolicy: "operatingMaximum", capped: { requested: 18, maximum: 16 },
-      resourceLimits: { cpuMillis: 1_000, memoryMiB: 4_096 }, maxRunnersPerPod: 2,
-      runners: [
-        { ...runner, replicasByRegion: [{ region: "DE", count: 4 }], resourceLimits: { containersPerPod: 2 } },
-        { ...runner, id: "r2", name: "ci-02", pods: [], replicasByRegion: [{ region: "DE", count: 5 }, { region: "NY", count: 1 }] },
-      ],
-    }],
+    pools: [
+      {
+        ...pool,
+        occupiedRunners: 16,
+        limitingPolicy: "operatingMaximum",
+        capped: { requested: 18, maximum: 16 },
+        resourceLimits: { cpuMillis: 1_000, memoryMiB: 4_096 },
+        maxRunnersPerPod: 2,
+        runners: [
+          {
+            ...runner,
+            replicasByRegion: [{ region: "DE", count: 4 }],
+            resourceLimits: { containersPerPod: 2 },
+          },
+          {
+            ...runner,
+            id: "r2",
+            name: "ci-02",
+            pods: [],
+            replicasByRegion: [
+              { region: "DE", count: 5 },
+              { region: "NY", count: 1 },
+            ],
+          },
+        ],
+      },
+    ],
   };
-  harness.setFetch(url => {
+  harness.setFetch((url) => {
     if (url === "/v1/session") return Response.json(adminSession);
     if (url === "/v1/fleet") return Response.json(fleet);
-    if (url === "/v1/policies/fleet") return Response.json({ revision: 1, applicationQuota: 3, fleetCeiling: 20 });
+    if (url === "/v1/policies/fleet")
+      return Response.json({
+        revision: 1,
+        applicationQuota: 3,
+        fleetCeiling: 20,
+      });
     if (url === "/v1/alerts") return Response.json({ alerts: [] });
     return new Response("not found", { status: 404 });
   });
-  const dashboard = startDashboard({ createContainerRoot: harness.createContainerRoot });
+  const dashboard = startDashboard({
+    createContainerRoot: harness.createContainerRoot,
+  });
   cleanup.push(() => dashboard.stop());
   await waitFor(() => harness.html("pools-panel").includes("View limit"));
   const link = harness.html("pools-panel").match(/href="([^"]+)">View limit/)!;
@@ -398,8 +486,12 @@ test("a capped pool links to its own runner limit alongside app, region and pod 
   expect(html).toContain('aria-label="Limits"');
   const readings = html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
   expect(readings).toContain("Maximum runners (all pools) 16 / 20 4 Close");
-  expect(readings).toContain("3 / 3 0 Reached Scale-out waits for a free app slot.");
-  expect(readings).toContain("The pool is limited to 16 by Maximum runners right now.");
+  expect(readings).toContain(
+    "3 / 3 0 Reached Scale-out waits for a free app slot.",
+  );
+  expect(readings).toContain(
+    "The pool is limited to 16 by Maximum runners right now.",
+  );
   expect(readings).toContain("Replicas · ci-01 · DE 4 / 5 1 Close");
   expect(readings).toContain("Replicas · ci-02 · DE 5 / 5 0 Reached");
   expect(readings).toContain("Replicas · ci-02 · NY 1 / 5 4 Room available");
@@ -407,8 +499,12 @@ test("a capped pool links to its own runner limit alongside app, region and pod 
   expect(readings).toContain("Pod CPU 2 cores / 4 cores 2 cores");
   expect(readings).toContain("Pod memory 10 GB / 16 GB 6 GB");
   expect(readings).toContain("No runner or pod disk reading.");
-  await waitFor(() => harness.html("fleet-capacity").includes("Save fleet capacity"));
-  expect(harness.html("fleet-capacity")).toContain("1 starting or running · 3 reported by Bunny");
+  await waitFor(() =>
+    harness.html("fleet-capacity").includes("Save fleet capacity"),
+  );
+  expect(harness.html("fleet-capacity")).toContain(
+    "1 starting or running · 3 reported by Bunny",
+  );
 });
 
 test("Limits counts packed runner reservations, sidecars and planner headroom even on idle pods", () => {
@@ -416,15 +512,57 @@ test("Limits counts packed runner reservations, sidecars and planner headroom ev
   const runner = pool.runners![0]!;
   const data: FleetResponse = {
     ...healthyFleet,
-    limits: { maxReplicasPerAppPerRegion: 5, podCeiling: { cpuMillis: 4_000, memoryBytes: 16 * 2 ** 30 } },
+    limits: {
+      maxReplicasPerAppPerRegion: 5,
+      podCeiling: { cpuMillis: 4_000, memoryBytes: 16 * 2 ** 30 },
+    },
   };
-  const readings = (routingBackend: "buildkite" | "github") => renderToStaticMarkup(<CapacityLimits data={data} pools={[{
-    ...pool, routingBackend, resourceLimits: { cpuMillis: 750, memoryMiB: 2048 },
-    extraContainers: [{ name: "cache", registryId: "r", cpuMillis: 1000, memoryMiB: 2048,
-      image: { namespace: "example", name: "cache", tag: "1", digest: "sha256:fixture" } }],
-    runners: [{ ...runner, resourceLimits: { containersPerPod: routingBackend === "github" ? 1 : 2, replicas: 3,
-      cpuMillis: 1500, memoryMiB: 6144 }, pods: runner.pods.map(pod => ({ ...pod, cpuCores: 0, ramBytes: 0 })) }],
-  }]} editable={false} />).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+  const readings = (routingBackend: "buildkite" | "github") =>
+    renderToStaticMarkup(
+      <CapacityLimits
+        data={data}
+        pools={[
+          {
+            ...pool,
+            routingBackend,
+            resourceLimits: { cpuMillis: 750, memoryMiB: 2048 },
+            extraContainers: [
+              {
+                name: "cache",
+                registryId: "r",
+                cpuMillis: 1000,
+                memoryMiB: 2048,
+                image: {
+                  namespace: "example",
+                  name: "cache",
+                  tag: "1",
+                  digest: "sha256:fixture",
+                },
+              },
+            ],
+            runners: [
+              {
+                ...runner,
+                resourceLimits: {
+                  containersPerPod: routingBackend === "github" ? 1 : 2,
+                  replicas: 3,
+                  cpuMillis: 1500,
+                  memoryMiB: 6144,
+                },
+                pods: runner.pods.map((pod) => ({
+                  ...pod,
+                  cpuCores: 0,
+                  ramBytes: 0,
+                })),
+              },
+            ],
+          },
+        ]}
+        editable={false}
+      />,
+    )
+      .replace(/<[^>]*>/g, " ")
+      .replace(/\s+/g, " ");
   const packed = readings("buildkite");
   expect(packed).toContain("Pod CPU 4 cores / 4 cores 0 cores Reached");
   expect(packed).toContain("Pod memory 16 GB / 16 GB 0 B Reached");
@@ -438,13 +576,31 @@ test("Limits explains incomplete provider readings without treating them as zero
   const data: FleetResponse = {
     ...healthyFleet,
     limits: {
-      maxReplicasPerAppPerRegion: 4, podCeiling: { memoryBytes: 8 * 2 ** 30 },
-      account: { applicationQuota: 5, fleetCeiling: null, inventory: null, pendingCreates: 0, occupiedRunners: 1 },
+      maxReplicasPerAppPerRegion: 4,
+      podCeiling: { memoryBytes: 8 * 2 ** 30 },
+      account: {
+        applicationQuota: 5,
+        fleetCeiling: null,
+        inventory: null,
+        pendingCreates: 0,
+        occupiedRunners: 1,
+      },
     },
   };
-  const html = renderToStaticMarkup(<CapacityLimits data={data} pools={[{
-    ...pool, status: "unknown", runners: null, providerAuthErrors: [{ provider: "bunny", status: 403 }],
-  }]} editable={false} />);
+  const html = renderToStaticMarkup(
+    <CapacityLimits
+      data={data}
+      pools={[
+        {
+          ...pool,
+          status: "unknown",
+          runners: null,
+          providerAuthErrors: [{ provider: "bunny", status: 403 }],
+        },
+      ]}
+      editable={false}
+    />,
+  );
   expect(html).toContain("Bunny denied access to the app overview.");
   expect(html).toContain("Bunny did not report the pod maximum.");
   expect(html).toContain("No current Bunny inventory.");
@@ -462,27 +618,43 @@ test("signed-in admin keeps navigation, identity, Settings, and Setup usable whi
     if (url === "/v1/session") return Response.json(adminSession);
     if (url === "/v1/fleet") {
       fleetRequests++;
-      if (!fleetAvailable) return Response.json({ error: "fleet-unavailable" }, { status: 503 });
+      if (!fleetAvailable)
+        return Response.json({ error: "fleet-unavailable" }, { status: 503 });
       return Response.json(healthyFleet);
     }
     if (url === "/v1/policies/fleet") {
-      return Response.json({ revision: 3, applicationQuota: 20, fleetCeiling: 10, actorId: null });
+      return Response.json({
+        revision: 3,
+        applicationQuota: 20,
+        fleetCeiling: 10,
+        actorId: null,
+      });
     }
     if (url === "/v1/alerts") return Response.json({ alerts: [] });
     if (url === "/v1/pools/setup") {
       return Response.json({
-        clusters: [], registries: [], regions: [], repositories: [],
+        clusters: [],
+        registries: [],
+        regions: [],
+        repositories: [],
         podCeiling: { cpuMillis: 2_000, memoryBytes: 2 * 1024 ** 3 },
       });
     }
     return new Response("not found", { status: 404 });
   });
 
-  const dashboard = startDashboard({ createContainerRoot: harness.createContainerRoot, retryDelayMs: 25 });
+  const dashboard = startDashboard({
+    createContainerRoot: harness.createContainerRoot,
+    retryDelayMs: 25,
+  });
   cleanup.push(() => dashboard.stop());
 
   // Initial /v1/fleet fails with 503: sidebar and account identity must still be visible.
-  await waitFor(() => harness.elements.get("notice")!.textContent.includes("Runner status is still loading. Retrying…"));
+  await waitFor(() =>
+    harness.elements
+      .get("notice")!
+      .textContent.includes("Runner status is still loading. Retrying…"),
+  );
   expect(harness.elements.get("dashboard-navigation")!.hidden).toBe(false);
   const navHtml = harness.html("dashboard-navigation");
   expect(navHtml).toContain('href="#/pools"');
@@ -497,9 +669,13 @@ test("signed-in admin keeps navigation, identity, Settings, and Setup usable whi
 
   // Admin can open Settings while /v1/fleet is returning 503 and load Fleet capacity.
   harness.navigate("#/settings");
-  expect(harness.elements.get("dashboard-page-heading")!.textContent).toBe("Settings");
+  expect(harness.elements.get("dashboard-page-heading")!.textContent).toBe(
+    "Settings",
+  );
   expect(harness.sectionSlot("settings").hidden).toBe(false);
-  await waitFor(() => harness.html("fleet-capacity").includes("Save fleet capacity"));
+  await waitFor(() =>
+    harness.html("fleet-capacity").includes("Save fleet capacity"),
+  );
   expect(harness.elements.get("fleet-capacity")!.hidden).toBe(false);
   expect(harness.html("dashboard-page-intro")).toContain("API usage");
   expect(harness.html("dashboard-page-intro")).not.toContain("Linux AMD64");
@@ -507,7 +683,9 @@ test("signed-in admin keeps navigation, identity, Settings, and Setup usable whi
 
   // Admin can open Setup while /v1/fleet is returning 503, and retries must not close the dialog.
   harness.navigate("#/setup");
-  expect(harness.elements.get("dashboard-page-heading")!.textContent).toBe("New pool");
+  expect(harness.elements.get("dashboard-page-heading")!.textContent).toBe(
+    "New pool",
+  );
   expect(harness.html("dashboard-page-intro")).toContain("Create a pool");
   await waitFor(() => harness.liveDialogsById.get("pool-create")!.open);
   const openDialog = harness.liveDialogsById.get("pool-create")!;
@@ -520,7 +698,11 @@ test("signed-in admin keeps navigation, identity, Settings, and Setup usable whi
   // Navigate back to Fleet and allow /v1/fleet to succeed: the page recovers on its own.
   harness.navigate("#/fleet");
   fleetAvailable = true;
-  await waitFor(() => harness.elements.get("notice")!.textContent === "" && harness.html("totals").includes("Active runners"));
+  await waitFor(
+    () =>
+      harness.elements.get("notice")!.textContent === "" &&
+      harness.html("totals").includes("Active runners"),
+  );
   expect(harness.elements.get("command-strip")!.hidden).toBe(false);
   expect(harness.elements.get("fleet")!.hidden).toBe(false);
   expect(harness.html("runner-table")).toContain("ci-01");
@@ -531,22 +713,42 @@ test("Settings recovers fleet-dependent panels on its own when /v1/fleet comes b
   // 1. Signed-out session hides nav and identity.
   const signedOutHarness = createDashboardHarness();
   signedOutHarness.setFetch((url) => {
-    if (url === "/v1/session") return Response.json({ error: "authentication-required" }, { status: 401 });
+    if (url === "/v1/session")
+      return Response.json(
+        { error: "authentication-required" },
+        { status: 401 },
+      );
     return Response.json({ error: "authentication-required" }, { status: 401 });
   });
-  const signedOutDash = startDashboard({ createContainerRoot: signedOutHarness.createContainerRoot, retryDelayMs: 25 });
+  const signedOutDash = startDashboard({
+    createContainerRoot: signedOutHarness.createContainerRoot,
+    retryDelayMs: 25,
+  });
   await waitFor(() => !signedOutHarness.elements.get("sign-in")!.hidden);
-  expect(signedOutHarness.elements.get("dashboard-navigation")!.hidden).toBe(true);
+  expect(signedOutHarness.elements.get("dashboard-navigation")!.hidden).toBe(
+    true,
+  );
   expect(signedOutHarness.elements.get("identity")!.hidden).toBe(true);
   signedOutDash.stop();
   for (const step of cleanup.splice(0).reverse()) step();
 
   // 2. Cold boot with /v1/session failing hides nav and identity.
   const noSessionHarness = createDashboardHarness();
-  noSessionHarness.setFetch(() => Response.json({ error: "session-unavailable" }, { status: 503 }));
-  const noSessionDash = startDashboard({ createContainerRoot: noSessionHarness.createContainerRoot, retryDelayMs: 1_000 });
-  await waitFor(() => noSessionHarness.elements.get("notice")!.textContent.includes("sign-in couldn't be checked"));
-  expect(noSessionHarness.elements.get("dashboard-navigation")!.hidden).toBe(true);
+  noSessionHarness.setFetch(() =>
+    Response.json({ error: "session-unavailable" }, { status: 503 }),
+  );
+  const noSessionDash = startDashboard({
+    createContainerRoot: noSessionHarness.createContainerRoot,
+    retryDelayMs: 1_000,
+  });
+  await waitFor(() =>
+    noSessionHarness.elements
+      .get("notice")!
+      .textContent.includes("sign-in couldn't be checked"),
+  );
+  expect(noSessionHarness.elements.get("dashboard-navigation")!.hidden).toBe(
+    true,
+  );
   expect(noSessionHarness.elements.get("identity")!.hidden).toBe(true);
   noSessionDash.stop();
   for (const step of cleanup.splice(0).reverse()) step();
@@ -562,32 +764,53 @@ test("Settings recovers fleet-dependent panels on its own when /v1/fleet comes b
         : Response.json({ error: "fleet-unavailable" }, { status: 503 });
     }
     if (url === "/v1/policies/fleet") {
-      return Response.json({ revision: 3, applicationQuota: 20, fleetCeiling: 10, actorId: null });
+      return Response.json({
+        revision: 3,
+        applicationQuota: 20,
+        fleetCeiling: 10,
+        actorId: null,
+      });
     }
     if (url === "/v1/alerts") return Response.json({ alerts: [] });
     return new Response("not found", { status: 404 });
   });
-  const settingsDash = startDashboard({ createContainerRoot: settingsHarness.createContainerRoot, retryDelayMs: 25 });
+  const settingsDash = startDashboard({
+    createContainerRoot: settingsHarness.createContainerRoot,
+    retryDelayMs: 25,
+  });
   cleanup.push(() => settingsDash.stop());
 
-  await waitFor(() =>
-    settingsHarness.elements.get("notice")!.textContent.includes("Runner status is still loading. Retrying…") &&
-    settingsHarness.html("fleet-capacity").includes("Save fleet capacity"));
-  expect(settingsHarness.elements.get("dashboard-navigation")!.hidden).toBe(false);
+  await waitFor(
+    () =>
+      settingsHarness.elements
+        .get("notice")!
+        .textContent.includes("Runner status is still loading. Retrying…") &&
+      settingsHarness.html("fleet-capacity").includes("Save fleet capacity"),
+  );
+  expect(settingsHarness.elements.get("dashboard-navigation")!.hidden).toBe(
+    false,
+  );
   expect(settingsHarness.elements.get("identity")!.hidden).toBe(false);
   expect(settingsHarness.html("dashboard-page-intro")).toContain("API usage");
-  expect(settingsHarness.html("dashboard-page-intro")).not.toContain("Linux AMD64");
+  expect(settingsHarness.html("dashboard-page-intro")).not.toContain(
+    "Linux AMD64",
+  );
   expect(settingsHarness.elements.get("fleet-maintenance")!.hidden).toBe(true);
 
   fleetAvailable = true;
-  await waitFor(() =>
-    settingsHarness.elements.get("notice")!.textContent === "" &&
-    settingsHarness.html("dashboard-page-intro").includes("Linux AMD64") &&
-    settingsHarness.html("fleet-maintenance").includes("Fleet maintenance"));
+  await waitFor(
+    () =>
+      settingsHarness.elements.get("notice")!.textContent === "" &&
+      settingsHarness.html("dashboard-page-intro").includes("Linux AMD64") &&
+      settingsHarness.html("fleet-maintenance").includes("Fleet maintenance"),
+  );
   expect(settingsHarness.elements.get("fleet-maintenance")!.hidden).toBe(false);
 });
 
-function findReactElement(node: ReactNode, match: (el: ReactElement<Record<string, unknown>>) => boolean): ReactElement<Record<string, unknown>> | null {
+function findReactElement(
+  node: ReactNode,
+  match: (el: ReactElement<Record<string, unknown>>) => boolean,
+): ReactElement<Record<string, unknown>> | null {
   if (Array.isArray(node)) {
     for (const child of node) {
       const found = findReactElement(child, match);
@@ -606,8 +829,14 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
   const end = Date.UTC(2027, 0, 1);
   const through = start + 5 * 86_400_000;
   const baseTotals = {
-    coreHours: 4, ramBlockHours: 64, ramGbHours: 4, egressGb: 1.2, runnerHours: 2,
-    expectedPodMinutes: 120, completePodMinutes: 120, unpricedPodMinutes: 120,
+    coreHours: 4,
+    ramBlockHours: 64,
+    ramGbHours: 4,
+    egressGb: 1.2,
+    runnerHours: 2,
+    expectedPodMinutes: 120,
+    completePodMinutes: 120,
+    unpricedPodMinutes: 120,
     pricedMinutes: { any: 0, cpu: 0, ram: 0, egress: 0 },
     cost: { cpu: 0, ram: 0, egress: 0, total: 0 },
   };
@@ -615,7 +844,13 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
     ...healthyFleet,
     pools: [
       healthyFleet.pools[0]!,
-      { ...healthyFleet.pools[0]!, id: "pool-b", name: "Linux ARM64", queue: "ci-arm", region: "SG" },
+      {
+        ...healthyFleet.pools[0]!,
+        id: "pool-b",
+        name: "Linux ARM64",
+        queue: "ci-arm",
+        region: "SG",
+      },
     ],
   };
 
@@ -629,17 +864,37 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
       const params = new URLSearchParams(url.slice("/v1/usage?".length));
       const poolFilter = params.get("pool");
       if (params.get("history") === "1") {
-        const prior = { month: "2026-11", runnerHours: 17, jobMinutes: 14, jobs: 2, peak: 3,
-          peakAt: start - 86_400_000, cost: null, idleCost: null, busyCost: null, partial: true };
-        return Response.json({ source: "unverified", series: [{ at: prior.peakAt, count: prior.peak }],
-          months: [{ ...prior, pools: [{ ...prior, poolId: poolFilter }] }] });
+        const prior = {
+          month: "2026-11",
+          runnerHours: 17,
+          jobMinutes: 14,
+          jobs: 2,
+          peak: 3,
+          peakAt: start - 86_400_000,
+          cost: null,
+          idleCost: null,
+          busyCost: null,
+          partial: true,
+        };
+        return Response.json({
+          source: "unverified",
+          series: [{ at: prior.peakAt, count: prior.peak }],
+          months: [{ ...prior, pools: [{ ...prior, poolId: poolFilter }] }],
+        });
       }
       const pools = poolFilter
         ? [{ poolId: poolFilter, ...baseTotals }]
-        : [{ poolId: "pool-a", ...baseTotals }, { poolId: "pool-b", ...baseTotals }];
-      const regions = poolFilter === "pool-a"
-        ? [{ region: "DE", ...baseTotals }]
-        : [{ region: "DE", ...baseTotals }, { region: "SG", ...baseTotals }];
+        : [
+            { poolId: "pool-a", ...baseTotals },
+            { poolId: "pool-b", ...baseTotals },
+          ];
+      const regions =
+        poolFilter === "pool-a"
+          ? [{ region: "DE", ...baseTotals }]
+          : [
+              { region: "DE", ...baseTotals },
+              { region: "SG", ...baseTotals },
+            ];
       return Response.json({
         period: { start, end, current: true },
         estimate: {
@@ -656,7 +911,12 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
           lastCollectedAt: through,
         },
         rateCards: [],
-        provider: { monthlyCost: null, apps: 0, observedAt: null, note: "Provider note" },
+        provider: {
+          monthlyCost: null,
+          apps: 0,
+          observedAt: null,
+          note: "Provider note",
+        },
         assumptions: ["Measured from Bunny metrics."],
       });
     }
@@ -666,21 +926,60 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
         budgets: [
           {
             scope: { kind: "fleet" },
-            policy: { revision: 1, mode: "warn", limitMicrodollars: 100_000_000, reserveMicrodollars: 0, warningMicrodollars: null, runnerAllowanceMicrodollars: 0 },
-            hold: null, effectiveAllowanceMicrodollars: 0, holdGeneration: 0, usage: null, usageStatus: "missing",
-            warning: false, headroomMicrodollars: null, exhausted: false,
+            policy: {
+              revision: 1,
+              mode: "warn",
+              limitMicrodollars: 100_000_000,
+              reserveMicrodollars: 0,
+              warningMicrodollars: null,
+              runnerAllowanceMicrodollars: 0,
+            },
+            hold: null,
+            effectiveAllowanceMicrodollars: 0,
+            holdGeneration: 0,
+            usage: null,
+            usageStatus: "missing",
+            warning: false,
+            headroomMicrodollars: null,
+            exhausted: false,
           },
           {
             scope: { kind: "pool", poolId: "pool-a" },
-            policy: { revision: 1, mode: "block", limitMicrodollars: 50_000_000, reserveMicrodollars: 0, warningMicrodollars: null, runnerAllowanceMicrodollars: 0 },
-            hold: null, effectiveAllowanceMicrodollars: 0, holdGeneration: 0, usage: null, usageStatus: "missing",
-            warning: false, headroomMicrodollars: null, exhausted: false,
+            policy: {
+              revision: 1,
+              mode: "block",
+              limitMicrodollars: 50_000_000,
+              reserveMicrodollars: 0,
+              warningMicrodollars: null,
+              runnerAllowanceMicrodollars: 0,
+            },
+            hold: null,
+            effectiveAllowanceMicrodollars: 0,
+            holdGeneration: 0,
+            usage: null,
+            usageStatus: "missing",
+            warning: false,
+            headroomMicrodollars: null,
+            exhausted: false,
           },
           {
             scope: { kind: "pool", poolId: "pool-b" },
-            policy: { revision: 1, mode: "block", limitMicrodollars: 30_000_000, reserveMicrodollars: 0, warningMicrodollars: null, runnerAllowanceMicrodollars: 0 },
-            hold: null, effectiveAllowanceMicrodollars: 0, holdGeneration: 0, usage: null, usageStatus: "missing",
-            warning: false, headroomMicrodollars: null, exhausted: false,
+            policy: {
+              revision: 1,
+              mode: "block",
+              limitMicrodollars: 30_000_000,
+              reserveMicrodollars: 0,
+              warningMicrodollars: null,
+              runnerAllowanceMicrodollars: 0,
+            },
+            hold: null,
+            effectiveAllowanceMicrodollars: 0,
+            holdGeneration: 0,
+            usage: null,
+            usageStatus: "missing",
+            warning: false,
+            headroomMicrodollars: null,
+            exhausted: false,
           },
         ],
       });
@@ -691,7 +990,10 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
   // 1. Direct load on #/usage/budgets renders shared header + Budgets tab active.
   const harness = createDashboardHarness("#/usage/budgets");
   harness.setFetch(makeFetch());
-  const dashboard = startDashboard({ createContainerRoot: harness.createContainerRoot, retryDelayMs: 1_000 });
+  const dashboard = startDashboard({
+    createContainerRoot: harness.createContainerRoot,
+    retryDelayMs: 1_000,
+  });
   cleanup.push(() => dashboard.stop());
 
   await waitFor(() => harness.html("usage").includes("Fleet (every pool)"));
@@ -699,26 +1001,44 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
   expect(budgetsHtml).toContain("Month (UTC)");
   expect(budgetsHtml).toContain("Export CSV");
   expect(budgetsHtml).toContain("Export JSON");
-  expect(budgetsHtml).toContain('id="usage-tab-budgets" role="tab" class="usage-tab" href="#/usage/budgets" aria-selected="true"');
+  expect(budgetsHtml).toContain(
+    'id="usage-tab-budgets" role="tab" class="usage-tab" href="#/usage/budgets" aria-selected="true"',
+  );
   expect(budgetsHtml).toContain("Pool pool-a");
   expect(budgetsHtml).toContain("Pool pool-b");
   expect(budgetsHtml).not.toContain("Usage isn’t priced yet.");
   expect(budgetsHtml).toContain("Priced with Bunny standard prices");
-  expect(budgetsHtml).toContain('id="usage-panel-budgets" aria-labelledby="usage-tab-budgets" class="usage-tab-panel">');
-  expect(budgetsHtml).toContain('id="usage-panel-by-pool" aria-labelledby="usage-tab-by-pool" class="usage-tab-panel" hidden=""');
-  expect(budgetsHtml).toContain('id="usage-panel-by-region" aria-labelledby="usage-tab-by-region" class="usage-tab-panel" hidden=""');
+  expect(budgetsHtml).toContain(
+    'id="usage-panel-budgets" aria-labelledby="usage-tab-budgets" class="usage-tab-panel">',
+  );
+  expect(budgetsHtml).toContain(
+    'id="usage-panel-by-pool" aria-labelledby="usage-tab-by-pool" class="usage-tab-panel" hidden=""',
+  );
+  expect(budgetsHtml).toContain(
+    'id="usage-panel-by-region" aria-labelledby="usage-tab-by-region" class="usage-tab-panel" hidden=""',
+  );
 
   // 2. Switching tabs within Usage does not yank focus to #dashboard-page-heading or re-fetch /v1/usage.
-  const headingFocusBefore = harness.elements.get("dashboard-page-heading")!.focusCalls;
+  const headingFocusBefore = harness.elements.get(
+    "dashboard-page-heading",
+  )!.focusCalls;
   const fetchesBeforeTabSwitch = usageRequests.length;
 
   harness.navigate("#/usage/by-pool");
-  expect(harness.elements.get("dashboard-page-heading")!.focusCalls).toBe(headingFocusBefore);
+  expect(harness.elements.get("dashboard-page-heading")!.focusCalls).toBe(
+    headingFocusBefore,
+  );
   expect(usageRequests.length).toBe(fetchesBeforeTabSwitch);
   const byPoolHtml = harness.html("usage");
-  expect(byPoolHtml).toContain('id="usage-tab-by-pool" role="tab" class="usage-tab" href="#/usage/by-pool" aria-selected="true"');
-  expect(byPoolHtml).toContain('id="usage-panel-by-pool" aria-labelledby="usage-tab-by-pool" class="usage-tab-panel">');
-  expect(byPoolHtml).toContain('id="usage-panel-budgets" aria-labelledby="usage-tab-budgets" class="usage-tab-panel" hidden=""');
+  expect(byPoolHtml).toContain(
+    'id="usage-tab-by-pool" role="tab" class="usage-tab" href="#/usage/by-pool" aria-selected="true"',
+  );
+  expect(byPoolHtml).toContain(
+    'id="usage-panel-by-pool" aria-labelledby="usage-tab-by-pool" class="usage-tab-panel">',
+  );
+  expect(byPoolHtml).toContain(
+    'id="usage-panel-budgets" aria-labelledby="usage-tab-budgets" class="usage-tab-panel" hidden=""',
+  );
   expect(byPoolHtml).toContain("pool-a");
   expect(byPoolHtml).toContain("pool-b");
 
@@ -729,15 +1049,25 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
     return html.includes("All pools");
   });
   expect(poolSelect).not.toBeNull();
-  (poolSelect!.props.onChange as (event: { target: { value: string } }) => void)({ target: { value: "pool-a" } });
+  (
+    poolSelect!.props.onChange as (event: { target: { value: string } }) => void
+  )({ target: { value: "pool-a" } });
 
-  await waitFor(() => usageRequests.some((url) => url.includes("pool=pool-a")) && !harness.html("usage").includes(">pool-b</th>"));
+  await waitFor(
+    () =>
+      usageRequests.some((url) => url.includes("pool=pool-a")) &&
+      !harness.html("usage").includes(">pool-b</th>"),
+  );
   expect(harness.html("usage")).toContain(">pool-a</th>");
 
   harness.navigate("#/usage/by-region");
   const filteredRegionsHtml = harness.html("usage");
-  expect(filteredRegionsHtml).toContain('id="usage-tab-by-region" role="tab" class="usage-tab" href="#/usage/by-region" aria-selected="true"');
-  expect(filteredRegionsHtml).toContain('id="usage-panel-by-region" aria-labelledby="usage-tab-by-region" class="usage-tab-panel">');
+  expect(filteredRegionsHtml).toContain(
+    'id="usage-tab-by-region" role="tab" class="usage-tab" href="#/usage/by-region" aria-selected="true"',
+  );
+  expect(filteredRegionsHtml).toContain(
+    'id="usage-panel-by-region" aria-labelledby="usage-tab-by-region" class="usage-tab-panel">',
+  );
   expect(filteredRegionsHtml).toContain(">DE</th>");
   expect(filteredRegionsHtml).not.toContain(">SG</th>");
 
@@ -752,32 +1082,56 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
   expect(usageRequests.at(-1)).toBe("/v1/usage?history=1&pool=pool-a");
   expect(harness.html("usage")).toContain("Export usage history as CSV");
   expect(harness.html("usage")).not.toContain("Month (UTC)<select");
-  const panel = findReactElement(harness.rendered.get("usage"), el => typeof el.props.open === "function" && !!el.props.data);
+  const panel = findReactElement(
+    harness.rendered.get("usage"),
+    (el) => typeof el.props.open === "function" && !!el.props.data,
+  );
   expect(panel).not.toBeNull();
   (panel!.props.open as (month: string) => void)("2026-11");
-  await waitFor(() => usageRequests.at(-1) === "/v1/usage?month=2026-11&pool=pool-a");
+  await waitFor(
+    () => usageRequests.at(-1) === "/v1/usage?month=2026-11&pool=pool-a",
+  );
   expect(window.location.hash).toBe("#/usage/overview");
 
   // Refreshing Overview must also invalidate the recent History query.
   await waitFor(() => harness.html("usage").includes(">pool-a</th>"));
   const beforeRefresh = usageRequests.length;
-  for (const listener of harness.elements.get("refresh")!.listeners.get("click") ?? []) listener(new Event("click"));
+  for (const listener of harness.elements
+    .get("refresh")!
+    .listeners.get("click") ?? [])
+    listener(new Event("click"));
   await waitFor(() => usageRequests.length > beforeRefresh);
   harness.navigate("#/usage/history");
   await waitFor(() => harness.html("usage").includes("Peak 3"));
-  expect(usageRequests.filter(url => url === "/v1/usage?history=1&pool=pool-a")).toHaveLength(2);
-  const older = findReactElement(harness.rendered.get("usage"), el => typeof el.props.open === "function" && !!el.props.data);
-  const tail = new Date(Date.now() - 400 * 86_400_000).toISOString().slice(0, 7);
+  expect(
+    usageRequests.filter((url) => url === "/v1/usage?history=1&pool=pool-a"),
+  ).toHaveLength(2);
+  const older = findReactElement(
+    harness.rendered.get("usage"),
+    (el) => typeof el.props.open === "function" && !!el.props.data,
+  );
+  const tail = new Date(Date.now() - 400 * 86_400_000)
+    .toISOString()
+    .slice(0, 7);
   (older!.props.open as (month: string) => void)(tail);
-  await waitFor(() => usageRequests.at(-1) === `/v1/usage?month=${tail}&history=1&pool=pool-a`);
+  await waitFor(
+    () =>
+      usageRequests.at(-1) === `/v1/usage?month=${tail}&history=1&pool=pool-a`,
+  );
   expect(harness.html("usage")).toContain(tail + " · History");
 
   // Navigating away from Usage (and between non-Usage hashes) still focuses the page heading.
-  const headingFocusBeforeActivity = harness.elements.get("dashboard-page-heading")!.focusCalls;
+  const headingFocusBeforeActivity = harness.elements.get(
+    "dashboard-page-heading",
+  )!.focusCalls;
   harness.navigate("#/activity");
-  expect(harness.elements.get("dashboard-page-heading")!.focusCalls).toBe(headingFocusBeforeActivity + 1);
+  expect(harness.elements.get("dashboard-page-heading")!.focusCalls).toBe(
+    headingFocusBeforeActivity + 1,
+  );
   harness.navigate("#/activity/evt-1");
-  expect(harness.elements.get("dashboard-page-heading")!.focusCalls).toBe(headingFocusBeforeActivity + 2);
+  expect(harness.elements.get("dashboard-page-heading")!.focusCalls).toBe(
+    headingFocusBeforeActivity + 2,
+  );
 
   // 4. Reloading on #/usage/by-region restores the selected tab from the URL.
   harness.navigate("#/usage/by-region");
@@ -788,18 +1142,34 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
 
   const reloaded = createDashboardHarness(persistedHash);
   reloaded.setFetch(makeFetch());
-  const reloadedDash = startDashboard({ createContainerRoot: reloaded.createContainerRoot, retryDelayMs: 1_000 });
+  const reloadedDash = startDashboard({
+    createContainerRoot: reloaded.createContainerRoot,
+    retryDelayMs: 1_000,
+  });
   cleanup.push(() => reloadedDash.stop());
 
-  await waitFor(() => reloaded.html("usage").includes('id="usage-panel-by-region" aria-labelledby="usage-tab-by-region" class="usage-tab-panel">'));
-  expect(reloaded.html("usage")).toContain('id="usage-tab-by-region" role="tab" class="usage-tab" href="#/usage/by-region" aria-selected="true"');
+  await waitFor(() =>
+    reloaded
+      .html("usage")
+      .includes(
+        'id="usage-panel-by-region" aria-labelledby="usage-tab-by-region" class="usage-tab-panel">',
+      ),
+  );
+  expect(reloaded.html("usage")).toContain(
+    'id="usage-tab-by-region" role="tab" class="usage-tab" href="#/usage/by-region" aria-selected="true"',
+  );
   expect(reloaded.html("usage")).toContain("Export CSV");
   expect(reloaded.html("usage")).toContain("Export JSON");
 });
 
 test("header and nav alert badges count only open unacknowledged non-info alerts and update after acknowledge and dismiss", async () => {
   const harness = createDashboardHarness("#/activity");
-  const sentMutations: Array<{ url: string; method: string; csrf: string | null; body: unknown }> = [];
+  const sentMutations: Array<{
+    url: string;
+    method: string;
+    csrf: string | null;
+    body: unknown;
+  }> = [];
   let alertsState: AlertsPayload & { access: FleetResponse["access"] } = {
     access: { githubUserId: 1234, pools: "*" as const },
     alerts: [
@@ -825,7 +1195,8 @@ test("header and nav alert badges count only open unacknowledged non-info alerts
         kind: "scaling-paused",
         severity: "info" as const,
         status: "open" as const,
-        message: "Automatic scaling for Stopped Pool is paused because no scaling policy is saved.",
+        message:
+          "Automatic scaling for Stopped Pool is paused because no scaling policy is saved.",
         count: 1,
         firstSeenAt: 1_800_000_000_000,
         lastSeenAt: 1_800_000_000_000,
@@ -874,22 +1245,43 @@ test("header and nav alert badges count only open unacknowledged non-info alerts
     counts: { open: 1, acknowledged: 1, resolved: 1, info: 1 },
   };
 
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+  globalThis.fetch = (async (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ) => {
+    const url =
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url;
     const method = init?.method ?? "GET";
     if (url === "/v1/session") return Response.json(adminSession);
     if (url === "/v1/fleet") return Response.json(healthyFleet);
-    if (url === "/v1/activity") return Response.json({ access: healthyFleet.access, activity: [] });
+    if (url === "/v1/activity")
+      return Response.json({ access: healthyFleet.access, activity: [] });
     if (url === "/v1/alerts") return Response.json(alertsState);
     if (url === "/v1/alerts/acknowledge" && method === "POST") {
       const headers = new Headers(init?.headers);
       const body = JSON.parse(String(init?.body ?? "{}")) as { keys: string[] };
-      sentMutations.push({ url, method, csrf: headers.get("X-CSRF-Token"), body });
+      sentMutations.push({
+        url,
+        method,
+        csrf: headers.get("X-CSRF-Token"),
+        body,
+      });
       alertsState = {
         ...alertsState,
-        alerts: alertsState.alerts.map((alert) => alert.key && body.keys.includes(alert.key)
-          ? { ...alert, status: "acknowledged" as const, acknowledgedBy: "alice", acknowledgedAt: 1_800_000_120_000 }
-          : alert),
+        alerts: alertsState.alerts.map((alert) =>
+          alert.key && body.keys.includes(alert.key)
+            ? {
+                ...alert,
+                status: "acknowledged" as const,
+                acknowledgedBy: "alice",
+                acknowledgedAt: 1_800_000_120_000,
+              }
+            : alert,
+        ),
         openCount: 0,
         criticalOpenCount: 0,
         counts: { open: 0, acknowledged: 2, resolved: 1, info: 1 },
@@ -899,34 +1291,51 @@ test("header and nav alert badges count only open unacknowledged non-info alerts
     return new Response("not found", { status: 404 });
   }) as unknown as typeof fetch;
 
-  const dashboard = startDashboard({ createContainerRoot: harness.createContainerRoot, retryDelayMs: 1_000 });
+  const dashboard = startDashboard({
+    createContainerRoot: harness.createContainerRoot,
+    retryDelayMs: 1_000,
+  });
   cleanup.push(() => dashboard.stop());
 
   // Only the 1 open critical alert counts in the nav badge and command strip (info, acknowledged, and resolved excluded).
-  await waitFor(() =>
-    harness.html("alerts").includes("ci-01&#x27;s pod is failed.") &&
-    harness.html("dashboard-navigation").includes("1 open alert") &&
-    harness.html("command-strip").includes("1 alert (1 critical)"));
+  await waitFor(
+    () =>
+      harness.html("alerts").includes("ci-01&#x27;s pod is failed.") &&
+      harness.html("dashboard-navigation").includes("1 open alert") &&
+      harness.html("command-strip").includes("1 alert (1 critical)"),
+  );
   expect(harness.html("alerts")).toContain("Alerts (1 open)");
   expect(harness.html("alerts")).toContain("×2");
 
   // Acknowledge the open alert via the panel's onUpdated callback (after sendAlertMutation) -> nav and command-strip badges clear to 0 immediately.
-  const panelEl = findReactElement(harness.rendered.get("alerts"), (el) => typeof el.props.onUpdated === "function");
+  const panelEl = findReactElement(
+    harness.rendered.get("alerts"),
+    (el) => typeof el.props.onUpdated === "function",
+  );
   expect(panelEl).not.toBeNull();
   const ackRes = await globalThis.fetch("/v1/alerts/acknowledge", {
     method: "POST",
-    headers: { "Content-Type": "application/json", "X-CSRF-Token": adminSession.csrfToken },
+    headers: {
+      "Content-Type": "application/json",
+      "X-CSRF-Token": adminSession.csrfToken,
+    },
     body: JSON.stringify({ keys: ["pod-failing:pool-a:pod-1"] }),
   });
   expect(ackRes.status).toBe(200);
   (panelEl!.props.onUpdated as (next: unknown) => void)(await ackRes.json());
 
-  await waitFor(() =>
-    sentMutations.length === 1 &&
-    harness.html("command-strip").includes("0 alerts") &&
-    !harness.html("dashboard-navigation").includes("nav-badge"));
-  expect(harness.html("alerts")).toContain("Open <span class=\"pill-count\">0</span>");
-  expect(harness.html("alerts")).toContain("Acknowledged <span class=\"pill-count\">2</span>");
+  await waitFor(
+    () =>
+      sentMutations.length === 1 &&
+      harness.html("command-strip").includes("0 alerts") &&
+      !harness.html("dashboard-navigation").includes("nav-badge"),
+  );
+  expect(harness.html("alerts")).toContain(
+    'Open <span class="pill-count">0</span>',
+  );
+  expect(harness.html("alerts")).toContain(
+    'Acknowledged <span class="pill-count">2</span>',
+  );
   expect(sentMutations[0]).toEqual({
     url: "/v1/alerts/acknowledge",
     method: "POST",
@@ -940,9 +1349,23 @@ test("Analytics tabs persist in the URL across reloads, keep focus on tab switch
   const from = Date.UTC(2026, 11, 14, 0, 0);
   const to = Date.UTC(2026, 11, 15, 0, 0);
   const sampleSeries = {
-    from, to, width: 300_000, source: "stored",
-    current: [{ id: "*", label: "Visible fleet", points: [{ at: from + 300_000, to: from + 600_000, value: 1, samples: 1 }] }],
-    previous: null, events: [], moreEvents: false, rateCardMissing: false,
+    from,
+    to,
+    width: 300_000,
+    source: "stored",
+    current: [
+      {
+        id: "*",
+        label: "Visible fleet",
+        points: [
+          { at: from + 300_000, to: from + 600_000, value: 1, samples: 1 },
+        ],
+      },
+    ],
+    previous: null,
+    events: [],
+    moreEvents: false,
+    rateCardMissing: false,
   };
   const makeFetch = () => (url: string) => {
     if (url === "/v1/session") return Response.json(adminSession);
@@ -951,36 +1374,74 @@ test("Analytics tabs persist in the URL across reloads, keep focus on tab switch
     if (url.startsWith("/v1/analytics?")) {
       const params = new URLSearchParams(url.slice("/v1/analytics?".length));
       if (params.get("options") === "1") {
-        return Response.json({ pool: [{ id: "pool-a", label: "Linux AMD64" }], runner: [], region: [{ id: "DE", label: "DE" }], release: [] });
+        return Response.json({
+          pool: [{ id: "pool-a", label: "Linux AMD64" }],
+          runner: [],
+          region: [{ id: "DE", label: "DE" }],
+          release: [],
+        });
       }
       if (params.get("summary") === "1") {
         return Response.json({
-          containers: 1, todayCost: 0.5, todayCostIncomplete: false, monthCost: 5.0, monthCostIncomplete: false,
-          totalJobs: 2, passedJobs: 2, failedJobs: 0, timedOutJobs: 0, canceledJobs: 0,
-          successRate: 100, averageJobSeconds: 30, durationP50Seconds: 25, durationP95Seconds: 35,
-          queueWaitP50Seconds: 2, queueWaitP95Seconds: 4, registrationP50Seconds: 5, registrationP95Seconds: 8,
-          idleShare: 0.2, oomKills: 0, throttledSeconds: 0,
+          containers: 1,
+          todayCost: 0.5,
+          todayCostIncomplete: false,
+          monthCost: 5.0,
+          monthCostIncomplete: false,
+          totalJobs: 2,
+          passedJobs: 2,
+          failedJobs: 0,
+          timedOutJobs: 0,
+          canceledJobs: 0,
+          successRate: 100,
+          averageJobSeconds: 30,
+          durationP50Seconds: 25,
+          durationP95Seconds: 35,
+          queueWaitP50Seconds: 2,
+          queueWaitP95Seconds: 4,
+          registrationP50Seconds: 5,
+          registrationP95Seconds: 8,
+          idleShare: 0.2,
+          oomKills: 0,
+          throttledSeconds: 0,
         });
       }
       if (params.get("containers") === "1") {
-        return Response.json({ observedRunnerHours: 3, lifetimeCounts: [1, 0, 0, 0, 0], containersList: [], moreContainers: false });
+        return Response.json({
+          observedRunnerHours: 3,
+          lifetimeCounts: [1, 0, 0, 0, 0],
+          containersList: [],
+          moreContainers: false,
+        });
       }
       if (params.has("metric")) return Response.json(sampleSeries);
       const metrics = (params.get("metrics") ?? "").split(",").filter(Boolean);
       const reports = Object.fromEntries(metrics.map((m) => [m, sampleSeries]));
-      return Response.json({ reports, seriesLimited: [], events: [], moreEvents: false });
+      return Response.json({
+        reports,
+        seriesLimited: [],
+        events: [],
+        moreEvents: false,
+      });
     }
     return new Response("not found", { status: 404 });
   };
   harness.setFetch(makeFetch());
-  const dashboard = startDashboard({ createContainerRoot: harness.createContainerRoot, retryDelayMs: 1_000 });
+  const dashboard = startDashboard({
+    createContainerRoot: harness.createContainerRoot,
+    retryDelayMs: 1_000,
+  });
   cleanup.push(() => dashboard.stop());
 
   // 1. Direct load on #/analytics/resources activates Resources tab with Job health + Custom metric sections and collapsed Filters.
-  await waitFor(() => harness.html("history").includes('id="analytics-tab-resources"'));
+  await waitFor(() =>
+    harness.html("history").includes('id="analytics-tab-resources"'),
+  );
   const resourcesHtml = harness.html("history");
   expect(resourcesHtml).toContain('role="tablist"');
-  expect(resourcesHtml).toContain('id="analytics-tab-resources" role="tab" class="analytics-tab" href="#/analytics/resources" aria-selected="true"');
+  expect(resourcesHtml).toContain(
+    'id="analytics-tab-resources" role="tab" class="analytics-tab" href="#/analytics/resources" aria-selected="true"',
+  );
   expect(resourcesHtml).toContain('id="analytics-panel-resources"');
   expect(resourcesHtml).toContain("<h3>Custom metric</h3>");
   expect(resourcesHtml).toContain('aria-expanded="false"');
@@ -988,11 +1449,17 @@ test("Analytics tabs persist in the URL across reloads, keep focus on tab switch
   expect(resourcesHtml).toContain("Full range");
 
   // 2. Intra-Analytics tab switching to Overview does not yank focus to #dashboard-page-heading.
-  const headingFocusBefore = harness.elements.get("dashboard-page-heading")!.focusCalls;
+  const headingFocusBefore = harness.elements.get(
+    "dashboard-page-heading",
+  )!.focusCalls;
   harness.navigate("#/analytics/overview");
-  expect(harness.elements.get("dashboard-page-heading")!.focusCalls).toBe(headingFocusBefore);
+  expect(harness.elements.get("dashboard-page-heading")!.focusCalls).toBe(
+    headingFocusBefore,
+  );
   const overviewHtml = harness.html("history");
-  expect(overviewHtml).toContain('id="analytics-tab-overview" role="tab" class="analytics-tab" href="#/analytics/overview" aria-selected="true"');
+  expect(overviewHtml).toContain(
+    'id="analytics-tab-overview" role="tab" class="analytics-tab" href="#/analytics/overview" aria-selected="true"',
+  );
   expect(overviewHtml).toContain("Fleet health");
   expect(overviewHtml).toContain("Needs attention");
   expect(overviewHtml).toContain('class="analytics-spark-tile"');
@@ -1003,7 +1470,9 @@ test("Analytics tabs persist in the URL across reloads, keep focus on tab switch
   harness.navigate("#/analytics/regions");
   const regionsHtml = harness.html("history");
   expect(regionsHtml).toContain('id="analytics-panel-regions"');
-  expect(regionsHtml).toContain('<a href="#/savings">Compare regional data prices in Savings →</a>');
+  expect(regionsHtml).toContain(
+    '<a href="#/savings">Compare regional data prices in Savings →</a>',
+  );
 
   // 3. Reloading on #/analytics/jobs restores the Jobs tab from the URL hash.
   harness.navigate("#/analytics/jobs");
@@ -1014,44 +1483,193 @@ test("Analytics tabs persist in the URL across reloads, keep focus on tab switch
 
   const reloaded = createDashboardHarness(persistedHash);
   reloaded.setFetch(makeFetch());
-  const reloadedDash = startDashboard({ createContainerRoot: reloaded.createContainerRoot, retryDelayMs: 1_000 });
+  const reloadedDash = startDashboard({
+    createContainerRoot: reloaded.createContainerRoot,
+    retryDelayMs: 1_000,
+  });
   cleanup.push(() => reloadedDash.stop());
 
-  await waitFor(() => reloaded.html("history").includes('id="analytics-panel-jobs"'));
-  expect(reloaded.html("history")).toContain('id="analytics-tab-jobs" role="tab" class="analytics-tab" href="#/analytics/jobs" aria-selected="true"');
+  await waitFor(() =>
+    reloaded.html("history").includes('id="analytics-panel-jobs"'),
+  );
+  expect(reloaded.html("history")).toContain(
+    'id="analytics-tab-jobs" role="tab" class="analytics-tab" href="#/analytics/jobs" aria-selected="true"',
+  );
 });
 
 test("describeFleetLoadError maps every structured 503 reason, timeout, network, and parse/render error to plain-language banners", () => {
-  expect(describeFleetLoadError({ kind: "http", target: "fleet", status: 503, reason: "store-timeout", hasExistingFleet: false }))
-    .toEqual({ message: "MagicKites' database didn't answer in time. Retrying…", tone: "warning", retry: true });
-  expect(describeFleetLoadError({ kind: "http", target: "fleet", status: 503, reason: "store-unavailable", hasExistingFleet: false }))
-    .toEqual({ message: "MagicKites' database is temporarily unavailable. Retrying…", tone: "warning", retry: true });
-  expect(describeFleetLoadError({ kind: "http", target: "fleet", status: 503, reason: "provider-auth", hasExistingFleet: false }))
-    .toEqual({ message: "A Bunny or Buildkite API token was rejected. Check MagicKites' configured credentials.", tone: "error", retry: true });
-  expect(describeFleetLoadError({ kind: "http", target: "fleet", status: 503, reason: "rate-limited", hasExistingFleet: false }))
-    .toEqual({ message: "A Bunny or Buildkite API rate limit was reached. Retrying shortly…", tone: "warning", retry: true });
+  expect(
+    describeFleetLoadError({
+      kind: "http",
+      target: "fleet",
+      status: 503,
+      reason: "store-timeout",
+      hasExistingFleet: false,
+    }),
+  ).toEqual({
+    message: "MagicKites' database didn't answer in time. Retrying…",
+    tone: "warning",
+    retry: true,
+  });
+  expect(
+    describeFleetLoadError({
+      kind: "http",
+      target: "fleet",
+      status: 503,
+      reason: "store-unavailable",
+      hasExistingFleet: false,
+    }),
+  ).toEqual({
+    message: "MagicKites' database is temporarily unavailable. Retrying…",
+    tone: "warning",
+    retry: true,
+  });
+  expect(
+    describeFleetLoadError({
+      kind: "http",
+      target: "fleet",
+      status: 503,
+      reason: "provider-auth",
+      hasExistingFleet: false,
+    }),
+  ).toEqual({
+    message:
+      "A Bunny or Buildkite API token was rejected. Check MagicKites' configured credentials.",
+    tone: "error",
+    retry: true,
+  });
+  expect(
+    describeFleetLoadError({
+      kind: "http",
+      target: "fleet",
+      status: 503,
+      reason: "rate-limited",
+      hasExistingFleet: false,
+    }),
+  ).toEqual({
+    message:
+      "A Bunny or Buildkite API rate limit was reached. Retrying shortly…",
+    tone: "warning",
+    retry: true,
+  });
   for (const target of ["session", "fleet"] as const) {
-    expect(describeFleetLoadError({ kind: "http", target, status: 503, reason: "buildkite-configuration-required", hasExistingFleet: false }))
-      .toMatchObject({ message: expect.stringContaining("BUILDKITE_ORG and BUILDKITE_API_TOKEN"), tone: "error", retry: true });
+    expect(
+      describeFleetLoadError({
+        kind: "http",
+        target,
+        status: 503,
+        reason: "buildkite-configuration-required",
+        hasExistingFleet: false,
+      }),
+    ).toMatchObject({
+      message: expect.stringContaining("BUILDKITE_ORG and BUILDKITE_API_TOKEN"),
+      tone: "error",
+      retry: true,
+    });
   }
-  expect(describeFleetLoadError({ kind: "http", target: "session", status: 503, reason: "startup-migration-failed", hasExistingFleet: false }))
-    .toMatchObject({ message: expect.stringContaining("database migration failed"), tone: "error", retry: true });
-  expect(describeFleetLoadError({ kind: "http", target: "fleet", status: 503, reason: "starting", hasExistingFleet: false }))
-    .toEqual({ message: "MagicKites is starting up. Retrying…", tone: "loading", retry: true });
-  expect(describeFleetLoadError({ kind: "http", target: "fleet", status: 503, reason: "budget", hasExistingFleet: false }))
-    .toEqual({ message: "Runner status is still loading. Retrying…", tone: "loading", retry: true });
-  expect(describeFleetLoadError({ kind: "http", target: "fleet", status: 503, reason: "internal", hasExistingFleet: false }))
-    .toEqual({ message: "Runner status couldn't load because MagicKites hit an unexpected error. Use Refresh to try again.", tone: "error", retry: true });
-  expect(describeFleetLoadError({ kind: "http", target: "fleet", status: 503, reason: "internal", hasExistingFleet: true }))
-    .toEqual({ message: "Live refresh failed because MagicKites hit an unexpected error. Showing last known runner status.", tone: "error", retry: true });
-  expect(describeFleetLoadError({ kind: "timeout", target: "fleet", hasExistingFleet: false }))
-    .toEqual({ message: "MagicKites didn't respond in time. Retrying…", tone: "warning", retry: true });
-  expect(describeFleetLoadError({ kind: "network", target: "fleet", hasExistingFleet: false }))
-    .toEqual({ message: "MagicKites didn't respond. Retrying…", tone: "warning", retry: true });
-  expect(describeFleetLoadError({ kind: "parse", target: "fleet", hasExistingFleet: false }))
-    .toMatchObject({ tone: "error", retry: false });
-  expect(describeFleetLoadError({ kind: "render", target: "fleet", hasExistingFleet: true }))
-    .toMatchObject({ tone: "error", retry: false });
+  expect(
+    describeFleetLoadError({
+      kind: "http",
+      target: "session",
+      status: 503,
+      reason: "startup-migration-failed",
+      hasExistingFleet: false,
+    }),
+  ).toMatchObject({
+    message: expect.stringContaining("database migration failed"),
+    tone: "error",
+    retry: true,
+  });
+  expect(
+    describeFleetLoadError({
+      kind: "http",
+      target: "fleet",
+      status: 503,
+      reason: "starting",
+      hasExistingFleet: false,
+    }),
+  ).toEqual({
+    message: "MagicKites is starting up. Retrying…",
+    tone: "loading",
+    retry: true,
+  });
+  expect(
+    describeFleetLoadError({
+      kind: "http",
+      target: "fleet",
+      status: 503,
+      reason: "budget",
+      hasExistingFleet: false,
+    }),
+  ).toEqual({
+    message: "Runner status is still loading. Retrying…",
+    tone: "loading",
+    retry: true,
+  });
+  expect(
+    describeFleetLoadError({
+      kind: "http",
+      target: "fleet",
+      status: 503,
+      reason: "internal",
+      hasExistingFleet: false,
+    }),
+  ).toEqual({
+    message:
+      "Runner status couldn't load because MagicKites hit an unexpected error. Use Refresh to try again.",
+    tone: "error",
+    retry: true,
+  });
+  expect(
+    describeFleetLoadError({
+      kind: "http",
+      target: "fleet",
+      status: 503,
+      reason: "internal",
+      hasExistingFleet: true,
+    }),
+  ).toEqual({
+    message:
+      "Live refresh failed because MagicKites hit an unexpected error. Showing last known runner status.",
+    tone: "error",
+    retry: true,
+  });
+  expect(
+    describeFleetLoadError({
+      kind: "timeout",
+      target: "fleet",
+      hasExistingFleet: false,
+    }),
+  ).toEqual({
+    message: "MagicKites didn't respond in time. Retrying…",
+    tone: "warning",
+    retry: true,
+  });
+  expect(
+    describeFleetLoadError({
+      kind: "network",
+      target: "fleet",
+      hasExistingFleet: false,
+    }),
+  ).toEqual({
+    message: "MagicKites didn't respond. Retrying…",
+    tone: "warning",
+    retry: true,
+  });
+  expect(
+    describeFleetLoadError({
+      kind: "parse",
+      target: "fleet",
+      hasExistingFleet: false,
+    }),
+  ).toMatchObject({ tone: "error", retry: false });
+  expect(
+    describeFleetLoadError({
+      kind: "render",
+      target: "fleet",
+      hasExistingFleet: true,
+    }),
+  ).toMatchObject({ tone: "error", retry: false });
 });
 
 test("clicking Refresh aborts an in-flight stalled Fleet request and restarts immediately", async () => {
@@ -1060,8 +1678,16 @@ test("clicking Refresh aborts an in-flight stalled Fleet request and restarts im
   let firstAborted = false;
   const firstStarted = Promise.withResolvers<void>();
 
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+  globalThis.fetch = (async (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ) => {
+    const url =
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url;
     if (url === "/v1/session") return Response.json(adminSession);
     if (url === "/v1/alerts") return Response.json({ alerts: [] });
     if (url === "/v1/fleet") {
@@ -1069,10 +1695,14 @@ test("clicking Refresh aborts an in-flight stalled Fleet request and restarts im
       if (fleetAttempts === 1) {
         firstStarted.resolve();
         return await new Promise<Response>((_, reject) => {
-          init?.signal?.addEventListener("abort", () => {
-            firstAborted = true;
-            reject(init.signal?.reason ?? new Error("aborted"));
-          }, { once: true });
+          init?.signal?.addEventListener(
+            "abort",
+            () => {
+              firstAborted = true;
+              reject(init.signal?.reason ?? new Error("aborted"));
+            },
+            { once: true },
+          );
         });
       }
       return Response.json(healthyFleet);
@@ -1080,7 +1710,10 @@ test("clicking Refresh aborts an in-flight stalled Fleet request and restarts im
     return new Response("not found", { status: 404 });
   }) as unknown as typeof fetch;
 
-  const dashboard = startDashboard({ createContainerRoot: harness.createContainerRoot, retryDelayMs: 5_000 });
+  const dashboard = startDashboard({
+    createContainerRoot: harness.createContainerRoot,
+    retryDelayMs: 5_000,
+  });
   cleanup.push(() => dashboard.stop());
 
   // Wait until session loaded and the first /v1/fleet request is hanging in flight.
@@ -1088,7 +1721,10 @@ test("clicking Refresh aborts an in-flight stalled Fleet request and restarts im
   await waitFor(() => !harness.elements.get("refresh")!.hidden);
 
   // Clicking Refresh must abort the stalled request and immediately start a second one that succeeds.
-  for (const listener of harness.elements.get("refresh")!.listeners.get("click") ?? []) listener(new Event("click"));
+  for (const listener of harness.elements
+    .get("refresh")!
+    .listeners.get("click") ?? [])
+    listener(new Event("click"));
   await waitFor(() => harness.html("runner-table").includes("ci-01"));
   expect(firstAborted).toBe(true);
   expect(fleetAttempts).toBe(2);
@@ -1100,23 +1736,35 @@ test("malformed /v1/fleet response shows an error banner, logs to console, and d
   let fleetCalls = 0;
   const errorsLogged: unknown[][] = [];
   const origConsoleError = console.error;
-  console.error = (...args: unknown[]) => { errorsLogged.push(args); };
-  cleanup.push(() => { console.error = origConsoleError; });
+  console.error = (...args: unknown[]) => {
+    errorsLogged.push(args);
+  };
+  cleanup.push(() => {
+    console.error = origConsoleError;
+  });
 
   harness.setFetch((url) => {
     if (url === "/v1/session") return Response.json(adminSession);
     if (url === "/v1/fleet") {
       fleetCalls++;
-      return new Response("{not valid json", { status: 200, headers: { "Content-Type": "application/json" } });
+      return new Response("{not valid json", {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
     }
     return new Response("not found", { status: 404 });
   });
 
-  const dashboard = startDashboard({ createContainerRoot: harness.createContainerRoot, retryDelayMs: 20 });
+  const dashboard = startDashboard({
+    createContainerRoot: harness.createContainerRoot,
+    retryDelayMs: 20,
+  });
   cleanup.push(() => dashboard.stop());
 
   await waitFor(() => harness.elements.get("notice")!.dataset.tone === "error");
-  expect(harness.elements.get("notice")!.textContent).toContain("couldn't read MagicKites' response");
+  expect(harness.elements.get("notice")!.textContent).toContain(
+    "couldn't read MagicKites' response",
+  );
   expect(errorsLogged.length).toBeGreaterThan(0);
   // Sidebar remains usable and no silent auto-retry occurs.
   expect(harness.elements.get("dashboard-navigation")!.hidden).toBe(false);
@@ -1135,28 +1783,42 @@ test("fleet-access-changed triggers an immediate re-read, and pool provider auth
       fleetCalls++;
       if (fleetCalls === 1) {
         // Mismatched access triggers immediate re-read without waiting for retryDelayMs.
-        return Response.json({ ...healthyFleet, access: { githubUserId: 1234, pools: ["pool-a"] } });
+        return Response.json({
+          ...healthyFleet,
+          access: { githubUserId: 1234, pools: ["pool-a"] },
+        });
       }
       return Response.json({
         ...healthyFleet,
-        pools: [{
-          ...healthyFleet.pools[0]!,
-          providerAuthErrors: [{ provider: "buildkite", status: 401 }],
-        }],
+        pools: [
+          {
+            ...healthyFleet.pools[0]!,
+            providerAuthErrors: [{ provider: "buildkite", status: 401 }],
+          },
+        ],
       });
     }
     return new Response("not found", { status: 404 });
   });
 
   // Huge retryDelayMs ensures only an immediate (0ms) re-read can complete quickly.
-  const dashboard = startDashboard({ createContainerRoot: harness.createContainerRoot, retryDelayMs: 60_000 });
+  const dashboard = startDashboard({
+    createContainerRoot: harness.createContainerRoot,
+    retryDelayMs: 60_000,
+  });
   cleanup.push(() => dashboard.stop());
 
-  await waitFor(() =>
-    fleetCalls === 2 &&
-    harness.elements.get("notice")!.textContent.includes("Buildkite API token rejected"));
+  await waitFor(
+    () =>
+      fleetCalls === 2 &&
+      harness.elements
+        .get("notice")!
+        .textContent.includes("Buildkite API token rejected"),
+  );
   expect(harness.elements.get("notice")!.dataset.tone).toBe("error");
-  expect(harness.html("dashboard-page-intro")).toContain("Buildkite API token rejected");
+  expect(harness.html("dashboard-page-intro")).toContain(
+    "Buildkite API token rejected",
+  );
 });
 
 test("structured 503 store-timeout renders plain-language database timeout banner and 401 from /v1/fleet shows sign-in prompt", async () => {
@@ -1167,17 +1829,30 @@ test("structured 503 store-timeout renders plain-language database timeout banne
     if (url === "/v1/session") return Response.json(adminSession);
     if (url === "/v1/fleet") {
       if (mode === "timeout") {
-        return Response.json({ error: "fleet-unavailable", reason: "store-timeout" }, { status: 503 });
+        return Response.json(
+          { error: "fleet-unavailable", reason: "store-timeout" },
+          { status: 503 },
+        );
       }
-      return Response.json({ error: "authentication-required" }, { status: 401 });
+      return Response.json(
+        { error: "authentication-required" },
+        { status: 401 },
+      );
     }
     return new Response("not found", { status: 404 });
   });
 
-  const dashboard = startDashboard({ createContainerRoot: harness.createContainerRoot, retryDelayMs: 25 });
+  const dashboard = startDashboard({
+    createContainerRoot: harness.createContainerRoot,
+    retryDelayMs: 25,
+  });
   cleanup.push(() => dashboard.stop());
 
-  await waitFor(() => harness.elements.get("notice")!.textContent.includes("database didn't answer in time"));
+  await waitFor(() =>
+    harness.elements
+      .get("notice")!
+      .textContent.includes("database didn't answer in time"),
+  );
   expect(harness.elements.get("dashboard-navigation")!.hidden).toBe(false);
 
   mode = "unauth";

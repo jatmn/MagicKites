@@ -1,11 +1,23 @@
 import { leaseGuard, type BatchRow, type BatchRunner } from "./batch";
-import { startupReadback, type LeaseIdentity, type RoutingBackendId } from "./contracts";
-import { occupyingStates, runnerCapacitySql, type RegistrationTimeout } from "./operations";
+import {
+  startupReadback,
+  type LeaseIdentity,
+  type RoutingBackendId,
+} from "./contracts";
+import {
+  occupyingStates,
+  runnerCapacitySql,
+  type RegistrationTimeout,
+} from "./operations";
 import type { AnalyticsRunnerSample } from "./analytics-collection.ts";
 import { fleetStopPredicate } from "./policy.ts";
 import {
-  deriveSizeLabel, isRunnerImageVariant, parseStoredRunnerResources,
-  type PoolRunnerResources, type RunnerImageVariantId, type StoredRunnerLimits,
+  deriveSizeLabel,
+  isRunnerImageVariant,
+  parseStoredRunnerResources,
+  type PoolRunnerResources,
+  type RunnerImageVariantId,
+  type StoredRunnerLimits,
 } from "./runner-resources.ts";
 
 const occupying = occupyingStates.map((state) => `'${state}'`).join(", ");
@@ -60,7 +72,11 @@ export interface LoopPool {
   desiredVersion: string;
   imageVariant?: RunnerImageVariantId;
   scheduleJson: string | null;
-  override: { kind: "open" | "stop"; count: number | null; until: number | null } | null;
+  override: {
+    kind: "open" | "stop";
+    count: number | null;
+    until: number | null;
+  } | null;
   fleetStop: boolean;
   powerOff: boolean;
   scalingJson: string | null;
@@ -74,13 +90,24 @@ export interface LoopPool {
   /** Configured runner resource limits, overrides, and optional maxRunnersPerPod packing cap. */
   runnerResources?: PoolRunnerResources;
   /** Configured extra container names, resource shares, and pinned digests (never secrets), for packing, drift & sidecar health checks. */
-  extraContainers?: Array<{ name: string; cpuMillis?: number; memoryMiB?: number; image: { digest: string } }>;
+  extraContainers?: Array<{
+    name: string;
+    cpuMillis?: number;
+    memoryMiB?: number;
+    image: { digest: string };
+  }>;
   /** Upgrades may retire a runner before its successor exists when there is no room for one more. */
   reducedCapacityUpgrade: boolean;
   /** An unfinished capacity operation, or one with an unresolved effect, holds the pool. */
   activeCapacityOperation: {
-    id: string; kind: string; target: string; initiatorType: string; finished: boolean; startupReadback: boolean;
-    step: string | null; rollbackDigest: string | null;
+    id: string;
+    kind: string;
+    target: string;
+    initiatorType: string;
+    finished: boolean;
+    startupReadback: boolean;
+    step: string | null;
+    rollbackDigest: string | null;
   } | null;
   shutdownRecovery: { idle: string | null; busy: string | null };
   runners: LoopRunner[];
@@ -93,11 +120,14 @@ export interface LoopState {
 }
 
 function int(value: unknown): number {
-  if (typeof value !== "number" || !Number.isSafeInteger(value)) throw new Error("Invalid stored integer");
+  if (typeof value !== "number" || !Number.isSafeInteger(value))
+    throw new Error("Invalid stored integer");
   return value;
 }
-const optionalInt = (value: unknown) => value === null || value === undefined ? null : int(value);
-const optionalText = (value: unknown) => typeof value === "string" ? value : null;
+const optionalInt = (value: unknown) =>
+  value === null || value === undefined ? null : int(value);
+const optionalText = (value: unknown) =>
+  typeof value === "string" ? value : null;
 
 /** Everything one control-loop pass reads, from one consistent snapshot. */
 export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
@@ -164,20 +194,33 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
   const byPool = new Map<string, LoopRunner[]>();
   for (const row of runners!) {
     const list = byPool.get(String(row.poolId)) ?? [];
-    const parsedLimits = typeof row.resourceLimitsJson === "string"
-      ? JSON.parse(row.resourceLimitsJson) as StoredRunnerLimits
-      : null;
-    const containersPerPod = typeof parsedLimits?.containersPerPod === "number" &&
-        Number.isSafeInteger(parsedLimits.containersPerPod) && parsedLimits.containersPerPod >= 1
-      ? parsedLimits.containersPerPod : 1;
-    const replicas = typeof parsedLimits?.replicas === "number" &&
-        Number.isSafeInteger(parsedLimits.replicas) && parsedLimits.replicas >= 1
-      ? parsedLimits.replicas : 1;
-    const packingAppIndex = typeof parsedLimits?.packingAppIndex === "number" &&
-        Number.isSafeInteger(parsedLimits.packingAppIndex) && parsedLimits.packingAppIndex >= 1
-      ? parsedLimits.packingAppIndex : null;
-    const packingRole = parsedLimits?.packingRole === "primary" || parsedLimits?.packingRole === "remainder"
-      ? parsedLimits.packingRole : null;
+    const parsedLimits =
+      typeof row.resourceLimitsJson === "string"
+        ? (JSON.parse(row.resourceLimitsJson) as StoredRunnerLimits)
+        : null;
+    const containersPerPod =
+      typeof parsedLimits?.containersPerPod === "number" &&
+      Number.isSafeInteger(parsedLimits.containersPerPod) &&
+      parsedLimits.containersPerPod >= 1
+        ? parsedLimits.containersPerPod
+        : 1;
+    const replicas =
+      typeof parsedLimits?.replicas === "number" &&
+      Number.isSafeInteger(parsedLimits.replicas) &&
+      parsedLimits.replicas >= 1
+        ? parsedLimits.replicas
+        : 1;
+    const packingAppIndex =
+      typeof parsedLimits?.packingAppIndex === "number" &&
+      Number.isSafeInteger(parsedLimits.packingAppIndex) &&
+      parsedLimits.packingAppIndex >= 1
+        ? parsedLimits.packingAppIndex
+        : null;
+    const packingRole =
+      parsedLimits?.packingRole === "primary" ||
+      parsedLimits?.packingRole === "remainder"
+        ? parsedLimits.packingRole
+        : null;
     list.push({
       runnerId: String(row.runnerId),
       plannedName: String(row.plannedName),
@@ -189,23 +232,31 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
       supervised: row.supervised === 1,
       supervisorExpired: int(row.supervisorExpired) === 1,
       releaseVersion: optionalText(row.releaseVersion),
-      sizeLabel: optionalText(row.sizeLabel) ?? (parsedLimits ? deriveSizeLabel(parsedLimits) : null),
+      sizeLabel:
+        optionalText(row.sizeLabel) ??
+        (parsedLimits ? deriveSizeLabel(parsedLimits) : null),
       containersPerPod,
       replicas,
       packingAppIndex,
       packingRole,
-      registrationTimeout: row.registrationTimeout === "scale" || row.registrationTimeout === "upgrade"
-        ? row.registrationTimeout : null,
+      registrationTimeout:
+        row.registrationTimeout === "scale" ||
+        row.registrationTimeout === "upgrade"
+          ? row.registrationTimeout
+          : null,
       powerDrainRetryAt: optionalInt(row.powerDrainRetryAt),
       abandonedScale: row.abandonedScale === 1,
-      activity: row.generation === null || row.generation === undefined ? null : {
-        generation: int(row.generation),
-        activeJobId: optionalText(row.activeJobId),
-        lastJobId: optionalText(row.lastJobId),
-        refreshOperationId: optionalText(row.refreshOperationId),
-        lastFinishedAt: optionalInt(row.lastFinishedAt),
-        refreshedGeneration: optionalInt(row.refreshedGeneration),
-      },
+      activity:
+        row.generation === null || row.generation === undefined
+          ? null
+          : {
+              generation: int(row.generation),
+              activeJobId: optionalText(row.activeJobId),
+              lastJobId: optionalText(row.lastJobId),
+              refreshOperationId: optionalText(row.refreshOperationId),
+              lastFinishedAt: optionalInt(row.lastFinishedAt),
+              refreshedGeneration: optionalInt(row.refreshedGeneration),
+            },
     });
     byPool.set(String(row.poolId), list);
   }
@@ -222,11 +273,18 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
       sharedQueue: row.queueId !== null && int(row.queueUsers) > 1,
       region: String(row.region),
       desiredVersion: String(row.desiredVersion),
-      ...(isRunnerImageVariant(row.imageVariant) ? { imageVariant: row.imageVariant } : {}),
+      ...(isRunnerImageVariant(row.imageVariant)
+        ? { imageVariant: row.imageVariant }
+        : {}),
       scheduleJson: optionalText(row.scheduleJson),
-      override: row.overrideKind === "open" || row.overrideKind === "stop"
-        ? { kind: row.overrideKind, count: optionalInt(row.overrideCount), until: optionalInt(row.overrideUntil) }
-        : null,
+      override:
+        row.overrideKind === "open" || row.overrideKind === "stop"
+          ? {
+              kind: row.overrideKind,
+              count: optionalInt(row.overrideCount),
+              until: optionalInt(row.overrideUntil),
+            }
+          : null,
       fleetStop: Number(row.fleetStop) === 1,
       powerOff: row.powerOff === 1,
       scalingJson: optionalText(row.scalingJson),
@@ -235,29 +293,48 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
       policyRevision: int(row.policyRevision),
       activityJson: optionalText(row.activityJson),
       imageDigest: optionalText(row.imageDigest),
-      ...(typeof row.runnerResourcesJson === "string" ? {
-        runnerResources: parseStoredRunnerResources(row.runnerResourcesJson),
-      } : {}),
-      ...(typeof row.extraContainersJson === "string" ? {
-        extraContainers: (JSON.parse(row.extraContainersJson) as Array<{
-          name: string; cpuMillis?: number; memoryMiB?: number; image: { digest: string };
-        }>).map(({ name, cpuMillis, memoryMiB, image }) => ({
-          name,
-          ...(typeof cpuMillis === "number" ? { cpuMillis } : {}),
-          ...(typeof memoryMiB === "number" ? { memoryMiB } : {}),
-          image: { digest: image.digest },
-        })),
-      } : {}),
-      reducedCapacityUpgrade: int(row.reducedCapacity) === 1,
-      activeCapacityOperation: typeof row.activeId === "string"
+      ...(typeof row.runnerResourcesJson === "string"
         ? {
-          id: row.activeId, kind: String(row.activeKind), target: String(row.activeTarget),
-          initiatorType: String(row.activeInitiator), finished: row.activeFinishedAt !== null,
-          step: optionalText(row.activeStep), rollbackDigest: optionalText(row.activeRollbackDigest),
-          startupReadback: Number(row.startupReadback) === 1,
-        }
-        : null,
-      shutdownRecovery: { idle: optionalText(row.idleRecovery), busy: optionalText(row.busyRecovery) },
+            runnerResources: parseStoredRunnerResources(
+              row.runnerResourcesJson,
+            ),
+          }
+        : {}),
+      ...(typeof row.extraContainersJson === "string"
+        ? {
+            extraContainers: (
+              JSON.parse(row.extraContainersJson) as Array<{
+                name: string;
+                cpuMillis?: number;
+                memoryMiB?: number;
+                image: { digest: string };
+              }>
+            ).map(({ name, cpuMillis, memoryMiB, image }) => ({
+              name,
+              ...(typeof cpuMillis === "number" ? { cpuMillis } : {}),
+              ...(typeof memoryMiB === "number" ? { memoryMiB } : {}),
+              image: { digest: image.digest },
+            })),
+          }
+        : {}),
+      reducedCapacityUpgrade: int(row.reducedCapacity) === 1,
+      activeCapacityOperation:
+        typeof row.activeId === "string"
+          ? {
+              id: row.activeId,
+              kind: String(row.activeKind),
+              target: String(row.activeTarget),
+              initiatorType: String(row.activeInitiator),
+              finished: row.activeFinishedAt !== null,
+              step: optionalText(row.activeStep),
+              rollbackDigest: optionalText(row.activeRollbackDigest),
+              startupReadback: Number(row.startupReadback) === 1,
+            }
+          : null,
+      shutdownRecovery: {
+        idle: optionalText(row.idleRecovery),
+        busy: optionalText(row.busyRecovery),
+      },
       runners: byPool.get(String(row.poolId)) ?? [],
     })),
   };
@@ -271,14 +348,18 @@ export interface ActiveRunnerApp {
 }
 
 /** Lightweight listing of active runners with a Bunny app across non-archived pools. */
-export async function listActiveRunnerApps(store: BatchRunner): Promise<ActiveRunnerApp[]> {
-  const [rows] = await store.runBatch([{
-    sql: `SELECT runners.pool_id AS poolId, runners.runner_id AS runnerId, runners.app_id AS appId, runners.state
+export async function listActiveRunnerApps(
+  store: BatchRunner,
+): Promise<ActiveRunnerApp[]> {
+  const [rows] = await store.runBatch([
+    {
+      sql: `SELECT runners.pool_id AS poolId, runners.runner_id AS runnerId, runners.app_id AS appId, runners.state
       FROM runners JOIN pools ON pools.pool_id = runners.pool_id
       WHERE pools.archived_at IS NULL AND runners.deleted_at IS NULL
         AND runners.app_id IS NOT NULL AND runners.state IN (${occupying})
       ORDER BY runners.pool_id, runners.slot`,
-  }]);
+    },
+  ]);
   return rows!.map((row) => ({
     poolId: String(row.poolId),
     runnerId: String(row.runnerId),
@@ -303,30 +384,64 @@ export async function recordObservation(
   lease: LeaseIdentity,
   observation: {
     poolId: string;
-    activity: { generation: number; state: string; observedAt: number; idleSince: number | null };
+    activity: {
+      generation: number;
+      state: string;
+      observedAt: number;
+      idleSince: number | null;
+    };
     runners: readonly RunnerActivityUpdate[];
     analytics?: { region: string; runners: readonly AnalyticsRunnerSample[] };
     abandonedBefore?: number;
     recoveredRegistrations?: readonly { runnerId: string; appId: string }[];
-  } & ({ snapshot: Record<string, unknown>; snapshotJson?: never } | { snapshotJson: string; snapshot?: never }),
+  } & (
+    | { snapshot: Record<string, unknown>; snapshotJson?: never }
+    | { snapshotJson: string; snapshot?: never }
+  ),
 ): Promise<void> {
   const { activity, analytics } = observation;
   const analyticsAgents = analytics
     ? analytics.runners.flatMap(({ runnerId, region, agent, sizeLabel }) =>
-      agent ? [{ runnerId, region: region ?? analytics.region, agent, ...(sizeLabel ? { sizeLabel } : {}) }] : [])
+        agent
+          ? [
+              {
+                runnerId,
+                region: region ?? analytics.region,
+                agent,
+                ...(sizeLabel ? { sizeLabel } : {}),
+              },
+            ]
+          : [],
+      )
     : undefined;
-  const allRunnersLabelled = analytics !== undefined
-    && analytics.runners.length > 0
-    && analytics.runners.every(({ sizeLabel }) => typeof sizeLabel === "string" && sizeLabel.length > 0);
+  const allRunnersLabelled =
+    analytics !== undefined &&
+    analytics.runners.length > 0 &&
+    analytics.runners.every(
+      ({ sizeLabel }) => typeof sizeLabel === "string" && sizeLabel.length > 0,
+    );
   const distinctSampleSizes = allRunnersLabelled
-    ? [...new Set(analytics.runners.map(({ sizeLabel }) => sizeLabel as string))]
+    ? [
+        ...new Set(
+          analytics.runners.map(({ sizeLabel }) => sizeLabel as string),
+        ),
+      ]
     : [];
-  const sampleSizeLabel = distinctSampleSizes.length === 1 ? distinctSampleSizes[0]! : null;
-  const snapshot = observation.snapshot !== undefined
-    ? JSON.stringify(analyticsAgents ? { ...observation.snapshot, analyticsAgents } : observation.snapshot)
-    : analyticsAgents
-      ? JSON.stringify({ ...JSON.parse(observation.snapshotJson), analyticsAgents })
-      : observation.snapshotJson;
+  const sampleSizeLabel =
+    distinctSampleSizes.length === 1 ? distinctSampleSizes[0]! : null;
+  const snapshot =
+    observation.snapshot !== undefined
+      ? JSON.stringify(
+          analyticsAgents
+            ? { ...observation.snapshot, analyticsAgents }
+            : observation.snapshot,
+        )
+      : analyticsAgents
+        ? JSON.stringify({
+            ...JSON.parse(observation.snapshotJson),
+            analyticsAgents,
+          })
+        : observation.snapshotJson;
   await store.runBatch([
     leaseGuard(lease),
     {
@@ -335,44 +450,83 @@ export async function recordObservation(
         ON CONFLICT (pool_id) DO UPDATE SET generation = excluded.generation, state = excluded.state,
           observed_at = excluded.observed_at, idle_since = excluded.idle_since, snapshot_json = excluded.snapshot_json`,
       args: {
-        $poolId: observation.poolId, $generation: activity.generation, $state: activity.state,
-        $observedAt: activity.observedAt, $idleSince: activity.idleSince, $snapshot: snapshot,
+        $poolId: observation.poolId,
+        $generation: activity.generation,
+        $state: activity.state,
+        $observedAt: activity.observedAt,
+        $idleSince: activity.idleSince,
+        $snapshot: snapshot,
       },
     },
-    ...(analytics ? [{
-      sql: `INSERT INTO analytics_samples (pool_id, slot, observed_at, region, runners_json, size_label)
+    ...(analytics
+      ? [
+          {
+            sql: `INSERT INTO analytics_samples (pool_id, slot, observed_at, region, runners_json, size_label)
         VALUES ($poolId, $at / 300000 * 300000, $at, $region, $runners, $sizeLabel)
         ON CONFLICT (pool_id, slot) DO UPDATE SET observed_at = excluded.observed_at,
           region = excluded.region, runners_json = excluded.runners_json, size_label = excluded.size_label
         WHERE excluded.observed_at >= analytics_samples.observed_at`,
-      args: {
-        $poolId: observation.poolId, $at: activity.observedAt, $region: analytics.region,
-        $sizeLabel: sampleSizeLabel,
-        $runners: JSON.stringify(analytics.runners.map(({ runnerId, activity, region, agent, state, sizeLabel }) => ({
-          runnerId, activity, region, agentId: agent?.id, state, ...(sizeLabel ? { sizeLabel } : {}),
-        }))),
-      },
-    }] : []),
-    ...(observation.recoveredRegistrations ?? []).map(({ runnerId, appId }) => ({
-      sql: `UPDATE runners SET state = 'ready', registration_timeout = NULL
+            args: {
+              $poolId: observation.poolId,
+              $at: activity.observedAt,
+              $region: analytics.region,
+              $sizeLabel: sampleSizeLabel,
+              $runners: JSON.stringify(
+                analytics.runners.map(
+                  ({
+                    runnerId,
+                    activity,
+                    region,
+                    agent,
+                    state,
+                    sizeLabel,
+                  }) => ({
+                    runnerId,
+                    activity,
+                    region,
+                    agentId: agent?.id,
+                    state,
+                    ...(sizeLabel ? { sizeLabel } : {}),
+                  }),
+                ),
+              ),
+            },
+          },
+        ]
+      : []),
+    ...(observation.recoveredRegistrations ?? []).map(
+      ({ runnerId, appId }) => ({
+        sql: `UPDATE runners SET state = 'ready', registration_timeout = NULL
         WHERE pool_id = $poolId AND runner_id = $runnerId AND app_id = $appId
           AND state = 'starting' AND (registration_timeout = 'scale' OR
             (registration_timeout IS NULL AND EXISTS (
               SELECT 1 FROM operations o WHERE o.id || ':' || runners.slot = runners.create_request_key
                 AND o.pool_id = runners.pool_id AND o.kind = 'scale' AND o.finished_at IS NOT NULL
             )))`,
-      args: { $poolId: observation.poolId, $runnerId: runnerId, $appId: appId },
-    })),
+        args: {
+          $poolId: observation.poolId,
+          $runnerId: runnerId,
+          $appId: appId,
+        },
+      }),
+    ),
     // A later rejection or a sibling timeout may end a scale with several apps
     // still starting. Keep their own deadlines and the normal late recovery path.
-    ...(observation.abandonedBefore === undefined ? [] : [{
-      sql: `UPDATE runners SET registration_timeout = 'scale'
+    ...(observation.abandonedBefore === undefined
+      ? []
+      : [
+          {
+            sql: `UPDATE runners SET registration_timeout = 'scale'
         WHERE pool_id = $poolId AND state = 'starting' AND registration_timeout IS NULL
           AND coalesce(app_acknowledged_at, created_at) <= $before AND EXISTS (
             SELECT 1 FROM operations o WHERE o.id || ':' || runners.slot = runners.create_request_key
               AND o.pool_id = runners.pool_id AND o.kind = 'scale' AND o.finished_at IS NOT NULL)`,
-      args: { $poolId: observation.poolId, $before: observation.abandonedBefore },
-    }]),
+            args: {
+              $poolId: observation.poolId,
+              $before: observation.abandonedBefore,
+            },
+          },
+        ]),
     ...observation.runners.map((runner) => ({
       sql: `INSERT INTO runner_activity (runner_id, generation, active_job_id, last_job_id, last_finished_at,
           refreshed_generation, refresh_operation_id, observed_at)
@@ -382,40 +536,63 @@ export async function recordObservation(
           refreshed_generation = excluded.refreshed_generation, refresh_operation_id = excluded.refresh_operation_id,
           observed_at = excluded.observed_at`,
       args: {
-        $runnerId: runner.runnerId, $generation: runner.generation, $activeJobId: runner.activeJobId,
-        $lastJobId: runner.lastJobId, $lastFinishedAt: runner.lastFinishedAt, $refreshed: runner.refreshedGeneration,
-        $refreshOperation: runner.refreshOperationId, $observedAt: activity.observedAt,
+        $runnerId: runner.runnerId,
+        $generation: runner.generation,
+        $activeJobId: runner.activeJobId,
+        $lastJobId: runner.lastJobId,
+        $lastFinishedAt: runner.lastFinishedAt,
+        $refreshed: runner.refreshedGeneration,
+        $refreshOperation: runner.refreshOperationId,
+        $observedAt: activity.observedAt,
       },
     })),
   ]);
 }
 
 /** The latest attempt for a control-loop intent, so a pass doesn't repeat one too soon. */
-export async function lastIntentAttempt(store: BatchRunner, poolId: string, intentId: string, reason?: string) {
-  const [rows] = await store.runBatch([{
-    sql: `SELECT id, phase, finished_at AS finishedAt, provider_effect_uncertain AS uncertain,
+export async function lastIntentAttempt(
+  store: BatchRunner,
+  poolId: string,
+  intentId: string,
+  reason?: string,
+) {
+  const [rows] = await store.runBatch([
+    {
+      sql: `SELECT id, phase, finished_at AS finishedAt, provider_effect_uncertain AS uncertain,
         (SELECT count(*) FROM operations WHERE pool_id = $poolId AND intent_id = $intent
           AND ($reason IS NULL OR reason = $reason)) AS attempts
       FROM operations WHERE pool_id = $poolId AND intent_id = $intent
         AND ($reason IS NULL OR reason = $reason)
       ORDER BY rowid DESC LIMIT 1`,
-    args: { $poolId: poolId, $intent: intentId, $reason: reason ?? null },
-  }]);
+      args: { $poolId: poolId, $intent: intentId, $reason: reason ?? null },
+    },
+  ]);
   const row = rows![0];
   return row
-    ? { id: String(row.id), phase: String(row.phase), finishedAt: optionalInt(row.finishedAt), attempts: int(row.attempts) }
+    ? {
+        id: String(row.id),
+        phase: String(row.phase),
+        finishedAt: optionalInt(row.finishedAt),
+        attempts: int(row.attempts),
+      }
     : null;
 }
 
 /** Whether the most recent recovery attempts were all idle retries with unreadable identities. */
-export async function idleRecoveryRetriesExhausted(store: BatchRunner, poolId: string, limit: number): Promise<boolean> {
-  const [rows] = await store.runBatch([{
-    sql: `SELECT count(*) AS failures FROM (
+export async function idleRecoveryRetriesExhausted(
+  store: BatchRunner,
+  poolId: string,
+  limit: number,
+): Promise<boolean> {
+  const [rows] = await store.runBatch([
+    {
+      sql: `SELECT count(*) AS failures FROM (
       SELECT target_json, error_code FROM operations
       WHERE pool_id = $poolId AND reason = 'budget-shutdown-recovery' ORDER BY rowid DESC LIMIT $limit
     ) WHERE json_extract(target_json, '$.idleRetry') = 1 AND error_code = 'retirement-identity-unknown'`,
-    args: { $poolId: poolId, $limit: limit },
-  }]);
+      args: { $poolId: poolId, $limit: limit },
+    },
+  ]);
   return int(rows![0]!.failures) === limit;
 }
 
@@ -424,14 +601,23 @@ export async function idleRecoveryRetriesExhausted(store: BatchRunner, poolId: s
  * off after repeated deferrals whatever their intent. Superseded operations
  * wound down because the target moved, so they don't count.
  */
-export async function recentSystemAttempts(store: BatchRunner, poolId: string, limit = 8) {
-  const [rows] = await store.runBatch([{
-    sql: `SELECT id, phase, finished_at AS finishedAt, reason FROM operations
+export async function recentSystemAttempts(
+  store: BatchRunner,
+  poolId: string,
+  limit = 8,
+) {
+  const [rows] = await store.runBatch([
+    {
+      sql: `SELECT id, phase, finished_at AS finishedAt, reason FROM operations
       WHERE pool_id = $poolId AND initiator_type = 'system' AND reason <> 'superseded' ORDER BY rowid DESC LIMIT $limit`,
-    args: { $poolId: poolId, $limit: limit },
-  }]);
+      args: { $poolId: poolId, $limit: limit },
+    },
+  ]);
   return rows!.map((row) => ({
-    id: String(row.id), phase: String(row.phase), finishedAt: optionalInt(row.finishedAt), reason: String(row.reason),
+    id: String(row.id),
+    phase: String(row.phase),
+    finishedAt: optionalInt(row.finishedAt),
+    reason: String(row.reason),
   }));
 }
 
@@ -441,7 +627,12 @@ export async function recentSystemAttempts(store: BatchRunner, poolId: string, l
  * retirement safely and starts nothing new. Only unfinished system
  * operations are superseded; a person's request runs as asked.
  */
-export async function supersedeOperation(store: BatchRunner, lease: LeaseIdentity, operationId: string, now: number): Promise<void> {
+export async function supersedeOperation(
+  store: BatchRunner,
+  lease: LeaseIdentity,
+  operationId: string,
+  now: number,
+): Promise<void> {
   await store.runBatch([
     leaseGuard(lease),
     {
@@ -454,9 +645,16 @@ export async function supersedeOperation(store: BatchRunner, lease: LeaseIdentit
 }
 
 /** Record that a pass ran. The dashboard shows the heartbeat's age. */
-export async function recordHeartbeat(store: BatchRunner, lease: LeaseIdentity, now: number): Promise<void> {
+export async function recordHeartbeat(
+  store: BatchRunner,
+  lease: LeaseIdentity,
+  now: number,
+): Promise<void> {
   await store.runBatch([
     leaseGuard(lease),
-    { sql: "UPDATE manager_lease SET last_heartbeat_at = $now WHERE id = 1", args: { $now: now } },
+    {
+      sql: "UPDATE manager_lease SET last_heartbeat_at = $now WHERE id = 1",
+      args: { $now: now },
+    },
   ]);
 }

@@ -3,3 +3,8 @@ root = "tests"
 
 [fmt]
 sortTailwindcss = true
+# Preserve verbatim license text and byte-exact JSON wire-payload fixture (compared raw in engine.test.ts).
+ignorePatterns = [
+  "LICENSE.md",
+  "packages/control/engine/fixtures/buildkite-create.json",
+]

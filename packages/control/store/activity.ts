@@ -1,5 +1,8 @@
 import { apiPressure } from "./api-usage.ts";
-import { parseStoredScalingPolicy, type PoolPolicyNotice } from "../activity/policy.ts";
+import {
+  parseStoredScalingPolicy,
+  type PoolPolicyNotice,
+} from "../activity/policy.ts";
 import type { BatchRow, BatchRunner, BatchStatement } from "./batch";
 import type { InventoryFailure } from "./operations.ts";
 import { poolSettingsEvents } from "./policy.ts";
@@ -7,7 +10,13 @@ import { poolSettingsEvents } from "./policy.ts";
 export interface ActivityEntry {
   /** When it happened: the operation's latest step, or the event's time. */
   at: number;
-  kind: "operation" | "settings" | "capacity" | "budget" | "release" | "control-loop";
+  kind:
+    | "operation"
+    | "settings"
+    | "capacity"
+    | "budget"
+    | "release"
+    | "control-loop";
   poolId: string | null;
   /** Who started it: `github:<id>` or `system:<name>`. */
   actor: string;
@@ -29,7 +38,8 @@ export interface ActivityEntry {
   detail?: unknown;
 }
 
-const scope = (column: string) => `($all OR ${column} IN (SELECT value FROM json_each($pools)))`;
+const scope = (column: string) =>
+  `($all OR ${column} IN (SELECT value FROM json_each($pools)))`;
 const inventoryFailure = "json_extract(o.progress_json, '$.inventoryFailure')";
 const policyNotice = "json_extract(a.snapshot_json, '$.policyNotice')";
 const poolObservations = `
@@ -49,7 +59,10 @@ const targetBudgetState = (kind: "fleet" | "pool", id: string) => {
 };
 
 function scopeArgs(poolIds: "*" | readonly string[]) {
-  return { $all: poolIds === "*" ? 1 : 0, $pools: JSON.stringify(poolIds === "*" ? [] : poolIds) };
+  return {
+    $all: poolIds === "*" ? 1 : 0,
+    $pools: JSON.stringify(poolIds === "*" ? [] : poolIds),
+  };
 }
 
 export interface PoolControlFacts {
@@ -59,15 +72,20 @@ export interface PoolControlFacts {
 
 interface ObservedPoolControlFacts extends PoolControlFacts {
   capacityTarget?: {
-    count: number; revision: number; observedAt: number;
+    count: number;
+    revision: number;
+    observedAt: number;
     /** Set when the pool's ceiling or operating maximum holds it below what scaling asks for. */
     capped?: { requested: number; maximum: number };
   };
 }
 
-const runnerCount = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+const runnerCount = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
-export function poolControlFactsStatements(poolIds: "*" | readonly string[]): readonly [BatchStatement, BatchStatement] {
+export function poolControlFactsStatements(
+  poolIds: "*" | readonly string[],
+): readonly [BatchStatement, BatchStatement] {
   const args = scopeArgs(poolIds);
   return [
     {
@@ -97,31 +115,51 @@ export function parsePoolControlFacts(
   const facts = new Map<string, ObservedPoolControlFacts>();
   for (const row of observations) {
     const current: ObservedPoolControlFacts = {};
-    if (typeof row.notice === "string") current.policyNotice = JSON.parse(row.notice) as PoolPolicyNotice;
+    if (typeof row.notice === "string")
+      current.policyNotice = JSON.parse(row.notice) as PoolPolicyNotice;
     const { targetCount, targetRevision, observedAt } = row;
-    if (row.targetBudgetsCurrent === 1 && typeof targetCount === "number" && Number.isSafeInteger(targetCount) && targetCount >= 0 &&
-        typeof targetRevision === "number" && Number.isSafeInteger(targetRevision) && typeof observedAt === "number") {
+    if (
+      row.targetBudgetsCurrent === 1 &&
+      typeof targetCount === "number" &&
+      Number.isSafeInteger(targetCount) &&
+      targetCount >= 0 &&
+      typeof targetRevision === "number" &&
+      Number.isSafeInteger(targetRevision) &&
+      typeof observedAt === "number"
+    ) {
       const { cappedRequested: requested, cappedMaximum: maximum } = row;
       current.capacityTarget = {
-        count: targetCount, revision: targetRevision, observedAt,
-        ...(runnerCount(requested) && runnerCount(maximum) ? { capped: { requested, maximum } } : {}),
+        count: targetCount,
+        revision: targetRevision,
+        observedAt,
+        ...(runnerCount(requested) && runnerCount(maximum)
+          ? { capped: { requested, maximum } }
+          : {}),
       };
     }
-    if (current.policyNotice || current.capacityTarget) facts.set(String(row.poolId), current);
+    if (current.policyNotice || current.capacityTarget)
+      facts.set(String(row.poolId), current);
   }
   for (const row of failures) {
     const id = String(row.poolId);
     const existing = facts.get(id);
-    if (!existing?.inventoryFailure) facts.set(id, { ...existing, inventoryFailure: JSON.parse(String(row.failure)) as InventoryFailure });
+    if (!existing?.inventoryFailure)
+      facts.set(id, {
+        ...existing,
+        inventoryFailure: JSON.parse(String(row.failure)) as InventoryFailure,
+      });
   }
   return facts;
 }
 
 /** The latest control-loop target and reasons a pool may have trouble reaching it. */
 export async function readPoolControlFacts(
-  store: BatchRunner, poolIds: "*" | readonly string[],
+  store: BatchRunner,
+  poolIds: "*" | readonly string[],
 ): Promise<Map<string, ObservedPoolControlFacts>> {
-  const [observations, failures] = await store.runBatch(poolControlFactsStatements(poolIds));
+  const [observations, failures] = await store.runBatch(
+    poolControlFactsStatements(poolIds),
+  );
   return parsePoolControlFacts(observations!, failures!);
 }
 
@@ -146,22 +184,27 @@ export interface PodEvictionRecord {
 }
 
 /** Record a distinct pod eviction event for Activity and Analytics (idempotent per pod ID). */
-export async function recordPodEviction(store: BatchRunner, eviction: PodEvictionRecord): Promise<void> {
-  await store.runBatch([{
-    sql: `INSERT OR IGNORE INTO pod_evictions (
+export async function recordPodEviction(
+  store: BatchRunner,
+  eviction: PodEvictionRecord,
+): Promise<void> {
+  await store.runBatch([
+    {
+      sql: `INSERT OR IGNORE INTO pod_evictions (
         pod_id, pool_id, runner_id, runner_name, reason, ephemeral_bytes, ephemeral_limit_bytes, occurred_at
       ) VALUES ($podId, $poolId, $runnerId, $runnerName, $reason, $ephemeralBytes, $ephemeralLimitBytes, $occurredAt)`,
-    args: {
-      $podId: eviction.podId,
-      $poolId: eviction.poolId,
-      $runnerId: eviction.runnerId,
-      $runnerName: eviction.runnerName,
-      $reason: eviction.reason,
-      $ephemeralBytes: eviction.ephemeralBytes,
-      $ephemeralLimitBytes: eviction.ephemeralLimitBytes,
-      $occurredAt: eviction.occurredAt,
+      args: {
+        $podId: eviction.podId,
+        $poolId: eviction.poolId,
+        $runnerId: eviction.runnerId,
+        $runnerName: eviction.runnerName,
+        $reason: eviction.reason,
+        $ephemeralBytes: eviction.ephemeralBytes,
+        $ephemeralLimitBytes: eviction.ephemeralLimitBytes,
+        $occurredAt: eviction.occurredAt,
+      },
     },
-  }]);
+  ]);
 }
 
 /**
@@ -169,7 +212,11 @@ export async function recordPodEviction(store: BatchRunner, eviction: PodEvictio
  * first, for the given pools. Fleet-wide budget events are included only for
  * a caller with every pool, since they cover every pool's spend.
  */
-export async function readActivity(store: BatchRunner, poolIds: "*" | readonly string[], limit = 50): Promise<ActivityEntry[]> {
+export async function readActivity(
+  store: BatchRunner,
+  poolIds: "*" | readonly string[],
+  limit = 50,
+): Promise<ActivityEntry[]> {
   const args = { ...scopeArgs(poolIds), $limit: limit };
   // The most recently active operations, by their latest step: the fleet's for a caller with every pool,
   // otherwise each granted pool's, all in the same statement as the rows so they describe one moment. For
@@ -177,16 +224,30 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
   // operations at or after it are read from the same index; the fleet's come from the activity_at index.
   // Twice the feed's length per pool is plenty, since the final order uses the same time.
   const recentLimit = limit * 2;
-  const recentCandidates = poolIds === "*"
-    ? { sql: "SELECT rowid FROM operations WHERE activity_at IS NOT NULL ORDER BY activity_at DESC LIMIT $recentLimit", args: { $recentLimit: recentLimit } }
-    : {
-      // CROSS JOIN fixes the order in SQLite: the grant drives the lookup, whatever the planner's statistics say.
-      sql: `SELECT recent.rowid FROM json_each($pools) AS granted CROSS JOIN operations AS recent ON recent.pool_id = granted.value
+  const recentCandidates =
+    poolIds === "*"
+      ? {
+          sql: "SELECT rowid FROM operations WHERE activity_at IS NOT NULL ORDER BY activity_at DESC LIMIT $recentLimit",
+          args: { $recentLimit: recentLimit },
+        }
+      : {
+          // CROSS JOIN fixes the order in SQLite: the grant drives the lookup, whatever the planner's statistics say.
+          sql: `SELECT recent.rowid FROM json_each($pools) AS granted CROSS JOIN operations AS recent ON recent.pool_id = granted.value
           AND recent.activity_at >= coalesce((SELECT nth.activity_at FROM operations AS nth WHERE nth.pool_id = granted.value
             AND nth.activity_at IS NOT NULL ORDER BY nth.activity_at DESC LIMIT 1 OFFSET $recentOffset), 0)`,
-      args: { $recentOffset: recentLimit - 1 },
-    };
-  const [operations, settings, budgets, capacity, releases, policies, missingApps, rateCardEvents, podEvictions] = await store.runBatch([
+          args: { $recentOffset: recentLimit - 1 },
+        };
+  const [
+    operations,
+    settings,
+    budgets,
+    capacity,
+    releases,
+    policies,
+    missingApps,
+    rateCardEvents,
+    podEvictions,
+  ] = await store.runBatch([
     {
       // Candidates: every operation still running or being confirmed, and the most recently active ones by
       // their latest step, per pool for a caller with some pools and fleet-wide for one with all. Each comes
@@ -241,7 +302,10 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
         ORDER BY changed_at DESC, revision DESC LIMIT $limit`,
       args,
     },
-    { sql: `${poolPolicyNotices} ORDER BY json_extract(notice, '$.at') DESC LIMIT $limit`, args },
+    {
+      sql: `${poolPolicyNotices} ORDER BY json_extract(notice, '$.at') DESC LIMIT $limit`,
+      args,
+    },
     {
       sql: `SELECT pool_id AS poolId, runner_id AS runnerId, planned_name AS runnerName, app_id AS appId, deleted_at AS at
         FROM runners WHERE app_missing = 1 AND ${scope("pool_id")} ORDER BY deleted_at DESC LIMIT $limit`,
@@ -261,56 +325,112 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
   ]);
   const entries: ActivityEntry[] = [
     ...operations!.map((row): ActivityEntry => ({
-      at: Number(row.at), kind: "operation", poolId: String(row.poolId),
-      actor: `${String(row.initiatorType)}:${String(row.initiatorId)}`, action: String(row.kind),
+      at: Number(row.at),
+      kind: "operation",
+      poolId: String(row.poolId),
+      actor: `${String(row.initiatorType)}:${String(row.initiatorId)}`,
+      action: String(row.kind),
       operation: {
-        id: String(row.id), phase: String(row.phase), reason: String(row.reason), target: JSON.parse(String(row.target)),
-        errorCode: row.errorCode === null ? null : String(row.errorCode), finished: row.finishedAt !== null,
-        uncertain: Number(row.uncertain) === 1, startedAt: row.startedAt === null ? null : Number(row.startedAt),
-        lastOutcome: row.lastOutcome === null || row.lastOutcome === undefined ? null : String(row.lastOutcome),
-        ...(typeof row.refusedRunner === "string" ? { refusedRunner: row.refusedRunner } : {}),
-        ...(typeof row.inventoryFailure === "string" ? { inventoryFailure: JSON.parse(row.inventoryFailure) as InventoryFailure } : {}),
+        id: String(row.id),
+        phase: String(row.phase),
+        reason: String(row.reason),
+        target: JSON.parse(String(row.target)),
+        errorCode: row.errorCode === null ? null : String(row.errorCode),
+        finished: row.finishedAt !== null,
+        uncertain: Number(row.uncertain) === 1,
+        startedAt: row.startedAt === null ? null : Number(row.startedAt),
+        lastOutcome:
+          row.lastOutcome === null || row.lastOutcome === undefined
+            ? null
+            : String(row.lastOutcome),
+        ...(typeof row.refusedRunner === "string"
+          ? { refusedRunner: row.refusedRunner }
+          : {}),
+        ...(typeof row.inventoryFailure === "string"
+          ? {
+              inventoryFailure: JSON.parse(
+                row.inventoryFailure,
+              ) as InventoryFailure,
+            }
+          : {}),
       },
     })),
     ...settings!.map((row): ActivityEntry => ({
-      at: Number(row.at), kind: "settings", poolId: String(row.poolId), actor: `${String(row.actorType)}:${String(row.actorId)}`,
-      action: String(row.kind), detail: JSON.parse(String(row.after)),
+      at: Number(row.at),
+      kind: "settings",
+      poolId: String(row.poolId),
+      actor: `${String(row.actorType)}:${String(row.actorId)}`,
+      action: String(row.kind),
+      detail: JSON.parse(String(row.after)),
     })),
     ...capacity!.map((row): ActivityEntry => ({
-      at: Number(row.at), kind: "capacity", poolId: row.scopeKind === "pool" ? String(row.scopeId) : null,
-      actor: `${String(row.actorType)}:${String(row.actorId)}`, action: row.scopeKind === "pool" ? "pool-capacity" : "fleet-capacity",
+      at: Number(row.at),
+      kind: "capacity",
+      poolId: row.scopeKind === "pool" ? String(row.scopeId) : null,
+      actor: `${String(row.actorType)}:${String(row.actorId)}`,
+      action: row.scopeKind === "pool" ? "pool-capacity" : "fleet-capacity",
       detail: {
-        revision: Number(row.revision), adminCeiling: row.adminCeiling, operatingMaximum: row.operatingMaximum,
-        applicationQuota: row.applicationQuota, scaling: savedScalingPolicy(row.scaling),
+        revision: Number(row.revision),
+        adminCeiling: row.adminCeiling,
+        operatingMaximum: row.operatingMaximum,
+        applicationQuota: row.applicationQuota,
+        scaling: savedScalingPolicy(row.scaling),
       },
     })),
     ...releases!.map((row): ActivityEntry => ({
-      at: Number(row.at), kind: "release", poolId: String(row.poolId), actor: `github:${String(row.actorId)}`,
+      at: Number(row.at),
+      kind: "release",
+      poolId: String(row.poolId),
+      actor: `github:${String(row.actorId)}`,
       action: "release-changed",
       detail: {
-        revision: Number(row.revision), version: String(row.version), digest: String(row.digest),
-        previousVersion: row.previousVersion === null ? null : String(row.previousVersion),
-        previousDigest: row.previousDigest === null ? null : String(row.previousDigest),
+        revision: Number(row.revision),
+        version: String(row.version),
+        digest: String(row.digest),
+        previousVersion:
+          row.previousVersion === null ? null : String(row.previousVersion),
+        previousDigest:
+          row.previousDigest === null ? null : String(row.previousDigest),
         reducedCapacity: Number(row.reducedCapacity) === 1,
       },
     })),
     ...budgets!.map((row): ActivityEntry => ({
-      at: Number(row.at), kind: "budget", poolId: row.scopeKind === "pool" ? String(row.scopeId) : null,
-      actor: `${String(row.actorType)}:${String(row.actorId)}`, action: String(row.kind), detail: JSON.parse(String(row.detail)),
+      at: Number(row.at),
+      kind: "budget",
+      poolId: row.scopeKind === "pool" ? String(row.scopeId) : null,
+      actor: `${String(row.actorType)}:${String(row.actorId)}`,
+      action: String(row.kind),
+      detail: JSON.parse(String(row.detail)),
     })),
     ...rateCardEvents!.map((row): ActivityEntry => ({
-      at: Number(row.at), kind: "budget", poolId: null,
-      actor: `${String(row.actorType)}:${String(row.actorId)}`, action: String(row.kind), detail: JSON.parse(String(row.detail)),
+      at: Number(row.at),
+      kind: "budget",
+      poolId: null,
+      actor: `${String(row.actorType)}:${String(row.actorId)}`,
+      action: String(row.kind),
+      detail: JSON.parse(String(row.detail)),
     })),
     ...missingApps!.map((row): ActivityEntry => ({
-      at: Number(row.at), kind: "control-loop", poolId: String(row.poolId), actor: "system:manager",
-      action: "runner-app-missing", detail: { runnerId: row.runnerId, runnerName: row.runnerName, appId: row.appId },
+      at: Number(row.at),
+      kind: "control-loop",
+      poolId: String(row.poolId),
+      actor: "system:manager",
+      action: "runner-app-missing",
+      detail: {
+        runnerId: row.runnerId,
+        runnerName: row.runnerName,
+        appId: row.appId,
+      },
     })),
     ...policies!.map((row): ActivityEntry => {
       const notice = JSON.parse(String(row.notice)) as PoolPolicyNotice;
       return {
-        at: notice.at, kind: "control-loop", poolId: String(row.poolId), actor: "system:control-loop",
-        action: "scaling-paused", detail: notice.issues,
+        at: notice.at,
+        kind: "control-loop",
+        poolId: String(row.poolId),
+        actor: "system:control-loop",
+        action: "scaling-paused",
+        detail: notice.issues,
       };
     }),
     ...podEvictions!.map((row): ActivityEntry => ({
@@ -324,8 +444,12 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
         runnerId: String(row.runnerId),
         runnerName: String(row.runnerName),
         reason: String(row.reason),
-        ephemeralBytes: row.ephemeralBytes === null ? null : Number(row.ephemeralBytes),
-        ephemeralLimitBytes: row.ephemeralLimitBytes === null ? null : Number(row.ephemeralLimitBytes),
+        ephemeralBytes:
+          row.ephemeralBytes === null ? null : Number(row.ephemeralBytes),
+        ephemeralLimitBytes:
+          row.ephemeralLimitBytes === null
+            ? null
+            : Number(row.ephemeralLimitBytes),
       },
     })),
   ];
@@ -338,11 +462,25 @@ export interface AlertFacts {
   /** The control loop's last heartbeat, or null before its first pass. */
   heartbeatAt: number | null;
   /** Unfinished operations well past their deadline, such as a drain waiting on a job. */
-  overdue: Array<{ id: string; poolId: string; kind: string; deadline: number }>;
+  overdue: Array<{
+    id: string;
+    poolId: string;
+    kind: string;
+    deadline: number;
+  }>;
   /** Live registration verification errors and timeouts, scoped to the caller. */
-  registration: Array<{ poolId: string; runnerId: string; runnerName: string; outcome: string }>;
+  registration: Array<{
+    poolId: string;
+    runnerId: string;
+    runnerName: string;
+    outcome: string;
+  }>;
   /** Recent control-loop read failures for pools visible to the caller. */
-  controlFailures?: Array<{ poolId: string; observation: string | null; budget: string | null }>;
+  controlFailures?: Array<{
+    poolId: string;
+    observation: string | null;
+    budget: string | null;
+  }>;
   /** True while a Bunny quota refusal holds admission until an Admin enters the quota again. */
   quotaHold: boolean;
   /** The database's size in bytes, or null where it can't be read. */
@@ -353,12 +491,20 @@ export interface AlertFacts {
 const readbackGraceMs = 15 * 60_000;
 
 /** The database's size in bytes, or null where it can't be read. */
-export async function readDatabaseBytes(store: BatchRunner): Promise<number | null> {
+export async function readDatabaseBytes(
+  store: BatchRunner,
+): Promise<number | null> {
   // SQLite and libSQL report pages; a database that refuses the question has no size alert.
   try {
-    const [size] = await store.runBatch([{ sql: "SELECT page_count * page_size AS bytes FROM pragma_page_count(), pragma_page_size()" }]);
+    const [size] = await store.runBatch([
+      {
+        sql: "SELECT page_count * page_size AS bytes FROM pragma_page_count(), pragma_page_size()",
+      },
+    ]);
     const bytes = size![0]?.bytes;
-    return typeof bytes === "number" || typeof bytes === "bigint" ? Number(bytes) : null;
+    return typeof bytes === "number" || typeof bytes === "bigint"
+      ? Number(bytes)
+      : null;
   } catch {
     return null;
   }
@@ -371,8 +517,19 @@ export async function readAlertFacts(
   now: number,
   options?: { databaseBytes?: number | null },
 ): Promise<AlertFacts> {
-  const args = { $all: poolIds === "*" ? 1 : 0, $pools: JSON.stringify(poolIds === "*" ? [] : poolIds) };
-  const [lease, overdue, quota, registration, controlFailures, github, pressure] = await store.runBatch([
+  const args = {
+    $all: poolIds === "*" ? 1 : 0,
+    $pools: JSON.stringify(poolIds === "*" ? [] : poolIds),
+  };
+  const [
+    lease,
+    overdue,
+    quota,
+    registration,
+    controlFailures,
+    github,
+    pressure,
+  ] = await store.runBatch([
     { sql: "SELECT last_heartbeat_at AS at FROM manager_lease WHERE id = 1" },
     {
       sql: `SELECT id, pool_id AS poolId, kind, deadline FROM operations
@@ -418,9 +575,10 @@ export async function readAlertFacts(
   ]);
   const heartbeat = lease![0]?.at;
   const latest = quota![0];
-  const databaseBytes = options && "databaseBytes" in options
-    ? (options.databaseBytes ?? null)
-    : await readDatabaseBytes(store);
+  const databaseBytes =
+    options && "databaseBytes" in options
+      ? (options.databaseBytes ?? null)
+      : await readDatabaseBytes(store);
   return {
     ...(pressure
       ? {
@@ -432,33 +590,56 @@ export async function readAlertFacts(
         }
       : {}),
     githubStale: Number(github![0]?.stale ?? 0),
-    heartbeatAt: heartbeat === null || heartbeat === undefined ? null : Number(heartbeat),
-    overdue: overdue!.map((row) => ({ id: String(row.id), poolId: String(row.poolId), kind: String(row.kind), deadline: Number(row.deadline) })),
+    heartbeatAt:
+      heartbeat === null || heartbeat === undefined ? null : Number(heartbeat),
+    overdue: overdue!.map((row) => ({
+      id: String(row.id),
+      poolId: String(row.poolId),
+      kind: String(row.kind),
+      deadline: Number(row.deadline),
+    })),
     registration: registration!.map((row) => ({
-      poolId: String(row.poolId), runnerId: String(row.runnerId), runnerName: String(row.runnerName), outcome: String(row.outcome),
+      poolId: String(row.poolId),
+      runnerId: String(row.runnerId),
+      runnerName: String(row.runnerName),
+      outcome: String(row.outcome),
     })),
     controlFailures: controlFailures!.map((row) => ({
       poolId: String(row.poolId),
       observation: typeof row.observation === "string" ? row.observation : null,
       budget: typeof row.budget === "string" ? row.budget : null,
     })),
-    quotaHold: latest !== undefined && Number(latest.quota) === 0 && latest.actor === "bunny-quota-error",
+    quotaHold:
+      latest !== undefined &&
+      Number(latest.quota) === 0 &&
+      latest.actor === "bunny-quota-error",
     databaseBytes,
   };
 }
 
 /** A runner's pool and app, to authorize and address a log query. */
-export async function readRunnerApp(store: BatchRunner, runnerId: string): Promise<{ poolId: string; appId: string | null } | null> {
-  const [rows] = await store.runBatch([{
-    sql: "SELECT pool_id AS poolId, app_id AS appId FROM runners WHERE runner_id = $runnerId",
-    args: { $runnerId: runnerId },
-  }]);
+export async function readRunnerApp(
+  store: BatchRunner,
+  runnerId: string,
+): Promise<{ poolId: string; appId: string | null } | null> {
+  const [rows] = await store.runBatch([
+    {
+      sql: "SELECT pool_id AS poolId, app_id AS appId FROM runners WHERE runner_id = $runnerId",
+      args: { $runnerId: runnerId },
+    },
+  ]);
   const row = rows![0];
-  return row ? { poolId: String(row.poolId), appId: row.appId === null ? null : String(row.appId) } : null;
+  return row
+    ? {
+        poolId: String(row.poolId),
+        appId: row.appId === null ? null : String(row.appId),
+      }
+    : null;
 }
 
 export type AlertSeverity = "critical" | "warning" | "info";
-export type AlertLifecycleStatus = "open" | "acknowledged" | "resolved" | "dismissed";
+export type AlertLifecycleStatus =
+  "open" | "acknowledged" | "resolved" | "dismissed";
 
 export interface StoredAlertState {
   key: string;
@@ -538,7 +719,11 @@ export const fleetOnlyAlertKinds = new Set([
   "budget-usage-stale",
 ]);
 
-const budgetAlertKinds = new Set(["budget-hold", "budget-warning", "budget-usage-stale"]);
+const budgetAlertKinds = new Set([
+  "budget-hold",
+  "budget-warning",
+  "budget-usage-stale",
+]);
 const poolObservationAlertKinds = new Set([
   "pod-failing",
   "pod-evicted",
@@ -554,8 +739,15 @@ const resolvedVisibleWindowMs = 7 * 24 * 60 * 60_000;
 const resolvedMaxReturned = 100;
 const alertPruneAgeMs = 30 * 24 * 60 * 60_000;
 
-const severityRank: Record<AlertSeverity, number> = { critical: 0, warning: 1, info: 2 };
-const activeStatusRank: Record<"open" | "acknowledged", number> = { open: 0, acknowledged: 1 };
+const severityRank: Record<AlertSeverity, number> = {
+  critical: 0,
+  warning: 1,
+  info: 2,
+};
+const activeStatusRank: Record<"open" | "acknowledged", number> = {
+  open: 0,
+  acknowledged: 1,
+};
 
 function parseStoredAlertRow(row: Record<string, unknown>): StoredAlertState {
   return {
@@ -564,21 +756,49 @@ function parseStoredAlertRow(row: Record<string, unknown>): StoredAlertState {
     severity: String(row.severity) as AlertSeverity,
     status: String(row.status) as AlertLifecycleStatus,
     message: String(row.message),
-    poolId: row.poolId === null || row.poolId === undefined ? null : String(row.poolId),
-    poolName: row.poolName === null || row.poolName === undefined ? null : String(row.poolName),
-    runnerId: row.runnerId === null || row.runnerId === undefined ? null : String(row.runnerId),
-    runnerName: row.runnerName === null || row.runnerName === undefined ? null : String(row.runnerName),
-    podId: row.podId === null || row.podId === undefined ? null : String(row.podId),
+    poolId:
+      row.poolId === null || row.poolId === undefined
+        ? null
+        : String(row.poolId),
+    poolName:
+      row.poolName === null || row.poolName === undefined
+        ? null
+        : String(row.poolName),
+    runnerId:
+      row.runnerId === null || row.runnerId === undefined
+        ? null
+        : String(row.runnerId),
+    runnerName:
+      row.runnerName === null || row.runnerName === undefined
+        ? null
+        : String(row.runnerName),
+    podId:
+      row.podId === null || row.podId === undefined ? null : String(row.podId),
     link: row.link === null || row.link === undefined ? null : String(row.link),
     count: Number(row.count),
     firstSeenAt: Number(row.firstSeenAt),
     lastSeenAt: Number(row.lastSeenAt),
     lastEventFingerprint: String(row.lastEventFingerprint ?? ""),
-    acknowledgedBy: row.acknowledgedBy === null || row.acknowledgedBy === undefined ? null : String(row.acknowledgedBy),
-    acknowledgedAt: row.acknowledgedAt === null || row.acknowledgedAt === undefined ? null : Number(row.acknowledgedAt),
-    dismissedBy: row.dismissedBy === null || row.dismissedBy === undefined ? null : String(row.dismissedBy),
-    dismissedAt: row.dismissedAt === null || row.dismissedAt === undefined ? null : Number(row.dismissedAt),
-    resolvedAt: row.resolvedAt === null || row.resolvedAt === undefined ? null : Number(row.resolvedAt),
+    acknowledgedBy:
+      row.acknowledgedBy === null || row.acknowledgedBy === undefined
+        ? null
+        : String(row.acknowledgedBy),
+    acknowledgedAt:
+      row.acknowledgedAt === null || row.acknowledgedAt === undefined
+        ? null
+        : Number(row.acknowledgedAt),
+    dismissedBy:
+      row.dismissedBy === null || row.dismissedBy === undefined
+        ? null
+        : String(row.dismissedBy),
+    dismissedAt:
+      row.dismissedAt === null || row.dismissedAt === undefined
+        ? null
+        : Number(row.dismissedAt),
+    resolvedAt:
+      row.resolvedAt === null || row.resolvedAt === undefined
+        ? null
+        : Number(row.resolvedAt),
   };
 }
 
@@ -604,10 +824,19 @@ function toReconciledAlert(state: StoredAlertState): ReconciledAlert {
   };
 }
 
-function canAutoResolve(state: StoredAlertState, options: ReconcileAlertsOptions): boolean {
-  if (options.budgetsUnavailable && budgetAlertKinds.has(state.kind)) return false;
-  if (options.databaseBytesUnavailable && state.kind === "database-size") return false;
-  if (state.poolId !== null && options.unobservedPoolIds?.has(state.poolId) && poolObservationAlertKinds.has(state.kind)) {
+function canAutoResolve(
+  state: StoredAlertState,
+  options: ReconcileAlertsOptions,
+): boolean {
+  if (options.budgetsUnavailable && budgetAlertKinds.has(state.kind))
+    return false;
+  if (options.databaseBytesUnavailable && state.kind === "database-size")
+    return false;
+  if (
+    state.poolId !== null &&
+    options.unobservedPoolIds?.has(state.poolId) &&
+    poolObservationAlertKinds.has(state.kind)
+  ) {
     return false;
   }
   return true;
@@ -682,7 +911,8 @@ function upsertArgs(state: StoredAlertState) {
 }
 
 function sameStoredState(a: StoredAlertState, b: StoredAlertState): boolean {
-  return a.kind === b.kind &&
+  return (
+    a.kind === b.kind &&
     a.severity === b.severity &&
     a.status === b.status &&
     a.message === b.message &&
@@ -700,7 +930,8 @@ function sameStoredState(a: StoredAlertState, b: StoredAlertState): boolean {
     a.acknowledgedAt === b.acknowledgedAt &&
     a.dismissedBy === b.dismissedBy &&
     a.dismissedAt === b.dismissedAt &&
-    a.resolvedAt === b.resolvedAt;
+    a.resolvedAt === b.resolvedAt
+  );
 }
 
 /**
@@ -717,15 +948,22 @@ export async function reconcileAlertStates(
   options: ReconcileAlertsOptions = {},
 ): Promise<{ active: ReconciledAlert[]; resolved: ReconciledAlert[] }> {
   const args = scopeArgs(poolIds);
-  const [rows] = await store.runBatch([{
-    sql: `${selectAlertStateColumns} WHERE $all OR pool_id IS NULL OR pool_id IN (SELECT value FROM json_each($pools))`,
-    args,
-  }]);
+  const [rows] = await store.runBatch([
+    {
+      sql: `${selectAlertStateColumns} WHERE $all OR pool_id IS NULL OR pool_id IN (SELECT value FROM json_each($pools))`,
+      args,
+    },
+  ]);
 
   const existingByKey = new Map<string, StoredAlertState>();
   for (const raw of rows!) {
     const state = parseStoredAlertRow(raw);
-    if (poolIds !== "*" && state.poolId === null && fleetOnlyAlertKinds.has(state.kind)) continue;
+    if (
+      poolIds !== "*" &&
+      state.poolId === null &&
+      fleetOnlyAlertKinds.has(state.kind)
+    )
+      continue;
     existingByKey.set(state.key, state);
   }
 
@@ -805,7 +1043,8 @@ export async function reconcileAlertStates(
       }
     } else {
       // Currently "open" or "acknowledged".
-      const newOccurrence = incoming.eventFingerprint !== existing.lastEventFingerprint;
+      const newOccurrence =
+        incoming.eventFingerprint !== existing.lastEventFingerprint;
       next = {
         ...existing,
         ...common,
@@ -823,7 +1062,10 @@ export async function reconcileAlertStates(
 
   for (const [key, existing] of existingByKey) {
     if (activeKeys.has(key)) continue;
-    if ((existing.status === "open" || existing.status === "acknowledged") && canAutoResolve(existing, options)) {
+    if (
+      (existing.status === "open" || existing.status === "acknowledged") &&
+      canAutoResolve(existing, options)
+    ) {
       const resolvedState: StoredAlertState = {
         ...existing,
         status: "resolved",
@@ -832,7 +1074,11 @@ export async function reconcileAlertStates(
       };
       nextByKey.set(key, resolvedState);
       changed.push(resolvedState);
-    } else if (existing.status === "dismissed" && existing.lastEventFingerprint !== "" && canAutoResolve(existing, options)) {
+    } else if (
+      existing.status === "dismissed" &&
+      existing.lastEventFingerprint !== "" &&
+      canAutoResolve(existing, options)
+    ) {
       // Mark dismissed alert as cleared so any future recurrence reopens it.
       const clearedDismissed: StoredAlertState = {
         ...existing,
@@ -849,7 +1095,10 @@ export async function reconcileAlertStates(
   if (changed.length > 0) {
     const pruneBefore = Math.max(0, now - alertPruneAgeMs);
     await store.runBatch([
-      ...changed.map((state) => ({ sql: upsertAlertStateSql, args: upsertArgs(state) })),
+      ...changed.map((state) => ({
+        sql: upsertAlertStateSql,
+        args: upsertArgs(state),
+      })),
       {
         sql: `DELETE FROM alert_states
           WHERE status IN ('resolved', 'dismissed')
@@ -874,15 +1123,18 @@ export async function reconcileAlertStates(
     active.push(toReconciledAlert(state));
   }
 
-  active.sort((a, b) =>
-    activeStatusRank[a.status as "open" | "acknowledged"] - activeStatusRank[b.status as "open" | "acknowledged"] ||
-    severityRank[a.severity] - severityRank[b.severity] ||
-    b.lastSeenAt - a.lastSeenAt ||
-    a.key.localeCompare(b.key),
+  active.sort(
+    (a, b) =>
+      activeStatusRank[a.status as "open" | "acknowledged"] -
+        activeStatusRank[b.status as "open" | "acknowledged"] ||
+      severityRank[a.severity] - severityRank[b.severity] ||
+      b.lastSeenAt - a.lastSeenAt ||
+      a.key.localeCompare(b.key),
   );
-  resolved.sort((a, b) =>
-    (b.resolvedAt ?? b.lastSeenAt) - (a.resolvedAt ?? a.lastSeenAt) ||
-    a.key.localeCompare(b.key),
+  resolved.sort(
+    (a, b) =>
+      (b.resolvedAt ?? b.lastSeenAt) - (a.resolvedAt ?? a.lastSeenAt) ||
+      a.key.localeCompare(b.key),
   );
 
   return { active, resolved: resolved.slice(0, resolvedMaxReturned) };
@@ -894,10 +1146,12 @@ export async function readAlertStatesByKeys(
   keys: readonly string[],
 ): Promise<StoredAlertState[]> {
   if (!keys.length) return [];
-  const [rows] = await store.runBatch([{
-    sql: `${selectAlertStateColumns} WHERE alert_key IN (SELECT value FROM json_each($keys))`,
-    args: { $keys: JSON.stringify(keys) },
-  }]);
+  const [rows] = await store.runBatch([
+    {
+      sql: `${selectAlertStateColumns} WHERE alert_key IN (SELECT value FROM json_each($keys))`,
+      args: { $keys: JSON.stringify(keys) },
+    },
+  ]);
   return rows!.map((row) => parseStoredAlertRow(row));
 }
 
@@ -909,14 +1163,16 @@ export async function acknowledgeAlertStates(
   now: number,
 ): Promise<void> {
   if (!keys.length) return;
-  await store.runBatch([{
-    sql: `UPDATE alert_states
+  await store.runBatch([
+    {
+      sql: `UPDATE alert_states
       SET status = 'acknowledged',
         acknowledged_by = CASE WHEN status = 'open' THEN $actor ELSE coalesce(acknowledged_by, $actor) END,
         acknowledged_at = CASE WHEN status = 'open' THEN $now ELSE coalesce(acknowledged_at, $now) END
       WHERE alert_key IN (SELECT value FROM json_each($keys)) AND status IN ('open', 'acknowledged')`,
-    args: { $keys: JSON.stringify(keys), $actor: actor, $now: now },
-  }]);
+      args: { $keys: JSON.stringify(keys), $actor: actor, $now: now },
+    },
+  ]);
 }
 
 /** Persist dismissal for the specified alert keys (hiding them until recurrence). */
@@ -927,10 +1183,12 @@ export async function dismissAlertStates(
   now: number,
 ): Promise<void> {
   if (!keys.length) return;
-  await store.runBatch([{
-    sql: `UPDATE alert_states
+  await store.runBatch([
+    {
+      sql: `UPDATE alert_states
       SET status = 'dismissed', dismissed_by = $actor, dismissed_at = $now
       WHERE alert_key IN (SELECT value FROM json_each($keys))`,
-    args: { $keys: JSON.stringify(keys), $actor: actor, $now: now },
-  }]);
+      args: { $keys: JSON.stringify(keys), $actor: actor, $now: now },
+    },
+  ]);
 }

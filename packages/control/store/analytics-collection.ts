@@ -1,4 +1,9 @@
-import { leaseGuard, type BatchRow, type BatchRunner, type BatchStatement } from "./batch.ts";
+import {
+  leaseGuard,
+  type BatchRow,
+  type BatchRunner,
+  type BatchStatement,
+} from "./batch.ts";
 import type { LeaseIdentity } from "./contracts.ts";
 import type { RegistrationJobs } from "../routing/backend.ts";
 
@@ -56,22 +61,42 @@ function analyticsAgentsStatement(now: number): BatchStatement {
 
 function parseAnalyticsAgents(rows: readonly BatchRow[]): AnalyticsAgent[] {
   return rows.map((row) => ({
-    runnerId: String(row.runnerId), poolId: String(row.poolId), region: String(row.region),
+    runnerId: String(row.runnerId),
+    poolId: String(row.poolId),
+    region: String(row.region),
     sizeLabel: typeof row.sizeLabel === "string" ? row.sizeLabel : null,
-    createdAt: Number(row.createdAt), id: String(row.id), graphqlId: String(row.graphqlId),
+    createdAt: Number(row.createdAt),
+    id: String(row.id),
+    graphqlId: String(row.graphqlId),
   }));
 }
 
 function pruneAnalyticsStatements(now: number): BatchStatement[] {
   return [
-    { sql: "DELETE FROM analytics_samples WHERE slot < $cutoff", args: { $cutoff: now - sampleRetention } },
-    { sql: "DELETE FROM analytics_jobs WHERE finished_at < $cutoff", args: { $cutoff: now - jobRetention } },
-    { sql: "DELETE FROM analytics_job_reads WHERE slot < $cutoff", args: { $cutoff: now - sampleRetention } },
-    { sql: "DELETE FROM analytics_registrations WHERE connected_at < $cutoff", args: { $cutoff: now - jobRetention } },
+    {
+      sql: "DELETE FROM analytics_samples WHERE slot < $cutoff",
+      args: { $cutoff: now - sampleRetention },
+    },
+    {
+      sql: "DELETE FROM analytics_jobs WHERE finished_at < $cutoff",
+      args: { $cutoff: now - jobRetention },
+    },
+    {
+      sql: "DELETE FROM analytics_job_reads WHERE slot < $cutoff",
+      args: { $cutoff: now - sampleRetention },
+    },
+    {
+      sql: "DELETE FROM analytics_registrations WHERE connected_at < $cutoff",
+      args: { $cutoff: now - jobRetention },
+    },
   ];
 }
 
-async function claimAnalyticsSlot(store: BatchRunner, lease: LeaseIdentity, now: number): Promise<boolean> {
+async function claimAnalyticsSlot(
+  store: BatchRunner,
+  lease: LeaseIdentity,
+  now: number,
+): Promise<boolean> {
   const [, , changed] = await store.runBatch([
     leaseGuard(lease),
     {
@@ -85,24 +110,51 @@ async function claimAnalyticsSlot(store: BatchRunner, lease: LeaseIdentity, now:
   return Number(changed![0]?.n) === 1;
 }
 
-function analyticsJobStatements({ agent, result, readStartedAt, now }: AnalyticsJobRecord): BatchStatement[] {
+function analyticsJobStatements({
+  agent,
+  result,
+  readStartedAt,
+  now,
+}: AnalyticsJobRecord): BatchStatement[] {
   const { connectedAt, jobs, complete } = result;
-  const lastClosedSlot = Math.floor(readStartedAt / analyticsSampleMs) * analyticsSampleMs - analyticsSampleMs;
-  const scope = { $runner: agent.runnerId, $pool: agent.poolId, $region: agent.region };
+  const lastClosedSlot =
+    Math.floor(readStartedAt / analyticsSampleMs) * analyticsSampleMs -
+    analyticsSampleMs;
+  const scope = {
+    $runner: agent.runnerId,
+    $pool: agent.poolId,
+    $region: agent.region,
+  };
   const cutoff = now - jobRetention;
-  const eligibleJobs = jobs.filter((job) =>
-    job.startedAt >= agent.createdAt && job.finishedAt >= cutoff && job.finishedAt <= now,
+  const eligibleJobs = jobs.filter(
+    (job) =>
+      job.startedAt >= agent.createdAt &&
+      job.finishedAt >= cutoff &&
+      job.finishedAt <= now,
   );
   return [
-    ...(connectedAt !== null && agent.createdAt >= cutoff && connectedAt >= agent.createdAt && connectedAt <= now ? [{
-      sql: `INSERT INTO analytics_registrations (runner_id, pool_id, region, connected_at, duration_ms)
+    ...(connectedAt !== null &&
+    agent.createdAt >= cutoff &&
+    connectedAt >= agent.createdAt &&
+    connectedAt <= now
+      ? [
+          {
+            sql: `INSERT INTO analytics_registrations (runner_id, pool_id, region, connected_at, duration_ms)
         VALUES ($runner, $pool, $region, $connected, $duration)
         ON CONFLICT (runner_id) DO UPDATE SET region = excluded.region, connected_at = excluded.connected_at,
           duration_ms = excluded.duration_ms WHERE excluded.connected_at < analytics_registrations.connected_at`,
-      args: { ...scope, $connected: connectedAt, $duration: connectedAt - agent.createdAt },
-    }] : []),
-    ...(eligibleJobs.length > 0 ? [{
-      sql: `INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, runnable_at, started_at, finished_at, outcome, size_label,
+            args: {
+              ...scope,
+              $connected: connectedAt,
+              $duration: connectedAt - agent.createdAt,
+            },
+          },
+        ]
+      : []),
+    ...(eligibleJobs.length > 0
+      ? [
+          {
+            sql: `INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, runnable_at, started_at, finished_at, outcome, size_label,
           source, pipeline_name, pipeline_slug, repository, branch, build_number, build_id, label, web_url, exit_status)
         SELECT value ->> '$.id', $runner, $pool, $region, value ->> '$.runnableAt', value ->> '$.startedAt',
           value ->> '$.finishedAt', value ->> '$.outcome', $sizeLabel,
@@ -111,26 +163,52 @@ function analyticsJobStatements({ agent, result, readStartedAt, now }: Analytics
           value ->> '$.webUrl', value ->> '$.exitStatus'
         FROM json_each($jobs) WHERE value ->> '$.startedAt' >= $created AND value ->> '$.finishedAt' BETWEEN $cutoff AND $at
         ON CONFLICT (job_id) DO NOTHING`,
-      args: { ...scope, $jobs: JSON.stringify(eligibleJobs), $created: agent.createdAt, $at: now, $cutoff: cutoff, $sizeLabel: agent.sizeLabel ?? null },
-    }] : []),
+            args: {
+              ...scope,
+              $jobs: JSON.stringify(eligibleJobs),
+              $created: agent.createdAt,
+              $at: now,
+              $cutoff: cutoff,
+              $sizeLabel: agent.sizeLabel ?? null,
+            },
+          },
+        ]
+      : []),
     // A complete connection page can fill recent, closed slots for this registration.
-    ...(complete && connectedAt !== null && connectedAt >= agent.createdAt && connectedAt <= lastClosedSlot ? [{
-      sql: `INSERT INTO analytics_job_reads (runner_id, pool_id, region, slot)
+    ...(complete &&
+    connectedAt !== null &&
+    connectedAt >= agent.createdAt &&
+    connectedAt <= lastClosedSlot
+      ? [
+          {
+            sql: `INSERT INTO analytics_job_reads (runner_id, pool_id, region, slot)
         SELECT $runner, a.pool_id, coalesce(sample.value ->> '$.region', a.region), a.slot
         FROM analytics_samples AS a CROSS JOIN json_each(a.runners_json) AS sample
         WHERE a.pool_id = $pool AND a.slot BETWEEN $earliest AND $lastClosed
           AND sample.value ->> '$.runnerId' = $runner AND sample.value ->> '$.agentId' = $agent
           AND NOT EXISTS (SELECT 1 FROM analytics_job_reads AS j WHERE j.runner_id = $runner AND j.slot = a.slot)
         ON CONFLICT (runner_id, slot) DO NOTHING`,
-      args: { $runner: agent.runnerId, $pool: agent.poolId, $agent: agent.id,
-        $earliest: Math.max(connectedAt, readStartedAt - jobCoverageLookback), $lastClosed: lastClosedSlot },
-    }] : []),
+            args: {
+              $runner: agent.runnerId,
+              $pool: agent.poolId,
+              $agent: agent.id,
+              $earliest: Math.max(
+                connectedAt,
+                readStartedAt - jobCoverageLookback,
+              ),
+              $lastClosed: lastClosedSlot,
+            },
+          },
+        ]
+      : []),
   ];
 }
 
 /** Replace neither the first registration nor a finished job when a poll overlaps the last one. */
 export async function recordAnalyticsJobsBatch(
-  store: BatchRunner, lease: LeaseIdentity, entries: readonly AnalyticsJobRecord[],
+  store: BatchRunner,
+  lease: LeaseIdentity,
+  entries: readonly AnalyticsJobRecord[],
 ): Promise<void> {
   const statements = entries.flatMap(analyticsJobStatements);
   if (statements.length === 0) return;
@@ -139,9 +217,11 @@ export async function recordAnalyticsJobsBatch(
 
 /** Claim the current analytics slot, prune expired rows and load eligible agents in two batches. */
 export async function beginAnalyticsCollection(
-  store: BatchRunner, lease: LeaseIdentity, now: number,
+  store: BatchRunner,
+  lease: LeaseIdentity,
+  now: number,
 ): Promise<AnalyticsAgent[] | null> {
-  if (!await claimAnalyticsSlot(store, lease, now)) return null;
+  if (!(await claimAnalyticsSlot(store, lease, now))) return null;
   const results = await store.runBatch([
     leaseGuard(lease),
     ...pruneAnalyticsStatements(now),
