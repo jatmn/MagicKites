@@ -29,6 +29,9 @@ test("GitHub App routing shows ordered sets, retained restrictions and actionabl
   expect(form).toContain("self-hosted, light\nsmall");
   expect(form).toContain('value="11"');
   expect(form).toContain("Unavailable repository #9");
+  expect(form).toContain("Strict FIFO");
+  const strict = renderToStaticMarkup(<RouteEditor route={{ ...route, strictFifo: true }} repositories={[]} busy={false} save={() => {}} />);
+  expect(strict.match(/checked=/g)).toHaveLength(2);
   expect(form.match(/checked=/g)).toHaveLength(1);
   const html = renderToStaticMarkup(<UnroutedList jobs={[{ id: 42, runId: 9, repository: "org/app", labels: ["self-hosted", "other"] }]} />);
   expect(html).toContain("https://github.com/org/app/actions/runs/9/job/42");

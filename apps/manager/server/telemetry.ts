@@ -1,3 +1,4 @@
+import type { WorkOrders } from "./work-orders.ts";
 import { RateLimiter } from "./app.ts";
 import { providerErrorKind } from "../../../packages/providers/http.ts";
 import { authenticateRunner, rotateRunnerCredential } from "../../../packages/control/store/runner-credentials.ts";
@@ -164,9 +165,19 @@ async function readBody(request: Request): Promise<string> {
  * must belong to a live runner and the pod to that runner's app. Each runner
  * is rate-limited. Reports grant no reads and trigger nothing.
  */
+function parseBody(text: string) {
+  try {
+    return object(JSON.parse(text), "body");
+  } catch (error) {
+    if (error instanceof Refused) throw error;
+    throw new Refused(400, "invalid-body");
+  }
+}
+
 export function createTelemetryRoute(options: {
   store: BatchRunner;
   telemetry: TelemetryStore;
+  workOrders?: WorkOrders;
   /**
    * The pods Bunny lists for an app right now. Stored pods come from closed chart minutes, so a pod
    * younger than its first collection is checked here instead.
@@ -177,6 +188,7 @@ export function createTelemetryRoute(options: {
 }) {
   const now = options.now ?? Date.now;
   const proofs = new RateLimiter(30, 60_000, now);
+  const workProofs = new RateLimiter(60, 60_000, now);
   const failures = new RateLimiter(60, 60_000, now);
   // Admission hints only. A shared proxy's failure budget must not interrupt
   // established runners. Every request still checks live authorization in the store.
@@ -216,6 +228,8 @@ export function createTelemetryRoute(options: {
       const token = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
       if (!tokenPattern.test(token)) throw new Refused(401, "invalid-token");
       const path = new URL(request.url).pathname;
+      const claim = path === "/v1/runner/claim";
+      const work = claim || path === "/v1/runner/report";
       const renew = path === "/v1/runner/renew";
       if (!renew && !request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json")) throw new Refused(415, "json-required");
       const text = renew ? "" : await readBody(request);
@@ -233,16 +247,23 @@ export function createTelemetryRoute(options: {
         const hint = identity(key);
         const refund = established.has(hint) ? undefined : failures.reserve(peer);
         if (typeof refund === "number") return limited(refund);
-        const wait = proofs.blockedFor(key);
+        const limiter = work ? workProofs : proofs;
+        const wait = limiter.blockedFor(key);
         if (wait) {
           refund?.();
           return limited(wait);
         }
-        proofs.hit(key);
-        runner = await authenticateRunner(options.store, proof, "telemetry:write");
+        limiter.hit(key);
+        const verified = await authenticateRunner(options.store, proof, work
+          ? claim ? "work-order:claim" : "work-order:report" : "telemetry:write");
+        runner = verified;
         if (runner) {
           refund?.();
           remember(hint);
+          if (work && verified) {
+            if (!options.workOrders) throw new Refused(503, "orders-unavailable");
+            return await options.workOrders(proof, verified, claim, parseBody(text));
+          }
         } else {
           established.delete(hint);
         }
@@ -267,13 +288,7 @@ export function createTelemetryRoute(options: {
         remember(identity(digest(next).toString("hex")));
         return new Response(next);
       }
-      let body: Record<string, unknown>;
-      try {
-        body = object(JSON.parse(text), "body");
-      } catch (error) {
-        if (error instanceof Refused) throw error;
-        throw new Refused(400, "invalid-body");
-      }
+      const body = parseBody(text);
       const pod = body.pod;
       if (typeof pod !== "string" || !podPattern.test(pod)) throw new Refused(400, "invalid-pod");
       // The pod must be one the manager has seen in this runner's app, stored or listed by Bunny now.

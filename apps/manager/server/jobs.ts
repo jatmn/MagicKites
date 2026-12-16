@@ -1614,5 +1614,5 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     }
   }
 
-  return Object.assign(route, { readQueueSummaries, invalidateCache, syncPausedIntake });
+  return Object.assign(route, { readLiveJobs, readQueueSummaries, invalidateCache, syncPausedIntake });
 }

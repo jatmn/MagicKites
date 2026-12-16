@@ -1,4 +1,4 @@
-import type { BatchRunner, BatchStatement } from "./batch.ts";
+import { guard, type BatchRunner, type BatchStatement } from "./batch.ts";
 
 const scopes = ["work-order:claim", "work-order:report", "telemetry:write"] as const;
 export type RunnerScope = typeof scopes[number];
@@ -18,7 +18,7 @@ export function issueRunnerCredential(runnerId: string, hash: Uint8Array): Batch
   };
 }
 
-interface RunnerProof {
+export interface RunnerProof {
   runnerId: string;
   appId: string;
   hash: Uint8Array;
@@ -35,16 +35,23 @@ function proofArgs(proof: RunnerProof) {
   return { $runnerId: proof.runnerId, $appId: proof.appId, $hash: proof.hash };
 }
 
+const scoped = `EXISTS (SELECT 1 FROM runner_credentials WHERE ${valid}
+  AND EXISTS (SELECT 1 FROM json_each(scopes) WHERE value = $scope))`;
+
+/** Recheck inside each fenced transaction, including after provider calls. */
+export function runnerGuard(proof: RunnerProof, scope: RunnerScope) {
+  return guard("runner", scoped, { ...proofArgs(proof), $scope: scope });
+}
+
 /** Never cache this result. Rotation and revocation take effect at commit. */
 export async function authenticateRunner(store: BatchRunner, proof: RunnerProof, scope: RunnerScope) {
   const [rows] = await store.runBatch([{
-    sql: `SELECT pool_id AS poolId FROM runners WHERE runner_id = $runnerId
-      AND EXISTS (SELECT 1 FROM runner_credentials WHERE ${valid}
-        AND EXISTS (SELECT 1 FROM json_each(scopes) WHERE value = $scope))`,
+    sql: `SELECT pool_id AS poolId, routing_backend AS backend, state FROM runners JOIN pools USING (pool_id)
+      WHERE runner_id = $runnerId AND ${scoped}`,
     args: { ...proofArgs(proof), $scope: scope },
   }]);
   const row = rows![0];
-  return row ? { runnerId: proof.runnerId, appId: proof.appId, poolId: String(row.poolId) } : null;
+  return row ? { runnerId: proof.runnerId, appId: proof.appId, poolId: String(row.poolId), backend: String(row.backend), state: String(row.state) } : null;
 }
 
 /** Compare and swap in one statement. A concurrent renewal cannot replay the old token or enlarge its scopes. */

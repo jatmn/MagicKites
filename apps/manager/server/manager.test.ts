@@ -6289,8 +6289,8 @@ test("GitHub App settings discover selected repositories, isolate token permissi
   expect(JSON.stringify(logs)).not.toMatch(/PRIVATE KEY|fixture-webhook|fixture-installation|private-provider-detail/);
 });
 
-async function webhookFixture(fetch?: ManagerParts["githubFetch"], log?: ManagerParts["log"], grants?: string) {
-  const f = await fixture({ grants, log, webhookSecret: "buildkite-fixture", githubAppFetch: fetch, extraHosts: ["alias.example.test"] });
+async function webhookFixture(fetch?: ManagerParts["githubFetch"], log?: ManagerParts["log"], grants?: string, dispatch = false) {
+  const f = await fixture({ grants, log, writes: dispatch, runnerHttpsProxyIps: dispatch ? ["203.0.113.1"] : [], webhookSecret: "buildkite-fixture", githubAppFetch: fetch, extraHosts: ["alias.example.test"] });
   await f.lease.step();
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const config = {
@@ -6884,4 +6884,181 @@ test("an unchanged poll restores missing Unicode routing keys once after migrati
   expect(restored).toEqual({ pool_id: "pool-a", received_at: f.parts.now!() });
   await renewFor(f, 60);
   expect(route()).toEqual(restored);
+});
+
+async function dispatchFixture(onJit?: () => void) {
+  const registrations: { name: string; labels: string[]; work_folder: string }[] = [];
+  const f = await webhookFixture(async (url, init) => {
+    if (url.endsWith("/access_tokens")) return pollToken();
+    if (url.endsWith("/attempts/2")) return Response.json({ id: 456, run_attempt: 2, event: "push" });
+    if (url === "https://api.github.com/repos/team/app/actions/runners/generate-jitconfig") {
+      const data = JSON.parse(String(init.body));
+      registrations.push(data);
+      onJit?.();
+      return Response.json({ runner: { id: registrations.length, name: data.name }, encoded_jit_config: "YWJj" }, { status: 201 });
+    }
+    throw new Error("Unexpected GitHub request");
+  }, undefined, "1234:admin:*", true);
+  seed(f.observe);
+  f.observe.run("UPDATE pools SET routing_backend = 'shared', cluster_id = ? WHERE pool_id = 'pool-a'", [newPool.clusterId]);
+  f.observe.run("UPDATE pools SET queue_key = 'other' WHERE pool_id = 'pool-b'");
+  f.observe.run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state,
+      create_request_key, created_at) VALUES ('runner-b', 'pool-a', 2, 'ci-02', 'app-b', 'digest', 'ready', 'request-b', 1)`);
+  const runner = async (id: string) => {
+    const credential = mintRunnerToken();
+    await f.store.runBatch([issueRunnerCredential("runner-" + id, credential.hash)]);
+    return (body?: object) => f.send("/v1/runner/" + (body ? "report" : "claim"), {
+      method: "POST", body: JSON.stringify(body ?? { waitSeconds: 0 }), headers: {
+        Authorization: "Bearer " + credential.token, "X-Forwarded-Proto": "https", "Content-Type": "application/json",
+        "X-MagicKites-Runner-Id": "runner-" + id, "X-MagicKites-App-Id": "app-" + id,
+      },
+    });
+  };
+  const labels = ["self-hosted", "Linux", "x64", "MagicKites"];
+  const postJob = async (id: number, action = "queued", fields: object = {}) => {
+    const result = await f.post("workflow_job", jobPayload(action, {
+      id, labels, created_at: new Date(f.parts.now!() - 5000 + id).toISOString(), ...fields,
+    }));
+    expect(result.status).toBe(204);
+    await f.githubApp.processPending();
+  };
+  f.parts.buildkite.listLiveJobs = async () => ({ waiting: [], running: [], recentFailed: [] });
+  return { ...f, a: await runner("a"), b: await runner("b"), registrations, labels, postJob };
+}
+
+test("supervisor FIFO claims the earlier shared job, fences both runners and reconciles the actual GitHub start", async () => {
+  const f = await dispatchFixture();
+  const tokens: Record<string, unknown>[] = [];
+  const options = { organization: "example-org", token: "fixture",
+    fetch: async (url: URL, init: RequestInit) => {
+      if (url.pathname.endsWith("/tokens")) {
+        const body = JSON.parse(String(init.body));
+        tokens.push(body);
+        return Response.json({ ...body, token: "order-token" }, { status: 201 });
+      }
+      return Response.json(url.searchParams.get("state[]") === "scheduled" ? [{
+        id: agentId, number: 1, pipeline: { slug: "ci" }, jobs: [
+          { id: jobId, state: "scheduled", agent_query_rules: ["queue=ci-linux"], priority: -2,
+            runnable_at: new Date(f.parts.now!() - 8000).toISOString() },
+          { id: queueId, state: "scheduled", agent_query_rules: ["queue=ci-linux", "gpu=true"], priority: 9,
+            runnable_at: new Date(f.parts.now!() - 9000).toISOString() },
+        ],
+      }] : []);
+    } };
+  const read = new BuildkiteReadClient(options);
+  const write = new BuildkiteWriteClient(options);
+  f.parts.buildkite.listLiveJobs = read.listLiveJobs.bind(read);
+  f.parts.buildkiteWrite.createQueueAgentToken = write.createQueueAgentToken.bind(write);
+  await f.postJob(123);
+  await f.postJob(124);
+  const first = await f.a();
+  expect(first.status).toBe(200);
+  const order = await first.json();
+  expect(order).toMatchObject({ action: "run", jobId, source: "buildkite", agentToken: "order-token" });
+  expect(tokens[0]).toMatchObject({ allow_all_queues: false, allowed_queue_ids: [queueId] });
+  expect(Date.parse(String(tokens[0]!.expires_at)) - f.parts.now!()).toBe(300_000);
+  expect((await f.a()).status).toBe(204);
+  const next = await (await f.b()).json();
+  expect(next).toMatchObject({ action: "run", source: "github", jitConfig: "YWJj" });
+  expect(f.registrations[0]).toMatchObject({ name: next.runnerName, labels: ["self-hosted", "linux", "x64", "magickites"],
+    work_folder: "/var/lib/buildkite-agent/builds" });
+  expect((await f.a({ event: "started", claimId: next.claimId })).status).toBe(409);
+  expect((await f.b({ event: "started", claimId: next.claimId })).status).toBe(204);
+  const started_at = new Date(f.parts.now!()).toISOString();
+  await f.postJob(124, "in_progress", { runner_name: next.runnerName, started_at });
+  const finish = { event: "finished", claimId: order.claimId, exitStatus: 0, cancelled: false, cleanupOk: true };
+  expect((await f.a(finish)).status).toBe(204);
+  expect((await f.a(finish)).status).toBe(204);
+  const displaced = await (await f.a()).json();
+  expect(displaced.source).toBe("github");
+  expect(displaced.runnerName).not.toBe(next.runnerName);
+  expect(f.observe.query("SELECT state, runner_id FROM routed_jobs WHERE source = 'github' ORDER BY external_id").all())
+    .toEqual([{ state: "claimed", runner_id: "runner-a" }, { state: "running", runner_id: "runner-b" }]);
+  await f.postJob(124, "completed", { runner_name: next.runnerName, conclusion: "success", started_at,
+    completed_at: new Date(f.parts.now!() + 1000).toISOString(), workflow_name: "CI", head_branch: "main", name: "tests" });
+  expect(f.observe.query("SELECT runner_id, source, outcome, pipeline_name, branch, label, repository FROM analytics_jobs").get())
+    .toEqual({ runner_id: "runner-b", source: "github", outcome: "passed", pipeline_name: "CI", branch: "main", label: "tests", repository: "team/app" });
+});
+
+test("supervisor FIFO races, expiry, stale observations and policy holds never duplicate a claim", async () => {
+  const f = await dispatchFixture();
+  await f.postJob(121, "waiting");
+  await f.postJob(122, "queued", { labels: ["unrelated"] });
+  await f.postJob(123);
+  f.observe.run("UPDATE github_jobs SET direct_after = 1 WHERE job_id = 122");
+  const results = await Promise.all([f.a(), f.b()]);
+  expect(results.map(response => response.status).sort()).toEqual([200, 204]);
+  expect(f.registrations).toHaveLength(1);
+  f.advance(60_001);
+  expect((await f.b()).status).toBe(503);
+  await f.lease.step();
+  await f.lease.step();
+  expect((await f.b()).status).toBe(200);
+  expect(f.registrations).toHaveLength(2);
+  f.observe.run("UPDATE github_jobs SET direct_after = NULL, event = 'pull_request', labels = (SELECT labels FROM github_jobs WHERE job_id = 123) WHERE job_id = 122");
+  expect((await f.a()).status).toBe(204);
+  f.observe.run("UPDATE github_jobs SET event = 'push' WHERE job_id = 122");
+  f.observe.run("UPDATE github_repositories SET enabled = 0");
+  expect((await f.a()).status).toBe(204);
+});
+
+test("supervisor FIFO defaults to best effort and accepts only unique per-job labels in strict mode", async () => {
+  const f = await dispatchFixture();
+  const editor = await sessionWithCsrf(f.send);
+  const read = async () => (await f.send(appSettings, { headers: editor({}).headers })).json();
+  const directory = await read();
+  expect(directory.routes[0].strictFifo).toBe(false);
+  const update = await f.send(appSettings, editor({ ...directory.routes[0], strictFifo: true, action: "routing", revision: directory.revision }));
+  expect(update.status).toBe(200);
+  expect((await read()).routes[0].strictFifo).toBe(true);
+  const labels = [...f.labels, "magickites-job-456-test"];
+  await f.postJob(120);
+  await f.postJob(121, "queued", { labels });
+  await f.postJob(122, "queued", { labels });
+  expect((await f.a()).status).toBe(204);
+  await f.postJob(122, "completed", { labels, conclusion: "cancelled", completed_at: new Date(f.parts.now!()).toISOString() });
+  expect((await f.a()).status).toBe(204);
+  await f.postJob(120, "completed", { conclusion: "cancelled", completed_at: new Date(f.parts.now!()).toISOString() });
+  expect((await f.a()).status).toBe(200);
+  expect(f.registrations[0]?.labels.at(-1)).toBe("magickites-job-456-test");
+});
+
+test("supervisor FIFO preserves receipt order on ties and holds the reservation across a delayed completion", async () => {
+  const f = await dispatchFixture();
+  f.observe.run(`UPDATE pools SET routing_backend = 'github', org_slug = NULL, cluster_id = NULL, queue_id = NULL,
+      queue_key = NULL, encrypted_agent_token = NULL WHERE pool_id = 'pool-a'`);
+  f.parts.buildkite.listLiveJobs = async () => { throw new Error("GitHub-only runner contacted Buildkite"); };
+  const created_at = new Date(f.parts.now!() - 2000).toISOString();
+  await f.postJob(140, "queued", { created_at });
+  await f.postJob(125, "queued", { created_at });
+  const first = await (await f.a()).json();
+  expect((await f.a({ claimId: first.claimId, event: "finished", exitStatus: 0, cleanupOk: true, cancelled: false })).status).toBe(204);
+  expect((await f.b()).status).toBe(200);
+  expect(f.observe.query("SELECT external_id FROM routed_jobs WHERE runner_id = 'runner-b'").get()).toEqual({ external_id: "125" });
+  expect((await f.a()).status).toBe(204);
+  await f.postJob(140, "completed", { runner_name: first.runnerName, started_at: created_at,
+    completed_at: new Date(f.parts.now!()).toISOString(), conclusion: "failure" });
+  expect(f.observe.query("SELECT runner_id, outcome FROM analytics_jobs").get()).toEqual({ runner_id: "runner-a", outcome: "failed" });
+});
+
+test("supervisor FIFO checks the current grant and job again after JIT provisioning", async () => {
+  const f = await dispatchFixture(() => f.observe.run("UPDATE github_repositories SET enabled = 0"));
+  await f.postJob(120);
+  f.observe.run("UPDATE runner_credentials SET scopes = json_array('telemetry:write') WHERE runner_id = 'runner-b'");
+  expect((await f.b()).status).toBe(401);
+  expect(f.registrations).toHaveLength(0);
+  const revoked = await f.a();
+  expect(revoked.status).toBe(204);
+  expect(await revoked.text()).toBe("");
+  expect(f.registrations).toHaveLength(1);
+  expect(f.observe.query("SELECT * FROM runner_claims WHERE finished_at IS NULL").get()).toBeNull();
+  expect(f.observe.query("SELECT jit_runner_id FROM runner_claims WHERE released = 1").get()).toEqual({ jit_runner_id: 1 });
+});
+
+test("supervisor FIFO withholds a JIT registration that could pick up an unrouted subset", async () => {
+  const f = await dispatchFixture();
+  await f.postJob(121);
+  await f.postJob(122, "queued", { labels: ["self-hosted"] });
+  expect((await f.a()).status).toBe(204);
+  expect(f.registrations).toHaveLength(0);
 });

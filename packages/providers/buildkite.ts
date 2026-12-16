@@ -108,6 +108,8 @@ export interface BuildkiteLiveJob {
   webUrl: string | null;
   queue: string | null;
   agentQueryRules: readonly string[];
+  /** Direct acquisition ignores tag rules, so require a verified queue-only request. */
+  acquisitionOrder?: number;
   priority: number;
   queuedAt: number | null;
   startedAt: number | null;
@@ -381,7 +383,7 @@ function describeFailureReason(job: Record<string, unknown>, state: BuildkiteLiv
 }
 
 function parseLiveJob(
-  rawJob: unknown,
+  rawJob: unknown, receiptOrder: number,
   build: {
     id: string;
     number: number;
@@ -436,6 +438,9 @@ function parseLiveJob(
     webUrl,
     queue: extractQueueFromRules(rules),
     agentQueryRules: rules,
+    acquisitionOrder: job.state === "scheduled" && Array.isArray(job.agent_query_rules)
+      && rules.length === job.agent_query_rules.length && (rules.length === 0 ||
+        (rules.length === 1 && /^queue=[^*?]+$/.test(rules[0]!))) ? receiptOrder : undefined,
     priority,
     queuedAt,
     startedAt,
@@ -865,7 +870,7 @@ export class BuildkiteReadClient {
       const buildWebUrl = safeBuildkiteUrl(build.web_url);
 
       for (const rawJob of build.jobs) {
-        const parsed = parseLiveJob(rawJob, {
+        const parsed = parseLiveJob(rawJob, seen.size, {
           id: buildId,
           number: buildNumber,
           webUrl: buildWebUrl,
@@ -1370,7 +1375,7 @@ export class BuildkiteWriteClient {
   }
 
   /** Create a token for exactly one queue. Its value is only returned by this request. */
-  async createQueueAgentToken(clusterId: string, queueId: string, description: string, signal: AbortSignal): Promise<string> {
+  async createQueueAgentToken(clusterId: string, queueId: string, description: string, signal: AbortSignal, expiresAt?: string): Promise<string> {
     if (!uuidPattern.test(clusterId) || !uuidPattern.test(queueId) || !/^[ -~]{1,100}$/.test(description)) throw invalidWrite();
     const { status, data } = await sendProviderWrite({
       url: new URL(`/v2/organizations/${this.#organization}/clusters/${clusterId}/tokens`, restOrigin),
@@ -1378,11 +1383,12 @@ export class BuildkiteWriteClient {
       fetch: this.#fetch,
       headers: this.#headers,
       signal,
-      body: { description, allow_all_queues: false, allowed_queue_ids: [queueId] },
+      body: { description, allow_all_queues: false, allowed_queue_ids: [queueId], ...(expiresAt ? { expires_at: expiresAt } : {}) },
     });
     const result = data && typeof data === "object" ? data as Record<string, unknown> : {};
     const ids = result.allowed_queue_ids;
-    if (status !== 201 || result.allow_all_queues !== false || !Array.isArray(ids) || ids.length !== 1 ||
+    if ((expiresAt && Date.parse(String(result.expires_at)) !== Date.parse(expiresAt)) ||
+        status !== 201 || result.allow_all_queues !== false || !Array.isArray(ids) || ids.length !== 1 ||
         typeof ids[0] !== "string" || ids[0].toLowerCase() !== queueId.toLowerCase() ||
         typeof result.token !== "string" || !/^[\x21-\x7e]{1,512}$/.test(result.token)) {
       throw new ProviderWriteError("invalid-response", status, { uncertain: true });

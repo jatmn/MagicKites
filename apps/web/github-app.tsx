@@ -45,6 +45,7 @@ export function Repositories({ data, busy, toggle }: {
 interface Route {
   poolId: string;
   poolRevision: number;
+  strictFifo?: boolean;
   position: number;
   labelSets: string[][];
   repositories: number[];
@@ -63,7 +64,7 @@ export function RouteEditor({ route, repositories, busy, save }: {
     const values = new FormData(event.currentTarget);
     const labelSets = String(values.get("sets")).split("\n").filter(line => line.trim())
       .map(line => line.split(",").map(label => label.trim()));
-    save({ ...route, position: Number(values.get("position")), labelSets, repositories: all ? [] : selection });
+    save({ ...route, strictFifo: values.has("strictFifo"), position: Number(values.get("position")), labelSets, repositories: all ? [] : selection });
   }}>
     <label className="field">Label sets
       <textarea className="github-label-sets" required name="sets" rows={3} defaultValue={route.labelSets.map(set => set.join(", ")).join("\n")} />
@@ -72,6 +73,10 @@ export function RouteEditor({ route, repositories, busy, save }: {
     <label className="field">Pool order
       <input name="position" type="number" min="0" step="1" required defaultValue={route.position} />
       <span>For equally specific sets, lower numbers come first. Equal numbers use pool ID order.</span>
+    </label>
+    <label className="choice">
+      <input name="strictFifo" type="checkbox" defaultChecked={route.strictFifo} /> Strict FIFO
+      <small>Each workflow job needs a unique magickites-job-* label. Leave off for best-effort FIFO.</small>
     </label>
     <fieldset className="choice">
       <legend>Allowed repositories</legend>

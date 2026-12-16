@@ -46,6 +46,7 @@ import { createMetricsRoutes } from "./metrics.ts";
 import { createStreamRoute } from "./stream.ts";
 import { createUsageRoutes } from "./usage.ts";
 import { createBudgetRoutes } from "./budgets.ts";
+import { createWorkOrders } from "./work-orders.ts";
 import { createTelemetryRoute, TelemetryStore } from "./telemetry.ts";
 import { createActivityRoutes } from "./activity.ts";
 import { createJobsRoutes } from "./jobs.ts";
@@ -772,6 +773,10 @@ export function createManager(parts: ManagerParts) {
     queueEvent: config.webhookSecret ? queueWebhook(config.webhookSecret, now, () => loop.wake()) : undefined,
     telemetry: createTelemetryRoute({
       store: parts.store, telemetry, now, log: parts.log,
+      workOrders: createWorkOrders({
+        store: parts.store, lease: () => lease.lease, writesEnabled: config.writesEnabled, now,
+        readLiveJobs: jobs.readLiveJobs, buildkite: parts.buildkiteWrite, jit: githubApp.jit,
+      }),
       livePods: async (appId) => (await parts.bunny.getOverview(appId)).regions.flatMap(({ pods }) => pods.map(({ name }) => name)),
     }),
     activity,

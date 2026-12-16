@@ -41,6 +41,15 @@ into the queue. Each new delivery prunes up to 64 settled receipts older than se
 eighth reservation preserves a one-minute window to finish. After expiry the next pass clears
 the due time and records `refresh_failed_at` or `lookup_failed_at` without another provider call.
 
+Migration 036 assigns one durable receipt sequence across both providers.
+`dispatch_queue` reads current routes and outstanding reservations.
+`routed_jobs` also exposes GitHub jobs matched by JIT runner name.
+`runner_claims` guards one outstanding order per runner and one pending
+reservation per job. The manager retains GitHub claim names with their
+receipts to attribute late completions. Buildkite observations older than
+a day are pruned in bounded batches once their claims have ended.
+Provider credentials and JIT payloads stay outside the ledger.
+
 Migrations must be additive: new tables, nullable or defaulted columns, and
 indexes. A manager accepts a history that extends its own list, so an image
 from the previous release can be rolled back onto a schema the newer release
