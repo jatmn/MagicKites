@@ -409,8 +409,30 @@ async function observe(
       complete = false;
       continue;
     }
+    // Verification and ordinary recovery use the same readiness evidence.
+    // A timed-out release upgrade still requires its separate smoke proof.
+    const expectedAgents = runner.containersPerPod * runner.replicas;
+    if (
+      runner.state === "starting" &&
+      (runner.registrationTimeout === "scale" ||
+        (runner.abandonedScale &&
+          !runner.registrationTimeout &&
+          matches.length === expectedAgents)) &&
+      matches.filter((registration) =>
+        routing.isReady(
+          registration,
+          runner.appId,
+          pool.queueKey,
+          runner.releaseVersion ?? pool.desiredVersion,
+        ),
+      ).length >= expectedAgents
+    ) {
+      recoveredRegistrations.push({
+        runnerId: runner.runnerId,
+        appId: runner.appId,
+      });
+    }
     if (packedRegs) {
-      const expectedAgents = runner.containersPerPod * runner.replicas;
       const allReadable =
         packedRegs.length >= expectedAgents &&
         packedRegs.every(
@@ -519,28 +541,6 @@ async function observe(
         refreshOperationId: previousActivity?.refreshOperationId ?? null,
       });
       continue;
-    }
-    // Verification and ordinary recovery use the same readiness evidence.
-    // A timed-out release upgrade still requires its separate smoke proof.
-    if (
-      runner.state === "starting" &&
-      (runner.registrationTimeout === "scale" ||
-        (runner.abandonedScale &&
-          !runner.registrationTimeout &&
-          matches.length === 1)) &&
-      matches.some((registration) =>
-        routing.isReady(
-          registration,
-          runner.appId,
-          pool.queueKey,
-          runner.releaseVersion ?? pool.desiredVersion,
-        ),
-      )
-    ) {
-      recoveredRegistrations.push({
-        runnerId: runner.runnerId,
-        appId: runner.appId,
-      });
     }
     if (
       !registration ||
