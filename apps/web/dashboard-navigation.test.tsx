@@ -151,6 +151,16 @@ describe("dashboard navigation routes and redirects (#268)", () => {
       resolveDashboardRedirect("#/history/jobs?pool=pool-a&period=7d"),
     ).toBe("#/analytics/jobs?pool=pool-a&period=7d");
     expect(resolveDashboardRedirect("#/alerts")).toBe("#/activity");
+    const marker = "?event=op%3Aexample%3A1&at=0&pool=new&q=one%20two";
+    for (const path of ["#/activity", "#/alerts"]) {
+      expect(resolveDashboardRedirect(path + marker)).toBe(
+        "#/activity/log" + marker,
+      );
+    }
+    expect(resolveDashboardRedirect("#/activity/log" + marker)).toBeNull();
+    expect(
+      resolveDashboardRedirect("#/activity?event=invalid&at=no"),
+    ).toBeNull();
     expect(resolveDashboardRedirect("#/costs")).toBe("#/usage");
     expect(resolveDashboardRedirect("#/costs/by-pool")).toBe("#/usage/by-pool");
     expect(resolveDashboardRedirect("#/costs/budgets")).toBeNull();

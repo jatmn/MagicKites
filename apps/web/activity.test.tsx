@@ -2,6 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AlertsPanel, sendAlertMutation } from "./activity.tsx";
 import {
+  activityToCsv,
+  activityToJson,
   safeAlertLink,
   type AlertSession,
   type AlertsPayload,
@@ -147,9 +149,12 @@ test("AlertsPanel renders status filter counts, occurrence badges, pool/runner p
       onUpdated={() => {}}
     />,
   );
-  expect(html).toContain('Open <span class="pill-count">2</span>');
-  expect(html).toContain('Acknowledged <span class="pill-count">1</span>');
-  expect(html).toContain('Resolved <span class="pill-count">1</span>');
+  expect(html).toContain("Open 2 · 1 info");
+  expect(html).toContain("Acknowledged 1");
+  expect(html).toContain("Resolved 1");
+  expect(html).toContain('data-tone="attention"');
+  expect(html).toContain('data-tone="critical"');
+  expect(html).toContain('data-tone="neutral"');
   expect(html).toContain("×3");
   expect(html).toContain("First seen");
   expect(html).toContain("Last seen");
@@ -210,6 +215,7 @@ test("AlertsPanel renders Acknowledged and Resolved views with actor, timestamps
   expect(ackHtml).toContain("Acknowledged by alice");
   expect(ackHtml).toContain('href="#/usage/budgets"');
   expect(ackHtml).toContain("View budgets →");
+  expect(ackHtml).toContain('data-tone="muted"');
   expect(ackHtml).toContain("Dismiss all");
   expect(ackHtml).not.toContain("Acknowledge all");
 
@@ -224,6 +230,7 @@ test("AlertsPanel renders Acknowledged and Resolved views with actor, timestamps
   expect(resolvedHtml).toContain(
     "Pool ARM64&#x27;s observations are out of date.",
   );
+  expect(resolvedHtml).toContain('data-tone="muted"');
   expect(resolvedHtml).toContain("Resolved");
   expect(resolvedHtml).toContain("×2");
   expect(resolvedHtml).toContain('href="#/pools/pool-b"');
@@ -302,8 +309,44 @@ test("AlertsPanel renders collapsed technical details disclosure when technicalD
       onUpdated={() => {}}
     />,
   );
-  expect(html).toContain(
-    '<details class="technical-details"><summary>Technical details</summary>',
-  );
+  expect(html).toContain('data-slot="technical-details-trigger"');
+  expect(html).toContain('aria-expanded="false"');
+  expect(html).toContain("Technical details");
   expect(html).toContain("forbidden · HTTP 403 · scopedApiKey.forbidden");
+});
+
+test("Alerts and exports distinguish a timestamp of zero from a missing time", () => {
+  const alert = { kind: "test", message: "Example", severity: "info" as const };
+  const html = renderToStaticMarkup(
+    <AlertsPanel
+      data={{ alerts: [{ ...alert, lastSeenAt: 0 }, alert] }}
+      session={viewer}
+      onUpdated={() => {}}
+    />,
+  );
+  expect(html.match(/<time /g)).toHaveLength(1);
+  expect(html).toContain("1970-01-01T00:00:00.000Z");
+  expect(html).toContain("Alert time not reported");
+  const event = {
+    at: Number.NaN,
+    actor: "system:manager",
+    kind: "settings" as const,
+    poolId: null,
+    action: "schedule",
+  };
+  expect(activityToCsv([event]).split("\n")[1]).toStartWith(",");
+  expect(JSON.parse(activityToJson([event]))[0].timestamp).toBeNull();
+});
+
+test("Alerts renders a single empty state with no write controls", () => {
+  const html = renderToStaticMarkup(
+    <AlertsPanel
+      session={fleetAdmin}
+      data={{ alerts: [] }}
+      onUpdated={() => {}}
+    />,
+  );
+  expect(html).toContain(">No open alerts<");
+  expect(html).not.toContain("Dismiss");
+  expect(html).not.toContain("Acknowledge all");
 });

@@ -218,14 +218,6 @@
       "typescript(no-non-null-assertion)": 1,
       "unicorn(prefer-string-starts-ends-with)": 3
     },
-    "apps/web/activity.tsx": {
-      "eslint(no-shadow)": 1,
-      "jsx-a11y(no-noninteractive-tabindex)": 1,
-      "jsx-a11y(prefer-tag-over-role)": 7,
-      "react(no-array-index-key)": 1,
-      "typescript(no-non-null-assertion)": 4,
-      "unicorn(no-array-sort)": 1
-    },
     "apps/web/analytics-chart.tsx": {
       "jsx-a11y(prefer-tag-over-role)": 5,
       "react-hooks(rules-of-hooks)": 1,
@@ -854,26 +846,12 @@
     }
   },
   "styles": {
-    "cssMaxLines": 2678,
+    "cssMaxLines": 2551,
     "duplicateDeclarationBlocks": {},
     "duplicateSelectors": {
       ".settings-actions > [role=\"status\"]": 2
     },
     "allowedPagePrefixedSelectors": [
-      ".activity-badges",
-      ".activity-count",
-      ".activity-filters",
-      ".activity-table",
-      ".activity-toolbar",
-      ".alert-actions",
-      ".alert-count-pill",
-      ".alert-head",
-      ".alert-link",
-      ".alert-message",
-      ".alert-meta",
-      ".alert-row-main",
-      ".alerts-bulk-actions",
-      ".alerts-toolbar",
       ".analytics-actions",
       ".analytics-attention",
       ".analytics-attention-item",
@@ -1018,15 +996,6 @@
   },
   "web": {
     "violations": {
-      "apps/web/activity.tsx": {
-        "missing-page-header": 1,
-        "raw-control:button": 2,
-        "raw-control:input": 1,
-        "raw-control:select": 1,
-        "raw-control:table": 1,
-        "raw-paragraph": 13,
-        "raw-text-child": 11
-      },
       "apps/web/analytics-chart.tsx": {
         "hardcoded-color": 30,
         "hardcoded-font-size": 1,
@@ -1138,7 +1107,7 @@
         "raw-text-child": 20
       },
       "apps/web/styles.css": {
-        "hardcoded-font-size": 71
+        "hardcoded-font-size": 66
       },
       "apps/web/ui/overflow-menu.tsx": {
         "inline-style": 2

@@ -145,11 +145,20 @@ test("preserves an Analytics tab bookmark through sign-in", () => {
 test("preserves an older analytics marker through sign-in and the Activity route", () => {
   const event = { id: "release:legacy#pool:12", at: 120_000 };
   const link = dashboardHref({ section: "activity", event });
-  expect(parseDashboardRoute(link)).toEqual({ section: "activity", event });
-  const browser = browserWithSessionStorage(link);
-  rememberDashboardDestination(browser);
-  browser.location.hash = "";
-  expect(takeDashboardDestination(browser)).toBe(link);
+  expect(link).toStartWith("#/activity/log?");
+  expect(parseDashboardRoute(link)).toEqual({
+    section: "activity",
+    view: "log",
+    event,
+  });
+  for (const path of ["#/activity/log", "#/activity", "#/alerts"]) {
+    const browser = browserWithSessionStorage(
+      link.replace("#/activity/log", path) + "&pool=new",
+    );
+    rememberDashboardDestination(browser);
+    browser.location.hash = "";
+    expect(takeDashboardDestination(browser)).toBe(link + "&pool=new");
+  }
 });
 
 describe("operator keyboard shortcuts", () => {

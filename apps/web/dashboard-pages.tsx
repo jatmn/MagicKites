@@ -102,7 +102,8 @@ export function DashboardNav({
         const current = isCurrentSection
           ? (route.section === "pools" && route.poolId) ||
             (route.section === "runners" && route.runnerId) ||
-            route.section === "setup"
+            route.section === "setup" ||
+            (route.section === "activity" && route.view === "log")
             ? ("location" as const)
             : ("page" as const)
           : undefined;
@@ -903,16 +904,16 @@ export function DashboardPageSlots() {
       <div data-dashboard-section="activity" hidden>
         <section
           id="alerts"
-          className="panel"
-          aria-label="Alerts"
+          role="tabpanel"
+          aria-labelledby="activity-tab-alerts"
           hidden
-        ></section>
+        />
         <section
           id="activity"
-          className="panel"
-          aria-label="Activity"
+          role="tabpanel"
+          aria-labelledby="activity-tab-log"
           hidden
-        ></section>
+        />
       </div>
       <div data-dashboard-section="releases" hidden>
         <section

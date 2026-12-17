@@ -9,7 +9,6 @@ import {
   alertFilterCounts,
   alertKey,
   canManageAlert,
-  countOpenAlerts,
   describeActivity,
   describeEventKind,
   describeOperationAction,
@@ -17,6 +16,7 @@ import {
   filterActivityEntries,
   filterAlertsByStatus,
   formatOperationDuration,
+  hasActivityTime,
   operationDurationMs,
   safeAlertLink,
   type ActivityFilter,
@@ -29,32 +29,84 @@ import {
 import { activityLabels } from "./dashboard-labels.ts";
 import { dashboardHref } from "./dashboard-navigation.ts";
 import { downloadTextFile } from "./fleet-model.ts";
-import { Badge } from "./fleet-view.tsx";
+import { LocalTime } from "./fleet-view.tsx";
 import { fetchJson, queries } from "./queries.ts";
 import { failure, send } from "./settings.ts";
-import { CardTitle } from "./ui/card.tsx";
-import { IconButton } from "./ui/icon-button.tsx";
+import {
+  ActionButton,
+  Alert,
+  AlertActions,
+  AlertDescription,
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  DataTable,
+  type DataTableColumn,
+  EmptyState,
+  IconButton,
+  Input,
+  MissingDash,
+  NativeSelect,
+  PageHeader,
+  PageShell,
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+  SheetTrigger,
+  SkeletonRows,
+  StatusBadge,
+  TabBar,
+  TechnicalDetails,
+  UnavailableState,
+} from "./ui/index.ts";
 
-const dateTime = new Intl.DateTimeFormat(undefined, {
-  dateStyle: "medium",
-  timeStyle: "short",
-});
+const tabs = [
+  { id: "alerts", label: "Alerts" },
+  { id: "log", label: "Activity log" },
+] as const;
+type ActivityTab = (typeof tabs)[number]["id"];
+function tabHref(id: ActivityTab) {
+  return id === "log" ? "#/activity/log" : "#/activity";
+}
+export function ActivityHeader({ log }: { log: boolean }) {
+  return (
+    <PageShell
+      header={<PageHeader title={log ? "Activity log" : "Alerts"} as="h2" />}
+    >
+      <TabBar
+        tabs={tabs}
+        activeTab={log ? "log" : "alerts"}
+        idPrefix="activity"
+        ariaLabel="Activity"
+        hrefFor={tabHref}
+        panelIdFor={(id) => (id === "log" ? "activity" : "alerts")}
+        onSelectTab={(id) => {
+          window.location.hash = tabHref(id);
+        }}
+      />
+    </PageShell>
+  );
+}
+
 const refreshMs = 60_000;
 
 type PanelRoot = { render(node: ReactNode): void };
 
 function panel<T>(
   container: HTMLElement,
-  title: string,
+  tab: ActivityTab,
   path: string,
-  render: (data: T) => {
-    body: ReactNode;
-    heading?: string;
-  },
+  render: (data: T) => ReactNode,
   renderAbove?: () => ReactNode,
   createContainerRoot?: (container: HTMLElement) => PanelRoot,
 ) {
   const root = (createContainerRoot ?? createRoot)(container);
+  const title = tab === "alerts" ? "alerts" : "activity log";
+  const loadError = `Couldn’t load ${title} from the manager.`;
   const queryKey = ["manager-panel", path] as const;
   let sseActive = false;
   let visible = false;
@@ -73,16 +125,20 @@ function panel<T>(
 
   function draw() {
     if (!visible) return;
-    const view = last === undefined ? undefined : render(last);
     root.render(
-      <>
-        <CardTitle>{view?.heading ?? title}</CardTitle>
-        <p className="muted" role="status">
-          {lastStatus}
-        </p>
+      <div className="grid min-w-0 gap-3">
         {renderAbove?.()}
-        {view?.body}
-      </>,
+        {lastStatus && (
+          <UnavailableState
+            message={lastStatus}
+            actionLabel="Retry"
+            onAction={refresh}
+          />
+        )}
+        {last === undefined
+          ? !lastStatus && <SkeletonRows label={`Loading ${title}`} />
+          : render(last)}
+      </div>,
     );
   }
 
@@ -100,10 +156,10 @@ function panel<T>(
     if (unsubscribe) return;
     observer.setOptions(queryOptions());
     unsubscribe = observer.subscribe(({ data, isError }) =>
-      update(data, isError ? `${title} are unavailable right now.` : ""),
+      update(data, isError ? loadError : ""),
     );
     const { data, isError } = observer.getCurrentResult();
-    update(data, isError ? `${title} are unavailable right now.` : "");
+    update(data, isError ? loadError : "");
   }
 
   function setVisible(next: boolean) {
@@ -136,7 +192,7 @@ function panel<T>(
       const wasActive = Boolean(unsubscribe);
       activate();
       setVisible(true);
-      if (wasActive && !sseActive) refresh();
+      if ((wasActive && !sseActive) || (sseActive && !last)) refresh();
     },
     hide() {
       unsubscribe?.();
@@ -163,15 +219,6 @@ function panel<T>(
       queries.setQueryData(queryKey, data);
     },
   };
-}
-
-function severityMeta(severity: AlertView["severity"]): {
-  label: string;
-  tone: string;
-} {
-  if (severity === "critical") return { label: "Critical", tone: "critical" };
-  if (severity === "info") return { label: "Info", tone: "active" };
-  return { label: "Warning", tone: "attention" };
 }
 
 export async function sendAlertMutation(
@@ -224,29 +271,17 @@ export function AlertsPanel({
     () => filterAlertsByStatus(data, filter),
     [data, filter],
   );
-  const manageableKeys = useMemo(
-    () =>
-      filter === "resolved"
-        ? []
-        : visible
-            .filter((alert) => canManageAlert(session, alert))
-            .map((alert) => alert.key!)
-            .filter(Boolean),
-    [visible, filter, session],
-  );
-  const manageableActionableOpenKeys = useMemo(
-    () =>
-      filter !== "open"
-        ? []
-        : visible
-            .filter(
-              (alert) =>
-                alert.severity !== "info" && canManageAlert(session, alert),
-            )
-            .map((alert) => alert.key!)
-            .filter(Boolean),
-    [visible, filter, session],
-  );
+  const manageable =
+    filter === "resolved"
+      ? []
+      : visible.filter((alert) => canManageAlert(session, alert));
+  const manageableKeys = manageable.flatMap((alert) => alert.key ?? []);
+  const manageableActionableOpenKeys =
+    filter === "open"
+      ? manageable.flatMap((alert) =>
+          alert.severity !== "info" && alert.key ? [alert.key] : [],
+        )
+      : [];
 
   async function mutate(
     action: "acknowledge" | "dismiss",
@@ -271,242 +306,212 @@ export function AlertsPanel({
     }
   }
 
-  const emptyLabel =
-    filter === "open"
-      ? "No open alerts."
-      : filter === "acknowledged"
-        ? "No acknowledged alerts."
-        : "No resolved alerts.";
-
   return (
-    <>
-      <div className="alerts-toolbar">
-        <div
-          className="quick-filters"
-          role="group"
+    <CardContent>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <fieldset
+          className="m-0 flex min-w-0 flex-wrap gap-1 border-0 p-0"
           aria-label="Filter alerts by status"
         >
           {(
             [
               ["open", "Open", counts.open],
-              ["acknowledged", "Acknowledged", counts.acknowledged],
-              ["resolved", "Resolved", counts.resolved],
+              [
+                "acknowledged",
+                activityLabels.acknowledged,
+                counts.acknowledged,
+              ],
+              ["resolved", activityLabels.resolved, counts.resolved],
             ] as const
           ).map(([id, label, total]) => (
-            <button
+            <Button
               key={id}
-              type="button"
-              className={`filter-pill${id === "open" && total > 0 ? " filter-pill-attention" : ""}`}
+              variant="filter"
               aria-pressed={filter === id}
               onClick={() => setFilter(id)}
             >
-              {label} <span className="pill-count">{total}</span>
-            </button>
+              {`${label} ${total}`}
+              {id === "open" && counts.info > 0 && ` · ${counts.info} info`}
+            </Button>
           ))}
-        </div>
+        </fieldset>
         {manageableKeys.length > 0 && (
-          <div className="alerts-bulk-actions icon-group icon-group-toolbar">
-            {filter === "open" && manageableActionableOpenKeys.length > 0 && (
-              <IconButton
+          <AlertActions>
+            {manageableActionableOpenKeys.length > 0 && (
+              <ActionButton
                 icon="check-all"
-                size="toolbar"
-                label="Acknowledge all open alerts"
-                tooltip="Acknowledge all"
+                variant="accent-outline"
+                size="sm"
                 disabled={busy}
                 onClick={() =>
                   void mutate("acknowledge", manageableActionableOpenKeys)
                 }
-              />
+              >
+                Acknowledge all
+              </ActionButton>
             )}
-            <IconButton
+            <ActionButton
               icon="dismiss-all"
-              size="toolbar"
-              label="Dismiss all visible alerts"
-              tooltip="Dismiss all"
+              variant="destructive-outline"
+              size="sm"
               disabled={busy}
               onClick={() => void mutate("dismiss", manageableKeys)}
-            />
-          </div>
+            >
+              Dismiss all
+            </ActionButton>
+          </AlertActions>
         )}
       </div>
       {feedback && (
-        <p
-          className={feedback.tone === "error" ? "notice" : "muted"}
-          role={feedback.tone === "error" ? "alert" : "status"}
-        >
+        <Alert tone={feedback.tone === "error" ? "critical" : "good"}>
           {feedback.message}
-        </p>
+        </Alert>
       )}
-      {visible.length === 0 ? (
-        <p className="muted">{emptyLabel}</p>
-      ) : (
-        <ul className="alerts">
-          {visible.map((alert, index) => {
-            const status = alert.status ?? "open";
-            const severity = severityMeta(alert.severity);
-            const count = alert.count ?? 1;
-            const canManage = canManageAlert(session, alert);
-            const link = safeAlertLink(alert);
-            const rowClass = `alert alert-${alert.severity}${status !== "open" ? ` alert-${status}` : ""}`;
-            return (
-              <li
-                key={alertKey(alert, index)}
-                className={rowClass}
-                data-alert-key={alert.key}
-                data-alert-status={status}
-              >
-                <div className="alert-row-main">
-                  <div className="alert-head">
-                    <Badge label={severity.label} tone={severity.tone} />
-                    {status === "open" && alert.severity !== "info" && (
-                      <Badge
-                        label="Open"
-                        tone={
-                          alert.severity === "critical"
-                            ? "critical"
-                            : "attention"
-                        }
-                      />
-                    )}
-                    {status === "acknowledged" && (
-                      <Badge label="Acknowledged" tone="inactive" />
-                    )}
-                    {status === "resolved" && (
-                      <Badge label="Resolved" tone="good" />
-                    )}
-                    {count > 1 && (
-                      <span
-                        className="meta-pill alert-count-pill"
-                        title={`${count} occurrences`}
-                      >
-                        ×{count}
-                      </span>
-                    )}
-                    {alert.poolId ? (
-                      <a
-                        className="meta-pill"
-                        href={dashboardHref({
-                          section: "pools",
-                          poolId: alert.poolId,
-                        })}
-                      >
-                        {alert.poolName ?? alert.poolId}
-                      </a>
-                    ) : (
-                      <span className="meta-pill">Fleet</span>
-                    )}
-                    {alert.runnerName && (
-                      <span className="meta-pill">{alert.runnerName}</span>
-                    )}
-                  </div>
-                  <p className="alert-message">{alert.message}</p>
-                  {alert.technicalDetail && (
-                    <details className="technical-details">
-                      <summary>Technical details</summary>
-                      <p className="muted">
-                        <code>{alert.technicalDetail}</code>
-                      </p>
-                    </details>
-                  )}
-                  <div className="alert-meta muted">
-                    {alert.firstSeenAt !== undefined && (
-                      <span>
-                        {count > 1 ||
-                        (alert.lastSeenAt !== undefined &&
-                          alert.lastSeenAt !== alert.firstSeenAt) ? (
-                          <>
-                            First seen{" "}
-                            <time
-                              dateTime={new Date(
-                                alert.firstSeenAt,
-                              ).toISOString()}
-                            >
-                              {dateTime.format(alert.firstSeenAt)}
-                            </time>
-                            {" · "}Last seen{" "}
-                            <time
-                              dateTime={new Date(
-                                alert.lastSeenAt ?? alert.firstSeenAt,
-                              ).toISOString()}
-                            >
-                              {dateTime.format(
-                                alert.lastSeenAt ?? alert.firstSeenAt,
-                              )}
-                            </time>
-                          </>
-                        ) : (
-                          <>
-                            Seen{" "}
-                            <time
-                              dateTime={new Date(
-                                alert.firstSeenAt,
-                              ).toISOString()}
-                            >
-                              {dateTime.format(alert.firstSeenAt)}
-                            </time>
-                          </>
-                        )}
-                      </span>
-                    )}
-                    {status === "acknowledged" && alert.acknowledgedAt && (
-                      <span>
-                        Acknowledged
-                        {alert.acknowledgedBy
-                          ? ` by ${alert.acknowledgedBy}`
-                          : ""}{" "}
-                        ·{" "}
-                        <time
-                          dateTime={new Date(
-                            alert.acknowledgedAt,
-                          ).toISOString()}
-                        >
-                          {dateTime.format(alert.acknowledgedAt)}
-                        </time>
-                      </span>
-                    )}
-                    {status === "resolved" && alert.resolvedAt && (
-                      <span>
-                        Resolved{" "}
-                        <time
-                          dateTime={new Date(alert.resolvedAt).toISOString()}
-                        >
-                          {dateTime.format(alert.resolvedAt)}
-                        </time>
-                      </span>
-                    )}
-                    {link && (
-                      <a className="alert-link" href={link.href}>
-                        {link.label}
-                      </a>
-                    )}
-                  </div>
-                </div>
-                {canManage && status !== "resolved" && (
-                  <div className="alert-actions icon-group icon-group-row">
-                    {status === "open" && alert.severity !== "info" && (
-                      <IconButton
-                        icon="check"
-                        size="row"
-                        disabled={busy}
-                        label={`Acknowledge alert: ${alert.message}`}
-                        tooltip="Acknowledge alert"
-                        onClick={() => void mutate("acknowledge", [alert.key!])}
-                      />
-                    )}
-                    <IconButton
-                      icon="close"
-                      size="row"
+      {visible.length === 0 && <EmptyState message={`No ${filter} alerts`} />}
+      {visible.map((alert, index) => {
+        const status = alert.status ?? "open";
+        const key = canManageAlert(session, alert) ? alert.key : undefined;
+        const link = safeAlertLink(alert);
+        const poolHref = alert.poolId
+          ? dashboardHref({ section: "pools", poolId: alert.poolId })
+          : undefined;
+        const tone =
+          status !== "open"
+            ? "muted"
+            : alert.severity === "critical"
+              ? "critical"
+              : alert.severity === "warning"
+                ? "attention"
+                : "neutral";
+        return (
+          <Alert
+            key={alertKey(alert, index)}
+            data-alert-key={alert.key}
+            data-alert-status={status}
+            tone={tone}
+            badge={severityLabels[alert.severity]}
+            actions={
+              key &&
+              status !== "resolved" && (
+                <>
+                  {status === "open" && alert.severity !== "info" && (
+                    <ActionButton
+                      icon="check"
+                      variant="accent-outline"
+                      size="sm"
                       disabled={busy}
-                      label={`Dismiss alert: ${alert.message}`}
-                      tooltip="Dismiss alert"
-                      onClick={() => void mutate("dismiss", [alert.key!])}
-                    />
-                  </div>
-                )}
-              </li>
-            );
-          })}
-        </ul>
+                      aria-label={`Acknowledge alert: ${alert.message}`}
+                      onClick={() => void mutate("acknowledge", [key])}
+                    >
+                      Acknowledge
+                    </ActionButton>
+                  )}
+                  <ActionButton
+                    icon="close"
+                    variant="destructive-outline"
+                    size="sm"
+                    disabled={busy}
+                    aria-label={`Dismiss alert: ${alert.message}`}
+                    onClick={() => void mutate("dismiss", [key])}
+                  >
+                    Dismiss
+                  </ActionButton>
+                </>
+              )
+            }
+          >
+            <div className="grid min-w-0 gap-1 wrap-anywhere">
+              <div className="font-semibold">{alert.message}</div>
+              <AlertDescription>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  {poolHref ? (
+                    <a
+                      href={poolHref}
+                      title={link?.href === poolHref ? link.label : undefined}
+                    >
+                      {alert.poolName ?? alert.poolId}
+                    </a>
+                  ) : (
+                    activityLabels.fleet
+                  )}
+                  {alert.runnerName && <span>{alert.runnerName}</span>}
+                  {alert.count && alert.count > 1 ? (
+                    <span
+                      aria-label={`${alert.count} occurrences`}
+                    >{`×${alert.count}`}</span>
+                  ) : null}
+                  <AlertTimes alert={alert} />
+                  {link &&
+                    link.href !== poolHref &&
+                    link.href !== "#/activity" && (
+                      <a href={link.href}>{link.label}</a>
+                    )}
+                </div>
+              </AlertDescription>
+              {alert.technicalDetail && (
+                <TechnicalDetails keepMounted>
+                  <code>{alert.technicalDetail}</code>
+                </TechnicalDetails>
+              )}
+            </div>
+          </Alert>
+        );
+      })}
+    </CardContent>
+  );
+}
+
+const severityLabels = {
+  critical: "Critical",
+  warning: "Warning",
+  info: "Info",
+};
+
+function AlertTimes({ alert }: { alert: AlertView }) {
+  const {
+    firstSeenAt,
+    lastSeenAt,
+    acknowledgedAt,
+    acknowledgedBy,
+    resolvedAt,
+  } = alert;
+  const first = hasActivityTime(firstSeenAt);
+  const last = hasActivityTime(lastSeenAt);
+  const repeated = first && last && firstSeenAt !== lastSeenAt;
+  return (
+    <>
+      {!first &&
+        !last &&
+        !hasActivityTime(acknowledgedAt) &&
+        !hasActivityTime(resolvedAt) && (
+          <MissingDash reason="Alert time not reported" />
+        )}
+      {repeated && (
+        <span>
+          {activityLabels.firstSeen} <LocalTime value={firstSeenAt} />
+        </span>
+      )}
+      {(first || last) && (
+        <span>
+          {repeated || !first ? activityLabels.lastSeen : activityLabels.seen}{" "}
+          <LocalTime value={last ? lastSeenAt : (firstSeenAt ?? null)} />
+        </span>
+      )}
+      {alert.status === "acknowledged" && (
+        <span>
+          {acknowledgedBy
+            ? `Acknowledged by ${acknowledgedBy}`
+            : activityLabels.acknowledged}{" "}
+          {hasActivityTime(acknowledgedAt) && (
+            <LocalTime value={acknowledgedAt} />
+          )}
+        </span>
+      )}
+      {alert.status === "resolved" && (
+        <span>
+          {activityLabels.resolved}{" "}
+          {hasActivityTime(resolvedAt) && <LocalTime value={resolvedAt} />}
+        </span>
       )}
     </>
   );
@@ -521,23 +526,19 @@ export function createAlerts(
   let generation = 0;
   const alertsPanel = panel<AlertsPayload>(
     container,
-    "Alerts",
+    "alerts",
     "/v1/alerts",
     (data) => {
-      const { open } = countOpenAlerts(data);
       const scope = generation;
-      return {
-        heading: open > 0 ? `Alerts (${open} open)` : "Alerts",
-        body: (
-          <AlertsPanel
-            data={data}
-            session={currentSession}
-            onUpdated={(next) => {
-              if (scope === generation) alertsPanel.receive(next);
-            }}
-          />
-        ),
-      };
+      return (
+        <AlertsPanel
+          data={data}
+          session={currentSession}
+          onUpdated={(next) => {
+            if (scope === generation) alertsPanel.receive(next);
+          }}
+        />
+      );
     },
     undefined,
     options?.createContainerRoot,
@@ -555,6 +556,47 @@ export function createAlerts(
   };
 }
 
+// The recent feed only assigns IDs to operations. Number identical audit
+// records within their own group so unrelated arrivals cannot close a sheet.
+function activityRows(entries: ActivityView[]) {
+  const occurrences = new Map<string, number>();
+  return entries.map((entry) => {
+    const identity = entry.operation
+      ? JSON.stringify([entry.poolId, entry.operation.id])
+      : JSON.stringify(entry);
+    const occurrence = occurrences.get(identity) ?? 0;
+    occurrences.set(identity, occurrence + 1);
+    return { ...entry, rowKey: `${identity}:${occurrence}` };
+  });
+}
+
+const activityColumns = [
+  {
+    id: "time",
+    header: "Time",
+    cell: (entry) => <EventTime at={entry.at} />,
+  },
+  {
+    id: "event",
+    header: "Event",
+    cell: (entry) => (
+      <StatusBadge tone={activityCategory(entry).tone}>
+        {describeOperationAction(entry.action)}
+      </StatusBadge>
+    ),
+  },
+  {
+    id: "pool",
+    header: "Pool",
+    cell: (entry) => <PoolLink poolId={entry.poolId} />,
+  },
+  {
+    id: "details",
+    header: "Details",
+    cell: (entry) => <ActivityDetails entry={entry} />,
+  },
+] satisfies DataTableColumn<ActivityView>[];
+
 function ActivityTable({ entries }: { entries: ActivityView[] }) {
   const [filter, setFilter] = useState<ActivityFilter>("all");
   const [search, setSearch] = useState("");
@@ -566,7 +608,7 @@ function ActivityTable({ entries }: { entries: ActivityView[] }) {
       if (entry.poolId) ids.add(entry.poolId);
       else hasFleet = true;
     }
-    return { hasFleet, ids: [...ids].sort() };
+    return { hasFleet, ids: [...ids].toSorted() };
   }, [entries]);
   const activePoolFilter =
     poolFilter === "__fleet__"
@@ -580,14 +622,12 @@ function ActivityTable({ entries }: { entries: ActivityView[] }) {
     () => filterActivityEntries(entries, filter, search, activePoolFilter),
     [entries, filter, search, activePoolFilter],
   );
-  if (!entries.length)
-    return <p className="muted">Nothing has happened yet.</p>;
+  if (!entries.length) return <EmptyState message="No activity recorded" />;
   return (
-    <>
-      <div className="activity-toolbar">
-        <div
-          className="quick-filters"
-          role="group"
+    <CardContent>
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <fieldset
+          className="m-0 flex min-w-0 flex-wrap gap-1 border-0 p-0"
           aria-label="Filter activity"
         >
           {(
@@ -599,19 +639,50 @@ function ActivityTable({ entries }: { entries: ActivityView[] }) {
               ["attention", activityLabels.filterAttention],
             ] as const
           ).map(([id, label]) => (
-            <button
+            <Button
               key={id}
-              type="button"
-              className="filter-pill"
+              variant="filter"
               aria-pressed={filter === id}
               onClick={() => setFilter(id)}
             >
               {label}
-            </button>
+            </Button>
           ))}
+        </fieldset>
+        <div className="min-w-0 flex-[1_1_12rem]">
+          <Input
+            id="activity-search"
+            type="search"
+            aria-label={activityLabels.searchPlaceholder}
+            value={search}
+            placeholder={activityLabels.searchPlaceholder}
+            autoComplete="off"
+            onChange={(event) => setSearch(event.target.value)}
+          />
         </div>
+        {(poolOptions.ids.length > 1 ||
+          (poolOptions.ids.length === 1 && poolOptions.hasFleet)) && (
+          <div className="max-w-full min-w-0">
+            <NativeSelect
+              aria-label="Pool"
+              value={activePoolFilter}
+              onChange={(event) => setPoolFilter(event.target.value)}
+            >
+              <option value="">All pools</option>
+              {poolOptions.hasFleet && (
+                <option value="__fleet__">Fleet-wide</option>
+              )}
+              {poolOptions.ids.map((id) => (
+                <option key={id} value={id}>
+                  {id}
+                </option>
+              ))}
+            </NativeSelect>
+          </div>
+        )}
+        <output className="text-[length:var(--text-xs)] text-[var(--muted)]">{`Showing ${filtered.length} of ${entries.length} events`}</output>
         {filtered.length > 0 && (
-          <div className="export-actions icon-group icon-group-toolbar">
+          <div className="flex items-center gap-1">
             <IconButton
               icon="export-csv"
               size="toolbar"
@@ -641,142 +712,120 @@ function ActivityTable({ entries }: { entries: ActivityView[] }) {
           </div>
         )}
       </div>
-      <div className="filters panel-filters activity-filters">
-        <label className="search">
-          {activityLabels.searchPlaceholder}
-          <input
-            id="activity-search"
-            type="search"
-            value={search}
-            placeholder={activityLabels.searchPlaceholder}
-            autoComplete="off"
-            onChange={(event) => setSearch(event.target.value)}
-          />
-        </label>
-        {(poolOptions.ids.length > 1 ||
-          (poolOptions.ids.length === 1 && poolOptions.hasFleet)) && (
-          <label>
-            Pool
-            <select
-              value={activePoolFilter}
-              onChange={(event) => setPoolFilter(event.target.value)}
-            >
-              <option value="">All pools</option>
-              {poolOptions.hasFleet && (
-                <option value="__fleet__">Fleet-wide</option>
-              )}
-              {poolOptions.ids.map((id) => (
-                <option key={id} value={id}>
-                  {id}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-      </div>
-      <p className="muted activity-count" role="status">
-        Showing {filtered.length} of {entries.length} events
-      </p>
-      {filtered.length ? (
-        <div
-          className="table-wrap"
-          tabIndex={0}
-          role="region"
-          aria-label="Recent activity"
+      <DataTable
+        caption="Recent activity"
+        rows={activityRows(filtered)}
+        rowKey={(entry) => entry.rowKey}
+        empty={{
+          message: "No matching events",
+          actionLabel: "Clear filters",
+          onAction: () => {
+            setFilter("all");
+            setSearch("");
+            setPoolFilter("");
+          },
+        }}
+        unavailableNote={
+          filtered.some((entry) => !hasActivityTime(entry.at))
+            ? { message: "The manager omitted some event times." }
+            : undefined
+        }
+        columns={activityColumns}
+      />
+    </CardContent>
+  );
+}
+
+function EventTime({ at }: { at: number }) {
+  return (
+    <span className="whitespace-nowrap tabular-nums">
+      <LocalTime value={hasActivityTime(at) ? at : null} />
+    </span>
+  );
+}
+
+function PoolLink({ poolId }: { poolId: string | null }) {
+  return poolId ? (
+    <a href={dashboardHref({ section: "pools", poolId })}>{poolId}</a>
+  ) : (
+    activityLabels.fleet
+  );
+}
+
+function ActivityDetails({ entry }: { entry: ActivityView }) {
+  const duration = operationDurationMs(entry);
+  const op = entry.operation;
+  const provider = op?.inventoryFailure;
+  return (
+    <Sheet>
+      <SheetTrigger asChild>
+        <Button
+          size="sm"
+          aria-label={`View details for ${describeOperationAction(entry.action)}`}
         >
-          <table className="activity-table">
-            <thead>
-              <tr>
-                <th scope="col">When</th>
-                <th scope="col">Details</th>
-                <th scope="col">Event</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filtered.map((entry, index) => {
-                const category = activityCategory(entry);
-                const duration = operationDurationMs(entry);
-                return (
-                  <tr
-                    key={`${entry.kind}:${entry.at}:${entry.poolId ?? ""}:${entry.action}:${index}`}
-                  >
-                    <td>
-                      <time dateTime={new Date(entry.at).toISOString()}>
-                        {dateTime.format(entry.at)}
-                      </time>
-                    </td>
-                    <td>
-                      <div className="activity-badges">
-                        <Badge label={category.label} tone={category.tone} />
-                        {entry.poolId ? (
-                          <a
-                            className="meta-pill"
-                            href={dashboardHref({
-                              section: "pools",
-                              poolId: entry.poolId,
-                            })}
-                          >
-                            {entry.poolId}
-                          </a>
-                        ) : (
-                          <span className="meta-pill">Fleet</span>
-                        )}
-                        {duration !== null && (
-                          <span
-                            className="meta-pill meta-duration"
-                            title="Action duration"
-                          >
-                            {formatOperationDuration(duration)}
-                          </span>
-                        )}
-                      </div>
-                    </td>
-                    <td>
-                      <span>{describeActivity(entry)}</span>
-                      {entry.operation &&
-                        (entry.operation.errorCode ||
-                          entry.operation.lastOutcome ||
-                          entry.operation.inventoryFailure) && (
-                          <details className="technical-details">
-                            <summary>Technical details</summary>
-                            <p className="muted">
-                              {[
-                                `action: ${entry.action}`,
-                                `phase: ${entry.operation.phase}`,
-                                entry.operation.errorCode
-                                  ? `code: ${entry.operation.errorCode}`
-                                  : null,
-                                entry.operation.lastOutcome
-                                  ? `outcome: ${entry.operation.lastOutcome}`
-                                  : null,
-                                entry.operation.inventoryFailure
-                                  ? `bunny: ${[entry.operation.inventoryFailure.kind, entry.operation.inventoryFailure.status ? `HTTP ${entry.operation.inventoryFailure.status}` : null, entry.operation.inventoryFailure.providerCode ?? null].filter(Boolean).join(" · ")}`
-                                  : null,
-                              ]
-                                .filter(Boolean)
-                                .join(" · ")}
-                            </p>
-                          </details>
-                        )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+          View details
+        </Button>
+      </SheetTrigger>
+      <SheetContent>
+        <SheetHeader>
+          <SheetTitle>{activityCategory(entry).label}</SheetTitle>
+          <SheetDescription>{describeActivity(entry)}</SheetDescription>
+        </SheetHeader>
+        <div className="flex flex-wrap items-center gap-3">
+          <EventTime at={entry.at} />
+          <PoolLink poolId={entry.poolId} />
+          {duration !== null && (
+            <span>{`Duration ${formatOperationDuration(duration)}`}</span>
+          )}
         </div>
-      ) : (
-        <p className="muted">No matching activity entries.</p>
-      )}
-    </>
+        <TechnicalDetails
+          items={[
+            { label: "Action", value: entry.action },
+            { label: "Actor", value: entry.actor },
+            ...(op
+              ? [
+                  { label: "Operation ID", value: op.id },
+                  { label: "Phase", value: op.phase },
+                ]
+              : []),
+            ...(op?.errorCode
+              ? [{ label: "Error code", value: op.errorCode }]
+              : []),
+            ...(op?.lastOutcome
+              ? [{ label: "Outcome", value: op.lastOutcome }]
+              : []),
+            ...(provider
+              ? [
+                  {
+                    label: "Bunny",
+                    value: [
+                      provider.kind,
+                      provider.status ? `HTTP ${provider.status}` : null,
+                      provider.providerCode,
+                    ]
+                      .filter(Boolean)
+                      .join(" · "),
+                  },
+                ]
+              : []),
+          ]}
+        />
+      </SheetContent>
+    </Sheet>
   );
 }
 
 type ActivityTarget = Pick<AnalyticsEvent, "id" | "at">;
 
-function SelectedActivity({ target }: { target: ActivityTarget }) {
+function SelectedActivity({
+  target,
+  clearHref,
+}: {
+  target: ActivityTarget;
+  clearHref: string;
+}) {
   const path = `/v1/analytics?${new URLSearchParams({ event: target.id, at: String(target.at) })}`;
-  const { data, isPending, isError } = useQuery(
+  const { data, isPending, isError, refetch } = useQuery(
     {
       queryKey: ["manager-activity-event", path],
       queryFn: ({ signal }) =>
@@ -785,45 +834,47 @@ function SelectedActivity({ target }: { target: ActivityTarget }) {
     queries,
   );
   return (
-    <section className="analytics-detail" aria-label="Selected Activity event">
-      <h3>Selected event</h3>
+    <Card aria-label="Selected Activity event">
+      <CardHeader>
+        <CardTitle>Selected event</CardTitle>
+        <Button asChild size="sm">
+          <a href={clearHref}>Clear selected event</a>
+        </Button>
+      </CardHeader>
       {isPending ? (
-        <p role="status">Loading event…</p>
+        <SkeletonRows rows={1} label="Loading event" />
       ) : isError || !data ? (
-        <p role="status">This event is unavailable.</p>
+        <UnavailableState
+          message="This event is unavailable."
+          reason="Check access or retry."
+          actionLabel="Retry"
+          onAction={() => void refetch()}
+        />
       ) : (
-        <>
-          <p>
-            <time dateTime={new Date(data.event.at).toISOString()}>
-              {dateTime.format(data.event.at)}
-            </time>
-            {" · "}
-            {data.event.poolId}
-            {" · "}
-            {describeEventKind(data.event.kind)}
-            {" · "}
-            {describeOperationAction(data.event.action)}
-            {data.event.outcome
-              ? ` · ${describeOperationCode(data.event.outcome)}`
-              : ""}
-          </p>
-          <details className="technical-details">
-            <summary>Technical details</summary>
-            <p className="muted">
-              {[
-                `id: ${data.event.id}`,
-                `kind: ${data.event.kind}`,
-                `action: ${data.event.action}`,
-                data.event.outcome ? `outcome: ${data.event.outcome}` : null,
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-            </p>
-          </details>
-        </>
+        <CardContent>
+          <div className="flex flex-wrap items-center gap-3">
+            <EventTime at={data.event.at} />
+            <PoolLink poolId={data.event.poolId} />
+            <StatusBadge>{describeEventKind(data.event.kind)}</StatusBadge>
+            <span>{describeOperationAction(data.event.action)}</span>
+            {data.event.outcome && (
+              <span>{describeOperationCode(data.event.outcome)}</span>
+            )}
+          </div>
+          <TechnicalDetails
+            keepMounted
+            items={[
+              { label: "Event ID", value: data.event.id },
+              { label: "Kind", value: data.event.kind },
+              { label: "Action", value: data.event.action },
+              ...(data.event.outcome
+                ? [{ label: "Outcome", value: data.event.outcome }]
+                : []),
+            ]}
+          />
+        </CardContent>
       )}
-      <a href="#/activity">Clear selected event</a>
-    </section>
+    </Card>
   );
 }
 
@@ -832,27 +883,37 @@ export function createActivity(
   options?: { createContainerRoot?: (container: HTMLElement) => PanelRoot },
 ) {
   let selected: ActivityTarget | undefined;
+  let logQuery = "";
   const activity = panel<{ activity: ActivityView[] }>(
     container,
-    "Activity",
+    "log",
     "/v1/activity",
-    ({ activity }) => ({
-      body: <ActivityTable entries={activity} />,
-    }),
+    (data) => <ActivityTable entries={data.activity} />,
     () =>
       selected && (
         <SelectedActivity
           key={`${selected.id}:${selected.at}`}
           target={selected}
+          clearHref={dashboardHref({
+            section: "activity",
+            view: "log",
+            logQuery,
+          })}
         />
       ),
     options?.createContainerRoot,
   );
   return {
     ...activity,
-    setEvent(next: ActivityTarget | undefined) {
-      if (selected?.id === next?.id && selected?.at === next?.at) return;
+    setEvent(next: ActivityTarget | undefined, query = "") {
+      if (
+        selected?.id === next?.id &&
+        selected?.at === next?.at &&
+        query === logQuery
+      )
+        return;
       selected = next;
+      logQuery = query;
       activity.renderCurrent();
     },
     hide() {

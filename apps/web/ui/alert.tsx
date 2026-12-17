@@ -2,9 +2,12 @@ import type { ComponentProps, ReactNode } from "react";
 import { StatusBadge, type StatusTone } from "./badge.tsx";
 import { cn } from "./cn.ts";
 
-export type AlertTone = "info" | "good" | "attention" | "critical";
+export type AlertTone =
+  "info" | "good" | "attention" | "critical" | "neutral" | "muted";
 
 const alertToneClasses: Record<AlertTone, string> = {
+  neutral: "border-[var(--border)] bg-[var(--paper)] text-[var(--ink)]",
+  muted: "border-[var(--border)] bg-[var(--surface)] text-[var(--muted)]",
   info: "border-[var(--border)] border-l-[var(--info)] bg-[var(--info-soft)] text-[var(--ink)]",
   good: "border-[var(--border)] border-l-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--ink)]",
   attention:
@@ -14,6 +17,8 @@ const alertToneClasses: Record<AlertTone, string> = {
 };
 
 const badgeToneByAlert: Record<AlertTone, StatusTone> = {
+  neutral: "inactive",
+  muted: "inactive",
   info: "active",
   good: "good",
   attention: "attention",
@@ -52,7 +57,12 @@ export function Alert({
       )}
       {...props}
     >
-      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+      <div
+        className={cn(
+          "flex min-w-0 flex-wrap items-center gap-2",
+          actions ? "flex-[1_1_18rem]" : "flex-1",
+        )}
+      >
         {badge && (
           <StatusBadge tone={badgeToneByAlert[tone]}>{badge}</StatusBadge>
         )}
@@ -98,7 +108,7 @@ export function AlertActions({ className, ...props }: ComponentProps<"div">) {
   return (
     <div
       data-slot="alert-actions"
-      className={cn("flex shrink-0 flex-wrap items-center gap-2", className)}
+      className={cn("flex max-w-full flex-wrap items-center gap-2", className)}
       {...props}
     />
   );
