@@ -76,7 +76,6 @@ class Manager:
                          "Content-Type": "application/json"}
         self.token = token
         self.renew_at = 0
-        self.bootstrap_attempts = 0
 
     def post(self, route, body, timeout=3):
         # Never follow redirects or send credentials to a proxy from the job environment.
@@ -120,12 +119,6 @@ class Manager:
             return data
         if status == 204 and route != "renew":
             return None
-        # Bunny may start the container before the manager records its app ID.
-        # Only a first renewal can race adoption. Never reuse a refused rotation.
-        if status == 401 and route == "renew" and not self.renew_at:
-            self.bootstrap_attempts += 1
-            if self.bootstrap_attempts < 4:
-                raise Unavailable(route, status)
         if status in (408, 429) or status >= 500:
             raise Unavailable(route, status)
         raise Refused(route, status)
@@ -352,6 +345,9 @@ class Supervisor:
         return False
 
     def run(self):
+        # Bunny can start the container before the manager records its app ID.
+        # Allow the same two minutes as the manager's uncertain create readback.
+        adoption_deadline = time.monotonic() + 120
         delay = 1
         try:
             while not self.stopping.is_set():
@@ -371,7 +367,13 @@ class Supervisor:
                         raise Unavailable("claim", 204)
                 except Drained:
                     break
-                except Unavailable:
+                except (Unavailable, Refused) as error:
+                    if isinstance(error, Refused):
+                        if self.manager.renew_at or error.args != ("renew", 401):
+                            raise
+                        delay = min(delay, adoption_deadline - time.monotonic())
+                        if delay <= 0:
+                            raise
                     self.stopping.wait(delay)
                     delay = min(30, delay * 2)
                     continue

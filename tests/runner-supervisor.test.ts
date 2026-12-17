@@ -65,8 +65,7 @@ interface Options {
   failCleanup?: boolean;
   idleSignal?: boolean;
   rotate?: boolean;
-  lateAdoption?: boolean;
-  rotatedBootstrap?: boolean;
+  adoptAfterSeconds?: number;
   longJob?: boolean;
   wakeReporter?: boolean;
   ignoreStop?: boolean;
@@ -81,6 +80,7 @@ async function run(orders: object[], options: Options = {}) {
   const state = join(dir, "telemetry");
   const tmp = join(dir, "tmp");
   const trace = join(dir, "trace");
+  const clock = join(dir, "elapsed");
   const file = (name: string) =>
     readFileSync(join(import.meta.dir, "../runner", name), "utf8");
   const executable = (name: string, text: string) =>
@@ -135,10 +135,18 @@ async function run(orders: object[], options: Options = {}) {
         options.ignoreStop ? "STOP_SECONDS = 0.15" : "STOP_SECONDS = 30",
       )
       .replace(
-        "self.stopping.wait(delay)",
-        options.rotatedBootstrap
-          ? "self.stopping.wait(0.01)"
-          : "self.stopping.wait(delay)",
+        // Advance the supervisor clock by its actual requested waits.
+        "self.stopping = threading.Event()",
+        options.adoptAfterSeconds === undefined
+          ? "self.stopping = threading.Event()"
+          : `self.stopping = threading.Event()
+        self.elapsed = 0
+        def advance(seconds):
+            self.elapsed += seconds
+            with open(os.path.join(os.environ["TEST"], "elapsed"), "w") as clock:
+                print(self.elapsed, file=clock)
+        self.stopping.wait = advance
+        time.monotonic = lambda: self.elapsed`,
       )
       .replace("HEARTBEAT_SECONDS = 5", "HEARTBEAT_SECONDS = 0.15")
       .replace("REPORTER_RETRY_SECONDS = 5", "REPORTER_RETRY_SECONDS = 0.1")
@@ -226,6 +234,7 @@ async function run(orders: object[], options: Options = {}) {
   let token = bootstrap;
   let renewals = 0;
   let renewAttempts = 0;
+  let renewalSeconds = 0;
   let telemetry = 0;
   let claims = 0;
   let badProofs = 0;
@@ -249,10 +258,10 @@ async function run(orders: object[], options: Options = {}) {
         return new Response(null, { status: 401 });
       }
       if (path === "/v1/runner/renew") {
-        if (
-          (++renewAttempts === 1 && options.lateAdoption) ||
-          options.rotatedBootstrap
-        )
+        renewAttempts++;
+        if (existsSync(clock))
+          renewalSeconds = Number(readFileSync(clock, "utf8"));
+        if (renewalSeconds < (options.adoptAfterSeconds ?? 0))
           return new Response(null, { status: 401 });
         token = String(++renewals).padStart(43, "b");
         return new Response(token);
@@ -364,6 +373,7 @@ async function run(orders: object[], options: Options = {}) {
       claims,
       renewals,
       renewAttempts,
+      renewalSeconds,
       telemetry,
       reports,
       timeline: timeline(),
@@ -452,12 +462,12 @@ test("a GitHub job survives a malformed first heartbeat reply and completes afte
 });
 
 test("a restarted supervisor stops retrying a rotated bootstrap and explains why", async () => {
-  const result = await run([], { rotatedBootstrap: true });
+  const result = await run([], { adoptAfterSeconds: Infinity });
   expect(result).toMatchObject({
     code: 1,
     claims: 0,
     renewals: 0,
-    renewAttempts: 4,
+    renewalSeconds: 120,
   });
   expect(result.diagnostic).toMatch(
     /^bunny runner: .*renew.*401.*bootstrap.*cleanupOk=unknown$/,
@@ -534,12 +544,11 @@ test("malformed or mixed orders and static credentials never launch a provider",
 
 test("initial renewal waits for app adoption, and a rejected current credential stops further claims", async () => {
   const result = await run([new Response(null, { status: 401 }), github], {
-    lateAdoption: true,
+    adoptAfterSeconds: 45,
   });
   expect(result).toMatchObject({
     code: 1,
     claims: 1,
-    renewAttempts: 2,
     renewals: 1,
     timeline: [],
   });
@@ -611,6 +620,7 @@ test("exhausted heartbeat retries cancel the running job, report cleanup and ret
     /^bunny runner: .*report.*503.*heartbeat.*cleanupOk=true/,
   );
   expect(result).toMatchObject({
+    code: 1,
     claims: 1,
     timeline: ["buildkite", "stopped", "cleanup"],
   });
