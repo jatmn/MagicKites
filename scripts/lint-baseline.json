@@ -258,7 +258,6 @@
       "jsx-a11y(prefer-tag-over-role)": 5
     },
     "apps/web/dashboard-pages.tsx": {
-      "jsx-a11y(prefer-tag-over-role)": 2,
       "typescript(no-non-null-assertion)": 1,
       "unicorn(no-array-sort)": 1
     },
@@ -392,8 +391,7 @@
       "typescript(no-non-null-assertion)": 3
     },
     "apps/web/pool-health.tsx": {
-      "jsx-a11y(prefer-tag-over-role)": 1,
-      "unicorn(no-array-sort)": 1
+      "jsx-a11y(prefer-tag-over-role)": 1
     },
     "apps/web/pool-layout-fields.tsx": {
       "react(no-array-index-key)": 2,
@@ -877,7 +875,7 @@
     }
   },
   "styles": {
-    "cssMaxLines": 3454,
+    "cssMaxLines": 3373,
     "duplicateDeclarationBlocks": {},
     "duplicateSelectors": {
       ".settings-actions > [role=\"status\"]": 2
@@ -973,7 +971,6 @@
       ".build-track",
       ".dashboard-overview",
       ".dashboard-page-actions",
-      ".dashboard-pool-directory",
       ".github-label-sets",
       ".history-chart",
       ".job-actions-cell",
@@ -1010,13 +1007,6 @@
       ".pool-current-job-main",
       ".pool-current-job-queue",
       ".pool-details",
-      ".pool-directory",
-      ".pool-directory-controls",
-      ".pool-directory-job-pill",
-      ".pool-directory-main",
-      ".pool-directory-metrics",
-      ".pool-directory-title",
-      ".pool-directory-title-row",
       ".pool-heading",
       ".pool-health",
       ".pool-health-note",
@@ -1029,7 +1019,6 @@
       ".pool-power-switch",
       ".pool-power-thumb",
       ".pool-power-track",
-      ".pool-search-field",
       ".pool-settings-availability",
       ".pool-settings-bar",
       ".pool-settings-label",
@@ -1139,14 +1128,10 @@
         "raw-text-child": 26
       },
       "apps/web/dashboard-navigation.css": {
-        "hardcoded-font-size": 7
+        "hardcoded-font-size": 4
       },
       "apps/web/dashboard-pages.tsx": {
-        "raw-control:button": 1,
-        "raw-control:input": 1,
-        "raw-control:select": 1,
-        "raw-paragraph": 9,
-        "raw-text-child": 3
+        "raw-paragraph": 2
       },
       "apps/web/dashboard-shell.tsx": {
         "raw-control:dialog": 4,

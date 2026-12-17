@@ -33,7 +33,7 @@ import {
   type RunningJobView,
   type WaitingJobView,
 } from "./jobs-model.ts";
-import { fetchJson, queries } from "./queries.ts";
+import { fetchResponse, ManagerRequestError, queries } from "./queries.ts";
 import {
   failure,
   formatFailure,
@@ -1406,6 +1406,24 @@ export function JobsPanel({
 
 type PanelRoot = { render(node: ReactNode): void };
 
+// The manager includes a safe, operator-facing message for live job failures.
+// Keep a single short cause and next step when this poll also feeds Pools.
+function queueFailure(error: Error) {
+  const message =
+    error instanceof ManagerRequestError ? error.reason : undefined;
+  if (message?.includes("GraphQL access"))
+    return "Buildkite denied access. Enable GraphQL on the manager token.";
+  if (message?.includes("rejected"))
+    return "Buildkite rejected the API token. Replace it.";
+  if (message?.includes("organization"))
+    return "Buildkite denied organization access. Check the manager token.";
+  if (message?.includes("quota"))
+    return "Buildkite quota exhausted. Retrying after reset.";
+  if (message?.includes("Buildkite"))
+    return "Buildkite did not return usable jobs. Retrying.";
+  return "Queue request failed. Check your connection or retry.";
+}
+
 const jobsQueryKey = ["manager-panel", "/v1/jobs"] as const;
 const jobsRefreshMs = 10_000;
 
@@ -1416,7 +1434,7 @@ export function createJobs(
     onMutated?: () => void;
     onSelectPool?: (poolId: string) => void;
     runners?: RunnerLookup;
-    onData?: (data: JobsResponse | undefined, unavailable?: boolean) => void;
+    onData?: (data: JobsResponse | undefined, error?: string) => void;
   },
 ) {
   const root = (options?.createContainerRoot ?? createRoot)(container);
@@ -1431,8 +1449,21 @@ export function createJobs(
 
   const queryOptions = () => ({
     queryKey: jobsQueryKey,
-    queryFn: ({ signal }: { signal: AbortSignal }) =>
-      fetchJson<JobsResponse>("/v1/jobs", signal),
+    queryFn: async ({ signal }: { signal: AbortSignal }) => {
+      const response = await fetchResponse("/v1/jobs", signal);
+      if (!response.ok) {
+        const body = (await response
+          .json()
+          .catch(() => null)) as FailureBody | null;
+        throw new ManagerRequestError(
+          "http",
+          "/v1/jobs",
+          response.status,
+          typeof body?.message === "string" ? body.message : undefined,
+        );
+      }
+      return (await response.json()) as JobsResponse;
+    },
     staleTime: 5_000,
     enabled: active,
     refetchInterval: active ? jobsRefreshMs : (false as const),
@@ -1549,29 +1580,20 @@ export function createJobs(
     );
   }
 
+  function update(result: ReturnType<typeof observer.getCurrentResult>) {
+    const { data, error } = result;
+    lastData = data;
+    lastStatus = error ? queueFailure(error) : "";
+    if (data || error) options?.onData?.(data, lastStatus || undefined);
+    draw();
+  }
+
   function activate() {
     if (active) return;
     active = true;
     observer.setOptions(queryOptions());
-    unsubscribe = observer.subscribe(({ data, isError }) => {
-      if (data !== undefined) {
-        lastData = data;
-        options?.onData?.(data, isError);
-      }
-      lastStatus = isError
-        ? "Live jobs and queue are unavailable right now."
-        : "";
-      draw();
-    });
-    const { data, isError } = observer.getCurrentResult();
-    if (data !== undefined) {
-      lastData = data;
-      options?.onData?.(data, isError);
-    }
-    lastStatus = isError
-      ? "Live jobs and queue are unavailable right now."
-      : "";
-    draw();
+    unsubscribe = observer.subscribe(update);
+    update(observer.getCurrentResult());
   }
 
   return {

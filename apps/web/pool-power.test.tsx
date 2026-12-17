@@ -9,6 +9,7 @@ import { createFleetRoutes } from "../manager/fleet/routes.ts";
 import { createOperationRoutes } from "../manager/server/operations.ts";
 import { createPool } from "../../packages/control/store/operations.ts";
 import { SqliteControlStore } from "../../packages/control/store/sqlite.ts";
+import { queries } from "./queries.ts";
 import { PoolDirectory } from "./dashboard-pages.tsx";
 import type { FleetResponse, Pool } from "./fleet-model.ts";
 import {
@@ -120,18 +121,74 @@ function makeControls(overrides: Partial<PowerControls> = {}): PowerControls {
   };
 }
 
-test("renders one inline power switch with On, Off and Draining states on both the Pools list and detail page", async () => {
+test("Pools links one compact status row per pool with actions only on the detail page", async () => {
+  const pools = await samplePools();
+  const key = ["manager-releases", "pools"];
+  queries.setQueryData(key, {
+    pools: [
+      { poolId: "pool-off", version: "0.2.0" },
+      { poolId: "pool-on", version: "0.3.0" },
+    ],
+  });
+  cleanup.push(() => queries.removeQueries({ queryKey: key }));
+  const html = renderToStaticMarkup(
+    <PoolDirectory
+      pools={pools}
+      canCreate
+      canViewSettings={(pool) => pool.id === "pool-off"}
+    />,
+  );
+  expect(html.match(/<table\b/g)).toHaveLength(1);
+  expect(html.match(/<tbody\b.*?<\/tbody>/)?.[0]?.match(/<tr\b/g)).toHaveLength(
+    4,
+  );
+  expect(
+    [...html.matchAll(/<th\b[^>]*>([^<]*)<\/th>/g)].map((m) => m[1]),
+  ).toEqual([
+    "Pool",
+    "Status",
+    "Runners",
+    "Waiting",
+    "CPU",
+    "Memory",
+    "Version",
+  ]);
+  expect(html).toContain('href="#/pools/pool-on"');
+  expect(html).toContain('href="#/pools/new"');
+  expect(html.match(/button primary/g)).toHaveLength(1);
+  expect(html).toContain('aria-label="Search pools"');
+  expect(html).toContain('aria-label="Filter pools by status"');
+  expect(html).toMatch(/aria-label="Off \/ Shutting down"[^>]*>Off<\/button>/);
+  expect(html.match(/aria-pressed="true"/g)).toHaveLength(1);
+  expect(html.match(/aria-pressed="false"/g)).toHaveLength(3);
+  expect(html).toContain(">Idle<");
+  expect(html).toContain(">Off</span>");
+  expect(html).toContain(">Shutting down</span>");
+  expect(html).toContain(">0.2.0<");
+  expect(html).not.toContain(">0.3.0<");
+  expect(html).not.toContain('role="switch"');
+  expect(html).not.toContain("Runners checked");
+  expect(html).not.toContain("Settings for");
+  expect(html).not.toContain("mini-metric");
+  expect(html).not.toContain("ci-on");
+  expect(renderToStaticMarkup(<PoolDirectory pools={[]} />)).not.toContain(
+    "#/pools/new",
+  );
+});
+
+test("renders one inline power switch with On, Off and Draining states on Settings and pool detail", async () => {
   const [poolOn, poolOff, poolDraining, poolUnpowered] = await samplePools();
   const controls = makeControls();
 
   const listHtml = renderToStaticMarkup(
     <PoolDirectory
+      settings={() => {}}
       pools={[poolOn, poolOff, poolDraining, poolUnpowered]}
       power={controls}
     />,
   );
 
-  // Pools list shows each powered pool's switch inline and skips pools without power state.
+  // Settings shows each powered pool's switch inline and skips pools without power state.
   expect(listHtml.match(/role="switch"/g)).toHaveLength(3);
   // Keep empty live status regions mounted so screen readers announce the first power update.
   expect(
@@ -198,10 +255,14 @@ test("renders one inline power switch with On, Off and Draining states on both t
 test("gates power switching by stop-pool / start-pool capabilities, null revision, and pending state", async () => {
   const [poolOn, poolOff, poolDraining] = await samplePools();
 
-  // Read-only viewer: state stays visible on list & detail, switch is disabled and non-interactive.
+  // Read-only viewer: state stays visible in Settings & detail, switch is disabled and non-interactive.
   const viewer = makeControls({ allowed: () => false });
   const viewerList = renderToStaticMarkup(
-    <PoolDirectory pools={[poolOn, poolOff, poolDraining]} power={viewer} />,
+    <PoolDirectory
+      settings={() => {}}
+      pools={[poolOn, poolOff, poolDraining]}
+      power={viewer}
+    />,
   );
   expect(viewerList.match(/data-readonly="true"/g)).toHaveLength(3);
   expect(viewerList.match(/disabled=""/g)).toHaveLength(3);
@@ -286,7 +347,11 @@ test("gates power switching by stop-pool / start-pool capabilities, null revisio
   expect(pendingSwitch.props.onClick).toBeUndefined();
 
   const pendingListHtml = renderToStaticMarkup(
-    <PoolDirectory pools={[poolOn]} power={pendingControls} />,
+    <PoolDirectory
+      settings={() => {}}
+      pools={[poolOn]}
+      power={pendingControls}
+    />,
   );
   expect(pendingListHtml).toContain('aria-busy="true"');
   expect(pendingListHtml).toContain('role="status">Turning pool off…</p>');
@@ -311,9 +376,13 @@ test("shows the draining blocked note when provider writes are off or retirement
   const writesOffMsg =
     "Runners will shut down once changes to Bunny are turned on.";
 
-  // Shown for a shutting-down pool in both Pools list and pool detail page (even for read-only users).
+  // Shown for a shutting-down pool in both Settings and pool detail page (even for read-only users).
   const drainingList = renderToStaticMarkup(
-    <PoolDirectory pools={[poolOn, poolOff, poolDraining]} power={writesOff} />,
+    <PoolDirectory
+      settings={() => {}}
+      pools={[poolOn, poolOff, poolDraining]}
+      power={writesOff}
+    />,
   );
   expect(drainingList.match(new RegExp(writesOffMsg, "g"))).toHaveLength(1);
 
@@ -329,7 +398,11 @@ test("shows the draining blocked note when provider writes are off or retirement
   // Not shown when the pool is On or already Off with zero remaining runners.
   expect(
     renderToStaticMarkup(
-      <PoolDirectory pools={[poolOn, poolOff]} power={writesOff} />,
+      <PoolDirectory
+        settings={() => {}}
+        pools={[poolOn, poolOff]}
+        power={writesOff}
+      />,
     ),
   ).not.toContain(writesOffMsg);
   expect(
@@ -350,7 +423,11 @@ test("shows the draining blocked note when provider writes are off or retirement
     "The safety checks before removing runners need to pass before this pool can shut down.";
   expect(
     renderToStaticMarkup(
-      <PoolDirectory pools={[poolDraining]} power={unverified} />,
+      <PoolDirectory
+        settings={() => {}}
+        pools={[poolDraining]}
+        power={unverified}
+      />,
     ),
   ).toContain(unverifiedMsg);
   expect(

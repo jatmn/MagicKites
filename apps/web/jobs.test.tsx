@@ -286,7 +286,7 @@ test("IconButton renders accessible anchor for external links and accessible but
   expect(dangerHtml).toContain("icon-button-danger");
 });
 
-test("PoolCard, PoolDirectory, and RunnerDetail show current job or Idle plus queue depth and oldest wait", () => {
+test("Pool directory summarizes queues while pool and runner details show current jobs", () => {
   const makePool = (busy: boolean): Pool => ({
     id: "pool-a",
     revision: 1,
@@ -396,8 +396,9 @@ test("PoolCard, PoolDirectory, and RunnerDetail show current job or Idle plus qu
       queueSummaries={new Map([["pool-a", samplePoolSummary]])}
     />,
   );
-  expect(directoryHtml).toContain("Running: Unit tests");
-  expect(directoryHtml).toContain("2 waiting · oldest 7 min");
+  expect(directoryHtml).not.toContain("Unit tests");
+  expect(directoryHtml).toContain("Long queue wait");
+  expect(directoryHtml).toMatch(/>2<span[^>]*>oldest 7 min</);
 
   const makeRow = (pool: Pool): ContainerRow => ({
     key: "runner-1:pod-1:c-1",
@@ -737,6 +738,39 @@ test("pool detail matches live Jobs, Fleet counts and filters, including paused 
     const html = renderToStaticMarkup(
       <PoolOverview pool={pool} jobs={jobs} period="7d" />,
     );
+    const directory = renderToStaticMarkup(
+      <PoolDirectory
+        pools={[
+          pool,
+          { ...pool, id: "draining", power: { off: true, remaining: 2 } },
+          { ...pool, id: "shared", routingBackend: "shared" },
+          { ...pool, id: "github", routingBackend: "github" },
+        ]}
+        queueReadable={false}
+        queueSummaries={
+          new Map([
+            [pool.id, { ...samplePoolSummary, queueDepth: 37 }],
+            ["shared", { ...samplePoolSummary, sharedQueueIncomplete: true }],
+            [
+              "github",
+              {
+                ...samplePoolSummary,
+                queueDepth: 11,
+                waitThresholdExceeded: false,
+              },
+            ],
+          ])
+        }
+      />,
+    );
+    expect(directory).toContain("1 busy of 3 connected");
+    expect(directory).toContain(">Shutting down<");
+    expect(directory).toContain(">Busy<");
+    expect(directory.match(/Buildkite disconnected/g)).toHaveLength(1);
+    expect(directory).toContain(">≥2</td>");
+    expect(directory).toMatch(/>11<span[^>]*>oldest 7 min</);
+    expect(directory).not.toContain(">37<");
+
     const counts = {
       connected: 3,
       busy: 1,
@@ -1175,7 +1209,7 @@ test("Fleet and pools distinguish supervisor check-in, active work, drain and an
   const directory = renderToStaticMarkup(
     <PoolDirectory pools={[{ ...pools[0]!, routingBackend: "shared" }]} />,
   );
-  expect(directory).toContain("Shared · Buildkite and GitHub");
+  expect(directory).toContain(">Shared<");
 });
 
 test("unrouted GitHub jobs are available only to installation admins in the all-pools view", () => {

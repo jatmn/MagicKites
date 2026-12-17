@@ -1262,13 +1262,11 @@ test("surfaces limit enforcement state in fleet table, pool overview, and pool d
   );
   expect(unlimitedPanel).not.toContain("Limit enforcement");
 
-  // 5. PoolDirectory renders matching badges across pools.
-  const directory = renderToStaticMarkup(
-    <PoolDirectory pools={pools} power={actions.power} canCreate={false} />,
-  );
-  expect(directory).toContain(">Enforced<");
-  expect(directory).toContain(">Not enforced<");
-  expect(directory).toContain(">Not checked<");
+  // 5. Only failed enforcement needs attention in the directory.
+  const directory = renderToStaticMarkup(<PoolDirectory pools={pools} />);
+  expect(directory).not.toContain(">Enforced<");
+  expect(directory).toContain(">Limits not enforced<");
+  expect(directory).not.toContain(">Not checked<");
   expect(directory.toLowerCase()).not.toContain("ceiling");
 
   // Per-runner enforcement is shown in the technical details.

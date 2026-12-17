@@ -11,34 +11,9 @@ import {
   formatPercent,
 } from "./analytics-model.ts";
 import { dashboardHref, type FleetPeriod } from "./dashboard-navigation.ts";
-import { count, type Pool } from "./fleet-model.ts";
+import { count } from "./fleet-model.ts";
 import { fetchJson, queries } from "./queries.ts";
 import { InfoTip } from "./ui/info-tip.tsx";
-
-export const healthSorts = {
-  default: "Default order",
-  successRate: "Lowest success rate",
-  durationP50Seconds: "Longest median duration",
-  queueWaitP50Seconds: "Longest median wait",
-  totalJobs: "Most jobs run",
-} as const;
-export type HealthSort = keyof typeof healthSorts;
-
-export function sortByHealth<T extends Pick<Pool, "id">>(
-  pools: readonly T[],
-  field: HealthSort,
-  health?: ReadonlyMap<string, PoolHealth>,
-): readonly T[] {
-  if (field === "default" || !health) return pools;
-  // Keep the directory order for equal readings and put missing measurements last.
-  return [...pools].sort((a, b) => {
-    const left = health.get(a.id)?.[field];
-    const right = health.get(b.id)?.[field];
-    if (left == null || right == null)
-      return Number(left == null) - Number(right == null);
-    return field === "successRate" ? left - right : right - left;
-  });
-}
 
 function indexHealth(data: PoolHealthResponse) {
   return {
@@ -48,19 +23,16 @@ function indexHealth(data: PoolHealthResponse) {
   };
 }
 
-/** The directory shares one background request across all rows, separate from the live Fleet stream. */
-export function usePoolHealth(
-  period: FleetPeriod,
-  enabled: boolean,
-  poolId?: string,
-) {
-  const params = new URLSearchParams({ poolHealth: "1", range: period });
-  if (poolId) params.set("pool", poolId);
+function usePoolHealth(period: FleetPeriod, poolId: string) {
+  const params = new URLSearchParams({
+    poolHealth: "1",
+    range: period,
+    pool: poolId,
+  });
   const path = `/v1/analytics?${params}`;
   const result = useQuery(
     {
       queryKey: ["pool-health", path],
-      enabled,
       queryFn: ({ signal }) => fetchJson<PoolHealthResponse>(path, signal),
       select: indexHealth,
       staleTime: 60_000,
@@ -134,7 +106,7 @@ const points = new Intl.NumberFormat(undefined, {
   signDisplay: "exceptZero",
 });
 
-export const PoolHealthRow = memo(function PoolHealthRow({
+const PoolHealthRow = memo(function PoolHealthRow({
   poolId,
   period,
   health,
@@ -243,7 +215,7 @@ export const PoolHealthDetail = memo(function PoolHealthDetail({
   poolId: string;
   period: FleetPeriod;
 }) {
-  const { data, status } = usePoolHealth(period, true, poolId);
+  const { data, status } = usePoolHealth(period, poolId);
   return (
     <>
       {data && <p className="pool-health-note muted">{data.caption}</p>}

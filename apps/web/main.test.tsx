@@ -472,6 +472,71 @@ test("runner links select the correct pod and container and gate logs and action
   expect(harness.html("runner-actions")).toBe("");
 });
 
+test("Pools shows a first-load Buildkite failure once above all affected pools", async () => {
+  const harness = createDashboardHarness("#/pools");
+  const panel = harness.elements.get("pools-panel");
+  if (!panel) throw new Error("Missing pools host");
+  harness.elements.set("jobs", { ...panel, id: "jobs" });
+  let readable = false;
+  harness.setFetch((url) => {
+    if (url === "/v1/session") return Response.json(adminSession);
+    if (url === "/v1/fleet")
+      return Response.json({
+        ...healthyFleet,
+        pools: [
+          ...healthyFleet.pools,
+          { ...healthyFleet.pools[0], id: "pool-b", name: "Linux ARM" },
+        ],
+      });
+    if (url === "/v1/jobs" && readable)
+      return Response.json({
+        access: healthyFleet.access,
+        pools: [{ poolId: "pool-a", queueDepth: 4, oldestWaitSeconds: 420 }],
+        running: [],
+        waiting: [],
+        recentFailed: [],
+      });
+    if (url === "/v1/jobs")
+      return Response.json(
+        {
+          error: "jobs-unavailable",
+          message:
+            "Couldn't read Buildkite jobs: the manager's API token doesn't have GraphQL access. Enable GraphQL API access on the token.",
+        },
+        { status: 503 },
+      );
+    if (url === "/v1/alerts") return Response.json({ alerts: [] });
+    return new Response("not found", { status: 404 });
+  });
+  const dashboard = startDashboard({
+    createContainerRoot: harness.createContainerRoot,
+  });
+  cleanup.push(() => dashboard.stop());
+  const directory = () => harness.html("dashboard-page-intro");
+  await waitFor(() => directory().includes("GraphQL"));
+  const html = directory();
+  expect(html.match(/GraphQL/g)).toHaveLength(1);
+  expect(html.indexOf("GraphQL")).toBeLessThan(html.indexOf("<table"));
+  expect(html).toContain("Linux ARM");
+  expect(html).not.toContain("Job details unavailable");
+  expect(html).not.toContain("Settings for");
+
+  const refresh = () => {
+    for (const listener of harness.elements
+      .get("refresh")
+      ?.listeners.get("click") ?? [])
+      listener(new Event("click"));
+  };
+  readable = true;
+  refresh();
+  await waitFor(() => directory().includes("oldest 7 min"));
+  expect(directory()).not.toContain("GraphQL");
+  readable = false;
+  refresh();
+  await waitFor(() => directory().includes("GraphQL"));
+  expect(directory()).not.toContain("oldest 7 min");
+});
+
 test("a capped pool links to its own runner limit alongside app, region and pod headroom", async () => {
   const harness = createDashboardHarness("#/pools/pool-a");
   const pool = healthyFleet.pools[0]!;

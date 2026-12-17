@@ -318,7 +318,7 @@ export function startDashboard(options?: StartDashboardOptions) {
   let releasesView: ReleasesView | null = null;
   let jobsView: JobsView | null = null;
   let jobsData: JobsResponse | undefined;
-  let jobsUnavailable = false;
+  let jobsError: string | undefined;
   let fleetCapacityView: FleetCapacityView | null = null;
   let maintenanceView: FleetMaintenanceView | null = null;
   let runnerDetailBundle: RunnerDetailBundle | null = null;
@@ -377,9 +377,9 @@ export function startDashboard(options?: StartDashboardOptions) {
           route = parseDashboardRoute(nextHash);
         }
       },
-      onData: (next, unavailable) => {
+      onData: (next, error) => {
         jobsData = next;
-        jobsUnavailable = !!unavailable;
+        jobsError = error;
         historyView?.setQueueSummaries(next?.pools);
         if (fleetData && !signedOut) {
           renderPools();
@@ -583,13 +583,18 @@ export function startDashboard(options?: StartDashboardOptions) {
 
   function poolQueueSummaries():
     ReadonlyMap<string, PoolQueueSummaryView> | undefined {
-    if (!jobsData) return undefined;
+    if (
+      !jobsData ||
+      !currentSession ||
+      !sameAccess(currentSession, jobsData.access)
+    )
+      return undefined;
     return new Map(jobsData.pools.map((entry) => [entry.poolId, entry]));
   }
 
   function findLiveJobForRow(row: ContainerRow): RunningJobView | undefined {
     if (
-      jobsUnavailable ||
+      jobsError ||
       !jobsData ||
       !currentSession ||
       !sameAccess(currentSession, jobsData.access)
@@ -1155,7 +1160,7 @@ export function startDashboard(options?: StartDashboardOptions) {
     const caps = poolCapabilities(session, pool.id);
     poolsMounted = true;
     const jobs =
-      !jobsUnavailable && jobsData && sameAccess(session, jobsData.access)
+      !jobsError && jobsData && sameAccess(session, jobsData.access)
         ? jobsData
         : undefined;
     pools.render(
@@ -1285,7 +1290,12 @@ export function startDashboard(options?: StartDashboardOptions) {
         : dashboardSections.find(({ id }) => id === section)?.label) ??
       "Fleet";
     heading.className =
-      data && (section === "fleet" || section === "runners") ? "sr-only" : "";
+      data &&
+      (section === "fleet" ||
+        section === "runners" ||
+        (section === "pools" && !poolId))
+        ? "sr-only"
+        : "";
     if (heading.textContent !== title) {
       heading.textContent = title;
       document.title = `${title} · MagicKites`;
@@ -1456,17 +1466,11 @@ export function startDashboard(options?: StartDashboardOptions) {
         <PoolDirectory
           pools={data.pools}
           canViewSettings={canViewSettings}
-          title="Runner pools"
           canCreate={canCreate}
           queueSummaries={poolQueueSummaries()}
+          queueReadable={jobsData?.queueReadable}
+          queueError={jobsError}
           period={fleetPeriod}
-          onPeriodChange={changeFleetPeriod}
-          power={powerControls}
-          settings={
-            canViewPolicy && session
-              ? (target) => openSettingsDialog(target, session, "pools")
-              : undefined
-          }
         />
       );
     } else if (section === "users" && session) {
@@ -2242,6 +2246,10 @@ export function startDashboard(options?: StartDashboardOptions) {
     alerts.refresh();
     activity.refresh();
     jobsView?.refresh();
+    if (route.section === "pools" && !route.poolId)
+      void queries.invalidateQueries({
+        queryKey: ["manager-releases", "pools"],
+      });
     if (route.section === "releases") releasesView?.refresh();
   }
 

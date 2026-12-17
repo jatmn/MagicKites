@@ -1545,7 +1545,6 @@ td.numeric {
   gap: 0.5rem 1rem;
   margin-block-end: 0;
 }
-.pool-directory,
 .setup-page,
 .rate-card-list,
 .usage-details,
@@ -2480,13 +2479,7 @@ td.numeric {
   gap: 0.4rem;
   padding: 0 1rem 0.75rem;
 }
-:is(
-    .pool-directory-controls,
-    .alerts-toolbar,
-    .activity-toolbar,
-    .panel-filters
-  )
-  .quick-filters {
+:is(.alerts-toolbar, .activity-toolbar, .panel-filters) .quick-filters {
   padding: 0;
 }
 .filter-pill {
@@ -3072,18 +3065,11 @@ td .build-phases {
 }
 .rate-card-actions,
 .pool-current-job-main,
-.pool-current-job-queue,
-.pool-directory-title-row {
+.pool-current-job-queue {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.45rem;
-}
-.pool-directory-job-pill {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.35rem;
 }
 .transfer-empty p {
   margin: 0;
@@ -3091,8 +3077,7 @@ td .build-phases {
 }
 
 .analytics-header-controls,
-.analytics-filter-chips,
-.pool-directory-title {
+.analytics-filter-chips {
   display: flex;
   flex-wrap: wrap;
   align-items: center;

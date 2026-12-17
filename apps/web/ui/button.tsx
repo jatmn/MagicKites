@@ -2,17 +2,20 @@ import { Slot } from "@radix-ui/react-slot";
 import type { ComponentProps } from "react";
 import { cn } from "./cn.ts";
 
-export type ButtonVariant = "default" | "outline" | "destructive" | "ghost";
+export type ButtonVariant =
+  "default" | "outline" | "destructive" | "ghost" | "filter";
 export type ButtonSize = "default" | "sm" | "lg" | "icon";
 
 const baseClasses =
-  "inline-flex items-center justify-center rounded-md font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 disabled:pointer-events-none disabled:opacity-50";
+  "inline-flex items-center justify-center font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 disabled:pointer-events-none disabled:opacity-50";
 
 const variantClasses: Record<ButtonVariant, string> = {
   default: "button primary",
   outline: "button secondary",
   destructive: "button danger",
   ghost: "worker-button",
+  filter:
+    "cursor-pointer rounded-full border-0 bg-transparent px-3 py-1 text-[length:var(--text-sm)] text-[var(--muted)] hover:bg-[var(--surface)] aria-pressed:bg-[var(--accent-soft)] aria-pressed:text-[var(--accent)]",
 };
 
 const sizeClasses: Record<ButtonSize, string> = {
@@ -36,6 +39,7 @@ export function Button({
 }) {
   const classNames = cn(
     baseClasses,
+    variant !== "filter" && "rounded-md",
     variantClasses[variant],
     sizeClasses[size],
     className,
