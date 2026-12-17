@@ -1,17 +1,54 @@
 import type { ComponentProps } from "react";
+import { cn } from "./cn.ts";
 
 // Adapted from the shadcn/ui card (MIT).
 // https://ui.shadcn.com/docs/components/radix/card
 export function Card({ className, ...props }: ComponentProps<"section">) {
   return (
-    <section
-      data-slot="card"
-      className={["panel", className].filter(Boolean).join(" ")}
+    <section data-slot="card" className={cn("panel", className)} {...props} />
+  );
+}
+
+export function CardHeader({ className, ...props }: ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="card-header"
+      className={cn(
+        "flex flex-wrap items-center justify-between gap-2 pb-[var(--space-3)]",
+        className,
+      )}
       {...props}
     />
   );
 }
 
-export function CardTitle(props: ComponentProps<"h2">) {
-  return <h2 data-slot="card-title" {...props} />;
+export function CardTitle({ children, ...props }: ComponentProps<"h2">) {
+  return (
+    <h2 data-slot="card-title" {...props}>
+      {children}
+    </h2>
+  );
+}
+
+export function CardContent({ className, ...props }: ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="card-content"
+      className={cn("grid min-w-0 gap-[var(--space-3)]", className)}
+      {...props}
+    />
+  );
+}
+
+export function CardFooter({ className, ...props }: ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="card-footer"
+      className={cn(
+        "flex flex-wrap items-center justify-end gap-2 border-t border-[var(--border)] pt-[var(--space-3)]",
+        className,
+      )}
+      {...props}
+    />
+  );
 }

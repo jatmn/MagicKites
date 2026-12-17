@@ -1,0 +1,105 @@
+import type { ComponentProps, ReactNode } from "react";
+import { StatusBadge, type StatusTone } from "./badge.tsx";
+import { cn } from "./cn.ts";
+
+export type AlertTone = "info" | "good" | "attention" | "critical";
+
+const alertToneClasses: Record<AlertTone, string> = {
+  info: "border-[var(--border)] border-l-[var(--info)] bg-[var(--info-soft)] text-[var(--ink)]",
+  good: "border-[var(--border)] border-l-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--ink)]",
+  attention:
+    "border-[var(--border)] border-l-[var(--warn-border)] bg-[var(--warn-soft)] text-[var(--ink)]",
+  critical:
+    "border-[var(--border)] border-l-[var(--error)] bg-[var(--error-soft)] text-[var(--ink)]",
+};
+
+const badgeToneByAlert: Record<AlertTone, StatusTone> = {
+  info: "active",
+  good: "good",
+  attention: "attention",
+  critical: "critical",
+};
+
+export interface AlertProps extends ComponentProps<"div"> {
+  tone?: AlertTone | undefined;
+  badge?: string | undefined;
+  time?: ReactNode | undefined;
+  actions?: ReactNode | undefined;
+}
+
+// Adapted from shadcn/ui alert (MIT).
+// https://ui.shadcn.com/docs/components/radix/alert
+export function Alert({
+  tone = "info",
+  badge,
+  time,
+  actions,
+  className,
+  children,
+  role,
+  ...props
+}: AlertProps) {
+  const computedRole = role ?? (tone === "critical" ? "alert" : "status");
+  return (
+    <div
+      data-slot="alert"
+      data-tone={tone}
+      role={computedRole}
+      className={cn(
+        "flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius)] border border-l-4 px-3.5 py-2.5 text-[length:var(--text-sm)]",
+        alertToneClasses[tone],
+        className,
+      )}
+      {...props}
+    >
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+        {badge && (
+          <StatusBadge tone={badgeToneByAlert[tone]}>{badge}</StatusBadge>
+        )}
+        <div className="min-w-0 flex-1">{children}</div>
+        {time && (
+          <span className="text-[length:var(--text-xs)] text-[var(--muted)] tabular-nums">
+            {time}
+          </span>
+        )}
+      </div>
+      {actions && <AlertActions>{actions}</AlertActions>}
+    </div>
+  );
+}
+
+export function AlertTitle({ className, ...props }: ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="alert-title"
+      className={cn("font-semibold text-[var(--ink)]", className)}
+      {...props}
+    />
+  );
+}
+
+export function AlertDescription({
+  className,
+  ...props
+}: ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="alert-description"
+      className={cn(
+        "text-[length:var(--text-xs)] text-[var(--muted)]",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+export function AlertActions({ className, ...props }: ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="alert-actions"
+      className={cn("flex shrink-0 flex-wrap items-center gap-2", className)}
+      {...props}
+    />
+  );
+}

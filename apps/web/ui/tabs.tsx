@@ -1,4 +1,6 @@
-import type { KeyboardEvent } from "react";
+import * as TabsPrimitive from "@radix-ui/react-tabs";
+import type { ComponentProps, KeyboardEvent } from "react";
+import { cn } from "./cn.ts";
 
 export interface TabItem<T extends string = string> {
   readonly id: T;
@@ -39,7 +41,9 @@ export function TabBar<T extends string>({
     else if (event.key === "End") nextIndex = tabs.length - 1;
     if (nextIndex === null) return;
     event.preventDefault();
-    const next = tabs[nextIndex]!.id;
+    const nextItem = tabs[nextIndex];
+    if (!nextItem) return;
+    const next = nextItem.id;
     onSelectTab(next);
     if (typeof document !== "undefined")
       document.getElementById(`${idPrefix}-tab-${next}`)?.focus();
@@ -80,5 +84,68 @@ export function TabBar<T extends string>({
         );
       })}
     </div>
+  );
+}
+
+// Adapted from shadcn/ui tabs (MIT) for non-URL stateful tab panels.
+// https://ui.shadcn.com/docs/components/radix/tabs
+export function Tabs({
+  className,
+  ...props
+}: ComponentProps<typeof TabsPrimitive.Root>) {
+  return (
+    <TabsPrimitive.Root
+      data-slot="tabs"
+      className={cn("grid min-w-0 gap-[var(--space-3)]", className)}
+      {...props}
+    />
+  );
+}
+
+export function TabsList({
+  className,
+  ...props
+}: ComponentProps<typeof TabsPrimitive.List>) {
+  return (
+    <TabsPrimitive.List
+      data-slot="tabs-list"
+      className={cn(
+        "flex flex-wrap gap-[var(--space-1)] rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-[var(--space-1)]",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+export function TabsTrigger({
+  className,
+  ...props
+}: ComponentProps<typeof TabsPrimitive.Trigger>) {
+  return (
+    <TabsPrimitive.Trigger
+      data-slot="tabs-trigger"
+      className={cn(
+        "inline-flex min-h-8.5 cursor-pointer items-center justify-center rounded-[var(--radius)] border border-transparent px-[var(--space-3)] py-[var(--space-1)] text-[length:var(--text-sm)] font-semibold whitespace-nowrap text-[var(--muted)] transition-colors hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus)] disabled:pointer-events-none disabled:opacity-50 data-[state=active]:border-[var(--accent-border)] data-[state=active]:bg-[var(--paper)] data-[state=active]:text-[var(--accent)]",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+export function TabsContent({
+  className,
+  ...props
+}: ComponentProps<typeof TabsPrimitive.Content>) {
+  return (
+    <TabsPrimitive.Content
+      data-slot="tabs-content"
+      className={cn(
+        "min-w-0 focus-visible:outline-2 focus-visible:outline-[var(--focus)]",
+        className,
+      )}
+      {...props}
+    />
   );
 }

@@ -7,6 +7,7 @@ import {
 } from "./dashboard-navigation.ts";
 import { DashboardPageSlots } from "./dashboard-pages.tsx";
 import { ActionButton, IconButton } from "./ui/icon-button.tsx";
+import { Toaster } from "./ui/toast.tsx";
 
 type Theme = "system" | "light" | "dark";
 const themeKey = "magickites.theme";
@@ -245,6 +246,7 @@ export function DashboardShell({ theme }: { theme: Theme }) {
           </section>
         </div>
       </dialog>
+      <Toaster />
     </>
   );
 }

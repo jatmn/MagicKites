@@ -257,10 +257,6 @@
       "jsx-a11y(no-noninteractive-tabindex)": 1,
       "jsx-a11y(prefer-tag-over-role)": 5
     },
-    "apps/web/dashboard-navigation.ts": {
-      "eslint(no-control-regex)": 3,
-      "typescript(no-non-null-assertion)": 1
-    },
     "apps/web/dashboard-pages.tsx": {
       "jsx-a11y(prefer-tag-over-role)": 4,
       "typescript(no-non-null-assertion)": 2,
@@ -495,9 +491,6 @@
       "typescript(no-non-null-assertion)": 8,
       "unicorn(consistent-function-scoping)": 1
     },
-    "apps/web/ui/card.tsx": {
-      "jsx-a11y(heading-has-content)": 1
-    },
     "apps/web/ui/icon-button.tsx": {
       "jsx-a11y(no-autofocus)": 1
     },
@@ -511,9 +504,6 @@
       "react(hooks)": 4,
       "react(refs)": 1,
       "react(set-state-in-effect)": 1,
-      "typescript(no-non-null-assertion)": 1
-    },
-    "apps/web/ui/tabs.tsx": {
       "typescript(no-non-null-assertion)": 1
     },
     "apps/web/usage-history.tsx": {
@@ -895,7 +885,7 @@
     }
   },
   "styles": {
-    "cssMaxLines": 3847,
+    "cssMaxLines": 3772,
     "duplicateDeclarationBlocks": {},
     "duplicateSelectors": {
       ".first-pool": 2,
@@ -1169,7 +1159,7 @@
         "raw-text-child": 26
       },
       "apps/web/dashboard-navigation.css": {
-        "hardcoded-font-size": 12
+        "hardcoded-font-size": 8
       },
       "apps/web/dashboard-pages.tsx": {
         "missing-page-header": 1,

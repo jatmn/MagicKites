@@ -658,8 +658,10 @@ test("signed-in admin keeps navigation, identity, Settings, and Setup usable whi
   expect(harness.elements.get("dashboard-navigation")!.hidden).toBe(false);
   const navHtml = harness.html("dashboard-navigation");
   expect(navHtml).toContain('href="#/pools"');
+  expect(navHtml).toContain('href="#/runners"');
   expect(navHtml).toContain('href="#/settings"');
-  expect(navHtml).toContain('href="#/setup"');
+  expect(navHtml).not.toContain('href="#/setup"');
+  expect(navHtml).not.toContain('href="#/pools/new"');
   expect(harness.elements.get("identity")!.hidden).toBe(false);
   expect(harness.elements.get("account-name")!.textContent).toBe("alice");
   expect(harness.elements.get("account-role")!.textContent).toBe("Admin");
@@ -681,8 +683,9 @@ test("signed-in admin keeps navigation, identity, Settings, and Setup usable whi
   expect(harness.html("dashboard-page-intro")).not.toContain("Linux AMD64");
   expect(harness.elements.get("fleet-maintenance")!.hidden).toBe(true);
 
-  // Admin can open Setup while /v1/fleet is returning 503, and retries must not close the dialog.
+  // Admin can open legacy #/setup while /v1/fleet is returning 503: it redirects to #/pools/new and retries must not close the dialog.
   harness.navigate("#/setup");
+  expect(window.location.hash).toBe("#/pools/new");
   expect(harness.elements.get("dashboard-page-heading")!.textContent).toBe(
     "New pool",
   );
@@ -707,6 +710,18 @@ test("signed-in admin keeps navigation, identity, Settings, and Setup usable whi
   expect(harness.elements.get("fleet")!.hidden).toBe(false);
   expect(harness.html("runner-table")).toContain("ci-01");
   expect(harness.elements.get("identity")!.hidden).toBe(false);
+
+  // Navigating to #/runners shows the runner table with the Runners heading.
+  harness.navigate("#/runners");
+  expect(harness.elements.get("dashboard-page-heading")?.textContent).toBe(
+    "Runners",
+  );
+  expect(harness.elements.get("fleet")?.hidden).toBe(false);
+  expect(harness.html("runner-table")).toContain("ci-01");
+
+  // Legacy #/history/:tab redirects to #/analytics/:tab cleanly.
+  harness.navigate("#/history/jobs");
+  expect(window.location.hash).toBe("#/analytics/jobs");
 });
 
 test("Settings recovers fleet-dependent panels on its own when /v1/fleet comes back, while unauthenticated or failed sessions hide nav", async () => {

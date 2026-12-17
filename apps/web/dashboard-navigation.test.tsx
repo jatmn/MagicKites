@@ -1,0 +1,229 @@
+import { describe, expect, test } from "bun:test";
+import { renderToStaticMarkup } from "react-dom/server";
+import {
+  dashboardHref,
+  dashboardNavGroups,
+  parseDashboardRoute,
+  resolveDashboardRedirect,
+  type DashboardRoute,
+} from "./dashboard-navigation.ts";
+import { DashboardNav } from "./dashboard-pages.tsx";
+
+describe("dashboard navigation routes and redirects (#268)", () => {
+  test("parses and round-trips every route in the #268 information architecture", () => {
+    const cases: Array<[string, DashboardRoute]> = [
+      ["#/fleet", { section: "fleet" }],
+      ["#/fleet?period=7d", { section: "fleet", period: "7d" }],
+      ["#/runners", { section: "runners" }],
+      ["#/runners/ci-01", { section: "runners", runnerId: "ci-01" }],
+      ["#/pools", { section: "pools" }],
+      ["#/pools/new", { section: "setup" }],
+      ["#/pools/pool-a", { section: "pools", poolId: "pool-a" }],
+      [
+        "#/pools/pool-a/runners",
+        { section: "pools", poolId: "pool-a", subpage: "runners" },
+      ],
+      [
+        "#/pools/pool-a/jobs",
+        { section: "pools", poolId: "pool-a", subpage: "jobs" },
+      ],
+      [
+        "#/pools/pool-a/settings",
+        { section: "pools", poolId: "pool-a", subpage: "settings" },
+      ],
+      [
+        "#/pools/pool-a/settings/scaling",
+        {
+          section: "pools",
+          poolId: "pool-a",
+          subpage: "settings",
+          settingsSection: "scaling",
+        },
+      ],
+      [
+        "#/pools/pool-a/settings/schedule",
+        {
+          section: "pools",
+          poolId: "pool-a",
+          subpage: "settings",
+          settingsSection: "schedule",
+        },
+      ],
+      [
+        "#/pools/pool-a/settings/capacity",
+        {
+          section: "pools",
+          poolId: "pool-a",
+          subpage: "settings",
+          settingsSection: "capacity",
+        },
+      ],
+      [
+        "#/pools/pool-a/settings/routing",
+        {
+          section: "pools",
+          poolId: "pool-a",
+          subpage: "settings",
+          settingsSection: "routing",
+        },
+      ],
+      [
+        "#/pools/pool-a/runner-setup",
+        { section: "pools", poolId: "pool-a", subpage: "runner-setup" },
+      ],
+      ["#/jobs", { section: "jobs" }],
+      ["#/jobs/failed", { section: "jobs", view: "failed" }],
+      ["#/jobs/history", { section: "jobs", historyQuery: "" }],
+      ["#/jobs/approvals", { section: "jobs", view: "approvals" }],
+      [
+        "#/jobs/build?source=github&build=42",
+        { section: "jobs", build: { source: "github", id: "42" } },
+      ],
+      ["#/activity", { section: "activity" }],
+      ["#/activity/log", { section: "activity", view: "log" }],
+      [
+        "#/activity/log?event=evt-1&at=1700000000000",
+        {
+          section: "activity",
+          view: "log",
+          event: { id: "evt-1", at: 1_700_000_000_000 },
+        },
+      ],
+      ["#/releases", { section: "releases" }],
+      ["#/analytics", { section: "history" }],
+      ["#/analytics/overview", { section: "history", tab: "overview" }],
+      ["#/analytics/jobs", { section: "history", tab: "jobs" }],
+      ["#/usage", { section: "usage" }],
+      ["#/usage/overview", { section: "usage", tab: "overview" }],
+      ["#/usage/history", { section: "usage", tab: "history" }],
+      ["#/usage/by-pool", { section: "usage", tab: "by-pool" }],
+      ["#/usage/by-region", { section: "usage", tab: "by-region" }],
+      [
+        "#/costs/budgets",
+        { section: "usage", tab: "budgets", budgetsPage: true },
+      ],
+      ["#/savings", { section: "savings" }],
+      ["#/savings/sizing", { section: "savings", view: "sizing" }],
+      ["#/settings", { section: "settings" }],
+      ["#/settings/general", { section: "settings", page: "general" }],
+      ["#/settings/github-app", { section: "settings", page: "github-app" }],
+      ["#/settings/buildkite", { section: "settings", page: "buildkite" }],
+      ["#/settings/bunny", { section: "settings", page: "bunny" }],
+      ["#/settings/domain", { section: "settings", page: "domain" }],
+      ["#/settings/api-usage", { section: "settings", page: "api-usage" }],
+      ["#/settings/limits", { section: "settings", page: "limits" }],
+      [
+        "#/settings/limits?pool=pool-a",
+        { section: "settings", page: "limits", limitPool: "pool-a" },
+      ],
+      ["#/settings/maintenance", { section: "settings", page: "maintenance" }],
+      ["#/users", { section: "users" }],
+      ["#/users/list", { section: "users", page: "list" }],
+      ["#/users/requests", { section: "users", page: "requests" }],
+      ["#/users/teams", { section: "users", page: "teams" }],
+      ["#/users/permissions", { section: "users", page: "permissions" }],
+      ["#/users/invites", { section: "users", page: "invites" }],
+      ["#/users/audit", { section: "users", page: "audit" }],
+    ];
+
+    for (const [href, expected] of cases) {
+      expect(parseDashboardRoute(href), `parse ${href}`).toEqual(expected);
+      expect(dashboardHref(expected), `format ${href}`).toBe(href);
+    }
+  });
+
+  test("redirects legacy routes to canonical #268 destinations without touching invites or empty hashes", () => {
+    expect(resolveDashboardRedirect("")).toBeNull();
+    expect(resolveDashboardRedirect("#invite=abc123")).toBeNull();
+    expect(resolveDashboardRedirect("#")).toBe("#/fleet");
+    expect(resolveDashboardRedirect("#/")).toBe("#/fleet");
+    expect(resolveDashboardRedirect("#/setup")).toBe("#/pools/new");
+    expect(resolveDashboardRedirect("#/history")).toBe("#/analytics");
+    expect(resolveDashboardRedirect("#/history/resources")).toBe(
+      "#/analytics/resources",
+    );
+    expect(
+      resolveDashboardRedirect("#/history/jobs?pool=pool-a&period=7d"),
+    ).toBe("#/analytics/jobs?pool=pool-a&period=7d");
+    expect(resolveDashboardRedirect("#/alerts")).toBe("#/activity");
+    expect(resolveDashboardRedirect("#/costs")).toBe("#/usage");
+    expect(resolveDashboardRedirect("#/costs/by-pool")).toBe("#/usage/by-pool");
+    expect(resolveDashboardRedirect("#/costs/budgets")).toBeNull();
+    expect(resolveDashboardRedirect("#/pools/new")).toBeNull();
+    expect(resolveDashboardRedirect("#/analytics/overview")).toBeNull();
+  });
+
+  test("rejects malformed or traversal runner/pool IDs safely", () => {
+    expect(parseDashboardRoute("#/runners/..")).toEqual({ section: "fleet" });
+    expect(parseDashboardRoute("#/runners/%2e%2e")).toEqual({
+      section: "fleet",
+    });
+    expect(parseDashboardRoute("#/pools/%E0%A4%A/runners")).toEqual({
+      section: "fleet",
+    });
+    expect(parseDashboardRoute("#/pools/new/runners")).toEqual({
+      section: "fleet",
+    });
+  });
+
+  test("DashboardNav renders grouped navigation without top-level New pool and marks nested locations", () => {
+    expect(dashboardNavGroups.map((group) => group.label)).toEqual([
+      "Overview",
+      "Pools",
+      "Jobs",
+      "Activity",
+      "Releases",
+      "Insights",
+      "Admin",
+    ]);
+
+    const html = renderToStaticMarkup(
+      <DashboardNav
+        route={{ section: "setup" }}
+        canCreate
+        canSeeUsage
+        manageUsers
+      />,
+    );
+
+    for (const label of [
+      "Overview",
+      "Fleet",
+      "Runners",
+      "Pools",
+      "Jobs",
+      "Activity",
+      "Alerts",
+      "Releases",
+      "Insights",
+      "Analytics",
+      "Costs",
+      "Savings",
+      "Admin",
+      "Settings",
+      "Users",
+    ]) {
+      expect(html).toContain(label);
+    }
+    expect(html).not.toContain("New pool");
+    expect(html).not.toContain('href="#/setup"');
+    expect(html).toContain(
+      'href="#/pools" data-section="pools" aria-current="location"',
+    );
+    expect(html).toContain('href="#/analytics"');
+
+    const limitedHtml = renderToStaticMarkup(
+      <DashboardNav
+        route={{ section: "runners", runnerId: "ci-01" }}
+        canSeeUsage={false}
+        manageUsers={false}
+      />,
+    );
+    expect(limitedHtml).not.toContain('href="#/usage"');
+    expect(limitedHtml).not.toContain('href="#/savings"');
+    expect(limitedHtml).not.toContain('href="#/users"');
+    expect(limitedHtml).toContain(
+      'href="#/runners" data-section="runners" aria-current="location"',
+    );
+  });
+});
