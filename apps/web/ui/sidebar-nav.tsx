@@ -75,7 +75,9 @@ export function SidebarNav({
                     className="shrink-0"
                   />
                   <span className="min-w-0 truncate">{item.label}</span>
-                  {item.badge}
+                  {item.badge && (
+                    <span className="ml-auto shrink-0">{item.badge}</span>
+                  )}
                 </a>
               );
             })}

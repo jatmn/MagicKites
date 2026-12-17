@@ -12,8 +12,16 @@ const toneClasses: Record<StatusTone, string> = {
   inactive: "bg-[var(--quiet-soft)] text-[var(--quiet)]",
 };
 
+export type StatusBadgeSize = "default" | "compact";
+
+const sizeClasses: Record<StatusBadgeSize, string> = {
+  default: "px-2.5 py-0.5",
+  compact: "px-1.5 py-0.5 tabular-nums",
+};
+
 export interface StatusBadgeProps extends ComponentProps<"span"> {
   tone?: StatusTone | undefined;
+  size?: StatusBadgeSize | undefined;
   /** Show leading status dot. Defaults to true. */
   dot?: boolean | undefined;
   /** Render hollow dot when reading is stale. */
@@ -26,6 +34,7 @@ export interface StatusBadgeProps extends ComponentProps<"span"> {
  */
 export function StatusBadge({
   tone = "inactive",
+  size = "default",
   dot = true,
   stale = false,
   className,
@@ -36,8 +45,10 @@ export function StatusBadge({
     <span
       data-slot="status-badge"
       data-tone={tone}
+      data-size={size}
       className={cn(
-        "inline-flex w-fit max-w-full items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[length:var(--text-xs)] leading-tight font-semibold whitespace-nowrap",
+        "inline-flex w-fit max-w-full items-center gap-1.5 rounded-full text-[length:var(--text-xs)] leading-tight font-semibold whitespace-nowrap",
+        sizeClasses[size],
         toneClasses[tone],
         className,
       )}

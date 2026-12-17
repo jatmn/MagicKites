@@ -885,7 +885,7 @@
     }
   },
   "styles": {
-    "cssMaxLines": 3772,
+    "cssMaxLines": 3771,
     "duplicateDeclarationBlocks": {},
     "duplicateSelectors": {
       ".first-pool": 2,
@@ -981,7 +981,6 @@
       ".build-switch",
       ".build-table",
       ".build-track",
-      ".dashboard-navigation",
       ".dashboard-overview",
       ".dashboard-page-actions",
       ".dashboard-pool-directory",

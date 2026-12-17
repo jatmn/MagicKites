@@ -3021,7 +3021,6 @@ a.meta-pill:hover {
 .overflow-menu-item-danger {
   color: var(--error);
 }
-.dashboard-navigation .nav-badge.critical,
 .notice[data-tone="error"],
 .badge.critical,
 .stream-pill-stale,

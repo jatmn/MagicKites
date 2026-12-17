@@ -1351,7 +1351,7 @@ export function startDashboard(options?: StartDashboardOptions) {
     navigation.hidden = !section;
     const runnerId = route.section === "runners" ? route.runnerId : undefined;
     const navKey = section
-      ? `${section}\0${poolId ?? ""}\0${runnerId ?? ""}\0${canCreate ? 1 : 0}\0${canSeeUsage ? 1 : 0}\0${manageUsers}`
+      ? `${section}\0${poolId ?? ""}\0${runnerId ?? ""}\0${canSeeUsage ? 1 : 0}\0${manageUsers}`
       : "";
     if (navKey !== lastNavKey) {
       lastNavKey = navKey;
@@ -1360,7 +1360,6 @@ export function startDashboard(options?: StartDashboardOptions) {
           <DashboardNav
             manageUsers={manageUsers}
             route={route}
-            canCreate={canCreate}
             canSeeUsage={canSeeUsage}
           />
         ) : null,

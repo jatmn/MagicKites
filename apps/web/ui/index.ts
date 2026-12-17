@@ -15,6 +15,7 @@ export {
   Badge,
   StatusBadge,
   type StatusBadgeProps,
+  type StatusBadgeSize,
   type StatusTone,
 } from "./badge.tsx";
 export {
@@ -158,6 +159,7 @@ export {
   clearToasts,
   dismissToast,
   getToastSnapshot,
+  shouldDismissToastOnEscape,
   showToast,
   toast,
   type ToastInput,

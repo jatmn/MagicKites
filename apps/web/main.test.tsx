@@ -1343,7 +1343,9 @@ test("header and nav alert badges count only open unacknowledged non-info alerts
     () =>
       sentMutations.length === 1 &&
       harness.html("command-strip").includes("0 alerts") &&
-      !harness.html("dashboard-navigation").includes("nav-badge"),
+      !harness
+        .html("dashboard-navigation")
+        .includes('data-slot="status-badge"'),
   );
   expect(harness.html("alerts")).toContain(
     'Open <span class="pill-count">0</span>',

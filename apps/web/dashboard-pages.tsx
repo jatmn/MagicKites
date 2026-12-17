@@ -66,8 +66,8 @@ function NavAlertsBadge() {
   return (
     <StatusBadge
       tone={critical > 0 ? "critical" : "attention"}
+      size="compact"
       dot={false}
-      className="nav-badge ml-auto px-1.5 py-0.5 tabular-nums"
       aria-label={`${open} open ${open === 1 ? "alert" : "alerts"}`}
     >
       {open}
@@ -85,7 +85,6 @@ export function DashboardNav({
   manageUsers,
 }: {
   route: DashboardRoute;
-  canCreate?: boolean;
   canSeeUsage: boolean;
   manageUsers?: boolean;
 }) {

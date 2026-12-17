@@ -49,7 +49,13 @@ export function showToast(input: ToastInput): string {
     description: input.description,
     durationMs: input.durationMs,
   };
-  toastQueue = [...toastQueue.slice(-(maxVisibleToasts - 1)), item];
+  let retained = [...toastQueue];
+  while (retained.length >= maxVisibleToasts) {
+    // Evict the oldest non-critical toast first so active critical errors stay visible.
+    const evictIndex = retained.findIndex((entry) => entry.tone !== "critical");
+    retained.splice(evictIndex >= 0 ? evictIndex : 0, 1);
+  }
+  toastQueue = [...retained, item];
   notifyToastListeners();
   return id;
 }
@@ -148,6 +154,21 @@ function ToastCard({
   );
 }
 
+const openDialogSelector =
+  'dialog[open], [role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]';
+
+export function shouldDismissToastOnEscape(
+  event: Pick<KeyboardEvent, "key" | "defaultPrevented">,
+  doc: Pick<Document, "querySelector"> | undefined = typeof document !==
+  "undefined"
+    ? document
+    : undefined,
+): boolean {
+  if (event.key !== "Escape" || event.defaultPrevented) return false;
+  if (doc?.querySelector(openDialogSelector)) return false;
+  return true;
+}
+
 /**
  * Shared viewport-edge overlay notification region mounted once in
  * DashboardShell so save and action errors remain visible regardless of scroll
@@ -173,7 +194,7 @@ export function Toaster({
   useEffect(() => {
     if (active.length === 0 || typeof document === "undefined") return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (!shouldDismissToastOnEscape(event, document)) return;
       const latest = active[active.length - 1];
       if (latest) onDismiss(latest.id);
     };

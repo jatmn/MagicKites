@@ -178,12 +178,7 @@ describe("dashboard navigation routes and redirects (#268)", () => {
     ]);
 
     const html = renderToStaticMarkup(
-      <DashboardNav
-        route={{ section: "setup" }}
-        canCreate
-        canSeeUsage
-        manageUsers
-      />,
+      <DashboardNav route={{ section: "setup" }} canSeeUsage manageUsers />,
     );
 
     for (const label of [

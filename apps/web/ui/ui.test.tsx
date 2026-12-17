@@ -88,6 +88,7 @@ import {
   clearToasts,
   dismissToast,
   getToastSnapshot,
+  shouldDismissToastOnEscape,
   toast,
 } from "./index.ts";
 
@@ -187,7 +188,7 @@ describe("apps/web/ui shared layer", () => {
             {tone}
           </StatusBadge>
         ))}
-        <Badge tone="attention" stale>
+        <Badge tone="attention" size="compact" stale>
           Stale
         </Badge>
       </div>,
@@ -196,6 +197,7 @@ describe("apps/web/ui shared layer", () => {
     for (const tone of tones) {
       expect(html).toContain(`data-tone="${tone}"`);
     }
+    expect(html).toContain('data-size="compact"');
     expect(html).toContain("border-current bg-transparent");
   });
 
@@ -566,6 +568,43 @@ describe("apps/web/ui shared layer", () => {
       toast.info(`Message ${i}`);
     }
     expect(getToastSnapshot()).toHaveLength(5);
+
+    // Critical save errors are retained when later info toasts arrive.
+    clearToasts();
+    const errorId = toast.error("Save failed", "Conflict on pool revision.");
+    for (let i = 0; i < 6; i += 1) {
+      toast.info(`Background notice ${i}`);
+    }
+    expect(getToastSnapshot()).toHaveLength(5);
+    expect(getToastSnapshot().some((item) => item.id === errorId)).toBe(true);
+
+    // Escape dismisses a toast only when unhandled and no dialog is open.
+    const noDialogDoc = { querySelector: () => null };
+    const openDialogDoc = { querySelector: () => ({}) as Element };
+    expect(
+      shouldDismissToastOnEscape(
+        { key: "Escape", defaultPrevented: false },
+        noDialogDoc,
+      ),
+    ).toBe(true);
+    expect(
+      shouldDismissToastOnEscape(
+        { key: "Escape", defaultPrevented: true },
+        noDialogDoc,
+      ),
+    ).toBe(false);
+    expect(
+      shouldDismissToastOnEscape(
+        { key: "Escape", defaultPrevented: false },
+        openDialogDoc,
+      ),
+    ).toBe(false);
+    expect(
+      shouldDismissToastOnEscape(
+        { key: "Enter", defaultPrevented: false },
+        noDialogDoc,
+      ),
+    ).toBe(false);
 
     clearToasts();
     expect(getToastSnapshot()).toHaveLength(0);
