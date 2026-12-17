@@ -23,10 +23,10 @@ fi
 
 for target in "${targets[@]}"; do
     case "$target" in
-        runner|builder-runner|github-actions-runner) ;;
+        runner|github-actions-runner) ;;
         *)
             printf 'Unknown runner image target: %s\n' "$target" >&2
-            printf 'Usage: %s [runner|builder-runner|github-actions-runner]...\n' "$0" >&2
+            printf 'Usage: %s [runner|github-actions-runner]...\n' "$0" >&2
             exit 2
             ;;
     esac
@@ -80,10 +80,6 @@ if [[ -n "${VERIFY_BUILDX_CACHE_DIR:-}" ]] && docker buildx inspect default > /d
 fi
 
 for target in "${targets[@]}"; do
-    if [[ "$target" == builder-runner ]]; then
-        bash runner/smoke-builder.sh
-        continue
-    fi
     image="bk-bunny-${target}:smoke-${run_id}"
     if docker image inspect "$image" > /dev/null 2>&1; then
         printf 'Smoke image tag already exists (%s).\n' "$image" >&2

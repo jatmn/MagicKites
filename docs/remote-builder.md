@@ -2,18 +2,15 @@
 
 **Bunny Magic Containers runners have no local Docker daemon.** You cannot run a local `dockerd`, Docker-in-Docker, Docker Compose, or Testcontainers inside a Bunny runner container.
 
-For container image builds on Bunny runners:
-
-- **Images with no `RUN` steps** (for example packaging a statically compiled binary or prebuilt assets into a distroless or `scratch` base image) can build natively on the runner and push directly with [`crane`](https://github.com/google/go-containerregistry/tree/main/cmd/crane) or `ko`—no Docker daemon or remote builder required.
-- **Images with `RUN` steps** (multi-stage Dockerfiles, package installs, or OCI builds) should point to a **remote BuildKit builder** configured on the pool in MagicKites until native container-build support lands in [Issue #164](https://github.com/jatmn/MagicKites/issues/164).
+For Docker image builds, use the Docker CLI and Buildx plugin included in the [shared runner image](runner-image.md). Buildx sends the build context to a remote BuildKit host, which builds the image and pushes it to your registry when you specify `--push`.
 
 ## Configure a remote builder in MagicKites
 
-Configure optional remote builder settings per pool in the dashboard in the **Advanced** section of **Create pool** or **Runner setup** (while the pool has no running runners), or through `POST /v1/pools` and `PUT /v1/pools/:id/configuration`.
+Once the pool has no active runners, open **Runner setup → Advanced** and set the BuildKit builder endpoint (`BUILDKIT_HOST`) and credentials. You can also configure the builder under **Create pool → Advanced** or through `POST /v1/pools` and `PUT /v1/pools/:id/configuration`.
 
 ### Endpoints (`BUILDKIT_HOST` and `DOCKER_HOST`)
 
-- **`BUILDKIT_HOST`** (recommended for `docker buildx --driver remote` and `buildctl`): accepts `tcp://host:port`, `tls://host:port`, or `ssh://[user@]host[:port]`. Use `tcp://host:port` (with mTLS `--driver-opt cacert/cert/key`) for `docker buildx create --driver remote`, or `tls://host:port` / `ssh://[user@]host[:port]` depending on your client.
+- **`BUILDKIT_HOST`** (recommended for `docker buildx create --driver remote` and `buildctl`): accepts `tcp://host:port`, `tls://host:port`, or `ssh://[user@]host[:port]`. Use `tcp://host:port` (with mTLS `--driver-opt cacert/cert/key`) for `docker buildx create --driver remote`, or `tls://host:port` / `ssh://[user@]host[:port]` depending on your client.
 - **`DOCKER_HOST`** (optional, for remote Docker daemon endpoints): accepts `tcp://host:port`, `tls://host:port`, or `ssh://[user@]host[:port]`.
 - Endpoints must not include whitespace, control characters, shell punctuation, or embedded credentials (URLs such as `tcp://user:pass@host:1234` are rejected with HTTP `400` `invalid-remote-builder`).
 
@@ -61,7 +58,7 @@ To remove the remote builder configuration from a pool, send `"remoteBuilder": n
 
 ## Example `docker buildx` pipeline step (`remote` driver)
 
-Bake the Docker CLI and Buildx plugin into your derived runner image (no local `dockerd` is needed), configure `BUILDKIT_HOST` (for example `tcp://builder.example.internal:1234`) and mTLS credentials on a trusted pool, and register the `remote` Buildx driver in your Buildkite step. Because decrypted pool credentials are present in the runner container environment, run image builds on a dedicated trusted queue.
+On a trusted pool configured with `BUILDKIT_HOST` and mTLS credentials, register the `remote` Buildx driver in your Buildkite step. Use a dedicated trusted queue because jobs can read the pool credentials.
 
 This example uses **registry layer caching** (`--cache-from` / `--cache-to`) so builds stay fast across ephemeral runners, and passes `GITHUB_TOKEN` via a **BuildKit secret mount** (`--secret id=github_token,env=GITHUB_TOKEN`) instead of a build arg so the secret never lands in image layers or history:
 
@@ -125,32 +122,19 @@ COPY --from=build /out/app /app
 ENTRYPOINT ["/app"]
 ```
 
-### No-`RUN` images with native build + `crane`
-
-When your build produces a standalone binary and only needs to append a layer onto a base image, you can skip remote BuildKit completely:
-
-```sh
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o dist/app ./cmd/app
-tar -cf dist/layer.tar -C dist app
-crane append \
-  -b gcr.io/distroless/static-debian12:nonroot \
-  -f dist/layer.tar \
-  -t "ghcr.io/acme/app:${BUILDKITE_COMMIT}"
-```
-
 ## Supported workload matrix
 
 Route Buildkite queues based on what Bunny Magic Containers supports today:
 
-| Capability / workload         | Bunny Magic Containers (MagicKites)                                                                                                      | Existing non-Bunny runners                                 |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| **OS & architecture**         | **Linux `x86_64` (`linux/amd64`)**                                                                                                       | **Windows**, **macOS**, **`arm64`**                        |
-| **Compute size**              | Up to **8 vCPU / 32 GiB RAM** per pod (1 vCPU / 4 GiB on trial accounts)                                                                 | **Larger sizes (> 8 vCPU or > 32 GiB RAM)**                |
-| **Accelerators**              | CPU only                                                                                                                                 | **GPU** workloads                                          |
-| **Local Docker daemon**       | **No local Docker daemon** (gVisor sandbox)                                                                                              | Local `dockerd`, Docker-in-Docker, Compose, Testcontainers |
-| **Container image builds**    | Supported via **remote BuildKit builder** (`BUILDKIT_HOST` / `docker buildx --driver remote`) or native build + `crane` (no `RUN` steps) | Local `docker build` / `docker buildx`                     |
-| **Database / cache services** | Static sidecars on `localhost` ([sidecar guide](quickstart.md#multi-container-sidecars-postgres-on-localhost-and-storage-guidance))      | Dynamic per-job Compose / Testcontainers                   |
-| **Temporary disk**            | Fixed **10 GiB** per container (+ 64 GiB RAM-backed `/tmp`, optional 1–100 GB persistent volumes at 10 MB/s)                             | Larger local NVMe / EBS scratch disks                      |
+| Capability / workload         | Bunny Magic Containers (MagicKites)                                                                                                 | Existing non-Bunny runners                                 |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| **OS & architecture**         | **Linux `x86_64` (`linux/amd64`)**                                                                                                  | **Windows**, **macOS**, **`arm64`**                        |
+| **Compute size**              | Up to **8 vCPU / 32 GiB RAM** per pod (1 vCPU / 4 GiB on trial accounts)                                                            | **Larger sizes (> 8 vCPU or > 32 GiB RAM)**                |
+| **Accelerators**              | CPU only                                                                                                                            | **GPU** workloads                                          |
+| **Local Docker daemon**       | **No local Docker daemon** (gVisor sandbox)                                                                                         | Local `dockerd`, Docker-in-Docker, Compose, Testcontainers |
+| **Container image builds**    | **Remote BuildKit builder** (`BUILDKIT_HOST` and the Buildx `remote` driver)                                                        | Local `docker build` / `docker buildx`                     |
+| **Database / cache services** | Static sidecars on `localhost` ([sidecar guide](quickstart.md#multi-container-sidecars-postgres-on-localhost-and-storage-guidance)) | Dynamic per-job Compose / Testcontainers                   |
+| **Temporary disk**            | Fixed **10 GiB** per container (+ 64 GiB RAM-backed `/tmp`, optional 1–100 GB persistent volumes at 10 MB/s)                        | Larger local NVMe / EBS scratch disks                      |
 
 Keep **Windows**, **macOS**, **`arm64`**, **GPU**, **> 8 vCPU / > 32 GiB**, and local Docker/Testcontainers jobs on your existing non-Bunny queues.
 

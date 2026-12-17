@@ -5,7 +5,7 @@ Follow these rules for every change in this repository. For any dashboard change
 ## Repository basics
 
 - **Layout:** `apps/web` (dashboard UI), `apps/manager/{auth,fleet,server}` (manager API, server, image), `packages/control/{activity,budget,drain,engine,loop,routing,schedule,store}` (control plane), `packages/metrics`, `packages/providers`, `runner/` (runner image and scripts), `tools/` (release and preflight CLI), `scripts/` (lint and verification), `tests/`, and `docs/`.
-- **Build and test:** Use Bun `1.4.4`. Run `bun run lint` at the repo root, `bun run check` and `bun test` in affected packages, `bun run build` in `apps/web` for dashboard changes, or `bash scripts/verify.sh packages` for all packages. Image and integration checks run via `bash scripts/verify.sh {runner|runner-image|builder|manager|control-store}`.
+- **Build and test:** Use Bun `1.4.4`. Run `bun run lint` at the repo root, `bun run check` and `bun test` in affected packages, `bun run build` in `apps/web` for dashboard changes, or `bash scripts/verify.sh packages` for all packages. Image and integration checks run via `bash scripts/verify.sh {runner|runner-image|manager|control-store}`.
 - **Titles:** Use conventional-commit titles in plain language (for example `feat(web): ...`, `fix(control): ...`, `docs(agents): ...`, `ci: ...`).
 
 ## Checks before pushing

@@ -74,14 +74,6 @@ test("runner/versions.env pins every base digest, toolchain version, and SHA256 
     "RUFF_VERSION",
     "RUFF_SHA256",
     "CONAN_VERSION",
-    "BUILDKIT_VERSION",
-    "BUILDKIT_SHA256",
-    "ROOTLESSKIT_VERSION",
-    "ROOTLESSKIT_SHA256",
-    "DOCKER_CLI_VERSION",
-    "DOCKER_CLI_SHA256",
-    "DOCKER_BUILDX_VERSION",
-    "DOCKER_BUILDX_SHA256",
     "GITHUB_ACTIONS_RUNNER_VERSION",
     "GITHUB_ACTIONS_RUNNER_SHA256",
     "GH_VERSION",
@@ -118,11 +110,10 @@ test("runner/Dockerfile builds one shared image and keeps every target non-root"
   expect(stages.map((s) => s.name)).toEqual([
     "project",
     "base",
-    "builder-runner",
     "github-actions-runner",
     "runner",
   ]);
-  for (const target of ["builder-runner", "github-actions-runner", "runner"]) {
+  for (const target of ["github-actions-runner", "runner"]) {
     expect(
       byName.get(target)?.from,
       `${target} builds on the shared image`,
@@ -180,7 +171,7 @@ test("runner/Dockerfile builds one shared image and keeps every target non-root"
   );
 
   // The GitHub Actions image and the default target end as non-root buildkite-agent
-  // and keep the base ENTRYPOINT. The in-pod builder starts as root by design.
+  // and keep the base ENTRYPOINT.
   for (const stageName of ["github-actions-runner", "runner"]) {
     const lines = byName.get(stageName)?.lines ?? [];
     const userLines = lines.filter((l) => /^USER\s+/i.test(l));
@@ -257,10 +248,6 @@ test("docs/runner-image.md reflects every pinned version from runner/versions.en
     "RUFF_VERSION",
     "GO_VERSION",
     "CONAN_VERSION",
-    "BUILDKIT_VERSION",
-    "ROOTLESSKIT_VERSION",
-    "DOCKER_CLI_VERSION",
-    "DOCKER_BUILDX_VERSION",
     "GITHUB_ACTIONS_RUNNER_VERSION",
     "GH_VERSION",
   ];
