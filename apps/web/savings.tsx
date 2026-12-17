@@ -190,7 +190,7 @@ function leaderboardColumns({
           items={[
             { label: "Region", value: r.region },
             {
-              label: "Idle share",
+              label: "Measured idle cost as % of spend",
               value: r.idlePercent === null ? "—" : r.idlePercent + "%",
             },
             { label: "Passed jobs", value: r.passedJobs ?? "—" },

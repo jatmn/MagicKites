@@ -167,7 +167,9 @@ from the prior week’s estimate and reflects changes in workload and prices,
 including saved custom prices. A negative value means spend rose.
 Both periods need complete price coverage.
 Cost per success pairs jobs with priced intervals. Idle cost includes paused
-time. The slider estimates savings from reducing observed idle cost and updates
+time. Efficiency shows measured idle cost as a share of total spend, including
+spend in intervals without activity data. The slider estimates savings from
+reducing observed idle cost and updates
 the opportunity for each pool. Eligible pools offer **Scale to zero after 2 min idle**.
 Under **Monthly projection**, add your hosting cost to
 estimate the combined monthly cost. Provider figures stay separate.

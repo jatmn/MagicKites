@@ -301,6 +301,7 @@ test("PoolEfficiencyLeaderboard renders plain-language scale-to-zero action only
   expect(html).toMatch(/Passed jobs<\/dt><dd[^>]*>4</);
   expect(html).toMatch(/Failed jobs<\/dt><dd[^>]*>1</);
   expect(html).toContain("Settings");
+  expect(html).toContain("Measured idle cost as % of spend");
 
   // Only the eligible idle-waste row renders the Scale to zero after 2 min idle button + timeout hint.
   expect(html.match(/Scale to zero after 2 min idle/g)?.length).toBe(1);
