@@ -117,7 +117,7 @@ jobs:
       github.run_attempt == 1 &&
       github.event.comment.user.id == github.event.repository.owner.id &&
       github.event.comment.body == '@pullfrog review'
-    runs-on: [self-hosted, linux, x64, magickites-light]
+    runs-on: [self-hosted, linux, x64, magickites]
     timeout-minutes: 65
     permissions:
       contents: read

@@ -210,7 +210,7 @@ workflow token permissions and keep secrets out of runner settings and logs.
 Pin the `github-actions-runner` image; it has the GitHub CLI and installs Node 24 on first use. Follow the
 [Pullfrog setup and example workflow](github-actions-mode.md#pullfrog-on-a-managed-github-pool)
 on the default branch. Replace the personal repository placeholder and
-match the light pool labels. The owner can comment `@pullfrog review` on a PR. Consider a
+match the default `magickites` label set. The owner can comment `@pullfrog review` on a PR. Consider a
 dedicated label and pool if the 65-minute job timeout could delay short jobs.
 
 ## Operate and recover
