@@ -491,7 +491,16 @@ test("Pools shows a first-load Buildkite failure once above all affected pools",
     if (url === "/v1/jobs" && readable)
       return Response.json({
         access: healthyFleet.access,
-        pools: [{ poolId: "pool-a", queueDepth: 4, oldestWaitSeconds: 420 }],
+        pools: [
+          {
+            poolId: "pool-a",
+            poolName: "Linux AMD64",
+            queueDepth: 4,
+            oldestWaitSeconds: 420,
+            oldestWaitAlertThresholdSeconds: 300,
+            currentJobs: [],
+          },
+        ],
         running: [],
         waiting: [],
         recentFailed: [],
@@ -531,10 +540,133 @@ test("Pools shows a first-load Buildkite failure once above all affected pools",
   refresh();
   await waitFor(() => directory().includes("oldest 7 min"));
   expect(directory()).not.toContain("GraphQL");
+  const detail = () => harness.html("pools-panel");
+  harness.navigate("#/pools/pool-b/jobs");
+  expect(detail()).toContain("No job data for this queue.");
+  expect(detail()).not.toContain("Start runner");
+  harness.navigate("#/pools/pool-a/jobs");
+  await waitFor(() => detail().includes("Start runner"));
+  expect(detail()).not.toContain('id="jobs-filter"');
+  expect(detail()).toContain('href="#/jobs/failed?pool=pool-a"');
+  expect(detail()).toContain('href="#/jobs/history?pool=pool-a"');
   readable = false;
   refresh();
+  await waitFor(() => detail().includes("GraphQL"));
+  expect(detail().match(/GraphQL/g)).toHaveLength(1);
+  expect(detail()).not.toContain("Start runner");
+  expect(detail()).toContain('href="#/jobs?pool=pool-a"');
+  harness.navigate("#/pools/pool-a");
+  expect(detail().match(/GraphQL/g)).toHaveLength(1);
+  expect(detail()).not.toContain("Oldest 7 min");
+  harness.navigate("#/pools");
   await waitFor(() => directory().includes("GraphQL"));
   expect(directory()).not.toContain("oldest 7 min");
+});
+
+test("pool pages expose only the selected content and enforce pool-specific grants on direct links", async () => {
+  const harness = createDashboardHarness("#/pools/pool-a");
+  const first = healthyFleet.pools[0];
+  if (!first) throw new Error("Missing pool fixture");
+  const second = {
+    ...first,
+    id: "pool-b",
+    name: "Other pool",
+    runners: [],
+  };
+  harness.setFetch((url) => {
+    if (url === "/v1/session")
+      return Response.json({
+        ...adminSession,
+        capabilities: {
+          ...adminSession.capabilities,
+          pool: ["view-policy", "set-runner-name-pattern"],
+        },
+        scopes: {
+          "view-policy": ["pool-a"],
+          "set-runner-name-pattern": ["pool-b"],
+        },
+      });
+    if (url === "/v1/fleet")
+      return Response.json({
+        ...healthyFleet,
+        pools: [...healthyFleet.pools, second],
+      });
+    if (url === "/v1/alerts") return Response.json({ alerts: [] });
+    return new Response(null, { status: 404 });
+  });
+  const dashboard = startDashboard({
+    createContainerRoot: harness.createContainerRoot,
+  });
+  cleanup.push(() => dashboard.stop());
+  const html = () => harness.html("pools-panel");
+  await waitFor(() => html().includes("ci-linux"));
+  expect(html().match(/data-slot="stat-card"/g)).toHaveLength(6);
+  expect(html()).toContain('href="#/pools/pool-a/settings/scaling"');
+  expect(html()).not.toContain('href="#/pools/pool-a/runner-setup"');
+  expect(harness.html("runner-table")).toBe("");
+  harness.navigate("#/pools/pool-a/runners");
+  expect(html()).not.toContain('data-slot="stat-card"');
+  expect(html()).toContain('href="#/runners/runner-1"');
+  harness.navigate("#/pools/pool-a/settings/scaling");
+  const heading = harness.elements.get("dashboard-page-heading");
+  if (!heading) throw new Error("Missing dashboard heading");
+  const before = heading.focusCalls;
+  harness.navigate("#/pools/pool-a/settings/schedule");
+  expect(heading.focusCalls).toBe(before);
+  harness.navigate("#/pools/pool-b/settings/schedule");
+  expect(heading.focusCalls).toBeGreaterThan(before);
+  harness.navigate("#/pools/pool-a/runner-setup");
+  expect(html()).toContain("Ask a pool administrator for access");
+  harness.navigate("#/pools/pool-b/settings/scaling");
+  expect(html()).toContain("Ask a pool administrator for access");
+  expect(html()).toContain('href="#/pools/pool-b/runner-setup"');
+  expect(html()).not.toContain("ci-01");
+  harness.navigate("#/pools/missing/settings/scaling");
+  expect(html()).toBe("");
+  expect(harness.html("dashboard-page-intro")).toContain(
+    "This account can’t access this pool.",
+  );
+  expect(harness.html("dashboard-page-intro")).toContain('href="#/pools"');
+});
+
+test("the Settings header follows pool power from on through draining to off without leaving the route", async () => {
+  const route = "#/pools/pool-a/settings/capacity";
+  const harness = createDashboardHarness(route);
+  let power = { off: false, remaining: 0 };
+  harness.setFetch((url) => {
+    if (url === "/v1/session") return Response.json(adminSession);
+    if (url === "/v1/fleet")
+      return Response.json({
+        ...healthyFleet,
+        pools: healthyFleet.pools.map((pool) => ({ ...pool, power })),
+      });
+    if (url === "/v1/alerts") return Response.json({ alerts: [] });
+    return new Response(null, { status: 404 });
+  });
+  const dashboard = startDashboard({
+    createContainerRoot: harness.createContainerRoot,
+  });
+  cleanup.push(() => dashboard.stop());
+  const html = () => harness.html("pools-panel");
+  const refresh = () => {
+    for (const listener of harness.elements
+      .get("refresh")
+      ?.listeners.get("click") ?? [])
+      listener(new Event("click"));
+  };
+  await waitFor(() => html().includes('aria-checked="true"'));
+  expect(html()).toContain("</span>Busy</span>");
+  power = { off: true, remaining: 1 };
+  refresh();
+  await waitFor(() => html().includes("Shutting down 1 runner"));
+  expect(html()).toContain("</span>Shutting down</span>");
+  expect(html()).toContain('aria-checked="false"');
+  power = { off: true, remaining: 0 };
+  refresh();
+  await waitFor(() => html().includes("</span>Off</span>"));
+  expect(html()).not.toContain("Shutting down");
+  expect(html().match(/role="switch"/g)).toHaveLength(1);
+  expect(window.location.hash).toBe(route);
 });
 
 test("a capped pool links to its own runner limit alongside app, region and pod headroom", async () => {
@@ -600,7 +732,9 @@ test("a capped pool links to its own runner limit alongside app, region and pod 
   });
   cleanup.push(() => dashboard.stop());
   await waitFor(() => harness.html("pools-panel").includes("View limit"));
-  const link = harness.html("pools-panel").match(/href="([^"]+)">View limit/)!;
+  const link = harness
+    .html("pools-panel")
+    .match(/href="([^"]+)"[^>]*>View limit/)!;
   expect(link[1]).toBe("#/settings/limits?pool=pool-a");
   harness.navigate(link[1]!);
   const html = harness.html("dashboard-page-intro");

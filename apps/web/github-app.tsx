@@ -4,8 +4,10 @@ import { useEffect, useState } from "react";
 import { fetchJson, fetchResponse, queries } from "./queries.ts";
 import { send, type EditorSession } from "./settings.ts";
 import {
+  Alert,
   Checkbox,
   DataTable,
+  InfoTip,
   EmptyState,
   Label,
   TechnicalDetails,
@@ -193,21 +195,14 @@ function RoutingFields({
           rows={3}
           defaultValue={route.labelSets.map((set) => set.join(", ")).join("\n")}
         />
-        <span>
-          One set per line, with commas between labels. Match the workflow’s
-          labels exactly, ignoring case, order, priority and per-job FIFO
-          labels.
-        </span>
+        <InfoTip text="Enter comma-separated workflow labels, one set per line, matching exactly except for case, order, priority and per-job FIFO labels." />
       </label>
       <label className="field">
         Fork policy
         <select name="forkPolicy" defaultValue={route.forkPolicy ?? ""}>
           <PolicyOptions inherit="Repository defaults" />
         </select>
-        <span>
-          Repository overrides take precedence. Review jobs from forks or
-          non-contributors on Jobs when approval is required.
-        </span>
+        <InfoTip text="Repository overrides take precedence, and jobs from forks or non-contributors may require approval in Jobs." />
       </label>
       <label className="field">
         Pool order
@@ -219,10 +214,7 @@ function RoutingFields({
           required
           defaultValue={route.position}
         />
-        <span>
-          For equally specific sets, lower numbers come first. Equal numbers use
-          pool ID order.
-        </span>
+        <InfoTip text="For equally specific sets, lower numbers come first, with ties sorted by pool ID." />
       </label>
       <label className="choice">
         <input
@@ -231,10 +223,7 @@ function RoutingFields({
           defaultChecked={route.strictFifo}
         />{" "}
         Strict FIFO
-        <small>
-          Strict mode requires a unique magickites-job-* label on every job.
-          Best-effort pools hold jobs with that label.
-        </small>
+        <InfoTip text="Best-effort pools hold jobs with a magickites-job-* label, while strict pools require a unique one on every job." />
       </label>
       <fieldset className="choice">
         <legend>Queue priority</legend>
@@ -246,10 +235,7 @@ function RoutingFields({
           />{" "}
           Enable priority
         </label>
-        <small>
-          Use magickites-priority-high or magickites-priority-low in workflows,
-          or move jobs on the Jobs page. Leave off for first in, first out.
-        </small>
+        <InfoTip text="Enable magickites-priority-high, magickites-priority-low and manual reordering in Jobs, or leave off for first in, first out." />
         <label>
           <input
             name="honorBuildkitePriority"
@@ -270,13 +256,11 @@ function RoutingFields({
           />
         </label>
       </fieldset>
-      <p className="muted">
-        A queued pull_request job can block matching runners in the same
-        repository until it leaves the GitHub queue. Use separate labels for
-        pull requests or cancel the held pull request workflow in GitHub.
-      </p>
       <fieldset className="choice">
-        <legend>Allowed repositories</legend>
+        <legend>
+          Allowed repositories{" "}
+          <InfoTip text="Use separate labels or cancel held pull_request workflows in GitHub to prevent queued jobs blocking matching runners in the same repository." />
+        </legend>
         <label>
           <input
             type="checkbox"
@@ -306,7 +290,7 @@ function RoutingFields({
             </label>
           ))}
         {!all && !selection.length && (
-          <small>Choose at least one repository.</small>
+          <Alert tone="attention">Choose at least one repository.</Alert>
         )}
       </fieldset>
       {busy !== undefined && (
@@ -502,6 +486,7 @@ export default function GitHubApp({
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [poolId, setPoolId] = useState("");
+  const [routeReload, setRouteReload] = useState(0);
   const route =
     data?.routes.find((row) => row.poolId === (onlyPool ?? poolId)) ??
     (onlyPool ? undefined : data?.routes[0]);
@@ -523,6 +508,9 @@ export default function GitHubApp({
         return false;
       }
       setData(result);
+      // A pool revision can change without a new GitHub App revision.
+      if (onlyPool && !change && !signal)
+        setRouteReload((version) => version + 1);
       if (change) setMessage("GitHub App settings updated.");
       return true;
     } catch {
@@ -543,7 +531,7 @@ export default function GitHubApp({
 
   const editor = route && data && (
     <RouteEditor
-      key={JSON.stringify([route.poolId, data.revision])}
+      key={JSON.stringify([route.poolId, data.revision, routeReload])}
       route={route}
       repositories={data.repositories}
       busy={busy}
@@ -563,18 +551,24 @@ export default function GitHubApp({
       <Button disabled={busy} onClick={() => void update()}>
         Reload settings
       </Button>
-      <p role="status">{busy ? "Loading GitHub App settings…" : message}</p>
+      {onlyPool ? (
+        (busy || message) && (
+          <Alert>{busy ? "Loading GitHub App settings…" : message}</Alert>
+        )
+      ) : (
+        <p role="status">{busy ? "Loading GitHub App settings…" : message}</p>
+      )}
     </div>
   );
   if (onlyPool)
     return (
       <div data-busy={busy || undefined}>
-        <p>
-          Change the routing backend in Runner setup. Allow all can expose
-          self-hosted runners to untrusted code.
-        </p>
+        <Alert tone="attention">
+          Allow all can expose self-hosted runners to untrusted code.{" "}
+          <InfoTip text="Change the routing backend in Runner setup." />
+        </Alert>
         {data && !route && (
-          <p role="alert">This pool no longer has a GitHub route.</p>
+          <Alert tone="critical">This pool no longer has a GitHub route.</Alert>
         )}
         {editor}
         {controls}

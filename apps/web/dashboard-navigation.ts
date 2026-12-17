@@ -353,7 +353,7 @@ export function parseDashboardRoute(fragment: string): DashboardRoute {
     /^#\/pools\/([^/]+)\/settings(?:\/([a-z-]+))?$/.exec(baseFragment);
   if (poolSettingsMatch) {
     const poolId = decodeEntityId(poolSettingsMatch[1]);
-    if (poolId && poolId !== "new") {
+    if (poolId && poolSettingsMatch[1] !== "new") {
       const settingsSection = poolSettingsMatch[2]
         ? poolSettingsSections.find(({ id }) => id === poolSettingsMatch[2])?.id
         : undefined;
@@ -373,14 +373,14 @@ export function parseDashboardRoute(fragment: string): DashboardRoute {
     const poolId = decodeEntityId(poolSubpageMatch[1]);
     const subpage = poolSubpageMatch[2] as
       "runners" | "jobs" | "runner-setup" | undefined;
-    if (poolId && poolId !== "new" && subpage) {
+    if (poolId && poolSubpageMatch[1] !== "new" && subpage) {
       return { section: "pools", poolId, subpage };
     }
   }
   const poolMatch = /^#\/pools\/([^/]+)$/.exec(baseFragment);
   if (poolMatch) {
     const poolId = decodeEntityId(poolMatch[1]);
-    if (poolId && poolId !== "new") {
+    if (poolId) {
       return period
         ? { section: "pools", poolId, period }
         : { section: "pools", poolId };
@@ -509,7 +509,9 @@ export function dashboardHref(route: DashboardRoute): string {
   }
   if (route.section === "pools") {
     if (route.poolId !== undefined) {
-      const encoded = encodeURIComponent(route.poolId);
+      // Keep the literal "new" segment for creation, even if a pool has that ID.
+      const encoded =
+        route.poolId === "new" ? "%6Eew" : encodeURIComponent(route.poolId);
       if (route.subpage === "settings") {
         return route.settingsSection
           ? `#/pools/${encoded}/settings/${route.settingsSection}`

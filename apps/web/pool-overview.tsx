@@ -1,24 +1,48 @@
 import { useQuery } from "@tanstack/react-query";
 import { lazy, memo, Suspense } from "react";
 import type { PoolAnalyticsOverview } from "../../packages/metrics/analytics.ts";
-import { formatDurationSeconds } from "./analytics-model.ts";
 import { dashboardHref, type FleetPeriod } from "./dashboard-navigation.ts";
 import {
+  bytes,
+  cores,
   count,
-  poolDetailCounts,
-  poolStateLabels,
+  describeProviderAuthIssue,
+  poolLimitEnforcement,
+  poolOverview,
   type Pool,
-  type PoolState,
 } from "./fleet-model.ts";
-import { formatWaitSeconds, type JobsResponse } from "./jobs-model.ts";
+import { describePolicyIssues } from "../../packages/control/activity/policy.ts";
+import {
+  describeInventoryFailure,
+  openActionableAlerts,
+  type AlertsPayload,
+} from "./activity-model.ts";
+import {
+  formatWaitSeconds,
+  type JobsResponse,
+  type PoolQueueSummaryView,
+} from "./jobs-model.ts";
 import { fetchJson, queries } from "./queries.ts";
+import {
+  Alert,
+  AttentionList,
+  type AttentionListItem,
+  Button,
+  Card,
+  CardTitle,
+  EmptyState,
+  InfoTip,
+  StatCard,
+  StatCardGrid,
+  UnavailableState,
+} from "./ui/index.ts";
 
 const AnalyticsChart = lazy(() =>
   import("./analytics-chart.tsx")
     .then(({ AnalyticsChart }) => ({ default: AnalyticsChart }))
     .catch(() => ({
       default: () => (
-        <p role="alert">Chart unavailable. Reload the page to retry.</p>
+        <UnavailableState message="Chart failed to load. Reload to retry." />
       ),
     })),
 );
@@ -34,51 +58,32 @@ const PoolActivity = memo(function PoolActivity({
   data?: PoolAnalyticsOverview | undefined;
   status: string;
 }) {
-  if (!data) return <p className="muted">{status}</p>;
-  const measured = data.current.filter((series) =>
-    series.points.some((point) => point.value !== null),
-  );
-  const runners = measured.some((series) => series.id !== "waiting");
-  const waiting = measured.some((series) => series.id === "waiting");
+  if (!data) return <Alert>{status}</Alert>;
+  if (
+    !data.events.length &&
+    !data.current.some((series) =>
+      series.points.some((point) => point.value !== null),
+    )
+  )
+    return <EmptyState message="No activity recorded. Try a longer period." />;
   return (
-    <>
-      {(runners || waiting || data.events.length > 0) && (
-        <Suspense fallback={<p>Loading activity chart…</p>}>
-          <AnalyticsChart
-            data={data}
-            label="Runner states and peak waiting jobs"
-            unit="count"
-            stacked
-            overlay="waiting"
-            fullRange
-          />
-        </Suspense>
-      )}
-      {!runners && <p>No complete runner observations in this period.</p>}
-      {waiting ? (
-        <p>
-          The line shows peak waiting jobs from completed jobs with recorded
-          queue times. It excludes jobs still waiting or running. Gaps mean no
-          recorded waits.
-        </p>
-      ) : (
-        <p>No completed jobs with recorded queue times for this period.</p>
-      )}
-      {data.events.length > 0 && (
-        <p>Triangles link to scaling actions in Activity.</p>
-      )}
-      {data.moreEvents && (
-        <p>
-          Only the newest activity markers are available. Choose a shorter
-          period to see earlier actions.
-        </p>
-      )}
-    </>
+    <Suspense fallback={<Alert>Loading activity chart…</Alert>}>
+      <AnalyticsChart
+        data={data}
+        label="Runner states and peak waiting jobs"
+        unit="count"
+        stacked
+        overlay="waiting"
+        fullRange
+      />
+    </Suspense>
   );
 });
 
-// The bar partitions managed runners, while a paused connection can still
-// be finishing a job. Never sum overlapping counts or include the total twice.
+const ratio = (value: number | null) =>
+  value === null ? undefined : `${Math.round(value * 100)}% of limit`;
+
+// Count each managed runner once, including paused agents finishing a job.
 export function runnerSegments(pool: Pool) {
   const segments = {
     busy: 0,
@@ -89,9 +94,7 @@ export function runnerSegments(pool: Pool) {
     unknown: 0,
   };
   for (const runner of pool.runners ?? []) {
-    if (runner.state === "creating" || runner.state === "starting")
-      segments.starting++;
-    else if (runner.state === "draining" || runner.state === "deleting")
+    if (runner.state === "draining" || runner.state === "deleting")
       segments.draining++;
     else {
       const connected = runner.pods.flatMap(({ agent }) =>
@@ -109,51 +112,166 @@ export function runnerSegments(pool: Pool) {
         )
       )
         segments.idle++;
+      else if (runner.state === "creating" || runner.state === "starting")
+        segments.starting++;
       else segments.unknown++;
     }
   }
   return segments;
 }
 
-function Metric({
-  label,
-  value,
-  reason,
-  href,
-  alert,
-  sources,
-}: {
-  label: string;
-  value?: string | null | undefined;
-  reason: string;
-  href: string;
-  alert?: string | undefined;
-  sources?: string | undefined;
-}) {
-  return (
-    <a
-      className="pool-tile"
-      href={href}
-      data-alert={alert ? "true" : undefined}
-    >
-      <span>{label}</span>
-      {value != null ? <strong>{value}</strong> : <small>{reason}</small>}
-      {sources && <small>{sources}</small>}
-      {alert && <small>{alert}</small>}
-    </a>
-  );
+function poolWarnings(
+  pool: Pool,
+  queue: PoolQueueSummaryView | undefined,
+  alerts: AlertsPayload | undefined,
+  canConfigure: boolean,
+  canViewPolicy: boolean,
+) {
+  const items: AttentionListItem[] = [];
+  const settings = canViewPolicy
+    ? dashboardHref({
+        section: "pools",
+        poolId: pool.id,
+        subpage: "settings",
+        settingsSection: "scaling",
+      })
+    : undefined;
+  const setup = canConfigure
+    ? dashboardHref({
+        section: "pools",
+        poolId: pool.id,
+        subpage: "runner-setup",
+      })
+    : undefined;
+  const jobs = dashboardHref({
+    section: "pools",
+    poolId: pool.id,
+    subpage: "jobs",
+  });
+  if (pool.podLimitsExceeded?.length)
+    items.push({
+      id: "resources",
+      severity: "critical",
+      label: "Saved limits exceed Bunny’s maximum",
+      detail: pool.podLimitsExceeded[0],
+      href: setup,
+    });
+  if (poolLimitEnforcement(pool)?.status === "not-enforced")
+    items.push({
+      id: "enforcement",
+      severity: "critical",
+      label: "Limits not enforced",
+      href: setup,
+    });
+  if (pool.control?.inventoryFailure)
+    items.push({
+      id: "inventory",
+      severity: "critical",
+      label: describeInventoryFailure(pool.control.inventoryFailure),
+    });
+  else if (!pool.runners || pool.status !== "observed")
+    items.push({
+      id: "read",
+      severity: "attention",
+      label: "Couldn’t check runners. Refresh to retry.",
+    });
+  if (pool.observationStale)
+    items.push({
+      id: "stale",
+      severity: "attention",
+      label: "Runner data is stale. Refresh to retry.",
+    });
+  for (const issue of pool.providerAuthErrors ?? [])
+    items.push({
+      id: issue.provider,
+      severity: "critical",
+      label: describeProviderAuthIssue(issue),
+      href: "#/activity",
+    });
+  if (pool.control?.policyNotice) {
+    const issues = pool.control.policyNotice.issues;
+    items.push({
+      id: "policy",
+      severity: "attention",
+      label: describePolicyIssues(issues),
+      href: issues.some((issue) => issue !== "missing-fleet-ceiling")
+        ? settings
+        : undefined,
+    });
+  }
+  if (pool.capped)
+    items.push({
+      id: "cap",
+      severity: "attention",
+      label: `Scaling requested ${count(pool.capped.requested)} runners, but the ${pool.limitingPolicy === "adminCeiling" ? "maximum runners" : "maximum runners right now"} is ${count(pool.capped.maximum)}`,
+      actions: canViewPolicy ? (
+        <Button variant="outline" asChild>
+          <a href={dashboardHref({ section: "settings", limitPool: pool.id })}>
+            View limit
+          </a>
+        </Button>
+      ) : undefined,
+    });
+  if (queue?.intakePaused)
+    items.push({
+      id: "paused",
+      severity: "attention",
+      label: "Job intake paused",
+      href: jobs,
+    });
+  if (queue?.waitThresholdExceeded)
+    items.push({
+      id: "delay",
+      severity: "attention",
+      label: `Queue wait exceeds ${formatWaitSeconds(queue.oldestWaitAlertThresholdSeconds)}`,
+      href: jobs,
+    });
+  if (queue?.awaitingApproval)
+    items.push({
+      id: "approvals",
+      severity: "attention",
+      label: `${count(queue.awaitingApproval)} awaiting approval`,
+      href: dashboardHref({
+        section: "jobs",
+        view: "approvals",
+        poolId: pool.id,
+      }),
+    });
+  if (alerts)
+    for (const alert of openActionableAlerts(alerts)) {
+      if (
+        alert.poolId !== pool.id ||
+        items.some((item) => item.label === alert.message)
+      )
+        continue;
+      items.push({
+        id: alert.key ?? alert.message,
+        severity: alert.severity === "critical" ? "critical" : "attention",
+        label: alert.message,
+        href: "#/activity",
+      });
+    }
+  return items;
 }
 
 export const PoolOverview = memo(function PoolOverview({
   pool,
   jobs,
   period,
-  onRunnerFilter,
+  alerts,
+  canViewPolicy = false,
+  canConfigure = false,
+  queueError,
+  queueSummary,
 }: {
   pool: Pool;
   jobs?: JobsResponse | undefined;
   period: FleetPeriod;
-  onRunnerFilter?: ((state: PoolState) => void) | undefined;
+  alerts?: AlertsPayload | undefined;
+  canViewPolicy?: boolean;
+  canConfigure?: boolean;
+  queueError?: string | undefined;
+  queueSummary?: PoolQueueSummaryView | undefined;
 }) {
   const path = poolOverviewPath(pool.id, period);
   const result = useQuery(
@@ -166,222 +284,139 @@ export const PoolOverview = memo(function PoolOverview({
     queries,
   );
   const data = result.isError ? undefined : result.data;
-  const status = result.isError
-    ? "Analytics unavailable"
-    : "Loading analytics…";
-  const summary = jobs?.pools.find((entry) => entry.poolId === pool.id);
+  const queue =
+    queueSummary ?? jobs?.pools.find((entry) => entry.poolId === pool.id);
+  const incomplete =
+    queue?.sharedQueueIncomplete ||
+    (jobs?.queueReadable === false && pool.routingBackend !== "github");
+  const live = incomplete ? undefined : queue;
   const shared = pool.routingBackend === "shared";
-  const github = pool.routingBackend === "github";
-  const queue = jobs?.queueReadable === false && !github ? undefined : summary;
-  const running =
-    jobs?.queueReadable === false && !github && !shared
-      ? pool.jobs?.runningNow
-      : queue?.runningCount;
   const waiting = jobs?.waiting.filter((job) => job.poolId === pool.id);
-  const starting = waiting?.filter(
-    (job) => job.waitingReason === "Starting a runner",
-  );
-  function sources(rows?: { source?: string }[]) {
-    if (!shared || !summary || !rows) return;
-    const actions = rows.filter((job) => job.source === "github").length;
-    return `Buildkite ${queue ? count(rows.length - actions) : "unavailable"} · GitHub ${count(actions)}`;
+  function breakdown(rows?: readonly { source?: string }[]) {
+    if (!shared || !queue || !rows) return undefined;
+    const github = rows.filter((row) => row.source === "github").length;
+    return incomplete
+      ? `GitHub ${count(github)}`
+      : `Buildkite ${count(rows.length - github)} · GitHub ${count(github)}`;
   }
-  const jobsHref = dashboardHref({ section: "jobs", poolId: pool.id });
-  const waitsHref = dashboardHref({
-    section: "history",
-    tab: "jobs",
+  const running =
+    live?.runningCount ??
+    (pool.routingBackend === "shared" || pool.routingBackend === "github"
+      ? undefined
+      : pool.jobs?.runningNow);
+  const jobsHref = dashboardHref({
+    section: "pools",
     poolId: pool.id,
-    period,
+    subpage: "jobs",
   });
-  const missingWait = data ? "No recorded waits" : status;
-  const counts = poolDetailCounts(pool);
-  const segments = runnerSegments(pool);
-  const segmentLabels = { ...poolStateLabels, unknown: "Status unavailable" };
+  const runnersHref = dashboardHref({
+    section: "pools",
+    poolId: pool.id,
+    subpage: "runners",
+  });
+  const analytics = (tab: "jobs" | "runners" | "resources") =>
+    dashboardHref({ section: "history", tab, poolId: pool.id, period });
+  const totals = pool.jobs?.period === period ? pool.jobs : undefined;
+  const stats = poolOverview(pool);
+  const states = runnerSegments(pool);
+  const problem =
+    queueError ||
+    (incomplete
+      ? "Buildkite disconnected. Check queue access."
+      : !queue && jobs
+        ? "No job data for this queue."
+        : undefined);
   return (
-    <div className="pool-overview">
-      <section>
-        <h3>
-          {pool.queueAgents
-            ? "Queue registrations and managed runners"
-            : "Managed runners by state"}
-        </h3>
-        {pool.queueAgents && (
-          <p>
-            Connected, busy, idle and paused count queue registrations,
-            including unmanaged agents. A busy agent can also be paused.
-            Starting and shutting down count managed runners.
-          </p>
-        )}
-        <div className="pool-tiles">
-          {(Object.keys(poolStateLabels) as PoolState[]).map((state) => {
-            const value = counts[state];
-            const lifecycle = state === "starting" || state === "draining";
-            return (
-              <button
-                type="button"
-                key={state}
-                className="pool-tile"
-                data-state={state}
-                onClick={() => onRunnerFilter?.(state)}
-                aria-controls="containers"
-              >
-                <span>{poolStateLabels[state]}</span>
-                {value != null ? (
-                  <strong>{count(value)}</strong>
-                ) : (
-                  <small>
-                    {pool.runners === null && (lifecycle || !pool.queueAgents)
-                      ? "Pool not reporting"
-                      : "Agent status unavailable"}
-                  </small>
-                )}
-              </button>
-            );
-          })}
+    <>
+      <StatCardGrid columns={6}>
+        <StatCard
+          wrapDetail
+          label="Runners"
+          value={pool.runners ? count(pool.runners.length) : "—"}
+          detail={
+            pool.runners && !states.unknown
+              ? `${count(states.busy)} busy · ${count(states.idle)} idle`
+              : undefined
+          }
+          href={runnersHref}
+          help="Each managed runner counts once, including those starting or stopping."
+        />
+        <StatCard
+          wrapDetail
+          label="Running jobs"
+          value={running == null ? "—" : count(running)}
+          detail={breakdown(queue?.currentJobs)}
+          href={jobsHref}
+        />
+        <StatCard
+          wrapDetail
+          label="Waiting"
+          value={live ? count(live.queueDepth) : "—"}
+          detail={
+            live?.queueDepth && live.oldestWaitSeconds != null
+              ? `Oldest ${formatWaitSeconds(live.oldestWaitSeconds)}`
+              : breakdown(waiting)
+          }
+          href={jobsHref}
+          help={breakdown(waiting) ?? "Jobs starting a runner are included."}
+        />
+        <StatCard
+          wrapDetail
+          label="Jobs in period"
+          value={totals?.jobsRun == null ? "—" : count(totals.jobsRun)}
+          href={analytics("jobs")}
+          detail={
+            totals?.passed != null && totals.failed != null
+              ? `${count(totals.passed)} passed, ${count(totals.failed)} failed${totals.canceled ? `, ${count(totals.canceled)} canceled` : ""}`
+              : undefined
+          }
+        />
+        <StatCard
+          wrapDetail
+          label="CPU"
+          value={stats.cpuCores === null ? "—" : cores(stats.cpuCores)}
+          detail={ratio(stats.cpuRatio)}
+          href={analytics("resources")}
+        />
+        <StatCard
+          wrapDetail
+          label="Memory"
+          value={stats.ramBytes === null ? "—" : bytes(stats.ramBytes)}
+          detail={ratio(stats.ramRatio)}
+          href={analytics("resources")}
+        />
+      </StatCardGrid>
+      {problem && (
+        <UnavailableState
+          message={problem}
+          actionLabel="Check jobs"
+          actionHref={jobsHref}
+        />
+      )}
+      <Card>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <CardTitle>
+            Pool activity{" "}
+            <InfoTip
+              text={`Bars average runner counts, the line shows peak waiting jobs from completed jobs and triangles open ${data?.moreEvents ? `the newest ${count(data.events.length)} ` : ""}scaling events.`}
+            />
+          </CardTitle>
+          <Button variant="outline" asChild>
+            <a href={analytics("runners")}>View Analytics</a>
+          </Button>
         </div>
-        {!!pool.runners?.length && (
-          <div
-            className="pool-stack"
-            role="img"
-            aria-label={`Managed runners. ${Object.entries(segments)
-              .filter(([, total]) => total)
-              .map(
-                ([key, total]) =>
-                  `${segmentLabels[key as keyof typeof segments]} ${total}`,
-              )
-              .join(", ")}`}
-          >
-            {Object.entries(segments).map(
-              ([key, total]) =>
-                total > 0 && (
-                  <span
-                    key={key}
-                    data-state={key}
-                    title={`${segmentLabels[key as keyof typeof segments]} · ${total}`}
-                    style={{ flexGrow: total }}
-                  />
-                ),
-            )}
-          </div>
-        )}
-        {!!pool.runners?.length && (
-          <p>
-            The bar counts each managed runner once.
-            {segments.unknown > 0 &&
-              ` Status unavailable for ${count(segments.unknown)}.`}
-          </p>
-        )}
-      </section>
-      <div className="pool-live">
-        <section>
-          <h3>Jobs now</h3>
-          <div className="pool-tiles">
-            <Metric
-              label="Running"
-              value={running != null ? count(running) : null}
-              reason="Jobs unavailable"
-              href={jobsHref}
-              sources={sources(summary?.currentJobs)}
-            />
-            <Metric
-              label="Waiting"
-              value={queue && count(queue.queueDepth)}
-              reason="Queue unavailable"
-              href={jobsHref}
-              sources={sources(waiting)}
-            />
-            <Metric
-              label="Starting"
-              value={queue && starting && count(starting.length)}
-              reason="Queue unavailable"
-              href={jobsHref}
-              sources={sources(starting)}
-            />
-            {(shared || github) && (
-              <Metric
-                label="Awaiting approval"
-                href={jobsHref}
-                reason="Approvals unavailable"
-                value={
-                  summary?.awaitingApproval != null
-                    ? count(summary.awaitingApproval)
-                    : null
-                }
-              />
-            )}
-          </div>
-          <p>
-            Starting jobs are included in waiting while a runner starts.
-            {summary?.intakePaused && " Intake paused."}
-          </p>
-        </section>
-        <section>
-          <h3>Queue wait</h3>
-          <div className="pool-tiles">
-            <Metric
-              label="Oldest now"
-              href={jobsHref}
-              value={
-                queue?.oldestWaitSeconds != null
-                  ? formatWaitSeconds(queue.oldestWaitSeconds)
-                  : null
-              }
-              reason={
-                !queue
-                  ? "Queue unavailable"
-                  : queue.queueDepth
-                    ? "Queue time unknown"
-                    : "No jobs waiting"
-              }
-              alert={
-                queue?.waitThresholdExceeded
-                  ? `Alert at ${formatWaitSeconds(queue.oldestWaitAlertThresholdSeconds)}`
-                  : undefined
-              }
-            />
-            <Metric
-              label="Median"
-              href={waitsHref}
-              reason={missingWait}
-              value={
-                data?.queueWaitP50Seconds != null
-                  ? formatDurationSeconds(data.queueWaitP50Seconds)
-                  : null
-              }
-            />
-            <Metric
-              label="95th percentile"
-              href={waitsHref}
-              reason={missingWait}
-              value={
-                data?.queueWaitP95Seconds != null
-                  ? formatDurationSeconds(data.queueWaitP95Seconds)
-                  : null
-              }
-            />
-          </div>
-          <p>
-            Median and 95th percentile cover completed jobs over the last{" "}
-            {period}.
-          </p>
-        </section>
-      </div>
-      <section>
-        <div className="pool-heading">
-          <h3>Pool activity · {period}</h3>
-          <a
-            href={dashboardHref({
-              section: "history",
-              tab: "runners",
-              poolId: pool.id,
-              period,
-            })}
-          >
-            View Analytics →
-          </a>
-        </div>
-        <PoolActivity data={data} status={status} />
-      </section>
-    </div>
+        <PoolActivity
+          data={data}
+          status={
+            result.isError
+              ? "Activity failed to load. Refresh to retry."
+              : "Loading activity…"
+          }
+        />
+      </Card>
+      <AttentionList
+        items={poolWarnings(pool, queue, alerts, canConfigure, canViewPolicy)}
+      />
+    </>
   );
 });

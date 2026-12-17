@@ -89,6 +89,7 @@ export function FormField({
       {children}
       {error && (
         <span
+          id={htmlFor ? `${htmlFor}-error` : undefined}
           role="alert"
           className="text-[length:var(--text-xs)] font-medium text-[var(--error)]"
         >

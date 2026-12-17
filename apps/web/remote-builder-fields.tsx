@@ -1,3 +1,4 @@
+import { Alert, FormField, InfoTip, Input } from "./ui/index.ts";
 import { useRef } from "react";
 import {
   ALLOWED_REMOTE_BUILDER_CREDENTIAL_KEYS,
@@ -6,7 +7,7 @@ import {
   type PoolRemoteBuilder,
 } from "../../packages/control/store/runner-resources.ts";
 import { remoteBuilderLabels } from "./dashboard-labels.ts";
-import { ActionButton, IconButton } from "./ui/icon-button.tsx";
+import { ActionButton } from "./ui/icon-button.tsx";
 
 export interface RemoteBuilderCredentialRow {
   id: number;
@@ -194,14 +195,17 @@ export function RemoteBuilderFields({
 
   return (
     <div className="grid gap-3">
-      <p className="muted field-hint">
-        {remoteBuilderLabels.noLocalDockerNote}
-      </p>
-
+      <strong>
+        Remote builder <InfoTip text={remoteBuilderLabels.noLocalDockerNote} />
+      </strong>
       <div className="form-grid">
-        <label className="field" htmlFor={`${idPrefix}-buildkit-host`}>
-          {remoteBuilderLabels.buildkitHostLabel}
-          <input
+        <FormField
+          label={remoteBuilderLabels.buildkitHostLabel}
+          htmlFor={`${idPrefix}-buildkit-host`}
+          error={buildkitError}
+          help={remoteBuilderLabels.buildkitHostHint}
+        >
+          <Input
             id={`${idPrefix}-buildkit-host`}
             name="remoteBuilderBuildkitHost"
             value={draft.buildkitHost}
@@ -209,24 +213,22 @@ export function RemoteBuilderFields({
             autoComplete="off"
             placeholder="tcp://buildkit.internal:1234"
             aria-invalid={buildkitError ? true : undefined}
-            aria-describedby={`${idPrefix}-buildkit-hint${buildkitError ? ` ${idPrefix}-buildkit-error` : ""}`}
+            aria-describedby={
+              buildkitError ? `${idPrefix}-buildkit-host-error` : undefined
+            }
             onChange={(event) =>
               onChange({ ...draft, buildkitHost: event.target.value })
             }
           />
-          <span className="muted field-hint" id={`${idPrefix}-buildkit-hint`}>
-            {remoteBuilderLabels.buildkitHostHint}
-          </span>
-          {buildkitError && (
-            <span className="field-error" id={`${idPrefix}-buildkit-error`}>
-              {buildkitError}
-            </span>
-          )}
-        </label>
+        </FormField>
 
-        <label className="field" htmlFor={`${idPrefix}-docker-host`}>
-          {remoteBuilderLabels.dockerHostLabel}
-          <input
+        <FormField
+          label={remoteBuilderLabels.dockerHostLabel}
+          htmlFor={`${idPrefix}-docker-host`}
+          error={dockerError}
+          help={remoteBuilderLabels.dockerHostHint}
+        >
+          <Input
             id={`${idPrefix}-docker-host`}
             name="remoteBuilderDockerHost"
             value={draft.dockerHost}
@@ -234,25 +236,22 @@ export function RemoteBuilderFields({
             autoComplete="off"
             placeholder="tcp://builder.internal:2376"
             aria-invalid={dockerError ? true : undefined}
-            aria-describedby={`${idPrefix}-docker-hint${dockerError ? ` ${idPrefix}-docker-error` : ""}`}
+            aria-describedby={
+              dockerError ? `${idPrefix}-docker-host-error` : undefined
+            }
             onChange={(event) =>
               onChange({ ...draft, dockerHost: event.target.value })
             }
           />
-          <span className="muted field-hint" id={`${idPrefix}-docker-hint`}>
-            {remoteBuilderLabels.dockerHostHint}
-          </span>
-          {dockerError && (
-            <span className="field-error" id={`${idPrefix}-docker-error`}>
-              {dockerError}
-            </span>
-          )}
-        </label>
+        </FormField>
       </div>
 
       <div className="grid gap-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <strong>{remoteBuilderLabels.credentialsHeading}</strong>
+          <strong>
+            {remoteBuilderLabels.credentialsHeading}{" "}
+            <InfoTip text={remoteBuilderLabels.credentialsHint} />
+          </strong>
           <div className="flex flex-wrap items-center gap-1.5">
             <ActionButton
               icon="plus"
@@ -264,40 +263,35 @@ export function RemoteBuilderFields({
               {remoteBuilderLabels.addCredential}
             </ActionButton>
             {hasAnyValue && (
-              <IconButton
+              <ActionButton
+                size="sm"
+                variant="destructive"
                 icon="delete"
-                size="card"
-                tone="danger"
                 disabled={disabled}
-                label={remoteBuilderLabels.clearBuilder}
-                tooltip={remoteBuilderLabels.clearBuilder}
+                aria-label={remoteBuilderLabels.clearBuilder}
                 onClick={() => onChange(emptyRemoteBuilderDraft())}
-              />
+              >
+                {remoteBuilderLabels.clearBuilder}
+              </ActionButton>
             )}
           </div>
         </div>
 
-        <p className="muted field-hint">
-          {remoteBuilderLabels.credentialsHint}
-        </p>
-
         {draft.keepCredentialKeys.length > 0 && (
           <div className="grid gap-1">
-            <span className="muted field-hint">
+            <span className="text-[var(--muted)]">
               {remoteBuilderLabels.savedCredentialsLabel}
             </span>
             <div className="flex flex-wrap gap-1">
               {draft.keepCredentialKeys.map((key) => (
                 <span key={key} className="badge">
                   <code>{key}</code>{" "}
-                  <IconButton
+                  <ActionButton
+                    size="sm"
+                    variant="ghost"
                     icon="close"
-                    size="row"
-                    tone="ghost"
-                    className="!h-5 !w-5"
                     disabled={disabled}
-                    label={`Remove ${key}`}
-                    tooltip={`Remove ${key}`}
+                    aria-label={`Remove ${key}`}
                     onClick={() =>
                       onChange({
                         ...draft,
@@ -306,7 +300,9 @@ export function RemoteBuilderFields({
                         ),
                       })
                     }
-                  />
+                  >
+                    Remove
+                  </ActionButton>
                 </span>
               ))}
             </div>
@@ -387,13 +383,12 @@ export function RemoteBuilderFields({
                 </label>
               </div>
               <div className="flex justify-end">
-                <IconButton
+                <ActionButton
+                  size="sm"
+                  variant="destructive"
                   icon="delete"
-                  size="row"
-                  tone="danger"
                   disabled={disabled}
-                  label={`Remove builder credential ${row.key || index + 1}`}
-                  tooltip="Remove builder credential"
+                  aria-label={`Remove builder credential ${row.key || index + 1}`}
                   onClick={() =>
                     onChange({
                       ...draft,
@@ -402,17 +397,15 @@ export function RemoteBuilderFields({
                       ),
                     })
                   }
-                />
+                >
+                  Remove builder credential
+                </ActionButton>
               </div>
             </div>
           );
         })}
 
-        {credentialsError && (
-          <p className="field-error" role="alert">
-            {credentialsError}
-          </p>
-        )}
+        {credentialsError && <Alert tone="critical">{credentialsError}</Alert>}
         {liveIssues.length > 0 && (
           <ul className="field-error" role="alert">
             {liveIssues.map((issue) => (

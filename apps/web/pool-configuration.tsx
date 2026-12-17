@@ -1,20 +1,33 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import type { AgentTokenPreflight } from "../../packages/providers/buildkite.ts";
 import {
   fleetLabels,
   remoteBuilderLabels,
   resourceFieldLabels,
 } from "./dashboard-labels.ts";
-import { DialogHeading, openDialog } from "./dialog-view.tsx";
+import {
+  Input,
+  Alert,
+  Checkbox,
+  PageHeader,
+  PageShell,
+  InfoTip,
+  Button,
+} from "./ui/index.ts";
 import { readJson } from "./queries.ts";
 import { send, poolCapabilities, type EditorSession } from "./settings.ts";
 import {
-  agentTokenPreflightHint,
   PoolTokenWarnings,
   preflightWarningDetails,
   type PoolTokenWarningDetail,
 } from "./pool-token-warnings.tsx";
-import { ActionButton, IconButton } from "./ui/icon-button.tsx";
+import { ActionButton } from "./ui/icon-button.tsx";
 import {
   maxRunnerSlot,
   validatePoolResources,
@@ -60,8 +73,6 @@ export interface Configuration {
   volumes?: PoolVolume[];
   remoteBuilder?: PoolRemoteBuilder;
 }
-
-const heading = "pool-configuration-heading";
 
 /** Saved extra services, volumes, a remote builder or limits for one runner open the Advanced section. */
 function hasAdvancedSettings(configuration: Configuration | undefined) {
@@ -457,7 +468,7 @@ export function RunnerConfiguration({
       setStatus(
         problem?.message ??
           (problem?.error === "revision-conflict"
-            ? "This pool changed while you were editing it. Reopen Runner setup before trying again."
+            ? "This pool changed while you were editing it. Reload setup before trying again."
             : problem?.error === "pool-not-empty" ||
                 problem?.error === "operation-active"
               ? "Wait for all runners to shut down and current actions to finish."
@@ -476,7 +487,7 @@ export function RunnerConfiguration({
     } catch {
       if (active())
         setStatus(
-          "MagicKites didn't respond. Reopen Runner setup to check whether it saved.",
+          "MagicKites didn't respond. Reload setup to check whether it saved.",
         );
     } finally {
       saving.current = false;
@@ -501,7 +512,7 @@ export function RunnerConfiguration({
     return (
       <label className="field">
         {label}
-        <input
+        <Input
           name={name}
           defaultValue={current?.[name] ?? ""}
           disabled={!allowed}
@@ -528,9 +539,10 @@ export function RunnerConfiguration({
   if (savedWarnings.length)
     return (
       <>
-        <DialogHeading id={heading} close={dismiss}>
-          {fleetLabels.runnerSetup} saved
-        </DialogHeading>
+        <Alert tone="good">{fleetLabels.runnerSetup} saved</Alert>
+        <Button variant="outline" onClick={dismiss}>
+          Reload setup
+        </Button>
         <PoolTokenWarnings warningDetails={savedWarnings} />
       </>
     );
@@ -555,18 +567,21 @@ export function RunnerConfiguration({
 
   return (
     <>
-      <DialogHeading id={heading} close={dismiss} disabled={pending}>
-        {fleetLabels.runnerSetup} · {poolId}
-      </DialogHeading>
       {!(loaded && current) && (
-        <p className="notice" role="status">
+        <Alert
+          actions={
+            <Button variant="outline" onClick={dismiss}>
+              Reload setup
+            </Button>
+          }
+        >
           {status}
-        </p>
+        </Alert>
       )}
       {loaded && current && (
         <form
           ref={formRef}
-          className="settings-form"
+          className="grid min-w-0 gap-4"
           data-busy={pending ? "true" : undefined}
           onSubmit={(event) => void save(event)}
           onInvalid={({ target }) => {
@@ -602,10 +617,9 @@ export function RunnerConfiguration({
               {savedOverLimitIssues[0]!.message}
             </div>
           )}
-          <p className="notice" data-tone="warning">
-            Stop the pool and wait for all runners and actions to finish before
-            saving.
-          </p>
+          <Alert tone="attention">
+            Stop the pool and finish pending actions before saving.
+          </Alert>
           <fieldset className="form-group" disabled={pending}>
             <legend>Runner placement</legend>
             <div className="form-grid">
@@ -620,11 +634,7 @@ export function RunnerConfiguration({
           {can("set-runner-resources") && (
             <fieldset className="form-group" disabled={pending}>
               <legend>Runner size limits</legend>
-              <p className="muted">
-                Pick a runner size or enter custom limits.{" "}
-                {resourceFieldLabels.leaveBlankMaxHint} Enter CPU alone to
-                default memory to 4 GB per core.
-              </p>
+              <InfoTip text={resourceFieldLabels.leaveBlankMaxHint} />
               <div className="form-grid">
                 <ResourceLimitFields
                   ceiling={loaded.podCeiling}
@@ -667,18 +677,13 @@ export function RunnerConfiguration({
               }}
             />
             {routingBackend !== "buildkite" && (
-              <p className="muted">
-                Installation Admins can edit label sets, repositories, FIFO,
-                priority and fork policy in Pool settings → Routing.
-                {savedRoute === "buildkite" &&
-                  " Saving restores any previous GitHub settings. New routes allow all enabled repositories by default."}
-              </p>
+              <InfoTip text="Returning restores previous GitHub settings, while new routes allow all enabled repositories until an installation admin restricts access in Settings → Routing." />
             )}
             {!needsQueue && savedRoute !== "github" && (
-              <p className="notice" data-tone="attention">
-                Saving removes the stored Buildkite queue and agent token.
-                Switching back requires a new token.
-              </p>
+              <Alert tone="attention">
+                Saving removes the Buildkite queue and token. Switching back
+                requires a new token.
+              </Alert>
             )}
             {needsQueue && (
               <>
@@ -704,7 +709,7 @@ export function RunnerConfiguration({
                   {can("change-agent-token") && (
                     <label className="field">
                       Buildkite agent token (one queue only)
-                      <input
+                      <Input
                         name="agentToken"
                         type="password"
                         autoComplete="new-password"
@@ -713,14 +718,14 @@ export function RunnerConfiguration({
                         aria-describedby={`runner-configuration-token-hint${errors.agentToken ? " runner-configuration-agentToken-error" : ""}`}
                         onInput={() => setConfirmed(false)}
                       />
-                      <span
-                        className="muted field-hint"
-                        id="runner-configuration-token-hint"
-                      >
-                        {savedRoute === "github"
-                          ? "Enter a token for this queue."
-                          : "Leave blank to keep the current token. Changing queues requires a new token."}{" "}
-                        {agentTokenPreflightHint}
+                      <span id="runner-configuration-token-hint">
+                        <InfoTip
+                          text={
+                            savedRoute === "github"
+                              ? "Enter a token for this queue."
+                              : "Leave blank to keep the current token unless changing queues, which requires a new token."
+                          }
+                        />
                       </span>
                       {errors.agentToken && (
                         <span
@@ -734,13 +739,14 @@ export function RunnerConfiguration({
                   )}
                 </div>
                 {can("change-agent-token") && (
-                  <label className="field-check">
-                    <input
-                      type="checkbox"
+                  <label htmlFor="confirm-queue-token" className="field-check">
+                    <Checkbox
+                      id="confirm-queue-token"
                       checked={confirmed}
-                      onChange={(event) => setConfirmed(event.target.checked)}
+                      onCheckedChange={(next) => setConfirmed(next === true)}
                     />
-                    I selected the new token for this queue.
+                    I selected the new token for this queue.{" "}
+                    <InfoTip text="If the token check against your Buildkite organization, cluster and queue fails on save, confirm the first runner connects before scaling up." />
                   </label>
                 )}
               </>
@@ -777,10 +783,7 @@ export function RunnerConfiguration({
                     setVolumes(next);
                   }}
                 />
-                <p className="muted">
-                  {resourceFieldLabels.runnerNumberHint} Leave a field blank to
-                  use the pool limit.
-                </p>
+                <InfoTip text={resourceFieldLabels.runnerNumberHint} />
                 {overrideRows.map(({ key, initial }, index) => {
                   const overrideLabel = initial?.slot
                     ? `runner ${initial.slot}`
@@ -791,7 +794,7 @@ export function RunnerConfiguration({
                       <div className="form-grid">
                         <label className="field">
                           {resourceFieldLabels.runnerNumber}
-                          <input
+                          <Input
                             name={`overrideSlot${key}`}
                             type="number"
                             min={1}
@@ -826,19 +829,18 @@ export function RunnerConfiguration({
                           inheritedLimits={poolLimits}
                         />
                       </div>
-                      <IconButton
-                        icon="delete"
-                        size="row"
-                        tone="danger"
-                        label={`Remove runner override for ${overrideLabel}`}
-                        tooltip={`Remove override for ${overrideLabel}`}
+                      <Button
+                        variant="destructive"
+                        aria-label={`Remove runner override for ${overrideLabel}`}
                         onClick={() => {
                           markFormDirty();
                           setOverrideRows((rows) =>
                             rows.filter((row) => row.key !== key),
                           );
                         }}
-                      />
+                      >
+                        Remove override
+                      </Button>
                     </fieldset>
                   );
                 })}
@@ -869,7 +871,7 @@ export function RunnerConfiguration({
               </fieldset>
             </details>
           )}
-          <div className="form-footer dialog-footer">
+          <div className="flex flex-wrap items-center gap-2">
             <ActionButton
               icon="save"
               type="submit"
@@ -878,13 +880,20 @@ export function RunnerConfiguration({
             >
               Save runner setup
             </ActionButton>
-            <p
-              className="notice"
-              role="status"
-              data-tone={pending ? "loading" : "error"}
-            >
-              {status}
-            </p>
+            {status && (
+              <Alert
+                tone={pending ? "info" : "critical"}
+                actions={
+                  !pending && (
+                    <Button variant="outline" onClick={dismiss}>
+                      Reload setup
+                    </Button>
+                  )
+                }
+              >
+                {status}
+              </Alert>
+            )}
           </div>
         </form>
       )}
@@ -892,25 +901,34 @@ export function RunnerConfiguration({
   );
 }
 
-export function openPoolConfiguration(
-  dialog: HTMLDialogElement,
-  poolId: string,
-  session: EditorSession,
-  onSaved: () => void,
-  onDismiss: () => void,
-) {
-  return openDialog(
-    dialog,
-    heading,
-    (active, dismiss) => (
+export function RunnerSetup({
+  poolId,
+  session,
+  onSaved,
+}: {
+  poolId: string;
+  session: EditorSession;
+  onSaved: () => void;
+}) {
+  const [version, setVersion] = useState(0);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const active = useCallback(() => mounted.current, []);
+  return (
+    <PageShell header={<PageHeader as="h2" title="Runner setup" />}>
       <RunnerConfiguration
+        key={version}
         poolId={poolId}
         session={session}
-        onSaved={onSaved}
         active={active}
-        dismiss={dismiss}
+        onSaved={onSaved}
+        dismiss={() => setVersion((v) => v + 1)}
       />
-    ),
-    onDismiss,
+    </PageShell>
   );
 }

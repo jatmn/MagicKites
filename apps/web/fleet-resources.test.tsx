@@ -1,3 +1,4 @@
+import { PoolOverview } from "./pool-overview.tsx";
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createFleetRoutes } from "../manager/fleet/routes.ts";
@@ -143,16 +144,21 @@ test("renders observed usage against configured runner limits without leaking Bu
       }}
     />,
   );
-  expect(pool).toContain('id="pools-heading">Pool overview</h2>');
-  expect(pool).toContain('<a href="#/pools">← All pools</a>');
+  expect(pool).toContain('id="pools-heading"');
+  expect(pool).toContain('href="#/pools"');
+  expect(pool.match(/data-slot="stat-card"/g)).toHaveLength(6);
   expect(pool).toContain("Standard · 2 cores / 8 GB");
   expect(pool).toContain("1 × Custom");
-  expect(pool).toContain("Per-runner limit 2 cores");
-  expect(pool).toContain("Per-runner limit 8 GB");
-  expect(pool).toContain("Pool total 6 cores (3 target · max 6 runners)");
-  expect(pool).toContain("Pool total 24 GB (3 target · max 6 runners)");
-  expect(pool).toContain("Jobs run (24 h)");
+  expect(pool).toContain("0.5 cores");
+  expect(pool).toContain("40% of limit");
+  expect(pool).toContain("256 MB");
+  expect(pool).toContain("Jobs in period");
   expect(pool).toContain("12 passed, 2 failed");
+  const pending = renderToStaticMarkup(
+    <PoolOverview pool={first.pool} period="7d" />,
+  );
+  expect(pending).toMatch(/>Jobs in period<.*?data-slot="stat-value"[^>]*>—</);
+  expect(pending).not.toContain("12 passed");
   expect(pool).not.toContain("Bunny per pod");
 });
 
@@ -582,7 +588,7 @@ test("presets match GitHub runner shapes, disable sizes above pod maximum with r
     "https://github.com/jatmn/MagicKites/blob/main/docs/runner-limits.md",
   );
   expect(html).toContain(
-    "Sizes set each runner&#x27;s CPU and memory limits; temporary disk is 10 GB per runner.",
+    "Each size sets CPU and memory limits with 10 GB of temporary disk per runner.",
   );
   expect(html).toContain(
     `<a href="${runnerLimitsGuideUrl}" target="_blank" rel="noopener noreferrer">Runner limits guide</a>`,
@@ -1227,21 +1233,15 @@ test("surfaces limit enforcement state in fleet table, pool overview, and pool d
   const enforcedPanel = renderToStaticMarkup(
     <PoolsPanel pool={enforcedPool} status="" actions={actions} />,
   );
-  expect(enforcedPanel).toContain("<dt>Limit enforcement");
-  expect(enforcedPanel).toContain(
-    'title="Enforced (cgroup v2 and runner supervisor) · Measured inside the runner">Enforced</span>',
-  );
-  expect(enforcedPanel).not.toContain("Not enforced");
+  expect(enforcedPanel).not.toContain("Limits not enforced");
+  expect(enforcedPanel).not.toContain(">Enforced<");
 
   // 2. Any runner reporting none -> Not enforced (never looks active/enforced).
   const unenforcedPool = pools.find((p) => p.id === "pool-unenforced")!;
   const unenforcedPanel = renderToStaticMarkup(
     <PoolsPanel pool={unenforcedPool} status="" actions={actions} />,
   );
-  expect(unenforcedPanel).toContain("<dt>Limit enforcement");
-  expect(unenforcedPanel).toContain(
-    'title="Not enforced (Bunny&#x27;s maximum applies) on one or more runners · Measured inside the runner">Not enforced</span>',
-  );
+  expect(unenforcedPanel).toContain("Limits not enforced");
   expect(unenforcedPanel).not.toContain(">Enforced<");
 
   // 3. Any runner missing telemetry -> Not checked (never Enforced).
@@ -1249,10 +1249,8 @@ test("surfaces limit enforcement state in fleet table, pool overview, and pool d
   const unreportedPanel = renderToStaticMarkup(
     <PoolsPanel pool={unreportedPool} status="" actions={actions} />,
   );
-  expect(unreportedPanel).toContain("<dt>Limit enforcement");
-  expect(unreportedPanel).toContain(
-    'title="One or more runners haven&#x27;t reported limit enforcement yet">Not checked</span>',
-  );
+  expect(unreportedPanel).not.toContain("Not checked");
+  expect(unreportedPanel).not.toContain("Limits not enforced");
   expect(unreportedPanel).not.toContain(">Enforced<");
 
   // 4. Pool with no configured limits -> no enforcement row.
@@ -1430,12 +1428,9 @@ test("flags grandfathered over-limit pools in Fleet, marks runners unhealthy whe
   const panelHtml = renderToStaticMarkup(
     <PoolsPanel pool={pools[0]!} status="" actions={actions} />,
   );
-  expect(panelHtml).toContain("Limits above Bunny&#x27;s maximum");
-  expect(panelHtml).toContain("Saved limits are above Bunny&#x27;s maximum.");
-  expect(panelHtml).toContain("Services per runner");
-  expect(panelHtml).toContain("runner, postgres");
-  expect(panelHtml).toContain("$2.00/mo per runner");
-  expect(panelHtml).toContain("10 MB/s");
+  expect(panelHtml).toContain("Saved limits exceed Bunny’s maximum");
+  expect(panelHtml).not.toContain("Services per runner");
+  expect(panelHtml).not.toContain("Persistent volumes");
   expect(panelHtml.replace(/<[^>]+>/g, " ").toLowerCase()).not.toContain(
     "ceiling",
   );
@@ -1484,6 +1479,9 @@ test("flags grandfathered over-limit pools in Fleet, marks runners unhealthy whe
     />,
   );
   expect(layoutHtml).toContain("Above Bunny&#x27;s maximum");
+  expect(layoutHtml).toContain("9 cores of 8 cores");
+  expect(layoutHtml).toContain("1 of 2 configured");
+  expect(layoutHtml).not.toMatch(/<p[ >]/);
   expect(layoutHtml).toContain("10 GB per service");
   expect(layoutHtml).toContain("10 GB (fixed per service)");
   expect(layoutHtml).toContain("Look up exact version");
@@ -1850,7 +1848,10 @@ test("RemoteBuilderFields renders plain-language no-Docker note, preserves maske
   const html = renderToStaticMarkup(
     <RemoteBuilderFields draft={badDraft} onChange={() => {}} />,
   );
-  expect(html).toContain("Bunny runners have no local Docker daemon.");
+  expect(html).toContain(
+    "Bunny runners have no local Docker daemon, so use a remote BuildKit or Docker builder",
+  );
+  expect(html).not.toMatch(/<p[ >]/);
   expect(html).toContain(
     "Saved credentials (values hidden; kept unless removed or replaced):",
   );
@@ -1858,7 +1859,7 @@ test("RemoteBuilderFields renders plain-language no-Docker note, preserves maske
   expect(html).toContain("must not embed credentials in the endpoint URL");
   expect(html.replace(/<[^>]+>/g, " ").toLowerCase()).not.toContain("ceiling");
 
-  // Fleet route + PoolsPanel display configured remote builder endpoints without leaking secrets.
+  // Keep configured endpoints off Overview and never expose stored secrets.
   const route = createFleetRoutes({
     authorize: async () => ({ githubUserId: 1, pools: "*" }),
     readTargetLimit: async () => null,
@@ -1902,9 +1903,9 @@ test("RemoteBuilderFields renders plain-language no-Docker note, preserves maske
       }}
     />,
   );
-  expect(panelHtml).toContain("Remote image builder");
-  expect(panelHtml).toContain("tls://buildkit.internal:1234");
-  expect(panelHtml).toContain("(credentials saved)");
+  expect(fleetText).toContain("tls://buildkit.internal:1234");
+  expect(panelHtml).not.toContain("tls://buildkit.internal:1234");
+  expect(panelHtml).not.toContain("Remote image builder");
 
   // Add builder credential button is disabled once every allowlisted credential key is already used across saved and pending rows.
   const allKeysUsedHtml = renderToStaticMarkup(

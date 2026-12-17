@@ -661,12 +661,12 @@ function renderAllDashboardViews(): Array<[string, string]> {
         <PoolsPanel
           pool={samplePool}
           status=""
-          queueSummary={sampleQueueSummary}
+          subpage="settings"
           actions={{
             deleting: new Set(),
             power,
-            settings: () => {},
-            configure: () => {},
+            settings: true,
+            configure: true,
             remove: () => {},
           }}
         />,
@@ -920,6 +920,7 @@ function renderAllDashboardViews(): Array<[string, string]> {
       renderToStaticMarkup(
         <Override
           current={sampleSettings}
+          onCountChange={() => {}}
           save={async () => {}}
           message={() => {}}
           status={null}
@@ -987,7 +988,7 @@ function renderAllDashboardViews(): Array<[string, string]> {
 
 test("every icon button across all dashboard views has aria-label, title tooltip, aria-hidden SVG, and plain-language wording (#179)", () => {
   const views = renderAllDashboardViews();
-  let totalIconButtons = 0;
+  const iconLabels: string[] = [];
   const failures: string[] = [];
 
   for (const [viewName, html] of views) {
@@ -1000,12 +1001,16 @@ test("every icon button across all dashboard views has aria-label, title tooltip
       const opening = `<${tag}${attrs}>`;
       const isIconButton = /\bdata-icon-button\b|\bicon-button\b/.test(attrs!);
       const visible = stripTags(inner!);
-      const isIconOnlyButton = tag === "button" && visible === "";
+      // Radix uses button elements for labelled switches and checkboxes.
+      const isIconOnlyButton =
+        tag === "button" &&
+        visible === "" &&
+        !/role="(?:checkbox|switch)"/.test(attrs ?? "");
 
       if (!isIconButton && !isIconOnlyButton) continue;
-      totalIconButtons++;
 
       const ariaLabel = readAttr(opening, "aria-label");
+      iconLabels.push(`${viewName}: ${ariaLabel}`);
       const title = readAttr(opening, "title");
       const hasAriaHiddenSvg = /<svg\b[^>]*aria-hidden="true"[^>]*>/.test(
         inner!,
@@ -1039,8 +1044,34 @@ test("every icon button across all dashboard views has aria-label, title tooltip
     }
   }
 
-  // Pools links to details and Jobs uses labelled menus for row actions.
-  expect(totalIconButtons).toBeGreaterThanOrEqual(40);
+  // Every remaining icon-only action must still be represented in the audit.
+  expect(iconLabels).toEqual(
+    expect.arrayContaining([
+      "DashboardShell: Sign out",
+      "DashboardShell: Keyboard shortcuts",
+      "DashboardShell: Refresh",
+      "DashboardShell: Close",
+      "RunnerTable: Export runners as CSV",
+      "RunnerTable: Export runners as JSON",
+      "AlertsPanel: Acknowledge all open alerts",
+      "AlertsPanel: Dismiss all visible alerts",
+      "AlertsPanel: Acknowledge alert: Runner ci-01 restarted 3 times.",
+      "AlertsPanel: Dismiss alert: Runner ci-01 restarted 3 times.",
+      "AnalyticsChart: Brush zoom",
+      "AnalyticsChart: Reset chart zoom",
+      "UsageDetails (prices): Edit budget for Fleet (every pool)",
+      "UsageDetails (prices): Change custom prices",
+      "UsageDetails (prices): Remove custom prices",
+      "UsageDetails (budgets): Edit budget for Fleet (every pool)",
+      "UsageDetails (budgets): Change custom prices",
+      "UsageDetails (budgets): Remove custom prices",
+      "Savings: Refresh savings",
+      "Savings: Settings for Linux AMD64",
+      "PoolEfficiencyLeaderboard: Settings for Linux AMD64",
+      "BunnyPermissionsHealth: Re-check Bunny permissions",
+      "DialogHeading: Close",
+    ]),
+  );
   expect(failures).toEqual([]);
 });
 
@@ -1169,7 +1200,7 @@ test("icon buttons enforce unified 24x24 icon set, context sizes (row/card/toolb
     )?.length,
   ).toBe(1);
 
-  // PoolsPanel warning notice includes unique pool name in accessible label
+  // Pool settings are a labelled route in the side menu.
   const poolsHtml = renderToStaticMarkup(
     <PoolsPanel
       pool={samplePool}
@@ -1182,13 +1213,11 @@ test("icon buttons enforce unified 24x24 icon set, context sizes (row/card/toolb
           allowed: () => false,
           change: () => {},
         },
-        settings: () => {},
+        settings: true,
       }}
     />,
   );
-  expect(poolsHtml).toContain(
-    'aria-label="Open pool settings for Linux AMD64"',
-  );
+  expect(poolsHtml).toContain('href="#/pools/pool-a/settings/scaling"');
 });
 
 test("destructive icon buttons keep red danger styling, tooltip, and confirmation step", () => {
@@ -1196,7 +1225,7 @@ test("destructive icon buttons keep red danger styling, tooltip, and confirmatio
 
   // PoolsPanel delete empty pool
   expect(views.get("PoolsPanel")).toMatch(
-    /<button[^>]*icon-button-danger[^>]*aria-label="Delete empty pool Linux AMD64"[^>]*title="Delete empty pool"/,
+    /<button[^>]*button danger[^>]*>.*?<span>Delete empty pool<\/span><\/button>/,
   );
   // The Jobs menus have visible labels and contextual accessible names.
   for (const job of ["Unit tests", "Lint"])
@@ -1209,14 +1238,27 @@ test("destructive icon buttons keep red danger styling, tooltip, and confirmatio
   );
   // PoolSettings Override Stop now
   expect(views.get("PoolSettings (Override)")).toMatch(
-    /<button[^>]*icon-button-danger[^>]*aria-label="Stop now"[^>]*title="Stop now"/,
+    /<button[^>]*button danger[^>]*>.*?<span>Stop now<\/span>/,
   );
-  // PoolLayoutFields remove service & volume
+  // Advanced controls retain contextual labels and show visible verbs.
   expect(views.get("PoolLayoutFields")).toMatch(
-    /<button[^>]*icon-button-danger[^>]*aria-label="Remove service redis"[^>]*title="Remove service"/,
+    /<button[^>]*button danger[^>]*aria-label="Remove service redis"[^>]*>.*?<span>Remove service<\/span>/,
   );
   expect(views.get("PoolLayoutFields")).toMatch(
-    /<button[^>]*icon-button-danger[^>]*aria-label="Remove volume cache"[^>]*title="Remove volume"/,
+    /<button[^>]*button danger[^>]*aria-label="Remove volume cache"[^>]*>.*?<span>Remove volume<\/span>/,
+  );
+
+  expect(views.get("PoolLayoutFields")).toMatch(
+    /aria-label="Remove REDIS_PASS"[^>]*>.*?<span>Remove<\/span>/,
+  );
+  expect(views.get("RemoteBuilderFields")).toMatch(
+    /aria-label="Remove BUILDKIT_TLS_KEY"[^>]*>.*?<span>Remove<\/span>/,
+  );
+  expect(views.get("RemoteBuilderFields")).toMatch(
+    /button danger[^>]*aria-label="Remove builder credential BUILDKIT_AUTH_TOKEN"[^>]*>.*?<span>Remove builder credential<\/span>/,
+  );
+  expect(views.get("RemoteBuilderFields")).toMatch(
+    /button danger[^>]*aria-label="Clear remote image builder"[^>]*>.*?<span>Clear remote image builder<\/span>/,
   );
 
   // Verify Override Stop now confirms before invoking save
@@ -1232,6 +1274,7 @@ test("destructive icon buttons keep red danger styling, tooltip, and confirmatio
     function CaptureOverride() {
       captured = Override({
         current: sampleSettings,
+        onCountChange: () => {},
         save,
         message: () => {},
         status: null,
@@ -1242,11 +1285,11 @@ test("destructive icon buttons keep red danger styling, tooltip, and confirmatio
     renderToStaticMarkup(<CaptureOverride />);
     const stopButton = findElement(
       captured,
-      (el) => el.type === IconButton && el.props.label === "Stop now",
+      (el) => el.type === ActionButton && el.props.children === "Stop now",
     );
     expect(stopButton).toBeDefined();
-    expect(stopButton!.props.tone).toBe("danger");
-    expect(stopButton!.props.tooltip).toBe("Stop now");
+    expect(stopButton!.props.variant).toBe("destructive");
+    expect(stopButton!.props.icon).toBe("stop");
 
     // Canceling confirmation blocks save
     (stopButton!.props.onClick as () => void)();

@@ -18,6 +18,11 @@ describe("dashboard navigation routes and redirects (#268)", () => {
       ["#/runners/ci-01", { section: "runners", runnerId: "ci-01" }],
       ["#/pools", { section: "pools" }],
       ["#/pools/new", { section: "setup" }],
+      ["#/pools/%6Eew", { section: "pools", poolId: "new" }],
+      [
+        "#/pools/%6Eew/runner-setup",
+        { section: "pools", poolId: "new", subpage: "runner-setup" },
+      ],
       ["#/pools/pool-a", { section: "pools", poolId: "pool-a" }],
       [
         "#/pools/pool-a/runners",

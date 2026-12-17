@@ -1,6 +1,9 @@
-import { lazy, Suspense, type ReactNode } from "react";
+import { lazy, Suspense, type ReactNode, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
-import { EmptyState } from "./ui/empty-state.tsx";
+import { EmptyState, UnavailableState } from "./ui/empty-state.tsx";
+import { Button } from "./ui/button.tsx";
+import { PageHeader } from "./ui/page-header.tsx";
+import { jobHistoryHref } from "./job-history.tsx";
 import { CapacityLimits } from "./limits.tsx";
 import { isInvite, startInvite } from "./invite.ts";
 import {
@@ -14,7 +17,7 @@ import {
   type PowerControls,
   type RunnerTableState,
 } from "./fleet-view.tsx";
-import { createRouteDialogs, type openDialog } from "./dialog-view.tsx";
+import { createRouteDialogs } from "./dialog-view.tsx";
 import {
   dashboardHref,
   dashboardSections,
@@ -32,6 +35,7 @@ import {
   PoolUnavailable,
   SetupPage,
   FleetStatusLinks,
+  useAlertsSnapshot,
   type StreamMode,
 } from "./dashboard-pages.tsx";
 import {
@@ -52,7 +56,6 @@ import {
   type FleetLoadErrorInfo,
   type FleetResponse,
   type Pool,
-  type PoolState,
 } from "./fleet-model.ts";
 import {
   isInstallationAdmin,
@@ -77,7 +80,6 @@ type Session = FleetAccess & {
   capabilities: { pool: string[]; installation: string[] };
 };
 type PoolChoice = { id: string; name: string };
-type DialogControls = ReturnType<typeof openDialog>;
 type HistoryView = ReturnType<typeof import("./history.tsx").createHistory>;
 type UsageView = ReturnType<typeof import("./usage.tsx").createUsage>;
 type ReleasesView = ReturnType<typeof import("./releases.tsx").createReleases>;
@@ -94,6 +96,38 @@ type RunnerDetailBundle = {
     typeof import("./runner-actions.tsx").createRunnerActions
   >;
 };
+
+const PoolSettings = lazy(() =>
+  import("./pool-settings.tsx").then((m) => ({ default: m.PoolSettings })),
+);
+const RunnerSetup = lazy(() =>
+  import("./pool-configuration.tsx").then((m) => ({ default: m.RunnerSetup })),
+);
+const PoolJobs = lazy(() =>
+  import("./jobs.tsx").then((m) => ({ default: m.JobsPanel })),
+);
+
+function LivePoolPanel(props: ComponentProps<typeof PoolsPanel>) {
+  const alerts = useAlertsSnapshot();
+  return <PoolsPanel {...props} alerts={alerts?.data} />;
+}
+
+function openPoolSettings(pool: Pool) {
+  window.location.hash = dashboardHref({
+    section: "pools",
+    poolId: pool.id,
+    subpage: "settings",
+    settingsSection: "scaling",
+  });
+}
+
+function openRunnerSetup(pool: Pool) {
+  window.location.hash = dashboardHref({
+    section: "pools",
+    poolId: pool.id,
+    subpage: "runner-setup",
+  });
+}
 
 const roleLabels: Record<Session["role"], string> = {
   "read-only": "Read-only",
@@ -245,10 +279,6 @@ export function startDashboard(options?: StartDashboardOptions) {
     string,
     { pending: boolean; message: string }
   >();
-  const powerListeners = new Set<() => void>();
-  const notifyPowerListeners = () => {
-    for (const listener of powerListeners) listener();
-  };
   const poolCreation = createRouteDialogs(
     byId<HTMLDialogElement>("pool-create"),
   );
@@ -289,9 +319,7 @@ export function startDashboard(options?: StartDashboardOptions) {
   let updateMounted = false;
   let streamMode: StreamMode = "polling";
   let lastFleetUpdateAt: number | null = null;
-  let editorOpenSeq = 0;
   let creationOpenSeq = 0;
-  const poolEditors = createRouteDialogs(byId<HTMLDialogElement>("settings"));
   const maintenanceDialog = byId<HTMLDialogElement>("fleet-maintenance-dialog");
   const alerts = createAlerts(
     alertsElement,
@@ -323,10 +351,6 @@ export function startDashboard(options?: StartDashboardOptions) {
   let maintenanceView: FleetMaintenanceView | null = null;
   let runnerDetailBundle: RunnerDetailBundle | null = null;
 
-  const loadPoolSettings = lazyModule(() => import("./pool-settings.tsx"));
-  const loadPoolConfiguration = lazyModule(
-    () => import("./pool-configuration.tsx"),
-  );
   const loadPoolCreation = lazyModule(() => import("./pool-create.tsx"));
 
   const loadHistory = lazyModule(async () => {
@@ -449,25 +473,11 @@ export function startDashboard(options?: StartDashboardOptions) {
     return currentSession && !signedOut ? route.section : null;
   }
 
-  function currentScopes() {
-    const section = activeSection();
-    const pool = visiblePool();
-    const poolId = route.section === "pools" ? route.poolId : undefined;
-    const canCreate =
-      currentSession?.capabilities.installation.includes("create-pool") ??
-      false;
-    const creationScope =
-      section === "setup" && canCreate ? "setup" : undefined;
-    const editorScope =
-      section === "pools" && (pool || !fleetData)
-        ? poolId
-        : section === "settings" ||
-            section === "savings" ||
-            section === "fleet" ||
-            section === "pools"
-          ? section
-          : undefined;
-    return { creationScope, editorScope };
+  function creationScope() {
+    return activeSection() === "setup" &&
+      currentSession?.capabilities.installation.includes("create-pool")
+      ? "setup"
+      : undefined;
   }
 
   function syncHistoryPools(session: Session) {
@@ -888,10 +898,8 @@ export function startDashboard(options?: StartDashboardOptions) {
 
   function resetRouteViews() {
     fleetAccessGeneration++;
-    editorOpenSeq++;
     creationOpenSeq++;
     runnerTableStates.clear();
-    poolEditors.clear();
     poolCreation.clear();
   }
 
@@ -982,33 +990,6 @@ export function startDashboard(options?: StartDashboardOptions) {
     renderNotice();
   }
 
-  function openEditorDialog(
-    scope: string,
-    session: Session,
-    loadMount: () => Promise<
-      (dialog: HTMLDialogElement, onDismiss: () => void) => DialogControls
-    >,
-    errorMessage: string,
-  ) {
-    const generation = fleetAccessGeneration;
-    const seq = ++editorOpenSeq;
-    void loadMount()
-      .then((mount) => {
-        if (
-          seq !== editorOpenSeq ||
-          generation !== fleetAccessGeneration ||
-          !sameAccess(currentSession, session)
-        )
-          return;
-        if (currentScopes().editorScope !== scope) return;
-        poolEditors.open(scope, mount);
-      })
-      .catch(() => {
-        if (seq === editorOpenSeq && generation === fleetAccessGeneration)
-          renderNotice(errorMessage, "error");
-      });
-  }
-
   function openCreationDialog(session: Session) {
     const generation = fleetAccessGeneration;
     const seq = ++creationOpenSeq;
@@ -1020,7 +1001,7 @@ export function startDashboard(options?: StartDashboardOptions) {
           !sameAccess(currentSession, session)
         )
           return;
-        if (currentScopes().creationScope !== "setup") return;
+        if (creationScope() !== "setup") return;
         poolCreation.open("setup", (dialog, onDismiss) =>
           openPoolCreation(
             dialog,
@@ -1050,78 +1031,6 @@ export function startDashboard(options?: StartDashboardOptions) {
       });
   }
 
-  function openSettingsDialog(pool: Pool, session: Session, scope: string) {
-    let livePoolName = pool.name;
-    openEditorDialog(
-      scope,
-      session,
-      async () => {
-        const { openPoolSettings } = await loadPoolSettings();
-        return (dialog, onDismiss) =>
-          openPoolSettings(
-            dialog,
-            pool.id,
-            session,
-            () => {
-              void poll(true);
-            },
-            onDismiss,
-            {
-              poolName: livePoolName,
-              power: {
-                subscribe: (listener) => {
-                  powerListeners.add(listener);
-                  return () => {
-                    powerListeners.delete(listener);
-                  };
-                },
-                snapshot: () => {
-                  const livePool = fleetData?.pools.find(
-                    (entry) => entry.id === pool.id,
-                  );
-                  if (livePool) livePoolName = livePool.name;
-                  return {
-                    poolName: livePool?.name ?? livePoolName,
-                    power: livePool?.power,
-                    change: poolPowerChanges.get(pool.id),
-                    gates: runnerActionGates,
-                  };
-                },
-                toggle: (target, off, revision) =>
-                  changePower(target, off, revision, session),
-              },
-            },
-          );
-      },
-      "Could not load pool settings. Reload the page to retry.",
-    );
-  }
-
-  function openConfigurationDialog(
-    pool: Pool,
-    session: Session,
-    scope: string,
-  ) {
-    openEditorDialog(
-      scope,
-      session,
-      async () => {
-        const { openPoolConfiguration } = await loadPoolConfiguration();
-        return (dialog, onDismiss) =>
-          openPoolConfiguration(
-            dialog,
-            pool.id,
-            session,
-            () => {
-              void poll(true);
-            },
-            onDismiss,
-          );
-      },
-      "Could not load pool configuration. Reload the page to retry.",
-    );
-  }
-
   function poolPowerControls(
     session: Session | null,
     data: FleetResponse,
@@ -1140,26 +1049,11 @@ export function startDashboard(options?: StartDashboardOptions) {
     };
   }
 
-  function selectPoolRunners(state: PoolState) {
-    const pool = visiblePool();
-    if (!pool || !currentSession) return;
-    runnerTableStates.set(pool.id, {
-      ...initialRunnerTableState,
-      filter: {
-        ...initialRunnerTableState.filter,
-        quickStatus: `pool-${state}`,
-      },
-    });
-    renderRunnerTable();
-    fleet.scrollIntoView({ block: "start" });
-    document.getElementById("worker-search")?.focus({ preventScroll: true });
-  }
-
   function renderPools() {
     const session = currentSession;
     const data = fleetData;
     const pool = visiblePool();
-    if (!session || !data || !pool) {
+    if (!session || !data || !pool || route.section !== "pools") {
       if (poolsMounted) {
         pools.render(null);
         poolsMounted = false;
@@ -1172,38 +1066,160 @@ export function startDashboard(options?: StartDashboardOptions) {
       !jobsError && jobsData && sameAccess(session, jobsData.access)
         ? jobsData
         : undefined;
+    const { subpage, settingsSection } = route;
+    const generation = fleetAccessGeneration;
+    const canView = caps.includes("view-policy");
+    const canConfigure =
+      caps.includes("set-runner-resources") ||
+      caps.includes("set-runner-name-pattern");
+    const key = pool.id;
+    const onSaved = () => {
+      if (generation === fleetAccessGeneration) void poll(true);
+    };
+    const summary = jobs?.pools.find((entry) => entry.poolId === key);
+    const incomplete =
+      summary?.sharedQueueIncomplete ||
+      (jobs?.queueReadable === false && pool.routingBackend !== "github");
+    const queueError =
+      jobsError ??
+      (jobs && !summary ? "No job data for this queue." : undefined);
+    let content: ReactNode = null;
+    if (subpage === "runners") {
+      content = (
+        <RunnerTable
+          pools={[pool]}
+          rows={ensureRows().filter((row) => row.pool.id === pool.id)}
+          completeCoverage={pool.status === "observed"}
+          state={runnerTableStates.get(key) ?? initialRunnerTableState}
+          onChange={(state) => {
+            if (generation !== fleetAccessGeneration) return;
+            runnerTableStates.set(key, state);
+            renderPools();
+          }}
+        />
+      );
+    } else if (subpage === "jobs") {
+      const jobsHref = dashboardHref({ section: "jobs", poolId: key });
+      content =
+        jobs && summary ? (
+          <>
+            <PageHeader
+              as="h2"
+              title="Jobs"
+              status={pool.routingBackend === "github" ? "GitHub" : pool.queue}
+              actions={
+                <>
+                  <Button variant="outline" asChild>
+                    <a
+                      href={dashboardHref({
+                        section: "jobs",
+                        view: "failed",
+                        poolId: key,
+                      })}
+                    >
+                      Failed &amp; canceled
+                    </a>
+                  </Button>
+                  <Button variant="outline" asChild>
+                    <a
+                      href={jobHistoryHref(new URLSearchParams({ pool: key }))}
+                    >
+                      History
+                    </a>
+                  </Button>
+                </>
+              }
+            />
+            {incomplete && (
+              <UnavailableState
+                message="Buildkite disconnected. Check queue access."
+                actionLabel="Check jobs"
+                actionHref={jobsHref}
+              />
+            )}
+            <PoolJobs
+              data={jobs}
+              session={session}
+              selectedPoolId={key}
+              fixedPool
+              partial={!!incomplete}
+              onMutated={() => {
+                if (generation !== fleetAccessGeneration) return;
+                jobsView?.refresh();
+                activity.refresh();
+                alerts.refresh();
+                onSaved();
+              }}
+            />
+          </>
+        ) : queueError ? (
+          <UnavailableState
+            message={queueError}
+            actionLabel="Open Jobs"
+            actionHref={jobsHref}
+          />
+        ) : (
+          <EmptyState message="Loading jobs…" />
+        );
+    } else if (subpage === "settings" || subpage === "runner-setup") {
+      const allowed = subpage === "settings" ? canView : canConfigure;
+      content = !allowed ? (
+        <UnavailableState
+          message="Ask a pool administrator for access."
+          actionLabel="Overview"
+          actionHref={dashboardHref({ section: "pools", poolId: key })}
+        />
+      ) : subpage === "settings" ? (
+        <PoolSettings
+          poolId={key}
+          session={session}
+          onSaved={onSaved}
+          page={settingsSection ?? "scaling"}
+          canContinue={() =>
+            generation === fleetAccessGeneration &&
+            route.section === "pools" &&
+            route.poolId === key &&
+            route.subpage === "settings" &&
+            route.settingsSection === settingsSection &&
+            sameAccess(currentSession, session)
+          }
+          powerPending={poolPowerChanges.get(key)?.pending === true}
+        />
+      ) : (
+        <RunnerSetup poolId={key} session={session} onSaved={onSaved} />
+      );
+    }
     pools.render(
-      <PoolsPanel
+      <LivePoolPanel
         pool={pool}
-        writesEnabled={data.runnerActions?.writesEnabled}
-        key={fleetAccessGeneration}
-        jobs={jobs}
-        queueSummary={
-          jobs?.queueReadable === false && pool.routingBackend !== "github"
+        writesEnabled={
+          subpage === "jobs" && summary
             ? undefined
-            : jobs?.pools.find((summary) => summary.poolId === pool.id)
+            : data.runnerActions?.writesEnabled
         }
-        onRunnerFilter={selectPoolRunners}
+        key={`${generation}:${key}`}
+        subpage={subpage}
+        jobs={jobs}
+        queueSummary={summary}
+        queueError={queueError}
         period={fleetPeriod}
         onPeriodChange={changeFleetPeriod}
-        status={poolActionStatus.get(pool.id) ?? ""}
+        status={poolActionStatus.get(key) ?? ""}
         actions={{
           deleting: deletingPools,
           power: poolPowerControls(session, data),
-          settings: caps.includes("view-policy")
-            ? (pool) => openSettingsDialog(pool, session, pool.id)
-            : undefined,
-          configure:
-            caps.includes("set-runner-resources") ||
-            caps.includes("set-runner-name-pattern")
-              ? (pool) => openConfigurationDialog(pool, session, pool.id)
-              : undefined,
+          settings: canView,
+          configure: canConfigure,
           remove:
             data.poolArchiveEnabled && caps.includes("delete-pool")
               ? (pool) => void removePool(pool, session)
               : undefined,
         }}
-      />,
+      >
+        <Suspense fallback={<EmptyState message="Loading pool page…" />}>
+          {content}
+        </Suspense>
+      </LivePoolPanel>,
     );
   }
 
@@ -1303,7 +1319,7 @@ export function startDashboard(options?: StartDashboardOptions) {
       (data &&
         (section === "fleet" ||
           section === "runners" ||
-          (section === "pools" && !poolId)))
+          (section === "pools" && (!poolId || !!pool))))
         ? "sr-only"
         : "";
     if (heading.textContent !== title) {
@@ -1448,17 +1464,8 @@ export function startDashboard(options?: StartDashboardOptions) {
               poolCapabilities(session, pool.id).includes("view-usage"),
             )}
             capabilities={(pool) => poolCapabilities(session, pool.id)}
-            openSettings={
-              canViewPolicy
-                ? (target) => openSettingsDialog(target, session, "savings")
-                : undefined
-            }
-            openConfiguration={
-              canEditConfig
-                ? (target) =>
-                    openConfigurationDialog(target, session, "savings")
-                : undefined
-            }
+            openSettings={canViewPolicy ? openPoolSettings : undefined}
+            openConfiguration={canEditConfig ? openRunnerSetup : undefined}
             applyScaleToZero={
               canEditScaling
                 ? (target) => applyScaleToZeroScaling(target, session)
@@ -1521,9 +1528,7 @@ export function startDashboard(options?: StartDashboardOptions) {
             <PoolDirectory
               pools={visible}
               power={powerControls}
-              settings={(target) =>
-                openSettingsDialog(target, session, "settings")
-              }
+              settings={openPoolSettings}
             />
           )}
           {data ? (
@@ -1573,20 +1578,16 @@ export function startDashboard(options?: StartDashboardOptions) {
     renderRunnerTable();
     if (section !== "settings" && maintenanceDialog.open)
       maintenanceDialog.close();
-    const { creationScope, editorScope } = currentScopes();
-    poolCreation.suspendOutside(creationScope);
-    poolEditors.suspendOutside(editorScope);
+    const scope = creationScope();
+    poolCreation.suspendOutside(scope);
     // A restored modal records this page's heading as its return focus.
     if (focus && section && !document.querySelector("dialog[open]"))
       heading.focus();
-    poolCreation.show(creationScope);
-    poolEditors.show(editorScope);
-    notifyPowerListeners();
+    poolCreation.show(scope);
   }
 
   function renderRunnerTable() {
     const data = fleetData;
-    const pool = visiblePool();
     const target = route.section === "runners" ? route : undefined;
     const id = target?.runnerId;
     detail.hidden = !data || !id;
@@ -1621,8 +1622,7 @@ export function startDashboard(options?: StartDashboardOptions) {
       runnerDetailBundle?.actions.clear();
       detailContent.render(null);
     }
-    const showRunners =
-      data !== null && ((target !== undefined && !id) || pool !== undefined);
+    const showRunners = data !== null && target !== undefined && !id;
     fleet.hidden = !showRunners;
     if (!showRunners) {
       if (tableMounted) {
@@ -1631,24 +1631,19 @@ export function startDashboard(options?: StartDashboardOptions) {
       }
       return;
     }
-    const poolId = pool?.id;
     const generation = fleetAccessGeneration;
     const currentRows = ensureRows();
     tableMounted = true;
     table.render(
       <RunnerTable
-        key={`${generation}\0${poolId ?? ""}`}
-        pools={pool ? [pool] : data.pools}
-        rows={
-          pool
-            ? currentRows.filter((row) => row.pool.id === pool.id)
-            : currentRows
-        }
-        completeCoverage={pool ? pool.status === "observed" : completeCoverage}
-        state={runnerTableStates.get(poolId) ?? initialRunnerTableState}
+        key={generation}
+        pools={data.pools}
+        rows={currentRows}
+        completeCoverage={completeCoverage}
+        state={runnerTableStates.get(undefined) ?? initialRunnerTableState}
         onChange={(state) => {
           if (generation !== fleetAccessGeneration) return;
-          runnerTableStates.set(poolId, state);
+          runnerTableStates.set(undefined, state);
           renderRunnerTable();
         }}
       />,
@@ -1852,15 +1847,6 @@ export function startDashboard(options?: StartDashboardOptions) {
     fleetData = data;
     rowsForFleetData = null;
     lastFleetUpdateAt = Date.now();
-    poolEditors.retain(
-      new Set([
-        ...data.pools.map(({ id }) => id),
-        "fleet",
-        "pools",
-        "savings",
-        "settings",
-      ]),
-    );
     historyView?.setFleet(data);
     renderStreamStatus();
 
@@ -1874,9 +1860,6 @@ export function startDashboard(options?: StartDashboardOptions) {
     } else if (section !== null) {
       alerts.activate();
       alerts.setVisible(section === "activity");
-      notifyPowerListeners();
-    } else {
-      notifyPowerListeners();
     }
   }
 
@@ -2218,8 +2201,11 @@ export function startDashboard(options?: StartDashboardOptions) {
     // Following an invite in this tab can be a fragment-only navigation.
     if (isInvite(window.location.hash)) return window.location.reload();
     const previousSection = route.section;
+    const previousSettingsPool =
+      route.section === "pools" && route.subpage === "settings"
+        ? route.poolId
+        : undefined;
     const previousPeriod = fleetPeriod;
-    editorOpenSeq++;
     creationOpenSeq++;
     route = parseDashboardRoute(canonicalizeLocationHash());
     if (route.section === "fleet" || route.section === "pools") {
@@ -2229,7 +2215,12 @@ export function startDashboard(options?: StartDashboardOptions) {
       previousSection === "usage" && route.section === "usage";
     const intraHistoryTab =
       previousSection === "history" && route.section === "history";
-    renderPage(!(intraUsageTab || intraHistoryTab));
+    const intraSettingsTab =
+      previousSettingsPool !== undefined &&
+      route.section === "pools" &&
+      route.subpage === "settings" &&
+      route.poolId === previousSettingsPool;
+    renderPage(!(intraUsageTab || intraHistoryTab || intraSettingsTab));
     if (fleetPeriod !== previousPeriod && currentSession) {
       closeFleetStream();
       lastFleetJson = null;
@@ -2243,7 +2234,6 @@ export function startDashboard(options?: StartDashboardOptions) {
     usageView?.refresh();
     if (visiblePool())
       void queries.invalidateQueries({ queryKey: ["pool-overview"] });
-    void queries.invalidateQueries({ queryKey: ["pool-health"] });
     if (route.section === "savings")
       void queries.invalidateQueries({ queryKey: ["savings"] });
     if (route.section === "history")

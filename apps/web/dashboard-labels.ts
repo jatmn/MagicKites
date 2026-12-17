@@ -193,7 +193,7 @@ export const runnerDetailLabels = {
 export const poolSettingsLabels = {
   presetScaleToZero2Min: "Scale to zero · 2 min idle",
   presetScaleToZero2MinTooltip:
-    "Removes every runner after 2 minutes with no jobs. Lowest cost.",
+    "Removes every runner after 2 minutes with no jobs for the lowest cost.",
   presetTuned: "Scale to zero · tuned to your jobs",
   presetTunedTooltip:
     "Waits as long as the usual gap between your job bursts over the last 24 hours.",
@@ -247,26 +247,26 @@ export const resourceFieldLabels = {
   cpuLimitCores: "CPU limit (cores)",
   tempDiskLabel: "Temporary disk",
   tempDiskTooltip:
-    "10 GB temporary disk per container (service), wiped when the runner stops (ephemeral storage). Sidecars each get their own 10 GB; Bunny's API reports one per-pod disk figure.",
+    "Each service has its own 10 GB temporary disk, wiped on shutdown, even though Bunny reports one figure per pod.",
   limitsForOneRunner: "Limits for one runner",
   runnerNumber: "Runner number",
   runnerNumberHint: "Applies to the runner with this number in its name.",
   leaveBlankMaxHint: "Leave blank to use Bunny's maximum for that resource.",
   runnerLimitsNote:
-    "Sizes set each runner's CPU and memory limits; temporary disk is 10 GB per runner.",
+    "Each size sets CPU and memory limits with 10 GB of temporary disk per runner.",
   runnerLimitsGuideLink: "Runner limits guide",
 } as const;
 
 export const remoteBuilderLabels = {
   heading: "Remote image builder",
   noLocalDockerNote:
-    "Bunny runners have no local Docker daemon. Point image builds to a remote BuildKit or Docker builder here, or leave blank if this pool doesn't build images.",
+    "Bunny runners have no local Docker daemon, so use a remote BuildKit or Docker builder for image builds or leave blank otherwise.",
   buildkitHostLabel: "BuildKit builder endpoint (BUILDKIT_HOST, optional)",
   buildkitHostHint:
-    "Remote BuildKit address (tcp://, tls://, or ssh://). Don't include passwords in the URL.",
+    "Enter a tcp://, tls:// or ssh:// BuildKit address without passwords.",
   dockerHostLabel: "Docker builder endpoint (DOCKER_HOST, optional)",
   dockerHostHint:
-    "Remote Docker address (tcp://, tls://, or ssh://). Don't include passwords in the URL.",
+    "Enter a tcp://, tls:// or ssh:// Docker address without passwords.",
   credentialsHeading: "Builder credentials (encrypted, write-only)",
   credentialsHint:
     "Saved credentials are encrypted at rest and never shown again after saving.",
@@ -281,17 +281,15 @@ export const remoteBuilderLabels = {
 export const packingPlanLabels = {
   heading: "Planned layout",
   headingTooltip:
-    "How MagicKites packs your requested runners into Bunny apps, multi-container pods, and replicas. Each runner container runs one Buildkite agent with its own 10 GB temporary disk.",
+    "Bunny apps use replicated pods with one agent and 10 GB of temporary disk per runner container.",
   maxRunnersPerGroupLabel: "Max runners per group (optional)",
   maxRunnersPerGroupTooltip:
-    "Limit how many runner containers share one pod. Packing more runners into one pod uses fewer Bunny apps, while keeping fewer runners per pod lets idle runners spin down sooner because a pod stays up while any runner inside it is busy.",
-  maxRunnersPerGroupHint:
-    "Leave blank to pack as many runners as fit. Lower values scale down in smaller steps.",
+    "Leave blank to pack as many runners as fit into each pod for fewer Bunny apps, or lower the limit to scale down in smaller steps.",
   maxRunnersPerGroupPlaceholder: "Auto (pack full)",
   appsLabel: "Bunny apps",
   scaleStepLabel: "Scale step",
   scaleStepTooltip:
-    "Scaling adds or removes one whole pod at a time. A pod spins down only when every runner container inside it is idle. Any smaller remainder app scales up first and spins down last.",
+    "Scaling adds whole pods and removes only fully idle pods, starting the smaller remainder app first and stopping it last.",
   totalUnitsLabel: "Total units",
   totalResourcesLabel: "Planned CPU & memory",
   cannotFitBadge: "Won't fit in one unit",

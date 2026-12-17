@@ -308,7 +308,7 @@ export function ResourceLimitFields({
             <dt>{resourceFieldLabels.cpuEachGets}</dt>
             <dd>
               {envelope.effectiveCpuCores !== null
-                ? `${Math.round(envelope.effectiveCpuCores * 1_000) / 1_000} cores${cpuOrigin}`
+                ? `${Math.round(envelope.effectiveCpuCores * 1_000) / 1_000} ${envelope.effectiveCpuCores === 1 ? "core" : "cores"}${cpuOrigin}`
                 : "Invalid"}
               {envelope.cpuCeilingPercent !== null && (
                 <span className="muted font-normal">
@@ -361,7 +361,8 @@ export function ResourceLimitFields({
                   {envelope.poolMaxRunners === 1 ? "runner" : "runners"})
                 </dt>
                 <dd>
-                  {envelope.poolMaxCpuCores} cores ·{" "}
+                  {envelope.poolMaxCpuCores}{" "}
+                  {envelope.poolMaxCpuCores === 1 ? "core" : "cores"} ·{" "}
                   {formatMemoryMiB(envelope.poolMaxMemoryMiB)}
                   {envelope.poolMaxMemoryBlocks64MiB !== null && (
                     <span className="muted font-normal">
@@ -373,8 +374,8 @@ export function ResourceLimitFields({
               </div>
             )}
         </dl>
-        <p className="muted m-0">
-          {resourceFieldLabels.runnerLimitsNote}{" "}
+        <div className="flex items-center gap-2">
+          <InfoTip text={resourceFieldLabels.runnerLimitsNote} />{" "}
           <a
             href={runnerLimitsGuideUrl}
             target="_blank"
@@ -382,7 +383,7 @@ export function ResourceLimitFields({
           >
             {resourceFieldLabels.runnerLimitsGuideLink}
           </a>
-        </p>
+        </div>
       </div>
     </>
   );

@@ -1,3 +1,4 @@
+import { Alert, FormField, Input } from "./ui/index.ts";
 import { useRef, useState } from "react";
 import {
   computePodHeadroom,
@@ -21,7 +22,7 @@ import {
   formatMemoryMiB,
   RUNNER_LAYOUT_TEMPLATES,
 } from "./runner-presets.ts";
-import { ActionButton, IconButton } from "./ui/icon-button.tsx";
+import { ActionButton } from "./ui/icon-button.tsx";
 import { InfoTip } from "./ui/info-tip.tsx";
 
 function parseEnvLines(text: string): Record<string, string> | undefined {
@@ -252,7 +253,7 @@ export function PoolLayoutFields({
           <div>
             <dt>Total CPU</dt>
             <dd>
-              {formatCores(headroom.totalCpuMillis / 1_000)} /{" "}
+              {formatCores(headroom.totalCpuMillis / 1_000)} of{" "}
               {formatCores(headroom.maxCpuMillis / 1_000)}
               <span className="muted font-normal"> · {remainingCpuLabel}</span>
             </dd>
@@ -260,7 +261,7 @@ export function PoolLayoutFields({
           <div>
             <dt>Total memory</dt>
             <dd>
-              {formatMemoryMiB(headroom.totalMemoryMiB)} /{" "}
+              {formatMemoryMiB(headroom.totalMemoryMiB)} of{" "}
               {formatMemoryMiB(headroom.maxMemoryMiB)}
               <span className="muted font-normal"> · {remainingMemLabel}</span>
             </dd>
@@ -279,7 +280,7 @@ export function PoolLayoutFields({
           <div>
             <dt>Persistent volumes</dt>
             <dd>
-              {headroom.volumeCount} / {headroom.maxVolumes} configured
+              {headroom.volumeCount} of {headroom.maxVolumes} configured
               {headroom.volumeCount > 0 &&
                 ` · ${headroom.totalVolumeGb} GB ($${headroom.volumeMonthlyUsd.toFixed(2)}/mo per runner)`}
               <span className="muted font-normal">
@@ -301,7 +302,10 @@ export function PoolLayoutFields({
 
       <div className="grid gap-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <strong>Optional extra services (sidecars)</strong>
+          <strong>
+            Optional extra services (sidecars){" "}
+            <InfoTip text="Optional services share localhost and runner CPU and memory limits, and all must be ready for the runner to be healthy." />
+          </strong>
           <div className="flex flex-wrap gap-1.5">
             {postgresTemplate &&
               !extraContainers.some((entry) => entry.name === "postgres") && (
@@ -351,13 +355,6 @@ export function PoolLayoutFields({
             </ActionButton>
           </div>
         </div>
-        <p className="muted field-hint">
-          Leave empty for a runner on its own (default). Sidecars share the
-          network on <code>localhost</code> and share the runner&apos;s CPU and
-          memory maximum. Sidecar environment values are encrypted at rest and
-          never shown again after saving. Every service must be ready for the
-          runner to be healthy.
-        </p>
         {extraContainers.map((container, index) => {
           const keptKeys = container.keepEnvironmentKeys ?? [];
           const lookup = digestStatus[index];
@@ -435,10 +432,13 @@ export function PoolLayoutFields({
                     }
                   />
                 </label>
-                <label className="field">
-                  Exact image version (Linux AMD64)
+                <FormField
+                  label="Exact image version (Linux AMD64)"
+                  htmlFor={`extraDigest${index}`}
+                >
                   <div className="flex flex-wrap gap-1.5">
-                    <input
+                    <Input
+                      id={`extraDigest${index}`}
                       name={`extraDigest${index}`}
                       value={container.image.digest}
                       placeholder="sha256:..."
@@ -465,17 +465,13 @@ export function PoolLayoutFields({
                     </ActionButton>
                   </div>
                   {lookup?.message && (
-                    <span
-                      className={
-                        lookup.state === "error"
-                          ? "field-error"
-                          : "muted field-hint"
-                      }
+                    <Alert
+                      tone={lookup.state === "error" ? "critical" : "info"}
                     >
                       {lookup.message}
-                    </span>
+                    </Alert>
                   )}
-                </label>
+                </FormField>
                 <label className="field">
                   CPU share (cores)
                   <input
@@ -514,7 +510,7 @@ export function PoolLayoutFields({
                 </label>
                 <div className="field">
                   <span>Temporary disk</span>
-                  <span className="muted field-hint">
+                  <span className="text-[var(--muted)]">
                     {ephemeralStorageLimitGiB} GB (fixed per service)
                   </span>
                 </div>
@@ -551,10 +547,11 @@ export function PoolLayoutFields({
                     {keptKeys.length > 0
                       ? "Add or overwrite environment variables (KEY=VALUE per line)"
                       : "Environment variables (KEY=VALUE per line, encrypted at rest)"}
+                    <InfoTip text="Saved environment values are encrypted at rest and never shown again." />
                   </label>
                   {keptKeys.length > 0 && (
                     <div className="grid gap-1">
-                      <span className="muted field-hint">
+                      <span className="text-[var(--muted)]">
                         Saved variables (values hidden; kept unless removed or
                         overwritten):
                       </span>
@@ -562,13 +559,11 @@ export function PoolLayoutFields({
                         {keptKeys.map((key) => (
                           <span key={key} className="badge">
                             <code>{key}</code>{" "}
-                            <IconButton
+                            <ActionButton
+                              size="sm"
+                              variant="ghost"
                               icon="close"
-                              size="row"
-                              tone="ghost"
-                              className="!h-5 !w-5"
-                              label={`Remove ${key}`}
-                              tooltip={`Remove ${key}`}
+                              aria-label={`Remove ${key}`}
                               onClick={() =>
                                 updateContainer(index, {
                                   keepEnvironmentKeys: keptKeys.filter(
@@ -576,7 +571,9 @@ export function PoolLayoutFields({
                                   ),
                                 })
                               }
-                            />
+                            >
+                              Remove
+                            </ActionButton>
                           </span>
                         ))}
                       </div>
@@ -600,18 +597,19 @@ export function PoolLayoutFields({
                   />
                 </div>
               </div>
-              <IconButton
+              <ActionButton
+                size="sm"
+                variant="destructive"
                 icon="delete"
-                size="card"
-                tone="danger"
-                label={`Remove service ${container.name || index + 1}`}
-                tooltip="Remove service"
+                aria-label={`Remove service ${container.name || index + 1}`}
                 onClick={() =>
                   onExtraContainersChange(
                     extraContainers.filter((_, idx) => idx !== index),
                   )
                 }
-              />
+              >
+                Remove service
+              </ActionButton>
             </fieldset>
           );
         })}
@@ -619,7 +617,12 @@ export function PoolLayoutFields({
 
       <div className="grid gap-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <strong>Optional persistent volumes</strong>
+          <strong>
+            Optional persistent volumes{" "}
+            <InfoTip
+              text={`Up to ${maxPersistentVolumesPerApp} volumes per app, ${minPersistentVolumeSizeGb}–${maxPersistentVolumeSizeGb} GB each, with read/write throughput of ${persistentVolumeThroughputMBps} MB/s at $${persistentVolumeUsdPerGbMonth.toFixed(2)}/GB-month per runner app.`}
+            />
+          </strong>
           <ActionButton
             icon="plus"
             variant="outline"
@@ -632,13 +635,6 @@ export function PoolLayoutFields({
             Add persistent volume
           </ActionButton>
         </div>
-        <p className="muted field-hint">
-          Up to {maxPersistentVolumesPerApp} persistent volumes per app,{" "}
-          {minPersistentVolumeSizeGb}–{maxPersistentVolumeSizeGb} GB each.
-          Persistent volumes provide {persistentVolumeThroughputMBps} MB/s
-          read/write throughput and cost $
-          {persistentVolumeUsdPerGbMonth.toFixed(2)}/GB-month per runner app.
-        </p>
         {volumes.map((volume, index) => (
           <fieldset
             className="form-group"
@@ -690,16 +686,17 @@ export function PoolLayoutFields({
                 />
               </label>
             </div>
-            <IconButton
+            <ActionButton
+              size="sm"
+              variant="destructive"
               icon="delete"
-              size="card"
-              tone="danger"
-              label={`Remove volume ${volume.name || index + 1}`}
-              tooltip="Remove volume"
+              aria-label={`Remove volume ${volume.name || index + 1}`}
               onClick={() =>
                 onVolumesChange(volumes.filter((_, idx) => idx !== index))
               }
-            />
+            >
+              Remove volume
+            </ActionButton>
           </fieldset>
         ))}
       </div>

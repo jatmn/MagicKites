@@ -1,3 +1,4 @@
+import { Alert, EmptyState, FormField, Input } from "./ui/index.ts";
 import { useId } from "react";
 import {
   defaultMaxReplicasPerAppPerRegion,
@@ -111,7 +112,6 @@ export function RunnerPackingPreview({
   const showInput =
     onMaxRunnersPerPodChange !== undefined ||
     maxRunnersPerPodInputName !== undefined;
-  const hintId = `${inputId}-hint`;
   const errorId = `${inputId}-error`;
 
   return (
@@ -134,12 +134,13 @@ export function RunnerPackingPreview({
       </div>
 
       {showInput && (
-        <div className="field">
-          <label htmlFor={inputId}>
-            {packingPlanLabels.maxRunnersPerGroupLabel}{" "}
-            <InfoTip text={packingPlanLabels.maxRunnersPerGroupTooltip} />
-          </label>
-          <input
+        <FormField
+          label={packingPlanLabels.maxRunnersPerGroupLabel}
+          htmlFor={inputId}
+          error={inputError}
+          help={packingPlanLabels.maxRunnersPerGroupTooltip}
+        >
+          <Input
             id={inputId}
             name={maxRunnersPerPodInputName}
             type="number"
@@ -153,32 +154,17 @@ export function RunnerPackingPreview({
               (maxRunnersPerPod !== undefined ? String(maxRunnersPerPod) : "")
             }
             aria-invalid={inputError ? true : undefined}
-            aria-describedby={inputError ? `${hintId} ${errorId}` : hintId}
+            aria-describedby={inputError ? errorId : undefined}
             onChange={(event) => onMaxRunnersPerPodChange?.(event.target.value)}
             onBlur={(event) => onMaxRunnersPerPodBlur?.(event.target.value)}
           />
-          <p className="muted field-hint" id={hintId}>
-            {packingPlanLabels.maxRunnersPerGroupHint}
-          </p>
-          {inputError && (
-            <p className="field-error" id={errorId}>
-              {inputError}
-            </p>
-          )}
-        </div>
+        </FormField>
       )}
 
-      {!plan && <p className="muted m-0">{packingPlanLabels.emptyHint}</p>}
-
-      {plan && !plan.ok && (
-        <div className="notice" data-tone="error" role="alert">
-          {plan.message}
-        </div>
+      {(!plan || (plan.ok && !plan.totalRunners)) && (
+        <EmptyState message={packingPlanLabels.emptyHint} />
       )}
-
-      {plan && plan.ok && plan.totalRunners === 0 && (
-        <p className="muted m-0">{packingPlanLabels.emptyHint}</p>
-      )}
+      {plan && !plan.ok && <Alert tone="critical">{plan.message}</Alert>}
 
       {plan && plan.ok && plan.totalRunners > 0 && (
         <>
