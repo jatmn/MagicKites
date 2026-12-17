@@ -1,10 +1,16 @@
+import type { DataTableColumn } from "./ui/table.tsx";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { canManagePoolJobs, type JobsSession } from "./jobs-model.ts";
 import { fetchJson, queries } from "./queries.ts";
 import { send } from "./settings.ts";
 import { Button } from "./ui/button.tsx";
-import { Card, CardTitle } from "./ui/card.tsx";
+import {
+  DataTable,
+  EmptyState,
+  StatusBadge,
+  TechnicalDetails,
+} from "./ui/index.ts";
 
 const path = "/v1/jobs/github-policy";
 const reasons: Record<string, string> = {
@@ -21,7 +27,7 @@ const reasons: Record<string, string> = {
   overlap: "Overlapping held job or reserved FIFO label",
 };
 
-interface Hold {
+export interface Hold {
   id: number;
   runId: number;
   poolId: string;
@@ -46,103 +52,170 @@ interface Page {
   writesEnabled: boolean;
 }
 
-export function HeldJobs({
-  jobs,
+function holdColumns({
   session,
   busy,
   writesEnabled,
   decide,
-}: {
+}: HeldProps): DataTableColumn<Hold>[] {
+  return [
+    {
+      id: "job",
+      header: "Job",
+      cell: (job) => (
+        <a target="_blank" rel="noopener noreferrer" href={heldJobUrl(job)}>
+          {job.repository} #{job.id}
+        </a>
+      ),
+    },
+    { id: "pool", header: "Pool", cell: (job) => job.poolId },
+    {
+      id: "status",
+      header: "Status",
+      cell: (job) =>
+        job.rejectedAt != null ? (
+          <StatusBadge tone="critical">Rejected</StatusBadge>
+        ) : job.approvedAt != null ? (
+          <StatusBadge tone="good">Approved</StatusBadge>
+        ) : (
+          <StatusBadge tone="attention">
+            {job.reason === "needs-approval" ? "Awaiting approval" : "Held"}
+          </StatusBadge>
+        ),
+    },
+    {
+      id: "reason",
+      header: "Reason",
+      cell: (job) => reasons[job.reason] ?? "Review GitHub checks",
+    },
+    {
+      id: "trigger",
+      header: "Trigger",
+      cell: (job) => (
+        <TechnicalDetails
+          label={job.actor ?? "Review trigger"}
+          items={[
+            { label: "Event", value: job.event ?? "Not reported" },
+            { label: "Actor", value: job.actor ?? "Not reported" },
+            {
+              label: "Association",
+              value: job.association ?? "Not reported",
+            },
+            {
+              label: "Source",
+              value:
+                job.fork === null
+                  ? "Not reported"
+                  : job.fork
+                    ? "Fork"
+                    : "Base repository",
+            },
+            { label: "Policy", value: job.policy },
+            ...(job.rejectedAt != null
+              ? [
+                  { label: "Rejected by", value: job.rejectedBy },
+                  {
+                    label: "Rejected",
+                    value: new Date(job.rejectedAt).toLocaleString(),
+                  },
+                ]
+              : []),
+            ...(job.approvedAt != null
+              ? [
+                  { label: "Approved by", value: job.approvedBy },
+                  {
+                    label: "Approved",
+                    value: new Date(job.approvedAt).toLocaleString(),
+                  },
+                ]
+              : []),
+          ]}
+        />
+      ),
+    },
+    {
+      id: "decision",
+      header: "Decision",
+      cell: (job) =>
+        pendingApproval(job) &&
+        writesEnabled &&
+        canManagePoolJobs(session, job.poolId, "approve-github-job") ? (
+          <div className="flex gap-2">
+            <Button
+              size="sm"
+              variant="default"
+              disabled={busy}
+              onClick={() => decide(job, "approve")}
+            >
+              Approve
+            </Button>
+            <Button
+              size="sm"
+              variant="destructive"
+              disabled={busy}
+              onClick={() => decide(job, "reject")}
+            >
+              Reject
+            </Button>
+          </div>
+        ) : (
+          "—"
+        ),
+    },
+  ];
+}
+
+type HeldProps = {
   jobs: Hold[];
   session: JobsSession;
   busy: boolean;
   writesEnabled: boolean;
   decide(job: Hold, action: Decision): void;
-}) {
+};
+export function HeldJobs(props: HeldProps) {
+  const { jobs } = props;
   return (
-    <div
-      className="table-wrap"
-      tabIndex={0}
-      role="region"
-      aria-label="Held GitHub jobs"
-    >
-      <table className="jobs-table">
-        <thead>
-          <tr>
-            <th>Job</th>
-            <th>Pool</th>
-            <th>Trigger</th>
-            <th>Policy and reason</th>
-            <th>Decision</th>
-          </tr>
-        </thead>
-        <tbody>
-          {jobs.map((job) => (
-            <tr key={job.id}>
-              <td>
-                <a
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  href={`https://github.com/${job.repository}/actions/runs/${job.runId}/job/${job.id}`}
-                >
-                  {job.repository} #{job.id}
-                </a>
-              </td>
-              <td>{job.poolId}</td>
-              <td>
-                {job.event ?? "Unknown event"} · {job.actor ?? "Unknown actor"}{" "}
-                · {job.association ?? "Unknown association"}
-                {" · "}
-                {job.fork === null
-                  ? "Unknown head"
-                  : job.fork
-                    ? "Fork"
-                    : "Base repository"}
-              </td>
-              <td>
-                {job.policy} · {reasons[job.reason] ?? job.reason}
-              </td>
-              <td>
-                {job.rejectedAt != null ? (
-                  <>
-                    Rejected by #{job.rejectedBy} ·{" "}
-                    {new Date(job.rejectedAt).toLocaleString()}
-                  </>
-                ) : job.approvedAt != null ? (
-                  <>
-                    Approved by #{job.approvedBy} ·{" "}
-                    {new Date(job.approvedAt).toLocaleString()}
-                  </>
-                ) : job.reason === "needs-approval" &&
-                  writesEnabled &&
-                  canManagePoolJobs(
-                    session,
-                    job.poolId,
-                    "approve-github-job",
-                  ) ? (
-                  <div className="settings-actions">
-                    <Button
-                      disabled={busy}
-                      onClick={() => decide(job, "approve")}
-                    >
-                      Approve
-                    </Button>
-                    <Button
-                      disabled={busy}
-                      onClick={() => decide(job, "reject")}
-                    >
-                      Reject
-                    </Button>
-                  </div>
-                ) : (
-                  "—"
-                )}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <DataTable
+      rows={jobs}
+      rowKey={(job) => String(job.id)}
+      caption="Held GitHub jobs"
+      empty={{ message: "No held jobs on this page." }}
+      columns={holdColumns(props)}
+    />
+  );
+}
+
+export function pendingApproval(job: Hold) {
+  return (
+    job.reason === "needs-approval" &&
+    job.approvedAt == null &&
+    job.rejectedAt == null
+  );
+}
+export function heldJobUrl(job: Hold) {
+  return `https://github.com/${job.repository}/actions/runs/${job.runId}/job/${job.id}`;
+}
+
+export function useHeldJobs(
+  access: { githubUserId: number; pools: "*" | readonly string[] },
+  poolId: string,
+  enabled: boolean,
+  before: number | null = null,
+) {
+  const url =
+    path +
+    "?pool=" +
+    encodeURIComponent(poolId) +
+    (before ? "&before=" + before : "");
+  return useQuery(
+    {
+      queryKey: ["github-holds", access.githubUserId, access.pools, url],
+      queryFn: ({ signal }) => fetchJson<Page>(url, signal),
+      enabled,
+      gcTime: 0,
+      refetchInterval: 15_000,
+    },
+    queries,
   );
 }
 
@@ -158,20 +231,7 @@ export function GitHubHolds({
   const [before, setBefore] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
-  const url =
-    path +
-    "?pool=" +
-    encodeURIComponent(poolId) +
-    (before ? "&before=" + before : "");
-  const query = useQuery(
-    {
-      queryKey: ["github-holds", session.githubUserId, session.pools, url],
-      queryFn: ({ signal }) => fetchJson<Page>(url, signal),
-      gcTime: 0,
-      refetchInterval: 15_000,
-    },
-    queries,
-  );
+  const query = useHeldJobs(session, poolId, true, before);
   async function decide(job: Hold, action: Decision) {
     if (
       !window.confirm(
@@ -214,30 +274,34 @@ export function GitHubHolds({
       setBusy(false);
     }
   }
-  if (query.isError) return <p role="alert">Couldn’t load GitHub job holds.</p>;
+
+  if (query.isError)
+    return (
+      <EmptyState
+        tone="error"
+        message="Couldn’t read GitHub holds. Check app access."
+        actionLabel="Retry"
+        onAction={() => void query.refetch()}
+      />
+    );
   const page = query.data;
-  if (!page || (!page.jobs.length && !before && !message)) return null;
+  if (!page) return <EmptyState message="Loading approvals…" />;
   return (
-    <Card>
-      <CardTitle>Held GitHub jobs</CardTitle>
-      {message && <p role="status">{message}</p>}
-      {page.jobs.length ? (
-        <HeldJobs
-          jobs={page.jobs}
-          session={session}
-          writesEnabled={page.writesEnabled}
-          busy={busy}
-          decide={decide}
-        />
-      ) : (
-        <p>No held jobs on this page.</p>
-      )}
-      <div className="settings-actions">
+    <>
+      {message && <EmptyState message={message} />}
+      <HeldJobs
+        jobs={page.jobs}
+        session={session}
+        writesEnabled={page.writesEnabled}
+        busy={busy}
+        decide={decide}
+      />
+      <div className="flex flex-wrap gap-2">
         {before && <Button onClick={() => setBefore(null)}>Newest jobs</Button>}
         {page.next && (
           <Button onClick={() => setBefore(page.next)}>Older jobs</Button>
         )}
       </div>
-    </Card>
+    </>
   );
 }

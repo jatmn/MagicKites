@@ -1,7 +1,15 @@
+import type { DataTableColumn } from "./ui/table.tsx";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { fetchJson, fetchResponse, queries } from "./queries.ts";
 import { send, type EditorSession } from "./settings.ts";
+import {
+  Checkbox,
+  DataTable,
+  EmptyState,
+  Label,
+  TechnicalDetails,
+} from "./ui/index.ts";
 import { Button } from "./ui/button.tsx";
 import { Card, CardTitle } from "./ui/card.tsx";
 
@@ -378,52 +386,45 @@ interface UnroutedPage {
   next: number | null;
 }
 
+const unroutedColumns: DataTableColumn<UnroutedPage["jobs"][number]>[] = [
+  {
+    id: "repository",
+    header: "Repository",
+    cell: (job) => job.repository,
+  },
+  {
+    id: "job",
+    header: "Job",
+    cell: (job) => (
+      <a
+        target="_blank"
+        rel="noopener noreferrer"
+        href={`https://github.com/${job.repository}/actions/runs/${job.runId}/job/${job.id}`}
+      >
+        Open job #{job.id}
+      </a>
+    ),
+  },
+  {
+    id: "labels",
+    header: "Requested labels",
+    cell: (job) => job.labels.join(", ") || "No labels",
+  },
+];
+
 export function UnroutedList({ jobs }: Pick<UnroutedPage, "jobs">) {
-  if (!jobs.length) return <p>No unrouted jobs on this page.</p>;
   return (
-    <div
-      className="table-wrap"
-      tabIndex={0}
-      role="region"
-      aria-label="Unrouted GitHub jobs"
-    >
-      <table className="jobs-table">
-        <thead>
-          <tr>
-            <th>Repository</th>
-            <th>Job</th>
-            <th>Requested labels</th>
-          </tr>
-        </thead>
-        <tbody>
-          {jobs.map((job) => (
-            <tr key={job.id}>
-              <td>{job.repository}</td>
-              <td>
-                <a
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  href={`https://github.com/${job.repository}/actions/runs/${job.runId}/job/${job.id}`}
-                >
-                  #{job.id}
-                </a>
-              </td>
-              <td>{job.labels.join(", ") || "No labels"}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <DataTable
+      caption="Unrouted GitHub jobs"
+      rows={jobs}
+      rowKey={(job) => String(job.id)}
+      empty={{ message: "No unrouted jobs on this page." }}
+      columns={unroutedColumns}
+    />
   );
 }
 
-function UnroutedJobs({
-  viewer,
-  revision,
-}: {
-  viewer: number;
-  revision?: number | undefined;
-}) {
+function UnroutedJobs({ viewer }: { viewer: number }) {
   const [before, setBefore] = useState<number | null>(null);
   const [includeHosted, setIncludeHosted] = useState(false);
   const url =
@@ -433,7 +434,7 @@ function UnroutedJobs({
     (before === null ? "" : "&before=" + before);
   const query = useQuery(
     {
-      queryKey: ["github-unrouted", viewer, revision, url],
+      queryKey: ["github-unrouted", viewer, url],
       queryFn: ({ signal }) => fetchJson<UnroutedPage>(url, signal),
       gcTime: 0,
       refetchInterval: 30_000,
@@ -442,29 +443,27 @@ function UnroutedJobs({
   );
   return (
     <>
-      <p>
-        These queued jobs have no matching pool. They remain available to other
-        runners.
-      </p>
-      <label>
-        <input
-          type="checkbox"
+      <Label>
+        <Checkbox
           checked={includeHosted}
-          onChange={(event) => {
-            setIncludeHosted(event.target.checked);
+          onCheckedChange={(checked) => {
+            setIncludeHosted(checked === true);
             setBefore(null);
           }}
         />{" "}
         Include GitHub-hosted jobs
-      </label>
+      </Label>
       {query.isError ? (
-        <p role="alert">Couldn’t load unrouted jobs.</p>
+        <EmptyState
+          tone="error"
+          message="Couldn’t load unrouted jobs. Refresh to retry."
+        />
       ) : query.data ? (
         <UnroutedList jobs={query.data.jobs} />
       ) : (
-        <p>Loading jobs…</p>
+        <EmptyState message="Loading jobs…" />
       )}
-      <div className="settings-actions">
+      <div className="flex flex-wrap gap-2">
         <Button
           disabled={query.isFetching}
           onClick={() => void query.refetch()}
@@ -484,21 +483,11 @@ function UnroutedJobs({
   );
 }
 
-export function UnroutedSection({
-  viewer,
-  revision,
-}: {
-  viewer: number;
-  revision?: number;
-}) {
-  const [showJobs, setShowJobs] = useState(false);
+export function UnroutedSection({ viewer }: { viewer: number }) {
   return (
-    <details onToggle={(event) => setShowJobs(event.currentTarget.open)}>
-      <summary>Unrouted GitHub jobs</summary>
-      {showJobs && (
-        <UnroutedJobs key={revision} viewer={viewer} revision={revision} />
-      )}
-    </details>
+    <TechnicalDetails label="Unrouted GitHub jobs">
+      <UnroutedJobs viewer={viewer} />
+    </TechnicalDetails>
   );
 }
 
@@ -713,10 +702,6 @@ export default function GitHubApp({
               <p>Create a GitHub or shared pool to configure routing.</p>
             )}
           </details>
-          <UnroutedSection
-            viewer={session.githubUserId}
-            revision={data.revision}
-          />
         </>
       )}
       {controls}

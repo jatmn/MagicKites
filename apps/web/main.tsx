@@ -368,10 +368,19 @@ export function startDashboard(options?: StartDashboardOptions) {
         activity.refresh();
         alerts.refresh();
       },
+      hasGitHubPools: () =>
+        fleetData?.pools.some(
+          (pool) =>
+            pool.routingBackend === "github" ||
+            pool.routingBackend === "shared",
+        ) ?? false,
       onSelectPool: (poolId) => {
-        const nextHash = dashboardHref(
-          poolId ? { section: "jobs", poolId } : { section: "jobs" },
-        );
+        if (route.section !== "jobs") return;
+        const nextHash = dashboardHref({
+          section: "jobs",
+          ...(route.view ? { view: route.view } : {}),
+          ...(poolId ? { poolId } : {}),
+        });
         if (window.location.hash !== nextHash) {
           window.history.replaceState(window.history.state, "", nextHash);
           route = parseDashboardRoute(nextHash);
@@ -1290,10 +1299,11 @@ export function startDashboard(options?: StartDashboardOptions) {
         : dashboardSections.find(({ id }) => id === section)?.label) ??
       "Fleet";
     heading.className =
-      data &&
-      (section === "fleet" ||
-        section === "runners" ||
-        (section === "pools" && !poolId))
+      section === "jobs" ||
+      (data &&
+        (section === "fleet" ||
+          section === "runners" ||
+          (section === "pools" && !poolId)))
         ? "sr-only"
         : "";
     if (heading.textContent !== title) {

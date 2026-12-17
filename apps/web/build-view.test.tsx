@@ -2,7 +2,13 @@ import { afterEach, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { BuildJob } from "../../packages/control/store/job-history.ts";
 import { buildReport } from "./build-model.ts";
-import { BuildReport, loadBuild } from "./build-view.tsx";
+import {
+  BuildReport,
+  BuildView,
+  buildRunners,
+  runnerContainers,
+  loadBuild,
+} from "./build-view.tsx";
 import {
   buildHref,
   dashboardHref,
@@ -11,6 +17,7 @@ import {
 } from "./dashboard-navigation.ts";
 import type { ContainerRow } from "./fleet-model.ts";
 import type { JobsResponse } from "./jobs-model.ts";
+import { queries } from "./queries.ts";
 
 const original = globalThis.fetch;
 afterEach(() => {
@@ -95,31 +102,33 @@ test("parallel pools share a waterfall origin, registration is nested, totals co
       "App CI #42",
       "pool-a",
       "pool-b",
-      "Small",
-      "runner-a",
-      "runner-b",
       "Passed",
       "Failed",
-      "Connected",
-      "Code download",
-      "Running",
-      "250 ms",
-      "750 ms",
-      "7 s",
-      "Runner startup",
-      "File transfer",
+      "Timing and IDs",
       'href="' + job.webUrl + '"',
       'href="#/jobs/history?pool=pool-a&amp;runner=runner-a"',
-      "badge good",
-      "badge critical",
+      'data-tone="good"',
+      'data-tone="critical"',
+      'data-slot="table"',
     ]) {
       expect(html).toContain(text);
     }
+    expect(html.match(/<th\b/g)?.length).toBeLessThanOrEqual(7);
     if (timeline) {
-      expect(html).toContain('class="phase-wait" x="25%" width="15%"');
-      expect(html).toContain('class="phase-startup" x="2.5%" width="5%"');
-      expect(html).toContain('class="phase-run" x="40%" width="60%"');
-    } else expect(html).not.toContain("<svg");
+      for (const text of [
+        "Code download",
+        "Running",
+        "250 ms",
+        "750 ms",
+        "7 s",
+        "Runner startup",
+        "File transfer",
+      ])
+        expect(html).toContain(text);
+      expect(html).toContain('x="25%" width="15%"');
+      expect(html).toContain('x="2.5%" width="5%"');
+      expect(html).toContain('x="40%" width="60%"');
+    } else expect(html).not.toContain('data-slot="phase-timeline"');
   }
 });
 
@@ -156,8 +165,11 @@ test("runner links respect the recorded pod, exclude sidecars and offer a choice
   rows.push(runnerRow("pod-a", "runner-2"));
   const packed = render(job);
   expect(packed).toContain("2 containers");
-  expect(packed).toContain("pod-a · runner-1");
-  expect(packed).toContain("pod-a · runner-2");
+  const attempt = buildReport(build, [job]).rows[0];
+  if (!attempt) throw new Error("Expected recorded attempt");
+  expect(
+    buildRunners(attempt, runnerContainers(rows)).map((row) => row.worker),
+  ).toEqual(["pod-a-runner-1", "pod-a-runner-2"]);
   expect(packed).not.toContain("cache");
   expect(packed).not.toContain("pod-b");
 });
@@ -212,6 +224,50 @@ test("retries remain distinct and take precedence over stale live data while wai
     ],
     recentFailed: [],
   };
+  const github = { source: "github" as const, id: build.id };
+  const partial: JobsResponse = {
+    ...snapshot,
+    queueReadable: false,
+    running: [
+      {
+        ...live,
+        id: "2",
+        source: "github",
+        label: "Live GitHub job",
+        webUrl: "https://github.com/org/project/actions/runs/1/job/2",
+      },
+      live,
+    ],
+  };
+  const completed = {
+    ...job,
+    source: github.source,
+    id: "github-2",
+    buildNumber: null,
+  };
+  expect(
+    buildReport(github, [completed], partial).rows.map((row) => row.id),
+  ).toEqual(["github-2"]);
+  expect(buildReport(github, [], partial).rows.map((row) => row.id)).toEqual([
+    "2",
+  ]);
+  const queryKey = ["build-jobs", github, access.githubUserId, access.pools];
+  queries.setQueryData(queryKey, {
+    pages: [{ jobs: [], next: null }],
+    pageParams: [null],
+  });
+  try {
+    const render = (data: JobsResponse) =>
+      renderToStaticMarkup(
+        <BuildView build={github} access={access} snapshot={data} />,
+      );
+    expect(render(partial)).toContain("Live GitHub job");
+    expect(
+      render({ ...partial, access: { ...access, pools: "*" } }),
+    ).not.toContain("Live GitHub job");
+  } finally {
+    queries.removeQueries({ queryKey });
+  }
   const running = buildReport(build, [], {
     ...snapshot,
     waiting: [],
@@ -331,7 +387,7 @@ test("missing measurements stay unknown and inconsistent measurements do not pro
   expect(html).toContain("Unknown · no telemetry");
   expect(html).toContain("Unknown · phases exceed run");
   expect(html).toContain("1 of 2 jobs timed");
-  expect(html).not.toContain('<rect class="phase-checkout"');
+  expect(html).not.toContain("<title>Code download</title>");
   expect(html).not.toContain("NaN");
 });
 

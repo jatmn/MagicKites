@@ -140,7 +140,7 @@ non-contributor. Temporary lookup failures keep the job in verification while
 the manager retries with backoff. Push, schedule and manual dispatch events
 on the repository count as base jobs.
 
-Open **Jobs → Held GitHub jobs** to inspect the reason and follow the job link
+Open **Jobs → Approvals** to inspect the reason and follow the job link
 before deciding. A manager or admin for the matching pool can approve or reject
 a pending job when writes are enabled. The manager records the account ID and
 time. An approval applies only to that job and pool. Rejection permanently

@@ -1,10 +1,22 @@
+import type { DataTableColumn } from "./ui/table.tsx";
 import { QueryObserver } from "@tanstack/react-query";
 import { useMemo, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { shellLabels } from "./dashboard-labels.ts";
 import { UnroutedSection } from "./github-app.tsx";
-import { GitHubHolds } from "./github-holds.tsx";
-import { JobHistory, jobHistoryHref } from "./job-history.tsx";
+import {
+  GitHubHolds,
+  heldJobUrl,
+  pendingApproval,
+  useHeldJobs,
+  type Hold,
+} from "./github-holds.tsx";
+import {
+  JobHistory,
+  jobHistoryHref,
+  sameJobsAccess,
+  timeColumn,
+} from "./job-history.tsx";
 import { BuildView, type RunnerLookup } from "./build-view.tsx";
 import {
   buildHref,
@@ -12,13 +24,8 @@ import {
   type BuildRef,
   type DashboardRoute,
 } from "./dashboard-navigation.ts";
-import { bytes, count, formatDuration } from "./fleet-model.ts";
-import {
-  Badge,
-  formatUsage,
-  LocalTime,
-  useSecondClock,
-} from "./fleet-view.tsx";
+import { count, formatDuration } from "./fleet-model.ts";
+import { LocalTime, useSecondClock } from "./fleet-view.tsx";
 import {
   canManagePoolJobs,
   filterJobsByPool,
@@ -26,6 +33,7 @@ import {
   groupFailedJobsByBuild,
   safeExternalJobUrl,
   waitingReasonTone,
+  type FailedBuildGroup,
   type JobsResponse,
   type JobsSession,
   type PoolQueueSummaryView,
@@ -41,16 +49,43 @@ import {
   send,
   type FailureBody,
 } from "./settings.ts";
-import { Card, CardTitle } from "./ui/card.tsx";
-import { ActionButton, IconButton } from "./ui/icon-button.tsx";
-import { MissingDash } from "./ui/info-tip.tsx";
-import { OverflowMenu } from "./ui/overflow-menu.tsx";
+
+import {
+  Alert,
+  Button,
+  DataTable,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+  EmptyState,
+  FormField,
+  Input,
+  NativeSelect,
+  MissingDash,
+  PageHeader,
+  PageShell,
+  StatCard,
+  StatCardGrid,
+  StatusBadge,
+  TabBar,
+  UnavailableState,
+} from "./ui/index.ts";
 
 function LiveElapsedCell({ since }: { since: number | null }) {
   const now = useSecondClock();
-  if (since === null) return <span>—</span>;
+  if (since === null) return <MissingDash reason="No start time reported" />;
   return (
-    <span className="elapsed-time" title={new Date(since).toLocaleString()}>
+    <span
+      className="whitespace-nowrap tabular-nums"
+      title={new Date(since).toLocaleString()}
+    >
       {formatDuration(Math.max(0, now - since))}
     </span>
   );
@@ -70,7 +105,7 @@ function LiveWaitCell({
       : fallbackSeconds;
   return (
     <span
-      className="elapsed-time"
+      className="whitespace-nowrap tabular-nums"
       title={queuedAt ? new Date(queuedAt).toLocaleString() : undefined}
     >
       {formatWaitSeconds(seconds)}
@@ -84,50 +119,6 @@ interface PendingConfirmation {
   confirmLabel: string;
   tone: "danger" | "default";
   execute: () => Promise<void>;
-}
-
-function ConfirmationBanner({
-  confirmation,
-  busy,
-  onCancel,
-  onConfirm,
-}: {
-  confirmation: PendingConfirmation;
-  busy: boolean;
-  onCancel: () => void;
-  onConfirm: () => void;
-}) {
-  return (
-    <div
-      className="jobs-confirm-dialog"
-      role="alertdialog"
-      aria-labelledby="jobs-confirm-title"
-      aria-describedby="jobs-confirm-desc"
-    >
-      <div className="jobs-confirm-body">
-        <h3 id="jobs-confirm-title">{confirmation.title}</h3>
-        <p id="jobs-confirm-desc">{confirmation.description}</p>
-      </div>
-      <div className="jobs-confirm-actions">
-        <ActionButton
-          icon="close"
-          variant="outline"
-          disabled={busy}
-          onClick={onCancel}
-        >
-          Keep as is
-        </ActionButton>
-        <ActionButton
-          icon={confirmation.tone === "danger" ? "cancel" : "check"}
-          variant={confirmation.tone === "danger" ? "destructive" : "default"}
-          disabled={busy}
-          onClick={onConfirm}
-        >
-          {busy ? "Working…" : confirmation.confirmLabel}
-        </ActionButton>
-      </div>
-    </div>
-  );
 }
 
 export type ReorderOutcome =
@@ -213,7 +204,7 @@ const waitThresholdChoices = [
   { seconds: 3_600, label: "1 h" },
 ] as const;
 
-function PoolQueueCard({
+function QueueControls({
   pool,
   session,
   writesEnabled,
@@ -266,76 +257,31 @@ function PoolQueueCard({
   );
 
   return (
-    <article className="jobs-pool-card">
-      <div className="jobs-pool-card-head">
-        <div>
-          <a
-            className="jobs-pool-name"
-            href={dashboardHref({ section: "pools", poolId: pool.poolId })}
-          >
-            {pool.poolName}
-          </a>
-          <p className="muted jobs-pool-sub">
-            {pool.queue} · {count(pool.inFlight)}/
-            {pool.effectiveOperatingMaximum === null
-              ? "—"
-              : count(pool.effectiveOperatingMaximum)}{" "}
-            runners
-          </p>
-        </div>
-        <div className="job-actions-cell icon-group icon-group-card">
-          <IconButton
-            icon="start"
-            size="card"
-            label={`Start runner now in ${pool.poolName}`}
-            tooltip={startTooltip}
-            tone="primary"
-            disabled={startDisabled}
-            busy={startBusy}
-            onClick={() => onStartRunner(pool)}
-          />
-          <IconButton
-            icon={pool.intakePaused ? "resume" : "pause"}
-            size="card"
-            label={intakeLabel}
-            tooltip={
-              canPause
-                ? intakeLabel
-                : "Manager access required to change pool intake"
-            }
-            disabled={!canPause || busyKey !== null}
-            busy={intakeBusy}
-            onClick={() => onToggleIntake(pool, !pool.intakePaused)}
-          />
-        </div>
-      </div>
-      <div className="jobs-pool-stats">
-        <Badge
-          label={`${count(pool.runningCount)} running`}
-          tone={pool.runningCount > 0 ? "active" : undefined}
-        />
-        <Badge
-          label={`${count(pool.queueDepth)} waiting`}
-          tone={pool.queueDepth > 0 ? "attention" : "good"}
-        />
-        {!!pool.awaitingApproval && (
-          <Badge
-            label={`${count(pool.awaitingApproval)} awaiting approval`}
-            tone="attention"
-          />
-        )}
-        {pool.oldestWaitSeconds !== null && (
-          <Badge
-            label={`Oldest wait ${formatWaitSeconds(pool.oldestWaitSeconds)}`}
-            tone={pool.waitThresholdExceeded ? "critical" : undefined}
-            title={`Alert threshold: ${formatWaitSeconds(pool.oldestWaitAlertThresholdSeconds)}`}
-          />
-        )}
-        {pool.intakePaused && <Badge label="Intake paused" tone="attention" />}
-      </div>
-      <label className="jobs-threshold-control">
-        <span>Wait alert</span>
-        <select
+    <>
+      <Button
+        size="sm"
+        variant="default"
+        disabled={startDisabled}
+        title={startTooltip}
+        onClick={() => onStartRunner(pool)}
+      >
+        {startBusy ? "Starting…" : "Start runner"}
+      </Button>
+      <Button
+        size="sm"
+        disabled={!canPause || busyKey !== null}
+        aria-label={intakeLabel}
+        onClick={() => onToggleIntake(pool, !pool.intakePaused)}
+      >
+        {intakeBusy
+          ? "Updating…"
+          : pool.intakePaused
+            ? "Resume intake"
+            : "Pause intake"}
+      </Button>
+      <FormField label="Wait alert" htmlFor="jobs-threshold">
+        <NativeSelect
+          id="jobs-threshold"
           aria-label={`Oldest wait alert threshold for ${pool.poolName}`}
           value={String(pool.oldestWaitAlertThresholdSeconds)}
           disabled={!canEditThreshold || thresholdBusy || busyKey !== null}
@@ -359,23 +305,357 @@ function PoolQueueCard({
               {label}
             </option>
           ))}
-        </select>
-      </label>
-    </article>
+        </NativeSelect>
+      </FormField>
+    </>
   );
 }
 
-function BuildLink({
-  job,
-}: {
-  job: { buildId: string; buildNumber: number; poolId: string | null };
-}) {
-  if (!job.buildId) return null;
-  const label = `Build #${job.buildNumber}`;
-  return job.poolId ? (
-    <a href={buildHref("buildkite", job.buildId)}>{label}</a>
+type LiveJob = RunningJobView | WaitingJobView | Hold;
+type Job = RunningJobView | WaitingJobView | RecentFailedJobView;
+
+function JobLink({ job }: { job: Job }) {
+  const source =
+    "source" in job && job.source === "github" ? "github" : "buildkite";
+  const url =
+    job.buildId && job.poolId
+      ? buildHref(source, job.buildId)
+      : safeExternalJobUrl(job.webUrl, source);
+  const title = [
+    source === "github" ? "GitHub" : "Buildkite",
+    job.pipelineName,
+    job.repository,
+    "agentQueryRules" in job && job.agentQueryRules.length
+      ? (source === "github" ? "Labels: " : "Tags: ") +
+        job.agentQueryRules.join(", ")
+      : null,
+    "runnerName" in job ? job.runnerName : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return url ? (
+    <a href={url} title={title}>
+      {job.label}
+    </a>
   ) : (
-    label
+    job.label
+  );
+}
+
+function PoolLink({ job }: { job: Job }) {
+  return job.poolId ? (
+    <a href={dashboardHref({ section: "pools", poolId: job.poolId })}>
+      {job.poolName ?? job.poolId}
+    </a>
+  ) : (
+    "No matching pool"
+  );
+}
+
+function JobActions({ job, children }: { job: Job; children: ReactNode }) {
+  const github = "source" in job && job.source === "github";
+  const url = safeExternalJobUrl(job.webUrl, github ? "github" : "buildkite");
+  const retried =
+    "retriedInJobUrl" in job && safeExternalJobUrl(job.retriedInJobUrl);
+  if (github && "startedAt" in job)
+    return url ? (
+      <Button asChild size="sm">
+        <a href={url} target="_blank" rel="noopener noreferrer">
+          Open GitHub
+        </a>
+      </Button>
+    ) : null;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button size="sm" aria-label={`Actions for ${job.label}`}>
+          Actions
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        {url && (
+          <DropdownMenuItem asChild>
+            <a target="_blank" rel="noopener noreferrer" href={url}>
+              {github ? "Open GitHub" : "Open Buildkite"}
+            </a>
+          </DropdownMenuItem>
+        )}
+        {retried && (
+          <DropdownMenuItem asChild>
+            <a target="_blank" rel="noopener noreferrer" href={retried}>
+              View retried job
+            </a>
+          </DropdownMenuItem>
+        )}
+        {children}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+// Positions refer to the entire pool queue, even while search hides other jobs.
+export function reorderAvailability(
+  job: WaitingJobView,
+  session: JobsSession | null,
+  writesEnabled: boolean,
+  bucketSize: number,
+) {
+  const enabled =
+    writesEnabled &&
+    job.poolId !== null &&
+    canManagePoolJobs(session, job.poolId, "pause-agent") &&
+    !job.providerOnly &&
+    (!job.receiptId || (job.priorityEnabled && session?.role !== "read-only"));
+  return {
+    top: !!enabled && job.position > 1,
+    up: !!enabled && job.position > 1,
+    down: !!enabled && job.position < bucketSize,
+  };
+}
+
+function liveStatus(job: LiveJob) {
+  if ("reason" in job)
+    return <StatusBadge tone="attention">Awaiting approval</StatusBadge>;
+  if ("startedAt" in job)
+    return <StatusBadge tone="active">Running</StatusBadge>;
+  const title = [
+    job.waitingReason,
+    job.policyState === "approved"
+      ? "Approved"
+      : job.policyState === "allowed"
+        ? "Allowed"
+        : null,
+    job.priorityEnabled === false
+      ? "FIFO"
+      : job.prioritySource
+        ? `Priority ${job.priority} (${job.prioritySource})`
+        : job.priority
+          ? `Priority ${job.priority}`
+          : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <StatusBadge title={title} tone={waitingReasonTone(job.waitingReason)}>
+      {job.waitingReason === "Starting a runner" ? "Starting" : "Waiting"}
+    </StatusBadge>
+  );
+}
+
+function matchesJob(job: Job | Hold, query: string) {
+  if (!query) return true;
+  const values =
+    "reason" in job
+      ? [job.repository, job.actor, job.poolId, job.runId, "Awaiting approval"]
+      : [
+          job.label,
+          job.repository,
+          job.pipelineName,
+          job.poolName,
+          job.queue,
+          job.buildNumber,
+          "runnerName" in job ? job.runnerName : null,
+          "waitingReason" in job ? job.waitingReason : null,
+          "failureReason" in job ? job.failureReason : null,
+        ];
+  return values.some(
+    (value) => value != null && String(value).toLowerCase().includes(query),
+  );
+}
+
+function PoolFilter({
+  pools,
+  selected,
+  onChange,
+}: {
+  pools: JobsResponse["pools"];
+  selected: string;
+  onChange: (id: string) => void;
+}) {
+  return (
+    <FormField label="Pool" htmlFor="jobs-filter">
+      <NativeSelect
+        id="jobs-filter"
+        value={selected}
+        onChange={(event) => onChange(event.target.value)}
+      >
+        <option value="">All pools</option>
+        {selected && !pools.some((pool) => pool.poolId === selected) && (
+          <option value={selected}>Selected pool</option>
+        )}
+        {pools.map((pool) => (
+          <option key={pool.poolId} value={pool.poolId}>
+            {pool.poolName}
+          </option>
+        ))}
+      </NativeSelect>
+    </FormField>
+  );
+}
+
+export function retryBuildLabel(
+  group: FailedBuildGroup,
+  highPriority: boolean,
+) {
+  const target =
+    group.jobs.length === 1
+      ? "1 failed job"
+      : `all ${group.jobs.length} failed jobs`;
+  return `Retry ${target} in ${group.pipelineName} #${group.buildNumber}${highPriority ? " with high priority" : ""}`;
+}
+
+function failedColumns(
+  controlsDisabled: boolean,
+  canManage: (job: Job) => boolean,
+  executeRetry: (job: RecentFailedJobView, high: boolean) => void,
+  executeRetryBuild: (group: FailedBuildGroup, high: boolean) => void,
+): DataTableColumn<{ job: RecentFailedJobView; group: FailedBuildGroup }>[] {
+  return [
+    {
+      id: "job",
+      header: "Job",
+      cell: ({ job }) => <JobLink job={job} />,
+    },
+    {
+      id: "status",
+      header: "Status",
+      cell: ({ job }) => (
+        <StatusBadge tone={job.state === "canceled" ? "attention" : "critical"}>
+          {job.state === "canceled"
+            ? "Canceled"
+            : job.state === "timed_out"
+              ? "Timed out"
+              : "Failed"}
+        </StatusBadge>
+      ),
+    },
+    {
+      id: "pool",
+      header: "Pool",
+      cell: ({ job }) => <PoolLink job={job} />,
+    },
+    {
+      id: "reason",
+      header: "Failure reason",
+      cell: ({ job }) => job.failureReason ?? "—",
+    },
+    {
+      id: "finished",
+      header: "Finished",
+      cellClassName: timeColumn,
+      cell: ({ job }) => <LocalTime value={job.finishedAt} />,
+    },
+    {
+      id: "actions",
+      header: "Actions",
+      cell: ({ job, group }) => (
+        <JobActions job={job}>
+          <DropdownMenuItem
+            disabled={controlsDisabled || !canManage(job)}
+            onSelect={() => void executeRetry(job, false)}
+          >
+            Retry job
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            disabled={controlsDisabled || !canManage(job)}
+            onSelect={() => void executeRetry(job, true)}
+          >
+            Retry with high priority
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            disabled={controlsDisabled || !group.jobs.some(canManage)}
+            onSelect={() => void executeRetryBuild(group, false)}
+          >
+            {retryBuildLabel(group, false)}
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            disabled={controlsDisabled || !group.jobs.some(canManage)}
+            onSelect={() => void executeRetryBuild(group, true)}
+          >
+            {retryBuildLabel(group, true)}
+          </DropdownMenuItem>
+        </JobActions>
+      ),
+    },
+  ];
+}
+
+function liveColumns(
+  data: JobsResponse,
+  liveActions: (job: LiveJob) => ReactNode,
+): DataTableColumn<LiveJob>[] {
+  return [
+    {
+      id: "job",
+      header: "Job",
+      cell: (job) =>
+        "reason" in job ? (
+          <a href={heldJobUrl(job)} target="_blank" rel="noopener noreferrer">
+            {job.repository} #{job.id}
+          </a>
+        ) : (
+          <JobLink job={job} />
+        ),
+    },
+    { id: "status", header: "Status", cell: liveStatus },
+    {
+      id: "pool",
+      header: "Pool",
+      cell: (job) =>
+        "reason" in job ? (
+          (data.pools.find((pool) => pool.poolId === job.poolId)?.poolName ??
+          job.poolId)
+        ) : (
+          <PoolLink job={job} />
+        ),
+    },
+    {
+      id: "position",
+      header: "Position",
+      align: "right",
+      cell: (job) =>
+        "position" in job && !job.providerOnly ? count(job.position) : "—",
+    },
+    {
+      id: "at",
+      header: "Queued or started",
+      cellClassName: timeColumn,
+      cell: (job) =>
+        "reason" in job ? (
+          "—"
+        ) : (
+          <LocalTime
+            value={"startedAt" in job ? job.startedAt : job.queuedAt}
+          />
+        ),
+    },
+    {
+      id: "time",
+      header: "Wait or elapsed",
+      align: "right",
+      cell: (job) =>
+        "reason" in job ? (
+          "—"
+        ) : "startedAt" in job ? (
+          <LiveElapsedCell since={job.startedAt} />
+        ) : (
+          <LiveWaitCell
+            queuedAt={job.queuedAt}
+            fallbackSeconds={job.waitSeconds}
+          />
+        ),
+    },
+    { id: "actions", header: "Actions", cell: liveActions },
+  ];
+}
+
+function incompleteQueue(data: JobsResponse, pools: JobsResponse["pools"]) {
+  // GitHub-only installations do not need a Buildkite jobs reader.
+  return (
+    pools.some((pool) => pool.sharedQueueIncomplete) ||
+    (data.queueReadable === false &&
+      (pools.length === 0 ||
+        pools.some((pool) => pool.awaitingApproval === undefined)))
   );
 }
 
@@ -383,15 +663,22 @@ export function JobsPanel({
   data,
   session,
   selectedPoolId = "",
+  view = "live",
+  fixedPool = false,
+  partial = false,
   onSelectPool,
   onMutated,
 }: {
   data: JobsResponse;
   session: JobsSession | null;
   selectedPoolId?: string;
+  view?: "live" | "failed";
+  fixedPool?: boolean;
+  partial?: boolean;
   onSelectPool?: (poolId: string) => void;
   onMutated?: () => void;
 }) {
+  const [search, setSearch] = useState("");
   const [localPoolFilter, setLocalPoolFilter] = useState(selectedPoolId);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
@@ -402,7 +689,8 @@ export function JobsPanel({
     null,
   );
 
-  const activePoolId = onSelectPool ? selectedPoolId : localPoolFilter;
+  const activePoolId =
+    fixedPool || onSelectPool ? selectedPoolId : localPoolFilter;
   const setPoolFilter = (next: string) => {
     if (onSelectPool) onSelectPool(next);
     else setLocalPoolFilter(next);
@@ -740,667 +1028,309 @@ export function JobsPanel({
     });
   }
 
-  return (
-    <div className="jobs-page">
-      <div className="jobs-toolbar">
-        <div
-          className="quick-filters"
-          role="group"
-          aria-label="Filter jobs by pool"
-        >
-          <button
-            type="button"
-            className="filter-pill"
-            aria-pressed={activePoolId === ""}
-            onClick={() => setPoolFilter("")}
+  const selectedPool = activePoolId ? scoped.pools[0] : undefined;
+  const query = search.trim().toLowerCase();
+  const github = selectedPool
+    ? selectedPool.awaitingApproval !== undefined
+    : data.githubPolicy;
+  const held = useHeldJobs(
+    data.access,
+    activePoolId,
+    !!session && !!github && view === "live",
+  );
+  const pending = github ? (held.data?.jobs.filter(pendingApproval) ?? []) : [];
+  const approvalsHref = dashboardHref({
+    section: "jobs",
+    view: "approvals",
+    ...(activePoolId ? { poolId: activePoolId } : {}),
+  });
+  const running = scoped.running.filter((job) => matchesJob(job, query));
+  const waiting = scoped.waiting.filter((job) => matchesJob(job, query));
+  const live: LiveJob[] = [
+    ...running,
+    ...waiting,
+    ...pending.filter((job) => matchesJob(job, query)),
+  ];
+  const failed = failedGroups.flatMap((group) =>
+    group.jobs
+      .filter((job) => matchesJob(job, query))
+      .map((job) => ({ job, group })),
+  );
+  const controlsDisabled = busyKey !== null;
+  function canManage(job: Job) {
+    return (
+      data.writesEnabled &&
+      job.poolId !== null &&
+      canManagePoolJobs(session, job.poolId, "pause-agent")
+    );
+  }
+  function liveActions(job: LiveJob) {
+    if ("reason" in job)
+      return (
+        <Button size="sm" asChild>
+          <a href={approvalsHref}>Review</a>
+        </Button>
+      );
+    const canCancel = canManage(job);
+    if ("startedAt" in job) {
+      const canReplace =
+        data.writesEnabled &&
+        data.missingRetirementChecks.length === 0 &&
+        !!job.poolId &&
+        !!job.runnerId &&
+        canManagePoolJobs(session, job.poolId, "replace-runner");
+      return (
+        <JobActions job={job}>
+          {job.source !== "github" && (
+            <>
+              <DropdownMenuItem
+                variant="destructive"
+                disabled={!canCancel || controlsDisabled}
+                onSelect={() => requestCancelRunning(job)}
+              >
+                Cancel job
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                variant="destructive"
+                disabled={!canReplace || controlsDisabled}
+                onSelect={() => requestCancelAndReplace(job)}
+              >
+                Cancel and replace runner
+              </DropdownMenuItem>
+            </>
+          )}
+        </JobActions>
+      );
+    }
+    const moves = reorderAvailability(
+      job,
+      session,
+      data.writesEnabled,
+      waitingCountByPool.get(job.poolId ?? "__unmatched__") ?? 1,
+    );
+    return (
+      <JobActions job={job}>
+        {(["top", "up", "down"] as const).map((direction) => (
+          <DropdownMenuItem
+            key={direction}
+            disabled={controlsDisabled || !moves[direction]}
+            onSelect={() => void executeReorder(job, direction)}
           >
-            All pools{" "}
-            <span className="pill-count">
-              {count(data.running.length + data.waiting.length)}
-            </span>
-          </button>
-          {data.pools.map((pool) => (
-            <button
-              key={pool.poolId}
-              type="button"
-              className={`filter-pill${pool.waitThresholdExceeded ? " filter-pill-attention" : ""}`}
-              aria-pressed={activePoolId === pool.poolId}
-              onClick={() => setPoolFilter(pool.poolId)}
-            >
-              {pool.poolName}{" "}
-              <span className="pill-count">
-                {count(pool.runningCount + pool.queueDepth)}
-              </span>
-            </button>
-          ))}
-        </div>
+            {
+              { top: "Move to top", up: "Move up", down: "Move down" }[
+                direction
+              ]
+            }
+          </DropdownMenuItem>
+        ))}
+        {job.source !== "github" && (
+          <DropdownMenuItem
+            variant="destructive"
+            disabled={!canCancel || controlsDisabled}
+            onSelect={() => requestCancelWaiting(job)}
+          >
+            Cancel waiting job
+          </DropdownMenuItem>
+        )}
+      </JobActions>
+    );
+  }
+  const incomplete = partial || incompleteQueue(data, scoped.pools);
+  const awaiting = scoped.pools.reduce(
+    (total, entry) => total + (entry.awaitingApproval ?? 0),
+    0,
+  );
+  const emptyMessage = query
+    ? "No jobs match this search."
+    : view === "failed"
+      ? "No recent failures or cancellations."
+      : "No jobs in this queue.";
+  const empty = {
+    message:
+      incomplete && !query
+        ? "No matching jobs in the known results."
+        : emptyMessage,
+  };
+  return (
+    <>
+      <fieldset
+        className="m-0 flex min-w-0 flex-wrap items-end gap-3 border-0 p-0"
+        aria-label="Job filters"
+      >
+        {!fixedPool && (
+          <PoolFilter
+            pools={data.pools}
+            selected={activePoolId}
+            onChange={setPoolFilter}
+          />
+        )}
+        <FormField label="Search" htmlFor="jobs-search">
+          <Input
+            type="search"
+            id="jobs-search"
+            placeholder="Job, pipeline or repository"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+          />
+        </FormField>
+        {view === "live" && selectedPool && (
+          <QueueControls
+            pool={selectedPool}
+            session={session}
+            writesEnabled={data.writesEnabled}
+            busyKey={busyKey}
+            onStartRunner={executeStartRunner}
+            onToggleIntake={executeToggleIntake}
+            onSetWaitThreshold={executeSetWaitThreshold}
+          />
+        )}
+        {view === "live" && awaiting > 0 && (
+          <Button asChild size="sm">
+            <a href={approvalsHref}>{count(awaiting)} awaiting approval</a>
+          </Button>
+        )}
         {!data.writesEnabled && (
-          <Badge
-            tone="attention"
-            label={shellLabels.writesOff}
-            title={shellLabels.writesOffTooltip}
-          />
+          <StatusBadge tone="attention" title={shellLabels.writesOffTooltip}>
+            {shellLabels.writesOff}
+          </StatusBadge>
         )}
-      </div>
-
-      {scoped.pools.some((pool) => pool.sharedQueueIncomplete) && (
-        <p className="notice" data-tone="warning">
-          Buildkite is unavailable. Shared pool counts and positions show only
-          known jobs.
-        </p>
-      )}
+      </fieldset>
       {feedback && (
-        <p className="notice" data-tone={feedback.tone} role="status">
+        <Alert tone={feedback.tone === "error" ? "critical" : "info"}>
           {feedback.message}
-        </p>
+        </Alert>
       )}
-
       {confirmation && (
-        <ConfirmationBanner
-          confirmation={confirmation}
-          busy={busyKey !== null}
-          onCancel={() => setConfirmation(null)}
-          onConfirm={() => {
-            const pending = confirmation;
-            setConfirmation(null);
-            void pending.execute();
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setConfirmation(null);
           }}
+        >
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>{confirmation.title}</DialogTitle>
+              <DialogDescription>{confirmation.description}</DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button
+                disabled={controlsDisabled}
+                onClick={() => setConfirmation(null)}
+              >
+                Keep as is
+              </Button>
+              <Button
+                variant={
+                  confirmation.tone === "danger" ? "destructive" : "default"
+                }
+                disabled={controlsDisabled}
+                onClick={() => {
+                  setConfirmation(null);
+                  void confirmation.execute();
+                }}
+              >
+                {confirmation.confirmLabel}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+      {view === "failed" ? (
+        <DataTable
+          caption="Failed and canceled jobs"
+          rows={failed}
+          rowKey={({ job }) => job.id}
+          empty={empty}
+          unavailableNote={
+            !incomplete &&
+            failed.some(
+              ({ job }) => !job.failureReason || job.finishedAt === null,
+            )
+              ? { message: "Buildkite didn’t report all failure details." }
+              : undefined
+          }
+          columns={failedColumns(
+            controlsDisabled,
+            canManage,
+            executeRetry,
+            executeRetryBuild,
+          )}
         />
-      )}
-
-      {scoped.pools.length > 0 && (
-        <section className="jobs-section" aria-labelledby="jobs-pools-heading">
-          <h2 id="jobs-pools-heading" className="jobs-section-title">
-            Pool queues
-          </h2>
-          <div className="jobs-summary-grid">
-            {scoped.pools.map((pool) => (
-              <PoolQueueCard
-                key={pool.poolId}
-                pool={pool}
-                session={session}
-                writesEnabled={data.writesEnabled}
-                busyKey={busyKey}
-                onStartRunner={(p) => void executeStartRunner(p)}
-                onToggleIntake={(p, paused) =>
-                  void executeToggleIntake(p, paused)
-                }
-                onSetWaitThreshold={(p, seconds) =>
-                  void executeSetWaitThreshold(p, seconds)
-                }
-              />
-            ))}
-          </div>
-        </section>
-      )}
-
-      <Card className="jobs-section" aria-labelledby="running-jobs-heading">
-        <div className="panel-section-heading">
-          <CardTitle id="running-jobs-heading">Running jobs</CardTitle>
-          <Badge
-            label={`${count(scoped.running.length)} running`}
-            tone={scoped.running.length > 0 ? "active" : undefined}
-          />
-        </div>
-        {scoped.running.length === 0 ? (
-          <p className="muted">No jobs are currently running.</p>
-        ) : (
-          <div className="table-wrap">
-            <table className="jobs-table">
-              <thead>
-                <tr>
-                  <th>Job</th>
-                  <th>Pipeline / Repo</th>
-                  <th>Pool &amp; Runner</th>
-                  <th>Started &amp; Elapsed</th>
-                  <th>Runner memory &amp; disk</th>
-                  <th className="jobs-actions-col">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {scoped.running.map((job) => {
-                  const github = job.source === "github";
-                  const provider = github ? "GitHub" : "Buildkite";
-                  const extUrl = safeExternalJobUrl(job.webUrl, job.source);
-                  const canCancel =
-                    data.writesEnabled &&
-                    job.poolId !== null &&
-                    canManagePoolJobs(session, job.poolId, "pause-agent");
-                  const canReplace =
-                    data.writesEnabled &&
-                    data.missingRetirementChecks.length === 0 &&
-                    Boolean(job.poolId && job.runnerId) &&
-                    canManagePoolJobs(session, job.poolId, "replace-runner");
-                  const usage = job.runnerUsage;
-                  return (
-                    <tr key={job.id}>
-                      <td>
-                        <div className="job-title-cell">
-                          <strong>{job.label}</strong>
-                          {job.source && <Badge label={provider} />}
-                          <small className="muted">
-                            {github ? (
-                              `GitHub run #${job.buildId}`
-                            ) : (
-                              <BuildLink job={job} />
-                            )}
-                          </small>
-                        </div>
-                      </td>
-                      <td>
-                        <div className="job-title-cell">
-                          <span>{job.pipelineName}</span>
-                          {job.repository && (
-                            <small className="muted">{job.repository}</small>
-                          )}
-                        </div>
-                      </td>
-                      <td>
-                        <div className="job-title-cell">
-                          {job.poolId ? (
-                            <a
-                              href={dashboardHref({
-                                section: "pools",
-                                poolId: job.poolId,
-                              })}
-                            >
-                              {job.poolName ?? job.poolId}
-                            </a>
-                          ) : (
-                            <span className="muted">Unmatched</span>
-                          )}
-                          <small className="muted">
-                            {job.runnerName ?? job.agentName ?? (
-                              <MissingDash reason="Buildkite didn't report a runner" />
-                            )}
-                          </small>
-                        </div>
-                      </td>
-                      <td>
-                        <div className="job-title-cell">
-                          <LocalTime value={job.startedAt} />
-                          <LiveElapsedCell since={job.startedAt} />
-                        </div>
-                      </td>
-                      <td>
-                        {usage ? (
-                          <div className="job-usage-cell">
-                            <small>
-                              Memory:{" "}
-                              {formatUsage(
-                                usage.memoryBytes,
-                                usage.memoryLimitBytes,
-                                bytes,
-                              )}
-                            </small>
-                            <small>
-                              Disk:{" "}
-                              {formatUsage(
-                                usage.diskBytes,
-                                usage.diskLimitBytes,
-                                bytes,
-                              )}
-                            </small>
-                          </div>
-                        ) : (
-                          <MissingDash reason="Runner usage isn't available right now" />
-                        )}
-                      </td>
-                      <td>
-                        <div className="job-actions-cell icon-group icon-group-row">
-                          {extUrl && (
-                            <IconButton
-                              icon="external"
-                              size="row"
-                              label={`Open ${job.label} in ${provider}`}
-                              tooltip={`Open in ${provider}`}
-                              href={extUrl}
-                            />
-                          )}
-                          {!github && (
-                            <IconButton
-                              icon="cancel"
-                              size="row"
-                              label={`Cancel running job ${job.label}`}
-                              tooltip={
-                                canCancel
-                                  ? "Cancel job"
-                                  : "Manager access required to cancel jobs"
-                              }
-                              tone="danger"
-                              disabled={!canCancel || busyKey !== null}
-                              busy={busyKey === `cancel:${job.id}`}
-                              onClick={() => requestCancelRunning(job)}
-                            />
-                          )}
-                          {!github && (
-                            <IconButton
-                              icon="replace"
-                              size="row"
-                              label={`Cancel ${job.label} and replace runner ${job.runnerName ?? ""}`.trim()}
-                              tooltip={
-                                canReplace
-                                  ? "Cancel job and replace runner"
-                                  : "Requires runner replacement access and verified safety checks"
-                              }
-                              tone="danger"
-                              disabled={!canReplace || busyKey !== null}
-                              busy={busyKey === `replace:${job.id}`}
-                              onClick={() => requestCancelAndReplace(job)}
-                            />
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Card>
-
-      <Card className="jobs-section" aria-labelledby="waiting-jobs-heading">
-        <div className="panel-section-heading">
-          <CardTitle id="waiting-jobs-heading">Waiting queue</CardTitle>
-          <div className="jobs-heading-badges">
-            <Badge
-              label={`Queue depth ${count(scoped.waiting.length)}`}
-              tone={scoped.waiting.length > 0 ? "attention" : "good"}
+      ) : (
+        <>
+          <StatCardGrid>
+            <StatCard
+              label="Running"
+              value={
+                incomplete && !scoped.running.length
+                  ? "—"
+                  : count(scoped.running.length)
+              }
+              detail={incomplete ? "Known jobs only" : null}
             />
-            {oldestWaitingSeconds !== null && (
-              <Badge
-                label={`Oldest wait ${formatWaitSeconds(oldestWaitingSeconds)}`}
-              />
-            )}
-          </div>
-        </div>
-        {scoped.waiting.length === 0 ? (
-          <p className="muted">No jobs are waiting in the queue.</p>
-        ) : (
-          <div className="table-wrap">
-            <table className="jobs-table">
-              <thead>
-                <tr>
-                  <th>Pos</th>
-                  <th>Job</th>
-                  <th>Pipeline / Repo</th>
-                  <th>Pool</th>
-                  <th>Queued &amp; Wait</th>
-                  <th>Waiting reason</th>
-                  <th className="jobs-actions-col">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {scoped.waiting.map((job) => {
-                  const github = job.source === "github";
-                  const provider = github ? "GitHub" : "Buildkite";
-                  const extUrl = safeExternalJobUrl(job.webUrl, job.source);
-                  const bucketSize =
-                    waitingCountByPool.get(job.poolId ?? "__unmatched__") ?? 1;
-                  const canManage =
-                    data.writesEnabled &&
-                    job.poolId !== null &&
-                    canManagePoolJobs(session, job.poolId, "pause-agent");
-                  const canReorder =
-                    canManage &&
-                    !job.providerOnly &&
-                    (!job.receiptId ||
-                      (job.priorityEnabled && session?.role !== "read-only"));
-                  const atTop = job.position <= 1;
-                  const atBottom = job.position >= bucketSize;
-                  return (
-                    <tr key={job.id}>
-                      <td>
-                        <strong>
-                          {job.providerOnly ? "—" : `#${job.position}`}
-                        </strong>
-                      </td>
-                      <td>
-                        <div className="job-title-cell">
-                          <strong>{job.label}</strong>
-                          {job.source && <Badge label={provider} />}
-                          <small className="muted">
-                            {github ? (
-                              `GitHub run #${job.buildId}`
-                            ) : (
-                              <BuildLink job={job} />
-                            )}
-                            {job.priorityEnabled === false
-                              ? " · FIFO"
-                              : job.prioritySource
-                                ? ` · Priority ${job.priority} (${job.prioritySource})`
-                                : job.priority !== 0
-                                  ? ` · Priority ${job.priority}`
-                                  : ""}
-                          </small>
-                        </div>
-                      </td>
-                      <td>
-                        <div className="job-title-cell">
-                          <span>{job.pipelineName}</span>
-                          {job.repository && (
-                            <small className="muted">{job.repository}</small>
-                          )}
-                          {job.source && (
-                            <small className="muted">
-                              {github ? "Labels" : "Tags"} ·{" "}
-                              {job.agentQueryRules.join(", ") || "None"}
-                            </small>
-                          )}
-                        </div>
-                      </td>
-                      <td>
-                        {job.poolId ? (
-                          <a
-                            href={dashboardHref({
-                              section: "pools",
-                              poolId: job.poolId,
-                            })}
-                          >
-                            {job.poolName ?? job.poolId}
-                          </a>
-                        ) : (
-                          <span className="muted">No matching pool</span>
-                        )}
-                      </td>
-                      <td>
-                        <div className="job-title-cell">
-                          <LocalTime value={job.queuedAt} />
-                          <LiveWaitCell
-                            queuedAt={job.queuedAt}
-                            fallbackSeconds={job.waitSeconds}
-                          />
-                        </div>
-                      </td>
-                      <td>
-                        {github && job.policyState && (
-                          <Badge
-                            label={
-                              job.policyState === "approved"
-                                ? "Approved"
-                                : "Allowed"
-                            }
-                            tone="good"
-                          />
-                        )}
-                        <Badge
-                          label={job.waitingReason}
-                          tone={waitingReasonTone(job.waitingReason)}
-                        />
-                      </td>
-                      <td>
-                        <div className="job-actions-cell icon-group icon-group-row">
-                          {extUrl && (
-                            <IconButton
-                              icon="external"
-                              size="row"
-                              label={`Open ${job.label} in ${provider}`}
-                              tooltip={`Open in ${provider}`}
-                              href={extUrl}
-                            />
-                          )}
-                          <IconButton
-                            icon="move-top"
-                            size="row"
-                            label={`Move ${job.label} to top of queue`}
-                            tooltip={
-                              job.providerOnly
-                                ? "Outside the managed queue"
-                                : job.priorityEnabled === false
-                                  ? "Priority is off for this pool"
-                                  : atTop
-                                    ? "Already at top of queue"
-                                    : "Move to top"
-                            }
-                            disabled={!canReorder || atTop || busyKey !== null}
-                            busy={busyKey === `reorder:${job.id}`}
-                            onClick={() => void executeReorder(job, "top")}
-                          />
-                          {!github && (
-                            <IconButton
-                              icon="cancel"
-                              size="row"
-                              label={`Cancel waiting job ${job.label}`}
-                              tooltip={
-                                canManage
-                                  ? "Cancel waiting job"
-                                  : "Manager access required to cancel jobs"
-                              }
-                              tone="danger"
-                              disabled={!canManage || busyKey !== null}
-                              busy={busyKey === `cancel:${job.id}`}
-                              onClick={() => requestCancelWaiting(job)}
-                            />
-                          )}
-                          <OverflowMenu
-                            size="row"
-                            label={`More queue actions for ${job.label}`}
-                            tooltip="More queue actions"
-                            busy={busyKey === `reorder:${job.id}`}
-                            items={[
-                              {
-                                id: "move-up",
-                                icon: "move-up",
-                                label: "Move up in queue",
-                                tooltip: atTop
-                                  ? "Already at top of queue"
-                                  : `Move ${job.label} up in queue`,
-                                disabled:
-                                  !canReorder || atTop || busyKey !== null,
-                                onSelect: () => {
-                                  void executeReorder(job, "up");
-                                },
-                              },
-                              {
-                                id: "move-down",
-                                icon: "move-down",
-                                label: "Move down in queue",
-                                tooltip: atBottom
-                                  ? "Already at bottom of queue"
-                                  : `Move ${job.label} down in queue`,
-                                disabled:
-                                  !canReorder || atBottom || busyKey !== null,
-                                onSelect: () => {
-                                  void executeReorder(job, "down");
-                                },
-                              },
-                            ]}
-                          />
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Card>
-
-      <Card className="jobs-section" aria-labelledby="failed-jobs-heading">
-        <div className="panel-section-heading">
-          <CardTitle id="failed-jobs-heading">
-            Recent failed &amp; canceled jobs
-          </CardTitle>
-          <Badge label={`${count(scoped.recentFailed.length)} recent`} />
-        </div>
-        {failedGroups.length === 0 ? (
-          <p className="muted">No recent failed or canceled jobs.</p>
-        ) : (
-          <div className="failed-build-groups">
-            {failedGroups.map((group) => {
-              const canRetryBuild =
-                data.writesEnabled &&
-                group.jobs.some(
-                  (j) =>
-                    j.poolId !== null &&
-                    canManagePoolJobs(session, j.poolId, "pause-agent"),
-                );
-              return (
-                <div key={group.key} className="failed-build-group">
-                  <div className="failed-build-head">
-                    <div>
-                      <strong>
-                        {group.pipelineName} #{group.buildNumber}
-                      </strong>
-                      {group.repository && (
-                        <span className="muted"> · {group.repository}</span>
-                      )}
-                    </div>
-                    <div className="job-actions-cell icon-group icon-group-card">
-                      <IconButton
-                        icon="retry"
-                        size="card"
-                        label={`Retry all ${group.jobs.length} failed jobs in ${group.pipelineName} #${group.buildNumber}`}
-                        tooltip={`Retry all failed (${group.jobs.length})`}
-                        disabled={!canRetryBuild || busyKey !== null}
-                        busy={
-                          busyKey ===
-                          `retry-build:${group.pipelineSlug}:${group.buildNumber}:normal`
-                        }
-                        onClick={() => void executeRetryBuild(group, false)}
-                      />
-                      <IconButton
-                        icon="retry-high"
-                        size="card"
-                        label={`Retry all failed jobs in ${group.pipelineName} #${group.buildNumber} with high priority`}
-                        tooltip="Retry all failed with high priority"
-                        tone="primary"
-                        disabled={!canRetryBuild || busyKey !== null}
-                        busy={
-                          busyKey ===
-                          `retry-build:${group.pipelineSlug}:${group.buildNumber}:high`
-                        }
-                        onClick={() => void executeRetryBuild(group, true)}
-                      />
-                    </div>
-                  </div>
-                  <div className="table-wrap">
-                    <table className="jobs-table">
-                      <thead>
-                        <tr>
-                          <th>Job</th>
-                          <th>Status</th>
-                          <th>Failure reason</th>
-                          <th>Finished</th>
-                          <th className="jobs-actions-col">Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {group.jobs.map((job) => {
-                          const extUrl = safeExternalJobUrl(job.webUrl);
-                          const retriedUrl = safeExternalJobUrl(
-                            job.retriedInJobUrl,
-                          );
-                          const canRetry =
-                            data.writesEnabled &&
-                            job.poolId !== null &&
-                            canManagePoolJobs(
-                              session,
-                              job.poolId,
-                              "pause-agent",
-                            );
-                          return (
-                            <tr key={job.id}>
-                              <td>
-                                <div className="job-title-cell">
-                                  <strong>{job.label}</strong>
-                                  <small>
-                                    <BuildLink job={job} />
-                                  </small>
-                                  {retriedUrl && (
-                                    <small>
-                                      <a
-                                        href={retriedUrl}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                      >
-                                        View retried job →
-                                      </a>
-                                    </small>
-                                  )}
-                                </div>
-                              </td>
-                              <td>
-                                <Badge
-                                  label={
-                                    job.state === "canceled"
-                                      ? "Canceled"
-                                      : job.state === "timed_out"
-                                        ? "Timed out"
-                                        : "Failed"
-                                  }
-                                  tone={
-                                    job.state === "canceled"
-                                      ? "attention"
-                                      : "critical"
-                                  }
-                                />
-                              </td>
-                              <td>
-                                {job.failureReason ?? (
-                                  <MissingDash reason="Buildkite didn't report a failure reason" />
-                                )}
-                              </td>
-                              <td>
-                                <LocalTime value={job.finishedAt} />
-                              </td>
-                              <td>
-                                <div className="job-actions-cell icon-group icon-group-row">
-                                  {extUrl && (
-                                    <IconButton
-                                      icon="external"
-                                      size="row"
-                                      label={`Open original job ${job.label} in Buildkite`}
-                                      tooltip="Open original job in Buildkite"
-                                      href={extUrl}
-                                    />
-                                  )}
-                                  <IconButton
-                                    icon="retry"
-                                    size="row"
-                                    label={`Retry job ${job.label}`}
-                                    tooltip={
-                                      canRetry
-                                        ? "Retry job"
-                                        : "Manager access required to retry jobs"
-                                    }
-                                    disabled={!canRetry || busyKey !== null}
-                                    busy={busyKey === `retry:${job.id}:normal`}
-                                    onClick={() =>
-                                      void executeRetry(job, false)
-                                    }
-                                  />
-                                  <IconButton
-                                    icon="retry-high"
-                                    size="row"
-                                    label={`Retry job ${job.label} with high priority`}
-                                    tooltip={
-                                      canRetry
-                                        ? "Retry with high priority"
-                                        : "Manager access required to retry jobs"
-                                    }
-                                    tone="primary"
-                                    disabled={!canRetry || busyKey !== null}
-                                    busy={busyKey === `retry:${job.id}:high`}
-                                    onClick={() => void executeRetry(job, true)}
-                                  />
-                                </div>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </Card>
-    </div>
+            <StatCard
+              label="Waiting"
+              value={
+                incomplete && !scoped.waiting.length
+                  ? "—"
+                  : count(scoped.waiting.length)
+              }
+              detail={incomplete ? "Known jobs only" : null}
+            />
+            <StatCard
+              label="Oldest wait"
+              value={formatWaitSeconds(oldestWaitingSeconds)}
+              detail={
+                oldestWaitingSeconds === null
+                  ? scoped.waiting.length
+                    ? "No queue time reported"
+                    : incomplete
+                      ? "No known waiting jobs"
+                      : "No waiting jobs"
+                  : null
+              }
+              tone={
+                scoped.pools.some((pool) => pool.waitThresholdExceeded)
+                  ? "attention"
+                  : "default"
+              }
+            />
+          </StatCardGrid>
+          {github && (held.isError || held.data?.next) && (
+            <EmptyState
+              message={
+                held.isError
+                  ? "Couldn’t read pending approvals. Check GitHub access."
+                  : "More held jobs may need approval."
+              }
+              actionHref={approvalsHref}
+              actionLabel="Approvals"
+            />
+          )}
+          <DataTable
+            caption="Live jobs"
+            rows={live}
+            rowKey={(job) =>
+              "reason" in job
+                ? "held-" + job.id
+                : (job.source ?? "buildkite") + "-" + job.id
+            }
+            empty={empty}
+            unavailableNote={
+              !incomplete &&
+              live.some(
+                (job) =>
+                  "reason" in job ||
+                  ("startedAt" in job ? job.startedAt : job.queuedAt) === null,
+              )
+                ? { message: "Some job times weren’t reported." }
+                : undefined
+            }
+            columns={liveColumns(data, liveActions)}
+          />
+        </>
+      )}
+    </>
   );
 }
 
@@ -1434,6 +1364,7 @@ export function createJobs(
     onMutated?: () => void;
     onSelectPool?: (poolId: string) => void;
     runners?: RunnerLookup;
+    hasGitHubPools?: () => boolean;
     onData?: (data: JobsResponse | undefined, error?: string) => void;
   },
 ) {
@@ -1441,6 +1372,7 @@ export function createJobs(
   let visible = false;
   let active = false;
   let currentSession: (JobsSession & JobsResponse["access"]) | null = null;
+  let view: "failed" | "approvals" | undefined;
   let historyQuery: string | undefined;
   let build: BuildRef | undefined;
   let selectedPoolId = "";
@@ -1473,110 +1405,216 @@ export function createJobs(
   let unsubscribe: (() => void) | undefined;
 
   function draw() {
-    if (!visible) return;
-    if (build && currentSession) {
-      const key = JSON.stringify([
-        currentSession.githubUserId,
-        currentSession.pools,
-        build,
-      ]);
+    if (!visible || !currentSession) return;
+    const session = currentSession;
+    const data =
+      lastData && sameJobsAccess(lastData.access, session)
+        ? lastData
+        : undefined;
+    const github =
+      data?.githubPolicy ||
+      data?.pools.some((pool) => pool.awaitingApproval !== undefined) ||
+      options?.hasGitHubPools?.();
+    const poolId =
+      historyQuery !== undefined
+        ? (new URLSearchParams(historyQuery).get("pool") ?? "")
+        : selectedPoolId;
+    const scope = poolId ? { poolId } : {};
+    const tabs = [
+      {
+        id: "live",
+        label: "Jobs",
+        href: dashboardHref({ section: "jobs", ...scope }),
+      },
+      {
+        id: "failed",
+        label: "Failed & canceled",
+        href: dashboardHref({ section: "jobs", view: "failed", ...scope }),
+      },
+      {
+        id: "history",
+        label: "History",
+        href: jobHistoryHref(
+          new URLSearchParams(
+            historyQuery ??
+              (build
+                ? { build: build.id, source: build.source }
+                : poolId
+                  ? { pool: poolId }
+                  : {}),
+          ),
+        ),
+      },
+      ...(github
+        ? [
+            {
+              id: "approvals",
+              label: "Approvals",
+              href: dashboardHref({
+                section: "jobs",
+                view: "approvals",
+                ...scope,
+              }),
+            },
+          ]
+        : []),
+      ...(build
+        ? [
+            {
+              id: "build",
+              label: "Build detail",
+              href: buildHref(build.source, build.id),
+            },
+          ]
+        : []),
+    ];
+    const activeTab = build
+      ? "build"
+      : historyQuery !== undefined
+        ? "history"
+        : view === "approvals" && !github
+          ? "live"
+          : (view ?? "live");
+    const hrefFor = (id: string) =>
+      tabs.find((tab) => tab.id === id)?.href ?? "#/jobs";
+    const subNav = (
+      <TabBar
+        tabs={tabs}
+        activeTab={activeTab}
+        hrefFor={hrefFor}
+        idPrefix="jobs"
+        ariaLabel="Jobs pages"
+        panelIdFor={() => "jobs-content"}
+        onSelectTab={(id) => {
+          window.location.hash = hrefFor(id);
+        }}
+      />
+    );
+    const selectPool = (id: string) => {
+      selectedPoolId = id;
+      options?.onSelectPool?.(id);
+      draw();
+    };
+    const failureMessage =
+      lastStatus ||
+      (lastData && !data
+        ? "Job access changed. Refresh to reload your pools."
+        : data &&
+            incompleteQueue(data, filterJobsByPool(data, selectedPoolId).pools)
+          ? "Buildkite jobs aren’t configured. Check the manager token."
+          : "");
+    const notice = failureMessage ? (
+      <UnavailableState
+        message={failureMessage}
+        action={
+          <>
+            {isInstallationAdmin(session) && (
+              <Button asChild>
+                <a href="#/settings/api-usage">API usage</a>
+              </Button>
+            )}
+            <Button onClick={() => void observer.refetch()}>Retry</Button>
+          </>
+        }
+      />
+    ) : null;
+    const key = JSON.stringify([
+      session.githubUserId,
+      session.pools,
+      activeTab,
+      build,
+      historyQuery,
+    ]);
+    if (build) {
       root.render(
         <BuildView
           key={key}
+          subNav={subNav}
+          notice={notice}
           build={build}
-          access={currentSession}
+          access={session}
           runners={options?.runners}
-          snapshot={lastStatus ? undefined : lastData}
+          snapshot={lastStatus ? undefined : data}
         />,
       );
       return;
     }
-    if (historyQuery !== undefined && currentSession) {
-      const key = JSON.stringify([
-        currentSession.githubUserId,
-        currentSession.pools,
-        historyQuery,
-      ]);
+    if (historyQuery !== undefined) {
       root.render(
         <JobHistory
           key={key}
+          subNav={subNav}
           query={historyQuery}
-          access={currentSession}
-          pools={lastData?.pools ?? []}
+          access={session}
+          pools={data?.pools ?? []}
         />,
       );
       return;
     }
-    const githubPool = selectedPoolId
-      ? lastData?.pools.some(
-          (pool) =>
-            pool.poolId === selectedPoolId &&
-            pool.awaitingApproval !== undefined,
-        )
-      : lastData?.githubPolicy;
     root.render(
-      <>
-        <div className="jobs-toolbar">
-          <CardTitle>Running jobs &amp; waiting queue</CardTitle>
-          <a
-            href={jobHistoryHref(
-              new URLSearchParams(
-                selectedPoolId ? { pool: selectedPoolId } : {},
-              ),
-            )}
-          >
-            Job history →
-          </a>
-        </div>
-        {lastStatus && (
-          <p className="muted" role="status">
-            {lastStatus}
-          </p>
-        )}
-        {currentSession && (lastStatus || githubPool) && (
-          <GitHubHolds
-            key={JSON.stringify([
-              currentSession.githubUserId,
-              currentSession.pools,
-              selectedPoolId,
-            ])}
-            session={currentSession}
-            poolId={selectedPoolId}
-            onDecision={() => void observer.refetch()}
+      <PageShell
+        header={
+          <PageHeader
+            as="h2"
+            title={tabs.find((tab) => tab.id === activeTab)?.label ?? "Jobs"}
           />
-        )}
-        {currentSession &&
-          lastData?.githubPolicy &&
-          !selectedPoolId &&
-          isInstallationAdmin(currentSession) && (
-            <UnroutedSection
-              key={currentSession.githubUserId}
-              viewer={currentSession.githubUserId}
-            />
+        }
+        subNav={subNav}
+      >
+        <div
+          id="jobs-content"
+          role="tabpanel"
+          aria-labelledby={"jobs-tab-" + activeTab}
+          className="grid min-w-0 gap-4"
+        >
+          {activeTab === "approvals" ? (
+            <>
+              {data && (
+                <PoolFilter
+                  pools={data.pools}
+                  selected={selectedPoolId}
+                  onChange={selectPool}
+                />
+              )}
+              <GitHubHolds
+                key={key + selectedPoolId}
+                session={session}
+                poolId={selectedPoolId}
+                onDecision={() => void observer.refetch()}
+              />
+            </>
+          ) : (
+            <>
+              {notice}
+              {data ? (
+                <JobsPanel
+                  key={key}
+                  session={session}
+                  data={data}
+                  view={activeTab === "failed" ? "failed" : "live"}
+                  selectedPoolId={selectedPoolId}
+                  onSelectPool={selectPool}
+                  partial={!!failureMessage}
+                  onMutated={() => {
+                    void observer.refetch();
+                    options?.onMutated?.();
+                  }}
+                />
+              ) : (
+                !notice && <EmptyState message="Loading jobs…" />
+              )}
+              {activeTab === "live" &&
+                !selectedPoolId &&
+                isInstallationAdmin(session) && (
+                  <UnroutedSection
+                    key={session.githubUserId}
+                    viewer={session.githubUserId}
+                  />
+                )}
+            </>
           )}
-        {lastData ? (
-          <JobsPanel
-            data={lastData}
-            session={currentSession}
-            selectedPoolId={selectedPoolId}
-            onSelectPool={(poolId) => {
-              selectedPoolId = poolId;
-              options?.onSelectPool?.(poolId);
-              draw();
-            }}
-            onMutated={() => {
-              void observer.refetch();
-              options?.onMutated?.();
-            }}
-          />
-        ) : (
-          !lastStatus && (
-            <p className="muted" role="status">
-              Loading live jobs and queue…
-            </p>
-          )
-        )}
-      </>,
+        </div>
+      </PageShell>,
     );
   }
 
@@ -1584,7 +1622,14 @@ export function createJobs(
     const { data, error } = result;
     lastData = data;
     lastStatus = error ? queueFailure(error) : "";
-    if (data || error) options?.onData?.(data, lastStatus || undefined);
+    if (data || error) {
+      const scoped =
+        data && currentSession && sameJobsAccess(data.access, currentSession);
+      options?.onData?.(
+        scoped && !error ? data : undefined,
+        lastStatus || undefined,
+      );
+    }
     draw();
   }
 
@@ -1599,18 +1644,30 @@ export function createJobs(
   return {
     activate,
     setSession(session: (JobsSession & JobsResponse["access"]) | null) {
+      const changed =
+        currentSession &&
+        (!session || !sameJobsAccess(currentSession, session));
       currentSession = session;
+      if (changed) {
+        lastData = undefined;
+        lastStatus = "";
+        options?.onData?.(undefined);
+        root.render(null);
+        if (session && active) void observer.refetch();
+      }
       if (visible) draw();
     },
     setRoute(route: Extract<DashboardRoute, { section: "jobs" }>) {
       const poolId = route.poolId ?? "";
       if (
+        view === route.view &&
         selectedPoolId === poolId &&
         historyQuery === route.historyQuery &&
         build?.source === route.build?.source &&
         build?.id === route.build?.id
       )
         return;
+      view = route.view;
       build = route.build;
       historyQuery = route.historyQuery;
       selectedPoolId = poolId;
@@ -1631,7 +1688,12 @@ export function createJobs(
       if (active) void observer.refetch();
     },
     getData() {
-      return lastData;
+      return !lastStatus &&
+        currentSession &&
+        lastData &&
+        sameJobsAccess(lastData.access, currentSession)
+        ? lastData
+        : undefined;
     },
     hide() {
       unsubscribe?.();

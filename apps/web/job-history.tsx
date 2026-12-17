@@ -1,5 +1,6 @@
+import type { DataTableColumn } from "./ui/table.tsx";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type {
   FinishedJob,
   JobHistoryPage,
@@ -10,7 +11,16 @@ import { LocalTime } from "./fleet-view.tsx";
 import { safeExternalJobUrl, type JobsResponse } from "./jobs-model.ts";
 import { fetchJson, queries } from "./queries.ts";
 import { Button } from "./ui/button.tsx";
-import { Card, CardTitle } from "./ui/card.tsx";
+import {
+  DataTable,
+  EmptyState,
+  FormField,
+  Input,
+  NativeSelect,
+  PageHeader,
+  PageShell,
+  StatusBadge,
+} from "./ui/index.ts";
 
 type Access = JobsResponse["access"];
 type HistoryResponse = JobHistoryPage & { access: Access };
@@ -22,7 +32,6 @@ export const states = {
   canceled: "Canceled",
 };
 export const sources = { buildkite: "Buildkite", github: "GitHub" };
-const missing = "Not recorded";
 
 export function jobHistoryHref(params: URLSearchParams) {
   return dashboardHref({ section: "jobs", historyQuery: params.toString() });
@@ -109,94 +118,115 @@ export async function historyCsv(
   return null;
 }
 
-export function JobHistoryTable({ jobs }: { jobs: FinishedJob[] }) {
+export const timeColumn =
+  "w-52 min-w-52 max-w-52 whitespace-nowrap tabular-nums";
+
+function historyColumns(
+  names: Map<string, string>,
+): DataTableColumn<FinishedJob>[] {
+  return [
+    {
+      id: "job",
+      header: "Job",
+      cell: (job) => {
+        const label = job.label || job.pipelineName || "Job";
+        const build =
+          job.source && job.buildId ? buildHref(job.source, job.buildId) : null;
+        return build ? (
+          <a href={build} title={job.pipelineName ?? undefined}>
+            {label}
+          </a>
+        ) : (
+          label
+        );
+      },
+    },
+    {
+      id: "source",
+      header: "Source",
+      cell: (job) => {
+        const url = job.source && safeExternalJobUrl(job.webUrl, job.source);
+        const source = job.source ? sources[job.source] : "—";
+        return url ? (
+          <a href={url} target="_blank" rel="noopener noreferrer">
+            {source}
+          </a>
+        ) : (
+          source
+        );
+      },
+    },
+    {
+      id: "state",
+      header: "Status",
+      cell: (job) => (
+        <StatusBadge
+          tone={
+            job.outcome === "passed"
+              ? "good"
+              : job.outcome === "canceled" || job.outcome === "soft-failed"
+                ? "attention"
+                : "critical"
+          }
+          title={
+            job.exitStatus === null
+              ? undefined
+              : "Exit status " + job.exitStatus
+          }
+        >
+          {states[job.outcome]}
+        </StatusBadge>
+      ),
+    },
+    {
+      id: "pool",
+      header: "Pool",
+      cell: (job) => names.get(job.poolId) ?? job.poolId,
+    },
+    {
+      id: "finished",
+      header: "Finished",
+      cellClassName: timeColumn,
+      cell: (job) => <LocalTime value={job.finishedAt} />,
+    },
+    {
+      id: "wait",
+      header: "Wait",
+      align: "right",
+      cellClassName: "whitespace-nowrap",
+      cell: (job) => (job.waitMs === null ? "—" : formatDuration(job.waitMs)),
+    },
+    {
+      id: "duration",
+      header: "Duration",
+      align: "right",
+      cellClassName: "whitespace-nowrap",
+      cell: (job) => formatDuration(job.durationMs),
+    },
+  ];
+}
+
+export function JobHistoryTable({
+  jobs,
+  pools,
+}: {
+  jobs: FinishedJob[];
+  pools?: JobsResponse["pools"];
+}) {
+  const names = new Map(pools?.map((pool) => [pool.poolId, pool.poolName]));
   return (
-    <div className="table-wrap">
-      <table className="jobs-table" aria-label="Finished jobs">
-        <thead>
-          <tr>
-            {[
-              "Job",
-              "Source",
-              "Pipeline or workflow",
-              "Build",
-              "Repository",
-              "Branch",
-              "Pool",
-              "Runner",
-              "Size",
-              "Queued",
-              "Started",
-              "Finished",
-              "Wait",
-              "Duration",
-              "Outcome",
-              "Exit status",
-            ].map((title) => (
-              <th key={title} scope="col">
-                {title}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {jobs.map((job) => {
-            const url =
-              job.source && safeExternalJobUrl(job.webUrl, job.source);
-            const build =
-              job.buildNumber === null
-                ? (job.buildId ?? missing)
-                : "#" + job.buildNumber;
-            return (
-              <tr key={job.id}>
-                <td>
-                  {url ? (
-                    <a href={url} target="_blank" rel="noopener noreferrer">
-                      {job.label ?? job.id}
-                    </a>
-                  ) : (
-                    (job.label ?? missing)
-                  )}
-                </td>
-                <td>{job.source ? sources[job.source] : missing}</td>
-                <td>{job.pipelineName ?? job.pipelineSlug ?? missing}</td>
-                <td>
-                  {job.source && job.buildId ? (
-                    <a href={buildHref(job.source, job.buildId)}>{build}</a>
-                  ) : (
-                    build
-                  )}
-                </td>
-                <td>{job.repository ?? missing}</td>
-                <td>{job.branch ?? missing}</td>
-                <td>{job.poolId}</td>
-                <td>{job.runnerId}</td>
-                <td>{job.sizeLabel ?? missing}</td>
-                <td>
-                  {job.queuedAt === null ? (
-                    missing
-                  ) : (
-                    <LocalTime value={job.queuedAt} />
-                  )}
-                </td>
-                <td>
-                  <LocalTime value={job.startedAt} />
-                </td>
-                <td>
-                  <LocalTime value={job.finishedAt} />
-                </td>
-                <td>
-                  {job.waitMs === null ? missing : formatDuration(job.waitMs)}
-                </td>
-                <td>{formatDuration(job.durationMs)}</td>
-                <td>{states[job.outcome]}</td>
-                <td>{job.exitStatus ?? missing}</td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
+    <DataTable
+      rows={jobs}
+      rowKey={(job) => job.id}
+      caption="Finished jobs"
+      empty={{ message: "No finished jobs match these filters." }}
+      unavailableNote={
+        jobs.some((job) => !job.source || !job.buildId || job.waitMs === null)
+          ? { message: "Some build or timing details weren’t recorded." }
+          : undefined
+      }
+      columns={historyColumns(names)}
+    />
   );
 }
 
@@ -204,7 +234,9 @@ export function JobHistory({
   query,
   access,
   pools,
+  subNav,
 }: {
+  subNav?: ReactNode;
   query: string;
   access: Access;
   pools: JobsResponse["pools"];
@@ -244,138 +276,164 @@ export function JobHistory({
       exporting.current = null;
     }
   }
-  const poolFilter = params.get("pool");
+
+  const extraFilters = {
+    pipeline: "Pipeline or workflow",
+    repository: "Repository",
+    branch: "Branch",
+    runner: "Runner ID",
+    size: "Size",
+    build: "Build ID",
+    from: "Finished from (UTC)",
+    to: "Through (UTC)",
+  };
+  const [more, setMore] = useState(() =>
+    Object.keys(extraFilters).some((key) => params.has(key)),
+  );
   return (
-    <Card className="jobs-section">
-      <div className="jobs-toolbar">
-        <CardTitle>Job history</CardTitle>
-        <a
-          href={dashboardHref({
-            section: "jobs",
-            ...(poolFilter ? { poolId: poolFilter } : {}),
-          })}
-        >
-          Live jobs →
-        </a>
-      </div>
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          const filters = new URLSearchParams();
-          for (const [name, value] of new FormData(event.currentTarget))
-            if (typeof value === "string" && value) filters.set(name, value);
-          location.hash = jobHistoryHref(filters);
-        }}
+    <PageShell
+      header={
+        <PageHeader
+          as="h2"
+          title="History"
+          actions={
+            <>
+              <Button onClick={() => void refetch()}>Refresh</Button>
+              <Button
+                onClick={exportJobs}
+                disabled={!data?.jobs.length || !!exporting.current}
+              >
+                Export CSV
+              </Button>
+            </>
+          }
+        />
+      }
+      subNav={subNav}
+    >
+      <div
+        className="grid min-w-0 gap-4"
+        id="jobs-content"
+        role="tabpanel"
+        aria-labelledby="jobs-tab-history"
       >
-        <div className="filters panel-filters">
-          <label>
-            Search job label or branch
-            <input
+        <form
+          className="flex flex-wrap items-end gap-3"
+          aria-label="History filters"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const filters = new URLSearchParams();
+            for (const [name, value] of new FormData(event.currentTarget))
+              if (typeof value === "string" && value) filters.set(name, value);
+            location.hash = jobHistoryHref(filters);
+          }}
+        >
+          <FormField label="Search" htmlFor="history-search">
+            <Input
+              id="history-search"
               type="search"
               name="q"
+              placeholder="Job or branch"
               defaultValue={params.get("q") ?? ""}
             />
-          </label>
-          <label>
-            Pool
-            <input
+          </FormField>
+          <FormField label="Pool" htmlFor="history-pool">
+            <Input
+              id="history-pool"
               name="pool"
               list="history-pools"
-              defaultValue={params.get("pool") ?? ""}
               placeholder="All pools"
+              defaultValue={params.get("pool") ?? ""}
             />
-          </label>
-          <datalist id="history-pools">
-            {pools.map((pool) => (
-              <option key={pool.poolId} value={pool.poolId}>
-                {pool.poolName}
-              </option>
-            ))}
-          </datalist>
-          {Object.entries({
-            pipeline: "Pipeline or workflow",
-            repository: "Repository",
-            branch: "Branch",
-            runner: "Runner ID",
-            size: "Size",
-            build: "Build ID",
-          }).map(([name, label]) => (
-            <label key={name}>
-              {label}
-              <input name={name} defaultValue={params.get(name) ?? ""} />
-            </label>
-          ))}
+            <datalist id="history-pools">
+              {pools.map((pool) => (
+                <option key={pool.poolId} value={pool.poolId}>
+                  {pool.poolName}
+                </option>
+              ))}
+            </datalist>
+          </FormField>
           {(
             [
               ["state", "Outcome", states],
               ["source", "Source", sources],
             ] as const
           ).map(([name, label, options]) => (
-            <label key={name}>
-              {label}
-              <select name={name} defaultValue={params.get(name) ?? ""}>
+            <FormField key={name} label={label} htmlFor={"history-" + name}>
+              <NativeSelect
+                id={"history-" + name}
+                name={name}
+                defaultValue={params.get(name) ?? ""}
+              >
                 <option value="">All</option>
                 {Object.entries(options).map(([value, text]) => (
                   <option key={value} value={value}>
                     {text}
                   </option>
                 ))}
-              </select>
-            </label>
+              </NativeSelect>
+            </FormField>
           ))}
-          <label>
-            Finished from (UTC)
-            <input
-              type="date"
-              name="from"
-              defaultValue={params.get("from") ?? ""}
-            />
-          </label>
-          <label>
-            Through (UTC)
-            <input
-              type="date"
-              name="to"
-              defaultValue={params.get("to") ?? ""}
-            />
-          </label>
-        </div>
-        <div className="jobs-toolbar">
-          <div className="jobs-heading-badges">
-            <Button type="submit" variant="default">
-              Apply filters
-            </Button>
-            {query ? (
-              <a href="#/jobs/history">Clear filters</a>
-            ) : (
-              <Button type="reset">Clear filters</Button>
-            )}
-            <Button onClick={() => void refetch()}>Refresh</Button>
-          </div>
           <Button
-            onClick={exportJobs}
-            disabled={!data?.jobs.length || !!exporting.current}
+            aria-expanded={more}
+            aria-controls="history-extra"
+            onClick={() => setMore(!more)}
           >
-            Export CSV
+            More filters
           </Button>
-        </div>
-      </form>
-      {message && <p role="status">{message}</p>}
-      {isError ? (
-        <p role="alert">
-          Couldn’t load job history. Check the filters and try again.
-        </p>
-      ) : !data ? (
-        <p role="status">Loading job history…</p>
-      ) : data.jobs.length ? (
-        <JobHistoryTable jobs={data.jobs} />
-      ) : (
-        <p>No finished jobs match these filters.</p>
-      )}
-      <nav className="jobs-toolbar" aria-label="Job history pages">
-        {params.has("before") && <a href={pageLink(query)}>Newest jobs</a>}
-        {data?.next && <a href={pageLink(query, data.next)}>Older jobs →</a>}
-      </nav>
-    </Card>
+          <Button type="submit" variant="default">
+            Apply filters
+          </Button>
+          {query ? (
+            <Button asChild>
+              <a href="#/jobs/history">Clear filters</a>
+            </Button>
+          ) : (
+            <Button type="reset">Clear filters</Button>
+          )}
+          <div
+            id="history-extra"
+            hidden={!more}
+            className="flex basis-full flex-wrap gap-3"
+          >
+            {Object.entries(extraFilters).map(([name, label]) => (
+              <FormField key={name} label={label} htmlFor={"history-" + name}>
+                <Input
+                  id={"history-" + name}
+                  name={name}
+                  type={name === "from" || name === "to" ? "date" : "text"}
+                  defaultValue={params.get(name) ?? ""}
+                />
+              </FormField>
+            ))}
+          </div>
+        </form>
+        {message && <EmptyState message={message} />}
+        {isError ? (
+          <EmptyState
+            tone="error"
+            message="Couldn’t load job history. Check the filters and try again."
+          />
+        ) : !data ? (
+          <EmptyState message="Loading job history…" />
+        ) : (
+          <JobHistoryTable jobs={data.jobs} pools={pools} />
+        )}
+        {(params.has("before") || data?.next) && (
+          <nav className="flex flex-wrap gap-2" aria-label="Job history pages">
+            {params.has("before") && (
+              <Button asChild>
+                <a href={pageLink(query)}>Newest jobs</a>
+              </Button>
+            )}
+            {data?.next && (
+              <Button asChild>
+                <a href={pageLink(query, data.next)}>Older jobs</a>
+              </Button>
+            )}
+          </nav>
+        )}
+      </div>
+    </PageShell>
   );
 }

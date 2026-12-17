@@ -253,9 +253,7 @@
     },
     "apps/web/build-view.tsx": {
       "eslint(no-await-in-loop)": 1,
-      "eslint(no-shadow)": 1,
-      "jsx-a11y(no-noninteractive-tabindex)": 1,
-      "jsx-a11y(prefer-tag-over-role)": 5
+      "eslint(no-shadow)": 1
     },
     "apps/web/dashboard-pages.tsx": {
       "typescript(no-non-null-assertion)": 1,
@@ -292,16 +290,11 @@
       "unicorn(no-array-sort)": 1
     },
     "apps/web/github-app.tsx": {
-      "jsx-a11y(no-noninteractive-tabindex)": 1,
-      "jsx-a11y(prefer-tag-over-role)": 2,
+      "jsx-a11y(prefer-tag-over-role)": 1,
       "react-hooks(exhaustive-deps)": 1,
       "react(exhaustive-effect-dependencies)": 1,
       "react(set-state-in-effect)": 1,
       "typescript(no-non-null-assertion)": 1
-    },
-    "apps/web/github-holds.tsx": {
-      "jsx-a11y(no-noninteractive-tabindex)": 1,
-      "jsx-a11y(prefer-tag-over-role)": 2
     },
     "apps/web/history-model.test.ts": {
       "typescript(no-non-null-assertion)": 8,
@@ -329,7 +322,6 @@
     },
     "apps/web/job-history.tsx": {
       "eslint(no-await-in-loop)": 1,
-      "jsx-a11y(prefer-tag-over-role)": 2,
       "react(refs)": 2,
       "unicorn(consistent-function-scoping)": 1
     },
@@ -340,10 +332,7 @@
     "apps/web/jobs.test.tsx": {
       "oxc(no-map-spread)": 1,
       "typescript(no-non-null-assertion)": 36,
-      "unicorn(consistent-function-scoping)": 2
-    },
-    "apps/web/jobs.tsx": {
-      "jsx-a11y(prefer-tag-over-role)": 4
+      "unicorn(consistent-function-scoping)": 1
     },
     "apps/web/limits.tsx": {
       "eslint(no-shadow)": 1,
@@ -875,7 +864,7 @@
     }
   },
   "styles": {
-    "cssMaxLines": 3373,
+    "cssMaxLines": 3146,
     "duplicateDeclarationBlocks": {},
     "duplicateSelectors": {
       ".settings-actions > [role=\"status\"]": 2
@@ -962,39 +951,12 @@
       ".analytics-tab-panel",
       ".analytics-tabs",
       ".analytics-tool-button",
-      ".build-axis",
-      ".build-heading",
-      ".build-legend",
-      ".build-phases",
-      ".build-switch",
-      ".build-table",
-      ".build-track",
       ".dashboard-overview",
       ".dashboard-page-actions",
       ".github-label-sets",
       ".history-chart",
-      ".job-actions-cell",
       ".job-cell",
       ".job-link",
-      ".job-title-cell",
-      ".job-usage-cell",
-      ".jobs-actions-col",
-      ".jobs-confirm-actions",
-      ".jobs-confirm-body",
-      ".jobs-confirm-dialog",
-      ".jobs-heading-badges",
-      ".jobs-page",
-      ".jobs-pool-card",
-      ".jobs-pool-card-head",
-      ".jobs-pool-name",
-      ".jobs-pool-stats",
-      ".jobs-pool-sub",
-      ".jobs-section",
-      ".jobs-section-title",
-      ".jobs-summary-grid",
-      ".jobs-table",
-      ".jobs-threshold-control",
-      ".jobs-toolbar",
       ".maintenance-preview",
       ".pool-actions",
       ".pool-badges",
@@ -1121,12 +1083,6 @@
         "raw-paragraph": 7,
         "raw-text-child": 5
       },
-      "apps/web/build-view.tsx": {
-        "missing-page-header": 1,
-        "raw-control:table": 1,
-        "raw-paragraph": 6,
-        "raw-text-child": 26
-      },
       "apps/web/dashboard-navigation.css": {
         "hardcoded-font-size": 4
       },
@@ -1158,17 +1114,11 @@
       },
       "apps/web/github-app.tsx": {
         "missing-page-header": 1,
-        "raw-control:input": 13,
+        "raw-control:input": 12,
         "raw-control:select": 3,
-        "raw-control:table": 1,
         "raw-control:textarea": 1,
-        "raw-paragraph": 16,
+        "raw-paragraph": 12,
         "raw-text-child": 6
-      },
-      "apps/web/github-holds.tsx": {
-        "raw-control:table": 1,
-        "raw-paragraph": 3,
-        "raw-text-child": 4
       },
       "apps/web/history.tsx": {
         "missing-page-header": 1,
@@ -1177,21 +1127,6 @@
         "raw-control:table": 2,
         "raw-paragraph": 25,
         "raw-text-child": 16
-      },
-      "apps/web/job-history.tsx": {
-        "missing-page-header": 1,
-        "raw-control:input": 5,
-        "raw-control:select": 1,
-        "raw-control:table": 1,
-        "raw-paragraph": 4
-      },
-      "apps/web/jobs.tsx": {
-        "missing-page-header": 1,
-        "raw-control:button": 2,
-        "raw-control:select": 1,
-        "raw-control:table": 3,
-        "raw-paragraph": 9,
-        "raw-text-child": 13
       },
       "apps/web/limits.tsx": {
         "bare-placeholder": 4,
@@ -1278,7 +1213,7 @@
         "raw-text-child": 20
       },
       "apps/web/styles.css": {
-        "hardcoded-font-size": 96
+        "hardcoded-font-size": 88
       },
       "apps/web/ui/overflow-menu.tsx": {
         "inline-style": 2

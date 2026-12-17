@@ -42,6 +42,7 @@ import {
   NativeSelect,
   PageHeader,
   PageShell,
+  PhaseTimeline,
   Select,
   SelectContent,
   SelectGroup,
@@ -609,4 +610,26 @@ describe("apps/web/ui shared layer", () => {
     clearToasts();
     expect(getToastSnapshot()).toHaveLength(0);
   });
+});
+
+const renderTimeline = (span: number | null) =>
+  renderToStaticMarkup(
+    <PhaseTimeline
+      label="Example"
+      origin={100}
+      span={span}
+      phases={[
+        { label: "Wait", start: 110, duration: 20, tone: "info" },
+        { label: "Missing", start: null, duration: 20, tone: "info" },
+        { label: "Invalid", start: 140, duration: -5, tone: "info" },
+      ]}
+    />,
+  );
+test("phase timeline shares one origin and excludes invalid intervals", () => {
+  const html = renderTimeline(40);
+  expect(html).toContain('aria-label="Example"');
+  expect(html).toContain('x="25%" width="50%"');
+  expect(html.match(/<rect/g)).toHaveLength(1);
+  for (const span of [0, null, NaN])
+    expect(renderTimeline(span)).not.toContain("<svg");
 });
