@@ -124,7 +124,7 @@ test("post-job cleanup lets Buildkite finish its pre-exit wrapper while removing
 
   const result = runCleanup(["--post-job"], {
     HOME: box.home,
-    TMPDIR: active,
+    TMPDIR: `${active}/`,
     BK_BUNNY_TELEMETRY_STATE: box.state,
     BK_BUNNY_BUILDS_DIR: box.builds,
     BK_BUNNY_TMP_DIR: box.tmp,
