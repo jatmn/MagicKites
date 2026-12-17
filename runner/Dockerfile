@@ -238,6 +238,9 @@ RUN set -eu; \
     printf '%s  %s\n' "${GITHUB_ACTIONS_RUNNER_SHA256}" "$tmp/actions-runner.tar.gz" | sha256sum -c -; \
     install -d -m 0755 /opt/actions-runner; \
     tar --no-same-owner -xzf "$tmp/actions-runner.tar.gz" -C /opt/actions-runner; \
+    # run.sh enables job control for signal forwarding. Wait for termination,
+    # since the CPU limiter temporarily stops the helper with SIGSTOP.
+    sed -i 's/^\([[:space:]]*wait\) /\1 -f /' /opt/actions-runner/run.sh; \
     chmod -R a+rX /opt/actions-runner; \
     install -m 0755 -o buildkite-agent -g buildkite-agent \
         /opt/actions-runner/run-helper.sh.template /opt/actions-runner/run-helper.sh; \

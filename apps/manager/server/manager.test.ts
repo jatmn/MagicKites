@@ -11775,8 +11775,8 @@ test("a GitHub-only manager scales from zero and dispatches jobs for two reposit
   headers.Authorization = bootstrap;
   expect((await runner("renew")).status).toBe(401);
   headers.Authorization = current;
-  const advanceMinute = async () => {
-    f.advance(60_000);
+  const advanceMinutes = async (minutes: number) => {
+    f.advance(minutes * 60_000);
     await f.lease.step();
     await f.pump.pass();
     await f.loop.pass();
@@ -11791,17 +11791,74 @@ test("a GitHub-only manager scales from zero and dispatches jobs for two reposit
     recovered = (await runner("claim", { waitSeconds: 0 })).status;
     return overview();
   };
-  await advanceMinute();
+  await advanceMinutes(1);
   f.providers.overview = async () => overview();
   expect(recovered).toBe(204);
   expect(replacements()).toEqual([]);
 
   // A restart restores the original environment even after multiple rotations.
-  expect((await runner("renew")).status).toBe(200);
+  const rotated = await runner("renew");
+  expect(rotated.status).toBe(200);
+  const active = "Bearer " + (await rotated.text());
+  headers.Authorization = active;
+  await post(125);
+  const order = await (await runner("claim", { waitSeconds: 0 })).json();
+  expect(
+    (await runner("report", { claimId: order.claimId, event: "started" }))
+      .status,
+  ).toBe(204);
+  await post(125, "in_progress", { runner_name: order.runnerName });
+  // Timely proof clears the first replay. A second rejection gets a fresh minute.
   headers.Authorization = bootstrap;
   expect((await runner("renew")).status).toBe(401);
-  await advanceMinute();
+  await advanceMinutes(0.5);
+  headers.Authorization = active;
+  expect((await runner("telemetry", { pod: "pod-1" })).status).toBe(204);
+  headers.Authorization = bootstrap;
+  expect((await runner("renew")).status).toBe(401);
+  await advanceMinutes(0.5);
+  expect(replacements()).toEqual([]);
+  expect(
+    f.observe
+      .query("SELECT released FROM runner_claims WHERE claim_id = ?")
+      .get(order.claimId),
+  ).toEqual({ released: 0 });
+
+  // A late renewal during provider observation must not undo recovery
+  // after the manager has released the still-matched claim.
+  headers.Authorization = active;
+  let lateRenewal: number | undefined;
+  f.providers.overview = async () => {
+    lateRenewal = (await runner("renew")).status;
+    return overview();
+  };
+  await advanceMinutes(0.5);
+  f.providers.overview = async () => overview();
+  expect(lateRenewal).toBe(401);
+  expect((await runner("claim", { waitSeconds: 0 })).status).toBe(401);
+  expect((await read("/v1/jobs")).running).toMatchObject([{ id: "125" }]);
   expect(replacements()).toEqual([{ reason: "supervisor-restarted" }]);
+  await f.pump.pass();
+  await f.pump.pass();
+  const successor = f.createdRequests[1]?.environment;
+  if (!successor?.MAGICKITES_RUNNER_ID) throw new Error("Missing successor");
+  headers["X-MagicKites-Runner-Id"] = successor.MAGICKITES_RUNNER_ID;
+  headers["X-MagicKites-App-Id"] = "app-2";
+  headers.Authorization = "Bearer " + successor.MAGICKITES_RUNNER_TOKEN;
+  expect((await runner("renew")).status).toBe(200);
+  await advanceMinutes(1);
+  await advanceMinutes(1);
+  expect((await read("/v1/jobs")).running).toEqual([]);
+  // Keep observations fresh through the five-minute cooldown, then finish the drain.
+  await advanceMinutes(3);
+  await advanceMinutes(2);
+  await f.pump.pass();
+  await f.pump.pass();
+  expect(
+    f.observe
+      .query("SELECT app_id FROM runners WHERE deleted_at IS NULL")
+      .all(),
+  ).toEqual([]);
 });
 
 test("GitHub webhook admission enforces the event list, size, delivery ID and separate signature budgets", async () => {

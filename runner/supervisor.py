@@ -218,7 +218,12 @@ def reap_helpers(reporter):
                 return "ok"
             for pid in helpers:
                 # Only signal our own live, unreaped children. No other thread waits on them.
-                if os.waitpid(pid, os.WNOHANG)[0] == 0:
+                try:
+                    reaped, _ = os.waitpid(pid, os.WNOHANG)
+                except ChildProcessError:
+                    # The snapshot is stale. Re-scan before declaring cleanup complete.
+                    continue
+                if not reaped:
                     os.kill(pid, signal.SIGKILL)
             time.sleep(0.01)
     except (OSError, ValueError) as error:

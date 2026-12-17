@@ -915,9 +915,15 @@ only direct HTTPS works. Check
 
 After a supervised runner restarts, its original bootstrap may already have
 rotated. The manager rejects it and waits one minute for a request with
-the current credential. If none arrives, the control loop schedules an idle
-replacement. Look for `supervisor-restarted` in Activity. When the manager
-cannot recognize the old token, the fallback is `supervisor-credential-expired`
+the current credential. If none arrives, the control loop schedules a
+replacement. For an open claim matched to a GitHub job, it expires the
+credential and releases the claim in one transaction. The old supervisor
+can no longer renew, report or claim work. A job still running on an
+unresponsive host can be interrupted when the app is retired. It counts
+toward demand until GitHub reports completion or the manager confirms
+the old app is gone. Look for `supervisor-restarted` in Activity.
+
+When the manager cannot recognize the old token, the fallback is `supervisor-credential-expired`
 at most 15 minutes after rotation.
 The loop waits for complete observations, enabled writes, retirement checks,
 a valid image pin, budget and room to start the successor. If a pool has no

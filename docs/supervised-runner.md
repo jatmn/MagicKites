@@ -192,8 +192,9 @@ reporter sends JSON over private pipes and the supervisor posts it to
 `X-MagicKites-Runner-Id` and `X-MagicKites-App-Id` over HTTPS. The runner
 retries an initial HTTP 401 for up to two minutes while the manager
 records its app ID. A refused rotated credential ends dispatch. After a restart,
-the manager [replaces an idle runner](managed-deployment.md#troubleshoot-runner-telemetry)
-that can only present the original bootstrap. During a job the supervisor checks the reporter on each
+the manager [replaces a runner](managed-deployment.md#troubleshoot-runner-telemetry)
+that can only present the original bootstrap, even if GitHub still lists its
+job as running. During a job the supervisor checks the reporter on each
 heartbeat. While idle it checks before each poll. If the reporter exits,
 the supervisor restarts it at the next check, with at least five seconds
 between launches.
