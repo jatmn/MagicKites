@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { HeldJobs } from "./github-holds.tsx";
 import { queries } from "./queries.ts";
 import {
   NewPoolRoute,
@@ -149,60 +148,4 @@ test("new pool routing uses the current App revision and never saves an empty re
   } finally {
     queries.removeQueries({ queryKey });
   }
-});
-
-test("held jobs explain the trigger and hide approval actions outside the granted pool", () => {
-  const job = {
-    id: 42,
-    receipt: 7,
-    revision: 9,
-    runId: 100,
-    poolId: "linux",
-    repository: "team/app",
-    policy: "require-approval",
-    event: "issue_comment",
-    actor: "octo",
-    association: null,
-    fork: 1,
-    reason: "needs-approval",
-  };
-  const render = (pool: string) =>
-    renderToStaticMarkup(
-      <HeldJobs
-        jobs={[
-          job,
-          { ...job, id: 43, reason: "github-waiting" },
-          {
-            ...job,
-            id: 44,
-            reason: "rejected",
-            rejectedAt: 1,
-            rejectedBy: 123,
-          },
-        ]}
-        session={{
-          role: "manager",
-          pools: "*",
-          scopes: { "approve-github-job": [pool] },
-          csrfToken: "",
-          capabilities: { pool: ["approve-github-job"], installation: [] },
-        }}
-        busy={false}
-        writesEnabled={true}
-        decide={() => {}}
-      />,
-    );
-  const admin = render("linux");
-  expect(admin).toContain(
-    "https://github.com/team/app/actions/runs/100/job/42",
-  );
-  expect(admin).toContain("octo");
-  expect(admin).toContain("Awaiting approval");
-  expect(admin).toContain('data-slot="technical-details"');
-  expect(admin).toContain("Waiting for GitHub");
-  expect(admin).toContain("Rejected");
-  expect(admin).not.toContain("Rejected by #123");
-  expect(admin.match(/>Approve</g)).toHaveLength(1);
-  expect(admin.match(/>Reject</g)).toHaveLength(1);
-  expect(render("mac")).not.toContain(">Approve<");
 });

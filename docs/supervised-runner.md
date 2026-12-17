@@ -161,7 +161,9 @@ still run.
 Check the repository’s Actions queue for overlapping requirements. Cancel
 the held workflow in GitHub if appropriate, or let it finish on another
 eligible runner. The next completion event or polling update clears the
-hold. For future runs, give pull requests a distinct required label that
+hold. **Jobs** names the held job, the jobs it holds and their overlapping
+labels, with links to each in GitHub. Dismissing it there only denies it a
+MagicKites runner. For future runs, give pull requests a distinct required label that
 these runners do not offer. A strict label alone cannot exclude a workflow
 asking only for the ordinary labels.
 

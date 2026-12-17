@@ -9,6 +9,7 @@ import {
   type BatchRunner,
 } from "./batch.ts";
 import type { LeaseIdentity } from "./contracts.ts";
+import { readHolds, toHeldJob } from "./github-approvals.ts";
 import { runnerGuard, type RunnerProof } from "./runner-credentials.ts";
 
 const startWindow = 60_000;
@@ -100,11 +101,15 @@ const waitingQueue = `SELECT *, base_priority + coalesce({{now}} > age_at, 0) AS
                       FROM queue_priorities WHERE state = 'waiting'`;
 const queueOrder = "j.priority DESC, j.order_at, j.order_seq, j.order_offset";
 
+// The trigger evidence the policy used, shown in the Jobs detail view.
+const trigger = `g.event AS trigger_event, g.trigger_actor, g.trigger_association, g.is_fork,
+  g.head_repository`;
+
 export async function dashboardOrders(store: BatchRunner, pools: string[]) {
   const args = { $pools: JSON.stringify(pools) };
-  const [jobs, running, approvals] = await store.runBatch([
+  const [jobs, running, holds] = await store.runBatch([
     {
-      sql: `SELECT j.*, g.run_id, g.workflow, g.label, g.labels, r.full_name, a.approved_at
+      sql: `SELECT j.*, g.run_id, g.workflow, g.label, g.labels, g.pull_number, ${trigger}, r.full_name, a.approved_at
           FROM (${waitingQueue}) j
           LEFT JOIN github_jobs g ON j.source = 'github' AND g.job_id = j.external_id
           LEFT JOIN github_repositories r ON r.repository_id = g.repository_id
@@ -116,25 +121,18 @@ export async function dashboardOrders(store: BatchRunner, pools: string[]) {
     {
       // A JIT runner can be assigned a different job from its original reservation.
       sql: `SELECT c.pool_id, c.runner_id, r.planned_name, g.job_id, g.run_id, g.workflow, g.label,
-                 g.started_at, g.created_at, repo.full_name
+                 g.started_at, g.created_at, g.pull_number, ${trigger}, repo.full_name
           FROM github_jobs g JOIN runner_claims c ON c.actual_github_id = g.job_id
           JOIN runners r USING (runner_id) JOIN github_repositories repo ON repo.repository_id = g.repository_id
           WHERE g.status = 'in_progress' AND c.pool_id IN (SELECT value FROM json_each($pools))`,
       args,
     },
-    {
-      sql: `SELECT pool_id, count(*) AS total FROM github_policy
-          WHERE policy_result = 'needs-approval' AND pool_id IN (SELECT value FROM json_each($pools))
-          GROUP BY pool_id`,
-      args,
-    },
+    readHolds(pools),
   ]);
   return {
     waiting: jobs!,
     running: running!,
-    approvals: new Map(
-      approvals!.map((row) => [String(row.pool_id), Number(row.total)]),
-    ),
+    held: (holds ?? []).map(toHeldJob),
   };
 }
 

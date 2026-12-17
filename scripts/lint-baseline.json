@@ -113,7 +113,7 @@
       "eslint(no-control-regex)": 1,
       "oxc(no-map-spread)": 1,
       "typescript(no-non-null-assertion)": 6,
-      "unicorn(consistent-function-scoping)": 4,
+      "unicorn(consistent-function-scoping)": 3,
       "unicorn(no-array-sort)": 1,
       "unicorn(no-useless-spread)": 1
     },
@@ -587,9 +587,6 @@
       "oxc(no-map-spread)": 1,
       "typescript(no-non-null-assertion)": 8
     },
-    "packages/control/store/github-approvals.ts": {
-      "typescript(no-non-null-assertion)": 4
-    },
     "packages/control/store/github-routes.ts": {
       "eslint(no-control-regex)": 2,
       "oxc(no-map-spread)": 1,
@@ -663,7 +660,7 @@
       "typescript(no-non-null-assertion)": 20
     },
     "packages/control/store/work-orders.ts": {
-      "typescript(no-non-null-assertion)": 16,
+      "typescript(no-non-null-assertion)": 15,
       "unicorn(no-array-sort)": 1
     },
     "packages/metrics/ranges.test.ts": {

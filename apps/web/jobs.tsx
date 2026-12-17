@@ -6,9 +6,13 @@ import { shellLabels } from "./dashboard-labels.ts";
 import { UnroutedSection } from "./github-app.tsx";
 import {
   GitHubHolds,
-  heldJobUrl,
-  pendingApproval,
-  useHeldJobs,
+  GitHubJobDetails,
+  GitHubJobLink,
+  heldBehind,
+  holdCause,
+  holdDetails,
+  holdStatus,
+  triggerEvidence,
   type Hold,
 } from "./github-holds.tsx";
 import {
@@ -71,6 +75,7 @@ import {
   MissingDash,
   PageHeader,
   PageShell,
+  SheetClose,
   StatCard,
   StatCardGrid,
   StatusBadge,
@@ -343,6 +348,24 @@ function JobLink({ job }: { job: Job }) {
   );
 }
 
+/** GitHub rows link the pull request, or the Actions job without one. */
+function LiveJobLink({ job }: { job: LiveJob }) {
+  if ("reason" in job)
+    return (
+      <span className="flex flex-wrap gap-x-2">
+        {`${job.repository} #${job.id}`}
+        <GitHubJobLink pullUrl={job.pullUrl} url={job.url} />
+      </span>
+    );
+  if (job.source !== "github") return <JobLink job={job} />;
+  return (
+    <span className="flex flex-wrap gap-x-2">
+      <JobLink job={job} />
+      <GitHubJobLink pullUrl={job.pullUrl} url={job.webUrl} />
+    </span>
+  );
+}
+
 function PoolLink({ job }: { job: Job }) {
   return job.poolId ? (
     <a href={dashboardHref({ section: "pools", poolId: job.poolId })}>
@@ -432,8 +455,10 @@ function waitingPolicy(job: WaitingJobView) {
 }
 
 function liveStatus(job: LiveJob) {
-  if ("reason" in job)
-    return <StatusBadge tone="attention">Awaiting approval</StatusBadge>;
+  if ("reason" in job) {
+    const status = holdStatus(job);
+    return <StatusBadge tone={status.tone}>{status.label}</StatusBadge>;
+  }
   if ("startedAt" in job)
     return <StatusBadge tone="active">Running</StatusBadge>;
   return (
@@ -446,17 +471,7 @@ function liveStatus(job: LiveJob) {
   );
 }
 function LiveDetails({ job }: { job: LiveJob }) {
-  if ("reason" in job)
-    return (
-      <TechnicalDetails
-        className="data-[state=open]:min-w-64 sm:data-[state=open]:min-w-[26rem]"
-        label="Trigger"
-        items={[
-          { label: "Actor", value: job.actor ?? "—" },
-          { label: "Event", value: job.event ?? "—" },
-        ]}
-      />
-    );
+  if ("reason" in job) return holdCause(job);
   const github = job.source === "github";
   const build = [
     { label: "Source", value: github ? "GitHub" : "Buildkite" },
@@ -515,7 +530,16 @@ function matchesJob(job: Job | Hold, query: string) {
   if (!query) return true;
   const values =
     "reason" in job
-      ? [job.repository, job.actor, job.poolId, job.runId, "Awaiting approval"]
+      ? [
+          job.repository,
+          job.name,
+          job.actor,
+          job.poolId,
+          job.runId,
+          job.id,
+          holdStatus(job).label,
+          holdCause(job),
+        ]
       : [
           job.label,
           job.repository,
@@ -681,14 +705,7 @@ function liveColumns(
     {
       id: "job",
       header: "Job",
-      cell: (job) =>
-        "reason" in job ? (
-          <a href={heldJobUrl(job)} target="_blank" rel="noopener noreferrer">
-            {job.repository} #{job.id}
-          </a>
-        ) : (
-          <JobLink job={job} />
-        ),
+      cell: (job) => <LiveJobLink job={job} />,
     },
     { id: "status", header: "Status", cell: liveStatus },
     {
@@ -711,33 +728,65 @@ function liveColumns(
       id: "at",
       header: "Queued or started",
       cellClassName: timeColumn,
-      cell: (job) =>
-        "reason" in job ? (
-          "—"
-        ) : (
-          <LocalTime
-            value={"startedAt" in job ? job.startedAt : job.queuedAt}
-          />
-        ),
+      cell: (job) => (
+        <LocalTime value={"startedAt" in job ? job.startedAt : job.queuedAt} />
+      ),
     },
     {
       id: "time",
       header: "Wait or elapsed",
       align: "right",
       cell: (job) =>
-        "reason" in job ? (
-          "—"
-        ) : "startedAt" in job ? (
+        "startedAt" in job ? (
           <LiveElapsedCell since={job.startedAt} />
         ) : (
           <LiveWaitCell
             queuedAt={job.queuedAt}
-            fallbackSeconds={job.waitSeconds}
+            fallbackSeconds={"reason" in job ? null : job.waitSeconds}
           />
         ),
     },
     { id: "actions", header: "Actions", cell: liveActions },
   ];
+}
+
+/** The detail view for a running or waiting GitHub job. */
+function GitHubDetails({
+  job,
+  data,
+}: {
+  job: RunningJobView | WaitingJobView;
+  data: JobsResponse;
+}) {
+  const running = "startedAt" in job;
+  return (
+    <GitHubJobDetails
+      title={job.label}
+      status={
+        running
+          ? { label: "Running", tone: "active" }
+          : { label: "Waiting", tone: waitingReasonTone(job.waitingReason) }
+      }
+      cause={running ? (job.runnerName ?? undefined) : job.waitingReason}
+      pullUrl={job.pullUrl}
+      url={job.webUrl}
+      evidence={[
+        { label: "Pool", value: job.poolName ?? job.poolId ?? "—" },
+        ...(running
+          ? [{ label: "Runner", value: job.runnerName ?? "—" }]
+          : [
+              { label: "Queue position", value: `#${count(job.position)}` },
+              { label: "Policy and priority", value: waitingPolicy(job) },
+              { label: "Labels", value: job.agentQueryRules.join(", ") },
+            ]),
+        ...(job.trigger ? triggerEvidence(job.trigger) : []),
+        { label: "Workflow", value: job.pipelineName },
+        { label: "Run ID", value: job.buildId },
+        { label: "Job ID", value: job.id },
+      ]}
+      dependents={heldBehind(data.holds ?? [], job.id)}
+    />
+  );
 }
 
 function incompleteQueue(data: JobsResponse, pools: JobsResponse["pools"]) {
@@ -1118,17 +1167,49 @@ export function JobsPanel({
     });
   }
 
+  async function executeDismiss(job: Hold) {
+    if (!session) return;
+    await runAction(`dismiss:${job.id}`, async () => {
+      const res = await send(
+        "/v1/jobs/github-policy",
+        sessionForSend(session),
+        "POST",
+        {
+          id: job.id,
+          poolId: job.poolId,
+          receipt: job.receipt,
+          revision: job.revision,
+          action: "dismiss",
+        },
+      );
+      if (!res.ok) {
+        setFeedback({
+          message:
+            res.status === 409
+              ? `Job #${job.id} changed. Check its current status.`
+              : await failure(res),
+          tone: "error",
+        });
+        return;
+      }
+      setFeedback({ message: `Dismissed GitHub job #${job.id}.` });
+      onMutated?.();
+    });
+  }
+
+  function requestDismiss(job: Hold) {
+    setConfirmation({
+      title: `Dismiss GitHub job #${job.id}?`,
+      description:
+        "MagicKites will never give this job a runner. GitHub keeps it queued, and it can still hold matching jobs, until you cancel the run in GitHub.",
+      confirmLabel: "Dismiss job",
+      tone: "danger",
+      execute: () => executeDismiss(job),
+    });
+  }
+
   const selectedPool = activePoolId ? scoped.pools[0] : undefined;
   const query = search.trim().toLowerCase();
-  const github = selectedPool
-    ? selectedPool.awaitingApproval !== undefined
-    : data.githubPolicy;
-  const held = useHeldJobs(
-    data.access,
-    activePoolId,
-    !!session && !!github && view === "live",
-  );
-  const pending = github ? (held.data?.jobs.filter(pendingApproval) ?? []) : [];
   const approvalsHref = dashboardHref({
     section: "jobs",
     view: "approvals",
@@ -1136,11 +1217,8 @@ export function JobsPanel({
   });
   const running = scoped.running.filter((job) => matchesJob(job, query));
   const waiting = scoped.waiting.filter((job) => matchesJob(job, query));
-  const live: LiveJob[] = [
-    ...running,
-    ...waiting,
-    ...pending.filter((job) => matchesJob(job, query)),
-  ];
+  const holds = scoped.holds.filter((job) => matchesJob(job, query));
+  const live: LiveJob[] = [...running, ...waiting, ...holds];
   const failed = failedGroups.flatMap((group) =>
     group.jobs
       .filter((job) => matchesJob(job, query))
@@ -1155,12 +1233,40 @@ export function JobsPanel({
     );
   }
   function liveActions(job: LiveJob) {
-    if ("reason" in job)
+    if ("reason" in job) {
+      const canDismiss =
+        data.writesEnabled &&
+        job.rejectedAt == null &&
+        canManagePoolJobs(session, job.poolId, "approve-github-job");
       return (
-        <Button size="sm" asChild>
-          <a href={approvalsHref}>Review</a>
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          {job.reason === "needs-approval" && (
+            <Button size="sm" asChild>
+              <a href={approvalsHref}>Review</a>
+            </Button>
+          )}
+          <GitHubJobDetails
+            {...holdDetails(
+              job,
+              data.holds,
+              canDismiss ? (
+                <SheetClose asChild>
+                  <Button
+                    variant="destructive"
+                    disabled={controlsDisabled}
+                    onClick={() => requestDismiss(job)}
+                  >
+                    Dismiss job
+                  </Button>
+                </SheetClose>
+              ) : undefined,
+            )}
+          />
+        </div>
       );
+    }
+    const details =
+      job.source === "github" ? <GitHubDetails job={job} data={data} /> : null;
     const canCancel = canManage(job);
     if ("startedAt" in job) {
       const canReplace =
@@ -1170,26 +1276,29 @@ export function JobsPanel({
         !!job.runnerId &&
         canManagePoolJobs(session, job.poolId, "replace-runner");
       return (
-        <JobActions job={job}>
-          {job.source !== "github" && (
-            <>
-              <DropdownMenuItem
-                variant="destructive"
-                disabled={!canCancel || controlsDisabled}
-                onSelect={() => requestCancelRunning(job)}
-              >
-                Cancel job
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                variant="destructive"
-                disabled={!canReplace || controlsDisabled}
-                onSelect={() => requestCancelAndReplace(job)}
-              >
-                Cancel and replace runner
-              </DropdownMenuItem>
-            </>
-          )}
-        </JobActions>
+        <div className="flex flex-wrap gap-2">
+          <JobActions job={job}>
+            {job.source !== "github" && (
+              <>
+                <DropdownMenuItem
+                  variant="destructive"
+                  disabled={!canCancel || controlsDisabled}
+                  onSelect={() => requestCancelRunning(job)}
+                >
+                  Cancel job
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  variant="destructive"
+                  disabled={!canReplace || controlsDisabled}
+                  onSelect={() => requestCancelAndReplace(job)}
+                >
+                  Cancel and replace runner
+                </DropdownMenuItem>
+              </>
+            )}
+          </JobActions>
+          {details}
+        </div>
       );
     }
     const moves = reorderAvailability(
@@ -1199,30 +1308,33 @@ export function JobsPanel({
       waitingCountByPool.get(job.poolId ?? "__unmatched__") ?? 1,
     );
     return (
-      <JobActions job={job}>
-        {(["top", "up", "down"] as const).map((direction) => (
-          <DropdownMenuItem
-            key={direction}
-            disabled={controlsDisabled || !moves[direction]}
-            onSelect={() => void executeReorder(job, direction)}
-          >
-            {
-              { top: "Move to top", up: "Move up", down: "Move down" }[
-                direction
-              ]
-            }
-          </DropdownMenuItem>
-        ))}
-        {job.source !== "github" && (
-          <DropdownMenuItem
-            variant="destructive"
-            disabled={!canCancel || controlsDisabled}
-            onSelect={() => requestCancelWaiting(job)}
-          >
-            Cancel waiting job
-          </DropdownMenuItem>
-        )}
-      </JobActions>
+      <div className="flex flex-wrap gap-2">
+        <JobActions job={job}>
+          {(["top", "up", "down"] as const).map((direction) => (
+            <DropdownMenuItem
+              key={direction}
+              disabled={controlsDisabled || !moves[direction]}
+              onSelect={() => void executeReorder(job, direction)}
+            >
+              {
+                { top: "Move to top", up: "Move up", down: "Move down" }[
+                  direction
+                ]
+              }
+            </DropdownMenuItem>
+          ))}
+          {job.source !== "github" && (
+            <DropdownMenuItem
+              variant="destructive"
+              disabled={!canCancel || controlsDisabled}
+              onSelect={() => requestCancelWaiting(job)}
+            >
+              Cancel waiting job
+            </DropdownMenuItem>
+          )}
+        </JobActions>
+        {details}
+      </div>
     );
   }
   const incomplete = partial || incompleteQueue(data, scoped.pools);
@@ -1230,6 +1342,9 @@ export function JobsPanel({
     (total, entry) => total + (entry.awaitingApproval ?? 0),
     0,
   );
+  const github = selectedPool
+    ? selectedPool.awaitingApproval !== undefined
+    : data.githubPolicy;
   const emptyMessage = query
     ? "No jobs match this search."
     : view === "failed"
@@ -1385,18 +1500,18 @@ export function JobsPanel({
                   : "default"
               }
             />
+            {github && (
+              <StatCard
+                label="Held"
+                value={count(scoped.holds.length)}
+                detail={
+                  awaiting ? `${count(awaiting)} awaiting approval` : null
+                }
+                help="GitHub jobs the pool's fork policy or queue checks withhold."
+                tone={scoped.holds.length ? "attention" : "default"}
+              />
+            )}
           </StatCardGrid>
-          {github && (held.isError || held.data?.next) && (
-            <EmptyState
-              message={
-                held.isError
-                  ? "Couldn’t read pending approvals. Check GitHub access."
-                  : "More held jobs may need approval."
-              }
-              actionHref={approvalsHref}
-              actionLabel="Approvals"
-            />
-          )}
           <DataTable
             caption="Live jobs"
             rows={live}
@@ -1410,7 +1525,6 @@ export function JobsPanel({
               !incomplete &&
               live.some(
                 (job) =>
-                  "reason" in job ||
                   ("startedAt" in job ? job.startedAt : job.queuedAt) === null,
               )
                 ? { message: "Some job times weren’t reported." }

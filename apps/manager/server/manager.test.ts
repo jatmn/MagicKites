@@ -14399,6 +14399,77 @@ test.each(commentDispatchCases)(
   },
 );
 
+test("GitHub run lookups keep the linked pull request and head repository for job links", async () => {
+  const pull = {
+    number: 7,
+    head: { repo: { id: 3 } },
+    base: { repo: { id: 2 } },
+  };
+  const runs = [
+    {
+      id: 456,
+      event: "pull_request",
+      actor: { login: "contributor" },
+      head_repository: { id: 3, full_name: "contributor/app" },
+      pull_requests: [pull],
+    },
+    {
+      id: 457,
+      event: "push",
+      actor: { login: "owner" },
+      head_repository: { id: 2, full_name: "team/app" },
+      // A pull request in another repository is not this job's.
+      pull_requests: [
+        { number: 9, head: { repo: { id: 2 } }, base: { repo: { id: 4 } } },
+      ],
+    },
+  ];
+  const f = await webhookFixture(async (url) => {
+    if (url.endsWith("/access_tokens")) return pollToken();
+    if (url.endsWith("/pulls/7"))
+      return Response.json({
+        ...pull,
+        user: { login: "contributor" },
+        author_association: "NONE",
+      });
+    if (url.includes("/collaborators/"))
+      return new Response(null, { status: 204 });
+    const run = runs.find(({ id }) => url.endsWith(`/runs/${id}/attempts/2`));
+    if (!run) throw new Error("Unexpected GitHub request");
+    return Response.json({ run_attempt: 2, repository: { id: 2 }, ...run });
+  });
+  seed(f.observe);
+  f.observe.run(
+    "UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'",
+  );
+  const labels = ["self-hosted", "linux", "x64", "magickites"];
+  const replies = await Promise.all(
+    runs.map(({ id }) =>
+      f.post(
+        "workflow_job",
+        jobPayload("queued", { id: id + 100, run_id: id, labels }),
+      ),
+    ),
+  );
+  expect(replies.map(({ status }) => status)).toEqual([204, 204]);
+  await f.githubApp.processPending();
+  expect(
+    f.observe
+      .query(
+        "SELECT job_id, pull_number, head_repository, is_fork FROM github_jobs ORDER BY job_id",
+      )
+      .all(),
+  ).toEqual([
+    {
+      job_id: 556,
+      pull_number: 7,
+      head_repository: "contributor/app",
+      is_fork: 1,
+    },
+    { job_id: 557, pull_number: null, head_repository: "team/app", is_fork: 0 },
+  ]);
+});
+
 test("GitHub policy uses the comment or review author and the pull author, never the rerun initiator", async () => {
   const linked = {
     number: 11,

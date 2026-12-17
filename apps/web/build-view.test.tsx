@@ -36,6 +36,7 @@ const job: BuildJob = {
   branch: "main",
   label: "Test",
   webUrl: "https://buildkite.com/acme/app/builds/42#attempt-1",
+  pullUrl: null,
   runnerId: "runner-a",
   poolId: "pool-a",
   sizeLabel: "Small",

@@ -237,6 +237,13 @@ function poolWarnings(
         poolId: pool.id,
       }),
     });
+  if (queue?.held)
+    items.push({
+      id: "held",
+      severity: "attention",
+      label: `${count(queue.held)} held GitHub ${queue.held === 1 ? "job" : "jobs"}`,
+      href: jobs,
+    });
   if (alerts)
     for (const alert of openActionableAlerts(alerts)) {
       if (

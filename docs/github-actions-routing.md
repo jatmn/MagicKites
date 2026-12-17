@@ -126,8 +126,10 @@ depend on repository visibility.
 
 Keep GitHub’s own approvals enabled. Under **Jobs → Approvals**, a
 pool Manager or Admin with writes enabled can review the trigger and approve
-or reject a pending decision. Rejection denies the job a MagicKites runner.
-Cancel the run in GitHub to remove it from GitHub’s queue.
+or reject a pending decision. Other held jobs appear under **Jobs**, where
+they can be dismissed. Rejection or dismissal denies the job a MagicKites
+runner. Cancel the run in GitHub to remove it from GitHub’s queue. The App
+requests no Actions write permission, so the manager cannot cancel it.
 
 ### Start with one runner
 

@@ -417,6 +417,8 @@ export function describeOperationAction(action: string): string {
       return "Move job in queue";
     case "retry-job":
       return "Retry job";
+    case "dismiss-github-job":
+      return "Dismiss GitHub job";
     case "retry-build":
       return "Retry failed jobs";
     case "pause-intake":
@@ -698,6 +700,7 @@ export function describeActivity(entry: ActivityView): string {
       entry.action === "cancel-job" ||
       entry.action === "reorder-job" ||
       entry.action === "retry-job" ||
+      entry.action === "dismiss-github-job" ||
       entry.action === "retry-build" ||
       entry.action === "pause-intake" ||
       entry.action === "resume-intake" ||
@@ -736,6 +739,9 @@ export function describeActivity(entry: ActivityView): string {
       if (entry.action === "retry-job") {
         const hp = detail.highPriority === true ? " with high priority" : "";
         return `Retried job ${label}${hp} on ${where}, started by ${who(entry.actor)}.`;
+      }
+      if (entry.action === "dismiss-github-job") {
+        return `Dismissed ${label} on ${where}, started by ${who(entry.actor)}.`;
       }
       if (entry.action === "retry-build") {
         const count = Array.isArray(detail.retriedJobIds)

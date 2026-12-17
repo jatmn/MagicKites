@@ -8,7 +8,11 @@ import type {
 import { buildHref, dashboardHref } from "./dashboard-navigation.ts";
 import { csvCell, downloadTextFile, formatDuration } from "./fleet-model.ts";
 import { LocalTime } from "./fleet-view.tsx";
-import { safeExternalJobUrl, type JobsResponse } from "./jobs-model.ts";
+import {
+  githubJobLink,
+  safeExternalJobUrl,
+  type JobsResponse,
+} from "./jobs-model.ts";
 import { fetchJson, queries } from "./queries.ts";
 import { Button } from "./ui/button.tsx";
 import {
@@ -145,9 +149,16 @@ function historyColumns(
       id: "source",
       header: "Source",
       cell: (job) => {
+        // GitHub jobs link their pull request when the run had one.
+        const pull =
+          job.source === "github" ? githubJobLink(job.pullUrl, null) : null;
         const url = job.source && safeExternalJobUrl(job.webUrl, job.source);
         const source = job.source ? sources[job.source] : "—";
-        return url ? (
+        return pull ? (
+          <a href={pull.href} target="_blank" rel="noopener noreferrer">
+            {`${source} ${pull.label}`}
+          </a>
+        ) : url ? (
           <a href={url} target="_blank" rel="noopener noreferrer">
             {source}
           </a>
