@@ -65,11 +65,11 @@ image smoke checks also need Docker Buildx with Linux AMD64 support.
 ```sh
 bash scripts/verify.sh packages
 bash scripts/verify.sh runner
-bash scripts/verify.sh runner-variants
+bash scripts/verify.sh runner-image
 bash scripts/verify.sh manager
 ```
 
-- [Runner source](runner/), [toolchain runner variants](docs/runner-variants.md), [GitHub Actions runner mode](docs/github-actions-mode.md), [Bunny runner limits](docs/runner-limits.md), [remote BuildKit builder & supported matrix](docs/remote-builder.md), and [smoke pipeline](examples/smoke/.buildkite/pipeline.yml)
+- [Runner source](runner/), [shared runner image and toolset](docs/runner-image.md), [GitHub Actions runner mode](docs/github-actions-mode.md), [Bunny runner limits](docs/runner-limits.md), [remote BuildKit builder & supported matrix](docs/remote-builder.md), and [smoke pipeline](examples/smoke/.buildkite/pipeline.yml)
 - [Manager configuration and API](apps/manager/server/README.md), [Bunny scoped API key permissions and rotation](docs/managed-deployment.md#rotating-a-bunny-scoped-api-key), and [dashboard](apps/web/README.md)
 - [Release asset tooling](tools/README.md) and [deployment templates](templates/)
 

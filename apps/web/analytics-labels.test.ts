@@ -66,12 +66,7 @@ import { CreatePool } from "./pool-create.tsx";
 import { RunnerConfiguration } from "./pool-configuration.tsx";
 import { PoolLayoutFields } from "./pool-layout-fields.tsx";
 import { RemoteBuilderFields } from "./remote-builder-fields.tsx";
-import {
-  ImageVariantSection,
-  PoolBurstinessCard,
-  Scaling,
-} from "./pool-settings.tsx";
-import { RunnerImageVariantPicker } from "./runner-image-variant.tsx";
+import { PoolBurstinessCard, Scaling } from "./pool-settings.tsx";
 import { PoolTokenWarnings } from "./pool-token-warnings.tsx";
 import {
   checkProblem,
@@ -1144,23 +1139,6 @@ test("rendered dashboard components and CSV exports contain zero banned jargon (
       ),
     ],
     [
-      "RunnerImageVariantPicker",
-      renderToStaticMarkup(
-        createElement(RunnerImageVariantPicker, { value: "rust" }),
-      ),
-    ],
-    [
-      "ImageVariantSection",
-      renderToStaticMarkup(
-        createElement(ImageVariantSection, {
-          current: { revision: 1, imageVariant: "bun" },
-          enabled: true,
-          save: async () => {},
-          status: null,
-        }),
-      ),
-    ],
-    [
       "RunnerConfiguration",
       renderToStaticMarkup(
         createElement(RunnerConfiguration, {
@@ -1184,7 +1162,6 @@ test("rendered dashboard components and CSV exports contain zero banned jargon (
               clusterId: "11111111-1111-4111-8111-111111111111",
               queueId: "22222222-2222-4222-8222-222222222222",
               queueKey: "ci-linux",
-              imageVariant: "rust",
             },
           },
         }),

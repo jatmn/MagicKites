@@ -352,8 +352,8 @@ case "${1-}" in
     packages) verify_packages ;;
     control-store) verify_control_store ;;
     runner) verify_runner ;;
-    runner-variants) shift; bash runner/smoke-variants.sh "$@" ;;
+    runner-image) shift; bash runner/smoke-image.sh "$@" ;;
     builder) bash runner/smoke-builder.sh ;;
     manager) verify_manager ;;
-    *) printf 'Usage: %s {lint|packages|control-store|runner|runner-variants|builder|manager}\n' "$0" >&2; exit 2 ;;
+    *) printf 'Usage: %s {lint|packages|control-store|runner|runner-image|builder|manager}\n' "$0" >&2; exit 2 ;;
 esac

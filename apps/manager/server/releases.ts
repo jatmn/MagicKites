@@ -8,11 +8,6 @@ import {
   type PoolRelease,
 } from "../../../packages/control/store/releases.ts";
 import {
-  variantPinOverrides,
-  type RunnerImageVariantMap,
-  type VariantPinOverrides,
-} from "../../../packages/control/store/runner-resources.ts";
-import {
   digestPattern,
   versionPattern,
 } from "../../../packages/providers/release-manifest.ts";
@@ -162,7 +157,6 @@ export interface ReleaseRoutesOptions {
    * registry are offered a published release.
    */
   releaseRegistryId?: string;
-  runnerImageVariants?: RunnerImageVariantMap;
   upgradeSmoke?: { matchesCluster(clusterId: string): Promise<boolean> };
   now?: () => number;
   /** Called after an accepted change, so the control loop starts replacing runners at once. */
@@ -226,17 +220,7 @@ function presentPool(
   pool: PoolRelease,
   latest: PublishedRelease | null,
   registryId: string | undefined,
-  variantPins?: VariantPinOverrides,
 ) {
-  // Pools pinned via a per-variant digest or explicit tag in BK_BUNNY_VARIANT_IMAGES_JSON stay
-  // on that override until the env var is updated, so automatic base-image upgrades are not offered.
-  const variantOverride =
-    pool.imageVariant && pool.imageVariant !== "base"
-      ? variantPins?.[pool.imageVariant]
-      : undefined;
-  const pinnedByVariantOverride = Boolean(
-    variantOverride && variantOverride !== "bare",
-  );
   return {
     poolId: pool.poolId,
     revision: pool.revision,
@@ -249,7 +233,6 @@ function presentPool(
     runners: pool.runners,
     outdated: pool.outdated,
     upgradeAvailable:
-      !pinnedByVariantOverride &&
       latest !== null &&
       sameImage(pool, latest, registryId) &&
       latest.manifest.digest !== pool.digest &&
@@ -267,17 +250,12 @@ function presentPool(
  */
 export function createReleaseRoutes(options: ReleaseRoutesOptions) {
   const now = options.now ?? Date.now;
-  const variantPins = variantPinOverrides(options.runnerImageVariants);
 
   async function list(user: AuthenticatedPrincipal): Promise<Response> {
     const grant = options.grants.summarize(user);
     if (!grant) throw new RequestError(401, "authentication-required");
     const pools = (
-      await readPoolReleases(
-        options.store,
-        allowedPools(grant, "view-policy"),
-        variantPins,
-      )
+      await readPoolReleases(options.store, allowedPools(grant, "view-policy"))
     ).filter((pool) =>
       options.grants.allows(user, "view-policy", {
         kind: "pool",
@@ -310,7 +288,7 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
       registryConfigured: options.releaseRegistryId !== undefined,
       upgradeSmokeConfigured: options.upgradeSmoke !== undefined,
       pools: pools.map((pool) =>
-        presentPool(pool, release, options.releaseRegistryId, variantPins),
+        presentPool(pool, release, options.releaseRegistryId),
       ),
     });
   }
@@ -343,8 +321,6 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
       options.store,
       poolId,
       digest,
-      version,
-      variantPins,
     );
     if (!currentState) throw new RequestError(404, "not-found");
     const { pool: current, needsReplacement } = currentState;
@@ -376,12 +352,7 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
       return reply(
         {
           error: "release-not-pullable",
-          pool: presentPool(
-            current,
-            published,
-            options.releaseRegistryId,
-            variantPins,
-          ),
+          pool: presentPool(current, published, options.releaseRegistryId),
         },
         409,
       );
@@ -394,7 +365,6 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
             current,
             options.watcher.state.release,
             options.releaseRegistryId,
-            variantPins,
           ),
         },
         409,
@@ -411,26 +381,18 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
       if (!compatible)
         return reply({ error: "upgrade-smoke-cluster-mismatch" }, 409);
     }
-    const applied = await applyPoolRelease(
-      options.store,
-      {
-        poolId,
-        expectedRevision: revision,
-        version,
-        digest,
-        reducedCapacity: reducedCapacity === true,
-        actorId: String(user.githubUserId),
-        now: now(),
-        requireNoReplacement: !needsReplacement,
-      },
-      variantPins,
-    );
+    const applied = await applyPoolRelease(options.store, {
+      poolId,
+      expectedRevision: revision,
+      version,
+      digest,
+      reducedCapacity: reducedCapacity === true,
+      actorId: String(user.githubUserId),
+      now: now(),
+      requireNoReplacement: !needsReplacement,
+    });
     if (applied.status !== "saved") {
-      const [latest] = await readPoolReleases(
-        options.store,
-        [poolId],
-        variantPins,
-      );
+      const [latest] = await readPoolReleases(options.store, [poolId]);
       return reply(
         {
           error: applied.status,
@@ -440,7 +402,6 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
               latest,
               options.watcher.state.release,
               options.releaseRegistryId,
-              variantPins,
             ),
         },
         409,
@@ -452,7 +413,6 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
         applied.pool,
         options.watcher.state.release,
         options.releaseRegistryId,
-        variantPins,
       ),
     });
   }

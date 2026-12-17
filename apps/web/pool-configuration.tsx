@@ -16,7 +16,6 @@ import {
 } from "./pool-token-warnings.tsx";
 import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 import {
-  DEFAULT_RUNNER_IMAGE_VARIANT,
   maxRunnerSlot,
   validatePoolResources,
   type PodResourceCeiling,
@@ -24,7 +23,6 @@ import {
   type PoolRemoteBuilder,
   type PoolRunnerResources,
   type PoolVolume,
-  type RunnerImageVariantId,
   type RunnerResourceLimits,
   type RunnerResourceOverride,
 } from "../../packages/control/store/runner-resources.ts";
@@ -43,7 +41,6 @@ import {
   parseMaxRunnersPerPodText,
   RunnerPackingPreview,
 } from "./runner-packing-preview.tsx";
-import { RunnerImageVariantPicker } from "./runner-image-variant.tsx";
 import {
   readResourceLimits,
   ResourceLimitFields,
@@ -58,7 +55,6 @@ export interface Configuration {
   clusterId: string | null;
   queueId: string | null;
   queueKey: string | null;
-  imageVariant?: RunnerImageVariantId | null;
   runnerResources?: PoolRunnerResources;
   extraContainers?: PoolExtraContainer[];
   volumes?: PoolVolume[];
@@ -66,6 +62,20 @@ export interface Configuration {
 }
 
 const heading = "pool-configuration-heading";
+
+/** Saved extra services, volumes, a remote builder or limits for one runner open the Advanced section. */
+function hasAdvancedSettings(configuration: Configuration | undefined) {
+  return Boolean(
+    configuration &&
+    (configuration.extraContainers?.length ||
+      configuration.volumes?.length ||
+      configuration.remoteBuilder ||
+      configuration.runnerResources?.overrides.length),
+  );
+}
+
+/** Fields shown in the Advanced section; an error on one opens it. */
+const advancedField = /^(?:override|remoteBuilder|extraContainers|volumes)/;
 const reviewFields = "Review the highlighted fields.";
 const fieldLabels: Record<string, string> = {
   namePattern: "runner name template",
@@ -78,7 +88,6 @@ const fieldLabels: Record<string, string> = {
   "remoteBuilder.buildkitHost": "BuildKit builder endpoint",
   "remoteBuilder.credentials": "builder credentials",
   "remoteBuilder.keepCredentialKeys": "saved builder credentials",
-  imageVariant: "runner image variant",
 };
 
 export function RunnerConfiguration({
@@ -109,9 +118,8 @@ export function RunnerConfiguration({
     | undefined
   >(initialLoaded);
   const [maxRunners, setMaxRunners] = useState<number | null>(null);
-  const [imageVariant, setImageVariant] = useState<RunnerImageVariantId>(
-    () =>
-      initialLoaded?.configuration.imageVariant ?? DEFAULT_RUNNER_IMAGE_VARIANT,
+  const [advancedOpen, setAdvancedOpen] = useState(() =>
+    hasAdvancedSettings(initialLoaded?.configuration),
   );
   const [poolLimits, setPoolLimits] = useState<RunnerResourceLimits>(
     () => initialLoaded?.configuration.runnerResources?.limits ?? {},
@@ -177,9 +185,7 @@ export function RunnerConfiguration({
       (data) => {
         if (!active()) return;
         setLoaded(data);
-        setImageVariant(
-          data.configuration.imageVariant ?? DEFAULT_RUNNER_IMAGE_VARIANT,
-        );
+        setAdvancedOpen(hasAdvancedSettings(data.configuration));
         setPoolLimits(data.configuration.runnerResources?.limits ?? {});
         setMaxRunnersPerPodText(
           data.configuration.runnerResources?.maxRunnersPerPod !== undefined
@@ -261,11 +267,6 @@ export function RunnerConfiguration({
       change.queue = queue;
     }
     if (can("set-runner-resources")) {
-      const savedVariant = current.imageVariant ?? DEFAULT_RUNNER_IMAGE_VARIANT;
-      if (imageVariant !== savedVariant) {
-        change.imageVariant =
-          imageVariant === DEFAULT_RUNNER_IMAGE_VARIANT ? null : imageVariant;
-      }
       try {
         const { podCeiling } = loaded;
         const limits = readResourceLimits(
@@ -388,6 +389,7 @@ export function RunnerConfiguration({
       } catch (error) {
         const { message, field } = error as LimitError;
         if (field) setErrors({ [field]: message });
+        if (field && advancedField.test(field)) setAdvancedOpen(true);
         setStatus(message);
         return;
       }
@@ -444,6 +446,7 @@ export function RunnerConfiguration({
       const limit = /^runnerResources\.limits\.(cpuMillis|memoryMiB)$/.exec(
         problem?.field ?? "",
       )?.[1];
+      if (named && advancedField.test(named)) setAdvancedOpen(true);
       if (named && Object.hasOwn(fieldLabels, named))
         setErrors({ [named]: "Check this value." });
       else if (limit)
@@ -486,7 +489,6 @@ export function RunnerConfiguration({
     name: keyof Omit<
       Configuration,
       | "revision"
-      | "imageVariant"
       | "runnerResources"
       | "extraContainers"
       | "volumes"
@@ -570,6 +572,8 @@ export function RunnerConfiguration({
           onInvalid={({ target }) => {
             // The browser refuses constrained fields before submit runs, so record its message beside each one.
             if (!(target instanceof HTMLInputElement)) return;
+            // A closed Advanced section hides its fields, so open it to show the error.
+            if (target.closest("details")) setAdvancedOpen(true);
             const { name, validationMessage } = target;
             setErrors((previous) => ({
               ...previous,
@@ -613,19 +617,6 @@ export function RunnerConfiguration({
               {input("Region", "region", can("set-pool-region"))}
             </div>
           </fieldset>
-          <fieldset className="form-group" disabled={pending}>
-            <legend>Runner image</legend>
-            <RunnerImageVariantPicker
-              id="runner-configuration-imageVariant"
-              value={imageVariant}
-              disabled={!can("set-runner-resources") || pending}
-              error={errors.imageVariant}
-              onChange={(nextVariant) => {
-                markFormDirty();
-                setImageVariant(nextVariant);
-              }}
-            />
-          </fieldset>
           {can("set-runner-resources") && (
             <fieldset className="form-group" disabled={pending}>
               <legend>Runner size limits</legend>
@@ -659,115 +650,6 @@ export function RunnerConfiguration({
                 onMaxRunnersPerPodChange={(next) => {
                   markFormDirty();
                   setMaxRunnersPerPodText(next);
-                }}
-              />
-              <PoolLayoutFields
-                ceiling={loaded.podCeiling}
-                runnerLimits={poolLimits}
-                extraContainers={extraContainers}
-                volumes={volumes}
-                disabled={pending}
-                onExtraContainersChange={(next) => {
-                  markFormDirty();
-                  setExtraContainers(next);
-                }}
-                onVolumesChange={(next) => {
-                  markFormDirty();
-                  setVolumes(next);
-                }}
-              />
-              <p className="muted">
-                {resourceFieldLabels.runnerNumberHint} Leave a field blank to
-                use the pool limit.
-              </p>
-              {overrideRows.map(({ key, initial }, index) => {
-                const overrideLabel = initial?.slot
-                  ? `runner ${initial.slot}`
-                  : `row ${index + 1}`;
-                return (
-                  <fieldset className="form-group" key={key}>
-                    <legend>{resourceFieldLabels.limitsForOneRunner}</legend>
-                    <div className="form-grid">
-                      <label className="field">
-                        {resourceFieldLabels.runnerNumber}
-                        <input
-                          name={`overrideSlot${key}`}
-                          type="number"
-                          min={1}
-                          max={maxRunnerSlot}
-                          step={1}
-                          defaultValue={initial?.slot}
-                          required
-                          aria-invalid={
-                            errors[`overrideSlot${key}`] ? true : undefined
-                          }
-                          aria-describedby={
-                            errors[`overrideSlot${key}`]
-                              ? `overrideSlot${key}-error`
-                              : undefined
-                          }
-                        />
-                        {errors[`overrideSlot${key}`] && (
-                          <span
-                            className="field-error"
-                            id={`overrideSlot${key}-error`}
-                          >
-                            {errors[`overrideSlot${key}`]}
-                          </span>
-                        )}
-                      </label>
-                      <ResourceLimitFields
-                        ceiling={loaded.podCeiling}
-                        limits={initial}
-                        prefix={`override${key}`}
-                        errors={errors}
-                        isOverride
-                        inheritedLimits={poolLimits}
-                      />
-                    </div>
-                    <IconButton
-                      icon="delete"
-                      size="row"
-                      tone="danger"
-                      label={`Remove runner override for ${overrideLabel}`}
-                      tooltip={`Remove override for ${overrideLabel}`}
-                      onClick={() => {
-                        markFormDirty();
-                        setOverrideRows((rows) =>
-                          rows.filter((row) => row.key !== key),
-                        );
-                      }}
-                    />
-                  </fieldset>
-                );
-              })}
-              <ActionButton
-                icon="plus"
-                variant="outline"
-                disabled={overrideRows.length >= maxRunnerSlot}
-                onClick={() => {
-                  markFormDirty();
-                  setOverrideRows((rows) => [
-                    ...rows,
-                    { key: nextRow.current++ },
-                  ]);
-                }}
-              >
-                Add limits for one runner
-              </ActionButton>
-            </fieldset>
-          )}
-          {can("set-runner-resources") && (
-            <fieldset className="form-group" disabled={pending}>
-              <legend>{remoteBuilderLabels.heading} (optional)</legend>
-              <RemoteBuilderFields
-                draft={remoteBuilderDraft}
-                disabled={pending}
-                errors={errors}
-                idPrefix="runner-configuration-remote-builder"
-                onChange={(next) => {
-                  markFormDirty();
-                  setRemoteBuilderDraft(next);
                 }}
               />
             </fieldset>
@@ -864,6 +746,129 @@ export function RunnerConfiguration({
               </>
             )}
           </fieldset>
+          {can("set-runner-resources") && (
+            <details
+              className="advanced-settings"
+              open={advancedOpen}
+              onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
+            >
+              <summary>
+                Advanced (optional — extra services, persistent volumes,{" "}
+                {remoteBuilderLabels.heading.toLowerCase()} and limits for one
+                runner)
+              </summary>
+              <fieldset
+                className="advanced-stack m-0 min-w-0 border-0 p-0"
+                disabled={pending}
+              >
+                <legend className="sr-only">Advanced</legend>
+                <PoolLayoutFields
+                  ceiling={loaded.podCeiling}
+                  runnerLimits={poolLimits}
+                  extraContainers={extraContainers}
+                  volumes={volumes}
+                  disabled={pending}
+                  onExtraContainersChange={(next) => {
+                    markFormDirty();
+                    setExtraContainers(next);
+                  }}
+                  onVolumesChange={(next) => {
+                    markFormDirty();
+                    setVolumes(next);
+                  }}
+                />
+                <p className="muted">
+                  {resourceFieldLabels.runnerNumberHint} Leave a field blank to
+                  use the pool limit.
+                </p>
+                {overrideRows.map(({ key, initial }, index) => {
+                  const overrideLabel = initial?.slot
+                    ? `runner ${initial.slot}`
+                    : `row ${index + 1}`;
+                  return (
+                    <fieldset className="form-group" key={key}>
+                      <legend>{resourceFieldLabels.limitsForOneRunner}</legend>
+                      <div className="form-grid">
+                        <label className="field">
+                          {resourceFieldLabels.runnerNumber}
+                          <input
+                            name={`overrideSlot${key}`}
+                            type="number"
+                            min={1}
+                            max={maxRunnerSlot}
+                            step={1}
+                            defaultValue={initial?.slot}
+                            required
+                            aria-invalid={
+                              errors[`overrideSlot${key}`] ? true : undefined
+                            }
+                            aria-describedby={
+                              errors[`overrideSlot${key}`]
+                                ? `overrideSlot${key}-error`
+                                : undefined
+                            }
+                          />
+                          {errors[`overrideSlot${key}`] && (
+                            <span
+                              className="field-error"
+                              id={`overrideSlot${key}-error`}
+                            >
+                              {errors[`overrideSlot${key}`]}
+                            </span>
+                          )}
+                        </label>
+                        <ResourceLimitFields
+                          ceiling={loaded.podCeiling}
+                          limits={initial}
+                          prefix={`override${key}`}
+                          errors={errors}
+                          isOverride
+                          inheritedLimits={poolLimits}
+                        />
+                      </div>
+                      <IconButton
+                        icon="delete"
+                        size="row"
+                        tone="danger"
+                        label={`Remove runner override for ${overrideLabel}`}
+                        tooltip={`Remove override for ${overrideLabel}`}
+                        onClick={() => {
+                          markFormDirty();
+                          setOverrideRows((rows) =>
+                            rows.filter((row) => row.key !== key),
+                          );
+                        }}
+                      />
+                    </fieldset>
+                  );
+                })}
+                <ActionButton
+                  icon="plus"
+                  variant="outline"
+                  disabled={overrideRows.length >= maxRunnerSlot}
+                  onClick={() => {
+                    markFormDirty();
+                    setOverrideRows((rows) => [
+                      ...rows,
+                      { key: nextRow.current++ },
+                    ]);
+                  }}
+                >
+                  Add limits for one runner
+                </ActionButton>
+                <RemoteBuilderFields
+                  draft={remoteBuilderDraft}
+                  disabled={pending}
+                  errors={errors}
+                  idPrefix="runner-configuration-remote-builder"
+                  onChange={(next) => {
+                    markFormDirty();
+                    setRemoteBuilderDraft(next);
+                  }}
+                />
+              </fieldset>
+            </details>
+          )}
           <div className="form-footer dialog-footer">
             <ActionButton
               icon="save"

@@ -12,6 +12,11 @@ tmp_dir=${BK_BUNNY_TMP_DIR:-/var/lib/buildkite-agent/tmp}
 job_tmp_dir=${BK_BUNNY_JOB_TMP_DIR:-$tmp_dir/job}
 sys_tmp_dir=${BK_BUNNY_SYSTEM_TMP_DIR:-/tmp}
 home_dir=${HOME:-/home/buildkite-agent}
+# Toolchains installed on first use. Bunny counts these writes, so the guard
+# measures them, but cleanup keeps them for later jobs on the same runner.
+rustup_dir=${RUSTUP_HOME:-$home_dir/.rustup}
+mise_data_dir=${MISE_DATA_DIR:-$home_dir/.local/share/mise}
+tool_cache_dir=${RUNNER_TOOL_CACHE:-}
 # Bunny Magic Containers fixed ephemeral limit: 10 GiB per container.
 limit_bytes=${BK_BUNNY_EPHEMERAL_LIMIT_BYTES:-10737418240}
 warn_pct=${BK_BUNNY_DISK_WARN_PERCENT:-80}
@@ -81,8 +86,12 @@ measure_ephemeral_bytes() {
         "$home_dir/.m2/repository" \
         "$home_dir/go/pkg/mod" \
         "$home_dir/.local/share/pnpm" \
-        "$home_dir/.yarn"
+        "$home_dir/.yarn" \
+        "$rustup_dir" \
+        "$mise_data_dir" \
+        "$tool_cache_dir"
     do
+        [ -n "$_dir" ] || continue
         _b=$(dir_bytes "$_dir")
         _total=$((_total + _b))
     done

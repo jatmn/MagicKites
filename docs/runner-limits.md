@@ -58,7 +58,7 @@ Bunny Magic Containers does not provide a local Docker daemon (`dockerd`):
 
 For Docker image builds, MagicKites supports two paths depending on the container runtime:
 
-- **In-pod rootless BuildKit (`builder-runner`):** On container hosts that provide a multi-ID user namespace with a full 65,536 subordinate UID/GID range, the `builder-runner` variant in [`runner/Dockerfile`](../runner/Dockerfile) ([Toolchain runner image variants](runner-variants.md#builder-runner)) runs rootless `buildkitd` as `buildkite-agent` with `docker buildx` wired to its local Unix socket and enforces pool CPU/memory limits on `buildkitd` and its children. At startup, `builder-runner` runs a pre-flight subordinate ID check and fails fast without starting `buildkitd` in single-ID user namespaces (such as gVisor).
+- **In-pod rootless BuildKit (`builder-runner`):** On container hosts that provide a multi-ID user namespace with a full 65,536 subordinate UID/GID range, the internal `builder-runner` target in [`runner/Dockerfile`](../runner/Dockerfile) ([shared runner image](runner-image.md#builder-runner)) runs rootless `buildkitd` as `buildkite-agent` with `docker buildx` wired to its local Unix socket and enforces pool CPU/memory limits on `buildkitd` and its children. At startup, `builder-runner` runs a pre-flight subordinate ID check and fails fast without starting `buildkitd` in single-ID user namespaces (such as gVisor).
 - **Remote BuildKit builder or `crane`:** On runtimes without subordinate ID support (such as Bunny Magic Containers under gVisor), configure a **remote BuildKit builder** (`BUILDKIT_HOST` / `DOCKER_HOST` and encrypted builder credentials) on the pool or build `RUN`-less images natively with `crane`—see the [remote BuildKit builder and supported workload matrix](remote-builder.md).
 
 If jobs need a database or cache service such as Postgres or Redis, configure a static sidecar container on the pool using MagicKites multi-container pools ([Issue #166](https://github.com/jatmn/MagicKites/issues/166); see the [Postgres sidecar guide](quickstart.md#multi-container-sidecars-postgres-on-localhost-and-storage-guidance)) or start the service binary directly inside the job. Route Docker Compose and Testcontainers jobs to a non-Bunny queue.
@@ -73,7 +73,7 @@ Bunny Magic Containers executes containers inside **gVisor** rather than on a st
 
 ### Minimal image contents
 
-Nothing is preinstalled in a runner container beyond what is baked into the runner image itself. The base MagicKites image includes the Buildkite agent, Git, Bash, Python 3, and basic utilities—it does **not** include language toolchains, build dependencies, or browsers for browser tests unless you bake them into a derived image.
+Nothing is preinstalled in a runner container beyond what is baked into the runner image itself. The [shared runner image](runner-image.md#toolset) includes the Buildkite agent, Git, Bash, compilers and build tools, and installs Rust, Node, Bun and Go on first use—it does **not** include browsers for browser tests or project-specific dependencies unless you bake them into a derived image.
 
 ## How to work within the limits
 
@@ -85,10 +85,10 @@ Run one job per crate, package, or test group instead of compiling and testing a
 
 ### 2. Bake toolchains and static inputs into the runner image
 
-Build a derived runner image that preinstalls the toolchains and static assets your jobs always need—for example Rust, nightly lint toolchains, Node, browsers, prebuilt host tools, or toolchain archives and source downloads. (See the `bun-runner` stage in [`runner/Dockerfile`](../runner/Dockerfile) and the [custom image build walkthrough](quickstart.md#bun-image-and-cache-example).)
+Build a derived runner image that preinstalls the toolchains and static assets your jobs always need—for example Rust, nightly lint toolchains, Node, browsers, prebuilt host tools, or toolchain archives and source downloads. Start from the [shared runner image](runner-image.md#use-your-own-container-image). It bakes in compilers and system libraries and installs Rust, Node, Bun and Go on first use, so bake a toolchain in only when every job needs it.
 
 - **Measured impact:** Preinstalling toolchains and archives saved **2–4.7 GiB** of writable disk per job and cut a cold OpenWrt build from **~27 min to ~14 min**.
-- **Open check:** Whether read-only image layers count toward Bunny's 10 GiB ephemeral disk cap still needs confirmation. When adding multi-gigabyte layers to a custom runner image, verify real disk headroom with a representative job on a live Bunny pod.
+- **Image layers don't count toward the 10 GiB disk:** Bunny counts only what a container writes, including any image file a job changes, which is copied at full size ([Bunny's storage docs](https://bunny.net/docs/magic-containers/ephemeral-storage#what-doesnt-count)). A baked-in toolchain costs pull time, not job disk. A toolchain installed on first use takes job disk (see [Installed on first use](runner-image.md#installed-on-first-use)).
 
 ### 3. Put build output or caches in `/tmp` on larger pools
 
@@ -129,7 +129,7 @@ MagicKites enforces post-job cleanup after every job (pass, fail, or cancel) via
 
 ### 8. Use `builder-runner`, a remote BuildKit builder, or non-Bunny queues for Docker workloads
 
-- For Docker image builds on container hosts that provide a full 65,536 subordinate UID/GID range, use the [`builder-runner`](runner-variants.md#builder-runner) variant, which runs rootless `buildkitd` and exposes `docker buildx` while keeping all job steps non-root.
+- For Docker image builds on container hosts that provide a full 65,536 subordinate UID/GID range, use the [`builder-runner`](runner-image.md#builder-runner) target, which runs rootless `buildkitd` and exposes `docker buildx` while keeping all job steps non-root.
 - On runtimes with a single-ID user namespace (such as gVisor on Bunny Magic Containers, where `builder-runner`'s pre-flight check exits early), configure a remote BuildKit builder on the pool and use `docker buildx --driver remote` (see [remote BuildKit builder and supported matrix](remote-builder.md)); for images without `RUN` steps, build natively and push with `crane`.
 - Send Docker Compose, Testcontainers, Windows, macOS, `arm64`, GPU, and > 8 vCPU / > 32 GiB workloads to existing non-Bunny Buildkite queues.
 - For integration tests that only need a known service such as Postgres or Redis, either add a static sidecar container to the pool in MagicKites (**Create pool** or **Runner setup**) or launch the service binary directly inside the job step.

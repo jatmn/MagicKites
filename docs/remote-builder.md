@@ -9,7 +9,7 @@ For container image builds on Bunny runners:
 
 ## Configure a remote builder in MagicKites
 
-Configure optional remote builder settings per pool in the dashboard under **Create pool → Remote image builder (optional)** or **Runner setup → Remote image builder (optional)** (while the pool has no running runners), or through `POST /v1/pools` and `PUT /v1/pools/:id/configuration`.
+Configure optional remote builder settings per pool in the dashboard in the **Advanced** section of **Create pool** or **Runner setup** (while the pool has no running runners), or through `POST /v1/pools` and `PUT /v1/pools/:id/configuration`.
 
 ### Endpoints (`BUILDKIT_HOST` and `DOCKER_HOST`)
 

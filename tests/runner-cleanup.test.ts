@@ -211,6 +211,43 @@ test("global pre-exit and environment hooks wire bunny-cleanup-job cleanly", () 
   );
 });
 
+test("pre-job guard counts toolchains installed on first use and post-job cleanup keeps them", () => {
+  const box = createSandbox();
+  // Bunny counts these writes toward the 10 GiB disk. 60 KiB in each of the three install dirs crosses
+  // 90% of a 200 KiB cap only when all three are measured.
+  const installs = {
+    RUSTUP_HOME: join(box.home, ".rustup"),
+    MISE_DATA_DIR: join(box.home, ".local", "share", "mise"),
+    RUNNER_TOOL_CACHE: join(box.root, "hostedtoolcache"),
+  };
+  for (const dir of Object.values(installs)) {
+    mkdirSync(join(dir, "toolchain"), { recursive: true });
+    writeFileSync(join(dir, "toolchain", "bin"), "t".repeat(60 * 1024));
+  }
+  const env = {
+    HOME: box.home,
+    BK_BUNNY_TELEMETRY_STATE: box.state,
+    BK_BUNNY_BUILDS_DIR: box.builds,
+    BK_BUNNY_TMP_DIR: box.tmp,
+    BK_BUNNY_JOB_TMP_DIR: box.jobTmp,
+    BK_BUNNY_SYSTEM_TMP_DIR: box.sysTmp,
+    BK_BUNNY_EPHEMERAL_LIMIT_BYTES: String(200 * 1024),
+    ...installs,
+  };
+
+  const cleaned = runCleanup(["--post-job"], env);
+  expect(cleaned.exitCode).toBe(0);
+  for (const dir of Object.values(installs)) {
+    expect(existsSync(join(dir, "toolchain", "bin"))).toBe(true);
+  }
+
+  const refused = runCleanup(["--pre-job"], env);
+  expect(refused.exitCode).toBe(1);
+  expect(refused.stderr.toString()).toContain(
+    "refusing job to avoid pod eviction",
+  );
+});
+
 test("measure_ephemeral_bytes counts /tmp by default even when BK_BUNNY_SYSTEM_TMP_DIR is unset", () => {
   const box = createSandbox();
   const fakeBin = join(box.root, "fake-bin");

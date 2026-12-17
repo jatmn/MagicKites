@@ -382,7 +382,7 @@
       "typescript(no-non-null-assertion)": 2
     },
     "apps/web/pool-create.test.tsx": {
-      "typescript(no-non-null-assertion)": 19,
+      "typescript(no-non-null-assertion)": 17,
       "unicorn(no-array-reverse)": 1
     },
     "apps/web/pool-create.tsx": {
@@ -415,7 +415,7 @@
       "unicorn(no-array-reverse)": 1
     },
     "apps/web/pool-settings.test.tsx": {
-      "typescript(no-non-null-assertion)": 18,
+      "typescript(no-non-null-assertion)": 16,
       "unicorn(no-array-reverse)": 1
     },
     "apps/web/pool-settings.tsx": {
@@ -427,7 +427,7 @@
       "react(exhaustive-effect-dependencies)": 1,
       "react(no-array-index-key)": 2,
       "react(no-object-type-as-default-prop)": 1,
-      "react(set-state-in-effect)": 3,
+      "react(set-state-in-effect)": 2,
       "typescript(no-non-null-assertion)": 1,
       "unicorn(consistent-function-scoping)": 2
     },
@@ -576,11 +576,11 @@
       "unicorn(no-array-sort)": 8
     },
     "packages/control/engine/engine.test.ts": {
-      "eslint(no-await-in-loop)": 72,
+      "eslint(no-await-in-loop)": 71,
       "eslint(no-shadow)": 4,
       "eslint(no-unused-expressions)": 1,
       "oxc(no-map-spread)": 1,
-      "typescript(no-non-null-assertion)": 541,
+      "typescript(no-non-null-assertion)": 511,
       "unicorn(consistent-function-scoping)": 2,
       "unicorn(no-array-reverse)": 1,
       "unicorn(prefer-array-find)": 1
@@ -732,19 +732,19 @@
       "typescript(no-non-null-assertion)": 2
     },
     "packages/control/store/runner-resources.test.ts": {
-      "typescript(no-non-null-assertion)": 13
+      "typescript(no-non-null-assertion)": 5
     },
     "packages/control/store/runner-resources.ts": {
       "eslint(no-control-regex)": 1,
       "eslint(no-unmodified-loop-condition)": 1,
       "oxc(no-map-spread)": 1,
-      "typescript(no-non-null-assertion)": 6,
+      "typescript(no-non-null-assertion)": 4,
       "unicorn(consistent-function-scoping)": 1,
       "unicorn(no-array-sort)": 3
     },
     "packages/control/store/sqlite.test.ts": {
       "oxc(no-map-spread)": 2,
-      "typescript(no-non-null-assertion)": 38,
+      "typescript(no-non-null-assertion)": 36,
       "unicorn(consistent-function-scoping)": 2,
       "unicorn(no-array-reverse)": 1,
       "unicorn(no-array-sort)": 4
@@ -868,9 +868,6 @@
       "typescript(no-non-null-assertion)": 3,
       "unicorn(consistent-function-scoping)": 1,
       "unicorn(no-array-sort)": 3
-    },
-    "tests/runner-variants.test.ts": {
-      "typescript(no-non-null-assertion)": 27
     },
     "tools/managed-preflight.test.ts": {
       "typescript(no-non-null-assertion)": 6,
@@ -1291,7 +1288,7 @@
       "apps/web/pool-settings.tsx": {
         "raw-control:input": 6,
         "raw-control:select": 1,
-        "raw-paragraph": 25,
+        "raw-paragraph": 24,
         "raw-text-child": 13
       },
       "apps/web/releases.tsx": {
@@ -1317,10 +1314,6 @@
         "raw-control:select": 2,
         "raw-paragraph": 1,
         "raw-text-child": 6
-      },
-      "apps/web/runner-image-variant.tsx": {
-        "raw-control:select": 1,
-        "raw-paragraph": 2
       },
       "apps/web/runner-packing-preview.tsx": {
         "raw-control:input": 1,

@@ -476,7 +476,6 @@ export const serverErrorReasons: Readonly<Record<string, string>> = {
     "Check the remote image builder endpoint and credentials.",
   "remote-builder-credentials-unreadable":
     "Saved remote image builder credentials couldn't be read.",
-  "invalid-image-variant": "Choose a supported runner image variant.",
   "pool-exists": "A pool with that ID already exists.",
   "pool-creation-in-progress":
     "A pool with this ID or name template is still being saved. Check Pools, then try again.",
@@ -525,7 +524,6 @@ export const serverFieldLabels: Readonly<Record<string, string>> = {
   imageName: "Image name",
   tag: "Image version name",
   digest: "Exact image version",
-  imageVariant: "Runner image variant",
   timeZone: "Time zone",
   weekdays: "Working days",
   startMinute: "Opens",

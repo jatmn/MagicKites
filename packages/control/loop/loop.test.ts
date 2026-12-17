@@ -3225,35 +3225,22 @@ test("multi-replica scale-down never deletes a 3x3 packed app for a partial repl
   });
 });
 
-test("a new release on an unpinned non-default variant detects outdated runners and rolls them to the new variant tag", async () => {
+test("a runner left on a removed toolchain variant tag is outdated and upgrades to the pool's shared image", async () => {
   const f = await fixture({
     mode: "fixed",
     fixedCount: 1,
     shutdownQuietMinutes: 10,
     runnerRefreshMinutes: null,
   });
-  f.observe.run(
-    "UPDATE pools SET image_variant = 'rust' WHERE pool_id = 'pool-a'",
-  );
   f.addRunner();
   f.observe.run(
     "UPDATE runners SET release_digest = 'tag:0.2.0-rust' WHERE pool_id = 'pool-a'",
   );
+  const [pool] = await readPoolReleases(f.store, ["pool-a"]);
+  expect(pool).toMatchObject({ runners: 1, outdated: 1 });
+  const sharedDigest = pool?.digest ?? "";
+  expect(sharedDigest).toMatch(/^sha256:/);
 
-  // On 0.2.0 with runner pinned to `tag:0.2.0-rust`, pool is steady and reports 0 outdated runners.
-  expect((await readPoolReleases(f.store, ["pool-a"]))[0]).toMatchObject({
-    runners: 1,
-    outdated: 0,
-  });
-  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady" });
-
-  // Moving the release from 0.2.0 -> 0.3.0 shifts the expected pin to `tag:0.3.0-rust`,
-  // marking the `tag:0.2.0-rust` runner outdated and queuing an upgrade replacement.
-  await release(f);
-  expect((await readPoolReleases(f.store, ["pool-a"]))[0]).toMatchObject({
-    runners: 1,
-    outdated: 1,
-  });
   f.advance(minute);
   expect((await runPass(f.deps))[0]).toMatchObject({
     outcome: "submitted",
@@ -3263,28 +3250,15 @@ test("a new release on an unpinned non-default variant detects outdated runners 
     expect.objectContaining({
       kind: "replace-runner",
       runner: "runner-1",
-      intent: "upgrade:runner-1:tag:0.3.0-rust",
+      intent: `upgrade:runner-1:${sharedDigest}`,
       target: JSON.stringify({
         runnerId: "runner-1",
         steady: 1,
         upgrade: true,
-        digest: "tag:0.3.0-rust",
+        digest: sharedDigest,
       }),
     }),
   ]);
-
-  // Once replaced onto `tag:0.3.0-rust`, outdated drops back to 0 and the loop is steady again.
-  f.finishAll();
-  f.observe.run(
-    "UPDATE runners SET release_digest = 'tag:0.3.0-rust' WHERE pool_id = 'pool-a'",
-  );
-  expect((await readPoolReleases(f.store, ["pool-a"]))[0]).toMatchObject({
-    runners: 1,
-    outdated: 0,
-  });
-  f.advance(minute);
-  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady" });
-  expect(f.operations()).toHaveLength(1);
 });
 
 test("a shared pool scales by supervisor instead of rounding one queued job to a packed pod", async () => {

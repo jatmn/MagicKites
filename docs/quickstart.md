@@ -331,30 +331,20 @@ if a previous checkout used shallow mirrors. Use `full` to keep
 custom flags. Avoid conflicting CLI or job-level flags. Mirrors do not
 isolate jobs or repositories. Keep unrelated trust domains on separate runners. See [Buildkite agent start](https://buildkite.com/docs/agent/cli/reference/start).
 
-### Pool runner image variants
+### Shared runner image
 
-In managed deployments, each pool can select a runner image variant (`imageVariant`) in **Create pool**, **Pool settings → Image**, or **Runner setup** instead of installing large toolchains on every job. Existing pools with no variant set stay on their default runner image unchanged.
-
-| Variant (`imageVariant`) | Preinstalled toolchain                        | Best for                                                             |
-| ------------------------ | --------------------------------------------- | -------------------------------------------------------------------- |
-| `base` (default)         | Standard Linux runner image                   | General shell scripts, Git checkouts, and lightweight CI jobs.       |
-| `bun`                    | Base image with Bun                           | TypeScript, JavaScript, and Bun builds, tests, and web bundles.      |
-| `rust`                   | Base image with Rust and Cargo                | Rust crates, Cargo builds, Clippy checks, and workspace test suites. |
-| `node`                   | Base image with Node.js and npm               | Node.js services, npm or pnpm builds, and frontend test suites.      |
-| `lua`                    | Base image with Lua and LuaRocks              | Lua scripts, embedded runtime libraries, and LuaRocks packages.      |
-| `cpp`                    | Base image with C and C++ compilers and CMake | C and C++ builds with GCC or Clang, CMake, Make, and Ninja.          |
-
-See [Choose a pool's runner image variant](managed-deployment.md#choose-a-pools-runner-image-variant) for API fields, tag conventions, and per-variant image overrides.
+Every pool runs one shared runner image. It bakes in C and C++ compilers,
+system libraries, Python, Lua, the GitHub CLI and the Docker CLI, and installs
+Rust, Node.js with npm and pnpm, Bun and Go on first use, at the version the
+project's own version files ask for. There is no image variant to pick. The
+[shared runner image](runner-image.md) page lists the toolset with versions and
+explains how a job uses its own container image when the shared image is not
+enough.
 
 ### Bun image and cache example
 
-The optional `bun-runner` build target adds the same pinned Bun toolchain used by
-the manager. The image build runs `bun --version` as the runner user and
-requires 1.4.4. The ordinary runner skips this stage. Additional prebuilt
-toolchain targets (`rust-runner`, `node-runner`, `lua-runner`, `cpp-runner`,
-`github-actions-runner`, the optional `cpp-openwrt-runner` add-on, and the
-in-pod rootless BuildKit `builder-runner` variant) are documented in
-[Toolchain runner image variants](runner-variants.md). For ephemeral GitHub
+The shared runner image installs the same pinned Bun release the manager uses
+(1.4.4) the first time a job runs `bun`. For ephemeral GitHub
 Actions workflows using `RUNNER_MODE=github-actions` and just-in-time
 registration, see [GitHub Actions runner mode](github-actions-mode.md). Build from the repository root with
 a unique release tag and push and pin its registry digest as in the main guide.
@@ -363,9 +353,9 @@ runner images to stay within Bunny's 10 GiB disk cap, see
 [Bunny runner limits](runner-limits.md#2-bake-toolchains-and-static-inputs-into-the-runner-image).
 
 ```sh
-docker buildx build --platform linux/amd64 --target bun-runner \
-  --build-context project=. --build-arg RUNNER_RELEASE=0.1.0-bun.1 \
-  --tag registry.example.org/ci/runner:0.1.0-bun.1 --load ./runner
+docker buildx build --platform linux/amd64 \
+  --build-context project=. --build-arg RUNNER_RELEASE=0.1.0 \
+  --tag registry.example.org/ci/runner:0.1.0 --load ./runner
 ```
 
 Use a dedicated `trusted-cache` queue in a cluster restricted to trusted
@@ -420,7 +410,7 @@ accounts).
 
 1. Keep the primary runner at **Standard** (`2 cores / 8 GB`) or
    another size that leaves room for the sidecar.
-2. Under **Optional extra services (sidecars)**, click **+ Postgres (localhost:5432)** (or add `postgres` manually):
+2. Open **Advanced**, and under **Optional extra services (sidecars)**, click **+ Postgres (localhost:5432)** (or add `postgres` manually):
    - **Image:** `library/postgres:16-alpine` — use **Look up exact version** (or paste a verified Linux AMD64 `sha256:` image ID); templates never ship hardcoded placeholder digests
    - **CPU / memory share:** `1 core / 2048 MB` (total runner allocation: `3 cores / 10 GB`, well within `8 cores / 32 GB`; temporary disk is fixed at `10 GB` per service)
    - **Environment variables:** `POSTGRES_USER=ci`, `POSTGRES_PASSWORD=ci`, `POSTGRES_DB=ci_test` (encrypted at rest with `SECRETS_KEY` and never returned in plaintext after saving)

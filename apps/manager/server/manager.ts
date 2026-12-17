@@ -137,7 +137,6 @@ export interface ManagerParts {
         | "releaseChannel"
         | "managerRelease"
         | "releaseRegistryId"
-        | "runnerImageVariants"
         | "bunnyZones"
         | "parallelStarts"
         | "maxReplicasPerAppPerRegion"
@@ -994,9 +993,6 @@ export function createManager(parts: ManagerParts) {
       readPodCeiling,
       readPodPackingLimits,
       maxReplicasPerAppPerRegion,
-      ...(config.runnerImageVariants !== undefined
-        ? { runnerImageVariants: config.runnerImageVariants }
-        : {}),
       now,
       newId: () => crypto.randomUUID(),
     },
@@ -1034,9 +1030,6 @@ export function createManager(parts: ManagerParts) {
       readPodPackingLimits,
       writesEnabled: config.writesEnabled,
       verified: config.verified,
-      ...(config.runnerImageVariants !== undefined
-        ? { runnerImageVariants: config.runnerImageVariants }
-        : {}),
     },
     metrics: {
       store: parts.store,
@@ -1537,9 +1530,6 @@ export function createManager(parts: ManagerParts) {
       managerRelease: config.managerRelease ?? "dev",
       ...(config.releaseRegistryId !== undefined
         ? { releaseRegistryId: config.releaseRegistryId }
-        : {}),
-      ...(config.runnerImageVariants !== undefined
-        ? { runnerImageVariants: config.runnerImageVariants }
         : {}),
       now,
       ...(parts.upgradeSmoke !== undefined

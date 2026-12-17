@@ -67,6 +67,13 @@ log("listening", {
   writes: config.writesEnabled ? "on" : "off",
   status: "starting",
 });
+for (const variable of config.deprecatedVariables ?? []) {
+  log("deprecated-variable", {
+    level: "warn",
+    variable,
+    message: `${variable} is deprecated and ignored: every pool runs the shared runner image. Remove it; a later release drops it.`,
+  });
+}
 
 const assets = await loadAssets(config.assetsDirectory);
 const bootstrapAbort = new AbortController();

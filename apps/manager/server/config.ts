@@ -6,10 +6,6 @@ import {
   pilotGates,
   type PilotGate,
 } from "../../../packages/control/engine/engine.ts";
-import {
-  parseRunnerImageVariantMap,
-  type RunnerImageVariantMap,
-} from "../../../packages/control/store/runner-resources.ts";
 
 export interface ManagerConfig {
   publicUrl: string;
@@ -50,8 +46,8 @@ export interface ManagerConfig {
   managerRelease: string;
   /** BK_BUNNY_RELEASE_REGISTRY_ID: the Bunny registry that pulls the project's published images, if any. */
   releaseRegistryId?: string;
-  /** BK_BUNNY_VARIANT_IMAGES_JSON: optional per-variant runner image overrides. */
-  runnerImageVariants?: RunnerImageVariantMap;
+  /** Deprecated variables that are set but ignored. The manager warns once at startup for each. */
+  deprecatedVariables?: readonly string[];
   upgradeSmokePipeline?: string;
 }
 
@@ -267,14 +263,10 @@ export function readConfig(
   )
     invalid.push("BK_BUNNY_RELEASE_REGISTRY_ID");
 
-  const rawVariantImages =
-    environment.BK_BUNNY_VARIANT_IMAGES_JSON?.trim() || "";
-  let runnerImageVariants: RunnerImageVariantMap | undefined;
-  if (rawVariantImages !== "") {
-    const parsed = parseRunnerImageVariantMap(rawVariantImages);
-    if (!parsed) invalid.push("BK_BUNNY_VARIANT_IMAGES_JSON");
-    else if (Object.keys(parsed).length > 0) runnerImageVariants = parsed;
-  }
+  // Every pool runs the one shared runner image, so per-variant images are ignored.
+  const deprecatedVariables = environment.BK_BUNNY_VARIANT_IMAGES_JSON?.trim()
+    ? ["BK_BUNNY_VARIANT_IMAGES_JSON"]
+    : [];
 
   const rawPort = environment.PORT?.trim() || "3000";
   const port = Number(rawPort);
@@ -358,7 +350,7 @@ export function readConfig(
     releaseChannel: releaseChannel as "stable" | "prerelease",
     managerRelease: environment.BK_BUNNY_MANAGER_RELEASE?.trim() || "dev",
     ...(releaseRegistryId ? { releaseRegistryId } : {}),
-    ...(runnerImageVariants ? { runnerImageVariants } : {}),
+    ...(deprecatedVariables.length ? { deprecatedVariables } : {}),
     ...(upgradeSmokePipeline ? { upgradeSmokePipeline } : {}),
   };
 }

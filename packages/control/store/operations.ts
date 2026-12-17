@@ -10,7 +10,6 @@ import { issueRunnerCredential } from "./runner-credentials.ts";
 import type { LeaseIdentity, RoutingBackendId } from "./contracts";
 import {
   deriveSizeLabel,
-  isRunnerImageVariant,
   parseStoredRunnerResources,
   redactExtraContainers,
   redactRemoteBuilder,
@@ -19,9 +18,7 @@ import {
   type PoolRemoteBuilder,
   type PoolRunnerResources,
   type PoolVolume,
-  type RunnerImageVariantId,
   type StoredRunnerLimits,
-  type VariantPinOverrides,
 } from "./runner-resources.ts";
 import { fleetStopPredicate, queueAssignmentGuard } from "./policy.ts";
 import {
@@ -44,34 +41,6 @@ const occupying = occupyingStates.map((state) => `'${state}'`).join(", ");
 export const runnerCapacitySql =
   "coalesce(CAST(json_extract(resource_limits_json, '$.containersPerPod') AS INTEGER), 1) * coalesce(CAST(json_extract(resource_limits_json, '$.replicas') AS INTEGER), 1)";
 
-/**
- * SQL expression matching `resolvePoolReleasePin` in `runner-resources.ts`:
- * - `NULL` when `digestExpr` is `NULL`
- * - `digestExpr` for base / unset pools
- * - per-variant override digest or `tag:<override>` when pinned in `$variantPins`
- * - `'tag:' || versionExpr` when `$variantPins` marks the variant as `'bare'` (explicit image name)
- * - `'tag:' || versionExpr` (or `'-' || variantCol` when not already suffixed) otherwise.
- */
-export function effectivePoolPinSql(
-  variantCol: string,
-  versionExpr: string,
-  digestExpr: string,
-  param = "$variantPins",
-): string {
-  const override = `CASE WHEN ${param} IS NOT NULL THEN json_extract(${param}, '$.' || ${variantCol}) END`;
-  return `CASE
-  WHEN ${digestExpr} IS NULL THEN NULL
-  WHEN ${variantCol} IS NOT NULL AND ${variantCol} <> 'base' THEN CASE
-    WHEN (${override}) = 'bare' THEN 'tag:' || (${versionExpr})
-    WHEN (${override}) IS NOT NULL THEN (${override})
-    WHEN length(${versionExpr}) >= length(${variantCol}) + 1
-      AND substr(${versionExpr}, -length(${variantCol}) - 1) = '-' || ${variantCol}
-      THEN 'tag:' || (${versionExpr})
-    ELSE 'tag:' || (${versionExpr}) || '-' || ${variantCol}
-  END
-  ELSE ${digestExpr}
-END`;
-}
 const stoppedPool = `EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND ${fleetStopPredicate})`;
 const poweredOffPool =
   "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND power_off = 1)";
@@ -169,7 +138,6 @@ export interface EnginePool {
   namePattern: string;
   encryptedAgentToken: Uint8Array;
   desiredVersion: string;
-  imageVariant?: RunnerImageVariantId;
   powerOff: boolean;
   runnerResources?: PoolRunnerResources;
   extraContainers?: PoolExtraContainer[];
@@ -316,7 +284,7 @@ export async function loadEngineState(
               AND runner_id = CASE WHEN operations.kind = 'retire-runner' THEN json_extract(operations.target_json, '$.runnerId')
                 ELSE json_extract(operations.progress_json, '$.thenRetire') END
           ) AS operationRunnerAppMissing,
-          desired_version AS desiredVersion, image_variant AS imageVariant, image_namespace AS imageNamespace, image_name AS imageName,
+          desired_version AS desiredVersion, image_namespace AS imageNamespace, image_name AS imageName,
           image_digest AS imageDigest, power_off AS powerOff, runner_resources_json AS runnerResourcesJson,
           extra_containers_json AS extraContainersJson, volumes_json AS volumesJson,
           remote_builder_json AS remoteBuilderJson
@@ -370,9 +338,6 @@ export async function loadEngineState(
       encryptedAgentToken:
         pool.token === null ? new Uint8Array() : bytes(pool.token),
       desiredVersion: text(pool.desiredVersion),
-      ...(isRunnerImageVariant(pool.imageVariant)
-        ? { imageVariant: pool.imageVariant }
-        : {}),
       powerOff: pool.powerOff === 1,
       ...(typeof pool.runnerResourcesJson === "string"
         ? {
@@ -520,7 +485,6 @@ export interface OperationStep {
   resumeUpgrade?: {
     digest: string;
     deadline: number;
-    variantPins?: VariantPinOverrides;
   };
   progress: unknown;
   now: number;
@@ -655,7 +619,7 @@ export async function commitOperationStep(
         `EXISTS (
     SELECT 1 FROM operations AS original JOIN pools USING (pool_id)
     WHERE original.id = $id
-      AND (${effectivePoolPinSql("pools.image_variant", "pools.desired_version", "pools.image_digest")}) = $digest
+      AND pools.image_digest = $digest
       AND ((json_extract(original.progress_json, '$.pausedForShutdown') IS NOT 1
         AND json_extract(original.progress_json, '$.parkedForPinChange') IS NOT 1) OR NOT (${fleetStopPredicate}))
       AND pools.power_off = 0
@@ -669,9 +633,6 @@ export async function commitOperationStep(
         {
           $id: step.operationId,
           $digest: step.resumeUpgrade.digest,
-          $variantPins: step.resumeUpgrade.variantPins
-            ? JSON.stringify(step.resumeUpgrade.variantPins)
-            : null,
         },
       ),
     );
@@ -950,14 +911,12 @@ export async function leaseAndShutdownHold(
   lease: LeaseIdentity,
   poolId: string,
   rollbackDigest: string,
-  variantPins?: VariantPinOverrides,
 ): Promise<{ lease: boolean; hold: boolean; pinMatches: boolean }>;
 export async function leaseAndShutdownHold(
   store: BatchRunner,
   lease: LeaseIdentity,
   poolId: string,
   rollbackDigest?: string,
-  variantPins?: VariantPinOverrides,
 ) {
   const [rows] = await store.runBatch([
     {
@@ -966,13 +925,12 @@ export async function leaseAndShutdownHold(
         ${poweredOffPool} OR EXISTS (SELECT 1 FROM budget_state WHERE ((scope_kind = 'fleet' AND scope_id = '*') OR (scope_kind = 'pool' AND scope_id = $poolId))
           AND json_extract(hold_json, '$.mode') = 'shutdown') AS hold,
         EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId
-          AND (${effectivePoolPinSql("image_variant", "desired_version", "image_digest")}) = $digest) AS pinMatches`,
+          AND image_digest = $digest) AS pinMatches`,
       args: {
         $holder: lease.holderId,
         $fence: lease.fence,
         $poolId: poolId,
         $digest: rollbackDigest ?? null,
-        $variantPins: variantPins ? JSON.stringify(variantPins) : null,
       },
     },
   ]);
@@ -1047,7 +1005,6 @@ export interface NewPool {
   namePattern: string;
   encryptedAgentToken: Uint8Array | null;
   desiredVersion: string;
-  imageVariant?: RunnerImageVariantId | null;
   image: { namespace: string; name: string; digest: string };
   adminCeiling: number;
   runnerResources?: PoolRunnerResources;
@@ -1163,10 +1120,10 @@ export async function createPool(
         : noClaim,
       {
         sql: `INSERT INTO pools (pool_id, routing_backend, org_slug, cluster_id, queue_id, queue_key, region, registry_id,
-            name_pattern, encrypted_agent_token, desired_version, image_variant, image_namespace, image_name, image_digest,
+            name_pattern, encrypted_agent_token, desired_version, image_namespace, image_name, image_digest,
             runner_resources_json, extra_containers_json, volumes_json, remote_builder_json)
           VALUES ($poolId, $routing, $org, $cluster, $queueId, $queueKey, $region, $registry, $pattern, $token,
-            $version, $imageVariant, $namespace, $name, $digest, $runnerResources, $extraContainers, $volumes, $remoteBuilder)`,
+            $version, $namespace, $name, $digest, $runnerResources, $extraContainers, $volumes, $remoteBuilder)`,
         args: {
           ...args,
           $routing: pool.routingBackend ?? "buildkite",
@@ -1179,7 +1136,6 @@ export async function createPool(
           $pattern: pool.namePattern,
           $token: token,
           $version: pool.desiredVersion,
-          $imageVariant: pool.imageVariant ?? null,
           $namespace: pool.image.namespace,
           $name: pool.image.name,
           $digest: pool.image.digest,
@@ -1245,7 +1201,7 @@ export async function readPoolConfiguration(
   const [rows] = await store.runBatch([
     {
       sql: `SELECT revision, routing_backend AS routingBackend, cluster_id AS clusterId, queue_id AS queueId, queue_key AS queueKey,
-      name_pattern AS namePattern, region, image_variant AS imageVariant, runner_resources_json AS runnerResourcesJson,
+      name_pattern AS namePattern, region, runner_resources_json AS runnerResourcesJson,
       extra_containers_json AS extraContainersJson, volumes_json AS volumesJson,
       remote_builder_json AS remoteBuilderJson
       FROM pools WHERE pool_id = $poolId AND archived_at IS NULL`,
@@ -1256,7 +1212,6 @@ export async function readPoolConfiguration(
   if (!row) return null;
   const {
     revision,
-    imageVariant,
     runnerResourcesJson,
     extraContainersJson,
     volumesJson,
@@ -1270,7 +1225,6 @@ export async function readPoolConfiguration(
     clusterId: optionalText(configuration.clusterId),
     queueId: optionalText(configuration.queueId),
     queueKey: optionalText(configuration.queueKey),
-    ...(isRunnerImageVariant(imageVariant) ? { imageVariant } : {}),
     ...(typeof runnerResourcesJson === "string"
       ? { runnerResources: parseStoredRunnerResources(runnerResourcesJson) }
       : {}),
@@ -1341,7 +1295,6 @@ export async function setEmptyPoolConfiguration(
     queue?: { clusterId: string; queueId: string; queueKey: string };
     token?: Uint8Array;
     region?: string;
-    imageVariant?: RunnerImageVariantId | null;
     runnerResources?: PoolRunnerResources;
     extraContainers?: PoolExtraContainer[];
     volumes?: PoolVolume[];
@@ -1414,7 +1367,6 @@ export async function setEmptyPoolConfiguration(
           queue_key = CASE WHEN $routing = 'github' THEN NULL ELSE coalesce($queueKey, queue_key) END,
           encrypted_agent_token = CASE WHEN $routing = 'github' THEN NULL ELSE coalesce($token, encrypted_agent_token) END,
           region = coalesce($region, region),
-          image_variant = CASE WHEN $setImageVariant = 1 THEN $imageVariant ELSE image_variant END,
           runner_resources_json = coalesce($runnerResources, runner_resources_json),
           extra_containers_json = CASE WHEN $setExtraContainers = 1 THEN $extraContainers ELSE extra_containers_json END,
           volumes_json = CASE WHEN $setVolumes = 1 THEN $volumes ELSE volumes_json END,
@@ -1430,8 +1382,6 @@ export async function setEmptyPoolConfiguration(
           $queueKey: change.queue?.queueKey ?? null,
           $token: change.token ?? null,
           $region: change.region ?? null,
-          $setImageVariant: change.imageVariant !== undefined ? 1 : 0,
-          $imageVariant: change.imageVariant ?? null,
           $runnerResources: change.runnerResources
             ? JSON.stringify(change.runnerResources)
             : null,
@@ -1465,9 +1415,6 @@ export async function setEmptyPoolConfiguration(
             routingBackend: change.routingBackend,
             queue: change.queue,
             region: change.region,
-            ...(change.imageVariant !== undefined
-              ? { imageVariant: change.imageVariant }
-              : {}),
             runnerResources: change.runnerResources,
             extraContainers: redactExtraContainers(change.extraContainers),
             volumes: change.volumes,

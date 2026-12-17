@@ -71,7 +71,7 @@ docker buildx build --platform linux/amd64 --target github-actions-runner \
   --tag registry.example.org/ci/runner-gha:0.1.0-gha.1 \
   --load -f runner/Dockerfile .
 
-bash runner/smoke-variants.sh github-actions-runner
+bash runner/smoke-image.sh github-actions-runner
 ```
 
 The `github-actions-runner` image still contains the Buildkite agent binary and
@@ -79,10 +79,9 @@ can switch back to Buildkite mode by setting `RUNNER_MODE=buildkite`.
 
 ## Pullfrog on a managed GitHub pool
 
-Build the `pullfrog-runner` target in place of `github-actions-runner` above.
-It adds Node 24 with `npm` and `npx`, and the GitHub CLI (`gh`). It inherits
-Git, curl, jq, CA certificates, tar and gzip, and runs without `sudo`.
-Run `bash runner/smoke-variants.sh pullfrog-runner`, publish the image and
+Use the `github-actions-runner` image above. The shared image it builds on has
+the GitHub CLI (`gh`), Git, curl, jq, CA certificates, tar and gzip, installs
+Node 24 with `npm` and `npx` on first use, and runs without `sudo`. Publish the image and
 pin its Linux AMD64 digest in a [supervised pool](supervised-runner.md#managed-pools).
 
 Enable your repository in **Settings → GitHub App**. Under **Pool routing**,
@@ -266,4 +265,4 @@ Magic Containers scale-down or replacement):
 - **Trusted workloads:** As with Buildkite mode, Bunny Magic Containers provide
   no local Docker daemon and enforce a fixed 10 GiB per-container temporary disk
   limit. Review [Bunny runner limits](runner-limits.md) and
-  [toolchain runner variants](runner-variants.md) before sizing workloads.
+  the [shared runner image](runner-image.md) before sizing workloads.
