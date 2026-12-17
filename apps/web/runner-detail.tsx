@@ -13,12 +13,14 @@ import {
   LifecycleBadge,
   LocalTime,
   RestartDetail,
-  RunnerResourceReading,
+  LimitAttentionBadge,
   runnerResourceReadings,
   Stat,
 } from "./fleet-view.tsx";
 import {
   bytes,
+  cores,
+  runnerSizeLabel,
   count,
   displayAgent,
   downloadTextFile,
@@ -30,7 +32,22 @@ import {
 } from "./fleet-model.ts";
 import { fetchJson } from "./queries.ts";
 import type { RunningJobView } from "./jobs-model.ts";
-import { ActionButton, IconButton } from "./ui/icon-button.tsx";
+import {
+  ActionButton,
+  Button,
+  Checkbox,
+  EmptyState,
+  IconButton,
+  Input,
+  Label,
+  NativeSelect,
+  PageHeader,
+  PageShell,
+  StatCard,
+  StatCardGrid,
+  TechnicalDetails,
+} from "./ui/index.ts";
+import { dashboardHref } from "./dashboard-navigation.ts";
 import { MissingDash } from "./ui/info-tip.tsx";
 
 const logWindows = [
@@ -226,7 +243,7 @@ function RunnerLogs({
         }
       } catch {
         if (!controller.signal.aborted)
-          setMessage("Logs are unavailable right now.");
+          setMessage("Couldn’t load logs. Try refreshing.");
       } finally {
         if (inFlight.current === controller) {
           inFlight.current = null;
@@ -256,28 +273,27 @@ function RunnerLogs({
   }, [autoTail, readLogs]);
 
   return (
-    <section className="dialog-section">
-      <h3>Logs</h3>
+    <div className="grid gap-2">
       <form
-        className="log-controls"
+        className="flex flex-wrap items-center gap-2"
         onSubmit={(event) => {
           event.preventDefault();
           void readLogs("fresh", { search: search.trim(), windowId, limit });
         }}
       >
-        <label className="log-search">
+        <Label>
           Search
-          <input
+          <Input
             type="search"
             value={search}
             maxLength={256}
             placeholder="Filter log lines…"
             onChange={(event) => setSearch(event.target.value)}
           />
-        </label>
-        <label>
+        </Label>
+        <Label>
           Window
-          <select
+          <NativeSelect
             value={windowId}
             onChange={(event) => setWindowId(event.target.value as LogWindowId)}
           >
@@ -286,11 +302,11 @@ function RunnerLogs({
                 {label}
               </option>
             ))}
-          </select>
-        </label>
-        <label>
+          </NativeSelect>
+        </Label>
+        <Label>
           Lines
-          <select
+          <NativeSelect
             value={limit}
             onChange={(event) => setLimit(event.target.value as LogLimit)}
           >
@@ -299,14 +315,13 @@ function RunnerLogs({
                 {value}
               </option>
             ))}
-          </select>
-        </label>
-        <label className="field-check log-tail-toggle">
-          <input
-            type="checkbox"
+          </NativeSelect>
+        </Label>
+        <Label>
+          <Checkbox
             checked={autoTail}
-            onChange={(event) => {
-              const enabled = event.target.checked;
+            onCheckedChange={(checked) => {
+              const enabled = checked === true;
               if (enabled && !hasStartedLoadRef.current) {
                 void readLogs("fresh", {
                   search: search.trim(),
@@ -318,8 +333,8 @@ function RunnerLogs({
             }}
           />
           {runnerDetailLabels.liveLogsLabel}
-        </label>
-        <div className="dashboard-page-actions log-actions icon-group icon-group-card">
+        </Label>
+        <div className="flex flex-wrap gap-2">
           {logs === null ? (
             <ActionButton
               icon="logs"
@@ -341,32 +356,28 @@ function RunnerLogs({
             />
           )}
           {nextOffset !== null && (
-            <IconButton
-              icon="clock"
-              size="card"
-              label="Load older logs"
-              tooltip="Load older"
+            <Button
               disabled={loading}
               onClick={() => {
                 setAutoTail(false);
                 void readLogs("older");
               }}
-            />
+            >
+              Load older logs
+            </Button>
           )}
           {hasLines && logs && (
             <>
-              <IconButton
-                icon="copy"
-                size="card"
-                label="Copy logs"
-                tooltip="Copy logs"
+              <Button
                 onClick={() =>
                   void navigator.clipboard
                     ?.writeText(logs)
                     .then(() => setMessage("Copied logs."))
                     .catch(() => {})
                 }
-              />
+              >
+                Copy logs
+              </Button>
               <IconButton
                 icon="download"
                 size="card"
@@ -385,13 +396,13 @@ function RunnerLogs({
           )}
         </div>
       </form>
-      {message && (
-        <p className="muted" role="status">
-          {message}
-        </p>
+      {message && <EmptyState message={message} />}
+      {logs !== null && (
+        <pre className="max-h-96 overflow-auto text-[length:var(--text-xs)] break-words whitespace-pre-wrap">
+          {logs}
+        </pre>
       )}
-      {logs !== null && <pre className="logs">{logs}</pre>}
-    </section>
+    </div>
   );
 }
 
@@ -420,52 +431,128 @@ export function RunnerDetail({
   const { pool, runner, pod, container } = row;
   const lifecycle = resolveRowLifecycle(row);
   const agent = displayAgent(row);
-  const currentJob = liveJob
-    ? {
-        id: liveJob.id,
-        label: liveJob.label,
-        startedAt: liveJob.startedAt,
-        webUrl: liveJob.webUrl,
-      }
-    : (agent?.job ?? null);
+  const currentJob = liveJob ?? agent?.job;
   const { cpu, ram } = runnerResourceReadings(row);
   const enforcement = runnerLimitEnforcement(row);
 
   const staleJob = !liveJob && lifecycle.stale;
   const jobLabel = staleJob ? "Last known job" : "Current job";
-  const currentJobBanner = currentJob && (
-    <section className="runner-current-job" aria-label={jobLabel}>
-      <div className="runner-current-job-head">
-        <span className="pool-current-job-label">{jobLabel}</span>
-      </div>
-      <div className="runner-current-job-body">
-        <strong>
-          <JobLink job={currentJob} source={liveJob?.source} />
-        </strong>
-        {liveJob && (
-          <span className="muted">
-            {" "}
-            · {liveJob.pipelineName}
-            {liveJob.buildNumber ? ` #${liveJob.buildNumber}` : ""}
-            {liveJob.repository ? ` (${liveJob.repository})` : ""}
-          </span>
-        )}
-        {currentJob.startedAt !== null && (
-          <span className="muted">
-            {" "}
-            · Started <LocalTime value={currentJob.startedAt} />
-            {!staleJob &&
-              ` (${formatDuration(Math.max(0, Date.now() - currentJob.startedAt))})`}
-          </span>
-        )}
-      </div>
-    </section>
+  function resourceCard(
+    label: string,
+    metric: "cpu" | "ram",
+    reading: typeof cpu,
+  ) {
+    const kind = reading.podMaximum ? "Bunny maximum" : "Limit";
+    const format = metric === "cpu" ? cores : bytes;
+    return (
+      <StatCard
+        label={label}
+        value={format(reading.used)}
+        detail={kind + " " + reading.configured}
+        tone={
+          reading.ratio !== null && reading.ratio > 0.9
+            ? "attention"
+            : "default"
+        }
+        help={
+          reading.ratio === null
+            ? "Bunny hasn’t reported usage yet."
+            : formatUsage(reading.used, reading.limit, format)
+        }
+      />
+    );
+  }
+  return (
+    <PageShell
+      header={
+        <PageHeader
+          title={row.worker}
+          as="h2"
+          status={<LifecycleBadge lifecycle={lifecycle} />}
+          breadcrumbs={[
+            { label: "Runners", href: "#/runners" },
+            { label: "Details" },
+          ]}
+          actions={
+            <Button asChild size="sm">
+              <a href={dashboardHref({ section: "pools", poolId: pool.id })}>
+                {pool.name}
+              </a>
+            </Button>
+          }
+        />
+      }
+    >
+      {lifecycle.detail && <EmptyState message={lifecycle.detail} />}
+      <StatCardGrid>
+        <StatCard
+          label={jobLabel}
+          value={
+            currentJob ? (
+              <JobLink job={currentJob} source={liveJob?.source} />
+            ) : lifecycle.state === "Idle" && !lifecycle.stale ? (
+              "No current job"
+            ) : (
+              "—"
+            )
+          }
+          detail={
+            liveJob
+              ? liveJob.pipelineName +
+                (liveJob.buildNumber ? " #" + liveJob.buildNumber : "")
+              : currentJob?.startedAt && !staleJob
+                ? formatDuration(
+                    Math.max(0, Date.now() - currentJob.startedAt),
+                  ) + " elapsed"
+                : !currentJob && lifecycle.state !== "Idle"
+                  ? "No job reported"
+                  : undefined
+          }
+        />
+        {resourceCard("CPU", "cpu", cpu)}
+        {resourceCard("Memory", "ram", ram)}
+        <StatCard
+          label="Version"
+          value={runnerVersion(runner) || "—"}
+          detail={runnerVersion(runner) ? undefined : "No version recorded"}
+        />
+      </StatCardGrid>
+      {enforcement?.status === "not-enforced" && (
+        <EmptyState tone="unavailable" message={enforcement.detail} />
+      )}
+      <TechnicalDetails>
+        <RunnerDiagnostics row={row} liveJob={liveJob} />
+      </TechnicalDetails>
+      {viewLogs && pod.id !== "" && (
+        <TechnicalDetails label="Logs">
+          <RunnerLogs
+            runnerId={runner.id}
+            pod={pod.id}
+            container={container.name}
+          />
+        </TechnicalDetails>
+      )}
+    </PageShell>
   );
+}
 
+export function RunnerDiagnostics({
+  row,
+  liveJob,
+}: {
+  row: ContainerRow;
+  liveJob?: RunningJobView | undefined;
+}) {
+  const { pool, runner, pod, container } = row;
+  const lifecycle = resolveRowLifecycle(row);
+  const agent = displayAgent(row);
+  const { cpu, ram } = runnerResourceReadings(row);
+  const enforcement = runnerLimitEnforcement(row);
+  const job = liveJob ?? agent?.job;
   const technicalDetails = (
-    <details className="technical-details">
-      <summary>{runnerDetailLabels.technicalDetails}</summary>
+    <>
       <dl className="dialog-data">
+        <Stat label="Size">{runnerSizeLabel(row)}</Stat>
         <Stat label="Runner ID">{runner.id}</Stat>
         <Stat label="Pod ID">{pod.id || "Not assigned"}</Stat>
         <Stat label={runnerDetailLabels.runnerState}>
@@ -482,7 +569,7 @@ export function RunnerDetail({
         </Stat>
         <Stat label="Container ID">{container.id || "Not assigned"}</Stat>
       </dl>
-    </details>
+    </>
   );
 
   const sections = [
@@ -499,17 +586,14 @@ export function RunnerDetail({
             ] as SectionEntry,
           ]
         : []),
-      ...(!currentJob
+      ...(job
         ? [
-            [
-              "Current job",
-              lifecycle.state === "Idle" && !lifecycle.stale
-                ? "No current job"
-                : agent?.activity === "busy"
-                  ? "Job details unavailable"
-                  : "Job status unavailable",
-            ] as SectionEntry,
+            ["Job ID", job.id] as SectionEntry,
+            ["Started", <LocalTime value={job.startedAt} />] as SectionEntry,
           ]
+        : []),
+      ...(liveJob?.repository
+        ? [["Repository", liveJob.repository] as SectionEntry]
         : []),
       [
         "Paused",
@@ -524,12 +608,18 @@ export function RunnerDetail({
     section(runnerDetailLabels.resourcesHeading, [
       [
         runnerDetailLabels.cpuUsedLimit,
-        <RunnerResourceReading reading={cpu} metric="cpu" />,
+        <>
+          {formatUsage(cpu.used, cpu.limit, cores)}{" "}
+          <LimitAttentionBadge ratio={cpu.ratio} metric="cpu" />
+        </>,
       ],
       [runnerDetailLabels.cpuLimit, cpu.configured],
       [
         runnerDetailLabels.memoryUsedLimit,
-        <RunnerResourceReading reading={ram} metric="ram" />,
+        <>
+          {formatUsage(ram.used, ram.limit, bytes)}{" "}
+          <LimitAttentionBadge ratio={ram.ratio} metric="ram" />
+        </>,
       ],
       [runnerDetailLabels.memoryLimit, ram.configured],
       ...(enforcement
@@ -537,7 +627,11 @@ export function RunnerDetail({
             [
               "Limit enforcement",
               <Badge
-                label={enforcement.label}
+                label={
+                  enforcement.status === "unverified"
+                    ? "Awaiting limit report"
+                    : enforcement.label
+                }
                 tone={enforcement.tone}
                 title={enforcement.title}
               />,
@@ -728,17 +822,5 @@ export function RunnerDetail({
         ]
       : []),
   ];
-  return (
-    <>
-      {currentJobBanner}
-      {sections}
-      {viewLogs && pod.id !== "" && (
-        <RunnerLogs
-          runnerId={runner.id}
-          pod={pod.id}
-          container={container.name}
-        />
-      )}
-    </>
-  );
+  return <>{sections}</>;
 }

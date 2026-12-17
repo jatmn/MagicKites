@@ -190,7 +190,6 @@ function createDashboardHarness(initialHash = "") {
     ["pool-create", false],
     ["refresh", true],
     ["details", false],
-    ["detail-heading", false],
     ["detail-content", false],
     ["settings", false],
     ["fleet-maintenance-dialog", false],
@@ -415,6 +414,64 @@ const healthyFleet: FleetResponse = {
   ],
   runnerActions: { writesEnabled: true, missingRetirementChecks: [] },
 };
+
+test("runner links select the correct pod and container and gate logs and actions", async () => {
+  const harness = createDashboardHarness("#/runners");
+  const pool = healthyFleet.pools[0];
+  const runner = pool?.runners?.[0];
+  const pod = runner?.pods[0];
+  const container = pod?.containers[0];
+  if (!pool || !runner || !pod || !container)
+    throw new Error("Missing runner fixture");
+  const packed = {
+    ...runner,
+    pods: [
+      pod,
+      {
+        ...pod,
+        id: "second",
+        cpuCores: 2,
+        containers: [
+          container,
+          { ...container, id: "sidecar", name: "database" },
+        ],
+      },
+    ],
+  };
+  harness.setFetch((url) => {
+    if (url === "/v1/session")
+      return Response.json({
+        ...adminSession,
+        capabilities: {
+          ...adminSession.capabilities,
+          pool: ["view-logs", "pause-agent"],
+        },
+      });
+    if (url === "/v1/fleet")
+      return Response.json({
+        ...healthyFleet,
+        pools: [{ ...pool, runners: [packed] }],
+      });
+    if (url === "/v1/alerts") return Response.json({ alerts: [] });
+    return new Response(null, { status: 404 });
+  });
+  const dashboard = startDashboard({
+    createContainerRoot: harness.createContainerRoot,
+  });
+  cleanup.push(() => dashboard.stop());
+  await waitFor(() => harness.html("runner-table").includes("database"));
+  expect(harness.html("runner-table")).toContain(
+    'href="#/runners/runner-1?pod=second&amp;container=database"',
+  );
+  harness.navigate("#/runners/runner-1?pod=second&container=database");
+  await waitFor(() => harness.html("detail-content").includes("2 cores"));
+  expect(harness.html("detail-content")).toContain(">Logs<");
+  expect(harness.html("detail-content")).not.toContain("Show recent logs");
+  expect(harness.html("runner-actions")).toContain(">Pause runner<");
+  harness.navigate("#/runners/runner-1?pod=gone&container=database");
+  expect(harness.html("detail-content")).toContain("Runner no longer listed");
+  expect(harness.html("runner-actions")).toBe("");
+});
 
 test("a capped pool links to its own runner limit alongside app, region and pod headroom", async () => {
   const harness = createDashboardHarness("#/pools/pool-a");
@@ -707,8 +764,11 @@ test("signed-in admin keeps navigation, identity, Settings, and Setup usable whi
       harness.html("totals").includes("Active runners"),
   );
   expect(harness.elements.get("command-strip")!.hidden).toBe(false);
-  expect(harness.elements.get("fleet")!.hidden).toBe(false);
-  expect(harness.html("runner-table")).toContain("ci-01");
+  expect(harness.elements.get("fleet")!.hidden).toBe(true);
+  expect(harness.html("runner-table")).toBe("");
+  expect(harness.html("totals").match(/data-slot="stat-card"/g)).toHaveLength(
+    4,
+  );
   expect(harness.elements.get("identity")!.hidden).toBe(false);
 
   // Navigating to #/runners shows the runner table with the Runners heading.
@@ -717,6 +777,22 @@ test("signed-in admin keeps navigation, identity, Settings, and Setup usable whi
     "Runners",
   );
   expect(harness.elements.get("fleet")?.hidden).toBe(false);
+  expect(harness.html("runner-table")).toContain("ci-01");
+
+  expect(harness.html("runner-table")).toContain('href="#/runners/runner-1"');
+  harness.navigate("#/runners/runner-1");
+  await waitFor(() =>
+    harness.html("detail-content").includes("Technical details"),
+  );
+  expect(harness.html("runner-table")).toBe("");
+  expect(harness.html("detail-content")).toContain("ci-01");
+  expect(harness.html("detail-content")).not.toContain("Runner ID");
+  expect(harness.html("detail-content")).not.toContain(">Logs<");
+  expect(harness.html("runner-actions")).toBe("");
+  harness.navigate("#/runners/gone");
+  expect(harness.html("detail-content")).toContain("Runner no longer listed");
+  harness.navigate("#/runners");
+  expect(harness.html("detail-content")).toBe("");
   expect(harness.html("runner-table")).toContain("ci-01");
 
   // Legacy #/history/:tab redirects to #/analytics/:tab cleanly.
@@ -1742,7 +1818,7 @@ test("clicking Refresh aborts an in-flight stalled Fleet request and restarts im
     .get("refresh")!
     .listeners.get("click") ?? [])
     listener(new Event("click"));
-  await waitFor(() => harness.html("runner-table").includes("ci-01"));
+  await waitFor(() => harness.html("totals").includes("Active runners"));
   expect(firstAborted).toBe(true);
   expect(fleetAttempts).toBe(2);
   expect(harness.elements.get("notice")!.textContent).toBe("");

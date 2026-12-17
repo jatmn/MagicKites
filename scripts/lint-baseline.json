@@ -259,7 +259,7 @@
     },
     "apps/web/dashboard-pages.tsx": {
       "jsx-a11y(prefer-tag-over-role)": 4,
-      "typescript(no-non-null-assertion)": 2,
+      "typescript(no-non-null-assertion)": 1,
       "unicorn(consistent-function-scoping)": 1,
       "unicorn(no-array-sort)": 1
     },
@@ -285,14 +285,12 @@
       "unicorn(no-useless-spread)": 1
     },
     "apps/web/fleet-view.tsx": {
-      "eslint(no-shadow)": 3,
-      "jsx-a11y(no-noninteractive-tabindex)": 1,
-      "jsx-a11y(prefer-tag-over-role)": 7,
+      "eslint(no-shadow)": 2,
+      "jsx-a11y(prefer-tag-over-role)": 4,
       "react-hooks(exhaustive-deps)": 1,
       "react(exhaustive-effect-dependencies)": 1,
-      "react(hooks)": 2,
       "typescript(no-non-null-assertion)": 1,
-      "unicorn(consistent-function-scoping)": 3,
+      "unicorn(consistent-function-scoping)": 1,
       "unicorn(no-array-sort)": 1
     },
     "apps/web/github-app.tsx": {
@@ -364,7 +362,7 @@
     "apps/web/main.tsx": {
       "eslint(no-shadow)": 9,
       "eslint(no-unsafe-finally)": 2,
-      "jsx-a11y(prefer-tag-over-role)": 4,
+      "jsx-a11y(prefer-tag-over-role)": 3,
       "unicorn(consistent-function-scoping)": 2
     },
     "apps/web/pool-configuration.tsx": {
@@ -448,8 +446,7 @@
       "typescript(no-non-null-assertion)": 4
     },
     "apps/web/runner-detail.tsx": {
-      "jsx-a11y(prefer-tag-over-role)": 1,
-      "react(jsx-key)": 8,
+      "react(jsx-key)": 7,
       "react(purity)": 1
     },
     "apps/web/runner-presets.ts": {
@@ -881,17 +878,15 @@
     }
   },
   "styles": {
-    "cssMaxLines": 3771,
+    "cssMaxLines": 3552,
     "duplicateDeclarationBlocks": {},
     "duplicateSelectors": {
-      ".first-pool": 2,
       ".settings-actions > [role=\"status\"]": 2
     },
     "allowedPagePrefixedSelectors": [
       ".activity-badges",
       ".activity-count",
       ".activity-filters",
-      ".activity-link",
       ".activity-table",
       ".activity-toolbar",
       ".alert-actions",
@@ -980,8 +975,6 @@
       ".dashboard-overview",
       ".dashboard-page-actions",
       ".dashboard-pool-directory",
-      ".fleet-attention",
-      ".fleet-period-picker",
       ".github-label-sets",
       ".history-chart",
       ".job-actions-cell",
@@ -1056,16 +1049,9 @@
       ".release-notes",
       ".release-pin",
       ".release-pool",
-      ".runner-current-job",
-      ".runner-current-job-body",
-      ".runner-current-job-head",
-      ".runner-current-job-idle",
-      ".runner-metric",
       ".runner-metric-value",
-      ".runner-size",
       ".runner-size-summary",
       ".runner-size-summary-head",
-      ".runner-table",
       ".savings-grid",
       ".savings-header",
       ".savings-rates",
@@ -1154,21 +1140,20 @@
         "raw-text-child": 26
       },
       "apps/web/dashboard-navigation.css": {
-        "hardcoded-font-size": 8
+        "hardcoded-font-size": 7
       },
       "apps/web/dashboard-pages.tsx": {
-        "missing-page-header": 1,
         "raw-control:button": 1,
         "raw-control:input": 1,
         "raw-control:select": 1,
-        "raw-paragraph": 12,
-        "raw-text-child": 4
+        "raw-paragraph": 9,
+        "raw-text-child": 3
       },
       "apps/web/dashboard-shell.tsx": {
-        "raw-control:dialog": 5,
+        "raw-control:dialog": 4,
         "raw-control:select": 1,
         "raw-paragraph": 2,
-        "raw-text-child": 6
+        "raw-text-child": 5
       },
       "apps/web/fleet-capacity.tsx": {
         "bare-placeholder": 1,
@@ -1183,12 +1168,9 @@
         "bare-placeholder": 3
       },
       "apps/web/fleet-view.tsx": {
-        "raw-control:button": 5,
-        "raw-control:input": 1,
-        "raw-control:select": 1,
-        "raw-control:table": 1,
-        "raw-paragraph": 12,
-        "raw-text-child": 23
+        "raw-control:button": 1,
+        "raw-paragraph": 9,
+        "raw-text-child": 18
       },
       "apps/web/github-app.tsx": {
         "missing-page-header": 1,
@@ -1234,7 +1216,7 @@
         "raw-paragraph": 4
       },
       "apps/web/main.tsx": {
-        "raw-paragraph": 10
+        "raw-paragraph": 8
       },
       "apps/web/pool-configuration.tsx": {
         "raw-control:input": 4,
@@ -1290,15 +1272,8 @@
         "raw-control:textarea": 1,
         "raw-paragraph": 3
       },
-      "apps/web/runner-actions.tsx": {
-        "raw-paragraph": 2,
-        "raw-text-child": 1
-      },
       "apps/web/runner-detail.tsx": {
-        "raw-control:input": 2,
-        "raw-control:select": 2,
-        "raw-paragraph": 1,
-        "raw-text-child": 6
+        "raw-text-child": 3
       },
       "apps/web/runner-packing-preview.tsx": {
         "raw-control:input": 1,
@@ -1319,7 +1294,7 @@
         "raw-text-child": 20
       },
       "apps/web/styles.css": {
-        "hardcoded-font-size": 108
+        "hardcoded-font-size": 100
       },
       "apps/web/ui/overflow-menu.tsx": {
         "inline-style": 2

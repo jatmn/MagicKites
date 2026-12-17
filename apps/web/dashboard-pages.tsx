@@ -1,6 +1,10 @@
 import { useMemo, useState, useSyncExternalStore } from "react";
 import type { AnalyticsSummary } from "../../packages/metrics/analytics.ts";
-import { countOpenAlerts, type AlertsPayload } from "./activity-model.ts";
+import {
+  countOpenAlerts,
+  openActionableAlerts,
+  type AlertsPayload,
+} from "./activity-model.ts";
 import { commandStripLabels } from "./analytics-labels.ts";
 import { fleetLabels, shellLabels, streamLabels } from "./dashboard-labels.ts";
 import { analyticsNumber, formatDurationSeconds } from "./analytics-model.ts";
@@ -12,6 +16,7 @@ import {
   type FleetPeriod,
 } from "./dashboard-navigation.ts";
 import {
+  describeProviderAuthIssue,
   bytes,
   cores,
   count,
@@ -41,6 +46,7 @@ import {
   type HealthSort,
 } from "./pool-health.tsx";
 import { queries } from "./queries.ts";
+import { AttentionList, EmptyState, PageHeader } from "./ui/index.ts";
 import { StatusBadge } from "./ui/badge.tsx";
 import { Card, CardTitle } from "./ui/card.tsx";
 import { ActionButton, IconButton } from "./ui/icon-button.tsx";
@@ -276,21 +282,18 @@ export function collectFleetAttentionItems(
 ): AttentionItem[] {
   const items: AttentionItem[] = [];
   if (alertData) {
-    const openAlerts = alertData.alerts
-      .filter((alert) => alert.status === "open" && alert.severity !== "info")
-      .sort(
-        (a, b) =>
-          (a.severity === "critical" ? 0 : 1) -
-            (b.severity === "critical" ? 0 : 1) ||
-          (b.lastSeenAt ?? 0) - (a.lastSeenAt ?? 0),
-      )
-      .slice(0, 4);
+    const openAlerts = openActionableAlerts(alertData).sort(
+      (a, b) =>
+        (a.severity === "critical" ? 0 : 1) -
+          (b.severity === "critical" ? 0 : 1) ||
+        (b.lastSeenAt ?? 0) - (a.lastSeenAt ?? 0),
+    );
     for (const alert of openAlerts) {
       items.push({
         id: `alert:${alert.key ?? alert.message}`,
         severity: alert.severity === "critical" ? "critical" : "attention",
         label: alert.message,
-        detail: alert.poolName ?? alert.poolId ?? "Alert",
+        detail: alert.poolName ?? "Alert",
         href: alert.link ?? dashboardHref({ section: "activity" }),
       });
     }
@@ -323,7 +326,20 @@ export function collectFleetAttentionItems(
           detail: pool.region,
           href,
         });
-      } else if (pool.control?.policyNotice) {
+      }
+      if (pool.providerAuthErrors?.length || pool.agentsReadable === false) {
+        const reason =
+          pool.providerAuthErrors?.map(describeProviderAuthIssue).join(", ") ||
+          "couldn’t read agent status";
+        items.push({
+          id: `pool-provider:${pool.id}`,
+          severity: "attention",
+          label: `${pool.name}: ${reason}`,
+          detail: pool.region,
+          href,
+        });
+      }
+      if (pool.control?.policyNotice) {
         items.push({
           id: `pool-policy:${pool.id}`,
           severity: "attention",
@@ -331,7 +347,8 @@ export function collectFleetAttentionItems(
           detail: pool.region,
           href,
         });
-      } else if (pool.capped) {
+      }
+      if (pool.capped) {
         items.push({
           id: `pool-capped:${pool.id}`,
           severity: "attention",
@@ -356,8 +373,8 @@ export function collectFleetAttentionItems(
         id: "shutting-down",
         severity: "attention",
         label: `${n} ${n === 1 ? "runner is" : "runners are"} shutting down`,
-        detail: "Fleet",
-        href: dashboardHref({ section: "fleet" }),
+        detail: "Runners",
+        href: dashboardHref({ section: "runners" }),
       });
     }
   }
@@ -623,113 +640,42 @@ export function CommandStrip({ data }: { data: FleetResponse }) {
 export function FleetAttention({
   data,
   canCreate,
-  canSeeUsage = false,
 }: {
   data: FleetResponse;
   canCreate: boolean;
-  canSeeUsage?: boolean;
 }) {
-  const state = useSyncExternalStore(
-    subscribeToAlerts,
-    getAlertState,
-    getAlertState,
-  );
-  const alertData = state?.data;
-  const { open, critical } = countOpenAlerts(alertData);
-  const alertSummary = alertData
-    ? `${open} open ${open === 1 ? "alert" : "alerts"}${critical ? ` · ${critical} critical` : ""}${state?.status === "error" ? " when last checked" : ""}`
-    : state?.status === "error"
-      ? "Open alerts are unavailable"
-      : "Checking open alerts…";
-  const unavailable = data.totals.totalPools - data.totals.observedPools;
-  const overLimitPools = data.pools.filter((pool) =>
-    Boolean(pool.podLimitsExceeded?.length),
-  );
-
-  const alertTone =
-    critical || overLimitPools.length > 0
-      ? "critical"
-      : state?.status === "error" || open > 0
-        ? "attention"
-        : alertData
-          ? "good"
-          : undefined;
+  const state = useAlertsSnapshot();
+  const items = collectFleetAttentionItems(data, state?.data);
+  if (state?.status === "error")
+    items.unshift({
+      id: "alerts-error",
+      severity: "attention",
+      label: "Couldn’t refresh alerts. Check Activity.",
+      href: "#/activity",
+    });
   return (
-    <Card className="fleet-attention" aria-label="Fleet health">
-      <div className="attention-summary">
-        <a href={dashboardHref({ section: "activity" })}>
-          <Badge tone={alertTone} label={alertSummary} />
-        </a>
-        <span className="activity-link">
-          <a href="#/activity">View activity →</a>
-          {canSeeUsage && (
-            <>
-              {" "}
-              · <a href="#/savings">Cost savings →</a>
-            </>
-          )}
-        </span>
-        {unavailable > 0 && (
-          <Badge
-            tone="attention"
-            label={`${unavailable} ${unavailable === 1 ? "pool" : "pools"} couldn't be checked`}
-          />
-        )}
-        {data.runnerActions?.writesEnabled === false && (
-          <Badge
-            tone="attention"
-            label={shellLabels.writesOff}
-            title={shellLabels.writesOffTooltip}
-          />
-        )}
-        {overLimitPools.length > 0 && (
-          <div className="notice policy-notice" data-tone="error" role="alert">
-            <p>
-              <strong>
-                {overLimitPools.length === 1
-                  ? `Pool ${overLimitPools[0]!.name} is above Bunny's maximum.`
-                  : `${overLimitPools.length} pools are above Bunny's maximum.`}
-              </strong>{" "}
-              New runners are blocked until {fleetLabels.runnerSetup} is
-              updated.
-            </p>
-            <div className="flex flex-wrap gap-2">
-              {overLimitPools.map((pool) => (
-                <ActionButton
-                  key={pool.id}
-                  icon="settings"
-                  variant="outline"
-                  href={dashboardHref({ section: "pools", poolId: pool.id })}
-                >
-                  Open {pool.name} settings
-                </ActionButton>
-              ))}
-            </div>
-          </div>
-        )}
-        {!data.pools.length && (
-          <div className="first-pool">
-            <CardTitle>
-              {canCreate ? "Create your first pool" : "No pools available"}
-            </CardTitle>
-            {canCreate ? (
-              <>
-                <p>Connect a Buildkite queue to your Bunny runner image.</p>
-                <ActionButton
-                  icon="plus"
-                  variant="default"
-                  href={dashboardHref({ section: "setup" })}
-                >
+    <>
+      {!data.pools.length && (
+        <>
+          <PageHeader title="Fleet" as="h2" />
+          <EmptyState
+            message={
+              canCreate
+                ? "Create your first pool"
+                : "Ask an installation admin for pool access."
+            }
+            action={
+              canCreate ? (
+                <ActionButton icon="plus" href="#/pools/new">
                   New pool
                 </ActionButton>
-              </>
-            ) : (
-              <p>Ask an installation admin for pool access.</p>
-            )}
-          </div>
-        )}
-      </div>
-    </Card>
+              ) : undefined
+            }
+          />
+        </>
+      )}
+      <AttentionList items={items} />
+    </>
   );
 }
 
@@ -1258,7 +1204,7 @@ export function DashboardPageSlots() {
           <section
             id="totals"
             aria-label="Fleet totals"
-            className="totals"
+            className="grid min-w-0 gap-4"
           ></section>
         </div>
         <div id="dashboard-page-intro" hidden />

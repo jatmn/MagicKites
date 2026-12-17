@@ -803,7 +803,6 @@ test("rendered dashboard components and CSV exports contain zero banned jargon (
           rows,
           pools: sampleFleet.pools,
           completeCoverage: false,
-          open: () => {},
           state: initialRunnerTableState,
           onChange: () => {},
         }),

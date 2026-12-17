@@ -641,11 +641,7 @@ function renderAllDashboardViews(): Array<[string, string]> {
     [
       "FleetAttention",
       renderToStaticMarkup(
-        <FleetAttention
-          data={{ ...sampleFleet, pools: [] }}
-          canCreate
-          canSeeUsage
-        />,
+        <FleetAttention data={{ ...sampleFleet, pools: [] }} canCreate />,
       ),
     ],
     [
@@ -685,7 +681,6 @@ function renderAllDashboardViews(): Array<[string, string]> {
           rows={rows}
           pools={[samplePool]}
           completeCoverage
-          open={() => {}}
           state={initialRunnerTableState}
           onChange={() => {}}
         />,
@@ -698,7 +693,6 @@ function renderAllDashboardViews(): Array<[string, string]> {
           rows={rows}
           pools={[samplePool]}
           completeCoverage
-          open={() => {}}
           state={{
             ...initialRunnerTableState,
             filter: { ...initialRunnerTableState.filter, worker: "no-match" },
@@ -1156,24 +1150,20 @@ test("icon buttons enforce unified 24x24 icon set, context sizes (row/card/toolb
     /\.overflow-menu-popover\s*\{[^}]*position:\s*fixed/,
   );
 
-  // RunnerTable renders ONE inspect button and ONE external job link per row (no duplicate controls)
+  // RunnerTable renders ONE runner link and ONE external job link per row (no duplicate controls)
   const rows = containerRows([samplePool]);
   const runnerTableHtml = renderToStaticMarkup(
     <RunnerTable
       rows={rows}
       pools={[samplePool]}
       completeCoverage
-      open={() => {}}
       state={initialRunnerTableState}
       onChange={() => {}}
     />,
   );
   expect(
-    runnerTableHtml.match(/aria-label="Inspect runner ci-01"/g)?.length,
-  ).toBe(1);
-  expect(runnerTableHtml.match(/class="[^"]*\bworker-button\b/g)?.length).toBe(
-    1,
-  );
+    runnerTableHtml.match(/href="#\/runners\/[^"]+">ci-01<\/a>/g),
+  ).toHaveLength(1);
   expect(
     runnerTableHtml.match(
       /href="https:\/\/buildkite\.com\/acme\/app\/builds\/42#job-1"/g,

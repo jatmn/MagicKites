@@ -8,62 +8,16 @@
   padding: var(--panel-space);
 }
 
-.panel.fleet-attention {
-  background: transparent;
-}
-.first-pool {
-  flex-basis: 100%;
-  padding: 2rem 1rem;
-  text-align: center;
-}
-.first-pool p {
-  color: var(--muted);
-  margin: 0.5rem 0 1rem;
-}
 .directory-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 0.75rem;
   align-items: center;
 }
-.runner-table small a {
-  color: inherit;
-  text-underline-offset: 0.15rem;
-}
-.runner-table .table-wrap {
-  border-radius: 0 0 var(--radius) var(--radius);
-}
-.runner-table td {
-  vertical-align: middle;
-}
 #pools-heading + a {
   font-size: 0.9rem;
   font-weight: 600;
 }
-.attention-summary {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem 0.75rem;
-}
-
-.activity-link {
-  margin-inline-start: auto;
-  order: 1;
-  font-size: 0.82rem;
-  font-weight: 600;
-  text-decoration: none;
-}
-.first-pool {
-  order: 2;
-}
-.attention-summary > a {
-  border-radius: var(--radius);
-}
-.attention-summary > a:hover {
-  text-decoration-thickness: 0.12em;
-}
-
 .dashboard-pool-directory {
   list-style: none;
   padding: 0;

@@ -13,7 +13,7 @@ import { createRoot } from "react-dom/client";
 import { fetchResponse } from "./queries.ts";
 import { send, poolCapabilities, type EditorSession } from "./settings.ts";
 import type { IconName } from "./icons.tsx";
-import { IconButton } from "./ui/icon-button.tsx";
+import { ActionButton, EmptyState } from "./ui/index.ts";
 
 const actions = {
   "pause-agent": runnerActionLabels["pause-agent"],
@@ -45,8 +45,14 @@ interface ActionState {
   timer?: ReturnType<typeof setTimeout> | undefined;
 }
 
-export function createRunnerActions(panel: HTMLElement, onChanged: () => void) {
-  const root = createRoot(panel);
+export function createRunnerActions(
+  panel: HTMLElement,
+  onChanged: () => void,
+  makeRoot: (
+    element: HTMLElement,
+  ) => Pick<ReturnType<typeof createRoot>, "render"> = createRoot,
+) {
+  const root = makeRoot(panel);
   let show:
     | ((
         row: ContainerRow,
@@ -174,20 +180,20 @@ export function createRunnerActions(panel: HTMLElement, onChanged: () => void) {
       };
       root.render(
         <>
-          <h3>Runner actions</h3>
-          <p className="muted">{hint}</p>
-          <div className="settings-actions icon-group icon-group-card">
+          {hint && <EmptyState message={hint} />}
+          <div
+            className="flex flex-wrap gap-2"
+            role="group"
+            aria-label="Runner actions"
+          >
             {choices.map((action) => (
-              <IconButton
+              <ActionButton
                 key={action}
                 icon={actionIcons[action]}
-                size="card"
-                label={actions[action]}
-                tooltip={actions[action]}
-                tone={
+                variant={
                   action === "retire-runner" || action === "replace-runner"
-                    ? "danger"
-                    : "default"
+                    ? "destructive"
+                    : "outline"
                 }
                 disabled={!enabled(action)}
                 onClick={() => {
@@ -212,21 +218,17 @@ export function createRunnerActions(panel: HTMLElement, onChanged: () => void) {
                   };
                   void submit();
                 }}
-              />
+              >
+                {actions[action]}
+              </ActionButton>
             ))}
           </div>
           {state.pending && !state.submitting && (
-            <IconButton
-              icon="retry"
-              size="card"
-              label="Retry submission"
-              tooltip="Retry submission"
-              onClick={() => void submit()}
-            />
+            <ActionButton icon="retry" onClick={() => void submit()}>
+              Retry submission
+            </ActionButton>
           )}
-          <p role="status" className="notice">
-            {state.message}
-          </p>
+          {state.message && <EmptyState message={state.message} />}
         </>,
       );
     }

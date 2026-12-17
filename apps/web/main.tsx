@@ -1,11 +1,13 @@
 import { lazy, Suspense, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { EmptyState } from "./ui/empty-state.tsx";
 import { CapacityLimits } from "./limits.tsx";
 import { isInvite, startInvite } from "./invite.ts";
 import {
   FleetTotals,
   PoolsPanel,
   RunnerTable,
+  runnerHref,
   initialRunnerTableState,
   powerChangeMessage,
   type PoolPowerTarget,
@@ -258,8 +260,7 @@ export function startDashboard(options?: StartDashboardOptions) {
   let fleetData: FleetResponse | null = null;
   let fleetAccessGeneration = 0;
   const runnerTableStates = new Map<string | undefined, RunnerTableState>();
-  const detail = byId<HTMLDialogElement>("details");
-  const detailHeading = byId("detail-heading");
+  const detail = byId("details");
   const detailContent = makeRoot(byId("detail-content"));
 
   let completeCoverage = false;
@@ -388,10 +389,8 @@ export function startDashboard(options?: StartDashboardOptions) {
           renderPools();
           if (route.section === "pools" || route.section === "fleet")
             renderPage();
-          if (detail.open && detailKey) {
-            const row = ensureRows().find((c) => c.key === detailKey);
-            if (row) renderDetail(row);
-          }
+          if (route.section === "runners" && route.runnerId)
+            renderRunnerTable();
         }
       },
     });
@@ -429,10 +428,14 @@ export function startDashboard(options?: StartDashboardOptions) {
     ]);
     runnerDetailBundle = {
       RunnerDetail,
-      actions: createRunnerActions(byId("runner-actions"), () => {
-        void poll(true);
-        activity.refresh();
-      }),
+      actions: createRunnerActions(
+        byId("runner-actions"),
+        () => {
+          void poll(true);
+          activity.refresh();
+        },
+        makeRoot,
+      ),
     };
     return runnerDetailBundle;
   });
@@ -589,14 +592,27 @@ export function startDashboard(options?: StartDashboardOptions) {
   }
 
   function findLiveJobForRow(row: ContainerRow): RunningJobView | undefined {
-    if (!jobsData) return undefined;
+    if (
+      jobsUnavailable ||
+      !jobsData ||
+      !currentSession ||
+      !sameAccess(currentSession, jobsData.access)
+    )
+      return undefined;
     const agentId = row.agent?.id;
     const jobId = row.agent?.job?.id;
-    return jobsData.running.find(
-      (job) =>
-        (job.runnerId && job.runnerId === row.runner.id) ||
-        (agentId && job.agentId === agentId) ||
-        (jobId && job.id === jobId),
+    const running = jobsData.running.filter(
+      (job) => !job.poolId || job.poolId === row.pool.id,
+    );
+    if (jobId) return running.find((job) => job.id === jobId);
+    return (
+      running.find((job) => agentId && job.agentId === agentId) ??
+      (row.runner.pods.length <= 1
+        ? running.find(
+            (job) =>
+              job.runnerId === row.runner.id && (!agentId || !job.agentId),
+          )
+        : undefined)
     );
   }
 
@@ -924,10 +940,10 @@ export function startDashboard(options?: StartDashboardOptions) {
   function clearFleet() {
     maintenanceView?.clear();
     renderIdentity();
-    if (detail.open) detail.close();
+    detail.hidden = true;
     detailKey = null;
     runnerDetailBundle?.actions.clear();
-    detailHeading.textContent = "Runner details";
+
     if (detailMounted) {
       detailContent.render(null);
       detailMounted = false;
@@ -1278,6 +1294,8 @@ export function startDashboard(options?: StartDashboardOptions) {
         ? "Pool"
         : dashboardSections.find(({ id }) => id === section)?.label) ??
       "Fleet";
+    heading.className =
+      data && (section === "fleet" || section === "runners") ? "sr-only" : "";
     if (heading.textContent !== title) {
       heading.textContent = title;
       document.title = `${title} · MagicKites`;
@@ -1331,6 +1349,9 @@ export function startDashboard(options?: StartDashboardOptions) {
       (section === "jobs" ||
         section === "pools" ||
         section === "fleet" ||
+        (section === "runners" &&
+          route.section === "runners" &&
+          route.runnerId) ||
         section === "history") &&
       document.getElementById("jobs")
     ) {
@@ -1437,32 +1458,7 @@ export function startDashboard(options?: StartDashboardOptions) {
         </Suspense>
       );
     } else if (section === "fleet" && data) {
-      const fleetRows = ensureRows();
-      lead = (
-        <>
-          <FleetAttention
-            data={data}
-            canCreate={canCreate}
-            canSeeUsage={canSeeUsage}
-          />
-          {data.pools.length > 0 && fleetRows.length === 0 && (
-            <PoolDirectory
-              pools={data.pools}
-              canViewSettings={canViewSettings}
-              title="Pools (scaled to zero)"
-              queueSummaries={poolQueueSummaries()}
-              period={fleetPeriod}
-              onPeriodChange={changeFleetPeriod}
-              power={powerControls}
-              settings={
-                canViewPolicy && session
-                  ? (target) => openSettingsDialog(target, session, "fleet")
-                  : undefined
-              }
-            />
-          )}
-        </>
-      );
+      lead = <FleetAttention data={data} canCreate={canCreate} />;
     } else if (section === "pools" && data && !pool) {
       lead = poolId ? (
         <PoolUnavailable status={poolActionStatus.get(poolId) ?? ""} />
@@ -1587,12 +1583,42 @@ export function startDashboard(options?: StartDashboardOptions) {
   function renderRunnerTable() {
     const data = fleetData;
     const pool = visiblePool();
+    const target = route.section === "runners" ? route : undefined;
+    const id = target?.runnerId;
+    detail.hidden = !data || !id;
+    if (data && id) {
+      const matches = ensureRows().filter(
+        (row) =>
+          row.runner.id === id &&
+          (!target?.pod || target.pod === row.pod.id) &&
+          (!target?.container || target.container === row.container.name),
+      );
+      const row = matches.length === 1 ? matches[0] : undefined;
+      if (row) showRunner(row);
+      else {
+        detailKey = null;
+        runnerDetailBundle?.actions.clear();
+        detailMounted = true;
+        detailContent.render(
+          <EmptyState
+            message={
+              matches.length
+                ? "Choose a runner container."
+                : "Runner no longer listed"
+            }
+            actionLabel="View runners"
+            actionHref="#/runners"
+          />,
+        );
+      }
+    } else if (detailMounted) {
+      detailMounted = false;
+      detailKey = null;
+      runnerDetailBundle?.actions.clear();
+      detailContent.render(null);
+    }
     const showRunners =
-      data !== null &&
-      data.pools.length > 0 &&
-      (route.section === "fleet" ||
-        route.section === "runners" ||
-        pool !== undefined);
+      data !== null && ((target !== undefined && !id) || pool !== undefined);
     fleet.hidden = !showRunners;
     if (!showRunners) {
       if (tableMounted) {
@@ -1615,7 +1641,6 @@ export function startDashboard(options?: StartDashboardOptions) {
             : currentRows
         }
         completeCoverage={pool ? pool.status === "observed" : completeCoverage}
-        open={openRunner}
         state={runnerTableStates.get(poolId) ?? initialRunnerTableState}
         onChange={(state) => {
           if (generation !== fleetAccessGeneration) return;
@@ -1752,22 +1777,23 @@ export function startDashboard(options?: StartDashboardOptions) {
   }
 
   function openRunner(row: ContainerRow) {
-    const latest =
-      ensureRows().find((container) => container.key === row.key) ?? row;
+    window.location.hash = runnerHref(row);
+  }
+
+  function showRunner(latest: ContainerRow) {
     detailKey = latest.key;
-    detailHeading.textContent = latest.worker;
     if (runnerDetailBundle) {
       renderDetail(latest);
     } else {
       detailMounted = true;
-      detailContent.render(<p role="status">Loading runner details…</p>);
-      const key = row.key;
+      detailContent.render(<EmptyState message="Loading runner details…" />);
+      const key = latest.key;
       const generation = fleetAccessGeneration;
       void loadRunnerDetail()
         .then(() => {
           if (
             generation !== fleetAccessGeneration ||
-            !detail.open ||
+            detail.hidden ||
             detailKey !== key
           )
             return;
@@ -1779,38 +1805,28 @@ export function startDashboard(options?: StartDashboardOptions) {
         .catch(() => {
           if (
             generation === fleetAccessGeneration &&
-            detail.open &&
+            !detail.hidden &&
             detailKey === key
           ) {
             detailMounted = true;
             detailContent.render(
-              <p role="alert">
-                Could not load runner details. Close and try again.
-              </p>,
+              <EmptyState
+                tone="error"
+                message="Couldn’t load runner details. Try again."
+                actionHref="#/runners"
+                actionLabel="View runners"
+              />,
             );
           }
         });
     }
-    detail.showModal();
-  }
-
-  function restoreRowFocus(key: string) {
-    const row = [
-      ...document.querySelectorAll<HTMLTableRowElement>(
-        "#containers tr[data-row-key]",
-      ),
-    ].find((element) => element.dataset.rowKey === key);
-    const control = row?.querySelector<HTMLElement>(".worker-button");
-    if (control) control.focus({ preventScroll: true });
-    else
-      document.getElementById("worker-search")?.focus({ preventScroll: true });
   }
 
   function renderDetail(row: ContainerRow) {
     if (!runnerDetailBundle) return;
     const { RunnerDetail, actions } = runnerDetailBundle;
     actions.update(row, currentSession, runnerActionGates);
-    detailHeading.textContent = row.worker;
+
     detailMounted = true;
     detailContent.render(
       <RunnerDetail
@@ -1858,19 +1874,6 @@ export function startDashboard(options?: StartDashboardOptions) {
       notifyPowerListeners();
     } else {
       notifyPowerListeners();
-    }
-
-    if (detail.open && detailKey) {
-      const row = ensureRows().find((container) => container.key === detailKey);
-      if (row) renderDetail(row);
-      else {
-        detail.close();
-        if (detailMounted) {
-          detailContent.render(null);
-          detailMounted = false;
-        }
-        detailHeading.textContent = "Runner details";
-      }
     }
   }
 
@@ -2208,16 +2211,6 @@ export function startDashboard(options?: StartDashboardOptions) {
       });
   });
 
-  detail.addEventListener("close", () => {
-    if (detail.open) return;
-    if (detailMounted) {
-      detailContent.render(null);
-      detailMounted = false;
-    }
-    runnerDetailBundle?.actions.clear();
-    if (!fleet.hidden && detailKey) restoreRowFocus(detailKey);
-    detailKey = null;
-  });
   const onHashChange = () => {
     // Following an invite in this tab can be a fragment-only navigation.
     if (isInvite(window.location.hash)) return window.location.reload();
@@ -2228,10 +2221,6 @@ export function startDashboard(options?: StartDashboardOptions) {
     route = parseDashboardRoute(canonicalizeLocationHash());
     if (route.section === "fleet" || route.section === "pools") {
       fleetPeriod = route.period ?? "24h";
-    }
-    if (detail.open) {
-      detailKey = null;
-      detail.close();
     }
     const intraUsageTab =
       previousSection === "usage" && route.section === "usage";
