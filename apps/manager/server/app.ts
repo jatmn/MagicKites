@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { brotliCompressSync, constants as zlibConstants } from "node:zlib";
@@ -17,6 +18,7 @@ export interface ManagerAppOptions {
   publicUrl: string;
   extraHosts?: readonly string[];
   runnerHttpsProxyIps?: readonly string[];
+  runnerHttpsProxySecret?: string;
   runnerFailure?(status: number): void;
   /** GitHub sign-in, logout and `GET /v1/session`. */
   auth(request: Request, peer: string): Promise<Response>;
@@ -422,6 +424,20 @@ export async function bootstrapWithBackoff<T>(
  */
 export function createManagerApp(options: ManagerAppOptions) {
   const resolve = domainRouter(options.publicUrl, options.extraHosts);
+  const proxySecret = options.runnerHttpsProxySecret
+    ? Buffer.from(options.runnerHttpsProxySecret)
+    : null;
+
+  function trustedProxy(request: Request, peer: string): boolean {
+    if (options.runnerHttpsProxyIps?.includes(peer)) return true;
+    const header = request.headers.get("X-MagicKites-Proxy-Secret");
+    if (!proxySecret || !header) return false;
+    const supplied = Buffer.from(header);
+    return (
+      supplied.length === proxySecret.length &&
+      timingSafeEqual(supplied, proxySecret)
+    );
+  }
 
   async function route(
     request: Request,
@@ -433,12 +449,13 @@ export function createManagerApp(options: ManagerAppOptions) {
       // Check transport before canonicalization. Only an explicitly configured TLS terminator
       // may assert the original scheme on the private HTTP hop.
       const proxiedHttps =
-        options.runnerHttpsProxyIps?.includes(peer) &&
-        request.headers.get("X-Forwarded-Proto") === "https";
+        request.headers.get("X-Forwarded-Proto") === "https" &&
+        trustedProxy(request, peer);
       if (new URL(request.url).protocol !== "https:" && !proxiedHttps)
         return { response: json(400, "https-required"), cacheable: false };
     }
     const canonical = new Request(url, request);
+    canonical.headers.delete("X-MagicKites-Proxy-Secret");
     // The browser's Origin remains intact for CSRF checks.
     canonical.headers.set("Host", url.host);
     const path = url.pathname;

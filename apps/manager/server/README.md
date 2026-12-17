@@ -360,8 +360,7 @@ per credential digest. Each connecting address can have up to 60 failed
 or pending checks for unfamiliar credentials in a minute. Successful checks
 release their slots. Established runners behind that proxy can still renew.
 The manager rechecks their current scopes, expiry and revocation every time.
-For an HTTP origin behind the CDN, configure
-[`RUNNER_HTTPS_PROXY_IPS`](../../../docs/managed-deployment.md#troubleshoot-runner-telemetry)
+For an HTTP origin, [configure a Pull Zone secret or trusted proxy IPs](../../../docs/managed-deployment.md#troubleshoot-runner-telemetry)
 before using GitHub or shared runners.
 
 `POST /v1/runner/claim` and `POST /v1/runner/report` use the same transport

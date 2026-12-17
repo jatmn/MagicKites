@@ -215,7 +215,11 @@ test("generates both digest-pinned templates from the tagged commit and verifies
     expect(environment.BUNNY_API_KEY.documentation).toContain(
       "/docs/bunny-api-key.md",
     );
-    for (const key of ["BUNNY_DNS_API_KEY", "BUNNY_PULLZONE_API_KEY"]) {
+    for (const key of [
+      "BUNNY_DNS_API_KEY",
+      "BUNNY_PULLZONE_API_KEY",
+      "RUNNER_HTTPS_PROXY_SECRET",
+    ]) {
       expect(environment[key]).toEqual({ required: false, secret: true });
       expect(runner.containers[0].environment[key]).toBeUndefined();
     }
@@ -284,6 +288,7 @@ test("generates both digest-pinned templates from the tagged commit and verifies
     delete environment.BUNNY_PULLZONE_ID;
     delete environment.PUBLIC_EXTRA_HOSTS;
     delete environment.RUNNER_HTTPS_PROXY_IPS;
+    delete environment.RUNNER_HTTPS_PROXY_SECRET;
     delete environment.BUNNY_CNAME_TARGET;
     const previous = JSON.stringify(manager);
     await writeFile(managerPath, previous);

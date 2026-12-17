@@ -154,6 +154,7 @@ async function fixture(
     identity?: { id: number; login: string } | undefined;
     extraHosts?: string[] | undefined;
     runnerHttpsProxyIps?: string[] | undefined;
+    runnerHttpsProxySecret?: string | undefined;
     bunnyCnameTarget?: string | undefined;
     writes?: boolean | undefined;
     verified?: PilotGate[] | undefined;
@@ -291,6 +292,9 @@ async function fixture(
         : {}),
       ...(options.runnerHttpsProxyIps !== undefined
         ? { runnerHttpsProxyIps: options.runnerHttpsProxyIps }
+        : {}),
+      ...(options.runnerHttpsProxySecret
+        ? { runnerHttpsProxySecret: options.runnerHttpsProxySecret }
         : {}),
       ...(options.bunnyCnameTarget !== undefined
         ? { bunnyCnameTarget: options.bunnyCnameTarget }
@@ -11434,6 +11438,8 @@ test("GitHub App settings discover selected repositories, isolate token permissi
   );
 });
 
+const proxySecret = Buffer.alloc(32, 42).toString("base64url");
+
 async function webhookFixture(
   fetch?: ManagerParts["githubFetch"],
   log?: ManagerParts["log"],
@@ -11446,7 +11452,8 @@ async function webhookFixture(
     log,
     githubOnly,
     writes: dispatch,
-    runnerHttpsProxyIps: dispatch ? ["203.0.113.1"] : [],
+    runnerHttpsProxyIps: dispatch && !githubOnly ? ["203.0.113.1"] : [],
+    runnerHttpsProxySecret: dispatch && githubOnly ? proxySecret : undefined,
     webhookSecret: githubOnly ? undefined : "buildkite-fixture",
     githubAppFetch: fetch,
     extraHosts: ["alias.example.test"],
@@ -11701,15 +11708,32 @@ test("a GitHub-only manager scales from zero and dispatches jobs for two reposit
     "X-MagicKites-Runner-Id": environment.MAGICKITES_RUNNER_ID!,
     "X-MagicKites-App-Id": "app-1",
   };
+  const untrusted = [
+    { Via: "BunnyCDN", "CDN-PullZoneId": "123" },
+    { "X-MagicKites-Proxy-Secret": Buffer.alloc(32, 43).toString("base64url") },
+    { "X-MagicKites-Proxy-Secret": proxySecret, "X-Forwarded-Proto": "http" },
+  ];
+  await Promise.all(
+    untrusted.map(async (extra) => {
+      const rejected = await f.send("/v1/runner/renew", {
+        method: "POST",
+        headers: { ...headers, ...extra },
+      });
+      expect(rejected.status).toBe(400);
+      expect(await rejected.json()).toEqual({ error: "https-required" });
+    }),
+  );
   const runner = (path: string, body = {}) =>
     f.send("/v1/runner/" + path, {
-      headers,
+      peer: path === "renew" ? "203.0.113.2" : "2001:db8::1",
+      headers: { ...headers, "X-MagicKites-Proxy-Secret": proxySecret },
       method: "POST",
       body: JSON.stringify(body),
     });
   const renewed = await runner("renew");
   expect(renewed.status).toBe(200);
   headers.Authorization = "Bearer " + (await renewed.text());
+  expect((await runner("telemetry", { pod: "pod-1" })).status).toBe(204);
   f.advance(10_000);
   await f.pump.pass();
   for (const id of [123, 124]) {

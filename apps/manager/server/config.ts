@@ -11,6 +11,7 @@ export interface ManagerConfig {
   publicUrl: string;
   extraHosts: readonly string[];
   runnerHttpsProxyIps?: readonly string[];
+  runnerHttpsProxySecret?: string;
   bunnyCnameTarget?: string;
   port: number;
   githubClientId: string;
@@ -183,6 +184,8 @@ export function readConfig(
     .filter(Boolean);
   if (runnerHttpsProxyIps.some((ip) => !isIP(ip)))
     invalid.push("RUNNER_HTTPS_PROXY_IPS");
+  const runnerHttpsProxySecret = value("RUNNER_HTTPS_PROXY_SECRET");
+  check("RUNNER_HTTPS_PROXY_SECRET", isKey);
   check("BUNNY_CNAME_TARGET", isHostname);
   check("GITHUB_CLIENT_ID", (id) => printable.test(id));
   check("GITHUB_CLIENT_SECRET", (secret) => printable.test(secret));
@@ -319,6 +322,7 @@ export function readConfig(
     publicUrl: new URL(value("PUBLIC_URL")).origin,
     extraHosts,
     ...(runnerHttpsProxyIps.length ? { runnerHttpsProxyIps } : {}),
+    ...(runnerHttpsProxySecret ? { runnerHttpsProxySecret } : {}),
     ...(bunnyCnameTarget ? { bunnyCnameTarget } : {}),
     port,
     githubClientId: value("GITHUB_CLIENT_ID"),

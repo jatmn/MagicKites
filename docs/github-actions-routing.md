@@ -85,7 +85,7 @@ Build and publish the [github-actions-runner image](github-actions-mode.md#githu
 and pin its Linux AMD64 digest in the GitHub or shared pool. Keep the base
 image selection so a toolchain override cannot remove the Actions listener.
 If TLS terminates upstream, configure the manager’s
-[trusted proxy addresses](managed-deployment.md#troubleshoot-runner-telemetry).
+[proxy authentication](managed-deployment.md#troubleshoot-runner-telemetry).
 The manager sets `RUNNER_MODE=supervised` so each container runs one agent
 at a time. The [manual runner mode](github-actions-mode.md#configuration)
 uses credentials supplied by hand.

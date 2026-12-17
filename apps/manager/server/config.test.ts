@@ -296,8 +296,16 @@ test("validates bare, distinct DNS names and an HTTPS origin before listening", 
   ]);
 });
 
-test("runner HTTPS proxy trust requires explicitly configured IPs", () => {
+test("runner HTTPS proxies require exact IPs or a valid origin secret", () => {
   expect(readConfig(environment).runnerHttpsProxyIps).toBeUndefined();
+  expect(readConfig(environment).runnerHttpsProxySecret).toBeUndefined();
+  expect(
+    readConfig({ ...environment, RUNNER_HTTPS_PROXY_SECRET: key(3) })
+      .runnerHttpsProxySecret,
+  ).toBe(key(3));
+  expect(failure({ RUNNER_HTTPS_PROXY_SECRET: "short" }).invalid).toEqual([
+    "RUNNER_HTTPS_PROXY_SECRET",
+  ]);
   expect(
     readConfig({ ...environment, RUNNER_HTTPS_PROXY_IPS: "203.0.113.1, ::1" })
       .runnerHttpsProxyIps,

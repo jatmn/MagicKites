@@ -114,6 +114,7 @@ export interface ManagerParts {
       ManagerConfig,
       | "webhookSecret"
       | "runnerHttpsProxyIps"
+      | "runnerHttpsProxySecret"
       | "extraHosts"
       | "bunnyCnameTarget"
     >
@@ -1416,6 +1417,9 @@ export function createManager(parts: ManagerParts) {
       : {}),
     ...(config.runnerHttpsProxyIps !== undefined
       ? { runnerHttpsProxyIps: config.runnerHttpsProxyIps }
+      : {}),
+    ...(config.runnerHttpsProxySecret
+      ? { runnerHttpsProxySecret: config.runnerHttpsProxySecret }
       : {}),
     runnerFailure: (status) => parts.log?.("runner-request-failed", { status }),
     publicUrl: config.publicUrl,

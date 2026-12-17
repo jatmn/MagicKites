@@ -18,6 +18,7 @@
       "environment": {
         "PUBLIC_URL": { "required": true, "secret": false },
         "RUNNER_HTTPS_PROXY_IPS": { "required": false, "secret": false },
+        "RUNNER_HTTPS_PROXY_SECRET": { "required": false, "secret": true },
         "PUBLIC_EXTRA_HOSTS": { "required": false, "secret": false },
         "BUNNY_CNAME_TARGET": { "required": false, "secret": false },
         "GITHUB_CLIENT_ID": { "required": true, "secret": false },
