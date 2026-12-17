@@ -18,6 +18,7 @@ import {
   UsageHistoryPanel,
   type HistoryReport,
 } from "./usage-history.tsx";
+import { Budgets } from "./budgets.tsx";
 import { RateCardForm, PriceSettings } from "./bunny-prices.tsx";
 import { bunnyDefaultRateCardFallback } from "./usage-model.ts";
 import type { ReactElement } from "react";
@@ -61,7 +62,7 @@ test("usage without prices says so once instead of filling cost cells with dashe
   );
   expect(html).not.toContain(">Total</th>");
   expect(html).not.toContain("—");
-  expect(html.match(/no Bunny prices cover this usage/g)).toHaveLength(1);
+  expect(html.match(/No Bunny prices cover this usage/g)).toHaveLength(1);
 });
 
 test("an unpriced pool beside a priced one gets one note in its row", () => {
@@ -77,13 +78,9 @@ test("an unpriced pool beside a priced one gets one note in its row", () => {
     />,
   );
   expect(html).toContain(">Total</th>");
-  expect(html).toContain(
-    '<td colSpan="4" class="table-note">No price set</td>',
-  );
-  expect(html).not.toContain("—");
-  expect(html).toContain(
-    "2 runner hours had no price set and aren&#x27;t priced.",
-  );
+  expect(html.match(/No price set/g)).toHaveLength(1);
+  expect(html.match(/—/g)).toHaveLength(1);
+  expect(html).toContain("2 runner hours without prices.");
 });
 
 test("runners without measurements aren't reported as missing prices", () => {
@@ -97,7 +94,7 @@ test("runners without measurements aren't reported as missing prices", () => {
       estimate={estimate([{ poolId: "pool-a", ...unmeasured }], unmeasured)}
     />,
   );
-  expect(html).toContain("these runners have no measurements to price yet");
+  expect(html).toContain("No runner measurements to price yet");
   expect(html).not.toContain("no Bunny prices");
 });
 
@@ -119,8 +116,8 @@ test("renders spend anomaly banner, budget runway overrun warning, daily spend b
       }}
     />,
   );
-  expect(anomalyHtml).toContain("Spend anomaly detected on 2026-11-08 UTC");
-  expect(anomalyHtml).toContain("2.4x");
+  expect(anomalyHtml).toContain("2026-11-08 UTC");
+  expect(anomalyHtml).toContain("2.4×");
   expect(anomalyHtml).toContain("$2.40");
   expect(anomalyHtml).toContain("+$1.40");
 
@@ -214,11 +211,9 @@ test("renders spend anomaly banner, budget runway overrun warning, daily spend b
   );
   expect(runwayHtml).toContain("$5.00/day");
   expect(runwayHtml).toContain("Over pace");
-  expect(runwayHtml).toContain("$150.00 / $100.00");
-  expect(runwayHtml).toContain(
-    "projected to reach $150.00 (+$50.00 over the $100.00 limit) by month end, running out in 10 days.",
-  );
-
+  expect(runwayHtml).toContain("$100.00");
+  expect(runwayHtml).toContain("Projected overrun $50.00");
+  expect(runwayHtml).toContain("10 days");
   // When burn rate is 0 but month-end projection exceeds limit, daysUntilExhaustion is null and must not format as 0 days.
   const zeroBurnOverrun: UsageResponse = {
     ...usageData,
@@ -234,11 +229,10 @@ test("renders spend anomaly banner, budget runway overrun warning, daily spend b
   const nullDaysHtml = renderToStaticMarkup(
     <BudgetRunwayStrip data={zeroBurnOverrun} budget={fleetBudget} />,
   );
-  expect(nullDaysHtml).toContain(
-    "projected to reach $150.00 (+$50.00 over the $100.00 limit) by month end.",
-  );
+  expect(nullDaysHtml).toContain("Projected overrun $50.00");
+  expect(nullDaysHtml).toContain("No daily spending");
   expect(nullDaysHtml).not.toContain("running out");
-  expect(nullDaysHtml).not.toContain("0 days");
+  expect(nullDaysHtml).not.toContain(">0 days<");
 
   const chartHtml = renderToStaticMarkup(
     <DailySpendChart
@@ -260,7 +254,7 @@ test("renders spend anomaly banner, budget runway overrun warning, daily spend b
   const regionsHtml = renderToStaticMarkup(
     <RegionalUsageTable regions={usageData.estimate.regions!} priced />,
   );
-  expect(regionsHtml).toContain("Cost and data sent out by region");
+  expect(regionsHtml).toContain("Costs by region");
   expect(regionsHtml).toContain("Europe and North America");
   expect(regionsHtml).toContain("Asia and Oceania");
   expect(regionsHtml).toContain("$0.03/GB");
@@ -416,53 +410,33 @@ test("UsageDetails splits monthly sections into tabs, prices immediately with Bu
   expect(tabsHtml).toContain('href="#/usage/history"');
   expect(tabsHtml).toContain('href="#/usage/by-pool"');
   expect(tabsHtml).toContain('href="#/usage/by-region"');
-  expect(tabsHtml).toContain('href="#/usage/budgets"');
+  expect(tabsHtml).not.toContain("budgets");
+  expect(tabsHtml.match(/role="tab"/g)).toHaveLength(4);
   expect(tabsHtml).not.toContain('href="#/usage/rates"');
   expect(tabsHtml).toContain(
-    'id="usage-tab-by-pool" role="tab" class="usage-tab" href="#/usage/by-pool" aria-selected="true"',
+    'id="usage-tab-by-pool" role="tab" class="ui-tab" href="#/usage/by-pool" aria-selected="true"',
   );
-
-  const panelHtml = (html: string, id: string) => {
-    const startTag = `<div role="tabpanel" id="usage-panel-${id}"`;
-    const idx = html.indexOf(startTag);
-    expect(idx).toBeGreaterThan(-1);
-    const nextIdx = html.indexOf('<div role="tabpanel"', idx + startTag.length);
-    return nextIdx === -1 ? html.slice(idx) : html.slice(idx, nextIdx);
-  };
-  const expectOnlyVisible = (html: string, active: string) => {
-    for (const id of ["overview", "by-pool", "by-region", "budgets"]) {
-      const fragment = panelHtml(html, id);
-      const openTag = fragment.slice(0, fragment.indexOf(">") + 1);
-      if (id === active) expect(openTag).not.toContain("hidden");
-      else expect(openTag).toContain("hidden");
-    }
-  };
 
   // Fresh install Overview: no unpriced banner; costs, forecast, burn rate, daily spend, and Bunny default label render immediately.
   const overviewDefault = renderToStaticMarkup(
     <UsageDetails
       data={defaultPricedData}
       budgets={budgets}
-      currentPeriodStart={start}
       pool=""
       tab="overview"
-      onSelectTab={() => {}}
-      editor={adminEditor}
-      dirty={() => {}}
-      notice={null}
     />,
   );
-  expectOnlyVisible(overviewDefault, "overview");
+  expect(overviewDefault).not.toContain("Monthly budgets");
   expect(overviewDefault).not.toContain("Usage isn’t priced yet.");
   expect(overviewDefault).not.toContain("Set up rates");
-  const overviewDefaultPanel = panelHtml(overviewDefault, "overview");
-  expect(overviewDefaultPanel).toContain("Estimated month to date");
-  expect(overviewDefaultPanel).toContain("$50.00");
-  expect(overviewDefaultPanel).toContain("Forecast");
-  expect(overviewDefaultPanel).toContain("$120.00");
-  expect(overviewDefaultPanel).toContain("Priced with Bunny standard prices");
-  expect(overviewDefaultPanel).toContain("Spending pace and budget");
-  expect(overviewDefaultPanel).toContain("Daily spending (UTC)");
+  expect(overviewDefault).toContain("Idle cost");
+  expect(overviewDefault).toContain("Estimated month to date");
+  expect(overviewDefault).toContain("$50.00");
+  expect(overviewDefault).toContain("Projected month");
+  expect(overviewDefault).toContain("$120.00");
+  expect(overviewDefault).toContain("Priced with Bunny standard prices");
+  expect(overviewDefault).toContain("Spending pace and budget");
+  expect(overviewDefault).toContain("Daily spending (UTC)");
 
   // The Prices editor moved out of Costs and still shows the default source and rates.
   expect(overviewDefault).not.toContain("Add custom prices");
@@ -517,16 +491,11 @@ test("UsageDetails splits monthly sections into tabs, prices immediately with Bu
     <UsageDetails
       data={customPricedData}
       budgets={budgets}
-      currentPeriodStart={start}
       pool=""
       tab="overview"
-      onSelectTab={() => {}}
-      editor={adminEditor}
-      dirty={() => {}}
-      notice={null}
     />,
   );
-  expect(panelHtml(overviewMixed, "overview")).toContain(
+  expect(overviewMixed).toContain(
     "Priced with Bunny standard &amp; custom prices",
   );
 
@@ -609,26 +578,6 @@ test("UsageDetails splits monthly sections into tabs, prices immediately with Bu
 test("background refresh does not clobber dirty budget dialogs", async () => {
   const start = Date.UTC(2026, 10, 1);
   const end = Date.UTC(2026, 11, 1);
-  const unpricedData: UsageResponse = {
-    period: { start, end, current: true },
-    estimate: {
-      through: start + 86_400_000,
-      totals: unpriced,
-      pools: [{ poolId: "pool-a", ...unpriced }],
-      regions: [],
-      days: [],
-      complete: true,
-      forecast: null,
-      forecastUnavailable: "unpriced",
-      source: "unverified",
-      measured: true,
-      lastCollectedAt: start + 86_400_000,
-    },
-    rateCards: [],
-    provider: { monthlyCost: null, apps: 0, observedAt: null, note: "" },
-    assumptions: [],
-  };
-
   let lastRendered: ReactElement | null = null;
   let nextRender: (() => void) | undefined;
   const rendered = () =>
@@ -640,9 +589,8 @@ test("background refresh does not clobber dirty budget dialogs", async () => {
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     fetchCount++;
     const url = String(input);
-    const body = url.startsWith("/v1/budgets")
-      ? { period: { start, end }, budgets: [] }
-      : unpricedData;
+    expect(url).toBe("/v1/budgets");
+    const body = { period: { start, end }, budgets: [] };
     return new Response(JSON.stringify(body), {
       status: 200,
       headers: { "content-type": "application/json" },
@@ -665,6 +613,7 @@ test("background refresh does not clobber dirty budget dialogs", async () => {
         unmount() {},
       }),
     });
+    view.setTab("budgets");
     view.setActive(true);
     view.show(
       {
@@ -678,12 +627,12 @@ test("background refresh does not clobber dirty budget dialogs", async () => {
     );
     await rendered();
     const initialFetches = fetchCount;
-    expect(initialFetches).toBeGreaterThanOrEqual(2);
+    expect(initialFetches).toBe(1);
 
     const findDetails = (
       node: unknown,
     ): {
-      props: { dirty?: () => void; editor: { discard: () => void } };
+      props: { editor: { open: () => void; discard: () => void } };
     } | null => {
       if (!node || typeof node !== "object") return null;
       const el = node as {
@@ -694,9 +643,9 @@ test("background refresh does not clobber dirty budget dialogs", async () => {
           editor?: { discard: () => void };
         };
       };
-      if (el.type === UsageDetails)
+      if (el.type === Budgets)
         return el as {
-          props: { dirty?: () => void; editor: { discard: () => void } };
+          props: { editor: { open: () => void; discard: () => void } };
         };
       const children = el.props?.children;
       if (Array.isArray(children)) {
@@ -712,15 +661,14 @@ test("background refresh does not clobber dirty budget dialogs", async () => {
 
     const details = findDetails(lastRendered);
     expect(details).not.toBeNull();
-    view.setTab("budgets");
-    details!.props.dirty?.();
+    details!.props.editor.open();
     view.invalidatePrices();
     view.refresh();
     expect(fetchCount).toBe(initialFetches);
     details?.props.editor.discard();
     expect(findDetails(lastRendered)).toBeNull();
     await rendered();
-    expect(fetchCount).toBe(initialFetches + 2);
+    expect(fetchCount).toBe(initialFetches + 1);
     expect(findDetails(lastRendered)).not.toBeNull();
 
     view.hide();
@@ -789,7 +737,7 @@ test("UsageTable supports Group by Pool/Size drill-down and CSV/JSON exports inc
   const byPoolHtml = renderToStaticMarkup(
     <UsageTable estimate={est} initialGroupBy="pool" />,
   );
-  expect(byPoolHtml).toContain("Group by:");
+  expect(byPoolHtml).toContain("Group costs by");
   expect(byPoolHtml).toContain("Jobs");
   expect(byPoolHtml).toContain("pool-a");
   expect(byPoolHtml).toContain("Slim · 1 core / 5 GB");
@@ -801,7 +749,7 @@ test("UsageTable supports Group by Pool/Size drill-down and CSV/JSON exports inc
   const bySizeHtml = renderToStaticMarkup(
     <UsageTable estimate={est} initialGroupBy="size" />,
   );
-  expect(bySizeHtml).toContain("Size / Pool");
+  expect(bySizeHtml).toContain("Size and pool");
   expect(bySizeHtml).toContain('aria-label="Costs by size"');
   expect(bySizeHtml).toContain("Slim · 1 core / 5 GB");
   expect(bySizeHtml).toContain("Standard · 2 cores / 8 GB");
@@ -888,7 +836,7 @@ test("history exports the monthly and pool rows, marks the peak and compares adj
   for (const text of [
     "2027-01",
     "12.25",
-    "42",
+    "Usage",
     "Peak 4",
     "2027-01-02 01:00",
     "+$2.00",

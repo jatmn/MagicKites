@@ -257,7 +257,7 @@ test("AlertsPanel renders Acknowledged and Resolved views with actor, timestamps
   );
   expect(ackHtml).toContain("The fleet budget has passed its warning level.");
   expect(ackHtml).toContain("Acknowledged by alice");
-  expect(ackHtml).toContain('href="#/usage/budgets"');
+  expect(ackHtml).toContain('href="#/costs/budgets"');
   expect(ackHtml).toContain("View budgets →");
   expect(ackHtml).toContain('data-tone="muted"');
   expect(ackHtml).toContain("Dismiss all");

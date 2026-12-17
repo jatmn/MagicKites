@@ -519,7 +519,7 @@ export function computeAlerts(input: {
         severity: "warning",
         poolId,
         ...poolInfo(poolId),
-        link: "#/usage/budgets",
+        link: "#/costs/budgets",
         eventFingerprint: `budget:${budget}`,
         message:
           budget === "budget-unavailable"
@@ -545,7 +545,7 @@ export function computeAlerts(input: {
       key: "budget-details-unavailable",
       kind: "budget-details-unavailable",
       severity: "warning",
-      link: "#/usage/budgets",
+      link: "#/costs/budgets",
       eventFingerprint: "budget-details-unavailable",
       message: "Budget details couldn't be loaded.",
     });
@@ -563,7 +563,7 @@ export function computeAlerts(input: {
         severity: "critical",
         ...(poolId !== undefined ? { poolId } : {}),
         ...poolInfo(poolId),
-        link: "#/usage/budgets",
+        link: "#/costs/budgets",
         eventFingerprint: `hold:${budget.holdGeneration}:${budget.hold.mode}:${budget.hold.latchedAtMs}`,
         message:
           budget.hold.mode === "shutdown"
@@ -579,7 +579,7 @@ export function computeAlerts(input: {
           severity: "warning",
           ...(poolId !== undefined ? { poolId } : {}),
           ...poolInfo(poolId),
-          link: "#/usage/budgets",
+          link: "#/costs/budgets",
           eventFingerprint: `warn:${budget.policy.revision}:${budget.usage?.periodStartMs ?? 0}`,
           message: `${name} has passed its warning level.`,
         });
@@ -594,7 +594,7 @@ export function computeAlerts(input: {
           severity: "warning",
           ...(poolId !== undefined ? { poolId } : {}),
           ...poolInfo(poolId),
-          link: "#/usage/budgets",
+          link: "#/costs/budgets",
           eventFingerprint: `stale:${standing.usageStatus}:${budget.usage?.coveredThroughMs ?? 0}`,
           message: `${name} has no current usage data, so no new runners start.`,
         });

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { AnalyticsDashboardResponse } from "../../packages/metrics/analytics.ts";
 import type { Pool } from "./fleet-model.ts";
@@ -8,44 +8,52 @@ import {
   activeRateCard,
   bunnyDefaultRateCardFallback,
   coveragePercent,
-  describeForecast,
   formatMicrodollars,
   parseDollars,
-  regionalEgress,
   type PoolJobInsightsView,
 } from "./usage-model.ts";
 import {
-  LOW_TRANSFER_THRESHOLD_GB,
+  spendReduction,
   buildPoolLeaderboard,
-  buildRegionalTransferComparison,
   costPerPass,
   evaluateRightSizing,
   evaluateScaleToZeroAction,
-  formatTransferGb,
   idleSpend,
   sizing,
   type PoolEfficiencyRow,
-  type RegionalTransferComparison,
 } from "./savings-model.ts";
-import { costsLabels, savingsLabels } from "./dashboard-labels.ts";
+import { savingsLabels } from "./dashboard-labels.ts";
 import { dashboardHref } from "./dashboard-navigation.ts";
-import { Badge } from "./fleet-view.tsx";
-import { Card, CardTitle } from "./ui/card.tsx";
-import { ActionButton, IconButton } from "./ui/icon-button.tsx";
-import { InfoTip } from "./ui/info-tip.tsx";
-
-const LazyRegionalTransferDonut = lazy(() =>
-  import("./analytics-chart.tsx")
-    .then(({ RegionalTransferDonut }) => ({ default: RegionalTransferDonut }))
-    .catch(() => ({
-      default: () => (
-        <p role="alert" className="muted">
-          Chart unavailable. Reload the page to retry.
-        </p>
-      ),
-    })),
-);
-const lowTransferThresholdLabel = formatTransferGb(LOW_TRANSFER_THRESHOLD_GB);
+import {
+  ActionButton,
+  Alert,
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  DataTable,
+  type DataTableColumn,
+  EmptyState,
+  FormField,
+  IconButton,
+  InfoTip,
+  Input,
+  NativeSelect,
+  PageHeader,
+  PageShell,
+  StatCard,
+  StatCardGrid,
+  StatusBadge,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+  TechnicalDetails,
+  UnavailableState,
+} from "./ui/index.ts";
 
 function useReport<T>(path: string, enabled = true) {
   return useQuery(
@@ -61,11 +69,12 @@ function useReport<T>(path: string, enabled = true) {
 }
 
 const money = (usd: number) => formatMicrodollars(Math.round(usd * 1_000_000));
+const price = (n: number | null) => (n === null ? "—" : money(n));
 const formatCores = (mcpu: number) =>
-  `${Number((mcpu / 1000).toFixed(2))} cores`;
+  `${Number((mcpu / 1000).toFixed(2))} ${mcpu === 1000 ? "core" : "cores"}`;
 const formatGb = (mib: number) => `${Number((mib / 1024).toFixed(2))} GB`;
 const bytesPerMiB = 1024 * 1024;
-const alignedHour = () => Math.floor(Date.now() / 3_600_000) * 3_600_000;
+const alignedDay = () => Math.floor(Date.now() / 86_400_000) * 86_400_000;
 
 export function planSavingsRefresh(
   currentTo: number,
@@ -105,16 +114,7 @@ export async function runScaleToZeroApply(
   }
 }
 
-export function PoolEfficiencyLeaderboard({
-  rows,
-  pools,
-  capabilities,
-  applyScaleToZero,
-  openSettings,
-  busyPoolId,
-  onApplyScaleToZero,
-  statusText,
-}: {
+interface LeaderboardProps {
   rows: readonly PoolEfficiencyRow[];
   pools: readonly Pool[];
   capabilities?: ((pool: Pool) => readonly string[]) | undefined;
@@ -122,228 +122,181 @@ export function PoolEfficiencyLeaderboard({
   openSettings?: ((pool: Pool) => void) | undefined;
   busyPoolId?: string | null | undefined;
   onApplyScaleToZero?: ((pool: Pool) => void) | undefined;
+  fraction?: number;
   statusText?: string | undefined;
-}) {
-  if (!rows.length) return null;
+}
+
+function leaderboardColumns({
+  pools,
+  capabilities,
+  applyScaleToZero,
+  openSettings,
+  busyPoolId,
+  onApplyScaleToZero,
+  fraction = 50,
+}: LeaderboardProps): DataTableColumn<PoolEfficiencyRow>[] {
   const poolMap = new Map(pools.map((p) => [p.id, p]));
+  return [
+    {
+      id: "pool",
+      header: "Pool",
+      cell: (r) => (
+        <a href={dashboardHref({ section: "pools", poolId: r.poolId })}>
+          {r.poolName}
+        </a>
+      ),
+    },
+    {
+      id: "status",
+      header: "Scaling",
+      cell: (r) => (
+        <StatusBadge
+          tone={
+            r.scalingSummary === "Invalid policy" ? "attention" : "inactive"
+          }
+        >
+          {r.scalingSummary}
+        </StatusBadge>
+      ),
+    },
+    {
+      id: "spent",
+      header: savingsLabels.spent7d,
+      align: "right",
+      cell: (r) => price(r.spendUsd),
+    },
+    {
+      id: "idle",
+      header: savingsLabels.idleCost,
+      align: "right",
+      cell: (r) => price(r.idleWasteUsd),
+    },
+    {
+      id: "potential",
+      header: "Opportunity",
+      align: "right",
+      cell: (r) =>
+        r.idleWasteUsd === null
+          ? "—"
+          : money((r.idleWasteUsd * fraction) / 100),
+    },
+    {
+      id: "details",
+      header: "Details",
+      cell: (r) => (
+        <TechnicalDetails
+          label="Efficiency"
+          keepMounted
+          items={[
+            { label: "Region", value: r.region },
+            {
+              label: "Measured idle cost as % of spend",
+              value: r.idlePercent === null ? "—" : r.idlePercent + "%",
+            },
+            { label: "Passed jobs", value: r.passedJobs ?? "—" },
+            { label: "Failed jobs", value: r.failedJobs ?? "—" },
+            { label: "Cost per job", value: price(r.costPerJobUsd) },
+            {
+              label: savingsLabels.costPerBuildMinute,
+              value: price(r.costPerBuildMinuteUsd),
+            },
+          ]}
+        />
+      ),
+    },
+    {
+      id: "action",
+      header: "Actions",
+      cell: (r) => {
+        const target = poolMap.get(r.poolId);
+        if (!target) return null;
+        const allowed = capabilities?.(target);
+        const action =
+          r.scaleToZeroAction ?? evaluateScaleToZeroAction(target, r);
+        const label =
+          busyPoolId === r.poolId
+            ? "Saving…"
+            : action.kind === "action"
+              ? action.label + " " + action.detail
+              : null;
+        return (
+          <div className="flex flex-wrap items-center gap-2">
+            {applyScaleToZero &&
+              onApplyScaleToZero &&
+              (!allowed || allowed.includes("edit-scaling-policy")) &&
+              (action.kind === "action" ? (
+                <ActionButton
+                  icon="apply"
+                  variant="outline"
+                  disabled={!!busyPoolId}
+                  aria-label={label + " for " + r.poolName}
+                  onClick={() => onApplyScaleToZero(target)}
+                >
+                  {label}
+                </ActionButton>
+              ) : (
+                <StatusBadge
+                  tone={
+                    action.reason === "maximum-zero" ? "attention" : "inactive"
+                  }
+                >
+                  {action.text}
+                </StatusBadge>
+              ))}
+            {openSettings && (!allowed || allowed.includes("view-policy")) && (
+              <ActionButton
+                icon="settings"
+                variant="outline"
+                aria-label={"Settings for " + r.poolName}
+                onClick={() => openSettings(target)}
+              >
+                Settings
+              </ActionButton>
+            )}
+          </div>
+        );
+      },
+    },
+  ];
+}
+
+export function PoolEfficiencyLeaderboard(props: LeaderboardProps) {
+  const { rows, statusText } = props;
   return (
-    <Card>
-      <div className="panel-section-heading">
-        <div>
-          <CardTitle>{savingsLabels.leaderboardTitle}</CardTitle>
-          <p className="muted">{savingsLabels.leaderboardSubtext}</p>
-        </div>
-      </div>
-      {statusText && (
-        <p className="muted" role="status">
-          {statusText}
-        </p>
-      )}
-      <div
-        className="table-wrap"
-        tabIndex={0}
-        role="region"
-        aria-label={savingsLabels.leaderboardTitle}
-      >
-        <table className="data-table">
-          <thead>
-            <tr>
-              <th scope="col">Pool</th>
-              <th scope="col">Scaling</th>
-              <th scope="col" className="numeric">
-                {savingsLabels.spent7d}
-              </th>
-              <th scope="col" className="numeric">
-                {savingsLabels.idleCost}
-              </th>
-              <th scope="col" className="numeric">
-                Jobs (pass / fail)
-              </th>
-              <th scope="col" className="numeric">
-                Cost / job
-              </th>
-              <th scope="col" className="numeric">
-                {savingsLabels.costPerBuildMinute}
-              </th>
-              {(applyScaleToZero || openSettings) && (
-                <th scope="col">Actions</th>
-              )}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => {
-              const target = poolMap.get(row.poolId);
-              const busy = busyPoolId === row.poolId;
-              const allowed = target && capabilities?.(target);
-              const action =
-                row.scaleToZeroAction ??
-                (target ? evaluateScaleToZeroAction(target, row) : undefined);
-              return (
-                <tr key={row.poolId}>
-                  <th scope="row">
-                    {row.poolName}
-                    <small>{row.region}</small>
-                  </th>
-                  <td>{row.scalingSummary}</td>
-                  <td className="numeric">
-                    {row.spendUsd !== null ? money(row.spendUsd) : "—"}
-                  </td>
-                  <td className="numeric">
-                    {row.idleWasteUsd !== null ? money(row.idleWasteUsd) : "—"}
-                    {row.idlePercent !== null && (
-                      <small>{row.idlePercent}% idle</small>
-                    )}
-                  </td>
-                  <td className="numeric">
-                    {row.passedJobs !== null || row.failedJobs !== null
-                      ? `${Math.round(row.passedJobs ?? 0)} / ${Math.round(row.failedJobs ?? 0)}`
-                      : "—"}
-                  </td>
-                  <td className="numeric">
-                    {row.costPerJobUsd !== null
-                      ? money(row.costPerJobUsd)
-                      : "—"}
-                  </td>
-                  <td className="numeric">
-                    {row.costPerBuildMinuteUsd !== null
-                      ? money(row.costPerBuildMinuteUsd)
-                      : "—"}
-                  </td>
-                  {(applyScaleToZero || openSettings) && (
-                    <td>
-                      {target && (
-                        <div className="row-actions icon-group icon-group-row items-center">
-                          {applyScaleToZero &&
-                            onApplyScaleToZero &&
-                            action &&
-                            (!allowed ||
-                              allowed.includes("edit-scaling-policy")) &&
-                            (action.kind === "action" ? (
-                              <span className="inline-flex flex-col items-end gap-0.5">
-                                <ActionButton
-                                  icon="apply"
-                                  variant="default"
-                                  disabled={busy}
-                                  aria-label={`Scale ${row.poolName} to zero when idle (${action.detail})`}
-                                  onClick={() => onApplyScaleToZero(target)}
-                                >
-                                  {busy ? "Saving…" : action.label}
-                                </ActionButton>
-                                <small className="muted">{action.detail}</small>
-                              </span>
-                            ) : (
-                              <span className="muted text-xs">
-                                {action.text}
-                              </span>
-                            ))}
-                          {openSettings &&
-                            (!allowed || allowed.includes("view-policy")) && (
-                              <IconButton
-                                icon="settings"
-                                size="row"
-                                label={`Settings for ${row.poolName}`}
-                                tooltip="Settings"
-                                onClick={() => openSettings(target)}
-                              />
-                            )}
-                        </div>
-                      )}
-                    </td>
-                  )}
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-    </Card>
+    <>
+      {statusText && <Alert>{statusText}</Alert>}
+      <DataTable
+        rows={rows}
+        rowKey={(r) => r.poolId}
+        caption="Savings by pool"
+        empty={{ message: "No pools with usage access." }}
+        unavailableNote={
+          rows.some((r) => r.idleWasteUsd === null || r.spendUsd === null)
+            ? { message: "Dashes indicate missing prices or usage readings." }
+            : undefined
+        }
+        columns={leaderboardColumns(props)}
+      />
+    </>
   );
 }
 
-export default function Savings({
-  pools,
-  capabilities,
-  openSettings,
-  openConfiguration,
-  applyScaleToZero,
-}: {
+interface SavingsProps {
   pools: readonly Pool[];
+  sizingPage?: boolean;
   capabilities?: ((pool: Pool) => readonly string[]) | undefined;
   openSettings?: ((pool: Pool) => void) | undefined;
   openConfiguration?: ((pool: Pool) => void) | undefined;
   applyScaleToZero?: ((pool: Pool) => Promise<string>) | undefined;
-}) {
-  const [selected, select] = useState<string | null>(null);
-  const [fraction, setFraction] = useState(50);
-  const [overhead, setOverhead] = useState("");
+}
+
+export default function Savings(props: SavingsProps) {
+  const { pools, sizingPage, applyScaleToZero } = props;
+  // Keep writes locked across scope and sizing changes. Projection inputs reset by scope.
   const [scaleBusyPoolId, setScaleBusyPoolId] = useState<string | null>(null);
   const [scaleStatus, setScaleStatus] = useState("");
-  // Stabilize the 7-day analytics window boundary so slider interactions never shift React Query keys,
-  // while advancing automatically when an hour boundary crosses and the tab is visible.
-  const [to, setTo] = useState(alignedHour);
-  useEffect(() => {
-    const id = setInterval(() => {
-      if (typeof document !== "undefined" && document.hidden) return;
-      const next = alignedHour();
-      setTo((current) => (current === next ? current : next));
-    }, 60_000);
-    return () => clearInterval(id);
-  }, []);
-
-  const pool =
-    selected === null
-      ? pools.length === 1
-        ? pools[0]
-        : undefined
-      : pools.find((p) => p.id === selected);
-  const allowed = pool && capabilities?.(pool);
-  const scope = pool ? "&pool=" + encodeURIComponent(pool.id) : "";
-  const usage = useReport<UsageResponse>("/v1/usage?" + scope.slice(1));
-  const week = useReport<AnalyticsDashboardResponse>(
-    `/v1/analytics?from=${to - 7 * 86_400_000}&to=${to}&group=fleet&metrics=cost,idleCost,passed` +
-      scope,
-  );
-  const poolWeek = useReport<AnalyticsDashboardResponse>(
-    `/v1/analytics?from=${to - 7 * 86_400_000}&to=${to}&group=pool&metrics=cost,idleCost,busyCost,passed,failed,perJob,perBuildMinute`,
-    pools.length > 0,
-  );
-  const data = usage.data;
-  const totals = data?.estimate.totals;
-  const savedRate = data && activeRateCard(data.rateCards, to);
-  const effectiveRate =
-    savedRate ?? data?.defaultRateCard ?? bunnyDefaultRateCardFallback;
-  const regionalTransfer = totals
-    ? buildRegionalTransferComparison({
-        totalEgressGb: totals.egressGb,
-        ...(data?.estimate.regions !== undefined
-          ? { regions: data.estimate.regions }
-          : {}),
-        savedEgressMicrodollarsPerGb: savedRate?.egressGb ?? null,
-      })
-    : null;
-  const coverage = totals && coveragePercent(totals);
-  const reports = week.data?.seriesLimited.length
-    ? undefined
-    : week.data?.reports;
-  const idle = idleSpend(reports?.idleCost);
-  const partialIdle = idle && idle.buckets < idle.expected;
-  const unit = costPerPass(reports?.cost, reports?.passed);
-  const extra = parseDollars(overhead);
-  const forecast = data?.estimate.forecast;
-  const failed = [usage, week].filter((q) => q.isError);
-
-  const leaderboardRows = buildPoolLeaderboard(pools, poolWeek.data?.reports);
-  const selectedAction = pool
-    ? leaderboardRows.find((row) => row.poolId === pool.id)?.scaleToZeroAction
-    : undefined;
-  const selectedPoolInsights = pool
-    ? (data?.jobInsights?.pools.find((entry) => entry.poolId === pool.id) ??
-      null)
-    : null;
-  const projectedMonthlyRunnerHours = projectMonthlyRunnerHours(data, pool?.id);
-
   function triggerApplyScaleToZero(target: Pool) {
-    if (!applyScaleToZero) return;
+    if (!applyScaleToZero || scaleBusyPoolId) return;
     if (
       !window.confirm(
         `Switch ${target.name} to scale to zero when idle (after 2 min idle)?`,
@@ -357,8 +310,205 @@ export default function Savings({
       .finally(() => setScaleBusyPoolId(null));
   }
 
+  const [selected, select] = useState<string | null>(null);
+  const pool =
+    selected === null && pools.length === 1
+      ? pools[0]
+      : pools.find((p) => p.id === selected);
+  const visible = pool ? [pool] : pools;
+  const scope = pool ? "&pool=" + encodeURIComponent(pool.id) : "";
+  const usage = useReport<UsageResponse>("/v1/usage?" + scope.slice(1));
+  const link = (
+    <Button asChild variant="outline">
+      <a href={sizingPage ? "#/savings" : "#/savings/sizing"}>
+        {sizingPage ? "Savings" : "Runner sizing"}
+      </a>
+    </Button>
+  );
+  const controls = (
+    <div className="flex max-w-full min-w-0 flex-wrap items-end gap-2">
+      <div className="max-w-52 min-w-0">
+        <FormField label="Scope" htmlFor="savings-pool">
+          <NativeSelect
+            id="savings-pool"
+            value={pool?.id ?? ""}
+            onChange={(event) => select(event.target.value)}
+          >
+            <option value="">All visible pools</option>
+            {pools.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </NativeSelect>
+        </FormField>
+      </div>
+      {link}
+    </div>
+  );
+  if (sizingPage) {
+    const data = usage.data;
+    const rate = data && activeRateCard(data.rateCards, usage.dataUpdatedAt);
+    return (
+      <PageShell
+        header={<PageHeader as="h2" title="Runner sizing" actions={controls} />}
+      >
+        {usage.isPending && <EmptyState message="Loading job insights…" />}
+        {usage.isError && (
+          <UnavailableState
+            message="Job insights failed to refresh."
+            actionLabel="Retry"
+            onAction={() => void usage.refetch()}
+          />
+        )}
+        {!visible.length ? (
+          <EmptyState message="No pools with usage access." />
+        ) : (
+          <Card>
+            <CardContent>
+              <CardHeader>
+                <CardTitle>
+                  Runner limits · 7 days{" "}
+                  <InfoTip text="Suggestions add 25% above measured peaks and account for reported job pressure." />
+                </CardTitle>
+              </CardHeader>
+              <Table aria-label="Runner sizing by pool">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Pool</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead align="right">Current CPU</TableHead>
+                    <TableHead align="right">Suggested CPU</TableHead>
+                    <TableHead align="right">Current memory</TableHead>
+                    <TableHead align="right">Suggested memory</TableHead>
+                    <TableHead>Details</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {visible.map((p) => {
+                    const caps = props.capabilities?.(p);
+                    return (
+                      <RunnerSizing
+                        key={p.id}
+                        poolId={p.id}
+                        name={p.name}
+                        runners={p.runners}
+                        resourceLimits={p.resourceLimits}
+                        podCeiling={p.podCeiling}
+                        insightsMissing={usage.isError || !data?.jobInsights}
+                        jobInsights={
+                          data?.jobInsights?.pools.find(
+                            (entry) => entry.poolId === p.id,
+                          ) ?? null
+                        }
+                        rateCard={
+                          rate ??
+                          data?.defaultRateCard ??
+                          bunnyDefaultRateCardFallback
+                        }
+                        monthlyRunnerHours={projectMonthlyRunnerHours(
+                          data,
+                          p.id,
+                        )}
+                        action={
+                          props.openConfiguration &&
+                          (!caps ||
+                            caps.includes("set-runner-resources") ||
+                            caps.includes("set-runner-name-pattern")) && (
+                            <Button
+                              variant="outline"
+                              onClick={() => props.openConfiguration?.(p)}
+                            >
+                              Open runner limits
+                            </Button>
+                          )
+                        }
+                      />
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </CardContent>
+          </Card>
+        )}
+      </PageShell>
+    );
+  }
+  return (
+    <SavingsReport
+      key={scope}
+      {...props}
+      scale={{
+        busyPoolId: scaleBusyPoolId,
+        statusText: scaleStatus,
+        onApplyScaleToZero: triggerApplyScaleToZero,
+      }}
+      scope={scope}
+      visible={visible}
+      controls={controls}
+      usage={usage}
+    />
+  );
+}
+
+function SavingsReport({
+  pools,
+  capabilities,
+  openSettings,
+  applyScaleToZero,
+  scope,
+  scale,
+  visible,
+  controls,
+  usage,
+}: SavingsProps & {
+  scope: string;
+  scale: Pick<
+    LeaderboardProps,
+    "busyPoolId" | "statusText" | "onApplyScaleToZero"
+  >;
+  visible: readonly Pool[];
+  controls: ReactNode;
+  usage: ReturnType<typeof useReport<UsageResponse>>;
+}) {
+  const [fraction, setFraction] = useState(50);
+  const [overhead, setOverhead] = useState("");
+  // Stabilize the 7-day analytics window boundary so slider interactions never shift React Query keys,
+  // while advancing automatically when a UTC day boundary crosses and the tab is visible.
+  const [to, setTo] = useState(alignedDay);
+  useEffect(() => {
+    const id = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      const next = alignedDay();
+      setTo((current) => (current === next ? current : next));
+    }, 60_000);
+    return () => clearInterval(id);
+  }, []);
+
+  const week = useReport<AnalyticsDashboardResponse>(
+    `/v1/analytics?from=${to - 7 * 86_400_000}&to=${to}&group=fleet&metrics=cost,idleCost,passed&compare=1` +
+      scope,
+  );
+  const poolWeek = useReport<AnalyticsDashboardResponse>(
+    `/v1/analytics?from=${to - 7 * 86_400_000}&to=${to}&group=pool&metrics=cost,idleCost,busyCost,passed,failed,perJob,perBuildMinute`,
+    pools.length > 0,
+  );
+  const data = usage.data;
+  const totals = data?.estimate.totals;
+  const coverage = totals && coveragePercent(totals);
+  const reports = week.data?.seriesLimited.length
+    ? undefined
+    : week.data?.reports;
+  const idle = idleSpend(reports?.idleCost);
+  const unit = costPerPass(reports?.cost, reports?.passed);
+  const extra = parseDollars(overhead);
+  const forecast = data?.estimate.forecast;
+  const failed = [usage, week, poolWeek].filter((q) => q.isError);
+
+  const saved = spendReduction(reports?.cost);
+  const leaderboardRows = buildPoolLeaderboard(visible, poolWeek.data?.reports);
   function refreshAll() {
-    const plan = planSavingsRefresh(to, alignedHour(), pools.length);
+    const plan = planSavingsRefresh(to, alignedDay(), pools.length);
     if (plan.refetchUsage) void usage.refetch();
     if (plan.updateTo !== null) setTo(plan.updateTo);
     if (plan.refetchWeek) void week.refetch();
@@ -366,556 +516,175 @@ export default function Savings({
   }
 
   return (
-    <div className="savings">
-      <Card>
-        <div className="savings-header">
-          <CardTitle>{savingsLabels.pageTitle}</CardTitle>
-          <div className="flex flex-wrap items-center gap-2">
-            <label>
-              Scope{" "}
-              <select
-                value={pool?.id ?? ""}
-                onChange={(event) => {
-                  select(event.target.value);
-                  setOverhead("");
-                  setFraction(50);
-                  setScaleStatus("");
-                }}
-              >
-                <option value="">All visible pools</option>
-                {pools.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <IconButton
-              icon="refresh"
-              size="toolbar"
-              label="Refresh savings"
-              tooltip="Refresh"
-              onClick={refreshAll}
-            />
-          </div>
-        </div>
-        {(week.isPending || usage.isPending) && (
-          <p role="status">Loading costs…</p>
-        )}
-        {failed.length > 0 && (
-          <p role="alert">
-            Some figures couldn&apos;t refresh. Showing available data.{" "}
-            <IconButton
-              icon="retry"
-              size="row"
-              label="Retry loading savings"
-              tooltip="Retry"
-              onClick={refreshAll}
-            />
-          </p>
-        )}
-        <dl className="stat-tiles">
-          <div>
-            <dt>Month to date</dt>
-            <dd>
-              {totals?.pricedMinutes.any
-                ? formatMicrodollars(totals.cost.total)
-                : "—"}
-              <small>
-                {coverage == null
-                  ? "No measured runner time"
-                  : `${coverage}% of runner time has a price`}
-              </small>
-            </dd>
-          </div>
-          <div>
-            <dt>{savingsLabels.idleCost7d}</dt>
-            <dd>
-              {idle ? money(idle.amount) : "—"}
-              <small>
-                {idle
-                  ? `${idle.buckets} of ${idle.expected} hours priced · includes paused time`
-                  : savingsLabels.addPricesNotice}
-              </small>
-            </dd>
-          </div>
-          <div>
-            <dt>{savingsLabels.costPerSuccess7d}</dt>
-            <dd>
-              {unit ? money(unit.amount) : "—"}
-              <small>
-                {unit
-                  ? `${unit.count} successful jobs in matched hours`
-                  : "Needs matched costs and successful jobs"}
-              </small>
-            </dd>
-          </div>
-        </dl>
-        {data && (
-          <p className="muted">
-            {describeForecast(data.estimate)}. Estimates leave out unmeasured
-            time. <a href="#/usage">View prices and coverage</a>
-          </p>
-        )}
-        {data?.provider.monthlyCost != null && (
-          <details>
-            <summary>
-              Bunny reported {data.provider.monthlyCost.toLocaleString()} across{" "}
-              {data.provider.apps} apps
-            </summary>
-            <p className="muted">{data.provider.note}</p>
-          </details>
-        )}
-      </Card>
-      {pools.length > 0 && (
-        <PoolEfficiencyLeaderboard
-          rows={leaderboardRows}
-          pools={pools}
-          capabilities={capabilities}
-          applyScaleToZero={applyScaleToZero}
-          openSettings={openSettings}
-          busyPoolId={scaleBusyPoolId}
-          onApplyScaleToZero={triggerApplyScaleToZero}
-          statusText={scaleStatus}
+    <PageShell
+      header={
+        <PageHeader
+          as="h2"
+          title={savingsLabels.pageTitle}
+          actions={
+            <>
+              {controls}
+              <IconButton
+                icon="refresh"
+                size="toolbar"
+                label="Refresh savings"
+                tooltip="Refresh"
+                onClick={refreshAll}
+              />
+            </>
+          }
+        />
+      }
+    >
+      {(usage.isPending ||
+        week.isPending ||
+        (pools.length > 0 && poolWeek.isPending)) && (
+        <EmptyState message="Loading savings…" />
+      )}
+      {failed.length > 0 && (
+        <UnavailableState
+          message="Some estimates failed to refresh."
+          actionLabel="Retry"
+          onAction={refreshAll}
         />
       )}
-      <div className="savings-grid">
-        <Card>
-          <CardTitle>What if idle time fell?</CardTitle>
-          <label>
-            {savingsLabels.shareIdleRemoved} <strong>{fraction}%</strong>
-            <input
-              type="range"
-              min="0"
-              max="100"
-              step="5"
-              value={fraction}
-              onChange={(e) => setFraction(e.target.valueAsNumber)}
-            />
-          </label>
-          <output>{idle ? money((idle.amount * fraction) / 100) : "—"}</output>
-          <p className="muted">
-            {partialIdle
-              ? `Rough estimate: only ${idle.buckets} of ${idle.expected} hours had data.`
-              : "Potential reduction over the past 7 days."}{" "}
-            {savingsLabels.coldStartsNote}
-          </p>
-          <div className="dashboard-page-actions">
-            {pool &&
-              applyScaleToZero &&
-              selectedAction &&
-              (!allowed || allowed.includes("edit-scaling-policy")) &&
-              (selectedAction.kind === "action" ? (
-                <span className="inline-flex flex-wrap items-center gap-2">
-                  <ActionButton
-                    icon="apply"
-                    variant="default"
-                    disabled={scaleBusyPoolId === pool.id}
-                    aria-label={`Scale ${pool.name} to zero when idle (${selectedAction.detail})`}
-                    onClick={() => triggerApplyScaleToZero(pool)}
-                  >
-                    {scaleBusyPoolId === pool.id
-                      ? "Saving…"
-                      : selectedAction.label}
-                  </ActionButton>
-                  <small className="muted">{selectedAction.detail}</small>
-                </span>
-              ) : (
-                <span className="muted text-xs">{selectedAction.text}</span>
-              ))}
-            {pool &&
-            openSettings &&
-            (!allowed || allowed.includes("view-policy")) ? (
-              <ActionButton
-                icon="settings"
-                variant="outline"
-                onClick={() => openSettings(pool)}
-              >
-                {savingsLabels.adjustScaling}
-              </ActionButton>
-            ) : (
-              <a href="#/pools">{savingsLabels.reviewPresetsLink}</a>
-            )}
-          </div>
-          {scaleStatus && (
-            <p className="muted" role="status">
-              {scaleStatus}
-            </p>
-          )}
-        </Card>
-        <Card>
-          <CardTitle>{savingsLabels.totalMonthlyCost}</CardTitle>
-          <label className="field">
-            {savingsLabels.hostingCostLabel}
-            <input
+      <StatCardGrid>
+        <StatCard
+          label="Savings so far"
+          value={saved === null ? "—" : money(saved)}
+          detail={
+            saved === null
+              ? "Needs two fully priced weeks"
+              : saved < 0
+                ? "Spend rose vs prior 7 days"
+                : "Compared with prior 7 days"
+          }
+          help="This subtracts the last seven days’ estimated spend from the prior week’s estimate and reflects changes in workload and prices, including saved custom prices."
+        />
+        <StatCard
+          label="Savings opportunity"
+          value={idle ? money((idle.amount * fraction) / 100) : "—"}
+          detail={
+            idle
+              ? fraction + "% of observed idle cost"
+              : "Needs measured idle costs"
+          }
+          help={savingsLabels.coldStartsNote}
+        />
+        <StatCard
+          label={savingsLabels.idleCost7d}
+          value={idle ? money(idle.amount) : "—"}
+          detail={
+            idle
+              ? idle.buckets + " of " + idle.expected + " intervals priced"
+              : "No priced idle time"
+          }
+          help="Idle cost includes paused time."
+        />
+        <StatCard
+          label={savingsLabels.costPerSuccess7d}
+          value={unit ? money(unit.amount) : "—"}
+          detail={
+            unit
+              ? unit.count + " matched successful jobs"
+              : "Needs matched spend and jobs"
+          }
+        />
+      </StatCardGrid>
+      <Card>
+        <CardContent>
+          <CardHeader>
+            <CardTitle>Savings by pool</CardTitle>
+            <FormField
+              htmlFor="idle-share"
+              label={"Idle reduction · " + fraction + "%"}
+              help="This estimates the past week’s cost reduction if the selected share of idle time were removed."
+            >
+              <Input
+                id="idle-share"
+                type="range"
+                min="0"
+                max="100"
+                step="5"
+                value={fraction}
+                onChange={(e) => setFraction(e.target.valueAsNumber)}
+              />
+            </FormField>
+          </CardHeader>
+          <PoolEfficiencyLeaderboard
+            rows={leaderboardRows}
+            pools={visible}
+            fraction={fraction}
+            capabilities={capabilities}
+            applyScaleToZero={applyScaleToZero}
+            openSettings={openSettings}
+            {...scale}
+          />
+        </CardContent>
+      </Card>
+      <TechnicalDetails
+        label="Monthly projection"
+        items={[
+          {
+            label: "Month to date",
+            value: totals?.pricedMinutes.any
+              ? formatMicrodollars(totals.cost.total)
+              : "—",
+          },
+          {
+            label: "Measured time",
+            value: coverage == null ? "—" : coverage + "%",
+          },
+          {
+            label: "Projected month",
+            value: forecast
+              ? formatMicrodollars(forecast.monthEndMicrodollars)
+              : "—",
+          },
+        ]}
+      >
+        <div className="grid gap-3 sm:grid-cols-2">
+          <FormField
+            htmlFor="hosting"
+            label={savingsLabels.hostingCostLabel}
+            help="Hosting is added to the monthly runner forecast for this scope."
+            error={
+              overhead && extra === null
+                ? "Enter a nonnegative dollar amount."
+                : undefined
+            }
+          >
+            <Input
+              id="hosting"
               inputMode="decimal"
               placeholder={savingsLabels.hostingCostPlaceholder}
               value={overhead}
               aria-invalid={!!overhead && extra === null}
               onChange={(e) => setOverhead(e.target.value)}
             />
-          </label>
-          <output>
-            {forecast && extra !== null
-              ? formatMicrodollars(forecast.monthEndMicrodollars + extra)
-              : "—"}
-          </output>
-          <p className="muted">
-            {overhead && extra === null
-              ? "Enter a dollar amount of 0 or more."
-              : "Runner forecast plus your hosting cost for this scope. Inputs stay in this view."}
-          </p>
-        </Card>
-      </div>
-      <Card>
-        <CardTitle>Runner sizing</CardTitle>
-        {!pool ? (
-          <p>Select a pool to review individual runner usage.</p>
-        ) : (
-          <>
-            <p>
-              {pool.name} · {pool.region} · last 7 days
-              {pool.resourceLimits
-                ? ` · current limits: ${pool.resourceLimits.cpuMillis != null ? formatCores(pool.resourceLimits.cpuMillis) : "Bunny's maximum"} CPU, ${pool.resourceLimits.memoryMiB != null ? formatGb(pool.resourceLimits.memoryMiB) : "Bunny's maximum"} memory`
-                : " · using Bunny's maximum"}
-            </p>
-            <RunnerSizing
-              poolId={pool.id}
-              runners={pool.runners}
-              resourceLimits={pool.resourceLimits}
-              podCeiling={pool.podCeiling}
-              jobInsights={selectedPoolInsights}
-              rateCard={effectiveRate}
-              monthlyRunnerHours={projectedMonthlyRunnerHours}
-            />
-            <div className="dashboard-page-actions">
-              {openConfiguration &&
-                (!allowed ||
-                  allowed.includes("set-runner-resources") ||
-                  allowed.includes("set-runner-name-pattern")) && (
-                  <ActionButton
-                    icon="wrench"
-                    variant="outline"
-                    onClick={() => openConfiguration(pool)}
-                  >
-                    Open runner limits
-                  </ActionButton>
-                )}
-              <a href={dashboardHref({ section: "pools", poolId: pool.id })}>
-                Open pool →
-              </a>
-            </div>
-          </>
-        )}
-      </Card>
-      {regionalTransfer && (
-        <RegionalTransferCard comparison={regionalTransfer} />
-      )}
-    </div>
-  );
-}
-
-function RegionalTransferFootnote() {
-  return (
-    <p className="usage-footnote transfer-footnote">
-      <a href={regionalEgress.source} target="_blank" rel="noopener noreferrer">
-        Bunny regional prices
-      </a>{" "}
-      checked {regionalEgress.checked}. Assumes all measured traffic is
-      billable. Bunny bills CDN traffic separately. Check latency and residency
-      before moving a workload.
-    </p>
-  );
-}
-
-function TransferAmount({
-  text,
-  exact,
-  subCent,
-  exactPrefix,
-  className,
-  prefix = "",
-  suffix = "",
-  asSmall = false,
-}: {
-  text: string;
-  exact: string;
-  subCent: boolean;
-  exactPrefix: string;
-  className: string;
-  prefix?: string;
-  suffix?: string;
-  asSmall?: boolean;
-}) {
-  const hasDetail = exact !== text;
-  const content = `${prefix}${text}${suffix}`;
-  if (!hasDetail) {
-    return asSmall ? (
-      <small className={className}>{content}</small>
-    ) : (
-      <span className={className}>{content}</span>
-    );
-  }
-  const detailText = `${exactPrefix}: ${exact}`;
-  const combinedClass = `${className}${subCent ? " transfer-cost-subcent" : ""} transfer-exact-trigger`;
-  const props = {
-    className: combinedClass,
-    tabIndex: 0,
-    title: detailText,
-    "aria-label": `${text}${suffix} (${detailText})`,
-    "data-exact": detailText,
-  };
-  return asSmall ? (
-    <small {...props}>{content}</small>
-  ) : (
-    <span {...props}>{content}</span>
-  );
-}
-
-export function RegionalTransferCard({
-  comparison,
-}: {
-  comparison: RegionalTransferComparison;
-}) {
-  if (comparison.state !== "active") {
-    const cost = comparison.currentEstimatedCost;
-    return (
-      <Card className="transfer-card">
-        <div className="panel-section-heading">
-          <div>
-            <CardTitle>
-              {savingsLabels.dataSentByRegionTitle}{" "}
-              <InfoTip text={costsLabels.dataSentOutTooltip} />
-            </CardTitle>
-            <p className="muted">
-              Data sent out and Bunny&apos;s regional prices for this month so
-              far.
-            </p>
-          </div>
+          </FormField>
+          <FormField htmlFor="projected" label={savingsLabels.totalMonthlyCost}>
+            <output id="projected">
+              {forecast && extra !== null
+                ? formatMicrodollars(forecast.monthEndMicrodollars + extra)
+                : "—"}
+            </output>
+          </FormField>
         </div>
-        <div className="transfer-empty" data-state={comparison.state}>
-          <div className="transfer-empty-metric">
-            <strong className="transfer-empty-value">
-              {comparison.formattedTotal}
-            </strong>
-            <span className="muted">sent out this month</span>
-            {comparison.state === "low" && cost && (
-              <TransferAmount
-                text={cost.text}
-                exact={cost.exact}
-                subCent={cost.subCent}
-                exactPrefix="Exact"
-                className="transfer-cost"
-                prefix="· "
-              />
-            )}
-          </div>
-          <p className="muted">
-            {comparison.state === "empty"
-              ? "No data sent out recorded this month yet."
-              : `Low traffic this month (under ${lowTransferThresholdLabel}). Regional charts and price comparisons appear once data sent out reaches ${lowTransferThresholdLabel}.`}
-            {comparison.savedRateMicrodollarsPerGb !== null
-              ? ` Active custom price: ${formatMicrodollars(comparison.savedRateMicrodollarsPerGb)}/GB.`
-              : " Using Bunny's standard regional prices."}
-          </p>
-        </div>
-        <RegionalTransferFootnote />
-      </Card>
-    );
-  }
-
-  return (
-    <Card className="transfer-card">
-      <div className="panel-section-heading">
-        <div>
-          <CardTitle>
-            {savingsLabels.dataSentByRegionTitle}{" "}
-            <InfoTip text={costsLabels.dataSentOutTooltip} />
-          </CardTitle>
-          <p className="muted">
-            Estimated cost for this month’s{" "}
-            <strong>{comparison.formattedTotal}</strong> sent out so far across
-            Bunny&apos;s regional prices.
-          </p>
-        </div>
-      </div>
-      <div className="transfer-comparison-grid">
-        <section
-          className="transfer-chart-panel"
-          aria-label="Data sent out by pricing region"
-        >
-          <h3 className="transfer-subhead">Data sent out by region</h3>
-          <Suspense
-            fallback={
-              <div className="transfer-donut-frame">
-                <div className="transfer-donut-chart" />
-                <p className="analytics-chart-empty" role="status">
-                  Loading chart…
-                </p>
-              </div>
-            }
-          >
-            <LazyRegionalTransferDonut
-              slices={comparison.trafficSlices}
-              totalLabel={comparison.formattedTotal}
-            />
-          </Suspense>
-          <ul className="transfer-slice-legend">
-            {comparison.trafficSlices.map((slice) => (
-              <li key={slice.zone}>
-                <span
-                  className="transfer-swatch"
-                  data-series={slice.seriesIndex + 1}
-                  aria-hidden="true"
-                />
-                <span className="transfer-slice-name">
-                  {slice.zone}
-                  {slice.regions.length > 0 && (
-                    <small className="muted">
-                      {" "}
-                      ({slice.regions.join(", ")})
-                    </small>
-                  )}
-                </span>
-                <span className="transfer-slice-metrics">
-                  <strong>{slice.formattedVolume}</strong>
-                  <small className="muted">{slice.shareLabel}</small>
-                </span>
-              </li>
-            ))}
-          </ul>
-        </section>
-
-        <section
-          className="transfer-rates-panel"
-          aria-label="Price comparison by region"
-        >
-          <div className="transfer-rates-head">
-            <h3 className="transfer-subhead">Price comparison by region</h3>
-            <span className="muted transfer-baseline-note">
-              {comparison.baselineKind === "saved"
-                ? `Compared to saved price (${formatMicrodollars(comparison.baselineRateMicrodollarsPerGb)}/GB)`
-                : `Compared to lowest region (${formatMicrodollars(comparison.baselineRateMicrodollarsPerGb)}/GB)`}
-            </span>
-          </div>
-          <div
-            className="table-wrap"
-            tabIndex={0}
-            role="region"
-            aria-label="Regional data price comparison"
-          >
-            <table className="data-table transfer-rates-table">
-              <thead>
-                <tr>
-                  <th scope="col">Pricing region</th>
-                  <th scope="col">Price / GB</th>
-                  <th scope="col" className="numeric">
-                    vs.{" "}
-                    {comparison.baselineKind === "saved" ? "current" : "lowest"}
-                  </th>
-                  <th scope="col" className="numeric">
-                    Est. cost to date
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {comparison.rateComparisons.map((row) => (
-                  <tr
-                    key={row.id}
-                    className={
-                      row.isCurrentRate ? "transfer-rate-current" : undefined
-                    }
-                    data-current={row.isCurrentRate ? "true" : undefined}
-                  >
-                    <th scope="row">
-                      <span className="transfer-tier-label">
-                        {row.seriesIndex !== null && (
-                          <span
-                            className="transfer-swatch"
-                            data-series={row.seriesIndex + 1}
-                            aria-hidden="true"
-                          />
-                        )}
-                        <span>{row.label}</span>
-                        {row.isCurrentRate && (
-                          <Badge label="Current rate" tone="good" />
-                        )}
-                      </span>
-                    </th>
-                    <td>
-                      <div className="transfer-rate-cell">
-                        <span className="transfer-rate-value">
-                          {row.formattedRate}
-                        </span>
-                        <span
-                          className="transfer-rate-track"
-                          aria-hidden="true"
-                        >
-                          <span
-                            className="transfer-rate-bar"
-                            data-series={
-                              row.seriesIndex !== null
-                                ? row.seriesIndex + 1
-                                : undefined
-                            }
-                            data-current={
-                              row.isCurrentRate ? "true" : undefined
-                            }
-                            style={{ width: `${row.barPercent}%` }}
-                          />
-                        </span>
-                      </div>
-                    </td>
-                    <td className="numeric">
-                      <span
-                        className={
-                          row.diffTone === "higher"
-                            ? "transfer-diff-higher"
-                            : row.diffTone === "lower"
-                              ? "transfer-diff-lower"
-                              : "muted"
-                        }
-                      >
-                        {row.diffPerGbLabel}
-                      </span>
-                      {row.diffCostToDate && (
-                        <TransferAmount
-                          text={row.diffCostToDate.text}
-                          exact={row.diffCostToDate.exact}
-                          subCent={row.diffCostToDate.subCent}
-                          exactPrefix="Exact difference to date"
-                          className="transfer-diff-to-date"
-                          suffix=" to date"
-                          asSmall
-                        />
-                      )}
-                    </td>
-                    <td className="numeric">
-                      <TransferAmount
-                        text={row.estimatedCost.text}
-                        exact={row.estimatedCost.exact}
-                        subCent={row.estimatedCost.subCent}
-                        exactPrefix="Exact"
-                        className="transfer-cost"
-                      />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      </div>
-      <RegionalTransferFootnote />
-    </Card>
+        <a href="#/usage/overview">Costs and coverage</a>
+      </TechnicalDetails>
+    </PageShell>
   );
 }
 
 export interface RunnerSizingProps {
   poolId: string;
+  name?: string;
+  action?: ReactNode;
   runners: Pool["runners"];
   resourceLimits?: Pool["resourceLimits"];
   podCeiling?: Pool["podCeiling"];
+  insightsMissing?: boolean;
   jobInsights?: PoolJobInsightsView | null;
   rateCard?: { cpuCoreHour: number; ramBlockHour: number } | null;
   monthlyRunnerHours?: number | null;
@@ -924,74 +693,83 @@ export interface RunnerSizingProps {
 export function RunnerSizing(props: RunnerSizingProps) {
   if (props.runners === null)
     return (
-      <p role="status">
-        Sizing is paused because the current runner list is unavailable.
-      </p>
+      <SizingRow
+        {...props}
+        status={<StatusBadge tone="attention">Runner list missing</StatusBadge>}
+      />
     );
   return <ObservedSizing {...props} runners={props.runners} />;
 }
 
-function formatSampleCounts(metricSamples: number, jobSamples: number): string {
-  const parts: string[] = [];
-  if (metricSamples > 0)
-    parts.push(`${metricSamples} reading${metricSamples === 1 ? "" : "s"}`);
-  if (jobSamples > 0)
-    parts.push(`${jobSamples} job${jobSamples === 1 ? "" : "s"}`);
-  return parts.join(" · ");
-}
-
-function ConfidenceBadge({
-  confidence,
-  metricSamples,
-  jobSamples,
-}: {
-  confidence: "high" | "partial";
-  metricSamples: number;
-  jobSamples: number;
+function SizingRow({
+  name,
+  poolId,
+  resourceLimits,
+  action,
+  status,
+  cpu,
+  ram,
+  children,
+}: RunnerSizingProps & {
+  status: ReactNode;
+  cpu?: ReactNode;
+  ram?: ReactNode;
+  children?: ReactNode;
 }) {
-  const counts = formatSampleCounts(metricSamples, jobSamples);
   return (
-    <Badge
-      label={`${confidence === "high" ? savingsLabels.highConfidence : savingsLabels.lowConfidence}${counts ? ` · ${counts}` : ""}`}
-      tone={confidence === "high" ? "good" : "attention"}
-    />
+    <TableRow>
+      <TableCell>
+        <a href={dashboardHref({ section: "pools", poolId })}>
+          {name ?? poolId}
+        </a>
+      </TableCell>
+      <TableCell>{status}</TableCell>
+      <TableCell align="right">
+        {resourceLimits?.cpuMillis == null
+          ? "Bunny maximum"
+          : formatCores(resourceLimits.cpuMillis)}
+      </TableCell>
+      <TableCell align="right">{cpu ?? "—"}</TableCell>
+      <TableCell align="right">
+        {resourceLimits?.memoryMiB == null
+          ? "Bunny maximum"
+          : formatGb(resourceLimits.memoryMiB)}
+      </TableCell>
+      <TableCell align="right">{ram ?? "—"}</TableCell>
+      <TableCell>
+        <div className="grid gap-2">
+          {children}
+          {action}
+        </div>
+      </TableCell>
+    </TableRow>
   );
 }
 
-function ObservedSizing({
-  poolId,
-  runners,
-  resourceLimits,
-  podCeiling,
-  jobInsights,
-  rateCard,
-  monthlyRunnerHours,
-}: Omit<RunnerSizingProps, "runners"> & {
-  runners: NonNullable<Pool["runners"]>;
-}) {
+function ObservedSizing(
+  props: RunnerSizingProps & { runners: NonNullable<Pool["runners"]> },
+) {
+  const {
+    poolId,
+    runners,
+    resourceLimits,
+    podCeiling,
+    jobInsights,
+    rateCard,
+    monthlyRunnerHours,
+  } = props;
   const resources = useReport<AnalyticsDashboardResponse>(
     "/v1/analytics?range=7d&group=runner&metrics=cpuPeak,ramPeak&pool=" +
       encodeURIComponent(poolId),
   );
-  if (resources.isPending)
-    return <p role="status">{savingsLabels.loadingRunnerUsage}</p>;
   const report = resources.data;
-  const failure = resources.isError && (
-    <p role="alert">
-      {report
-        ? "Couldn't refresh runner usage. Showing the last readings."
-        : savingsLabels.couldntLoadRunnerUsage}{" "}
-      <IconButton
-        icon="retry"
-        size="row"
-        label="Retry loading runner sizing"
-        tooltip="Retry"
-        onClick={() => void resources.refetch()}
+  if (resources.isPending)
+    return (
+      <SizingRow
+        {...props}
+        status={<StatusBadge tone="active">Loading runner usage…</StatusBadge>}
       />
-    </p>
-  );
-  if (!report && !jobInsights) return failure;
-
+    );
   const seriesLimited = (report?.seriesLimited.length ?? 0) > 0;
   const cpuTelemetryPeak =
     jobInsights?.maxCpuCores != null ? jobInsights.maxCpuCores * 1000 : null;
@@ -1025,122 +803,141 @@ function ObservedSizing({
     ...(monthlyRunnerHours !== undefined ? { monthlyRunnerHours } : {}),
   });
 
+  const throttled = advice.cpu.status === "cpu-throttled";
+  const oom = advice.ram.status === "oom-risk";
+  const stats = (item: typeof advice.cpu | typeof advice.ram) =>
+    [
+      incomplete
+        ? "Job evidence missing"
+        : item.confidence === "high"
+          ? savingsLabels.highConfidence
+          : savingsLabels.lowConfidence,
+      item.metricSamples + " readings",
+      item.jobSamples + " jobs",
+      item.headroomPercent === null ? "" : item.headroomPercent + "% spare",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  // A failed or pending usage read can hide pressure vetoes, even with good peak samples.
+  const incomplete = props.insightsMissing;
+  const savings = incomplete
+    ? null
+    : advice.estimatedMonthlySavingsMicrodollars;
   return (
-    <>
-      {failure}
-      {seriesLimited && (
-        <p className="muted">{savingsLabels.shortLivedOmitted}</p>
-      )}
-      {runners.length === 0 && (cpu || ram) && (
-        <p>
-          No runners are running right now. Use peaks from finished runners to
-          size the next scale-up.
-        </p>
-      )}
-      {advice.ram.warning && (
-        <div className="notice" data-tone="error" role="alert">
-          {advice.ram.warning}
-        </div>
-      )}
-      {advice.cpu.warning && (
-        <div className="notice" data-tone="warning" role="alert">
-          {advice.cpu.warning}
-        </div>
-      )}
-      {advice.estimatedMonthlySavingsMicrodollars !== null && (
-        <p className="notice" role="status">
-          You could save up to{" "}
-          <strong>
-            {formatMicrodollars(advice.estimatedMonthlySavingsMicrodollars)}/mo
-          </strong>{" "}
-          by lowering limits that are higher than needed (actual Bunny charges
-          follow what runners use).
-        </p>
-      )}
-      <ul className="my-2 grid gap-2 pl-5">
-        <li>
-          {advice.cpu.status === "cpu-throttled" ? (
-            <>
-              <strong>{savingsLabels.cpuIsTheLimit}</strong>{" "}
-              {cpu ? `CPU peaked at ${formatCores(Math.ceil(cpu.peak))}. ` : ""}
-              {advice.cpu.atCeiling
-                ? `${savingsLabels.atMaxCpu} — split jobs or lower per-job concurrency.`
-                : advice.cpu.recommendedMillis !== null
-                  ? `Consider raising CPU to ${formatCores(advice.cpu.recommendedMillis)}.`
-                  : "Don't shrink CPU."}{" "}
-              {advice.cpu.confidence && (
-                <ConfidenceBadge
-                  confidence={advice.cpu.confidence}
-                  metricSamples={advice.cpu.metricSamples}
-                  jobSamples={advice.cpu.jobSamples}
-                />
-              )}
-            </>
-          ) : cpu ? (
-            <>
-              CPU peaked at {formatCores(Math.ceil(cpu.peak))}. Consider a{" "}
-              {formatCores(advice.cpu.recommendedMillis ?? cpu.suggested)} limit
-              {advice.cpu.status === "advisory-only"
-                ? ` ${savingsLabels.basedOnJobsReported}`
-                : advice.cpu.headroomPercent !== null
-                  ? ` (${advice.cpu.headroomPercent}% spare)`
-                  : ""}
-              .{" "}
-              <ConfidenceBadge
-                confidence={cpu.confidence}
-                metricSamples={cpu.metricSamples}
-                jobSamples={cpu.jobSamples}
-              />
-            </>
-          ) : (
-            "Not enough CPU readings yet."
+    <SizingRow
+      {...props}
+      status={
+        <div className="grid justify-items-start gap-1">
+          {resources.isError && (
+            <StatusBadge tone="attention">Refresh failed</StatusBadge>
           )}
-        </li>
-        <li>
-          {advice.ram.status === "oom-risk" ? (
-            <>
-              <strong>{savingsLabels.memoryMayRunOut}</strong>{" "}
-              {ram ? `Memory peaked at ${formatGb(Math.ceil(ram.peak))}. ` : ""}
+          {oom && (
+            <StatusBadge tone="critical">
               {advice.ram.atCeiling
-                ? `${savingsLabels.atMaxMemory} — split jobs or reduce per-job memory use.`
-                : advice.ram.recommendedMiB !== null
-                  ? `Don't shrink memory — raise limit to ${formatGb(advice.ram.recommendedMiB)}.`
-                  : "Don't shrink memory."}{" "}
-              {advice.ram.confidence && (
-                <ConfidenceBadge
-                  confidence={advice.ram.confidence}
-                  metricSamples={advice.ram.metricSamples}
-                  jobSamples={advice.ram.jobSamples}
-                />
-              )}
-            </>
-          ) : ram ? (
-            <>
-              Memory peaked at {formatGb(Math.ceil(ram.peak))}. Consider a{" "}
-              {formatGb(advice.ram.recommendedMiB ?? ram.suggested)} limit
-              {advice.ram.status === "advisory-only"
-                ? ` ${savingsLabels.basedOnJobsReported}`
-                : advice.ram.headroomPercent !== null
-                  ? ` (${advice.ram.headroomPercent}% spare)`
-                  : ""}
-              .{" "}
-              <ConfidenceBadge
-                confidence={ram.confidence}
-                metricSamples={ram.metricSamples}
-                jobSamples={ram.jobSamples}
-              />
-            </>
-          ) : (
-            "Not enough memory readings yet."
+                ? savingsLabels.atMaxMemory
+                : "Memory may run out"}
+            </StatusBadge>
           )}
-        </li>
-      </ul>
-      <p className="muted">
-        Suggested sizes add 25% spare capacity above peak usage from Bunny. If
-        jobs reported running out of memory or hitting the CPU limit, MagicKites
-        won&apos;t suggest shrinking. Compare with Bunny&apos;s maximum before
-        changing new runners. A lower CPU limit can make builds slower.
-      </p>
-    </>
+          {throttled && (
+            <StatusBadge tone="attention">
+              {advice.cpu.atCeiling
+                ? savingsLabels.atMaxCpu
+                : "CPU is the limit"}
+            </StatusBadge>
+          )}
+          {seriesLimited && (
+            <StatusBadge tone="attention">
+              Runner series limit reached
+            </StatusBadge>
+          )}
+          {incomplete && !oom && !throttled && !seriesLimited && (
+            <StatusBadge tone="attention">Needs job data</StatusBadge>
+          )}
+          {!throttled &&
+            !oom &&
+            !resources.isError &&
+            !seriesLimited &&
+            !incomplete && (
+              <StatusBadge
+                tone={
+                  cpu &&
+                  ram &&
+                  cpu.confidence === "high" &&
+                  ram.confidence === "high"
+                    ? "good"
+                    : "inactive"
+                }
+              >
+                {!cpu && !ram
+                  ? "Missing readings"
+                  : !cpu
+                    ? "Missing CPU"
+                    : !ram
+                      ? "Missing memory"
+                      : cpu.confidence === "partial" ||
+                          ram.confidence === "partial"
+                        ? savingsLabels.lowConfidence
+                        : savingsLabels.highConfidence}
+              </StatusBadge>
+            )}
+        </div>
+      }
+      cpu={
+        incomplete || advice.cpu.recommendedMillis === null
+          ? null
+          : formatCores(advice.cpu.recommendedMillis)
+      }
+      ram={
+        incomplete || advice.ram.recommendedMiB === null
+          ? null
+          : formatGb(advice.ram.recommendedMiB)
+      }
+    >
+      {resources.isError && (
+        <Button variant="outline" onClick={() => void resources.refetch()}>
+          Retry
+        </Button>
+      )}
+      {(cpu || ram || oom || throttled) && (
+        <TechnicalDetails
+          label="Peaks and advice"
+          keepMounted
+          items={[
+            ...(cpu
+              ? [
+                  {
+                    label: "CPU peak",
+                    value: formatCores(Math.ceil(cpu.peak)),
+                  },
+                  { label: "CPU evidence", value: stats(advice.cpu) },
+                ]
+              : []),
+            ...(ram
+              ? [
+                  {
+                    label: "Memory peak",
+                    value: formatGb(Math.ceil(ram.peak)),
+                  },
+                  { label: "Memory evidence", value: stats(advice.ram) },
+                ]
+              : []),
+            ...(advice.cpu.warning
+              ? [{ label: "CPU pressure", value: advice.cpu.warning }]
+              : []),
+            ...(advice.ram.warning
+              ? [{ label: "Memory pressure", value: advice.ram.warning }]
+              : []),
+            ...(savings !== null
+              ? [
+                  {
+                    label: "Potential monthly savings",
+                    value: formatMicrodollars(savings),
+                  },
+                ]
+              : []),
+          ]}
+        />
+      )}
+    </SizingRow>
   );
 }

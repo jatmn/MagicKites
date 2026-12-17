@@ -73,7 +73,7 @@ function createDashboardHarness(initialHash = "") {
     hidden: false,
     title: "Fleet · MagicKites",
     body: { tagName: "BODY" },
-    documentElement: { tagName: "HTML" },
+    documentElement: { tagName: "HTML", style: {} },
     activeElement: null as unknown,
     getElementById(id: string) {
       return elements.get(id) ?? null;
@@ -1397,7 +1397,10 @@ function findReactElement(
   if (!isValidElement(node)) return null;
   const el = node as ReactElement<Record<string, unknown>>;
   if (match(el)) return el;
-  return findReactElement(el.props.children as ReactNode, match);
+  return findReactElement(
+    [el.props.children, el.props.header, el.props.actions] as ReactNode[],
+    match,
+  );
 }
 
 test("Usage tabs persist in the URL across reloads, share Month/Pool filters and exports, and keep focus on tab switches", async () => {
@@ -1439,7 +1442,7 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
       usageRequests.push(url);
       const params = new URLSearchParams(url.slice("/v1/usage?".length));
       const poolFilter = params.get("pool");
-      if (params.get("history") === "1") {
+      if (params.get("history") === "1" && !params.has("month")) {
         const prior = {
           month: "2026-11",
           runnerHours: 17,
@@ -1563,7 +1566,7 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
     return new Response("not found", { status: 404 });
   };
 
-  // 1. Direct load on #/usage/budgets renders shared header + Budgets tab active.
+  // Legacy bookmarks open the standalone editor without fetching monthly costs.
   const harness = createDashboardHarness("#/usage/budgets");
   harness.setFetch(makeFetch());
   const dashboard = startDashboard({
@@ -1574,55 +1577,36 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
 
   await waitFor(() => harness.html("usage").includes("Fleet (every pool)"));
   const budgetsHtml = harness.html("usage");
-  expect(budgetsHtml).toContain("Month (UTC)");
-  expect(budgetsHtml).toContain("Export CSV");
-  expect(budgetsHtml).toContain("Export JSON");
-  expect(budgetsHtml).toContain(
-    'id="usage-tab-budgets" role="tab" class="usage-tab" href="#/usage/budgets" aria-selected="true"',
-  );
+  expect(window.location.hash).toBe("#/costs/budgets");
+  expect(budgetsHtml).toContain("Monthly budgets");
   expect(budgetsHtml).toContain("Pool pool-a");
   expect(budgetsHtml).toContain("Pool pool-b");
-  expect(budgetsHtml).not.toContain("Usage isn’t priced yet.");
-  expect(budgetsHtml).toContain("Priced with Bunny standard prices");
-  expect(budgetsHtml).toContain(
-    'id="usage-panel-budgets" aria-labelledby="usage-tab-budgets" class="usage-tab-panel">',
-  );
-  expect(budgetsHtml).toContain(
-    'id="usage-panel-by-pool" aria-labelledby="usage-tab-by-pool" class="usage-tab-panel" hidden=""',
-  );
-  expect(budgetsHtml).toContain(
-    'id="usage-panel-by-region" aria-labelledby="usage-tab-by-region" class="usage-tab-panel" hidden=""',
-  );
-
-  // 2. Switching tabs within Usage does not yank focus to #dashboard-page-heading or re-fetch /v1/usage.
+  expect(budgetsHtml).not.toContain("Month (UTC)");
+  expect(budgetsHtml).not.toContain("Export");
+  expect(budgetsHtml).not.toContain('role="tablist"');
+  expect(usageRequests).toHaveLength(0);
+  harness.navigate("#/usage/overview");
+  await waitFor(() => harness.html("usage").includes("Projected month"));
+  expect(harness.html("usage")).toContain('href="#/costs/budgets"');
+  expect(harness.html("usage")).toContain("Month (UTC)");
   const headingFocusBefore = harness.elements.get(
     "dashboard-page-heading",
   )!.focusCalls;
   const fetchesBeforeTabSwitch = usageRequests.length;
-
   harness.navigate("#/usage/by-pool");
   expect(harness.elements.get("dashboard-page-heading")!.focusCalls).toBe(
     headingFocusBefore,
   );
   expect(usageRequests.length).toBe(fetchesBeforeTabSwitch);
   const byPoolHtml = harness.html("usage");
-  expect(byPoolHtml).toContain(
-    'id="usage-tab-by-pool" role="tab" class="usage-tab" href="#/usage/by-pool" aria-selected="true"',
-  );
-  expect(byPoolHtml).toContain(
-    'id="usage-panel-by-pool" aria-labelledby="usage-tab-by-pool" class="usage-tab-panel">',
-  );
-  expect(byPoolHtml).toContain(
-    'id="usage-panel-budgets" aria-labelledby="usage-tab-budgets" class="usage-tab-panel" hidden=""',
-  );
+  expect(byPoolHtml).toContain('href="#/usage/by-pool" aria-selected="true"');
+  expect(byPoolHtml).not.toContain("Monthly budgets");
   expect(byPoolHtml).toContain("pool-a");
   expect(byPoolHtml).toContain("pool-b");
 
   // 3. Changing the shared Pool filter on By pool applies across By region and Budgets tabs.
   const poolSelect = findReactElement(harness.rendered.get("usage"), (el) => {
-    if (el.type !== "select") return false;
-    const html = renderToStaticMarkup(el);
-    return html.includes("All pools");
+    return el.props.id === "usage-pool";
   });
   expect(poolSelect).not.toBeNull();
   (
@@ -1632,22 +1616,23 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
   await waitFor(
     () =>
       usageRequests.some((url) => url.includes("pool=pool-a")) &&
-      !harness.html("usage").includes(">pool-b</th>"),
+      harness.html("usage").includes(">pool-a</td>"),
   );
-  expect(harness.html("usage")).toContain(">pool-a</th>");
+  expect(harness.html("usage")).not.toContain(">pool-b</td>");
 
   harness.navigate("#/usage/by-region");
   const filteredRegionsHtml = harness.html("usage");
   expect(filteredRegionsHtml).toContain(
-    'id="usage-tab-by-region" role="tab" class="usage-tab" href="#/usage/by-region" aria-selected="true"',
+    'id="usage-tab-by-region" role="tab" class="ui-tab" href="#/usage/by-region" aria-selected="true"',
   );
   expect(filteredRegionsHtml).toContain(
-    'id="usage-panel-by-region" aria-labelledby="usage-tab-by-region" class="usage-tab-panel">',
+    'id="usage-panel-by-region" aria-labelledby="usage-tab-by-region">',
   );
-  expect(filteredRegionsHtml).toContain(">DE</th>");
-  expect(filteredRegionsHtml).not.toContain(">SG</th>");
+  expect(filteredRegionsHtml).toContain(">DE</td>");
+  expect(filteredRegionsHtml).not.toContain(">SG</td>");
 
   harness.navigate("#/usage/budgets");
+  await waitFor(() => harness.html("usage").includes("Fleet (every pool)"));
   const filteredBudgetsHtml = harness.html("usage");
   expect(filteredBudgetsHtml).toContain("Fleet (every pool)");
   expect(filteredBudgetsHtml).toContain("Pool pool-a");
@@ -1666,6 +1651,11 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
     throw new Error("Missing price completion callback");
   harness.navigate("#/usage/budgets");
   expect(harness.html("usage")).not.toContain("Fleet (every pool)");
+  pricesSaved();
+  await waitFor(() => harness.html("usage").includes("Fleet (every pool)"));
+  expect(harness.html("usage")).not.toContain("Pool pool-b");
+  expect(usageRequests.slice(beforePrices)).toEqual([]);
+  harness.navigate("#/usage/overview");
   const exportButton = () =>
     findReactElement(
       harness.rendered.get("usage"),
@@ -1673,15 +1663,12 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
     );
   expect(exportButton()?.props.disabled).toBe(true);
   expect(usageRequests.slice(beforePrices)).toEqual([filteredMonth]);
-  // A price save completing after navigation supersedes the read just started.
   pricesSaved();
-  await waitFor(() => harness.html("usage").includes("Fleet (every pool)"));
-  expect(exportButton()?.props.disabled).toBe(false);
+  await waitFor(() => exportButton()?.props.disabled === false);
   expect(usageRequests.slice(beforePrices)).toEqual([
     filteredMonth,
     filteredMonth,
   ]);
-  expect(harness.html("usage")).not.toContain("Pool pool-b");
 
   harness.navigate("#/usage/history");
   await waitFor(() => harness.html("usage").includes("Peak 3"));
@@ -1700,7 +1687,7 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
   expect(window.location.hash).toBe("#/usage/overview");
 
   // Refreshing Overview must also invalidate the recent History query.
-  await waitFor(() => harness.html("usage").includes(">pool-a</th>"));
+  await waitFor(() => exportButton()?.props.disabled === false);
   const beforeRefresh = usageRequests.length;
   for (const listener of harness.elements
     .get("refresh")!
@@ -1758,11 +1745,11 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
     reloaded
       .html("usage")
       .includes(
-        'id="usage-panel-by-region" aria-labelledby="usage-tab-by-region" class="usage-tab-panel">',
+        'id="usage-panel-by-region" aria-labelledby="usage-tab-by-region">',
       ),
   );
   expect(reloaded.html("usage")).toContain(
-    'id="usage-tab-by-region" role="tab" class="usage-tab" href="#/usage/by-region" aria-selected="true"',
+    'id="usage-tab-by-region" role="tab" class="ui-tab" href="#/usage/by-region" aria-selected="true"',
   );
   expect(reloaded.html("usage")).toContain("Export CSV");
   expect(reloaded.html("usage")).toContain("Export JSON");
@@ -2233,12 +2220,12 @@ test("Analytics tabs persist in the URL across reloads, keep focus on tab switch
   expect(overviewHtml).toContain("Queue wait");
   expect(overviewHtml).not.toContain("Unknown");
 
-  // 2b. Regions tab links to Savings regional transfer comparison.
+  // 2b. Regions tab links to the regional transfer comparison in Costs.
   harness.navigate("#/analytics/regions");
   const regionsHtml = harness.html("history");
   expect(regionsHtml).toContain('id="analytics-panel-regions"');
   expect(regionsHtml).toContain(
-    '<a href="#/savings">Compare regional data prices in Savings →</a>',
+    '<a href="#/usage/by-region">Compare regional prices in Costs →</a>',
   );
 
   // 3. Reloading on #/analytics/jobs restores the Jobs tab from the URL hash.

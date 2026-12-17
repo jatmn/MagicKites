@@ -7,21 +7,22 @@ import {
 } from "./analytics-chart.tsx";
 import type { Pool } from "./fleet-model.ts";
 import { queries } from "./queries.ts";
+import { RegionalTransferCard } from "./regional-transfer.tsx";
 import Savings, {
   PoolEfficiencyLeaderboard,
-  RegionalTransferCard,
   RunnerSizing,
   planSavingsRefresh,
   projectMonthlyRunnerHours,
   runScaleToZeroApply,
 } from "./savings.tsx";
 import {
+  spendReduction,
   LOW_TRANSFER_THRESHOLD_GB,
   buildPoolLeaderboard,
   buildRegionalTransferComparison,
   formatTransferGb,
 } from "./savings-model.ts";
-import type { UsageResponse } from "./usage.tsx";
+import { UsageDetails, type UsageResponse } from "./usage.tsx";
 import { regionalEgress, type PoolJobInsightsView } from "./usage-model.ts";
 
 const queryKey = [
@@ -38,7 +39,7 @@ afterEach(() => {
 
 test("only an observed pool mounts the sizing query, even when the runner list is empty", () => {
   const paused = render(null);
-  expect(paused).toContain("current runner list is unavailable");
+  expect(paused).toContain("Runner list missing");
   expect(paused).not.toContain("Insufficient");
   expect(queries.getQueryState(queryKey)).toBeUndefined();
 
@@ -46,9 +47,13 @@ test("only an observed pool mounts the sizing query, even when the runner list i
   expect(queries.getQueryState(queryKey)).toBeDefined();
   queries.setQueryData(queryKey, empty);
   const observed = render([]);
-  expect(observed).toContain("Not enough CPU readings yet");
-  expect(observed).toContain("Not enough memory readings yet");
+  expect(observed).toContain("Missing readings");
   expect(observed).not.toContain("finished runners");
+  queries.setQueryData(queryKey, {
+    ...empty,
+    seriesLimited: ["cpuPeak", "ramPeak"],
+  });
+  expect(render([])).toContain("Runner series limit reached");
 });
 
 test("historical peaks and retry are available only while the pool is observed", async () => {
@@ -80,14 +85,14 @@ test("historical peaks and retry are available only while the pool is observed",
   ).rejects.toThrow("offline");
 
   const paused = render(null);
-  expect(paused).toContain("current runner list is unavailable");
+  expect(paused).toContain("Runner list missing");
   expect(paused).not.toContain("CPU peaked");
   expect(paused).not.toContain("Retry");
   const observed = render([]);
   expect(observed).toContain("Retry");
-  expect(observed).toContain("peaks from finished runners");
-  expect(observed).toContain("CPU peaked at 1 core");
-  expect(observed).toContain("Not enough memory readings yet");
+  expect(observed).not.toContain("No runners are running");
+  expect(observed).toContain("1 core");
+  expect(observed).toContain("Refresh failed");
 });
 
 test("ephemeral pools with sparse samples or seriesLimited still size with low confidence and job telemetry guardrails", () => {
@@ -141,9 +146,9 @@ test("ephemeral pools with sparse samples or seriesLimited still size with low c
   );
   expect(riskyHtml).toContain("Low confidence · 2 readings · 5 jobs");
   expect(riskyHtml).toContain("Memory may run out");
-  expect(riskyHtml).toContain("Don&#x27;t shrink memory");
+  expect(riskyHtml).toContain("Increase memory instead of shrinking");
   expect(riskyHtml).toContain("CPU is the limit");
-  expect(riskyHtml).toContain("Consider raising CPU");
+  expect(riskyHtml).toContain("CPU pressure");
 
   // When already at Bunny runner ceiling, renders ceiling-specific guidance instead of suggesting raising to the same value.
   const ceilingHtml = renderToStaticMarkup(
@@ -170,7 +175,19 @@ test("ephemeral pools with sparse samples or seriesLimited still size with low c
   );
   expect(cleanHtml).toContain("Low confidence · 2 readings");
   expect(cleanHtml).toContain("75% spare");
-  expect(cleanHtml).toContain("You could save up to");
+  expect(cleanHtml).toContain("Potential monthly savings");
+  const incomplete = renderToStaticMarkup(
+    <RunnerSizing
+      poolId="pool-a"
+      runners={[]}
+      resourceLimits={{ cpuMillis: 4000, memoryMiB: 4096 }}
+      insightsMissing
+    />,
+  );
+  expect(incomplete).toContain("CPU peak");
+  expect(incomplete).not.toContain("1.25 cores");
+  expect(incomplete).not.toContain("1.25 GB");
+  expect(incomplete).not.toContain("Potential monthly savings");
 });
 
 test("PoolEfficiencyLeaderboard renders plain-language scale-to-zero action only on eligible idle-waste pools", () => {
@@ -277,33 +294,39 @@ test("PoolEfficiencyLeaderboard renders plain-language scale-to-zero action only
       openSettings={() => {}}
     />,
   );
-  expect(html).toContain("Pools ranked by idle cost (last 7 days)");
+  expect(html).toContain("Savings by pool");
   expect(html.toLowerCase()).not.toContain("economy");
   expect(html.indexOf("Idle Pool")).toBeLessThan(html.indexOf("Lean Pool"));
-  expect(html).toContain("75% idle");
-  expect(html).toContain("4 / 1");
+  expect(html).toContain("75%");
+  expect(html).toMatch(/Passed jobs<\/dt><dd[^>]*>4</);
+  expect(html).toMatch(/Failed jobs<\/dt><dd[^>]*>1</);
   expect(html).toContain("Settings");
+  expect(html).toContain("Measured idle cost as % of spend");
 
-  // Only the eligible idle-waste row renders the Scale to zero when idle button + timeout hint.
-  expect(html.match(/Scale to zero when idle/g)?.length).toBe(1);
-  expect(html.match(/after 2 min idle/g)?.length).toBe(2); // visible <small> hint + button aria-label
+  // Only the eligible idle-waste row renders the Scale to zero after 2 min idle button + timeout hint.
+  expect(html.match(/>Scale to zero after 2 min idle</g)?.length).toBe(1);
+  expect(html).toContain(
+    'aria-label="Scale to zero after 2 min idle for Idle Pool"',
+  );
 
   const rowBlocks = html.match(/<tr[^>]*>[\s\S]*?<\/tr>/g) ?? [];
   const rowFor = (name: string) =>
     rowBlocks.find((tr) => tr.includes(name)) ?? "";
-  expect(rowFor("Idle Pool")).toContain("Scale to zero when idle");
+  expect(rowFor("Idle Pool")).toContain("Scale to zero after 2 min idle");
   expect(rowFor("Idle Pool")).toContain("after 2 min idle");
   expect(rowFor("Lean Pool")).toContain("Already scales to zero");
-  expect(rowFor("Lean Pool")).not.toContain("Scale to zero when idle");
+  expect(rowFor("Lean Pool")).not.toContain("Scale to zero after 2 min idle");
   expect(rowFor("Busy Pool")).toContain("No idle waste");
-  expect(rowFor("Busy Pool")).not.toContain("Scale to zero when idle");
+  expect(rowFor("Busy Pool")).not.toContain("Scale to zero after 2 min idle");
   expect(rowFor("Fresh Pool")).toContain("No idle data yet");
-  expect(rowFor("Fresh Pool")).not.toContain("Scale to zero when idle");
+  expect(rowFor("Fresh Pool")).not.toContain("Scale to zero after 2 min idle");
   expect(rowFor("Zero Max Pool")).toContain("Set maximum runners first");
-  expect(rowFor("Zero Max Pool")).not.toContain("Scale to zero when idle");
+  expect(rowFor("Zero Max Pool")).not.toContain(
+    "Scale to zero after 2 min idle",
+  );
 });
 
-test("Savings single-pool quick action shows Scale to zero when idle only when eligible and omits Economy wording", () => {
+test("Savings single-pool quick action shows Scale to zero after 2 min idle only when eligible and omits Economy wording", () => {
   const singlePool = (overrides: Record<string, unknown>) =>
     ({
       id: "pool-a",
@@ -327,7 +350,7 @@ test("Savings single-pool quick action shows Scale to zero when idle only when e
   );
   expect(noDataHtml.toLowerCase()).not.toContain("economy");
   expect(noDataHtml).toContain("No idle data yet");
-  expect(noDataHtml).not.toContain("Scale to zero when idle");
+  expect(noDataHtml).not.toContain("Scale to zero after 2 min idle");
 
   // Already on queue mode: shows "Already scales to zero" with no action button.
   const alreadyHtml = renderToStaticMarkup(
@@ -339,7 +362,7 @@ test("Savings single-pool quick action shows Scale to zero when idle only when e
   );
   expect(alreadyHtml.toLowerCase()).not.toContain("economy");
   expect(alreadyHtml).toContain("Already scales to zero");
-  expect(alreadyHtml).not.toContain("Scale to zero when idle");
+  expect(alreadyHtml).not.toContain("Scale to zero after 2 min idle");
 
   // No policy + maximum 0: shows "Set maximum runners first" with no action button.
   const zeroMaxHtml = renderToStaticMarkup(
@@ -351,10 +374,10 @@ test("Savings single-pool quick action shows Scale to zero when idle only when e
   );
   expect(zeroMaxHtml.toLowerCase()).not.toContain("economy");
   expect(zeroMaxHtml).toContain("Set maximum runners first");
-  expect(zeroMaxHtml).not.toContain("Scale to zero when idle");
+  expect(zeroMaxHtml).not.toContain("Scale to zero after 2 min idle");
 
-  // Eligible pool with observed idle waste > 0 renders the Scale to zero when idle action + timeout hint.
-  const to = Math.floor(Date.now() / 3_600_000) * 3_600_000;
+  // Eligible pool with observed idle waste > 0 renders the Scale to zero after 2 min idle action + timeout hint.
+  const to = Math.floor(Date.now() / 86_400_000) * 86_400_000;
   const poolWeekKey = [
     "savings",
     `/v1/analytics?from=${to - 7 * 86_400_000}&to=${to}&group=pool&metrics=cost,idleCost,busyCost,passed,failed,perJob,perBuildMinute`,
@@ -392,7 +415,7 @@ test("Savings single-pool quick action shows Scale to zero when idle only when e
       />,
     );
     expect(eligibleHtml.toLowerCase()).not.toContain("economy");
-    expect(eligibleHtml).toContain("Scale to zero when idle");
+    expect(eligibleHtml).toContain("Scale to zero after 2 min idle");
     expect(eligibleHtml).toContain("after 2 min idle");
   } finally {
     queries.removeQueries({ queryKey: poolWeekKey, exact: true });
@@ -576,12 +599,12 @@ test("buildTransferDonutOptions uses theme palette tokens for donut slices and t
       totalLabel={comparison.formattedTotal}
     />,
   );
-  expect(donutHtml).toContain('class="transfer-donut-chart"');
+  expect(donutHtml).toContain("h-52 w-full");
   expect(donutHtml).toContain('role="img"');
   expect(donutHtml).toContain(
     'aria-label="Data sent out by pricing region: 12.4 GB total. Europe and North America 10 GB (81%), Asia and Oceania 2.4 GB (19%)"',
   );
-  expect(donutHtml).toContain("<strong>12.4 GB</strong>");
+  expect(donutHtml).toContain(">12.4 GB</strong>");
 });
 
 test("RegionalTransferCard renders compact empty and low-traffic states with dynamic threshold and accessible exact values", () => {
@@ -597,11 +620,10 @@ test("RegionalTransferCard renders compact empty and low-traffic states with dyn
   expect(emptyHtml).toContain("Data sent out, by region");
   expect(emptyHtml).toContain('data-state="empty"');
   expect(emptyHtml).toContain("0 MB");
-  expect(emptyHtml).toContain("No data sent out recorded this month yet.");
-  expect(emptyHtml).toContain("Using Bunny&#x27;s standard regional prices.");
-  expect(emptyHtml).not.toContain("transfer-donut-chart");
+  expect(emptyHtml).toContain("No data sent out this month.");
+  expect(emptyHtml).toContain("Bunny regional prices");
   expect(emptyHtml).not.toContain("Loading chart");
-  expect(emptyHtml).not.toContain("transfer-rates-table");
+  expect(emptyHtml).not.toContain("Regional data price comparison");
   expect(emptyHtml).toContain(regionalEgress.source);
   expect(emptyHtml).toContain(`checked ${regionalEgress.checked}`);
 
@@ -616,15 +638,12 @@ test("RegionalTransferCard renders compact empty and low-traffic states with dyn
   );
   expect(lowHtml).toContain('data-state="low"');
   expect(lowHtml).toContain("200 KB");
+  expect(lowHtml).toContain(">Custom price $0.01/GB<");
   expect(lowHtml).toContain(`under ${threshold}`);
-  expect(lowHtml).toContain(`reaches ${threshold}`);
   expect(lowHtml).toContain("&lt; $0.01");
-  expect(lowHtml).toContain('tabindex="0"');
-  expect(lowHtml).toContain('title="Exact: $0.000002"');
-  expect(lowHtml).toContain('data-exact="Exact: $0.000002"');
+  expect(lowHtml).toContain('data-slot="tooltip-trigger"');
   expect(lowHtml).toContain('aria-label="&lt; $0.01 (Exact: $0.000002)"');
   expect(lowHtml).not.toContain("0.00 GB");
-  expect(lowHtml).not.toContain("transfer-donut-chart");
   expect(lowHtml).not.toContain("Loading chart");
   expect(lowHtml).toContain(regionalEgress.source);
   expect(lowHtml).toContain(`checked ${regionalEgress.checked}`);
@@ -644,12 +663,13 @@ test("RegionalTransferCard renders month-to-date labels, lazy donut slot, keyboa
   expect(subCentHtml).toContain("5 MB");
   expect(subCentHtml).not.toContain("0.00 GB");
   expect(subCentHtml).toContain("&lt; $0.01");
-  expect(subCentHtml).toContain('tabindex="0"');
-  expect(subCentHtml).toContain('title="Exact: $0.00005"');
+  expect(subCentHtml).toContain('data-slot="tooltip-trigger"');
   expect(subCentHtml).toContain('aria-label="&lt; $0.01 (Exact: $0.00005)"');
-  expect(subCentHtml).toContain('class="transfer-donut-chart"');
-  expect(subCentHtml).toContain("Current rate");
-  expect(subCentHtml).toContain("Est. cost to date");
+  expect(subCentHtml).toMatch(
+    /Loading chart|role="img" aria-label="Data sent out by pricing region/,
+  );
+  expect(subCentHtml).toContain("Custom price");
+  expect(subCentHtml).toContain("Estimated cost");
   expect(subCentHtml).not.toContain("Est. month cost");
   expect(subCentHtml).not.toContain("/mo");
 
@@ -668,18 +688,17 @@ test("RegionalTransferCard renders month-to-date labels, lazy donut slot, keyboa
     />,
   );
   expect(multiHtml).toContain("12.4 GB");
-  expect(multiHtml).toContain("sent out so far");
+  expect(multiHtml).toContain("Sent");
   expect(multiHtml).toContain("Data sent out by region");
-  expect(multiHtml).toContain("(DE, NY)");
-  expect(multiHtml).toContain("(SG)");
+  expect(multiHtml).toContain("DE, NY");
+  expect(multiHtml).toContain(">SG<");
   expect(multiHtml).toContain("Price comparison by region");
-  expect(multiHtml).toContain("Est. cost to date");
+  expect(multiHtml).toContain("Estimated cost");
   expect(multiHtml).not.toContain("Est. month cost");
   expect(multiHtml).not.toContain("/mo");
-  expect(multiHtml).toContain("+$0.25 to date");
-  expect(multiHtml).toContain('title="Exact difference to date: +$0.248"');
-  expect(multiHtml).toContain('data-current="true"');
-  expect(multiHtml).toContain("Current rate");
+  expect(multiHtml).toContain("+$0.25");
+  expect(multiHtml).toContain("Exact difference: +$0.248");
+  expect(multiHtml).toContain("Custom price");
   expect(multiHtml).toContain("+$0.02/GB");
   expect(multiHtml).toContain("+$0.035/GB");
   expect(multiHtml).toContain("+$0.05/GB");
@@ -692,7 +711,12 @@ test("RegionalTransferCard renders month-to-date labels, lazy donut slot, keyboa
   expect(multiHtml.toLowerCase()).not.toContain("ceiling");
 });
 
-test("Savings page wires regional transfer card from usage data for both zero and multi-region traffic", () => {
+const renderRegion = (data: UsageResponse) =>
+  renderToStaticMarkup(
+    <UsageDetails tab="by-region" pool="" budgets={null} data={data} />,
+  );
+
+test("Only Costs by region shows transfer for measured zero and multi-region traffic", () => {
   const usageKey = ["savings", "/v1/usage?"];
   const makeTotals = (egressGb: number) => ({
     coreHours: 1,
@@ -748,27 +772,96 @@ test("Savings page wires regional transfer card from usage data for both zero an
       assumptions: [],
     }) as unknown as UsageResponse;
 
+  const zeroHtml = renderRegion(baseUsage(0, []));
+  expect(zeroHtml).toContain("Data sent out, by region");
+  expect(zeroHtml).toContain('data-state="empty"');
+  expect(zeroHtml).toContain("0 MB");
+  const missing = baseUsage(0, []);
+  missing.estimate.totals.pricedMinutes.egress = 0;
+  missing.estimate.totals.completePodMinutes = 0;
+  expect(renderRegion(missing)).not.toContain("0 MB");
+  expect(renderRegion(missing)).toContain("No transfer measurements");
+  const small = baseUsage(0.00006, [{ region: "DE", egressGb: 0.00006 }]);
+  small.estimate.complete = false;
+  expect(renderRegion(small)).toContain("Partial coverage");
+  expect(renderRegion(small)).toContain("60 KB");
+  const active = baseUsage(4.5, [
+    { region: "DE", egressGb: 3.5 },
+    { region: "BR", egressGb: 1 },
+  ]);
+  const activeHtml = renderRegion(active);
+  expect(activeHtml).toContain("4.5 GB");
+  expect(activeHtml).toContain("Europe and North America");
+  expect(activeHtml).toContain("South America");
+  expect(activeHtml).toMatch(
+    /Loading chart|role="img" aria-label="Data sent out by pricing region/,
+  );
+  expect(activeHtml).toContain("+$0.035/GB");
+  expect(activeHtml.match(/Price comparison by region/g)).toHaveLength(1);
   try {
-    queries.setQueryData(usageKey, baseUsage(0, []));
-    const zeroHtml = renderToStaticMarkup(<Savings pools={[]} />);
-    expect(zeroHtml).toContain("Data sent out, by region");
-    expect(zeroHtml).toContain('data-state="empty"');
-    expect(zeroHtml).toContain("0 MB");
-
-    queries.setQueryData(
-      usageKey,
-      baseUsage(4.5, [
-        { region: "DE", egressGb: 3.5 },
-        { region: "BR", egressGb: 1.0 },
-      ]),
+    queries.setQueryData(usageKey, active);
+    const pools = [
+      { id: "pool-a", name: "Pool A", runners: null },
+      { id: "pool-b", name: "Pool B", runners: null },
+    ] as unknown as Pool[];
+    const savings = renderToStaticMarkup(<Savings pools={pools} />);
+    const sizing = renderToStaticMarkup(<Savings pools={pools} sizingPage />);
+    expect(savings).not.toContain("Price comparison by region");
+    expect(savings.match(/<table /g)).toHaveLength(1);
+    expect(savings).toContain('href="#/savings/sizing"');
+    expect(savings).toMatch(
+      /aria-label="[^".]*workload[^".]*prices[^".]*saved custom prices\."/,
     );
-    const activeHtml = renderToStaticMarkup(<Savings pools={[]} />);
-    expect(activeHtml).toContain("4.5 GB");
-    expect(activeHtml).toContain("Europe and North America");
-    expect(activeHtml).toContain("South America");
-    expect(activeHtml).toContain('class="transfer-donut-chart"');
-    expect(activeHtml).toContain("+$0.035/GB");
+    expect(savings).toContain("Savings opportunity");
+    expect(savings).not.toContain("Suggested CPU");
+    expect(sizing).toContain("Suggested CPU");
+    expect(sizing).toContain("Suggested memory");
+    expect(sizing).toContain("Pool A");
+    expect(sizing).toContain("Pool B");
+    expect(sizing).not.toContain("Savings opportunity");
+    expect(sizing).not.toContain("Price comparison by region");
   } finally {
-    queries.removeQueries({ queryKey: usageKey, exact: true });
+    queries.removeQueries({ queryKey: ["savings"] });
   }
+});
+
+const point = (at: number, value: number, samples = 1) => ({
+  at,
+  value,
+  samples,
+});
+const series = (at: number, value: number, samples = 1) => [
+  { id: "fleet", label: "Fleet", points: [point(at, value, samples)] },
+];
+
+test("spend reduction needs consecutive, fully priced windows and accepts genuine zeros", () => {
+  const report = {
+    from: 1,
+    to: 2,
+    width: 1,
+    current: series(1, 2),
+    previous: { from: 0, to: 1, series: series(0, 3) },
+    events: [],
+    moreEvents: false,
+    rateCardMissing: false,
+  };
+  expect(spendReduction(report)).toBe(1);
+  expect(spendReduction({ ...report, current: series(1, 5) })).toBe(-2);
+  expect(spendReduction({ ...report, current: series(1, 3) })).toBe(0);
+  expect(spendReduction({ ...report, current: series(1, 0) })).toBe(3);
+  expect(spendReduction({ ...report, current: series(1, 0, 0) })).toBeNull();
+  expect(spendReduction({ ...report, rateCardMissing: true })).toBeNull();
+  expect(spendReduction({ ...report, previous: null })).toBeNull();
+  expect(
+    spendReduction({
+      ...report,
+      current: [
+        {
+          id: "fleet",
+          label: "Fleet",
+          points: [{ ...point(1, 2), sourceTo: 1.5 }],
+        },
+      ],
+    }),
+  ).toBeNull();
 });

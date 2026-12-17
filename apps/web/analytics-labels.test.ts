@@ -74,9 +74,9 @@ import { ReleaseDetails } from "./releases.tsx";
 import { RunnerDetail } from "./runner-detail.tsx";
 import { RunnerPackingPreview } from "./runner-packing-preview.tsx";
 import { ResourceLimitFields } from "./runner-resource-fields.tsx";
+import { RegionalTransferCard } from "./regional-transfer.tsx";
 import Savings, {
   PoolEfficiencyLeaderboard,
-  RegionalTransferCard,
   RunnerSizing,
 } from "./savings.tsx";
 import { buildRegionalTransferComparison } from "./savings-model.ts";
@@ -88,6 +88,7 @@ import {
   describePricingSource,
 } from "./usage-model.ts";
 import { RateCardForm, PriceSettings } from "./bunny-prices.tsx";
+import { Budgets } from "./budgets.tsx";
 import { UsageDetails, type UsageResponse } from "./usage.tsx";
 import { computeAlerts } from "../manager/server/activity.ts";
 
@@ -1262,17 +1263,18 @@ test("rendered dashboard components and CSV exports contain zero banned jargon (
                   session: editor.session,
                   reload: async () => true,
                 })
-              : createElement(UsageDetails, {
-                  data: usageData,
-                  budgets: [],
-                  currentPeriodStart: start,
-                  pool: "",
-                  tab,
-                  onSelectTab: () => {},
-                  editor,
-                  dirty: () => {},
-                  notice: null,
-                }),
+              : tab === "budgets"
+                ? createElement(Budgets, {
+                    budgets: [],
+                    pool: "",
+                    editor: { ...editor, open: () => {} },
+                  })
+                : createElement(UsageDetails, {
+                    data: usageData,
+                    budgets: [],
+                    pool: "",
+                    tab,
+                  }),
           ),
         ] as const;
       },

@@ -43,19 +43,8 @@ export const usageTabs = [
   { id: "history", label: "History" },
   { id: "by-pool", label: "By pool" },
   { id: "by-region", label: "By region" },
-  { id: "budgets", label: "Budgets" },
 ] as const;
-
-export type UsageTab = (typeof usageTabs)[number]["id"];
-
-export const costsTabs = [
-  { id: "overview", label: "Overview" },
-  { id: "history", label: "History" },
-  { id: "by-pool", label: "By pool" },
-  { id: "by-region", label: "By region" },
-] as const;
-
-export type CostsTab = (typeof costsTabs)[number]["id"];
+export type UsageTab = (typeof usageTabs)[number]["id"] | "budgets";
 
 export const analyticsTabs = [
   { id: "overview", label: "Overview" },
@@ -241,10 +230,11 @@ export function resolveDashboardRedirect(fragment: string): string | null {
   if (baseFragment === "#/settings/github-app") return "#/settings/github";
   if (baseFragment === "#/usage/rates" || baseFragment === "#/costs/rates")
     return "#/settings/bunny";
+  if (baseFragment === "#/usage/budgets") return "#/costs/budgets";
   if (baseFragment === "#/costs") return "#/usage";
   const costsTabMatch = /^#\/costs\/([a-z-]+)$/.exec(baseFragment);
   if (costsTabMatch) {
-    const tab = costsTabs.find(({ id }) => id === costsTabMatch[1]);
+    const tab = usageTabs.find(({ id }) => id === costsTabMatch[1]);
     if (tab) return `#/usage/${tab.id}`;
   }
 
@@ -434,7 +424,10 @@ export function parseDashboardRoute(fragment: string): DashboardRoute {
     }
   }
 
-  if (baseFragment === "#/costs/budgets") {
+  if (
+    baseFragment === "#/costs/budgets" ||
+    baseFragment === "#/usage/budgets"
+  ) {
     return { section: "usage", tab: "budgets", budgetsPage: true };
   }
   if (baseFragment === "#/usage" || baseFragment === "#/costs") {
@@ -511,7 +504,7 @@ export function dashboardHref(route: DashboardRoute): string {
       : log;
   }
   if (route.section === "usage") {
-    if (route.budgetsPage) return "#/costs/budgets";
+    if (route.budgetsPage || route.tab === "budgets") return "#/costs/budgets";
     if (route.tab !== undefined) return `#/usage/${route.tab}`;
     return "#/usage";
   }

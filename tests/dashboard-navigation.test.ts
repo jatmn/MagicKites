@@ -134,6 +134,19 @@ test("preserves a Usage tab bookmark through sign-in", () => {
   expect(takeDashboardDestination(browser)).toBe("#/usage/by-region");
 });
 
+test("restores Budgets and Runner sizing directly after sign-in", () => {
+  for (const [link, expected] of [
+    ["#/usage/budgets", "#/costs/budgets"],
+    ["#/costs/budgets", "#/costs/budgets"],
+    ["#/savings/sizing", "#/savings/sizing"],
+  ] as const) {
+    const browser = browserWithSessionStorage(link);
+    rememberDashboardDestination(browser);
+    browser.location.hash = "";
+    expect(takeDashboardDestination(browser)).toBe(expected);
+  }
+});
+
 test("restores legacy price bookmarks on the Bunny page after sign-in", () => {
   for (const link of ["#/usage/rates", "#/costs/rates", "#/settings/bunny"]) {
     const browser = browserWithSessionStorage(link);

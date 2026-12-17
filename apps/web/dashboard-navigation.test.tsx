@@ -241,6 +241,7 @@ describe("dashboard navigation routes and redirects (#268)", () => {
 test("Settings restores the GitHub and Bunny price destinations through old bookmarks", () => {
   for (const [old, canonical] of [
     ["#/settings/github-app", "#/settings/github"],
+    ["#/usage/budgets", "#/costs/budgets"],
     ["#/usage/rates", "#/settings/bunny"],
     ["#/costs/rates", "#/settings/bunny"],
   ] as const) {

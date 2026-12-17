@@ -288,7 +288,7 @@ test("evaluateScaleToZeroAction enforces visibility rules across scaling modes, 
     ),
   ).toEqual({
     kind: "action",
-    label: "Scale to zero when idle",
+    label: "Scale to zero",
     detail: "after 2 min idle",
   });
 
@@ -304,7 +304,7 @@ test("evaluateScaleToZeroAction enforces visibility rules across scaling modes, 
     ),
   ).toEqual({
     kind: "action",
-    label: "Scale to zero when idle",
+    label: "Scale to zero",
     detail: "after 2 min idle",
   });
 
@@ -510,7 +510,7 @@ test("buildPoolLeaderboard sorts pools by idle waste descending and handles part
     scalingSummary: "Active (target 3)",
     scaleToZeroAction: {
       kind: "action",
-      label: "Scale to zero when idle",
+      label: "Scale to zero",
       detail: "after 2 min idle",
     },
   });

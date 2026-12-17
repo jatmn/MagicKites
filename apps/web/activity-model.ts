@@ -184,7 +184,7 @@ export function safeAlertLink(
   } else if (alert.poolId) {
     href = dashboardHref({ section: "pools", poolId: alert.poolId });
   } else if (alert.kind.startsWith("budget")) {
-    href = "#/usage/budgets";
+    href = "#/costs/budgets";
   } else if (
     alert.kind === "quota-hold" ||
     alert.kind === "database-size" ||
@@ -196,6 +196,7 @@ export function safeAlertLink(
     href = "#/activity";
   }
   if (!href) return null;
+  if (href === "#/usage/budgets") href = "#/costs/budgets";
   if (href === "#/settings") {
     if (alert.kind === "quota-hold") href = "#/settings/limits";
     if (alert.kind === "github-reconcile-stale") href = "#/settings/github";
@@ -234,7 +235,7 @@ export function safeAlertLink(
       : "View pool →"
     : href.startsWith("#/jobs")
       ? "View jobs →"
-      : href === "#/usage/budgets"
+      : href === "#/costs/budgets"
         ? "View budgets →"
         : href.startsWith("#/usage")
           ? "View costs →"

@@ -44,7 +44,8 @@ import {
 } from "./ui/overflow-menu.tsx";
 import { bunnyDefaultRateCardFallback } from "./usage-model.ts";
 import { RateCardForm, PriceSettings } from "./bunny-prices.tsx";
-import { UsageDetails, type UsageResponse } from "./usage.tsx";
+import { Budgets } from "./budgets.tsx";
+import { type UsageResponse } from "./usage.tsx";
 
 /** Plain-language copy policy (#165) applied to icon-button labels and tooltips. */
 const bannedJargon = new RegExp(
@@ -748,8 +749,7 @@ function renderAllDashboardViews(): Array<[string, string]> {
     [
       "UsageDetails (budgets)",
       renderToStaticMarkup(
-        <UsageDetails
-          data={sampleUsage}
+        <Budgets
           budgets={[
             {
               scope: { kind: "fleet" },
@@ -777,11 +777,7 @@ function renderAllDashboardViews(): Array<[string, string]> {
             },
           ]}
           pool=""
-          tab="budgets"
-          onSelectTab={() => {}}
-          editor={adminEditor}
-          dirty={() => {}}
-          notice={null}
+          editor={{ ...adminEditor, open: () => {} }}
         />,
       ),
     ],
@@ -830,7 +826,7 @@ function renderAllDashboardViews(): Array<[string, string]> {
               costPerBuildMinuteUsd: 0.1,
               scaleToZeroAction: {
                 kind: "action",
-                label: "Scale to zero when idle",
+                label: "Scale to zero",
                 detail: "after 2 min idle",
               },
             },
@@ -1038,14 +1034,21 @@ test("every icon button across all dashboard views has aria-label, title tooltip
       "RunnerTable: Export runners as JSON",
       "AnalyticsChart: Brush zoom",
       "AnalyticsChart: Reset chart zoom",
-      "UsageDetails (budgets): Edit budget for Fleet (every pool)",
       "Savings: Refresh savings",
-      "Savings: Settings for Linux AMD64",
-      "PoolEfficiencyLeaderboard: Settings for Linux AMD64",
       "BunnyPermissionsHealth: Re-check Bunny permissions",
       "DialogHeading: Close",
     ]),
   );
+  for (const [name, html] of views) {
+    if (name === "UsageDetails (budgets)")
+      expect(html).toMatch(
+        /aria-label="Edit budget for Fleet.*?>.*Edit<\/span><\/button>/,
+      );
+    if (name === "Savings" || name === "PoolEfficiencyLeaderboard")
+      expect(html).toMatch(
+        /aria-label="Settings for Linux AMD64".*?>.*Settings<\/span><\/button>/,
+      );
+  }
   expect(failures).toEqual([]);
 });
 
@@ -1086,7 +1089,7 @@ test("page actions keep BOTH an aria-hidden SVG icon AND visible label text (#17
     ["CreatePool", "Create pool"],
     ["PriceSettings", "Add custom prices"],
     ["RateCardForm", "Add custom prices"],
-    ["PoolEfficiencyLeaderboard", "Scale to zero when idle"],
+    ["PoolEfficiencyLeaderboard", "Scale to zero after 2 min idle"],
     ["ReleaseDetails", "Update to 0.4.0"],
     ["ReleaseDetails", "Set version"],
     ["PoolSettings (Scaling)", "Save scaling"],

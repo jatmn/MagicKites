@@ -978,15 +978,20 @@ export function RegionalTransferDonut({
     )
     .join(", ");
   return (
-    <div className="transfer-donut-frame">
+    <div className="relative mx-auto w-full max-w-56">
       <div
-        className="transfer-donut-chart"
+        className="h-52 w-full text-[var(--muted)]"
         ref={element}
         role="img"
         aria-label={`Data sent out by pricing region: ${totalLabel} total. ${ariaSummary}`}
       />
-      <div className="transfer-donut-center" aria-hidden="true">
-        <strong>{totalLabel}</strong>
+      <div
+        className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-8 text-center text-xs text-[var(--muted)]"
+        aria-hidden="true"
+      >
+        <strong className="text-base text-[var(--ink)] tabular-nums">
+          {totalLabel}
+        </strong>
         <span>sent out</span>
       </div>
     </div>

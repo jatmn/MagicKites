@@ -154,12 +154,11 @@ const Users = lazy(() => import("./users.tsx"));
 const Savings = lazy(() =>
   import("./savings.tsx").catch(() => ({
     default: () => (
-      <p role="alert">
-        Couldn’t load Savings.{" "}
-        <a href="./#/savings" onClick={() => location.reload()}>
-          Reload
-        </a>
-      </p>
+      <UnavailableState
+        message="Savings failed to load."
+        actionLabel="Reload"
+        onAction={() => location.reload()}
+      />
     ),
   })),
 );
@@ -538,6 +537,12 @@ export function startDashboard(options?: StartDashboardOptions) {
           );
         }
       });
+  }
+
+  function invalidatePrices() {
+    usageView?.invalidatePrices();
+    // Discard old prices even in a pending first read or an inactive report.
+    void queries.resetQueries({ queryKey: ["savings"] });
   }
 
   function ensureUsage() {
@@ -1309,17 +1314,26 @@ export function startDashboard(options?: StartDashboardOptions) {
       session?.capabilities.installation.includes("manage-users") ?? false;
     const activityRoute = route.section === "activity" ? route : undefined;
     const showLog = section === "activity" && activityRoute?.view === "log";
-    const title = showLog
-      ? "Activity log"
-      : (pool?.name ??
-        (section === "pools" && poolId
-          ? "Pool"
-          : dashboardSections.find(({ id }) => id === section)?.label) ??
-        "Fleet");
+    const canSeeUsage = hasUsageAccess(session);
+    const budgetsPage = route.section === "usage" && route.tab === "budgets";
+    const sizingPage = route.section === "savings" && route.view === "sizing";
+    const title = budgetsPage
+      ? "Budgets"
+      : sizingPage
+        ? "Runner sizing"
+        : showLog
+          ? "Activity log"
+          : (pool?.name ??
+            (section === "pools" && poolId
+              ? "Pool"
+              : dashboardSections.find(({ id }) => id === section)?.label) ??
+            "Fleet");
     heading.className =
       section === "settings" ||
       section === "jobs" ||
       section === "activity" ||
+      (canSeeUsage &&
+        (section === "usage" || (section === "savings" && data))) ||
       (section === "setup" && canCreate) ||
       (section === "users" && manageUsers) ||
       (data &&
@@ -1332,7 +1346,6 @@ export function startDashboard(options?: StartDashboardOptions) {
       heading.textContent = title;
       document.title = `${title} · MagicKites`;
     }
-    const canSeeUsage = hasUsageAccess(session);
     if (section === "history") {
       const analyticsTab =
         route.section === "history" ? (route.tab ?? "overview") : "overview";
@@ -1348,7 +1361,7 @@ export function startDashboard(options?: StartDashboardOptions) {
     }
     // Bunny can reveal changed prices even when a previous write completed off-page.
     if (previousPage === "bunny" && settingsPage !== "bunny" && canSeeUsage)
-      usageView?.invalidatePrices();
+      invalidatePrices();
     if (section === "usage" && session && canSeeUsage) {
       const usageTab =
         route.section === "usage" ? (route.tab ?? "overview") : "overview";
@@ -1408,7 +1421,7 @@ export function startDashboard(options?: StartDashboardOptions) {
     navigation.hidden = !section;
     const runnerId = route.section === "runners" ? route.runnerId : undefined;
     const navKey = section
-      ? `${section}\0${poolId ?? ""}\0${runnerId ?? ""}\0${showLog}\0${canSeeUsage ? 1 : 0}\0${manageUsers}`
+      ? `${section}\0${poolId ?? ""}\0${runnerId ?? ""}\0${showLog}\0${budgetsPage}\0${sizingPage}\0${canSeeUsage ? 1 : 0}\0${manageUsers}`
       : "";
     if (navKey !== lastNavKey) {
       lastNavKey = navKey;
@@ -1465,11 +1478,15 @@ export function startDashboard(options?: StartDashboardOptions) {
     let lead: ReactNode = null;
     if (section === "activity") lead = <ActivityHeader log={showLog} />;
     else if ((section === "usage" || section === "savings") && !canSeeUsage)
-      lead = <p>This account doesn’t have access to costs.</p>;
+      lead = (
+        <UnavailableState message="This account doesn’t have access to costs." />
+      );
     else if (section === "savings" && data && session) {
       lead = (
-        <Suspense fallback={<p role="status">Loading savings…</p>}>
+        <Suspense fallback={<EmptyState message="Loading savings…" />}>
           <Savings
+            key={fleetAccessGeneration}
+            sizingPage={sizingPage}
             pools={data.pools.filter((pool) =>
               poolCapabilities(session, pool.id).includes("view-usage"),
             )}
@@ -1630,7 +1647,7 @@ export function startDashboard(options?: StartDashboardOptions) {
               generation === fleetAccessGeneration &&
               hasUsageAccess(currentSession)
             )
-              usageView?.invalidatePrices();
+              invalidatePrices();
           }}
           refresh={triggerRefresh}
         />,
@@ -2341,6 +2358,7 @@ export function startDashboard(options?: StartDashboardOptions) {
     // Following an invite in this tab can be a fragment-only navigation.
     if (isInvite(window.location.hash)) return window.location.reload();
     const previousSection = route.section;
+    const wasBudgets = route.section === "usage" && route.tab === "budgets";
     const previousSettingsPool =
       route.section === "pools" && route.subpage === "settings"
         ? route.poolId
@@ -2377,7 +2395,10 @@ export function startDashboard(options?: StartDashboardOptions) {
       fleetPeriod = route.period ?? "24h";
     }
     const intraUsageTab =
-      previousSection === "usage" && route.section === "usage";
+      previousSection === "usage" &&
+      route.section === "usage" &&
+      !wasBudgets &&
+      route.tab !== "budgets";
     const intraHistoryTab =
       previousSection === "history" && route.section === "history";
     const intraSettingsTab =
