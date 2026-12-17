@@ -1583,6 +1583,7 @@ export function PoolSettings({
                 <div className="form-grid">
                   <NumberField
                     label="Maximum runners right now"
+                    hint={`The day-to-day limit cannot exceed Maximum runners (${edits.adminCeiling || (view.adminCeiling ?? "not set")}).`}
                     name="operatingMaximum"
                     value={
                       edits.operatingMaximum ?? view.operatingMaximum ?? ""
@@ -1600,6 +1601,7 @@ export function PoolSettings({
                   {editCeiling && (
                     <NumberField
                       label="Maximum runners"
+                      hint="Lowering this limit caps active runners without changing saved scaling settings."
                       name="adminCeiling"
                       max={1000}
                       value={edits.adminCeiling ?? view.adminCeiling ?? ""}
