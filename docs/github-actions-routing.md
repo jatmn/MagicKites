@@ -91,8 +91,8 @@ The manager sets `RUNNER_MODE=supervised` so each container runs one agent
 at a time. The [manual runner mode](github-actions-mode.md#configuration)
 uses credentials supplied by hand.
 
-Configure routing during pool creation or select the pool in **Settings →
-GitHub App → Pool routing**. Clear **All enabled repositories** to choose
+Configure routing during pool creation or open the pool’s **Settings →
+Routing** page. Clear **All enabled repositories** to choose
 a subset. Leaving it checked includes repositories enabled later. Only
 share a pool among workloads you trust equally, including Buildkite jobs.
 
@@ -177,7 +177,7 @@ require a label in the PR job’s `runs-on` that this pool’s runners do not
 offer. Give the intended PR runners that label. Adding a unique label only
 to the other jobs still lets the PR job match those runners.
 
-**Priority is off by default.** In **Pool routing → Queue priority**, turn
+**Priority is off by default.** Under the pool’s **Settings → Routing → Queue priority**, turn
 on **Enable priority** to serve higher values first and use FIFO within a
 level. Add `magickites-priority-high` (+1) or `magickites-priority-low` (−1)
 to `runs-on`. Normal priority is 0. Optionally honor Buildkite job priority

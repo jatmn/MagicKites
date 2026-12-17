@@ -87,7 +87,8 @@ import {
   describeBudgetStanding,
   describePricingSource,
 } from "./usage-model.ts";
-import { RateCardForm, UsageDetails, type UsageResponse } from "./usage.tsx";
+import { RateCardForm, PriceSettings } from "./bunny-prices.tsx";
+import { UsageDetails, type UsageResponse } from "./usage.tsx";
 import { computeAlerts } from "../manager/server/activity.ts";
 
 /** Plain-language dashboard copy policy (#165): banned technical/vendor jargon in visible UI text (tooltips and collapsed technical-details disclosures are allowed). */
@@ -1255,17 +1256,23 @@ test("rendered dashboard components and CSV exports contain zero banned jargon (
         return [
           `UsageDetails(${tab})`,
           renderToStaticMarkup(
-            createElement(UsageDetails, {
-              data: usageData,
-              budgets: [],
-              currentPeriodStart: start,
-              pool: "",
-              tab,
-              onSelectTab: () => {},
-              editor,
-              dirty: () => {},
-              notice: null,
-            }),
+            tab === "rates"
+              ? createElement(PriceSettings, {
+                  data: usageData,
+                  session: editor.session,
+                  reload: async () => true,
+                })
+              : createElement(UsageDetails, {
+                  data: usageData,
+                  budgets: [],
+                  currentPeriodStart: start,
+                  pool: "",
+                  tab,
+                  onSelectTab: () => {},
+                  editor,
+                  dirty: () => {},
+                  notice: null,
+                }),
           ),
         ] as const;
       },
@@ -1277,15 +1284,9 @@ test("rendered dashboard components and CSV exports contain zero banned jargon (
           periodStart: Date.UTC(2026, 10, 1),
           hasExistingCards: false,
           defaultCard: bunnyDefaultRateCardFallback,
-          editor: {
-            session: {
-              csrfToken: "tok",
-              capabilities: { installation: ["edit-budget-policy"], pool: [] },
-            },
-            reload: () => {},
-            active: () => true,
-            discard: () => {},
-          },
+          pending: false,
+          save: () => {},
+          cancel: () => {},
         }),
       ),
     ],

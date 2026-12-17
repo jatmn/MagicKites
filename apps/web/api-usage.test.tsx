@@ -95,9 +95,11 @@ test("API usage links to Settings and shows quota headroom, missing headers, com
   for (const text of [
     "80% used",
     "20 of 100 remaining",
-    "Reset ",
+    "Resets at ",
+    "20%",
+    'data-slot="stat-card"',
     "42 points",
-    "No rate-limit headers reported.",
+    "No rate-limit headers reported",
     "8 requests",
     "Fleet observation",
     "Jobs",
@@ -105,7 +107,8 @@ test("API usage links to Settings and shows quota headroom, missing headers, com
     "75%",
     "25%",
     "Requests per minute",
-    '<td class="numeric">2<span class="muted"> · HTTP 503, No response</span></td>',
+    "HTTP 503, No response",
+    'data-slot="status-badge" data-tone="critical"',
   ]) {
     expect(html).toContain(text);
   }
@@ -136,4 +139,45 @@ test("API usage labels log reads separately from fleet observations", () => {
   );
   expect(html).toContain("Runner logs");
   expect(html).not.toContain("Fleet observation");
+});
+
+test("API usage keeps known maxima without inventing percentages or current quota pressure", () => {
+  const html = renderToStaticMarkup(
+    <ApiReport
+      data={{
+        from: 0,
+        to: 310000,
+        width: 60000,
+        buckets: [],
+        errorCauses: [],
+        quotas: [
+          {
+            provider: "Bunny",
+            api: "REST",
+            scope: "account",
+            limit: 257,
+            remaining: null,
+            resetAt: null,
+            observedAt: 310000,
+            complexity: null,
+          },
+          {
+            provider: "Buildkite",
+            api: "REST",
+            scope: "organization",
+            limit: 100,
+            remaining: 0,
+            resetAt: 300000,
+            observedAt: 1000,
+            complexity: null,
+          },
+        ],
+      }}
+    />,
+  );
+  expect(html).toContain("Maximum 257");
+  expect(html.match(/<meter/g)).toHaveLength(1);
+  expect(html).toContain("last remaining");
+  expect(html).not.toContain('data-tone="critical"');
+  expect(html.replace(/<[^>]+>/g, " ")).not.toContain("observed");
 });

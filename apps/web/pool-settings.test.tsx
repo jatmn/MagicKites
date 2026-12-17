@@ -1086,15 +1086,17 @@ test("createFleetCapacity clears stale fleetSnapshot when /v1/fleet fails or omi
     capabilities: { installation: ["set-application-quota"], pool: [] },
   };
 
+  view.setPage("limits");
   await view.update(session);
-  expect(renderToStaticMarkup(rendered)).toContain("7 / 10");
+  expect(renderToStaticMarkup(rendered)).toContain("7 starting or running");
+  expect(renderToStaticMarkup(rendered)).toContain("Maximum 10");
 
   // Force a reload where /v1/fleet returns 503 while /v1/policies/fleet succeeds: stale utilization must clear.
   resetQueries();
   await view.update(session);
   const afterError = renderToStaticMarkup(rendered);
   expect(afterError).toContain("Save fleet capacity");
-  expect(afterError).not.toContain("7 / 10");
+  expect(afterError).not.toContain("7 starting or running");
   expect(afterError).not.toContain("Fleet maximum runners utilization");
 
   // Reload returning without `totals` also keeps fleetSnapshot cleared.
@@ -1135,12 +1137,13 @@ test("fleet ceiling utilization warns at >=85% and maintenance impact preview qu
     />,
   );
   expect(warnMeter).toContain("Close to the maximum (85% or more)");
-  expect(warnMeter).toContain("17 / 20");
+  expect(warnMeter).toContain("17 starting or running");
+  expect(warnMeter).toContain("Maximum 20");
   expect(warnMeter).toContain("85%");
   expect(warnMeter).toContain("3 more runners allowed");
   expect(warnMeter).toContain("above the Bunny app limit (18)");
-  expect(warnMeter).toContain('<section class="mb-3 grid gap-2.5"');
-  expect(warnMeter).toContain("notice !mb-0");
+  expect(warnMeter).toContain('data-slot="stat-card"');
+  expect(warnMeter).toContain('data-slot="alert"');
 
   // fleetCeiling === 0 must never render green "Room available".
   expect(
@@ -1179,7 +1182,8 @@ test("fleet ceiling utilization warns at >=85% and maintenance impact preview qu
   );
   expect(impactHtml).toContain("Pools affected");
   expect(impactHtml).toContain("2 with active runners");
-  expect(impactHtml).toContain("2 busy · 2 idle · 1 shutting down");
+  expect(impactHtml).toContain("2 busy · 2 idle");
+  expect(impactHtml).toContain("1 shutting down");
   expect(impactHtml).toContain("Jobs allowed to finish");
   expect(impactHtml).toContain("Running jobs finish before runners shut down");
 
@@ -1241,13 +1245,22 @@ test("BunnyPermissionsHealth renders all checks, warning banner with runbook lin
   expect(missingHtml).toContain("Cost summary (Statistics)");
   expect(missingHtml).toContain("Missing Statistics");
   expect(missingHtml).toContain(
-    "CPU, memory, and cost readings are turned off until the key is replaced",
+    "Replace BUNNY_API_KEY with a key granting Statistics to restore CPU, memory and cost readings",
   );
-  expect(missingHtml).toContain("HTTP 403 · scopedApiKey.forbidden");
+  expect(missingHtml).toContain("Check details");
+  expect(missingHtml).not.toContain("HTTP 403 · scopedApiKey.forbidden");
   expect(missingHtml).toContain(bunnyKeyRotationRunbookUrl);
   expect(missingHtml).toContain("Re-check permissions");
   expect(missingHtml.toLowerCase()).not.toContain("ceiling");
 
+  const noChecks = renderToStaticMarkup(
+    <BunnyPermissionsHealth
+      report={{ ...missingStats, checks: [], missingPermissions: [] }}
+    />,
+  );
+  expect(noChecks).toContain("No checks reported");
+  expect(noChecks).toContain("Bunny returned no checks. Re-check permissions.");
+  expect(noChecks).not.toContain("All checked permissions OK");
   const zoneOnly = renderToStaticMarkup(
     <BunnyPermissionsHealth
       report={{
@@ -1257,6 +1270,9 @@ test("BunnyPermissionsHealth renders all checks, warning banner with runbook lin
       }}
     />,
   );
+  expect(zoneOnly).toContain(">2 missing<");
+  expect(zoneOnly).toContain("DnsZone.Read for the selected zone");
+  expect(zoneOnly).toContain("PullZone.Read for the selected zone");
   expect(zoneOnly).toContain("BUNNY_DNS_API_KEY");
   expect(zoneOnly).toContain("BUNNY_PULLZONE_API_KEY");
   expect(zoneOnly).toContain(
@@ -1373,7 +1389,7 @@ test("BunnyPermissionsHealth renders all checks, warning banner with runbook lin
       message:
         "Bunny key lacks Statistics permission: CPU, RAM and cost readings disabled.",
     }),
-  ).toEqual({ href: "#/settings", label: "Open settings →" });
+  ).toEqual({ href: "#/settings/bunny", label: "Open settings →" });
 });
 
 test("createFleetCapacity displays Bunny permissions health for installation viewers and re-checks via ?checkPermissions=1", async () => {
@@ -1470,6 +1486,7 @@ test("createFleetCapacity displays Bunny permissions health for installation vie
     }),
   });
 
+  view.setPage("bunny");
   // Installation read-only viewer sees Bunny API key permissions without the editable capacity form.
   await view.update({
     csrfToken: "tok",

@@ -50,7 +50,7 @@ export function describePoolRelease(pool: PoolReleaseView): string {
 /** MagicKites's own update notice, or null when there is nothing to say. */
 export function managerNotice(view: ReleasesView): string | null {
   if (!view.latest || !view.manager.updateAvailable) return null;
-  return `Version ${view.latest.version} is out; MagicKites is running ${view.manager.version}. Update MagicKites to the new image ID.`;
+  return `Version ${view.latest.version} is available. Update the MagicKites image.`;
 }
 
 /** Why no pool is offered the published version, when that's the admin's to set up. */

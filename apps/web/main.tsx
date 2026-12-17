@@ -4,7 +4,7 @@ import { EmptyState, UnavailableState } from "./ui/empty-state.tsx";
 import { Button } from "./ui/button.tsx";
 import { PageHeader } from "./ui/page-header.tsx";
 import { jobHistoryHref } from "./job-history.tsx";
-import { CapacityLimits } from "./limits.tsx";
+import { SettingsMenu, SettingsContent } from "./installation-settings.tsx";
 import { isInvite, startInvite } from "./invite.ts";
 import {
   FleetTotals,
@@ -24,6 +24,8 @@ import {
 import {
   dashboardHref,
   dashboardSections,
+  settingsPages,
+  type SettingsPage,
   isShortcutIgnoredTarget,
   parseDashboardRoute,
   resolveDashboardRedirect,
@@ -59,12 +61,7 @@ import {
   type FleetResponse,
   type Pool,
 } from "./fleet-model.ts";
-import {
-  isInstallationAdmin,
-  poolCapabilities,
-  send,
-  type PoolScopes,
-} from "./settings.ts";
+import { poolCapabilities, send, type PoolScopes } from "./settings.ts";
 import { ActivityHeader, createActivity, createAlerts } from "./activity.tsx";
 import type { ActivityView, AlertsPayload } from "./activity-model.ts";
 import type {
@@ -147,8 +144,6 @@ const CreatePool = lazy(() =>
       ),
     })),
 );
-const ApiUsage = lazy(() => import("./api-usage.tsx"));
-const GitHubApp = lazy(() => import("./github-app.tsx"));
 const Users = lazy(() => import("./users.tsx"));
 const Savings = lazy(() =>
   import("./savings.tsx").catch(() => ({
@@ -276,6 +271,11 @@ export function startDashboard(options?: StartDashboardOptions) {
   );
   const navigationRoot = makeRoot(navigation);
   const introRoot = makeRoot(intro);
+  const settingsHeading = makeRoot(byId("settings-heading"));
+  const settingsMenu = makeRoot(byId("settings-menu"));
+  const settingsContent = byId("settings-content");
+  const settingsRoot = makeRoot(settingsContent);
+  let settingsPage: SettingsPage | null = null;
   let route = parseDashboardRoute(canonicalizeLocationHash());
   let routeIndex = window.navigation?.currentEntry?.index;
   let fleetPeriod: FleetPeriod =
@@ -424,7 +424,11 @@ export function startDashboard(options?: StartDashboardOptions) {
         historyView?.setQueueSummaries(next?.pools);
         if (fleetData && !signedOut) {
           renderPools();
-          if (route.section === "pools" || route.section === "fleet")
+          if (
+            route.section === "pools" ||
+            route.section === "fleet" ||
+            settingsPage === "buildkite"
+          )
             renderPage();
           if (route.section === "runners" && route.runnerId)
             renderRunnerTable();
@@ -683,13 +687,13 @@ export function startDashboard(options?: StartDashboardOptions) {
           !fleetData
         )
           return;
-        if (activeSection() === "settings")
+        if (settingsPage === "maintenance")
           view.update(currentSession, fleetData.pools, ensureRows());
       })
       .catch(() => {
         if (
           generation === fleetAccessGeneration &&
-          activeSection() === "settings"
+          settingsPage === "maintenance"
         ) {
           renderNotice(
             "Couldn't load Fleet maintenance. Reload the page to try again.",
@@ -1282,6 +1286,11 @@ export function startDashboard(options?: StartDashboardOptions) {
     const session = currentSession;
     const data = fleetData;
     const section = activeSection();
+    const previousPage = settingsPage;
+    settingsPage =
+      section === "settings" && route.section === "settings"
+        ? (route.page ?? "general")
+        : null;
     const pool = visiblePool();
     const poolId = route.section === "pools" ? route.poolId : undefined;
     const canCreate =
@@ -1298,6 +1307,7 @@ export function startDashboard(options?: StartDashboardOptions) {
           : dashboardSections.find(({ id }) => id === section)?.label) ??
         "Fleet");
     heading.className =
+      section === "settings" ||
       section === "jobs" ||
       section === "activity" ||
       (section === "setup" && canCreate) ||
@@ -1358,6 +1368,8 @@ export function startDashboard(options?: StartDashboardOptions) {
       section &&
       session &&
       (section === "jobs" ||
+        (settingsPage === "buildkite" &&
+          session.capabilities.pool.includes("view-status")) ||
         section === "pools" ||
         section === "fleet" ||
         (section === "runners" &&
@@ -1437,7 +1449,6 @@ export function startDashboard(options?: StartDashboardOptions) {
       ? session.capabilities.pool.includes("set-runner-resources") ||
         session.capabilities.pool.includes("set-runner-name-pattern")
       : false;
-    const powerControls = data ? poolPowerControls(session, data) : undefined;
     let lead: ReactNode = null;
     if (section === "activity") lead = <ActivityHeader log={showLog} />;
     else if ((section === "usage" || section === "savings") && !canSeeUsage)
@@ -1561,46 +1572,6 @@ export function startDashboard(options?: StartDashboardOptions) {
           actionHref={dashboardHref({ section: "pools" })}
         />
       );
-    } else if (section === "settings" && session && canViewPolicy) {
-      const admin = isInstallationAdmin(session);
-      const visible = data?.pools.filter(canViewSettings) ?? [];
-      lead = (
-        <>
-          {admin && (
-            <Suspense fallback={<p>Loading API usage…</p>}>
-              <ApiUsage key={session.githubUserId} />
-            </Suspense>
-          )}
-          {admin && data && (
-            <Suspense fallback={<p>Loading GitHub App settings…</p>}>
-              <GitHubApp key={session.githubUserId} session={session} />
-            </Suspense>
-          )}
-          {data && (
-            <PoolDirectory
-              pools={visible}
-              power={powerControls}
-              settings={openPoolSettings}
-            />
-          )}
-          {data ? (
-            <CapacityLimits
-              data={data}
-              pools={visible}
-              selected={
-                route.section === "settings" ? route.limitPool : undefined
-              }
-              editable={session.capabilities.installation.includes(
-                "set-application-quota",
-              )}
-            />
-          ) : (
-            <p role="status">
-              Limits are unavailable until fleet status loads.
-            </p>
-          )}
-        </>
-      );
     }
     intro.hidden = lead === null;
     if (lead !== null) {
@@ -1610,24 +1581,62 @@ export function startDashboard(options?: StartDashboardOptions) {
       introRoot.render(null);
       introMounted = false;
     }
-    if (section === "settings" && session) {
-      if (
-        lastRenderedSection !== "settings" ||
-        capacityLoadedGeneration !== fleetAccessGeneration
-      ) {
-        loadFleetCapacity(session);
-      }
-      if (data) {
+    if (settingsPage && session) {
+      const pageTitle =
+        settingsPages.find(({ id }) => id === settingsPage)?.label ??
+        "Settings";
+      settingsHeading.render(<PageHeader title={pageTitle} as="h2" />);
+      settingsMenu.render(<SettingsMenu page={settingsPage} />);
+      const { installation } = session.capabilities;
+      const canMaintain =
+        installation.includes("pause-fleet") ||
+        installation.includes("stop-fleet");
+      settingsContent.hidden =
+        (settingsPage === "domain" &&
+          installation.includes("set-application-quota")) ||
+        (settingsPage === "maintenance" && canMaintain && !!data);
+      settingsRoot.render(
+        <SettingsContent
+          key={fleetAccessGeneration}
+          session={session}
+          page={settingsPage}
+          data={data}
+          jobs={
+            jobsData && sameAccess(session, jobsData.access)
+              ? jobsData
+              : undefined
+          }
+          jobsError={jobsError}
+          selected={route.section === "settings" ? route.limitPool : undefined}
+          refresh={triggerRefresh}
+        />,
+      );
+      if (settingsPage === "maintenance" && canMaintain && data) {
         if (maintenanceView)
           maintenanceView.update(session, data.pools, ensureRows());
         else ensureMaintenance();
       }
+    } else if (previousPage) {
+      settingsRoot.render(null);
+      settingsHeading.render(null);
+      settingsMenu.render(null);
     }
+    if (previousPage === "maintenance" && settingsPage !== "maintenance")
+      maintenanceView?.clear();
+    if (previousPage !== settingsPage)
+      fleetCapacityView?.setPage(activePolicyPage());
+    if (
+      session &&
+      activePolicyPage() &&
+      (previousPage !== settingsPage ||
+        capacityLoadedGeneration !== fleetAccessGeneration)
+    )
+      loadFleetCapacity(session);
     lastRenderedSection = section;
     renderPools();
 
     renderRunnerTable();
-    if (section !== "settings" && maintenanceDialog.open)
+    if (settingsPage !== "maintenance" && maintenanceDialog.open)
       maintenanceDialog.close();
     if (focus && section && !document.querySelector("dialog[open]"))
       heading.focus();
@@ -1697,6 +1706,19 @@ export function startDashboard(options?: StartDashboardOptions) {
     );
   }
 
+  function activePolicyPage() {
+    const installation = currentSession?.capabilities.installation;
+    const editable = installation?.includes("set-application-quota");
+    if (
+      settingsPage === "bunny" &&
+      (editable || installation?.includes("view-policy"))
+    )
+      return settingsPage;
+    if (editable && (settingsPage === "limits" || settingsPage === "domain"))
+      return settingsPage;
+    return null;
+  }
+
   function loadFleetCapacity(session: Session) {
     const generation = fleetAccessGeneration;
     if (capacityLoadingGeneration === generation) return;
@@ -1708,7 +1730,10 @@ export function startDashboard(options?: StartDashboardOptions) {
           !sameAccess(currentSession, session)
         )
           return;
+        const page = activePolicyPage();
+        if (!page) return;
         capacityLoadedGeneration = generation;
+        view.setPage(page);
         return view.update(session);
       })
       .catch(() => {
@@ -2337,7 +2362,8 @@ export function startDashboard(options?: StartDashboardOptions) {
         intraUsageTab ||
         intraHistoryTab ||
         intraSettingsTab ||
-        activityTabFocused
+        activityTabFocused ||
+        (previousSection === "settings" && route.section === "settings")
       ),
     );
     if (fleetPeriod !== previousPeriod && currentSession) {
@@ -2361,7 +2387,8 @@ export function startDashboard(options?: StartDashboardOptions) {
     if (route.section === "settings" && currentSession) {
       void queries.invalidateQueries({ queryKey: ["manager-capacity"] });
       void queries.invalidateQueries({ queryKey: ["api-usage"] });
-      loadFleetCapacity(currentSession);
+      void queries.invalidateQueries({ queryKey: ["settings"] });
+      if (activePolicyPage()) loadFleetCapacity(currentSession);
     }
     alerts.refresh();
     activity.refresh();

@@ -111,7 +111,7 @@ describe("dashboard navigation routes and redirects (#268)", () => {
       ["#/savings/sizing", { section: "savings", view: "sizing" }],
       ["#/settings", { section: "settings" }],
       ["#/settings/general", { section: "settings", page: "general" }],
-      ["#/settings/github-app", { section: "settings", page: "github-app" }],
+      ["#/settings/github", { section: "settings", page: "github" }],
       ["#/settings/buildkite", { section: "settings", page: "buildkite" }],
       ["#/settings/bunny", { section: "settings", page: "bunny" }],
       ["#/settings/domain", { section: "settings", page: "domain" }],
@@ -236,4 +236,15 @@ describe("dashboard navigation routes and redirects (#268)", () => {
       'href="#/runners" data-section="runners" aria-current="location"',
     );
   });
+});
+
+test("Settings restores the GitHub and Bunny price destinations through old bookmarks", () => {
+  for (const [old, canonical] of [
+    ["#/settings/github-app", "#/settings/github"],
+    ["#/usage/rates", "#/settings/bunny"],
+    ["#/costs/rates", "#/settings/bunny"],
+  ] as const) {
+    expect(resolveDashboardRedirect(old)).toBe(canonical);
+    expect(dashboardHref(parseDashboardRoute(old))).toBe(canonical);
+  }
 });

@@ -534,7 +534,7 @@ export default function Savings({
                 {savingsLabels.adjustScaling}
               </ActionButton>
             ) : (
-              <a href="#/settings">{savingsLabels.reviewPresetsLink}</a>
+              <a href="#/pools">{savingsLabels.reviewPresetsLink}</a>
             )}
           </div>
           {scaleStatus && (

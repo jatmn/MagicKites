@@ -2,7 +2,18 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import type { ApiUsageReport } from "../../packages/control/store/api-usage.ts";
 import { fetchJson, queries } from "./queries.ts";
-import { Card, CardTitle } from "./ui/card.tsx";
+import {
+  DataTable,
+  EmptyState,
+  FormSection,
+  Label,
+  NativeSelect,
+  StatCard,
+  StatCardGrid,
+  StatusBadge,
+  TechnicalDetails,
+  UnavailableState,
+} from "./ui/index.ts";
 
 type Bucket = ApiUsageReport["buckets"][number];
 const purposes = {
@@ -24,87 +35,121 @@ const percentage = new Intl.NumberFormat(undefined, {
   maximumFractionDigits: 1,
 });
 
+const resetTime = new Intl.DateTimeFormat(undefined, {
+  hour: "numeric",
+  minute: "2-digit",
+});
 function Quotas({ data }: { data: ApiUsageReport }) {
   return (
-    <div className="grid gap-4 md:grid-cols-2">
+    <StatCardGrid>
       {(["Buildkite", "Bunny"] as const).map((provider) => {
-        const rows = data.quotas.filter((row) => row.provider === provider);
-        return (
-          <div key={provider}>
-            <h3>{provider}</h3>
-            {!rows.some((row) => row.scope !== "query") && (
-              <p className="muted">No rate-limit headers reported.</p>
-            )}
-            {rows.map(
-              ({
-                api,
-                scope,
-                observedAt,
-                limit,
-                remaining,
-                resetAt,
-                complexity,
-              }) => {
-                const expired = (resetAt ?? observedAt + 300_000) <= data.to;
-                const used =
-                  limit && remaining !== null && remaining <= limit
-                    ? (limit - remaining) / limit
-                    : null;
-                if (scope === "query")
-                  return (
-                    <p key={api + scope}>
-                      Latest GraphQL complexity · {complexity} points at{" "}
-                      {date.format(observedAt)}
-                    </p>
-                  );
-                return (
-                  <div key={api + scope}>
-                    <strong>
-                      {api} · {scope}
-                    </strong>{" "}
-                    {expired && <span>Last observed · </span>}
-                    {used !== null && (
-                      <>
-                        <meter
-                          min="0"
-                          max="1"
-                          high={0.8}
-                          optimum={0}
-                          value={used}
-                          aria-label={`${provider} ${api} ${scope} used`}
-                        />{" "}
-                        {percentage.format(used)} used ·{" "}
-                      </>
-                    )}
-                    {remaining === null ? "Unknown" : number.format(remaining)}
-                    {limit !== null && ` of ${number.format(limit)}`} remaining
-                    <p className="muted">
-                      Observed {date.format(observedAt)} ·{" "}
-                      {resetAt === null
-                        ? "Reset unknown"
-                        : `Reset ${date.format(resetAt)}`}
-                    </p>
-                  </div>
-                );
-              },
-            )}
-          </div>
+        const rows = data.quotas.filter(
+          (row) => row.provider === provider && row.scope !== "query",
+        );
+        if (!rows.length)
+          return (
+            <StatCard
+              key={provider}
+              label={provider + " remaining"}
+              value="—"
+              detail="No rate-limit headers reported"
+            />
+          );
+        return rows.map(
+          ({ api, scope, limit, remaining, observedAt, resetAt }) => {
+            const stale = (resetAt ?? observedAt + 300_000) <= data.to;
+            const share =
+              limit && remaining !== null && remaining <= limit
+                ? remaining / limit
+                : null;
+            const label = provider + " " + api + " " + scope;
+            const amount =
+              remaining === null
+                ? limit === null
+                  ? "No remaining count"
+                  : "Maximum " +
+                    number.format(limit) +
+                    ", remaining count not reported"
+                : number.format(remaining) +
+                  (limit === null ? "" : " of " + number.format(limit)) +
+                  " remaining";
+            return (
+              <StatCard
+                key={label}
+                label={label + (stale ? " last remaining" : " remaining")}
+                value={
+                  share === null
+                    ? remaining === null
+                      ? "—"
+                      : number.format(remaining)
+                    : percentage.format(share)
+                }
+                help={amount + " observed " + date.format(observedAt) + "."}
+                tone={
+                  stale
+                    ? "default"
+                    : share === 0
+                      ? "critical"
+                      : share !== null && share <= 0.2
+                        ? "attention"
+                        : "default"
+                }
+                detail={
+                  resetAt === null
+                    ? stale
+                      ? "Reading expired"
+                      : "No reset time reported"
+                    : (stale ? "Reset at " : "Resets at ") +
+                      resetTime.format(resetAt)
+                }
+                sparkline={
+                  share !== null && (
+                    <meter
+                      className="w-full"
+                      min={0}
+                      max={1}
+                      high={0.8}
+                      optimum={0}
+                      value={1 - share}
+                      aria-label={
+                        label + " " + percentage.format(1 - share) + " used"
+                      }
+                    />
+                  )
+                }
+              />
+            );
+          },
         );
       })}
-    </div>
+      {data.quotas.map(
+        (row) =>
+          row.scope === "query" &&
+          row.complexity !== null && (
+            <StatCard
+              key={row.provider + row.api}
+              label={row.provider + " GraphQL complexity"}
+              value={number.format(row.complexity) + " points"}
+              help={"Last observed " + date.format(row.observedAt) + "."}
+            />
+          ),
+      )}
+    </StatCardGrid>
   );
 }
 
 function trend(rows: Bucket[], data: ApiUsageReport) {
+  if (!rows[0]) return null;
   const step = 300 / (Math.floor((data.to - data.from) / data.width) + 1);
   const scale = 36 / Math.max(...rows.map((row) => row.requests));
   return (
     <svg
+      className="min-w-28"
       viewBox="0 0 300 44"
-      width="300"
+      width="100%"
       height="44"
       role="img"
-      aria-label={`${purposes[rows[0]!.purpose]} requests over time`}
+      aria-label={`${purposes[rows[0].purpose]} requests over time`}
     >
       <line x1="0" y1="44" x2="300" y2="44" stroke="var(--border)" />
       {rows.map(({ at, requests, errors, limited }) => (
@@ -137,6 +182,23 @@ function trend(rows: Bucket[], data: ApiUsageReport) {
   );
 }
 
+function requestStatus(r: {
+  errors: number;
+  requests: number;
+  limited: number;
+  cause: string;
+}) {
+  return r.errors ? (
+    <StatusBadge tone={r.errors / r.requests >= 0.2 ? "critical" : "attention"}>
+      {r.cause || "Request failed"}
+    </StatusBadge>
+  ) : r.limited ? (
+    <StatusBadge tone="attention">Rate limited</StatusBadge>
+  ) : (
+    <StatusBadge tone="good">OK</StatusBadge>
+  );
+}
+
 export function ApiReport({ data }: { data: ApiUsageReport }) {
   const [filter, setFilter] = useState("");
   const groups = new Map<Bucket["purpose"], Map<number, Bucket>>();
@@ -155,8 +217,11 @@ export function ApiReport({ data }: { data: ApiUsageReport }) {
   let total = 0;
   for (const row of data.buckets) {
     if (filter && filter !== row.provider + " " + row.api) continue;
-    if (!groups.has(row.purpose)) groups.set(row.purpose, new Map());
-    const series = groups.get(row.purpose)!;
+    let series = groups.get(row.purpose);
+    if (!series) {
+      series = new Map();
+      groups.set(row.purpose, series);
+    }
     const bucket = series.get(row.at);
     if (bucket) {
       bucket.requests += row.requests;
@@ -165,86 +230,103 @@ export function ApiReport({ data }: { data: ApiUsageReport }) {
     } else series.set(row.at, { ...row });
     total += row.requests;
   }
+  const rows = [...groups].map(([purpose, series]) => {
+    const values = [...series.values()];
+    const sum = (key: "requests" | "limited" | "errors") =>
+      values.reduce((n, row) => n + row[key], 0);
+    return {
+      purpose,
+      values,
+      requests: sum("requests"),
+      limited: sum("limited"),
+      errors: sum("errors"),
+      cause: causes(purpose),
+    };
+  });
+  const interval =
+    data.width === 60_000
+      ? "minute"
+      : data.width === 3_600_000
+        ? "hour"
+        : "day";
   return (
     <>
       <Quotas data={data} />
-      <div className="panel-section-heading">
-        <h3>{number.format(total)} requests</h3>
-        <label>
-          API{" "}
-          <select value={filter} onChange={(e) => setFilter(e.target.value)}>
-            <option value="">All APIs</option>
-            {["Buildkite REST", "Buildkite GraphQL", "Bunny REST"].map(
-              (name) => (
-                <option key={name}>{name}</option>
-              ),
-            )}
-          </select>
-        </label>
-      </div>
-      <p className="muted">
-        {date.format(data.from)} – {date.format(data.to)} · Counts include
-        retries. Each row shows its own peak. Circles mark rate limits and
-        squares mark errors.
-      </p>
-      {total ? (
-        <div
-          className="table-wrap"
-          role="region"
-          tabIndex={0}
-          aria-label="API requests by purpose"
-        >
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Purpose</th>
-                <th>
-                  Requests per{" "}
-                  {data.width === 60_000
-                    ? "minute"
-                    : data.width === 3_600_000
-                      ? "hour"
-                      : "day"}
-                </th>
-                {["Requests", "Share", "Rate-limited", "Errors"].map(
-                  (label) => (
-                    <th key={label} className="numeric">
-                      {label}
-                    </th>
-                  ),
-                )}
-              </tr>
-            </thead>
-            <tbody>
-              {[...groups].map(([purpose, series]) => {
-                const rows = [...series.values()];
-                const sum = (key: "requests" | "limited" | "errors") =>
-                  rows.reduce((n, row) => n + row[key], 0);
-                const cause = causes(purpose);
-                return (
-                  <tr key={purpose}>
-                    <th scope="row">{purposes[purpose]}</th>
-                    <td>{trend(rows, data)}</td>
-                    <td className="numeric">
-                      {number.format(sum("requests"))}
-                    </td>
-                    <td className="numeric">
-                      {percentage.format(sum("requests") / total)}
-                    </td>
-                    <td className="numeric">{number.format(sum("limited"))}</td>
-                    <td className="numeric">
-                      {number.format(sum("errors"))}
-                      {cause && <span className="muted">{` · ${cause}`}</span>}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      ) : (
-        <p>No requests recorded in this range.</p>
-      )}
+      <FormSection
+        title={number.format(total) + " requests"}
+        help="Counts include retries, with rate limits marked by circles and errors by squares."
+        headerAction={
+          <Label>
+            API
+            <NativeSelect
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+            >
+              <option value="">All APIs</option>
+              {["Buildkite REST", "Buildkite GraphQL", "Bunny REST"].map(
+                (name) => (
+                  <option key={name}>{name}</option>
+                ),
+              )}
+            </NativeSelect>
+          </Label>
+        }
+      >
+        <DataTable
+          caption="API requests by purpose"
+          rows={rows}
+          rowKey={(row) => row.purpose}
+          empty={{ message: "No requests recorded in this range." }}
+          columns={[
+            {
+              id: "purpose",
+              header: "Purpose",
+              cell: (r) => purposes[r.purpose],
+            },
+            {
+              id: "trend",
+              header: "Requests per " + interval,
+              cell: (r) => trend(r.values, data),
+            },
+            {
+              id: "requests",
+              header: "Requests",
+              align: "right",
+              cell: (r) => number.format(r.requests),
+            },
+            {
+              id: "share",
+              header: "Share",
+              align: "right",
+              cell: (r) => percentage.format(r.requests / total),
+            },
+            {
+              id: "limited",
+              header: "Rate-limited",
+              align: "right",
+              cell: (r) => number.format(r.limited),
+            },
+            {
+              id: "errors",
+              header: "Errors",
+              align: "right",
+              cell: (r) => number.format(r.errors),
+            },
+            {
+              id: "status",
+              header: "Status",
+              cell: (r) => requestStatus(r),
+            },
+          ]}
+        />
+        <TechnicalDetails
+          label="Reporting period"
+          items={[
+            { label: "From", value: date.format(data.from) },
+            { label: "To", value: date.format(data.to) },
+          ]}
+        />
+      </FormSection>
     </>
   );
 }
@@ -265,25 +347,31 @@ export default function ApiUsage() {
     queries,
   );
   return (
-    <Card>
-      <div className="panel-section-heading">
-        <CardTitle>API usage</CardTitle>
-        <label>
-          Range{" "}
-          <select value={range} onChange={(e) => setRange(e.target.value)}>
+    <div className="grid min-w-0 gap-4">
+      <div className="flex justify-end">
+        <Label>
+          Range
+          <NativeSelect
+            value={range}
+            onChange={(e) => setRange(e.target.value)}
+          >
             <option value="1h">Last hour</option>
             <option value="24h">Last 24 hours</option>
             <option value="30d">Last 30 days</option>
-          </select>
-        </label>
+          </NativeSelect>
+        </Label>
       </div>
       {query.isError ? (
-        <p role="alert">API usage is unavailable. Use Refresh to try again.</p>
+        <UnavailableState
+          message="Couldn’t load API usage."
+          actionLabel="Retry"
+          onAction={() => void query.refetch()}
+        />
       ) : query.data ? (
         <ApiReport data={query.data} />
       ) : (
-        <p role="status">Loading API usage…</p>
+        <EmptyState message="Loading API usage…" />
       )}
-    </Card>
+    </div>
   );
 }

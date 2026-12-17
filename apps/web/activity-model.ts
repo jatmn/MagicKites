@@ -190,6 +190,15 @@ export function safeAlertLink(
     href = "#/activity";
   }
   if (!href) return null;
+  if (href === "#/settings") {
+    if (alert.kind === "quota-hold") href = "#/settings/limits";
+    if (alert.kind === "github-reconcile-stale") href = "#/settings/github";
+    if (
+      alert.kind === "inventory-startup-failed" ||
+      alert.kind === "bunny-statistics-permission-missing"
+    )
+      href = "#/settings/bunny";
+  }
   const label = href.startsWith("#/pools/")
     ? alert.runnerName
       ? `View ${alert.runnerName} in pool →`
@@ -202,7 +211,7 @@ export function safeAlertLink(
           ? "View costs →"
           : href === "#/settings/api-usage"
             ? "View API usage →"
-            : href === "#/settings"
+            : href.startsWith("#/settings")
               ? "Open settings →"
               : href === "#/activity"
                 ? "View alerts →"

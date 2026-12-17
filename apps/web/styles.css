@@ -1244,40 +1244,13 @@ td.numeric {
   color: var(--accent);
   border-color: var(--accent-border);
 }
-.rate-card-item {
-  display: grid;
-  gap: 0.55rem;
-  padding: 0.85rem 1rem;
-  border-radius: 0.6rem;
-  background: var(--surface);
-}
-.panel-section-heading,
-.rate-card-head {
+.panel-section-heading {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem 1rem;
 }
-.rate-card-title {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.45rem 0.6rem;
-}
-.rate-card-title h4 {
-  margin: 0;
-  font-size: 0.95rem;
-}
-.rate-card-confirm {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem 1rem;
-  margin-block-end: 0;
-}
-.rate-card-list,
 .usage-details,
 .usage-tab-panel {
   display: grid;
@@ -1343,15 +1316,6 @@ td.numeric {
   max-height: 20rem;
   overflow: auto;
   font-size: 0.82rem;
-}
-.maintenance-preview {
-  margin: 0;
-  padding-left: 1.2rem;
-  font-size: 0.88rem;
-}
-.maintenance-preview ul {
-  padding-left: 1.2rem;
-  color: var(--muted);
 }
 .analytics-dashboard {
   display: grid;
@@ -2415,12 +2379,6 @@ td.numeric {
   background: var(--accent-soft);
 }
 
-.rate-card-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.45rem;
-}
 .transfer-empty p {
   margin: 0;
   font-size: 0.85rem;

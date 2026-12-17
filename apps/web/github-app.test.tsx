@@ -39,12 +39,16 @@ test("GitHub App settings separate personal repositories from suspended organiza
     <Repositories data={data} busy={false} toggle={() => {}} />,
   );
   expect(html).toContain("octo · Personal · 1 of 1 enabled");
-  expect(html).toContain("octo/app · Public");
+  expect(html).toContain(">Visibility<");
+  expect(html).toMatch(/>octo\/app<\/td><td[^>]*>Public</);
   expect(html).toContain("Use pool policy");
   expect(html).toContain("team · Organization · Suspended");
-  expect(html).toContain("team/lib · Private");
-  expect(html.match(/checked=/g)).toHaveLength(1);
-  expect(html.match(/disabled=/g)).toHaveLength(1);
+  expect(html).toMatch(/>team\/lib<\/td><td[^>]*>Private</);
+  expect(html.match(/aria-checked="true"/g)).toHaveLength(1);
+  expect(
+    html.match(/<button[^>]*role="checkbox"[^>]* disabled=""/g),
+  ).toHaveLength(1);
+  expect(html).not.toContain("Fork policy for team/lib");
 });
 
 test("GitHub App routing shows ordered sets, retained restrictions and actionable unrouted job details", () => {

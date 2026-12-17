@@ -14,7 +14,7 @@ Follow the [manager deployment guide](../../../docs/managed-deployment.md) to bu
 
 The server reads the environment listed in [`templates/manager.json`](../../../templates/manager.json). A missing or invalid variable stops startup with exit status 64 and names the variable, never its value. Use `BK_BUNNY_GRANTS` to bootstrap an installation Admin. An empty string leaves saved [users and teams](../auth/README.md#manage-access) in effect. The dashboard reads `GET /v1/access` and sends changes to `POST /v1/access` with the current revision, origin and CSRF token. A stale revision returns 409. `SESSION_KEY` and `SECRETS_KEY` are different 32-byte keys encoded as unpadded base64url, for example from `openssl rand 32 | basenc --base64url | tr -d =`. `SESSION_IDLE_TIMEOUT_SECONDS` (default `604800`, 7 days; allowed `900`–`2592000`) sets the sliding idle timeout for dashboard sessions, and `SESSION_MAX_LIFETIME_SECONDS` (default `2592000`, 30 days; at least `SESSION_IDLE_TIMEOUT_SECONDS` and at most `7776000`) sets their absolute maximum lifetime. `BUNNY_DATABASE_URL` must include a host and use HTTPS or `libsql://`. Plain HTTP is accepted only on a loopback address for a local reference server.
 
-Follow the [Bunny API key guide](../../../docs/bunny-api-key.md) for `BUNNY_API_KEY`. Grant Magic Containers **Create**, **Read**, **Delete** and **Statistics** for **All** apps with `GlobalAllow` off. The manager logs missing scopes (`bunny-permissions-missing`) and excessive access (`bunny-permissions-over-broad`). **Settings → Bunny API key permissions** shows every startup check and can repeat the reads. Optional custom-domain checks require a separate key and a single zone ID per product (`BUNNY_DNS_API_KEY` with `BUNNY_DNS_ZONE_ID`, or `BUNNY_PULLZONE_API_KEY` with `BUNNY_PULLZONE_ID`). Leave both pairs unset for manual setup.
+Follow the [Bunny API key guide](../../../docs/bunny-api-key.md) for `BUNNY_API_KEY`. Grant Magic Containers **Create**, **Read**, **Delete** and **Statistics** for **All** apps with `GlobalAllow` off. The manager logs missing scopes (`bunny-permissions-missing`) and excessive access (`bunny-permissions-over-broad`). **Settings → Bunny** shows every startup check and can repeat the reads. Optional custom-domain checks require a separate key and a single zone ID per product (`BUNNY_DNS_API_KEY` with `BUNNY_DNS_ZONE_ID`, or `BUNNY_PULLZONE_API_KEY` with `BUNNY_PULLZONE_ID`). Leave both pairs unset for manual setup.
 
 ## Requests
 
@@ -73,8 +73,8 @@ and a revision. Admin changes use `POST` with that revision and the session CSRF
 
 **Upgrading to migration 035.** Each existing GitHub or shared pool receives
 the `self-hosted,linux,x64,magickites` set at order 100, initially allowing
-all enabled repositories. Review these defaults in **Settings → GitHub App →
-Pool routing** and restrict repositories before enabling dispatch.
+all enabled repositories. Review these defaults on each pool’s
+**Settings → Routing** page and restrict repositories before enabling dispatch.
 Switching through Buildkite preserves saved sets, order and restrictions.
 
 The directory also includes `routes` for GitHub and shared pools. Save one pool with

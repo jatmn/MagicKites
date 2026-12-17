@@ -5,7 +5,21 @@ import type { FleetResponse } from "./fleet-model.ts";
 import { NumberField, wholeNumber } from "./pool-settings.tsx";
 import { fetchJson, queries } from "./queries.ts";
 import { failure, send, type EditorSession } from "./settings.ts";
-import { CardTitle } from "./ui/card.tsx";
+import {
+  Alert,
+  Button,
+  DataTable,
+  EmptyState,
+  FormField,
+  FormSection,
+  Input,
+  StatCard,
+  StatCardGrid,
+  StatusBadge,
+  TechnicalDetails,
+  UnavailableState,
+  type StatusTone,
+} from "./ui/index.ts";
 import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 
 import type {
@@ -121,101 +135,83 @@ export function FleetCeilingMeter({
   applicationQuota: number | null;
 }) {
   const usage = fleetCeilingUtilization(snapshot, fleetCeiling);
-  const badge =
-    usage.fleetCeiling === null
-      ? { tone: "inactive", label: capacityLabels.maxNotSet }
-      : usage.fleetCeiling === 0
-        ? { tone: "critical", label: capacityLabels.maxZero }
-        : usage.atCeiling
-          ? { tone: "critical", label: capacityLabels.atMaximum }
-          : usage.nearCeiling
-            ? { tone: "attention", label: capacityLabels.closeToMaximum }
-            : { tone: "good", label: capacityLabels.roomToAdd };
-  const meterMax =
-    usage.fleetCeiling !== null && usage.fleetCeiling > 0
-      ? usage.fleetCeiling
-      : 1;
-  const meterValue =
-    usage.fleetCeiling !== null ? Math.min(usage.activeRunners, meterMax) : 0;
-
+  const warning =
+    usage.fleetCeiling === 0
+      ? capacityLabels.maxZero
+      : usage.atCeiling
+        ? capacityLabels.atMaximum
+        : usage.nearCeiling
+          ? capacityLabels.closeToMaximum
+          : null;
   return (
     <section
-      className="mb-3 grid gap-2.5"
-      aria-label={capacityLabels.maxAllPools}
+      aria-label="Fleet maximum runners utilization"
+      className="grid min-w-0 gap-3"
     >
-      <div className="panel-section-heading">
-        <h3>{capacityLabels.maxAllPools}</h3>
-        <span className={`badge ${badge.tone}`}>{badge.label}</span>
-      </div>
-      <dl className="stat-tiles">
-        <div>
-          <dt>Runners vs maximum</dt>
-          <dd>
-            {usage.activeRunners} / {usage.fleetCeiling ?? "—"}
-            {usage.fleetCeiling !== null && (
+      <StatCardGrid>
+        <StatCard
+          label="Active runners"
+          value={usage.activeRunners}
+          detail={
+            usage.fleetCeiling === null
+              ? capacityLabels.maxNotSet
+              : "Maximum " + usage.fleetCeiling
+          }
+          help={
+            usage.inFlightRunners +
+            " " +
+            capacityLabels.startingOrRunning +
+            (usage.observedRunners === null
+              ? ""
+              : " · " + usage.observedRunners + " reported by Bunny") +
+            "."
+          }
+        />
+        <StatCard
+          label={capacityLabels.used}
+          value={usage.percent === null ? "—" : usage.percent + "%"}
+          sparkline={
+            usage.percent !== null && (
               <meter
-                className="metric-track mt-1.5"
+                className="w-full"
+                aria-label="Fleet maximum runners utilization"
                 min={0}
-                max={meterMax}
-                value={meterValue}
-                aria-label={`Maximum runners (all pools): ${usage.activeRunners} of ${usage.fleetCeiling} runners (${usage.percent}%)`}
+                max={100}
+                value={Math.min(usage.percent, 100)}
               />
-            )}
-            <small>
-              {usage.observedRunners !== null &&
-              usage.observedRunners !== usage.inFlightRunners
-                ? `${usage.inFlightRunners} ${capacityLabels.startingOrRunning} · ${usage.observedRunners} reported by Bunny`
-                : `${usage.inFlightRunners} ${capacityLabels.startingOrRunning}`}
-            </small>
-          </dd>
-        </div>
-        <div>
-          <dt>{capacityLabels.used}</dt>
-          <dd>
-            {usage.percent === null ? "—" : `${usage.percent}%`}
-            <small>
-              {usage.fleetCeiling === null
-                ? "Set a maximum below"
-                : `of ${usage.fleetCeiling}-runner maximum`}
-            </small>
-          </dd>
-        </div>
-        <div>
-          <dt>{capacityLabels.runnersYouCanAdd}</dt>
-          <dd>
-            {usage.headroom === null ? "—" : usage.headroom}
-            <small>
-              {usage.headroom === null
-                ? capacityLabels.noLimit
-                : `${usage.headroom} more ${usage.headroom === 1 ? "runner" : "runners"} allowed`}
-            </small>
-          </dd>
-        </div>
-      </dl>
-      {usage.nearCeiling && usage.fleetCeiling !== null && (
-        <p className="notice !mb-0" data-tone="warning">
-          {usage.fleetCeiling === 0
-            ? "Maximum runners (all pools) is set to 0. No new runners can start until the maximum is raised."
-            : usage.atCeiling
-              ? `Your fleet is at its ${usage.fleetCeiling}-runner maximum. Raise the maximum or wait for idle runners to shut down before new builds start.`
-              : `Your fleet is using ${usage.percent}% of its ${usage.fleetCeiling}-runner maximum (${usage.headroom} more ${usage.headroom === 1 ? "runner" : "runners"} allowed).`}
-        </p>
+            )
+          }
+        />
+        <StatCard
+          label={capacityLabels.runnersYouCanAdd}
+          value={usage.headroom ?? "—"}
+          detail={usage.headroom === null ? capacityLabels.noLimit : undefined}
+        />
+      </StatCardGrid>
+      {warning && (
+        <Alert
+          tone={usage.atCeiling ? "critical" : "attention"}
+          badge={warning}
+        >
+          {usage.atCeiling
+            ? "Raise the maximum to start more runners."
+            : usage.headroom + " more runners allowed"}
+        </Alert>
       )}
       {applicationQuota !== null &&
         usage.fleetCeiling !== null &&
         usage.fleetCeiling > applicationQuota && (
-          <p className="muted text-xs">
+          <Alert>
             Maximum runners ({usage.fleetCeiling}) is above the Bunny app limit
-            ({applicationQuota}). An app can hold multiple runners. See Limits
-            for actual app usage.
-          </p>
+            ({applicationQuota}). Apps can hold multiple runners.
+          </Alert>
         )}
     </section>
   );
 }
 
 function permissionCheckBadge(check: BunnyPermissionCheckView): {
-  tone: string;
+  tone: StatusTone;
   label: string;
 } {
   switch (check.status) {
@@ -226,7 +222,7 @@ function permissionCheckBadge(check: BunnyPermissionCheckView): {
     case "missing-permission":
       return { tone: "critical", label: `Missing ${check.permission}` };
     case "unavailable":
-      return { tone: "attention", label: "Unavailable" };
+      return { tone: "attention", label: "Check failed" };
     case "skipped":
       return { tone: "inactive", label: "Skipped" };
   }
@@ -256,44 +252,54 @@ export function DomainSettings({
 }) {
   const hostname = new URL(domains.publicUrl).hostname;
   return (
-    <section
-      className="mt-4 grid gap-2.5 [overflow-wrap:anywhere]"
-      aria-label="Manager domain"
+    <FormSection
+      title="Manager domain"
+      help="Redeploy to change PUBLIC_URL, PUBLIC_EXTRA_HOSTS or BUNNY_CNAME_TARGET and keep the old host active until runners move."
+      headerAction={
+        secureOrigin === domains.publicUrl ? (
+          <StatusBadge tone="good">HTTPS active in this browser</StatusBadge>
+        ) : (
+          <StatusBadge tone="attention">Unverified HTTPS</StatusBadge>
+        )
+      }
     >
-      <h3>Manager domain</h3>
-      <p>
-        Public URL <a href={domains.publicUrl}>{domains.publicUrl}</a>
-      </p>
-      <p>
-        Extra hosts <code>{domains.extraHosts.join(", ") || "None"}</code>
-      </p>
-      <ol className="grid list-decimal gap-2 pl-5">
-        <li>
-          Add <code>{hostname}</code> to the endpoint’s pull zone. Point its
-          CNAME to{" "}
-          <code>
-            {domains.cnameTarget ?? "the target shown under Hostnames in Bunny"}
-          </code>
-          . Use flattening at the apex.
-        </li>
-        <li>
-          Certificate status —{" "}
-          {secureOrigin === domains.publicUrl
-            ? "HTTPS active in this browser"
-            : "Unverified from this page"}
-          . Check issuance and Force SSL in Bunny.
-        </li>
-        <li>
-          Register the GitHub OAuth callback <code>{domains.callbackUrl}</code>
-        </li>
-      </ol>
-      <p>
-        Redeploy the manager to change <code>PUBLIC_URL</code>,{" "}
-        <code>PUBLIC_EXTRA_HOSTS</code> or <code>BUNNY_CNAME_TARGET</code>. Keep
-        the old host active until all runners have moved.
-      </p>
-    </section>
+      <FormField
+        label="Public URL"
+        help="Check certificate issuance and Force SSL in Bunny."
+      >
+        <a className="break-all" href={domains.publicUrl}>
+          {domains.publicUrl}
+        </a>
+      </FormField>
+      <FormField label="Extra hosts">
+        <div className="break-all">{domains.extraHosts.join(", ") || "—"}</div>
+      </FormField>
+      <FormField
+        label="CNAME target"
+        help={
+          "Add " +
+          hostname +
+          " to the endpoint pull zone and point its CNAME here, using flattening at the apex."
+        }
+      >
+        <div className="break-all">
+          {domains.cnameTarget ?? "See Hostnames in Bunny"}
+        </div>
+      </FormField>
+      <FormField
+        label="GitHub OAuth callback"
+        htmlFor="manager-callback"
+        help="Register this callback URL in GitHub."
+      >
+        <Input id="manager-callback" value={domains.callbackUrl} readOnly />
+      </FormField>
+    </FormSection>
   );
+}
+
+function permissionStatus(row: BunnyPermissionCheckView) {
+  const badge = permissionCheckBadge(row);
+  return <StatusBadge tone={badge.tone}>{badge.label}</StatusBadge>;
 }
 
 export function BunnyPermissionsHealth({
@@ -322,25 +328,27 @@ export function BunnyPermissionsHealth({
     (check) => check.status === "unavailable",
   );
   const hasSkipped = report.checks.some((check) => check.status === "skipped");
-  const overall = overBroad
+  const overall: { tone: StatusTone; label: string } = overBroad
     ? { tone: "critical", label: "Too broad" }
     : missing.length > 0
-      ? { tone: "critical", label: `Missing ${missing.join(", ")}` }
+      ? { tone: "critical", label: missing.length + " missing" }
       : hasUnavailable
-        ? { tone: "attention", label: "Check unavailable" }
+        ? { tone: "attention", label: "Check failed" }
         : hasSkipped
           ? { tone: "inactive", label: "Some checks skipped" }
-          : { tone: "good", label: "All checked permissions OK" };
-
+          : !report.checks.length
+            ? { tone: "inactive", label: "No checks reported" }
+            : { tone: "good", label: "All checked permissions OK" };
+  const details = report.checks.filter(
+    (check) => check.detail || check.failure,
+  );
   return (
-    <section
-      className="mt-4 grid gap-2.5"
-      aria-label="Bunny API key permissions"
-    >
-      <div className="panel-section-heading">
-        <h3>Bunny API key permissions</h3>
+    <FormSection
+      title="Bunny API key permissions"
+      help="Allow Create, Read, Delete and Statistics on all apps with Global Allow off, noting Create and Delete are never tested."
+      headerAction={
         <div className="flex flex-wrap items-center gap-2">
-          <span className={`badge ${overall.tone}`}>{overall.label}</span>
+          <StatusBadge tone={overall.tone}>{overall.label}</StatusBadge>
           {onRecheck && (
             <IconButton
               icon="refresh"
@@ -355,96 +363,102 @@ export function BunnyPermissionsHealth({
             />
           )}
         </div>
-      </div>
-      {overBroad && (
-        <p className="notice !mb-0" data-tone="warning" role="alert">
-          Bunny key is broader than MagicKites needs.{" "}
-          {keys.size > 0 && (
-            <>
-              Check <code>{[...keys].join(", ")}</code>.{" "}
-            </>
-          )}
-          <a href={bunnyKeyGuideUrl} target="_blank" rel="noreferrer">
-            Review the required scopes and replace the affected key →
-          </a>
-        </p>
-      )}
-      {managerMissing.length > 0 && (
-        <p className="notice !mb-0" data-tone="warning" role="alert">
-          Manager key <code>BUNNY_API_KEY</code> is missing{" "}
-          <strong>{managerMissing.join(", ")}</strong>.
-          {missing.includes("Statistics") &&
-            " CPU, memory, and cost readings are turned off until the key is replaced."}
-          {missing.includes("Read") && " Listing runners requires Read access."}{" "}
-          <a href={bunnyKeyRotationRunbookUrl} target="_blank" rel="noreferrer">
-            Replace this key →
-          </a>
-        </p>
-      )}
-      {(["DnsZone.Read", "PullZone.Read"] as const).map(
-        (permission) =>
-          missing.includes(permission) && (
-            <p
-              key={permission}
-              className="notice !mb-0"
-              data-tone="warning"
-              role="alert"
-            >
-              <code>
+      }
+    >
+      <div className="contents [overflow-wrap:anywhere]">
+        {overBroad && (
+          <Alert
+            tone="critical"
+            actions={
+              <Button variant="outline" asChild>
+                <a href={bunnyKeyGuideUrl}>Restrict access</a>
+              </Button>
+            }
+          >
+            Bunny key is broader than MagicKites needs. {[...keys].join(", ")}
+          </Alert>
+        )}
+        {!!managerMissing.length && (
+          <Alert tone="critical">
+            Replace BUNNY_API_KEY with a key granting{" "}
+            {managerMissing.join(" and ")} to restore{" "}
+            {managerMissing
+              .map((permission) =>
+                permission === "Read"
+                  ? "runner listings"
+                  : "CPU, memory and cost readings",
+              )
+              .join(" and ")}
+            .
+          </Alert>
+        )}
+        {(["DnsZone.Read", "PullZone.Read"] as const).map(
+          (permission) =>
+            missing.includes(permission) && (
+              <Alert
+                key={permission}
+                tone="critical"
+                actions={
+                  <Button variant="outline" asChild>
+                    <a href={bunnyKeyGuideUrl + "#optional-custom-domain-keys"}>
+                      Check zone key
+                    </a>
+                  </Button>
+                }
+              >
                 {permission === "DnsZone.Read"
                   ? "BUNNY_DNS_API_KEY"
-                  : "BUNNY_PULLZONE_API_KEY"}
-              </code>{" "}
-              is missing <strong>{permission}</strong> for the selected zone.{" "}
-              <a
-                href={bunnyKeyGuideUrl + "#optional-custom-domain-keys"}
-                target="_blank"
-                rel="noreferrer"
-              >
-                Check the zone and its key →
-              </a>
-            </p>
-          ),
+                  : "BUNNY_PULLZONE_API_KEY"}{" "}
+                needs {permission} for the selected zone.
+              </Alert>
+            ),
+        )}
+        {error && <Alert tone="critical">{error}</Alert>}
+      </div>
+      <DataTable
+        rows={report.checks}
+        rowKey={(row) => row.id}
+        caption="Bunny access"
+        columns={[
+          {
+            id: "permission",
+            header: "Permission",
+            cell: (row) => row.label + " (" + row.permission + ")",
+          },
+          {
+            id: "status",
+            header: "Status",
+            cell: permissionStatus,
+          },
+        ]}
+        empty={{ message: "Bunny returned no checks. Re-check permissions." }}
+        unavailableNote={
+          hasUnavailable
+            ? {
+                message: "Bunny couldn’t confirm access. Re-check permissions.",
+              }
+            : undefined
+        }
+      />
+      {!!details.length && (
+        <TechnicalDetails
+          label="Check details"
+          items={details.map((check) => ({
+            label: check.label,
+            value: [check.detail, permissionCheckTooltip(check)]
+              .filter(Boolean)
+              .join(" · "),
+          }))}
+        />
       )}
-      {error && (
-        <p className="notice !mb-0" data-tone="error" role="status">
-          {error}
-        </p>
-      )}
-      <dl className="stat-tiles">
-        {report.checks.map((check) => {
-          const badge = permissionCheckBadge(check);
-          const detail =
-            check.detail ??
-            (check.status === "missing-permission"
-              ? "Permission denied by Bunny"
-              : check.status === "unavailable"
-                ? "Bunny could not confirm access"
-                : null);
-          const techTooltip = permissionCheckTooltip(check);
-          return (
-            <div key={check.id}>
-              <dt>
-                {check.label} ({check.permission})
-              </dt>
-              <dd>
-                <span className={`badge ${badge.tone}`} title={techTooltip}>
-                  {badge.label}
-                </span>
-                {detail && <small title={techTooltip}>{detail}</small>}
-              </dd>
-            </div>
-          );
-        })}
-      </dl>
-      <p className="muted text-xs">
-        Manager key requires Create, Read, Delete and Statistics for all Bunny
-        apps with Global Allow off. Create and Delete are never tested.{" "}
-        <a href={bunnyKeyRotationRunbookUrl} target="_blank" rel="noreferrer">
-          Manager key replacement guide →
-        </a>
-      </p>
-    </section>
+      <div>
+        <Button variant="outline" asChild>
+          <a href={bunnyKeyRotationRunbookUrl} target="_blank" rel="noreferrer">
+            Manager key replacement guide
+          </a>
+        </Button>
+      </div>
+    </FormSection>
   );
 }
 
@@ -483,98 +497,133 @@ export function createFleetCapacity(
   const editing = () =>
     dirty || container.querySelector("form:focus-within") !== null;
 
+  let page: "limits" | "domain" | "bunny" | null = null;
+  let draft: { quota: string; ceiling: string } | null = null;
   function render() {
     const current = policy;
-    const editable = canEditCapacity();
-    const permissions = current?.bunnyPermissions ?? null;
-    if (!editable) {
-      if (!permissions) {
-        container.hidden = true;
-        root.render(null);
-        return;
-      }
+    container.hidden = !page;
+    if (!page) {
+      root.render(null);
+      return;
+    }
+    const retryButton = retry && (
+      <Button
+        variant="outline"
+        disabled={reloading}
+        onClick={() => void retryLoad()}
+      >
+        Retry loading fleet capacity
+      </Button>
+    );
+    if (!current) {
       root.render(
-        <BunnyPermissionsHealth
-          report={permissions}
-          checking={recheckingPermissions}
-          error={permissionsError}
-          onRecheck={() => void recheckPermissions()}
-        />,
+        retry ? (
+          <UnavailableState message={status} action={retryButton} />
+        ) : (
+          <EmptyState message="Loading fleet policy…" />
+        ),
       );
-      container.hidden = false;
+      return;
+    }
+    if (page !== "limits") {
+      root.render(
+        retry ? (
+          <UnavailableState message={status} action={retryButton} />
+        ) : page === "domain" ? (
+          current.domains ? (
+            <DomainSettings domains={current.domains} />
+          ) : (
+            <UnavailableState message="Manager domain wasn’t reported. Refresh to retry." />
+          )
+        ) : current.bunnyPermissions ? (
+          <BunnyPermissionsHealth
+            report={current.bunnyPermissions}
+            checking={recheckingPermissions}
+            error={permissionsError}
+            onRecheck={() => void recheckPermissions()}
+          />
+        ) : (
+          <UnavailableState
+            message={
+              permissionsError || "No Bunny key report. Re-check permissions."
+            }
+            action={
+              <Button
+                variant="outline"
+                disabled={recheckingPermissions}
+                onClick={() => void recheckPermissions()}
+              >
+                Re-check permissions
+              </Button>
+            }
+          />
+        ),
+      );
+      return;
+    }
+    if (!canEditCapacity()) {
+      root.render(null);
+      container.hidden = true;
       return;
     }
     root.render(
-      <>
-        <CardTitle>Fleet capacity</CardTitle>
-        {current && fleetSnapshot && (
+      <div className="grid min-w-0 gap-3">
+        {fleetSnapshot && (
           <FleetCeilingMeter
             snapshot={fleetSnapshot}
             fleetCeiling={current.fleetCeiling}
             applicationQuota={current.applicationQuota}
           />
         )}
-        {current && (
-          <form
-            key={formKey}
-            className="settings-form"
-            inert={saving || obsolete}
-            onInput={() => {
-              dirty = true;
-            }}
-            onSubmit={(event) => void save(event, current.revision)}
+        <form
+          key={formKey}
+          inert={saving || obsolete}
+          onInput={(e) => {
+            dirty = true;
+            const fields = new FormData(e.currentTarget);
+            draft = {
+              quota: String(fields.get("quota") ?? ""),
+              ceiling: String(fields.get("ceiling") ?? ""),
+            };
+          }}
+          onSubmit={(event) => void save(event, current.revision)}
+        >
+          <FormSection
+            title="Fleet capacity"
+            footer={
+              <ActionButton icon="save" type="submit" variant="default">
+                Save fleet capacity
+              </ActionButton>
+            }
           >
-            <div className="form-grid">
+            <div className="grid min-w-0 gap-3 lg:grid-cols-2">
               <NumberField
                 label={capacityLabels.bunnyAppLimit}
                 name="quota"
-                defaultValue={current.applicationQuota ?? ""}
-                hint={capacityLabels.bunnyAppLimitTooltip}
+                max={100000}
+                defaultValue={draft?.quota ?? current.applicationQuota ?? ""}
+                hint="Bunny limits the number of apps, each of which can run multiple runners."
               />
               <NumberField
                 label={capacityLabels.maxAllPools}
                 name="ceiling"
-                defaultValue={current.fleetCeiling ?? ""}
+                max={100000}
+                defaultValue={draft?.ceiling ?? current.fleetCeiling ?? ""}
                 hint="The most runners all pools together can run."
               />
             </div>
-            <ActionButton icon="save" type="submit" variant="default">
-              Save fleet capacity
-            </ActionButton>
-          </form>
+          </FormSection>
+        </form>
+        {status && (
+          <Alert
+            tone={saving ? "info" : status === "Saved." ? "good" : "critical"}
+            actions={retryButton}
+          >
+            {status}
+          </Alert>
         )}
-        {/* Outside the form, which is inert while saving, so the result stays announced. */}
-        <p
-          className="notice fleet-capacity-status"
-          role="status"
-          data-tone={
-            saving ? "loading" : status === "Saved." ? undefined : "error"
-          }
-        >
-          {status}
-        </p>
-        {retry && (
-          <IconButton
-            icon="retry"
-            size="card"
-            label="Retry loading fleet capacity"
-            tooltip="Retry"
-            disabled={reloading}
-            onClick={() => void retryLoad()}
-          />
-        )}
-        {current?.domains && <DomainSettings domains={current.domains} />}
-        {permissions && (
-          <BunnyPermissionsHealth
-            report={permissions}
-            checking={recheckingPermissions}
-            error={permissionsError}
-            onRecheck={() => void recheckPermissions()}
-          />
-        )}
-      </>,
+      </div>,
     );
-    container.hidden = false;
   }
 
   async function recheckPermissions() {
@@ -699,6 +748,7 @@ export function createFleetCapacity(
       return true;
     }
     policy = next;
+    draft = null;
     formKey++;
     retry = false;
     obsolete = false;
@@ -706,7 +756,7 @@ export function createFleetCapacity(
     status =
       message ||
       (next.actorId === "bunny-quota-error"
-        ? "Bunny refused to start a runner because your account's app limit is reached. Enter the Bunny app limit to start runners again."
+        ? "Bunny blocked runner starts at your account limit, so enter the Bunny app limit."
         : "");
     render();
     return true;
@@ -777,6 +827,8 @@ export function createFleetCapacity(
     request++;
     lifetime++;
     policy = null;
+    page = null;
+    draft = null;
     fleetSnapshot = null;
     session = null;
     saving = false;
@@ -796,6 +848,11 @@ export function createFleetCapacity(
 
   return {
     hide,
+    setPage(next: typeof page) {
+      if (page === next) return;
+      page = next;
+      render();
+    },
     async update(next: EditorSession) {
       const allowed =
         next.capabilities.installation.includes("set-application-quota") ||
@@ -805,9 +862,7 @@ export function createFleetCapacity(
         return true;
       }
       session = next;
-      return saving || reloading || (!!policy && !obsolete && editing())
-        ? true
-        : await load("", true);
+      return saving || reloading ? true : await load("", true);
     },
   };
 }
