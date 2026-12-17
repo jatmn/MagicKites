@@ -480,11 +480,11 @@ export function ReleaseDetails({
   );
   function selected(pool: PoolReleaseView) {
     const saved = choice(pool).selected;
-    return saved
-      ? pool.versions?.find((pin) => samePin(saved, pin))
-      : pool.upgradeAvailable
-        ? pool.versions?.[0]
-        : pool.versions?.find((pin) => samePin(pin, pool));
+    if (saved) return pool.versions?.find((pin) => samePin(saved, pin));
+    if (pool.discoveryError) return undefined;
+    return pool.upgradeAvailable
+      ? pool.versions?.[0]
+      : pool.versions?.find((pin) => samePin(pin, pool));
   }
   const columns = releaseColumns(rows, selected, choose, (id) => {
     if (!details.includes(id)) setDetails([...details, id]);

@@ -306,6 +306,7 @@ async function discover(
         catalog.discoveryError = incomplete ? "partial" : "no-versions";
         return;
       }
+      let unresolved = versions.length;
       for (const version of versions) {
         work.push(async () => {
           const digest = await resolveDigest(
@@ -313,17 +314,19 @@ async function discover(
             { ...image, tag: version },
             signal,
           );
+          if (!digestPattern.test(digest)) return;
+          // A verified digest that PUT excludes still completed its lookup.
+          unresolved--;
           if (
-            !digestPattern.test(digest) ||
-            (digest === latest?.manifest.digest &&
-              !sameImage(pool, latest, releaseRegistryId))
+            digest !== latest?.manifest.digest ||
+            sameImage(pool, latest, releaseRegistryId)
           )
-            return;
-          catalog.versions.push({ version, digest });
-          catalog.discoveryError =
-            !incomplete && catalog.versions.length === versions.length
+            catalog.versions.push({ version, digest });
+          if (incomplete || unresolved > 0) catalog.discoveryError = "partial";
+          else
+            catalog.discoveryError = catalog.versions.length
               ? null
-              : "partial";
+              : "no-versions";
         });
       }
     });

@@ -51,6 +51,8 @@ The dashboard uses the manager's authenticated `GET /v1/session` and `GET /v1/fl
 
 **Releases** lists the runner version for each pool. Choose a verified registry tag, including a pilot, then select **Update**. **Roll back** restores the exact previous image. **More → Technical details** shows the image digests, the option to allow one fewer runner during replacement, and manual fields for images outside the list. **Settings → General** shows the manager version.
 
+Use **Refresh** on **Releases** to check for new tags. Background polling tracks rollout progress and usually reuses the current list. With an incomplete list, **Update available** means the manager verified an update but could not confirm the newest tag. Choose a tag explicitly to enable **Update**.
+
 Failed actions show a notification at the edge of the window. If a version change fails, correct the issue and retry. A conflicting settings revision reloads the pool’s current values. If only the runner inventory changed, check the new runner list before retrying with your draft.
 
 The dashboard uses React components with local shadcn/ui primitives, Tailwind's Bun plugin, TanStack Query for reads, and Apache ECharts for analytics. The settings, costs and releases editors remain in their own modules. Their writes still go directly to the manager with its CSRF token and use the existing revision and retry rules. The dashboard cancels and clears session-scoped reads on account or access changes.

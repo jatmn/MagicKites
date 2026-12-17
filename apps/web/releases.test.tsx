@@ -72,6 +72,24 @@ test("Releases is one table with automatic pilot choices even without GitHub rel
   );
 });
 
+test("an incomplete list shows a verified update but requires an explicit choice", () => {
+  const html = renderToStaticMarkup(
+    <ReleaseDetails
+      view={{ ...view, pools: [{ ...pool, discoveryError: "partial" }] }}
+      capabilities={admin}
+      change={change}
+    />,
+  );
+  const table = html.slice(html.indexOf("<table"));
+  expect(table).toContain("Update available");
+  expect(table).toContain("1.2.0-pilot.10");
+  expect(table).toMatch(
+    /<option[^>]*selected=""[^>]*>Choose version<\/option>/,
+  );
+  expect(table).not.toContain(">Update<");
+  expect(table).toContain("Roll back");
+});
+
 test("manual pins and saved drafts live only inside Technical details", () => {
   const drafts = new Map([
     [pool.poolId, { version: "1.4.0", digest: digest("e") }],

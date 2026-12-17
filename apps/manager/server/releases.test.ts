@@ -310,11 +310,12 @@ test("GET /v1/releases enforces RBAC isolation and immediately reflects out-of-b
 test("shared release discovery exposes only verified pins and rejects shorter published repository suffixes", async () => {
   let lists = 0;
   let resolutions = 0;
+  let tags = ["1.0.0", "0.2.0", "0.3.0", "latest", "0.3.0"];
   const f = await createFixture({
     registry: {
       async listImageTags() {
         lists++;
-        return ["1.0.0", "0.2.0", "0.3.0", "latest", "0.3.0"];
+        return tags;
       },
       async resolveImageDigest(_id, { tag }) {
         resolutions++;
@@ -342,15 +343,32 @@ test("shared release discovery exposes only verified pins and rejects shorter pu
     });
   }
   expect(JSON.stringify(view)).not.toContain("private upstream response");
-  expect(
-    (
-      await f.put(3, "pool-a", {
-        version: "0.2.0",
-        digest: digest("b"),
-        revision: 0,
-      })
-    ).status,
-  ).toBe(409);
+
+  // The published digest from the wrong repository must stay out of the
+  // picker, but verifying and excluding it completes its lookup.
+  tags = ["0.2.0", "0.3.0"];
+  const complete = await (await f.get(3, "?discover=1")).json();
+  expect(complete.pools[0]).toMatchObject({
+    discoveryError: null,
+    versions: [{ version: "0.3.0", digest: digest("c") }],
+    upgradeAvailable: true,
+  });
+  tags = ["0.2.0"];
+  const excluded = await (await f.get(3, "?discover=1")).json();
+  expect(excluded.pools[0]).toMatchObject({
+    discoveryError: "no-versions",
+    versions: [],
+    upgradeAvailable: false,
+  });
+  const rejected = await f.put(3, "pool-a", {
+    version: "0.2.0",
+    digest: digest("b"),
+    revision: 0,
+  });
+  expect(rejected.status).toBe(409);
+  expect(await rejected.json()).toMatchObject({
+    error: "release-not-pullable",
+  });
 });
 
 test("PUT /v1/pools/:id/release commits in 2 DB batches, returns fresh state on revision conflict, and reflects watcher updates", async () => {
