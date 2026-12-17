@@ -7,17 +7,25 @@ import {
   type FocusEvent,
   type FormEvent,
   type KeyboardEvent,
+  useCallback,
 } from "react";
+import { resourceFieldLabels } from "./dashboard-labels.ts";
 import {
-  poolSettingsLabels,
-  remoteBuilderLabels,
-  resourceFieldLabels,
-} from "./dashboard-labels.ts";
-import {
-  DialogHeading,
-  openDialog,
-  type OpenDialogOptions,
-} from "./dialog-view.tsx";
+  Alert,
+  ActionButton,
+  Button,
+  Checkbox,
+  ChoiceCard,
+  FormField,
+  FormSection,
+  Input,
+  Label,
+  NativeSelect,
+  PageHeader,
+  PageShell,
+  TechnicalDetails,
+} from "./ui/index.ts";
+import { bunnyDefaultRateCard } from "../../packages/control/budget/bunny-rates.ts";
 import type {
   AgentTokenPreflight,
   BuildkiteClusterChoice,
@@ -30,20 +38,22 @@ import type {
 } from "../../packages/providers/bunny.ts";
 import { read } from "./queries.ts";
 import { NewPoolRoute, routeValues } from "./github-app.tsx";
-import { isInstallationAdmin, send, type EditorSession } from "./settings.ts";
 import {
-  agentTokenPreflightHint,
+  isInstallationAdmin,
+  poolCapabilities,
+  send,
+  type EditorSession,
+} from "./settings.ts";
+import {
   PoolTokenWarnings,
   preflightWarningDetails,
   type PoolTokenWarningDetail,
 } from "./pool-token-warnings.tsx";
 import { Icon } from "./icons.tsx";
-import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 import {
   bytesPerMiB,
   defaultMaxReplicasPerAppPerRegion,
   defaultPodResourceCeiling,
-  ephemeralStorageLimitGiB,
   minimumPodResourceCeiling,
   planRunnerPacking,
   podPackingLimitsFromCeiling,
@@ -55,7 +65,7 @@ import {
 } from "../../packages/control/store/runner-resources.ts";
 import type { RoutingBackendId } from "../../packages/control/store/contracts.ts";
 import { PoolRouting } from "./pool-routing.tsx";
-import { PoolLayoutFields } from "./pool-layout-fields.tsx";
+import { layoutInputName, PoolLayoutFields } from "./pool-layout-fields.tsx";
 import {
   parseMaxRunnersPerPodText,
   RunnerPackingPreview,
@@ -68,7 +78,6 @@ import {
   type RemoteBuilderDraft,
 } from "./remote-builder-fields.tsx";
 import {
-  computeResourceEnvelope,
   defaultMemoryMiBForCpu,
   firstAvailablePreset,
   formatCores,
@@ -76,7 +85,6 @@ import {
   parseCpuCores,
   runnerSizePresets,
 } from "./runner-presets.ts";
-import { policyFromFields, queueScalingHint } from "./settings-model.ts";
 import { groupBunnyRegions } from "./bunny-regions.ts";
 import {
   buildCreatePoolPayload,
@@ -93,15 +101,13 @@ import {
   presetForSize,
   queueDefaults,
   resolveCreateResourceLimits,
-  summarizePoolCreate,
   tagLookupLimit,
   validatePoolCreateField,
   type RunnerSizeChoice,
 } from "./pool-create-model.ts";
 
-const heading = "pool-create-heading";
 const fieldLabels = {
-  id: "Pool ID",
+  id: "Pool name",
   namePattern: "Runner name template",
   region: "Region",
   adminCeiling: "Maximum runners",
@@ -119,11 +125,6 @@ const fieldLabels = {
   poolLimitCpu: resourceFieldLabels.cpuLimitCores,
   poolLimitMemory: resourceFieldLabels.memoryLimitMb,
   maxRunnersPerPod: "Max runners per group",
-  mode: "Scaling mode",
-  fixedCount: poolSettingsLabels.numberOfRunners,
-  idleMin: poolSettingsLabels.keptReadyWhenIdle,
-  busyTarget: poolSettingsLabels.runnersWhileBusy,
-  poolIdleMinutes: poolSettingsLabels.waitBeforeScalingDown,
 } as const;
 type FieldName = keyof typeof fieldLabels;
 type Choice = { value: string; label: string };
@@ -147,13 +148,12 @@ export interface SetupOptions {
 }
 
 const emptyQueue = { clusterId: "", queueId: "", queueKey: "" };
-const unconfirmedPolicy =
-  "MagicKites didn't confirm the scaling settings. Open the pool's Settings and save them; no runners start without them.";
-const scalingModes = [
-  { value: "fixed", label: poolSettingsLabels.modeFixed },
-  { value: "activity", label: poolSettingsLabels.modeActivity },
-  { value: "queue", label: poolSettingsLabels.modeQueue },
-];
+function estimatedHourlyCost(cpuMillis: number, memoryMiB: number) {
+  const microdollars =
+    (cpuMillis * bunnyDefaultRateCard.cpuCoreHour) / 1000 +
+    Math.ceil(memoryMiB / 64) * bunnyDefaultRateCard.ramBlockHour;
+  return `≈ $${(Math.round(microdollars / 1000) / 1000).toFixed(3)} per hour`;
+}
 
 async function setupRead<T>(path: string, signal?: AbortSignal): Promise<T> {
   const response = await read(path, signal);
@@ -183,44 +183,33 @@ function CreateField({
     | undefined;
 }) {
   const id = `create-pool-${name}`;
-  const description = [hint && `${id}-hint`, error && `${id}-error`]
-    .filter(Boolean)
-    .join(" ");
   const control = {
     id,
     name,
     value,
     onChange,
     onBlur,
-    "aria-describedby": description || undefined,
     "aria-invalid": error ? true : undefined,
+    "aria-describedby":
+      [error && `${id}-error`, hint && `${id}-help`]
+        .filter(Boolean)
+        .join(" ") || undefined,
   };
   return (
-    <div className="field">
-      <label htmlFor={id}>{fieldLabels[name]}</label>
+    <FormField label={fieldLabels[name]} htmlFor={id} help={hint} error={error}>
       {choices ? (
-        <select {...control} required>
+        <NativeSelect {...control} required>
           <option value="">Choose {fieldLabels[name].toLowerCase()}</option>
           {choices.map(({ value, label }) => (
             <option key={value} value={value}>
               {label}
             </option>
           ))}
-        </select>
+        </NativeSelect>
       ) : (
-        <input {...control} required autoComplete="off" {...input} />
+        <Input {...control} required autoComplete="off" {...input} />
       )}
-      {hint && (
-        <p className="muted field-hint" id={`${id}-hint`}>
-          {hint}
-        </p>
-      )}
-      {error && (
-        <p className="field-error" id={`${id}-error`}>
-          {error}
-        </p>
-      )}
-    </div>
+    </FormField>
   );
 }
 
@@ -264,9 +253,6 @@ export function SearchablePicker({
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const filtered = filterPickerChoices(choices, query);
-  const description = [hint && `${id}-hint`, error && `${id}-error`]
-    .filter(Boolean)
-    .join(" ");
 
   function openMenu() {
     if (disabled) return;
@@ -332,10 +318,13 @@ export function SearchablePicker({
     filtered.length > 0 ? Math.min(activeIndex, filtered.length - 1) : -1;
 
   return (
-    <div className="field">
-      <label htmlFor={id}>{label}</label>
-      <div className="combobox" ref={containerRef} onBlur={handleBlur}>
-        <input
+    <FormField label={label} htmlFor={id} error={error}>
+      <div
+        className="relative flex items-stretch gap-1"
+        ref={containerRef}
+        onBlur={handleBlur}
+      >
+        <Input
           id={id}
           name={name}
           role="combobox"
@@ -347,8 +336,8 @@ export function SearchablePicker({
               ? `${id}-option-${boundedIndex}`
               : undefined
           }
-          aria-describedby={description || undefined}
           aria-invalid={error ? true : undefined}
+          aria-describedby={error ? `${id}-error` : undefined}
           autoComplete="off"
           required
           disabled={disabled}
@@ -367,9 +356,8 @@ export function SearchablePicker({
           }}
           onKeyDown={handleKeyDown}
         />
-        <button
-          type="button"
-          className="combobox-toggle"
+        <Button
+          size="icon"
           tabIndex={-1}
           disabled={disabled}
           aria-label={`Show ${label.toLowerCase()} options`}
@@ -382,21 +370,21 @@ export function SearchablePicker({
           }}
         >
           <Icon name={open ? "chevron-up" : "chevron-down"} size={14} />
-        </button>
+        </Button>
         {open && !disabled && (
           <ul
-            className="combobox-list"
+            className="absolute inset-x-0 top-full z-10 m-0 max-h-52 list-none overflow-y-auto rounded-[var(--radius)] border border-[var(--field-border)] bg-[var(--paper)] p-1"
             id={listboxId}
             role="listbox"
             aria-label={label}
           >
             {loading && (
-              <li className="combobox-status" role="presentation">
+              <li className="p-2 text-[var(--muted)]" role="presentation">
                 {loadingPlaceholder}
               </li>
             )}
             {!loading && filtered.length === 0 && (
-              <li className="combobox-status" role="presentation">
+              <li className="p-2 text-[var(--muted)]" role="presentation">
                 {emptyMessage}
               </li>
             )}
@@ -406,6 +394,7 @@ export function SearchablePicker({
                   key={option}
                   id={`${id}-option-${index}`}
                   role="option"
+                  className="cursor-pointer rounded-sm p-2 wrap-anywhere aria-selected:text-[var(--accent)] data-[active=true]:bg-[var(--surface)]"
                   aria-selected={option === value}
                   data-active={index === boundedIndex ? "true" : undefined}
                   onMouseDown={(event) => event.preventDefault()}
@@ -418,28 +407,21 @@ export function SearchablePicker({
           </ul>
         )}
       </div>
-      {(hint || onRetry) && (
-        <p className="muted field-hint" id={hint ? `${id}-hint` : undefined}>
+      {hint && (
+        <Alert
+          tone={onRetry ? "attention" : "info"}
+          actions={
+            onRetry && (
+              <ActionButton icon="retry" variant="outline" onClick={onRetry}>
+                Retry
+              </ActionButton>
+            )
+          }
+        >
           {hint}
-          {hint && onRetry ? " " : ""}
-          {onRetry && (
-            <IconButton
-              icon="retry"
-              size="row"
-              tone="ghost"
-              label={`Retry loading ${label.toLowerCase()}`}
-              tooltip="Retry"
-              onClick={onRetry}
-            />
-          )}
-        </p>
+        </Alert>
       )}
-      {error && (
-        <p className="field-error" id={`${id}-error`}>
-          {error}
-        </p>
-      )}
-    </div>
+    </FormField>
   );
 }
 
@@ -465,31 +447,38 @@ const generationRefusals = new Map<string, number>([
 ]);
 
 export function CreatePool({
-  dialog,
   session,
-  refresh,
-  active,
-  dismiss,
+  onCreated,
   initialChoices,
 }: {
-  dialog: HTMLDialogElement;
   session: EditorSession;
-  refresh: (createdId?: string) => void;
-  active: () => boolean;
-  dismiss: () => void;
-  /** Optional preloaded setup options for deterministic tests. */
+  onCreated: (createdId: string, warnings: PoolTokenWarningDetail[]) => void;
   initialChoices?: SetupOptions | null;
 }) {
+  const mounted = useRef(true);
+  const active = useCallback(() => mounted.current, []);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const [advanced, setAdvanced] = useState(false);
   const [pending, setPending] = useState(false);
   const saving = useRef(false);
   const [status, setStatus] = useState("");
-  const [savedWarnings, setSavedWarnings] = useState<PoolTokenWarningDetail[]>(
-    [],
-  );
+  const [saved, setSaved] = useState<{
+    id: string;
+    visible: boolean;
+    warnings: PoolTokenWarningDetail[];
+  }>();
   // Keyed by input name: the create fields and the runner limit inputs.
   const [errors, setErrors] = useState<Partial<Record<string, string>>>({});
+  const [rejectedLayout, setRejectedLayout] = useState<{
+    name: string;
+    message: string;
+  }>();
   const [focusField, setFocusField] = useState<string>();
-  const [dirty, setDirty] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
   const [choices, setChoices] = useState<SetupOptions | null | undefined>(
     initialChoices,
@@ -558,7 +547,6 @@ export function CreatePool({
     Boolean(initialChoices?.canGenerateAgentToken),
   );
   const [generationUnconfirmed, setGenerationUnconfirmed] = useState(false);
-  const [advancedImageOpen, setAdvancedImageOpen] = useState(false);
   const [pin, setPin] = useState<ImagePin>();
   const [runnerSize, setRunnerSize] = useState<RunnerSizeChoice>(() =>
     defaultRunnerSizeForCeiling(initialPodCeiling),
@@ -578,14 +566,6 @@ export function CreatePool({
     useState<RemoteBuilderDraft>(() => emptyRemoteBuilderDraft());
   const [maxRunnersPerPodText, setMaxRunnersPerPodText] = useState("");
   const [adminCeiling, setAdminCeiling] = useState("2");
-  const [initialPolicy, setInitialPolicy] = useState(true);
-  const [preferredMode, setScalingMode] = useState<string>();
-  const scalingMode = preferredMode ?? "queue";
-  const [fixedCount, setFixedCount] = useState("1");
-  const [idleMin, setIdleMin] = useState("1");
-  const [busyTarget, setBusyTarget] = useState("1");
-  const [poolIdleMinutes, setPoolIdleMinutes] = useState("2");
-
   const maxRunners =
     /^\d+$/.test(adminCeiling.trim()) &&
     Number(adminCeiling) >= 1 &&
@@ -621,7 +601,8 @@ export function CreatePool({
     currentPin?.source === "manual" && digestPattern.test(pinnedDigest);
   const defaults = queueDefaults(needsQueue ? queue.queueKey : "");
   const effectivePoolId = poolId ?? defaults.id;
-  const effectiveNamePattern = namePattern ?? defaults.namePattern;
+  const effectiveNamePattern =
+    namePattern ?? queueDefaults(effectivePoolId).namePattern;
   const regionGroups = groupBunnyRegions(choices?.regions);
   const flatRegions = regionGroups.flatMap((group) => group.options);
   const registries = [
@@ -670,44 +651,24 @@ export function CreatePool({
     cpuMillis: reservedCpuMillis,
     memoryMiB: reservedMemoryMiB,
   });
-  const defaultAvailablePreset =
-    presets.find((preset) => preset.available) ?? null;
-  const unavailablePresets = presets.filter((preset) => !preset.available);
   const activePreset =
     runnerSize === "custom"
       ? null
       : (presets.find((preset) => preset.id === runnerSize) ??
         presetForSize(runnerSize, podCeiling));
-  const effectiveCpuText = activePreset
-    ? String(activePreset.cpuMillis / 1_000)
-    : customCpu;
-  const effectiveMemoryText = activePreset
-    ? String(activePreset.memoryMiB)
-    : customMemory;
   const parsedCustomCpu =
     runnerSize === "custom" ? parseCpuCores(customCpu) : null;
   const customMemoryDefault =
     parsedCustomCpu !== null
       ? defaultMemoryMiBForCpu(parsedCustomCpu, podCeiling)
       : null;
-  const envelope = computeResourceEnvelope(
-    { cpuText: effectiveCpuText, memoryText: effectiveMemoryText },
+  const resolvedLimits = resolveCreateResourceLimits(
+    { size: runnerSize, customCpu, customMemory },
     podCeiling,
-    maxRunners,
   );
-  const liveRunnerLimits: RunnerResourceLimits = {
-    ...(envelope.effectiveCpuCores !== null
-      ? { cpuMillis: Math.round(envelope.effectiveCpuCores * 1_000) }
-      : {}),
-    ...(envelope.effectiveMemoryMiB !== null
-      ? { memoryMiB: envelope.effectiveMemoryMiB }
-      : {}),
-  };
-  const registryLabel =
-    registries.find(({ value }) => value === registryId)?.label ??
-    registryId.trim();
-
-  // Load initial setup options when the dialog opens.
+  const liveRunnerLimits =
+    "value" in resolvedLimits ? resolvedLimits.value : {};
+  // Load provider choices once per mounted form.
   useEffect(() => {
     if (initialChoices !== undefined) return;
     const controller = new AbortController();
@@ -896,7 +857,7 @@ export function CreatePool({
     }
     if (trimmedTag.length > tagLookupLimit) {
       setDigestLookup("too-long");
-      setAdvancedImageOpen(true);
+      setAdvanced(true);
       return;
     }
     const controller = new AbortController();
@@ -917,9 +878,12 @@ export function CreatePool({
             preview.platform !== "linux/amd64"
           ) {
             setDigestLookup("error");
-            setAdvancedImageOpen(true);
+            setAdvanced(true);
             return;
           }
+          setErrors((prior) =>
+            prior.digest ? { ...prior, digest: undefined } : prior,
+          );
           setPin({
             identity: imageIdentity,
             digest: preview.digest,
@@ -930,7 +894,7 @@ export function CreatePool({
         () => {
           if (controller.signal.aborted || !active()) return;
           setDigestLookup("error");
-          setAdvancedImageOpen(true);
+          setAdvanced(true);
         },
       );
     };
@@ -955,9 +919,9 @@ export function CreatePool({
   useEffect(() => {
     if (pending || !focusField) return;
     const target = formRef.current?.elements.namedItem(focusField);
-    if (target instanceof HTMLElement && dialog.open) target.focus();
+    if (target instanceof HTMLElement) target.focus();
     setFocusField(undefined);
-  }, [dialog, focusField, pending]);
+  }, [focusField, pending]);
 
   function setFieldError(name: string, error: string | undefined) {
     setErrors((previous) =>
@@ -969,26 +933,38 @@ export function CreatePool({
     const error = validatePoolCreateField(name, value, {
       ceiling: podCeiling,
       maxRunners,
-      idleMin: scalingMode === "activity" ? idleMin : undefined,
     });
     setFieldError(name, error);
     return error;
   }
 
-  function showFieldError(name: string, error: string) {
+  function clearQueueErrors() {
+    for (const name of ["clusterId", "queueId", "queueKey", "agentToken"])
+      if (errors[name]) setFieldError(name, undefined);
+  }
+
+  function changeQueue(next: typeof queue) {
+    clearQueueErrors();
+    setQueue(next);
+  }
+
+  function showFieldError(fieldName: string, error: string) {
+    const name =
+      discoverQueue && fieldName === "queueKey" ? "queueId" : fieldName;
     if (!Object.hasOwn(fieldLabels, name)) return;
     const input = formRef.current?.elements.namedItem(name);
     setErrors({ [name]: error });
-    setStatus(
-      document.activeElement === input
-        ? error
-        : "Review the highlighted field.",
-    );
+    if (
+      input instanceof HTMLElement &&
+      input.closest('[data-slot="technical-details-content"]')
+    )
+      setAdvanced(true);
+    setStatus("");
     setFocusField(name);
   }
 
   function changeRegistry(nextRegistry: string) {
-    setDirty(true);
+    if (nextRegistry === registryId) return;
     setRegistryId(nextRegistry);
     setRepository("");
     setRepoSearchQuery("");
@@ -1003,7 +979,7 @@ export function CreatePool({
   }
 
   function changeRepository(value: string) {
-    setDirty(true);
+    if (value === repository) return;
     setRepository(value);
     setTag("");
     setTagChoices([]);
@@ -1012,20 +988,18 @@ export function CreatePool({
   }
 
   function changeTag(value: string) {
-    setDirty(true);
+    if (value === tag) return;
     setTag(value);
     setPin(undefined);
     setFieldError("tag", undefined);
   }
 
   function changeManualImageParts(parts: BunnyImageRepository) {
-    setDirty(true);
     setManualImageParts(parts);
     setPin(undefined);
   }
 
   function changeImageEntryMode(manual: boolean) {
-    setDirty(true);
     const prefill =
       manual && !manualImageParts.namespace && !manualImageParts.name
         ? pickerRepository
@@ -1043,7 +1017,6 @@ export function CreatePool({
   }
 
   function changeRunnerSize(nextSize: RunnerSizeChoice) {
-    setDirty(true);
     runnerSizeTouched.current = true;
     if (nextSize === "custom" && !customCpu && !customMemory) {
       const seed =
@@ -1061,22 +1034,6 @@ export function CreatePool({
     setFieldError("runnerSize", undefined);
     setFieldError("poolLimitCpu", undefined);
     setFieldError("poolLimitMemory", undefined);
-  }
-
-  function changeScalingMode(nextMode: string) {
-    setDirty(true);
-    setScalingMode(nextMode);
-    if (nextMode === "queue" && poolIdleMinutes === "60")
-      setPoolIdleMinutes("2");
-    if (nextMode === "activity" && poolIdleMinutes === "2")
-      setPoolIdleMinutes("60");
-    setErrors((previous) => ({
-      ...previous,
-      fixedCount: undefined,
-      idleMin: undefined,
-      busyTarget: undefined,
-      poolIdleMinutes: undefined,
-    }));
   }
 
   function showRepositoryError() {
@@ -1098,6 +1055,26 @@ export function CreatePool({
     input: Omit<ComponentProps<typeof CreateField>, "name" | "error"> = {},
   ) => <CreateField name={name} error={errors[name]} {...input} />;
 
+  function revealAdvancedError(fieldName: string, rejection?: string) {
+    setAdvanced(true);
+    setStatus("");
+    const name = layoutInputName(fieldName);
+    if (name && formRef.current?.elements.namedItem(name)) {
+      setFocusField(name);
+      if (rejection) setRejectedLayout({ name, message: rejection });
+    } else if (
+      fieldName === "remoteBuilder.buildkitHost" ||
+      fieldName === "remoteBuilder.dockerHost"
+    ) {
+      setFocusField(
+        fieldName === "remoteBuilder.buildkitHost"
+          ? "remoteBuilderBuildkitHost"
+          : "remoteBuilderDockerHost",
+      );
+      if (rejection) setErrors({ [fieldName]: rejection });
+    } else if (rejection) setStatus(rejection);
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (saving.current) return;
@@ -1106,6 +1083,7 @@ export function CreatePool({
       const values = new FormData(event.currentTarget);
       const fields = routeValues(values);
       if (!values.has("githubRevision") || !fields) {
+        setAdvanced(true);
         setStatus(
           values.has("githubRevision")
             ? "Choose at least one repository."
@@ -1156,12 +1134,14 @@ export function CreatePool({
       return;
     }
     if (!digestPattern.test(pinnedDigest)) {
-      setAdvancedImageOpen(true);
-      setStatus(
-        digestLookup === "loading"
-          ? "Wait for the exact Linux AMD64 image version to finish looking up before creating the pool."
-          : "Look up the exact Linux AMD64 image version or enter one under Manual registry & image ID options before creating the pool.",
-      );
+      if (digestLookup === "loading") {
+        setStatus("");
+        if (!imageRequired) setAdvanced(true);
+      } else
+        showFieldError(
+          "digest",
+          "Enter a Linux AMD64 digest or retry the lookup.",
+        );
       return;
     }
     const regionError = validateField("region", trimmedRegion);
@@ -1188,10 +1168,6 @@ export function CreatePool({
       return;
     }
 
-    const resolvedLimits = resolveCreateResourceLimits(
-      { size: runnerSize, customCpu, customMemory },
-      podCeiling,
-    );
     if ("error" in resolvedLimits) {
       showFieldError(resolvedLimits.field, resolvedLimits.error);
       return;
@@ -1207,12 +1183,12 @@ export function CreatePool({
       podCeiling,
     );
     if (layoutIssues.length > 0) {
-      setStatus(layoutIssues[0]!.message);
+      revealAdvancedError(layoutIssues[0]!.field);
       return;
     }
     const remoteBuilderIssues = validateRemoteBuilderDraft(remoteBuilderDraft);
     if (remoteBuilderIssues.length > 0) {
-      setStatus(remoteBuilderIssues[0]!.message);
+      revealAdvancedError(remoteBuilderIssues[0]!.field);
       return;
     }
     const remoteBuilder = buildRemoteBuilderPayload(remoteBuilderDraft);
@@ -1242,50 +1218,8 @@ export function CreatePool({
       return;
     }
 
-    let scalingPolicy: Record<string, unknown> | undefined;
-    if (initialPolicy) {
-      const policy = policyFromFields({
-        mode: scalingMode,
-        fixedCount,
-        idleMin,
-        busyTarget,
-        poolIdleMinutes,
-        shutdownQuietMinutes: "10",
-        runnerRefreshMinutes: "",
-      });
-      if ("error" in policy) {
-        showFieldError(policy.field, policy.error);
-        return;
-      }
-      if (scalingMode === "fixed" && Number(fixedCount) > maxRunners) {
-        showFieldError(
-          "fixedCount",
-          `Must not exceed maximum runners (${maxRunners}).`,
-        );
-        return;
-      }
-      if (scalingMode === "activity" && Number(idleMin) > maxRunners) {
-        showFieldError(
-          "idleMin",
-          `Must not exceed maximum runners (${maxRunners}).`,
-        );
-        return;
-      }
-      if (scalingMode !== "fixed" && Number(busyTarget) > maxRunners) {
-        showFieldError(
-          "busyTarget",
-          `Must not exceed maximum runners (${maxRunners}).`,
-        );
-        return;
-      }
-      scalingPolicy = policy.value;
-    }
-
     saving.current = true;
     setPending(true);
-    dialog.setAttribute("closedby", "none");
-    const prevent = (cancelEvent: Event) => cancelEvent.preventDefault();
-    dialog.addEventListener("cancel", prevent);
     try {
       setStatus("Creating pool…");
       const response = await send(
@@ -1309,31 +1243,20 @@ export function CreatePool({
           extraContainers,
           volumes,
           remoteBuilder,
-          scalingPolicy,
         }),
       );
       if (!active()) return;
       if (response.status === 201) {
         const result = (await response.json().catch(() => null)) as {
           agentTokenPreflight?: AgentTokenPreflight;
-          scalingPolicy?: unknown;
         } | null;
         if (!active()) return;
-        const warnings: PoolTokenWarningDetail[] = [
-          ...preflightWarningDetails(result?.agentTokenPreflight),
-          // A manager that didn't save the policy says so, or doesn't know the field.
-          ...(scalingPolicy && result?.scalingPolicy !== "saved"
-            ? [
-                {
-                  code: "scaling-policy-unconfirmed",
-                  message: unconfirmedPolicy,
-                },
-              ]
-            : []),
-        ];
-        if (warnings.length) setSavedWarnings(warnings);
-        else dismiss();
-        refresh(warnings.length ? undefined : trimmedId || undefined);
+        const warnings = preflightWarningDetails(result?.agentTokenPreflight);
+        const grants = poolCapabilities(session, trimmedId);
+        const visible = grants.includes("view-status");
+        if (!visible || (warnings.length && !grants.includes("view-policy")))
+          setSaved({ id: trimmedId, visible, warnings });
+        else onCreated(trimmedId, warnings);
         return;
       }
       const problem = (await response.json().catch(() => null)) as {
@@ -1349,18 +1272,30 @@ export function CreatePool({
         showUnconfirmedGeneration();
         return;
       }
-      const scalingField = problem?.field?.startsWith("scalingPolicy.")
-        ? problem.field.slice("scalingPolicy.".length)
-        : undefined;
-      if (scalingField && Object.hasOwn(fieldLabels, scalingField)) {
+      if (problem?.field === "runnerResources.maxRunnersPerPod") {
         showFieldError(
-          scalingField,
-          problem?.message ??
-            `Enter a valid ${fieldLabels[scalingField as FieldName].toLowerCase()}.`,
+          "maxRunnersPerPod",
+          problem.message ?? "Check the maximum runners per group.",
+        );
+        return;
+      }
+      if (
+        problem?.field &&
+        /^(?:extraContainers|volumes|remoteBuilder|githubRouting)\b/.test(
+          problem.field,
+        )
+      ) {
+        revealAdvancedError(
+          problem.field,
+          problem.message ?? "Check the advanced settings for this pool.",
         );
         return;
       }
       if (problem?.message) {
+        if (problem.field && Object.hasOwn(fieldLabels, problem.field)) {
+          showFieldError(problem.field, problem.message);
+          return;
+        }
         setStatus(problem.message);
         return;
       }
@@ -1378,7 +1313,8 @@ export function CreatePool({
         problem?.error === "queue-key-mismatch" ||
         problem?.error === "queue-verification-unavailable"
       ) {
-        setStatus(
+        showFieldError(
+          "queueKey",
           "MagicKites couldn't confirm this cluster and queue together. Check the queue selection before saving.",
         );
         return;
@@ -1430,8 +1366,6 @@ export function CreatePool({
           "MagicKites didn't respond. Refresh the fleet before trying again.",
         );
     } finally {
-      dialog.removeEventListener("cancel", prevent);
-      if (active()) dialog.removeAttribute("closedby");
       saving.current = false;
       if (active()) setPending(false);
     }
@@ -1445,621 +1379,337 @@ export function CreatePool({
     );
   }
 
-  const summary = summarizePoolCreate({
-    routingBackend,
-    poolId: effectivePoolId,
-    namePattern: effectiveNamePattern,
-    queueKey: queue.queueKey,
-    hasQueue: Boolean(queue.clusterId && queue.queueId && queue.queueKey),
-    generateToken: generateToken && !generationUnconfirmed,
-    hasAgentToken: Boolean(agentToken.trim()),
-    registryLabel,
-    imageRepository,
-    tag,
-    digest: pinnedDigest,
-    digestLoading: digestLookup === "loading",
-    region,
-    regions: choices?.regions,
-    size: runnerSize,
-    customCpu,
-    customMemory,
-    podCeiling,
-    extraContainers,
-    volumes,
-    maxRunners,
-    initialPolicy,
-    scalingMode,
-    fixedCount,
-    idleMin,
-    busyTarget,
-    poolIdleMinutes,
-  });
-
   const repoOptionStrings = repositoryChoices.map(
-    ({ namespace, name }) => `${namespace}/${name}`,
+    ({ namespace, name }) => namespace + "/" + name,
   );
-  const repoHint = !registryId.trim()
-    ? "Choose a registry first to load repositories."
-    : repoLookup === "error"
-      ? "Could not list repositories from this registry."
-      : publicRegistry
-        ? "Type a prefix (for example owner/image) to search this public registry."
-        : repoLookup === "ready" && repoOptionStrings.length === 0
-          ? "No repositories returned. Switch to manual image entry below."
-          : undefined;
-  const tagHint = !imageRepository
-    ? "Choose a repository first to load tags."
-    : tagLookup === "error"
-      ? "Could not list tags for this repository."
-      : tagLookup === "ready" && tagChoices.length === 0
-        ? "No tags returned. Switch to manual image entry below."
+  const repoHint =
+    repoLookup === "error"
+      ? "Couldn’t list repositories. Retry or use Advanced."
+      : repoLookup === "ready" && !repoOptionStrings.length
+        ? "No repositories found. Enter the image in Advanced."
         : undefined;
-
-  const sizingBadge =
-    envelope.sizing === "invalid"
-      ? { tone: "critical", label: resourceFieldLabels.invalidLimit }
-      : envelope.sizing === "above-ceiling"
-        ? { tone: "critical", label: resourceFieldLabels.aboveMax }
-        : envelope.sizing === "near-ceiling"
-          ? { tone: "attention", label: resourceFieldLabels.closeToMax }
-          : { tone: "good", label: resourceFieldLabels.goodSize };
-
-  if (savedWarnings.length)
-    return (
-      <>
-        <DialogHeading id={heading} close={dismiss}>
-          Pool created
-        </DialogHeading>
-        <PoolTokenWarnings warningDetails={savedWarnings} />
-      </>
-    );
-
-  return (
+  const tagHint =
+    tagLookup === "error"
+      ? "Couldn’t list tags. Retry or use Advanced."
+      : tagLookup === "ready" && !tagChoices.length
+        ? "No tags found. Enter the image in Advanced."
+        : undefined;
+  // Only ask for an image up front when discovery needs an operator decision.
+  const imageRequired =
+    !manualRegistry &&
+    !manualImage &&
+    (!registryId ||
+      publicRegistry ||
+      repoLookup === "error" ||
+      tagLookup === "error" ||
+      (repoLookup === "ready" && repoOptionStrings.length !== 1) ||
+      (tagLookup === "ready" && tagChoices.length !== 1) ||
+      digestLookup === "error" ||
+      digestLookup === "too-long");
+  const imageFields = (
     <>
-      <DialogHeading id={heading} close={dismiss} disabled={pending} cancel>
-        Create pool
-      </DialogHeading>
+      <div className="grid gap-3 lg:grid-cols-3">
+        {field("registryId", {
+          maxLength: 128,
+          value: registryId,
+          onChange: (event) => changeRegistry(event.target.value),
+          choices: discoverRegistry ? registries : undefined,
+          hint: discoverRegistry
+            ? undefined
+            : "Enter a Bunny registry ID, github, or dockerhub.",
+        })}
+        {!manualImage ? (
+          <>
+            <SearchablePicker
+              name="repository"
+              label={fieldLabels.repository}
+              value={repository}
+              choices={repoOptionStrings}
+              loading={repoLookup === "loading"}
+              disabled={!registryId.trim()}
+              placeholder={
+                publicRegistry
+                  ? "Type prefix to search…"
+                  : "Choose image repository"
+              }
+              loadingPlaceholder="Loading repositories…"
+              emptyMessage={
+                publicRegistry
+                  ? repoSearchQuery.trim()
+                    ? "No matching public repositories."
+                    : "Type a prefix to search public registries."
+                  : "No matching repositories."
+              }
+              hint={repoHint}
+              error={errors.repository}
+              onSelect={changeRepository}
+              onQueryChange={publicRegistry ? setRepoSearchQuery : undefined}
+              onRetry={
+                repoLookup === "error"
+                  ? () => setRepoRetry((n) => n + 1)
+                  : undefined
+              }
+              onBlurValidate={() => {
+                if (repository) validateField("repository", repository);
+              }}
+            />
+            <SearchablePicker
+              name="tag"
+              label={fieldLabels.tag}
+              value={tag}
+              choices={tagChoices}
+              loading={tagLookup === "loading"}
+              disabled={!imageRepository}
+              placeholder="Choose image tag"
+              loadingPlaceholder="Loading tags…"
+              emptyMessage="No matching tags."
+              hint={tagHint}
+              error={errors.tag}
+              onSelect={changeTag}
+              onRetry={
+                tagLookup === "error"
+                  ? () => setTagRetry((n) => n + 1)
+                  : undefined
+              }
+              onBlurValidate={() => {
+                if (tag) validateField("tag", tag);
+              }}
+            />
+          </>
+        ) : (
+          <>
+            {field("namespace", {
+              maxLength: 128,
+              value: manualImageParts.namespace,
+              onChange: (event) =>
+                changeManualImageParts({
+                  ...manualImageParts,
+                  namespace: event.target.value,
+                }),
+              onBlur: (event) => validateField("namespace", event.target.value),
+            })}
+            {field("imageName", {
+              maxLength: 128,
+              value: manualImageParts.name,
+              onChange: (event) =>
+                changeManualImageParts({
+                  ...manualImageParts,
+                  name: event.target.value,
+                }),
+              onBlur: (event) => validateField("imageName", event.target.value),
+            })}
+            {field("tag", {
+              maxLength: 128,
+              value: tag,
+              onChange: (event) => changeTag(event.target.value),
+              onBlur: (event) => validateField("tag", event.target.value),
+            })}
+          </>
+        )}
+      </div>
+
+      {digestLookup === "loading" && (
+        <Alert>Wait for the Linux AMD64 image lookup to finish.</Alert>
+      )}
+      {digestLookup === "ready" && digestPattern.test(pinnedDigest) && (
+        <Alert tone="good">Linux AMD64 image pinned.</Alert>
+      )}
+      {digestLookup === "error" && !hasManualPin && (
+        <Alert
+          tone="attention"
+          actions={
+            <ActionButton
+              icon="retry"
+              variant="outline"
+              onClick={() => setDigestRetry((n) => n + 1)}
+            >
+              Retry
+            </ActionButton>
+          }
+        >
+          Image lookup failed. Retry or enter the digest in Advanced.
+        </Alert>
+      )}
+      {digestLookup === "too-long" && !hasManualPin && (
+        <Alert tone="attention">
+          Tag too long for lookup. Enter the digest in Advanced.
+        </Alert>
+      )}
+    </>
+  );
+  const header = <PageHeader as="h2" title="New pool" />;
+  if (saved)
+    return (
+      <PageShell header={header}>
+        <FormSection
+          title="Pool created"
+          footer={
+            <ActionButton
+              icon="settings"
+              onClick={() => onCreated(saved.id, saved.warnings)}
+            >
+              {saved.visible ? "View pool" : "View pools"}
+            </ActionButton>
+          }
+        >
+          <Alert>
+            Ask a pool administrator to save scaling settings before runners
+            start.
+          </Alert>
+          <PoolTokenWarnings warningDetails={saved.warnings} />
+        </FormSection>
+      </PageShell>
+    );
+  return (
+    <PageShell header={header}>
       <form
-        className="settings-form"
+        className="grid min-w-0 gap-4"
         ref={formRef}
-        data-dirty={dirty ? "true" : undefined}
         onSubmit={(event) => void submit(event)}
         onInvalid={({ target }) => {
           if (
             target instanceof HTMLInputElement ||
-            target instanceof HTMLSelectElement
+            target instanceof HTMLSelectElement ||
+            target instanceof HTMLTextAreaElement
           ) {
-            const { name, validationMessage } = target;
-            if (name === "digest") setAdvancedImageOpen(true);
-            // A collapsed section hides its fields, so open it to show the error.
-            const section = target.closest("details");
-            if (section) section.open = true;
-            setErrors((previous) => ({
-              ...previous,
-              [name]: validationMessage,
-            }));
+            if (target.closest('[data-slot="technical-details-content"]'))
+              setAdvanced(true);
+            setFieldError(target.name, target.validationMessage);
           }
         }}
         onInput={({ target }) => {
-          setDirty(true);
           if (
-            !(
-              target instanceof HTMLInputElement ||
-              target instanceof HTMLSelectElement
-            ) ||
-            !errors[target.name]
+            (target instanceof HTMLInputElement ||
+              target instanceof HTMLSelectElement) &&
+            errors[target.name]
           )
-            return;
-          setErrors((previous) => ({
-            ...previous,
-            [target.name]: target.validationMessage || undefined,
-          }));
+            setFieldError(target.name, target.validationMessage || undefined);
         }}
       >
-        <fieldset className="form-group" disabled={pending}>
-          <legend>1. Job routing</legend>
-          <PoolRouting
-            value={routingBackend}
-            disabled={choices?.buildkiteConfigured === false}
-            onChange={(next) => {
-              setDirty(true);
-              setRoutingBackend(next);
-              setStatus("");
-              if (next === "github") setAgentToken("");
-            }}
-          />
-          {editRouting && <NewPoolRoute />}
-          {needsQueue && (
-            <>
-              <div className="form-grid">
-                {discoverQueue ? (
-                  <>
-                    <label className="field">
-                      Cluster
-                      <select
-                        value={queue.clusterId}
-                        id="create-pool-clusterId"
-                        name="clusterId"
-                        required
-                        onChange={(event) => {
-                          setDirty(true);
-                          setQueues(undefined);
-                          setQueue({
-                            ...emptyQueue,
-                            clusterId: event.target.value,
-                          });
-                        }}
-                      >
-                        <option value="">Choose a cluster</option>
-                        {choices?.clusters?.map(({ id, name }) => (
-                          <option key={id} value={id}>
-                            {name}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="field">
-                      Queue
-                      <select
-                        value={queue.queueId}
-                        id="create-pool-queueId"
-                        name="queueId"
-                        required
-                        disabled={!queues?.length}
-                        onChange={(event) => {
-                          setDirty(true);
-                          const selected = queues?.find(
-                            ({ id }) => id === event.target.value,
-                          );
-                          setQueue({
-                            ...queue,
-                            queueId: selected?.id ?? "",
-                            queueKey: selected?.key ?? "",
-                          });
-                        }}
-                      >
-                        <option value="">
-                          {queue.clusterId && queues === undefined
-                            ? "Loading queues…"
-                            : "Choose a self-hosted queue"}
-                        </option>
-                        {queues?.map(({ id, key }) => (
-                          <option key={id} value={id}>
-                            {key}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </>
-                ) : (
-                  <>
-                    {field("clusterId", {
-                      maxLength: 36,
-                      value: queue.clusterId,
-                      onChange: (event) => {
-                        setDirty(true);
-                        setManualQueue(true);
-                        setQueue({ ...queue, clusterId: event.target.value });
-                      },
-                    })}
-                    {field("queueId", {
-                      maxLength: 36,
-                      value: queue.queueId,
-                      onChange: (event) => {
-                        setDirty(true);
-                        setManualQueue(true);
-                        setQueue({ ...queue, queueId: event.target.value });
-                      },
-                    })}
-                    {field("queueKey", {
-                      maxLength: 100,
-                      value: queue.queueKey,
-                      onChange: (event) => {
-                        setDirty(true);
-                        setManualQueue(true);
-                        setQueue({ ...queue, queueKey: event.target.value });
-                      },
-                    })}
-                  </>
-                )}
-              </div>
-              {discoverQueue &&
-                queue.clusterId &&
-                (queues === null || queues?.length === 0) && (
-                  <p className="muted">
-                    No compatible queues could be loaded. Check Buildkite access
-                    or enter the queue details manually.
-                  </p>
-                )}
-              <div className="pool-create-toggles">
-                {choices?.clusters?.length ? (
-                  <label className="field-check">
-                    <input
-                      type="checkbox"
-                      checked={manualQueue}
-                      onChange={(event) => {
-                        setDirty(true);
-                        setManualQueue(event.target.checked);
-                        if (!event.target.checked)
-                          setQueue({
-                            ...emptyQueue,
-                            clusterId:
-                              choices.clusters?.length === 1
-                                ? choices.clusters[0]!.id
-                                : "",
-                          });
-                      }}
-                    />{" "}
-                    Enter queue details manually
-                  </label>
-                ) : (
-                  <p className="muted">
-                    {choices === undefined
-                      ? "Looking up Buildkite clusters…"
-                      : "Cluster discovery needs a Buildkite API token with cluster read access."}
-                  </p>
-                )}
-                {choices?.canGenerateAgentToken && (
-                  <label className="field-check">
-                    <input
-                      type="checkbox"
-                      checked={generateToken}
-                      disabled={generationUnconfirmed}
-                      onChange={(event) => {
-                        setDirty(true);
-                        setGenerateToken(event.target.checked);
-                      }}
-                    />
-                    Create a Buildkite agent token for this queue automatically
-                  </label>
-                )}
-              </div>
-              {!generateToken &&
-                field("agentToken", {
-                  type: "password",
-                  autoComplete: "new-password",
-                  maxLength: 512,
-                  value: agentToken,
-                  onChange: (event) => {
-                    setDirty(true);
-                    setAgentToken(event.target.value);
-                    if (event.target.value.trim())
-                      setFieldError("agentToken", undefined);
-                  },
-                  hint:
-                    "Restrict the token to the selected queue in Buildkite. " +
-                    agentTokenPreflightHint,
-                })}
-            </>
-          )}
-        </fieldset>
-
-        <fieldset className="form-group" disabled={pending}>
-          <legend>2. Runner image</legend>
-          <div className="form-grid">
-            {field("registryId", {
-              maxLength: 128,
-              value: registryId,
-              onChange: (event) => changeRegistry(event.target.value),
-              choices: discoverRegistry ? registries : undefined,
-              hint: discoverRegistry
-                ? undefined
-                : "Enter a Bunny registry ID, github, or dockerhub.",
-            })}
-            {!manualImage ? (
-              <>
-                <SearchablePicker
-                  name="repository"
-                  label={fieldLabels.repository}
-                  value={repository}
-                  choices={repoOptionStrings}
-                  loading={repoLookup === "loading"}
-                  disabled={!registryId.trim()}
-                  placeholder={
-                    publicRegistry
-                      ? "Type prefix to search…"
-                      : "Choose image repository"
-                  }
-                  loadingPlaceholder="Loading repositories…"
-                  emptyMessage={
-                    publicRegistry
-                      ? repoSearchQuery.trim()
-                        ? "No matching public repositories."
-                        : "Type a prefix to search public registries."
-                      : "No matching repositories."
-                  }
-                  hint={repoHint}
-                  error={errors.repository}
-                  onSelect={changeRepository}
-                  onQueryChange={
-                    publicRegistry ? setRepoSearchQuery : undefined
-                  }
-                  onRetry={
-                    repoLookup === "error"
-                      ? () => setRepoRetry((n) => n + 1)
-                      : undefined
-                  }
-                  onBlurValidate={() => {
-                    if (repository) validateField("repository", repository);
-                  }}
-                />
-                <SearchablePicker
-                  name="tag"
-                  label={fieldLabels.tag}
-                  value={tag}
-                  choices={tagChoices}
-                  loading={tagLookup === "loading"}
-                  disabled={!imageRepository}
-                  placeholder="Choose image tag"
-                  loadingPlaceholder="Loading tags…"
-                  emptyMessage="No matching tags."
-                  hint={tagHint}
-                  error={errors.tag}
-                  onSelect={changeTag}
-                  onRetry={
-                    tagLookup === "error"
-                      ? () => setTagRetry((n) => n + 1)
-                      : undefined
-                  }
-                  onBlurValidate={() => {
-                    if (tag) validateField("tag", tag);
-                  }}
-                />
-              </>
-            ) : (
-              <>
-                {field("namespace", {
-                  maxLength: 128,
-                  value: manualImageParts.namespace,
-                  onChange: (event) =>
-                    changeManualImageParts({
-                      ...manualImageParts,
-                      namespace: event.target.value,
-                    }),
-                  onBlur: (event) =>
-                    validateField("namespace", event.target.value),
-                })}
-                {field("imageName", {
-                  maxLength: 128,
-                  value: manualImageParts.name,
-                  onChange: (event) =>
-                    changeManualImageParts({
-                      ...manualImageParts,
-                      name: event.target.value,
-                    }),
-                  onBlur: (event) =>
-                    validateField("imageName", event.target.value),
-                })}
-                {field("tag", {
-                  maxLength: 128,
-                  value: tag,
-                  onChange: (event) => changeTag(event.target.value),
-                  onBlur: (event) => validateField("tag", event.target.value),
-                })}
-              </>
-            )}
-          </div>
-
-          {(digestLookup !== "idle" || digestPattern.test(pinnedDigest)) && (
-            <div
-              className="notice digest-review"
-              role="status"
-              data-tone={
-                digestLookup === "error" || digestLookup === "too-long"
-                  ? "error"
-                  : digestLookup === "loading"
-                    ? "loading"
-                    : undefined
-              }
-            >
-              {digestLookup === "loading" && (
-                <p>
-                  Looking up the exact Linux AMD64 image version for{" "}
-                  <code>
-                    {imageNamespace}/{imageName}:{tag}
-                  </code>
-                  …
-                </p>
-              )}
-              {digestLookup !== "loading" &&
-                digestPattern.test(pinnedDigest) && (
-                  <>
-                    <strong>
-                      {currentPin?.source === "manual"
-                        ? "Manual exact image version (Linux AMD64)"
-                        : "Exact image version verified (Linux AMD64)"}
-                    </strong>
-                    <p>
-                      <code>{pinnedDigest}</code>
-                    </p>
-                  </>
-                )}
-              {digestLookup === "too-long" &&
-                !digestPattern.test(pinnedDigest) && (
-                  <p>
-                    Bunny looks up version names up to {tagLookupLimit}{" "}
-                    characters. Enter the exact Linux AMD64 image version below.
-                  </p>
-                )}
-              {digestLookup === "error" &&
-                !digestPattern.test(pinnedDigest) && (
-                  <p>
-                    Couldn&apos;t look up the exact Linux AMD64 image version
-                    automatically.{" "}
-                    <IconButton
-                      icon="retry"
-                      size="row"
-                      tone="ghost"
-                      label="Retry exact image lookup"
-                      tooltip="Retry"
-                      onClick={() => setDigestRetry((n) => n + 1)}
-                    />{" "}
-                    or enter an image ID below.
-                  </p>
-                )}
-            </div>
-          )}
-
-          <div className="pool-create-toggles">
-            <label className="field-check">
-              <input
-                type="checkbox"
-                checked={manualImage}
-                onChange={(event) => changeImageEntryMode(event.target.checked)}
-              />
-              Enter image manually
-            </label>
-          </div>
-
-          <details
-            className="advanced-settings"
-            open={advancedImageOpen}
-            onToggle={(event) => setAdvancedImageOpen(event.currentTarget.open)}
-          >
-            <summary>Manual registry ID &amp; image ID override</summary>
-            <div className="advanced-stack">
-              <label className="field-check">
-                <input
-                  type="checkbox"
-                  checked={!discoverRegistry}
-                  onChange={(event) => {
-                    setDirty(true);
-                    setManualRegistry(event.target.checked);
-                    if (
-                      !event.target.checked &&
-                      !registries.some(({ value }) => value === registryId)
-                    ) {
-                      changeRegistry("");
-                    }
-                  }}
-                />{" "}
-                Enter registry ID manually
-              </label>
-              {field("digest", {
-                maxLength: 71,
-                pattern: "sha256:[0-9a-f]{64}",
-                required: false,
-                value: currentPin?.source === "manual" ? currentPin.digest : "",
+        <fieldset
+          disabled={pending}
+          className="m-0 grid min-w-0 gap-4 border-0 p-0"
+        >
+          <FormSection title="Name and region">
+            <div className="grid gap-3 sm:grid-cols-2">
+              {field("id", {
+                maxLength: 63,
+                value: effectivePoolId,
                 onChange: (event) => {
-                  setDirty(true);
-                  const next = event.target.value;
-                  setPin(
-                    next.trim()
-                      ? {
-                          identity: imageIdentity,
-                          digest: next,
-                          source: "manual",
-                        }
-                      : undefined,
-                  );
-                  validateField("digest", next);
+                  setPoolId(event.target.value);
+                  validateField("id", event.target.value);
                 },
-                onBlur: (event) => validateField("digest", event.target.value),
-                hint: "Optional override. Enter a Linux AMD64 image ID (sha256:…) from your registry.",
+                onBlur: (event) => validateField("id", event.target.value),
+                hint: "Use lowercase letters, digits and hyphens.",
               })}
-            </div>
-          </details>
-        </fieldset>
-
-        <fieldset className="form-group" disabled={pending}>
-          <legend>3. Region, size &amp; capacity</legend>
-          <div className="form-grid">
-            {discoverRegion ? (
-              <div className="field">
-                <label htmlFor="create-pool-region">{fieldLabels.region}</label>
-                <select
-                  id="create-pool-region"
-                  name="region"
-                  value={region}
-                  required
-                  aria-invalid={errors.region ? true : undefined}
-                  aria-describedby={
-                    errors.region ? "create-pool-region-error" : undefined
-                  }
-                  onChange={(event) => {
-                    setDirty(true);
-                    setRegion(event.target.value);
-                    validateField("region", event.target.value);
-                  }}
+              {discoverRegion ? (
+                <FormField
+                  label="Region"
+                  htmlFor="create-pool-region"
+                  error={errors.region}
                 >
-                  <option value="">Choose a region</option>
-                  {regionGroups.map(({ group, options }) => (
-                    <optgroup key={group} label={group}>
-                      {options.map((option) => (
-                        <option key={option.value} value={option.value}>
-                          {option.label}
-                        </option>
-                      ))}
-                    </optgroup>
-                  ))}
-                </select>
-                {errors.region && (
-                  <p className="field-error" id="create-pool-region-error">
-                    {errors.region}
-                  </p>
-                )}
-              </div>
-            ) : (
-              field("region", {
-                maxLength: 32,
-                value: region,
-                onChange: (event) => {
-                  setDirty(true);
-                  setRegion(event.target.value);
-                },
-                onBlur: (event) => validateField("region", event.target.value),
-                hint: "Enter a Bunny region code (for example LA or DE).",
-              })
-            )}
-
-            <div className="field">
-              <label htmlFor="create-pool-runnerSize">
-                {fieldLabels.runnerSize}
-              </label>
-              <select
-                id="create-pool-runnerSize"
-                name="runnerSize"
-                value={runnerSize}
-                aria-invalid={errors.runnerSize ? true : undefined}
-                aria-describedby={
-                  errors.runnerSize
-                    ? "create-pool-runnerSize-hint create-pool-runnerSize-error"
-                    : "create-pool-runnerSize-hint"
-                }
-                onChange={(event) =>
-                  changeRunnerSize(event.target.value as RunnerSizeChoice)
-                }
-              >
-                {presets.map((preset) => (
-                  <option
-                    key={preset.id}
-                    value={preset.id}
-                    disabled={!preset.available}
+                  <NativeSelect
+                    id="create-pool-region"
+                    name="region"
+                    required
+                    value={region}
+                    aria-invalid={!!errors.region}
+                    aria-describedby={
+                      errors.region ? "create-pool-region-error" : undefined
+                    }
+                    onChange={(event) => {
+                      setRegion(event.target.value);
+                      validateField("region", event.target.value);
+                    }}
                   >
-                    {preset.id === defaultAvailablePreset?.id
-                      ? `${preset.label} (default)`
-                      : preset.label}
-                  </option>
-                ))}
-                <option value="custom">Custom CPU and memory…</option>
-              </select>
-              <p className="muted field-hint" id="create-pool-runnerSize-hint">
-                Sets the CPU and memory limit for each runner.
-                {unavailablePresets.length === presets.length
-                  ? ` All standard sizes are above this account's Bunny maximum (${formatCores(podCeiling.cpuMillis / 1_000)} / ${formatMemoryMiB(Math.floor(podCeiling.memoryBytes / bytesPerMiB))}); using Custom.`
-                  : unavailablePresets.length > 0
-                    ? ` Unavailable: ${unavailablePresets.map((preset) => `${preset.name} (${preset.unavailableReason})`).join("; ")}.`
-                    : ""}
-              </p>
-              {errors.runnerSize && (
-                <p className="field-error" id="create-pool-runnerSize-error">
-                  {errors.runnerSize}
-                </p>
+                    <option value="">Choose a region</option>
+                    {regionGroups.map(({ group, options }) => (
+                      <optgroup key={group} label={group}>
+                        {options.map((option) => (
+                          <option key={option.value} value={option.value}>
+                            {option.label}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </NativeSelect>
+                </FormField>
+              ) : (
+                field("region", {
+                  maxLength: 32,
+                  value: region,
+                  onChange: (event) => setRegion(event.target.value),
+                  onBlur: (event) =>
+                    validateField("region", event.target.value),
+                  hint: "Enter a Bunny region code such as LA or DE.",
+                })
               )}
             </div>
-
+            {choices === null && (
+              <Alert tone="attention">
+                Setup lookup failed. Enter provider details manually.
+              </Alert>
+            )}
+          </FormSection>
+          <FormSection
+            title="Runner size"
+            help="Hourly estimates use Bunny standard CPU and memory rates at the selected limits, excluding network, storage and extra services."
+          >
+            <fieldset
+              className="m-0 grid min-w-0 gap-2 border-0 p-0 sm:grid-cols-2 lg:grid-cols-3"
+              aria-label="Runner size"
+            >
+              {presets.map((preset) => (
+                <ChoiceCard
+                  key={preset.id}
+                  name="runnerSize"
+                  value={preset.id}
+                  checked={runnerSize === preset.id}
+                  disabled={!preset.available}
+                  onChange={() => changeRunnerSize(preset.id)}
+                  label={preset.name}
+                  title={preset.githubLabel}
+                >
+                  <span>
+                    {formatCores(preset.cpuMillis / 1000)} ·{" "}
+                    {formatMemoryMiB(preset.memoryMiB)}
+                  </span>
+                  <span>
+                    {estimatedHourlyCost(preset.cpuMillis, preset.memoryMiB)}
+                  </span>
+                  {preset.unavailableReason && (
+                    <span>{preset.unavailableReason}</span>
+                  )}
+                </ChoiceCard>
+              ))}
+              <ChoiceCard
+                name="runnerSize"
+                value="custom"
+                checked={runnerSize === "custom"}
+                label="Custom"
+                onChange={() => changeRunnerSize("custom")}
+              >
+                {runnerSize === "custom" && "value" in resolvedLimits && (
+                  <>
+                    <span>
+                      {formatCores(resolvedLimits.value.cpuMillis / 1000)} ·{" "}
+                      {formatMemoryMiB(resolvedLimits.value.memoryMiB)}
+                    </span>
+                    <span>
+                      {estimatedHourlyCost(
+                        resolvedLimits.value.cpuMillis,
+                        resolvedLimits.value.memoryMiB,
+                      )}
+                    </span>
+                  </>
+                )}
+              </ChoiceCard>
+            </fieldset>
+            {errors.runnerSize && (
+              <Alert tone="critical">{errors.runnerSize}</Alert>
+            )}
             {runnerSize === "custom" && (
-              <>
+              <div className="grid gap-3 sm:grid-cols-2">
                 {field("poolLimitCpu", {
                   type: "number",
                   min: 0.001,
@@ -2067,7 +1717,6 @@ export function CreatePool({
                   step: 0.001,
                   value: customCpu,
                   onChange: (event) => {
-                    setDirty(true);
                     setCustomCpu(event.target.value);
                     validateField("poolLimitCpu", event.target.value);
                   },
@@ -2086,7 +1735,6 @@ export function CreatePool({
                     : "4 GB per core default",
                   value: customMemory,
                   onChange: (event) => {
-                    setDirty(true);
                     setCustomMemory(event.target.value);
                     validateField("poolLimitMemory", event.target.value);
                   },
@@ -2099,418 +1747,359 @@ export function CreatePool({
                         : `Blank defaults to ${formatMemoryMiB(customMemoryDefault.memoryMiB)} (${customMemoryDefault.memoryMiB} MB · 4 GB per core).`
                       : `Optional — leave blank to default to 4 GB per core, up to ${Math.floor(podCeiling.memoryBytes / bytesPerMiB)} MB.`,
                 })}
-              </>
+              </div>
             )}
 
-            {field("adminCeiling", {
-              type: "number",
-              min: 1,
-              max: 1_000,
-              step: 1,
-              value: adminCeiling,
-              onChange: (event) => {
-                const nextValue = event.target.value;
-                const nextMax =
-                  /^\d+$/.test(nextValue.trim()) &&
-                  Number(nextValue) >= 1 &&
-                  Number(nextValue) <= 1_000
-                    ? Number(nextValue)
-                    : null;
-                setDirty(true);
-                setAdminCeiling(nextValue);
-                validateField("adminCeiling", nextValue);
-                if (initialPolicy) {
-                  const ctx = {
-                    ceiling: podCeiling,
-                    maxRunners: nextMax,
-                    idleMin: scalingMode === "activity" ? idleMin : undefined,
-                  };
-                  if (scalingMode === "fixed")
-                    setFieldError(
-                      "fixedCount",
-                      validatePoolCreateField("fixedCount", fixedCount, ctx),
-                    );
-                  else {
-                    if (scalingMode === "activity")
-                      setFieldError(
-                        "idleMin",
-                        validatePoolCreateField("idleMin", idleMin, ctx),
-                      );
-                    setFieldError(
-                      "busyTarget",
-                      validatePoolCreateField("busyTarget", busyTarget, ctx),
-                    );
-                  }
-                }
-              },
-              onBlur: (event) =>
-                validateField("adminCeiling", event.target.value),
-              hint: "Hard cap on how many runners this pool can run at once.",
-            })}
-          </div>
-
-          {flatRegions.length > 0 && (
-            <label className="field-check">
-              <input
-                type="checkbox"
-                checked={!discoverRegion}
-                onChange={(event) => {
-                  setDirty(true);
-                  setManualRegion(event.target.checked);
-                  if (
-                    !event.target.checked &&
-                    !flatRegions.some(({ value }) => value === region)
-                  )
-                    setRegion("");
-                }}
-              />{" "}
-              Enter region code manually
-            </label>
-          )}
-
-          <div className="runner-size-summary">
-            <div className="runner-size-summary-head">
-              <span>
-                {envelope.effectiveCpuCores !== null &&
-                envelope.effectiveMemoryMiB !== null
-                  ? `${formatCores(envelope.effectiveCpuCores)} · ${formatMemoryMiB(envelope.effectiveMemoryMiB)} per runner`
-                  : "Enter valid custom CPU and memory"}
-                {activePreset && ` · ${activePreset.githubLabel}`}
-                {runnerSize === "custom" &&
-                  envelope.memorySource === "cpu-default" &&
-                  (envelope.memoryDefaultCapped
-                    ? " · 4 GB/core limited to Bunny's maximum"
-                    : " · default 4 GB/core")}
-                {envelope.memoryBlocks64MiB !== null &&
-                  ` (${envelope.memoryBlocks64MiB} × 64 MB blocks)`}
-              </span>
-              <span className={`badge ${sizingBadge.tone}`}>
-                {sizingBadge.label}
-              </span>
-            </div>
-            {envelope.poolMaxRunners !== null &&
-              envelope.poolMaxCpuCores !== null &&
-              envelope.poolMaxMemoryMiB !== null && (
-                <p className="muted field-hint">
-                  Pool total ({envelope.poolMaxRunners}{" "}
-                  {envelope.poolMaxRunners === 1 ? "runner" : "runners"}):{" "}
-                  {formatCores(envelope.poolMaxCpuCores)} ·{" "}
-                  {formatMemoryMiB(envelope.poolMaxMemoryMiB)}
-                  {envelope.cpuCeilingPercent !== null &&
-                    envelope.memoryCeilingPercent !== null &&
-                    ` · ${envelope.cpuCeilingPercent}% of Bunny's maximum CPU, ${envelope.memoryCeilingPercent}% of Bunny's maximum memory`}
-                </p>
-              )}
-            <p className="muted field-hint">
-              Temporary runner disk: {ephemeralStorageLimitGiB} GB per runner
-              (fixed, wiped when the runner stops; smaller than GitHub&apos;s 14
-              GB default).
-            </p>
-          </div>
-
-          <RunnerPackingPreview
-            runnerCount={maxRunners}
-            runnerLimits={liveRunnerLimits}
-            extraContainers={extraContainers}
-            region={region}
-            ceiling={podCeiling}
-            maxReplicasPerAppPerRegion={choices?.maxReplicasPerAppPerRegion}
-            maxRunnersPerPodText={maxRunnersPerPodText}
-            maxRunnersPerPodError={errors.maxRunnersPerPod}
-            maxRunnersPerPodInputName="maxRunnersPerPod"
-            disabled={pending}
-            onMaxRunnersPerPodChange={(next) => {
-              setDirty(true);
-              setMaxRunnersPerPodText(next);
-              validateField("maxRunnersPerPod", next);
-            }}
-            onMaxRunnersPerPodBlur={(next) =>
-              validateField("maxRunnersPerPod", next)
-            }
-          />
-        </fieldset>
-
-        <fieldset className="form-group" disabled={pending}>
-          <legend>4. Pool identity &amp; scaling</legend>
-          <div className="form-grid">
-            {field("id", {
-              maxLength: 63,
-              value: effectivePoolId,
-              onChange: (event) => {
-                setDirty(true);
-                setPoolId(event.target.value);
-                validateField("id", event.target.value);
-              },
-              onBlur: (event) => validateField("id", event.target.value),
-              hint: needsQueue
-                ? "Auto-filled from the queue. Lowercase letters, digits and hyphens."
-                : "Lowercase letters, digits and hyphens.",
-            })}
-            {field("namePattern", {
-              maxLength: 64,
-              value: effectiveNamePattern,
-              onChange: (event) => {
-                setDirty(true);
-                setNamePattern(event.target.value);
-                validateField("namePattern", event.target.value);
-              },
-              onBlur: (event) =>
-                validateField("namePattern", event.target.value),
-              hint: needsQueue
-                ? "Auto-filled from the queue. Include a number placeholder such as %02d."
-                : "Include a number placeholder such as %02d.",
-            })}
-          </div>
-          <label className="field-check">
-            <input
-              type="checkbox"
-              checked={initialPolicy}
-              onChange={(event) => {
-                setDirty(true);
-                setInitialPolicy(event.target.checked);
-              }}
-            />
-            Save scaling settings with the pool
-          </label>
-          {initialPolicy ? (
-            <>
-              <p className="muted">
-                {scalingMode === "queue"
-                  ? queueScalingHint(routingBackend)
-                  : "Runner counts can't be above maximum runners. New pools start on; starting runners needs changes to Bunny turned on."}
-              </p>
-              <div className="form-grid">
-                {field("mode", {
-                  value: scalingMode,
-                  onChange: (event) => changeScalingMode(event.target.value),
-                  choices: scalingModes,
-                })}
-                {scalingMode === "fixed" ? (
-                  field("fixedCount", {
-                    type: "number",
-                    min: 1,
-                    max: maxRunners ?? undefined,
-                    step: 1,
-                    value: fixedCount,
-                    onChange: (event) => {
-                      setDirty(true);
-                      setFixedCount(event.target.value);
-                      validateField("fixedCount", event.target.value);
-                    },
-                    onBlur: (event) =>
-                      validateField("fixedCount", event.target.value),
-                  })
-                ) : (
-                  <>
-                    {scalingMode === "activity" &&
-                      field("idleMin", {
-                        type: "number",
-                        min: 1,
-                        max: maxRunners ?? undefined,
-                        step: 1,
-                        value: idleMin,
-                        onChange: (event) => {
-                          const nextIdle = event.target.value;
-                          setDirty(true);
-                          setIdleMin(nextIdle);
-                          validateField("idleMin", nextIdle);
-                          setFieldError(
-                            "busyTarget",
-                            validatePoolCreateField("busyTarget", busyTarget, {
-                              ceiling: podCeiling,
-                              maxRunners,
-                              idleMin: nextIdle,
-                            }),
-                          );
-                        },
-                        onBlur: (event) =>
-                          validateField("idleMin", event.target.value),
-                      })}
-                    {field("busyTarget", {
-                      type: "number",
-                      min: 1,
-                      max: maxRunners ?? undefined,
-                      step: 1,
-                      value: busyTarget,
-                      onChange: (event) => {
-                        setDirty(true);
-                        setBusyTarget(event.target.value);
-                        validateField("busyTarget", event.target.value);
-                      },
-                      onBlur: (event) =>
-                        validateField("busyTarget", event.target.value),
-                    })}
-                    {field("poolIdleMinutes", {
-                      type: "number",
-                      min: 1,
-                      step: 1,
-                      value: poolIdleMinutes,
-                      onChange: (event) => {
-                        setDirty(true);
-                        setPoolIdleMinutes(event.target.value);
-                        validateField("poolIdleMinutes", event.target.value);
-                      },
-                      onBlur: (event) =>
-                        validateField("poolIdleMinutes", event.target.value),
-                    })}
-                  </>
-                )}
-              </div>
-            </>
-          ) : (
-            <p className="muted">
-              No runners start until scaling settings are saved in the pool’s
-              settings.
-            </p>
-          )}
-        </fieldset>
-
-        <details className="advanced-settings">
-          <summary>
-            Advanced (optional —{" "}
-            {extraContainers.length === 0 &&
-            volumes.length === 0 &&
-            !remoteBuilderDraft.buildkitHost.trim() &&
-            !remoteBuilderDraft.dockerHost.trim()
-              ? "runner only by default"
-              : [
-                  `${extraContainers.length} extra ${extraContainers.length === 1 ? "service" : "services"}`,
-                  `${volumes.length} ${volumes.length === 1 ? "volume" : "volumes"}`,
-                  ...(remoteBuilderDraft.buildkitHost.trim() ||
-                  remoteBuilderDraft.dockerHost.trim()
-                    ? [
-                        `${remoteBuilderLabels.heading.toLowerCase()} configured`,
-                      ]
-                    : []),
-                ].join(", ")}
-            )
-          </summary>
-          <fieldset
-            className="advanced-stack m-0 min-w-0 border-0 p-0"
-            disabled={pending}
-          >
-            <legend className="sr-only">Advanced</legend>
-            <PoolLayoutFields
-              ceiling={podCeiling}
-              runnerLimits={liveRunnerLimits}
-              extraContainers={extraContainers}
-              volumes={volumes}
-              disabled={pending}
-              onExtraContainersChange={(next) => {
-                setDirty(true);
-                setExtraContainers(next);
-              }}
-              onVolumesChange={(next) => {
-                setDirty(true);
-                setVolumes(next);
-              }}
-            />
-            <RemoteBuilderFields
-              draft={remoteBuilderDraft}
-              disabled={pending}
-              errors={errors}
-              idPrefix="create-pool-remote-builder"
+            {imageRequired && imageFields}
+          </FormSection>
+          <FormSection title="Job routing">
+            <PoolRouting
+              value={routingBackend}
+              disabled={choices?.buildkiteConfigured === false}
               onChange={(next) => {
-                setDirty(true);
-                setRemoteBuilderDraft(next);
+                clearQueueErrors();
+                setRoutingBackend(next);
+                setStatus("");
+                if (next === "github") setAgentToken("");
               }}
             />
-          </fieldset>
-        </details>
-
-        <section className="pool-create-summary" aria-label="Pool summary">
-          <div className="pool-create-summary-head">
-            <h3>Summary before create</h3>
-            <span className={`badge ${summary.ready ? "good" : "attention"}`}>
-              {summary.ready
-                ? "Ready to create"
-                : `Missing ${summary.missing.length}`}
-            </span>
-          </div>
-          <dl className="pool-summary-grid">
-            <div>
-              <dt>Pool</dt>
-              <dd>{summary.poolText}</dd>
+            {needsQueue && (
+              <>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {discoverQueue ? (
+                    <>
+                      <FormField
+                        label="Cluster"
+                        htmlFor="create-pool-clusterId"
+                        error={errors.clusterId}
+                      >
+                        <NativeSelect
+                          value={queue.clusterId}
+                          id="create-pool-clusterId"
+                          name="clusterId"
+                          aria-invalid={!!errors.clusterId}
+                          aria-describedby={
+                            errors.clusterId
+                              ? "create-pool-clusterId-error"
+                              : undefined
+                          }
+                          required
+                          onChange={(event) => {
+                            setQueues(undefined);
+                            changeQueue({
+                              ...emptyQueue,
+                              clusterId: event.target.value,
+                            });
+                          }}
+                        >
+                          <option value="">Choose a cluster</option>
+                          {choices?.clusters?.map(({ id, name }) => (
+                            <option key={id} value={id}>
+                              {name}
+                            </option>
+                          ))}
+                        </NativeSelect>
+                      </FormField>
+                      <FormField
+                        label="Queue"
+                        htmlFor="create-pool-queueId"
+                        error={errors.queueId}
+                      >
+                        <NativeSelect
+                          value={queue.queueId}
+                          id="create-pool-queueId"
+                          name="queueId"
+                          aria-invalid={!!errors.queueId}
+                          aria-describedby={
+                            errors.queueId
+                              ? "create-pool-queueId-error"
+                              : undefined
+                          }
+                          required
+                          disabled={!queues?.length}
+                          onChange={(event) => {
+                            const selected = queues?.find(
+                              ({ id }) => id === event.target.value,
+                            );
+                            changeQueue({
+                              ...queue,
+                              queueId: selected?.id ?? "",
+                              queueKey: selected?.key ?? "",
+                            });
+                          }}
+                        >
+                          <option value="">
+                            {queue.clusterId && queues === undefined
+                              ? "Loading queues…"
+                              : "Choose a self-hosted queue"}
+                          </option>
+                          {queues?.map(({ id, key }) => (
+                            <option key={id} value={id}>
+                              {key}
+                            </option>
+                          ))}
+                        </NativeSelect>
+                      </FormField>
+                    </>
+                  ) : (
+                    <>
+                      {field("clusterId", {
+                        maxLength: 36,
+                        value: queue.clusterId,
+                        onChange: (event) => {
+                          setManualQueue(true);
+                          changeQueue({
+                            ...queue,
+                            clusterId: event.target.value,
+                          });
+                        },
+                      })}
+                      {field("queueId", {
+                        maxLength: 36,
+                        value: queue.queueId,
+                        onChange: (event) => {
+                          setManualQueue(true);
+                          changeQueue({
+                            ...queue,
+                            queueId: event.target.value,
+                          });
+                        },
+                      })}
+                      {field("queueKey", {
+                        maxLength: 100,
+                        value: queue.queueKey,
+                        onChange: (event) => {
+                          setManualQueue(true);
+                          changeQueue({
+                            ...queue,
+                            queueKey: event.target.value,
+                          });
+                        },
+                      })}
+                    </>
+                  )}
+                </div>
+                {discoverQueue &&
+                  queue.clusterId &&
+                  (queues === null || queues?.length === 0) && (
+                    <Alert tone="attention">
+                      No queues found. Check access or enter details in
+                      Advanced.
+                    </Alert>
+                  )}
+                {choices === undefined && (
+                  <Alert>Loading provider options…</Alert>
+                )}
+                {!generateToken &&
+                  field("agentToken", {
+                    type: "password",
+                    autoComplete: "new-password",
+                    maxLength: 512,
+                    value: agentToken,
+                    onChange: (event) => {
+                      clearQueueErrors();
+                      setAgentToken(event.target.value);
+                    },
+                    hint: "Restrict this token to the selected queue and, if MagicKites can’t verify its Buildkite organization, cluster or queue, confirm the first runner connects before scaling up.",
+                  })}
+              </>
+            )}
+          </FormSection>
+          <TechnicalDetails
+            label="Advanced"
+            open={advanced}
+            onOpenChange={setAdvanced}
+            keepMounted
+          >
+            <div className="grid gap-4">
+              <div className="grid gap-3 sm:grid-cols-2">
+                {field("namePattern", {
+                  maxLength: 64,
+                  value: effectiveNamePattern,
+                  onChange: (event) => {
+                    setNamePattern(event.target.value);
+                    validateField("namePattern", event.target.value);
+                  },
+                  hint: "Include a number placeholder such as %02d.",
+                })}
+                {field("adminCeiling", {
+                  type: "number",
+                  min: 1,
+                  max: 1000,
+                  step: 1,
+                  value: adminCeiling,
+                  onChange: (event) => {
+                    setAdminCeiling(event.target.value);
+                    validateField("adminCeiling", event.target.value);
+                  },
+                  hint: "Limit how many runners this pool can run at once.",
+                })}
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {flatRegions.length > 0 && (
+                  <Label>
+                    <Checkbox
+                      checked={!discoverRegion}
+                      onCheckedChange={(value) => {
+                        setManualRegion(!!value);
+                        if (
+                          !value &&
+                          !flatRegions.some((o) => o.value === region)
+                        )
+                          setRegion("");
+                      }}
+                    />
+                    Enter region code manually
+                  </Label>
+                )}
+                {needsQueue && !!choices?.clusters?.length && (
+                  <Label>
+                    <Checkbox
+                      checked={manualQueue}
+                      onCheckedChange={(value) => {
+                        clearQueueErrors();
+                        setManualQueue(!!value);
+                        if (!value)
+                          setQueue({
+                            ...emptyQueue,
+                            clusterId:
+                              choices.clusters?.length === 1
+                                ? choices.clusters[0]!.id
+                                : "",
+                          });
+                      }}
+                    />
+                    Enter queue details manually
+                  </Label>
+                )}
+                {needsQueue && choices?.canGenerateAgentToken && (
+                  <Label>
+                    <Checkbox
+                      checked={generateToken}
+                      disabled={generationUnconfirmed}
+                      onCheckedChange={(value) => {
+                        clearQueueErrors();
+                        setGenerateToken(!!value);
+                      }}
+                    />
+                    Generate a queue token
+                  </Label>
+                )}
+                <Label>
+                  <Checkbox
+                    checked={manualImage}
+                    onCheckedChange={(value) => changeImageEntryMode(!!value)}
+                  />
+                  Enter image manually
+                </Label>
+                <Label>
+                  <Checkbox
+                    checked={!discoverRegistry}
+                    onCheckedChange={(value) => {
+                      setManualRegistry(!!value);
+                      if (
+                        !value &&
+                        !registries.some((o) => o.value === registryId)
+                      )
+                        changeRegistry("");
+                    }}
+                  />
+                  Enter registry ID manually
+                </Label>
+              </div>
+              {!imageRequired && imageFields}
+              {field("digest", {
+                maxLength: 71,
+                pattern: "sha256:[0-9a-f]{64}",
+                required: false,
+                value: currentPin?.source === "manual" ? currentPin.digest : "",
+                onChange: (event) => {
+                  const next = event.target.value;
+                  setPin(
+                    next.trim()
+                      ? {
+                          identity: imageIdentity,
+                          digest: next,
+                          source: "manual",
+                        }
+                      : undefined,
+                  );
+                  validateField("digest", next);
+                },
+                onBlur: (event) => validateField("digest", event.target.value),
+                hint: "Override the image lookup with a Linux AMD64 digest from your registry.",
+              })}
+              {currentPin?.source === "bunny" && (
+                <Alert>
+                  <code className="wrap-anywhere">{pinnedDigest}</code>
+                </Alert>
+              )}
+              {editRouting && <NewPoolRoute />}
+              <RunnerPackingPreview
+                runnerCount={maxRunners}
+                runnerLimits={liveRunnerLimits}
+                extraContainers={extraContainers}
+                region={region}
+                ceiling={podCeiling}
+                maxReplicasPerAppPerRegion={choices?.maxReplicasPerAppPerRegion}
+                maxRunnersPerPodText={maxRunnersPerPodText}
+                maxRunnersPerPodError={errors.maxRunnersPerPod}
+                maxRunnersPerPodInputName="maxRunnersPerPod"
+                disabled={pending}
+                onMaxRunnersPerPodChange={(next) => {
+                  setMaxRunnersPerPodText(next);
+                  validateField("maxRunnersPerPod", next);
+                }}
+                onMaxRunnersPerPodBlur={(next) =>
+                  validateField("maxRunnersPerPod", next)
+                }
+              />
+              <PoolLayoutFields
+                ceiling={podCeiling}
+                runnerLimits={liveRunnerLimits}
+                extraContainers={extraContainers}
+                volumes={volumes}
+                disabled={pending}
+                rejected={rejectedLayout}
+                onExtraContainersChange={(next) => {
+                  setRejectedLayout(undefined);
+                  setExtraContainers(next);
+                }}
+                onVolumesChange={(next) => {
+                  setRejectedLayout(undefined);
+                  setVolumes(next);
+                }}
+              />
+              <RemoteBuilderFields
+                draft={remoteBuilderDraft}
+                disabled={pending}
+                errors={errors}
+                idPrefix="create-pool-remote-builder"
+                onChange={(next) => {
+                  setFieldError("remoteBuilder.buildkitHost", undefined);
+                  setFieldError("remoteBuilder.dockerHost", undefined);
+                  setRemoteBuilderDraft(next);
+                }}
+              />
             </div>
-            <div>
-              <dt>{needsQueue ? "Queue" : "Route"}</dt>
-              <dd>{summary.queueText}</dd>
-            </div>
-            <div>
-              <dt>Image</dt>
-              <dd>{summary.imageText}</dd>
-            </div>
-            <div>
-              <dt>Exact image version</dt>
-              <dd>{summary.digestText}</dd>
-            </div>
-            <div>
-              <dt>Region</dt>
-              <dd>{summary.regionText}</dd>
-            </div>
-            <div>
-              <dt>Runner size</dt>
-              <dd>{summary.sizeText}</dd>
-            </div>
-            <div>
-              <dt>Maximum runners</dt>
-              <dd>{summary.capacityText}</dd>
-            </div>
-            <div>
-              <dt>Scaling</dt>
-              <dd>{summary.scalingText}</dd>
-            </div>
-          </dl>
-          {!summary.ready && (
-            <p className="muted field-hint">
-              Still needed: {summary.missing.join(", ")}.
-            </p>
+          </TechnicalDetails>
+          {status && (
+            <Alert tone={pending ? "info" : "critical"}>{status}</Alert>
           )}
-        </section>
-
-        <div className="form-footer dialog-footer">
-          <ActionButton
-            icon="plus"
-            type="submit"
-            variant="default"
-            disabled={pending}
-          >
-            Create pool
-          </ActionButton>
-          <p
-            className="notice"
-            role="status"
-            data-tone={pending ? "loading" : "error"}
-          >
-            {status}
-          </p>
-        </div>
+          <div className="flex justify-end gap-2">
+            {pending ? (
+              <Button disabled>Cancel</Button>
+            ) : (
+              <Button asChild>
+                <a href="#/pools">Cancel</a>
+              </Button>
+            )}
+            <ActionButton icon="plus" type="submit" disabled={pending}>
+              Create pool
+            </ActionButton>
+          </div>
+        </fieldset>
       </form>
-    </>
-  );
-}
-
-export function openPoolCreation(
-  dialog: HTMLDialogElement,
-  session: EditorSession,
-  refresh: (createdId?: string) => void,
-  onDismiss: () => void,
-  options?: OpenDialogOptions,
-) {
-  dialog.removeAttribute("closedby");
-  return openDialog(
-    dialog,
-    heading,
-    (active, dismiss) => (
-      <CreatePool
-        dialog={dialog}
-        session={session}
-        refresh={refresh}
-        active={active}
-        dismiss={dismiss}
-      />
-    ),
-    onDismiss,
-    options,
+    </PageShell>
   );
 }

@@ -17,7 +17,10 @@ import {
   type PowerControls,
   type RunnerTableState,
 } from "./fleet-view.tsx";
-import { createRouteDialogs } from "./dialog-view.tsx";
+import {
+  PoolTokenWarnings,
+  type PoolTokenWarningDetail,
+} from "./pool-token-warnings.tsx";
 import {
   dashboardHref,
   dashboardSections,
@@ -33,7 +36,6 @@ import {
   FleetAttention,
   PoolDirectory,
   PoolUnavailable,
-  SetupPage,
   FleetStatusLinks,
   useAlertsSnapshot,
   type StreamMode,
@@ -134,6 +136,17 @@ const roleLabels: Record<Session["role"], string> = {
   manager: "Manager",
   admin: "Admin",
 };
+const CreatePool = lazy(() =>
+  import("./pool-create.tsx")
+    .then((module) => ({
+      default: module.CreatePool,
+    }))
+    .catch(() => ({
+      default: () => (
+        <EmptyState message="Could not load pool setup. Reload the page to retry." />
+      ),
+    })),
+);
 const ApiUsage = lazy(() => import("./api-usage.tsx"));
 const GitHubApp = lazy(() => import("./github-app.tsx"));
 const Users = lazy(() => import("./users.tsx"));
@@ -231,12 +244,6 @@ export function startDashboard(options?: StartDashboardOptions) {
   }
   const makeRoot = options?.createContainerRoot ?? createRoot;
   const retryDelayMs = options?.retryDelayMs ?? 10_000;
-  const dialogOptions = options?.createContainerRoot
-    ? {
-        createDialogRoot: options.createContainerRoot,
-        sync: (fn: () => void) => fn(),
-      }
-    : undefined;
   const fleetLiveSections = new Set([
     "fleet",
     "runners",
@@ -279,9 +286,8 @@ export function startDashboard(options?: StartDashboardOptions) {
     string,
     { pending: boolean; message: string }
   >();
-  const poolCreation = createRouteDialogs(
-    byId<HTMLDialogElement>("pool-create"),
-  );
+  let justCreated:
+    { poolId: string; warnings: PoolTokenWarningDetail[] } | undefined;
   const refresh = byId<HTMLButtonElement>("refresh");
   const poolActionStatus = new Map<string, string>();
   let fleetData: FleetResponse | null = null;
@@ -319,7 +325,6 @@ export function startDashboard(options?: StartDashboardOptions) {
   let updateMounted = false;
   let streamMode: StreamMode = "polling";
   let lastFleetUpdateAt: number | null = null;
-  let creationOpenSeq = 0;
   const maintenanceDialog = byId<HTMLDialogElement>("fleet-maintenance-dialog");
   const alerts = createAlerts(
     alertsElement,
@@ -350,8 +355,6 @@ export function startDashboard(options?: StartDashboardOptions) {
   let fleetCapacityView: FleetCapacityView | null = null;
   let maintenanceView: FleetMaintenanceView | null = null;
   let runnerDetailBundle: RunnerDetailBundle | null = null;
-
-  const loadPoolCreation = lazyModule(() => import("./pool-create.tsx"));
 
   const loadHistory = lazyModule(async () => {
     const { createHistory } = await import("./history.tsx");
@@ -471,13 +474,6 @@ export function startDashboard(options?: StartDashboardOptions) {
 
   function activeSection() {
     return currentSession && !signedOut ? route.section : null;
-  }
-
-  function creationScope() {
-    return activeSection() === "setup" &&
-      currentSession?.capabilities.installation.includes("create-pool")
-      ? "setup"
-      : undefined;
   }
 
   function syncHistoryPools(session: Session) {
@@ -898,9 +894,8 @@ export function startDashboard(options?: StartDashboardOptions) {
 
   function resetRouteViews() {
     fleetAccessGeneration++;
-    creationOpenSeq++;
     runnerTableStates.clear();
-    poolCreation.clear();
+    justCreated = undefined;
   }
 
   /** Close the settings and admin views when the account changes or signs out, not on a failed poll. */
@@ -990,47 +985,6 @@ export function startDashboard(options?: StartDashboardOptions) {
     renderNotice();
   }
 
-  function openCreationDialog(session: Session) {
-    const generation = fleetAccessGeneration;
-    const seq = ++creationOpenSeq;
-    void loadPoolCreation()
-      .then(({ openPoolCreation }) => {
-        if (
-          seq !== creationOpenSeq ||
-          generation !== fleetAccessGeneration ||
-          !sameAccess(currentSession, session)
-        )
-          return;
-        if (creationScope() !== "setup") return;
-        poolCreation.open("setup", (dialog, onDismiss) =>
-          openPoolCreation(
-            dialog,
-            session,
-            (createdId) => {
-              void poll(true).then(() => {
-                if (createdId && currentSession)
-                  window.location.hash = dashboardHref({
-                    section: "pools",
-                    poolId: createdId,
-                  });
-              });
-            },
-            onDismiss,
-            dialogOptions,
-          ),
-        );
-      })
-      .catch(() => {
-        if (seq === creationOpenSeq && generation === fleetAccessGeneration) {
-          autoOpenedSetup = false;
-          renderNotice(
-            "Could not load pool setup. Reload the page to retry.",
-            "error",
-          );
-        }
-      });
-  }
-
   function poolPowerControls(
     session: Session | null,
     data: FleetResponse,
@@ -1074,7 +1028,16 @@ export function startDashboard(options?: StartDashboardOptions) {
       caps.includes("set-runner-name-pattern");
     const key = pool.id;
     const onSaved = () => {
-      if (generation === fleetAccessGeneration) void poll(true);
+      if (generation !== fleetAccessGeneration) return;
+      if (
+        subpage === "settings" &&
+        settingsSection === "scaling" &&
+        justCreated?.poolId === key
+      ) {
+        justCreated = undefined;
+        renderPage();
+      }
+      void poll(true);
     };
     const summary = jobs?.pools.find((entry) => entry.poolId === key);
     const incomplete =
@@ -1204,7 +1167,14 @@ export function startDashboard(options?: StartDashboardOptions) {
         queueError={queueError}
         period={fleetPeriod}
         onPeriodChange={changeFleetPeriod}
-        status={poolActionStatus.get(key) ?? ""}
+        status={
+          poolActionStatus.get(key) ??
+          (justCreated?.poolId === key &&
+          canView &&
+          caps.includes("edit-scaling-policy")
+            ? "Runners start after you save scaling settings."
+            : "")
+        }
         actions={{
           deleting: deletingPools,
           power: poolPowerControls(session, data),
@@ -1298,8 +1268,6 @@ export function startDashboard(options?: StartDashboardOptions) {
     }
   }
 
-  let autoOpenedSetup = false;
-
   function renderPage(focus = false) {
     const session = currentSession;
     const data = fleetData;
@@ -1316,6 +1284,7 @@ export function startDashboard(options?: StartDashboardOptions) {
       "Fleet";
     heading.className =
       section === "jobs" ||
+      (section === "setup" && canCreate) ||
       (data &&
         (section === "fleet" ||
           section === "runners" ||
@@ -1476,6 +1445,14 @@ export function startDashboard(options?: StartDashboardOptions) {
       );
     } else if (section === "fleet" && data) {
       lead = <FleetAttention data={data} canCreate={canCreate} />;
+    } else if (
+      section === "pools" &&
+      pool &&
+      justCreated?.poolId === pool.id &&
+      justCreated.warnings.length &&
+      canViewSettings(pool)
+    ) {
+      lead = <PoolTokenWarnings warningDetails={justCreated.warnings} />;
     } else if (section === "pools" && data && !pool) {
       lead = poolId ? (
         <PoolUnavailable status={poolActionStatus.get(poolId) ?? ""} />
@@ -1503,12 +1480,44 @@ export function startDashboard(options?: StartDashboardOptions) {
         <p>Only installation administrators can manage users.</p>
       );
     } else if (section === "setup" && session) {
-      const create = canCreate ? () => openCreationDialog(session) : undefined;
-      lead = <SetupPage create={create} />;
-      if (create && !autoOpenedSetup) {
-        autoOpenedSetup = true;
-        create();
-      }
+      const generation = fleetAccessGeneration;
+      lead = canCreate ? (
+        <Suspense fallback={<EmptyState message="Loading pool form…" />}>
+          <CreatePool
+            key={generation}
+            session={session}
+            onCreated={(createdId, warnings) => {
+              if (
+                generation !== fleetAccessGeneration ||
+                route.section !== "setup" ||
+                !sameAccess(currentSession, session)
+              )
+                return;
+              const grants = poolCapabilities(session, createdId);
+              const visible = grants.includes("view-status");
+              const openScaling = visible && grants.includes("view-policy");
+              if (openScaling) justCreated = { poolId: createdId, warnings };
+              window.location.hash = dashboardHref(
+                openScaling
+                  ? {
+                      section: "pools",
+                      poolId: createdId,
+                      subpage: "settings",
+                      settingsSection: "scaling",
+                    }
+                  : { section: "pools", ...(visible && { poolId: createdId }) },
+              );
+              void poll(true);
+            }}
+          />
+        </Suspense>
+      ) : (
+        <EmptyState
+          message="Ask an installation admin to create a pool."
+          actionLabel="View pools"
+          actionHref={dashboardHref({ section: "pools" })}
+        />
+      );
     } else if (section === "settings" && session && canViewPolicy) {
       const admin = isInstallationAdmin(session);
       const visible = data?.pools.filter(canViewSettings) ?? [];
@@ -1550,7 +1559,6 @@ export function startDashboard(options?: StartDashboardOptions) {
         </>
       );
     }
-    if (section !== "setup") autoOpenedSetup = false;
     intro.hidden = lead === null;
     if (lead !== null) {
       introRoot.render(lead);
@@ -1578,12 +1586,8 @@ export function startDashboard(options?: StartDashboardOptions) {
     renderRunnerTable();
     if (section !== "settings" && maintenanceDialog.open)
       maintenanceDialog.close();
-    const scope = creationScope();
-    poolCreation.suspendOutside(scope);
-    // A restored modal records this page's heading as its return focus.
     if (focus && section && !document.querySelector("dialog[open]"))
       heading.focus();
-    poolCreation.show(scope);
   }
 
   function renderRunnerTable() {
@@ -2206,8 +2210,14 @@ export function startDashboard(options?: StartDashboardOptions) {
         ? route.poolId
         : undefined;
     const previousPeriod = fleetPeriod;
-    creationOpenSeq++;
     route = parseDashboardRoute(canonicalizeLocationHash());
+    if (
+      route.section !== "pools" ||
+      route.poolId !== justCreated?.poolId ||
+      route.subpage !== "settings" ||
+      route.settingsSection !== "scaling"
+    )
+      justCreated = undefined;
     if (route.section === "fleet" || route.section === "pools") {
       fleetPeriod = route.period ?? "24h";
     }

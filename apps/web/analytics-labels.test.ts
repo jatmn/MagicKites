@@ -1100,20 +1100,11 @@ test("rendered dashboard components and CSV exports contain zero banned jargon (
       "CreatePool",
       renderToStaticMarkup(
         createElement(CreatePool, {
-          dialog: {
-            open: true,
-            setAttribute() {},
-            removeAttribute() {},
-            addEventListener() {},
-            removeEventListener() {},
-          } as unknown as HTMLDialogElement,
           session: {
             csrfToken: "tok",
             capabilities: { installation: ["create-pool"], pool: [] },
           },
-          refresh: () => {},
-          active: () => true,
-          dismiss: () => {},
+          onCreated: () => {},
           initialChoices: {
             clusters: [
               {

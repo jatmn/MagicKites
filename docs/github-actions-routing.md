@@ -5,7 +5,8 @@ jobs directly on Bunny Magic Containers. GitHub dispatches the workflow and
 records the result. Buildkite remains fully supported. **Existing Buildkite
 pools stay on Buildkite when you upgrade. No configuration change is needed.**
 
-Choose **Job routing** per pool in **New pool → Create pool**.
+Open **Pools → New pool** and choose **Job routing**. For GitHub Actions or
+shared pools, expand **Advanced** to set labels and allowed repositories.
 
 | Route               | What the pool serves                       | What to configure                                                                          |
 | ------------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------ |

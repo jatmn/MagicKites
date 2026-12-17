@@ -19,6 +19,7 @@ import {
   CardHeader,
   CardTitle,
   Checkbox,
+  ChoiceCard,
   DataTable,
   Dialog,
   DialogContent,
@@ -332,6 +333,23 @@ describe("apps/web/ui shared layer", () => {
     expect(html).toContain('data-severity="attention"');
     expect(html).toContain('href="#/pools/pool-a"');
     expect(html).toContain("All alerts");
+  });
+
+  test("choice cards use native radio groups and collapsed form fields remain mounted on request", () => {
+    const html = renderToStaticMarkup(
+      <TechnicalDetails label="Advanced" keepMounted>
+        <ChoiceCard name="size" value="small" label="Small" defaultChecked />
+        <ChoiceCard name="size" value="large" label="Large" disabled />
+      </TechnicalDetails>,
+    );
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).toMatch(
+      /<div[^>]*hidden=""[^>]*data-slot="technical-details-content"|<div[^>]*data-slot="technical-details-content"[^>]*hidden=""/,
+    );
+    expect(html.match(/type="radio"/g)).toHaveLength(2);
+    expect(html.match(/name="size"/g)).toHaveLength(2);
+    expect(html).toContain('checked=""');
+    expect(html).toContain('disabled=""');
   });
 
   test("TechnicalDetails stays collapsed by default and renders items when open", () => {

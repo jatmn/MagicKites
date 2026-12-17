@@ -709,18 +709,30 @@ test("unconfigured pool opens as No settings saved and requires an explicit mode
 
   const save = mock(async () => {});
   const message = mock(() => {});
-  const unconfiguredHtml = renderToStaticMarkup(
-    <Scaling
-      current={settings}
-      draft={{}}
-      setDraft={() => {}}
-      conflicting={null}
-      reapply={() => {}}
-      enabled
-      save={save}
-      message={message}
-      status={null}
-    />,
+  const renderUnconfigured = (enabled: boolean, current = settings) =>
+    renderToStaticMarkup(
+      <Scaling
+        current={current}
+        draft={{}}
+        setDraft={() => {}}
+        conflicting={null}
+        reapply={() => {}}
+        enabled={enabled}
+        save={save}
+        message={message}
+        status={null}
+      />,
+    );
+  const readOnly = renderUnconfigured(false);
+  expect(readOnly).toContain(
+    "Ask a pool administrator to save scaling settings before runners start.",
+  );
+  expect(readOnly).not.toContain("Choose a scaling mode");
+  expect(readOnly).not.toContain("Save scaling");
+  expect(readOnly).toMatch(/<select[^>]+name="mode"[^>]+disabled=""/);
+  const unconfiguredHtml = renderUnconfigured(true);
+  expect(unconfiguredHtml).toContain(
+    "Choose a scaling mode to set up runners.",
   );
   expect(unconfiguredHtml).toContain(
     '<option value="" selected="">No settings saved</option>',
@@ -747,19 +759,14 @@ test("unconfigured pool opens as No settings saved and requires an explicit mode
   );
 
   // An invalid saved policy also opens as No settings saved with Save disabled until a mode is chosen.
-  const invalidHtml = renderToStaticMarkup(
-    <Scaling
-      current={{ ...settings, scalingInvalid: true }}
-      draft={{}}
-      setDraft={() => {}}
-      conflicting={null}
-      reapply={() => {}}
-      enabled
-      save={async () => {}}
-      message={() => {}}
-      status={null}
-    />,
+  const invalidSettings = { ...settings, scalingInvalid: true };
+  const invalidReadOnly = renderUnconfigured(false, invalidSettings);
+  expect(invalidReadOnly).toContain(
+    "Ask a pool administrator to replace invalid scaling settings.",
   );
+  expect(invalidReadOnly).not.toContain("Choose a mode");
+  expect(invalidReadOnly).not.toContain("Save scaling");
+  const invalidHtml = renderUnconfigured(true, invalidSettings);
   expect(invalidHtml).toContain(
     '<option value="" selected="">No settings saved</option>',
   );

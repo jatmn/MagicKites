@@ -1,20 +1,15 @@
 import type { RoutingBackendId } from "../../packages/control/store/contracts.ts";
-import type {
-  BunnyImageRepository,
-  BunnyRegionChoice,
-} from "../../packages/providers/bunny.ts";
+import type { BunnyImageRepository } from "../../packages/providers/bunny.ts";
 import {
   bytesPerMiB,
   invalidRunnerLimit,
   maxRunnerSlot,
-  validatePodLayout,
   type PodResourceCeiling,
   type PoolExtraContainer,
   type PoolRemoteBuilder,
   type PoolVolume,
   type RunnerResourceLimits,
 } from "../../packages/control/store/runner-resources.ts";
-import { describeBunnyRegionCode } from "./bunny-regions.ts";
 import {
   defaultMemoryMiBForCpu,
   firstAvailablePreset,
@@ -405,184 +400,5 @@ export function buildCreatePoolPayload(input: {
     ...(input.volumes?.length ? { volumes: input.volumes } : {}),
     ...(input.remoteBuilder ? { remoteBuilder: input.remoteBuilder } : {}),
     ...(input.scalingPolicy ? { scalingPolicy: input.scalingPolicy } : {}),
-  };
-}
-
-export interface PoolCreateSummaryInput {
-  routingBackend?: RoutingBackendId;
-  poolId: string;
-  namePattern: string;
-  queueKey: string;
-  hasQueue: boolean;
-  generateToken: boolean;
-  hasAgentToken: boolean;
-  registryLabel: string;
-  imageRepository: BunnyImageRepository | null;
-  tag: string;
-  digest: string;
-  digestLoading: boolean;
-  region: string;
-  regions: readonly BunnyRegionChoice[] | null | undefined;
-  size: RunnerSizeChoice;
-  customCpu: string;
-  customMemory: string;
-  podCeiling: PodResourceCeiling;
-  extraContainers?: readonly PoolExtraContainer[];
-  volumes?: readonly PoolVolume[];
-  maxRunners: number | null;
-  initialPolicy: boolean;
-  scalingMode: string;
-  fixedCount: string;
-  idleMin: string;
-  busyTarget: string;
-  poolIdleMinutes: string;
-}
-
-export interface PoolCreateSummary {
-  poolText: string;
-  queueText: string;
-  imageText: string;
-  digestText: string;
-  regionText: string;
-  sizeText: string;
-  capacityText: string;
-  scalingText: string;
-  missing: string[];
-  ready: boolean;
-}
-
-/** Build a concise operator summary and readiness checklist for Create pool. */
-export function summarizePoolCreate(
-  input: PoolCreateSummaryInput,
-): PoolCreateSummary {
-  const missing: string[] = [];
-
-  const github = input.routingBackend === "github";
-  if (!github && !input.hasQueue) missing.push("Buildkite queue");
-  if (!github && !input.generateToken && !input.hasAgentToken)
-    missing.push("Buildkite agent token");
-  if (!input.registryLabel) missing.push("image registry");
-  if (!input.imageRepository) missing.push("image repository");
-  if (!input.tag.trim()) missing.push("image version name");
-  if (!digestPattern.test(input.digest)) {
-    missing.push(
-      input.digestLoading
-        ? "exact image version lookup"
-        : "exact image version (Linux AMD64)",
-    );
-  }
-  if (!input.region.trim()) missing.push("region");
-  if (!input.poolId.trim() || !poolIdPattern.test(input.poolId.trim()))
-    missing.push("pool ID");
-  if (!isValidRunnerNamePattern(input.namePattern.trim()))
-    missing.push("runner name template");
-  if (input.maxRunners === null) missing.push("maximum runners");
-
-  const resolvedSize = resolveCreateResourceLimits(
-    {
-      size: input.size,
-      customCpu: input.customCpu,
-      customMemory: input.customMemory,
-    },
-    input.podCeiling,
-  );
-  if ("error" in resolvedSize) {
-    missing.push("runner size");
-  } else if (
-    (input.extraContainers?.length ?? 0) > 0 ||
-    (input.volumes?.length ?? 0) > 0
-  ) {
-    const layoutIssues = validatePodLayout(
-      {
-        runnerLimits: resolvedSize.value,
-        ...(input.extraContainers !== undefined
-          ? { extraContainers: input.extraContainers }
-          : {}),
-        ...(input.volumes !== undefined ? { volumes: input.volumes } : {}),
-      },
-      input.podCeiling,
-    );
-    if (layoutIssues.length > 0) missing.push("runner service limits");
-  }
-
-  const poolId = input.poolId.trim();
-  const namePattern = input.namePattern.trim();
-  const poolText = poolId
-    ? `${poolId}${namePattern ? ` (${namePattern})` : ""}`
-    : github
-      ? "Enter a pool ID"
-      : "Choose a queue to auto-fill";
-
-  const tokenStatus = input.generateToken
-    ? "auto-generated token"
-    : input.hasAgentToken
-      ? "token provided"
-      : "token required";
-  const queueText = github
-    ? "GitHub Actions"
-    : input.hasQueue
-      ? `${input.queueKey.trim()} · ${tokenStatus}`
-      : "Not selected";
-
-  const repoText = input.imageRepository
-    ? `${input.imageRepository.namespace}/${input.imageRepository.name}`
-    : "";
-  const tagText = input.tag.trim();
-  const imageText = repoText
-    ? `${repoText}${tagText ? `:${tagText}` : ""}${input.registryLabel ? ` · ${input.registryLabel}` : ""}`
-    : input.registryLabel
-      ? `${input.registryLabel} · choose repository`
-      : "Not selected";
-
-  const digestText = digestPattern.test(input.digest)
-    ? `Verified (${input.digest.slice(0, 19)}…)`
-    : input.digestLoading
-      ? "Looking up exact Linux AMD64 image version…"
-      : "Pending image selection";
-
-  const regionLabel = describeBunnyRegionCode(input.region, input.regions);
-  const regionText = regionLabel || "Not selected";
-
-  let sizeText = "Check custom CPU and memory";
-  let capacityText =
-    input.maxRunners !== null
-      ? `Up to ${input.maxRunners} ${input.maxRunners === 1 ? "runner" : "runners"}`
-      : "Not set";
-  if (!("error" in resolvedSize)) {
-    sizeText = resolvedSize.label;
-    if (input.maxRunners !== null) {
-      const totalCpu =
-        Math.round(
-          (resolvedSize.value.cpuMillis / 1_000) * input.maxRunners * 1_000,
-        ) / 1_000;
-      const totalMem = formatMemoryMiB(
-        resolvedSize.value.memoryMiB * input.maxRunners,
-      );
-      capacityText = `Up to ${input.maxRunners} ${input.maxRunners === 1 ? "runner" : "runners"} (${totalCpu} ${totalCpu === 1 ? "core" : "cores"} / ${totalMem} max)`;
-    }
-  }
-
-  let scalingText = "No initial scaling (set later in Settings)";
-  if (input.initialPolicy) {
-    if (input.scalingMode === "fixed") {
-      scalingText = `Always ${input.fixedCount.trim() || "?"} runners`;
-    } else if (input.scalingMode === "activity") {
-      scalingText = `Follow running jobs · ${input.idleMin.trim() || "?"}–${input.busyTarget.trim() || "?"} runners, ${input.poolIdleMinutes.trim() || "?"} min idle`;
-    } else {
-      scalingText = `Follow waiting jobs, down to zero · up to ${input.busyTarget.trim() || "?"}, ${input.poolIdleMinutes.trim() || "?"} min idle`;
-    }
-  }
-
-  return {
-    poolText,
-    queueText,
-    imageText,
-    digestText,
-    regionText,
-    sizeText,
-    capacityText,
-    scalingText,
-    missing,
-    ready: missing.length === 0,
   };
 }

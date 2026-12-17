@@ -16,6 +16,8 @@ export interface TechnicalDetailsProps {
   items?: readonly TechnicalDetailItem[] | undefined;
   /** Optional raw content rendered inside the disclosure. */
   children?: ReactNode | undefined;
+  /** Preserve form values and include collapsed fields in FormData. */
+  keepMounted?: boolean | undefined;
   defaultOpen?: boolean | undefined;
   open?: boolean | undefined;
   onOpenChange?: ((open: boolean) => void) | undefined;
@@ -30,6 +32,7 @@ export function TechnicalDetails({
   label = "Technical details",
   items,
   children,
+  keepMounted = false,
   defaultOpen = false,
   open,
   onOpenChange,
@@ -63,6 +66,7 @@ export function TechnicalDetails({
       </CollapsiblePrimitive.Trigger>
       <CollapsiblePrimitive.Content
         data-slot="technical-details-content"
+        {...(keepMounted ? { forceMount: true, hidden: !isOpen } : {})}
         className="border-t border-[var(--border)] px-3 py-2.5 text-[length:var(--text-xs)]"
       >
         {items && items.length > 0 && (

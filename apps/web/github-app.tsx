@@ -370,14 +370,14 @@ export function NewPoolRoute() {
   );
   if (directory.isError)
     return (
-      <p role="alert">
+      <Alert tone="critical">
         Couldn’t load GitHub routing.
         <Button type="button" onClick={() => void directory.refetch()}>
           Retry
         </Button>
-      </p>
+      </Alert>
     );
-  if (!directory.data) return <p>Loading GitHub routing…</p>;
+  if (!directory.data) return <Alert>Loading GitHub routing…</Alert>;
   return (
     <>
       <input

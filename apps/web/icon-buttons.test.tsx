@@ -8,11 +8,7 @@ import type { AnalyticsResponse } from "../../packages/metrics/analytics.ts";
 import { AlertsPanel } from "./activity.tsx";
 import type { AlertSession, AlertsPayload } from "./activity-model.ts";
 import { AnalyticsChart } from "./analytics-chart.tsx";
-import {
-  FleetAttention,
-  PoolDirectory,
-  SetupPage,
-} from "./dashboard-pages.tsx";
+import { FleetAttention, PoolDirectory } from "./dashboard-pages.tsx";
 import { DashboardShell } from "./dashboard-shell.tsx";
 import { DialogHeading } from "./dialog-view.tsx";
 import { BunnyPermissionsHealth } from "./fleet-capacity.tsx";
@@ -29,6 +25,7 @@ import type {
   PoolQueueSummaryView,
 } from "./jobs-model.ts";
 import { JobsPanel } from "./jobs.tsx";
+import { CreatePool } from "./pool-create.tsx";
 import { PoolLayoutFields } from "./pool-layout-fields.tsx";
 import { RemoteBuilderFields } from "./remote-builder-fields.tsx";
 import { Override, Scaling, Schedule } from "./pool-settings.tsx";
@@ -654,7 +651,18 @@ function renderAllDashboardViews(): Array<[string, string]> {
         />,
       ),
     ],
-    ["SetupPage", renderToStaticMarkup(<SetupPage create={() => {}} />)],
+    [
+      "CreatePool",
+      renderToStaticMarkup(
+        <CreatePool
+          session={{
+            csrfToken: "test",
+            capabilities: { installation: ["create-pool"], pool: [] },
+          }}
+          onCreated={() => {}}
+        />,
+      ),
+    ],
     [
       "PoolsPanel",
       renderToStaticMarkup(
@@ -1051,6 +1059,8 @@ test("every icon button across all dashboard views has aria-label, title tooltip
       "DashboardShell: Keyboard shortcuts",
       "DashboardShell: Refresh",
       "DashboardShell: Close",
+      "CreatePool: Show image repository options",
+      "CreatePool: Show image version name (tag) options",
       "RunnerTable: Export runners as CSV",
       "RunnerTable: Export runners as JSON",
       "AlertsPanel: Acknowledge all open alerts",
@@ -1105,7 +1115,7 @@ test("primary page CTAs keep BOTH an aria-hidden SVG icon AND visible label text
     ["DashboardShell", "Sign in with GitHub"],
     ["FleetAttention", "New pool"],
     ["PoolDirectory", "New pool"],
-    ["SetupPage", "Create pool"],
+    ["CreatePool", "Create pool"],
     ["UsageDetails (prices)", "Add custom prices"],
     ["RateCardForm", "Add custom prices"],
     ["PoolEfficiencyLeaderboard", "Scale to zero when idle"],

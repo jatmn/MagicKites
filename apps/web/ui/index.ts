@@ -34,6 +34,7 @@ export {
   CardHeader,
   CardTitle,
 } from "./card.tsx";
+export { ChoiceCard } from "./choice-card.tsx";
 export { Checkbox } from "./checkbox.tsx";
 export { cn } from "./cn.ts";
 export {

@@ -2,7 +2,6 @@
   outline-color: var(--focus);
 }
 
-.setup-page,
 [data-dashboard-section] > .panel {
   padding: var(--panel-space);
 }
