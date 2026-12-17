@@ -162,8 +162,13 @@ export async function triggerEvidence(
       actor = login(author.user);
       relation = actor ? association(author) : null;
     }
-    fork = fromHead(linked?.head?.repo?.id);
-    if (fromHead(head)) fork = true;
+    const runFork = fromHead(head);
+    const linkedForks =
+      run.pull_requests?.map((pull) => fromHead(pull?.head?.repo?.id)) ?? [];
+    // A base run head alone cannot clear a linked PR with an unknown head.
+    if (runFork === true || linkedForks.includes(true)) fork = true;
+    else if (!linkedForks.length) fork = runFork;
+    else if (!linkedForks.includes(null)) fork = false;
   } else {
     // Unknown event types may execute someone else's code.
     actor = null;
