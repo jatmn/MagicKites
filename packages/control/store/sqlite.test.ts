@@ -31,6 +31,8 @@ import {
 } from "./contracts";
 import { readPoolConfiguration } from "./operations";
 import { readPoolReleases } from "./releases";
+import { completeRun, issueTarget, nextJob, recordJob } from "./github-jobs";
+import { routeChanges } from "./github-routes";
 import {
   ControlStoreBusyError,
   parameterNames,
@@ -223,6 +225,7 @@ test("only the current fence applies the schema and records each migration once"
       { version: 42, applied_at: 1_100 },
       { version: 43, applied_at: 1_100 },
       { version: 44, applied_at: 1_100 },
+      { version: 45, applied_at: 1_100 },
     ]);
   });
 });
@@ -284,6 +287,7 @@ test("rolls back partial DDL and migration history when schema application fails
       { version: 42, applied_at: 1_000 },
       { version: 43, applied_at: 1_000 },
       { version: 44, applied_at: 1_000 },
+      { version: 45, applied_at: 1_000 },
     ]);
   });
 });
@@ -890,6 +894,7 @@ test("upgrades a version 1 store in place and keeps its rows", () => {
       { version: 42, applied_at: 1_000 },
       { version: 43, applied_at: 1_000 },
       { version: 44, applied_at: 1_000 },
+      { version: 45, applied_at: 1_000 },
     ]);
     expect(
       observe
@@ -1894,6 +1899,269 @@ test("migration 042 moves toolchain variant pools onto the shared image and drop
       { poolId: "pool-a", pin: digest, runners: 1, outdated: 0 },
       { poolId: "pool-b", pin: digest, runners: 1, outdated: 1 },
     ]);
+  });
+});
+
+function githubJob(id: number, run: number, labels: string[]) {
+  return recordJob({
+    id,
+    repository: 2,
+    installation: 20,
+    run,
+    attempt: 1,
+    createdAt: 1000 + id,
+    statusAt: 1000,
+    labels,
+    status: "queued",
+    conclusion: null,
+    runnerName: null,
+  });
+}
+
+test("migration 045 routes and offers reserved issue labels without weakening overlap holds", () => {
+  return withStore(async ({ first, observe }) => {
+    const lease = first.claimLease("manager", 10_000);
+    if (!lease) throw new Error("Expected the manager lease");
+    for (const migration of migrations.filter(({ version }) => version < 45)) {
+      observe.exec(migration.sql);
+      observe.run("INSERT INTO schema_migrations VALUES (?, 1000)", [
+        migration.version,
+      ]);
+    }
+    seedPools(observe);
+    observe.run("UPDATE pools SET routing_backend = 'shared'");
+    observe.run(
+      "INSERT INTO github_installations VALUES (20, 'team', 'Organization', NULL)",
+    );
+    observe.run(
+      "INSERT INTO github_repositories (repository_id, installation_id, full_name, private, enabled) VALUES (2, 20, 'team/app', 0, 1)",
+    );
+    // A route saved before the label was reserved must not stand in for gpu.
+    observe.run(
+      `UPDATE pool_label_route_settings SET position = 1, labels_json = '["linux","magickites-issue-7"]'
+       WHERE pool_id = 'pool-b'`,
+    );
+    const base = ["self-hosted", "linux", "x64", "magickites"];
+    await first.runBatch([
+      githubJob(1, 1, [...base, "MagicKites-Issue-7"]),
+      githubJob(2, 2, base),
+      githubJob(3, 3, ["linux", "gpu", "magickites-issue-7"]),
+      githubJob(4, 4, [...base, "magickites-issue-8"]),
+    ]);
+    const routes = () =>
+      observe
+        .query(
+          "SELECT job_id, pool_id, matched_labels FROM github_open_routes ORDER BY job_id",
+        )
+        .all();
+    expect(routes()).toEqual([
+      { job_id: 1, pool_id: null, matched_labels: "[]" },
+      { job_id: 2, pool_id: "pool-a", matched_labels: JSON.stringify(base) },
+      { job_id: 3, pool_id: null, matched_labels: "[]" },
+      { job_id: 4, pool_id: null, matched_labels: "[]" },
+    ]);
+
+    expect(first.applyMigrations(lease)).toBe(true);
+    expect(routes()).toEqual([
+      {
+        job_id: 1,
+        pool_id: "pool-a",
+        matched_labels: JSON.stringify([...base, "magickites-issue-7"]),
+      },
+      { job_id: 2, pool_id: "pool-a", matched_labels: JSON.stringify(base) },
+      { job_id: 3, pool_id: null, matched_labels: '["magickites-issue-7"]' },
+      {
+        job_id: 4,
+        pool_id: "pool-a",
+        matched_labels: JSON.stringify([...base, "magickites-issue-8"]),
+      },
+    ]);
+    expect(
+      routeChanges({
+        poolId: "pool-a",
+        poolRevision: 0,
+        position: 1,
+        labelSets: [["linux", "MagicKites-Issue-7"]],
+        repositories: [],
+      }),
+    ).toBeNull();
+
+    const dispatch = (forks: Record<number, [string, number | null]>) => {
+      for (const [id, [event, fork]] of Object.entries(forks))
+        observe.run(
+          "UPDATE github_jobs SET event = ?, evidence_event = ?, is_fork = ? WHERE job_id = ?",
+          [event, event, fork, Number(id)],
+        );
+      return observe
+        .query(
+          `SELECT job_id, p.policy_result, d.allowed FROM github_dispatch d JOIN github_policy p USING (job_id)
+           WHERE job_id IN (1, 2, 4) ORDER BY job_id`,
+        )
+        .all();
+    };
+    // A held comment job asks for a label the manual job's runner never offers.
+    expect(
+      dispatch({
+        1: ["issue_comment", 1],
+        2: ["workflow_dispatch", 0],
+        4: ["issue_comment", 0],
+      }),
+    ).toEqual([
+      { job_id: 1, policy_result: "blocked-fork", allowed: 0 },
+      { job_id: 2, policy_result: "allowed", allowed: 1 },
+      { job_id: 4, policy_result: "allowed", allowed: 1 },
+    ]);
+    // GitHub could give a comment job's runner to a held job asking for a subset.
+    expect(
+      dispatch({
+        1: ["issue_comment", 0],
+        2: ["workflow_dispatch", null],
+        4: ["issue_comment", 0],
+      }),
+    ).toEqual([
+      { job_id: 1, policy_result: "allowed", allowed: 0 },
+      { job_id: 2, policy_result: "blocked-fork", allowed: 0 },
+      { job_id: 4, policy_result: "allowed", allowed: 0 },
+    ]);
+    observe.run("UPDATE github_jobs SET status = 'completed' WHERE job_id = 2");
+    expect(dispatch({})).toEqual([
+      { job_id: 1, policy_result: "allowed", allowed: 1 },
+      { job_id: 4, policy_result: "allowed", allowed: 1 },
+    ]);
+    // The issue label counts toward GitHub's 100-label registration limit.
+    const labels = Array.from({ length: 99 }, (_, i) => `label-${i}`);
+    const limit = (size: number) => {
+      observe.run(
+        "UPDATE pool_label_route_settings SET labels_json = ? WHERE pool_id = 'pool-a'",
+        [JSON.stringify(labels.slice(0, size))],
+      );
+      observe.run("UPDATE github_jobs SET labels = ? WHERE job_id = 1", [
+        JSON.stringify([...labels.slice(0, size), "magickites-issue-7"]),
+      ]);
+      return observe
+        .query("SELECT allowed FROM github_dispatch WHERE job_id = 1")
+        .get();
+    };
+    expect(limit(99)).toEqual({ allowed: 1 });
+    labels.push("one-too-many");
+    expect(limit(100)).toEqual({ allowed: 0 });
+  });
+});
+
+test("comment evidence is shared only with jobs requesting the same issue label", () => {
+  return withStore(async ({ first, observe }) => {
+    const lease = first.claimLease("manager", 10_000);
+    if (!lease) throw new Error("Expected the manager lease");
+    first.applyMigrations(lease);
+    observe.run(
+      "INSERT INTO github_installations VALUES (20, 'team', 'Organization', NULL)",
+    );
+    observe.run(
+      "INSERT INTO github_repositories (repository_id, installation_id, full_name, private, enabled) VALUES (2, 20, 'team/app', 0, 1)",
+    );
+    await first.runBatch([
+      githubJob(51, 5, ["self-hosted", "MagicKites-Issue-7"]),
+      githubJob(52, 5, ["self-hosted", "magickites-issue-8"]),
+      githubJob(53, 5, ["self-hosted"]),
+      githubJob(54, 5, [
+        "self-hosted",
+        "magickites-issue-7",
+        "magickites-issue-8",
+      ]),
+      githubJob(55, 5, ["self-hosted", "magickites-issue-07"]),
+    ]);
+    const reserved = await first.runBatch(Array(5).fill(nextJob));
+    const keys = Object.fromEntries(
+      reserved.map(([row]) => [row?.job_id, row?.issue_key]),
+    );
+    expect(keys).toEqual({
+      51: "magickites-issue-7",
+      52: "magickites-issue-8",
+      53: null,
+      54: "*",
+      55: "magickites-issue-07",
+    });
+    expect(Object.values(keys).map(issueTarget)).toEqual([
+      7,
+      8,
+      null,
+      null,
+      null,
+    ]);
+    await first.runBatch([
+      completeRun(2, 20, 51, 5, {
+        event: "issue_comment",
+        actor: "owner",
+        triggeringActor: "owner",
+        attempt: 1,
+        createdAt: 1000,
+        issueKey: "magickites-issue-7",
+        evidence: { actor: "owner", association: "OWNER", fork: false },
+      }),
+    ]);
+    // A later job for the same label reuses the evidence. Others look it up.
+    await first.runBatch([
+      githubJob(56, 5, ["self-hosted", "MAGICKITES-ISSUE-7"]),
+      githubJob(57, 5, ["self-hosted"]),
+      githubJob(58, 5, ["self-hosted", "magickites-issue-8"]),
+    ]);
+    const rows = () =>
+      observe
+        .query(
+          "SELECT job_id, event, is_fork, evidence_event, lookup_at IS NOT NULL AS pending FROM github_jobs ORDER BY job_id",
+        )
+        .all();
+    const unchecked = {
+      event: null,
+      is_fork: null,
+      evidence_event: null,
+      pending: 1,
+    };
+    const checked = {
+      event: "issue_comment",
+      is_fork: 0,
+      evidence_event: "issue_comment",
+      pending: 0,
+    };
+    expect(rows()).toEqual([
+      { job_id: 51, ...checked },
+      { job_id: 52, ...unchecked },
+      { job_id: 53, ...unchecked },
+      { job_id: 54, ...unchecked },
+      { job_id: 55, ...unchecked },
+      { job_id: 56, ...checked },
+      { job_id: 57, ...unchecked },
+      { job_id: 58, ...unchecked },
+    ]);
+    // Without the label, comment evidence covers every unlabeled sibling.
+    await first.runBatch([
+      completeRun(2, 20, 53, 5, {
+        event: "issue_comment",
+        actor: "owner",
+        triggeringActor: "owner",
+        attempt: 1,
+        createdAt: 1000,
+        issueKey: null,
+        evidence: { actor: "owner", association: "OWNER", fork: null },
+      }),
+    ]);
+    expect(
+      observe
+        .query(
+          "SELECT job_id FROM github_jobs WHERE evidence_event IS NOT NULL ORDER BY job_id",
+        )
+        .all(),
+    ).toEqual([{ job_id: 51 }, { job_id: 53 }, { job_id: 56 }, { job_id: 57 }]);
+    for (const issueTargetValue of [
+      ["magickites-issue-999999999999999", 999_999_999_999_999],
+      ["magickites-issue-1000000000000000", null],
+      ["magickites-issue-", null],
+      ["magickites-issue-+7", null],
+      ["magickites-issue-7 ", null],
+      ["magickites-issue-0", null],
+      [7, null],
+    ] as const)
+      expect(issueTarget(issueTargetValue[0])).toBe(issueTargetValue[1]);
   });
 });
 

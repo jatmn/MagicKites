@@ -93,8 +93,10 @@ if they would delay light jobs.
 
 For a fork PR, [Contributors only](supervised-runner.md#fork-policy-and-approvals)
 allows a verified owner’s comment or review even when someone else opened
-the PR. **Block forks** holds jobs with a fork or unknown head. Keep GitHub’s
-own approvals in place and restrict the pool to trusted workflows.
+the PR. **Block forks** holds jobs with a fork or unknown head. The example’s
+`magickites-issue-*` label lets it
+[verify the commented PR](github-actions-routing.md#comment-workflows-under-block-forks).
+Keep GitHub’s own approvals in place and restrict the pool to trusted workflows.
 
 After [setting up Pullfrog](https://github.com/pullfrog/pullfrog#readme),
 put this example on the default branch in `.github/workflows/pullfrog.yml`.
@@ -117,7 +119,14 @@ jobs:
       github.run_attempt == 1 &&
       github.event.comment.user.id == github.event.repository.owner.id &&
       github.event.comment.body == '@pullfrog review'
-    runs-on: [self-hosted, linux, x64, magickites]
+    runs-on:
+      [
+        self-hosted,
+        linux,
+        x64,
+        magickites,
+        "magickites-issue-${{ github.event.issue.number }}",
+      ]
     timeout-minutes: 65
     permissions:
       contents: read

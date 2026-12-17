@@ -131,6 +131,37 @@ they can be dismissed. Rejection or dismissal denies the job a MagicKites
 runner. Cancel the run in GitHub to remove it from GitHub’s queue. The App
 requests no Actions write permission, so the manager cannot cancel it.
 
+### Comment workflows under Block forks
+
+GitHub runs an `issue_comment` workflow from the default branch and does not
+report which pull request the comment is on. **Block forks** therefore holds
+these jobs as unknown. To run comments on base-repository pull requests, add
+a reserved label built from the issue number:
+
+```yaml
+runs-on:
+  [
+    self-hosted,
+    linux,
+    x64,
+    magickites,
+    "magickites-issue-${{ github.event.issue.number }}",
+  ]
+```
+
+For `issue_comment` runs only, the manager looks up that number with
+**Pull requests → Read-only** before dispatch. A pull request whose head is in
+the base repository runs. A fork or deleted fork, a plain issue, a failed
+lookup, or a job with no or several issue labels stays blocked. Other events
+ignore the label for fork checks. Build it only from
+`github.event.issue.number`, never from comment text.
+
+Pool matching ignores the label and the runner registration offers it, so it
+counts toward the 100-label limit. A held comment job then no longer
+withholds runners from jobs asking only for the pool’s labels or for another
+issue. A held job asking only for the pool’s labels can still take a comment
+job’s runner, so it still withholds that runner.
+
 ### Start with one runner
 
 Set pool and fleet limits and a Fixed target of one. Complete the

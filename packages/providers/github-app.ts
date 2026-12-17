@@ -242,7 +242,11 @@ export function githubAppProvider(fetch: ProviderFetch, now: () => number) {
     run: number,
     attempt: number | null,
     createdAt: number | null,
-    policy?: { repository: number; pullToken(): Promise<string> },
+    policy?: {
+      repository: number;
+      issue: number | null;
+      pullToken(): Promise<string>;
+    },
   ) {
     check(/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repository));
     const signal = AbortSignal.timeout(8000);
@@ -284,6 +288,7 @@ export function githubAppProvider(fetch: ProviderFetch, now: () => number) {
           headers(bearer),
           async () => headers(await policy.pullToken()),
           signal,
+          policy.issue,
         )
       : undefined;
     return {

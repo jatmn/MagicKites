@@ -13003,6 +13003,7 @@ async function dispatchFixture(
   onJit?: () => void,
   remove?: (url: string) => Response,
   log?: ManagerParts["log"],
+  lookup?: (url: string) => Response | undefined,
 ) {
   const deletions: string[] = [];
   const registrations: {
@@ -13013,6 +13014,8 @@ async function dispatchFixture(
   const f = await webhookFixture(
     async (url, init) => {
       if (url.endsWith("/access_tokens")) return pollToken();
+      const reply = lookup?.(url);
+      if (reply) return reply;
       if (url.endsWith("/runs/457/attempts/2"))
         return Response.json({
           id: 457,
@@ -14467,6 +14470,226 @@ test("GitHub run lookups keep the linked pull request and head repository for jo
       is_fork: 1,
     },
     { job_id: 557, pull_number: null, head_repository: "team/app", is_fork: 0 },
+  ]);
+});
+
+const issueLabelCases: [
+  string,
+  string,
+  string[],
+  number | null,
+  number | null,
+  string,
+][] = [
+  [
+    "a base-repository PR",
+    "issue_comment",
+    ["magickites-issue-4"],
+    2,
+    0,
+    "allowed",
+  ],
+  ["a fork PR", "issue_comment", ["magickites-issue-4"], 3, 1, "blocked-fork"],
+  [
+    "a deleted fork",
+    "issue_comment",
+    ["magickites-issue-4"],
+    null,
+    1,
+    "blocked-fork",
+  ],
+  [
+    "a plain issue",
+    "issue_comment",
+    ["magickites-issue-4"],
+    404,
+    null,
+    "blocked-fork",
+  ],
+  [
+    "a failed lookup",
+    "issue_comment",
+    ["magickites-issue-4"],
+    503,
+    null,
+    "checking",
+  ],
+  [
+    "conflicting labels",
+    "issue_comment",
+    ["magickites-issue-4", "MagicKites-Issue-5"],
+    2,
+    null,
+    "blocked-fork",
+  ],
+  [
+    "an invalid label",
+    "issue_comment",
+    ["magickites-issue-04"],
+    2,
+    null,
+    "blocked-fork",
+  ],
+  [
+    "a review run",
+    "pull_request_review",
+    ["magickites-issue-4"],
+    2,
+    null,
+    "blocked-fork",
+  ],
+];
+
+test.each(issueLabelCases)(
+  "GitHub dispatch verifies a reserved issue label on %s without holding a base-label manual job",
+  async (name, event, issueLabels, head, expectedFork, policyResult) => {
+    const lookups: string[] = [];
+    const runs = [
+      { id: 456, event, actor: { login: "owner" } },
+      {
+        id: 457,
+        event: "workflow_dispatch",
+        actor: { login: "automation[bot]" },
+      },
+    ];
+    const f = await webhookFixture(async (url) => {
+      if (url.endsWith("/access_tokens")) return pollToken();
+      if (url.includes("/collaborators/"))
+        return new Response(null, { status: 404 });
+      if (url.includes("/pulls/")) {
+        lookups.push(new URL(url).pathname);
+        if (head === 404 || head === 503)
+          return new Response(null, { status: head });
+        return Response.json({
+          number: 4,
+          base: { repo: { id: 2 } },
+          head: { repo: head === null ? null : { id: head } },
+        });
+      }
+      const run = runs.find(({ id }) => url.endsWith(`/runs/${id}/attempts/2`));
+      if (!run) throw new Error("Unexpected GitHub request");
+      return Response.json({
+        run_attempt: 2,
+        repository: { id: 2 },
+        head_repository: { id: 2 },
+        pull_requests: [],
+        ...run,
+      });
+    });
+    seed(f.observe);
+    f.observe.run(
+      "UPDATE github_repositories SET private = 0 WHERE repository_id = 2",
+    );
+    f.observe.run(
+      "UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'",
+    );
+    const labels = ["self-hosted", "linux", "x64", "magickites"];
+    const replies = await Promise.all(
+      [
+        [456, issueLabels],
+        [457, []],
+      ].map(([id, extra]) =>
+        f.post(
+          "workflow_job",
+          jobPayload("queued", {
+            id: Number(id) + 100,
+            run_id: id,
+            labels: [...labels, ...(extra as string[])],
+          }),
+        ),
+      ),
+    );
+    expect(replies.map(({ status }) => status)).toEqual([204, 204]);
+    await f.githubApp.processPending();
+
+    expect(lookups).toEqual(
+      event === "issue_comment" &&
+        name !== "conflicting labels" &&
+        name !== "an invalid label"
+        ? ["/repos/team/app/pulls/4"]
+        : [],
+    );
+    expect(
+      f.observe
+        .query(
+          `
+      SELECT p.job_id, p.evidence_event, p.is_fork, j.pull_number, p.policy_result, d.allowed, d.matched_labels
+      FROM github_policy p JOIN github_dispatch d USING (job_id) JOIN github_jobs j USING (job_id)
+      ORDER BY p.job_id
+    `,
+        )
+        .all(),
+    ).toEqual([
+      {
+        job_id: 556,
+        evidence_event: policyResult === "checking" ? null : event,
+        is_fork: expectedFork,
+        // The dashboard links the pull request the label lookup verified.
+        pull_number: lookups.length && head !== 404 && head !== 503 ? 4 : null,
+        policy_result: policyResult,
+        allowed: policyResult === "allowed" ? 1 : 0,
+        matched_labels: JSON.stringify([
+          ...labels,
+          ...issueLabels.map((label) => label.toLowerCase()),
+        ]),
+      },
+      {
+        job_id: 557,
+        evidence_event: "workflow_dispatch",
+        is_fork: 0,
+        pull_number: null,
+        policy_result: "allowed",
+        allowed: 1,
+        matched_labels: JSON.stringify(labels),
+      },
+    ]);
+  },
+);
+
+test("a reserved issue label travels with the runner registration for comment and other events", async () => {
+  const f = await dispatchFixture(undefined, undefined, undefined, (url) => {
+    if (url.endsWith("/runs/458/attempts/2"))
+      return Response.json({
+        id: 458,
+        run_attempt: 2,
+        event: "issue_comment",
+        actor: { login: "dev" },
+        repository: { id: 2 },
+        head_repository: { id: 2 },
+        pull_requests: [],
+      });
+    if (url.endsWith("/pulls/4"))
+      return Response.json({
+        number: 4,
+        base: { repo: { id: 2 } },
+        head: { repo: { id: 2 } },
+      });
+  });
+  f.observe.run("UPDATE github_repositories SET private = 0");
+  const route = ["self-hosted", "linux", "x64", "magickites"];
+  // A push run never consults the label. Its own head decides.
+  await f.postJob(131, "queued", {
+    labels: [...f.labels, "MagicKites-Issue-9"],
+  });
+  await f.postJob(130, "queued", {
+    run_id: 458,
+    labels: [...f.labels, "magickites-issue-4"],
+  });
+  expect(
+    f.observe
+      .query(
+        "SELECT external_id, state FROM routed_jobs WHERE external_id IN ('130', '131') ORDER BY external_id",
+      )
+      .all(),
+  ).toEqual([
+    { external_id: "130", state: "waiting" },
+    { external_id: "131", state: "waiting" },
+  ]);
+  expect((await f.a()).status).toBe(200);
+  expect((await f.b()).status).toBe(200);
+  expect(f.registrations.map(({ labels }) => labels)).toEqual([
+    [...route, "magickites-issue-4"],
+    [...route, "magickites-issue-9"],
   ]);
 });
 

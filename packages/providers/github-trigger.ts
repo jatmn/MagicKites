@@ -11,7 +11,7 @@ interface Author {
 }
 interface Pull extends Author {
   number?: number;
-  head?: { repo?: { id?: number }; sha?: string; ref?: string };
+  head?: { repo?: { id?: number } | null; sha?: string; ref?: string };
   base?: { repo?: { id?: number } };
 }
 export interface TriggerRun {
@@ -72,7 +72,8 @@ function association(author?: Author) {
 }
 
 /** Reruns still execute the original actor's event. A workflow_job sender or a
- * later review on the same PR is never evidence of who authored that event. */
+ * later review on the same PR is never evidence of who authored that event.
+ * `issue` is the job's reserved `magickites-issue-<N>` label, if it has exactly one. */
 export async function triggerEvidence(
   run: TriggerRun,
   repository: number,
@@ -81,6 +82,7 @@ export async function triggerEvidence(
   headers: Record<string, string>,
   pullHeaders: () => Promise<Record<string, string>>,
   signal: AbortSignal,
+  issue: number | null = null,
 ) {
   if (run.repository && run.repository.id !== repository)
     throw new ProviderError("invalid-response");
@@ -201,8 +203,45 @@ export async function triggerEvidence(
     const runFork = fromHead(head);
     const linkedForks =
       run.pull_requests?.map((pull) => fromHead(pull?.head?.repo?.id)) ?? [];
+    // An issue_comment workflow always comes from the default branch, so its
+    // runs-on labels are the maintainer's. Other events can be fork-controlled.
+    if (
+      run.event === "issue_comment" &&
+      issue !== null &&
+      Number.isSafeInteger(issue) &&
+      issue > 0 &&
+      runFork !== true &&
+      !linkedForks.includes(true)
+    ) {
+      let target: boolean | null = null;
+      try {
+        const { data } = await readProviderResponse({
+          fetch,
+          signal,
+          headers: await pullHeaders(),
+          retry: false,
+          url: new URL(url + "/pulls/" + issue),
+        });
+        const pull = data as Pull | null;
+        if (pull?.number === issue && pull.base?.repo?.id === repository) {
+          pullNumber = issue;
+          // A deleted fork leaves the head repository null.
+          target =
+            pull.head?.repo === null ? true : fromHead(pull.head?.repo?.id);
+        }
+      } catch (error) {
+        // A plain issue has no pull request. Retry other failures.
+        if (!(
+          error instanceof ProviderError &&
+          (error.status === 404 || error.status === 422)
+        ))
+          throw error;
+      }
+      linkedForks.push(target);
+    }
     // Comment runs can use the default branch even when the target PR is a
-    // fork. Require linked PR head evidence to classify the run as non-fork.
+    // fork. Require linked or labeled PR head evidence to classify the run
+    // as non-fork.
     if (runFork === true || linkedForks.includes(true)) fork = true;
     else if (linkedForks.length > 0 && !linkedForks.includes(null))
       fork = false;

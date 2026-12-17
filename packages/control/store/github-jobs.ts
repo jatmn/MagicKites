@@ -65,6 +65,20 @@ export interface WorkflowJob {
   runnerName: string | null;
 }
 
+// The reserved magickites-issue-* label a job requests: NULL for none and
+// '*' for several. Only issue_comment evidence depends on it.
+const issueKey = (labels: string) =>
+  `(SELECT CASE WHEN count(DISTINCT lower(value)) > 1 THEN '*' ELSE max(lower(value)) END
+    FROM json_each(${labels}) WHERE lower(value) GLOB 'magickites-issue-*')`;
+
+/** The issue number of a single valid reserved label: a positive decimal without leading zeros. */
+export function issueTarget(key: unknown) {
+  const match =
+    typeof key === "string" &&
+    /^magickites-issue-([1-9][0-9]{0,14})$/.exec(key);
+  return match ? Number(match[1]) : null;
+}
+
 /** Both sources use the same attempt, timestamp and lifecycle guards. Ignore unchanged poll snapshots. */
 export function recordJob(job: WorkflowJob): BatchStatement {
   const keys = labelKeys(job.labels);
@@ -80,7 +94,9 @@ export function recordJob(job: WorkflowJob): BatchStatement {
           FROM github_repositories r JOIN github_installations USING (installation_id)
           LEFT JOIN github_jobs prior ON prior.job_id = (
             SELECT job_id FROM github_jobs WHERE repository_id = $repository AND installation_id = $installation
-              AND run_id = $run AND run_attempt = $attempt AND event IS NOT NULL ORDER BY evidence_event IS NULL LIMIT 1)
+              AND run_id = $run AND run_attempt = $attempt AND event IS NOT NULL
+              AND (evidence_event IS NOT 'issue_comment' OR ${issueKey("labels")} IS ${issueKey("$labels")})
+            ORDER BY evidence_event IS NULL LIMIT 1)
           WHERE r.repository_id = $repository AND r.installation_id = $installation AND enabled = 1 AND suspended_at IS NULL
           ON CONFLICT(job_id) DO UPDATE SET
             received_at = excluded.received_at, status = excluded.status, direct_after = NULL,
@@ -172,6 +188,7 @@ export const nextJob: BatchStatement = {
   sql: `UPDATE github_jobs SET ${reserve("lookup")}
         WHERE job_id = (SELECT job_id ${eligibleJobs} AND lookup_at <= {{now}} ORDER BY lookup_at LIMIT 1)
         RETURNING job_id, repository_id, installation_id, run_id, run_attempt, created_at, lookup_at, lookup_attempts,
+          ${issueKey("github_jobs.labels")} AS issue_key,
           EXISTS (SELECT 1 FROM github_open_routes g WHERE g.job_id = github_jobs.job_id
             AND g.pool_id IS NOT NULL) AS check_policy,
           (SELECT full_name FROM github_repositories WHERE repository_id = github_jobs.repository_id) AS repository`,
@@ -204,6 +221,8 @@ export function completeRun(
     createdAt: number;
     pullNumber?: number | null;
     headRepository?: string | null;
+    /** The looked-up job's issue_key. Comment evidence only covers jobs requesting the same label. */
+    issueKey?: string | null;
     evidence?: {
       actor: string | null;
       association: string | null;
@@ -218,6 +237,7 @@ export function completeRun(
             created_at = CASE WHEN job_id = $job THEN $created ELSE created_at END, lookup_at = NULL
           WHERE repository_id = $repository AND installation_id = $installation AND run_id = $run AND lookup_at IS NOT NULL
             AND ((job_id = $job AND run_attempt IS NULL) OR (run_attempt = $attempt AND (job_id = $job OR created_at IS NOT NULL)))
+            AND ($evidence IS NOT 'issue_comment' OR ${issueKey("labels")} IS $issueKey)
             AND EXISTS (SELECT 1 FROM github_repositories JOIN github_installations USING (installation_id)
               WHERE repository_id = $repository AND installation_id = $installation AND enabled = 1 AND suspended_at IS NULL)`,
     args: {
@@ -231,6 +251,7 @@ export function completeRun(
       $fork:
         details.evidence?.fork == null ? null : Number(details.evidence.fork),
       $evidence: details.evidence ? details.event : null,
+      $issueKey: details.issueKey ?? null,
       $event: details.event,
       $actor: details.actor,
       $trigger: details.triggeringActor,

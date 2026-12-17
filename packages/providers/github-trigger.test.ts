@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { ProviderError } from "./http.ts";
 import { triggerEvidence, type TriggerRun } from "./github-trigger.ts";
 
 const baseRepository = { id: 2 };
@@ -120,3 +121,161 @@ for (const event of [
     });
   });
 }
+
+describe("issue_comment with a reserved issue label", () => {
+  const url = "https://example.org/repos/team/app";
+  const run = (fields: Partial<TriggerRun> = {}): TriggerRun => ({
+    id: 10,
+    run_attempt: 1,
+    event: "issue_comment",
+    repository: baseRepository,
+    head_repository: baseRepository,
+    pull_requests: [],
+    ...fields,
+  });
+  const lookup = async (
+    reply: () => Response,
+    fields?: Partial<TriggerRun>,
+    issue: number | null = 7,
+  ) => {
+    const requests: string[] = [];
+    const result = await triggerEvidence(
+      run(fields),
+      baseRepository.id,
+      url,
+      async (target, init) => {
+        expect(new Headers(init.headers).get("Authorization")).toBe(
+          "Bearer pulls",
+        );
+        requests.push(target.toString());
+        return reply();
+      },
+      {},
+      async () => ({ Authorization: "Bearer pulls" }),
+      new AbortController().signal,
+      issue,
+    );
+    return { fork: result.fork, pull: result.pull, requests };
+  };
+  const pull =
+    (head: unknown, fields: object = {}) =>
+    () =>
+      Response.json({
+        number: 7,
+        base: { repo: baseRepository },
+        head,
+        ...fields,
+      });
+
+  test.each([
+    ["a base-repository PR", pull({ repo: baseRepository }), false, 7],
+    ["a fork PR", pull({ repo: forkRepository }), true, 7],
+    ["a deleted fork", pull({ repo: null }), true, 7],
+    [
+      "a response for another number",
+      pull({ repo: baseRepository }, { number: 8 }),
+      null,
+      null,
+    ],
+    [
+      "a PR in another base repository",
+      pull({ repo: baseRepository }, { base: { repo: forkRepository } }),
+      null,
+      null,
+    ],
+    ["a PR with no head", pull(undefined), null, 7],
+    [
+      "a PR with an invalid head repository",
+      pull({ repo: { id: 0 } }),
+      null,
+      7,
+    ],
+    ["a plain issue", () => new Response(null, { status: 404 }), null, null],
+    [
+      "an invalid request",
+      () => new Response(null, { status: 422 }),
+      null,
+      null,
+    ],
+  ] as const)("classifies %s", async (_name, reply, fork, number) => {
+    const result = await lookup(reply);
+    expect(result).toEqual({
+      fork,
+      pull: number,
+      requests: [url + "/pulls/7"],
+    });
+  });
+
+  test("retries other lookup failures", async () => {
+    await expect(
+      lookup(() => new Response(null, { status: 503 })),
+    ).rejects.toBeInstanceOf(ProviderError);
+  });
+
+  test("never lets a base-repository label override fork evidence", async () => {
+    const base = pull({ repo: baseRepository });
+    expect(await lookup(base, { head_repository: forkRepository })).toEqual({
+      fork: true,
+      pull: null,
+      requests: [],
+    });
+    expect(await lookup(base, { pull_requests: [forkPull] })).toEqual({
+      fork: true,
+      pull: null,
+      requests: [],
+    });
+    expect(await lookup(base, { pull_requests: [unknownPull] })).toEqual({
+      fork: null,
+      pull: 7,
+      requests: [url + "/pulls/7"],
+    });
+  });
+
+  test.each([null, 0, -7, 1.5, Number.NaN, 2 ** 53])(
+    "ignores the issue value %p",
+    async (issue) => {
+      expect(await lookup(pull({ repo: baseRepository }), {}, issue)).toEqual({
+        fork: null,
+        pull: null,
+        requests: [],
+      });
+    },
+  );
+});
+
+const ignoredLabelCases: [
+  string,
+  Pick<TriggerRun, "head_repository" | "pull_requests">,
+  boolean | null,
+][] = [
+  ["pull_request_review", { pull_requests: [forkPull] }, true],
+  ["pull_request_review_comment", {}, null],
+  ["pull_request", { head_repository: forkRepository }, true],
+  ["push", { head_repository: baseRepository }, false],
+  ["workflow_dispatch", {}, false],
+  ["schedule", {}, false],
+  ["workflow_run", { head_repository: baseRepository }, null],
+];
+
+test.each(ignoredLabelCases)(
+  "%s ignores a reserved issue label",
+  async (event, fields, fork) => {
+    const result = await triggerEvidence(
+      {
+        id: 10,
+        run_attempt: 1,
+        event,
+        repository: baseRepository,
+        ...fields,
+      },
+      baseRepository.id,
+      "https://example.org/repos/team/app",
+      unexpectedRequest,
+      {},
+      unexpectedRequest,
+      new AbortController().signal,
+      7,
+    );
+    expect(result.fork).toBe(fork);
+  },
+);

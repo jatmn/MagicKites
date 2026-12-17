@@ -25,6 +25,7 @@ import {
 } from "../../../packages/control/store/github-routes.ts";
 import {
   completeRun,
+  issueTarget,
   maxAttempts,
   nextJob,
   nextRefresh,
@@ -323,6 +324,7 @@ export function createGitHubApp(options: {
               job.check_policy
                 ? {
                     repository: repo,
+                    issue: issueTarget(job.issue_key),
                     pullToken: () => repositoryToken(repo, "pulls"),
                   }
                 : undefined,
@@ -336,6 +338,8 @@ export function createGitHubApp(options: {
                 Number(job.run_id),
                 {
                   ...detailsBase,
+                  issueKey:
+                    job.issue_key == null ? null : String(job.issue_key),
                   ...(evidence !== undefined ? { evidence } : {}),
                 },
               ),

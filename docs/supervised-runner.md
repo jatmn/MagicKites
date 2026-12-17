@@ -133,7 +133,9 @@ For comments and reviews the manager uses the author and association when
 supplied, or the original
 [run actor](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts)
 when GitHub omits the comment or review. A rerun does not promote the person
-who requested it to original author. For an identified actor without an
+who requested it to original author. An `issue_comment` run counts as a base
+job only with a [`magickites-issue-*` label](github-actions-routing.md#comment-workflows-under-block-forks)
+naming a base-repository pull request. For an identified actor without an
 association, the manager checks [repository collaborator status](https://docs.github.com/en/rest/collaborators/collaborators)
 with Metadata read access on the same repository. A 404 counts as a
 non-contributor. Temporary lookup failures keep the job in verification while
@@ -164,8 +166,9 @@ eligible runner. The next completion event or polling update clears the
 hold. **Jobs** names the held job, the jobs it holds and their overlapping
 labels, with links to each in GitHub. Dismissing it there only denies it a
 MagicKites runner. For future runs, give pull requests a distinct required label that
-these runners do not offer. A strict label alone cannot exclude a workflow
-asking only for the ordinary labels.
+these runners do not offer. A comment job’s issue label already does this.
+A strict label alone cannot exclude a workflow asking only for the ordinary
+labels.
 
 Best-effort pools also hold jobs requesting a reserved `magickites-job-*`
 label. Remove it from those workflows or enable strict mode after every
