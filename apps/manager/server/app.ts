@@ -446,8 +446,7 @@ export function createManagerApp(options: ManagerAppOptions) {
     const url = resolve(request);
     if (url instanceof Response) return { response: url, cacheable: false };
     if (url.pathname.startsWith("/v1/runner/")) {
-      // Check transport before canonicalization. Only an explicitly configured TLS terminator
-      // may assert the original scheme on the private HTTP hop.
+      // Before canonicalization, trust the forwarded scheme only from a verified proxy.
       const proxiedHttps =
         request.headers.get("X-Forwarded-Proto") === "https" &&
         trustedProxy(request, peer);

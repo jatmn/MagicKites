@@ -892,17 +892,24 @@ rotating edge IPs. Leave `RUNNER_HTTPS_PROXY_IPS` unset.
 1. Generate a dedicated 32-byte secret with
    `openssl rand 32 | basenc --base64url | tr -d =`. Set it as the manager
    secret `RUNNER_HTTPS_PROXY_SECRET`. Keep it out of runners and logs.
-2. In the manager's Pull Zone, use a [Set Request Header edge rule](https://bunny.net/docs/api-reference/core/pull-zone/addupdate-edge-rule)
-   for HTTPS requests to the canonical host under `/v1/runner/*`. Overwrite
-   `X-MagicKites-Proxy-Secret` with the same value on requests to the origin.
-   Block plain HTTP at the edge and ensure the proxy overwrites
-   `X-Forwarded-Proto` with the actual client scheme.
+2. Block plain HTTP to the runner routes at the edge. In the manager's
+   Pull Zone, match only the [HTTPS URL](https://bunny.net/docs/cdn/edge-rules/trigger-path)
+   `https://ci.example.org/v1/runner/*`, replacing `ci.example.org` with the
+   host from `PUBLIC_URL`.
+3. For that match, use two [Set Request Header actions](https://bunny.net/docs/api-reference/core/pull-zone/addupdate-edge-rule)
+   on requests to the origin. Overwrite `X-MagicKites-Proxy-Secret` with the
+   secret from step 1 and overwrite `X-Forwarded-Proto` with `https`.
+
+The secret authenticates the proxy. The HTTP hop to the manager carries
+both the secret and runner credentials in plaintext. Use this setup only
+over a trusted origin network.
 
 For a fixed TLS terminator, you can instead set `RUNNER_HTTPS_PROXY_IPS` to
 its comma-separated connecting IP addresses. Restrict origin access to the
-proxy and overwrite `X-Forwarded-Proto` as above. The manager accepts an HTTP
-hop only with `X-Forwarded-Proto: https` and either a matching secret or a
-listed peer. With neither configured, only direct HTTPS works. Check
+proxy and overwrite `X-Forwarded-Proto` with the actual client scheme.
+The manager accepts an HTTP hop only with `X-Forwarded-Proto: https`
+and either a matching secret or a listed peer. With neither configured,
+only direct HTTPS works. Check
 `runner-request-failed` logs for status 400 if renewal fails at startup.
 
 After a restart or lost renewal response, a reporter may only have an old
