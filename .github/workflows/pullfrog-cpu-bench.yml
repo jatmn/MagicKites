@@ -1,0 +1,123 @@
+name: Temporary CPU benchmark
+on:
+  push:
+    branches: [test/pullfrog-cpu-bench]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number to review
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  bench:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, linux, x64, magickites]
+    timeout-minutes: 65
+    permissions:
+      id-token: write
+      contents: read
+      pull-requests: read
+    env:
+      BENCH_PR: ${{ inputs.pr }}
+    steps:
+      - name: Checkout trusted default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Container CPU and memory config
+        run: |
+          set +e
+          date -u +%s > /tmp/bench-job-start
+          date -u +"config step at %Y-%m-%dT%H:%M:%SZ epoch=%s"
+          echo "hostname: $(hostname)"
+          echo "job started_at check: GITHUB_RUN_ID=$GITHUB_RUN_ID"
+          echo "nproc: $(nproc)"
+          echo "nproc --all: $(nproc --all)"
+          echo "reviewing PR: $BENCH_PR"
+          echo "--- env ---"
+          env | grep -E '^(MAGICKITES_|RUNNER_)' | sort
+          echo "--- loadavg ---"
+          cat /proc/loadavg
+          echo "--- cgroup ---"
+          cat /proc/self/cgroup
+          for f in /sys/fs/cgroup/cpu.max /sys/fs/cgroup/cpu.stat /sys/fs/cgroup/cpuset.cpus.effective /sys/fs/cgroup/cpu/cpu.cfs_quota_us /sys/fs/cgroup/cpu/cpu.cfs_period_us /sys/fs/cgroup/cpu,cpuacct/cpu.cfs_quota_us /sys/fs/cgroup/cpu,cpuacct/cpu.cfs_period_us /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.current; do
+            [ -r "$f" ] && echo "$f: $(tr '\n' ' ' < "$f")"
+          done
+          echo "--- /proc/cpuinfo processors: $(grep -c ^processor /proc/cpuinfo) ---"
+          lscpu 2>/dev/null | grep -E '^(CPU\(s\)|Model name|Thread|Core|Socket)'
+          python3 --version
+          exit 0
+
+      - name: Start monitor
+        run: |
+          set -u
+          rm -f /tmp/bench-monitor.log /tmp/bench-monitor.stop
+          date -u +%s > /tmp/bench-monitor-start
+          echo 'aW1wb3J0IG9zLCB0aW1lCnN0YXJ0ID0gaW50KG9wZW4oIi90bXAvYmVuY2gtbW9uaXRvci1zdGFydCIpLnJlYWQoKS5zdHJpcCgpKQpjbGsgPSBvcy5zeXNjb25mKCJTQ19DTEtfVENLIikKcGFnZSA9IG9zLnN5c2NvbmYoIlNDX1BBR0VfU0laRSIpCm91dCA9IG9wZW4oIi90bXAvYmVuY2gtbW9uaXRvci5sb2ciLCAiYSIsIGJ1ZmZlcmluZz0xKQpvdXQud3JpdGUoIiMgZWxhcHNlZF9zIGxvYWQxIHN5c19idXN5X3BjdCBwcm9jX2NwdV9wY3Qgc3VtX3Jzc19taWIgcHJvY3NcbiIpCmRlZiBzeXNzdGF0KCk6CiAgICB2ID0gW2ludCh4KSBmb3IgeCBpbiBvcGVuKCIvcHJvYy9zdGF0IikucmVhZGxpbmUoKS5zcGxpdCgpWzE6XV0KICAgIGlkbGUgPSB2WzNdICsgKHZbNF0gaWYgbGVuKHYpID4gNCBlbHNlIDApCiAgICByZXR1cm4gc3VtKHYpLCBpZGxlCmRlZiBwcm9jcygpOgogICAgdGlja3MgPSAwOyByc3MgPSAwOyBuID0gMAogICAgZm9yIG5hbWUgaW4gb3MubGlzdGRpcigiL3Byb2MiKToKICAgICAgICBpZiBub3QgbmFtZS5pc2RpZ2l0KCk6IGNvbnRpbnVlCiAgICAgICAgdHJ5OgogICAgICAgICAgICBzdCA9IG9wZW4oIi9wcm9jLyVzL3N0YXQiICUgbmFtZSkucmVhZCgpCiAgICAgICAgICAgIHJwID0gc3QucmZpbmQoIikiKQogICAgICAgICAgICBmID0gc3RbcnArMjpdLnNwbGl0KCkKICAgICAgICAgICAgaWYgZlswXSA9PSAiWiI6IGNvbnRpbnVlCiAgICAgICAgICAgIHRpY2tzICs9IGludChmWzExXSkgKyBpbnQoZlsxMl0pCiAgICAgICAgICAgIHJzcyArPSBpbnQoZlsyMV0pICogcGFnZQogICAgICAgICAgICBuICs9IDEKICAgICAgICBleGNlcHQgRXhjZXB0aW9uOgogICAgICAgICAgICBjb250aW51ZQogICAgcmV0dXJuIHRpY2tzLCByc3MgLyAxMDQ4NTc2LjAsIG4KcHQsIHBpID0gc3lzc3RhdCgpCnBrLCBfLCBfID0gcHJvY3MoKQpwdyA9IHRpbWUudGltZSgpCndoaWxlIG5vdCBvcy5wYXRoLmV4aXN0cygiL3RtcC9iZW5jaC1tb25pdG9yLnN0b3AiKToKICAgIHRpbWUuc2xlZXAoMSkKICAgIG5vdyA9IHRpbWUudGltZSgpCiAgICBkdCA9IG5vdyAtIHB3CiAgICB0LCBpID0gc3lzc3RhdCgpCiAgICBrLCByc3MsIG4gPSBwcm9jcygpCiAgICB0b3QgPSB0IC0gcHQKICAgIHN5c19idXN5ID0gMTAwLjAgKiAodG90IC0gKGkgLSBwaSkpIC8gdG90IGlmIHRvdCA+IDAgZWxzZSAwLjAKICAgIHByb2NfY3B1ID0gMTAwLjAgKiAoKGsgLSBwaykgLyBjbGspIC8gZHQgaWYgZHQgPiAwIGVsc2UgMC4wCiAgICBsb2FkMSA9IG9wZW4oIi9wcm9jL2xvYWRhdmciKS5yZWFkKCkuc3BsaXQoKVswXQogICAgb3V0LndyaXRlKCIlZCAlcyAlLjFmICUuMWYgJS4xZiAlZFxuIiAlIChpbnQobm93KSAtIHN0YXJ0LCBsb2FkMSwgc3lzX2J1c3ksIHByb2NfY3B1LCByc3MsIG4pKQogICAgcHQsIHBpLCBwaywgcHcgPSB0LCBpLCBrLCBub3cK' | base64 -d > /tmp/bench-monitor.py
+          nohup python3 -I /tmp/bench-monitor.py > /tmp/bench-monitor.out 2>&1 &
+          sleep 2
+          cat /tmp/bench-monitor.out
+          cat /tmp/bench-monitor.log
+
+      - name: Mark Pullfrog start
+        run: |
+          s=$(date -u +%s)
+          echo "$s" > /tmp/bench-pf-start
+          echo "pullfrog_start_epoch=$s $(date -u -d @$s +%Y-%m-%dT%H:%M:%SZ)"
+          echo "job_start_epoch=$(cat /tmp/bench-job-start) setup_seconds=$((s - $(cat /tmp/bench-job-start)))"
+
+      - name: Run Pullfrog
+        id: pullfrog
+        continue-on-error: true
+        uses: pullfrog/pullfrog@9eb4e93d38160a21b0e85b759ab8ea9fecaf5e58 # v0.1.138
+        with:
+          prompt: Review pull request ${{ env.BENCH_PR }} and post your findings there.
+          push: disabled
+          shell: restricted
+
+      - name: Mark Pullfrog end
+        if: always()
+        run: |
+          e=$(date -u +%s)
+          echo "$e" > /tmp/bench-pf-end
+          echo "pullfrog_end_epoch=$e $(date -u -d @$e +%Y-%m-%dT%H:%M:%SZ)"
+          echo "pullfrog_step_seconds=$((e - $(cat /tmp/bench-pf-start)))"
+
+      - name: Benchmark report
+        if: always()
+        env:
+          PULLFROG_OUTCOME: ${{ steps.pullfrog.outcome }}
+        run: |
+          set +e
+          touch /tmp/bench-monitor.stop
+          sleep 3
+          echo "===== BENCHMARK REPORT ====="
+          echo "hostname: $(hostname)"
+          echo "nproc: $(nproc)"
+          env | grep -E '^MAGICKITES_(CPU|MEMORY)' | sort
+          echo "pullfrog step outcome: $PULLFROG_OUTCOME"
+          js=$(cat /tmp/bench-job-start); ps=$(cat /tmp/bench-pf-start); pe=$(cat /tmp/bench-pf-end 2>/dev/null || date -u +%s); now=$(date -u +%s)
+          echo "job_start_epoch=$js pullfrog_start_epoch=$ps pullfrog_end_epoch=$pe report_epoch=$now"
+          echo "setup_seconds (job start -> pullfrog start) = $((ps - js))"
+          echo "pullfrog_step_seconds = $((pe - ps))"
+          echo "elapsed_to_report_seconds = $((now - js))"
+          f=/tmp/bench-monitor.log
+          echo "monitor samples: $(grep -vc '^#' $f)"
+          echo "columns: elapsed_s load1 sys_busy_pct proc_cpu_pct sum_rss_mib procs"
+          awk '!/^#/ {n++; sb+=$3; pc+=$4; if($3>msb)msb=$3; if($4>mpc)mpc=$4; if($2>ml)ml=$2; if($5>mr)mr=$5; la+=$2}
+               END{if(n){printf "avg sys_busy_pct=%.1f avg proc_cpu_pct=%.1f\npeak sys_busy_pct=%.1f peak proc_cpu_pct=%.1f\navg load1=%.2f peak load1=%.2f\npeak sum_rss_mib=%.1f\n", sb/n, pc/n, msb, mpc, la/n, ml, mr}}' $f
+          rel=$((ps - $(cat /tmp/bench-monitor-start)))
+          echo "--- monitor window during Pullfrog step (elapsed $rel .. $((pe - $(cat /tmp/bench-monitor-start)))) ---"
+          awk -v a=$rel -v b=$((pe - $(cat /tmp/bench-monitor-start))) '!/^#/ && $1>=a && $1<=b {n++; sb+=$3; pc+=$4; if($3>msb)msb=$3; if($4>mpc)mpc=$4; if($2>ml)ml=$2; if($5>mr)mr=$5}
+               END{if(n){printf "samples=%d avg sys_busy_pct=%.1f avg proc_cpu_pct=%.1f peak sys_busy_pct=%.1f peak proc_cpu_pct=%.1f peak load1=%.2f peak sum_rss_mib=%.1f\n", n, sb/n, pc/n, msb, mpc, ml, mr}}' $f
+          echo "--- monitor log ---"
+          cat $f
+          cat /tmp/bench-monitor.out
+          echo "--- loadavg now ---"; cat /proc/loadavg
+          for f2 in /sys/fs/cgroup/cpu.stat /sys/fs/cgroup/cpu/cpu.stat /sys/fs/cgroup/cpu,cpuacct/cpu.stat /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory.events; do [ -r "$f2" ] && { echo "$f2:"; cat "$f2"; }; done
+          echo "===== END BENCHMARK REPORT ====="
+          exit 0
