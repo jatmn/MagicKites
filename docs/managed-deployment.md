@@ -892,13 +892,14 @@ rotating edge IPs. Leave `RUNNER_HTTPS_PROXY_IPS` unset.
 1. Generate a dedicated 32-byte secret with
    `openssl rand 32 | basenc --base64url | tr -d =`. Set it as the manager
    secret `RUNNER_HTTPS_PROXY_SECRET`. Keep it out of runners and logs.
-2. Block plain HTTP to the runner routes at the edge. In the manager's
-   Pull Zone, match only the [HTTPS URL](https://bunny.net/docs/cdn/edge-rules/trigger-path)
-   `https://ci.example.org/v1/runner/*`, replacing `ci.example.org` with the
-   host from `PUBLIC_URL`.
-3. For that match, use two [Set Request Header actions](https://bunny.net/docs/api-reference/core/pull-zone/addupdate-edge-rule)
-   on requests to the origin. Overwrite `X-MagicKites-Proxy-Secret` with the
-   secret from step 1 and overwrite `X-Forwarded-Proto` with `https`.
+2. In the manager's Pull Zone, create two [edge rules](https://bunny.net/docs/api-reference/core/pull-zone/addupdate-edge-rule).
+   Replace `ci.example.org` with the host from `PUBLIC_URL` and keep the
+   [scheme in each URL match](https://bunny.net/docs/cdn/edge-rules/trigger-path).
+
+   - For `http://ci.example.org/v1/runner/*`, choose **Block Request**.
+   - For `https://ci.example.org/v1/runner/*`, use two **Set Request Header**
+     actions on requests to the origin. Overwrite `X-MagicKites-Proxy-Secret`
+     with the secret from step 1 and `X-Forwarded-Proto` with `https`.
 
 The secret authenticates the proxy. The HTTP hop to the manager carries
 both the secret and runner credentials in plaintext. Use this setup only
