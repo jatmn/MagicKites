@@ -43,7 +43,6 @@ import { DataTable, type DataTableColumn } from "./ui/table.tsx";
 import { fetchJson, queries } from "./queries.ts";
 import { AttentionList, EmptyState } from "./ui/index.ts";
 import { StatusBadge } from "./ui/badge.tsx";
-import { Card, CardTitle } from "./ui/card.tsx";
 import { ActionButton } from "./ui/icon-button.tsx";
 import { SidebarNav, type SidebarNavGroup } from "./ui/sidebar-nav.tsx";
 
@@ -854,30 +853,6 @@ export function PoolUnavailable({ status }: { status: string }) {
       actionLabel="Back to pools"
       actionHref={dashboardHref({ section: "pools" })}
     />
-  );
-}
-
-export function SetupPage({ create }: { create?: (() => void) | undefined }) {
-  return (
-    <Card className="setup-page" aria-labelledby="setup-action-heading">
-      <CardTitle id="setup-action-heading">Create a pool</CardTitle>
-      {create ? (
-        <>
-          <p className="muted">
-            Connect a Buildkite queue to a Linux AMD64 image in your Bunny
-            registry. Runners start only after you save a scaling policy.
-          </p>
-          <div className="dashboard-page-actions">
-            <ActionButton icon="plus" variant="default" onClick={create}>
-              Create pool
-            </ActionButton>
-            <a href={dashboardHref({ section: "pools" })}>View pools</a>
-          </div>
-        </>
-      ) : (
-        <p>Only an installation admin can create pools.</p>
-      )}
-    </Card>
   );
 }
 

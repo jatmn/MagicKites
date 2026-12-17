@@ -907,8 +907,12 @@ export function Scaling({
           {!hasMode ? (
             <Alert tone={current.scalingInvalid ? "attention" : "info"}>
               {current.scalingInvalid
-                ? "Saved scaling settings aren't valid. Choose a mode to replace them."
-                : "Choose a scaling mode to set up runners."}
+                ? enabled
+                  ? "Saved scaling settings aren't valid. Choose a mode to replace them."
+                  : "Ask a pool administrator to replace invalid scaling settings."
+                : enabled
+                  ? "Choose a scaling mode to set up runners."
+                  : "Ask a pool administrator to save scaling settings before runners start."}
             </Alert>
           ) : values.mode === "fixed" ? (
             number("fixedCount", 1, true, countLimitHint)

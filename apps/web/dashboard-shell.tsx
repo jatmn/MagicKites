@@ -167,7 +167,6 @@ export function DashboardShell({ theme }: { theme: Theme }) {
         id="fleet-maintenance-dialog"
         className="settings-dialog"
       ></dialog>
-      <dialog id="pool-create" className="settings-dialog"></dialog>
 
       <dialog
         id="shortcuts-dialog"

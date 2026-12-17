@@ -821,9 +821,6 @@ dialog::backdrop {
 .settings-form > .button {
   justify-self: start;
 }
-.digest-review {
-  overflow-wrap: anywhere;
-}
 .settings-actions {
   display: flex;
   flex-wrap: wrap;
@@ -999,77 +996,6 @@ dialog::backdrop {
   display: grid;
   gap: 0.6rem;
 }
-.pool-create-toggles {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.45rem 1.1rem;
-  align-items: center;
-}
-.combobox {
-  position: relative;
-  display: flex;
-  align-items: stretch;
-}
-.combobox input {
-  flex: 1;
-  padding-inline-end: 2.1rem;
-}
-.combobox-toggle {
-  position: absolute;
-  inset-block: 1px;
-  inset-inline-end: 1px;
-  width: 2rem;
-  border: 0;
-  border-inline-start: 1px solid var(--border);
-  border-radius: 0 0.35rem 0.35rem 0;
-  background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-  display: grid;
-  place-items: center;
-  font-size: 0.78rem;
-}
-.combobox-toggle:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-.combobox-list {
-  position: absolute;
-  inset-inline: 0;
-  top: calc(100% + 0.2rem);
-  z-index: 4;
-  max-height: 13rem;
-  overflow-y: auto;
-  margin: 0;
-  padding: 0.25rem;
-  list-style: none;
-  background: var(--paper);
-  border: 1px solid var(--field-border);
-  border-radius: 0.45rem;
-  box-shadow: 0 0.45rem 1.4rem var(--dialog-shadow);
-}
-.combobox-list li[role="option"] {
-  padding: 0.42rem 0.55rem;
-  border-radius: 0.3rem;
-  color: var(--ink);
-  font-size: 0.84rem;
-  cursor: pointer;
-  overflow-wrap: anywhere;
-}
-.combobox-list li[role="option"][data-active="true"],
-.combobox-list li[role="option"]:hover {
-  background: var(--surface);
-}
-.combobox-list li[role="option"][aria-selected="true"] {
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-weight: 650;
-}
-.combobox-status {
-  padding: 0.45rem 0.55rem;
-  color: var(--muted);
-  font-size: 0.8rem;
-}
 .inline-link-button {
   border: 0;
   padding: 0;
@@ -1080,53 +1006,8 @@ dialog::backdrop {
   text-decoration: underline;
   cursor: pointer;
 }
-.runner-size-summary,
-.pool-create-summary {
-  display: grid;
-  gap: 0.45rem;
-  padding: 0.65rem 0.8rem;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 0.5rem;
-}
-.runner-size-summary-head,
-.pool-create-summary-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.45rem 0.75rem;
-  font-size: 0.84rem;
-  font-weight: 650;
-}
-.pool-create-summary-head h3 {
-  margin: 0;
-  font-size: 0.9rem;
-}
-.pool-summary-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.45rem 0.9rem;
-  margin: 0;
-}
-.pool-summary-grid > div {
-  min-width: 0;
-}
-.pool-summary-grid dt {
-  color: var(--muted);
-  font-size: 0.74rem;
-  font-weight: 600;
-}
-.pool-summary-grid dd {
-  color: var(--ink);
-  font-size: 0.82rem;
-  font-weight: 600;
-  overflow-wrap: anywhere;
-  margin-top: 0.08rem;
-}
 @media (max-width: 34rem) {
-  .form-grid,
-  .pool-summary-grid {
+  .form-grid {
     grid-template-columns: 1fr;
   }
 }
@@ -1396,7 +1277,6 @@ td.numeric {
   gap: 0.5rem 1rem;
   margin-block-end: 0;
 }
-.setup-page,
 .rate-card-list,
 .usage-details,
 .usage-tab-panel {
@@ -2345,7 +2225,6 @@ td.numeric {
   font-weight: 620;
   cursor: pointer;
 }
-.combobox-toggle:hover:not(:disabled),
 #shortcuts-trigger:hover,
 .filter-pill:hover {
   background: var(--surface);

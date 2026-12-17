@@ -186,7 +186,6 @@ function createDashboardHarness(initialHash = "") {
     ["dashboard-page-heading", false],
     ["alerts", true],
     ["activity", true],
-    ["pool-create", false],
     ["refresh", true],
     ["details", false],
     ["detail-content", false],
@@ -201,7 +200,7 @@ function createDashboardHarness(initialHash = "") {
   ] as const) {
     const el = makeElement(id, { hidden });
     elements.set(id, el);
-    if (id === "pool-create" || id === "settings") liveDialogsById.set(id, el);
+    if (id === "settings") liveDialogsById.set(id, el);
   }
 
   for (const section of [
@@ -222,6 +221,9 @@ function createDashboardHarness(initialHash = "") {
     location: { hash: initialHash },
     history: {
       state: null,
+      pushState(_state: unknown, _title: string, url?: string | URL | null) {
+        if (typeof url === "string") fakeWindow.location.hash = url;
+      },
       replaceState(_state: unknown, _title: string, url?: string | URL | null) {
         if (typeof url === "string") fakeWindow.location.hash = url;
       },
@@ -318,7 +320,7 @@ const adminSession = {
       "stop-fleet",
       "view-usage",
     ],
-    pool: ["view-policy", "edit-scaling-policy", "view-usage"],
+    pool: ["view-status", "view-policy", "edit-scaling-policy", "view-usage"],
   },
 };
 
@@ -864,6 +866,246 @@ test("Limits explains incomplete provider readings without treating them as zero
   expect(html).not.toContain("Room available");
 });
 
+for (const { destination, pool, scopes } of [
+  {
+    destination: "#/pools/pool-a/settings/scaling",
+    pool: ["view-status", "view-policy", "edit-scaling-policy"],
+  },
+  {
+    destination: "#/pools/pool-a/settings/scaling",
+    pool: ["view-status", "view-policy", "edit-scaling-policy"],
+    scopes: {
+      "view-status": "*",
+      "view-policy": "*",
+      "edit-scaling-policy": ["pool-b"],
+    },
+  },
+  { destination: "#/pools/pool-a", pool: ["view-status"] },
+  {
+    destination: "#/pools",
+    pool: ["view-status", "view-policy", "edit-scaling-policy"],
+    scopes: {
+      "view-status": ["pool-b"],
+      "view-policy": "*",
+      "edit-scaling-policy": "*",
+    },
+  },
+]) {
+  test(`New pool opens ${destination} with ${scopes ? "scoped" : "global"} grants`, async () => {
+    const harness = createDashboardHarness("#/pools/new");
+    harness.setFetch((url) => {
+      if (url === "/v1/session")
+        return Response.json({
+          ...adminSession,
+          capabilities: { ...adminSession.capabilities, pool },
+          scopes,
+        });
+      if (url === "/v1/fleet")
+        return Response.json(
+          destination === "#/pools"
+            ? { ...healthyFleet, pools: [] }
+            : healthyFleet,
+        );
+      if (url === "/v1/alerts") return Response.json({ alerts: [] });
+      return new Response(null, { status: 404 });
+    });
+    const dashboard = startDashboard({
+      createContainerRoot: harness.createContainerRoot,
+    });
+    cleanup.push(() => dashboard.stop());
+    const intro = "dashboard-page-intro";
+    await waitFor(() => !!harness.rendered.get(intro));
+    const page = harness.rendered.get(intro);
+    if (
+      !isValidElement<{ children: ReactNode }>(page) ||
+      !isValidElement<{
+        onCreated: (id: string, warnings: { message: string }[]) => void;
+      }>(page.props.children)
+    )
+      throw new Error("No creation page");
+    const { onCreated } = page.props.children.props;
+    const warnings = [{ message: "Queue dispatch is paused" }];
+    onCreated("pool-a", warnings);
+    expect(window.location.hash).toBe(destination);
+    if (destination === "#/pools") return;
+    const viewPolicy = pool.includes("view-policy");
+    harness.navigate(destination);
+    await waitFor(() => !!harness.rendered.get("pools-panel"));
+    const line = "Runners start after you save scaling settings.";
+    const canSave = !scopes && pool.includes("edit-scaling-policy");
+    expect(harness.html("pools-panel").includes(line)).toBe(canSave);
+    expect(harness.html(intro).includes("Queue dispatch is paused")).toBe(
+      viewPolicy,
+    );
+    if (canSave) {
+      const panel = harness.rendered.get("pools-panel");
+      if (
+        !isValidElement<{ children: ReactNode }>(panel) ||
+        !isValidElement<{ children: ReactNode }>(panel.props.children) ||
+        !isValidElement<{ page: string; onSaved: () => void }>(
+          panel.props.children.props.children,
+        )
+      )
+        throw new Error("No settings page");
+      const settings = panel.props.children.props.children.props;
+      expect(settings.page).toBe("scaling");
+      settings.onSaved();
+      expect(window.location.hash).toBe(destination);
+      expect(harness.html("pools-panel")).not.toContain(line);
+      expect(harness.html(intro)).not.toContain("Queue dispatch is paused");
+    }
+    harness.navigate("#/pools");
+    onCreated("pool-a", warnings);
+    expect(window.location.hash).toBe("#/pools");
+    harness.navigate(destination);
+    expect(harness.html("pools-panel")).not.toContain(line);
+    expect(harness.html(intro)).not.toContain("Queue dispatch is paused");
+  });
+}
+
+test("leaving New pool protects unsaved changes and pending requests", async () => {
+  const harness = createDashboardHarness("#/pools/new");
+  harness.setFetch((url) => {
+    if (url === "/v1/session") return Response.json(adminSession);
+    if (url === "/v1/fleet") return Response.json(healthyFleet);
+    if (url === "/v1/alerts") return Response.json({ alerts: [] });
+    return new Response(null, { status: 404 });
+  });
+  const dashboard = startDashboard({
+    createContainerRoot: harness.createContainerRoot,
+  });
+  cleanup.push(() => dashboard.stop());
+  const intro = "dashboard-page-intro";
+  await waitFor(() => !!harness.rendered.get(intro));
+  const page = harness.rendered.get(intro);
+  const host = harness.elements.get(intro);
+  if (!host) throw new Error("Missing creation page");
+  const dataset = { dirty: "true", busy: "false" };
+  host.querySelector = (selector) => (selector === "form" ? { dataset } : null);
+  const prompts: string[] = [];
+  let discard = false;
+  window.confirm = (question) => {
+    prompts.push(String(question));
+    return discard;
+  };
+  harness.navigate("#/pools");
+  expect(window.location.hash).toBe("#/pools/new");
+  expect(harness.rendered.get(intro)).toBe(page);
+  dataset.busy = "true";
+  harness.navigate("#/fleet");
+  expect(window.location.hash).toBe("#/pools/new");
+  expect(harness.rendered.get(intro)).toBe(page);
+  expect(prompts).toEqual([
+    "Discard the unsaved pool?",
+    "Creation may still finish. Leave without seeing the result?",
+  ]);
+  discard = true;
+  harness.navigate("#/pools");
+  expect(window.location.hash).toBe("#/pools");
+  expect(harness.rendered.get(intro)).not.toBe(page);
+  expect(prompts).toHaveLength(3);
+});
+
+test("New pool scopes pending responses and saved warnings to one sign-in, even for the same account", async () => {
+  const harness = createDashboardHarness("#/pools/new");
+  const intro = "dashboard-page-intro";
+  let csrfToken = "first";
+  let fleet: "empty" | "failed" | "ready" = "empty";
+  harness.setFetch((url) => {
+    if (url === "/v1/session")
+      return Response.json({ ...adminSession, csrfToken });
+    if (url === "/v1/fleet") {
+      if (fleet === "failed") return new Response(null, { status: 503 });
+      return Response.json(
+        fleet === "ready" ? healthyFleet : { ...healthyFleet, pools: [] },
+      );
+    }
+    if (url === "/v1/alerts") return Response.json({ alerts: [] });
+    return new Response(null, { status: 404 });
+  });
+  const dashboard = startDashboard({
+    createContainerRoot: harness.createContainerRoot,
+  });
+  cleanup.push(() => dashboard.stop());
+  const idle = () =>
+    !harness.elements.get("refresh")?.attributes.has("aria-busy");
+  const refresh = async () => {
+    for (const listener of harness.elements
+      .get("refresh")
+      ?.listeners.get("click") ?? [])
+      listener(new Event("click"));
+    await waitFor(idle);
+  };
+  const form = () => {
+    const page = findReactElement(
+      harness.rendered.get(intro),
+      (el) => typeof el.props.onCreated === "function",
+    );
+    if (!page) throw new Error("No creation form");
+    return {
+      key: page.key,
+      complete: page.props.onCreated as (
+        id: string,
+        warnings: { message: string }[],
+      ) => void,
+    };
+  };
+  const warning = "Queue dispatch is paused";
+  await waitFor(() => !!harness.rendered.get(intro) && idle());
+  const first = form();
+  await refresh();
+  expect(form().key).toBe(first.key);
+  csrfToken = "second";
+  await refresh();
+  const second = form();
+  expect(second.key).not.toBe(first.key);
+  first.complete("pool-a", [{ message: warning }]);
+  expect(window.location.hash).toBe("#/pools/new");
+  fleet = "failed";
+  second.complete("pool-a", [{ message: warning }]);
+  expect(window.location.hash).toBe("#/pools/pool-a/settings/scaling");
+  harness.navigate(window.location.hash);
+  await waitFor(idle);
+  expect(harness.html(intro)).toContain(
+    "Pool created. Use Refresh to load scaling settings.",
+  );
+  expect(harness.html(intro)).toContain(warning);
+  expect(harness.html(intro)).not.toContain("access");
+  fleet = "ready";
+  await refresh();
+  expect(harness.html(intro)).not.toContain("Pool created.");
+  expect(harness.html(intro)).toContain(warning);
+  expect(harness.html("pools-panel")).toContain("Runners start after you save");
+  csrfToken = "third";
+  await refresh();
+  expect(harness.html(intro)).not.toContain(warning);
+  expect(harness.html("pools-panel")).not.toContain(
+    "Runners start after you save",
+  );
+});
+
+test("New pool requires installation permission even by direct link", async () => {
+  const harness = createDashboardHarness("#/pools/new");
+  harness.setFetch((url) => {
+    if (url === "/v1/session")
+      return Response.json({
+        ...adminSession,
+        capabilities: { installation: [], pool: ["view-policy"] },
+      });
+    if (url === "/v1/fleet") return Response.json(healthyFleet);
+    if (url === "/v1/alerts") return Response.json({ alerts: [] });
+    return new Response(null, { status: 404 });
+  });
+  const dashboard = startDashboard({
+    createContainerRoot: harness.createContainerRoot,
+  });
+  cleanup.push(() => dashboard.stop());
+  await waitFor(() => !!harness.rendered.get("dashboard-page-intro"));
+  expect(harness.html("dashboard-page-intro")).toContain(
+    "Ask an installation admin",
+  );
+});
+
 test("signed-in admin keeps navigation, identity, Settings, and Setup usable while /v1/fleet returns 503 and recovers automatically", async () => {
   const harness = createDashboardHarness();
   let fleetAvailable = false;
@@ -938,18 +1180,21 @@ test("signed-in admin keeps navigation, identity, Settings, and Setup usable whi
   expect(harness.html("dashboard-page-intro")).not.toContain("Linux AMD64");
   expect(harness.elements.get("fleet-maintenance")!.hidden).toBe(true);
 
-  // Admin can open legacy #/setup while /v1/fleet is returning 503: it redirects to #/pools/new and retries must not close the dialog.
+  // Admin can open legacy #/setup while /v1/fleet is returning 503: it redirects to #/pools/new and retries must keep the form mounted.
   harness.navigate("#/setup");
   expect(window.location.hash).toBe("#/pools/new");
   expect(harness.elements.get("dashboard-page-heading")!.textContent).toBe(
     "New pool",
   );
-  expect(harness.html("dashboard-page-intro")).toContain("Create a pool");
-  await waitFor(() => harness.liveDialogsById.get("pool-create")!.open);
-  const openDialog = harness.liveDialogsById.get("pool-create")!;
+  expect(harness.liveDialogsById.has("pool-create")).toBe(false);
+  const form = harness.rendered.get("dashboard-page-intro");
+  expect(isValidElement(form)).toBe(true);
   const requestsBeforeRetry = fleetRequests;
   await waitFor(() => fleetRequests >= requestsBeforeRetry + 2);
-  expect(openDialog.open).toBe(true);
+  expect(harness.liveDialogsById.has("pool-create")).toBe(false);
+  expect(harness.html("dashboard-page-intro")).toMatch(
+    /Loading pool form|Name and region/,
+  );
   expect(harness.elements.get("dashboard-navigation")!.hidden).toBe(false);
   expect(harness.elements.get("identity")!.hidden).toBe(false);
 

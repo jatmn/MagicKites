@@ -342,7 +342,7 @@
     "apps/web/main.test.tsx": {
       "eslint(no-await-in-loop)": 1,
       "oxc(no-map-spread)": 1,
-      "typescript(no-non-null-assertion)": 68,
+      "typescript(no-non-null-assertion)": 66,
       "unicorn(no-array-reverse)": 5,
       "unicorn(no-useless-spread)": 1
     },
@@ -369,11 +369,10 @@
       "eslint(no-shadow)": 1,
       "jsx-a11y(click-events-have-key-events)": 1,
       "jsx-a11y(no-noninteractive-element-to-interactive-role)": 2,
-      "jsx-a11y(prefer-tag-over-role)": 4,
+      "jsx-a11y(prefer-tag-over-role)": 3,
       "react(exhaustive-effect-dependencies)": 3,
       "react(set-state-in-effect)": 5,
-      "typescript(no-non-null-assertion)": 14,
-      "unicorn(consistent-function-scoping)": 1
+      "typescript(no-non-null-assertion)": 14
     },
     "apps/web/pool-layout-fields.tsx": {
       "react(no-array-index-key)": 2,
@@ -855,7 +854,7 @@
     }
   },
   "styles": {
-    "cssMaxLines": 2800,
+    "cssMaxLines": 2678,
     "duplicateDeclarationBlocks": {},
     "duplicateSelectors": {
       ".settings-actions > [role=\"status\"]": 2
@@ -950,16 +949,12 @@
       ".job-link",
       ".maintenance-preview",
       ".pool-badges",
-      ".pool-create-summary",
-      ".pool-create-summary-head",
-      ".pool-create-toggles",
       ".pool-heading",
       ".pool-power-notice",
       ".pool-power-status",
       ".pool-power-switch",
       ".pool-power-thumb",
       ".pool-power-track",
-      ".pool-summary-grid",
       ".rate-card-actions",
       ".rate-card-confirm",
       ".rate-card-head",
@@ -970,15 +965,12 @@
       ".release-pin",
       ".release-pool",
       ".runner-metric-value",
-      ".runner-size-summary",
-      ".runner-size-summary-head",
       ".savings-grid",
       ".savings-header",
       ".savings-rates",
       ".settings-actions",
       ".settings-dialog",
       ".settings-form",
-      ".setup-page",
       ".transfer-baseline-note",
       ".transfer-card",
       ".transfer-chart-panel",
@@ -1051,11 +1043,8 @@
       "apps/web/dashboard-navigation.css": {
         "hardcoded-font-size": 1
       },
-      "apps/web/dashboard-pages.tsx": {
-        "raw-paragraph": 2
-      },
       "apps/web/dashboard-shell.tsx": {
-        "raw-control:dialog": 3,
+        "raw-control:dialog": 2,
         "raw-control:select": 1,
         "raw-paragraph": 2,
         "raw-text-child": 5
@@ -1082,7 +1071,7 @@
         "raw-control:input": 12,
         "raw-control:select": 3,
         "raw-control:textarea": 1,
-        "raw-paragraph": 9
+        "raw-paragraph": 7
       },
       "apps/web/history.tsx": {
         "missing-page-header": 1,
@@ -1105,15 +1094,9 @@
         "raw-text-child": 1
       },
       "apps/web/pool-create.tsx": {
-        "missing-page-header": 1,
-        "raw-control:button": 1,
-        "raw-control:input": 8,
-        "raw-control:select": 5,
-        "raw-paragraph": 19,
-        "raw-text-child": 5
+        "raw-text-child": 2
       },
       "apps/web/pool-layout-fields.tsx": {
-        "raw-control:input": 11,
         "raw-control:textarea": 1,
         "raw-text-child": 10
       },
@@ -1155,7 +1138,7 @@
         "raw-text-child": 20
       },
       "apps/web/styles.css": {
-        "hardcoded-font-size": 78
+        "hardcoded-font-size": 71
       },
       "apps/web/ui/overflow-menu.tsx": {
         "inline-style": 2

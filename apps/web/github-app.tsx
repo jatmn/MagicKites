@@ -248,6 +248,7 @@ function RoutingFields({
           Strict FIFO
         </label>
         <FieldHelp
+          label="Strict FIFO"
           id={`${prefix}-fifo-help`}
           text="Best-effort pools hold jobs with a magickites-job-* label, while strict pools require a unique one on every job."
         />
@@ -264,6 +265,7 @@ function RoutingFields({
           Enable priority
         </label>
         <FieldHelp
+          label="Enable priority"
           id={`${prefix}-priority-help`}
           text="Enable magickites-priority-high, magickites-priority-low and manual reordering in Jobs, or leave off for first in, first out."
         />
@@ -370,14 +372,14 @@ export function NewPoolRoute() {
   );
   if (directory.isError)
     return (
-      <p role="alert">
+      <Alert tone="critical">
         Couldn’t load GitHub routing.
         <Button type="button" onClick={() => void directory.refetch()}>
           Retry
         </Button>
-      </p>
+      </Alert>
     );
-  if (!directory.data) return <p>Loading GitHub routing…</p>;
+  if (!directory.data) return <Alert>Loading GitHub routing…</Alert>;
   return (
     <>
       <input

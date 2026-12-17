@@ -1,5 +1,5 @@
 import { Alert, FormField, Input } from "./ui/index.ts";
-import { useRef, useState } from "react";
+import { useId, useRef, useState, type ComponentProps } from "react";
 import {
   computePodHeadroom,
   ephemeralStorageLimitGiB,
@@ -82,12 +82,59 @@ function applyPatch<T extends object>(
   return next as T;
 }
 
+const layoutNames = new Map([
+  ["volumes.name", "volumeName"],
+  ["volumes.sizeGb", "volumeSize"],
+  ["volumes.runnerMountPath", "volumeMount"],
+  ["extraContainers.name", "extraName"],
+  ["extraContainers.registryId", "extraRegistry"],
+  ["extraContainers.image", "extraNamespace"],
+  ["extraContainers.image.namespace", "extraNamespace"],
+  ["extraContainers.image.name", "extraImageName"],
+  ["extraContainers.image.tag", "extraTag"],
+  ["extraContainers.image.digest", "extraDigest"],
+  ["extraContainers.cpuMillis", "extraCpu"],
+  ["extraContainers.memoryMiB", "extraMemory"],
+  ["extraContainers.readinessProbe", "extraProbePort"],
+  ["extraContainers.environment", "extraEnv"],
+]);
+
+/** Local validation and manager rejections use the same indexed field paths. */
+export function layoutInputName(path: string) {
+  const match = /^(volumes|extraContainers)\[(\d+)\]\.(.+)$/.exec(path);
+  if (!match) return;
+  const name = layoutNames.get(`${match[1]}.${match[3]}`);
+  if (name) return name + match[2];
+}
+
+function LayoutInput({
+  label,
+  error,
+  ...props
+}: ComponentProps<typeof Input> & {
+  label: string;
+  error?: string | undefined;
+}) {
+  const id = useId();
+  return (
+    <FormField label={label} htmlFor={id} error={error}>
+      <Input
+        {...props}
+        id={id}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error ? `${id}-error` : undefined}
+      />
+    </FormField>
+  );
+}
+
 export function PoolLayoutFields({
   ceiling,
   runnerLimits,
   extraContainers,
   volumes,
   disabled = false,
+  rejected,
   onExtraContainersChange,
   onVolumesChange,
 }: {
@@ -96,6 +143,7 @@ export function PoolLayoutFields({
   extraContainers: readonly PoolExtraContainer[];
   volumes: readonly PoolVolume[];
   disabled?: boolean;
+  rejected?: { name: string; message: string } | undefined;
   onExtraContainersChange: (next: PoolExtraContainer[]) => void;
   onVolumesChange: (next: PoolVolume[]) => void;
 }) {
@@ -103,6 +151,15 @@ export function PoolLayoutFields({
     { runnerLimits, extraContainers, volumes },
     ceiling,
   );
+  const id = useId();
+  const fieldErrors = new Map<string, string>();
+  const summaryIssues = [];
+  for (const issue of headroom.issues) {
+    const name = layoutInputName(issue.field);
+    if (name) fieldErrors.set(name, issue.message);
+    else summaryIssues.push(issue);
+  }
+  if (rejected) fieldErrors.set(rejected.name, rejected.message);
   const postgresTemplate = RUNNER_LAYOUT_TEMPLATES.find(
     (template) => template.id === "runner-postgres",
   )?.extraContainers[0];
@@ -291,9 +348,9 @@ export function PoolLayoutFields({
             </dd>
           </div>
         </dl>
-        {headroom.issues.length > 0 && (
+        {summaryIssues.length > 0 && (
           <ul className="field-error" role="alert">
-            {headroom.issues.map((issue) => (
+            {summaryIssues.map((issue) => (
               <li key={`${issue.field}:${issue.code}`}>{issue.message}</li>
             ))}
           </ul>
@@ -357,6 +414,8 @@ export function PoolLayoutFields({
         </div>
         {extraContainers.map((container, index) => {
           const keptKeys = container.keepEnvironmentKeys ?? [];
+          const envId = `${id}-extraEnv${index}`;
+          const envError = fieldErrors.get(`extraEnv${index}`);
           const lookup = digestStatus[index];
           return (
             <fieldset
@@ -368,77 +427,79 @@ export function PoolLayoutFields({
                 Extra service {index + 1}: {container.name || "unnamed"}
               </legend>
               <div className="form-grid">
-                <label className="field">
-                  Service name
-                  <input
-                    name={`extraName${index}`}
-                    value={container.name}
-                    required
-                    onChange={(event) =>
-                      updateContainer(index, { name: event.target.value })
-                    }
-                  />
-                </label>
-                <label className="field">
-                  Image registry
-                  <input
-                    name={`extraRegistry${index}`}
-                    value={container.registryId}
-                    required
-                    onChange={(event) =>
-                      updateContainer(index, { registryId: event.target.value })
-                    }
-                  />
-                </label>
-                <label className="field">
-                  Image owner
-                  <input
-                    name={`extraNamespace${index}`}
-                    value={container.image.namespace}
-                    required
-                    onChange={(event) =>
-                      updateContainer(index, {
-                        image: {
-                          ...container.image,
-                          namespace: event.target.value,
-                        },
-                      })
-                    }
-                  />
-                </label>
-                <label className="field">
-                  Image name
-                  <input
-                    name={`extraImageName${index}`}
-                    value={container.image.name}
-                    required
-                    onChange={(event) =>
-                      updateContainer(index, {
-                        image: { ...container.image, name: event.target.value },
-                      })
-                    }
-                  />
-                </label>
-                <label className="field">
-                  Image version name
-                  <input
-                    name={`extraTag${index}`}
-                    value={container.image.tag}
-                    required
-                    onChange={(event) =>
-                      updateContainer(index, {
-                        image: { ...container.image, tag: event.target.value },
-                      })
-                    }
-                  />
-                </label>
+                <LayoutInput
+                  label="Service name"
+                  error={fieldErrors.get(`extraName${index}`)}
+                  name={`extraName${index}`}
+                  value={container.name}
+                  required
+                  onChange={(event) =>
+                    updateContainer(index, { name: event.target.value })
+                  }
+                />
+                <LayoutInput
+                  label="Image registry"
+                  error={fieldErrors.get(`extraRegistry${index}`)}
+                  name={`extraRegistry${index}`}
+                  value={container.registryId}
+                  required
+                  onChange={(event) =>
+                    updateContainer(index, { registryId: event.target.value })
+                  }
+                />
+                <LayoutInput
+                  label="Image owner"
+                  error={fieldErrors.get(`extraNamespace${index}`)}
+                  name={`extraNamespace${index}`}
+                  value={container.image.namespace}
+                  required
+                  onChange={(event) =>
+                    updateContainer(index, {
+                      image: {
+                        ...container.image,
+                        namespace: event.target.value,
+                      },
+                    })
+                  }
+                />
+                <LayoutInput
+                  label="Image name"
+                  error={fieldErrors.get(`extraImageName${index}`)}
+                  name={`extraImageName${index}`}
+                  value={container.image.name}
+                  required
+                  onChange={(event) =>
+                    updateContainer(index, {
+                      image: { ...container.image, name: event.target.value },
+                    })
+                  }
+                />
+                <LayoutInput
+                  label="Image version name"
+                  error={fieldErrors.get(`extraTag${index}`)}
+                  name={`extraTag${index}`}
+                  value={container.image.tag}
+                  required
+                  onChange={(event) =>
+                    updateContainer(index, {
+                      image: { ...container.image, tag: event.target.value },
+                    })
+                  }
+                />
                 <FormField
                   label="Exact image version (Linux AMD64)"
-                  htmlFor={`extraDigest${index}`}
+                  htmlFor={`${id}-extraDigest${index}`}
+                  error={fieldErrors.get(`extraDigest${index}`)}
                 >
                   <div className="flex flex-wrap gap-1.5">
                     <Input
-                      id={`extraDigest${index}`}
+                      id={`${id}-extraDigest${index}`}
+                      aria-invalid={fieldErrors.has(`extraDigest${index}`)}
+                      aria-describedby={
+                        fieldErrors.has(`extraDigest${index}`)
+                          ? `${id}-extraDigest${index}-error`
+                          : undefined
+                      }
                       name={`extraDigest${index}`}
                       value={container.image.digest}
                       placeholder="sha256:..."
@@ -472,79 +533,77 @@ export function PoolLayoutFields({
                     </Alert>
                   )}
                 </FormField>
-                <label className="field">
-                  CPU share (cores)
-                  <input
-                    name={`extraCpu${index}`}
-                    type="number"
-                    min={0.001}
-                    max={ceiling.cpuMillis / 1_000}
-                    step={0.001}
-                    value={container.cpuMillis / 1_000}
-                    onChange={(event) => {
-                      const parsed = Number(event.target.value);
-                      updateContainer(index, {
-                        cpuMillis:
-                          Number.isFinite(parsed) && parsed > 0
-                            ? Math.round(parsed * 1_000)
-                            : 0,
-                      });
-                    }}
-                  />
-                </label>
-                <label className="field">
-                  Memory share (MB)
-                  <input
-                    name={`extraMemory${index}`}
-                    type="number"
-                    min={1}
-                    max={Math.floor(ceiling.memoryBytes / 2 ** 20)}
-                    step={1}
-                    value={container.memoryMiB}
-                    onChange={(event) =>
-                      updateContainer(index, {
-                        memoryMiB: Number(event.target.value),
-                      })
-                    }
-                  />
-                </label>
+                <LayoutInput
+                  label="CPU share (cores)"
+                  error={fieldErrors.get(`extraCpu${index}`)}
+                  name={`extraCpu${index}`}
+                  type="number"
+                  min={0.001}
+                  max={ceiling.cpuMillis / 1_000}
+                  step={0.001}
+                  value={container.cpuMillis / 1_000}
+                  onChange={(event) => {
+                    const parsed = Number(event.target.value);
+                    updateContainer(index, {
+                      cpuMillis:
+                        Number.isFinite(parsed) && parsed > 0
+                          ? Math.round(parsed * 1_000)
+                          : 0,
+                    });
+                  }}
+                />
+                <LayoutInput
+                  label="Memory share (MB)"
+                  error={fieldErrors.get(`extraMemory${index}`)}
+                  name={`extraMemory${index}`}
+                  type="number"
+                  min={1}
+                  max={Math.floor(ceiling.memoryBytes / 2 ** 20)}
+                  step={1}
+                  value={container.memoryMiB}
+                  onChange={(event) =>
+                    updateContainer(index, {
+                      memoryMiB: Number(event.target.value),
+                    })
+                  }
+                />
                 <div className="field">
                   <span>Temporary disk</span>
                   <span className="text-[var(--muted)]">
                     {ephemeralStorageLimitGiB} GB (fixed per service)
                   </span>
                 </div>
-                <label className="field">
-                  Readiness probe port (optional)
-                  <input
-                    name={`extraProbePort${index}`}
-                    type="number"
-                    min={1}
-                    max={65_535}
-                    step={1}
-                    value={container.readinessProbe?.port ?? ""}
-                    placeholder="e.g. 5432"
-                    onChange={(event) => {
-                      const text = event.target.value.trim();
-                      if (!text) {
-                        updateContainer(index, { readinessProbe: undefined });
-                      } else {
-                        updateContainer(index, {
-                          readinessProbe: {
-                            type: container.readinessProbe?.type ?? "tcp",
-                            port: Number(text),
-                            ...(container.readinessProbe?.path
-                              ? { path: container.readinessProbe.path }
-                              : {}),
-                          },
-                        });
-                      }
-                    }}
-                  />
-                </label>
+                <LayoutInput
+                  label="Readiness probe port (optional)"
+                  error={fieldErrors.get(`extraProbePort${index}`)}
+                  name={`extraProbePort${index}`}
+                  type="number"
+                  min={1}
+                  max={65_535}
+                  step={1}
+                  value={container.readinessProbe?.port ?? ""}
+                  placeholder="e.g. 5432"
+                  onChange={(event) => {
+                    const text = event.target.value.trim();
+                    if (!text) {
+                      updateContainer(index, { readinessProbe: undefined });
+                    } else {
+                      updateContainer(index, {
+                        readinessProbe: {
+                          type: container.readinessProbe?.type ?? "tcp",
+                          port: Number(text),
+                          ...(container.readinessProbe?.path
+                            ? { path: container.readinessProbe.path }
+                            : {}),
+                        },
+                      });
+                    }
+                  }}
+                />
                 <FormField
                   className="field"
-                  htmlFor={`extraEnv${index}`}
+                  htmlFor={envId}
+                  error={envError}
                   label={
                     keptKeys.length > 0
                       ? "Add or overwrite environment variables (KEY=VALUE per line)"
@@ -583,8 +642,13 @@ export function PoolLayoutFields({
                     </div>
                   )}
                   <textarea
-                    id={`extraEnv${index}`}
-                    aria-describedby={`extraEnv${index}-help`}
+                    id={envId}
+                    aria-invalid={envError ? true : undefined}
+                    aria-describedby={
+                      envError
+                        ? `${envId}-error ${envId}-help`
+                        : `${envId}-help`
+                    }
                     name={`extraEnv${index}`}
                     rows={2}
                     value={formatEnvLines(container.environment)}
@@ -650,45 +714,41 @@ export function PoolLayoutFields({
               {(volume.sizeGb * persistentVolumeUsdPerGbMonth).toFixed(2)}/mo)
             </legend>
             <div className="form-grid">
-              <label className="field">
-                Volume name
-                <input
-                  name={`volumeName${index}`}
-                  value={volume.name}
-                  required
-                  onChange={(event) =>
-                    updateVolume(index, { name: event.target.value })
-                  }
-                />
-              </label>
-              <label className="field">
-                Size (GB, {minPersistentVolumeSizeGb}–
-                {maxPersistentVolumeSizeGb})
-                <input
-                  name={`volumeSize${index}`}
-                  type="number"
-                  min={minPersistentVolumeSizeGb}
-                  max={maxPersistentVolumeSizeGb}
-                  step={1}
-                  value={volume.sizeGb}
-                  onChange={(event) =>
-                    updateVolume(index, { sizeGb: Number(event.target.value) })
-                  }
-                />
-              </label>
-              <label className="field">
-                Runner mount path (optional)
-                <input
-                  name={`volumeMount${index}`}
-                  value={volume.runnerMountPath ?? ""}
-                  placeholder="/var/lib/ci-cache"
-                  onChange={(event) =>
-                    updateVolume(index, {
-                      runnerMountPath: event.target.value || undefined,
-                    })
-                  }
-                />
-              </label>
+              <LayoutInput
+                label="Volume name"
+                error={fieldErrors.get(`volumeName${index}`)}
+                name={`volumeName${index}`}
+                value={volume.name}
+                required
+                onChange={(event) =>
+                  updateVolume(index, { name: event.target.value })
+                }
+              />
+              <LayoutInput
+                label={`Size (GB, ${minPersistentVolumeSizeGb}–${maxPersistentVolumeSizeGb})`}
+                error={fieldErrors.get(`volumeSize${index}`)}
+                name={`volumeSize${index}`}
+                type="number"
+                min={minPersistentVolumeSizeGb}
+                max={maxPersistentVolumeSizeGb}
+                step={1}
+                value={volume.sizeGb}
+                onChange={(event) =>
+                  updateVolume(index, { sizeGb: Number(event.target.value) })
+                }
+              />
+              <LayoutInput
+                label="Runner mount path (optional)"
+                error={fieldErrors.get(`volumeMount${index}`)}
+                name={`volumeMount${index}`}
+                value={volume.runnerMountPath ?? ""}
+                placeholder="/var/lib/ci-cache"
+                onChange={(event) =>
+                  updateVolume(index, {
+                    runnerMountPath: event.target.value || undefined,
+                  })
+                }
+              />
             </div>
             <ActionButton
               size="sm"

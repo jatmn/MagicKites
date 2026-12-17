@@ -27,7 +27,6 @@ import {
   imageTagsPath,
   queueDefaults,
   resolveCreateResourceLimits,
-  summarizePoolCreate,
   validatePoolCreateField,
 } from "./pool-create-model.ts";
 import {
@@ -35,6 +34,11 @@ import {
   SearchablePicker,
   type SetupOptions,
 } from "./pool-create.tsx";
+import { PoolLayoutFields, layoutInputName } from "./pool-layout-fields.tsx";
+import {
+  RemoteBuilderFields,
+  emptyRemoteBuilderDraft,
+} from "./remote-builder-fields.tsx";
 import { RunnerPackingPreview } from "./runner-packing-preview.tsx";
 import { runnerSizePresets } from "./runner-presets.ts";
 import { ResourceLimitFields } from "./runner-resource-fields.tsx";
@@ -49,16 +53,11 @@ const admin = { githubUserId: 1234, login: "admin", role: "admin" } as const;
 const grants = new GitHubGrants("1234:admin:*");
 const session = {
   csrfToken: "tok",
-  capabilities: { installation: ["create-pool"], pool: [] },
+  capabilities: {
+    installation: ["create-pool"],
+    pool: ["view-status", "view-policy"],
+  },
 };
-const fakeDialog = {
-  open: true,
-  setAttribute() {},
-  removeAttribute() {},
-  addEventListener() {},
-  removeEventListener() {},
-} as unknown as HTMLDialogElement;
-
 const sampleChoices: SetupOptions = {
   clusters: [
     { id: "11111111-1111-4111-8111-111111111111", name: "Primary CI" },
@@ -138,11 +137,8 @@ test("groups Bunny regions by geography with city, country and code and avoids b
 test("CreatePool selects GitHub Actions without queue fields when Buildkite is not configured", () => {
   const html = renderToStaticMarkup(
     <CreatePool
-      dialog={fakeDialog}
       session={session}
-      refresh={() => {}}
-      active={() => true}
-      dismiss={() => {}}
+      onCreated={() => {}}
       initialChoices={{
         ...sampleChoices,
         buildkiteConfigured: false,
@@ -154,23 +150,47 @@ test("CreatePool selects GitHub Actions without queue fields when Buildkite is n
   expect(html).toContain(
     '<option value="github" selected="">GitHub Actions</option>',
   );
+  const routing = html.match(/<select[^>]+name="routingBackend"[^>]*>/)?.[0];
+  const id = routing?.match(/ id="([^"]+)"/)?.[1];
+  expect(id).toBeDefined();
+  expect(routing).toContain(`aria-describedby="${id}-help"`);
+  expect(html).toContain(`id="${id}-help"`);
   expect(html).not.toContain('name="clusterId"');
   expect(html).not.toContain('name="agentToken"');
 });
 
-test("CreatePool renders picker-driven dropdowns, grouped regions, Slim GitHub-matched default size, disabled unavailable presets, summary, and zero ceiling wording", () => {
+test("manual Buildkite token help covers the first runner when verification is unavailable", () => {
   const html = renderToStaticMarkup(
     <CreatePool
-      dialog={fakeDialog}
       session={session}
-      refresh={() => {}}
-      active={() => true}
-      dismiss={() => {}}
+      onCreated={() => {}}
+      initialChoices={{ ...sampleChoices, canGenerateAgentToken: false }}
+    />,
+  );
+  expect(html).toContain('name="agentToken"');
+  expect(html).toContain('aria-describedby="create-pool-agentToken-help"');
+  expect(html).toContain('id="create-pool-agentToken-help"');
+  expect(html).toContain("Restrict this token to the selected queue and,");
+  expect(html).toContain(
+    "confirm the first runner connects before scaling up.",
+  );
+});
+
+test("CreatePool groups regions and compares preset costs, selecting Slim or a custom size that fits", () => {
+  const html = renderToStaticMarkup(
+    <CreatePool
+      session={session}
+      onCreated={() => {}}
       initialChoices={sampleChoices}
     />,
   );
 
+  expect(html).toContain('data-slot="page-shell"');
+  expect(html).toContain('data-slot="form-section"');
   expect(html).toContain('name="routingBackend"');
+  expect(
+    html.match(/<select[^>]+name="routingBackend"[^>]*>/)?.[0],
+  ).not.toContain("aria-describedby");
   expect(html).toContain(
     '<option value="buildkite" selected="">Buildkite</option>',
   );
@@ -195,56 +215,26 @@ test("CreatePool renders picker-driven dropdowns, grouped regions, Slim GitHub-m
   expect(html).toContain("Singapore, SG (SG) — capacity unavailable");
   expect(html).not.toContain("LA (LA)");
 
-  // Runner size dropdown uses shared GitHub-matched presets and defaults to Slim.
-  expect(html).toContain('name="runnerSize"');
+  expect(html.match(/data-slot="choice-card"/g)).toHaveLength(
+    runnerSizePresets(defaultPodResourceCeiling).length + 1,
+  );
   expect(html).toMatch(
-    /<option value="slim" selected="">Slim · 1 core \/ 5 GB \(like ubuntu-slim\) \(default\)<\/option>/,
+    /<input(?=[^>]*name="runnerSize")(?=[^>]*value="slim")(?=[^>]*checked="")[^>]*>/,
   );
-  expect(html).toContain(
-    '<option value="standard">Standard · 2 cores / 8 GB (like ubuntu-latest (private))</option>',
-  );
-  expect(html).toContain(
-    '<option value="large">Large · 4 cores / 16 GB (like ubuntu-latest (public) / 4-core)</option>',
-  );
-  expect(html).toContain(
-    '<option value="xl">XL · 8 cores / 32 GB (like 8-core larger)</option>',
-  );
-  expect(html).toContain(
-    '<option value="custom">Custom CPU and memory…</option>',
-  );
-  expect(html).toContain("1 core · 5 GB per runner · like ubuntu-slim");
-  expect(html).toContain("Pool total (2 runners): 2 cores · 10 GB");
-  expect(html).toContain(
-    "10 GB per runner (fixed, wiped when the runner stops; smaller than GitHub&#x27;s 14 GB default)",
-  );
-  expect(html).toContain("10 MB/s read/write");
-  expect(html).toContain("$0.10/GB-month");
-  // Custom CPU/memory inputs stay hidden until Custom is selected.
+  expect(html).toContain("1 core · 5 GB");
+  expect(html).toContain("≈ $0.045 per hour");
   expect(html).not.toContain('name="poolLimitCpu"');
   expect(html).not.toContain('name="poolLimitMemory"');
-
-  // Consistent naming: Maximum runners, no visible "ceiling" anywhere in rendered UI (API field name stays adminCeiling).
   expect(html).toContain("Maximum runners");
   expect(html).toContain('name="adminCeiling"');
-  expect(html).not.toContain("Pool runner ceiling");
-  const visibleText = html.replace(/<[^>]+>/g, " ");
-  expect(visibleText.toLowerCase()).not.toContain("ceiling");
-
-  // Pre-create summary card appears before the submit footer.
-  const summaryIdx = html.indexOf("Summary before create");
-  const submitIdx = html.indexOf("<span>Create pool</span></button>");
-  expect(summaryIdx).toBeGreaterThan(-1);
-  expect(submitIdx).toBeGreaterThan(summaryIdx);
-  expect(html).toContain('aria-label="Pool summary"');
+  expect(html).not.toContain('name="scalingMode"');
+  expect(html.match(/type="submit"/g)).toHaveLength(1);
 
   // When pod maximum is below Slim (1 vCPU / 4 GiB trial), all 5 presets disable with reasons and Custom is selected with 4 GiB/vCPU default.
   const trialHtml = renderToStaticMarkup(
     <CreatePool
-      dialog={fakeDialog}
       session={session}
-      refresh={() => {}}
-      active={() => true}
-      dismiss={() => {}}
+      onCreated={() => {}}
       initialChoices={{
         ...sampleChoices,
         podCeiling: minimumPodResourceCeiling,
@@ -252,34 +242,72 @@ test("CreatePool renders picker-driven dropdowns, grouped regions, Slim GitHub-m
     />,
   );
   for (const preset of runnerSizePresets(minimumPodResourceCeiling)) {
-    expect(trialHtml).toContain(`<option value="${preset.id}" disabled="">`);
+    expect(trialHtml).toMatch(
+      new RegExp(
+        `<input(?=[^>]*value="${preset.id}")(?=[^>]*disabled="")[^>]*>`,
+      ),
+    );
   }
   expect(trialHtml).toMatch(
-    /<option value="custom" selected="">Custom CPU and memory…<\/option>/,
+    /<input(?=[^>]*value="custom")(?=[^>]*checked="")[^>]*>/,
   );
   expect(trialHtml).toContain('name="poolLimitCpu"');
   expect(trialHtml).toContain('name="poolLimitMemory"');
   expect(trialHtml).toContain('placeholder="4096 (4 GB/core default)"');
-  expect(trialHtml).toContain("1 core · 4 GB per runner · default 4 GB/core");
+  expect(trialHtml).toContain("1 core · 4 GB");
+  expect(trialHtml).toContain("≈ $0.040 per hour");
 
   // On a 4 core / 32 GB account, XL is disabled while Slim..Large stay selectable.
   const fourCoreHtml = renderToStaticMarkup(
     <CreatePool
-      dialog={fakeDialog}
       session={session}
-      refresh={() => {}}
-      active={() => true}
-      dismiss={() => {}}
+      onCreated={() => {}}
       initialChoices={{
         ...sampleChoices,
         podCeiling: { cpuMillis: 4_000, memoryBytes: 32 * 2 ** 30 },
       }}
     />,
   );
-  expect(fourCoreHtml).toContain(
-    '<option value="xl" disabled="">XL · 8 cores / 32 GB (like 8-core larger) — Above Bunny&#x27;s maximum CPU (4 cores)</option>',
-  );
+  expect(fourCoreHtml).toContain("Above Bunny&#x27;s maximum CPU (4 cores)");
 });
+
+test("New pool asks for a registry before Advanced when discovery needs a choice", () => {
+  const html = renderToStaticMarkup(
+    <CreatePool
+      session={session}
+      onCreated={() => {}}
+      initialChoices={{
+        ...sampleChoices,
+        releaseRegistryId: null,
+        registries: [
+          { id: "42", name: "First" },
+          { id: "43", name: "Second" },
+        ],
+      }}
+    />,
+  );
+  const advanced = html.indexOf('data-slot="technical-details-trigger"');
+  for (const name of ["registryId", "repository", "tag"]) {
+    expect(html.split(`name="${name}"`)).toHaveLength(2);
+    expect(html.indexOf(`name="${name}"`)).toBeLessThan(advanced);
+  }
+});
+
+const renderEmptyRepositoryPicker = (error?: string) =>
+  renderToStaticMarkup(
+    <SearchablePicker
+      name="repository"
+      label="Image repository"
+      value=""
+      choices={[]}
+      placeholder="Choose image repository"
+      loadingPlaceholder="Loading repositories…"
+      emptyMessage="No repositories."
+      hint="No repositories found. Enter the image in Advanced."
+      error={error}
+      onSelect={() => {}}
+    />,
+  );
 
 test("SearchablePicker supports filtering without requiring typing to see options", () => {
   const choices = [
@@ -313,6 +341,17 @@ test("SearchablePicker supports filtering without requiring typing to see option
   expect(pickerHtml).toContain('aria-autocomplete="list"');
   expect(pickerHtml).toContain('value="jatmn/magickites-runner"');
   expect(pickerHtml).toContain('aria-label="Show image repository options"');
+  expect(pickerHtml).not.toContain("aria-describedby");
+  expect(renderEmptyRepositoryPicker()).toContain(
+    'aria-describedby="create-pool-repository-hint"',
+  );
+  const invalid = renderEmptyRepositoryPicker("Select a repository.");
+  expect(invalid).toContain(
+    'aria-describedby="create-pool-repository-error create-pool-repository-hint"',
+  );
+  expect(invalid).toContain('id="create-pool-repository-hint"');
+  expect(invalid).toContain('id="create-pool-repository-error"');
+  expect(invalid).toContain("Select a repository.");
 });
 
 test("runner size defaults to Slim, rejects unavailable presets, and defaults Custom memory to 4 GiB/vCPU when only CPU is entered", () => {
@@ -427,7 +466,7 @@ test("runner size defaults to Slim, rejects unavailable presets, and defaults Cu
   ).toContain("whole MB");
 });
 
-test("inline validation and pre-create summary track readiness accurately", () => {
+test("inline validation checks names, maximum runners and scaling bounds", () => {
   const ctx = {
     ceiling: defaultPodResourceCeiling,
     maxRunners: 2,
@@ -448,81 +487,6 @@ test("inline validation and pre-create summary track readiness accurately", () =
     "maximum runners (2)",
   );
   expect(validatePoolCreateField("busyTarget", "2", ctx)).toBeUndefined();
-
-  const incomplete = summarizePoolCreate({
-    poolId: "",
-    namePattern: "",
-    queueKey: "",
-    hasQueue: false,
-    generateToken: true,
-    hasAgentToken: false,
-    registryLabel: "Org Container Registry",
-    imageRepository: null,
-    tag: "",
-    digest: "",
-    digestLoading: false,
-    region: "",
-    regions: sampleChoices.regions,
-    size: "slim",
-    customCpu: "",
-    customMemory: "",
-    podCeiling: defaultPodResourceCeiling,
-    maxRunners: 2,
-    initialPolicy: true,
-    scalingMode: "queue",
-    fixedCount: "1",
-    idleMin: "1",
-    busyTarget: "1",
-    poolIdleMinutes: "2",
-  });
-  expect(incomplete.ready).toBe(false);
-  expect(incomplete.missing).toContain("Buildkite queue");
-  expect(incomplete.missing).toContain("image repository");
-  expect(incomplete.missing).toContain("region");
-
-  const digest = `sha256:${"a".repeat(64)}`;
-  const settings: Parameters<typeof summarizePoolCreate>[0] = {
-    poolId: "ci-linux",
-    namePattern: "ci-linux-%02d",
-    queueKey: "ci-linux",
-    hasQueue: true,
-    generateToken: true,
-    hasAgentToken: false,
-    registryLabel: "Org Container Registry",
-    imageRepository: { namespace: "jatmn", name: "runner" },
-    tag: "0.4.0",
-    digest,
-    digestLoading: false,
-    region: "LA",
-    regions: sampleChoices.regions,
-    size: "slim",
-    customCpu: "",
-    customMemory: "",
-    podCeiling: defaultPodResourceCeiling,
-    maxRunners: 2,
-    initialPolicy: true,
-    scalingMode: "queue",
-    fixedCount: "1",
-    idleMin: "1",
-    busyTarget: "1",
-    poolIdleMinutes: "2",
-  };
-  const ready = summarizePoolCreate(settings);
-  const github = summarizePoolCreate({
-    ...settings,
-    routingBackend: "github",
-    hasQueue: false,
-    generateToken: false,
-  });
-  expect(github.ready).toBe(true);
-  expect(github.queueText).toBe("GitHub Actions");
-  expect(ready.ready).toBe(true);
-  expect(ready.missing).toEqual([]);
-  expect(ready.regionText).toBe("Los Angeles, US (LA)");
-  expect(ready.sizeText).toBe("Slim · 1 core / 5 GB (like ubuntu-slim)");
-  expect(ready.capacityText).toBe("Up to 2 runners (2 cores / 10 GB max)");
-  expect(ready.imageText).toBe("jatmn/runner:0.4.0 · Org Container Registry");
-  expect(ready.digestText).toContain("Verified");
 });
 
 test("end-to-end picker-driven Create pool flow discovers options, picks dropdowns without typing, and creates a pool with Slim preset limits", async () => {
@@ -856,11 +820,8 @@ test("Create pool and Pool settings share identical preset lists, GitHub labels,
   const presets = runnerSizePresets(cpuConstrained);
   const createHtml = renderToStaticMarkup(
     <CreatePool
-      dialog={fakeDialog}
       session={session}
-      refresh={() => {}}
-      active={() => true}
-      dismiss={() => {}}
+      onCreated={() => {}}
       initialChoices={{ ...sampleChoices, podCeiling: cpuConstrained }}
     />,
   );
@@ -870,24 +831,23 @@ test("Create pool and Pool settings share identical preset lists, GitHub labels,
 
   for (const preset of presets) {
     expect(createHtml).toContain(preset.name);
-    expect(createHtml).toContain(preset.specLabel);
+    expect(createHtml).toContain(preset.specLabel.replace(" / ", " · "));
     expect(createHtml).toContain(preset.githubLabel);
     expect(settingsHtml).toContain(preset.name);
     expect(settingsHtml).toContain(preset.specLabel);
     expect(settingsHtml).toContain(preset.githubLabel);
+    const card = createHtml.match(
+      new RegExp(`<input[^>]*value="${preset.id}"[^>]*>`),
+    )?.[0];
+    expect(card).toBeDefined();
+    expect(card?.includes("disabled")).toBe(!preset.available);
     if (!preset.available) {
       expect(preset.unavailableReason).toBeTruthy();
       const escapedReason = preset.unavailableReason!.replaceAll("'", "&#x27;");
       const escapedLabel = preset.label.replaceAll("'", "&#x27;");
-      expect(createHtml).toContain(`<option value="${preset.id}" disabled="">`);
       expect(createHtml).toContain(escapedReason);
       expect(settingsHtml).toContain(escapedReason);
       expect(settingsHtml).toContain(`aria-label="${escapedLabel}"`);
-    } else {
-      expect(createHtml).toContain(`<option value="${preset.id}"`);
-      expect(createHtml).not.toContain(
-        `<option value="${preset.id}" disabled="">`,
-      );
     }
   }
 });
@@ -956,16 +916,38 @@ test("RunnerPackingPreview shows apps, scale step, remainder, maxRunnersPerPod c
   // CreatePool renders the live packing preview and buildCreatePoolPayload persists maxRunnersPerPod.
   const createHtml = renderToStaticMarkup(
     <CreatePool
-      dialog={fakeDialog}
       session={session}
-      refresh={() => {}}
-      active={() => true}
-      dismiss={() => {}}
+      onCreated={() => {}}
       initialChoices={sampleChoices}
     />,
   );
   expect(createHtml).toContain("Planned layout");
-  expect(createHtml).toContain('name="maxRunnersPerPod"');
+  const groupSize = createHtml.match(
+    /<input[^>]+name="maxRunnersPerPod"[^>]*>/,
+  )?.[0];
+  const groupId = groupSize?.match(/ id="([^"]+)"/)?.[1];
+  expect(groupId).toBeDefined();
+  expect(groupSize).toContain(`aria-describedby="${groupId}-help"`);
+  expect(createHtml).toContain(`id="${groupId}-help"`);
+  const invalid = renderToStaticMarkup(
+    <RunnerPackingPreview
+      runnerCount={1}
+      runnerLimits={{ cpuMillis: 1_000, memoryMiB: 4096 }}
+      ceiling={defaultPodResourceCeiling}
+      maxRunnersPerPodText="0"
+      maxRunnersPerPodInputName="maxRunnersPerPod"
+      onMaxRunnersPerPodChange={() => {}}
+    />,
+  );
+  const invalidId = invalid.match(
+    /<input[^>]* id="([^"]+)"[^>]*name="maxRunnersPerPod"/,
+  )?.[1];
+  expect(invalidId).toBeDefined();
+  expect(invalid).toContain(
+    `aria-describedby="${invalidId}-error ${invalidId}-help"`,
+  );
+  expect(invalid).toContain(`id="${invalidId}-error"`);
+  expect(invalid).toContain(`id="${invalidId}-help"`);
   const payload = buildCreatePoolPayload({
     id: "packed-pool",
     clusterId: "11111111-1111-4111-8111-111111111111",
@@ -996,34 +978,95 @@ test("RunnerPackingPreview shows apps, scale step, remainder, maxRunnersPerPod c
 test("CreatePool has no runner image variant and keeps extra services, volumes and the remote builder in one collapsed Advanced section after the basics", () => {
   const html = renderToStaticMarkup(
     <CreatePool
-      dialog={fakeDialog}
       session={session}
-      refresh={() => {}}
-      active={() => true}
-      dismiss={() => {}}
+      onCreated={() => {}}
       initialChoices={sampleChoices}
     />,
   );
 
+  expect(html).not.toContain('data-dirty="true"');
+  expect(html).not.toContain('data-busy="true"');
   expect(html).not.toContain('name="imageVariant"');
   expect(html).not.toContain("Image variant");
   expect(html).not.toContain("Compare runner image variants");
 
-  const advanced = html.indexOf(
-    '<details class="advanced-settings"><summary>Advanced',
-  );
-  expect(advanced).toBeGreaterThan(html.indexOf("1. Job routing"));
-  expect(advanced).toBeGreaterThan(
-    html.indexOf("3. Region, size &amp; capacity"),
-  );
-  expect(advanced).toBeGreaterThan(
-    html.indexOf("4. Pool identity &amp; scaling"),
-  );
+  const advanced = html.indexOf('data-slot="technical-details-trigger"');
+  const name = html.indexOf(">Name and region<");
+  const size = html.indexOf(">Runner size<");
+  const routing = html.indexOf(">Job routing<");
+  expect(name).toBeGreaterThan(0);
+  expect(size).toBeGreaterThan(name);
+  expect(routing).toBeGreaterThan(size);
+  expect(advanced).toBeGreaterThan(routing);
+  expect(html.match(/data-slot="technical-details-trigger"/g)).toHaveLength(1);
+  expect(html).toContain('aria-expanded="false"');
+  for (const field of [
+    "adminCeiling",
+    "namePattern",
+    "registryId",
+    "repository",
+    "tag",
+    "digest",
+    "maxRunnersPerPod",
+  ])
+    expect(html.indexOf(`name="${field}"`)).toBeGreaterThan(advanced);
   expect(html.indexOf("Add service")).toBeGreaterThan(advanced);
   expect(html.indexOf("Add persistent volume")).toBeGreaterThan(advanced);
   expect(
     html.indexOf('id="create-pool-remote-builder-buildkit-host"'),
   ).toBeGreaterThan(advanced);
-  expect(html.match(/<summary>Advanced/g)).toHaveLength(1);
+  expect(html).toContain(">Advanced<");
+  expect(html).not.toContain("field-hint");
   expect(html).not.toContain("<summary>Extra services");
+});
+
+test("Advanced associates local and rejected nested values with exactly one inline message", () => {
+  const size = layoutInputName("volumes[1].sizeGb");
+  expect(size).toBe("volumeSize1");
+  expect(layoutInputName("extraContainers[3].image.digest")).toBe(
+    "extraDigest3",
+  );
+  expect(layoutInputName("extraContainers")).toBeUndefined();
+  if (!size) throw new Error("Missing size control");
+  const html = renderToStaticMarkup(
+    <>
+      <PoolLayoutFields
+        ceiling={defaultPodResourceCeiling}
+        runnerLimits={{ cpuMillis: 1000, memoryMiB: 4096 }}
+        extraContainers={[]}
+        volumes={[
+          { name: "cache", sizeGb: 10, runnerMountPath: "relative" },
+          { name: "data", sizeGb: 20 },
+        ]}
+        rejected={{ name: size, message: "Check this volume size." }}
+        onExtraContainersChange={() => {}}
+        onVolumesChange={() => {}}
+      />
+      <RemoteBuilderFields
+        draft={{ ...emptyRemoteBuilderDraft(), dockerHost: "bad" }}
+        onChange={() => {}}
+      />
+    </>,
+  );
+  for (const [field, message] of [
+    ["volumeMount0", "mount path must be"],
+    ["volumeSize1", "Check this volume size."],
+    ["remoteBuilderDockerHost", "DOCKER_HOST must be"],
+  ] as const) {
+    const input = html.match(
+      new RegExp(`<input[^>]+name="${field}"[^>]*>`),
+    )?.[0];
+    expect(input).toContain('aria-invalid="true"');
+    const descriptions = input
+      ?.match(/aria-describedby="([^"]+)"/)?.[1]
+      ?.split(" ");
+    const id = descriptions?.find((name) => name.endsWith("-error"));
+    if (field === "remoteBuilderDockerHost") {
+      expect(descriptions).toContain("remote-builder-docker-host-help");
+      expect(html).toContain('id="remote-builder-docker-host-help"');
+    }
+    expect(id).toBeDefined();
+    expect(html.split(message)).toHaveLength(2);
+    expect(html.split(`id="${id}"`)[1]?.split("</")[0]).toContain(message);
+  }
 });

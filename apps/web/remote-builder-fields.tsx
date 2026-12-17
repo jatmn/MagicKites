@@ -159,8 +159,15 @@ export function RemoteBuilderFields({
     draft.keepCredentialKeys.length > 0 ||
     draft.credentialRows.length > 0,
   );
-  const buildkitError = errors["remoteBuilder.buildkitHost"];
-  const dockerError = errors["remoteBuilder.dockerHost"];
+  const endpointError = (field: string) =>
+    errors[field] ?? liveIssues.find((issue) => issue.field === field)?.message;
+  const buildkitError = endpointError("remoteBuilder.buildkitHost");
+  const dockerError = endpointError("remoteBuilder.dockerHost");
+  const otherIssues = liveIssues.filter(
+    (issue) =>
+      issue.field !== "remoteBuilder.buildkitHost" &&
+      issue.field !== "remoteBuilder.dockerHost",
+  );
   const credentialsError =
     errors["remoteBuilder.credentials"] ??
     errors["remoteBuilder.keepCredentialKeys"];
@@ -214,7 +221,9 @@ export function RemoteBuilderFields({
             placeholder="tcp://buildkit.internal:1234"
             aria-invalid={buildkitError ? true : undefined}
             aria-describedby={
-              buildkitError ? `${idPrefix}-buildkit-host-error` : undefined
+              buildkitError
+                ? `${idPrefix}-buildkit-host-error ${idPrefix}-buildkit-host-help`
+                : `${idPrefix}-buildkit-host-help`
             }
             onChange={(event) =>
               onChange({ ...draft, buildkitHost: event.target.value })
@@ -237,7 +246,9 @@ export function RemoteBuilderFields({
             placeholder="tcp://builder.internal:2376"
             aria-invalid={dockerError ? true : undefined}
             aria-describedby={
-              dockerError ? `${idPrefix}-docker-host-error` : undefined
+              dockerError
+                ? `${idPrefix}-docker-host-error ${idPrefix}-docker-host-help`
+                : `${idPrefix}-docker-host-help`
             }
             onChange={(event) =>
               onChange({ ...draft, dockerHost: event.target.value })
@@ -406,9 +417,9 @@ export function RemoteBuilderFields({
         })}
 
         {credentialsError && <Alert tone="critical">{credentialsError}</Alert>}
-        {liveIssues.length > 0 && (
+        {otherIssues.length > 0 && (
           <ul className="field-error" role="alert">
-            {liveIssues.map((issue) => (
+            {otherIssues.map((issue) => (
               <li key={`${issue.field}:${issue.message}`}>{issue.message}</li>
             ))}
           </ul>

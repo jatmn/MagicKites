@@ -31,11 +31,17 @@ Open a pool to see **Overview**. Select **Runners** for that pool’s runners, o
 
 The activity bars average complete runner observations. A runner shutting down while finishing a job counts once in the shutdown segment. The line reconstructs the highest number of jobs waiting at once in each interval from recorded queue and start times. It excludes unfinished jobs and can understate earlier peaks while work is in progress. Gaps indicate missing evidence. Scaling markers link to **Activity**.
 
-An installation Admin can create a pool from **Pools → New pool**, including on a new installation with no pools. Creation saves the pool's runner setup and **Maximum runners**, and scaling settings if chosen. Without scaling settings, no runners start. Open the pool’s **Settings → Scaling** to save them. Use **Schedule** to set working hours and **Capacity** to adjust runner limits. Use **Runner setup** to change the runner configuration.
+Open **Pools → New pool** (`#/pools/new`) as an installation Admin, even when no pools exist. Older `#/setup` links redirect here. Enter the pool name and region, choose a runner size, then choose how to route jobs. Each size card estimates the hourly CPU and memory cost for one runner at Bunny’s standard rates. Expand **Advanced** for manual image settings, **Maximum runners**, extra services, volumes or a remote builder.
+
+If no regions appear, enter a region code in **Name and region**. If no Buildkite clusters appear, enter the cluster and queue details in **Job routing**. When choices are available, use **Advanced** to switch to manual entry.
+
+Choose **Create pool** and review any token warnings. If you can view the new pool and its settings, the dashboard opens **Settings → Scaling**. Runners start after scaling settings are saved. If you can only view status, open **Overview**. If you can’t view the pool, select **View pools**. Ask a pool administrator to save scaling settings if you can’t open or edit **Scaling**.
+
+Use **Schedule** for working hours, **Capacity** for runner limits and **Runner setup** for runner configuration.
 
 Select a runner name to open its detail page. Expand **Technical details** for identifiers and diagnostics, or **Logs** to read logs with permission. The page offers authorized users **Pause runner**, **Resume runner**, **Replace runner**, and **Shut down runner** for the selected runner. The panel shows Bunny-write and safety-check gates and tracks the action after submission. The Activity panel also shows runner actions after you leave the page.
 
-Modal dialogs for pool creation and fleet maintenance restore focus when dismissed. Escape and backdrop dismissal depend on the dialog’s busy state and unsaved edits. When creating a pool or changing an agent token produces token check warnings, the dashboard displays categorized status badges and concrete next steps before scaling up.
+The fleet maintenance dialog restores focus when dismissed. Escape and backdrop dismissal depend on the dialog’s busy state and unsaved edits. When creating a pool or changing an agent token produces token check warnings, the dashboard displays categorized status badges and concrete next steps before scaling up.
 
 The dashboard uses the manager's authenticated `GET /v1/session` and `GET /v1/fleet` routes. Use **Settings → Capacity** on a pool to change **Maximum runners right now**. Admins can also set **Maximum runners** for that pool and use fleet capacity settings for **Maximum runners (all pools)** and **Bunny app limit**. Analytics loads the chart renderer on demand. Fleet keeps alerts live and leaves costs, budgets and versions to their own pages. The **Releases** panel shows the latest published version with its notes as plain text, **MagicKites version** with a notice when a newer one is out, and each pool's version with how many runners still run an older one; Admins update a pool to the latest version, set it to any version and **Image ID (digest), Linux AMD64** (such as an unpublished build), or go back to the version it ran before. Controls a role can't use are shown disabled or left out. A signed-out visitor can open `/auth/github/start`. In visible tabs the dashboard streams fleet and activity updates, including action progress, and falls back to refreshing every few seconds when live updates are unavailable. Provider readings are scoped to the pools the session can access.
 
@@ -71,7 +77,7 @@ The [manager server](../manager/server/README.md) builds this page into its imag
 
 ## GitHub pool routing
 
-Installation Admins can configure GitHub or shared pools in **New pool**,
+Installation Admins can configure GitHub or shared pools in **New pool → Advanced**,
 **Pool settings → Routing** or **Settings → GitHub App → Pool routing**.
 **Runner setup** changes the routing backend for an empty pool. Switching back
 from Buildkite restores the previous selection, or the defaults for a new route.

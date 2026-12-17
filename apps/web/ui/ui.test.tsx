@@ -19,6 +19,7 @@ import {
   CardHeader,
   CardTitle,
   Checkbox,
+  ChoiceCard,
   DataTable,
   Dialog,
   DialogContent,
@@ -334,6 +335,23 @@ describe("apps/web/ui shared layer", () => {
     expect(html).toContain("All alerts");
   });
 
+  test("choice cards use native radio groups and collapsed form fields remain mounted on request", () => {
+    const html = renderToStaticMarkup(
+      <TechnicalDetails label="Advanced" keepMounted>
+        <ChoiceCard name="size" value="small" label="Small" defaultChecked />
+        <ChoiceCard name="size" value="large" label="Large" disabled />
+      </TechnicalDetails>,
+    );
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).toMatch(
+      /<div[^>]*hidden=""[^>]*data-slot="technical-details-content"|<div[^>]*data-slot="technical-details-content"[^>]*hidden=""/,
+    );
+    expect(html.match(/type="radio"/g)).toHaveLength(2);
+    expect(html.match(/name="size"/g)).toHaveLength(2);
+    expect(html).toContain('checked=""');
+    expect(html).toContain('disabled=""');
+  });
+
   test("TechnicalDetails stays collapsed by default and renders items when open", () => {
     expect(renderToStaticMarkup(<TechnicalDetails items={[]} />)).toBe("");
 
@@ -371,6 +389,7 @@ describe("apps/web/ui shared layer", () => {
         <FormField
           label="Maximum runners"
           htmlFor="max-runners"
+          help="Limit the number of runners."
           error="Must be at least 1"
         >
           <Input id="max-runners" type="number" aria-invalid="true" />
@@ -406,6 +425,12 @@ describe("apps/web/ui shared layer", () => {
 
     expect(html).toContain('data-slot="form-section"');
     expect(html).toContain("Must be at least 1");
+    expect(html).toMatch(
+      /<button[^>]*type="button"[^>]*aria-label="Maximum runners help"[^>]*><svg/,
+    );
+    expect(html).toContain(
+      'id="max-runners-help">Limit the number of runners.</span>',
+    );
     expect(html).toContain('data-slot="input"');
     expect(html).toContain('data-slot="textarea"');
     expect(html).toContain('data-slot="native-select"');

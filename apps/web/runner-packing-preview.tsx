@@ -154,7 +154,9 @@ export function RunnerPackingPreview({
               (maxRunnersPerPod !== undefined ? String(maxRunnersPerPod) : "")
             }
             aria-invalid={inputError ? true : undefined}
-            aria-describedby={inputError ? errorId : undefined}
+            aria-describedby={
+              inputError ? `${errorId} ${inputId}-help` : `${inputId}-help`
+            }
             onChange={(event) => onMaxRunnersPerPodChange?.(event.target.value)}
             onBlur={(event) => onMaxRunnersPerPodBlur?.(event.target.value)}
           />

@@ -6,7 +6,7 @@ For Docker image builds, use the Docker CLI and Buildx plugin included in the [s
 
 ## Configure a remote builder in MagicKites
 
-Once the pool has no active runners, open **Runner setup → Advanced** and set the BuildKit builder endpoint (`BUILDKIT_HOST`) and credentials. You can also configure the builder under **Create pool → Advanced** or through `POST /v1/pools` and `PUT /v1/pools/:id/configuration`.
+Once the pool has no active runners, open **Runner setup → Advanced** and set the BuildKit builder endpoint (`BUILDKIT_HOST`) and credentials. You can also configure the builder under **Pools → New pool → Advanced** or through `POST /v1/pools` and `PUT /v1/pools/:id/configuration`.
 
 ### Endpoints (`BUILDKIT_HOST` and `DOCKER_HOST`)
 

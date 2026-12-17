@@ -512,20 +512,26 @@ resuming sign-in. Keep the restriction in place if the check failed.
 1. As an installation Admin, open **Fleet capacity** in **Settings**. Enter the
    Bunny application quota from the dashboard and **Fleet maximum runners**. The quota
    includes other apps in the same account, including the manager.
-2. Under **New pool**, choose **Create pool**. Choose a Buildkite cluster and
-   self-hosted queue. The manager fills the queue UUID and key together and
-   suggests a pool ID and runner name pattern from the queue. You can edit both.
-   Choose a Bunny region and registry. If `BK_BUNNY_RELEASE_REGISTRY_ID` was set
-   at deployment, it is suggested for the published runner image. Find a
-   repository and load its tags, or type the repository as `namespace/name` and
-   enter the tag. For public registries, enter a repository prefix before
-   searching. Choose **Resolve Linux AMD64 digest**, then review the full digest
-   before creating the pool. Creating the pool uses that pin even if the
-   registry's tag has since moved.
+2. Open **Pools → New pool**. Choose a region and a runner size. Under
+   **Job routing**, select **Buildkite**, then choose the cluster and
+   self-hosted queue. The manager fills the queue UUID and key together.
+   Check the suggested pool name or enter your own. The runner name template
+   follows the pool name unless you edit it in **Advanced**.
 
-   If a provider cannot supply choices or a digest, enter the queue details,
-   region code, registry ID or a Linux AMD64 manifest digest manually. Verify
-   the architecture yourself when you provide the digest. The deployer's Bunny
+   The dashboard suggests the published runner image registry when
+   `BK_BUNNY_RELEASE_REGISTRY_ID` is set. If prompted, choose a registry,
+   repository and tag. For public registries, type a repository prefix before
+   searching. The dashboard looks up the Linux AMD64 digest automatically.
+   Expand **Advanced** to review the full digest. The pool uses that pin even
+   if the tag later moves.
+
+   If no regions appear, enter the region code in **Name and region**. If
+   no Buildkite clusters appear, enter the cluster ID, queue ID and queue
+   key in **Job routing**. When choices are available, switch to manual entry
+   in **Advanced** using **Enter region code manually** or **Enter queue
+   details manually**. You can also enter a registry ID or Linux AMD64
+   digest in **Advanced**. Verify the architecture yourself when you
+   provide the digest. The deployer's Bunny
    API key, database settings, GitHub credentials and manager keys stay in the
    manager environment.
    [Bunny image requirements](https://bunny.net/docs/magic-containers/image-registries)
@@ -550,23 +556,26 @@ resuming sign-in. Keep the restriction in place if the check failed.
      with warnings, the dashboard groups them with status badges and next steps
      to review before scaling out.
 
-   **Generating a token.** With provider writes on, you can opt in during
-   **Create pool**. The manager confirms the queue binding in Buildkite’s
+   **Generating a token.** When available, **Generate a queue token** is
+   selected in **Advanced**. Clear it to paste an existing token instead.
+   The manager confirms the queue binding in Buildkite’s
    creation response and encrypts the new token with the pool.
    An unconfirmed result can leave a token labeled
    `MagicKites pool <pool ID>` in Buildkite. Check Pools and the cluster's
    **Agent Tokens** before retrying, and revoke any unused token. A refused
    generation can be retried with a manually created queue-scoped token.
 
-   Set **Maximum runners** and choose a runner name pattern distinct from your
-   manually deployed runners. The manager checks the pattern against existing
-   Bunny apps.
+   In **Advanced**, check **Maximum runners** and choose a runner name
+   template distinct from your manually deployed runners. The manager checks
+   the template against existing Bunny apps.
 
-3. Save a scaling policy, either with **Save a scaling policy with the pool**
-   in **Create pool** or afterwards: in **Pools**, open the pool and choose
-   **Settings**. Start with a Fixed target of one runner for the pilot. Automatic scaling
-   requires a saved policy, **Maximum runners**, and **Fleet maximum runners**. Provider
-   writes must be enabled for the manager to launch runners.
+3. Choose **Create pool** and review any token warnings. In the pool’s
+   **Settings → Scaling** page, save a Fixed target of one runner for the
+   pilot. If **Scaling** is read-only or you see **Overview** or **View pools**
+   instead, ask a pool administrator to save the scaling settings.
+   Automatic scaling requires a saved policy, **Maximum runners**,
+   and **Fleet maximum runners**. Provider writes must be enabled for the
+   manager to launch runners.
    [Pool and operation reference](../apps/manager/server/README.md#pools-and-operations)
 4. In Fleet, confirm the first runner registers on the intended Buildkite
    queue. Match its Bunny app, pod, and release tags to the deployed container.

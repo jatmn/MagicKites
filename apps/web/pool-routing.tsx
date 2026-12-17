@@ -26,6 +26,7 @@ export function PoolRouting({
         className="min-w-0"
         id={id}
         name="routingBackend"
+        aria-describedby={value === "buildkite" ? undefined : `${id}-help`}
         value={value}
         disabled={disabled}
         onChange={(event) => onChange(event.target.value as RoutingBackendId)}
