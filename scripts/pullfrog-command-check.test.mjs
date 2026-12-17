@@ -348,8 +348,10 @@ test("fixed admin authorPermission stays coupled to the owner checks", () => {
   assert.ok(payload);
   assert.equal(payload.event.authorPermission, "admin");
   assert.match(helper, /authorPermission: "admin"/);
-  const ownerJob = workflow.split("\n  auto-review:\n", 1)[0];
-  assert.ok(ownerJob, "Expected the comment job");
+  const splitAt = workflow.indexOf("\n  auto-review:\n");
+  assert.notEqual(splitAt, -1, "Expected the automatic review job");
+  const ownerJob = workflow.slice(0, splitAt);
+  assert.match(ownerJob, /\n  pullfrog:\n/, "Expected the comment job");
   // These are the checks that make the fixed value safe. Removing any of them
   // while that value remains is a failure.
   for (const pattern of [
