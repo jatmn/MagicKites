@@ -33,47 +33,87 @@ jobs:
           set -u
           d="$RUNNER_TEMP/membench"
           mkdir -p "$d"
-          echo "cgroup fs: $(stat -fc %T /sys/fs/cgroup 2>/dev/null)"
-          echo "nproc: $(nproc)  user: $(id -un)"
-          free -m || true
-          for f in memory.max memory.high memory.peak memory.current memory.events; do
-            [ -r /sys/fs/cgroup/$f ] && echo "$f: $(tr '\n' ' ' < /sys/fs/cgroup/$f)"
+          echo "MAGICKITES_MEMORY_LIMIT_MIB=${MAGICKITES_MEMORY_LIMIT_MIB:-unset}"
+          echo "cgroup mounts:"; grep cgroup /proc/mounts || true
+          echo "self cgroup:"; cat /proc/self/cgroup || true
+          ls -la /sys/fs/cgroup 2>&1 | head -n 40 || true
+          for f in /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory.current /sys/fs/cgroup/memory.events /sys/fs/cgroup/memory/memory.limit_in_bytes /sys/fs/cgroup/memory/memory.usage_in_bytes; do
+            echo "$f readable=$([ -r "$f" ] && echo yes || echo no) value=$(cat "$f" 2>&1 | tr '\n' ' ')"
           done
-          cat /sys/fs/cgroup/memory.max 2>/dev/null > "$d/limit" || true
+          echo "telemetry candidates:"; ls -la /var/lib/buildkite-agent/tmp 2>&1 | head; find / -xdev \( -name '*.telemetry' -o -name 'telemetry*' -o -name '*limit-job*' \) -not -path '/proc/*' 2>/dev/null | head -n 20
+          ps -o pid,ppid,args -p 1 || true
+          tr '\0' ' ' < /proc/1/cmdline; echo
           date +%s > "$d/start"
-          cat > "$d/mon.sh" <<'EOF'
-          #!/bin/bash
-          d="$1"
-          peak=0
-          last=0
-          cg=/sys/fs/cgroup
-          [ -r $cg/memory.current ] || cg=/sys/fs/cgroup/memory
-          while [ ! -f "$d/stop" ]; do
-            now=$(date +%s)
-            if [ "$cg" = /sys/fs/cgroup ]; then cur=$(cat $cg/memory.current); kp=$(cat $cg/memory.peak 2>/dev/null || echo 0)
-            else cur=$(cat $cg/memory.usage_in_bytes); kp=$(cat $cg/memory.max_usage_in_bytes 2>/dev/null || echo 0); fi
-            anon=$(awk '/^anon /{print $2}' $cg/memory.stat 2>/dev/null)
-            file=$(awk '/^file /{print $2}' $cg/memory.stat 2>/dev/null)
-            inact=$(awk '/^inactive_file /{print $2}' $cg/memory.stat 2>/dev/null)
-            echo "$now $cur $kp $anon $file" >> "$d/samples.log"
-            if [ "$cur" -gt "$peak" ]; then
-              peak=$cur
-              ps -eo pid,ppid,rss,vsz,etimes,comm,args --sort=-rss 2>/dev/null | cut -c1-200 | head -n 12 > "$d/top-at-peak.txt"
-              echo "$now $peak" > "$d/sampled-peak"
-              echo "[mem +$((now-$(cat $d/start)))s] NEW PEAK current=$((cur/1048576))MiB kernel_peak=$((kp/1048576))MiB anon=$((${anon:-0}/1048576))MiB file=$((${file:-0}/1048576))MiB"
-              sed 's/^/[mem top] /' "$d/top-at-peak.txt"
-              last=$now
-            elif [ $((now-last)) -ge 15 ]; then
-              echo "[mem +$((now-$(cat $d/start)))s] current=$((cur/1048576))MiB kernel_peak=$((kp/1048576))MiB anon=$((${anon:-0}/1048576))MiB file=$((${file:-0}/1048576))MiB sampled_peak=$((peak/1048576))MiB"
-              last=$now
-            fi
-            sleep 1
-          done
+          cat > "$d/mon.py" <<'EOF'
+          import os, time, sys
+          d = sys.argv[1]
+          start = int(open(os.path.join(d, "start")).read().strip())
+          page = os.sysconf("SC_PAGE_SIZE")
+          peak = 0
+          peak_rss = 0
+          last = 0
+          samples = open(os.path.join(d, "samples.log"), "a", buffering=1)
+          stop = os.path.join(d, "stop")
+          def read_status(pid):
+              rss = anon = None
+              try:
+                  with open(f"/proc/{pid}/status") as fh:
+                      for line in fh:
+                          if line.startswith("VmRSS:"): rss = int(line.split()[1])
+                          elif line.startswith("RssAnon:"): anon = int(line.split()[1])
+              except Exception:
+                  pass
+              return rss, anon
+          def read_pss(pid):
+              try:
+                  with open(f"/proc/{pid}/smaps_rollup") as fh:
+                      for line in fh:
+                          if line.startswith("Pss:"): return int(line.split()[1])
+              except Exception:
+                  return None
+              return None
+          def snap():
+              procs = []
+              for name in os.listdir("/proc"):
+                  if not name.isdigit(): continue
+                  pid = int(name)
+                  try:
+                      st = open(f"/proc/{pid}/stat").read()
+                      rp = st.rfind(")")
+                      comm = st[st.find("(")+1:rp]
+                      state = st[rp+2:].split()[0]
+                  except Exception:
+                      continue
+                  if state == "Z": continue
+                  rss, anon = read_status(pid)
+                  pss = read_pss(pid)
+                  acct = pss if pss is not None else (anon if anon is not None else (rss or 0))
+                  procs.append((pid, comm, rss or 0, anon or 0, pss, acct))
+              return procs
+          while not os.path.exists(stop):
+              now = int(time.time())
+              procs = snap()
+              acct = sum(p[5] for p in procs) / 1024.0
+              rss = sum(p[2] for p in procs) / 1024.0
+              anon = sum(p[3] for p in procs) / 1024.0
+              samples.write(f"{now-start} {acct:.1f} {rss:.1f} {anon:.1f}\n")
+              top = sorted(procs, key=lambda p: -p[5])[:10]
+              topline = "; ".join(f"{p[1]}({p[0]}) acct={p[5]/1024:.0f} rss={p[2]/1024:.0f} anon={p[3]/1024:.0f}" for p in top)
+              if acct > peak:
+                  peak = acct
+                  peak_rss = rss
+                  with open(os.path.join(d, "top-at-peak.txt"), "w") as fh:
+                      fh.write(f"+{now-start}s accounted_pss={acct:.1f}MiB sum_rss={rss:.1f}MiB sum_anon={anon:.1f}MiB\n" + topline + "\n")
+                  print(f"[mem +{now-start}s] NEW PEAK accounted(PSS)={acct:.1f}MiB sum_rss={rss:.1f}MiB sum_anon={anon:.1f}MiB | {topline}", flush=True)
+                  last = now
+              elif now - last >= 10:
+                  print(f"[mem +{now-start}s] accounted(PSS)={acct:.1f}MiB sum_rss={rss:.1f}MiB peak={peak:.1f}MiB", flush=True)
+                  last = now
+              time.sleep(1)
           EOF
-          chmod +x "$d/mon.sh"
-          nohup bash "$d/mon.sh" "$d" > "$d/mon.out" 2>&1 &
+          nohup python3 -I "$d/mon.py" "$d" > "$d/mon.out" 2>&1 &
           echo $! > "$d/mon.pid"
-          sleep 2
+          sleep 3
           cat "$d/mon.out"
 
       - name: Run Pullfrog
@@ -90,35 +130,20 @@ jobs:
         env:
           PULLFROG_OUTCOME: ${{ steps.pullfrog.outcome }}
         run: |
+          set +e
           d="$RUNNER_TEMP/membench"
           touch "$d/stop"
-          sleep 2
-          end=$(date +%s)
-          start=$(cat "$d/start" 2>/dev/null || echo "$end")
-          cg=/sys/fs/cgroup
-          [ -r $cg/memory.current ] || cg=/sys/fs/cgroup/memory
-          mib() { awk -v b="$1" 'BEGIN{ if (b ~ /^[0-9]+$/) printf "%.1f", b/1048576; else printf "%s", b }'; }
+          sleep 3
           echo "===== MEMORY REPORT ====="
           echo "pullfrog step outcome: $PULLFROG_OUTCOME"
-          echo "monitor runtime: $((end-start))s"
-          echo "cgroup dir: $cg"
-          if [ "$cg" = /sys/fs/cgroup ]; then
-            echo "memory.max: $(cat $cg/memory.max) ($(mib $(cat $cg/memory.max)) MiB)"
-            echo "memory.peak: $(cat $cg/memory.peak 2>/dev/null) ($(mib $(cat $cg/memory.peak 2>/dev/null)) MiB)"
-            echo "memory.current: $(cat $cg/memory.current) ($(mib $(cat $cg/memory.current)) MiB)"
-            echo "memory.events:"; sed 's/^/  /' $cg/memory.events
-            echo "memory.stat (selected):"; grep -E '^(anon|file|shmem|kernel|slab|slab_reclaimable|slab_unreclaimable|sock|file_mapped|active_file|inactive_file|anon_thp) ' $cg/memory.stat | while read k v; do echo "  $k $v ($(mib $v) MiB)"; done
-          else
-            echo "memory.limit_in_bytes: $(cat $cg/memory.limit_in_bytes) ($(mib $(cat $cg/memory.limit_in_bytes)) MiB)"
-            echo "memory.max_usage_in_bytes: $(cat $cg/memory.max_usage_in_bytes) ($(mib $(cat $cg/memory.max_usage_in_bytes)) MiB)"
-            echo "memory.failcnt: $(cat $cg/memory.failcnt)"
-            grep -E '^(total_rss|total_cache|total_inactive_file|total_active_file) ' $cg/memory.stat | while read k v; do echo "  $k $v ($(mib $v) MiB)"; done
-            cat /sys/fs/cgroup/memory/memory.oom_control 2>/dev/null
-          fi
-          echo "sampled peak: $(cat $d/sampled-peak 2>/dev/null) bytes; samples: $(wc -l < $d/samples.log 2>/dev/null)"
-          echo "max sampled anon: $(awk 'BEGIN{m=0} $4>m{m=$4} END{printf "%.1f MiB", m/1048576}' $d/samples.log 2>/dev/null)"
-          echo "max sampled file: $(awk 'BEGIN{m=0} $5>m{m=$5} END{printf "%.1f MiB", m/1048576}' $d/samples.log 2>/dev/null)"
-          echo "top processes at sampled peak:"; cat "$d/top-at-peak.txt" 2>/dev/null
+          echo "MAGICKITES_MEMORY_LIMIT_MIB=${MAGICKITES_MEMORY_LIMIT_MIB:-unset}"
+          echo "samples: $(wc -l < "$d/samples.log" 2>/dev/null)"
+          echo "peak accounted PSS MiB: $(awk 'BEGIN{m=0} $2>m{m=$2} END{printf "%.1f", m}' "$d/samples.log" 2>/dev/null)"
+          echo "peak sum RSS MiB: $(awk 'BEGIN{m=0} $3>m{m=$3} END{printf "%.1f", m}' "$d/samples.log" 2>/dev/null)"
+          echo "peak sum anon RSS MiB: $(awk 'BEGIN{m=0} $4>m{m=$4} END{printf "%.1f", m}' "$d/samples.log" 2>/dev/null)"
+          echo "top processes at peak:"; cat "$d/top-at-peak.txt" 2>/dev/null
           echo "monitor log:"; cat "$d/mon.out" 2>/dev/null
-          echo "dmesg OOM (if readable):"; dmesg 2>/dev/null | grep -i -E 'oom|killed process' | tail -n 5 || true
+          echo "telemetry files:"; find / -xdev -path /proc -prune -o -type f -name '*telemetry*' -print 2>/dev/null | head -n 20 | while read f; do echo "-- $f"; grep -E 'peak_rss|oom_kills|rss_bytes|enforcement' "$f" 2>/dev/null; done
+          for f in /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.events; do [ -r "$f" ] && { echo "$f:"; cat "$f"; }; done
           echo "===== END MEMORY REPORT ====="
+          exit 0
