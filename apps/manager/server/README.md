@@ -350,8 +350,8 @@ The credential owner sends the bearer token, `X-MagicKites-Runner-Id` and
 with the same JSON as Buildkite telemetry. In supervised mode a refused
 credential stops dispatch, including any running job. A renewal with the
 superseded bootstrap starts a one-minute wait for a current proof. Without
-one the manager schedules [guarded replacement](../../../docs/managed-deployment.md#troubleshoot-runner-telemetry)
-once the runner is idle. Expiry still covers a lost renewal response.
+one the manager releases a matched GitHub claim and schedules
+[guarded replacement](../../../docs/managed-deployment.md#troubleshoot-runner-telemetry). Expiry still covers a lost renewal response.
 
 Both routes require HTTPS on the canonical host and share the per-runner
 rate limit across rotations. The manager limits lookups to 30 per minute

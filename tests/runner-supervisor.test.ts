@@ -655,6 +655,27 @@ test("detached job helpers are reaped before workspace cleanup and reuse", async
   ).toEqual([true, true]);
 });
 
+test("a child already reaped after the snapshot requires a fresh scan", () => {
+  const result = Bun.spawnSync([
+    "/usr/bin/python3",
+    "-I",
+    "-c",
+    `
+import io, runpy, subprocess, sys
+from unittest.mock import patch
+reap = runpy.run_path(sys.argv[1])["reap_helpers"]
+gone = subprocess.Popen(["true"])
+gone.wait()
+snapshots = [io.StringIO(str(gone.pid)), io.StringIO("")]
+with patch("builtins.open", side_effect=snapshots) as children:
+    assert reap(None) == "ok"
+    assert children.call_count == 2
+`,
+    join(import.meta.dir, "../runner/supervisor.py"),
+  ]);
+  expect(result.exitCode).toBe(0);
+});
+
 test("missing child process information fails cleanup and prevents reuse", async () => {
   const result = await run([buildkite, github], { noChildList: true });
   expect(result).toMatchObject({

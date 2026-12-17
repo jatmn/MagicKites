@@ -1135,9 +1135,19 @@ export async function runPass(
         () => false,
       ));
     const at = deps.now();
-    const [, , rows] = await deps.store.runBatch([
+    const [, , , rows] = await deps.store.runBatch([
       leaseGuard(lease),
       expireOrders,
+      // GitHub pickup can outlast the restart grace period. Release the
+      // silent supervisor's matched claim so it can drain. Keep counting the
+      // job until GitHub finishes it or the app is confirmed gone.
+      {
+        sql: `UPDATE runner_claims SET finished_at = {{now}}, released = 1
+              WHERE finished_at IS NULL AND actual_github_id IS NOT NULL
+                AND EXISTS (SELECT 1 FROM runner_credentials c
+                  WHERE c.runner_id = runner_claims.runner_id AND c.revoked_at IS NULL
+                    AND c.restart_at <= {{now}} - 60000)`,
+      },
       {
         sql: `SELECT pool_id, count(*) AS jobs FROM (
               SELECT pool_id FROM dispatch_queue WHERE state IN ('waiting','claimed','running')

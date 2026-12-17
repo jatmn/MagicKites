@@ -122,6 +122,21 @@ for target in "${targets[@]}"; do
             exit 1
         fi
 
+        # Exercise the pinned launcher's manual trap with a helper paused like a CPU-limited job.
+        "${run[@]}" -i --entrypoint /bin/bash "$image" -eu <<'SMOKE'
+cd "$(mktemp -d)"
+cp /opt/actions-runner/run.sh .
+cat >run-helper.sh.template <<'HELPER'
+#!/bin/bash
+(sleep 0.2; kill -CONT "$$") &
+kill -STOP "$$"
+touch resumed
+HELPER
+chmod +x run-helper.sh.template
+RUNNER_MANUALLY_TRAP_SIG=1 timeout 10 ./run.sh
+test -f resumed
+SMOKE
+
         # Confirm Buildkite mode remains intact when explicitly selected.
         agent_ver=$("${run[@]}" --env RUNNER_MODE=buildkite "$image" --version)
         printf 'entrypoint --version (buildkite): %s\n' "$agent_ver"
