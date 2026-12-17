@@ -57,6 +57,17 @@ clean_directory_contents() {
     _rc=0
     for _entry in "$_dir"/* "$_dir"/.[!.]* "$_dir"/..?*; do
         [ -e "$_entry" ] || [ -L "$_entry" ] || continue
+        # Buildkite still reads and writes its wrapper files after pre-exit
+        # returns. Bootstrap wipes the entire job temp root on the next job.
+        if [ "$mode" = --post-job ] && [ -d "$_entry" ] && [ ! -L "$_entry" ]; then
+            if [ "$_dir" = "$job_tmp_dir" ] && [ "$_entry" = "${TMPDIR-}" ]; then
+                (clean_directory_contents "$_entry" keep-wrappers) || _rc=1
+                continue
+            fi
+            if [ "${2-}" = keep-wrappers ]; then
+                case ${_entry##*/} in buildkite-agent-hook-wrapper*) continue ;; esac
+            fi
+        fi
         remove_path "$_entry" || _rc=1
     done
     return "$_rc"

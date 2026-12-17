@@ -109,6 +109,36 @@ test("post-job cleanup wipes build checkout (including read-only files), job tmp
   expect(stateText).toContain("disk_guard=ok");
 });
 
+test("post-job cleanup lets Buildkite finish its pre-exit wrapper while removing other job files", () => {
+  const box = createSandbox();
+  const active = mkdtempSync(join(box.jobTmp, "tmp."));
+  const wrapper = join(active, "buildkite-agent-hook-wrapper123");
+  const stale = join(box.jobTmp, "tmp.previous");
+  mkdirSync(wrapper);
+  mkdirSync(join(stale, "buildkite-agent-hook-wrapper456"), {
+    recursive: true,
+  });
+  writeFileSync(join(wrapper, "hook-before-env"), "before");
+  writeFileSync(join(active, ".scratch"), "job data");
+  writeFileSync(join(box.jobTmp, "scratch.tmp"), "job data");
+
+  const result = runCleanup(["--post-job"], {
+    HOME: box.home,
+    TMPDIR: active,
+    BK_BUNNY_TELEMETRY_STATE: box.state,
+    BK_BUNNY_BUILDS_DIR: box.builds,
+    BK_BUNNY_TMP_DIR: box.tmp,
+    BK_BUNNY_JOB_TMP_DIR: box.jobTmp,
+    BK_BUNNY_SYSTEM_TMP_DIR: box.sysTmp,
+  });
+  expect(result.exitCode).toBe(0);
+  writeFileSync(join(wrapper, "hook-after-env"), "after");
+  expect(readFileSync(join(wrapper, "hook-before-env"), "utf8")).toBe("before");
+  expect(existsSync(join(active, ".scratch"))).toBe(false);
+  expect(existsSync(join(box.jobTmp, "scratch.tmp"))).toBe(false);
+  expect(existsSync(stale)).toBe(false);
+});
+
 test("pre-job ephemeral usage guard cleans recoverable leftovers and refuses jobs when usage stays at or above 90%", () => {
   const box = createSandbox();
   // Seed 200 KiB in builds and set a 200 KiB limit -> >=90%, so emergency cleanup clears it!
