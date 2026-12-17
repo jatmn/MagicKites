@@ -242,14 +242,16 @@ test("enforces CPU budget via SIGSTOP/SIGCONT throttling and pins CPU affinity",
   const dir = tempDir("limit-job-cpu-");
   const telemetryFile = join(dir, "supervisor.state");
 
-  // Run a busy CPU loop for 1.4 wall seconds under a 300m (0.3 core) limit.
+  // Run a busy CPU loop for 2.5 wall seconds under a 50m (0.05 core) limit. The supervisor pins the
+  // job to one CPU that other work may share, so the burner can get only a slice of a core. A low limit
+  // keeps throttling certain as long as the burner gets more than ~0.14 of a core.
   const burner = `
 import os, time
 aff = sorted(os.sched_getaffinity(0))
 start_wall = time.monotonic()
 start_cpu = time.process_time()
 x = 0
-while time.monotonic() - start_wall < 1.4:
+while time.monotonic() - start_wall < 2.5:
     x += 1
 elapsed_wall = time.monotonic() - start_wall
 elapsed_cpu = time.process_time() - start_cpu
@@ -264,7 +266,7 @@ print(f"cpu={elapsed_cpu:.3f}")
       "-I",
       limitJob,
       "--cpu-millis",
-      "300",
+      "50",
       "--telemetry-file",
       telemetryFile,
       "--",
@@ -279,8 +281,8 @@ print(f"cpu={elapsed_cpu:.3f}")
   expect(result.exitCode).toBe(0);
   const out = parseKv(result.stdout.toString());
   expect(Number(out.affinity_count)).toBe(1);
-  // With 0.3 rate + 0.2 burst over 1.4s wall time, CPU time should stay well below 1.0s (expected ~0.62s).
-  expect(Number(out.cpu)).toBeLessThan(1.0);
+  // With 0.05 rate + 0.2 burst over 2.5s wall time, CPU time should stay well below 0.6s (expected ~0.33s).
+  expect(Number(out.cpu)).toBeLessThan(0.6);
   expect(Number(out.cpu)).toBeGreaterThan(0.15);
 
   const kv = parseKv(readFileSync(telemetryFile, "utf8"));
@@ -309,7 +311,7 @@ print(f"cpu={elapsed_cpu:.3f}")
   );
   expect(affCheck.exitCode).toBe(0);
   expect(Number(affCheck.stdout.toString().trim())).toBe(Math.min(2, hostCpus));
-});
+}, 15_000);
 
 test("sets unset toolchain size hints, respects pipeline overrides, and keeps RLIMIT_AS off", () => {
   const probe = `
