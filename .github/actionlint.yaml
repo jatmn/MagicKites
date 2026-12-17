@@ -1,4 +1,5 @@
-# GitHub-hosted runner labels not yet in actionlint's built-in table.
+# Runner labels outside actionlint's built-in table.
 self-hosted-runner:
   labels:
     - ubuntu-26.04
+    - magickites

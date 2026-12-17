@@ -348,15 +348,20 @@ test("fixed admin authorPermission stays coupled to the owner checks", () => {
   assert.ok(payload);
   assert.equal(payload.event.authorPermission, "admin");
   assert.match(helper, /authorPermission: "admin"/);
+  const splitAt = workflow.indexOf("\n  auto-review:\n");
+  assert.notEqual(splitAt, -1, "Expected the automatic review job");
+  const ownerJob = workflow.slice(0, splitAt);
+  assert.match(ownerJob, /\n  pullfrog:\n/, "Expected the comment job");
   // These are the checks that make the fixed value safe. Removing any of them
   // while that value remains is a failure.
   for (const pattern of [
+    /github\.repository == 'jatmn\/MagicKites'/,
     /github\.actor == 'jatmn'/,
     /github\.event\.comment\.user\.id == 12479882/,
     /github\.triggering_actor == 'jatmn'/,
     /github\.run_attempt == 1/,
   ]) {
-    assert.match(workflow, pattern);
+    assert.match(ownerJob, pattern);
   }
   for (const pattern of [
     /actor !== "jatmn"/,
