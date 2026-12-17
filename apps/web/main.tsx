@@ -1589,7 +1589,7 @@ export function startDashboard(options?: StartDashboardOptions) {
       introMounted = false;
     }
     if (settingsPage && session) {
-      const generation = priceGeneration;
+      const generation = fleetAccessGeneration;
       const pageTitle =
         settingsPages.find(({ id }) => id === settingsPage)?.label ??
         "Settings";
@@ -1605,7 +1605,7 @@ export function startDashboard(options?: StartDashboardOptions) {
         (settingsPage === "maintenance" && canMaintain && !!data);
       settingsRoot.render(
         <SettingsContent
-          key={settingsPage === "bunny" ? generation : fleetAccessGeneration}
+          key={settingsPage === "bunny" ? priceGeneration : generation}
           session={session}
           page={settingsPage}
           data={data}
@@ -1617,8 +1617,9 @@ export function startDashboard(options?: StartDashboardOptions) {
           jobsError={jobsError}
           selected={route.section === "settings" ? route.limitPool : undefined}
           onPricesSaved={() => {
+            // Renewing a sign-in resets drafts, but unchanged grants still permit a fresh read.
             if (
-              generation === priceGeneration &&
+              generation === fleetAccessGeneration &&
               hasUsageAccess(currentSession)
             )
               usageView?.invalidatePrices();

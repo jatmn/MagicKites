@@ -2776,10 +2776,15 @@ test("Settings links each page and isolates a mixed viewer’s limits from insta
   expect(paths).not.toContain("/v1/setup/pool-options");
 });
 
-test("Bunny price edits stay local to a sign-in even for the same account", async () => {
+test("Bunny sign-in renewal resets price edits but keeps Costs fresh for the same account", async () => {
   const harness = createDashboardHarness("#/settings/bunny");
   let csrfToken = "initial-sign-in";
+  let historyReads = 0;
   harness.setFetch((url) => {
+    if (url === "/v1/usage?history=1") {
+      historyReads++;
+      return Response.json({ months: [], series: [] });
+    }
     if (url === "/v1/session")
       return Response.json({ ...adminSession, csrfToken });
     if (url === "/v1/fleet") return Response.json(healthyFleet);
@@ -2799,6 +2804,9 @@ test("Bunny price edits stay local to a sign-in even for the same account", asyn
     !harness.elements.get("refresh")?.attributes.has("aria-busy");
   await waitFor(() => !!settings() && idle());
   const initialKey = settings()?.key;
+  const saved = settings()?.props.onPricesSaved;
+  if (typeof saved !== "function")
+    throw new Error("Missing price completion callback");
   expect(initialKey).not.toContain(csrfToken);
   csrfToken = "replacement-sign-in";
   for (const listener of harness.elements
@@ -2808,6 +2816,14 @@ test("Bunny price edits stay local to a sign-in even for the same account", asyn
   await waitFor(idle);
   expect(settings()?.key).not.toBe(initialKey);
   expect(settings()?.key).not.toContain(csrfToken);
+  harness.navigate("#/usage/history");
+  const historyReady = () =>
+    harness.html("usage").includes("No usage recorded");
+  await waitFor(historyReady);
+  expect(historyReads).toBe(1);
+  saved();
+  await waitFor(historyReady);
+  expect(historyReads).toBe(2);
 });
 
 test("Failed Buildkite setup retries keep the current queue diagnosis", async () => {
