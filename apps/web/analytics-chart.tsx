@@ -443,7 +443,14 @@ export function buildAnalyticsChartOptions({
                 : {}),
             };
           }
-          if (nonNullCount <= 2 && id !== overlay) {
+          // Sparklines hide symbols, so isolated samples have no visible line.
+          const isolatedSpark =
+            isSpark &&
+            !points.some(
+              ({ value }, index) =>
+                value !== null && points[index - 1]?.value != null,
+            );
+          if ((nonNullCount <= 2 || isolatedSpark) && id !== overlay) {
             return {
               ...item,
               type: "scatter" as const,

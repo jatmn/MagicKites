@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { defaultPodResourceCeiling } from "../../packages/control/store/runner-resources.ts";
 import type { ContainerRow, Pool } from "./fleet-model.ts";
-import { RunnerDetail } from "./runner-detail.tsx";
+import { RunnerDiagnostics } from "./runner-detail.tsx";
 
 function makeRow(
   reported: ContainerRow["pod"]["reported"],
@@ -90,9 +90,8 @@ test("distinguishes Job memory in use from Runner memory in use and reports plai
   };
 
   const supervisorHtml = renderToStaticMarkup(
-    <RunnerDetail
+    <RunnerDiagnostics
       row={makeRow({ ...baseReported, limitEnforcement: "supervisor" })}
-      viewLogs={false}
     />,
   );
   expect(supervisorHtml).toContain("<dt>Job memory in use</dt><dd>64 MB</dd>");
@@ -110,7 +109,7 @@ test("distinguishes Job memory in use from Runner memory in use and reports plai
         ? baseReported
         : { ...baseReported, limitEnforcement: mode };
     const html = renderToStaticMarkup(
-      <RunnerDetail row={makeRow(reported)} viewLogs={false} />,
+      <RunnerDiagnostics row={makeRow(reported)} />,
     );
     expect(html).toContain("<dt>Runner memory in use</dt><dd>64 MB</dd>");
     expect(html).toContain("<dt>Memory pressure (10 s)</dt><dd>12%</dd>");
@@ -122,19 +121,17 @@ test("distinguishes Job memory in use from Runner memory in use and reports plai
       expect(html).toContain('class="badge attention"');
       expect(html).not.toContain(">Enforced<");
     } else {
-      expect(html).toContain(">Not checked<");
+      expect(html).toContain(">Awaiting limit report<");
       expect(html).not.toContain(">Enforced<");
     }
     expect(html.toLowerCase()).not.toContain("ceiling");
   }
 });
 
-test("shows Not checked (never Enforced) when limits are configured but runner telemetry has not arrived yet", () => {
-  const html = renderToStaticMarkup(
-    <RunnerDetail row={makeRow(null)} viewLogs={false} />,
-  );
+test("shows Awaiting limit report (never Enforced) when limits are configured but runner telemetry has not arrived yet", () => {
+  const html = renderToStaticMarkup(<RunnerDiagnostics row={makeRow(null)} />);
   expect(html).toContain("<dt>Limit enforcement</dt>");
-  expect(html).toContain(">Not checked<");
+  expect(html).toContain(">Awaiting limit report<");
   expect(html).not.toContain(">Enforced<");
   expect(html).not.toContain("Not enforced");
 });

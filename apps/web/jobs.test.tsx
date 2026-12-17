@@ -815,7 +815,7 @@ test("pool detail matches live Jobs, Fleet counts and filters, including paused 
         pools={[unavailable]}
         rows={staleRows}
         completeCoverage={false}
-        open={() => {}}
+
         onChange={() => {}}
         state={{
           ...initialRunnerTableState,
@@ -1158,13 +1158,12 @@ test("Fleet and pools distinguish supervisor check-in, active work, drain and an
       rows={containerRows(pools)}
       pools={pools}
       completeCoverage
-      open={() => {}}
       state={initialRunnerTableState}
       onChange={() => {}}
     />,
   );
+  expect(html).toContain('title="GitHub"');
   for (const state of [
-    "GitHub",
     "Checked in",
     "Reserved",
     "Running job",

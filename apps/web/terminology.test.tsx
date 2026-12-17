@@ -14,7 +14,7 @@ import { FleetCeilingMeter } from "./fleet-capacity.tsx";
 import type { ContainerRow, Pool } from "./fleet-model.ts";
 import { PoolsPanel } from "./fleet-view.tsx";
 import { queries } from "./queries.ts";
-import { RunnerDetail } from "./runner-detail.tsx";
+import { RunnerDiagnostics } from "./runner-detail.tsx";
 import { ResourceLimitFields } from "./runner-resource-fields.tsx";
 import { RunnerSizing } from "./savings.tsx";
 import { describeScalingClamps } from "./settings-model.ts";
@@ -172,9 +172,7 @@ test("operator-facing UI components and messages use maximum wording instead of 
     container: pool.runners![0]!.pods[0]!.containers[0]!,
     agent: null,
   };
-  const detailHtml = renderToStaticMarkup(
-    <RunnerDetail row={row} viewLogs={false} />,
-  );
+  const detailHtml = renderToStaticMarkup(<RunnerDiagnostics row={row} />);
   expect(visibleText(detailHtml).toLowerCase()).not.toContain("ceiling");
   expect(detailHtml).toContain("CPU used / limit");
   expect(detailHtml).toContain("Memory used / limit");
@@ -204,7 +202,7 @@ test("operator-facing UI components and messages use maximum wording instead of 
       },
     };
     const reportedHtml = renderToStaticMarkup(
-      <RunnerDetail row={reportedRow} viewLogs={false} />,
+      <RunnerDiagnostics row={reportedRow} />,
     );
     expect(visibleText(reportedHtml).toLowerCase()).not.toContain("ceiling");
     expect(reportedHtml).toContain(expectedLabel);

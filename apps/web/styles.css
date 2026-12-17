@@ -388,38 +388,10 @@ h3 {
 .dashboard-overview:has(> :not([hidden])) {
   margin-block-end: var(--gap);
 }
-.totals {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--gap);
-}
-.total,
 .panel {
   min-width: 0;
   background: var(--paper);
   border-radius: var(--radius);
-}
-.total {
-  padding: var(--panel-space);
-}
-.total h2 {
-  color: var(--muted);
-  font-size: 0.82rem;
-  font-weight: 650;
-}
-.total-value {
-  margin-block: 0.3rem 0.55rem;
-  font-weight: 700;
-  font-size: clamp(1.16rem, 2.1vw, 1.85rem);
-  line-height: 1.15;
-  letter-spacing: -0.045em;
-}
-.total dd,
-.total-value {
-  overflow-wrap: anywhere;
-}
-.total .metric-track {
-  margin-block: 0.1rem 0.55rem;
 }
 .metric-track {
   display: block;
@@ -463,12 +435,6 @@ meter.metric-track[data-metric="ram"] {
     )
     center / 100% 2px no-repeat;
 }
-.runner-metric .metric-track {
-  margin-top: 0.35rem;
-}
-.runner-metric {
-  min-width: 6rem;
-}
 .pool-metric .metric-track {
   margin-top: 0.45rem;
 }
@@ -477,32 +443,10 @@ meter.metric-track[data-metric="ram"] {
   color: var(--muted);
   font-weight: 500;
 }
-.total dd,
 td,
 .pool-details dd,
 .dialog-data dd {
   font-variant-numeric: tabular-nums;
-}
-.total dl {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.15rem 1rem;
-}
-.total dl > div {
-  display: flex;
-  gap: 0.35rem;
-  justify-content: space-between;
-}
-.total dt,
-.total dd {
-  font-size: 0.8rem;
-}
-.total dt {
-  color: var(--muted);
-}
-.total dd {
-  text-align: right;
-  font-weight: 550;
 }
 .section-heading {
   display: flex;
@@ -859,9 +803,6 @@ td:last-child {
 .empty button {
   margin-top: 0.55rem;
 }
-.runner-table > .empty {
-  padding-top: 0;
-}
 
 dialog {
   color: inherit;
@@ -891,9 +832,6 @@ dialog::backdrop {
 .dialog-head h2 {
   overflow-wrap: anywhere;
 }
-#detail-content {
-  padding: 1rem 1.1rem;
-}
 .dialog-section + .dialog-section {
   margin-top: 1.05rem;
   padding-top: 0.95rem;
@@ -917,9 +855,6 @@ dialog::backdrop {
 }
 
 @media (max-width: 60rem) {
-  .totals {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
   .filters {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -940,14 +875,6 @@ dialog::backdrop {
   }
   .pools {
     padding-inline: 0.75rem;
-  }
-  .total dt,
-  .total dd,
-  .total h2 {
-    font-size: 0.74rem;
-  }
-  .totals {
-    gap: 0.55rem;
   }
 }
 
@@ -1770,13 +1697,6 @@ td.numeric {
 .activity-table time {
   color: var(--muted);
   margin-right: 0.3rem;
-}
-pre.logs {
-  max-height: 24rem;
-  overflow: auto;
-  font-size: 0.78rem;
-  white-space: pre-wrap;
-  word-break: break-word;
 }
 
 .analytics-dashboard {
@@ -2726,7 +2646,6 @@ pre.logs {
   font-size: 0.8rem;
   margin-bottom: 0.5rem;
 }
-.state-badges,
 .activity-badges {
   display: flex;
   flex-wrap: wrap;
@@ -2752,53 +2671,6 @@ a.meta-pill:hover {
 .meta-duration {
   font-variant-numeric: tabular-nums;
   color: var(--muted);
-}
-
-/* Runner Log Explorer Controls */
-.log-controls {
-  display: grid;
-  grid-template-columns:
-    minmax(10rem, 1.5fr) repeat(2, minmax(6.5rem, auto))
-    auto;
-  gap: 0.55rem 0.7rem;
-  align-items: end;
-  margin-top: 0.55rem;
-}
-.log-controls label:not(.field-check) {
-  display: grid;
-  gap: 0.22rem;
-  color: var(--muted);
-  font-size: 0.76rem;
-  font-weight: 650;
-}
-.log-controls input[type="search"],
-.log-controls select {
-  border: 1px solid var(--field-border);
-  border-radius: 0.4rem;
-  padding: 0.36rem 0.5rem;
-  min-height: 2.1rem;
-  min-width: 0;
-  width: 100%;
-  background: var(--input-bg);
-  color: var(--ink);
-  font-size: 0.82rem;
-}
-.log-tail-toggle {
-  min-height: 2.1rem;
-  align-items: center;
-  white-space: nowrap;
-}
-.log-actions {
-  grid-column: 1 / -1;
-  margin-top: 0.15rem;
-}
-@media (max-width: 40rem) {
-  .log-controls {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .log-search {
-    grid-column: 1 / -1;
-  }
 }
 
 /* Keyboard Shortcuts Cheat-Sheet Dialog */
@@ -2983,10 +2855,6 @@ a.meta-pill:hover {
   border: 1px solid var(--border);
   border-radius: 0.55rem;
   box-shadow: 0 0.5rem 1.5rem var(--dialog-shadow);
-}
-.worker-name {
-  display: block;
-  font-weight: 600;
 }
 .overflow-menu-item {
   display: flex;
@@ -3315,49 +3183,13 @@ td .build-phases {
   align-items: center;
   gap: 0.35rem;
 }
-.runner-current-job {
-  display: grid;
-  gap: 0.3rem;
-  padding: 0.7rem 0.85rem;
-  margin-bottom: 0.75rem;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 0.55rem;
-}
-.runner-current-job-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-}
-.runner-current-job-body {
-  font-size: 0.88rem;
-}
-.transfer-empty p,
-.runner-current-job-idle {
+.transfer-empty p {
   margin: 0;
   font-size: 0.85rem;
 }
 
-/* Runner sizes, fleet period picker & usage drill-down */
-.total-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-}
-.fleet-period-picker {
-  padding: 0;
-  gap: var(--space-1);
-}
-.fleet-period-picker .filter-pill {
-  padding: var(--space-1) var(--space-2);
-  font-size: var(--text-xs);
-}
 .analytics-header-controls,
 .analytics-filter-chips,
-.total-value,
 .pool-directory-title {
   display: flex;
   flex-wrap: wrap;
@@ -3369,11 +3201,6 @@ td .build-phases {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1);
-}
-.runner-size {
-  white-space: nowrap;
-  font-size: var(--text-sm);
-  color: var(--ink);
 }
 .usage-group-bar {
   display: flex;

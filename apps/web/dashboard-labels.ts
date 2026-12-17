@@ -144,10 +144,10 @@ export const runnerActionLabels = {
   "replace-runner": "Replace runner",
   "retire-runner": "Shut down runner",
   requiresChecks:
-    "Replacing or shutting down a runner needs the Bunny and Buildkite checks to pass first.",
+    "Bunny and Buildkite checks must pass before replacement or shutdown.",
   requiresConnected: "The runner must be connected to Buildkite.",
   requiresVersionTag:
-    "Shutting down a runner needs it to be connected to Buildkite with a version tag.",
+    "Shutdown requires a Buildkite connection and a version tag.",
   requestReceived: "Request received. Waiting for the result…",
   rateLimited: "Too many requests. Wait a moment and try again.",
   refused: "MagicKites didn't allow this action.",

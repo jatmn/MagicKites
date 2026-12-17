@@ -158,6 +158,10 @@ export function DashboardShell({ theme }: { theme: Theme }) {
         </section>
 
         <DashboardPageSlots />
+        <div id="details" hidden className="grid min-w-0 gap-4">
+          <div id="detail-content" />
+          <section id="runner-actions" hidden />
+        </div>
       </main>
 
       <dialog id="settings" className="settings-dialog"></dialog>
@@ -166,28 +170,6 @@ export function DashboardShell({ theme }: { theme: Theme }) {
         className="settings-dialog"
       ></dialog>
       <dialog id="pool-create" className="settings-dialog"></dialog>
-
-      <dialog id="details" aria-labelledby="detail-heading">
-        <div className="dialog-head">
-          <h2 id="detail-heading">Runner details</h2>
-          <form method="dialog">
-            <IconButton
-              type="submit"
-              icon="close"
-              label="Close"
-              tooltip="Close"
-              size="card"
-              autoFocus
-            />
-          </form>
-        </div>
-        <div id="detail-content"></div>
-        <section
-          id="runner-actions"
-          className="dialog-section"
-          hidden
-        ></section>
-      </dialog>
 
       <dialog
         id="shortcuts-dialog"

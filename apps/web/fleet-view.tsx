@@ -16,11 +16,31 @@ import {
 } from "react";
 import { describePolicyIssues } from "../../packages/control/activity/policy.ts";
 import { describeInventoryFailure } from "./activity-model.ts";
-import { commandStripLabels, fleetSummaryLabels } from "./analytics-labels.ts";
+import { useQuery } from "@tanstack/react-query";
+import type { AnalyticsDashboardResponse } from "../../packages/metrics/analytics.ts";
+import { hasMeasurements } from "./analytics-model.ts";
+import { fetchJson, queries } from "./queries.ts";
+import {
+  ActionButton,
+  Button,
+  EmptyState,
+  Input,
+  NativeSelect,
+  PageHeader,
+  StatusBadge,
+  StatCard,
+  StatCardGrid,
+  Table,
+  TableHeader,
+  TableBody,
+  TableHead,
+  TableRow,
+  TableCell,
+} from "./ui/index.ts";
+import { fleetSummaryLabels } from "./analytics-labels.ts";
 import { fleetLabels, shellLabels } from "./dashboard-labels.ts";
 import {
   bytes,
-  containerStatusLabel,
   cores,
   count,
   describeProviderAuthIssue,
@@ -36,15 +56,12 @@ import {
   poolStateLabels,
   type PoolState,
   resolveRowLifecycle,
-  rowHealthBadges,
   rowNeedsAttention,
   runnerConfiguredLimits,
-  runnerLimitEnforcement,
   runnerSizeLabel,
   runnerVersion,
   runnersToCsv,
   runnersToJson,
-  safeJobUrl,
   sameRunnerRow,
   selectRows,
   type ContainerRow,
@@ -163,20 +180,21 @@ export function FleetPeriodPicker({
 }) {
   return (
     <div
-      className="quick-filters fleet-period-picker"
+      className="flex flex-wrap gap-1"
       role="group"
       aria-label="Job count period"
     >
       {fleetPeriods.map((option) => (
-        <button
+        <Button
+          size="sm"
+          variant={period === option ? "default" : "outline"}
           key={option}
           type="button"
-          className="filter-pill"
           aria-pressed={period === option}
           onClick={() => onChange(option)}
         >
           {formatPeriodLabel(option)}
-        </button>
+        </Button>
       ))}
     </div>
   );
@@ -280,55 +298,6 @@ export function MetricTrack({
   );
 }
 
-function TotalCard({
-  title,
-  help,
-  value,
-  valueTitle,
-  badge,
-  details,
-  chart,
-  headerExtra,
-}: {
-  title: string;
-  help?: string | undefined;
-  value: string;
-  valueTitle?: string | undefined;
-  badge?: ReactNode;
-  details: Record<string, string>;
-  chart?: ReactNode;
-  headerExtra?: ReactNode;
-}) {
-  return (
-    <article className="total">
-      <div className="total-head">
-        <h2>
-          {title}
-          {help && (
-            <>
-              {" "}
-              <InfoTip text={help} />
-            </>
-          )}
-        </h2>
-        {headerExtra}
-      </div>
-      <p className="total-value" title={valueTitle}>
-        <span>{value}</span>
-        {badge}
-      </p>
-      {chart}
-      <dl>
-        {Object.entries(details).map(([label, val]) => (
-          <Stat key={label} label={label}>
-            {val}
-          </Stat>
-        ))}
-      </dl>
-    </article>
-  );
-}
-
 export function FleetTotals({
   values,
   period = "24h",
@@ -338,196 +307,170 @@ export function FleetTotals({
   period?: FleetPeriod;
   onPeriodChange?: (period: FleetPeriod) => void;
 }) {
-  const agentCount = (value: number | null | undefined) =>
-    value == null ? "Buildkite status unavailable" : count(value);
-  const runnerCount = (value: number | null | undefined) =>
-    value == null ? "No pools reporting" : count(value);
-  const unreporting =
-    values.unreportingPools ??
-    Math.max(0, values.totalPools - values.observedPools);
-  const zeroReporting = values.totalPools > 0 && values.observedPools === 0;
-  const unreportingLabel =
-    unreporting > 0
-      ? `${unreporting} ${unreporting === 1 ? "pool" : "pools"} not reporting`
-      : null;
-  const jobsNow = values.jobsRunningNow ?? values.busyAgents;
-  const configuredCpu = values.configuredCpuCores ?? null;
-  const configuredRam = values.configuredRamBytes ?? null;
-  const cpuUsedForLimit =
-    configuredCpu !== null
-      ? (values.configuredUsedCpuCores ?? values.cpuCores)
-      : values.cpuCores;
-  const ramUsedForLimit =
-    configuredRam !== null
-      ? (values.configuredUsedRamBytes ?? values.ramBytes)
-      : values.ramBytes;
-  const cpuRatio =
-    cpuUsedForLimit !== null && configuredCpu !== null && configuredCpu > 0
-      ? cpuUsedForLimit / configuredCpu
-      : null;
-  const ramRatio =
-    ramUsedForLimit !== null && configuredRam !== null && configuredRam > 0
-      ? ramUsedForLimit / configuredRam
-      : null;
-  const cpuSummary =
-    cpuUsedForLimit === null
-      ? "Waiting for CPU data"
-      : formatUsage(cpuUsedForLimit, configuredCpu, cores);
-  const ramSummary =
-    ramUsedForLimit === null
-      ? "Waiting for memory data"
-      : formatUsage(ramUsedForLimit, configuredRam, bytes);
-  const formatLimitCoverage = (
-    configuredCount?: number,
-    unconfiguredCount?: number,
-  ): string | null => {
-    if (!configuredCount || !unconfiguredCount || unconfiguredCount <= 0)
-      return null;
-    const total = configuredCount + unconfiguredCount;
-    return `over ${count(configuredCount)} of ${count(total)} runners (${count(unconfiguredCount)} without limit)`;
-  };
-  const cpuCoverage = formatLimitCoverage(
-    values.configuredCpuRunners,
-    values.unconfiguredCpuRunners,
+  const path = `/v1/analytics?range=${period}&metrics=running,jobs,cpuCores,ramBytes&group=fleet`;
+  const { data, isError } = useQuery(
+    {
+      queryKey: ["manager-history", path],
+      queryFn: ({ signal }) =>
+        fetchJson<AnalyticsDashboardResponse>(path, signal),
+      staleTime: 30000,
+      refetchInterval: 60000,
+    },
+    queries,
   );
-  const ramCoverage = formatLimitCoverage(
-    values.configuredRamRunners,
-    values.unconfiguredRamRunners,
+  const chart = useQuery(
+    {
+      queryKey: ["manager-history", "fleet-chart"],
+      queryFn: () => import("./analytics-chart.tsx"),
+      enabled: !!data,
+      staleTime: Infinity,
+    },
+    queries,
   );
-
-  return (
-    <>
-      <TotalCard
-        title={fleetSummaryLabels.activeRunners}
-        help={fleetLabels.runnersSeenTooltip}
-        value={runnerCount(values.activeRunners)}
-        valueTitle={
-          zeroReporting ? commandStripLabels.noPoolsReportingTooltip : undefined
-        }
-        badge={
-          unreportingLabel ? (
-            <Badge label={unreportingLabel} tone="attention" />
-          ) : undefined
-        }
-        details={{
-          [fleetSummaryLabels.targetRunners]:
-            values.desiredRunners === null
-              ? "No current scaling target"
-              : count(values.desiredRunners),
-          [fleetSummaryLabels.busy]: agentCount(values.busyAgents),
-          [fleetSummaryLabels.idle]: agentCount(values.idleAgents),
-          [fleetSummaryLabels.starting]: runnerCount(values.startingRunners),
-          [fleetSummaryLabels.shuttingDown]: runnerCount(
-            values.drainingRunners,
-          ),
-          ...(values.pausedAgents !== null && values.pausedAgents !== 0
-            ? { [fleetSummaryLabels.paused]: agentCount(values.pausedAgents) }
-            : {}),
-          ...(values.unregisteredPods !== null && values.unregisteredPods !== 0
-            ? {
-                [fleetSummaryLabels.waitingForBuildkite]: runnerCount(
-                  values.unregisteredPods,
-                ),
-              }
-            : {}),
-        }}
+  const FleetChart = chart.data?.AnalyticsChart;
+  function trend(
+    metric: "running" | "jobs" | "cpuCores" | "ramBytes",
+    label: string,
+    unit: string,
+  ) {
+    const series = data?.reports[metric];
+    return FleetChart && series && hasMeasurements(series) ? (
+      <FleetChart
+        data={series}
+        label={label}
+        unit={unit}
+        stacked={false}
+        variant="spark"
       />
-      <TotalCard
-        title={`${fleetSummaryLabels.jobsRun} (${formatPeriodLabel(period)})`}
-        help="Completed Buildkite jobs across your pools in this period."
-        headerExtra={
-          onPeriodChange ? (
-            <FleetPeriodPicker period={period} onChange={onPeriodChange} />
-          ) : undefined
+    ) : null;
+  }
+  function breakdown(entries: Record<string, number | null | undefined>) {
+    return Object.entries(entries)
+      .flatMap(([label, n]) => (n ? [count(n) + " " + label] : []))
+      .join(", ");
+  }
+  const runnerDetail = breakdown({
+    busy: values.busyAgents,
+    idle: values.idleAgents,
+    starting: values.startingRunners,
+  });
+  const jobsDetail = breakdown({
+    passed: values.jobsPassed,
+    failed: values.jobsFailed,
+    canceled: values.jobsCanceled,
+  });
+  const missing =
+    values.unreportingPools ?? values.totalPools - values.observedPools;
+  function resource(
+    label: string,
+    used: number | null,
+    limit: number | null | undefined,
+    configuredUsed: number | null | undefined,
+    configured: number | undefined,
+    unconfigured: number | undefined,
+    format: typeof cores,
+    sparkline: ReactNode,
+  ) {
+    const covered = configuredUsed === undefined ? used : configuredUsed;
+    const ratio = limit && covered != null ? covered / limit : null;
+    const coverage =
+      configured && unconfigured
+        ? ` across ${count(configured)} of ${count(configured + unconfigured)} runners`
+        : "";
+    return (
+      <StatCard
+        label={label}
+        value={format(used)}
+        sparkline={sparkline}
+        tone={ratio !== null && ratio >= 0.9 ? "attention" : "default"}
+        detail={
+          used === null
+            ? "Waiting for runner readings"
+            : ratio !== null
+              ? percent.format(ratio) +
+                " of configured limits" +
+                (coverage ? " (partial)" : "")
+              : undefined
         }
-        value={
-          values.jobsRun == null
-            ? "Job history unavailable"
-            : count(values.jobsRun)
-        }
-        valueTitle={
-          values.jobsRun == null
-            ? "Completed job count isn't available right now."
+        help={
+          limit && covered != null
+            ? `${format(covered)} used against ${format(limit)} configured${coverage}.`
             : undefined
         }
-        details={{
-          [fleetSummaryLabels.jobsRunningNow]: agentCount(jobsNow),
-          ...(values.jobsPassed != null
-            ? { Passed: agentCount(values.jobsPassed) }
-            : {}),
-          ...(values.jobsFailed != null
-            ? { Failed: agentCount(values.jobsFailed) }
-            : {}),
-          ...(values.jobsCanceled != null && values.jobsCanceled > 0
-            ? { Canceled: agentCount(values.jobsCanceled) }
-            : {}),
-          [fleetSummaryLabels.connectedRunners]: agentCount(
-            values.connectedAgents,
-          ),
-        }}
+        href={dashboardHref({ section: "history", tab: "resources", period })}
       />
-      <TotalCard
-        title={fleetSummaryLabels.cpuInUse}
-        help="Live CPU in use across running runners, compared to their limits."
-        value={cpuSummary}
-        valueTitle={
-          zeroReporting
-            ? commandStripLabels.noPoolsReportingTooltip
-            : (cpuCoverage ?? undefined)
+    );
+  }
+  return (
+    <>
+      <PageHeader
+        as="h2"
+        title="Fleet"
+        actions={
+          <>
+            {onPeriodChange && (
+              <FleetPeriodPicker period={period} onChange={onPeriodChange} />
+            )}
+            <Button asChild size="sm">
+              <a href="#/pools">Pools</a>
+            </Button>
+          </>
         }
-        badge={<LimitAttentionBadge ratio={cpuRatio} metric="cpu" />}
-        chart={
-          <MetricTrack
-            metric="cpu"
-            label="Fleet CPU use compared to limit"
-            value={cpuUsedForLimit}
-            limit={configuredCpu}
-            format={cores}
-          />
-        }
-        details={{
-          ...(configuredCpu !== null
-            ? { [fleetSummaryLabels.allocated]: cores(configuredCpu) }
-            : {
-                "Bunny maximums":
-                  values.cpuLimitCores === null
-                    ? "Not reported by Bunny"
-                    : cores(values.cpuLimitCores),
-              }),
-          ...(cpuCoverage ? { Coverage: cpuCoverage } : {}),
-        }}
       />
-      <TotalCard
-        title={fleetSummaryLabels.memoryInUse}
-        help="Live memory in use across running runners, compared to their limits."
-        value={ramSummary}
-        valueTitle={
-          zeroReporting
-            ? commandStripLabels.noPoolsReportingTooltip
-            : (ramCoverage ?? undefined)
-        }
-        badge={<LimitAttentionBadge ratio={ramRatio} metric="ram" />}
-        chart={
-          <MetricTrack
-            metric="ram"
-            label="Fleet memory use compared to limit"
-            value={ramUsedForLimit}
-            limit={configuredRam}
-            format={bytes}
-          />
-        }
-        details={{
-          ...(configuredRam !== null
-            ? { [fleetSummaryLabels.allocated]: bytes(configuredRam) }
-            : {
-                "Bunny maximums":
-                  values.ramLimitBytes === null
-                    ? "Not reported by Bunny"
-                    : bytes(values.ramLimitBytes),
-              }),
-          ...(ramCoverage ? { Coverage: ramCoverage } : {}),
-        }}
-      />
+      <StatCardGrid>
+        <StatCard
+          label="Active runners"
+          value={count(values.activeRunners ?? null)}
+          href="#/runners"
+          detail={
+            values.activeRunners == null
+              ? "No pools reporting"
+              : runnerDetail ||
+                (values.busyAgents == null
+                  ? "Waiting for agent readings"
+                  : undefined)
+          }
+          help={
+            missing > 0
+              ? `${count(missing)} ${missing === 1 ? "pool" : "pools"} not reporting.`
+              : fleetLabels.runnersSeenTooltip
+          }
+          sparkline={trend("running", "Running runners", "runners")}
+        />
+        <StatCard
+          label={`Jobs run (${formatPeriodLabel(period)})`}
+          value={count(values.jobsRun ?? null)}
+          detail={values.jobsRun == null ? "No job history yet" : jobsDetail}
+          href="#/jobs/history"
+          sparkline={trend("jobs", "Jobs run", "jobs")}
+        />
+        {resource(
+          "CPU",
+          values.cpuCores,
+          values.configuredCpuCores,
+          values.configuredUsedCpuCores,
+          values.configuredCpuRunners,
+          values.unconfiguredCpuRunners,
+          cores,
+          trend("cpuCores", "CPU", "cores"),
+        )}
+        {resource(
+          "Memory",
+          values.ramBytes,
+          values.configuredRamBytes,
+          values.configuredUsedRamBytes,
+          values.configuredRamRunners,
+          values.unconfiguredRamRunners,
+          bytes,
+          trend("ramBytes", "Memory", "GB"),
+        )}
+      </StatCardGrid>
+      {(isError || chart.isError) && (
+        <EmptyState
+          tone="unavailable"
+          message="Couldn’t load trends. Reload the page to retry."
+        />
+      )}
     </>
   );
 }
@@ -567,7 +510,7 @@ export function JobLink({
       <Icon name="external" size={13} />
     </a>
   ) : (
-    job.label || "Job label unavailable"
+    job.label || "Unnamed job"
   );
 }
 
@@ -577,22 +520,27 @@ function StaleLifecycleBadge({ lifecycle }: { lifecycle: RunnerLifecycle }) {
     lifecycle.lastSeenAt !== null
       ? formatStaleLifecycleLabel(lifecycle.state, lifecycle.lastSeenAt, now)
       : lifecycle.label;
-  const tone = lifecycle.tone ? `${lifecycle.tone} stale` : "stale";
   return (
-    <Badge label={label} tone={tone} title={lifecycle.detail ?? undefined} />
+    <StatusBadge
+      stale
+      tone={lifecycle.tone || "attention"}
+      title={lifecycle.detail ?? undefined}
+    >
+      {label}
+    </StatusBadge>
   );
 }
 
 export function LifecycleBadge({ lifecycle }: { lifecycle: RunnerLifecycle }) {
-  if (lifecycle.stale && lifecycle.lastSeenAt !== null) {
+  if (lifecycle.stale && lifecycle.lastSeenAt !== null)
     return <StaleLifecycleBadge lifecycle={lifecycle} />;
-  }
   return (
-    <Badge
-      label={lifecycle.label}
-      tone={lifecycle.tone}
+    <StatusBadge
+      tone={lifecycle.tone || "attention"}
       title={lifecycle.detail ?? undefined}
-    />
+    >
+      {lifecycle.state === "Status unavailable" ? "Unknown" : lifecycle.label}
+    </StatusBadge>
   );
 }
 
@@ -941,42 +889,6 @@ export function runnerResourceReadings(row: ContainerRow) {
   };
 }
 
-export function RunnerResourceReading({
-  reading,
-  metric,
-}: {
-  reading: ReturnType<typeof runnerResourceReadings>["cpu"];
-  metric: "cpu" | "ram";
-}) {
-  const { used, limit, ratio, configured, podMaximum } = reading;
-  const format = metric === "cpu" ? cores : bytes;
-  return (
-    <div
-      className="runner-metric"
-      title={`${podMaximum ? "Bunny pod maximum" : "Limit"} ${configured}`}
-    >
-      <span className="runner-metric-value">
-        {used === null
-          ? `Not reported / ${configured}`
-          : formatUsage(used, limit, format)}
-        <LimitAttentionBadge ratio={ratio} metric={metric} />
-      </span>
-      {podMaximum && <small className="muted">Bunny maximum</small>}
-      <MetricTrack
-        metric={metric}
-        label={
-          metric === "cpu"
-            ? "Runner CPU use compared to limit"
-            : "Runner memory use compared to limit"
-        }
-        value={used}
-        limit={limit}
-        format={format}
-      />
-    </div>
-  );
-}
-
 export function RestartDetail({
   container,
 }: {
@@ -991,13 +903,13 @@ export function RestartDetail({
           <LocalTime value={container.restartObservedAt} />
         </>
       ) : (
-        "Restart time unavailable"
+        "No restart time reported"
       )}
       {" · "}
       {container.reason ??
         (container.exitCode !== null
           ? `Exit code ${container.exitCode}`
-          : "Reason unavailable")}
+          : "No reason reported")}
     </small>
   );
 }
@@ -1488,145 +1400,57 @@ function choiceNames(values: Iterable<string>): Choice[] {
   return choices([...values].map((name) => [name, name]));
 }
 
-function AgentState({ row }: { row: ContainerRow }) {
-  const { pod, container } = row;
-  const lifecycle = resolveRowLifecycle(row);
-  const health = rowHealthBadges(row);
-  const showContainerStatus =
-    pod.id !== "" &&
-    !container.ready &&
-    lifecycle.state !== "Failed" &&
-    lifecycle.state !== "Stopped" &&
-    lifecycle.state !== "Pulling image" &&
-    lifecycle.state !== "Creating runner" &&
-    lifecycle.state !== "Booting";
-  const containerLabel = showContainerStatus
-    ? containerStatusLabel(container)
-    : null;
-  return (
-    <>
-      <div className="state-badges">
-        <LifecycleBadge lifecycle={lifecycle} />
-        {health.map((badge) => (
-          <Badge
-            key={badge.kind}
-            label={badge.label}
-            tone={badge.tone}
-            title={badge.title}
-          />
-        ))}
-      </div>
-      {lifecycle.detail && <small>{lifecycle.detail}</small>}
-      <RestartDetail container={container} />
-      {containerLabel && (
-        <small
-          title={
-            container.status && container.status !== containerLabel
-              ? container.status
-              : undefined
-          }
-        >
-          {containerLabel}
-        </small>
-      )}
-    </>
-  );
+export function runnerHref({ runner, pod, container }: ContainerRow) {
+  return dashboardHref({
+    section: "runners",
+    runnerId: runner.id,
+    ...(runner.pods.length > 1 && { pod: pod.id }),
+    ...(pod.containers.length > 1 && { container: container.name }),
+  });
 }
 
 const RunnerRow = memo(
-  function RunnerRow({
-    row,
-    open,
-  }: {
-    row: ContainerRow;
-    open: (row: ContainerRow) => void;
-  }) {
-    const resources = runnerResourceReadings(row);
-    const enforcement = runnerLimitEnforcement(row);
+  function RunnerRow({ row }: { row: ContainerRow }) {
     const lifecycle = resolveRowLifecycle(row);
-    const shownAgent = displayAgent(row);
-    const size = runnerSizeLabel(row);
-    const jobHref = shownAgent?.job ? safeJobUrl(shownAgent.job.webUrl) : null;
+    const job = displayAgent(row)?.job;
+    const name =
+      row.pod.containers.length > 1
+        ? row.worker + " · " + row.container.name
+        : row.worker;
     return (
-      <tr data-row-key={row.key}>
-        <td>
-          <strong className="worker-name">{row.worker}</strong>
-          <RouteBadge pool={row.pool} />
-          <small>
-            <a href={dashboardHref({ section: "pools", poolId: row.pool.id })}>
-              {row.pool.name}
-            </a>{" "}
-            · {row.pod.region}
-            {row.pod.containers.length > 1 && ` · ${row.container.name}`}
-            {row.pod.firstSeenAt !== null && (
-              <>
-                {" "}
-                · <LiveElapsed since={row.pod.firstSeenAt} prefix="Up" />
-              </>
-            )}
-          </small>
-        </td>
-        <td>
-          <span className="runner-size">{size}</span>
-          {enforcement && (
-            <small>
-              Limits:{" "}
-              {enforcement.status === "unverified" ? (
-                "Awaiting limit report"
-              ) : (
-                <Badge
-                  label={enforcement.label}
-                  tone={enforcement.tone}
-                  title={enforcement.title}
-                />
-              )}
-            </small>
-          )}
-        </td>
-        <td>
-          <AgentState row={row} />
-        </td>
-        <td>
-          <JobContent agent={shownAgent} lifecycle={lifecycle} />
-        </td>
-        <td>
-          <RunnerResourceReading reading={resources.cpu} metric="cpu" />
-        </td>
-        <td>
-          <RunnerResourceReading reading={resources.ram} metric="ram" />
-        </td>
-        <td>{runnerVersion(row.runner) || "Version not recorded"}</td>
-        <td>
-          <div className="icon-group icon-group-row">
-            <IconButton
-              className="worker-button"
-              icon="info"
-              size="row"
-              hasPopup="dialog"
-              label={`Inspect runner ${row.worker}`}
-              tooltip="Runner details"
-              onClick={() => open(row)}
-            />
-            {jobHref && (
-              <IconButton
-                icon="external"
-                size="row"
-                label={`Open job ${shownAgent?.job?.label || row.worker} in Buildkite`}
-                tooltip="Open job in Buildkite"
-                href={jobHref}
-              />
-            )}
-          </div>
-        </td>
-      </tr>
+      <TableRow data-row-key={row.key}>
+        <TableCell>
+          <a href={runnerHref(row)}>{name}</a>
+        </TableCell>
+        <TableCell>
+          <a
+            title={
+              row.pool.routingBackend === "github"
+                ? "GitHub"
+                : row.pool.routingBackend === "shared"
+                  ? "Shared"
+                  : undefined
+            }
+            href={dashboardHref({ section: "pools", poolId: row.pool.id })}
+          >
+            {row.pool.name}
+          </a>
+        </TableCell>
+        <TableCell>
+          <LifecycleBadge lifecycle={lifecycle} />
+        </TableCell>
+        <TableCell>{job ? <JobLink job={job} /> : "—"}</TableCell>
+        <TableCell align="right">{cores(row.pod.cpuCores)}</TableCell>
+        <TableCell align="right">{bytes(row.pod.ramBytes)}</TableCell>
+        <TableCell>{runnerVersion(row.runner) || "—"}</TableCell>
+      </TableRow>
     );
   },
-  (prev, next) => prev.open === next.open && sameRunnerRow(prev.row, next.row),
+  (prev, next) => sameRunnerRow(prev.row, next.row),
 );
 
 type RunnerRowsProps = {
   rows: readonly ContainerRow[];
-  open: (row: ContainerRow) => void;
   search: RefObject<HTMLInputElement | null>;
 };
 type RowFocus = { control: HTMLElement; rowKey: string };
@@ -1661,73 +1485,31 @@ class RunnerRows extends Component<RunnerRowsProps> {
       (entry) => entry.dataset.rowKey === focus.rowKey,
     );
     const control =
-      row?.querySelector<HTMLButtonElement>(".worker-button") ??
-      this.props.search.current;
+      row?.querySelector<HTMLAnchorElement>("a") ?? this.props.search.current;
     control?.focus({ preventScroll: true });
   }
 
   override render() {
-    const { rows, open } = this.props;
+    const { rows } = this.props;
     return (
-      <tbody id="containers" ref={this.body}>
+      <TableBody id="containers" ref={this.body}>
         {rows.map((row) => (
-          <RunnerRow key={row.key} row={row} open={open} />
+          <RunnerRow key={row.key} row={row} />
         ))}
-      </tbody>
+      </TableBody>
     );
   }
 }
 
-const runnerColumns: ReadonlyArray<{
-  id: SortField | "job" | "actions";
-  header: string;
-  tooltip?: string;
-  sortable: boolean;
-}> = [
-  {
-    id: "worker",
-    header: fleetLabels.columns.runner.label,
-    tooltip: fleetLabels.columns.runner.tooltip,
-    sortable: true,
-  },
-  {
-    id: "size",
-    header: fleetLabels.columns.size.label,
-    tooltip: fleetLabels.columns.size.tooltip,
-    sortable: true,
-  },
-  {
-    id: "state",
-    header: fleetLabels.columns.status.label,
-    tooltip: fleetLabels.columns.status.tooltip,
-    sortable: true,
-  },
-  {
-    id: "job",
-    header: fleetLabels.columns.job.label,
-    tooltip: fleetLabels.columns.job.tooltip,
-    sortable: false,
-  },
-  {
-    id: "cpu",
-    header: fleetLabels.columns.cpu.label,
-    tooltip: fleetLabels.columns.cpu.tooltip,
-    sortable: true,
-  },
-  {
-    id: "ram",
-    header: fleetLabels.columns.memory.label,
-    tooltip: fleetLabels.columns.memory.tooltip,
-    sortable: true,
-  },
-  {
-    id: "release",
-    header: fleetLabels.columns.version.label,
-    tooltip: fleetLabels.columns.version.tooltip,
-    sortable: true,
-  },
-  { id: "actions", header: "Actions", sortable: false },
-];
+const runnerColumns = [
+  ["worker", "Runner"],
+  ["pool", "Pool"],
+  ["state", "Status"],
+  ["job", "Job"],
+  ["cpu", "CPU"],
+  ["ram", "Memory"],
+  ["release", "Version"],
+] as const;
 
 export type RunnerTableState = {
   filter: Filters;
@@ -1742,14 +1524,12 @@ export function RunnerTable({
   rows,
   pools,
   completeCoverage,
-  open,
   state,
   onChange,
 }: {
   rows: ContainerRow[];
   pools: readonly Pool[];
   completeCoverage: boolean;
-  open: (row: ContainerRow) => void;
   state: RunnerTableState;
   onChange: (state: RunnerTableState) => void;
 }) {
@@ -1849,62 +1629,92 @@ export function RunnerTable({
     release: "All versions",
   };
   return (
-    <Card className="runner-table" aria-labelledby="runners-heading">
-      <div className="section-heading">
-        <CardTitle id="runners-heading">Runners</CardTitle>
-        <div className="table-heading-actions">
-          <p className="muted" role="status">
-            {rows.length > 0 || completeCoverage
-              ? `${count(visible.length)} of ${count(rows.length)} runners`
-              : fleetLabels.statusUnavailable}
-          </p>
-          {visible.length > 0 && (
-            <div className="export-actions icon-group icon-group-toolbar">
-              <IconButton
-                icon="export-csv"
-                size="toolbar"
-                label="Export runners as CSV"
-                tooltip="Export CSV"
-                onClick={() =>
-                  downloadTextFile(
-                    "magickites-runners.csv",
-                    runnersToCsv(visible),
-                    "text/csv;charset=utf-8",
-                  )
-                }
-              />
-              <IconButton
-                icon="export-json"
-                size="toolbar"
-                label="Export runners as JSON"
-                tooltip="Export JSON"
-                onClick={() =>
-                  downloadTextFile(
-                    "magickites-runners.json",
-                    runnersToJson(visible),
-                    "application/json;charset=utf-8",
-                  )
-                }
-              />
-            </div>
-          )}
-        </div>
-      </div>
+    <div className="grid min-w-0 gap-3">
+      <PageHeader
+        title="Runners"
+        as="h2"
+        actions={
+          <>
+            {visible.length > 0 && (
+              <div className="flex gap-1">
+                <IconButton
+                  icon="export-csv"
+                  size="toolbar"
+                  label="Export runners as CSV"
+                  tooltip="Export CSV"
+                  onClick={() =>
+                    downloadTextFile(
+                      "magickites-runners.csv",
+                      runnersToCsv(visible),
+                      "text/csv;charset=utf-8",
+                    )
+                  }
+                />
+                <IconButton
+                  icon="export-json"
+                  size="toolbar"
+                  label="Export runners as JSON"
+                  tooltip="Export JSON"
+                  onClick={() =>
+                    downloadTextFile(
+                      "magickites-runners.json",
+                      runnersToJson(visible),
+                      "application/json;charset=utf-8",
+                    )
+                  }
+                />
+              </div>
+            )}
+          </>
+        }
+      />
       {(rows.length > 0 || quickStatus.startsWith("pool-")) && (
         <div
-          className="quick-filters"
+          className="flex flex-wrap items-center gap-2"
           role="group"
-          aria-label="Quick runner status filter"
+          aria-label="Filter runners"
         >
+          <div className="min-w-0 flex-1 basis-48">
+            <Input
+              type="search"
+              id="worker-search"
+              ref={search}
+              aria-label="Search runners"
+              placeholder={fleetLabels.searchPlaceholder}
+              autoComplete="off"
+              value={filter.worker}
+              onChange={(event) =>
+                setFilter({ ...filter, worker: event.target.value })
+              }
+            />
+          </div>
+          {(Object.keys(labels) as Filter[])
+            .filter((key) => options[key].length > 1 || activeFilter[key])
+            .map((key) => (
+              <div key={key} className="max-w-full">
+                <NativeSelect
+                  aria-label={labels[key]}
+                  value={activeFilter[key]}
+                  onChange={(event) =>
+                    setFilter({ ...filter, [key]: event.target.value })
+                  }
+                >
+                  <option value="">{allOptionLabels[key]}</option>
+                  {options[key].map(([value, label]) => (
+                    <option key={value} value={value}>
+                      {label}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </div>
+            ))}
           {quickStatus.startsWith("pool-") && (
-            <button
-              type="button"
-              className="filter-pill"
-              aria-pressed="true"
+            <Button
+              size="sm"
               onClick={() => setFilter({ ...filter, quickStatus: "" })}
             >
               {poolStateLabels[quickStatus.slice(5) as PoolState]} ×
-            </button>
+            </Button>
           )}
           {(
             [
@@ -1915,104 +1725,64 @@ export function RunnerTable({
               ["attention", "Needs attention", quickCounts.attention],
             ] as const
           ).map(([id, label, total]) => (
-            <button
-              key={id || "all"}
-              type="button"
-              className={`filter-pill${id === "attention" && total > 0 ? " filter-pill-attention" : ""}`}
+            <Button
+              key={id}
+              size="sm"
+              variant={quickStatus === id ? "default" : "outline"}
               aria-pressed={quickStatus === id}
               onClick={() => setFilter({ ...filter, quickStatus: id })}
             >
-              {label} <span className="pill-count">{count(total)}</span>
-            </button>
+              {total ? label + " " + count(total) : label}
+            </Button>
           ))}
         </div>
       )}
-      <div className="filters" hidden={!rows.length}>
-        <label className="search">
-          Search runners
-          <input
-            id="worker-search"
-            ref={search}
-            type="search"
-            placeholder={fleetLabels.searchPlaceholder}
-            autoComplete="off"
-            value={filter.worker}
-            onChange={(event) =>
-              setFilter({ ...filter, worker: event.target.value })
-            }
-          />
-        </label>
-        {(Object.keys(labels) as Filter[])
-          .filter((key) => options[key].length > 1 || activeFilter[key])
-          .map((key) => (
-            <label key={key}>
-              {labels[key]}
-              <select
-                value={activeFilter[key]}
-                onChange={(event) =>
-                  setFilter({ ...filter, [key]: event.target.value })
-                }
-              >
-                <option value="">{allOptionLabels[key]}</option>
-                {options[key].map(([value, label]) => (
-                  <option key={value} value={value}>
-                    {label}
-                  </option>
+      {visible.length > 0 && (
+        <>
+          {visible.some(
+            (row) =>
+              row.pod.cpuCores === null ||
+              row.pod.ramBytes === null ||
+              !runnerVersion(row.runner) ||
+              row.state === "Status unavailable",
+          ) && (
+            <EmptyState message="Some readings weren’t reported. Check runner details." />
+          )}
+          <Table aria-label="Runners">
+            <TableHeader>
+              <TableRow>
+                {runnerColumns.map(([id, label]) => (
+                  <TableHead
+                    key={id}
+                    align={id === "cpu" || id === "ram" ? "right" : "left"}
+                    aria-sort={
+                      id === sort.id
+                        ? sort.desc
+                          ? "descending"
+                          : "ascending"
+                        : undefined
+                    }
+                  >
+                    {id === "job" ? (
+                      label
+                    ) : (
+                      <Button
+                        variant="ghost"
+                        onClick={() =>
+                          setSort({ id, desc: sort.id === id && !sort.desc })
+                        }
+                      >
+                        {label}
+                      </Button>
+                    )}
+                  </TableHead>
                 ))}
-              </select>
-            </label>
-          ))}
-      </div>
-      <div
-        className="table-wrap"
-        hidden={rows.length === 0}
-        tabIndex={0}
-        role="region"
-        aria-label={fleetLabels.tableAriaLabel}
-      >
-        <table>
-          <thead>
-            <tr>
-              {runnerColumns.map((column) => (
-                <th
-                  key={column.id}
-                  scope="col"
-                  aria-sort={
-                    column.id === sort.id
-                      ? sort.desc
-                        ? "descending"
-                        : "ascending"
-                      : undefined
-                  }
-                >
-                  {column.sortable ? (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setSort({
-                          id: column.id as SortField,
-                          desc: sort.id === column.id && !sort.desc,
-                        })
-                      }
-                    >
-                      {column.header}
-                    </button>
-                  ) : (
-                    column.header
-                  )}
-                  {column.tooltip && (
-                    <>
-                      {" "}
-                      <InfoTip text={column.tooltip} />
-                    </>
-                  )}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <RunnerRows rows={visible} open={open} search={search} />
-        </table>
-      </div>
+              </TableRow>
+            </TableHeader>
+            <RunnerRows rows={visible} search={search} />
+          </Table>
+        </>
+      )}
       {unmatched.length > 0 && (
         <QueueAgents
           agents={unmatched}
@@ -2020,36 +1790,32 @@ export function RunnerTable({
         />
       )}
       {!visible.length && !unmatched.length && (
-        <div className="empty" role="status">
-          <strong>
-            {rows.length
+        <EmptyState
+          message={
+            rows.length
               ? fleetLabels.noRunnersMatch
               : completeCoverage
                 ? fleetLabels.noRunnersRunning
-                : fleetLabels.somePoolsCantCheck}
-          </strong>
-          {rows.length > 0 ? (
-            <IconButton
-              icon="filter-clear"
-              size="card"
-              label="Clear filters"
-              tooltip="Clear filters"
-              onClick={() => {
-                search.current?.focus();
-                setFilter(emptyFilters);
-              }}
-            />
-          ) : (
-            <p>
-              {completeCoverage ? (
-                <a href="#/pools">Check pool status and scaling</a>
-              ) : (
-                fleetLabels.useRefreshAgain
-              )}
-            </p>
-          )}
-        </div>
+                : "Couldn’t check runners. Refresh to retry."
+          }
+          action={
+            rows.length ? (
+              <ActionButton
+                icon="filter-clear"
+                variant="outline"
+                onClick={() => {
+                  search.current?.focus();
+                  setFilter(emptyFilters);
+                }}
+              >
+                Clear filters
+              </ActionButton>
+            ) : undefined
+          }
+          actionLabel={rows.length ? undefined : "View pools"}
+          actionHref="#/pools"
+        />
       )}
-    </Card>
+    </div>
   );
 }

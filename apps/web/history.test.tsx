@@ -929,6 +929,41 @@ test("chart options auto-fit with 5% leading pad, honor Full range, place legend
   expect(sparkOpts.xAxis).toMatchObject({ show: false });
   expect(sparkOpts.yAxis).toMatchObject({ show: false });
   expect(sparkOpts.dataZoom).toEqual([]);
+  expect(sparkOpts.series).toMatchObject([
+    { type: "line", connectNulls: false },
+  ]);
+
+  // With no line segments, isolated measurements need their own markers.
+  const isolated = {
+    data: {
+      ...onePointReport,
+      current: [
+        {
+          id: "*",
+          label: "Jobs",
+          points: [0, null, 1, null, 2].map((value, i) => ({
+            at: latePoint + i * onePointReport.width,
+            value,
+            samples: value === null ? 0 : 1,
+          })),
+        },
+      ],
+    },
+    unit: "jobs",
+    stacked: false,
+    palette: samplePalette,
+    isNarrow: true,
+  };
+  const sparseSpark = buildAnalyticsChartOptions({
+    ...isolated,
+    variant: "spark",
+  });
+  expect(sparseSpark.series).toMatchObject([
+    { type: "scatter", symbolSize: 5 },
+  ]);
+  expect(buildAnalyticsChartOptions(isolated).series).toMatchObject([
+    { type: "line", connectNulls: false },
+  ]);
   const sparkHtml = renderToStaticMarkup(
     <AnalyticsChart
       data={threePointReport}

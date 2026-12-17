@@ -21,7 +21,7 @@ import {
   PoolsPanel,
   RunnerTable,
 } from "./fleet-view.tsx";
-import { RunnerDetail } from "./runner-detail.tsx";
+import { RunnerDetail, RunnerDiagnostics } from "./runner-detail.tsx";
 import { PoolLayoutFields } from "./pool-layout-fields.tsx";
 import {
   buildRemoteBuilderPayload,
@@ -110,20 +110,22 @@ test("renders observed usage against configured runner limits without leaking Bu
       rows={containerRows(pools)}
       pools={pools}
       completeCoverage
-      open={() => {}}
       state={initialRunnerTableState}
       onChange={() => {}}
     />,
   );
   expect(table).toContain('href="#/pools/pool"');
   expect(table).not.toContain("All pools");
-  expect(table).toContain("Size");
-  expect(table).toContain("Custom · 1.25 cores / 512 MB");
-  expect(table).toContain("0.5 cores / 1.25 cores (40%)");
-  expect(table).toContain("Limit 1.25 cores");
-  expect(table).toContain("256 MB / 512 MB (50%)");
-  expect(table).toContain("Limit 512 MB");
-  expect(table).not.toContain("Bunny per pod");
+  expect(table.match(/data-slot="table-head"/g)).toHaveLength(7);
+  expect(table).toContain("0.5 cores");
+  expect(table).toContain("256 MB");
+  const [first] = containerRows(pools);
+  if (!first) throw new Error("Expected a runner");
+  const detail = renderToStaticMarkup(<RunnerDiagnostics row={first} />);
+  expect(detail).toContain("Custom · 1.25 cores / 512 MB");
+  expect(detail).toContain("0.5 cores / 1.25 cores (40%)");
+  expect(detail).toContain("256 MB / 512 MB (50%)");
+  expect(detail).not.toContain("Bunny per pod");
 
   const pool = renderToStaticMarkup(
     <PoolsPanel
@@ -155,7 +157,7 @@ test("renders observed usage against configured runner limits without leaking Bu
   expect(pool).not.toContain("Bunny per pod");
 });
 
-test("shows >90% attention badge, caps >100% visual bars at 100% while displaying actual usage, and filters runners by Size", async () => {
+test("shows near and over-limit diagnostics with actual usage, and filters runners by Size", async () => {
   const route = createFleetRoutes({
     authorize: async () => ({ githubUserId: 1, pools: "*" }),
     readTargetLimit: async () => null,
@@ -257,7 +259,6 @@ test("shows >90% attention badge, caps >100% visual bars at 100% while displayin
       rows={rows}
       pools={fleet.pools}
       completeCoverage
-      open={() => {}}
       state={initialRunnerTableState}
       onChange={() => {}}
     />,
@@ -265,16 +266,13 @@ test("shows >90% attention badge, caps >100% visual bars at 100% while displayin
 
   expect(html).toContain("Standard · 2 cores / 8 GB");
   expect(html).toContain("Slim · 1 core / 5 GB");
-  expect(html).toContain("1.9 cores / 2 cores (95%)");
-  expect(html).toContain("Near limit");
-  expect(html).toContain("CPU &gt;90%");
-  expect(html).toContain("1.2 cores / 1 core (120%)");
-  expect(html).toContain("Over limit");
-  expect(html).toContain("CPU &gt;100%");
-  // Meter bar is visually capped at max=1 (100%) for over-limit runner.
-  expect(html).toContain(
-    'value="1" aria-label="Runner CPU use compared to limit" aria-valuetext="1.2 cores of 1 core"',
-  );
+  const details = rows
+    .map((row) => renderToStaticMarkup(<RunnerDiagnostics row={row} />))
+    .join("");
+  expect(details).toContain("1.9 cores / 2 cores (95%)");
+  expect(details).toContain("Near limit");
+  expect(details).toContain("1.2 cores / 1 core (120%)");
+  expect(details).toContain("Over limit");
   expect(html).toContain(">All sizes</option>");
 
   // Size filter narrows rows to the chosen size.
@@ -305,7 +303,7 @@ test("shows >90% attention badge, caps >100% visual bars at 100% while displayin
   expect(poolHtml).toContain("1 × Slim, 1 × Standard");
 });
 
-test("FleetTotals displays partial-fleet counts with unreportingPools badge, visible reasons when zero report, and URL-synced period routes", () => {
+test("FleetTotals displays partial-fleet counts with coverage tip, visible reasons when zero report, and URL-synced period routes", () => {
   const partialHtml = renderToStaticMarkup(
     <FleetTotals
       period="7d"
@@ -348,8 +346,8 @@ test("FleetTotals displays partial-fleet counts with unreportingPools badge, vis
   expect(partialHtml).toContain("1 pool not reporting");
   expect(partialHtml).toContain("Jobs run (7 d)");
   expect(partialHtml).toContain(">42<");
-  expect(partialHtml).toContain("Jobs running now");
-  expect(partialHtml).toContain("1.5 cores / 4 cores (37.5%)");
+  expect(partialHtml).toContain("40 passed, 2 failed");
+  expect(partialHtml).toContain("37.5% of configured limits");
   expect(partialHtml).not.toContain("16 cores");
 
   const zeroHtml = renderToStaticMarkup(
@@ -391,12 +389,10 @@ test("FleetTotals displays partial-fleet counts with unreportingPools badge, vis
     />,
   );
   expect(zeroHtml).toContain("2 pools not reporting");
-  expect(zeroHtml).toContain("No current scaling target");
-  expect(zeroHtml).toContain("Job history unavailable");
-  expect(zeroHtml).toContain("Buildkite status unavailable");
-  expect(zeroHtml).not.toContain("—");
-  expect(zeroHtml).not.toContain("metric-track-unknown");
-  expect(zeroHtml).toContain('title="No pools could be checked right now."');
+  expect(zeroHtml).toContain("No pools reporting");
+  expect(zeroHtml).toContain("No job history yet");
+  expect(zeroHtml).not.toContain("unavailable");
+  expect(zeroHtml.match(/>—</g)).toHaveLength(4);
 
   // Period query parameter round-trips cleanly through dashboard navigation helpers.
   expect(dashboardHref({ section: "fleet", period: "24h" })).toBe("#/fleet");
@@ -990,7 +986,6 @@ test("renders real runner lifecycle states, job links, failure reasons, and stal
       rows={rows}
       pools={pools}
       completeCoverage
-      open={() => {}}
       state={initialRunnerTableState}
       onChange={() => {}}
     />,
@@ -1004,7 +999,7 @@ test("renders real runner lifecycle states, job links, failure reasons, and stal
   expect(tableHtml).toContain("Failed");
   expect(tableHtml).toContain("Restarting repeatedly");
   expect(tableHtml).toMatch(/Idle, last seen 4\d s ago/);
-  expect(tableHtml).toContain("badge attention stale");
+  expect(tableHtml).toContain('data-tone="attention"');
   expect(tableHtml).toContain("MagicKites couldn&#x27;t read Buildkite agents");
 
   const staleRow = rows.find((row) => row.runner.id === "r-stale")!;
@@ -1012,11 +1007,13 @@ test("renders real runner lifecycle states, job links, failure reasons, and stal
     <RunnerDetail row={staleRow} viewLogs={false} />,
   );
   expect(staleDetailHtml).toMatch(/Idle, last seen 4\d s ago/);
-  expect(staleDetailHtml).toContain("badge attention stale");
+  expect(staleDetailHtml).toContain('data-tone="attention"');
   expect(staleDetailHtml).toContain(
     "MagicKites couldn&#x27;t read Buildkite agents",
   );
-  expect(staleDetailHtml).toContain("Last checked");
+  expect(renderToStaticMarkup(<RunnerDiagnostics row={staleRow} />)).toContain(
+    "Last checked",
+  );
 
   const failedRow = rows.find((row) => row.runner.id === "r-failed")!;
   const failedDetailHtml = renderToStaticMarkup(
@@ -1030,7 +1027,9 @@ test("renders real runner lifecycle states, job links, failure reasons, and stal
     <RunnerDetail row={queuedRow} viewLogs={true} />,
   );
   expect(queuedDetailHtml).toContain("Queued");
-  expect(queuedDetailHtml).toContain("Not created yet");
+  expect(renderToStaticMarkup(<RunnerDiagnostics row={queuedRow} />)).toContain(
+    "Not created yet",
+  );
   expect(queuedDetailHtml).not.toContain("Show recent logs");
 });
 
@@ -1273,18 +1272,11 @@ test("surfaces limit enforcement state in fleet table, pool overview, and pool d
   expect(directory).toContain(">Not checked<");
   expect(directory.toLowerCase()).not.toContain("ceiling");
 
-  // 6. Fleet RunnerTable renders per-runner badges and sameRunnerRow reacts to enforcement changes.
+  // Per-runner enforcement is shown in the technical details.
   const rows = containerRows(pools, now);
-  const table = renderToStaticMarkup(
-    <RunnerTable
-      rows={rows}
-      pools={pools}
-      completeCoverage
-      open={() => {}}
-      state={initialRunnerTableState}
-      onChange={() => {}}
-    />,
-  );
+  const table = rows
+    .map((row) => renderToStaticMarkup(<RunnerDiagnostics row={row} />))
+    .join("");
   expect(table).toContain(
     'title="Enforced (cgroup v2) · Measured inside the runner">Enforced</span>',
   );
@@ -1413,9 +1405,9 @@ test("flags grandfathered over-limit pools in Fleet, marks runners unhealthy whe
     <FleetAttention data={fleetData} canCreate={false} />,
   );
   expect(attentionHtml).toContain(
-    "Pool Over-limit pool is above Bunny&#x27;s maximum.",
+    "Over-limit pool: saved limits exceed active maximum",
   );
-  expect(attentionHtml).toContain("Open Over-limit pool settings");
+  expect(attentionHtml).toContain('data-slot="attention-item"');
   expect(attentionHtml).toContain("#/pools/pool-over");
   expect(summarizeFleetHealth(fleetData, undefined)).toMatchObject({
     label: "Critical",
@@ -1460,7 +1452,7 @@ test("flags grandfathered over-limit pools in Fleet, marks runners unhealthy whe
   );
 
   const detailHtml = renderToStaticMarkup(
-    <RunnerDetail row={runnerRow} viewLogs={false} />,
+    <RunnerDiagnostics row={runnerRow} />,
   );
   expect(detailHtml).toContain("<h3>Services</h3>");
   expect(detailHtml).toContain("postgres");
@@ -1632,10 +1624,15 @@ test("FleetTotals & CommandStrip display partial configured-limit coverage, canc
       onPeriodChange={() => {}}
     />,
   );
-  expect(totalsHtml).toContain("1.5 cores / 2 cores (75%)");
-  expect(totalsHtml).toContain("4 GB / 8 GB (50%)");
-  expect(totalsHtml).toContain("over 1 of 2 runners (1 without limit)");
-  expect(totalsHtml).toContain("Canceled");
+  expect(totalsHtml).toContain(
+    "1.5 cores used against 2 cores configured across 1 of 2 runners",
+  );
+  expect(totalsHtml).toContain(
+    "4 GB used against 8 GB configured across 1 of 2 runners",
+  );
+  expect(totalsHtml).toContain("75% of configured limits (partial)");
+  expect(totalsHtml).toContain("50% of configured limits (partial)");
+  expect(totalsHtml).toContain("10 passed, 2 failed, 3 canceled");
   expect(totalsHtml).not.toContain('data-metric="jobs"');
 
   const stripHtml = renderToStaticMarkup(<CommandStrip data={fleet} />);
@@ -1664,7 +1661,7 @@ test("FleetTotals & CommandStrip display partial configured-limit coverage, canc
   // RunnerDetail matches Fleet/Pool configured-limit rules for both configured and unconfigured pools.
   const rows = containerRows(fleet.pools);
   const configuredDetail = renderToStaticMarkup(
-    <RunnerDetail row={rows[0]!} viewLogs={false} />,
+    <RunnerDiagnostics row={rows[0]!} />,
   );
   expect(configuredDetail).toContain("CPU used / limit");
   expect(configuredDetail).toContain("Memory used / limit");
@@ -1682,8 +1679,8 @@ test("FleetTotals & CommandStrip display partial configured-limit coverage, canc
   const unconfiguredDetail = renderToStaticMarkup(
     <RunnerDetail row={rows[1]!} viewLogs={false} />,
   );
-  expect(unconfiguredDetail).toContain("CPU used / limit");
-  expect(unconfiguredDetail).toContain("Memory used / limit");
+  expect(unconfiguredDetail).toContain(">CPU<");
+  expect(unconfiguredDetail).toContain(">Memory<");
   expect(unconfiguredDetail).not.toContain("No limit set");
   expect(unconfiguredDetail).toContain("Bunny maximum");
   expect(unconfiguredDetail).toContain("3 cores / 8 cores");
@@ -1753,6 +1750,23 @@ test("Fleet distinguishes an unreadable Buildkite queue from runner startup and 
   ).json()) as FleetResponse;
   const strip = renderToStaticMarkup(<CommandStrip data={fleet} />);
   expect(summarizeFleetHealth(fleet, undefined).label).toBe("Attention");
+  const attention = collectFleetAttentionItems(fleet, {
+    alerts: Array.from({ length: 5 }, (_, i) => ({
+      kind: "test",
+      key: String(i),
+      severity: "warning",
+      message: "Warning " + i,
+    })),
+  });
+  expect(attention.filter((item) => item.id.startsWith("alert:"))).toHaveLength(
+    5,
+  );
+  expect(attention).toContainEqual(
+    expect.objectContaining({
+      id: "pool-provider:pilot",
+      href: "#/pools/pilot",
+    }),
+  );
   expect(strip).toContain("Buildkite status unavailable");
   expect(strip).toContain("Waiting for CPU data");
   expect(strip).toContain("0%");
@@ -1763,7 +1777,6 @@ test("Fleet distinguishes an unreadable Buildkite queue from runner startup and 
       rows={rows}
       pools={fleet.pools}
       completeCoverage
-      open={() => {}}
       state={initialRunnerTableState}
       onChange={() => {}}
     />,
@@ -1775,11 +1788,14 @@ test("Fleet distinguishes an unreadable Buildkite queue from runner startup and 
     expect(html).toContain("0.1.0-pilot.4");
     expect(html).toContain("MagicKites couldn&#x27;t read Buildkite agents");
     expect(html).not.toContain("Connecting to Buildkite");
-    expect(html).toContain("1 core");
-    expect(html).toContain("8 GB");
-    expect(html).toContain("OOMKilled");
-    expect(html).toContain(new Date(1_800_000_000_000).toISOString());
   }
+  expect(detail).toContain("1 core");
+  expect(detail).toContain("8 GB");
+  const diagnostics = rows
+    .map((row) => renderToStaticMarkup(<RunnerDiagnostics row={row} />))
+    .join("");
+  expect(diagnostics).toContain("OOMKilled");
+  expect(diagnostics).toContain(new Date(1_800_000_000_000).toISOString());
   expect(table).not.toContain(">Not checked<");
   expect(detail).not.toContain("Idle");
   expect(

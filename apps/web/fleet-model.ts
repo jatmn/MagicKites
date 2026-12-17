@@ -183,7 +183,7 @@ export function describeRunnerLifecycle(
     pool.routingBackend === "github" || pool.routingBackend === "shared";
   const readFailure =
     routed && (pool.agentsReadable === false || pod.agentStatusUnavailable)
-      ? "Runner status unavailable"
+      ? "MagicKites couldn't read runner status. Refresh to retry."
       : pool.agentsReadable === false
         ? "MagicKites couldn't read Buildkite agents"
         : pod.agentStatusUnavailable
@@ -360,13 +360,13 @@ export function describeRunnerLifecycle(
     const outageDetail =
       bunnyStaleAt !== null && agentStaleAt !== null
         ? routed
-          ? "Bunny and runner status unavailable"
+          ? "MagicKites couldn't read Bunny or runner status. Refresh to retry."
           : "Bunny and Buildkite temporarily unreachable"
         : bunnyStaleAt !== null
           ? "Bunny temporarily unreachable"
           : (readFailure ??
             (routed
-              ? "Runner status unavailable"
+              ? "MagicKites couldn't read runner status. Refresh to retry."
               : "Buildkite temporarily unreachable"));
     return {
       state,
@@ -1089,7 +1089,8 @@ export function matchesSearch(row: ContainerRow, rawQuery: string): boolean {
   );
 }
 
-export type SortField = "worker" | "size" | "state" | "cpu" | "ram" | "release";
+export type SortField =
+  "worker" | "pool" | "size" | "state" | "cpu" | "ram" | "release";
 export type SortDirection = "ascending" | "descending";
 
 const sortValues: Record<
@@ -1097,6 +1098,7 @@ const sortValues: Record<
   (row: ContainerRow) => number | string | null
 > = {
   worker: (row) => row.worker,
+  pool: (row) => row.pool.name,
   size: (row) => runnerSizeLabel(row),
   state: (row) => row.state,
   cpu: (row) => row.pod.cpuCores,
@@ -1208,6 +1210,7 @@ export function sameRunnerRow(a: ContainerRow, b: ContainerRow): boolean {
     a.pool.lastObservedAt === b.pool.lastObservedAt &&
     a.pool.podCeiling.cpuMillis === b.pool.podCeiling.cpuMillis &&
     a.pool.podCeiling.memoryBytes === b.pool.podCeiling.memoryBytes &&
+    a.runner.pods.length === b.runner.pods.length &&
     a.runner.state === b.runner.state &&
     a.runner.upgradeRegistrationTimedOut ===
       b.runner.upgradeRegistrationTimedOut &&
