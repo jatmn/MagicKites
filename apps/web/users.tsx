@@ -1,15 +1,45 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, useState, useEffect } from "react";
+import { useInfiniteQuery } from "@tanstack/react-query";
+import {
+  dashboardHref,
+  usersPages,
+  type UsersPage,
+} from "./dashboard-navigation.ts";
+import { fetchResponse, queries } from "./queries.ts";
+import { inviteUrl } from "./invite.ts";
+import { send, type EditorSession } from "./settings.ts";
+import {
+  AccessEditor,
+  accessLabel,
+  roleName,
+  poolName,
+  capabilityName,
+  type Editor,
+} from "./users-editor.tsx";
+import {
+  ActionButton,
+  Alert,
+  Button,
+  DataTable,
+  type DataTableColumn,
+  EmptyState,
+  FormField,
+  IconButton,
+  Input,
+  PageHeader,
+  PageShell,
+  SideMenu,
+  StatusBadge,
+  TechnicalDetails,
+  UnavailableState,
+} from "./ui/index.ts";
 import type {
+  Capability,
   Binding,
   GrantSummary,
   PermissionSet,
 } from "../manager/auth/grants.ts";
-import { fetchResponse } from "./queries.ts";
-import { inviteUrl } from "./invite.ts";
-import { send, type EditorSession } from "./settings.ts";
-import { ActionButton, IconButton } from "./ui/icon-button.tsx";
-
-interface Directory {
+export interface Directory {
   revision: number;
   users: {
     id: number;
@@ -23,7 +53,7 @@ interface Directory {
   }[];
   teams: { name: string; members: number[]; grants: Binding[] }[];
   permissions: PermissionSet[];
-  capabilities: string[];
+  capabilities: Capability[];
   requests: { id: number; login: string; requestedAt: number }[];
   invites: {
     id: string;
@@ -40,132 +70,528 @@ interface Directory {
   }[];
 }
 
-const sections = [
-  "Users",
-  "Access requests",
-  "Teams",
-  "Permission sets",
-  "Invites",
-  "Audit log",
-] as const;
-const date = (at: number) => new Date(at).toLocaleString();
-const describe = (grants: Binding[]) =>
-  grants.map((g) => `${g.role} · ${g.pool}`).join(", ");
+type Pool = { id: string; name: string };
+const date = (at: number) =>
+  new Date(at).toLocaleString(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+const newEntry: Partial<Record<UsersPage, { label: string; editor: Editor }>> =
+  {
+    list: { label: "Add user", editor: { action: "add" } },
+    teams: { label: "New team", editor: { action: "team" } },
+    permissions: {
+      label: "New permission set",
+      editor: { action: "permission" },
+    },
+    invites: { label: "Create invite", editor: { action: "invite" } },
+  };
 
-function Grants({
-  initial,
-  permissions,
-}: {
-  initial: Binding[];
-  permissions: PermissionSet[];
-}) {
-  const [rows, setRows] = useState(initial);
-  return (
-    <>
-      {rows.map(({ role, pool }, i) => (
-        <div key={i} className="settings-actions">
-          <label className="field">
-            Role or permission set
-            <select
-              name="role"
-              value={role}
-              onChange={(e) =>
-                setRows(
-                  rows.map((r, j) =>
-                    i === j ? { ...r, role: e.target.value } : r,
-                  ),
-                )
+const actions: Record<string, string> = {
+  add: "Added user",
+  update: "Updated grants",
+  remove: "Removed user",
+  approve: "Approved request",
+  ignore: "Ignored request",
+  suspend: "Suspended user",
+  resume: "Resumed user",
+  team: "Saved team",
+  "delete-team": "Deleted team",
+  permission: "Saved permission set",
+  "delete-permission": "Deleted permission set",
+  invite: "Created invite",
+  "revoke-invite": "Revoked invite",
+};
+
+function userGrants(
+  user: Directory["users"][number],
+  teams: Directory["teams"],
+) {
+  const base = user.bootstrap;
+  return [
+    ...user.direct,
+    ...teams
+      .filter((team) => team.members.includes(user.id))
+      .flatMap((team) => team.grants),
+    ...(base
+      ? (base.pools === "*" ? ["*"] : base.pools).map((pool) => ({
+          role: base.role,
+          pool,
+        }))
+      : []),
+  ];
+}
+
+interface TableProps {
+  page: UsersPage;
+  data: Directory;
+  pools: Pool[];
+  edit: (editor: Editor) => void;
+  change: (action: string, fields: object) => void;
+}
+
+function AccessTable(props: TableProps) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (props.page !== "invites") return;
+    const timer = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, [props.page]);
+  return accessTable(props, now);
+}
+
+function accessTable(
+  { page, data, pools, edit, change }: TableProps,
+  now: number,
+) {
+  function danger(
+    action: string,
+    label: string,
+    fields: object,
+    question: string,
+  ) {
+    return (
+      <Button
+        size="sm"
+        variant="destructive"
+        onClick={() => {
+          if (window.confirm(question)) change(action, fields);
+        }}
+      >
+        {label}
+      </Button>
+    );
+  }
+  switch (page) {
+    case "list": {
+      const rows = data.users.map((user) => ({
+        ...user,
+        grants: userGrants(user, data.teams),
+      }));
+      const columns: DataTableColumn<(typeof rows)[number]>[] = [
+        {
+          id: "name",
+          header: "Name",
+          cell: (u) => u.login ?? "Awaiting sign-in",
+        },
+        {
+          id: "role",
+          header: "Role or permission set",
+          cell: (u) =>
+            [...new Set(u.grants.map((g) => roleName(g.role)))].join(", ") ||
+            "No grants",
+        },
+        {
+          id: "pools",
+          header: "Pools",
+          cell: (u) =>
+            [...new Set(u.grants.map((g) => poolName(g.pool, pools)))].join(
+              ", ",
+            ) || "No pools",
+        },
+        {
+          id: "status",
+          header: "Status",
+          cell: (u) => (
+            <StatusBadge
+              tone={
+                u.suspended || u.lastAdmin
+                  ? "attention"
+                  : u.active
+                    ? "good"
+                    : "inactive"
               }
             >
-              {[
-                "read-only",
-                "manager",
-                "admin",
-                ...permissions.map((p) => p.name),
-              ].map((name) => (
-                <option key={name}>{name}</option>
-              ))}
-            </select>
-          </label>
-          <label className="field">
-            Pool ID (* for installation)
-            <input
-              name="pool"
-              required
-              list="access-pools"
-              value={pool}
-              onChange={(e) =>
-                setRows(
-                  rows.map((r, j) =>
-                    i === j ? { ...r, pool: e.target.value } : r,
-                  ),
-                )
-              }
+              {u.suspended
+                ? "Suspended"
+                : u.lastAdmin
+                  ? "Last admin"
+                  : u.active
+                    ? "Active"
+                    : "No access"}
+            </StatusBadge>
+          ),
+        },
+        {
+          id: "details",
+          header: "Details",
+          cell: (u) => (
+            <TechnicalDetails
+              items={[
+                { label: "GitHub ID", value: u.id },
+                {
+                  label: "Access by pool",
+                  value: accessLabel(u.grants, pools),
+                },
+                {
+                  label: "Last sign-in",
+                  value: u.lastSignIn ? date(u.lastSignIn) : "Never",
+                },
+              ]}
             />
-          </label>
-          <IconButton
-            label="Remove grant"
-            icon="delete"
-            onClick={() => setRows(rows.filter((_, j) => i !== j))}
-          />
-        </div>
-      ))}
-      <ActionButton
-        variant="outline"
-        icon="plus"
-        onClick={() => setRows([...rows, { role: "read-only", pool: "" }])}
-      >
-        Add grant
-      </ActionButton>
-    </>
+          ),
+        },
+        {
+          id: "actions",
+          header: "Actions",
+          cell: (u) => (
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                onClick={() => edit({ action: "update", user: u })}
+              >
+                Edit
+              </Button>
+              {!u.lastAdmin && u.bootstrap?.role !== "admin" && (
+                <>
+                  {u.suspended ? (
+                    <Button
+                      size="sm"
+                      onClick={() => change("resume", { id: u.id })}
+                    >
+                      Resume
+                    </Button>
+                  ) : (
+                    danger(
+                      "suspend",
+                      "Suspend",
+                      { id: u.id },
+                      "Suspend this user and end all their sessions?",
+                    )
+                  )}
+                  {!u.bootstrap &&
+                    danger(
+                      "remove",
+                      "Remove",
+                      { id: u.id },
+                      "Remove this user and end all their sessions?",
+                    )}
+                </>
+              )}
+            </div>
+          ),
+        },
+      ];
+      return (
+        <DataTable
+          caption="Users"
+          rows={rows}
+          rowKey={(u) => String(u.id)}
+          empty={{ message: "No users yet. Add a user to grant access." }}
+          columns={columns}
+        />
+      );
+    }
+    case "requests": {
+      const columns: DataTableColumn<Directory["requests"][number]>[] = [
+        { id: "name", header: "Name", cell: (r) => r.login },
+        {
+          id: "requested",
+          header: "Requested",
+          cell: (r) => date(r.requestedAt),
+        },
+        {
+          id: "status",
+          header: "Status",
+          cell: () => <StatusBadge tone="attention">Pending</StatusBadge>,
+        },
+        {
+          id: "details",
+          header: "Details",
+          cell: (r) => (
+            <TechnicalDetails items={[{ label: "GitHub ID", value: r.id }]} />
+          ),
+        },
+        {
+          id: "actions",
+          header: "Actions",
+          cell: (r) => (
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                onClick={() => edit({ action: "approve", request: r })}
+              >
+                Approve
+              </Button>
+              {danger(
+                "ignore",
+                "Ignore",
+                { id: r.id },
+                "Ignore this access request?",
+              )}
+            </div>
+          ),
+        },
+      ];
+      return (
+        <DataTable
+          caption="Access requests"
+          rows={data.requests}
+          rowKey={(r) => String(r.id)}
+          empty={{ message: "No pending access requests." }}
+          columns={columns}
+        />
+      );
+    }
+    case "teams": {
+      const columns: DataTableColumn<Directory["teams"][number]>[] = [
+        { id: "team", header: "Team", cell: (t) => t.name },
+        {
+          id: "members",
+          header: "Members",
+          align: "right",
+          cell: (t) => t.members.length,
+        },
+        {
+          id: "access",
+          header: "Access",
+          cell: (t) => accessLabel(t.grants, pools),
+        },
+        {
+          id: "actions",
+          header: "Actions",
+          cell: (t) => (
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                onClick={() => edit({ action: "team", team: t })}
+              >
+                Edit
+              </Button>
+              {danger(
+                "delete-team",
+                "Delete team",
+                { name: t.name },
+                "Delete team " + t.name + "?",
+              )}
+            </div>
+          ),
+        },
+      ];
+      return (
+        <DataTable
+          caption="Teams"
+          rows={data.teams}
+          rowKey={(t) => t.name}
+          empty={{ message: "No teams yet. Create a team to share access." }}
+          columns={columns}
+        />
+      );
+    }
+    case "permissions": {
+      const columns: DataTableColumn<Directory["permissions"][number]>[] = [
+        { id: "name", header: "Name", cell: (p) => p.name },
+        {
+          id: "grants",
+          header: "Grants",
+          cell: (p) => (
+            <div className="flex flex-wrap gap-1">
+              {p.capabilities.map((c) => (
+                <StatusBadge dot={false} tone="active" key={c}>
+                  {capabilityName(c)}
+                </StatusBadge>
+              ))}
+            </div>
+          ),
+        },
+        {
+          id: "actions",
+          header: "Actions",
+          cell: (p) => (
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                onClick={() => edit({ action: "permission", permission: p })}
+              >
+                Edit
+              </Button>
+              {danger(
+                "delete-permission",
+                "Delete permission set",
+                { name: p.name },
+                "Delete permission set " + p.name + "?",
+              )}
+            </div>
+          ),
+        },
+      ];
+      return (
+        <DataTable
+          caption="Permission sets"
+          rows={data.permissions}
+          rowKey={(p) => p.name}
+          empty={{
+            message: "No permission sets yet. Create one to group grants.",
+          }}
+          columns={columns}
+        />
+      );
+    }
+    case "invites": {
+      const columns: DataTableColumn<Directory["invites"][number]>[] = [
+        {
+          id: "invite",
+          header: "Invite",
+          cell: (i) => i.target?.login ?? "Single-use link",
+        },
+        {
+          id: "access",
+          header: "Access",
+          cell: (i) => accessLabel(i.grants, pools),
+        },
+        {
+          id: "expires",
+          header: "Expires",
+          cell: (i) => date(i.expiresAt),
+        },
+        {
+          id: "status",
+          header: "Status",
+          cell: (i) =>
+            i.expiresAt <= now ? (
+              <StatusBadge>Expired</StatusBadge>
+            ) : (
+              <StatusBadge tone="active">Pending</StatusBadge>
+            ),
+        },
+        {
+          id: "actions",
+          header: "Actions",
+          cell: (i) =>
+            danger(
+              "revoke-invite",
+              "Revoke",
+              { id: i.id },
+              "Revoke this invite?",
+            ),
+        },
+      ];
+      return (
+        <DataTable
+          caption="Invites"
+          rows={data.invites}
+          rowKey={(i) => i.id}
+          empty={{
+            message: "No invites yet. Create an invite to share access.",
+          }}
+          columns={columns}
+        />
+      );
+    }
+    case "audit": {
+      const logins = new Map(
+        [...data.users, ...data.requests].map((u) => [u.id, u.login]),
+      );
+      const columns: DataTableColumn<Directory["events"][number]>[] = [
+        { id: "time", header: "Time", cell: (e) => date(e.at) },
+        {
+          id: "user",
+          header: "User",
+          cell: (e) => logins.get(e.actor) ?? "Former or unknown user",
+        },
+        {
+          id: "action",
+          header: "Action",
+          cell: (e) =>
+            Object.hasOwn(actions, e.action) ? actions[e.action] : e.action,
+        },
+        {
+          id: "details",
+          header: "Details",
+          cell: (e) => (
+            <TechnicalDetails
+              items={[
+                { label: "GitHub ID", value: e.actor },
+                { label: "Event", value: e.detail },
+              ]}
+            />
+          ),
+        },
+      ];
+      return (
+        <DataTable
+          caption="Audit log"
+          rows={data.events}
+          rowKey={(e) => String(e.id)}
+          empty={{ message: "No access events recorded yet." }}
+          columns={columns}
+        />
+      );
+    }
+  }
+}
+
+class AccessDenied extends Error {}
+
+async function fetchDirectory(
+  before: number | undefined,
+  signal: AbortSignal,
+): Promise<Directory> {
+  const response = await fetchResponse(
+    "/v1/access" + (before ? "?before=" + before : ""),
+    signal,
   );
+  if (response.status === 401 || response.status === 403)
+    throw new AccessDenied();
+  if (!response.ok) throw new Error("Access request failed");
+  return response.json();
 }
 
 export default function Users({
+  page,
   session,
   pools,
+  active,
 }: {
+  page: UsersPage;
   session: EditorSession;
-  pools: { id: string; name: string }[];
+  pools: Pool[];
+  active: () => boolean;
 }) {
-  const [section, select] = useState<(typeof sections)[number]>("Users");
-  const [data, setData] = useState<Directory>();
-  const [message, setMessage] = useState("");
+  const [editor, setEditor] = useState<Editor>();
+  const [notice, setNotice] = useState<{ error: boolean; text: string }>();
   const [link, setLink] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  async function refresh(before?: number, signal?: AbortSignal) {
-    setBusy(true);
-    try {
-      const response = await fetchResponse(
-        "/v1/access" + (before ? "?before=" + before : ""),
-        signal,
-      );
-      if (!response.ok) throw new Error();
-      const next: Directory = await response.json();
-      if (before && data && data.revision === next.revision)
-        next.events = [...data.events, ...next.events];
-      setData(next);
-    } catch {
-      if (!signal?.aborted) {
-        setData(undefined);
-        setMessage(
-          "Can’t load access settings. Check your permissions and refresh.",
-        );
-      }
-    } finally {
-      if (!signal?.aborted) setBusy(false);
-    }
-  }
-  useEffect(() => {
-    const controller = new AbortController();
-    void refresh(undefined, controller.signal);
-    return () => controller.abort();
+  const [saving, setSaving] = useState(false);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
   }, []);
+  const directory = useInfiniteQuery(
+    {
+      queryKey: ["access", useId()],
+      initialPageParam: undefined as number | undefined,
+      queryFn: ({ pageParam, signal }) => fetchDirectory(pageParam, signal),
+      getNextPageParam: (last) =>
+        last.events.length === 100 && (last.events.at(-1)?.id ?? 0) > 1
+          ? last.events.at(-1)?.id
+          : undefined,
+      // New data comes from Refresh or an acknowledged edit. A reconnect must
+      // not give an open editor a newer revision than the grants it loaded.
+      refetchOnReconnect: false,
+      gcTime: 0,
+    },
+    queries,
+  );
+  const pages = directory.data?.pages;
+  const data = pages?.[0];
+  const changed = pages?.some((part) => part.revision !== data?.revision);
+  const busy = saving || directory.isFetching;
+  const current = () => mounted.current && active();
 
+  function reject(text: string) {
+    setNotice({ error: true, text });
+  }
+  async function refresh() {
+    const result = await directory.refetch();
+    if (current() && result.error instanceof AccessDenied) setLink("");
+  }
   async function change(action: string, fields: object) {
-    if (!data || busy) return;
-    setBusy(true);
+    if (!data || busy || !current()) return;
+    setSaving(true);
+    setNotice(undefined);
     setLink("");
     try {
       const response = await send("/v1/access", session, "POST", {
@@ -174,413 +600,163 @@ export default function Users({
         ...fields,
       });
       const result = await response.json();
+      if (!current()) return;
       if (!response.ok) {
-        setMessage(
+        reject(
           result.message ?? "Couldn’t change access. Refresh and try again.",
         );
-        if ([401, 403, 409].includes(response.status)) await refresh();
+        if ([401, 403, 409].includes(response.status)) {
+          setEditor(undefined);
+          await refresh();
+        }
         return;
       }
       if (result.link) setLink(inviteUrl(location.origin, result.link));
-      setMessage("Access settings saved.");
+      setEditor(undefined);
+      setNotice({ error: false, text: "Access settings saved." });
       await refresh();
     } catch {
-      setMessage(
-        "Couldn’t confirm the change. Refresh to check the current settings.",
-      );
+      if (current())
+        reject("Couldn’t confirm the change. Refresh to check access.");
     } finally {
-      setBusy(false);
+      if (current()) setSaving(false);
     }
   }
-
-  function form(
-    action: string,
-    label: string,
-    fields: ReactNode,
-    initial?: Binding[],
-    id?: number,
-  ) {
-    function submit(e: FormEvent<HTMLFormElement>) {
-      e.preventDefault();
-      const input = new FormData(e.currentTarget);
-      const name =
-        e.currentTarget.querySelector<HTMLInputElement>('input[name="name"]');
-      if (
-        name &&
-        !name.readOnly &&
-        (action === "team" ? data!.teams : data!.permissions).some(
-          (item) => item.name === name.value,
-        )
-      ) {
-        setMessage(
-          "That name already exists. Edit the existing entry or choose a new name.",
-        );
-        return;
-      }
-      const scopes = input.getAll("pool");
-      void change(action, {
-        id,
-        name: input.get("name"),
-        login: input.get("login"),
-        hours: Number(input.get("hours")),
-        members: input.getAll("members").map(Number),
-        capabilities: input.getAll("capabilities"),
-        grants: input
-          .getAll("role")
-          .map((role, i) => ({ role, pool: scopes[i] })),
-      });
-    }
-    return (
-      <form className="settings-form" onSubmit={submit}>
-        {fields}
-        {initial && (
-          <Grants initial={initial} permissions={data!.permissions} />
-        )}
-        <ActionButton icon="save" type="submit">
-          {label}
-        </ActionButton>
-      </form>
-    );
+  function edit(next?: Editor) {
+    setNotice(undefined);
+    setLink("");
+    setEditor(next);
   }
-
-  function remove(action: string, label: string, fields: object) {
-    return (
-      <IconButton
-        label={label}
-        icon="delete"
-        tone="danger"
-        onClick={() => {
-          if (window.confirm(label + "?")) void change(action, fields);
-        }}
-      />
-    );
-  }
-
-  const firstGrant = [{ role: "read-only", pool: "" }];
+  const entry = newEntry[page];
+  const count = directory.isError ? 0 : (data?.requests.length ?? 0);
+  const available = data && !directory.isError && !changed;
   return (
-    <section className="panel access-settings" aria-label="Manage access">
-      <div className="panel-section-heading">
-        <label className="field">
-          Manage access
-          <select
-            value={section}
-            onChange={(e) => {
-              select(e.target.value as typeof section);
-              setMessage("");
-              setLink("");
-            }}
-          >
-            {sections.map((s) => (
-              <option key={s}>{s}</option>
-            ))}
-          </select>
-        </label>
-        <IconButton
-          label="Refresh access settings"
-          icon="refresh"
-          disabled={busy}
-          onClick={() => {
-            setMessage("");
-            void refresh();
-          }}
-        />
-      </div>
-      <p role="status">{busy ? "Updating…" : message}</p>
-      {link && (
-        <label className="field">
-          Copy this single-use link now
-          <input readOnly value={link} onFocus={(e) => e.target.select()} />
-        </label>
-      )}
-      <datalist id="access-pools">
-        <option value="*">Installation and all pools</option>
-        {pools.map((p) => (
-          <option key={p.id} value={p.id}>
-            {p.name}
-          </option>
-        ))}
-      </datalist>
-      {data && (
-        <fieldset
-          key={data.revision}
-          disabled={busy}
-          className="min-w-0 border-0 p-0"
-        >
-          <legend className="sr-only">{section}</legend>
-          {section === "Users" && (
-            <>
-              <details className="panel-section">
-                <summary>Add user</summary>
-                {form(
-                  "add",
-                  "Add user",
-                  <label className="field">
-                    GitHub login
-                    <input name="login" required />
-                  </label>,
-                  firstGrant,
-                )}
-              </details>
-              {data.users.map((u) => (
-                <details className="panel-section" key={u.id}>
-                  <summary>
-                    <img
-                      alt=""
-                      loading="lazy"
-                      width="28"
-                      height="28"
-                      className="rounded-full align-middle"
-                      src={`https://avatars.githubusercontent.com/u/${u.id}?s=56`}
-                    />{" "}
-                    {u.login ?? "Awaiting sign-in"} · #{u.id} ·{" "}
-                    {u.suspended
-                      ? "Suspended"
-                      : u.active
-                        ? "Active"
-                        : "No access"}
-                    {u.lastAdmin && " · Last installation Admin"}
-                  </summary>
-                  <p className="muted">
-                    Last sign-in {u.lastSignIn ? date(u.lastSignIn) : "never"}
-                  </p>
-                  {u.bootstrap && (
-                    <p>
-                      Environment · {u.bootstrap.role} ·{" "}
-                      {u.bootstrap.pools === "*"
-                        ? "*"
-                        : u.bootstrap.pools.join(", ")}
-                    </p>
-                  )}
-                  {data.teams
-                    .filter((t) => t.members.includes(u.id))
-                    .map((t) => (
-                      <p key={t.name}>
-                        Team {t.name} · {describe(t.grants)}
-                      </p>
-                    ))}
-                  {form(
-                    "update",
-                    "Save direct grants",
-                    <strong>Direct access</strong>,
-                    u.direct,
-                    u.id,
-                  )}
-                  {!u.lastAdmin && u.bootstrap?.role !== "admin" && (
-                    <div className="settings-actions">
-                      <ActionButton
-                        variant="outline"
-                        icon={u.suspended ? "resume" : "pause"}
-                        onClick={() => {
-                          if (
-                            u.suspended ||
-                            window.confirm(
-                              "Suspend this user and end all their sessions?",
-                            )
-                          )
-                            void change(u.suspended ? "resume" : "suspend", {
-                              id: u.id,
-                            });
-                        }}
-                      >
-                        {u.suspended ? "Resume" : "Suspend"}
-                      </ActionButton>
-                      {!u.bootstrap &&
-                        remove(
-                          "remove",
-                          "Remove this user and end all their sessions",
-                          { id: u.id },
-                        )}
-                    </div>
-                  )}
-                </details>
-              ))}
-            </>
-          )}
-          {section === "Access requests" &&
-            (data.requests.length ? (
-              data.requests.map((r) => (
-                <section key={r.id} className="panel-section">
-                  <h3>
-                    {r.login} · #{r.id} · {date(r.requestedAt)}
-                  </h3>
-                  {form("approve", "Approve request", null, firstGrant, r.id)}
+    <PageShell
+      header={
+        <PageHeader
+          as="h2"
+          title={usersPages.find((item) => item.id === page)?.label}
+          actions={
+            !editor &&
+            available && (
+              <>
+                <IconButton
+                  label="Refresh access settings"
+                  icon="refresh"
+                  disabled={busy}
+                  onClick={() => {
+                    setNotice(undefined);
+                    void refresh();
+                  }}
+                />
+                {entry && (
                   <ActionButton
-                    variant="outline"
-                    icon="close"
-                    onClick={() => void change("ignore", { id: r.id })}
+                    icon="plus"
+                    disabled={busy}
+                    onClick={() => edit(entry.editor)}
                   >
-                    Ignore
+                    {entry.label}
                   </ActionButton>
-                </section>
-              ))
-            ) : (
-              <p>No pending requests.</p>
-            ))}
-          {section === "Teams" &&
-            [
-              { name: "", members: [] as number[], grants: firstGrant },
-              ...data.teams,
-            ].map((t) => (
-              <details className="panel-section" key={t.name}>
-                <summary>
-                  {t.name || "New team"}
-                  {t.name && " · " + describe(t.grants)}
-                </summary>
-                {form(
-                  "team",
-                  "Save team",
-                  <>
-                    <label className="field">
-                      Team name
-                      <input
-                        name="name"
-                        defaultValue={t.name}
-                        readOnly={!!t.name}
-                        required
-                      />
-                    </label>
-                    <strong>Members</strong>
-                    <div className="directory-actions">
-                      {data.users.map((u) => (
-                        <label key={u.id}>
-                          <input
-                            name="members"
-                            type="checkbox"
-                            value={u.id}
-                            defaultChecked={t.members.includes(u.id)}
-                          />{" "}
-                          {u.login} #{u.id}
-                        </label>
-                      ))}
-                    </div>
-                  </>,
-                  t.grants,
                 )}
-                {t.name &&
-                  remove("delete-team", "Delete team " + t.name, {
-                    name: t.name,
-                  })}
-              </details>
-            ))}
-          {section === "Permission sets" &&
-            [
-              { name: "", capabilities: [] as string[] },
-              ...data.permissions,
-            ].map((p) => (
-              <details className="panel-section" key={p.name}>
-                <summary>{p.name || "New permission set"}</summary>
-                {form(
-                  "permission",
-                  "Save permission set",
-                  <>
-                    <label className="field">
-                      Name
-                      <input
-                        name="name"
-                        required
-                        defaultValue={p.name}
-                        readOnly={!!p.name}
-                      />
-                    </label>
-                    <p>
-                      Installation actions such as managing users require a *
-                      grant. Include view status for the dashboard and view
-                      policy for settings.
-                    </p>
-                    <div className="directory-actions">
-                      {data.capabilities.map((c) => (
-                        <label key={c}>
-                          <input
-                            type="checkbox"
-                            name="capabilities"
-                            value={c}
-                            defaultChecked={p.capabilities.includes(c)}
-                          />{" "}
-                          {c.replaceAll("-", " ")}
-                        </label>
-                      ))}
-                    </div>
-                  </>,
-                )}
-                {p.name &&
-                  remove(
-                    "delete-permission",
-                    "Delete permission set " + p.name,
-                    { name: p.name },
-                  )}
-              </details>
-            ))}
-          {section === "Invites" && (
-            <>
-              {form(
-                "invite",
-                "Create invite",
-                <>
-                  <label className="field">
-                    GitHub login (leave blank for a single-use link)
-                    <input name="login" />
-                  </label>
-                  <label className="field">
-                    Expires in hours
-                    <input
-                      name="hours"
-                      type="number"
-                      min={1}
-                      max={720}
-                      defaultValue={24}
-                      required
-                    />
-                  </label>
-                </>,
-                firstGrant,
-              )}
-              {data.invites.map((i) => (
-                <p key={i.id}>
-                  {i.target?.login ?? "Single-use link"} · {describe(i.grants)}{" "}
-                  · {i.expiresAt <= Date.now() ? "Expired" : "Expires"}{" "}
-                  {date(i.expiresAt)}{" "}
-                  {remove("revoke-invite", "Revoke invite", { id: i.id })}
-                </p>
-              ))}
-            </>
-          )}
-          {section === "Audit log" && (
-            <>
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>When</th>
-                      <th>GitHub ID</th>
-                      <th>Action</th>
-                      <th>Details</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {data.events.map((e) => (
-                      <tr key={e.id}>
-                        <td>{date(e.at)}</td>
-                        <td>{e.actor}</td>
-                        <td>{e.action}</td>
-                        <td>{e.detail}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              {data.events.length >= 100 && data.events.at(-1)!.id > 1 && (
-                <ActionButton
-                  variant="outline"
-                  icon="chevron-down"
-                  onClick={() => void refresh(data.events.at(-1)!.id)}
-                >
-                  Older events
-                </ActionButton>
-              )}
-            </>
-          )}
-        </fieldset>
+              </>
+            )
+          }
+        />
+      }
+      sideMenu={
+        <SideMenu
+          ariaLabel="Users"
+          activeId={page}
+          items={usersPages.map(({ id, label }) => ({
+            id,
+            label,
+            href: dashboardHref({ section: "users", page: id }),
+            badge:
+              id === "requests" && count > 0 ? (
+                <StatusBadge size="compact" dot={false} tone="attention">
+                  {count}
+                </StatusBadge>
+              ) : undefined,
+          }))}
+        />
+      }
+    >
+      {link && !(directory.error instanceof AccessDenied) && (
+        <FormField
+          label="Copy this single-use link now"
+          htmlFor="access-invite"
+        >
+          <Input
+            id="access-invite"
+            readOnly
+            value={link}
+            onFocus={(e) => e.target.select()}
+          />
+        </FormField>
       )}
-    </section>
+      {directory.isError || changed ? (
+        <UnavailableState
+          message={
+            directory.error instanceof AccessDenied
+              ? "Access denied. Check your permissions."
+              : changed
+                ? "Access changed while loading the audit log."
+                : "Couldn’t load access settings. Check your connection."
+          }
+          action={
+            <Button disabled={busy} onClick={() => void refresh()}>
+              Retry
+            </Button>
+          }
+        />
+      ) : !data ? (
+        <EmptyState message="Loading access settings…" />
+      ) : (
+        <>
+          {notice && (
+            <Alert tone={notice.error ? "critical" : "good"}>
+              {notice.text}
+            </Alert>
+          )}
+          <fieldset
+            disabled={busy}
+            className="m-0 grid min-w-0 gap-4 border-0 p-0"
+          >
+            {editor ? (
+              <AccessEditor
+                editor={editor}
+                data={data}
+                pools={pools}
+                cancel={() => edit()}
+                reject={reject}
+                save={(fields) => void change(editor.action, fields)}
+              />
+            ) : (
+              <AccessTable
+                page={page}
+                data={
+                  page === "audit"
+                    ? {
+                        ...data,
+                        events: (pages ?? []).flatMap((p) => p.events),
+                      }
+                    : data
+                }
+                pools={pools}
+                edit={edit}
+                change={change}
+              />
+            )}
+            {page === "audit" && directory.hasNextPage && (
+              <div>
+                <Button onClick={() => void directory.fetchNextPage()}>
+                  Older events
+                </Button>
+              </div>
+            )}
+          </fieldset>
+        </>
+      )}
+    </PageShell>
   );
 }

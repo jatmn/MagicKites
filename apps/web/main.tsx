@@ -250,6 +250,7 @@ export function startDashboard(options?: StartDashboardOptions) {
     "pools",
     "settings",
     "savings",
+    "users",
   ]);
   const identity = byId("identity");
   const accountName = byId("account-name");
@@ -288,6 +289,7 @@ export function startDashboard(options?: StartDashboardOptions) {
     { pending: boolean; message: string }
   >();
   let creationGeneration = 0;
+  let usersGeneration = 0;
   let creationComplete = false;
   let justCreated:
     { poolId: string; warnings: PoolTokenWarningDetail[] } | undefined;
@@ -900,6 +902,7 @@ export function startDashboard(options?: StartDashboardOptions) {
   }
 
   function resetRouteViews() {
+    usersGeneration++;
     fleetAccessGeneration++;
     runnerTableStates.clear();
     resetCreation();
@@ -1283,6 +1286,8 @@ export function startDashboard(options?: StartDashboardOptions) {
     const poolId = route.section === "pools" ? route.poolId : undefined;
     const canCreate =
       session?.capabilities.installation.includes("create-pool") ?? false;
+    const manageUsers =
+      session?.capabilities.installation.includes("manage-users") ?? false;
     const activityRoute = route.section === "activity" ? route : undefined;
     const showLog = section === "activity" && activityRoute?.view === "log";
     const title = showLog
@@ -1296,6 +1301,7 @@ export function startDashboard(options?: StartDashboardOptions) {
       section === "jobs" ||
       section === "activity" ||
       (section === "setup" && canCreate) ||
+      (section === "users" && manageUsers) ||
       (data &&
         (section === "fleet" ||
           section === "runners" ||
@@ -1307,8 +1313,6 @@ export function startDashboard(options?: StartDashboardOptions) {
       document.title = `${title} · MagicKites`;
     }
     const canSeeUsage = hasUsageAccess(session);
-    const manageUsers =
-      session?.capabilities.installation.includes("manage-users") ?? false;
     if (section === "history") {
       const analyticsTab =
         route.section === "history" ? (route.tab ?? "overview") : "overview";
@@ -1492,17 +1496,30 @@ export function startDashboard(options?: StartDashboardOptions) {
           period={fleetPeriod}
         />
       );
-    } else if (section === "users" && session) {
+    } else if (section === "users" && route.section === "users" && session) {
+      const page = route.page ?? "list";
+      const generation = usersGeneration;
       lead = manageUsers ? (
-        <Suspense fallback={<p role="status">Loading users…</p>}>
+        <Suspense fallback={<EmptyState message="Loading users…" />}>
           <Users
-            key={session.githubUserId}
+            key={`${generation}:${page}`}
+            active={() =>
+              generation === usersGeneration &&
+              currentSession?.csrfToken === session.csrfToken &&
+              route.section === "users" &&
+              (route.page ?? "list") === page
+            }
+            page={page}
             session={session}
             pools={data?.pools ?? []}
           />
         </Suspense>
       ) : (
-        <p>Only installation administrators can manage users.</p>
+        <EmptyState
+          message="Ask an installation administrator to manage users."
+          actionLabel="View fleet"
+          actionHref="#/fleet"
+        />
       );
     } else if (section === "setup" && session) {
       const generation = creationGeneration;
@@ -1994,17 +2011,21 @@ export function startDashboard(options?: StartDashboardOptions) {
             previous.capabilities.installation,
             session.capabilities.installation,
           ));
-      // A new sign-in can have the same account and grants. Keep creation
-      // state local to that sign-in without using the token as a React key.
+      // Keep admin and creation state local to a sign-in, even for the
+      // same account and grants, without putting the token in React keys.
+      const signInChanged =
+        previous !== null && previous.csrfToken !== session.csrfToken;
+      const usersSessionChanged = signInChanged && route.section === "users";
       const creationSessionChanged =
-        previous !== null &&
-        previous.csrfToken !== session.csrfToken &&
+        signInChanged &&
         (route.section === "setup" || justCreated !== undefined);
       if (scopeChanged || grantsChanged) {
         resetAccountViews();
         displayedAccess = null;
         clearFleet();
         renderNotice("Loading runners…", "loading");
+      } else if (usersSessionChanged) {
+        usersGeneration++;
       } else if (creationSessionChanged) {
         resetCreation();
       } else if (previous === null) {
@@ -2026,6 +2047,7 @@ export function startDashboard(options?: StartDashboardOptions) {
         scopeChanged ||
         grantsChanged ||
         creationSessionChanged ||
+        usersSessionChanged ||
         destination
       ) {
         renderPage();

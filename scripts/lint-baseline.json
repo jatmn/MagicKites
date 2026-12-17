@@ -341,7 +341,7 @@
     "apps/web/main.tsx": {
       "eslint(no-shadow)": 7,
       "eslint(no-unsafe-finally)": 2,
-      "jsx-a11y(prefer-tag-over-role)": 3,
+      "jsx-a11y(prefer-tag-over-role)": 2,
       "unicorn(consistent-function-scoping)": 2
     },
     "apps/web/pool-configuration.tsx": {
@@ -500,15 +500,6 @@
     "apps/web/users.test.tsx": {
       "typescript(no-non-null-assertion)": 4,
       "unicorn(consistent-function-scoping)": 1
-    },
-    "apps/web/users.tsx": {
-      "jsx-a11y(prefer-tag-over-role)": 1,
-      "react-hooks(exhaustive-deps)": 1,
-      "react(exhaustive-effect-dependencies)": 1,
-      "react(no-array-index-key)": 1,
-      "react(purity)": 1,
-      "react(set-state-in-effect)": 1,
-      "typescript(no-non-null-assertion)": 5
     },
     "packages/control/activity/policy.ts": {
       "unicorn(no-array-sort)": 3
@@ -846,7 +837,7 @@
     }
   },
   "styles": {
-    "cssMaxLines": 2551,
+    "cssMaxLines": 2544,
     "duplicateDeclarationBlocks": {},
     "duplicateSelectors": {
       ".settings-actions > [role=\"status\"]": 2
@@ -1057,7 +1048,7 @@
         "raw-paragraph": 4
       },
       "apps/web/main.tsx": {
-        "raw-paragraph": 8
+        "raw-paragraph": 6
       },
       "apps/web/pool-configuration.tsx": {
         "raw-text-child": 1
@@ -1130,14 +1121,6 @@
         "raw-control:table": 4,
         "raw-paragraph": 28,
         "raw-text-child": 26
-      },
-      "apps/web/users.tsx": {
-        "missing-page-header": 1,
-        "raw-control:input": 9,
-        "raw-control:select": 2,
-        "raw-control:table": 1,
-        "raw-paragraph": 7,
-        "raw-text-child": 2
       }
     },
     "semanticControlExceptions": []

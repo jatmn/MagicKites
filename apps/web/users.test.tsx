@@ -5,6 +5,10 @@ import { poolCapabilities } from "./settings.ts";
 import { canManageAlert } from "./activity-model.ts";
 import { DashboardNav } from "./dashboard-pages.tsx";
 import { canManagePoolJobs } from "./jobs-model.ts";
+import { queries } from "./queries.ts";
+import Users, { type Directory } from "./users.tsx";
+import { AccessEditor } from "./users-editor.tsx";
+import { usersPages } from "./dashboard-navigation.ts";
 import { inviteUrl, startInvite } from "./invite.ts";
 
 test("Users navigation requires installation user management", () => {
@@ -105,4 +109,143 @@ test("invite links clear the fragment before posting the token and navigating to
   browser.location.hash = "#invite=invalid";
   await expect(startInvite(browser, signal)).rejects.toThrow("Invalid invite");
   expect(steps).toEqual(["/"]);
+});
+
+test("Users routes render one directory table, hiding numeric IDs and grant syntax", () => {
+  const grants = [
+    { role: "manager", pool: "*" },
+    { role: "Admin", pool: "linux" },
+  ];
+  const user = {
+    id: 7251846,
+    login: "alex",
+    lastSignIn: 1000,
+    direct: grants,
+    bootstrap: null,
+    suspended: false,
+    active: true,
+    lastAdmin: false,
+  };
+  const data: Directory = {
+    revision: 9,
+    users: [
+      user,
+      { ...user, id: 7251847, login: "protected", lastAdmin: true },
+      {
+        ...user,
+        id: 7251848,
+        login: "bootstrap",
+        direct: [],
+        bootstrap: new GitHubGrants("7251848:admin:*").summarize(7251848),
+      },
+    ],
+    teams: [
+      {
+        name: "Builders",
+        members: [user.id],
+        grants: [{ role: "Deploy", pool: "linux" }],
+      },
+    ],
+    permissions: [
+      { name: "Deploy", capabilities: ["view-status", "manage-users"] },
+      { name: "Admin", capabilities: ["view-status"] },
+    ],
+    capabilities: ["view-status", "manage-users"],
+    requests: [{ id: 7251849, login: "sam", requestedAt: 1000 }],
+    invites: [{ id: "example-invite", expiresAt: 1, grants }],
+    events: [
+      {
+        id: 1,
+        actor: user.id,
+        at: 1000,
+        action: "update",
+        detail: JSON.stringify({ id: user.id, grants }),
+      },
+    ],
+  };
+  const pools = [{ id: "linux", name: "Linux builds" }];
+  const key = ["access"];
+  const defaults = queries.getQueryDefaults(key);
+  queries.setQueryDefaults(key, {
+    initialData: { pages: [data], pageParams: [undefined] },
+  });
+  try {
+    for (const { id, label } of usersPages) {
+      const html = renderToStaticMarkup(
+        <Users
+          page={id}
+          session={{
+            csrfToken: "synthetic",
+            capabilities: { installation: ["manage-users"], pool: [] },
+          }}
+          active={() => true}
+          pools={pools}
+        />,
+      );
+      expect(html).toContain('data-slot="side-menu"');
+      expect(html).toContain(`href="#/users/${id}" aria-current="page"`);
+      expect(html).toContain(`>${label}</h2>`);
+      expect(html).toMatch(
+        /Access requests<\/span><span[^>]+data-tone="attention"[^>]*>1<\/span>/,
+      );
+      expect(html.match(/data-slot="data-table"/g)).toHaveLength(1);
+      expect(html).not.toMatch(/725184\d|\*|<details|Manage access|<select/);
+      const table = html.slice(html.indexOf("<table"));
+      if (id === "list") {
+        expect(html).toContain("Add user");
+        expect(table).toContain(
+          "Manager, Admin (permission set), Deploy (permission set)",
+        );
+        expect(table).toContain(">Admin</td>");
+        expect(table).toContain("Installation and all pools, Linux builds");
+        expect(table).toContain("Technical details");
+        expect(table.match(/>Suspend<\/button>/g)).toHaveLength(1);
+        expect(table.match(/>Remove<\/button>/g)).toHaveLength(1);
+        expect(table).toContain("Last admin");
+      } else if (id === "requests") {
+        expect(table).toContain(">sam<");
+        expect(table).toContain(">Approve</button>");
+        expect(table).toMatch(/class="[^"]*danger[^"]*">Ignore<\/button>/);
+      } else if (id === "teams") {
+        expect(table).toContain("Builders");
+        expect(table).toContain("Deploy (permission set) · Linux builds");
+      } else if (id === "permissions") {
+        expect(table).toMatch(/data-slot="status-badge"[^>]*>Manage users</);
+      } else if (id === "invites") {
+        expect(table).toContain("Single-use link");
+        expect(table).toContain("Expired");
+        expect(table).toMatch(/class="[^"]*danger[^"]*">Revoke<\/button>/);
+      } else {
+        expect(table).toContain(">alex<");
+        expect(table).toContain("Updated grants");
+        expect(table).toContain("Technical details");
+      }
+    }
+    const renderEditor = (options: typeof pools) =>
+      renderToStaticMarkup(
+        <AccessEditor
+          editor={{ action: "update", user }}
+          data={data}
+          pools={options}
+          cancel={() => {}}
+          reject={() => {}}
+          save={() => {}}
+        />,
+      );
+    const pending = renderEditor([]);
+    expect(pending).toContain('value="linux" selected="">linux</option>');
+    expect(pending).not.toMatch(/<input[^>]+name="pool"/);
+    const form = renderEditor(pools);
+    expect(form).toContain('value="linux" selected="">Linux builds</option>');
+    expect(form).not.toContain(">linux</option>");
+    expect(form).toContain("Team · Builders");
+    expect(form).toContain("Deploy (permission set) · Linux builds");
+    expect(form).toContain('value="*" selected="">Installation and all pools');
+    expect(form).toContain("Enter pool ID");
+    expect(form).toContain("Remove grant");
+    expect(form).not.toContain("7251846");
+  } finally {
+    queries.removeQueries({ queryKey: key });
+    queries.setQueryDefaults(key, defaults);
+  }
 });

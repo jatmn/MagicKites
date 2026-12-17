@@ -6,13 +6,6 @@
   padding: var(--panel-space);
 }
 
-.directory-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.75rem;
-  align-items: center;
-}
-
 .dashboard-page-actions {
   display: flex;
   flex-wrap: wrap;
