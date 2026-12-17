@@ -1135,18 +1135,26 @@ export async function runPass(
         () => false,
       ));
     const at = deps.now();
-    const [, , , rows] = await deps.store.runBatch([
+    const [, , , , rows] = await deps.store.runBatch([
       leaseGuard(lease),
+      // GitHub pickup can outlast the restart grace period. Fence the silent
+      // supervisor in the same transaction as release so a late renewal
+      // cannot cancel replacement or let the runner take another job.
+      {
+        sql: `UPDATE runner_credentials SET expires_at = {{now}}
+              WHERE revoked_at IS NULL AND expires_at > {{now}}
+                AND restart_at <= {{now}} - 60000
+                AND runner_id IN (SELECT runner_id FROM runner_claims
+                  WHERE finished_at IS NULL AND actual_github_id IS NOT NULL)`,
+      },
       expireOrders,
-      // GitHub pickup can outlast the restart grace period. Release the
-      // silent supervisor's matched claim so it can drain. Keep counting the
-      // job until GitHub finishes it or the app is confirmed gone.
+      // Keep counting the job until GitHub finishes it or the app is gone.
       {
         sql: `UPDATE runner_claims SET finished_at = {{now}}, released = 1
               WHERE finished_at IS NULL AND actual_github_id IS NOT NULL
                 AND EXISTS (SELECT 1 FROM runner_credentials c
                   WHERE c.runner_id = runner_claims.runner_id AND c.revoked_at IS NULL
-                    AND c.restart_at <= {{now}} - 60000)`,
+                    AND c.restart_at <= {{now}} - 60000 AND c.expires_at <= {{now}})`,
       },
       {
         sql: `SELECT pool_id, count(*) AS jobs FROM (

@@ -11799,7 +11799,8 @@ test("a GitHub-only manager scales from zero and dispatches jobs for two reposit
   // A restart restores the original environment even after multiple rotations.
   const rotated = await runner("renew");
   expect(rotated.status).toBe(200);
-  headers.Authorization = "Bearer " + (await rotated.text());
+  const active = "Bearer " + (await rotated.text());
+  headers.Authorization = active;
   await post(125);
   const order = await (await runner("claim", { waitSeconds: 0 })).json();
   expect(
@@ -11807,9 +11808,15 @@ test("a GitHub-only manager scales from zero and dispatches jobs for two reposit
       .status,
   ).toBe(204);
   await post(125, "in_progress", { runner_name: order.runnerName });
+  // Timely proof clears the first replay. A second rejection gets a fresh minute.
   headers.Authorization = bootstrap;
   expect((await runner("renew")).status).toBe(401);
-  await f.loop.pass();
+  await advanceMinutes(0.5);
+  headers.Authorization = active;
+  expect((await runner("telemetry", { pod: "pod-1" })).status).toBe(204);
+  headers.Authorization = bootstrap;
+  expect((await runner("renew")).status).toBe(401);
+  await advanceMinutes(0.5);
   expect(replacements()).toEqual([]);
   expect(
     f.observe
@@ -11817,8 +11824,18 @@ test("a GitHub-only manager scales from zero and dispatches jobs for two reposit
       .get(order.claimId),
   ).toEqual({ released: 0 });
 
-  // Recover before the 120-second pickup window expires, without losing demand.
-  await advanceMinutes(1);
+  // A late renewal during provider observation must not undo recovery
+  // after the manager has released the still-matched claim.
+  headers.Authorization = active;
+  let lateRenewal: number | undefined;
+  f.providers.overview = async () => {
+    lateRenewal = (await runner("renew")).status;
+    return overview();
+  };
+  await advanceMinutes(0.5);
+  f.providers.overview = async () => overview();
+  expect(lateRenewal).toBe(401);
+  expect((await runner("claim", { waitSeconds: 0 })).status).toBe(401);
   expect((await read("/v1/jobs")).running).toMatchObject([{ id: "125" }]);
   expect(replacements()).toEqual([{ reason: "supervisor-restarted" }]);
   await f.pump.pass();
