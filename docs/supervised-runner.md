@@ -47,7 +47,7 @@ or an empty list of rules for the default queue. An ambiguous queue or an
 extra agent tag constraint prevents direct acquisition. The Buildkite API
 token needs GraphQL access and `write_clusters` to read jobs and create
 [queue-restricted tokens](https://buildkite.com/docs/apis/rest-api/clusters/agent-tokens).
-The manager gives each order its own token expiring in five minutes.
+The manager gives each order its own token expiring in about 11 minutes.
 
 By default the manager chooses the oldest eligible job by GitHub creation time
 or Buildkite runnable time (creation time if absent), then first receipt.
