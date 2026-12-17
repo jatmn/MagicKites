@@ -4,6 +4,7 @@ import type { AnalyticsSummary } from "../../packages/metrics/analytics.ts";
 import {
   countOpenAlerts,
   openActionableAlerts,
+  safeAlertLink,
   type AlertsPayload,
 } from "./activity-model.ts";
 import { fleetLabels, shellLabels, streamLabels } from "./dashboard-labels.ts";
@@ -306,7 +307,8 @@ export function collectFleetAttentionItems(
         severity: alert.severity === "critical" ? "critical" : "attention",
         label: alert.message,
         detail: alert.poolName ?? "Alert",
-        href: alert.link ?? dashboardHref({ section: "activity" }),
+        href:
+          safeAlertLink(alert)?.href ?? dashboardHref({ section: "activity" }),
       });
     }
   }

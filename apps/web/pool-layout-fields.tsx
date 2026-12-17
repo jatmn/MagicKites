@@ -542,13 +542,16 @@ export function PoolLayoutFields({
                     }}
                   />
                 </label>
-                <div className="field">
-                  <label htmlFor={`extraEnv${index}`}>
-                    {keptKeys.length > 0
+                <FormField
+                  className="field"
+                  htmlFor={`extraEnv${index}`}
+                  label={
+                    keptKeys.length > 0
                       ? "Add or overwrite environment variables (KEY=VALUE per line)"
-                      : "Environment variables (KEY=VALUE per line, encrypted at rest)"}
-                    <InfoTip text="Saved environment values are encrypted at rest and never shown again." />
-                  </label>
+                      : "Environment variables (KEY=VALUE per line, encrypted at rest)"
+                  }
+                  help="Saved environment values are encrypted at rest and never shown again."
+                >
                   {keptKeys.length > 0 && (
                     <div className="grid gap-1">
                       <span className="text-[var(--muted)]">
@@ -581,6 +584,7 @@ export function PoolLayoutFields({
                   )}
                   <textarea
                     id={`extraEnv${index}`}
+                    aria-describedby={`extraEnv${index}-help`}
                     name={`extraEnv${index}`}
                     rows={2}
                     value={formatEnvLines(container.environment)}
@@ -595,7 +599,7 @@ export function PoolLayoutFields({
                       })
                     }
                   />
-                </div>
+                </FormField>
               </div>
               <ActionButton
                 size="sm"

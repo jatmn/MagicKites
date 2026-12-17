@@ -21,6 +21,7 @@ import {
   CardHeader,
   CardTitle,
   Checkbox,
+  FormField,
   FormSection,
   InfoTip,
   Input,
@@ -172,10 +173,7 @@ export function NumberField({
   const generatedId = useId();
   const controlId = id ?? generatedId;
   return (
-    <div className="field">
-      <label htmlFor={controlId}>
-        {label} {hint && <InfoTip text={hint} />}
-      </label>
+    <FormField className="field" label={label} htmlFor={controlId} help={hint}>
       <Input
         id={controlId}
         type="number"
@@ -183,8 +181,13 @@ export function NumberField({
         step={1}
         required={required}
         {...input}
+        aria-describedby={
+          [input["aria-describedby"], hint && `${controlId}-help`]
+            .filter(Boolean)
+            .join(" ") || undefined
+        }
       />
-    </div>
+    </FormField>
   );
 }
 
@@ -295,9 +298,15 @@ export function Schedule({
         }
         onInput={(event) => recheck(event, rename)}
       >
-        <label className="field">
-          Time zone
+        <FormField
+          className="field"
+          label="Time zone"
+          htmlFor="schedule-time-zone"
+          help={poolSettingsLabels.timeZoneHint}
+        >
           <Input
+            id="schedule-time-zone"
+            aria-describedby="schedule-time-zone-help"
             name="timeZone"
             list={
               supportedTimeZones.length ? "magickites-timezones" : undefined
@@ -317,8 +326,7 @@ export function Schedule({
               ))}
             </datalist>
           )}
-          <InfoTip text={poolSettingsLabels.timeZoneHint} />
-        </label>
+        </FormField>
         <fieldset className="weekdays">
           <legend>Working days</legend>
           {weekdayNames.map((name, index) => (
@@ -862,20 +870,23 @@ export function Scaling({
         onInput={(event) => recheck(event)}
       >
         <div className="form-grid">
-          <label className="field">
-            <span>
-              Mode{" "}
-              {values.mode === "queue" && (
-                <InfoTip
-                  text={
-                    current.routingBackend === "github"
-                      ? "Each eligible waiting or running job starts a runner up to the limit, and the next build waits for startup after idle shutdown."
-                      : "Needs a dedicated Buildkite queue and starts one runner per eligible job up to the limit, with a startup wait after idle shutdown."
-                  }
-                />
-              )}
-            </span>
+          <FormField
+            className="field"
+            label="Mode"
+            htmlFor="scaling-mode"
+            help={
+              values.mode !== "queue"
+                ? undefined
+                : current.routingBackend === "github"
+                  ? "Each eligible waiting or running job starts a runner up to the limit, and the next build waits for startup after idle shutdown."
+                  : "Needs a dedicated Buildkite queue and starts one runner per eligible job up to the limit, with a startup wait after idle shutdown."
+            }
+          >
             <NativeSelect
+              id="scaling-mode"
+              aria-describedby={
+                values.mode === "queue" ? "scaling-mode-help" : undefined
+              }
               name="mode"
               value={values.mode}
               disabled={!enabled}
@@ -892,7 +903,7 @@ export function Scaling({
               </option>
               <option value="queue">{poolSettingsLabels.modeQueue}</option>
             </NativeSelect>
-          </label>
+          </FormField>
           {!hasMode ? (
             <Alert tone={current.scalingInvalid ? "attention" : "info"}>
               {current.scalingInvalid
@@ -1070,12 +1081,15 @@ export function Scaling({
                 : "Set working hours under Schedule to enable Working hours."
             }
           />
-          <label className="field">
-            <span>
-              {poolSettingsLabels.idleCostPerHour}{" "}
-              <InfoTip text={poolSettingsLabels.excludesWaitAndStartup} />
-            </span>
+          <FormField
+            className="field"
+            label={poolSettingsLabels.idleCostPerHour}
+            htmlFor="scaling-idle-cost"
+            help={poolSettingsLabels.excludesWaitAndStartup}
+          >
             <Input
+              id="scaling-idle-cost"
+              aria-describedby="scaling-idle-cost-help"
               type="number"
               min="0"
               step="any"
@@ -1083,7 +1097,7 @@ export function Scaling({
               value={idleRate}
               onChange={(e) => setIdleRate(e.target.value)}
             />
-          </label>
+          </FormField>
           {warm !== null &&
             Number.isSafeInteger(warm) &&
             warm >= (values.mode === "queue" ? 0 : 1) &&

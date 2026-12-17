@@ -1,7 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AlertsPanel, sendAlertMutation } from "./activity.tsx";
-import type { AlertSession, AlertsPayload } from "./activity-model.ts";
+import {
+  safeAlertLink,
+  type AlertSession,
+  type AlertsPayload,
+} from "./activity-model.ts";
+import { collectFleetAttentionItems } from "./dashboard-pages.tsx";
 
 const originalFetch = globalThis.fetch;
 afterEach(() => {
@@ -118,6 +123,21 @@ const viewer: AlertSession = {
   csrfToken: "csrf-789",
   capabilities: { pool: ["view-status"], installation: [] },
 };
+
+test("pool alerts open the existing pool named new, never the creation form", () => {
+  const alert = {
+    kind: "container-restarts",
+    severity: "warning" as const,
+    message: "Runner restarted.",
+    poolId: "new",
+  };
+  for (const entry of [alert, { ...alert, link: "#/pools/new" }]) {
+    expect(safeAlertLink(entry)?.href).toBe("#/pools/%6Eew");
+    expect(collectFleetAttentionItems(null, { alerts: [entry] })[0]?.href).toBe(
+      "#/pools/%6Eew",
+    );
+  }
+});
 
 test("AlertsPanel renders status filter counts, occurrence badges, pool/runner pills, links, and admin actions", () => {
   const html = renderToStaticMarkup(

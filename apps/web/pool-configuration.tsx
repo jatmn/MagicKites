@@ -1,3 +1,4 @@
+import { FieldHelp } from "./ui/form-section.tsx";
 import {
   useCallback,
   useEffect,
@@ -15,6 +16,7 @@ import {
   Input,
   Alert,
   Checkbox,
+  FormField,
   PageHeader,
   PageShell,
   InfoTip,
@@ -677,7 +679,11 @@ export function RunnerConfiguration({
               }}
             />
             {routingBackend !== "buildkite" && (
-              <InfoTip text="Returning restores previous GitHub settings, while new routes allow all enabled repositories until an installation admin restricts access in Settings → Routing." />
+              <Alert tone="attention">
+                New GitHub routes allow all enabled repositories until an
+                installation admin restricts access in Settings → Routing.
+                Returning restores previous GitHub settings.
+              </Alert>
             )}
             {!needsQueue && savedRoute !== "github" && (
               <Alert tone="attention">
@@ -707,47 +713,46 @@ export function RunnerConfiguration({
                     true,
                   )}
                   {can("change-agent-token") && (
-                    <label className="field">
-                      Buildkite agent token (one queue only)
+                    <FormField
+                      className="field"
+                      label="Buildkite agent token (one queue only)"
+                      htmlFor="runner-configuration-agentToken"
+                      help={
+                        savedRoute === "github"
+                          ? "Enter a token for this queue."
+                          : "Leave blank to keep the current token unless changing queues, which requires a new token."
+                      }
+                      error={errors.agentToken}
+                    >
                       <Input
+                        id="runner-configuration-agentToken"
                         name="agentToken"
                         type="password"
                         autoComplete="new-password"
                         maxLength={512}
                         aria-invalid={errors.agentToken ? true : undefined}
-                        aria-describedby={`runner-configuration-token-hint${errors.agentToken ? " runner-configuration-agentToken-error" : ""}`}
+                        aria-describedby={`runner-configuration-agentToken-help${errors.agentToken ? " runner-configuration-agentToken-error" : ""}`}
                         onInput={() => setConfirmed(false)}
                       />
-                      <span id="runner-configuration-token-hint">
-                        <InfoTip
-                          text={
-                            savedRoute === "github"
-                              ? "Enter a token for this queue."
-                              : "Leave blank to keep the current token unless changing queues, which requires a new token."
-                          }
-                        />
-                      </span>
-                      {errors.agentToken && (
-                        <span
-                          className="field-error"
-                          id="runner-configuration-agentToken-error"
-                        >
-                          {errors.agentToken}
-                        </span>
-                      )}
-                    </label>
+                    </FormField>
                   )}
                 </div>
                 {can("change-agent-token") && (
-                  <label htmlFor="confirm-queue-token" className="field-check">
+                  <div className="field-check">
                     <Checkbox
                       id="confirm-queue-token"
+                      aria-describedby="confirm-queue-token-help"
                       checked={confirmed}
                       onCheckedChange={(next) => setConfirmed(next === true)}
                     />
-                    I selected the new token for this queue.{" "}
-                    <InfoTip text="If the token check against your Buildkite organization, cluster and queue fails on save, confirm the first runner connects before scaling up." />
-                  </label>
+                    <label htmlFor="confirm-queue-token">
+                      I selected the new token for this queue.
+                    </label>
+                    <FieldHelp
+                      id="confirm-queue-token-help"
+                      text="If the token check against your Buildkite organization, cluster and queue fails on save, confirm the first runner connects before scaling up."
+                    />
+                  </div>
                 )}
               </>
             )}
@@ -783,7 +788,10 @@ export function RunnerConfiguration({
                     setVolumes(next);
                   }}
                 />
-                <InfoTip text={resourceFieldLabels.runnerNumberHint} />
+                <FieldHelp
+                  id="override-runner-help"
+                  text={resourceFieldLabels.runnerNumberHint}
+                />
                 {overrideRows.map(({ key, initial }, index) => {
                   const overrideLabel = initial?.slot
                     ? `runner ${initial.slot}`
@@ -805,11 +813,7 @@ export function RunnerConfiguration({
                             aria-invalid={
                               errors[`overrideSlot${key}`] ? true : undefined
                             }
-                            aria-describedby={
-                              errors[`overrideSlot${key}`]
-                                ? `overrideSlot${key}-error`
-                                : undefined
-                            }
+                            aria-describedby={`override-runner-help${errors[`overrideSlot${key}`] ? ` overrideSlot${key}-error` : ""}`}
                           />
                           {errors[`overrideSlot${key}`] && (
                             <span

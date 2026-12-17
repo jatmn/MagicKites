@@ -28,6 +28,7 @@ import {
 import type { FleetResponse, Pool } from "./fleet-model.ts";
 import { PoolsPanel, powerChangeMessage } from "./fleet-view.tsx";
 import {
+  NumberField,
   Override,
   PoolBurstinessCard,
   PoolSettings,
@@ -905,6 +906,23 @@ test("limited saved scaling values name the specific field, saved value, and bin
   );
 });
 
+test("runner limits keep the help and error descriptions apart from the label", () => {
+  const html = renderToStaticMarkup(
+    <>
+      <NumberField
+        id="maximum"
+        label="Maximum runners"
+        hint="Set an upper limit."
+        aria-describedby="maximum-error"
+      />
+      <span id="maximum-error">Required</span>
+    </>,
+  );
+  expect(html).toContain('for="maximum">Maximum runners</label>');
+  expect(html).toContain('id="maximum-help">Set an upper limit.</span>');
+  expect(html).toContain('aria-describedby="maximum-error maximum-help"');
+});
+
 test("Routing never renders an unreachable tab list while checking access", () => {
   const html = renderToStaticMarkup(
     <PoolSettings
@@ -1529,6 +1547,7 @@ test("Runner setup shows the saved GitHub route without queue or token fields", 
   expect(html).toContain(
     '<option value="github" selected="">GitHub Actions</option>',
   );
+  expect(html).toContain(">New GitHub routes allow all enabled repositories");
   expect(html).not.toContain('name="queueId"');
   expect(html).not.toContain('name="agentToken"');
 });
@@ -1571,6 +1590,13 @@ function renderRunnerSetup(configuration: Partial<Configuration> = {}) {
 
 test("Runner setup shows name, region, size and routing first and keeps the rest in one Advanced section", () => {
   const html = renderRunnerSetup();
+  for (const id of ["runner-configuration-agentToken", "confirm-queue-token"]) {
+    expect(html).toContain(`for="${id}"`);
+    expect(html).toContain(`aria-describedby="${id}-help"`);
+    expect(html).toContain(`id="${id}-help"`);
+  }
+  for (const [label] of html.matchAll(/<label\b[^>]*>[\s\S]*?<\/label>/g))
+    expect(label).not.toContain('role="img"');
   expect(html).not.toContain('name="imageVariant"');
   expect(html).not.toContain("Runner image");
   const advanced = html.indexOf('<details class="advanced-settings"');

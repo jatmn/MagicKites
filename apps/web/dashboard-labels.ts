@@ -284,7 +284,7 @@ export const packingPlanLabels = {
     "Bunny apps use replicated pods with one agent and 10 GB of temporary disk per runner container.",
   maxRunnersPerGroupLabel: "Max runners per group (optional)",
   maxRunnersPerGroupTooltip:
-    "Leave blank to pack as many runners as fit into each pod for fewer Bunny apps, or lower the limit to scale down in smaller steps.",
+    "Leave blank to fit as many runners as possible in each group, or lower the limit for smaller scaling steps.",
   maxRunnersPerGroupPlaceholder: "Auto (pack full)",
   appsLabel: "Bunny apps",
   scaleStepLabel: "Scale step",

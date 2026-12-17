@@ -1,12 +1,14 @@
+import { FieldHelp } from "./ui/form-section.tsx";
 import type { DataTableColumn } from "./ui/table.tsx";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { fetchJson, fetchResponse, queries } from "./queries.ts";
 import { send, type EditorSession } from "./settings.ts";
 import {
   Alert,
   Checkbox,
   DataTable,
+  FormField,
   InfoTip,
   EmptyState,
   Label,
@@ -174,6 +176,7 @@ function RoutingFields({
   repositories: Directory["repositories"];
   busy?: boolean;
 }) {
+  const prefix = useId();
   const [all, setAll] = useState(!route.repositories.length);
   const [selection, setSelection] = useState(route.repositories);
   const names = new Map(
@@ -186,27 +189,46 @@ function RoutingFields({
     if (!names.has(id)) names.set(id, "Unavailable repository #" + id);
   return (
     <>
-      <label className="field">
-        Label sets
+      <FormField
+        className="field"
+        label="Label sets"
+        htmlFor={`${prefix}-sets`}
+        help="Enter comma-separated workflow labels, one set per line, matching exactly except for case, order, priority and per-job FIFO labels."
+      >
         <textarea
           className="github-label-sets"
           required
+          id={`${prefix}-sets`}
+          aria-describedby={`${prefix}-sets-help`}
           name="sets"
           rows={3}
           defaultValue={route.labelSets.map((set) => set.join(", ")).join("\n")}
         />
-        <InfoTip text="Enter comma-separated workflow labels, one set per line, matching exactly except for case, order, priority and per-job FIFO labels." />
-      </label>
-      <label className="field">
-        Fork policy
-        <select name="forkPolicy" defaultValue={route.forkPolicy ?? ""}>
+      </FormField>
+      <FormField
+        className="field"
+        label="Fork policy"
+        htmlFor={`${prefix}-forkPolicy`}
+        help="Repository overrides take precedence, and jobs from forks or non-contributors may require approval in Jobs."
+      >
+        <select
+          id={`${prefix}-forkPolicy`}
+          aria-describedby={`${prefix}-forkPolicy-help`}
+          name="forkPolicy"
+          defaultValue={route.forkPolicy ?? ""}
+        >
           <PolicyOptions inherit="Repository defaults" />
         </select>
-        <InfoTip text="Repository overrides take precedence, and jobs from forks or non-contributors may require approval in Jobs." />
-      </label>
-      <label className="field">
-        Pool order
+      </FormField>
+      <FormField
+        className="field"
+        label="Pool order"
+        htmlFor={`${prefix}-position`}
+        help="For equally specific sets, lower numbers come first, with ties sorted by pool ID."
+      >
         <input
+          id={`${prefix}-position`}
+          aria-describedby={`${prefix}-position-help`}
           name="position"
           type="number"
           min="0"
@@ -214,28 +236,37 @@ function RoutingFields({
           required
           defaultValue={route.position}
         />
-        <InfoTip text="For equally specific sets, lower numbers come first, with ties sorted by pool ID." />
-      </label>
-      <label className="choice">
-        <input
-          name="strictFifo"
-          type="checkbox"
-          defaultChecked={route.strictFifo}
-        />{" "}
-        Strict FIFO
-        <InfoTip text="Best-effort pools hold jobs with a magickites-job-* label, while strict pools require a unique one on every job." />
-      </label>
+      </FormField>
+      <div className="field-check">
+        <label>
+          <input
+            aria-describedby={`${prefix}-fifo-help`}
+            name="strictFifo"
+            type="checkbox"
+            defaultChecked={route.strictFifo}
+          />{" "}
+          Strict FIFO
+        </label>
+        <FieldHelp
+          id={`${prefix}-fifo-help`}
+          text="Best-effort pools hold jobs with a magickites-job-* label, while strict pools require a unique one on every job."
+        />
+      </div>
       <fieldset className="choice">
         <legend>Queue priority</legend>
         <label>
           <input
             name="priorityEnabled"
+            aria-describedby={`${prefix}-priority-help`}
             type="checkbox"
             defaultChecked={route.priorityEnabled}
           />{" "}
           Enable priority
         </label>
-        <InfoTip text="Enable magickites-priority-high, magickites-priority-low and manual reordering in Jobs, or leave off for first in, first out." />
+        <FieldHelp
+          id={`${prefix}-priority-help`}
+          text="Enable magickites-priority-high, magickites-priority-low and manual reordering in Jobs, or leave off for first in, first out."
+        />
         <label>
           <input
             name="honorBuildkitePriority"
@@ -257,10 +288,11 @@ function RoutingFields({
         </label>
       </fieldset>
       <fieldset className="choice">
-        <legend>
-          Allowed repositories{" "}
-          <InfoTip text="Use separate labels or cancel held pull_request workflows in GitHub to prevent queued jobs blocking matching runners in the same repository." />
-        </legend>
+        <legend>Allowed repositories</legend>
+        <Alert tone="attention">
+          Queued pull_request jobs can block matching runners in the same
+          repository. Use separate labels or cancel held workflows in GitHub.
+        </Alert>
         <label>
           <input
             type="checkbox"
