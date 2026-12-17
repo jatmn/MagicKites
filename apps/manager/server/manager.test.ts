@@ -492,6 +492,7 @@ async function fixture(
     directory,
     created,
     createdRequests,
+    now: () => now,
     advance(ms: number) {
       now += ms;
     },
@@ -13001,6 +13002,7 @@ test("an unchanged poll restores missing Unicode routing keys once after migrati
 async function dispatchFixture(
   onJit?: () => void,
   remove?: (url: string) => Response,
+  log?: ManagerParts["log"],
 ) {
   const deletions: string[] = [];
   const registrations: {
@@ -13047,7 +13049,7 @@ async function dispatchFixture(
       }
       throw new Error("Unexpected GitHub request");
     },
-    undefined,
+    log,
     "1234:admin:*",
     true,
   );
@@ -13501,6 +13503,15 @@ test("supervisor FIFO claims the earlier shared job, fences both runners and rec
       if (url.pathname.endsWith("/tokens")) {
         const body = JSON.parse(String(init.body));
         tokens.push(body);
+        // Buildkite evaluates whole seconds against its clock at creation.
+        const expiry = Math.floor(Date.parse(body.expires_at) / 1000) * 1000;
+        const createdAt = f.now() + 10_000;
+        if (!(expiry - createdAt >= 600_000)) {
+          return Response.json(
+            { message: "Validation failed: expires_at is too soon" },
+            { status: 422 },
+          );
+        }
         return Response.json(
           { ...body, token: "order-token" },
           { status: 201 },
@@ -13531,6 +13542,7 @@ test("supervisor FIFO claims the earlier shared job, fences both runners and rec
     write.createQueueAgentToken.bind(write);
   await f.postJob(123);
   await f.postJob(124);
+  f.advance(999);
   const first = await f.a();
   expect(first.status).toBe(200);
   const order = await first.json();
@@ -13546,7 +13558,7 @@ test("supervisor FIFO claims the earlier shared job, fences both runners and rec
   });
   expect(purposes.at(-1)).toBe("jobs");
   expect(Date.parse(String(tokens[0]!.expires_at)) - f.parts.now!()).toBe(
-    300_000,
+    660_000 - 999,
   );
   expect((await f.a()).status).toBe(204);
   const next = await (await f.b()).json();
@@ -13618,6 +13630,71 @@ test("supervisor FIFO claims the earlier shared job, fences both runners and rec
     repository: "team/app",
   });
 });
+
+test.each([422, 502])(
+  "shared Buildkite dispatch logs safe diagnostics for HTTP %i",
+  async (status) => {
+    const logs: Parameters<NonNullable<ManagerParts["log"]>>[] = [];
+    const f = await dispatchFixture(undefined, undefined, (...entry) =>
+      logs.push(entry),
+    );
+    const apiToken = "fixture-api-credential";
+    const orderToken = "fixture-agent-credential";
+    const urlSecret = "fixture-query-credential";
+    const urlPassword = "fixture-url-password";
+    const message =
+      `Validation failed: Expires at is too soon. Bearer ${apiToken}, ${orderToken}, ` +
+      `https://user:${urlPassword}@example.org/?key=${urlSecret}`;
+    const read = new BuildkiteReadClient({
+      organization: "example-org",
+      token: apiToken,
+      fetch: async (_url, init) =>
+        scheduledJobsResponse(init, [
+          {
+            id: jobId,
+            rules: ["queue=ci-linux"],
+            priority: 0,
+            runnableAt: new Date(f.now() - 8000).toISOString(),
+          },
+        ]),
+    });
+    const reject = mock(async () =>
+      status === 422
+        ? Response.json({ message, token: orderToken }, { status })
+        : new Response(message, { status }),
+    );
+    const write = new BuildkiteWriteClient({
+      organization: "example-org",
+      token: apiToken,
+      fetch: reject,
+    });
+    f.parts.buildkite.listLiveJobs = read.listLiveJobs.bind(read);
+    f.parts.buildkiteWrite.createQueueAgentToken =
+      write.createQueueAgentToken.bind(write);
+
+    expect((await f.a()).status).toBe(503);
+    expect(reject).toHaveBeenCalledTimes(1);
+    expect(logs).toContainEqual([
+      "work-order-provider-write-failed",
+      {
+        provider: "buildkite",
+        api: "REST",
+        purpose: "jobs",
+        status,
+        kind: status === 422 ? "invalid-request" : "unavailable",
+        ...(status === 422
+          ? { message: "Validation failed", fields: "expires_at" }
+          : {}),
+      },
+    ]);
+    const logged = JSON.stringify(logs);
+    for (const secret of [apiToken, orderToken, urlSecret, urlPassword]) {
+      expect(logged).not.toContain(secret);
+    }
+    expect(logged).not.toContain("https://");
+    expect(logged).not.toContain("Bearer");
+  },
+);
 
 test("supervisor FIFO races, expiry, stale observations and policy holds never duplicate a claim", async () => {
   const f = await dispatchFixture();

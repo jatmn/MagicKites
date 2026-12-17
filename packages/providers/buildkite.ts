@@ -2031,6 +2031,23 @@ export interface PauseRequest {
   timeoutInMinutes?: number;
 }
 
+function inspectAgentTokenError(body: unknown) {
+  if (typeof body !== "object" || body === null || !("message" in body))
+    return {};
+  // Buildkite's validation message can echo credential values. Retain only
+  // the known prefix and the name of a request field at the start of its reason.
+  const message = body.message;
+  if (typeof message !== "string" || !/^Validation failed\b/i.test(message))
+    return {};
+  const field = message.match(
+    /^Validation failed:\s*(expires[ _]at|allow[ _]all[ _]queues|allowed[ _]queue[ _]ids|description)\b/i,
+  )?.[1];
+  return {
+    message: "Validation failed",
+    ...(field ? { fields: [field.toLowerCase().replaceAll(" ", "_")] } : {}),
+  };
+}
+
 /**
  * Per-registration pause and resume. Each call sends one request and returns
  * on 204. A `conflict` (HTTP 422) means the agent was already paused or not
@@ -2093,6 +2110,7 @@ export class BuildkiteWriteClient {
       fetch: this.#fetch,
       headers: this.#headers,
       signal,
+      ...(purpose === "jobs" ? { inspectError: inspectAgentTokenError } : {}),
       body: {
         description,
         allow_all_queues: false,

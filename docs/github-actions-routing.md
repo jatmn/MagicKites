@@ -194,7 +194,10 @@ that it rotates on startup and every ten minutes. For GitHub, the manager
 requests a one-job just-in-time (JIT) registration
 scoped to the selected repository, even in an organization. Personal private
 repositories need no organization runner group. For Buildkite in a shared
-pool, each order carries a queue-restricted agent token expiring in five minutes.
+pool, each order carries an agent token restricted to the pool's queue. The
+manager sets the expiry 11 minutes ahead, rounded down to the nearest second,
+to allow for request latency and clock skew against Buildkite's 10-minute
+minimum at creation.
 
 A one-job registration can run in a reused container. Workflow steps run
 as the same unprivileged user and can see the short-lived JIT argument.
