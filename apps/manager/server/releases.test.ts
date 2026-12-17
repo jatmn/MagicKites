@@ -19,6 +19,7 @@ import {
   ReleaseCheckError,
   type PublishedRelease,
 } from "../../../packages/providers/releases.ts";
+import { ProviderError } from "../../../packages/providers/http.ts";
 import { createReleaseRoutes, ReleaseWatcher } from "./releases.ts";
 
 const cleanup: Array<() => void> = [];
@@ -121,7 +122,9 @@ async function createFixture(
   const grants = new GitHubGrants(
     "1:read-only:pool-a,2:read-only:pool-b,3:admin:*,4:read-only:*",
   );
+  const logs: Record<string, string | number>[] = [];
   const route = createReleaseRoutes({
+    log: (event, detail) => logs.push({ event, ...detail }),
     readPrincipal: async (request): Promise<AuthenticatedPrincipal | null> => {
       const id = request.headers.get("X-User-Id");
       if (!id) return null;
@@ -164,6 +167,7 @@ async function createFixture(
 
   return {
     sqlite,
+    logs,
     route,
     watcher,
     get,
@@ -185,6 +189,78 @@ async function createFixture(
     },
   };
 }
+
+test("release rejections log only the pool, status and safe reason", async () => {
+  const f = await createFixture();
+  const secret = "synthetic-sensitive-value";
+  await f.get(1);
+  const pin = { revision: 0, version: "0.1.0", digest: digest("a") };
+  await f.put(1, "pool-a", pin);
+  await f.put(3, "pool-a", { ...pin, digest: secret });
+  await f.put(3, "pool-a", pin);
+  await f.route(
+    new Request(
+      "https://manager.example.org/v1/pools/pool-a/release?ignored=" + secret,
+      { method: "PUT", headers: { authorization: secret } },
+    ),
+  );
+  expect(f.logs).toEqual([
+    {
+      event: "pool-release-rejected",
+      poolId: "pool-a",
+      status: 403,
+      error: "forbidden",
+    },
+    {
+      event: "pool-release-rejected",
+      poolId: "pool-a",
+      status: 400,
+      error: "invalid-field",
+    },
+    {
+      event: "pool-release-rejected",
+      poolId: "pool-a",
+      status: 409,
+      error: "unchanged",
+    },
+    {
+      event: "pool-release-rejected",
+      poolId: "pool-a",
+      status: 401,
+      error: "authentication-required",
+    },
+  ]);
+  const published = publishedRelease("0.2.0", digest("b"));
+  published.manifest.repository = "registry.example.org/other/runner";
+  f.setLatestRelease(published);
+  await f.watcher.check();
+  const refused = await f.put(3, "pool-a", {
+    revision: 0,
+    version: "0.2.0",
+    digest: digest("b"),
+  });
+  expect(refused.status).toBe(409);
+  expect(f.logs.at(-1)).toEqual({
+    event: "pool-release-rejected",
+    poolId: "pool-a",
+    status: 409,
+    error: "release-not-pullable",
+  });
+  const broken = await createFixture({
+    onRunBatch: () => {
+      throw new Error(secret);
+    },
+  });
+  expect((await broken.put(3, "pool-b", pin)).status).toBe(503);
+  expect(broken.logs).toEqual([
+    {
+      event: "pool-release-rejected",
+      poolId: "pool-b",
+      status: 503,
+      error: "releases-unavailable",
+    },
+  ]);
+});
 
 test("GET /v1/releases enforces RBAC isolation and immediately reflects out-of-band pool mutations", async () => {
   const f = await createFixture();
@@ -257,6 +333,15 @@ test("PUT /v1/pools/:id/release commits in 2 DB batches, returns fresh state on 
     pool: { poolId: "pool-a", version: "0.2.0", revision: 1 },
   });
 
+  expect(f.logs).toEqual([
+    {
+      event: "pool-release-rejected",
+      poolId: "pool-a",
+      status: 409,
+      error: "revision-conflict",
+    },
+  ]);
+
   // Watcher updates are reflected live on GET /v1/releases.
   f.setLatestRelease(publishedRelease("0.3.0", digest("c")));
   await f.watcher.check();
@@ -306,6 +391,15 @@ test("PUT /v1/pools/:id/release enforces upgrade-smoke gating when needsReplacem
     error: "upgrade-smoke-not-configured",
   });
 
+  expect(noSmoke.logs).toEqual([
+    {
+      event: "pool-release-rejected",
+      poolId: "pool-a",
+      status: 409,
+      error: "upgrade-smoke-not-configured",
+    },
+  ]);
+
   // 2. With upgradeSmoke configured, validate unavailable (503), cluster mismatch (409), and matching cluster (200).
   let smokeMode: "error" | "mismatch" | "ok" = "error";
   const checkedClusters: string[] = [];
@@ -313,7 +407,13 @@ test("PUT /v1/pools/:id/release enforces upgrade-smoke gating when needsReplacem
     upgradeSmoke: {
       async matchesCluster(clusterId) {
         checkedClusters.push(clusterId);
-        if (smokeMode === "error") throw new Error("smoke-down");
+        if (smokeMode === "error")
+          throw new ProviderError(
+            "forbidden",
+            403,
+            undefined,
+            "synthetic-private-body",
+          );
         return smokeMode === "ok";
       },
     },
@@ -355,6 +455,21 @@ test("PUT /v1/pools/:id/release enforces upgrade-smoke gating when needsReplacem
     digest: digest("b"),
   });
   expect(accepted.status).toBe(200);
+  expect(withSmoke.logs).toEqual([
+    {
+      event: "pool-release-rejected",
+      poolId: "pool-a",
+      status: 503,
+      error: "upgrade-smoke-pipeline-unavailable",
+      providerStatus: 403,
+    },
+    {
+      event: "pool-release-rejected",
+      poolId: "pool-a",
+      status: 409,
+      error: "upgrade-smoke-cluster-mismatch",
+    },
+  ]);
   expect((await accepted.json()).pool).toMatchObject({
     poolId: "pool-a",
     version: "0.2.0",
@@ -391,6 +506,14 @@ test("PUT /v1/pools/:id/release enforces upgrade-smoke gating when needsReplacem
     digest: digest("b"),
   });
   expect(conflict.status).toBe(409);
+  expect(raced.logs).toEqual([
+    {
+      event: "pool-release-rejected",
+      poolId: "pool-a",
+      status: 409,
+      error: "runner-inventory-changed",
+    },
+  ]);
   expect(await conflict.json()).toMatchObject({
     error: "runner-inventory-changed",
     pool: {

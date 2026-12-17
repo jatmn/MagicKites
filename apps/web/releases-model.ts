@@ -35,6 +35,34 @@ export interface ReleasesView {
   pools: PoolReleaseView[];
 }
 
+const releaseReasons: Readonly<Record<string, string>> = {
+  "upgrade-smoke-not-configured":
+    "To replace active runners, configure BK_BUNNY_UPGRADE_SMOKE_PIPELINE or scale the pool to zero runners first.",
+  "upgrade-smoke-cluster-mismatch":
+    "The upgrade smoke pipeline belongs to a different Buildkite cluster than this pool.",
+  "release-not-pullable":
+    "The pool has no matching image pin, or the registry or repository doesn't match this digest.",
+  "revision-conflict":
+    "Someone else changed these settings. After the pool reloads, review the version and try again.",
+  "runner-inventory-changed":
+    "The pool's runners changed. After the pool reloads, check its runners and try again.",
+  unchanged: "The pool already runs that version and image.",
+  "upgrade-smoke-pipeline-unavailable":
+    "Couldn't verify the upgrade smoke pipeline. Retry or check the manager logs.",
+  "releases-unavailable":
+    "Versions are unavailable. Check the current version and try again.",
+};
+
+export function releaseFailure(error?: string, detail?: string) {
+  const message =
+    error && Object.hasOwn(releaseReasons, error)
+      ? releaseReasons[error]
+      : error && humanizeCode(error)
+        ? `The version couldn't be changed: ${humanizeCode(error)}.`
+        : "The version couldn't be changed.";
+  return detail?.trim() ? `${message} ${detail.trim()}` : message;
+}
+
 /** One line for a pool: its version and how far its runners have moved to it. */
 export function describePoolRelease(pool: PoolReleaseView): string {
   const runners = pool.runners === 1 ? "1 runner" : `${pool.runners} runners`;

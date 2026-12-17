@@ -3,6 +3,8 @@ import {
   serverErrorReasons,
   serverFieldLabels,
 } from "./dashboard-labels.ts";
+import { releaseFailure } from "./releases-model.ts";
+import { toast } from "./ui/toast-store.ts";
 
 export type PoolScopes = Partial<Record<string, "*" | readonly string[]>>;
 
@@ -46,6 +48,13 @@ export interface EditorSession extends PoolAccess {
   capabilities: { pool: string[]; installation: string[] };
 }
 
+// A write may finish after sign-out or a change of grants.
+let notificationGeneration = 0;
+export function resetActionNotifications() {
+  notificationGeneration++;
+  toast.clear();
+}
+
 export async function send(
   path: string,
   session: EditorSession,
@@ -53,7 +62,9 @@ export async function send(
   body?: unknown,
   headers: Record<string, string> = {},
 ): Promise<Response> {
-  return fetch(path, {
+  const generation = notificationGeneration;
+  const pool = /^\/v1\/pools\/([a-z0-9-]+)\/release$/.exec(path)?.[1];
+  const response = await fetch(path, {
     method,
     credentials: "same-origin",
     redirect: "error",
@@ -68,7 +79,50 @@ export async function send(
           },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     signal: AbortSignal.timeout(9_000),
+  }).catch((error: unknown) => {
+    if (generation === notificationGeneration)
+      toast.error(
+        pool
+          ? `Version change not confirmed for pool ${pool}`
+          : "Action not confirmed",
+        "Check the current settings before trying again.",
+      );
+    throw error;
   });
+  if (response.ok || (path === "/auth/logout" && response.status === 401))
+    return response;
+  // Leave the response readable for the form's own field and retry handling.
+  const refusal = (await response
+    .clone()
+    .json()
+    .catch(() => null)) as Record<string, unknown> | null;
+  if (
+    generation !== notificationGeneration ||
+    (path === "/v1/jobs/reorder" &&
+      response.status === 409 &&
+      refusal?.requiresFallback === true)
+  )
+    return response;
+  const data: FailureBody = {};
+  if (typeof refusal?.error === "string") data.error = refusal.error;
+  if (typeof refusal?.message === "string") data.message = refusal.message;
+  if (typeof refusal?.field === "string") data.field = refusal.field;
+  if (pool && (response.status === 409 || response.status === 503)) {
+    const detail =
+      typeof refusal?.detail === "string" ? refusal.detail : data.message;
+    const message = releaseFailure(data.error, detail);
+    if (response.status === 409 && data.error === "unchanged")
+      toast.info(`Version unchanged for pool ${pool}`, message);
+    else toast.error(`Version change failed for pool ${pool}`, message);
+  } else {
+    toast.error(
+      pool ? `Version change failed for pool ${pool}` : "Action failed",
+      response.status === 409
+        ? data.message || "This action conflicts with the current state."
+        : formatFailure(response.status, data),
+    );
+  }
+  return response;
 }
 
 export interface FailureBody {

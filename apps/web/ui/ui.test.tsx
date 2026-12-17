@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { activeToastDialog } from "./toast.tsx";
 import {
   Alert,
   AlertDescription,
@@ -621,6 +622,32 @@ describe("apps/web/ui shared layer", () => {
     expect(html).not.toContain("Hidden");
   });
 
+  test("toast placement follows the focused modal and falls back to the open native or Radix dialog", () => {
+    const outer = {} as Element;
+    const nested = {} as Element;
+    for (const selector of [
+      "dialog[open]",
+      '[role="dialog"][data-state="open"]',
+      '[role="alertdialog"][data-state="open"]',
+    ]) {
+      const doc = {
+        querySelector: (selectors: string) =>
+          selectors.includes(selector) ? outer : null,
+      };
+      expect(activeToastDialog(doc)).toBe(outer);
+      expect(
+        activeToastDialog({
+          ...doc,
+          activeElement: {
+            closest: (selectors: string) =>
+              selectors.includes(selector) ? nested : null,
+          } as Element,
+        }),
+      ).toBe(nested);
+    }
+    expect(activeToastDialog({ querySelector: () => null })).toBeNull();
+  });
+
   test("toast store enqueues, bounds, dismisses, and Toaster renders overlay notifications", () => {
     const firstId = toast.error(
       "Could not save release",
@@ -631,6 +658,7 @@ describe("apps/web/ui shared layer", () => {
 
     const html = renderToStaticMarkup(<Toaster />);
     expect(html).toContain('data-slot="toast-viewport"');
+    expect(html).toContain('title="Dismiss notification"');
     expect(html).toContain("Could not save release");
     expect(html).toContain("Set BK_BUNNY_UPGRADE_SMOKE_PIPELINE first.");
     expect(html).toContain('data-tone="critical"');
