@@ -221,6 +221,7 @@ test("only the current fence applies the schema and records each migration once"
       { version: 40, applied_at: 1_100 },
       { version: 41, applied_at: 1_100 },
       { version: 42, applied_at: 1_100 },
+      { version: 43, applied_at: 1_100 },
     ]);
   });
 });
@@ -280,6 +281,7 @@ test("rolls back partial DDL and migration history when schema application fails
       { version: 40, applied_at: 1_000 },
       { version: 41, applied_at: 1_000 },
       { version: 42, applied_at: 1_000 },
+      { version: 43, applied_at: 1_000 },
     ]);
   });
 });
@@ -884,6 +886,7 @@ test("upgrades a version 1 store in place and keeps its rows", () => {
       { version: 40, applied_at: 1_000 },
       { version: 41, applied_at: 1_000 },
       { version: 42, applied_at: 1_000 },
+      { version: 43, applied_at: 1_000 },
     ]);
     expect(
       observe

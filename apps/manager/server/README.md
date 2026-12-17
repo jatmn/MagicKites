@@ -348,11 +348,10 @@ stops working. No rotated value is written to the job directory.
 The credential owner sends the bearer token, `X-MagicKites-Runner-Id` and
 `X-MagicKites-App-Id` (from `BUNNYNET_MC_APPID`) to `POST /v1/runner/telemetry`
 with the same JSON as Buildkite telemetry. In supervised mode a refused
-credential stops dispatch, including any running job. If a restart or a
-lost renewal response leaves the runner without the
-current value, the manager detects expiry on the database clock. It replaces
-the idle runner through the same guarded rollout used for domain changes.
-The operation reason is `supervisor-credential-expired`.
+credential stops dispatch, including any running job. A renewal with the
+superseded bootstrap starts a one-minute wait for a current proof. Without
+one the manager schedules [guarded replacement](../../../docs/managed-deployment.md#troubleshoot-runner-telemetry)
+once the runner is idle. Expiry still covers a lost renewal response.
 
 Both routes require HTTPS on the canonical host and share the per-runner
 rate limit across rotations. The manager limits lookups to 30 per minute

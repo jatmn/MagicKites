@@ -190,9 +190,10 @@ It rotates on startup and after ten minutes, including during a job. The
 reporter sends JSON over private pipes and the supervisor posts it to
 `/v1/runner/telemetry`. All requests use the current bearer token,
 `X-MagicKites-Runner-Id` and `X-MagicKites-App-Id` over HTTPS. The runner
-retries initial renewal while the manager records its app ID. A refused
-rotated credential ends dispatch. A lost rotation needs manager replacement
-after expiry. During a job the supervisor checks the reporter on each
+allows four initial renewal attempts on HTTP 401 while the manager records
+its app ID. A refused rotated credential ends dispatch. After a restart,
+the manager [replaces an idle runner](managed-deployment.md#troubleshoot-runner-telemetry)
+that can only present the original bootstrap. During a job the supervisor checks the reporter on each
 heartbeat. While idle it checks before each poll. If the reporter exits,
 the supervisor restarts it at the next check, with at least five seconds
 between launches.
@@ -260,8 +261,11 @@ is the wrapper exit code. Provider events determine workflow conclusions.
 A running job requires a confirmed claim. A refused renewal or report,
 or three failed attempts to renew or report a start or heartbeat, stops
 the agent and retires the container. This prevents continued work after
-the manager may have reassigned a claim. The supervisor still attempts
-cleanup and a final report. If only the finish report fails, the job has
+the manager may have reassigned a claim. A malformed HTTP 200 heartbeat
+reply counts as a missed acknowledgement and uses the same retry budget.
+The supervisor still attempts cleanup and a final report. On failure it
+logs the route, status or exception class, wrapper exit status and the
+separate helper and workspace cleanup results. If only the finish report fails, the job has
 already exited and the manager must reconcile its outcome.
 
 A drain lets the current agent finish. Cancellation and SIGTERM forward a

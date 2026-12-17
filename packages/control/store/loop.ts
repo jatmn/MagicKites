@@ -34,6 +34,7 @@ export interface LoopRunner {
   legacyTelemetry?: boolean;
   supervised?: boolean;
   supervisorExpired?: boolean;
+  supervisorRestartAt?: number | null;
   releaseVersion: string | null;
   sizeLabel: string | null;
   /** Number of runner containers inside each pod of this app (1 for single-runner apps). */
@@ -174,6 +175,8 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
           supervised, telemetry_url AS telemetryUrl, telemetry_url IS NULL AND telemetry_token_hash IS NOT NULL AS legacyTelemetry,
           EXISTS (SELECT 1 FROM runner_credentials c WHERE c.runner_id = runners.runner_id
             AND c.revoked_at IS NULL AND c.expires_at <= {{now}}) AS supervisorExpired,
+          (SELECT c.restart_at FROM runner_credentials c WHERE c.runner_id = runners.runner_id
+            AND c.revoked_at IS NULL AND c.restart_at <= {{now}} - 60000) AS supervisorRestartAt,
           power_drain_retry_at AS powerDrainRetryAt, size_label AS sizeLabel, resource_limits_json AS resourceLimitsJson,
           state = 'starting' AND EXISTS (
             SELECT 1 FROM operations o WHERE o.id = substr(runners.create_request_key, 1, instr(runners.create_request_key, ':') - 1)
@@ -228,6 +231,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
       legacyTelemetry: int(row.legacyTelemetry) === 1,
       supervised: row.supervised === 1,
       supervisorExpired: int(row.supervisorExpired) === 1,
+      supervisorRestartAt: optionalInt(row.supervisorRestartAt),
       releaseVersion: optionalText(row.releaseVersion),
       sizeLabel:
         optionalText(row.sizeLabel) ??

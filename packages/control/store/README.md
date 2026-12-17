@@ -85,6 +85,9 @@ managers.
 
 `runner_credentials` stores one SHA-256 digest per supervisor runner plus
 its scopes, issue, expiry and revocation times and the preceding digest.
+Migration 043 retains the bootstrap digest across rotations and timestamps
+suspected restarts. For existing runners only the last superseded digest
+is available. Only the current digest authorizes requests.
 The database clock determines expiry. Rotation atomically replaces the current
 digest. Runner teardown, app reassignment and pool archival revoke it in the
 same transaction. Buildkite telemetry continues using `telemetry_token_hash`.

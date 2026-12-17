@@ -191,7 +191,7 @@ interface Observed {
   /** Ready runners needing a release, telemetry URL or supervisor credential replacement. */
   driftedRunners: Map<
     string,
-    "release" | "telemetry" | "credential" | "supervision"
+    "release" | "telemetry" | "credential" | "restart" | "supervision"
   >;
 }
 
@@ -626,8 +626,8 @@ async function observe(
   const unhealthySidecarRunners: Observed["unhealthySidecarRunners"] = [];
   const unhealthyContainers: Record<string, number> = {};
   const driftedRunners: Observed["driftedRunners"] = new Map();
-  // A restarted reporter or a lost renewal response can leave only a superseded
-  // bootstrap token. Expiry on the store clock is definitive even without pod metrics.
+  // Allow a minute for a live supervisor to disprove a bootstrap replay.
+  // Credential expiry still covers lost renewals without a restart.
   const expectedDigest = pool.imageDigest;
   if (deps.telemetryUrl && expectedDigest !== null) {
     for (const runner of pool.runners) {
@@ -643,6 +643,11 @@ async function observe(
       if (stale) driftedRunners.set(runner.runnerId, "telemetry");
       else if (pool.routingBackend !== "buildkite" && !runner.supervised)
         driftedRunners.set(runner.runnerId, "supervision");
+      else if (
+        pool.routingBackend !== "buildkite" &&
+        runner.supervisorRestartAt != null
+      )
+        driftedRunners.set(runner.runnerId, "restart");
       else if (pool.routingBackend !== "buildkite" && runner.supervisorExpired)
         driftedRunners.set(runner.runnerId, "credential");
     }
@@ -2477,6 +2482,7 @@ async function upgrade(
   if (
     drift === "telemetry" ||
     drift === "credential" ||
+    drift === "restart" ||
     drift === "supervision"
   ) {
     if (!room)
@@ -2490,11 +2496,14 @@ async function upgrade(
       { runnerId: candidate.runnerId, steady },
       candidate.runnerId,
       now,
-      drift === "credential"
-        ? "supervisor-credential-expired"
-        : drift === "supervision"
-          ? "supervisor-migration"
-          : "telemetry-migration",
+      drift === "restart"
+        ? "supervisor-restarted"
+        : drift === "credential"
+          ? "supervisor-credential-expired"
+          : drift === "supervision"
+            ? "supervisor-migration"
+            : "telemetry-migration",
+      drift === "restart" ? candidate.supervisorRestartAt : null,
     );
   }
   // Retiring first is allowed only with another runner left working (connected and not paused), so a
@@ -2594,6 +2603,7 @@ async function submit(
   runnerId: string | undefined,
   now: number,
   reason = kind === "replace-runner" ? "idle-refresh" : "policy",
+  expectedRestartAt?: number | null,
 ): Promise<PassDecision> {
   const last = await lastIntentAttempt(deps.store, pool.poolId, intentId);
   if (last && last.finishedAt === null)
@@ -2627,6 +2637,7 @@ async function submit(
     fence: lease,
     poolId: pool.poolId,
     ...(runnerId !== undefined ? { runnerId } : {}),
+    ...(expectedRestartAt != null ? { expectedRestartAt } : {}),
     requestKey,
     requestHash: requestKey,
     expectedRevision: pool.revision,

@@ -29,6 +29,10 @@ TOKEN = re.compile(rb"[a-zA-Z0-9_-]{43}")
 JOB_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
+class DispatchFailed(Exception):
+    """The failed order has already been reported and logged."""
+
+
 class Drained(Exception):
     """SIGTERM interrupted a long poll or a wait for the agent."""
 
@@ -39,6 +43,14 @@ class Unavailable(Exception):
 
 class Refused(Exception):
     """An invalid order, rejected proof or unexpected manager response."""
+
+
+def reason(error):
+    # Only our exceptions carry a fixed route and numeric HTTP status.
+    # Never log exception text, response bodies, order fields or argv.
+    route, status = error.args if isinstance(error, (Refused, Unavailable)) else ("local", None)
+    detail = f"route={route} error={type(error.__cause__ or error).__name__}"
+    return detail if status is None else f"{detail} status={status}"
 
 
 class Manager:
@@ -64,7 +76,7 @@ class Manager:
                          "Content-Type": "application/json"}
         self.token = token
         self.renew_at = 0
-        self.bootstrap_until = time.monotonic() + 900
+        self.bootstrap_attempts = 0
 
     def post(self, route, body, timeout=3):
         # Never follow redirects or send credentials to a proxy from the job environment.
@@ -75,10 +87,10 @@ class Manager:
             response = conn.getresponse()
             data = response.read(MAX_BODY + 1)
             if len(data) > MAX_BODY:
-                raise Refused
+                raise Refused(route, response.status)
             return response.status, data
         except (OSError, http.client.HTTPException) as error:
-            raise Unavailable from error
+            raise Unavailable(route, None) from error
         finally:
             conn.close()
 
@@ -86,7 +98,7 @@ class Manager:
         if time.monotonic() >= self.renew_at:
             token = self.request_once("renew", b"")
             if not TOKEN.fullmatch(token):
-                raise Refused
+                raise Refused("renew", 200)
             self.token = token
             self.renew_at = time.monotonic() + RENEW_SECONDS
 
@@ -97,9 +109,9 @@ class Manager:
         try:
             result = json.loads(data)
         except (ValueError, RecursionError) as error:
-            raise Refused from error
+            raise Refused(route, 200) from error
         if not isinstance(result, dict):
-            raise Refused
+            raise Refused(route, 200)
         return result
 
     def request_once(self, route, body):
@@ -110,11 +122,13 @@ class Manager:
             return None
         # Bunny may start the container before the manager records its app ID.
         # Only a first renewal can race adoption. Never reuse a refused rotation.
-        if status == 401 and not self.renew_at and time.monotonic() < self.bootstrap_until:
-            raise Unavailable
+        if status == 401 and route == "renew" and not self.renew_at:
+            self.bootstrap_attempts += 1
+            if self.bootstrap_attempts < 4:
+                raise Unavailable(route, status)
         if status in (408, 429) or status >= 500:
-            raise Unavailable
-        raise Refused
+            raise Unavailable(route, status)
+        raise Refused(route, status)
 
 
 def relay_telemetry(manager, reporter):
@@ -165,18 +179,18 @@ def launch(order):
         job, token = order["jobId"], order["agentToken"]
         if (not env.get("BUILDKITE_AGENT_QUEUE") or not isinstance(job, str) or not JOB_ID.fullmatch(job)
                 or not isinstance(token, str) or not re.fullmatch(r"[!-~]{1,4096}", token)):
-            raise Refused
+            raise Refused("claim", 200)
         env.update(RUNNER_MODE="buildkite", BUILDKITE_AGENT_TOKEN=token)
         command = [BIN + "bunny-buildkite-entrypoint", "start", "--acquire-job", job, "--reflect-exit-status"]
     elif order.get("source") == "github" and order.keys() == common | {"runnerName", "jitConfig"}:
         name, config = order["runnerName"], order["jitConfig"]
         if (not isinstance(name, str) or not ID.fullmatch(name) or len(name) > 64
                 or not isinstance(config, str) or not re.fullmatch(r"[A-Za-z0-9_+/-]+=*", config)):
-            raise Refused
+            raise Refused("claim", 200)
         env.update(RUNNER_MODE="github-actions", GITHUB_ACTIONS_RUNNER_NAME=name, GITHUB_ACTIONS_JIT_CONFIG=config)
         command = [BIN + "bunny-github-actions-entrypoint", "start"]
     else:
-        raise Refused
+        raise Refused("claim", 200)
     return subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, start_new_session=True)
 
 
@@ -208,15 +222,15 @@ def reap_helpers(reporter):
             if reporter is not None:
                 helpers.discard(reporter.pid)
             if not helpers:
-                return True
+                return "ok"
             for pid in helpers:
                 # Only signal our own live, unreaped children. No other thread waits on them.
                 if os.waitpid(pid, os.WNOHANG)[0] == 0:
                     os.kill(pid, signal.SIGKILL)
             time.sleep(0.01)
-    except (OSError, ValueError):
-        pass
-    return False
+    except (OSError, ValueError) as error:
+        return type(error).__name__
+    return "timeout"
 
 
 def cleanup(source):
@@ -227,12 +241,13 @@ def cleanup(source):
         process = subprocess.Popen([BIN + "bunny-cleanup-job", "--post-job"], env=env,
                                    stdin=subprocess.DEVNULL, start_new_session=True)
         try:
-            return process.wait(timeout=12) == 0
+            code = process.wait(timeout=12)
+            return "ok" if code == 0 else f"exit-{code}"
         except subprocess.TimeoutExpired:
             stop_group(process, 0)
-    except OSError:
-        pass
-    return False
+            return "timeout"
+    except OSError as error:
+        return type(error).__name__
 
 
 class Supervisor:
@@ -262,17 +277,25 @@ class Supervisor:
                 self.manager.renew()
                 reply = self.manager.request("report", {"claimId": claim, "event": event, **fields})
                 if reply.get("action") not in ("continue", "cancel", "drain"):
-                    raise Refused
+                    raise Refused("report", 200)
                 return reply["action"]
-            except Unavailable:
+            except (Unavailable, Refused) as error:
+                # A malformed success is a missing acknowledgement, not a
+                # rejected claim. Retry this idempotent heartbeat within budget.
+                if isinstance(error, Refused) and not (
+                    event == "heartbeat" and error.args == ("report", 200)
+                ):
+                    raise
                 if attempt == 2 or self.stopping.wait(1 << attempt):
                     raise
 
     def execute(self, order):
         claim, source = order.get("claimId"), order.get("source")
         if not isinstance(claim, str) or not ID.fullmatch(claim):
-            raise Refused
+            raise Refused("claim", 200)
         child = None
+        failure = None
+        event = "launch"
         status = 127
         cancelled = False
         drain = False
@@ -298,8 +321,8 @@ class Supervisor:
                     break
                 finally:
                     self.interruptible = False
-        except (OSError, Unavailable, Refused):
-            drain = True
+        except (OSError, Unavailable, Refused) as error:
+            failure = error
             cancelled = child is not None
         finally:
             cancelled |= self.stopping.is_set()
@@ -307,12 +330,26 @@ class Supervisor:
                 drain |= stop_group(child, STOP_SECONDS)
                 code = child.returncode
                 status = code if code >= 0 else 128 - code
-            stopped = reap_helpers(self.reporter)
-            cleaned = cleanup(source) and stopped
-        action = self.report(claim, "finished", exitStatus=status, cancelled=cancelled, cleanupOk=cleaned)
-        if not cleaned or not child:
-            raise Refused
-        return drain or action == "drain"
+            reap = reap_helpers(self.reporter)
+            sweep = cleanup(source)
+            cleaned = reap == sweep == "ok"
+        outcome = (f"exitStatus={status} cancelled={str(cancelled).lower()} "
+                   f"cleanupOk={str(cleaned).lower()} reap={reap} cleanup={sweep}")
+        detail = f"{reason(failure)} event={event}" if failure else ""
+        try:
+            action = self.report(claim, "finished", exitStatus=status, cancelled=cancelled, cleanupOk=cleaned)
+        except (OSError, Unavailable, Refused) as error:
+            detail = f"{detail} {reason(error)} event=finished".strip()
+        if detail or not cleaned:
+            if not detail:
+                detail = "route=report event=finished error=CleanupFailed"
+            print(f"bunny runner: dispatch failed {detail} {outcome}", file=sys.stderr)
+            raise DispatchFailed
+        if drain or action == "drain" or self.stopping.is_set():
+            cause = "signal" if self.stopping.is_set() else "cancel" if cancelled else "drain"
+            print(f"bunny runner: dispatch stopped route=report reason={cause} {outcome}", file=sys.stderr)
+            return True
+        return False
 
     def run(self):
         delay = 1
@@ -331,7 +368,7 @@ class Supervisor:
                         self.interruptible = False
                     # Back off if a proxy or manager returns empty polls immediately.
                     if order.get("action") == "idle" and time.monotonic() - started < 1:
-                        raise Unavailable
+                        raise Unavailable("claim", 204)
                 except Drained:
                     break
                 except Unavailable:
@@ -344,7 +381,7 @@ class Supervisor:
                 if order.get("action") == "idle":
                     continue
                 if order.get("action") != "run":
-                    raise Refused
+                    raise Refused("claim", 200)
                 if self.execute(order):
                     break
         finally:
@@ -371,8 +408,13 @@ def main():
     signal.signal(signal.SIGINT, supervisor.stop)
     try:
         supervisor.run()
-    except (Refused, Unavailable):
-        print("bunny runner: supervisor could not complete dispatch", file=sys.stderr)
+    except DispatchFailed:
+        return 1
+    except (Refused, Unavailable, OSError) as error:
+        detail = reason(error)
+        if not supervisor.manager.renew_at and error.args == ("renew", 401):
+            detail += " bootstrap rejected (possibly rotated)"
+        print(f"bunny runner: dispatch failed {detail} cleanupOk=unknown", file=sys.stderr)
         return 1
     return 0
 
