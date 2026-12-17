@@ -26,13 +26,12 @@ import {
   type FleetPeriod,
 } from "./dashboard-navigation.ts";
 import {
-  CommandStrip,
   DashboardNav,
   FleetAttention,
   PoolDirectory,
   PoolUnavailable,
   SetupPage,
-  StreamStatusPill,
+  FleetStatusLinks,
   type StreamMode,
 } from "./dashboard-pages.tsx";
 import {
@@ -217,8 +216,6 @@ export function startDashboard(options?: StartDashboardOptions) {
   const signOutButton = byId<HTMLButtonElement>("sign-out");
   const update = byId("fleet-update");
   const updateRoot = makeRoot(update);
-  const commandStrip = byId("command-strip");
-  const commandStripRoot = makeRoot(commandStrip);
   const shortcutsTrigger = byId<HTMLButtonElement>("shortcuts-trigger");
   const shortcutsDialog = byId<HTMLDialogElement>("shortcuts-dialog");
   const notice = byId("notice");
@@ -290,7 +287,6 @@ export function startDashboard(options?: StartDashboardOptions) {
   let introMounted = false;
   let detailMounted = false;
   let updateMounted = false;
-  let commandStripMounted = false;
   let streamMode: StreamMode = "polling";
   let lastFleetUpdateAt: number | null = null;
   let editorOpenSeq = 0;
@@ -628,7 +624,12 @@ export function startDashboard(options?: StartDashboardOptions) {
   }
 
   function renderStreamStatus() {
-    if (signedOut || lastFleetUpdateAt === null) {
+    if (
+      !currentSession ||
+      !fleetData ||
+      signedOut ||
+      lastFleetUpdateAt === null
+    ) {
       update.hidden = true;
       if (updateMounted) {
         updateRoot.render(null);
@@ -639,22 +640,12 @@ export function startDashboard(options?: StartDashboardOptions) {
     update.hidden = false;
     updateMounted = true;
     updateRoot.render(
-      <StreamStatusPill mode={streamMode} updatedAt={lastFleetUpdateAt} />,
+      <FleetStatusLinks
+        data={fleetData}
+        mode={streamMode}
+        updatedAt={lastFleetUpdateAt}
+      />,
     );
-  }
-
-  function renderCommandStrip() {
-    if (!currentSession || !fleetData || signedOut) {
-      commandStrip.hidden = true;
-      if (commandStripMounted) {
-        commandStripRoot.render(null);
-        commandStripMounted = false;
-      }
-      return;
-    }
-    commandStrip.hidden = false;
-    commandStripMounted = true;
-    commandStripRoot.render(<CommandStrip data={fleetData} />);
   }
 
   function ensureMaintenance() {
@@ -960,7 +951,6 @@ export function startDashboard(options?: StartDashboardOptions) {
       totalsMounted = false;
       lastTotalsData = null;
     }
-    renderCommandStrip();
     historyView?.setFleet(null);
     renderStreamStatus();
     renderPage();
@@ -1329,7 +1319,7 @@ export function startDashboard(options?: StartDashboardOptions) {
     } else {
       usageView?.setActive(false);
     }
-    // Keep alerts live across all sections so the nav badge and command strip stay current.
+    // Keep alerts live across all sections so the nav and header badges stay current.
     if (section && data) {
       alerts.activate();
       alerts.setVisible(section === "activity");
@@ -1857,7 +1847,6 @@ export function startDashboard(options?: StartDashboardOptions) {
         "settings",
       ]),
     );
-    renderCommandStrip();
     historyView?.setFleet(data);
     renderStreamStatus();
 

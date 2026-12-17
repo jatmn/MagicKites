@@ -22,11 +22,7 @@ import {
   navigationShortcuts,
   usageTabs,
 } from "./dashboard-navigation.ts";
-import {
-  CommandStrip,
-  PoolDirectory,
-  StreamStatusPill,
-} from "./dashboard-pages.tsx";
+import { PoolDirectory, FleetStatusLinks } from "./dashboard-pages.tsx";
 import {
   activityToCsv,
   describeActivity,
@@ -768,10 +764,6 @@ test("rendered dashboard components and CSV exports contain zero banned jargon (
       ),
     ],
     [
-      "CommandStrip",
-      renderToStaticMarkup(createElement(CommandStrip, { data: sampleFleet })),
-    ],
-    [
       "PoolDirectory",
       renderToStaticMarkup(
         createElement(PoolDirectory, { pools: sampleFleet.pools }),
@@ -1306,36 +1298,43 @@ test("rendered dashboard components and CSV exports contain zero banned jargon (
       ),
     ],
     [
-      "StreamStatusPill(sse)",
+      "FleetStatusLinks(sse)",
       renderToStaticMarkup(
-        createElement(StreamStatusPill, {
+        createElement(FleetStatusLinks, {
+          data: sampleFleet,
           mode: "sse",
           updatedAt: 1_800_000_000_000,
         }),
       ),
     ],
     [
-      "StreamStatusPill(polling)",
+      "FleetStatusLinks(polling)",
       renderToStaticMarkup(
-        createElement(StreamStatusPill, {
+        createElement(FleetStatusLinks, {
+          data: sampleFleet,
           mode: "polling",
           updatedAt: 1_800_000_000_000,
         }),
       ),
     ],
     [
-      "StreamStatusPill(reconnecting)",
+      "FleetStatusLinks(reconnecting)",
       renderToStaticMarkup(
-        createElement(StreamStatusPill, {
+        createElement(FleetStatusLinks, {
+          data: sampleFleet,
           mode: "reconnecting",
           updatedAt: 1_800_000_000_000,
         }),
       ),
     ],
     [
-      "StreamStatusPill(outOfDate)",
+      "FleetStatusLinks(outOfDate)",
       renderToStaticMarkup(
-        createElement(StreamStatusPill, { mode: "sse", updatedAt: 1_000 }),
+        createElement(FleetStatusLinks, {
+          data: sampleFleet,
+          mode: "sse",
+          updatedAt: 1_000,
+        }),
       ),
     ],
     [
@@ -1502,7 +1501,7 @@ test("plain-language tooltips preserve technical definitions where operators nee
   expect(analyticsMetaLabels.pointInterval("5 min")).toBe("Each point = 5 min");
 });
 
-test("analytics and command-strip CSS rules use only type-scale and spacing tokens", () => {
+test("analytics CSS rules use only type-scale and spacing tokens", () => {
   const stylesCss = readFileSync(
     resolve(import.meta.dir, "styles.css"),
     "utf8",
@@ -1525,19 +1524,14 @@ test("analytics and command-strip CSS rules use only type-scale and spacing toke
     expect(stylesCss, `styles.css must define ${token}`).toContain(token);
   }
 
-  // Strip comments and inspect every rule whose selector targets .analytics-*, .analytics-summary, or .command-*.
+  // Strip comments and inspect every rule whose selector targets .analytics-*.
   const stripped = stylesCss.replace(/\/\*[\s\S]*?\*\//g, "");
   const ruleRe = /([^{}@]+)\{([^{}]+)\}/g;
   const violations: string[] = [];
   for (const match of stripped.matchAll(ruleRe)) {
     const selector = match[1]!.trim();
     const body = match[2]!;
-    if (
-      !/\.(?:analytics-[a-z0-9-]+|analytics-summary|command-[a-z0-9-]+)/i.test(
-        selector,
-      )
-    )
-      continue;
+    if (!/\.analytics-[a-z0-9-]+/i.test(selector)) continue;
     for (const rawDecl of body.split(";")) {
       const decl = rawDecl.trim();
       if (!decl) continue;

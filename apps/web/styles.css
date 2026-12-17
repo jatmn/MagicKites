@@ -249,9 +249,6 @@ h3 {
   gap: 0.5rem;
   margin-bottom: 1.25rem;
 }
-.update {
-  font-size: 0.8rem;
-}
 #refresh {
   gap: 0.45rem;
   font-size: 0.82rem;
@@ -308,15 +305,11 @@ h3 {
   .refresh-controls {
     flex-wrap: wrap;
   }
-  .update {
-    font-size: 0.73rem;
-  }
   .page-heading {
     margin-bottom: 0.8rem;
   }
 }
-.muted,
-.update {
+.muted {
   color: var(--muted);
 }
 .button {
@@ -2430,70 +2423,15 @@ td.numeric {
   margin: 0;
 }
 
-/* Live Stream Pill & Persistent Command Strip */
-.stream-status-wrap {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.45rem;
-}
-.stream-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.38rem;
-  padding: 0.2rem 0.6rem;
-  border-radius: 999px;
-  font-size: 0.76rem;
-  font-weight: 680;
-  line-height: 1.25;
-  white-space: nowrap;
-  background: var(--surface);
-  color: var(--muted);
-}
-.stream-dot {
-  width: 0.45rem;
-  height: 0.45rem;
-  border-radius: 50%;
-  background: currentColor;
-  flex: 0 0 auto;
-}
 .notice[data-tone="success"],
-.badge.good,
-.stream-pill-sse {
+.badge.good {
   background: var(--accent-soft);
   color: var(--accent);
 }
-.stream-pill-sse .stream-dot {
-  animation: stream-pulse 2.2s ease-in-out infinite;
-}
 .notice[data-tone="warning"],
-.badge.attention,
-.stream-pill-polling,
-.stream-pill-reconnecting {
+.badge.attention {
   background: var(--warn-soft);
   color: var(--warn);
-}
-.stream-age {
-  font-size: 0.78rem;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-@keyframes stream-pulse {
-  0%,
-  100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.4;
-    transform: scale(0.82);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .stream-pill-sse .stream-dot {
-    animation: none;
-  }
 }
 
 #shortcuts-trigger {
@@ -2508,50 +2446,15 @@ td.numeric {
   color: var(--ink);
 }
 
-#command-strip {
-  margin-block-end: var(--space-4);
-}
-.analytics-actions,
-.command-strip {
+.analytics-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2) var(--space-4);
 }
-.command-kpi {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  font-size: var(--text-sm);
-  min-width: 0;
-}
-.command-kpi-label {
-  color: var(--muted);
-  font-weight: 600;
-  white-space: nowrap;
-}
-.command-kpi-value {
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.command-kpi-value.kpi-attention {
-  color: var(--warn);
-}
-.analytics-stat-empty,
-.command-kpi-value.command-kpi-empty {
+.analytics-stat-empty {
   color: var(--muted);
   cursor: help;
-}
-.command-kpi .metric-track {
-  width: 3.4rem;
-  min-width: 3.4rem;
-  height: 0.34rem;
-}
-.command-strip-alerts {
-  margin-inline-start: auto;
-  text-decoration: none;
-  border-radius: 999px;
 }
 
 /* Quick Filter Pills, Export Actions & Rich Runner Telemetry */
@@ -2891,7 +2794,6 @@ a.meta-pill:hover {
 }
 .notice[data-tone="error"],
 .badge.critical,
-.stream-pill-stale,
 .overflow-menu-item-danger:hover:not(:disabled) {
   background: var(--error-soft);
   color: var(--error);

@@ -10,7 +10,6 @@ import {
 import { dashboardHref, parseDashboardRoute } from "./dashboard-navigation.ts";
 import {
   collectFleetAttentionItems,
-  CommandStrip,
   FleetAttention,
   PoolDirectory,
   summarizeFleetHealth,
@@ -1503,7 +1502,7 @@ test("flags grandfathered over-limit pools in Fleet, marks runners unhealthy whe
   );
 });
 
-test("FleetTotals & CommandStrip display partial configured-limit coverage, canceled jobs, and no busy-share meter on Jobs card", async () => {
+test("FleetTotals displays partial configured-limit coverage, canceled jobs, and no busy-share meter on Jobs card", async () => {
   const route = createFleetRoutes({
     authorize: async () => ({ githubUserId: 1, pools: "*" }),
     readTargetLimit: async () => null,
@@ -1635,11 +1634,6 @@ test("FleetTotals & CommandStrip display partial configured-limit coverage, canc
   expect(totalsHtml).toContain("10 passed, 2 failed, 3 canceled");
   expect(totalsHtml).not.toContain('data-metric="jobs"');
 
-  const stripHtml = renderToStaticMarkup(<CommandStrip data={fleet} />);
-  expect(stripHtml).toContain("75%");
-  expect(stripHtml).toContain("50%");
-  expect(stripHtml).toContain("over 1 of 2 runners (1 without limit)");
-
   const poolHtml = renderToStaticMarkup(
     <PoolsPanel
       pool={fleet.pools[0]!}
@@ -1748,7 +1742,6 @@ test("Fleet distinguishes an unreadable Buildkite queue from runner startup and 
   const fleet = (await (
     await route(new Request("https://example.invalid/v1/fleet"))
   ).json()) as FleetResponse;
-  const strip = renderToStaticMarkup(<CommandStrip data={fleet} />);
   expect(summarizeFleetHealth(fleet, undefined).label).toBe("Attention");
   const attention = collectFleetAttentionItems(fleet, {
     alerts: Array.from({ length: 5 }, (_, i) => ({
@@ -1767,10 +1760,6 @@ test("Fleet distinguishes an unreadable Buildkite queue from runner startup and 
       href: "#/pools/pilot",
     }),
   );
-  expect(strip).toContain("Buildkite status unavailable");
-  expect(strip).toContain("Waiting for CPU data");
-  expect(strip).toContain("0%");
-  expect(strip).not.toContain("metric-track-unknown");
   const rows = containerRows(fleet.pools);
   const table = renderToStaticMarkup(
     <RunnerTable

@@ -102,6 +102,7 @@ export function createStreamRoute(options: {
         };
         const alertsUnavailable = (detail: Record<string, string | number>) => {
           if (closed) return;
+          lastAlertsHash = null;
           options.log?.("alerts-stream-unavailable", detail);
           send("alerts-unavailable", "{}");
         };

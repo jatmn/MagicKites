@@ -21,7 +21,7 @@ import {
 } from "./analytics-chart.tsx";
 import {
   collectFleetAttentionItems,
-  CommandStrip,
+  FleetStatusLinks,
 } from "./dashboard-pages.tsx";
 import type { FleetResponse } from "./fleet-model.ts";
 import {
@@ -582,21 +582,33 @@ test("OverviewNeedsAttention reports unavailable status instead of healthy when 
   expect(items[2]!.label).toBe("18 s slowed by the CPU limit");
 });
 
-test("CommandStrip renders em dashes with tooltips instead of Unknown / Unknown / Unknown and includes Fleet health", () => {
-  const html = renderToStaticMarkup(<CommandStrip data={missingTotalsFleet} />);
-  expect(html).not.toContain("Unknown");
-  expect(html).toContain("Fleet health");
-  expect(html).toContain("Attention");
-  expect(html).toContain("Runners");
-  expect(html).toContain("Shutting down");
-  expect(html).toContain("Pools needing attention");
-  expect(html).toContain("1 pool");
-  expect(html).toContain('title="Buildkite status couldn&#x27;t be read."');
-  expect(html).toContain('title="CPU use isn&#x27;t available right now."');
-  expect(html).toContain('title="Memory use isn&#x27;t available right now."');
-  expect(html).toContain(
-    'title="Shutdown count isn&#x27;t available right now."',
+test("missing fleet readings show an attention link instead of the fleet metrics", () => {
+  const html = renderToStaticMarkup(
+    <FleetStatusLinks
+      data={missingTotalsFleet}
+      mode="polling"
+      updatedAt={Date.now()}
+    />,
   );
+  expect(html).toContain("Attention");
+  expect(html).toContain("Checking alerts");
+  expect(html).not.toContain("0 open alerts");
+  expect(html).not.toContain("Shutting down");
+  expect(html).not.toContain("Pools needing attention");
+});
+
+test("stale fleet updates do not show healthy even when there are no open alerts", () => {
+  queries.setQueryData(["manager-panel", "/v1/alerts"], { alerts: [] });
+  const html = renderToStaticMarkup(
+    <FleetStatusLinks
+      data={activeFleet}
+      mode="sse"
+      updatedAt={Date.now() - 31_000}
+    />,
+  );
+  expect(html).toContain("Attention");
+  expect(html).toContain("Out of date");
+  expect(html).toContain("0 open alerts");
 });
 
 test("empty ContainerTimes shows 0 runner hours instead of Unknown", () => {

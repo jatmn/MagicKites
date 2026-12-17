@@ -9,8 +9,8 @@ export interface LabelSpec {
 }
 
 /**
- * Centralized plain-language labels and explanatory tooltips for Analytics,
- * Fleet totals, and the global CommandStrip (Issues #159, #165).
+ * Centralized plain-language labels and explanatory tooltips for Analytics
+ * and Fleet totals (Issues #159, #165).
  *
  * Plain-language dashboard copy policy (#165): displayed labels avoid
  * technical/vendor jargon; tooltips may explain technical terms and name the
@@ -426,26 +426,6 @@ export const fleetSummaryLabels = {
   paused: "Paused",
 } as const;
 
-export const commandStripLabels = {
-  health: "Fleet health",
-  runners: "Runners working",
-  runnersTooltip: "Busy / idle / connected, as Buildkite reports them.",
-  fleetCpu: "CPU in use",
-  fleetCpuTooltip:
-    "CPU used across running runners compared to their configured limit, from Bunny.",
-  fleetRam: "Memory in use",
-  fleetRamTooltip:
-    "Memory used across running runners compared to their configured limit, from Bunny.",
-  shuttingDown: "Shutting down",
-  shuttingDownTooltip: "Finishing current jobs, then stopping (draining).",
-  poolsNeedingAttention: "Pools needing attention",
-  unavailableRunnersTooltip: "Buildkite status couldn't be read.",
-  unavailableCpuTooltip: "CPU use isn't available right now.",
-  unavailableRamTooltip: "Memory use isn't available right now.",
-  unavailableShuttingDownTooltip: "Shutdown count isn't available right now.",
-  noPoolsReportingTooltip: "No pools could be checked right now.",
-} as const;
-
 export const runnerCsvDiskLabels = {
   tempDiskUsed: "Temporary Disk Used (bytes)",
   tempDiskLimit: "Temporary Disk Limit (bytes)",
@@ -492,12 +472,6 @@ export function allDisplayedAnalyticsLabels(): string[] {
     analyticsMetaLabels.separatePeriodsNote,
     analyticsMetaLabels.addPricesLink,
     ...Object.values(fleetSummaryLabels),
-    commandStripLabels.health,
-    commandStripLabels.runners,
-    commandStripLabels.fleetCpu,
-    commandStripLabels.fleetRam,
-    commandStripLabels.shuttingDown,
-    commandStripLabels.poolsNeedingAttention,
     ...Object.values(runnerCsvDiskLabels),
   ];
 }
