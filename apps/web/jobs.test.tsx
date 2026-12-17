@@ -287,7 +287,7 @@ test("failed jobs keep visible build scope and count in both priority choices", 
     "Actions for Integration",
   ])
     expect(html).toContain(text);
-  expect(html.match(/>App CI #41<\/td>/g)).toHaveLength(2);
+  expect(html.match(/>App CI #41</g)).toHaveLength(2);
   expect(html).not.toContain("Unit tests");
   const group = {
     key: "app#41",

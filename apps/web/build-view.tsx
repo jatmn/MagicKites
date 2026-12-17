@@ -233,6 +233,15 @@ function buildColumns(
       cell: (job) => {
         const matches = buildRunners(job, byId);
         const runner = matches[0];
+        const history = job.runnerId ? (
+          <a
+            href={jobHistoryHref(
+              new URLSearchParams({ pool: job.poolId, runner: job.runnerId }),
+            )}
+          >
+            Runner job history
+          </a>
+        ) : null;
         if (runner && runners) {
           if (matches.length === 1)
             return (
@@ -255,21 +264,15 @@ function buildColumns(
                   {row.pod.id} · {row.container.name}
                 </Button>
               ))}
+              {history}
             </TechnicalDetails>
           );
         }
-        return job.runnerId ? (
-          <a
-            href={jobHistoryHref(
-              new URLSearchParams({ pool: job.poolId, runner: job.runnerId }),
-            )}
-          >
-            Runner job history
-          </a>
-        ) : job.outcome === "waiting" ? (
-          "Unassigned"
-        ) : (
-          (job.runnerName ?? job.agentName ?? "—")
+        return (
+          history ??
+          (job.outcome === "waiting"
+            ? "Unassigned"
+            : (job.runnerName ?? job.agentName ?? "—"))
         );
       },
     },
@@ -316,6 +319,7 @@ function buildColumns(
       const runner = buildRunners(job, byId)[0];
       return (
         <TechnicalDetails
+          className="data-[state=open]:min-w-64 sm:data-[state=open]:min-w-[26rem]"
           label="Timing and IDs"
           items={[
             { label: "Job ID", value: job.id },

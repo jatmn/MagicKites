@@ -186,6 +186,8 @@ function historyColumns(
           className="data-[state=open]:min-w-64 sm:data-[state=open]:min-w-[26rem]"
           label={names.get(job.poolId) ?? job.poolId}
           items={[
+            { label: "Pool ID", value: job.poolId },
+            { label: "Job ID", value: job.id },
             {
               label: "Pipeline or workflow",
               value: job.pipelineName ?? job.pipelineSlug ?? "—",

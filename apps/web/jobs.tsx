@@ -457,6 +457,16 @@ function LiveDetails({ job }: { job: LiveJob }) {
         ]}
       />
     );
+  const github = job.source === "github";
+  const build = [
+    { label: "Source", value: github ? "GitHub" : "Buildkite" },
+    { label: "Pipeline or workflow", value: job.pipelineName },
+    {
+      label: github ? "Run" : "Build",
+      value: job.buildNumber > 0 ? "#" + job.buildNumber : job.buildId || "—",
+    },
+    { label: "Repository", value: job.repository ?? "—" },
+  ];
   if ("startedAt" in job) {
     const usage = job.runnerUsage;
     return (
@@ -464,8 +474,7 @@ function LiveDetails({ job }: { job: LiveJob }) {
         className="data-[state=open]:min-w-64 sm:data-[state=open]:min-w-[26rem]"
         label={job.runnerName ?? job.agentName ?? "Runner details"}
         items={[
-          { label: "Pipeline or workflow", value: job.pipelineName },
-          { label: "Repository", value: job.repository ?? "—" },
+          ...build,
           {
             label: "Memory",
             value: usage
@@ -496,7 +505,7 @@ function LiveDetails({ job }: { job: LiveJob }) {
           value: job.agentQueryRules.join(", ") || "—",
         },
         { label: "Policy and priority", value: waitingPolicy(job) },
-        { label: "Repository", value: job.repository ?? "—" },
+        ...build,
       ]}
     />
   );
@@ -582,7 +591,19 @@ function failedColumns(
     {
       id: "build",
       header: "Build",
-      cell: ({ job }) => `${job.pipelineName} #${job.buildNumber}`,
+      cell: ({ job }) => {
+        const label = `${job.pipelineName} #${job.buildNumber}`;
+        return job.repository ? (
+          <TechnicalDetails
+            label={label}
+            className="data-[state=open]:min-w-64"
+          >
+            {job.repository}
+          </TechnicalDetails>
+        ) : (
+          label
+        );
+      },
     },
     {
       id: "status",
