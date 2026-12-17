@@ -5,8 +5,6 @@ import {
 } from "../../packages/control/store/runner-resources.ts";
 import {
   Component,
-  lazy,
-  Suspense,
   createRef,
   memo,
   useEffect,
@@ -300,12 +298,6 @@ export function MetricTrack({
   );
 }
 
-const FleetChart = lazy(() =>
-  import("./analytics-chart.tsx")
-    .then(({ AnalyticsChart }) => ({ default: AnalyticsChart }))
-    .catch(() => ({ default: () => <></> })),
-);
-
 export function FleetTotals({
   values,
   period = "24h",
@@ -316,7 +308,7 @@ export function FleetTotals({
   onPeriodChange?: (period: FleetPeriod) => void;
 }) {
   const path = `/v1/analytics?range=${period}&metrics=running,jobs,cpuCores,ramBytes&group=fleet`;
-  const { data } = useQuery(
+  const { data, isError } = useQuery(
     {
       queryKey: ["manager-history", path],
       queryFn: ({ signal }) =>
@@ -326,22 +318,30 @@ export function FleetTotals({
     },
     queries,
   );
+  const chart = useQuery(
+    {
+      queryKey: ["manager-history", "fleet-chart"],
+      queryFn: () => import("./analytics-chart.tsx"),
+      enabled: !!data,
+      staleTime: Infinity,
+    },
+    queries,
+  );
+  const FleetChart = chart.data?.AnalyticsChart;
   function trend(
     metric: "running" | "jobs" | "cpuCores" | "ramBytes",
     label: string,
     unit: string,
   ) {
     const series = data?.reports[metric];
-    return series && hasMeasurements(series) ? (
-      <Suspense fallback={null}>
-        <FleetChart
-          data={series}
-          label={label}
-          unit={unit}
-          stacked={false}
-          variant="spark"
-        />
-      </Suspense>
+    return FleetChart && series && hasMeasurements(series) ? (
+      <FleetChart
+        data={series}
+        label={label}
+        unit={unit}
+        stacked={false}
+        variant="spark"
+      />
     ) : null;
   }
   function breakdown(entries: Record<string, number | null | undefined>) {
@@ -465,6 +465,12 @@ export function FleetTotals({
           trend("ramBytes", "Memory", "GB"),
         )}
       </StatCardGrid>
+      {(isError || chart.isError) && (
+        <EmptyState
+          tone="unavailable"
+          message="Couldn’t load trends. Reload the page to retry."
+        />
+      )}
     </>
   );
 }
