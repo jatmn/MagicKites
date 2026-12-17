@@ -14301,6 +14301,104 @@ test("GitHub policy applies repository defaults, pool settings, admin overrides 
   expect(state()).toMatchObject({ policy_result: "needs-approval" });
 });
 
+const commentDispatchCases: [string, number | null, number | null][] = [
+  ["a linked base PR", 2, 0],
+  ["a linked fork PR", 3, 1],
+  ["no linked PR", null, null],
+];
+
+test.each(commentDispatchCases)(
+  "GitHub dispatch applies block-forks to same-label comment and manual jobs with %s",
+  async (_name, linkedHead, expectedFork) => {
+    const runs = [
+      {
+        id: 456,
+        event: "issue_comment",
+        actor: { login: "owner" },
+        pull_requests:
+          linkedHead === null
+            ? []
+            : [
+                {
+                  number: 4,
+                  head: { repo: { id: linkedHead } },
+                  base: { repo: { id: 2 } },
+                },
+              ],
+      },
+      {
+        id: 457,
+        event: "workflow_dispatch",
+        actor: { login: "automation[bot]" },
+      },
+    ];
+    const f = await webhookFixture(async (url) => {
+      if (url.endsWith("/access_tokens")) return pollToken();
+      if (url.endsWith("/collaborators/owner"))
+        return new Response(null, { status: 204 });
+      if (url.includes("/collaborators/"))
+        return new Response(null, { status: 404 });
+      const run = runs.find(({ id }) => url.endsWith(`/runs/${id}/attempts/2`));
+      if (!run) throw new Error("Unexpected GitHub request");
+      return Response.json({
+        run_attempt: 2,
+        repository: { id: 2 },
+        head_repository: { id: 2 },
+        pull_requests: [],
+        ...run,
+      });
+    });
+    seed(f.observe);
+    f.observe.run(
+      "UPDATE github_repositories SET private = 0 WHERE repository_id = 2",
+    );
+    f.observe.run(
+      "UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'",
+    );
+    const labels = ["self-hosted", "linux", "x64", "magickites"];
+    const replies = await Promise.all(
+      runs.map(({ id }) =>
+        f.post(
+          "workflow_job",
+          jobPayload("queued", { id: id + 100, run_id: id, labels }),
+        ),
+      ),
+    );
+    expect(replies.map(({ status }) => status)).toEqual([204, 204]);
+    await f.githubApp.processPending();
+
+    const allowed = expectedFork === 0 ? 1 : 0;
+    expect(
+      f.observe
+        .query(
+          `
+      SELECT p.job_id, p.policy, p.evidence_event, p.is_fork, p.policy_result, d.allowed
+      FROM github_policy p JOIN github_dispatch d USING (job_id)
+      ORDER BY p.job_id
+    `,
+        )
+        .all(),
+    ).toEqual([
+      {
+        job_id: 556,
+        policy: "block-forks",
+        evidence_event: "issue_comment",
+        is_fork: expectedFork,
+        policy_result: allowed ? "allowed" : "blocked-fork",
+        allowed,
+      },
+      {
+        job_id: 557,
+        policy: "block-forks",
+        evidence_event: "workflow_dispatch",
+        is_fork: 0,
+        policy_result: "allowed",
+        allowed,
+      },
+    ]);
+  },
+);
+
 test("GitHub policy uses the comment or review author and the pull author, never the rerun initiator", async () => {
   const linked = {
     number: 11,

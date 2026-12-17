@@ -162,8 +162,14 @@ export async function triggerEvidence(
       actor = login(author.user);
       relation = actor ? association(author) : null;
     }
-    fork = fromHead(linked?.head?.repo?.id);
-    if (fromHead(head)) fork = true;
+    const runFork = fromHead(head);
+    const linkedForks =
+      run.pull_requests?.map((pull) => fromHead(pull?.head?.repo?.id)) ?? [];
+    // Comment runs can use the default branch even when the target PR is a
+    // fork. Require linked PR head evidence to classify the run as non-fork.
+    if (runFork === true || linkedForks.includes(true)) fork = true;
+    else if (linkedForks.length > 0 && !linkedForks.includes(null))
+      fork = false;
   } else {
     // Unknown event types may execute someone else's code.
     actor = null;
