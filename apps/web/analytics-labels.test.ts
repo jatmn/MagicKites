@@ -64,12 +64,7 @@ import { PoolLayoutFields } from "./pool-layout-fields.tsx";
 import { RemoteBuilderFields } from "./remote-builder-fields.tsx";
 import { PoolBurstinessCard, Scaling } from "./pool-settings.tsx";
 import { PoolTokenWarnings } from "./pool-token-warnings.tsx";
-import {
-  checkProblem,
-  describeRolloutSafety,
-  managerNotice,
-  registryNotice,
-} from "./releases-model.ts";
+import { releaseFailure, managerNotice } from "./releases-model.ts";
 import { ReleaseDetails } from "./releases.tsx";
 import { RunnerDetail } from "./runner-detail.tsx";
 import { RunnerPackingPreview } from "./runner-packing-preview.tsx";
@@ -478,52 +473,8 @@ test("no displayed Analytics, Dashboard, Navigation, Error, Alert, or CSV label 
       registryConfigured: false,
       pools: [],
     })!,
-    registryNotice({
-      latest: {
-        version: "1.2.0",
-        tag: "v1.2.0",
-        prerelease: false,
-        publishedAt: null,
-        url: "",
-        notes: "",
-        digest: "sha256:aaa",
-        agentVersion: "4.13",
-      },
-      checkedAt: 1,
-      error: null,
-      manager: { version: "1.1.0", updateAvailable: true },
-      registryConfigured: false,
-      pools: [],
-    })!,
-    checkProblem({
-      latest: null,
-      checkedAt: 1,
-      error: "unavailable",
-      manager: { version: "1.1.0", updateAvailable: false },
-      registryConfigured: true,
-      pools: [],
-    })!,
-    checkProblem({
-      latest: null,
-      checkedAt: 1,
-      error: "rate-limited-upstream",
-      manager: { version: "1.1.0", updateAvailable: false },
-      registryConfigured: true,
-      pools: [],
-    })!,
-    describeRolloutSafety({
-      poolId: "pool-a",
-      revision: 1,
-      version: "1.2.0",
-      digest: "sha256:aaa",
-      previous: { version: "1.1.0", digest: "sha256:bbb" },
-      reducedCapacity: false,
-      changedBy: null,
-      changedAt: null,
-      runners: 2,
-      outdated: 1,
-      upgradeAvailable: false,
-    }),
+    releaseFailure("upgrade-smoke-cluster-mismatch"),
+    releaseFailure("rate-limited-upstream"),
     ...computeAlerts({
       now: 1_700_000_000_000,
       pools: [
@@ -617,6 +568,7 @@ test("no displayed Analytics, Dashboard, Navigation, Error, Alert, or CSV label 
 
   const violations: string[] = [];
   for (const label of catalogLabels) {
+    if (label === undefined) throw new Error("Missing dashboard label");
     const match = bannedJargon.exec(label);
     if (match) violations.push(`"${label}" matched banned term "${match[0]}"`);
   }
@@ -1438,7 +1390,7 @@ test("rendered dashboard components and CSV exports contain zero banned jargon (
   expect(usageCsvHeader).not.toMatch(bannedJargon);
 });
 
-test("unmapped error, operation, field, and release-check codes are humanized instead of dropped", () => {
+test("unmapped error, operation, field, and release codes are humanized instead of dropped", () => {
   expect(describeOperationCode("application-quota")).toBe(
     "Bunny app limit reached",
   );
@@ -1458,16 +1410,9 @@ test("unmapped error, operation, field, and release-check codes are humanized in
   expect(formatFailure(422, { field: "pool.customTimeoutMinutes" })).toBe(
     "Check custom timeout minutes.",
   );
-  expect(
-    checkProblem({
-      latest: null,
-      checkedAt: 1,
-      error: "github-rate-limited",
-      manager: { version: "1.1.0", updateAvailable: false },
-      registryConfigured: true,
-      pools: [],
-    }),
-  ).toBe("Couldn't check for new versions: github rate limited.");
+  expect(releaseFailure("github-rate-limited")).toBe(
+    "The version couldn't be changed: github rate limited.",
+  );
 });
 
 test("plain-language tooltips preserve technical definitions where operators need them", () => {

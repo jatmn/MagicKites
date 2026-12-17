@@ -19,11 +19,11 @@ function poolReleasesSql(
   extraRunnerSelect = "",
   extraOuterSelect = "",
 ): string {
-  return `SELECT p.pool_id AS poolId, p.cluster_id AS clusterId, p.revision, p.desired_version AS version, p.image_digest AS digest,
+  return `SELECT p.pool_id AS poolId, p.cluster_id AS clusterId, p.power_off AS powerOff, p.revision, p.desired_version AS version, p.image_digest AS digest,
       p.image_namespace AS imageNamespace, p.image_name AS imageName, p.registry_id AS registryId,
       r.previous_version AS previousVersion, r.previous_digest AS previousDigest, r.reduced_capacity AS reduced,
       r.actor_id AS actor, r.changed_at AS changedAt,
-      coalesce(rc.runners, 0) AS runners,
+      rc.liveDigest, coalesce(rc.runners, 0) AS runners,
       coalesce(rc.outdated, 0) AS outdated${extraOuterSelect}
     FROM pools AS p
       LEFT JOIN pool_releases AS r ON r.pool_id = p.pool_id
@@ -31,6 +31,7 @@ function poolReleasesSql(
       LEFT JOIN (
         SELECT rn.pool_id,
           count(*) AS runners,
+          CASE WHEN count(rn.release_digest) = count(*) AND min(rn.release_digest) = max(rn.release_digest) THEN min(rn.release_digest) END AS liveDigest,
           sum(CASE WHEN p2.image_digest IS NOT NULL AND rn.release_digest IS NOT p2.image_digest THEN 1 ELSE 0 END) AS outdated${extraRunnerSelect}
         FROM runners AS rn
         JOIN pools AS p2 ON p2.pool_id = rn.pool_id
@@ -62,6 +63,7 @@ function parsePoolRelease(row: BatchRow): PoolRelease {
   return {
     poolId: String(row.poolId),
     clusterId: String(row.clusterId),
+    powerOff: Number(row.powerOff) === 1,
     revision: Number(row.revision),
     version: String(row.version),
     digest: row.digest === null ? null : String(row.digest),
@@ -79,13 +81,14 @@ function parsePoolRelease(row: BatchRow): PoolRelease {
       row.changedAt === null || row.changedAt === undefined
         ? null
         : Number(row.changedAt),
+    liveDigest: typeof row.liveDigest === "string" ? row.liveDigest : null,
     runners: Number(row.runners),
     outdated: Number(row.outdated),
     image:
       typeof row.digest === "string" &&
       typeof row.imageNamespace === "string" &&
       typeof row.imageName === "string"
-        ? `${row.imageNamespace}/${row.imageName}`
+        ? { namespace: row.imageNamespace, name: row.imageName }
         : null,
     registryId: String(row.registryId),
   };
@@ -194,6 +197,7 @@ export async function applyPoolRelease(
 export interface PoolRelease {
   poolId: string;
   clusterId: string;
+  powerOff: boolean;
   revision: number;
   version: string;
   digest: string | null;
@@ -202,11 +206,13 @@ export interface PoolRelease {
   reducedCapacity: boolean;
   changedBy: string | null;
   changedAt: number | null;
+  /** A pin that needs no replacements, only when every occupying runner agrees. */
+  liveDigest: string | null;
   /** Live runners, and how many still run another release. */
   runners: number;
   outdated: number;
   /** The pool's image repository path, `namespace/name`, when pinned to a digest. */
-  image: string | null;
+  image: { namespace: string; name: string } | null;
   /** The Bunny registry the pool's images are pulled through. */
   registryId: string;
 }

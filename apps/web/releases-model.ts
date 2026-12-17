@@ -2,12 +2,26 @@ import { humanizeCode } from "./dashboard-labels.ts";
 
 /** The Releases view as the manager sends it, and its wording. */
 
+export interface VersionPin {
+  version: string;
+  digest: string;
+}
+
 export interface PoolReleaseView {
+  powerOff?: boolean;
+  liveDigest?: string | null;
+  versions?: VersionPin[];
+  discoveryError?: "no-versions" | "partial" | "registry-unavailable" | null;
+  smokeError?:
+    | "upgrade-smoke-not-configured"
+    | "upgrade-smoke-cluster-mismatch"
+    | "upgrade-smoke-pipeline-unavailable"
+    | null;
   poolId: string;
   revision: number;
   version: string;
   digest: string | null;
-  previous: { version: string; digest: string } | null;
+  previous: VersionPin | null;
   reducedCapacity: boolean;
   changedBy: string | null;
   changedAt: number | null;
@@ -32,6 +46,7 @@ export interface ReleasesView {
   manager: { version: string; updateAvailable: boolean };
   /** Whether the operator named the registry that pulls published images; without it no pool is offered one. */
   registryConfigured: boolean;
+  upgradeSmokeConfigured?: boolean;
   pools: PoolReleaseView[];
 }
 
@@ -63,222 +78,106 @@ export function releaseFailure(error?: string, detail?: string) {
   return detail?.trim() ? `${message} ${detail.trim()}` : message;
 }
 
-/** One line for a pool: its version and how far its runners have moved to it. */
-export function describePoolRelease(pool: PoolReleaseView): string {
-  const runners = pool.runners === 1 ? "1 runner" : `${pool.runners} runners`;
-  const moving =
-    pool.outdated === 0
-      ? ""
-      : pool.outdated === pool.runners
-        ? ", all on an older version"
-        : `, ${pool.outdated} on an older version`;
-  return `Pool ${pool.poolId} runs ${pool.version} (${runners}${moving}).`;
-}
-
 /** MagicKites's own update notice, or null when there is nothing to say. */
 export function managerNotice(view: ReleasesView): string | null {
   if (!view.latest || !view.manager.updateAvailable) return null;
   return `Version ${view.latest.version} is available. Update the MagicKites image.`;
 }
 
-/** Why no pool is offered the published version, when that's the admin's to set up. */
-export function registryNotice(view: ReleasesView): string | null {
-  if (!view.latest || view.registryConfigured) return null;
-  return "To offer published runner versions to pools, ask your admin to set the Bunny image registry in MagicKites's server settings.";
+export const releaseStatuses = {
+  current: { label: "Up to date", tone: "good" },
+  available: { label: "Update available", tone: "attention" },
+  updating: { label: "Updating", tone: "active" },
+  pinned: { label: "Pinned", tone: "inactive" },
+  unpinned: { label: "Image needed", tone: "attention" },
+} as const;
+
+export type PoolReleaseFilter = "all" | keyof typeof releaseStatuses;
+
+export function samePin(
+  a: VersionPin | null | undefined,
+  b: Pick<PoolReleaseView, "version" | "digest">,
+) {
+  return a?.version === b.version && a.digest === b.digest;
 }
 
-/** Why the last check failed, while a version found earlier may still be shown. */
-export function checkProblem(view: ReleasesView): string | null {
-  if (!view.error) return null;
-  const why: Record<string, string> = {
-    unavailable: "GitHub couldn't be reached",
-    "invalid-response": "the release details didn't check out",
-    "no-release": "no release has been published on this channel yet",
-  };
-  if (why[view.error])
-    return `Couldn't check for new versions: ${why[view.error]}.`;
-  const detail = humanizeCode(view.error);
-  return detail
-    ? `Couldn't check for new versions: ${detail}.`
-    : "Couldn't check for new versions.";
+export function releaseStatus(pool: PoolReleaseView) {
+  if (!pool.digest) return "unpinned";
+  if (pool.outdated > 0) return "updating";
+  if (pool.upgradeAvailable && pool.versions?.length) return "available";
+  if (!pool.discoveryError && samePin(pool.versions?.[0], pool))
+    return "current";
+  return "pinned";
 }
 
-export type PoolDriftKind =
-  "latest" | "outdated" | "custom" | "unpinned" | "unknown";
-export type PoolReleaseFilter = "all" | "outdated" | "up-to-date" | "upgrading";
-
-export interface PoolRolloutInfo {
-  drift: PoolDriftKind;
-  upgrading: boolean;
-  onTargetRunners: number;
-  staleRunners: number;
-  /** Percentage of runners already on this pool's target digest, or null when the pool has no runners. */
-  rolloutPercent: number | null;
-}
-
-export interface FleetRolloutSummary {
-  latestKnown: boolean;
-  totalPools: number;
-  onLatestPools: number;
-  outdatedPools: number;
-  customPools: number;
-  unpinnedPools: number;
-  unknownPools: number;
-  customOrUnpinnedPools: number;
-  upgradingPools: number;
-  totalRunners: number;
-  /** Runners on target only for pools targeting the latest published release. */
-  onLatestRunners: number;
-  /** Runners on target for custom-pinned or unpinned pools. */
-  customOrUnpinnedRunners: number;
-  /** Runners on their pool's configured target (not stale/upgrading). */
-  onTargetRunners: number;
-  outdatedRunners: number;
-  upgradingRunners: number;
-  /** Percentage of runners converged on their pool's configured target (0..100). */
-  targetConvergedPercent: number;
-  /** Fleet-wide latest-release coverage percentage (0..100), or null when the latest release is unknown. */
-  rolloutPercent: number | null;
-}
-
-/** Short display form of a sha256 digest while keeping the full digest for tooltips. */
-export function shortDigest(digest: string | null): string | null {
-  if (!digest) return null;
-  return digest.startsWith("sha256:")
-    ? digest.slice(0, 19)
-    : digest.slice(0, 12);
-}
-
-/** Classify a pool's release drift and in-flight runner rollout progress. */
-export function poolRolloutInfo(
-  pool: PoolReleaseView,
-  latest: ReleasesView["latest"],
-): PoolRolloutInfo {
-  const total = Math.max(0, pool.runners);
-  const staleRunners = Math.min(total, Math.max(0, pool.outdated));
-  const onTargetRunners = total - staleRunners;
-  const drift: PoolDriftKind =
-    pool.digest === null
-      ? "unpinned"
-      : latest === null
-        ? "unknown"
-        : pool.upgradeAvailable
-          ? "outdated"
-          : pool.digest === latest.digest
-            ? "latest"
-            : "custom";
-  return {
-    drift,
-    upgrading: staleRunners > 0,
-    onTargetRunners,
-    staleRunners,
-    rolloutPercent:
-      total === 0 ? null : Math.round((onTargetRunners / total) * 100),
-  };
-}
-
-/** Summarize version drift and rollout completion across all visible pools. */
-export function summarizeFleetRollout(view: ReleasesView): FleetRolloutSummary {
-  const latestKnown = view.latest !== null;
-  let onLatestPools = 0;
-  let outdatedPools = 0;
-  let customPools = 0;
-  let unpinnedPools = 0;
-  let unknownPools = 0;
-  let upgradingPools = 0;
-  let totalRunners = 0;
-  let onLatestRunners = 0;
-  let customOrUnpinnedRunners = 0;
-  let onTargetRunners = 0;
-  let outdatedRunners = 0;
-  let upgradingRunners = 0;
-
-  for (const pool of view.pools) {
-    const info = poolRolloutInfo(pool, view.latest);
-    if (info.drift === "latest") onLatestPools++;
-    else if (info.drift === "outdated") outdatedPools++;
-    else if (info.drift === "custom") customPools++;
-    else if (info.drift === "unpinned") unpinnedPools++;
-    else unknownPools++;
-    if (info.upgrading) upgradingPools++;
-
-    const total = info.onTargetRunners + info.staleRunners;
-    totalRunners += total;
-    onTargetRunners += info.onTargetRunners;
-    upgradingRunners += info.staleRunners;
-    if (info.drift === "latest") onLatestRunners += info.onTargetRunners;
-    else if (info.drift === "outdated") outdatedRunners += info.onTargetRunners;
-    else if (info.drift === "custom" || info.drift === "unpinned")
-      customOrUnpinnedRunners += info.onTargetRunners;
-  }
-
-  const totalPools = view.pools.length;
-  const customOrUnpinnedPools = customPools + unpinnedPools;
-  const targetConvergedPercent =
-    totalRunners > 0
-      ? Math.round((onTargetRunners / totalRunners) * 100)
-      : totalPools > 0
-        ? Math.round(((totalPools - upgradingPools) / totalPools) * 100)
-        : 100;
-  const rolloutPercent = !latestKnown
-    ? null
-    : totalRunners > 0
-      ? Math.round((onLatestRunners / totalRunners) * 100)
-      : totalPools > 0
-        ? Math.round((onLatestPools / totalPools) * 100)
-        : 100;
-
-  return {
-    latestKnown,
-    totalPools,
-    onLatestPools,
-    outdatedPools,
-    customPools,
-    unpinnedPools,
-    unknownPools,
-    customOrUnpinnedPools,
-    upgradingPools,
-    totalRunners,
-    onLatestRunners,
-    customOrUnpinnedRunners,
-    onTargetRunners,
-    outdatedRunners,
-    upgradingRunners,
-    targetConvergedPercent,
-    rolloutPercent,
-  };
-}
-
-/** Filter pools by search text (pool ID, version, or digest) and rollout status. */
 export function filterPoolReleases(
   pools: readonly PoolReleaseView[],
   query: string,
   status: PoolReleaseFilter,
-): PoolReleaseView[] {
+) {
   const needle = query.trim().toLowerCase();
-  return pools.filter((pool) => {
-    const matchesStatus =
-      status === "all" ||
-      (status === "outdated" && pool.upgradeAvailable) ||
-      (status === "upgrading" && pool.outdated > 0) ||
-      (status === "up-to-date" &&
-        !pool.upgradeAvailable &&
-        pool.outdated === 0);
-    if (!matchesStatus) return false;
-    if (!needle) return true;
-    return (
-      pool.poolId.toLowerCase().includes(needle) ||
-      pool.version.toLowerCase().includes(needle) ||
-      (pool.digest?.toLowerCase().includes(needle) ?? false)
-    );
-  });
+  return pools.filter(
+    (pool) =>
+      (status === "all" || releaseStatus(pool) === status) &&
+      [
+        pool.poolId,
+        pool.version,
+        pool.digest,
+        pool.versions?.[0]?.version,
+      ].some((value) => value?.toLowerCase().includes(needle)),
+  );
 }
 
-/** Concise note explaining one-at-a-time replacement and rollback safety for a pool. */
-export function describeRolloutSafety(pool: PoolReleaseView): string {
-  const replacement =
-    "Runners are replaced one at a time; running jobs finish before an older runner shuts down.";
-  if (!pool.previous) return replacement;
-  const prevDigest = shortDigest(pool.previous.digest);
-  return `${replacement} Going back restores ${pool.previous.version}${prevDigest ? ` (${prevDigest})` : ""} the same way.`;
+// A rollback may match every live runner even while the chosen version differs.
+export function replacementBlocked(pool: PoolReleaseView, digest: string) {
+  return (
+    pool.runners > 0 &&
+    pool.liveDigest !== digest &&
+    (pool.smokeError === "upgrade-smoke-not-configured" ||
+      pool.smokeError === "upgrade-smoke-cluster-mismatch")
+  );
+}
+
+export function releaseWarnings(pools: readonly PoolReleaseView[]) {
+  const messages = new Map<string, string[]>();
+  function add(message: string, poolId: string) {
+    const ids = messages.get(message) ?? [];
+    ids.push(poolId);
+    messages.set(message, ids);
+  }
+  for (const pool of pools) {
+    if (!pool.digest) {
+      add("Pin a runner image before changing versions", pool.poolId);
+      continue;
+    }
+    if (pool.discoveryError === "partial")
+      add(
+        "Incomplete version list. Check registry tags and retry",
+        pool.poolId,
+      );
+    else if (pool.discoveryError === "no-versions")
+      add("Publish a version tag for this runner image", pool.poolId);
+    else if (pool.discoveryError || !pool.versions?.length)
+      add(
+        "Couldn’t load versions. Check registry access and retry",
+        pool.poolId,
+      );
+    if (!pool.runners) continue;
+    if (pool.smokeError === "upgrade-smoke-not-configured")
+      add(
+        "Set BK_BUNNY_UPGRADE_SMOKE_PIPELINE or scale to zero before replacement",
+        pool.poolId,
+      );
+    if (pool.smokeError === "upgrade-smoke-cluster-mismatch")
+      add(
+        "Choose a smoke pipeline in the pool’s cluster or scale to zero",
+        pool.poolId,
+      );
+    if (pool.smokeError === "upgrade-smoke-pipeline-unavailable")
+      add("Smoke check failed. Check pipeline access and retry", pool.poolId);
+  }
+  return Array.from(
+    messages,
+    ([message, ids]) => `${ids.join(", ")} — ${message}.`,
+  );
 }

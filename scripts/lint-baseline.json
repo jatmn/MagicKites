@@ -28,9 +28,6 @@
     "apps/manager/fleet/maintenance-preview.ts": {
       "unicorn(no-array-sort)": 1
     },
-    "apps/manager/fleet/releases-model.test.ts": {
-      "typescript(no-non-null-assertion)": 3
-    },
     "apps/manager/fleet/routes.test.ts": {
       "eslint(no-await-in-loop)": 2,
       "eslint(no-shadow)": 1
@@ -226,7 +223,7 @@
       "typescript(no-non-null-assertion)": 10
     },
     "apps/web/analytics-labels.test.ts": {
-      "typescript(no-non-null-assertion)": 29
+      "typescript(no-non-null-assertion)": 26
     },
     "apps/web/analytics-model.ts": {
       "oxc(no-map-spread)": 1,
@@ -382,9 +379,6 @@
     },
     "apps/web/releases.test.tsx": {
       "typescript(no-non-null-assertion)": 1
-    },
-    "apps/web/releases.tsx": {
-      "jsx-a11y(prefer-tag-over-role)": 1
     },
     "apps/web/remote-builder-fields.tsx": {
       "react(no-object-type-as-default-prop)": 1
@@ -807,7 +801,7 @@
     }
   },
   "styles": {
-    "cssMaxLines": 2104,
+    "cssMaxLines": 2047,
     "duplicateDeclarationBlocks": {},
     "duplicateSelectors": {
       ".settings-actions > [role=\"status\"]": 2
@@ -886,16 +880,11 @@
       ".history-chart",
       ".job-cell",
       ".job-link",
-      ".pool-badges",
-      ".pool-heading",
       ".pool-power-notice",
       ".pool-power-status",
       ".pool-power-switch",
       ".pool-power-thumb",
       ".pool-power-track",
-      ".release-notes",
-      ".release-pin",
-      ".release-pool",
       ".runner-metric-value",
       ".settings-actions",
       ".settings-dialog",
@@ -963,14 +952,6 @@
       "apps/web/pool-settings.tsx": {
         "raw-text-child": 2
       },
-      "apps/web/releases.tsx": {
-        "bare-placeholder": 1,
-        "missing-page-header": 1,
-        "raw-control:button": 1,
-        "raw-control:input": 4,
-        "raw-paragraph": 7,
-        "raw-text-child": 18
-      },
       "apps/web/remote-builder-fields.tsx": {
         "raw-control:input": 1,
         "raw-control:select": 1,
@@ -987,7 +968,7 @@
         "raw-text-child": 13
       },
       "apps/web/styles.css": {
-        "hardcoded-font-size": 52
+        "hardcoded-font-size": 49
       },
       "apps/web/ui/overflow-menu.tsx": {
         "inline-style": 2

@@ -7643,6 +7643,90 @@ test("a pod two registrations claim raises an ambiguous-agent alert rather than 
   expect(alerts.map(({ kind }) => kind)).not.toContain("unregistered-pod");
 });
 
+const releaseDigest = (c: string) => "sha256:" + c.repeat(64);
+
+test("Releases discovers exact pilot pins from the granted pool's saved registry without a published release", async () => {
+  const calls: unknown[] = [];
+  const f = await fixture({
+    grants: "1234:manager:pool-a",
+    setupFetch: async (url, init) => {
+      const body = JSON.parse(String(init.body));
+      calls.push([
+        url.pathname,
+        body,
+        new Headers(init.headers).get("AccessKey"),
+      ]);
+      return Response.json(
+        body.tag
+          ? {
+              digest: body.tag.endsWith(".10")
+                ? releaseDigest("b")
+                : releaseDigest("c"),
+              private: "hidden",
+            }
+          : {
+              items: [
+                "latest",
+                "0.2.0-pilot.2",
+                "0.2.0-pilot.10",
+                "0.2.0-pilot.2",
+                "v0.2.0",
+              ].map((name) => ({ name })),
+            },
+      );
+    },
+  });
+  await f.lease.step();
+  seed(f.observe);
+  f.observe.run(
+    "UPDATE pools SET registry_id='github', image_namespace='example', image_name='ci/runner', image_digest=? WHERE pool_id='pool-a'",
+    [releaseDigest("a")],
+  );
+  const session = await sessionWithCsrf(f.send);
+  const headers = { Cookie: session({}).headers.Cookie };
+  await f.send("/v1/releases", { headers });
+  expect(calls).toEqual([]);
+  const response = await f.send("/v1/releases?discover=1", { headers });
+  expect(response.headers.get("cache-control")).toContain("no-store");
+  const view = await response.json();
+  expect(view).toMatchObject({
+    latest: null,
+    pools: [
+      {
+        poolId: "pool-a",
+        powerOff: false,
+        upgradeAvailable: true,
+        smokeError: null,
+        discoveryError: null,
+        versions: [
+          { version: "0.2.0-pilot.10", digest: releaseDigest("b") },
+          { version: "0.2.0-pilot.2", digest: releaseDigest("c") },
+        ],
+      },
+    ],
+  });
+  const repository = {
+    registryId: "github",
+    imageNamespace: "example",
+    imageName: "ci/runner",
+  };
+  expect(calls).toEqual([
+    [
+      "/mc/registries/tags/paged",
+      { ...repository, limit: 100 },
+      "fixture-bunny-key",
+    ],
+    ...["0.2.0-pilot.10", "0.2.0-pilot.2"].map((tag) => [
+      "/mc/registries/config-suggestions",
+      { ...repository, tag },
+      "fixture-bunny-key",
+    ]),
+  ]);
+  expect(JSON.stringify(view)).not.toMatch(
+    /fixture-bunny-key|hidden|ci\/runner/,
+  );
+});
+
 test("releases: everyone sees the latest release and their pools; only an Admin moves a pool, and going back is a rollback", async () => {
   const digest = (c: string) => `sha256:${c.repeat(64)}`;
   const published = {

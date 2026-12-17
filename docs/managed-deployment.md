@@ -788,11 +788,14 @@ based on measured idle cost. Eligible pools offer **Scale to zero when idle** af
    pipeline uses SSH deploy-key checkout, authorize it in the secret's access
    policy and add `checkout.ssh_secret` to the upload and smoke steps.
    [Manager setup reference](../apps/manager/server/README.md)
-4. Sign in as a pool Admin. The dashboard offers discovered versions for
-   updates. For an unpublished image, open **Releases**, enter the second
-   image's **Version** and **Image ID (digest), Linux AMD64** in the pool's version form, and
-   choose **Set version**. The form starts with the pool's current version
-   and keeps the create-first path.
+4. Sign in as a pool Admin and open **Releases**. In the pool's row, choose
+   the target version and select **Update**. Pilot tags in the saved registry
+   work without a published GitHub release. If the image is outside the list,
+   open **More → Technical details**, enter its **Version** and **Image ID
+   (digest), Linux AMD64**, then choose **Set version**. Leave reduced capacity
+   unchecked for a create-first replacement. If no compatible smoke pipeline
+   is available, scale the pool to zero and wait for every runner to stop
+   before changing the image.
 5. Follow the operation in Activity. Confirm that the new runner registers
    and passes the smoke job before the old one retires. Use the
    [Buildkite job lookup](quickstart.md#verify-the-smoke-jobs-agent) to compare
@@ -800,8 +803,8 @@ based on measured idle cost. Eligible pools offer **Scale to zero when idle** af
    connected agent's `bunny-pod-id` tag to the successor pod in Bunny.
    After retirement, the old registration may remain visible as `stopped`. It
    should be absent from the connected agents on the queue and receive no
-   new jobs. To test rollback from the new runner, choose **Go back to**
-   the first version on the pool in **Releases**. Verify the restored version with
+   new jobs. To test rollback from the new runner, choose **Roll back**
+   on the pool in **Releases** and confirm the previous version. Verify the restored version with
    a smoke job and a representative workload.
 
 For published release discovery, configure the release registry as described

@@ -568,6 +568,7 @@ const sampleReleases: ReleasesView = {
       runners: 2,
       outdated: 0,
       upgradeAvailable: true,
+      versions: [{ version: "0.4.0", digest: `sha256:${"a".repeat(64)}` }],
     },
   ],
 };
@@ -1090,8 +1091,8 @@ test("page actions keep BOTH an aria-hidden SVG icon AND visible label text (#17
     ["PriceSettings", "Add custom prices"],
     ["RateCardForm", "Add custom prices"],
     ["PoolEfficiencyLeaderboard", "Scale to zero after 2 min idle"],
-    ["ReleaseDetails", "Update to 0.4.0"],
-    ["ReleaseDetails", "Set version"],
+    ["ReleaseDetails", "Update"],
+    ["ReleaseDetails", "Roll back"],
     ["PoolSettings (Scaling)", "Save scaling"],
     ["PoolSettings (Schedule)", "Save schedule"],
   ];

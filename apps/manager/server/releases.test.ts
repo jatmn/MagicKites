@@ -20,7 +20,11 @@ import {
   type PublishedRelease,
 } from "../../../packages/providers/releases.ts";
 import { ProviderError } from "../../../packages/providers/http.ts";
-import { createReleaseRoutes, ReleaseWatcher } from "./releases.ts";
+import {
+  createReleaseRoutes,
+  ReleaseWatcher,
+  type ReleaseRoutesOptions,
+} from "./releases.ts";
 
 const cleanup: Array<() => void> = [];
 afterEach(() => {
@@ -53,6 +57,7 @@ function publishedRelease(version: string, d: string): PublishedRelease {
 
 async function createFixture(
   options: {
+    registry?: ReleaseRoutesOptions["registry"];
     upgradeSmoke?: { matchesCluster(clusterId: string): Promise<boolean> };
     onRunBatch?: (
       callIndex: number,
@@ -139,6 +144,7 @@ async function createFixture(
     store,
     watcher,
     managerRelease: "0.1.0",
+    ...(options.registry ? { registry: options.registry } : {}),
     releaseRegistryId: "reg-1",
     ...(options.upgradeSmoke !== undefined
       ? { upgradeSmoke: options.upgradeSmoke }
@@ -146,9 +152,9 @@ async function createFixture(
     now: () => now,
   });
 
-  const get = (userId: number) =>
+  const get = (userId: number, query = "") =>
     route(
-      new Request("https://manager.example/v1/releases", {
+      new Request("https://manager.example/v1/releases" + query, {
         headers: { "X-User-Id": String(userId) },
       }),
     );
@@ -301,6 +307,52 @@ test("GET /v1/releases enforces RBAC isolation and immediately reflects out-of-b
   expect((await (await f.get(2)).json()).pools).toEqual([]);
 });
 
+test("shared release discovery exposes only verified pins and rejects shorter published repository suffixes", async () => {
+  let lists = 0;
+  let resolutions = 0;
+  const f = await createFixture({
+    registry: {
+      async listImageTags() {
+        lists++;
+        return ["1.0.0", "0.2.0", "0.3.0", "latest", "0.3.0"];
+      },
+      async resolveImageDigest(_id, { tag }) {
+        resolutions++;
+        if (tag === "1.0.0") throw new Error("private upstream response");
+        return tag === "0.2.0" ? digest("b") : digest("c");
+      },
+    },
+  });
+  const release = publishedRelease("0.2.0", digest("b"));
+  release.manifest.repository = "ghcr.io/other/jatmn/runner";
+  f.setLatestRelease(release);
+  await f.watcher.check();
+  const progress = await (await f.get(3, "?progress=1")).json();
+  expect(progress.pools[0].versions).toBeUndefined();
+  expect(lists).toBe(0);
+  const view = await (await f.get(3, "?discover=1")).json();
+  expect(lists).toBe(1);
+  expect(resolutions).toBe(3);
+  expect(view.pools).toHaveLength(2);
+  for (const pool of view.pools) {
+    expect(pool).toMatchObject({
+      discoveryError: "partial",
+      versions: [{ version: "0.3.0", digest: digest("c") }],
+      smokeError: null,
+    });
+  }
+  expect(JSON.stringify(view)).not.toContain("private upstream response");
+  expect(
+    (
+      await f.put(3, "pool-a", {
+        version: "0.2.0",
+        digest: digest("b"),
+        revision: 0,
+      })
+    ).status,
+  ).toBe(409);
+});
+
 test("PUT /v1/pools/:id/release commits in 2 DB batches, returns fresh state on revision conflict, and reflects watcher updates", async () => {
   const f = await createFixture();
   f.resetBatchCalls();
@@ -381,6 +433,15 @@ test("PUT /v1/pools/:id/release enforces upgrade-smoke gating when needsReplacem
     needsReplacement: false,
   });
 
+  const preview = await (await noSmoke.get(3, "?discover=1")).json();
+  expect(preview.pools).toMatchObject([
+    {
+      poolId: "pool-a",
+      liveDigest: digest("a"),
+      smokeError: "upgrade-smoke-not-configured",
+    },
+    { poolId: "pool-b", liveDigest: null, smokeError: null },
+  ]);
   const missingSmoke = await noSmoke.put(3, "pool-a", {
     revision: 0,
     version: "0.2.0",
@@ -427,6 +488,9 @@ test("PUT /v1/pools/:id/release enforces upgrade-smoke gating when needsReplacem
     },
   ]);
 
+  const preflight = async () =>
+    (await (await withSmoke.get(3, "?discover=1")).json()).pools[0].smokeError;
+  expect(await preflight()).toBe("upgrade-smoke-pipeline-unavailable");
   const unavailable = await withSmoke.put(3, "pool-a", {
     revision: 0,
     version: "0.2.0",
@@ -438,6 +502,7 @@ test("PUT /v1/pools/:id/release enforces upgrade-smoke gating when needsReplacem
   });
 
   smokeMode = "mismatch";
+  expect(await preflight()).toBe("upgrade-smoke-cluster-mismatch");
   const mismatch = await withSmoke.put(3, "pool-a", {
     revision: 0,
     version: "0.2.0",
@@ -449,6 +514,7 @@ test("PUT /v1/pools/:id/release enforces upgrade-smoke gating when needsReplacem
   });
 
   smokeMode = "ok";
+  expect(await preflight()).toBeNull();
   const accepted = await withSmoke.put(3, "pool-a", {
     revision: 0,
     version: "0.2.0",
@@ -478,7 +544,7 @@ test("PUT /v1/pools/:id/release enforces upgrade-smoke gating when needsReplacem
     runners: 1,
     outdated: 1,
   });
-  expect(checkedClusters).toEqual(["c", "c", "c"]);
+  expect(checkedClusters).toEqual(["c", "c", "c", "c", "c", "c"]);
 
   // 3. When a pool has no runners at read time (needsReplacement === false), a runner appearing before
   //    applyPoolRelease triggers the runner-inventory-changed guard and returns 409 with fresh pool state.
