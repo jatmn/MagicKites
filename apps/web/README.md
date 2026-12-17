@@ -19,13 +19,13 @@ Suspended installations lose access immediately on receipt of their signed event
 After a suspension, a removal and reinstall, or a switch from all repositories to selected repositories
 without a list of removals, review the selection and enable the intended repositories again.
 
-Open **Jobs → Job history** for finished jobs recorded over the last 400 days. Search matches part of a job label or branch. Other text filters match exactly, including the pipeline name or slug. Finish dates include both selected UTC days. Choose **Apply filters** to bookmark the results. Select a job to open it at its provider, or a build to see its recorded jobs across the pools you can view. **Older jobs** advances through results. **Export CSV** starts at the newest match and includes all matching pages up to 5,000 jobs or about eight million characters. Narrow the filters if the export exceeds either limit.
+Open **Jobs → History** for finished jobs recorded over the last 400 days. Search matches part of a job label or branch. Other text filters match exactly, including the pipeline name or slug. Finish dates include both selected UTC days. Choose **Apply filters** to bookmark the results. Select a job to see its build across the pools you can view, or select its source to open it at the provider. **Older jobs** advances through results. **Export CSV** starts at the newest match and includes all matching pages up to 5,000 jobs or about eight million characters. Narrow the filters if the export exceeds either limit.
 
-Open a build number from a job row for **List** or **Timeline**. Both include retries as separate jobs, combine live Buildkite jobs with recorded attempts, and show only pools you can view. **Job history** on this page opens the matching history filter for export. Select a runner to open its current details or expand a runner that has left the fleet to see its recorded history. The link uses the recorded pod or live job when available. If several runner containers match, choose a pod and container.
+Open a job with a recorded build for **List** or **Timeline**. Both include retries as separate jobs, combine live Buildkite and GitHub jobs with recorded attempts, and show only pools you can view. **History** on this page opens the matching history filter for export. Select a runner to open its current details or follow **Runner job history** for a runner that has left the fleet. The link uses the recorded pod or live job when available. If several runner containers match, choose a pod and container.
 
 Elapsed time spans the first queue time to the last finish, or the live snapshot for work in progress. Total wait and run sum each attempt separately, so parallel jobs can add up to more than elapsed time. Startup highlights the measured registration interval inside the first observed wait on that runner. This overlap cannot prove which job triggered scaling. The waterfall places code download first and file transfers last because the runner reports durations only. Running is the remaining execution time when both are known. Missing phase readings stay unknown. Large builds show 100 rows at a time. **Load more jobs** fetches the next 1,000 attempts and totals appear once all pages are loaded.
 
-The collector samples recently verified agents, so some jobs may be missing. Older records show **Not recorded** for unavailable fields. GitHub history requires a workflow job collector.
+The collector samples recently verified agents, so some jobs may be missing. A dash marks a missing reading. GitHub history requires a workflow job collector.
 
 On a pool detail page, choose a runner state to filter the runner table or a job count to open that pool in **Jobs**. Starting jobs are part of the waiting count. The oldest wait is live. Median and 95th percentile waits cover completed jobs for the selected hour, day, week or 30 days. Follow either wait to open **Analytics** with the same pool and period.
 
@@ -76,8 +76,8 @@ Installation Admins can configure GitHub or shared pools in **New pool**,
 **Runner setup** changes the routing backend for an empty pool. Switching back
 from Buildkite restores the previous selection, or the defaults for a new route.
 
-**Jobs** shows the managed queue in serving order with provider, repository,
-requested labels or tags, arrival, priority and policy status. Held jobs are separate.
+**Jobs** shows running jobs and the waiting queue. Choose a pool to start a runner, change intake or set its wait alert. Use **Actions** on a waiting job to change its priority. **Failed & canceled** has retries for individual jobs and whole builds. Search narrows the list, while retrying a build includes matching failures outside the search.
+**Approvals** lists GitHub holds for installations with GitHub or shared pools.
 Approving a job allows it to enter the queue once other holds clear.
 The pool overview counts only jobs needing a dashboard decision under **Awaiting approval**.
 Shared pools break down running, waiting and starting work by provider.
@@ -103,7 +103,7 @@ pool requests a unique per-job label. Among eligible sets the lowest pool order 
 followed by pool ID and set order. Switching to Buildkite disables routing and
 preserves the settings for a later switch back.
 
-Use **Unrouted GitHub jobs** under **Jobs → All pools** or GitHub App settings to check unmatched queued jobs. Only installation
+Use **Unrouted GitHub jobs** under **Jobs → All pools** to check unmatched queued jobs. Only installation
 Admins can see them because they belong to no pool. GitHub-hosted image labels
 starting with `ubuntu-`, `windows-`, `macos-` or `xcode-` rule out a match.
 Select **Include GitHub-hosted jobs** to see these jobs too. Conflicting requests

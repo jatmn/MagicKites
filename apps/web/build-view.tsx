@@ -1,14 +1,15 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import type { BuildJob } from "../../packages/control/store/job-history.ts";
 import { buildReport, type BuildRow } from "./build-model.ts";
 import type { BuildRef } from "./dashboard-navigation.ts";
 import {
+  bytes,
   formatDuration,
   runnerSizeLabel,
   type ContainerRow,
 } from "./fleet-model.ts";
-import { Badge, LocalTime } from "./fleet-view.tsx";
+import { LocalTime, formatUsage } from "./fleet-view.tsx";
 import {
   jobHistoryHref,
   sameJobsAccess,
@@ -18,7 +19,20 @@ import {
 import { safeExternalJobUrl, type JobsResponse } from "./jobs-model.ts";
 import { fetchJson, queries } from "./queries.ts";
 import { Button } from "./ui/button.tsx";
-import { Card, CardTitle } from "./ui/card.tsx";
+import {
+  DataTable,
+  EmptyState,
+  InfoTip,
+  MissingDash,
+  PageHeader,
+  PageShell,
+  PhaseTimeline,
+  StatCard,
+  StatCardGrid,
+  StatusBadge,
+  TechnicalDetails,
+  type DataTableColumn,
+} from "./ui/index.ts";
 
 type Access = JobsResponse["access"];
 type Page = { jobs: BuildJob[]; next: string | null; access: Access };
@@ -36,7 +50,7 @@ const tones = {
   "soft-failed": "attention",
   running: "active",
   waiting: "attention",
-};
+} as const;
 
 // Bound automatic reads and let users continue exceptionally large builds.
 // Validate every page before exposing any part of the batch.
@@ -61,7 +75,7 @@ export async function loadBuild(
   return { jobs, next: before };
 }
 
-function duration(ms: number | null, fallback = "Unknown") {
+function duration(ms: number | null, fallback = "—") {
   if (ms === null) return fallback;
   if (ms > 0 && ms < 1000) return ms < 1 ? "<1 ms" : Math.round(ms) + " ms";
   if (ms < 60_000 && ms % 1000) return Number((ms / 1000).toFixed(3)) + " s";
@@ -101,50 +115,56 @@ function Waterfall({
   origin: number;
   span: number | null;
 }) {
-  const bar = (phase: string, start: number | null, length: number | null) => {
-    if (start === null || !length || !span) return null;
-    return (
-      <rect
-        className={"phase-" + phase}
-        x={(100 * (start - origin)) / span + "%"}
-        width={(100 * length) / span + "%"}
-        y="1"
-        height="12"
-      />
-    );
-  };
-  // Draw startup over its wait. Only the outer run interval is timestamped.
-  const start = job.startedAt;
   const connected = job.telemetry?.connectedAt;
+  const startup = typeof job.startup === "number" ? job.startup : null;
+  const phases = phaseLabels(job);
+  const timedRun = job.running !== null || job.outcome === "running";
   return (
-    <>
-      <svg className="build-track" width="100%" height="14" aria-hidden="true">
-        {bar("wait", job.queuedAt, job.wait)}
-        {typeof job.startup === "number" &&
-          connected != null &&
-          bar("startup", connected - job.startup, job.startup)}
-        {bar(
-          job.running !== null || job.outcome === "running" ? "run" : "unknown",
-          start,
-          job.run,
-        )}
-        {bar("checkout", start, job.checkout)}
-        {job.end !== null &&
-          job.artifacts !== null &&
-          bar("transfer", job.end - job.artifacts, job.artifacts)}
-      </svg>
-      <small className="build-phases">
-        {phaseLabels(job).map(([name, value]) => (
-          <span key={name}>
-            {name} {value}
-          </span>
-        ))}
-      </small>
-    </>
+    <PhaseTimeline
+      origin={origin}
+      span={span}
+      label={phases.map(([name, value]) => name + " " + value).join(", ")}
+      phases={[
+        {
+          label: "Waiting",
+          tone: "warn-border",
+          start: job.queuedAt,
+          duration: job.wait,
+        },
+        {
+          label: "Runner startup",
+          tone: "warn",
+          start:
+            connected != null && startup != null ? connected - startup : null,
+          duration: startup,
+        },
+        {
+          label: timedRun ? "Running" : "Run without phase detail",
+          tone: timedRun ? "accent-border" : "quiet-border",
+          start: job.startedAt,
+          duration: job.run,
+        },
+        {
+          label: "Code download",
+          tone: "info",
+          start: job.startedAt,
+          duration: job.checkout,
+        },
+        {
+          label: "File transfer",
+          tone: "metric-ram",
+          start:
+            job.end !== null && job.artifacts !== null
+              ? job.end - job.artifacts
+              : null,
+          duration: job.artifacts,
+        },
+      ]}
+    />
   );
 }
 
-function runnerContainers(fleet?: ContainerRow[]) {
+export function runnerContainers(fleet?: ContainerRow[]) {
   const index = new Map<string, ContainerRow[]>();
   for (const row of fleet ?? []) {
     if (!/^runner(?:-[1-9]\d*)?$/.test(row.container.name)) continue;
@@ -155,7 +175,10 @@ function runnerContainers(fleet?: ContainerRow[]) {
   return index;
 }
 
-function buildRunners(job: BuildRow, index: Map<string, ContainerRow[]>) {
+export function buildRunners(
+  job: BuildRow,
+  index: Map<string, ContainerRow[]>,
+) {
   const rows = job.runnerId
     ? (index.get(job.runnerId)?.filter((row) => row.pool.id === job.poolId) ??
       [])
@@ -168,6 +191,226 @@ function buildRunners(job: BuildRow, index: Map<string, ContainerRow[]>) {
   return job.agentId
     ? rows.filter((row) => row.agent?.id === job.agentId)
     : rows;
+}
+
+function buildColumns(
+  build: BuildRef,
+  byId: Map<string, ContainerRow[]>,
+  timeline: boolean,
+  origin: number,
+  span: number | null,
+  runners?: RunnerLookup,
+) {
+  const columns: DataTableColumn<BuildRow>[] = [
+    {
+      id: "job",
+      header: "Job",
+      cell: (job) => {
+        const url = safeExternalJobUrl(job.webUrl, build.source);
+        const label = job.label || "Open job";
+        return url ? (
+          <a href={url} target="_blank" rel="noopener noreferrer">
+            {label}
+          </a>
+        ) : (
+          (job.label ?? "Untitled job")
+        );
+      },
+    },
+    { id: "pool", header: "Pool", cell: (job) => job.poolId },
+    {
+      id: "outcome",
+      header: "Status",
+      cell: (job) => (
+        <StatusBadge tone={tones[job.outcome]}>
+          {outcomes[job.outcome]}
+        </StatusBadge>
+      ),
+    },
+    {
+      id: "runner",
+      header: "Runner",
+      cell: (job) => {
+        const matches = buildRunners(job, byId);
+        const runner = matches[0];
+        const history = job.runnerId ? (
+          <a
+            href={jobHistoryHref(
+              new URLSearchParams({ pool: job.poolId, runner: job.runnerId }),
+            )}
+          >
+            Runner job history
+          </a>
+        ) : null;
+        if (runner && runners) {
+          if (matches.length === 1)
+            return (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => runners.open(runner)}
+              >
+                {runner.worker}
+              </Button>
+            );
+          return (
+            <TechnicalDetails label={`${matches.length} containers`}>
+              {matches.map((row) => (
+                <Button
+                  key={row.key}
+                  size="sm"
+                  onClick={() => runners.open(row)}
+                >
+                  {row.pod.id} · {row.container.name}
+                </Button>
+              ))}
+              {history}
+            </TechnicalDetails>
+          );
+        }
+        return (
+          history ??
+          (job.outcome === "waiting"
+            ? "Unassigned"
+            : (job.runnerName ?? job.agentName ?? "—"))
+        );
+      },
+    },
+  ];
+  if (timeline) {
+    columns.push({
+      id: "timeline",
+      header: (
+        <div className="flex min-w-64 justify-between gap-3">
+          <LocalTime value={Number.isFinite(origin) ? origin : null} />
+          <span>
+            {span === null ? (
+              <MissingDash reason="Incomplete timestamps" />
+            ) : (
+              "+" + duration(span)
+            )}
+          </span>
+        </div>
+      ),
+      cell: (job) => <Waterfall job={job} origin={origin} span={span} />,
+    });
+  } else {
+    columns.push(
+      {
+        id: "wait",
+        header: "Wait",
+        align: "right",
+        cellClassName: "whitespace-nowrap",
+        cell: (job) => duration(job.wait),
+      },
+      {
+        id: "run",
+        header: "Run",
+        align: "right",
+        cellClassName: "whitespace-nowrap",
+        cell: (job) => duration(job.run),
+      },
+    );
+  }
+  columns.push({
+    id: "details",
+    header: "Details",
+    cell: (job) => {
+      const runner = buildRunners(job, byId)[0];
+      return (
+        <TechnicalDetails
+          className="data-[state=open]:min-w-64 sm:data-[state=open]:min-w-[26rem]"
+          label="Timing and IDs"
+          items={[
+            { label: "Job ID", value: job.id },
+            { label: "Build ID", value: build.id },
+            { label: "Runner ID", value: job.runnerId ?? "—" },
+            {
+              label: "Size",
+              value:
+                job.sizeLabel ??
+                (runner && !job.telemetry ? runnerSizeLabel(runner) : "—"),
+            },
+            { label: "Queued", value: <LocalTime value={job.queuedAt} /> },
+            { label: "Started", value: <LocalTime value={job.startedAt} /> },
+            {
+              label: "Finished",
+              value: (
+                <LocalTime
+                  value={
+                    job.outcome === "waiting" || job.outcome === "running"
+                      ? null
+                      : job.end
+                  }
+                />
+              ),
+            },
+            {
+              label: "Connected",
+              value: <LocalTime value={job.telemetry?.connectedAt ?? null} />,
+            },
+            ...phaseLabels(job).map(([label, value]) => ({ label, value })),
+            {
+              label: "Exit status",
+              value: job.telemetry?.exitStatus ?? job.exitStatus ?? "—",
+            },
+            ...(job.failureReason
+              ? [{ label: "Failure reason", value: job.failureReason }]
+              : []),
+            ...(job.waitingReason
+              ? [{ label: "Waiting reason", value: job.waitingReason }]
+              : []),
+            ...(job.policyState
+              ? [{ label: "Policy", value: job.policyState }]
+              : []),
+            ...(job.priority !== undefined
+              ? [
+                  {
+                    label: "Priority",
+                    value:
+                      job.priorityEnabled === false ? "FIFO" : job.priority,
+                  },
+                ]
+              : []),
+            ...(job.agentQueryRules?.length
+              ? [
+                  {
+                    label: build.source === "github" ? "Labels" : "Tags",
+                    value: job.agentQueryRules.join(", "),
+                  },
+                ]
+              : []),
+            ...(job.runnerUsage
+              ? [
+                  {
+                    label: "Memory",
+                    value: formatUsage(
+                      job.runnerUsage.memoryBytes,
+                      job.runnerUsage.memoryLimitBytes,
+                      bytes,
+                    ),
+                  },
+                  {
+                    label: "Disk",
+                    value: formatUsage(
+                      job.runnerUsage.diskBytes,
+                      job.runnerUsage.diskLimitBytes,
+                      bytes,
+                    ),
+                  },
+                ]
+              : []),
+            {
+              label: "Repository",
+              value: job.telemetry?.repository ?? job.repository ?? "—",
+            },
+            { label: "Branch", value: job.telemetry?.branch ?? "—" },
+          ]}
+        />
+      );
+    },
+  });
+  return columns;
 }
 
 const pageSize = 100;
@@ -194,237 +437,89 @@ export function BuildReport({
   const fleet = runners?.rows();
   const byId = useMemo(() => runnerContainers(fleet), [fleet]);
   const first = rows[0];
+
   if (!first)
-    return (
-      <p className="muted">
-        No jobs found for this build in the pools you can view.
-      </p>
-    );
-  const summary = (value: typeof wait) => (
-    <>
-      {duration(value.total)}
-      {value.known < rows.length && (
-        <small>
-          {value.known} of {rows.length} jobs timed
-        </small>
-      )}
-    </>
-  );
-  const pools = new Set(rows.map((row) => row.poolId)).size;
+    return <EmptyState message="No jobs found for this build in your pools." />;
+  const summary = (value: typeof wait) =>
+    value.known < rows.length
+      ? `${value.known} of ${rows.length} jobs timed`
+      : undefined;
+  const columns = buildColumns(build, byId, timeline, origin, span, runners);
   return (
     <>
-      <div className="jobs-toolbar">
-        <strong className="build-heading">
-          {sources[build.source]} · {first.pipelineName ?? "Build"}{" "}
-          {first.buildNumber === null ? build.id : "#" + first.buildNumber}
+      <div className="flex flex-wrap items-center gap-2">
+        <StatusBadge>{sources[build.source]}</StatusBadge>
+        <strong>
+          {first.pipelineName ?? "Build"}
+          {first.buildNumber === null ? "" : " #" + first.buildNumber}
         </strong>
-        <span>
-          {rows.length} {rows.length === 1 ? "job" : "jobs"} across {pools}{" "}
-          {pools === 1 ? "pool" : "pools"}
-        </span>
+        <InfoTip text="Totals include all visible attempts, including retries." />
       </div>
       {partial ? (
-        <p role="status">
-          Showing part of the build. Load the remaining jobs for totals and the
-          full time range.
-        </p>
+        <EmptyState message="Load remaining jobs for totals and the full timeline." />
       ) : (
-        <dl className="stat-tiles">
-          <div>
-            <dt>{active ? "Elapsed so far" : "Build elapsed"}</dt>
-            <dd>
-              {duration(elapsed)}
-              {elapsed === null && (
-                <small>Missing or inconsistent timestamps</small>
-              )}
-            </dd>
-          </div>
-          <div>
-            <dt>Total wait</dt>
-            <dd>{summary(wait)}</dd>
-          </div>
-          <div>
-            <dt>Total run</dt>
-            <dd>{summary(run)}</dd>
-          </div>
-        </dl>
+        <StatCardGrid>
+          <StatCard
+            label={active ? "Elapsed so far" : "Build elapsed"}
+            value={duration(elapsed)}
+            detail={
+              elapsed === null
+                ? "Missing or inconsistent timestamps"
+                : undefined
+            }
+          />
+          <StatCard
+            label="Total wait"
+            value={duration(wait.total)}
+            detail={summary(wait)}
+            help="Waiting includes runner startup during the first recorded wait."
+          />
+          <StatCard
+            label="Total run"
+            value={duration(run.total)}
+            detail={summary(run)}
+            help="Running includes code download and file transfers."
+          />
+        </StatCardGrid>
       )}
-      <p className="muted">
-        Totals cover visible attempts, including retries. Wait includes runner
-        startup during the first recorded wait. Run includes code download and
-        file transfers.
-        {timeline &&
-          " Transfer positions are approximate. Only their durations are reported."}
-      </p>
       {timeline && (
-        <div className="build-legend">
-          <span className="phase-wait">Waiting</span>
-          <span className="phase-startup">Runner startup</span>
-          <span className="phase-checkout">Code download</span>
-          <span className="phase-run">Running</span>
-          <span className="phase-transfer">File transfer</span>
-          <span className="phase-unknown">Run without phase detail</span>
+        <div className="flex flex-wrap items-center gap-3 text-[length:var(--text-xs)]">
+          {(
+            [
+              ["Waiting", "bg-[var(--warn-border)]"],
+              ["Runner startup", "bg-[var(--warn)]"],
+              ["Code download", "bg-[var(--info)]"],
+              ["Running", "bg-[var(--accent-border)]"],
+              ["File transfer", "bg-[var(--metric-ram)]"],
+              ["Run without phase detail", "bg-[var(--quiet-border)]"],
+            ] as const
+          ).map(([label, color]) => (
+            <span key={label} className="inline-flex items-center gap-1">
+              <span className={"size-2.5 rounded-sm " + color} />
+              {label}
+            </span>
+          ))}
+          <InfoTip text="Transfer positions are approximate because only durations are reported." />
         </div>
       )}
-      <div
-        className="table-wrap"
-        role="region"
-        aria-label="Build attempts"
-        tabIndex={0}
-      >
-        <table
-          className="jobs-table build-table"
-          aria-label={timeline ? "Build timeline" : "Build jobs"}
-        >
-          <thead>
-            <tr>
-              <th scope="col">Job</th>
-              <th scope="col">Pool · runner · size</th>
-              <th scope="col">Outcome</th>
-              {timeline ? (
-                <th scope="col">
-                  <div className="build-axis">
-                    <LocalTime
-                      value={Number.isFinite(origin) ? origin : null}
-                    />
-                    <span>
-                      {span === null
-                        ? "Time range unknown"
-                        : "+" + duration(span)}
-                    </span>
-                  </div>
-                </th>
-              ) : (
-                phaseLabels(first).map(([name]) => (
-                  <th key={name} scope="col">
-                    {name}
-                  </th>
-                ))
-              )}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.slice(page, page + pageSize).map((job) => {
-              const url = safeExternalJobUrl(job.webUrl, build.source);
-              const matches = buildRunners(job, byId);
-              const runner = matches[0];
-              const label = job.label || job.id;
-              return (
-                <tr key={job.id}>
-                  <td>
-                    {url ? (
-                      <a href={url} target="_blank" rel="noopener noreferrer">
-                        {label}
-                      </a>
-                    ) : (
-                      label
-                    )}
-                    {label !== job.id && <small>{job.id}</small>}
-                    <small>
-                      {job.queuedAt === null ? (
-                        "Queued time unknown"
-                      ) : (
-                        <>
-                          Queued <LocalTime value={job.queuedAt} />
-                        </>
-                      )}
-                    </small>
-                  </td>
-                  <td>
-                    {job.poolId}
-                    <div>
-                      {runner && runners && matches.length === 1 ? (
-                        <Button
-                          variant="ghost"
-                          onClick={() => runners.open(runner)}
-                        >
-                          {runner.worker}
-                        </Button>
-                      ) : job.runnerId ? (
-                        <details>
-                          <summary>
-                            {job.runnerId}
-                            {matches.length > 1 &&
-                              ` · ${matches.length} containers`}
-                          </summary>
-                          {runners && matches.length ? (
-                            matches.map((row) => (
-                              <Button
-                                key={row.key}
-                                variant="ghost"
-                                onClick={() => runners.open(row)}
-                              >
-                                {row.pod.id} · {row.container.name}
-                              </Button>
-                            ))
-                          ) : (
-                            <small>Live details unavailable.</small>
-                          )}
-                          {job.telemetry?.connectedAt != null && (
-                            <small>
-                              Connected{" "}
-                              <LocalTime value={job.telemetry.connectedAt} />{" "}
-                              after {duration(job.telemetry.startupMs)}
-                            </small>
-                          )}
-                          <a
-                            href={jobHistoryHref(
-                              new URLSearchParams({
-                                pool: job.poolId,
-                                runner: job.runnerId,
-                              }),
-                            )}
-                          >
-                            Runner job history
-                          </a>
-                        </details>
-                      ) : job.outcome === "waiting" ? (
-                        "Unassigned"
-                      ) : (
-                        (job.runnerName ?? job.agentName ?? "Runner unknown")
-                      )}
-                    </div>
-                    <small>
-                      {job.sizeLabel ??
-                        (runner && !job.telemetry
-                          ? runnerSizeLabel(runner)
-                          : "Size unknown")}
-                    </small>
-                  </td>
-                  <td>
-                    <Badge
-                      label={outcomes[job.outcome]}
-                      tone={tones[job.outcome]}
-                    />
-                    <small>
-                      {job.outcome === "waiting"
-                        ? "Not started"
-                        : "Run " +
-                          duration(job.run, "unknown · check timestamps")}
-                    </small>
-                  </td>
-                  {timeline ? (
-                    <td>
-                      <Waterfall job={job} origin={origin} span={span} />
-                    </td>
-                  ) : (
-                    phaseLabels(job).map(([name, value]) => (
-                      <td key={name}>{value}</td>
-                    ))
-                  )}
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
+      <DataTable
+        columns={columns}
+        caption={timeline ? "Build timeline" : "Build jobs"}
+        rows={rows.slice(page, page + pageSize)}
+        rowKey={(job) => job.id}
+        unavailableNote={
+          rows.some((job) => job.wait === null || job.run === null)
+            ? { message: "Some jobs are pending or missing timestamps." }
+            : undefined
+        }
+      />
       {rows.length > pageSize && (
-        <div className="jobs-toolbar">
+        <div className="flex flex-wrap items-center gap-3">
           <Button disabled={!page} onClick={() => setOffset(page - pageSize)}>
             Previous jobs
           </Button>
           <span>
-            {page + 1}–{Math.min(page + pageSize, rows.length)} of {rows.length}
+            {`${page + 1}–${Math.min(page + pageSize, rows.length)} of ${rows.length} jobs`}
           </span>
           <Button
             disabled={page + pageSize >= rows.length}
@@ -443,19 +538,19 @@ export function BuildView({
   access,
   snapshot,
   runners,
+  subNav,
+  notice,
 }: {
   build: BuildRef;
   access: Access;
+  subNav?: ReactNode;
+  notice?: ReactNode;
   snapshot?: JobsResponse | undefined;
   runners?: RunnerLookup | undefined;
 }) {
   const [timeline, setTimeline] = useState(false);
   const live =
-    snapshot &&
-    snapshot.queueReadable !== false &&
-    sameJobsAccess(snapshot.access, access)
-      ? snapshot
-      : undefined;
+    snapshot && sameJobsAccess(snapshot.access, access) ? snapshot : undefined;
   const query = useInfiniteQuery(
     {
       queryKey: ["build-jobs", build, access.githubUserId, access.pools],
@@ -464,9 +559,7 @@ export function BuildView({
         loadBuild(build, access, signal, pageParam),
       getNextPageParam: (page) => page.next,
       refetchInterval: (query) =>
-        build.source === "buildkite" &&
-        query.state.data?.pages.length === 1 &&
-        !query.state.data.pages[0]?.next
+        query.state.data?.pages.length === 1 && !query.state.data.pages[0]?.next
           ? 60_000
           : false,
       gcTime: 0,
@@ -482,60 +575,83 @@ export function BuildView({
       ),
     [build, query.data, live],
   );
+
   return (
-    <Card className="jobs-section">
-      <div className="jobs-toolbar">
-        <CardTitle>Build</CardTitle>
-        <div role="group" aria-label="Build view" className="build-switch">
-          <Button aria-pressed={!timeline} onClick={() => setTimeline(false)}>
-            List
-          </Button>
-          <Button aria-pressed={timeline} onClick={() => setTimeline(true)}>
-            Timeline
-          </Button>
-        </div>
-        <a
-          href={jobHistoryHref(
-            new URLSearchParams({ source: build.source, build: build.id }),
-          )}
-        >
-          Job history →
-        </a>
-        <Button
-          disabled={query.isFetching}
-          onClick={() => void query.refetch()}
-        >
-          Refresh
-        </Button>
-      </div>
-      {build.source === "buildkite" && !live && (
-        <p className="muted" role="status">
-          Live jobs unavailable. Showing recorded jobs only.
-        </p>
-      )}
-      {query.isError ? (
-        <p role="alert">Couldn’t load build jobs. Refresh to try again.</p>
-      ) : query.isPending ? (
-        <p role="status">Loading build jobs…</p>
-      ) : (
-        <>
-          {query.hasNextPage && (
-            <Button
-              disabled={query.isFetching}
-              onClick={() => void query.fetchNextPage()}
-            >
-              Load more jobs
-            </Button>
-          )}
-          <BuildReport
-            build={build}
-            report={report}
-            timeline={timeline}
-            runners={runners}
-            partial={query.hasNextPage}
+    <PageShell
+      header={
+        <PageHeader
+          as="h2"
+          title="Build detail"
+          actions={
+            <>
+              <fieldset
+                className="m-0 flex gap-1 border-0 p-0"
+                aria-label="Build view"
+              >
+                <Button
+                  variant={!timeline ? "default" : "outline"}
+                  aria-pressed={!timeline}
+                  onClick={() => setTimeline(false)}
+                >
+                  List
+                </Button>
+                <Button
+                  variant={timeline ? "default" : "outline"}
+                  aria-pressed={timeline}
+                  onClick={() => setTimeline(true)}
+                >
+                  Timeline
+                </Button>
+              </fieldset>
+              <Button
+                disabled={query.isFetching}
+                onClick={() => void query.refetch()}
+              >
+                Refresh
+              </Button>
+            </>
+          }
+        />
+      }
+      subNav={subNav}
+    >
+      <div
+        id="jobs-content"
+        role="tabpanel"
+        aria-labelledby="jobs-tab-build"
+        className="grid min-w-0 gap-4"
+      >
+        {notice}
+        {query.isError && (
+          <EmptyState
+            tone="error"
+            message="Couldn’t load build jobs. Refresh to try again."
           />
-        </>
-      )}
-    </Card>
+        )}
+        {query.isPending && !report.rows.length ? (
+          <EmptyState message="Loading build jobs…" />
+        ) : (
+          <>
+            {query.hasNextPage && (
+              <Button
+                disabled={query.isFetching}
+                onClick={() => void query.fetchNextPage()}
+              >
+                Load more jobs
+              </Button>
+            )}
+            {(!query.isError || report.rows.length > 0) && (
+              <BuildReport
+                build={build}
+                report={report}
+                timeline={timeline}
+                runners={runners}
+                partial={query.hasNextPage || query.isError || query.isPending}
+              />
+            )}
+          </>
+        )}
+      </div>
+    </PageShell>
   );
 }

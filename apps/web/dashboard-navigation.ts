@@ -256,12 +256,6 @@ export function parseDashboardRoute(fragment: string): DashboardRoute {
   if (baseFragment === "#/jobs/history") {
     return { section: "jobs", historyQuery: queryParams?.toString() ?? "" };
   }
-  if (baseFragment === "#/jobs/failed") {
-    return { section: "jobs", view: "failed" };
-  }
-  if (baseFragment === "#/jobs/approvals") {
-    return { section: "jobs", view: "approvals" };
-  }
   if (baseFragment === "#/jobs/build") {
     const source = queryParams?.get("source");
     const id = queryParams?.get("build");
@@ -274,12 +268,23 @@ export function parseDashboardRoute(fragment: string): DashboardRoute {
     }
     return { section: "jobs" };
   }
-  if (baseFragment === "#/jobs") {
+  if (
+    baseFragment === "#/jobs" ||
+    baseFragment === "#/jobs/failed" ||
+    baseFragment === "#/jobs/approvals"
+  ) {
     const poolId = queryParams?.get("pool");
-    if (poolId && isValidEntityId(poolId)) {
-      return { section: "jobs", poolId };
-    }
-    return { section: "jobs" };
+    const view =
+      baseFragment === "#/jobs/failed"
+        ? "failed"
+        : baseFragment === "#/jobs/approvals"
+          ? "approvals"
+          : undefined;
+    return {
+      section: "jobs",
+      ...(view ? { view } : {}),
+      ...(poolId && isValidEntityId(poolId) ? { poolId } : {}),
+    };
   }
 
   if (baseFragment === "#/activity/log") {
@@ -466,12 +471,10 @@ export function dashboardHref(route: DashboardRoute): string {
         "#/jobs/history" + (route.historyQuery ? "?" + route.historyQuery : "")
       );
     }
-    if (route.view === "failed") return "#/jobs/failed";
-    if (route.view === "approvals") return "#/jobs/approvals";
-    if (route.poolId) {
-      return `#/jobs?${new URLSearchParams({ pool: route.poolId })}`;
-    }
-    return "#/jobs";
+    const page = route.view ? `#/jobs/${route.view}` : "#/jobs";
+    return route.poolId
+      ? `${page}?${new URLSearchParams({ pool: route.poolId })}`
+      : page;
   }
   if (route.section === "activity") {
     if (route.view === "log") {

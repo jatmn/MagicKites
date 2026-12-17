@@ -39,7 +39,13 @@ import type {
   PoolQueueSummaryView,
   RunningJobView,
 } from "./jobs-model.ts";
-import { createJobs, JobsPanel, readReorderResponse } from "./jobs.tsx";
+import {
+  createJobs,
+  JobsPanel,
+  readReorderResponse,
+  reorderAvailability,
+  retryBuildLabel,
+} from "./jobs.tsx";
 import { RunnerDetail } from "./runner-detail.tsx";
 import { IconButton } from "./ui/icon-button.tsx";
 
@@ -211,57 +217,92 @@ const sampleJobsResponse: JobsResponse = {
   generatedAt: 1_700_000_420_000,
 };
 
-test("JobsPanel renders running jobs, waiting queue, recent failed retries, and ensures every icon button has aria-label and title", () => {
+test("live jobs combine running, starting and waiting in a single table with selected pool controls", () => {
   const html = renderToStaticMarkup(
-    <JobsPanel data={sampleJobsResponse} session={managerSession} />,
+    <JobsPanel
+      data={sampleJobsResponse}
+      session={managerSession}
+      selectedPoolId="pool-a"
+    />,
   );
+  expect(html.match(/<table\b/g)).toHaveLength(1);
+  expect(html.match(/<th\b/g)).toHaveLength(7);
+  expect(html.match(/data-slot="stat-card"/g)).toHaveLength(3);
   expect(html).toContain(
     'href="#/jobs/build?source=buildkite&amp;build=' +
       sampleRunning.buildId +
       '"',
   );
-
-  // Running job content
-  expect(html).toContain("Running jobs");
-  expect(html).toContain("Unit tests");
-  expect(html).toContain("App CI");
-  expect(html).toContain("acme/app");
-  expect(html).toContain("ci-01");
-  expect(html).toContain("Memory: 2 GB / 4 GB (50%)");
-  expect(html).toContain("Disk: 3 GB / 20 GB (15%)");
-
-  // Waiting queue content
-  expect(html).toContain("Waiting queue");
-  expect(html).toContain("Queue depth 2");
-  expect(html).toContain("Oldest wait 7 min");
-  expect(html).toContain("Starting a runner");
-  expect(html).toContain("Pool at its maximum runners");
-
-  // Recent failed & canceled retries
-  expect(html).toContain("Recent failed &amp; canceled jobs");
-  expect(html).toContain("Exited with status 137 (killed / out of memory)");
-  expect(html).toContain("Retry all failed (2)");
-
-  // Operator prose never uses "ceiling"
-  expect(html.toLowerCase()).not.toContain("ceiling");
-
-  // Every rendered icon button (button or anchor) MUST carry non-empty aria-label and title, plus aria-hidden SVG.
-  const iconControls = [
-    ...html.matchAll(
-      /<(?:button|a)\b[^>]*class="[^"]*\bicon-button\b[^"]*"[^>]*>/g,
-    ),
-  ];
-  expect(iconControls.length).toBeGreaterThanOrEqual(15);
-  for (const match of iconControls) {
-    const tag = match[0];
-    expect(tag).toMatch(/aria-label="[^"]+"/);
-    expect(tag).toMatch(/title="[^"]+"/);
+  for (const text of [
+    "Running",
+    "Starting",
+    "Waiting",
+    "Unit tests",
+    "App CI",
+    "acme/app",
+    "ci-01",
+    "Oldest wait",
+    "7 min",
+    "Starting a runner",
+    "Pool at its maximum runners",
+    "Actions for Unit tests",
+    "Actions for Lint",
+    "Start runner",
+    "Pause intake",
+    "Oldest wait alert threshold for Linux CI",
+  ]) {
+    expect(html).toContain(text);
   }
-  // Destructive cancel & replace controls use danger styling.
-  expect(html).toContain("icon-button-danger");
-  // Per-pool oldest-wait threshold selector is rendered and accessible.
-  expect(html).toContain(
-    'aria-label="Oldest wait alert threshold for Linux CI"',
+  expect(html).toContain("Queue or runner");
+  expect(html).toContain('data-slot="technical-details-trigger"');
+  expect(html).not.toContain("Pool queues");
+  expect(html).not.toContain("Integration");
+  expect(html).not.toContain("icon-button");
+  const scoped = renderToStaticMarkup(
+    <JobsPanel
+      fixedPool
+      data={sampleJobsResponse}
+      session={managerSession}
+      selectedPoolId="empty"
+    />,
+  );
+  expect(scoped).not.toContain("All pools");
+  expect(scoped).not.toContain("Unit tests");
+});
+
+test("failed jobs keep visible build scope and count in both priority choices", () => {
+  const html = renderToStaticMarkup(
+    <JobsPanel
+      data={sampleJobsResponse}
+      view="failed"
+      session={managerSession}
+    />,
+  );
+  for (const text of [
+    "Integration",
+    "E2E",
+    "Failure reason",
+    "Finished",
+    "Exited with status 137",
+    "Actions for Integration",
+  ])
+    expect(html).toContain(text);
+  expect(html.match(/>App CI #41</g)).toHaveLength(2);
+  expect(html).not.toContain("Unit tests");
+  const group = {
+    key: "app#41",
+    pipelineName: "App CI",
+    pipelineSlug: "app",
+    poolId: "pool-a",
+    repository: "acme/app",
+    buildNumber: 41,
+    jobs: sampleJobsResponse.recentFailed,
+  };
+  expect(retryBuildLabel(group, false)).toBe(
+    "Retry all 2 failed jobs in App CI #41",
+  );
+  expect(retryBuildLabel(group, true)).toBe(
+    "Retry all 2 failed jobs in App CI #41 with high priority",
   );
 });
 
@@ -973,13 +1014,35 @@ test("Jobs shows GitHub priority, provider links and pool-specific reorder avail
       />,
     );
   const html = panel(true);
-  expect(html).toContain(">Allowed<");
-  expect(html).toContain("GitHub run #45 · Priority 2 (manual)");
-  expect(html).toContain("Open Package in GitHub");
-  expect(html).not.toContain("Cancel waiting job Package");
-  const top = /<button[^>]*aria-label="Move Package to top of queue"[^>]*>/;
-  expect(html.match(top)?.[0]).not.toContain("disabled");
-  expect(panel(false).match(top)?.[0]).toContain("disabled");
+  expect(html).toContain("Allowed · Priority 2 (manual)");
+  expect(html).toContain('href="#/jobs/build?source=github&amp;build=45"');
+  expect(html).toContain("Actions for Package");
+  expect(panel(false)).toContain("FIFO");
+  const waiting = sampleJobsResponse.waiting[1];
+  if (!waiting) throw new Error("Expected second waiting job");
+  const job = {
+    ...waiting,
+    receiptId: 12,
+    priorityEnabled: true,
+  };
+  expect(reorderAvailability(job, managerSession, true, 2)).toEqual({
+    top: true,
+    up: true,
+    down: false,
+  });
+  expect(
+    reorderAvailability(
+      { ...job, priorityEnabled: false },
+      managerSession,
+      true,
+      2,
+    ).top,
+  ).toBe(false);
+  expect(
+    reorderAvailability(job, { ...managerSession, role: "read-only" }, true, 2)
+      .top,
+  ).toBe(false);
+  expect(reorderAvailability(job, managerSession, false, 2).top).toBe(false);
 });
 
 test("Jobs keeps provider-only shared work visible without offering local reorder", () => {
@@ -1001,12 +1064,17 @@ test("Jobs keeps provider-only shared work visible without offering local reorde
     />,
   );
   expect(html).toContain("Waiting in Buildkite");
-  expect(html).toContain("Cancel waiting job Package");
+  expect(html).toContain("Actions for Package");
+  const waiting = sampleJobsResponse.waiting[1];
+  if (!waiting) throw new Error("Expected second waiting job");
   expect(
-    html.match(
-      /<button[^>]*aria-label="Move Package to top of queue"[^>]*>/,
-    )?.[0],
-  ).toContain("disabled");
+    reorderAvailability(
+      { ...waiting, providerOnly: true },
+      managerSession,
+      true,
+      3,
+    ),
+  ).toEqual({ top: false, up: false, down: false });
 });
 
 test("shared pool overview uses the selected Jobs rows and keeps GitHub evidence during a Buildkite outage", () => {
@@ -1059,21 +1127,21 @@ test("shared pool overview uses the selected Jobs rows and keeps GitHub evidence
     <JobsPanel data={jobs} session={managerSession} selectedPoolId={pool.id} />,
   );
   for (const label of [
-    ">Buildkite<",
-    ">GitHub<",
-    "Labels · linux, x64",
-    "Tags · queue=ci-linux",
-    ">Approved<",
+    "Buildkite ·",
+    "GitHub ·",
+    "Labels: linux, x64",
+    "Tags: queue=ci-linux",
+    "Approved",
     "5 awaiting approval",
-    "Open Actions in GitHub",
+    "Open GitHub",
     running.webUrl,
   ])
     expect(panel).toContain(label);
   const buildkite = panel
     .split("</tr>")
-    .find((row) => row.includes("Tags · queue=ci-linux"));
-  expect(buildkite).toContain(">Buildkite<");
-  expect(buildkite).not.toMatch(/>(Allowed|Approved)</);
+    .find((row) => row.includes("Tags: queue=ci-linux"));
+  expect(buildkite).toContain("Buildkite ·");
+  expect(buildkite).not.toMatch(/Allowed|Approved/);
   expect(panel).not.toContain("Cancel running job Actions");
   const view = renderToStaticMarkup(
     <PoolOverview pool={pool} jobs={jobs} period="1h" />,
@@ -1214,7 +1282,7 @@ test("Fleet and pools distinguish supervisor check-in, active work, drain and an
 
 test("unrouted GitHub jobs are available only to installation admins in the all-pools view", () => {
   const queryKey = ["manager-panel", "/v1/jobs"];
-  queries.setQueryData(queryKey, { ...sampleJobsResponse, githubPolicy: true });
+  queries.setQueryData(queryKey, sampleJobsResponse);
   let html = "";
   const jobs = createJobs({ hidden: true } as HTMLElement, {
     createContainerRoot: () => ({
@@ -1234,10 +1302,123 @@ test("unrouted GitHub jobs are available only to installation admins in the all-
     expect(html).not.toContain("Unrouted GitHub jobs");
     jobs.setSession(admin);
     expect(html).toContain("Unrouted GitHub jobs");
+    expect(html).not.toContain("jobs-tab-approvals");
+    expect(html).not.toContain("Include GitHub-hosted jobs");
     jobs.setRoute({ section: "jobs", poolId: "pool-a" });
     expect(html).not.toContain("Unrouted GitHub jobs");
   } finally {
     jobs.hide();
     queries.removeQueries({ queryKey });
+  }
+});
+
+test("Jobs routes keep pool filters and isolate failures, approvals and history", () => {
+  const queryKey = ["manager-panel", "/v1/jobs"];
+  const data = {
+    ...sampleJobsResponse,
+    githubPolicy: true,
+    queueReadable: false,
+    pools: [{ ...samplePoolSummary, awaitingApproval: 0 }],
+  };
+  queries.setQueryData(queryKey, data);
+  let html = "";
+  const jobs = createJobs({ hidden: true } as HTMLElement, {
+    createContainerRoot: () => ({
+      render(node) {
+        html = renderToStaticMarkup(node);
+      },
+    }),
+  });
+  try {
+    jobs.setSession({ ...managerSession, ...data.access });
+    jobs.setVisible(true);
+    expect(html).toContain("jobs-tab-approvals");
+    expect(html).not.toContain("Check the manager token");
+    queries.setQueryData(queryKey, { ...data, pools: [] });
+    expect(html).not.toContain("Check the manager token");
+    queries.setQueryData(queryKey, data);
+    const failed = parseDashboardRoute("#/jobs/failed?pool=pool-a");
+    if (failed.section !== "jobs") throw new Error("Expected Jobs route");
+    jobs.setRoute(failed);
+    expect(html).toContain("Failure reason");
+    expect(html).toContain("Integration");
+    expect(html).not.toContain("Running job");
+    for (const href of [
+      "#/jobs?pool=pool-a",
+      "#/jobs/history?pool=pool-a",
+      "#/jobs/failed?pool=pool-a",
+      "#/jobs/approvals?pool=pool-a",
+    ]) {
+      expect(html).toContain('href="' + href + '"');
+      expect(dashboardHref(parseDashboardRoute(href))).toBe(href);
+    }
+    jobs.setRoute({ section: "jobs", view: "approvals", poolId: "pool-a" });
+    expect(html).toContain("Loading approvals");
+    expect(html).not.toContain("Integration");
+    jobs.setRoute({ section: "jobs", historyQuery: "pool=pool-a" });
+    expect(html).toContain("History filters");
+    expect(html).not.toContain("jobs-search");
+    jobs.setRoute({
+      section: "jobs",
+      build: { source: "github", id: "run+1" },
+    });
+    expect(html).toContain("Build detail");
+    expect(html).toContain("Timeline");
+    expect(html).toContain("#/jobs/history?build=run%2B1&amp;source=github");
+  } finally {
+    jobs.hide();
+    queries.clear();
+  }
+});
+
+test("a failed Jobs refresh shows one cause, preserves known jobs and withholds failed snapshots from other views", async () => {
+  const queryKey = ["manager-panel", "/v1/jobs"];
+  const original = globalThis.fetch;
+  const session = {
+    ...managerSession,
+    ...sampleJobsResponse.access,
+    role: "admin" as const,
+  };
+  let html = "";
+  const updates: (JobsResponse | undefined)[] = [];
+  const jobs = createJobs({ hidden: true } as HTMLElement, {
+    createContainerRoot: () => ({
+      render(node) {
+        html = renderToStaticMarkup(node);
+      },
+    }),
+    onData: (data) => updates.push(data),
+  });
+  try {
+    queries.setQueryData(queryKey, sampleJobsResponse);
+    globalThis.fetch = (async () =>
+      Response.json(
+        {
+          message:
+            "Couldn't read Buildkite jobs: the manager's API token doesn't have GraphQL access.",
+        },
+        { status: 503 },
+      )) as unknown as typeof fetch;
+    jobs.setSession(session);
+    jobs.setVisible(true);
+    expect(updates.at(-1)).toEqual(sampleJobsResponse);
+    await queries.refetchQueries({ queryKey });
+    expect(html.match(/Enable GraphQL/g)).toHaveLength(1);
+    expect(html).toContain("#/settings/api-usage");
+    expect(html).toContain("Unit tests");
+    expect(updates.at(-1)).toBeUndefined();
+    queries.setQueryData(queryKey, {
+      ...sampleJobsResponse,
+      access: { ...sampleJobsResponse.access, pools: ["pool-a"] },
+    });
+    expect(html).not.toContain("Unit tests");
+    expect(updates.at(-1)).toBeUndefined();
+    queries.setQueryData(queryKey, sampleJobsResponse);
+    expect(updates.at(-1)).toEqual(sampleJobsResponse);
+    expect(html).not.toContain("Enable GraphQL");
+  } finally {
+    jobs.hide();
+    queries.clear();
+    globalThis.fetch = original;
   }
 });

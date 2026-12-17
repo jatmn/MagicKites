@@ -86,6 +86,7 @@ export {
   type PageHeaderProps,
   type PageShellProps,
 } from "./page-header.tsx";
+export { PhaseTimeline, type TimelinePhase } from "./phase-timeline.tsx";
 export {
   NativeSelect,
   Select,

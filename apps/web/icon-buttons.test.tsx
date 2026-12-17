@@ -1039,7 +1039,8 @@ test("every icon button across all dashboard views has aria-label, title tooltip
     }
   }
 
-  expect(totalIconButtons).toBeGreaterThanOrEqual(45);
+  // Pools links to details and Jobs uses labelled menus for row actions.
+  expect(totalIconButtons).toBeGreaterThanOrEqual(40);
   expect(failures).toEqual([]);
 });
 
@@ -1197,16 +1198,11 @@ test("destructive icon buttons keep red danger styling, tooltip, and confirmatio
   expect(views.get("PoolsPanel")).toMatch(
     /<button[^>]*icon-button-danger[^>]*aria-label="Delete empty pool Linux AMD64"[^>]*title="Delete empty pool"/,
   );
-  // JobsPanel cancel running, cancel & replace, cancel waiting
-  expect(views.get("JobsPanel")).toMatch(
-    /<button[^>]*icon-button-danger[^>]*aria-label="Cancel running job Unit tests"[^>]*title="Cancel job"/,
-  );
-  expect(views.get("JobsPanel")).toMatch(
-    /<button[^>]*icon-button-danger[^>]*aria-label="Cancel Unit tests and replace runner ci-01"[^>]*title="Cancel job and replace runner"/,
-  );
-  expect(views.get("JobsPanel")).toMatch(
-    /<button[^>]*icon-button-danger[^>]*aria-label="Cancel waiting job Lint"[^>]*title="Cancel waiting job"/,
-  );
+  // The Jobs menus have visible labels and contextual accessible names.
+  for (const job of ["Unit tests", "Lint"])
+    expect(views.get("JobsPanel")).toMatch(
+      new RegExp('aria-label="Actions for ' + job + '"[^>]*>Actions</button>'),
+    );
   // UsageDetails remove custom prices
   expect(views.get("UsageDetails (prices)")).toMatch(
     /<button[^>]*icon-button-danger[^>]*aria-label="Remove custom prices"[^>]*title="Remove"/,

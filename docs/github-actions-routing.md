@@ -107,8 +107,8 @@ builds, give two pools different sets and use the corresponding workflow line.
 MagicKites matches the ordinary labels exactly, ignoring case and order.
 Keep priority and per-job labels out of pool settings. The lowest **Pool
 order** wins ties, then pool ID. GitHub-hosted image labels such as
-`ubuntu-latest` rule out a match. Check **Unrouted GitHub jobs** under
-**Settings → GitHub App** if a job never appears in its pool.
+`ubuntu-latest` rule out a match. Check **Jobs → Unrouted GitHub jobs**
+with all pools selected if a job never appears in its pool.
 
 ### Choose who can run
 
@@ -123,7 +123,7 @@ depend on repository visibility.
 | Require approval                    | Verified contributors on known base jobs run directly. All others need a decision.                              |
 | Allow all                           | Any actor, subject to run verification and GitHub’s own gates. Untrusted code could run on your infrastructure. |
 
-Keep GitHub’s own approvals enabled. Under **Jobs → Held GitHub jobs**, a
+Keep GitHub’s own approvals enabled. Under **Jobs → Approvals**, a
 pool Manager or Admin with writes enabled can review the trigger and approve
 or reject a pending decision. Rejection denies the job a MagicKites runner.
 Cancel the run in GitHub to remove it from GitHub’s queue.

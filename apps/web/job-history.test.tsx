@@ -93,24 +93,38 @@ test("history shows known job and build links, refuses foreign origins and disti
     },
   ];
   const html = renderToStaticMarkup(<JobHistoryTable jobs={rows} />);
+  expect(html.match(/<th\b/g)).toHaveLength(7);
+  expect(html).toContain('data-slot="table"');
+  const times = [...html.matchAll(/<td([^>]*)><time [^>]*>/g)];
+  expect(times).toHaveLength(3);
+  for (const [tag] of times) {
+    expect(tag).toContain("whitespace-nowrap");
+    expect(tag).toContain("w-52");
+  }
+  expect(html.match(/data-slot="technical-details-trigger"/g)).toHaveLength(3);
+  expect(html).toContain('title="Exit status 0"');
+  expect(html).toContain("text-right tabular-nums");
+  expect(html).toContain("overflow-x-auto");
   for (const value of [
     "App CI",
     "GitHub",
-    "#5",
-    "org/repo",
-    "ci-01",
     "pool-a",
     "3 s",
     "1 min 9 s",
     "Passed",
-    "<td>0</td>",
-    "Not recorded",
-  ]) {
+    "Some build or timing details weren’t recorded.",
+    "—",
+  ])
     expect(html).toContain(value);
-  }
   expect(html).toContain('href="' + job.webUrl + '"');
   expect(html).toContain('href="#/jobs/build?source=github&amp;build=run-5"');
   expect(html).not.toContain("github.com.example.com");
+  const withoutNumber = renderToStaticMarkup(
+    <JobHistoryTable jobs={[{ ...job, buildNumber: null }]} />,
+  );
+  expect(withoutNumber).toContain(
+    'href="#/jobs/build?source=github&amp;build=run-5"',
+  );
 });
 
 test("history CSV resets the cursor, follows each scoped page, preserves filters and escapes provider data", async () => {

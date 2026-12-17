@@ -185,9 +185,12 @@ test("held jobs explain the trigger and hide approval actions outside the grante
   expect(admin).toContain(
     "https://github.com/team/app/actions/runs/100/job/42",
   );
-  expect(admin).toContain("issue_comment · octo · Unknown association · Fork");
+  expect(admin).toContain("octo");
+  expect(admin).toContain("Awaiting approval");
+  expect(admin).toContain('data-slot="technical-details"');
   expect(admin).toContain("Waiting for GitHub");
-  expect(admin).toContain("Rejected by #123");
+  expect(admin).toContain("Rejected");
+  expect(admin).not.toContain("Rejected by #123");
   expect(admin.match(/>Approve</g)).toHaveLength(1);
   expect(admin.match(/>Reject</g)).toHaveLength(1);
   expect(render("mac")).not.toContain(">Approve<");

@@ -19,6 +19,15 @@ interface Attempt {
   end: number | null;
   outcome: BuildJob["outcome"] | "running" | "waiting";
   telemetry?: BuildJob;
+  repository?: string | null;
+  runnerUsage?: JobsResponse["running"][number]["runnerUsage"];
+  agentQueryRules?: readonly string[];
+  waitingReason?: string;
+  priority?: number;
+  priorityEnabled?: boolean;
+  policyState?: string;
+  failureReason?: string | null;
+  exitStatus?: number | null;
 }
 
 function interval(start: number | null, end: number | null) {
@@ -95,13 +104,16 @@ export function buildReport(
   live?: JobsResponse,
 ) {
   const attempts = new Map<string, Attempt>();
-  if (live && build.source === "buildkite") {
+  if (live) {
     for (const job of [
       ...live.waiting,
       ...live.running,
       ...live.recentFailed,
     ]) {
-      if (!job.poolId || job.buildId !== build.id) continue;
+      const source =
+        "source" in job ? (job.source ?? "buildkite") : "buildkite";
+      if (!job.poolId || job.buildId !== build.id || source !== build.source)
+        continue;
       const outcome =
         "state" in job
           ? job.state === "timed_out"
@@ -124,7 +136,10 @@ export function buildReport(
   }
   for (const job of finished) {
     if (job.source !== build.source || job.buildId !== build.id) continue;
-    attempts.set(job.id, { ...job, end: job.finishedAt, telemetry: job });
+    // Stored GitHub IDs are namespaced, while the live API uses the numeric job ID.
+    const key =
+      job.source === "github" ? job.id.replace(/^github-(\d+)$/, "$1") : job.id;
+    attempts.set(key, { ...job, end: job.finishedAt, telemetry: job });
   }
 
   const ordered = [...attempts.values()];
