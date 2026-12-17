@@ -39,7 +39,7 @@ jobs:
           echo "nproc --all: $(nproc --all)"
           echo "reviewing PR: $BENCH_PR"
           echo "--- env ---"
-          env | grep -E '^(MAGICKITES_|RUNNER_)' | sort
+          echo "MAGICKITES_MEMORY_LIMIT_MIB=${MAGICKITES_MEMORY_LIMIT_MIB:-unset}"
           echo "--- loadavg ---"
           cat /proc/loadavg
           echo "--- cgroup ---"
@@ -98,7 +98,7 @@ jobs:
           echo "===== BENCHMARK REPORT ====="
           echo "hostname: $(hostname)"
           echo "nproc: $(nproc)"
-          env | grep -E '^MAGICKITES_(CPU|MEMORY)' | sort
+          echo "MAGICKITES_MEMORY_LIMIT_MIB=${MAGICKITES_MEMORY_LIMIT_MIB:-unset}"
           echo "pullfrog step outcome: $PULLFROG_OUTCOME"
           js=$(cat /tmp/bench-job-start); ps=$(cat /tmp/bench-pf-start); pe=$(cat /tmp/bench-pf-end 2>/dev/null || date -u +%s); now=$(date -u +%s)
           echo "job_start_epoch=$js pullfrog_start_epoch=$ps pullfrog_end_epoch=$pe report_epoch=$now"
