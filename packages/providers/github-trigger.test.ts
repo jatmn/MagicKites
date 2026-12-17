@@ -12,14 +12,14 @@ const cases: [
   boolean | null,
 ][] = [
   [
-    "uses the base run head with no PR list",
+    "keeps a base run head with no PR list unknown",
     { head_repository: baseRepository },
-    false,
+    null,
   ],
   [
-    "uses the base run head with an empty PR list",
+    "keeps a base run head with an empty PR list unknown",
     { head_repository: baseRepository, pull_requests: [] },
-    false,
+    null,
   ],
   [
     "recognizes matching base run and linked heads",

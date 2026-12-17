@@ -165,10 +165,11 @@ export async function triggerEvidence(
     const runFork = fromHead(head);
     const linkedForks =
       run.pull_requests?.map((pull) => fromHead(pull?.head?.repo?.id)) ?? [];
-    // A base run head alone cannot clear a linked PR with an unknown head.
+    // Comment runs can use the default branch even when the target PR is a
+    // fork. Require linked PR head evidence to classify the run as non-fork.
     if (runFork === true || linkedForks.includes(true)) fork = true;
-    else if (!linkedForks.length) fork = runFork;
-    else if (!linkedForks.includes(null)) fork = false;
+    else if (linkedForks.length > 0 && !linkedForks.includes(null))
+      fork = false;
   } else {
     // Unknown event types may execute someone else's code.
     actor = null;
