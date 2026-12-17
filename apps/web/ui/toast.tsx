@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "../icons.tsx";
 import { cn } from "./cn.ts";
@@ -93,18 +93,35 @@ export function shouldDismissToastOnEscape(
   return true;
 }
 
-// A modal dialog puts the rest of the document behind an inert backdrop.
+// A Radix dialog hides its siblings from assistive technology and dismisses
+// on outside clicks. Native modals also make the rest of the document inert.
 function subscribeDialogs(listener: () => void) {
-  document.addEventListener("toggle", listener, true);
-  document.addEventListener("close", listener, true);
-  return () => {
-    document.removeEventListener("toggle", listener, true);
-    document.removeEventListener("close", listener, true);
-  };
+  const observer = new MutationObserver(listener);
+  observer.observe(document.body, {
+    childList: true,
+    subtree: true,
+    attributeFilter: ["open", "data-state"],
+  });
+  return () => observer.disconnect();
 }
 
-function activeDialog() {
-  return document.querySelector("dialog[open]");
+export function activeToastDialog(
+  doc: Pick<Document, "querySelector"> &
+    Partial<Pick<Document, "activeElement">> = document,
+) {
+  return (
+    doc.activeElement?.closest(openDialogSelector) ??
+    doc.querySelector(openDialogSelector)
+  );
+}
+
+function ToastPortal({ children }: { children: ReactNode }) {
+  const dialog = useSyncExternalStore(
+    subscribeDialogs,
+    activeToastDialog,
+    () => null,
+  );
+  return dialog ? createPortal(children, dialog) : children;
 }
 
 /**
@@ -128,11 +145,6 @@ export function Toaster({
     getToastSnapshot,
   );
   const active = items ?? subscribed;
-  const dialog = useSyncExternalStore(
-    subscribeDialogs,
-    activeDialog,
-    () => null,
-  );
 
   useEffect(() => {
     if (active.length === 0 || typeof document === "undefined") return;
@@ -161,5 +173,6 @@ export function Toaster({
       </ol>
     </section>
   );
-  return dialog ? createPortal(viewport, dialog) : viewport;
+  // Observe modal changes only while there are notifications to move.
+  return active.length ? <ToastPortal>{viewport}</ToastPortal> : viewport;
 }

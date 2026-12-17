@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { activeToastDialog } from "./toast.tsx";
 import {
   Alert,
   AlertDescription,
@@ -619,6 +620,32 @@ describe("apps/web/ui shared layer", () => {
     expect(html).toContain("Overview");
     expect(html).toContain('aria-current="page"');
     expect(html).not.toContain("Hidden");
+  });
+
+  test("toast placement follows the focused modal and falls back to the open native or Radix dialog", () => {
+    const outer = {} as Element;
+    const nested = {} as Element;
+    for (const selector of [
+      "dialog[open]",
+      '[role="dialog"][data-state="open"]',
+      '[role="alertdialog"][data-state="open"]',
+    ]) {
+      const doc = {
+        querySelector: (selectors: string) =>
+          selectors.includes(selector) ? outer : null,
+      };
+      expect(activeToastDialog(doc)).toBe(outer);
+      expect(
+        activeToastDialog({
+          ...doc,
+          activeElement: {
+            closest: (selectors: string) =>
+              selectors.includes(selector) ? nested : null,
+          } as Element,
+        }),
+      ).toBe(nested);
+    }
+    expect(activeToastDialog({ querySelector: () => null })).toBeNull();
   });
 
   test("toast store enqueues, bounds, dismisses, and Toaster renders overlay notifications", () => {
