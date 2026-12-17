@@ -477,7 +477,8 @@ function AlertTimes({ alert }: { alert: AlertView }) {
   } = alert;
   const first = hasActivityTime(firstSeenAt);
   const last = hasActivityTime(lastSeenAt);
-  const repeated = first && last && firstSeenAt !== lastSeenAt;
+  const showLast = last && (!first || firstSeenAt !== lastSeenAt);
+  const repeated = (alert.count ?? 0) > 1 || showLast;
   return (
     <>
       {!first &&
@@ -486,15 +487,15 @@ function AlertTimes({ alert }: { alert: AlertView }) {
         !hasActivityTime(resolvedAt) && (
           <MissingDash reason="Alert time not reported" />
         )}
-      {repeated && (
+      {first && (
         <span>
-          {activityLabels.firstSeen} <LocalTime value={firstSeenAt} />
+          {repeated ? activityLabels.firstSeen : activityLabels.seen}{" "}
+          <LocalTime value={firstSeenAt} />
         </span>
       )}
-      {(first || last) && (
+      {showLast && (
         <span>
-          {repeated || !first ? activityLabels.lastSeen : activityLabels.seen}{" "}
-          <LocalTime value={last ? lastSeenAt : (firstSeenAt ?? null)} />
+          {activityLabels.lastSeen} <LocalTime value={lastSeenAt} />
         </span>
       )}
       {alert.status === "acknowledged" && (

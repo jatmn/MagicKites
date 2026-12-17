@@ -205,7 +205,7 @@ export function safeAlertLink(
             : href === "#/settings"
               ? "Open settings →"
               : href === "#/activity"
-                ? "View activity →"
+                ? "View alerts →"
                 : "Open details →";
   return { href, label };
 }

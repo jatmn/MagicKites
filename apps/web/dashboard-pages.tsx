@@ -463,7 +463,7 @@ export function FleetAttention({
     items.unshift({
       id: "alerts-error",
       severity: "attention",
-      label: "Couldn’t refresh alerts. Check Activity.",
+      label: "Couldn’t refresh alerts. Check Alerts.",
       href: "#/activity",
     });
   return (

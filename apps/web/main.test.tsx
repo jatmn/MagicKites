@@ -1985,8 +1985,8 @@ test("fleet heartbeats cannot clear a failed alert stream until its snapshot ret
   stream.dispatchEvent(new Event("heartbeat"));
   expect(header()).toContain("Attention");
   expect(header()).toContain("0 open alerts at last check");
-  expect(harness.html("dashboard-page-intro")).toContain(
-    "Couldn’t refresh alerts",
+  expect(harness.html("dashboard-page-intro")).toMatch(
+    /href="#\/activity"[^>]*>Couldn’t refresh alerts\. Check Alerts\.<\/a>/,
   );
   stream.dispatchEvent(new MessageEvent("alerts", { data: snapshot }));
   expect(header()).toContain("Healthy");

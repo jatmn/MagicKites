@@ -141,6 +141,48 @@ test("pool alerts open the existing pool named new, never the creation form", ()
   }
 });
 
+test("heartbeat links name the Alerts destination", () => {
+  const heartbeat = {
+    kind: "heartbeat-late",
+    severity: "critical" as const,
+    message: "Control loop delayed.",
+  };
+  for (const alert of [heartbeat, { ...heartbeat, link: "#/activity" }]) {
+    expect(safeAlertLink(alert)).toEqual({
+      href: "#/activity",
+      label: "View alerts →",
+    });
+  }
+});
+
+test("repeated alerts label the first observation without inventing a second time", () => {
+  const alert = { kind: "test", message: "Example", severity: "info" as const };
+  function render(times: { firstSeenAt?: number; lastSeenAt?: number }) {
+    return renderToStaticMarkup(
+      <AlertsPanel
+        data={{ alerts: [{ ...alert, count: 2, ...times }] }}
+        session={viewer}
+        onUpdated={() => {}}
+      />,
+    );
+  }
+  for (const times of [
+    { firstSeenAt: 0 },
+    { firstSeenAt: 0, lastSeenAt: 0 },
+    { firstSeenAt: 0, lastSeenAt: Number.NaN },
+  ]) {
+    const html = render(times);
+    expect(html).toContain("First seen");
+    expect(html).not.toContain("Last seen");
+    expect(html.match(/<time /g)).toHaveLength(1);
+    expect(html).toContain("1970-01-01T00:00:00.000Z");
+  }
+  const lastOnly = render({ lastSeenAt: 0 });
+  expect(lastOnly).not.toContain("First seen");
+  expect(lastOnly).toContain("Last seen");
+  expect(render({})).toContain("Alert time not reported");
+});
+
 test("AlertsPanel renders status filter counts, occurrence badges, pool/runner pills, links, and admin actions", () => {
   const html = renderToStaticMarkup(
     <AlertsPanel
