@@ -58,6 +58,25 @@ export function FormSection({
   );
 }
 
+export function FieldHelp({
+  id,
+  text,
+}: {
+  id?: string | undefined;
+  text: string;
+}) {
+  return (
+    <>
+      <InfoTip text={text} />
+      {id && (
+        <span hidden id={id}>
+          {text}
+        </span>
+      )}
+    </>
+  );
+}
+
 export interface FormFieldProps {
   label: string;
   htmlFor?: string | undefined;
@@ -84,11 +103,14 @@ export function FormField({
     >
       <div className="flex items-center gap-1.5">
         <Label htmlFor={htmlFor}>{label}</Label>
-        {help && <InfoTip text={help} />}
+        {help && (
+          <FieldHelp id={htmlFor ? `${htmlFor}-help` : undefined} text={help} />
+        )}
       </div>
       {children}
       {error && (
         <span
+          id={htmlFor ? `${htmlFor}-error` : undefined}
           role="alert"
           className="text-[length:var(--text-xs)] font-medium text-[var(--error)]"
         >

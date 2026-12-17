@@ -420,15 +420,14 @@ test("Pool directory summarizes queues while pool and runner details show curren
       queueSummary={samplePoolSummary}
     />,
   );
-  expect(busyPoolHtml).toContain("Current job:");
-  expect(busyPoolHtml).toContain("Unit tests");
-  expect(busyPoolHtml).toContain("Queue: 2");
-  expect(busyPoolHtml).toContain("Oldest wait 7 min");
+  expect(busyPoolHtml).not.toContain("Current job:");
+  expect(busyPoolHtml).toContain('href="#/pools/pool-a/jobs"');
+  expect(busyPoolHtml).toContain("Oldest 7 min");
 
   const idlePoolHtml = renderToStaticMarkup(
     <PoolsPanel pool={idlePool} status="" actions={actions} />,
   );
-  expect(idlePoolHtml).toContain("Current job:");
+  expect(idlePoolHtml).not.toContain("Current job:");
   expect(idlePoolHtml).toContain(">Idle<");
 
   const directoryHtml = renderToStaticMarkup(
@@ -821,11 +820,6 @@ test("pool detail matches live Jobs, Fleet counts and filters, including paused 
       draining: 1,
     };
     for (const state of Object.keys(counts) as PoolState[]) {
-      expect(html).toMatch(
-        new RegExp(
-          `data-state="${state}"[^>]*><span>[^<]+</span><strong>${counts[state]}</strong>`,
-        ),
-      );
       expect(
         containerRows([pool]).filter((row) =>
           matchesQuickStatus(row, `pool-${state}`),
@@ -859,13 +853,8 @@ test("pool detail matches live Jobs, Fleet counts and filters, including paused 
     const queueHtml = renderToStaticMarkup(
       <PoolsPanel pool={queueOnly} status="" actions={actions} />,
     );
-    expect(queueHtml).toContain("1 / 4");
-    expect(queueHtml).toContain("Connected</span><strong>4");
-    expect(queueHtml).toContain("Busy</span><strong>1");
-    expect(queueHtml).toContain("Paused</span><strong>2");
-    expect(queueHtml).toContain("Idle</span><strong>2");
-    expect(queueHtml).toContain("Starting</span><small>Pool not reporting");
-    expect(queueHtml).toContain("including unmanaged agents");
+    expect(queueHtml).toContain("Couldn’t check runners");
+    expect(queueHtml).not.toContain("1 / 4");
     const partial = {
       ...queueOnly,
       queueAgents: queueOnly.queueAgents.map((agent) =>
@@ -877,9 +866,8 @@ test("pool detail matches live Jobs, Fleet counts and filters, including paused 
     const partialHtml = renderToStaticMarkup(
       <PoolsPanel pool={partial} status="" actions={actions} />,
     );
-    expect(partialHtml).toContain("Busy</span><small>Agent status unavailable");
+    expect(partialHtml).toContain("Couldn’t check runners");
     expect(partialHtml).not.toContain("1 / 4");
-    expect(partialHtml).toContain("Paused</span><strong>2");
     const staleRows = containerRows([unavailable]);
     expect(staleRows).toHaveLength(5);
     expect(staleRows.some((row) => matchesQuickStatus(row, "pool-busy"))).toBe(
@@ -912,6 +900,26 @@ test("pool detail matches live Jobs, Fleet counts and filters, including paused 
       draining: 1,
       unknown: 0,
     });
+    const starting = structuredClone(pool);
+    for (const runner of starting.runners ?? []) {
+      if (runner.id === "busy") runner.state = "starting";
+      if (runner.id === "idle") runner.state = "creating";
+    }
+    expect(runnerSegments(starting)).toMatchObject({
+      busy: 1,
+      idle: 1,
+      starting: 1,
+    });
+    for (const runner of starting.runners ?? []) {
+      if (runner.id === "busy") runner.state = "draining";
+      if (runner.id === "idle") runner.pods = [];
+    }
+    expect(runnerSegments(starting)).toMatchObject({
+      busy: 0,
+      idle: 0,
+      draining: 2,
+      starting: 2,
+    });
     const uncertain = structuredClone(pool);
     const idle = uncertain.runners!.find((runner) => runner.id === "idle")!;
     Object.assign(idle.pods[0]!.agent!, { paused: null });
@@ -921,24 +929,30 @@ test("pool detail matches live Jobs, Fleet counts and filters, including paused 
         matchesQuickStatus(row, "pool-idle"),
       ),
     ).toBe(false);
-    expect(html).toContain(
-      'href="#/jobs?pool=pool-a"><span>Running</span><strong>1',
+    expect(html).toContain('href="#/pools/pool-a/jobs"');
+    expect(html).toContain('href="#/pools/pool-a/runners"');
+    expect(html).toContain("1 busy · 1 idle");
+    expect(html).toContain("Oldest 7 min");
+    expect(html).toContain("Queue wait exceeds 5 min");
+    expect(html).toContain('href="#/analytics/jobs?pool=pool-a&amp;period=7d"');
+    expect(html).toContain("No activity recorded");
+    expect(html).toContain("peak waiting jobs");
+    expect(html).not.toContain("newest");
+    // Finish chart initialization before the dashboard tests install a mock DOM.
+    await import("./analytics-chart.tsx");
+    queries.setQueryData(key, {
+      current: [],
+      events: Array.from({ length: 60 }, (_, index) => ({
+        id: String(index),
+        at: index,
+      })),
+      moreEvents: true,
+    });
+    const clipped = renderToStaticMarkup(
+      <PoolOverview pool={pool} jobs={jobs} period="7d" />,
     );
-    expect(html).toContain(
-      'href="#/jobs?pool=pool-a"><span>Waiting</span><strong>2',
-    );
-    expect(html).toContain(
-      'href="#/jobs?pool=pool-a"><span>Starting</span><strong>1',
-    );
-    expect(html).toContain(
-      'data-alert="true"><span>Oldest now</span><strong>7 min</strong><small>Alert at 5 min',
-    );
-    expect(html).toContain(
-      'href="#/analytics/jobs?pool=pool-a&amp;period=7d"><span>Median</span><strong>0 s',
-    );
-    expect(html).toContain("95th percentile</span><strong>1 min 5 s");
-    expect(html).toContain("No complete runner observations");
-    expect(html).not.toContain("—");
+    expect(clipped).toContain("newest 60 scaling events");
+    expect(html).not.toContain("<p");
     const missing = renderToStaticMarkup(
       <PoolOverview
         pool={{ ...pool, runners: null, queueAgents: null, counts: null }}
@@ -946,11 +960,10 @@ test("pool detail matches live Jobs, Fleet counts and filters, including paused 
         period="24h"
       />,
     );
-    expect(missing).toContain("Pool not reporting");
-    expect(missing).toContain("Queue unavailable");
-    expect(missing).toContain("Loading analytics");
-    expect(missing).not.toContain("1 min 5 s");
-    expect(missing).not.toContain("—");
+    expect(missing).toContain("Couldn’t check runners");
+    expect(missing.match(/Buildkite disconnected/g)).toHaveLength(1);
+    expect(missing).toContain("Loading activity");
+    expect(missing).toContain("—");
     const empty = renderToStaticMarkup(
       <PoolOverview
         pool={pool}
@@ -969,9 +982,9 @@ test("pool detail matches live Jobs, Fleet counts and filters, including paused 
         period="7d"
       />,
     );
-    expect(empty).toContain("No jobs waiting");
-    expect(empty).toContain("Waiting</span><strong>0");
-    expect(empty).not.toContain("Alert at");
+    expect(empty).not.toContain("Oldest ");
+    expect(empty).toMatch(/>Waiting<.*?data-slot="stat-value"[^>]*>0</);
+    expect(empty).not.toContain("Queue wait exceeds");
     for (const period of ["1h", "24h", "7d", "30d"] as const) {
       const link = {
         section: "history",
@@ -1146,16 +1159,10 @@ test("shared pool overview uses the selected Jobs rows and keeps GitHub evidence
   const view = renderToStaticMarkup(
     <PoolOverview pool={pool} jobs={jobs} period="1h" />,
   );
-  expect(view).toContain(
-    "Running</span><strong>1</strong><small>Buildkite 0 · GitHub 1",
-  );
-  expect(view).toContain(
-    "Waiting</span><strong>2</strong><small>Buildkite 1 · GitHub 1",
-  );
-  expect(view).toContain(
-    "Starting</span><strong>1</strong><small>Buildkite 0 · GitHub 1",
-  );
-  expect(view).toContain("Awaiting approval</span><strong>5");
+  expect(view).toContain("Buildkite 0 · GitHub 1");
+  expect(view).toContain("Buildkite 1 · GitHub 1");
+  expect(view).toContain("5 awaiting approval");
+  expect(view).toContain('href="#/jobs/approvals?pool=pool-a"');
   const offline = {
     ...jobs,
     queueReadable: false,
@@ -1165,10 +1172,9 @@ test("shared pool overview uses the selected Jobs rows and keeps GitHub evidence
   const missing = renderToStaticMarkup(
     <PoolOverview pool={pool} jobs={offline} period="1h" />,
   );
-  expect(missing).toContain(
-    "Queue unavailable</small><small>Buildkite unavailable · GitHub 1",
-  );
-  expect(missing).toContain("Awaiting approval</span><strong>5");
+  expect(missing.match(/Buildkite disconnected/g)).toHaveLength(1);
+  expect(missing).toContain("GitHub 1");
+  expect(missing).toContain("5 awaiting approval");
   const github = renderToStaticMarkup(
     <PoolOverview
       pool={{ ...pool, routingBackend: "github" }}
@@ -1176,12 +1182,12 @@ test("shared pool overview uses the selected Jobs rows and keeps GitHub evidence
       period="1h"
     />,
   );
-  expect(github).toContain("Waiting</span><strong>1");
+  expect(github).toMatch(/>Waiting<.*?data-slot="stat-value"[^>]*>1</);
   expect(github).not.toContain("Buildkite unavailable");
   const unavailable = renderToStaticMarkup(
     <PoolOverview pool={pool} period="1h" />,
   );
-  expect(unavailable).toContain("Approvals unavailable");
+  expect(unavailable).not.toContain("awaiting approval");
 });
 
 test("Fleet and pools distinguish supervisor check-in, active work, drain and an unconfirmed registration", async () => {

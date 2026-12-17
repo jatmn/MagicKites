@@ -76,7 +76,14 @@ test("GitHub App routing shows ordered sets, retained restrictions and actionabl
     expect(form).toContain('value="' + policy + '"');
   }
   expect(form).toContain("Best-effort pools hold jobs");
-  expect(form).toContain("pull_request");
+  expect(form).toContain(
+    ">Queued pull_request jobs can block matching runners",
+  );
+  for (const [label] of form.matchAll(/<label\b[^>]*>[\s\S]*?<\/label>/g))
+    expect(label).not.toContain('role="img"');
+  const descriptions = [...form.matchAll(/aria-describedby="([^"]+-help)"/g)];
+  expect(descriptions).toHaveLength(5);
+  for (const [, id] of descriptions) expect(form).toContain(`id="${id}"`);
   const strict = renderToStaticMarkup(
     <RouteEditor
       route={{ ...route, strictFifo: true }}

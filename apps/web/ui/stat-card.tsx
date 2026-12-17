@@ -16,6 +16,7 @@ export interface StatCardProps {
   value: ReactNode;
   /** At most one short subtext line (up to 6 words). */
   detail?: ReactNode | undefined;
+  wrapDetail?: boolean | undefined;
   /** Optional one-sentence help tip shown behind InfoTip on the label. */
   help?: string | undefined;
   tone?: StatCardTone | undefined;
@@ -33,6 +34,7 @@ export function StatCard({
   label,
   value,
   detail,
+  wrapDetail,
   help,
   tone = "default",
   sparkline,
@@ -76,7 +78,10 @@ export function StatCard({
       {detail !== undefined && detail !== null && detail !== "" && (
         <div
           data-slot="stat-detail"
-          className="truncate text-[length:var(--text-xs)] font-medium text-[var(--muted)]"
+          className={cn(
+            wrapDetail ? "wrap-anywhere" : "truncate",
+            "text-[length:var(--text-xs)] font-medium text-[var(--muted)]",
+          )}
         >
           {detail}
         </div>
@@ -85,12 +90,19 @@ export function StatCard({
   );
 }
 
-export function StatCardGrid({ className, ...props }: ComponentProps<"div">) {
+export function StatCardGrid({
+  className,
+  columns = "auto",
+  ...props
+}: ComponentProps<"div"> & { columns?: "auto" | 6 }) {
   return (
     <div
       data-slot="stat-card-grid"
       className={cn(
-        "grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,11.5rem),1fr))] gap-[var(--space-3)]",
+        "grid min-w-0 gap-[var(--space-3)]",
+        columns === 6
+          ? "grid-cols-1 min-[26rem]:grid-cols-2 sm:grid-cols-3 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6"
+          : "grid-cols-[repeat(auto-fit,minmax(min(100%,11.5rem),1fr))]",
         className,
       )}
       {...props}

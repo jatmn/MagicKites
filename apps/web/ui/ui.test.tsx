@@ -174,6 +174,23 @@ describe("apps/web/ui shared layer", () => {
     expect(html).toContain('data-spark="1"');
   });
 
+  test("six-column stat rows preserve long details at desktop width", () => {
+    const html = renderToStaticMarkup(
+      <StatCardGrid columns={6}>
+        <StatCard
+          label="Jobs"
+          value={42}
+          wrapDetail
+          detail="38 passed, 4 failed"
+        />
+      </StatCardGrid>,
+    );
+    expect(html).toContain("xl:grid-cols-6");
+    expect(html).not.toContain("auto-fit");
+    expect(html).toContain('data-slot="stat-detail" class="wrap-anywhere');
+    expect(html).not.toContain("truncate");
+  });
+
   test("StatusBadge supports all fixed semantic tones and stale hollow indicator", () => {
     const tones = [
       "good",

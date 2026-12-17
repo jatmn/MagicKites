@@ -163,7 +163,6 @@ export function DashboardShell({ theme }: { theme: Theme }) {
         </div>
       </main>
 
-      <dialog id="settings" className="settings-dialog"></dialog>
       <dialog
         id="fleet-maintenance-dialog"
         className="settings-dialog"

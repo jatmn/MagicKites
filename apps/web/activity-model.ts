@@ -3,6 +3,7 @@ import { poolCapabilities, type PoolScopes } from "./settings.ts";
 
 import { describePolicyIssues } from "../../packages/control/activity/policy.ts";
 import type { InventoryFailure } from "../../packages/control/store/operations.ts";
+import { dashboardHref } from "./dashboard-navigation.ts";
 import { activityLabels, humanizeCode } from "./dashboard-labels.ts";
 import { csvCell, formatDuration } from "./fleet-model.ts";
 
@@ -169,11 +170,13 @@ export function safeAlertLink(
   let href: string | null = null;
   if (
     typeof alert.link === "string" &&
+    // The manager sends the creation URL for alerts on a pool named "new".
+    !(alert.poolId === "new" && alert.link === "#/pools/new") &&
     /^#\/[A-Za-z0-9/_%?=&.-]*$/.test(alert.link)
   ) {
     href = alert.link;
   } else if (alert.poolId) {
-    href = `#/pools/${encodeURIComponent(alert.poolId)}`;
+    href = dashboardHref({ section: "pools", poolId: alert.poolId });
   } else if (alert.kind.startsWith("budget")) {
     href = "#/usage/budgets";
   } else if (

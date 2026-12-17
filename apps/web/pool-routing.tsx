@@ -1,3 +1,5 @@
+import { useId } from "react";
+import { FormField, NativeSelect } from "./ui/index.ts";
 import type { RoutingBackendId } from "../../packages/control/store/contracts.ts";
 
 export function PoolRouting({
@@ -9,10 +11,20 @@ export function PoolRouting({
   onChange: (next: RoutingBackendId) => void;
   disabled?: boolean;
 }) {
+  const id = useId();
   return (
-    <label className="field">
-      Job routing
-      <select
+    <FormField
+      label="Job routing"
+      htmlFor={id}
+      help={
+        value === "buildkite"
+          ? undefined
+          : "Pin an image built with the github-actions-runner target and configure the HTTPS manager URL so queue scaling can count eligible and running jobs."
+      }
+    >
+      <NativeSelect
+        className="min-w-0"
+        id={id}
         name="routingBackend"
         value={value}
         disabled={disabled}
@@ -21,14 +33,7 @@ export function PoolRouting({
         <option value="buildkite">Buildkite</option>
         <option value="github">GitHub Actions</option>
         <option value="shared">Shared (Buildkite and GitHub Actions)</option>
-      </select>
-      {value !== "buildkite" && (
-        <span className="muted field-hint">
-          Pin an image built with the github-actions-runner target and configure
-          the HTTPS manager URL. Queue scaling counts eligible jobs and running
-          work.
-        </span>
-      )}
-    </label>
+      </NativeSelect>
+    </FormField>
   );
 }

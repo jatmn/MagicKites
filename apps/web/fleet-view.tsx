@@ -1,9 +1,4 @@
 import {
-  bytesPerMiB,
-  estimatePersistentVolumeMonthlyUsd,
-  persistentVolumeThroughputMBps,
-} from "../../packages/control/store/runner-resources.ts";
-import {
   Component,
   createRef,
   memo,
@@ -14,14 +9,15 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { describePolicyIssues } from "../../packages/control/activity/policy.ts";
-import { describeInventoryFailure } from "./activity-model.ts";
 import { useQuery } from "@tanstack/react-query";
 import type { AnalyticsDashboardResponse } from "../../packages/metrics/analytics.ts";
 import { hasMeasurements } from "./analytics-model.ts";
 import { fetchJson, queries } from "./queries.ts";
 import {
   ActionButton,
+  Alert,
+  SideMenu,
+  PageShell,
   Button,
   EmptyState,
   Input,
@@ -37,21 +33,17 @@ import {
   TableRow,
   TableCell,
 } from "./ui/index.ts";
-import { fleetSummaryLabels } from "./analytics-labels.ts";
 import { fleetLabels, shellLabels } from "./dashboard-labels.ts";
 import {
   bytes,
   cores,
   count,
-  describeProviderAuthIssue,
   displayAgent,
   downloadTextFile,
   formatDuration,
   formatStaleLifecycleLabel,
   matchesPoolAgent,
   metricFraction,
-  poolDetailCounts,
-  poolLimitEnforcement,
   poolOverview,
   poolStateLabels,
   type PoolState,
@@ -79,18 +71,15 @@ import {
   dashboardHref,
   fleetPeriods,
   type FleetPeriod,
+  type PoolSubpage,
 } from "./dashboard-navigation.ts";
 import { Icon } from "./icons.tsx";
 import {
-  formatWaitSeconds,
   safeExternalJobUrl,
   type JobsResponse,
   type PoolQueueSummaryView,
-  type PoolCurrentJobView,
 } from "./jobs-model.ts";
-import { PoolOverview } from "./pool-overview.tsx";
-import { PoolHealthDetail } from "./pool-health.tsx";
-import { Card, CardTitle } from "./ui/card.tsx";
+import { PoolOverview, runnerSegments } from "./pool-overview.tsx";
 import { IconButton } from "./ui/icon-button.tsx";
 import { InfoTip, MissingDash } from "./ui/info-tip.tsx";
 
@@ -764,78 +753,12 @@ export function PoolPowerFeedback<
   );
 }
 
-function PoolPower({
-  pool,
-  controls,
-}: {
-  pool: PoolWithPower;
-  controls: PowerControls;
-}) {
-  if (!pool.power) return null;
-  return (
-    <div className="pool-power">
-      <PoolPowerSwitch pool={pool} controls={controls} />
-      <PoolPowerFeedback pool={pool} controls={controls} />
-    </div>
-  );
-}
-
 interface PoolActions {
-  settings?: ((pool: Pool) => void) | undefined;
-  configure?: ((pool: Pool) => void) | undefined;
+  settings?: boolean;
+  configure?: boolean;
   remove?: ((pool: Pool) => void) | undefined;
   deleting: ReadonlySet<string>;
   power: PowerControls;
-}
-
-function RouteBadge({ pool }: { pool: Pool }) {
-  if (pool.routingBackend === "github") return <Badge label="GitHub" />;
-  if (pool.routingBackend === "shared")
-    return <Badge label="Shared · Buildkite and GitHub" />;
-  return null;
-}
-
-export function PoolObservation({
-  pool,
-  includeWarnings = false,
-}: {
-  pool: PoolWithPower;
-  includeWarnings?: boolean;
-}) {
-  const observed = pool.status === "observed";
-  const status = !observed
-    ? fleetLabels.cantCheckRunners
-    : pool.observed === 0
-      ? fleetLabels.noRunners
-      : fleetLabels.runnersChecked;
-  return (
-    <span className="pool-badges">
-      <RouteBadge pool={pool} />
-      <Badge label={status} tone={observed ? undefined : "attention"} />
-      {pool.observationStale && (
-        <Badge
-          tone="attention"
-          label={`Last checked ${formatDuration(pool.observationStale.ageMs)} ago`}
-        />
-      )}
-      {pool.providerAuthErrors?.map((issue) => (
-        <Badge
-          key={`${issue.provider}-${issue.status}`}
-          tone="critical"
-          label={describeProviderAuthIssue(issue)}
-        />
-      ))}
-      {pool.podLimitsExceeded?.length ? (
-        <Badge tone="critical" label="Limits above Bunny's maximum" />
-      ) : null}
-      {includeWarnings && pool.control?.policyNotice && (
-        <Badge tone="attention" label={fleetLabels.scalingNeedsAttention} />
-      )}
-      {includeWarnings && pool.control?.inventoryFailure && (
-        <Badge tone="critical" label={fleetLabels.bunnyListFailed} />
-      )}
-    </span>
-  );
 }
 
 const cpuPrecision = new Intl.NumberFormat(undefined, {
@@ -846,10 +769,6 @@ function configuredCpu(millis: number | undefined) {
   if (millis === undefined) return "Not set";
   const value = millis / 1_000;
   return `${cpuPrecision.format(value)} ${value === 1 ? "core" : "cores"}`;
-}
-
-function configuredMemory(mib: number | undefined) {
-  return mib === undefined ? "Not set" : bytes(mib * bytesPerMiB);
 }
 
 export function runnerResourceReadings(row: ContainerRow) {
@@ -914,407 +833,6 @@ export function RestartDetail({
   );
 }
 
-function SettingsNotice({
-  open,
-  poolName,
-  children,
-}: {
-  open?: (() => void) | undefined;
-  poolName: string;
-  children: ReactNode;
-}) {
-  return (
-    <div className="notice policy-notice" data-tone="warning">
-      <p>{children}</p>
-      {open && (
-        <IconButton
-          icon="settings"
-          size="card"
-          label={`Open pool settings for ${poolName}`}
-          tooltip={`Open settings for ${poolName}`}
-          onClick={open}
-        />
-      )}
-    </div>
-  );
-}
-
-function poolRunningJobsFromFleet(pool: Pool): Array<{
-  id: string;
-  label: string;
-  webUrl: string | null;
-  startedAt: number | null;
-  runnerName: string | null;
-}> {
-  const seen = new Set<string>();
-  const jobs: Array<{
-    id: string;
-    label: string;
-    webUrl: string | null;
-    startedAt: number | null;
-    runnerName: string | null;
-  }> = [];
-  for (const runner of pool.runners ?? []) {
-    for (const pod of runner.pods) {
-      const agent = pod.agent && pod.agent !== "unknown" ? pod.agent : null;
-      if (agent?.job && !seen.has(agent.job.id)) {
-        seen.add(agent.job.id);
-        jobs.push({
-          id: agent.job.id,
-          label: agent.job.label,
-          webUrl: agent.job.webUrl,
-          startedAt: agent.job.startedAt,
-          runnerName: runner.name,
-        });
-      }
-    }
-  }
-  for (const agent of pool.queueAgents ?? []) {
-    if (agent.job && !seen.has(agent.job.id)) {
-      seen.add(agent.job.id);
-      jobs.push({
-        id: agent.job.id,
-        label: agent.job.label,
-        webUrl: agent.job.webUrl,
-        startedAt: agent.job.startedAt,
-        runnerName: agent.name,
-      });
-    }
-  }
-  return jobs;
-}
-
-function PoolCard({
-  pool,
-  actions,
-  queueSummary,
-  period = "24h",
-}: {
-  pool: Pool;
-  actions: PoolActions;
-  queueSummary?: PoolQueueSummaryView | undefined;
-  period?: FleetPeriod | undefined;
-}) {
-  const overview = poolOverview(pool);
-  const enforcement = poolLimitEnforcement(pool);
-  const { settings } = actions;
-  const openSettings = settings && (() => settings(pool));
-  const { connected, busy } = poolDetailCounts(pool);
-  const activeJobs: (Job & Pick<PoolCurrentJobView, "source">)[] = queueSummary
-    ? queueSummary.currentJobs
-    : poolRunningJobsFromFleet(pool);
-  const leadJob = activeJobs[0] ?? null;
-  const jobsPeriod = pool.jobs?.period ?? period;
-  const routed =
-    pool.routingBackend === "github" || pool.routingBackend === "shared";
-  const jobsRunningNow = routed
-    ? (queueSummary?.runningCount ?? null)
-    : (pool.jobs?.runningNow ?? busy);
-  const poolTotalCpu =
-    overview.poolDesiredCpuCores !== null
-      ? `${cores(overview.poolDesiredCpuCores)} (${count(pool.desired)} target${pool.effectiveOperatingMaximum !== undefined ? ` · max ${count(pool.effectiveOperatingMaximum)} runners` : ""})`
-      : pool.effectiveOperatingMaximum !== undefined
-        ? `Max ${count(pool.effectiveOperatingMaximum)} runners`
-        : null;
-  const poolTotalRam =
-    overview.poolDesiredRamBytes !== null
-      ? `${bytes(overview.poolDesiredRamBytes)} (${count(pool.desired)} target${pool.effectiveOperatingMaximum !== undefined ? ` · max ${count(pool.effectiveOperatingMaximum)} runners` : ""})`
-      : pool.effectiveOperatingMaximum !== undefined
-        ? `Max ${count(pool.effectiveOperatingMaximum)} runners`
-        : null;
-  return (
-    <li className="pool-card">
-      <div className="pool-heading">
-        <h3>
-          {pool.queue} · {pool.region}
-        </h3>
-        <PoolObservation pool={pool} />
-      </div>
-      <div className="pool-current-job" aria-label="Current job and queue">
-        <div className="pool-current-job-main">
-          <span className="pool-current-job-label">Current job:</span>
-          {leadJob ? (
-            <>
-              <JobLink job={leadJob} source={leadJob.source} />
-              {leadJob.startedAt !== null && (
-                <LiveElapsed since={leadJob.startedAt} />
-              )}
-              {activeJobs.length > 1 && (
-                <Badge label={`+${activeJobs.length - 1} more`} tone="active" />
-              )}
-            </>
-          ) : routed && (!queueSummary || busy) ? (
-            <Badge label="Job details unavailable" />
-          ) : (
-            <Badge label="Idle" tone="good" />
-          )}
-        </div>
-        <div className="pool-current-job-queue">
-          {queueSummary && (
-            <>
-              <Badge
-                label={`Queue: ${count(queueSummary.queueDepth)}`}
-                tone={queueSummary.queueDepth > 0 ? "attention" : undefined}
-              />
-              {queueSummary.oldestWaitSeconds !== null && (
-                <Badge
-                  label={`Oldest wait ${formatWaitSeconds(queueSummary.oldestWaitSeconds)}`}
-                  tone={
-                    queueSummary.waitThresholdExceeded ? "critical" : undefined
-                  }
-                />
-              )}
-              {queueSummary.intakePaused && (
-                <Badge label="Intake paused" tone="attention" />
-              )}
-            </>
-          )}
-          <a href={dashboardHref({ section: "jobs", poolId: pool.id })}>
-            Manage jobs →
-          </a>
-        </div>
-      </div>
-      <dl className="pool-details">
-        <Stat label="Pool size">
-          {overview.poolSize ? overview.poolSize.label : "No limit set"}
-        </Stat>
-        <Stat label="Runners by size">
-          {pool.runners === null
-            ? "Pool not reporting"
-            : overview.runnersBySize.counts.length > 0
-              ? overview.runnersBySize.summary
-              : "None running"}
-        </Stat>
-        <Stat
-          label={fleetSummaryLabels.targetRunners}
-          help={fleetLabels.targetRunnersTooltip}
-        >
-          {pool.desired == null
-            ? "No current scaling target"
-            : count(pool.desired)}
-          {pool.effectiveOperatingMaximum !== undefined && (
-            <small> · max {count(pool.effectiveOperatingMaximum)}</small>
-          )}
-        </Stat>
-        <Stat
-          label={`${fleetSummaryLabels.jobsRun} (${formatPeriodLabel(jobsPeriod)})`}
-        >
-          {pool.jobs?.jobsRun == null
-            ? "Job history unavailable"
-            : count(pool.jobs.jobsRun)}
-          <small>
-            {jobsRunningNow !== null
-              ? ` · ${count(jobsRunningNow)} running now`
-              : ""}
-            {pool.jobs?.passed != null && pool.jobs?.failed != null
-              ? ` · ${count(pool.jobs.passed)} passed, ${count(pool.jobs.failed)} failed${pool.jobs.canceled ? `, ${count(pool.jobs.canceled)} canceled` : ""}`
-              : ""}
-          </small>
-        </Stat>
-        <Stat
-          label="Runners busy / connected"
-          help={fleetLabels.busyShareTooltip}
-        >
-          <div className="pool-metric">
-            {busy == null || connected == null
-              ? "Agent status unavailable"
-              : `${count(busy)} / ${count(connected)}`}
-            <MetricTrack
-              metric="jobs"
-              label="Share of connected runners that are busy"
-              value={busy}
-              limit={connected}
-              format={count}
-            />
-          </div>
-        </Stat>
-        <Stat label={fleetLabels.poolCpuUse}>
-          <div className="pool-metric">
-            <span className="runner-metric-value">
-              {formatUsage(overview.cpuCores, overview.cpuLimitCores, cores)}
-              <LimitAttentionBadge ratio={overview.cpuRatio} metric="cpu" />
-            </span>
-            <small>
-              Per-runner limit {configuredCpu(pool.resourceLimits?.cpuMillis)}
-            </small>
-            {poolTotalCpu && <small>Pool total {poolTotalCpu}</small>}
-            <MetricTrack
-              metric="cpu"
-              label="Pool CPU use compared to limit"
-              value={overview.cpuCores}
-              limit={overview.cpuLimitCores}
-              format={cores}
-            />
-          </div>
-        </Stat>
-        <Stat label={fleetLabels.poolMemoryUse}>
-          <div className="pool-metric">
-            <span className="runner-metric-value">
-              {formatUsage(overview.ramBytes, overview.ramLimitBytes, bytes)}
-              <LimitAttentionBadge ratio={overview.ramRatio} metric="ram" />
-            </span>
-            <small>
-              Per-runner limit{" "}
-              {configuredMemory(pool.resourceLimits?.memoryMiB)}
-            </small>
-            {poolTotalRam && <small>Pool total {poolTotalRam}</small>}
-            <MetricTrack
-              metric="ram"
-              label="Pool memory use compared to limit"
-              value={overview.ramBytes}
-              limit={overview.ramLimitBytes}
-              format={bytes}
-            />
-          </div>
-        </Stat>
-        {enforcement && (
-          <Stat label="Limit enforcement">
-            <Badge
-              label={enforcement.label}
-              tone={enforcement.tone}
-              title={enforcement.title}
-            />
-          </Stat>
-        )}
-        {pool.extraContainers?.length ? (
-          <Stat label="Services per runner">
-            {1 + pool.extraContainers.length} (runner,{" "}
-            {pool.extraContainers.map((entry) => entry.name).join(", ")})
-          </Stat>
-        ) : null}
-        {pool.volumes?.length ? (
-          <Stat label="Persistent volumes">
-            {pool.volumes.reduce((sum, entry) => sum + entry.sizeGb, 0)} GB (
-            {pool.volumes.length}{" "}
-            {pool.volumes.length === 1 ? "volume" : "volumes"} · $
-            {estimatePersistentVolumeMonthlyUsd(pool.volumes).toFixed(2)}/mo per
-            runner · {persistentVolumeThroughputMBps} MB/s)
-          </Stat>
-        ) : null}
-        {pool.remoteBuilder?.buildkitHost || pool.remoteBuilder?.dockerHost ? (
-          <Stat label="Remote image builder">
-            {[pool.remoteBuilder.buildkitHost, pool.remoteBuilder.dockerHost]
-              .filter(Boolean)
-              .join(" · ")}
-            {pool.remoteBuilder.credentialsConfigured
-              ? " (credentials saved)"
-              : ""}
-          </Stat>
-        ) : null}
-        <Stat label={fleetLabels.lastChecked}>
-          <LocalTime value={pool.lastObservedAt} />
-        </Stat>
-      </dl>
-      {pool.podLimitsExceeded?.length ? (
-        <div className="notice policy-notice" data-tone="error" role="alert">
-          <p>
-            <strong>Saved limits are above Bunny's maximum.</strong> New runners
-            won't start until Runner setup is updated:{" "}
-            {pool.podLimitsExceeded[0]}
-          </p>
-          {actions.configure && (
-            <IconButton
-              icon="wrench"
-              size="card"
-              label={`${fleetLabels.runnerSetup} for ${pool.name}`}
-              tooltip={`${fleetLabels.runnerSetup} — ${fleetLabels.runnerSetupTooltip}`}
-              onClick={() => actions.configure?.(pool)}
-            />
-          )}
-        </div>
-      ) : null}
-      {pool.desired !== null && pool.inFlight !== pool.desired && (
-        <p className="notice">
-          {pool.inFlight < pool.desired
-            ? fleetLabels.belowTarget
-            : fleetLabels.aboveTarget}
-        </p>
-      )}
-      {pool.queueAgents === null && (
-        <p className="notice" data-tone="warning">
-          {routed
-            ? "Runner registrations unavailable."
-            : fleetLabels.buildkiteQueueUnavailable}
-        </p>
-      )}
-      {pool.control?.policyNotice && (
-        <SettingsNotice
-          poolName={pool.name}
-          // Only the fleet maximum is set outside the pool's settings.
-          open={
-            pool.control.policyNotice.issues.some(
-              (issue) => issue !== "missing-fleet-ceiling",
-            )
-              ? openSettings
-              : undefined
-          }
-        >
-          {describePolicyIssues(pool.control.policyNotice.issues)}
-        </SettingsNotice>
-      )}
-      {pool.capped && (
-        <SettingsNotice poolName={pool.name} open={openSettings}>
-          Scaling asks for {count(pool.capped.requested)} runners, but this
-          pool's{" "}
-          {pool.limitingPolicy === "adminCeiling"
-            ? "maximum runners"
-            : "maximum runners right now"}{" "}
-          is {count(pool.capped.maximum)}.{" "}
-          {openSettings && (
-            <a
-              href={dashboardHref({ section: "settings", limitPool: pool.id })}
-            >
-              View limit
-            </a>
-          )}
-        </SettingsNotice>
-      )}
-      {pool.control?.inventoryFailure && (
-        <p className="notice" data-tone="error">
-          {describeInventoryFailure(pool.control.inventoryFailure)}
-        </p>
-      )}
-      <PoolPower pool={pool} controls={actions.power} />
-      <div className="pool-actions icon-group icon-group-card">
-        {actions.settings && (
-          <IconButton
-            icon="settings"
-            size="card"
-            hasPopup="dialog"
-            label={`Settings for ${pool.name}`}
-            tooltip="Pool settings"
-            onClick={() => actions.settings?.(pool)}
-          />
-        )}
-        {actions.configure && (
-          <IconButton
-            icon="wrench"
-            size="card"
-            hasPopup="dialog"
-            label={`${fleetLabels.runnerSetup} for ${pool.name}`}
-            tooltip={`${fleetLabels.runnerSetup} — ${fleetLabels.runnerSetupTooltip}`}
-            onClick={() => actions.configure?.(pool)}
-          />
-        )}
-        {actions.remove && pool.observed === 0 && pool.revision !== null && (
-          <IconButton
-            icon="delete"
-            size="card"
-            tone="danger"
-            label={`Delete empty pool ${pool.name}`}
-            tooltip="Delete empty pool"
-            disabled={actions.deleting.has(pool.id)}
-            onClick={() => actions.remove?.(pool)}
-          />
-        )}
-      </div>
-      {overview.agentsWithoutContainer.length > 0 && (
-        <QueueAgents agents={overview.agentsWithoutContainer} />
-      )}
-    </li>
-  );
-}
-
 export function PoolsPanel({
   pool,
   actions,
@@ -1322,9 +840,12 @@ export function PoolsPanel({
   status,
   queueSummary,
   jobs,
-  onRunnerFilter,
   period = "24h",
   onPeriodChange,
+  subpage,
+  children,
+  queueError,
+  alerts,
 }: {
   pool: Pool;
   actions: PoolActions;
@@ -1332,47 +853,165 @@ export function PoolsPanel({
   status: string;
   queueSummary?: PoolQueueSummaryView | undefined;
   jobs?: JobsResponse | undefined;
-  onRunnerFilter?: ((state: PoolState) => void) | undefined;
   period?: FleetPeriod | undefined;
   onPeriodChange?: ((period: FleetPeriod) => void) | undefined;
+  subpage?: PoolSubpage | undefined;
+  children?: ReactNode;
+  queueError?: string | undefined;
+  alerts?: import("./activity-model.ts").AlertsPayload | undefined;
 }) {
+  const href = (destination: PoolSubpage) =>
+    dashboardHref({
+      section: "pools",
+      poolId: pool.id,
+      subpage: destination,
+      ...(destination === "settings"
+        ? { settingsSection: "scaling" as const }
+        : {}),
+    });
+  const menu = [
+    {
+      id: "overview",
+      label: "Overview",
+      href: dashboardHref({ section: "pools", poolId: pool.id, period }),
+    },
+    { id: "runners", label: "Runners", href: href("runners") },
+    { id: "jobs", label: "Jobs", href: href("jobs") },
+    ...(actions.settings
+      ? [{ id: "settings", label: "Settings", href: href("settings") }]
+      : []),
+    ...(actions.configure
+      ? [
+          {
+            id: "runner-setup",
+            label: "Runner setup",
+            href: href("runner-setup"),
+          },
+        ]
+      : []),
+  ];
+  const overview = poolOverview(pool);
+  const counts = runnerSegments(pool);
+  const state = pool.power?.off
+    ? pool.power.remaining > 0
+      ? "Shutting down"
+      : "Off"
+    : pool.status !== "observed" ||
+        pool.observationStale ||
+        !pool.runners ||
+        counts.unknown
+      ? "Needs attention"
+      : counts.busy
+        ? "Busy"
+        : counts.starting
+          ? "Starting"
+          : counts.draining
+            ? "Shutting down"
+            : counts.paused
+              ? "Paused"
+              : "Idle";
+  const metadata = [
+    pool.routingBackend === "github" ? "GitHub" : pool.queue,
+    pool.region,
+    overview.poolSize?.label,
+    overview.runnersBySize.counts.length
+      ? overview.runnersBySize.summary
+      : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   return (
-    <Card aria-labelledby="pools-heading">
-      <div className="section-heading">
-        <CardTitle id="pools-heading">Pool overview</CardTitle>
-        <div className="table-heading-actions">
-          {onPeriodChange && (
-            <FleetPeriodPicker period={period} onChange={onPeriodChange} />
-          )}
-          <a href={dashboardHref({ section: "pools", period })}>← All pools</a>
-        </div>
-        {writesEnabled === false && (
-          <p className="muted">
-            {shellLabels.writesOff}{" "}
-            <InfoTip text={shellLabels.writesOffTooltip} />
-          </p>
-        )}
-      </div>
-      <p className="notice" role="status">
-        {status}
-      </p>
-      <PoolOverview
-        pool={pool}
-        jobs={jobs}
-        period={period}
-        onRunnerFilter={onRunnerFilter}
-      />
-      <PoolHealthDetail poolId={pool.id} period={period} />
-      <ul className="pools">
-        <PoolCard
-          key={pool.id}
-          pool={pool}
-          actions={actions}
-          queueSummary={queueSummary}
-          period={period}
+    <PageShell
+      className="wrap-anywhere"
+      header={
+        <PageHeader
+          as="h2"
+          headingId="pools-heading"
+          title={pool.name}
+          status={
+            <StatusBadge
+              tone={
+                state === "Needs attention"
+                  ? "attention"
+                  : state === "Idle"
+                    ? "good"
+                    : state === "Off"
+                      ? "inactive"
+                      : "active"
+              }
+            >
+              {state}
+            </StatusBadge>
+          }
+          actions={
+            <>
+              {!subpage && onPeriodChange && (
+                <FleetPeriodPicker period={period} onChange={onPeriodChange} />
+              )}
+              <PoolPowerSwitch pool={pool} controls={actions.power} />
+              <Button asChild variant="outline">
+                <a href={dashboardHref({ section: "pools", period })}>
+                  All pools
+                </a>
+              </Button>
+            </>
+          }
         />
-      </ul>
-    </Card>
+      }
+      subNav={
+        <>
+          {!subpage && (
+            <div className="text-[length:var(--text-sm)] text-[var(--muted)]">
+              {metadata}
+            </div>
+          )}
+          <PoolPowerFeedback pool={pool} controls={actions.power} />
+          {status && <Alert>{status}</Alert>}
+          {writesEnabled === false && (
+            <Alert tone="attention">
+              {shellLabels.writesOff}{" "}
+              <InfoTip text={shellLabels.writesOffTooltip} />
+            </Alert>
+          )}
+        </>
+      }
+      sideMenu={
+        <SideMenu
+          ariaLabel="Pool pages"
+          items={menu}
+          activeId={subpage ?? "overview"}
+        />
+      }
+    >
+      {!subpage && (
+        <PoolOverview
+          pool={pool}
+          jobs={jobs}
+          period={period}
+          queueSummary={queueSummary}
+          queueError={queueError}
+          alerts={alerts}
+          canConfigure={!!actions.configure}
+          canViewPolicy={!!actions.settings}
+        />
+      )}
+      {children}
+      {actions.remove &&
+        pool.observed === 0 &&
+        pool.revision !== null &&
+        (subpage === "settings" || (!actions.settings && !subpage)) && (
+          <div>
+            <ActionButton
+              icon="delete"
+              variant="destructive"
+              disabled={actions.deleting.has(pool.id)}
+              onClick={() => actions.remove?.(pool)}
+            >
+              Delete empty pool
+            </ActionButton>
+          </div>
+        )}
+    </PageShell>
   );
 }
 
@@ -1420,7 +1059,12 @@ const RunnerRow = memo(
     return (
       <TableRow data-row-key={row.key}>
         <TableCell>
-          <a href={runnerHref(row)}>{name}</a>
+          <a
+            className="in-[#pools-panel]:inline-flex in-[#pools-panel]:min-h-10 in-[#pools-panel]:min-w-11 in-[#pools-panel]:items-center"
+            href={runnerHref(row)}
+          >
+            {name}
+          </a>
         </TableCell>
         <TableCell>
           <a

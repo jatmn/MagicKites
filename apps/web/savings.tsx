@@ -241,7 +241,6 @@ export function PoolEfficiencyLeaderboard({
                               <IconButton
                                 icon="settings"
                                 size="row"
-                                hasPopup="dialog"
                                 label={`Settings for ${row.poolName}`}
                                 tooltip="Settings"
                                 onClick={() => openSettings(target)}

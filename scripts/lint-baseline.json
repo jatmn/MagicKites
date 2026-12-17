@@ -282,7 +282,7 @@
     },
     "apps/web/fleet-view.tsx": {
       "eslint(no-shadow)": 2,
-      "jsx-a11y(prefer-tag-over-role)": 4,
+      "jsx-a11y(prefer-tag-over-role)": 3,
       "react-hooks(exhaustive-deps)": 1,
       "react(exhaustive-effect-dependencies)": 1,
       "typescript(no-non-null-assertion)": 1,
@@ -347,14 +347,13 @@
       "unicorn(no-useless-spread)": 1
     },
     "apps/web/main.tsx": {
-      "eslint(no-shadow)": 9,
+      "eslint(no-shadow)": 7,
       "eslint(no-unsafe-finally)": 2,
       "jsx-a11y(prefer-tag-over-role)": 3,
       "unicorn(consistent-function-scoping)": 2
     },
     "apps/web/pool-configuration.tsx": {
       "eslint(no-shadow)": 2,
-      "jsx-a11y(prefer-tag-over-role)": 2,
       "oxc(no-map-spread)": 2,
       "typescript(no-non-null-assertion)": 5,
       "unicorn(no-array-sort)": 1
@@ -376,38 +375,30 @@
       "typescript(no-non-null-assertion)": 14,
       "unicorn(consistent-function-scoping)": 1
     },
-    "apps/web/pool-health.test.tsx": {
-      "typescript(no-non-null-assertion)": 3
-    },
-    "apps/web/pool-health.tsx": {
-      "jsx-a11y(prefer-tag-over-role)": 1
-    },
     "apps/web/pool-layout-fields.tsx": {
       "react(no-array-index-key)": 2,
       "react(refs)": 1
     },
     "apps/web/pool-overview.tsx": {
-      "eslint(no-shadow)": 1,
-      "jsx-a11y(prefer-tag-over-role)": 1
+      "eslint(no-shadow)": 1
     },
     "apps/web/pool-power.test.tsx": {
       "typescript(no-non-null-assertion)": 17,
       "unicorn(no-array-reverse)": 1
     },
     "apps/web/pool-settings.test.tsx": {
-      "typescript(no-non-null-assertion)": 16,
+      "typescript(no-non-null-assertion)": 11,
       "unicorn(no-array-reverse)": 1
     },
     "apps/web/pool-settings.tsx": {
-      "eslint(no-shadow)": 1,
       "jsx-a11y(control-has-associated-label)": 1,
-      "jsx-a11y(prefer-tag-over-role)": 5,
+      "jsx-a11y(prefer-tag-over-role)": 2,
       "react-hooks(exhaustive-deps)": 1,
       "react(capitalized-calls)": 1,
       "react(exhaustive-effect-dependencies)": 1,
-      "react(no-array-index-key)": 2,
+      "react(no-array-index-key)": 1,
       "react(no-object-type-as-default-prop)": 1,
-      "react(set-state-in-effect)": 2,
+      "react(set-state-in-effect)": 1,
       "typescript(no-non-null-assertion)": 1,
       "unicorn(consistent-function-scoping)": 2
     },
@@ -864,7 +855,7 @@
     }
   },
   "styles": {
-    "cssMaxLines": 3146,
+    "cssMaxLines": 2800,
     "duplicateDeclarationBlocks": {},
     "duplicateSelectors": {
       ".settings-actions > [role=\"status\"]": 2
@@ -958,38 +949,17 @@
       ".job-cell",
       ".job-link",
       ".maintenance-preview",
-      ".pool-actions",
       ".pool-badges",
-      ".pool-card",
       ".pool-create-summary",
       ".pool-create-summary-head",
       ".pool-create-toggles",
-      ".pool-current-job",
-      ".pool-current-job-label",
-      ".pool-current-job-main",
-      ".pool-current-job-queue",
-      ".pool-details",
       ".pool-heading",
-      ".pool-health",
-      ".pool-health-note",
-      ".pool-live",
-      ".pool-metric",
-      ".pool-overview",
-      ".pool-power",
       ".pool-power-notice",
       ".pool-power-status",
       ".pool-power-switch",
       ".pool-power-thumb",
       ".pool-power-track",
-      ".pool-settings-availability",
-      ".pool-settings-bar",
-      ".pool-settings-label",
-      ".pool-settings-note",
-      ".pool-settings-power",
-      ".pool-stack",
       ".pool-summary-grid",
-      ".pool-tile",
-      ".pool-tiles",
       ".rate-card-actions",
       ".rate-card-confirm",
       ".rate-card-head",
@@ -1005,14 +975,9 @@
       ".savings-grid",
       ".savings-header",
       ".savings-rates",
-      ".scaling-clamps",
-      ".scaling-limits",
-      ".scaling-limits-action",
-      ".scaling-unconfigured",
       ".settings-actions",
       ".settings-dialog",
       ".settings-form",
-      ".settings-pages",
       ".setup-page",
       ".transfer-baseline-note",
       ".transfer-card",
@@ -1084,13 +1049,13 @@
         "raw-text-child": 5
       },
       "apps/web/dashboard-navigation.css": {
-        "hardcoded-font-size": 4
+        "hardcoded-font-size": 1
       },
       "apps/web/dashboard-pages.tsx": {
         "raw-paragraph": 2
       },
       "apps/web/dashboard-shell.tsx": {
-        "raw-control:dialog": 4,
+        "raw-control:dialog": 3,
         "raw-control:select": 1,
         "raw-paragraph": 2,
         "raw-text-child": 5
@@ -1109,16 +1074,15 @@
       },
       "apps/web/fleet-view.tsx": {
         "raw-control:button": 1,
-        "raw-paragraph": 9,
-        "raw-text-child": 18
+        "raw-paragraph": 2,
+        "raw-text-child": 10
       },
       "apps/web/github-app.tsx": {
         "missing-page-header": 1,
         "raw-control:input": 12,
         "raw-control:select": 3,
         "raw-control:textarea": 1,
-        "raw-paragraph": 12,
-        "raw-text-child": 6
+        "raw-paragraph": 9
       },
       "apps/web/history.tsx": {
         "missing-page-header": 1,
@@ -1138,9 +1102,7 @@
         "raw-paragraph": 8
       },
       "apps/web/pool-configuration.tsx": {
-        "raw-control:input": 4,
-        "raw-paragraph": 7,
-        "raw-text-child": 3
+        "raw-text-child": 1
       },
       "apps/web/pool-create.tsx": {
         "missing-page-header": 1,
@@ -1150,32 +1112,16 @@
         "raw-paragraph": 19,
         "raw-text-child": 5
       },
-      "apps/web/pool-health.tsx": {
-        "raw-paragraph": 2,
-        "raw-text-child": 9
-      },
       "apps/web/pool-layout-fields.tsx": {
-        "raw-control:input": 12,
+        "raw-control:input": 11,
         "raw-control:textarea": 1,
-        "raw-paragraph": 2,
         "raw-text-child": 10
       },
       "apps/web/pool-overview.tsx": {
-        "bare-placeholder": 1,
-        "missing-page-header": 1,
-        "raw-control:button": 1,
-        "raw-paragraph": 12,
-        "raw-text-child": 7
-      },
-      "apps/web/pool-routing.tsx": {
-        "raw-control:select": 1,
-        "raw-text-child": 1
+        "missing-page-header": 1
       },
       "apps/web/pool-settings.tsx": {
-        "raw-control:input": 6,
-        "raw-control:select": 1,
-        "raw-paragraph": 24,
-        "raw-text-child": 13
+        "raw-text-child": 2
       },
       "apps/web/releases.tsx": {
         "bare-placeholder": 1,
@@ -1186,22 +1132,18 @@
         "raw-text-child": 18
       },
       "apps/web/remote-builder-fields.tsx": {
-        "raw-control:input": 3,
+        "raw-control:input": 1,
         "raw-control:select": 1,
-        "raw-control:textarea": 1,
-        "raw-paragraph": 3
+        "raw-control:textarea": 1
       },
       "apps/web/runner-detail.tsx": {
         "raw-text-child": 3
       },
       "apps/web/runner-packing-preview.tsx": {
-        "raw-control:input": 1,
-        "raw-paragraph": 4,
         "raw-text-child": 25
       },
       "apps/web/runner-resource-fields.tsx": {
         "raw-control:input": 1,
-        "raw-paragraph": 1,
         "raw-text-child": 13
       },
       "apps/web/savings.tsx": {
@@ -1213,7 +1155,7 @@
         "raw-text-child": 20
       },
       "apps/web/styles.css": {
-        "hardcoded-font-size": 88
+        "hardcoded-font-size": 78
       },
       "apps/web/ui/overflow-menu.tsx": {
         "inline-style": 2
