@@ -10,12 +10,8 @@
 
 export const streamLabels = {
   live: "Live",
-  liveTooltip: "Updates arrive as they happen (live SSE connection).",
   polling: "Refreshing every few seconds",
-  pollingTooltip:
-    "The live connection isn't available, so the page checks for updates on a timer.",
   outOfDate: "Out of date",
-  outOfDateTooltip: "No update has arrived recently (stale).",
   reconnecting: "Reconnecting…",
 } as const;
 

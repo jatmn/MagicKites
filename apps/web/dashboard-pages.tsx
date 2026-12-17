@@ -5,7 +5,6 @@ import {
   openActionableAlerts,
   type AlertsPayload,
 } from "./activity-model.ts";
-import { commandStripLabels } from "./analytics-labels.ts";
 import { fleetLabels, shellLabels, streamLabels } from "./dashboard-labels.ts";
 import { analyticsNumber, formatDurationSeconds } from "./analytics-model.ts";
 import {
@@ -20,7 +19,6 @@ import {
   bytes,
   cores,
   count,
-  formatDuration,
   poolLimitEnforcement,
   poolOverview,
   type FleetResponse,
@@ -50,7 +48,6 @@ import { AttentionList, EmptyState, PageHeader } from "./ui/index.ts";
 import { StatusBadge } from "./ui/badge.tsx";
 import { Card, CardTitle } from "./ui/card.tsx";
 import { ActionButton, IconButton } from "./ui/icon-button.tsx";
-import { InfoTip } from "./ui/info-tip.tsx";
 import { SidebarNav, type SidebarNavGroup } from "./ui/sidebar-nav.tsx";
 
 const alertsKey = ["manager-panel", "/v1/alerts"] as const;
@@ -131,51 +128,70 @@ export type StreamMode = "sse" | "polling" | "reconnecting";
 const timeShort = new Intl.DateTimeFormat(undefined, { timeStyle: "medium" });
 const staleThresholdMs = 30_000;
 
-export function StreamStatusPill({
+export function FleetStatusLinks({
+  data,
   mode,
   updatedAt,
 }: {
+  data: FleetResponse;
   mode: StreamMode;
-  updatedAt: number | null;
+  updatedAt: number;
 }) {
-  const now = useSecondClock();
-  const elapsed = updatedAt !== null ? Math.max(0, now - updatedAt) : null;
-  const stale = elapsed !== null && elapsed > staleThresholdMs;
-  const tone = stale ? "stale" : mode;
-  const label = stale
+  const state = useAlertsSnapshot();
+  const alerts = state?.data;
+  const { open, critical } = countOpenAlerts(alerts);
+  const health = useMemo(
+    () => summarizeFleetHealth(data, alerts),
+    [data, alerts],
+  );
+  const stale = useSecondClock() - updatedAt > staleThresholdMs;
+  const stream = stale
     ? streamLabels.outOfDate
     : mode === "sse"
       ? streamLabels.live
       : mode === "reconnecting"
         ? streamLabels.reconnecting
         : streamLabels.polling;
-  const modeTooltip = stale
-    ? streamLabels.outOfDateTooltip
-    : mode === "sse"
-      ? streamLabels.liveTooltip
-      : mode === "polling"
-        ? streamLabels.pollingTooltip
-        : undefined;
-  const ageText =
-    elapsed === null
-      ? ""
-      : elapsed < 2_000
-        ? "Updated just now"
-        : `Updated ${formatDuration(elapsed)} ago`;
-  const titleParts = [
-    modeTooltip,
-    updatedAt ? `Last updated at ${timeShort.format(updatedAt)}` : undefined,
-  ].filter(Boolean);
+  const failed = state?.status === "error" || state?.isInvalidated;
+  const { label, tone } =
+    health.tone === "good" && (stale || failed)
+      ? { label: "Attention", tone: "attention" as const }
+      : health.tone === "good" && !alerts
+        ? { label: "Checking", tone: "inactive" as const }
+        : health;
+  const alertLabel = alerts
+    ? `${open} open ${open === 1 ? "alert" : "alerts"}${failed ? " at last check" : ""}`
+    : failed
+      ? "Alerts failed to load"
+      : "Checking alerts…";
+  const href = dashboardHref({ section: "activity" });
   return (
-    <div
-      className="stream-status-wrap"
-      title={titleParts.length ? titleParts.join(" ") : undefined}
-    >
-      <span className={`stream-pill stream-pill-${tone}`} role="status">
-        <span className="stream-dot" aria-hidden="true" />
-        {label}
-      </span>
-      {ageText && <span className="stream-age">{ageText}</span>}
+    <div className="flex flex-wrap items-center gap-2" aria-live="polite">
+      <a
+        href={href}
+        aria-label={`Fleet health ${label}. ${stream}. View alerts`}
+        title={`${stream} · Last updated ${timeShort.format(updatedAt)}`}
+      >
+        <StatusBadge tone={tone} size="compact" stale={stale}>
+          {label}
+        </StatusBadge>
+      </a>
+      <a
+        href={href}
+        aria-label={
+          critical ? `${alertLabel} (${critical} critical)` : undefined
+        }
+      >
+        <StatusBadge
+          tone={
+            critical ? "critical" : open || failed ? "attention" : "inactive"
+          }
+          size="compact"
+          dot={false}
+        >
+          {alertLabel}
+        </StatusBadge>
+      </a>
     </div>
   );
 }
@@ -422,35 +438,6 @@ export function formatDashCount(value: number | null | undefined): string {
   return value == null ? "—" : count(value);
 }
 
-function CommandStripAlerts() {
-  const state = useAlertsSnapshot();
-  const data = state?.data;
-  const { open, critical } = countOpenAlerts(data);
-  const label = data
-    ? open === 0
-      ? "0 alerts"
-      : `${open} ${open === 1 ? "alert" : "alerts"}${critical ? ` (${critical} critical)` : ""}`
-    : state?.status === "error"
-      ? "Alerts unavailable"
-      : "Alerts…";
-  const tone = critical
-    ? "critical"
-    : state?.status === "error" || open > 0
-      ? "attention"
-      : data
-        ? "good"
-        : undefined;
-  return (
-    <a
-      href={dashboardHref({ section: "activity" })}
-      className="command-strip-alerts"
-      title="Jump to Activity & Alerts (g a)"
-    >
-      <Badge tone={tone} label={label} />
-    </a>
-  );
-}
-
 function formatPercent(value: number | null, limit: number | null): string {
   if (
     value === null ||
@@ -465,178 +452,6 @@ function formatPercent(value: number | null, limit: number | null): string {
   return `${Math.round((value / limit) * 100)}%`;
 }
 
-export function CommandStrip({ data }: { data: FleetResponse }) {
-  const { totals } = data;
-  const alertState = useAlertsSnapshot();
-  const health = summarizeFleetHealth(data, alertState?.data);
-  const runnersMissing =
-    totals.busyAgents === null ||
-    totals.idleAgents === null ||
-    totals.connectedAgents === null;
-  const runnersValue = runnersMissing
-    ? totals.connectedAgents === null
-      ? "Buildkite status unavailable"
-      : `${count(totals.connectedAgents)} connected · activity unknown`
-    : `${formatDashCount(totals.busyAgents)} / ${formatDashCount(totals.idleAgents)} / ${formatDashCount(totals.connectedAgents)}`;
-  const runnersTitle = runnersMissing
-    ? commandStripLabels.unavailableRunnersTooltip
-    : commandStripLabels.runnersTooltip;
-  const configuredCpu = totals.configuredCpuCores ?? null;
-  const configuredRam = totals.configuredRamBytes ?? null;
-  const cpuUsed =
-    configuredCpu !== null
-      ? (totals.configuredUsedCpuCores ?? totals.cpuCores)
-      : totals.cpuCores;
-  const ramUsed =
-    configuredRam !== null
-      ? (totals.configuredUsedRamBytes ?? totals.ramBytes)
-      : totals.ramBytes;
-  const cpuText =
-    cpuUsed === null
-      ? "Waiting for CPU data"
-      : configuredCpu
-        ? formatPercent(cpuUsed, configuredCpu)
-        : cores(cpuUsed);
-  const ramText =
-    ramUsed === null
-      ? "Waiting for memory data"
-      : configuredRam
-        ? formatPercent(ramUsed, configuredRam)
-        : bytes(ramUsed);
-  const formatLimitCoverage = (
-    configuredCount?: number,
-    unconfiguredCount?: number,
-  ): string | null => {
-    if (!configuredCount || !unconfiguredCount || unconfiguredCount <= 0)
-      return null;
-    const total = configuredCount + unconfiguredCount;
-    return `over ${count(configuredCount)} of ${count(total)} runners (${count(unconfiguredCount)} without limit)`;
-  };
-  const cpuCoverage = formatLimitCoverage(
-    totals.configuredCpuRunners,
-    totals.unconfiguredCpuRunners,
-  );
-  const ramCoverage = formatLimitCoverage(
-    totals.configuredRamRunners,
-    totals.unconfiguredRamRunners,
-  );
-  const shuttingDownValue = formatDashCount(totals.drainingRunners);
-  const unreporting =
-    totals.unreportingPools ??
-    Math.max(0, totals.totalPools - totals.observedPools);
-
-  return (
-    <div
-      className="command-strip"
-      role="region"
-      aria-label="Fleet status summary"
-    >
-      <div className="command-kpi">
-        <span className="command-kpi-label">{commandStripLabels.health}</span>
-        <Badge tone={health.tone} label={health.label} title={health.detail} />
-      </div>
-      <div className="command-kpi">
-        <span className="command-kpi-label">
-          {commandStripLabels.runners}{" "}
-          <InfoTip text={commandStripLabels.runnersTooltip} />
-        </span>
-        <strong
-          className={`command-kpi-value${runnersMissing ? " command-kpi-empty" : ""}`}
-          title={runnersTitle}
-        >
-          {runnersValue}
-        </strong>
-      </div>
-      <div className="command-kpi">
-        <span className="command-kpi-label">
-          {commandStripLabels.fleetCpu}{" "}
-          <InfoTip text={commandStripLabels.fleetCpuTooltip} />
-        </span>
-        <strong
-          className={`command-kpi-value${cpuUsed === null ? " command-kpi-empty" : ""}`}
-          title={
-            cpuUsed === null
-              ? commandStripLabels.unavailableCpuTooltip
-              : (cpuCoverage ?? undefined)
-          }
-        >
-          {cpuText}
-        </strong>
-        {cpuCoverage && <small className="muted">{cpuCoverage}</small>}
-        <MetricTrack
-          metric="cpu"
-          label="CPU in use against limit"
-          value={cpuUsed}
-          limit={configuredCpu}
-          format={cores}
-        />
-      </div>
-      <div className="command-kpi">
-        <span className="command-kpi-label">
-          {commandStripLabels.fleetRam}{" "}
-          <InfoTip text={commandStripLabels.fleetRamTooltip} />
-        </span>
-        <strong
-          className={`command-kpi-value${ramUsed === null ? " command-kpi-empty" : ""}`}
-          title={
-            ramUsed === null
-              ? commandStripLabels.unavailableRamTooltip
-              : (ramCoverage ?? undefined)
-          }
-        >
-          {ramText}
-        </strong>
-        {ramCoverage && <small className="muted">{ramCoverage}</small>}
-        <MetricTrack
-          metric="ram"
-          label="Memory in use against limit"
-          value={ramUsed}
-          limit={configuredRam}
-          format={bytes}
-        />
-      </div>
-      <div className="command-kpi">
-        <span className="command-kpi-label">
-          {commandStripLabels.shuttingDown}{" "}
-          <InfoTip text={commandStripLabels.shuttingDownTooltip} />
-        </span>
-        <strong
-          className={`command-kpi-value${(totals.drainingRunners ?? 0) > 0 ? " kpi-attention" : shuttingDownValue === "—" ? " command-kpi-empty" : ""}`}
-          title={
-            shuttingDownValue === "—"
-              ? commandStripLabels.unavailableShuttingDownTooltip
-              : commandStripLabels.shuttingDownTooltip
-          }
-        >
-          {totals.drainingRunners === null
-            ? "No pools reporting"
-            : shuttingDownValue}
-        </strong>
-      </div>
-      {unreporting > 0 && (
-        <div className="command-kpi">
-          <Badge
-            tone="attention"
-            label={`${unreporting} ${unreporting === 1 ? "pool" : "pools"} couldn't be checked`}
-          />
-        </div>
-      )}
-      {health.attentionPools > 0 && (
-        <div className="command-kpi">
-          <span className="command-kpi-label">
-            {commandStripLabels.poolsNeedingAttention}
-          </span>
-          <strong className="command-kpi-value kpi-attention">
-            {formatDashCount(health.attentionPools)}{" "}
-            {health.attentionPools === 1 ? "pool" : "pools"}
-          </strong>
-        </div>
-      )}
-      <CommandStripAlerts />
-    </div>
-  );
-}
-
 export function FleetAttention({
   data,
   canCreate,
@@ -646,7 +461,7 @@ export function FleetAttention({
 }) {
   const state = useAlertsSnapshot();
   const items = collectFleetAttentionItems(data, state?.data);
-  if (state?.status === "error")
+  if (state?.status === "error" || state?.isInvalidated)
     items.unshift({
       id: "alerts-error",
       severity: "attention",

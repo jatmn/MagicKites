@@ -154,6 +154,7 @@ function panel<T>(
     unavailable(message: string) {
       if (!unsubscribe) return;
       void queries.cancelQueries({ queryKey, exact: true }, { silent: true });
+      observer.getCurrentQuery().invalidate();
       update(undefined, message);
     },
     receive(data: T) {
@@ -517,19 +518,23 @@ export function createAlerts(
   options?: { createContainerRoot?: (container: HTMLElement) => PanelRoot },
 ) {
   let currentSession: AlertSession | null = null;
+  let generation = 0;
   const alertsPanel = panel<AlertsPayload>(
     container,
     "Alerts",
     "/v1/alerts",
     (data) => {
       const { open } = countOpenAlerts(data);
+      const scope = generation;
       return {
         heading: open > 0 ? `Alerts (${open} open)` : "Alerts",
         body: (
           <AlertsPanel
             data={data}
             session={currentSession}
-            onUpdated={(next) => alertsPanel.receive(next)}
+            onUpdated={(next) => {
+              if (scope === generation) alertsPanel.receive(next);
+            }}
           />
         ),
       };
@@ -539,6 +544,10 @@ export function createAlerts(
   );
   return {
     ...alertsPanel,
+    hide() {
+      generation++;
+      alertsPanel.hide();
+    },
     setSession(session: AlertSession | null) {
       currentSession = session;
       alertsPanel.renderCurrent();

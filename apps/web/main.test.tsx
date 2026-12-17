@@ -173,7 +173,6 @@ function createDashboardHarness(initialHash = "") {
     ["account-role", false],
     ["sign-out", false],
     ["fleet-update", true],
-    ["command-strip", true],
     ["shortcuts-trigger", true],
     ["shortcuts-dialog", false],
     ["notice", false],
@@ -722,7 +721,7 @@ test("signed-in admin keeps navigation, identity, Settings, and Setup usable whi
   expect(harness.elements.get("identity")!.hidden).toBe(false);
   expect(harness.elements.get("account-name")!.textContent).toBe("alice");
   expect(harness.elements.get("account-role")!.textContent).toBe("Admin");
-  expect(harness.elements.get("command-strip")!.hidden).toBe(true);
+  expect(harness.elements.get("fleet-update")!.hidden).toBe(true);
   expect(harness.elements.get("fleet")!.hidden).toBe(true);
   expect(harness.html("totals")).toBe("");
 
@@ -763,7 +762,7 @@ test("signed-in admin keeps navigation, identity, Settings, and Setup usable whi
       harness.elements.get("notice")!.textContent === "" &&
       harness.html("totals").includes("Active runners"),
   );
-  expect(harness.elements.get("command-strip")!.hidden).toBe(false);
+  expect(harness.elements.get("fleet-update")!.hidden).toBe(false);
   expect(harness.elements.get("fleet")!.hidden).toBe(true);
   expect(harness.html("runner-table")).toBe("");
   expect(harness.html("totals").match(/data-slot="stat-card"/g)).toHaveLength(
@@ -1388,17 +1387,24 @@ test("header and nav alert badges count only open unacknowledged non-info alerts
   });
   cleanup.push(() => dashboard.stop());
 
-  // Only the 1 open critical alert counts in the nav badge and command strip (info, acknowledged, and resolved excluded).
+  // Only the 1 open critical alert counts in the nav and header (info, acknowledged, and resolved excluded).
   await waitFor(
     () =>
       harness.html("alerts").includes("ci-01&#x27;s pod is failed.") &&
       harness.html("dashboard-navigation").includes("1 open alert") &&
-      harness.html("command-strip").includes("1 alert (1 critical)"),
+      harness.html("fleet-update").includes("1 open alert"),
   );
+  const header = harness.html("fleet-update");
+  expect(header.match(/href="#\/activity"/g)).toHaveLength(2);
+  expect(header.match(/data-tone="critical"/g)).toHaveLength(2);
+  expect(header).toContain("Critical");
+  expect(header).toContain('aria-label="1 open alert (1 critical)"');
+  expect(header).toContain(">1 open alert</span>");
+  expect(header).not.toContain("Runners working");
   expect(harness.html("alerts")).toContain("Alerts (1 open)");
   expect(harness.html("alerts")).toContain("×2");
 
-  // Acknowledge the open alert via the panel's onUpdated callback (after sendAlertMutation) -> nav and command-strip badges clear to 0 immediately.
+  // Acknowledge the open alert via the panel's onUpdated callback (after sendAlertMutation) -> the count and fleet health change immediately.
   const panelEl = findReactElement(
     harness.rendered.get("alerts"),
     (el) => typeof el.props.onUpdated === "function",
@@ -1418,11 +1424,13 @@ test("header and nav alert badges count only open unacknowledged non-info alerts
   await waitFor(
     () =>
       sentMutations.length === 1 &&
-      harness.html("command-strip").includes("0 alerts") &&
+      harness.html("fleet-update").includes("0 open alerts") &&
       !harness
         .html("dashboard-navigation")
         .includes('data-slot="status-badge"'),
   );
+  expect(harness.html("fleet-update")).toContain("Healthy");
+  expect(harness.html("fleet-update")).not.toContain("1 critical");
   expect(harness.html("alerts")).toContain(
     'Open <span class="pill-count">0</span>',
   );
@@ -1435,6 +1443,94 @@ test("header and nav alert badges count only open unacknowledged non-info alerts
     csrf: "csrf-token",
     body: { keys: ["pod-failing:pool-a:pod-1"] },
   });
+});
+
+test("fleet heartbeats cannot clear a failed alert stream until its snapshot returns", async () => {
+  const harness = createDashboardHarness("#/fleet");
+  const stream = new EventTarget();
+  globalThis.EventSource = class {
+    addEventListener = stream.addEventListener.bind(stream);
+    close() {}
+  } as unknown as typeof EventSource;
+  const alerts = Promise.withResolvers<Response>();
+  harness.setFetch((url) => {
+    if (url === "/v1/session") return Response.json(adminSession);
+    if (url === "/v1/fleet") return Response.json(healthyFleet);
+    if (url === "/v1/alerts") return alerts.promise;
+    return new Response(null, { status: 404 });
+  });
+  const dashboard = startDashboard({
+    createContainerRoot: harness.createContainerRoot,
+  });
+  cleanup.push(() => dashboard.stop());
+  const header = () => harness.html("fleet-update");
+  await waitFor(() => header().includes("Checking alerts"));
+  expect(header()).not.toContain("Healthy");
+  expect(header()).not.toContain("Attention");
+  expect(header()).toContain('aria-label="Fleet health Checking');
+  expect(header().match(/data-tone="inactive"/g)).toHaveLength(2);
+  alerts.resolve(new Response(null, { status: 503 }));
+  await waitFor(() => header().includes("Alerts failed to load"));
+  expect(header()).toContain("Attention");
+  const snapshot = JSON.stringify({ access: healthyFleet.access, alerts: [] });
+  stream.dispatchEvent(new MessageEvent("alerts", { data: snapshot }));
+  expect(header()).toContain("Healthy");
+  stream.dispatchEvent(new Event("alerts-unavailable"));
+  stream.dispatchEvent(new Event("heartbeat"));
+  expect(header()).toContain("Attention");
+  expect(header()).toContain("0 open alerts at last check");
+  expect(harness.html("dashboard-page-intro")).toContain(
+    "Couldn’t refresh alerts",
+  );
+  stream.dispatchEvent(new MessageEvent("alerts", { data: snapshot }));
+  expect(header()).toContain("Healthy");
+  expect(header()).not.toContain("at last check");
+  expect(harness.html("dashboard-page-intro")).not.toContain(
+    "Couldn’t refresh alerts",
+  );
+});
+
+test("a delayed alert mutation cannot overwrite counts after pool access changes", async () => {
+  const harness = createDashboardHarness("#/activity");
+  let access = healthyFleet.access;
+  harness.setFetch((url) => {
+    if (url === "/v1/session")
+      return Response.json({ ...adminSession, ...access });
+    if (url === "/v1/fleet") return Response.json({ ...healthyFleet, access });
+    if (url === "/v1/activity") return Response.json({ access, activity: [] });
+    if (url === "/v1/alerts")
+      return Response.json({
+        access,
+        alerts: [],
+        openCount: access.pools === "*" ? 2 : 0,
+      });
+    return new Response(null, { status: 404 });
+  });
+  const dashboard = startDashboard({
+    createContainerRoot: harness.createContainerRoot,
+  });
+  cleanup.push(() => dashboard.stop());
+  await waitFor(() => harness.html("fleet-update").includes("2 open alerts"));
+  const panel = findReactElement(
+    harness.rendered.get("alerts"),
+    (el) => typeof el.props.onUpdated === "function",
+  );
+  if (!panel) throw new Error("Missing alerts panel");
+  access = { ...access, pools: ["pool-a"] };
+  for (const listener of harness.elements
+    .get("refresh")
+    ?.listeners.get("click") ?? [])
+    listener(new Event("click"));
+  await waitFor(
+    () =>
+      harness.html("fleet-update").includes("0 open alerts") &&
+      !harness.elements.get("refresh")?.attributes.has("aria-busy"),
+  );
+  (panel.props.onUpdated as (data: AlertsPayload) => void)({
+    alerts: [],
+    openCount: 1,
+  });
+  expect(harness.html("fleet-update")).toContain("0 open alerts");
 });
 
 test("Analytics tabs persist in the URL across reloads, keep focus on tab switches, collapse Filters by default, and place Job health and Custom metric inside Resources", async () => {

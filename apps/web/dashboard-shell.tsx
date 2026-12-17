@@ -113,7 +113,7 @@ export function DashboardShell({ theme }: { theme: Theme }) {
             Fleet
           </h1>
           <div className="refresh-controls">
-            <div id="fleet-update" className="update" hidden></div>
+            <div id="fleet-update" hidden />
             <IconButton
               id="shortcuts-trigger"
               icon="keyboard"
@@ -134,7 +134,6 @@ export function DashboardShell({ theme }: { theme: Theme }) {
             />
           </div>
         </div>
-        <div id="command-strip" hidden />
         <p id="notice" className="notice" data-tone="loading" role="status">
           Checking your sign-in…
         </p>

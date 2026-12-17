@@ -258,9 +258,8 @@
       "jsx-a11y(prefer-tag-over-role)": 5
     },
     "apps/web/dashboard-pages.tsx": {
-      "jsx-a11y(prefer-tag-over-role)": 4,
+      "jsx-a11y(prefer-tag-over-role)": 2,
       "typescript(no-non-null-assertion)": 1,
-      "unicorn(consistent-function-scoping)": 1,
       "unicorn(no-array-sort)": 1
     },
     "apps/web/dashboard-shell.tsx": {
@@ -878,7 +877,7 @@
     }
   },
   "styles": {
-    "cssMaxLines": 3552,
+    "cssMaxLines": 3454,
     "duplicateDeclarationBlocks": {},
     "duplicateSelectors": {
       ".settings-actions > [role=\"status\"]": 2
@@ -1294,7 +1293,7 @@
         "raw-text-child": 20
       },
       "apps/web/styles.css": {
-        "hardcoded-font-size": 100
+        "hardcoded-font-size": 96
       },
       "apps/web/ui/overflow-menu.tsx": {
         "inline-style": 2

@@ -146,6 +146,37 @@ test("streams deduped alerts frames alongside fleet and activity", async () => {
   }
 });
 
+test("dedupe resends identical alerts after an unavailable frame", async () => {
+  let reads = 0;
+  const route = createStreamRoute({
+    fleet: async () => Response.json({ pools: [] }),
+    alerts: async () =>
+      ++reads === 2
+        ? new Response(null, { status: 503 })
+        : Response.json({ alerts: [] }),
+    intervalMs: 10,
+    lifetimeMs: 500,
+  });
+  const response = await route(
+    new Request("https://example.org/v1/stream?dedupe=1"),
+  );
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("Missing stream");
+  try {
+    const frames = await Promise.all(
+      Array.from({ length: 6 }, () => reader.read()),
+    );
+    const events = frames.map(
+      (frame) => new TextDecoder().decode(frame.value).split("\n")[0],
+    );
+    expect(
+      events.filter((event) => event?.startsWith("event: alerts")),
+    ).toEqual(["event: alerts", "event: alerts-unavailable", "event: alerts"]);
+  } finally {
+    await reader.cancel();
+  }
+});
+
 test("skipInitial=1 authorizes without calling fleet up front, sends initial alerts/activity, and cleans up abort listeners", async () => {
   let fleetCalls = 0;
   let authCalls = 0;
