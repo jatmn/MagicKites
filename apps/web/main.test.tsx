@@ -2554,3 +2554,82 @@ test("structured 503 store-timeout renders plain-language database timeout banne
   await waitFor(() => !harness.elements.get("sign-in")!.hidden);
   expect(harness.elements.get("dashboard-navigation")!.hidden).toBe(true);
 });
+
+test("Users subpages keep the access editor bound to one session and page", async () => {
+  const harness = createDashboardHarness("#/users");
+  const intro = "dashboard-page-intro";
+  let csrfToken = "first";
+  let allowed = true;
+  let fleet = healthyFleet;
+  harness.setFetch((url) => {
+    if (url === "/v1/session")
+      return Response.json({
+        ...adminSession,
+        csrfToken,
+        capabilities: {
+          ...adminSession.capabilities,
+          installation: allowed ? ["manage-users"] : [],
+        },
+      });
+    if (url === "/v1/fleet") return Response.json(fleet);
+    if (url === "/v1/alerts") return Response.json({ alerts: [] });
+    return new Response(null, { status: 404 });
+  });
+  const dashboard = startDashboard({
+    createContainerRoot: harness.createContainerRoot,
+  });
+  cleanup.push(() => dashboard.stop());
+  const idle = () =>
+    !harness.elements.get("refresh")?.attributes.has("aria-busy");
+  const refresh = async () => {
+    for (const listener of harness.elements
+      .get("refresh")
+      ?.listeners.get("click") ?? [])
+      listener(new Event("click"));
+    await waitFor(idle);
+  };
+  const users = () =>
+    findReactElement(
+      harness.rendered.get(intro),
+      (el) =>
+        typeof el.props.page === "string" &&
+        typeof el.props.active === "function",
+    );
+  await waitFor(() => !!harness.rendered.get(intro) && idle());
+  expect(users()?.props.page).toBe("list");
+  for (const page of [
+    "list",
+    "requests",
+    "teams",
+    "permissions",
+    "audit",
+    "invites",
+  ]) {
+    harness.navigate("#/users/" + page);
+    expect(users()?.props.page).toBe(page);
+  }
+  const initial = users();
+  const active = initial?.props.active as () => boolean;
+  expect(active()).toBe(true);
+  expect(users()?.props.pools).toEqual(healthyFleet.pools);
+  const [original] = healthyFleet.pools;
+  if (!original) throw new Error("Expected the original pool");
+  fleet = {
+    ...healthyFleet,
+    pools: [{ ...original, id: "replacement", name: "Replacement pool" }],
+  };
+  await refresh();
+  expect(users()?.props.pools).toEqual(fleet.pools);
+  expect(users()?.key).toBe(initial?.key);
+  csrfToken = "next";
+  await refresh();
+  expect(active()).toBe(false);
+  expect(users()?.key).not.toBe(initial?.key);
+  const next = users()?.props.active as () => boolean;
+  expect(next()).toBe(true);
+  allowed = false;
+  await refresh();
+  expect(next()).toBe(false);
+  expect(users()).toBeNull();
+  expect(harness.html(intro)).toContain("Ask an installation administrator");
+});

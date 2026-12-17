@@ -12,6 +12,7 @@ COPY packages/control/activity/policy.ts packages/control/activity/policy.ts
 COPY packages/control/budget/bunny-rates.ts packages/control/budget/bunny-rates.ts
 COPY packages/control/store/runner-resources.ts packages/control/store/runner-resources.ts
 COPY packages/metrics/analytics.ts packages/metrics/analytics.ts
+COPY apps/manager/auth/grants.ts apps/manager/auth/grants.ts
 COPY apps/manager/fleet/maintenance-preview.ts apps/manager/fleet/maintenance-preview.ts
 COPY apps/web apps/web
 RUN bun apps/web/build.ts /out/web \

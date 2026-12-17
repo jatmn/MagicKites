@@ -94,11 +94,11 @@ export type SettingsPage = (typeof settingsPages)[number]["id"];
 
 export const usersPages = [
   { id: "list", label: "Users" },
-  { id: "requests", label: "Requests" },
+  { id: "requests", label: "Access requests" },
   { id: "teams", label: "Teams" },
-  { id: "permissions", label: "Permissions" },
+  { id: "permissions", label: "Permission sets" },
   { id: "invites", label: "Invites" },
-  { id: "audit", label: "Audit" },
+  { id: "audit", label: "Audit log" },
 ] as const;
 
 export type UsersPage = (typeof usersPages)[number]["id"];
