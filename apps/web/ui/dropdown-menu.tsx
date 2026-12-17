@@ -40,7 +40,7 @@ export function DropdownMenuContent({
         data-slot="dropdown-menu-content"
         sideOffset={sideOffset}
         className={cn(
-          "z-50 min-w-44 overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--paper)] p-1 text-[var(--ink)] shadow-lg",
+          "z-[70] min-w-44 overflow-hidden rounded-[var(--radius)] border border-[var(--border)] bg-[var(--paper)] p-1 text-[var(--ink)] shadow-lg",
           className,
         )}
         {...props}

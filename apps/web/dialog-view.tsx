@@ -1,3 +1,4 @@
+import { NativeDialogHeader } from "./ui/dialog.tsx";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import type { ReactNode } from "react";
@@ -119,7 +120,7 @@ export function DialogHeading({
 }) {
   const dismissLabel = cancel ? "Cancel" : "Close";
   return (
-    <div className="dialog-head">
+    <NativeDialogHeader>
       <h2 id={id}>{children}</h2>
       <IconButton
         icon="close"
@@ -130,7 +131,7 @@ export function DialogHeading({
         onClick={close}
         disabled={disabled}
       />
-    </div>
+    </NativeDialogHeader>
   );
 }
 

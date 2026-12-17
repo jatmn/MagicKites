@@ -1,3 +1,4 @@
+import { InfoTip } from "./ui/info-tip.tsx";
 import { afterEach, expect, mock, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -52,7 +53,7 @@ import {
   type SettingsView,
 } from "./settings-model.ts";
 import type { AnalyticsResponse } from "../../packages/metrics/analytics.ts";
-import { ActionButton } from "./ui/icon-button.tsx";
+import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 
 const cleanup: Array<() => void> = [];
 afterEach(() => {
@@ -155,6 +156,7 @@ function find(
   }
   if (!isValidElement<Record<string, unknown>>(node)) return undefined;
   if (match(node)) return node;
+  if (node.type === InfoTip) return undefined;
   if (typeof node.type === "function")
     return find(
       (node.type as (props: unknown) => ReactNode)(node.props),
@@ -1505,38 +1507,13 @@ test("createFleetCapacity displays Bunny permissions health for installation vie
   expect(viewerHtml).not.toContain("Save fleet capacity");
 
   // Triggering Re-check permissions hits ?checkPermissions=1 and updates the rendered status to OK.
-  const findButton = (
-    node: ReactNode,
-  ): { props: { onClick?: () => void } } | null => {
-    if (!node || typeof node !== "object") return null;
-    if (Array.isArray(node)) {
-      for (const child of node) {
-        const hit = findButton(child);
-        if (hit) return hit;
-      }
-      return null;
-    }
-    const element = node as {
-      props?: { children?: ReactNode; onClick?: () => void };
-      type?: unknown;
-    };
-    if (typeof element.type === "function") {
-      const renderedChild = (element.type as (props: unknown) => ReactNode)(
-        element.props,
-      );
-      return findButton(renderedChild);
-    }
-    if (
-      element.type === "button" &&
-      typeof element.props?.onClick === "function"
-    ) {
-      return { props: element.props };
-    }
-    return element.props?.children ? findButton(element.props.children) : null;
-  };
-  const button = findButton(rendered);
-  expect(button).not.toBeNull();
-  button!.props.onClick!();
+  const button = find(
+    rendered,
+    ({ type, props }) =>
+      type === IconButton && props.label === "Re-check Bunny permissions",
+  );
+  expect(button).toBeDefined();
+  (button!.props.onClick as () => void)();
   await Bun.sleep(10);
   expect(requestedUrls).toContain("/v1/policies/fleet?checkPermissions=1");
   expect(renderToStaticMarkup(rendered)).toContain(
@@ -1629,7 +1606,7 @@ test("Runner setup shows name, region, size and routing first and keeps the rest
     expect(label).not.toContain('role="img"');
   expect(html).not.toContain('name="imageVariant"');
   expect(html).not.toContain("Runner image");
-  const advanced = html.indexOf('<details class="advanced-settings"');
+  const advanced = html.indexOf('<details data-slot="advanced-settings"');
   for (const basic of [
     'name="namePattern"',
     'name="region"',
@@ -1647,12 +1624,14 @@ test("Runner setup shows name, region, size and routing first and keeps the rest
   ]) {
     expect(html.indexOf(extra)).toBeGreaterThan(advanced);
   }
-  expect(html.match(/<details class="advanced-settings"/g)).toHaveLength(1);
+  expect(html.match(/<details data-slot="advanced-settings"/g)).toHaveLength(1);
   // Collapsed unless the pool already uses one of its settings.
-  expect(html).not.toMatch(/<details class="advanced-settings" open=""/);
+  expect(html).not.toMatch(
+    /<details data-slot="advanced-settings"[^>]* open=""/,
+  );
   expect(
     renderRunnerSetup({ volumes: [{ name: "cache", sizeGb: 10 }] }),
-  ).toMatch(/<details class="advanced-settings" open=""/);
+  ).toMatch(/<details data-slot="advanced-settings"[^>]* open=""/);
 });
 
 test("the installation checklist gives exact DNS, HTTPS and OAuth instructions", () => {

@@ -695,7 +695,7 @@ test("PoolTokenWarnings renders structured badges, preserves verbatim warnings, 
     />,
   );
   expect(critical).toContain("Action required");
-  expect(critical).toContain("badge critical");
+  expect(critical).toContain('data-slot="status-badge" data-tone="critical"');
   expect(critical).toContain("Token permissions");
   expect(critical).toContain("Allowed IP addresses");
   expect(critical).toContain(

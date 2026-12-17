@@ -413,8 +413,8 @@ test("UsageDetails splits monthly sections into tabs, prices immediately with Bu
   expect(tabsHtml).not.toContain("budgets");
   expect(tabsHtml.match(/role="tab"/g)).toHaveLength(4);
   expect(tabsHtml).not.toContain('href="#/usage/rates"');
-  expect(tabsHtml).toContain(
-    'id="usage-tab-by-pool" role="tab" class="ui-tab" href="#/usage/by-pool" aria-selected="true"',
+  expect(tabsHtml).toMatch(
+    /id="usage-tab-by-pool" role="tab"[^>]*href="#\/usage\/by-pool" aria-selected="true"/,
   );
 
   // Fresh install Overview: no unpriced banner; costs, forecast, burn rate, daily spend, and Bunny default label render immediately.

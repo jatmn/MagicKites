@@ -1,3 +1,6 @@
+import { StatusBadge } from "./ui/badge.tsx";
+import { noticeClasses } from "./ui/alert.tsx";
+import { cn } from "./ui/cn.ts";
 import type { AgentTokenWarningCode } from "../../packages/providers/buildkite.ts";
 
 export const agentTokenPreflightHint =
@@ -106,11 +109,11 @@ export function PoolTokenWarnings({
   }));
   const hasCritical = items.some((item) => item.tone === "critical");
   const hasUnverified = items.some((item) => item.unverified);
-  const summaryBadge = hasCritical
-    ? { label: "Action required", className: "badge critical" }
+  const summary = hasCritical
+    ? "Action required"
     : hasUnverified
-      ? { label: "Token not checked", className: "badge attention" }
-      : { label: "Review required", className: "badge attention" };
+      ? "Token not checked"
+      : "Review required";
   const steps = Array.from(
     new Set(
       items
@@ -121,9 +124,15 @@ export function PoolTokenWarnings({
   if (steps.length === 0) steps.push(defaultNextStep);
 
   return (
-    <div className="notice grid gap-3" data-tone="warning" role="status">
+    <div
+      className={cn(noticeClasses, "grid gap-3")}
+      data-tone="warning"
+      role="status"
+    >
       <div className="flex flex-wrap items-center gap-2">
-        <span className={summaryBadge.className}>{summaryBadge.label}</span>
+        <StatusBadge tone={hasCritical ? "critical" : "attention"}>
+          {summary}
+        </StatusBadge>
         <strong>
           Saved with{" "}
           {entries.length === 1 ? "1 warning" : `${entries.length} warnings`}
@@ -135,7 +144,7 @@ export function PoolTokenWarnings({
             key={`${index}-${item.warning}`}
             className="grid justify-items-start gap-1"
           >
-            <span className={`badge ${item.tone}`}>{item.label}</span>
+            <StatusBadge tone={item.tone}>{item.label}</StatusBadge>
             <span>{item.warning}</span>
           </li>
         ))}

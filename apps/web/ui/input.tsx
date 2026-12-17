@@ -4,7 +4,7 @@ import { cn } from "./cn.ts";
 // Adapted from shadcn/ui input, textarea, and label (MIT).
 // https://ui.shadcn.com/docs/components/radix/input
 const controlBaseClasses =
-  "w-full rounded-[var(--radius)] border border-[var(--field-border)] bg-[var(--input-bg)] px-3 py-2 text-[length:var(--text-sm)] text-[var(--ink)] placeholder:text-[var(--muted)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus)] disabled:cursor-not-allowed disabled:opacity-55 aria-[invalid=true]:border-[var(--error)]";
+  "min-w-0 w-full scroll-mt-22 rounded-[var(--radius)] border border-[var(--field-border)] bg-[var(--input-bg)] px-3 py-2 text-[length:var(--text-sm)] text-[var(--ink)] placeholder:text-[var(--muted)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus)] disabled:cursor-not-allowed disabled:opacity-55 aria-[invalid=true]:border-[var(--error)] aria-[invalid=true]:ring-1 aria-[invalid=true]:ring-[var(--error)]";
 
 export function Input({ className, ...props }: ComponentProps<"input">) {
   return (

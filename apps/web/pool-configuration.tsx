@@ -1,4 +1,12 @@
-import { FieldHelp } from "./ui/form-section.tsx";
+import { noticeClasses } from "./ui/alert.tsx";
+import {
+  fieldClasses,
+  formGridClasses,
+  fieldsetClasses,
+  advancedClasses,
+  fieldErrorClasses,
+  FieldHelp,
+} from "./ui/form-section.tsx";
 import {
   useCallback,
   useEffect,
@@ -512,7 +520,7 @@ export function RunnerConfiguration({
   ) {
     const error = errors[name];
     return (
-      <label className="field">
+      <label className={fieldClasses}>
         {label}
         <Input
           name={name}
@@ -528,7 +536,7 @@ export function RunnerConfiguration({
         />
         {error && (
           <span
-            className="field-error"
+            className={fieldErrorClasses}
             id={`runner-configuration-${name}-error`}
           >
             {error}
@@ -613,7 +621,7 @@ export function RunnerConfiguration({
           }}
         >
           {savedOverLimitIssues.length > 0 && (
-            <div className="notice" data-tone="error" role="alert">
+            <div className={noticeClasses} data-tone="error" role="alert">
               <strong>Saved limits are above Bunny&apos;s maximum.</strong> New
               runners won&apos;t start until limits are lowered and saved:{" "}
               {savedOverLimitIssues[0]!.message}
@@ -622,9 +630,9 @@ export function RunnerConfiguration({
           <Alert tone="attention">
             Stop the pool and finish pending actions before saving.
           </Alert>
-          <fieldset className="form-group" disabled={pending}>
+          <fieldset className={fieldsetClasses} disabled={pending}>
             <legend>Runner placement</legend>
-            <div className="form-grid">
+            <div className={formGridClasses}>
               {input(
                 "Runner name template",
                 "namePattern",
@@ -634,10 +642,10 @@ export function RunnerConfiguration({
             </div>
           </fieldset>
           {can("set-runner-resources") && (
-            <fieldset className="form-group" disabled={pending}>
+            <fieldset className={fieldsetClasses} disabled={pending}>
               <legend>Runner size limits</legend>
               <InfoTip text={resourceFieldLabels.leaveBlankMaxHint} />
-              <div className="form-grid">
+              <div className={formGridClasses}>
                 <ResourceLimitFields
                   ceiling={loaded.podCeiling}
                   limits={current.runnerResources?.limits}
@@ -666,7 +674,7 @@ export function RunnerConfiguration({
               />
             </fieldset>
           )}
-          <fieldset className="form-group" disabled={pending}>
+          <fieldset className={fieldsetClasses} disabled={pending}>
             <legend>Job routing</legend>
             <PoolRouting
               value={routingBackend}
@@ -693,7 +701,7 @@ export function RunnerConfiguration({
             )}
             {needsQueue && (
               <>
-                <div className="form-grid">
+                <div className={formGridClasses}>
                   {input(
                     "Buildkite cluster",
                     "clusterId",
@@ -714,7 +722,6 @@ export function RunnerConfiguration({
                   )}
                   {can("change-agent-token") && (
                     <FormField
-                      className="field"
                       label="Buildkite agent token (one queue only)"
                       htmlFor="runner-configuration-agentToken"
                       help={
@@ -738,7 +745,7 @@ export function RunnerConfiguration({
                   )}
                 </div>
                 {can("change-agent-token") && (
-                  <div className="field-check">
+                  <div className="flex min-h-9 items-center gap-2 self-end text-[length:var(--text-sm)] accent-[var(--accent)]">
                     <Checkbox
                       id="confirm-queue-token"
                       aria-describedby="confirm-queue-token-help"
@@ -760,7 +767,8 @@ export function RunnerConfiguration({
           </fieldset>
           {can("set-runner-resources") && (
             <details
-              className="advanced-settings"
+              data-slot="advanced-settings"
+              className={advancedClasses}
               open={advancedOpen}
               onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
             >
@@ -770,7 +778,7 @@ export function RunnerConfiguration({
                 runner)
               </summary>
               <fieldset
-                className="advanced-stack m-0 min-w-0 border-0 p-0"
+                className="m-0 grid min-w-0 gap-2.5 border-0 p-0"
                 disabled={pending}
               >
                 <legend className="sr-only">Advanced</legend>
@@ -799,10 +807,10 @@ export function RunnerConfiguration({
                     ? `runner ${initial.slot}`
                     : `row ${index + 1}`;
                   return (
-                    <fieldset className="form-group" key={key}>
+                    <fieldset className={fieldsetClasses} key={key}>
                       <legend>{resourceFieldLabels.limitsForOneRunner}</legend>
-                      <div className="form-grid">
-                        <label className="field">
+                      <div className={formGridClasses}>
+                        <label className={fieldClasses}>
                           {resourceFieldLabels.runnerNumber}
                           <Input
                             name={`overrideSlot${key}`}
@@ -819,7 +827,7 @@ export function RunnerConfiguration({
                           />
                           {errors[`overrideSlot${key}`] && (
                             <span
-                              className="field-error"
+                              className={fieldErrorClasses}
                               id={`overrideSlot${key}-error`}
                             >
                               {errors[`overrideSlot${key}`]}

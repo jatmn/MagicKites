@@ -196,18 +196,27 @@ test("renders one inline power switch with On, Off and Draining states on pool d
   // Each powered pool has a switch. Pools without a power state have none.
   expect(listHtml.match(/role="switch"/g)).toHaveLength(3);
   // Keep empty live status regions mounted so screen readers announce the first power update.
-  expect(
-    listHtml.match(/class="muted pool-power-status" role="status"><\/p>/g),
-  ).toHaveLength(3);
-  expect(listHtml).toMatch(
-    /role="switch"[^>]*aria-checked="true"[^>]*aria-label="Pool Linux On power"[^>]*data-state="on"[^>]*>.*?>On<\/span><\/button>/,
-  );
-  expect(listHtml).toMatch(
-    /role="switch"[^>]*aria-checked="false"[^>]*aria-label="Pool Linux Off power"[^>]*data-state="off"[^>]*>.*?>Off<\/span><\/button>/,
-  );
-  expect(listHtml).toMatch(
-    /role="switch"[^>]*aria-checked="false"[^>]*aria-label="Pool Linux Draining power \(Shutting down 2 runners\)"[^>]*data-state="draining"[^>]*>.*?>Shutting down<\/span><\/button>/,
-  );
+  expect(listHtml.match(/<p[^>]* role="status"><\/p>/g)).toHaveLength(3);
+  const switches = [
+    ...listHtml.matchAll(/<button[^>]*role="switch"[^>]*>.*?<\/button>/g),
+  ].map(([html]) => html);
+  for (const [index, checked, state, name, label] of [
+    [0, true, "on", "Pool Linux On power", "On"],
+    [1, false, "off", "Pool Linux Off power", "Off"],
+    [
+      2,
+      false,
+      "draining",
+      "Pool Linux Draining power (Shutting down 2 runners)",
+      "Shutting down",
+    ],
+  ] as const) {
+    const control = switches[index];
+    expect(control).toContain(`aria-checked="${checked}"`);
+    expect(control).toContain(`data-state="${state}"`);
+    expect(control).toContain(`aria-label="${name}"`);
+    expect(control).toContain(`>${label}</span></button>`);
+  }
 
   // No separate power status labels or legacy buttons beside the switch.
   expect(listHtml).not.toContain("Turn pool off");
@@ -215,9 +224,12 @@ test("renders one inline power switch with On, Off and Draining states on pool d
   expect(listHtml).not.toContain("Pool on.");
   expect(listHtml).not.toContain("Pool off.");
   expect(listHtml).not.toContain("Powered off");
-  expect(listHtml).not.toMatch(
-    /<span class="badge[^"]*"[^>]*>(Off|Shutting down)<\/span>/,
-  );
+  // A page heading can display the state once. The switch adds no duplicate status badge.
+  expect(
+    listHtml.match(
+      /<span data-slot="status-badge"[^>]*>(?:<span[^>]*><\/span>)?(Off|Shutting down)<\/span>/g,
+    ),
+  ).toHaveLength(2);
 
   // Detail page uses the same switch component with no separate "Pool on." / "Turn pool off" text.
   for (const [pool, state, checked, label] of [
@@ -242,9 +254,11 @@ test("renders one inline power switch with On, Off and Draining states on pool d
     expect(detailHtml).not.toContain("Pool off.");
     expect(detailHtml).not.toContain("Turn pool off");
     expect(detailHtml).not.toContain("Turn pool on");
-    expect(detailHtml).not.toMatch(
-      /<span class="badge[^"]*"[^>]*>(Off|Shutting down)<\/span>/,
-    );
+    expect(
+      detailHtml.match(
+        /<span data-slot="status-badge"[^>]*>(?:<span[^>]*><\/span>)?(Off|Shutting down)<\/span>/g,
+      ) ?? [],
+    ).toHaveLength(state === "on" ? 0 : 1);
   }
 
   const unpoweredDetail = renderToStaticMarkup(
@@ -275,7 +289,7 @@ test("gates power switching by stop-pool / start-pool capabilities, null revisio
     </>,
   );
   expect(viewerList.match(/data-readonly="true"/g)).toHaveLength(3);
-  expect(viewerList.match(/disabled=""/g)).toHaveLength(3);
+  expect(viewerList.match(/<button[^>]* disabled=""/g)).toHaveLength(3);
   expect(viewerList).toContain(">On</span>");
   expect(viewerList).toContain(">Off</span>");
   expect(viewerList).toContain(">Shutting down</span>");
@@ -415,7 +429,7 @@ test("shows the draining blocked note when provider writes are off or retirement
     gates: { writesEnabled: true, missingRetirementChecks: ["pool-draining"] },
   });
   const unverifiedMsg =
-    "The safety checks before removing runners need to pass before this pool can shut down.";
+    "Runner removal safety checks must pass before this pool shuts down.";
   expect(
     renderToStaticMarkup(
       <PoolsPanel

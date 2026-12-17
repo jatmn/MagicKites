@@ -50,7 +50,14 @@ export function TabBar<T extends string>({
   }
 
   return (
-    <div className={className} role="tablist" aria-label={ariaLabel}>
+    <div
+      className={cn(
+        className,
+        "mb-3 flex flex-wrap gap-1 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-1",
+      )}
+      role="tablist"
+      aria-label={ariaLabel}
+    >
       {tabs.map(({ id, label }, index) => {
         const selected = activeTab === id;
         return (
@@ -58,7 +65,10 @@ export function TabBar<T extends string>({
             key={id}
             id={`${idPrefix}-tab-${id}`}
             role="tab"
-            className={tabClassName}
+            className={cn(
+              tabClassName,
+              "inline-flex min-h-[2.15rem] items-center justify-center rounded-[var(--radius)] border border-transparent px-3 py-1 text-[length:var(--text-sm)] font-[620] whitespace-nowrap text-[var(--muted)] no-underline hover:text-[var(--ink)] aria-selected:border-[var(--accent-border)] aria-selected:bg-[var(--paper)] aria-selected:text-[var(--accent)]",
+            )}
             href={hrefFor(id)}
             aria-selected={selected}
             aria-controls={

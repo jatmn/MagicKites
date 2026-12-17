@@ -494,11 +494,9 @@ test("a refused limit is marked next to its own input", () => {
     />,
   );
   expect(editor).toMatch(
-    /<input aria-invalid="true" aria-describedby="limitCpu-error"[^>]* name="limitCpu"/,
+    /<input[^>]* aria-invalid="true" aria-describedby="limitCpu-error"[^>]* name="limitCpu"/,
   );
-  expect(editor).toContain(
-    `<span class="field-error" id="limitCpu-error">${refused!.message}</span>`,
-  );
+  expect(editor).toContain(`id="limitCpu-error">${refused!.message}</span>`);
   expect(editor.match(/aria-invalid/g)).toHaveLength(1);
 });
 
@@ -1272,13 +1270,14 @@ test("surfaces limit enforcement state in fleet table, pool overview, and pool d
   const table = rows
     .map((row) => renderToStaticMarkup(<RunnerDiagnostics row={row} />))
     .join("");
-  expect(table).toContain(
+  const labels = table.replace(/<span aria-hidden="true"[^>]*><\/span>/g, "");
+  expect(labels).toContain(
     'title="Enforced (cgroup v2) · Measured inside the runner">Enforced</span>',
   );
-  expect(table).toContain(
+  expect(labels).toContain(
     'title="Enforced (in-container supervisor) · Measured inside the runner">Enforced</span>',
   );
-  expect(table).toContain(
+  expect(labels).toContain(
     'title="Not enforced (Bunny&#x27;s maximum applies) · Measured inside the runner">Not enforced</span>',
   );
   expect(table).toContain("Awaiting limit report");

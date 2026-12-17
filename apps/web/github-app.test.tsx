@@ -84,7 +84,7 @@ test("GitHub App routing shows ordered sets, retained restrictions and actionabl
     ">Queued pull_request jobs can block matching runners",
   );
   for (const [label] of form.matchAll(/<label\b[^>]*>[\s\S]*?<\/label>/g))
-    expect(label).not.toContain('role="img"');
+    expect(label).not.toContain('data-slot="tooltip-trigger"');
   const descriptions = [...form.matchAll(/aria-describedby="([^"]+-help)"/g)];
   expect(descriptions).toHaveLength(5);
   for (const [, id] of descriptions) expect(form).toContain(`id="${id}"`);
@@ -96,8 +96,8 @@ test("GitHub App routing shows ordered sets, retained restrictions and actionabl
       save={() => {}}
     />,
   );
-  expect(strict.match(/checked=/g)).toHaveLength(2);
-  expect(form.match(/checked=/g)).toHaveLength(1);
+  expect(strict.match(/aria-checked="true"/g)).toHaveLength(2);
+  expect(form.match(/aria-checked="true"/g)).toHaveLength(1);
   const html = renderToStaticMarkup(
     <UnroutedList
       jobs={[

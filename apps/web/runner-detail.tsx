@@ -89,11 +89,14 @@ function formatLogLines(items: readonly LogItem[]): string {
 
 type SectionEntry = [string, ReactNode] | [string, ReactNode, string];
 
+const detailsClasses =
+  "mt-2.5 grid gap-x-4 gap-y-3 min-[28rem]:grid-cols-2 [&_dt]:text-[length:var(--text-xs)] [&_dt]:text-[var(--muted)] [&_dd]:mt-0.5 [&_dd]:text-[length:var(--text-sm)] [&_dd]:text-[var(--ink)] [&_dd]:tabular-nums [&_dd]:wrap-anywhere";
+
 function section(title: string, entries: SectionEntry[], extra?: ReactNode) {
   return (
-    <section key={title} className="dialog-section">
+    <section key={title} className="mt-4 border-t border-[var(--border)] pt-4">
       <h3>{title}</h3>
-      <dl className="dialog-data">
+      <dl className={detailsClasses}>
         {entries.map(([label, value, help]) => (
           <Stat key={label} label={label} help={help}>
             {value}
@@ -551,7 +554,7 @@ export function RunnerDiagnostics({
   const job = liveJob ?? agent?.job;
   const technicalDetails = (
     <>
-      <dl className="dialog-data">
+      <dl className={detailsClasses}>
         <Stat label="Size">{runnerSizeLabel(row)}</Stat>
         <Stat label="Runner ID">{runner.id}</Stat>
         <Stat label="Pod ID">{pod.id || "Not assigned"}</Stat>
@@ -645,7 +648,7 @@ export function RunnerDiagnostics({
           {pod.containers.length > 1 && (
             <>
               {" "}
-              <small className="muted">
+              <small className="text-[var(--muted)]">
                 (Bunny figure — not the sum of all services)
               </small>
             </>

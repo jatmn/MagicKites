@@ -1,3 +1,12 @@
+import { StatusBadge } from "./ui/badge.tsx";
+import { Textarea } from "./ui/input.tsx";
+import {
+  fieldClasses,
+  formGridClasses,
+  fieldsetClasses,
+  priceListClasses,
+  fieldErrorClasses,
+} from "./ui/form-section.tsx";
 import { Alert, FormField, Input } from "./ui/index.ts";
 import { useId, useRef, useState, type ComponentProps } from "react";
 import {
@@ -300,19 +309,22 @@ export function PoolLayoutFields({
             Total runner resources ({headroom.containerCount}{" "}
             {headroom.containerCount === 1 ? "service" : "services"})
           </strong>
-          <span className={`badge ${headroom.overLimit ? "critical" : "good"}`}>
+          <StatusBadge tone={headroom.overLimit ? "critical" : "good"}>
             {headroom.overLimit
               ? "Above Bunny's maximum"
               : "Within Bunny's maximum"}
-          </span>
+          </StatusBadge>
         </div>
-        <dl className="price-list">
+        <dl className={priceListClasses}>
           <div>
             <dt>Total CPU</dt>
             <dd>
               {formatCores(headroom.totalCpuMillis / 1_000)} of{" "}
               {formatCores(headroom.maxCpuMillis / 1_000)}
-              <span className="muted font-normal"> · {remainingCpuLabel}</span>
+              <span className="font-normal text-[var(--muted)]">
+                {" "}
+                · {remainingCpuLabel}
+              </span>
             </dd>
           </div>
           <div>
@@ -320,7 +332,10 @@ export function PoolLayoutFields({
             <dd>
               {formatMemoryMiB(headroom.totalMemoryMiB)} of{" "}
               {formatMemoryMiB(headroom.maxMemoryMiB)}
-              <span className="muted font-normal"> · {remainingMemLabel}</span>
+              <span className="font-normal text-[var(--muted)]">
+                {" "}
+                · {remainingMemLabel}
+              </span>
             </dd>
           </div>
           <div>
@@ -340,7 +355,7 @@ export function PoolLayoutFields({
               {headroom.volumeCount} of {headroom.maxVolumes} configured
               {headroom.volumeCount > 0 &&
                 ` · ${headroom.totalVolumeGb} GB ($${headroom.volumeMonthlyUsd.toFixed(2)}/mo per runner)`}
-              <span className="muted font-normal">
+              <span className="font-normal text-[var(--muted)]">
                 {" "}
                 · {persistentVolumeThroughputMBps} MB/s read/write · $
                 {persistentVolumeUsdPerGbMonth.toFixed(2)}/GB-month
@@ -349,7 +364,7 @@ export function PoolLayoutFields({
           </div>
         </dl>
         {summaryIssues.length > 0 && (
-          <ul className="field-error" role="alert">
+          <ul className={fieldErrorClasses} role="alert">
             {summaryIssues.map((issue) => (
               <li key={`${issue.field}:${issue.code}`}>{issue.message}</li>
             ))}
@@ -419,14 +434,14 @@ export function PoolLayoutFields({
           const lookup = digestStatus[index];
           return (
             <fieldset
-              className="form-group"
+              className={fieldsetClasses}
               key={`${container.name}-${index}`}
               disabled={disabled}
             >
               <legend>
                 Extra service {index + 1}: {container.name || "unnamed"}
               </legend>
-              <div className="form-grid">
+              <div className={formGridClasses}>
                 <LayoutInput
                   label="Service name"
                   error={fieldErrors.get(`extraName${index}`)}
@@ -567,7 +582,7 @@ export function PoolLayoutFields({
                     })
                   }
                 />
-                <div className="field">
+                <div className={fieldClasses}>
                   <span>Temporary disk</span>
                   <span className="text-[var(--muted)]">
                     {ephemeralStorageLimitGiB} GB (fixed per service)
@@ -601,7 +616,6 @@ export function PoolLayoutFields({
                   }}
                 />
                 <FormField
-                  className="field"
                   htmlFor={envId}
                   error={envError}
                   label={
@@ -619,7 +633,7 @@ export function PoolLayoutFields({
                       </span>
                       <div className="flex flex-wrap gap-1">
                         {keptKeys.map((key) => (
-                          <span key={key} className="badge">
+                          <StatusBadge key={key} wrap>
                             <code>{key}</code>{" "}
                             <ActionButton
                               size="sm"
@@ -636,12 +650,12 @@ export function PoolLayoutFields({
                             >
                               Remove
                             </ActionButton>
-                          </span>
+                          </StatusBadge>
                         ))}
                       </div>
                     </div>
                   )}
-                  <textarea
+                  <Textarea
                     id={envId}
                     aria-invalid={envError ? true : undefined}
                     aria-describedby={
@@ -705,7 +719,7 @@ export function PoolLayoutFields({
         </div>
         {volumes.map((volume, index) => (
           <fieldset
-            className="form-group"
+            className={fieldsetClasses}
             key={`${volume.name}-${index}`}
             disabled={disabled}
           >
@@ -713,7 +727,7 @@ export function PoolLayoutFields({
               Volume {index + 1}: {volume.name || "unnamed"} ($
               {(volume.sizeGb * persistentVolumeUsdPerGbMonth).toFixed(2)}/mo)
             </legend>
-            <div className="form-grid">
+            <div className={formGridClasses}>
               <LayoutInput
                 label="Volume name"
                 error={fieldErrors.get(`volumeName${index}`)}

@@ -38,7 +38,7 @@ export function SidebarNav({
       data-slot="sidebar-nav"
       aria-label={ariaLabel}
       className={cn(
-        "flex flex-wrap items-center gap-x-2 gap-y-1 min-[68.01rem]:grid min-[68.01rem]:items-stretch min-[68.01rem]:gap-3.5",
+        "flex flex-wrap items-center gap-x-2 gap-y-1 min-[68rem]:grid min-[68rem]:items-stretch min-[68rem]:gap-3.5",
         className,
       )}
     >
@@ -47,12 +47,12 @@ export function SidebarNav({
           key={group.id}
           data-slot="sidebar-nav-group"
           data-group={group.id}
-          className="flex flex-wrap items-center gap-1 min-[68.01rem]:grid min-[68.01rem]:gap-1"
+          className="flex flex-wrap items-center gap-1 min-[68rem]:grid min-[68rem]:gap-1"
         >
-          <span className="hidden px-2.5 text-[length:var(--text-xs)] font-semibold tracking-wider text-[var(--sidebar-muted)] uppercase min-[68.01rem]:block">
+          <span className="hidden px-2.5 text-[length:var(--text-xs)] font-semibold tracking-wider text-[var(--sidebar-muted)] uppercase min-[68rem]:block">
             {group.label}
           </span>
-          <div className="flex flex-wrap items-center gap-1 min-[68.01rem]:grid min-[68.01rem]:gap-0.5">
+          <div className="flex flex-wrap items-center gap-1 min-[68rem]:grid min-[68rem]:gap-0.5">
             {group.items.map((item) => {
               const active = item.current !== undefined;
               return (
@@ -62,7 +62,7 @@ export function SidebarNav({
                   data-section={item.id}
                   aria-current={item.current}
                   className={cn(
-                    "flex min-h-9 items-center gap-2 rounded-lg px-2.5 py-1.5 text-[length:var(--text-sm)] font-medium no-underline transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus)] min-[68.01rem]:gap-2.5",
+                    "flex min-h-9 items-center gap-2 rounded-lg px-2.5 py-1.5 text-[length:var(--text-sm)] font-medium no-underline transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus)] min-[68rem]:gap-2.5",
                     active
                       ? "bg-[var(--sidebar-active-bg)] font-semibold text-[var(--sidebar-active-ink)] shadow-[inset_3px_0_var(--sidebar-active-border)]"
                       : "text-[var(--sidebar-muted)] hover:bg-[var(--sidebar-hover)] hover:text-[var(--sidebar-ink)]",

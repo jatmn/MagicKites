@@ -1464,45 +1464,17 @@ test("analytics CSS rules use only type-scale and spacing tokens", () => {
     expect(stylesCss, `styles.css must define ${token}`).toContain(token);
   }
 
-  // Strip comments and inspect every rule whose selector targets .analytics-*.
-  const stripped = stylesCss.replace(/\/\*[\s\S]*?\*\//g, "");
-  const ruleRe = /([^{}@]+)\{([^{}]+)\}/g;
-  const violations: string[] = [];
-  for (const match of stripped.matchAll(ruleRe)) {
-    const selector = match[1]!.trim();
-    const body = match[2]!;
-    if (!/\.analytics-[a-z0-9-]+/i.test(selector)) continue;
-    for (const rawDecl of body.split(";")) {
-      const decl = rawDecl.trim();
-      if (!decl) continue;
-      const colon = decl.indexOf(":");
-      if (colon < 0) continue;
-      const prop = decl.slice(0, colon).trim().toLowerCase();
-      const val = decl.slice(colon + 1).trim();
-      if (prop === "font-size" && !/^var\(--text-[a-z]+\)$/.test(val)) {
-        violations.push(`${selector} { ${prop}: ${val} }`);
-      }
-      if (
-        prop === "gap" &&
-        !/^(?:var\(--space-[1-6]\)(?:\s+var\(--space-[1-6]\))?)$/.test(val)
-      ) {
-        violations.push(`${selector} { ${prop}: ${val} }`);
-      }
-      if (
-        /^padding(?:-(?:top|right|bottom|left|block|inline|block-start|block-end|inline-start|inline-end))?$/.test(
-          prop,
-        )
-      ) {
-        const tokens = val.split(/\s+/);
-        if (
-          tokens.some(
-            (tok) => tok !== "0" && !/^var\(--space-[1-6]\)$/.test(tok),
-          )
-        ) {
-          violations.push(`${selector} { ${prop}: ${val} }`);
-        }
-      }
-    }
+  const withoutComments = stylesCss.replace(/\/\*[\s\S]*?\*\//g, "");
+  expect(withoutComments).not.toMatch(/\.analytics-[\w-]+/);
+  expect(withoutComments).not.toMatch(/@import\s+["']\.\//);
+  for (const source of [
+    "history.tsx",
+    "analytics-chart.tsx",
+    "ui/stat-card.tsx",
+  ]) {
+    const code = readFileSync(resolve(import.meta.dir, source), "utf8");
+    expect(code).not.toMatch(/text-\[(?:length:)?[0-9.]+(?:px|rem|em)\]/);
+    expect(code).not.toMatch(/(?:gap|p[xybt]?)-\[[0-9.]+(?:px|rem|em)\]/);
+    expect(code).toMatch(/text-\[length:var\(--text-/);
   }
-  expect(violations).toEqual([]);
 });

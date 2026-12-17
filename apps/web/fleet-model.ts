@@ -306,6 +306,10 @@ export function describeRunnerLifecycle(
     ) {
       state = "Status unavailable";
       tone = "";
+      if (bunnyStaleAt === null && agentStaleAt === null)
+        detail =
+          readFailure ??
+          "Bunny hasn’t confirmed runner status. Refresh to retry.";
     } else {
       state = "Booting";
       tone = "active";

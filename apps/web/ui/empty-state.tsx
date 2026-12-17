@@ -17,6 +17,7 @@ export interface EmptyStateProps {
   /** Optional concise next-step guidance or reason. */
   reason?: string | undefined;
   tone?: EmptyStateTone | undefined;
+  layout?: "default" | "compact";
   /** Custom action element (takes precedence over actionLabel). */
   action?: ReactNode | undefined;
   actionLabel?: string | undefined;
@@ -34,6 +35,7 @@ export function EmptyState({
   message,
   reason,
   tone = "empty",
+  layout = "default",
   action,
   actionLabel,
   actionHref,
@@ -60,13 +62,22 @@ export function EmptyState({
       data-tone={tone}
       role={tone === "error" ? "alert" : "status"}
       className={cn(
-        "flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius)] border px-4 py-3 text-[length:var(--text-sm)]",
+        "flex flex-wrap items-center gap-3 rounded-[var(--radius)] border py-3 text-[length:var(--text-sm)]",
+        layout === "compact"
+          ? "justify-center border-dashed px-3 text-center"
+          : "justify-between px-4",
         toneBorderClasses[tone],
         className,
       )}
     >
       <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
-        <span className="font-semibold text-[var(--ink)]">{message}</span>
+        <span
+          className={
+            layout === "compact" ? undefined : "font-semibold text-[var(--ink)]"
+          }
+        >
+          {message}
+        </span>
         {reason && <span className="text-[var(--muted)]">{reason}</span>}
       </div>
       {renderedAction && (

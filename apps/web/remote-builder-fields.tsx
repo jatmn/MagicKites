@@ -1,3 +1,11 @@
+import { StatusBadge } from "./ui/badge.tsx";
+import { NativeSelect } from "./ui/select.tsx";
+import { Textarea } from "./ui/input.tsx";
+import {
+  fieldClasses,
+  formGridClasses,
+  fieldErrorClasses,
+} from "./ui/form-section.tsx";
 import { Alert, FormField, InfoTip, Input } from "./ui/index.ts";
 import { useRef } from "react";
 import {
@@ -205,7 +213,7 @@ export function RemoteBuilderFields({
       <strong>
         Remote builder <InfoTip text={remoteBuilderLabels.noLocalDockerNote} />
       </strong>
-      <div className="form-grid">
+      <div className={formGridClasses}>
         <FormField
           label={remoteBuilderLabels.buildkitHostLabel}
           htmlFor={`${idPrefix}-buildkit-host`}
@@ -295,7 +303,7 @@ export function RemoteBuilderFields({
             </span>
             <div className="flex flex-wrap gap-1">
               {draft.keepCredentialKeys.map((key) => (
-                <span key={key} className="badge">
+                <StatusBadge key={key} wrap>
                   <code>{key}</code>{" "}
                   <ActionButton
                     size="sm"
@@ -314,7 +322,7 @@ export function RemoteBuilderFields({
                   >
                     Remove
                   </ActionButton>
-                </span>
+                </StatusBadge>
               ))}
             </div>
           </div>
@@ -328,13 +336,13 @@ export function RemoteBuilderFields({
               key={row.id}
               className="grid gap-2 rounded-md border border-[var(--border)] bg-[var(--surface)] p-2.5"
             >
-              <div className="form-grid">
+              <div className={formGridClasses}>
                 <label
-                  className="field"
+                  className={fieldClasses}
                   htmlFor={`${idPrefix}-cred-key-${row.id}`}
                 >
                   {remoteBuilderLabels.variableLabel}
-                  <select
+                  <NativeSelect
                     id={`${idPrefix}-cred-key-${row.id}`}
                     name={`remoteBuilderCredKey${index}`}
                     value={row.key}
@@ -348,18 +356,18 @@ export function RemoteBuilderFields({
                         {key}
                       </option>
                     ))}
-                  </select>
+                  </NativeSelect>
                 </label>
 
                 <label
-                  className="field"
+                  className={fieldClasses}
                   htmlFor={`${idPrefix}-cred-val-${row.id}`}
                 >
                   {isReplacing
                     ? `New secret value for ${row.key}`
                     : remoteBuilderLabels.valueLabel}
                   {isMultiline ? (
-                    <textarea
+                    <Textarea
                       id={`${idPrefix}-cred-val-${row.id}`}
                       name={`remoteBuilderCredVal${index}`}
                       rows={3}
@@ -378,7 +386,7 @@ export function RemoteBuilderFields({
                       }
                     />
                   ) : (
-                    <input
+                    <Input
                       id={`${idPrefix}-cred-val-${row.id}`}
                       name={`remoteBuilderCredVal${index}`}
                       type="password"
@@ -418,7 +426,7 @@ export function RemoteBuilderFields({
 
         {credentialsError && <Alert tone="critical">{credentialsError}</Alert>}
         {otherIssues.length > 0 && (
-          <ul className="field-error" role="alert">
+          <ul className={fieldErrorClasses} role="alert">
             {otherIssues.map((issue) => (
               <li key={`${issue.field}:${issue.message}`}>{issue.message}</li>
             ))}

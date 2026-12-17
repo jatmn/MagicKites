@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { defaultPodResourceCeiling } from "../../packages/control/store/runner-resources.ts";
 import type { ContainerRow, Pool } from "./fleet-model.ts";
-import { RunnerDiagnostics } from "./runner-detail.tsx";
+import { RunnerDetail, RunnerDiagnostics } from "./runner-detail.tsx";
 
 function makeRow(
   reported: ContainerRow["pod"]["reported"],
@@ -100,7 +100,7 @@ test("distinguishes Job memory in use from Runner memory in use and reports plai
   );
   expect(supervisorHtml).not.toContain("Container memory");
   expect(supervisorHtml).toContain("Enforced by runner");
-  expect(supervisorHtml).toContain('class="badge good"');
+  expect(supervisorHtml).toContain('data-slot="status-badge" data-tone="good"');
   expect(supervisorHtml.toLowerCase()).not.toContain("ceiling");
 
   for (const mode of ["cgroup-v2", "none", undefined] as const) {
@@ -115,10 +115,10 @@ test("distinguishes Job memory in use from Runner memory in use and reports plai
     expect(html).toContain("<dt>Memory pressure (10 s)</dt><dd>12%</dd>");
     if (mode === "cgroup-v2") {
       expect(html).toContain("Enforced by Linux");
-      expect(html).toContain('class="badge good"');
+      expect(html).toContain('data-slot="status-badge" data-tone="good"');
     } else if (mode === "none") {
       expect(html).toContain("Not enforced (Bunny&#x27;s maximum applies)");
-      expect(html).toContain('class="badge attention"');
+      expect(html).toContain('data-slot="status-badge" data-tone="attention"');
       expect(html).not.toContain(">Enforced<");
     } else {
       expect(html).toContain(">Awaiting limit report<");
@@ -134,4 +134,31 @@ test("shows Awaiting limit report (never Enforced) when limits are configured bu
   expect(html).toContain(">Awaiting limit report<");
   expect(html).not.toContain(">Enforced<");
   expect(html).not.toContain("Not enforced");
+});
+
+test("unready runner with unknown status explains the missing report and preserves read errors", () => {
+  const base = makeRow(null);
+  const row: ContainerRow = {
+    ...base,
+    state: "Status unavailable",
+    pool: { ...base.pool, routingBackend: "shared" },
+    pod: { ...base.pod, status: "unknown", agent: "unknown" },
+    container: { ...base.container, ready: false, status: "unknown" },
+  };
+  const fallback = "Bunny hasn’t confirmed runner status. Refresh to retry.";
+  const html = renderToStaticMarkup(
+    <RunnerDetail row={row} viewLogs={false} />,
+  );
+  expect(html).toContain(">Unknown<");
+  expect(html).toContain(fallback);
+  const failed = renderToStaticMarkup(
+    <RunnerDetail
+      row={{ ...row, pool: { ...row.pool, agentsReadable: false } }}
+      viewLogs={false}
+    />,
+  );
+  expect(failed).toContain(
+    "MagicKites couldn&#x27;t read runner status. Refresh to retry.",
+  );
+  expect(failed).not.toContain(fallback);
 });

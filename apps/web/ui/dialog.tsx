@@ -57,7 +57,7 @@ export function DialogContent({
       <DialogPrimitive.Content
         data-slot="dialog-content"
         className={cn(
-          "fixed inset-0 z-50 m-auto grid h-fit max-h-[85dvh] w-[min(34rem,calc(100vw-2rem))] gap-4 overflow-y-auto rounded-[var(--radius)] border border-[var(--border)] bg-[var(--paper)] p-5 text-[var(--ink)] shadow-xl focus-visible:outline-2 focus-visible:outline-[var(--focus)]",
+          "fixed inset-0 z-50 m-auto grid h-fit max-h-[85dvh] w-[min(34rem,calc(100vw-2rem))] min-w-0 grid-cols-1 gap-4 overflow-y-auto rounded-[var(--radius)] border border-[var(--border)] bg-[var(--paper)] p-5 text-[var(--ink)] shadow-xl focus-visible:outline-2 focus-visible:outline-[var(--focus)]",
           className,
         )}
         {...props}
@@ -81,7 +81,10 @@ export function DialogHeader({ className, ...props }: ComponentProps<"div">) {
   return (
     <div
       data-slot="dialog-header"
-      className={cn("grid gap-1.5 pr-8 text-left", className)}
+      className={cn(
+        "grid min-w-0 grid-cols-1 gap-1.5 pr-8 text-left wrap-anywhere",
+        className,
+      )}
       {...props}
     />
   );
@@ -124,6 +127,31 @@ export function DialogDescription({
         "m-0 text-[length:var(--text-sm)] text-[var(--muted)]",
         className,
       )}
+      {...props}
+    />
+  );
+}
+
+// Shell dialogs use showModal() to share the native Escape and focus lifecycle.
+export function NativeDialog({
+  className,
+  ...props
+}: ComponentProps<"dialog">) {
+  return (
+    <dialog
+      className={cn(
+        "max-h-[86dvh] w-[calc(100vw-2rem)] rounded-[var(--radius)] border border-[var(--field-border)] bg-[var(--paper)] p-0 text-inherit shadow-[0_0.75rem_3rem_var(--dialog-shadow)] backdrop:bg-[var(--backdrop)]",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+export function NativeDialogHeader(props: ComponentProps<"div">) {
+  return (
+    <div
+      className="dialog-head sticky top-0 z-[1] flex items-center justify-between gap-4 border-b border-[var(--border)] bg-[var(--paper)] px-[var(--panel-space)] py-3.5 wrap-anywhere"
       {...props}
     />
   );

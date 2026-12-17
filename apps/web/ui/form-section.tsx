@@ -1,13 +1,6 @@
-import { useState, type ReactNode } from "react";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "./tooltip.tsx";
+import type { ReactNode } from "react";
 import { Card } from "./card.tsx";
 import { cn } from "./cn.ts";
-import { Icon } from "../icons.tsx";
 import { InfoTip } from "./info-tip.tsx";
 import { Label } from "./input.tsx";
 
@@ -74,27 +67,9 @@ export function FieldHelp({
   id?: string | undefined;
   text: string;
 }) {
-  const [open, setOpen] = useState(false);
   return (
     <>
-      <TooltipProvider>
-        <Tooltip open={open} onOpenChange={setOpen}>
-          <TooltipTrigger
-            type="button"
-            className="analytics-help"
-            aria-label={`${label} help`}
-            title={open ? undefined : text}
-            onClick={(event) => {
-              // The Radix default closes on click. A tap must reveal the hint.
-              event.preventDefault();
-              setOpen(true);
-            }}
-          >
-            <Icon name="info" />
-          </TooltipTrigger>
-          <TooltipContent>{text}</TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
+      <InfoTip label={label + " help"} text={text} />
       {id && (
         <span hidden id={id}>
           {text}
@@ -151,3 +126,16 @@ export function FormField({
     </div>
   );
 }
+
+export const formGridClasses =
+  "grid min-w-0 items-start gap-3 min-[34rem]:grid-cols-2";
+export const fieldsetClasses =
+  "m-0 min-w-0 space-y-2.5 rounded-[var(--radius)] border border-[var(--border)] px-3.5 pt-2.5 pb-3.5 [&>legend]:px-1.5 [&>legend]:font-semibold";
+export const advancedClasses =
+  "min-w-0 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 [&>summary]:cursor-pointer [&>summary]:text-[length:var(--text-sm)] [&>summary]:font-semibold [&>summary+*]:mt-2.5";
+export const fieldClasses =
+  "grid min-w-0 gap-1 text-[length:var(--text-sm)] text-[var(--muted)]";
+export const fieldErrorClasses =
+  "text-[length:var(--text-xs)] text-[var(--error)]";
+export const priceListClasses =
+  "grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-x-4 gap-y-2 wrap-anywhere [&_dt]:text-[length:var(--text-xs)] [&_dt]:text-[var(--muted)] [&_dd]:font-semibold [&_dd]:tabular-nums";

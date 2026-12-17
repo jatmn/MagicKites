@@ -123,3 +123,7 @@ export function AlertActions({ className, ...props }: ComponentProps<"div">) {
     />
   );
 }
+
+// Single-node status regions are also updated by the dashboard's DOM controller.
+export const noticeClasses =
+  "empty:hidden rounded-md border-s-4 border-current bg-[var(--info-soft)] px-3.5 py-2.5 text-[length:var(--text-sm)] text-[var(--info)] wrap-anywhere data-[tone=success]:bg-[var(--accent-soft)] data-[tone=success]:text-[var(--accent)] data-[tone=warning]:bg-[var(--warn-soft)] data-[tone=warning]:text-[var(--warn)] data-[tone=error]:bg-[var(--error-soft)] data-[tone=error]:text-[var(--error)]";

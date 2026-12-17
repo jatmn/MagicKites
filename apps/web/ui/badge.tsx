@@ -24,6 +24,8 @@ export interface StatusBadgeProps extends ComponentProps<"span"> {
   size?: StatusBadgeSize | undefined;
   /** Show leading status dot. Defaults to true. */
   dot?: boolean | undefined;
+  /** Allow long labels and inline actions to share a narrow form field. */
+  wrap?: boolean | undefined;
   /** Render hollow dot when reading is stale. */
   stale?: boolean | undefined;
 }
@@ -36,6 +38,7 @@ export function StatusBadge({
   tone = "inactive",
   size = "default",
   dot = true,
+  wrap = false,
   stale = false,
   className,
   children,
@@ -47,7 +50,10 @@ export function StatusBadge({
       data-tone={tone}
       data-size={size}
       className={cn(
-        "inline-flex w-fit max-w-full items-center gap-1.5 rounded-full text-[length:var(--text-xs)] leading-tight font-semibold whitespace-nowrap",
+        "inline-flex w-fit max-w-full items-center gap-1.5 rounded-full text-[length:var(--text-xs)] leading-tight font-semibold",
+        wrap
+          ? "min-w-0 flex-wrap wrap-anywhere whitespace-normal [&>code]:max-w-full [&>code]:min-w-0"
+          : "whitespace-nowrap",
         sizeClasses[size],
         toneClasses[tone],
         className,

@@ -1,3 +1,5 @@
+import { StatusBadge } from "./ui/badge.tsx";
+import { priceListClasses } from "./ui/form-section.tsx";
 import { Alert, EmptyState, FormField, Input } from "./ui/index.ts";
 import { useId } from "react";
 import {
@@ -125,11 +127,11 @@ export function RunnerPackingPreview({
           <InfoTip text={packingPlanLabels.headingTooltip} />
         </strong>
         {plan && (
-          <span className={`badge ${plan.ok ? "good" : "critical"}`}>
+          <StatusBadge tone={plan.ok ? "good" : "critical"}>
             {plan.ok
               ? packingPlanLabels.readyBadge
               : packingPlanLabels.cannotFitBadge}
-          </span>
+          </StatusBadge>
         )}
       </div>
 
@@ -170,7 +172,7 @@ export function RunnerPackingPreview({
 
       {plan && plan.ok && plan.totalRunners > 0 && (
         <>
-          <dl className="price-list">
+          <dl className={priceListClasses}>
             <div>
               <dt>{packingPlanLabels.appsLabel}</dt>
               <dd>
@@ -186,7 +188,7 @@ export function RunnerPackingPreview({
                 {plan.runnersPerPod}{" "}
                 {plan.runnersPerPod === 1 ? "runner" : "runners"} per unit
                 {plan.remainderRunners > 0 && (
-                  <span className="muted font-normal">
+                  <span className="font-normal text-[var(--muted)]">
                     {" "}
                     ({plan.remainderRunners}{" "}
                     {plan.remainderRunners === 1 ? "runner" : "runners"} in
@@ -199,7 +201,7 @@ export function RunnerPackingPreview({
               <dt>{packingPlanLabels.totalUnitsLabel}</dt>
               <dd>
                 {plan.totalPods} {plan.totalPods === 1 ? "unit" : "units"}
-                <span className="muted font-normal">
+                <span className="font-normal text-[var(--muted)]">
                   {" "}
                   ({plan.totalRunners}{" "}
                   {plan.totalRunners === 1 ? "runner" : "runners"} max)
@@ -234,7 +236,7 @@ export function RunnerPackingPreview({
                 {" × "}
                 {app.replicas} {app.replicas === 1 ? "replica" : "replicas"} ={" "}
                 {app.runners} {app.runners === 1 ? "runner" : "runners"}{" "}
-                <span className="muted">
+                <span className="text-[var(--muted)]">
                   ({formatCores(app.podCpuCores)} ·{" "}
                   {formatMemoryMiB(app.podMemoryMiB)} per unit)
                 </span>

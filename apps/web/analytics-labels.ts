@@ -103,7 +103,7 @@ export const metricDisplay: Record<AnalyticsMetric, LabelSpec> = {
   ephemeralStorageBytes: {
     label: analyticsMetrics.ephemeralStorageBytes.label,
     tooltip:
-      "Scratch disk used by jobs (ephemeral storage, 10 GB per container, wiped when the runner stops). Bunny reports a single per-pod figure, not the sum of all containers in a multi-container pod.",
+      "Bunny reports a single per-pod figure for temporary disk use (ephemeral storage, 10 GB per container, wiped on stop).",
   },
   outboundBytes: {
     label: analyticsMetrics.outboundBytes.label,
@@ -154,7 +154,7 @@ export const metricDisplay: Record<AnalyticsMetric, LabelSpec> = {
   cumulativeCost: {
     label: analyticsMetrics.cumulativeCost.label,
     tooltip:
-      "Running total of estimated cost across measured periods. Gaps are not filled.",
+      "Running estimated cost includes measured periods only, leaving gaps unfilled.",
   },
   busyCost: {
     label: analyticsMetrics.busyCost.label,
@@ -176,12 +176,12 @@ export const metricDisplay: Record<AnalyticsMetric, LabelSpec> = {
   oomKills: {
     label: analyticsMetrics.oomKills.label,
     tooltip:
-      "Jobs stopped by the Linux out-of-memory (OOM) killer, as reported by the runner. For diagnosis only; never used for billing or scaling.",
+      "Runner reports of Linux out-of-memory (OOM) kills are for diagnosis only and never affect billing or scaling.",
   },
   cpuThrottled: {
     label: analyticsMetrics.cpuThrottled.label,
     tooltip:
-      "Time jobs spent CPU-throttled by the CPU limit, as reported by the runner. For diagnosis only.",
+      "Runners report time spent CPU-throttled by job limits for diagnosis only.",
   },
   checkoutSeconds: {
     label: analyticsMetrics.checkoutSeconds.label,
@@ -281,7 +281,7 @@ export const analyticsKpiLabels = {
   },
   alerts: {
     label: "Alerts",
-    tooltip: "Open alerts across visible pools. Opens Activity.",
+    tooltip: "Open alerts across visible pools link to Activity.",
   },
   cost: {
     label: "Cost",
@@ -325,7 +325,7 @@ export const analyticsKpiLabels = {
   limitHits: {
     label: "Memory and CPU limit hits",
     tooltip:
-      "Out-of-memory (OOM) kills and CPU-throttled time reported by runners. For diagnosis only; never used for billing or scaling.",
+      "Runner reports of out-of-memory (OOM) kills and CPU-throttled time never affect billing or scaling.",
   },
   runningContainers: {
     label: "Runners now",
@@ -348,7 +348,7 @@ export const analyticsKpiLabels = {
   runnerDisk: {
     label: "Runner disk (temporary)",
     tooltip:
-      "Scratch disk used by jobs (ephemeral storage, 10 GB per container, wiped when the runner stops). Bunny reports a single per-pod figure, not the sum of all containers in a multi-container pod.",
+      "Bunny reports a single per-pod figure for temporary disk use (ephemeral storage, 10 GB per container, wiped on stop).",
   },
   activeRegions: {
     label: "Active regions",
