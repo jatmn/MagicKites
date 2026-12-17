@@ -183,7 +183,7 @@ export function describeRunnerLifecycle(
     pool.routingBackend === "github" || pool.routingBackend === "shared";
   const readFailure =
     routed && (pool.agentsReadable === false || pod.agentStatusUnavailable)
-      ? "Runner status unavailable"
+      ? "MagicKites couldn't read runner status. Refresh to retry."
       : pool.agentsReadable === false
         ? "MagicKites couldn't read Buildkite agents"
         : pod.agentStatusUnavailable
@@ -360,13 +360,13 @@ export function describeRunnerLifecycle(
     const outageDetail =
       bunnyStaleAt !== null && agentStaleAt !== null
         ? routed
-          ? "Bunny and runner status unavailable"
+          ? "MagicKites couldn't read Bunny or runner status. Refresh to retry."
           : "Bunny and Buildkite temporarily unreachable"
         : bunnyStaleAt !== null
           ? "Bunny temporarily unreachable"
           : (readFailure ??
             (routed
-              ? "Runner status unavailable"
+              ? "MagicKites couldn't read runner status. Refresh to retry."
               : "Buildkite temporarily unreachable"));
     return {
       state,
