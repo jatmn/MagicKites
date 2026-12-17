@@ -5,7 +5,14 @@ import { cn } from "./cn.ts";
 // https://ui.shadcn.com/docs/components/radix/card
 export function Card({ className, ...props }: ComponentProps<"section">) {
   return (
-    <section data-slot="card" className={cn("panel", className)} {...props} />
+    <section
+      data-slot="card"
+      className={cn(
+        "min-w-0 rounded-[var(--radius)] bg-[var(--paper)]",
+        className,
+      )}
+      {...props}
+    />
   );
 }
 

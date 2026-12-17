@@ -1,3 +1,11 @@
+import { StatusBadge } from "./ui/badge.tsx";
+import { Input } from "./ui/input.tsx";
+import type { StatusTone } from "./ui/badge.tsx";
+import {
+  fieldClasses,
+  priceListClasses,
+  fieldErrorClasses,
+} from "./ui/form-section.tsx";
 import { useState, type ComponentProps } from "react";
 import {
   bytesPerMiB,
@@ -62,14 +70,14 @@ function LimitInput({
 }: ComponentProps<"input"> & { name: string; error?: string | undefined }) {
   return (
     <>
-      <input
+      <Input
         name={name}
         aria-invalid={error ? true : undefined}
         aria-describedby={error ? `${name}-error` : undefined}
         {...input}
       />
       {error && (
-        <span className="field-error" id={`${name}-error`}>
+        <span className={fieldErrorClasses} id={`${name}-error`}>
           {error}
         </span>
       )}
@@ -180,7 +188,7 @@ export function ResourceLimitFields({
         : "4 GB/core if CPU set";
   const emptyOverride =
     isOverride && cpuText.trim() === "" && memoryText.trim() === "";
-  const sizingBadge =
+  const sizingBadge: { tone: StatusTone; label: string } =
     envelope.sizing === "invalid"
       ? { tone: "critical", label: resourceFieldLabels.invalidLimit }
       : emptyOverride
@@ -213,7 +221,7 @@ export function ResourceLimitFields({
 
   return (
     <>
-      <label className="field">
+      <label className={fieldClasses}>
         {resourceFieldLabels.cpuLimitCores}
         <LimitInput
           name={`${prefix}Cpu`}
@@ -226,7 +234,7 @@ export function ResourceLimitFields({
           onChange={(event) => updateValues(event.target.value, memoryText)}
         />
       </label>
-      <label className="field">
+      <label className={fieldClasses}>
         {resourceFieldLabels.memoryLimitMb}
         <LimitInput
           name={`${prefix}Memory`}
@@ -243,9 +251,7 @@ export function ResourceLimitFields({
       <div className="col-span-full grid gap-2 rounded-md border border-[var(--border)] bg-[var(--surface)] p-3 text-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <strong>{resourceFieldLabels.resultingSize}</strong>
-          <span className={`badge ${sizingBadge.tone}`}>
-            {sizingBadge.label}
-          </span>
+          <StatusBadge tone={sizingBadge.tone}>{sizingBadge.label}</StatusBadge>
         </div>
         <div
           className="flex flex-wrap items-center gap-1.5"
@@ -264,7 +270,7 @@ export function ResourceLimitFields({
                 disabled={!preset.available}
                 title={preset.unavailableReason ?? preset.githubLabel}
                 aria-label={preset.label}
-                className="!h-auto !min-h-7 !px-2.5 !py-1 !text-left !text-xs"
+                size="xs"
                 onClick={() => {
                   if (!preset.available) return;
                   updateValues(
@@ -273,7 +279,7 @@ export function ResourceLimitFields({
                   );
                 }}
               >
-                <span>
+                <span className="text-left">
                   {preset.name} · {preset.specLabel}{" "}
                   <span
                     className={
@@ -283,7 +289,7 @@ export function ResourceLimitFields({
                     ({preset.githubLabel})
                   </span>
                   {preset.unavailableReason && (
-                    <span className="muted font-normal">
+                    <span className="font-normal text-[var(--muted)]">
                       {" "}
                       — {preset.unavailableReason}
                     </span>
@@ -296,14 +302,14 @@ export function ResourceLimitFields({
             <ActionButton
               icon="reset"
               variant="outline"
-              className="!min-h-7 !px-2.5 !py-1 !text-xs"
+              size="xs"
               onClick={() => updateValues("", "")}
             >
               {resourceFieldLabels.useBunnyMax}
             </ActionButton>
           )}
         </div>
-        <dl className="price-list">
+        <dl className={priceListClasses}>
           <div>
             <dt>{resourceFieldLabels.cpuEachGets}</dt>
             <dd>
@@ -311,7 +317,7 @@ export function ResourceLimitFields({
                 ? `${Math.round(envelope.effectiveCpuCores * 1_000) / 1_000} ${envelope.effectiveCpuCores === 1 ? "core" : "cores"}${cpuOrigin}`
                 : "Invalid"}
               {envelope.cpuCeilingPercent !== null && (
-                <span className="muted font-normal">
+                <span className="font-normal text-[var(--muted)]">
                   {" "}
                   · {envelope.cpuCeilingPercent}% of Bunny&apos;s maximum CPU
                 </span>
@@ -325,13 +331,13 @@ export function ResourceLimitFields({
                 ? `${formatMemoryMiB(envelope.effectiveMemoryMiB)}${memoryOrigin}`
                 : "Invalid"}
               {envelope.memoryBlocks64MiB !== null && (
-                <span className="muted font-normal">
+                <span className="font-normal text-[var(--muted)]">
                   {" "}
                   · {envelope.memoryBlocks64MiB} × 64 MB blocks
                 </span>
               )}
               {envelope.memoryCeilingPercent !== null && (
-                <span className="muted font-normal">
+                <span className="font-normal text-[var(--muted)]">
                   {" "}
                   · {envelope.memoryCeilingPercent}% of Bunny&apos;s maximum
                   memory
@@ -346,7 +352,7 @@ export function ResourceLimitFields({
             </dt>
             <dd>
               {ephemeralStorageLimitGiB} GB per runner{" "}
-              <span className="muted font-normal">
+              <span className="font-normal text-[var(--muted)]">
                 (fixed, wiped when the runner stops; smaller than GitHub&apos;s
                 14 GB default)
               </span>
@@ -365,7 +371,7 @@ export function ResourceLimitFields({
                   {envelope.poolMaxCpuCores === 1 ? "core" : "cores"} ·{" "}
                   {formatMemoryMiB(envelope.poolMaxMemoryMiB)}
                   {envelope.poolMaxMemoryBlocks64MiB !== null && (
-                    <span className="muted font-normal">
+                    <span className="font-normal text-[var(--muted)]">
                       {" "}
                       ({envelope.poolMaxMemoryBlocks64MiB} blocks)
                     </span>

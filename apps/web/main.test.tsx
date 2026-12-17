@@ -1622,8 +1622,8 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
 
   harness.navigate("#/usage/by-region");
   const filteredRegionsHtml = harness.html("usage");
-  expect(filteredRegionsHtml).toContain(
-    'id="usage-tab-by-region" role="tab" class="ui-tab" href="#/usage/by-region" aria-selected="true"',
+  expect(filteredRegionsHtml).toMatch(
+    /id="usage-tab-by-region" role="tab"[^>]*href="#\/usage\/by-region" aria-selected="true"/,
   );
   expect(filteredRegionsHtml).toContain(
     'id="usage-panel-by-region" aria-labelledby="usage-tab-by-region">',
@@ -1748,8 +1748,8 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
         'id="usage-panel-by-region" aria-labelledby="usage-tab-by-region">',
       ),
   );
-  expect(reloaded.html("usage")).toContain(
-    'id="usage-tab-by-region" role="tab" class="ui-tab" href="#/usage/by-region" aria-selected="true"',
+  expect(reloaded.html("usage")).toMatch(
+    /id="usage-tab-by-region" role="tab"[^>]*href="#\/usage\/by-region" aria-selected="true"/,
   );
   expect(reloaded.html("usage")).toContain("Export CSV");
   expect(reloaded.html("usage")).toContain("Export JSON");
@@ -2193,13 +2193,13 @@ test("Analytics tabs persist in the URL across reloads, keep focus on tab switch
   );
   const resourcesHtml = harness.html("history");
   expect(resourcesHtml).toContain('role="tablist"');
-  expect(resourcesHtml).toContain(
-    'id="analytics-tab-resources" role="tab" class="analytics-tab" href="#/analytics/resources" aria-selected="true"',
+  expect(resourcesHtml).toMatch(
+    /id="analytics-tab-resources" role="tab"[^>]*href="#\/analytics\/resources" aria-selected="true"/,
   );
   expect(resourcesHtml).toContain('id="analytics-panel-resources"');
   expect(resourcesHtml).toContain("<h3>Custom metric</h3>");
   expect(resourcesHtml).toContain('aria-expanded="false"');
-  expect(resourcesHtml).not.toContain('class="analytics-filter-bar"');
+  expect(resourcesHtml).not.toContain('class="analytics-filter-bar ');
   expect(resourcesHtml).toContain("Full range");
 
   // 2. Intra-Analytics tab switching to Overview does not yank focus to #dashboard-page-heading.
@@ -2211,12 +2211,12 @@ test("Analytics tabs persist in the URL across reloads, keep focus on tab switch
     headingFocusBefore,
   );
   const overviewHtml = harness.html("history");
-  expect(overviewHtml).toContain(
-    'id="analytics-tab-overview" role="tab" class="analytics-tab" href="#/analytics/overview" aria-selected="true"',
+  expect(overviewHtml).toMatch(
+    /id="analytics-tab-overview" role="tab"[^>]*href="#\/analytics\/overview" aria-selected="true"/,
   );
   expect(overviewHtml).toContain("Fleet health");
   expect(overviewHtml).toContain("Needs attention");
-  expect(overviewHtml).toContain('class="analytics-spark-tile"');
+  expect(overviewHtml).toContain('class="analytics-spark-tile ');
   expect(overviewHtml).toContain("Queue wait");
   expect(overviewHtml).not.toContain("Unknown");
 
@@ -2246,8 +2246,8 @@ test("Analytics tabs persist in the URL across reloads, keep focus on tab switch
   await waitFor(() =>
     reloaded.html("history").includes('id="analytics-panel-jobs"'),
   );
-  expect(reloaded.html("history")).toContain(
-    'id="analytics-tab-jobs" role="tab" class="analytics-tab" href="#/analytics/jobs" aria-selected="true"',
+  expect(reloaded.html("history")).toMatch(
+    /id="analytics-tab-jobs" role="tab"[^>]*href="#\/analytics\/jobs" aria-selected="true"/,
   );
 });
 

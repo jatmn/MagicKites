@@ -175,63 +175,65 @@ export function FleetPreview({
       <DialogHeading id={heading} close={() => dialog.close()} cancel>
         {label}
       </DialogHeading>
-      <Alert tone="attention">{explanation}</Alert>
-      <MaintenanceImpactPanel impact={impact} action={action} />
-      <DataTable
-        caption="Affected pools and runners"
-        rows={snapshot.pools.flatMap((pool) =>
-          pool.runners?.length
-            ? pool.runners.flatMap((runner) => {
-                const containers = byRunner.get(runner.id);
-                return containers?.length
-                  ? containers.map((row) => ({
-                      key: row.key,
-                      pool: pool.name,
-                      runner: runner.name,
-                      state: row.state,
-                      worker: row.worker,
-                      container: row.container.name,
-                      job: row.agent?.job?.label ?? "—",
-                    }))
-                  : [
-                      {
-                        key: runner.id,
+      <div className="grid min-w-0 gap-[var(--gap)] p-[var(--panel-space)]">
+        <Alert tone="attention">{explanation}</Alert>
+        <MaintenanceImpactPanel impact={impact} action={action} />
+        <DataTable
+          caption="Affected pools and runners"
+          rows={snapshot.pools.flatMap((pool) =>
+            pool.runners?.length
+              ? pool.runners.flatMap((runner) => {
+                  const containers = byRunner.get(runner.id);
+                  return containers?.length
+                    ? containers.map((row) => ({
+                        key: row.key,
                         pool: pool.name,
                         runner: runner.name,
-                        state: runner.state,
-                        worker: "—",
-                        container: "—",
-                        job: "—",
-                      },
-                    ];
-              })
-            : [
-                {
-                  key: pool.id,
-                  pool: pool.name,
-                  runner: "—",
-                  state: "Empty",
-                  worker: "—",
-                  container: "—",
-                  job: "—",
-                },
-              ],
-        )}
-        rowKey={(row) => row.key}
-        columns={[
-          { id: "pool", header: "Pool", cell: (r) => r.pool },
-          { id: "runner", header: "Runner", cell: (r) => r.runner },
-          { id: "worker", header: "Worker", cell: (r) => r.worker },
-          { id: "container", header: "Container", cell: (r) => r.container },
-          {
-            id: "status",
-            header: "Status",
-            cell: runnerStatus,
-          },
-          { id: "job", header: "Job", cell: (r) => r.job },
-        ]}
-      />
-      <div className="form-footer dialog-footer">
+                        state: row.state,
+                        worker: row.worker,
+                        container: row.container.name,
+                        job: row.agent?.job?.label ?? "—",
+                      }))
+                    : [
+                        {
+                          key: runner.id,
+                          pool: pool.name,
+                          runner: runner.name,
+                          state: runner.state,
+                          worker: "—",
+                          container: "—",
+                          job: "—",
+                        },
+                      ];
+                })
+              : [
+                  {
+                    key: pool.id,
+                    pool: pool.name,
+                    runner: "—",
+                    state: "Empty",
+                    worker: "—",
+                    container: "—",
+                    job: "—",
+                  },
+                ],
+          )}
+          rowKey={(row) => row.key}
+          columns={[
+            { id: "pool", header: "Pool", cell: (r) => r.pool },
+            { id: "runner", header: "Runner", cell: (r) => r.runner },
+            { id: "worker", header: "Worker", cell: (r) => r.worker },
+            { id: "container", header: "Container", cell: (r) => r.container },
+            {
+              id: "status",
+              header: "Status",
+              cell: runnerStatus,
+            },
+            { id: "job", header: "Job", cell: (r) => r.job },
+          ]}
+        />
+      </div>
+      <div className="sticky bottom-0 z-[1] flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-[var(--border)] bg-[var(--paper)] px-[var(--panel-space)] py-3 [&_[role=status]]:scroll-mt-22">
         <ActionButton
           icon={action === "stop" ? "stop" : "pause"}
           variant={variant}

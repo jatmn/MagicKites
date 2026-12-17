@@ -216,14 +216,14 @@
       "unicorn(prefer-string-starts-ends-with)": 3
     },
     "apps/web/analytics-chart.tsx": {
-      "jsx-a11y(prefer-tag-over-role)": 5,
+      "jsx-a11y(prefer-tag-over-role)": 4,
       "react-hooks(rules-of-hooks)": 1,
       "react(exhaustive-effect-dependencies)": 2,
       "react(set-state-in-effect)": 1,
       "typescript(no-non-null-assertion)": 10
     },
     "apps/web/analytics-labels.test.ts": {
-      "typescript(no-non-null-assertion)": 26
+      "typescript(no-non-null-assertion)": 24
     },
     "apps/web/analytics-model.ts": {
       "oxc(no-map-spread)": 1,
@@ -283,16 +283,15 @@
     },
     "apps/web/history.tsx": {
       "eslint(no-shadow)": 5,
-      "jsx-a11y(no-noninteractive-tabindex)": 4,
-      "jsx-a11y(prefer-tag-over-role)": 11,
+      "jsx-a11y(no-noninteractive-tabindex)": 2,
+      "jsx-a11y(prefer-tag-over-role)": 8,
       "oxc(no-map-spread)": 2,
       "typescript(no-non-null-assertion)": 6,
       "unicorn(consistent-function-scoping)": 1,
       "unicorn(no-array-sort)": 1
     },
     "apps/web/icon-buttons.test.tsx": {
-      "typescript(no-non-null-assertion)": 17,
-      "unicorn(consistent-function-scoping)": 1
+      "typescript(no-non-null-assertion)": 13
     },
     "apps/web/job-history.test.tsx": {
       "typescript(no-non-null-assertion)": 1
@@ -357,7 +356,7 @@
       "unicorn(no-array-reverse)": 1
     },
     "apps/web/pool-settings.test.tsx": {
-      "typescript(no-non-null-assertion)": 11,
+      "typescript(no-non-null-assertion)": 10,
       "unicorn(no-array-reverse)": 1
     },
     "apps/web/pool-settings.tsx": {
@@ -429,18 +428,6 @@
     },
     "apps/web/ui/icon-button.tsx": {
       "jsx-a11y(no-autofocus)": 1
-    },
-    "apps/web/ui/info-tip.tsx": {
-      "jsx-a11y(no-noninteractive-tabindex)": 1,
-      "jsx-a11y(prefer-tag-over-role)": 1
-    },
-    "apps/web/ui/overflow-menu.tsx": {
-      "jsx-a11y(interactive-supports-focus)": 1,
-      "react(exhaustive-effect-dependencies)": 1,
-      "react(hooks)": 4,
-      "react(refs)": 1,
-      "react(set-state-in-effect)": 1,
-      "typescript(no-non-null-assertion)": 1
     },
     "apps/web/usage-history.tsx": {
       "typescript(no-non-null-assertion)": 2,
@@ -801,112 +788,20 @@
     }
   },
   "styles": {
-    "cssMaxLines": 2047,
+    "cssMaxLines": 155,
     "duplicateDeclarationBlocks": {},
-    "duplicateSelectors": {
-      ".settings-actions > [role=\"status\"]": 2
-    },
-    "allowedPagePrefixedSelectors": [
-      ".analytics-actions",
-      ".analytics-attention",
-      ".analytics-attention-item",
-      ".analytics-attention-link",
-      ".analytics-attention-list",
-      ".analytics-brush-hint",
-      ".analytics-chart",
-      ".analytics-chart-empty",
-      ".analytics-chart-empty-row",
-      ".analytics-chart-frame",
-      ".analytics-chart-spark",
-      ".analytics-chart-spark-empty",
-      ".analytics-chart-toolbar",
-      ".analytics-chart-wrap",
-      ".analytics-chip-remove",
-      ".analytics-clear-filters",
-      ".analytics-coverage-note",
-      ".analytics-dashboard",
-      ".analytics-detail",
-      ".analytics-field-label",
-      ".analytics-filter-badge",
-      ".analytics-filter-bar",
-      ".analytics-filter-chip",
-      ".analytics-filter-chips",
-      ".analytics-filters",
-      ".analytics-grid",
-      ".analytics-header",
-      ".analytics-header-controls",
-      ".analytics-header-toggle",
-      ".analytics-help",
-      ".analytics-lifetimes",
-      ".analytics-metric-picker",
-      ".analytics-overflow",
-      ".analytics-overflow-actions",
-      ".analytics-overflow-menu",
-      ".analytics-overflow-trigger",
-      ".analytics-overview-kpis",
-      ".analytics-overview-kpis-5",
-      ".analytics-panel",
-      ".analytics-panel-head",
-      ".analytics-panel-meta",
-      ".analytics-panel-title",
-      ".analytics-range-field",
-      ".analytics-spark-grid",
-      ".analytics-spark-head",
-      ".analytics-spark-tile",
-      ".analytics-spark-title",
-      ".analytics-spark-value",
-      ".analytics-stat-card",
-      ".analytics-stat-card-link",
-      ".analytics-stat-detail",
-      ".analytics-stat-empty",
-      ".analytics-stat-label",
-      ".analytics-stat-link",
-      ".analytics-stat-tone-attention",
-      ".analytics-stat-tone-critical",
-      ".analytics-stat-tone-good",
-      ".analytics-stat-value",
-      ".analytics-status",
-      ".analytics-subsection",
-      ".analytics-subsection-head",
-      ".analytics-summary",
-      ".analytics-tab",
-      ".analytics-tab-kpis",
-      ".analytics-tab-panel",
-      ".analytics-tabs",
-      ".analytics-tool-button",
-      ".dashboard-overview",
-      ".dashboard-page-actions",
-      ".github-label-sets",
-      ".history-chart",
-      ".job-cell",
-      ".job-link",
-      ".pool-power-notice",
-      ".pool-power-status",
-      ".pool-power-switch",
-      ".pool-power-thumb",
-      ".pool-power-track",
-      ".runner-metric-value",
-      ".settings-actions",
-      ".settings-dialog",
-      ".settings-form"
-    ]
+    "duplicateSelectors": {},
+    "allowedPagePrefixedSelectors": []
   },
   "web": {
     "violations": {
       "apps/web/analytics-chart.tsx": {
         "hardcoded-color": 30,
         "hardcoded-font-size": 1,
-        "raw-paragraph": 1,
         "raw-text-child": 3
       },
       "apps/web/api-usage.tsx": {
         "missing-page-header": 1
-      },
-      "apps/web/dashboard-shell.tsx": {
-        "raw-control:dialog": 2,
-        "raw-control:select": 1,
-        "raw-paragraph": 2,
-        "raw-text-child": 5
       },
       "apps/web/fleet-capacity.tsx": {
         "raw-text-child": 2
@@ -915,23 +810,15 @@
         "bare-placeholder": 3
       },
       "apps/web/fleet-view.tsx": {
-        "raw-control:button": 1,
         "raw-paragraph": 2,
         "raw-text-child": 10
       },
       "apps/web/github-app.tsx": {
-        "missing-page-header": 1,
-        "raw-control:input": 8,
-        "raw-control:select": 1,
-        "raw-control:textarea": 1
+        "missing-page-header": 1
       },
       "apps/web/history.tsx": {
         "missing-page-header": 1,
-        "raw-control:input": 9,
-        "raw-control:select": 6,
-        "raw-control:table": 2,
-        "raw-paragraph": 25,
-        "raw-text-child": 16
+        "raw-text-child": 15
       },
       "apps/web/limits.tsx": {
         "missing-page-header": 1
@@ -943,19 +830,13 @@
         "raw-text-child": 2
       },
       "apps/web/pool-layout-fields.tsx": {
-        "raw-control:textarea": 1,
-        "raw-text-child": 10
+        "raw-text-child": 8
       },
       "apps/web/pool-overview.tsx": {
         "missing-page-header": 1
       },
       "apps/web/pool-settings.tsx": {
         "raw-text-child": 2
-      },
-      "apps/web/remote-builder-fields.tsx": {
-        "raw-control:input": 1,
-        "raw-control:select": 1,
-        "raw-control:textarea": 1
       },
       "apps/web/runner-detail.tsx": {
         "raw-text-child": 3
@@ -964,14 +845,10 @@
         "raw-text-child": 25
       },
       "apps/web/runner-resource-fields.tsx": {
-        "raw-control:input": 1,
         "raw-text-child": 13
       },
       "apps/web/styles.css": {
-        "hardcoded-font-size": 49
-      },
-      "apps/web/ui/overflow-menu.tsx": {
-        "inline-style": 2
+        "hardcoded-font-size": 3
       }
     },
     "semanticControlExceptions": []

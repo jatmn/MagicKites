@@ -16,6 +16,11 @@ export const streamLabels = {
 } as const;
 
 export const shellLabels = {
+  signIn: "Sign in",
+  theme: "Theme",
+  shortcuts: "Keyboard shortcuts",
+  actions: "Actions",
+  navigation: "Navigation",
   checkingSignIn: "Checking your sign-in…",
   runnerDetailsTitle: "Runner details",
   loadingRunners: "Loading runners…",
@@ -247,7 +252,7 @@ export const resourceFieldLabels = {
   cpuLimitCores: "CPU limit (cores)",
   tempDiskLabel: "Temporary disk",
   tempDiskTooltip:
-    "Each service has its own 10 GB temporary disk, wiped on shutdown, even though Bunny reports one figure per pod.",
+    "Each service has 10 GB of temporary disk cleared on shutdown, though Bunny reports one figure per replica.",
   limitsForOneRunner: "Limits for one runner",
   runnerNumber: "Runner number",
   runnerNumberHint: "Applies to the runner with this number in its name.",
@@ -281,7 +286,7 @@ export const remoteBuilderLabels = {
 export const packingPlanLabels = {
   heading: "Planned layout",
   headingTooltip:
-    "Bunny apps use replicated pods with one agent and 10 GB of temporary disk per runner container.",
+    "Each Bunny app replica can run multiple runners, each with one agent and 10 GB of temporary disk.",
   maxRunnersPerGroupLabel: "Max runners per group (optional)",
   maxRunnersPerGroupTooltip:
     "Leave blank to fit as many runners as possible in each group, or lower the limit for smaller scaling steps.",
@@ -289,7 +294,7 @@ export const packingPlanLabels = {
   appsLabel: "Bunny apps",
   scaleStepLabel: "Scale step",
   scaleStepTooltip:
-    "Scaling adds whole pods and removes only fully idle pods, starting the smaller remainder app first and stopping it last.",
+    "Scaling adds whole replicas and removes only fully idle ones, starting the smaller remainder app first and stopping it last.",
   totalUnitsLabel: "Total units",
   totalResourcesLabel: "Planned CPU & memory",
   cannotFitBadge: "Won't fit in one unit",

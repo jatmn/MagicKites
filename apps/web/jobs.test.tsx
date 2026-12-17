@@ -599,18 +599,27 @@ test("Analytics OverviewStatusHeader and Jobs DrilldownKpis render live queue de
   expect(overviewHtml).toContain('href="#/jobs"');
   expect(overviewHtml.toLowerCase()).not.toContain("ceiling");
 
-  const jobsTabHtml = renderToStaticMarkup(
-    <DrilldownKpis
-      tab="jobs"
-      summary={undefined}
-      reports={{}}
-      containers={undefined}
-      canSeeCost={false}
-      compare={false}
-      liveQueue={liveQueue}
-    />,
-  );
-  expect(jobsTabHtml).toContain("2 waiting · oldest 7 min");
+  if (!liveQueue) throw new Error("Missing pool queue summary");
+  const jobsTab = (
+    oldestWaitSeconds: number | null,
+    queueDepth = liveQueue.queueDepth,
+  ) =>
+    renderToStaticMarkup(
+      <DrilldownKpis
+        tab="jobs"
+        summary={undefined}
+        reports={{}}
+        containers={undefined}
+        canSeeCost={false}
+        compare={false}
+        liveQueue={{ ...liveQueue, queueDepth, oldestWaitSeconds }}
+      />,
+    );
+  const jobsTabHtml = jobsTab(420);
+  expect(jobsTabHtml).toContain("2 jobs · max 7m");
+  expect(jobsTab(463)).toContain("2 jobs · max 7m43s");
+  expect(jobsTab(4020, 1)).toContain("1 job · max 1h7m");
+  expect(jobsTab(null)).toContain("2 waiting now");
   expect(jobsTabHtml).toContain("Over threshold");
   expect(jobsTabHtml.toLowerCase()).not.toContain("ceiling");
 });
@@ -952,7 +961,7 @@ test("pool detail matches live Jobs, Fleet counts and filters, including paused 
       <PoolOverview pool={pool} jobs={jobs} period="7d" />,
     );
     expect(clipped).toContain("newest 60 scaling events");
-    expect(html).not.toContain("<p");
+    expect(html).not.toMatch(/<p\b/);
     const missing = renderToStaticMarkup(
       <PoolOverview
         pool={{ ...pool, runners: null, queueAgents: null, counts: null }}

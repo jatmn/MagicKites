@@ -1,3 +1,9 @@
+import { noticeClasses } from "./ui/alert.tsx";
+import {
+  fieldClasses,
+  formGridClasses,
+  advancedClasses,
+} from "./ui/form-section.tsx";
 import {
   useEffect,
   useId,
@@ -173,7 +179,7 @@ export function NumberField({
   const generatedId = useId();
   const controlId = id ?? generatedId;
   return (
-    <FormField className="field" label={label} htmlFor={controlId} help={hint}>
+    <FormField label={label} htmlFor={controlId} help={hint}>
       <Input
         id={controlId}
         type="number"
@@ -209,7 +215,7 @@ export function SaveStatus({
   const shown = feedback.section === section;
   return (
     <div
-      className="notice"
+      className={noticeClasses}
       role="status"
       tabIndex={-1}
       ref={shown ? target : undefined}
@@ -299,7 +305,6 @@ export function Schedule({
         onInput={(event) => recheck(event, rename)}
       >
         <FormField
-          className="field"
           label="Time zone"
           htmlFor="schedule-time-zone"
           help={poolSettingsLabels.timeZoneHint}
@@ -327,7 +332,7 @@ export function Schedule({
             </datalist>
           )}
         </FormField>
-        <fieldset className="weekdays">
+        <fieldset className="flex min-w-0 flex-wrap gap-x-3.5 gap-y-2 border-0 p-0 text-[length:var(--text-sm)] accent-[var(--accent)] [&_label]:inline-flex [&_label]:items-center [&_label]:gap-1 [&_legend]:mb-1 [&_legend]:text-[var(--muted)]">
           <legend>Working days</legend>
           {weekdayNames.map((name, index) => (
             <label key={name}>
@@ -343,8 +348,8 @@ export function Schedule({
             </label>
           ))}
         </fieldset>
-        <div className="form-grid">
-          <label className="field" htmlFor="schedule-start">
+        <div className={formGridClasses}>
+          <label className={fieldClasses} htmlFor="schedule-start">
             Opens
             <Input
               id="schedule-start"
@@ -357,7 +362,7 @@ export function Schedule({
               }
             />
           </label>
-          <label className="field" htmlFor="schedule-end">
+          <label className={fieldClasses} htmlFor="schedule-end">
             Closes
             <Input
               id="schedule-end"
@@ -381,7 +386,7 @@ export function Schedule({
           defaultValue={draft?.openingTarget ?? schedule?.openingTarget ?? 1}
         />
         {enabled && (
-          <div className="form-footer">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
             <ActionButton icon="save" variant="default" type="submit">
               Save schedule
             </ActionButton>
@@ -869,9 +874,8 @@ export function Scaling({
         }}
         onInput={(event) => recheck(event)}
       >
-        <div className="form-grid">
+        <div className={formGridClasses}>
           <FormField
-            className="field"
             label="Mode"
             htmlFor="scaling-mode"
             help={
@@ -937,9 +941,13 @@ export function Scaling({
           </Alert>
         )}
         {(hasMode || advancedDraft) && (
-          <details className="advanced-settings" ref={advancedFields}>
+          <details
+            data-slot="advanced-settings"
+            className={advancedClasses}
+            ref={advancedFields}
+          >
             <summary>Advanced scaling</summary>
-            <div className="form-grid">
+            <div className={formGridClasses}>
               {number("shutdownQuietMinutes", 0)}
               {number(
                 "runnerRefreshMinutes",
@@ -983,7 +991,7 @@ export function Scaling({
                 </ActionButton>
               </div>
             )}
-            <div className="form-footer">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
               <ActionButton
                 icon="save"
                 type="submit"
@@ -1086,7 +1094,6 @@ export function Scaling({
             }
           />
           <FormField
-            className="field"
             label={poolSettingsLabels.idleCostPerHour}
             htmlFor="scaling-idle-cost"
             help={poolSettingsLabels.excludesWaitAndStartup}
@@ -1584,7 +1591,7 @@ export function PoolSettings({
                   );
                 }}
               >
-                <div className="form-grid">
+                <div className={formGridClasses}>
                   <NumberField
                     label="Maximum runners right now"
                     hint={`The day-to-day limit cannot exceed Maximum runners (${edits.adminCeiling || (view.adminCeiling ?? "not set")}).`}

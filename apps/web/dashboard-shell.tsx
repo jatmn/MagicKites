@@ -1,3 +1,9 @@
+import { shellLabels } from "./dashboard-labels.ts";
+import { PageHeader } from "./ui/page-header.tsx";
+import { NativeDialog, NativeDialogHeader } from "./ui/dialog.tsx";
+import { NativeSelect } from "./ui/select.tsx";
+import { noticeClasses } from "./ui/alert.tsx";
+import { cn } from "./ui/cn.ts";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { useState } from "react";
@@ -30,9 +36,10 @@ function applyTheme(theme: Theme) {
 function ThemeControl({ initial }: { initial: Theme }) {
   const [theme, setTheme] = useState(initial);
   return (
-    <label className="theme-control">
-      Theme
-      <select
+    <label className="flex min-w-0 items-center justify-between gap-2.5 text-[length:var(--text-sm)] text-[var(--sidebar-muted)] max-sm:gap-0">
+      <span className="max-sm:sr-only">{shellLabels.theme}</span>
+      <NativeSelect
+        variant="sidebar"
         value={theme}
         onChange={(event) => {
           const next = event.target.value as Theme;
@@ -48,16 +55,22 @@ function ThemeControl({ initial }: { initial: Theme }) {
         <option value="system">System</option>
         <option value="light">Light</option>
         <option value="dark">Dark</option>
-      </select>
+      </NativeSelect>
     </label>
   );
 }
+
+const shortcutGroup =
+  "[&_h3]:mb-2 [&_h3]:text-[length:var(--text-sm)] [&_h3]:tracking-wide [&_h3]:text-[var(--muted)] [&_h3]:uppercase";
+
+const shortcutList =
+  "grid gap-1.5 text-[length:var(--text-sm)] [&>div]:flex [&>div]:items-center [&>div]:justify-between [&>div]:gap-4 [&>div]:border-b [&>div]:border-[var(--border)] [&>div]:py-1 [&>div:last-child]:border-0 [&_kbd]:inline-block [&_kbd]:rounded [&_kbd]:border [&_kbd]:border-[var(--field-border)] [&_kbd]:bg-[var(--surface)] [&_kbd]:px-1.5 [&_kbd]:py-0.5 [&_kbd]:font-mono [&_kbd]:text-[length:var(--text-xs)] [&_kbd]:font-semibold";
 
 export function DashboardShell({ theme }: { theme: Theme }) {
   return (
     <>
       <a
-        className="skip-link"
+        className="fixed top-0 left-4 z-50 -translate-y-[130%] bg-[var(--paper)] px-4 py-3 focus:translate-y-2"
         href="#main"
         onClick={(event) => {
           event.preventDefault();
@@ -66,9 +79,12 @@ export function DashboardShell({ theme }: { theme: Theme }) {
       >
         Skip to dashboard
       </a>
-      <header className="masthead">
-        <div className="masthead-content">
-          <a className="brand" href="#/fleet">
+      <header className="min-w-0 border-b border-[var(--border)] bg-[var(--sidebar)] text-[var(--sidebar-ink)] min-[68rem]:border-e min-[68rem]:border-b-0">
+        <div className="sticky top-0 flex flex-wrap items-center gap-2 overflow-y-auto px-4 py-3 min-[68rem]:h-dvh min-[68rem]:flex-col min-[68rem]:flex-nowrap min-[68rem]:items-stretch min-[68rem]:gap-7 min-[68rem]:py-5">
+          <a
+            className="flex min-w-0 items-center gap-1 text-[length:var(--text-base)] font-bold tracking-tight text-inherit no-underline sm:gap-2.5 sm:px-2 sm:text-[length:var(--text-lg)] max-sm:[&_svg]:w-6"
+            href="#/fleet"
+          >
             <svg
               width="32"
               height="36"
@@ -88,11 +104,22 @@ export function DashboardShell({ theme }: { theme: Theme }) {
             </svg>
             MagicKites
           </a>
-          <div id="dashboard-navigation" hidden />
-          <div className="header-controls">
-            <div id="identity" className="identity" hidden>
+          <div
+            id="dashboard-navigation"
+            className="order-1 basis-full min-[68rem]:order-none min-[68rem]:basis-auto"
+            hidden
+          />
+          <div className="ms-auto flex min-w-0 flex-wrap items-center gap-2.5 min-[68rem]:ms-0 min-[68rem]:mt-auto min-[68rem]:flex-col min-[68rem]:items-stretch min-[68rem]:border-t min-[68rem]:border-[var(--border)] min-[68rem]:px-2 min-[68rem]:pt-4">
+            <div
+              id="identity"
+              className="flex min-w-0 items-center justify-between gap-2 text-[length:var(--text-xs)] wrap-anywhere"
+              hidden
+            >
               <span id="account-name"></span>
-              <span className="role" id="account-role"></span>
+              <span
+                className="rounded bg-[var(--sidebar-surface)] px-2 py-0.5 text-[length:var(--text-xs)] whitespace-nowrap"
+                id="account-role"
+              ></span>
               <IconButton
                 id="sign-out"
                 icon="sign-out"
@@ -107,44 +134,56 @@ export function DashboardShell({ theme }: { theme: Theme }) {
         </div>
       </header>
 
-      <main id="main" tabIndex={-1}>
-        <div className="page-heading">
-          <h1 id="dashboard-page-heading" tabIndex={-1}>
-            Fleet
-          </h1>
-          <div className="refresh-controls">
-            <div id="fleet-update" hidden />
-            <IconButton
-              id="shortcuts-trigger"
-              icon="keyboard"
-              label="Keyboard shortcuts"
-              tooltip="Keyboard shortcuts (?)"
-              tone="ghost"
-              size="toolbar"
-              hasPopup="dialog"
-              hidden
-            />
-            <IconButton
-              id="refresh"
-              icon="refresh"
-              label="Refresh"
-              tooltip="Refresh (r)"
-              size="toolbar"
-              hidden
-            />
-          </div>
+      <main
+        id="main"
+        className="mx-auto w-full max-w-[96rem] min-w-0 px-[clamp(0.9rem,2.6vw,3rem)] pt-[1.65rem] pb-12 max-[28rem]:pt-[1.6rem]"
+        tabIndex={-1}
+      >
+        <PageHeader
+          className="mb-3 sm:mb-5"
+          headingId="dashboard-page-heading"
+          title="Fleet"
+          actions={
+            <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+              <div id="fleet-update" hidden />
+              <IconButton
+                id="shortcuts-trigger"
+                icon="keyboard"
+                label="Keyboard shortcuts"
+                tooltip="Keyboard shortcuts (?)"
+                size="toolbar"
+                hasPopup="dialog"
+                hidden
+              />
+              <IconButton
+                id="refresh"
+                icon="refresh"
+                label="Refresh"
+                tooltip="Refresh (r)"
+                size="toolbar"
+                hidden
+              />
+            </div>
+          }
+        />
+        <div
+          id="notice"
+          className={cn(noticeClasses, "mb-[var(--gap)]")}
+          data-tone="loading"
+          role="status"
+        >
+          {shellLabels.checkingSignIn}
         </div>
-        <p id="notice" className="notice" data-tone="loading" role="status">
-          Checking your sign-in…
-        </p>
         <section
           id="sign-in"
-          className="sign-in panel"
+          className="w-full max-w-[33rem] rounded-[var(--radius)] bg-[var(--paper)] p-5"
           aria-labelledby="sign-in-heading"
           hidden
         >
-          <h2 id="sign-in-heading">Sign in to view your fleet</h2>
-          <p>Use a GitHub account with access to this installation.</p>
+          <h2 className="mb-3" id="sign-in-heading">
+            {shellLabels.signIn}
+          </h2>
+
           <ActionButton
             icon="sign-in"
             variant="default"
@@ -163,18 +202,18 @@ export function DashboardShell({ theme }: { theme: Theme }) {
         </div>
       </main>
 
-      <dialog
+      <NativeDialog
         id="fleet-maintenance-dialog"
-        className="settings-dialog"
-      ></dialog>
+        className="max-w-[44rem]"
+      ></NativeDialog>
 
-      <dialog
+      <NativeDialog
         id="shortcuts-dialog"
-        className="shortcuts-dialog"
+        className="max-w-[32rem]"
         aria-labelledby="shortcuts-heading"
       >
-        <div className="dialog-head">
-          <h2 id="shortcuts-heading">Keyboard shortcuts</h2>
+        <NativeDialogHeader>
+          <h2 id="shortcuts-heading">{shellLabels.shortcuts}</h2>
           <form method="dialog">
             <IconButton
               type="submit"
@@ -182,14 +221,13 @@ export function DashboardShell({ theme }: { theme: Theme }) {
               label="Close"
               tooltip="Close"
               size="card"
-              autoFocus
             />
           </form>
-        </div>
-        <div className="shortcuts-body">
-          <section className="shortcuts-group">
-            <h3>Actions</h3>
-            <dl className="shortcuts-list">
+        </NativeDialogHeader>
+        <div className="grid gap-4 p-[var(--panel-space)]">
+          <section className={shortcutGroup}>
+            <h3>{shellLabels.actions}</h3>
+            <dl className={shortcutList}>
               <div>
                 <dt>
                   <kbd>/</kbd>
@@ -210,9 +248,9 @@ export function DashboardShell({ theme }: { theme: Theme }) {
               </div>
             </dl>
           </section>
-          <section className="shortcuts-group">
-            <h3>Navigation</h3>
-            <dl className="shortcuts-list">
+          <section className={shortcutGroup}>
+            <h3>{shellLabels.navigation}</h3>
+            <dl className={shortcutList}>
               {navigationShortcuts.map(({ key, label }) => (
                 <div key={key}>
                   <dt>
@@ -224,7 +262,7 @@ export function DashboardShell({ theme }: { theme: Theme }) {
             </dl>
           </section>
         </div>
-      </dialog>
+      </NativeDialog>
       <Toaster />
     </>
   );

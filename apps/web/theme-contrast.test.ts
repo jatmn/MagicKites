@@ -1,3 +1,8 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { DashboardShell } from "./dashboard-shell.tsx";
+import { PoolPowerSwitch } from "./fleet-view.tsx";
+import { IconButton } from "./ui/icon-button.tsx";
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -8,10 +13,6 @@ interface ThemeTokenPair {
 }
 
 const stylesCss = readFileSync(resolve(import.meta.dir, "styles.css"), "utf8");
-const navCss = readFileSync(
-  resolve(import.meta.dir, "dashboard-navigation.css"),
-  "utf8",
-);
 const shellTsx = readFileSync(
   resolve(import.meta.dir, "dashboard-shell.tsx"),
   "utf8",
@@ -672,12 +673,37 @@ test("statuses and actions use distinct hue families in both light and dark them
   }
 });
 
-test.each([".icon-button", "#shortcuts-trigger", ".pool-power-switch"])(
-  "%s keeps a visible control boundary",
-  (selector) => {
-    const rule = stylesCss.split(selector + " {")[1]?.split("}")[0] ?? "";
+test("focus reset is restricted to programmatic dashboard landmarks", () => {
+  expect(stylesCss).not.toMatch(/^\s*\[tabindex="-1"\]:focus\s*\{/m);
+  expect(stylesCss).toMatch(
+    /:focus-visible\s*\{\s*outline: 3px solid var\(--focus\)/,
+  );
+});
+
+test("Icon, shortcuts, and pool power buttons keep visible control boundaries", () => {
+  const shell = renderToStaticMarkup(
+    createElement(DashboardShell, { theme: "system" }),
+  );
+  const controls = [
+    renderToStaticMarkup(
+      createElement(IconButton, { icon: "refresh", label: "Refresh" }),
+    ),
+    shell.match(/<button[^>]*id="shortcuts-trigger"[^>]*>/)?.[0] ?? "",
+    renderToStaticMarkup(
+      createElement(PoolPowerSwitch, {
+        pool: {
+          id: "one",
+          name: "One",
+          revision: 1,
+          power: { off: false, remaining: 0 },
+        },
+      }),
+    ),
+  ];
+  for (const html of controls) {
+    expect(html).toContain(" border ");
     const border = requireToken(
-      /border:\s*[^;]*var\((--[\w-]+)\)/.exec(rule)?.[1] ?? "",
+      / border-\[var\((--[\w-]+)\)\]/.exec(html)?.[1] ?? "",
     );
     for (const mode of ["light", "dark"] as const) {
       for (const surface of ["--page", "--paper", "--surface"]) {
@@ -686,8 +712,8 @@ test.each([".icon-button", "#shortcuts-trigger", ".pool-power-switch"])(
         ).toBeGreaterThanOrEqual(3);
       }
     }
-  },
-);
+  }
+});
 
 test("sidebar, theme picker, pills, and layout rules use theme tokens instead of hard-coded colors", () => {
   const stripCommentsAndCustomProps = (css: string) =>
@@ -695,10 +721,7 @@ test("sidebar, theme picker, pills, and layout rules use theme tokens instead of
       .replace(/\/\*[\s\S]*?\*\//g, "")
       .replace(/--[a-z0-9-]+\s*:[^;]+;/gi, "");
 
-  for (const [file, css] of [
-    ["styles.css", stylesCss],
-    ["dashboard-navigation.css", navCss],
-  ] as const) {
+  for (const [file, css] of [["styles.css", stylesCss]] as const) {
     const stripped = stripCommentsAndCustomProps(css);
     expect({
       file,
@@ -715,9 +738,13 @@ test("sidebar, theme picker, pills, and layout rules use theme tokens instead of
   }
 
   // The theme select must not lock itself to dark color-scheme in light mode.
-  const themeSelectRule =
-    /\.theme-control\s+select\s*\{[^}]*\}/.exec(stylesCss)?.[0] ?? "";
-  expect(themeSelectRule).not.toContain("color-scheme: dark");
+  const themeSelect =
+    renderToStaticMarkup(
+      createElement(DashboardShell, { theme: "system" }),
+    ).match(/<select[^>]*>/)?.[0] ?? "";
+  expect(themeSelect).toContain("bg-[var(--sidebar-control-bg)]");
+  expect(themeSelect).toContain("border-[var(--sidebar-control-border)]");
+  expect(themeSelect).not.toMatch(/scheme-dark|color-scheme:\s*dark/);
 
   // Text and tint distinguish statuses without bright outlines.
   for (const name of ["accent", "info", "warn", "error"]) {

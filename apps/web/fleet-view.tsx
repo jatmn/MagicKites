@@ -1,3 +1,6 @@
+import { LabeledSwitch } from "./ui/switch.tsx";
+import { noticeClasses } from "./ui/alert.tsx";
+import { cn } from "./ui/cn.ts";
 import {
   Component,
   createRef,
@@ -215,13 +218,13 @@ export function Badge({
   title,
 }: {
   label: string;
-  tone?: string | undefined;
+  tone?: LifecycleTone | undefined;
   title?: string | undefined;
 }) {
   return (
-    <span className={tone ? `badge ${tone}` : "badge"} title={title}>
+    <StatusBadge tone={tone || "inactive"} title={title}>
       {label}
-    </span>
+    </StatusBadge>
   );
 }
 
@@ -276,7 +279,7 @@ export function MetricTrack({
   const fraction = metricFraction(value, limit);
   return fraction === null ? null : (
     <meter
-      className="metric-track"
+      className="block h-1.5 w-full min-w-12 appearance-none rounded-full border-0 bg-[var(--meter-track)] text-[var(--accent)] data-[metric=jobs]:text-[var(--info)] data-[metric=ram]:text-[var(--metric-ram)] [&::-moz-meter-bar]:rounded-full [&::-moz-meter-bar]:bg-current [&::-webkit-meter-bar]:h-full [&::-webkit-meter-bar]:rounded-full [&::-webkit-meter-bar]:border-0 [&::-webkit-meter-bar]:bg-[var(--meter-track)] [&::-webkit-meter-bar]:shadow-none [&::-webkit-meter-optimum-value]:rounded-full [&::-webkit-meter-optimum-value]:bg-current"
       data-metric={metric}
       min={0}
       max={1}
@@ -467,7 +470,10 @@ export function FleetTotals({
 function LiveElapsed({ since, prefix }: { since: number; prefix?: string }) {
   const now = useSecondClock();
   return (
-    <span className="elapsed-time" title={new Date(since).toLocaleString()}>
+    <span
+      className="text-[length:var(--text-xs)] whitespace-nowrap text-[var(--muted)] tabular-nums"
+      title={new Date(since).toLocaleString()}
+    >
       {prefix
         ? `${prefix} ${formatDuration(now - since)}`
         : formatDuration(now - since)}
@@ -485,7 +491,7 @@ export function JobLink({
   const href = safeExternalJobUrl(job.webUrl, source);
   return href ? (
     <a
-      className="job-link"
+      className="inline-flex items-center gap-1"
       href={href}
       target="_blank"
       rel="noopener noreferrer"
@@ -542,7 +548,7 @@ function JobContent({
 }) {
   if (agent?.job) {
     return (
-      <span className="job-cell">
+      <span className="inline-flex flex-wrap items-baseline gap-x-2 gap-y-1">
         <span>
           {lifecycle?.stale && "Last known: "}
           {agent.job.label || "Job label unavailable"}
@@ -572,9 +578,9 @@ function QueueAgents({
   heading?: string;
 }) {
   return (
-    <section className="queue-agents">
+    <section className="my-3 text-[length:var(--text-sm)] [&_[data-slot=status-badge]]:ms-1.5 [&_small]:block">
       <h4>{heading}</h4>
-      <ul>
+      <ul className="my-1.5 list-none p-0">
         {agents.map((agent) => {
           const label =
             agent.supervisor && agent.paused
@@ -596,18 +602,21 @@ function QueueAgents({
               ? "active"
               : "good";
           return (
-            <li key={agent.id}>
+            <li
+              key={agent.id}
+              className="border-t border-[var(--border)] py-1.5 wrap-anywhere"
+            >
               <strong>{agent.name}</strong>
               <Badge label={label} tone={tone} />
               {!agent.managed && <Badge label={fleetLabels.unmanagedBadge} />}
-              <small className="muted">
+              <small className="text-[var(--muted)]">
                 {agent.region ? (
                   `Region ${agent.region}`
                 ) : (
                   <MissingDash reason="Region wasn't reported by Buildkite" />
                 )}
               </small>
-              <small className="muted">
+              <small className="text-[var(--muted)]">
                 {agent.managed
                   ? "Matches a pool, but Bunny didn't report a matching runner."
                   : fleetLabels.unmanagedMetricsUnavailable}
@@ -672,7 +681,7 @@ export function poolPowerBlocked(
   if (gates?.writesEnabled === false)
     return "Runners will shut down once changes to Bunny are turned on.";
   if (gates?.missingRetirementChecks.length)
-    return "The safety checks before removing runners need to pass before this pool can shut down.";
+    return "Runner removal safety checks must pass before this pool shuts down.";
   return null;
 }
 
@@ -701,13 +710,14 @@ export function PoolPowerSwitch<TPool extends PoolPowerTarget = PoolWithPower>({
     ? `Pool ${pool.name} power (${detail})`
     : `Pool ${pool.name} power`;
   return (
-    <button
+    <LabeledSwitch
       type="button"
       role="switch"
+      checked={!off}
       aria-checked={!off}
       aria-label={ariaLabel}
       aria-busy={pending || undefined}
-      className="pool-power-switch"
+
       data-state={state}
       data-pending={pending ? "true" : undefined}
       data-readonly={!canToggle ? "true" : undefined}
@@ -719,11 +729,8 @@ export function PoolPowerSwitch<TPool extends PoolPowerTarget = PoolWithPower>({
           : undefined
       }
     >
-      <span className="pool-power-track" aria-hidden="true">
-        <span className="pool-power-thumb" />
-      </span>
-      <span className="pool-power-label">{label}</span>
-    </button>
+      {label}
+    </LabeledSwitch>
   );
 }
 
@@ -742,11 +749,14 @@ export function PoolPowerFeedback<
   return (
     <>
       {blocked && (
-        <p className="notice pool-power-notice" data-tone="warning">
+        <p className={cn(noticeClasses, "basis-full")} data-tone="warning">
           {blocked}
         </p>
       )}
-      <p className="muted pool-power-status" role="status">
+      <p
+        className="basis-full text-[length:var(--text-sm)] text-[var(--muted)] empty:sr-only"
+        role="status"
+      >
         {message}
       </p>
     </>

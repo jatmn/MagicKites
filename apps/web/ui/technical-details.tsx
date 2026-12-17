@@ -61,7 +61,7 @@ export function TechnicalDetails({
         data-slot="technical-details-trigger"
         className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--radius)] px-3 py-2 text-left text-[length:var(--text-xs)] font-semibold text-[var(--muted)] transition-colors hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus)]"
       >
-        <span>{label}</span>
+        <span className="wrap-anywhere">{label}</span>
         <Icon name={isOpen ? "chevron-up" : "chevron-down"} size={14} />
       </CollapsiblePrimitive.Trigger>
       <CollapsiblePrimitive.Content

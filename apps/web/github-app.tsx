@@ -1,7 +1,8 @@
-import { FieldHelp } from "./ui/form-section.tsx";
+import { Textarea } from "./ui/input.tsx";
+import { fieldClasses, FieldHelp } from "./ui/form-section.tsx";
 import type { DataTableColumn } from "./ui/table.tsx";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useState, type FocusEvent } from "react";
 import { fetchJson, fetchResponse, queries } from "./queries.ts";
 import { send, type EditorSession } from "./settings.ts";
 import {
@@ -13,9 +14,12 @@ import {
   EmptyState,
   Label,
   TechnicalDetails,
+  FormSection,
+  Input,
+  NativeSelect,
+  StatusBadge,
 } from "./ui/index.ts";
 import { Button } from "./ui/button.tsx";
-import { FormSection, Input, NativeSelect, StatusBadge } from "./ui/index.ts";
 
 const path = "/v1/settings/github-app";
 interface Directory {
@@ -38,6 +42,9 @@ interface Directory {
   }[];
 }
 
+const choiceClasses =
+  "m-0 grid min-w-0 gap-1.5 border-0 p-0 text-[length:var(--text-sm)] accent-[var(--accent)] [&>legend]:mb-1 [&>legend]:p-0 [&>legend]:text-[var(--muted)] [&>label:not([class])]:flex [&>label:not([class])]:items-baseline [&>label:not([class])]:gap-2";
+
 function PolicyOptions({ inherit }: { inherit: string }) {
   return (
     <>
@@ -55,6 +62,12 @@ type RepositoryToggle = (
   enabled: boolean,
   forkPolicyOverride?: string | null,
 ) => void;
+function revealRepositoryControl(event: FocusEvent<HTMLElement>) {
+  if (event.currentTarget.matches(":focus-visible")) {
+    event.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+}
+
 function repositoryColumns(
   toggle: RepositoryToggle,
   busy: boolean,
@@ -77,6 +90,7 @@ function repositoryColumns(
       cell: (row) => (
         <Checkbox
           aria-label={"Enable " + row.fullName}
+          onFocus={revealRepositoryControl}
           checked={!!row.enabled}
           disabled={busy || suspended}
           onCheckedChange={(checked) => toggle(row.id, checked === true)}
@@ -92,6 +106,7 @@ function repositoryColumns(
         ) : (
           <NativeSelect
             aria-label={"Fork policy for " + row.fullName}
+            onFocus={revealRepositoryControl}
             value={row.forkPolicyOverride ?? ""}
             disabled={busy}
             onChange={(event) =>
@@ -218,13 +233,11 @@ function RoutingFields({
   return (
     <>
       <FormField
-        className="field"
         label="Label sets"
         htmlFor={`${prefix}-sets`}
         help="Enter comma-separated workflow labels, one set per line, matching exactly except for case, order, priority and per-job FIFO labels."
       >
-        <textarea
-          className="github-label-sets"
+        <Textarea
           required
           id={`${prefix}-sets`}
           aria-describedby={`${prefix}-sets-help`}
@@ -234,27 +247,25 @@ function RoutingFields({
         />
       </FormField>
       <FormField
-        className="field"
         label="Fork policy"
         htmlFor={`${prefix}-forkPolicy`}
         help="Repository overrides take precedence, and jobs from forks or non-contributors may require approval in Jobs."
       >
-        <select
+        <NativeSelect
           id={`${prefix}-forkPolicy`}
           aria-describedby={`${prefix}-forkPolicy-help`}
           name="forkPolicy"
           defaultValue={route.forkPolicy ?? ""}
         >
           <PolicyOptions inherit="Repository defaults" />
-        </select>
+        </NativeSelect>
       </FormField>
       <FormField
-        className="field"
         label="Pool order"
         htmlFor={`${prefix}-position`}
         help="For equally specific sets, lower numbers come first, with ties sorted by pool ID."
       >
-        <input
+        <Input
           id={`${prefix}-position`}
           aria-describedby={`${prefix}-position-help`}
           name="position"
@@ -265,12 +276,12 @@ function RoutingFields({
           defaultValue={route.position}
         />
       </FormField>
-      <div className="field-check">
+      <div className="flex min-h-9 items-center gap-2 self-end text-[length:var(--text-sm)] accent-[var(--accent)]">
         <label>
-          <input
+          <Checkbox
             aria-describedby={`${prefix}-fifo-help`}
             name="strictFifo"
-            type="checkbox"
+
             defaultChecked={route.strictFifo}
           />{" "}
           Strict FIFO
@@ -281,13 +292,13 @@ function RoutingFields({
           text="Best-effort pools hold jobs with a magickites-job-* label, while strict pools require a unique one on every job."
         />
       </div>
-      <fieldset className="choice">
+      <fieldset className={choiceClasses}>
         <legend>Queue priority</legend>
         <label>
-          <input
+          <Checkbox
             name="priorityEnabled"
             aria-describedby={`${prefix}-priority-help`}
-            type="checkbox"
+
             defaultChecked={route.priorityEnabled}
           />{" "}
           Enable priority
@@ -298,16 +309,17 @@ function RoutingFields({
           text="Enable magickites-priority-high, magickites-priority-low and manual reordering in Jobs, or leave off for first in, first out."
         />
         <label>
-          <input
+          <Checkbox
             name="honorBuildkitePriority"
-            type="checkbox"
+
             defaultChecked={route.honorBuildkitePriority}
           />{" "}
           Honor Buildkite job priority
         </label>
-        <label className="field">
+        <label className={fieldClasses} htmlFor={`${prefix}-age`}>
           Raise priority one level after (minutes)
-          <input
+          <Input
+            id={`${prefix}-age`}
             name="age"
             type="number"
             min="1"
@@ -317,32 +329,31 @@ function RoutingFields({
           />
         </label>
       </fieldset>
-      <fieldset className="choice">
+      <fieldset className={choiceClasses}>
         <legend>Allowed repositories</legend>
         <Alert tone="attention">
-          Queued pull_request jobs can block matching runners in the same
-          repository. Use separate labels or cancel held workflows in GitHub.
+          Queued pull_request jobs can block matching runners in this
+          repository, so use separate labels or cancel held workflows in GitHub.
         </Alert>
-        <label>
-          <input
-            type="checkbox"
+        <label htmlFor={`${prefix}-all`}>
+          <Checkbox
+            id={`${prefix}-all`}
             name="allRepositories"
             checked={all}
-            onChange={(event) => setAll(event.target.checked)}
+            onCheckedChange={(checked) => setAll(checked === true)}
           />
           All enabled repositories, including future ones
         </label>
         {!all &&
           [...names].map(([id, name]) => (
             <label key={id}>
-              <input
-                type="checkbox"
+              <Checkbox
                 name="allowedRepository"
                 value={id}
                 checked={selection.includes(id)}
-                onChange={(event) =>
+                onCheckedChange={(checked) =>
                   setSelection(
-                    event.target.checked
+                    checked === true
                       ? [...selection, id]
                       : selection.filter((value) => value !== id),
                   )
@@ -377,7 +388,7 @@ export function RouteEditor({
 }) {
   return (
     <form
-      className="settings-form"
+      className="mt-2.5 grid min-w-0 gap-3 [&>button]:justify-self-start"
       onSubmit={(event) => {
         event.preventDefault();
         const fields = routeValues(new FormData(event.currentTarget));
@@ -410,7 +421,7 @@ export function NewPoolRoute() {
   if (!directory.data) return <Alert>Loading GitHub routing…</Alert>;
   return (
     <>
-      <input
+      <Input
         type="hidden"
         name="githubRevision"
         value={directory.data.revision}

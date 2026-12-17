@@ -103,7 +103,10 @@ function fakeDialog(
     querySelector(selector: string) {
       if (selector.includes("data-dirty"))
         return dirtySelectorMatch ? {} : null;
-      return busySelectorMatch ? {} : null;
+      return busySelectorMatch &&
+        selector.includes('[data-slot="native-dialog-header"] button:disabled')
+        ? {}
+        : null;
     },
     getBoundingClientRect() {
       return options.rect ?? dialogRect;
@@ -190,6 +193,7 @@ test("DialogHeading renders Close or Cancel with dismiss marker, disabled state,
   );
   const closeHtml = renderToStaticMarkup(closeTree);
   expect(closeHtml).toContain('<h2 id="settings-heading">Pool settings</h2>');
+  expect(closeHtml).toContain('data-slot="native-dialog-header"');
   expect(closeHtml).toContain('data-dialog-dismiss=""');
   expect(closeHtml).toContain('aria-label="Close"');
   expect(closeHtml).toContain('title="Close"');
@@ -695,7 +699,7 @@ test("PoolTokenWarnings renders structured badges, preserves verbatim warnings, 
     />,
   );
   expect(critical).toContain("Action required");
-  expect(critical).toContain("badge critical");
+  expect(critical).toContain('data-slot="status-badge" data-tone="critical"');
   expect(critical).toContain("Token permissions");
   expect(critical).toContain("Allowed IP addresses");
   expect(critical).toContain(

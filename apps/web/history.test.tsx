@@ -243,13 +243,11 @@ test("DrilldownKpis empty state renders zeros, em dashes with tooltip reasons, a
   for (const html of [jobsHtml, runnersHtml, resourcesHtml, costHtml]) {
     expect(html).not.toContain("Unknown");
     expect(html).not.toContain("<dl");
-    expect(html).toContain('class="analytics-stat-card"');
+    expect(html).toContain('data-slot="stat-card"');
   }
 
   expect(jobsHtml).toContain(">0</span>");
-  expect(
-    jobsHtml.match(/class="analytics-stat-empty"[^>]*>—<\/span>/g),
-  ).toHaveLength(3);
+  expect(jobsHtml.match(/data-empty="true"[^>]*>—<\/span>/g)).toHaveLength(3);
   expect(jobsHtml).toContain(
     'title="No non-canceled completed jobs in this range."',
   );
@@ -295,8 +293,8 @@ test("DrilldownKpis incomplete cost shows em dash with tooltip when unpriced and
     'title="Cost isn&#x27;t available yet: missing usage measurements or Bunny prices."',
   );
   expect(costHtml).toContain(">$1.50</span>");
-  expect(costHtml).toContain(
-    '<span class="badge attention" title="Some usage in this period didn&#x27;t have a price set or measurements yet.">some usage not priced</span>',
+  expect(costHtml).toMatch(
+    /<span data-slot="status-badge" data-tone="attention"[^>]*title="Some usage in this period didn&#x27;t have a price set or measurements yet\.">(?:<span[^>]*><\/span>)?some usage not priced<\/span>/,
   );
 });
 
@@ -466,22 +464,38 @@ test("OverviewStatusHeader renders 6 cards with starting/shutting-down runner br
   expect(html).not.toContain("<dl");
   expect(html).not.toContain("<dt");
   // Exactly 6 cards when cost is visible (no orphan 7th card on row 2).
-  expect(html.match(/<article class="analytics-stat-card/g)).toHaveLength(6);
+  expect(html.match(/<div data-slot="stat-card"/g)).toHaveLength(6);
   expect(html).toContain("Fleet health");
   expect(html).toContain("Healthy");
   expect(html).toContain("Runners");
-  // Secondary line includes busy, idle, starting, and shutting down counts.
-  expect(html).toContain("2 busy · 1 idle · 1 starting · 1 shutting down");
+  // Keep the secondary line short and put nonzero transitions in the help tip.
+  expect(html).toContain("2 busy · 1 idle");
+  expect(html).toContain("1 starting and 1 shutting down");
   expect(html).toContain("Jobs waiting");
   expect(html).toContain(">2</span>");
   expect(html).toContain("Wait 3 s / 12 s");
   expect(html).toContain("Jobs");
-  expect(html).toContain(
-    '<a class="analytics-stat-link" href="#/activity">Alerts</a>',
-  );
-  expect(html).toContain(">Cost</span>");
+  expect(html).toMatch(/<a href="#\/activity"[^>]*>Alerts<\/a>/);
+  for (const view of [
+    html,
+    ...(["cost", "regions"] as const).map((tab) =>
+      renderToStaticMarkup(
+        <DrilldownKpis
+          tab={tab}
+          summary={emptySummary}
+          reports={{}}
+          containers={undefined}
+          canSeeCost
+          compare={false}
+        />,
+      ),
+    ),
+  ]) {
+    expect(view).toContain(">Cost this month</span>");
+    expect(view).toContain("so far this UTC month");
+  }
   expect(html).toContain(">$22.10</span>");
-  expect(html).toContain("Today $2.40 · month to date");
+  expect(html).toContain("Today $2.40");
 
   // When fleet is absent, Jobs waiting renders em dash with tooltip (never puts typical/slowest wait as primary value).
   const noFleetHtml = renderToStaticMarkup(
@@ -496,11 +510,9 @@ test("OverviewStatusHeader renders 6 cards with starting/shutting-down runner br
       compare={false}
     />,
   );
-  expect(noFleetHtml).toContain("analytics-overview-kpis-5");
-  expect(
-    noFleetHtml.match(/<article class="analytics-stat-card/g),
-  ).toHaveLength(5);
-  expect(noFleetHtml).not.toContain(">Cost</span>");
+  expect(noFleetHtml).toContain("min-[1280px]:grid-cols-5");
+  expect(noFleetHtml.match(/<div data-slot="stat-card"/g)).toHaveLength(5);
+  expect(noFleetHtml).not.toContain(">Cost this month</span>");
   expect(noFleetHtml).not.toContain("Unknown");
   expect(noFleetHtml).toContain('title="Waiting for live fleet status."');
   expect(noFleetHtml).toContain(
@@ -535,7 +547,9 @@ test("OverviewNeedsAttention reports unavailable status instead of healthy when 
     <OverviewNeedsAttention fleet={null} summary={emptySummary} />,
   );
   expect(noFleetHtml).not.toContain("All pools and alerts look healthy.");
-  expect(noFleetHtml).toContain("Live pool status is unavailable.");
+  expect(noFleetHtml).toContain(
+    "Waiting for fleet status. Refresh if delayed.",
+  );
 
   const healthyFleetNoAlerts: FleetResponse = {
     ...activeFleet,
@@ -744,8 +758,8 @@ test("empty AnalyticsChart collapses to a one-line row and AnalyticsPanel uses p
       stacked={false}
     />,
   );
-  expect(emptyHtml).toBe(
-    '<p class="analytics-chart-empty-row" role="status">No measurements for this range</p>',
+  expect(emptyHtml).toMatch(
+    /^<div data-slot="empty-state"[^>]*role="status"[^>]*><div[^>]*><span>No measurements for this range<\/span><\/div><\/div>$/,
   );
   expect(emptyHtml).not.toContain("Brush");
   expect(emptyHtml).not.toContain("Reset");
@@ -764,9 +778,7 @@ test("empty AnalyticsChart collapses to a one-line row and AnalyticsPanel uses p
   expect(panelHtml).toContain("<h3>Runner disk (temporary)</h3>");
   expect(panelHtml).toContain("Each point = 5 min");
   expect(panelHtml).toContain("Reported by the runner");
-  expect(panelHtml).toContain(
-    '<p class="analytics-chart-empty-row" role="status">No measurements for this range</p>',
-  );
+  expect(panelHtml).toContain("<span>No measurements for this range</span>");
 });
 
 test("chart options auto-fit with 5% leading pad, honor Full range, place legend above plot, remove slider, render 1-2 point series as scatter markers and 3+ as lines, and support spark variant", () => {

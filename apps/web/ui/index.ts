@@ -48,6 +48,8 @@ export {
   DialogPortal,
   DialogTitle,
   DialogTrigger,
+  NativeDialog,
+  NativeDialogHeader,
 } from "./dialog.tsx";
 export {
   DropdownMenu,
@@ -79,7 +81,6 @@ export {
 } from "./icon-button.tsx";
 export { InfoTip, MissingDash } from "./info-tip.tsx";
 export { Input, Label, Textarea } from "./input.tsx";
-export { OverflowMenu, type OverflowMenuItem } from "./overflow-menu.tsx";
 export {
   PageHeader,
   PageShell,
@@ -128,7 +129,7 @@ export {
   type StatCardProps,
   type StatCardTone,
 } from "./stat-card.tsx";
-export { Switch } from "./switch.tsx";
+export { Switch, LabeledSwitch } from "./switch.tsx";
 export {
   DataTable,
   Table,

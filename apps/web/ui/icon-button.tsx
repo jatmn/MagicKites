@@ -11,6 +11,22 @@ const iconPixelSize: Record<IconButtonSize, number> = {
   toolbar: 17,
 };
 
+const iconDimensions: Record<IconButtonSize, string> = {
+  row: "icon-button-row size-[1.875rem] rounded-md",
+  card: "icon-button-card size-8 rounded-md",
+  toolbar: "icon-button-toolbar size-9 rounded-lg",
+};
+const iconTones: Record<IconButtonTone, string> = {
+  default:
+    "border-[var(--field-border)] bg-[var(--surface)] text-[var(--ink)] enabled:hover:border-[var(--action)] enabled:hover:text-[var(--action)] aria-pressed:border-[var(--action)] aria-pressed:bg-[var(--accent-soft)] aria-pressed:text-[var(--accent)] aria-expanded:border-[var(--action)] aria-expanded:bg-[var(--accent-soft)] aria-expanded:text-[var(--accent)]",
+  primary:
+    "icon-button-primary border-[var(--action)] bg-[var(--action)] text-[var(--action-ink)] hover:border-[var(--action-hover)] hover:bg-[var(--action-hover)]",
+  danger:
+    "icon-button-danger border-[var(--danger)] bg-[var(--error-soft)] text-[var(--error)] hover:border-[var(--danger-hover)] hover:bg-[var(--danger)] hover:text-[var(--danger-ink)]",
+  ghost:
+    "icon-button-ghost border-transparent bg-transparent text-[var(--muted)] hover:bg-[var(--surface)] hover:border-[var(--field-border)] hover:text-[var(--ink)]",
+};
+
 export interface IconButtonProps {
   icon: IconName;
   /** Accessible name announced by screen readers (`aria-label`). */
@@ -72,16 +88,10 @@ export function IconButton({
 }: IconButtonProps) {
   const titleText = tooltip ?? label;
   const classes = [
-    "icon-button",
-    `icon-button-${size}`,
-    tone === "danger"
-      ? "icon-button-danger"
-      : tone === "primary"
-        ? "icon-button-primary"
-        : tone === "ghost"
-          ? "icon-button-ghost"
-          : "",
-    className ?? "",
+    "icon-button relative inline-flex shrink-0 items-center justify-center border p-0 cursor-pointer no-underline focus-visible:outline-3 focus-visible:outline-[var(--focus)] focus-visible:outline-offset-2 disabled:opacity-45 disabled:cursor-not-allowed aria-disabled:opacity-65",
+    iconDimensions[size],
+    iconTones[tone],
+    className,
   ]
     .filter(Boolean)
     .join(" ");
@@ -108,7 +118,10 @@ export function IconButton({
       >
         {svg}
         {badge !== undefined && badge !== null && (
-          <span className="icon-button-badge" aria-hidden="true">
+          <span
+            className="absolute -top-1.5 -right-1.5 h-4.5 min-w-4.5 rounded-full bg-[var(--action)] px-1 text-center text-[length:var(--text-xs)] leading-4.5 font-bold text-[var(--action-ink)]"
+            aria-hidden="true"
+          >
             {badge}
           </span>
         )}
@@ -142,7 +155,10 @@ export function IconButton({
     >
       {svg}
       {badge !== undefined && badge !== null && (
-        <span className="icon-button-badge" aria-hidden="true">
+        <span
+          className="absolute -top-1.5 -right-1.5 h-4.5 min-w-4.5 rounded-full bg-[var(--action)] px-1 text-center text-[length:var(--text-xs)] leading-4.5 font-bold text-[var(--action-ink)]"
+          aria-hidden="true"
+        >
           {badge}
         </span>
       )}
@@ -168,7 +184,7 @@ export function ActionButton({
   external?: boolean;
   tooltip?: string;
 }) {
-  const classes = className ? `action-button ${className}` : "action-button";
+  const classes = ["action-button gap-2", className].filter(Boolean).join(" ");
   const resolvedTitle = tooltip ?? title;
   const content = (
     <>
@@ -179,7 +195,7 @@ export function ActionButton({
   if (href) {
     const isExternal = external ?? /^https?:\/\//i.test(href);
     return (
-      <Button variant={variant} className={classes} asChild>
+      <Button variant={variant} size={props.size} className={classes} asChild>
         <a
           href={href}
           target={isExternal ? "_blank" : undefined}

@@ -832,10 +832,13 @@ export function PoolUnavailable({ status }: { status: string }) {
 
 /** Stable hosts keep the existing panel and editor lifetimes independent of section navigation. */
 export function DashboardPageSlots() {
+  const section = "grid min-w-0 gap-[var(--gap)]";
+  const panel =
+    "min-w-0 rounded-[var(--radius)] bg-[var(--paper)] p-[var(--panel-space)]";
   return (
     <>
-      <div className="dashboard-overview">
-        <div data-dashboard-section="fleet" hidden>
+      <div className="grid min-w-0 gap-[var(--gap)] has-[>:not([hidden])]:mb-[var(--gap)]">
+        <div data-dashboard-section="fleet" className={section} hidden>
           <section
             id="totals"
             aria-label="Fleet totals"
@@ -844,32 +847,40 @@ export function DashboardPageSlots() {
         </div>
         <div id="dashboard-page-intro" hidden />
       </div>
-      <div data-dashboard-section="pools" hidden>
+      <div
+        data-dashboard-section="pools"
+        className="peer grid min-w-0 gap-[var(--gap)]"
+        hidden
+      >
         <div id="pools-panel"></div>
       </div>
-      <div data-dashboard-section="jobs" hidden>
+      <div data-dashboard-section="jobs" className={section} hidden>
         <section
           id="jobs"
-          className="panel"
+          className={panel}
           aria-label="Jobs and queue"
           hidden
         ></section>
       </div>
-      <div id="fleet" hidden>
+      <div
+        id="fleet"
+        className="min-w-0 peer-[:not([hidden])]:mt-[var(--gap)]"
+        hidden
+      >
         <div id="runner-table"></div>
       </div>
-      <div data-dashboard-section="history" hidden>
+      <div data-dashboard-section="history" className={section} hidden>
         <section
           id="history"
-          className="panel"
+          className={panel}
           aria-label="Analytics"
           hidden
         ></section>
       </div>
-      <div data-dashboard-section="usage" hidden>
+      <div data-dashboard-section="usage" className={section} hidden>
         <section id="usage" aria-labelledby="dashboard-page-heading" hidden />
       </div>
-      <div data-dashboard-section="activity" hidden>
+      <div data-dashboard-section="activity" className={section} hidden>
         <section
           id="alerts"
           role="tabpanel"
@@ -883,10 +894,10 @@ export function DashboardPageSlots() {
           hidden
         />
       </div>
-      <div data-dashboard-section="releases" hidden>
+      <div data-dashboard-section="releases" className={section} hidden>
         <section id="releases" aria-label="Releases" hidden></section>
       </div>
-      <div data-dashboard-section="settings" hidden>
+      <div data-dashboard-section="settings" className={section} hidden>
         <PageShell
           header={<div id="settings-heading" />}
           sideMenu={<div id="settings-menu" />}

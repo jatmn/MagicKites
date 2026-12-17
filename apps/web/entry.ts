@@ -1,10 +1,12 @@
+import { noticeClasses } from "./ui/alert.tsx";
+import { buttonClasses } from "./ui/button.tsx";
 import { mountDashboard } from "./dashboard-shell.tsx";
 import { startDashboard } from "./main.tsx";
 
 function createReloadButton() {
   const button = document.createElement("button");
   button.type = "button";
-  button.className = "button secondary";
+  button.className = buttonClasses();
   button.textContent = "Reload";
   button.addEventListener("click", () => window.location.reload());
   return button;
@@ -13,7 +15,7 @@ function createReloadButton() {
 function showStartupError() {
   const existing = document.getElementById("notice");
   const target = existing ?? document.createElement("p");
-  if (!existing) target.className = "notice";
+  if (!existing) target.className = noticeClasses;
   target.hidden = false;
   target.dataset.tone = "error";
   target.setAttribute("role", "alert");

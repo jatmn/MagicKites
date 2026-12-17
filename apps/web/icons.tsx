@@ -110,7 +110,9 @@ export function Icon({
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
-      className={className ? `icon ${className}` : "icon"}
+      className={["icon inline-block shrink-0 align-middle", className]
+        .filter(Boolean)
+        .join(" ")}
       {...props}
     >
       <path d={iconPaths[name]} />

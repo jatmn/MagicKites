@@ -1,3 +1,4 @@
+import { EmptyState } from "./ui/empty-state.tsx";
 import {
   BarChart,
   LineChart,
@@ -761,26 +762,27 @@ export function AnalyticsChart({
     if (isSpark) {
       return (
         <div
-          className="analytics-chart-spark analytics-chart-spark-empty"
+          className="analytics-chart-spark analytics-chart-spark-empty flex h-24 w-full items-center justify-center border-none bg-transparent text-[length:var(--text-xs)]"
           role="img"
           aria-label={`${label}: no data in range`}
         >
-          <span className="muted">No data in range</span>
+          <span className="text-[var(--muted)]">No data in range</span>
         </div>
       );
     }
     return (
-      <p className="analytics-chart-empty-row" role="status">
-        {analyticsMetaLabels.noMeasurements}
-      </p>
+      <EmptyState
+        layout="compact"
+        message={analyticsMetaLabels.noMeasurements}
+      />
     );
   }
 
   if (isSpark) {
     return (
-      <div className="analytics-chart-frame analytics-chart-frame-spark">
+      <div className="analytics-chart-frame analytics-chart-frame-spark relative min-w-0">
         <div
-          className="analytics-chart analytics-chart-spark"
+          className="analytics-chart analytics-chart-spark h-24 w-full border-none bg-transparent"
           ref={element}
           role="img"
           aria-label={`${label} trend`}
@@ -799,11 +801,11 @@ export function AnalyticsChart({
   };
 
   return (
-    <div className="analytics-chart-wrap">
+    <div data-slot="analytics-chart-wrap" className="grid min-w-0 gap-2">
       {interactive && (
-        <div className="analytics-chart-toolbar icon-group icon-group-row">
+        <div className="analytics-chart-toolbar inline-flex items-center justify-end gap-1">
           {brush && (
-            <span className="muted analytics-brush-hint">
+            <span className="analytics-brush-hint text-[length:var(--text-xs)] text-[var(--muted)]">
               Drag across the chart to zoom
             </span>
           )}
@@ -835,9 +837,9 @@ export function AnalyticsChart({
           />
         </div>
       )}
-      <div className="analytics-chart-frame">
+      <div className="analytics-chart-frame relative min-w-0">
         <div
-          className="history-chart analytics-chart"
+          className="history-chart analytics-chart h-[clamp(18.75rem,28vw,24rem)] w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] [&_svg_text]:fill-current"
           ref={element}
           role="img"
           aria-label={`${label} by time`}

@@ -70,7 +70,24 @@ import { formatBucket } from "./history-model.ts";
 import { Icon } from "./icons.tsx";
 import { formatWaitSeconds, type PoolQueueSummaryView } from "./jobs-model.ts";
 import { queries } from "./queries.ts";
-import { Button } from "./ui/button.tsx";
+import { Button, buttonClasses } from "./ui/button.tsx";
+import {
+  StatCard as SharedStatCard,
+  StatCardGrid,
+  StatusBadge,
+  EmptyState,
+  UnavailableState,
+  InfoTip,
+  Input,
+  NativeSelect,
+  Table,
+  TableHead,
+  TableHeader,
+  TableBody,
+  TableRow,
+  TableCell,
+  Checkbox,
+} from "./ui/index.ts";
 import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 import { TabBar } from "./ui/tabs.tsx";
 import { formatMicrodollars } from "./usage-model.ts";
@@ -80,7 +97,11 @@ const AnalyticsChart = lazy(() =>
     .then(({ AnalyticsChart }) => ({ default: AnalyticsChart }))
     .catch(() => ({
       default: () => (
-        <p role="alert">Chart unavailable. Reload the page to retry.</p>
+        <UnavailableState
+          message="Chart failed to load."
+          actionLabel="Reload"
+          onAction={() => location.reload()}
+        />
       ),
     })),
 );
@@ -439,23 +460,47 @@ export function overviewSparkSpecs(
   return tiles;
 }
 
-const metricCoverage: Record<
-  (typeof analyticsMetrics)[AnalyticsMetric]["type"],
-  string
-> = {
-  utilization:
-    "Runner counts are saved every 5 minutes. Busy and idle counts need Buildkite job data.",
-  registration:
-    "Time from starting a runner until it first connects to Buildkite.",
-  jobs: "From completed jobs reported by Buildkite. Missing reads leave gaps.",
-  jobTelemetry: analyticsMetaLabels.runnerReportedTooltip,
-  resources: "From Bunny runner measurements. Missing readings leave gaps.",
-  lifetime:
-    "Time from when a runner starts to when it stops on Bunny. Runner hours add those up.",
+const filtersClasses =
+  "analytics-filters grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] items-end gap-3 [&>label]:grid [&>label]:min-w-0 [&>label]:gap-1 [&>label]:text-[length:var(--text-sm)] [&>label]:font-semibold [&>label]:text-[var(--muted)] [&_select]:w-full";
+
+const detailClasses =
+  "analytics-detail min-w-0 border-t border-[var(--border)] py-2 text-[length:var(--text-sm)] [&>ul]:my-2 [&>ul]:grid [&>ul]:gap-1 [&>ul]:ps-6";
+
+const subsectionClasses =
+  "analytics-subsection grid min-w-0 gap-3 border-t border-[var(--border)] pt-4";
+
+const gridClasses =
+  "analytics-grid grid grid-cols-1 gap-4 min-[1200px]:grid-cols-[repeat(2,minmax(min(100%,30rem),1fr))]";
+
+const panelMetaClasses =
+  "analytics-panel-meta inline-flex flex-wrap items-center gap-2 text-[length:var(--text-xs)]";
+
+const panelClasses =
+  "analytics-panel grid min-w-0 content-start gap-2 rounded-[var(--radius)] border border-[var(--border)] p-3 [&_h3]:m-0 [&_h3]:text-[length:var(--text-base)] [&_h4]:m-0 [&_h4]:text-[length:var(--text-base)]";
+
+const chartSparkClasses =
+  "analytics-chart-spark analytics-chart-spark-empty h-24 w-full border-0 bg-transparent flex items-center justify-center text-[length:var(--text-xs)]";
+
+const statusClasses =
+  "analytics-status text-[var(--muted)] text-[length:var(--text-sm)] empty:hidden";
+
+const subsectionHeadClasses =
+  "analytics-subsection-head flex min-w-0 flex-wrap items-center justify-between gap-3 [&_h3]:text-[length:var(--text-lg)]";
+
+const panelHeadClasses =
+  "analytics-panel-head flex flex-wrap items-baseline justify-between gap-x-3 gap-y-2";
+
+const coverageByTab = {
+  jobs: "Success rates for completed Buildkite jobs exclude cancellations, and gaps indicate missing readings.",
+  resources: "Gaps indicate missing Bunny runner measurements.",
+  runners:
+    "Runner hours add up measured time between startup and shutdown on Bunny, excluding gaps.",
+  cost: "Estimates combine measured Bunny usage, saved prices and completed Buildkite job minutes, excluding gaps.",
+  regions:
+    "Bunny measurements are grouped by region, with gaps for missing data.",
   operations:
-    "From recorded runner and scaling actions. Pool-wide actions don't belong to one runner, region or version.",
-  cost: "From Bunny usage and your saved Bunny prices. Build minutes come from completed Buildkite jobs.",
-};
+    "Recorded runner and scaling actions exclude missing readings, and pool-wide actions span runners, regions and versions.",
+} as const;
 
 const nonStackableMetrics = new Set<AnalyticsMetric>([
   "queueWait",
@@ -488,13 +533,14 @@ async function fetchAnalytics<T>(
     throw new Error("Sign in again to view analytics.");
   if (response.status === 422)
     throw new Error(
-      "Too many series. Filter by pool, runner, size, region, or version, or select a shorter range.",
+      "Too many series. Narrow filters or shorten the date range.",
     );
   if (response.status === 400)
     throw new Error(
       "Choose a valid date range within retained history, up to one year.",
     );
-  if (!response.ok) throw new Error("Analytics is unavailable right now.");
+  if (!response.ok)
+    throw new Error("Analytics request failed. Check your connection.");
   return (await response.json()) as T;
 }
 
@@ -540,7 +586,7 @@ function EventLinks({
 }) {
   if (!events.length) return null;
   return (
-    <details className="analytics-detail">
+    <details className={detailClasses}>
       <summary>
         Activity markers ({events.length}
         {moreEvents ? "+" : ""})
@@ -557,10 +603,10 @@ function EventLinks({
         ))}
       </ul>
       {moreEvents && (
-        <p className="muted">
-          Showing the newest markers. Choose a shorter date range to see earlier
-          events.
-        </p>
+        <span className="text-[var(--muted)]">
+          Newest markers only{" "}
+          <InfoTip text="Shorten the date range for earlier events." />
+        </span>
       )}
     </details>
   );
@@ -598,38 +644,45 @@ function RecentMeasurements({ data }: { data: AnalyticsResponse }) {
     : [];
   return (
     <details
-      className="analytics-detail"
+      className={detailClasses}
       onToggle={(event) => setOpen(event.currentTarget.open)}
     >
       <summary>Recent data points</summary>
       {open && (
         <div
-          className="table-wrap"
+          className="min-w-0"
           tabIndex={0}
           role="region"
           aria-label="Recent data points"
         >
-          <table>
-            <thead>
-              <tr>
+          <Table className="min-w-[32rem]">
+            <TableHeader>
+              <TableRow>
                 {["When", "Group", "Period", "Value"].map((label) => (
-                  <th key={label} scope="col">
+                  <TableHead
+                    key={label}
+                    align={label === "Value" ? "right" : "left"}
+                  >
                     {label}
-                  </th>
+                  </TableHead>
                 ))}
-              </tr>
-            </thead>
-            <tbody>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {rows.map(({ key, label, time, period, value }) => (
-                <tr key={key}>
-                  <td>{analyticsDate.format(time)}</td>
-                  <td>{label}</td>
-                  <td>{period}</td>
-                  <td>{analyticsNumber.format(value!)}</td>
-                </tr>
+                <TableRow key={key}>
+                  <TableCell className="whitespace-nowrap">
+                    {analyticsDate.format(time)}
+                  </TableCell>
+                  <TableCell>{label}</TableCell>
+                  <TableCell>{period}</TableCell>
+                  <TableCell align="right">
+                    {analyticsNumber.format(value!)}
+                  </TableCell>
+                </TableRow>
               ))}
-            </tbody>
-          </table>
+            </TableBody>
+          </Table>
         </div>
       )}
     </details>
@@ -672,29 +725,27 @@ function ReportChart({
   );
   if (!separate && !hasMeasurements(data) && data.events.length === 0) {
     return (
-      <p className="analytics-chart-empty-row" role="status">
-        {analyticsMetaLabels.noMeasurements}
-      </p>
+      <EmptyState
+        layout="compact"
+        message={analyticsMetaLabels.noMeasurements}
+      />
     );
   }
   return (
     <Suspense
       fallback={
-        <div className="analytics-chart-frame">
-          <div className="history-chart analytics-chart" />
-          <p className="analytics-chart-empty" role="status">
+        <div className="analytics-chart-frame relative min-w-0">
+          <div className="history-chart analytics-chart h-[clamp(18.75rem,28vw,24rem)] w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] [&_svg_text]:fill-current" />
+          <div
+            className="analytics-chart-empty pointer-events-none absolute inset-x-4 top-1/2 mx-auto w-fit max-w-[calc(100%-2rem)] -translate-y-1/2 rounded-full border border-[var(--border)] bg-[var(--paper)] px-3 py-1 text-center text-[length:var(--text-xs)] leading-[1.3] font-[550] text-[var(--muted)]"
+            role="status"
+          >
             Loading chart…
-          </p>
+          </div>
         </div>
       }
     >
-      {separate && (
-        <p className="muted">
-          Current and previous periods are shown separately so different time
-          windows aren&apos;t mixed.
-        </p>
-      )}
-      {separate && <p className="muted">Current period</p>}
+      {separate && <StatusBadge dot={false}>Current period</StatusBadge>}
       <AnalyticsChart
         data={currentData}
         label={title}
@@ -705,7 +756,7 @@ function ReportChart({
       />
       {previousData && (
         <>
-          <p className="muted">Previous period</p>
+          <StatusBadge dot={false}>Previous period</StatusBadge>
           <AnalyticsChart
             data={previousData}
             label={`${title}, previous period`}
@@ -740,9 +791,9 @@ function DeltaBadge({
         ? "critical"
         : "inactive";
   return (
-    <span className={`badge ${tone}`}>
+    <StatusBadge tone={tone}>
       {formatTrendDelta(delta, unit)} vs prior
-    </span>
+    </StatusBadge>
   );
 }
 
@@ -767,53 +818,29 @@ export function StatCard({
   href?: string | undefined;
   tone?: "good" | "attention" | "critical" | undefined;
 }) {
-  const valueClass = empty
-    ? "analytics-stat-empty"
-    : tone
-      ? `analytics-stat-tone-${tone}`
-      : undefined;
   return (
-    <article
-      className={`analytics-stat-card${href ? " analytics-stat-card-link" : ""}`}
-    >
-      <div className="analytics-stat-label">
-        {href ? (
-          <a className="analytics-stat-link" href={href}>
-            {label}
-          </a>
-        ) : (
-          <span>{label}</span>
-        )}
-        {help && (
+    <SharedStatCard
+      label={label}
+      help={help}
+      detail={detail}
+      href={href}
+      tone={empty ? undefined : tone}
+      value={
+        <>
           <span
-            className="analytics-help"
-            tabIndex={0}
-            role="img"
-            aria-label={help}
-            title={help}
+            data-empty={empty || undefined}
+            className={empty ? "cursor-help text-[var(--muted)]" : undefined}
+            title={valueTitle}
+            aria-label={
+              empty && valueTitle ? `${value}, ${valueTitle}` : undefined
+            }
           >
-            ?
+            {value}
           </span>
-        )}
-      </div>
-      <p className="analytics-stat-value">
-        <span
-          className={valueClass}
-          title={valueTitle}
-          aria-label={
-            empty && valueTitle ? `${value}, ${valueTitle}` : undefined
-          }
-        >
-          {value}
-        </span>
-        {badges}
-      </p>
-      {detail && (
-        <p className="analytics-stat-detail" title={detail}>
-          {detail}
-        </p>
-      )}
-    </article>
+          {badges}
+        </>
+      }
+    />
   );
 }
 
@@ -832,12 +859,12 @@ function formatCostStat(
       ? {
           value: formatted,
           badges: (
-            <span
-              className="badge attention"
+            <StatusBadge
+              tone="attention"
               title={analyticsMetaLabels.partialCostTooltip}
             >
               {analyticsMetaLabels.someUsageNotPriced}
-            </span>
+            </StatusBadge>
           ),
         }
       : { value: formatted };
@@ -858,10 +885,6 @@ function formatRunnerStateDetail(
   const parts: string[] = [];
   if (totals.busyAgents !== null) parts.push(`${totals.busyAgents} busy`);
   if (totals.idleAgents !== null) parts.push(`${totals.idleAgents} idle`);
-  if (totals.startingRunners !== null)
-    parts.push(`${totals.startingRunners} starting`);
-  if (totals.drainingRunners !== null)
-    parts.push(`${totals.drainingRunners} shutting down`);
   if (parts.length > 0) return parts.join(" · ");
   return totals.readyPods === 0 ? "None active" : undefined;
 }
@@ -930,6 +953,18 @@ export function OverviewStatusHeader({
   const runnersDetail = fleet
     ? formatRunnerStateDetail(fleet.totals)
     : undefined;
+
+  const transitions = [
+    fleet?.totals.startingRunners
+      ? `${fleet.totals.startingRunners} starting`
+      : "",
+    fleet?.totals.drainingRunners
+      ? `${fleet.totals.drainingRunners} shutting down`
+      : "",
+  ].filter(Boolean);
+  const runnerHelp = transitions.length
+    ? `Live runner count across visible pools, with ${transitions.join(" and ")}.`
+    : analyticsKpiLabels.runners.tooltip;
 
   const queueWaitPair = summary
     ? formatDurationPair(
@@ -1005,13 +1040,11 @@ export function OverviewStatusHeader({
   const costBadges =
     monthCost.badges ??
     (todayCost.badges && !monthCost.empty ? todayCost.badges : undefined);
-  const costDetail = summary
-    ? `Today ${todayCost.value} · month to date`
-    : undefined;
+  const costDetail = summary ? `Today ${todayCost.value}` : undefined;
 
   return (
-    <div
-      className={`analytics-summary analytics-overview-kpis${canSeeCost ? "" : " analytics-overview-kpis-5"}`}
+    <StatCardGrid
+      columns={canSeeCost ? "overview" : "overview-compact"}
       role="region"
       aria-label="Status overview"
     >
@@ -1031,7 +1064,7 @@ export function OverviewStatusHeader({
         valueTitle={
           runnerCount === null ? "Waiting for runner counts." : undefined
         }
-        help={analyticsKpiLabels.runners.tooltip}
+        help={runnerHelp}
         detail={runnersDetail}
       />
       <StatCard
@@ -1082,16 +1115,16 @@ export function OverviewStatusHeader({
       />
       {canSeeCost && (
         <StatCard
-          label={analyticsKpiLabels.cost.label}
+          label={analyticsKpiLabels.costMonth.label}
           value={monthCost.value}
           empty={monthCost.empty}
           valueTitle={monthCost.valueTitle}
           badges={costBadges}
-          help={analyticsKpiLabels.cost.tooltip}
+          help={analyticsKpiLabels.costMonth.tooltip}
           detail={costDetail}
         />
       )}
-    </div>
+    </StatCardGrid>
   );
 }
 
@@ -1161,6 +1194,10 @@ export function DrilldownKpis({
 }) {
   const prev = compare ? (summary?.previous ?? null) : null;
   if (tab === "jobs") {
+    const oldestWait =
+      liveQueue?.oldestWaitSeconds != null
+        ? formatWaitSeconds(liveQueue.oldestWaitSeconds, "compact")
+        : null;
     const totalJobs = summary?.totalJobs ?? 0;
     const jobBreakdown =
       summary && totalJobs > 0
@@ -1175,7 +1212,7 @@ export function DrilldownKpis({
       summary?.queueWaitP95Seconds,
     );
     return (
-      <div className="analytics-summary analytics-tab-kpis">
+      <StatCardGrid columns="metrics">
         <StatCard
           label={analyticsKpiLabels.jobs.label}
           value={analyticsNumber.format(totalJobs)}
@@ -1243,8 +1280,8 @@ export function DrilldownKpis({
           help={analyticsKpiLabels.queueWait.tooltip}
           detail={
             liveQueue
-              ? liveQueue.oldestWaitSeconds !== null
-                ? `${analyticsNumber.format(liveQueue.queueDepth)} waiting · oldest ${formatWaitSeconds(liveQueue.oldestWaitSeconds)}`
+              ? oldestWait !== null
+                ? `${analyticsNumber.format(liveQueue.queueDepth)} ${liveQueue.queueDepth === 1 ? "job" : "jobs"} · max ${oldestWait}`
                 : `${analyticsNumber.format(liveQueue.queueDepth)} waiting now`
               : undefined
           }
@@ -1262,7 +1299,7 @@ export function DrilldownKpis({
             </>
           }
         />
-      </div>
+      </StatCardGrid>
     );
   }
   if (tab === "resources") {
@@ -1271,7 +1308,7 @@ export function DrilldownKpis({
     const diskLatest = latestPointValue(reports.ephemeralStorageBytes);
     const limitHitsText = `${analyticsNumber.format(summary?.oomKills ?? 0)} memory · ${formatDurationSeconds(summary?.throttledSeconds ?? 0)} CPU`;
     return (
-      <div className="analytics-summary analytics-tab-kpis">
+      <StatCardGrid columns="metrics">
         <StatCard
           label={analyticsKpiLabels.cpuAverage.label}
           value={
@@ -1322,7 +1359,7 @@ export function DrilldownKpis({
           value={limitHitsText}
           help={analyticsKpiLabels.limitHits.tooltip}
         />
-      </div>
+      </StatCardGrid>
     );
   }
   if (tab === "runners") {
@@ -1342,7 +1379,7 @@ export function DrilldownKpis({
         ? `${summary.passedJobs ?? 0} passed · ${summary.failedJobs ?? 0} failed`
         : undefined;
     return (
-      <div className="analytics-summary analytics-tab-kpis">
+      <StatCardGrid columns="metrics">
         <StatCard
           label={analyticsKpiLabels.runningContainers.label}
           value={analyticsNumber.format(summary?.containers ?? 0)}
@@ -1418,7 +1455,7 @@ export function DrilldownKpis({
           }
           help={analyticsKpiLabels.runnerHours.tooltip}
         />
-      </div>
+      </StatCardGrid>
     );
   }
   if (tab === "cost") {
@@ -1430,7 +1467,7 @@ export function DrilldownKpis({
       : { value: "—", empty: true, valueTitle: "Loading cost data." };
     const idlePct = summary?.idleShare == null ? null : summary.idleShare * 100;
     return (
-      <div className="analytics-summary analytics-tab-kpis">
+      <StatCardGrid columns="metrics">
         <StatCard
           label={analyticsKpiLabels.costToday.label}
           value={todayCost.value}
@@ -1463,7 +1500,7 @@ export function DrilldownKpis({
           value={analyticsNumber.format(summary?.totalJobs ?? 0)}
           help={analyticsKpiLabels.jobs.tooltip}
         />
-      </div>
+      </StatCardGrid>
     );
   }
   if (tab === "regions") {
@@ -1473,7 +1510,7 @@ export function DrilldownKpis({
       ? formatCostStat(summary.monthCost, summary.monthCostIncomplete)
       : { value: "—", empty: true, valueTitle: "Loading cost data." };
     return (
-      <div className="analytics-summary analytics-tab-kpis">
+      <StatCardGrid columns="metrics">
         <StatCard
           label={analyticsKpiLabels.activeRegions.label}
           value={analyticsNumber.format(activeRegions)}
@@ -1503,7 +1540,7 @@ export function DrilldownKpis({
             help={analyticsKpiLabels.costMonth.tooltip}
           />
         )}
-      </div>
+      </StatCardGrid>
     );
   }
   // operations
@@ -1514,7 +1551,7 @@ export function DrilldownKpis({
     (sumReportPoints(reports.errors) ?? 0) +
     (sumReportPoints(reports.timeouts) ?? 0);
   return (
-    <div className="analytics-summary analytics-tab-kpis">
+    <StatCardGrid columns="metrics">
       <StatCard
         label={analyticsKpiLabels.scalingChanges.label}
         value={analyticsNumber.format(scaled)}
@@ -1536,7 +1573,7 @@ export function DrilldownKpis({
         tone={failedAndTimedOut > 0 ? "attention" : undefined}
         help={analyticsKpiLabels.failedActions.tooltip}
       />
-    </div>
+    </StatCardGrid>
   );
 }
 
@@ -1548,17 +1585,17 @@ type ContainerSummary = Pick<
 export function ContainerTimes({ summary }: { summary: ContainerSummary }) {
   const ended = summary.lifetimeCounts?.some((count) => count > 0);
   return (
-    <div className="analytics-lifetimes">
-      <div className="analytics-summary analytics-tab-kpis">
+    <div className="analytics-lifetimes grid min-w-0 gap-3 [&_h3]:text-[length:var(--text-base)]">
+      <StatCardGrid columns="metrics">
         <StatCard
           label={analyticsKpiLabels.runnerHours.label}
           value={analyticsNumber.format(summary.observedRunnerHours ?? 0)}
           help={analyticsKpiLabels.runnerHours.tooltip}
         />
-      </div>
+      </StatCardGrid>
       <h3>{analyticsPanelTitles.containerLifetime}</h3>
       {ended ? (
-        <div className="analytics-summary analytics-tab-kpis">
+        <StatCardGrid columns="metrics">
           {[
             "Under 5 min",
             "5–30 min",
@@ -1574,55 +1611,66 @@ export function ContainerTimes({ summary }: { summary: ContainerSummary }) {
               )}
             />
           ))}
-        </div>
+        </StatCardGrid>
       ) : (
-        <p className="muted">No finished runners in these dates.</p>
+        <EmptyState
+          message="No finished runners in this period."
+          reason="Try a wider range."
+        />
       )}
-      <details className="analytics-detail">
+      <details className={detailClasses}>
         <summary>Uptime by runner</summary>
         {summary.containersList?.length ? (
           <div
-            className="table-wrap"
+            className="min-w-0"
             tabIndex={0}
             role="region"
             aria-label="Runner uptime"
           >
-            <table>
-              <thead>
-                <tr>
+            <Table className="min-w-[32rem]">
+              <TableHeader>
+                <TableRow>
                   {["Runner", "Pool", "Hours running", "Status"].map(
                     (label) => (
-                      <th scope="col" key={label}>
+                      <TableHead
+                        key={label}
+                        align={label === "Hours running" ? "right" : "left"}
+                      >
                         {label}
-                      </th>
+                      </TableHead>
                     ),
                   )}
-                </tr>
-              </thead>
-              <tbody>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {summary.containersList.map(
                   ({ podId, runner, poolId, hours, ended }) => (
-                    <tr key={podId}>
-                      <td>{runner}</td>
-                      <td>{poolId}</td>
-                      <td>{analyticsNumber.format(hours)}</td>
-                      <td>
+                    <TableRow key={podId}>
+                      <TableCell>{runner}</TableCell>
+                      <TableCell>{poolId}</TableCell>
+                      <TableCell align="right">
+                        {analyticsNumber.format(hours)}
+                      </TableCell>
+                      <TableCell>
                         {ended ? "Finished" : "Still running or not confirmed"}
-                      </td>
-                    </tr>
+                      </TableCell>
+                    </TableRow>
                   ),
                 )}
-              </tbody>
-            </table>
+              </TableBody>
+            </Table>
           </div>
         ) : (
-          <p className="muted">No runner uptime for these filters and dates.</p>
+          <EmptyState
+            message="No matching runner uptime."
+            reason="Adjust filters or dates."
+          />
         )}
         {summary.moreContainers && (
-          <p className="muted">
-            Showing the 50 runners that ran longest. Narrow the filters to see
-            others.
-          </p>
+          <span className="text-[var(--muted)]">
+            Top 50 by uptime{" "}
+            <InfoTip text="Narrow the filters to see other runners." />
+          </span>
         )}
       </details>
     </div>
@@ -1653,33 +1701,26 @@ export function AnalyticsPanel({
   help?: string | undefined;
 }) {
   return (
-    <section className="analytics-panel" aria-label={title}>
-      <div className="analytics-panel-head">
-        <div className="analytics-panel-title">
+    <section className={panelClasses} aria-label={title}>
+      <div className={panelHeadClasses}>
+        <div
+          data-slot="analytics-panel-title"
+          className="inline-flex items-center gap-2"
+        >
           <h3>{title}</h3>
-          {help && (
-            <span
-              className="analytics-help"
-              tabIndex={0}
-              role="img"
-              aria-label={help}
-              title={help}
-            >
-              ?
-            </span>
-          )}
+          <InfoTip text={help} />
         </div>
-        <div className="analytics-panel-meta">
+        <div className={panelMetaClasses}>
           {runnerReported && (
-            <span
-              className="badge attention"
+            <StatusBadge
+              tone="attention"
               title={analyticsMetaLabels.runnerReportedTooltip}
             >
               {analyticsMetaLabels.runnerReportedBadge}
-            </span>
+            </StatusBadge>
           )}
           {merged && (
-            <span className="muted">
+            <span className="text-[var(--muted)]">
               {merged.source === "live" ? "Live · " : ""}
               {analyticsMetaLabels.pointInterval(formatBucket(merged.width))}
             </span>
@@ -1687,9 +1728,10 @@ export function AnalyticsPanel({
         </div>
       </div>
       {seriesLimited && (
-        <p className="muted">
-          Filter the scope or choose a shorter range to see this breakdown.
-        </p>
+        <UnavailableState
+          message="Series limit reached."
+          reason="Narrow the filters or date range."
+        />
       )}
       {merged && (
         <ReportChart
@@ -1723,7 +1765,6 @@ export function AnalyticsTabs({
       hrefFor={(id) => dashboardHref({ section: "history", tab: id })}
       idPrefix="analytics"
       ariaLabel="Analytics sections"
-      className="analytics-tabs"
       tabClassName="analytics-tab"
     />
   );
@@ -1742,32 +1783,46 @@ export function OverviewNeedsAttention({
   const alertData = alertState?.data;
   const items = collectFleetAttentionItems(fleet, alertData, summary, session);
   const emptyMessage = !fleet
-    ? "Live pool status is unavailable."
+    ? "Waiting for fleet status. Refresh if delayed."
     : !alertData
       ? alertState?.status === "error"
-        ? "Open alerts are unavailable right now."
+        ? "Alerts failed to load. Refresh to retry."
         : "Loading live status…"
       : "All pools and alerts look healthy.";
   return (
-    <section className="analytics-attention" aria-label="Needs attention">
+    <section
+      className="analytics-attention grid min-w-0 gap-2 rounded-[var(--radius)] bg-[var(--surface)] p-3 [&_h3]:text-[length:var(--text-base)]"
+      aria-label="Needs attention"
+    >
       <h3>Needs attention</h3>
       {items.length > 0 ? (
-        <ul className="analytics-attention-list">
+        <ul
+          data-slot="analytics-attention-list"
+          className="m-0 grid list-none gap-2 p-0"
+        >
           {items.map((item) => (
-            <li key={item.id} className="analytics-attention-item">
+            <li
+              key={item.id}
+              className="analytics-attention-item flex flex-wrap items-center gap-2 text-[length:var(--text-sm)]"
+            >
               <Badge
                 tone={item.severity}
                 label={item.severity === "critical" ? "Critical" : "Attention"}
               />
-              <a href={item.href} className="analytics-attention-link">
+              <a
+                href={item.href}
+                className="analytics-attention-link font-semibold no-underline hover:underline"
+              >
                 {item.label}
               </a>
-              {item.detail && <span className="muted">{item.detail}</span>}
+              {item.detail && (
+                <span className="text-[var(--muted)]">{item.detail}</span>
+              )}
             </li>
           ))}
         </ul>
       ) : (
-        <p className="muted">{emptyMessage}</p>
+        <div className="text-[var(--muted)]">{emptyMessage}</div>
       )}
     </section>
   );
@@ -2127,9 +2182,10 @@ export function AnalyticsDashboard({
   };
 
   const renderMetricPicker = () => (
-    <label className="analytics-metric-picker">
+    <label className="analytics-metric-picker inline-flex max-w-full min-w-0 items-center gap-2 text-[length:var(--text-sm)] font-semibold text-[var(--muted)]">
       Metric
-      <select
+      <NativeSelect
+        variant="compact"
         value={selectedMetric}
         onChange={(event) =>
           setCustomMetric(event.target.value as AnalyticsMetric)
@@ -2154,19 +2210,22 @@ export function AnalyticsDashboard({
             </optgroup>
           );
         })}
-      </select>
+      </NativeSelect>
     </label>
   );
 
   // Compact billing mode embedded in Usage's "Cost over time" disclosure.
   if (billing) {
     return (
-      <div className="analytics-dashboard analytics-billing">
-        <div className="filters analytics-filters">
+      <div
+        data-slot="analytics-dashboard"
+        className="analytics-billing grid min-w-0 grid-cols-1 gap-4 py-3"
+      >
+        <div className={filtersClasses}>
           {renderMetricPicker()}
           <label>
             Breakdown
-            <select
+            <NativeSelect
               value={group}
               onChange={(event) =>
                 setGroup(event.target.value as AnalyticsDimension)
@@ -2177,7 +2236,7 @@ export function AnalyticsDashboard({
                   {label}
                 </option>
               ))}
-            </select>
+            </NativeSelect>
           </label>
           {applicableFilters.map((id) => {
             const items = choices.data?.[id] ?? [];
@@ -2188,7 +2247,7 @@ export function AnalyticsDashboard({
             return (
               <label key={id}>
                 {analyticsDimensions[id]}
-                <select
+                <NativeSelect
                   value={filters[id] ?? ""}
                   onChange={(event) => {
                     const next = { ...filters };
@@ -2204,48 +2263,44 @@ export function AnalyticsDashboard({
                       {label}
                     </option>
                   ))}
-                </select>
+                </NativeSelect>
               </label>
             );
           })}
         </div>
-        <div className="analytics-actions">
+        <div className="analytics-actions flex flex-wrap items-center gap-x-4 gap-y-2 [&_label]:inline-flex [&_label]:items-center [&_label]:gap-2 [&_label]:text-[length:var(--text-sm)]">
           <label>
-            <input
-              type="checkbox"
+            <Checkbox
               checked={compare}
-              onChange={(event) => setCompare(event.target.checked)}
+              onCheckedChange={(checked) => setCompare(checked === true)}
             />{" "}
             Compare previous period
           </label>
           {allowStack && (
             <label>
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={stacked}
-                onChange={(event) => setStacked(event.target.checked)}
+                onCheckedChange={(checked) => setStacked(checked === true)}
               />{" "}
               Stacked
             </label>
           )}
           <label title="Show vertical markers on charts when scaling or runner actions happened.">
-            <input
-              type="checkbox"
+            <Checkbox
               checked={showEvents}
-              onChange={(event) => setShowEvents(event.target.checked)}
+              onCheckedChange={(checked) => setShowEvents(checked === true)}
             />{" "}
             Show activity markers
           </label>
           <label>
-            <input
-              type="checkbox"
+            <Checkbox
               checked={fullRange}
-              onChange={(event) => setFullRange(event.target.checked)}
+              onCheckedChange={(checked) => setFullRange(checked === true)}
             />{" "}
             {analyticsMetaLabels.fullRangeToggle}
           </label>
           {hasData && !series.isError && (
-            <div className="icon-group icon-group-toolbar">
+            <div className="inline-flex items-center gap-2">
               <IconButton
                 icon="export-csv"
                 size="toolbar"
@@ -2263,19 +2318,25 @@ export function AnalyticsDashboard({
             </div>
           )}
         </div>
-        <p className="muted analytics-status" role="status">
-          {status}
-        </p>
+        {!series.isError && status && (
+          <div className={statusClasses} role="status">
+            {status}
+          </div>
+        )}
         {series.isError && (
-          <IconButton
-            icon="retry"
-            size="card"
-            label="Retry analytics"
-            tooltip="Retry analytics"
-            onClick={() => void series.refetch()}
+          <UnavailableState
+            message={series.error.message}
+            actionLabel="Retry analytics"
+            onAction={() => void series.refetch()}
           />
         )}
-        {ratesMissing && <p>Add your Bunny prices in Costs to see costs.</p>}
+        {ratesMissing && (
+          <UnavailableState
+            message="Missing prices."
+            actionLabel="Check Bunny settings"
+            actionHref="#/settings/bunny"
+          />
+        )}
         {active && detailData && !series.isError && (
           <>
             <ReportChart
@@ -2303,12 +2364,16 @@ export function AnalyticsDashboard({
       : [];
 
   return (
-    <div className="analytics-dashboard">
-      <div className="analytics-header">
-        <div className="analytics-header-controls">
-          <label className="analytics-range-field">
-            <span className="analytics-field-label">Range</span>
-            <select
+    <div
+      data-slot="analytics-dashboard"
+      className="grid min-w-0 grid-cols-1 gap-4 py-3"
+    >
+      <div className="analytics-header flex min-w-0 flex-wrap items-center justify-between gap-3">
+        <div className="analytics-header-controls flex min-w-0 flex-wrap items-center gap-2">
+          <label className="analytics-range-field inline-flex max-w-full min-w-0 items-center gap-2 text-[length:var(--text-sm)] font-semibold text-[var(--muted)]">
+            <span>Range</span>
+            <NativeSelect
+              variant="compact"
               value={range}
               onChange={(event) => {
                 setRange(event.target.value as keyof typeof ranges);
@@ -2320,11 +2385,11 @@ export function AnalyticsDashboard({
                   {label}
                 </option>
               ))}
-            </select>
+            </NativeSelect>
           </label>
           <Button
             type="button"
-            className="analytics-header-toggle"
+            size="toolbar"
             aria-pressed={fullRange}
             onClick={() => setFullRange((prev) => !prev)}
             title="Show the entire selected range instead of fitting from the first data point"
@@ -2334,7 +2399,7 @@ export function AnalyticsDashboard({
           <IconButton
             icon="filter"
             size="toolbar"
-            className="analytics-header-toggle"
+
             label={
               activeApplicableFilters.length > 0
                 ? `Filters (${activeApplicableFilters.length} active)`
@@ -2351,42 +2416,43 @@ export function AnalyticsDashboard({
             onClick={() => setFiltersOpen((prev) => !prev)}
           />
         </div>
-        <details className="analytics-overflow">
+        <details className="analytics-overflow relative ms-auto">
           <summary
-            className="button secondary analytics-overflow-trigger action-button"
+            className={buttonClasses(
+              "outline",
+              "toolbar",
+              "analytics-overflow-trigger list-none [&::-webkit-details-marker]:hidden",
+            )}
             title="Chart options and exports"
           >
             <Icon name="more" size={16} />
             <span>Options</span>
           </summary>
-          <div className="analytics-overflow-menu">
+          <div className="analytics-overflow-menu absolute end-0 top-[calc(100%+var(--space-1))] z-10 grid w-60 max-w-[calc(100vw-4rem)] gap-2 rounded-[var(--radius)] border border-[var(--field-border)] bg-[var(--paper)] p-3 shadow-[0_var(--space-2)_var(--space-5)_var(--dialog-shadow)] [&_label]:inline-flex [&_label]:cursor-pointer [&_label]:items-center [&_label]:gap-2 [&_label]:text-[length:var(--text-sm)] [&_label]:text-[var(--ink)]">
             <label>
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={compare}
-                onChange={(event) => setCompare(event.target.checked)}
+                onCheckedChange={(checked) => setCompare(checked === true)}
               />{" "}
               Compare previous period
             </label>
             {allowStack && (
               <label>
-                <input
-                  type="checkbox"
+                <Checkbox
                   checked={stacked}
-                  onChange={(event) => setStacked(event.target.checked)}
+                  onCheckedChange={(checked) => setStacked(checked === true)}
                 />{" "}
                 Stacked
               </label>
             )}
             <label title="Show vertical markers on charts when scaling or runner actions happened.">
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={showEvents}
-                onChange={(event) => setShowEvents(event.target.checked)}
+                onCheckedChange={(checked) => setShowEvents(checked === true)}
               />{" "}
               Show activity markers
             </label>
-            <div className="analytics-overflow-actions icon-group icon-group-toolbar">
+            <div className="analytics-overflow-actions inline-flex items-center gap-2 border-t border-[var(--border)] pt-2">
               <IconButton
                 icon="export-csv"
                 size="toolbar"
@@ -2410,7 +2476,7 @@ export function AnalyticsDashboard({
 
       {range === "custom" && (
         <form
-          className="filters analytics-filters"
+          className={filtersClasses}
           onSubmit={(event) => {
             event.preventDefault();
             const start = Date.parse(from);
@@ -2431,18 +2497,20 @@ export function AnalyticsDashboard({
             }
           }}
         >
-          <label>
+          <label htmlFor={`${link}-from`}>
             From (local time)
-            <input
+            <Input
+              id={`${link}-from`}
               type="datetime-local"
               value={from}
               onChange={(event) => setFrom(event.target.value)}
               required
             />
           </label>
-          <label>
+          <label htmlFor={`${link}-to`}>
             To (local time)
-            <input
+            <Input
+              id={`${link}-to`}
               type="datetime-local"
               value={to}
               onChange={(event) => setTo(event.target.value)}
@@ -2457,12 +2525,16 @@ export function AnalyticsDashboard({
 
       {activeApplicableFilters.length > 0 && (
         <div
-          className="analytics-filter-chips"
+          className="analytics-filter-chips flex min-w-0 flex-wrap items-center gap-2"
           role="list"
           aria-label="Active filters"
         >
           {activeApplicableFilters.map(({ id, dimensionLabel, valueLabel }) => (
-            <span key={id} className="analytics-filter-chip" role="listitem">
+            <span
+              key={id}
+              className="analytics-filter-chip inline-flex min-w-0 items-center gap-2 rounded-full bg-[var(--accent-soft)] px-2 py-1 text-[length:var(--text-xs)] wrap-anywhere text-[var(--accent)]"
+              role="listitem"
+            >
               <span>
                 {dimensionLabel}: <strong>{valueLabel}</strong>
               </span>
@@ -2470,7 +2542,7 @@ export function AnalyticsDashboard({
                 icon="close"
                 size="row"
                 tone="ghost"
-                className="analytics-chip-remove"
+                className="analytics-chip-remove text-inherit"
                 label={`Remove ${dimensionLabel} filter`}
                 tooltip={`Remove ${dimensionLabel} filter`}
                 onClick={() => {
@@ -2486,7 +2558,7 @@ export function AnalyticsDashboard({
               icon="filter-clear"
               size="row"
               tone="ghost"
-              className="analytics-clear-filters"
+              className="analytics-clear-filters text-[length:var(--text-xs)]"
               label="Clear all filters"
               tooltip="Clear filters"
               onClick={() => {
@@ -2500,12 +2572,15 @@ export function AnalyticsDashboard({
       )}
 
       {filtersOpen && (
-        <div id={filterBarId} className="analytics-filter-bar">
-          <div className="filters analytics-filters">
+        <div
+          id={filterBarId}
+          className="analytics-filter-bar rounded-[var(--radius)] bg-[var(--surface)] p-3"
+        >
+          <div className={filtersClasses}>
             {shownTab !== "regions" && (
               <label>
                 Breakdown
-                <select
+                <NativeSelect
                   value={group}
                   onChange={(event) =>
                     setGroup(event.target.value as AnalyticsDimension)
@@ -2516,7 +2591,7 @@ export function AnalyticsDashboard({
                       {label}
                     </option>
                   ))}
-                </select>
+                </NativeSelect>
               </label>
             )}
             {applicableFilters.map((id) => {
@@ -2531,7 +2606,7 @@ export function AnalyticsDashboard({
               return (
                 <label key={id}>
                   {analyticsDimensions[id]}
-                  <select
+                  <NativeSelect
                     value={filters[id] ?? ""}
                     onChange={(event) => {
                       const next = { ...filters };
@@ -2547,7 +2622,7 @@ export function AnalyticsDashboard({
                         {label}
                       </option>
                     ))}
-                  </select>
+                  </NativeSelect>
                 </label>
               );
             })}
@@ -2561,46 +2636,40 @@ export function AnalyticsDashboard({
         onSelectTab={selectTab}
       />
 
-      <p className="muted analytics-status" role="status">
-        {status}
-      </p>
+      {!series.isError && status && (
+        <div className={statusClasses} role="status">
+          {status}
+        </div>
+      )}
       {choices.isError && (
-        <p className="muted">
-          Some historical filters are unavailable.{" "}
-          <IconButton
-            icon="retry"
-            size="row"
-            label="Retry filters"
-            tooltip="Retry filters"
-            onClick={() => void choices.refetch()}
-          />
-        </p>
+        <UnavailableState
+          message="Historical filters failed to load."
+          actionLabel="Retry filters"
+          onAction={() => void choices.refetch()}
+        />
       )}
       {series.isError && (
-        <IconButton
-          icon="retry"
-          size="card"
-          label="Retry analytics"
-          tooltip="Retry analytics"
-          onClick={() => void series.refetch()}
+        <UnavailableState
+          message={series.error.message}
+          actionLabel="Retry analytics"
+          onAction={() => void series.refetch()}
         />
       )}
       {ratesMissing && (
-        <p>
-          <a href="#/usage">Add your Bunny prices in Costs to see costs</a>
-        </p>
+        <UnavailableState
+          message="Missing prices."
+          actionLabel="Check Bunny settings"
+          actionHref="#/settings/bunny"
+        />
       )}
       {hasPrior && (
-        <p className="muted">
-          Previous period · {analyticsDate.format(hasPrior.from)} to{" "}
-          {analyticsDate.format(hasPrior.to)}
-        </p>
+        <div className="text-[var(--muted)]">{`Previous period · ${analyticsDate.format(hasPrior.from)} to ${analyticsDate.format(hasPrior.to)}`}</div>
       )}
       <div
         role="tabpanel"
         id={`analytics-panel-${shownTab}`}
         aria-labelledby={`analytics-tab-${shownTab}`}
-        className="analytics-tab-panel"
+        className="analytics-tab-panel grid min-w-0 grid-cols-1 gap-4"
       >
         {shownTab === "overview" && ready && (
           <>
@@ -2612,7 +2681,10 @@ export function AnalyticsDashboard({
               liveQueue={summarizeLiveQueue(queueSummaries, filters.pool)}
             />
             {active && !series.isError && (
-              <div className="analytics-spark-grid" aria-label="Trend previews">
+              <div
+                className="analytics-spark-grid grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-3"
+                aria-label="Trend previews"
+              >
                 {sparkSpecs.map((spec) => {
                   const merged = mergeChartReports(spec.metrics, reports, []);
                   return (
@@ -2622,7 +2694,7 @@ export function AnalyticsDashboard({
                         section: "history",
                         tab: spec.tab,
                       })}
-                      className="analytics-spark-tile"
+                      className="analytics-spark-tile grid min-w-0 gap-2 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3 text-inherit no-underline hover:border-[var(--accent-border)] hover:bg-[var(--paper)]"
                       onClick={(event) => {
                         if (
                           event.metaKey ||
@@ -2636,18 +2708,20 @@ export function AnalyticsDashboard({
                         selectTab(spec.tab);
                       }}
                     >
-                      <div className="analytics-spark-head">
-                        <span className="analytics-spark-title">
+                      <div className="analytics-spark-head flex items-baseline justify-between gap-2">
+                        <span className="analytics-spark-title text-[length:var(--text-sm)] font-[650] text-[var(--ink)]">
                           {spec.title}
                         </span>
-                        <span className="analytics-spark-value">
+                        <span className="analytics-spark-value text-[length:var(--text-xs)] font-semibold text-[var(--muted)] tabular-nums">
                           {spec.summaryText(reports, summary.data)}
                         </span>
                       </div>
                       <Suspense
                         fallback={
-                          <div className="analytics-chart-spark analytics-chart-spark-empty">
-                            <span className="muted">Loading…</span>
+                          <div className={chartSparkClasses}>
+                            <span className="text-[var(--muted)]">
+                              Loading…
+                            </span>
                           </div>
                         }
                       >
@@ -2661,8 +2735,10 @@ export function AnalyticsDashboard({
                             variant="spark"
                           />
                         ) : (
-                          <div className="analytics-chart-spark analytics-chart-spark-empty">
-                            <span className="muted">Loading…</span>
+                          <div className={chartSparkClasses}>
+                            <span className="text-[var(--muted)]">
+                              Loading…
+                            </span>
                           </div>
                         )}
                       </Suspense>
@@ -2673,7 +2749,7 @@ export function AnalyticsDashboard({
             )}
             {active && !series.isError && (
               <div
-                className="analytics-grid"
+                className={gridClasses}
                 aria-label="Runners and jobs over time"
               >
                 <AnalyticsPanel
@@ -2732,39 +2808,17 @@ export function AnalyticsDashboard({
               fleet={fleet}
               runnersBySize={runnersBySizeQuery.data}
             />
-            <p className="muted analytics-coverage-note">
-              {shownTab === "jobs" &&
-                `${metricCoverage.jobs} Success rate excludes canceled jobs. ${analyticsMetaLabels.gapsNote}.`}
-              {shownTab === "resources" &&
-                `${metricCoverage.resources} ${analyticsMetaLabels.gapsNote}.`}
-              {shownTab === "runners" &&
-                `${metricCoverage.lifetime} ${analyticsMetaLabels.gapsNote}.`}
-              {shownTab === "cost" &&
-                `${metricCoverage.cost} ${analyticsMetaLabels.gapsNote}.`}
-              {shownTab === "regions" && (
-                <>
-                  Grouped by Bunny region. {analyticsMetaLabels.gapsNote}.
-                  {canSeeCost && (
-                    <>
-                      {" "}
-                      <a
-                        href={dashboardHref({
-                          section: "usage",
-                          tab: "by-region",
-                        })}
-                      >
-                        Compare regional prices in Costs →
-                      </a>
-                    </>
-                  )}
-                </>
+            <div className="flex flex-wrap items-center gap-2 text-[length:var(--text-sm)] text-[var(--muted)]">
+              Data coverage <InfoTip text={coverageByTab[shownTab]} />
+              {shownTab === "regions" && canSeeCost && (
+                <a href={dashboardHref({ section: "usage", tab: "by-region" })}>
+                  Compare regional prices in Costs →
+                </a>
               )}
-              {shownTab === "operations" &&
-                `${metricCoverage.operations} ${analyticsMetaLabels.gapsNote}.`}
-            </p>
+            </div>
 
             {active && grid && !series.isError && (
-              <div className="analytics-grid">
+              <div className={gridClasses}>
                 {shownTab === "runners" && (
                   <AnalyticsPanel
                     title={analyticsPanelTitles.runnersBySize}
@@ -2810,20 +2864,18 @@ export function AnalyticsDashboard({
             )}
 
             {active && shownTab === "resources" && grid && !series.isError && (
-              <section className="analytics-subsection" aria-label="Job health">
-                <div className="analytics-subsection-head">
+              <section className={subsectionClasses} aria-label="Job health">
+                <div className={subsectionHeadClasses}>
                   <h3>Job health</h3>
-                  <span
-                    className="badge attention"
+                  <StatusBadge
+                    tone="attention"
                     title={analyticsMetaLabels.runnerReportedTooltip}
                   >
                     {analyticsMetaLabels.runnerReportedBadge}
-                  </span>
+                  </StatusBadge>
                 </div>
-                <p className="muted analytics-coverage-note">
-                  {metricCoverage.jobTelemetry}
-                </p>
-                <div className="analytics-grid">
+
+                <div className={gridClasses}>
                   {healthResourcePanels.map(
                     ({
                       title,
@@ -2855,50 +2907,40 @@ export function AnalyticsDashboard({
             )}
 
             {active && shownTab === "resources" && (
-              <section
-                className="analytics-subsection"
-                aria-label="Custom metric"
-              >
-                <div className="analytics-subsection-head">
-                  <h3>Custom metric</h3>
+              <section className={subsectionClasses} aria-label="Custom metric">
+                <div className={subsectionHeadClasses}>
+                  <div className="inline-flex items-center gap-2">
+                    <h3>Custom metric</h3>
+                    <InfoTip text={metricDisplay[selectedMetric].tooltip} />
+                  </div>
                   {renderMetricPicker()}
                 </div>
-                <p className="muted analytics-coverage-note">
-                  {isRunnerReportedMetric(selectedMetric) && (
-                    <>
-                      <span
-                        className="badge attention"
-                        title={analyticsMetaLabels.runnerReportedTooltip}
-                      >
-                        {analyticsMetaLabels.runnerReportedBadge}
-                      </span>{" "}
-                    </>
-                  )}
-                  <span>
-                    {metricDisplay[selectedMetric].tooltip ??
-                      metricCoverage[customDefinition.type]}
-                  </span>
-                </p>
+                {isRunnerReportedMetric(selectedMetric) && (
+                  <StatusBadge
+                    tone="attention"
+                    title={analyticsMetaLabels.runnerReportedTooltip}
+                  >
+                    {analyticsMetaLabels.runnerReportedBadge}
+                  </StatusBadge>
+                )}
                 {customSeries.isError && (
-                  <p className="muted">
-                    {customSeries.error.message}{" "}
-                    <IconButton
-                      icon="retry"
-                      size="row"
-                      label="Retry metric"
-                      tooltip="Retry metric"
-                      onClick={() => void customSeries.refetch()}
-                    />
-                  </p>
+                  <UnavailableState
+                    message={customSeries.error.message}
+                    actionLabel="Retry metric"
+                    onAction={() => void customSeries.refetch()}
+                  />
                 )}
                 {customDetailData && !customSeries.isError && (
-                  <div className="analytics-panel">
-                    <div className="analytics-panel-head">
-                      <div className="analytics-panel-title">
+                  <div className={panelClasses}>
+                    <div className={panelHeadClasses}>
+                      <div
+                        data-slot="analytics-panel-title"
+                        className="inline-flex items-center gap-2"
+                      >
                         <h4>{customDefinition.label}</h4>
                       </div>
-                      <div className="analytics-panel-meta">
-                        <span className="muted">
+                      <div className={panelMetaClasses}>
+                        <span className="text-[var(--muted)]">
                           {customDetailData.source === "live" ? "Live · " : ""}
                           {analyticsMetaLabels.pointInterval(
                             formatBucket(customDetailData.width),
@@ -2924,16 +2966,11 @@ export function AnalyticsDashboard({
               <ContainerTimes summary={containers.data} />
             )}
             {active && shownTab === "runners" && containers.isError && (
-              <p className="muted">
-                Runner uptime isn&apos;t available right now.{" "}
-                <IconButton
-                  icon="retry"
-                  size="row"
-                  label="Retry loading runner uptime"
-                  tooltip="Retry"
-                  onClick={() => void containers.refetch()}
-                />
-              </p>
+              <UnavailableState
+                message="Runner uptime failed to load."
+                actionLabel="Retry uptime"
+                onAction={() => void containers.refetch()}
+              />
             )}
           </>
         )}

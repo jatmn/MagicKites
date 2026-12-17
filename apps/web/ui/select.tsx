@@ -127,14 +127,23 @@ export function SelectSeparator({
  * submit standard HTML form values or need minimal overhead.
  */
 export function NativeSelect({
+  variant = "default",
   className,
   ...props
-}: ComponentProps<"select">) {
+}: ComponentProps<"select"> & { variant?: "default" | "compact" | "sidebar" }) {
   return (
     <select
       data-slot="native-select"
       className={cn(
-        "min-h-9 rounded-[var(--radius)] border border-[var(--field-border)] bg-[var(--input-bg)] px-2.5 py-1.5 text-[length:var(--text-sm)] font-medium text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus)] disabled:cursor-not-allowed disabled:opacity-55",
+        "max-w-full min-w-0 scroll-mt-22 border focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus)] disabled:cursor-not-allowed disabled:opacity-55 aria-invalid:border-[var(--error)]",
+        variant === "sidebar"
+          ? "min-h-8 rounded-md border-[var(--sidebar-control-border)] bg-[var(--sidebar-control-bg)] px-2 py-1 text-[length:var(--text-xs)] text-[var(--sidebar-ink)]"
+          : cn(
+              "rounded-[var(--radius)] border-[var(--field-border)] bg-[var(--input-bg)] text-[length:var(--text-sm)] text-[var(--ink)]",
+              variant === "compact"
+                ? "px-2 py-1 font-semibold"
+                : "min-h-9 px-2.5 py-1.5 font-medium",
+            ),
         className,
       )}
       {...props}

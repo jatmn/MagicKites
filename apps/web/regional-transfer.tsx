@@ -17,10 +17,6 @@ import {
   EmptyState,
   InfoTip,
   StatusBadge,
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
   UnavailableState,
 } from "./ui/index.ts";
 
@@ -49,19 +45,9 @@ function TransferAmount({
   const detail =
     (difference ? "Exact difference" : "Exact") + ": " + cost.exact;
   return (
-    <TooltipProvider>
-      <Tooltip>
-        <TooltipTrigger
-          type="button"
-          aria-label={cost.text + " (" + detail + ")"}
-        >
-          <span className="cursor-help underline decoration-dotted">
-            {cost.text}
-          </span>
-        </TooltipTrigger>
-        <TooltipContent>{detail}</TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
+    <InfoTip text={detail} label={cost.text + " (" + detail + ")"}>
+      {cost.text}
+    </InfoTip>
   );
 }
 

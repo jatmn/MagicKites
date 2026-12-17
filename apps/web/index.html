@@ -19,9 +19,14 @@
     <script type="module" src="./entry.ts"></script>
   </head>
   <body>
-    <div id="dashboard"></div>
+    <div
+      id="dashboard"
+      class="grid grid-cols-1 min-[68rem]:grid-cols-[13.75rem_minmax(0,1fr)]"
+    ></div>
     <noscript
-      ><p class="notice">Turn on JavaScript to use the dashboard.</p></noscript
+      ><p class="bg-[var(--info-soft)] p-3 text-[var(--info)]">
+        Turn on JavaScript to use the dashboard.
+      </p></noscript
     >
   </body>
 </html>

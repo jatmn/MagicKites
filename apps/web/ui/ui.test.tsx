@@ -13,7 +13,10 @@ import {
   BreadcrumbList,
   BreadcrumbPage,
   BreadcrumbSeparator,
+  ActionButton,
   Button,
+  IconButton,
+  InfoTip,
   Card,
   CardContent,
   CardFooter,
@@ -23,6 +26,9 @@ import {
   ChoiceCard,
   DataTable,
   Dialog,
+  NativeDialog,
+  NativeDialogHeader,
+  LabeledSwitch,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -150,6 +156,32 @@ describe("apps/web/ui shared layer", () => {
     expect(html).toContain('href="#/pools/linux/settings/scaling"');
   });
 
+  test("native dialogs and labelled switches retain their accessible names and pending states", () => {
+    const html = renderToStaticMarkup(
+      <NativeDialog aria-labelledby="runner-confirm">
+        <NativeDialogHeader>
+          <h2 id="runner-confirm">Power</h2>
+        </NativeDialogHeader>
+        <LabeledSwitch
+          checked={false}
+          data-state="draining"
+          aria-label="Power"
+          disabled
+          aria-busy
+        >
+          Shutting down
+        </LabeledSwitch>
+      </NativeDialog>,
+    );
+    expect(html).toContain('aria-labelledby="runner-confirm"');
+    expect(html).toContain('role="switch"');
+    expect(html).toContain('data-state="draining"');
+    expect(html).toContain('aria-checked="false"');
+    expect(html).toContain('aria-busy="true"');
+    expect(html).toContain('disabled=""');
+    expect(html).toContain("Shutting down");
+  });
+
   test("StatCard and StatCardGrid render label, KPI tone, detail, help tip, sparkline, and link", () => {
     const html = renderToStaticMarkup(
       <StatCardGrid>
@@ -172,8 +204,76 @@ describe("apps/web/ui shared layer", () => {
     expect(html).toContain('data-tone="critical"');
     expect(html).toContain('href="#/runners"');
     expect(html).toContain("Across 3 pools");
-    expect(html).toContain("Runners currently reporting to the manager.");
+    expect(html).toMatch(
+      /<button[^>]*data-slot="tooltip-trigger"[^>]*type="button"[^>]*aria-label="Runners currently reporting to the manager\."[^>]*><svg[^>]*aria-hidden="true"/,
+    );
     expect(html).toContain('data-spark="1"');
+  });
+
+  test("optional help preserves values and omits empty triggers", () => {
+    expect(renderToStaticMarkup(<InfoTip />)).toBe("");
+    expect(renderToStaticMarkup(<InfoTip text="">$0.00</InfoTip>)).toBe(
+      "$0.00",
+    );
+    expect(renderToStaticMarkup(<InfoTip>{0}</InfoTip>)).toBe("0");
+    const zero = renderToStaticMarkup(<InfoTip text="Exact zero">{0}</InfoTip>);
+    expect(zero).toContain("decoration-dotted");
+    expect(zero).toContain(">0</button>");
+    const html = renderToStaticMarkup(
+      <InfoTip text="Exact price">$0.01</InfoTip>,
+    );
+    expect(html).toContain('aria-label="Exact price"');
+    expect(html).toContain(">$0.01</button>");
+  });
+
+  test("compact actions share sizing across buttons and links", () => {
+    for (const control of [
+      <Button key="apply" size="xs">
+        Apply
+      </Button>,
+      <ActionButton key="reset" size="xs" icon="reset">
+        Reset
+      </ActionButton>,
+      <ActionButton key="pools" size="xs" icon="reset" href="#/pools">
+        Pools
+      </ActionButton>,
+    ]) {
+      const html = renderToStaticMarkup(control);
+      expect(html).toContain("min-h-7");
+      expect(html).not.toContain("min-h-9");
+      expect(html).toContain("text-[length:var(--text-xs)]");
+    }
+    expect(
+      renderToStaticMarkup(<IconButton label="Refresh" icon="refresh" />),
+    ).toContain("aria-disabled:opacity-65");
+  });
+
+  test("dialog headers wrap long unbroken names without widening the action row", () => {
+    const label = "A".repeat(129);
+    const html = renderToStaticMarkup(<DialogHeader>{label}</DialogHeader>);
+    expect(html).toContain("min-w-0");
+    expect(html).toContain("wrap-anywhere");
+    expect(html).toContain(label);
+  });
+
+  test("fixed stat grids do not inherit auto-fit widths on narrow screens", () => {
+    for (const columns of [
+      "overview",
+      "overview-compact",
+      "metrics",
+    ] as const) {
+      const grid = renderToStaticMarkup(<StatCardGrid columns={columns} />);
+      expect(grid).toContain("grid-cols-2");
+      expect(grid).not.toContain("auto-fit");
+    }
+    const badge = renderToStaticMarkup(
+      <Badge wrap>
+        <code>{"ENV_".repeat(25)}</code>
+        <Button>Remove</Button>
+      </Badge>,
+    );
+    expect(badge).toContain("wrap-anywhere");
+    expect(badge).not.toContain("whitespace-nowrap");
   });
 
   test("six-column stat rows preserve long details at desktop width", () => {
@@ -616,6 +716,7 @@ describe("apps/web/ui shared layer", () => {
     );
 
     expect(html).toContain('data-slot="sidebar-nav"');
+    expect(html).toContain("min-[68rem]:grid");
     expect(html).toContain('data-group="overview"');
     expect(html).toContain("Overview");
     expect(html).toContain('aria-current="page"');

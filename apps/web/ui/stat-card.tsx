@@ -52,7 +52,7 @@ export function StatCard({
         className,
       )}
     >
-      <div className="flex items-start justify-between gap-[var(--space-2)] text-[length:var(--text-xs)] leading-snug font-semibold text-[var(--muted)]">
+      <div className="flex items-start justify-between gap-[var(--space-2)] text-[length:var(--text-xs)] leading-tight font-semibold text-[var(--muted)]">
         {href ? (
           <a
             href={href}
@@ -68,7 +68,7 @@ export function StatCard({
       <div
         data-slot="stat-value"
         className={cn(
-          "mt-auto flex flex-wrap items-baseline gap-x-[var(--space-2)] gap-y-[var(--space-1)] text-[length:var(--text-kpi)] leading-tight font-semibold tabular-nums",
+          "mt-auto flex flex-wrap items-baseline gap-x-[var(--space-2)] gap-y-[var(--space-1)] text-[length:var(--text-kpi)] leading-[1.2] font-[650] tabular-nums",
           valueToneClasses[tone],
         )}
       >
@@ -82,6 +82,7 @@ export function StatCard({
             wrapDetail ? "wrap-anywhere" : "truncate",
             "text-[length:var(--text-xs)] font-medium text-[var(--muted)]",
           )}
+          title={typeof detail === "string" ? detail : undefined}
         >
           {detail}
         </div>
@@ -94,7 +95,9 @@ export function StatCardGrid({
   className,
   columns = "auto",
   ...props
-}: ComponentProps<"div"> & { columns?: "auto" | 6 }) {
+}: ComponentProps<"div"> & {
+  columns?: "auto" | 6 | "overview" | "overview-compact" | "metrics";
+}) {
   return (
     <div
       data-slot="stat-card-grid"
@@ -102,7 +105,16 @@ export function StatCardGrid({
         "grid min-w-0 gap-[var(--space-3)]",
         columns === 6
           ? "grid-cols-1 min-[26rem]:grid-cols-2 sm:grid-cols-3 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6"
-          : "grid-cols-[repeat(auto-fit,minmax(min(100%,11.5rem),1fr))]",
+          : columns === "metrics"
+            ? "auto-rows-fr grid-cols-2 min-[720px]:grid-cols-4"
+            : columns === "overview" || columns === "overview-compact"
+              ? cn(
+                  "auto-rows-fr grid-cols-2 min-[720px]:grid-cols-3",
+                  columns === "overview"
+                    ? "min-[1280px]:grid-cols-6"
+                    : "min-[1280px]:grid-cols-5",
+                )
+              : "grid-cols-[repeat(auto-fit,minmax(min(100%,11.5rem),1fr))]",
         className,
       )}
       {...props}
