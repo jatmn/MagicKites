@@ -11446,12 +11446,14 @@ async function webhookFixture(
   grants?: string,
   dispatch = false,
   githubOnly = false,
+  verified?: PilotGate[],
 ) {
   const f = await fixture({
     grants,
     log,
     githubOnly,
     writes: dispatch,
+    verified,
     runnerHttpsProxyIps: dispatch && !githubOnly ? ["203.0.113.1"] : [],
     runnerHttpsProxySecret: dispatch && githubOnly ? proxySecret : undefined,
     webhookSecret: githubOnly ? undefined : "buildkite-fixture",
@@ -11608,6 +11610,7 @@ test("a GitHub-only manager scales from zero and dispatches jobs for two reposit
     "1234:admin:*",
     true,
     true,
+    [...pilotGates],
   );
   cleanup.push(() => f.pump.stop());
   await f.loop.stop();
@@ -11650,7 +11653,7 @@ test("a GitHub-only manager scales from zero and dispatches jobs for two reposit
         write({
           ...pool,
           routingBackend: "github",
-          scalingPolicy: queueScaling,
+          scalingPolicy: { ...queueScaling, busyTarget: 1 },
         }),
       )
     ).status,
@@ -11765,6 +11768,40 @@ test("a GitHub-only manager scales from zero and dispatches jobs for two reposit
     "/repos/team/app/actions/runners/generate-jitconfig",
     "/repos/dev/private/actions/runners/generate-jitconfig",
   ]);
+
+  // A replay must never authenticate or replace a supervisor that still checks in.
+  const bootstrap = "Bearer " + environment.MAGICKITES_RUNNER_TOKEN;
+  const current = headers.Authorization;
+  headers.Authorization = bootstrap;
+  expect((await runner("renew")).status).toBe(401);
+  headers.Authorization = current;
+  const advanceMinute = async () => {
+    f.advance(60_000);
+    await f.lease.step();
+    await f.pump.pass();
+    await f.loop.pass();
+  };
+  const replacements = () =>
+    f.observe
+      .query("SELECT reason FROM operations WHERE kind = 'replace-runner'")
+      .all();
+  // Recover while the loop reads the provider, after it saw the stale proof.
+  let recovered: number | undefined;
+  f.providers.overview = async () => {
+    recovered = (await runner("claim", { waitSeconds: 0 })).status;
+    return overview();
+  };
+  await advanceMinute();
+  f.providers.overview = async () => overview();
+  expect(recovered).toBe(204);
+  expect(replacements()).toEqual([]);
+
+  // A restart restores the original environment even after multiple rotations.
+  expect((await runner("renew")).status).toBe(200);
+  headers.Authorization = bootstrap;
+  expect((await runner("renew")).status).toBe(401);
+  await advanceMinute();
+  expect(replacements()).toEqual([{ reason: "supervisor-restarted" }]);
 });
 
 test("GitHub webhook admission enforces the event list, size, delivery ID and separate signature budgets", async () => {

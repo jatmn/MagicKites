@@ -913,10 +913,12 @@ and either a matching secret or a listed peer. With neither configured,
 only direct HTTPS works. Check
 `runner-request-failed` logs for status 400 if renewal fails at startup.
 
-After a restart or lost renewal response, a reporter may only have an old
-credential. The manager never reactivates it. Once the current credential
-expires (at most 15 minutes after rotation), the control loop replaces the
-idle runner with a fresh one. Check Activity for `supervisor-credential-expired`.
+After a supervised runner restarts, its original bootstrap may already have
+rotated. The manager rejects it and waits one minute for a request with
+the current credential. If none arrives, the control loop schedules an idle
+replacement. Look for `supervisor-restarted` in Activity. When the manager
+cannot recognize the old token, the fallback is `supervisor-credential-expired`
+at most 15 minutes after rotation.
 The loop waits for complete observations, enabled writes, retirement checks,
 a valid image pin, budget and room to start the successor. If a pool has no
 spare capacity, allow headroom for one runner. Repeated expiry on new runners

@@ -3,6 +3,7 @@ import { RateLimiter } from "./app.ts";
 import { providerErrorKind } from "../../../packages/providers/http.ts";
 import {
   authenticateRunner,
+  noteRejectedBootstrap,
   rotateRunnerCredential,
 } from "../../../packages/control/store/runner-credentials.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
@@ -351,6 +352,7 @@ export function createTelemetryRoute(options: {
           }
         } else {
           established.delete(hint);
+          if (renew) await noteRejectedBootstrap(options.store, proof);
         }
       } else {
         runner = options.telemetry.known(key);

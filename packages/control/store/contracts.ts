@@ -55,6 +55,7 @@ import migration039 from "../migrations/039.sql" with { type: "text" };
 import migration040 from "../migrations/040.sql" with { type: "text" };
 import migration041 from "../migrations/041.sql" with { type: "text" };
 import migration042 from "../migrations/042.sql" with { type: "text" };
+import migration043 from "../migrations/043.sql" with { type: "text" };
 
 export const migrations = [
   { version: 1, sql: migration001 },
@@ -99,6 +100,7 @@ export const migrations = [
   { version: 40, sql: migration040 },
   { version: 41, sql: migration041 },
   { version: 42, sql: migration042 },
+  { version: 43, sql: migration043 },
 ];
 
 // The lease must exist before a manager can fence the application migrations.
@@ -245,6 +247,8 @@ export function readSession(
 export interface OperationSubmission {
   poolId: string;
   runnerId?: string;
+  /** A current proof clears the restart hint without changing the pool revision. */
+  expectedRestartAt?: number;
   requestKey: string;
   requestHash: string;
   expectedRevision: number;
@@ -328,6 +332,9 @@ export const submissionStateSql = `
     (pools.power_off = 1 AND $requiresPower = 1) AS blockedByPower,
     ($runnerId IS NULL OR EXISTS(
       SELECT 1 FROM runners WHERE pool_id = $poolId AND runner_id = $runnerId
+        AND ($expectedRestartAt IS NULL OR EXISTS (
+          SELECT 1 FROM runner_credentials WHERE runner_id = $runnerId
+            AND revoked_at IS NULL AND restart_at = $expectedRestartAt))
     )) AS runnerExists,
     coalesce(
       (SELECT id FROM operations
@@ -379,6 +386,7 @@ export function submissionStateArgs(command: OperationSubmission) {
   return {
     $poolId: command.poolId,
     $runnerId: command.runnerId ?? null,
+    $expectedRestartAt: command.expectedRestartAt ?? null,
     $requestKey: command.requestKey,
     $affectsCapacity: Number(command.affectsCapacity),
     $budgetShutdown: Number(

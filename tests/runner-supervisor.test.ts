@@ -65,7 +65,8 @@ interface Options {
   failCleanup?: boolean;
   idleSignal?: boolean;
   rotate?: boolean;
-  lateAdoption?: boolean;
+  adoptAfterSeconds?: number;
+  longJob?: boolean;
   wakeReporter?: boolean;
   ignoreStop?: boolean;
   rejectHeartbeat?: boolean;
@@ -79,6 +80,7 @@ async function run(orders: object[], options: Options = {}) {
   const state = join(dir, "telemetry");
   const tmp = join(dir, "tmp");
   const trace = join(dir, "trace");
+  const clock = join(dir, "elapsed");
   const file = (name: string) =>
     readFileSync(join(import.meta.dir, "../runner", name), "utf8");
   const executable = (name: string, text: string) =>
@@ -131,6 +133,20 @@ async function run(orders: object[], options: Options = {}) {
       .replace(
         "STOP_SECONDS = 30",
         options.ignoreStop ? "STOP_SECONDS = 0.15" : "STOP_SECONDS = 30",
+      )
+      .replace(
+        // Advance the supervisor clock by its actual requested waits.
+        "self.stopping = threading.Event()",
+        options.adoptAfterSeconds === undefined
+          ? "self.stopping = threading.Event()"
+          : `self.stopping = threading.Event()
+        self.elapsed = 0
+        def advance(seconds):
+            self.elapsed += seconds
+            with open(os.path.join(os.environ["TEST"], "elapsed"), "w") as clock:
+                print(self.elapsed, file=clock)
+        self.stopping.wait = advance
+        time.monotonic = lambda: self.elapsed`,
       )
       .replace("HEARTBEAT_SECONDS = 5", "HEARTBEAT_SECONDS = 0.15")
       .replace("REPORTER_RETRY_SECONDS = 5", "REPORTER_RETRY_SECONDS = 0.1")
@@ -205,6 +221,12 @@ async function run(orders: object[], options: Options = {}) {
       'touch "$(dirname "$0")/.runner"',
       'echo github >> "$TEST/trace"',
       ...wait,
+      ...(options.longJob
+        ? [
+            "while [[ ! -e $TEST/confirmed ]]; do sleep .02; done",
+            'echo completed >> "$TEST/trace"',
+          ]
+        : []),
       "exit 0",
     ].join("\n"),
   );
@@ -212,6 +234,7 @@ async function run(orders: object[], options: Options = {}) {
   let token = bootstrap;
   let renewals = 0;
   let renewAttempts = 0;
+  let renewalSeconds = 0;
   let telemetry = 0;
   let claims = 0;
   let badProofs = 0;
@@ -235,7 +258,10 @@ async function run(orders: object[], options: Options = {}) {
         return new Response(null, { status: 401 });
       }
       if (path === "/v1/runner/renew") {
-        if (++renewAttempts === 1 && options.lateAdoption)
+        renewAttempts++;
+        if (existsSync(clock))
+          renewalSeconds = Number(readFileSync(clock, "utf8"));
+        if (renewalSeconds < (options.adoptAfterSeconds ?? 0))
           return new Response(null, { status: 401 });
         token = String(++renewals).padStart(43, "b");
         return new Response(token);
@@ -264,6 +290,11 @@ async function run(orders: object[], options: Options = {}) {
       }
       if (path === "/v1/runner/report") {
         reports.push(body);
+        if (body.event === "heartbeat" && options.longJob) {
+          if (reports.length === 2) return new Response(github.jitConfig);
+          writeFileSync(join(dir, "confirmed"), "");
+          return new Response(null, { status: 204 });
+        }
         if (body.event === "heartbeat" && options.rejectHeartbeat)
           return new Response(null, { status: 503 });
         if (body.event === "heartbeat" && timeline().length) {
@@ -338,9 +369,11 @@ async function run(orders: object[], options: Options = {}) {
       expect(readdirSync(join(tmp, "job"))).toEqual([]);
     return {
       code,
+      diagnostic: stderr.trim().split("\n").at(-1),
       claims,
       renewals,
       renewAttempts,
+      renewalSeconds,
       telemetry,
       reports,
       timeline: timeline(),
@@ -408,6 +441,39 @@ test("manager cancellation reaches the running agent after renewal and cleanup p
   });
 });
 
+test("a GitHub job survives a malformed first heartbeat reply and completes after confirmation", async () => {
+  const result = await run([github], { longJob: true });
+  expect(result).toMatchObject({
+    code: 0,
+    timeline: ["github", "completed", "cleanup"],
+  });
+  expect(result.reports.map(({ event }) => event).slice(0, 3)).toEqual([
+    "started",
+    "heartbeat",
+    "heartbeat",
+  ]);
+  expect(result.reports.at(-1)).toEqual({
+    claimId: "b",
+    event: "finished",
+    exitStatus: 0,
+    cancelled: false,
+    cleanupOk: true,
+  });
+});
+
+test("a restarted supervisor stops retrying a rotated bootstrap and explains why", async () => {
+  const result = await run([], { adoptAfterSeconds: Infinity });
+  expect(result).toMatchObject({
+    code: 1,
+    claims: 0,
+    renewals: 0,
+    renewalSeconds: 120,
+  });
+  expect(result.diagnostic).toMatch(
+    /^bunny runner: .*renew.*401.*bootstrap.*cleanupOk=unknown$/,
+  );
+});
+
 test("SIGTERM drains the GitHub wrapper and never asks for another order", async () => {
   const result = await run([github, buildkite], { signal: true });
   expect(result).toMatchObject({
@@ -446,6 +512,9 @@ test("cleanup failure reports the original status and prevents warm reuse", asyn
     exitStatus: 7,
     cleanupOk: false,
   });
+  expect(result.diagnostic).toMatch(
+    /^bunny runner: .*exitStatus=7 .*cleanupOk=false reap=ok cleanup=exit-1$/,
+  );
 });
 
 test("malformed or mixed orders and static credentials never launch a provider", async () => {
@@ -475,12 +544,11 @@ test("malformed or mixed orders and static credentials never launch a provider",
 
 test("initial renewal waits for app adoption, and a rejected current credential stops further claims", async () => {
   const result = await run([new Response(null, { status: 401 }), github], {
-    lateAdoption: true,
+    adoptAfterSeconds: 45,
   });
   expect(result).toMatchObject({
     code: 1,
     claims: 1,
-    renewAttempts: 2,
     renewals: 1,
     timeline: [],
   });
@@ -548,7 +616,11 @@ test("exhausted heartbeat retries cancel the running job, report cleanup and ret
   expect(
     result.reports.filter((row) => row.event === "heartbeat"),
   ).toHaveLength(3);
+  expect(result.diagnostic).toMatch(
+    /^bunny runner: .*report.*503.*heartbeat.*cleanupOk=true/,
+  );
   expect(result).toMatchObject({
+    code: 1,
     claims: 1,
     timeline: ["buildkite", "stopped", "cleanup"],
   });
@@ -590,6 +662,9 @@ test("missing child process information fails cleanup and prevents reuse", async
     claims: 1,
     timeline: ["buildkite", "cleanup"],
   });
+  expect(result.diagnostic).toMatch(
+    /^bunny runner: .*exitStatus=7 .*cleanupOk=false reap=FileNotFoundError cleanup=ok$/,
+  );
   expect(result.reports.at(-1)).toMatchObject({
     event: "finished",
     exitStatus: 7,
