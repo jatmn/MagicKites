@@ -170,7 +170,7 @@ export function safeAlertLink(
   let href: string | null = null;
   if (
     typeof alert.link === "string" &&
-    // Manager alerts for this pool predate the reserved creation route.
+    // The manager sends the creation URL for alerts on a pool named "new".
     !(alert.poolId === "new" && alert.link === "#/pools/new") &&
     /^#\/[A-Za-z0-9/_%?=&.-]*$/.test(alert.link)
   ) {
