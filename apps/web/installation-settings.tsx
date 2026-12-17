@@ -126,6 +126,7 @@ interface SettingsProps {
   jobsError: string | undefined;
   selected: string | undefined;
   refresh: () => void;
+  onPricesSaved?: () => void;
 }
 
 const denied = (
@@ -326,7 +327,10 @@ export function SettingsContent(props: SettingsProps) {
           {(canSetup || pool.includes("view-status")) && <Regions {...props} />}
           {canSeeUsage && (
             <Suspense fallback={loading}>
-              <BunnyPrices session={session} />
+              <BunnyPrices
+                session={session}
+                onPricesSaved={props.onPricesSaved}
+              />
             </Suspense>
           )}
           {!canSetup &&

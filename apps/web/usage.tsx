@@ -1736,6 +1736,7 @@ export function createUsage(
   let renderKey = 0;
   let foreground = 0;
   let dialogDirty = false;
+  let refreshAfterEdit = false;
   let active = false;
   let timer: ReturnType<typeof setInterval> | undefined;
 
@@ -1808,7 +1809,9 @@ export function createUsage(
         if (currentEditor()) void load(message, false, section, unread);
       },
       discard: () => {
-        if (accessGeneration === lifetime) dialogDirty = false;
+        if (accessGeneration !== lifetime) return;
+        dialogDirty = false;
+        if (refreshAfterEdit) invalidatePrices();
       },
     };
     const costOverTime =
@@ -1986,6 +1989,7 @@ export function createUsage(
     ] as const;
     try {
       if (section || force) {
+        refreshAfterEdit = false;
         // Rate changes and refreshed usage affect both tabs and every pool.
         queries.removeQueries({ queryKey: ["manager-usage"] });
       }
@@ -2062,6 +2066,27 @@ export function createUsage(
     else void queries.cancelQueries({ queryKey: ["manager-usage"] });
   }
 
+  function clearReports() {
+    refreshAfterEdit = false;
+    cancelReads(true);
+    report = null;
+    history = null;
+    status = "";
+    notice = null;
+  }
+
+  function invalidatePrices() {
+    if (!session) return;
+    if (active && editing()) {
+      refreshAfterEdit = true;
+      return;
+    }
+    // History drill-down and exports also reuse the last rendered month.
+    clearReports();
+    if (active) void load();
+    else render();
+  }
+
   function refresh() {
     if (active && !container.hidden && session && !editing())
       void load("", true, undefined, undefined, true);
@@ -2070,12 +2095,14 @@ export function createUsage(
   return {
     refresh,
     setTab,
+    invalidatePrices,
     setActive(next: boolean) {
       if (active === next) return;
       active = next;
       clearInterval(timer);
       if (!active) {
-        cancelReads(false);
+        if (refreshAfterEdit) clearReports();
+        else cancelReads(false);
         // A modal left open on a hidden page would keep the next page inert.
         for (const dialog of container.querySelectorAll<HTMLDialogElement>(
           "dialog[open]",
@@ -2118,14 +2145,10 @@ export function createUsage(
     },
     hide() {
       clearInterval(timer);
-      cancelReads(true);
+      clearReports();
       accessGeneration++;
       dialogDirty = false;
       session = null;
-      report = null;
-      history = null;
-      status = "";
-      notice = null;
       container.hidden = true;
       root.render(null);
     },

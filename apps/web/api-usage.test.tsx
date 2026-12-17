@@ -5,12 +5,21 @@ import { parseDashboardRoute } from "./dashboard-navigation.ts";
 import { ApiReport } from "./api-usage.tsx";
 
 test("API usage links to Settings and shows quota headroom, missing headers, combined purposes and failures with their causes", () => {
-  const link = safeAlertLink({
-    kind: "api-rate-limit",
-    severity: "warning",
-    message: "Limited",
-    link: "#/settings/api-usage",
-  });
+  const link = safeAlertLink(
+    {
+      kind: "api-rate-limit",
+      severity: "warning",
+      message: "Limited",
+      link: "#/settings/api-usage",
+    },
+    {
+      githubUserId: 100,
+      role: "admin",
+      pools: "*",
+      csrfToken: "t",
+      capabilities: { pool: [], installation: [] },
+    },
+  );
   expect(link?.label).toContain("API usage");
   expect(parseDashboardRoute(link!.href)).toEqual({
     section: "settings",

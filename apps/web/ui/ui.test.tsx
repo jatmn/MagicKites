@@ -440,6 +440,13 @@ describe("apps/web/ui shared layer", () => {
     expect(html).toContain('data-slot="select-trigger"');
   });
 
+  test("empty status alerts stay mounted without an empty box", () => {
+    const html = renderToStaticMarkup(<Alert>{""}</Alert>);
+    expect(html).toContain('role="status"');
+    expect(html).toContain('class="sr-only"');
+    expect(renderToStaticMarkup(<Alert>Saved</Alert>)).not.toContain("sr-only");
+  });
+
   test("quiet alerts and labelled outline actions use distinct tones", () => {
     const html = renderToStaticMarkup(
       <>

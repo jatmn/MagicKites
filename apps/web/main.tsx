@@ -290,6 +290,7 @@ export function startDashboard(options?: StartDashboardOptions) {
   >();
   let creationGeneration = 0;
   let usersGeneration = 0;
+  let priceGeneration = 0;
   let creationComplete = false;
   let justCreated:
     { poolId: string; warnings: PoolTokenWarningDetail[] } | undefined;
@@ -493,7 +494,7 @@ export function startDashboard(options?: StartDashboardOptions) {
       return;
     historyShownPools = historyPools;
     historyShownUsage = canUsage;
-    historyView.setPools(historyChoicesState, canUsage);
+    historyView.setPools(historyChoicesState, canUsage, session);
   }
 
   function syncUsagePools(session: Session) {
@@ -907,6 +908,7 @@ export function startDashboard(options?: StartDashboardOptions) {
 
   function resetRouteViews() {
     usersGeneration++;
+    priceGeneration++;
     fleetAccessGeneration++;
     runnerTableStates.clear();
     resetCreation();
@@ -1336,6 +1338,9 @@ export function startDashboard(options?: StartDashboardOptions) {
     } else {
       historyView?.setActive(false);
     }
+    // Bunny can reveal changed prices even when a previous write completed off-page.
+    if (previousPage === "bunny" && settingsPage !== "bunny" && canSeeUsage)
+      usageView?.invalidatePrices();
     if (section === "usage" && session && canSeeUsage) {
       const usageTab =
         route.section === "usage" ? (route.tab ?? "overview") : "overview";
@@ -1472,7 +1477,9 @@ export function startDashboard(options?: StartDashboardOptions) {
         </Suspense>
       );
     } else if (section === "fleet" && data) {
-      lead = <FleetAttention data={data} canCreate={canCreate} />;
+      lead = (
+        <FleetAttention data={data} canCreate={canCreate} session={session} />
+      );
     } else if (
       section === "pools" &&
       pool &&
@@ -1582,6 +1589,7 @@ export function startDashboard(options?: StartDashboardOptions) {
       introMounted = false;
     }
     if (settingsPage && session) {
+      const generation = priceGeneration;
       const pageTitle =
         settingsPages.find(({ id }) => id === settingsPage)?.label ??
         "Settings";
@@ -1597,7 +1605,7 @@ export function startDashboard(options?: StartDashboardOptions) {
         (settingsPage === "maintenance" && canMaintain && !!data);
       settingsRoot.render(
         <SettingsContent
-          key={fleetAccessGeneration}
+          key={settingsPage === "bunny" ? generation : fleetAccessGeneration}
           session={session}
           page={settingsPage}
           data={data}
@@ -1608,6 +1616,13 @@ export function startDashboard(options?: StartDashboardOptions) {
           }
           jobsError={jobsError}
           selected={route.section === "settings" ? route.limitPool : undefined}
+          onPricesSaved={() => {
+            if (
+              generation === priceGeneration &&
+              hasUsageAccess(currentSession)
+            )
+              usageView?.invalidatePrices();
+          }}
           refresh={triggerRefresh}
         />,
       );
@@ -2040,6 +2055,8 @@ export function startDashboard(options?: StartDashboardOptions) {
       // same account and grants, without putting the token in React keys.
       const signInChanged =
         previous !== null && previous.csrfToken !== session.csrfToken;
+      // A price save can complete after the operator has returned to Costs.
+      if (signInChanged) priceGeneration++;
       const usersSessionChanged = signInChanged && route.section === "users";
       const creationSessionChanged =
         signInChanged &&
@@ -2073,6 +2090,7 @@ export function startDashboard(options?: StartDashboardOptions) {
         grantsChanged ||
         creationSessionChanged ||
         usersSessionChanged ||
+        (signInChanged && settingsPage === "bunny") ||
         destination
       ) {
         renderPage();

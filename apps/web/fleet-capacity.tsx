@@ -614,14 +614,18 @@ export function createFleetCapacity(
             </div>
           </FormSection>
         </form>
-        {status && (
-          <Alert
-            tone={saving ? "info" : status === "Saved." ? "good" : "critical"}
-            actions={retryButton}
-          >
-            {status}
-          </Alert>
-        )}
+        <Alert
+          tone={
+            saving || !status
+              ? "info"
+              : status === "Saved."
+                ? "good"
+                : "critical"
+          }
+          actions={retryButton}
+        >
+          {status}
+        </Alert>
       </div>,
     );
   }

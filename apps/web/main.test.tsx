@@ -777,8 +777,8 @@ test("a capped pool links to its own runner limit alongside app, region and pod 
     "16 of 16 5 of 5 2 of 2 2 cores of 4 cores 10 GB of 16 GB 9 GB of 10 GB",
   );
   expect(readings).toContain("Replicas by app and region");
-  expect(readings).toContain("More replicas need another app");
-  expect(readings).toContain("Disk guard blocks new jobs");
+  expect(readings).toContain("Regional replica limit reached");
+  expect(readings).toContain("Disk use at 90% or higher");
   expect(html).toContain('href="#/pools/pool-a/settings/capacity"');
   expect(html).not.toContain("Unavailable");
   expect(html.match(/data-slot="table-row"/g)).toHaveLength(2);
@@ -1652,6 +1652,36 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
   expect(filteredBudgetsHtml).toContain("Fleet (every pool)");
   expect(filteredBudgetsHtml).toContain("Pool pool-a");
   expect(filteredBudgetsHtml).not.toContain("Pool pool-b");
+
+  // Returning from prices must not expose stale budgets or export a prior total.
+  const beforePrices = usageRequests.length;
+  const filteredMonth = usageRequests.at(-1);
+  if (!filteredMonth) throw new Error("Expected a filtered monthly request");
+  harness.navigate("#/settings/bunny");
+  const pricesSaved = findReactElement(
+    harness.rendered.get("settings-content"),
+    (el) => el.type === SettingsContent,
+  )?.props.onPricesSaved;
+  if (typeof pricesSaved !== "function")
+    throw new Error("Missing price completion callback");
+  harness.navigate("#/usage/budgets");
+  expect(harness.html("usage")).not.toContain("Fleet (every pool)");
+  const exportButton = () =>
+    findReactElement(
+      harness.rendered.get("usage"),
+      (el) => el.props.label === "Export costs as JSON",
+    );
+  expect(exportButton()?.props.disabled).toBe(true);
+  expect(usageRequests.slice(beforePrices)).toEqual([filteredMonth]);
+  // A price save completing after navigation supersedes the read just started.
+  pricesSaved();
+  await waitFor(() => harness.html("usage").includes("Fleet (every pool)"));
+  expect(exportButton()?.props.disabled).toBe(false);
+  expect(usageRequests.slice(beforePrices)).toEqual([
+    filteredMonth,
+    filteredMonth,
+  ]);
+  expect(harness.html("usage")).not.toContain("Pool pool-b");
 
   harness.navigate("#/usage/history");
   await waitFor(() => harness.html("usage").includes("Peak 3"));
@@ -2744,6 +2774,40 @@ test("Settings links each page and isolates a mixed viewer’s limits from insta
   expect(content()).not.toContain("Queues connected");
   expect(paths).not.toContain("/v1/policies/fleet");
   expect(paths).not.toContain("/v1/setup/pool-options");
+});
+
+test("Bunny price edits stay local to a sign-in even for the same account", async () => {
+  const harness = createDashboardHarness("#/settings/bunny");
+  let csrfToken = "initial-sign-in";
+  harness.setFetch((url) => {
+    if (url === "/v1/session")
+      return Response.json({ ...adminSession, csrfToken });
+    if (url === "/v1/fleet") return Response.json(healthyFleet);
+    if (url === "/v1/alerts") return Response.json({ alerts: [] });
+    return new Response(null, { status: 404 });
+  });
+  const dashboard = startDashboard({
+    createContainerRoot: harness.createContainerRoot,
+  });
+  cleanup.push(() => dashboard.stop());
+  const settings = () =>
+    findReactElement(
+      harness.rendered.get("settings-content"),
+      (el) => el.type === SettingsContent,
+    );
+  const idle = () =>
+    !harness.elements.get("refresh")?.attributes.has("aria-busy");
+  await waitFor(() => !!settings() && idle());
+  const initialKey = settings()?.key;
+  expect(initialKey).not.toContain(csrfToken);
+  csrfToken = "replacement-sign-in";
+  for (const listener of harness.elements
+    .get("refresh")
+    ?.listeners.get("click") ?? [])
+    listener(new Event("click"));
+  await waitFor(idle);
+  expect(settings()?.key).not.toBe(initialKey);
+  expect(settings()?.key).not.toContain(csrfToken);
 });
 
 test("Failed Buildkite setup retries keep the current queue diagnosis", async () => {

@@ -1383,12 +1383,18 @@ test("BunnyPermissionsHealth renders all checks, warning banner with runbook lin
   expect(zeroHtml).not.toContain('role="alert"');
 
   expect(
-    safeAlertLink({
-      kind: "bunny-statistics-permission-missing",
-      severity: "warning",
-      message:
-        "Bunny key lacks Statistics permission: CPU, RAM and cost readings disabled.",
-    }),
+    safeAlertLink(
+      {
+        kind: "bunny-statistics-permission-missing",
+        severity: "warning",
+        message:
+          "Bunny key lacks Statistics permission: CPU, RAM and cost readings disabled.",
+      },
+      {
+        csrfToken: "t",
+        capabilities: { pool: [], installation: ["view-policy"] },
+      },
+    ),
   ).toEqual({ href: "#/settings/bunny", label: "Open settings →" });
 });
 

@@ -187,9 +187,9 @@ function poolLimits(pool: Pool, limits: Limits) {
   if (pool.podLimitsExceeded?.[0]) warn("blocked", pool.podLimitsExceeded[0]);
   else if (plan && !plan.ok) warn("packing", plan.message);
   if (disk && disk.used >= disk.limit * ephemeralStorageCriticalRatio)
-    warn("disk", "Disk guard blocks new jobs");
+    warn("disk", "Disk use at 90% or higher");
   if (mostReplicas != null && mostReplicas >= replicaLimit)
-    warn("replicas", "More replicas need another app", false);
+    warn("replicas", "Regional replica limit reached", false);
   return {
     pool,
     href,

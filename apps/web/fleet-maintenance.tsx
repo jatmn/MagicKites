@@ -240,7 +240,7 @@ export function FleetPreview({
         >
           {label}
         </ActionButton>
-        {status && <Alert>{status}</Alert>}
+        <Alert>{status}</Alert>
       </div>
     </>
   );

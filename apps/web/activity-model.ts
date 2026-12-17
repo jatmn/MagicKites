@@ -1,4 +1,8 @@
-import { poolCapabilities, type PoolScopes } from "./settings.ts";
+import {
+  isInstallationAdmin,
+  poolCapabilities,
+  type PoolScopes,
+} from "./settings.ts";
 /** Activity and alert entries as MagicKites sends them, and their wording. */
 
 import { describePolicyIssues } from "../../packages/control/activity/policy.ts";
@@ -46,6 +50,7 @@ export interface AlertsPayload {
 }
 
 export interface AlertSession {
+  githubUserId?: number;
   scopes?: PoolScopes;
   role?: "read-only" | "manager" | "admin";
   pools?: "*" | readonly string[];
@@ -166,6 +171,7 @@ export function canManageAlert(
 
 export function safeAlertLink(
   alert: AlertView,
+  session: AlertSession | null = null,
 ): { href: string; label: string } | null {
   let href: string | null = null;
   if (
@@ -198,6 +204,29 @@ export function safeAlertLink(
       alert.kind === "bunny-statistics-permission-missing"
     )
       href = "#/settings/bunny";
+  }
+  if (href.startsWith("#/settings/")) {
+    const admin = session && isInstallationAdmin(session);
+    const access = session?.capabilities;
+    const fleetPolicy =
+      access?.installation.includes("view-policy") ||
+      access?.installation.includes("set-application-quota");
+    if (href === "#/settings/github" && !admin) return null;
+    if (
+      href === "#/settings/limits" &&
+      !fleetPolicy &&
+      !access?.pool.includes("view-policy")
+    )
+      return null;
+    if (href === "#/settings/bunny" && !fleetPolicy) return null;
+    if (href === "#/settings/api-usage" && !admin) {
+      if (
+        alert.kind !== "buildkite-jobs-unavailable" ||
+        !access?.pool.includes("view-status")
+      )
+        return null;
+      href = "#/settings/buildkite";
+    }
   }
   const label = href.startsWith("#/pools/")
     ? alert.runnerName

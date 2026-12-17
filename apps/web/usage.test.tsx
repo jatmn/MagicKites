@@ -630,6 +630,11 @@ test("background refresh does not clobber dirty budget dialogs", async () => {
   };
 
   let lastRendered: ReactElement | null = null;
+  let nextRender: (() => void) | undefined;
+  const rendered = () =>
+    new Promise<void>((resolve) => {
+      nextRender = resolve;
+    });
   let fetchCount = 0;
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -654,6 +659,8 @@ test("background refresh does not clobber dirty budget dialogs", async () => {
       createContainerRoot: () => ({
         render(node) {
           lastRendered = node as ReactElement | null;
+          nextRender?.();
+          nextRender = undefined;
         },
         unmount() {},
       }),
@@ -669,7 +676,7 @@ test("background refresh does not clobber dirty budget dialogs", async () => {
       },
       [{ id: "pool-a", name: "Pool A" }],
     );
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await rendered();
     const initialFetches = fetchCount;
     expect(initialFetches).toBeGreaterThanOrEqual(2);
 
@@ -707,9 +714,14 @@ test("background refresh does not clobber dirty budget dialogs", async () => {
     expect(details).not.toBeNull();
     view.setTab("budgets");
     details!.props.dirty?.();
+    view.invalidatePrices();
     view.refresh();
-    await new Promise((resolve) => setTimeout(resolve, 20));
     expect(fetchCount).toBe(initialFetches);
+    details?.props.editor.discard();
+    expect(findDetails(lastRendered)).toBeNull();
+    await rendered();
+    expect(fetchCount).toBe(initialFetches + 2);
+    expect(findDetails(lastRendered)).not.toBeNull();
 
     view.hide();
   } finally {

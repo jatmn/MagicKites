@@ -6,6 +6,7 @@ import {
   openActionableAlerts,
   safeAlertLink,
   type AlertsPayload,
+  type AlertSession,
 } from "./activity-model.ts";
 import { fleetLabels, shellLabels, streamLabels } from "./dashboard-labels.ts";
 import { analyticsNumber, formatDurationSeconds } from "./analytics-model.ts";
@@ -287,6 +288,7 @@ export function collectFleetAttentionItems(
   data: FleetResponse | null | undefined,
   alertData: AlertsPayload | undefined,
   summary?: AnalyticsSummary | null,
+  session?: AlertSession | null,
 ): AttentionItem[] {
   const items: AttentionItem[] = [];
   if (alertData) {
@@ -303,7 +305,8 @@ export function collectFleetAttentionItems(
         label: alert.message,
         detail: alert.poolName ?? "Alert",
         href:
-          safeAlertLink(alert)?.href ?? dashboardHref({ section: "activity" }),
+          safeAlertLink(alert, session)?.href ??
+          dashboardHref({ section: "activity" }),
       });
     }
   }
@@ -448,12 +451,19 @@ function formatPercent(value: number | null, limit: number | null): string {
 export function FleetAttention({
   data,
   canCreate,
+  session,
 }: {
+  session?: AlertSession | null;
   data: FleetResponse;
   canCreate: boolean;
 }) {
   const state = useAlertsSnapshot();
-  const items = collectFleetAttentionItems(data, state?.data);
+  const items = collectFleetAttentionItems(
+    data,
+    state?.data,
+    undefined,
+    session,
+  );
   if (state?.status === "error" || state?.isInvalidated)
     items.unshift({
       id: "alerts-error",

@@ -27,6 +27,7 @@ import {
   countOpenAlerts,
   describeEventKind,
   describeOperationAction,
+  type AlertSession,
 } from "./activity-model.ts";
 import {
   analyticsKpiLabels,
@@ -1731,13 +1732,15 @@ export function AnalyticsTabs({
 export function OverviewNeedsAttention({
   fleet,
   summary,
+  session,
 }: {
+  session?: AlertSession | undefined;
   fleet?: FleetResponse | null | undefined;
   summary?: AnalyticsSummary | null | undefined;
 }) {
   const alertState = useAlertsSnapshot();
   const alertData = alertState?.data;
-  const items = collectFleetAttentionItems(fleet, alertData, summary);
+  const items = collectFleetAttentionItems(fleet, alertData, summary, session);
   const emptyMessage = !fleet
     ? "Live pool status is unavailable."
     : !alertData
@@ -1772,6 +1775,7 @@ export function OverviewNeedsAttention({
 
 /** History and monthly cost use the same authorized analytics and CSV contract. */
 export function AnalyticsDashboard({
+  session,
   pools,
   active,
   billing,
@@ -1783,6 +1787,7 @@ export function AnalyticsDashboard({
   initialPool,
   initialPeriod,
 }: {
+  session?: AlertSession | undefined;
   pools: readonly PoolChoice[];
   active: boolean;
   billing?:
@@ -2706,7 +2711,11 @@ export function AnalyticsDashboard({
                 />
               </div>
             )}
-            <OverviewNeedsAttention fleet={fleet} summary={summary.data} />
+            <OverviewNeedsAttention
+              fleet={fleet}
+              summary={summary.data}
+              session={session}
+            />
           </>
         )}
 
@@ -2950,6 +2959,7 @@ export function createHistory(
   let queueSummaries: readonly PoolQueueSummaryView[] | undefined;
   let active = false;
   let canSeeCost = false;
+  let session: AlertSession | undefined;
   let tab: AnalyticsTab = "overview";
   let initialPool: string | undefined;
   let initialPeriod: FleetPeriod | undefined;
@@ -2970,6 +2980,7 @@ export function createHistory(
     if (!pools) return;
     root.render(
       <AnalyticsDashboard
+        session={session}
         key={generation}
         initialPool={initialPool}
         initialPeriod={initialPeriod}
@@ -2984,7 +2995,12 @@ export function createHistory(
     );
   }
   return {
-    setPools(next: readonly PoolChoice[], usage: boolean) {
+    setPools(
+      next: readonly PoolChoice[],
+      usage: boolean,
+      viewer?: AlertSession,
+    ) {
+      session = viewer;
       pools = next;
       canSeeCost = usage;
       container.hidden = false;
@@ -3019,6 +3035,7 @@ export function createHistory(
     hide() {
       generation++;
       pools = null;
+      session = undefined;
       fleet = null;
       tab = "overview";
       initialPool = initialPeriod = undefined;

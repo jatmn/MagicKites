@@ -357,11 +357,14 @@ test("alert lifecycle model counts only open non-info alerts, gates admin scope,
     }),
   ).toEqual({ href: "#/usage/budgets", label: "View budgets →" });
   expect(
-    safeAlertLink({
-      kind: "quota-hold",
-      severity: "critical",
-      message: "Quota",
-      link: "javascript:alert(1)",
-    }),
-  ).toEqual({ href: "#/settings", label: "Open settings →" });
+    safeAlertLink(
+      {
+        kind: "quota-hold",
+        severity: "critical",
+        message: "Quota",
+        link: "javascript:alert(1)",
+      },
+      { ...viewer, capabilities: { pool: ["view-policy"], installation: [] } },
+    ),
+  ).toEqual({ href: "#/settings/limits", label: "Open settings →" });
 });

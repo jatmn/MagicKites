@@ -298,17 +298,22 @@ function archivedStatus(status: string) {
   );
 }
 
+interface PriceAccess {
+  session: EditorSession;
+  onPricesSaved?: (() => void) | undefined;
+}
+
 export function PriceSettings({
   data,
   session,
   reload,
+  onPricesSaved,
   stale = false,
   updatedAt,
-}: {
+}: PriceAccess & {
   stale?: boolean;
   updatedAt?: number;
   data: Pricing;
-  session: EditorSession;
   reload: () => Promise<unknown>;
 }) {
   const standard = data.defaultRateCard ?? bunnyDefaultRateCardFallback;
@@ -348,6 +353,8 @@ export function PriceSettings({
         retire ? "POST" : "PUT",
         body,
       ).catch(() => null);
+      // Costs may have started a read while this write was in flight.
+      if (result?.ok) onPricesSaved?.();
       if (!active.current) return;
       if (!result?.ok) {
         const text =
@@ -360,7 +367,8 @@ export function PriceSettings({
         return;
       }
       setAction(undefined);
-      queries.removeQueries({ queryKey: ["manager-usage"] });
+      if (!onPricesSaved)
+        queries.removeQueries({ queryKey: ["manager-usage"] });
       await reload();
       if (active.current)
         setMessage({
@@ -537,7 +545,7 @@ export function PriceSettings({
   );
 }
 
-export default function BunnyPrices({ session }: { session: EditorSession }) {
+export default function BunnyPrices({ session, onPricesSaved }: PriceAccess) {
   const query = useQuery(
     {
       queryKey: ["settings", "prices"],
@@ -560,6 +568,7 @@ export default function BunnyPrices({ session }: { session: EditorSession }) {
         <PriceSettings
           data={query.data}
           session={session}
+          onPricesSaved={onPricesSaved}
           stale={query.isError}
           updatedAt={query.dataUpdatedAt}
           reload={() => query.refetch()}

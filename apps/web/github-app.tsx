@@ -613,9 +613,7 @@ export default function GitHubApp({
       <Button variant="outline" disabled={busy} onClick={() => void update()}>
         Reload settings
       </Button>
-      {(busy || message) && (
-        <Alert>{busy ? "Loading GitHub App settings…" : message}</Alert>
-      )}
+      <Alert>{busy ? "Loading GitHub App settings…" : message}</Alert>
     </div>
   );
   if (onlyPool)
