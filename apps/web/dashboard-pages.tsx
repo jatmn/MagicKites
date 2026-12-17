@@ -99,7 +99,9 @@ export function DashboardNav({
           ? (route.section === "pools" && route.poolId) ||
             (route.section === "runners" && route.runnerId) ||
             route.section === "setup" ||
-            (route.section === "activity" && route.view === "log")
+            (route.section === "activity" && route.view === "log") ||
+            (route.section === "usage" && route.tab === "budgets") ||
+            (route.section === "savings" && route.view === "sizing")
             ? ("location" as const)
             : ("page" as const)
           : undefined;
@@ -865,12 +867,7 @@ export function DashboardPageSlots() {
         ></section>
       </div>
       <div data-dashboard-section="usage" hidden>
-        <section
-          id="usage"
-          className="panel"
-          aria-label="Costs"
-          hidden
-        ></section>
+        <section id="usage" aria-labelledby="dashboard-page-heading" hidden />
       </div>
       <div data-dashboard-section="activity" hidden>
         <section

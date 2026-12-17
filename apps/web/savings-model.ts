@@ -70,6 +70,41 @@ export function idleSpend(report?: AnalyticsResponse) {
   };
 }
 
+/** Spend reduction over equal, fully measured windows. Negative means higher spend. */
+export function spendReduction(report?: AnalyticsResponse) {
+  const prior = report?.previous;
+  if (
+    !report ||
+    !prior ||
+    report.rateCardMissing ||
+    prior.to !== report.from ||
+    prior.to - prior.from !== report.to - report.from ||
+    report.width <= 0
+  )
+    return null;
+  const width = report.width;
+  function total(
+    series: AnalyticsResponse["current"],
+    from: number,
+    to: number,
+  ) {
+    if (series.length !== 1 || !series[0]) return null;
+    let next = from;
+    let sum = 0;
+    for (const p of series[0].points) {
+      if (p.at !== next || p.value === null || p.samples <= 0) return null;
+      next = p.to ?? p.at + width;
+      if ((p.sourceFrom ?? p.at) !== p.at || (p.sourceTo ?? next) !== next)
+        return null;
+      sum += p.value;
+    }
+    return next === to ? sum : null;
+  }
+  const previous = total(prior.series, prior.from, prior.to);
+  const current = total(report.current, report.from, report.to);
+  return previous === null || current === null ? null : previous - current;
+}
+
 export type SizingConfidence = "high" | "partial";
 
 export interface SizingResult {
@@ -519,7 +554,7 @@ export interface ScaleToZeroMetrics {
 export type ScaleToZeroActionState =
   | {
       readonly kind: "action";
-      readonly label: "Scale to zero when idle";
+      readonly label: "Scale to zero";
       readonly detail: "after 2 min idle";
     }
   | {
@@ -610,7 +645,7 @@ function describePoolScaling(pool: PoolLeaderboardInput): string {
   return "Active";
 }
 
-/** Decide whether a pool should offer the Scale to zero when idle action or plain-language status text. */
+/** Decide whether a pool should offer the Scale to zero action or plain-language status text. */
 export function evaluateScaleToZeroAction(
   pool: Pick<
     PoolLeaderboardInput,
@@ -684,7 +719,7 @@ export function evaluateScaleToZeroAction(
 
   return {
     kind: "action",
-    label: "Scale to zero when idle",
+    label: "Scale to zero",
     detail: "after 2 min idle",
   };
 }
@@ -921,7 +956,7 @@ const regionalTierIndex = new Map<string, number>(
 );
 const otherZoneSeriesIndex = regionalTierEntries.length;
 
-/** Build the pure view model for the Savings regional transfer comparison card. */
+/** Build the view model for the regional transfer comparison. */
 export function buildRegionalTransferComparison(
   input: RegionalTransferInput,
 ): RegionalTransferComparison {

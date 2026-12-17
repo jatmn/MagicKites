@@ -2747,8 +2747,13 @@ export function AnalyticsDashboard({
                   {canSeeCost && (
                     <>
                       {" "}
-                      <a href={dashboardHref({ section: "savings" })}>
-                        Compare regional data prices in Savings →
+                      <a
+                        href={dashboardHref({
+                          section: "usage",
+                          tab: "by-region",
+                        })}
+                      >
+                        Compare regional prices in Costs →
                       </a>
                     </>
                   )}

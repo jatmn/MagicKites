@@ -155,22 +155,25 @@ still requires unique labels when priority is on.
 
 ## Savings and scaling presets
 
+**Costs** reports monthly usage, history and breakdowns by pool and region.
+Set spending limits in **Budgets** and custom prices in **Settings → Bunny**.
+**Costs → By region** compares the same outbound volume at your saved price
+and a dated snapshot of [Bunny regional prices](https://bunny.net/docs/magic-containers/pricing).
+CDN traffic is billed separately.
+
 **Savings** uses the same access grants and reports as **Costs** and **Analytics**.
-Monthly estimates use Bunny's standard prices or your custom prices from **Settings → Bunny**. The seven-day comparison matches
-successful jobs to complete corresponding price intervals and omits missing
-pairs. Idle cost includes paused time and shows how many hours have prices
-and activity data. The slider uses only those hours and flags incomplete weeks.
-The **Data sent out, by region** comparison applies your saved price and a dated snapshot
-of [Bunny regional prices](https://bunny.net/docs/magic-containers/pricing)
-to the same outbound volume. CDN traffic is billed separately.
-Enter your monthly **MagicKites hosting cost (USD)** to model **Total monthly cost**.
-Provider figures stay separate. Select a pool for sizing suggestions from
-per-runner CPU and memory peaks. Suggestions do not change resource limits. The
-**Pools ranked by idle cost (last 7 days)** table ranks
-pools by seven-day idle cost and offers a **Scale to zero when idle** (after
-2 min idle) action only for pools with idle cost that do not already
-scale to zero and have a runner maximum above 0; other pools display their
-plain-language status instead.
+**Savings so far** subtracts estimated spend for the last seven complete UTC days
+from the prior week’s estimate and reflects changes in workload and prices,
+including saved custom prices. A negative value means spend rose.
+Both periods need complete price coverage.
+Cost per success pairs jobs with priced intervals. Idle cost includes paused
+time. The slider estimates savings from reducing observed idle cost and updates
+the opportunity for each pool. Eligible pools offer **Scale to zero after 2 min idle**.
+Under **Monthly projection**, add your hosting cost to
+estimate the combined monthly cost. Provider figures stay separate.
+
+**Runner sizing** compares current limits and suggestions for each pool based
+on recent CPU and memory peaks and job pressure. Suggestions do not change limits.
 
 In **Settings → Scaling**, open **Quick scaling presets & last 24 hours**. Scale-to-zero presets (**Scale to zero · 2 min idle**
 and **Scale to zero · tuned to your jobs**) need a dedicated queue with advanced metrics. The tuned preset uses the median

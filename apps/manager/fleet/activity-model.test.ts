@@ -355,7 +355,7 @@ test("alert lifecycle model counts only open non-info alerts, gates admin scope,
       severity: "critical",
       message: "Exhausted",
     }),
-  ).toEqual({ href: "#/usage/budgets", label: "View budgets →" });
+  ).toEqual({ href: "#/costs/budgets", label: "View budgets →" });
   expect(
     safeAlertLink(
       {

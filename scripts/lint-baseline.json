@@ -324,7 +324,6 @@
     "apps/web/main.tsx": {
       "eslint(no-shadow)": 7,
       "eslint(no-unsafe-finally)": 2,
-      "jsx-a11y(prefer-tag-over-role)": 1,
       "unicorn(consistent-function-scoping)": 2
     },
     "apps/web/pool-configuration.tsx": {
@@ -421,11 +420,6 @@
       "typescript(no-non-null-assertion)": 4,
       "unicorn(consistent-function-scoping)": 3
     },
-    "apps/web/savings.tsx": {
-      "jsx-a11y(control-has-associated-label)": 1,
-      "jsx-a11y(no-noninteractive-tabindex)": 2,
-      "jsx-a11y(prefer-tag-over-role)": 9
-    },
     "apps/web/settings-model.ts": {
       "eslint(no-shadow)": 1,
       "typescript(no-non-null-assertion)": 1,
@@ -455,8 +449,6 @@
       "typescript(no-non-null-assertion)": 1
     },
     "apps/web/usage-history.tsx": {
-      "jsx-a11y(no-noninteractive-tabindex)": 1,
-      "jsx-a11y(prefer-tag-over-role)": 1,
       "typescript(no-non-null-assertion)": 2,
       "unicorn(consistent-function-scoping)": 2
     },
@@ -467,17 +459,12 @@
       "unicorn(no-array-sort)": 1
     },
     "apps/web/usage.test.tsx": {
-      "typescript(no-non-null-assertion)": 6,
-      "unicorn(consistent-function-scoping)": 1
+      "typescript(no-non-null-assertion)": 6
     },
     "apps/web/usage.tsx": {
-      "jsx-a11y(no-noninteractive-tabindex)": 3,
-      "jsx-a11y(prefer-tag-over-role)": 9,
+      "jsx-a11y(prefer-tag-over-role)": 2,
       "oxc(no-map-spread)": 1,
-      "react(no-array-index-key)": 1,
-      "react(purity)": 1,
-      "typescript(no-non-null-assertion)": 6,
-      "unicorn(consistent-function-scoping)": 2,
+      "typescript(no-non-null-assertion)": 3,
       "unicorn(no-array-sort)": 2
     },
     "apps/web/users.test.tsx": {
@@ -820,7 +807,7 @@
     }
   },
   "styles": {
-    "cssMaxLines": 2502,
+    "cssMaxLines": 2104,
     "duplicateDeclarationBlocks": {},
     "duplicateSelectors": {
       ".settings-actions > [role=\"status\"]": 2
@@ -910,55 +897,9 @@
       ".release-pin",
       ".release-pool",
       ".runner-metric-value",
-      ".savings-grid",
-      ".savings-header",
-      ".savings-rates",
       ".settings-actions",
       ".settings-dialog",
-      ".settings-form",
-      ".transfer-baseline-note",
-      ".transfer-card",
-      ".transfer-chart-panel",
-      ".transfer-comparison-grid",
-      ".transfer-cost",
-      ".transfer-cost-subcent",
-      ".transfer-diff-higher",
-      ".transfer-diff-lower",
-      ".transfer-diff-to-date",
-      ".transfer-donut-center",
-      ".transfer-donut-chart",
-      ".transfer-donut-frame",
-      ".transfer-empty",
-      ".transfer-empty-metric",
-      ".transfer-empty-value",
-      ".transfer-exact-trigger",
-      ".transfer-footnote",
-      ".transfer-rate-bar",
-      ".transfer-rate-cell",
-      ".transfer-rate-current",
-      ".transfer-rate-track",
-      ".transfer-rate-value",
-      ".transfer-rates-head",
-      ".transfer-rates-panel",
-      ".transfer-rates-table",
-      ".transfer-slice-legend",
-      ".transfer-slice-metrics",
-      ".transfer-slice-name",
-      ".transfer-subhead",
-      ".transfer-swatch",
-      ".transfer-tier-label",
-      ".usage-details",
-      ".usage-expand-toggle",
-      ".usage-footnote",
-      ".usage-group-bar",
-      ".usage-header",
-      ".usage-status",
-      ".usage-subrow",
-      ".usage-subrow-label",
-      ".usage-tab",
-      ".usage-tab-panel",
-      ".usage-tabs",
-      ".usage-toolbar"
+      ".settings-form"
     ]
   },
   "web": {
@@ -971,9 +912,6 @@
       },
       "apps/web/api-usage.tsx": {
         "missing-page-header": 1
-      },
-      "apps/web/dashboard-navigation.css": {
-        "hardcoded-font-size": 1
       },
       "apps/web/dashboard-shell.tsx": {
         "raw-control:dialog": 2,
@@ -1008,9 +946,6 @@
       },
       "apps/web/limits.tsx": {
         "missing-page-header": 1
-      },
-      "apps/web/main.tsx": {
-        "raw-paragraph": 3
       },
       "apps/web/pool-configuration.tsx": {
         "raw-text-child": 1
@@ -1051,38 +986,11 @@
         "raw-control:input": 1,
         "raw-text-child": 13
       },
-      "apps/web/savings.tsx": {
-        "missing-page-header": 1,
-        "raw-control:input": 2,
-        "raw-control:select": 1,
-        "raw-control:table": 2,
-        "raw-paragraph": 24,
-        "raw-text-child": 20
-      },
       "apps/web/styles.css": {
-        "hardcoded-font-size": 64
+        "hardcoded-font-size": 52
       },
       "apps/web/ui/overflow-menu.tsx": {
         "inline-style": 2
-      },
-      "apps/web/usage-history.tsx": {
-        "hardcoded-font-size": 2,
-        "raw-control:button": 1,
-        "raw-control:select": 1,
-        "raw-control:table": 1,
-        "raw-paragraph": 6,
-        "raw-text-child": 2
-      },
-      "apps/web/usage.tsx": {
-        "hardcoded-font-size": 2,
-        "missing-page-header": 1,
-        "raw-control:button": 3,
-        "raw-control:dialog": 1,
-        "raw-control:input": 2,
-        "raw-control:select": 3,
-        "raw-control:table": 3,
-        "raw-paragraph": 22,
-        "raw-text-child": 13
       }
     },
     "semanticControlExceptions": []

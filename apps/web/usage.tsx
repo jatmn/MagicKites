@@ -1,12 +1,5 @@
-import {
-  useEffect,
-  useId,
-  useRef,
-  useState,
-  type ComponentProps,
-  type FormEvent,
-  type ReactNode,
-} from "react";
+import { useState, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { createRoot } from "react-dom/client";
 import type { UsageTotals } from "../../packages/control/budget/usage.ts";
 import { costsLabels, formatDisplaySizeLabel } from "./dashboard-labels.ts";
@@ -15,16 +8,44 @@ import {
   usageTabs,
   type UsageTab,
 } from "./dashboard-navigation.ts";
-import { DialogHeading } from "./dialog-view.tsx";
-import { Badge } from "./fleet-view.tsx";
-import { Icon } from "./icons.tsx";
-import { fetchJson, queries } from "./queries.ts";
+import { Budgets, type BudgetEditor } from "./budgets.tsx";
+import { RegionalTransferCard } from "./regional-transfer.tsx";
 import {
-  failure,
-  send,
-  poolCapabilities,
-  type EditorSession,
-} from "./settings.ts";
+  buildRegionalTransferComparison,
+  formatTransferGb,
+} from "./savings-model.ts";
+import {
+  Alert,
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  DataTable,
+  type DataTableColumn,
+  EmptyState,
+  FormField,
+  IconButton,
+  InfoTip,
+  NativeSelect,
+  PageHeader,
+  PageShell,
+  StatCard,
+  StatCardGrid,
+  StatusBadge,
+  TabBar,
+  Table,
+  TableBody,
+  TableCell,
+  TableFooter,
+  TableHead,
+  TableHeader,
+  TableRow,
+  TechnicalDetails,
+  UnavailableState,
+} from "./ui/index.ts";
+import type { EditorSession } from "./settings.ts";
+import { fetchJson, queries } from "./queries.ts";
 import {
   activeRateCard,
   buildUsageCsv,
@@ -32,13 +53,10 @@ import {
   computeBudgetRunway,
   coveragePercent,
   dailyBurnRate,
-  describeBudgetStanding,
   describePricingSource,
   detectSpendAnomaly,
   formatMicrodollars,
-  parseDollars,
   recentMonths,
-  regionalEgress,
   regionalEgressForCode,
   type BudgetView,
   type DefaultRateCardView,
@@ -47,16 +65,12 @@ import {
   type RateCardHistoryView,
   type SpendAnomaly,
 } from "./usage-model.ts";
-import { ActionButton, IconButton } from "./ui/icon-button.tsx";
-import { InfoTip } from "./ui/info-tip.tsx";
-import { TabBar } from "./ui/tabs.tsx";
 import {
   buildUsageHistoryCsv,
   UsageHistoryPanel,
   type HistoryReport,
 } from "./usage-history.tsx";
 import { AnalyticsDashboard } from "./history.tsx";
-import { CardTitle } from "./ui/card.tsx";
 
 export interface UsagePoolEntry extends UsageTotals {
   poolId: string;
@@ -125,569 +139,13 @@ const amount = new Intl.NumberFormat(undefined, {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
 });
-/** Where a save's result shows once the page has reloaded. */
-type Section = "budgets";
-type Notice = { section: Section; text: string };
-/** Reload after a write. `unread` replaces the message when the page can't be read back. */
-type Reload = (message?: string, section?: Section, unread?: string) => void;
-interface Editor {
-  session: EditorSession;
-  reload: Reload;
-  active: () => boolean;
-  /** A closed dialog discards its edits, so background refreshes can resume. */
-  discard: () => void;
-}
-type Errors = Partial<Record<string, string>>;
-
-const dollars = (value: number | null) =>
-  value === null ? "" : String(value / 1_000_000);
-const field = (fields: FormData, name: string) =>
-  String(fields.get(name) ?? "");
 const runnerHours = (minutes: number) =>
   `${number.format(minutes / 60)} runner hour${minutes === 60 ? "" : "s"}`;
-const dollarHint = "Enter an amount in dollars, for example 250 or 0.05.";
-
-/** A modal editor kept inside the usage panel, so background refreshes see it as an edit in progress. */
-function UsageDialog({
-  title,
-  close,
-  children,
-}: {
-  title: string;
-  close: () => void;
-  children: ReactNode;
-}) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const heading = useId();
-  useEffect(() => {
-    const element = dialog.current;
-    if (element && !element.open) element.showModal();
-    return () => {
-      if (element?.open) element.close();
-    };
-  }, []);
+function hasTransfer(totals: UsageTotals) {
   return (
-    <dialog
-      ref={dialog}
-      className="settings-dialog"
-      aria-labelledby={heading}
-      onClose={close}
-    >
-      <DialogHeading id={heading} close={() => dialog.current?.close()} cancel>
-        {title}
-      </DialogHeading>
-      {children}
-    </dialog>
-  );
-}
-
-function MoneyField({
-  label,
-  hint,
-  error,
-  ...input
-}: ComponentProps<"input"> & {
-  label: string;
-  hint?: string | undefined;
-  error?: string | undefined;
-}) {
-  const id = useId();
-  const describedBy =
-    [hint && `${id}-hint`, error && `${id}-error`].filter(Boolean).join(" ") ||
-    undefined;
-  return (
-    <div className="field">
-      <label htmlFor={id}>{label}</label>
-      <input
-        id={id}
-        inputMode="decimal"
-        autoComplete="off"
-        aria-invalid={error ? true : undefined}
-        aria-describedby={describedBy}
-        {...input}
-      />
-      {hint && (
-        <p className="muted field-hint" id={`${id}-hint`}>
-          {hint}
-        </p>
-      )}
-      {error && (
-        <p className="field-error" id={`${id}-error`}>
-          {error}
-        </p>
-      )}
-    </div>
-  );
-}
-
-type NoticeTone = "info" | "success" | "warning" | "error";
-
-function SaveFooter({
-  label,
-  status,
-  tone = "error",
-  inDialog = true,
-}: {
-  label: string;
-  status: string;
-  tone?: NoticeTone;
-  inDialog?: boolean;
-}) {
-  return (
-    <div className={inDialog ? "form-footer dialog-footer" : "form-footer"}>
-      <ActionButton icon="save" type="submit" variant="default">
-        {label}
-      </ActionButton>
-      <p className="notice" role="status" data-tone={tone}>
-        {status}
-      </p>
-    </div>
-  );
-}
-
-/** A save's result after the page reloads, brought into view where the edit started. */
-function SavedNotice({
-  text,
-  tone = "success",
-}: {
-  text: string;
-  tone?: NoticeTone;
-}) {
-  const target = useRef<HTMLParagraphElement>(null);
-  useEffect(() => {
-    target.current?.focus();
-  }, []);
-  return (
-    <p
-      className="notice"
-      role="status"
-      data-tone={tone}
-      tabIndex={-1}
-      ref={target}
-    >
-      {text}
-    </p>
-  );
-}
-
-function budgetName(budget: BudgetView) {
-  return budget.scope.kind === "fleet"
-    ? "Fleet (every pool)"
-    : `Pool ${budget.scope.poolId}`;
-}
-
-function budgetState(budget: BudgetView): { label: string; tone?: string } {
-  if (budget.hold) {
-    return {
-      label:
-        budget.hold.mode === "shutdown"
-          ? costsLabels.budgetStates.shutdownHold
-          : costsLabels.budgetStates.blockHold,
-      tone: "critical",
-    };
-  }
-  if (budget.policy.limitMicrodollars === null)
-    return { label: costsLabels.budgetStates.noBudget, tone: "inactive" };
-  if (budget.exhausted)
-    return { label: costsLabels.budgetStates.exhausted, tone: "critical" };
-  if (budget.warning)
-    return { label: costsLabels.budgetStates.pastWarning, tone: "attention" };
-  if (budget.usageStatus !== "fresh") {
-    return budget.policy.mode === "warn"
-      ? { label: costsLabels.budgetStates.missingUsage, tone: "attention" }
-      : { label: costsLabels.budgetStates.waiting, tone: "attention" };
-  }
-  return { label: costsLabels.budgetStates.withinBudget, tone: "good" };
-}
-
-const modeLabels: Record<BudgetView["policy"]["mode"], string> =
-  costsLabels.budgetModes;
-
-function BudgetDialog({
-  budget,
-  currentPeriodStart,
-  editor,
-  dirty,
-  close,
-}: {
-  budget: BudgetView;
-  currentPeriodStart?: number | undefined;
-  editor: Editor;
-  dirty?: (() => void) | undefined;
-  close: () => void;
-}) {
-  const [confirmed, setConfirmed] = useState(false);
-  const [holdStatus, setHoldStatus] = useState("");
-  const [status, setStatus] = useState("");
-  const [errors, setErrors] = useState<Errors>({});
-  const modeId = useId();
-  const poolId = budget.scope.kind === "pool" ? budget.scope.poolId : null;
-  const fleet = poolId === null;
-  const path = fleet
-    ? "/v1/budgets/fleet"
-    : `/v1/budgets/pools/${encodeURIComponent(poolId)}`;
-  const capabilities =
-    budget.scope.kind === "fleet"
-      ? editor.session.capabilities.installation
-      : poolCapabilities(editor.session, budget.scope.poolId);
-
-  async function releaseHold() {
-    if (!confirmed) {
-      setHoldStatus(
-        "Tick the box to confirm you have checked the spending and the schedule.",
-      );
-      return;
-    }
-    const sent = await send(`${path}/release-hold`, editor.session, "POST", {
-      confirmed: true,
-      policyRevision: budget.policy.revision,
-      holdGeneration: budget.holdGeneration,
-    }).catch(() => null);
-    if (!editor.active()) return;
-    const reasons: Record<string, string> = {
-      "still-exhausted":
-        "Spending is still at the limit; raise the budget first.",
-      "usage-unavailable":
-        "Cost data isn't current yet; try again once it updates.",
-      conflict: "Someone else changed this budget; it has been reloaded.",
-    };
-    if (sent?.ok) return editor.reload(costsLabels.stopLifted, "budgets");
-    const error = sent
-      ? (
-          (await sent
-            .clone()
-            .json()
-            .catch(() => ({}))) as { error?: string }
-        ).error
-      : undefined;
-    if (!editor.active()) return;
-    if (error === "conflict")
-      return editor.reload(
-        reasons.conflict,
-        "budgets",
-        "Someone else changed this budget. The page couldn't refresh to show it, so use Refresh before trying again.",
-      );
-    setHoldStatus(
-      (error && reasons[error]) ??
-        (sent ? await failure(sent) : "MagicKites didn't respond."),
-    );
-  }
-
-  async function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const fields = new FormData(event.currentTarget);
-    const optional = (name: string) =>
-      field(fields, name).trim() === ""
-        ? null
-        : parseDollars(field(fields, name));
-    const values = {
-      limitMicrodollars: optional("limit"),
-      reserveMicrodollars: parseDollars(field(fields, "reserve") || "0"),
-      warningMicrodollars: optional("warning"),
-      runnerAllowanceMicrodollars: fleet
-        ? parseDollars(field(fields, "allowance") || "0")
-        : 0,
-    };
-    const invalid: Errors = {};
-    for (const name of ["limit", "warning"]) {
-      if (field(fields, name).trim() !== "" && optional(name) === null)
-        invalid[name] = dollarHint;
-    }
-    if (values.reserveMicrodollars === null) invalid.reserve = dollarHint;
-    if (values.runnerAllowanceMicrodollars === null)
-      invalid.allowance = dollarHint;
-    setErrors(invalid);
-    if (Object.keys(invalid).length) {
-      setStatus("Enter amounts in dollars, for example 250 or 0.05.");
-      return;
-    }
-    const saved = await send(path, editor.session, "PUT", {
-      revision: budget.policy.revision,
-      mode: field(fields, "mode"),
-      ...values,
-    }).catch(() => null);
-    if (!editor.active()) return;
-    if (saved?.ok) return editor.reload(costsLabels.budgetSaved, "budgets");
-    if (saved?.status === 409)
-      return editor.reload(
-        "Someone else changed this budget; it has been reloaded.",
-        "budgets",
-        "Someone else changed this budget. The page couldn't refresh to show it, so use Refresh before trying again.",
-      );
-    setStatus(saved ? await failure(saved) : "MagicKites didn't respond.");
-  }
-
-  return (
-    <UsageDialog title={`Budget · ${budgetName(budget)}`} close={close}>
-      <p className="form-help">
-        {describeBudgetStanding(budget, currentPeriodStart)}
-      </p>
-      {budget.hold && capabilities.includes("release-hold") && (
-        <section className="dialog-section">
-          <h3>{costsLabels.liftStop}</h3>
-          <label className="field-check">
-            <input
-              type="checkbox"
-              checked={confirmed}
-              onChange={(event) => {
-                dirty?.();
-                setConfirmed(event.target.checked);
-              }}
-            />
-            I checked the spending and the runners that will start
-          </label>
-          <div className="form-footer">
-            <ActionButton
-              icon="shield-check"
-              variant="default"
-              onClick={() => void releaseHold()}
-            >
-              {costsLabels.liftStop}
-            </ActionButton>
-            <p className="notice" role="status" data-tone="error">
-              {holdStatus}
-            </p>
-          </div>
-        </section>
-      )}
-      {capabilities.includes("edit-budget-policy") && (
-        <form
-          className="settings-form"
-          noValidate
-          onInput={dirty}
-          onSubmit={(event) => void save(event)}
-        >
-          <div className="form-grid">
-            <div className="field">
-              <label htmlFor={modeId}>When the budget runs out</label>
-              <select id={modeId} name="mode" defaultValue={budget.policy.mode}>
-                {Object.entries(modeLabels).map(([value, label]) => (
-                  <option key={value} value={value}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <MoneyField
-              label="Monthly limit (USD)"
-              name="limit"
-              defaultValue={dollars(budget.policy.limitMicrodollars)}
-              placeholder="No limit"
-              hint="Leave blank for no limit."
-              error={errors.limit}
-            />
-            <MoneyField
-              label="Warn at (USD)"
-              name="warning"
-              defaultValue={dollars(budget.policy.warningMicrodollars)}
-              placeholder="At the limit"
-              hint="Leave blank to warn at the limit."
-              error={errors.warning}
-            />
-            <MoneyField
-              label={costsLabels.safetyMargin}
-              name="reserve"
-              defaultValue={dollars(budget.policy.reserveMicrodollars)}
-              hint={costsLabels.safetyMarginTooltip}
-              error={errors.reserve}
-            />
-            {fleet && (
-              <MoneyField
-                label={costsLabels.setAsidePerRunner}
-                name="allowance"
-                defaultValue={dollars(
-                  budget.policy.runnerAllowanceMicrodollars,
-                )}
-                hint={costsLabels.setAsideTooltip}
-                error={errors.allowance}
-              />
-            )}
-          </div>
-          <SaveFooter label="Save budget" status={status} />
-        </form>
-      )}
-    </UsageDialog>
-  );
-}
-
-function BudgetRow({
-  budget,
-  currentPeriodStart,
-  editor,
-  edit,
-}: {
-  budget: BudgetView;
-  currentPeriodStart?: number | undefined;
-  editor: Editor;
-  edit: () => void;
-}) {
-  const fleet = budget.scope.kind === "fleet";
-  const capabilities =
-    budget.scope.kind === "fleet"
-      ? editor.session.capabilities.installation
-      : poolCapabilities(editor.session, budget.scope.poolId);
-  const canEdit = capabilities.includes("edit-budget-policy");
-  const canRelease =
-    budget.hold !== null && capabilities.includes("release-hold");
-  const {
-    limitMicrodollars,
-    warningMicrodollars,
-    reserveMicrodollars,
-    runnerAllowanceMicrodollars,
-  } = budget.policy;
-  const state = budgetState(budget);
-  const action = canEdit ? "Edit" : costsLabels.liftStop;
-  return (
-    <tr>
-      <th scope="row">{budgetName(budget)}</th>
-      <td>
-        <Badge label={state.label} tone={state.tone} />
-        <small>{describeBudgetStanding(budget, currentPeriodStart)}</small>
-        {budget.usageStatus === "fresh" &&
-          budget.usage &&
-          limitMicrodollars !== null &&
-          limitMicrodollars > 0 && (
-            <meter
-              min={0}
-              max={limitMicrodollars}
-              value={Math.min(
-                budget.usage.spendMicrodollars,
-                limitMicrodollars,
-              )}
-              aria-label={`Budget used · ${number.format((budget.usage.spendMicrodollars / limitMicrodollars) * 100)}%`}
-            />
-          )}
-      </td>
-      <td>
-        {limitMicrodollars === null ? "—" : modeLabels[budget.policy.mode]}
-      </td>
-      <td className="numeric">
-        {limitMicrodollars === null
-          ? "—"
-          : warningMicrodollars === null
-            ? "At the limit"
-            : formatMicrodollars(warningMicrodollars)}
-      </td>
-      <td className="numeric">
-        {formatMicrodollars(reserveMicrodollars)}
-        {fleet && runnerAllowanceMicrodollars > 0 && (
-          <small>
-            + {formatMicrodollars(runnerAllowanceMicrodollars)} per new runner
-          </small>
-        )}
-      </td>
-      <td>
-        {(canEdit || canRelease) && (
-          <div className="row-actions icon-group icon-group-row">
-            <IconButton
-              icon={canEdit ? "edit" : "shield-check"}
-              size="row"
-              label={`${action} budget for ${budgetName(budget)}`}
-              tooltip={action}
-              onClick={edit}
-            />
-          </div>
-        )}
-      </td>
-    </tr>
-  );
-}
-
-function Budgets({
-  budgets,
-  currentPeriodStart,
-  pool,
-  editor,
-  dirty,
-  notice,
-}: {
-  budgets: BudgetView[] | null;
-  currentPeriodStart?: number | undefined;
-  pool: string;
-  editor: Editor;
-  dirty?: (() => void) | undefined;
-  notice?: string | undefined;
-}) {
-  const [editing, setEditing] = useState<string | null>(null);
-  const heading = useId();
-  const key = (budget: BudgetView) =>
-    budget.scope.kind === "fleet" ? "fleet" : `pool:${budget.scope.poolId}`;
-  const visible = budgets?.filter(
-    ({ scope }) => scope.kind === "fleet" || !pool || scope.poolId === pool,
-  );
-  const open = visible?.find((budget) => key(budget) === editing);
-  return (
-    <section className="panel-section" aria-labelledby={heading}>
-      <div className="panel-section-heading">
-        <h3 id={heading}>Budgets</h3>
-        <p className="muted">
-          Monthly spending limits, based on estimated costs.
-        </p>
-      </div>
-      {notice && <SavedNotice text={notice} />}
-      {visible ? (
-        visible.length ? (
-          <div
-            className="table-wrap"
-            tabIndex={0}
-            role="region"
-            aria-label="Budgets"
-          >
-            <table className="data-table">
-              <thead>
-                <tr>
-                  {[
-                    "Scope",
-                    costsLabels.budgetStatusColumn,
-                    "When it runs out",
-                    "Warn at",
-                    "Safety margin",
-                    "",
-                  ].map((label, index) => (
-                    <th
-                      key={index}
-                      scope="col"
-                      className={
-                        index === 3 || index === 4 ? "numeric" : undefined
-                      }
-                    >
-                      {label}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {visible.map((budget) => (
-                  <BudgetRow
-                    key={key(budget)}
-                    budget={budget}
-                    currentPeriodStart={currentPeriodStart}
-                    editor={editor}
-                    edit={() => setEditing(key(budget))}
-                  />
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <p className="muted">No budgets available.</p>
-        )
-      ) : (
-        <p className="muted">Budgets are unavailable right now.</p>
-      )}
-      {open && (
-        <BudgetDialog
-          budget={open}
-          currentPeriodStart={currentPeriodStart}
-          editor={editor}
-          dirty={dirty}
-          close={() => {
-            setEditing(null);
-            editor.discard();
-          }}
-        />
-      )}
-    </section>
+    totals.pricedMinutes.egress > 0 ||
+    totals.completePodMinutes > 0 ||
+    totals.egressGb > 0
   );
 }
 
@@ -715,46 +173,73 @@ function UsageRow({
     return minutes ? formatMicrodollars(totals.cost[metric]) : "—";
   };
   return (
-    <tr className={subrow ? "usage-subrow" : undefined}>
-      <th scope="row" className={subrow ? "usage-subrow-label" : undefined}>
+    <TableRow>
+      <TableCell>
         {expandable && onToggle ? (
-          <button
-            type="button"
-            className="usage-expand-toggle"
-            aria-expanded={expanded}
-            title={expanded ? `Collapse ${name}` : `Expand ${name}`}
-            onClick={onToggle}
-          >
-            <Icon
-              name={expanded ? "chevron-down" : "chevron-right"}
-              size={14}
-            />{" "}
-            {name}
-          </button>
+          <Button variant="ghost" aria-expanded={expanded} onClick={onToggle}>
+            {expanded ? "−" : "+"} {name}
+          </Button>
+        ) : subrow ? (
+          <span className="ps-4 text-[var(--muted)]">{name}</span>
         ) : (
           name
         )}
-      </th>
-      <td className="numeric">{number.format(totals.runnerHours)}</td>
+      </TableCell>
+      <TableCell>
+        <StatusBadge
+          tone={
+            totals.unpricedPodMinutes
+              ? "attention"
+              : totals.pricedMinutes.any
+                ? "good"
+                : "inactive"
+          }
+        >
+          {totals.unpricedPodMinutes
+            ? totals.pricedMinutes.any
+              ? "Partly priced"
+              : costsLabels.noPriceSet
+            : totals.pricedMinutes.any
+              ? "Priced"
+              : "No measurements"}
+        </StatusBadge>
+      </TableCell>
+      <TableCell align="right">{number.format(totals.runnerHours)}</TableCell>
       {showJobs && (
-        <td className="numeric">{number.format(totals.jobs ?? 0)}</td>
+        <TableCell align="right">
+          {totals.jobs === undefined ? "—" : number.format(totals.jobs)}
+        </TableCell>
       )}
-      <td className="numeric">{number.format(totals.coreHours)}</td>
-      <td className="numeric">{number.format(totals.ramGbHours)}</td>
-      <td className="numeric">{number.format(totals.egressGb)}</td>
-      {priced &&
-        (totals.pricedMinutes.any ? (
-          (["cpu", "ram", "egress", "total"] as const).map((metric) => (
-            <td key={metric} className="numeric">
-              {cost(metric)}
-            </td>
-          ))
-        ) : (
-          <td colSpan={4} className="table-note">
-            {totals.unpricedPodMinutes ? costsLabels.noPriceSet : "No data yet"}
-          </td>
-        ))}
-    </tr>
+      {priced && <TableCell align="right">{cost("total")}</TableCell>}
+      <TableCell>
+        <TechnicalDetails
+          label="Resources"
+          items={[
+            {
+              label: costsLabels.columns.cpuHours.label,
+              value: number.format(totals.coreHours),
+            },
+            {
+              label: costsLabels.columns.memoryGbHours.label,
+              value: number.format(totals.ramGbHours),
+            },
+            {
+              label: sentLabel,
+              value: hasTransfer(totals)
+                ? formatTransferGb(totals.egressGb)
+                : "—",
+            },
+            ...(priced
+              ? [
+                  { label: "CPU cost", value: cost("cpu") },
+                  { label: "Memory cost", value: cost("ram") },
+                  { label: "Transfer cost", value: cost("egress") },
+                ]
+              : []),
+          ]}
+        />
+      </TableCell>
+    </TableRow>
   );
 }
 
@@ -812,11 +297,9 @@ export type UsageGroupBy = "pool" | "size";
 
 export function UsageTable({
   estimate,
-  hideUnpricedNote = false,
   initialGroupBy = "pool",
 }: {
   estimate: UsageResponse["estimate"];
-  hideUnpricedNote?: boolean;
   initialGroupBy?: UsageGroupBy;
 }) {
   const [groupBy, setGroupBy] = useState<UsageGroupBy>(initialGroupBy);
@@ -835,22 +318,6 @@ export function UsageTable({
   const showJobs =
     totals.jobs !== undefined ||
     estimate.pools.some((entry) => entry.jobs !== undefined);
-  const columns: ReadonlyArray<{ label: string; tooltip?: string }> = [
-    { label: groupBy === "size" ? "Size / Pool" : "Scope" },
-    costsLabels.columns.runnerHours,
-    ...(showJobs ? [{ label: "Jobs" }] : []),
-    costsLabels.columns.cpuHours,
-    costsLabels.columns.memoryGbHours,
-    costsLabels.columns.dataSentOutGb,
-    ...(priced
-      ? [
-          { label: "CPU" },
-          { label: "Memory" },
-          { label: "Data sent out" },
-          { label: "Total" },
-        ]
-      : []),
-  ];
   const toggleGroup = (key: string) => {
     setCollapsed((prev) => {
       const next = new Set(prev);
@@ -862,63 +329,62 @@ export function UsageTable({
   const activeGroupBy: UsageGroupBy = hasSizes ? groupBy : "pool";
 
   return (
-    <>
-      {hasSizes && (
-        <div className="usage-group-bar">
-          <span className="muted">Group by:</span>
+    <Card>
+      <CardContent>
+        {hasSizes && (
           <div
-            className="quick-filters"
             role="group"
             aria-label="Group costs by"
+            className="flex flex-wrap gap-2"
           >
-            <button
-              type="button"
-              className="filter-pill"
-              aria-pressed={activeGroupBy === "pool"}
-              onClick={() => setGroupBy("pool")}
-            >
-              Pool
-            </button>
-            <button
-              type="button"
-              className="filter-pill"
-              aria-pressed={activeGroupBy === "size"}
-              onClick={() => setGroupBy("size")}
-            >
-              Size
-            </button>
+            {(["pool", "size"] as const).map((group) => (
+              <Button
+                key={group}
+                aria-pressed={group === activeGroupBy}
+                variant={group === activeGroupBy ? "default" : "outline"}
+                onClick={() => setGroupBy(group)}
+              >
+                {group === "pool" ? "By pool" : "By size"}
+              </Button>
+            ))}
           </div>
-        </div>
-      )}
-      <div
-        className="table-wrap"
-        tabIndex={0}
-        role="region"
-        aria-label={
-          activeGroupBy === "size" ? "Costs by size" : "Costs by pool"
-        }
-      >
-        <table className="data-table">
-          <thead>
-            <tr>
-              {columns.map(({ label, tooltip }, index) => (
-                <th
-                  key={label}
-                  scope="col"
-                  className={index ? "numeric" : undefined}
-                >
-                  {label}
-                  {tooltip && (
-                    <>
-                      {" "}
-                      <InfoTip text={tooltip} />
-                    </>
-                  )}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
+        )}
+        {!priced ? (
+          <EmptyState
+            message={
+              totals.unpricedPodMinutes
+                ? "No Bunny prices cover this usage."
+                : "No runner measurements to price yet."
+            }
+          />
+        ) : totals.unpricedPodMinutes > 0 ? (
+          <UnavailableState
+            message={
+              runnerHours(totals.unpricedPodMinutes) + " without prices."
+            }
+          />
+        ) : null}
+        <Table
+          aria-label={
+            activeGroupBy === "size" ? "Costs by size" : "Costs by pool"
+          }
+        >
+          <TableHeader>
+            <TableRow>
+              <TableHead>
+                {activeGroupBy === "size" ? "Size and pool" : "Pool and size"}
+              </TableHead>
+              <TableHead>Status</TableHead>
+              <TableHead align="right">
+                Runner hours{" "}
+                <InfoTip text={costsLabels.columns.runnerHours.tooltip} />
+              </TableHead>
+              {showJobs && <TableHead align="right">Jobs</TableHead>}
+              {priced && <TableHead align="right">Total</TableHead>}
+              <TableHead>Details</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
             {activeGroupBy === "pool"
               ? estimate.pools.flatMap((entry) => {
                   const subSizes = entry.sizes ?? [];
@@ -980,174 +446,170 @@ export function UsageTable({
                       : []),
                   ];
                 })}
-          </tbody>
+          </TableBody>
           {(activeGroupBy === "pool"
             ? estimate.pools.length !== 1
             : sizeGroups.length !== 1) && (
-            <tfoot>
+            <TableFooter>
               <UsageRow
                 name="All shown pools"
                 totals={totals}
                 priced={priced}
                 showJobs={showJobs}
               />
-            </tfoot>
+            </TableFooter>
           )}
-        </table>
-      </div>
-      {!priced ? (
-        !totals.unpricedPodMinutes ? (
-          <p className="usage-footnote">
-            Costs aren’t shown: these runners have no measurements to price yet.
-          </p>
-        ) : (
-          !hideUnpricedNote && (
-            <p className="usage-footnote">
-              Costs aren’t shown: no Bunny prices cover this usage.
-            </p>
-          )
-        )
-      ) : (
-        totals.unpricedPodMinutes > 0 && (
-          <p className="usage-footnote">
-            {runnerHours(totals.unpricedPodMinutes)} had no price set and{" "}
-            {totals.unpricedPodMinutes === 60 ? "isn't" : "aren't"} priced.
-          </p>
-        )
-      )}
-    </>
+        </Table>
+      </CardContent>
+    </Card>
   );
 }
 
-function forecastTile(
-  estimate: UsageResponse["estimate"],
-): [ReactNode, ReactNode] {
-  if (estimate.forecast) {
-    const days = estimate.forecast.lookbackDays;
-    return [
-      formatMicrodollars(estimate.forecast.monthEndMicrodollars),
-      `By month end, if the last ${days} complete day${days === 1 ? "" : "s"} continue`,
-    ];
-  }
-  return [
-    "No forecast",
-    estimate.forecastUnavailable === "too-early"
-      ? "Needs a full measured day this month"
-      : estimate.forecastUnavailable === "unpriced"
-        ? "Some recent usage has no price set"
-        : "Recent days have too many measurement gaps",
-  ];
+function historyQuery(scope: string) {
+  const params = new URLSearchParams({ history: "1" });
+  if (scope) params.set("pool", scope);
+  return {
+    queryKey: ["manager-usage", "history", scope],
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
+      fetchJson<HistoryReport>("/v1/usage?" + params, signal),
+  };
 }
 
-function UsageSummary({
-  data,
-  hasRateCard,
-}: {
-  data: UsageResponse;
-  hasRateCard: boolean;
-}) {
-  const { estimate, provider } = data;
-  const { totals } = estimate;
+function UsageSummary({ data, pool }: { data: UsageResponse; pool: string }) {
+  const { estimate, provider, period } = data;
+  const { totals, forecast } = estimate;
   const coverage = coveragePercent(totals);
   const priced = totals.pricedMinutes.any > 0;
-  if (coverage === null && provider.monthlyCost === null) {
-    return <p className="muted">No runner measurements for this month.</p>;
-  }
-  const tiles: Array<{
-    term: string;
-    help?: string;
-    value: [ReactNode, ReactNode];
-    empty: boolean;
-  }> = [];
-  if (priced) {
-    tiles.push({
-      term: data.period.current
-        ? "Estimated month to date"
-        : "Estimated month total",
-      empty: false,
-      value: [
-        formatMicrodollars(totals.cost.total),
-        `${runnerHours(totals.pricedMinutes.any)} priced${
-          totals.unpricedPodMinutes
-            ? ` · ${runnerHours(totals.unpricedPodMinutes)} without prices`
-            : ""
-        }`,
-      ],
-    });
-    if (data.period.current) {
-      tiles.push({
-        term: "Forecast",
-        value: forecastTile(estimate),
-        empty: !estimate.forecast,
-      });
-    }
-  }
-  if (coverage !== null) {
-    tiles.push({
-      term: "Measured",
-      empty: false,
-      value: [
-        `${coverage}%`,
-        `of runner minutes${estimate.complete ? "" : " · gaps aren't priced"}`,
-      ],
-    });
-    if (!priced) {
-      tiles.push({
-        term: costsLabels.columns.runnerHours.label,
-        empty: false,
-        value: [
-          number.format(totals.runnerHours),
-          `${number.format(totals.coreHours)} core-h · ${number.format(totals.ramGbHours)} GB-h memory`,
-        ],
-      });
-    }
-  }
-  if (provider.monthlyCost !== null) {
-    tiles.push({
-      term: costsLabels.bunnyBillThisMonth,
-      help: costsLabels.bunnyBillTooltip,
-      empty: false,
-      value: [
-        amount.format(provider.monthlyCost),
-        `Bunny’s own figure, across ${provider.apps} app${provider.apps === 1 ? "" : "s"}`,
-      ],
-    });
-  }
+  // Idle spend is attributed by the history service for the same UTC month and grant.
+  const history = useQuery(
+    { ...historyQuery(pool), enabled: priced, staleTime: 60_000 },
+    queries,
+  );
+  const month = utcDate(period.start).slice(0, 7);
+  const row = history.data?.months?.find((m) => m.month === month);
+  const pricing = describePricingSource(
+    estimate.pricingSource,
+    Boolean(activeRateCard(data.rateCards, estimate.through)),
+  );
   return (
     <>
-      <dl className="stat-tiles">
-        {tiles.map(({ term, help, value: [value, detail], empty }) => (
-          <div key={term}>
-            <dt>
-              {term}
-              {help && (
-                <>
-                  {" "}
-                  <InfoTip text={help} />
-                </>
-              )}
-            </dt>
-            <dd className={empty ? "stat-empty" : undefined}>
-              {value}
-              <small>{detail}</small>
-            </dd>
-          </div>
-        ))}
-      </dl>
-      <p className="usage-footnote">
-        {estimate.measured
-          ? `Usage through ${dateTime.format(estimate.through)}`
-          : costsLabels.noDataYet}
-        {" · "}
-        {describePricingSource(estimate.pricingSource, hasRateCard)}
-        {" · "}
-        {estimate.source === "validated-estimate"
-          ? costsLabels.matchesBillTesting
-          : costsLabels.notCheckedAgainstBill}
-        {!priced && hasRateCard && totals.unpricedPodMinutes > 0
-          ? ` · ${runnerHours(totals.unpricedPodMinutes)} measured before these prices took effect`
-          : ""}
-      </p>
+      {coverage === null && provider.monthlyCost === null ? (
+        <EmptyState message="No runner measurements for this month." />
+      ) : (
+        <StatCardGrid>
+          <StatCard
+            label={
+              period.current
+                ? "Estimated month to date"
+                : "Estimated month total"
+            }
+            value={priced ? formatMicrodollars(totals.cost.total) : "—"}
+            detail={
+              priced
+                ? runnerHours(totals.pricedMinutes.any) + " priced"
+                : totals.unpricedPodMinutes
+                  ? "Missing prices"
+                  : "No measured usage"
+            }
+            help={pricing}
+          />
+          {period.current && (
+            <StatCard
+              label="Projected month"
+              value={
+                forecast
+                  ? formatMicrodollars(forecast.monthEndMicrodollars)
+                  : "—"
+              }
+              detail={
+                forecast
+                  ? "Last " + forecast.lookbackDays + " complete UTC days"
+                  : estimate.forecastUnavailable === "too-early"
+                    ? "Needs one full day"
+                    : estimate.forecastUnavailable === "unpriced"
+                      ? "Missing recent prices"
+                      : "Too many measurement gaps"
+              }
+            />
+          )}
+          {priced && (
+            <StatCard
+              label="Idle cost"
+              value={
+                row?.idleCost == null ? "—" : formatMicrodollars(row.idleCost)
+              }
+              detail={
+                history.isError
+                  ? "History failed to refresh"
+                  : history.isPending
+                    ? "Loading history…"
+                    : row?.partial
+                      ? "Partial month"
+                      : row?.idleCost == null
+                        ? "Missing activity records"
+                        : month + " UTC"
+              }
+              help="Idle and busy estimates require recorded activity."
+            />
+          )}
+          {coverage !== null && (
+            <StatCard
+              label="Measured"
+              value={coverage + "%"}
+              detail={
+                estimate.complete
+                  ? "Of runner minutes"
+                  : "Measurement gaps excluded"
+              }
+            />
+          )}
+          {!priced && coverage !== null && (
+            <StatCard
+              label="Runner hours"
+              value={number.format(totals.runnerHours)}
+            />
+          )}
+          {provider.monthlyCost !== null && (
+            <StatCard
+              label="Bunny reported"
+              value={amount.format(provider.monthlyCost)}
+              detail={provider.apps + " app" + (provider.apps === 1 ? "" : "s")}
+              help={costsLabels.bunnyBillTooltip}
+            />
+          )}
+        </StatCardGrid>
+      )}
+      {totals.unpricedPodMinutes > 0 && (
+        <UnavailableState
+          message={runnerHours(totals.unpricedPodMinutes) + " without prices."}
+        />
+      )}
+      <TechnicalDetails
+        label="Estimate details"
+        items={[
+          { label: "Price source", value: pricing },
+          {
+            label: "Bill comparison",
+            value:
+              estimate.source === "validated-estimate"
+                ? costsLabels.matchesBillTesting
+                : costsLabels.notCheckedAgainstBill,
+          },
+          {
+            label: "Usage through",
+            value: estimate.measured
+              ? dateTime.format(estimate.through)
+              : "No measurements",
+          },
+          { label: "CPU hours", value: number.format(totals.coreHours) },
+          { label: "Memory GB-hours", value: number.format(totals.ramGbHours) },
+          { label: "Provider", value: provider.note },
+          ...data.assumptions.map((text, index) => ({
+            label: "Assumption " + (index + 1),
+            value: text,
+          })),
+        ]}
+      />
     </>
   );
 }
@@ -1176,15 +638,25 @@ export function SpendAnomalyBanner({
 }) {
   if (!anomaly) return null;
   return (
-    <div className="notice" data-tone="warning" role="alert">
-      <strong>
-        Spend anomaly detected on {utcDate(anomaly.dayStart)} UTC:
-      </strong>{" "}
-      {formatMicrodollars(anomaly.spendMicrodollars)} (
-      {anomaly.multiplier.toFixed(1)}x vs trailing {anomaly.baselineDays}-day
-      average of {formatMicrodollars(anomaly.baselineAverageMicrodollars)}, +
-      {formatMicrodollars(anomaly.deltaMicrodollars)}).
-    </div>
+    <Alert
+      tone="attention"
+      role="alert"
+      badge="Spend spike"
+      time={utcDate(anomaly.dayStart) + " UTC"}
+    >
+      {formatMicrodollars(anomaly.spendMicrodollars)} ·{" "}
+      {anomaly.multiplier.toFixed(1)}× average (+
+      {formatMicrodollars(anomaly.deltaMicrodollars)})
+      <InfoTip
+        text={
+          "The prior " +
+          anomaly.baselineDays +
+          " days averaged " +
+          formatMicrodollars(anomaly.baselineAverageMicrodollars) +
+          "."
+        }
+      />
+    </Alert>
   );
 }
 
@@ -1222,110 +694,66 @@ export function BudgetRunwayStrip({
             : "Needs 1 complete day"
         : `${number.format(runway.daysUntilExhaustion)} day${runway.daysUntilExhaustion === 1 ? "" : "s"}`;
 
-  const runwayDetail =
-    runway.status === "exceeded"
-      ? `Over limit by ${formatMicrodollars(Math.max(0, data.estimate.totals.cost.total - (limit ?? 0)))}`
-      : runway.status === "projected-overrun"
-        ? `Projected +${formatMicrodollars(runway.projectedOverrunMicrodollars)} over limit before month end`
-        : runway.status === "on-track"
-          ? `On track · ${number.format(runway.daysRemainingInPeriod)} days left in UTC month`
-          : `${number.format(runway.daysRemainingInPeriod)} days left in UTC month`;
-
-  const projectionText =
-    runway.projectedMonthEndMicrodollars !== null
-      ? limit !== null
-        ? `${formatMicrodollars(runway.projectedMonthEndMicrodollars)} / ${formatMicrodollars(limit)}`
-        : formatMicrodollars(runway.projectedMonthEndMicrodollars)
-      : "—";
-
+  const exceeded = runway.status === "exceeded";
+  const overrun = runway.status === "projected-overrun";
   return (
-    <section
-      className="panel-section"
-      aria-label={costsLabels.spendingPaceHeading}
-    >
-      <div className="panel-section-heading">
-        <h3>{costsLabels.spendingPaceHeading}</h3>
-        {runway.status === "projected-overrun" && (
-          <Badge label="Over pace" tone="attention" />
+    <Card aria-label={costsLabels.spendingPaceHeading}>
+      <CardHeader>
+        <CardTitle>{costsLabels.spendingPaceHeading}</CardTitle>
+        {(exceeded || overrun) && (
+          <StatusBadge tone={exceeded ? "critical" : "attention"}>
+            {exceeded ? "Over budget" : "Over pace"}
+          </StatusBadge>
         )}
-        {runway.status === "exceeded" && (
-          <Badge label="Over budget" tone="critical" />
+      </CardHeader>
+      <StatCardGrid>
+        <StatCard
+          label={costsLabels.spentPerDay}
+          value={burn === null ? "—" : formatMicrodollars(burn) + "/day"}
+          detail={
+            burn === null
+              ? "Needs one complete day"
+              : "Recent complete UTC days"
+          }
+        />
+        <StatCard
+          label={
+            budget?.scope.kind === "pool"
+              ? "Pool monthly limit"
+              : "Fleet monthly limit"
+          }
+          value={limit === null ? "—" : formatMicrodollars(limit)}
+          detail={
+            !budget
+              ? "Budget not reported"
+              : limit === null
+                ? "No limit set"
+                : number.format(runway.daysRemainingInPeriod) +
+                  " days left this month"
+          }
+        />
+        {limit !== null && (
+          <StatCard
+            label={costsLabels.daysUntilRunsOut}
+            value={daysLeftText}
+            tone={exceeded ? "critical" : overrun ? "attention" : "default"}
+            detail={
+              exceeded
+                ? "Over by " +
+                  formatMicrodollars(
+                    Math.max(0, data.estimate.totals.cost.total - limit),
+                  )
+                : overrun
+                  ? "Projected overrun " +
+                    formatMicrodollars(runway.projectedOverrunMicrodollars)
+                  : runway.status === "on-track"
+                    ? "On track"
+                    : undefined
+            }
+          />
         )}
-        {runway.status === "on-track" && <Badge label="On track" tone="good" />}
-      </div>
-      {(runway.status === "projected-overrun" ||
-        runway.status === "exceeded") && (
-        <div
-          className="notice"
-          data-tone={runway.status === "exceeded" ? "error" : "warning"}
-          role="status"
-        >
-          {runway.status === "exceeded"
-            ? `Month-to-date spending (${formatMicrodollars(data.estimate.totals.cost.total)}) has reached the ${formatMicrodollars(limit!)} monthly budget.`
-            : `${runway.dailyBurnRateMicrodollars !== null ? `At ${formatMicrodollars(runway.dailyBurnRateMicrodollars)}/day, spending` : "Spending"} is projected to reach ${formatMicrodollars(runway.projectedMonthEndMicrodollars!)} (+${formatMicrodollars(runway.projectedOverrunMicrodollars)} over the ${formatMicrodollars(limit!)} limit) by month end${runway.daysUntilExhaustion !== null ? `, running out in ${number.format(runway.daysUntilExhaustion)} day${runway.daysUntilExhaustion === 1 ? "" : "s"}` : ""}.`}
-        </div>
-      )}
-      <dl className="stat-tiles">
-        <div>
-          <dt>{costsLabels.spentPerDay}</dt>
-          <dd
-            className={
-              runway.dailyBurnRateMicrodollars === null
-                ? "stat-empty"
-                : undefined
-            }
-          >
-            {runway.dailyBurnRateMicrodollars === null
-              ? "No data yet"
-              : `${formatMicrodollars(runway.dailyBurnRateMicrodollars)}/day`}
-            <small>
-              {data.estimate.forecast
-                ? `Last ${data.estimate.forecast.lookbackDays} complete UTC day${data.estimate.forecast.lookbackDays === 1 ? "" : "s"}`
-                : "From recent complete UTC days"}
-            </small>
-          </dd>
-        </div>
-        <div>
-          <dt>Projected vs budget</dt>
-          <dd
-            className={
-              runway.projectedMonthEndMicrodollars === null
-                ? "stat-empty"
-                : undefined
-            }
-          >
-            {projectionText}
-            <small>
-              {limit !== null ? (
-                budget?.scope.kind === "pool" ? (
-                  `Pool ${budget.scope.poolId} monthly limit`
-                ) : (
-                  "Fleet monthly limit"
-                )
-              ) : (
-                <>
-                  Set a monthly limit in{" "}
-                  <a href={dashboardHref({ section: "usage", tab: "budgets" })}>
-                    Budgets
-                  </a>
-                </>
-              )}
-            </small>
-          </dd>
-        </div>
-        <div>
-          <dt>{costsLabels.daysUntilRunsOut}</dt>
-          <dd
-            className={
-              runway.status === "insufficient-data" ? "stat-empty" : undefined
-            }
-          >
-            {daysLeftText}
-            <small>{runwayDetail}</small>
-          </dd>
-        </div>
-      </dl>
-    </section>
+      </StatCardGrid>
+    </Card>
   );
 }
 
@@ -1349,74 +777,145 @@ export function DailySpendChart({
   const firstLabel = utcDate(days[0]!.dayStart).slice(5);
   const lastLabel = utcDate(days[days.length - 1]!.dayStart).slice(5);
   return (
-    <section className="panel-section" aria-label="Daily spend trend">
-      <div className="panel-section-heading">
-        <h3>Daily spending (UTC)</h3>
-        <p className="muted">
-          Highest day {formatMicrodollars(maxCost)} · hover bars for CPU /
-          Memory / Data sent out
-        </p>
-      </div>
-      <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3">
-        <svg
-          viewBox={`0 0 ${width} ${height}`}
-          className="block h-36 w-full"
-          role="img"
-          aria-label={`Daily estimated spending across ${days.length} UTC day${days.length === 1 ? "" : "s"}, peaking at ${formatMicrodollars(maxCost)}`}
+    <Card aria-label="Daily spend trend">
+      <CardHeader>
+        <CardTitle>Daily spending (UTC)</CardTitle>
+        <InfoTip
+          text={
+            "The highest daily estimate was " +
+            formatMicrodollars(maxCost) +
+            "."
+          }
+        />
+      </CardHeader>
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        className="block h-36 w-full"
+        role="img"
+        aria-label={`Daily estimated spending across ${days.length} UTC day${days.length === 1 ? "" : "s"}, peaking at ${formatMicrodollars(maxCost)}`}
+      >
+        <line
+          x1={0}
+          y1={padTop + plotHeight}
+          x2={width}
+          y2={padTop + plotHeight}
+          stroke="var(--border)"
+          strokeWidth={1}
+        />
+        {days.map((entry, index) => {
+          const ratio = entry.cost.total / maxCost;
+          const barHeight =
+            entry.cost.total > 0 ? Math.max(3, ratio * plotHeight) : 1;
+          const x = index * slotWidth + (slotWidth - barWidth) / 2;
+          const y = padTop + plotHeight - barHeight;
+          const isAnomaly =
+            anomaly !== null && entry.dayStart === anomaly.dayStart;
+          const date = utcDate(entry.dayStart);
+          const tooltip = `${date} UTC · Total ${formatMicrodollars(entry.cost.total)} (CPU ${formatMicrodollars(entry.cost.cpu)}, Memory ${formatMicrodollars(entry.cost.ram)}, Data sent out ${formatMicrodollars(entry.cost.egress)})${isAnomaly ? ` · Spike (${anomaly.multiplier.toFixed(1)}× usual)` : ""}`;
+          return (
+            <g key={entry.dayStart}>
+              <rect
+                x={x}
+                y={y}
+                width={barWidth}
+                height={barHeight}
+                rx={2}
+                fill={isAnomaly ? "var(--warn)" : "var(--accent)"}
+                opacity={entry.cost.total > 0 ? 0.92 : 0.25}
+                data-anomaly={isAnomaly ? "true" : undefined}
+              >
+                <title>{tooltip}</title>
+              </rect>
+            </g>
+          );
+        })}
+        <text
+          x={2}
+          y={height - 4}
+          className="text-[length:var(--text-xs)]"
+          fill="var(--muted)"
         >
-          <line
-            x1={0}
-            y1={padTop + plotHeight}
-            x2={width}
-            y2={padTop + plotHeight}
-            stroke="var(--border)"
-            strokeWidth={1}
-          />
-          {days.map((entry, index) => {
-            const ratio = entry.cost.total / maxCost;
-            const barHeight =
-              entry.cost.total > 0 ? Math.max(3, ratio * plotHeight) : 1;
-            const x = index * slotWidth + (slotWidth - barWidth) / 2;
-            const y = padTop + plotHeight - barHeight;
-            const isAnomaly =
-              anomaly !== null && entry.dayStart === anomaly.dayStart;
-            const date = utcDate(entry.dayStart);
-            const tooltip = `${date} UTC · Total ${formatMicrodollars(entry.cost.total)} (CPU ${formatMicrodollars(entry.cost.cpu)}, Memory ${formatMicrodollars(entry.cost.ram)}, Data sent out ${formatMicrodollars(entry.cost.egress)})${isAnomaly ? ` · Spike (${anomaly.multiplier.toFixed(1)}× usual)` : ""}`;
-            return (
-              <g key={entry.dayStart}>
-                <rect
-                  x={x}
-                  y={y}
-                  width={barWidth}
-                  height={barHeight}
-                  rx={2}
-                  fill={isAnomaly ? "var(--warn)" : "var(--accent)"}
-                  opacity={entry.cost.total > 0 ? 0.92 : 0.25}
-                  data-anomaly={isAnomaly ? "true" : undefined}
-                >
-                  <title>{tooltip}</title>
-                </rect>
-              </g>
-            );
-          })}
-          <text x={2} y={height - 4} fontSize={10} fill="var(--muted)">
-            {firstLabel}
+          {firstLabel}
+        </text>
+        {days.length > 1 && (
+          <text
+            x={width - 2}
+            y={height - 4}
+            className="text-[length:var(--text-xs)]"
+            textAnchor="end"
+            fill="var(--muted)"
+          >
+            {lastLabel}
           </text>
-          {days.length > 1 && (
-            <text
-              x={width - 2}
-              y={height - 4}
-              fontSize={10}
-              textAnchor="end"
-              fill="var(--muted)"
-            >
-              {lastLabel}
-            </text>
-          )}
-        </svg>
-      </div>
-    </section>
+        )}
+      </svg>
+    </Card>
   );
+}
+
+const sentLabel = "Data sent out";
+
+function regionalColumns(
+  priced: boolean,
+): DataTableColumn<UsageTotals & { region: string }>[] {
+  return [
+    { id: "region", header: "Region", cell: (r) => r.region },
+    {
+      id: "cpu",
+      header: "CPU",
+      align: "right",
+      cell: (r) =>
+        priced && r.pricedMinutes.cpu
+          ? formatMicrodollars(r.cost.cpu)
+          : number.format(r.coreHours) + " core-h",
+    },
+    {
+      id: "memory",
+      header: "Memory",
+      align: "right",
+      cell: (r) =>
+        priced && r.pricedMinutes.ram
+          ? formatMicrodollars(r.cost.ram)
+          : number.format(r.ramGbHours) + " GB-h",
+    },
+    {
+      id: "sent",
+      header: (
+        <>
+          {sentLabel}{" "}
+          <InfoTip text={costsLabels.columns.dataSentOutGb.tooltip} />
+        </>
+      ),
+      align: "right",
+      cell: (r) => (hasTransfer(r) ? formatTransferGb(r.egressGb) : "—"),
+    },
+    ...(priced
+      ? [
+          {
+            id: "estimated",
+            header: "Estimated cost",
+            align: "right" as const,
+            cell: (r: UsageTotals) =>
+              r.pricedMinutes.any ? formatMicrodollars(r.cost.total) : "—",
+          },
+        ]
+      : []),
+    {
+      id: "price",
+      header: "Bunny price",
+      align: "right",
+      cell: (r) => {
+        const tier = regionalEgressForCode(r.region);
+        return tier ? (
+          <span title={tier.zone}>
+            {`${formatMicrodollars(tier.microdollarsPerGb)}/GB`}
+          </span>
+        ) : (
+          "—"
+        );
+      },
+    },
+  ];
 }
 
 /** Regional cost and data sent out breakdown with Bunny published regional prices. */
@@ -1432,84 +931,26 @@ export function RegionalUsageTable({
     (a, b) => b.cost.total - a.cost.total || a.region.localeCompare(b.region),
   );
   return (
-    <section className="panel-section" aria-label="Costs by region">
-      <div className="panel-section-heading">
-        <h3>{costsLabels.regionalHeading}</h3>
-        <p className="muted">
-          {costsLabels.regionalSubtext}{" "}
-          <a
-            href={regionalEgress.source}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Bunny&apos;s regional prices
-          </a>
-        </p>
-      </div>
-      <div
-        className="table-wrap"
-        tabIndex={0}
-        role="region"
-        aria-label="Regional breakdown"
-      >
-        <table className="data-table">
-          <thead>
-            <tr>
-              <th scope="col">Region</th>
-              <th scope="col" className="numeric">
-                CPU
-              </th>
-              <th scope="col" className="numeric">
-                Memory
-              </th>
-              <th scope="col" className="numeric">
-                {costsLabels.columns.dataSentOutGb.label}{" "}
-                <InfoTip text={costsLabels.columns.dataSentOutGb.tooltip} />
-              </th>
-              {priced && (
-                <th scope="col" className="numeric">
-                  Estimated cost
-                </th>
-              )}
-              <th scope="col">{costsLabels.bunnyPriceByRegion}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {sorted.map((entry) => {
-              const tier = regionalEgressForCode(entry.region);
-              return (
-                <tr key={entry.region}>
-                  <th scope="row">{entry.region}</th>
-                  <td className="numeric">
-                    {priced && entry.pricedMinutes.cpu
-                      ? formatMicrodollars(entry.cost.cpu)
-                      : `${number.format(entry.coreHours)} core-h`}
-                  </td>
-                  <td className="numeric">
-                    {priced && entry.pricedMinutes.ram
-                      ? formatMicrodollars(entry.cost.ram)
-                      : `${number.format(entry.ramGbHours)} GB-h`}
-                  </td>
-                  <td className="numeric">{number.format(entry.egressGb)}</td>
-                  {priced && (
-                    <td className="numeric">
-                      {entry.pricedMinutes.any
-                        ? formatMicrodollars(entry.cost.total)
-                        : "—"}
-                    </td>
-                  )}
-                  <td>
-                    {tier
-                      ? `${formatMicrodollars(tier.microdollarsPerGb)}/GB · ${tier.zone}`
-                      : "—"}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-    </section>
+    <Card aria-label="Costs by region">
+      <CardHeader>
+        <CardTitle>Costs by region</CardTitle>
+      </CardHeader>
+      <DataTable
+        caption="Regional breakdown"
+        rows={sorted}
+        rowKey={(r) => r.region}
+        unavailableNote={
+          regions.some(
+            (r) =>
+              !regionalEgressForCode(r.region) ||
+              (priced && !r.pricedMinutes.any),
+          )
+            ? { message: "Dashes indicate missing prices or unmapped regions." }
+            : undefined
+        }
+        columns={regionalColumns(priced)}
+      />
+    </Card>
   );
 }
 
@@ -1528,8 +969,6 @@ export function UsageTabs({
       hrefFor={(id) => dashboardHref({ section: "usage", tab: id })}
       idPrefix="usage"
       ariaLabel="Costs sections"
-      className="usage-tabs"
-      tabClassName="usage-tab"
     />
   );
 }
@@ -1543,40 +982,25 @@ function CostOverTimeDisclosure({
 }) {
   const [open, setOpen] = useState(false);
   return (
-    <details
-      className="panel-section"
-      open={open}
-      onToggle={(event) => setOpen(event.currentTarget.open)}
-    >
-      <summary>Cost over time</summary>
+    <TechnicalDetails label="Cost over time" open={open} onOpenChange={setOpen}>
       {open && (
         <AnalyticsDashboard pools={pools} active canSeeCost billing={billing} />
       )}
-    </details>
+    </TechnicalDetails>
   );
 }
 
 export function UsageDetails({
   data,
   budgets,
-  currentPeriodStart,
   pool,
   tab,
-  onSelectTab: _onSelectTab,
-  editor,
-  dirty,
-  notice,
   costOverTime,
 }: {
   data: UsageResponse;
   budgets: BudgetView[] | null;
-  currentPeriodStart?: number | undefined;
   pool: string;
   tab: UsageTab;
-  onSelectTab: (tab: UsageTab) => void;
-  editor: Editor;
-  dirty: () => void;
-  notice: Notice | null;
   costOverTime?:
     | {
         pools: readonly { id: string; name: string }[];
@@ -1584,124 +1008,63 @@ export function UsageDetails({
       }
     | undefined;
 }) {
-  const latest = activeRateCard(data.rateCards, Date.now());
-  const priced = data.estimate.totals.pricedMinutes.any > 0;
-  const days = data.estimate.days ?? [];
-  const regions = data.estimate.regions ?? [];
-  const anomaly = priced
-    ? detectSpendAnomaly(days, data.estimate.through)
-    : null;
+  const { estimate } = data;
+  const { totals } = estimate;
+  const priced = totals.pricedMinutes.any > 0;
+  const days = estimate.days ?? [];
+  const regions = estimate.regions ?? [];
+  const anomaly = priced ? detectSpendAnomaly(days, estimate.through) : null;
   const activeBudget =
     budgets?.find((b) =>
       pool
         ? b.scope.kind === "pool" && b.scope.poolId === pool
         : b.scope.kind === "fleet",
     ) ?? null;
-
-  return (
-    <div className="usage-details">
-      <div
-        role="tabpanel"
-        id="usage-panel-overview"
-        aria-labelledby="usage-tab-overview"
-        className="usage-tab-panel"
-        hidden={tab !== "overview"}
-      >
-        {data.estimate.from != null &&
-          data.estimate.from > data.period.start && (
-            <p className="muted">
-              Partial month. Retained measurements start{" "}
-              {dateTime.format(data.estimate.from)}.
-            </p>
-          )}
-        <SpendAnomalyBanner anomaly={anomaly} />
-        <UsageSummary data={data} hasRateCard={Boolean(latest)} />
-        {priced && <BudgetRunwayStrip data={data} budget={activeBudget} />}
-        {priced && days.length > 0 && (
-          <DailySpendChart days={days} anomaly={anomaly} />
+  if (tab === "by-pool")
+    return totals.expectedPodMinutes > 0 ? (
+      <UsageTable estimate={estimate} />
+    ) : (
+      <EmptyState message="No runner usage for this month." />
+    );
+  if (tab === "by-region")
+    return (
+      <>
+        {regions.length > 0 && (
+          <RegionalUsageTable regions={regions} priced={priced} />
         )}
-        {priced && costOverTime && (
-          <CostOverTimeDisclosure
-            pools={costOverTime.pools}
-            billing={costOverTime.billing}
+        {estimate.measured && hasTransfer(totals) && !estimate.complete && (
+          <UnavailableState message="Partial coverage. Some usage measurements are missing." />
+        )}
+        {!estimate.measured || !hasTransfer(totals) ? (
+          <EmptyState message="No transfer measurements for this month." />
+        ) : (
+          <RegionalTransferCard
+            comparison={buildRegionalTransferComparison({
+              totalEgressGb: totals.egressGb,
+              regions,
+              savedEgressMicrodollarsPerGb:
+                activeRateCard(
+                  data.rateCards,
+                  Math.min(estimate.through, data.period.end - 1),
+                )?.egressGb ?? null,
+            })}
           />
         )}
-        <details className="panel-section">
-          <summary>How this is estimated</summary>
-          <p className="muted">{data.provider.note}</p>
-          <ul>
-            {data.assumptions.map((text) => (
-              <li key={text}>{text}</li>
-            ))}
-          </ul>
-        </details>
-      </div>
-      <div
-        role="tabpanel"
-        id="usage-panel-by-pool"
-        aria-labelledby="usage-tab-by-pool"
-        className="usage-tab-panel"
-        hidden={tab !== "by-pool"}
-      >
-        {data.estimate.totals.expectedPodMinutes > 0 ? (
-          <UsageTable estimate={data.estimate} />
-        ) : (
-          <p className="muted">
-            {pool
-              ? `No runner usage recorded for pool ${pool} in this month.`
-              : "No runner usage recorded for this month."}
-          </p>
-        )}
-      </div>
-      <div
-        role="tabpanel"
-        id="usage-panel-by-region"
-        aria-labelledby="usage-tab-by-region"
-        className="usage-tab-panel"
-        hidden={tab !== "by-region"}
-      >
-        {regions.length > 0 ? (
-          <RegionalUsageTable regions={regions} priced={priced} />
-        ) : (
-          <section className="panel-section" aria-label="Costs by region">
-            <div className="panel-section-heading">
-              <h3>{costsLabels.regionalHeading}</h3>
-              <p className="muted">
-                <a
-                  href={regionalEgress.source}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  Bunny&apos;s regional prices
-                </a>{" "}
-                shown for comparison.
-              </p>
-            </div>
-            <p className="muted">
-              {pool
-                ? `No regional usage recorded for pool ${pool} in this month.`
-                : "No regional usage recorded for this month."}
-            </p>
-          </section>
-        )}
-      </div>
-      <div
-        role="tabpanel"
-        id="usage-panel-budgets"
-        aria-labelledby="usage-tab-budgets"
-        className="usage-tab-panel"
-        hidden={tab !== "budgets"}
-      >
-        <Budgets
-          budgets={budgets}
-          currentPeriodStart={currentPeriodStart}
-          pool={pool}
-          editor={editor}
-          dirty={dirty}
-          notice={notice?.section === "budgets" ? notice.text : undefined}
-        />
-      </div>
-    </div>
+      </>
+    );
+  return (
+    <>
+      {estimate.from != null && estimate.from > data.period.start && (
+        <Alert tone="attention" badge="Partial month">
+          Measurements start {dateTime.format(estimate.from)}.
+        </Alert>
+      )}
+      <SpendAnomalyBanner anomaly={anomaly} />
+      <UsageSummary data={data} pool={pool} />
+      {priced && <BudgetRunwayStrip data={data} budget={activeBudget} />}
+      {priced && <DailySpendChart days={days} anomaly={anomaly} />}
+      {priced && costOverTime && <CostOverTimeDisclosure {...costOverTime} />}
+    </>
   );
 }
 
@@ -1723,50 +1086,39 @@ export function createUsage(
   let pool = "";
   let tab: UsageTab = "overview";
   let status = "";
-  let notice: Notice | null = null;
+  let failed = false;
+  let notice: { text: string; warning: boolean } | null = null;
   let history: HistoryReport | null = null;
-  let report: {
-    data: UsageResponse;
-    budgets: BudgetView[] | null;
-    currentPeriodStart?: number | undefined;
-    pool: string;
-  } | null = null;
+  let report: { data: UsageResponse; pool: string } | null = null;
+  type BudgetReport = { period?: { start: number }; budgets: BudgetView[] };
+  let budgetReport: BudgetReport | null = null;
   let request = 0;
-  let accessGeneration = 0;
-  let renderKey = 0;
+  let editorGeneration = 0;
   let foreground = 0;
-  let dialogDirty = false;
+  let editing = false;
   let refreshAfterEdit = false;
   let active = false;
   let timer: ReturnType<typeof setInterval> | undefined;
 
-  const editing = () =>
-    dialogDirty ||
-    container.querySelector(".settings-form:focus-within, dialog[open]") !==
-      null;
-
   function setTab(next: UsageTab) {
     if (tab === next) return;
-    const leavingHistory = tab === "history";
+    const changeReport =
+      tab === "history" ||
+      next === "history" ||
+      tab === "budgets" ||
+      next === "budgets";
     tab = next;
-    for (const dialog of container.querySelectorAll<HTMLDialogElement>(
-      "dialog[open]",
-    ))
-      dialog.close();
-    if (leavingHistory) {
-      request++;
-      foreground = 0;
-      status = "";
-      if (
-        report &&
-        (report.pool !== pool ||
-          utcDate(report.data.period.start).slice(0, 7) !== month)
-      )
-        report = null;
+    if (changeReport) {
+      editorGeneration++;
+      editing = false;
+      notice = null;
+      if (refreshAfterEdit) clearReports();
+      if (active && session) {
+        void load();
+        return;
+      }
     }
-    if (active && session && (tab === "history" || (leavingHistory && !report)))
-      void load();
-    else render();
+    render();
   }
 
   function selectTab(next: UsageTab) {
@@ -1799,104 +1151,109 @@ export function createUsage(
   }
 
   function render() {
-    if (!session) return;
-    const lifetime = accessGeneration;
-    const currentEditor = () => active && accessGeneration === lifetime;
-    const editor: Editor = {
+    if (!session || !active) {
+      root.render(null);
+      return;
+    }
+    const lifetime = editorGeneration;
+    const currentEditor = () =>
+      active && editing && editorGeneration === lifetime;
+    const editor: BudgetEditor = {
       session,
       active: currentEditor,
-      reload: (message, section, unread) => {
-        if (currentEditor()) void load(message, false, section, unread);
+      open: () => {
+        editing = true;
+      },
+      reload: (message, conflict = false) => {
+        if (!currentEditor()) return;
+        editing = false;
+        editorGeneration++;
+        clearReports();
+        void load(false, { message, conflict });
       },
       discard: () => {
-        if (accessGeneration !== lifetime) return;
-        dialogDirty = false;
+        if (!currentEditor()) return;
+        editing = false;
+        editorGeneration++;
         if (refreshAfterEdit) invalidatePrices();
+        else render();
       },
     };
-    const costOverTime =
-      active &&
-      report &&
-      report.pool === pool &&
-      new Date(report.data.period.start).toISOString().slice(0, 7) === month
-        ? {
-            pools,
-            billing: {
-              from: report.data.estimate.from ?? report.data.period.start,
-              to: Math.min(
-                Math.floor(Date.now() / 300_000) * 300_000,
-                report.data.period.end,
-              ),
-              pool: report.pool,
-              live: report.data.period.current,
-            },
-          }
-        : undefined;
-    root.render(
-      <>
-        <div className="usage-header">
-          <CardTitle>{costsLabels.pageTitle}</CardTitle>
-          <p className="muted usage-status" role="status">
-            {status}
-          </p>
-        </div>
-        <div className="usage-toolbar">
-          <div className="filters panel-filters">
-            {tab !== "history" && (
-              <label>
-                Month (UTC)
-                <select
-                  value={month}
-                  onChange={(event) => {
-                    month = event.target.value;
-                    void load();
-                  }}
-                >
-                  {months.map((value) => (
-                    <option key={value}>{value}</option>
-                  ))}
-                  {month && !months.includes(month) && (
-                    <option value={month}>{month} · History</option>
-                  )}
-                </select>
-              </label>
-            )}
-            <label>
-              Pool
-              <select
-                value={pool}
-                onChange={(event) => {
-                  pool = event.target.value;
-                  void load();
-                }}
-              >
-                <option value="">All pools</option>
-                {pools.map(({ id, name }) => (
-                  <option key={id} value={id}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-          {tab === "history" ? (
-            <IconButton
-              icon="export-csv"
-              size="toolbar"
-              label="Export usage history as CSV"
-              tooltip="Export history CSV"
-              disabled={!history?.months.length}
-              onClick={() => {
-                if (history)
-                  downloadText(
-                    `usage-history${pool ? "-" + pool : ""}.csv`,
-                    buildUsageHistoryCsv(history),
-                    "text/csv;charset=utf-8",
-                  );
+    const isBudget = tab === "budgets";
+    const isHistory = tab === "history";
+    const costOverTime = report
+      ? {
+          pools,
+          billing: {
+            from: report.data.estimate.from ?? report.data.period.start,
+            to: Math.min(
+              Math.floor(Date.now() / 300_000) * 300_000,
+              report.data.period.end,
+            ),
+            pool: report.pool,
+            live: report.data.period.current,
+          },
+        }
+      : undefined;
+    const controls = (
+      <div className="flex max-w-full min-w-0 flex-wrap items-end gap-2">
+        {!isHistory && !isBudget && (
+          <FormField label="Month (UTC)" htmlFor="usage-month">
+            <NativeSelect
+              id="usage-month"
+              value={month}
+              onChange={(e) => {
+                month = e.target.value;
+                void load();
               }}
-            />
-          ) : (
-            <div className="export-actions icon-group icon-group-toolbar">
+            >
+              {months.map((value) => (
+                <option key={value}>{value}</option>
+              ))}
+              {month && !months.includes(month) && (
+                <option value={month}>{month} · History</option>
+              )}
+            </NativeSelect>
+          </FormField>
+        )}
+        <div className="max-w-52 min-w-0">
+          <FormField label="Pool" htmlFor="usage-pool">
+            <NativeSelect
+              id="usage-pool"
+              value={pool}
+              onChange={(e) => {
+                pool = e.target.value;
+                void load();
+              }}
+            >
+              <option value="">All pools</option>
+              {pools.map(({ id, name }) => (
+                <option key={id} value={id}>
+                  {name}
+                </option>
+              ))}
+            </NativeSelect>
+          </FormField>
+        </div>
+        {isHistory ? (
+          <IconButton
+            icon="export-csv"
+            size="toolbar"
+            label="Export usage history as CSV"
+            tooltip="Export history CSV"
+            disabled={!history?.months.length}
+            onClick={() => {
+              if (history)
+                downloadText(
+                  "usage-history" + (pool ? "-" + pool : "") + ".csv",
+                  buildUsageHistoryCsv(history),
+                  "text/csv;charset=utf-8",
+                );
+            }}
+          />
+        ) : (
+          !isBudget && (
+            <>
               <IconButton
                 icon="export-csv"
                 size="toolbar"
@@ -1913,146 +1270,180 @@ export function createUsage(
                 disabled={!report}
                 onClick={() => exportReport("json")}
               />
-            </div>
-          )}
-        </div>
-        <UsageTabs activeTab={tab} onSelectTab={selectTab} />
-        {tab === "history" && (
-          <div
-            role="tabpanel"
-            id="usage-panel-history"
-            aria-labelledby="usage-tab-history"
-            className="usage-tab-panel"
-          >
-            {history && (
-              <UsageHistoryPanel
-                key={pool}
-                data={history}
-                open={(selected, poolId) => {
-                  month = selected;
-                  if (poolId) pool = poolId;
-                  selectTab("overview");
-                }}
-              />
-            )}
-          </div>
+            </>
+          )
         )}
-        {report && (
-          <UsageDetails
-            key={renderKey}
-            {...report}
-            tab={tab}
-            onSelectTab={selectTab}
-            editor={editor}
-            dirty={() => {
-              dialogDirty = true;
-            }}
-            notice={notice}
-            costOverTime={costOverTime}
+        <Button variant="outline" asChild>
+          <a href={isBudget ? "#/usage/overview" : "#/costs/budgets"}>
+            {isBudget ? "Costs" : "Budgets"}
+          </a>
+        </Button>
+      </div>
+    );
+    root.render(
+      <PageShell
+        header={
+          <PageHeader
+            as="h2"
+            title={isBudget ? "Budgets" : costsLabels.pageTitle}
+            actions={controls}
+            status={
+              !failed && status ? (
+                <span role="status" className="text-xs text-[var(--muted)]">
+                  {status}
+                </span>
+              ) : undefined
+            }
+          />
+        }
+        subNav={
+          !isBudget && <UsageTabs activeTab={tab} onSelectTab={selectTab} />
+        }
+      >
+        {notice && (
+          <Alert tone={notice.warning ? "attention" : "good"}>
+            {notice.text}
+          </Alert>
+        )}
+        {failed && (
+          <UnavailableState
+            message={status}
+            actionLabel="Retry"
+            onAction={() => void load(true)}
           />
         )}
-      </>,
+        {isBudget
+          ? budgetReport && (
+              <Budgets
+                key={editorGeneration}
+                budgets={budgetReport.budgets}
+                currentPeriodStart={budgetReport.period?.start}
+                pool={pool}
+                editor={editor}
+              />
+            )
+          : usageTabs.map(({ id }) => (
+              <div
+                role="tabpanel"
+                id={"usage-panel-" + id}
+                aria-labelledby={"usage-tab-" + id}
+                key={id}
+                hidden={id !== tab}
+              >
+                {id === tab && (
+                  <div className="grid min-w-0 gap-4">
+                    {isHistory
+                      ? history && (
+                          <UsageHistoryPanel
+                            key={pool}
+                            data={history}
+                            open={(selected, poolId) => {
+                              month = selected;
+                              if (poolId) pool = poolId;
+                              selectTab("overview");
+                            }}
+                          />
+                        )
+                      : report && (
+                          <UsageDetails
+                            {...report}
+                            tab={tab}
+                            budgets={budgetReport?.budgets ?? null}
+                            costOverTime={costOverTime}
+                          />
+                        )}
+                  </div>
+                )}
+              </div>
+            ))}
+      </PageShell>,
     );
   }
 
-  /** A write's result when the page couldn't read back what it changed. */
-  const unconfirmed = (message: string, unread?: string) =>
-    unread ??
-    `${message} The page couldn't refresh, so the figures below may be out of date. Use Refresh to update them.`;
-
   async function load(
-    message = "",
-    background = false,
-    section?: Section,
-    unread?: string,
     force = false,
+    write?: { message: string; conflict: boolean },
   ) {
-    if (!active || !session || (background && foreground)) return;
+    if (!active || !session || editing || (force && foreground)) return;
     const current = ++request;
     const scope = pool;
     const isHistory = tab === "history";
-    if (!background) {
-      if (isHistory) history = null;
+    const isBudget = tab === "budgets";
+    if (force) {
+      queries.removeQueries({ queryKey: ["manager-usage"] });
+    } else {
       foreground = current;
+      failed = false;
       status = "Loading…";
+      notice = null;
+      if (isHistory) history = null;
+      if (isBudget) budgetReport = null;
+      if (
+        report &&
+        (report.pool !== pool ||
+          utcDate(report.data.period.start).slice(0, 7) !== month)
+      )
+        report = null;
       render();
     }
-    const params = new URLSearchParams(
-      isHistory ? { history: "1" } : { month },
-    );
-    if (!isHistory && !months.includes(month)) params.set("history", "1");
-    if (scope) params.set("pool", scope);
-    const queryKey = [
-      "manager-usage",
-      isHistory ? "history" : month,
-      scope,
-    ] as const;
     try {
-      if (section || force) {
-        refreshAfterEdit = false;
-        // Rate changes and refreshed usage affect both tabs and every pool.
-        queries.removeQueries({ queryKey: ["manager-usage"] });
-      }
       if (isHistory) {
         const data = await queries.fetchQuery({
-          queryKey,
-          staleTime: background || force ? 0 : 60_000,
-          queryFn: ({ signal }) =>
-            fetchJson<HistoryReport>(`/v1/usage?${params}`, signal),
+          ...historyQuery(scope),
+          staleTime: force ? 0 : 60_000,
         });
         if (current !== request) return;
         history = data;
-        if (force && !editing()) report = null;
         status = "";
-        render();
-        return;
-      }
-      const result = await queries.fetchQuery({
-        queryKey,
-        staleTime: background || section || force ? 0 : 30_000,
-        queryFn: async ({ signal }) => {
-          const [data, budgets] = await Promise.all([
-            fetchJson<UsageResponse>(`/v1/usage?${params}`, signal),
-            fetchJson<{
-              period?: { start: number; end: number };
-              budgets: BudgetView[];
-            }>("/v1/budgets", signal).catch(() => null),
-          ]);
-          return {
-            data,
-            budgets: budgets?.budgets ?? null,
-            currentPeriodStart:
-              budgets?.period?.start ??
-              (data.period.current ? data.period.start : undefined),
-            pool: scope,
-          };
-        },
-      });
-      if (current !== request || (background && editing())) return;
-      report = result;
-      if (!background) renderKey++;
-      dialogDirty = false;
-      // Budgets are read separately and may fail alone; a budget write's result can only claim what was read back.
-      const readBack = section !== "budgets" || result.budgets !== null;
-      notice =
-        section && message
-          ? { section, text: readBack ? message : unconfirmed(message, unread) }
+      } else {
+        const params = new URLSearchParams({ month });
+        if (!months.includes(month)) params.set("history", "1");
+        if (scope) params.set("pool", scope);
+        const [data, budgets] = await Promise.all([
+          isBudget
+            ? null
+            : queries.fetchQuery({
+                queryKey: ["manager-usage", month, scope],
+                staleTime: force ? 0 : 30_000,
+                queryFn: ({ signal }) =>
+                  fetchJson<UsageResponse>("/v1/usage?" + params, signal),
+              }),
+          queries
+            .fetchQuery({
+              queryKey: ["manager-usage", "budgets"],
+              staleTime: force ? 0 : 30_000,
+              queryFn: ({ signal }) =>
+                fetchJson<BudgetReport>("/v1/budgets", signal),
+            })
+            .catch(() => null),
+        ]);
+        if (current !== request || editing) return;
+        if (isBudget && !budgets) throw new Error("Budget read failed");
+        budgetReport = budgets;
+        if (data) report = { data, pool: scope };
+        notice = write
+          ? { text: write.message, warning: write.conflict }
           : null;
-      status =
-        (!section && message) ||
-        (result.data.estimate.lastCollectedAt
-          ? `Last collected ${dateTime.format(result.data.estimate.lastCollectedAt)}`
-          : "");
+        status = data?.estimate.lastCollectedAt
+          ? "Last collected " + dateTime.format(data.estimate.lastCollectedAt)
+          : "";
+      }
+      failed = false;
       render();
     } catch {
-      if (current !== request || (background && editing())) return;
-      if (section && message) {
-        // The write was answered: close its editor and keep its outcome beside the stale figures.
-        notice = { section, text: unconfirmed(message, unread) };
-        renderKey++;
-        dialogDirty = false;
-      }
-      status = "Costs aren't available right now.";
+      if (current !== request || editing) return;
+      failed = true;
+      if (isBudget) budgetReport = null;
+      if (write)
+        notice = {
+          text: write.conflict
+            ? "Budget changed elsewhere. Refresh before editing."
+            : "Change saved. Refresh to see current values.",
+          warning: true,
+        };
+      status =
+        (isBudget ? "Budgets" : isHistory ? "Cost history" : "Costs") +
+        " failed to refresh.";
       render();
     } finally {
       if (foreground === current) foreground = 0;
@@ -2070,6 +1461,8 @@ export function createUsage(
     refreshAfterEdit = false;
     cancelReads(true);
     report = null;
+    budgetReport = null;
+    failed = false;
     history = null;
     status = "";
     notice = null;
@@ -2077,7 +1470,7 @@ export function createUsage(
 
   function invalidatePrices() {
     if (!session) return;
-    if (active && editing()) {
+    if (active && editing) {
       refreshAfterEdit = true;
       return;
     }
@@ -2088,8 +1481,7 @@ export function createUsage(
   }
 
   function refresh() {
-    if (active && !container.hidden && session && !editing())
-      void load("", true, undefined, undefined, true);
+    if (active && !container.hidden && session && !editing) void load(true);
   }
 
   return {
@@ -2103,18 +1495,14 @@ export function createUsage(
       if (!active) {
         if (refreshAfterEdit) clearReports();
         else cancelReads(false);
-        // A modal left open on a hidden page would keep the next page inert.
-        for (const dialog of container.querySelectorAll<HTMLDialogElement>(
-          "dialog[open]",
-        ))
-          dialog.close();
-        dialogDirty = false;
+        editorGeneration++;
+        editing = false;
       } else {
         timer = setInterval(() => {
           if (!document.hidden) refresh();
         }, 60_000);
       }
-      if (active && session && !foreground && !editing()) void load();
+      if (active && session && !foreground && !editing) void load();
       else render();
     },
     show(next: EditorSession, choices: typeof pools) {
@@ -2146,8 +1534,8 @@ export function createUsage(
     hide() {
       clearInterval(timer);
       clearReports();
-      accessGeneration++;
-      dialogDirty = false;
+      editorGeneration++;
+      editing = false;
       session = null;
       container.hidden = true;
       root.render(null);

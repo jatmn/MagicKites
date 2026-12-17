@@ -750,12 +750,11 @@ usage, not its full CPU allocation. A continuously idle 512 MB workload for 720 
 at $0.005 per GB-hour would cost about $1.80 in RAM alone (eight blocks at $0.005/16).
 Weigh that against extra downloads, cache misses and queue delays. The manager stays on.
 The dashboard estimates runner costs under **Costs** and uses Bunny's standard regional prices (or your custom price across regions). Check the
-actual account bill, especially when data sent out crosses pricing zones. Use
-**Savings** to compare idle costs, **Data sent out, by region** pricing, and per-runner sizing suggestions,
-switch pools with idle cost to **Scale to zero when idle** (after 2 min idle)
-directly from **Pools ranked by idle cost (last 7 days)**, and preview **Scale to zero · 2 min idle**,
-**Scale to zero · tuned to your jobs**, **Keep 1 runner ready**, and **Working hours** presets under **Settings → Scaling**
-before saving changes.
+actual account bill, especially when data sent out crosses pricing zones. Compare transfer prices in **Costs → By region**, edit monthly limits in **Budgets**, and manage custom prices in **Settings → Bunny**.
+**Savings** compares estimated spend for the last seven complete UTC days with the preceding seven days.
+Workload changes also affect that difference. The idle slider estimates a separate opportunity
+based on measured idle cost. Eligible pools offer **Scale to zero when idle** after two minutes.
+**Runner sizing** compares current limits with recent peaks and flags memory or CPU pressure.
 
 ## Pilot an upgrade and rollback
 

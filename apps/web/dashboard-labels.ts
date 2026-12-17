@@ -405,33 +405,20 @@ export const costsLabels = {
 
 export const savingsLabels = {
   pageTitle: "Savings",
-  leaderboardTitle: "Pools ranked by idle cost (last 7 days)",
-  leaderboardSubtext:
-    "Pools that spent the most on idle runners come first. They're the best candidates for scale to zero.",
   spent7d: "Spent (7 days)",
   idleCost: "Idle cost",
   costPerBuildMinute: "Cost per build minute",
-  addPricesNotice: "Add Bunny prices to see cost estimates",
   idleCost7d: "Idle cost (last 7 days)",
   costPerSuccess7d: "Cost per successful job (last 7 days)",
-  shareIdleRemoved: "Share of idle cost removed",
   coldStartsNote:
     "Slower job starts, empty caches and shutdown time can reduce savings.",
   totalMonthlyCost: "Total monthly cost",
   hostingCostLabel: "MagicKites hosting cost (USD)",
   hostingCostPlaceholder: "Enter monthly hosting cost",
-  reviewPresetsLink: "Review scaling presets →",
-  adjustScaling: "Adjust scaling",
-  loadingRunnerUsage: "Loading runner usage…",
-  couldntLoadRunnerUsage: "Couldn't load runner usage.",
-  cpuIsTheLimit: "CPU is the limit:",
-  memoryMayRunOut: "Memory may run out:",
   atMaxCpu: "Already at Bunny's maximum CPU",
   atMaxMemory: "Already at Bunny's maximum memory",
   highConfidence: "High confidence",
   lowConfidence: "Low confidence",
-  basedOnJobsReported: "(based on what jobs reported)",
-  shortLivedOmitted: "Short-lived runners are left out of this chart.",
   dataSentByRegionTitle: "Data sent out, by region",
 } as const;
 
