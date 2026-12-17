@@ -84,7 +84,7 @@ the GitHub CLI (`gh`), Git, curl, jq, CA certificates, tar and gzip, installs
 Node 24 with `npm` and `npx` on first use, and runs without `sudo`. Publish the image and
 pin its Linux AMD64 digest in a [supervised pool](supervised-runner.md#managed-pools).
 
-Enable your repository in **Settings → GitHub App**. Under **Pool routing**,
+Enable your repository in **Settings → GitHub App**. In the pool’s **Settings → Routing**,
 assign the pool the same [labels](../apps/web/README.md#github-pool-routing)
 as the job. Comment, review and dispatch workflows all arrive as ordinary
 `workflow_job` events. A job can occupy a runner for the full

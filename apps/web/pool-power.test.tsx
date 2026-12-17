@@ -176,19 +176,24 @@ test("Pools links one compact status row per pool with actions only on the detai
   );
 });
 
-test("renders one inline power switch with On, Off and Draining states on Settings and pool detail", async () => {
+test("renders one inline power switch with On, Off and Draining states on pool detail", async () => {
   const [poolOn, poolOff, poolDraining, poolUnpowered] = await samplePools();
   const controls = makeControls();
 
   const listHtml = renderToStaticMarkup(
-    <PoolDirectory
-      settings={() => {}}
-      pools={[poolOn, poolOff, poolDraining, poolUnpowered]}
-      power={controls}
-    />,
+    <>
+      {[poolOn, poolOff, poolDraining, poolUnpowered].map((pool) => (
+        <PoolsPanel
+          key={pool.id}
+          pool={pool}
+          status=""
+          actions={{ deleting: new Set(), power: controls }}
+        />
+      ))}
+    </>,
   );
 
-  // Settings shows each powered pool's switch inline and skips pools without power state.
+  // Each powered pool has a switch. Pools without a power state have none.
   expect(listHtml.match(/role="switch"/g)).toHaveLength(3);
   // Keep empty live status regions mounted so screen readers announce the first power update.
   expect(
@@ -255,14 +260,19 @@ test("renders one inline power switch with On, Off and Draining states on Settin
 test("gates power switching by stop-pool / start-pool capabilities, null revision, and pending state", async () => {
   const [poolOn, poolOff, poolDraining] = await samplePools();
 
-  // Read-only viewer: state stays visible in Settings & detail, switch is disabled and non-interactive.
+  // Read-only viewer: state stays visible in pool detail, switch is disabled and non-interactive.
   const viewer = makeControls({ allowed: () => false });
   const viewerList = renderToStaticMarkup(
-    <PoolDirectory
-      settings={() => {}}
-      pools={[poolOn, poolOff, poolDraining]}
-      power={viewer}
-    />,
+    <>
+      {[poolOn, poolOff, poolDraining].map((pool) => (
+        <PoolsPanel
+          key={pool.id}
+          pool={pool}
+          status=""
+          actions={{ deleting: new Set(), power: viewer }}
+        />
+      ))}
+    </>,
   );
   expect(viewerList.match(/data-readonly="true"/g)).toHaveLength(3);
   expect(viewerList.match(/disabled=""/g)).toHaveLength(3);
@@ -331,7 +341,7 @@ test("gates power switching by stop-pool / start-pool capabilities, null revisio
   expect(noRevSwitch.props.disabled).toBe(true);
   expect(noRevSwitch.props.onClick).toBeUndefined();
 
-  // Pending in-flight state disables the switch, marks aria-busy, and renders the status message in both views.
+  // Pending in-flight state disables the switch, marks aria-busy, and renders the status message.
   const pendingControls = makeControls({
     changes: new Map([
       [poolOn.id, { pending: true, message: "Turning pool off…" }],
@@ -346,16 +356,6 @@ test("gates power switching by stop-pool / start-pool capabilities, null revisio
   expect(pendingSwitch.props["data-pending"]).toBe("true");
   expect(pendingSwitch.props.onClick).toBeUndefined();
 
-  const pendingListHtml = renderToStaticMarkup(
-    <PoolDirectory
-      settings={() => {}}
-      pools={[poolOn]}
-      power={pendingControls}
-    />,
-  );
-  expect(pendingListHtml).toContain('aria-busy="true"');
-  expect(pendingListHtml).toContain('role="status">Turning pool off…</p>');
-
   const pendingDetailHtml = renderToStaticMarkup(
     <PoolsPanel
       pool={poolOn}
@@ -367,7 +367,7 @@ test("gates power switching by stop-pool / start-pool capabilities, null revisio
   expect(pendingDetailHtml).toContain('role="status">Turning pool off…</p>');
 });
 
-test("shows the draining blocked note when provider writes are off or retirement checks are missing in both views", async () => {
+test("shows the draining blocked note when provider writes are off or retirement checks are missing", async () => {
   const [poolOn, poolOff, poolDraining] = await samplePools();
   const writesOff = makeControls({
     allowed: () => false,
@@ -375,16 +375,6 @@ test("shows the draining blocked note when provider writes are off or retirement
   });
   const writesOffMsg =
     "Runners will shut down once changes to Bunny are turned on.";
-
-  // Shown for a shutting-down pool in both Settings and pool detail page (even for read-only users).
-  const drainingList = renderToStaticMarkup(
-    <PoolDirectory
-      settings={() => {}}
-      pools={[poolOn, poolOff, poolDraining]}
-      power={writesOff}
-    />,
-  );
-  expect(drainingList.match(new RegExp(writesOffMsg, "g"))).toHaveLength(1);
 
   const drainingDetail = renderToStaticMarkup(
     <PoolsPanel
@@ -398,11 +388,16 @@ test("shows the draining blocked note when provider writes are off or retirement
   // Not shown when the pool is On or already Off with zero remaining runners.
   expect(
     renderToStaticMarkup(
-      <PoolDirectory
-        settings={() => {}}
-        pools={[poolOn, poolOff]}
-        power={writesOff}
-      />,
+      <>
+        {[poolOn, poolOff].map((pool) => (
+          <PoolsPanel
+            key={pool.id}
+            pool={pool}
+            status=""
+            actions={{ deleting: new Set(), power: writesOff }}
+          />
+        ))}
+      </>,
     ),
   ).not.toContain(writesOffMsg);
   expect(
@@ -421,15 +416,6 @@ test("shows the draining blocked note when provider writes are off or retirement
   });
   const unverifiedMsg =
     "The safety checks before removing runners need to pass before this pool can shut down.";
-  expect(
-    renderToStaticMarkup(
-      <PoolDirectory
-        settings={() => {}}
-        pools={[poolDraining]}
-        power={unverified}
-      />,
-    ),
-  ).toContain(unverifiedMsg);
   expect(
     renderToStaticMarkup(
       <PoolsPanel
@@ -530,7 +516,7 @@ test("toggling the switch sends PUT /v1/pools/{id}/power through the manager ope
   );
   expect(store.listPools("*")[0]!.powerOff).toBe(true);
 
-  // Toggle back on from the shared PoolPowerSwitch used in Pools list rows.
+  // Toggle back on from the shared PoolPowerSwitch on the pool detail page.
   pendingResponse = null;
   const offPool: PoolWithPower = {
     ...initialPool,

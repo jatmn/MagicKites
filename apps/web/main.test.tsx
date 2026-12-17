@@ -4,8 +4,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { AlertsPayload } from "./activity-model.ts";
 import { describeFleetLoadError, type FleetResponse } from "./fleet-model.ts";
 import { CapacityLimits } from "./limits.tsx";
+import { SettingsContent } from "./installation-settings.tsx";
 import { startDashboard } from "./main.tsx";
-import { resetQueries } from "./queries.ts";
+import { queries, resetQueries } from "./queries.ts";
 
 interface FakeElement {
   id: string;
@@ -191,6 +192,9 @@ function createDashboardHarness(initialHash = "") {
     ["detail-content", false],
     ["settings", false],
     ["fleet-maintenance-dialog", false],
+    ["settings-heading", false],
+    ["settings-menu", false],
+    ["settings-content", true],
     ["fleet-capacity", true],
     ["fleet-maintenance", true],
     ["history", true],
@@ -700,8 +704,33 @@ test("a capped pool links to its own runner limit alongside app, region and pod 
         runners: [
           {
             ...runner,
-            replicasByRegion: [{ region: "DE", count: 4 }],
+            replicasByRegion: [
+              { region: "DE", count: 4 },
+              { region: "NY", count: null },
+            ],
             resourceLimits: { containersPerPod: 2 },
+            pods: runner.pods.flatMap((pod) => [
+              {
+                ...pod,
+                ephemeralBytes: 9 * 2 ** 30,
+                ephemeralLimitBytes: 10 * 2 ** 30,
+              },
+              {
+                ...pod,
+                id: "reported-zero",
+                reported: {
+                  receivedAt: 1,
+                  memoryBytes: null,
+                  memoryPressure: null,
+                  oomKills: null,
+                  throttledSeconds: null,
+                  buildsBytes: null,
+                  leftovers: [],
+                  ephemeralUsedBytes: 0,
+                  job: null,
+                },
+              },
+            ]),
           },
           {
             ...runner,
@@ -739,23 +768,20 @@ test("a capped pool links to its own runner limit alongside app, region and pod 
     .match(/href="([^"]+)"[^>]*>View limit/)!;
   expect(link[1]).toBe("#/settings/limits?pool=pool-a");
   harness.navigate(link[1]!);
-  const html = harness.html("dashboard-page-intro");
+  const html = harness.html("settings-content");
   expect(html).toContain('aria-label="Limits"');
   const readings = html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
-  expect(readings).toContain("Maximum runners (all pools) 16 / 20 4 Close");
+  expect(readings).toContain("16 of 20 4 slots remaining");
+  expect(readings).toContain("3 of 3 0 slots remaining");
   expect(readings).toContain(
-    "3 / 3 0 Reached Scale-out waits for a free app slot.",
+    "16 of 16 5 of 5 2 of 2 2 cores of 4 cores 10 GB of 16 GB 9 GB of 10 GB",
   );
-  expect(readings).toContain(
-    "The pool is limited to 16 by Maximum runners right now.",
-  );
-  expect(readings).toContain("Replicas · ci-01 · DE 4 / 5 1 Close");
-  expect(readings).toContain("Replicas · ci-02 · DE 5 / 5 0 Reached");
-  expect(readings).toContain("Replicas · ci-02 · NY 1 / 5 4 Room available");
-  expect(readings).toContain("Runners per pod 2 / 2 0 Reached");
-  expect(readings).toContain("Pod CPU 2 cores / 4 cores 2 cores");
-  expect(readings).toContain("Pod memory 10 GB / 16 GB 6 GB");
-  expect(readings).toContain("No runner or pod disk reading.");
+  expect(readings).toContain("Replicas by app and region");
+  expect(readings).toContain("Regional replica limit reached");
+  expect(readings).toContain("Disk use at 90% or higher");
+  expect(html).toContain('href="#/pools/pool-a/settings/capacity"');
+  expect(html).not.toContain("Unavailable");
+  expect(html.match(/data-slot="table-row"/g)).toHaveLength(2);
   await waitFor(() =>
     harness.html("fleet-capacity").includes("Save fleet capacity"),
   );
@@ -821,11 +847,11 @@ test("Limits counts packed runner reservations, sidecars and planner headroom ev
       .replace(/<[^>]*>/g, " ")
       .replace(/\s+/g, " ");
   const packed = readings("buildkite");
-  expect(packed).toContain("Pod CPU 4 cores / 4 cores 0 cores Reached");
-  expect(packed).toContain("Pod memory 16 GB / 16 GB 0 B Reached");
+  expect(packed).toContain("4 cores of 4 cores");
+  expect(packed).toContain("16 GB of 16 GB");
   const single = readings("github");
-  expect(single).toContain("Runners per pod 1 / 1 0 Reached");
-  expect(single).toContain("Pod memory 8 GB / 16 GB 8 GB");
+  expect(single).toContain("1 of 1");
+  expect(single).toContain("8 GB of 16 GB");
 });
 
 test("Limits explains incomplete provider readings without treating them as zero usage", () => {
@@ -858,11 +884,12 @@ test("Limits explains incomplete provider readings without treating them as zero
       editable={false}
     />,
   );
-  expect(html).toContain("Bunny denied access to the app overview.");
-  expect(html).toContain("Bunny did not report the pod maximum.");
-  expect(html).toContain("No current Bunny inventory.");
-  expect(html).toContain("Set the fleet maximum in Fleet capacity.");
-  expect(html).not.toContain("0 / 5");
+  expect(html.match(/Bunny denied app access/g)).toHaveLength(1);
+  expect(html).toContain("Maximum 5 · usage missing");
+  expect(html).not.toContain("Unavailable");
+  expect(html).toContain("No current Bunny inventory");
+  expect(html).toContain("Maximum not set");
+  expect(html).not.toContain("0 of 5");
   expect(html).not.toContain("Room available");
 });
 
@@ -1172,11 +1199,19 @@ test("signed-in admin keeps navigation, identity, Settings, and Setup usable whi
     "Settings",
   );
   expect(harness.sectionSlot("settings").hidden).toBe(false);
+  expect(harness.html("settings-heading")).toContain("General");
+  expect(harness.html("settings-content")).toContain("Installation name");
+  expect(harness.html("settings-content")).toContain("Manager version");
+  expect(
+    harness.html("settings-menu").match(/href="#\/settings/g),
+  ).toHaveLength(8);
+  expect(harness.html("fleet-capacity")).toBe("");
+  harness.navigate("#/settings/limits");
   await waitFor(() =>
     harness.html("fleet-capacity").includes("Save fleet capacity"),
   );
   expect(harness.elements.get("fleet-capacity")!.hidden).toBe(false);
-  expect(harness.html("dashboard-page-intro")).toContain("API usage");
+  expect(harness.html("settings-menu")).toContain("API usage");
   expect(harness.html("dashboard-page-intro")).not.toContain("Linux AMD64");
   expect(harness.elements.get("fleet-maintenance")!.hidden).toBe(true);
 
@@ -1287,8 +1322,8 @@ test("Settings recovers fleet-dependent panels on its own when /v1/fleet comes b
   noSessionDash.stop();
   for (const step of cleanup.splice(0).reverse()) step();
 
-  // 3. Starting directly on #/settings with /v1/fleet 503 shows Fleet capacity immediately, then loads Pool directory & Maintenance when /v1/fleet succeeds.
-  const settingsHarness = createDashboardHarness("#/settings");
+  // 3. Limits keeps its editor during a fleet outage. Maintenance recovers separately.
+  const settingsHarness = createDashboardHarness("#/settings/limits");
   let fleetAvailable = false;
   settingsHarness.setFetch((url) => {
     if (url === "/v1/session") return Response.json(adminSession);
@@ -1325,7 +1360,7 @@ test("Settings recovers fleet-dependent panels on its own when /v1/fleet comes b
     false,
   );
   expect(settingsHarness.elements.get("identity")!.hidden).toBe(false);
-  expect(settingsHarness.html("dashboard-page-intro")).toContain("API usage");
+  expect(settingsHarness.html("settings-menu")).toContain("API usage");
   expect(settingsHarness.html("dashboard-page-intro")).not.toContain(
     "Linux AMD64",
   );
@@ -1335,9 +1370,16 @@ test("Settings recovers fleet-dependent panels on its own when /v1/fleet comes b
   await waitFor(
     () =>
       settingsHarness.elements.get("notice")!.textContent === "" &&
-      settingsHarness.html("dashboard-page-intro").includes("Linux AMD64") &&
-      settingsHarness.html("fleet-maintenance").includes("Fleet maintenance"),
+      settingsHarness
+        .html("settings-content")
+        .includes("Fleet limits weren’t reported"),
   );
+  expect(settingsHarness.html("fleet-maintenance")).toBe("");
+  settingsHarness.navigate("#/settings/maintenance");
+  await waitFor(() =>
+    settingsHarness.html("fleet-maintenance").includes("Fleet maintenance"),
+  );
+  expect(settingsHarness.html("fleet-capacity")).toBe("");
   expect(settingsHarness.elements.get("fleet-maintenance")!.hidden).toBe(false);
 });
 
@@ -1610,6 +1652,36 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
   expect(filteredBudgetsHtml).toContain("Fleet (every pool)");
   expect(filteredBudgetsHtml).toContain("Pool pool-a");
   expect(filteredBudgetsHtml).not.toContain("Pool pool-b");
+
+  // Returning from prices must not expose stale budgets or export a prior total.
+  const beforePrices = usageRequests.length;
+  const filteredMonth = usageRequests.at(-1);
+  if (!filteredMonth) throw new Error("Expected a filtered monthly request");
+  harness.navigate("#/settings/bunny");
+  const pricesSaved = findReactElement(
+    harness.rendered.get("settings-content"),
+    (el) => el.type === SettingsContent,
+  )?.props.onPricesSaved;
+  if (typeof pricesSaved !== "function")
+    throw new Error("Missing price completion callback");
+  harness.navigate("#/usage/budgets");
+  expect(harness.html("usage")).not.toContain("Fleet (every pool)");
+  const exportButton = () =>
+    findReactElement(
+      harness.rendered.get("usage"),
+      (el) => el.props.label === "Export costs as JSON",
+    );
+  expect(exportButton()?.props.disabled).toBe(true);
+  expect(usageRequests.slice(beforePrices)).toEqual([filteredMonth]);
+  // A price save completing after navigation supersedes the read just started.
+  pricesSaved();
+  await waitFor(() => harness.html("usage").includes("Fleet (every pool)"));
+  expect(exportButton()?.props.disabled).toBe(false);
+  expect(usageRequests.slice(beforePrices)).toEqual([
+    filteredMonth,
+    filteredMonth,
+  ]);
+  expect(harness.html("usage")).not.toContain("Pool pool-b");
 
   harness.navigate("#/usage/history");
   await waitFor(() => harness.html("usage").includes("Peak 3"));
@@ -2632,4 +2704,158 @@ test("Users subpages keep the access editor bound to one session and page", asyn
   expect(next()).toBe(false);
   expect(users()).toBeNull();
   expect(harness.html(intro)).toContain("Ask an installation administrator");
+});
+
+test("Settings links each page and isolates a mixed viewer’s limits from installation-only controls", async () => {
+  const harness = createDashboardHarness("#/settings");
+  const panel = harness.elements.get("pools-panel");
+  if (!panel) throw new Error("Missing pools host");
+  harness.elements.set("jobs", { ...panel, id: "jobs" });
+  const paths: string[] = [];
+  const session = {
+    ...adminSession,
+    scopes: { "view-status": "*", "view-policy": ["pool-a"] },
+    capabilities: { pool: ["view-status", "view-policy"], installation: [] },
+  };
+  harness.setFetch((url) => {
+    paths.push(url);
+    if (url === "/v1/session") return Response.json(session);
+    if (url === "/v1/fleet")
+      return Response.json({
+        ...healthyFleet,
+        pools: [
+          ...healthyFleet.pools,
+          { ...healthyFleet.pools[0], id: "pool-b", name: "Other pool" },
+        ],
+        limits: {
+          maxReplicasPerAppPerRegion: 5,
+          podCeiling: { cpuMillis: 4000, memoryBytes: 16 * 2 ** 30 },
+        },
+      });
+    if (url === "/v1/alerts") return Response.json({ alerts: [] });
+    if (url === "/v1/jobs")
+      return Response.json(
+        { error: "jobs-unavailable", message: "Enable GraphQL access." },
+        { status: 503 },
+      );
+    return new Response(null, { status: 404 });
+  });
+  const dashboard = startDashboard({
+    createContainerRoot: harness.createContainerRoot,
+  });
+  cleanup.push(() => dashboard.stop());
+  const content = () => harness.html("settings-content");
+  await waitFor(
+    () =>
+      content().includes("Installation name") && paths.includes("/v1/alerts"),
+  );
+  const heading = harness.elements.get("dashboard-page-heading");
+  const before = heading?.focusCalls;
+  expect(content()).not.toContain("Linux AMD64");
+  for (const page of ["github", "domain", "maintenance", "api-usage"]) {
+    harness.navigate("#/settings/" + page);
+    expect(content()).toContain("Ask an administrator");
+    expect(harness.html("settings-menu")).toContain(
+      'href="#/settings/' + page + '" aria-current="page"',
+    );
+  }
+  harness.navigate("#/settings/bunny");
+  expect(content()).toContain("Pool regions");
+  expect(content()).not.toContain("Add custom prices");
+  harness.navigate("#/settings/limits");
+  expect(content()).toContain("Linux AMD64");
+  expect(content()).not.toContain("Other pool");
+  expect(content()).not.toContain("Save fleet capacity");
+  expect(harness.html("fleet-capacity")).toBe("");
+  expect(harness.html("fleet-maintenance")).toBe("");
+  expect(heading?.focusCalls).toBe(before);
+  harness.navigate("#/settings/buildkite");
+  await waitFor(() => content().includes("Enable GraphQL"));
+  expect(content()).not.toContain("Queues connected");
+  expect(paths).not.toContain("/v1/policies/fleet");
+  expect(paths).not.toContain("/v1/setup/pool-options");
+});
+
+test("Bunny sign-in renewal resets price edits but keeps Costs fresh for the same account", async () => {
+  const harness = createDashboardHarness("#/settings/bunny");
+  let csrfToken = "initial-sign-in";
+  let historyReads = 0;
+  harness.setFetch((url) => {
+    if (url === "/v1/usage?history=1") {
+      historyReads++;
+      return Response.json({ months: [], series: [] });
+    }
+    if (url === "/v1/session")
+      return Response.json({ ...adminSession, csrfToken });
+    if (url === "/v1/fleet") return Response.json(healthyFleet);
+    if (url === "/v1/alerts") return Response.json({ alerts: [] });
+    return new Response(null, { status: 404 });
+  });
+  const dashboard = startDashboard({
+    createContainerRoot: harness.createContainerRoot,
+  });
+  cleanup.push(() => dashboard.stop());
+  const settings = () =>
+    findReactElement(
+      harness.rendered.get("settings-content"),
+      (el) => el.type === SettingsContent,
+    );
+  const idle = () =>
+    !harness.elements.get("refresh")?.attributes.has("aria-busy");
+  await waitFor(() => !!settings() && idle());
+  const initialKey = settings()?.key;
+  const saved = settings()?.props.onPricesSaved;
+  if (typeof saved !== "function")
+    throw new Error("Missing price completion callback");
+  expect(initialKey).not.toContain(csrfToken);
+  csrfToken = "replacement-sign-in";
+  for (const listener of harness.elements
+    .get("refresh")
+    ?.listeners.get("click") ?? [])
+    listener(new Event("click"));
+  await waitFor(idle);
+  expect(settings()?.key).not.toBe(initialKey);
+  expect(settings()?.key).not.toContain(csrfToken);
+  harness.navigate("#/usage/history");
+  const historyReady = () =>
+    harness.html("usage").includes("No usage recorded");
+  await waitFor(historyReady);
+  expect(historyReads).toBe(1);
+  saved();
+  await waitFor(historyReady);
+  expect(historyReads).toBe(2);
+});
+
+test("Failed Buildkite setup retries keep the current queue diagnosis", async () => {
+  const queryKey = ["settings", "setup"];
+  const diagnosis = "Enable GraphQL access.";
+  cleanup.push(() => queries.removeQueries({ queryKey }));
+  const render = () =>
+    renderToStaticMarkup(
+      <SettingsContent
+        page="buildkite"
+        data={healthyFleet}
+        selected={undefined}
+        jobs={undefined}
+        jobsError={diagnosis}
+        session={adminSession}
+        refresh={() => {}}
+      />,
+    );
+  queries.setQueryData(queryKey, {
+    buildkiteConfigured: false,
+    clusters: null,
+  });
+  expect(render()).toContain("Set BUILDKITE_ORG");
+  await queries.prefetchQuery({
+    queryKey,
+    queryFn: async () => {
+      throw new Error("Setup failed");
+    },
+  });
+  const failed = render();
+  expect(failed).toContain(diagnosis);
+  expect(failed).toContain("Couldn’t check Buildkite clusters.");
+  expect(failed).toContain("Retry");
+  expect(failed).not.toContain("BUILDKITE_ORG");
 });

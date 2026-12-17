@@ -44,7 +44,6 @@ export const usageTabs = [
   { id: "by-pool", label: "By pool" },
   { id: "by-region", label: "By region" },
   { id: "budgets", label: "Budgets" },
-  { id: "rates", label: "Bunny prices" },
 ] as const;
 
 export type UsageTab = (typeof usageTabs)[number]["id"];
@@ -81,7 +80,7 @@ export type PoolSettingsSection = (typeof poolSettingsSections)[number]["id"];
 
 export const settingsPages = [
   { id: "general", label: "General" },
-  { id: "github-app", label: "GitHub App" },
+  { id: "github", label: "GitHub App" },
   { id: "buildkite", label: "Buildkite" },
   { id: "bunny", label: "Bunny" },
   { id: "domain", label: "Domain" },
@@ -239,6 +238,9 @@ export function resolveDashboardRedirect(fragment: string): string | null {
     if (tab) return `#/analytics/${tab.id}${rawQuery}`;
   }
 
+  if (baseFragment === "#/settings/github-app") return "#/settings/github";
+  if (baseFragment === "#/usage/rates" || baseFragment === "#/costs/rates")
+    return "#/settings/bunny";
   if (baseFragment === "#/costs") return "#/usage";
   const costsTabMatch = /^#\/costs\/([a-z-]+)$/.exec(baseFragment);
   if (costsTabMatch) {
@@ -317,6 +319,10 @@ export function parseDashboardRoute(fragment: string): DashboardRoute {
     };
   }
 
+  if (baseFragment === "#/settings/github-app")
+    return { section: "settings", page: "github" };
+  if (baseFragment === "#/usage/rates" || baseFragment === "#/costs/rates")
+    return { section: "settings", page: "bunny" };
   if (baseFragment === "#/settings") {
     return { section: "settings" };
   }

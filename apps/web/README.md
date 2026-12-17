@@ -6,11 +6,13 @@ The dashboard opens on **Fleet**, which summarizes active runners, completed job
 
 **Costs → History** compares UTC months with recorded usage over the last 400 days. The earliest month may have only partial data. Expand a month for its pools, select a month or pool to open its overview, or export all rows as CSV. The chart marks the first daily maximum across the selected range. Runner hours and peaks use observed pod lifetimes from first sighting through the last observed minute. This matches Analytics running runners at minute resolution. Wider Analytics buckets average the count and can smooth out short peaks. Delayed collection marks the month partial without extending a pod’s observed lifetime. Jobs count when they finish. Partial rows warn of missing usage measurements. Idle and busy estimates also need sampled activity.
 
-Open **Settings → Limits** to compare each pool’s runner maximum, replicas per app and region, runners per pod, CPU, memory and temporary disk. **View limit** on a capped pool opens the policy that held it back. Close means at least 80% used. The fleet capacity meter shows live runner counts. Limits counts occupied runner slots, including packed runners and slots awaiting confirmed removal. Pod CPU and memory show the largest per-pod reservations in each pool, including sidecars and the planner’s multi-runner reserve. Each replica has its own pod. When runner disk telemetry is missing, Bunny reports one pod figure without a container breakdown.
+**Settings** opens **General** with the dashboard hostname as the installation name and the current manager version. **Buildkite** checks queue read access for visible pools. It cannot verify write permissions or verify queue access without a queue to check. **Bunny** groups API key checks, regions and custom prices. Older price links open that page. Use **Domain** for the manager domain and extra hosts, and **Maintenance** to preview fleet actions. The controls available on each page depend on your grants.
+
+Open **Settings → Limits** to compare each pool’s runner maximum, replicas per app and region, runners per pod, CPU, memory and temporary disk. Select a capacity warning to open the pool’s **Settings → Capacity** page. The fleet capacity meter shows live runner counts. Limits counts occupied runner slots, including packed runners and slots awaiting confirmed removal. Pod CPU and memory show the largest per-pod reservations in each pool, including sidecars and the planner’s multi-runner reserve. Each replica has its own pod. When runner disk telemetry is missing, Bunny reports one pod figure without a container breakdown.
 
 Installation policy viewers also see fleet runner slots and Bunny app usage. App counts use the last account inventory, adjusted for confirmed changes and pending creates. **Re-check Bunny permissions** refreshes that inventory. Each app can hold several runners.
 
-Installation Admins can open **Settings → API usage** to compare outbound Buildkite and Bunny traffic by purpose. Counts include every HTTP attempt, including retries. Runner logs appear separately from fleet observations. Filter by REST or GraphQL and choose the last hour, day or 30 days. The 30-day view groups 720 hours including the current partial hour. Each row scales to its own peak. A circle marks a rate limit and a square marks an error. The error count lists the HTTP statuses or other error classes seen in the range. The panel refreshes every 30 seconds.
+Installation Admins can open **Settings → API usage** to compare outbound Buildkite and Bunny traffic by purpose. Counts include every HTTP attempt, including retries. Runner logs appear separately from fleet observations. Filter by REST or GraphQL and choose the last hour, day or 30 days. The 30-day view groups 720 hours including the current partial hour. Each row scales to its own peak. A circle marks a rate limit and a square marks an error. The status shows the reported cause and turns critical when at least 20% of attempts fail. The panel refreshes every 30 seconds.
 
 The manager reports [Buildkite REST quotas](https://buildkite.com/docs/apis/rest-api) and [GraphQL complexity](https://buildkite.com/docs/apis/graphql/graphql-resource-limits) from response headers. Quotas cover all clients sharing the limit. Request totals cover MagicKites only. Missing headers leave utilization unknown. Alerts open at 80% usage and clear below that threshold or at reset. Without a reset, a sample expires after five minutes. An HTTP 429 keeps a separate alert active for five minutes after the latest occurrence.
 
@@ -45,7 +47,7 @@ Select a runner name to open its detail page. Expand **Technical details** for i
 
 The fleet maintenance dialog restores focus when dismissed. Escape and backdrop dismissal depend on the dialog’s busy state and unsaved edits. When creating a pool or changing an agent token produces token check warnings, the dashboard displays categorized status badges and concrete next steps before scaling up.
 
-The dashboard uses the manager's authenticated `GET /v1/session` and `GET /v1/fleet` routes. Use **Settings → Capacity** on a pool to change **Maximum runners right now**. Admins can also set **Maximum runners** for that pool and use fleet capacity settings for **Maximum runners (all pools)** and **Bunny app limit**. Analytics loads the chart renderer on demand. Fleet keeps alerts live and leaves costs, budgets and versions to their own pages. The **Releases** panel shows the latest published version with its notes as plain text, **MagicKites version** with a notice when a newer one is out, and each pool's version with how many runners still run an older one; Admins update a pool to the latest version, set it to any version and **Image ID (digest), Linux AMD64** (such as an unpublished build), or go back to the version it ran before. Controls a role can't use are shown disabled or left out. A signed-out visitor can open `/auth/github/start`. In visible tabs the dashboard streams fleet and activity updates, including action progress, and falls back to refreshing every few seconds when live updates are unavailable. Provider readings are scoped to the pools the session can access.
+The dashboard uses the manager's authenticated `GET /v1/session` and `GET /v1/fleet` routes. Use **Settings → Capacity** on a pool to change **Maximum runners right now**. Admins can also set **Maximum runners** for that pool and use fleet capacity settings for **Maximum runners (all pools)** and **Bunny app limit**. Analytics loads the chart renderer on demand. Fleet keeps alerts live and leaves costs, budgets and versions to their own pages. The **Releases** panel shows the latest published version with its notes as plain text and each pool's version with how many runners still run an older one; Admins update a pool to the latest version, set it to any version and **Image ID (digest), Linux AMD64** (such as an unpublished build), or go back to the version it ran before. Controls a role can't use are shown disabled or left out. A signed-out visitor can open `/auth/github/start`. In visible tabs the dashboard streams fleet and activity updates, including action progress, and falls back to refreshing every few seconds when live updates are unavailable. Provider readings are scoped to the pools the session can access.
 
 The dashboard uses React components with local shadcn/ui primitives, Tailwind's Bun plugin, TanStack Query for reads, and Apache ECharts for analytics. The settings, costs and releases editors remain in their own modules. Their writes still go directly to the manager with its CSRF token and use the existing revision and retry rules. The dashboard cancels and clears session-scoped reads on account or access changes.
 
@@ -79,8 +81,8 @@ The [manager server](../manager/server/README.md) builds this page into its imag
 
 ## GitHub pool routing
 
-Installation Admins can configure GitHub or shared pools in **New pool → Advanced**,
-**Pool settings → Routing** or **Settings → GitHub App → Pool routing**.
+Installation Admins can configure GitHub or shared pools in **New pool → Advanced**
+or from the pool’s **Settings → Routing** page.
 **Runner setup** changes the routing backend for an empty pool. Switching back
 from Buildkite restores the previous selection, or the defaults for a new route.
 
@@ -121,7 +123,7 @@ runner name for JIT registration. Dispatch is separate from this routing step.
 
 ## Queue priority
 
-In **Settings → GitHub App → Pool routing**, select a GitHub or shared pool.
+In **Pools**, select a GitHub or shared pool and open **Settings → Routing**.
 By default **Jobs** lists eligible work in arrival order, with first receipt
 breaking ties. Turn on **Enable priority** to serve higher numbers first.
 Equal priorities still use arrival and receipt order.
@@ -152,7 +154,7 @@ still requires unique labels when priority is on.
 ## Savings and scaling presets
 
 **Savings** uses the same access grants and reports as **Costs** and **Analytics**.
-Monthly estimates use Bunny's standard prices or your custom **Bunny prices**. The seven-day comparison matches
+Monthly estimates use Bunny's standard prices or your custom prices from **Settings → Bunny**. The seven-day comparison matches
 successful jobs to complete corresponding price intervals and omits missing
 pairs. Idle cost includes paused time and shows how many hours have prices
 and activity data. The slider uses only those hours and flags incomplete weeks.

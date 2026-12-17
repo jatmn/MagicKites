@@ -371,7 +371,7 @@ export function AlertsPanel({
       {visible.map((alert, index) => {
         const status = alert.status ?? "open";
         const key = canManageAlert(session, alert) ? alert.key : undefined;
-        const link = safeAlertLink(alert);
+        const link = safeAlertLink(alert, session);
         const poolHref = alert.poolId
           ? dashboardHref({ section: "pools", poolId: alert.poolId })
           : undefined;

@@ -6,6 +6,7 @@ import {
   openActionableAlerts,
   safeAlertLink,
   type AlertsPayload,
+  type AlertSession,
 } from "./activity-model.ts";
 import { fleetLabels, shellLabels, streamLabels } from "./dashboard-labels.ts";
 import { analyticsNumber, formatDurationSeconds } from "./analytics-model.ts";
@@ -27,12 +28,7 @@ import {
   type FleetResponse,
   type Pool,
 } from "./fleet-model.ts";
-import {
-  PoolPowerFeedback,
-  PoolPowerSwitch,
-  useSecondClock,
-  type PowerControls,
-} from "./fleet-view.tsx";
+import { useSecondClock } from "./fleet-view.tsx";
 import { formatWaitSeconds, type PoolQueueSummaryView } from "./jobs-model.ts";
 import type { ReleasesView } from "./releases-model.ts";
 import { Button } from "./ui/button.tsx";
@@ -292,6 +288,7 @@ export function collectFleetAttentionItems(
   data: FleetResponse | null | undefined,
   alertData: AlertsPayload | undefined,
   summary?: AnalyticsSummary | null,
+  session?: AlertSession | null,
 ): AttentionItem[] {
   const items: AttentionItem[] = [];
   if (alertData) {
@@ -308,7 +305,8 @@ export function collectFleetAttentionItems(
         label: alert.message,
         detail: alert.poolName ?? "Alert",
         href:
-          safeAlertLink(alert)?.href ?? dashboardHref({ section: "activity" }),
+          safeAlertLink(alert, session)?.href ??
+          dashboardHref({ section: "activity" }),
       });
     }
   }
@@ -453,12 +451,19 @@ function formatPercent(value: number | null, limit: number | null): string {
 export function FleetAttention({
   data,
   canCreate,
+  session,
 }: {
+  session?: AlertSession | null;
   data: FleetResponse;
   canCreate: boolean;
 }) {
   const state = useAlertsSnapshot();
-  const items = collectFleetAttentionItems(data, state?.data);
+  const items = collectFleetAttentionItems(
+    data,
+    state?.data,
+    undefined,
+    session,
+  );
   if (state?.status === "error" || state?.isInvalidated)
     items.unshift({
       id: "alerts-error",
@@ -535,11 +540,8 @@ function poolWarning(pool: Pool, queue?: PoolQueueSummaryView) {
 
 interface PoolDirectoryProps {
   pools: readonly Pool[];
-  settings?: ((pool: Pool) => void) | undefined;
   canViewSettings?: ((pool: Pool) => boolean) | undefined;
-  power?: PowerControls | undefined;
   canCreate?: boolean;
-  title?: string;
   queueSummaries?: ReadonlyMap<string, PoolQueueSummaryView> | undefined;
   queueReadable?: boolean | undefined;
   queueError?: string | undefined;
@@ -602,7 +604,7 @@ function poolDirectoryRows(
 }
 
 function poolDirectoryColumns(
-  { period = "24h", settings, power, canViewSettings }: PoolDirectoryProps,
+  { period = "24h", canViewSettings }: PoolDirectoryProps,
   versions: ReadonlyMap<string, string> | undefined,
 ) {
   const fields: DataTableColumn<
@@ -658,88 +660,58 @@ function poolDirectoryColumns(
           : `${count(busy)} busy of ${count(online)} connected`,
     },
   ];
-  if (settings) {
-    fields.push(
-      {
-        id: "power",
-        header: "Power",
-        cell: ({ pool }) => (
+  fields.push(
+    {
+      id: "waiting",
+      header: "Waiting",
+      align: "right",
+      cell: ({ queue, incomplete }) => {
+        if (!queue || (incomplete && !queue.queueDepth)) return "—";
+        return (
           <>
-            <PoolPowerSwitch pool={pool} controls={power} />
-            <PoolPowerFeedback pool={pool} controls={power} />
+            {incomplete
+              ? `≥${count(queue.queueDepth)}`
+              : count(queue.queueDepth)}
+            {!incomplete &&
+              queue.queueDepth > 0 &&
+              queue.oldestWaitSeconds !== null && (
+                <span className="ml-2 whitespace-nowrap text-[var(--muted)]">{`oldest ${formatWaitSeconds(queue.oldestWaitSeconds)}`}</span>
+              )}
           </>
-        ),
+        );
       },
-      {
-        id: "settings",
-        header: "Settings",
-        cell: ({ pool }) =>
-          !canViewSettings || canViewSettings(pool) ? (
-            <ActionButton
-              variant="outline"
-              icon="settings"
-              onClick={() => settings(pool)}
-              aria-label={`Settings for ${pool.name}`}
-            >
-              Settings
-            </ActionButton>
-          ) : null,
-      },
-    );
-  } else {
-    fields.push(
-      {
-        id: "waiting",
-        header: "Waiting",
-        align: "right",
-        cell: ({ queue, incomplete }) => {
-          if (!queue || (incomplete && !queue.queueDepth)) return "—";
-          return (
-            <>
-              {incomplete
-                ? `≥${count(queue.queueDepth)}`
-                : count(queue.queueDepth)}
-              {!incomplete &&
-                queue.queueDepth > 0 &&
-                queue.oldestWaitSeconds !== null && (
-                  <span className="ml-2 whitespace-nowrap text-[var(--muted)]">{`oldest ${formatWaitSeconds(queue.oldestWaitSeconds)}`}</span>
-                )}
-            </>
-          );
-        },
-      },
-      {
-        id: "cpu",
-        header: "CPU",
-        align: "right",
-        cell: ({ overview }) =>
-          overview.cpuLimitCores
-            ? formatPercent(overview.cpuCores, overview.cpuLimitCores)
-            : cores(overview.cpuCores),
-      },
-      {
-        id: "memory",
-        header: "Memory",
-        align: "right",
-        cell: ({ overview }) =>
-          overview.ramLimitBytes
-            ? formatPercent(overview.ramBytes, overview.ramLimitBytes)
-            : bytes(overview.ramBytes),
-      },
-      {
-        id: "version",
-        header: "Version",
-        // Releases can refresh under a new session before the displayed grants change.
-        cell: ({ pool }) =>
-          canViewSettings?.(pool) ? (versions?.get(pool.id) ?? "—") : "—",
-      },
-    );
-  }
+    },
+    {
+      id: "cpu",
+      header: "CPU",
+      align: "right",
+      cell: ({ overview }) =>
+        overview.cpuLimitCores
+          ? formatPercent(overview.cpuCores, overview.cpuLimitCores)
+          : cores(overview.cpuCores),
+    },
+    {
+      id: "memory",
+      header: "Memory",
+      align: "right",
+      cell: ({ overview }) =>
+        overview.ramLimitBytes
+          ? formatPercent(overview.ramBytes, overview.ramLimitBytes)
+          : bytes(overview.ramBytes),
+    },
+    {
+      id: "version",
+      header: "Version",
+      // Releases can refresh under a new session before the displayed grants change.
+      cell: ({ pool }) =>
+        canViewSettings?.(pool) ? (versions?.get(pool.id) ?? "—") : "—",
+    },
+  );
   return fields;
 }
 
 export function PoolDirectory(props: PoolDirectoryProps) {
-  const { pools, settings, canCreate, title, queueError } = props;
+  const { pools, canCreate, queueError } = props;
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] =
     useState<keyof typeof poolFilters>("all");
@@ -748,7 +720,7 @@ export function PoolDirectory(props: PoolDirectoryProps) {
     {
       queryKey: ["manager-releases", "pools"],
       queryFn: ({ signal }) => fetchJson<ReleasesView>("/v1/releases", signal),
-      enabled: !settings && pools.length > 0,
+      enabled: pools.length > 0,
       refetchInterval: 30_000,
       select: (data) =>
         new Map(data.pools.map(({ poolId, version }) => [poolId, version])),
@@ -760,20 +732,19 @@ export function PoolDirectory(props: PoolDirectoryProps) {
     queueError ??
     (rows.some(({ incomplete }) => incomplete)
       ? "Buildkite disconnected. Check access. Counts include only known jobs."
-      : !settings && releases.isError
+      : releases.isError
         ? "Couldn’t load pool versions. Retrying."
         : undefined);
   const columns = poolDirectoryColumns(
     props,
     releases.isError ? undefined : releases.data,
   );
-  const pageTitle = title ?? (settings ? "Pool settings" : "Pools");
   return (
     <PageShell
       header={
         <PageHeader
           as="h2"
-          title={pageTitle}
+          title="Pools"
           actions={
             <>
               {pools.length > 0 && (
@@ -831,7 +802,7 @@ export function PoolDirectory(props: PoolDirectoryProps) {
         columns={columns}
         rows={rows}
         rowKey={({ pool }) => pool.id}
-        caption={pageTitle}
+        caption="Pools"
         empty={{
           message: pools.length
             ? "No matching pools. Change your filters."
@@ -924,18 +895,14 @@ export function DashboardPageSlots() {
         ></section>
       </div>
       <div data-dashboard-section="settings" hidden>
-        <section
-          id="fleet-capacity"
-          className="panel"
-          aria-label="Fleet capacity"
-          hidden
-        ></section>
-        <section
-          id="fleet-maintenance"
-          className="panel"
-          aria-label="Fleet maintenance"
-          hidden
-        ></section>
+        <PageShell
+          header={<div id="settings-heading" />}
+          sideMenu={<div id="settings-menu" />}
+        >
+          <div id="settings-content" hidden />
+          <div id="fleet-capacity" hidden />
+          <div id="fleet-maintenance" hidden />
+        </PageShell>
       </div>
     </>
   );

@@ -9,7 +9,15 @@ import { maintenanceLabels, shellLabels } from "./dashboard-labels.ts";
 import { DialogHeading, openDialog } from "./dialog-view.tsx";
 import type { FleetResponse, ContainerRow } from "./fleet-model.ts";
 import { send, type EditorSession } from "./settings.ts";
-import { CardTitle } from "./ui/card.tsx";
+import {
+  Alert,
+  DataTable,
+  EmptyState,
+  FormSection,
+  StatCard,
+  StatCardGrid,
+  StatusBadge,
+} from "./ui/index.ts";
 import { ActionButton } from "./ui/icon-button.tsx";
 
 const actions = {
@@ -52,58 +60,38 @@ export function MaintenanceImpactPanel({
   ].filter(Boolean);
 
   return (
-    <section className="dialog-section" aria-label="Maintenance impact preview">
-      <dl className="stat-tiles">
-        <div>
-          <dt>Pools affected</dt>
-          <dd>
-            {impact.poolsCount}
-            <small>{impact.poolsWithRunners} with active runners</small>
-          </dd>
-        </div>
-        <div>
-          <dt>Total runners</dt>
-          <dd>
-            {impact.totalRunners}
-            <small>
-              {impact.busyRunners} busy · {impact.idleRunners} idle
-              {extraParts.length ? ` · ${extraParts.join(" · ")}` : ""}
-            </small>
-          </dd>
-        </div>
-        <div>
-          <dt>Busy vs idle</dt>
-          <dd>
-            {impact.busyRunners} / {impact.idleRunners}
-            <small>
-              {impact.busyRunners === 1
-                ? "1 busy runner"
-                : `${impact.busyRunners} busy runners`}{" "}
-              ·{" "}
-              {impact.idleRunners === 1
-                ? "1 idle runner"
-                : `${impact.idleRunners} idle runners`}
-            </small>
-          </dd>
-        </div>
-        <div>
-          <dt>Jobs allowed to finish</dt>
-          <dd>
-            {impact.runningJobs}
-            <small>
-              {impact.runningJobs === 0
-                ? action === "stop"
-                  ? maintenanceLabels.noJobsStopNow
-                  : maintenanceLabels.noJobsPauseNow
-                : action === "stop"
-                  ? maintenanceLabels.jobsFinishBeforeStop
-                  : maintenanceLabels.jobsFinishBeforePause}
-            </small>
-          </dd>
-        </div>
-      </dl>
-    </section>
+    <div className="grid gap-3" aria-label="Maintenance impact preview">
+      <StatCardGrid>
+        <StatCard
+          label="Pools affected"
+          value={impact.poolsCount}
+          detail={impact.poolsWithRunners + " with active runners"}
+        />
+        <StatCard
+          label="Total runners"
+          value={impact.totalRunners}
+          detail={
+            impact.busyRunners + " busy · " + impact.idleRunners + " idle"
+          }
+        />
+        <StatCard label="Jobs allowed to finish" value={impact.runningJobs} />
+      </StatCardGrid>
+      {!!extraParts.length && <Alert>{extraParts.join(" · ")}</Alert>}
+      <Alert tone="attention">
+        {impact.runningJobs === 0
+          ? action === "stop"
+            ? maintenanceLabels.noJobsStopNow
+            : maintenanceLabels.noJobsPauseNow
+          : action === "stop"
+            ? maintenanceLabels.jobsFinishBeforeStop
+            : maintenanceLabels.jobsFinishBeforePause}
+      </Alert>
+    </div>
   );
+}
+
+function runnerStatus(row: { state: string }) {
+  return <StatusBadge tone="inactive">{row.state}</StatusBadge>;
 }
 
 export function FleetPreview({
@@ -187,41 +175,62 @@ export function FleetPreview({
       <DialogHeading id={heading} close={() => dialog.close()} cancel>
         {label}
       </DialogHeading>
-      <p>{explanation}</p>
+      <Alert tone="attention">{explanation}</Alert>
       <MaintenanceImpactPanel impact={impact} action={action} />
-      <p className="form-help">This applies to:</p>
-      <ul className="maintenance-preview">
-        {snapshot.pools.map((pool) => (
-          <li key={pool.id}>
-            {pool.name}
-            {!!pool.runners?.length && (
-              <ul>
-                {pool.runners.map((runner) => {
-                  const containers = byRunner.get(runner.id) ?? [];
-                  return (
-                    <li key={runner.id}>
-                      {runner.name} · {runner.state}
-                      {containers.length > 0 && (
-                        <ul>
-                          {containers.map((row) => (
-                            <li key={row.key}>
-                              {row.worker} · {row.container.name} ·{" "}
-                              {row.agent?.job?.label ??
-                                (row.state === "Running job"
-                                  ? "Job details unavailable"
-                                  : row.state)}
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </li>
-        ))}
-      </ul>
+      <DataTable
+        caption="Affected pools and runners"
+        rows={snapshot.pools.flatMap((pool) =>
+          pool.runners?.length
+            ? pool.runners.flatMap((runner) => {
+                const containers = byRunner.get(runner.id);
+                return containers?.length
+                  ? containers.map((row) => ({
+                      key: row.key,
+                      pool: pool.name,
+                      runner: runner.name,
+                      state: row.state,
+                      worker: row.worker,
+                      container: row.container.name,
+                      job: row.agent?.job?.label ?? "—",
+                    }))
+                  : [
+                      {
+                        key: runner.id,
+                        pool: pool.name,
+                        runner: runner.name,
+                        state: runner.state,
+                        worker: "—",
+                        container: "—",
+                        job: "—",
+                      },
+                    ];
+              })
+            : [
+                {
+                  key: pool.id,
+                  pool: pool.name,
+                  runner: "—",
+                  state: "Empty",
+                  worker: "—",
+                  container: "—",
+                  job: "—",
+                },
+              ],
+        )}
+        rowKey={(row) => row.key}
+        columns={[
+          { id: "pool", header: "Pool", cell: (r) => r.pool },
+          { id: "runner", header: "Runner", cell: (r) => r.runner },
+          { id: "worker", header: "Worker", cell: (r) => r.worker },
+          { id: "container", header: "Container", cell: (r) => r.container },
+          {
+            id: "status",
+            header: "Status",
+            cell: runnerStatus,
+          },
+          { id: "job", header: "Job", cell: (r) => r.job },
+        ]}
+      />
       <div className="form-footer dialog-footer">
         <ActionButton
           icon={action === "stop" ? "stop" : "pause"}
@@ -231,9 +240,7 @@ export function FleetPreview({
         >
           {label}
         </ActionButton>
-        <p role="status" className="notice">
-          {status}
-        </p>
+        <Alert>{status}</Alert>
       </div>
     </>
   );
@@ -250,33 +257,28 @@ export function MaintenanceSummaryStrip({
   const allObserved = !pools.some(({ status }) => status !== "observed");
   const impact = summarizeMaintenanceImpact(pools, rows);
   return (
-    <div className="mt-2 flex flex-wrap items-center gap-2">
-      <span className="badge inactive">
-        {impact.poolsCount} {impact.poolsCount === 1 ? "pool" : "pools"}
-      </span>
+    <div className="grid gap-2">
       {allObserved ? (
-        <>
-          <span className="badge inactive">
-            {impact.totalRunners}{" "}
-            {impact.totalRunners === 1 ? "runner" : "runners"}
-          </span>
-          <span
-            className={`badge ${impact.busyRunners > 0 ? "active" : "inactive"}`}
-          >
-            {impact.busyRunners} busy
-          </span>
-          <span className="badge good">{impact.idleRunners} idle</span>
-          {impact.runningJobs > 0 && (
-            <span className="badge attention">
-              {impact.runningJobs} {impact.runningJobs === 1 ? "job" : "jobs"}{" "}
-              running
-            </span>
-          )}
-        </>
+        <StatCardGrid>
+          <StatCard label="Pools" value={impact.poolsCount} />
+          <StatCard
+            label="Runners"
+            value={impact.totalRunners}
+            detail={
+              impact.busyRunners + " busy · " + impact.idleRunners + " idle"
+            }
+          />
+          <StatCard label="Running jobs" value={impact.runningJobs} />
+        </StatCardGrid>
       ) : (
-        <span className="badge attention">
-          {maintenanceLabels.somePoolsCantCheck}
-        </span>
+        <Alert
+          tone="attention"
+          badge={
+            impact.poolsCount + (impact.poolsCount === 1 ? " pool" : " pools")
+          }
+        >
+          {maintenanceLabels.somePoolsCantCheck}. Refresh to retry.
+        </Alert>
       )}
     </div>
   );
@@ -319,20 +321,19 @@ export function createFleetMaintenance(
           ({ revision, status }) => revision === null || status !== "observed",
         );
       root.render(
-        <>
-          <CardTitle>Fleet maintenance</CardTitle>
-          <p className="form-help">
-            Each action shows the pools, runners, and running jobs it affects
-            before you confirm it.
-          </p>
+        <FormSection
+          title="Fleet maintenance"
+          help="Review the affected pools, runners and jobs before confirming."
+        >
           <MaintenanceSummaryStrip pools={pools} rows={rows} />
-          <div className="settings-actions">
+          {!pools.length && <EmptyState message="No pools to maintain." />}
+          <div className="flex flex-wrap gap-2">
             {visible.map((action) => (
               <ActionButton
                 key={action}
                 icon={action === "stop" ? "stop" : "pause"}
                 disabled={disabled}
-                variant={action === "stop" ? "destructive" : "outline"}
+                variant={actions[action].variant}
                 tooltip={actions[action].explanation}
                 onClick={() => {
                   const confirmed = snapshot;
@@ -352,7 +353,7 @@ export function createFleetMaintenance(
               </ActionButton>
             ))}
           </div>
-        </>,
+        </FormSection>,
       );
     },
   };

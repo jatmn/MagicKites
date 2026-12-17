@@ -70,7 +70,7 @@ original place. A late completion can still populate job history.
 **Best-effort FIFO** is the default. GitHub may select a different job
 matching the same runner in the same repository. **Strict FIFO** requires
 all workflows targeting these runners to include one unique label per job.
-In **Settings → GitHub App → Pool routing**, turn on **Strict FIFO** for
+In the pool’s **Settings → Routing**, turn on **Strict FIFO** for
 the pool and save. Include the ordinary configured labels plus a unique
 label in each workflow. For a single test job, use this pattern.
 

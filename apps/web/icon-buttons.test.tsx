@@ -43,7 +43,8 @@ import {
   type OverflowMenuItem,
 } from "./ui/overflow-menu.tsx";
 import { bunnyDefaultRateCardFallback } from "./usage-model.ts";
-import { RateCardForm, UsageDetails, type UsageResponse } from "./usage.tsx";
+import { RateCardForm, PriceSettings } from "./bunny-prices.tsx";
+import { UsageDetails, type UsageResponse } from "./usage.tsx";
 
 /** Plain-language copy policy (#165) applied to icon-button labels and tooltips. */
 const bannedJargon = new RegExp(
@@ -735,42 +736,12 @@ function renderAllDashboardViews(): Array<[string, string]> {
       ),
     ],
     [
-      "UsageDetails (prices)",
+      "PriceSettings",
       renderToStaticMarkup(
-        <UsageDetails
+        <PriceSettings
           data={sampleUsage}
-          budgets={[
-            {
-              scope: { kind: "fleet" },
-              policy: {
-                revision: 1,
-                mode: "warn",
-                limitMicrodollars: 100_000_000,
-                warningMicrodollars: 80_000_000,
-                reserveMicrodollars: 5_000_000,
-                runnerAllowanceMicrodollars: 0,
-              },
-              effectiveAllowanceMicrodollars: 0,
-              holdGeneration: 0,
-              usageStatus: "fresh",
-              usage: {
-                spendMicrodollars: 25_000_000,
-                coveredThroughMs: Date.UTC(2026, 10, 15),
-                complete: true,
-                source: "validated-estimate",
-              },
-              hold: null,
-              warning: false,
-              headroomMicrodollars: 75_000_000,
-              exhausted: false,
-            },
-          ]}
-          pool=""
-          tab="rates"
-          onSelectTab={() => {}}
-          editor={adminEditor}
-          dirty={() => {}}
-          notice={null}
+          session={adminEditor.session}
+          reload={async () => true}
         />,
       ),
     ],
@@ -821,7 +792,9 @@ function renderAllDashboardViews(): Array<[string, string]> {
           periodStart={Date.UTC(2026, 10, 1)}
           hasExistingCards={false}
           defaultCard={bunnyDefaultRateCardFallback}
-          editor={adminEditor}
+          pending={false}
+          save={() => {}}
+          cancel={() => {}}
         />,
       ),
     ],
@@ -1065,12 +1038,7 @@ test("every icon button across all dashboard views has aria-label, title tooltip
       "RunnerTable: Export runners as JSON",
       "AnalyticsChart: Brush zoom",
       "AnalyticsChart: Reset chart zoom",
-      "UsageDetails (prices): Edit budget for Fleet (every pool)",
-      "UsageDetails (prices): Change custom prices",
-      "UsageDetails (prices): Remove custom prices",
       "UsageDetails (budgets): Edit budget for Fleet (every pool)",
-      "UsageDetails (budgets): Change custom prices",
-      "UsageDetails (budgets): Remove custom prices",
       "Savings: Refresh savings",
       "Savings: Settings for Linux AMD64",
       "PoolEfficiencyLeaderboard: Settings for Linux AMD64",
@@ -1116,7 +1084,7 @@ test("page actions keep BOTH an aria-hidden SVG icon AND visible label text (#17
     ["FleetAttention", "New pool"],
     ["PoolDirectory", "New pool"],
     ["CreatePool", "Create pool"],
-    ["UsageDetails (prices)", "Add custom prices"],
+    ["PriceSettings", "Add custom prices"],
     ["RateCardForm", "Add custom prices"],
     ["PoolEfficiencyLeaderboard", "Scale to zero when idle"],
     ["ReleaseDetails", "Update to 0.4.0"],
@@ -1242,9 +1210,9 @@ test("destructive icon buttons keep red danger styling, tooltip, and confirmatio
     expect(views.get("JobsPanel")).toMatch(
       new RegExp('aria-label="Actions for ' + job + '"[^>]*>Actions</button>'),
     );
-  // UsageDetails remove custom prices
-  expect(views.get("UsageDetails (prices)")).toMatch(
-    /<button[^>]*icon-button-danger[^>]*aria-label="Remove custom prices"[^>]*title="Remove"/,
+  // Prices moved to Bunny, with a labelled destructive action.
+  expect(views.get("PriceSettings")).toMatch(
+    /<button[^>]*button danger[^>]*>.*?<span>Remove<\/span>/,
   );
   // PoolSettings Override Stop now
   expect(views.get("PoolSettings (Override)")).toMatch(

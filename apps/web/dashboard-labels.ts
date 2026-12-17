@@ -120,10 +120,10 @@ export const capacityLabels = {
 export const maintenanceLabels = {
   pauseAll: "Pause all runners",
   pauseAllExplanation:
-    "Pause every runner for one hour. Running jobs can finish.",
+    "Pause every runner for one hour while running jobs finish.",
   stopAll: "Finish jobs and stop all runners",
   stopAllExplanation:
-    "Stops every pool. Runners shut down as soon as they're idle.",
+    "Stop every pool and shut down runners as soon as they’re idle.",
   sending: "Sending…",
   somePoolsCantCheck: "Some pools couldn't be checked",
   safetyChecksPending:

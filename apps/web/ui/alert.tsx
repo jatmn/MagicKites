@@ -45,6 +45,16 @@ export function Alert({
   ...props
 }: AlertProps) {
   const computedRole = role ?? (tone === "critical" ? "alert" : "status");
+  // Keep a live region mounted for the first update without reserving space.
+  if (children === "" && !actions && !badge && !time)
+    return (
+      <div
+        data-slot="alert"
+        role={computedRole}
+        className="sr-only"
+        {...props}
+      />
+    );
   return (
     <div
       data-slot="alert"

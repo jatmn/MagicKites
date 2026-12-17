@@ -61,7 +61,7 @@ test("describes each pool's version and how many runners still run an older one"
 
 test("MagicKites's update notice and a failed check are worded for the reader", () => {
   expect(managerNotice(view({}))).toContain(
-    "Version 0.3.0 is out; MagicKites is running 0.2.0.",
+    "Version 0.3.0 is available. Update the MagicKites image.",
   );
   expect(
     managerNotice(

@@ -6,7 +6,6 @@ import {
   BudgetRunwayStrip,
   createUsage,
   DailySpendChart,
-  RateCardForm,
   RegionalUsageTable,
   SpendAnomalyBanner,
   UsageDetails,
@@ -19,6 +18,7 @@ import {
   UsageHistoryPanel,
   type HistoryReport,
 } from "./usage-history.tsx";
+import { RateCardForm, PriceSettings } from "./bunny-prices.tsx";
 import { bunnyDefaultRateCardFallback } from "./usage-model.ts";
 import type { ReactElement } from "react";
 
@@ -417,7 +417,7 @@ test("UsageDetails splits monthly sections into tabs, prices immediately with Bu
   expect(tabsHtml).toContain('href="#/usage/by-pool"');
   expect(tabsHtml).toContain('href="#/usage/by-region"');
   expect(tabsHtml).toContain('href="#/usage/budgets"');
-  expect(tabsHtml).toContain('href="#/usage/rates"');
+  expect(tabsHtml).not.toContain('href="#/usage/rates"');
   expect(tabsHtml).toContain(
     'id="usage-tab-by-pool" role="tab" class="usage-tab" href="#/usage/by-pool" aria-selected="true"',
   );
@@ -430,7 +430,7 @@ test("UsageDetails splits monthly sections into tabs, prices immediately with Bu
     return nextIdx === -1 ? html.slice(idx) : html.slice(idx, nextIdx);
   };
   const expectOnlyVisible = (html: string, active: string) => {
-    for (const id of ["overview", "by-pool", "by-region", "budgets", "rates"]) {
+    for (const id of ["overview", "by-pool", "by-region", "budgets"]) {
       const fragment = panelHtml(html, id);
       const openTag = fragment.slice(0, fragment.indexOf(">") + 1);
       if (id === active) expect(openTag).not.toContain("hidden");
@@ -464,22 +464,15 @@ test("UsageDetails splits monthly sections into tabs, prices immediately with Bu
   expect(overviewDefaultPanel).toContain("Spending pace and budget");
   expect(overviewDefaultPanel).toContain("Daily spending (UTC)");
 
-  // Fresh install Prices tab: shows built-in Bunny standard prices as Active with source link, updated date, and optional Add custom prices button.
-  const ratesDefault = renderToStaticMarkup(
-    <UsageDetails
+  // The Prices editor moved out of Costs and still shows the default source and rates.
+  expect(overviewDefault).not.toContain("Add custom prices");
+  const ratesDefaultPanel = renderToStaticMarkup(
+    <PriceSettings
       data={defaultPricedData}
-      budgets={budgets}
-      currentPeriodStart={start}
-      pool=""
-      tab="rates"
-      onSelectTab={() => {}}
-      editor={adminEditor}
-      dirty={() => {}}
-      notice={null}
+      session={adminEditor.session}
+      reload={async () => true}
     />,
   );
-  expectOnlyVisible(ratesDefault, "rates");
-  const ratesDefaultPanel = panelHtml(ratesDefault, "rates");
   expect(ratesDefaultPanel).toContain("Bunny standard prices");
   expect(ratesDefaultPanel).toContain("Active");
   expect(ratesDefaultPanel).toContain("Verified 2026-12-14");
@@ -488,9 +481,8 @@ test("UsageDetails splits monthly sections into tabs, prices immediately with Bu
   );
   expect(ratesDefaultPanel).toContain("$0.02");
   expect(ratesDefaultPanel).toContain("$0.005");
-  expect(ratesDefaultPanel).toContain(
-    "By region: EU/NA $0.01 · Asia/Oceania $0.03 · South America $0.045 · MEA &amp; other $0.06",
-  );
+  for (const price of ["$0.01", "$0.03", "$0.045", "$0.06"])
+    expect(ratesDefaultPanel).toContain(price);
   expect(ratesDefaultPanel).toContain("Add custom prices");
   expect(ratesDefaultPanel).not.toContain("Saved cards cannot be edited");
 
@@ -538,20 +530,29 @@ test("UsageDetails splits monthly sections into tabs, prices immediately with Bu
     "Priced with Bunny standard &amp; custom prices",
   );
 
-  const ratesCustomAdmin = renderToStaticMarkup(
-    <UsageDetails
+  const ratesCustomPanel = renderToStaticMarkup(
+    <PriceSettings
       data={customPricedData}
-      budgets={budgets}
-      currentPeriodStart={start}
-      pool=""
-      tab="rates"
-      onSelectTab={() => {}}
-      editor={adminEditor}
-      dirty={() => {}}
-      notice={{ section: "rate-card", text: "Custom Bunny prices saved." }}
+      session={adminEditor.session}
+      reload={async () => true}
     />,
   );
-  const ratesCustomPanel = panelHtml(ratesCustomAdmin, "rates");
+  const stalePanel = renderToStaticMarkup(
+    <PriceSettings
+      stale
+      data={customPricedData}
+      session={adminEditor.session}
+      reload={async () => true}
+    />,
+  );
+  for (const action of ["Add custom prices", "Change", "Remove"]) {
+    const buttons = (html: string) =>
+      html
+        .match(/<button\b[^>]*>[\s\S]*?<\/button>/g)
+        ?.find((button) => button.includes(">" + action + "<"));
+    expect(buttons(stalePanel)).toContain(' disabled=""');
+    expect(buttons(ratesCustomPanel)).not.toContain(' disabled=""');
+  }
   expect(ratesCustomPanel).toContain("Fallback");
   expect(ratesCustomPanel).toContain("Custom prices");
   expect(ratesCustomPanel).toContain("$0.025");
@@ -559,24 +560,13 @@ test("UsageDetails splits monthly sections into tabs, prices immediately with Bu
   expect(ratesCustomPanel).toContain("Remove");
   expect(ratesCustomPanel).toContain("Previous custom prices (1)");
   expect(ratesCustomPanel).toContain("Changed");
-  expect(ratesCustomPanel).toContain('data-tone="success"');
-  expect(ratesCustomPanel).toContain("Custom Bunny prices saved.");
-
-  // Read-only viewers see the cards and history without Add / Change / Remove controls.
-  const ratesCustomViewer = renderToStaticMarkup(
-    <UsageDetails
+  const viewerRatesPanel = renderToStaticMarkup(
+    <PriceSettings
       data={customPricedData}
-      budgets={budgets}
-      currentPeriodStart={start}
-      pool=""
-      tab="rates"
-      onSelectTab={() => {}}
-      editor={viewerEditor}
-      dirty={() => {}}
-      notice={null}
+      session={viewerEditor.session}
+      reload={async () => true}
     />,
   );
-  const viewerRatesPanel = panelHtml(ratesCustomViewer, "rates");
   expect(viewerRatesPanel).toContain("Custom prices");
   expect(viewerRatesPanel).not.toContain(">Add custom prices<");
   expect(viewerRatesPanel).not.toContain(">Change<");
@@ -588,11 +578,13 @@ test("UsageDetails splits monthly sections into tabs, prices immediately with Bu
       periodStart={start}
       hasExistingCards={false}
       defaultCard={bunnyDefaultRateCardFallback}
-      editor={adminEditor}
+      pending={false}
+      save={() => {}}
+      cancel={() => {}}
     />,
   );
   expect(addFormHtml).toContain("Fill in Bunny&#x27;s standard prices");
-  expect(addFormHtml).toContain('role="status" data-tone="info"');
+  expect(addFormHtml).toContain('data-slot="form-field"');
   expect(addFormHtml).not.toContain('data-tone="error"');
   expect(addFormHtml).not.toContain("Saved cards cannot be edited");
 
@@ -602,7 +594,9 @@ test("UsageDetails splits monthly sections into tabs, prices immediately with Bu
       hasExistingCards
       defaultCard={bunnyDefaultRateCardFallback}
       replacing={customPricedData.rateCards[0]}
-      editor={adminEditor}
+      pending={false}
+      save={() => {}}
+      cancel={() => {}}
     />,
   );
   expect(replaceFormHtml).toContain("Change custom prices");
@@ -612,7 +606,7 @@ test("UsageDetails splits monthly sections into tabs, prices immediately with Bu
   expect(replaceFormHtml).toContain('value="0.015"');
 });
 
-test("switching Usage tabs preserves inline rate-card dirty state so background refresh does not clobber edits", async () => {
+test("background refresh does not clobber dirty budget dialogs", async () => {
   const start = Date.UTC(2026, 10, 1);
   const end = Date.UTC(2026, 11, 1);
   const unpricedData: UsageResponse = {
@@ -636,6 +630,11 @@ test("switching Usage tabs preserves inline rate-card dirty state so background 
   };
 
   let lastRendered: ReactElement | null = null;
+  let nextRender: (() => void) | undefined;
+  const rendered = () =>
+    new Promise<void>((resolve) => {
+      nextRender = resolve;
+    });
   let fetchCount = 0;
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -660,6 +659,8 @@ test("switching Usage tabs preserves inline rate-card dirty state so background 
       createContainerRoot: () => ({
         render(node) {
           lastRendered = node as ReactElement | null;
+          nextRender?.();
+          nextRender = undefined;
         },
         unmount() {},
       }),
@@ -675,27 +676,27 @@ test("switching Usage tabs preserves inline rate-card dirty state so background 
       },
       [{ id: "pool-a", name: "Pool A" }],
     );
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await rendered();
     const initialFetches = fetchCount;
     expect(initialFetches).toBeGreaterThanOrEqual(2);
 
     const findDetails = (
       node: unknown,
     ): {
-      props: { inlineDirty?: () => void; editor: { discard: () => void } };
+      props: { dirty?: () => void; editor: { discard: () => void } };
     } | null => {
       if (!node || typeof node !== "object") return null;
       const el = node as {
         type?: unknown;
         props?: {
           children?: unknown;
-          inlineDirty?: () => void;
+          dirty?: () => void;
           editor?: { discard: () => void };
         };
       };
       if (el.type === UsageDetails)
         return el as {
-          props: { inlineDirty?: () => void; editor: { discard: () => void } };
+          props: { dirty?: () => void; editor: { discard: () => void } };
         };
       const children = el.props?.children;
       if (Array.isArray(children)) {
@@ -711,16 +712,16 @@ test("switching Usage tabs preserves inline rate-card dirty state so background 
 
     const details = findDetails(lastRendered);
     expect(details).not.toBeNull();
-    // Mark inline rate-card form dirty, then switch tabs and discard an unrelated dialog.
-    view.setTab("rates");
-    details!.props.inlineDirty?.();
-    view.setTab("overview");
-    details!.props.editor.discard();
-
-    // Background refresh must skip while inline rate-card edits remain unsaved.
+    view.setTab("budgets");
+    details!.props.dirty?.();
+    view.invalidatePrices();
     view.refresh();
-    await new Promise((resolve) => setTimeout(resolve, 20));
     expect(fetchCount).toBe(initialFetches);
+    details?.props.editor.discard();
+    expect(findDetails(lastRendered)).toBeNull();
+    await rendered();
+    expect(fetchCount).toBe(initialFetches + 2);
+    expect(findDetails(lastRendered)).not.toBeNull();
 
     view.hide();
   } finally {

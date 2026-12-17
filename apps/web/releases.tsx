@@ -13,7 +13,6 @@ import {
   describePoolRelease,
   describeRolloutSafety,
   filterPoolReleases,
-  managerNotice,
   poolRolloutInfo,
   registryNotice,
   shortDigest,
@@ -293,7 +292,6 @@ export function ReleaseDetails({
 }) {
   const [query, setQuery] = useState(initialQuery);
   const [filter, setFilter] = useState<PoolReleaseFilter>(initialFilter);
-  const notice = managerNotice(view);
   const problem = checkProblem(view);
   const registry = registryNotice(view);
   const { latest } = view;
@@ -323,16 +321,7 @@ export function ReleaseDetails({
 
   return (
     <>
-      {notice && (
-        <p className="notice" data-tone="warning">
-          {notice}
-        </p>
-      )}
       <dl className="price-list">
-        <div>
-          <dt>{releasesLabels.magicKitesVersion}</dt>
-          <dd>{view.manager.version}</dd>
-        </div>
         <div>
           <dt>Latest published version</dt>
           <dd>

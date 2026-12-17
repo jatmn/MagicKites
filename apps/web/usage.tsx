@@ -29,7 +29,6 @@ import {
   activeRateCard,
   buildUsageCsv,
   buildUsageJson,
-  bunnyDefaultRateCardFallback,
   computeBudgetRunway,
   coveragePercent,
   dailyBurnRate,
@@ -37,9 +36,7 @@ import {
   describePricingSource,
   detectSpendAnomaly,
   formatMicrodollars,
-  gbHourToRamBlock,
   parseDollars,
-  ramBlockToGbHour,
   recentMonths,
   regionalEgress,
   regionalEgressForCode,
@@ -128,14 +125,8 @@ const amount = new Intl.NumberFormat(undefined, {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
 });
-const monthName = new Intl.DateTimeFormat(undefined, {
-  month: "long",
-  year: "numeric",
-  timeZone: "UTC",
-});
-
 /** Where a save's result shows once the page has reloaded. */
-type Section = "budgets" | "rate-card";
+type Section = "budgets";
 type Notice = { section: Section; text: string };
 /** Reload after a write. `unread` replaces the message when the page can't be read back. */
 type Reload = (message?: string, section?: Section, unread?: string) => void;
@@ -146,7 +137,6 @@ interface Editor {
   /** A closed dialog discards its edits, so background refreshes can resume. */
   discard: () => void;
 }
-type RateCardView = UsageResponse["rateCards"][number];
 type Errors = Partial<Record<string, string>>;
 
 const dollars = (value: number | null) =>
@@ -277,522 +267,6 @@ function SavedNotice({
     >
       {text}
     </p>
-  );
-}
-
-function Prices({
-  card,
-}: {
-  card: Pick<RateCardView, "cpuCoreHour" | "ramBlockHour" | "egressGb"> & {
-    regionalEgress?: DefaultRateCardView["regionalEgress"];
-    unknownRegionEgressGb?: number;
-  };
-}) {
-  const regional = card.regionalEgress;
-  const egressDisplay = regional
-    ? `By region: EU/NA ${formatMicrodollars(regional["Europe and North America"])} · Asia/Oceania ${formatMicrodollars(regional["Asia and Oceania"])} · South America ${formatMicrodollars(regional["South America"])} · MEA & other ${formatMicrodollars(card.unknownRegionEgressGb ?? regional["Middle East and Africa"])}`
-    : formatMicrodollars(card.egressGb);
-  return (
-    <dl className="price-list">
-      <div>
-        <dt>CPU, per core-hour</dt>
-        <dd>{formatMicrodollars(card.cpuCoreHour)}</dd>
-      </div>
-      <div>
-        <dt>Memory, per GB-hour</dt>
-        <dd>{formatMicrodollars(ramBlockToGbHour(card.ramBlockHour))}</dd>
-      </div>
-      <div>
-        <dt>
-          Data sent out, per GB{" "}
-          <InfoTip text={costsLabels.dataSentOutTooltip} />
-        </dt>
-        <dd>{egressDisplay}</dd>
-      </div>
-    </dl>
-  );
-}
-
-export function RateCardForm({
-  periodStart,
-  hasExistingCards,
-  defaultCard,
-  replacing,
-  editor,
-  inDialog = true,
-  dirty,
-}: {
-  periodStart: number;
-  hasExistingCards: boolean;
-  defaultCard: DefaultRateCardView;
-  replacing?: RateCardView | undefined;
-  editor: Editor;
-  inDialog?: boolean | undefined;
-  dirty?: (() => void) | undefined;
-}) {
-  const [status, setStatus] = useState<{ text: string; tone: NoticeTone }>({
-    text: "",
-    tone: "info",
-  });
-  const [errors, setErrors] = useState<Errors>({});
-  const formRef = useRef<HTMLFormElement>(null);
-
-  function prefillDefaults() {
-    const form = formRef.current;
-    if (!form) return;
-    const set = (name: string, value: string) => {
-      const input = form.elements.namedItem(name);
-      if (input instanceof HTMLInputElement) input.value = value;
-    };
-    set("cpuCoreHour", dollars(defaultCard.cpuCoreHour));
-    set("ramBlockHour", dollars(ramBlockToGbHour(defaultCard.ramBlockHour)));
-    set("egressGb", dollars(defaultCard.egressGb));
-    dirty?.();
-    setErrors({});
-    setStatus({
-      text: "Filled in Bunny's standard USD prices (EU/NA data sent out $0.01/GB — raise this if your fleet runs in higher-cost regions). Check Bunny's pricing page before saving.",
-      tone: "info",
-    });
-  }
-
-  async function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const fields = new FormData(event.currentTarget);
-    const parsedGbHour = parseDollars(field(fields, "ramBlockHour"));
-    const values = {
-      cpuCoreHour: parseDollars(field(fields, "cpuCoreHour")),
-      ramBlockHour:
-        parsedGbHour === null ? null : gbHourToRamBlock(parsedGbHour),
-      egressGb: parseDollars(field(fields, "egressGb")),
-    };
-    const invalid = Object.fromEntries(
-      Object.entries(values)
-        .filter(([, value]) => value === null)
-        .map(([name]) => [name, "Enter a price in dollars, for example 0.02."]),
-    );
-    setErrors(invalid);
-    if (Object.keys(invalid).length) {
-      setStatus({
-        text: "Enter each price in dollars, for example 0.02.",
-        tone: "error",
-      });
-      return;
-    }
-    const startChoice = field(fields, "start");
-    const card = {
-      ...values,
-      ...(startChoice === "keep" && replacing
-        ? { effectiveFrom: replacing.effectiveFrom }
-        : startChoice === "month"
-          ? { effectiveFrom: periodStart }
-          : {}),
-      ...(replacing ? { replaceEffectiveFrom: replacing.effectiveFrom } : {}),
-    };
-    const saved = await send(
-      "/v1/rate-card",
-      editor.session,
-      "PUT",
-      card,
-    ).catch(() => null);
-    if (!editor.active()) return;
-    if (saved?.ok) {
-      return editor.reload(
-        replacing
-          ? "Custom Bunny prices updated."
-          : "Custom Bunny prices saved.",
-        "rate-card",
-      );
-    }
-    const conflictText =
-      saved?.status === 409
-        ? "Custom Bunny prices already start at that time. Change those prices or pick a different start time."
-        : null;
-    setStatus({
-      text:
-        conflictText ??
-        (saved ? await failure(saved) : "MagicKites didn't respond."),
-      tone: "error",
-    });
-  }
-
-  return (
-    <form
-      ref={formRef}
-      className="settings-form"
-      noValidate
-      onInput={dirty}
-      onSubmit={(event) => void save(event)}
-    >
-      <p className="form-help">
-        Check{" "}
-        <a href={defaultCard.source} target="_blank" rel="noopener noreferrer">
-          Bunny’s USD prices
-        </a>{" "}
-        before saving. Custom prices can be changed or removed later; earlier
-        prices stay in history.{" "}
-        <ActionButton
-          icon="copy"
-          type="button"
-          variant="outline"
-          onClick={prefillDefaults}
-        >
-          {costsLabels.fillStandardPrices}
-        </ActionButton>
-      </p>
-      <div className="form-grid">
-        <MoneyField
-          label={costsLabels.cpuPerCoreHour}
-          name="cpuCoreHour"
-          placeholder="0.02"
-          defaultValue={replacing ? dollars(replacing.cpuCoreHour) : undefined}
-          error={errors.cpuCoreHour}
-          hint="One CPU core in use for one hour."
-        />
-        <MoneyField
-          label={costsLabels.memoryPerGbHour}
-          name="ramBlockHour"
-          placeholder="0.005"
-          defaultValue={
-            replacing
-              ? dollars(ramBlockToGbHour(replacing.ramBlockHour))
-              : undefined
-          }
-          error={errors.ramBlockHour}
-          hint={costsLabels.memoryConversionHint}
-        />
-        <MoneyField
-          label={costsLabels.dataSentOutPerGb}
-          name="egressGb"
-          placeholder="0.01"
-          defaultValue={replacing ? dollars(replacing.egressGb) : undefined}
-          error={errors.egressGb}
-          hint="One custom price applies to all regions (overrides Bunny's regional prices). For a conservative budget, use the highest regional price in your fleet."
-        />
-      </div>
-      <fieldset className="choice">
-        <legend>The prices apply from</legend>
-        {replacing && (
-          <label>
-            <input type="radio" name="start" value="keep" defaultChecked />
-            <span>
-              Keep existing start ({dateTime.format(replacing.effectiveFrom)}){" "}
-              <small>
-                Updates these custom prices in place and keeps the earlier ones
-                in history.
-              </small>
-            </span>
-          </label>
-        )}
-        <label>
-          <input
-            type="radio"
-            name="start"
-            value="month"
-            defaultChecked={!replacing && !hasExistingCards}
-          />
-          <span>
-            The start of {monthName.format(periodStart)} (UTC){" "}
-            <small>
-              Reprices usage from the start of the month until the next price
-              change.
-            </small>
-          </span>
-        </label>
-        <label>
-          <input
-            type="radio"
-            name="start"
-            value="hour"
-            defaultChecked={!replacing && hasExistingCards}
-          />
-          <span>
-            The current hour{" "}
-            <small>Usage measured earlier keeps its price.</small>
-          </span>
-        </label>
-      </fieldset>
-      <SaveFooter
-        label={replacing ? costsLabels.changePrices : costsLabels.addPrices}
-        status={status.text}
-        tone={status.tone}
-        inDialog={inDialog}
-      />
-    </form>
-  );
-}
-
-function RateCardSection({
-  defaultCard,
-  customCards,
-  history,
-  latest,
-  canEdit,
-  add,
-  replace,
-  editor,
-  inlineDirty,
-  inlineClear,
-  notice,
-}: {
-  defaultCard: DefaultRateCardView;
-  customCards: readonly RateCardView[];
-  history: readonly RateCardHistoryView[];
-  latest?: RateCardView | undefined;
-  canEdit: boolean;
-  add: () => void;
-  replace: (card: RateCardView) => void;
-  editor: Editor;
-  inlineDirty?: (() => void) | undefined;
-  inlineClear?: (() => void) | undefined;
-  notice?: string | undefined;
-}) {
-  const heading = useId();
-  const [confirmRetire, setConfirmRetire] = useState<number | null>(null);
-  const [retiring, setRetiring] = useState<number | null>(null);
-  const [retireStatus, setRetireStatus] = useState<{
-    text: string;
-    tone: NoticeTone;
-  }>({ text: "", tone: "info" });
-  const now = Date.now();
-
-  async function handleRetire(effectiveFrom: number) {
-    setRetiring(effectiveFrom);
-    setRetireStatus({ text: "", tone: "info" });
-    const sent = await send("/v1/rate-card/retire", editor.session, "POST", {
-      effectiveFrom,
-    }).catch(() => null);
-    if (!editor.active()) return;
-    setRetiring(null);
-    if (sent?.ok) {
-      setConfirmRetire(null);
-      inlineClear?.();
-      return editor.reload(
-        "Custom prices removed. Pricing reverted to earlier custom prices or Bunny's standard prices.",
-        "rate-card",
-      );
-    }
-    setRetireStatus({
-      text: sent ? await failure(sent) : "MagicKites didn't respond.",
-      tone: "error",
-    });
-  }
-
-  return (
-    <section className="panel-section" aria-labelledby={heading}>
-      <div className="panel-section-heading">
-        <div>
-          <h3 id={heading}>
-            {costsLabels.bunnyPrices}{" "}
-            <InfoTip text={costsLabels.bunnyPricesTooltip} />
-          </h3>
-          <p className="muted">
-            Usage is priced automatically with Bunny&apos;s standard prices. Add
-            custom prices only if you need to override them.
-          </p>
-        </div>
-        {canEdit && (
-          <ActionButton icon="plus" variant="default" onClick={add}>
-            {costsLabels.addPrices}
-          </ActionButton>
-        )}
-      </div>
-      {notice && <SavedNotice text={notice} tone="success" />}
-      {retireStatus.text && (
-        <p className="notice" role="status" data-tone={retireStatus.tone}>
-          {retireStatus.text}
-        </p>
-      )}
-      <div className="rate-card-list">
-        <article className="rate-card-item" aria-label="Bunny standard prices">
-          <div className="rate-card-head">
-            <div className="rate-card-title">
-              <h4>Bunny standard prices</h4>
-              <Badge
-                label={latest ? "Fallback" : "Active"}
-                tone={latest ? "inactive" : "good"}
-              />
-            </div>
-            <span className="muted">Verified {defaultCard.updatedAt}</span>
-          </div>
-          <p className="form-help">
-            Built-in published USD prices from{" "}
-            <a
-              href={defaultCard.source}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Bunny’s USD prices
-            </a>
-            .{" "}
-            {latest
-              ? "Used automatically for any period without custom prices."
-              : "Active for all usage unless you add custom prices."}
-          </p>
-          <Prices card={defaultCard} />
-        </article>
-        {customCards.map((card) => {
-          const isCurrent = latest?.effectiveFrom === card.effectiveFrom;
-          const isFuture = card.effectiveFrom > now;
-          const badge = isCurrent
-            ? { label: "Active", tone: "active" }
-            : isFuture
-              ? { label: "Upcoming", tone: "attention" }
-              : { label: "Earlier", tone: "inactive" };
-          const confirming = confirmRetire === card.effectiveFrom;
-          const busy = retiring === card.effectiveFrom;
-          return (
-            <article
-              key={card.effectiveFrom}
-              className="rate-card-item"
-              aria-label={`Custom prices from ${dateTime.format(card.effectiveFrom)}`}
-            >
-              <div className="rate-card-head">
-                <div className="rate-card-title">
-                  <h4>
-                    {isFuture ? "Scheduled custom prices" : "Custom prices"}
-                  </h4>
-                  <Badge label={badge.label} tone={badge.tone} />
-                </div>
-                {canEdit && (
-                  <div className="rate-card-actions icon-group icon-group-row">
-                    <IconButton
-                      icon="edit"
-                      size="row"
-                      label="Change custom prices"
-                      tooltip="Change"
-                      onClick={() => replace(card)}
-                      disabled={busy}
-                    />
-                    {!confirming && (
-                      <IconButton
-                        icon="delete"
-                        size="row"
-                        tone="danger"
-                        label="Remove custom prices"
-                        tooltip="Remove"
-                        onClick={() => {
-                          setConfirmRetire(card.effectiveFrom);
-                          setRetireStatus({ text: "", tone: "info" });
-                          inlineDirty?.();
-                        }}
-                        disabled={busy}
-                      />
-                    )}
-                  </div>
-                )}
-              </div>
-              <p className="form-help">
-                {isFuture
-                  ? `Takes effect ${dateTime.format(card.effectiveFrom)}.`
-                  : isCurrent
-                    ? `In effect since ${dateTime.format(card.effectiveFrom)}. Overrides Bunny's standard prices from then on.`
-                    : `In effect from ${dateTime.format(card.effectiveFrom)} until the next custom prices.`}
-              </p>
-              <Prices card={card} />
-              {confirming && (
-                <div
-                  className="notice rate-card-confirm"
-                  data-tone="warning"
-                  role="status"
-                >
-                  <span>
-                    Remove these custom prices? Pricing for this period will
-                    fall back to earlier custom prices or Bunny&apos;s standard
-                    prices, and this entry stays in history.
-                  </span>
-                  <div className="rate-card-actions">
-                    <ActionButton
-                      icon="delete"
-                      type="button"
-                      variant="destructive"
-                      disabled={busy}
-                      onClick={() => void handleRetire(card.effectiveFrom)}
-                    >
-                      {busy ? "Removing…" : "Confirm remove"}
-                    </ActionButton>
-                    <ActionButton
-                      icon="close"
-                      type="button"
-                      variant="outline"
-                      disabled={busy}
-                      onClick={() => {
-                        setConfirmRetire(null);
-                        inlineClear?.();
-                      }}
-                    >
-                      Cancel
-                    </ActionButton>
-                  </div>
-                </div>
-              )}
-            </article>
-          );
-        })}
-        {customCards.length === 0 && (
-          <p className="muted">
-            No custom prices saved.
-            {canEdit
-              ? " Use Add custom prices if you have negotiated prices or want a single data price for all regions."
-              : ""}
-          </p>
-        )}
-      </div>
-      {history.length > 0 && (
-        <details className="panel-section">
-          <summary>Previous custom prices ({history.length})</summary>
-          <div
-            className="table-wrap"
-            tabIndex={0}
-            role="region"
-            aria-label="Previous custom prices"
-          >
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th scope="col">Effective from</th>
-                  <th scope="col" className="numeric">
-                    CPU
-                  </th>
-                  <th scope="col" className="numeric">
-                    Memory
-                  </th>
-                  <th scope="col" className="numeric">
-                    Data sent out
-                  </th>
-                  <th scope="col">Status</th>
-                  <th scope="col">Archived</th>
-                </tr>
-              </thead>
-              <tbody>
-                {history.map((entry) => (
-                  <tr key={entry.id}>
-                    <th scope="row">{dateTime.format(entry.effectiveFrom)}</th>
-                    <td className="numeric">
-                      {formatMicrodollars(entry.cpuCoreHour)}
-                    </td>
-                    <td className="numeric">
-                      {formatMicrodollars(ramBlockToGbHour(entry.ramBlockHour))}
-                    </td>
-                    <td className="numeric">
-                      {formatMicrodollars(entry.egressGb)}
-                    </td>
-                    <td>
-                      <Badge
-                        label={
-                          entry.status === "replaced" ? "Changed" : "Removed"
-                        }
-                        tone="inactive"
-                      />
-                    </td>
-                    <td>{dateTime.format(entry.retiredAt)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </details>
-      )}
-    </section>
   );
 }
 
@@ -2091,8 +1565,6 @@ export function UsageDetails({
   onSelectTab: _onSelectTab,
   editor,
   dirty,
-  inlineDirty,
-  inlineClear,
   notice,
   costOverTime,
 }: {
@@ -2104,8 +1576,6 @@ export function UsageDetails({
   onSelectTab: (tab: UsageTab) => void;
   editor: Editor;
   dirty: () => void;
-  inlineDirty?: (() => void) | undefined;
-  inlineClear?: (() => void) | undefined;
   notice: Notice | null;
   costOverTime?:
     | {
@@ -2114,14 +1584,7 @@ export function UsageDetails({
       }
     | undefined;
 }) {
-  const [rateDialog, setRateDialog] = useState<
-    { mode: "add" } | { mode: "replace"; card: RateCardView } | null
-  >(null);
-  const now = Date.now();
-  const defaultCard = data.defaultRateCard ?? bunnyDefaultRateCardFallback;
-  const latest = activeRateCard(data.rateCards, now);
-  const canEditRates =
-    editor.session.capabilities.installation.includes("edit-budget-policy");
+  const latest = activeRateCard(data.rateCards, Date.now());
   const priced = data.estimate.totals.pricedMinutes.any > 0;
   const days = data.estimate.days ?? [];
   const regions = data.estimate.regions ?? [];
@@ -2238,51 +1701,6 @@ export function UsageDetails({
           notice={notice?.section === "budgets" ? notice.text : undefined}
         />
       </div>
-      <div
-        role="tabpanel"
-        id="usage-panel-rates"
-        aria-labelledby="usage-tab-rates"
-        className="usage-tab-panel"
-        hidden={tab !== "rates"}
-      >
-        <RateCardSection
-          defaultCard={defaultCard}
-          customCards={data.rateCards}
-          history={data.rateCardHistory ?? []}
-          latest={latest}
-          canEdit={canEditRates}
-          add={() => setRateDialog({ mode: "add" })}
-          replace={(card) => setRateDialog({ mode: "replace", card })}
-          editor={editor}
-          inlineDirty={inlineDirty ?? dirty}
-          inlineClear={inlineClear}
-          notice={notice?.section === "rate-card" ? notice.text : undefined}
-        />
-      </div>
-      {rateDialog && (
-        <UsageDialog
-          title={
-            rateDialog.mode === "replace"
-              ? costsLabels.changePrices
-              : costsLabels.addPrices
-          }
-          close={() => {
-            setRateDialog(null);
-            editor.discard();
-          }}
-        >
-          <RateCardForm
-            periodStart={data.period.start}
-            hasExistingCards={data.rateCards.length > 0}
-            defaultCard={defaultCard}
-            replacing={
-              rateDialog.mode === "replace" ? rateDialog.card : undefined
-            }
-            editor={editor}
-            dirty={dirty}
-          />
-        </UsageDialog>
-      )}
     </div>
   );
 }
@@ -2317,13 +1735,12 @@ export function createUsage(
   let accessGeneration = 0;
   let renderKey = 0;
   let foreground = 0;
-  let inlineDirty = false;
   let dialogDirty = false;
+  let refreshAfterEdit = false;
   let active = false;
   let timer: ReturnType<typeof setInterval> | undefined;
 
   const editing = () =>
-    inlineDirty ||
     dialogDirty ||
     container.querySelector(".settings-form:focus-within, dialog[open]") !==
       null;
@@ -2392,7 +1809,9 @@ export function createUsage(
         if (currentEditor()) void load(message, false, section, unread);
       },
       discard: () => {
-        if (accessGeneration === lifetime) dialogDirty = false;
+        if (accessGeneration !== lifetime) return;
+        dialogDirty = false;
+        if (refreshAfterEdit) invalidatePrices();
       },
     };
     const costOverTime =
@@ -2528,12 +1947,6 @@ export function createUsage(
             dirty={() => {
               dialogDirty = true;
             }}
-            inlineDirty={() => {
-              inlineDirty = true;
-            }}
-            inlineClear={() => {
-              inlineDirty = false;
-            }}
             notice={notice}
             costOverTime={costOverTime}
           />
@@ -2576,6 +1989,7 @@ export function createUsage(
     ] as const;
     try {
       if (section || force) {
+        refreshAfterEdit = false;
         // Rate changes and refreshed usage affect both tabs and every pool.
         queries.removeQueries({ queryKey: ["manager-usage"] });
       }
@@ -2617,7 +2031,6 @@ export function createUsage(
       if (current !== request || (background && editing())) return;
       report = result;
       if (!background) renderKey++;
-      inlineDirty = false;
       dialogDirty = false;
       // Budgets are read separately and may fail alone; a budget write's result can only claim what was read back.
       const readBack = section !== "budgets" || result.budgets !== null;
@@ -2637,7 +2050,6 @@ export function createUsage(
         // The write was answered: close its editor and keep its outcome beside the stale figures.
         notice = { section, text: unconfirmed(message, unread) };
         renderKey++;
-        inlineDirty = false;
         dialogDirty = false;
       }
       status = "Costs aren't available right now.";
@@ -2654,6 +2066,27 @@ export function createUsage(
     else void queries.cancelQueries({ queryKey: ["manager-usage"] });
   }
 
+  function clearReports() {
+    refreshAfterEdit = false;
+    cancelReads(true);
+    report = null;
+    history = null;
+    status = "";
+    notice = null;
+  }
+
+  function invalidatePrices() {
+    if (!session) return;
+    if (active && editing()) {
+      refreshAfterEdit = true;
+      return;
+    }
+    // History drill-down and exports also reuse the last rendered month.
+    clearReports();
+    if (active) void load();
+    else render();
+  }
+
   function refresh() {
     if (active && !container.hidden && session && !editing())
       void load("", true, undefined, undefined, true);
@@ -2662,18 +2095,19 @@ export function createUsage(
   return {
     refresh,
     setTab,
+    invalidatePrices,
     setActive(next: boolean) {
       if (active === next) return;
       active = next;
       clearInterval(timer);
       if (!active) {
-        cancelReads(false);
+        if (refreshAfterEdit) clearReports();
+        else cancelReads(false);
         // A modal left open on a hidden page would keep the next page inert.
         for (const dialog of container.querySelectorAll<HTMLDialogElement>(
           "dialog[open]",
         ))
           dialog.close();
-        inlineDirty = false;
         dialogDirty = false;
       } else {
         timer = setInterval(() => {
@@ -2711,15 +2145,10 @@ export function createUsage(
     },
     hide() {
       clearInterval(timer);
-      cancelReads(true);
+      clearReports();
       accessGeneration++;
-      inlineDirty = false;
       dialogDirty = false;
       session = null;
-      report = null;
-      history = null;
-      status = "";
-      notice = null;
       container.hidden = true;
       root.render(null);
     },

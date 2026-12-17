@@ -15,7 +15,7 @@ import {
   TechnicalDetails,
 } from "./ui/index.ts";
 import { Button } from "./ui/button.tsx";
-import { Card, CardTitle } from "./ui/card.tsx";
+import { FormSection, Input, NativeSelect, StatusBadge } from "./ui/index.ts";
 
 const path = "/v1/settings/github-app";
 interface Directory {
@@ -50,6 +50,61 @@ function PolicyOptions({ inherit }: { inherit: string }) {
   );
 }
 
+type RepositoryToggle = (
+  id: number,
+  enabled: boolean,
+  forkPolicyOverride?: string | null,
+) => void;
+function repositoryColumns(
+  toggle: RepositoryToggle,
+  busy: boolean,
+  suspended: boolean,
+): DataTableColumn<Directory["repositories"][number]>[] {
+  return [
+    {
+      id: "repo",
+      header: "Repository",
+      cell: (row) => row.fullName,
+    },
+    {
+      id: "visibility",
+      header: "Visibility",
+      cell: (row) => (row.private ? "Private" : "Public"),
+    },
+    {
+      id: "enabled",
+      header: "Enabled",
+      cell: (row) => (
+        <Checkbox
+          aria-label={"Enable " + row.fullName}
+          checked={!!row.enabled}
+          disabled={busy || suspended}
+          onCheckedChange={(checked) => toggle(row.id, checked === true)}
+        />
+      ),
+    },
+    {
+      id: "policy",
+      header: "Fork policy",
+      cell: (row) =>
+        suspended ? (
+          <StatusBadge tone="attention">Suspended</StatusBadge>
+        ) : (
+          <NativeSelect
+            aria-label={"Fork policy for " + row.fullName}
+            value={row.forkPolicyOverride ?? ""}
+            disabled={busy}
+            onChange={(event) =>
+              toggle(row.id, !!row.enabled, event.target.value || null)
+            }
+          >
+            <PolicyOptions inherit="Use pool policy" />
+          </NativeSelect>
+        ),
+    },
+  ];
+}
+
 export function Repositories({
   data,
   busy,
@@ -57,11 +112,7 @@ export function Repositories({
 }: {
   data: Pick<Directory, "installations" | "repositories">;
   busy: boolean;
-  toggle(
-    id: number,
-    enabled: boolean,
-    forkPolicyOverride?: string | null,
-  ): void;
+  toggle: RepositoryToggle;
 }) {
   const byInstallation = new Map<number, Directory["repositories"]>();
   for (const repo of data.repositories) {
@@ -71,60 +122,37 @@ export function Repositories({
   }
   if (!data.installations.length)
     return (
-      <p>
-        Install the App on a personal account or organization, then refresh.
-      </p>
+      <EmptyState message="Install the App on an account or organization, then refresh." />
     );
   return (
     <>
       {data.installations.map((installation) => {
         const rows = byInstallation.get(installation.id) ?? [];
         const suspended = installation.suspendedAt !== null;
+        const title =
+          installation.login +
+          " · " +
+          (installation.type === "User" ? "Personal" : "Organization") +
+          " · " +
+          (suspended
+            ? "Suspended"
+            : rows.filter((row) => row.enabled).length +
+              " of " +
+              rows.length +
+              " enabled");
         return (
-          <details key={installation.id}>
-            <summary>
-              {installation.login} ·{" "}
-              {installation.type === "User" ? "Personal" : "Organization"} ·{" "}
-              {suspended
-                ? "Suspended"
-                : rows.filter((row) => row.enabled).length +
-                  " of " +
-                  rows.length +
-                  " enabled"}
-            </summary>
-            {!rows.length && <p>No repositories available.</p>}
-            {rows.map((row) => (
-              <div key={row.id} className="settings-actions">
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={!!row.enabled}
-                    disabled={busy || suspended}
-                    onChange={(event) => toggle(row.id, event.target.checked)}
-                  />{" "}
-                  {row.fullName} · {row.private ? "Private" : "Public"}
-                </label>
-                {!suspended && (
-                  <label>
-                    Fork policy
-                    <select
-                      value={row.forkPolicyOverride ?? ""}
-                      disabled={busy}
-                      onChange={(event) =>
-                        toggle(
-                          row.id,
-                          !!row.enabled,
-                          event.target.value || null,
-                        )
-                      }
-                    >
-                      <PolicyOptions inherit="Use pool policy" />
-                    </select>
-                  </label>
-                )}
-              </div>
-            ))}
-          </details>
+          <TechnicalDetails key={installation.id} label={title} keepMounted>
+            <DataTable
+              rows={rows}
+              rowKey={(row) => String(row.id)}
+              caption={installation.login + " repositories"}
+              empty={{
+                message:
+                  "No repositories. Check installation access, then refresh.",
+              }}
+              columns={repositoryColumns(toggle, busy, suspended)}
+            />
+          </TechnicalDetails>
         );
       })}
     </>
@@ -519,11 +547,10 @@ export default function GitHubApp({
   const [data, setData] = useState<Directory>();
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
-  const [poolId, setPoolId] = useState("");
   const [routeReload, setRouteReload] = useState(0);
-  const route =
-    data?.routes.find((row) => row.poolId === (onlyPool ?? poolId)) ??
-    (onlyPool ? undefined : data?.routes[0]);
+  const route = onlyPool
+    ? data?.routes.find((row) => row.poolId === onlyPool)
+    : undefined;
 
   async function update(change?: object, signal?: AbortSignal) {
     setBusy(true);
@@ -573,25 +600,20 @@ export default function GitHubApp({
     />
   );
   const controls = (
-    <div className="settings-actions">
+    <div className="flex flex-wrap items-center gap-2">
       {!onlyPool && data?.configured && (
         <Button
+          variant="outline"
           disabled={busy}
           onClick={() => void update({ action: "refresh" })}
         >
           Refresh from GitHub
         </Button>
       )}
-      <Button disabled={busy} onClick={() => void update()}>
+      <Button variant="outline" disabled={busy} onClick={() => void update()}>
         Reload settings
       </Button>
-      {onlyPool ? (
-        (busy || message) && (
-          <Alert>{busy ? "Loading GitHub App settings…" : message}</Alert>
-        )
-      ) : (
-        <p role="status">{busy ? "Loading GitHub App settings…" : message}</p>
-      )}
+      <Alert>{busy ? "Loading GitHub App settings…" : message}</Alert>
     </div>
   );
   if (onlyPool)
@@ -609,130 +631,128 @@ export default function GitHubApp({
       </div>
     );
   return (
-    <Card>
-      <CardTitle>GitHub App</CardTitle>
-      <p>
-        Choose which repositories MagicKites can use. New repositories start
-        disabled. By default, private repositories require contributors and
-        public repositories block forks. Allow all can expose self-hosted
-        runners to untrusted code.
-      </p>
-      {data && (
-        <details key={String(data.configured)} open={!data.configured}>
-          <summary>
-            {data.configured
-              ? "Replace App credentials"
-              : "Connect a GitHub App"}
-          </summary>
-          <p>
-            Use <code>{location.origin}/github/events</code> as the App’s JSON
-            webhook URL.
-          </p>
-          {data.configured && (
-            <p>
-              Replacing credentials disables every repository until you enable
-              it again.
-            </p>
-          )}
-          <form
-            autoComplete="off"
-            className="settings-actions"
-            onSubmit={async (event) => {
-              event.preventDefault();
-              const form = event.currentTarget;
-              const values = new FormData(form);
-              const key = values.get("privateKey");
-              if (!(key instanceof File) || !key.size || key.size > 16384) {
-                setMessage("Select a PEM private key up to 16 KiB.");
-                return;
-              }
-              let privateKey: string;
-              try {
-                privateKey = await key.text();
-              } catch {
-                setMessage("Couldn’t read the private key.");
-                return;
-              }
-              const saved = await update({
-                action: "configure",
-                appId: values.get("appId"),
-                privateKey,
-                webhookSecret: values.get("webhookSecret"),
-              });
-              if (saved) form.reset();
-            }}
+    <div className="grid min-w-0 gap-4">
+      <FormSection
+        title="Connection"
+        headerAction={
+          data && (
+            <StatusBadge tone={data.configured ? "good" : "inactive"}>
+              {data.configured ? "Connected" : "Not connected"}
+            </StatusBadge>
+          )
+        }
+      >
+        {controls}
+        {data && (
+          <TechnicalDetails
+            key={String(data.configured)}
+            label={
+              data.configured
+                ? "Replace App credentials"
+                : "Connect a GitHub App"
+            }
+            defaultOpen={!data.configured}
+            keepMounted
           >
-            <label className="field">
-              App ID
-              <input
-                name="appId"
-                inputMode="numeric"
-                pattern="[1-9][0-9]*"
-                required
-              />
-            </label>
-            <label className="field">
-              Private key (.pem)
-              <input name="privateKey" type="file" required />
-            </label>
-            <label className="field">
-              Webhook secret
-              <input
-                name="webhookSecret"
-                type="password"
-                autoComplete="new-password"
-                required
-              />
-            </label>
-            <Button type="submit" variant="default" disabled={busy}>
-              Save App
-            </Button>
-          </form>
-        </details>
-      )}
+            <form
+              autoComplete="off"
+              className="grid gap-3"
+              onSubmit={async (event) => {
+                event.preventDefault();
+                const form = event.currentTarget;
+                const values = new FormData(form);
+                const key = values.get("privateKey");
+                if (!(key instanceof File) || !key.size || key.size > 16384) {
+                  setMessage("Select a PEM private key up to 16 KiB.");
+                  return;
+                }
+                let privateKey: string;
+                try {
+                  privateKey = await key.text();
+                } catch {
+                  setMessage("Couldn’t read the private key.");
+                  return;
+                }
+                if (!form.isConnected) return;
+                const saved = await update({
+                  action: "configure",
+                  appId: values.get("appId"),
+                  privateKey,
+                  webhookSecret: values.get("webhookSecret"),
+                });
+                if (saved) form.reset();
+              }}
+            >
+              {data.configured && (
+                <Alert tone="attention">
+                  Replacing credentials disables every repository until you
+                  enable it again.
+                </Alert>
+              )}
+              <FormField label="JSON webhook URL" htmlFor="app-url">
+                <Input
+                  id="app-url"
+                  readOnly
+                  value={location.origin + "/github/events"}
+                />
+              </FormField>
+              <FormField label="App ID" htmlFor="app-id">
+                <Input
+                  id="app-id"
+                  name="appId"
+                  inputMode="numeric"
+                  pattern="[1-9][0-9]*"
+                  required
+                />
+              </FormField>
+              <FormField label="Private key (.pem)" htmlFor="app-private-key">
+                <Input
+                  id="app-private-key"
+                  name="privateKey"
+                  type="file"
+                  required
+                />
+              </FormField>
+              <FormField label="Webhook secret" htmlFor="app-secret">
+                <Input
+                  id="app-secret"
+                  name="webhookSecret"
+                  type="password"
+                  autoComplete="new-password"
+                  required
+                />
+              </FormField>
+              <div>
+                <Button type="submit" variant="default" disabled={busy}>
+                  Save App
+                </Button>
+              </div>
+            </form>
+          </TechnicalDetails>
+        )}
+      </FormSection>
       {data?.configured && (
-        <Repositories
-          data={data}
-          busy={busy}
-          toggle={(id, enabled, forkPolicyOverride) =>
-            void update({
-              action: "repository",
-              id,
-              enabled,
-              forkPolicyOverride,
-            })
-          }
-        />
+        <FormSection
+          title="Repositories"
+          help="New repositories start disabled, with private repositories requiring contributors and public repositories blocking forks by default."
+        >
+          <Alert tone="attention">
+            Allow all can expose self-hosted runners to untrusted code.
+          </Alert>
+          <Repositories
+            data={data}
+            busy={busy}
+            toggle={(id, enabled, forkPolicyOverride) =>
+              void update({
+                action: "repository",
+                id,
+                enabled,
+                forkPolicyOverride,
+              })
+            }
+          />
+        </FormSection>
       )}
-      {data && (data.configured || route) && (
-        <>
-          <details>
-            <summary>Pool routing</summary>
-            {route ? (
-              <>
-                <label className="field">
-                  GitHub or shared pool
-                  <select
-                    value={route.poolId}
-                    disabled={busy}
-                    onChange={(event) => setPoolId(event.target.value)}
-                  >
-                    {data.routes.map((row) => (
-                      <option key={row.poolId} value={row.poolId}>
-                        {row.poolId} · order {row.position}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                {editor}
-              </>
-            ) : (
-              <p>Create a GitHub or shared pool to configure routing.</p>
-            )}
-          </details>
-        </>
-      )}
-      {controls}
-    </Card>
+    </div>
   );
 }

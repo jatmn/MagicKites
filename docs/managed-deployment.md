@@ -167,7 +167,7 @@ Require the intended pipeline, trusted branch and queue in the secret policy.
    **Create**, **Read**, **Delete** and **Statistics**, **All** resources
    (`{"MagicContainers":["*"]}`) and `GlobalAllow` off. Use a CI-only account
    where possible because the key can read and delete every app. Check
-   **Settings → Bunny API key permissions** for missing or excessive access.
+   **Settings → Bunny** for missing or excessive access.
    [Rotate the key](#rotating-a-bunny-scoped-api-key) to change permissions.
 4. Create a Buildkite API access token for the chosen organization with:
    - **GraphQL API access**, for busy and paused agent state and for live
@@ -372,7 +372,7 @@ and finish the cache policy and purge above before attaching a hostname.
    For a move, select **Add callback URL** and keep the previous callback
    during the transition. [GitHub OAuth App settings](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app)
 6. Redeploy the manager for environment changes. After the checks below,
-   an installation Admin can open **Settings → Manager domain** to verify
+   an installation Admin can open **Settings → Domain** to verify
    the DNS target, canonical URL, extra hosts, HTTPS connection in this
    browser and exact GitHub callback. Check certificate issuance and renewal
    in the Pull Zone.
@@ -509,7 +509,7 @@ resuming sign-in. Keep the restriction in place if the check failed.
 
 ## Configure the first pool
 
-1. As an installation Admin, open **Fleet capacity** in **Settings**. Enter the
+1. As an installation Admin, open **Settings → Limits**. Enter the
    Bunny application quota from the dashboard and **Fleet maximum runners**. The quota
    includes other apps in the same account, including the manager.
 2. Open **Pools → New pool**. Choose a region and a runner size. Under
@@ -873,7 +873,7 @@ has no update call for scoped keys). To add a missing permission such as
 2. Update `BUNNY_API_KEY` on the manager container to the new key—keeping
    `SESSION_KEY`, `SECRETS_KEY`, and database settings unchanged—and redeploy
    the manager.
-3. Open **Settings → Bunny API key permissions** (click **Re-check permissions**
+3. Open **Settings → Bunny** (click **Re-check permissions**
    if needed) and confirm that app listing, app reads, metrics charts, and cost
    summaries return HTTP 200 when an app is available. Both zone lists should
    return HTTP 403. Confirm that any missing-permission alert in **Alerts**

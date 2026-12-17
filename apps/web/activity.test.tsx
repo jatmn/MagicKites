@@ -392,3 +392,71 @@ test("Alerts renders a single empty state with no write controls", () => {
   expect(html).not.toContain("Dismiss");
   expect(html).not.toContain("Acknowledge all");
 });
+
+test("Settings alerts offer only destinations available to this viewer", () => {
+  const alerts = [
+    "github-reconcile-stale",
+    "quota-hold",
+    "inventory-startup-failed",
+    "bunny-statistics-permission-missing",
+    "buildkite-jobs-unavailable",
+  ].map((kind) => ({
+    kind,
+    message: kind,
+    severity: "warning" as const,
+    link:
+      kind === "buildkite-jobs-unavailable"
+        ? "#/settings/api-usage"
+        : "#/settings",
+  }));
+  const admin = {
+    ...fleetAdmin,
+    githubUserId: 100,
+    capabilities: {
+      pool: ["view-status"],
+      installation: ["set-application-quota"],
+    },
+  };
+  const scoped = {
+    ...admin,
+    pools: ["pool-a"],
+    capabilities: { pool: ["view-status", "view-policy"], installation: [] },
+  };
+  const policy = {
+    ...viewer,
+    capabilities: { pool: ["view-status"], installation: ["view-policy"] },
+  };
+  const check = (session: AlertSession | null, pages: (string | null)[]) => {
+    const expected = pages.map((page) => (page ? "#/settings/" + page : null));
+    expect(
+      alerts.map((alert) => safeAlertLink(alert, session)?.href ?? null),
+    ).toEqual(expected);
+    const items = collectFleetAttentionItems(
+      null,
+      { alerts },
+      undefined,
+      session,
+    );
+    expect(items.map((item) => item.href)).toEqual(
+      expected.map((href) => href ?? "#/activity"),
+    );
+    const html = renderToStaticMarkup(
+      <AlertsPanel data={{ alerts }} session={session} onUpdated={() => {}} />,
+    );
+    for (const alert of alerts) expect(html).toContain(alert.message);
+    expect(
+      [...html.matchAll(/href="(#\/settings[^"]*)"/g)].map((m) => m[1]),
+    ).toEqual(expected.filter((href) => href !== null));
+  };
+  check(admin, ["github", "limits", "bunny", "bunny", "api-usage"]);
+  check(scoped, [null, "limits", null, null, "buildkite"]);
+  check(policy, [null, "limits", "bunny", "bunny", "buildkite"]);
+  check({ ...viewer, scopes: { "view-status": "*" } }, [
+    null,
+    null,
+    null,
+    null,
+    "buildkite",
+  ]);
+  check(null, [null, null, null, null, null]);
+});

@@ -13,7 +13,7 @@ Manual DNS and CDN setup needs no zone keys in MagicKites.
    **Delete** and **Statistics**. Choose **All** for Magic Containers resources.
    Leave other products off. Optionally limit allowed IPs to known manager egress addresses.
 3. Create the key, copy it once into the manager's secret settings and verify
-   it in **Settings → Bunny API key permissions**. Never put a Bunny API key in
+   it in **Settings → Bunny**. Never put a Bunny API key in
    a runner, a pipeline or source control.
 
 MagicKites must list every app before provisioning. Bunny supports resource
