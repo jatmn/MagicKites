@@ -61,7 +61,10 @@ interface Page {
   writesEnabled: boolean;
 }
 
-/** Blocked jobs need a policy or trigger change. Held jobs can clear on their own. */
+/**
+ * Blocked jobs need a policy or trigger change. Overlap holds clear when the
+ * blocking jobs leave the queue; label holds need a label or pool change.
+ */
 export function holdStatus(job: Pick<Hold, "reason">): {
   label: string;
   tone: StatusTone;
