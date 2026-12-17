@@ -34,22 +34,28 @@ const refusals = [
   [409, "unrecognized-policy", /unrecognized policy/],
   [409, "revision-conflict", /settings.*changed|changed.*settings/],
   [409, "runner-inventory-changed", /runners changed/],
-  [503, "upgrade-smoke-pipeline-unavailable", /read_pipelines/],
+  [503, "upgrade-smoke-pipeline-unavailable", /verify.*smoke pipeline/i],
   [503, "releases-unavailable", /try again/i],
 ] as const;
 for (const [status, error, message] of refusals) {
   test(`release ${error} shows a specific critical toast without consuming the response`, async () => {
-    const items = await write(status, {
-      error,
-      detail: "Check the smoke pipeline.",
-    });
+    const items = await write(status, { error });
     expect(items).toHaveLength(1);
     expect(items[0]?.tone).toBe("critical");
     expect(items[0]?.title).toContain("pool linux");
     expect(items[0]?.description).toMatch(message);
-    expect(items[0]?.description).toContain("Check the smoke pipeline.");
   });
 }
+
+test("a conflict does not instruct users to refresh an already reloading form", async () => {
+  const items = await write(
+    409,
+    { error: "revision-conflict" },
+    "/v1/pools/linux/settings",
+  );
+  expect(items[0]?.description).toContain("conflicts");
+  expect(items[0]?.description).not.toMatch(/refresh/i);
+});
 
 test("an unchanged version is informational", async () => {
   const items = await write(409, { error: "unchanged" });

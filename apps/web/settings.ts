@@ -118,8 +118,7 @@ export async function send(
     toast.error(
       pool ? `Version change failed for pool ${pool}` : "Action failed",
       response.status === 409
-        ? data.message ||
-            "The action conflicts with the current state. Refresh and try again."
+        ? data.message || "This action conflicts with the current state."
         : formatFailure(response.status, data),
     );
   }

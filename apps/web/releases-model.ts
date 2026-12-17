@@ -48,7 +48,7 @@ const releaseReasons: Readonly<Record<string, string>> = {
     "The pool's runners changed. After the pool reloads, check its runners and try again.",
   unchanged: "The pool already runs that version and image.",
   "upgrade-smoke-pipeline-unavailable":
-    "Buildkite couldn't verify the upgrade smoke pipeline. Check the pipeline and the token's read_pipelines permission.",
+    "Couldn't verify the upgrade smoke pipeline. Retry or check the manager logs.",
   "releases-unavailable":
     "Versions are unavailable. Check the current version and try again.",
 };
