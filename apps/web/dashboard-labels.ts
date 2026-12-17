@@ -422,26 +422,6 @@ export const savingsLabels = {
   dataSentByRegionTitle: "Data sent out, by region",
 } as const;
 
-export const releasesLabels = {
-  runnerVersions: "Runner versions",
-  onPoolChosenVersion: "On the pool's chosen version",
-  updateProgress: "Update progress",
-  notSetToVersion: "Not set to a version",
-  versionSet: "Version set",
-  customVersion: "Custom version",
-  noVersionSet: "No version set",
-  sameAsLatest: "Same as latest",
-  runnersByUpdateStatus: "Runners by update status",
-  updatesInProgress: "Updates in progress",
-  updating: "Updating",
-  imageIdLabel: "Image ID (digest), Linux AMD64",
-  imageIdTooltip: "The exact image version, from your registry.",
-  customVersionHint:
-    "Any version and image ID, for example a build you haven't published.",
-  magicKitesVersion: "MagicKites version",
-  couldntCheckVersions: "Couldn't check for new versions.",
-} as const;
-
 /** Plain-language explanations for known server error codes (used by settings.ts). */
 export const serverErrorReasons: Readonly<Record<string, string>> = {
   forbidden: "Your role doesn't allow this change.",
@@ -664,7 +644,6 @@ export function allDisplayedDashboardLabels(): string[] {
       activityLabels,
       costsLabels,
       savingsLabels,
-      releasesLabels,
       serverErrorReasons,
       serverFieldLabels,
     ],

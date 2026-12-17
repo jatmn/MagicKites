@@ -1,301 +1,266 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ReleaseDetails } from "./releases.tsx";
-import type { ReleasesView } from "./releases-model.ts";
+import { ReleaseDetails, ReleaseTechnicalDetails } from "./releases.tsx";
+import type { PoolReleaseView, ReleasesView } from "./releases-model.ts";
 
 const digest = (c: string) => `sha256:${c.repeat(64)}`;
-const view: ReleasesView = {
-  latest: null,
-  checkedAt: null,
-  error: null,
-  manager: { version: "dev", updateAvailable: false },
-  registryConfigured: false,
-  pools: [
-    {
-      poolId: "pool-a",
-      revision: 3,
-      version: "0.1.0-pilot.1",
-      digest: digest("a"),
-      previous: { version: "0.1.0", digest: digest("b") },
-      reducedCapacity: false,
-      changedBy: null,
-      changedAt: null,
-      runners: 1,
-      outdated: 0,
-      upgradeAvailable: false,
-    },
+const admin = [
+  "view-status",
+  "view-policy",
+  "change-pool-release",
+  "upgrade",
+  "rollback",
+];
+const pool: PoolReleaseView = {
+  poolId: "linux",
+  revision: 3,
+  version: "1.2.0-pilot.2",
+  digest: digest("a"),
+  previous: { version: "v1.1.0", digest: digest("b") },
+  reducedCapacity: false,
+  changedAt: null,
+  changedBy: null,
+  runners: 2,
+  outdated: 0,
+  upgradeAvailable: true,
+  versions: [
+    { version: "1.2.0-pilot.10", digest: digest("c") },
+    { version: "1.2.0-pilot.2", digest: digest("a") },
   ],
 };
+const view: ReleasesView = {
+  latest: null,
+  error: "no-release",
+  checkedAt: null,
+  registryConfigured: false,
+  manager: { version: "dev", updateAvailable: false },
+  pools: [pool],
+};
+const change = () => {};
 
-test("an Admin can pin an unpublished release by version and digest, and go back from the same place", () => {
-  const admin = renderToStaticMarkup(
-    <ReleaseDetails
-      view={view}
-      change={() => {}}
-      capabilities={[
-        "view-policy",
-        "change-pool-release",
-        "upgrade",
-        "rollback",
-      ]}
-    />,
-  );
-  expect(admin).toContain("Go back to 0.1.0");
-  expect(admin).toContain('name="version" value="0.1.0-pilot.1"');
-  expect(admin).toContain(
-    `pattern="sha256:[0-9a-f]{64}" name="digest" value="${digest("a")}"`,
-  );
-  expect(admin).toContain("Set version");
-
-  const manager = renderToStaticMarkup(
-    <ReleaseDetails
-      view={view}
-      change={() => {}}
-      capabilities={["view-policy", "edit-scaling-policy"]}
-    />,
-  );
-  expect(manager).not.toContain("<form");
-  expect(manager).not.toContain("Go back to");
-});
-
-test("a reload keeps the typed release, and a pool without a pinned image gets no form", () => {
-  const admin = ["view-policy", "change-pool-release", "upgrade", "rollback"];
-  const drafts = new Map([
-    ["pool-a", { version: "0.1.0-pilot.2", digest: digest("c") }],
-  ]);
-  const reloaded = renderToStaticMarkup(
-    <ReleaseDetails
-      view={view}
-      change={() => {}}
-      capabilities={admin}
-      drafts={drafts}
-    />,
-  );
-  expect(reloaded).toContain('name="version" value="0.1.0-pilot.2"');
-  expect(reloaded).toContain(`name="digest" value="${digest("c")}"`);
-
-  const unpinned = renderToStaticMarkup(
+test("Releases is one table with automatic pilot choices even without GitHub releases", () => {
+  const html = renderToStaticMarkup(
     <ReleaseDetails
       view={{
         ...view,
-        pools: [{ ...view.pools[0]!, digest: null, previous: null }],
+        pools: [pool, { ...pool, poolId: "gpu", powerOff: true, outdated: 1 }],
       }}
-      change={() => {}}
       capabilities={admin}
+      change={change}
     />,
   );
-  expect(unpinned).not.toContain("<form");
-  expect(unpinned).toContain(
-    "Pool pool-a needs a chosen runner image before its version can be changed.",
+  expect(html.match(/<table\b/g)).toHaveLength(1);
+  expect(html.match(/<tr\b/g)).toHaveLength(3);
+  expect(html.match(/<th\b/g)).toHaveLength(7);
+  for (const label of [
+    "Current version",
+    "Newest version",
+    "Update available",
+    "Updating · 1 of 2 runners",
+    "Shutting down",
+    "Roll back",
+    "More for pool linux",
+    "Search pools or versions",
+    "Filter by version status",
+  ])
+    expect(html).toContain(label);
+  expect(html).toMatch(
+    /<option[^>]*selected=""[^>]*>1\.2\.0-pilot\.10<\/option><option[^>]*>1\.2\.0-pilot\.2 \(current\)/,
+  );
+  expect(html).not.toMatch(
+    /<form|sha256|digest|None found|latest version unavailable|Installed versions|Chosen image ID|stat-tiles/i,
   );
 });
 
-test("renders fleet version drift summary, per-pool rollout progress, digest pills, and filters", () => {
-  const fleetView: ReleasesView = {
-    latest: {
-      version: "0.3.0",
-      tag: "v0.3.0",
-      prerelease: false,
-      publishedAt: "2026-01-01T00:00:00Z",
-      url: "https://github.com/jatmn/MagicKites/releases/tag/v0.3.0",
-      notes: "Notes",
-      digest: digest("f"),
-      agentVersion: "3",
-    },
-    checkedAt: 1_700_000_000_000,
-    error: null,
-    manager: { version: "0.3.0", updateAvailable: false },
-    registryConfigured: true,
-    pools: [
-      {
-        poolId: "pool-latest",
-        revision: 1,
-        version: "0.3.0",
-        digest: digest("f"),
-        previous: null,
-        reducedCapacity: false,
-        changedBy: null,
-        changedAt: null,
-        runners: 2,
-        outdated: 0,
-        upgradeAvailable: false,
-      },
-      {
-        poolId: "pool-rolling",
-        revision: 2,
-        version: "0.3.0",
-        digest: digest("f"),
-        previous: { version: "0.2.0", digest: digest("e") },
-        reducedCapacity: false,
-        changedBy: null,
-        changedAt: null,
-        runners: 4,
-        outdated: 1,
-        upgradeAvailable: false,
-      },
-      {
-        poolId: "pool-stale",
-        revision: 3,
-        version: "0.2.0",
-        digest: digest("a"),
-        previous: null,
-        reducedCapacity: false,
-        changedBy: null,
-        changedAt: null,
-        runners: 2,
-        outdated: 0,
-        upgradeAvailable: true,
-      },
-    ],
-  };
-
-  const full = renderToStaticMarkup(
+test("an incomplete list shows a verified update but requires an explicit choice", () => {
+  const html = renderToStaticMarkup(
     <ReleaseDetails
-      view={fleetView}
-      change={() => {}}
+      view={{ ...view, pools: [{ ...pool, discoveryError: "partial" }] }}
+      capabilities={admin}
+      change={change}
+    />,
+  );
+  const table = html.slice(html.indexOf("<table"));
+  expect(table).toContain("Update available");
+  expect(table).toContain("1.2.0-pilot.10");
+  expect(table).toMatch(
+    /<option[^>]*selected=""[^>]*>Choose version<\/option>/,
+  );
+  expect(table).not.toContain(">Update<");
+  expect(table).toContain("Roll back");
+});
+
+test("manual pins and saved drafts live only inside Technical details", () => {
+  const drafts = new Map([
+    [pool.poolId, { version: "1.4.0", digest: digest("e") }],
+  ]);
+  const details = (upgrade: boolean) =>
+    renderToStaticMarkup(
+      <ReleaseTechnicalDetails
+        row={{
+          pool,
+          access: { upgrade, rollback: false, overview: false },
+          change,
+          pending: true,
+          reduced: false,
+        }}
+        drafts={drafts}
+        onReduced={() => {}}
+        onClose={() => {}}
+      />,
+    );
+  const html = details(true);
+  expect(html).toContain('data-slot="technical-details-content"');
+  expect(html).toContain(digest("a"));
+  expect(html).toContain('value="1.4.0"');
+  expect(html).toContain(`value="${digest("e")}"`);
+  expect(html).toContain('pattern="sha256:[0-9a-f]{64}"');
+  expect(html).toMatch(/<button[^>]*disabled=""[^>]*>[\s\S]*Set version/);
+  expect(html).not.toMatch(/<input[^>]* disabled=""/);
+  expect(details(false)).not.toContain("<form");
+});
+
+test("scoped release grants gate each pool and each operation separately", () => {
+  const other = { ...pool, poolId: "gpu" };
+  const html = renderToStaticMarkup(
+    <ReleaseDetails
+      view={{ ...view, pools: [pool, other] }}
+      session={{
+        csrfToken: "synthetic",
+        capabilities: { pool: admin, installation: [] },
+        scopes: {
+          "view-policy": "*",
+          "view-status": ["gpu"],
+          "change-pool-release": "*",
+          upgrade: ["gpu"],
+          rollback: ["linux"],
+        },
+      }}
+      capabilities={admin}
+      change={change}
+    />,
+  );
+  const [, linux, gpu] = html.split("<tr ").slice(1);
+  expect(linux).toContain("Roll back");
+  expect(linux).not.toMatch(/<a |Version for pool|>Update</);
+  expect(gpu).toContain("Version for pool gpu");
+  expect(gpu).toContain(">Update<");
+  expect(gpu).not.toContain("Roll back");
+  const restricted = renderToStaticMarkup(
+    <ReleaseDetails
+      view={view}
       capabilities={["upgrade", "rollback"]}
+      change={change}
     />,
   );
-  expect(full).toContain("Runner versions");
-  expect(full).toContain("63% updated");
-  expect(full).toContain("5 of 8 runners on latest");
-  expect(full).toContain(
-    "2 / 3 pools on latest · 1 outdated · 0 custom · 0 not set",
-  );
-  expect(full).toContain("Updating · 1 older runner");
-  expect(full).toContain("75% on chosen version (3 updated · 1 older)");
-  expect(full).toContain(`title="${digest("f")}"`);
-  expect(full).toContain("sha256:ffffffffffff");
-  expect(full).toContain("Same as latest");
-  expect(full).toContain("Going back restores 0.2.0 (sha256:eeeeeeeeeeee)");
-  expect(full).toContain("All (3)");
-  expect(full).toContain("Outdated (1)");
-  expect(full).toContain("Up to date (1)");
-  expect(full).toContain("Updating (1)");
-
-  const outdatedOnly = renderToStaticMarkup(
-    <ReleaseDetails
-      view={fleetView}
-      change={() => {}}
-      capabilities={[]}
-      initialFilter="outdated"
-    />,
-  );
-  expect(outdatedOnly).toContain("Showing 1 of 3 pools");
-  expect(outdatedOnly).toContain("pool-stale");
-  expect(outdatedOnly).not.toContain("pool-latest");
-
-  const searched = renderToStaticMarkup(
-    <ReleaseDetails
-      view={fleetView}
-      change={() => {}}
-      capabilities={[]}
-      initialQuery="rolling"
-    />,
-  );
-  expect(searched).toContain("Showing 1 of 3 pools");
-  expect(searched).toContain("pool-rolling");
-  expect(searched).not.toContain("pool-stale");
+  expect(restricted).not.toMatch(/Roll back|Version for pool|>Update</);
 });
 
-test("labels custom/unpinned fleets as on pool target rather than rollout complete on latest", () => {
-  const customFleet: ReleasesView = {
-    latest: {
-      version: "0.3.0",
-      tag: "v0.3.0",
-      prerelease: false,
-      publishedAt: "2026-01-01T00:00:00Z",
-      url: "https://github.com/jatmn/MagicKites/releases/tag/v0.3.0",
-      notes: "",
-      digest: digest("f"),
-      agentVersion: "3",
-    },
-    checkedAt: 1_700_000_000_000,
-    error: null,
-    manager: { version: "0.3.0", updateAvailable: false },
-    registryConfigured: true,
-    pools: [
-      {
-        poolId: "pool-pilot",
-        revision: 1,
-        version: "0.3.0-pilot.1",
-        digest: digest("b"),
-        previous: null,
-        reducedCapacity: false,
-        changedBy: null,
-        changedAt: null,
-        runners: 2,
-        outdated: 0,
-        upgradeAvailable: false,
-      },
-      {
-        poolId: "pool-unpinned",
-        revision: 1,
-        version: "dev",
-        digest: null,
-        previous: null,
-        reducedCapacity: false,
-        changedBy: null,
-        changedAt: null,
-        runners: 1,
-        outdated: 0,
-        upgradeAvailable: false,
-      },
-    ],
+test("one actionable notice precedes blocked changes, with same-image rollback still allowed", () => {
+  const active = {
+    ...pool,
+    liveDigest: digest("b"),
+    smokeError: "upgrade-smoke-not-configured",
+  } as const;
+  const html = renderToStaticMarkup(
+    <ReleaseDetails
+      capabilities={admin}
+      change={change}
+      view={{
+        ...view,
+        pools: [
+          active,
+          {
+            ...pool,
+            poolId: "gpu",
+            discoveryError: "partial",
+            smokeError: "upgrade-smoke-cluster-mismatch",
+          },
+          {
+            ...pool,
+            poolId: "offline",
+            versions: [],
+            discoveryError: "registry-unavailable",
+            smokeError: "upgrade-smoke-pipeline-unavailable",
+          },
+        ],
+      }}
+    />,
+  );
+  expect(html.match(/data-slot="alert" data-tone="attention"/g)).toHaveLength(
+    1,
+  );
+  for (const message of [
+    "BK_BUNNY_UPGRADE_SMOKE_PIPELINE",
+    "pool’s cluster",
+    "pipeline access",
+    "Incomplete version list",
+    "Check registry access",
+  ])
+    expect(html.slice(0, html.indexOf("<table"))).toContain(message);
+  const first = html.split("<tr ")[2]!;
+  expect(first.match(/<button[^>]*disabled=""/g)).toHaveLength(1);
+  expect(first).toContain("Roll back");
+});
+
+test("a custom pin, no image and incomplete discovery never imply up to date", () => {
+  const html = renderToStaticMarkup(
+    <ReleaseDetails
+      capabilities={admin}
+      change={change}
+      view={{
+        ...view,
+        pools: [
+          { ...pool, version: "2.0.0", upgradeAvailable: false },
+          {
+            ...pool,
+            poolId: "gpu",
+            digest: null,
+            previous: null,
+            versions: [],
+          },
+          {
+            ...pool,
+            poolId: "incomplete",
+            versions: [],
+            discoveryError: "no-versions",
+          },
+        ],
+      }}
+    />,
+  );
+  const table = html.slice(html.indexOf("<table"));
+  expect(table).toContain("Pinned");
+  expect(table).toContain("Image needed");
+  expect(table).not.toMatch(
+    /Up to date|Version for pool gpu|Version for pool incomplete/,
+  );
+  expect(html).toContain("Pin a runner image");
+  expect(html).toContain("Publish a version tag");
+});
+
+test("filters and pending updates are independent by pool", () => {
+  const rolling = { ...pool, poolId: "gpu", outdated: 1 };
+  const props = {
+    view: { ...view, pools: [pool, rolling] },
+    capabilities: admin,
+    change,
+    pending: new Set(["linux"]),
   };
-
-  const html = renderToStaticMarkup(
-    <ReleaseDetails view={customFleet} change={() => {}} capabilities={[]} />,
+  const rows = renderToStaticMarkup(<ReleaseDetails {...props} />).split(
+    "<tr ",
   );
-  expect(html).not.toContain("rollout complete");
-  expect(html).toContain("badge active");
-  expect(html).toContain(
-    "100% on pool&#x27;s chosen version · 0 / 2 pools on latest",
+  expect(rows[2]?.match(/<button[^>]*disabled=""/g)).toHaveLength(2);
+  expect(rows[3]).not.toContain('disabled=""');
+  const filtered = renderToStaticMarkup(
+    <ReleaseDetails {...props} initialFilter="updating" />,
   );
-  expect(html).toContain("<dt>On the pool&#x27;s chosen version</dt>");
-  expect(html).toContain("3 of 3 runners on chosen version · 0 on latest");
-  expect(html).toContain(
-    "0 / 2 pools on latest · 0 outdated · 1 custom · 1 not set",
-  );
-  expect(html).toContain(
-    "0 on latest · 3 custom or not set · 0 outdated · 0 updating",
-  );
-});
-
-test("reports latest version unavailable instead of custom version when view.latest is null", () => {
-  const html = renderToStaticMarkup(
-    <ReleaseDetails view={view} change={() => {}} capabilities={[]} />,
-  );
-  expect(html).toContain(
-    "100% on pool&#x27;s chosen version · latest version unavailable",
-  );
-  expect(html).toContain(
-    "1 of 1 runners on chosen version · latest version unavailable",
-  );
-  expect(html).toContain(
-    "1 version set · 0 not set · latest version unavailable",
-  );
-  expect(html).toContain(
-    "1 on chosen version · 0 updating · latest version unavailable",
-  );
-  expect(html).not.toContain("Custom version");
-  expect(html).not.toContain("0 / 1 pools on latest");
-});
-
-test("a pending release disables changes for that pool but leaves drafts editable", () => {
-  const [pool] = view.pools;
-  if (!pool) throw new Error("Expected a test pool");
-  const other = { ...pool, poolId: "pool-b" };
-  const markup = renderToStaticMarkup(
-    <ReleaseDetails
-      view={{ ...view, pools: [...view.pools, other] }}
-      change={() => {}}
-      capabilities={["upgrade", "rollback", "change-pool-release"]}
-      pending={new Set(["pool-a"])}
-    />,
-  );
-  const rows = markup.split('<li class="release-pool">');
-  expect(rows[1]?.match(/<button[^>]+disabled=""/g)).toHaveLength(2);
-  expect(rows[1]).not.toMatch(/<input[^>]+disabled/);
-  expect(rows[2]).not.toMatch(/<button[^>]+disabled=""/);
+  expect(filtered).not.toContain("linux");
+  expect(filtered).toContain("gpu");
+  expect(
+    renderToStaticMarkup(<ReleaseDetails {...props} initialQuery="linux" />),
+  ).not.toContain("gpu");
+  expect(
+    renderToStaticMarkup(<ReleaseDetails {...props} initialQuery="other" />),
+  ).toContain("Reset filters");
 });

@@ -452,21 +452,6 @@ td,
   color: var(--muted);
 }
 
-.pool-heading {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 0.5rem;
-}
-.pool-heading h3 {
-  overflow-wrap: anywhere;
-}
-.pool-badges {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.35rem;
-}
 .pool-power-notice,
 .pool-power-status {
   flex-basis: 100%;
@@ -1219,48 +1204,6 @@ td.numeric {
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem 1rem;
-}
-.releases {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: 0.75rem;
-  font-size: 0.88rem;
-}
-.release-pool {
-  display: grid;
-  gap: 0.6rem;
-  padding: 0.85rem 1rem;
-  border-radius: 0.6rem;
-  background: var(--surface);
-}
-.release-pool h3 {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.4rem 0.6rem;
-}
-.release-pin {
-  margin-top: 0;
-}
-.release-pin .form-grid {
-  grid-template-columns: minmax(8rem, 1fr) minmax(0, 3fr);
-}
-.release-pin input[name="digest"] {
-  font-family: ui-monospace, monospace;
-  font-size: 0.8rem;
-}
-@media (max-width: 34rem) {
-  .release-pin .form-grid {
-    grid-template-columns: 1fr;
-  }
-}
-.release-notes {
-  white-space: pre-wrap;
-  max-height: 20rem;
-  overflow: auto;
-  font-size: 0.82rem;
 }
 .analytics-dashboard {
   display: grid;

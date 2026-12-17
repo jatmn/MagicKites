@@ -42,6 +42,43 @@ async function withBunny(
   }
 }
 
+test("release discovery follows tag cursors and reports incomplete lists without changing setup suggestions", async () => {
+  const image = { namespace: "example", name: "runners/linux" };
+  const calls: (string | undefined)[] = [];
+  let second: unknown = { items: [{ name: "2.0.0" }], cursor: null };
+  const client = new BunnyClient({
+    accessKey: fixtureKey,
+    fetch: async (_url, init) => {
+      const { cursor } = JSON.parse(String(init.body));
+      calls.push(cursor);
+      return Response.json(
+        cursor
+          ? second
+          : {
+              items: [{ name: "1.0.0" }],
+              cursor: "opaque+token",
+              meta: { totalItems: 2 },
+            },
+      );
+    },
+  });
+  let incomplete = 0;
+  const discover = () =>
+    client.listImageTags("github", image, undefined, () => {
+      incomplete++;
+    });
+  expect(await client.listImageTags("github", image)).toEqual(["1.0.0"]);
+  expect(await discover()).toEqual(["1.0.0", "2.0.0"]);
+  expect(calls).toEqual([undefined, undefined, "opaque+token"]);
+  expect(incomplete).toBe(0);
+  second = { items: [{ name: "1.0.0" }], cursor: "opaque+token" };
+  expect(await discover()).toEqual(["1.0.0"]);
+  expect(incomplete).toBe(1);
+  second = { items: [{ name: "2.0.0" }], meta: { totalItems: 3 } };
+  expect(await discover()).toEqual(["1.0.0", "2.0.0"]);
+  expect(incomplete).toBe(2);
+});
+
 test("lists all app pages, forwarding the opaque response cursor as a query parameter", async () => {
   const cursor = "a+/==";
   await withBunny(

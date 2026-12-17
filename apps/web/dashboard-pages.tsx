@@ -884,12 +884,7 @@ export function DashboardPageSlots() {
         />
       </div>
       <div data-dashboard-section="releases" hidden>
-        <section
-          id="releases"
-          className="panel"
-          aria-label="Releases"
-          hidden
-        ></section>
+        <section id="releases" aria-label="Releases" hidden></section>
       </div>
       <div data-dashboard-section="settings" hidden>
         <PageShell

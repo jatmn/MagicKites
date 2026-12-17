@@ -1329,6 +1329,7 @@ export function startDashboard(options?: StartDashboardOptions) {
               : dashboardSections.find(({ id }) => id === section)?.label) ??
             "Fleet");
     heading.className =
+      section === "releases" ||
       section === "settings" ||
       section === "jobs" ||
       section === "activity" ||
@@ -2127,6 +2128,7 @@ export function startDashboard(options?: StartDashboardOptions) {
         renderPage();
       }
 
+      if (route.section === "releases" && !forceFleet) releasesView?.poll();
       let data: FleetResponse;
       if (useStreamed && streamedFleet) {
         data = streamedFleet.data;
@@ -2454,7 +2456,12 @@ export function startDashboard(options?: StartDashboardOptions) {
   }
 
   function focusActiveSearch() {
-    for (const id of ["worker-search", "pool-search", "activity-search"]) {
+    for (const id of [
+      "worker-search",
+      "pool-search",
+      "activity-search",
+      "release-search",
+    ]) {
       const input = document.getElementById(id) as HTMLInputElement | null;
       if (input && input.offsetParent !== null) {
         input.focus();

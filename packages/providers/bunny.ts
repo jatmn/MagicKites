@@ -591,6 +591,7 @@ export class BunnyClient {
     registryId: string,
     image: BunnyImageRepository,
     signal?: AbortSignal,
+    onIncomplete?: () => void,
   ): Promise<string[]> {
     if (
       !registryIdPattern.test(registryId) ||
@@ -599,26 +600,53 @@ export class BunnyClient {
     ) {
       throw new ProviderError("invalid-request");
     }
-    const response = record(
-      await this.#readRegistry(
-        "tags/paged",
-        {
-          registryId,
-          imageNamespace: image.namespace,
-          imageName: image.name,
-          limit: 100,
-        },
-        signal,
-      ),
-    );
-    return [
-      ...new Set(
-        items(response.items)
-          .slice(0, 100)
-          .map((value) => record(value).name)
-          .filter(validImageTag),
-      ),
-    ];
+    // Setup needs only suggestions. Releases asks for a complete list and
+    // must distinguish a short page or failed continuation from the newest tag.
+    const tags = new Set<string>();
+    const seen = new Set<string>();
+    let received = 0;
+    let total: number | null = null;
+    const readPage = async (cursor?: string): Promise<boolean> => {
+      try {
+        const response = record(
+          await this.#readRegistry(
+            "tags/paged",
+            {
+              registryId,
+              imageNamespace: image.namespace,
+              imageName: image.name,
+              limit: 100,
+              ...(cursor ? { cursor } : {}),
+            },
+            signal,
+          ),
+        );
+        const values = items(response.items);
+        for (const item of values.slice(0, 100)) {
+          const tag = record(item).name;
+          if (validImageTag(tag)) tags.add(tag);
+        }
+        if (!onIncomplete) return true;
+        received += values.length;
+        if (values.length > 100) return false;
+        if (response.meta != null) {
+          const advertised = optionalCount(record(response.meta).totalItems);
+          if (advertised !== null && total !== null && advertised !== total)
+            return false;
+          total ??= advertised;
+        }
+        const next = optionalText(response.cursor);
+        if (!next) return total === null || total === received;
+        if (seen.has(next) || seen.size >= 3) return false;
+        seen.add(next);
+        return readPage(next);
+      } catch (error) {
+        if (!cursor || signal?.aborted) throw error;
+        return false;
+      }
+    };
+    if (!(await readPage())) onIncomplete?.();
+    return [...tags];
   }
 
   async resolveImageDigest(

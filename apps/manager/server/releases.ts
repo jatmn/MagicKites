@@ -7,6 +7,7 @@ import {
   readPoolReleaseWithReplacement,
   type PoolRelease,
 } from "../../../packages/control/store/releases.ts";
+import type { BunnyClient } from "../../../packages/providers/bunny.ts";
 import { providerFailure } from "../../../packages/providers/http.ts";
 import {
   digestPattern,
@@ -159,6 +160,7 @@ export interface ReleaseRoutesOptions {
    * registry are offered a published release.
    */
   releaseRegistryId?: string;
+  registry?: Partial<Pick<BunnyClient, "listImageTags" | "resolveImageDigest">>;
   upgradeSmoke?: { matchesCluster(clusterId: string): Promise<boolean> };
   now?: () => number;
   /** Called after an accepted change, so the control loop starts replacing runners at once. */
@@ -214,7 +216,9 @@ function sameImage(
     registryId !== undefined &&
     pool.registryId === registryId &&
     pool.image !== null &&
-    release.manifest.repository.endsWith(`/${pool.image}`)
+    release.manifest.repository.slice(
+      release.manifest.repository.indexOf("/") + 1,
+    ) === `${pool.image.namespace}/${pool.image.name}`
   );
 }
 
@@ -242,6 +246,147 @@ function presentPool(
       (!versionPattern.test(pool.version) ||
         compareVersions(latest.manifest.version, pool.version) >= 0),
   };
+}
+
+type Pin = { version: string; digest: string };
+type Catalog = {
+  versions: Pin[];
+  discoveryError: "registry-unavailable" | "no-versions" | "partial" | null;
+};
+
+function repositoryKey(pool: PoolRelease) {
+  return JSON.stringify([pool.registryId, pool.image]);
+}
+
+// Only the Releases page asks for discovery. Share work within this authorized
+// snapshot, never across accounts or registry credentials. A slow repository
+// must not hide other pools or stop the operator from rolling back.
+async function discover(
+  options: ReleaseRoutesOptions,
+  pools: PoolRelease[],
+  latest: PublishedRelease | null,
+  request: Request,
+) {
+  const { registry, upgradeSmoke, releaseRegistryId } = options;
+  const listTags = registry?.listImageTags?.bind(registry);
+  const resolveDigest = registry?.resolveImageDigest?.bind(registry);
+  const catalogs = new Map<string, Catalog>();
+  const smoke = new Map<string, string | null>();
+  const work: (() => Promise<void>)[] = [];
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(6500)]);
+  for (const pool of pools) {
+    const { image, registryId, clusterId } = pool;
+    if (!image) continue;
+    if (pool.runners && upgradeSmoke && !smoke.has(clusterId)) {
+      smoke.set(clusterId, "upgrade-smoke-pipeline-unavailable");
+      work.push(async () => {
+        const matches = await upgradeSmoke.matchesCluster(clusterId);
+        smoke.set(clusterId, matches ? null : "upgrade-smoke-cluster-mismatch");
+      });
+    }
+    const key = repositoryKey(pool);
+    if (!listTags || !resolveDigest || catalogs.has(key)) continue;
+    const catalog: Catalog = {
+      versions: [],
+      discoveryError: "registry-unavailable",
+    };
+    catalogs.set(key, catalog);
+    work.push(async () => {
+      let incomplete = false;
+      const tags = await listTags(registryId, image, signal, () => {
+        incomplete = true;
+      });
+      const versions = [...new Set(tags)]
+        .filter(
+          (tag) =>
+            tag.length <= 128 && versionPattern.test(tag) && !tag.includes("+"),
+        )
+        .toSorted((a, b) => compareVersions(b, a));
+      if (!versions.length) {
+        catalog.discoveryError = incomplete ? "partial" : "no-versions";
+        return;
+      }
+      let unresolved = versions.length;
+      for (const version of versions) {
+        work.push(async () => {
+          const digest = await resolveDigest(
+            registryId,
+            { ...image, tag: version },
+            signal,
+          );
+          if (!digestPattern.test(digest)) return;
+          // A verified digest that PUT excludes still completed its lookup.
+          unresolved--;
+          if (
+            digest !== latest?.manifest.digest ||
+            sameImage(pool, latest, releaseRegistryId)
+          )
+            catalog.versions.push({ version, digest });
+          if (incomplete || unresolved > 0) catalog.discoveryError = "partial";
+          else
+            catalog.discoveryError = catalog.versions.length
+              ? null
+              : "no-versions";
+        });
+      }
+    });
+  }
+
+  // Listing a repository adds its tag lookups to the same bounded queue.
+  if (work.length && !signal.aborted) {
+    const expired = new Promise<void>((resolve) =>
+      signal.addEventListener("abort", () => resolve(), { once: true }),
+    );
+    const pending = new Set<Promise<void>>();
+    async function run(): Promise<void> {
+      if (signal.aborted) return;
+      while (pending.size < 4) {
+        const next = work.shift();
+        if (!next) break;
+        // Failed checks retain their safe, scoped error code.
+        const task = next()
+          .catch(() => {})
+          .finally(() => pending.delete(task));
+        pending.add(task);
+      }
+      if (pending.size) {
+        await Promise.race([...pending, expired]);
+        return run();
+      }
+    }
+    await run();
+  }
+  for (const catalog of catalogs.values()) {
+    catalog.versions.sort((a, b) => compareVersions(b.version, a.version));
+  }
+  return pools.map((pool) => {
+    const row = presentPool(pool, latest, releaseRegistryId);
+    const catalog = catalogs.get(repositoryKey(pool));
+    const versions = catalog?.versions ?? [];
+    const newest = versions[0];
+    return {
+      ...row,
+      powerOff: pool.powerOff,
+      liveDigest: pool.liveDigest,
+      versions,
+      discoveryError: !pool.image
+        ? null
+        : catalog
+          ? catalog.discoveryError
+          : "registry-unavailable",
+      smokeError:
+        !pool.image || !pool.runners
+          ? null
+          : !upgradeSmoke
+            ? "upgrade-smoke-not-configured"
+            : smoke.get(pool.clusterId),
+      upgradeAvailable:
+        !!newest &&
+        (newest.digest !== pool.digest || newest.version !== pool.version) &&
+        (!versionPattern.test(pool.version) ||
+          compareVersions(newest.version, pool.version) >= 0),
+    };
+  });
 }
 
 /**
@@ -274,7 +419,10 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
     return reply({ error, ...details }, status);
   }
 
-  async function list(user: AuthenticatedPrincipal): Promise<Response> {
+  async function list(
+    user: AuthenticatedPrincipal,
+    request: Request,
+  ): Promise<Response> {
     const grant = options.grants.summarize(user);
     if (!grant) throw new RequestError(401, "authentication-required");
     const pools = (
@@ -287,6 +435,7 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
     );
     const { release, checkedAt, error } = options.watcher.state;
     const manager = options.managerRelease;
+    const params = new URL(request.url).searchParams;
     return reply({
       latest: release && {
         version: release.manifest.version,
@@ -310,9 +459,18 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
       // Whether published releases can be offered to pools at all.
       registryConfigured: options.releaseRegistryId !== undefined,
       upgradeSmokeConfigured: options.upgradeSmoke !== undefined,
-      pools: pools.map((pool) =>
-        presentPool(pool, release, options.releaseRegistryId),
-      ),
+      pools:
+        params.get("discover") === "1"
+          ? await discover(options, pools, release, request)
+          : pools.map((pool) => {
+              const row = presentPool(pool, release, options.releaseRegistryId);
+              return params.get("progress") === "1"
+                ? Object.assign(row, {
+                    powerOff: pool.powerOff,
+                    liveDigest: pool.liveDigest,
+                  })
+                : row;
+            }),
     });
   }
 
@@ -438,7 +596,7 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
         if (request.method !== "GET")
           throw new RequestError(405, "method-not-allowed");
         if (!user) throw new RequestError(401, "authentication-required");
-        return await list(user);
+        return await list(user, request);
       }
       if (!poolId) throw new RequestError(404, "not-found");
       if (request.method !== "PUT")

@@ -1531,6 +1531,7 @@ export function createManager(parts: ManagerParts) {
       grants: config.grants,
       store: parts.store,
       watcher: releaseWatcher,
+      registry: parts.bunny,
       ...(parts.log !== undefined ? { log: parts.log } : {}),
       managerRelease: config.managerRelease ?? "dev",
       ...(config.releaseRegistryId !== undefined
