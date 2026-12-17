@@ -14,7 +14,7 @@ workflows, which need Node 24 and the GitHub CLI. Pin the image’s
 Linux AMD64 digest in the pool before enabling writes. The manager preserves your
 registry and pin. The supervised entrypoint checks for the Actions listener
 before renewing its bootstrap credential. Configure the canonical HTTPS
-manager URL and [trusted proxy addresses](managed-deployment.md#troubleshoot-runner-telemetry)
+manager URL and [proxy authentication](managed-deployment.md#troubleshoot-runner-telemetry)
 if TLS terminates upstream. Upgrade all eligible managers before switching.
 Leave room under the pool, fleet and app limits for one replacement.
 The manager replaces legacy shared agents individually when idle, after

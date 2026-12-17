@@ -311,6 +311,8 @@ clicking **Deploy**.
 
 Once the container is deployed, add a CDN endpoint on container port **3000**.
 Leave origin SSL off so the CDN terminates HTTPS and forwards HTTP to the container.
+Before starting GitHub or shared runners, [configure the Pull Zone and manager
+to authenticate that hop](#troubleshoot-runner-telemetry).
 When its Pull Zone is available, restrict the whole zone to the preflight
 operators' IP addresses. Configure the zone to preserve the public `Host`
 header. Keep the custom hostname detached until the cache policy is active
@@ -879,14 +881,37 @@ per-runner bearer token. Telemetry is runner-reported only: scaling, drains,
 budgets, and cost estimates rely on Bunny and Buildkite observations rather than
 runner reports.
 
-For new shared runners, allow `POST /v1/runner/telemetry` and
-`POST /v1/runner/renew` on the HTTPS host in `PUBLIC_URL`. Forward
-`Authorization`, `X-MagicKites-Runner-Id` and `X-MagicKites-App-Id` unchanged.
-If your CDN terminates TLS and uses HTTP to the manager, restrict origin access
-to the proxy and have it overwrite `X-Forwarded-Proto` with the actual client
-scheme. Set `RUNNER_HTTPS_PROXY_IPS` on the manager to the comma-separated
-connecting addresses of those trusted proxies. An empty list accepts only
-direct HTTPS. Check `runner-request-failed` logs for the HTTP status.
+For GitHub and shared runners, allow POST requests to `/v1/runner/renew`,
+`/v1/runner/telemetry`, `/v1/runner/claim` and `/v1/runner/report` on the
+HTTPS host in `PUBLIC_URL`. Forward `Authorization`, `X-MagicKites-Runner-Id`
+and `X-MagicKites-App-Id` unchanged.
+
+On Bunny Magic Containers, authenticate the Pull Zone without tracking
+rotating edge IPs. Leave `RUNNER_HTTPS_PROXY_IPS` unset.
+
+1. Generate a dedicated 32-byte secret with
+   `openssl rand 32 | basenc --base64url | tr -d =`. Set it as the manager
+   secret `RUNNER_HTTPS_PROXY_SECRET`. Keep it out of runners and logs.
+2. In the manager's Pull Zone, create two [edge rules](https://bunny.net/docs/api-reference/core/pull-zone/addupdate-edge-rule).
+   Replace `ci.example.org` with the host from `PUBLIC_URL` and keep the
+   [scheme in each URL match](https://bunny.net/docs/cdn/edge-rules/trigger-path).
+
+   - For `http://ci.example.org/v1/runner/*`, choose **Block Request**.
+   - For `https://ci.example.org/v1/runner/*`, use two **Set Request Header**
+     actions on requests to the origin. Overwrite `X-MagicKites-Proxy-Secret`
+     with the secret from step 1 and `X-Forwarded-Proto` with `https`.
+
+The secret authenticates the proxy. The HTTP hop to the manager carries
+both the secret and runner credentials in plaintext. Use this setup only
+over a trusted origin network.
+
+For a fixed TLS terminator, you can instead set `RUNNER_HTTPS_PROXY_IPS` to
+its comma-separated connecting IP addresses. Restrict origin access to the
+proxy and overwrite `X-Forwarded-Proto` with the actual client scheme.
+The manager accepts an HTTP hop only with `X-Forwarded-Proto: https`
+and either a matching secret or a listed peer. With neither configured,
+only direct HTTPS works. Check
+`runner-request-failed` logs for status 400 if renewal fails at startup.
 
 After a restart or lost renewal response, a reporter may only have an old
 credential. The manager never reactivates it. Once the current credential

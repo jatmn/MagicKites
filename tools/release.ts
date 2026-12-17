@@ -46,6 +46,7 @@ const domainKeys = [
   "PUBLIC_EXTRA_HOSTS",
   "BUNNY_CNAME_TARGET",
   "RUNNER_HTTPS_PROXY_IPS",
+  "RUNNER_HTTPS_PROXY_SECRET",
 ];
 const zoneKeys = [
   "BUNNY_DNS_API_KEY",
@@ -102,6 +103,7 @@ const optionalKeys = new Set([
 ]);
 
 const secretKeys = new Set([
+  "RUNNER_HTTPS_PROXY_SECRET",
   "BUILDKITE_AGENT_TOKEN",
   "GITHUB_CLIENT_SECRET",
   "SESSION_KEY",
