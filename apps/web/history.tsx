@@ -1115,12 +1115,12 @@ export function OverviewStatusHeader({
       />
       {canSeeCost && (
         <StatCard
-          label="Cost this month"
+          label={analyticsKpiLabels.costMonth.label}
           value={monthCost.value}
           empty={monthCost.empty}
           valueTitle={monthCost.valueTitle}
           badges={costBadges}
-          help={analyticsKpiLabels.cost.tooltip}
+          help={analyticsKpiLabels.costMonth.tooltip}
           detail={costDetail}
         />
       )}
@@ -1196,9 +1196,7 @@ export function DrilldownKpis({
   if (tab === "jobs") {
     const oldestWait =
       liveQueue?.oldestWaitSeconds != null
-        ? formatWaitSeconds(liveQueue.oldestWaitSeconds)
-            .replaceAll(" ", "")
-            .replace("min", "m")
+        ? formatWaitSeconds(liveQueue.oldestWaitSeconds, "compact")
         : null;
     const totalJobs = summary?.totalJobs ?? 0;
     const jobBreakdown =
@@ -1705,7 +1703,10 @@ export function AnalyticsPanel({
   return (
     <section className={panelClasses} aria-label={title}>
       <div className={panelHeadClasses}>
-        <div className="analytics-panel-title inline-flex items-center gap-2">
+        <div
+          data-slot="analytics-panel-title"
+          className="inline-flex items-center gap-2"
+        >
           <h3>{title}</h3>
           <InfoTip text={help} />
         </div>
@@ -1764,7 +1765,6 @@ export function AnalyticsTabs({
       hrefFor={(id) => dashboardHref({ section: "history", tab: id })}
       idPrefix="analytics"
       ariaLabel="Analytics sections"
-      className="analytics-tabs"
       tabClassName="analytics-tab"
     />
   );
@@ -1796,7 +1796,10 @@ export function OverviewNeedsAttention({
     >
       <h3>Needs attention</h3>
       {items.length > 0 ? (
-        <ul className="analytics-attention-list m-0 grid list-none gap-2 p-0">
+        <ul
+          data-slot="analytics-attention-list"
+          className="m-0 grid list-none gap-2 p-0"
+        >
           {items.map((item) => (
             <li
               key={item.id}
@@ -2214,7 +2217,10 @@ export function AnalyticsDashboard({
   // Compact billing mode embedded in Usage's "Cost over time" disclosure.
   if (billing) {
     return (
-      <div className="analytics-dashboard analytics-billing grid min-w-0 grid-cols-1 gap-4 py-3">
+      <div
+        data-slot="analytics-dashboard"
+        className="analytics-billing grid min-w-0 grid-cols-1 gap-4 py-3"
+      >
         <div className={filtersClasses}>
           {renderMetricPicker()}
           <label>
@@ -2358,7 +2364,10 @@ export function AnalyticsDashboard({
       : [];
 
   return (
-    <div className="analytics-dashboard grid min-w-0 grid-cols-1 gap-4 py-3">
+    <div
+      data-slot="analytics-dashboard"
+      className="grid min-w-0 grid-cols-1 gap-4 py-3"
+    >
       <div className="analytics-header flex min-w-0 flex-wrap items-center justify-between gap-3">
         <div className="analytics-header-controls flex min-w-0 flex-wrap items-center gap-2">
           <label className="analytics-range-field inline-flex max-w-full min-w-0 items-center gap-2 text-[length:var(--text-sm)] font-semibold text-[var(--muted)]">
@@ -2924,7 +2933,10 @@ export function AnalyticsDashboard({
                 {customDetailData && !customSeries.isError && (
                   <div className={panelClasses}>
                     <div className={panelHeadClasses}>
-                      <div className="analytics-panel-title inline-flex items-center gap-2">
+                      <div
+                        data-slot="analytics-panel-title"
+                        className="inline-flex items-center gap-2"
+                      >
                         <h4>{customDefinition.label}</h4>
                       </div>
                       <div className={panelMetaClasses}>

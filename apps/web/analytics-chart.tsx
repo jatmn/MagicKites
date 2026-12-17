@@ -801,7 +801,7 @@ export function AnalyticsChart({
   };
 
   return (
-    <div className="analytics-chart-wrap grid min-w-0 gap-2">
+    <div data-slot="analytics-chart-wrap" className="grid min-w-0 gap-2">
       {interactive && (
         <div className="analytics-chart-toolbar inline-flex items-center justify-end gap-1">
           {brush && (

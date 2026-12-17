@@ -270,7 +270,7 @@ export function ResourceLimitFields({
                 disabled={!preset.available}
                 title={preset.unavailableReason ?? preset.githubLabel}
                 aria-label={preset.label}
-                className="!h-auto !min-h-7 !px-2.5 !py-1 !text-left !text-xs"
+                size="xs"
                 onClick={() => {
                   if (!preset.available) return;
                   updateValues(
@@ -279,7 +279,7 @@ export function ResourceLimitFields({
                   );
                 }}
               >
-                <span>
+                <span className="text-left">
                   {preset.name} · {preset.specLabel}{" "}
                   <span
                     className={
@@ -302,7 +302,7 @@ export function ResourceLimitFields({
             <ActionButton
               icon="reset"
               variant="outline"
-              className="!min-h-7 !px-2.5 !py-1 !text-xs"
+              size="xs"
               onClick={() => updateValues("", "")}
             >
               {resourceFieldLabels.useBunnyMax}

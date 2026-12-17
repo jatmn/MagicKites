@@ -673,6 +673,13 @@ test("statuses and actions use distinct hue families in both light and dark them
   }
 });
 
+test("focus reset is restricted to programmatic dashboard landmarks", () => {
+  expect(stylesCss).not.toMatch(/^\s*\[tabindex="-1"\]:focus\s*\{/m);
+  expect(stylesCss).toMatch(
+    /:focus-visible\s*\{\s*outline: 3px solid var\(--focus\)/,
+  );
+});
+
 test("Icon, shortcuts, and pool power buttons keep visible control boundaries", () => {
   const shell = renderToStaticMarkup(
     createElement(DashboardShell, { theme: "system" }),

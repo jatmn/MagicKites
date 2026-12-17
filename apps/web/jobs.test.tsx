@@ -601,7 +601,7 @@ test("Analytics OverviewStatusHeader and Jobs DrilldownKpis render live queue de
 
   if (!liveQueue) throw new Error("Missing pool queue summary");
   const jobsTab = (
-    oldestWaitSeconds: number,
+    oldestWaitSeconds: number | null,
     queueDepth = liveQueue.queueDepth,
   ) =>
     renderToStaticMarkup(
@@ -619,6 +619,7 @@ test("Analytics OverviewStatusHeader and Jobs DrilldownKpis render live queue de
   expect(jobsTabHtml).toContain("2 jobs · max 7m");
   expect(jobsTab(463)).toContain("2 jobs · max 7m43s");
   expect(jobsTab(4020, 1)).toContain("1 job · max 1h7m");
+  expect(jobsTab(null)).toContain("2 waiting now");
   expect(jobsTabHtml).toContain("Over threshold");
   expect(jobsTabHtml.toLowerCase()).not.toContain("ceiling");
 });

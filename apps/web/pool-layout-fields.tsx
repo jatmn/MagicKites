@@ -388,7 +388,7 @@ export function PoolLayoutFields({
                     disabled ||
                     extraContainers.length >= maxExtraContainersPerApp
                   }
-                  className="!min-h-7 !px-2.5 !py-1 !text-xs"
+                  size="xs"
                   onClick={() => addTemplate(postgresTemplate)}
                 >
                   Postgres (localhost:5432)
@@ -403,7 +403,7 @@ export function PoolLayoutFields({
                     disabled ||
                     extraContainers.length >= maxExtraContainersPerApp
                   }
-                  className="!min-h-7 !px-2.5 !py-1 !text-xs"
+                  size="xs"
                   onClick={() => addTemplate(redisTemplate)}
                 >
                   Redis (localhost:6379)
@@ -415,7 +415,7 @@ export function PoolLayoutFields({
               disabled={
                 disabled || extraContainers.length >= maxExtraContainersPerApp
               }
-              className="!min-h-7 !px-2.5 !py-1 !text-xs"
+              size="xs"
               onClick={() =>
                 onExtraContainersChange([
                   ...extraContainers,
@@ -531,7 +531,7 @@ export function PoolLayoutFields({
                     <ActionButton
                       icon="search"
                       variant="outline"
-                      className="!min-h-7 !px-2.5 !py-1 !text-xs"
+                      size="xs"
                       disabled={disabled || lookup?.state === "loading"}
                       onClick={() => void resolveDigestFor(index)}
                     >
@@ -709,7 +709,7 @@ export function PoolLayoutFields({
             icon="plus"
             variant="outline"
             disabled={disabled || volumes.length >= maxPersistentVolumesPerApp}
-            className="!min-h-7 !px-2.5 !py-1 !text-xs"
+            size="xs"
             onClick={() =>
               onVolumesChange([...volumes, defaultVolume(volumes.length)])
             }

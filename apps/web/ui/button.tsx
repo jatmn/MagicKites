@@ -10,7 +10,7 @@ export type ButtonVariant =
   | "filter"
   | "accent-outline"
   | "destructive-outline";
-export type ButtonSize = "default" | "sm" | "lg" | "icon" | "toolbar";
+export type ButtonSize = "default" | "xs" | "sm" | "lg" | "icon" | "toolbar";
 
 const baseClasses =
   "inline-flex items-center justify-center focus-visible:outline-2 focus-visible:outline-offset-2 disabled:pointer-events-none disabled:opacity-50";
@@ -34,6 +34,7 @@ const variantClasses: Record<ButtonVariant, string> = {
 
 const sizeClasses: Record<ButtonSize, string> = {
   default: "min-h-9 px-3.5 py-2 text-[length:var(--text-sm)]",
+  xs: "min-h-7 px-2.5 py-1 text-[length:var(--text-xs)]",
   sm: "min-h-8 px-2.5 py-1 text-[length:var(--text-xs)]",
   lg: "min-h-10 px-4 py-2 text-[length:var(--text-base)]",
   icon: "size-9 p-0",

@@ -276,7 +276,7 @@ export function RemoteBuilderFields({
               icon="plus"
               variant="outline"
               disabled={disabled || unusedCredentialKeys.length === 0}
-              className="!min-h-7 !px-2.5 !py-1 !text-xs"
+              size="xs"
               onClick={addCredentialRow}
             >
               {remoteBuilderLabels.addCredential}

@@ -250,17 +250,25 @@ export function computeReorderPlan(
   };
 }
 
-export function formatWaitSeconds(seconds: number | null): string {
+export function formatWaitSeconds(
+  seconds: number | null,
+  style: "default" | "compact" = "default",
+): string {
   if (seconds === null || !Number.isFinite(seconds) || seconds < 0) return "—";
+  const gap = style === "compact" ? "" : " ";
+  const minute = style === "compact" ? "m" : "min";
   const total = Math.floor(seconds);
-  if (total < 60) return `${total} s`;
+  if (total < 60) return total + gap + "s";
   const minutes = Math.floor(total / 60);
   const secs = total % 60;
-  if (minutes < 60)
-    return secs === 0 ? `${minutes} min` : `${minutes} min ${secs} s`;
+  if (minutes < 60) {
+    const value = minutes + gap + minute;
+    return secs === 0 ? value : value + gap + secs + gap + "s";
+  }
   const hours = Math.floor(minutes / 60);
   const mins = minutes % 60;
-  return mins === 0 ? `${hours} h` : `${hours} h ${mins} min`;
+  const value = hours + gap + "h";
+  return mins === 0 ? value : value + gap + mins + gap + minute;
 }
 
 export function safeExternalJobUrl(

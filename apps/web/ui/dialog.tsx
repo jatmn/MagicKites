@@ -151,7 +151,8 @@ export function NativeDialog({
 export function NativeDialogHeader(props: ComponentProps<"div">) {
   return (
     <div
-      className="dialog-head sticky top-0 z-[1] flex items-center justify-between gap-4 border-b border-[var(--border)] bg-[var(--paper)] px-[var(--panel-space)] py-3.5 wrap-anywhere"
+      data-slot="native-dialog-header"
+      className="sticky top-0 z-[1] flex items-center justify-between gap-4 border-b border-[var(--border)] bg-[var(--paper)] px-[var(--panel-space)] py-3.5 wrap-anywhere"
       {...props}
     />
   );

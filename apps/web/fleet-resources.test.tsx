@@ -581,7 +581,8 @@ test("presets match GitHub runner shapes, disable sizes above pod maximum with r
   expect(html).toContain("25% of Bunny&#x27;s maximum memory");
   expect(html).toContain("Pool total (3 runners)");
   expect(html).toContain("6 cores · 24 GB");
-  expect(html).toContain("!min-h-7 !px-2.5 !py-1 !text-xs");
+  expect(html).toContain("min-h-7 px-2.5 py-1 text-[length:var(--text-xs)]");
+  expect(html).not.toContain("!min-h-7");
   expect(runnerLimitsGuideUrl).toBe(
     "https://github.com/jatmn/MagicKites/blob/main/docs/runner-limits.md",
   );

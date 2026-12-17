@@ -13,7 +13,10 @@ import {
   BreadcrumbList,
   BreadcrumbPage,
   BreadcrumbSeparator,
+  ActionButton,
   Button,
+  IconButton,
+  InfoTip,
   Card,
   CardContent,
   CardFooter,
@@ -205,6 +208,44 @@ describe("apps/web/ui shared layer", () => {
       /<button[^>]*data-slot="tooltip-trigger"[^>]*type="button"[^>]*aria-label="Runners currently reporting to the manager\."[^>]*><svg[^>]*aria-hidden="true"/,
     );
     expect(html).toContain('data-spark="1"');
+  });
+
+  test("optional help preserves values and omits empty triggers", () => {
+    expect(renderToStaticMarkup(<InfoTip />)).toBe("");
+    expect(renderToStaticMarkup(<InfoTip text="">$0.00</InfoTip>)).toBe(
+      "$0.00",
+    );
+    expect(renderToStaticMarkup(<InfoTip>{0}</InfoTip>)).toBe("0");
+    const zero = renderToStaticMarkup(<InfoTip text="Exact zero">{0}</InfoTip>);
+    expect(zero).toContain("decoration-dotted");
+    expect(zero).toContain(">0</button>");
+    const html = renderToStaticMarkup(
+      <InfoTip text="Exact price">$0.01</InfoTip>,
+    );
+    expect(html).toContain('aria-label="Exact price"');
+    expect(html).toContain(">$0.01</button>");
+  });
+
+  test("compact actions share sizing across buttons and links", () => {
+    for (const control of [
+      <Button key="apply" size="xs">
+        Apply
+      </Button>,
+      <ActionButton key="reset" size="xs" icon="reset">
+        Reset
+      </ActionButton>,
+      <ActionButton key="pools" size="xs" icon="reset" href="#/pools">
+        Pools
+      </ActionButton>,
+    ]) {
+      const html = renderToStaticMarkup(control);
+      expect(html).toContain("min-h-7");
+      expect(html).not.toContain("min-h-9");
+      expect(html).toContain("text-[length:var(--text-xs)]");
+    }
+    expect(
+      renderToStaticMarkup(<IconButton label="Refresh" icon="refresh" />),
+    ).toContain("aria-disabled:opacity-65");
   });
 
   test("dialog headers wrap long unbroken names without widening the action row", () => {

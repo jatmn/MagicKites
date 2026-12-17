@@ -476,7 +476,24 @@ test("OverviewStatusHeader renders 6 cards with starting/shutting-down runner br
   expect(html).toContain("Wait 3 s / 12 s");
   expect(html).toContain("Jobs");
   expect(html).toMatch(/<a href="#\/activity"[^>]*>Alerts<\/a>/);
-  expect(html).toContain(">Cost this month</span>");
+  for (const view of [
+    html,
+    ...(["cost", "regions"] as const).map((tab) =>
+      renderToStaticMarkup(
+        <DrilldownKpis
+          tab={tab}
+          summary={emptySummary}
+          reports={{}}
+          containers={undefined}
+          canSeeCost
+          compare={false}
+        />,
+      ),
+    ),
+  ]) {
+    expect(view).toContain(">Cost this month</span>");
+    expect(view).toContain("so far this UTC month");
+  }
   expect(html).toContain(">$22.10</span>");
   expect(html).toContain("Today $2.40");
 

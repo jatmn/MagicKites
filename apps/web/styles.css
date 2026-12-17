@@ -126,7 +126,7 @@
     opacity: 1;
   }
   /* Headings and status lines take focus only so screen readers and scrolling follow them. */
-  [tabindex="-1"]:focus {
+  :where(h1, h2, h3, h4, h5, h6, #main, [role="status"])[tabindex="-1"]:focus {
     outline: none;
   }
 

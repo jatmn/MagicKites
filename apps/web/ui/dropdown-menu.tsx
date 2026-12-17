@@ -61,7 +61,7 @@ export function DropdownMenuItem({
       data-slot="dropdown-menu-item"
       data-variant={variant}
       className={cn(
-        "relative flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-[length:var(--text-sm)] font-medium outline-none select-none data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
+        "relative flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-[length:var(--text-sm)] font-medium select-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--focus)] data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
         variant === "destructive"
           ? "text-[var(--error)] data-[highlighted]:bg-[var(--error-soft)]"
           : "text-[var(--ink)] data-[highlighted]:bg-[var(--surface)]",

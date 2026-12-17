@@ -160,7 +160,6 @@ export function DashboardShell({ theme }: { theme: Theme }) {
                 icon="refresh"
                 label="Refresh"
                 tooltip="Refresh (r)"
-                className="aria-disabled:opacity-65"
                 size="toolbar"
                 hidden
               />

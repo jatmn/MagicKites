@@ -31,7 +31,7 @@ export interface OpenDialogOptions {
 }
 
 const dismissBlockSelector =
-  '[data-busy="true"], [data-dialog-dismiss]:disabled, .dialog-head button:disabled';
+  '[data-busy="true"], [data-dialog-dismiss]:disabled, [data-slot="native-dialog-header"] button:disabled';
 const dirtySelector = '[data-dirty="true"]';
 
 function isPointOutsideRect(

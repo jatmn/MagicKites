@@ -88,7 +88,7 @@ export function IconButton({
 }: IconButtonProps) {
   const titleText = tooltip ?? label;
   const classes = [
-    "icon-button relative inline-flex shrink-0 items-center justify-center border p-0 cursor-pointer no-underline focus-visible:outline-3 focus-visible:outline-[var(--focus)] focus-visible:outline-offset-2 disabled:opacity-45 disabled:cursor-not-allowed",
+    "icon-button relative inline-flex shrink-0 items-center justify-center border p-0 cursor-pointer no-underline focus-visible:outline-3 focus-visible:outline-[var(--focus)] focus-visible:outline-offset-2 disabled:opacity-45 disabled:cursor-not-allowed aria-disabled:opacity-65",
     iconDimensions[size],
     iconTones[tone],
     className,
@@ -119,7 +119,7 @@ export function IconButton({
         {svg}
         {badge !== undefined && badge !== null && (
           <span
-            className="icon-button-badge absolute -top-1.5 -right-1.5 h-4.5 min-w-4.5 rounded-full bg-[var(--action)] px-1 text-center text-[length:var(--text-xs)] leading-4.5 font-bold text-[var(--action-ink)]"
+            className="absolute -top-1.5 -right-1.5 h-4.5 min-w-4.5 rounded-full bg-[var(--action)] px-1 text-center text-[length:var(--text-xs)] leading-4.5 font-bold text-[var(--action-ink)]"
             aria-hidden="true"
           >
             {badge}
@@ -156,7 +156,7 @@ export function IconButton({
       {svg}
       {badge !== undefined && badge !== null && (
         <span
-          className="icon-button-badge absolute -top-1.5 -right-1.5 h-4.5 min-w-4.5 rounded-full bg-[var(--action)] px-1 text-center text-[length:var(--text-xs)] leading-4.5 font-bold text-[var(--action-ink)]"
+          className="absolute -top-1.5 -right-1.5 h-4.5 min-w-4.5 rounded-full bg-[var(--action)] px-1 text-center text-[length:var(--text-xs)] leading-4.5 font-bold text-[var(--action-ink)]"
           aria-hidden="true"
         >
           {badge}
@@ -195,7 +195,7 @@ export function ActionButton({
   if (href) {
     const isExternal = external ?? /^https?:\/\//i.test(href);
     return (
-      <Button variant={variant} className={classes} asChild>
+      <Button variant={variant} size={props.size} className={classes} asChild>
         <a
           href={href}
           target={isExternal ? "_blank" : undefined}

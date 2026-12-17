@@ -124,6 +124,13 @@ test("formatWaitSeconds, safeExternalJobUrl, and groupFailedJobsByBuild handle e
   expect(formatWaitSeconds(120)).toBe("2 min");
   expect(formatWaitSeconds(312)).toBe("5 min 12 s");
   expect(formatWaitSeconds(3660)).toBe("1 h 1 min");
+  expect(formatWaitSeconds(null, "compact")).toBe("—");
+  expect(formatWaitSeconds(0, "compact")).toBe("0s");
+  expect(formatWaitSeconds(59.9, "compact")).toBe("59s");
+  expect(formatWaitSeconds(60, "compact")).toBe("1m");
+  expect(formatWaitSeconds(3599, "compact")).toBe("59m59s");
+  expect(formatWaitSeconds(3600, "compact")).toBe("1h");
+  expect(formatWaitSeconds(3660, "compact")).toBe("1h1m");
 
   expect(
     safeExternalJobUrl("https://buildkite.com/org/pipe/builds/1#job"),

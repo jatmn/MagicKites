@@ -283,20 +283,15 @@ export const analyticsKpiLabels = {
     label: "Alerts",
     tooltip: "Open alerts across visible pools link to Activity.",
   },
-  cost: {
-    label: "Cost",
-    tooltip:
-      "Estimated Bunny usage priced by your active prices for the current UTC month and today.",
-  },
   costToday: {
     label: "Cost today (UTC)",
     tooltip:
       "Estimated Bunny usage priced by your active prices since 00:00 UTC.",
   },
   costMonth: {
-    label: "Cost this month so far",
+    label: "Cost this month",
     tooltip:
-      "Estimated Bunny usage priced by your active prices for the current UTC month.",
+      "Estimated Bunny usage so far this UTC month at your active prices.",
   },
   successRate: {
     label: "Success rate",
