@@ -276,6 +276,7 @@ export function startDashboard(options?: StartDashboardOptions) {
   const navigationRoot = makeRoot(navigation);
   const introRoot = makeRoot(intro);
   let route = parseDashboardRoute(canonicalizeLocationHash());
+  let routeIndex = window.navigation?.currentEntry?.index;
   let fleetPeriod: FleetPeriod =
     (route.section === "fleet" || route.section === "pools") && route.period
       ? route.period
@@ -286,6 +287,8 @@ export function startDashboard(options?: StartDashboardOptions) {
     string,
     { pending: boolean; message: string }
   >();
+  let creationGeneration = 0;
+  let creationComplete = false;
   let justCreated:
     { poolId: string; warnings: PoolTokenWarningDetail[] } | undefined;
   const refresh = byId<HTMLButtonElement>("refresh");
@@ -892,10 +895,16 @@ export function startDashboard(options?: StartDashboardOptions) {
     else delete notice.dataset.tone;
   }
 
+  function resetCreation() {
+    creationGeneration++;
+    creationComplete = false;
+    justCreated = undefined;
+  }
+
   function resetRouteViews() {
     fleetAccessGeneration++;
     runnerTableStates.clear();
-    justCreated = undefined;
+    resetCreation();
   }
 
   /** Close the settings and admin views when the account changes or signs out, not on a failed poll. */
@@ -1453,6 +1462,18 @@ export function startDashboard(options?: StartDashboardOptions) {
       canViewSettings(pool)
     ) {
       lead = <PoolTokenWarnings warningDetails={justCreated.warnings} />;
+    } else if (
+      section === "pools" &&
+      !pool &&
+      poolId &&
+      justCreated?.poolId === poolId
+    ) {
+      lead = (
+        <>
+          <EmptyState message="Pool created. Use Refresh to load scaling settings." />
+          <PoolTokenWarnings warningDetails={justCreated.warnings} />
+        </>
+      );
     } else if (section === "pools" && data && !pool) {
       lead = poolId ? (
         <PoolUnavailable status={poolActionStatus.get(poolId) ?? ""} />
@@ -1480,7 +1501,7 @@ export function startDashboard(options?: StartDashboardOptions) {
         <p>Only installation administrators can manage users.</p>
       );
     } else if (section === "setup" && session) {
-      const generation = fleetAccessGeneration;
+      const generation = creationGeneration;
       lead = canCreate ? (
         <Suspense fallback={<EmptyState message="Loading pool form…" />}>
           <CreatePool
@@ -1488,7 +1509,7 @@ export function startDashboard(options?: StartDashboardOptions) {
             session={session}
             onCreated={(createdId, warnings) => {
               if (
-                generation !== fleetAccessGeneration ||
+                generation !== creationGeneration ||
                 route.section !== "setup" ||
                 !sameAccess(currentSession, session)
               )
@@ -1496,6 +1517,7 @@ export function startDashboard(options?: StartDashboardOptions) {
               const grants = poolCapabilities(session, createdId);
               const visible = grants.includes("view-status");
               const openScaling = visible && grants.includes("view-policy");
+              creationComplete = true;
               if (openScaling) justCreated = { poolId: createdId, warnings };
               window.location.hash = dashboardHref(
                 openScaling
@@ -1968,11 +1990,19 @@ export function startDashboard(options?: StartDashboardOptions) {
             previous.capabilities.installation,
             session.capabilities.installation,
           ));
+      // A new sign-in can have the same account and grants. Keep creation
+      // state local to that sign-in without using the token as a React key.
+      const creationSessionChanged =
+        previous !== null &&
+        previous.csrfToken !== session.csrfToken &&
+        (route.section === "setup" || justCreated !== undefined);
       if (scopeChanged || grantsChanged) {
         resetAccountViews();
         displayedAccess = null;
         clearFleet();
         renderNotice("Loading runners…", "loading");
+      } else if (creationSessionChanged) {
+        resetCreation();
       } else if (previous === null) {
         renderNotice("Loading runners…", "loading");
       }
@@ -1987,7 +2017,13 @@ export function startDashboard(options?: StartDashboardOptions) {
       renderIdentity();
       refresh.hidden = false;
       shortcutsTrigger.hidden = false;
-      if (previous === null || scopeChanged || grantsChanged || destination) {
+      if (
+        previous === null ||
+        scopeChanged ||
+        grantsChanged ||
+        creationSessionChanged ||
+        destination
+      ) {
         renderPage();
       }
 
@@ -2201,6 +2237,23 @@ export function startDashboard(options?: StartDashboardOptions) {
       });
   });
 
+  function creationLeaveWarning() {
+    if (
+      activeSection() !== "setup" ||
+      creationComplete ||
+      !currentSession?.capabilities.installation.includes("create-pool")
+    )
+      return;
+    const form = intro.querySelector("form");
+    if (form?.dataset.busy === "true")
+      return "Creation may still finish. Leave without seeing the result?";
+    if (form?.dataset.dirty === "true") return "Discard the unsaved pool?";
+  }
+
+  const onBeforeUnload = (event: BeforeUnloadEvent) => {
+    if (creationLeaveWarning()) event.preventDefault();
+  };
+
   const onHashChange = () => {
     // Following an invite in this tab can be a fragment-only navigation.
     if (isInvite(window.location.hash)) return window.location.reload();
@@ -2210,7 +2263,26 @@ export function startDashboard(options?: StartDashboardOptions) {
         ? route.poolId
         : undefined;
     const previousPeriod = fleetPeriod;
-    route = parseDashboardRoute(canonicalizeLocationHash());
+    const nextRoute = parseDashboardRoute(canonicalizeLocationHash());
+    const nextIndex = window.navigation?.currentEntry?.index;
+    if (previousSection === "setup" && nextRoute.section === "setup") {
+      routeIndex = nextIndex;
+      return;
+    }
+    if (previousSection === "setup" && nextRoute.section !== "setup") {
+      const warning = creationLeaveWarning();
+      if (warning && !window.confirm(warning)) {
+        // Undo Back or Forward without replacing the page the user came from.
+        if (routeIndex != null && nextIndex != null && routeIndex !== nextIndex)
+          window.history.go(routeIndex - nextIndex);
+        else window.history.pushState(null, "", dashboardHref(route));
+        return;
+      }
+      creationComplete = false;
+      creationGeneration++;
+    }
+    routeIndex = nextIndex;
+    route = nextRoute;
     if (
       route.section !== "pools" ||
       route.poolId !== justCreated?.poolId ||
@@ -2239,6 +2311,7 @@ export function startDashboard(options?: StartDashboardOptions) {
     }
   };
   window.addEventListener("hashchange", onHashChange);
+  window.addEventListener("beforeunload", onBeforeUnload);
   function triggerRefresh() {
     void poll(true);
     usageView?.refresh();
@@ -2359,6 +2432,7 @@ export function startDashboard(options?: StartDashboardOptions) {
       closeFleetStream();
       resetAccountViews();
       window.removeEventListener("hashchange", onHashChange);
+      window.removeEventListener("beforeunload", onBeforeUnload);
       document.removeEventListener("keydown", onKeyDown);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     },

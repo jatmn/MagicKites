@@ -337,7 +337,11 @@ export function SearchablePicker({
               : undefined
           }
           aria-invalid={error ? true : undefined}
-          aria-describedby={error ? `${id}-error` : undefined}
+          aria-describedby={
+            [error && `${id}-error`, hint && `${id}-hint`]
+              .filter(Boolean)
+              .join(" ") || undefined
+          }
           autoComplete="off"
           required
           disabled={disabled}
@@ -412,13 +416,20 @@ export function SearchablePicker({
           tone={onRetry ? "attention" : "info"}
           actions={
             onRetry && (
-              <ActionButton icon="retry" variant="outline" onClick={onRetry}>
+              <ActionButton
+                icon="retry"
+                variant="outline"
+                onClick={() => {
+                  containerRef.current?.querySelector("input")?.focus();
+                  onRetry();
+                }}
+              >
                 Retry
               </ActionButton>
             )
           }
         >
-          {hint}
+          <span id={`${id}-hint`}>{hint}</span>
         </Alert>
       )}
     </FormField>
@@ -465,6 +476,8 @@ export function CreatePool({
   }, []);
   const [advanced, setAdvanced] = useState(false);
   const [pending, setPending] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const markDirty = () => setDirty(true);
   const saving = useRef(false);
   const [status, setStatus] = useState("");
   const [saved, setSaved] = useState<{
@@ -525,6 +538,7 @@ export function CreatePool({
         : ""),
   );
   const [manualRegistry, setManualRegistry] = useState(false);
+  const [pickerUpfront, setPickerUpfront] = useState<boolean>();
   const [repository, setRepository] = useState("");
   const [repoSearchQuery, setRepoSearchQuery] = useState("");
   const [manualImage, setManualImage] = useState(false);
@@ -965,6 +979,7 @@ export function CreatePool({
 
   function changeRegistry(nextRegistry: string) {
     if (nextRegistry === registryId) return;
+    retainPickerPlacement();
     setRegistryId(nextRegistry);
     setRepository("");
     setRepoSearchQuery("");
@@ -980,6 +995,7 @@ export function CreatePool({
 
   function changeRepository(value: string) {
     if (value === repository) return;
+    markDirty();
     setRepository(value);
     setTag("");
     setTagChoices([]);
@@ -989,6 +1005,7 @@ export function CreatePool({
 
   function changeTag(value: string) {
     if (value === tag) return;
+    markDirty();
     setTag(value);
     setPin(undefined);
     setFieldError("tag", undefined);
@@ -1251,6 +1268,8 @@ export function CreatePool({
           agentTokenPreflight?: AgentTokenPreflight;
         } | null;
         if (!active()) return;
+        setDirty(false);
+        setPending(false);
         const warnings = preflightWarningDetails(result?.agentTokenPreflight);
         const grants = poolCapabilities(session, trimmedId);
         const visible = grants.includes("view-status");
@@ -1394,21 +1413,29 @@ export function CreatePool({
       : tagLookup === "ready" && !tagChoices.length
         ? "No tags found. Enter the image in Advanced."
         : undefined;
-  // Only ask for an image up front when discovery needs an operator decision.
+  // Discovery can change the initial placement. Once the operator enters the
+  // picker, keep it mounted there through loading, retries and new results.
   const imageRequired =
     !manualRegistry &&
     !manualImage &&
-    (!registryId ||
-      publicRegistry ||
-      repoLookup === "error" ||
-      tagLookup === "error" ||
-      (repoLookup === "ready" && repoOptionStrings.length !== 1) ||
-      (tagLookup === "ready" && tagChoices.length !== 1) ||
-      digestLookup === "error" ||
-      digestLookup === "too-long");
+    (pickerUpfront ??
+      (!registryId ||
+        publicRegistry ||
+        repoLookup === "error" ||
+        tagLookup === "error" ||
+        (repoLookup === "ready" && repoOptionStrings.length !== 1) ||
+        (tagLookup === "ready" && tagChoices.length !== 1) ||
+        digestLookup === "error" ||
+        digestLookup === "too-long"));
+  function retainPickerPlacement() {
+    if (!manualRegistry && !manualImage) setPickerUpfront(imageRequired);
+  }
   const imageFields = (
     <>
-      <div className="grid gap-3 lg:grid-cols-3">
+      <div
+        className="grid gap-3 lg:grid-cols-3"
+        onFocusCapture={retainPickerPlacement}
+      >
         {field("registryId", {
           maxLength: 128,
           value: registryId,
@@ -1521,7 +1548,11 @@ export function CreatePool({
             <ActionButton
               icon="retry"
               variant="outline"
-              onClick={() => setDigestRetry((n) => n + 1)}
+              onClick={() => {
+                const target = formRef.current?.elements.namedItem("tag");
+                if (target instanceof HTMLElement) target.focus();
+                setDigestRetry((n) => n + 1);
+              }}
             >
               Retry
             </ActionButton>
@@ -1565,6 +1596,9 @@ export function CreatePool({
       <form
         className="grid min-w-0 gap-4"
         ref={formRef}
+        data-dirty={dirty || undefined}
+        data-busy={pending || undefined}
+        onChange={markDirty}
         onSubmit={(event) => void submit(event)}
         onInvalid={({ target }) => {
           if (
@@ -1578,6 +1612,7 @@ export function CreatePool({
           }
         }}
         onInput={({ target }) => {
+          markDirty();
           if (
             (target instanceof HTMLInputElement ||
               target instanceof HTMLSelectElement) &&
@@ -1941,6 +1976,7 @@ export function CreatePool({
                     <Checkbox
                       checked={!discoverRegion}
                       onCheckedChange={(value) => {
+                        markDirty();
                         setManualRegion(!!value);
                         if (
                           !value &&
@@ -1957,6 +1993,7 @@ export function CreatePool({
                     <Checkbox
                       checked={manualQueue}
                       onCheckedChange={(value) => {
+                        markDirty();
                         clearQueueErrors();
                         setManualQueue(!!value);
                         if (!value)
@@ -1978,6 +2015,7 @@ export function CreatePool({
                       checked={generateToken}
                       disabled={generationUnconfirmed}
                       onCheckedChange={(value) => {
+                        markDirty();
                         clearQueueErrors();
                         setGenerateToken(!!value);
                       }}
@@ -1988,7 +2026,10 @@ export function CreatePool({
                 <Label>
                   <Checkbox
                     checked={manualImage}
-                    onCheckedChange={(value) => changeImageEntryMode(!!value)}
+                    onCheckedChange={(value) => {
+                      markDirty();
+                      changeImageEntryMode(!!value);
+                    }}
                   />
                   Enter image manually
                 </Label>
@@ -1996,6 +2037,7 @@ export function CreatePool({
                   <Checkbox
                     checked={!discoverRegistry}
                     onCheckedChange={(value) => {
+                      markDirty();
                       setManualRegistry(!!value);
                       if (
                         !value &&
@@ -2062,10 +2104,12 @@ export function CreatePool({
                 disabled={pending}
                 rejected={rejectedLayout}
                 onExtraContainersChange={(next) => {
+                  markDirty();
                   setRejectedLayout(undefined);
                   setExtraContainers(next);
                 }}
                 onVolumesChange={(next) => {
+                  markDirty();
                   setRejectedLayout(undefined);
                   setVolumes(next);
                 }}
@@ -2076,6 +2120,7 @@ export function CreatePool({
                 errors={errors}
                 idPrefix="create-pool-remote-builder"
                 onChange={(next) => {
+                  markDirty();
                   setFieldError("remoteBuilder.buildkitHost", undefined);
                   setFieldError("remoteBuilder.dockerHost", undefined);
                   setRemoteBuilderDraft(next);

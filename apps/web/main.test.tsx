@@ -221,6 +221,9 @@ function createDashboardHarness(initialHash = "") {
     location: { hash: initialHash },
     history: {
       state: null,
+      pushState(_state: unknown, _title: string, url?: string | URL | null) {
+        if (typeof url === "string") fakeWindow.location.hash = url;
+      },
       replaceState(_state: unknown, _title: string, url?: string | URL | null) {
         if (typeof url === "string") fakeWindow.location.hash = url;
       },
@@ -959,6 +962,127 @@ for (const { destination, pool, scopes } of [
     expect(harness.html(intro)).not.toContain("Queue dispatch is paused");
   });
 }
+
+test("leaving New pool protects unsaved changes and pending requests", async () => {
+  const harness = createDashboardHarness("#/pools/new");
+  harness.setFetch((url) => {
+    if (url === "/v1/session") return Response.json(adminSession);
+    if (url === "/v1/fleet") return Response.json(healthyFleet);
+    if (url === "/v1/alerts") return Response.json({ alerts: [] });
+    return new Response(null, { status: 404 });
+  });
+  const dashboard = startDashboard({
+    createContainerRoot: harness.createContainerRoot,
+  });
+  cleanup.push(() => dashboard.stop());
+  const intro = "dashboard-page-intro";
+  await waitFor(() => !!harness.rendered.get(intro));
+  const page = harness.rendered.get(intro);
+  const host = harness.elements.get(intro);
+  if (!host) throw new Error("Missing creation page");
+  const dataset = { dirty: "true", busy: "false" };
+  host.querySelector = (selector) => (selector === "form" ? { dataset } : null);
+  const prompts: string[] = [];
+  let discard = false;
+  window.confirm = (question) => {
+    prompts.push(String(question));
+    return discard;
+  };
+  harness.navigate("#/pools");
+  expect(window.location.hash).toBe("#/pools/new");
+  expect(harness.rendered.get(intro)).toBe(page);
+  dataset.busy = "true";
+  harness.navigate("#/fleet");
+  expect(window.location.hash).toBe("#/pools/new");
+  expect(harness.rendered.get(intro)).toBe(page);
+  expect(prompts).toEqual([
+    "Discard the unsaved pool?",
+    "Creation may still finish. Leave without seeing the result?",
+  ]);
+  discard = true;
+  harness.navigate("#/pools");
+  expect(window.location.hash).toBe("#/pools");
+  expect(harness.rendered.get(intro)).not.toBe(page);
+  expect(prompts).toHaveLength(3);
+});
+
+test("New pool scopes pending responses and saved warnings to one sign-in, even for the same account", async () => {
+  const harness = createDashboardHarness("#/pools/new");
+  const intro = "dashboard-page-intro";
+  let csrfToken = "first";
+  let fleet: "empty" | "failed" | "ready" = "empty";
+  harness.setFetch((url) => {
+    if (url === "/v1/session")
+      return Response.json({ ...adminSession, csrfToken });
+    if (url === "/v1/fleet") {
+      if (fleet === "failed") return new Response(null, { status: 503 });
+      return Response.json(
+        fleet === "ready" ? healthyFleet : { ...healthyFleet, pools: [] },
+      );
+    }
+    if (url === "/v1/alerts") return Response.json({ alerts: [] });
+    return new Response(null, { status: 404 });
+  });
+  const dashboard = startDashboard({
+    createContainerRoot: harness.createContainerRoot,
+  });
+  cleanup.push(() => dashboard.stop());
+  const idle = () =>
+    !harness.elements.get("refresh")?.attributes.has("aria-busy");
+  const refresh = async () => {
+    for (const listener of harness.elements
+      .get("refresh")
+      ?.listeners.get("click") ?? [])
+      listener(new Event("click"));
+    await waitFor(idle);
+  };
+  const form = () => {
+    const page = findReactElement(
+      harness.rendered.get(intro),
+      (el) => typeof el.props.onCreated === "function",
+    );
+    if (!page) throw new Error("No creation form");
+    return {
+      key: page.key,
+      complete: page.props.onCreated as (
+        id: string,
+        warnings: { message: string }[],
+      ) => void,
+    };
+  };
+  const warning = "Queue dispatch is paused";
+  await waitFor(() => !!harness.rendered.get(intro) && idle());
+  const first = form();
+  await refresh();
+  expect(form().key).toBe(first.key);
+  csrfToken = "second";
+  await refresh();
+  const second = form();
+  expect(second.key).not.toBe(first.key);
+  first.complete("pool-a", [{ message: warning }]);
+  expect(window.location.hash).toBe("#/pools/new");
+  fleet = "failed";
+  second.complete("pool-a", [{ message: warning }]);
+  expect(window.location.hash).toBe("#/pools/pool-a/settings/scaling");
+  harness.navigate(window.location.hash);
+  await waitFor(idle);
+  expect(harness.html(intro)).toContain(
+    "Pool created. Use Refresh to load scaling settings.",
+  );
+  expect(harness.html(intro)).toContain(warning);
+  expect(harness.html(intro)).not.toContain("access");
+  fleet = "ready";
+  await refresh();
+  expect(harness.html(intro)).not.toContain("Pool created.");
+  expect(harness.html(intro)).toContain(warning);
+  expect(harness.html("pools-panel")).toContain("Runners start after you save");
+  csrfToken = "third";
+  await refresh();
+  expect(harness.html(intro)).not.toContain(warning);
+  expect(harness.html("pools-panel")).not.toContain(
+    "Runners start after you save",
+  );
+});
 
 test("New pool requires installation permission even by direct link", async () => {
   const harness = createDashboardHarness("#/pools/new");

@@ -87,7 +87,7 @@ that fits the job:
 
 - **Service containers.** For a database or cache such as Postgres or Redis,
   add a sidecar container to the pool under **Runner setup → Advanced** or
-  **Create pool → Advanced**. Jobs reach it on `localhost`. See
+  **Pools → New pool → Advanced**. Jobs reach it on `localhost`. See
   [multi-container sidecars](quickstart.md#multi-container-sidecars-postgres-on-localhost-and-storage-guidance).
 - **Run steps in your image.** Set the pool's remote builder `DOCKER_HOST` to a
   Docker daemon you run (see [remote BuildKit builder](remote-builder.md)). The

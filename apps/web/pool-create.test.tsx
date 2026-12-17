@@ -170,9 +170,7 @@ test("manual Buildkite token help covers the first runner when verification is u
   expect(html).toContain('name="agentToken"');
   expect(html).toContain('aria-describedby="create-pool-agentToken-help"');
   expect(html).toContain('id="create-pool-agentToken-help"');
-  expect(html).toContain(
-    'title="Restrict this token to the selected queue and,',
-  );
+  expect(html).toContain("Restrict this token to the selected queue and,");
   expect(html).toContain(
     "confirm the first runner connects before scaling up.",
   );
@@ -273,6 +271,44 @@ test("CreatePool groups regions and compares preset costs, selecting Slim or a c
   expect(fourCoreHtml).toContain("Above Bunny&#x27;s maximum CPU (4 cores)");
 });
 
+test("New pool asks for a registry before Advanced when discovery needs a choice", () => {
+  const html = renderToStaticMarkup(
+    <CreatePool
+      session={session}
+      onCreated={() => {}}
+      initialChoices={{
+        ...sampleChoices,
+        releaseRegistryId: null,
+        registries: [
+          { id: "42", name: "First" },
+          { id: "43", name: "Second" },
+        ],
+      }}
+    />,
+  );
+  const advanced = html.indexOf('data-slot="technical-details-trigger"');
+  for (const name of ["registryId", "repository", "tag"]) {
+    expect(html.split(`name="${name}"`)).toHaveLength(2);
+    expect(html.indexOf(`name="${name}"`)).toBeLessThan(advanced);
+  }
+});
+
+const renderEmptyRepositoryPicker = (error?: string) =>
+  renderToStaticMarkup(
+    <SearchablePicker
+      name="repository"
+      label="Image repository"
+      value=""
+      choices={[]}
+      placeholder="Choose image repository"
+      loadingPlaceholder="Loading repositories…"
+      emptyMessage="No repositories."
+      hint="No repositories found. Enter the image in Advanced."
+      error={error}
+      onSelect={() => {}}
+    />,
+  );
+
 test("SearchablePicker supports filtering without requiring typing to see options", () => {
   const choices = [
     "jatmn/magickites-runner",
@@ -305,20 +341,15 @@ test("SearchablePicker supports filtering without requiring typing to see option
   expect(pickerHtml).toContain('aria-autocomplete="list"');
   expect(pickerHtml).toContain('value="jatmn/magickites-runner"');
   expect(pickerHtml).toContain('aria-label="Show image repository options"');
-  const invalid = renderToStaticMarkup(
-    <SearchablePicker
-      name="repository"
-      label="Image repository"
-      value=""
-      choices={[]}
-      placeholder="Choose image repository"
-      loadingPlaceholder="Loading repositories…"
-      emptyMessage="No repositories."
-      error="Select a repository."
-      onSelect={() => {}}
-    />,
+  expect(pickerHtml).not.toContain("aria-describedby");
+  expect(renderEmptyRepositoryPicker()).toContain(
+    'aria-describedby="create-pool-repository-hint"',
   );
-  expect(invalid).toContain('aria-describedby="create-pool-repository-error"');
+  const invalid = renderEmptyRepositoryPicker("Select a repository.");
+  expect(invalid).toContain(
+    'aria-describedby="create-pool-repository-error create-pool-repository-hint"',
+  );
+  expect(invalid).toContain('id="create-pool-repository-hint"');
   expect(invalid).toContain('id="create-pool-repository-error"');
   expect(invalid).toContain("Select a repository.");
 });
@@ -953,6 +984,8 @@ test("CreatePool has no runner image variant and keeps extra services, volumes a
     />,
   );
 
+  expect(html).not.toContain('data-dirty="true"');
+  expect(html).not.toContain('data-busy="true"');
   expect(html).not.toContain('name="imageVariant"');
   expect(html).not.toContain("Image variant");
   expect(html).not.toContain("Compare runner image variants");
@@ -970,6 +1003,9 @@ test("CreatePool has no runner image variant and keeps extra services, volumes a
   for (const field of [
     "adminCeiling",
     "namePattern",
+    "registryId",
+    "repository",
+    "tag",
     "digest",
     "maxRunnersPerPod",
   ])

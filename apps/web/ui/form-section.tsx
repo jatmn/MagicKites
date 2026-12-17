@@ -1,6 +1,13 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "./tooltip.tsx";
 import { Card } from "./card.tsx";
 import { cn } from "./cn.ts";
+import { Icon } from "../icons.tsx";
 import { InfoTip } from "./info-tip.tsx";
 import { Label } from "./input.tsx";
 
@@ -59,15 +66,35 @@ export function FormSection({
 }
 
 export function FieldHelp({
+  label,
   id,
   text,
 }: {
+  label: string;
   id?: string | undefined;
   text: string;
 }) {
+  const [open, setOpen] = useState(false);
   return (
     <>
-      <InfoTip text={text} />
+      <TooltipProvider>
+        <Tooltip open={open} onOpenChange={setOpen}>
+          <TooltipTrigger
+            type="button"
+            className="analytics-help"
+            aria-label={`${label} help`}
+            title={open ? undefined : text}
+            onClick={(event) => {
+              // The Radix default closes on click. A tap must reveal the hint.
+              event.preventDefault();
+              setOpen(true);
+            }}
+          >
+            <Icon name="info" />
+          </TooltipTrigger>
+          <TooltipContent>{text}</TooltipContent>
+        </Tooltip>
+      </TooltipProvider>
       {id && (
         <span hidden id={id}>
           {text}
@@ -104,7 +131,11 @@ export function FormField({
       <div className="flex items-center gap-1.5">
         <Label htmlFor={htmlFor}>{label}</Label>
         {help && (
-          <FieldHelp id={htmlFor ? `${htmlFor}-help` : undefined} text={help} />
+          <FieldHelp
+            label={label}
+            id={htmlFor ? `${htmlFor}-help` : undefined}
+            text={help}
+          />
         )}
       </div>
       {children}

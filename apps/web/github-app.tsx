@@ -248,6 +248,7 @@ function RoutingFields({
           Strict FIFO
         </label>
         <FieldHelp
+          label="Strict FIFO"
           id={`${prefix}-fifo-help`}
           text="Best-effort pools hold jobs with a magickites-job-* label, while strict pools require a unique one on every job."
         />
@@ -264,6 +265,7 @@ function RoutingFields({
           Enable priority
         </label>
         <FieldHelp
+          label="Enable priority"
           id={`${prefix}-priority-help`}
           text="Enable magickites-priority-high, magickites-priority-low and manual reordering in Jobs, or leave off for first in, first out."
         />

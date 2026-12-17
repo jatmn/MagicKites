@@ -389,6 +389,7 @@ describe("apps/web/ui shared layer", () => {
         <FormField
           label="Maximum runners"
           htmlFor="max-runners"
+          help="Limit the number of runners."
           error="Must be at least 1"
         >
           <Input id="max-runners" type="number" aria-invalid="true" />
@@ -424,6 +425,12 @@ describe("apps/web/ui shared layer", () => {
 
     expect(html).toContain('data-slot="form-section"');
     expect(html).toContain("Must be at least 1");
+    expect(html).toMatch(
+      /<button[^>]*type="button"[^>]*aria-label="Maximum runners help"[^>]*><svg/,
+    );
+    expect(html).toContain(
+      'id="max-runners-help">Limit the number of runners.</span>',
+    );
     expect(html).toContain('data-slot="input"');
     expect(html).toContain('data-slot="textarea"');
     expect(html).toContain('data-slot="native-select"');

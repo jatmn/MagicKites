@@ -749,6 +749,7 @@ export function RunnerConfiguration({
                       I selected the new token for this queue.
                     </label>
                     <FieldHelp
+                      label="Queue token confirmation"
                       id="confirm-queue-token-help"
                       text="If the token check against your Buildkite organization, cluster and queue fails on save, confirm the first runner connects before scaling up."
                     />
@@ -789,6 +790,7 @@ export function RunnerConfiguration({
                   }}
                 />
                 <FieldHelp
+                  label="Runner number"
                   id="override-runner-help"
                   text={resourceFieldLabels.runnerNumberHint}
                 />
