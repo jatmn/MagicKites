@@ -139,7 +139,12 @@ export type DashboardRoute =
       historyQuery?: string;
       build?: BuildRef;
     }
-  | { section: "activity"; view?: "log"; event?: ActivityLink }
+  | {
+      section: "activity";
+      view?: "log";
+      event?: ActivityLink;
+      logQuery?: string;
+    }
   | {
       section: "history";
       tab?: AnalyticsTab;
@@ -154,7 +159,7 @@ export type DashboardRoute =
 type ActivityLink = Pick<AnalyticsEvent, "at" | "id">;
 
 export function analyticsEventHref(event: ActivityLink): string {
-  return `#/activity?${new URLSearchParams({ event: event.id, at: String(event.at) })}`;
+  return `#/activity/log?${new URLSearchParams({ event: event.id, at: String(event.at) })}`;
 }
 
 function isValidEntityId(value: string, maxLength = 128): boolean {
@@ -219,6 +224,12 @@ export function resolveDashboardRedirect(fragment: string): string | null {
   const rawQuery = queryStart >= 0 ? fragment.slice(queryStart) : "";
 
   if (baseFragment === "#/setup") return "#/pools/new";
+  if (
+    (baseFragment === "#/activity" || baseFragment === "#/alerts") &&
+    parseActivityEvent(new URLSearchParams(rawQuery))
+  ) {
+    return `#/activity/log${rawQuery}`;
+  }
   if (baseFragment === "#/alerts") return `#/activity${rawQuery}`;
   if (baseFragment === "#/history") return "#/analytics";
 
@@ -287,15 +298,23 @@ export function parseDashboardRoute(fragment: string): DashboardRoute {
     };
   }
 
-  if (baseFragment === "#/activity/log") {
+  if (
+    baseFragment === "#/activity/log" ||
+    baseFragment === "#/activity" ||
+    baseFragment === "#/alerts"
+  ) {
     const event = parseActivityEvent(queryParams);
-    return event
-      ? { section: "activity", view: "log", event }
-      : { section: "activity", view: "log" };
-  }
-  if (baseFragment === "#/activity" || baseFragment === "#/alerts") {
-    const event = parseActivityEvent(queryParams);
-    return event ? { section: "activity", event } : { section: "activity" };
+    if (!event && baseFragment !== "#/activity/log")
+      return { section: "activity" };
+    queryParams?.delete("event");
+    queryParams?.delete("at");
+    const logQuery = queryParams?.toString();
+    return {
+      section: "activity",
+      view: "log",
+      ...(event && { event }),
+      ...(logQuery && { logQuery }),
+    };
   }
 
   if (baseFragment === "#/settings") {
@@ -477,13 +496,13 @@ export function dashboardHref(route: DashboardRoute): string {
       : page;
   }
   if (route.section === "activity") {
-    if (route.view === "log") {
-      return route.event
-        ? `#/activity/log?${new URLSearchParams({ event: route.event.id, at: String(route.event.at) })}`
-        : "#/activity/log";
-    }
-    if (route.event) return analyticsEventHref(route.event);
-    return "#/activity";
+    if (!route.event && route.view !== "log") return "#/activity";
+    const log = route.event
+      ? analyticsEventHref(route.event)
+      : "#/activity/log";
+    return route.logQuery
+      ? log + (route.event ? "&" : "?") + route.logQuery
+      : log;
   }
   if (route.section === "usage") {
     if (route.budgetsPage) return "#/costs/budgets";

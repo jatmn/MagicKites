@@ -1063,10 +1063,6 @@ test("every icon button across all dashboard views has aria-label, title tooltip
       "CreatePool: Show image version name (tag) options",
       "RunnerTable: Export runners as CSV",
       "RunnerTable: Export runners as JSON",
-      "AlertsPanel: Acknowledge all open alerts",
-      "AlertsPanel: Dismiss all visible alerts",
-      "AlertsPanel: Acknowledge alert: Runner ci-01 restarted 3 times.",
-      "AlertsPanel: Dismiss alert: Runner ci-01 restarted 3 times.",
       "AnalyticsChart: Brush zoom",
       "AnalyticsChart: Reset chart zoom",
       "UsageDetails (prices): Edit budget for Fleet (every pool)",
@@ -1108,10 +1104,14 @@ test("no common dashboard action remains a plain text-only button without an ico
   expect(offenders).toEqual([]);
 });
 
-test("primary page CTAs keep BOTH an aria-hidden SVG icon AND visible label text (#179)", () => {
+test("page actions keep BOTH an aria-hidden SVG icon AND visible label text (#179)", () => {
   const views = new Map(renderAllDashboardViews());
 
   const expectedPrimaryCtas: Array<[string, string]> = [
+    ["AlertsPanel", "Acknowledge all"],
+    ["AlertsPanel", "Dismiss all"],
+    ["AlertsPanel", "Acknowledge"],
+    ["AlertsPanel", "Dismiss"],
     ["DashboardShell", "Sign in with GitHub"],
     ["FleetAttention", "New pool"],
     ["PoolDirectory", "New pool"],

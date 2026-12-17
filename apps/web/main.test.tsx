@@ -1696,6 +1696,72 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
   expect(reloaded.html("usage")).toContain("Export JSON");
 });
 
+test("Alerts stays live while Activity log alone shows events and exports", async () => {
+  const harness = createDashboardHarness("#/alerts");
+  let reads = 0;
+  let openCount = 1;
+  harness.setFetch((url) => {
+    if (url === "/v1/session") return Response.json(adminSession);
+    if (url === "/v1/fleet") return Response.json(healthyFleet);
+    if (url === "/v1/alerts") return Response.json({ alerts: [], openCount });
+    if (url === "/v1/activity") {
+      reads++;
+      return Response.json({
+        activity: [
+          {
+            kind: "settings",
+            actor: "github:123",
+            action: "power-on",
+            poolId: "new",
+            at: 0,
+          },
+          {
+            kind: "settings",
+            actor: "github:456",
+            action: "schedule",
+            poolId: null,
+            at: null,
+          },
+        ],
+      });
+    }
+    return new Response(null, { status: 404 });
+  });
+  const dashboard = startDashboard({
+    createContainerRoot: harness.createContainerRoot,
+  });
+  cleanup.push(() => dashboard.stop());
+  await waitFor(() => harness.html("alerts").includes("No open alerts"));
+  expect(reads).toBe(0);
+  expect(harness.html("dashboard-page-intro")).toContain(
+    'href="#/activity/log"',
+  );
+  harness.navigate("#/activity/log");
+  await waitFor(() =>
+    harness.html("activity").includes("Export activity as CSV"),
+  );
+  const log = harness.html("activity");
+  expect(harness.elements.get("alerts")?.hidden).toBe(true);
+  expect(harness.html("alerts")).toBe("");
+  expect(log).toContain("Export activity as JSON");
+  expect(log).toContain('href="#/pools/%6Eew"');
+  expect(log).toContain("View details");
+  expect(log).toContain("omitted some event times");
+  expect(log.match(/<time /g)).toHaveLength(1);
+  for (const title of ["Time", "Event", "Pool", "Details"])
+    expect(log).toContain(`>${title}</th>`);
+  openCount = 2;
+  for (const listener of harness.elements
+    .get("refresh")
+    ?.listeners.get("click") ?? [])
+    listener(new Event("click"));
+  await waitFor(() => harness.html("fleet-update").includes("2 open alerts"));
+  expect(harness.elements.get("alerts")?.hidden).toBe(true);
+  harness.navigate("#/activity");
+  expect(harness.html("activity")).toBe("");
+  expect(harness.elements.get("alerts")?.hidden).toBe(false);
+});
+
 test("header and nav alert badges count only open unacknowledged non-info alerts and update after acknowledge and dismiss", async () => {
   const harness = createDashboardHarness("#/activity");
   const sentMutations: Array<{
@@ -1845,7 +1911,7 @@ test("header and nav alert badges count only open unacknowledged non-info alerts
   expect(header).toContain('aria-label="1 open alert (1 critical)"');
   expect(header).toContain(">1 open alert</span>");
   expect(header).not.toContain("Runners working");
-  expect(harness.html("alerts")).toContain("Alerts (1 open)");
+  expect(harness.html("alerts")).toContain("Open 1 · 1 info");
   expect(harness.html("alerts")).toContain("×2");
 
   // Acknowledge the open alert via the panel's onUpdated callback (after sendAlertMutation) -> the count and fleet health change immediately.
@@ -1875,12 +1941,8 @@ test("header and nav alert badges count only open unacknowledged non-info alerts
   );
   expect(harness.html("fleet-update")).toContain("Healthy");
   expect(harness.html("fleet-update")).not.toContain("1 critical");
-  expect(harness.html("alerts")).toContain(
-    'Open <span class="pill-count">0</span>',
-  );
-  expect(harness.html("alerts")).toContain(
-    'Acknowledged <span class="pill-count">2</span>',
-  );
+  expect(harness.html("alerts")).toContain("Open 0 · 1 info");
+  expect(harness.html("alerts")).toContain("Acknowledged 2");
   expect(sentMutations[0]).toEqual({
     url: "/v1/alerts/acknowledge",
     method: "POST",
@@ -1923,8 +1985,8 @@ test("fleet heartbeats cannot clear a failed alert stream until its snapshot ret
   stream.dispatchEvent(new Event("heartbeat"));
   expect(header()).toContain("Attention");
   expect(header()).toContain("0 open alerts at last check");
-  expect(harness.html("dashboard-page-intro")).toContain(
-    "Couldn’t refresh alerts",
+  expect(harness.html("dashboard-page-intro")).toMatch(
+    /href="#\/activity"[^>]*>Couldn’t refresh alerts\. Check Alerts\.<\/a>/,
   );
   stream.dispatchEvent(new MessageEvent("alerts", { data: snapshot }));
   expect(header()).toContain("Healthy");

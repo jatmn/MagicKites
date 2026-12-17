@@ -65,7 +65,7 @@ import {
   send,
   type PoolScopes,
 } from "./settings.ts";
-import { createActivity, createAlerts } from "./activity.tsx";
+import { ActivityHeader, createActivity, createAlerts } from "./activity.tsx";
 import type { ActivityView, AlertsPayload } from "./activity-model.ts";
 import type {
   JobsResponse,
@@ -835,9 +835,7 @@ export function startDashboard(options?: StartDashboardOptions) {
     });
     source.addEventListener("activity-unavailable", () => {
       if (fleetStream === source)
-        activity.unavailable(
-          "Live Activity updates are unavailable right now.",
-        );
+        activity.unavailable("Live activity updates stopped.");
     });
     source.addEventListener("alerts", (event: MessageEvent<string>) => {
       if (fleetStream !== source) return;
@@ -872,7 +870,7 @@ export function startDashboard(options?: StartDashboardOptions) {
     });
     source.addEventListener("alerts-unavailable", () => {
       if (fleetStream === source)
-        alerts.unavailable("Live Alert updates are unavailable right now.");
+        alerts.unavailable("Live alert updates stopped.");
     });
     source.addEventListener("end", fallback);
     source.addEventListener("error", fallback);
@@ -1285,14 +1283,18 @@ export function startDashboard(options?: StartDashboardOptions) {
     const poolId = route.section === "pools" ? route.poolId : undefined;
     const canCreate =
       session?.capabilities.installation.includes("create-pool") ?? false;
-    const title =
-      pool?.name ??
-      (section === "pools" && poolId
-        ? "Pool"
-        : dashboardSections.find(({ id }) => id === section)?.label) ??
-      "Fleet";
+    const activityRoute = route.section === "activity" ? route : undefined;
+    const showLog = section === "activity" && activityRoute?.view === "log";
+    const title = showLog
+      ? "Activity log"
+      : (pool?.name ??
+        (section === "pools" && poolId
+          ? "Pool"
+          : dashboardSections.find(({ id }) => id === section)?.label) ??
+        "Fleet");
     heading.className =
       section === "jobs" ||
+      section === "activity" ||
       (section === "setup" && canCreate) ||
       (data &&
         (section === "fleet" ||
@@ -1334,15 +1336,16 @@ export function startDashboard(options?: StartDashboardOptions) {
       usageView?.setActive(false);
     }
     // Keep alerts live across all sections so the nav and header badges stay current.
-    if (section && data) {
+    if (section && (data || section === "activity")) {
       alerts.activate();
-      alerts.setVisible(section === "activity");
+      alerts.setVisible(section === "activity" && !showLog);
     } else {
       alerts.hide();
     }
-    activity.setEvent(route.section === "activity" ? route.event : undefined);
-    if (section === "activity" && activityElement.hidden) activity.show();
-    else if (section !== "activity") activity.hide();
+    if (showLog) {
+      activity.setEvent(activityRoute.event, activityRoute.logQuery);
+      if (activityElement.hidden) activity.show();
+    } else activity.hide();
     if (section === "releases" && session) {
       if (releasesView) releasesView.show(session);
       else ensureReleases();
@@ -1376,7 +1379,7 @@ export function startDashboard(options?: StartDashboardOptions) {
     navigation.hidden = !section;
     const runnerId = route.section === "runners" ? route.runnerId : undefined;
     const navKey = section
-      ? `${section}\0${poolId ?? ""}\0${runnerId ?? ""}\0${canSeeUsage ? 1 : 0}\0${manageUsers}`
+      ? `${section}\0${poolId ?? ""}\0${runnerId ?? ""}\0${showLog}\0${canSeeUsage ? 1 : 0}\0${manageUsers}`
       : "";
     if (navKey !== lastNavKey) {
       lastNavKey = navKey;
@@ -1432,7 +1435,8 @@ export function startDashboard(options?: StartDashboardOptions) {
       : false;
     const powerControls = data ? poolPowerControls(session, data) : undefined;
     let lead: ReactNode = null;
-    if ((section === "usage" || section === "savings") && !canSeeUsage)
+    if (section === "activity") lead = <ActivityHeader log={showLog} />;
+    else if ((section === "usage" || section === "savings") && !canSeeUsage)
       lead = <p>This account doesn’t have access to costs.</p>;
     else if (section === "savings" && data && session) {
       lead = (
@@ -1885,7 +1889,7 @@ export function startDashboard(options?: StartDashboardOptions) {
       renderPage();
     } else if (section !== null) {
       alerts.activate();
-      alerts.setVisible(section === "activity");
+      alerts.setVisible(route.section === "activity" && route.view !== "log");
     }
   }
 
@@ -2302,7 +2306,18 @@ export function startDashboard(options?: StartDashboardOptions) {
       route.section === "pools" &&
       route.subpage === "settings" &&
       route.poolId === previousSettingsPool;
-    renderPage(!(intraUsageTab || intraHistoryTab || intraSettingsTab));
+    const activityTabFocused =
+      previousSection === "activity" &&
+      route.section === "activity" &&
+      document.activeElement?.id.startsWith("activity-tab-");
+    renderPage(
+      !(
+        intraUsageTab ||
+        intraHistoryTab ||
+        intraSettingsTab ||
+        activityTabFocused
+      ),
+    );
     if (fleetPeriod !== previousPeriod && currentSession) {
       closeFleetStream();
       lastFleetJson = null;

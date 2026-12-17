@@ -1,6 +1,8 @@
 # Fleet dashboard
 
-The dashboard opens on **Fleet**, which summarizes active runners, completed jobs, CPU, memory and items needing attention. Select **Active runners** or **Runners** to search, filter and export the runner list. Use the section links for **Pools**, **Jobs**, **Activity**, **Analytics**, **Costs**, **Savings**, **Releases**, and **Settings**. Each section can be bookmarked, and each pool has a detail link in **Pools**.
+The dashboard opens on **Fleet**, which summarizes active runners, completed jobs, CPU, memory and items needing attention. Select **Active runners** or **Runners** to search, filter and export the runner list. Use the section links for **Pools**, **Jobs**, **Alerts**, **Analytics**, **Costs**, **Savings**, **Releases**, and **Settings**. Each section can be bookmarked, and each pool has a detail link in **Pools**.
+
+**Alerts** shows open, acknowledged and resolved alerts. Informational alerts appear under **Open** with a separate count. Users with alert permissions can acknowledge warnings and critical alerts or dismiss visible alerts in their scope. **Activity log** lists recent events. Choose **View details** for an event, or filter by category, pool and search text before exporting CSV or JSON.
 
 **Costs → History** compares UTC months with recorded usage over the last 400 days. The earliest month may have only partial data. Expand a month for its pools, select a month or pool to open its overview, or export all rows as CSV. The chart marks the first daily maximum across the selected range. Runner hours and peaks use observed pod lifetimes from first sighting through the last observed minute. This matches Analytics running runners at minute resolution. Wider Analytics buckets average the count and can smooth out short peaks. Delayed collection marks the month partial without extending a pod’s observed lifetime. Jobs count when they finish. Partial rows warn of missing usage measurements. Idle and busy estimates also need sampled activity.
 
@@ -29,7 +31,7 @@ The collector samples recently verified agents, so some jobs may be missing. A d
 
 Open a pool to see **Overview**. Select **Runners** for that pool’s runners, or **Jobs** for its live queue and recent jobs. Starting jobs count as waiting. Select **Jobs in period** to open **Analytics → Jobs** for the same pool and period. The CPU and memory cards link to **Analytics → Resources**.
 
-The activity bars average complete runner observations. A runner shutting down while finishing a job counts once in the shutdown segment. The line reconstructs the highest number of jobs waiting at once in each interval from recorded queue and start times. It excludes unfinished jobs and can understate earlier peaks while work is in progress. Gaps indicate missing evidence. Scaling markers link to **Activity**.
+The activity bars average complete runner observations. A runner shutting down while finishing a job counts once in the shutdown segment. The line reconstructs the highest number of jobs waiting at once in each interval from recorded queue and start times. It excludes unfinished jobs and can understate earlier peaks while work is in progress. Gaps indicate missing evidence. Scaling markers open the selected event in **Activity log**.
 
 Open **Pools → New pool** (`#/pools/new`) as an installation Admin, even when no pools exist. Older `#/setup` links redirect here. Enter the pool name and region, choose a runner size, then choose how to route jobs. Each size card estimates the hourly CPU and memory cost for one runner at Bunny’s standard rates. Expand **Advanced** for manual image settings, **Maximum runners**, extra services, volumes or a remote builder.
 
@@ -39,7 +41,7 @@ Choose **Create pool** and review any token warnings. If you can view the new po
 
 Use **Schedule** for working hours, **Capacity** for runner limits and **Runner setup** for runner configuration.
 
-Select a runner name to open its detail page. Expand **Technical details** for identifiers and diagnostics, or **Logs** to read logs with permission. The page offers authorized users **Pause runner**, **Resume runner**, **Replace runner**, and **Shut down runner** for the selected runner. The panel shows Bunny-write and safety-check gates and tracks the action after submission. The Activity panel also shows runner actions after you leave the page.
+Select a runner name to open its detail page. Expand **Technical details** for identifiers and diagnostics, or **Logs** to read logs with permission. The page offers authorized users **Pause runner**, **Resume runner**, **Replace runner**, and **Shut down runner** for the selected runner. The panel shows Bunny-write and safety-check gates and tracks the action after submission. **Activity log** also shows runner actions after you leave the page.
 
 The fleet maintenance dialog restores focus when dismissed. Escape and backdrop dismissal depend on the dialog’s busy state and unsaved edits. When creating a pool or changing an agent token produces token check warnings, the dashboard displays categorized status badges and concrete next steps before scaling up.
 

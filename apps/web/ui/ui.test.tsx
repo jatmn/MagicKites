@@ -440,6 +440,31 @@ describe("apps/web/ui shared layer", () => {
     expect(html).toContain('data-slot="select-trigger"');
   });
 
+  test("quiet alerts and labelled outline actions use distinct tones", () => {
+    const html = renderToStaticMarkup(
+      <>
+        <Alert
+          tone="neutral"
+          badge="Info"
+          actions={<Button variant="accent-outline">Acknowledge</Button>}
+        >
+          Notice
+        </Alert>
+        <Alert
+          tone="muted"
+          badge="Resolved"
+          actions={<Button variant="destructive-outline">Dismiss</Button>}
+        >
+          Past event
+        </Alert>
+      </>,
+    );
+    expect(html).toContain('data-tone="neutral"');
+    expect(html).toContain('data-tone="muted"');
+    expect(html).toContain("border-[var(--accent-border)]");
+    expect(html).toContain("border-[var(--danger)]");
+  });
+
   test("Radix overlays, tabs, alerts, breadcrumb, skeleton, and card subcomponents render cleanly", () => {
     const html = renderToStaticMarkup(
       <TooltipProvider>

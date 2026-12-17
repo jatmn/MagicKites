@@ -3,7 +3,13 @@ import type { ComponentProps } from "react";
 import { cn } from "./cn.ts";
 
 export type ButtonVariant =
-  "default" | "outline" | "destructive" | "ghost" | "filter";
+  | "default"
+  | "outline"
+  | "destructive"
+  | "ghost"
+  | "filter"
+  | "accent-outline"
+  | "destructive-outline";
 export type ButtonSize = "default" | "sm" | "lg" | "icon";
 
 const baseClasses =
@@ -12,6 +18,10 @@ const baseClasses =
 const variantClasses: Record<ButtonVariant, string> = {
   default: "button primary",
   outline: "button secondary",
+  "accent-outline":
+    "cursor-pointer border border-[var(--accent-border)] bg-[var(--paper)] text-[var(--accent)] hover:bg-[var(--accent-soft)]",
+  "destructive-outline":
+    "cursor-pointer border border-[var(--danger)] bg-[var(--paper)] text-[var(--error)] hover:bg-[var(--error-soft)]",
   destructive: "button danger",
   ghost: "worker-button",
   filter:

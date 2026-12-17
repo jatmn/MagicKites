@@ -298,6 +298,12 @@ export const packingPlanLabels = {
 } as const;
 
 export const activityLabels = {
+  fleet: "Fleet",
+  seen: "Seen",
+  acknowledged: "Acknowledged",
+  firstSeen: "First seen",
+  lastSeen: "Last seen",
+  resolved: "Resolved",
   categories: {
     operation: "Runner action",
     "control-loop": "Automatic scaling",

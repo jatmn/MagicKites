@@ -1353,75 +1353,6 @@ td.numeric {
   padding-left: 1.2rem;
   color: var(--muted);
 }
-.alerts-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem 0.75rem;
-  margin-block: 0.4rem 0.6rem;
-}
-.alerts {
-  list-style: none;
-  margin: 0.4rem 0 0;
-  padding: 0;
-  display: grid;
-  gap: 0.45rem;
-  font-size: 0.88rem;
-}
-.alert {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 0.5rem 0.75rem;
-  padding-block: 0.6rem;
-}
-.alert + .alert {
-  border-top: 1px solid var(--border);
-}
-.alert-row-main {
-  display: grid;
-  gap: 0.3rem;
-  flex: 1 1 20rem;
-  min-width: 0;
-}
-.alert-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.35rem 0.45rem;
-}
-.alert-message {
-  margin: 0;
-  color: var(--ink);
-}
-.alert-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.3rem 0.65rem;
-  font-size: 0.8rem;
-}
-.alert-link:hover {
-  text-decoration: underline;
-}
-.alert-count-pill {
-  font-variant-numeric: tabular-nums;
-  font-weight: 600;
-}
-.alert-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.35rem;
-  margin-inline-start: auto;
-}
-.activity-table time {
-  color: var(--muted);
-  margin-right: 0.3rem;
-}
-
 .analytics-dashboard {
   display: grid;
   gap: var(--space-4);
@@ -1817,7 +1748,6 @@ td.numeric {
   gap: var(--space-2);
   font-size: var(--text-sm);
 }
-.alert-link,
 .analytics-attention-link {
   font-weight: 600;
   text-decoration: none;
@@ -2209,7 +2139,7 @@ td.numeric {
   gap: 0.4rem;
   padding: 0 1rem 0.75rem;
 }
-:is(.alerts-toolbar, .activity-toolbar, .panel-filters) .quick-filters {
+.panel-filters .quick-filters {
   padding: 0;
 }
 .filter-pill {
@@ -2235,13 +2165,6 @@ td.numeric {
   color: var(--accent);
   box-shadow: inset 0 -2px currentColor;
 }
-.filter-pill-attention:not([aria-pressed="true"]) {
-  color: var(--warn);
-}
-.pill-count {
-  font-size: 0.74rem;
-  font-variant-numeric: tabular-nums;
-}
 .job-cell {
   display: inline-flex;
   flex-wrap: wrap;
@@ -2253,49 +2176,6 @@ td.numeric {
   color: var(--muted);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-}
-
-/* Activity Explorer Enhancements */
-.activity-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.55rem 1rem;
-  margin-bottom: 0.7rem;
-}
-.activity-filters {
-  padding: 0 0 0.5rem;
-}
-.activity-count {
-  font-size: 0.8rem;
-  margin-bottom: 0.5rem;
-}
-.activity-badges {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.3rem;
-}
-.meta-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 0.15rem 0.48rem;
-  border-radius: 0.35rem;
-  background: var(--surface);
-  color: var(--ink);
-  font-size: 0.74rem;
-  font-weight: 600;
-  text-decoration: none;
-  white-space: nowrap;
-}
-a.meta-pill:hover {
-  text-decoration: underline;
-  color: var(--accent);
-}
-.meta-duration {
-  font-variant-numeric: tabular-nums;
-  color: var(--muted);
 }
 
 /* Keyboard Shortcuts Cheat-Sheet Dialog */
@@ -2533,13 +2413,6 @@ a.meta-pill:hover {
   color: var(--accent);
   border-color: var(--accent-border);
   background: var(--accent-soft);
-}
-
-.alerts-bulk-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem;
-  align-items: center;
 }
 
 .rate-card-actions {

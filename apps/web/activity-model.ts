@@ -205,7 +205,7 @@ export function safeAlertLink(
             : href === "#/settings"
               ? "Open settings →"
               : href === "#/activity"
-                ? "View activity →"
+                ? "View alerts →"
                 : "Open details →";
   return { href, label };
 }
@@ -275,10 +275,19 @@ export function matchesActivityFilter(
   );
 }
 
+export function hasActivityTime(
+  value: number | null | undefined,
+): value is number {
+  return (
+    typeof value === "number" && Number.isFinite(new Date(value).getTime())
+  );
+}
+
 export function operationDurationMs(entry: ActivityView): number | null {
   if (
     entry.kind !== "operation" ||
-    typeof entry.operation?.startedAt !== "number"
+    !hasActivityTime(entry.at) ||
+    !hasActivityTime(entry.operation?.startedAt)
   )
     return null;
   const delta = entry.at - entry.operation.startedAt;
@@ -384,7 +393,7 @@ export function describeOperationAction(action: string): string {
 
 export function activityCategory(entry: ActivityView): {
   label: string;
-  tone?: string;
+  tone?: "attention" | "active" | "good" | "critical";
 } {
   switch (entry.kind) {
     case "operation": {
@@ -458,7 +467,7 @@ export function activityToCsv(entries: readonly ActivityView[]): string {
     const duration = operationDurationMs(entry);
     lines.push(
       [
-        new Date(entry.at).toISOString(),
+        hasActivityTime(entry.at) ? new Date(entry.at).toISOString() : "",
         activityCategory(entry).label,
         entry.poolId ?? "fleet",
         who(entry.actor),
@@ -477,7 +486,9 @@ export function activityToJson(entries: readonly ActivityView[]): string {
   return JSON.stringify(
     entries.map((entry) => ({
       at: entry.at,
-      timestamp: new Date(entry.at).toISOString(),
+      timestamp: hasActivityTime(entry.at)
+        ? new Date(entry.at).toISOString()
+        : null,
       kind: entry.kind,
       poolId: entry.poolId,
       actor: entry.actor,
