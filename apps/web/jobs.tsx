@@ -24,8 +24,8 @@ import {
   type BuildRef,
   type DashboardRoute,
 } from "./dashboard-navigation.ts";
-import { count, formatDuration } from "./fleet-model.ts";
-import { LocalTime, useSecondClock } from "./fleet-view.tsx";
+import { bytes, count, formatDuration } from "./fleet-model.ts";
+import { formatUsage, LocalTime, useSecondClock } from "./fleet-view.tsx";
 import {
   canManagePoolJobs,
   filterJobsByPool,
@@ -75,6 +75,7 @@ import {
   StatCardGrid,
   StatusBadge,
   TabBar,
+  TechnicalDetails,
   UnavailableState,
 } from "./ui/index.ts";
 
@@ -413,13 +414,8 @@ export function reorderAvailability(
   };
 }
 
-function liveStatus(job: LiveJob) {
-  if ("reason" in job)
-    return <StatusBadge tone="attention">Awaiting approval</StatusBadge>;
-  if ("startedAt" in job)
-    return <StatusBadge tone="active">Running</StatusBadge>;
-  const title = [
-    job.waitingReason,
+function waitingPolicy(job: WaitingJobView) {
+  return [
     job.policyState === "approved"
       ? "Approved"
       : job.policyState === "allowed"
@@ -429,16 +425,80 @@ function liveStatus(job: LiveJob) {
       ? "FIFO"
       : job.prioritySource
         ? `Priority ${job.priority} (${job.prioritySource})`
-        : job.priority
-          ? `Priority ${job.priority}`
-          : null,
+        : `Priority ${job.priority}`,
   ]
     .filter(Boolean)
     .join(" · ");
+}
+
+function liveStatus(job: LiveJob) {
+  if ("reason" in job)
+    return <StatusBadge tone="attention">Awaiting approval</StatusBadge>;
+  if ("startedAt" in job)
+    return <StatusBadge tone="active">Running</StatusBadge>;
   return (
-    <StatusBadge title={title} tone={waitingReasonTone(job.waitingReason)}>
+    <StatusBadge
+      title={waitingPolicy(job)}
+      tone={waitingReasonTone(job.waitingReason)}
+    >
       {job.waitingReason === "Starting a runner" ? "Starting" : "Waiting"}
     </StatusBadge>
+  );
+}
+function LiveDetails({ job }: { job: LiveJob }) {
+  if ("reason" in job)
+    return (
+      <TechnicalDetails
+        className="data-[state=open]:min-w-64 sm:data-[state=open]:min-w-[26rem]"
+        label="Trigger"
+        items={[
+          { label: "Actor", value: job.actor ?? "—" },
+          { label: "Event", value: job.event ?? "—" },
+        ]}
+      />
+    );
+  if ("startedAt" in job) {
+    const usage = job.runnerUsage;
+    return (
+      <TechnicalDetails
+        className="data-[state=open]:min-w-64 sm:data-[state=open]:min-w-[26rem]"
+        label={job.runnerName ?? job.agentName ?? "Runner details"}
+        items={[
+          { label: "Pipeline or workflow", value: job.pipelineName },
+          { label: "Repository", value: job.repository ?? "—" },
+          {
+            label: "Memory",
+            value: usage
+              ? formatUsage(usage.memoryBytes, usage.memoryLimitBytes, bytes)
+              : "—",
+          },
+          {
+            label: "Disk",
+            value: usage
+              ? formatUsage(usage.diskBytes, usage.diskLimitBytes, bytes)
+              : "—",
+          },
+        ]}
+      />
+    );
+  }
+  return (
+    <TechnicalDetails
+      className="data-[state=open]:min-w-64 sm:data-[state=open]:min-w-[26rem]"
+      label={
+        job.providerOnly
+          ? job.waitingReason
+          : `#${count(job.position)} · ${job.waitingReason}`
+      }
+      items={[
+        {
+          label: job.source === "github" ? "Labels" : "Tags",
+          value: job.agentQueryRules.join(", ") || "—",
+        },
+        { label: "Policy and priority", value: waitingPolicy(job) },
+        { label: "Repository", value: job.repository ?? "—" },
+      ]}
+    />
   );
 }
 
@@ -509,12 +569,20 @@ function failedColumns(
   canManage: (job: Job) => boolean,
   executeRetry: (job: RecentFailedJobView, high: boolean) => void,
   executeRetryBuild: (group: FailedBuildGroup, high: boolean) => void,
-): DataTableColumn<{ job: RecentFailedJobView; group: FailedBuildGroup }>[] {
+): DataTableColumn<{
+  job: RecentFailedJobView;
+  group: FailedBuildGroup | null;
+}>[] {
   return [
     {
       id: "job",
       header: "Job",
       cell: ({ job }) => <JobLink job={job} />,
+    },
+    {
+      id: "build",
+      header: "Build",
+      cell: ({ job }) => `${job.pipelineName} #${job.buildNumber}`,
     },
     {
       id: "status",
@@ -562,18 +630,22 @@ function failedColumns(
           >
             Retry with high priority
           </DropdownMenuItem>
-          <DropdownMenuItem
-            disabled={controlsDisabled || !group.jobs.some(canManage)}
-            onSelect={() => void executeRetryBuild(group, false)}
-          >
-            {retryBuildLabel(group, false)}
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            disabled={controlsDisabled || !group.jobs.some(canManage)}
-            onSelect={() => void executeRetryBuild(group, true)}
-          >
-            {retryBuildLabel(group, true)}
-          </DropdownMenuItem>
+          {group && (
+            <>
+              <DropdownMenuItem
+                disabled={controlsDisabled || !group.jobs.some(canManage)}
+                onSelect={() => void executeRetryBuild(group, false)}
+              >
+                {retryBuildLabel(group, false)}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={controlsDisabled || !group.jobs.some(canManage)}
+                onSelect={() => void executeRetryBuild(group, true)}
+              >
+                {retryBuildLabel(group, true)}
+              </DropdownMenuItem>
+            </>
+          )}
         </JobActions>
       ),
     },
@@ -610,11 +682,9 @@ function liveColumns(
         ),
     },
     {
-      id: "position",
-      header: "Position",
-      align: "right",
-      cell: (job) =>
-        "position" in job && !job.providerOnly ? count(job.position) : "—",
+      id: "details",
+      header: "Queue or runner",
+      cell: (job) => <LiveDetails job={job} />,
     },
     {
       id: "at",
@@ -654,8 +724,7 @@ function incompleteQueue(data: JobsResponse, pools: JobsResponse["pools"]) {
   return (
     pools.some((pool) => pool.sharedQueueIncomplete) ||
     (data.queueReadable === false &&
-      (pools.length === 0 ||
-        pools.some((pool) => pool.awaitingApproval === undefined)))
+      pools.some((pool) => pool.awaitingApproval === undefined))
   );
 }
 
@@ -1054,7 +1123,7 @@ export function JobsPanel({
   const failed = failedGroups.flatMap((group) =>
     group.jobs
       .filter((job) => matchesJob(job, query))
-      .map((job) => ({ job, group })),
+      .map((job, index) => ({ job, group: index === 0 ? group : null })),
   );
   const controlsDisabled = busyKey !== null;
   function canManage(job: Job) {

@@ -1007,6 +1007,7 @@ test("rendered dashboard components and CSV exports contain zero banned jargon (
                 waitSeconds: 45,
                 webUrl: null,
                 priority: 0,
+                agentQueryRules: [],
               },
             ],
             recentFailed: [],

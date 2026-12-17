@@ -253,6 +253,8 @@ test("live jobs combine running, starting and waiting in a single table with sel
   ]) {
     expect(html).toContain(text);
   }
+  expect(html).toContain("Queue or runner");
+  expect(html).toContain('data-slot="technical-details-trigger"');
   expect(html).not.toContain("Pool queues");
   expect(html).not.toContain("Integration");
   expect(html).not.toContain("icon-button");
@@ -285,6 +287,7 @@ test("failed jobs keep visible build scope and count in both priority choices", 
     "Actions for Integration",
   ])
     expect(html).toContain(text);
+  expect(html.match(/>App CI #41<\/td>/g)).toHaveLength(2);
   expect(html).not.toContain("Unit tests");
   const group = {
     key: "app#41",
@@ -1331,6 +1334,9 @@ test("Jobs routes keep pool filters and isolate failures, approvals and history"
     jobs.setVisible(true);
     expect(html).toContain("jobs-tab-approvals");
     expect(html).not.toContain("Check the manager token");
+    queries.setQueryData(queryKey, { ...data, pools: [] });
+    expect(html).not.toContain("Check the manager token");
+    queries.setQueryData(queryKey, data);
     const failed = parseDashboardRoute("#/jobs/failed?pool=pool-a");
     if (failed.section !== "jobs") throw new Error("Expected Jobs route");
     jobs.setRoute(failed);

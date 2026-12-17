@@ -6,7 +6,7 @@ export interface TimelinePhase {
     | "accent-border"
     | "info"
     | "quiet-border"
-    | "error";
+    | "metric-ram";
   start: number | null;
   duration: number | null;
 }

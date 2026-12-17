@@ -20,6 +20,7 @@ import {
   PageHeader,
   PageShell,
   StatusBadge,
+  TechnicalDetails,
 } from "./ui/index.ts";
 
 type Access = JobsResponse["access"];
@@ -118,8 +119,7 @@ export async function historyCsv(
   return null;
 }
 
-export const timeColumn =
-  "w-52 min-w-52 max-w-52 whitespace-nowrap tabular-nums";
+export const timeColumn = "w-52 min-w-52 whitespace-nowrap tabular-nums";
 
 function historyColumns(
   names: Map<string, string>,
@@ -180,8 +180,47 @@ function historyColumns(
     },
     {
       id: "pool",
-      header: "Pool",
-      cell: (job) => names.get(job.poolId) ?? job.poolId,
+      header: "Pool & details",
+      cell: (job) => (
+        <TechnicalDetails
+          className="data-[state=open]:min-w-64 sm:data-[state=open]:min-w-[26rem]"
+          label={names.get(job.poolId) ?? job.poolId}
+          items={[
+            {
+              label: "Pipeline or workflow",
+              value: job.pipelineName ?? job.pipelineSlug ?? "—",
+            },
+            {
+              label: "Build",
+              value:
+                job.buildNumber === null
+                  ? (job.buildId ?? "—")
+                  : "#" + job.buildNumber,
+            },
+            { label: "Repository", value: job.repository ?? "—" },
+            { label: "Branch", value: job.branch ?? "—" },
+            { label: "Runner", value: job.runnerId },
+            { label: "Size", value: job.sizeLabel ?? "—" },
+            {
+              label: "Queued",
+              value: (
+                <span className="whitespace-nowrap">
+                  <LocalTime value={job.queuedAt} />
+                </span>
+              ),
+            },
+            {
+              label: "Started",
+              value: (
+                <span className="whitespace-nowrap">
+                  <LocalTime value={job.startedAt} />
+                </span>
+              ),
+            },
+            { label: "Exit status", value: job.exitStatus ?? "—" },
+          ]}
+        />
+      ),
     },
     {
       id: "finished",

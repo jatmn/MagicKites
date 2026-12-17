@@ -101,6 +101,7 @@ test("history shows known job and build links, refuses foreign origins and disti
     expect(tag).toContain("whitespace-nowrap");
     expect(tag).toContain("w-52");
   }
+  expect(html.match(/data-slot="technical-details-trigger"/g)).toHaveLength(3);
   expect(html).toContain('title="Exit status 0"');
   expect(html).toContain("text-right tabular-nums");
   expect(html).toContain("overflow-x-auto");

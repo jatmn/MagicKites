@@ -118,6 +118,7 @@ function Waterfall({
   const connected = job.telemetry?.connectedAt;
   const startup = typeof job.startup === "number" ? job.startup : null;
   const phases = phaseLabels(job);
+  const timedRun = job.running !== null || job.outcome === "running";
   return (
     <PhaseTimeline
       origin={origin}
@@ -138,11 +139,8 @@ function Waterfall({
           duration: startup,
         },
         {
-          label: "Running",
-          tone:
-            job.running !== null || job.outcome === "running"
-              ? "accent-border"
-              : "quiet-border",
+          label: timedRun ? "Running" : "Run without phase detail",
+          tone: timedRun ? "accent-border" : "quiet-border",
           start: job.startedAt,
           duration: job.run,
         },
@@ -154,7 +152,7 @@ function Waterfall({
         },
         {
           label: "File transfer",
-          tone: "error",
+          tone: "metric-ram",
           start:
             job.end !== null && job.artifacts !== null
               ? job.end - job.artifacts
@@ -488,7 +486,7 @@ export function BuildReport({
               ["Runner startup", "bg-[var(--warn)]"],
               ["Code download", "bg-[var(--info)]"],
               ["Running", "bg-[var(--accent-border)]"],
-              ["File transfer", "bg-[var(--error)]"],
+              ["File transfer", "bg-[var(--metric-ram)]"],
               ["Run without phase detail", "bg-[var(--quiet-border)]"],
             ] as const
           ).map(([label, color]) => (
