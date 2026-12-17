@@ -340,6 +340,8 @@ export interface WriteFailureDetails {
    * back before sending the write again.
    */
   readonly uncertain: boolean;
+  /** An allowlisted provider diagnostic suitable for logs. */
+  readonly message?: string;
   /** Sanitized field names from a validation error. */
   readonly fields?: readonly string[];
   /** An app ID the provider returned with an error, for example after a partial save. */

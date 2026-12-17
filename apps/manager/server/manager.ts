@@ -1010,6 +1010,7 @@ export function createManager(parts: ManagerParts) {
     readLiveJobs: () => jobs.readLiveJobs(),
     buildkite: parts.buildkiteWrite,
     jit: githubApp.jit,
+    ...(parts.log !== undefined ? { log: parts.log } : {}),
   });
   const loop = new ControlLoop({
     loop: {

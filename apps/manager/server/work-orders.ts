@@ -15,6 +15,9 @@ import type {
   BuildkiteLiveJobsSnapshot,
   BuildkiteWriteClient,
 } from "../../../packages/providers/buildkite.ts";
+import { ProviderWriteError } from "../../../packages/providers/http.ts";
+
+const buildkiteTokenLifetimeMs = 11 * 60_000;
 
 export type WorkOrders = (
   proof: RunnerProof,
@@ -28,6 +31,7 @@ export function createWorkOrders(options: {
   lease(): LeaseIdentity | null;
   writesEnabled: boolean;
   now(): number;
+  log?: (event: string, detail: Record<string, string | number>) => void;
   wake(): void;
   readLiveJobs(): Promise<BuildkiteLiveJobsSnapshot | null>;
   buildkite: Partial<Pick<BuildkiteWriteClient, "createQueueAgentToken">>;
@@ -127,17 +131,39 @@ export function createWorkOrders(options: {
           order = { source: "github", runnerName, jitConfig: jit.config };
         } else {
           if (!options.buildkite.createQueueAgentToken) return empty(503);
+          // Buildkite requires ten full minutes at creation. Leave room for
+          // whole-second truncation, request latency, and clock skew.
           const expires = new Date(
-            Math.floor(options.now() / 1000) * 1000 + 300_000,
+            Math.floor(options.now() / 1000) * 1000 + buildkiteTokenLifetimeMs,
           ).toISOString();
-          const agentToken = await options.buildkite.createQueueAgentToken(
-            String(reservation.cluster_id),
-            String(reservation.queue_id),
-            "MagicKites " + claimId,
-            AbortSignal.timeout(5000),
-            expires,
-            "jobs",
-          );
+          const agentToken = await options.buildkite
+            .createQueueAgentToken(
+              String(reservation.cluster_id),
+              String(reservation.queue_id),
+              "MagicKites " + claimId,
+              AbortSignal.timeout(5000),
+              expires,
+              "jobs",
+            )
+            .catch((error: unknown) => {
+              if (
+                error instanceof ProviderWriteError &&
+                error.status !== undefined &&
+                (error.status < 200 || error.status >= 300)
+              ) {
+                const { message, fields } = error.details;
+                options.log?.("work-order-provider-write-failed", {
+                  provider: "buildkite",
+                  api: "REST",
+                  purpose: "jobs",
+                  status: error.status,
+                  kind: error.kind,
+                  ...(message ? { message } : {}),
+                  ...(fields?.length ? { fields: fields.join(", ") } : {}),
+                });
+              }
+              throw error;
+            });
           order = {
             source: "buildkite",
             jobId: reservation.external_id,
@@ -158,7 +184,6 @@ export function createWorkOrders(options: {
           await releaseOrder(store, lease, claimId, jitId, !provisioned);
       }
     } catch (error) {
-      // Neither provider diagnostics nor work order credentials may reach logs.
       return empty(
         error instanceof GuardFailedError && error.guard === "runner"
           ? 401
