@@ -12,7 +12,6 @@ test("Users navigation requires installation user management", () => {
     renderToStaticMarkup(
       <DashboardNav
         route={{ section: "fleet" }}
-        canCreate
         canSeeUsage
         manageUsers={manageUsers}
       />,

@@ -12,6 +12,7 @@ const checkPath = "M20 6 9 17l-5-5";
 export const iconPaths = {
   // Navigation & sections
   fleet: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+  runners: "M4 5h16v6H4zM4 13h16v6H4zM8 8h.01M8 16h.01",
   jobs: "M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01",
   pools: "m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5",
   setup: "M12 5v14M5 12h14M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0",

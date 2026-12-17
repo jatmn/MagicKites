@@ -2,17 +2,41 @@ import type { AnalyticsEvent } from "../../packages/metrics/analytics.ts";
 
 export const dashboardSections = [
   { id: "fleet", label: "Fleet" },
-  { id: "jobs", label: "Jobs" },
+  { id: "runners", label: "Runners" },
   { id: "pools", label: "Pools" },
   { id: "setup", label: "New pool" },
-  { id: "activity", label: "Activity" },
+  { id: "jobs", label: "Jobs" },
+  { id: "activity", label: "Alerts" },
+  { id: "releases", label: "Releases" },
   { id: "history", label: "Analytics" },
   { id: "usage", label: "Costs" },
   { id: "savings", label: "Savings" },
-  { id: "releases", label: "Releases" },
   { id: "settings", label: "Settings" },
   { id: "users", label: "Users" },
 ] as const;
+
+export type DashboardSection = (typeof dashboardSections)[number]["id"];
+
+export interface DashboardNavGroupDef {
+  readonly id: string;
+  readonly label: string;
+  readonly sections: readonly DashboardSection[];
+}
+
+/** Grouped left-navigation structure from #268. Top-level New pool is removed. */
+export const dashboardNavGroups: readonly DashboardNavGroupDef[] = [
+  { id: "overview", label: "Overview", sections: ["fleet", "runners"] },
+  { id: "pools", label: "Pools", sections: ["pools"] },
+  { id: "jobs", label: "Jobs", sections: ["jobs"] },
+  { id: "activity", label: "Activity", sections: ["activity"] },
+  { id: "releases", label: "Releases", sections: ["releases"] },
+  {
+    id: "insights",
+    label: "Insights",
+    sections: ["history", "usage", "savings"],
+  },
+  { id: "admin", label: "Admin", sections: ["settings", "users"] },
+];
 
 export const usageTabs = [
   { id: "overview", label: "Overview" },
@@ -24,6 +48,15 @@ export const usageTabs = [
 ] as const;
 
 export type UsageTab = (typeof usageTabs)[number]["id"];
+
+export const costsTabs = [
+  { id: "overview", label: "Overview" },
+  { id: "history", label: "History" },
+  { id: "by-pool", label: "By pool" },
+  { id: "by-region", label: "By region" },
+] as const;
+
+export type CostsTab = (typeof costsTabs)[number]["id"];
 
 export const analyticsTabs = [
   { id: "overview", label: "Overview" },
@@ -37,6 +70,39 @@ export const analyticsTabs = [
 
 export type AnalyticsTab = (typeof analyticsTabs)[number]["id"];
 
+export const poolSettingsSections = [
+  { id: "scaling", label: "Scaling" },
+  { id: "schedule", label: "Schedule" },
+  { id: "capacity", label: "Capacity" },
+  { id: "routing", label: "Routing" },
+] as const;
+
+export type PoolSettingsSection = (typeof poolSettingsSections)[number]["id"];
+
+export const settingsPages = [
+  { id: "general", label: "General" },
+  { id: "github-app", label: "GitHub App" },
+  { id: "buildkite", label: "Buildkite" },
+  { id: "bunny", label: "Bunny" },
+  { id: "domain", label: "Domain" },
+  { id: "api-usage", label: "API usage" },
+  { id: "limits", label: "Limits" },
+  { id: "maintenance", label: "Maintenance" },
+] as const;
+
+export type SettingsPage = (typeof settingsPages)[number]["id"];
+
+export const usersPages = [
+  { id: "list", label: "Users" },
+  { id: "requests", label: "Requests" },
+  { id: "teams", label: "Teams" },
+  { id: "permissions", label: "Permissions" },
+  { id: "invites", label: "Invites" },
+  { id: "audit", label: "Audit" },
+] as const;
+
+export type UsersPage = (typeof usersPages)[number]["id"];
+
 export const fleetPeriods = ["1h", "24h", "7d", "30d"] as const;
 export type FleetPeriod = (typeof fleetPeriods)[number];
 
@@ -46,43 +112,44 @@ export function isFleetPeriod(
   return value === "1h" || value === "24h" || value === "7d" || value === "30d";
 }
 
-export type DashboardSection = (typeof dashboardSections)[number]["id"];
 export type BuildRef = { source: "buildkite" | "github"; id: string };
 
 export function buildHref(source: BuildRef["source"], id: string) {
   return dashboardHref({ section: "jobs", build: { source, id } });
 }
 
+export type PoolSubpage = "runners" | "jobs" | "settings" | "runner-setup";
+
 export type DashboardRoute =
-  | {
-      section: Exclude<
-        DashboardSection,
-        | "fleet"
-        | "pools"
-        | "activity"
-        | "usage"
-        | "history"
-        | "jobs"
-        | "settings"
-      >;
-    }
-  | { section: "settings"; limitPool?: string }
+  | { section: "setup" }
+  | { section: "releases" }
   | { section: "fleet"; period?: FleetPeriod }
+  | { section: "runners"; runnerId?: string }
+  | {
+      section: "pools";
+      poolId?: string;
+      period?: FleetPeriod;
+      subpage?: PoolSubpage;
+      settingsSection?: PoolSettingsSection;
+    }
   | {
       section: "jobs";
+      view?: "failed" | "approvals";
       poolId?: string;
       historyQuery?: string;
       build?: BuildRef;
     }
-  | { section: "activity"; event?: ActivityLink }
-  | { section: "pools"; poolId?: string; period?: FleetPeriod }
-  | { section: "usage"; tab?: UsageTab }
+  | { section: "activity"; view?: "log"; event?: ActivityLink }
   | {
       section: "history";
       tab?: AnalyticsTab;
       poolId?: string;
       period?: FleetPeriod;
-    };
+    }
+  | { section: "usage"; tab?: UsageTab; budgetsPage?: boolean }
+  | { section: "savings"; view?: "sizing" }
+  | { section: "settings"; page?: SettingsPage; limitPool?: string }
+  | { section: "users"; page?: UsersPage };
 
 type ActivityLink = Pick<AnalyticsEvent, "at" | "id">;
 
@@ -90,54 +157,88 @@ export function analyticsEventHref(event: ActivityLink): string {
   return `#/activity?${new URLSearchParams({ event: event.id, at: String(event.at) })}`;
 }
 
+function isValidEntityId(value: string, maxLength = 128): boolean {
+  if (!value || value.length > maxLength || value === "." || value === "..") {
+    return false;
+  }
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) return false;
+    const ch = value[i];
+    if (ch === "/" || ch === "\\" || ch === "," || ch === "*" || ch === ":") {
+      return false;
+    }
+  }
+  return true;
+}
+
+function decodeEntityId(
+  raw: string | undefined,
+  maxLength = 128,
+): string | null {
+  if (!raw) return null;
+  try {
+    const decoded = decodeURIComponent(raw);
+    return isValidEntityId(decoded, maxLength) ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseActivityEvent(
+  params: URLSearchParams | null,
+): ActivityLink | undefined {
+  if (!params) return undefined;
+  const id = params.get("event");
+  const rawAt = params.get("at");
+  const at = Number(rawAt);
+  if (
+    id &&
+    id.length <= 256 &&
+    rawAt &&
+    /^\d+$/.test(rawAt) &&
+    Number.isSafeInteger(at)
+  ) {
+    return { id, at };
+  }
+  return undefined;
+}
+
+/**
+ * Resolve legacy hash routes to their canonical #268 destinations.
+ * Returns `null` when the fragment is empty (so post-OAuth restore still works),
+ * an invite link, or already canonical.
+ */
+export function resolveDashboardRedirect(fragment: string): string | null {
+  if (!fragment || fragment.startsWith("#invite=")) return null;
+  if (fragment === "#" || fragment === "#/") return "#/fleet";
+
+  const queryStart = fragment.indexOf("?");
+  const baseFragment =
+    queryStart >= 0 ? fragment.slice(0, queryStart) : fragment;
+  const rawQuery = queryStart >= 0 ? fragment.slice(queryStart) : "";
+
+  if (baseFragment === "#/setup") return "#/pools/new";
+  if (baseFragment === "#/alerts") return `#/activity${rawQuery}`;
+  if (baseFragment === "#/history") return "#/analytics";
+
+  const legacyHistoryTab = /^#\/history\/([a-z-]+)$/.exec(baseFragment);
+  if (legacyHistoryTab) {
+    const tab = analyticsTabs.find(({ id }) => id === legacyHistoryTab[1]);
+    if (tab) return `#/analytics/${tab.id}${rawQuery}`;
+  }
+
+  if (baseFragment === "#/costs") return "#/usage";
+  const costsTabMatch = /^#\/costs\/([a-z-]+)$/.exec(baseFragment);
+  if (costsTabMatch) {
+    const tab = costsTabs.find(({ id }) => id === costsTabMatch[1]);
+    if (tab) return `#/usage/${tab.id}`;
+  }
+
+  return null;
+}
+
 export function parseDashboardRoute(fragment: string): DashboardRoute {
-  if (fragment === "#/settings/api-usage") return { section: "settings" };
-  if (fragment === "#/jobs/history" || fragment.startsWith("#/jobs/history?")) {
-    const params = new URLSearchParams(fragment.slice("#/jobs/history".length));
-    return { section: "jobs", historyQuery: params.toString() };
-  }
-  if (fragment.startsWith("#/jobs/build?")) {
-    const params = new URLSearchParams(fragment.slice("#/jobs/build?".length));
-    const source = params.get("source");
-    const id = params.get("build");
-    if (
-      id &&
-      id.length <= 1024 &&
-      (source === "buildkite" || source === "github")
-    ) {
-      return { section: "jobs", build: { source, id } };
-    }
-    return { section: "jobs" };
-  }
-  if (fragment.startsWith("#/jobs?")) {
-    const params = new URLSearchParams(fragment.slice("#/jobs?".length));
-    const poolId = params.get("pool");
-    if (
-      poolId &&
-      /^[^/\\,*:\s\x00-\x1f\x7f]{1,128}$/.test(poolId) &&
-      poolId !== "." &&
-      poolId !== ".."
-    ) {
-      return { section: "jobs", poolId };
-    }
-    return { section: "jobs" };
-  }
-  if (fragment.startsWith("#/activity?")) {
-    const params = new URLSearchParams(fragment.slice("#/activity?".length));
-    const id = params.get("event");
-    const rawAt = params.get("at");
-    const at = Number(rawAt);
-    if (
-      id &&
-      id.length <= 256 &&
-      rawAt &&
-      /^\d+$/.test(rawAt) &&
-      Number.isSafeInteger(at)
-    ) {
-      return { section: "activity", event: { id, at } };
-    }
-    return { section: "activity" };
-  }
   const queryStart = fragment.indexOf("?");
   const baseFragment =
     queryStart >= 0 ? fragment.slice(0, queryStart) : fragment;
@@ -148,21 +249,133 @@ export function parseDashboardRoute(fragment: string): DashboardRoute {
   const rawPeriod = queryParams?.get("period");
   const period = isFleetPeriod(rawPeriod) ? rawPeriod : undefined;
 
-  if (baseFragment === "#/settings/limits") {
-    const limitPool = queryParams?.get("pool");
-    return limitPool
-      ? { section: "settings", limitPool }
-      : { section: "settings" };
+  if (baseFragment === "#/setup" || baseFragment === "#/pools/new") {
+    return { section: "setup" };
   }
+
+  if (baseFragment === "#/jobs/history") {
+    return { section: "jobs", historyQuery: queryParams?.toString() ?? "" };
+  }
+  if (baseFragment === "#/jobs/failed") {
+    return { section: "jobs", view: "failed" };
+  }
+  if (baseFragment === "#/jobs/approvals") {
+    return { section: "jobs", view: "approvals" };
+  }
+  if (baseFragment === "#/jobs/build") {
+    const source = queryParams?.get("source");
+    const id = queryParams?.get("build");
+    if (
+      id &&
+      id.length <= 1024 &&
+      (source === "buildkite" || source === "github")
+    ) {
+      return { section: "jobs", build: { source, id } };
+    }
+    return { section: "jobs" };
+  }
+  if (baseFragment === "#/jobs") {
+    const poolId = queryParams?.get("pool");
+    if (poolId && isValidEntityId(poolId)) {
+      return { section: "jobs", poolId };
+    }
+    return { section: "jobs" };
+  }
+
+  if (baseFragment === "#/activity/log") {
+    const event = parseActivityEvent(queryParams);
+    return event
+      ? { section: "activity", view: "log", event }
+      : { section: "activity", view: "log" };
+  }
+  if (baseFragment === "#/activity" || baseFragment === "#/alerts") {
+    const event = parseActivityEvent(queryParams);
+    return event ? { section: "activity", event } : { section: "activity" };
+  }
+
+  if (baseFragment === "#/settings") {
+    return { section: "settings" };
+  }
+  const settingsPageMatch = /^#\/settings\/([a-z-]+)$/.exec(baseFragment);
+  if (settingsPageMatch) {
+    const page = settingsPages.find(({ id }) => id === settingsPageMatch[1]);
+    if (page) {
+      if (page.id === "limits") {
+        const limitPool = queryParams?.get("pool");
+        return limitPool
+          ? { section: "settings", page: "limits", limitPool }
+          : { section: "settings", page: "limits" };
+      }
+      return { section: "settings", page: page.id };
+    }
+  }
+
+  if (baseFragment === "#/users") {
+    return { section: "users" };
+  }
+  const usersPageMatch = /^#\/users\/([a-z-]+)$/.exec(baseFragment);
+  if (usersPageMatch) {
+    const page = usersPages.find(({ id }) => id === usersPageMatch[1]);
+    if (page) return { section: "users", page: page.id };
+  }
+
   if (baseFragment === "#/fleet") {
     return period ? { section: "fleet", period } : { section: "fleet" };
   }
+
+  if (baseFragment === "#/runners") {
+    return { section: "runners" };
+  }
+  const runnerMatch = /^#\/runners\/([^/]+)$/.exec(baseFragment);
+  if (runnerMatch) {
+    const runnerId = decodeEntityId(runnerMatch[1], 256);
+    if (runnerId) return { section: "runners", runnerId };
+  }
+
   if (baseFragment === "#/pools") {
     return period ? { section: "pools", period } : { section: "pools" };
   }
-  const section = dashboardSections.find(({ id }) => fragment === `#/${id}`);
-  if (section) return { section: section.id };
-  if (fragment === "#/analytics") return { section: "history" };
+  const poolSettingsMatch =
+    /^#\/pools\/([^/]+)\/settings(?:\/([a-z-]+))?$/.exec(baseFragment);
+  if (poolSettingsMatch) {
+    const poolId = decodeEntityId(poolSettingsMatch[1]);
+    if (poolId && poolId !== "new") {
+      const settingsSection = poolSettingsMatch[2]
+        ? poolSettingsSections.find(({ id }) => id === poolSettingsMatch[2])?.id
+        : undefined;
+      return settingsSection
+        ? {
+            section: "pools",
+            poolId,
+            subpage: "settings",
+            settingsSection,
+          }
+        : { section: "pools", poolId, subpage: "settings" };
+    }
+  }
+  const poolSubpageMatch =
+    /^#\/pools\/([^/]+)\/(runners|jobs|runner-setup)$/.exec(baseFragment);
+  if (poolSubpageMatch) {
+    const poolId = decodeEntityId(poolSubpageMatch[1]);
+    const subpage = poolSubpageMatch[2] as
+      "runners" | "jobs" | "runner-setup" | undefined;
+    if (poolId && poolId !== "new" && subpage) {
+      return { section: "pools", poolId, subpage };
+    }
+  }
+  const poolMatch = /^#\/pools\/([^/]+)$/.exec(baseFragment);
+  if (poolMatch) {
+    const poolId = decodeEntityId(poolMatch[1]);
+    if (poolId && poolId !== "new") {
+      return period
+        ? { section: "pools", poolId, period }
+        : { section: "pools", poolId };
+    }
+  }
+
+  if (baseFragment === "#/analytics" || baseFragment === "#/history") {
+    return { section: "history" };
+  }
   const analyticsTab = /^#\/(?:analytics|history)\/([a-z-]+)$/.exec(
     baseFragment,
   );
@@ -170,12 +383,7 @@ export function parseDashboardRoute(fragment: string): DashboardRoute {
     const tab = analyticsTabs.find(({ id }) => id === analyticsTab[1]);
     if (tab) {
       const poolId = queryParams?.get("pool");
-      if (
-        poolId &&
-        /^[^/\\,*:\s\x00-\x1f\x7f]{1,128}$/.test(poolId) &&
-        poolId !== "." &&
-        poolId !== ".."
-      ) {
+      if (poolId && isValidEntityId(poolId)) {
         return {
           section: "history",
           tab: tab.id,
@@ -186,58 +394,99 @@ export function parseDashboardRoute(fragment: string): DashboardRoute {
       return { section: "history", tab: tab.id };
     }
   }
-  const usageTab = /^#\/usage\/([a-z-]+)$/.exec(fragment);
+
+  if (baseFragment === "#/costs/budgets") {
+    return { section: "usage", tab: "budgets", budgetsPage: true };
+  }
+  if (baseFragment === "#/usage" || baseFragment === "#/costs") {
+    return { section: "usage" };
+  }
+  const usageTab = /^#\/(?:usage|costs)\/([a-z-]+)$/.exec(baseFragment);
   if (usageTab) {
     const tab = usageTabs.find(({ id }) => id === usageTab[1]);
     if (tab) return { section: "usage", tab: tab.id };
   }
-  const pool = /^#\/pools\/([^/]+)$/.exec(baseFragment);
-  if (pool) {
-    try {
-      const poolId = decodeURIComponent(pool[1]!);
-      // Match the manager's pool detail route, including IDs created before the current editor.
-      if (
-        /^[^/\\,*:\s\x00-\x1f\x7f]{1,128}$/.test(poolId) &&
-        poolId !== "." &&
-        poolId !== ".."
-      ) {
-        return period
-          ? { section: "pools", poolId, period }
-          : { section: "pools", poolId };
-      }
-    } catch {
-      // Treat a malformed fragment as an unknown dashboard route.
-    }
+
+  if (baseFragment === "#/savings/sizing") {
+    return { section: "savings", view: "sizing" };
   }
+  if (baseFragment === "#/savings") {
+    return { section: "savings" };
+  }
+
+  if (baseFragment === "#/releases") {
+    return { section: "releases" };
+  }
+
   return { section: "fleet" };
 }
 
 export function dashboardHref(route: DashboardRoute): string {
-  if (route.section === "settings" && route.limitPool) {
-    return `#/settings/limits?${new URLSearchParams({ pool: route.limitPool })}`;
+  if (route.section === "setup") {
+    return "#/pools/new";
   }
-  if (route.section === "jobs" && route.build) {
-    return (
-      "#/jobs/build?" +
-      new URLSearchParams({ source: route.build.source, build: route.build.id })
-    );
+  if (route.section === "settings") {
+    if (route.limitPool) {
+      return `#/settings/limits?${new URLSearchParams({ pool: route.limitPool })}`;
+    }
+    if (route.page) return `#/settings/${route.page}`;
+    return "#/settings";
   }
-  if (route.section === "jobs" && route.historyQuery !== undefined) {
-    return (
-      "#/jobs/history" + (route.historyQuery ? "?" + route.historyQuery : "")
-    );
+  if (route.section === "users") {
+    return route.page ? `#/users/${route.page}` : "#/users";
   }
-  if (route.section === "jobs" && route.poolId)
-    return `#/jobs?${new URLSearchParams({ pool: route.poolId })}`;
-  if (route.section === "activity" && route.event)
-    return analyticsEventHref(route.event);
-  if (route.section === "usage" && route.tab !== undefined)
-    return `#/usage/${route.tab}`;
-  if (route.section === "history" && route.tab !== undefined) {
-    const query = route.poolId
-      ? `?${new URLSearchParams({ pool: route.poolId, period: route.period ?? "24h" })}`
-      : "";
-    return `#/analytics/${route.tab}${query}`;
+  if (route.section === "runners") {
+    return route.runnerId
+      ? `#/runners/${encodeURIComponent(route.runnerId)}`
+      : "#/runners";
+  }
+  if (route.section === "jobs") {
+    if (route.build) {
+      return (
+        "#/jobs/build?" +
+        new URLSearchParams({
+          source: route.build.source,
+          build: route.build.id,
+        })
+      );
+    }
+    if (route.historyQuery !== undefined) {
+      return (
+        "#/jobs/history" + (route.historyQuery ? "?" + route.historyQuery : "")
+      );
+    }
+    if (route.view === "failed") return "#/jobs/failed";
+    if (route.view === "approvals") return "#/jobs/approvals";
+    if (route.poolId) {
+      return `#/jobs?${new URLSearchParams({ pool: route.poolId })}`;
+    }
+    return "#/jobs";
+  }
+  if (route.section === "activity") {
+    if (route.view === "log") {
+      return route.event
+        ? `#/activity/log?${new URLSearchParams({ event: route.event.id, at: String(route.event.at) })}`
+        : "#/activity/log";
+    }
+    if (route.event) return analyticsEventHref(route.event);
+    return "#/activity";
+  }
+  if (route.section === "usage") {
+    if (route.budgetsPage) return "#/costs/budgets";
+    if (route.tab !== undefined) return `#/usage/${route.tab}`;
+    return "#/usage";
+  }
+  if (route.section === "savings") {
+    return route.view === "sizing" ? "#/savings/sizing" : "#/savings";
+  }
+  if (route.section === "history") {
+    if (route.tab !== undefined) {
+      const query = route.poolId
+        ? `?${new URLSearchParams({ pool: route.poolId, period: route.period ?? "24h" })}`
+        : "";
+      return `#/analytics/${route.tab}${query}`;
+    }
+    return "#/analytics";
   }
   if (route.section === "fleet") {
     return route.period && route.period !== "24h"
@@ -245,11 +494,23 @@ export function dashboardHref(route: DashboardRoute): string {
       : "#/fleet";
   }
   if (route.section === "pools") {
-    const suffix =
-      route.poolId !== undefined ? `/${encodeURIComponent(route.poolId)}` : "";
+    if (route.poolId !== undefined) {
+      const encoded = encodeURIComponent(route.poolId);
+      if (route.subpage === "settings") {
+        return route.settingsSection
+          ? `#/pools/${encoded}/settings/${route.settingsSection}`
+          : `#/pools/${encoded}/settings`;
+      }
+      if (route.subpage) {
+        return `#/pools/${encoded}/${route.subpage}`;
+      }
+      const query =
+        route.period && route.period !== "24h" ? `?period=${route.period}` : "";
+      return `#/pools/${encoded}${query}`;
+    }
     const query =
       route.period && route.period !== "24h" ? `?period=${route.period}` : "";
-    return `#/pools${suffix}${query}`;
+    return `#/pools${query}`;
   }
   return `#/${route.section}`;
 }
@@ -299,7 +560,7 @@ export const navigationShortcuts: ReadonlyArray<{
   { key: "f", section: "fleet", label: "Fleet" },
   { key: "j", section: "jobs", label: "Jobs" },
   { key: "p", section: "pools", label: "Pools" },
-  { key: "a", section: "activity", label: "Activity" },
+  { key: "a", section: "activity", label: "Alerts" },
   { key: "h", section: "history", label: "Analytics" },
   { key: "u", section: "usage", label: "Costs" },
   { key: "s", section: "savings", label: "Savings" },

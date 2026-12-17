@@ -1,0 +1,612 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { renderToStaticMarkup } from "react-dom/server";
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+  AttentionList,
+  Badge,
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+  Button,
+  Card,
+  CardContent,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+  Checkbox,
+  DataTable,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+  EmptyState,
+  FormField,
+  FormSection,
+  Input,
+  Label,
+  MissingDash,
+  NativeSelect,
+  PageHeader,
+  PageShell,
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectSeparator,
+  SelectTrigger,
+  SelectValue,
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+  SheetTrigger,
+  SideMenu,
+  SidebarNav,
+  Skeleton,
+  SkeletonRows,
+  StatCard,
+  StatCardGrid,
+  StatusBadge,
+  Switch,
+  Table,
+  TableBody,
+  TableCaption,
+  TableCell,
+  TableFooter,
+  TableHead,
+  TableHeader,
+  TableRow,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+  TechnicalDetails,
+  Textarea,
+  Toaster,
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+  UnavailableState,
+  clearToasts,
+  dismissToast,
+  getToastSnapshot,
+  shouldDismissToastOnEscape,
+  toast,
+} from "./index.ts";
+
+afterEach(() => {
+  clearToasts();
+});
+
+describe("apps/web/ui shared layer", () => {
+  test("PageHeader and PageShell render breadcrumbs, status, actions, sub-nav, and side menu", () => {
+    const html = renderToStaticMarkup(
+      <PageShell
+        header={
+          <PageHeader
+            title="Linux pool"
+            headingId="pool-heading"
+            breadcrumbs={[
+              { label: "Pools", href: "#/pools" },
+              { label: "Linux pool" },
+            ]}
+            status={<StatusBadge tone="good">Healthy</StatusBadge>}
+            actions={<Button variant="default">New pool</Button>}
+          />
+        }
+        subNav={<div data-slot="test-subnav">Tabs</div>}
+        sideMenu={
+          <SideMenu
+            ariaLabel="Pool settings"
+            activeId="scaling"
+            items={[
+              {
+                id: "scaling",
+                label: "Scaling",
+                href: "#/pools/linux/settings/scaling",
+              },
+              {
+                id: "routing",
+                label: "Routing",
+                href: "#/pools/linux/settings/routing",
+              },
+            ]}
+          />
+        }
+      >
+        <div>Body</div>
+      </PageShell>,
+    );
+
+    expect(html).toContain('data-slot="page-shell"');
+    expect(html).toContain('data-slot="page-header"');
+    expect(html).toContain('id="pool-heading"');
+    expect(html).toContain('href="#/pools"');
+    expect(html).toContain('aria-current="page"');
+    expect(html).toContain("Healthy");
+    expect(html).toContain("New pool");
+    expect(html).toContain('data-slot="side-menu"');
+    expect(html).toContain('href="#/pools/linux/settings/scaling"');
+  });
+
+  test("StatCard and StatCardGrid render label, KPI tone, detail, help tip, sparkline, and link", () => {
+    const html = renderToStaticMarkup(
+      <StatCardGrid>
+        <StatCard
+          label="Active runners"
+          value={12}
+          tone="good"
+          detail="Across 3 pools"
+          help="Runners currently reporting to the manager."
+          href="#/runners"
+          sparkline={<svg data-spark="1" />}
+        />
+        <StatCard label="Failed jobs" value={2} tone="critical" />
+      </StatCardGrid>,
+    );
+
+    expect(html).toContain('data-slot="stat-card-grid"');
+    expect(html).toContain('data-slot="stat-card"');
+    expect(html).toContain('data-tone="good"');
+    expect(html).toContain('data-tone="critical"');
+    expect(html).toContain('href="#/runners"');
+    expect(html).toContain("Across 3 pools");
+    expect(html).toContain("Runners currently reporting to the manager.");
+    expect(html).toContain('data-spark="1"');
+  });
+
+  test("StatusBadge supports all fixed semantic tones and stale hollow indicator", () => {
+    const tones = [
+      "good",
+      "active",
+      "attention",
+      "critical",
+      "inactive",
+    ] as const;
+    const html = renderToStaticMarkup(
+      <div>
+        {tones.map((tone) => (
+          <StatusBadge key={tone} tone={tone}>
+            {tone}
+          </StatusBadge>
+        ))}
+        <Badge tone="attention" size="compact" stale>
+          Stale
+        </Badge>
+      </div>,
+    );
+
+    for (const tone of tones) {
+      expect(html).toContain(`data-tone="${tone}"`);
+    }
+    expect(html).toContain('data-size="compact"');
+    expect(html).toContain("border-current bg-transparent");
+  });
+
+  test("DataTable renders aligned columns, unavailable note, and EmptyState fallback", () => {
+    interface Row {
+      id: string;
+      name: string;
+      running: number | null;
+    }
+
+    const filledHtml = renderToStaticMarkup(
+      <DataTable<Row>
+        caption="Runner pools"
+        rows={[
+          { id: "pool-a", name: "Linux", running: 3 },
+          { id: "pool-b", name: "ARM", running: null },
+        ]}
+        rowKey={(row) => row.id}
+        unavailableNote={{
+          tone: "unavailable",
+          message: "Queue counts unavailable",
+          reason: "Buildkite token missing read_builds scope.",
+        }}
+        columns={[
+          { id: "name", header: "Pool", cell: (row) => row.name },
+          {
+            id: "running",
+            header: "Running",
+            align: "right",
+            cell: (row) =>
+              row.running === null ? (
+                <MissingDash reason="Not reported" />
+              ) : (
+                row.running
+              ),
+          },
+        ]}
+      />,
+    );
+
+    expect(filledHtml).toContain("Runner pools");
+    expect(filledHtml).toContain("text-right tabular-nums");
+    expect(filledHtml).toContain("Queue counts unavailable");
+    expect(filledHtml).toContain("Not reported");
+
+    const emptyHtml = renderToStaticMarkup(
+      <DataTable<Row>
+        rows={[]}
+        rowKey={(row) => row.id}
+        columns={[{ id: "name", header: "Pool", cell: (row) => row.name }]}
+        empty={{
+          message: "No pools configured",
+          reason: "Create a pool to start running jobs.",
+          actionLabel: "New pool",
+          actionHref: "#/pools/new",
+        }}
+      />,
+    );
+    expect(emptyHtml).toContain('data-slot="empty-state"');
+    expect(emptyHtml).toContain("No pools configured");
+    expect(emptyHtml).toContain('href="#/pools/new"');
+    expect(emptyHtml).not.toContain("<table");
+
+    const rawTableHtml = renderToStaticMarkup(
+      <Table>
+        <TableCaption>Totals</TableCaption>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Metric</TableHead>
+            <TableHead align="right">Value</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          <TableRow>
+            <TableCell>Runners</TableCell>
+            <TableCell align="right">4</TableCell>
+          </TableRow>
+        </TableBody>
+        <TableFooter>
+          <TableRow>
+            <TableCell>Total</TableCell>
+            <TableCell align="right">4</TableCell>
+          </TableRow>
+        </TableFooter>
+      </Table>,
+    );
+    expect(rawTableHtml).toContain('data-slot="table-footer"');
+  });
+
+  test("AttentionList hides when empty and renders severity items when populated", () => {
+    expect(renderToStaticMarkup(<AttentionList items={[]} />)).toBe("");
+
+    const html = renderToStaticMarkup(
+      <AttentionList
+        headerAction={<a href="#/activity">All alerts</a>}
+        items={[
+          {
+            id: "a1",
+            severity: "critical",
+            label: "Pool exceeds active maximum",
+            detail: "DE",
+            href: "#/pools/pool-a",
+          },
+          {
+            id: "a2",
+            severity: "attention",
+            label: "Update available",
+          },
+        ]}
+      />,
+    );
+    expect(html).toContain("Needs attention");
+    expect(html).toContain('data-severity="critical"');
+    expect(html).toContain('data-severity="attention"');
+    expect(html).toContain('href="#/pools/pool-a"');
+    expect(html).toContain("All alerts");
+  });
+
+  test("TechnicalDetails stays collapsed by default and renders items when open", () => {
+    expect(renderToStaticMarkup(<TechnicalDetails items={[]} />)).toBe("");
+
+    const closedHtml = renderToStaticMarkup(
+      <TechnicalDetails
+        items={[{ label: "Image digest", value: "sha256:abc123" }]}
+      />,
+    );
+    expect(closedHtml).toContain("Technical details");
+    expect(closedHtml).toContain('data-state="closed"');
+    expect(closedHtml).not.toContain("sha256:abc123");
+
+    const openHtml = renderToStaticMarkup(
+      <TechnicalDetails
+        defaultOpen
+        items={[{ label: "Image digest", value: "sha256:abc123" }]}
+      />,
+    );
+    expect(openHtml).toContain('data-state="open"');
+    expect(openHtml).toContain("Image digest");
+    expect(openHtml).toContain("sha256:abc123");
+  });
+
+  test("FormSection, FormField, and form controls render with labels, help tips, and validation errors", () => {
+    const html = renderToStaticMarkup(
+      <FormSection
+        title="Scaling"
+        help="Control how many runners stay warm."
+        footer={
+          <Button variant="default" size="sm" type="submit">
+            Save
+          </Button>
+        }
+      >
+        <FormField
+          label="Maximum runners"
+          htmlFor="max-runners"
+          error="Must be at least 1"
+        >
+          <Input id="max-runners" type="number" aria-invalid="true" />
+        </FormField>
+        <FormField label="Notes" htmlFor="pool-notes">
+          <Textarea id="pool-notes" rows={2} />
+        </FormField>
+        <FormField label="Region" htmlFor="pool-region">
+          <NativeSelect id="pool-region" defaultValue="DE">
+            <option value="DE">Frankfurt</option>
+          </NativeSelect>
+        </FormField>
+        <div className="flex items-center gap-3">
+          <Label htmlFor="auto-scale">Scale to zero</Label>
+          <Switch id="auto-scale" defaultChecked />
+          <Checkbox id="allow-spot" defaultChecked />
+        </div>
+        <Select defaultValue="queue">
+          <SelectTrigger aria-label="Scaling mode">
+            <SelectValue placeholder="Choose mode" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectGroup>
+              <SelectLabel>Modes</SelectLabel>
+              <SelectItem value="queue">Queue</SelectItem>
+              <SelectSeparator />
+              <SelectItem value="fixed">Fixed</SelectItem>
+            </SelectGroup>
+          </SelectContent>
+        </Select>
+      </FormSection>,
+    );
+
+    expect(html).toContain('data-slot="form-section"');
+    expect(html).toContain("Must be at least 1");
+    expect(html).toContain('data-slot="input"');
+    expect(html).toContain('data-slot="textarea"');
+    expect(html).toContain('data-slot="native-select"');
+    expect(html).toContain('data-slot="switch"');
+    expect(html).toContain('data-state="checked"');
+    expect(html).toContain('data-slot="checkbox"');
+    expect(html).toContain('data-slot="select-trigger"');
+  });
+
+  test("Radix overlays, tabs, alerts, breadcrumb, skeleton, and card subcomponents render cleanly", () => {
+    const html = renderToStaticMarkup(
+      <TooltipProvider>
+        <Card>
+          <CardHeader>
+            <CardTitle>Release</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <Breadcrumb>
+              <BreadcrumbList>
+                <BreadcrumbItem>
+                  <BreadcrumbLink href="#/fleet">Fleet</BreadcrumbLink>
+                </BreadcrumbItem>
+                <BreadcrumbSeparator />
+                <BreadcrumbItem>
+                  <BreadcrumbPage>Runners</BreadcrumbPage>
+                </BreadcrumbItem>
+              </BreadcrumbList>
+            </Breadcrumb>
+            <Alert
+              tone="critical"
+              badge="Critical"
+              time="2m ago"
+              actions={<Button variant="outline">Retry</Button>}
+            >
+              <AlertTitle>Save failed</AlertTitle>
+              <AlertDescription>Upgrade smoke not configured.</AlertDescription>
+            </Alert>
+            <EmptyState
+              message="No recent events"
+              reason="Activity will appear here as pools run jobs."
+            />
+            <UnavailableState
+              message="Queue data unavailable"
+              reason="Token missing scope."
+            />
+            <Tabs defaultValue="live">
+              <TabsList>
+                <TabsTrigger value="live">Live</TabsTrigger>
+                <TabsTrigger value="failed">Failed</TabsTrigger>
+              </TabsList>
+              <TabsContent value="live">Live jobs</TabsContent>
+              <TabsContent value="failed">Failed jobs</TabsContent>
+            </Tabs>
+            <Dialog>
+              <DialogTrigger asChild>
+                <Button variant="outline">Open dialog</Button>
+              </DialogTrigger>
+              <DialogContent>
+                <DialogHeader>
+                  <DialogTitle>Confirm</DialogTitle>
+                  <DialogDescription>Proceed?</DialogDescription>
+                </DialogHeader>
+                <DialogFooter>
+                  <Button variant="default">Confirm</Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
+            <Sheet>
+              <SheetTrigger asChild>
+                <Button variant="outline">Open sheet</Button>
+              </SheetTrigger>
+              <SheetContent side="right">
+                <SheetHeader>
+                  <SheetTitle>Filters</SheetTitle>
+                  <SheetDescription>Narrow results</SheetDescription>
+                </SheetHeader>
+                <SheetFooter>
+                  <Button variant="default">Apply</Button>
+                </SheetFooter>
+              </SheetContent>
+            </Sheet>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="ghost" size="icon" aria-label="More">
+                  …
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent>
+                <DropdownMenuLabel>Actions</DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem variant="destructive">
+                  Delete
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button variant="outline" size="lg">
+                  Hover
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>Help text</TooltipContent>
+            </Tooltip>
+            <Skeleton className="h-4 w-24" />
+            <SkeletonRows rows={2} label="Loading pools" />
+          </CardContent>
+          <CardFooter>
+            <Button variant="default">Done</Button>
+          </CardFooter>
+        </Card>
+      </TooltipProvider>,
+    );
+
+    expect(html).toContain('data-slot="card-header"');
+    expect(html).toContain('data-slot="card-footer"');
+    expect(html).toContain('data-slot="breadcrumb"');
+    expect(html).toContain('data-slot="alert"');
+    expect(html).toContain('role="alert"');
+    expect(html).toContain('data-slot="tabs"');
+    expect(html).toContain("Live jobs");
+    expect(html).toContain('data-slot="skeleton-rows"');
+  });
+
+  test("SidebarNav renders groups and skips empty groups", () => {
+    const html = renderToStaticMarkup(
+      <SidebarNav
+        groups={[
+          {
+            id: "overview",
+            label: "Overview",
+            items: [
+              {
+                id: "fleet",
+                label: "Fleet",
+                href: "#/fleet",
+                icon: "fleet",
+                current: "page",
+              },
+              {
+                id: "runners",
+                label: "Runners",
+                href: "#/runners",
+                icon: "runners",
+              },
+            ],
+          },
+          { id: "empty", label: "Hidden", items: [] },
+        ]}
+      />,
+    );
+
+    expect(html).toContain('data-slot="sidebar-nav"');
+    expect(html).toContain('data-group="overview"');
+    expect(html).toContain("Overview");
+    expect(html).toContain('aria-current="page"');
+    expect(html).not.toContain("Hidden");
+  });
+
+  test("toast store enqueues, bounds, dismisses, and Toaster renders overlay notifications", () => {
+    const firstId = toast.error(
+      "Could not save release",
+      "Set BK_BUNNY_UPGRADE_SMOKE_PIPELINE first.",
+    );
+    const secondId = toast.success("Pool saved");
+    expect(getToastSnapshot()).toHaveLength(2);
+
+    const html = renderToStaticMarkup(<Toaster />);
+    expect(html).toContain('data-slot="toast-viewport"');
+    expect(html).toContain("Could not save release");
+    expect(html).toContain("Set BK_BUNNY_UPGRADE_SMOKE_PIPELINE first.");
+    expect(html).toContain('data-tone="critical"');
+    expect(html).toContain("Pool saved");
+
+    dismissToast(firstId);
+    expect(getToastSnapshot().map((item) => item.id)).toEqual([secondId]);
+
+    for (let i = 0; i < 8; i += 1) {
+      toast.info(`Message ${i}`);
+    }
+    expect(getToastSnapshot()).toHaveLength(5);
+
+    // Critical save errors are retained when later info toasts arrive.
+    clearToasts();
+    const errorId = toast.error("Save failed", "Conflict on pool revision.");
+    for (let i = 0; i < 6; i += 1) {
+      toast.info(`Background notice ${i}`);
+    }
+    expect(getToastSnapshot()).toHaveLength(5);
+    expect(getToastSnapshot().some((item) => item.id === errorId)).toBe(true);
+
+    // Escape dismisses a toast only when unhandled and no dialog is open.
+    const noDialogDoc = { querySelector: () => null };
+    const openDialogDoc = { querySelector: () => ({}) as Element };
+    expect(
+      shouldDismissToastOnEscape(
+        { key: "Escape", defaultPrevented: false },
+        noDialogDoc,
+      ),
+    ).toBe(true);
+    expect(
+      shouldDismissToastOnEscape(
+        { key: "Escape", defaultPrevented: true },
+        noDialogDoc,
+      ),
+    ).toBe(false);
+    expect(
+      shouldDismissToastOnEscape(
+        { key: "Escape", defaultPrevented: false },
+        openDialogDoc,
+      ),
+    ).toBe(false);
+    expect(
+      shouldDismissToastOnEscape(
+        { key: "Enter", defaultPrevented: false },
+        noDialogDoc,
+      ),
+    ).toBe(false);
+
+    clearToasts();
+    expect(getToastSnapshot()).toHaveLength(0);
+  });
+});

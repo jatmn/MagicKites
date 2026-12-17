@@ -6,6 +6,7 @@ import { fleetLabels, shellLabels, streamLabels } from "./dashboard-labels.ts";
 import { analyticsNumber, formatDurationSeconds } from "./analytics-model.ts";
 import {
   dashboardHref,
+  dashboardNavGroups,
   dashboardSections,
   type DashboardRoute,
   type FleetPeriod,
@@ -31,7 +32,6 @@ import {
   useSecondClock,
   type PowerControls,
 } from "./fleet-view.tsx";
-import { Icon } from "./icons.tsx";
 import { formatWaitSeconds, type PoolQueueSummaryView } from "./jobs-model.ts";
 import {
   healthSorts,
@@ -41,9 +41,11 @@ import {
   type HealthSort,
 } from "./pool-health.tsx";
 import { queries } from "./queries.ts";
+import { StatusBadge } from "./ui/badge.tsx";
 import { Card, CardTitle } from "./ui/card.tsx";
 import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 import { InfoTip } from "./ui/info-tip.tsx";
+import { SidebarNav, type SidebarNavGroup } from "./ui/sidebar-nav.tsx";
 
 const alertsKey = ["manager-panel", "/v1/alerts"] as const;
 const subscribeToAlerts = (changed: () => void) =>
@@ -62,55 +64,60 @@ function NavAlertsBadge() {
   const { open, critical } = countOpenAlerts(state?.data);
   if (open === 0) return null;
   return (
-    <span
-      className={`nav-badge${critical > 0 ? " critical" : " attention"}`}
+    <StatusBadge
+      tone={critical > 0 ? "critical" : "attention"}
+      size="compact"
+      dot={false}
       aria-label={`${open} open ${open === 1 ? "alert" : "alerts"}`}
     >
       {open}
-    </span>
+    </StatusBadge>
   );
 }
 
+const sectionLabels = new Map<string, string>(
+  dashboardSections.map(({ id, label }) => [id, label]),
+);
+
 export function DashboardNav({
   route,
-  canCreate,
   canSeeUsage,
   manageUsers,
 }: {
   route: DashboardRoute;
-  canCreate: boolean;
   canSeeUsage: boolean;
   manageUsers?: boolean;
 }) {
-  return (
-    <nav className="dashboard-navigation" aria-label="Dashboard sections">
-      {dashboardSections
-        .filter(
-          ({ id }) =>
-            (id !== "users" || manageUsers) &&
-            (id !== "setup" || canCreate) &&
-            ((id !== "usage" && id !== "savings") || canSeeUsage),
-        )
-        .map(({ id, label }) => (
-          <a
-            key={id}
-            href={dashboardHref({ section: id })}
-            data-section={id}
-            aria-current={
-              route.section === id
-                ? route.section === "pools" && route.poolId
-                  ? "location"
-                  : "page"
-                : undefined
-            }
-          >
-            <Icon name={id} size={18} strokeWidth={1.8} />
-            <span className="nav-label">{label}</span>
-            {id === "activity" && <NavAlertsBadge />}
-          </a>
-        ))}
-    </nav>
-  );
+  const groups: SidebarNavGroup[] = dashboardNavGroups.map((group) => ({
+    id: group.id,
+    label: group.label,
+    items: group.sections
+      .filter(
+        (id) =>
+          (id !== "users" || manageUsers) &&
+          ((id !== "usage" && id !== "savings") || canSeeUsage),
+      )
+      .map((id) => {
+        const isCurrentSection =
+          route.section === id || (id === "pools" && route.section === "setup");
+        const current = isCurrentSection
+          ? (route.section === "pools" && route.poolId) ||
+            (route.section === "runners" && route.runnerId) ||
+            route.section === "setup"
+            ? ("location" as const)
+            : ("page" as const)
+          : undefined;
+        return {
+          id,
+          label: sectionLabels.get(id) ?? id,
+          href: dashboardHref({ section: id }),
+          icon: id,
+          current,
+          badge: id === "activity" ? <NavAlertsBadge /> : undefined,
+        };
+      }),
+  }));
+  return <SidebarNav groups={groups} ariaLabel="Dashboard sections" />;
 }
 
 export type StreamMode = "sse" | "polling" | "reconnecting";
@@ -708,7 +715,11 @@ export function FleetAttention({
             {canCreate ? (
               <>
                 <p>Connect a Buildkite queue to your Bunny runner image.</p>
-                <ActionButton icon="plus" variant="default" href="#/setup">
+                <ActionButton
+                  icon="plus"
+                  variant="default"
+                  href={dashboardHref({ section: "setup" })}
+                >
                   New pool
                 </ActionButton>
               </>
@@ -893,7 +904,11 @@ export function PoolDirectory({
             <FleetPeriodPicker period={period} onChange={onPeriodChange} />
           )}
           {canCreate && (
-            <ActionButton icon="plus" variant="default" href="#/setup">
+            <ActionButton
+              icon="plus"
+              variant="default"
+              href={dashboardHref({ section: "setup" })}
+            >
               New pool
             </ActionButton>
           )}

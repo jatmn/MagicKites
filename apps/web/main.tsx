@@ -18,6 +18,7 @@ import {
   dashboardSections,
   isShortcutIgnoredTarget,
   parseDashboardRoute,
+  resolveDashboardRedirect,
   resolveGoShortcut,
   takeDashboardDestination,
   type FleetPeriod,
@@ -114,6 +115,16 @@ const Savings = lazy(() =>
   })),
 );
 
+function canonicalizeLocationHash(): string {
+  const current = window.location.hash;
+  const redirected = resolveDashboardRedirect(current);
+  if (redirected && redirected !== current) {
+    window.history.replaceState(window.history.state, "", redirected);
+    return redirected;
+  }
+  return current;
+}
+
 function byId<T extends HTMLElement = HTMLElement>(id: string): T {
   const element = document.getElementById(id);
   if (!element) throw new Error(`Missing dashboard element ${id}`);
@@ -191,7 +202,13 @@ export function startDashboard(options?: StartDashboardOptions) {
         sync: (fn: () => void) => fn(),
       }
     : undefined;
-  const fleetLiveSections = new Set(["fleet", "pools", "settings", "savings"]);
+  const fleetLiveSections = new Set([
+    "fleet",
+    "runners",
+    "pools",
+    "settings",
+    "savings",
+  ]);
   const identity = byId("identity");
   const accountName = byId("account-name");
   const accountRole = byId("account-role");
@@ -218,7 +235,7 @@ export function startDashboard(options?: StartDashboardOptions) {
   );
   const navigationRoot = makeRoot(navigation);
   const introRoot = makeRoot(intro);
-  let route = parseDashboardRoute(window.location.hash);
+  let route = parseDashboardRoute(canonicalizeLocationHash());
   let fleetPeriod: FleetPeriod =
     (route.section === "fleet" || route.section === "pools") && route.period
       ? route.period
@@ -1332,8 +1349,9 @@ export function startDashboard(options?: StartDashboardOptions) {
       jobsView.setVisible(false);
     }
     navigation.hidden = !section;
+    const runnerId = route.section === "runners" ? route.runnerId : undefined;
     const navKey = section
-      ? `${section}\0${poolId ?? ""}\0${canCreate ? 1 : 0}\0${canSeeUsage ? 1 : 0}\0${manageUsers}`
+      ? `${section}\0${poolId ?? ""}\0${runnerId ?? ""}\0${canSeeUsage ? 1 : 0}\0${manageUsers}`
       : "";
     if (navKey !== lastNavKey) {
       lastNavKey = navKey;
@@ -1342,7 +1360,6 @@ export function startDashboard(options?: StartDashboardOptions) {
           <DashboardNav
             manageUsers={manageUsers}
             route={route}
-            canCreate={canCreate}
             canSeeUsage={canSeeUsage}
           />
         ) : null,
@@ -1573,7 +1590,9 @@ export function startDashboard(options?: StartDashboardOptions) {
     const showRunners =
       data !== null &&
       data.pools.length > 0 &&
-      (route.section === "fleet" || pool !== undefined);
+      (route.section === "fleet" ||
+        route.section === "runners" ||
+        pool !== undefined);
     fleet.hidden = !showRunners;
     if (!showRunners) {
       if (tableMounted) {
@@ -2206,7 +2225,7 @@ export function startDashboard(options?: StartDashboardOptions) {
     const previousPeriod = fleetPeriod;
     editorOpenSeq++;
     creationOpenSeq++;
-    route = parseDashboardRoute(window.location.hash);
+    route = parseDashboardRoute(canonicalizeLocationHash());
     if (route.section === "fleet" || route.section === "pools") {
       fleetPeriod = route.period ?? "24h";
     }

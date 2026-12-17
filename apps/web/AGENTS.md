@@ -5,7 +5,10 @@ Read the repository-wide rules in [../../AGENTS.md](../../AGENTS.md) first. Befo
 ## UI stack
 
 - Build dashboard pages from **shadcn/ui components on Radix** in `apps/web/ui/`, styled with **Tailwind v4** utilities on the shared design tokens, on **React 19**. Use **TanStack Query** for data fetching and **ECharts** for charts.
-- Currently implemented primitives in `apps/web/ui/`: `Button` (`button.tsx`), `Card` / `CardTitle` (`card.tsx`), `IconButton` / `ActionButton` (`icon-button.tsx`), `InfoTip` / `MissingDash` (`info-tip.tsx`), `OverflowMenu` (`overflow-menu.tsx`), and `TabBar` (`tabs.tsx`). Remaining shared-layer primitives (`PageHeader`, `StatCard`, data table, status badge, attention list, `EmptyState`, form section, side menu, and the "Technical details" disclosure) land under `#268`.
+- Shared primitives in `apps/web/ui/` (exported from `apps/web/ui/index.ts`):
+  - Layout & navigation: `PageHeader`, `PageShell`, `Breadcrumb` (`breadcrumb.tsx`), `SidebarNav` (`sidebar-nav.tsx`), `SideMenu` (`side-menu.tsx`), `TabBar` (URL-backed page tabs) and Radix `Tabs` (local stateful tabs) in `tabs.tsx`.
+  - Data display & feedback: `Card` / `CardHeader` / `CardTitle` / `CardContent` / `CardFooter` (`card.tsx`), `StatCard` / `StatCardGrid` (`stat-card.tsx`), `DataTable` / `Table` (`table.tsx`), `StatusBadge` / `Badge` (`badge.tsx`), `AttentionList` (`attention-list.tsx`), `EmptyState` / `UnavailableState` (`empty-state.tsx`), `Alert` (`alert.tsx`), `Toaster` / `toast` (`toast.tsx`), `Skeleton` / `SkeletonRows` (`skeleton.tsx`), `TechnicalDetails` (`technical-details.tsx`), `InfoTip` / `MissingDash` (`info-tip.tsx`), and Radix `Tooltip` (`tooltip.tsx`).
+  - Forms & overlays: `Button` (`button.tsx`), `IconButton` / `ActionButton` (`icon-button.tsx`), `FormSection` / `FormField` (`form-section.tsx`), `Input` / `Textarea` / `Label` (`input.tsx`), Radix `Select` / `NativeSelect` (`select.tsx`), Radix `Switch` (`switch.tsx`), Radix `Checkbox` (`checkbox.tsx`), Radix `Dialog` (`dialog.tsx`), Radix `Sheet` (`sheet.tsx`), and Radix `DropdownMenu` (`dropdown-menu.tsx`). Legacy `OverflowMenu` (`overflow-menu.tsx`) stays only until remaining legacy callers convert to `DropdownMenu`; use `InfoTip` for `?` label help tips and `Tooltip` for general hover tips.
 - If `apps/web/ui/` does not yet have a needed component, add it to `apps/web/ui/` as a shadcn/ui component, with a test, in the same PR.
 - Components in `apps/web/ui/` own their look. Pages pick a `variant` or `size` and do not restyle a shared component with extra classes. Layout classes (width, flex, margin, position) belong on the parent. A new generic look becomes a new variant of the shared component.
 - `apps/web/styles.css` is reserved for design tokens and base styles only — do not add page-specific CSS classes or selectors. Legacy page-prefixed selectors are frozen in `scripts/lint-baseline.json` and shrink to zero during `#268`.
@@ -28,12 +31,12 @@ Dashboard work uses the stack above.
 
 ## Page template
 
-- Every routed page uses the shared page template (landed in `#268` or added to `apps/web/ui/` first): shared page header (`PageHeader` from `apps/web/ui/`, title plus optional page-level actions), optional sub-navigation, then content made only of shared components (`StatCard`, data table, status badge, attention list, `EmptyState` / unavailable state, form section). No raw text nodes or `<p>` paragraphs directly in page bodies.
+- Every routed page uses the shared page template in `apps/web/ui/`: shared page header (`PageHeader` / `PageShell`), optional sub-navigation (`TabBar` or `SideMenu`), then content made only of shared components (`StatCard`, `DataTable`, `StatusBadge`, `AttentionList`, `EmptyState` / `UnavailableState`, `FormSection`). No raw text nodes or `<p>` paragraphs directly in page bodies.
 - One job per page. Place new information on the page whose job it is, or on a new drill-down page or route, never appended as another section or line of text on an existing page.
 - Text budget: a short title, no explanatory paragraphs, and help only in a help tip (`InfoTip`) or a docs link. Every number has a label, with no slash-separated values.
 - Buttons use the shared `Button` variants in `apps/web/ui/button.tsx` — primary (`variant="default"`), secondary (`variant="outline"`), and danger (`variant="destructive"`), plus `variant="ghost"` for subtle actions — with visible labels. Icon-only buttons (`IconButton`) are allowed only for universal toolbar actions with an accessible name.
 - Unavailable or empty states use the shared `EmptyState` / unavailable component in `apps/web/ui/` with a reason and a next step. A bare `"unavailable"`, `"Not checked"`, or `"None found"` is never allowed.
-- Put digests, IDs, and raw timestamps behind the shared "Technical details" disclosure (to be shared under `apps/web/ui/` in `#268`).
+- Put digests, IDs, and raw timestamps behind the shared `TechnicalDetails` disclosure in `apps/web/ui/technical-details.tsx`.
 - Analytics is the visual reference: new pages reuse its tab bar, cards, and type scale.
 - Use design tokens and Tailwind utilities only — no static inline `style` props and no hard-coded colors or font sizes (runtime-computed values such as dynamic widths or coordinates are allowed).
 

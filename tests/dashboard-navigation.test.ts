@@ -46,7 +46,7 @@ describe("dashboard navigation", () => {
   test("round trips every Analytics tab and supports #/history and #/analytics", () => {
     expect(parseDashboardRoute("#/history")).toEqual({ section: "history" });
     expect(parseDashboardRoute("#/analytics")).toEqual({ section: "history" });
-    expect(dashboardHref({ section: "history" })).toBe("#/history");
+    expect(dashboardHref({ section: "history" })).toBe("#/analytics");
     for (const { id } of analyticsTabs) {
       const route = { section: "history", tab: id } as const;
       const href = dashboardHref(route);

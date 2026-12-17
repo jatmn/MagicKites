@@ -12,7 +12,10 @@ test("API usage links to Settings and shows quota headroom, missing headers, com
     link: "#/settings/api-usage",
   });
   expect(link?.label).toContain("API usage");
-  expect(parseDashboardRoute(link!.href)).toEqual({ section: "settings" });
+  expect(parseDashboardRoute(link!.href)).toEqual({
+    section: "settings",
+    page: "api-usage",
+  });
   const html = renderToStaticMarkup(
     <ApiReport
       data={{
