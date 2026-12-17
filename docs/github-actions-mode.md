@@ -266,3 +266,4 @@ Magic Containers scale-down or replacement):
   no local Docker daemon and enforce a fixed 10 GiB per-container temporary disk
   limit. Review [Bunny runner limits](runner-limits.md) and
   the [shared runner image](runner-image.md) before sizing workloads.
+
