@@ -2,7 +2,6 @@
   outline-color: var(--focus);
 }
 
-.pool-directory,
 .setup-page,
 [data-dashboard-section] > .panel {
   padding: var(--panel-space);
@@ -17,70 +16,6 @@
 #pools-heading + a {
   font-size: 0.9rem;
   font-weight: 600;
-}
-.dashboard-pool-directory {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-}
-
-.dashboard-pool-directory li {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: center;
-  gap: 0.45rem 1rem;
-  padding: 0.8rem 0;
-  border-top: 1px solid var(--border);
-}
-
-.dashboard-pool-directory a {
-  font-weight: 650;
-}
-.dashboard-pool-directory li > div {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.pool-directory-controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 0.6rem 1rem;
-}
-.pool-search-field {
-  display: grid;
-  gap: 0.25rem;
-  color: var(--muted);
-  font-size: 0.76rem;
-  font-weight: 650;
-  min-width: min(100%, 15rem);
-}
-.pool-search-field :is(input, select) {
-  border: 1px solid var(--field-border);
-  border-radius: 0.4rem;
-  padding: 0.38rem 0.55rem;
-  min-height: 2.1rem;
-  background: var(--input-bg);
-  color: var(--ink);
-  font-size: 0.84rem;
-  font-weight: 500;
-}
-.pool-directory-main {
-  flex: 1 1 20rem;
-}
-.pool-directory-metrics {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(7.5rem, 11rem));
-  gap: 0.45rem 0.9rem;
-  margin-top: 0.5rem;
-}
-.mini-metric {
-  display: grid;
-  gap: 0.2rem;
-  font-size: 0.75rem;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
 }
 
 .pool-health {
@@ -99,7 +34,6 @@
   gap: 0.1rem;
   align-content: start;
 }
-.mini-metric strong,
 .pool-health strong {
   color: var(--ink);
   font-weight: 650;

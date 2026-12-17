@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState, useSyncExternalStore } from "react";
 import type { AnalyticsSummary } from "../../packages/metrics/analytics.ts";
 import {
@@ -15,39 +16,34 @@ import {
   type FleetPeriod,
 } from "./dashboard-navigation.ts";
 import {
-  describeProviderAuthIssue,
   bytes,
   cores,
   count,
+  describeProviderAuthIssue,
+  poolDetailCounts,
   poolLimitEnforcement,
   poolOverview,
   type FleetResponse,
   type Pool,
 } from "./fleet-model.ts";
 import {
-  Badge,
-  FleetPeriodPicker,
-  LimitAttentionBadge,
-  MetricTrack,
-  PoolObservation,
   PoolPowerFeedback,
   PoolPowerSwitch,
   useSecondClock,
   type PowerControls,
 } from "./fleet-view.tsx";
 import { formatWaitSeconds, type PoolQueueSummaryView } from "./jobs-model.ts";
-import {
-  healthSorts,
-  PoolHealthRow,
-  sortByHealth,
-  usePoolHealth,
-  type HealthSort,
-} from "./pool-health.tsx";
-import { queries } from "./queries.ts";
-import { AttentionList, EmptyState, PageHeader } from "./ui/index.ts";
+import type { ReleasesView } from "./releases-model.ts";
+import { Button } from "./ui/button.tsx";
+import { UnavailableState } from "./ui/empty-state.tsx";
+import { Input } from "./ui/input.tsx";
+import { PageHeader, PageShell } from "./ui/page-header.tsx";
+import { DataTable, type DataTableColumn } from "./ui/table.tsx";
+import { fetchJson, queries } from "./queries.ts";
+import { AttentionList, EmptyState } from "./ui/index.ts";
 import { StatusBadge } from "./ui/badge.tsx";
 import { Card, CardTitle } from "./ui/card.tsx";
-import { ActionButton, IconButton } from "./ui/icon-button.tsx";
+import { ActionButton } from "./ui/icon-button.tsx";
 import { SidebarNav, type SidebarNavGroup } from "./ui/sidebar-nav.tsx";
 
 const alertsKey = ["manager-panel", "/v1/alerts"] as const;
@@ -494,80 +490,6 @@ export function FleetAttention({
   );
 }
 
-function poolAgentCounts(pool: Pool): {
-  busy: number | null;
-  idle: number | null;
-  connected: number | null;
-} {
-  const agents = pool.queueAgents;
-  if (agents) {
-    const connectedAgents = agents.filter(
-      ({ connection }) => connection === "connected",
-    );
-    const connected = connectedAgents.length;
-    const known = connectedAgents.every(
-      ({ activity }) => activity !== "unknown",
-    );
-    return {
-      connected,
-      busy: known
-        ? connectedAgents.filter(
-            ({ activity, paused }) => !paused && activity === "busy",
-          ).length
-        : null,
-      idle: known
-        ? connectedAgents.filter(
-            ({ activity, paused }) => !paused && activity === "idle",
-          ).length
-        : null,
-    };
-  }
-  let busy = 0;
-  let idle = 0;
-  let connected = 0;
-  for (const runner of pool.runners ?? []) {
-    for (const pod of runner.pods) {
-      if (
-        pod.agent &&
-        pod.agent !== "unknown" &&
-        pod.agent.connection === "connected"
-      ) {
-        connected++;
-        if (!pod.agent.paused) {
-          if (pod.agent.activity === "busy") busy++;
-          else if (pod.agent.activity === "idle") idle++;
-        }
-      }
-    }
-  }
-  return { busy, idle, connected };
-}
-
-function poolCountSummary(pool: Pool): string {
-  const desired = pool.desired === null ? "—" : String(pool.desired);
-  const parts = [`${pool.inFlight}/${desired} runners`];
-  if (pool.counts) {
-    const states: string[] = [];
-    if (pool.counts.active > 0) states.push(`${pool.counts.active} active`);
-    if (pool.counts.busy !== null && pool.counts.busy > 0)
-      states.push(`${pool.counts.busy} busy`);
-    if (pool.counts.idle !== null && pool.counts.idle > 0)
-      states.push(`${pool.counts.idle} idle`);
-    if (pool.counts.starting > 0)
-      states.push(`${pool.counts.starting} starting`);
-    if (pool.counts.draining > 0)
-      states.push(`${pool.counts.draining} shutting down`);
-    if (states.length > 0) parts.push(states.join(", "));
-  } else {
-    const { busy, idle } = poolAgentCounts(pool);
-    if ((busy ?? 0) > 0 || (idle ?? 0) > 0)
-      parts.push(`${busy ?? 0} busy, ${idle ?? 0} idle`);
-  }
-  return parts.join(" · ");
-}
-
-type PoolStatusFilter = "all" | "active" | "off" | "attention";
-
 function poolNeedsAttention(pool: Pool): boolean {
   return (
     pool.status !== "observed" ||
@@ -582,407 +504,354 @@ function poolNeedsAttention(pool: Pool): boolean {
   );
 }
 
-export function PoolDirectory({
-  pools,
-  settings,
-  canViewSettings,
-  power,
-  canCreate = false,
-  title,
-  queueSummaries,
-  period = "24h",
-  onPeriodChange,
-}: {
-  canViewSettings?: ((pool: Pool) => boolean) | undefined;
+const poolFilters = {
+  all: "All",
+  active: "Active",
+  off: "Off",
+  attention: "Needs attention",
+} as const;
+
+function poolWarning(pool: Pool, queue?: PoolQueueSummaryView) {
+  const auth = pool.providerAuthErrors?.[0];
+  if (auth) return describeProviderAuthIssue(auth);
+  if (pool.podLimitsExceeded?.length) return "Above Bunny limits";
+  if (pool.control?.inventoryFailure || pool.status !== "observed")
+    return "Couldn't check Bunny";
+  if (pool.observationStale) return "Runner data stale";
+  if (pool.agentsReadable === false) return "Couldn't check agents";
+  if (pool.control?.policyNotice)
+    return pool.control.policyNotice.issues.includes("missing-scaling-policy")
+      ? "Scaling settings missing"
+      : "Check scaling settings";
+  if (pool.capped) return "Runner limit reached";
+  if (poolLimitEnforcement(pool)?.status === "not-enforced")
+    return "Limits not enforced";
+  if (queue?.intakePaused) return "Intake paused";
+  if (queue?.waitThresholdExceeded) return "Long queue wait";
+  return null;
+}
+
+interface PoolDirectoryProps {
   pools: readonly Pool[];
   settings?: ((pool: Pool) => void) | undefined;
+  canViewSettings?: ((pool: Pool) => boolean) | undefined;
   power?: PowerControls | undefined;
   canCreate?: boolean;
-  title?: string | undefined;
+  title?: string;
   queueSummaries?: ReadonlyMap<string, PoolQueueSummaryView> | undefined;
+  queueReadable?: boolean | undefined;
+  queueError?: string | undefined;
   period?: FleetPeriod;
-  onPeriodChange?: ((period: FleetPeriod) => void) | undefined;
-}) {
-  const [search, setSearch] = useState("");
-  const [sort, setSort] = useState<HealthSort>("default");
-  const { data: health, status } = usePoolHealth(
-    period,
-    !!onPeriodChange && pools.length > 0,
-  );
-  const [statusFilter, setStatusFilter] = useState<PoolStatusFilter>("all");
-  const counts = useMemo(() => {
-    let active = 0;
-    let off = 0;
-    let attention = 0;
-    for (const pool of pools) {
-      if (pool.power?.off) off++;
-      else active++;
-      if (poolNeedsAttention(pool)) attention++;
-    }
-    return { all: pools.length, active, off, attention };
-  }, [pools]);
-  const unreporting = useMemo(
-    () => pools.filter((pool) => pool.status !== "observed").length,
-    [pools],
-  );
-  const filtered = useMemo(() => {
-    const query = search.trim().toLowerCase();
-    return pools.filter((pool) => {
-      if (statusFilter === "active" && pool.power?.off) return false;
-      if (statusFilter === "off" && !pool.power?.off) return false;
-      if (statusFilter === "attention" && !poolNeedsAttention(pool))
-        return false;
-      if (!query) return true;
-      return (
-        pool.name.toLowerCase().includes(query) ||
-        pool.id.toLowerCase().includes(query) ||
-        pool.queue.toLowerCase().includes(query) ||
-        pool.region.toLowerCase().includes(query)
-      );
-    });
-  }, [pools, search, statusFilter]);
-  const sorted = useMemo(
-    () => sortByHealth(filtered, sort, health?.byPool),
-    [filtered, sort, health],
-  );
+}
 
-  return (
-    <Card className="pool-directory" aria-labelledby="pool-directory-heading">
-      <div className="panel-section-heading">
-        <div className="pool-directory-title">
-          <CardTitle id="pool-directory-heading">
-            {title ?? (settings ? "Pool settings" : "Runner pools")}
-          </CardTitle>
-          {unreporting > 0 && (
-            <Badge
-              tone="attention"
-              label={`${unreporting} ${unreporting === 1 ? "pool" : "pools"} couldn't be checked`}
-            />
-          )}
-        </div>
-        <div className="table-heading-actions">
-          {onPeriodChange && (
-            <FleetPeriodPicker period={period} onChange={onPeriodChange} />
-          )}
-          {canCreate && (
-            <ActionButton
-              icon="plus"
-              variant="default"
-              href={dashboardHref({ section: "setup" })}
-            >
-              New pool
-            </ActionButton>
-          )}
-        </div>
-      </div>
-      {pools.length > 0 && (
-        <div className="pool-directory-controls">
-          <div
-            className="quick-filters"
-            role="group"
-            aria-label="Filter pools by status"
-          >
-            {(
-              [
-                ["all", "All", counts.all],
-                ["active", "Active", counts.active],
-                ["off", fleetLabels.offOrShuttingDown, counts.off],
-                ["attention", fleetLabels.needsAttention, counts.attention],
-              ] as const
-            ).map(([id, label, total]) => (
-              <button
-                key={id}
-                type="button"
-                className={`filter-pill${id === "attention" && total > 0 ? " filter-pill-attention" : ""}`}
-                aria-pressed={statusFilter === id}
-                onClick={() => setStatusFilter(id)}
-              >
-                {label} <span className="pill-count">{count(total)}</span>
-              </button>
-            ))}
-          </div>
-          {onPeriodChange && (
-            <label className="pool-search-field">
-              Sort pools
-              <select
-                value={sort}
-                onChange={(event) => setSort(event.target.value as HealthSort)}
-              >
-                {Object.entries(healthSorts).map(([key, label]) => (
-                  <option key={key} value={key}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          <label className="pool-search-field">
-            Search pools
-            <input
-              id="pool-search"
-              type="search"
-              value={search}
-              placeholder="Filter by name, queue, region…"
-              autoComplete="off"
-              onChange={(event) => setSearch(event.target.value)}
-            />
-          </label>
-        </div>
-      )}
-      {onPeriodChange && health && pools.length > 0 && (
-        <p className="pool-health-note muted">{health.caption}</p>
-      )}
-      {pools.length > 0 ? (
-        filtered.length > 0 ? (
-          <ul className="dashboard-pool-directory">
-            {sorted.map((pool) => {
-              const overview = poolOverview(pool);
-              const agents = poolAgentCounts(pool);
-              const enforcement = poolLimitEnforcement(pool);
-              const queueSummary = queueSummaries?.get(pool.id);
-              const firstRunningJob =
-                queueSummary?.currentJobs[0] ??
-                pool.runners
-                  ?.flatMap((r) => r.pods)
-                  .map((p) =>
-                    p.agent && p.agent !== "unknown" ? p.agent.job : null,
-                  )
-                  .find((j) => j !== null) ??
-                null;
-              const sizeLine = overview.poolSize
-                ? overview.poolSize.label
-                : "No limit set";
-              const sizeBreakdown =
-                overview.runnersBySize.counts.length > 0
-                  ? overview.runnersBySize.summary
-                  : null;
-              const poolTotalSummary =
-                overview.poolDesiredCpuCores !== null &&
-                overview.poolDesiredRamBytes !== null
-                  ? `Pool total ${cores(overview.poolDesiredCpuCores)} / ${bytes(overview.poolDesiredRamBytes)}`
-                  : null;
-              const routed =
-                pool.routingBackend === "github" ||
-                pool.routingBackend === "shared";
-              const runningNow = routed
-                ? queueSummary?.sharedQueueIncomplete
-                  ? undefined
-                  : queueSummary?.runningCount
-                : pool.jobs?.runningNow;
-              const jobsSummary =
-                pool.jobs?.jobsRun != null
-                  ? `${count(pool.jobs.jobsRun)} jobs (${pool.jobs.period})${runningNow != null ? ` · ${count(runningNow)} running` : ""}`
-                  : null;
-              return (
-                <li key={pool.id} className="pool-directory-item">
-                  <div className="pool-directory-main">
-                    <div className="pool-directory-title-row">
-                      <a
-                        href={dashboardHref({
-                          section: "pools",
-                          poolId: pool.id,
-                          period,
-                        })}
-                      >
-                        {pool.name}
-                      </a>
-                      <span className="pool-directory-job-pill">
-                        {firstRunningJob ? (
-                          <Badge
-                            label={`Running: ${firstRunningJob.label}`}
-                            tone="active"
-                          />
-                        ) : routed &&
-                          (runningNow == null || pool.counts?.busy) ? (
-                          <Badge label="Job details unavailable" />
-                        ) : (
-                          <Badge label="Idle" tone="good" />
-                        )}
-                        {queueSummary?.sharedQueueIncomplete ? (
-                          <Badge
-                            label="Buildkite queue unavailable"
-                            tone="attention"
-                          />
-                        ) : (
-                          queueSummary &&
-                          queueSummary.queueDepth > 0 && (
-                            <Badge
-                              label={`${count(queueSummary.queueDepth)} waiting${queueSummary.oldestWaitSeconds !== null ? ` · oldest ${formatWaitSeconds(queueSummary.oldestWaitSeconds)}` : ""}`}
-                              tone={
-                                queueSummary.waitThresholdExceeded
-                                  ? "critical"
-                                  : "attention"
-                              }
-                            />
-                          )
-                        )}
-                        {queueSummary?.intakePaused && (
-                          <Badge label="Intake paused" tone="attention" />
-                        )}
-                      </span>
-                    </div>
-                    <p className="muted">
-                      {pool.queue} · {pool.region} · {poolCountSummary(pool)}
-                      {jobsSummary ? ` · ${jobsSummary}` : ""}
-                    </p>
-                    <p className="muted">
-                      Size: {sizeLine}
-                      {sizeBreakdown ? ` · ${sizeBreakdown}` : ""}
-                      {poolTotalSummary ? ` · ${poolTotalSummary}` : ""}
-                      {pool.effectiveOperatingMaximum !== undefined
-                        ? ` · max ${count(pool.effectiveOperatingMaximum)} runners`
-                        : ""}
-                    </p>
-                    <div className="pool-directory-metrics">
-                      <div className="mini-metric">
-                        <span>
-                          {fleetLabels.busyConnected}{" "}
-                          <strong>
-                            {agents.busy === null && agents.connected === null
-                              ? "—"
-                              : `${count(agents.busy)}/${count(agents.connected)}`}
-                          </strong>
-                        </span>
-                        <MetricTrack
-                          metric="jobs"
-                          label={`${pool.name} busy runners`}
-                          value={agents.busy}
-                          limit={agents.connected}
-                          format={count}
-                        />
-                      </div>
-                      <div className="mini-metric">
-                        <span className="runner-metric-value">
-                          CPU:{" "}
-                          <strong>
-                            {formatPercent(
-                              overview.cpuCores,
-                              overview.cpuLimitCores,
-                            )}
-                          </strong>
-                          <LimitAttentionBadge
-                            ratio={overview.cpuRatio}
-                            metric="cpu"
-                          />
-                        </span>
-                        <MetricTrack
-                          metric="cpu"
-                          label={`${pool.name} CPU use against limit`}
-                          value={overview.cpuCores}
-                          limit={overview.cpuLimitCores}
-                          format={cores}
-                        />
-                      </div>
-                      <div className="mini-metric">
-                        <span className="runner-metric-value">
-                          Memory:{" "}
-                          <strong>
-                            {formatPercent(
-                              overview.ramBytes,
-                              overview.ramLimitBytes,
-                            )}
-                          </strong>
-                          <LimitAttentionBadge
-                            ratio={overview.ramRatio}
-                            metric="ram"
-                          />
-                        </span>
-                        <MetricTrack
-                          metric="ram"
-                          label={`${pool.name} memory use against limit`}
-                          value={overview.ramBytes}
-                          limit={overview.ramLimitBytes}
-                          format={bytes}
-                        />
-                      </div>
-                    </div>
-                    {onPeriodChange && (
-                      <PoolHealthRow
-                        poolId={pool.id}
-                        period={period}
-                        health={health?.byPool.get(pool.id)}
-                        bins={health?.bucketCount}
-                        status={status}
-                      />
-                    )}
-                  </div>
-                  <div className="directory-actions">
-                    <PoolObservation pool={pool} includeWarnings />
-                    {enforcement && (
-                      <Badge
-                        label={enforcement.label}
-                        tone={enforcement.tone}
-                        title={enforcement.title}
-                      />
-                    )}
-                    {pool.capped && (
-                      <Badge
-                        tone="attention"
-                        label={`Limited to ${count(pool.capped.maximum)} of ${count(pool.capped.requested)} runners`}
-                        title={`Scaling asked for ${pool.capped.requested} runners but the pool's maximum is ${pool.capped.maximum}.`}
-                      />
-                    )}
-                    {pool.capped &&
-                      settings &&
-                      (!canViewSettings || canViewSettings(pool)) && (
-                        <a
-                          href={dashboardHref({
-                            section: "settings",
-                            limitPool: pool.id,
-                          })}
-                        >
-                          View limit
-                        </a>
-                      )}
-                    <PoolPowerSwitch pool={pool} controls={power} />
-                    {settings &&
-                      (!canViewSettings || canViewSettings(pool)) && (
-                        <IconButton
-                          icon="settings"
-                          size="row"
-                          hasPopup="dialog"
-                          label={`Settings for ${pool.name}`}
-                          tooltip="Pool settings"
-                          onClick={() => settings(pool)}
-                        />
-                      )}
-                  </div>
-                  <PoolPowerFeedback pool={pool} controls={power} />
-                </li>
-              );
+function poolDirectoryRows(
+  { pools, queueSummaries, queueReadable, queueError }: PoolDirectoryProps,
+  search: string,
+  statusFilter: keyof typeof poolFilters,
+) {
+  const query = search.trim().toLowerCase();
+  return pools.flatMap((pool) => {
+    if (statusFilter === "active" && pool.power?.off) return [];
+    if (statusFilter === "off" && !pool.power?.off) return [];
+    if (
+      query &&
+      ![pool.name, pool.id, pool.queue, pool.region].some((field) =>
+        field.toLowerCase().includes(query),
+      )
+    )
+      return [];
+    const summary = queueError ? undefined : queueSummaries?.get(pool.id);
+    const incomplete =
+      summary?.sharedQueueIncomplete ||
+      (queueReadable === false && pool.routingBackend !== "github");
+    const queue =
+      incomplete && pool.routingBackend !== "shared" ? undefined : summary;
+    const { busy, connected } = poolDetailCounts(pool);
+    const warning =
+      poolWarning(pool, queue) ??
+      (busy === null && !pool.power?.off && !queue?.runningCount
+        ? "Runner activity unknown"
+        : null);
+    if (statusFilter === "attention" && !warning) return [];
+    const online =
+      connected ??
+      (pool.agentsReadable === false
+        ? null
+        : (pool.runners
+            ?.flatMap((runner) => runner.pods)
+            .filter(
+              ({ agent }) =>
+                agent &&
+                agent !== "unknown" &&
+                agent.connection === "connected",
+            ).length ?? null));
+    return [
+      {
+        pool,
+        queue,
+        incomplete,
+        warning,
+        busy,
+        online,
+        overview: poolOverview(pool),
+      },
+    ];
+  });
+}
+
+function poolDirectoryColumns(
+  { period = "24h", settings, power, canViewSettings }: PoolDirectoryProps,
+  versions: ReadonlyMap<string, string> | undefined,
+) {
+  const fields: DataTableColumn<
+    ReturnType<typeof poolDirectoryRows>[number]
+  >[] = [
+    {
+      id: "pool",
+      header: "Pool",
+      cell: ({ pool }) => (
+        <div className="flex flex-wrap items-center gap-2">
+          <a
+            href={dashboardHref({
+              section: "pools",
+              poolId: pool.id,
+              period,
             })}
-          </ul>
-        ) : (
-          <p className="muted">No pools match these filters.</p>
-        )
-      ) : (
-        <p className="muted">
-          No pools are available to this account.
-          {canCreate ? (
-            <>
-              {" "}
-              <a href={dashboardHref({ section: "setup" })}>Create a pool</a>.
-            </>
-          ) : (
-            " Ask an installation Admin to create one or grant you access."
+          >
+            {pool.name}
+          </a>
+          {(pool.routingBackend === "shared" ||
+            pool.routingBackend === "github") && (
+            <StatusBadge size="compact" dot={false}>
+              {pool.routingBackend === "shared" ? "Shared" : "GitHub"}
+            </StatusBadge>
           )}
-        </p>
-      )}
-    </Card>
+        </div>
+      ),
+    },
+    {
+      id: "status",
+      header: "Status",
+      cell: ({ pool, warning, busy, queue }) => {
+        if (warning)
+          return <StatusBadge tone="attention">{warning}</StatusBadge>;
+        if (pool.power?.off)
+          return pool.power.remaining > 0 ? (
+            <StatusBadge tone="attention">Shutting down</StatusBadge>
+          ) : (
+            <StatusBadge>Off</StatusBadge>
+          );
+        if (busy || queue?.runningCount)
+          return <StatusBadge tone="active">Busy</StatusBadge>;
+        return <StatusBadge tone="good">Idle</StatusBadge>;
+      },
+    },
+    {
+      id: "runners",
+      header: "Runners",
+      align: "right",
+      cell: ({ busy, online }) =>
+        busy === null || online === null
+          ? "—"
+          : `${count(busy)} busy of ${count(online)} connected`,
+    },
+  ];
+  if (settings) {
+    fields.push(
+      {
+        id: "power",
+        header: "Power",
+        cell: ({ pool }) => (
+          <>
+            <PoolPowerSwitch pool={pool} controls={power} />
+            <PoolPowerFeedback pool={pool} controls={power} />
+          </>
+        ),
+      },
+      {
+        id: "settings",
+        header: "Settings",
+        cell: ({ pool }) =>
+          !canViewSettings || canViewSettings(pool) ? (
+            <ActionButton
+              variant="outline"
+              icon="settings"
+              onClick={() => settings(pool)}
+              aria-label={`Settings for ${pool.name}`}
+            >
+              Settings
+            </ActionButton>
+          ) : null,
+      },
+    );
+  } else {
+    fields.push(
+      {
+        id: "waiting",
+        header: "Waiting",
+        align: "right",
+        cell: ({ queue, incomplete }) => {
+          if (!queue || (incomplete && !queue.queueDepth)) return "—";
+          return (
+            <>
+              {incomplete
+                ? `≥${count(queue.queueDepth)}`
+                : count(queue.queueDepth)}
+              {!incomplete &&
+                queue.queueDepth > 0 &&
+                queue.oldestWaitSeconds !== null && (
+                  <span className="ml-2 whitespace-nowrap text-[var(--muted)]">{`oldest ${formatWaitSeconds(queue.oldestWaitSeconds)}`}</span>
+                )}
+            </>
+          );
+        },
+      },
+      {
+        id: "cpu",
+        header: "CPU",
+        align: "right",
+        cell: ({ overview }) =>
+          overview.cpuLimitCores
+            ? formatPercent(overview.cpuCores, overview.cpuLimitCores)
+            : cores(overview.cpuCores),
+      },
+      {
+        id: "memory",
+        header: "Memory",
+        align: "right",
+        cell: ({ overview }) =>
+          overview.ramLimitBytes
+            ? formatPercent(overview.ramBytes, overview.ramLimitBytes)
+            : bytes(overview.ramBytes),
+      },
+      {
+        id: "version",
+        header: "Version",
+        // Releases can refresh under a new session before the displayed grants change.
+        cell: ({ pool }) =>
+          canViewSettings?.(pool) ? (versions?.get(pool.id) ?? "—") : "—",
+      },
+    );
+  }
+  return fields;
+}
+
+export function PoolDirectory(props: PoolDirectoryProps) {
+  const { pools, settings, canCreate, title, queueError } = props;
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] =
+    useState<keyof typeof poolFilters>("all");
+  // Releases includes the configured version even when no runners are online.
+  const releases = useQuery(
+    {
+      queryKey: ["manager-releases", "pools"],
+      queryFn: ({ signal }) => fetchJson<ReleasesView>("/v1/releases", signal),
+      enabled: !settings && pools.length > 0,
+      refetchInterval: 30_000,
+      select: (data) =>
+        new Map(data.pools.map(({ poolId, version }) => [poolId, version])),
+    },
+    queries,
+  );
+  const rows = poolDirectoryRows(props, search, statusFilter);
+  const notice =
+    queueError ??
+    (rows.some(({ incomplete }) => incomplete)
+      ? "Buildkite disconnected. Check access. Counts include only known jobs."
+      : !settings && releases.isError
+        ? "Couldn’t load pool versions. Retrying."
+        : undefined);
+  const columns = poolDirectoryColumns(
+    props,
+    releases.isError ? undefined : releases.data,
+  );
+  const pageTitle = title ?? (settings ? "Pool settings" : "Pools");
+  return (
+    <PageShell
+      header={
+        <PageHeader
+          as="h2"
+          title={pageTitle}
+          actions={
+            <>
+              {pools.length > 0 && (
+                <>
+                  <fieldset
+                    aria-label="Filter pools by status"
+                    className="m-0 flex min-w-0 flex-wrap gap-1 border-0 p-0"
+                  >
+                    {(
+                      Object.keys(poolFilters) as (keyof typeof poolFilters)[]
+                    ).map((id) => (
+                      <Button
+                        key={id}
+                        variant="filter"
+                        aria-label={
+                          id === "off"
+                            ? fleetLabels.offOrShuttingDown
+                            : undefined
+                        }
+                        aria-pressed={statusFilter === id}
+                        onClick={() => setStatusFilter(id)}
+                      >
+                        {poolFilters[id]}
+                      </Button>
+                    ))}
+                  </fieldset>
+                  <div className="min-w-0">
+                    <Input
+                      id="pool-search"
+                      type="search"
+                      aria-label="Search pools"
+                      value={search}
+                      placeholder="Search pools"
+                      autoComplete="off"
+                      onChange={(event) => setSearch(event.target.value)}
+                    />
+                  </div>
+                </>
+              )}
+              {canCreate && (
+                <ActionButton
+                  icon="plus"
+                  variant="default"
+                  href={dashboardHref({ section: "setup" })}
+                >
+                  New pool
+                </ActionButton>
+              )}
+            </>
+          }
+        />
+      }
+    >
+      <DataTable
+        columns={columns}
+        rows={rows}
+        rowKey={({ pool }) => pool.id}
+        caption={pageTitle}
+        empty={{
+          message: pools.length
+            ? "No matching pools. Change your filters."
+            : canCreate
+              ? "No pools yet."
+              : "No visible pools. Ask an admin for access.",
+        }}
+        unavailableNote={
+          notice ? { message: notice, tone: "unavailable" } : undefined
+        }
+      />
+    </PageShell>
   );
 }
 
 export function PoolUnavailable({ status }: { status: string }) {
   return (
-    <Card className="pool-directory" aria-label="Pool unavailable">
-      {status && (
-        <p className="notice" role="status">
-          {status}
-        </p>
-      )}
-      <p>This pool is unavailable to your account.</p>
-      <a href={dashboardHref({ section: "pools" })}>Back to pools</a>
-    </Card>
+    <UnavailableState
+      message={status || "This account can’t access this pool."}
+      actionLabel="Back to pools"
+      actionHref={dashboardHref({ section: "pools" })}
+    />
   );
 }
 

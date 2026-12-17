@@ -1,6 +1,6 @@
 # Fleet dashboard
 
-The dashboard opens on **Fleet**, which summarizes active runners, completed jobs, CPU, memory and items needing attention. Select **Active runners** or **Runners** to search, filter and export the runner list. Use the section links for **Pools**, **Jobs**, **New pool**, **Activity**, **Analytics**, **Costs**, **Savings**, **Releases**, and **Settings**. Each section can be bookmarked, and each pool has a detail link in **Pools**.
+The dashboard opens on **Fleet**, which summarizes active runners, completed jobs, CPU, memory and items needing attention. Select **Active runners** or **Runners** to search, filter and export the runner list. Use the section links for **Pools**, **Jobs**, **Activity**, **Analytics**, **Costs**, **Savings**, **Releases**, and **Settings**. Each section can be bookmarked, and each pool has a detail link in **Pools**.
 
 **Costs → History** compares UTC months with recorded usage over the last 400 days. The earliest month may have only partial data. Expand a month for its pools, select a month or pool to open its overview, or export all rows as CSV. The chart marks the first daily maximum across the selected range. Runner hours and peaks use observed pod lifetimes from first sighting through the last observed minute. This matches Analytics running runners at minute resolution. Wider Analytics buckets average the count and can smooth out short peaks. Delayed collection marks the month partial without extending a pod’s observed lifetime. Jobs count when they finish. Partial rows warn of missing usage measurements. Idle and busy estimates also need sampled activity.
 
@@ -31,7 +31,7 @@ On a pool detail page, choose a runner state to filter the runner table or a job
 
 The activity bars average complete runner observations. A runner shutting down while finishing a job counts once in the shutdown segment. The line reconstructs the highest number of jobs waiting at once in each interval from recorded queue and start times. It excludes unfinished jobs and can understate earlier peaks while work is in progress. Gaps indicate missing evidence. Scaling markers link to **Activity**.
 
-An installation Admin can create a pool from **New pool**, including on a new installation with no pools. Creation saves the pool's runner setup and **Maximum runners**, and scaling settings if chosen. Without scaling settings, no runners start: open the pool's details and choose **Settings** to save them, or use **Open Settings** on the pool's scaling warning. The pool card also warns, with the same action, when **Maximum runners right now** holds it below what its scaling settings ask for. From **Settings**, open a pool directly and choose **Scaling**, **Schedule** or **Capacity**. Each section shows its save result next to its Save button.
+An installation Admin can create a pool from **Pools → New pool**, including on a new installation with no pools. Creation saves the pool's runner setup and **Maximum runners**, and scaling settings if chosen. Without scaling settings, no runners start: open the pool's details and choose **Settings** to save them, or use **Open Settings** on the pool's scaling warning. The pool card also warns, with the same action, when **Maximum runners right now** holds it below what its scaling settings ask for. From **Settings**, open a pool directly and choose **Scaling**, **Schedule** or **Capacity**. Each section shows its save result next to its Save button.
 
 Select a runner name to open its detail page. Expand **Technical details** for identifiers and diagnostics, or **Logs** to read logs with permission. The page offers authorized users **Pause runner**, **Resume runner**, **Replace runner**, and **Shut down runner** for the selected runner. The panel shows Bunny-write and safety-check gates and tracks the action after submission. The Activity panel also shows runner actions after you leave the page.
 
@@ -41,8 +41,8 @@ The dashboard uses the manager's authenticated `GET /v1/session` and `GET /v1/fl
 
 The dashboard uses React components with local shadcn/ui primitives, Tailwind's Bun plugin, TanStack Query for reads, and Apache ECharts for analytics. The settings, costs and releases editors remain in their own modules. Their writes still go directly to the manager with its CSRF token and use the existing revision and retry rules. The dashboard cancels and clears session-scoped reads on account or access changes.
 
-Use the inline pool power switch (**On**, **Off**, or **Shutting down**) on the
-Pools list, a pool's detail page, or Pool settings to stop new runners and shut down
+Use the inline pool power switch (**On**, **Off**, or **Shutting down**) on
+a pool's detail page or in Pool settings to stop new runners and shut down
 runners after their jobs finish, or toggle it back on to return to the saved
 schedule and scaling settings. Activity records both actions and any shutdown
 failures.
@@ -61,9 +61,9 @@ bun run check
 bun test
 ```
 
-The **Pools** list and each pool page load job health separately from live runner status. Choose **1h**, **24h**, **7d** or **30d**. Job health uses the same completed intervals as Analytics. Its cutoff appears above the results, so recent live counts can be newer. The finished-job chart stacks passed, failed and canceled jobs. Success excludes cancellations and compares percentage points with the preceding period. Hover or focus the help beside median duration for the 95th percentile. Queue wait shows both percentiles and a chart of average wait per interval. Gaps indicate missing readings. Select either chart to open **Analytics → Jobs** with that pool and period.
+On **Pools**, filter by status or search by pool name, ID, queue or region. **Runners** shows busy runners out of connected runners. **Version** is the configured pool release, even during a rollout. Open a pool by name to change its power or settings.
 
-Use **Sort pools** to surface the lowest success rate, longest median duration or wait, or most completed jobs. Ties keep their original order and unavailable readings come last.
+Each pool page loads job health separately from live runner status. Choose **1h**, **24h**, **7d** or **30d**. Job health uses the same completed intervals as Analytics. Its cutoff appears above the results, so recent live counts can be newer. The finished-job chart stacks passed, failed and canceled jobs. Success excludes cancellations and compares percentage points with the preceding period. Hover or focus the help beside median duration for the 95th percentile. Queue wait shows both percentiles and a chart of average wait per interval. Gaps indicate missing readings. Select either chart to open **Analytics → Jobs** with that pool and period.
 
 Analytics keeps the existing metric, scope and range selectors. The chart shares a cursor between average and peak lines and supports zooming into buckets without treating missing measurements as zero.
 

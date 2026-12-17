@@ -649,8 +649,6 @@ function renderAllDashboardViews(): Array<[string, string]> {
       renderToStaticMarkup(
         <PoolDirectory
           pools={[samplePool]}
-          settings={() => {}}
-          power={power}
           canCreate
           queueSummaries={new Map([["pool-a", sampleQueueSummary]])}
         />,
