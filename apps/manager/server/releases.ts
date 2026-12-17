@@ -7,6 +7,7 @@ import {
   readPoolReleaseWithReplacement,
   type PoolRelease,
 } from "../../../packages/control/store/releases.ts";
+import { providerFailure } from "../../../packages/providers/http.ts";
 import {
   digestPattern,
   versionPattern,
@@ -152,6 +153,7 @@ export interface ReleaseRoutesOptions {
   watcher: Pick<ReleaseWatcher, "state">;
   /** The manager image's own release. */
   managerRelease: string;
+  log?: (event: string, detail: Record<string, string | number>) => void;
   /**
    * The Bunny registry ID that pulls the project's published images. Only pools using this
    * registry are offered a published release.
@@ -251,6 +253,27 @@ function presentPool(
 export function createReleaseRoutes(options: ReleaseRoutesOptions) {
   const now = options.now ?? Date.now;
 
+  function reject(
+    poolId: string | undefined,
+    status: number,
+    error: string,
+    details: {
+      field?: string;
+      pool?: ReturnType<typeof presentPool> | undefined;
+    } = {},
+    providerStatus?: number,
+  ) {
+    // Never log the request, response payload, provider body or thrown exception.
+    if (poolId)
+      options.log?.("pool-release-rejected", {
+        poolId,
+        status,
+        error,
+        ...(providerStatus === undefined ? {} : { providerStatus }),
+      });
+    return reply({ error, ...details }, status);
+  }
+
   async function list(user: AuthenticatedPrincipal): Promise<Response> {
     const grant = options.grants.summarize(user);
     if (!grant) throw new RequestError(401, "authentication-required");
@@ -349,37 +372,30 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
         digest === published.manifest.digest &&
         !sameImage(current, published, options.releaseRegistryId))
     ) {
-      return reply(
-        {
-          error: "release-not-pullable",
-          pool: presentPool(current, published, options.releaseRegistryId),
-        },
-        409,
-      );
+      return reject(poolId, 409, "release-not-pullable", {
+        pool: presentPool(current, published, options.releaseRegistryId),
+      });
     }
     if (current.digest === digest && current.version === version) {
-      return reply(
-        {
-          error: "unchanged",
-          pool: presentPool(
-            current,
-            options.watcher.state.release,
-            options.releaseRegistryId,
-          ),
-        },
-        409,
-      );
+      return reject(poolId, 409, "unchanged", {
+        pool: presentPool(current, published, options.releaseRegistryId),
+      });
     }
     if (needsReplacement) {
       if (!options.upgradeSmoke)
-        return reply({ error: "upgrade-smoke-not-configured" }, 409);
-      const compatible = await options.upgradeSmoke
-        .matchesCluster(current.clusterId)
-        .catch(() => null);
-      if (compatible === null)
-        return reply({ error: "upgrade-smoke-pipeline-unavailable" }, 503);
-      if (!compatible)
-        return reply({ error: "upgrade-smoke-cluster-mismatch" }, 409);
+        return reject(poolId, 409, "upgrade-smoke-not-configured");
+      try {
+        if (!(await options.upgradeSmoke.matchesCluster(current.clusterId)))
+          return reject(poolId, 409, "upgrade-smoke-cluster-mismatch");
+      } catch (error) {
+        return reject(
+          poolId,
+          503,
+          "upgrade-smoke-pipeline-unavailable",
+          {},
+          providerFailure(error).status,
+        );
+      }
     }
     const applied = await applyPoolRelease(options.store, {
       poolId,
@@ -393,19 +409,15 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
     });
     if (applied.status !== "saved") {
       const [latest] = await readPoolReleases(options.store, [poolId]);
-      return reply(
-        {
-          error: applied.status,
-          pool:
-            latest &&
-            presentPool(
-              latest,
-              options.watcher.state.release,
-              options.releaseRegistryId,
-            ),
-        },
-        409,
-      );
+      return reject(poolId, 409, applied.status, {
+        pool:
+          latest &&
+          presentPool(
+            latest,
+            options.watcher.state.release,
+            options.releaseRegistryId,
+          ),
+      });
     }
     options.onChanged?.();
     return reply({
@@ -419,6 +431,7 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
 
   return async function route(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
+    const poolId = poolReleasePath.exec(path)?.[1];
     try {
       const user = await options.readPrincipal(request);
       if (path === "/v1/releases") {
@@ -427,19 +440,21 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
         if (!user) throw new RequestError(401, "authentication-required");
         return await list(user);
       }
-      const match = poolReleasePath.exec(path);
-      if (!match) throw new RequestError(404, "not-found");
+      if (!poolId) throw new RequestError(404, "not-found");
       if (request.method !== "PUT")
         throw new RequestError(405, "method-not-allowed");
       if (!user) throw new RequestError(401, "authentication-required");
-      return await change(request, user, match[1]!);
+      return await change(request, user, poolId);
     } catch (error) {
+      const target = request.method === "PUT" ? poolId : undefined;
       if (error instanceof RequestError)
-        return reply(
-          { error: error.code, ...(error.field ? { field: error.field } : {}) },
+        return reject(
+          target,
           error.status,
+          error.code,
+          error.field ? { field: error.field } : {},
         );
-      return reply({ error: "releases-unavailable" }, 503);
+      return reject(target, 503, "releases-unavailable");
     }
   };
 }

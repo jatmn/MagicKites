@@ -281,3 +281,21 @@ test("reports latest version unavailable instead of custom version when view.lat
   expect(html).not.toContain("Custom version");
   expect(html).not.toContain("0 / 1 pools on latest");
 });
+
+test("a pending release disables changes for that pool but leaves drafts editable", () => {
+  const [pool] = view.pools;
+  if (!pool) throw new Error("Expected a test pool");
+  const other = { ...pool, poolId: "pool-b" };
+  const markup = renderToStaticMarkup(
+    <ReleaseDetails
+      view={{ ...view, pools: [...view.pools, other] }}
+      change={() => {}}
+      capabilities={["upgrade", "rollback", "change-pool-release"]}
+      pending={new Set(["pool-a"])}
+    />,
+  );
+  const rows = markup.split('<li class="release-pool">');
+  expect(rows[1]?.match(/<button[^>]+disabled=""/g)).toHaveLength(2);
+  expect(rows[1]).not.toMatch(/<input[^>]+disabled/);
+  expect(rows[2]).not.toMatch(/<button[^>]+disabled=""/);
+});

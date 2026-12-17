@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { clearToasts, getToastSnapshot } from "./ui/toast.tsx";
 import { AlertsPanel, sendAlertMutation } from "./activity.tsx";
 import {
   activityToCsv,
@@ -13,6 +14,7 @@ import { collectFleetAttentionItems } from "./dashboard-pages.tsx";
 const originalFetch = globalThis.fetch;
 afterEach(() => {
   globalThis.fetch = originalFetch;
+  clearToasts();
 });
 
 const basePayload: AlertsPayload = {
@@ -320,7 +322,11 @@ test("sendAlertMutation sends CSRF-protected POST requests for single and bulk a
     body: { keys: ["container-restarts:pool-a:pod-1", "heartbeat-late"] },
   });
 
+  expect(getToastSnapshot()).toHaveLength(0);
   const denied = await sendAlertMutation("dismiss", viewer, ["heartbeat-late"]);
+  expect(getToastSnapshot()).toMatchObject([
+    { tone: "critical", description: "Your role doesn't allow this change." },
+  ]);
   expect(denied).toEqual({
     ok: false,
     message: "Your role doesn't allow this change.",

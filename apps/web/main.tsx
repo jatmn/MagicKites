@@ -61,7 +61,13 @@ import {
   type FleetResponse,
   type Pool,
 } from "./fleet-model.ts";
-import { poolCapabilities, send, type PoolScopes } from "./settings.ts";
+import { toast } from "./ui/toast.tsx";
+import {
+  poolCapabilities,
+  resetActionNotifications,
+  send,
+  type PoolScopes,
+} from "./settings.ts";
 import { ActivityHeader, createActivity, createAlerts } from "./activity.tsx";
 import type { ActivityView, AlertsPayload } from "./activity-model.ts";
 import type {
@@ -233,6 +239,7 @@ export function startDashboard(options?: StartDashboardOptions) {
       notice.dataset.tone = "error";
       notice.textContent =
         "Couldn’t start GitHub sign-in. Reopen the invitation link to try again.";
+      toast.error("Sign-in failed", notice.textContent);
       byId("sign-in").hidden = false;
     });
     return { stop: () => controller.abort() };
@@ -907,6 +914,7 @@ export function startDashboard(options?: StartDashboardOptions) {
   }
 
   function resetRouteViews() {
+    resetActionNotifications();
     usersGeneration++;
     priceGeneration++;
     fleetAccessGeneration++;
@@ -2057,7 +2065,11 @@ export function startDashboard(options?: StartDashboardOptions) {
       const signInChanged =
         previous !== null && previous.csrfToken !== session.csrfToken;
       // A price save can complete after the operator has returned to Costs.
-      if (signInChanged) priceGeneration++;
+      if (signInChanged) {
+        priceGeneration++;
+        resetActionNotifications();
+        releasesView?.hide();
+      }
       const usersSessionChanged = signInChanged && route.section === "users";
       const creationSessionChanged =
         signInChanged &&
@@ -2091,7 +2103,8 @@ export function startDashboard(options?: StartDashboardOptions) {
         grantsChanged ||
         creationSessionChanged ||
         usersSessionChanged ||
-        (signInChanged && settingsPage === "bunny") ||
+        (signInChanged &&
+          (settingsPage === "bunny" || route.section === "releases")) ||
         destination
       ) {
         renderPage();

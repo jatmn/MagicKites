@@ -631,6 +631,7 @@ describe("apps/web/ui shared layer", () => {
 
     const html = renderToStaticMarkup(<Toaster />);
     expect(html).toContain('data-slot="toast-viewport"');
+    expect(html).toContain('title="Dismiss notification"');
     expect(html).toContain("Could not save release");
     expect(html).toContain("Set BK_BUNNY_UPGRADE_SMOKE_PIPELINE first.");
     expect(html).toContain('data-tone="critical"');

@@ -2,12 +2,7 @@ import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { releasesLabels } from "./dashboard-labels.ts";
 import { fetchJson, queries } from "./queries.ts";
-import {
-  failure,
-  send,
-  poolCapabilities,
-  type EditorSession,
-} from "./settings.ts";
+import { send, poolCapabilities, type EditorSession } from "./settings.ts";
 import {
   checkProblem,
   describePoolRelease,
@@ -22,6 +17,7 @@ import {
   type ReleasesView,
 } from "./releases-model.ts";
 import { Icon } from "./icons.tsx";
+import { Alert } from "./ui/alert.tsx";
 import { CardTitle } from "./ui/card.tsx";
 import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 import { InfoTip, MissingDash } from "./ui/info-tip.tsx";
@@ -54,12 +50,14 @@ function PoolRelease({
   capabilities,
   change,
   drafts,
+  pending,
 }: {
   pool: PoolReleaseView;
   latest: ReleasesView["latest"];
   capabilities: string[];
   change: Change;
   drafts?: Drafts | undefined;
+  pending: boolean;
 }) {
   const draft = drafts?.get(pool.poolId);
   const [reduced, setReduced] = useState(false);
@@ -162,6 +160,7 @@ function PoolRelease({
           {upgrade && (
             <>
               <ActionButton
+                disabled={pending}
                 icon="upgrade"
                 variant="default"
                 onClick={() =>
@@ -188,6 +187,7 @@ function PoolRelease({
           )}
           {previous && (
             <ActionButton
+              disabled={pending}
               icon="undo"
               variant="outline"
               onClick={() =>
@@ -260,7 +260,12 @@ function PoolRelease({
               </label>
             </div>
             <div className="form-footer">
-              <ActionButton icon="save" type="submit" variant="default">
+              <ActionButton
+                disabled={pending}
+                icon="save"
+                type="submit"
+                variant="default"
+              >
                 Set version
               </ActionButton>
               <span className="muted field-hint">
@@ -279,6 +284,7 @@ export function ReleaseDetails({
   session,
   change,
   drafts,
+  pending,
   initialQuery = "",
   initialFilter = "all",
 }: {
@@ -287,6 +293,7 @@ export function ReleaseDetails({
   session?: EditorSession | undefined;
   change: Change;
   drafts?: Drafts | undefined;
+  pending?: ReadonlySet<string> | undefined;
   initialQuery?: string | undefined;
   initialFilter?: PoolReleaseFilter | undefined;
 }) {
@@ -523,6 +530,7 @@ export function ReleaseDetails({
                   }
                   change={change}
                   drafts={drafts}
+                  pending={pending?.has(pool.poolId) ?? false}
                 />
               ))}
             </ul>
@@ -558,38 +566,26 @@ export function createReleases(container: HTMLElement) {
   let loadedAt = 0;
   let renderKey = 0;
   let view: ReleasesView | null = null;
-  let changeRequest = 0;
-  const releaseOutcomes = new Map<
-    string,
-    { attempt: number; unconfirmed: boolean }
-  >();
+  const pending = new Set<string>();
+  const unconfirmed = new Set<string>();
   const drafts: Drafts = new Map();
   let changeStatus = "";
-  let unchanged: {
-    poolId: string;
-    version: string;
-    digest: string;
-    message: string;
-  } | null = null;
   let loadFailed = false;
 
   function render() {
-    const messages: string[] = [];
-    for (const [id, outcome] of releaseOutcomes) {
-      if (outcome.unconfirmed) {
-        messages.push(
-          `MagicKites didn't confirm the version change for pool ${id}. Check its version before trying again.`,
-        );
-      }
-    }
+    const messages = Array.from(
+      unconfirmed,
+      (id) =>
+        `MagicKites didn't confirm the version change for pool ${id}. Check its version before trying again.`,
+    );
     if (changeStatus) messages.push(changeStatus);
     if (loadFailed) messages.push(releasesUnavailable);
     root.render(
       <>
         <CardTitle>Installed versions</CardTitle>
-        <p className="muted" role="status">
+        <Alert tone={loadFailed || unconfirmed.size ? "attention" : "info"}>
           {messages.join(" ")}
-        </p>
+        </Alert>
         {view && (
           <ReleaseDetails
             key={renderKey}
@@ -598,6 +594,7 @@ export function createReleases(container: HTMLElement) {
             capabilities={session?.capabilities.pool ?? []}
             change={(...args) => void change(...args)}
             drafts={drafts}
+            pending={pending}
           />
         )}
       </>,
@@ -614,50 +611,51 @@ export function createReleases(container: HTMLElement) {
     const editor = session;
     if (
       !editor ||
+      pending.has(pool.poolId) ||
       !window.confirm(
         `${verb} pool ${pool.poolId} to ${version}? Its runners are replaced one at a time.`,
       )
     )
       return;
     const generation = accessGeneration;
-    const attempt = ++changeRequest;
+    const id = pool.poolId;
+    pending.add(id);
+    changeStatus = "";
+    render();
     // Edits typed while this write is pending replace the draft and outlive its success.
-    const submitted = drafts.get(pool.poolId);
+    const submitted = drafts.get(id);
     const response = await send(
-      `/v1/pools/${encodeURIComponent(pool.poolId)}/release`,
+      `/v1/pools/${encodeURIComponent(id)}/release`,
       editor,
       "PUT",
       { revision: pool.revision, version, digest, reducedCapacity },
     ).catch(() => null);
     const refusal =
       response?.status === 409
-        ? ((await response
-            .clone()
-            .json()
-            .catch(() => null)) as { error?: string } | null)
+        ? ((await response.json().catch(() => null)) as {
+            error?: string;
+          } | null)
         : null;
-    const message = !response
-      ? ""
-      : response.ok
-        ? `Pool ${pool.poolId} is moving to ${version}.`
-        : refusal?.error === "unchanged"
-          ? `Pool ${pool.poolId} already runs ${version} with that image ID.`
-          : await failure(response);
     if (accessGeneration !== generation) return;
-    if (response?.ok && drafts.get(pool.poolId) === submitted)
-      drafts.delete(pool.poolId);
-    if ((releaseOutcomes.get(pool.poolId)?.attempt ?? 0) < attempt) {
-      // A refusal doesn't resolve an earlier write. Keep both successes and timeouts in order.
-      if (!response || response.ok)
-        releaseOutcomes.set(pool.poolId, { attempt, unconfirmed: !response });
-      changeStatus = message;
-      unchanged =
-        refusal?.error === "unchanged"
-          ? { poolId: pool.poolId, version, digest, message }
-          : null;
-      render();
+    const conflict = refusal?.error === "revision-conflict";
+    if ((response?.ok || conflict) && drafts.get(id) === submitted)
+      drafts.delete(id);
+    if (!response) unconfirmed.add(id);
+    if (response?.ok) {
+      unconfirmed.delete(id);
+      changeStatus = `Pool ${id} is moving to ${version}.`;
     }
-    await load(true);
+    // A business-rule refusal cannot be fixed by resetting the form.
+    if (
+      !response ||
+      response.ok ||
+      conflict ||
+      refusal?.error === "runner-inventory-changed"
+    )
+      await load(true);
+    if (accessGeneration !== generation) return;
+    pending.delete(id);
+    render();
   }
 
   async function load(force = false) {
@@ -668,6 +666,7 @@ export function createReleases(container: HTMLElement) {
       // Readback after a write must start a fresh request if an earlier poll is still pending.
       if (force) {
         await queries.cancelQueries({ queryKey, exact: true });
+        if (current !== request) return;
         queries.removeQueries({ queryKey, exact: true });
       }
       const latest = await queries.fetchQuery({
@@ -679,18 +678,6 @@ export function createReleases(container: HTMLElement) {
       if (current !== request) return;
       view = latest;
       if (force) renderKey++;
-      // An overlapping write may have committed after the manager answered `unchanged`; any later read wins.
-      const pin = unchanged;
-      const shown =
-        pin && changeStatus === pin.message
-          ? latest.pools.find(({ poolId }) => poolId === pin.poolId)
-          : undefined;
-      if (
-        pin &&
-        shown &&
-        (shown.version !== pin.version || shown.digest !== pin.digest)
-      )
-        changeStatus = "";
       loadFailed = false;
     } catch {
       if (current !== request) return;
@@ -715,9 +702,9 @@ export function createReleases(container: HTMLElement) {
       request++;
       session = null;
       view = null;
-      releaseOutcomes.clear();
+      pending.clear();
+      unconfirmed.clear();
       drafts.clear();
-      unchanged = null;
       changeStatus = "";
       loadFailed = false;
       container.hidden = true;

@@ -187,7 +187,7 @@
       "unicorn(no-array-reverse)": 1
     },
     "apps/manager/server/releases.ts": {
-      "typescript(no-non-null-assertion)": 3
+      "typescript(no-non-null-assertion)": 2
     },
     "apps/manager/server/scheduling.test.ts": {
       "typescript(no-non-null-assertion)": 3,
@@ -385,7 +385,7 @@
       "typescript(no-non-null-assertion)": 1
     },
     "apps/web/releases.tsx": {
-      "jsx-a11y(prefer-tag-over-role)": 2
+      "jsx-a11y(prefer-tag-over-role)": 1
     },
     "apps/web/remote-builder-fields.tsx": {
       "react(no-object-type-as-default-prop)": 1
@@ -1033,7 +1033,7 @@
         "missing-page-header": 1,
         "raw-control:button": 1,
         "raw-control:input": 4,
-        "raw-paragraph": 8,
+        "raw-paragraph": 7,
         "raw-text-child": 18
       },
       "apps/web/remote-builder-fields.tsx": {
