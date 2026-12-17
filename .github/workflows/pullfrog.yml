@@ -20,6 +20,7 @@ jobs:
   pullfrog:
     if: >-
       github.event_name == 'issue_comment' &&
+      github.repository == 'jatmn/MagicKites' &&
       !github.event.repository.private &&
       github.run_attempt == 1 &&
       github.actor == 'jatmn' &&
