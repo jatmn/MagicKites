@@ -12,6 +12,8 @@ export interface FinishedJob {
   buildId: string | null;
   label: string | null;
   webUrl: string | null;
+  /** The GitHub pull request linked when the job ran, if any. */
+  pullUrl: string | null;
   runnerId: string;
   poolId: string;
   sizeLabel: string | null;
@@ -98,6 +100,8 @@ export async function readJobHistory(
   }
   const page = `SELECT job_id AS id, source, pipeline_name AS pipelineName, pipeline_slug AS pipelineSlug,
       repository, branch, build_number AS buildNumber, build_id AS buildId, label, web_url AS webUrl,
+      CASE WHEN source = 'github' AND pull_number IS NOT NULL
+        THEN 'https://github.com/' || repository || '/pull/' || pull_number END AS pullUrl,
       pool_id AS poolId, runner_id AS runnerId, size_label AS sizeLabel,
       runnable_at AS queuedAt, started_at AS startedAt, finished_at AS finishedAt,
       started_at - runnable_at AS waitMs, finished_at - started_at AS durationMs, outcome, exit_status AS exitStatus

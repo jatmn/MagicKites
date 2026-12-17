@@ -25,6 +25,7 @@ const job: FinishedJob = {
   branch: "feature/foo & bar",
   label: "Test",
   webUrl: "https://github.com/org/repo/actions/runs/5/job/1",
+  pullUrl: null,
   poolId: "pool-a",
   runnerId: "ci-01",
   sizeLabel: "Small",

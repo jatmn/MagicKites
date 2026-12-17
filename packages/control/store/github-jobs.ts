@@ -4,6 +4,17 @@ import { guard, type BatchStatement } from "./batch.ts";
 const day = 86_400_000;
 export const maxAttempts = 8;
 
+export function githubJobUrl(repository: string, run: unknown, job: unknown) {
+  return `https://github.com/${repository}/actions/runs/${String(run)}/job/${String(job)}`;
+}
+
+/** A job's pull request, when the run lookup linked exactly one. */
+export function githubPullUrl(repository: string, pull: unknown) {
+  return pull == null
+    ? null
+    : `https://github.com/${repository}/pull/${String(pull)}`;
+}
+
 export function receipt(
   delivery: string,
   event: string,
@@ -60,12 +71,12 @@ export function recordJob(job: WorkflowJob): BatchStatement {
   return {
     sql: `INSERT INTO github_jobs (job_id, repository_id, installation_id, run_id, run_attempt, created_at,
              started_at, completed_at, workflow, branch, label, labels, label_keys, status, conclusion, runner_name, status_at, event, actor, triggering_actor,
-             trigger_actor, trigger_association, is_fork, evidence_event, received_at, lookup_at)
+             trigger_actor, trigger_association, is_fork, evidence_event, pull_number, head_repository, received_at, lookup_at)
           SELECT $job, r.repository_id, r.installation_id, $run, $attempt, $created,
                  $started, $completed, $workflow, $branch, $label, $labels, $keys, $status, $conclusion, $runner,
                  $at, coalesce($event, prior.event), coalesce($actor, prior.actor), coalesce($trigger, prior.triggering_actor),
                  prior.trigger_actor, prior.trigger_association, prior.is_fork, prior.evidence_event,
-                 {{now}}, CASE WHEN coalesce($event, prior.event) IS NULL OR $created IS NULL THEN {{now}} END
+                 prior.pull_number, prior.head_repository, {{now}}, CASE WHEN coalesce($event, prior.event) IS NULL OR $created IS NULL THEN {{now}} END
           FROM github_repositories r JOIN github_installations USING (installation_id)
           LEFT JOIN github_jobs prior ON prior.job_id = (
             SELECT job_id FROM github_jobs WHERE repository_id = $repository AND installation_id = $installation
@@ -191,6 +202,8 @@ export function completeRun(
   details: RunMetadata & {
     attempt: number;
     createdAt: number;
+    pullNumber?: number | null;
+    headRepository?: string | null;
     evidence?: {
       actor: string | null;
       association: string | null;
@@ -201,6 +214,7 @@ export function completeRun(
   return {
     sql: `UPDATE github_jobs SET run_attempt = $attempt, event = $event, actor = $actor, triggering_actor = $trigger,
             trigger_actor = $author, trigger_association = $association, is_fork = $fork, evidence_event = $evidence,
+            pull_number = $pull, head_repository = $head,
             created_at = CASE WHEN job_id = $job THEN $created ELSE created_at END, lookup_at = NULL
           WHERE repository_id = $repository AND installation_id = $installation AND run_id = $run AND lookup_at IS NOT NULL
             AND ((job_id = $job AND run_attempt IS NULL) OR (run_attempt = $attempt AND (job_id = $job OR created_at IS NOT NULL)))
@@ -221,6 +235,8 @@ export function completeRun(
       $actor: details.actor,
       $trigger: details.triggeringActor,
       $created: details.createdAt,
+      $pull: details.pullNumber ?? null,
+      $head: details.headRepository ?? null,
     },
   };
 }

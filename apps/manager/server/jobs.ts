@@ -8,7 +8,12 @@ import {
 import {
   decideJob,
   heldJobs,
+  type HeldJob,
 } from "../../../packages/control/store/github-approvals.ts";
+import {
+  githubJobUrl,
+  githubPullUrl,
+} from "../../../packages/control/store/github-jobs.ts";
 import {
   GuardFailedError,
   type BatchRow,
@@ -68,6 +73,15 @@ export interface RunningJobUsage {
   buildsBytes: number | null;
 }
 
+/** The run evidence the GitHub fork policy evaluated. */
+export interface GitHubTrigger {
+  event: string | null;
+  actor: string | null;
+  association: string | null;
+  fork: boolean | null;
+  headRepository: string | null;
+}
+
 export interface RunningJobItem {
   id: string;
   source?: "buildkite" | "github";
@@ -79,6 +93,9 @@ export interface RunningJobItem {
   repository: string | null;
   label: string;
   webUrl: string | null;
+  /** The GitHub pull request the run lookup linked to this job. */
+  pullUrl?: string | null;
+  trigger?: GitHubTrigger;
   poolId: string | null;
   poolName: string | null;
   queue: string | null;
@@ -101,6 +118,8 @@ export interface WaitingJobItem {
   repository: string | null;
   label: string;
   webUrl: string | null;
+  pullUrl?: string | null;
+  trigger?: GitHubTrigger;
   poolId: string | null;
   poolName: string | null;
   queue: string | null;
@@ -155,6 +174,8 @@ export interface PoolQueueSummary {
   queue: string;
   sharedQueueIncomplete?: boolean;
   awaitingApproval?: number;
+  /** GitHub jobs withheld for any reason other than a pending decision. */
+  held?: number;
   runningCount: number;
   queueDepth: number;
   oldestWaitSeconds: number | null;
@@ -183,6 +204,8 @@ export interface JobsSnapshot {
   access: { githubUserId: number; pools: "*" | readonly string[] };
   running: RunningJobItem[];
   waiting: WaitingJobItem[];
+  /** GitHub jobs the policy or the dispatch checks withhold. */
+  holds?: HeldJob[];
   recentFailed: RecentFailedJobItem[];
   pools: PoolQueueSummary[];
   writesEnabled: boolean;
@@ -548,6 +571,22 @@ function matchPoolForJob(
       (pool) => pool.routingBackend !== "github" && pool.queue === targetQueue,
     ) ?? null
   );
+}
+
+function text(value: unknown) {
+  return value == null ? null : String(value);
+}
+
+/** Pending decisions stay separate from the jobs held for other reasons. */
+function countHolds(
+  holds: readonly HeldJob[] | undefined,
+  poolId: string,
+  approvals: boolean,
+) {
+  return (holds ?? []).filter(
+    (job) =>
+      job.poolId === poolId && (job.reason === "needs-approval") === approvals,
+  ).length;
 }
 
 function poolHasStartingRunner(pool: PoolSnapshot): boolean {
@@ -929,18 +968,31 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     target: Record<string, unknown>,
     outcomeCode = "ok",
   ): Promise<void> {
-    const at = now();
     if (!poolId) {
       options.log?.(`job-${kind}`, { actor: user.githubUserId });
       return;
     }
+    await options.store.runBatch(
+      auditStatements(user, poolId, kind, target, outcomeCode),
+    );
+  }
+
+  /** A completed operation and its event, for a write that commits with the action. */
+  function auditStatements(
+    user: AuthenticatedPrincipal,
+    poolId: string,
+    kind: string,
+    target: Record<string, unknown>,
+    outcomeCode = "ok",
+  ): BatchStatement[] {
+    const at = now();
     const id = crypto.randomUUID();
     const requestKey = `audit:${kind}:${id}`;
     const targetJson = JSON.stringify(target);
     const requestHash = sha256(
       `${kind}:${poolId}:${user.githubUserId}:${targetJson}`,
     );
-    await options.store.runBatch([
+    return [
       {
         sql: `INSERT INTO operations (
             id, pool_id, runner_id, request_key, request_hash, expected_revision, kind, affects_capacity,
@@ -973,7 +1025,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
           $outcome: outcomeCode,
         },
       },
-    ]);
+    ];
   }
 
   function raceCallerSignal<T>(
@@ -1146,13 +1198,13 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       live && supervised.some((pool) => pool.routingBackend === "shared")
         ? new Map(live.waiting.map((job) => [job.id, job]))
         : null;
-    let approvals: Map<string, number> | undefined;
+    let holds: HeldJob[] | undefined;
     if (supervised.length) {
       if (live && provider && !isStaleLiveJobs(live))
         await options.refreshSharedJobs?.(live);
       const byId = new Map(supervised.map((pool) => [pool.id, pool]));
       const orders = await dashboardOrders(options.store, [...byId.keys()]);
-      approvals = orders.approvals;
+      holds = orders.held;
       for (const job of running) {
         if (job.poolId && byId.has(job.poolId)) job.source = "buildkite";
       }
@@ -1166,7 +1218,15 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         repository: String(row.full_name),
         label: String(row.label ?? `GitHub job #${id}`),
         queue: null,
-        webUrl: `https://github.com/${row.full_name}/actions/runs/${row.run_id}/job/${id}`,
+        webUrl: githubJobUrl(String(row.full_name), row.run_id, id),
+        pullUrl: githubPullUrl(String(row.full_name), row.pull_number),
+        trigger: {
+          event: text(row.trigger_event),
+          actor: text(row.trigger_actor),
+          association: text(row.trigger_association),
+          fork: row.is_fork == null ? null : Number(row.is_fork) === 1,
+          headRepository: text(row.head_repository),
+        },
       });
       for (const row of orders.running) {
         const pool = byId.get(String(row.pool_id))!;
@@ -1271,6 +1331,8 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
           repository: job.repository,
           label: job.label,
           webUrl: job.webUrl,
+          ...(job.pullUrl !== undefined ? { pullUrl: job.pullUrl } : {}),
+          ...(job.trigger !== undefined ? { trigger: job.trigger } : {}),
           poolId: pool?.id ?? null,
           poolName: pool?.name ?? null,
           queue: job.queue ?? pool?.queue ?? null,
@@ -1364,7 +1426,10 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         poolName: pool.name,
         queue: pool.queue,
         ...(pool.routingBackend === "shared" || pool.routingBackend === "github"
-          ? { awaitingApproval: approvals?.get(pool.id) ?? 0 }
+          ? {
+              awaitingApproval: countHolds(holds, pool.id, true),
+              held: countHolds(holds, pool.id, false),
+            }
           : {}),
         ...(pool.routingBackend === "shared" && !live
           ? { sharedQueueIncomplete: true }
@@ -1415,6 +1480,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       queueReadable: live !== null,
       running,
       waiting,
+      ...(holds ? { holds } : {}),
       recentFailed,
       pools: poolSummaries,
       writesEnabled: options.writesEnabled,
@@ -2379,11 +2445,16 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
             : null;
           if (before !== null && (!Number.isSafeInteger(before) || before <= 0))
             return reply({ error: "invalid-cursor" }, 400);
+          // Approvals lists only pending decisions. Jobs shows every hold.
+          const reason = url.searchParams.get("reason");
+          if (reason !== null && reason !== "needs-approval")
+            return reply({ error: "invalid-field", field: "reason" }, 400);
           return reply({
             ...(await heldJobs(
               options.store,
               pool ? [pool] : grant.pools,
               before,
+              reason !== null,
             )),
             writesEnabled: options.writesEnabled,
           });
@@ -2397,7 +2468,9 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         if (
           typeof poolId !== "string" ||
           !poolIdPattern.test(poolId) ||
-          (action !== "approve" && action !== "reject") ||
+          (action !== "approve" &&
+            action !== "reject" &&
+            action !== "dismiss") ||
           typeof id !== "number" ||
           !Number.isSafeInteger(id) ||
           id <= 0 ||
@@ -2411,13 +2484,21 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         const access = await options.approvalGuard?.(user.githubUserId, poolId);
         if (!access) return reply({ error: "forbidden" }, 403);
         try {
-          await decideJob(options.store, access, user.githubUserId, {
-            poolId,
-            id,
-            receipt,
-            action,
-            revision,
-          });
+          // GitHub keeps a dismissed job queued until its run is cancelled there,
+          // which needs Actions write access the App does not request.
+          await decideJob(
+            options.store,
+            access,
+            user.githubUserId,
+            { poolId, id, receipt, action, revision },
+            action === "dismiss"
+              ? auditStatements(user, poolId, "dismiss-github-job", {
+                  jobId: String(id),
+                  receiptId: receipt,
+                  label: `GitHub job #${id}`,
+                })
+              : [],
+          );
           options.onJobDecision?.();
           return reply({ ok: true });
         } catch (error) {

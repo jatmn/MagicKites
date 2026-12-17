@@ -93,9 +93,13 @@ or from the pool’s **Settings → Routing** page.
 from Buildkite restores the previous selection, or the defaults for a new route.
 
 **Jobs** shows running jobs and the waiting queue. Choose a pool to start a runner, change intake or set its wait alert. Use **Actions** on a waiting job to change its priority. **Failed & canceled** has retries for individual jobs and whole builds. Search narrows the list, while retrying a build includes matching failures outside the search.
-**Approvals** lists GitHub holds for installations with GitHub or shared pools.
+Held and blocked GitHub jobs appear in **Jobs** with their cause and the jobs holding them.
+**Details** shows the policy evidence, the blocker chain and the pull request or Actions links.
+A pool Manager or Admin can **Dismiss** a held job. It never gets a MagicKites runner,
+but GitHub keeps it queued, still holding overlapping jobs, until the run is cancelled there.
+**Approvals** lists only jobs awaiting a decision, for installations with GitHub or shared pools.
 Approving a job allows it to enter the queue once other holds clear.
-**Overview** links to approvals when a pool needs a dashboard decision.
+**Overview** links to approvals when a pool needs a dashboard decision, and to Jobs when it has held jobs.
 Shared pools show known jobs by provider and flag incomplete queue readings.
 A supervisor shown as **Reserved** is busy but the job start is still unconfirmed.
 

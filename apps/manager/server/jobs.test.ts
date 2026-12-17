@@ -183,6 +183,10 @@ async function createTestHarness(
         }) => Promise<BuildkiteLiveJobsSnapshot>);
     nowMs?: number;
     thresholdSeconds?: number;
+    approvalGuard?: (
+      user: number,
+      pool: string,
+    ) => Promise<{ sql: string } | null>;
   } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), "jobs-route-"));
@@ -480,6 +484,7 @@ async function createTestHarness(
     onChanged: () => {
       calls.changedCount++;
     },
+    ...(options.approvalGuard ? { approvalGuard: options.approvalGuard } : {}),
   });
 
   const post = (
@@ -1751,6 +1756,7 @@ test("history retains collected identity and supports exact filters, literal sea
   expect(await history(filters)).toEqual([
     {
       ...identity,
+      pullUrl: null,
       queuedAt: runnableAt,
       poolId: "pool-a",
       runnerId: "runner-1",
@@ -2075,4 +2081,241 @@ test("shared Jobs preserves dispatch order, actual GitHub matches and scoped app
     running: [],
     waiting: [{ id: poolBJobId }],
   });
+});
+
+test("Jobs shows a blocked fork, the overlap jobs it holds and their links until a dismissal and GitHub cancellation clear them", async () => {
+  const h = await createTestHarness({
+    pools: [
+      makePoolSnapshot({
+        id: "pool-a",
+        name: "Mixed",
+        queue: "ci-linux",
+        routingBackend: "shared",
+      }),
+    ],
+    live: { running: [], waiting: [], recentFailed: [] },
+    // The production guard checks approve-github-job on the pool.
+    approvalGuard: async (user, pool) =>
+      user === 200 && pool === "pool-a" ? { sql: "SELECT 1" } : null,
+  });
+  const labels = '["self-hosted","linux","x64","magickites"]';
+  await h.store.runBatch([
+    {
+      sql: "UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'",
+    },
+    {
+      sql: "INSERT INTO github_installations VALUES (1, 'example', 'Organization', NULL)",
+    },
+    {
+      // A public repository defaults to Block forks.
+      sql: `INSERT INTO github_repositories (repository_id, installation_id, full_name, private, enabled)
+            VALUES (1, 1, 'example/app', 0, 1), (2, 1, 'example/tools', 0, 1)`,
+    },
+    {
+      sql: `INSERT INTO github_jobs (job_id, repository_id, installation_id, run_id, labels, created_at, status,
+              received_at, event, evidence_event, trigger_actor, trigger_association, is_fork, pull_number,
+              head_repository, label)
+            VALUES (201, 1, 1, 501, $labels, 100, 'queued', 100, 'pull_request', 'pull_request', 'contributor',
+                'NONE', 1, 7, 'contributor/app', 'test'),
+              (202, 1, 1, 502, $labels, 200, 'queued', 200, 'push', 'push', 'owner', 'OWNER', 0, NULL,
+                'example/app', 'build'),
+              (203, 1, 1, 503, $labels, 300, 'queued', 300, 'push', 'push', 'owner', 'OWNER', 0, 8,
+                'example/app', 'lint'),
+              (204, 2, 1, 504, $reserved, 400, 'queued', 400, 'push', 'push', 'owner', 'OWNER', 0, NULL,
+                'example/tools', 'release')`,
+      args: {
+        $labels: labels,
+        $reserved:
+          '["self-hosted","linux","x64","magickites","magickites-job-1"]',
+      },
+    },
+  ]);
+  const read = async () =>
+    (await (await h.get("/v1/jobs", 200)).json()) as JobsSnapshot;
+  const fork = {
+    id: 201,
+    poolId: "pool-a",
+    repository: "example/app",
+    reason: "blocked-fork",
+    headRepository: "contributor/app",
+    fork: 1,
+    url: "https://github.com/example/app/actions/runs/501/job/201",
+    pullUrl: "https://github.com/example/app/pull/7",
+    blockerCount: 0,
+  };
+  const blocker = {
+    id: 201,
+    labels: JSON.parse(labels),
+    reason: "blocked-fork",
+    poolId: "pool-a",
+    url: fork.url,
+    pullUrl: fork.pullUrl,
+  };
+  let snapshot = await read();
+  expect(snapshot.waiting).toEqual([]);
+  expect(snapshot.pools).toMatchObject([{ awaitingApproval: 0, held: 4 }]);
+  expect(snapshot.holds).toMatchObject([
+    {
+      id: 204,
+      reason: "strict-labels",
+      labelHold: "reserved-label",
+      blockerCount: 0,
+      pullUrl: null,
+    },
+    {
+      id: 203,
+      reason: "overlap",
+      blockerCount: 1,
+      blockers: [blocker],
+      url: "https://github.com/example/app/actions/runs/503/job/203",
+      pullUrl: "https://github.com/example/app/pull/8",
+    },
+    {
+      id: 202,
+      reason: "overlap",
+      blockerCount: 1,
+      blockers: [blocker],
+      url: "https://github.com/example/app/actions/runs/502/job/202",
+      pullUrl: null,
+    },
+    fork,
+  ]);
+  // The dashboard reports the same checks that withhold the registration.
+  expect(
+    (
+      await h.store.runBatch([
+        {
+          sql: "SELECT job_id, allowed, blockers, label_hold FROM github_dispatch ORDER BY job_id",
+        },
+      ])
+    )[0],
+  ).toEqual([
+    { job_id: 201, allowed: 0, blockers: "[]", label_hold: null },
+    { job_id: 202, allowed: 0, blockers: "[201]", label_hold: null },
+    { job_id: 203, allowed: 0, blockers: "[201]", label_hold: null },
+    { job_id: 204, allowed: 0, blockers: "[]", label_hold: "reserved-label" },
+  ]);
+  const policy = "/v1/jobs/github-policy";
+  expect(
+    await (await h.get(policy + "?reason=needs-approval", 200)).json(),
+  ).toMatchObject({ jobs: [] });
+  expect((await h.get(policy + "?reason=overlap", 200)).status).toBe(400);
+  expect((await (await h.get(policy, 200)).json()).jobs).toMatchObject([
+    { id: 204 },
+    { id: 203, blockers: [blocker] },
+    { id: 202, blockers: [blocker] },
+    fork,
+  ]);
+
+  const [held, overlap] = [201, 202].map((id) =>
+    snapshot.holds?.find((job) => job.id === id),
+  );
+  if (!held || !overlap) throw new Error("Expected the held jobs");
+  const dismiss = {
+    action: "dismiss",
+    id: 201,
+    poolId: "pool-a",
+    receipt: held.receipt,
+    revision: held.revision,
+  };
+  expect((await h.post(policy, dismiss, 300)).status).toBe(403);
+  expect((await h.post(policy, dismiss, 200)).status).toBe(200);
+  expect((await h.post(policy, dismiss, 200)).status).toBe(409);
+  snapshot = await read();
+  // GitHub still offers the dismissed job to matching runners.
+  expect(snapshot.holds).toMatchObject([
+    { id: 204 },
+    {
+      id: 203,
+      reason: "overlap",
+      blockers: [{ ...blocker, reason: "rejected" }],
+    },
+    { id: 202, reason: "overlap" },
+    { id: 201, reason: "rejected", rejectedBy: 200 },
+  ]);
+  const audit = await readActivity(h.store, ["pool-a"]);
+  expect(
+    audit.filter((entry) => entry.action === "dismiss-github-job"),
+  ).toMatchObject([
+    {
+      action: "dismiss-github-job",
+      actor: "github:200",
+      poolId: "pool-a",
+      operation: { target: { jobId: "201", label: "GitHub job #201" } },
+    },
+  ]);
+
+  // Cancelling the run in GitHub releases the jobs it held.
+  await h.store.runBatch([
+    {
+      sql: "UPDATE github_jobs SET status = 'completed', conclusion = 'cancelled' WHERE job_id = 201",
+    },
+  ]);
+  snapshot = await read();
+  expect(snapshot.holds?.map((job) => job.id)).toEqual([204]);
+  // A job no longer withheld has nothing to dismiss.
+  expect(
+    (
+      await h.post(
+        policy,
+        { ...dismiss, id: 202, receipt: overlap.receipt },
+        200,
+      )
+    ).status,
+  ).toBe(409);
+  expect(snapshot.pools).toMatchObject([{ held: 1 }]);
+  expect(snapshot.waiting).toMatchObject([
+    {
+      id: "202",
+      source: "github",
+      webUrl: "https://github.com/example/app/actions/runs/502/job/202",
+      pullUrl: null,
+      trigger: { event: "push", actor: "owner", fork: false },
+    },
+    { id: "203", pullUrl: "https://github.com/example/app/pull/8" },
+  ]);
+
+  // History keeps each job's pull request or Actions link after it finishes.
+  await h.store.runBatch(
+    (
+      [
+        [202, "jit-202"],
+        [203, "jit-203"],
+      ] as const
+    ).flatMap(([job, runner]) => [
+      {
+        sql: `INSERT INTO runner_claims (claim_id, runner_id, job_id, pool_id, repository_id, claimed_at, expires_at,
+                jit_runner_name, dispatched_at)
+              SELECT $runner, 'runner-1', id, 'pool-a', 1, 500, 99999, $runner, 501 FROM queue_receipts WHERE github_id = $job`,
+        args: { $job: job, $runner: runner },
+      },
+      {
+        sql: "UPDATE github_jobs SET status = 'in_progress', started_at = 600, runner_name = $runner WHERE job_id = $job",
+        args: { $job: job, $runner: runner },
+      },
+      {
+        sql: "UPDATE github_jobs SET status = 'completed', conclusion = 'success', completed_at = 700 WHERE job_id = $job",
+        args: { $job: job },
+      },
+      {
+        sql: "UPDATE runner_claims SET finished_at = 700 WHERE claim_id = $runner",
+        args: { $runner: runner },
+      },
+    ]),
+  );
+  const history = (await (
+    await h.get("/v1/jobs/history?source=github", 200)
+  ).json()) as JobHistoryPage;
+  expect(history.jobs).toMatchObject([
+    {
+      id: "github-203",
+      webUrl: "https://github.com/example/app/actions/runs/503/job/203",
+      pullUrl: "https://github.com/example/app/pull/8",
+    },
+    {
+      id: "github-202",
+      webUrl: "https://github.com/example/app/actions/runs/502/job/202",
+      pullUrl: null,
+    },
+  ]);
 });

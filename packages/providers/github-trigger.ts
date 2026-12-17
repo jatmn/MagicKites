@@ -21,7 +21,11 @@ export interface TriggerRun {
   actor?: { login?: string };
   triggering_actor?: { login?: string };
   repository?: { id?: number };
-  head_repository?: { id?: number; owner?: { login?: string } };
+  head_repository?: {
+    id?: number;
+    full_name?: string;
+    owner?: { login?: string };
+  };
   head_sha?: string;
   head_branch?: string;
   pull_requests?: Pull[];
@@ -33,6 +37,30 @@ export function login(user?: { login?: string }) {
   return typeof user?.login === "string" &&
     /^[\w-]+(?:\[bot\])?$/.test(user.login)
     ? user.login
+    : null;
+}
+
+/** Show a job's pull request only when GitHub links exactly one in the run's repository. */
+export function linkedPull(run: TriggerRun) {
+  const linked =
+    run.pull_requests?.length === 1 ? run.pull_requests[0] : undefined;
+  const number = linked?.number;
+  return typeof number === "number" &&
+    Number.isSafeInteger(number) &&
+    number > 0 &&
+    linked?.base?.repo?.id !== undefined &&
+    linked.base.repo.id === run.repository?.id
+    ? number
+    : null;
+}
+
+/** The head repository name is display evidence only. Policy uses its ID. */
+export function headRepository(run: TriggerRun) {
+  const name = run.head_repository?.full_name;
+  return typeof name === "string" &&
+    /^[\w.-]+\/[\w.-]+$/.test(name) &&
+    name.length <= 200
+    ? name
     : null;
 }
 
@@ -62,6 +90,7 @@ export async function triggerEvidence(
   let actor = login(run.actor);
   let relation: string | null = null;
   let fork: boolean | null = null;
+  let pullNumber: number | null = null;
   const fromHead = (id?: number) =>
     Number.isSafeInteger(id) && id! > 0 ? id !== repository : null;
   if (["push", "workflow_dispatch", "schedule"].includes(run.event)) {
@@ -143,6 +172,13 @@ export async function triggerEvidence(
     }
     actor = login(pull?.user);
     relation = actor ? association(pull) : null;
+    const resolved = pull?.number;
+    if (
+      typeof resolved === "number" &&
+      Number.isSafeInteger(resolved) &&
+      resolved > 0
+    )
+      pullNumber = resolved;
     fork =
       fromHead(pull?.head?.repo?.id) ??
       (run.event === "pull_request" ? fromHead(head) : null);
@@ -194,5 +230,5 @@ export async function triggerEvidence(
         throw error;
     }
   }
-  return { actor, association: relation, fork };
+  return { actor, association: relation, fork, pull: pullNumber };
 }

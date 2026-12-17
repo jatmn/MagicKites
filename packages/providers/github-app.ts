@@ -1,4 +1,10 @@
-import { login, triggerEvidence, type TriggerRun } from "./github-trigger.ts";
+import {
+  headRepository,
+  linkedPull,
+  login,
+  triggerEvidence,
+  type TriggerRun,
+} from "./github-trigger.ts";
 import { createPrivateKey, sign } from "node:crypto";
 import {
   ProviderError,
@@ -286,6 +292,9 @@ export function githubAppProvider(fetch: ProviderFetch, now: () => number) {
       event: data.event,
       actor: login(data.actor),
       triggeringActor: login(data.triggering_actor),
+      // A fork PR run omits the link. Use the PR the evidence lookup verified.
+      pullNumber: evidence?.pull ?? linkedPull(data),
+      headRepository: headRepository(data),
       evidence,
     };
   }

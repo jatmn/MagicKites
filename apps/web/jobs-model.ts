@@ -1,3 +1,4 @@
+import type { HeldJob } from "../../packages/control/store/github-approvals.ts";
 import { poolCapabilities, type PoolScopes } from "./settings.ts";
 /** Pure view-model types and helpers for live running jobs, the waiting queue, and recent failed/canceled jobs. */
 
@@ -20,6 +21,17 @@ export interface RunningJobUsage {
   buildsBytes: number | null;
 }
 
+/** The run evidence the GitHub fork policy evaluated. */
+export interface GitHubTriggerView {
+  event: string | null;
+  actor: string | null;
+  association: string | null;
+  fork: boolean | null;
+  headRepository: string | null;
+}
+
+export type HeldJobView = HeldJob;
+
 export interface RunningJobView {
   id: string;
   source?: "buildkite" | "github";
@@ -31,6 +43,8 @@ export interface RunningJobView {
   repository: string | null;
   label: string;
   webUrl: string | null;
+  pullUrl?: string | null;
+  trigger?: GitHubTriggerView;
   poolId: string | null;
   poolName: string | null;
   queue: string | null;
@@ -53,6 +67,8 @@ export interface WaitingJobView {
   repository: string | null;
   label: string;
   webUrl: string | null;
+  pullUrl?: string | null;
+  trigger?: GitHubTriggerView;
   poolId: string | null;
   poolName: string | null;
   queue: string | null;
@@ -107,6 +123,7 @@ export interface PoolQueueSummaryView {
   queue: string;
   sharedQueueIncomplete?: boolean;
   awaitingApproval?: number;
+  held?: number;
   runningCount: number;
   queueDepth: number;
   oldestWaitSeconds: number | null;
@@ -125,6 +142,7 @@ export interface JobsResponse {
   access: { githubUserId: number; pools: "*" | readonly string[] };
   running: RunningJobView[];
   waiting: WaitingJobView[];
+  holds?: HeldJobView[];
   recentFailed: RecentFailedJobView[];
   pools: PoolQueueSummaryView[];
   writesEnabled: boolean;
@@ -292,6 +310,18 @@ export function safeExternalJobUrl(
   }
 }
 
+/** The pull request when GitHub linked one, otherwise the Actions job. */
+export function githubJobLink(
+  pullUrl: string | null | undefined,
+  actionsUrl: string | null | undefined,
+): { href: string; label: string } | null {
+  const pull = safeExternalJobUrl(pullUrl, "github");
+  const number = pull ? /\/pull\/(\d+)$/.exec(pull)?.[1] : undefined;
+  if (pull && number) return { href: pull, label: `PR #${number}` };
+  const actions = safeExternalJobUrl(actionsUrl, "github");
+  return actions ? { href: actions, label: "Actions job" } : null;
+}
+
 export interface FailedBuildGroup {
   key: string;
   pipelineSlug: string;
@@ -350,6 +380,7 @@ export function filterJobsByPool(
 ): {
   running: RunningJobView[];
   waiting: WaitingJobView[];
+  holds: HeldJobView[];
   recentFailed: RecentFailedJobView[];
   pools: PoolQueueSummaryView[];
 } {
@@ -357,6 +388,7 @@ export function filterJobsByPool(
     return {
       running: data.running,
       waiting: data.waiting,
+      holds: data.holds ?? [],
       recentFailed: data.recentFailed,
       pools: data.pools,
     };
@@ -364,6 +396,7 @@ export function filterJobsByPool(
   return {
     running: data.running.filter((job) => job.poolId === poolId),
     waiting: data.waiting.filter((job) => job.poolId === poolId),
+    holds: (data.holds ?? []).filter((job) => job.poolId === poolId),
     recentFailed: data.recentFailed.filter((job) => job.poolId === poolId),
     pools: data.pools.filter((pool) => pool.poolId === poolId),
   };
