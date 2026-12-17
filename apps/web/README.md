@@ -114,8 +114,9 @@ on the runner. Configure a set matching all ordinary labels in the workflow's
 `runs-on` list. Order, case and repeated labels do not matter. For example, a job
 requesting `self-hosted,linux,gpu` stays unrouted if the only set is `self-hosted,linux`.
 Labels starting with `magickites-job-` are reserved for strict FIFO and do not affect
-pool selection. [Strict FIFO](../../docs/supervised-runner.md#choosing-a-job)
-is off by default. A best-effort pool holds jobs requesting a reserved label.
+pool selection. Neither do
+[`magickites-issue-` labels](../../docs/github-actions-routing.md#comment-workflows-under-block-forks).
+[Strict FIFO](../../docs/supervised-runner.md#choosing-a-job) is off by default. A best-effort pool holds jobs requesting a reserved label.
 A queued `pull_request` job can also block all matching registrations in the
 same repository until it leaves the queue. See [how to clear a hold](../../docs/supervised-runner.md#when-a-queued-workflow-blocks-a-runner).
 Turn on strict mode only after every workflow targeting this

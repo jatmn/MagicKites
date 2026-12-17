@@ -20,7 +20,7 @@ export function labelKeys(labels: string[]) {
 
 // Per-job labels cannot make a pool more specific.
 const reserved =
-  /^(?:(?:ubuntu|windows|macos|xcode|magickites-job)-|magickites-priority-(?:high|low)$)/i;
+  /^(?:(?:ubuntu|windows|macos|xcode|magickites-job|magickites-issue)-|magickites-priority-(?:high|low)$)/i;
 
 export function validForkPolicy(value: unknown): value is string | null {
   return (
