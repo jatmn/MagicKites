@@ -88,7 +88,7 @@ Run one job per crate, package, or test group instead of compiling and testing a
 Build a derived runner image that preinstalls the toolchains and static assets your jobs always need—for example Rust, nightly lint toolchains, Node, browsers, prebuilt host tools, or toolchain archives and source downloads. Start from the [shared runner image](runner-image.md#use-your-own-container-image). It bakes in compilers and system libraries and installs Rust, Node, Bun and Go on first use, so bake a toolchain in only when every job needs it.
 
 - **Measured impact:** Preinstalling toolchains and archives saved **2–4.7 GiB** of writable disk per job and cut a cold OpenWrt build from **~27 min to ~14 min**.
-- **Image layers count toward the 10 GiB disk:** A larger image leaves less room for jobs. Bake in only what every job needs, and let the rest install on first use (see [Installed on first use](runner-image.md#installed-on-first-use)).
+- **Image layers don't count toward the 10 GiB disk:** Bunny counts only what a container writes, including any image file a job changes, which is copied at full size ([Bunny's storage docs](https://bunny.net/docs/magic-containers/ephemeral-storage#what-doesnt-count)). A baked-in toolchain costs pull time, not job disk. A toolchain installed on first use takes job disk (see [Installed on first use](runner-image.md#installed-on-first-use)).
 
 ### 3. Put build output or caches in `/tmp` on larger pools
 

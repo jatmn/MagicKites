@@ -5,10 +5,11 @@ MagicKites ships one shared runner image built from
 repository can run on a shared pool without choosing an image. Pools have no
 toolchain variant to pick.
 
-Image layers count against each runner's 10 GiB disk, so the image bakes in only
-what a job cannot install itself: compilers, system libraries, Python and Lua,
-which need root. Rust, Node.js, pnpm, Bun and Go install on first use, at the
-version the project asks for.
+The image bakes in only what a job cannot install itself: compilers, system
+libraries, Python and Lua, which need root. Rust, Node.js, pnpm, Bun and Go
+install on first use, at the version the project asks for. This keeps the image
+small to pull, but each toolchain a job installs uses that runner's 10 GiB disk
+(see [Image size](#image-size)).
 
 The image keeps the Buildkite agent entrypoint, hooks, post-job disk cleanup,
 resource limit supervisor, telemetry reporter, and the non-root
@@ -122,11 +123,16 @@ USER buildkite-agent:buildkite-agent
 ## Image size
 
 The shared image is about 1.6 GiB uncompressed (`github-actions-runner` about
-2.0 GiB), so a job starts with about 8.4 GiB of the 10 GiB disk free. Each
-toolchain a job installs takes more: roughly 0.6 GiB for Rust, 0.2 GiB for
-Node.js, 0.2 GiB for Go and 0.1 GiB for Bun, plus 0.2 GiB for mise itself.
-Toolchains stay installed for later jobs on the same runner, and the
-`environment` hook still refuses a job at 90% disk use.
+2.0 GiB). Every new runner pulls it. Pull time on Bunny is unmeasured.
+
+Read-only image layers don't count toward Bunny's 10 GiB disk. Everything a job
+writes does, including an image file it changes, which is copied at full size
+([Bunny's storage docs](https://bunny.net/docs/magic-containers/ephemeral-storage#what-doesnt-count)). Toolchains installed on first use are writes: roughly 0.6 GiB for Rust,
+0.2 GiB for Node.js, 0.2 GiB for Go and 0.1 GiB for Bun, plus 0.2 GiB for mise
+itself. They stay installed for later jobs on the same runner, and the
+`environment` hook counts them, along with `/opt/hostedtoolcache`, when it
+refuses a job at 90% disk use. Bake a toolchain into a derived image when most
+jobs need it and the disk it takes matters.
 
 ## Why packages stay baked in instead of `sudo apt-get`
 

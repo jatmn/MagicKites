@@ -7,8 +7,8 @@ FROM scratch AS project
 # The shared runner image. Every pool runs it, whatever the repository's language.
 # It bakes in what needs root (compilers, system libraries, Python, Lua) and keeps
 # language runtimes out of the image: rustup and mise install Rust, Node, pnpm, Bun
-# and Go on first use, at the version the project asks for. Image layers count
-# against Bunny's 10 GiB disk, so the image only carries what a job cannot install.
+# and Go on first use, at the version the project asks for. That keeps the image
+# small to pull; installed toolchains count toward Bunny's 10 GiB disk instead.
 # Layers go from least to most frequently changed: apt packages, installers, small
 # tools, runner scripts.
 # Base image digest is mirrored in runner/versions.env (checked by smoke and unit tests).
