@@ -213,6 +213,12 @@ function leaderboardColumns({
         const allowed = capabilities?.(target);
         const action =
           r.scaleToZeroAction ?? evaluateScaleToZeroAction(target, r);
+        const label =
+          busyPoolId === r.poolId
+            ? "Saving…"
+            : action.kind === "action"
+              ? action.label + " " + action.detail
+              : null;
         return (
           <div className="flex flex-wrap items-center gap-2">
             {applyScaleToZero &&
@@ -223,18 +229,10 @@ function leaderboardColumns({
                   icon="apply"
                   variant="outline"
                   disabled={!!busyPoolId}
-                  aria-label={
-                    "Scale " +
-                    r.poolName +
-                    " to zero when idle (" +
-                    action.detail +
-                    ")"
-                  }
+                  aria-label={label + " for " + r.poolName}
                   onClick={() => onApplyScaleToZero(target)}
                 >
-                  {busyPoolId === r.poolId
-                    ? "Saving…"
-                    : action.label + " " + action.detail}
+                  {label}
                 </ActionButton>
               ) : (
                 <StatusBadge
