@@ -1,0 +1,124 @@
+name: Temporary benchmark
+on:
+  push:
+    branches: [test/pullfrog-mem-bench]
+    paths: [.github/workflows/pullfrog-mem-bench.yml]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number to review
+        required: false
+        default: "334"
+permissions:
+  contents: read
+jobs:
+  bench:
+    runs-on: [self-hosted, linux, x64, magickites]
+    timeout-minutes: 65
+    permissions:
+      id-token: write
+      contents: read
+      pull-requests: read
+    env:
+      BENCH_PR: ${{ inputs.pr || '334' }}
+    steps:
+      - name: Checkout trusted default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Start memory monitor
+        run: |
+          set -u
+          d="$RUNNER_TEMP/membench"
+          mkdir -p "$d"
+          echo "cgroup fs: $(stat -fc %T /sys/fs/cgroup 2>/dev/null)"
+          echo "nproc: $(nproc)  user: $(id -un)"
+          free -m || true
+          for f in memory.max memory.high memory.peak memory.current memory.events; do
+            [ -r /sys/fs/cgroup/$f ] && echo "$f: $(tr '\n' ' ' < /sys/fs/cgroup/$f)"
+          done
+          cat /sys/fs/cgroup/memory.max 2>/dev/null > "$d/limit" || true
+          date +%s > "$d/start"
+          cat > "$d/mon.sh" <<'EOF'
+          #!/bin/bash
+          d="$1"
+          peak=0
+          last=0
+          cg=/sys/fs/cgroup
+          [ -r $cg/memory.current ] || cg=/sys/fs/cgroup/memory
+          while [ ! -f "$d/stop" ]; do
+            now=$(date +%s)
+            if [ "$cg" = /sys/fs/cgroup ]; then cur=$(cat $cg/memory.current); kp=$(cat $cg/memory.peak 2>/dev/null || echo 0)
+            else cur=$(cat $cg/memory.usage_in_bytes); kp=$(cat $cg/memory.max_usage_in_bytes 2>/dev/null || echo 0); fi
+            anon=$(awk '/^anon /{print $2}' $cg/memory.stat 2>/dev/null)
+            file=$(awk '/^file /{print $2}' $cg/memory.stat 2>/dev/null)
+            inact=$(awk '/^inactive_file /{print $2}' $cg/memory.stat 2>/dev/null)
+            echo "$now $cur $kp $anon $file" >> "$d/samples.log"
+            if [ "$cur" -gt "$peak" ]; then
+              peak=$cur
+              ps -eo pid,ppid,rss,vsz,etimes,comm,args --sort=-rss 2>/dev/null | cut -c1-200 | head -n 12 > "$d/top-at-peak.txt"
+              echo "$now $peak" > "$d/sampled-peak"
+              echo "[mem +$((now-$(cat $d/start)))s] NEW PEAK current=$((cur/1048576))MiB kernel_peak=$((kp/1048576))MiB anon=$((${anon:-0}/1048576))MiB file=$((${file:-0}/1048576))MiB"
+              sed 's/^/[mem top] /' "$d/top-at-peak.txt"
+              last=$now
+            elif [ $((now-last)) -ge 15 ]; then
+              echo "[mem +$((now-$(cat $d/start)))s] current=$((cur/1048576))MiB kernel_peak=$((kp/1048576))MiB anon=$((${anon:-0}/1048576))MiB file=$((${file:-0}/1048576))MiB sampled_peak=$((peak/1048576))MiB"
+              last=$now
+            fi
+            sleep 1
+          done
+          EOF
+          chmod +x "$d/mon.sh"
+          nohup bash "$d/mon.sh" "$d" > "$d/mon.out" 2>&1 &
+          echo $! > "$d/mon.pid"
+          sleep 2
+          cat "$d/mon.out"
+
+      - name: Run Pullfrog
+        id: pullfrog
+        continue-on-error: true
+        uses: pullfrog/pullfrog@9eb4e93d38160a21b0e85b759ab8ea9fecaf5e58 # v0.1.138
+        with:
+          prompt: Review pull request ${{ env.BENCH_PR }} and post your findings there.
+          push: disabled
+          shell: restricted
+
+      - name: Memory report
+        if: always()
+        env:
+          PULLFROG_OUTCOME: ${{ steps.pullfrog.outcome }}
+        run: |
+          d="$RUNNER_TEMP/membench"
+          touch "$d/stop"
+          sleep 2
+          end=$(date +%s)
+          start=$(cat "$d/start" 2>/dev/null || echo "$end")
+          cg=/sys/fs/cgroup
+          [ -r $cg/memory.current ] || cg=/sys/fs/cgroup/memory
+          mib() { awk -v b="$1" 'BEGIN{ if (b ~ /^[0-9]+$/) printf "%.1f", b/1048576; else printf "%s", b }'; }
+          echo "===== MEMORY REPORT ====="
+          echo "pullfrog step outcome: $PULLFROG_OUTCOME"
+          echo "monitor runtime: $((end-start))s"
+          echo "cgroup dir: $cg"
+          if [ "$cg" = /sys/fs/cgroup ]; then
+            echo "memory.max: $(cat $cg/memory.max) ($(mib $(cat $cg/memory.max)) MiB)"
+            echo "memory.peak: $(cat $cg/memory.peak 2>/dev/null) ($(mib $(cat $cg/memory.peak 2>/dev/null)) MiB)"
+            echo "memory.current: $(cat $cg/memory.current) ($(mib $(cat $cg/memory.current)) MiB)"
+            echo "memory.events:"; sed 's/^/  /' $cg/memory.events
+            echo "memory.stat (selected):"; grep -E '^(anon|file|shmem|kernel|slab|slab_reclaimable|slab_unreclaimable|sock|file_mapped|active_file|inactive_file|anon_thp) ' $cg/memory.stat | while read k v; do echo "  $k $v ($(mib $v) MiB)"; done
+          else
+            echo "memory.limit_in_bytes: $(cat $cg/memory.limit_in_bytes) ($(mib $(cat $cg/memory.limit_in_bytes)) MiB)"
+            echo "memory.max_usage_in_bytes: $(cat $cg/memory.max_usage_in_bytes) ($(mib $(cat $cg/memory.max_usage_in_bytes)) MiB)"
+            echo "memory.failcnt: $(cat $cg/memory.failcnt)"
+            grep -E '^(total_rss|total_cache|total_inactive_file|total_active_file) ' $cg/memory.stat | while read k v; do echo "  $k $v ($(mib $v) MiB)"; done
+            cat /sys/fs/cgroup/memory/memory.oom_control 2>/dev/null
+          fi
+          echo "sampled peak: $(cat $d/sampled-peak 2>/dev/null) bytes; samples: $(wc -l < $d/samples.log 2>/dev/null)"
+          echo "max sampled anon: $(awk 'BEGIN{m=0} $4>m{m=$4} END{printf "%.1f MiB", m/1048576}' $d/samples.log 2>/dev/null)"
+          echo "max sampled file: $(awk 'BEGIN{m=0} $5>m{m=$5} END{printf "%.1f MiB", m/1048576}' $d/samples.log 2>/dev/null)"
+          echo "top processes at sampled peak:"; cat "$d/top-at-peak.txt" 2>/dev/null
+          echo "monitor log:"; cat "$d/mon.out" 2>/dev/null
+          echo "dmesg OOM (if readable):"; dmesg 2>/dev/null | grep -i -E 'oom|killed process' | tail -n 5 || true
+          echo "===== END MEMORY REPORT ====="
