@@ -22,10 +22,6 @@ has no `sudo`.
 | ----------------------- | ----------------------------------------------------------------------------------------------------------- |
 | `runner` (default)      | The shared image. Building without `--target` produces it.                                                  |
 | `github-actions-runner` | The shared image plus the GitHub Actions runner program (`RUNNER_MODE=github-actions`). Pullfrog runs here. |
-| `builder-runner`        | Internal: the shared image plus rootless BuildKit for in-pod image builds. Pools never choose it.           |
-
-A target differs from the shared image only in runner mode or the in-pod
-builder, never in language.
 
 ## Toolset
 
@@ -99,9 +95,9 @@ that fits the job:
   the Buildkite Docker and Docker Compose plugins. Bind mounts resolve on the
   daemon's host, not on the runner, so a mounted checkout is not visible to the
   container. Send files in a build context or with `docker cp`.
-- **Build images.** Use `docker buildx` with a remote BuildKit builder, or
-  `crane` for images without `RUN` steps. See the
-  [remote BuildKit builder and supported workload matrix](remote-builder.md).
+- **Build images.** Configure a [remote BuildKit builder](remote-builder.md)
+  under **Runner setup → Advanced**. Use the shared image's `docker buildx`
+  client with the `remote` driver in your job.
 - **A derived runner image.** Build `FROM` a published release of the shared
   image, add what your jobs always need, return to
   `USER buildkite-agent:buildkite-agent`, and pin the pool to your image's
@@ -172,70 +168,6 @@ Pullfrog workflows use this target: the shared image has the GitHub CLI and
 installs Node 24 on first use. For managed GitHub or shared pools, see
 [Direct GitHub Actions routing](github-actions-routing.md).
 
-## `builder-runner`
-
-Builds on the shared image to provide in-pod Docker image builds using rootless
-BuildKit and the Docker Buildx `remote` driver without running a privileged
-Docker daemon (`dockerd`). Every tool it adds is pinned and SHA256-verified in
-[`runner/versions.env`](../runner/versions.env):
-
-- **BuildKit:** `0.35.2` (`buildkitd`, `buildctl`, `buildkit-runc`)
-- **RootlessKit:** `3.4.0` (`rootlesskit`)
-- **Docker CLI:** `29.10.2` (static `docker` client only; no `dockerd`)
-- **Docker Buildx plugin:** `0.39.1` (`/usr/local/lib/docker/cli-plugins/docker-buildx`)
-- **Ubuntu 24.04 packages:** `uidmap` (`newuidmap`, `newgidmap`) and `fuse-overlayfs`
-
-### Root-to-non-root entrypoint and subordinate ID pre-flight check
-
-Unlike the other targets (which start directly as `USER buildkite-agent`),
-`builder-runner` uses [`runner/builder-entrypoint.sh`](../runner/builder-entrypoint.sh)
-(`/usr/local/bin/bunny-builder-entrypoint`) as `USER root` **solely** to perform
-bootstrap setup before dropping privileges to `buildkite-agent` (`uid 10001`):
-
-1. **Subordinate ID setup:** Idempotently configures `/etc/subuid` and
-   `/etc/subgid` with a full 65,536-ID subordinate range
-   (`buildkite-agent:100000:65536`) and creates `0700` `buildkite-agent`-owned
-   directories for the BuildKit socket (`/run/buildkit`), state
-   (`/home/buildkite-agent/.local/share/buildkit`), and `DOCKER_CONFIG`
-   (`/home/buildkite-agent/.docker`).
-2. **Pre-flight subordinate ID verification:** Before starting `buildkitd`,
-   probes `rootlesskit --subid-source=static` as `buildkite-agent` to verify
-   that `/proc/self/uid_map` and `/proc/self/gid_map` map at least 65,536 IDs.
-   On runtimes that only allow a single-ID user namespace (where `chown` to
-   non-root IDs returns `EINVAL`) or block `newuidmap`, the entrypoint exits
-   non-zero **without starting `buildkitd`** and prints an actionable error
-   pointing to the remote BuildKit builder fallback (`docs/remote-builder.md`,
-   [Issue #199](https://github.com/jatmn/MagicKites/issues/199)).
-3. **Rootless `buildkitd` + `docker buildx` wiring:** Starts rootless
-   `buildkitd` as `buildkite-agent` via `rootlesskit --subid-source=static` on
-   `unix:///run/buildkit/buildkitd.sock`, waits until `buildctl debug workers`
-   succeeds, exports `BUILDKIT_HOST`, `DOCKER_CONFIG`, and `BUILDX_BUILDER`,
-   and registers a default `magickites-local` Buildx builder using
-   `--driver remote` pointed at the local Unix socket so `docker buildx build`,
-   registry/local cache flags (`--cache-from`/`--cache-to`), `--mount=type=secret`,
-   and `--mount=type=cache` work out of the box. By default,
-   `bunny-builder-entrypoint` passes `--oci-worker-no-process-sandbox` to
-   `buildkitd` so nested `buildkit-runc` steps run inside standard containers
-   without remounting `/proc` or requiring `--privileged` /
-   `systempaths=unconfined`; this shares `buildkitd`'s PID namespace with `RUN`
-   steps (trusted CI builds). On hosts that permit mounting a fresh `/proc`
-   inside the container, set `BK_BUILDER_PROCESS_SANDBOX=1` to enable the
-   per-step PID process sandbox.
-4. **Privilege drop for all job steps:** Drops privileges via
-   `setpriv --reuid=10001 --regid=10001 --clear-groups --no-new-privs` before
-   running `/usr/local/bin/bunny-buildkite-entrypoint` so every Buildkite job
-   step executes as non-root `buildkite-agent`, while forwarding `SIGTERM` and
-   `SIGINT` and tearing down `buildkitd` cleanly on exit.
-
-### Pool CPU and memory limits on `buildkitd`
-
-When `BK_BUNNY_JOB_CPU_MILLIS` (or `BK_BUNNY_JOB_CPU_CORES`) or
-`BK_BUNNY_JOB_MEMORY_MIB` is configured, `bunny-builder-entrypoint` applies the
-same limit envelope from [`runner/limit-job.py`](../runner/limit-job.py) to
-`buildkitd` and its child processes, sets `--oci-max-parallelism` to match the
-configured CPU cores, sets `GOMEMLIMIT` to 90% of `BK_BUNNY_JOB_MEMORY_MIB`,
-and forwards `BK_BUNNY_JOB_CPU_MILLIS` to `bunny-buildkite-entrypoint`.
-
 ## Building and smoke-testing
 
 Build the shared image for Linux AMD64 from the repository root:
@@ -247,9 +179,8 @@ docker buildx build --platform linux/amd64 \
   --load -f runner/Dockerfile .
 ```
 
-Add `--target github-actions-runner` or `--target builder-runner` for the other
-targets. The legacy context form (`--build-context project=. ./runner`) also
-continues to work for every target.
+Add `--target github-actions-runner` for GitHub Actions mode. Both targets
+also support the legacy context form (`--build-context project=. ./runner`).
 
 The smoke check builds the shared image and `github-actions-runner`, checks
 that no language runtime is baked in, prints the version of every tool (which
@@ -257,28 +188,12 @@ installs the on-demand ones), checks each pinned default and that project
 version files override it, checks that the tool cache and Rust homes are
 writable by the non-root user, builds a tiny project with each toolchain, and
 prints each image's uncompressed size. It needs network access for the
-on-demand installs. The
-`builder-runner` script builds that target and verifies building the vendored
-fixtures under `tests/fixtures/builder/`, `apps/manager/Dockerfile`, and
-`runner/Dockerfile` through `docker buildx` with no push:
+on-demand installs.
 
 ```sh
 bash scripts/verify.sh runner-image
 bash runner/smoke-image.sh runner
-bash scripts/verify.sh builder
 ```
-
-On a standard Linux CI host with Docker, running nested `rootlesskit` inside
-`builder-runner` requires `--security-opt seccomp=unconfined`,
-`--security-opt apparmor=unconfined`, and `--cap-add=SYS_ADMIN` (without
-`--privileged`), which [`runner/smoke-builder.sh`](../runner/smoke-builder.sh)
-sets automatically. On Ubuntu 24.04 hosts where
-`kernel.apparmor_restrict_unprivileged_userns=1` is enabled by default,
-unprivileged user namespaces are blocked even under `apparmor=unconfined`; set
-`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` (as
-[`.github/workflows/verify.yml`](../.github/workflows/verify.yml) does on its
-ephemeral `ubuntu-24.04` runner) or load an AppArmor profile that grants
-`userns`.
 
 The smoke script verifies `runner/Dockerfile` digests against
 `runner/versions.env`, builds each Linux AMD64 target, verifies the Buildkite
