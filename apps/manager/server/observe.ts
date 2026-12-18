@@ -272,7 +272,8 @@ function podSnapshot(
   return {
     id: pod.name,
     region,
-    firstSeenAt: null,
+    // Bunny reports no pod start time. Keep the first observation of this pod.
+    firstSeenAt: previous?.firstSeenAt ?? observedAt,
     status: pod.status,
     containers: pod.containers.map((container) => {
       // Bunny supplies a counter, not the event time. Keep the first observation

@@ -306,9 +306,11 @@ export function describeLiveJobsFailure(failure: ProviderFailure): string {
     case "rate-limited":
       return "Couldn't read Buildkite jobs: Buildkite's GraphQL quota is nearly used up. MagicKites will try again after it resets.";
     case "unavailable":
-      return "Couldn't read Buildkite jobs: Buildkite was temporarily unavailable. MagicKites will try again.";
+      return failure.status === undefined
+        ? "Couldn't read Buildkite jobs: Buildkite didn't respond (timeout or network error). MagicKites will try again."
+        : `Couldn't read Buildkite jobs: Buildkite was temporarily unavailable (HTTP ${failure.status}). MagicKites will try again.`;
     default:
-      return "Couldn't read Buildkite jobs: Buildkite returned a response MagicKites couldn't read. MagicKites will try again.";
+      return `Couldn't read Buildkite jobs: Buildkite returned a response MagicKites couldn't read${failure.status === undefined ? "" : ` (HTTP ${failure.status})`}. MagicKites will try again.`;
   }
 }
 
