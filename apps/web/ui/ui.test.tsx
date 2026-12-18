@@ -1547,7 +1547,7 @@ test("CopyButton copies its value and reports blocked clipboards", async () => {
     // A blocked clipboard is reported, not silent.
     expect(copyButtonState("Copy callback URL", false)).toEqual({
       text: "Copy failed",
-      name: "Copy callback URL: the browser blocked the clipboard, select the text instead",
+      name: "Copy failed: Copy callback URL. The browser blocked the clipboard, so select the text instead",
       icon: "copy",
     });
     expect(copyButtonState("Copy callback URL", true).text).toBe("Copied");

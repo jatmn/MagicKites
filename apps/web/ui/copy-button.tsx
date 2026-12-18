@@ -30,7 +30,7 @@ export function copyButtonState(label: string, result: boolean | null) {
   if (result === false)
     return {
       text: "Copy failed",
-      name: `${label}: the browser blocked the clipboard, select the text instead`,
+      name: `Copy failed: ${label}. The browser blocked the clipboard, so select the text instead`,
       icon: "copy",
     } as const;
   return { text: "Copy", name: label, icon: "copy" } as const;
