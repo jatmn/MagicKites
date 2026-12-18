@@ -236,13 +236,15 @@ export function formatDisplaySizeLabel(raw: string | null | undefined): string {
   return canonicalRunnerSizeLabel(raw);
 }
 
-/** Hours with up to two decimals ("12.35 h"). */
+/** Hours with up to two decimals ("12.35 h"); a non-zero amount below that shows as "< 0.01 h". */
 export function formatHours(hours: number): string {
+  if (hours > 0 && hours < 0.005) return `< ${twoDecimals.format(0.01)} h`;
   return `${twoDecimals.format(hours)} h`;
 }
 
-/** Minutes with up to one decimal ("42.5 min"). */
+/** Minutes with up to one decimal ("42.5 min"); a non-zero amount below that shows as "< 0.1 min". */
 export function formatMinutes(minutes: number): string {
+  if (minutes > 0 && minutes < 0.05) return `< ${oneDecimal.format(0.1)} min`;
   return `${oneDecimal.format(minutes)} min`;
 }
 

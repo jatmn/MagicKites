@@ -53,7 +53,10 @@ test("hours, minutes and waits use h, min and s with at most two decimals", () =
   expect(formatHours(1234.567)).toBe("1,234.57 h");
   expect(formatMinutes(42)).toBe("42 min");
   expect(formatMinutes(42.25)).toBe("42.3 min");
-  expect(formatMinutes(0.04)).toBe("0 min");
+  expect(formatMinutes(0.04)).toBe("< 0.1 min");
+  expect(formatMinutes(0)).toBe("0 min");
+  expect(formatHours(0.001)).toBe("< 0.01 h");
+  expect(formatHours(0.005)).toBe("0.01 h");
   expect(formatWaitSeconds(463)).toBe("7 min 43 s");
   expect(formatWaitSeconds(4020)).toBe("1 h 7 min");
 });
