@@ -2303,6 +2303,134 @@ test("a forced replacement rechecks its initiator's grant before removing anythi
   expect(f.calls.cancel).toEqual([]);
 });
 
+/** Three ready runners: one runs a Buildkite job, one has an operator's pause and one is idle. */
+async function mixedPool() {
+  const f = await fixture();
+  const ready = await poolOf(f, 3);
+  const [busy, paused] = f.registrations;
+  if (!busy || !paused) throw new Error("no registrations");
+  busy.job = runningJob;
+  f.agentState(busy.id).busy = true;
+  Object.assign(f.agentState(paused.id), {
+    paused: true,
+    note: "operator pause",
+  });
+  // Step an operation until it finishes or for the steps left.
+  const step = async (id: string, left: number): Promise<string[]> => {
+    const result = await advance(f.deps, id);
+    if (result.nextAt === null || left <= 1) return [result.outcome];
+    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
+    return [result.outcome, ...(await step(id, left - 1))];
+  };
+  // The control loop's drain for the stop.
+  const drain = async () => {
+    const pass = await runPass({ ...f.deps, store: f.store });
+    const stop = pass.find(({ poolId }) => poolId === "pool-a");
+    expect(stop?.outcome).toBe("submitted");
+    return step(stop?.operationId ?? "", 20);
+  };
+  return {
+    f,
+    appIds: ready.flatMap(({ appId }) => (appId ? [appId] : [])),
+    drain,
+  };
+}
+
+test("Force stop all runners removes busy, paused and idle runners at once and keeps the pool stopped", async () => {
+  const { f, appIds, drain } = await mixedPool();
+  expect(
+    await applyFleetMaintenance(
+      f.store,
+      "force-stop",
+      f.store.listPools("*"),
+      "1234",
+      f.now,
+    ),
+  ).toBe("saved");
+  const outcomes = await drain();
+  expect(outcomes.filter((outcome) => outcome === "forced-retirement")).toEqual(
+    ["forced-retirement", "forced-retirement", "forced-retirement"],
+  );
+  expect(outcomes.at(-1)).toBe("done");
+  expect(outcomes).not.toContain("retirement-started");
+  // The running job is canceled through Buildkite and every app is deleted without a drain.
+  expect(f.calls.cancel).toEqual([runningJob]);
+  expect(f.calls.remove.toSorted()).toEqual(appIds.toSorted());
+  expect(f.runners().map(({ state }) => state)).toEqual([
+    "deleted",
+    "deleted",
+    "deleted",
+  ]);
+
+  // The stop stays, with no expiry, so nothing starts again until an Admin clears it.
+  expect(
+    f.observe
+      .query(
+        "SELECT override_kind, override_until, stop_reason FROM pools ORDER BY pool_id",
+      )
+      .all(),
+  ).toEqual([
+    {
+      override_kind: "stop",
+      override_until: null,
+      stop_reason: "fleet-force-stop",
+    },
+    {
+      override_kind: "stop",
+      override_until: null,
+      stop_reason: "fleet-force-stop",
+    },
+  ]);
+  // Past the one hour a Pause all runners lasts.
+  f.advanceTime(2 * 3_600_000);
+  const growth = await f.submit("pool-a", "scale", { runners: 2 });
+  expect((await advance(f.deps, growth)).outcome).toBe("fleet-stopped");
+  expect(f.calls.create).toHaveLength(3);
+});
+
+test("Force stop all runners also removes a turned-off pool's busy runner at once", async () => {
+  const { f, appIds, drain } = await mixedPool();
+  const [pool] = f.store.listPools("*");
+  expect(
+    await setPoolPower(
+      f.store,
+      "pool-a",
+      pool?.revision ?? 0,
+      true,
+      "1234",
+      f.now,
+    ),
+  ).toMatchObject({ outcome: "saved" });
+  await applyFleetMaintenance(
+    f.store,
+    "force-stop",
+    f.store.listPools("*"),
+    "1234",
+    f.now,
+  );
+  const outcomes = await drain();
+  expect(outcomes.at(-1)).toBe("done");
+  expect(outcomes).not.toContain("retirement-started");
+  expect(f.calls.cancel).toEqual([runningJob]);
+  expect(f.calls.remove.toSorted()).toEqual(appIds.toSorted());
+});
+
+test("an ordinary fleet stop still waits for the busy and paused runners", async () => {
+  const { f, appIds, drain } = await mixedPool();
+  await applyFleetMaintenance(
+    f.store,
+    "stop",
+    f.store.listPools("*"),
+    "1234",
+    f.now,
+  );
+  const outcomes = await drain();
+  expect(outcomes).not.toContain("forced-retirement");
+  expect(outcomes.at(-1)).toBe("no-idle-runner");
+  expect(f.calls.cancel).toEqual([]);
+  expect(f.calls.remove).toEqual(appIds.slice(2));
+});
+
 test("a full account sends a person's replacement retire-first and defers an automatic one", async () => {
   const f = await fixture({ quota: 2 });
   const [runner] = await poolOf(f, 1);

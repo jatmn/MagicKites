@@ -948,6 +948,11 @@ export function describeActivity(entry: ActivityView): string {
   ) {
     return `Pool ${entry.poolId} was turned ${entry.action === "power-off" ? "off" : "on"} by ${who(entry.actor)}.`;
   }
+  if (
+    entry.kind === "settings" &&
+    (entry.detail as { force?: unknown } | null)?.force === true
+  )
+    return `All runners on ${where} were force stopped by ${who(entry.actor)}.`;
   if (entry.kind === "settings")
     return `${entry.action === "schedule" ? "Schedule" : "Start or stop"} changed on ${where} by ${who(entry.actor)}.`;
   const budget: Record<string, string> = {

@@ -20,7 +20,11 @@ import {
   type PoolVolume,
   type StoredRunnerLimits,
 } from "./runner-resources.ts";
-import { fleetStopPredicate, queueAssignmentGuard } from "./policy.ts";
+import {
+  fleetForceStopReason,
+  fleetStopPredicate,
+  queueAssignmentGuard,
+} from "./policy.ts";
 import {
   confirmAfterMs,
   missingAppRevision,
@@ -958,6 +962,8 @@ export async function leaseAndFleetStop(
 ): Promise<{
   lease: boolean;
   hold: boolean;
+  /** The fleet stop is a Force stop all runners. */
+  force: boolean;
   powerOff: boolean;
   deadline: number | null;
 }> {
@@ -965,11 +971,13 @@ export async function leaseAndFleetStop(
     {
       sql: `SELECT EXISTS (SELECT 1 FROM manager_lease WHERE id = 1 AND holder_id = $holder
       AND fence = $fence AND lease_until > {{now}}) AS lease, ${stoppedPool} AS hold, ${poweredOffPool} AS powerOff,
+      EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND ${fleetStopPredicate} AND stop_reason = $force) AS force,
       (SELECT deadline FROM operations WHERE id = $operationId) AS deadline`,
       args: {
         $holder: lease.holderId,
         $fence: lease.fence,
         $poolId: poolId,
+        $force: fleetForceStopReason,
         $operationId: operationId ?? null,
       },
     },
@@ -978,6 +986,7 @@ export async function leaseAndFleetStop(
   return {
     lease: Number(row.lease) === 1,
     hold: Number(row.hold) === 1,
+    force: Number(row.force) === 1,
     powerOff: row.powerOff === 1,
     deadline: optionalInteger(row.deadline),
   };

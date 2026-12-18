@@ -11,9 +11,13 @@ import {
   type OperationSubmission,
   type PoolRecord,
 } from "./contracts.ts";
-import { fleetStopReason } from "./policy.ts";
+import { fleetForceStopReason, fleetStopReason } from "./policy.ts";
 
-export type FleetMaintenanceAction = "pause" | "stop";
+/**
+ * `pause` pauses every runner for an hour, `stop` sets a lasting stop on every pool that drains idle runners,
+ * and `force-stop` sets that stop so its drains remove every runner at once, ending running jobs.
+ */
+export type FleetMaintenanceAction = "pause" | "stop" | "force-stop";
 
 export async function applyFleetMaintenance(
   store: BatchRunner,
@@ -108,6 +112,7 @@ export async function applyFleetMaintenance(
       }
     }
   } else {
+    const force = action === "force-stop";
     for (const { poolId } of pools) {
       const args = { $poolId: poolId };
       statements.push(
@@ -116,7 +121,7 @@ export async function applyFleetMaintenance(
           SELECT pool_id, $now, 'github', $actor, 'override',
             json_object('schedule', json(schedule_json), 'override',
               CASE WHEN override_kind IS NULL THEN NULL ELSE json_object('kind', override_kind, 'count', override_count, 'until', override_until) END),
-            json_object('schedule', json(schedule_json), 'override', json_object('kind', 'stop', 'count', NULL, 'until', NULL))
+            json_object('schedule', json(schedule_json), 'override', json_object('kind', 'stop', 'count', NULL, 'until', NULL)${force ? ", 'force', json('true')" : ""})
           FROM pools WHERE pool_id = $poolId`,
           args: { ...args, $now: now, $actor: actor },
         },
@@ -124,7 +129,11 @@ export async function applyFleetMaintenance(
           sql: `UPDATE pools SET override_kind = 'stop', override_count = NULL, override_until = NULL, revision = revision + 1,
             stop_reason = $reason, stop_intent_at = $now
           WHERE pool_id = $poolId`,
-          args: { ...args, $reason: fleetStopReason, $now: now },
+          args: {
+            ...args,
+            $reason: force ? fleetForceStopReason : fleetStopReason,
+            $now: now,
+          },
         },
       );
     }

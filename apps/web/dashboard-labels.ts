@@ -195,6 +195,15 @@ export const maintenanceLabels = {
   stopAll: "Finish jobs and stop all runners",
   stopAllExplanation:
     "Stop every pool and shut down runners as soon as they’re idle.",
+  forceStopAll: "Force stop all runners",
+  forceStopAllExplanation:
+    "Stop every pool and shut down every runner now. Running jobs are canceled.",
+  forceStopSent:
+    "All runners are shutting down now. Each pool stays stopped until you clear its stop in pool settings.",
+  jobsCanceled: "Jobs canceled",
+  jobsCanceledByForceStop:
+    "Running jobs are canceled and runners shut down right away",
+  noJobsForceStopNow: "No running jobs; runners shut down right away",
   sending: "Sending…",
   somePoolsCantCheck: "Some pools couldn't be checked",
   safetyChecksPending:

@@ -8,7 +8,10 @@ import {
 } from "./batch";
 
 export const fleetStopReason = "fleet-stop";
-export const fleetStopPredicate = `override_kind IS 'stop' AND override_until IS NULL AND stop_reason IS '${fleetStopReason}'`;
+/** Force stop all runners: a fleet stop whose drains remove busy and paused runners at once. */
+export const fleetForceStopReason = "fleet-force-stop";
+export const fleetStopPredicate = `override_kind IS 'stop' AND override_until IS NULL
+  AND (stop_reason IS '${fleetStopReason}' OR stop_reason IS '${fleetForceStopReason}')`;
 
 const currentMode = (
   id: string,
