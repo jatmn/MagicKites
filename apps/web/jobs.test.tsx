@@ -19,6 +19,7 @@ import {
   runnerSegments,
 } from "./pool-overview.tsx";
 import { queries } from "./queries.ts";
+import { setDeletedPools } from "./deleted-pools.ts";
 import {
   initialRunnerTableState,
   PoolsPanel,
@@ -353,6 +354,29 @@ test("failed jobs keep visible build scope and count in both priority choices", 
   expect(retryBuildLabel(group, true)).toBe(
     "Retry all 2 failed jobs in App CI #41 with high priority",
   );
+});
+
+test("failed jobs from a deleted pool name it as a label with a tip instead of a link", () => {
+  const failed = (
+    <JobsPanel
+      data={sampleJobsResponse}
+      view="failed"
+      session={managerSession}
+    />
+  );
+  expect(renderToStaticMarkup(failed)).toContain(
+    'href="#/pools/pool-a">Linux CI</a>',
+  );
+  setDeletedPools(["pool-a"]);
+  try {
+    const html = renderToStaticMarkup(failed);
+    expect(html).not.toContain('href="#/pools/pool-a"');
+    expect(html).toMatch(
+      /data-hint="Pool deleted"[^>]*><span[^>]*data-deleted="pool"[^>]*>Linux CI<\/span>/,
+    );
+  } finally {
+    setDeletedPools([]);
+  }
 });
 
 test("IconButton renders accessible anchor for external links and accessible button for actions", () => {

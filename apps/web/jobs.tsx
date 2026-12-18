@@ -29,6 +29,7 @@ import {
   type BuildRef,
   type DashboardRoute,
 } from "./dashboard-navigation.ts";
+import { useDeletedPools } from "./deleted-pools.ts";
 import { LocalTime, useSecondClock } from "./fleet-view.tsx";
 import {
   canManagePoolJobs,
@@ -75,6 +76,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
   EmptyState,
+  EntityLink,
   FormField,
   Input,
   NativeSelect,
@@ -401,10 +403,14 @@ function LiveJobLink({ job }: { job: LiveJob }) {
 }
 
 function PoolLink({ job }: { job: Job }) {
+  const deletedPools = useDeletedPools();
   return job.poolId ? (
-    <a href={dashboardHref({ section: "pools", poolId: job.poolId })}>
+    <EntityLink
+      href={dashboardHref({ section: "pools", poolId: job.poolId })}
+      deleted={deletedPools.has(job.poolId) ? "pool" : undefined}
+    >
       {job.poolName ?? job.poolId}
-    </a>
+    </EntityLink>
   ) : (
     "No matching pool"
   );

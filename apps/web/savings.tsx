@@ -23,6 +23,7 @@ import {
 } from "./savings-model.ts";
 import { savingsLabels } from "./dashboard-labels.ts";
 import { dashboardHref } from "./dashboard-navigation.ts";
+import { useDeletedPools } from "./deleted-pools.ts";
 import {
   ActionButton,
   Alert,
@@ -34,6 +35,7 @@ import {
   DataTable,
   type DataTableColumn,
   EmptyState,
+  EntityLink,
   FormField,
   InfoTip,
   Input,
@@ -193,9 +195,12 @@ function leaderboardColumns({
       id: "pool",
       header: "Pool",
       cell: (r) => (
-        <a href={dashboardHref({ section: "pools", poolId: r.poolId })}>
+        <EntityLink
+          href={dashboardHref({ section: "pools", poolId: r.poolId })}
+          deleted={poolMap.has(r.poolId) ? undefined : "pool"}
+        >
           {r.poolName}
-        </a>
+        </EntityLink>
       ),
     },
     {
@@ -538,7 +543,21 @@ function SavingsReport({
   const failed = [usage, week, poolWeek].filter((q) => q.isError);
 
   const saved = spendReduction(reports?.cost);
-  const leaderboardRows = buildPoolLeaderboard(visible, poolWeek.data?.reports);
+  const deletedPools = useDeletedPools();
+  // Across all pools, a deleted pool with spend in these 7 days stays listed under its stored name.
+  const pastPools = scope
+    ? []
+    : [...deletedPools]
+        .filter((id) =>
+          poolWeek.data?.reports.cost?.current.some(
+            (series) => series.id === id,
+          ),
+        )
+        .map((id) => ({ id, name: id, region: "—", deleted: true as const }));
+  const leaderboardRows = buildPoolLeaderboard(
+    [...visible, ...pastPools],
+    poolWeek.data?.reports,
+  );
   // The headline idle cost is the sum of the pool rows below, for the same 7 days.
   const idle = poolIdleTotal(leaderboardRows);
   function refreshAll() {

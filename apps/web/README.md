@@ -64,6 +64,15 @@ runners after their jobs finish, or toggle it back on to return to the saved
 schedule and scaling settings. Activity records both actions and any shutdown
 failures.
 
+A pool Admin can delete a pool from the **Danger zone** at the bottom of its
+settings pages when the manager allows pool deletion. The confirmation names
+the pool and each runner it removes. Nothing changes until you confirm. The
+pool turns off, its runners finish their jobs and are removed with their
+Bunny apps, and the pool shows **Deleting** until it leaves the pool list.
+Costs, Savings, Analytics, Jobs and Alerts keep its history under its name.
+Where they would link to a deleted pool or one of its runners, they show the
+name with a **Pool deleted** or **Runner deleted** tip instead.
+
 Use Bun 1.4.4. From the repository root, validate and bundle the dashboard and check its fleet API:
 
 ```sh

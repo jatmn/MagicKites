@@ -5013,7 +5013,7 @@ test("staging an archive-aware manager leaves existing pools untouched", async (
   });
 });
 
-test("an Admin can remove an empty settled pool and an archive-aware rollback keeps it archived", async () => {
+test("an Admin can delete an empty pool and an archive-aware rollback keeps it archived", async () => {
   const f = await fixture({ grants: "1234:admin:*", poolArchiveEnabled: true });
   await f.lease.step();
   seed(f.observe);
@@ -5024,9 +5024,6 @@ test("an Admin can remove an empty settled pool and an archive-aware rollback ke
   ).toBe(201);
   const remove = (pool: string, revision: number) =>
     f.send(`/v1/pools/${pool}`, write({ revision }, "DELETE"));
-  expect(await (await remove("pool-a", 0)).json()).toEqual({
-    error: "pool-not-empty",
-  });
   expect(await (await remove("pool-c", 1)).json()).toEqual({
     error: "revision-conflict",
   });
@@ -5045,16 +5042,22 @@ test("an Admin can remove an empty settled pool and an archive-aware rollback ke
     deadline: 1_800_000_060_000,
   });
   expect(operation.status).toBe("accepted");
-  expect(await (await remove("pool-c", 1)).json()).toEqual({
-    error: "operation-active",
-  });
+  // Unfinished work holds the archive: the pool turns off and waits for it.
+  const waiting = await remove("pool-c", 1);
+  expect(waiting.status).toBe(202);
+  expect(await waiting.json()).toEqual({ deleting: true });
+  expect(f.store.listPools("*").map(({ poolId }) => poolId)).toEqual([
+    "pool-a",
+    "pool-b",
+    "pool-c",
+  ]);
   f.observe
     .query(
       "UPDATE operations SET phase = 'done', finished_at = ? WHERE pool_id = 'pool-c'",
     )
     .run(1_800_000_000_000);
-  expect((await remove("pool-c", 1)).status).toBe(204);
-  expect((await remove("pool-c", 2)).status).toBe(404);
+  expect((await remove("pool-c", 2)).status).toBe(204);
+  expect((await remove("pool-c", 3)).status).toBe(404);
   const configuration = (poolId: string) => `/v1/pools/${poolId}/configuration`;
   expect(
     (
@@ -5067,7 +5070,7 @@ test("an Admin can remove an empty settled pool and an archive-aware rollback ke
     (
       await f.send(
         configuration("pool-c"),
-        write({ revision: 2, region: "UK" }, "PUT"),
+        write({ revision: 3, region: "UK" }, "PUT"),
       )
     ).status,
   ).toBe(404);
@@ -5107,7 +5110,7 @@ test("an Admin can remove an empty settled pool and an archive-aware rollback ke
       .run(`INSERT INTO operations (id, pool_id, request_key, request_hash,
     expected_revision, kind, affects_capacity, target_json, initiator_type, initiator_id, reason, policy_revision,
     phase, next_at, deadline)
-    VALUES ('old-manager', 'pool-c', 'old-manager', 'old-manager', 2, 'scale', 1, '{}', 'system',
+    VALUES ('old-manager', 'pool-c', 'old-manager', 'old-manager', 3, 'scale', 1, '{}', 'system',
       'control-loop', 'test', 0, 'inspect', 0, 0)`);
   expect(replayOldManager).toThrow("pool is archived");
   expect((await f.send("/v1/pools", write(newPool))).status).toBe(409);
@@ -5134,6 +5137,128 @@ test("an Admin can remove an empty settled pool and an archive-aware rollback ke
     archivedPools: ["pool-c"],
     pools: [{ id: "pool-a" }, { id: "pool-b" }],
   });
+});
+
+test("deleting a pool with runners drains them through the Off path, then archives it and keeps its history", async () => {
+  const manager = await fixture({
+    grants: "1234:manager:*",
+    poolArchiveEnabled: true,
+  });
+  await manager.lease.step();
+  seed(manager.observe);
+  const managerWrite = await sessionWithCsrf(manager.send);
+  expect(
+    (
+      await manager.send(
+        "/v1/pools/pool-a",
+        managerWrite({ revision: 0 }, "DELETE"),
+      )
+    ).status,
+  ).toBe(403);
+  await manager.pump.stop();
+
+  const f = await fixture({
+    grants: "1234:admin:*",
+    writes: true,
+    verified: [...pilotGates, "usage-estimate"],
+    poolArchiveEnabled: true,
+  });
+  await f.lease.step();
+  seedUsage(f.observe);
+  await f.loop.stop();
+  const write = await sessionWithCsrf(f.send);
+  const headers = { Cookie: write(null).headers.Cookie };
+  const missingCsrf = write({ revision: 0 }, "DELETE");
+  delete (missingCsrf.headers as Record<string, string>)["X-CSRF-Token"];
+  expect((await f.send("/v1/pools/pool-a", missingCsrf)).status).toBe(401);
+  expect(f.observe.query("SELECT power_off FROM pools").all()).toEqual([
+    { power_off: 0 },
+    { power_off: 0 },
+  ]);
+
+  const deleting = await f.send(
+    "/v1/pools/pool-a",
+    write({ revision: 0 }, "DELETE"),
+  );
+  expect(deleting.status).toBe(202);
+  expect(await deleting.json()).toEqual({ deleting: true });
+  // The pool stays listed, off and marked as deleting, and can't be turned back on.
+  const listed = await (await f.send("/v1/fleet", { headers })).json();
+  expect(listed.pools).toMatchObject([
+    { id: "pool-a", deleting: true, power: { off: true, remaining: 1 } },
+    { id: "pool-b", power: { off: false } },
+  ]);
+  expect(listed.pools[1].deleting).toBeUndefined();
+  const turnOn = await f.send(
+    "/v1/pools/pool-a/power",
+    write({ off: false, revision: 1 }, "PUT"),
+  );
+  expect(turnOn.status).toBe(409);
+  expect(await turnOn.json()).toEqual({ error: "pool-deleting" });
+  const activity = await (await f.send("/v1/activity", { headers })).json();
+  expect(
+    activity.activity.filter(({ action }: { action: string }) =>
+      action.startsWith("power-"),
+    ),
+  ).toMatchObject([
+    { action: "power-off", poolId: "pool-a", actor: "github:1234" },
+  ]);
+
+  // The control loop drains its runner as it does for any pool turned off.
+  await f.loop.pass();
+  expect(
+    f.observe
+      .query(
+        "SELECT pool_id, kind, json_extract(target_json, '$.shutdown') AS shutdown FROM operations",
+      )
+      .all(),
+  ).toEqual([{ pool_id: "pool-a", kind: "scale", shutdown: 1 }]);
+  expect(f.store.listPools("*").map(({ poolId }) => poolId)).toEqual([
+    "pool-a",
+    "pool-b",
+  ]);
+  // Once the drain has deleted the runner's app, the next pass archives the pool.
+  await f.pump.stop();
+  f.observe.run(
+    "UPDATE operations SET phase = 'done', finished_at = 1800000000000",
+  );
+  f.observe.run(
+    "UPDATE runners SET state = 'deleted', deleted_at = 1800000000000 WHERE runner_id = 'runner-a'",
+  );
+  await f.loop.pass();
+  expect(
+    f.observe
+      .query(
+        "SELECT pool_id, archived_at IS NOT NULL AS archived, archived_by FROM pools ORDER BY pool_id",
+      )
+      .all(),
+  ).toEqual([
+    { pool_id: "pool-a", archived: 1, archived_by: "1234" },
+    { pool_id: "pool-b", archived: 0, archived_by: null },
+  ]);
+  const fleet = await (await f.send("/v1/fleet", { headers })).json();
+  expect(fleet).toMatchObject({
+    archivedPools: ["pool-a"],
+    pools: [{ id: "pool-b" }],
+  });
+  expect(fleet.pools).toHaveLength(1);
+
+  // History stays: its runner, pods, metrics and costs remain, and Costs still counts it.
+  expect(
+    f.observe
+      .query(
+        `SELECT (SELECT count(*) FROM runners WHERE pool_id = 'pool-a') AS runners,
+          (SELECT count(*) FROM pods WHERE runner_id = 'runner-a') AS pods,
+          (SELECT count(*) FROM metric_buckets WHERE scope_id = 'pod-a') AS buckets,
+          (SELECT count(*) FROM cost_snapshots WHERE pool_id = 'pool-a') AS costs`,
+      )
+      .get(),
+  ).toEqual({ runners: 1, pods: 1, buckets: 3, costs: 2 });
+  const usage = await (await f.send("/v1/usage", { headers })).json();
+  expect(
+    usage.estimate.pools.map(({ poolId }: { poolId: string }) => poolId),
+  ).toEqual(["pool-a", "pool-b"]);
+  expect((await f.send("/v1/usage?pool=pool-a", { headers })).status).toBe(200);
 });
 
 test("an authorized replay returns its operation even after the pool has grown", async () => {

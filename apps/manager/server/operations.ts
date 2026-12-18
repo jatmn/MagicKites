@@ -730,6 +730,11 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
         status: 204,
         headers: { "Cache-Control": "private, no-store" },
       });
+    if (result === "deleting") {
+      // Start the Off drain now. The control loop archives the pool once it is drained.
+      options.onPoolPowerChanged?.();
+      return reply({ deleting: true }, 202);
+    }
     return reply({ error: result }, result === "not-found" ? 404 : 409);
   }
 

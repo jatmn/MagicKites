@@ -256,6 +256,8 @@ export interface PoolSnapshot {
   readonly inFlight: number;
   /** Stored runner rows still awaiting confirmed removal. */
   readonly power?: { readonly off: boolean; readonly remaining: number };
+  /** Deletion was requested: the pool is off and is archived once its runners are gone. */
+  readonly deleting?: true;
   readonly control?: PoolControlFacts;
   readonly lastObservedAt: number | null;
   /** Set when the pool is serving a last-good snapshot while live reads are late or failing. */
@@ -645,6 +647,7 @@ function projectPool(
       : pool.runnerResources?.maxRunnersPerPod,
     inFlight: pool.inFlight,
     ...(pool.power ? { power: pool.power } : {}),
+    ...(pool.deleting ? { deleting: true } : {}),
     ...(pool.control ? { control: pool.control } : {}),
     status: pool.current === null ? "unknown" : "observed",
     lastObservedAt: pool.lastObservedAt,

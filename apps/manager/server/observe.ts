@@ -1386,6 +1386,7 @@ export function createFleetReader(sources: FleetSources) {
             off: pool.powerOff === true,
             remaining: pool.runners.length,
           },
+          ...(pool.deleting ? { deleting: true as const } : {}),
           lastObservedAt,
           ...(observationStale ? { observationStale } : {}),
           ...(providerAuthErrors.length > 0 ? { providerAuthErrors } : {}),

@@ -804,7 +804,7 @@ based on measured idle cost. Eligible pools offer **Scale to zero when idle** af
 
 For published release discovery, configure the release registry as described
 in the [manager server reference](../apps/manager/server/README.md). That
-reference also covers [empty-pool archival](../apps/manager/server/README.md#pools-and-operations).
+reference also covers [pool deletion](../apps/manager/server/README.md#pools-and-operations).
 
 ## Pool runner image
 

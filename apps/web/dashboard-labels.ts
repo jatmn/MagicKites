@@ -61,6 +61,8 @@ export const poolTagHelp: Readonly<Record<string, string>> = {
     "Runners finish their running jobs but take no new ones until intake resumes.",
   "Long queue wait":
     "A job has waited longer than this pool's wait alert threshold.",
+  Deleting:
+    "This pool is shutting down its runners and leaves the list once they're gone. Its history is kept.",
   "Runner activity unknown":
     "MagicKites couldn't tell whether this pool's runners are busy.",
   "Shutting down":

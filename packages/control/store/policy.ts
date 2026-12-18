@@ -326,6 +326,54 @@ export async function setPoolAvailability(
 }
 
 /**
+ * Turn a pool on or off: record the transition, apply it, and when the pool turns off supersede its pending
+ * scale-ups. The power switch and pool deletion both use these statements, so the two stay alike. `where`
+ * narrows the pool row the transition applies to, with any arguments it needs in `args`.
+ */
+export function poolPowerStatements({
+  poolId,
+  off,
+  actorId,
+  now,
+  where,
+  args: extra,
+}: {
+  poolId: string;
+  off: boolean;
+  actorId: string;
+  now: number;
+  where: string;
+  args?: Record<string, string | number>;
+}) {
+  const match = `pool_id = $poolId AND ${where} AND power_off <> $off`;
+  return [
+    {
+      // Record a real transition before its guarded update, in the same transaction.
+      sql: `INSERT INTO pool_power_events (pool_id, occurred_at, actor_id, power_off)
+        SELECT pool_id, $now, $actor, $off FROM pools WHERE ${match}`,
+      args: {
+        ...extra,
+        $poolId: poolId,
+        $off: Number(off),
+        $now: now,
+        $actor: actorId,
+      },
+    },
+    {
+      sql: `UPDATE pools SET power_off = $off, revision = revision + 1 WHERE ${match}`,
+      args: { ...extra, $poolId: poolId, $off: Number(off) },
+    },
+    {
+      sql: `UPDATE operations SET deadline = min(deadline, $now), next_at = min(next_at, $now), reason = 'superseded'
+        WHERE changes() = 1 AND $off = 1 AND pool_id = $poolId AND finished_at IS NULL
+          AND kind IN ('scale', 'replace-runner')
+          AND json_extract(target_json, '$.shutdown') IS NOT 1`,
+      args: { $poolId: poolId, $off: Number(off), $now: now },
+    },
+  ];
+}
+
+/**
  * Change the hold and shorten superseded actions without discarding provider readback.
  * A saved change also returns the scaling policy stored when it committed.
  */
@@ -340,13 +388,8 @@ export async function setPoolPower(
   | { outcome: "saved"; scalingJson: string | null }
   | "not-found"
   | "revision-conflict"
+  | "pool-deleting"
 > {
-  const args = {
-    $poolId: poolId,
-    $revision: revision,
-    $off: Number(off),
-    $now: now,
-  };
   try {
     const results = await store.runBatch([
       guard(
@@ -359,29 +402,20 @@ export async function setPoolPower(
         "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND revision = $revision)",
         { $poolId: poolId, $revision: revision },
       ),
-      {
-        // Record a real transition before its guarded update, in the same transaction.
-        sql: `INSERT INTO pool_power_events (pool_id, occurred_at, actor_id, power_off)
-          SELECT pool_id, $now, $actor, $off FROM pools WHERE pool_id = $poolId AND power_off <> $off`,
-        args: {
-          $poolId: poolId,
-          $off: Number(off),
-          $now: now,
-          $actor: actorId,
-        },
-      },
-      {
-        sql: `UPDATE pools SET power_off = $off, revision = revision + 1
-          WHERE pool_id = $poolId AND revision = $revision AND power_off <> $off`,
-        args: { $poolId: poolId, $revision: revision, $off: Number(off) },
-      },
-      {
-        sql: `UPDATE operations SET deadline = min(deadline, $now), next_at = min(next_at, $now), reason = 'superseded'
-          WHERE changes() = 1 AND $off = 1 AND pool_id = $poolId AND finished_at IS NULL
-            AND kind IN ('scale', 'replace-runner')
-            AND json_extract(target_json, '$.shutdown') IS NOT 1`,
-        args: { $poolId: args.$poolId, $off: args.$off, $now: args.$now },
-      },
+      // A pool being deleted stays off until it is archived.
+      guard(
+        "pool-deleting",
+        "$off = 1 OR NOT EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND delete_requested_at IS NOT NULL)",
+        { $poolId: poolId, $off: Number(off) },
+      ),
+      ...poolPowerStatements({
+        poolId,
+        off,
+        actorId,
+        now,
+        where: "revision = $revision",
+        args: { $revision: revision },
+      }),
       {
         sql: `SELECT scaling_json AS scalingJson FROM capacity_policy
           WHERE scope_kind = 'pool' AND scope_id = $poolId ORDER BY revision DESC LIMIT 1`,
@@ -396,7 +430,9 @@ export async function setPoolPower(
   } catch (error) {
     if (
       error instanceof GuardFailedError &&
-      (error.guard === "revision-conflict" || error.guard === "not-found")
+      (error.guard === "revision-conflict" ||
+        error.guard === "not-found" ||
+        error.guard === "pool-deleting")
     )
       return error.guard;
     throw error;

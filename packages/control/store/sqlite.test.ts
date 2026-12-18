@@ -233,6 +233,7 @@ test("only the current fence applies the schema and records each migration once"
       { version: 46, applied_at: 1_100 },
       { version: 47, applied_at: 1_100 },
       { version: 48, applied_at: 1_100 },
+      { version: 49, applied_at: 1_100 },
     ]);
   });
 });
@@ -298,6 +299,7 @@ test("rolls back partial DDL and migration history when schema application fails
       { version: 46, applied_at: 1_000 },
       { version: 47, applied_at: 1_000 },
       { version: 48, applied_at: 1_000 },
+      { version: 49, applied_at: 1_000 },
     ]);
   });
 });
@@ -991,6 +993,7 @@ test("upgrades a version 1 store in place and keeps its rows", () => {
       { version: 46, applied_at: 1_000 },
       { version: 47, applied_at: 1_000 },
       { version: 48, applied_at: 1_000 },
+      { version: 49, applied_at: 1_000 },
     ]);
     expect(
       observe
@@ -2340,6 +2343,8 @@ test("pool routing rebuild checks foreign keys before commit and preserves exist
         honor_buildkite_priority: 0,
         priority_aging_minutes: null,
         config_revision: 0,
+        delete_requested_at: null,
+        delete_requested_by: null,
       })),
     );
     history[0] = history[0]!.map((row) => ({

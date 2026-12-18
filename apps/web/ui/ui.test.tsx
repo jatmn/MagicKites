@@ -49,6 +49,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   EmptyState,
+  EntityLink,
   FormField,
   FormSection,
   Input,
@@ -948,6 +949,47 @@ describe("apps/web/ui shared layer", () => {
     expect(html).toContain('aria-haspopup="dialog"');
     expect(html).not.toContain("Jobs");
     expect(html).not.toContain("disclosure");
+  });
+
+  test("EntityLink links a live pool or runner and labels a deleted one with a tip", () => {
+    expect(
+      renderToStaticMarkup(
+        <EntityLink href="#/pools/pool-a" title="View pool">
+          pool-a
+        </EntityLink>,
+      ),
+    ).toBe('<a href="#/pools/pool-a" title="View pool">pool-a</a>');
+    expect(renderToStaticMarkup(<EntityLink>ci-01</EntityLink>)).toBe(
+      "<span>ci-01</span>",
+    );
+    for (const [deleted, tip] of [
+      ["pool", "Pool deleted"],
+      ["runner", "Runner deleted"],
+    ] as const) {
+      const html = renderToStaticMarkup(
+        <EntityLink href="#/pools/pool-a" deleted={deleted}>
+          pool-a
+        </EntityLink>,
+      );
+      expect(html).not.toContain("<a");
+      expect(html).not.toContain("href=");
+      expect(html).toContain(`data-hint="${tip}"`);
+      expect(html).toContain(`data-deleted="${deleted}"`);
+      // Assistive technology reads the tip as the label's description.
+      expect(html).toMatch(/data-deleted="[^"]+"[^>]*aria-describedby="[^"]+"/);
+      expect(html).toContain(`>${tip}</span>`);
+    }
+  });
+
+  test("a danger card sets itself apart with the danger border", () => {
+    const html = renderToStaticMarkup(
+      <Card tone="danger">
+        <CardTitle>Danger zone</CardTitle>
+      </Card>,
+    );
+    expect(html).toContain('data-tone="danger"');
+    expect(html).toContain("border border-[var(--danger)]");
+    expect(html).not.toContain("border-[var(--border)]");
   });
 
   test("cards pad their content, stat values follow the label, and table rows stay compact", () => {

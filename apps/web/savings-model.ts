@@ -558,6 +558,8 @@ export interface PoolLeaderboardInput {
   effectiveOperatingMaximum?: number;
   power?: { off: boolean; remaining: number };
   control?: { policyNotice?: { issues: readonly string[] } };
+  /** A deleted pool keeps its past spend under its stored name. */
+  deleted?: true;
 }
 
 export interface ScaleToZeroMetrics {
@@ -636,6 +638,7 @@ function meanPoolMetric(
 }
 
 function describePoolScaling(pool: PoolLeaderboardInput): string {
+  if (pool.deleted) return "Deleted";
   if (pool.power?.off) return "Powered off";
   const issues = pool.control?.policyNotice?.issues;
   if (
