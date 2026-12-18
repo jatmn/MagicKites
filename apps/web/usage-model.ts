@@ -6,7 +6,12 @@ import {
   type BuiltinRateCard,
 } from "../../packages/control/budget/bunny-rates.ts";
 import { csvCell } from "./analytics-model.ts";
-import { formatDisplaySizeLabel } from "./dashboard-labels.ts";
+import {
+  formatDisplaySizeLabel,
+  formatMicrodollars,
+  csvDollars,
+  csvQuantity,
+} from "./format.ts";
 
 export { csvCell };
 
@@ -82,26 +87,6 @@ export function activeRateCard<T extends { effectiveFrom: number }>(
 
 /** Published Bunny regional egress tiers (shared with built-in default pricing). */
 export const regionalEgress = bunnyRegionalEgress;
-
-const usd = new Intl.NumberFormat("en-US", {
-  style: "currency",
-  currency: "USD",
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-});
-const smallUsd = new Intl.NumberFormat("en-US", {
-  style: "currency",
-  currency: "USD",
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 6,
-});
-
-/** Dollars from microdollars, with sub-cent precision only for amounts under a dollar (such as rates). */
-export function formatMicrodollars(amount: number): string {
-  return (Math.abs(amount) < 1_000_000 ? smallUsd : usd).format(
-    amount / 1_000_000,
-  );
-}
 
 /** Microdollars from a dollar amount typed into a form, or null when it isn't one. */
 export function parseDollars(text: string): number | null {
@@ -500,10 +485,6 @@ export interface UsageExportInput {
   };
 }
 
-function usdFixed(microdollars: number): string {
-  return (microdollars / 1_000_000).toFixed(6);
-}
-
 /** Build a CSV export covering monthly pool totals, per-size breakdown, regional breakdown, and daily spend series. */
 export function buildUsageCsv(data: UsageExportInput): string {
   const header = [
@@ -530,15 +511,15 @@ export function buildUsageCsv(data: UsageExportInput): string {
       section,
       scope,
       size ? formatDisplaySizeLabel(size) : "",
-      t.runnerHours.toFixed(4),
+      csvQuantity(t.runnerHours),
       String(t.jobs ?? 0),
-      t.coreHours.toFixed(4),
-      t.ramGbHours.toFixed(4),
-      t.egressGb.toFixed(4),
-      usdFixed(t.cost.cpu),
-      usdFixed(t.cost.ram),
-      usdFixed(t.cost.egress),
-      usdFixed(t.cost.total),
+      csvQuantity(t.coreHours),
+      csvQuantity(t.ramGbHours),
+      csvQuantity(t.egressGb),
+      csvDollars(t.cost.cpu),
+      csvDollars(t.cost.ram),
+      csvDollars(t.cost.egress),
+      csvDollars(t.cost.total),
     ]
       .map(csvCell)
       .join(",");

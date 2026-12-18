@@ -9,7 +9,6 @@ import {
   type AlertSession,
 } from "./activity-model.ts";
 import { fleetLabels, shellLabels, streamLabels } from "./dashboard-labels.ts";
-import { analyticsNumber, formatDurationSeconds } from "./analytics-model.ts";
 import {
   dashboardHref,
   dashboardNavGroups,
@@ -18,9 +17,6 @@ import {
   type FleetPeriod,
 } from "./dashboard-navigation.ts";
 import {
-  bytes,
-  cores,
-  count,
   describeProviderAuthIssue,
   poolDetailCounts,
   poolLimitEnforcement,
@@ -29,7 +25,7 @@ import {
   type Pool,
 } from "./fleet-model.ts";
 import { useSecondClock } from "./fleet-view.tsx";
-import { formatWaitSeconds, type PoolQueueSummaryView } from "./jobs-model.ts";
+import { type PoolQueueSummaryView } from "./jobs-model.ts";
 import type { ReleasesView } from "./releases-model.ts";
 import { Button } from "./ui/button.tsx";
 import { UnavailableState } from "./ui/empty-state.tsx";
@@ -41,6 +37,16 @@ import { AttentionList, EmptyState } from "./ui/index.ts";
 import { StatusBadge } from "./ui/badge.tsx";
 import { ActionButton } from "./ui/icon-button.tsx";
 import { SidebarNav, type SidebarNavGroup } from "./ui/sidebar-nav.tsx";
+import {
+  sixDecimals,
+  formatDurationSeconds,
+  bytes,
+  cores,
+  count,
+  formatWaitSeconds,
+  formatShareOfLimit,
+  timeWithSeconds,
+} from "./format.ts";
 
 const alertsKey = ["manager-panel", "/v1/alerts"] as const;
 const subscribeToAlerts = (changed: () => void) =>
@@ -120,7 +126,6 @@ export function DashboardNav({
 
 export type StreamMode = "sse" | "polling" | "reconnecting";
 
-const timeShort = new Intl.DateTimeFormat(undefined, { timeStyle: "medium" });
 const staleThresholdMs = 30_000;
 
 export function FleetStatusLinks({
@@ -166,7 +171,7 @@ export function FleetStatusLinks({
         className="inline-flex no-underline"
         href={href}
         aria-label={`Fleet health ${label}. ${stream}. View alerts`}
-        title={`${stream} · Last updated ${timeShort.format(updatedAt)}`}
+        title={`${stream} · Last updated ${timeWithSeconds.format(updatedAt)}`}
       >
         <StatusBadge tone={tone} size="compact" stale={stale}>
           {label}
@@ -400,8 +405,8 @@ export function collectFleetAttentionItems(
     if (failedJobs > 0 || timedOutJobs > 0) {
       const label =
         failedJobs > 0
-          ? `${analyticsNumber.format(failedJobs)} failed ${failedJobs === 1 ? "job" : "jobs"} in range${timedOutJobs > 0 ? ` (${analyticsNumber.format(timedOutJobs)} timed out)` : ""}`
-          : `${analyticsNumber.format(timedOutJobs)} timed-out ${timedOutJobs === 1 ? "job" : "jobs"} in range`;
+          ? `${sixDecimals.format(failedJobs)} failed ${failedJobs === 1 ? "job" : "jobs"} in range${timedOutJobs > 0 ? ` (${sixDecimals.format(timedOutJobs)} timed out)` : ""}`
+          : `${sixDecimals.format(timedOutJobs)} timed-out ${timedOutJobs === 1 ? "job" : "jobs"} in range`;
       items.push({
         id: "analytics:failed-jobs",
         severity: "attention",
@@ -415,7 +420,7 @@ export function collectFleetAttentionItems(
       items.push({
         id: "analytics:memory-limit-hits",
         severity: "critical",
-        label: `${analyticsNumber.format(oomStops)} ${oomStops === 1 ? "job" : "jobs"} stopped for running out of memory`,
+        label: `${sixDecimals.format(oomStops)} ${oomStops === 1 ? "job" : "jobs"} stopped for running out of memory`,
         detail: "Job health",
         href: dashboardHref({ section: "history", tab: "resources" }),
       });
@@ -436,20 +441,6 @@ export function collectFleetAttentionItems(
 
 export function formatDashCount(value: number | null | undefined): string {
   return value == null ? "—" : count(value);
-}
-
-function formatPercent(value: number | null, limit: number | null): string {
-  if (
-    value === null ||
-    limit === null ||
-    !Number.isFinite(value) ||
-    !Number.isFinite(limit) ||
-    value < 0 ||
-    limit <= 0
-  ) {
-    return "—";
-  }
-  return `${Math.round((value / limit) * 100)}%`;
 }
 
 export function FleetAttention({
@@ -691,7 +682,7 @@ function poolDirectoryColumns(
       align: "right",
       cell: ({ overview }) =>
         overview.cpuLimitCores
-          ? formatPercent(overview.cpuCores, overview.cpuLimitCores)
+          ? formatShareOfLimit(overview.cpuCores, overview.cpuLimitCores)
           : cores(overview.cpuCores),
     },
     {
@@ -700,7 +691,7 @@ function poolDirectoryColumns(
       align: "right",
       cell: ({ overview }) =>
         overview.ramLimitBytes
-          ? formatPercent(overview.ramBytes, overview.ramLimitBytes)
+          ? formatShareOfLimit(overview.ramBytes, overview.ramLimitBytes)
           : bytes(overview.ramBytes),
     },
     {

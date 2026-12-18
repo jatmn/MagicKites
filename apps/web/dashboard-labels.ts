@@ -528,19 +528,6 @@ export const serverFieldLabels: Readonly<Record<string, string>> = {
   "remoteBuilder.keepCredentialKeys": "Saved builder credentials",
 };
 
-/**
- * Normalize any legacy runner size label (e.g. from older stored history rows)
- * so visible UI never displays "GiB", "MiB", "vCPU", or bare "Unknown".
- */
-export function formatDisplaySizeLabel(raw: string | null | undefined): string {
-  if (!raw || !raw.trim() || raw.trim().toLowerCase() === "unknown") return "—";
-  return raw
-    .replace(/\b1\s*vCPU\b/g, "1 core")
-    .replace(/\bvCPU\b/g, "cores")
-    .replace(/\bGiB\b/g, "GB")
-    .replace(/\bMiB\b/g, "MB");
-}
-
 function collectStrings(value: unknown, skipTooltipKeys: boolean): string[] {
   if (typeof value === "string") return [value];
   if (Array.isArray(value))

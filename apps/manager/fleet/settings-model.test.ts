@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
+import { formatDurationMinutes } from "../../web/format.ts";
 import {
   describeAvailability,
   describeScalingClamps,
-  formatDurationMinutes,
   minutesToTime,
   policyFromFields,
   scalingFields,

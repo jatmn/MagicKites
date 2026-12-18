@@ -60,7 +60,8 @@ release, and feature work.
 ## Development and reference
 
 Use Bun 1.4.4 and Bash. Run the package checks from the repository root. The
-image smoke checks also need Docker Buildx with Linux AMD64 support.
+image smoke checks also need Docker Buildx with Linux AMD64 support. Read
+[CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
 
 ```sh
 bash scripts/verify.sh packages

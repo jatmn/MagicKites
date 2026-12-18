@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import * as DropdownMenuPrimitive from "@radix-ui/react-dropdown-menu";
 import { renderToStaticMarkup } from "react-dom/server";
 import { activeToastDialog } from "./toast.tsx";
 import {
@@ -38,6 +39,7 @@ import {
   DialogTitle,
   DialogTrigger,
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
@@ -514,6 +516,28 @@ describe("apps/web/ui shared layer", () => {
     expect(details).toContain('data-slot="technical-details-trigger"');
     expect(details).toContain(trigger.match(/class="([^"]*)"/)?.[1] ?? "-");
     expect(details).toContain('data-slot="detail-list"');
+  });
+
+  test("DropdownMenuCheckboxItem shows a check only when checked", () => {
+    // The shared content portals on the client, so render the primitive content inline.
+    const html = renderToStaticMarkup(
+      <DropdownMenuPrimitive.Root open modal={false}>
+        <DropdownMenuPrimitive.Trigger>Options</DropdownMenuPrimitive.Trigger>
+        <DropdownMenuPrimitive.Content>
+          <DropdownMenuCheckboxItem checked>Stacked</DropdownMenuCheckboxItem>
+          <DropdownMenuCheckboxItem checked={false}>
+            Compare
+          </DropdownMenuCheckboxItem>
+        </DropdownMenuPrimitive.Content>
+      </DropdownMenuPrimitive.Root>,
+    );
+    const items = html.split('role="menuitemcheckbox"').slice(1);
+    expect(items).toHaveLength(2);
+    expect(items[0]).toContain('aria-checked="true"');
+    expect(items[0]).toContain("<svg");
+    expect(items[0]).toContain("text-[var(--accent)]");
+    expect(items[1]).toContain('aria-checked="false"');
+    expect(items[1]).not.toContain("<svg");
   });
 
   test("DetailsSheet keeps multi-field row details out of table cells", () => {

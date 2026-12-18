@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { bytes, cores, count, formatDuration } from "../../web/format.ts";
 import { defaultPodResourceCeiling } from "../../../packages/control/store/runner-resources.ts";
 import type { AnalyticsResponse } from "../../../packages/metrics/analytics.ts";
 import {
@@ -7,15 +8,10 @@ import {
   selectEventPanelIndex,
 } from "../../web/analytics-model.ts";
 import {
-  bytes,
   containerRows,
   containerStatusLabel,
-  cores,
-  count,
   csvCell,
   describeRunnerLifecycle,
-  formatDuration,
-  metricFraction,
   poolOverview,
   rowHealthBadges,
   rowNeedsAttention,
@@ -350,17 +346,6 @@ test("sorts actual zero values numerically and keeps missing values last in both
     `${zero} B`,
   ]);
   expect([count(null), cores(null), bytes(null)]).toEqual(["—", "—", "—"]);
-});
-
-test("uses observed zero and bounds over-limit usage, leaving missing or invalid ratios unmeasured", () => {
-  expect(metricFraction(0, 4)).toBe(0);
-  expect(metricFraction(1, 4)).toBe(0.25);
-  expect(metricFraction(5, 4)).toBe(1);
-  expect(metricFraction(null, 4)).toBeNull();
-  expect(metricFraction(1, null)).toBeNull();
-  expect(metricFraction(0, 0)).toBeNull();
-  expect(metricFraction(-1, 4)).toBeNull();
-  expect(metricFraction(1, Infinity)).toBeNull();
 });
 
 test("retains the runner name and pod measurements while Buildkite connection is unavailable, and reserves Status unavailable for unchecked runners", () => {

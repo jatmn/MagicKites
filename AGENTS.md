@@ -23,7 +23,12 @@ Follow these rules for every change in this repository. For any dashboard change
 ## Use the stack first and reuse styles and components
 
 - Build with the repository's existing stack, shared primitives, styles, and tokens instead of adding one-off markup, custom CSS, or parallel frameworks.
-- Reuse existing shared styles and components before creating anything new. Dashboard UI rules are enforced in CI and documented in [apps/web/AGENTS.md](apps/web/AGENTS.md).
+- Reuse existing shared styles and components before creating anything new. Dashboard UI rules are enforced in CI and documented in [apps/web/AGENTS.md](apps/web/AGENTS.md). In short:
+  - Build dashboard pages from the shared primitives in `apps/web/ui/`. If one is missing, add it there instead of writing page-local markup.
+  - Never hard-code colors. Use design tokens that work in both the light and dark themes, and check both themes before pushing.
+  - Format currency, durations, hours, dates and runner sizes with the shared helpers in `apps/web/format.ts`.
+  - Do not add page-level controls that duplicate the global chrome, such as a Refresh button.
+  - Use the one shared disclosure component. Table cells never contain a disclosure.
 
 ## Public repo rule
 

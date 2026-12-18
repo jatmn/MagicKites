@@ -2431,8 +2431,11 @@ export function startDashboard(options?: StartDashboardOptions) {
       void queries.invalidateQueries({ queryKey: ["savings"] });
     if (route.section === "history")
       void queries.invalidateQueries({ queryKey: ["manager-history"] });
-    if (route.section === "jobs")
+    if (route.section === "jobs") {
       void queries.invalidateQueries({ queryKey: ["job-history"] });
+      void queries.invalidateQueries({ queryKey: ["build-jobs"] });
+      void queries.invalidateQueries({ queryKey: ["github-unrouted"] });
+    }
     if (route.section === "users")
       void queries.invalidateQueries({ queryKey: ["access"] });
     if (route.section === "settings" && currentSession) {

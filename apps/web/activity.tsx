@@ -15,7 +15,6 @@ import {
   describeOperationCode,
   filterActivityEntries,
   filterAlertsByStatus,
-  formatOperationDuration,
   hasActivityTime,
   operationDurationMs,
   safeAlertLink,
@@ -44,6 +43,7 @@ import {
   CardTitle,
   DataTable,
   type DataTableColumn,
+  DetailsSheet,
   EmptyState,
   IconButton,
   Input,
@@ -51,18 +51,13 @@ import {
   NativeSelect,
   PageHeader,
   PageShell,
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-  SheetTrigger,
   SkeletonRows,
   StatusBadge,
   TabBar,
   TechnicalDetails,
   UnavailableState,
 } from "./ui/index.ts";
+import { formatOperationDuration } from "./format.ts";
 
 const tabs = [
   { id: "alerts", label: "Alerts" },
@@ -758,61 +753,52 @@ function ActivityDetails({ entry }: { entry: ActivityView }) {
   const op = entry.operation;
   const provider = op?.inventoryFailure;
   return (
-    <Sheet>
-      <SheetTrigger asChild>
-        <Button
-          size="sm"
-          aria-label={`View details for ${describeOperationAction(entry.action)}`}
-        >
-          View details
-        </Button>
-      </SheetTrigger>
-      <SheetContent>
-        <SheetHeader>
-          <SheetTitle>{activityCategory(entry).label}</SheetTitle>
-          <SheetDescription>{describeActivity(entry)}</SheetDescription>
-        </SheetHeader>
-        <div className="flex flex-wrap items-center gap-3">
-          <EventTime at={entry.at} />
-          <PoolLink poolId={entry.poolId} />
-          {duration !== null && (
-            <span>{`Duration ${formatOperationDuration(duration)}`}</span>
-          )}
-        </div>
-        <TechnicalDetails
-          items={[
-            { label: "Action", value: entry.action },
-            { label: "Actor", value: entry.actor },
-            ...(op
-              ? [
-                  { label: "Operation ID", value: op.id },
-                  { label: "Phase", value: op.phase },
-                ]
-              : []),
-            ...(op?.errorCode
-              ? [{ label: "Error code", value: op.errorCode }]
-              : []),
-            ...(op?.lastOutcome
-              ? [{ label: "Outcome", value: op.lastOutcome }]
-              : []),
-            ...(provider
-              ? [
-                  {
-                    label: "Bunny",
-                    value: [
-                      provider.kind,
-                      provider.status ? `HTTP ${provider.status}` : null,
-                      provider.providerCode,
-                    ]
-                      .filter(Boolean)
-                      .join(" · "),
-                  },
-                ]
-              : []),
-          ]}
-        />
-      </SheetContent>
-    </Sheet>
+    <DetailsSheet
+      label="View details"
+      triggerLabel={`View details for ${describeOperationAction(entry.action)}`}
+      title={activityCategory(entry).label}
+      description={describeActivity(entry)}
+    >
+      <div className="flex flex-wrap items-center gap-3">
+        <EventTime at={entry.at} />
+        <PoolLink poolId={entry.poolId} />
+        {duration !== null && (
+          <span>{`Duration ${formatOperationDuration(duration)}`}</span>
+        )}
+      </div>
+      <TechnicalDetails
+        items={[
+          { label: "Action", value: entry.action },
+          { label: "Actor", value: entry.actor },
+          ...(op
+            ? [
+                { label: "Operation ID", value: op.id },
+                { label: "Phase", value: op.phase },
+              ]
+            : []),
+          ...(op?.errorCode
+            ? [{ label: "Error code", value: op.errorCode }]
+            : []),
+          ...(op?.lastOutcome
+            ? [{ label: "Outcome", value: op.lastOutcome }]
+            : []),
+          ...(provider
+            ? [
+                {
+                  label: "Bunny",
+                  value: [
+                    provider.kind,
+                    provider.status ? `HTTP ${provider.status}` : null,
+                    provider.providerCode,
+                  ]
+                    .filter(Boolean)
+                    .join(" · "),
+                },
+              ]
+            : []),
+        ]}
+      />
+    </DetailsSheet>
   );
 }
 
@@ -842,39 +828,41 @@ function SelectedActivity({
           <a href={clearHref}>Clear selected event</a>
         </Button>
       </CardHeader>
-      {isPending ? (
-        <SkeletonRows rows={1} label="Loading event" />
-      ) : isError || !data ? (
-        <UnavailableState
-          message="This event is unavailable."
-          reason="Check access or retry."
-          actionLabel="Retry"
-          onAction={() => void refetch()}
-        />
-      ) : (
-        <CardContent>
-          <div className="flex flex-wrap items-center gap-3">
-            <EventTime at={data.event.at} />
-            <PoolLink poolId={data.event.poolId} />
-            <StatusBadge>{describeEventKind(data.event.kind)}</StatusBadge>
-            <span>{describeOperationAction(data.event.action)}</span>
-            {data.event.outcome && (
-              <span>{describeOperationCode(data.event.outcome)}</span>
-            )}
-          </div>
-          <TechnicalDetails
-            keepMounted
-            items={[
-              { label: "Event ID", value: data.event.id },
-              { label: "Kind", value: data.event.kind },
-              { label: "Action", value: data.event.action },
-              ...(data.event.outcome
-                ? [{ label: "Outcome", value: data.event.outcome }]
-                : []),
-            ]}
+      <CardContent>
+        {isPending ? (
+          <SkeletonRows rows={1} label="Loading event" />
+        ) : isError || !data ? (
+          <UnavailableState
+            message="This event is unavailable."
+            reason="Check access or retry."
+            actionLabel="Retry"
+            onAction={() => void refetch()}
           />
-        </CardContent>
-      )}
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center gap-3">
+              <EventTime at={data.event.at} />
+              <PoolLink poolId={data.event.poolId} />
+              <StatusBadge>{describeEventKind(data.event.kind)}</StatusBadge>
+              <span>{describeOperationAction(data.event.action)}</span>
+              {data.event.outcome && (
+                <span>{describeOperationCode(data.event.outcome)}</span>
+              )}
+            </div>
+            <TechnicalDetails
+              keepMounted
+              items={[
+                { label: "Event ID", value: data.event.id },
+                { label: "Kind", value: data.event.kind },
+                { label: "Action", value: data.event.action },
+                ...(data.event.outcome
+                  ? [{ label: "Outcome", value: data.event.outcome }]
+                  : []),
+              ]}
+            />
+          </>
+        )}
+      </CardContent>
     </Card>
   );
 }

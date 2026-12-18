@@ -316,15 +316,6 @@ export interface PoolBurstinessSummary {
   baselineRunners: number;
 }
 
-/** Format a duration in whole minutes concisely (e.g. "0 min", "45 min", "2 h", "2 h 15 min"). */
-export function formatDurationMinutes(minutes: number): string {
-  const whole = Math.max(0, Math.round(minutes));
-  if (whole < 60) return `${whole} min`;
-  const hours = Math.floor(whole / 60);
-  const rem = whole % 60;
-  return rem === 0 ? `${hours} h` : `${hours} h ${rem} min`;
-}
-
 /** Summarize 24h job activity burstiness and estimated daily idle runner-hours saved by scale-to-zero. */
 export function summarizePoolBurstiness(
   report: AnalyticsResponse | undefined,

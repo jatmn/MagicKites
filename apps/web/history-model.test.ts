@@ -3,14 +3,17 @@ import type { AnalyticsResponse } from "../../packages/metrics/analytics.ts";
 import {
   analyticsJsonReport,
   computeTrendDelta,
-  formatDurationPair,
-  formatDurationSeconds,
-  formatPercent,
   formatTrendDelta,
   isRunnerReportedMetric,
   mergeChartReports,
 } from "./analytics-model.ts";
-import { formatBucket, historyLines } from "./history-model.ts";
+import { historyLines } from "./history-model.ts";
+import {
+  formatDurationPair,
+  formatDurationSeconds,
+  formatPercent,
+  formatBucket,
+} from "./format.ts";
 
 test("keeps missing data as gaps and distinguishes measured zeros", () => {
   const lines = historyLines([

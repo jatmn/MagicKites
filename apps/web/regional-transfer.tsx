@@ -1,6 +1,6 @@
 import { lazy, Suspense } from "react";
 import { costsLabels, savingsLabels } from "./dashboard-labels.ts";
-import { formatMicrodollars, regionalEgress } from "./usage-model.ts";
+import { regionalEgress } from "./usage-model.ts";
 import {
   LOW_TRANSFER_THRESHOLD_GB,
   formatTransferGb,
@@ -19,6 +19,7 @@ import {
   StatusBadge,
   UnavailableState,
 } from "./ui/index.ts";
+import { formatMicrodollars } from "./format.ts";
 
 const LazyRegionalTransferDonut = lazy(() =>
   import("./analytics-chart.tsx")
@@ -146,42 +147,42 @@ export function RegionalTransferCard({
       ? "Bunny regional prices"
       : "Custom price " + formatMicrodollars(saved) + "/GB";
   return (
-    <Card data-state={c.state}>
-      <CardHeader>
-        <CardTitle>
-          {savingsLabels.dataSentByRegionTitle}{" "}
-          <InfoTip text={costsLabels.dataSentOutTooltip} />
-        </CardTitle>
-        <a
-          href={regionalEgress.source}
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          Bunny prices · checked {regionalEgress.checked}
-        </a>
-      </CardHeader>
-      <CardContent>
-        {c.state !== "active" ? (
-          <>
-            <div className="flex flex-wrap items-center gap-2">
-              <StatusBadge tone="inactive">{c.formattedTotal}</StatusBadge>
-              {c.state === "low" && c.currentEstimatedCost && (
-                <TransferAmount cost={c.currentEstimatedCost} />
-              )}
-              <StatusBadge tone="inactive">{reference}</StatusBadge>
-            </div>
-            <EmptyState
-              message={
-                c.state === "empty"
-                  ? "No data sent out this month."
-                  : "Traffic under " +
-                    formatTransferGb(LOW_TRANSFER_THRESHOLD_GB) +
-                    " for price comparison."
-              }
-            />
-          </>
-        ) : (
-          <>
+    <>
+      <Card data-state={c.state}>
+        <CardHeader>
+          <CardTitle>
+            {savingsLabels.dataSentByRegionTitle}{" "}
+            <InfoTip text={costsLabels.dataSentOutTooltip} />
+          </CardTitle>
+          <a
+            href={regionalEgress.source}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Bunny prices · checked {regionalEgress.checked}
+          </a>
+        </CardHeader>
+        <CardContent>
+          {c.state !== "active" ? (
+            <>
+              <div className="flex flex-wrap items-center gap-2">
+                <StatusBadge tone="inactive">{c.formattedTotal}</StatusBadge>
+                {c.state === "low" && c.currentEstimatedCost && (
+                  <TransferAmount cost={c.currentEstimatedCost} />
+                )}
+                <StatusBadge tone="inactive">{reference}</StatusBadge>
+              </div>
+              <EmptyState
+                message={
+                  c.state === "empty"
+                    ? "No data sent out this month."
+                    : "Traffic under " +
+                      formatTransferGb(LOW_TRANSFER_THRESHOLD_GB) +
+                      " for price comparison."
+                }
+              />
+            </>
+          ) : (
             <div className="grid min-w-0 items-center gap-4 lg:grid-cols-[14rem_minmax(0,1fr)]">
               <Suspense
                 fallback={
@@ -200,28 +201,34 @@ export function RegionalTransferCard({
                 columns={trafficColumns}
               />
             </div>
-            <CardHeader>
-              <CardTitle>
-                Price comparison by region{" "}
-                <InfoTip text="Estimates assume billable traffic and exclude separate CDN charges." />
-              </CardTitle>
-              <StatusBadge tone="inactive">
-                {c.baselineKind === "saved"
-                  ? reference
-                  : "Lowest price " +
-                    formatMicrodollars(c.baselineRateMicrodollarsPerGb) +
-                    "/GB"}
-              </StatusBadge>
-            </CardHeader>
+          )}
+        </CardContent>
+      </Card>
+      {c.state === "active" && (
+        <Card>
+          <CardHeader>
+            <CardTitle>
+              Price comparison by region{" "}
+              <InfoTip text="Estimates assume billable traffic and exclude separate CDN charges." />
+            </CardTitle>
+            <StatusBadge tone="inactive">
+              {c.baselineKind === "saved"
+                ? reference
+                : "Lowest price " +
+                  formatMicrodollars(c.baselineRateMicrodollarsPerGb) +
+                  "/GB"}
+            </StatusBadge>
+          </CardHeader>
+          <CardContent>
             <DataTable
               rows={c.rateComparisons}
               rowKey={(r) => r.id}
               caption="Regional data price comparison"
               columns={priceColumns(c)}
             />
-          </>
-        )}
-      </CardContent>
-    </Card>
+          </CardContent>
+        </Card>
+      )}
+    </>
   );
 }

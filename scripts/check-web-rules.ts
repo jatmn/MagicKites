@@ -150,6 +150,42 @@ const LEGACY_ROUTED_PAGE_FILES: ReadonlySet<string> = new Set([
   "apps/web/users.tsx",
 ]);
 
+/** The one module allowed to build `Intl` formatters and `$` amounts. */
+const SHARED_FORMAT_FILE = "apps/web/format.ts";
+/** The global chrome that owns the dashboard-wide Refresh control. */
+const GLOBAL_CHROME_FILE = "apps/web/dashboard-shell.tsx";
+
+const INTL_FORMATTERS: ReadonlySet<string> = new Set([
+  "NumberFormat",
+  "DateTimeFormat",
+  "RelativeTimeFormat",
+]);
+
+const LOCALE_FORMAT_METHODS: ReadonlySet<string> = new Set([
+  "toLocaleString",
+  "toLocaleDateString",
+  "toLocaleTimeString",
+]);
+
+const BUTTON_COMPONENTS: ReadonlySet<string> = new Set([
+  "Button",
+  "IconButton",
+  "ActionButton",
+]);
+
+const REFETCH_CALLS: ReadonlySet<string> = new Set([
+  "refetch",
+  "invalidateQueries",
+  "refetchQueries",
+  "resetQueries",
+]);
+
+const CARD_SECTIONS: ReadonlySet<string> = new Set([
+  "CardHeader",
+  "CardContent",
+  "CardFooter",
+]);
+
 const EXACT_HEX_COLOR_RE =
   /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 const INLINE_HEX_COLOR_RE =
@@ -996,6 +1032,108 @@ function inspectChildExpr(
   }
 }
 
+interface JsxCall {
+  /** Intrinsic tag name (`"div"`) or component expression (`"CardHeader"`). */
+  tag: string;
+  intrinsic: boolean;
+  props: ObjectPropertySlice[];
+}
+
+/** Parse `jsx_*(tag, { ...props })` when the slice is exactly one JSX factory call. */
+function parseJsxCall(
+  tokens: readonly JsToken[],
+  start: number,
+  end: number,
+): JsxCall | null {
+  const [s, e] = stripParens(tokens, start, end);
+  const head = tokens[s];
+  if (!head || head.kind !== "ident" || !isJsxFactoryIdent(head.value)) {
+    return null;
+  }
+  if (tokens[s + 1]?.kind !== "punct" || tokens[s + 1]?.value !== "(") {
+    return null;
+  }
+  const close = findMatchingClose(tokens, s + 1, "(", ")");
+  if (close !== e - 1) return null;
+  const args = splitTopLevelCommas(tokens, s + 2, close);
+  const [tagStart, tagEnd] = args[0] ?? [0, 0];
+  const tagFirst = tokens[tagStart];
+  if (!tagFirst) return null;
+  const intrinsic = tagEnd - tagStart === 1 && tagFirst.kind === "string";
+  const tag = intrinsic
+    ? tagFirst.value
+    : tokens
+        .slice(tagStart, tagEnd)
+        .map((t) => t.value)
+        .join("");
+  let props: ObjectPropertySlice[] = [];
+  const propsSlice = args[1];
+  if (propsSlice) {
+    const [ps, pe] = stripParens(tokens, propsSlice[0], propsSlice[1]);
+    if (tokens[ps]?.kind === "punct" && tokens[ps]?.value === "{") {
+      const propsClose = findMatchingClose(tokens, ps, "{", "}");
+      if (propsClose === pe - 1) {
+        props = parseObjectProperties(tokens, ps, propsClose);
+      }
+    }
+  }
+  return { tag, intrinsic, props };
+}
+
+/**
+ * Direct JSX children of a `children` prop value, looking through arrays,
+ * conditionals and fragments. Non-JSX expressions (variables, `.map()`) are
+ * skipped because their element type is unknown.
+ */
+function directJsxChildren(
+  tokens: readonly JsToken[],
+  start: number,
+  end: number,
+): JsxCall[] {
+  const [s, e] = stripParens(tokens, start, end);
+  if (s >= e) return [];
+  const items: Array<[number, number]> =
+    tokens[s]?.kind === "punct" &&
+    tokens[s]?.value === "[" &&
+    findMatchingClose(tokens, s, "[", "]") === e - 1
+      ? splitTopLevelCommas(tokens, s + 1, e - 1)
+      : [[s, e]];
+  const children: JsxCall[] = [];
+  for (const [itemStart, itemEnd] of items) {
+    for (const [bs, be] of collectBranchExprs(tokens, itemStart, itemEnd)) {
+      const call = parseJsxCall(tokens, bs, be);
+      if (!call) continue;
+      if (!call.intrinsic && isFragmentIdent(call.tag)) {
+        const nested = call.props.find((p) => p.key === "children");
+        if (nested) {
+          children.push(
+            ...directJsxChildren(tokens, nested.valStart, nested.valEnd),
+          );
+        }
+        continue;
+      }
+      children.push(call);
+    }
+  }
+  return children;
+}
+
+/** Static strings in a slice, including both branches of conditionals. */
+function staticStringsIn(
+  tokens: readonly JsToken[],
+  start: number,
+  end: number,
+): string[] {
+  const values: string[] = [];
+  for (let i = start; i < end; i += 1) {
+    const tok = tokens[i];
+    if (tok && (tok.kind === "string" || tok.kind === "template_no_sub")) {
+      values.push(tok.value);
+    }
+  }
+  return values;
+}
+
 interface SharedUiImports {
   headerLocalNames: Set<string>;
   emptyLocalNames: Set<string>;
@@ -1190,6 +1328,15 @@ function analyzeTsOrTsxFile(
       });
     }
 
+    if (isTsx && !isUiFile && intrinsicTag === "details") {
+      violations.push({
+        file,
+        rule: "raw-disclosure",
+        detail:
+          "Raw <details> outside apps/web/ui/; use Disclosure, TechnicalDetails, DetailsSheet or DropdownMenu",
+      });
+    }
+
     const propsSlice = args[1];
     if (!propsSlice) continue;
     const [propsStart, propsEnd] = stripParens(
@@ -1221,6 +1368,76 @@ function analyzeTsOrTsxFile(
         SHARED_EMPTY_COMPONENTS,
       );
     const tagLabel = intrinsicTag ?? componentTag ?? "Fragment";
+
+    if (
+      isTsx &&
+      !isUiFile &&
+      (componentLeaf === "Card" || componentLeaf === "CardContent")
+    ) {
+      const children = props.find((prop) => prop.key === "children");
+      const direct = children
+        ? directJsxChildren(tokens, children.valStart, children.valEnd)
+        : [];
+      for (const child of direct) {
+        const childLeaf = child.intrinsic ? null : trailingIdent(child.tag);
+        const misplaced =
+          componentLeaf === "Card"
+            ? childLeaf === null || !CARD_SECTIONS.has(childLeaf)
+            : childLeaf === "CardHeader";
+        if (misplaced) {
+          violations.push({
+            file,
+            rule: "card-structure",
+            detail:
+              componentLeaf === "Card"
+                ? `<${child.tag}> directly inside <Card>; wrap it in CardHeader, CardContent or CardFooter`
+                : "<CardHeader> inside <CardContent>; make it a direct child of <Card>",
+          });
+        }
+      }
+    }
+
+    if (
+      isTsx &&
+      !isUiFile &&
+      file !== GLOBAL_CHROME_FILE &&
+      (intrinsicTag === "button" ||
+        (componentLeaf !== null && BUTTON_COMPONENTS.has(componentLeaf)))
+    ) {
+      const stringsOf = (keys: readonly string[]) =>
+        props
+          .filter((prop) => keys.includes(prop.key))
+          .flatMap((prop) =>
+            staticStringsIn(tokens, prop.valStart, prop.valEnd),
+          );
+      const labels = stringsOf([
+        "children",
+        "label",
+        "aria-label",
+        "tooltip",
+        "title",
+      ]);
+      const onClick = props.find((prop) => prop.key === "onClick");
+      const refetches =
+        onClick !== undefined &&
+        tokens
+          .slice(onClick.valStart, onClick.valEnd)
+          .some((t) => t.kind === "ident" && REFETCH_CALLS.has(t.value));
+      if (
+        labels.some((label) => label.trim().toLowerCase() === "refresh") ||
+        (refetches &&
+          [...labels, ...stringsOf(["icon"])].some((label) =>
+            /\brefresh\b/i.test(label),
+          ))
+      ) {
+        violations.push({
+          file,
+          rule: "page-refresh-button",
+          detail:
+            "Page-level refresh button duplicates the global Refresh in the dashboard shell",
+        });
+      }
+    }
 
     for (const prop of props) {
       if (prop.key === "style") {
@@ -1297,6 +1514,57 @@ function analyzeTsOrTsxFile(
   for (let i = 0; i < tokens.length; i += 1) {
     const tok = tokens[i];
     if (!tok) continue;
+
+    if (file !== SHARED_FORMAT_FILE) {
+      const next = tokens[i + 1];
+      const nextName = tokens[i + 2];
+      if (
+        tok.kind === "ident" &&
+        tok.value === "Intl" &&
+        next?.kind === "punct" &&
+        next.value === "." &&
+        nextName?.kind === "ident" &&
+        INTL_FORMATTERS.has(nextName.value)
+      ) {
+        violations.push({
+          file,
+          rule: "local-formatter",
+          detail: `Local Intl.${nextName.value}; use a formatter from ${SHARED_FORMAT_FILE}`,
+        });
+      }
+      if (
+        tok.kind === "punct" &&
+        (tok.value === "." || tok.value === "?.") &&
+        next?.kind === "ident" &&
+        LOCALE_FORMAT_METHODS.has(next.value) &&
+        nextName?.kind === "punct" &&
+        nextName.value === "("
+      ) {
+        violations.push({
+          file,
+          rule: "local-formatter",
+          detail: `Local ${next.value}(); use a formatter from ${SHARED_FORMAT_FILE}`,
+        });
+      }
+      const prev = tokens[i - 1];
+      const buildsDollarAmount =
+        tok.value.endsWith("$") &&
+        (tok.kind === "template_head" ||
+          tok.kind === "template_mid" ||
+          (tok.kind === "string" &&
+            next?.kind === "punct" &&
+            (next.value === "+" ||
+              (next.value === "," &&
+                prev?.kind === "punct" &&
+                (prev.value === "," || prev.value === "[")))));
+      if (buildsDollarAmount) {
+        violations.push({
+          file,
+          rule: "local-currency-format",
+          detail: `Hand-built "$" amount; use a currency formatter from ${SHARED_FORMAT_FILE}`,
+        });
+      }
+    }
 
     if (
       (tok.kind === "ident" || tok.kind === "string") &&

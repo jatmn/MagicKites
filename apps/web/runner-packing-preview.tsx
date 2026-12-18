@@ -4,8 +4,6 @@ import { Alert, EmptyState, FormField, Input } from "./ui/index.ts";
 import { useId } from "react";
 import {
   defaultMaxReplicasPerAppPerRegion,
-  formatCores,
-  formatMemoryMiB,
   maxRunnerSlot,
   planRunnerPacking,
   podPackingLimitsFromCeiling,
@@ -15,6 +13,7 @@ import {
 } from "../../packages/control/store/runner-resources.ts";
 import { packingPlanLabels } from "./dashboard-labels.ts";
 import { InfoTip } from "./ui/info-tip.tsx";
+import { formatCores, formatMemoryMiB } from "./format.ts";
 
 export interface RunnerPackingPreviewProps {
   runnerCount: number | null;

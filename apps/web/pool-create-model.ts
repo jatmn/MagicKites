@@ -13,11 +13,11 @@ import {
 import {
   defaultMemoryMiBForCpu,
   firstAvailablePreset,
-  formatMemoryMiB,
   runnerSizePresets,
   type ResourcePreset,
   type RunnerPresetId,
 } from "./runner-presets.ts";
+import { formatMemoryMiB } from "./format.ts";
 
 export type RunnerSizeChoice = RunnerPresetId | "custom";
 export const defaultRunnerSize: RunnerPresetId = "slim";

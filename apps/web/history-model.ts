@@ -24,10 +24,3 @@ export function historyLines(points: readonly ChartPoint[]) {
   }
   return { average, peak, measured };
 }
-
-export function formatBucket(milliseconds: number): string {
-  if (milliseconds < 60_000) return `${milliseconds / 1000} s`;
-  if (milliseconds < 3_600_000) return `${milliseconds / 60_000} min`;
-  if (milliseconds < 86_400_000) return `${milliseconds / 3_600_000} h`;
-  return `${milliseconds / 86_400_000} d`;
-}

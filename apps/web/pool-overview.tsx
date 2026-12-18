@@ -3,9 +3,6 @@ import { lazy, memo, Suspense } from "react";
 import type { PoolAnalyticsOverview } from "../../packages/metrics/analytics.ts";
 import { dashboardHref, type FleetPeriod } from "./dashboard-navigation.ts";
 import {
-  bytes,
-  cores,
-  count,
   describeProviderAuthIssue,
   poolLimitEnforcement,
   poolOverview,
@@ -17,11 +14,7 @@ import {
   openActionableAlerts,
   type AlertsPayload,
 } from "./activity-model.ts";
-import {
-  formatWaitSeconds,
-  type JobsResponse,
-  type PoolQueueSummaryView,
-} from "./jobs-model.ts";
+import { type JobsResponse, type PoolQueueSummaryView } from "./jobs-model.ts";
 import { fetchJson, queries } from "./queries.ts";
 import {
   Alert,
@@ -29,6 +22,8 @@ import {
   type AttentionListItem,
   Button,
   Card,
+  CardContent,
+  CardHeader,
   CardTitle,
   EmptyState,
   InfoTip,
@@ -36,6 +31,7 @@ import {
   StatCardGrid,
   UnavailableState,
 } from "./ui/index.ts";
+import { bytes, cores, count, formatWaitSeconds } from "./format.ts";
 
 const AnalyticsChart = lazy(() =>
   import("./analytics-chart.tsx")
@@ -401,7 +397,7 @@ export const PoolOverview = memo(function PoolOverview({
         />
       )}
       <Card>
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <CardHeader>
           <CardTitle>
             Pool activity{" "}
             <InfoTip
@@ -411,15 +407,17 @@ export const PoolOverview = memo(function PoolOverview({
           <Button variant="outline" asChild>
             <a href={analytics("runners")}>View Analytics</a>
           </Button>
-        </div>
-        <PoolActivity
-          data={data}
-          status={
-            result.isError
-              ? "Activity failed to load. Refresh to retry."
-              : "Loading activity…"
-          }
-        />
+        </CardHeader>
+        <CardContent>
+          <PoolActivity
+            data={data}
+            status={
+              result.isError
+                ? "Activity failed to load. Refresh to retry."
+                : "Loading activity…"
+            }
+          />
+        </CardContent>
       </Card>
       <AttentionList
         items={poolWarnings(pool, queue, alerts, canConfigure, canViewPolicy)}

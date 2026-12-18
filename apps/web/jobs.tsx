@@ -28,12 +28,10 @@ import {
   type BuildRef,
   type DashboardRoute,
 } from "./dashboard-navigation.ts";
-import { bytes, count, formatDuration } from "./fleet-model.ts";
-import { formatUsage, LocalTime, useSecondClock } from "./fleet-view.tsx";
+import { LocalTime, useSecondClock } from "./fleet-view.tsx";
 import {
   canManagePoolJobs,
   filterJobsByPool,
-  formatWaitSeconds,
   groupFailedJobsByBuild,
   safeExternalJobUrl,
   waitingReasonTone,
@@ -83,6 +81,14 @@ import {
   DetailsSheet,
   UnavailableState,
 } from "./ui/index.ts";
+import {
+  bytes,
+  count,
+  formatDuration,
+  formatUsage,
+  formatWaitSeconds,
+  numericDateTime,
+} from "./format.ts";
 
 function LiveElapsedCell({ since }: { since: number | null }) {
   const now = useSecondClock();
@@ -90,7 +96,7 @@ function LiveElapsedCell({ since }: { since: number | null }) {
   return (
     <span
       className="whitespace-nowrap tabular-nums"
-      title={new Date(since).toLocaleString()}
+      title={numericDateTime.format(since)}
     >
       {formatDuration(Math.max(0, now - since))}
     </span>
@@ -112,7 +118,7 @@ function LiveWaitCell({
   return (
     <span
       className="whitespace-nowrap tabular-nums"
-      title={queuedAt ? new Date(queuedAt).toLocaleString() : undefined}
+      title={queuedAt ? numericDateTime.format(queuedAt) : undefined}
     >
       {formatWaitSeconds(seconds)}
     </span>

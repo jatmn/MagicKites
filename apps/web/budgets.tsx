@@ -8,7 +8,6 @@ import {
 } from "./settings.ts";
 import {
   describeBudgetStanding,
-  formatMicrodollars,
   parseDollars,
   type BudgetView,
 } from "./usage-model.ts";
@@ -34,6 +33,7 @@ import {
   type TechnicalDetailItem,
   type StatusTone,
 } from "./ui/index.ts";
+import { formatMicrodollars } from "./format.ts";
 
 export interface BudgetEditor {
   session: EditorSession;

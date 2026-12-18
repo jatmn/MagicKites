@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { formatOperationDuration } from "../../web/format.ts";
 import {
   activityToCsv,
   activityToJson,
@@ -8,7 +9,6 @@ import {
   describeActivity,
   filterActivityEntries,
   filterAlertsByStatus,
-  formatOperationDuration,
   matchesActivityFilter,
   operationDurationMs,
   safeAlertLink,

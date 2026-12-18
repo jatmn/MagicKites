@@ -6,13 +6,7 @@ import {
   planRunnerPacking,
   podPackingLimitsFromCeiling,
 } from "../../packages/control/store/runner-resources.ts";
-import {
-  bytes,
-  cores,
-  count,
-  type FleetResponse,
-  type Pool,
-} from "./fleet-model.ts";
+import { type FleetResponse, type Pool } from "./fleet-model.ts";
 import { dashboardHref } from "./dashboard-navigation.ts";
 import {
   AttentionList,
@@ -25,6 +19,7 @@ import {
   UnavailableState,
   type AttentionListItem,
 } from "./ui/index.ts";
+import { bytes, cores, count, numericDateTime } from "./format.ts";
 
 type Limits = NonNullable<FleetResponse["limits"]>;
 type Reading = number | null | undefined;
@@ -338,7 +333,7 @@ export function CapacityLimits({
                   " in use and " +
                   account.pendingCreates +
                   " pending at " +
-                  new Date(inventory.at).toLocaleString() +
+                  numericDateTime.format(inventory.at) +
                   "."
               : "No current Bunny inventory, check app read permissions.",
           )}

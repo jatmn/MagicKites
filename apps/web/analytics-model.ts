@@ -12,6 +12,7 @@ import {
   type TrendDelta,
   type TrendPolarity,
 } from "../../packages/metrics/analytics.ts";
+import { oneDecimal } from "./format.ts";
 
 export {
   computeTrendDelta,
@@ -19,20 +20,6 @@ export {
   type TrendDelta,
   type TrendPolarity,
 };
-
-export const analyticsDate = new Intl.DateTimeFormat(undefined, {
-  dateStyle: "medium",
-  timeStyle: "short",
-});
-export const analyticsNumber = new Intl.NumberFormat(undefined, {
-  maximumFractionDigits: 6,
-});
-const compactPercent = new Intl.NumberFormat(undefined, {
-  maximumFractionDigits: 1,
-});
-const compactDelta = new Intl.NumberFormat(undefined, {
-  maximumFractionDigits: 1,
-});
 
 /** Escape a CSV cell per RFC 4180 and neutralize spreadsheet formula prefixes (including after leading whitespace). */
 export function csvCell(value: unknown): string {
@@ -88,53 +75,13 @@ export function analyticsCsv(
   );
 }
 
-export function formatDurationSeconds(
-  seconds: number | null | undefined,
-): string {
-  if (seconds == null || !Number.isFinite(seconds)) return "—";
-  if (seconds < 60) return `${compactDelta.format(seconds)} s`;
-  if (seconds < 3600) {
-    const mins = Math.floor(seconds / 60);
-    const secs = Math.round(seconds % 60);
-    return secs === 60
-      ? `${mins + 1} min`
-      : secs === 0
-        ? `${mins} min`
-        : `${mins} min ${secs} s`;
-  }
-  const hrs = Math.floor(seconds / 3600);
-  const mins = Math.round((seconds % 3600) / 60);
-  return mins === 60
-    ? `${hrs + 1} h`
-    : mins === 0
-      ? `${hrs} h`
-      : `${hrs} h ${mins} min`;
-}
-
-export function formatDurationPair(
-  p50: number | null | undefined,
-  p95: number | null | undefined,
-): string | null {
-  const first =
-    p50 != null && Number.isFinite(p50) ? formatDurationSeconds(p50) : null;
-  const second =
-    p95 != null && Number.isFinite(p95) ? formatDurationSeconds(p95) : null;
-  if (first === null && second === null) return null;
-  return `${first ?? "—"} / ${second ?? "—"}`;
-}
-
-export function formatPercent(value: number | null | undefined): string {
-  if (value == null || !Number.isFinite(value)) return "—";
-  return `${compactPercent.format(value)}%`;
-}
-
 export function formatTrendDelta(delta: TrendDelta, unit?: string): string {
   if (delta.direction === "flat") return "0%";
   const sign = delta.absolute > 0 ? "+" : "";
   if (delta.percent !== null)
-    return `${sign}${compactDelta.format(delta.percent)}%`;
+    return `${sign}${oneDecimal.format(delta.percent)}%`;
   const suffix = unit ? ` ${unit}` : "";
-  return `${sign}${compactDelta.format(delta.absolute)}${suffix}`;
+  return `${sign}${oneDecimal.format(delta.absolute)}${suffix}`;
 }
 
 export function hasMeasurements(data: AnalyticsResponse | undefined): boolean {

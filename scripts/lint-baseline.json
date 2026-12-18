@@ -363,7 +363,6 @@
       "jsx-a11y(control-has-associated-label)": 1,
       "jsx-a11y(prefer-tag-over-role)": 2,
       "react-hooks(exhaustive-deps)": 1,
-      "react(capitalized-calls)": 1,
       "react(exhaustive-effect-dependencies)": 1,
       "react(no-array-index-key)": 1,
       "react(no-object-type-as-default-prop)": 1,
@@ -414,7 +413,6 @@
       "unicorn(consistent-function-scoping)": 3
     },
     "apps/web/settings-model.ts": {
-      "eslint(no-shadow)": 1,
       "typescript(no-non-null-assertion)": 1,
       "unicorn(no-array-sort)": 1
     },
@@ -431,7 +429,7 @@
     },
     "apps/web/usage-history.tsx": {
       "typescript(no-non-null-assertion)": 2,
-      "unicorn(consistent-function-scoping)": 2
+      "unicorn(consistent-function-scoping)": 1
     },
     "apps/web/usage-model.ts": {
       "oxc(no-map-spread)": 1,
@@ -815,7 +813,7 @@
       },
       "apps/web/history.tsx": {
         "missing-page-header": 1,
-        "raw-text-child": 15
+        "raw-text-child": 14
       },
       "apps/web/limits.tsx": {
         "missing-page-header": 1

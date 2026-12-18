@@ -8,11 +8,11 @@ import {
   activeRateCard,
   bunnyDefaultRateCardFallback,
   describePricingSource,
-  formatMicrodollars,
   gbHourToRamBlock,
   parseDollars,
   ramBlockToGbHour,
 } from "./usage-model.ts";
+import { formatMicrodollars } from "./format.ts";
 
 test("describePricingSource labels Bunny standard, custom, mixed, and unpriced periods clearly", () => {
   expect(describePricingSource("default", false)).toBe(

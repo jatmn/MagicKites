@@ -3,13 +3,8 @@ import { useMemo, useState, type ReactNode } from "react";
 import type { BuildJob } from "../../packages/control/store/job-history.ts";
 import { buildReport, type BuildRow } from "./build-model.ts";
 import type { BuildRef } from "./dashboard-navigation.ts";
-import {
-  bytes,
-  formatDuration,
-  runnerSizeLabel,
-  type ContainerRow,
-} from "./fleet-model.ts";
-import { LocalTime, formatUsage } from "./fleet-view.tsx";
+import { runnerSizeLabel, type ContainerRow } from "./fleet-model.ts";
+import { LocalTime } from "./fleet-view.tsx";
 import {
   jobHistoryHref,
   sameJobsAccess,
@@ -34,6 +29,7 @@ import {
   SheetClose,
   type DataTableColumn,
 } from "./ui/index.ts";
+import { bytes, formatDuration, formatUsage } from "./format.ts";
 
 type Access = JobsResponse["access"];
 type Page = { jobs: BuildJob[]; next: string | null; access: Access };
@@ -610,12 +606,6 @@ export function BuildView({
                   Timeline
                 </Button>
               </fieldset>
-              <Button
-                disabled={query.isFetching}
-                onClick={() => void query.refetch()}
-              >
-                Refresh
-              </Button>
             </>
           }
         />

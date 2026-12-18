@@ -81,8 +81,6 @@ import {
 import {
   defaultMemoryMiBForCpu,
   firstAvailablePreset,
-  formatCores,
-  formatMemoryMiB,
   parseCpuCores,
   runnerSizePresets,
 } from "./runner-presets.ts";
@@ -106,6 +104,7 @@ import {
   validatePoolCreateField,
   type RunnerSizeChoice,
 } from "./pool-create-model.ts";
+import { formatUsdFixed, formatCores, formatMemoryMiB } from "./format.ts";
 
 const fieldLabels = {
   id: "Pool name",
@@ -153,7 +152,7 @@ function estimatedHourlyCost(cpuMillis: number, memoryMiB: number) {
   const microdollars =
     (cpuMillis * bunnyDefaultRateCard.cpuCoreHour) / 1000 +
     Math.ceil(memoryMiB / 64) * bunnyDefaultRateCard.ramBlockHour;
-  return `≈ $${(Math.round(microdollars / 1000) / 1000).toFixed(3)} per hour`;
+  return `≈ ${formatUsdFixed(Math.round(microdollars / 1000) / 1000, 3)} per hour`;
 }
 
 async function setupRead<T>(path: string, signal?: AbortSignal): Promise<T> {
