@@ -84,6 +84,11 @@ import {
   parseCpuCores,
   runnerSizePresets,
 } from "./runner-presets.ts";
+import {
+  runnerSizeCatalog,
+  subscribeRunnerSizeCatalog,
+} from "./runner-size-catalog.ts";
+import { useRunnerSizeCatalog } from "./runner-size-settings.ts";
 import { groupBunnyRegions } from "./bunny-regions.ts";
 import {
   buildCreatePoolPayload,
@@ -567,12 +572,13 @@ export function CreatePool({
   );
   const [generationUnconfirmed, setGenerationUnconfirmed] = useState(false);
   const [pin, setPin] = useState<ImagePin>();
+  const sizeSettings = useRunnerSizeCatalog();
   const [runnerSize, setRunnerSize] = useState<RunnerSizeChoice>(() =>
-    defaultRunnerSizeForCeiling(initialPodCeiling),
+    defaultRunnerSizeForCeiling(initialPodCeiling, sizeSettings),
   );
   const runnerSizeTouched = useRef(false);
   const [customCpu, setCustomCpu] = useState(() =>
-    defaultRunnerSizeForCeiling(initialPodCeiling) === "custom"
+    defaultRunnerSizeForCeiling(initialPodCeiling, sizeSettings) === "custom"
       ? String(initialPodCeiling.cpuMillis / 1_000)
       : "",
   );
@@ -666,15 +672,16 @@ export function CreatePool({
         : 0),
     0,
   );
-  const presets = runnerSizePresets(podCeiling, {
-    cpuMillis: reservedCpuMillis,
-    memoryMiB: reservedMemoryMiB,
-  });
+  const presets = runnerSizePresets(
+    podCeiling,
+    { cpuMillis: reservedCpuMillis, memoryMiB: reservedMemoryMiB },
+    sizeSettings,
+  );
   const activePreset =
     runnerSize === "custom"
       ? null
       : (presets.find((preset) => preset.id === runnerSize) ??
-        presetForSize(runnerSize, podCeiling));
+        presetForSize(runnerSize, podCeiling, sizeSettings));
   const parsedCustomCpu =
     runnerSize === "custom" ? parseCpuCores(customCpu) : null;
   const customMemoryDefault =
@@ -684,9 +691,27 @@ export function CreatePool({
   const resolvedLimits = resolveCreateResourceLimits(
     { size: runnerSize, customCpu, customMemory },
     podCeiling,
+    sizeSettings,
   );
   const liveRunnerLimits =
     "value" in resolvedLimits ? resolvedLimits.value : {};
+  // Settings can hide the default size or add one after the form opens.
+  useEffect(
+    () =>
+      subscribeRunnerSizeCatalog(() => {
+        if (runnerSizeTouched.current) return;
+        const nextDefault = defaultRunnerSizeForCeiling(
+          podCeiling,
+          runnerSizeCatalog(),
+        );
+        setRunnerSize(nextDefault);
+        if (nextDefault === "custom") {
+          setCustomCpu(String(podCeiling.cpuMillis / 1_000));
+          setCustomMemory("");
+        }
+      }),
+    [podCeiling],
+  );
   // Load provider choices once per mounted form.
   useEffect(() => {
     if (initialChoices !== undefined) return;
@@ -716,7 +741,10 @@ export function CreatePool({
           setRegistryId((previous) => previous || defaultRegistry);
         if (options.canGenerateAgentToken) setGenerateToken(true);
         if (!runnerSizeTouched.current) {
-          const nextDefault = defaultRunnerSizeForCeiling(options.podCeiling);
+          const nextDefault = defaultRunnerSizeForCeiling(
+            options.podCeiling,
+            runnerSizeCatalog(),
+          );
           setRunnerSize(nextDefault);
           if (nextDefault === "custom") {
             setCustomCpu(String(options.podCeiling.cpuMillis / 1_000));
@@ -730,6 +758,7 @@ export function CreatePool({
           if (!runnerSizeTouched.current) {
             const nextDefault = defaultRunnerSizeForCeiling(
               minimumPodResourceCeiling,
+              runnerSizeCatalog(),
             );
             setRunnerSize(nextDefault);
             if (nextDefault === "custom") {
@@ -1043,7 +1072,7 @@ export function CreatePool({
     if (nextSize === "custom" && !customCpu && !customMemory) {
       const seed =
         (activePreset?.available ? activePreset : null) ??
-        firstAvailablePreset(podCeiling);
+        firstAvailablePreset(podCeiling, undefined, sizeSettings);
       if (seed) {
         setCustomCpu(String(seed.cpuMillis / 1_000));
         setCustomMemory(String(seed.memoryMiB));

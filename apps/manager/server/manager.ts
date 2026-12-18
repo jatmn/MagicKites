@@ -87,6 +87,7 @@ import { createMetricsRoutes } from "./metrics.ts";
 import { createStreamRoute } from "./stream.ts";
 import { createUsageRoutes } from "./usage.ts";
 import { createBudgetRoutes } from "./budgets.ts";
+import { createRunnerSizeRoutes } from "./runner-sizes.ts";
 import { createWorkOrders } from "./work-orders.ts";
 import { createTelemetryRoute, TelemetryStore } from "./telemetry.ts";
 import { createActivityRoutes } from "./activity.ts";
@@ -1426,6 +1427,12 @@ export function createManager(parts: ManagerParts) {
     publicUrl: config.publicUrl,
     access: (request) => access.handle(request, auth),
     githubSettings: githubApp.settings,
+    runnerSizes: createRunnerSizeRoutes({
+      readPrincipal: (request) => auth.readPrincipal(request),
+      grants: config.grants,
+      store: parts.store,
+      readPodCeiling,
+    }),
     apiUsage: async (request) => {
       if (request.method !== "GET")
         return Response.json({ error: "method-not-allowed" }, { status: 405 });

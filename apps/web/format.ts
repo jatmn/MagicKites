@@ -6,7 +6,15 @@
  * `apps/web/`.
  */
 
-import { canonicalRunnerSizeLabel } from "../../packages/control/store/runner-resources.ts";
+import {
+  canonicalRunnerSize,
+  canonicalRunnerSizeLabel,
+  deriveRunnerSize,
+  groupRunnerSizeCounts,
+  summarizeRunnerSizes,
+  type RunnerResourceLimits,
+} from "../../packages/control/store/runner-resources.ts";
+import { runnerSizeCatalog } from "./runner-size-catalog.ts";
 
 export {
   formatCores,
@@ -232,12 +240,36 @@ export function formatPercent(value: number | null | undefined): string {
 
 /**
  * The canonical runner size label for any stored label, current or legacy
- * ("Custom · 1 vCPU / 1 GiB" shows as "Custom · 1 core / 1 GB"), or a dash
- * for a missing or "Unknown" size.
+ * ("Custom · 1 vCPU / 1 GiB" shows as "Custom · 1 core / 1 GB"), named after
+ * the matching preset or Settings size, or a dash for a missing or "Unknown" size.
  */
 export function formatDisplaySizeLabel(raw: string | null | undefined): string {
   if (!raw || !raw.trim() || raw.trim().toLowerCase() === "unknown") return "—";
-  return canonicalRunnerSizeLabel(raw);
+  return canonicalRunnerSizeLabel(raw, runnerSizeCatalog().namedSizes);
+}
+
+/** The size descriptor for runner limits, named after the matching preset or Settings size. */
+export function displayRunnerSize(limits?: RunnerResourceLimits | null) {
+  return deriveRunnerSize(limits, undefined, runnerSizeCatalog().namedSizes);
+}
+
+/** The canonical key and display label for a stored size label (see `formatDisplaySizeLabel`). */
+export function displaySizeKey(raw: string) {
+  return canonicalRunnerSize(raw, runnerSizeCatalog().namedSizes);
+}
+
+/** Runner counts per display size; unnamed custom specs share one "Custom" entry. */
+export function groupDisplaySizeCounts(
+  entries: Iterable<{ label: string | null | undefined; count: number }>,
+) {
+  return groupRunnerSizeCounts(entries, runnerSizeCatalog().namedSizes);
+}
+
+/** Display sizes summarized as "3 × Slim, 1 × Standard". */
+export function summarizeDisplaySizes(
+  labels: readonly (string | null | undefined)[],
+) {
+  return summarizeRunnerSizes(labels, runnerSizeCatalog().namedSizes);
 }
 
 /** Hours with up to two decimals ("12.35 h"); a non-zero amount below that shows as "< 0.01 h". */

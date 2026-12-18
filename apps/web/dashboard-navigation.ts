@@ -75,6 +75,7 @@ export const settingsPages = [
   { id: "domain", label: "Domain" },
   { id: "api-usage", label: "API usage" },
   { id: "limits", label: "Limits" },
+  { id: "runner-sizes", label: "Runner sizes" },
   { id: "maintenance", label: "Maintenance" },
 ] as const;
 

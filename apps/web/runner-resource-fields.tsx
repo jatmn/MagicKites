@@ -29,6 +29,7 @@ import { Button } from "./ui/button.tsx";
 import { ActionButton } from "./ui/icon-button.tsx";
 import { InfoTip } from "./ui/info-tip.tsx";
 import { formatMemoryMiB } from "./format.ts";
+import { useRunnerSizeCatalog } from "./runner-size-settings.ts";
 
 export {
   computeResourceEnvelope,
@@ -160,10 +161,12 @@ export function ResourceLimitFields({
     1,
     Math.floor(ceiling.memoryBytes / bytesPerMiB) - reservedMemoryMiB,
   );
-  const presets = runnerSizePresets(ceiling, {
-    cpuMillis: reservedCpuMillis,
-    memoryMiB: reservedMemoryMiB,
-  });
+  const sizeSettings = useRunnerSizeCatalog();
+  const presets = runnerSizePresets(
+    ceiling,
+    { cpuMillis: reservedCpuMillis, memoryMiB: reservedMemoryMiB },
+    sizeSettings,
+  );
   const legacyCpuOnlyUnchanged = isUntouchedLegacyCpuOnly(cpuText, memoryText);
   const defaultMemoryForCpu = !isOverride && !legacyCpuOnlyUnchanged;
   const envelope = computeResourceEnvelope(

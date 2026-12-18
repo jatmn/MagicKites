@@ -329,7 +329,7 @@
       "unicorn(no-array-sort)": 1
     },
     "apps/web/pool-create-model.ts": {
-      "typescript(no-non-null-assertion)": 2
+      "typescript(no-non-null-assertion)": 1
     },
     "apps/web/pool-create.test.tsx": {
       "typescript(no-non-null-assertion)": 17,

@@ -13,8 +13,7 @@ import {
   type TrendDelta,
   type TrendPolarity,
 } from "../../packages/metrics/analytics.ts";
-import { canonicalRunnerSize } from "../../packages/control/store/runner-resources.ts";
-import { oneDecimal } from "./format.ts";
+import { displaySizeKey, oneDecimal } from "./format.ts";
 
 export {
   computeTrendDelta,
@@ -186,7 +185,7 @@ export function mergeChartReports(
 function mergeSizeSeries(lines: readonly AnalyticsSeries[]): AnalyticsSeries[] {
   const merged = new Map<string, AnalyticsSeries>();
   for (const line of lines) {
-    const size = canonicalRunnerSize(line.label);
+    const size = displaySizeKey(line.label);
     const existing = merged.get(size.key);
     if (!existing) {
       merged.set(size.key, {

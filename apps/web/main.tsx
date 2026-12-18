@@ -67,6 +67,7 @@ import {
   type PoolScopes,
 } from "./settings.ts";
 import { ActivityHeader, createActivity, createAlerts } from "./activity.tsx";
+import { loadRunnerSizeCatalog } from "./runner-size-settings.ts";
 import type { ActivityView, AlertsPayload } from "./activity-model.ts";
 import type {
   JobsResponse,
@@ -2100,6 +2101,8 @@ export function startDashboard(options?: StartDashboardOptions) {
       }
       // Set after any reset, so the first render's pool cards offer Settings.
       currentSession = session;
+      if (previous === null || signInChanged)
+        void loadRunnerSizeCatalog().catch(() => {});
       alerts.setSession(session);
       const destination = takeDashboardDestination(window);
       if (destination) {
@@ -2424,6 +2427,7 @@ export function startDashboard(options?: StartDashboardOptions) {
   window.addEventListener("beforeunload", onBeforeUnload);
   function triggerRefresh() {
     void poll(true);
+    void loadRunnerSizeCatalog().catch(() => {});
     usageView?.refresh();
     if (visiblePool())
       void queries.invalidateQueries({ queryKey: ["pool-overview"] });

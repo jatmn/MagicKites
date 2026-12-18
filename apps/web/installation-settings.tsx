@@ -33,6 +33,7 @@ import {
 const ApiUsage = lazy(() => import("./api-usage.tsx"));
 const GitHubApp = lazy(() => import("./github-app.tsx"));
 const BunnyPrices = lazy(() => import("./bunny-prices.tsx"));
+const RunnerSizes = lazy(() => import("./runner-sizes.tsx"));
 
 export function SettingsMenu({ page }: { page: SettingsPage }) {
   return (
@@ -357,6 +358,14 @@ export function SettingsContent(props: SettingsProps) {
         />
       ) : (
         <UnavailableState message="Waiting for fleet limits. Refresh to retry." />
+      );
+    case "runner-sizes":
+      return canSetup ? (
+        <Suspense fallback={loading}>
+          <RunnerSizes session={session} />
+        </Suspense>
+      ) : (
+        denied
       );
     case "maintenance":
       if (
