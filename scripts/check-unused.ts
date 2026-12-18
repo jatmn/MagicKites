@@ -10,6 +10,7 @@ export const DEFAULT_ENTRY_POINTS: ReadonlySet<string> = new Set([
   "apps/web/build.ts",
   "apps/web/entry.ts",
   "scripts/lint.ts",
+  "scripts/test-cost-report.ts",
   "tools/managed-preflight.ts",
   "tools/release.ts",
   "tools/stacks-preview.ts",

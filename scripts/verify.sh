@@ -8,6 +8,27 @@ verify_lint() {
     bun run lint
 }
 
+# Bun 1.4 prints a duration on each pass. Preserve its exit status via pipefail.
+run_tests() {
+    bun test "$@" 2>&1 | awk '
+        { print }
+        /^\(pass\) .*\[[0-9.]+m?s\]$/ {
+            ms = substr($NF, 2) + 0
+            if ($NF !~ /ms\]$/) ms *= 1000
+            if (ms >= 2000 && ms > slowest) {
+                slowest = ms
+                slow = $0
+            }
+        }
+        END {
+            if (slow) {
+                gsub(/%/, "%25", slow)
+                gsub(/\r/, "%0D", slow)
+                print "::warning title=Slow Bun test::" slow ". Compare this case with the base."
+            }
+        }'
+}
+
 verify_packages() {
     git ls-files -z -- package.json ':(glob)tools/**/package.json' \
         ':(glob)packages/**/package.json' ':(glob)apps/**/package.json' | {
@@ -77,9 +98,9 @@ verify_packages() {
             directory=${ordered[$idx]}
             local log_file="$log_dir/check-$idx.log"
             if [[ -n "${is_warm[$directory]:-}" ]]; then
-                (cd -- "$directory" && bun run check && bun test) >"$log_file" 2>&1 &
+                (cd -- "$directory" && bun run check && run_tests) >"$log_file" 2>&1 &
             else
-                (cd -- "$directory" && bun install --frozen-lockfile --prefer-offline > /dev/null && bun run check && bun test) >"$log_file" 2>&1 &
+                (cd -- "$directory" && bun install --frozen-lockfile --prefer-offline > /dev/null && bun run check && run_tests) >"$log_file" 2>&1 &
             fi
             pids+=("$!")
             logs+=("$log_file")
@@ -343,7 +364,7 @@ verify_control_store() {
         CONTROL_STORE_REFERENCE_URL="http://${fresh_addr}" \
         CONTROL_STORE_UPGRADE_REFERENCE_URL="http://${upgrade_addr}" \
         CONTROL_STORE_EXPECTED_SQLITE_VERSION="${expected_sqlite_version}" \
-            bun test bunny.integration.test.ts
+            run_tests bunny.integration.test.ts
     )
 }
 
