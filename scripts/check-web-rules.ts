@@ -186,6 +186,49 @@ const CARD_SECTIONS: ReadonlySet<string> = new Set([
   "CardFooter",
 ]);
 
+/** Bare containers that become an ad-hoc card or panel when given a surface. */
+const SURFACE_CONTAINER_TAGS: ReadonlySet<string> = new Set([
+  "div",
+  "section",
+  "article",
+  "aside",
+]);
+
+/** Shared components that own their surface; pages pick a variant instead. */
+const SHARED_SURFACE_COMPONENTS: ReadonlySet<string> = new Set([
+  "Card",
+  "StatCard",
+  "Panel",
+  "Alert",
+  "AttentionList",
+  "Disclosure",
+  "TechnicalDetails",
+  "FormSection",
+  "TableRow",
+]);
+
+/** Elevation surfaces owned by `Card` (`--paper`) and `StatCard` / `Panel` (`--tile`). */
+const OWNED_SURFACE_TOKENS: ReadonlySet<string> = new Set(["paper", "tile"]);
+
+const OVERLAY_POSITION_CLASSES: ReadonlySet<string> = new Set([
+  "absolute",
+  "fixed",
+  "sticky",
+]);
+
+const PAGE_DISCLOSURE_PACKAGES: ReadonlySet<string> = new Set([
+  "@radix-ui/react-collapsible",
+  "@radix-ui/react-accordion",
+]);
+const PAGE_SWITCH_PACKAGE = "@radix-ui/react-switch";
+
+const SURFACE_BG_RE =
+  /^bg-(?:\[var\(--(page|paper|surface|tile)\)\]|\(--(page|paper|surface|tile)\))$/;
+const SOFT_BG_RE = /^bg-(?:\[var\(--[a-z]+-soft\)\]|\(--[a-z]+-soft\))$/;
+const FULL_BORDER_RE = /^border(?:-\d+)?$/;
+const PANEL_RADIUS_RE =
+  /^rounded(?:-(?:xs|sm|md|lg|xl|[234]xl|\[[^\]]+\]|\([^)]+\)))?$/;
+
 const EXACT_HEX_COLOR_RE =
   /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 const INLINE_HEX_COLOR_RE =
@@ -1134,6 +1177,87 @@ function staticStringsIn(
   return values;
 }
 
+/** `const name = "literal"` bindings, so `className={panel}` resolves to its classes. */
+function collectStringConstants(
+  tokens: readonly JsToken[],
+): Map<string, string> {
+  const constants = new Map<string, string>();
+  for (let i = 0; i + 3 < tokens.length; i += 1) {
+    const name = tokens[i + 1];
+    const value = tokens[i + 3];
+    if (
+      tokens[i]?.kind === "ident" &&
+      tokens[i]?.value === "const" &&
+      name?.kind === "ident" &&
+      tokens[i + 2]?.value === "=" &&
+      (value?.kind === "string" || value?.kind === "template_no_sub") &&
+      (tokens[i + 4] === undefined ||
+        tokens[i + 4]?.value === ";" ||
+        tokens[i + 4]?.value === ",")
+    ) {
+      constants.set(name.value, value.value);
+    }
+  }
+  return constants;
+}
+
+/**
+ * Utility classes from a `className` value that apply in the resting state:
+ * static strings and local string constants, without variant-prefixed classes
+ * such as `hover:bg-…` or `data-[active=true]:bg-…`.
+ */
+function restingClasses(
+  tokens: readonly JsToken[],
+  start: number,
+  end: number,
+  constants: ReadonlyMap<string, string>,
+): string[] {
+  const parts: string[] = [];
+  for (let i = start; i < end; i += 1) {
+    const tok = tokens[i];
+    if (!tok) continue;
+    if (tok.kind === "ident") {
+      const prev = tokens[i - 1];
+      const value = constants.get(tok.value);
+      if (value !== undefined && prev?.value !== "." && prev?.value !== "?.") {
+        parts.push(value);
+      }
+    } else if (tok.kind !== "number" && tok.kind !== "punct") {
+      parts.push(tok.value);
+    }
+  }
+  return parts
+    .join(" ")
+    .split(/\s+/)
+    .map((cls) => cls.replace(/^!/, ""))
+    .filter((cls) => {
+      if (!cls) return false;
+      let depth = 0;
+      for (const ch of cls) {
+        if (ch === "[" || ch === "(") depth += 1;
+        else if (ch === "]" || ch === ")") depth -= 1;
+        else if (ch === ":" && depth === 0) return false;
+      }
+      return true;
+    });
+}
+
+function isNeedsAttentionLabel(value: string): boolean {
+  return value.trim().toLowerCase() === "needs attention";
+}
+
+function surfaceTokenOf(classes: readonly string[]): {
+  cls: string;
+  token: string;
+} | null {
+  for (const cls of classes) {
+    const match = cls.match(SURFACE_BG_RE);
+    const token = match?.[1] ?? match?.[2];
+    if (token) return { cls, token };
+  }
+  return null;
+}
+
 interface SharedUiImports {
   headerLocalNames: Set<string>;
   emptyLocalNames: Set<string>;
@@ -1255,6 +1379,29 @@ function analyzeTsOrTsxFile(
     ? tsxTranspiler.transformSync(source)
     : tsTranspiler.transformSync(source);
   const tokens = tokenizeJs(transpiled);
+  const isPageTsx = isTsx && !isUiFile && !isIconsFile;
+  const isGlobalChrome = file === GLOBAL_CHROME_FILE;
+  const stringConstants = isPageTsx
+    ? collectStringConstants(tokens)
+    : new Map<string, string>();
+
+  if (isPageTsx) {
+    for (const { path } of tsxTranspiler.scanImports(source)) {
+      if (PAGE_DISCLOSURE_PACKAGES.has(path)) {
+        violations.push({
+          file,
+          rule: "raw-disclosure",
+          detail: `Page-local disclosure built on ${path}; use Disclosure or TechnicalDetails from apps/web/ui/`,
+        });
+      } else if (path === PAGE_SWITCH_PACKAGE) {
+        violations.push({
+          file,
+          rule: "page-switch",
+          detail: `Page-local switch built on ${path}; use Switch or LabeledSwitch from apps/web/ui/switch.tsx`,
+        });
+      }
+    }
+  }
 
   const handledColorTokens = new Set<number>();
   const handledFontSizeTokens = new Set<number>();
@@ -1328,12 +1475,15 @@ function analyzeTsOrTsxFile(
       });
     }
 
-    if (isTsx && !isUiFile && intrinsicTag === "details") {
+    if (
+      isTsx &&
+      !isUiFile &&
+      (intrinsicTag === "details" || intrinsicTag === "summary")
+    ) {
       violations.push({
         file,
         rule: "raw-disclosure",
-        detail:
-          "Raw <details> outside apps/web/ui/; use Disclosure, TechnicalDetails, DetailsSheet or DropdownMenu",
+        detail: `Raw <${intrinsicTag}> outside apps/web/ui/; use Disclosure, TechnicalDetails, DetailsSheet or DropdownMenu`,
       });
     }
 
@@ -1368,6 +1518,111 @@ function analyzeTsOrTsxFile(
         SHARED_EMPTY_COMPONENTS,
       );
     const tagLabel = intrinsicTag ?? componentTag ?? "Fragment";
+
+    if (isPageTsx) {
+      const propOf = (key: string) => props.find((prop) => prop.key === key);
+      const staticPropValue = (key: string): string | null => {
+        const prop = propOf(key);
+        return prop
+          ? (extractStaticString(tokens, prop.valStart, prop.valEnd)?.value ??
+              null)
+          : null;
+      };
+      const classNameProp = propOf("className");
+      const classes = classNameProp
+        ? restingClasses(
+            tokens,
+            classNameProp.valStart,
+            classNameProp.valEnd,
+            stringConstants,
+          )
+        : [];
+
+      if (intrinsicTag !== null) {
+        // Popovers, sticky bars and floating labels need an opaque fill, not an elevation.
+        const positioned = classes.some((cls) =>
+          OVERLAY_POSITION_CLASSES.has(cls),
+        );
+        const surface = positioned ? null : surfaceTokenOf(classes);
+        if (
+          surface &&
+          SURFACE_CONTAINER_TAGS.has(intrinsicTag) &&
+          classes.some((cls) => FULL_BORDER_RE.test(cls)) &&
+          classes.some((cls) => PANEL_RADIUS_RE.test(cls))
+        ) {
+          violations.push({
+            file,
+            rule: "ad-hoc-surface",
+            detail: `Ad-hoc <${intrinsicTag}> surface (border, radius and ${surface.cls}); use Card for a section, StatCard for a KPI or Panel for a nested panel from apps/web/ui/`,
+          });
+        } else if (
+          surface &&
+          !isGlobalChrome &&
+          OWNED_SURFACE_TOKENS.has(surface.token)
+        ) {
+          violations.push({
+            file,
+            rule: "surface-token",
+            detail: `${surface.cls} on a page <${intrinsicTag}>; the paper and tile surfaces belong to Card, StatCard and Panel in apps/web/ui/`,
+          });
+        }
+
+        const role = staticPropValue("role");
+        const usesNoticeClasses =
+          classNameProp !== undefined &&
+          tokens
+            .slice(classNameProp.valStart, classNameProp.valEnd)
+            .some((t) => t.kind === "ident" && t.value === "noticeClasses");
+        if (
+          !isGlobalChrome &&
+          (usesNoticeClasses ||
+            ((role === "alert" || role === "status") &&
+              classes.some((cls) => SOFT_BG_RE.test(cls))))
+        ) {
+          violations.push({
+            file,
+            rule: "page-notice",
+            detail: `Page-local notice markup on <${intrinsicTag}>; use Alert from apps/web/ui/alert.tsx`,
+          });
+        }
+
+        const children = propOf("children");
+        if (
+          isNeedsAttentionLabel(staticPropValue("aria-label") ?? "") ||
+          (/^h[1-6]$/.test(intrinsicTag) &&
+            children !== undefined &&
+            staticStringsIn(tokens, children.valStart, children.valEnd).some(
+              isNeedsAttentionLabel,
+            ))
+        ) {
+          violations.push({
+            file,
+            rule: "page-attention-list",
+            detail: `Page-local Needs attention markup on <${intrinsicTag}>; use AttentionList from apps/web/ui/attention-list.tsx`,
+          });
+        }
+
+        if (role === "switch" || propOf("aria-checked") !== undefined) {
+          violations.push({
+            file,
+            rule: "page-switch",
+            detail: `Page-local switch markup (role="switch" or aria-checked) on <${intrinsicTag}>; use Switch or LabeledSwitch from apps/web/ui/switch.tsx`,
+          });
+        }
+      } else if (
+        componentLeaf !== null &&
+        SHARED_SURFACE_COMPONENTS.has(componentLeaf)
+      ) {
+        const override = classes.find((cls) => cls.startsWith("bg-"));
+        if (override) {
+          violations.push({
+            file,
+            rule: "surface-override",
+            detail: `<${componentLeaf}> surface overridden with "${override}"; the shared component owns its background, so pick a variant (such as TableRow variant="group")`,
+          });
+        }
+      }
+    }
 
     if (
       isTsx &&

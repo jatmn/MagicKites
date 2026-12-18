@@ -789,12 +789,16 @@
   "web": {
     "violations": {
       "apps/web/analytics-chart.tsx": {
+        "ad-hoc-surface": 1,
         "hardcoded-color": 30,
         "hardcoded-font-size": 1,
         "raw-text-child": 3
       },
       "apps/web/api-usage.tsx": {
         "missing-page-header": 1
+      },
+      "apps/web/dashboard-pages.tsx": {
+        "surface-token": 2
       },
       "apps/web/fleet-capacity.tsx": {
         "raw-text-child": 2
@@ -803,6 +807,7 @@
         "bare-placeholder": 3
       },
       "apps/web/fleet-view.tsx": {
+        "page-notice": 1,
         "raw-paragraph": 2,
         "raw-text-child": 10
       },
@@ -810,34 +815,48 @@
         "missing-page-header": 1
       },
       "apps/web/history.tsx": {
+        "ad-hoc-surface": 1,
         "missing-page-header": 1,
-        "raw-text-child": 14
+        "page-attention-list": 2,
+        "raw-text-child": 14,
+        "surface-token": 2
       },
       "apps/web/limits.tsx": {
         "missing-page-header": 1
       },
       "apps/web/pool-configuration.tsx": {
+        "page-notice": 1,
         "raw-text-child": 1
       },
       "apps/web/pool-create.tsx": {
         "raw-text-child": 2
       },
       "apps/web/pool-layout-fields.tsx": {
+        "ad-hoc-surface": 1,
         "raw-text-child": 8
       },
       "apps/web/pool-overview.tsx": {
         "missing-page-header": 1
       },
       "apps/web/pool-settings.tsx": {
+        "page-notice": 1,
         "raw-text-child": 2
+      },
+      "apps/web/pool-token-warnings.tsx": {
+        "page-notice": 1
+      },
+      "apps/web/remote-builder-fields.tsx": {
+        "ad-hoc-surface": 1
       },
       "apps/web/runner-detail.tsx": {
         "raw-text-child": 3
       },
       "apps/web/runner-packing-preview.tsx": {
+        "ad-hoc-surface": 1,
         "raw-text-child": 25
       },
       "apps/web/runner-resource-fields.tsx": {
+        "ad-hoc-surface": 1,
         "raw-text-child": 13
       },
       "apps/web/styles.css": {
