@@ -8,7 +8,6 @@ import {
   activeRateCard,
   bunnyDefaultRateCardFallback,
   coveragePercent,
-  formatMicrodollars,
   parseDollars,
   type PoolJobInsightsView,
 } from "./usage-model.ts";
@@ -55,6 +54,12 @@ import {
   UnavailableState,
   type TechnicalDetailItem,
 } from "./ui/index.ts";
+import {
+  formatMicrodollars,
+  formatDollars,
+  formatMebibytesAsGb,
+  formatMillicores,
+} from "./format.ts";
 
 function useReport<T>(path: string, enabled = true) {
   return useQuery(
@@ -69,11 +74,7 @@ function useReport<T>(path: string, enabled = true) {
   );
 }
 
-const money = (usd: number) => formatMicrodollars(Math.round(usd * 1_000_000));
-const price = (n: number | null) => (n === null ? "—" : money(n));
-const formatCores = (mcpu: number) =>
-  `${Number((mcpu / 1000).toFixed(2))} ${mcpu === 1000 ? "core" : "cores"}`;
-const formatGb = (mib: number) => `${Number((mib / 1024).toFixed(2))} GB`;
+const price = (n: number | null) => (n === null ? "—" : formatDollars(n));
 const bytesPerMiB = 1024 * 1024;
 const alignedDay = () => Math.floor(Date.now() / 86_400_000) * 86_400_000;
 
@@ -197,7 +198,7 @@ function leaderboardColumns({
       cell: (r) =>
         r.idleWasteUsd === null
           ? "—"
-          : money((r.idleWasteUsd * fraction) / 100),
+          : formatDollars((r.idleWasteUsd * fraction) / 100),
     },
     {
       id: "details",
@@ -372,13 +373,13 @@ export default function Savings(props: SavingsProps) {
           <EmptyState message="No pools with usage access." />
         ) : (
           <Card>
+            <CardHeader>
+              <CardTitle>
+                Runner limits · 7 days{" "}
+                <InfoTip text="Suggestions add 25% above measured peaks and account for reported job pressure." />
+              </CardTitle>
+            </CardHeader>
             <CardContent>
-              <CardHeader>
-                <CardTitle>
-                  Runner limits · 7 days{" "}
-                  <InfoTip text="Suggestions add 25% above measured peaks and account for reported job pressure." />
-                </CardTitle>
-              </CardHeader>
               <Table aria-label="Runner sizing by pool">
                 <TableHeader>
                   <TableRow>
@@ -547,7 +548,7 @@ function SavingsReport({
       <StatCardGrid>
         <StatCard
           label="Savings so far"
-          value={saved === null ? "—" : money(saved)}
+          value={saved === null ? "—" : formatDollars(saved)}
           detail={
             saved === null
               ? "Needs two fully priced weeks"
@@ -559,7 +560,7 @@ function SavingsReport({
         />
         <StatCard
           label="Savings opportunity"
-          value={idle ? money((idle.amount * fraction) / 100) : "—"}
+          value={idle ? formatDollars((idle.amount * fraction) / 100) : "—"}
           detail={
             idle
               ? fraction + "% of observed idle cost"
@@ -569,7 +570,7 @@ function SavingsReport({
         />
         <StatCard
           label={savingsLabels.idleCost7d}
-          value={idle ? money(idle.amount) : "—"}
+          value={idle ? formatDollars(idle.amount) : "—"}
           detail={
             idle
               ? idle.buckets + " of " + idle.expected + " intervals priced"
@@ -579,7 +580,7 @@ function SavingsReport({
         />
         <StatCard
           label={savingsLabels.costPerSuccess7d}
-          value={unit ? money(unit.amount) : "—"}
+          value={unit ? formatDollars(unit.amount) : "—"}
           detail={
             unit
               ? unit.count + " matched successful jobs"
@@ -588,25 +589,25 @@ function SavingsReport({
         />
       </StatCardGrid>
       <Card>
+        <CardHeader>
+          <CardTitle>Savings by pool</CardTitle>
+          <FormField
+            htmlFor="idle-share"
+            label={"Idle reduction · " + fraction + "%"}
+            help="This estimates the past week’s cost reduction if the selected share of idle time were removed."
+          >
+            <Input
+              id="idle-share"
+              type="range"
+              min="0"
+              max="100"
+              step="5"
+              value={fraction}
+              onChange={(e) => setFraction(e.target.valueAsNumber)}
+            />
+          </FormField>
+        </CardHeader>
         <CardContent>
-          <CardHeader>
-            <CardTitle>Savings by pool</CardTitle>
-            <FormField
-              htmlFor="idle-share"
-              label={"Idle reduction · " + fraction + "%"}
-              help="This estimates the past week’s cost reduction if the selected share of idle time were removed."
-            >
-              <Input
-                id="idle-share"
-                type="range"
-                min="0"
-                max="100"
-                step="5"
-                value={fraction}
-                onChange={(e) => setFraction(e.target.valueAsNumber)}
-              />
-            </FormField>
-          </CardHeader>
           <PoolEfficiencyLeaderboard
             rows={leaderboardRows}
             pools={visible}
@@ -723,13 +724,13 @@ function SizingRow({
       <TableCell align="right">
         {resourceLimits?.cpuMillis == null
           ? "Bunny maximum"
-          : formatCores(resourceLimits.cpuMillis)}
+          : formatMillicores(resourceLimits.cpuMillis)}
       </TableCell>
       <TableCell align="right">{cpu ?? "—"}</TableCell>
       <TableCell align="right">
         {resourceLimits?.memoryMiB == null
           ? "Bunny maximum"
-          : formatGb(resourceLimits.memoryMiB)}
+          : formatMebibytesAsGb(resourceLimits.memoryMiB)}
       </TableCell>
       <TableCell align="right">{ram ?? "—"}</TableCell>
       <TableCell>
@@ -813,7 +814,7 @@ export function sizingEvidence(
       ? [
           {
             label: "CPU peak",
-            value: formatCores(Math.ceil(cpu.peak)),
+            value: formatMillicores(Math.ceil(cpu.peak)),
           },
           { label: "CPU evidence", value: stats(advice.cpu) },
         ]
@@ -822,7 +823,7 @@ export function sizingEvidence(
       ? [
           {
             label: "Memory peak",
-            value: formatGb(Math.ceil(ram.peak)),
+            value: formatMebibytesAsGb(Math.ceil(ram.peak)),
           },
           { label: "Memory evidence", value: stats(advice.ram) },
         ]
@@ -941,12 +942,12 @@ function ObservedSizing(
       cpu={
         incomplete || advice.cpu.recommendedMillis === null
           ? null
-          : formatCores(advice.cpu.recommendedMillis)
+          : formatMillicores(advice.cpu.recommendedMillis)
       }
       ram={
         incomplete || advice.ram.recommendedMiB === null
           ? null
-          : formatGb(advice.ram.recommendedMiB)
+          : formatMebibytesAsGb(advice.ram.recommendedMiB)
       }
     >
       {resources.isError && (

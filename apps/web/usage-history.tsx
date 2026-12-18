@@ -22,7 +22,13 @@ import {
   TableRow,
   DetailsSheet,
 } from "./ui/index.ts";
-import { csvCell, formatMicrodollars } from "./usage-model.ts";
+import { csvCell } from "./usage-model.ts";
+import {
+  formatMicrodollars,
+  csvDollars,
+  csvQuantity,
+  threeDecimals,
+} from "./format.ts";
 
 export type HistoryReport = UsageHistory & {
   source: "validated-estimate" | "unverified";
@@ -35,7 +41,6 @@ type HistoryRow = UsageHistoryTotals & {
 const day = 86_400_000;
 const utc = (at: number) =>
   new Date(at).toISOString().slice(0, 16).replace("T", " ");
-const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 });
 const money = (value: number | null) =>
   value === null ? "—" : formatMicrodollars(value);
 
@@ -82,22 +87,20 @@ const headings = [
 
 export function buildUsageHistoryCsv(report: HistoryReport) {
   const lines = [["Month (UTC)", "Pool", ...headings].join(",")];
-  const usd = (amount: number | null) =>
-    amount === null ? null : (amount / 1_000_000).toFixed(6);
   function add(row: HistoryRow) {
     lines.push(
       [
         row.month,
         row.poolId ?? "",
-        row.runnerHours?.toFixed(4),
+        row.runnerHours === null ? null : csvQuantity(row.runnerHours),
         row.jobs,
-        row.jobMinutes.toFixed(4),
+        csvQuantity(row.jobMinutes),
         row.peak,
         row.peakAt === null ? null : utc(row.peakAt),
-        usd(row.cost),
-        usd(row.change),
-        usd(row.idleCost),
-        usd(row.busyCost),
+        csvDollars(row.cost),
+        csvDollars(row.change),
+        csvDollars(row.idleCost),
+        csvDollars(row.busyCost),
         row.partial ? "Partial" : "Complete",
       ]
         .map(csvCell)
@@ -149,65 +152,73 @@ function Concurrency({ data }: { data: HistoryReport }) {
           </NativeSelect>
         </FormField>
       </CardHeader>
-      {peak ? (
-        <>
-          <StatusBadge tone="active">
-            Peak {peak.count} · {utc(peak.at)} UTC
-          </StatusBadge>
-          <svg
-            viewBox="0 0 720 148"
-            role="img"
-            className="block h-36 w-full"
-            aria-label={`Daily concurrent runners, peak ${peak.count} at ${utc(peak.at)} UTC`}
-          >
-            <line x1="0" x2={width} y1="124" y2="124" stroke="var(--border)" />
-            {points.map((point) => {
-              const h = Math.max(
-                1,
-                (point.count / Math.max(1, peak.count)) * 110,
-              );
-              return (
-                <rect
-                  key={point.at}
-                  x={x(point.at) - bar / 2}
-                  y={124 - h}
-                  height={h}
-                  width={bar}
-                  fill="var(--accent)"
-                >
-                  <title>{`${utc(point.at)} UTC · ${point.count} running`}</title>
-                </rect>
-              );
-            })}
-            <circle
-              cx={x(peak.at)}
-              cy="14"
-              r="5"
-              fill="var(--ink)"
-              stroke="var(--surface)"
-            />
-            <text
-              x="0"
-              y="144"
-              className="text-[length:var(--text-xs)]"
-              fill="var(--muted)"
+      <CardContent>
+        {peak ? (
+          <>
+            <StatusBadge tone="active">
+              Peak {peak.count} · {utc(peak.at)} UTC
+            </StatusBadge>
+            <svg
+              viewBox="0 0 720 148"
+              role="img"
+              className="block h-36 w-full"
+              aria-label={`Daily concurrent runners, peak ${peak.count} at ${utc(peak.at)} UTC`}
             >
-              {utc(start).slice(0, 10)}
-            </text>
-            <text
-              x={width}
-              y="144"
-              textAnchor="end"
-              className="text-[length:var(--text-xs)]"
-              fill="var(--muted)"
-            >
-              {utc(end.getTime() - day).slice(0, 10)}
-            </text>
-          </svg>
-        </>
-      ) : (
-        <EmptyState message="No observed pod lifetimes in this range." />
-      )}
+              <line
+                x1="0"
+                x2={width}
+                y1="124"
+                y2="124"
+                stroke="var(--border)"
+              />
+              {points.map((point) => {
+                const h = Math.max(
+                  1,
+                  (point.count / Math.max(1, peak.count)) * 110,
+                );
+                return (
+                  <rect
+                    key={point.at}
+                    x={x(point.at) - bar / 2}
+                    y={124 - h}
+                    height={h}
+                    width={bar}
+                    fill="var(--accent)"
+                  >
+                    <title>{`${utc(point.at)} UTC · ${point.count} running`}</title>
+                  </rect>
+                );
+              })}
+              <circle
+                cx={x(peak.at)}
+                cy="14"
+                r="5"
+                fill="var(--ink)"
+                stroke="var(--surface)"
+              />
+              <text
+                x="0"
+                y="144"
+                className="text-[length:var(--text-xs)]"
+                fill="var(--muted)"
+              >
+                {utc(start).slice(0, 10)}
+              </text>
+              <text
+                x={width}
+                y="144"
+                textAnchor="end"
+                className="text-[length:var(--text-xs)]"
+                fill="var(--muted)"
+              >
+                {utc(end.getTime() - day).slice(0, 10)}
+              </text>
+            </svg>
+          </>
+        ) : (
+          <EmptyState message="No observed pod lifetimes in this range." />
+        )}
+      </CardContent>
     </Card>
   );
 }
@@ -246,7 +257,9 @@ export function UsageHistoryPanel({
           </StatusBadge>
         </TableCell>
         <TableCell align="right">
-          {row.runnerHours === null ? "—" : number.format(row.runnerHours)}
+          {row.runnerHours === null
+            ? "—"
+            : threeDecimals.format(row.runnerHours)}
         </TableCell>
         <TableCell align="right">{money(row.cost)}</TableCell>
         <TableCell align="right">
@@ -261,8 +274,11 @@ export function UsageHistoryPanel({
               "Usage · " + (row.poolId ? row.poolId + " · " : "") + row.month
             }
             items={[
-              { label: "Jobs", value: number.format(row.jobs) },
-              { label: "Job minutes", value: number.format(row.jobMinutes) },
+              { label: "Jobs", value: threeDecimals.format(row.jobs) },
+              {
+                label: "Job minutes",
+                value: threeDecimals.format(row.jobMinutes),
+              },
               { label: "Peak runners", value: row.peak ?? "—" },
               {
                 label: "First peak (UTC)",

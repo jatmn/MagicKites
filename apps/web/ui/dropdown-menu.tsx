@@ -1,5 +1,6 @@
 import * as DropdownMenuPrimitive from "@radix-ui/react-dropdown-menu";
 import type { ComponentProps } from "react";
+import { Icon } from "../icons.tsx";
 import { cn } from "./cn.ts";
 
 // Adapted from shadcn/ui dropdown-menu (MIT).
@@ -69,6 +70,30 @@ export function DropdownMenuItem({
       )}
       {...props}
     />
+  );
+}
+
+export function DropdownMenuCheckboxItem({
+  className,
+  children,
+  ...props
+}: ComponentProps<typeof DropdownMenuPrimitive.CheckboxItem>) {
+  return (
+    <DropdownMenuPrimitive.CheckboxItem
+      data-slot="dropdown-menu-checkbox-item"
+      className={cn(
+        "relative flex cursor-pointer items-center gap-2 rounded-md py-1.5 ps-8 pe-2.5 text-[length:var(--text-sm)] font-medium text-[var(--ink)] select-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--focus)] data-[disabled]:pointer-events-none data-[disabled]:opacity-50 data-[highlighted]:bg-[var(--surface)]",
+        className,
+      )}
+      {...props}
+    >
+      <span className="pointer-events-none absolute start-2.5 inline-flex size-4 items-center justify-center text-[var(--accent)]">
+        <DropdownMenuPrimitive.ItemIndicator>
+          <Icon name="check" size={14} />
+        </DropdownMenuPrimitive.ItemIndicator>
+      </span>
+      {children}
+    </DropdownMenuPrimitive.CheckboxItem>
   );
 }
 

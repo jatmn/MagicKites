@@ -1,8 +1,6 @@
 import {
   bytesPerMiB,
   ephemeralStorageLimitGiB,
-  formatCores,
-  formatMemoryMiB,
   RUNNER_SIZE_PRESETS,
   type PodResourceCeiling,
   type PoolExtraContainer,
@@ -11,10 +9,9 @@ import {
   type RunnerPresetId,
   type RunnerResourceLimits,
 } from "../../packages/control/store/runner-resources.ts";
+import { formatCores, formatMemoryMiB } from "./format.ts";
 
 export {
-  formatCores,
-  formatMemoryMiB,
   RUNNER_SIZE_PRESETS,
   type RunnerPresetDefinition,
   type RunnerPresetId,

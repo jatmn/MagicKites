@@ -6,7 +6,7 @@ import type {
   JobHistoryPage,
 } from "../../packages/control/store/job-history.ts";
 import { buildHref, dashboardHref } from "./dashboard-navigation.ts";
-import { csvCell, downloadTextFile, formatDuration } from "./fleet-model.ts";
+import { csvCell, downloadTextFile } from "./fleet-model.ts";
 import { LocalTime } from "./fleet-view.tsx";
 import {
   githubJobLink,
@@ -26,6 +26,7 @@ import {
   StatusBadge,
   DetailsSheet,
 } from "./ui/index.ts";
+import { formatDuration } from "./format.ts";
 
 type Access = JobsResponse["access"];
 type HistoryResponse = JobHistoryPage & { access: Access };

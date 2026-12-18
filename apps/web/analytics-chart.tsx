@@ -41,14 +41,21 @@ import {
 } from "./activity-model.ts";
 import { analyticsMetaLabels, displayUnit } from "./analytics-labels.ts";
 import { analyticsEventHref } from "./dashboard-navigation.ts";
-import {
-  analyticsDate,
-  analyticsNumber,
-  hasMeasurements,
-} from "./analytics-model.ts";
+import { hasMeasurements } from "./analytics-model.ts";
 import { IconButton } from "./ui/icon-button.tsx";
+import {
+  dateTime,
+  sixDecimals,
+  chartDayTick,
+  chartDayTimeTick,
+  chartTimeTick,
+  preciseDateTime,
+  twoDecimals,
+  usdCents,
+  usdUpToThreeDecimals,
+} from "./format.ts";
 
-export { analyticsDate, analyticsNumber };
+export { dateTime, sixDecimals };
 
 use([
   BarChart,
@@ -73,39 +80,6 @@ type Options = ComposeOption<
   | TooltipComponentOption
 >;
 type DonutOptions = ComposeOption<PieSeriesOption | TooltipComponentOption>;
-
-const preciseDate = new Intl.DateTimeFormat(undefined, {
-  dateStyle: "medium",
-  timeStyle: "medium",
-});
-const timeOnlyTick = new Intl.DateTimeFormat(undefined, {
-  hour: "2-digit",
-  minute: "2-digit",
-});
-const dayTimeTick = new Intl.DateTimeFormat(undefined, {
-  month: "short",
-  day: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-});
-const dateOnlyTick = new Intl.DateTimeFormat(undefined, {
-  month: "short",
-  day: "numeric",
-});
-const compactAxisNum = new Intl.NumberFormat(undefined, {
-  maximumFractionDigits: 2,
-});
-const dollarCompact = new Intl.NumberFormat(undefined, {
-  style: "currency",
-  currency: "USD",
-  maximumFractionDigits: 2,
-});
-const dollarFine = new Intl.NumberFormat(undefined, {
-  style: "currency",
-  currency: "USD",
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 3,
-});
 
 const lightSeriesFallback = [
   "#0a6e4c",
@@ -301,27 +275,27 @@ export function formatAdaptiveYAxisTick(
   const shown = displayUnit(unit);
   if (shown === "USD") {
     return maxValue < 1 && maxValue > 0
-      ? dollarFine.format(value)
-      : dollarCompact.format(value);
+      ? usdUpToThreeDecimals.format(value)
+      : usdCents.format(value);
   }
-  if (shown === "%") return `${compactAxisNum.format(value)}%`;
+  if (shown === "%") return `${twoDecimals.format(value)}%`;
   if (shown === "s") {
-    if (maxValue >= 3600) return `${compactAxisNum.format(value / 3600)} h`;
-    if (maxValue >= 120) return `${compactAxisNum.format(value / 60)} min`;
-    return `${compactAxisNum.format(value)} s`;
+    if (maxValue >= 3600) return `${twoDecimals.format(value / 3600)} h`;
+    if (maxValue >= 120) return `${twoDecimals.format(value / 60)} min`;
+    return `${twoDecimals.format(value)} s`;
   }
   if (shown === "GB") {
     if (maxValue > 0 && maxValue < 1)
-      return `${compactAxisNum.format(value * 1000)} MB`;
-    return `${compactAxisNum.format(value)} GB`;
+      return `${twoDecimals.format(value * 1000)} MB`;
+    return `${twoDecimals.format(value)} GB`;
   }
-  return compactAxisNum.format(value);
+  return twoDecimals.format(value);
 }
 
 function formatLocaleXAxisTick(value: number, spanMs: number): string {
-  if (spanMs <= 12 * 3_600_000) return timeOnlyTick.format(value);
-  if (spanMs <= 3 * 86_400_000) return dayTimeTick.format(value);
-  return dateOnlyTick.format(value);
+  if (spanMs <= 12 * 3_600_000) return chartTimeTick.format(value);
+  if (spanMs <= 3 * 86_400_000) return chartDayTimeTick.format(value);
+  return chartDayTick.format(value);
 }
 
 function yAxisEmbeddedUnit(unit: string): boolean {
@@ -351,7 +325,7 @@ export function buildAnalyticsChartOptions({
   const isSpark = variant === "spark";
   const textColor = palette.text;
   const shownUnit = displayUnit(unit);
-  const clock = data.width < 60_000 ? preciseDate : analyticsDate;
+  const clock = data.width < 60_000 ? preciseDateTime : dateTime;
   const hasData = hasMeasurements(data);
   const hasEvents = !isSpark && data.events.length > 0;
   const interactive = !isSpark && (hasData || hasEvents);
@@ -494,7 +468,7 @@ export function buildAnalyticsChartOptions({
         trigger: "item",
         formatter: (item) => {
           const { event } = item.data as unknown as { event: AnalyticsEvent };
-          return `${analyticsDate.format(event.at)} · ${describeEventKind(event.kind)}\n${describeOperationAction(event.action)} · ${event.poolId}`.replace(
+          return `${dateTime.format(event.at)} · ${describeEventKind(event.kind)}\n${describeOperationAction(event.action)} · ${event.poolId}`.replace(
             /[{}]/g,
             "",
           );
@@ -583,7 +557,7 @@ export function buildAnalyticsChartOptions({
                   unit,
                   Math.max(maxValue, Math.abs(metric)),
                 )
-              : `${analyticsNumber.format(metric)} ${shownUnit}`;
+              : `${sixDecimals.format(metric)} ${shownUnit}`;
             return `${seriesName} · ${clock.format(at)} to ${clock.format(to)} · ${formatted}${bounds}`.replace(
               /[{}]/g,
               "",

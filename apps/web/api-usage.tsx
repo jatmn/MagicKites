@@ -14,6 +14,12 @@ import {
   TechnicalDetails,
   UnavailableState,
 } from "./ui/index.ts";
+import {
+  hourMinute,
+  percentOneDecimal,
+  shortDateTime,
+  threeDecimals,
+} from "./format.ts";
 
 type Bucket = ApiUsageReport["buckets"][number];
 const purposes = {
@@ -25,20 +31,6 @@ const purposes = {
   releases: "Releases",
   setup: "Setup",
 };
-const number = new Intl.NumberFormat();
-const date = new Intl.DateTimeFormat(undefined, {
-  dateStyle: "short",
-  timeStyle: "medium",
-});
-const percentage = new Intl.NumberFormat(undefined, {
-  style: "percent",
-  maximumFractionDigits: 1,
-});
-
-const resetTime = new Intl.DateTimeFormat(undefined, {
-  hour: "numeric",
-  minute: "2-digit",
-});
 function Quotas({ data }: { data: ApiUsageReport }) {
   return (
     <StatCardGrid>
@@ -68,10 +60,10 @@ function Quotas({ data }: { data: ApiUsageReport }) {
                 ? limit === null
                   ? "No remaining count"
                   : "Maximum " +
-                    number.format(limit) +
+                    threeDecimals.format(limit) +
                     ", remaining count not reported"
-                : number.format(remaining) +
-                  (limit === null ? "" : " of " + number.format(limit)) +
+                : threeDecimals.format(remaining) +
+                  (limit === null ? "" : " of " + threeDecimals.format(limit)) +
                   " remaining";
             return (
               <StatCard
@@ -81,10 +73,12 @@ function Quotas({ data }: { data: ApiUsageReport }) {
                   share === null
                     ? remaining === null
                       ? "—"
-                      : number.format(remaining)
-                    : percentage.format(share)
+                      : threeDecimals.format(remaining)
+                    : percentOneDecimal.format(share)
                 }
-                help={amount + " observed " + date.format(observedAt) + "."}
+                help={
+                  amount + " observed " + shortDateTime.format(observedAt) + "."
+                }
                 tone={
                   stale
                     ? "default"
@@ -100,7 +94,7 @@ function Quotas({ data }: { data: ApiUsageReport }) {
                       ? "Reading expired"
                       : "No reset time reported"
                     : (stale ? "Reset at " : "Resets at ") +
-                      resetTime.format(resetAt)
+                      hourMinute.format(resetAt)
                 }
                 sparkline={
                   share !== null && (
@@ -112,7 +106,10 @@ function Quotas({ data }: { data: ApiUsageReport }) {
                       optimum={0}
                       value={1 - share}
                       aria-label={
-                        label + " " + percentage.format(1 - share) + " used"
+                        label +
+                        " " +
+                        percentOneDecimal.format(1 - share) +
+                        " used"
                       }
                     />
                   )
@@ -129,8 +126,10 @@ function Quotas({ data }: { data: ApiUsageReport }) {
             <StatCard
               key={row.provider + row.api}
               label={row.provider + " GraphQL complexity"}
-              value={number.format(row.complexity) + " points"}
-              help={"Last observed " + date.format(row.observedAt) + "."}
+              value={threeDecimals.format(row.complexity) + " points"}
+              help={
+                "Last observed " + shortDateTime.format(row.observedAt) + "."
+              }
             />
           ),
       )}
@@ -157,7 +156,7 @@ function trend(rows: Bucket[], data: ApiUsageReport) {
           key={at}
           transform={`translate(${((at - data.from) / data.width) * step} 0)`}
         >
-          <title>{`${date.format(at)} · ${requests} requests · ${limited} rate-limited · ${errors} errors`}</title>
+          <title>{`${shortDateTime.format(at)} · ${requests} requests · ${limited} rate-limited · ${errors} errors`}</title>
           <rect
             y={44 - requests * scale}
             width={step - 1}
@@ -253,7 +252,7 @@ export function ApiReport({ data }: { data: ApiUsageReport }) {
     <>
       <Quotas data={data} />
       <FormSection
-        title={number.format(total) + " requests"}
+        title={threeDecimals.format(total) + " requests"}
         help="Counts include retries, with rate limits marked by circles and errors by squares."
         headerAction={
           <Label>
@@ -292,25 +291,25 @@ export function ApiReport({ data }: { data: ApiUsageReport }) {
               id: "requests",
               header: "Requests",
               align: "right",
-              cell: (r) => number.format(r.requests),
+              cell: (r) => threeDecimals.format(r.requests),
             },
             {
               id: "share",
               header: "Share",
               align: "right",
-              cell: (r) => percentage.format(r.requests / total),
+              cell: (r) => percentOneDecimal.format(r.requests / total),
             },
             {
               id: "limited",
               header: "Rate-limited",
               align: "right",
-              cell: (r) => number.format(r.limited),
+              cell: (r) => threeDecimals.format(r.limited),
             },
             {
               id: "errors",
               header: "Errors",
               align: "right",
-              cell: (r) => number.format(r.errors),
+              cell: (r) => threeDecimals.format(r.errors),
             },
             {
               id: "status",
@@ -322,8 +321,8 @@ export function ApiReport({ data }: { data: ApiUsageReport }) {
         <TechnicalDetails
           label="Reporting period"
           items={[
-            { label: "From", value: date.format(data.from) },
-            { label: "To", value: date.format(data.to) },
+            { label: "From", value: shortDateTime.format(data.from) },
+            { label: "To", value: shortDateTime.format(data.to) },
           ]}
         />
       </FormSection>

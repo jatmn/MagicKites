@@ -36,16 +36,10 @@ import {
   metricDisplay,
   metricGroupLabels,
 } from "./analytics-labels.ts";
-import { formatDisplaySizeLabel } from "./dashboard-labels.ts";
 import {
   analyticsCsv,
-  analyticsDate,
   analyticsJsonReport,
-  analyticsNumber,
   computeTrendDelta,
-  formatDurationPair,
-  formatDurationSeconds,
-  formatPercent,
   formatTrendDelta,
   hasMeasurements,
   mergeChartReports,
@@ -66,11 +60,10 @@ import {
 } from "./dashboard-pages.tsx";
 import type { FleetResponse } from "./fleet-model.ts";
 import { Badge } from "./fleet-view.tsx";
-import { formatBucket } from "./history-model.ts";
 import { Icon } from "./icons.tsx";
-import { formatWaitSeconds, type PoolQueueSummaryView } from "./jobs-model.ts";
+import { type PoolQueueSummaryView } from "./jobs-model.ts";
 import { queries } from "./queries.ts";
-import { Button, buttonClasses } from "./ui/button.tsx";
+import { Button } from "./ui/button.tsx";
 import {
   StatCard as SharedStatCard,
   StatCardGrid,
@@ -88,10 +81,26 @@ import {
   TableRow,
   TableCell,
   Checkbox,
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
 } from "./ui/index.ts";
 import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 import { TabBar } from "./ui/tabs.tsx";
-import { formatMicrodollars } from "./usage-model.ts";
+import {
+  formatDisplaySizeLabel,
+  dateTime,
+  sixDecimals,
+  formatDurationPair,
+  formatDurationSeconds,
+  formatPercent,
+  formatBucket,
+  formatWaitSeconds,
+  formatMicrodollars,
+} from "./format.ts";
 
 const AnalyticsChart = lazy(() =>
   import("./analytics-chart.tsx")
@@ -393,7 +402,7 @@ export function overviewSparkSpecs(
         const val = latestPointValue(r.cpuCores);
         return val === null
           ? "—"
-          : `${analyticsNumber.format(Math.round(val * 100) / 100)} cores`;
+          : `${sixDecimals.format(Math.round(val * 100) / 100)} cores`;
       },
     },
     {
@@ -406,7 +415,7 @@ export function overviewSparkSpecs(
         const val = latestPointValue(r.ramBytes);
         return val === null
           ? "—"
-          : `${analyticsNumber.format(Math.round(val * 100) / 100)} GB`;
+          : `${sixDecimals.format(Math.round(val * 100) / 100)} GB`;
       },
     },
     {
@@ -416,7 +425,7 @@ export function overviewSparkSpecs(
       metrics: ["running", "starting", "draining"],
       unit: "runners",
       summaryText: (_r, s) =>
-        s ? `${analyticsNumber.format(s.containers ?? 0)} active` : "—",
+        s ? `${sixDecimals.format(s.containers ?? 0)} active` : "—",
     },
     {
       id: "jobs",
@@ -425,7 +434,7 @@ export function overviewSparkSpecs(
       metrics: ["passed", "failed"],
       unit: "jobs",
       summaryText: (_r, s) =>
-        s ? `${analyticsNumber.format(s.totalJobs ?? 0)} jobs` : "—",
+        s ? `${sixDecimals.format(s.totalJobs ?? 0)} jobs` : "—",
     },
     {
       id: "queueWait",
@@ -591,7 +600,7 @@ function EventLinks({
         {events.map((event) => (
           <li key={event.id}>
             <a href={analyticsEventHref(event)}>
-              {analyticsDate.format(event.at)} · {event.poolId} ·{" "}
+              {dateTime.format(event.at)} · {event.poolId} ·{" "}
               {describeEventKind(event.kind)}
             </a>{" "}
             · {describeOperationAction(event.action)}
@@ -664,12 +673,12 @@ function RecentMeasurements({ data }: { data: AnalyticsResponse }) {
               {rows.map(({ key, label, time, period, value }) => (
                 <TableRow key={key}>
                   <TableCell className="whitespace-nowrap">
-                    {analyticsDate.format(time)}
+                    {dateTime.format(time)}
                   </TableCell>
                   <TableCell>{label}</TableCell>
                   <TableCell>{period}</TableCell>
                   <TableCell align="right">
-                    {analyticsNumber.format(value!)}
+                    {sixDecimals.format(value!)}
                   </TableCell>
                 </TableRow>
               ))}
@@ -1051,7 +1060,7 @@ export function OverviewStatusHeader({
       />
       <StatCard
         label={analyticsKpiLabels.runners.label}
-        value={runnerCount !== null ? analyticsNumber.format(runnerCount) : "—"}
+        value={runnerCount !== null ? sixDecimals.format(runnerCount) : "—"}
         empty={runnerCount === null}
         valueTitle={
           runnerCount === null ? "Waiting for runner counts." : undefined
@@ -1080,7 +1089,7 @@ export function OverviewStatusHeader({
       />
       <StatCard
         label={analyticsKpiLabels.jobsRun.label}
-        value={summary ? analyticsNumber.format(totalJobs) : "—"}
+        value={summary ? sixDecimals.format(totalJobs) : "—"}
         empty={!summary}
         valueTitle={!summary ? "Loading job totals." : undefined}
         help={analyticsKpiLabels.jobsRun.tooltip}
@@ -1155,7 +1164,7 @@ function formatRunnersBySizeSummary(report?: AnalyticsResponse): {
       value: chosen
         .map(
           ({ label, count }) =>
-            `${analyticsNumber.format(count)} × ${formatDisplaySizeLabel(label.split(" · ")[0])}`,
+            `${sixDecimals.format(count)} × ${formatDisplaySizeLabel(label.split(" · ")[0])}`,
         )
         .join(", "),
       detail: `${chosen.length} ${chosen.length === 1 ? "size" : "sizes"} ${latest.length > 0 ? "in range" : "peak in range"}`,
@@ -1207,7 +1216,7 @@ export function DrilldownKpis({
       <StatCardGrid columns="metrics">
         <StatCard
           label={analyticsKpiLabels.jobs.label}
-          value={analyticsNumber.format(totalJobs)}
+          value={sixDecimals.format(totalJobs)}
           help={analyticsKpiLabels.jobs.tooltip}
           detail={jobBreakdown}
           badges={
@@ -1273,8 +1282,8 @@ export function DrilldownKpis({
           detail={
             liveQueue
               ? oldestWait !== null
-                ? `${analyticsNumber.format(liveQueue.queueDepth)} ${liveQueue.queueDepth === 1 ? "job" : "jobs"} · max ${oldestWait}`
-                : `${analyticsNumber.format(liveQueue.queueDepth)} waiting now`
+                ? `${sixDecimals.format(liveQueue.queueDepth)} ${liveQueue.queueDepth === 1 ? "job" : "jobs"} · max ${oldestWait}`
+                : `${sixDecimals.format(liveQueue.queueDepth)} waiting now`
               : undefined
           }
           badges={
@@ -1298,7 +1307,7 @@ export function DrilldownKpis({
     const cpuLatest = latestPointValue(reports.cpuCores);
     const ramLatest = latestPointValue(reports.ramBytes);
     const diskLatest = latestPointValue(reports.ephemeralStorageBytes);
-    const limitHitsText = `${analyticsNumber.format(summary?.oomKills ?? 0)} memory · ${formatDurationSeconds(summary?.throttledSeconds ?? 0)} CPU`;
+    const limitHitsText = `${sixDecimals.format(summary?.oomKills ?? 0)} memory · ${formatDurationSeconds(summary?.throttledSeconds ?? 0)} CPU`;
     return (
       <StatCardGrid columns="metrics">
         <StatCard
@@ -1306,7 +1315,7 @@ export function DrilldownKpis({
           value={
             cpuLatest === null
               ? "—"
-              : `${analyticsNumber.format(Math.round(cpuLatest * 100) / 100)} cores`
+              : `${sixDecimals.format(Math.round(cpuLatest * 100) / 100)} cores`
           }
           empty={cpuLatest === null}
           valueTitle={
@@ -1321,7 +1330,7 @@ export function DrilldownKpis({
           value={
             ramLatest === null
               ? "—"
-              : `${analyticsNumber.format(Math.round(ramLatest * 100) / 100)} GB`
+              : `${sixDecimals.format(Math.round(ramLatest * 100) / 100)} GB`
           }
           empty={ramLatest === null}
           valueTitle={
@@ -1336,7 +1345,7 @@ export function DrilldownKpis({
           value={
             diskLatest === null
               ? "—"
-              : `${analyticsNumber.format(Math.round(diskLatest * 100) / 100)} GB`
+              : `${sixDecimals.format(Math.round(diskLatest * 100) / 100)} GB`
           }
           empty={diskLatest === null}
           valueTitle={
@@ -1374,7 +1383,7 @@ export function DrilldownKpis({
       <StatCardGrid columns="metrics">
         <StatCard
           label={analyticsKpiLabels.runningContainers.label}
-          value={analyticsNumber.format(summary?.containers ?? 0)}
+          value={sixDecimals.format(summary?.containers ?? 0)}
           help={analyticsKpiLabels.runningContainers.tooltip}
         />
         <StatCard
@@ -1386,7 +1395,7 @@ export function DrilldownKpis({
         />
         <StatCard
           label={analyticsKpiLabels.jobsRun.label}
-          value={analyticsNumber.format(totalJobs)}
+          value={sixDecimals.format(totalJobs)}
           detail={jobsDetail}
           help={analyticsKpiLabels.jobsRun.tooltip}
           badges={
@@ -1437,9 +1446,7 @@ export function DrilldownKpis({
         <StatCard
           label={analyticsKpiLabels.runnerHours.label}
           value={
-            runnerHours === null
-              ? "—"
-              : `${analyticsNumber.format(runnerHours)} h`
+            runnerHours === null ? "—" : `${sixDecimals.format(runnerHours)} h`
           }
           empty={runnerHours === null}
           valueTitle={
@@ -1489,7 +1496,7 @@ export function DrilldownKpis({
         />
         <StatCard
           label={analyticsKpiLabels.jobs.label}
-          value={analyticsNumber.format(summary?.totalJobs ?? 0)}
+          value={sixDecimals.format(summary?.totalJobs ?? 0)}
           help={analyticsKpiLabels.jobs.tooltip}
         />
       </StatCardGrid>
@@ -1505,12 +1512,12 @@ export function DrilldownKpis({
       <StatCardGrid columns="metrics">
         <StatCard
           label={analyticsKpiLabels.activeRegions.label}
-          value={analyticsNumber.format(activeRegions)}
+          value={sixDecimals.format(activeRegions)}
           help={analyticsKpiLabels.activeRegions.tooltip}
         />
         <StatCard
           label={analyticsKpiLabels.runningContainers.label}
-          value={analyticsNumber.format(summary?.containers ?? 0)}
+          value={sixDecimals.format(summary?.containers ?? 0)}
           help={analyticsKpiLabels.runningContainers.tooltip}
         />
         <StatCard
@@ -1518,7 +1525,7 @@ export function DrilldownKpis({
           value={
             dataSent === null
               ? "0 GB"
-              : `${analyticsNumber.format(Math.round(dataSent * 100) / 100)} GB`
+              : `${sixDecimals.format(Math.round(dataSent * 100) / 100)} GB`
           }
           help={analyticsKpiLabels.dataSentOut.tooltip}
         />
@@ -1546,22 +1553,22 @@ export function DrilldownKpis({
     <StatCardGrid columns="metrics">
       <StatCard
         label={analyticsKpiLabels.scalingChanges.label}
-        value={analyticsNumber.format(scaled)}
+        value={sixDecimals.format(scaled)}
         help={analyticsKpiLabels.scalingChanges.tooltip}
       />
       <StatCard
         label={analyticsKpiLabels.completedActions.label}
-        value={analyticsNumber.format(succeeded)}
+        value={sixDecimals.format(succeeded)}
         help={analyticsKpiLabels.completedActions.tooltip}
       />
       <StatCard
         label={analyticsKpiLabels.delayedActions.label}
-        value={analyticsNumber.format(deferred)}
+        value={sixDecimals.format(deferred)}
         help={analyticsKpiLabels.delayedActions.tooltip}
       />
       <StatCard
         label={analyticsKpiLabels.failedActions.label}
-        value={analyticsNumber.format(failedAndTimedOut)}
+        value={sixDecimals.format(failedAndTimedOut)}
         tone={failedAndTimedOut > 0 ? "attention" : undefined}
         help={analyticsKpiLabels.failedActions.tooltip}
       />
@@ -1581,7 +1588,7 @@ export function ContainerTimes({ summary }: { summary: ContainerSummary }) {
       <StatCardGrid columns="metrics">
         <StatCard
           label={analyticsKpiLabels.runnerHours.label}
-          value={analyticsNumber.format(summary.observedRunnerHours ?? 0)}
+          value={sixDecimals.format(summary.observedRunnerHours ?? 0)}
           help={analyticsKpiLabels.runnerHours.tooltip}
         />
       </StatCardGrid>
@@ -1598,9 +1605,7 @@ export function ContainerTimes({ summary }: { summary: ContainerSummary }) {
             <StatCard
               key={label}
               label={label}
-              value={analyticsNumber.format(
-                summary.lifetimeCounts![index] ?? 0,
-              )}
+              value={sixDecimals.format(summary.lifetimeCounts![index] ?? 0)}
             />
           ))}
         </StatCardGrid>
@@ -1640,7 +1645,7 @@ export function ContainerTimes({ summary }: { summary: ContainerSummary }) {
                       <TableCell>{runner}</TableCell>
                       <TableCell>{poolId}</TableCell>
                       <TableCell align="right">
-                        {analyticsNumber.format(hours)}
+                        {sixDecimals.format(hours)}
                       </TableCell>
                       <TableCell>
                         {ended ? "Finished" : "Still running or not confirmed"}
@@ -2407,62 +2412,57 @@ export function AnalyticsDashboard({
             onClick={() => setFiltersOpen((prev) => !prev)}
           />
         </div>
-        <details className="analytics-overflow relative ms-auto">
-          <summary
-            className={buttonClasses(
-              "outline",
-              "toolbar",
-              "analytics-overflow-trigger list-none [&::-webkit-details-marker]:hidden",
-            )}
-            title="Chart options and exports"
-          >
-            <Icon name="more" size={16} />
-            <span>Options</span>
-          </summary>
-          <div className="analytics-overflow-menu absolute end-0 top-[calc(100%+var(--space-1))] z-10 grid w-60 max-w-[calc(100vw-4rem)] gap-2 rounded-[var(--radius)] border border-[var(--field-border)] bg-[var(--paper)] p-3 shadow-[0_var(--space-2)_var(--space-5)_var(--dialog-shadow)] [&_label]:inline-flex [&_label]:cursor-pointer [&_label]:items-center [&_label]:gap-2 [&_label]:text-[length:var(--text-sm)] [&_label]:text-[var(--ink)]">
-            <label>
-              <Checkbox
+        <div className="ms-auto">
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button size="toolbar" title="Chart options and exports">
+                <Icon name="more" size={16} />
+                Options
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuCheckboxItem
                 checked={compare}
-                onCheckedChange={(checked) => setCompare(checked === true)}
-              />{" "}
-              Compare previous period
-            </label>
-            {allowStack && (
-              <label>
-                <Checkbox
+                onCheckedChange={setCompare}
+                onSelect={(event) => event.preventDefault()}
+              >
+                Compare previous period
+              </DropdownMenuCheckboxItem>
+              {allowStack && (
+                <DropdownMenuCheckboxItem
                   checked={stacked}
-                  onCheckedChange={(checked) => setStacked(checked === true)}
-                />{" "}
-                Stacked
-              </label>
-            )}
-            <label title="Show vertical markers on charts when scaling or runner actions happened.">
-              <Checkbox
+                  onCheckedChange={setStacked}
+                  onSelect={(event) => event.preventDefault()}
+                >
+                  Stacked
+                </DropdownMenuCheckboxItem>
+              )}
+              <DropdownMenuCheckboxItem
                 checked={showEvents}
-                onCheckedChange={(checked) => setShowEvents(checked === true)}
-              />{" "}
-              Show activity markers
-            </label>
-            <div className="analytics-overflow-actions inline-flex items-center gap-2 border-t border-[var(--border)] pt-2">
-              <IconButton
-                icon="export-csv"
-                size="toolbar"
-                label="Download analytics as CSV"
-                tooltip="Download CSV"
+                onCheckedChange={setShowEvents}
+                onSelect={(event) => event.preventDefault()}
+                title="Show vertical markers on charts when scaling or runner actions happened."
+              >
+                Show activity markers
+              </DropdownMenuCheckboxItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
                 disabled={!hasData || series.isError}
-                onClick={() => downloadCsv(exportReports)}
-              />
-              <IconButton
-                icon="export-json"
-                size="toolbar"
-                label="Download analytics as JSON"
-                tooltip="Download JSON"
+                onSelect={() => downloadCsv(exportReports)}
+              >
+                <Icon name="export-csv" size={16} />
+                Download CSV
+              </DropdownMenuItem>
+              <DropdownMenuItem
                 disabled={!hasData || series.isError}
-                onClick={downloadJson}
-              />
-            </div>
-          </div>
-        </details>
+                onSelect={downloadJson}
+              >
+                <Icon name="export-json" size={16} />
+                Download JSON
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
       </div>
 
       {range === "custom" && (
@@ -2654,7 +2654,7 @@ export function AnalyticsDashboard({
         />
       )}
       {hasPrior && (
-        <div className="text-[var(--muted)]">{`Previous period · ${analyticsDate.format(hasPrior.from)} to ${analyticsDate.format(hasPrior.to)}`}</div>
+        <div className="text-[var(--muted)]">{`Previous period · ${dateTime.format(hasPrior.from)} to ${dateTime.format(hasPrior.to)}`}</div>
       )}
       <div
         role="tabpanel"

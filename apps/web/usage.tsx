@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { createRoot } from "react-dom/client";
 import type { UsageTotals } from "../../packages/control/budget/usage.ts";
-import { costsLabels, formatDisplaySizeLabel } from "./dashboard-labels.ts";
+import { costsLabels } from "./dashboard-labels.ts";
 import {
   dashboardHref,
   usageTabs,
@@ -56,7 +56,6 @@ import {
   dailyBurnRate,
   describePricingSource,
   detectSpendAnomaly,
-  formatMicrodollars,
   recentMonths,
   regionalEgressForCode,
   type BudgetView,
@@ -72,6 +71,13 @@ import {
   type HistoryReport,
 } from "./usage-history.tsx";
 import { AnalyticsDashboard } from "./history.tsx";
+import {
+  formatDisplaySizeLabel,
+  formatMicrodollars,
+  dateTime,
+  fixedTwoDecimals,
+  twoDecimals,
+} from "./format.ts";
 
 export interface UsagePoolEntry extends UsageTotals {
   poolId: string;
@@ -131,17 +137,8 @@ export interface UsageResponse {
   assumptions: string[];
 }
 
-const dateTime = new Intl.DateTimeFormat(undefined, {
-  dateStyle: "medium",
-  timeStyle: "short",
-});
-const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
-const amount = new Intl.NumberFormat(undefined, {
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-});
 const runnerHours = (minutes: number) =>
-  `${number.format(minutes / 60)} runner hour${minutes === 60 ? "" : "s"}`;
+  `${twoDecimals.format(minutes / 60)} runner hour${minutes === 60 ? "" : "s"}`;
 function hasTransfer(totals: UsageTotals) {
   return (
     totals.pricedMinutes.egress > 0 ||
@@ -205,10 +202,12 @@ function UsageRow({
               : "No measurements"}
         </StatusBadge>
       </TableCell>
-      <TableCell align="right">{number.format(totals.runnerHours)}</TableCell>
+      <TableCell align="right">
+        {twoDecimals.format(totals.runnerHours)}
+      </TableCell>
       {showJobs && (
         <TableCell align="right">
-          {totals.jobs === undefined ? "—" : number.format(totals.jobs)}
+          {totals.jobs === undefined ? "—" : twoDecimals.format(totals.jobs)}
         </TableCell>
       )}
       {priced && <TableCell align="right">{cost("total")}</TableCell>}
@@ -220,11 +219,11 @@ function UsageRow({
           items={[
             {
               label: costsLabels.columns.cpuHours.label,
-              value: number.format(totals.coreHours),
+              value: twoDecimals.format(totals.coreHours),
             },
             {
               label: costsLabels.columns.memoryGbHours.label,
-              value: number.format(totals.ramGbHours),
+              value: twoDecimals.format(totals.ramGbHours),
             },
             {
               label: sentLabel,
@@ -569,13 +568,13 @@ function UsageSummary({ data, pool }: { data: UsageResponse; pool: string }) {
           {!priced && coverage !== null && (
             <StatCard
               label="Runner hours"
-              value={number.format(totals.runnerHours)}
+              value={twoDecimals.format(totals.runnerHours)}
             />
           )}
           {provider.monthlyCost !== null && (
             <StatCard
               label="Bunny reported"
-              value={amount.format(provider.monthlyCost)}
+              value={fixedTwoDecimals.format(provider.monthlyCost)}
               detail={provider.apps + " app" + (provider.apps === 1 ? "" : "s")}
               help={costsLabels.bunnyBillTooltip}
             />
@@ -604,8 +603,11 @@ function UsageSummary({ data, pool }: { data: UsageResponse; pool: string }) {
               ? dateTime.format(estimate.through)
               : "No measurements",
           },
-          { label: "CPU hours", value: number.format(totals.coreHours) },
-          { label: "Memory GB-hours", value: number.format(totals.ramGbHours) },
+          { label: "CPU hours", value: twoDecimals.format(totals.coreHours) },
+          {
+            label: "Memory GB-hours",
+            value: twoDecimals.format(totals.ramGbHours),
+          },
           { label: "Provider", value: provider.note },
           ...data.assumptions.map((text, index) => ({
             label: "Assumption " + (index + 1),
@@ -695,7 +697,7 @@ export function BudgetRunwayStrip({
           : burn === 0
             ? "No daily spending"
             : "Needs 1 complete day"
-        : `${number.format(runway.daysUntilExhaustion)} day${runway.daysUntilExhaustion === 1 ? "" : "s"}`;
+        : `${twoDecimals.format(runway.daysUntilExhaustion)} day${runway.daysUntilExhaustion === 1 ? "" : "s"}`;
 
   const exceeded = runway.status === "exceeded";
   const overrun = runway.status === "projected-overrun";
@@ -709,53 +711,55 @@ export function BudgetRunwayStrip({
           </StatusBadge>
         )}
       </CardHeader>
-      <StatCardGrid>
-        <StatCard
-          label={costsLabels.spentPerDay}
-          value={burn === null ? "—" : formatMicrodollars(burn) + "/day"}
-          detail={
-            burn === null
-              ? "Needs one complete day"
-              : "Recent complete UTC days"
-          }
-        />
-        <StatCard
-          label={
-            budget?.scope.kind === "pool"
-              ? "Pool monthly limit"
-              : "Fleet monthly limit"
-          }
-          value={limit === null ? "—" : formatMicrodollars(limit)}
-          detail={
-            !budget
-              ? "Budget not reported"
-              : limit === null
-                ? "No limit set"
-                : number.format(runway.daysRemainingInPeriod) +
-                  " days left this month"
-          }
-        />
-        {limit !== null && (
+      <CardContent>
+        <StatCardGrid>
           <StatCard
-            label={costsLabels.daysUntilRunsOut}
-            value={daysLeftText}
-            tone={exceeded ? "critical" : overrun ? "attention" : "default"}
+            label={costsLabels.spentPerDay}
+            value={burn === null ? "—" : formatMicrodollars(burn) + "/day"}
             detail={
-              exceeded
-                ? "Over by " +
-                  formatMicrodollars(
-                    Math.max(0, data.estimate.totals.cost.total - limit),
-                  )
-                : overrun
-                  ? "Projected overrun " +
-                    formatMicrodollars(runway.projectedOverrunMicrodollars)
-                  : runway.status === "on-track"
-                    ? "On track"
-                    : undefined
+              burn === null
+                ? "Needs one complete day"
+                : "Recent complete UTC days"
             }
           />
-        )}
-      </StatCardGrid>
+          <StatCard
+            label={
+              budget?.scope.kind === "pool"
+                ? "Pool monthly limit"
+                : "Fleet monthly limit"
+            }
+            value={limit === null ? "—" : formatMicrodollars(limit)}
+            detail={
+              !budget
+                ? "Budget not reported"
+                : limit === null
+                  ? "No limit set"
+                  : twoDecimals.format(runway.daysRemainingInPeriod) +
+                    " days left this month"
+            }
+          />
+          {limit !== null && (
+            <StatCard
+              label={costsLabels.daysUntilRunsOut}
+              value={daysLeftText}
+              tone={exceeded ? "critical" : overrun ? "attention" : "default"}
+              detail={
+                exceeded
+                  ? "Over by " +
+                    formatMicrodollars(
+                      Math.max(0, data.estimate.totals.cost.total - limit),
+                    )
+                  : overrun
+                    ? "Projected overrun " +
+                      formatMicrodollars(runway.projectedOverrunMicrodollars)
+                    : runway.status === "on-track"
+                      ? "On track"
+                      : undefined
+              }
+            />
+          )}
+        </StatCardGrid>
+      </CardContent>
     </Card>
   );
 }
@@ -791,67 +795,69 @@ export function DailySpendChart({
           }
         />
       </CardHeader>
-      <svg
-        viewBox={`0 0 ${width} ${height}`}
-        className="block h-36 w-full"
-        role="img"
-        aria-label={`Daily estimated spending across ${days.length} UTC day${days.length === 1 ? "" : "s"}, peaking at ${formatMicrodollars(maxCost)}`}
-      >
-        <line
-          x1={0}
-          y1={padTop + plotHeight}
-          x2={width}
-          y2={padTop + plotHeight}
-          stroke="var(--border)"
-          strokeWidth={1}
-        />
-        {days.map((entry, index) => {
-          const ratio = entry.cost.total / maxCost;
-          const barHeight =
-            entry.cost.total > 0 ? Math.max(3, ratio * plotHeight) : 1;
-          const x = index * slotWidth + (slotWidth - barWidth) / 2;
-          const y = padTop + plotHeight - barHeight;
-          const isAnomaly =
-            anomaly !== null && entry.dayStart === anomaly.dayStart;
-          const date = utcDate(entry.dayStart);
-          const tooltip = `${date} UTC · Total ${formatMicrodollars(entry.cost.total)} (CPU ${formatMicrodollars(entry.cost.cpu)}, Memory ${formatMicrodollars(entry.cost.ram)}, Data sent out ${formatMicrodollars(entry.cost.egress)})${isAnomaly ? ` · Spike (${anomaly.multiplier.toFixed(1)}× usual)` : ""}`;
-          return (
-            <g key={entry.dayStart}>
-              <rect
-                x={x}
-                y={y}
-                width={barWidth}
-                height={barHeight}
-                rx={2}
-                fill={isAnomaly ? "var(--warn)" : "var(--accent)"}
-                opacity={entry.cost.total > 0 ? 0.92 : 0.25}
-                data-anomaly={isAnomaly ? "true" : undefined}
-              >
-                <title>{tooltip}</title>
-              </rect>
-            </g>
-          );
-        })}
-        <text
-          x={2}
-          y={height - 4}
-          className="text-[length:var(--text-xs)]"
-          fill="var(--muted)"
+      <CardContent>
+        <svg
+          viewBox={`0 0 ${width} ${height}`}
+          className="block h-36 w-full"
+          role="img"
+          aria-label={`Daily estimated spending across ${days.length} UTC day${days.length === 1 ? "" : "s"}, peaking at ${formatMicrodollars(maxCost)}`}
         >
-          {firstLabel}
-        </text>
-        {days.length > 1 && (
+          <line
+            x1={0}
+            y1={padTop + plotHeight}
+            x2={width}
+            y2={padTop + plotHeight}
+            stroke="var(--border)"
+            strokeWidth={1}
+          />
+          {days.map((entry, index) => {
+            const ratio = entry.cost.total / maxCost;
+            const barHeight =
+              entry.cost.total > 0 ? Math.max(3, ratio * plotHeight) : 1;
+            const x = index * slotWidth + (slotWidth - barWidth) / 2;
+            const y = padTop + plotHeight - barHeight;
+            const isAnomaly =
+              anomaly !== null && entry.dayStart === anomaly.dayStart;
+            const date = utcDate(entry.dayStart);
+            const tooltip = `${date} UTC · Total ${formatMicrodollars(entry.cost.total)} (CPU ${formatMicrodollars(entry.cost.cpu)}, Memory ${formatMicrodollars(entry.cost.ram)}, Data sent out ${formatMicrodollars(entry.cost.egress)})${isAnomaly ? ` · Spike (${anomaly.multiplier.toFixed(1)}× usual)` : ""}`;
+            return (
+              <g key={entry.dayStart}>
+                <rect
+                  x={x}
+                  y={y}
+                  width={barWidth}
+                  height={barHeight}
+                  rx={2}
+                  fill={isAnomaly ? "var(--warn)" : "var(--accent)"}
+                  opacity={entry.cost.total > 0 ? 0.92 : 0.25}
+                  data-anomaly={isAnomaly ? "true" : undefined}
+                >
+                  <title>{tooltip}</title>
+                </rect>
+              </g>
+            );
+          })}
           <text
-            x={width - 2}
+            x={2}
             y={height - 4}
             className="text-[length:var(--text-xs)]"
-            textAnchor="end"
             fill="var(--muted)"
           >
-            {lastLabel}
+            {firstLabel}
           </text>
-        )}
-      </svg>
+          {days.length > 1 && (
+            <text
+              x={width - 2}
+              y={height - 4}
+              className="text-[length:var(--text-xs)]"
+              textAnchor="end"
+              fill="var(--muted)"
+            >
+              {lastLabel}
+            </text>
+          )}
+        </svg>
+      </CardContent>
     </Card>
   );
 }
@@ -870,7 +876,7 @@ function regionalColumns(
       cell: (r) =>
         priced && r.pricedMinutes.cpu
           ? formatMicrodollars(r.cost.cpu)
-          : number.format(r.coreHours) + " core-h",
+          : twoDecimals.format(r.coreHours) + " core-h",
     },
     {
       id: "memory",
@@ -879,7 +885,7 @@ function regionalColumns(
       cell: (r) =>
         priced && r.pricedMinutes.ram
           ? formatMicrodollars(r.cost.ram)
-          : number.format(r.ramGbHours) + " GB-h",
+          : twoDecimals.format(r.ramGbHours) + " GB-h",
     },
     {
       id: "sent",
@@ -938,21 +944,26 @@ export function RegionalUsageTable({
       <CardHeader>
         <CardTitle>Costs by region</CardTitle>
       </CardHeader>
-      <DataTable
-        caption="Regional breakdown"
-        rows={sorted}
-        rowKey={(r) => r.region}
-        unavailableNote={
-          regions.some(
-            (r) =>
-              !regionalEgressForCode(r.region) ||
-              (priced && !r.pricedMinutes.any),
-          )
-            ? { message: "Dashes indicate missing prices or unmapped regions." }
-            : undefined
-        }
-        columns={regionalColumns(priced)}
-      />
+      <CardContent>
+        <DataTable
+          caption="Regional breakdown"
+          rows={sorted}
+          rowKey={(r) => r.region}
+          unavailableNote={
+            regions.some(
+              (r) =>
+                !regionalEgressForCode(r.region) ||
+                (priced && !r.pricedMinutes.any),
+            )
+              ? {
+                  message:
+                    "Dashes indicate missing prices or unmapped regions.",
+                }
+              : undefined
+          }
+          columns={regionalColumns(priced)}
+        />
+      </CardContent>
     </Card>
   );
 }

@@ -19,7 +19,6 @@ import { resourceFieldLabels } from "./dashboard-labels.ts";
 import {
   computeResourceEnvelope,
   defaultMemoryMiBForCpu,
-  formatMemoryMiB,
   parseCpuCores,
   parseMemoryMiB,
   runnerSizePresets,
@@ -29,10 +28,10 @@ import {
 import { Button } from "./ui/button.tsx";
 import { ActionButton } from "./ui/icon-button.tsx";
 import { InfoTip } from "./ui/info-tip.tsx";
+import { formatMemoryMiB } from "./format.ts";
 
 export {
   computeResourceEnvelope,
-  formatMemoryMiB,
   runnerSizePresets,
   type ResourceEnvelopeSummary,
   type ResourcePreset,

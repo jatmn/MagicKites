@@ -38,15 +38,10 @@ import {
 } from "./ui/index.ts";
 import { fleetLabels, shellLabels } from "./dashboard-labels.ts";
 import {
-  bytes,
-  cores,
-  count,
   displayAgent,
   downloadTextFile,
-  formatDuration,
   formatStaleLifecycleLabel,
   matchesPoolAgent,
-  metricFraction,
   poolOverview,
   poolStateLabels,
   type PoolState,
@@ -85,6 +80,16 @@ import {
 import { PoolOverview, runnerSegments } from "./pool-overview.tsx";
 import { IconButton } from "./ui/icon-button.tsx";
 import { InfoTip, MissingDash } from "./ui/info-tip.tsx";
+import {
+  bytes,
+  cores,
+  count,
+  formatDuration,
+  dateTime,
+  numericDateTime,
+  percentOneDecimal,
+  threeDecimals,
+} from "./format.ts";
 
 const clockListeners = new Set<() => void>();
 let clockNow = Date.now();
@@ -138,29 +143,8 @@ export const stateStyles: Record<RunnerState, LifecycleTone> = {
   Failed: "critical",
   "Status unavailable": "",
 };
-const dateTime = new Intl.DateTimeFormat(undefined, {
-  dateStyle: "medium",
-  timeStyle: "short",
-});
-const percent = new Intl.NumberFormat(undefined, {
-  style: "percent",
-  maximumFractionDigits: 1,
-});
-
 function formatPeriodLabel(period: FleetPeriod): string {
   return period.replace(/^(\d+)([hd])$/, "$1 $2");
-}
-
-export function formatUsage(
-  value: number | null,
-  limit: number | null,
-  format: (n: number | null) => string,
-) {
-  if (limit === null) return value === null ? "—" : format(value);
-  const formatted = `${value === null ? "—" : format(value)} / ${format(limit)}`;
-  return value !== null && limit > 0
-    ? `${formatted} (${percent.format(value / limit)})`
-    : formatted;
 }
 
 export function FleetPeriodPicker({
@@ -263,33 +247,6 @@ export function Stat({
   );
 }
 
-export function MetricTrack({
-  metric,
-  label,
-  value,
-  limit,
-  format,
-}: {
-  metric: "cpu" | "ram" | "jobs";
-  label: string;
-  value: number | null;
-  limit: number | null;
-  format: (n: number | null) => string;
-}) {
-  const fraction = metricFraction(value, limit);
-  return fraction === null ? null : (
-    <meter
-      className="block h-1.5 w-full min-w-12 appearance-none rounded-full border-0 bg-[var(--meter-track)] text-[var(--accent)] data-[metric=jobs]:text-[var(--info)] data-[metric=ram]:text-[var(--metric-ram)] [&::-moz-meter-bar]:rounded-full [&::-moz-meter-bar]:bg-current [&::-webkit-meter-bar]:h-full [&::-webkit-meter-bar]:rounded-full [&::-webkit-meter-bar]:border-0 [&::-webkit-meter-bar]:bg-[var(--meter-track)] [&::-webkit-meter-bar]:shadow-none [&::-webkit-meter-optimum-value]:rounded-full [&::-webkit-meter-optimum-value]:bg-current"
-      data-metric={metric}
-      min={0}
-      max={1}
-      value={fraction}
-      aria-label={label}
-      aria-valuetext={`${format(value)} of ${format(limit)}`}
-    />
-  );
-}
-
 export function FleetTotals({
   values,
   period = "24h",
@@ -379,7 +336,7 @@ export function FleetTotals({
           used === null
             ? "Waiting for runner readings"
             : ratio !== null
-              ? percent.format(ratio) +
+              ? percentOneDecimal.format(ratio) +
                 " of configured limits" +
                 (coverage ? " (partial)" : "")
               : undefined
@@ -472,7 +429,7 @@ function LiveElapsed({ since, prefix }: { since: number; prefix?: string }) {
   return (
     <span
       className="text-[length:var(--text-xs)] whitespace-nowrap text-[var(--muted)] tabular-nums"
-      title={new Date(since).toLocaleString()}
+      title={numericDateTime.format(since)}
     >
       {prefix
         ? `${prefix} ${formatDuration(now - since)}`
@@ -771,14 +728,10 @@ interface PoolActions {
   power: PowerControls;
 }
 
-const cpuPrecision = new Intl.NumberFormat(undefined, {
-  maximumFractionDigits: 3,
-});
-
 function configuredCpu(millis: number | undefined) {
   if (millis === undefined) return "Not set";
   const value = millis / 1_000;
-  return `${cpuPrecision.format(value)} ${value === 1 ? "core" : "cores"}`;
+  return `${threeDecimals.format(value)} ${value === 1 ? "core" : "cores"}`;
 }
 
 export function runnerResourceReadings(row: ContainerRow) {

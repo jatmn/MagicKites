@@ -38,6 +38,7 @@ import type {
   GrantSummary,
   PermissionSet,
 } from "../manager/auth/grants.ts";
+import { dateTime } from "./format.ts";
 export interface Directory {
   revision: number;
   users: {
@@ -70,11 +71,6 @@ export interface Directory {
 }
 
 type Pool = { id: string; name: string };
-const date = (at: number) =>
-  new Date(at).toLocaleString(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  });
 const newEntry: Partial<Record<UsersPage, { label: string; editor: Editor }>> =
   {
     list: { label: "Add user", editor: { action: "add" } },
@@ -227,7 +223,7 @@ function accessTable(
                 },
                 {
                   label: "Last sign-in",
-                  value: u.lastSignIn ? date(u.lastSignIn) : "Never",
+                  value: u.lastSignIn ? dateTime.format(u.lastSignIn) : "Never",
                 },
               ]}
             />
@@ -290,7 +286,7 @@ function accessTable(
         {
           id: "requested",
           header: "Requested",
-          cell: (r) => date(r.requestedAt),
+          cell: (r) => dateTime.format(r.requestedAt),
         },
         {
           id: "status",
@@ -449,7 +445,7 @@ function accessTable(
         {
           id: "expires",
           header: "Expires",
-          cell: (i) => date(i.expiresAt),
+          cell: (i) => dateTime.format(i.expiresAt),
         },
         {
           id: "status",
@@ -490,7 +486,7 @@ function accessTable(
         [...data.users, ...data.requests].map((u) => [u.id, u.login]),
       );
       const columns: DataTableColumn<Directory["events"][number]>[] = [
-        { id: "time", header: "Time", cell: (e) => date(e.at) },
+        { id: "time", header: "Time", cell: (e) => dateTime.format(e.at) },
         {
           id: "user",
           header: "User",
@@ -508,9 +504,9 @@ function accessTable(
           cell: (e) => (
             <DetailsSheet
               label="Details"
-              triggerLabel={`Details for ${date(e.at)} event`}
+              triggerLabel={`Details for ${dateTime.format(e.at)} event`}
               title={logins.get(e.actor) ?? "Former or unknown user"}
-              description={date(e.at)}
+              description={dateTime.format(e.at)}
               items={[
                 { label: "GitHub ID", value: e.actor },
                 { label: "Event", value: e.detail },

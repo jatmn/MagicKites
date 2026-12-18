@@ -6,7 +6,6 @@ import { failure, send, type EditorSession } from "./settings.ts";
 import {
   activeRateCard,
   bunnyDefaultRateCardFallback,
-  formatMicrodollars,
   gbHourToRamBlock,
   parseDollars,
   ramBlockToGbHour,
@@ -26,16 +25,13 @@ import {
   TechnicalDetails,
   UnavailableState,
 } from "./ui/index.ts";
+import { formatMicrodollars, dateTime, utcMonthYear } from "./format.ts";
 
 type Pricing = Pick<
   UsageResponse,
   "period" | "defaultRateCard" | "rateCards" | "rateCardHistory"
 >;
 type Price = Pricing["rateCards"][number];
-const dateTime = new Intl.DateTimeFormat(undefined, {
-  dateStyle: "medium",
-  timeStyle: "short",
-});
 const dollars = (value: number) => String(value / 1_000_000);
 const memory = (card: Price) =>
   formatMicrodollars(ramBlockToGbHour(card.ramBlockHour));
@@ -196,13 +192,7 @@ export function RateCardForm({
             </option>
           )}
           <option value="month">
-            Start of{" "}
-            {new Date(periodStart).toLocaleDateString(undefined, {
-              month: "long",
-              year: "numeric",
-              timeZone: "UTC",
-            })}{" "}
-            (UTC)
+            Start of {utcMonthYear.format(periodStart)} (UTC)
           </option>
           <option value="hour">Current hour</option>
         </NativeSelect>

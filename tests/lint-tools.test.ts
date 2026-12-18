@@ -931,6 +931,122 @@ test("check-web-rules requires PageHeader and EmptyState to be imported from app
   ).toBe(false);
 });
 
+test("check-web-rules keeps formatters, disclosures, card sections and refresh in their shared homes", () => {
+  const root = makeTempDir("magickites-web-shared-homes-");
+  const emptyBaseline: WebRulesBaseline = {
+    violations: {},
+    semanticControlExceptions: [],
+  };
+  // The shared formatting module and the global chrome may do what pages may not.
+  writeRel(
+    root,
+    "apps/web/format.ts",
+    [
+      "export const decimal = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });",
+      "export const formatUsdFixed = (usd: number) => `$${usd.toFixed(2)}`;",
+      "export const local = (at: number) => new Date(at).toLocaleString();",
+      "",
+    ].join("\n"),
+  );
+  writeRel(
+    root,
+    "apps/web/dashboard-shell.tsx",
+    'export function Shell() { return <IconButton icon="refresh" label="Refresh" />; }\n',
+  );
+  writeRel(
+    root,
+    "apps/web/ui/card.tsx",
+    "export function Card() { return <section><details><summary>Raw</summary></details></section>; }\n",
+  );
+  // A compliant page: card sections (also behind conditionals and fragments),
+  // retries, server actions with refresh wording, and lookalike strings.
+  writeRel(
+    root,
+    "apps/web/clean.tsx",
+    [
+      'const digits = new RegExp("^\\\\d+$", "u");',
+      "const sorter = new Intl.Collator(undefined, { numeric: true });",
+      "export function Clean({ ok, query, update, recheck }: any) {",
+      "  return (",
+      "    <Card>",
+      "      <CardHeader><CardTitle>Spend</CardTitle></CardHeader>",
+      "      {ok ? <CardContent>{digits.source}</CardContent> : <><CardFooter /></>}",
+      "      <CardContent>",
+      "        <Button onClick={() => void query.refetch()}>Retry</Button>",
+      '        <Button onClick={() => update({ action: "refresh" })}>Refresh from GitHub</Button>',
+      '        <IconButton icon="refresh" label="Re-check permissions" onClick={recheck} />',
+      '        {["b", "a"].sort(sorter.compare).join("")}',
+      "      </CardContent>",
+      "    </Card>",
+      "  );",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  const shared = [
+    "apps/web/format.ts",
+    "apps/web/dashboard-shell.tsx",
+    "apps/web/ui/card.tsx",
+    "apps/web/clean.tsx",
+  ];
+  const clean = checkWebRules({
+    repoRoot: root,
+    trackedFiles: shared,
+    baseline: emptyBaseline,
+  });
+  expect(clean.errors).toEqual([]);
+
+  writeRel(
+    root,
+    "apps/web/bad.tsx",
+    [
+      "const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });",
+      'const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });',
+      'const usd = (n: number) => n.toLocaleString(undefined, { style: "currency", currency: "USD" });',
+      "const hourly = (n: number) => `≈ $${n.toFixed(3)} per hour`;",
+      'const plain = (n: number) => "$" + n.toFixed(2);',
+      "export function Bad({ at, query, price }: any) {",
+      "  return (",
+      "    <>",
+      "      <Card>",
+      '        <div className="flex justify-between"><CardTitle>Pool activity</CardTitle></div>',
+      "        <CardContent><CardHeader><CardTitle>Nested</CardTitle></CardHeader></CardContent>",
+      "      </Card>",
+      "      <details><summary>Options</summary></details>",
+      "      <Button onClick={() => void query.refetch()}>Refresh jobs</Button>",
+      '      <IconButton label="Refresh" icon="refresh" />',
+      "      <span title={new Date(at).toLocaleTimeString()}>",
+      "        Volume (${price.toFixed(2)}/mo) {number.format(1)} {date.format(at)} {usd(1)}",
+      "        {hourly(1)} {plain(1)}",
+      "      </span>",
+      "    </>",
+      "  );",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  const dirty = checkWebRules({
+    repoRoot: root,
+    trackedFiles: [...shared, "apps/web/bad.tsx"],
+    baseline: emptyBaseline,
+  });
+  expect(dirty.counts["apps/web/bad.tsx"]).toMatchObject({
+    "local-formatter": 4,
+    "local-currency-format": 3,
+    "raw-disclosure": 1,
+    "card-structure": 2,
+    "page-refresh-button": 2,
+  });
+  for (const file of shared) expect(dirty.counts[file]).toBeUndefined();
+  expect(
+    dirty.errors.some((err) =>
+      err.includes(
+        "apps/web/bad.tsx: local-formatter has 4 violations (baseline allows 0)",
+      ),
+    ),
+  ).toBe(true);
+});
+
 test("validateBaselineShrinkOnly rejects increases across oxlint, styles, and web baselines while allowing decreases", () => {
   const existing: LintBaseline = {
     formatScope: "all",

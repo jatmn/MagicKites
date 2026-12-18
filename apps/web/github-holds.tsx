@@ -2,7 +2,6 @@ import type { DataTableColumn } from "./ui/table.tsx";
 import type { HeldBlocker } from "../../packages/control/store/github-approvals.ts";
 import { useQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
-import { count } from "./fleet-model.ts";
 import { LocalTime } from "./fleet-view.tsx";
 import {
   canManagePoolJobs,
@@ -18,18 +17,14 @@ import { Button } from "./ui/button.tsx";
 import {
   DataTable,
   EmptyState,
-  Sheet,
-  SheetContent,
-  SheetDescription,
+  DetailsSheet,
   SheetFooter,
-  SheetHeader,
-  SheetTitle,
-  SheetTrigger,
   StatusBadge,
   TechnicalDetails,
   type StatusTone,
   type TechnicalDetailItem,
 } from "./ui/index.ts";
+import { count } from "./format.ts";
 
 const path = "/v1/jobs/github-policy";
 export const reasons: Record<string, string> = {
@@ -259,23 +254,19 @@ type DetailProps = {
 /** A GitHub job's status, links, policy evidence and blocker chain. */
 export function GitHubJobDetails(props: DetailProps) {
   return (
-    <Sheet>
-      <SheetTrigger asChild>
-        <Button size="sm" aria-label={`Details for ${props.title}`}>
-          Details
-        </Button>
-      </SheetTrigger>
-      <SheetContent>
-        <JobDetailsBody {...props} />
-      </SheetContent>
-    </Sheet>
+    <DetailsSheet
+      label="Details"
+      triggerLabel={`Details for ${props.title}`}
+      title={props.title}
+      description={props.cause ?? props.status.label}
+    >
+      <JobDetailsBody {...props} />
+    </DetailsSheet>
   );
 }
 
 export function JobDetailsBody({
-  title,
   status,
-  cause,
   pullUrl,
   url,
   runUrl,
@@ -290,10 +281,6 @@ export function JobDetailsBody({
   const run = safeExternalJobUrl(runUrl, "github");
   return (
     <>
-      <SheetHeader>
-        <SheetTitle>{title}</SheetTitle>
-        <SheetDescription>{cause ?? status.label}</SheetDescription>
-      </SheetHeader>
       <div className="flex flex-wrap items-center gap-3">
         <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
         {pull && (

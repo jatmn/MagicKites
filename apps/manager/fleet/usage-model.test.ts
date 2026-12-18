@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
+import { formatMicrodollars } from "../../web/format.ts";
 import {
   coveragePercent,
   describeForecast,
-  formatMicrodollars,
   parseDollars,
   recentMonths,
 } from "../../web/usage-model.ts";

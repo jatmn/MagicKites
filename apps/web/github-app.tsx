@@ -521,12 +521,6 @@ function UnroutedJobs({ viewer }: { viewer: number }) {
         <EmptyState message="Loading jobs…" />
       )}
       <div className="flex flex-wrap gap-2">
-        <Button
-          disabled={query.isFetching}
-          onClick={() => void query.refetch()}
-        >
-          Refresh jobs
-        </Button>
         {before !== null && (
           <Button onClick={() => setBefore(null)}>Newest jobs</Button>
         )}

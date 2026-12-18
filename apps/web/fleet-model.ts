@@ -7,7 +7,8 @@ import {
 import type { FleetResponse } from "../manager/fleet/routes.ts";
 import { runnerCsvDiskLabels } from "./analytics-labels.ts";
 import { csvCell } from "./analytics-model.ts";
-import { formatDisplaySizeLabel, humanizeCode } from "./dashboard-labels.ts";
+import { humanizeCode } from "./dashboard-labels.ts";
+import { formatDisplaySizeLabel, formatDuration } from "./format.ts";
 
 export { csvCell };
 export type { FleetResponse };
@@ -695,24 +696,6 @@ export function poolOverview(pool: Pool) {
   };
 }
 
-/** A meter needs both a reading and a positive reference. */
-export function metricFraction(
-  value: number | null,
-  limit: number | null,
-): number | null {
-  if (
-    value === null ||
-    limit === null ||
-    !Number.isFinite(value) ||
-    !Number.isFinite(limit) ||
-    value < 0 ||
-    limit <= 0
-  ) {
-    return null;
-  }
-  return Math.min(1, value / limit);
-}
-
 export const poolStateLabels = {
   connected: "Connected",
   busy: "Busy",
@@ -1173,25 +1156,6 @@ export function selectRows(
   return filtered.sort((a, b) => compareContainers(a, b, field, direction));
 }
 
-export function formatDuration(ms: number): string {
-  if (!Number.isFinite(ms) || ms <= 0) return "0 s";
-  const totalSeconds = Math.floor(ms / 1_000);
-  if (totalSeconds < 60) return `${totalSeconds} s`;
-  const totalMinutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  if (totalMinutes < 60)
-    return seconds > 0
-      ? `${totalMinutes} min ${seconds} s`
-      : `${totalMinutes} min`;
-  const totalHours = Math.floor(totalMinutes / 60);
-  const minutes = totalMinutes % 60;
-  if (totalHours < 24)
-    return minutes > 0 ? `${totalHours} h ${minutes} min` : `${totalHours} h`;
-  const days = Math.floor(totalHours / 24);
-  const hours = totalHours % 24;
-  return hours > 0 ? `${days} d ${hours} h` : `${days} d`;
-}
-
 export function sameRunnerRow(a: ContainerRow, b: ContainerRow): boolean {
   if (a === b) return true;
   const aLife = resolveRowLifecycle(a);
@@ -1395,31 +1359,6 @@ export function runnersToJson(rows: readonly ContainerRow[]): string {
     null,
     2,
   );
-}
-
-const integer = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
-const decimal = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
-
-export function count(value: number | null): string {
-  return value === null ? "—" : integer.format(value);
-}
-
-export function cores(value: number | null): string {
-  return value === null
-    ? "—"
-    : `${decimal.format(value)} ${value === 1 ? "core" : "cores"}`;
-}
-
-export function bytes(value: number | null): string {
-  if (value === null) return "—";
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  let scaled = value;
-  let unit = 0;
-  while (scaled >= 1024 && unit < units.length - 1) {
-    scaled /= 1024;
-    unit += 1;
-  }
-  return `${decimal.format(scaled)} ${units[unit]}`;
 }
 
 export function safeJobUrl(value: string | null): string | null {

@@ -8,7 +8,6 @@ import {
 import { runnerDetailLabels } from "./dashboard-labels.ts";
 import {
   Badge,
-  formatUsage,
   JobLink,
   LifecycleBadge,
   LocalTime,
@@ -18,13 +17,9 @@ import {
   Stat,
 } from "./fleet-view.tsx";
 import {
-  bytes,
-  cores,
   runnerSizeLabel,
-  count,
   displayAgent,
   downloadTextFile,
-  formatDuration,
   resolveRowLifecycle,
   runnerLimitEnforcement,
   runnerVersion,
@@ -49,6 +44,14 @@ import {
 } from "./ui/index.ts";
 import { dashboardHref } from "./dashboard-navigation.ts";
 import { MissingDash } from "./ui/info-tip.tsx";
+import {
+  formatUsage,
+  bytes,
+  cores,
+  count,
+  formatDuration,
+  numericTime,
+} from "./format.ts";
 
 const logWindows = [
   { id: "15m", label: "Last 15 minutes", ms: 15 * 60_000 },
@@ -229,7 +232,7 @@ function RunnerLogs({
         } else {
           setMessage(
             mode === "tail"
-              ? `Live: refreshing every 5 seconds · updated ${new Date().toLocaleTimeString()}`
+              ? `Live: refreshing every 5 seconds · updated ${numericTime.format(new Date())}`
               : "",
           );
           if (items.length) {

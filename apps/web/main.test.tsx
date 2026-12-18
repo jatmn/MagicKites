@@ -2096,7 +2096,7 @@ test("a delayed alert mutation cannot overwrite counts after pool access changes
   expect(harness.html("fleet-update")).toContain("0 open alerts");
 });
 
-test("the global Refresh reloads Users and Jobs history now that they have no page refresh buttons", async () => {
+test("the global Refresh reloads Users, Jobs history, build jobs and unrouted GitHub jobs now that they have no page refresh buttons", async () => {
   const harness = createDashboardHarness("#/users");
   const access = healthyFleet.access;
   harness.setFetch((url) => {
@@ -2124,9 +2124,13 @@ test("the global Refresh reloads Users and Jobs history now that they have no pa
   clickRefresh();
   expect(refreshed()).toContainEqual(["access"]);
   expect(refreshed()).not.toContainEqual(["job-history"]);
+  expect(refreshed()).not.toContainEqual(["build-jobs"]);
+  expect(refreshed()).not.toContainEqual(["github-unrouted"]);
   harness.navigate("#/jobs/history");
   clickRefresh();
   expect(refreshed()).toContainEqual(["job-history"]);
+  expect(refreshed()).toContainEqual(["build-jobs"]);
+  expect(refreshed()).toContainEqual(["github-unrouted"]);
 });
 
 test("Analytics tabs persist in the URL across reloads, keep focus on tab switches, collapse Filters by default, and place Job health and Custom metric inside Resources", async () => {
@@ -2232,6 +2236,11 @@ test("Analytics tabs persist in the URL across reloads, keep focus on tab switch
   expect(resourcesHtml).toContain('aria-expanded="false"');
   expect(resourcesHtml).not.toContain('class="analytics-filter-bar ');
   expect(resourcesHtml).toContain("Full range");
+  // Chart options and exports open the shared DropdownMenu, not a raw <details> box.
+  expect(resourcesHtml).toMatch(
+    /<button(?=[^>]*aria-haspopup="menu")[^>]*title="Chart options and exports"/,
+  );
+  expect(resourcesHtml).not.toContain("<details");
 
   // 2. Intra-Analytics tab switching to Overview does not yank focus to #dashboard-page-heading.
   const headingFocusBefore = harness.elements.get(

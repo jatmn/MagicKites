@@ -3,7 +3,6 @@ import {
   canManagePoolJobs,
   classifyWaitingReason,
   computeReorderPlan,
-  formatWaitSeconds,
   groupFailedJobsByBuild,
   safeExternalJobUrl,
   sortWaitingJobs,
@@ -11,6 +10,7 @@ import {
   type JobsSession,
   type RecentFailedJobView,
 } from "./jobs-model.ts";
+import { formatWaitSeconds } from "./format.ts";
 
 test("classifyWaitingReason maps every queue condition to plain-language wording", () => {
   expect(

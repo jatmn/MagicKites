@@ -21,6 +21,7 @@ import {
 import {
   Alert,
   Card,
+  CardContent,
   CardHeader,
   CardTitle,
   Checkbox,
@@ -55,7 +56,6 @@ import {
   defaultBalancedMinutes,
   describeAvailability,
   describeScalingClamps,
-  formatDurationMinutes,
   minutesToTime,
   policyFromFields,
   scalingFields,
@@ -75,11 +75,14 @@ import type {
   PoolRunnerResources,
 } from "../../packages/control/store/runner-resources.ts";
 import { RunnerPackingPreview } from "./runner-packing-preview.tsx";
+import {
+  formatDurationMinutes,
+  browserTimeZone,
+  dateTime,
+  usdCents,
+  usdUpToFourDecimals,
+} from "./format.ts";
 
-const dateTime = new Intl.DateTimeFormat(undefined, {
-  dateStyle: "medium",
-  timeStyle: "short",
-});
 const weekdayNames = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 type Setting =
   "schedule" | "override" | "operating-limit" | "scaling-policy" | "ceiling";
@@ -316,9 +319,7 @@ export function Schedule({
             disabled={!enabled}
             aria-invalid={flag("timeZone")}
             defaultValue={
-              draft?.timeZone ??
-              schedule?.timeZone ??
-              Intl.DateTimeFormat().resolvedOptions().timeZone
+              draft?.timeZone ?? schedule?.timeZone ?? browserTimeZone()
             }
           />
           {supportedTimeZones.length > 0 && (
@@ -559,12 +560,7 @@ export function PoolBurstinessCard({
     estimate !== null && idleRate.trim() && Number.isFinite(rate) && rate > 0
       ? estimate * rate
       : null;
-  const usd = (n: number) =>
-    n.toLocaleString(undefined, {
-      style: "currency",
-      currency: "USD",
-      maximumFractionDigits: 2,
-    });
+  const usd = (n: number) => usdCents.format(n);
   const bursty =
     estimate !== null && summary.activePercent <= 50 && estimate >= 4;
   const badge: { tone: StatusTone; label: string } =
@@ -582,42 +578,44 @@ export function PoolBurstinessCard({
         <CardTitle>{poolSettingsLabels.last24Hours}</CardTitle>
         <StatusBadge tone={badge.tone}>{badge.label}</StatusBadge>
       </CardHeader>
-      <StatCardGrid>
-        <StatCard
-          label={poolSettingsLabels.activePeriods}
-          value={`${summary.activePercent}%`}
-          detail={`${summary.activeBuckets} of ${summary.measuredBuckets} periods busy`}
-        />
-        <StatCard
-          label={poolSettingsLabels.longestNoJobs}
-          value={formatDurationMinutes(summary.longestIdleGapMinutes)}
-        />
-        <StatCard
-          label={poolSettingsLabels.busySpells}
-          value={summary.burstCount}
-          detail={
-            summary.peakBusy > 0
-              ? `Peak ${summary.peakBusy} busy`
-              : "No busy periods yet"
-          }
-        />
-        <StatCard
-          label={poolSettingsLabels.idleHoursSavedPerDay}
-          value={estimate !== null ? `${estimate} h` : "—"}
-          detail={
-            estimate === null
-              ? `${summary.observedHours} h so far`
-              : dailyUsd !== null
-                ? `~${usd(dailyUsd)}/day (${usd(dailyUsd * 30)}/mo)`
-                : undefined
-          }
-          help={
-            estimate === null
-              ? "Estimates need 12 hours of activity."
-              : `${poolSettingsLabels.scaleToZeroVsAlwaysOn} (${summary.baselineRunners} ${summary.baselineRunners === 1 ? "runner" : "runners"}) projected from ${summary.observedHours} h of activity, excluding startup time.`
-          }
-        />
-      </StatCardGrid>
+      <CardContent>
+        <StatCardGrid>
+          <StatCard
+            label={poolSettingsLabels.activePeriods}
+            value={`${summary.activePercent}%`}
+            detail={`${summary.activeBuckets} of ${summary.measuredBuckets} periods busy`}
+          />
+          <StatCard
+            label={poolSettingsLabels.longestNoJobs}
+            value={formatDurationMinutes(summary.longestIdleGapMinutes)}
+          />
+          <StatCard
+            label={poolSettingsLabels.busySpells}
+            value={summary.burstCount}
+            detail={
+              summary.peakBusy > 0
+                ? `Peak ${summary.peakBusy} busy`
+                : "No busy periods yet"
+            }
+          />
+          <StatCard
+            label={poolSettingsLabels.idleHoursSavedPerDay}
+            value={estimate !== null ? `${estimate} h` : "—"}
+            detail={
+              estimate === null
+                ? `${summary.observedHours} h so far`
+                : dailyUsd !== null
+                  ? `~${usd(dailyUsd)}/day (${usd(dailyUsd * 30)}/mo)`
+                  : undefined
+            }
+            help={
+              estimate === null
+                ? "Estimates need 12 hours of activity."
+                : `${poolSettingsLabels.scaleToZeroVsAlwaysOn} (${summary.baselineRunners} ${summary.baselineRunners === 1 ? "runner" : "runners"}) projected from ${summary.observedHours} h of activity, excluding startup time.`
+            }
+          />
+        </StatCardGrid>
+      </CardContent>
     </Card>
   );
 }
@@ -831,12 +829,7 @@ export function Scaling({
     const rate = Number(idleRate);
     const cost100 = rate * count * 100;
     const costMonth = rate * count * 24 * 30;
-    const usd = (n: number) =>
-      n.toLocaleString(undefined, {
-        style: "currency",
-        currency: "USD",
-        maximumFractionDigits: 4,
-      });
+    const usd = (n: number) => usdUpToFourDecimals.format(n);
     return (
       <Alert>
         {label} · {count} {count === 1 ? "runner" : "runners"}

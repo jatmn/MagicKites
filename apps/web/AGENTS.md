@@ -8,11 +8,20 @@ Read the repository-wide rules in [../../AGENTS.md](../../AGENTS.md) first. Befo
 - Shared primitives in `apps/web/ui/` (exported from `apps/web/ui/index.ts`):
   - Layout & navigation: `PageHeader`, `PageShell`, `Breadcrumb` (`breadcrumb.tsx`), `SidebarNav` (`sidebar-nav.tsx`), `SideMenu` (`side-menu.tsx`), `TabBar` (URL-backed page tabs) and Radix `Tabs` (local stateful tabs) in `tabs.tsx`.
   - Data display & feedback: `Card` / `CardHeader` / `CardTitle` / `CardContent` / `CardFooter` (`card.tsx`), `StatCard` / `StatCardGrid` (`stat-card.tsx`), `DataTable` / `Table` (`table.tsx`), `StatusBadge` / `Badge` (`badge.tsx`), `AttentionList` (`attention-list.tsx`), `EmptyState` / `UnavailableState` (`empty-state.tsx`), `Alert` (`alert.tsx`), `Toaster` / `toast` (`toast.tsx`), `Skeleton` / `SkeletonRows` (`skeleton.tsx`), `Disclosure` (`disclosure.tsx`), `TechnicalDetails` / `DetailList` (`technical-details.tsx`), `DetailsSheet` (`details-sheet.tsx`), `InfoTip` / `MissingDash` (`info-tip.tsx`), and Radix `Tooltip` (`tooltip.tsx`).
-  - Forms & overlays: `Button` (`button.tsx`), `IconButton` / `ActionButton` (`icon-button.tsx`), `FormSection` / `FormField` (`form-section.tsx`), `Input` / `Textarea` / `Label` (`input.tsx`), Radix `Select` / `NativeSelect` (`select.tsx`), Radix `Switch` (`switch.tsx`), Radix `Checkbox` (`checkbox.tsx`), Radix `Dialog` (`dialog.tsx`), Radix `Sheet` (`sheet.tsx`), and Radix `DropdownMenu` (`dropdown-menu.tsx`). Use `InfoTip` for label help tips and `Tooltip` for general hover tips.
+  - Forms & overlays: `Button` (`button.tsx`), `IconButton` / `ActionButton` (`icon-button.tsx`), `FormSection` / `FormField` (`form-section.tsx`), `Input` / `Textarea` / `Label` (`input.tsx`), Radix `Select` / `NativeSelect` (`select.tsx`), Radix `Switch` (`switch.tsx`), Radix `Checkbox` (`checkbox.tsx`), Radix `Dialog` (`dialog.tsx`), Radix `Sheet` (`sheet.tsx`), and Radix `DropdownMenu` / `DropdownMenuCheckboxItem` (`dropdown-menu.tsx`). Use `InfoTip` for label help tips and `Tooltip` for general hover tips.
+  - Formatting: `apps/web/format.ts` (not a component) holds every number, currency, date, duration, hour and runner-size formatter.
 - If `apps/web/ui/` does not yet have a needed component, add it to `apps/web/ui/` as a shadcn/ui component, with a test, in the same PR.
 - Components in `apps/web/ui/` own their look. Pages pick a `variant` or `size` and do not restyle a shared component with extra classes. Layout classes (width, flex, margin, position) belong on the parent. A new generic look becomes a new variant of the shared component.
 - `apps/web/styles.css` is reserved for design tokens and base styles only — do not add page-specific CSS classes or selectors. Legacy page-prefixed selectors are frozen in `scripts/lint-baseline.json` and shrink to zero during `#268`.
 - Do not add another UI framework or component library without a decided issue.
+
+## Shared building blocks
+
+- **Cards:** a `Card` contains only `CardHeader` (title and header actions), `CardContent` (the body) and `CardFooter`. Never build a header from a bare `<div>` inside a `Card`, and never put `CardHeader` inside `CardContent`. A second titled section is a second `Card`.
+- **Disclosures:** `Disclosure` is the one shared disclosure, and `TechnicalDetails` is built on it. Never use raw `<details>`/`<summary>`. A list of options or actions is a `DropdownMenu`, not a disclosure. Table cells never contain a disclosure; row details open a `DetailsSheet`.
+- **Formatters:** format numbers, currency, dates, durations, hours and runner sizes with the helpers in `apps/web/format.ts`. Never create an `Intl.NumberFormat`, `Intl.DateTimeFormat` or `Intl.RelativeTimeFormat`, call `toLocaleString` / `toLocaleDateString` / `toLocaleTimeString`, or build a `$` amount by hand anywhere else. If no helper fits, add a named one to `format.ts`. Page and model code may compose these helpers into labels.
+- **Global chrome:** the dashboard shell owns page-wide controls. Do not add page-level controls that duplicate it, such as a Refresh button. When a page adds a query, invalidate it from the global Refresh (`triggerRefresh` in `main.tsx`). A Retry action in an error state is not a refresh button.
+- **Themes:** every color comes from a design token in `apps/web/styles.css` that defines both a light and a dark value (`light-dark()`). Check every UI change in both the light and the dark theme before pushing.
 
 ## Use the stack first
 
@@ -48,6 +57,10 @@ Dashboard work uses the stack above.
 - Static inline `style` props and hard-coded color or font-size values fail (runtime-computed values are allowed).
 - Raw `<button>`, `<table>`, `<dialog>`, `<select>`, `<input>`, or `<textarea>` in `.tsx` files outside `apps/web/ui/` fail unless explicitly allowlisted as a non-control element (such as a resize handle or semantic row).
 - Bare `"unavailable"`, `"Not checked"`, or `"None found"` placeholders outside the shared empty/unavailable component in `apps/web/ui/` fail.
+- `Intl` number/date formatters, `toLocale*String` calls, and hand-built `$` amounts outside `apps/web/format.ts` fail (`local-formatter`, `local-currency-format`).
+- Raw `<details>` outside `apps/web/ui/` fails (`raw-disclosure`).
+- `Card` children other than `CardHeader`, `CardContent`, or `CardFooter`, and `CardHeader` inside `CardContent`, fail (`card-structure`).
+- A button labelled exactly "Refresh", or a refresh-labelled button whose handler refetches queries, outside the dashboard shell fails (`page-refresh-button`).
 - Routed pages that do not render a shared page header imported from `apps/web/ui/` fail.
 - Duplicate CSS declaration blocks, duplicate selectors, CSS line-budget growth, and unallowlisted page-prefixed CSS selectors fail.
 

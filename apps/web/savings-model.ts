@@ -4,11 +4,17 @@ import type {
 } from "../../packages/metrics/analytics.ts";
 import type { PoolScalingMode } from "../../packages/control/store/policy.ts";
 import {
-  formatMicrodollars,
   regionalEgress,
   regionalEgressForCode,
   type PoolJobInsightsView,
 } from "./usage-model.ts";
+import {
+  formatMicrodollars,
+  enUsOneDecimal,
+  enUsTwoDecimals,
+  enUsUsdCents,
+  enUsWholeNumber,
+} from "./format.ts";
 
 export function measured(report?: AnalyticsResponse) {
   return (
@@ -812,19 +818,6 @@ export function suggestedCooldown(report?: AnalyticsResponse) {
 /** Threshold below which outbound transfer shows a compact low-traffic state (1 MB in decimal GB). */
 export const LOW_TRANSFER_THRESHOLD_GB = 0.001;
 
-const gbFine = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
-const gbCoarse = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
-const mbFine = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
-const wholeNumber = new Intl.NumberFormat("en-US", {
-  maximumFractionDigits: 0,
-});
-const centsUsd = new Intl.NumberFormat("en-US", {
-  style: "currency",
-  currency: "USD",
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-});
-
 export interface FormattedTransferCost {
   /** Readable inline display: "$0.00", "< $0.01", or "$X.XX". */
   text: string;
@@ -898,21 +891,21 @@ export function formatTransferGb(egressGb: number): string {
   if (!Number.isFinite(egressGb) || egressGb <= 0) return "0 MB";
   const kb = egressGb * 1_000_000;
   if (kb < 1) return "< 1 KB";
-  if (kb < 10) return `${mbFine.format(kb)} KB`;
+  if (kb < 10) return `${enUsOneDecimal.format(kb)} KB`;
   const roundedKb = Math.round(kb);
-  if (roundedKb < 1_000) return `${wholeNumber.format(roundedKb)} KB`;
+  if (roundedKb < 1_000) return `${enUsWholeNumber.format(roundedKb)} KB`;
 
   const mb = egressGb * 1_000;
   if (mb < 100) {
     const roundedMb = Math.round(mb * 10) / 10;
-    if (roundedMb < 100) return `${mbFine.format(roundedMb)} MB`;
+    if (roundedMb < 100) return `${enUsOneDecimal.format(roundedMb)} MB`;
   }
   const roundedMb = Math.round(mb);
-  if (roundedMb < 1_000) return `${wholeNumber.format(roundedMb)} MB`;
+  if (roundedMb < 1_000) return `${enUsWholeNumber.format(roundedMb)} MB`;
 
-  if (egressGb < 10) return `${gbFine.format(egressGb)} GB`;
-  if (egressGb < 100) return `${gbCoarse.format(egressGb)} GB`;
-  return `${wholeNumber.format(Math.round(egressGb))} GB`;
+  if (egressGb < 10) return `${enUsTwoDecimals.format(egressGb)} GB`;
+  if (egressGb < 100) return `${enUsOneDecimal.format(egressGb)} GB`;
+  return `${enUsWholeNumber.format(Math.round(egressGb))} GB`;
 }
 
 /** Format a transfer cost in microdollars at readable precision. Below one cent shows "< $0.01" with exact value for hover. */
@@ -928,7 +921,7 @@ export function formatTransferCost(
     return { text: "< $0.01", exact, subCent: true };
   }
   return {
-    text: centsUsd.format(rounded / 1_000_000),
+    text: enUsUsdCents.format(rounded / 1_000_000),
     exact: formatMicrodollars(rounded),
     subCent: false,
   };

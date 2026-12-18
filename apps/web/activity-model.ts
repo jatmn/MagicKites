@@ -9,7 +9,8 @@ import { describePolicyIssues } from "../../packages/control/activity/policy.ts"
 import type { InventoryFailure } from "../../packages/control/store/operations.ts";
 import { dashboardHref } from "./dashboard-navigation.ts";
 import { activityLabels, humanizeCode } from "./dashboard-labels.ts";
-import { csvCell, formatDuration } from "./fleet-model.ts";
+import { csvCell } from "./fleet-model.ts";
+import { formatDuration } from "./format.ts";
 
 export type AlertSeverity = "critical" | "warning" | "info";
 export type AlertStatus = "open" | "acknowledged" | "resolved";
@@ -331,12 +332,6 @@ export function operationDurationMs(entry: ActivityView): number | null {
     return null;
   const delta = entry.at - entry.operation.startedAt;
   return Number.isFinite(delta) && delta >= 0 ? delta : null;
-}
-
-export function formatOperationDuration(ms: number): string {
-  if (!Number.isFinite(ms) || ms < 0) return "0 s";
-  if (ms < 1_000) return "<1 s";
-  return formatDuration(ms);
 }
 
 export function describeOperationPhase(
