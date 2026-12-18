@@ -144,6 +144,8 @@ export interface EnginePool {
   volumes?: PoolVolume[];
   remoteBuilder?: PoolRemoteBuilder;
   image: { namespace: string; name: string; digest: string } | null;
+  /** The runner setup revision these settings belong to. */
+  configRevision: number;
 }
 
 export type RegistrationTimeout = "scale" | "upgrade";
@@ -287,7 +289,7 @@ export async function loadEngineState(
           desired_version AS desiredVersion, image_namespace AS imageNamespace, image_name AS imageName,
           image_digest AS imageDigest, power_off AS powerOff, runner_resources_json AS runnerResourcesJson,
           extra_containers_json AS extraContainersJson, volumes_json AS volumesJson,
-          remote_builder_json AS remoteBuilderJson
+          remote_builder_json AS remoteBuilderJson, config_revision AS configRevision
         FROM pools JOIN operations ON operations.pool_id = pools.pool_id
         WHERE operations.id = $id`,
       args,
@@ -370,6 +372,7 @@ export async function loadEngineState(
             digest: text(pool.imageDigest),
           }
         : null,
+      configRevision: integer(pool.configRevision),
     },
     runners: runners!.map((runner) => ({
       runnerId: text(runner.runnerId),
@@ -460,6 +463,8 @@ export interface NewRunner {
   telemetryUrl?: string;
   resourceLimits?: StoredRunnerLimits;
   sizeLabel?: string | null;
+  /** The pool's runner setup revision the runner was created from. */
+  configRevision?: number;
 }
 
 export interface RunnerChange {
@@ -669,8 +674,8 @@ export async function commitOperationStep(
       ),
       {
         sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, release_digest, release_version, state,
-          create_request_key, created_at, supervised, telemetry_token_hash, telemetry_url, resource_limits_json, size_label)
-        VALUES ($runnerId, $poolId, $slot, $plannedName, $releaseDigest, $releaseVersion, 'creating', $requestKey, $createdAt, $supervised, $tokenHash, $telemetryUrl, $resourceLimits, $sizeLabel)`,
+          create_request_key, created_at, supervised, telemetry_token_hash, telemetry_url, resource_limits_json, size_label, config_revision)
+        VALUES ($runnerId, $poolId, $slot, $plannedName, $releaseDigest, $releaseVersion, 'creating', $requestKey, $createdAt, $supervised, $tokenHash, $telemetryUrl, $resourceLimits, $sizeLabel, $configRevision)`,
         args: {
           $runnerId: runner.runnerId,
           $poolId: runner.poolId,
@@ -688,6 +693,7 @@ export async function commitOperationStep(
             : null,
           $sizeLabel:
             runner.sizeLabel ?? deriveSizeLabel(runner.resourceLimits),
+          $configRevision: runner.configRevision ?? 0,
         },
       },
     );
@@ -1248,6 +1254,24 @@ export async function readPoolConfiguration(
   };
 }
 
+/** The pool's live runners and how many still run an older runner setup. */
+export async function readConfigurationRollout(
+  store: BatchRunner,
+  poolId: string,
+): Promise<{ runners: number; outdated: number }> {
+  const [rows] = await store.runBatch([
+    {
+      sql: `SELECT count(*) AS runners,
+        coalesce(sum(runners.config_revision < pools.config_revision), 0) AS outdated
+        FROM runners JOIN pools USING (pool_id)
+        WHERE runners.pool_id = $poolId AND runners.deleted_at IS NULL AND runners.state IN (${occupying})`,
+      args: { $poolId: poolId },
+    },
+  ]);
+  const [row] = rows ?? [];
+  return { runners: integer(row?.runners), outdated: integer(row?.outdated) };
+}
+
 /** Read the raw stored extra containers (including sealedEnvironment ciphertext) for server-side merge on PUT. */
 export async function readStoredExtraContainers(
   store: BatchRunner,
@@ -1282,7 +1306,13 @@ export async function readStoredRemoteBuilder(
     : undefined;
 }
 
-export async function setEmptyPoolConfiguration(
+/**
+ * Save a pool's runner setup. Runners keep running: one created from an older
+ * setup is replaced by the control loop once idle. Only a change of job routing
+ * or queue still needs the pool empty and settled, since live runners can't
+ * move to another queue.
+ */
+export async function setPoolConfiguration(
   store: BatchRunner,
   change: {
     poolId: string;
@@ -1311,6 +1341,16 @@ export async function setEmptyPoolConfiguration(
   | "queue-in-use"
 > {
   const args = { $poolId: change.poolId };
+  const route = {
+    ...args,
+    $routing: change.routingBackend ?? null,
+    $cluster: change.queue?.clusterId ?? null,
+    $queue: change.queue?.queueId ?? null,
+    $queueKey: change.queue?.queueKey ?? null,
+  };
+  const movesRoute = `EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND (
+    coalesce($routing, routing_backend) IS NOT routing_backend
+    OR ($cluster IS NOT NULL AND (cluster_id IS NOT $cluster OR queue_id IS NOT $queue OR queue_key IS NOT $queueKey))))`;
   const auditId = crypto.randomUUID();
   const eligible = [
     guard(
@@ -1325,14 +1365,14 @@ export async function setEmptyPoolConfiguration(
     ),
     guard(
       "pool-not-empty",
-      "NOT EXISTS (SELECT 1 FROM runners WHERE pool_id = $poolId AND deleted_at IS NULL)",
-      args,
+      `NOT ${movesRoute} OR NOT EXISTS (SELECT 1 FROM runners WHERE pool_id = $poolId AND deleted_at IS NULL)`,
+      route,
     ),
     guard(
       "operation-active",
-      `NOT EXISTS (SELECT 1 FROM operations WHERE pool_id = $poolId
+      `NOT ${movesRoute} OR NOT EXISTS (SELECT 1 FROM operations WHERE pool_id = $poolId
       AND (finished_at IS NULL OR provider_effect_uncertain = 1))`,
-      args,
+      route,
     ),
     guard(
       "prefix-overlap",
@@ -1359,7 +1399,19 @@ export async function setEmptyPoolConfiguration(
     await store.runBatch([
       ...eligible,
       {
-        sql: `UPDATE pools SET revision = revision + 1, name_pattern = coalesce($pattern, name_pattern),
+        // Every SET expression reads the row before this update, so config_revision advances only when the setup changes.
+        sql: `UPDATE pools SET revision = revision + 1,
+          config_revision = config_revision + (coalesce($pattern, name_pattern) IS NOT name_pattern
+            OR coalesce($routing, routing_backend) IS NOT routing_backend
+            OR ($routing IS NOT 'github' AND (coalesce($cluster, cluster_id) IS NOT cluster_id
+              OR coalesce($queue, queue_id) IS NOT queue_id OR coalesce($queueKey, queue_key) IS NOT queue_key
+              OR $token IS NOT NULL))
+            OR coalesce($region, region) IS NOT region
+            OR coalesce($runnerResources, runner_resources_json) IS NOT runner_resources_json
+            OR ($setExtraContainers = 1 AND $extraContainers IS NOT extra_containers_json)
+            OR ($setVolumes = 1 AND $volumes IS NOT volumes_json)
+            OR ($setRemoteBuilder = 1 AND $remoteBuilder IS NOT remote_builder_json)),
+          name_pattern = coalesce($pattern, name_pattern),
           routing_backend = coalesce($routing, routing_backend),
           org_slug = CASE WHEN $routing = 'github' THEN NULL ELSE coalesce($org, org_slug) END,
           cluster_id = CASE WHEN $routing = 'github' THEN NULL ELSE coalesce($cluster, cluster_id) END,
@@ -1373,13 +1425,9 @@ export async function setEmptyPoolConfiguration(
           remote_builder_json = CASE WHEN $setRemoteBuilder = 1 THEN $remoteBuilder ELSE remote_builder_json END
           WHERE pool_id = $poolId`,
         args: {
-          ...args,
-          $routing: change.routingBackend ?? null,
+          ...route,
           $org: change.orgSlug ?? null,
           $pattern: change.name?.pattern ?? null,
-          $cluster: change.queue?.clusterId ?? null,
-          $queue: change.queue?.queueId ?? null,
-          $queueKey: change.queue?.queueKey ?? null,
           $token: change.token ?? null,
           $region: change.region ?? null,
           $runnerResources: change.runnerResources

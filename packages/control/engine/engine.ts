@@ -1568,6 +1568,7 @@ async function scale(
             ? { resourceLimits: storedLimits }
             : {}),
           ...(sizeLabel ? { sizeLabel } : {}),
+          configRevision: pool.configRevision,
         },
       });
       break;
@@ -2443,6 +2444,21 @@ async function drainGates(
   };
 }
 
+/**
+ * A single-runner app's runner container: its only container, or the one named `runner` beside extra
+ * services. A packed app (`runner-N`) or any other shape has none, so its identity stays unknown.
+ */
+function runnerContainer<T extends { name: string }>(
+  containers: readonly T[],
+): T | null {
+  if (containers.length === 1) return containers[0] ?? null;
+  const runners = containers.filter(({ name }) => name === "runner");
+  return runners.length === 1 &&
+    !containers.some(({ name }) => /^runner-\d+$/.test(name))
+    ? (runners[0] ?? null)
+    : null;
+}
+
 /** The image repository without a tag or digest, as an app's container reports it. */
 export function repositoryOf(image: string): string {
   const withoutDigest = image.split("@", 1)[0]!;
@@ -2504,7 +2520,7 @@ async function observeDrain(
         }
         return { state: "unknown", appId: plan.appId };
       }
-      if (found.containers.length !== 1)
+      if (!runnerContainer(found.containers))
         return { state: "unknown", appId: plan.appId };
       [overviewResult] = await Promise.allSettled([
         deps.bunny.getOverview(plan.appId),
@@ -2526,8 +2542,7 @@ async function observeDrain(
       found = appResult.value;
       overviewResult = settledOverview;
     }
-    const container =
-      found.containers.length === 1 ? found.containers[0]! : null;
+    const container = runnerContainer(found.containers);
     if (container && overviewResult.status === "fulfilled") {
       const overview = overviewResult.value;
       return {
@@ -3412,7 +3427,8 @@ async function bindRetirement(
     );
   if (app === null) return "absent";
   if (!app) return "unknown";
-  if (app.containers.length !== 1) return "invalid";
+  const container = runnerContainer(app.containers);
+  if (!container) return "invalid";
   let identity: { repository: string; digest: string | null; pods: string[] };
   let registrations: Registration[];
   try {
@@ -3421,8 +3437,8 @@ async function bindRetirement(
       step.routing.listRegistrations(deps, state.pool.queueId),
     ]);
     identity = {
-      repository: repositoryOf(app.containers[0]!.image),
-      digest: app.containers[0]!.imageDigest,
+      repository: repositoryOf(container.image),
+      digest: container.imageDigest,
       pods: overview.regions.flatMap(({ pods }) =>
         pods.map(({ name }) => name),
       ),
@@ -3454,7 +3470,13 @@ async function bindRetirement(
       poolId: state.pool.poolId,
       appId,
       appName: runner.plannedName,
-      appNamePrefix: namePrefix(state.pool.namePattern),
+      // A runner named under an earlier template keeps its name until it is
+      // retired. Its recorded app ID and the identity read above still bind it.
+      appNamePrefix: runner.plannedName.startsWith(
+        namePrefix(state.pool.namePattern),
+      )
+        ? namePrefix(state.pool.namePattern)
+        : runner.plannedName,
       imageRepository: identity.repository,
       imageDigest: boundDigest,
       release: registration.runnerRelease!,
@@ -3874,12 +3896,13 @@ async function continueRetirement(
     if (stranded && successor === "working") {
       // Recheck the app after any successor reads, and confirm the stored owner before dispatch.
       const latest = await deps.bunny.getApp(plan.appId).catch(() => null);
+      const container = latest ? runnerContainer(latest.containers) : null;
       const sameApp =
         latest?.id === plan.appId &&
         latest.name === plan.appName &&
-        latest.containers.length === 1 &&
-        repositoryOf(latest.containers[0]!.image) === plan.imageRepository &&
-        latest.containers[0]!.imageDigest === plan.imageDigest;
+        container !== null &&
+        repositoryOf(container.image) === plan.imageRepository &&
+        container.imageDigest === plan.imageDigest;
       if (!sameApp)
         return step.reconciled(true, "delete-ownership-unconfirmed");
       await step.commit({
@@ -4099,17 +4122,20 @@ async function continueRetirement(
       // A create-first replacement deletes the original only while its successor is connected.
       // An automatic retire-first upgrade deletes the original only if the successor would still be admitted
       // and another runner still takes jobs, so a hold or a lost runner since the drain began keeps it.
+      // A runner setup rollout may retire a pool's only idle runner: the saved setup applies to every runner.
+      const automaticTarget = state.operation.target as {
+        retireFirst?: unknown;
+        configRevision?: unknown;
+      };
       const retireFirst =
         state.operation.initiatorType === "system" &&
-        (state.operation.target as { retireFirst?: unknown }).retireFirst ===
-          true &&
+        automaticTarget.retireFirst === true &&
         progress.rollbackDigest === undefined;
       if (command.kind === "delete-app" && retireFirst && !progress.successor) {
-        const health = await anotherRunnerWorking(
-          deps,
-          state,
-          progress.runnerId,
-        );
+        const health =
+          typeof automaticTarget.configRevision === "number"
+            ? "working"
+            : await anotherRunnerWorking(deps, state, progress.runnerId);
         if (health !== "working")
           return skip(
             typeof health === "object"

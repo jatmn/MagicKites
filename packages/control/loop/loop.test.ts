@@ -13,7 +13,11 @@ import { retireRateCard, saveRateCard } from "../store/usage.ts";
 import { readPoolReleases, setPoolRelease } from "../store/releases.ts";
 import { SqliteControlStore } from "../store/sqlite.ts";
 import { readAnalyticsEvents } from "../store/analytics-events.ts";
-import { createPool, setFleetCapacity } from "../store/operations.ts";
+import {
+  createPool,
+  setFleetCapacity,
+  setPoolConfiguration,
+} from "../store/operations.ts";
 import { BunnyClient } from "../../providers/bunny.ts";
 import type { BuildkiteRegistration } from "../../providers/buildkite.ts";
 import { ProviderError } from "../../providers/http.ts";
@@ -1937,6 +1941,185 @@ test("a pool without a scaling policy upgrades too, but only idle runners and on
     steady: 1,
     upgrade: true,
     digest: nextDigest,
+  });
+});
+
+async function saveSetup(
+  f: Awaited<ReturnType<typeof fixture>>,
+  change: Omit<
+    Parameters<typeof setPoolConfiguration>[1],
+    "poolId" | "revision" | "actor" | "now"
+  >,
+) {
+  const { revision } = f.observe
+    .query("SELECT revision FROM pools WHERE pool_id = 'pool-a'")
+    .get() as { revision: number };
+  expect(
+    await setPoolConfiguration(f.store, {
+      poolId: "pool-a",
+      revision,
+      actor: "1234",
+      now: f.now,
+      ...change,
+    }),
+  ).toBe("saved");
+}
+
+const rollouts = (f: Awaited<ReturnType<typeof fixture>>) =>
+  f.operations().filter(({ kind }) => kind !== "pool-configuration");
+
+test("a runner setup saved on a live pool replaces idle runners one at a time and leaves busy ones until idle", async () => {
+  const f = await fixture(fixed(2));
+  const first = f.addRunner();
+  f.addRunner();
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady" });
+  await saveSetup(f, {
+    region: "UK",
+    runnerResources: { limits: { cpuMillis: 2_000 }, overrides: [] },
+  });
+  f.status.set(first.agentId, { busy: job(1), paused: false });
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({
+    outcome: "submitted",
+    target: 2,
+  });
+  expect(rollouts(f)).toEqual([
+    expect.objectContaining({
+      kind: "replace-runner",
+      runner: "runner-2",
+      initiator: "system",
+      intent: "config-rollout:runner-2:1",
+      target: JSON.stringify({
+        runnerId: "runner-2",
+        steady: 2,
+        configRevision: 1,
+        retireFirst: true,
+      }),
+    }),
+  ]);
+  expect(
+    f.observe
+      .query("SELECT reason FROM operations WHERE kind = 'replace-runner'")
+      .get(),
+  ).toEqual({
+    reason: "config-rollout",
+  });
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({
+    outcome: "operation-active",
+  });
+  // The replacement finished on the saved setup. The busy runner keeps its job.
+  f.finishAll();
+  f.observe.run(
+    "UPDATE runners SET config_revision = 1 WHERE runner_id = 'runner-2'",
+  );
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({
+    outcome: "upgrade-waiting-for-idle",
+  });
+  expect(rollouts(f)).toHaveLength(1);
+  f.status.set(first.agentId, { busy: null, paused: false });
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted" });
+  expect(rollouts(f)[1]).toMatchObject({
+    runner: "runner-1",
+    intent: "config-rollout:runner-1:1",
+  });
+  f.finishAll();
+  f.observe.run("UPDATE runners SET config_revision = 1");
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady" });
+  expect(rollouts(f)).toHaveLength(2);
+});
+
+test("saving the same runner setup again rolls nothing out", async () => {
+  const f = await fixture(fixed(1));
+  f.addRunner();
+  await saveSetup(f, { region: "DE", volumes: [] });
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady" });
+  expect(rollouts(f)).toEqual([]);
+});
+
+async function rollsOverWhenIdle(scaling: object | null) {
+  const f = await fixture(scaling, { ceiling: 1 });
+  const only = f.addRunner();
+  await saveSetup(f, { name: { pattern: "ci-new-%02d", prefix: "ci-new-" } });
+  f.status.set(only.agentId, { busy: job(3), paused: false });
+  expect((await runPass(f.deps))[0]).toMatchObject({
+    outcome: "upgrade-waiting-for-idle",
+  });
+  f.status.set(only.agentId, { busy: null, paused: false });
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted" });
+  expect(rollouts(f)).toEqual([
+    expect.objectContaining({
+      target: JSON.stringify({
+        runnerId: "runner-1",
+        steady: 1,
+        configRevision: 1,
+        retireFirst: true,
+      }),
+    }),
+  ]);
+}
+
+test("a one-runner pool at its ceiling rolls a saved runner setup over once idle instead of waiting for room", async () => {
+  await rollsOverWhenIdle(fixed(1));
+  await rollsOverWhenIdle(null);
+});
+
+test("a runner setup rollout that needs attention waits for the next save instead of resubmitting every pass", async () => {
+  const f = await fixture(fixed(1), { ceiling: 1 });
+  f.addRunner();
+  await saveSetup(f, { region: "UK" });
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted" });
+  f.finishAll("needs_attention");
+  const stuck = async () => {
+    f.advance(minute);
+    expect((await runPass(f.deps))[0]).toMatchObject({
+      outcome: "config-rollout-needs-attention",
+    });
+  };
+  await stuck();
+  await stuck();
+  await stuck();
+  expect(rollouts(f)).toHaveLength(1);
+  await saveSetup(f, { region: "FR" });
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted" });
+  expect(rollouts(f)).toEqual([
+    expect.objectContaining({ intent: "config-rollout:runner-1:1" }),
+    expect.objectContaining({ intent: "config-rollout:runner-1:2" }),
+  ]);
+});
+
+test("saving again during a rollout supersedes it, and the next pass rolls out the latest setup", async () => {
+  const f = await fixture(fixed(2));
+  f.addRunner();
+  f.addRunner();
+  await saveSetup(f, { region: "UK" });
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted" });
+  await saveSetup(f, { region: "FR" });
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "superseded" });
+  expect(
+    f.observe
+      .query("SELECT deadline FROM operations WHERE kind = 'replace-runner'")
+      .get(),
+  ).toEqual({
+    deadline: f.now,
+  });
+  f.finishAll("deferred");
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted" });
+  expect(rollouts(f)[1]).toMatchObject({
+    intent: "config-rollout:runner-1:2",
+    target: JSON.stringify({
+      runnerId: "runner-1",
+      steady: 2,
+      configRevision: 2,
+      retireFirst: true,
+    }),
   });
 });
 

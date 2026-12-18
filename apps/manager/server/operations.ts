@@ -71,13 +71,14 @@ import {
   archivePool,
   createPool,
   findOperationByKey,
+  readConfigurationRollout,
   readFleetCapacity,
   readPoolCapacity,
   readPoolConfiguration,
   readStoredExtraContainers,
   readStoredRemoteBuilder,
   readOperationView,
-  setEmptyPoolConfiguration,
+  setPoolConfiguration,
   setFleetCapacity,
   UnconfirmedPoolTokenWrite,
 } from "../../../packages/control/store/operations.ts";
@@ -1456,6 +1457,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
             configuration,
             podCeiling: await readPodCeiling(),
             maxReplicasPerAppPerRegion,
+            rollout: await readConfigurationRollout(options.store, poolId),
           })
         : reply({ error: "not-found" }, 404);
     }
@@ -1464,7 +1466,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     const body = await readJson(request);
     rejectMultiAgentSpawn(body);
     const revision = count(body, "revision", 0, Number.MAX_SAFE_INTEGER - 1);
-    const change: Parameters<typeof setEmptyPoolConfiguration>[1] = {
+    const change: Parameters<typeof setPoolConfiguration>[1] = {
       poolId,
       revision,
       actor: String(user.githubUserId),
@@ -1642,20 +1644,22 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     ) {
       throw new RequestError(400, "empty-configuration-change");
     }
-    const result = await setEmptyPoolConfiguration(
+    const result = await setPoolConfiguration(
       options.store,
       change,
       (pattern) => verifyNamePattern(pattern, deadline, request.signal),
     );
     if (result === "saved") {
-      const [configuration, podCeiling] = await Promise.all([
+      const [configuration, podCeiling, rollout] = await Promise.all([
         readPoolConfiguration(options.store, poolId),
         readPodCeiling(),
+        readConfigurationRollout(options.store, poolId),
       ]);
       return reply({
         configuration,
         podCeiling,
         maxReplicasPerAppPerRegion,
+        rollout,
         agentTokenPreflight,
       });
     }

@@ -95,9 +95,17 @@ function hasAdvancedSettings(configuration: Configuration | undefined) {
   );
 }
 
+/** Live runners, and how many still run an older runner setup. */
+interface Rollout {
+  runners: number;
+  outdated: number;
+}
+
 /** Fields shown in the Advanced section; an error on one opens it. */
 const advancedField = /^(?:override|remoteBuilder|extraContainers|volumes)/;
 const reviewFields = "Review the highlighted fields.";
+const routeNotice =
+  "Stop the pool and let current actions finish before changing its job routing or queue.";
 const fieldLabels: Record<string, string> = {
   namePattern: "runner name template",
   region: "region",
@@ -128,6 +136,7 @@ export function RunnerConfiguration({
   initialLoaded?: {
     configuration: Configuration;
     podCeiling: PodResourceCeiling;
+    rollout?: Rollout;
   };
 }) {
   const [loaded, setLoaded] = useState<
@@ -135,6 +144,7 @@ export function RunnerConfiguration({
         configuration: Configuration;
         podCeiling: PodResourceCeiling;
         maxReplicasPerAppPerRegion?: number;
+        rollout?: Rollout;
       }
     | undefined
   >(initialLoaded);
@@ -165,9 +175,11 @@ export function RunnerConfiguration({
         : emptyRemoteBuilderDraft(),
     );
   const current = loaded?.configuration;
+  const rollout = loaded?.rollout;
   const [selectedRoute, setSelectedRoute] = useState<RoutingBackendId>();
   const savedRoute = current?.routingBackend ?? "buildkite";
   const routingBackend = selectedRoute ?? savedRoute;
+  const [queueEdits, setQueueEdits] = useState<Record<string, boolean>>({});
   const needsQueue = routingBackend !== "github";
   const [overrideRows, setOverrideRows] = useState<
     { key: number; initial?: RunnerResourceOverride }[]
@@ -481,7 +493,7 @@ export function RunnerConfiguration({
             ? "This pool changed while you were editing it. Reload setup before trying again."
             : problem?.error === "pool-not-empty" ||
                 problem?.error === "operation-active"
-              ? "Wait for all runners to shut down and current actions to finish."
+              ? routeNotice
               : problem?.error === "prefix-overlap"
                 ? "This runner name template overlaps another pool."
                 : problem?.error === "name-pattern-app-conflict"
@@ -532,7 +544,18 @@ export function RunnerConfiguration({
           aria-describedby={
             error ? `runner-configuration-${name}-error` : undefined
           }
-          onInput={resetConfirm ? () => setConfirmed(false) : undefined}
+          onInput={
+            resetConfirm
+              ? ({ currentTarget }) => {
+                  setConfirmed(false);
+                  setQueueEdits((edits) => ({
+                    ...edits,
+                    [name]:
+                      currentTarget.value.trim() !== (current?.[name] ?? ""),
+                  }));
+                }
+              : undefined
+          }
         />
         {error && (
           <span
@@ -628,8 +651,14 @@ export function RunnerConfiguration({
               {savedOverLimitIssues[0]!.message}
             </div>
           )}
-          <Alert tone="attention">
-            Stop the pool and finish pending actions before saving.
+          <Alert
+            badge={
+              rollout?.outdated
+                ? `Updating · ${rollout.runners - rollout.outdated} of ${rollout.runners} runners`
+                : undefined
+            }
+          >
+            Changes roll out to runners as they become idle.
           </Alert>
           <fieldset className={fieldsetClasses} disabled={pending}>
             <legend>Runner placement</legend>
@@ -683,10 +712,17 @@ export function RunnerConfiguration({
               onChange={(next) => {
                 markFormDirty();
                 setSelectedRoute(next);
+                // Queue fields unmount on a GitHub route and come back at their saved values.
+                if (next === "github") setQueueEdits({});
                 setConfirmed(false);
                 setStatus("");
               }}
             />
+            {(routingBackend !== savedRoute ||
+              (needsQueue && Object.values(queueEdits).some(Boolean))) &&
+              !!rollout?.runners && (
+                <Alert tone="attention">{routeNotice}</Alert>
+              )}
             {routingBackend !== "buildkite" && (
               <Alert tone="attention">
                 New GitHub routes allow all enabled repositories until an

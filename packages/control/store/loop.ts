@@ -37,6 +37,8 @@ export interface LoopRunner {
   supervisorRestartAt?: number | null;
   releaseVersion: string | null;
   sizeLabel: string | null;
+  /** The pool's runner setup revision the runner was created from. */
+  configRevision: number;
   /** Number of runner containers inside each pod of this app (1 for single-runner apps). */
   containersPerPod: number;
   /** Number of pod replicas for this app (1 for single-replica apps). */
@@ -85,6 +87,8 @@ export interface LoopPool {
   activityJson: string | null;
   /** The pool's current release digest; runners on another one are upgraded by replacement. */
   imageDigest: string | null;
+  /** The current runner setup revision; runners created from an earlier one are replaced once idle. */
+  configRevision: number;
   /** Configured runner resource limits, overrides, and optional maxRunnersPerPod packing cap. */
   runnerResources?: PoolRunnerResources;
   /** Configured extra container names, resource shares, and pinned digests (never secrets), for packing, drift & sidecar health checks. */
@@ -144,6 +148,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
           ${latestPolicy("operating_maximum", "pool", "pools.pool_id")} AS operatingMaximum,
           coalesce(${latestPolicy("revision", "pool", "pools.pool_id")}, 0) AS policyRevision,
           pool_activity.snapshot_json AS activityJson, pools.image_digest AS imageDigest,
+          pools.config_revision AS configRevision,
           pools.runner_resources_json AS runnerResourcesJson,
           pools.extra_containers_json AS extraContainersJson,
           coalesce((SELECT reduced_capacity FROM pool_releases WHERE pool_releases.pool_id = pools.pool_id
@@ -178,6 +183,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
           (SELECT c.restart_at FROM runner_credentials c WHERE c.runner_id = runners.runner_id
             AND c.revoked_at IS NULL AND c.restart_at <= {{now}} - 60000) AS supervisorRestartAt,
           power_drain_retry_at AS powerDrainRetryAt, size_label AS sizeLabel, resource_limits_json AS resourceLimitsJson,
+          runners.config_revision AS configRevision,
           state = 'starting' AND EXISTS (
             SELECT 1 FROM operations o WHERE o.id = substr(runners.create_request_key, 1, instr(runners.create_request_key, ':') - 1)
               AND o.pool_id = runners.pool_id AND o.kind = 'scale' AND o.finished_at IS NOT NULL
@@ -236,6 +242,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
       sizeLabel:
         optionalText(row.sizeLabel) ??
         (parsedLimits ? deriveSizeLabel(parsedLimits) : null),
+      configRevision: int(row.configRevision),
       containersPerPod,
       replicas,
       packingAppIndex,
@@ -291,6 +298,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
       policyRevision: int(row.policyRevision),
       activityJson: optionalText(row.activityJson),
       imageDigest: optionalText(row.imageDigest),
+      configRevision: int(row.configRevision),
       ...(typeof row.runnerResourcesJson === "string"
         ? {
             runnerResources: parseStoredRunnerResources(
@@ -617,6 +625,22 @@ export async function recentSystemAttempts(
     finishedAt: optionalInt(row.finishedAt),
     reason: String(row.reason),
   }));
+}
+
+/** Whether the pool's latest runner setup rollout toward this revision ended needing attention. */
+export async function configRolloutNeedsAttention(
+  store: BatchRunner,
+  poolId: string,
+  configRevision: number,
+): Promise<boolean> {
+  const [rows] = await store.runBatch([
+    {
+      sql: `SELECT phase FROM operations WHERE pool_id = $poolId AND reason = 'config-rollout'
+        AND json_extract(target_json, '$.configRevision') = $revision ORDER BY rowid DESC LIMIT 1`,
+      args: { $poolId: poolId, $revision: configRevision },
+    },
+  ]);
+  return rows?.[0]?.phase === "needs_attention";
 }
 
 /**

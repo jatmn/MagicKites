@@ -3938,26 +3938,30 @@ test("an ineligible pool rename reports its store conflict before requesting Bun
     reads++;
     throw new ProviderError("unavailable");
   };
-  const edit = (poolId: string, namePattern: string) =>
+  const edit = (poolId: string, namePattern: string, revision = 0) =>
     f.send(
       `/v1/pools/${poolId}/configuration`,
-      write({ revision: 0, namePattern }, "PUT"),
+      write({ revision, namePattern }, "PUT"),
     );
-  const occupied = await edit("pool-a", "worker-%d");
-  expect(occupied.status).toBe(409);
-  expect(await occupied.json()).toEqual({ error: "pool-not-empty" });
   const overlap = await edit("pool-b", "ci-other-%d");
   expect(overlap.status).toBe(409);
   expect(await overlap.json()).toEqual({ error: "prefix-overlap" });
+  const stale = await edit("pool-b", "worker-%d", 1);
+  expect(stale.status).toBe(409);
+  expect(await stale.json()).toEqual({ error: "revision-conflict" });
+  expect(reads).toBe(0);
+  // Live runners and active operations no longer hold a rename, which goes on to the inventory check.
   f.observe
     .run(`INSERT INTO operations (id, pool_id, request_key, request_hash, expected_revision, kind,
     affects_capacity, target_json, initiator_type, initiator_id, reason, policy_revision, phase, next_at, deadline)
-    VALUES ('pending-rename', 'pool-b', 'pending-rename', 'h', 0, 'scale', 1, '{}',
+    VALUES ('pending-rename', 'pool-a', 'pending-rename', 'h', 0, 'scale', 1, '{}',
       'github', '1234', 'manual', 0, 'apply', 1, 2)`);
-  const active = await edit("pool-b", "worker-%d");
-  expect(active.status).toBe(409);
-  expect(await active.json()).toEqual({ error: "operation-active" });
-  expect(reads).toBe(0);
+  const live = await edit("pool-a", "worker-%d");
+  expect(live.status).toBe(503);
+  expect(await live.json()).toMatchObject({
+    error: "app-inventory-unavailable",
+  });
+  expect(reads).toBe(1);
 });
 
 test("a fleet-capacity save kicks the control loop with the committed limits", async () => {
@@ -4582,9 +4586,23 @@ test("an empty pool can be reconfigured with scoped roles and a fresh queue toke
     error: "agent-token-queue-key-mismatch",
     field: "queueKey",
   });
+  // Live runners still hold a queue switch, but no longer any other runner setup change.
+  expect(
+    await (
+      await edit("pool-a", {
+        revision: 0,
+        queue,
+        agentToken: token,
+        confirmedQueueToken: true,
+      })
+    ).json(),
+  ).toEqual({ error: "pool-not-empty" });
   expect(
     await (await edit("pool-a", { revision: 0, region: "UK" })).json(),
-  ).toEqual({ error: "pool-not-empty" });
+  ).toMatchObject({
+    configuration: { revision: 1, region: "UK" },
+    rollout: { runners: 1, outdated: 1 },
+  });
   const updated = await edit("pool-c", {
     revision: 0,
     region: "UK",

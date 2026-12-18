@@ -11,7 +11,7 @@ import {
   markRunnerAppMissing,
   readFleetCapacity,
   readOperationView,
-  setEmptyPoolConfiguration,
+  setPoolConfiguration,
   setFleetCapacity,
 } from "../store/operations.ts";
 import { supersedeOperation } from "../store/loop.ts";
@@ -1724,6 +1724,118 @@ test("retire-runner deletes the named runner and replace-runner restores the poo
   expect(f.calls.remove).toEqual([ready[1]!.appId!, ready[0]!.appId!]);
 });
 
+function poolRevision(f: Awaited<ReturnType<typeof fixture>>) {
+  return (
+    f.observe
+      .query("SELECT revision FROM pools WHERE pool_id = 'pool-a'")
+      .get() as { revision: number }
+  ).revision;
+}
+
+test("a replacement after a live runner setup save launches the saved setup and retires the original by its old name", async () => {
+  const f = await fixture();
+  const [original] = await poolOf(f, 1);
+  if (!original?.appId) throw new Error("The pool has no runner app");
+  const configRevisions = () =>
+    f.observe
+      .query(
+        "SELECT runner_id AS id, state, config_revision AS revision FROM runners ORDER BY created_at, slot",
+      )
+      .all();
+  expect(configRevisions()).toEqual([
+    { id: original.id, state: "ready", revision: 0 },
+  ]);
+  const volumes = [{ name: "cache", sizeGb: 5, runnerMountPath: "/cache" }];
+  const sidecar = {
+    name: "cache-proxy",
+    registryId: "4821",
+    image: {
+      namespace: "library",
+      name: "redis",
+      tag: "7",
+      digest: `sha256:${"d".repeat(64)}`,
+    },
+    cpuMillis: 250,
+    memoryMiB: 256,
+  };
+  // Bunny reports the saved sidecar as deployed and ready on the successor's app.
+  const { getApp, getOverview } = f.deps.bunny;
+  f.deps.bunny.getApp = async (appId) => {
+    const app = await getApp(appId);
+    if (appId === original.appId) return app;
+    return {
+      ...app,
+      containers: [
+        ...app.containers,
+        {
+          id: "sidecar",
+          name: sidecar.name,
+          image: "library/redis:7",
+          imageDigest: sidecar.image.digest,
+        },
+      ],
+    };
+  };
+  f.deps.bunny.getOverview = async (appId) => {
+    const overview = await getOverview(appId);
+    if (appId === original.appId) return overview;
+    for (const pod of overview.regions.flatMap(({ pods }) => pods))
+      pod.containers = ["runner", sidecar.name].map((name) => ({
+        id: name,
+        name,
+        status: "Running",
+        ready: true,
+        restarts: 0,
+        exitCode: null,
+      }));
+    return overview;
+  };
+  expect(
+    await setPoolConfiguration(f.store, {
+      poolId: "pool-a",
+      revision: poolRevision(f),
+      actor: "fixture-actor",
+      now: f.now,
+      name: { pattern: "pool-a-live-%02d", prefix: "pool-a-live-" },
+      region: "UK",
+      runnerResources: {
+        limits: { cpuMillis: 2_000, memoryMiB: 4_096 },
+        overrides: [],
+      },
+      extraContainers: [sidecar],
+      volumes,
+      remoteBuilder: { dockerHost: "tcp://builder.example.org:2376" },
+    }),
+  ).toBe("saved");
+  const replace = await f.submit(
+    "pool-a",
+    "replace-runner",
+    { runnerId: original.id, steady: 1, configRevision: 1, retireFirst: true },
+    original.id,
+  );
+  const outcomes = await run(f, replace, true, 80);
+  expect(outcomes.slice(0, 2)).toEqual(["replacement-first", "created"]);
+  expect(outcomes.at(-1)).toBe("done");
+  expect(f.calls.create).toHaveLength(2);
+  expect(f.calls.create[1]).toMatchObject({
+    name: "pool-a-live-02",
+    region: "UK",
+    extraContainers: [expect.objectContaining({ name: sidecar.name })],
+    volumes: [expect.objectContaining({ name: "cache" })],
+    environment: expect.objectContaining({
+      BK_BUNNY_JOB_CPU_MILLIS: "2000",
+      BK_BUNNY_JOB_MEMORY_MIB: "4096",
+      DOCKER_HOST: "tcp://builder.example.org:2376",
+    }),
+  });
+  // The original kept the name it was created with and is still retired by it.
+  expect(f.calls.remove).toEqual([original.appId]);
+  expect(configRevisions()).toEqual([
+    { id: original.id, state: "deleted", revision: 0 },
+    { id: expect.any(String), state: "ready", revision: 1 },
+  ]);
+});
+
 test("a lost delete response is read back from Bunny and Buildkite instead of resent", async () => {
   const f = await fixture();
   const [runner] = await poolOf(f, 1);
@@ -3039,6 +3151,39 @@ test("an automatic retire-first upgrade keeps the original if no other runner ta
   expect(f.calls.resume).toHaveLength(1);
 });
 
+test("an automatic runner setup rollout retires a full one-runner pool's idle runner first and recreates it on the saved setup", async () => {
+  const f = await fixture({ poolCeiling: 1 });
+  const [runner] = await poolOf(f, 1);
+  if (!runner?.appId) throw new Error("The pool has no runner app");
+  expect(
+    await setPoolConfiguration(f.store, {
+      poolId: "pool-a",
+      revision: poolRevision(f),
+      actor: "fixture-actor",
+      now: f.now,
+      region: "UK",
+    }),
+  ).toBe("saved");
+  const id = await store_submit_system(f, runner.id, {
+    steady: 1,
+    configRevision: 1,
+    retireFirst: true,
+  });
+  const outcomes = await run(f, id, true, 80);
+  expect(outcomes[0]).toBe("retirement-started");
+  expect(outcomes).not.toContain("no-other-runner");
+  expect(outcomes.at(-1)).toBe("done");
+  expect(f.calls.remove).toEqual([runner.appId]);
+  expect(f.calls.create.at(-1)).toMatchObject({ region: "UK" });
+  expect(
+    f.observe
+      .query(
+        "SELECT config_revision AS revision FROM runners WHERE state = 'ready'",
+      )
+      .all(),
+  ).toEqual([{ revision: 1 }]);
+});
+
 test("an automatic retire-first upgrade keeps the original if a hold lands while it reads the spare runner, or budgets can't be read", async () => {
   for (const trouble of ["hold", "unreadable"] as const) {
     const f = await fixture({ quota: 3 });
@@ -3688,6 +3833,173 @@ test("a stranded delete isn't resent to an app that no longer matches its bindin
     }),
   ).not.toContain("delete-resent");
   expect(revoked.calls.remove).toEqual([two.runner.appId!]);
+});
+
+const cacheSidecar = {
+  name: "cache-proxy",
+  registryId: "4821",
+  image: {
+    namespace: "library",
+    name: "redis",
+    tag: "7",
+    digest: `sha256:${"d".repeat(64)}`,
+  },
+  cpuMillis: 250,
+  memoryMiB: 256,
+};
+
+/**
+ * Save a sidecar for pool-a and have Bunny report each app with the named containers, all deployed and
+ * ready. `runner` copies the app's runner image; any other name reports the sidecar image.
+ */
+async function sidecarPool(
+  f: Awaited<ReturnType<typeof fixture>>,
+  names: () => string[] = () => ["runner", cacheSidecar.name],
+) {
+  expect(
+    await setPoolConfiguration(f.store, {
+      poolId: "pool-a",
+      revision: poolRevision(f),
+      actor: "fixture-actor",
+      now: f.now,
+      extraContainers: [cacheSidecar],
+    }),
+  ).toBe("saved");
+  const { getApp, getOverview } = f.deps.bunny;
+  f.deps.bunny.getApp = async (appId) => {
+    const app = await getApp(appId);
+    const [runner] = app.containers;
+    return {
+      ...app,
+      containers: names().map((name, index) =>
+        name === "runner" && runner
+          ? {
+              id: `container-${index}`,
+              name,
+              image: runner.image,
+              imageDigest: runner.imageDigest,
+            }
+          : {
+              id: `container-${index}`,
+              name,
+              image: "library/redis:7",
+              imageDigest: cacheSidecar.image.digest,
+            },
+      ),
+    };
+  };
+  f.deps.bunny.getOverview = async (appId) => {
+    const overview = await getOverview(appId);
+    for (const pod of overview.regions.flatMap(({ pods }) => pods))
+      pod.containers = names().map((name) => ({
+        id: name,
+        name,
+        status: "Running",
+        ready: true,
+        restarts: 0,
+        exitCode: null,
+      }));
+    return overview;
+  };
+}
+
+async function rollsOutSidecarRunner(poolCeiling: number) {
+  const f = await fixture({ poolCeiling });
+  await sidecarPool(f);
+  const [original] = await poolOf(f, 1);
+  if (!original?.appId) throw new Error("The pool has no runner app");
+  expect(
+    await setPoolConfiguration(f.store, {
+      poolId: "pool-a",
+      revision: poolRevision(f),
+      actor: "fixture-actor",
+      now: f.now,
+      region: "UK",
+    }),
+  ).toBe("saved");
+  const id = await store_submit_system(f, original.id, {
+    steady: 1,
+    configRevision: 2,
+    retireFirst: true,
+  });
+  const outcomes = await run(f, id, true, 80);
+  expect(outcomes[0]).toBe(
+    poolCeiling > 1 ? "replacement-first" : "retirement-started",
+  );
+  expect(outcomes).not.toContain("retirement-identity-invalid");
+  expect(outcomes.at(-1)).toBe("done");
+  expect(f.calls.remove).toEqual([original.appId]);
+  expect(
+    f.observe
+      .query(
+        "SELECT config_revision AS revision FROM runners WHERE state = 'ready'",
+      )
+      .all(),
+  ).toEqual([{ revision: 2 }]);
+}
+
+test("a config rollout retires a single-runner app with a sidecar, creating first with room or retiring first at the ceiling", async () => {
+  await rollsOutSidecarRunner(3);
+  await rollsOutSidecarRunner(1);
+});
+
+test("scaling down retires a single-runner app with a sidecar", async () => {
+  const f = await fixture();
+  await sidecarPool(f);
+  const ready = await poolOf(f, 2);
+  const id = await f.submit("pool-a", "scale", { runners: 1 });
+  const outcomes = await run(f, id, false, 60);
+  expect(outcomes).toContain("retired");
+  expect(outcomes.at(-1)).toBe("done");
+  expect(f.calls.remove).toHaveLength(1);
+  expect(ready.map(({ appId }) => appId)).toContain(f.calls.remove[0] ?? "");
+});
+
+test("a stranded delete of a single-runner app with a sidecar is read back and resent only while its runner container still matches", async () => {
+  const kept = await fixture();
+  await sidecarPool(kept);
+  const one = await strandedDelete(kept);
+  expect(await runUntil(kept, one.id, kept.now + 6 * 3_600_000)).toContain(
+    "delete-resent",
+  );
+  expect(kept.calls.remove.length).toBeGreaterThan(1);
+  expect([...new Set(kept.calls.remove)]).toEqual([one.runner.appId ?? ""]);
+
+  // A second runner container appears once the first delete is out: the app no longer matches its binding.
+  const names = ["runner", cacheSidecar.name];
+  const changed = await fixture();
+  await sidecarPool(changed, () => names);
+  const two = await strandedDelete(changed);
+  expect(
+    await runUntil(changed, two.id, changed.now + 6 * 3_600_000, (outcome) => {
+      if (outcome === "delete-app-sent") names.push("runner");
+    }),
+  ).not.toContain("delete-resent");
+  expect(changed.calls.remove).toEqual([two.runner.appId ?? ""]);
+});
+
+async function refusesRunnerContainers(shape: string[]) {
+  const f = await fixture({ poolCeiling: 1 });
+  let names = ["runner", cacheSidecar.name];
+  await sidecarPool(f, () => names);
+  const [runner] = await poolOf(f, 1);
+  if (!runner) throw new Error("The pool has no runner");
+  names = shape;
+  const id = await f.submit(
+    "pool-a",
+    "replace-runner",
+    { runnerId: runner.id },
+    runner.id,
+  );
+  expect(await run(f, id, true, 20)).toEqual(["retirement-identity-invalid"]);
+  expect(f.calls.pause).toEqual([]);
+  expect(f.calls.remove).toEqual([]);
+}
+
+test("retirement still refuses an app without exactly one runner container", async () => {
+  await refusesRunnerContainers(["runner", "runner", cacheSidecar.name]);
+  await refusesRunnerContainers(["runner", "runner-2"]);
+  await refusesRunnerContainers([cacheSidecar.name, "metrics"]);
 });
 
 test("after a resend the app gets a fresh settle window before a reconnected agent counts as kept", async () => {
@@ -5086,7 +5398,7 @@ test("each created runner gets its own telemetry token, and only the token's has
 test("launch captures effective resource limits for each runner slot", async () => {
   const f = await fixture();
   expect(
-    await setEmptyPoolConfiguration(f.store, {
+    await setPoolConfiguration(f.store, {
       poolId: "pool-a",
       revision: f.store.listPools(["pool-a"])[0]!.revision,
       actor: "fixture-actor",
@@ -5361,7 +5673,7 @@ test("scale-down retires higher-cost idle envelopes first while preserving outda
 
   const f = await fixture();
   expect(
-    await setEmptyPoolConfiguration(f.store, {
+    await setPoolConfiguration(f.store, {
       poolId: "pool-a",
       revision: f.store.listPools(["pool-a"])[0]!.revision,
       actor: "fixture-actor",
@@ -5407,7 +5719,7 @@ test("scale-down retires higher-cost idle envelopes first while preserving outda
   // Outdated release still takes priority over a larger resource envelope.
   const f2 = await fixture();
   expect(
-    await setEmptyPoolConfiguration(f2.store, {
+    await setPoolConfiguration(f2.store, {
       poolId: "pool-a",
       revision: f2.store.listPools(["pool-a"])[0]!.revision,
       actor: "fixture-actor",
@@ -5868,7 +6180,7 @@ test("multi-container pool unseals sidecar env for createRunnerApp, gates on exp
   ];
   const volumes = [{ name: "pgdata", sizeGb: 10 }];
   expect(
-    await setEmptyPoolConfiguration(f.store, {
+    await setPoolConfiguration(f.store, {
       poolId: "pool-a",
       revision: f.store.listPools(["pool-a"])[0]!.revision,
       actor: "fixture-actor",
@@ -6043,7 +6355,7 @@ test("remote builder pool unseals credentials bound to pool ID and injects DOCKE
   ).rejects.toThrow();
 
   expect(
-    await setEmptyPoolConfiguration(f.store, {
+    await setPoolConfiguration(f.store, {
       poolId: "pool-a",
       revision: f.store.listPools(["pool-a"])[0]!.revision,
       actor: "fixture-actor",
@@ -6102,7 +6414,7 @@ test("remote builder blocks createRunnerApp when credentials are unreadable or c
     { BUILDKIT_AUTH_TOKEN: "tok" },
   );
   expect(
-    await setEmptyPoolConfiguration(f.store, {
+    await setPoolConfiguration(f.store, {
       poolId: "pool-a",
       revision: f.store.listPools(["pool-a"])[0]!.revision,
       actor: "fixture-actor",
@@ -6147,7 +6459,7 @@ test("remote builder blocks createRunnerApp when credentials are unreadable or c
 test("engine provisions packed multi-container runner apps with replicas, enforces busy-sibling spin-down safety, and retires primary before remainder", async () => {
   const f = await fixture({ quota: 10, fleetCeiling: 20, poolCeiling: 10 });
   expect(
-    await setEmptyPoolConfiguration(f.store, {
+    await setPoolConfiguration(f.store, {
       poolId: "pool-a",
       revision: f.store.listPools(["pool-a"])[0]!.revision,
       actor: "fixture-actor",
@@ -6267,7 +6579,7 @@ test("the control loop promotes a packed app that registers every agent after it
   const [pool] = f.store.listPools(["pool-a"]);
   if (!pool) throw new Error("pool-a is missing");
   expect(
-    await setEmptyPoolConfiguration(f.store, {
+    await setPoolConfiguration(f.store, {
       poolId: "pool-a",
       revision: pool.revision,
       actor: "fixture-actor",
@@ -6321,7 +6633,7 @@ test("the control loop promotes a packed app that registers every agent after it
 test("replace-runner completes cleanly on a packed multi-container app without stalling on replacement-preflight-unknown", async () => {
   const f = await fixture({ quota: 10, fleetCeiling: 20, poolCeiling: 10 });
   expect(
-    await setEmptyPoolConfiguration(f.store, {
+    await setPoolConfiguration(f.store, {
       poolId: "pool-a",
       revision: f.store.listPools(["pool-a"])[0]!.revision,
       actor: "fixture-actor",
@@ -6365,6 +6677,19 @@ test("replace-runner completes cleanly on a packed multi-container app without s
   expect((await advance(f.deps, opUp)).outcome).toBe("registered");
   expect((await advance(f.deps, opUp)).outcome).toBe("done");
 
+  // A live save changes each runner's limits: the replacement keeps the app's 3x1 geometry, and so its capacity.
+  expect(
+    await setPoolConfiguration(f.store, {
+      poolId: "pool-a",
+      revision: poolRevision(f),
+      actor: "fixture-actor",
+      now: f.now,
+      runnerResources: {
+        limits: { cpuMillis: 1_000, memoryMiB: 4_096 },
+        overrides: [],
+      },
+    }),
+  ).toBe("saved");
   // Replace the packed 3x1 app (create-first since 3 + 3 = 6 <= poolCeiling 10).
   const opReplace = await f.submit(
     "pool-a",
@@ -6375,7 +6700,13 @@ test("replace-runner completes cleanly on a packed multi-container app without s
   expect((await advance(f.deps, opReplace)).outcome).toBe("replacement-first");
   expect((await advance(f.deps, opReplace)).outcome).toBe("created");
   expect(f.calls.create).toHaveLength(2);
-  expect(f.calls.create[1]).toMatchObject({ runnerContainers: 3 });
+  expect(f.calls.create[1]).toMatchObject({
+    runnerContainers: 3,
+    environment: expect.objectContaining({
+      BK_BUNNY_JOB_CPU_MILLIS: "1000",
+      BK_BUNNY_JOB_MEMORY_MIB: "4096",
+    }),
+  });
 
   const newRunner = f.runners().find((r) => r.id !== oldRunner.id)!;
   const newAppId = newRunner.appId!;
@@ -6419,7 +6750,7 @@ test("replace-runner completes cleanly on a packed multi-container app without s
 test("replace-runner refreshing a 1x1 remainder in a 10-runner packed pool (3x3 + 1x1) uses total agent capacity for restoreTo and never shrinks the 3x3 app", async () => {
   const f = await fixture({ quota: 10, fleetCeiling: 20, poolCeiling: 12 });
   expect(
-    await setEmptyPoolConfiguration(f.store, {
+    await setPoolConfiguration(f.store, {
       poolId: "pool-a",
       revision: f.store.listPools(["pool-a"])[0]!.revision,
       actor: "fixture-actor",

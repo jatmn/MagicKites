@@ -56,6 +56,7 @@ import {
   type BunnyClient,
 } from "../../providers/bunny.ts";
 import {
+  configRolloutNeedsAttention,
   idleRecoveryRetriesExhausted,
   lastIntentAttempt,
   loadLoopState,
@@ -188,10 +189,15 @@ interface Observed {
   }>;
   /** First-seen timestamps of currently unready extra containers (for grace-window tracking). */
   unhealthyContainers: Record<string, number>;
-  /** Ready runners needing a release, telemetry URL or supervisor credential replacement. */
+  /** Ready runners needing a release, telemetry URL, supervisor credential or runner setup replacement. */
   driftedRunners: Map<
     string,
-    "release" | "telemetry" | "credential" | "restart" | "supervision"
+    | "release"
+    | "telemetry"
+    | "credential"
+    | "restart"
+    | "supervision"
+    | "config"
   >;
 }
 
@@ -651,6 +657,16 @@ async function observe(
       else if (pool.routingBackend !== "buildkite" && runner.supervisorExpired)
         driftedRunners.set(runner.runnerId, "credential");
     }
+  }
+  // Every replacement uses the latest runner setup, so any other reason takes precedence.
+  for (const runner of pool.runners) {
+    if (
+      runner.state === "ready" &&
+      runner.appId &&
+      runner.configRevision < pool.configRevision &&
+      !driftedRunners.has(runner.runnerId)
+    )
+      driftedRunners.set(runner.runnerId, "config");
   }
   const previousUnhealthy = previous?.unhealthyContainers ?? {};
   if (deps.bunny) {
@@ -2265,7 +2281,8 @@ async function stopWithoutPolicy(
 }
 
 /**
- * A control-loop upgrade still running toward a release the pool has since moved off, as a rollback does.
+ * A control-loop upgrade still running toward a release the pool has since moved off, as a rollback does,
+ * or a runner setup rollout for a setup saved over since.
  * Only a pool with a scaling policy supersedes it, since its policy then restores the pool's size.
  */
 function staleUpgrade(
@@ -2281,7 +2298,11 @@ function staleUpgrade(
   const recorded = JSON.parse(active.target) as {
     upgrade?: boolean;
     digest?: string;
+    configRevision?: number;
   };
+  // A runner setup rollout is re-evaluated against the setup saved since.
+  if (recorded.configRevision !== undefined)
+    return recorded.configRevision !== pool.configRevision;
   const digest = active.rollbackDigest ?? recorded.digest;
   // Smoke verification handles the changed pin and can drain the temporary successor itself.
   return (
@@ -2453,7 +2474,7 @@ async function replaceUnhealthySidecarRunner(
   return { poolId: pool.poolId, outcome: "container-unhealthy-waiting" };
 }
 
-/** Runners needing a guarded rollout for a release, sidecar or manager domain change. */
+/** Runners needing a guarded rollout for a release, sidecar, manager domain or runner setup change. */
 function outdatedRunners(pool: LoopPool, observed?: Observed) {
   const expectedDigest = pool.imageDigest;
   return pool.imageDigest === null
@@ -2466,7 +2487,7 @@ function outdatedRunners(pool: LoopPool, observed?: Observed) {
 }
 
 /**
- * Replace one idle runner that still runs an old release. With room for one
+ * Replace one idle runner that still runs an old release or runner setup. With room for one
  * more runner the engine creates its successor first; without, it retires
  * first only when the release change allowed reduced capacity, and otherwise
  * the upgrade waits for room.
@@ -2522,6 +2543,36 @@ async function upgrade(
             ? "supervisor-migration"
             : "telemetry-migration",
       drift === "restart" ? candidate.supervisorRestartAt : null,
+    );
+  }
+  // A saved runner setup has no reduced-capacity approval to wait for. The engine creates the successor
+  // first when the pool, fleet and account have room, and otherwise retires the idle runner first, even a
+  // pool's only one, so a pool at its ceiling still rolls over. One that needed attention waits for the
+  // next save instead of failing again every pass.
+  if (drift === "config" && candidate.releaseDigest === pool.imageDigest) {
+    if (
+      await configRolloutNeedsAttention(
+        deps.store,
+        pool.poolId,
+        pool.configRevision,
+      )
+    )
+      return { poolId: pool.poolId, outcome: "config-rollout-needs-attention" };
+    return submit(
+      deps,
+      lease,
+      pool,
+      `config-rollout:${candidate.runnerId}:${pool.configRevision}`,
+      "replace-runner",
+      {
+        runnerId: candidate.runnerId,
+        steady,
+        configRevision: pool.configRevision,
+        retireFirst: true,
+      },
+      candidate.runnerId,
+      now,
+      "config-rollout",
     );
   }
   // Retiring first is allowed only with another runner left working (connected and not paused), so a

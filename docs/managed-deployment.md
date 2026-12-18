@@ -608,18 +608,13 @@ The manager applies these limits only when it creates a runner. See the
 [Bunny runner limits guide](runner-limits.md) for measured memory, ephemeral
 disk, `/tmp` tmpfs, gVisor, and lane-sizing guidance when choosing a pool size.
 
-Before changing the limits on a populated pool, make sure provider writes are
-enabled (`BK_BUNNY_WRITES=on`) and the
-[retirement checks](#validate-retirement-after-the-first-smoke-build) are
-verified so the pool can drain. If the pool is on, choose **Turn pool off**.
-Wait for the pool to empty. Saving requires all operations for the pool to
-finish and any pending effects on Bunny or Buildkite to be confirmed.
-
-Save the new limits in **Runner setup**. If the save is blocked,
-check **Activity** for recent pool actions marked **in progress** or
-**still being confirmed**. After saving, turn the pool back on only if you
-turned it off for this update. This returns the pool to its saved
-scaling settings.
+Save new limits in **Runner setup** while the pool runs. New runners use them
+at once. The control loop replaces existing runners one at a time as they
+become idle, which needs provider writes (`BK_BUNNY_WRITES=on`) and verified
+[retirement checks](#validate-retirement-after-the-first-smoke-build).
+**Runner setup** shows **Updating** with how many runners already use the
+saved setup. Only a change of job routing or queue still needs the pool off
+and empty, with its actions finished.
 
 Per-runner limits apply to the **Runner number** in the runner name and carry forward
 when that number is reused. Leave a field blank to use the pool limit.

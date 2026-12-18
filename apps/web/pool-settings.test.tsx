@@ -1559,7 +1559,10 @@ test("Runner setup shows the saved GitHub route without queue or token fields", 
   expect(html).not.toContain('name="agentToken"');
 });
 
-function renderRunnerSetup(configuration: Partial<Configuration> = {}) {
+function renderRunnerSetup(
+  configuration: Partial<Configuration> = {},
+  rollout?: { runners: number; outdated: number },
+) {
   return renderToStaticMarkup(
     <RunnerConfiguration
       poolId="pool-a"
@@ -1590,6 +1593,7 @@ function renderRunnerSetup(configuration: Partial<Configuration> = {}) {
           queueKey: "ci-linux",
           ...configuration,
         },
+        ...(rollout ? { rollout } : {}),
       }}
     />,
   );
@@ -1634,6 +1638,17 @@ test("Runner setup shows name, region, size and routing first and keeps the rest
       advancedSection,
     )?.[0],
   ).toContain('data-state="open"');
+});
+
+test("Runner setup saves on a running pool and shows the rollout like a release update", () => {
+  const idle = renderRunnerSetup({}, { runners: 3, outdated: 0 });
+  expect(idle).not.toContain("Stop the pool");
+  expect(idle).toContain("Changes roll out to runners as they become idle.");
+  expect(idle).not.toContain("Updating");
+  expect(idle).not.toMatch(/<fieldset[^>]* disabled=""/);
+  const rolling = renderRunnerSetup({}, { runners: 3, outdated: 2 });
+  expect(rolling).toContain("Updating · 1 of 3 runners");
+  expect(rolling).not.toContain("Stop the pool");
 });
 
 test("the installation checklist gives exact DNS, HTTPS and OAuth instructions", () => {
