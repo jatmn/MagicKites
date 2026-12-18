@@ -527,6 +527,18 @@ const contrastChecks: ReadonlyArray<{
     label: "RAM meter bar on meter track",
   },
   {
+    fg: "--warn-border",
+    bg: "--meter-track",
+    min: 3.0,
+    label: "Elevated utilization gauge and bar on meter track",
+  },
+  {
+    fg: "--error",
+    bg: "--meter-track",
+    min: 3.0,
+    label: "High utilization gauge and bar on meter track",
+  },
+  {
     fg: "--paper",
     bg: "--quiet-border",
     min: 3.0,

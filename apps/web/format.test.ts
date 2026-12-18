@@ -8,6 +8,10 @@ import {
   formatMicrodollars,
   formatMicrodollarsPrecise,
   formatMinutes,
+  formatTransferGb,
+  formatUsage,
+  bytes,
+  cores,
   formatWaitSeconds,
 } from "./format.ts";
 
@@ -158,4 +162,20 @@ test("chart tooltips show each time range once above compact series rows", () =>
       "{marker0|}Standard (previous period)  1",
     ].join("\n"),
   );
+});
+
+test("usage against a limit states both sides and the share, never only a percentage", () => {
+  expect(formatUsage(39.9 * 2 ** 20, 2 ** 30, bytes)).toBe(
+    "39.9 MB / 1 GB · 3.9%",
+  );
+  expect(formatUsage(0.5, 1.25, cores)).toBe("0.5 cores / 1.25 cores · 40%");
+  expect(formatUsage(null, 2, cores)).toBe("— / 2 cores");
+  expect(formatUsage(1, null, cores)).toBe("1 core");
+  expect(formatUsage(1, 0, cores)).toBe("1 core / 0 cores");
+});
+
+test("network transfer volumes use decimal KB, MB and GB", () => {
+  expect(formatTransferGb(0)).toBe("0 MB");
+  expect(formatTransferGb(0.0125)).toBe("12.5 MB");
+  expect(formatTransferGb(1.25)).toBe("1.25 GB");
 });

@@ -14,7 +14,7 @@ import {
 } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { AnalyticsDashboardResponse } from "../../packages/metrics/analytics.ts";
-import { hasMeasurements } from "./analytics-model.ts";
+import { hasMeasurements, sumReportPoints } from "./analytics-model.ts";
 import { fetchJson, queries } from "./queries.ts";
 import {
   ActionButton,
@@ -35,6 +35,7 @@ import {
   TableHead,
   TableRow,
   TableCell,
+  UtilizationBar,
 } from "./ui/index.ts";
 import { fleetLabels, shellLabels } from "./dashboard-labels.ts";
 import {
@@ -64,6 +65,7 @@ import {
   type RunnerLifecycle,
   type RunnerState,
   type SortField,
+  usageMeter,
 } from "./fleet-model.ts";
 import {
   dashboardHref,
@@ -77,6 +79,7 @@ import {
   type JobsResponse,
   type PoolQueueSummaryView,
 } from "./jobs-model.ts";
+import { NetworkTrafficCard } from "./network-traffic.tsx";
 import { PoolOverview, runnerSegments } from "./pool-overview.tsx";
 import { IconButton } from "./ui/icon-button.tsx";
 import { InfoTip, MissingDash } from "./ui/info-tip.tsx";
@@ -86,8 +89,8 @@ import {
   count,
   formatDuration,
   dateTime,
+  formatUsage,
   numericDateTime,
-  percentOneDecimal,
   threeDecimals,
 } from "./format.ts";
 
@@ -196,6 +199,26 @@ export function LimitAttentionBadge({
   );
 }
 
+/** Usage against a limit in a table cell: explicit text with a utilization bar. */
+export function UsageBar({
+  label,
+  used,
+  limit,
+  format,
+}: {
+  label: string;
+  used: number | null;
+  limit: number | null;
+  format: (value: number | null) => string;
+}) {
+  const meter = usageMeter(label, used, limit, format);
+  return meter ? (
+    <UtilizationBar {...meter} />
+  ) : (
+    formatUsage(used, limit, format)
+  );
+}
+
 export function Badge({
   label,
   tone,
@@ -256,7 +279,7 @@ export function FleetTotals({
   period?: FleetPeriod;
   onPeriodChange?: (period: FleetPeriod) => void;
 }) {
-  const path = `/v1/analytics?range=${period}&metrics=running,jobs,cpuCores,ramBytes&group=fleet`;
+  const path = `/v1/analytics?range=${period}&metrics=running,jobs,cpuCores,ramBytes,outboundBytes&group=fleet`;
   const { data, isError } = useQuery(
     {
       queryKey: ["manager-history", path],
@@ -326,19 +349,19 @@ export function FleetTotals({
       configured && unconfigured
         ? ` across ${count(configured)} of ${count(configured + unconfigured)} runners`
         : "";
+    const meter = usageMeter(`${label} use`, covered, limit, format);
     return (
       <StatCard
         label={label}
         value={format(used)}
         sparkline={sparkline}
+        utilization={meter}
         tone={ratio !== null && ratio >= 0.9 ? "attention" : "default"}
         detail={
           used === null
             ? "Waiting for runner readings"
-            : ratio !== null
-              ? percentOneDecimal.format(ratio) +
-                " of configured limits" +
-                (coverage ? " (partial)" : "")
+            : meter
+              ? meter.valueText + (coverage ? " (partial)" : "")
               : undefined
         }
         help={
@@ -414,6 +437,11 @@ export function FleetTotals({
           trend("ramBytes", "Memory", "GB"),
         )}
       </StatCardGrid>
+      <NetworkTrafficCard
+        period={formatPeriodLabel(period)}
+        outboundGb={data && sumReportPoints(data.reports.outboundBytes)}
+        failed={isError}
+      />
       {(isError || chart.isError) && (
         <EmptyState
           tone="unavailable"
@@ -1015,6 +1043,7 @@ const RunnerRow = memo(
   function RunnerRow({ row }: { row: ContainerRow }) {
     const lifecycle = resolveRowLifecycle(row);
     const job = displayAgent(row)?.job;
+    const { cpu, ram } = runnerResourceReadings(row);
     const name =
       row.pod.containers.length > 1
         ? row.worker + " · " + row.container.name
@@ -1047,8 +1076,22 @@ const RunnerRow = memo(
           <LifecycleBadge lifecycle={lifecycle} />
         </TableCell>
         <TableCell>{job ? <JobLink job={job} /> : "—"}</TableCell>
-        <TableCell align="right">{cores(row.pod.cpuCores)}</TableCell>
-        <TableCell align="right">{bytes(row.pod.ramBytes)}</TableCell>
+        <TableCell align="right">
+          <UsageBar
+            label={`${name} CPU use`}
+            used={cpu.used}
+            limit={cpu.limit}
+            format={cores}
+          />
+        </TableCell>
+        <TableCell align="right">
+          <UsageBar
+            label={`${name} memory use`}
+            used={ram.used}
+            limit={ram.limit}
+            format={bytes}
+          />
+        </TableCell>
         <TableCell>{runnerVersion(row.runner) || "—"}</TableCell>
       </TableRow>
     );

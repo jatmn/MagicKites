@@ -24,7 +24,7 @@ import {
   type FleetResponse,
   type Pool,
 } from "./fleet-model.ts";
-import { useSecondClock } from "./fleet-view.tsx";
+import { UsageBar, useSecondClock } from "./fleet-view.tsx";
 import { type PoolQueueSummaryView } from "./jobs-model.ts";
 import type { ReleasesView } from "./releases-model.ts";
 import { Button } from "./ui/button.tsx";
@@ -44,7 +44,6 @@ import {
   cores,
   count,
   formatWaitSeconds,
-  formatShareOfLimit,
   timeWithSeconds,
 } from "./format.ts";
 
@@ -680,19 +679,33 @@ function poolDirectoryColumns(
       id: "cpu",
       header: "CPU",
       align: "right",
-      cell: ({ overview }) =>
-        overview.cpuLimitCores
-          ? formatShareOfLimit(overview.cpuCores, overview.cpuLimitCores)
-          : cores(overview.cpuCores),
+      cell: ({ pool, overview }) =>
+        overview.cpuLimitCores ? (
+          <UsageBar
+            label={`${pool.name} CPU use`}
+            used={overview.cpuCores}
+            limit={overview.cpuLimitCores}
+            format={cores}
+          />
+        ) : (
+          cores(overview.cpuCores)
+        ),
     },
     {
       id: "memory",
       header: "Memory",
       align: "right",
-      cell: ({ overview }) =>
-        overview.ramLimitBytes
-          ? formatShareOfLimit(overview.ramBytes, overview.ramLimitBytes)
-          : bytes(overview.ramBytes),
+      cell: ({ pool, overview }) =>
+        overview.ramLimitBytes ? (
+          <UsageBar
+            label={`${pool.name} memory use`}
+            used={overview.ramBytes}
+            limit={overview.ramLimitBytes}
+            format={bytes}
+          />
+        ) : (
+          bytes(overview.ramBytes)
+        ),
     },
     {
       id: "version",

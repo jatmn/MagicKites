@@ -1,6 +1,7 @@
 import type { ComponentProps, ReactNode } from "react";
 import { cn } from "./cn.ts";
 import { InfoTip } from "./info-tip.tsx";
+import { UtilizationGauge, type UtilizationProps } from "./utilization.tsx";
 
 export type StatCardTone = "default" | "good" | "attention" | "critical";
 
@@ -22,6 +23,8 @@ export interface StatCardProps {
   tone?: StatCardTone | undefined;
   /** Optional sparkline element rendered below the KPI value. */
   sparkline?: ReactNode | undefined;
+  /** Optional usage against a limit, shown as a gauge beside the value. */
+  utilization?: UtilizationProps | undefined;
   /** Optional drill-down link covering the entire card. */
   href?: string | undefined;
   className?: string | undefined;
@@ -38,9 +41,21 @@ export function StatCard({
   help,
   tone = "default",
   sparkline,
+  utilization,
   href,
   className,
 }: StatCardProps) {
+  const valueRow = (
+    <div
+      data-slot="stat-value"
+      className={cn(
+        "flex flex-wrap items-baseline gap-x-[var(--space-2)] gap-y-[var(--space-1)] text-[length:var(--text-kpi)] leading-[1.2] font-[650] tabular-nums",
+        valueToneClasses[tone],
+      )}
+    >
+      {value}
+    </div>
+  );
   return (
     <div
       data-slot="stat-card"
@@ -65,15 +80,14 @@ export function StatCard({
         )}
         {help && <InfoTip text={help} />}
       </div>
-      <div
-        data-slot="stat-value"
-        className={cn(
-          "flex flex-wrap items-baseline gap-x-[var(--space-2)] gap-y-[var(--space-1)] text-[length:var(--text-kpi)] leading-[1.2] font-[650] tabular-nums",
-          valueToneClasses[tone],
-        )}
-      >
-        {value}
-      </div>
+      {utilization ? (
+        <div className="flex min-w-0 items-center justify-between gap-[var(--space-2)]">
+          {valueRow}
+          <UtilizationGauge {...utilization} />
+        </div>
+      ) : (
+        valueRow
+      )}
       {sparkline && <div className="min-w-0">{sparkline}</div>}
       {detail !== undefined && detail !== null && detail !== "" && (
         <div

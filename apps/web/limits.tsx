@@ -6,7 +6,7 @@ import {
   planRunnerPacking,
   podPackingLimitsFromCeiling,
 } from "../../packages/control/store/runner-resources.ts";
-import { type FleetResponse, type Pool } from "./fleet-model.ts";
+import { type FleetResponse, type Pool, usageMeter } from "./fleet-model.ts";
 import { dashboardHref } from "./dashboard-navigation.ts";
 import {
   AttentionList,
@@ -226,6 +226,7 @@ function fleetStat(label: string, used: Reading, max: Reading, help: string) {
     <StatCard
       label={label}
       value={reading(used, max) ?? "—"}
+      utilization={usageMeter(label + " use", used, max, count)}
       help={help}
       detail={
         max == null

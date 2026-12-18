@@ -45,6 +45,7 @@ import {
   mergeChartReports,
   mergeRunnerSizeSeries,
   selectEventPanelIndex,
+  sumReportPoints,
 } from "./analytics-model.ts";
 import { groupRunnerSizeCounts } from "../../packages/control/store/runner-resources.ts";
 import {
@@ -64,6 +65,7 @@ import type { FleetResponse } from "./fleet-model.ts";
 import { Badge } from "./fleet-view.tsx";
 import { Icon } from "./icons.tsx";
 import { type PoolQueueSummaryView } from "./jobs-model.ts";
+import { NetworkTrafficCard } from "./network-traffic.tsx";
 import { queries } from "./queries.ts";
 import { Button } from "./ui/button.tsx";
 import {
@@ -362,21 +364,6 @@ function latestPointValue(
     }
   }
   return latestVal;
-}
-
-function sumReportPoints(report: AnalyticsResponse | undefined): number | null {
-  if (!report) return null;
-  let total = 0;
-  let count = 0;
-  for (const series of report.current) {
-    for (const point of series.points) {
-      if (point.value !== null) {
-        total += point.value;
-        count++;
-      }
-    }
-  }
-  return count > 0 ? total : null;
 }
 
 function distinctSeriesCount(
@@ -1914,6 +1901,7 @@ export function AnalyticsDashboard({
         ...new Set([
           ...sparkSpecs.flatMap(({ metrics }) => metrics),
           "canceled" as const,
+          "outboundBytes" as const,
         ]),
       ];
     }
@@ -2731,6 +2719,10 @@ export function AnalyticsDashboard({
                 })}
               </div>
             )}
+            <NetworkTrafficCard
+              outboundGb={grid && sumReportPoints(grid.reports.outboundBytes)}
+              failed={series.isError}
+            />
             {active && !series.isError && (
               <div
                 className={gridClasses}

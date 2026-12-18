@@ -98,16 +98,31 @@ import {
   TooltipProvider,
   TooltipTrigger,
   UnavailableState,
+  UtilizationBar,
+  UtilizationGauge,
   clearToasts,
   dismissToast,
   getToastSnapshot,
   shouldDismissToastOnEscape,
   toast,
+  utilizationLevel,
+  utilizationThresholds,
 } from "./index.ts";
 
 afterEach(() => {
   clearToasts();
 });
+
+function gauge(value: number, max = 100) {
+  return renderToStaticMarkup(
+    <UtilizationGauge
+      label="Memory use"
+      value={value}
+      max={max}
+      valueText={`${value} MB / ${max} MB`}
+    />,
+  );
+}
 
 describe("apps/web/ui shared layer", () => {
   test("PageHeader and PageShell render breadcrumbs, status, actions, sub-nav, and side menu", () => {
@@ -212,6 +227,105 @@ describe("apps/web/ui shared layer", () => {
       /<button[^>]*data-slot="tooltip-trigger"[^>]*type="button"[^>]*aria-label="Runners currently reporting to the manager\."[^>]*><svg[^>]*aria-hidden="true"/,
     );
     expect(html).toContain('data-spark="1"');
+  });
+
+  test("utilization levels switch from low to elevated at 70% and to high at 90%", () => {
+    expect(utilizationThresholds).toEqual({ elevated: 0.7, high: 0.9 });
+    expect(utilizationLevel(0)).toBe("low");
+    expect(utilizationLevel(0.6999)).toBe("low");
+    expect(utilizationLevel(0.7)).toBe("elevated");
+    expect(utilizationLevel(0.8999)).toBe("elevated");
+    expect(utilizationLevel(0.9)).toBe("high");
+    expect(utilizationLevel(1.5)).toBe("high");
+  });
+
+  test("UtilizationGauge is a labelled meter coloured by level and clamped to its limit", () => {
+    const low = gauge(4);
+    expect(low).toContain(
+      'role="meter" aria-label="Memory use" aria-valuemin="0" aria-valuemax="100" aria-valuenow="4" aria-valuetext="4 MB / 100 MB"',
+    );
+    expect(low).toContain('data-level="low"');
+    expect(low).toContain('stroke-dasharray="4 100"');
+    expect(low).toContain("stroke-[var(--accent)]");
+    expect(low).toContain("stroke-[var(--meter-track)]");
+    expect(low).toContain('title="4 MB / 100 MB"');
+    const elevated = gauge(75);
+    expect(elevated).toContain('data-level="elevated"');
+    expect(elevated).toContain("stroke-[var(--warn-border)]");
+    const over = gauge(150);
+    expect(over).toContain('data-level="high"');
+    expect(over).toContain('aria-valuenow="100"');
+    expect(over).toContain('stroke-dasharray="100 100"');
+    expect(over).toContain("stroke-[var(--error)]");
+    // A tiny non-zero reading stays visible; zero draws only the track.
+    expect(gauge(0.1, 1000)).toContain('stroke-dasharray="2 100"');
+    expect(gauge(0)).not.toContain("stroke-dasharray");
+    expect(
+      renderToStaticMarkup(
+        <UtilizationGauge
+          size="sm"
+          label="CPU use"
+          value={1}
+          max={2}
+          valueText="1 / 2"
+        />,
+      ),
+    ).toContain("size-4");
+    expect(gauge(1, 0)).toBe("");
+    expect(gauge(Number.NaN)).toBe("");
+  });
+
+  test("UtilizationBar shows the explicit limit text above a coloured meter bar", () => {
+    const html = renderToStaticMarkup(
+      <UtilizationBar
+        label="Runner CPU use"
+        value={1.9}
+        max={2}
+        valueText="1.9 cores / 2 cores · 95%"
+      />,
+    );
+    expect(html).toContain('data-slot="utilization-bar" data-level="high"');
+    expect(html).toContain("<span>1.9 cores / 2 cores · 95%</span>");
+    expect(html).toContain(
+      'role="meter" aria-label="Runner CPU use" aria-valuemin="0" aria-valuemax="2" aria-valuenow="1.9" aria-valuetext="1.9 cores / 2 cores · 95%"',
+    );
+    expect(html).toContain("bg-[var(--meter-track)]");
+    expect(html).toContain("bg-[var(--error)]");
+    expect(html).toContain('style="width:95%"');
+    expect(
+      renderToStaticMarkup(
+        <UtilizationBar
+          label="CPU"
+          value={1}
+          max={0}
+          valueText="1 core / 0 cores"
+        />,
+      ),
+    ).toBe("1 core / 0 cores");
+  });
+
+  test("StatCard shows a utilization gauge beside the value", () => {
+    const html = renderToStaticMarkup(
+      <StatCard
+        label="Memory"
+        value="39.9 MB"
+        detail="39.9 MB / 1 GB · 4%"
+        utilization={{
+          label: "Memory use",
+          value: 39.9,
+          max: 1024,
+          valueText: "39.9 MB / 1 GB · 4%",
+        }}
+      />,
+    );
+    expect(html).toMatch(
+      /data-slot="stat-value"[^>]*>39\.9 MB<\/div><span role="meter" aria-label="Memory use"/,
+    );
+    expect(html).toContain('data-level="low"');
+    expect(html).toContain("39.9 MB / 1 GB · 4%");
+    expect(
+      renderToStaticMarkup(<StatCard label="Memory" value="1 GB" />),
+    ).not.toContain("utilization-gauge");
   });
 
   test("optional help preserves values and omits empty triggers", () => {

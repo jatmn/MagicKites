@@ -1,7 +1,8 @@
 import type { FormEvent, ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { capacityLabels } from "./dashboard-labels.ts";
-import type { FleetResponse } from "./fleet-model.ts";
+import { usageMeter, type FleetResponse } from "./fleet-model.ts";
+import { count, formatUsage } from "./format.ts";
 import { NumberField, wholeNumber } from "./pool-settings.tsx";
 import { fetchJson, queries } from "./queries.ts";
 import { failure, send, type EditorSession } from "./settings.ts";
@@ -170,16 +171,16 @@ export function FleetCeilingMeter({
         <StatCard
           label={capacityLabels.used}
           value={usage.percent === null ? "—" : usage.percent + "%"}
-          sparkline={
-            usage.percent !== null && (
-              <meter
-                className="w-full"
-                aria-label="Fleet maximum runners utilization"
-                min={0}
-                max={100}
-                value={Math.min(usage.percent, 100)}
-              />
-            )
+          utilization={usageMeter(
+            "Fleet maximum runners utilization",
+            usage.activeRunners,
+            usage.fleetCeiling,
+            count,
+          )}
+          detail={
+            usage.fleetCeiling === null
+              ? undefined
+              : formatUsage(usage.activeRunners, usage.fleetCeiling, count)
           }
         />
         <StatCard

@@ -7,6 +7,7 @@ import {
   poolLimitEnforcement,
   poolOverview,
   type Pool,
+  usageMeter,
 } from "./fleet-model.ts";
 import { describePolicyIssues } from "../../packages/control/activity/policy.ts";
 import {
@@ -75,9 +76,6 @@ const PoolActivity = memo(function PoolActivity({
     </Suspense>
   );
 });
-
-const ratio = (value: number | null) =>
-  value === null ? undefined : `${Math.round(value * 100)}% of limit`;
 
 // Count each managed runner once, including paused agents finishing a job.
 export function runnerSegments(pool: Pool) {
@@ -322,6 +320,18 @@ export const PoolOverview = memo(function PoolOverview({
   const totals = pool.jobs?.period === period ? pool.jobs : undefined;
   const stats = poolOverview(pool);
   const states = runnerSegments(pool);
+  const cpuMeter = usageMeter(
+    "Pool CPU use",
+    stats.cpuCores,
+    stats.cpuLimitCores,
+    cores,
+  );
+  const ramMeter = usageMeter(
+    "Pool memory use",
+    stats.ramBytes,
+    stats.ramLimitBytes,
+    bytes,
+  );
   const problem =
     queueError ||
     (incomplete
@@ -378,14 +388,16 @@ export const PoolOverview = memo(function PoolOverview({
           wrapDetail
           label="CPU"
           value={stats.cpuCores === null ? "—" : cores(stats.cpuCores)}
-          detail={ratio(stats.cpuRatio)}
+          utilization={cpuMeter}
+          detail={cpuMeter?.valueText}
           href={analytics("resources")}
         />
         <StatCard
           wrapDetail
           label="Memory"
           value={stats.ramBytes === null ? "—" : bytes(stats.ramBytes)}
-          detail={ratio(stats.ramRatio)}
+          utilization={ramMeter}
+          detail={ramMeter?.valueText}
           href={analytics("resources")}
         />
       </StatCardGrid>

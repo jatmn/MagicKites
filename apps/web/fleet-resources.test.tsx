@@ -117,14 +117,21 @@ test("renders observed usage against configured runner limits without leaking Bu
   expect(table).toContain('href="#/pools/pool"');
   expect(table).not.toContain("All pools");
   expect(table.match(/data-slot="table-head"/g)).toHaveLength(7);
-  expect(table).toContain("0.5 cores");
-  expect(table).toContain("256 MB");
+  expect(table).toContain(
+    'role="meter" aria-label="Runner CPU use" aria-valuemin="0" aria-valuemax="1.25" aria-valuenow="0.5" aria-valuetext="0.5 cores / 1.25 cores · 40%"',
+  );
+  expect(table).toContain(
+    'aria-label="Runner memory use" aria-valuemin="0" aria-valuemax="536870912" aria-valuenow="268435456" aria-valuetext="256 MB / 512 MB · 50%"',
+  );
+  expect(
+    table.match(/data-slot="utilization-bar" data-level="low"/g),
+  ).toHaveLength(2);
   const [first] = containerRows(pools);
   if (!first) throw new Error("Expected a runner");
   const detail = renderToStaticMarkup(<RunnerDiagnostics row={first} />);
   expect(detail).toContain("Custom · 1.25 cores / 512 MB");
-  expect(detail).toContain("0.5 cores / 1.25 cores (40%)");
-  expect(detail).toContain("256 MB / 512 MB (50%)");
+  expect(detail).toContain("0.5 cores / 1.25 cores · 40%");
+  expect(detail).toContain("256 MB / 512 MB · 50%");
   expect(detail).not.toContain("Bunny per pod");
 
   const pool = renderToStaticMarkup(
@@ -150,7 +157,11 @@ test("renders observed usage against configured runner limits without leaking Bu
   expect(pool).toContain("Standard · 2 cores / 8 GB");
   expect(pool).toContain("1 × Custom");
   expect(pool).toContain("0.5 cores");
-  expect(pool).toContain("40% of limit");
+  expect(pool).toContain(">0.5 cores / 1.25 cores · 40%<");
+  expect(pool).toContain(
+    'aria-label="Pool CPU use" aria-valuemin="0" aria-valuemax="1.25" aria-valuenow="0.5"',
+  );
+  expect(pool).not.toContain("% of limit");
   expect(pool).toContain("256 MB");
   expect(pool).toContain("Jobs in period");
   expect(pool).toContain("12 passed, 2 failed");
@@ -274,9 +285,13 @@ test("shows near and over-limit diagnostics with actual usage, and filters runne
   const details = rows
     .map((row) => renderToStaticMarkup(<RunnerDiagnostics row={row} />))
     .join("");
-  expect(details).toContain("1.9 cores / 2 cores (95%)");
+  expect(details).toContain("1.9 cores / 2 cores · 95%");
   expect(details).toContain("Near limit");
-  expect(details).toContain("1.2 cores / 1 core (120%)");
+  expect(details).toContain("1.2 cores / 1 core · 120%");
+  // Over the limit, the gauge stays within its range and the text states the real share.
+  expect(details).toContain(
+    'aria-valuemax="1" aria-valuenow="1" aria-valuetext="1.2 cores / 1 core · 120%" data-slot="utilization-gauge" data-level="high"',
+  );
   expect(details).toContain("Over limit");
   expect(html).toContain(">All sizes</option>");
 
@@ -352,7 +367,10 @@ test("FleetTotals displays partial-fleet counts with coverage tip, visible reaso
   expect(partialHtml).toContain("Jobs run (7 d)");
   expect(partialHtml).toContain(">42<");
   expect(partialHtml).toContain("40 passed, 2 failed");
-  expect(partialHtml).toContain("37.5% of configured limits");
+  expect(partialHtml).toContain(">1.5 cores / 4 cores · 37.5%<");
+  expect(partialHtml).toContain(
+    'aria-label="CPU use" aria-valuemin="0" aria-valuemax="4" aria-valuenow="1.5"',
+  );
   expect(partialHtml).not.toContain("16 cores");
 
   const zeroHtml = renderToStaticMarkup(
@@ -396,8 +414,10 @@ test("FleetTotals displays partial-fleet counts with coverage tip, visible reaso
   expect(zeroHtml).toContain("2 pools not reporting");
   expect(zeroHtml).toContain("No pools reporting");
   expect(zeroHtml).toContain("No job history yet");
-  expect(zeroHtml).not.toContain("unavailable");
-  expect(zeroHtml.match(/>—</g)).toHaveLength(4);
+  // The KPI cards give reasons; the traffic card below states its own.
+  const zeroCards = zeroHtml.split('<section data-slot="card"')[0] ?? "";
+  expect(zeroCards).not.toContain("unavailable");
+  expect(zeroCards.match(/>—</g)).toHaveLength(4);
 
   // Period query parameter round-trips cleanly through dashboard navigation helpers.
   expect(dashboardHref({ section: "fleet", period: "24h" })).toBe("#/fleet");
@@ -1629,8 +1649,11 @@ test("FleetTotals displays partial configured-limit coverage, canceled jobs, and
   expect(totalsHtml).toContain(
     "4 GB used against 8 GB configured across 1 of 2 runners",
   );
-  expect(totalsHtml).toContain("75% of configured limits (partial)");
-  expect(totalsHtml).toContain("50% of configured limits (partial)");
+  expect(totalsHtml).toContain("1.5 cores / 2 cores · 75% (partial)");
+  expect(totalsHtml).toContain("4 GB / 8 GB · 50% (partial)");
+  expect(totalsHtml).toContain(
+    'data-slot="utilization-gauge" data-level="elevated"',
+  );
   expect(totalsHtml).toContain("10 passed, 2 failed, 3 canceled");
   expect(totalsHtml).not.toContain('data-metric="jobs"');
 
@@ -1659,8 +1682,8 @@ test("FleetTotals displays partial configured-limit coverage, canceled jobs, and
   );
   expect(configuredDetail).toContain("CPU used / limit");
   expect(configuredDetail).toContain("Memory used / limit");
-  expect(configuredDetail).toContain("1.5 cores / 2 cores (75%)");
-  expect(configuredDetail).toContain("4 GB / 8 GB (50%)");
+  expect(configuredDetail).toContain("1.5 cores / 2 cores · 75%");
+  expect(configuredDetail).toContain("4 GB / 8 GB · 50%");
   expect(configuredDetail).not.toContain("Bunny maximum");
 
   const byMaximum = selectRows(

@@ -190,7 +190,7 @@ export function formatMebibytesAsGb(mib: number): string {
   return `${Number((mib / 1024).toFixed(2))} GB`;
 }
 
-/** A value against its limit, with the percentage used. */
+/** A value against its limit with the share used ("39.9 MB / 1 GB · 4%"). */
 export function formatUsage(
   value: number | null,
   limit: number | null,
@@ -199,26 +199,30 @@ export function formatUsage(
   if (limit === null) return value === null ? "—" : format(value);
   const formatted = `${value === null ? "—" : format(value)} / ${format(limit)}`;
   return value !== null && limit > 0
-    ? `${formatted} (${percentOneDecimal.format(value / limit)})`
+    ? `${formatted} · ${percentOneDecimal.format(value / limit)}`
     : formatted;
 }
 
-/** A whole percentage of a limit, or a dash when either side is unknown. */
-export function formatShareOfLimit(
-  value: number | null,
-  limit: number | null,
-): string {
-  if (
-    value === null ||
-    limit === null ||
-    !Number.isFinite(value) ||
-    !Number.isFinite(limit) ||
-    value < 0 ||
-    limit <= 0
-  ) {
-    return "—";
+/** Network transfer volume (in decimal GB) with adaptive KB/MB/GB units. Never renders "0.00 GB" for nonzero traffic. */
+export function formatTransferGb(egressGb: number): string {
+  if (!Number.isFinite(egressGb) || egressGb <= 0) return "0 MB";
+  const kb = egressGb * 1_000_000;
+  if (kb < 1) return "< 1 KB";
+  if (kb < 10) return `${oneDecimal.format(kb)} KB`;
+  const roundedKb = Math.round(kb);
+  if (roundedKb < 1_000) return `${wholeNumber.format(roundedKb)} KB`;
+
+  const mb = egressGb * 1_000;
+  if (mb < 100) {
+    const roundedMb = Math.round(mb * 10) / 10;
+    if (roundedMb < 100) return `${oneDecimal.format(roundedMb)} MB`;
   }
-  return `${Math.round((value / limit) * 100)}%`;
+  const roundedMb = Math.round(mb);
+  if (roundedMb < 1_000) return `${wholeNumber.format(roundedMb)} MB`;
+
+  if (egressGb < 10) return `${twoDecimals.format(egressGb)} GB`;
+  if (egressGb < 100) return `${oneDecimal.format(egressGb)} GB`;
+  return `${wholeNumber.format(Math.round(egressGb))} GB`;
 }
 
 export function formatPercent(value: number | null | undefined): string {

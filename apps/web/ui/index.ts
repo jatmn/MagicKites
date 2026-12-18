@@ -174,6 +174,14 @@ export {
   type ToastTone,
 } from "./toast.tsx";
 export {
+  UtilizationBar,
+  UtilizationGauge,
+  utilizationLevel,
+  utilizationThresholds,
+  type UtilizationLevel,
+  type UtilizationProps,
+} from "./utilization.tsx";
+export {
   Tooltip,
   TooltipContent,
   TooltipProvider,
