@@ -144,6 +144,12 @@ export function defaultToolsCacheDir(repoRoot: string): string {
     : resolve(repoRoot, "node_modules/.cache/lint-tools");
 }
 
+export async function archiveMember(archive: Bun.Archive, member: string) {
+  // Bun's glob matches either spelling, but the map retains the tar path.
+  const files = await archive.files(member);
+  return files.get(member) ?? files.get(`./${member}`);
+}
+
 export async function ensureNativeTool(
   name: NativeToolName,
   options: {
@@ -192,8 +198,7 @@ export async function ensureNativeTool(
       await Bun.write(stagedBinary, bytes);
     } else {
       const member = asset.binaryInArchive ?? name;
-      const files = await new Bun.Archive(bytes).files(member);
-      const binary = files.get(member);
+      const binary = await archiveMember(new Bun.Archive(bytes), member);
       if (!binary) {
         throw new Error(
           `Extracted ${name} archive missing expected binary ${member}`,
