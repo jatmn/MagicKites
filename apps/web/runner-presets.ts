@@ -1,13 +1,16 @@
 import {
   bytesPerMiB,
+  defaultRunnerSizeSettings,
   ephemeralStorageLimitGiB,
   RUNNER_SIZE_PRESETS,
+  visibleRunnerSizePresets,
   type PodResourceCeiling,
   type PoolExtraContainer,
   type PoolVolume,
   type RunnerPresetDefinition,
   type RunnerPresetId,
   type RunnerResourceLimits,
+  type RunnerSizeSettings,
 } from "../../packages/control/store/runner-resources.ts";
 import { formatCores, formatMemoryMiB } from "./format.ts";
 
@@ -17,7 +20,13 @@ export {
   type RunnerPresetId,
 };
 
-export interface ResourcePreset extends RunnerPresetDefinition {
+/** A built-in preset ID, or `named:<name>` for a size added in Settings. */
+export type RunnerSizeId = RunnerPresetId | `named:${string}`;
+
+export const namedSizeGithubLabel = "added in Settings";
+
+export interface ResourcePreset extends Omit<RunnerPresetDefinition, "id"> {
+  id: RunnerSizeId;
   available: boolean;
   unavailableReason: string | null;
   specLabel: string;
@@ -181,13 +190,15 @@ export function defaultMemoryMiBForCpu(
 }
 
 /**
- * Return the shared runner size presets evaluated against the current Bunny pod maximum
- * (minus any CPU/memory reserved by configured extra containers).
- * Presets that exceed the active maximum remain visible with `available: false` and a clear reason.
+ * Return the runner size choices evaluated against the current Bunny pod maximum
+ * (minus any CPU/memory reserved by configured extra containers): the built-in
+ * presets an admin has not hidden, then the named sizes from Settings.
+ * Sizes that exceed the active maximum remain visible with `available: false` and a clear reason.
  */
 export function runnerSizePresets(
   ceiling: PodResourceCeiling,
   reserved?: { cpuMillis?: number; memoryMiB?: number },
+  settings: RunnerSizeSettings = defaultRunnerSizeSettings,
 ): ResourcePreset[] {
   const reservedCpu = Math.max(0, reserved?.cpuMillis ?? 0);
   const reservedMemory = Math.max(0, reserved?.memoryMiB ?? 0);
@@ -200,7 +211,18 @@ export function runnerSizePresets(
   const scopeLabel = hasReserved
     ? "remaining Bunny maximum"
     : "Bunny's maximum";
-  return RUNNER_SIZE_PRESETS.map((preset) => {
+  const sizes: Array<
+    Omit<RunnerPresetDefinition, "id"> & { id: RunnerSizeId }
+  > = [
+    ...visibleRunnerSizePresets(settings),
+    ...settings.namedSizes.map((size) => ({
+      ...size,
+      id: `named:${size.name}` as const,
+      ephemeralGiB: ephemeralStorageLimitGiB,
+      githubLabel: namedSizeGithubLabel,
+    })),
+  ];
+  return sizes.map((preset) => {
     const cpuExceeded = preset.cpuMillis > maxCpuMillis;
     const memoryExceeded = preset.memoryMiB > maxMemoryMiB;
     const available = !cpuExceeded && !memoryExceeded;
@@ -230,10 +252,12 @@ export function runnerSizePresets(
 export function firstAvailablePreset(
   ceiling: PodResourceCeiling,
   reserved?: { cpuMillis?: number; memoryMiB?: number },
+  settings?: RunnerSizeSettings,
 ): ResourcePreset | null {
   return (
-    runnerSizePresets(ceiling, reserved).find((preset) => preset.available) ??
-    null
+    runnerSizePresets(ceiling, reserved, settings).find(
+      (preset) => preset.available,
+    ) ?? null
   );
 }
 

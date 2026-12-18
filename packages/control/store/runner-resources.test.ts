@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import {
   canonicalRunnerSize,
   computePodHeadroom,
+  deriveSizeLabel,
+  groupRunnerSizeCounts,
   defaultMaxReplicasPerAppPerRegion,
   defaultMultiRunnerHeadroomMiB,
   defaultPodResourceCeiling,
@@ -15,6 +17,7 @@ import {
   maxPersistentVolumesPerApp,
   minimumPodResourceCeiling,
   parseRunnerSizeLabel,
+  parseRunnerSizeSettings,
   parseStoredRunnerResources,
   planPodScaling,
   planRunnerPacking,
@@ -23,6 +26,7 @@ import {
   redactRemoteBuilder,
   resolvePoolRunnerImage,
   runnerSizeKey,
+  selectableRunnerSizeCount,
   selectPodsToScaleDown,
   selectPodsToScaleUp,
   summarizeRunnerSizes,
@@ -1052,11 +1056,183 @@ test("size labels resolve to one canonical key and label per CPU and memory spec
   ).toEqual({
     counts: [
       { label: "Standard · 2 cores / 8 GB", shortName: "Standard", count: 2 },
-      { label: "Custom · 1 core / 1 GB", shortName: "Custom", count: 2 },
-      { label: "Custom · 3 cores / 6 GB", shortName: "Custom", count: 1 },
+      { label: "Custom", shortName: "Custom", count: 3 },
       { label: "No limit", shortName: "No limit", count: 1 },
     ],
-    summary:
-      "2 × Standard, 2 × Custom · 1 core / 1 GB, 1 × Custom · 3 cores / 6 GB, 1 × No limit",
+    summary: "2 × Standard, 3 × Custom, 1 × No limit",
   });
+});
+
+const builder = { name: "Builder", cpuMillis: 3_000, memoryMiB: 6_144 };
+
+test("a spec matching a named size shows that name; presets keep theirs", () => {
+  expect(deriveSizeLabel({ cpuMillis: 3_000, memoryMiB: 6_144 })).toBe(
+    "Custom · 3 cores / 6 GB",
+  );
+  expect(
+    deriveSizeLabel({ cpuMillis: 3_000, memoryMiB: 6_144 }, undefined, [
+      builder,
+    ]),
+  ).toBe("Builder · 3 cores / 6 GB");
+  // Labels stored before the size was named take its name by spec.
+  expect(canonicalRunnerSize("Custom · 3 vCPU / 6 GiB", [builder])).toEqual({
+    key: "3000m/6144Mi",
+    label: "Builder · 3 cores / 6 GB",
+  });
+  expect(canonicalRunnerSize("Standard · 2 cores / 8 GB", [builder])).toEqual({
+    key: "2000m/8192Mi",
+    label: "Standard · 2 cores / 8 GB",
+  });
+});
+
+test("runner size counts group unnamed custom specs as one Custom entry after presets and named sizes", () => {
+  expect(
+    groupRunnerSizeCounts(
+      [
+        { label: "Custom · 1 core / 1 GB", count: 1 },
+        { label: "Custom · 3 cores / 6 GB", count: 2 },
+        { label: "Custom · 1.5 cores / 3 GB", count: 1 },
+        { label: "Standard · 2 cores / 8 GB", count: 2 },
+        { label: "Bunny maximum", count: 1 },
+      ],
+      [builder],
+    ).map(({ key, displayName, count }) => ({ key, displayName, count })),
+  ).toEqual([
+    { key: "2000m/8192Mi", displayName: "Standard", count: 2 },
+    { key: "3000m/6144Mi", displayName: "Builder", count: 2 },
+    { key: "custom", displayName: "Custom", count: 2 },
+    { key: "Bunny maximum", displayName: "Bunny maximum", count: 1 },
+  ]);
+  expect(
+    summarizeRunnerSizes(
+      ["Custom · 3 cores / 6 GB", "Custom · 1 core / 1 GB"],
+      [builder],
+    ).summary,
+  ).toBe("1 × Builder, 1 × Custom");
+});
+
+test("runner size settings accept named sizes within the per-runner limit", () => {
+  expect(
+    parseRunnerSizeSettings(
+      {
+        namedSizes: [{ ...builder, name: "  Builder  " }],
+        hiddenPresets: ["xl", "slim", "xl"],
+      },
+      defaultPodResourceCeiling,
+    ),
+  ).toEqual({
+    value: { namedSizes: [builder], hiddenPresets: ["slim", "xl"] },
+  });
+  expect(parseRunnerSizeSettings({}, defaultPodResourceCeiling)).toEqual({
+    value: { namedSizes: [], hiddenPresets: [] },
+  });
+});
+
+function sizeSettingsIssue(
+  input: unknown,
+  ceiling = defaultPodResourceCeiling,
+) {
+  const result = parseRunnerSizeSettings(input, ceiling);
+  return "issue" in result ? result.issue : null;
+}
+
+test("runner size settings refuse invalid names, specs and an empty choice list", () => {
+  expect(
+    sizeSettingsIssue({ namedSizes: [{ ...builder, name: "" }] })?.field,
+  ).toBe("namedSizes.0.name");
+  expect(
+    sizeSettingsIssue({ namedSizes: [{ ...builder, name: "Big · 4" }] })?.field,
+  ).toBe("namedSizes.0.name");
+  expect(
+    sizeSettingsIssue({ namedSizes: [{ ...builder, name: "x".repeat(33) }] }),
+  ).not.toBeNull();
+  expect(
+    sizeSettingsIssue({ namedSizes: [{ ...builder, name: "custom" }] }),
+  ).toEqual({
+    field: "namedSizes.0.name",
+    message: "custom is a built-in size name.",
+  });
+  expect(
+    sizeSettingsIssue({ namedSizes: [{ ...builder, name: "standard" }] })
+      ?.message,
+  ).toBe("standard is a built-in size name.");
+  expect(
+    sizeSettingsIssue({
+      namedSizes: [builder, { ...builder, name: "BUILDER", cpuMillis: 4_000 }],
+    }),
+  ).toEqual({
+    field: "namedSizes.1.name",
+    message: "Another size is already named BUILDER.",
+  });
+  // Above the 8-core / 32 GB per-runner limit.
+  expect(
+    sizeSettingsIssue({ namedSizes: [{ ...builder, cpuMillis: 9_000 }] }),
+  ).toEqual({
+    field: "namedSizes.0.cpuMillis",
+    message: "Enter CPU in increments of 0.001 cores, up to 8 cores.",
+  });
+  expect(
+    sizeSettingsIssue({ namedSizes: [{ ...builder, cpuMillis: 1_000.5 }] })
+      ?.field,
+  ).toBe("namedSizes.0.cpuMillis");
+  expect(
+    sizeSettingsIssue({ namedSizes: [{ ...builder, memoryMiB: 40_000 }] }),
+  ).toEqual({
+    field: "namedSizes.0.memoryMiB",
+    message: "Enter memory as whole MB, up to 32 GB.",
+  });
+  expect(
+    sizeSettingsIssue({ namedSizes: [{ name: "Builder", cpuMillis: 2_000 }] })
+      ?.field,
+  ).toBe("namedSizes.0.memoryMiB");
+  // A spec another size already uses would show under two names.
+  expect(
+    sizeSettingsIssue({
+      namedSizes: [{ name: "Default", cpuMillis: 2_000, memoryMiB: 8_192 }],
+    }),
+  ).toEqual({
+    field: "namedSizes.0.memoryMiB",
+    message: "Standard already uses this CPU and memory.",
+  });
+  expect(
+    sizeSettingsIssue({ namedSizes: [builder, { ...builder, name: "Other" }] })
+      ?.message,
+  ).toBe("Builder already uses this CPU and memory.");
+  expect(sizeSettingsIssue({ hiddenPresets: ["huge"] })?.field).toBe(
+    "hiddenPresets",
+  );
+  expect(
+    sizeSettingsIssue({ namedSizes: Array.from({ length: 21 }, () => builder) })
+      ?.field,
+  ).toBe("namedSizes");
+
+  const allPresets = ["slim", "compact", "standard", "large", "xl"];
+  expect(sizeSettingsIssue({ hiddenPresets: allPresets })).toEqual({
+    field: "hiddenPresets",
+    message: "Keep at least one size that fits the per-runner limit.",
+  });
+  expect(
+    sizeSettingsIssue({ hiddenPresets: allPresets, namedSizes: [builder] }),
+  ).toBeNull();
+  // XL alone fits the standard limit, but no built-in size fits a 1-core / 4 GB
+  // account, so there a named size has to stay.
+  const onlyXl = ["slim", "compact", "standard", "large"];
+  expect(sizeSettingsIssue({ hiddenPresets: onlyXl })).toBeNull();
+  expect(
+    sizeSettingsIssue({ hiddenPresets: onlyXl }, minimumPodResourceCeiling)
+      ?.field,
+  ).toBe("hiddenPresets");
+  const small = { name: "Small", cpuMillis: 1_000, memoryMiB: 4_096 };
+  expect(
+    selectableRunnerSizeCount(
+      { namedSizes: [], hiddenPresets: [] },
+      minimumPodResourceCeiling,
+    ),
+  ).toBe(0);
+  expect(
+    sizeSettingsIssue(
+      { hiddenPresets: onlyXl, namedSizes: [small] },
+      minimumPodResourceCeiling,
+    ),
+  ).toBeNull();
 });

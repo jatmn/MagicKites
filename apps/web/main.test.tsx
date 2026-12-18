@@ -1202,7 +1202,7 @@ test("signed-in admin keeps navigation, identity, Settings, and Setup usable whi
   expect(harness.html("settings-content")).toContain("Manager version");
   expect(
     harness.html("settings-menu").match(/href="#\/settings/g),
-  ).toHaveLength(8);
+  ).toHaveLength(9);
   expect(harness.html("fleet-capacity")).toBe("");
   harness.navigate("#/settings/limits");
   await waitFor(() =>

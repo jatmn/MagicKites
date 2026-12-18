@@ -9,6 +9,7 @@ import {
   type PoolRemoteBuilder,
   type PoolVolume,
   type RunnerResourceLimits,
+  type RunnerSizeSettings,
 } from "../../packages/control/store/runner-resources.ts";
 import {
   defaultMemoryMiBForCpu,
@@ -16,10 +17,11 @@ import {
   runnerSizePresets,
   type ResourcePreset,
   type RunnerPresetId,
+  type RunnerSizeId,
 } from "./runner-presets.ts";
 import { formatMemoryMiB } from "./format.ts";
 
-export type RunnerSizeChoice = RunnerPresetId | "custom";
+export type RunnerSizeChoice = RunnerSizeId | "custom";
 export const defaultRunnerSize: RunnerPresetId = "slim";
 
 export const imagePartPattern = /^[a-z0-9]+(?:[./_-]{1,2}[a-z0-9]+)*$/;
@@ -90,22 +92,27 @@ export function filterPickerChoices(
 
 export function defaultRunnerSizeForCeiling(
   ceiling: PodResourceCeiling,
+  settings?: RunnerSizeSettings,
 ): RunnerSizeChoice {
-  return firstAvailablePreset(ceiling)?.id ?? "custom";
+  return firstAvailablePreset(ceiling, undefined, settings)?.id ?? "custom";
 }
 
+/** The size choice for an ID, or undefined once Settings no longer offers it. */
 export function presetForSize(
-  size: RunnerPresetId,
+  size: RunnerSizeId,
   ceiling: PodResourceCeiling,
-): ResourcePreset {
-  const presets = runnerSizePresets(ceiling);
-  return presets.find((entry) => entry.id === size) ?? presets[0]!;
+  settings?: RunnerSizeSettings,
+): ResourcePreset | undefined {
+  return runnerSizePresets(ceiling, undefined, settings).find(
+    (entry) => entry.id === size,
+  );
 }
 
 /** Resolve explicit runner resource limits for Create pool. Never silently defaults to pod maximum. */
 export function resolveCreateResourceLimits(
   input: { size: RunnerSizeChoice; customCpu: string; customMemory: string },
   ceiling: PodResourceCeiling,
+  settings?: RunnerSizeSettings,
 ):
   | { value: Required<RunnerResourceLimits>; label: string }
   | {
@@ -116,7 +123,13 @@ export function resolveCreateResourceLimits(
   const maxMemoryMiB = Math.floor(ceiling.memoryBytes / bytesPerMiB);
 
   if (input.size !== "custom") {
-    const preset = presetForSize(input.size, ceiling);
+    const preset = presetForSize(input.size, ceiling, settings);
+    if (!preset) {
+      return {
+        field: "runnerSize",
+        error: "This size is no longer offered. Choose another size.",
+      };
+    }
     if (!preset.available) {
       return {
         field: "runnerSize",

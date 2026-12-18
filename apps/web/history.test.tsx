@@ -38,6 +38,7 @@ import {
   visibleAnalyticsTabs,
 } from "./history.tsx";
 import { queries } from "./queries.ts";
+import { setRunnerSizeCatalog } from "./runner-size-catalog.ts";
 import { TabBar } from "./ui/tabs.tsx";
 
 use([SVGRenderer]);
@@ -410,7 +411,8 @@ test("DrilldownKpis populated state renders numeric stats, compact job breakdown
   );
   expect(runnersHtml).toContain(">3</span>");
   expect(runnersHtml).toContain("Runners by size");
-  expect(runnersHtml).toContain("1 × Slim, 2 × Standard");
+  expect(runnersHtml).toContain(">1 × Slim</span>");
+  expect(runnersHtml).toContain(">2 × Standard</span>");
   expect(runnersHtml).not.toContain("1 × XL");
   expect(runnersHtml).toContain("Jobs run");
   expect(runnersHtml).toContain("9 passed · 1 failed");
@@ -1185,9 +1187,46 @@ test("Runners by size counts one entry per spec however its label is spelled", (
       }}
     />,
   );
-  expect(html).toContain("1.5 × Standard, 2 × Custom");
+  expect(html).toContain(">1.5 × Standard</span>");
+  expect(html).toContain(">2 × Custom</span>");
   expect(html).toContain("2 sizes in range");
-  expect(html).not.toContain("1 × Custom, 1 × Custom");
+  expect(html).not.toContain(">1 × Custom</span>");
+});
+
+test("Runners by size shows pill chips named after presets and Settings sizes, with other custom specs grouped", () => {
+  setRunnerSizeCatalog({
+    namedSizes: [{ name: "Builder", cpuMillis: 3_000, memoryMiB: 6_144 }],
+    hiddenPresets: [],
+  });
+  try {
+    const html = renderToStaticMarkup(
+      <DrilldownKpis
+        tab="runners"
+        summary={emptySummary}
+        reports={{}}
+        containers={{ observedRunnerHours: 0 }}
+        canSeeCost={false}
+        compare={false}
+        runnersBySize={{
+          ...emptyReport,
+          current: [
+            sizeSeries("Standard · 2 cores / 8 GB", 2),
+            sizeSeries("Custom · 3 cores / 6 GB", 1),
+            sizeSeries("Custom · 1 core / 1 GB", 1),
+            sizeSeries("Custom · 1.5 cores / 3 GB", 1),
+          ],
+        }}
+      />,
+    );
+    const chips = [
+      ...html.matchAll(/data-slot="status-badge"[^>]*>([^<]*)<\/span>/g),
+    ].map((match) => match[1]);
+    expect(chips).toEqual(["2 × Standard", "1 × Builder", "2 × Custom"]);
+    expect(html).toContain('title="Builder · 3 cores / 6 GB"');
+    expect(html).toContain("3 sizes in range");
+  } finally {
+    setRunnerSizeCatalog({ namedSizes: [], hiddenPresets: [] });
+  }
 });
 
 test("axis tooltips show the bucket range once with a dot, name and value per series", () => {

@@ -48,7 +48,6 @@ import {
   sumMeasuredPoints,
   sumReportPoints,
 } from "./analytics-model.ts";
-import { groupRunnerSizeCounts } from "../../packages/control/store/runner-resources.ts";
 import {
   analyticsEventHref,
   analyticsTabs,
@@ -97,6 +96,7 @@ import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 import { TabBar } from "./ui/tabs.tsx";
 import {
   formatDisplaySizeLabel,
+  groupDisplaySizeCounts,
   dateTime,
   oneDecimal,
   sixDecimals,
@@ -108,6 +108,7 @@ import {
   formatDollars,
   formatHours,
 } from "./format.ts";
+import { useRunnerSizeCatalog } from "./runner-size-settings.ts";
 
 const AnalyticsChart = lazy(() =>
   import("./analytics-chart.tsx")
@@ -1119,13 +1120,18 @@ export function OverviewStatusHeader({
   );
 }
 
-function formatRunnersBySizeSummary(report?: AnalyticsResponse): {
-  value: string;
-  empty?: boolean;
-  detail?: string;
-} {
-  if (!report) return { value: "—", empty: true };
-  if (report.current.length === 0) return { value: "None in range" };
+function RunnersBySizeCard({
+  report,
+}: {
+  report: AnalyticsResponse | undefined;
+}) {
+  // Named sizes from Settings rename matching specs once they load.
+  useRunnerSizeCatalog();
+  const card = {
+    label: analyticsKpiLabels.runnersBySize.label,
+    help: analyticsKpiLabels.runnersBySize.tooltip,
+  };
+  if (!report) return <StatCard {...card} value="—" empty />;
   const latest: Array<{ label: string; count: number }> = [];
   const peaks: Array<{ label: string; count: number }> = [];
   for (const series of report.current) {
@@ -1142,19 +1148,25 @@ function formatRunnersBySizeSummary(report?: AnalyticsResponse): {
       latest.push({ label: series.label, count: lastVal });
     if (peakVal > 0) peaks.push({ label: series.label, count: peakVal });
   }
-  const sizes = groupRunnerSizeCounts(latest.length > 0 ? latest : peaks);
-  if (sizes.length > 0) {
-    return {
-      value: sizes
-        .map(
-          ({ displayName, count }) =>
-            `${oneDecimal.format(count)} × ${formatDisplaySizeLabel(displayName)}`,
-        )
-        .join(", "),
-      detail: `${sizes.length} ${sizes.length === 1 ? "size" : "sizes"} ${latest.length > 0 ? "in range" : "peak in range"}`,
-    };
-  }
-  return { value: "None in range" };
+  const sizes = groupDisplaySizeCounts(latest.length > 0 ? latest : peaks);
+  if (sizes.length === 0) return <StatCard {...card} value="None in range" />;
+  return (
+    <SharedStatCard
+      {...card}
+      detail={`${sizes.length} ${sizes.length === 1 ? "size" : "sizes"} ${latest.length > 0 ? "in range" : "peak in range"}`}
+      value={
+        <ul className="m-0 flex list-none flex-wrap gap-1.5 p-0">
+          {sizes.map(({ key, label, displayName, count }) => (
+            <li key={key}>
+              <StatusBadge dot={false} title={label}>
+                {`${oneDecimal.format(count)} × ${formatDisplaySizeLabel(displayName)}`}
+              </StatusBadge>
+            </li>
+          ))}
+        </ul>
+      }
+    />
+  );
 }
 
 export function DrilldownKpis({
@@ -1357,7 +1369,6 @@ export function DrilldownKpis({
     const runnerHours = containers
       ? (containers.observedRunnerHours ?? 0)
       : null;
-    const sizeSummary = formatRunnersBySizeSummary(runnersBySize);
     const totalJobs = summary?.totalJobs ?? 0;
     const jobsDetail =
       summary && totalJobs > 0
@@ -1370,13 +1381,7 @@ export function DrilldownKpis({
           value={sixDecimals.format(summary?.containers ?? 0)}
           help={analyticsKpiLabels.runningContainers.tooltip}
         />
-        <StatCard
-          label={analyticsKpiLabels.runnersBySize.label}
-          value={sizeSummary.value}
-          empty={sizeSummary.empty}
-          detail={sizeSummary.detail}
-          help={analyticsKpiLabels.runnersBySize.tooltip}
-        />
+        <RunnersBySizeCard report={runnersBySize} />
         <StatCard
           label={analyticsKpiLabels.jobsRun.label}
           value={sixDecimals.format(totalJobs)}

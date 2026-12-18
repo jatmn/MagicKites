@@ -1,14 +1,17 @@
 import {
   bytesPerMiB,
-  deriveRunnerSize,
   deriveSizeLabel,
-  summarizeRunnerSizes,
 } from "../../packages/control/store/runner-resources.ts";
 import type { FleetResponse } from "../manager/fleet/routes.ts";
 import { runnerCsvDiskLabels } from "./analytics-labels.ts";
 import { csvCell } from "./analytics-model.ts";
 import { humanizeCode } from "./dashboard-labels.ts";
-import { formatDisplaySizeLabel, formatDuration } from "./format.ts";
+import {
+  displayRunnerSize,
+  formatDisplaySizeLabel,
+  formatDuration,
+  summarizeDisplaySizes,
+} from "./format.ts";
 
 export { csvCell };
 export type { FleetResponse };
@@ -613,7 +616,7 @@ export function summarizeFleetSizes(pools: readonly Pool[]) {
       );
     }
   }
-  return summarizeRunnerSizes(labels);
+  return summarizeDisplaySizes(labels);
 }
 
 export function poolOverview(pool: Pool) {
@@ -669,8 +672,8 @@ export function poolOverview(pool: Pool) {
     ramBytes !== null && ramLimitBytes !== null && ramLimitBytes > 0
       ? ramBytes / ramLimitBytes
       : null;
-  const poolSize = deriveRunnerSize(pool.resourceLimits);
-  const runnersBySize = summarizeRunnerSizes(
+  const poolSize = displayRunnerSize(pool.resourceLimits);
+  const runnersBySize = summarizeDisplaySizes(
     runners.map((runner) => {
       const raw =
         runner.sizeLabel ??

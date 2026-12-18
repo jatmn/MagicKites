@@ -197,8 +197,21 @@ export interface RunnerPresetDefinition {
   tooltip?: string;
 }
 
+/** An admin-defined runner size, shown by name wherever its spec appears. */
+export interface NamedRunnerSize {
+  name: string;
+  cpuMillis: number;
+  memoryMiB: number;
+}
+
+/** Admin → Settings → Runner sizes: named sizes and the built-in presets hidden from size choices. */
+export interface RunnerSizeSettings {
+  namedSizes: NamedRunnerSize[];
+  hiddenPresets: RunnerPresetId[];
+}
+
 export interface DerivedRunnerSize {
-  presetId: RunnerPresetId | "custom";
+  presetId: RunnerPresetId | "named" | "custom";
   name: string;
   specLabel: string;
   label: string;
@@ -288,6 +301,166 @@ export const RUNNER_SIZE_PRESETS: ReadonlyArray<RunnerPresetDefinition> = [
   },
 ];
 
+export const defaultRunnerSizeSettings: RunnerSizeSettings = {
+  namedSizes: [],
+  hiddenPresets: [],
+};
+export const maxNamedRunnerSizes = 20;
+export const maxRunnerSizeNameLength = 32;
+const runnerSizeNamePattern = /^[A-Za-z0-9][A-Za-z0-9 ._()+-]*$/;
+/** Names the size displays already use for other sizes. */
+const reservedRunnerSizeNames = new Set(
+  [
+    ...RUNNER_SIZE_PRESETS.map((preset) => preset.name),
+    "Custom",
+    "No limit",
+    "Bunny maximum",
+    "Unknown",
+  ].map((name) => name.toLowerCase()),
+);
+
+/** The built-in presets an admin has not hidden, in preset order. */
+export function visibleRunnerSizePresets(
+  settings: Pick<RunnerSizeSettings, "hiddenPresets">,
+): RunnerPresetDefinition[] {
+  const hidden = new Set<string>(settings.hiddenPresets);
+  return RUNNER_SIZE_PRESETS.filter((preset) => !hidden.has(preset.id));
+}
+
+/** Visible presets and named sizes that fit within the per-runner limit. */
+export function selectableRunnerSizeCount(
+  settings: RunnerSizeSettings,
+  ceiling: PodResourceCeiling,
+): number {
+  return [...visibleRunnerSizePresets(settings), ...settings.namedSizes].filter(
+    (size) => invalidRunnerLimit(size, ceiling) === undefined,
+  ).length;
+}
+
+export interface RunnerSizeSettingsIssue {
+  field: string;
+  message: string;
+}
+
+function sizeSettingsIssue(field: string, message: string) {
+  return { issue: { field, message } };
+}
+
+/**
+ * Validate an Admin → Settings runner size document against the per-runner
+ * limit. Named sizes need a unique name and a spec that no other size uses,
+ * and at least one size must remain selectable.
+ */
+export function parseRunnerSizeSettings(
+  input: unknown,
+  ceiling: PodResourceCeiling,
+): { value: RunnerSizeSettings } | { issue: RunnerSizeSettingsIssue } {
+  if (typeof input !== "object" || input === null || Array.isArray(input))
+    return sizeSettingsIssue(
+      "namedSizes",
+      "Send named sizes and hidden presets.",
+    );
+  const body = input as Record<string, unknown>;
+  const rawSizes = body.namedSizes ?? [];
+  const rawHidden = body.hiddenPresets ?? [];
+  if (!Array.isArray(rawSizes))
+    return sizeSettingsIssue("namedSizes", "Send named sizes as a list.");
+  if (rawSizes.length > maxNamedRunnerSizes)
+    return sizeSettingsIssue(
+      "namedSizes",
+      `Keep at most ${maxNamedRunnerSizes} named sizes.`,
+    );
+  const presetIds = new Set<string>(RUNNER_SIZE_PRESETS.map(({ id }) => id));
+  if (
+    !Array.isArray(rawHidden) ||
+    rawHidden.some((id) => typeof id !== "string" || !presetIds.has(id))
+  )
+    return sizeSettingsIssue(
+      "hiddenPresets",
+      "Choose built-in sizes to hide by ID.",
+    );
+  const hiddenPresets = RUNNER_SIZE_PRESETS.map(({ id }) => id).filter((id) =>
+    rawHidden.includes(id),
+  );
+  const maxMemoryMiB = Math.floor(ceiling.memoryBytes / bytesPerMiB);
+  const namedSizes: NamedRunnerSize[] = [];
+  for (const [index, raw] of rawSizes.entries()) {
+    const field = `namedSizes.${index}`;
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw))
+      return sizeSettingsIssue(field, "Enter a name, CPU and memory.");
+    const entry = raw as Record<string, unknown>;
+    const name = typeof entry.name === "string" ? entry.name.trim() : "";
+    if (
+      !name ||
+      name.length > maxRunnerSizeNameLength ||
+      !runnerSizeNamePattern.test(name)
+    )
+      return sizeSettingsIssue(
+        `${field}.name`,
+        `Enter a name of up to ${maxRunnerSizeNameLength} letters, numbers, spaces or . _ ( ) + -`,
+      );
+    if (reservedRunnerSizeNames.has(name.toLowerCase()))
+      return sizeSettingsIssue(
+        `${field}.name`,
+        `${name} is a built-in size name.`,
+      );
+    if (
+      namedSizes.some(
+        (other) => other.name.toLowerCase() === name.toLowerCase(),
+      )
+    )
+      return sizeSettingsIssue(
+        `${field}.name`,
+        `Another size is already named ${name}.`,
+      );
+    const size = {
+      name,
+      cpuMillis: entry.cpuMillis as number,
+      memoryMiB: entry.memoryMiB as number,
+    };
+    if (
+      typeof entry.cpuMillis !== "number" ||
+      invalidRunnerLimit(size, ceiling) === "cpuMillis"
+    )
+      return sizeSettingsIssue(
+        `${field}.cpuMillis`,
+        `Enter CPU in increments of 0.001 cores, up to ${formatCores(ceiling.cpuMillis / 1_000)}.`,
+      );
+    if (
+      typeof entry.memoryMiB !== "number" ||
+      invalidRunnerLimit(size, ceiling) === "memoryMiB"
+    )
+      return sizeSettingsIssue(
+        `${field}.memoryMiB`,
+        `Enter memory as whole MB, up to ${formatMemoryMiB(maxMemoryMiB)}.`,
+      );
+    const sameSpec =
+      RUNNER_SIZE_PRESETS.find(
+        (other) =>
+          other.cpuMillis === size.cpuMillis &&
+          other.memoryMiB === size.memoryMiB,
+      ) ??
+      namedSizes.find(
+        (other) =>
+          other.cpuMillis === size.cpuMillis &&
+          other.memoryMiB === size.memoryMiB,
+      );
+    if (sameSpec)
+      return sizeSettingsIssue(
+        `${field}.memoryMiB`,
+        `${sameSpec.name} already uses this CPU and memory.`,
+      );
+    namedSizes.push(size);
+  }
+  const value = { namedSizes, hiddenPresets };
+  if (selectableRunnerSizeCount(value, ceiling) === 0)
+    return sizeSettingsIssue(
+      "hiddenPresets",
+      "Keep at least one size that fits the per-runner limit.",
+    );
+  return { value };
+}
+
 export function formatCores(cores: number): string {
   const rounded = Math.round(cores * 1_000) / 1_000;
   return `${rounded} ${rounded === 1 ? "core" : "cores"}`;
@@ -302,12 +475,14 @@ export function formatMemoryMiB(mib: number): string {
 
 /**
  * Derive a canonical runner size descriptor from effective CPU/memory limits.
- * Matches shared presets (Slim / Compact / Standard / Large / XL) or falls back to
- * `"Custom · X cores / Y GB"`. Returns null when neither limit is set.
+ * Matches shared presets (Slim / Compact / Standard / Large / XL), then the
+ * admin's named sizes, or falls back to `"Custom · X cores / Y GB"`. Returns
+ * null when neither limit is set.
  */
 export function deriveRunnerSize(
   limits?: RunnerResourceLimits | null,
   fallbackCeiling?: PodResourceCeiling,
+  namedSizes: readonly NamedRunnerSize[] = [],
 ): DerivedRunnerSize | null {
   const cpuMillis = limits?.cpuMillis ?? fallbackCeiling?.cpuMillis;
   const memoryMiB =
@@ -327,6 +502,17 @@ export function deriveRunnerSize(
         name: preset.name,
         specLabel,
         label: `${preset.name} · ${specLabel}`,
+      };
+    }
+    const named = namedSizes.find(
+      (entry) => entry.cpuMillis === cpuMillis && entry.memoryMiB === memoryMiB,
+    );
+    if (named) {
+      return {
+        presetId: "named",
+        name: named.name,
+        specLabel,
+        label: `${named.name} · ${specLabel}`,
       };
     }
     return {
@@ -351,8 +537,9 @@ export function deriveRunnerSize(
 export function deriveSizeLabel(
   limits?: RunnerResourceLimits | null,
   fallbackCeiling?: PodResourceCeiling,
+  namedSizes?: readonly NamedRunnerSize[],
 ): string | null {
-  return deriveRunnerSize(limits, fallbackCeiling)?.label ?? null;
+  return deriveRunnerSize(limits, fallbackCeiling, namedSizes)?.label ?? null;
 }
 
 /** Canonical size key: CPU millicores plus memory MiB (e.g. "2000m/8192Mi"; "-" for an unset limit). */
@@ -388,23 +575,33 @@ export function parseRunnerSizeLabel(
 
 /**
  * The canonical key and display label for any stored size label, so differently
- * spelled labels for the same spec group together. Labels without a spec keep
- * their trimmed text as both key and label.
+ * spelled labels for the same spec group together. A spec matching a preset or
+ * a named size takes that name. Labels without a spec keep their trimmed text
+ * as both key and label.
  */
-export function canonicalRunnerSize(sizeLabel: string): {
+export function canonicalRunnerSize(
+  sizeLabel: string,
+  namedSizes?: readonly NamedRunnerSize[],
+): {
   key: string;
   label: string;
 } {
   const label = sizeLabel.trim();
   const limits = parseRunnerSizeLabel(label);
   return limits
-    ? { key: runnerSizeKey(limits), label: deriveSizeLabel(limits) ?? label }
+    ? {
+        key: runnerSizeKey(limits),
+        label: deriveSizeLabel(limits, undefined, namedSizes) ?? label,
+      }
     : { key: label, label };
 }
 
 /** The canonical display label for a stored size label (see `canonicalRunnerSize`). */
-export function canonicalRunnerSizeLabel(sizeLabel: string): string {
-  return canonicalRunnerSize(sizeLabel).label;
+export function canonicalRunnerSizeLabel(
+  sizeLabel: string,
+  namedSizes?: readonly NamedRunnerSize[],
+): string {
+  return canonicalRunnerSize(sizeLabel, namedSizes).label;
 }
 
 /** Short display name for compact count summaries (e.g. "Standard · 2 cores / 8 GB" -> "Standard"). */
@@ -424,23 +621,32 @@ export interface RunnerSizeCount {
 }
 
 /**
- * Sum counts per canonical size key, sorted by preset order then label. A
+ * Sum counts per canonical size key, sorted by preset order, then named sizes,
+ * then label. Specs without a preset or named size share one "Custom" entry. A
  * blank label counts as "No limit".
  */
 export function groupRunnerSizeCounts(
   entries: Iterable<{ label: string | null | undefined; count: number }>,
+  namedSizes: readonly NamedRunnerSize[] = [],
 ): RunnerSizeCount[] {
   const map = new Map<string, { label: string; count: number }>();
   for (const entry of entries) {
-    const size = canonicalRunnerSize(
+    const canonical = canonicalRunnerSize(
       entry.label && entry.label.trim() ? entry.label : "No limit",
+      namedSizes,
     );
+    const size =
+      shortSizeName(canonical.label) === "Custom"
+        ? { key: "custom", label: "Custom" }
+        : canonical;
     const existing = map.get(size.key);
     if (existing) existing.count += entry.count;
     else map.set(size.key, { label: size.label, count: entry.count });
   }
   const presetOrder = new Map<string, number>(
-    RUNNER_SIZE_PRESETS.map((preset, index) => [preset.name, index]),
+    [...RUNNER_SIZE_PRESETS, ...namedSizes, { name: "Custom" }].map(
+      (size, index) => [size.name, index],
+    ),
   );
   const counts = [...map.entries()]
     .map(([key, { label, count }]) => ({
@@ -450,8 +656,8 @@ export function groupRunnerSizeCounts(
       count,
     }))
     .sort((a, b) => {
-      const ao = presetOrder.get(a.shortName) ?? 99;
-      const bo = presetOrder.get(b.shortName) ?? 99;
+      const ao = presetOrder.get(a.shortName) ?? presetOrder.size;
+      const bo = presetOrder.get(b.shortName) ?? presetOrder.size;
       return ao - bo || a.label.localeCompare(b.label);
     });
   const shortCounts = new Map<string, number>();
@@ -472,12 +678,14 @@ export function groupRunnerSizeCounts(
 /** Group runner size labels into sorted count entries and a compact string such as "3 × Slim, 1 × Standard". */
 export function summarizeRunnerSizes(
   sizeLabels: readonly (string | null | undefined)[],
+  namedSizes?: readonly NamedRunnerSize[],
 ): {
   counts: Array<{ label: string; shortName: string; count: number }>;
   summary: string;
 } {
   const grouped = groupRunnerSizeCounts(
     sizeLabels.map((label) => ({ label, count: 1 })),
+    namedSizes,
   );
   return {
     counts: grouped.map(({ label, shortName, count }) => ({

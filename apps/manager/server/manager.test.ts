@@ -13937,6 +13937,25 @@ test("supervisor FIFO grants one bounded grace period for the actual GitHub star
   expect(expiry()).toEqual({ expires_at: f.parts.now!() + 60_000 });
 });
 
+test("runner size settings save through the manager with a session and CSRF token", async () => {
+  const { send, admin } = await accessFixture();
+  const path = "/v1/settings/runner-sizes";
+  const small = { name: "Small", cpuMillis: 1_000, memoryMiB: 3_072 };
+  expect((await send(path)).status).toBe(401);
+  const body = { revision: 0, namedSizes: [small], hiddenPresets: ["xl"] };
+  const unsigned = admin(body, "PUT");
+  delete (unsigned.headers as Record<string, string>)["X-CSRF-Token"];
+  expect((await send(path, unsigned)).status).toBe(401);
+  const saved = await send(path, admin(body, "PUT"));
+  expect(saved.status).toBe(200);
+  const read = await send(path, { headers: admin({}).headers });
+  expect(await read.json()).toMatchObject({
+    revision: 1,
+    namedSizes: [small],
+    hiddenPresets: ["xl"],
+  });
+});
+
 test("API usage reports only safe quota numbers and counts to installation admins without requesting provider data", async () => {
   const { send, store, parts, admin, calls } = await accessFixture();
   const path = "/v1/settings/api-usage";

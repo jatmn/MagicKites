@@ -48,6 +48,8 @@ export interface ManagerAppOptions {
   access?: Handler;
   githubSettings?: Handler;
   apiUsage?: Handler;
+  /** `GET` and `PUT /v1/settings/runner-sizes`. */
+  runnerSizes?: Handler;
   githubEvent?(request: Request, peer: string): Promise<Response>;
   assets: ReadonlyMap<string, StaticAsset>;
   /** False until this manager has applied or confirmed the schema. */
@@ -495,7 +497,9 @@ export function createManagerApp(options: ManagerAppOptions) {
         ? options.apiUsage
         : path === "/v1/settings/github-app"
           ? options.githubSettings
-          : path === "/v1/access" && options.access;
+          : path === "/v1/settings/runner-sizes"
+            ? options.runnerSizes
+            : path === "/v1/access" && options.access;
     const isGitHubEvent = path === "/github/events" && options.githubEvent;
     const isJobs =
       Boolean(options.jobs) &&
