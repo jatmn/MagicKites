@@ -347,7 +347,10 @@ function alertLinkLabel(alert: AlertView, href: string): string {
     return "Open capacity settings →";
   if (/^#\/pools\/[^/]+\/runner-setup$/.test(href))
     return "Open runner setup →";
-  if (href.startsWith("#/pools/")) return "View pool →";
+  if (href.startsWith("#/pools/"))
+    return alert.runnerName
+      ? `View ${alert.runnerName} in pool →`
+      : "View pool →";
   if (href.startsWith("#/jobs")) return "View jobs →";
   if (href === "#/costs/budgets") return "View budgets →";
   if (href.startsWith("#/usage")) return "View costs →";
