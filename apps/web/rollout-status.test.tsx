@@ -66,7 +66,7 @@ test("each rollout state names what it waits for and when it last changed", () =
     ],
     [
       { state: "smoke-failed", reason: "upgrade-smoke-cluster-mismatch" },
-      "Smoke check failed",
+      "Smoke check can’t run",
       /different Buildkite cluster/,
     ],
     [
@@ -78,6 +78,21 @@ test("each rollout state names what it waits for and when it last changed", () =
       { state: "needs-attention", reason: "replacement-preflight-unknown" },
       "Update needs attention",
       /The last replacement stopped/,
+    ],
+    [
+      { state: "needs-attention", reason: "upgrade-smoke-unconfirmed" },
+      "Smoke check unconfirmed",
+      /The last replacement stopped/,
+    ],
+    [
+      { state: "needs-attention", reason: "upgrade-smoke-read-unavailable" },
+      "Smoke check unconfirmed",
+      /The last replacement stopped/,
+    ],
+    [
+      { state: "needs-attention", reason: "upgrade-smoke-trigger-deadline" },
+      "Smoke check didn’t start",
+      /timed out starting the version test job/,
     ],
     [
       { state: "registry-error", reason: "registry-unavailable" },
@@ -257,15 +272,22 @@ test("Force update shows only where a busy or paused runner holds the rollout up
 });
 
 test("Force update confirmation names the runner and the job it ends", () => {
-  const busy = rollout({
-    state: "waiting-for-busy",
-    runnerIds: ["runner-01"],
-    jobs: [{ runnerId: "runner-01", jobId: "job-0001" }],
-  });
-  const confirm = forceConfirmation("linux", busy, "runner-01");
+  const busy = (canceled: boolean) =>
+    rollout({
+      state: "waiting-for-busy",
+      runnerIds: ["runner-01"],
+      jobs: [{ runnerId: "runner-01", jobId: "job-0001", canceled }],
+    });
+  const confirm = forceConfirmation("linux", busy(true), "runner-01");
   expect(confirm.title).toBe("Force the update for pool linux?");
   expect(confirm.description).toContain("busy runner runner-01");
+  // Only a job the engine cancels through Buildkite is called canceled.
   expect(confirm.description).toContain("Its running job job-0001 is canceled");
+  const interrupted = forceConfirmation("linux", busy(false), "runner-01");
+  expect(interrupted.description).toContain(
+    "Its running job job-0001 is interrupted",
+  );
+  expect(interrupted.description).not.toContain("canceled");
   expect(
     forceConfirmation(
       "linux",

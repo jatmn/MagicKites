@@ -301,6 +301,7 @@ function releaseColumns(
   choose: (pool: PoolReleaseView, values: Partial<Choice>) => void,
   detailsOpen: (id: string) => boolean,
   toggleDetails: (id: string) => void,
+  discoveryFailed: boolean,
 ): DataTableColumn<ReleaseRow>[] {
   return [
     {
@@ -346,7 +347,13 @@ function releaseColumns(
             {pool.versions[0].version}
           </span>
         ) : pool.digest && !pool.discoveryError && !pool.versions ? (
-          <MissingDash reason="Checking the registry for versions" />
+          <MissingDash
+            reason={
+              discoveryFailed
+                ? "Couldn’t check the registry for versions"
+                : "Checking the registry for versions"
+            }
+          />
         ) : (
           <MissingDash reason="Newest version could not be verified" />
         ),
@@ -439,6 +446,7 @@ export function ReleaseDetails({
   onRetried,
   messages = "",
   loadFailed = false,
+  discoveryFailed = false,
   uncertain = false,
 }: {
   view: ReleasesView | null;
@@ -456,6 +464,8 @@ export function ReleaseDetails({
   onRetried?: () => void;
   messages?: string;
   loadFailed?: boolean;
+  /** The last registry discovery request failed, so undiscovered versions won't arrive without a retry. */
+  discoveryFailed?: boolean;
   uncertain?: boolean;
 }) {
   const [query, setQuery] = useState(initialQuery);
@@ -508,6 +518,7 @@ export function ReleaseDetails({
           ? details.filter((open) => open !== id)
           : [...details, id],
       ),
+    discoveryFailed,
   );
   const warnings = releaseWarnings(view?.pools ?? []);
   return (
@@ -556,6 +567,13 @@ export function ReleaseDetails({
         />
       )}
       {!view && !loadFailed && <SkeletonRows label="Loading versions" />}
+      {view && discoveryFailed && (
+        <UnavailableState
+          message="Couldn’t check the registry for new versions. Check registry access and retry."
+          actionLabel="Retry"
+          onAction={retry}
+        />
+      )}
       {view && (
         <>
           {warnings.length > 0 && (
@@ -661,8 +679,13 @@ function visible(latest: ReleasesView, editor: EditorSession) {
  * Preserve pending writes across display refreshes within the same access lifetime. The table first shows the
  * manager's stored state and last discovery, then discovery refreshes in a second request and replaces it.
  */
-export function createReleases(container: HTMLElement) {
-  const root = createRoot(container);
+export function createReleases(
+  container: HTMLElement,
+  makeRoot: (
+    element: HTMLElement,
+  ) => Pick<ReturnType<typeof createRoot>, "render"> = createRoot,
+) {
+  const root = makeRoot(container);
   let session: EditorSession | null = null;
   let accessGeneration = 0;
   let request = 0;
@@ -674,6 +697,7 @@ export function createReleases(container: HTMLElement) {
   const drafts: Drafts = new Map();
   let changeStatus = "";
   let loadFailed = false;
+  let discoveryFailed = false;
 
   function render() {
     const messages = Array.from(
@@ -692,6 +716,7 @@ export function createReleases(container: HTMLElement) {
         drafts={drafts}
         pending={pending}
         loadFailed={loadFailed}
+        discoveryFailed={discoveryFailed}
         messages={messages.join(" ")}
         uncertain={unconfirmed.size > 0}
         retry={() => void refresh()}
@@ -787,26 +812,17 @@ export function createReleases(container: HTMLElement) {
       const editor = session;
       if (!editor) return;
       visible(latest, editor);
-      if (view) {
-        // Until the manager has discovered a pool's versions, keep the ones shown while its pin and runners match.
-        const previous = new Map(view.pools.map((pool) => [pool.poolId, pool]));
-        for (const pool of latest.pools) {
-          const old = previous.get(pool.poolId);
-          if (
-            pool.versions === undefined &&
-            old?.versions !== undefined &&
-            pool.revision === old.revision &&
-            (old.runners > 0 || !pool.runners)
-          )
-            Object.assign(pool, {
-              versions: old.versions,
-              discoveryError: old.discoveryError,
-              upgradeAvailable: old.upgradeAvailable,
-            });
-        }
-      }
+      // The manager leaves versions out when its last discovery no longer applies, such as after a new
+      // release publishes. Show that, and look the versions up again rather than keep a stale list.
+      const shown = new Set(
+        view?.pools.flatMap((pool) => (pool.versions ? [pool.poolId] : [])),
+      );
+      const dropped = latest.pools.some(
+        (pool) => pool.versions === undefined && shown.has(pool.poolId),
+      );
       view = latest;
       loadFailed = false;
+      if (dropped) void discover();
     } catch {
       if (current !== request) return;
       // The stored view failing still lets a running discovery fill the table.
@@ -825,6 +841,10 @@ export function createReleases(container: HTMLElement) {
       generation,
       "discover",
     ] as const;
+    if (discoveryFailed) {
+      discoveryFailed = false;
+      render();
+    }
     try {
       await queries.cancelQueries({ queryKey, exact: true });
       queries.removeQueries({ queryKey, exact: true });
@@ -841,7 +861,10 @@ export function createReleases(container: HTMLElement) {
       loadFailed = false;
       render();
     } catch {
-      // The stored view stays; its pools keep showing the last discovery.
+      // The stored view stays, with the failure shown so undiscovered versions don't look pending forever.
+      if (current !== discovery || generation !== accessGeneration) return;
+      discoveryFailed = true;
+      render();
     }
   }
 
@@ -871,6 +894,7 @@ export function createReleases(container: HTMLElement) {
       drafts.clear();
       changeStatus = "";
       loadFailed = false;
+      discoveryFailed = false;
       container.hidden = true;
       queries.removeQueries({ queryKey: ["manager-releases", "table"] });
       root.render(null);

@@ -913,7 +913,7 @@ test("each pool's rollout reports what it waits on from stored runner, observati
   await f.sqlite.runBatch([
     {
       sql: `INSERT INTO runner_activity (runner_id, generation, active_job_id, observed_at)
-          VALUES ('runner-old', 1, 'job-0001', $now)`,
+          VALUES ('runner-old', 1, '00000000-0000-4000-8000-00000000b001', $now)`,
       args: { $now: f.now },
     },
   ]);
@@ -922,8 +922,14 @@ test("each pool's rollout reports what it waits on from stored runner, observati
     state: "waiting-for-busy",
     runnerIds: ["runner-old"],
     candidates: [],
-    // The job a Force update would end.
-    jobs: [{ runnerId: "runner-old", jobId: "job-0001" }],
+    // The job a Force update would end, canceled through Buildkite on a Buildkite pool.
+    jobs: [
+      {
+        runnerId: "runner-old",
+        jobId: "00000000-0000-4000-8000-00000000b001",
+        canceled: true,
+      },
+    ],
   });
   await f.sqlite.runBatch([{ sql: "DELETE FROM runner_activity" }]);
   await observe(f, { "runner-old": "paused", "runner-new": "idle" });
@@ -984,6 +990,46 @@ test("each pool's rollout reports what it waits on from stored runner, observati
     state: "waiting",
     reason: "replacement-headroom",
     candidates: ["runner-old"],
+  });
+  // Smoke codes that aren't a failed check: superseded is a normal end, the others need attention.
+  const smokeEnd = async (errorCode: string, phase: string) => {
+    await f.sqlite.runBatch([{ sql: "DELETE FROM operations" }]);
+    await replacement(f, {
+      id: `op-${errorCode}`,
+      phase,
+      at,
+      finishedAt: at,
+      errorCode,
+    });
+    return rollout();
+  };
+  expect(await smokeEnd("upgrade-smoke-superseded", "deferred")).toMatchObject({
+    state: "waiting",
+    reason: null,
+  });
+  expect(
+    await smokeEnd("upgrade-smoke-unconfirmed", "needs_attention"),
+  ).toMatchObject({
+    state: "needs-attention",
+    reason: "upgrade-smoke-unconfirmed",
+  });
+  expect(
+    await smokeEnd("upgrade-smoke-trigger-deadline", "needs_attention"),
+  ).toMatchObject({
+    state: "needs-attention",
+    reason: "upgrade-smoke-trigger-deadline",
+  });
+  expect(
+    await smokeEnd("upgrade-smoke-read-unavailable", "needs_attention"),
+  ).toMatchObject({
+    state: "needs-attention",
+    reason: "upgrade-smoke-read-unavailable",
+  });
+  expect(
+    await smokeEnd("upgrade-smoke-cluster-mismatch", "deferred"),
+  ).toMatchObject({
+    state: "smoke-failed",
+    reason: "upgrade-smoke-cluster-mismatch",
   });
   // An idle refresh is not part of the rollout.
   await f.sqlite.runBatch([{ sql: "DELETE FROM operations" }]);
@@ -1048,6 +1094,34 @@ test("each pool's rollout reports what it waits on from stored runner, observati
     since: f.now,
     runners: 2,
     remaining: 2,
+  });
+
+  // On a GitHub pool the engine can't cancel the job; deleting the runner interrupts it.
+  const github = await createFixture({
+    upgradeSmoke: { matchesCluster: async () => true },
+  });
+  await seedRunner(github, "runner-old", 1, digest("z"));
+  await observe(github, { "runner-old": "busy" });
+  await github.sqlite.runBatch([
+    {
+      sql: `INSERT INTO runner_activity (runner_id, generation, active_job_id, observed_at)
+          VALUES ('runner-old', 1, '00000000-0000-4000-8000-00000000b002', $now)`,
+      args: { $now: github.now },
+    },
+    {
+      sql: `UPDATE pools SET routing_backend = 'github', org_slug = NULL, cluster_id = NULL, queue_id = NULL,
+          queue_key = NULL, encrypted_agent_token = NULL WHERE pool_id = 'pool-a'`,
+    },
+  ]);
+  expect((await (await github.get(3)).json()).pools[0].rollout).toMatchObject({
+    state: "waiting-for-busy",
+    jobs: [
+      {
+        runnerId: "runner-old",
+        jobId: "00000000-0000-4000-8000-00000000b002",
+        canceled: false,
+      },
+    ],
   });
 
   // A saved runner setup rolls out the same way.

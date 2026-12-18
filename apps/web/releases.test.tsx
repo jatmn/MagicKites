@@ -1,6 +1,12 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, setSystemTime, test } from "bun:test";
+import type { ComponentProps, ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ReleaseDetails, ReleaseTechnicalDetails } from "./releases.tsx";
+import { resetQueries } from "./queries.ts";
+import {
+  createReleases,
+  ReleaseDetails,
+  ReleaseTechnicalDetails,
+} from "./releases.tsx";
 import type { PoolReleaseView, ReleasesView } from "./releases-model.ts";
 
 const digest = (c: string) => `sha256:${c.repeat(64)}`;
@@ -37,6 +43,12 @@ const view: ReleasesView = {
   pools: [pool],
 };
 const change = () => {};
+const originalFetch = globalThis.fetch;
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+  setSystemTime();
+  resetQueries();
+});
 
 test("Releases is one table with automatic pilot choices even without GitHub releases", () => {
   const html = renderToStaticMarkup(
@@ -349,4 +361,112 @@ test("an updating pool shows its rollout blocker beside its progress, with a ret
     /aria-label="Retry update for pool linux"[^>]*disabled=""/,
   );
   expect(render(admin)).not.toContain("Retry update");
+});
+
+/** The Releases controller with a stubbed manager, recording what it renders. */
+function releasesController(
+  answer: (url: URL) => Response | Promise<Response>,
+) {
+  const urls: string[] = [];
+  globalThis.fetch = Object.assign(async (input: string | URL | Request) => {
+    const url = new URL(String(input), "https://manager.example.org");
+    urls.push(url.pathname + url.search);
+    return answer(url);
+  }, originalFetch);
+  let rendered: ReactElement<ComponentProps<typeof ReleaseDetails>> | null =
+    null;
+  const container = {
+    hidden: true,
+    contains: () => false,
+    querySelector: () => null,
+  } as unknown as HTMLElement;
+  const releases = createReleases(container, () => ({
+    render(node) {
+      rendered = node as typeof rendered;
+    },
+  }));
+  return {
+    releases,
+    urls,
+    props: () => rendered?.props,
+    async settle(done: () => boolean, tick = 0): Promise<void> {
+      if (done() || tick >= 200) {
+        expect(done()).toBe(true);
+        return;
+      }
+      await Bun.sleep(1);
+      return this.settle(done, tick + 1);
+    },
+  };
+}
+
+const editor = {
+  csrfToken: "synthetic",
+  capabilities: { pool: admin, installation: [] },
+};
+
+test("a stored read without versions drops the stale list and looks the versions up again", async () => {
+  let published = false;
+  const discovered = { ...view, pools: [pool] };
+  const { versions: _versions, ...undiscovered } = pool;
+  const c = releasesController((url) =>
+    url.searchParams.get("discover") === "1"
+      ? published
+        ? new Promise<Response>(() => {})
+        : Response.json(discovered)
+      : Response.json(
+          published ? { ...view, pools: [undiscovered] } : discovered,
+        ),
+  );
+  c.releases.show(editor);
+  await c.settle(
+    () =>
+      c.props()?.view?.pools[0]?.versions?.[0]?.version === "1.2.0-pilot.10",
+  );
+  // A new release publishes: the manager's stored read leaves the list out until discovery runs again.
+  published = true;
+  const discoveries = c.urls.filter((url) => url.includes("discover")).length;
+  setSystemTime(new Date(Date.now() + 61_000));
+  // The minute poll checks for focus inside the page before it reads.
+  Object.assign(globalThis, { document: { activeElement: null } });
+  c.releases.poll();
+  Reflect.deleteProperty(globalThis, "document");
+  await c.settle(() => c.props()?.view?.pools[0]?.versions === undefined);
+  await c.settle(
+    () => c.urls.filter((url) => url.includes("discover")).length > discoveries,
+  );
+  setSystemTime();
+  c.releases.hide();
+});
+
+test("a failed discovery shows a retryable error instead of checking forever", async () => {
+  const { versions: _versions, ...undiscovered } = pool;
+  let registryUp = false;
+  const c = releasesController((url) =>
+    url.searchParams.get("discover") === "1"
+      ? registryUp
+        ? Response.json({ ...view, pools: [pool] })
+        : Response.json({ error: "releases-unavailable" }, { status: 503 })
+      : Response.json({ ...view, pools: [undiscovered] }),
+  );
+  c.releases.show(editor);
+  await c.settle(() => c.props()?.discoveryFailed === true);
+  const props = c.props();
+  if (!props) throw new Error("nothing rendered");
+  const html = renderToStaticMarkup(<ReleaseDetails {...props} />);
+  expect(html).toContain("Couldn’t check the registry for new versions");
+  expect(html).toMatch(/<button[^>]*>Retry<\/button>/);
+  expect(html).toContain(
+    'aria-label="Couldn’t check the registry for versions"',
+  );
+  expect(html).not.toContain("Checking the registry for versions");
+  // Retry runs discovery again and clears the error once it answers.
+  registryUp = true;
+  props.retry?.();
+  await c.settle(
+    () =>
+      c.props()?.discoveryFailed === false &&
+      c.props()?.view?.pools[0]?.versions !== undefined,
+  );
+  c.releases.hide();
 });

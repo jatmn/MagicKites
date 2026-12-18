@@ -19,7 +19,7 @@ function poolReleasesSql(
   extraRunnerSelect = "",
   extraOuterSelect = "",
 ): string {
-  return `SELECT p.pool_id AS poolId, p.cluster_id AS clusterId, p.power_off AS powerOff, p.revision, p.desired_version AS version, p.image_digest AS digest,
+  return `SELECT p.pool_id AS poolId, p.cluster_id AS clusterId, p.routing_backend AS routingBackend, p.power_off AS powerOff, p.revision, p.desired_version AS version, p.image_digest AS digest,
       p.image_namespace AS imageNamespace, p.image_name AS imageName, p.registry_id AS registryId,
       r.previous_version AS previousVersion, r.previous_digest AS previousDigest, r.reduced_capacity AS reduced,
       r.actor_id AS actor, r.changed_at AS changedAt,
@@ -63,6 +63,10 @@ function parsePoolRelease(row: BatchRow): PoolRelease {
   return {
     poolId: String(row.poolId),
     clusterId: String(row.clusterId),
+    routingBackend:
+      row.routingBackend === "github" || row.routingBackend === "shared"
+        ? row.routingBackend
+        : "buildkite",
     powerOff: Number(row.powerOff) === 1,
     revision: Number(row.revision),
     version: String(row.version),
@@ -197,6 +201,8 @@ export async function applyPoolRelease(
 export interface PoolRelease {
   poolId: string;
   clusterId: string;
+  /** Where the pool's runners take jobs from. */
+  routingBackend: "buildkite" | "github" | "shared";
   powerOff: boolean;
   revision: number;
   version: string;

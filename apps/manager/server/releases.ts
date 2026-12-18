@@ -433,6 +433,20 @@ export type RolloutStateCode =
   | "registry-error"
   | "waiting";
 
+/** Smoke results that stop a release rollout: the check failed, or its pipeline can't run for this pool. */
+const failedSmokeCodes = new Set([
+  "upgrade-smoke-failed",
+  "upgrade-smoke-not-configured",
+  "upgrade-smoke-cluster-mismatch",
+  "upgrade-smoke-pipeline-unavailable",
+]);
+const settledSmokeCodes = new Set([
+  "upgrade-smoke-superseded",
+  "upgrade-smoke-passed",
+]);
+
+const buildkiteJobId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
 const ids = (runners: readonly RolloutRunner[]) =>
   runners.map(({ runnerId }) => runnerId);
 
@@ -451,9 +465,12 @@ export function presentRollout(
   if (!outdated.length) return null;
   // An operation from before the latest release change says nothing about this rollout.
   const latest = rollout?.operation ?? null;
+  // A replacement a newer release change superseded, or one whose smoke check passed, ended normally.
   const operation =
     latest &&
-    (latest.finishedAt === null || latest.finishedAt >= (pool.changedAt ?? 0))
+    (latest.finishedAt === null ||
+      (latest.finishedAt >= (pool.changedAt ?? 0) &&
+        !settledSmokeCodes.has(latest.errorCode ?? "")))
       ? latest
       : null;
   const since = Math.max(pool.changedAt ?? 0, operation?.at ?? 0) || null;
@@ -478,11 +495,22 @@ export function presentRollout(
     remaining: outdated.length,
     runnerIds,
     candidates: ids(candidates),
-    // The jobs a Force update would end, named in its confirmation.
+    // The jobs a Force update would end, named in its confirmation. The engine cancels a Buildkite job
+    // through Buildkite; any other job, such as a GitHub Actions job, is interrupted when its app goes.
     jobs:
       code === "waiting-for-busy"
         ? busy.flatMap(({ runnerId, jobId }) =>
-            jobId ? [{ runnerId, jobId }] : [],
+            jobId
+              ? [
+                  {
+                    runnerId,
+                    jobId,
+                    canceled:
+                      pool.routingBackend !== "github" &&
+                      buildkiteJobId.test(jobId),
+                  },
+                ]
+              : [],
           )
         : [],
   });
@@ -493,11 +521,9 @@ export function presentRollout(
       operation.runnerId ? [operation.runnerId] : [],
       operation.at ?? since,
     );
-  const smokeFailure = operation?.errorCode?.startsWith("upgrade-smoke-")
-    ? operation.errorCode
-    : null;
-  if (operation && smokeFailure && smokeFailure !== "upgrade-smoke-passed")
-    return state("smoke-failed", smokeFailure, [], operation.finishedAt);
+  // Other smoke codes, such as an unconfirmed result or a run that never started, need attention below.
+  if (operation?.errorCode && failedSmokeCodes.has(operation.errorCode))
+    return state("smoke-failed", operation.errorCode, [], operation.finishedAt);
   if (discovery.smokeError && outdated.some((runner) => runner.release))
     return state("smoke-failed", discovery.smokeError);
   if (operation?.phase === "needs_attention")

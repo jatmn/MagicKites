@@ -30,8 +30,11 @@ export interface RolloutView {
   runnerIds: string[];
   /** Outdated runners idle now, which a retry can replace. */
   candidates: string[];
-  /** Jobs the blocking busy runners run, which a Force update ends. */
-  jobs?: { runnerId: string; jobId: string }[];
+  /**
+   * Jobs the blocking busy runners run, which a Force update ends: canceled through Buildkite, or
+   * interrupted when the runner's app is deleted.
+   */
+  jobs?: { runnerId: string; jobId: string; canceled?: boolean }[];
 }
 
 export interface PoolReleaseView {
@@ -176,6 +179,21 @@ const rolloutLabels: Record<RolloutView["state"], string> = {
   waiting: "Waiting to replace runners",
 };
 
+/** The label for a state whose reason is a smoke check code: only a failed check reads as failed. */
+function smokeLabel(state: RolloutView["state"], reason: string | null) {
+  if (!reason?.startsWith("upgrade-smoke-")) return undefined;
+  if (state === "smoke-failed")
+    return reason === "upgrade-smoke-failed"
+      ? "Smoke check failed"
+      : "Smoke check can’t run";
+  if (state !== "needs-attention") return undefined;
+  return reason === "upgrade-smoke-unconfirmed" ||
+    reason.startsWith("upgrade-smoke-read-") ||
+    reason.startsWith("upgrade-smoke-agent-read-")
+    ? "Smoke check unconfirmed"
+    : "Smoke check didn’t start";
+}
+
 function runnerList(ids: readonly string[]) {
   return ids.length > 3
     ? `${ids.slice(0, 3).join(", ")} and ${ids.length - 3} more`
@@ -213,7 +231,7 @@ export function rolloutStatus(rollout: RolloutView) {
     label:
       state === "waiting-for-paused" && reason === "pool-off"
         ? "Waiting for the pool to run"
-        : rolloutLabels[state],
+        : (smokeLabel(state, reason) ?? rolloutLabels[state]),
     tone:
       state === "smoke-failed" ||
       state === "needs-attention" ||

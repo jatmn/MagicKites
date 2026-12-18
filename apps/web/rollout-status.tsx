@@ -88,7 +88,7 @@ export function forceConfirmation(
     title: `Force the update for pool ${poolId}?`,
     description:
       rollout.state === "waiting-for-busy"
-        ? `Replaces busy runner ${runnerId} now. ${job ? `Its running job ${job.jobId} is canceled` : "The job it runs is interrupted"} and must be run again.`
+        ? `Replaces busy runner ${runnerId} now. ${job ? `Its running job ${job.jobId} is ${job.canceled ? "canceled" : "interrupted"}` : "The job it runs is interrupted"} and must be run again.`
         : `Replaces paused runner ${runnerId} now, ignoring its pause. Any job it still runs is interrupted.`,
   };
 }
