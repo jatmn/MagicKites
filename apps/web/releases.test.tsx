@@ -95,7 +95,7 @@ test("an incomplete list shows a verified update but requires an explicit choice
   expect(table).toContain("Roll back");
 });
 
-test("manual pins and saved drafts live only inside Technical details", () => {
+test("manual pins and saved drafts live only inside the Technical details row", () => {
   const drafts = new Map([
     [pool.poolId, { version: "1.4.0", digest: digest("e") }],
   ]);
@@ -111,11 +111,12 @@ test("manual pins and saved drafts live only inside Technical details", () => {
         }}
         drafts={drafts}
         onReduced={() => {}}
-        onClose={() => {}}
       />,
     );
   const html = details(true);
-  expect(html).toContain('data-slot="technical-details-content"');
+  expect(html).toContain('data-slot="detail-list"');
+  // The detail row is not itself a disclosure: its toggle sits in the pool's row.
+  expect(html).not.toMatch(/data-slot="(?:disclosure|technical-details)/);
   expect(html).toContain(digest("a"));
   expect(html).toContain('value="1.4.0"');
   expect(html).toContain(`value="${digest("e")}"`);
@@ -268,4 +269,84 @@ test("filters and pending updates are independent by pool", () => {
   expect(
     renderToStaticMarkup(<ReleaseDetails {...props} initialQuery="other" />),
   ).toContain("Reset filters");
+});
+
+test("Technical details open as a full-width row directly beneath their pool's row", () => {
+  const html = renderToStaticMarkup(
+    <ReleaseDetails
+      view={{ ...view, pools: [pool, { ...pool, poolId: "gpu" }] }}
+      capabilities={admin}
+      change={change}
+      initialDetails={["linux"]}
+    />,
+  );
+  const table = html.slice(html.indexOf("<table"), html.indexOf("</table>"));
+  const [, , linux, details, gpu] = table.split("<tr ");
+  expect(linux).toMatch(
+    /<button[^>]*aria-label="Technical details for pool linux" aria-expanded="true" aria-controls="release-details-linux"/,
+  );
+  expect(details).toMatch(/^[^>]*id="release-details-linux"/);
+  expect(details).toMatch(/<td[^>]*colSpan="7"/i);
+  expect(details).toContain(digest("a"));
+  expect(details).toContain("Set version");
+  expect(details).not.toMatch(/data-slot="(?:disclosure|technical-details)/);
+  expect(gpu).toMatch(
+    /<button[^>]*aria-label="Technical details for pool gpu" aria-expanded="false"/,
+  );
+  expect(gpu).not.toContain("aria-controls");
+  // Nothing about the pool's pin is rendered after the table.
+  expect(html.slice(html.indexOf("</table>"))).not.toContain(digest("a"));
+});
+
+test("the table shows the stored release state while versions are still being discovered", () => {
+  const { versions: _versions, ...stored } = pool;
+  const html = renderToStaticMarkup(
+    <ReleaseDetails
+      view={{ ...view, pools: [{ ...stored, upgradeAvailable: false }] }}
+      capabilities={admin}
+      change={change}
+    />,
+  );
+  expect(html).toContain("<table");
+  expect(html).not.toContain("Loading versions");
+  expect(html).toContain('aria-label="Checking the registry for versions"');
+  // Not yet discovered is not a discovery failure.
+  expect(html).not.toMatch(/Couldn’t load versions|data-tone="attention"/);
+});
+
+test("an updating pool shows its rollout blocker beside its progress, with a retry for runner managers", () => {
+  const rolling: PoolReleaseView = {
+    ...pool,
+    outdated: 1,
+    rollout: {
+      state: "waiting-for-busy",
+      reason: null,
+      since: Date.UTC(2027, 0, 10),
+      runners: 2,
+      remaining: 1,
+      runnerIds: ["linux-01"],
+      candidates: [],
+    },
+  };
+  const render = (capabilities: string[]) =>
+    renderToStaticMarkup(
+      <ReleaseDetails
+        view={{ ...view, pools: [rolling] }}
+        capabilities={capabilities}
+        session={{
+          csrfToken: "synthetic",
+          capabilities: { pool: capabilities, installation: [] },
+        }}
+        change={change}
+      />,
+    );
+  const html = render([...admin, "replace-runner"]);
+  const row = html.split("<tr ")[2] ?? "";
+  expect(row).toContain("Updating · 1 of 2 runners");
+  expect(row).toContain("Waiting for a busy runner");
+  expect(row).toContain("linux-01 is running a job.");
+  expect(row).toMatch(
+    /aria-label="Retry update for pool linux"[^>]*disabled=""/,
+  );
+  expect(render(admin)).not.toContain("Retry update");
 });

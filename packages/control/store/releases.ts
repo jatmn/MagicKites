@@ -237,20 +237,135 @@ export async function readPoolReleaseWithReplacement(
   };
 }
 
+function poolReleasesStatement(
+  poolIds: "*" | readonly string[],
+): BatchStatement {
+  return poolIds === "*"
+    ? { sql: allPoolReleasesSql, args: {} }
+    : poolIds.length === 1
+      ? { sql: singlePoolReleaseSql, args: { $poolId: poolIds[0]! } }
+      : {
+          sql: selectedPoolReleasesSql,
+          args: { $pools: JSON.stringify(poolIds) },
+        };
+}
+
 export async function readPoolReleases(
   store: BatchRunner,
   poolIds: "*" | readonly string[],
 ): Promise<PoolRelease[]> {
   if (poolIds !== "*" && poolIds.length === 0) return [];
-  const statement: BatchStatement =
-    poolIds === "*"
-      ? { sql: allPoolReleasesSql, args: {} }
-      : poolIds.length === 1
-        ? { sql: singlePoolReleaseSql, args: { $poolId: poolIds[0]! } }
-        : {
-            sql: selectedPoolReleasesSql,
-            args: { $pools: JSON.stringify(poolIds) },
-          };
-  const [rows] = await store.runBatch([statement]);
+  const [rows] = await store.runBatch([poolReleasesStatement(poolIds)]);
   return rows!.map(parsePoolRelease);
+}
+
+/** A live runner as the rollout sees it: what it still needs and what the control loop last observed. */
+export interface RolloutRunner {
+  runnerId: string;
+  state: string;
+  /** Still runs another release than the pool's pin. */
+  release: boolean;
+  /** Still runs an older runner setup. */
+  setup: boolean;
+  /** From the control loop's latest observation of the pool, when it has one. */
+  activity: "idle" | "busy" | "paused" | null;
+  /** A job the control loop last saw running. */
+  busy: boolean;
+}
+
+/** The pool's latest replacement that moves runners to a new release or runner setup. */
+export interface RolloutOperation {
+  id: string;
+  runnerId: string | null;
+  phase: string;
+  errorCode: string | null;
+  finishedAt: number | null;
+  /** When the operation last took a step. */
+  at: number | null;
+}
+
+export interface PoolRollout {
+  runners: RolloutRunner[];
+  operation: RolloutOperation | null;
+}
+
+const time = (value: unknown) =>
+  value === null || value === undefined ? null : Number(value);
+
+const rolloutScope = (column: string, poolIds: "*" | readonly string[]) =>
+  poolIds === "*"
+    ? ""
+    : ` AND ${column} IN (SELECT value FROM json_each($pools))`;
+
+/**
+ * Each pool's release state with the stored facts its rollout status is read from, in one batch: live runners
+ * with what they still need and their last observed activity, and the latest rollout replacement.
+ */
+export async function readPoolReleaseRollouts(
+  store: BatchRunner,
+  poolIds: "*" | readonly string[],
+): Promise<{ pools: PoolRelease[]; rollouts: Map<string, PoolRollout> }> {
+  if (poolIds !== "*" && poolIds.length === 0)
+    return { pools: [], rollouts: new Map() };
+  const scoped = poolIds === "*" ? {} : { $pools: JSON.stringify(poolIds) };
+  const [poolRows, runnerRows, operationRows] = await store.runBatch([
+    poolReleasesStatement(poolIds),
+    {
+      sql: `SELECT rn.pool_id AS poolId, rn.runner_id AS runnerId, rn.state,
+          (p.image_digest IS NOT NULL AND rn.release_digest IS NOT p.image_digest) AS release,
+          (rn.config_revision < p.config_revision) AS setup,
+          ra.active_job_id AS activeJob,
+          (SELECT json_extract(entry.value, '$.activity') FROM analytics_samples AS s, json_each(s.runners_json) AS entry
+            WHERE s.pool_id = rn.pool_id
+              AND s.slot = (SELECT max(slot) FROM analytics_samples WHERE pool_id = rn.pool_id)
+              AND json_extract(entry.value, '$.runnerId') = rn.runner_id) AS activity
+        FROM runners AS rn JOIN pools AS p ON p.pool_id = rn.pool_id
+          LEFT JOIN runner_activity AS ra ON ra.runner_id = rn.runner_id
+        WHERE rn.deleted_at IS NULL AND rn.state IN (${occupying}) AND p.archived_at IS NULL${rolloutScope("rn.pool_id", poolIds)}
+        ORDER BY rn.pool_id, rn.slot`,
+      args: scoped,
+    },
+    {
+      sql: `SELECT p.pool_id AS poolId, o.id, o.runner_id AS runnerId, o.phase, o.error_code AS errorCode,
+          o.finished_at AS finishedAt, coalesce(o.activity_at, o.finished_at, o.next_at) AS at
+        FROM pools AS p JOIN operations AS o ON o.rowid = (
+          SELECT rowid FROM operations WHERE pool_id = p.pool_id AND kind = 'replace-runner'
+            AND reason IN ('upgrade', 'config-rollout', 'api')
+          ORDER BY rowid DESC LIMIT 1)
+        WHERE p.archived_at IS NULL${rolloutScope("p.pool_id", poolIds)}`,
+      args: scoped,
+    },
+  ]);
+  const rollouts = new Map<string, PoolRollout>();
+  const rollout = (poolId: string) => {
+    let found = rollouts.get(poolId);
+    if (!found)
+      rollouts.set(poolId, (found = { runners: [], operation: null }));
+    return found;
+  };
+  for (const row of runnerRows ?? []) {
+    const activity = row.activity;
+    rollout(String(row.poolId)).runners.push({
+      runnerId: String(row.runnerId),
+      state: String(row.state),
+      release: Number(row.release) === 1,
+      setup: Number(row.setup) === 1,
+      activity:
+        activity === "idle" || activity === "busy" || activity === "paused"
+          ? activity
+          : null,
+      busy: typeof row.activeJob === "string",
+    });
+  }
+  for (const row of operationRows ?? []) {
+    rollout(String(row.poolId)).operation = {
+      id: String(row.id),
+      runnerId: typeof row.runnerId === "string" ? row.runnerId : null,
+      phase: String(row.phase),
+      errorCode: typeof row.errorCode === "string" ? row.errorCode : null,
+      finishedAt: time(row.finishedAt),
+      at: time(row.at),
+    };
+  }
+  return { pools: (poolRows ?? []).map(parsePoolRelease), rollouts };
 }

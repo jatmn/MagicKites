@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { dashboardHref } from "./dashboard-navigation.ts";
 import { fetchJson, queries } from "./queries.ts";
@@ -15,12 +15,14 @@ import {
   type ReleasesView,
   type VersionPin,
 } from "./releases-model.ts";
+import { RetryUpdate, RolloutState } from "./rollout-status.tsx";
 import {
   ActionButton,
   Alert,
   Button,
   Checkbox,
-  DataTable,
+  DetailList,
+  EmptyState,
   FormField,
   Input,
   Label,
@@ -30,7 +32,13 @@ import {
   PageShell,
   SkeletonRows,
   StatusBadge,
-  TechnicalDetails,
+  Table,
+  TableBody,
+  TableCaption,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
   UnavailableState,
   type DataTableColumn,
 } from "./ui/index.ts";
@@ -60,18 +68,19 @@ type ReleaseRow = {
   pending: boolean;
   reduced: boolean;
   change: Change;
+  session?: EditorSession | undefined;
+  onRetried?: (() => void) | undefined;
 };
 
+/** A pool's digests and manual pin, shown in the detail row directly beneath the pool's row. */
 export function ReleaseTechnicalDetails({
   row: { pool, access, pending, reduced, change },
   drafts,
   onReduced,
-  onClose,
 }: {
   row: ReleaseRow;
   drafts: Drafts;
   onReduced: (value: boolean) => void;
-  onClose: () => void;
 }) {
   const id = pool.poolId;
   const [pin, setPin] = useState(
@@ -86,11 +95,11 @@ export function ReleaseTechnicalDetails({
   const version = pin.version.trim();
   const rollback = samePin(pool.previous, { version, digest });
   return (
-    <div id={`release-details-${id}`} className="min-w-0 wrap-anywhere">
-      <TechnicalDetails
-        label={`Technical details · ${id}`}
-        open
-        onOpenChange={onClose}
+    <div
+      data-slot="release-details"
+      className="grid min-w-0 gap-3 py-2 wrap-anywhere"
+    >
+      <DetailList
         items={[
           { label: "Current digest", value: pool.digest ?? "—" },
           ...(pool.previous
@@ -106,84 +115,83 @@ export function ReleaseTechnicalDetails({
               ]
             : []),
         ]}
-      >
-        {access.upgrade && (
-          <form
-            className="mt-4 grid min-w-0 gap-3"
-            aria-label={`Set the version for pool ${id}`}
-            onSubmit={(event) => {
-              event.preventDefault();
-              change(
-                pool,
-                version,
-                digest,
-                rollback ? pool.reducedCapacity : reduced,
-                rollback ? "Roll back" : "Move",
-              );
-            }}
-          >
-            <div className="grid min-w-0 gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,3fr)]">
-              <FormField htmlFor={`version-${id}`} label="Version">
-                <Input
-                  id={`version-${id}`}
-                  name="version"
-                  required
-                  maxLength={128}
-                  value={pin.version}
-                  onChange={(event) =>
-                    edit({ ...pin, version: event.target.value })
-                  }
-                />
-              </FormField>
-              <FormField
-                htmlFor={`digest-${id}`}
-                label="Image ID (digest), Linux AMD64"
-                help="For images outside the list, use the exact Linux AMD64 digest from your registry."
-              >
-                <Input
-                  id={`digest-${id}`}
-                  name="digest"
-                  required
-                  maxLength={71}
-                  pattern="sha256:[0-9a-f]{64}"
-                  aria-describedby={`digest-${id}-help`}
-                  value={pin.digest}
-                  onChange={(event) =>
-                    edit({ ...pin, digest: event.target.value })
-                  }
-                />
-              </FormField>
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <Label>
-                <Checkbox
-                  checked={reduced}
-                  onCheckedChange={(value) => onReduced(value === true)}
-                />
-                Allow one fewer runner during updates
-              </Label>
-              <ActionButton
-                disabled={
-                  pending ||
-                  (rollback && !access.rollback) ||
-                  replacementBlocked(pool, digest)
+      />
+      {access.upgrade && (
+        <form
+          className="grid min-w-0 gap-3"
+          aria-label={`Set the version for pool ${id}`}
+          onSubmit={(event) => {
+            event.preventDefault();
+            change(
+              pool,
+              version,
+              digest,
+              rollback ? pool.reducedCapacity : reduced,
+              rollback ? "Roll back" : "Move",
+            );
+          }}
+        >
+          <div className="grid min-w-0 gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,3fr)]">
+            <FormField htmlFor={`version-${id}`} label="Version">
+              <Input
+                id={`version-${id}`}
+                name="version"
+                required
+                maxLength={128}
+                value={pin.version}
+                onChange={(event) =>
+                  edit({ ...pin, version: event.target.value })
                 }
-                icon="save"
-                type="submit"
-                variant="default"
-              >
-                Set version
-              </ActionButton>
-            </div>
-          </form>
-        )}
-      </TechnicalDetails>
+              />
+            </FormField>
+            <FormField
+              htmlFor={`digest-${id}`}
+              label="Image ID (digest), Linux AMD64"
+              help="For images outside the list, use the exact Linux AMD64 digest from your registry."
+            >
+              <Input
+                id={`digest-${id}`}
+                name="digest"
+                required
+                maxLength={71}
+                pattern="sha256:[0-9a-f]{64}"
+                aria-describedby={`digest-${id}-help`}
+                value={pin.digest}
+                onChange={(event) =>
+                  edit({ ...pin, digest: event.target.value })
+                }
+              />
+            </FormField>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <Label>
+              <Checkbox
+                checked={reduced}
+                onCheckedChange={(value) => onReduced(value === true)}
+              />
+              Allow one fewer runner during updates
+            </Label>
+            <ActionButton
+              disabled={
+                pending ||
+                (rollback && !access.rollback) ||
+                replacementBlocked(pool, digest)
+              }
+              icon="save"
+              type="submit"
+              variant="default"
+            >
+              Set version
+            </ActionButton>
+          </div>
+        </form>
+      )}
     </div>
   );
 }
 
 function ReleaseActions({
-  row: { pool, access, pending, reduced, change },
+  row: { pool, access, pending, reduced, change, session, onRetried },
   selected,
   detailsOpen,
   toggleDetails,
@@ -238,6 +246,15 @@ function ReleaseActions({
           Roll back
         </ActionButton>
       )}
+      {pool.outdated > 0 && pool.rollout && (
+        <RetryUpdate
+          poolId={poolId}
+          revision={pool.revision}
+          rollout={pool.rollout}
+          session={session}
+          onSubmitted={onRetried}
+        />
+      )}
       <Button
         id={`release-details-button-${poolId}`}
         size="sm"
@@ -256,12 +273,19 @@ function VersionStatus({ pool }: { pool: PoolReleaseView }) {
   const status = releaseStatus(pool);
   const { tone, label } = releaseStatuses[status];
   const updated = pool.runners - pool.outdated;
-  return (
+  const badge = (
     <StatusBadge tone={tone}>
       {status === "updating"
         ? `${label} · ${updated} of ${pool.runners} runners`
         : label}
     </StatusBadge>
+  );
+  if (status !== "updating" || !pool.rollout) return badge;
+  return (
+    <span className="grid justify-items-start gap-1">
+      {badge}
+      <RolloutState rollout={pool.rollout} />
+    </span>
   );
 }
 
@@ -321,6 +345,8 @@ function releaseColumns(
           <span className="wrap-anywhere whitespace-normal">
             {pool.versions[0].version}
           </span>
+        ) : pool.digest && !pool.discoveryError && !pool.versions ? (
+          <MissingDash reason="Checking the registry for versions" />
         ) : (
           <MissingDash reason="Newest version could not be verified" />
         ),
@@ -408,7 +434,9 @@ export function ReleaseDetails({
   pending,
   initialQuery = "",
   initialFilter = "all",
+  initialDetails,
   retry,
+  onRetried,
   messages = "",
   loadFailed = false,
   uncertain = false,
@@ -421,14 +449,18 @@ export function ReleaseDetails({
   pending?: ReadonlySet<string>;
   initialQuery?: string;
   initialFilter?: PoolReleaseFilter;
+  /** Pools whose Technical details row starts open. */
+  initialDetails?: string[];
   retry?: () => void;
+  /** Called after a rollout retry was sent, to read the pool again. */
+  onRetried?: () => void;
   messages?: string;
   loadFailed?: boolean;
   uncertain?: boolean;
 }) {
   const [query, setQuery] = useState(initialQuery);
   const [filter, setFilter] = useState(initialFilter);
-  const [details, setDetails] = useState<string[]>([]);
+  const [details, setDetails] = useState(() => initialDetails ?? []);
   const [choices, setChoices] = useState(new Map<string, Choice>());
   const [localDrafts] = useState<Drafts>(() => new Map());
   function choice(pool: PoolReleaseView): Choice {
@@ -452,6 +484,8 @@ export function ReleaseDetails({
       pending: pending?.has(pool.poolId) ?? false,
       reduced: choice(pool).reduced,
       change,
+      session,
+      onRetried,
     }),
   );
   function selected(pool: PoolReleaseView) {
@@ -467,21 +501,13 @@ export function ReleaseDetails({
     selected,
     choose,
     (id) => details.includes(id),
-    (id) => {
-      if (details.includes(id)) {
-        setDetails(details.filter((open) => open !== id));
-        return;
-      }
-      setDetails([...details, id]);
-      // Details render below the table, so the click moves focus to them.
-      requestAnimationFrame(() => {
-        const trigger = document
-          .getElementById(`release-details-${id}`)
-          ?.querySelector("button");
-        trigger?.focus();
-        trigger?.scrollIntoView({ block: "nearest" });
-      });
-    },
+    // The detail row follows its toggle in reading order, so focus stays on the toggle.
+    (id) =>
+      setDetails(
+        details.includes(id)
+          ? details.filter((open) => open !== id)
+          : [...details, id],
+      ),
   );
   const warnings = releaseWarnings(view?.pools ?? []);
   return (
@@ -551,13 +577,9 @@ export function ReleaseDetails({
               </div>
             </Alert>
           )}
-          <DataTable
-            caption="Runner versions by pool"
-            columns={columns}
-            rows={rows}
-            rowKey={(row) => row.pool.poolId}
-            empty={
-              view.pools.length
+          {rows.length === 0 ? (
+            <EmptyState
+              {...(view.pools.length
                 ? {
                     message: "No pools match these filters.",
                     actionLabel: "Reset filters",
@@ -569,36 +591,82 @@ export function ReleaseDetails({
                 : {
                     message:
                       "No pools are visible. Ask an administrator for policy access.",
-                  }
-            }
-          />
-          {rows
-            .filter(({ pool }) => details.includes(pool.poolId))
-            .map((row) => (
-              <ReleaseTechnicalDetails
-                key={`${row.pool.poolId}:${row.pool.revision}`}
-                row={row}
-                drafts={drafts ?? localDrafts}
-                onReduced={(reduced) => choose(row.pool, { reduced })}
-                onClose={() => {
-                  setDetails(details.filter((id) => id !== row.pool.poolId));
-                  document
-                    .getElementById(`release-details-button-${row.pool.poolId}`)
-                    ?.focus();
-                }}
-              />
-            ))}
+                  })}
+            />
+          ) : (
+            <Table>
+              <TableCaption className="sr-only">
+                Runner versions by pool
+              </TableCaption>
+              <TableHeader>
+                <TableRow>
+                  {columns.map((column) => (
+                    <TableHead key={column.id}>{column.header}</TableHead>
+                  ))}
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {rows.map((row) => (
+                  <Fragment key={row.pool.poolId}>
+                    <TableRow>
+                      {columns.map((column) => (
+                        <TableCell
+                          key={column.id}
+                          className={column.cellClassName}
+                        >
+                          {column.cell(row)}
+                        </TableCell>
+                      ))}
+                    </TableRow>
+                    {details.includes(row.pool.poolId) && (
+                      <TableRow
+                        id={`release-details-${row.pool.poolId}`}
+                        aria-label={`Technical details for pool ${row.pool.poolId}`}
+                      >
+                        <TableCell colSpan={columns.length}>
+                          <ReleaseTechnicalDetails
+                            key={row.pool.revision}
+                            row={row}
+                            drafts={drafts ?? localDrafts}
+                            onReduced={(reduced) =>
+                              choose(row.pool, { reduced })
+                            }
+                          />
+                        </TableCell>
+                      </TableRow>
+                    )}
+                  </Fragment>
+                ))}
+              </TableBody>
+            </Table>
+          )}
         </>
       )}
     </PageShell>
   );
 }
-/** Preserve pending writes across display refreshes within the same access lifetime. */
+/** The pools this session may see, with the smoke prerequisite the manager reports for the whole view. */
+function visible(latest: ReleasesView, editor: EditorSession) {
+  latest.pools = latest.pools.filter((pool) =>
+    poolCapabilities(editor, pool.poolId).includes("view-policy"),
+  );
+  if (latest.upgradeSmokeConfigured === false)
+    for (const pool of latest.pools)
+      if (pool.runners && pool.digest)
+        pool.smokeError = "upgrade-smoke-not-configured";
+  return latest;
+}
+
+/**
+ * Preserve pending writes across display refreshes within the same access lifetime. The table first shows the
+ * manager's stored state and last discovery, then discovery refreshes in a second request and replaces it.
+ */
 export function createReleases(container: HTMLElement) {
   const root = createRoot(container);
   let session: EditorSession | null = null;
   let accessGeneration = 0;
   let request = 0;
+  let discovery = 0;
   let loadedAt = 0;
   let view: ReleasesView | null = null;
   const pending = new Set<string>();
@@ -626,7 +694,8 @@ export function createReleases(container: HTMLElement) {
         loadFailed={loadFailed}
         messages={messages.join(" ")}
         uncertain={unconfirmed.size > 0}
-        retry={() => void load(true)}
+        retry={() => void refresh()}
+        onRetried={() => void load(true)}
       />,
     );
   }
@@ -682,22 +751,24 @@ export function createReleases(container: HTMLElement) {
       response.ok ||
       conflict ||
       refusal?.error === "runner-inventory-changed"
-    )
+    ) {
       await load(true);
+      void discover();
+    }
     if (accessGeneration !== generation) return;
     pending.delete(id);
     render();
   }
 
-  async function load(force = false, progress = false): Promise<void> {
+  /** The stored state and last discovery, which the manager answers without waiting on the registry. */
+  async function load(force = false): Promise<void> {
     const current = ++request;
     loadedAt = Date.now();
-    const mode = progress ? "progress" : "discover";
     const queryKey = [
       "manager-releases",
       "table",
       accessGeneration,
-      mode,
+      "stored",
     ] as const;
     try {
       // Readback after a write must start a fresh request if an earlier poll is still pending.
@@ -710,45 +781,72 @@ export function createReleases(container: HTMLElement) {
         queryKey,
         staleTime: force ? 0 : 30_000,
         queryFn: ({ signal }) =>
-          fetchJson<ReleasesView>(`/v1/releases?${mode}=1`, signal),
+          fetchJson<ReleasesView>("/v1/releases", signal),
       });
       if (current !== request) return;
       const editor = session;
       if (!editor) return;
-      latest.pools = latest.pools.filter((pool) =>
-        poolCapabilities(editor, pool.poolId).includes("view-policy"),
-      );
-      if (progress && view) {
-        // Keep registry data only while the pool and its smoke prerequisites match.
+      visible(latest, editor);
+      if (view) {
+        // Until the manager has discovered a pool's versions, keep the ones shown while its pin and runners match.
         const previous = new Map(view.pools.map((pool) => [pool.poolId, pool]));
         for (const pool of latest.pools) {
           const old = previous.get(pool.poolId);
           if (
-            !old ||
-            pool.revision !== old.revision ||
-            (!old.runners && pool.runners) ||
-            latest.upgradeSmokeConfigured !== view.upgradeSmokeConfigured
+            pool.versions === undefined &&
+            old?.versions !== undefined &&
+            pool.revision === old.revision &&
+            (old.runners > 0 || !pool.runners)
           )
-            return load(true);
-          Object.assign(pool, {
-            versions: old.versions,
-            discoveryError: old.discoveryError,
-            smokeError: old.smokeError,
-            upgradeAvailable: old.upgradeAvailable,
-          });
+            Object.assign(pool, {
+              versions: old.versions,
+              discoveryError: old.discoveryError,
+              upgradeAvailable: old.upgradeAvailable,
+            });
         }
       }
-      if (latest.upgradeSmokeConfigured === false)
-        for (const pool of latest.pools)
-          if (pool.runners && pool.digest)
-            pool.smokeError = "upgrade-smoke-not-configured";
       view = latest;
       loadFailed = false;
     } catch {
       if (current !== request) return;
-      loadFailed = true;
+      // The stored view failing still lets a running discovery fill the table.
+      if (!view) loadFailed = true;
     }
     render();
+  }
+
+  /** Registry discovery and smoke checks, after the stored view is on screen. */
+  async function discover(): Promise<void> {
+    const current = ++discovery;
+    const generation = accessGeneration;
+    const queryKey = [
+      "manager-releases",
+      "table",
+      generation,
+      "discover",
+    ] as const;
+    try {
+      await queries.cancelQueries({ queryKey, exact: true });
+      queries.removeQueries({ queryKey, exact: true });
+      const latest = await queries.fetchQuery({
+        queryKey,
+        staleTime: 0,
+        queryFn: ({ signal }) =>
+          fetchJson<ReleasesView>("/v1/releases?discover=1", signal),
+      });
+      const editor = session;
+      if (current !== discovery || generation !== accessGeneration || !editor)
+        return;
+      view = visible(latest, editor);
+      loadFailed = false;
+      render();
+    } catch {
+      // The stored view stays; its pools keep showing the last discovery.
+    }
+  }
+
+  function refresh() {
+    void load(true).then(() => discover());
   }
 
   return {
@@ -760,11 +858,12 @@ export function createReleases(container: HTMLElement) {
       }
       container.hidden = false;
       render();
-      void load();
+      refresh();
     },
     hide() {
       accessGeneration++;
       request++;
+      discovery++;
       session = null;
       view = null;
       pending.clear();
@@ -777,14 +876,14 @@ export function createReleases(container: HTMLElement) {
       root.render(null);
     },
     refresh: () => {
-      if (!container.hidden) void load(true);
+      if (!container.hidden) refresh();
     },
     poll: () => {
       const editing =
         container.contains(document.activeElement) ||
         container.querySelector("input:checked") !== null;
       if (!container.hidden && !editing && Date.now() - loadedAt >= 60_000)
-        void load(false, view !== null);
+        void load();
     },
   };
 }

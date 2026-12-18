@@ -51,6 +51,7 @@ import {
 } from "../../packages/control/store/runner-resources.ts";
 import type { RoutingBackendId } from "../../packages/control/store/contracts.ts";
 import { PoolRouting } from "./pool-routing.tsx";
+import { PoolRolloutNotice } from "./rollout-status.tsx";
 import { PoolLayoutFields } from "./pool-layout-fields.tsx";
 import {
   buildRemoteBuilderPayload,
@@ -968,6 +969,7 @@ export function RunnerSetup({
   const active = useCallback(() => mounted.current, []);
   return (
     <PageShell header={<PageHeader as="h2" title="Runner setup" />}>
+      <PoolRolloutNotice poolId={poolId} session={session} />
       <RunnerConfiguration
         key={version}
         poolId={poolId}

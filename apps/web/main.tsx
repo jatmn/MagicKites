@@ -68,6 +68,7 @@ import {
 } from "./settings.ts";
 import { ActivityHeader, createActivity, createAlerts } from "./activity.tsx";
 import { loadRunnerSizeCatalog } from "./runner-size-settings.ts";
+import { PoolRolloutNotice } from "./rollout-status.tsx";
 import type { ActivityView, AlertsPayload } from "./activity-model.ts";
 import type {
   JobsResponse,
@@ -1073,17 +1074,20 @@ export function startDashboard(options?: StartDashboardOptions) {
     let content: ReactNode = null;
     if (subpage === "runners") {
       content = (
-        <RunnerTable
-          pools={[pool]}
-          rows={ensureRows().filter((row) => row.pool.id === pool.id)}
-          completeCoverage={pool.status === "observed"}
-          state={runnerTableStates.get(key) ?? initialRunnerTableState}
-          onChange={(state) => {
-            if (generation !== fleetAccessGeneration) return;
-            runnerTableStates.set(key, state);
-            renderPools();
-          }}
-        />
+        <>
+          <PoolRolloutNotice poolId={key} session={session} />
+          <RunnerTable
+            pools={[pool]}
+            rows={ensureRows().filter((row) => row.pool.id === pool.id)}
+            completeCoverage={pool.status === "observed"}
+            state={runnerTableStates.get(key) ?? initialRunnerTableState}
+            onChange={(state) => {
+              if (generation !== fleetAccessGeneration) return;
+              runnerTableStates.set(key, state);
+              renderPools();
+            }}
+          />
+        </>
       );
     } else if (subpage === "jobs") {
       const jobsHref = dashboardHref({ section: "jobs", poolId: key });
@@ -1941,6 +1945,12 @@ export function startDashboard(options?: StartDashboardOptions) {
       <RunnerDetail
         key={row.key}
         row={row}
+        notice={
+          <PoolRolloutNotice
+            poolId={row.pool.id}
+            session={currentSession ?? undefined}
+          />
+        }
         liveJob={findLiveJobForRow(row)}
         viewLogs={
           !!currentSession &&
@@ -2452,7 +2462,8 @@ export function startDashboard(options?: StartDashboardOptions) {
     alerts.refresh();
     activity.refresh();
     jobsView?.refresh();
-    if (route.section === "pools" && !route.poolId)
+    // Pool pages and runner pages show the pool's rollout from the same read.
+    if (route.section === "pools" || route.section === "runners")
       void queries.invalidateQueries({
         queryKey: ["manager-releases", "pools"],
       });

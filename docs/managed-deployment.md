@@ -786,7 +786,7 @@ based on measured idle cost. Eligible pools offer **Scale to zero when idle** af
 4. Sign in as a pool Admin and open **Releases**. In the pool's row, choose
    the target version and select **Update**. Pilot tags in the saved registry
    work without a published GitHub release. If the image is outside the list,
-   open **More → Technical details**, enter its **Version** and **Image ID
+   open the pool's **Technical details**, enter its **Version** and **Image ID
    (digest), Linux AMD64**, then choose **Set version**. Leave reduced capacity
    unchecked for a create-first replacement. If no compatible smoke pipeline
    is available, scale the pool to zero and wait for every runner to stop

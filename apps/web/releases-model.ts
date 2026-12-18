@@ -1,4 +1,6 @@
+import { describeOperationCode } from "./activity-model.ts";
 import { humanizeCode } from "./dashboard-labels.ts";
+import { dateTime } from "./format.ts";
 
 /** The Releases view as the manager sends it, and its wording. */
 
@@ -7,7 +9,31 @@ export interface VersionPin {
   digest: string;
 }
 
+/** What a pool's rollout to its release and runner setup is doing, from the manager's stored state. */
+export interface RolloutView {
+  state:
+    | "replacing"
+    | "smoke-failed"
+    | "needs-attention"
+    | "waiting-for-busy"
+    | "waiting-for-paused"
+    | "registry-error"
+    | "waiting";
+  /** A smoke, discovery or operation code that explains the state. */
+  reason: string | null;
+  /** When the state last changed. */
+  since: number | null;
+  runners: number;
+  /** Runners still on an older release or runner setup. */
+  remaining: number;
+  /** Runners being replaced or holding the rollout up. */
+  runnerIds: string[];
+  /** Outdated runners idle now, which a retry can replace. */
+  candidates: string[];
+}
+
 export interface PoolReleaseView {
+  rollout?: RolloutView | null;
   powerOff?: boolean;
   liveDigest?: string | null;
   versions?: VersionPin[];
@@ -138,6 +164,67 @@ export function replacementBlocked(pool: PoolReleaseView, digest: string) {
   );
 }
 
+const rolloutLabels: Record<RolloutView["state"], string> = {
+  replacing: "Replacing runners",
+  "waiting-for-busy": "Waiting for a busy runner",
+  "waiting-for-paused": "Waiting for paused runners",
+  "smoke-failed": "Smoke check failed",
+  "needs-attention": "Update needs attention",
+  "registry-error": "Registry error",
+  waiting: "Waiting to replace runners",
+};
+
+function runnerList(ids: readonly string[]) {
+  return ids.length > 3
+    ? `${ids.slice(0, 3).join(", ")} and ${ids.length - 3} more`
+    : ids.join(", ");
+}
+
+/** The rollout's state, its badge tone and one sentence on what it waits for, with when it last changed. */
+export function rolloutStatus(rollout: RolloutView) {
+  const { state, reason, runnerIds } = rollout;
+  const reasonText = describeOperationCode(reason);
+  const detail =
+    state === "replacing"
+      ? runnerIds.length
+        ? `Replacing ${runnerList(runnerIds)}.`
+        : "Replacing a runner."
+      : state === "waiting-for-busy"
+        ? `${runnerList(runnerIds)} ${runnerIds.length === 1 ? "is" : "are"} running a job. Each runner is replaced once its job finishes.`
+        : state === "waiting-for-paused"
+          ? reason === "pool-off"
+            ? "The pool is off or scaled to zero. The update continues when it runs again."
+            : `${runnerList(runnerIds)} ${runnerIds.length === 1 ? "is" : "are"} paused. Resume ${runnerIds.length === 1 ? "it" : "them"} so the update can replace ${runnerIds.length === 1 ? "it" : "them"}.`
+          : state === "smoke-failed"
+            ? ((reason && Object.hasOwn(releaseReasons, reason)
+                ? releaseReasons[reason]
+                : undefined) ??
+              `The smoke check failed: ${reasonText ?? "no reason given"}.`)
+            : state === "needs-attention"
+              ? `The last replacement stopped: ${reasonText ?? "no reason given"}.`
+              : state === "registry-error"
+                ? "Couldn’t reach the image registry. Check registry access."
+                : reasonText
+                  ? `The last attempt waited: ${reasonText}.`
+                  : "The next idle runner is replaced shortly.";
+  return {
+    label:
+      state === "waiting-for-paused" && reason === "pool-off"
+        ? "Waiting for the pool to run"
+        : rolloutLabels[state],
+    tone:
+      state === "smoke-failed" ||
+      state === "needs-attention" ||
+      state === "registry-error"
+        ? ("attention" as const)
+        : ("active" as const),
+    detail:
+      rollout.since === null
+        ? detail
+        : `${detail} Since ${dateTime.format(rollout.since)}.`,
+  };
+}
+
 export function releaseWarnings(pools: readonly PoolReleaseView[]) {
   const messages = new Map<string, string[]>();
   function add(message: string, poolId: string) {
@@ -150,14 +237,16 @@ export function releaseWarnings(pools: readonly PoolReleaseView[]) {
       add("Pin a runner image before changing versions", pool.poolId);
       continue;
     }
-    if (pool.discoveryError === "partial")
+    // Versions still being discovered are neither missing nor incomplete yet.
+    const discovered = pool.versions !== undefined || !!pool.discoveryError;
+    if (discovered && pool.discoveryError === "partial")
       add(
         "Incomplete version list. Check registry tags and retry",
         pool.poolId,
       );
-    else if (pool.discoveryError === "no-versions")
+    else if (discovered && pool.discoveryError === "no-versions")
       add("Publish a version tag for this runner image", pool.poolId);
-    else if (pool.discoveryError || !pool.versions?.length)
+    else if (discovered && (pool.discoveryError || !pool.versions?.length))
       add(
         "Couldn’t load versions. Check registry access and retry",
         pool.poolId,

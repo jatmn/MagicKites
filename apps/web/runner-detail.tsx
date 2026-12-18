@@ -439,10 +439,13 @@ export function RunnerDetail({
   row,
   viewLogs,
   liveJob,
+  notice,
 }: {
   row: ContainerRow;
   viewLogs: boolean;
   liveJob?: RunningJobView | undefined;
+  /** The pool's rollout status, while one is under way. */
+  notice?: ReactNode;
 }) {
   const { pool, runner, pod, container } = row;
   const lifecycle = resolveRowLifecycle(row);
@@ -508,6 +511,7 @@ export function RunnerDetail({
         />
       }
     >
+      {notice}
       {lifecycle.detail && <EmptyState message={lifecycle.detail} />}
       <StatCardGrid>
         <StatCard
