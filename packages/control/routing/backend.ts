@@ -26,7 +26,8 @@ export type RoutingJobReads = Pick<BuildkiteReadClient, "getAgentJobs">;
 export type RoutingWrites = Pick<
   BuildkiteWriteClient,
   "pauseAgent" | "resumeAgent"
->;
+> &
+  Partial<Pick<BuildkiteWriteClient, "cancelJob">>;
 type Source<T> = { buildkite: T };
 type Writer = { buildkiteWrite: RoutingWrites };
 

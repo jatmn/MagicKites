@@ -107,14 +107,16 @@ test("version filters follow the same status for custom, partial, idle and updat
 });
 
 test("preflight guards image replacements without blocking a rollback to live runners", () => {
-  const active = {
+  const active: PoolReleaseView = {
     ...pool,
     digest: digest("b"),
     runners: 2,
     outdated: 2,
     liveDigest: digest("a"),
     smokeError: "upgrade-smoke-not-configured",
-  } as const;
+    // Discovery ran and found no versions; an undiscovered pool has no list yet.
+    versions: [],
+  };
   expect(replacementBlocked(active, digest("a"))).toBeFalse();
   expect(replacementBlocked(active, digest("c"))).toBeTrue();
   expect(
@@ -127,4 +129,9 @@ test("preflight guards image replacements without blocking a rollback to live ru
   expect(messages).toHaveLength(2);
   expect(messages.join(" ")).toContain("pool-a, pool-b");
   expect(messages.join(" ")).toContain("BK_BUNNY_UPGRADE_SMOKE_PIPELINE");
+  // Before discovery finishes only the smoke prerequisite is known.
+  const { versions: _versions, ...undiscovered } = active;
+  expect(releaseWarnings([undiscovered])).toEqual([
+    "pool-a — Set BK_BUNNY_UPGRADE_SMOKE_PIPELINE or scale to zero before replacement.",
+  ]);
 });

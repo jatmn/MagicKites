@@ -244,6 +244,22 @@ type SmokeProgress = Carried & {
   parkedForPinChange?: true;
 };
 
+/**
+ * A person's forced replacement of this runner: it takes the runner even while it is paused or runs a job,
+ * which the job loses. Only the operations route sets `force`, for a confirmed Force update.
+ */
+function forcedReplacement(
+  operation: EngineOperation,
+  runner: EngineRunner,
+): boolean {
+  return (
+    operation.kind === "replace-runner" &&
+    operation.initiatorType === "github" &&
+    operation.runnerId === runner.runnerId &&
+    (operation.target as { force?: unknown }).force === true
+  );
+}
+
 function isReleaseUpgrade(operation: EngineOperation): boolean {
   return (
     operation.kind === "replace-runner" &&
@@ -2784,6 +2800,21 @@ async function startPackedRetirement(
     inventoryRead?: true;
   } = {},
 ): Promise<AdvanceResult> {
+  if (forcedReplacement(step.operation, runner))
+    return forceRetirement(
+      step,
+      runner,
+      options.finishOnDelete
+        ? {}
+        : {
+            ...(options.restoreTo !== undefined
+              ? { restoreTo: options.restoreTo }
+              : {}),
+            ...(options.replacePacking
+              ? { replacePacking: options.replacePacking }
+              : {}),
+          },
+    );
   const { deps, state, now } = step;
   const appId = runner.appId!;
   const app = await deps.bunny
@@ -3316,7 +3347,10 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
         "replacement-preflight-unknown",
       );
     }
-    if (statuses.some((status) => status!.paused)) {
+    if (
+      !forcedReplacement(state.operation, runner) &&
+      statuses.some((status) => status!.paused)
+    ) {
       return step.finish("deferred", "retirement-pre-existing-pause");
     }
     const occupied = totalCapacity(state.runners.filter(occupying));
@@ -3580,6 +3614,11 @@ async function startRetirement(
     inventoryRead?: true;
   } = {},
 ): Promise<AdvanceResult> {
+  if (forcedReplacement(step.operation, runner))
+    return forceRetirement(step, runner, {
+      ...(restoreTo !== undefined ? { restoreTo } : {}),
+      ...(replacePacking !== undefined ? { replacePacking } : {}),
+    });
   const { state, now } = step;
   const bound = await bindRetirement(step, runner);
   if (bound === "invalid")
@@ -3615,6 +3654,97 @@ async function startRetirement(
     ...(replacePacking !== undefined ? { replacePacking } : {}),
     ...(successor !== undefined ? { successor } : {}),
   });
+}
+
+/**
+ * Remove a forced replacement's original now instead of draining it. The runner stops taking work where its
+ * pause can still be set, and a Buildkite job it runs is canceled through Buildkite before its app is
+ * deleted. Any other job ends with the app. A paused runner is taken as it is.
+ */
+async function forceRetirement(
+  step: Stepper,
+  runner: EngineRunner,
+  {
+    restoreTo,
+    replacePacking,
+  }: { restoreTo?: number; replacePacking?: ScalePackingStep },
+): Promise<AdvanceResult> {
+  const { deps, state, now } = step;
+  const appId = runner.appId;
+  if (!appId) return step.finish("deferred", "runner-not-ready");
+  if (missingPilotGates(deps.verified).length)
+    return step.finish("deferred", "retirement-not-verified");
+  if (!deps.writesEnabled) return step.finish("deferred", "writes-disabled");
+  if (!(await deps.authorized(state.operation)))
+    return step.finish("deferred", "authorization-revoked");
+  const app = await deps.bunny
+    .getApp(appId)
+    .catch((error: unknown) =>
+      errorKind(error) === "not-found" ? null : undefined,
+    );
+  if (app === undefined) {
+    if (now >= state.operation.deadline)
+      return step.finish("deferred", "retirement-identity-unknown");
+    return step.later(now + pollMs, "retirement-identity-unknown");
+  }
+  if (app !== null) {
+    if (app.name !== runner.plannedName)
+      return step.finish("needs_attention", "retirement-identity-invalid");
+    const registrations = await step.routing
+      .listRegistrations(deps, state.pool.queueId)
+      .then((all) => all.filter((reg) => reg.bunnyAppId === appId))
+      .catch(() => null);
+    if (!registrations)
+      return step.later(now + pollMs, "retirement-identity-unknown");
+    await Promise.all(
+      registrations.map(async (registration) => {
+        const status = await step.routing
+          .status(deps, registration)
+          .catch(() => null);
+        if (status && !status.paused)
+          await step.routing
+            .holdIntake(deps, registration.id, {
+              note: `MagicKites forced replacement (${state.operation.id})`,
+              timeoutInMinutes: 10,
+            })
+            .catch(() => {});
+        if (
+          registration.job &&
+          !isSupervisor(registration.id) &&
+          status?.activity.kind !== "idle"
+        )
+          await deps.buildkiteWrite
+            .cancelJob?.(registration.job)
+            .catch(() => {});
+      }),
+    );
+    try {
+      await deps.bunnyWrite.deleteApp(appId);
+    } catch (error) {
+      if (!(error instanceof ProviderWriteError && error.kind === "not-found"))
+        return step.later(now + pollMs, `forced-delete-${errorKind(error)}`);
+    }
+  }
+  const deletedAt = deps.now();
+  const updateRunner =
+    app === null
+      ? missingAppRunnerChange(runner, deletedAt)
+      : {
+          runnerId: runner.runnerId,
+          state: "deleted" as const,
+          expectedState: runner.state,
+          deletedAt,
+        };
+  if (restoreTo === undefined)
+    return step.finish("done", null, { updateRunner });
+  await step.commit({
+    phase: "inspect",
+    progress: { restoreTo, ...(replacePacking ? { replacePacking } : {}) },
+    nextAt: deletedAt,
+    outcome: "forced-retirement",
+    updateRunner,
+  });
+  return { nextAt: deletedAt, outcome: "forced-retirement" };
 }
 
 /** Advance a runner's retirement by one drain decision. */

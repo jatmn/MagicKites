@@ -3,9 +3,12 @@ import { allowedPools, type GitHubGrants } from "../auth/grants.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
 import {
   applyPoolRelease,
+  readPoolReleaseRollouts,
   readPoolReleases,
   readPoolReleaseWithReplacement,
   type PoolRelease,
+  type PoolRollout,
+  type RolloutRunner,
 } from "../../../packages/control/store/releases.ts";
 import type { BunnyClient } from "../../../packages/providers/bunny.ts";
 import { providerFailure } from "../../../packages/providers/http.ts";
@@ -254,18 +257,28 @@ type Catalog = {
   discoveryError: "registry-unavailable" | "no-versions" | "partial" | null;
 };
 
+/**
+ * The last finished discovery, kept so `GET /v1/releases` answers at once. A catalog is kept per repository
+ * with the published digest it was filtered against; smoke results are kept per Buildkite cluster.
+ */
+interface DiscoveryCache {
+  catalogs: Map<string, Catalog & { latestDigest: string | null }>;
+  smoke: Map<string, string | null>;
+}
+
 function repositoryKey(pool: PoolRelease) {
   return JSON.stringify([pool.registryId, pool.image]);
 }
 
-// Only the Releases page asks for discovery. Share work within this authorized
-// snapshot, never across accounts or registry credentials. A slow repository
-// must not hide other pools or stop the operator from rolling back.
+// Only the Releases page asks for discovery, after it shows the last known results. The manager's one
+// registry client does the lookups, and a caller only sees results for pools its grant shows. A slow
+// repository must not hide other pools or stop the operator from rolling back.
 async function discover(
   options: ReleaseRoutesOptions,
   pools: PoolRelease[],
   latest: PublishedRelease | null,
   request: Request,
+  cache: DiscoveryCache,
 ) {
   const { registry, upgradeSmoke, releaseRegistryId } = options;
   const listTags = registry?.listImageTags?.bind(registry);
@@ -356,47 +369,193 @@ async function discover(
     }
     await run();
   }
-  for (const catalog of catalogs.values()) {
-    catalog.versions.sort((a, b) => compareVersions(b.version, a.version));
+  // A caller that went away leaves the last results in place instead of its unfinished ones.
+  if (request.signal.aborted) return;
+  const latestDigest = latest?.manifest.digest ?? null;
+  for (const pool of pools) {
+    if (!pool.image) continue;
+    const key = repositoryKey(pool);
+    const catalog = catalogs.get(key);
+    cache.catalogs.set(key, {
+      versions: (catalog?.versions ?? []).toSorted((a, b) =>
+        compareVersions(b.version, a.version),
+      ),
+      discoveryError: catalog ? catalog.discoveryError : "registry-unavailable",
+      latestDigest,
+    });
   }
-  return pools.map((pool) => {
-    const row = presentPool(pool, latest, releaseRegistryId);
-    const catalog = catalogs.get(repositoryKey(pool));
-    const versions = catalog?.versions ?? [];
-    const newest = versions[0];
-    return {
-      ...row,
-      powerOff: pool.powerOff,
-      liveDigest: pool.liveDigest,
-      versions,
-      discoveryError: !pool.image
-        ? null
-        : catalog
-          ? catalog.discoveryError
-          : "registry-unavailable",
-      smokeError:
-        !pool.image || !pool.runners
-          ? null
-          : !upgradeSmoke
-            ? "upgrade-smoke-not-configured"
-            : smoke.get(pool.clusterId),
-      upgradeAvailable:
-        !!newest &&
-        (newest.digest !== pool.digest || newest.version !== pool.version) &&
-        (!versionPattern.test(pool.version) ||
-          compareVersions(newest.version, pool.version) >= 0),
-    };
+  for (const [clusterId, error] of smoke) cache.smoke.set(clusterId, error);
+}
+
+/** Discovery fields from the last finished discovery; a field not yet discovered is left out. */
+function presentDiscovery(
+  options: ReleaseRoutesOptions,
+  cache: DiscoveryCache,
+  pool: PoolRelease,
+  latest: PublishedRelease | null,
+) {
+  const catalog = pool.image
+    ? cache.catalogs.get(repositoryKey(pool))
+    : { versions: [], discoveryError: null, latestDigest: null };
+  const known =
+    catalog &&
+    (!pool.image || catalog.latestDigest === (latest?.manifest.digest ?? null));
+  const smokeError =
+    !pool.image || !pool.runners
+      ? null
+      : !options.upgradeSmoke
+        ? "upgrade-smoke-not-configured"
+        : cache.smoke.get(pool.clusterId);
+  const newest = known ? catalog.versions[0] : undefined;
+  return {
+    ...(known
+      ? {
+          versions: catalog.versions,
+          discoveryError: catalog.discoveryError,
+          upgradeAvailable:
+            !!newest &&
+            (newest.digest !== pool.digest ||
+              newest.version !== pool.version) &&
+            (!versionPattern.test(pool.version) ||
+              compareVersions(newest.version, pool.version) >= 0),
+        }
+      : {}),
+    ...(smokeError === undefined ? {} : { smokeError }),
+  };
+}
+
+export type RolloutStateCode =
+  | "replacing"
+  | "smoke-failed"
+  | "needs-attention"
+  | "waiting-for-busy"
+  | "waiting-for-paused"
+  | "registry-error"
+  | "waiting";
+
+/** Smoke results that stop a release rollout: the check failed, or its pipeline can't run for this pool. */
+const failedSmokeCodes = new Set([
+  "upgrade-smoke-failed",
+  "upgrade-smoke-not-configured",
+  "upgrade-smoke-cluster-mismatch",
+  "upgrade-smoke-pipeline-unavailable",
+]);
+const settledSmokeCodes = new Set([
+  "upgrade-smoke-superseded",
+  "upgrade-smoke-passed",
+]);
+
+const buildkiteJobId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+const ids = (runners: readonly RolloutRunner[]) =>
+  runners.map(({ runnerId }) => runnerId);
+
+/**
+ * What a pool's rollout to its release and runner setup is doing, read from stored state: the latest
+ * rollout replacement, each runner's last observed activity, and the last discovery. The control loop
+ * replaces one idle runner at a time, so a rollout waits while every outdated runner is busy or paused.
+ */
+export function presentRollout(
+  pool: PoolRelease,
+  rollout: PoolRollout | undefined,
+  discovery: { smokeError?: string | null; discoveryError?: string | null },
+) {
+  const live = rollout?.runners ?? [];
+  const outdated = live.filter((runner) => runner.release || runner.setup);
+  if (!outdated.length) return null;
+  // An operation from before the latest release change says nothing about this rollout.
+  const latest = rollout?.operation ?? null;
+  // A replacement a newer release change superseded, or one whose smoke check passed, ended normally.
+  const operation =
+    latest &&
+    (latest.finishedAt === null ||
+      (latest.finishedAt >= (pool.changedAt ?? 0) &&
+        !settledSmokeCodes.has(latest.errorCode ?? "")))
+      ? latest
+      : null;
+  const since = Math.max(pool.changedAt ?? 0, operation?.at ?? 0) || null;
+  const busy = outdated.filter(
+    (runner) => runner.activity === "busy" || (!runner.activity && runner.busy),
+  );
+  const paused = outdated.filter((runner) => runner.activity === "paused");
+  const candidates = outdated.filter(
+    (runner) =>
+      runner.state === "ready" && runner.activity === "idle" && !runner.busy,
+  );
+  const state = (
+    code: RolloutStateCode,
+    reason: string | null = null,
+    runnerIds: string[] = [],
+    at = since,
+  ) => ({
+    state: code,
+    reason,
+    since: at,
+    runners: live.length,
+    remaining: outdated.length,
+    runnerIds,
+    candidates: ids(candidates),
+    // The jobs a Force update would end, named in its confirmation. The engine cancels a Buildkite job
+    // through Buildkite; any other job, such as a GitHub Actions job, is interrupted when its app goes.
+    jobs:
+      code === "waiting-for-busy"
+        ? busy.flatMap(({ runnerId, jobId }) =>
+            jobId
+              ? [
+                  {
+                    runnerId,
+                    jobId,
+                    canceled:
+                      pool.routingBackend !== "github" &&
+                      buildkiteJobId.test(jobId),
+                  },
+                ]
+              : [],
+          )
+        : [],
   });
+  if (operation && operation.finishedAt === null)
+    return state(
+      "replacing",
+      null,
+      operation.runnerId ? [operation.runnerId] : [],
+      operation.at ?? since,
+    );
+  // Other smoke codes, such as an unconfirmed result or a run that never started, need attention below.
+  if (operation?.errorCode && failedSmokeCodes.has(operation.errorCode))
+    return state("smoke-failed", operation.errorCode, [], operation.finishedAt);
+  if (discovery.smokeError && outdated.some((runner) => runner.release))
+    return state("smoke-failed", discovery.smokeError);
+  if (operation?.phase === "needs_attention")
+    return state(
+      "needs-attention",
+      operation.errorCode,
+      [],
+      operation.finishedAt,
+    );
+  if (pool.powerOff) return state("waiting-for-paused", "pool-off");
+  if (!candidates.length && busy.length)
+    return state("waiting-for-busy", null, ids(busy));
+  if (!candidates.length && paused.length)
+    return state("waiting-for-paused", null, ids(paused));
+  if (discovery.discoveryError === "registry-unavailable")
+    return state("registry-error", discovery.discoveryError);
+  return state(
+    "waiting",
+    operation?.phase === "deferred" ? operation.errorCode : null,
+  );
 }
 
 /**
  * `GET /v1/releases` shows the latest published release with its notes, the
- * manager's own release and each granted pool's release. `PUT
+ * manager's own release and each granted pool's release, rollout status and
+ * last discovered versions; `discover=1` refreshes discovery first. `PUT
  * /v1/pools/{id}/release` lets an Admin move a pool to another release: the
  * control loop then replaces its runners one at a time.
  */
 export function createReleaseRoutes(options: ReleaseRoutesOptions) {
   const now = options.now ?? Date.now;
+  const cache: DiscoveryCache = { catalogs: new Map(), smoke: new Map() };
 
   function reject(
     poolId: string | undefined,
@@ -425,9 +584,11 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
   ): Promise<Response> {
     const grant = options.grants.summarize(user);
     if (!grant) throw new RequestError(401, "authentication-required");
-    const pools = (
-      await readPoolReleases(options.store, allowedPools(grant, "view-policy"))
-    ).filter((pool) =>
+    const { pools: readable, rollouts } = await readPoolReleaseRollouts(
+      options.store,
+      allowedPools(grant, "view-policy"),
+    );
+    const pools = readable.filter((pool) =>
       options.grants.allows(user, "view-policy", {
         kind: "pool",
         poolId: pool.poolId,
@@ -435,7 +596,9 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
     );
     const { release, checkedAt, error } = options.watcher.state;
     const manager = options.managerRelease;
-    const params = new URL(request.url).searchParams;
+    // Without `discover=1` the answer uses the last discovery and never waits on the registry.
+    if (new URL(request.url).searchParams.get("discover") === "1")
+      await discover(options, pools, release, request, cache);
     return reply({
       latest: release && {
         version: release.manifest.version,
@@ -459,18 +622,20 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
       // Whether published releases can be offered to pools at all.
       registryConfigured: options.releaseRegistryId !== undefined,
       upgradeSmokeConfigured: options.upgradeSmoke !== undefined,
-      pools:
-        params.get("discover") === "1"
-          ? await discover(options, pools, release, request)
-          : pools.map((pool) => {
-              const row = presentPool(pool, release, options.releaseRegistryId);
-              return params.get("progress") === "1"
-                ? Object.assign(row, {
-                    powerOff: pool.powerOff,
-                    liveDigest: pool.liveDigest,
-                  })
-                : row;
+      pools: pools.map((pool) => {
+        const discovered = presentDiscovery(options, cache, pool, release);
+        return Object.assign(
+          presentPool(pool, release, options.releaseRegistryId),
+          { powerOff: pool.powerOff, liveDigest: pool.liveDigest },
+          discovered,
+          {
+            rollout: presentRollout(pool, rollouts.get(pool.poolId), {
+              smokeError: discovered.smokeError ?? null,
+              discoveryError: discovered.discoveryError ?? null,
             }),
+          },
+        );
+      }),
     });
   }
 

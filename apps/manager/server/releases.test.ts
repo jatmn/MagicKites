@@ -681,3 +681,460 @@ test("ReleaseWatcher.start() is idempotent, prevents duplicate timers across res
   await Bun.sleep(25);
   expect(checks).toBe(2);
 });
+
+test("GET /v1/releases answers from the last discovery and never waits on a slow registry", async () => {
+  let lists = 0;
+  let smokeChecks = 0;
+  const registry = Promise.withResolvers<void>();
+  const listing = Promise.withResolvers<void>();
+  const f = await createFixture({
+    registry: {
+      async listImageTags() {
+        lists++;
+        listing.resolve();
+        await registry.promise;
+        return ["0.2.0", "0.3.0"];
+      },
+      async resolveImageDigest(_id, { tag }) {
+        await registry.promise;
+        return tag === "0.2.0" ? digest("b") : digest("c");
+      },
+    },
+    upgradeSmoke: {
+      async matchesCluster() {
+        smokeChecks++;
+        await registry.promise;
+        return true;
+      },
+    },
+  });
+  await f.sqlite.runBatch([
+    {
+      sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, release_version,
+            state, create_request_key, created_at)
+          VALUES ('runner-a1', 'pool-a', 1, 'a-01', 'app-a1', $digest, '0.1.0', 'ready', 'req-a1', $now)`,
+      args: { $digest: digest("a"), $now: f.now },
+    },
+  ]);
+
+  // Nothing discovered yet: the stored state comes back without a registry or smoke call.
+  const started = performance.now();
+  const first = await (await f.get(3)).json();
+  const firstMs = performance.now() - started;
+  expect(firstMs).toBeLessThan(1_000);
+  expect(lists).toBe(0);
+  expect(smokeChecks).toBe(0);
+  expect(first.pools[0]).toMatchObject({ poolId: "pool-a", version: "0.1.0" });
+  expect(first.pools[0].versions).toBeUndefined();
+  expect(first.pools[0].smokeError).toBeUndefined();
+
+  // Discovery runs as its own request. While it waits on the registry, stored reads still answer first.
+  const order: string[] = [];
+  const discovering = f.get(3, "?discover=1").then(async (response) => {
+    order.push("discover");
+    return response.json();
+  });
+  await listing.promise;
+  const during = await (await f.get(3)).json();
+  order.push("stored");
+  expect(during.pools[0].versions).toBeUndefined();
+  expect(order).toEqual(["stored"]);
+  registry.resolve();
+  const discovered = await discovering;
+  expect(order).toEqual(["stored", "discover"]);
+  expect(discovered.pools[0]).toMatchObject({
+    versions: [
+      { version: "0.3.0", digest: digest("c") },
+      { version: "0.2.0", digest: digest("b") },
+    ],
+    discoveryError: null,
+    smokeError: null,
+    upgradeAvailable: true,
+  });
+
+  // The next stored read shows the same results without asking the registry again.
+  const cached = await (await f.get(3)).json();
+  expect(lists).toBe(1);
+  expect(smokeChecks).toBe(1);
+  expect(cached.pools[0]).toMatchObject({
+    versions: discovered.pools[0].versions,
+    discoveryError: null,
+    smokeError: null,
+    upgradeAvailable: true,
+  });
+  // A read-only user sees the cached results only for the pools its grant shows.
+  expect((await (await f.get(2)).json()).pools).toMatchObject([
+    { poolId: "pool-b", versions: discovered.pools[1].versions },
+  ]);
+
+  // A newly published release was not filtered into the cached list, so the list waits for discovery.
+  f.setLatestRelease(publishedRelease("0.4.0", digest("d")));
+  await f.watcher.check();
+  const republished = await (await f.get(3)).json();
+  expect(republished.pools[0].versions).toBeUndefined();
+  expect(republished.pools[0].smokeError).toBeNull();
+});
+
+test("a slow registry delays only the discovery request", async () => {
+  const delayMs = 1_500;
+  const f = await createFixture({
+    registry: {
+      async listImageTags() {
+        await Bun.sleep(delayMs);
+        return ["0.2.0"];
+      },
+      async resolveImageDigest() {
+        return digest("b");
+      },
+    },
+  });
+  const timed = async (query: string) => {
+    const started = performance.now();
+    await (await f.get(3, query)).json();
+    return performance.now() - started;
+  };
+  const stored = await timed("");
+  const discovered = await timed("?discover=1");
+  expect(stored).toBeLessThan(250);
+  expect(discovered).toBeGreaterThanOrEqual(delayMs - 50);
+});
+
+async function seedRunner(
+  f: Awaited<ReturnType<typeof createFixture>>,
+  runnerId: string,
+  slot: number,
+  releaseDigest: string,
+) {
+  await f.sqlite.runBatch([
+    {
+      sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, release_version,
+            state, create_request_key, created_at)
+          VALUES ($runner, 'pool-a', $slot, $name, $app, $digest, '0.0.9', 'ready', $key, $now)`,
+      args: {
+        $runner: runnerId,
+        $slot: slot,
+        $name: `a-0${slot}`,
+        $app: `app-${runnerId}`,
+        $digest: releaseDigest,
+        $key: `req-${runnerId}`,
+        $now: f.now,
+      },
+    },
+  ]);
+}
+
+/** The control loop's latest observation of pool-a's runners. */
+async function observe(
+  f: Awaited<ReturnType<typeof createFixture>>,
+  activity: Record<string, "idle" | "busy" | "paused">,
+) {
+  await f.sqlite.runBatch([
+    {
+      sql: `INSERT INTO analytics_samples (pool_id, slot, observed_at, region, runners_json)
+          VALUES ('pool-a', $at / 300000 * 300000, $at, 'DE', $runners)
+          ON CONFLICT (pool_id, slot) DO UPDATE SET observed_at = excluded.observed_at, runners_json = excluded.runners_json`,
+      args: {
+        $at: f.now,
+        $runners: JSON.stringify(
+          Object.entries(activity).map(([runnerId, value]) => ({
+            runnerId,
+            activity: value,
+            state: "ready",
+          })),
+        ),
+      },
+    },
+  ]);
+}
+
+async function replacement(
+  f: Awaited<ReturnType<typeof createFixture>>,
+  values: {
+    id: string;
+    phase: string;
+    at: number;
+    finishedAt?: number;
+    errorCode?: string;
+    reason?: string;
+  },
+) {
+  await f.sqlite.runBatch([
+    {
+      sql: `INSERT INTO operations (id, pool_id, runner_id, request_key, request_hash, expected_revision, kind,
+            affects_capacity, target_json, initiator_type, initiator_id, reason, policy_revision, phase, next_at,
+            deadline, finished_at, error_code, activity_at)
+          VALUES ($id, 'pool-a', 'runner-old', $id, $id, 0, 'replace-runner', 1, '{"upgrade":true}', 'system',
+            'control-loop', $reason, 0, $phase, $at, $at + 7200000, $finished, $error, $at)`,
+      args: {
+        $id: values.id,
+        $reason: values.reason ?? "upgrade",
+        $phase: values.phase,
+        $at: values.at,
+        $finished: values.finishedAt ?? null,
+        $error: values.errorCode ?? null,
+      },
+    },
+  ]);
+}
+
+test("each pool's rollout reports what it waits on from stored runner, observation and operation state", async () => {
+  let registryUp = true;
+  const f = await createFixture({
+    registry: {
+      async listImageTags() {
+        if (!registryUp) throw new Error("synthetic registry outage");
+        return ["0.1.0"];
+      },
+      async resolveImageDigest() {
+        return digest("a");
+      },
+    },
+    upgradeSmoke: { matchesCluster: async () => true },
+  });
+  const rollout = async () => {
+    const view = await (await f.get(3)).json();
+    expect(view.pools[1]).toMatchObject({ poolId: "pool-b", rollout: null });
+    return view.pools[0].rollout;
+  };
+  // A pool on its pinned release with no runners has nothing to roll out.
+  expect(await rollout()).toBeNull();
+  await seedRunner(f, "runner-old", 1, digest("z"));
+  await seedRunner(f, "runner-new", 2, digest("a"));
+  const base = { runners: 2, remaining: 1 };
+
+  // Not yet observed: the rollout waits, and nothing can be retried.
+  expect(await rollout()).toMatchObject({
+    ...base,
+    state: "waiting",
+    reason: null,
+    candidates: [],
+  });
+  await observe(f, { "runner-old": "busy", "runner-new": "idle" });
+  await f.sqlite.runBatch([
+    {
+      sql: `INSERT INTO runner_activity (runner_id, generation, active_job_id, observed_at)
+          VALUES ('runner-old', 1, '00000000-0000-4000-8000-00000000b001', $now)`,
+      args: { $now: f.now },
+    },
+  ]);
+  expect(await rollout()).toMatchObject({
+    ...base,
+    state: "waiting-for-busy",
+    runnerIds: ["runner-old"],
+    candidates: [],
+    // The job a Force update would end, canceled through Buildkite on a Buildkite pool.
+    jobs: [
+      {
+        runnerId: "runner-old",
+        jobId: "00000000-0000-4000-8000-00000000b001",
+        canceled: true,
+      },
+    ],
+  });
+  await f.sqlite.runBatch([{ sql: "DELETE FROM runner_activity" }]);
+  await observe(f, { "runner-old": "paused", "runner-new": "idle" });
+  expect(await rollout()).toMatchObject({
+    state: "waiting-for-paused",
+    reason: null,
+    runnerIds: ["runner-old"],
+  });
+  await observe(f, { "runner-old": "idle", "runner-new": "busy" });
+  expect(await rollout()).toMatchObject({
+    state: "waiting",
+    reason: null,
+    candidates: ["runner-old"],
+  });
+
+  // The latest rollout replacement explains the state, with when it last changed.
+  const at = f.now - 60_000;
+  await replacement(f, { id: "op-1", phase: "drain", at });
+  expect(await rollout()).toMatchObject({
+    state: "replacing",
+    runnerIds: ["runner-old"],
+    since: at,
+  });
+  await f.sqlite.runBatch([{ sql: "DELETE FROM operations" }]);
+  await replacement(f, {
+    id: "op-2",
+    phase: "deferred",
+    at,
+    finishedAt: at,
+    errorCode: "upgrade-smoke-failed",
+  });
+  expect(await rollout()).toMatchObject({
+    state: "smoke-failed",
+    reason: "upgrade-smoke-failed",
+    since: at,
+  });
+  await f.sqlite.runBatch([{ sql: "DELETE FROM operations" }]);
+  await replacement(f, {
+    id: "op-3",
+    phase: "needs_attention",
+    at,
+    finishedAt: at,
+    errorCode: "replacement-preflight-unknown",
+  });
+  expect(await rollout()).toMatchObject({
+    state: "needs-attention",
+    reason: "replacement-preflight-unknown",
+  });
+  await f.sqlite.runBatch([{ sql: "DELETE FROM operations" }]);
+  await replacement(f, {
+    id: "op-4",
+    phase: "deferred",
+    at,
+    finishedAt: at,
+    errorCode: "replacement-headroom",
+  });
+  expect(await rollout()).toMatchObject({
+    state: "waiting",
+    reason: "replacement-headroom",
+    candidates: ["runner-old"],
+  });
+  // Smoke codes that aren't a failed check: superseded is a normal end, the others need attention.
+  const smokeEnd = async (errorCode: string, phase: string) => {
+    await f.sqlite.runBatch([{ sql: "DELETE FROM operations" }]);
+    await replacement(f, {
+      id: `op-${errorCode}`,
+      phase,
+      at,
+      finishedAt: at,
+      errorCode,
+    });
+    return rollout();
+  };
+  expect(await smokeEnd("upgrade-smoke-superseded", "deferred")).toMatchObject({
+    state: "waiting",
+    reason: null,
+  });
+  expect(
+    await smokeEnd("upgrade-smoke-unconfirmed", "needs_attention"),
+  ).toMatchObject({
+    state: "needs-attention",
+    reason: "upgrade-smoke-unconfirmed",
+  });
+  expect(
+    await smokeEnd("upgrade-smoke-trigger-deadline", "needs_attention"),
+  ).toMatchObject({
+    state: "needs-attention",
+    reason: "upgrade-smoke-trigger-deadline",
+  });
+  expect(
+    await smokeEnd("upgrade-smoke-read-unavailable", "needs_attention"),
+  ).toMatchObject({
+    state: "needs-attention",
+    reason: "upgrade-smoke-read-unavailable",
+  });
+  expect(
+    await smokeEnd("upgrade-smoke-cluster-mismatch", "deferred"),
+  ).toMatchObject({
+    state: "smoke-failed",
+    reason: "upgrade-smoke-cluster-mismatch",
+  });
+  // An idle refresh is not part of the rollout.
+  await f.sqlite.runBatch([{ sql: "DELETE FROM operations" }]);
+  await replacement(f, {
+    id: "op-5",
+    phase: "needs_attention",
+    at,
+    finishedAt: at,
+    errorCode: "replacement-preflight-unknown",
+    reason: "idle-refresh",
+  });
+  expect(await rollout()).toMatchObject({ state: "waiting", reason: null });
+
+  // A failed registry lookup is shown once discovery has run.
+  registryUp = false;
+  await f.get(3, "?discover=1");
+  expect(await rollout()).toMatchObject({
+    state: "registry-error",
+    reason: "registry-unavailable",
+  });
+  // A smoke pipeline that can't run blocks a release rollout.
+  const noSmoke = await createFixture();
+  await seedRunner(noSmoke, "runner-old", 1, digest("z"));
+  await noSmoke.get(3, "?discover=1");
+  expect((await (await noSmoke.get(3)).json()).pools[0].rollout).toMatchObject({
+    state: "smoke-failed",
+    reason: "upgrade-smoke-not-configured",
+  });
+
+  // A pool that is off or shutting down waits until it runs again.
+  await f.sqlite.runBatch([
+    { sql: "UPDATE pools SET power_off = 1 WHERE pool_id = 'pool-a'" },
+  ]);
+  expect(await rollout()).toMatchObject({
+    state: "waiting-for-paused",
+    reason: "pool-off",
+  });
+  await f.sqlite.runBatch([
+    { sql: "UPDATE pools SET power_off = 0 WHERE pool_id = 'pool-a'" },
+  ]);
+
+  // A release change after the last failure starts over, and counts from the change.
+  await f.sqlite.runBatch([{ sql: "DELETE FROM operations" }]);
+  await replacement(f, {
+    id: "op-6",
+    phase: "deferred",
+    at,
+    finishedAt: at,
+    errorCode: "upgrade-smoke-failed",
+  });
+  registryUp = true;
+  await f.get(3, "?discover=1");
+  const changed = await f.put(3, "pool-a", {
+    revision: 0,
+    version: "0.2.0",
+    digest: digest("b"),
+  });
+  expect(changed.status).toBe(200);
+  expect(await rollout()).toMatchObject({
+    state: "waiting",
+    reason: null,
+    since: f.now,
+    runners: 2,
+    remaining: 2,
+  });
+
+  // On a GitHub pool the engine can't cancel the job; deleting the runner interrupts it.
+  const github = await createFixture({
+    upgradeSmoke: { matchesCluster: async () => true },
+  });
+  await seedRunner(github, "runner-old", 1, digest("z"));
+  await observe(github, { "runner-old": "busy" });
+  await github.sqlite.runBatch([
+    {
+      sql: `INSERT INTO runner_activity (runner_id, generation, active_job_id, observed_at)
+          VALUES ('runner-old', 1, '00000000-0000-4000-8000-00000000b002', $now)`,
+      args: { $now: github.now },
+    },
+    {
+      sql: `UPDATE pools SET routing_backend = 'github', org_slug = NULL, cluster_id = NULL, queue_id = NULL,
+          queue_key = NULL, encrypted_agent_token = NULL WHERE pool_id = 'pool-a'`,
+    },
+  ]);
+  expect((await (await github.get(3)).json()).pools[0].rollout).toMatchObject({
+    state: "waiting-for-busy",
+    jobs: [
+      {
+        runnerId: "runner-old",
+        jobId: "00000000-0000-4000-8000-00000000b002",
+        canceled: false,
+      },
+    ],
+  });
+
+  // A saved runner setup rolls out the same way.
+  const setup = await createFixture();
+  await seedRunner(setup, "runner-current", 1, digest("a"));
+  await setup.sqlite.runBatch([
+    {
+      sql: "UPDATE pools SET config_revision = config_revision + 1 WHERE pool_id = 'pool-a'",
+    },
+  ]);
+  expect((await (await setup.get(3)).json()).pools[0].rollout).toMatchObject({
+    state: "waiting",
+    runners: 1,
+    remaining: 1,
+  });
+});

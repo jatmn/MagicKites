@@ -1,6 +1,12 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, setSystemTime, test } from "bun:test";
+import type { ComponentProps, ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ReleaseDetails, ReleaseTechnicalDetails } from "./releases.tsx";
+import { resetQueries } from "./queries.ts";
+import {
+  createReleases,
+  ReleaseDetails,
+  ReleaseTechnicalDetails,
+} from "./releases.tsx";
 import type { PoolReleaseView, ReleasesView } from "./releases-model.ts";
 
 const digest = (c: string) => `sha256:${c.repeat(64)}`;
@@ -37,6 +43,12 @@ const view: ReleasesView = {
   pools: [pool],
 };
 const change = () => {};
+const originalFetch = globalThis.fetch;
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+  setSystemTime();
+  resetQueries();
+});
 
 test("Releases is one table with automatic pilot choices even without GitHub releases", () => {
   const html = renderToStaticMarkup(
@@ -95,7 +107,7 @@ test("an incomplete list shows a verified update but requires an explicit choice
   expect(table).toContain("Roll back");
 });
 
-test("manual pins and saved drafts live only inside Technical details", () => {
+test("manual pins and saved drafts live only inside the Technical details row", () => {
   const drafts = new Map([
     [pool.poolId, { version: "1.4.0", digest: digest("e") }],
   ]);
@@ -111,11 +123,12 @@ test("manual pins and saved drafts live only inside Technical details", () => {
         }}
         drafts={drafts}
         onReduced={() => {}}
-        onClose={() => {}}
       />,
     );
   const html = details(true);
-  expect(html).toContain('data-slot="technical-details-content"');
+  expect(html).toContain('data-slot="detail-list"');
+  // The detail row is not itself a disclosure: its toggle sits in the pool's row.
+  expect(html).not.toMatch(/data-slot="(?:disclosure|technical-details)/);
   expect(html).toContain(digest("a"));
   expect(html).toContain('value="1.4.0"');
   expect(html).toContain(`value="${digest("e")}"`);
@@ -268,4 +281,192 @@ test("filters and pending updates are independent by pool", () => {
   expect(
     renderToStaticMarkup(<ReleaseDetails {...props} initialQuery="other" />),
   ).toContain("Reset filters");
+});
+
+test("Technical details open as a full-width row directly beneath their pool's row", () => {
+  const html = renderToStaticMarkup(
+    <ReleaseDetails
+      view={{ ...view, pools: [pool, { ...pool, poolId: "gpu" }] }}
+      capabilities={admin}
+      change={change}
+      initialDetails={["linux"]}
+    />,
+  );
+  const table = html.slice(html.indexOf("<table"), html.indexOf("</table>"));
+  const [, , linux, details, gpu] = table.split("<tr ");
+  expect(linux).toMatch(
+    /<button[^>]*aria-label="Technical details for pool linux" aria-expanded="true" aria-controls="release-details-linux"/,
+  );
+  expect(details).toMatch(/^[^>]*id="release-details-linux"/);
+  expect(details).toMatch(/<td[^>]*colSpan="7"/i);
+  expect(details).toContain(digest("a"));
+  expect(details).toContain("Set version");
+  expect(details).not.toMatch(/data-slot="(?:disclosure|technical-details)/);
+  expect(gpu).toMatch(
+    /<button[^>]*aria-label="Technical details for pool gpu" aria-expanded="false"/,
+  );
+  expect(gpu).not.toContain("aria-controls");
+  // Nothing about the pool's pin is rendered after the table.
+  expect(html.slice(html.indexOf("</table>"))).not.toContain(digest("a"));
+});
+
+test("the table shows the stored release state while versions are still being discovered", () => {
+  const { versions: _versions, ...stored } = pool;
+  const html = renderToStaticMarkup(
+    <ReleaseDetails
+      view={{ ...view, pools: [{ ...stored, upgradeAvailable: false }] }}
+      capabilities={admin}
+      change={change}
+    />,
+  );
+  expect(html).toContain("<table");
+  expect(html).not.toContain("Loading versions");
+  expect(html).toContain('aria-label="Checking the registry for versions"');
+  // Not yet discovered is not a discovery failure.
+  expect(html).not.toMatch(/Couldn’t load versions|data-tone="attention"/);
+});
+
+test("an updating pool shows its rollout blocker beside its progress, with a retry for runner managers", () => {
+  const rolling: PoolReleaseView = {
+    ...pool,
+    outdated: 1,
+    rollout: {
+      state: "waiting-for-busy",
+      reason: null,
+      since: Date.UTC(2027, 0, 10),
+      runners: 2,
+      remaining: 1,
+      runnerIds: ["linux-01"],
+      candidates: [],
+    },
+  };
+  const render = (capabilities: string[]) =>
+    renderToStaticMarkup(
+      <ReleaseDetails
+        view={{ ...view, pools: [rolling] }}
+        capabilities={capabilities}
+        session={{
+          csrfToken: "synthetic",
+          capabilities: { pool: capabilities, installation: [] },
+        }}
+        change={change}
+      />,
+    );
+  const html = render([...admin, "replace-runner"]);
+  const row = html.split("<tr ")[2] ?? "";
+  expect(row).toContain("Updating · 1 of 2 runners");
+  expect(row).toContain("Waiting for a busy runner");
+  expect(row).toContain("linux-01 is running a job.");
+  expect(row).toMatch(
+    /aria-label="Retry update for pool linux"[^>]*disabled=""/,
+  );
+  expect(render(admin)).not.toContain("Retry update");
+});
+
+/** The Releases controller with a stubbed manager, recording what it renders. */
+function releasesController(
+  answer: (url: URL) => Response | Promise<Response>,
+) {
+  const urls: string[] = [];
+  globalThis.fetch = Object.assign(async (input: string | URL | Request) => {
+    const url = new URL(String(input), "https://manager.example.org");
+    urls.push(url.pathname + url.search);
+    return answer(url);
+  }, originalFetch);
+  let rendered: ReactElement<ComponentProps<typeof ReleaseDetails>> | null =
+    null;
+  const container = {
+    hidden: true,
+    contains: () => false,
+    querySelector: () => null,
+  } as unknown as HTMLElement;
+  const releases = createReleases(container, () => ({
+    render(node) {
+      rendered = node as typeof rendered;
+    },
+  }));
+  return {
+    releases,
+    urls,
+    props: () => rendered?.props,
+    async settle(done: () => boolean, tick = 0): Promise<void> {
+      if (done() || tick >= 200) {
+        expect(done()).toBe(true);
+        return;
+      }
+      await Bun.sleep(1);
+      return this.settle(done, tick + 1);
+    },
+  };
+}
+
+const editor = {
+  csrfToken: "synthetic",
+  capabilities: { pool: admin, installation: [] },
+};
+
+test("a stored read without versions drops the stale list and looks the versions up again", async () => {
+  let published = false;
+  const discovered = { ...view, pools: [pool] };
+  const { versions: _versions, ...undiscovered } = pool;
+  const c = releasesController((url) =>
+    url.searchParams.get("discover") === "1"
+      ? published
+        ? new Promise<Response>(() => {})
+        : Response.json(discovered)
+      : Response.json(
+          published ? { ...view, pools: [undiscovered] } : discovered,
+        ),
+  );
+  c.releases.show(editor);
+  await c.settle(
+    () =>
+      c.props()?.view?.pools[0]?.versions?.[0]?.version === "1.2.0-pilot.10",
+  );
+  // A new release publishes: the manager's stored read leaves the list out until discovery runs again.
+  published = true;
+  const discoveries = c.urls.filter((url) => url.includes("discover")).length;
+  setSystemTime(new Date(Date.now() + 61_000));
+  // The minute poll checks for focus inside the page before it reads.
+  Object.assign(globalThis, { document: { activeElement: null } });
+  c.releases.poll();
+  Reflect.deleteProperty(globalThis, "document");
+  await c.settle(() => c.props()?.view?.pools[0]?.versions === undefined);
+  await c.settle(
+    () => c.urls.filter((url) => url.includes("discover")).length > discoveries,
+  );
+  setSystemTime();
+  c.releases.hide();
+});
+
+test("a failed discovery shows a retryable error instead of checking forever", async () => {
+  const { versions: _versions, ...undiscovered } = pool;
+  let registryUp = false;
+  const c = releasesController((url) =>
+    url.searchParams.get("discover") === "1"
+      ? registryUp
+        ? Response.json({ ...view, pools: [pool] })
+        : Response.json({ error: "releases-unavailable" }, { status: 503 })
+      : Response.json({ ...view, pools: [undiscovered] }),
+  );
+  c.releases.show(editor);
+  await c.settle(() => c.props()?.discoveryFailed === true);
+  const props = c.props();
+  if (!props) throw new Error("nothing rendered");
+  const html = renderToStaticMarkup(<ReleaseDetails {...props} />);
+  expect(html).toContain("Couldn’t check the registry for new versions");
+  expect(html).toMatch(/<button[^>]*>Retry<\/button>/);
+  expect(html).toContain(
+    'aria-label="Couldn’t check the registry for versions"',
+  );
+  expect(html).not.toContain("Checking the registry for versions");
+  // Retry runs discovery again and clears the error once it answers.
+  registryUp = true;
+  props.retry?.();
+  await c.settle(
+    () =>
+      c.props()?.discoveryFailed === false &&
+      c.props()?.view?.pools[0]?.versions !== undefined,
+  );
+  c.releases.hide();
 });

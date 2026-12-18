@@ -126,11 +126,13 @@ async function fixture(
     pause: unknown[];
     resume: string[];
     remove: string[];
+    cancel: unknown[];
   } = {
     create: [],
     pause: [],
     resume: [],
     remove: [],
+    cancel: [],
   };
   // Agent state by registration ID: pause, its note and expiry, and whether a job runs.
   const agents = new Map<
@@ -291,6 +293,9 @@ async function fixture(
           pausedAt: null,
           timeout: null,
         });
+      },
+      cancelJob: async (ref) => {
+        calls.cancel.push(ref);
       },
     },
     openAgentToken: (poolId, sealed) => secrets.open(poolId, sealed),
@@ -2194,6 +2199,108 @@ test("a replacement keeps its operator's pause and creates nothing for a paused 
   );
   expect(await run(f, id)).toEqual(["retirement-pre-existing-pause"]);
   expect(f.calls.create).toHaveLength(1);
+});
+
+const runningJob = {
+  pipelineSlug: "example-pipeline",
+  buildNumber: 42,
+  jobId: "00000000-0000-4000-8000-0000000000aa",
+};
+
+/** One ready runner whose only registration runs a Buildkite job, or is paused by someone else. */
+async function blockingRunner(
+  options: { poolCeiling?: number; paused?: boolean } = {},
+) {
+  const f = await fixture(
+    options.poolCeiling === undefined
+      ? {}
+      : { poolCeiling: options.poolCeiling },
+  );
+  const [runner] = await poolOf(f, 1);
+  const [registration] = f.registrations;
+  if (!runner?.appId || !registration) throw new Error("no ready runner");
+  if (options.paused)
+    Object.assign(f.agentState(registration.id), {
+      paused: true,
+      note: "operator pause",
+    });
+  else {
+    registration.job = runningJob;
+    f.agentState(registration.id).busy = true;
+  }
+  const replace = (force?: boolean) =>
+    f.submit(
+      "pool-a",
+      "replace-runner",
+      { runnerId: runner.id, ...(force === undefined ? {} : { force }) },
+      runner.id,
+    );
+  const successor = () =>
+    f.runners().find(({ state, id }) => state === "ready" && id !== runner.id);
+  return { f, runner, appId: runner.appId, replace, successor };
+}
+
+test("a forced replacement cancels a busy runner's Buildkite job and replaces the runner at once", async () => {
+  const { f, appId, replace, successor } = await blockingRunner();
+  const outcomes = await run(f, await replace(true), true, 80);
+  expect(outcomes.slice(0, 3)).toEqual([
+    "replacement-first",
+    "created",
+    "registered",
+  ]);
+  expect(outcomes.at(-1)).toBe("done");
+  // The job is canceled through Buildkite before the runner's app goes, with no drain.
+  expect(f.calls.cancel).toEqual([runningJob]);
+  expect(f.calls.remove).toEqual([appId]);
+  expect(outcomes).not.toContain("retirement-started");
+  expect(f.runners().filter(({ state }) => state === "ready")).toHaveLength(1);
+  expect(successor()).toBeDefined();
+});
+
+test("a forced replacement without headroom removes the busy runner first and then restores the pool", async () => {
+  const { f, replace, successor } = await blockingRunner({ poolCeiling: 1 });
+  const outcomes = await run(f, await replace(true), true, 80);
+  expect(outcomes[0]).toBe("forced-retirement");
+  expect(outcomes).toEqual(expect.arrayContaining(["created", "registered"]));
+  expect(outcomes.at(-1)).toBe("done");
+  expect(f.calls.cancel).toEqual([runningJob]);
+  expect(f.runners().filter(({ state }) => state === "ready")).toHaveLength(1);
+  expect(successor()).toBeDefined();
+});
+
+test("a forced replacement takes a paused runner, while an unforced one still keeps the pause", async () => {
+  const { f, appId, replace, successor } = await blockingRunner({
+    paused: true,
+  });
+  expect(await run(f, await replace())).toEqual([
+    "retirement-pre-existing-pause",
+  ]);
+  expect((await run(f, await replace(true), true, 80)).at(-1)).toBe("done");
+  // Nothing ran, so nothing was canceled, and the operator's pause was left as it was.
+  expect(f.calls.cancel).toEqual([]);
+  expect(f.calls.resume).toEqual([]);
+  expect(f.calls.remove).toEqual([appId]);
+  expect(successor()).toBeDefined();
+});
+
+test("an unforced replacement never cancels a busy runner's job or removes it while the job runs", async () => {
+  const { f, runner, replace } = await blockingRunner({ poolCeiling: 1 });
+  const outcomes = await run(f, await replace(false), true, 80);
+  // The drain gives up when it finds the job, as before.
+  expect(outcomes.at(-1)).toBe("retirement-activity-changed");
+  expect(f.calls.cancel).toEqual([]);
+  expect(f.calls.remove).toEqual([]);
+  expect(f.runners().find(({ id }) => id === runner.id)?.state).toBe("ready");
+});
+
+test("a forced replacement rechecks its initiator's grant before removing anything", async () => {
+  const { f, replace } = await blockingRunner({ poolCeiling: 1 });
+  f.deps.authorized = () => false;
+  expect((await run(f, await replace(true))).at(-1)).toBe(
+    "authorization-revoked",
+  );
+  expect(f.calls.remove).toEqual([]);
+  expect(f.calls.cancel).toEqual([]);
 });
 
 test("a full account sends a person's replacement retire-first and defers an automatic one", async () => {

@@ -213,6 +213,8 @@ export interface BuildkiteRegistration {
   runnerRelease: string | null;
   /** Best-effort REST field. GraphQL supplies the explicit job-running state. */
   jobId: string | null;
+  /** The current job with its pipeline and build, when the REST record names them, so it can be canceled. */
+  job?: BuildkiteJobRef;
   lastJobFinishedAt: string | null;
 }
 
@@ -653,6 +655,32 @@ const failedJobStates = new Set<BuildkiteLiveJobState>([
   "timed_out",
 ]);
 
+/** A job reference from an agent's REST `job`, or null when its build URL doesn't name the pipeline and build. */
+function agentJobRef(value: unknown): BuildkiteJobRef | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const job = value as Record<string, unknown>;
+  const build =
+    typeof job.build_url === "string"
+      ? /\/pipelines\/([^/]+)\/builds\/([1-9]\d{0,15})$/.exec(job.build_url)
+      : null;
+  if (
+    typeof job.id !== "string" ||
+    !uuidPattern.test(job.id) ||
+    !build?.[1] ||
+    !pipelineSlugPattern.test(build[1]) ||
+    !Number.isSafeInteger(Number(build[2]))
+  )
+    return null;
+  return {
+    pipelineSlug: build[1],
+    buildNumber: Number(build[2]),
+    jobId: job.id,
+    ...(typeof job.graphql_id === "string" && job.graphql_id
+      ? { graphqlId: job.graphql_id }
+      : {}),
+  };
+}
+
 function parseRegistration(value: unknown): BuildkiteRegistration {
   const entry = object(value);
   const tags = entry.meta_data;
@@ -664,6 +692,7 @@ function parseRegistration(value: unknown): BuildkiteRegistration {
     entry.graphql_id == null
       ? deriveAgentGraphqlId(id)
       : text(entry.graphql_id);
+  const job = agentJobRef(entry.job);
   return {
     id,
     graphqlId,
@@ -675,6 +704,7 @@ function parseRegistration(value: unknown): BuildkiteRegistration {
     bunnyRegion: runnerTag(tags, "bunny-region"),
     runnerRelease: runnerTag(tags, "runner-release"),
     jobId: entry.job == null ? null : uuid(object(entry.job).id),
+    ...(job ? { job } : {}),
     lastJobFinishedAt: timestamp(entry.last_job_finished_at),
   };
 }
