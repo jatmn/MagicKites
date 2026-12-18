@@ -114,6 +114,12 @@ import {
   utilizationLevel,
   utilizationThresholds,
 } from "./index.ts";
+import {
+  sidebarNavCurrentBranches,
+  sidebarNavExpansion,
+  type SidebarNavExpansion,
+  type SidebarNavGroup,
+} from "./sidebar-nav.tsx";
 
 afterEach(() => {
   clearToasts();
@@ -138,6 +144,40 @@ function gauge(value: number, max = 100) {
 function classList(html: string, tag: RegExp): string[] {
   const element = tag.exec(html)?.[0] ?? "";
   return (/class="([^"]*)"/.exec(element)?.[1] ?? "").split(" ");
+}
+
+function poolsNavTree(
+  current: { pool: string; page: string } | null,
+): [SidebarNavGroup] {
+  return [
+    {
+      id: "pools",
+      label: "Pools",
+      items: [
+        {
+          id: "pools",
+          label: "Pools",
+          href: "#/pools",
+          icon: "pools" as const,
+          current: current ? ("location" as const) : undefined,
+          children: ["alpha", "beta"].map((pool) => ({
+            id: `pool:${pool}`,
+            label: `Pool ${pool}`,
+            current: current?.pool === pool ? ("location" as const) : undefined,
+            children: ["overview", "jobs"].map((page) => ({
+              id: `pool:${pool}:${page}`,
+              label: page,
+              href: `#/pools/${pool}/${page}`,
+              current:
+                current?.pool === pool && current.page === page
+                  ? ("page" as const)
+                  : undefined,
+            })),
+          })),
+        },
+      ],
+    },
+  ];
 }
 
 describe("apps/web/ui shared layer", () => {
@@ -589,6 +629,12 @@ describe("apps/web/ui shared layer", () => {
           message: "Queue counts unavailable",
           reason: "Buildkite token missing read_builds scope.",
         }}
+        footnote={
+          <>
+            Counts refresh every minute.{" "}
+            <a href="https://example.org/docs">Docs</a>
+          </>
+        }
         columns={[
           { id: "name", header: "Pool", cell: (row) => row.name },
           {
@@ -610,6 +656,9 @@ describe("apps/web/ui shared layer", () => {
     expect(filledHtml).toContain("text-right tabular-nums");
     expect(filledHtml).toContain("Queue counts unavailable");
     expect(filledHtml).toContain("Not reported");
+    expect(filledHtml).toContain(
+      '</table></div><p data-slot="data-table-footnote" class="text-[length:var(--text-xs)] text-[var(--muted)]">Counts refresh every minute. <a href="https://example.org/docs">Docs</a></p>',
+    );
 
     const emptyHtml = renderToStaticMarkup(
       <DataTable<Row>
@@ -1269,6 +1318,74 @@ describe("apps/web/ui shared layer", () => {
     expect(html).toContain("Overview");
     expect(html).toContain('aria-current="page"');
     expect(html).not.toContain("Hidden");
+  });
+
+  test("SidebarNav tree opens the branches around the current item and marks the path", () => {
+    const [closed] = poolsNavTree(null);
+    expect(sidebarNavCurrentBranches(closed.items)).toEqual([]);
+    const collapsed = renderToStaticMarkup(
+      <SidebarNav groups={poolsNavTree(null)} />,
+    );
+    // Pools stays a link to the list, with its own toggle for the tree.
+    expect(collapsed).toMatch(
+      /<a href="#\/pools" data-section="pools" class="[^"]*"><svg[^]*?<span[^>]*>Pools<\/span><\/a><button type="button" aria-expanded="false" aria-controls="([^"]+)-pools" aria-label="Pools submenu"/,
+    );
+    expect(collapsed).toMatch(/<ul id="[^"]+-pools" hidden=""/);
+    expect(collapsed.match(/<ul [^>]*hidden=""/g)).toHaveLength(3);
+
+    const groups = poolsNavTree({ pool: "beta", page: "jobs" });
+    expect(sidebarNavCurrentBranches(groups[0].items)).toEqual([
+      "pools",
+      "pool:beta",
+    ]);
+    const html = renderToStaticMarkup(<SidebarNav groups={groups} />);
+    expect(html).toContain('aria-expanded="true" aria-controls');
+    expect(html).toMatch(
+      /<button type="button" data-section="pool:beta" data-current="true" aria-expanded="true" aria-controls="[^"]+-pool:beta" class="[^"]*font-semibold text-\[var\(--sidebar-ink\)\][^"]*">/,
+    );
+    expect(html).toMatch(
+      /<button type="button" data-section="pool:alpha" aria-expanded="false" aria-controls="[^"]+-pool:alpha"/,
+    );
+    expect(html).toMatch(
+      /<a href="#\/pools\/beta\/jobs" data-section="pool:beta:jobs" aria-current="page" class="[^"]*bg-\[var\(--sidebar-active-bg\)\][^"]*">/,
+    );
+    // The open Pools branch marks the path; only the current page takes the active fill.
+    expect(html).toMatch(
+      /<a href="#\/pools" data-section="pools" aria-current="location" class="[^"]*font-semibold text-\[var\(--sidebar-ink\)\][^"]*">/,
+    );
+    expect(html.match(/bg-\[var\(--sidebar-active-bg\)\]/g)).toHaveLength(1);
+    expect(html.match(/<ul [^>]*hidden=""/g)).toHaveLength(1);
+  });
+
+  test("SidebarNav keeps toggled branches while navigating and reveals the new current item", () => {
+    let state: SidebarNavExpansion = {
+      expanded: new Set(["pools", "pool:alpha"]),
+      revealed: "pools\0pool:alpha",
+    };
+    state = sidebarNavExpansion(state, { type: "toggle", id: "pool:gamma" });
+    state = sidebarNavExpansion(state, { type: "toggle", id: "pool:alpha" });
+    expect([...state.expanded]).toEqual(["pools", "pool:gamma"]);
+
+    // Revisiting the same location keeps the user's choice.
+    expect(
+      sidebarNavExpansion(state, {
+        type: "reveal",
+        ids: ["pools", "pool:alpha"],
+      }),
+    ).toBe(state);
+    // Leaving the pools keeps the tree as it was.
+    state = sidebarNavExpansion(state, { type: "reveal", ids: [] });
+    expect([...state.expanded]).toEqual(["pools", "pool:gamma"]);
+    // Moving to another pool opens it without closing the others.
+    state = sidebarNavExpansion(state, {
+      type: "reveal",
+      ids: ["pools", "pool:beta"],
+    });
+    expect(state.expanded).toEqual(
+      new Set(["pools", "pool:gamma", "pool:beta"]),
+    );
+    state = sidebarNavExpansion(state, { type: "toggle", id: "pools" });
+    expect(state.expanded.has("pools")).toBe(false);
   });
 
   test("toast placement follows the focused modal and falls back to the open native or Radix dialog", () => {

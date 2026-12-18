@@ -3,7 +3,6 @@ import { bunnyRegionalEgress } from "../../packages/control/budget/bunny-rates.t
 import { trafficLabels } from "./dashboard-labels.ts";
 import { formatTransferGb } from "./format.ts";
 import {
-  Button,
   Card,
   CardContent,
   CardHeader,
@@ -11,7 +10,6 @@ import {
   DataTable,
   InfoTip,
   MissingDash,
-  UnavailableState,
 } from "./ui/index.ts";
 
 interface TrafficRow {
@@ -137,12 +135,10 @@ export function NetworkTrafficCard({
               cell: (row) => row.total,
             },
           ]}
-        />
-        <UnavailableState
-          message={trafficLabels.inboundUnavailable}
-          reason={trafficLabels.inboundUnavailableReason}
-          action={
-            <Button variant="outline" asChild>
+          footnote={
+            <>
+              {trafficLabels.inboundUnavailable}{" "}
+              {trafficLabels.inboundUnavailableReason}{" "}
               <a
                 href={bunnyRegionalEgress.source}
                 target="_blank"
@@ -150,7 +146,7 @@ export function NetworkTrafficCard({
               >
                 {trafficLabels.pricingLink}
               </a>
-            </Button>
+            </>
           }
         />
       </CardContent>

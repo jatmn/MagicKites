@@ -115,12 +115,11 @@ test("traffic rows split outbound into billable and non-billable and keep unrepo
   expect(
     html.match(/aria-label="Bunny doesn&#x27;t report data received"/g),
   ).toHaveLength(2);
-  expect(html).toContain('data-slot="empty-state" data-tone="unavailable"');
-  expect(text).toContain(
-    "Data received isn’t reported by Bunny. It is never billed.",
-  );
-  expect(html).toContain(
-    'href="https://bunny.net/docs/magic-containers/pricing" target="_blank" rel="noopener noreferrer"',
+  // The inbound note is fine print under the table with an inline pricing link, not a notice block.
+  expect(html).not.toContain('data-slot="empty-state"');
+  expect(html).not.toContain('data-slot="button"');
+  expect(html).toMatch(
+    /<\/table><\/div><p data-slot="data-table-footnote" class="[^"]*text-\[length:var\(--text-xs\)\][^"]*">Data received isn’t reported by Bunny\. It is never billed\. <a href="https:\/\/bunny\.net\/docs\/magic-containers\/pricing" target="_blank" rel="noopener noreferrer">Bunny pricing<\/a><\/p>/,
   );
 
   // Without a reading every outbound cell, including non-billable, shows the same reason instead of a zero.
@@ -160,6 +159,9 @@ test("Fleet overview totals outbound traffic over the selected period", () => {
     "Sent out (outbound) 1.25 GB (partial) 0 MB 1.25 GB (partial)",
   );
   expect(text).toContain("Received (inbound) 0 MB — —");
+  expect(text).toContain(
+    "Data received isn’t reported by Bunny. It is never billed. Bunny pricing",
+  );
 });
 
 test("measured totals are partial only when a bucket in the period has no reading", () => {
@@ -209,7 +211,9 @@ test("Analytics overview requests outbound traffic and shows the billable split"
     series.queryKey,
     dashboard({ outboundBytes: outbound([2, 0.5]) }),
   );
-  expect(visibleText(renderOverview())).toContain(
-    "Sent out (outbound) 2.5 GB 0 MB 2.5 GB Received (inbound) 0 MB — —",
+  const overview = renderOverview();
+  expect(visibleText(overview)).toContain(
+    "Sent out (outbound) 2.5 GB 0 MB 2.5 GB Received (inbound) 0 MB — — Data received isn’t reported by Bunny. It is never billed. Bunny pricing",
   );
+  expect(overview).toContain('data-slot="data-table-footnote"');
 });

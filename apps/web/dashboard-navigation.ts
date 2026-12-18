@@ -109,6 +109,54 @@ export function buildHref(source: BuildRef["source"], id: string) {
 
 export type PoolSubpage = "runners" | "jobs" | "settings" | "runner-setup";
 
+/** Pool pages the signed-in user may open beyond Overview, Runners and Jobs. */
+export interface PoolPageAccess {
+  readonly settings: boolean;
+  readonly configure: boolean;
+}
+
+/** One pool's pages in menu order, limited to those the user can open. */
+export function poolPageLinks(
+  poolId: string,
+  access: PoolPageAccess,
+  period?: FleetPeriod,
+): { id: "overview" | PoolSubpage; label: string; href: string }[] {
+  const href = (subpage: PoolSubpage) =>
+    dashboardHref({
+      section: "pools",
+      poolId,
+      subpage,
+      ...(subpage === "settings"
+        ? { settingsSection: "scaling" as const }
+        : {}),
+    });
+  return [
+    {
+      id: "overview",
+      label: "Overview",
+      href: dashboardHref({
+        section: "pools",
+        poolId,
+        ...(period && { period }),
+      }),
+    },
+    { id: "runners", label: "Runners", href: href("runners") },
+    { id: "jobs", label: "Jobs", href: href("jobs") },
+    ...(access.settings
+      ? [{ id: "settings" as const, label: "Settings", href: href("settings") }]
+      : []),
+    ...(access.configure
+      ? [
+          {
+            id: "runner-setup" as const,
+            label: "Runner setup",
+            href: href("runner-setup"),
+          },
+        ]
+      : []),
+  ];
+}
+
 export type DashboardRoute =
   | { section: "setup" }
   | { section: "releases" }

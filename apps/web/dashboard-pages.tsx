@@ -18,8 +18,10 @@ import {
   dashboardHref,
   dashboardNavGroups,
   dashboardSections,
+  poolPageLinks,
   type DashboardRoute,
   type FleetPeriod,
+  type PoolPageAccess,
 } from "./dashboard-navigation.ts";
 import {
   describeProviderAuthIssue,
@@ -51,7 +53,11 @@ import {
 } from "./ui/index.ts";
 import { StatusBadge, type StatusBadgeProps } from "./ui/badge.tsx";
 import { ActionButton } from "./ui/icon-button.tsx";
-import { SidebarNav, type SidebarNavGroup } from "./ui/sidebar-nav.tsx";
+import {
+  SidebarNav,
+  type SidebarNavGroup,
+  type SidebarNavItem,
+} from "./ui/sidebar-nav.tsx";
 import {
   sixDecimals,
   formatDurationSeconds,
@@ -94,14 +100,46 @@ const sectionLabels = new Map<string, string>(
   dashboardSections.map(({ id, label }) => [id, label]),
 );
 
+/** A pool in the sidebar tree, with the optional pages the user may open. */
+export interface NavPool extends PoolPageAccess {
+  readonly id: string;
+  readonly name: string;
+}
+
+function poolTree(
+  pools: readonly NavPool[],
+  route: DashboardRoute,
+): SidebarNavItem[] {
+  return pools.map((pool) => {
+    const here = route.section === "pools" && route.poolId === pool.id;
+    const page = here ? (route.subpage ?? "overview") : undefined;
+    return {
+      id: `pool:${pool.id}`,
+      label: pool.name,
+      current: here ? ("location" as const) : undefined,
+      children: poolPageLinks(pool.id, pool).map((link) => ({
+        id: `pool:${pool.id}:${link.id}`,
+        label: link.label,
+        href: link.href,
+        current: link.id === page ? ("page" as const) : undefined,
+      })),
+    };
+  });
+}
+
+const noPools: readonly NavPool[] = [];
+
 export function DashboardNav({
   route,
   canSeeUsage,
   manageUsers,
+  pools = noPools,
 }: {
   route: DashboardRoute;
   canSeeUsage: boolean;
   manageUsers?: boolean;
+  /** Pools the signed-in user can see, listed under Pools. */
+  pools?: readonly NavPool[] | undefined;
 }) {
   const groups: SidebarNavGroup[] = dashboardNavGroups.map((group) => ({
     id: group.id,
@@ -132,6 +170,7 @@ export function DashboardNav({
           icon: id,
           current,
           badge: id === "activity" ? <NavAlertsBadge /> : undefined,
+          children: id === "pools" ? poolTree(pools, route) : undefined,
         };
       }),
   }));

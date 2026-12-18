@@ -62,6 +62,7 @@ import {
 import { toast } from "./ui/toast.tsx";
 import {
   poolCapabilities,
+  poolPageAccess,
   resetActionNotifications,
   send,
   type PoolScopes,
@@ -1047,10 +1048,10 @@ export function startDashboard(options?: StartDashboardOptions) {
         : undefined;
     const { subpage, settingsSection } = route;
     const generation = fleetAccessGeneration;
-    const canView = caps.includes("view-policy");
-    const canConfigure =
-      caps.includes("set-runner-resources") ||
-      caps.includes("set-runner-name-pattern");
+    const { settings: canView, configure: canConfigure } = poolPageAccess(
+      session,
+      pool.id,
+    );
     const key = pool.id;
     const onSaved = () => {
       if (generation !== fleetAccessGeneration) return;
@@ -1420,8 +1421,17 @@ export function startDashboard(options?: StartDashboardOptions) {
     }
     navigation.hidden = !section;
     const runnerId = route.section === "runners" ? route.runnerId : undefined;
+    const poolSubpage = route.section === "pools" ? route.subpage : undefined;
+    const navPools =
+      session && data
+        ? data.pools.map((entry) => ({
+            id: entry.id,
+            name: entry.name,
+            ...poolPageAccess(session, entry.id),
+          }))
+        : [];
     const navKey = section
-      ? `${section}\0${poolId ?? ""}\0${runnerId ?? ""}\0${showLog}\0${budgetsPage}\0${sizingPage}\0${canSeeUsage ? 1 : 0}\0${manageUsers}`
+      ? `${section}\0${poolId ?? ""}\0${poolSubpage ?? ""}\0${runnerId ?? ""}\0${showLog}\0${budgetsPage}\0${sizingPage}\0${canSeeUsage ? 1 : 0}\0${manageUsers}\0${JSON.stringify(navPools)}`
       : "";
     if (navKey !== lastNavKey) {
       lastNavKey = navKey;
@@ -1431,6 +1441,7 @@ export function startDashboard(options?: StartDashboardOptions) {
             manageUsers={manageUsers}
             route={route}
             canSeeUsage={canSeeUsage}
+            pools={navPools}
           />
         ) : null,
       );

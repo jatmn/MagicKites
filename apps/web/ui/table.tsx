@@ -153,6 +153,8 @@ export interface DataTableProps<T> {
   empty?: EmptyStateProps | undefined;
   /** Optional single-line note explaining missing values once per table. */
   unavailableNote?: EmptyStateProps | undefined;
+  /** Optional fine print under the table, such as a source note with a link. */
+  footnote?: ReactNode | undefined;
   className?: string | undefined;
 }
 
@@ -167,6 +169,7 @@ export function DataTable<T>({
   caption,
   empty,
   unavailableNote,
+  footnote,
   className,
 }: DataTableProps<T>) {
   if (rows.length === 0 && empty) {
@@ -207,6 +210,14 @@ export function DataTable<T>({
           ))}
         </TableBody>
       </Table>
+      {footnote && (
+        <p
+          data-slot="data-table-footnote"
+          className="text-[length:var(--text-xs)] text-[var(--muted)]"
+        >
+          {footnote}
+        </p>
+      )}
     </div>
   );
 }

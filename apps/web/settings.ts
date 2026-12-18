@@ -30,6 +30,20 @@ export function poolCapabilities(
   });
 }
 
+/** Which optional pool pages, Settings and Runner setup, the user may open. */
+export function poolPageAccess(
+  session: PoolAccess & { capabilities: { pool: readonly string[] } },
+  id: string,
+) {
+  const caps = poolCapabilities(session, id);
+  return {
+    settings: caps.includes("view-policy"),
+    configure:
+      caps.includes("set-runner-resources") ||
+      caps.includes("set-runner-name-pattern"),
+  };
+}
+
 export function isInstallationAdmin(
   session: PoolAccess & { role?: string; githubUserId?: number },
 ): session is typeof session & { githubUserId: number } {
