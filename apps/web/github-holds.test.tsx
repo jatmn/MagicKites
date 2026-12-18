@@ -307,6 +307,14 @@ test("History links a finished GitHub job's pull request, or its Actions job wit
     durationMs: 100,
     outcome: "passed" as const,
     exitStatus: null,
+    conclusion: null,
+    failedStep: null,
+    signal: null,
+    signalReason: null,
+    canceledBy: null,
+    memoryKills: null,
+    canceledInMagicKites: null,
+    endingRecorded: true,
   };
   const html = renderToStaticMarkup(
     <JobHistoryTable

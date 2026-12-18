@@ -1,7 +1,29 @@
 import type { BatchRunner } from "./batch.ts";
 import type { PoolSelection } from "./contracts.ts";
 
-export interface FinishedJob {
+/** How a job ended. Each field is null when nobody reported it. */
+export interface JobEnding {
+  /** The provider's conclusion, such as GitHub's failure, timed_out or cancelled. */
+  conclusion: string | null;
+  /** The GitHub step that ended the job. */
+  failedStep: string | null;
+  /** The signal that killed a Buildkite command, and why the agent sent it. */
+  signal: string | null;
+  signalReason: string | null;
+  /** The user Buildkite reports canceling the build. */
+  canceledBy: string | null;
+  /** Processes MagicKites' memory limit stopped during the job, as its runner reported. */
+  memoryKills: number | null;
+  /** A cancel from the MagicKites Jobs page. */
+  canceledInMagicKites: {
+    githubUserId: string;
+    replacedRunner: boolean;
+  } | null;
+  /** False for history collected before these details were recorded. */
+  endingRecorded: boolean;
+}
+
+export interface FinishedJob extends JobEnding {
   id: string;
   source: "buildkite" | "github" | null;
   pipelineName: string | null;
@@ -56,6 +78,60 @@ export interface JobHistoryFilters {
 
 const pageSize = 100;
 
+/**
+ * Memory-limit kills the runner reported for this job. Callers here and below
+ * pass qualified outer columns: a bare name binds to the subquery's own table.
+ */
+const memoryKillsSql = (job: string, pool: string, runner?: string) =>
+  `(SELECT max(r.oom_kills) FROM job_resources r WHERE r.job_id = ${job} AND r.pool_id = ${pool}${runner ? ` AND r.runner_id = ${runner}` : ""})`;
+
+/** The Jobs page's audit record of canceling this Buildkite job, if any. */
+const magicKitesCancelSql = (job: string, pool: string) =>
+  `(SELECT json_object('githubUserId', o.initiator_id, 'replacedRunner', o.target_json ->> '$.replaceRunner')
+    FROM operations o WHERE o.pool_id = ${pool} AND o.kind = 'cancel-job' AND o.initiator_type = 'github'
+      AND o.request_key >= 'audit:cancel-job:' AND o.request_key < 'audit:cancel-job;'
+      AND o.target_json ->> '$.jobId' = ${job}
+    ORDER BY o.finished_at DESC LIMIT 1)`;
+
+function magicKitesCancel(value: unknown): JobEnding["canceledInMagicKites"] {
+  if (typeof value !== "string") return null;
+  const parsed = JSON.parse(value) as Record<string, unknown>;
+  return typeof parsed.githubUserId === "string"
+    ? {
+        githubUserId: parsed.githubUserId,
+        replacedRunner: parsed.replacedRunner === 1,
+      }
+    : null;
+}
+
+/** MagicKites' own evidence for how finished Buildkite jobs ended. */
+export async function readJobEvidence(
+  store: BatchRunner,
+  jobs: readonly { id: string; poolId: string; canceled: boolean }[],
+): Promise<
+  Map<string, Pick<JobEnding, "memoryKills" | "canceledInMagicKites">>
+> {
+  if (!jobs.length) return new Map();
+  const [rows = []] = await store.runBatch([
+    {
+      sql: `SELECT job.value ->> '$.id' AS id,
+          ${memoryKillsSql("job.value ->> '$.id'", "job.value ->> '$.poolId'")} AS memoryKills,
+          CASE WHEN job.value ->> '$.canceled' THEN ${magicKitesCancelSql("job.value ->> '$.id'", "job.value ->> '$.poolId'")} END AS canceled
+        FROM json_each($jobs) AS job`,
+      args: { $jobs: JSON.stringify(jobs) },
+    },
+  ]);
+  return new Map(
+    rows.map((row) => [
+      String(row.id),
+      {
+        memoryKills: row.memoryKills == null ? null : Number(row.memoryKills),
+        canceledInMagicKites: magicKitesCancel(row.canceled),
+      },
+    ]),
+  );
+}
+
 /** Filter before seeking. The unique job ID breaks ties across pages even if newer jobs arrive. */
 export async function readJobHistory(
   store: BatchRunner,
@@ -104,7 +180,11 @@ export async function readJobHistory(
         THEN 'https://github.com/' || repository || '/pull/' || pull_number END AS pullUrl,
       pool_id AS poolId, runner_id AS runnerId, size_label AS sizeLabel,
       runnable_at AS queuedAt, started_at AS startedAt, finished_at AS finishedAt,
-      started_at - runnable_at AS waitMs, finished_at - started_at AS durationMs, outcome, exit_status AS exitStatus
+      started_at - runnable_at AS waitMs, finished_at - started_at AS durationMs, outcome, exit_status AS exitStatus,
+      conclusion, failed_step AS failedStep, signal, signal_reason AS signalReason, canceled_by AS canceledBy,
+      ending_recorded AS endingRecorded,
+      CASE WHEN outcome <> 'passed' THEN ${memoryKillsSql("analytics_jobs.job_id", "analytics_jobs.pool_id", "analytics_jobs.runner_id")} END AS memoryKills,
+      CASE WHEN outcome = 'canceled' THEN ${magicKitesCancelSql("analytics_jobs.job_id", "analytics_jobs.pool_id")} END AS canceledInMagicKites
       FROM analytics_jobs ${predicates.length ? "WHERE " + predicates.join(" AND ") : ""}
       ORDER BY finished_at DESC, job_id DESC LIMIT $limit`;
   // Bound the page before looking up optional runner telemetry. A job ID alone
@@ -119,7 +199,12 @@ export async function readJobHistory(
     ORDER BY page.finishedAt DESC, page.id DESC`
     : page;
   const [rows] = await store.runBatch([{ sql, args }]);
-  const jobs = rows!.slice(0, pageSize) as unknown as FinishedJob[];
+  const found = rows!.slice(0, pageSize);
+  for (const row of found) {
+    row.canceledInMagicKites = magicKitesCancel(row.canceledInMagicKites);
+    row.endingRecorded = row.endingRecorded === 1;
+  }
+  const jobs = found as unknown as FinishedJob[];
   const last = jobs.at(-1);
   return {
     jobs,

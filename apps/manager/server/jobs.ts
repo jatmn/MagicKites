@@ -33,7 +33,9 @@ import type {
   OperationSubmissionResult,
 } from "../../../packages/control/store/contracts.ts";
 import {
+  readJobEvidence,
   readJobHistory,
+  type JobEnding,
   type JobHistoryFilters,
 } from "../../../packages/control/store/job-history.ts";
 import { readPoolCapacity } from "../../../packages/control/store/operations.ts";
@@ -137,7 +139,7 @@ export interface WaitingJobItem {
   waitingReason: WaitingReason;
 }
 
-export interface RecentFailedJobItem {
+export interface RecentFailedJobItem extends JobEnding {
   id: string;
   buildId: string;
   buildNumber: number;
@@ -1390,10 +1392,39 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         finishedAt: job.finishedAt,
         exitStatus: job.exitStatus,
         failureReason: job.failureReason,
+        conclusion: null,
+        failedStep: null,
+        signal: job.signal,
+        signalReason: job.signalReason,
+        canceledBy: job.canceledBy,
+        memoryKills: null,
+        canceledInMagicKites: null,
+        endingRecorded: true,
         retriedInJobId: job.retriedInJobId,
         retriedInJobUrl: job.retriedInJobUrl,
       });
     }
+    // Diagnostics are secondary. A failed read leaves them unreported.
+    const evidence = await readJobEvidence(
+      options.store,
+      recentFailed.flatMap((job) =>
+        job.poolId === null
+          ? []
+          : [
+              {
+                id: job.id,
+                poolId: job.poolId,
+                canceled: job.state === "canceled",
+              },
+            ],
+      ),
+    ).catch((error: unknown) => {
+      options.log?.("jobs-evidence-read-error", {
+        error: error instanceof Error ? error.name : "unknown",
+      });
+      return new Map<string, never>();
+    });
+    for (const job of recentFailed) Object.assign(job, evidence.get(job.id));
 
     const visiblePools = optionsFilter?.poolId
       ? pools.filter((pool) => pool.id === optionsFilter.poolId)

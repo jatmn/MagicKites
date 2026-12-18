@@ -92,7 +92,7 @@ or from the pool’s **Settings → Routing** page.
 **Runner setup** changes the routing backend for an empty pool. Switching back
 from Buildkite restores the previous selection, or the defaults for a new route.
 
-**Jobs** shows running jobs and the waiting queue. Choose a pool to start a runner, change intake or set its wait alert. Use **Actions** on a waiting job to change its priority. **Failed & canceled** has retries for individual jobs and whole builds. Search narrows the list, while retrying a build includes matching failures outside the search.
+**Jobs** shows running jobs and the waiting queue. Choose a pool to start a runner, change intake or set its wait alert. Use **Actions** on a waiting job to change its priority. **Failed & canceled** has retries for individual jobs and whole builds. Select a job's reason, or a **History** row's details, to see how it ended: the exit status or GitHub conclusion, the step, whether the runner or the job's step caused it, who canceled it when the provider or MagicKites recorded that, and a link to its logs. Search narrows the list, while retrying a build includes matching failures outside the search.
 Held and blocked GitHub jobs appear in **Jobs** with their cause and the jobs holding them.
 **Details** shows the policy evidence, the blocker chain and the pull request or Actions links.
 A pool Manager or Admin can **Dismiss** a held job. It never gets a MagicKites runner,

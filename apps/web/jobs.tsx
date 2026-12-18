@@ -17,6 +17,7 @@ import {
 } from "./github-holds.tsx";
 import {
   JobHistory,
+  jobEndingItems,
   jobHistoryHref,
   sameJobsAccess,
   timeColumn,
@@ -31,6 +32,8 @@ import {
 import { LocalTime, useSecondClock } from "./fleet-view.tsx";
 import {
   canManagePoolJobs,
+  diagnoseJob,
+  endedJob,
   filterJobsByPool,
   groupFailedJobsByBuild,
   safeExternalJobUrl,
@@ -658,7 +661,19 @@ function failedColumns(
     {
       id: "reason",
       header: "Failure reason",
-      cell: ({ job }) => job.failureReason ?? "—",
+      cell: ({ job }) => {
+        const ended = endedJob(job);
+        const { reason } = diagnoseJob(ended);
+        return (
+          <DetailsSheet
+            label={reason}
+            triggerLabel={`${reason}, failure details for ${job.label}`}
+            title={job.label}
+            description={reason}
+            items={jobEndingItems(ended)}
+          />
+        );
+      },
     },
     {
       id: "finished",
@@ -1455,11 +1470,8 @@ export function JobsPanel({
           rowKey={({ job }) => job.id}
           empty={empty}
           unavailableNote={
-            !incomplete &&
-            failed.some(
-              ({ job }) => !job.failureReason || job.finishedAt === null,
-            )
-              ? { message: "Buildkite didn’t report all failure details." }
+            !incomplete && failed.some(({ job }) => job.finishedAt === null)
+              ? { message: "Buildkite didn’t report when some jobs finished." }
               : undefined
           }
           columns={failedColumns(

@@ -9,6 +9,7 @@ import { recordAnalyticsJobsBatch } from "../../../packages/control/store/analyt
 import type { JobHistoryPage } from "../../../packages/control/store/job-history.ts";
 import { readActivity } from "../../../packages/control/store/activity.ts";
 import { createPool } from "../../../packages/control/store/operations.ts";
+import { recordJobResources } from "../../../packages/control/store/telemetry.ts";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
 import {
   MAX_PAUSE_TIMEOUT_MINUTES,
@@ -70,6 +71,9 @@ function makeJob(overrides: Partial<BuildkiteLiveJob>): BuildkiteLiveJob {
     agentName: null,
     exitStatus: null,
     failureReason: null,
+    signal: null,
+    signalReason: null,
+    canceledBy: null,
     retriedInJobId: null,
     retriedInJobUrl: null,
     stepKey: null,
@@ -187,6 +191,7 @@ async function createTestHarness(
       user: number,
       pool: string,
     ) => Promise<{ sql: string } | null>;
+    log?: (event: string, detail?: Record<string, string | number>) => void;
   } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), "jobs-route-"));
@@ -485,6 +490,7 @@ async function createTestHarness(
       calls.changedCount++;
     },
     ...(options.approvalGuard ? { approvalGuard: options.approvalGuard } : {}),
+    ...(options.log ? { log: options.log } : {}),
   });
 
   const post = (
@@ -1763,6 +1769,14 @@ test("history retains collected identity and supports exact filters, literal sea
       sizeLabel: "Small",
       waitMs: 2000,
       durationMs: 3000,
+      conclusion: null,
+      failedStep: null,
+      signal: null,
+      signalReason: null,
+      canceledBy: null,
+      memoryKills: null,
+      canceledInMagicKites: null,
+      endingRecorded: true,
     },
   ]);
   for (const [key, value] of Object.entries(filters)) {
@@ -1801,6 +1815,278 @@ test("history retains collected identity and supports exact filters, literal sea
     waitMs: null,
     exitStatus: null,
   });
+});
+
+test("finished jobs report how they ended in Jobs and history, with MagicKites cancels and memory-limit kills", async () => {
+  const h = await createTestHarness();
+  const at = 1_700_000_600_000;
+  // A Jobs page cancel and a cancel that replaced the runner, by pool-a's manager.
+  expect(
+    (
+      await h.post(
+        "/v1/jobs/cancel-and-replace",
+        {
+          jobId: runningJobId,
+          pipelineSlug: "app",
+          buildNumber: 12,
+          poolId: "pool-a",
+          runnerId: "runner-1",
+        },
+        200,
+      )
+    ).status,
+  ).toBe(202);
+  expect(
+    (
+      await h.post(
+        "/v1/jobs/cancel",
+        {
+          jobId: waitingJob2Id,
+          pipelineSlug: "app",
+          buildNumber: 12,
+          poolId: "pool-a",
+        },
+        200,
+      )
+    ).status,
+  ).toBe(200);
+  // The runner reported that the memory limit stopped two processes.
+  await recordJobResources(
+    h.store,
+    [
+      {
+        jobId: failedJob1Id,
+        runnerId: "runner-1",
+        poolId: "pool-a",
+        podId: "pod-1",
+        startedAt: 1,
+        finishedAt: 2,
+        peakMemoryBytes: null,
+        cpuSeconds: null,
+        diskGrowthBytes: null,
+        oomKills: 2,
+        throttledSeconds: null,
+        checkoutSeconds: null,
+        artifactSeconds: null,
+        reportedAt: at,
+      },
+    ],
+    at,
+  );
+  const failed = h.liveSnapshot.recentFailed;
+  for (const job of failed) {
+    if (job.id === failedJob1Id)
+      Object.assign(job, { exitStatus: 137, signal: "SIGKILL" });
+    if (job.id === failedJob2Id)
+      Object.assign(job, { canceledBy: "Example User" });
+  }
+  failed.push(
+    makeJob({
+      id: runningJobId,
+      label: "Unit tests",
+      state: "canceled",
+      signal: "SIGTERM",
+      signalReason: "cancel",
+      finishedAt: at,
+    }),
+  );
+  h.route.invalidateCache();
+  const live = (await (await h.get("/v1/jobs", 200)).json()) as JobsSnapshot;
+  const ending = (id: string) => {
+    const job = live.recentFailed.find((entry) => entry.id === id);
+    if (!job) throw new Error(`Missing recent job ${id}`);
+    return {
+      exitStatus: job.exitStatus,
+      signal: job.signal,
+      signalReason: job.signalReason,
+      canceledBy: job.canceledBy,
+      memoryKills: job.memoryKills,
+      canceledInMagicKites: job.canceledInMagicKites,
+      endingRecorded: job.endingRecorded,
+    };
+  };
+  expect(ending(failedJob1Id)).toEqual({
+    exitStatus: 137,
+    signal: "SIGKILL",
+    signalReason: null,
+    canceledBy: null,
+    memoryKills: 2,
+    canceledInMagicKites: null,
+    endingRecorded: true,
+  });
+  expect(ending(failedJob2Id)).toEqual({
+    exitStatus: null,
+    signal: null,
+    signalReason: null,
+    canceledBy: "Example User",
+    memoryKills: null,
+    canceledInMagicKites: null,
+    endingRecorded: true,
+  });
+  expect(ending(runningJobId)).toEqual({
+    exitStatus: null,
+    signal: "SIGTERM",
+    signalReason: "cancel",
+    canceledBy: null,
+    memoryKills: null,
+    canceledInMagicKites: { githubUserId: "200", replacedRunner: true },
+    endingRecorded: true,
+  });
+
+  // History keeps the same details for Buildkite and GitHub jobs.
+  const job = {
+    source: "buildkite" as const,
+    pipelineName: "App CI",
+    pipelineSlug: "app",
+    buildNumber: 12,
+    buildId,
+    webUrl: "https://buildkite.com/org/app/builds/12",
+    runnableAt: at - 5000,
+    startedAt: at - 3000,
+    finishedAt: at,
+  };
+  await recordAnalyticsJobsBatch(h.store, h.lease, [
+    {
+      agent: {
+        runnerId: "runner-1",
+        poolId: "pool-a",
+        id: agentAId,
+        graphqlId: "agent",
+        region: "DE",
+        createdAt: at - 60000,
+      },
+      result: {
+        connectedAt: null,
+        complete: true,
+        jobs: [
+          {
+            ...job,
+            id: failedJob1Id,
+            label: "Integration",
+            outcome: "failed",
+            exitStatus: 137,
+            signal: "SIGKILL",
+          },
+          {
+            ...job,
+            id: waitingJob2Id,
+            label: "Build",
+            outcome: "canceled",
+            signal: "SIGTERM",
+            signalReason: "cancel",
+          },
+          {
+            ...job,
+            id: failedJob2Id,
+            label: "E2E",
+            outcome: "canceled",
+            signalReason: "agent_stop",
+            canceledBy: "Example User",
+          },
+        ],
+      },
+      now: at,
+      readStartedAt: at,
+    },
+  ]);
+  await h.store.runBatch([
+    {
+      sql: `INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, started_at, finished_at, outcome, source,
+          build_id, web_url, conclusion, failed_step, ending_recorded)
+        VALUES ('github-71', 'runner-1', 'pool-a', 'DE', 0, $at, 'failed', 'github', '9',
+          'https://github.com/example/app/actions/runs/9/job/71', 'failure', 'Run tests', 1),
+          ('github-72', 'runner-1', 'pool-a', 'DE', 0, $at, 'canceled', 'github', '9',
+          'https://github.com/example/app/actions/runs/9/job/72', 'cancelled', NULL, 1),
+          -- Collected before migration 048, so nothing says how it ended.
+          ('before-048', 'runner-1', 'pool-a', 'DE', 0, $at, 'failed', 'buildkite', '9',
+          'https://buildkite.com/org/app/builds/9', NULL, NULL, NULL)`,
+      args: { $at: at },
+    },
+  ]);
+  const history = (await (
+    await h.get("/v1/jobs/history?pool=pool-a", 200)
+  ).json()) as JobHistoryPage;
+  const row = (id: string) => {
+    const found = history.jobs.find((entry) => entry.id === id);
+    if (!found) throw new Error(`Missing history job ${id}`);
+    return {
+      outcome: found.outcome,
+      exitStatus: found.exitStatus,
+      conclusion: found.conclusion,
+      failedStep: found.failedStep,
+      signal: found.signal,
+      signalReason: found.signalReason,
+      canceledBy: found.canceledBy,
+      memoryKills: found.memoryKills,
+      canceledInMagicKites: found.canceledInMagicKites,
+      endingRecorded: found.endingRecorded,
+    };
+  };
+  const none = {
+    exitStatus: null,
+    conclusion: null,
+    failedStep: null,
+    signal: null,
+    signalReason: null,
+    canceledBy: null,
+    memoryKills: null,
+    canceledInMagicKites: null,
+    endingRecorded: true,
+  };
+  expect(row(failedJob1Id)).toEqual({
+    ...none,
+    outcome: "failed",
+    exitStatus: 137,
+    signal: "SIGKILL",
+    memoryKills: 2,
+  });
+  expect(row(waitingJob2Id)).toEqual({
+    ...none,
+    outcome: "canceled",
+    signal: "SIGTERM",
+    signalReason: "cancel",
+    canceledInMagicKites: { githubUserId: "200", replacedRunner: false },
+  });
+  expect(row(failedJob2Id)).toEqual({
+    ...none,
+    outcome: "canceled",
+    signalReason: "agent_stop",
+    canceledBy: "Example User",
+  });
+  expect(row("github-71")).toEqual({
+    ...none,
+    outcome: "failed",
+    conclusion: "failure",
+    failedStep: "Run tests",
+  });
+  expect(row("github-72")).toEqual({
+    ...none,
+    outcome: "canceled",
+    conclusion: "cancelled",
+  });
+  expect(row("before-048")).toEqual({
+    ...none,
+    outcome: "failed",
+    endingRecorded: false,
+  });
+});
+
+test("a failed evidence read logs the error and leaves recent failures without MagicKites details", async () => {
+  const logs: [string, Record<string, string | number> | undefined][] = [];
+  const h = await createTestHarness({
+    log: (event, detail) => logs.push([event, detail]),
+  });
+  await h.store.runBatch([{ sql: "DROP TABLE job_resources" }]);
+  const response = await h.get("/v1/jobs", 100);
+  expect(response.status).toBe(200);
+  const body = (await response.json()) as JobsSnapshot;
+  expect(body.recentFailed.map((job) => [job.id, job.memoryKills])).toEqual([
+    [failedJob1Id, null],
+    [failedJob2Id, null],
+  ]);
+  expect(logs).toEqual([
+    ["jobs-evidence-read-error", { error: "SQLiteError" }],
+  ]);
 });
 
 test("history scopes every cursor before limiting and rejects invalid fields", async () => {

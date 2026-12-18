@@ -3,10 +3,13 @@ import {
   canManagePoolJobs,
   classifyWaitingReason,
   computeReorderPlan,
+  diagnoseJob,
+  endedJob,
   groupFailedJobsByBuild,
   safeExternalJobUrl,
   sortWaitingJobs,
   waitingReasonTone,
+  type EndedJob,
   type JobsSession,
   type RecentFailedJobView,
 } from "./jobs-model.ts";
@@ -155,6 +158,14 @@ test("formatWaitSeconds, safeExternalJobUrl, and groupFailedJobsByBuild handle e
       failureReason: "Exited with status 1",
       retriedInJobId: null,
       retriedInJobUrl: null,
+      conclusion: null,
+      failedStep: null,
+      signal: null,
+      signalReason: null,
+      canceledBy: null,
+      memoryKills: null,
+      canceledInMagicKites: null,
+      endingRecorded: true,
     },
     {
       id: "f2",
@@ -174,6 +185,14 @@ test("formatWaitSeconds, safeExternalJobUrl, and groupFailedJobsByBuild handle e
       failureReason: "Canceled",
       retriedInJobId: null,
       retriedInJobUrl: null,
+      conclusion: null,
+      failedStep: null,
+      signal: null,
+      signalReason: null,
+      canceledBy: null,
+      memoryKills: null,
+      canceledInMagicKites: null,
+      endingRecorded: true,
     },
   ];
   const groups = groupFailedJobsByBuild(failed);
@@ -202,4 +221,219 @@ test("canManagePoolJobs enforces role capabilities and pool scope", () => {
     capabilities: { pool: ["view-status"], installation: [] },
   };
   expect(canManagePoolJobs(readOnly, "pool-a", "pause-agent")).toBe(false);
+});
+
+const buildkiteUrl =
+  "https://buildkite.com/example/app/builds/7#00000000-0000-4000-8000-000000000001";
+const githubUrl = "https://github.com/example/app/actions/runs/9/job/71";
+const ended = (fields: Partial<EndedJob>): EndedJob => ({
+  source: "buildkite",
+  outcome: "failed",
+  label: "Unit tests",
+  exitStatus: null,
+  webUrl: buildkiteUrl,
+  conclusion: null,
+  failedStep: null,
+  signal: null,
+  signalReason: null,
+  canceledBy: null,
+  memoryKills: null,
+  canceledInMagicKites: null,
+  endingRecorded: true,
+  ...fields,
+});
+const github = (fields: Partial<EndedJob>) =>
+  ended({ source: "github", webUrl: githubUrl, label: "test", ...fields });
+const canceled = (fields: Partial<EndedJob>) =>
+  ended({ outcome: "canceled", ...fields });
+const summary = (job: EndedJob) => {
+  const d = diagnoseJob(job);
+  return [d.reason, d.cause, d.status.value, d.step.value, d.canceledBy];
+};
+
+test("diagnoseJob explains failed GitHub jobs from the conclusion and failed step", () => {
+  expect(
+    summary(github({ conclusion: "failure", failedStep: "Run tests" })),
+  ).toEqual([
+    "Step “Run tests” failed",
+    "Job step",
+    "failure",
+    "Run tests",
+    null,
+  ]);
+  const failed = diagnoseJob(github({ conclusion: "failure" }));
+  expect(failed.status).toEqual({ label: "Conclusion", value: "failure" });
+  expect(failed.logs).toEqual({
+    href: githubUrl,
+    label: "Open job logs in GitHub",
+  });
+  expect(summary(github({ conclusion: "failure" }))).toEqual([
+    "Failed outside any step GitHub reported",
+    "Not reported by GitHub",
+    "failure",
+    "Not reported by GitHub",
+    null,
+  ]);
+  expect(
+    summary(github({ outcome: "timed-out", conclusion: "timed_out" })),
+  ).toEqual([
+    "Ran past its time limit",
+    "Time limit",
+    "timed_out",
+    "Not reported by GitHub",
+    null,
+  ]);
+  expect(summary(github({ conclusion: "startup_failure" }))[0]).toBe(
+    "The workflow failed to start",
+  );
+  // A row collected before these details existed says so instead of blaming GitHub.
+  expect(summary(github({ endingRecorded: false }))).toEqual([
+    "Failed, with no details recorded for this job",
+    "Not recorded for this job",
+    "Not recorded for this job",
+    "Not recorded for this job",
+    null,
+  ]);
+});
+
+test("diagnoseJob tells runner-level Buildkite failures from step failures", () => {
+  expect(summary(ended({ exitStatus: 1 }))).toEqual([
+    "Exited with status 1",
+    "Job step",
+    "1",
+    "Unit tests",
+    null,
+  ]);
+  expect(
+    summary(ended({ exitStatus: 137, memoryKills: 2 })).slice(0, 2),
+  ).toEqual([
+    "Out of memory: MagicKites stopped 2 processes over the job's memory limit",
+    "Runner (memory limit)",
+  ]);
+  expect(
+    summary(ended({ exitStatus: -1, signalReason: "agent_stop" })).slice(0, 2),
+  ).toEqual(["The runner's Buildkite agent stopped during the job", "Runner"]);
+  expect(summary(ended({ signalReason: "process_run_error" }))[1]).toBe(
+    "Runner",
+  );
+  const killed = diagnoseJob(ended({ exitStatus: -1, signal: "SIGKILL" }));
+  expect([killed.reason, killed.cause, killed.signal]).toEqual([
+    "Killed by SIGKILL from outside the agent, such as by the operating system",
+    "Runner",
+    "SIGKILL",
+  ]);
+  // Collected after migration 048: Buildkite sent no signal or exit status.
+  expect(summary(ended({ endingRecorded: true }))).toEqual([
+    "Buildkite reported the job failed without details",
+    "Not reported by Buildkite",
+    "Not reported by Buildkite",
+    "Unit tests",
+    null,
+  ]);
+  expect(
+    diagnoseJob(ended({ webUrl: "https://buildkite.example.org/x" })).logs,
+  ).toBeNull();
+});
+
+test("diagnoseJob tells a Buildkite row collected before the details existed from one Buildkite left empty", () => {
+  const before = (fields: Partial<EndedJob>) =>
+    ended({ endingRecorded: false, ...fields });
+  expect(summary(before({}))).toEqual([
+    "Failed, with no details recorded for this job",
+    "Not recorded for this job",
+    "Not recorded for this job",
+    "Unit tests",
+    null,
+  ]);
+  expect(summary(before({ outcome: "canceled" }))).toEqual([
+    "Canceled in Buildkite",
+    "Not recorded for this job",
+    "Not recorded for this job",
+    "Unit tests",
+    "Not recorded for this job",
+  ]);
+  expect(summary(ended({ outcome: "canceled" }))).toEqual([
+    "Canceled in Buildkite",
+    "Not reported by Buildkite",
+    "Not reported by Buildkite",
+    "Unit tests",
+    "Not reported by Buildkite",
+  ]);
+  // A stored exit status still shows on an older row.
+  expect(diagnoseJob(before({ exitStatus: 2 })).status.value).toBe("2");
+});
+
+test("diagnoseJob says how, why and by whom a job was canceled", () => {
+  expect(
+    summary(
+      canceled({
+        canceledBy: "Example User",
+        canceledInMagicKites: { githubUserId: "200", replacedRunner: true },
+      }),
+    ).slice(0, 2),
+  ).toEqual([
+    "Canceled from the MagicKites Jobs page, which also replaced the runner",
+    "MagicKites action",
+  ]);
+  expect(
+    diagnoseJob(
+      canceled({
+        canceledInMagicKites: { githubUserId: "200", replacedRunner: false },
+      }),
+    ).canceledBy,
+  ).toBe("GitHub user 200 in MagicKites");
+  expect(summary(canceled({ canceledBy: "Example User" }))).toEqual([
+    "Canceled by Example User in Buildkite",
+    "Canceled by a user",
+    "Not reported by Buildkite",
+    "Unit tests",
+    "Example User",
+  ]);
+  expect(summary(canceled({ signalReason: "agent_stop" })).slice(0, 2)).toEqual(
+    ["Canceled when the runner's Buildkite agent stopped", "Runner"],
+  );
+  expect(summary(canceled({})).slice(0, 2)).toEqual([
+    "Canceled in Buildkite",
+    "Not reported by Buildkite",
+  ]);
+  expect(
+    summary(
+      canceled({
+        source: "github",
+        webUrl: githubUrl,
+        conclusion: "cancelled",
+        failedStep: "Deploy",
+      }),
+    ),
+  ).toEqual([
+    "Canceled in GitHub",
+    "Not reported by GitHub, which doesn't say why a job was canceled",
+    "cancelled",
+    "Deploy",
+    "Not reported by GitHub",
+  ]);
+  expect(diagnoseJob(canceled({})).step.label).toBe("Running step");
+});
+
+test("endedJob reads a recent Buildkite failure like a history row", () => {
+  const job = {
+    state: "timed_out",
+    exitStatus: null,
+    webUrl: buildkiteUrl,
+    label: "Unit tests",
+    conclusion: null,
+    failedStep: null,
+    signal: null,
+    signalReason: null,
+    canceledBy: null,
+    memoryKills: null,
+    canceledInMagicKites: null,
+    endingRecorded: true,
+  } as unknown as RecentFailedJobView;
+  expect(endedJob(job)).toMatchObject({
+    source: "buildkite",
+    outcome: "timed-out",
+  });
+  expect(endedJob({ ...job, state: "canceled" }).outcome).toBe("canceled");
+  expect(endedJob({ ...job, state: "failed" }).outcome).toBe("failed");
 });

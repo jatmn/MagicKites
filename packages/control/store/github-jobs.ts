@@ -51,6 +51,8 @@ export interface WorkflowJob {
   workflow?: string | null;
   branch?: string | null;
   label?: string | null;
+  /** The step GitHub reported ending the job, for a job that didn't succeed. */
+  failedStep?: string | null;
   statusAt: number | null;
   metadata?: RunMetadata;
   id: number;
@@ -84,10 +86,10 @@ export function recordJob(job: WorkflowJob): BatchStatement {
   const keys = labelKeys(job.labels);
   return {
     sql: `INSERT INTO github_jobs (job_id, repository_id, installation_id, run_id, run_attempt, created_at,
-             started_at, completed_at, workflow, branch, label, labels, label_keys, status, conclusion, runner_name, status_at, event, actor, triggering_actor,
+             started_at, completed_at, workflow, branch, label, failed_step, labels, label_keys, status, conclusion, runner_name, status_at, event, actor, triggering_actor,
              trigger_actor, trigger_association, is_fork, evidence_event, pull_number, head_repository, received_at, lookup_at)
           SELECT $job, r.repository_id, r.installation_id, $run, $attempt, $created,
-                 $started, $completed, $workflow, $branch, $label, $labels, $keys, $status, $conclusion, $runner,
+                 $started, $completed, $workflow, $branch, $label, $failedStep, $labels, $keys, $status, $conclusion, $runner,
                  $at, coalesce($event, prior.event), coalesce($actor, prior.actor), coalesce($trigger, prior.triggering_actor),
                  prior.trigger_actor, prior.trigger_association, prior.is_fork, prior.evidence_event,
                  prior.pull_number, prior.head_repository, {{now}}, CASE WHEN coalesce($event, prior.event) IS NULL OR $created IS NULL THEN {{now}} END
@@ -103,6 +105,7 @@ export function recordJob(job: WorkflowJob): BatchStatement {
             conclusion = CASE WHEN conclusion = 'expired' THEN excluded.conclusion ELSE coalesce(excluded.conclusion, conclusion) END,
             started_at = coalesce(excluded.started_at, started_at), completed_at = coalesce(excluded.completed_at, completed_at),
             workflow = coalesce(excluded.workflow, workflow), branch = coalesce(excluded.branch, branch), label = coalesce(excluded.label, label),
+            failed_step = coalesce(excluded.failed_step, failed_step),
             status_at = coalesce(excluded.status_at, status_at),
             event = coalesce(excluded.event, event), actor = coalesce(excluded.actor, actor),
             triggering_actor = coalesce(excluded.triggering_actor, triggering_actor),
@@ -120,6 +123,7 @@ export function recordJob(job: WorkflowJob): BatchStatement {
                  OR (completed_at IS NULL AND excluded.completed_at IS NOT NULL)
                  OR (workflow IS NULL AND excluded.workflow IS NOT NULL)
                  OR (branch IS NULL AND excluded.branch IS NOT NULL) OR (label IS NULL AND excluded.label IS NOT NULL)
+                 OR (failed_step IS NULL AND excluded.failed_step IS NOT NULL)
                  OR label_keys IS NOT excluded.label_keys
                  OR (direct_after IS NOT NULL AND excluded.status IN ('queued', 'in_progress'))
                  OR conclusion IS NOT coalesce(excluded.conclusion, conclusion)
@@ -140,6 +144,7 @@ export function recordJob(job: WorkflowJob): BatchStatement {
       $workflow: job.workflow ?? null,
       $branch: job.branch ?? null,
       $label: job.label ?? null,
+      $failedStep: job.failedStep ?? null,
       $created: job.createdAt,
       $labels: JSON.stringify(job.labels),
       $keys: keys ? JSON.stringify(keys) : null,

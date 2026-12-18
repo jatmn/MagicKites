@@ -232,6 +232,7 @@ test("only the current fence applies the schema and records each migration once"
       { version: 45, applied_at: 1_100 },
       { version: 46, applied_at: 1_100 },
       { version: 47, applied_at: 1_100 },
+      { version: 48, applied_at: 1_100 },
     ]);
   });
 });
@@ -296,6 +297,7 @@ test("rolls back partial DDL and migration history when schema application fails
       { version: 45, applied_at: 1_000 },
       { version: 46, applied_at: 1_000 },
       { version: 47, applied_at: 1_000 },
+      { version: 48, applied_at: 1_000 },
     ]);
   });
 });
@@ -988,6 +990,7 @@ test("upgrades a version 1 store in place and keeps its rows", () => {
       { version: 45, applied_at: 1_000 },
       { version: 46, applied_at: 1_000 },
       { version: 47, applied_at: 1_000 },
+      { version: 48, applied_at: 1_000 },
     ]);
     expect(
       observe
@@ -2011,6 +2014,22 @@ function githubJob(id: number, run: number, labels: string[]) {
   });
 }
 
+// Later migrations add columns today's recordJob writes, so insert the
+// queued job the way the schema before migration 045 stores it.
+function githubJobBefore045(id: number, run: number, labels: string[]) {
+  return {
+    sql: `INSERT INTO github_jobs (job_id, repository_id, installation_id, run_id, run_attempt, created_at,
+        labels, status, status_at, received_at)
+      VALUES ($id, 2, 20, $run, 1, $created, $labels, 'queued', 1000, 1000)`,
+    args: {
+      $id: id,
+      $run: run,
+      $created: 1000 + id,
+      $labels: JSON.stringify(labels),
+    },
+  };
+}
+
 test("migration 045 routes and offers reserved issue labels without weakening overlap holds", () => {
   return withStore(async ({ first, observe }) => {
     const lease = first.claimLease("manager", 10_000);
@@ -2036,10 +2055,10 @@ test("migration 045 routes and offers reserved issue labels without weakening ov
     );
     const base = ["self-hosted", "linux", "x64", "magickites"];
     await first.runBatch([
-      githubJob(1, 1, [...base, "MagicKites-Issue-7"]),
-      githubJob(2, 2, base),
-      githubJob(3, 3, ["linux", "gpu", "magickites-issue-7"]),
-      githubJob(4, 4, [...base, "magickites-issue-8"]),
+      githubJobBefore045(1, 1, [...base, "MagicKites-Issue-7"]),
+      githubJobBefore045(2, 2, base),
+      githubJobBefore045(3, 3, ["linux", "gpu", "magickites-issue-7"]),
+      githubJobBefore045(4, 4, [...base, "magickites-issue-8"]),
     ]);
     const routes = () =>
       observe
@@ -2381,6 +2400,12 @@ test("pool routing rebuild checks foreign keys before commit and preserves exist
         web_url: null,
         exit_status: null,
         pull_number: null,
+        conclusion: null,
+        failed_step: null,
+        signal: null,
+        signal_reason: null,
+        canceled_by: null,
+        ending_recorded: null,
       },
     ]);
     expect(observe.query("PRAGMA foreign_key_check").all()).toEqual([]);

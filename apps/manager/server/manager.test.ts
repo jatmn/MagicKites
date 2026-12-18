@@ -13813,10 +13813,28 @@ test("supervisor FIFO preserves receipt order on ties and holds the reservation 
     started_at: created_at,
     completed_at: new Date(f.parts.now!()).toISOString(),
     conclusion: "failure",
+    steps: [
+      { name: "Set up job", status: "completed", conclusion: "success" },
+      { name: "Run tests", status: "completed", conclusion: "failure" },
+      { name: "Upload logs", status: "completed", conclusion: "skipped" },
+    ],
   });
   expect(
-    f.observe.query("SELECT runner_id, outcome FROM analytics_jobs").get(),
-  ).toEqual({ runner_id: "runner-a", outcome: "failed" });
+    f.observe
+      .query(
+        "SELECT runner_id, outcome, conclusion, failed_step, web_url, ending_recorded FROM analytics_jobs",
+      )
+      .get(),
+  ).toEqual({
+    runner_id: "runner-a",
+    outcome: "failed",
+    conclusion: "failure",
+    failed_step: "Run tests",
+    ending_recorded: 1,
+    web_url: expect.stringMatching(
+      /^https:\/\/github\.com\/team\/app\/actions\/runs\/\d+\/job\/140$/,
+    ),
+  });
 });
 
 test("supervisor FIFO checks the current grant and job again after JIT provisioning", async () => {

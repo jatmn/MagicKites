@@ -379,7 +379,28 @@ export function workflowIdentity(row: Record<string, unknown>) {
     workflow: text(row.workflow_name),
     branch: text(row.head_branch),
     label: text(row.name),
+    failedStep: failedStep(row.steps, text(row.conclusion)),
   };
+}
+
+/** The first step that ended the job the way the job itself ended. */
+function failedStep(steps: unknown, conclusion: string | null) {
+  if (!Array.isArray(steps) || !conclusion || conclusion === "success")
+    return null;
+  const ending =
+    conclusion === "cancelled"
+      ? ["cancelled"]
+      : conclusion === "timed_out"
+        ? ["timed_out", "cancelled", "failure"]
+        : ["failure", "timed_out"];
+  for (const step of steps) {
+    const { name, conclusion: ended } = (step ?? {}) as Record<string, unknown>;
+    if (typeof ended === "string" && ending.includes(ended))
+      return typeof name === "string" && name.trim()
+        ? name.trim().slice(0, 200)
+        : null;
+  }
+  return null;
 }
 
 interface Run {

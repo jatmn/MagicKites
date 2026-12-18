@@ -1,4 +1,9 @@
 import type { HeldJob } from "../../packages/control/store/github-approvals.ts";
+import type {
+  FinishedJob,
+  JobEnding,
+} from "../../packages/control/store/job-history.ts";
+import { count } from "./format.ts";
 import { poolCapabilities, type PoolScopes } from "./settings.ts";
 /** Pure view-model types and helpers for live running jobs, the waiting queue, and recent failed/canceled jobs. */
 
@@ -86,7 +91,7 @@ export interface WaitingJobView {
   waitingReason: WaitingReason;
 }
 
-export interface RecentFailedJobView {
+export interface RecentFailedJobView extends JobEnding {
   id: string;
   buildId: string;
   buildNumber: number;
@@ -379,4 +384,168 @@ export function filterJobsByPool(
     recentFailed: data.recentFailed.filter((job) => job.poolId === poolId),
     pools: data.pools.filter((pool) => pool.poolId === poolId),
   };
+}
+
+export type EndedJob = JobEnding &
+  Pick<FinishedJob, "source" | "outcome" | "exitStatus" | "webUrl" | "label">;
+
+/** A recent failed job from the Jobs page, in the shape history uses. */
+export function endedJob(job: RecentFailedJobView): EndedJob {
+  return {
+    ...job,
+    source: "buildkite",
+    outcome:
+      job.state === "timed_out"
+        ? "timed-out"
+        : job.state === "canceled"
+          ? "canceled"
+          : "failed",
+  };
+}
+
+export interface JobDiagnosis {
+  /** How the job ended, in one plain sentence. */
+  reason: string;
+  /** Whether the runner, the job's own step, a time limit or someone ended it. */
+  cause: string;
+  /** Exit status, or for GitHub its conclusion. */
+  status: { label: string; value: string };
+  signal: string | null;
+  step: { label: string; value: string };
+  /** Who or what canceled the job. Null unless it was canceled. */
+  canceledBy: string | null;
+  logs: { href: string; label: string } | null;
+}
+
+// Buildkite's JobEventSignalReason values. Each one means the agent, not the
+// job's command, decided how the job ended.
+const agentEndings: Record<string, string> = {
+  agent_stop: "The runner's Buildkite agent stopped during the job",
+  process_run_error:
+    "The runner couldn't start the job's command, often for lack of memory",
+  agent_refused: "The runner's Buildkite agent refused the job",
+  agent_incompatible: "The runner's Buildkite agent can't run this job",
+  signature_rejected:
+    "The runner's Buildkite agent couldn't verify the job's signature",
+  stack_error: "The agent stack couldn't launch the job",
+};
+
+function exitReason(status: number) {
+  const detail =
+    status === 137
+      ? " (killed, often out of memory)"
+      : status === 143
+        ? " (terminated)"
+        : "";
+  return `Exited with status ${status}${detail}`;
+}
+
+/**
+ * Explain how a finished job failed or was canceled from what its provider
+ * and MagicKites recorded. A detail nobody reported says so instead.
+ */
+export function diagnoseJob(job: EndedJob): JobDiagnosis {
+  const github = job.source === "github";
+  const provider = github
+    ? "GitHub"
+    : job.source === "buildkite"
+      ? "Buildkite"
+      : "the provider";
+  const notReported = `Not reported by ${provider}`;
+  // History collected before these details were recorded has none of them.
+  const recorded = job.endingRecorded;
+  const missing = recorded ? notReported : "Not recorded for this job";
+  const canceled = job.outcome === "canceled";
+  const link = job.source ? safeExternalJobUrl(job.webUrl, job.source) : null;
+  const status = github
+    ? { label: "Conclusion", value: job.conclusion ?? missing }
+    : {
+        label: "Exit status",
+        value: job.exitStatus === null ? missing : String(job.exitStatus),
+      };
+  const step = {
+    label: canceled ? "Running step" : "Failed step",
+    // Buildkite runs each command step as its own job.
+    value: github ? (job.failedStep ?? missing) : (job.label ?? missing),
+  };
+  const result = (
+    reason: string,
+    cause: string,
+    canceledBy: string | null,
+  ) => ({
+    reason,
+    cause,
+    status,
+    signal: job.signal,
+    step,
+    canceledBy: canceled ? (canceledBy ?? missing) : null,
+    logs: link ? { href: link, label: `Open job logs in ${provider}` } : null,
+  });
+
+  if (job.outcome === "passed") return result("Passed", "Passed", null);
+  if (canceled) {
+    const magicKites = job.canceledInMagicKites;
+    if (magicKites) {
+      const who = `GitHub user ${magicKites.githubUserId} in MagicKites`;
+      return result(
+        `Canceled from the MagicKites Jobs page${magicKites.replacedRunner ? ", which also replaced the runner" : ""}`,
+        "MagicKites action",
+        who,
+      );
+    }
+    if (job.canceledBy)
+      return result(
+        `Canceled by ${job.canceledBy} in ${provider}`,
+        "Canceled by a user",
+        job.canceledBy,
+      );
+    if (job.signalReason === "agent_stop")
+      return result(
+        "Canceled when the runner's Buildkite agent stopped",
+        "Runner",
+        null,
+      );
+    return result(
+      `Canceled in ${provider}`,
+      github
+        ? "Not reported by GitHub, which doesn't say why a job was canceled"
+        : missing,
+      null,
+    );
+  }
+  if (job.outcome === "timed-out")
+    return result("Ran past its time limit", "Time limit", null);
+  if (job.memoryKills)
+    return result(
+      `Out of memory: MagicKites stopped ${count(job.memoryKills)} ${job.memoryKills === 1 ? "process" : "processes"} over the job's memory limit`,
+      "Runner (memory limit)",
+      null,
+    );
+  const agent = job.signalReason ? agentEndings[job.signalReason] : undefined;
+  if (agent) return result(agent, "Runner", null);
+  if (job.signalReason === "cancel")
+    return result("Canceled while it was running", "Canceled", null);
+  if (job.signal && !job.signalReason)
+    return result(
+      `Killed by ${job.signal} from outside the agent, such as by the operating system`,
+      "Runner",
+      null,
+    );
+  if (job.conclusion === "startup_failure")
+    return result("The workflow failed to start", "Workflow setup", null);
+  if (job.failedStep)
+    return result(`Step “${job.failedStep}” failed`, "Job step", null);
+  if (job.exitStatus !== null && job.exitStatus !== 0)
+    return result(exitReason(job.exitStatus), "Job step", null);
+  if (job.outcome === "soft-failed")
+    return result("Failed, but the step allows failure", "Job step", null);
+  return result(
+    !recorded
+      ? "Failed, with no details recorded for this job"
+      : github
+        ? "Failed outside any step GitHub reported"
+        : `${provider === "the provider" ? "The provider" : provider} reported the job failed without details`,
+    missing,
+    null,
+  );
 }

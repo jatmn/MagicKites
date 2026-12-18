@@ -185,6 +185,14 @@ const sampleJobsResponse: JobsResponse = {
       failureReason: "Exited with status 137 (killed / out of memory)",
       retriedInJobId: null,
       retriedInJobUrl: null,
+      conclusion: null,
+      failedStep: null,
+      signal: null,
+      signalReason: null,
+      canceledBy: null,
+      memoryKills: null,
+      canceledInMagicKites: null,
+      endingRecorded: true,
     },
     {
       id: "00000000-0000-4000-8000-000000000105",
@@ -205,6 +213,14 @@ const sampleJobsResponse: JobsResponse = {
       failureReason: "Canceled",
       retriedInJobId: null,
       retriedInJobUrl: null,
+      conclusion: null,
+      failedStep: null,
+      signal: null,
+      signalReason: null,
+      canceledBy: null,
+      memoryKills: null,
+      canceledInMagicKites: null,
+      endingRecorded: true,
     },
   ],
   pools: [samplePoolSummary],
@@ -276,6 +292,25 @@ test("live jobs combine running, starting and waiting in a single table with sel
   expect(scoped).not.toContain("Unit tests");
 });
 
+test("failed jobs note only a missing finish time, since each reason says which details are missing", () => {
+  const render = (failed: JobsResponse["recentFailed"]) =>
+    renderToStaticMarkup(
+      <JobsPanel
+        data={{ ...sampleJobsResponse, recentFailed: failed }}
+        view="failed"
+        session={managerSession}
+      />,
+    );
+  const [first, second] = sampleJobsResponse.recentFailed;
+  if (!first || !second) throw new Error("Expected two failed jobs");
+  const reported = render([{ ...first, failureReason: null }, second]);
+  expect(reported).not.toContain("Buildkite didn’t report");
+  const unfinished = render([{ ...first, finishedAt: null }, second]);
+  expect(unfinished).toContain(
+    "Buildkite didn’t report when some jobs finished.",
+  );
+});
+
 test("failed jobs keep visible build scope and count in both priority choices", () => {
   const html = renderToStaticMarkup(
     <JobsPanel
@@ -293,6 +328,14 @@ test("failed jobs keep visible build scope and count in both priority choices", 
     "Actions for Integration",
   ])
     expect(html).toContain(text);
+  // Each reason opens the row's failure details in the shared sheet.
+  expect(html).toContain(
+    'aria-label="Exited with status 137 (killed, often out of memory), failure details for Integration"',
+  );
+  expect(html).toContain(
+    'aria-label="Canceled in Buildkite, failure details for E2E"',
+  );
+  expect(html).not.toContain('data-slot="technical-details"');
   expect(html.match(/>App CI #41</g)).toHaveLength(2);
   expect(html).not.toContain("Unit tests");
   const group = {
