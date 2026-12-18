@@ -230,11 +230,8 @@ export function ResourceLimitFields({
     <>
       <div className="col-span-full grid min-w-0 gap-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span
-            id={sizesLabelId}
-            className="flex items-center gap-1.5 text-[length:var(--text-sm)] font-semibold text-[var(--ink)]"
-          >
-            {resourceFieldLabels.quickSizes}
+          <span className="flex items-center gap-1.5 text-[length:var(--text-sm)] font-semibold text-[var(--ink)]">
+            <span id={sizesLabelId}>{resourceFieldLabels.quickSizes}</span>
             <InfoTip text={resourceFieldLabels.runnerLimitsNote} />
           </span>
           <span className="flex flex-wrap items-center gap-3 text-[length:var(--text-xs)]">
@@ -325,83 +322,84 @@ export function ResourceLimitFields({
           onChange={(event) => updateValues(cpuText, event.target.value)}
         />
       </label>
-      <Panel
-        className="col-span-full"
-        aria-label={resourceFieldLabels.resultingSize}
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <strong>{resourceFieldLabels.resultingSize}</strong>
-          <StatusBadge tone={sizingBadge.tone}>{sizingBadge.label}</StatusBadge>
-        </div>
-        <dl className={priceListClasses}>
-          <div>
-            <dt>{resourceFieldLabels.cpuEachGets}</dt>
-            <dd>
-              {envelope.effectiveCpuCores !== null
-                ? `${Math.round(envelope.effectiveCpuCores * 1_000) / 1_000} ${envelope.effectiveCpuCores === 1 ? "core" : "cores"}${cpuOrigin}`
-                : "Invalid"}
-              {envelope.cpuCeilingPercent !== null && (
+      <div className="col-span-full grid min-w-0">
+        <Panel data-panel="resulting-size">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <strong>{resourceFieldLabels.resultingSize}</strong>
+            <StatusBadge tone={sizingBadge.tone}>
+              {sizingBadge.label}
+            </StatusBadge>
+          </div>
+          <dl className={priceListClasses}>
+            <div>
+              <dt>{resourceFieldLabels.cpuEachGets}</dt>
+              <dd>
+                {envelope.effectiveCpuCores !== null
+                  ? `${Math.round(envelope.effectiveCpuCores * 1_000) / 1_000} ${envelope.effectiveCpuCores === 1 ? "core" : "cores"}${cpuOrigin}`
+                  : "Invalid"}
+                {envelope.cpuCeilingPercent !== null && (
+                  <span className={detailNoteClasses}>
+                    {envelope.cpuCeilingPercent}% of Bunny&apos;s maximum CPU
+                  </span>
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt>{resourceFieldLabels.memoryEachGets}</dt>
+              <dd>
+                {envelope.effectiveMemoryMiB !== null
+                  ? `${formatMemoryMiB(envelope.effectiveMemoryMiB)}${memoryOrigin}`
+                  : "Invalid"}
+                {(envelope.memoryBlocks64MiB !== null ||
+                  envelope.memoryCeilingPercent !== null) && (
+                  <span className={detailNoteClasses}>
+                    {[
+                      envelope.memoryBlocks64MiB !== null &&
+                        `${envelope.memoryBlocks64MiB} × 64 MB blocks`,
+                      envelope.memoryCeilingPercent !== null &&
+                        `${envelope.memoryCeilingPercent}% of Bunny's maximum memory`,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </span>
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt className="flex items-center gap-1.5">
+                {resourceFieldLabels.tempDiskLabel}
+                <InfoTip text={resourceFieldLabels.tempDiskTooltip} />
+              </dt>
+              <dd>
+                {ephemeralStorageLimitGiB} GB per runner
                 <span className={detailNoteClasses}>
-                  {envelope.cpuCeilingPercent}% of Bunny&apos;s maximum CPU
+                  {resourceFieldLabels.tempDiskNote}
                 </span>
+              </dd>
+            </div>
+            {envelope.poolMaxRunners !== null &&
+              envelope.poolMaxCpuCores !== null &&
+              envelope.poolMaxMemoryMiB !== null && (
+                <div>
+                  <dt>
+                    Pool total ({envelope.poolMaxRunners}{" "}
+                    {envelope.poolMaxRunners === 1 ? "runner" : "runners"})
+                  </dt>
+                  <dd>
+                    {envelope.poolMaxCpuCores}{" "}
+                    {envelope.poolMaxCpuCores === 1 ? "core" : "cores"} ·{" "}
+                    {formatMemoryMiB(envelope.poolMaxMemoryMiB)}
+                    {envelope.poolMaxMemoryBlocks64MiB !== null && (
+                      <span className={detailNoteClasses}>
+                        {envelope.poolMaxMemoryBlocks64MiB} × 64 MB blocks
+                      </span>
+                    )}
+                  </dd>
+                </div>
               )}
-            </dd>
-          </div>
-          <div>
-            <dt>{resourceFieldLabels.memoryEachGets}</dt>
-            <dd>
-              {envelope.effectiveMemoryMiB !== null
-                ? `${formatMemoryMiB(envelope.effectiveMemoryMiB)}${memoryOrigin}`
-                : "Invalid"}
-              {(envelope.memoryBlocks64MiB !== null ||
-                envelope.memoryCeilingPercent !== null) && (
-                <span className={detailNoteClasses}>
-                  {[
-                    envelope.memoryBlocks64MiB !== null &&
-                      `${envelope.memoryBlocks64MiB} × 64 MB blocks`,
-                    envelope.memoryCeilingPercent !== null &&
-                      `${envelope.memoryCeilingPercent}% of Bunny's maximum memory`,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </span>
-              )}
-            </dd>
-          </div>
-          <div>
-            <dt className="flex items-center gap-1.5">
-              {resourceFieldLabels.tempDiskLabel}
-              <InfoTip text={resourceFieldLabels.tempDiskTooltip} />
-            </dt>
-            <dd>
-              {ephemeralStorageLimitGiB} GB per runner
-              <span className={detailNoteClasses}>
-                {resourceFieldLabels.tempDiskNote}
-              </span>
-            </dd>
-          </div>
-          {envelope.poolMaxRunners !== null &&
-            envelope.poolMaxCpuCores !== null &&
-            envelope.poolMaxMemoryMiB !== null && (
-              <div>
-                <dt>
-                  Pool total ({envelope.poolMaxRunners}{" "}
-                  {envelope.poolMaxRunners === 1 ? "runner" : "runners"})
-                </dt>
-                <dd>
-                  {envelope.poolMaxCpuCores}{" "}
-                  {envelope.poolMaxCpuCores === 1 ? "core" : "cores"} ·{" "}
-                  {formatMemoryMiB(envelope.poolMaxMemoryMiB)}
-                  {envelope.poolMaxMemoryBlocks64MiB !== null && (
-                    <span className={detailNoteClasses}>
-                      {envelope.poolMaxMemoryBlocks64MiB} × 64 MB blocks
-                    </span>
-                  )}
-                </dd>
-              </div>
-            )}
-        </dl>
-      </Panel>
+          </dl>
+        </Panel>
+      </div>
     </>
   );
 }

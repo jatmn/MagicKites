@@ -126,30 +126,33 @@ function section(
   }: { help?: string; span?: keyof typeof widgetSpans } = {},
 ) {
   const wide = span === "wide";
+  // The grid span sits on a wrapper: layout classes belong on the parent, not the shared Card.
   return (
-    <Card
+    <div
       key={title}
-      data-slot="runner-detail-card"
-      className={widgetSpans[span]}
+      data-slot="runner-detail-widget"
+      className={`grid min-w-0 ${widgetSpans[span] ?? ""}`}
     >
-      <CardHeader>
-        <span className="flex items-center gap-1.5">
-          <CardTitle>{title}</CardTitle>
-          <InfoTip text={help} />
-        </span>
-      </CardHeader>
-      <CardContent>
-        <dl
-          className={`${detailsClasses} ${wide ? roomyColumns : compactColumns}`}
-        >
-          {entries.map(([label, value, tip]) => (
-            <Stat key={label} label={label} help={tip}>
-              {value}
-            </Stat>
-          ))}
-        </dl>
-      </CardContent>
-    </Card>
+      <Card data-slot="runner-detail-card">
+        <CardHeader>
+          <span className="flex items-center gap-1.5">
+            <CardTitle>{title}</CardTitle>
+            <InfoTip text={help} />
+          </span>
+        </CardHeader>
+        <CardContent>
+          <dl
+            className={`${detailsClasses} ${wide ? roomyColumns : compactColumns}`}
+          >
+            {entries.map(([label, value, tip]) => (
+              <Stat key={label} label={label} help={tip}>
+                {value}
+              </Stat>
+            ))}
+          </dl>
+        </CardContent>
+      </Card>
+    </div>
   );
 }
 

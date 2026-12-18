@@ -947,7 +947,7 @@ test("RunnerPackingPreview shows apps, scale step, remainder, maxRunnersPerPod c
   expect(remainderHtml).toContain("20 cores · 80 GB");
   // Planned layout is a shared Panel of short labelled details, one per app.
   expect(remainderHtml).toMatch(
-    /^<div data-slot="panel"[^>]*aria-label="Planned layout"/,
+    /^<div data-slot="panel"[^>]*data-panel="planned-layout"[^>]*>[\s\S]*?Planned layout/,
   );
   expect(remainderHtml).not.toContain("<ul");
   expect(remainderHtml).toContain("<dt>App 1</dt><dd>9 runners<span");

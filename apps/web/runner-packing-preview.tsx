@@ -116,7 +116,7 @@ export function RunnerPackingPreview({
   const errorId = `${inputId}-error`;
 
   return (
-    <Panel aria-label={packingPlanLabels.heading}>
+    <Panel data-panel="planned-layout">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <strong className="flex items-center gap-1.5">
           {packingPlanLabels.heading}

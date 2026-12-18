@@ -1752,12 +1752,17 @@ test("Runner setup builds sizes, detail cards, help tips and Advanced from share
   expect(visible).not.toContain("like ");
   expect(visible).not.toContain("Pullfrog");
   expect(html).toMatch(
-    /id="poolLimit-quick-sizes"[^>]*>Quick runner sizes<button[^>]*aria-label="Each size sets CPU/,
+    /<span id="poolLimit-quick-sizes">Quick runner sizes<\/span><button[^>]*aria-label="Each size sets CPU/,
   );
   // Resulting runner size and Planned layout are shared Panels, not page-local boxes.
-  for (const heading of ["Resulting runner size", "Planned layout"])
+  for (const [panel, heading] of [
+    ["resulting-size", "Resulting runner size"],
+    ["planned-layout", "Planned layout"],
+  ])
     expect(html).toMatch(
-      new RegExp(`<div data-slot="panel"[^>]*aria-label="${heading}"`),
+      new RegExp(
+        `<div data-slot="panel"[^>]*data-panel="${panel}"[^>]*>[\\s\\S]*?${heading}`,
+      ),
     );
   expect(
     html.slice(0, html.indexOf('data-slot="advanced-settings"')),

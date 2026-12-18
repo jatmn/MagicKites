@@ -176,7 +176,7 @@ test("Runner details group fields into compact widgets with each limit shown onc
   // Resources spans two grid columns so its gauges have room; Runner info spans the row.
   const cards = [
     ...html.matchAll(
-      /<section data-slot="runner-detail-card"[^>]*>[\s\S]*?<\/section>/g,
+      /<div data-slot="runner-detail-widget"[^>]*><section data-slot="runner-detail-card"[^>]*>[\s\S]*?<\/section><\/div>/g,
     ),
   ].map(([card]) => card);
   expect(cards.map((card) => card.match(/col-span-(2|full)/)?.[0])).toEqual([
@@ -233,7 +233,7 @@ test("Runner details split the runner's own report into focused widgets", () => 
   const cards = new Map(
     [
       ...html.matchAll(
-        /<section data-slot="runner-detail-card"[^>]*>[\s\S]*?data-slot="card-title">([^<]*)<[\s\S]*?<\/section>/g,
+        /<div data-slot="runner-detail-widget"[^>]*><section data-slot="runner-detail-card"[^>]*>[\s\S]*?data-slot="card-title">([^<]*)<[\s\S]*?<\/section><\/div>/g,
       ),
     ].map(([card, title]) => [title, card]),
   );
