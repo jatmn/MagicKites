@@ -58,12 +58,21 @@ export function TableFooter({ className, ...props }: ComponentProps<"tfoot">) {
   );
 }
 
-export function TableRow({ className, ...props }: ComponentProps<"tr">) {
+export function TableRow({
+  variant = "default",
+  className,
+  ...props
+}: ComponentProps<"tr"> & {
+  /** `group` shades a parent row above its indented child rows. */
+  variant?: "default" | "group" | undefined;
+}) {
   return (
     <tr
       data-slot="table-row"
+      data-variant={variant === "group" ? "group" : undefined}
       className={cn(
         "transition-colors focus-within:bg-[var(--surface)] hover:bg-[var(--surface)]",
+        variant === "group" && "bg-[var(--surface)] font-semibold",
         className,
       )}
       {...props}

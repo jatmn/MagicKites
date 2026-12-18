@@ -711,7 +711,7 @@ test("focus reset is restricted to programmatic dashboard landmarks", () => {
   );
 });
 
-test("Icon, secondary, help tip, and pool power buttons keep visible control boundaries", () => {
+test("Icon, secondary, and help tip buttons keep visible control boundaries", () => {
   const shell = renderToStaticMarkup(
     createElement(DashboardShell, { theme: "system" }),
   );
@@ -725,16 +725,6 @@ test("Icon, secondary, help tip, and pool power buttons keep visible control bou
       createElement(Button, { variant: "outline" }, "Edit limits"),
     ),
     renderToStaticMarkup(createElement(InfoTip, { text: "Help" })),
-    renderToStaticMarkup(
-      createElement(PoolPowerSwitch, {
-        pool: {
-          id: "one",
-          name: "One",
-          revision: 1,
-          power: { off: false, remaining: 0 },
-        },
-      }),
-    ),
   ];
   for (const html of controls) {
     expect(html).toContain(" border ");
@@ -749,6 +739,76 @@ test("Icon, secondary, help tip, and pool power buttons keep visible control bou
       }
     }
   }
+});
+
+test("pool power switches drop the outer pill and keep a visible track in every state", () => {
+  const states = [
+    {
+      power: { off: false, remaining: 0 },
+      state: "on",
+      track: "--accent-border",
+    },
+    {
+      power: { off: true, remaining: 2 },
+      state: "draining",
+      track: "--warn-border",
+    },
+    {
+      power: { off: true, remaining: 0 },
+      state: "off",
+      track: "--quiet-border",
+    },
+  ] as const;
+  for (const { power, state, track } of states) {
+    const html = renderToStaticMarkup(
+      createElement(PoolPowerSwitch, {
+        pool: { id: "one", name: "One", revision: 1, power },
+      }),
+    );
+    expect(html).toContain(`data-state="${state}"`);
+    const root = /<button[^>]*>/.exec(html)?.[0] ?? "";
+    expect(root).toContain(" border-0 ");
+    expect(root).not.toMatch(/(?:^|[\s:])(?:border|bg)-\[var/);
+    const trackClass =
+      /data-slot="labeled-switch-track"[^>]*class="([^"]*)"|class="([^"]*)"[^>]*data-slot="labeled-switch-track"/.exec(
+        html,
+      );
+    const classes = (trackClass?.[1] ?? trackClass?.[2] ?? "").split(" ");
+    const token =
+      state === "off"
+        ? classes.find((c) => c.startsWith("bg-[var("))
+        : classes.find((c) =>
+            c.startsWith(`group-data-[state=${state}]:bg-[var(`),
+          );
+    expect(token).toContain(`var(${track})`);
+    for (const mode of ["light", "dark"] as const) {
+      for (const surface of ["--page", "--paper", "--surface", "--tile"]) {
+        expect(
+          contrastRatio(requireToken(track)[mode], requireToken(surface)[mode]),
+        ).toBeGreaterThanOrEqual(3);
+      }
+    }
+  }
+});
+
+test("KPI tiles match card elevation in light mode and keep the dark hierarchy", () => {
+  const page = requireToken("--page");
+  const paper = requireToken("--paper");
+  const surface = requireToken("--surface");
+  const tile = requireToken("--tile");
+  // Light: top-level tiles sit at the same level as cards, not the page tint.
+  expect(tile.light).toBe(paper.light);
+  expect(cieLightness(tile.light) - cieLightness(page.light)).toBeGreaterThan(
+    3,
+  );
+  // Dark: tiles keep the existing raised inset surface above cards and page.
+  expect(tile.dark).toBe(surface.dark);
+  expect(cieLightness(tile.dark)).toBeGreaterThan(cieLightness(paper.dark));
+  expect(cieLightness(paper.dark)).toBeGreaterThan(cieLightness(page.dark));
+  // Inside a card the tile token resolves to the inset surface.
+  expect(
+    cieLightness(paper.light) - cieLightness(surface.light),
+  ).toBeGreaterThan(3);
 });
 
 test("sidebar, theme picker, pills, and layout rules use theme tokens instead of hard-coded colors", () => {

@@ -9,7 +9,7 @@ export interface DisclosureProps extends Omit<
   ComponentProps<"div">,
   "children" | "defaultValue" | "onToggle" | "title"
 > {
-  /** Text-style trigger label shown beside the chevron. */
+  /** Trigger row label shown beside the chevron. */
   label: ReactNode;
   /** Optional one-sentence help tip shown beside the trigger. */
   help?: string | undefined;
@@ -24,8 +24,8 @@ export interface DisclosureProps extends Omit<
 }
 
 /**
- * The one shared disclosure built on Radix Collapsible: a compact chevron and
- * label trigger with indented content, themed on design tokens.
+ * The one shared disclosure built on Radix Collapsible: a bordered accordion
+ * with a full-width chevron and label trigger row, themed on design tokens.
  */
 export function Disclosure({
   label,
@@ -46,40 +46,44 @@ export function Disclosure({
     onOpenChange?.(next);
   };
 
-  const trigger = (
-    <CollapsiblePrimitive.Trigger
-      data-slot={`${slot}-trigger`}
-      className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-sm border-0 bg-transparent p-0 text-left text-[length:var(--text-sm)] font-semibold text-[var(--muted)] transition-colors hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus)] data-[state=open]:text-[var(--ink)]"
-    >
-      <Icon
-        name="chevron-right"
-        size={14}
-        className={cn("transition-transform", isOpen && "rotate-90")}
-      />
-      <span className="wrap-anywhere">{label}</span>
-    </CollapsiblePrimitive.Trigger>
-  );
-
   return (
     <CollapsiblePrimitive.Root
       {...props}
       data-slot={slot}
       open={isOpen}
       onOpenChange={handleOpenChange}
-      className={cn("grid min-w-0 justify-items-start", className)}
-    >
-      {help ? (
-        <div className="inline-flex max-w-full items-center gap-1.5">
-          {trigger}
-          <InfoTip text={help} />
-        </div>
-      ) : (
-        trigger
+      className={cn(
+        "grid min-w-0 rounded-[var(--radius)] border border-[var(--border)]",
+        className,
       )}
+    >
+      <div
+        data-slot={`${slot}-header`}
+        className={cn(
+          "flex min-w-0 items-center gap-1.5 rounded-[calc(var(--radius)_-_1px)] bg-[var(--tile)] has-[>[data-state=open]]:rounded-b-none",
+          help && "pe-3",
+        )}
+      >
+        <CollapsiblePrimitive.Trigger
+          data-slot={`${slot}-trigger`}
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-[calc(var(--radius)_-_1px)] border-0 bg-transparent px-3 py-2 text-left text-[length:var(--text-sm)] font-semibold text-[var(--ink)] transition-colors hover:text-[var(--accent)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--focus)]"
+        >
+          <Icon
+            name="chevron-right"
+            size={14}
+            className={cn(
+              "shrink-0 text-[var(--muted)] transition-transform",
+              isOpen && "rotate-90",
+            )}
+          />
+          <span className="wrap-anywhere">{label}</span>
+        </CollapsiblePrimitive.Trigger>
+        {help && <InfoTip text={help} />}
+      </div>
       <CollapsiblePrimitive.Content
         data-slot={`${slot}-content`}
         {...(keepMounted ? { forceMount: true, hidden: !isOpen } : {})}
-        className="grid w-full min-w-0 gap-[var(--space-2)] ps-5 pt-[var(--space-2)] text-[length:var(--text-sm)]"
+        className="grid w-full min-w-0 gap-[var(--space-2)] border-t border-[var(--border)] p-3 text-[length:var(--text-sm)]"
       >
         {children}
       </CollapsiblePrimitive.Content>

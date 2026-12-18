@@ -133,6 +133,12 @@ function gauge(value: number, max = 100) {
   );
 }
 
+/** Class names on the first opening tag that matches `tag`. */
+function classList(html: string, tag: RegExp): string[] {
+  const element = tag.exec(html)?.[0] ?? "";
+  return (/class="([^"]*)"/.exec(element)?.[1] ?? "").split(" ");
+}
+
 describe("apps/web/ui shared layer", () => {
   test("PageHeader and PageShell render breadcrumbs, status, actions, sub-nav, and side menu", () => {
     const html = renderToStaticMarkup(
@@ -208,6 +214,38 @@ describe("apps/web/ui shared layer", () => {
     expect(html).toContain('aria-busy="true"');
     expect(html).toContain('disabled=""');
     expect(html).toContain("Shutting down");
+  });
+
+  test("labelled switches are compact without an outer pill; the track shows the state", () => {
+    const html = renderToStaticMarkup(
+      <LabeledSwitch checked data-state="on" aria-label="Power">
+        On
+      </LabeledSwitch>,
+    );
+    const root = classList(
+      html,
+      /<button[^>]*data-slot="labeled-switch"[^>]*>/,
+    );
+    expect(root).toContain("border-0");
+    expect(root).toContain("bg-transparent");
+    expect(root).toContain("p-0");
+    expect(root).toContain("data-[state=on]:text-[var(--accent)]");
+    for (const cls of root) {
+      expect(cls).not.toMatch(/^(rounded-full|min-h-|py-|ps-|pe-)/);
+      expect(cls).not.toMatch(/(^|:)border-\[var|(^|:)bg-\[var/);
+    }
+    const track = classList(
+      html,
+      /<span[^>]*data-slot="labeled-switch-track"[^>]*>/,
+    );
+    expect(track).toContain("rounded-full");
+    expect(track).toContain("h-4");
+    expect(track).toContain("bg-[var(--quiet-border)]");
+    expect(track).toContain("group-data-[state=on]:bg-[var(--accent-border)]");
+    expect(track).toContain(
+      "group-data-[state=draining]:bg-[var(--warn-border)]",
+    );
+    expect(html).toContain(">On<");
   });
 
   test("StatCard and StatCardGrid render label, KPI tone, detail, help tip, sparkline, and link", () => {
@@ -690,19 +728,31 @@ describe("apps/web/ui shared layer", () => {
     expect(openHtml).toContain("sha256:abc123");
   });
 
-  test("Disclosure is one compact text trigger with a chevron, not a boxed select look", () => {
+  test("Disclosure is a bordered accordion with a full-width trigger row and separated content", () => {
     const html = renderToStaticMarkup(
       <Disclosure label="Advanced scaling" keepMounted>
         <span>Fields</span>
       </Disclosure>,
     );
-    const root = html.match(/<div[^>]*data-slot="disclosure"[^>]*>/)?.[0] ?? "";
-    expect(root).not.toMatch(/\bborder\b|bg-\[/);
-    const trigger =
-      html.match(/<button[^>]*data-slot="disclosure-trigger"[^>]*>/)?.[0] ?? "";
-    expect(trigger).toContain("bg-transparent");
-    expect(trigger).toContain("border-0");
-    expect(trigger).toContain('aria-expanded="false"');
+    const classOf = (slot: string) =>
+      classList(html, new RegExp(`<[^>]*data-slot="${slot}"[^>]*>`));
+    const root = classOf("disclosure");
+    expect(root).toContain("border");
+    expect(root).toContain("border-[var(--border)]");
+    expect(root).toContain("rounded-[var(--radius)]");
+    expect(root).not.toContain("justify-items-start");
+    // The trigger row is surfaced at the tile level for the surface it sits on.
+    expect(classOf("disclosure-header")).toContain("bg-[var(--tile)]");
+    const trigger = classOf("disclosure-trigger");
+    expect(trigger).toContain("flex-1");
+    expect(trigger).toContain("px-3");
+    expect(trigger).toContain("text-[var(--ink)]");
+    expect(trigger).not.toContain("p-0");
+    const content = classOf("disclosure-content");
+    expect(content).toContain("border-t");
+    expect(content).toContain("p-3");
+    expect(content).not.toContain("ps-5");
+    expect(html).toContain('aria-expanded="false"');
     expect(html).toMatch(
       /<svg[^>]*aria-hidden="true"[^>]*>[\s\S]*Advanced scaling/,
     );
@@ -716,7 +766,8 @@ describe("apps/web/ui shared layer", () => {
       />,
     );
     expect(details).toContain('data-slot="technical-details-trigger"');
-    expect(details).toContain(trigger.match(/class="([^"]*)"/)?.[1] ?? "-");
+    expect(details).toContain('data-slot="technical-details-header"');
+    expect(details).toContain(`class="${trigger.join(" ")}"`);
     expect(details).toContain('data-slot="detail-list"');
 
     // A help tip sits beside the trigger, never inside the trigger button.
@@ -858,6 +909,47 @@ describe("apps/web/ui shared layer", () => {
     expect(table.match(/py-1\.5/g)).toHaveLength(2);
     expect(table).not.toContain("py-2.5");
     expect(table).toContain("[&amp;_small]:text-[var(--muted)]");
+  });
+
+  test("KPI tiles use the tile surface, which cards and dialogs inset", () => {
+    expect(
+      classList(
+        renderToStaticMarkup(<StatCard label="Busy" value={2} />),
+        /<div[^>]*data-slot="stat-card"[^>]*>/,
+      ),
+    ).toContain("bg-[var(--tile)]");
+    expect(
+      renderToStaticMarkup(
+        <Card>
+          <CardContent>
+            <StatCard label="Busy" value={2} />
+          </CardContent>
+        </Card>,
+      ),
+    ).toMatch(/<section[^>]*class="[^"]*\[--tile:var\(--surface\)\]/);
+    expect(
+      renderToStaticMarkup(<NativeDialog aria-label="Dialog" />),
+    ).toContain("[--tile:var(--surface)]");
+  });
+
+  test("group table rows shade a parent row; plain rows keep the table background", () => {
+    const html = renderToStaticMarkup(
+      <Table>
+        <TableBody>
+          <TableRow variant="group">
+            <TableCell>Pool A</TableCell>
+          </TableRow>
+          <TableRow>
+            <TableCell>Standard</TableCell>
+          </TableRow>
+        </TableBody>
+      </Table>,
+    );
+    const [group, child] = html.match(/<tr[^>]*>/g) ?? [];
+    expect(group).toContain('data-variant="group"');
+    expect(group).toMatch(/class="[^"]*(?:^|\s)bg-\[var\(--surface\)\]/);
+    expect(child).not.toContain("data-variant");
+    expect(child).not.toMatch(/class="(?:[^"]*\s)?bg-\[/);
   });
 
   test("selects match button height and radius with an inset chevron, and short fields keep a content width", () => {

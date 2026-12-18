@@ -27,6 +27,17 @@ import { queries } from "./queries.ts";
 import { buildPoolLeaderboard, poolIdleTotal } from "./savings-model.ts";
 import type { ReactElement } from "react";
 
+/** Table body rows with whether each uses the group row style. */
+function bodyRows(html: string) {
+  return (html.split("<tbody")[1]?.split("</tbody>")[0] ?? "")
+    .split("</tr>")
+    .filter((row) => row.includes("<tr"))
+    .map((row) => ({
+      group: /<tr[^>]*data-variant="group"/.test(row),
+      text: row.replace(/<[^>]*>/g, " ").replace(/\s+/g, " "),
+    }));
+}
+
 const unpriced: UsageTotals = {
   coreHours: 1.5,
   ramBlockHours: 48,
@@ -785,6 +796,21 @@ test("UsageTable supports Group by Pool/Size drill-down and CSV/JSON exports inc
   expect(bySizeHtml).toContain("Standard · 2 cores / 8 GB");
   expect(bySizeHtml).toContain("pool-a");
 
+  // Parent rows use the shared group row shading; child rows stay plain.
+  expect(bodyRows(byPoolHtml).map(({ group }) => group)).toEqual([
+    true,
+    false,
+    false,
+  ]);
+  expect(bodyRows(byPoolHtml)[0]?.text).toContain("pool-a");
+  expect(bodyRows(bySizeHtml).map(({ group }) => group)).toEqual([
+    true,
+    false,
+    true,
+    false,
+  ]);
+  expect(bodyRows(bySizeHtml)[0]?.text).toContain("Slim · 1 core / 5 GB");
+
   const report = {
     period: {
       start: Date.UTC(2026, 10, 1),
@@ -877,6 +903,8 @@ test("history exports the monthly and pool rows, marks the peak and compares adj
     "<title>2027-01-02 01:00 UTC · 4 running</title>",
   ])
     expect(html).toContain(text);
+  // Collapsed months list no child rows, so none is shaded as a parent.
+  expect(html).not.toContain('data-variant="group"');
   const csv = buildUsageHistoryCsv(data).trim().split("\r\n");
   expect(csv).toHaveLength(6);
   expect(csv[1]).toBe(

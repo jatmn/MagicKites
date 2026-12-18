@@ -50,7 +50,14 @@ import {
 } from "./ui/index.ts";
 import { dashboardHref } from "./dashboard-navigation.ts";
 import { MissingDash } from "./ui/info-tip.tsx";
-import { bytes, cores, count, formatDuration, numericTime } from "./format.ts";
+import {
+  bytes,
+  cores,
+  coresValue,
+  count,
+  formatDuration,
+  numericTime,
+} from "./format.ts";
 
 const logWindows = [
   { id: "15m", label: "Last 15 minutes", ms: 15 * 60_000 },
@@ -462,7 +469,9 @@ export function RunnerDetail({
     return (
       <StatCard
         label={label}
-        value={format(reading.used)}
+        value={
+          metric === "cpu" ? coresValue(reading.used) : format(reading.used)
+        }
         utilization={meter}
         detail={meter ? meter.valueText : kind + " " + reading.configured}
         tone={

@@ -43,6 +43,18 @@ import {
   minimumPodResourceCeiling,
 } from "../../packages/control/store/runner-resources.ts";
 
+/** The headline value and detail text of the KPI card with this label. */
+function statCard(html: string, label: string) {
+  const card =
+    html
+      .split('data-slot="stat-card"')
+      .find((part) => new RegExp(`>${label}<`).test(part)) ?? "";
+  return {
+    value: /data-slot="stat-value"[^>]*>([^<]*)</.exec(card)?.[1],
+    detail: /data-slot="stat-detail"[^>]*>([^<]*)</.exec(card)?.[1],
+  };
+}
+
 test("renders observed usage against configured runner limits without leaking Bunny pod maximums onto Fleet or Pool cards", async () => {
   const route = createFleetRoutes({
     authorize: async () => ({ githubUserId: 1, pools: "*" }),
@@ -133,6 +145,14 @@ test("renders observed usage against configured runner limits without leaking Bu
   expect(detail).toContain("0.5 cores / 1.25 cores · 40%");
   expect(detail).toContain("256 MB / 512 MB · 50%");
   expect(detail).not.toContain("Bunny per pod");
+  const runnerPage = renderToStaticMarkup(
+    <RunnerDetail row={first} viewLogs={false} />,
+  );
+  expect(statCard(runnerPage, "CPU")).toEqual({
+    value: "0.5",
+    detail: "0.5 cores / 1.25 cores · 40%",
+  });
+  expect(statCard(runnerPage, "Memory").value).toBe("256 MB");
 
   const pool = renderToStaticMarkup(
     <PoolsPanel
@@ -158,6 +178,32 @@ test("renders observed usage against configured runner limits without leaking Bu
   expect(pool).toContain("1 × Custom");
   expect(pool).toContain("0.5 cores");
   expect(pool).toContain(">0.5 cores / 1.25 cores · 40%<");
+  // The CPU headline is the number alone; the unit stays in the detail.
+  expect(statCard(pool, "CPU")).toEqual({
+    value: "0.5",
+    detail: "0.5 cores / 1.25 cores · 40%",
+  });
+  expect(statCard(pool, "Memory").value).toBe("256 MB");
+  // Without a configured limit the unit moves to the detail on its own.
+  const [limited] = pools;
+  if (!limited) throw new Error("Expected a pool");
+  const { resourceLimits: _poolLimits, ...unlimited } = limited;
+  const unlimitedHtml = renderToStaticMarkup(
+    <PoolOverview
+      pool={{
+        ...unlimited,
+        runners:
+          unlimited.runners?.map(
+            ({ resourceLimits: _runnerLimits, ...runner }) => runner,
+          ) ?? null,
+      }}
+      period="7d"
+    />,
+  );
+  expect(statCard(unlimitedHtml, "CPU")).toEqual({
+    value: "0.5",
+    detail: "0.5 cores",
+  });
   expect(pool).toContain(
     'aria-label="Pool CPU use" aria-valuemin="0" aria-valuemax="1.25" aria-valuenow="0.5"',
   );
@@ -368,6 +414,8 @@ test("FleetTotals displays partial-fleet counts with coverage tip, visible reaso
   expect(partialHtml).toContain(">42<");
   expect(partialHtml).toContain("40 passed, 2 failed");
   expect(partialHtml).toContain(">1.5 cores / 4 cores · 37.5%<");
+  expect(statCard(partialHtml, "CPU").value).toBe("1.5");
+  expect(statCard(partialHtml, "Memory").value).toBe("4 GB");
   expect(partialHtml).toContain(
     'aria-label="CPU use" aria-valuemin="0" aria-valuemax="4" aria-valuenow="1.5"',
   );
@@ -1957,4 +2005,52 @@ test("RemoteBuilderFields renders plain-language no-Docker note, preserves maske
   expect(allKeysUsedHtml).toMatch(
     /<button\b[^>]*\bdisabled=""[^>]*>[\s\S]*?Add builder credential<\/span><\/button>/,
   );
+});
+
+test("CPU KPI headlines show only the number and keep the unit in the detail without a limit", () => {
+  const values = {
+    desiredRunners: 1,
+    inFlightRunners: 0,
+    observedRunners: 1,
+    activeRunners: 1,
+    observedPools: 1,
+    unreportingPools: 0,
+    totalPools: 1,
+    readyPods: 1,
+    connectedAgents: 1,
+    busyAgents: 1,
+    idleAgents: 0,
+    pausedAgents: 0,
+    startingRunners: 0,
+    drainingRunners: 0,
+    unregisteredPods: 0,
+    totalRestarts: 0,
+    jobsRunningNow: 1,
+    jobsRun: 3,
+    jobsPassed: 3,
+    jobsFailed: 0,
+    cpuCores: 0.02,
+    cpuLimitCores: null,
+    cpuUtilizationRatio: null,
+    ramBytes: 2 ** 30,
+    ramLimitBytes: null,
+    ramUtilizationRatio: null,
+    egressBytesPerSecond: 0,
+  };
+  const html = renderToStaticMarkup(
+    <FleetTotals period="24h" values={values} />,
+  );
+  expect(statCard(html, "CPU")).toEqual({
+    value: "0.02",
+    detail: "0.02 cores",
+  });
+  // Memory keeps its unit in the headline and adds no duplicate detail.
+  expect(statCard(html, "Memory")).toEqual({
+    value: "1 GB",
+    detail: undefined,
+  });
+  const one = renderToStaticMarkup(
+    <FleetTotals period="24h" values={{ ...values, cpuCores: 1 }} />,
+  );
+  expect(statCard(one, "CPU")).toEqual({ value: "1", detail: "1 core" });
 });

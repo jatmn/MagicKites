@@ -305,7 +305,7 @@ export function PoolLayoutFields({
 
   return (
     <div className="grid gap-3">
-      <div className="grid gap-2 rounded-md border border-[var(--border)] bg-[var(--surface)] p-3 text-xs">
+      <div className="grid gap-2 rounded-md border border-[var(--border)] bg-[var(--tile)] p-3 text-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <strong>
             Total runner resources ({headroom.containerCount}{" "}

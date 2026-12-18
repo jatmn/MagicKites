@@ -163,6 +163,7 @@ function UsageRow({
   priced,
   showJobs,
   shareOf,
+  parent = false,
   subrow = false,
   expandable = false,
   expanded = false,
@@ -174,6 +175,8 @@ function UsageRow({
   showJobs: boolean;
   /** Total spend this row is a share of; the totals row leaves it out. */
   shareOf?: number;
+  /** A pool or size row whose child rows are shown under it. */
+  parent?: boolean;
   subrow?: boolean;
   expandable?: boolean;
   expanded?: boolean;
@@ -184,7 +187,7 @@ function UsageRow({
     return minutes ? formatMicrodollars(totals.cost[metric]) : "—";
   };
   return (
-    <TableRow>
+    <TableRow variant={parent ? "group" : "default"}>
       <TableCell>
         {expandable && onToggle ? (
           <Button variant="ghost" aria-expanded={expanded} onClick={onToggle}>
@@ -424,6 +427,7 @@ export function UsageTable({
                       priced={priced}
                       showJobs={showJobs}
                       shareOf={shareOf}
+                      parent={expanded}
                       expandable={expandable}
                       expanded={expanded}
                       onToggle={() => toggleGroup(key)}
@@ -456,6 +460,7 @@ export function UsageTable({
                       priced={priced}
                       showJobs={showJobs}
                       shareOf={shareOf}
+                      parent={expanded}
                       expandable={expandable}
                       expanded={expanded}
                       onToggle={() => toggleGroup(key)}

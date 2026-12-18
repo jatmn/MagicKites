@@ -32,7 +32,13 @@ import {
   UnavailableState,
   usageReading,
 } from "./ui/index.ts";
-import { bytes, cores, count, formatWaitSeconds } from "./format.ts";
+import {
+  bytes,
+  cores,
+  coresValue,
+  count,
+  formatWaitSeconds,
+} from "./format.ts";
 
 const AnalyticsChart = lazy(() =>
   import("./analytics-chart.tsx")
@@ -387,9 +393,12 @@ export const PoolOverview = memo(function PoolOverview({
         <StatCard
           wrapDetail
           label="CPU"
-          value={stats.cpuCores === null ? "—" : cores(stats.cpuCores)}
+          value={coresValue(stats.cpuCores)}
           utilization={cpuMeter}
-          detail={cpuMeter?.valueText}
+          detail={
+            cpuMeter?.valueText ??
+            (stats.cpuCores === null ? undefined : cores(stats.cpuCores))
+          }
           href={analytics("resources")}
         />
         <StatCard

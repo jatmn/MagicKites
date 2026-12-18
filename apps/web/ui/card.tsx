@@ -8,7 +8,7 @@ export function Card({ className, ...props }: ComponentProps<"section">) {
     <section
       data-slot="card"
       className={cn(
-        "grid min-w-0 gap-[var(--space-3)] rounded-[var(--radius)] border border-[var(--border)] bg-[var(--paper)] p-[var(--panel-space)]",
+        "grid min-w-0 gap-[var(--space-3)] rounded-[var(--radius)] border border-[var(--border)] bg-[var(--paper)] p-[var(--panel-space)] [--tile:var(--surface)]",
         className,
       )}
       {...props}

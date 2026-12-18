@@ -334,7 +334,7 @@ export function RemoteBuilderFields({
           return (
             <div
               key={row.id}
-              className="grid gap-2 rounded-md border border-[var(--border)] bg-[var(--surface)] p-2.5"
+              className="grid gap-2 rounded-md border border-[var(--border)] bg-[var(--tile)] p-2.5"
             >
               <div className={formGridClasses}>
                 <label
