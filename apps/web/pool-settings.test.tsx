@@ -25,10 +25,13 @@ import {
 } from "./fleet-capacity.tsx";
 import { safeAlertLink } from "./activity-model.ts";
 import {
+  createFleetMaintenance,
   MaintenanceImpactPanel,
   MaintenanceSummaryStrip,
+  sendFleetMaintenance,
 } from "./fleet-maintenance.tsx";
-import type { FleetResponse, Pool } from "./fleet-model.ts";
+import { runnerSetDigest } from "../manager/fleet/maintenance-preview.ts";
+import type { ContainerRow, FleetResponse, Pool } from "./fleet-model.ts";
 import { PoolsPanel, powerChangeMessage } from "./fleet-view.tsx";
 import {
   NumberField,
@@ -1279,6 +1282,203 @@ test("fleet ceiling utilization warns at >=85% and maintenance impact preview qu
   expect(unobservedStrip).not.toContain("0 runners");
   expect(unobservedStrip).not.toContain("0 busy");
   expect(unobservedStrip).not.toContain("0 idle");
+});
+
+/** The first React element in a tree that matches, searching props and children. */
+function findElement(
+  node: ReactNode,
+  match: (element: ReactElement<Record<string, unknown>>) => boolean,
+): ReactElement<Record<string, unknown>> | null {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = findElement(child, match);
+      if (found) return found;
+    }
+    return null;
+  }
+  if (!isValidElement<Record<string, unknown>>(node)) return null;
+  if (match(node)) return node;
+  return findElement(node.props.children as ReactNode, match);
+}
+
+test("Force stop all runners sits apart on the right and sends nothing until its confirmation", async () => {
+  const originalFetch = globalThis.fetch;
+  const requests: { url: string; init: RequestInit | undefined }[] = [];
+  globalThis.fetch = (async (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ) => {
+    requests.push({ url: String(input), init });
+    return Response.json({ action: "force-stop", pools: 2 }, { status: 202 });
+  }) as typeof fetch;
+  cleanup.push(() => {
+    globalThis.fetch = originalFetch;
+  });
+  const pools = [
+    {
+      id: "pool-a",
+      name: "Example Linux",
+      revision: 4,
+      status: "observed",
+      runners: [
+        { id: "runner-a1", name: "example-01", state: "ready" },
+        { id: "runner-a2", name: "example-02", state: "ready" },
+      ],
+    },
+    {
+      id: "pool-b",
+      name: "Example Arm",
+      revision: 2,
+      status: "observed",
+      runners: [],
+    },
+  ] as unknown as FleetResponse["pools"];
+  const rows = [
+    {
+      key: "runner-a1:c1",
+      worker: "pod-1",
+      runner: { id: "runner-a1", state: "ready" },
+      container: { name: "runner" },
+      state: "Busy",
+      agent: { job: { id: "job-1", label: "example-pipeline #42 · Build" } },
+    },
+    {
+      key: "runner-a2:c1",
+      worker: "pod-2",
+      runner: { id: "runner-a2", state: "ready" },
+      container: { name: "runner" },
+      state: "Idle",
+      agent: { job: null },
+    },
+  ] as unknown as ContainerRow[];
+  const session = {
+    role: "admin" as const,
+    pools: "*" as const,
+    csrfToken: "csrf",
+    capabilities: { pool: [], installation: ["pause-fleet", "stop-fleet"] },
+  };
+  let section: ReactNode = null;
+  let preview: ReactNode = null;
+  const dialog = {
+    open: false,
+    setAttribute() {},
+    addEventListener() {},
+    removeEventListener() {},
+    showModal() {
+      dialog.open = true;
+    },
+    close() {
+      dialog.open = false;
+    },
+  };
+  const maintenance = createFleetMaintenance(
+    { hidden: true } as HTMLElement,
+    dialog as unknown as HTMLDialogElement,
+    () => {},
+    {
+      createContainerRoot: () => ({
+        render(node: ReactNode) {
+          section = node;
+        },
+      }),
+      dialog: {
+        createDialogRoot: () => ({
+          render(node: ReactNode) {
+            preview = node;
+          },
+          unmount() {},
+        }),
+        sync: (fn) => fn(),
+      },
+    },
+  );
+  maintenance.update(session, pools, rows);
+
+  // The two actions that let jobs finish stay on the left; Force stop is the destructive one on the right.
+  const row = findElement(
+    section,
+    ({ props }) =>
+      typeof props.className === "string" &&
+      props.className.includes("justify-between"),
+  );
+  if (!row) throw new Error("no action row");
+  const [left, right] = row.props.children as [
+    ReactElement<{ children: ReactElement<{ children: string }>[] }>,
+    ReactElement<Record<string, unknown>>,
+  ];
+  expect(left.props.children.map(({ props }) => props.children)).toEqual([
+    "Pause all runners",
+    "Finish jobs and stop all runners",
+  ]);
+  expect(right.props).toMatchObject({
+    variant: "destructive",
+    children: "Force stop all runners",
+  });
+
+  // Clicking it only opens the confirmation.
+  (right.props.onClick as () => void)();
+  expect(dialog.open).toBe(true);
+  expect(requests).toEqual([]);
+  const confirmation = renderToStaticMarkup(preview);
+  expect(confirmation).toContain("Force stop all runners");
+  expect(confirmation).toContain("Running jobs are canceled.");
+  expect(confirmation).toContain(
+    "Running jobs are canceled and runners shut down right away",
+  );
+  expect(confirmation).toContain("Jobs canceled");
+  for (const listed of [
+    "Example Linux",
+    "Example Arm",
+    "example-01",
+    "example-02",
+    "example-pipeline #42 · Build",
+  ])
+    expect(confirmation).toContain(listed);
+  expect(confirmation).toMatch(
+    /<button[^>]*class="[^"]*button danger[^"]*"[^>]*>(?:(?!<\/button>).)*Force stop all runners<\/span><\/button>/,
+  );
+  expect(requests).toEqual([]);
+
+  // Confirming sends the force stop for the previewed pools and runners.
+  expect(
+    await sendFleetMaintenance({ session, pools }, "force-stop", () => true),
+  ).toEqual({
+    saved: true,
+    message:
+      "All runners are shutting down now. Each pool stays stopped until you clear its stop in pool settings.",
+  });
+  expect(requests).toHaveLength(1);
+  const [request] = requests;
+  expect(request?.url).toBe("/v1/fleet/operations");
+  expect(request?.init?.method).toBe("POST");
+  expect(JSON.parse(String(request?.init?.body))).toEqual({
+    action: "force-stop",
+    pools: [
+      {
+        id: "pool-a",
+        revision: 4,
+        runnerDigest: await runnerSetDigest(["runner-a2", "runner-a1"]),
+      },
+      { id: "pool-b", revision: 2, runnerDigest: await runnerSetDigest([]) },
+    ],
+  });
+  // A dialog closed before sending sends nothing.
+  expect(
+    await sendFleetMaintenance({ session, pools }, "force-stop", () => false),
+  ).toBeNull();
+  expect(requests).toHaveLength(1);
+
+  // An installation Manager, without the Admin stop grant, has no Force stop.
+  maintenance.update(
+    {
+      ...session,
+      role: "manager" as never,
+      capabilities: { pool: [], installation: ["pause-fleet"] },
+    },
+    pools,
+    rows,
+  );
+  expect(renderToStaticMarkup(section)).not.toContain("Force stop all runners");
 });
 
 test("BunnyPermissionsHealth renders all checks, warning banner with runbook link when Statistics is missing, and avoids ceiling prose", () => {

@@ -1690,11 +1690,13 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       throw new RequestError(405, "method-not-allowed");
     const user = await principal(request);
     const body = await readJson(request);
-    if (body.action !== "pause" && body.action !== "stop")
+    const action = body.action;
+    if (action !== "pause" && action !== "stop" && action !== "force-stop")
       throw new RequestError(400, "invalid-field", "action");
-    require(user, body.action === "pause" ? "pause-fleet" : "stop-fleet");
+    // Force stop all runners is a fleet stop that ends running jobs, so it needs the same Admin grant.
+    require(user, action === "pause" ? "pause-fleet" : "stop-fleet");
     if (!options.writesEnabled) throw new RequestError(403, "writes-disabled");
-    if (body.action === "stop") {
+    if (action !== "pause") {
       const missing = missingPilotGates(options.verified);
       if (missing.length)
         return reply({ error: "retirement-not-verified", missing }, 409);
@@ -1737,22 +1739,22 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       return reply({ error: "fleet-changed" }, 409);
     }
     if (
-      body.action === "pause" &&
+      action === "pause" &&
       pools.reduce((total, pool) => total + pool.runners.length, 0) > 100
     ) {
       throw new RequestError(422, "fleet-too-large");
     }
     const result = await applyFleetMaintenance(
       options.store,
-      body.action,
+      action,
       pools,
       String(user.githubUserId),
       now(),
     );
     if (result !== "saved") return reply({ error: result }, 409);
-    if (body.action === "pause") options.onSubmitted?.();
+    if (action === "pause") options.onSubmitted?.();
     else options.onFleetStopped?.();
-    return reply({ action: body.action, pools: pools.length }, 202);
+    return reply({ action, pools: pools.length }, 202);
   }
 
   async function submitRoute(

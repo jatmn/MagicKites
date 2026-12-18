@@ -4547,6 +4547,147 @@ test("fleet stop skips archived pools and drains an active pool with no scaling 
   await f.pump.stop();
 });
 
+/** Each pool's stop override and why it was set. */
+const poolStops = (observe: Database) =>
+  observe
+    .query(
+      "SELECT pool_id, override_kind, override_until, stop_reason FROM pools ORDER BY pool_id",
+    )
+    .all();
+
+test("force stop needs an installation Admin, a CSRF token and the retirement checks, and is recorded", async () => {
+  const preview = [
+    {
+      id: "pool-a",
+      revision: 0,
+      runnerDigest: await runnerSetDigest(["runner-a"]),
+    },
+    { id: "pool-b", revision: 0, runnerDigest: await runnerSetDigest([]) },
+  ];
+  const path = "/v1/fleet/operations";
+  const untouched = [
+    {
+      pool_id: "pool-a",
+      override_kind: null,
+      override_until: null,
+      stop_reason: null,
+    },
+    {
+      pool_id: "pool-b",
+      override_kind: null,
+      override_until: null,
+      stop_reason: null,
+    },
+  ];
+
+  // An installation Manager may pause the fleet but not force stop it.
+  const manager = await fixture({
+    grants: "1234:manager:*",
+    writes: true,
+    verified: [...pilotGates],
+  });
+  await manager.lease.step();
+  seed(manager.observe);
+  const managerWrite = await sessionWithCsrf(manager.send);
+  const refused = await manager.send(
+    path,
+    managerWrite({ action: "force-stop", pools: preview }),
+  );
+  expect(refused.status).toBe(403);
+  expect(await refused.json()).toMatchObject({ error: "forbidden" });
+  expect(poolStops(manager.observe)).toEqual(untouched);
+  await manager.pump.stop();
+
+  const unverified = await fixture({ grants: "1234:admin:*", writes: true });
+  await unverified.lease.step();
+  seed(unverified.observe);
+  const unverifiedWrite = await sessionWithCsrf(unverified.send);
+  const missingChecks = await unverified.send(
+    path,
+    unverifiedWrite({ action: "force-stop", pools: preview }),
+  );
+  expect(missingChecks.status).toBe(409);
+  expect(await missingChecks.json()).toMatchObject({
+    error: "retirement-not-verified",
+  });
+  await unverified.pump.stop();
+
+  const f = await fixture({
+    grants: "1234:admin:*",
+    writes: true,
+    verified: [...pilotGates],
+  });
+  await f.lease.step();
+  seed(f.observe);
+  const write = await sessionWithCsrf(f.send);
+  const withoutCsrf = write({ action: "force-stop", pools: preview });
+  delete (withoutCsrf.headers as Record<string, string>)["X-CSRF-Token"];
+  expect((await f.send(path, withoutCsrf)).status).toBe(401);
+  const wrongCsrf = write({ action: "force-stop", pools: preview });
+  (wrongCsrf.headers as Record<string, string>)["X-CSRF-Token"] = "A".repeat(
+    43,
+  );
+  expect((await f.send(path, wrongCsrf)).status).toBe(401);
+  expect(poolStops(f.observe)).toEqual(untouched);
+
+  const saved = await f.send(
+    path,
+    write({ action: "force-stop", pools: preview }),
+  );
+  expect(saved.status).toBe(202);
+  expect(await saved.json()).toEqual({ action: "force-stop", pools: 2 });
+  // Every pool stays stopped, with no expiry, and its drain removes runners at once.
+  expect(poolStops(f.observe)).toEqual([
+    {
+      pool_id: "pool-a",
+      override_kind: "stop",
+      override_until: null,
+      stop_reason: "fleet-force-stop",
+    },
+    {
+      pool_id: "pool-b",
+      override_kind: "stop",
+      override_until: null,
+      stop_reason: "fleet-force-stop",
+    },
+  ]);
+  await f.loop.stop();
+  await f.loop.pass();
+  expect(
+    f.observe.query("SELECT pool_id, kind, target_json FROM operations").all(),
+  ).toEqual([
+    {
+      pool_id: "pool-a",
+      kind: "scale",
+      target_json: '{"runners":0,"fleetStop":true}',
+    },
+  ]);
+
+  const headers = { Cookie: write(null).headers.Cookie };
+  const activity = await (await f.send("/v1/activity", { headers })).json();
+  expect(
+    activity.activity
+      .filter(({ kind }: { kind: string }) => kind === "settings")
+      .toSorted((a: { poolId: string }, b: { poolId: string }) =>
+        a.poolId.localeCompare(b.poolId),
+      ),
+  ).toMatchObject([
+    {
+      poolId: "pool-a",
+      actor: "github:1234",
+      action: "override",
+      detail: { override: { kind: "stop", until: null }, force: true },
+    },
+    {
+      poolId: "pool-b",
+      actor: "github:1234",
+      action: "override",
+      detail: { override: { kind: "stop", until: null }, force: true },
+    },
+  ]);
+  await f.pump.stop();
+});
+
 test("pool power is scoped and revision-checked, including for a pool without a policy", async () => {
   const f = await fixture({ grants: "1234:manager:pool-a", writes: false });
   await f.lease.step();

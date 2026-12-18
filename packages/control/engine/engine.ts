@@ -924,8 +924,12 @@ async function scale(
       return { nextAt: null, outcome: "lease-lost-before-dispatch" };
     if (!check.hold) return step.finish("deferred", "budget-shutdown-released");
     // Bind registered apps directly during shutdown, including any awaiting smoke proof.
-    if (live.some(({ state }) => state === "ready" || state === "starting"))
+    if (live.some(({ state }) => state === "ready" || state === "starting")) {
+      const forced = forcedStopRunner(live);
+      if (forced && (await forceStopping(step)))
+        return forceRetirement(step, forced, { restoreTo: target });
       return chooseRetirement(step, live, "shutdown");
+    }
   }
   // A person can choose to empty the pool after shutdown removed the original.
   // Drain an unverified app directly instead of promoting it from registration.
@@ -1040,8 +1044,11 @@ async function scale(
       return { nextAt: null, outcome: "lease-lost-before-dispatch" };
     if (!stop.hold) return step.finish("deferred", "fleet-stop-cleared");
     // Retire registered idle successors directly; registration does not substitute for smoke verification.
-    if (!live.some(({ state }) => state === "creating"))
+    if (!live.some(({ state }) => state === "creating")) {
+      const forced = stop.force && forcedStopRunner(live);
+      if (forced) return forceRetirement(step, forced, { restoreTo: target });
       return chooseRetirement(step, live, "fleet-stop");
+    }
   }
 
   if (progress.step === "verify") {
@@ -3657,9 +3664,33 @@ async function startRetirement(
 }
 
 /**
- * Remove a forced replacement's original now instead of draining it. The runner stops taking work where its
- * pause can still be set, and a Buildkite job it runs is canceled through Buildkite before its app is
- * deleted. Any other job ends with the app. A paused runner is taken as it is.
+ * A drain under Force stop all runners removes runners with `forceRetirement` instead of draining them,
+ * busy or paused ones included, while that fleet stop stands.
+ */
+async function forceStopping(step: Stepper): Promise<boolean> {
+  const stop = await leaseAndFleetStop(
+    step.deps.store,
+    step.lease,
+    step.state.pool.poolId,
+  ).catch(() => null);
+  return stop?.lease === true && stop.force;
+}
+
+/** The next runner a Force stop removes: any with an app that no retirement already holds. */
+function forcedStopRunner(live: readonly EngineRunner[]): EngineRunner | null {
+  return (
+    live.find(
+      ({ state, appId }) =>
+        appId !== null && (state === "ready" || state === "starting"),
+    ) ?? null
+  );
+}
+
+/**
+ * Remove a forced replacement's original, or a runner under Force stop all runners, now instead of draining
+ * it. The runner stops taking work where its pause can still be set, and a Buildkite job it runs is canceled
+ * through Buildkite before its app is deleted. Any other job ends with the app. A paused runner is taken as
+ * it is.
  */
 async function forceRetirement(
   step: Stepper,
@@ -3704,7 +3735,7 @@ async function forceRetirement(
         if (status && !status.paused)
           await step.routing
             .holdIntake(deps, registration.id, {
-              note: `MagicKites forced replacement (${state.operation.id})`,
+              note: `MagicKites ${forcedReplacement(state.operation, runner) ? "forced replacement" : "force stop"} (${state.operation.id})`,
               timeoutInMinutes: 10,
             })
             .catch(() => {});

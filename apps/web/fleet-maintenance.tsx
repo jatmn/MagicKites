@@ -6,7 +6,11 @@ import {
   type MaintenanceImpactSummary,
 } from "../manager/fleet/maintenance-preview.ts";
 import { maintenanceLabels, shellLabels } from "./dashboard-labels.ts";
-import { DialogHeading, openDialog } from "./dialog-view.tsx";
+import {
+  DialogHeading,
+  openDialog,
+  type OpenDialogOptions,
+} from "./dialog-view.tsx";
 import type { FleetResponse, ContainerRow } from "./fleet-model.ts";
 import { send, type EditorSession } from "./settings.ts";
 import {
@@ -17,6 +21,7 @@ import {
   StatCard,
   StatCardGrid,
   StatusBadge,
+  StatusMessage,
 } from "./ui/index.ts";
 import { ActionButton } from "./ui/icon-button.tsx";
 
@@ -33,9 +38,15 @@ const actions = {
     variant: "destructive",
     explanation: maintenanceLabels.stopAllExplanation,
   },
+  "force-stop": {
+    capability: "stop-fleet",
+    label: maintenanceLabels.forceStopAll,
+    variant: "destructive",
+    explanation: maintenanceLabels.forceStopAllExplanation,
+  },
 } as const;
 type Action = keyof typeof actions;
-const actionNames: Action[] = ["pause", "stop"];
+const actionNames: Action[] = ["pause", "stop", "force-stop"];
 const heading = "fleet-maintenance-heading";
 
 interface Snapshot {
@@ -74,17 +85,28 @@ export function MaintenanceImpactPanel({
             impact.busyRunners + " busy · " + impact.idleRunners + " idle"
           }
         />
-        <StatCard label="Jobs allowed to finish" value={impact.runningJobs} />
+        <StatCard
+          label={
+            action === "force-stop"
+              ? maintenanceLabels.jobsCanceled
+              : "Jobs allowed to finish"
+          }
+          value={impact.runningJobs}
+        />
       </StatCardGrid>
       {!!extraParts.length && <Alert>{extraParts.join(" · ")}</Alert>}
-      <Alert tone="attention">
-        {impact.runningJobs === 0
-          ? action === "stop"
-            ? maintenanceLabels.noJobsStopNow
-            : maintenanceLabels.noJobsPauseNow
-          : action === "stop"
-            ? maintenanceLabels.jobsFinishBeforeStop
-            : maintenanceLabels.jobsFinishBeforePause}
+      <Alert tone={action === "force-stop" ? "critical" : "attention"}>
+        {action === "force-stop"
+          ? impact.runningJobs === 0
+            ? maintenanceLabels.noJobsForceStopNow
+            : maintenanceLabels.jobsCanceledByForceStop
+          : impact.runningJobs === 0
+            ? action === "stop"
+              ? maintenanceLabels.noJobsStopNow
+              : maintenanceLabels.noJobsPauseNow
+            : action === "stop"
+              ? maintenanceLabels.jobsFinishBeforeStop
+              : maintenanceLabels.jobsFinishBeforePause}
       </Alert>
     </div>
   );
@@ -92,6 +114,66 @@ export function MaintenanceImpactPanel({
 
 function runnerStatus(row: { state: string }) {
   return <StatusBadge tone="inactive">{row.state}</StatusBadge>;
+}
+
+/**
+ * Send a confirmed maintenance action bound to the previewed pools and runners, and describe the result.
+ * Returns null when the dialog closed before the request was sent or answered.
+ */
+export async function sendFleetMaintenance(
+  snapshot: Pick<Snapshot, "session" | "pools">,
+  action: Action,
+  active: () => boolean,
+): Promise<{ saved: boolean; message: string } | null> {
+  try {
+    const pools = await Promise.all(
+      snapshot.pools.map(async ({ id, revision, runners }) => ({
+        id,
+        revision,
+        runnerDigest: await runnerSetDigest(
+          (runners ?? []).map(({ id: runnerId }) => runnerId),
+        ),
+      })),
+    );
+    if (!active()) return null;
+    const response = await send(
+      "/v1/fleet/operations",
+      snapshot.session,
+      "POST",
+      { action, pools },
+    );
+    if (!active()) return null;
+    if (response.status === 202) {
+      return {
+        saved: true,
+        message:
+          action === "pause"
+            ? "Runners are being paused."
+            : action === "stop"
+              ? "All pools are stopping."
+              : maintenanceLabels.forceStopSent,
+      };
+    }
+    const data = (await response.json().catch(() => null)) as {
+      error?: string;
+    } | null;
+    return {
+      saved: false,
+      message:
+        data?.error === "writes-disabled"
+          ? `${shellLabels.writesOff}.`
+          : data?.error === "retirement-not-verified"
+            ? maintenanceLabels.safetyChecksPending
+            : response.status === 409
+              ? "The fleet changed or another action is running. Refresh and review the fleet again."
+              : "Couldn't save that action.",
+    };
+  } catch {
+    return {
+      saved: false,
+      message: "MagicKites didn't respond. Refresh and check Activity.",
+    };
+  }
 }
 
 export function FleetPreview({
@@ -124,50 +206,10 @@ export function FleetPreview({
     sent.current = true;
     setPending(true);
     setStatus(maintenanceLabels.sending);
-    try {
-      const pools = await Promise.all(
-        snapshot.pools.map(async ({ id, revision, runners }) => ({
-          id,
-          revision,
-          runnerDigest: await runnerSetDigest(
-            (runners ?? []).map(({ id: runnerId }) => runnerId),
-          ),
-        })),
-      );
-      if (!active()) return;
-      const response = await send(
-        "/v1/fleet/operations",
-        snapshot.session,
-        "POST",
-        { action, pools },
-      );
-      if (!active()) return;
-      if (response.status === 202) {
-        setStatus(
-          action === "pause"
-            ? "Runners are being paused."
-            : "All pools are stopping.",
-        );
-        onChanged();
-        return;
-      }
-      const data = (await response.json().catch(() => null)) as {
-        error?: string;
-      } | null;
-      if (active())
-        setStatus(
-          data?.error === "writes-disabled"
-            ? `${shellLabels.writesOff}.`
-            : data?.error === "retirement-not-verified"
-              ? maintenanceLabels.safetyChecksPending
-              : response.status === 409
-                ? "The fleet changed or another action is running. Refresh and review the fleet again."
-                : "Couldn't save that action.",
-        );
-    } catch {
-      if (active())
-        setStatus("MagicKites didn't respond. Refresh and check Activity.");
-    }
+    const result = await sendFleetMaintenance(snapshot, action, active);
+    if (!result || !active()) return;
+    setStatus(result.message);
+    if (result.saved) onChanged();
   }
 
   return (
@@ -233,16 +275,16 @@ export function FleetPreview({
           ]}
         />
       </div>
-      <div className="sticky bottom-0 z-[1] flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-[var(--border)] bg-[var(--paper)] px-[var(--panel-space)] py-3 [&_[role=status]]:scroll-mt-22">
+      <div className="sticky bottom-0 z-[1] flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-[var(--border)] bg-[var(--paper)] px-[var(--panel-space)] py-3">
         <ActionButton
-          icon={action === "stop" ? "stop" : "pause"}
+          icon={action === "pause" ? "pause" : "stop"}
           variant={variant}
           disabled={pending}
           onClick={() => void submit()}
         >
           {label}
         </ActionButton>
-        <Alert>{status}</Alert>
+        <StatusMessage>{status}</StatusMessage>
       </div>
     </>
   );
@@ -294,6 +336,7 @@ export function createFleetMaintenance(
     createContainerRoot?: (container: HTMLElement) => {
       render(node: ReactNode): void;
     };
+    dialog?: OpenDialogOptions;
   },
 ) {
   const root = (options?.createContainerRoot ?? createRoot)(section);
@@ -322,6 +365,36 @@ export function createFleetMaintenance(
         pools.some(
           ({ revision, status }) => revision === null || status !== "observed",
         );
+      const button = (action: Action) => (
+        <ActionButton
+          key={action}
+          icon={action === "pause" ? "pause" : "stop"}
+          disabled={disabled}
+          variant={actions[action].variant}
+          tooltip={actions[action].explanation}
+          onClick={() => {
+            const confirmed = snapshot;
+            if (!confirmed || dialog.open) return;
+            openDialog(
+              dialog,
+              heading,
+              (active) => (
+                <FleetPreview
+                  snapshot={confirmed}
+                  action={action}
+                  dialog={dialog}
+                  onChanged={onChanged}
+                  active={active}
+                />
+              ),
+              undefined,
+              options?.dialog,
+            );
+          }}
+        >
+          {actions[action].label}
+        </ActionButton>
+      );
       root.render(
         <FormSection
           title="Fleet maintenance"
@@ -329,31 +402,12 @@ export function createFleetMaintenance(
         >
           <MaintenanceSummaryStrip pools={pools} rows={rows} />
           {!pools.length && <EmptyState message="No pools to maintain." />}
-          <div className="flex flex-wrap gap-2">
-            {visible.map((action) => (
-              <ActionButton
-                key={action}
-                icon={action === "stop" ? "stop" : "pause"}
-                disabled={disabled}
-                variant={actions[action].variant}
-                tooltip={actions[action].explanation}
-                onClick={() => {
-                  const confirmed = snapshot;
-                  if (!confirmed || dialog.open) return;
-                  openDialog(dialog, heading, (active) => (
-                    <FleetPreview
-                      snapshot={confirmed}
-                      action={action}
-                      dialog={dialog}
-                      onChanged={onChanged}
-                      active={active}
-                    />
-                  ));
-                }}
-              >
-                {actions[action].label}
-              </ActionButton>
-            ))}
+          {/* Force stop sits apart on the right, away from the actions that let jobs finish. */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap gap-2">
+              {visible.filter((action) => action !== "force-stop").map(button)}
+            </div>
+            {visible.includes("force-stop") && button("force-stop")}
           </div>
         </FormSection>,
       );

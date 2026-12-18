@@ -36,6 +36,8 @@ Scale-down, `retire-runner` and `replace-runner` retire one runner at a time thr
 
 A person's `replace-runner` with `force: true` (Force update) is the one exception to the drain rules. Its preflight accepts a runner paused by someone else, and it removes the named runner without a drain once its successor is ready, or first without room: it pauses the runner's intake where it isn't paused already, cancels a Buildkite job the runner reports with its pipeline and build, and deletes the app. Any other job, such as a GitHub Actions job, ends with the app. No final usage receipt is collected for the removed runner. It still needs the pilot checks, writes and its initiator's current `replace-runner` grant before each removal.
 
+Force stop all runners (a fleet stop saved with `force-stop`) removes runners the same way. While that stop stands, a pool's scale to zero, whether for the fleet stop, a budget shutdown or a pool turned off, takes every runner with an app, busy or paused, one after another without a drain. It still needs the pilot checks and writes.
+
 ## Pause and resume
 
 `pause-agent` and `resume-agent` act on the single registration on the pool's queue that carries the runner's app ID. A pause sends the note `buildkite-magic-containers/operator/{operationId}` and a finite timeout. An unsent pause or resume past its 15-minute deadline is deferred, even while Buildkite can't be read. Buildkite's `422` is read back: an agent already in the requested state completes the operation, and anything else defers it. An uncertain send is confirmed by reading the pause state and note for up to a minute before the operation needs attention. The controller never releases an operator pause.
