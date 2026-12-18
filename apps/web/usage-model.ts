@@ -322,15 +322,23 @@ export function dailyBurnRate(estimate: {
   );
 }
 
+/** The least measured share, in percent, that still supports a measured-pace projection. */
+export const minimumProjectionCoverage = 75;
+
 export type MonthProjection =
   | { kind: "forecast"; microdollars: number; lookbackDays: number }
-  | { kind: "measured-pace"; microdollars: number; coverage: number | null }
-  | { kind: "unavailable"; reason: "too-early" | "unpriced" | "no-day" };
+  | { kind: "measured-pace"; microdollars: number; coverage: number }
+  | {
+      kind: "unavailable";
+      reason: "too-early" | "unpriced" | "insufficient-coverage" | "no-day";
+      coverage: number | null;
+    };
 
 /**
  * Month-end spend: the manager's forecast, or, when measurement gaps rule
- * that out, spend so far plus the recent daily average for the rest of the
- * month (the same pace the budget runway uses), with the measured share.
+ * that out but at least `minimumProjectionCoverage` percent is measured,
+ * spend so far plus the recent daily average for the rest of the month (the
+ * same pace the budget runway uses), with the measured share.
  */
 export function projectMonth(data: {
   period: { end: number };
@@ -358,20 +366,28 @@ export function projectMonth(data: {
       microdollars: estimate.forecast.monthEndMicrodollars,
       lookbackDays: estimate.forecast.lookbackDays,
     };
+  const coverage = coveragePercent(estimate.totals);
   if (
     estimate.forecastUnavailable === "too-early" ||
     estimate.forecastUnavailable === "unpriced"
   )
-    return { kind: "unavailable", reason: estimate.forecastUnavailable };
+    return {
+      kind: "unavailable",
+      reason: estimate.forecastUnavailable,
+      coverage,
+    };
+  // Unmeasured minutes aren't priced, so a pace from a gappy month runs low.
+  if (coverage === null || coverage < minimumProjectionCoverage)
+    return { kind: "unavailable", reason: "insufficient-coverage", coverage };
   const burn = dailyBurnRate(estimate);
-  if (burn === null) return { kind: "unavailable", reason: "no-day" };
+  if (burn === null) return { kind: "unavailable", reason: "no-day", coverage };
   return {
     kind: "measured-pace",
     microdollars: Math.round(
       estimate.totals.cost.total +
         (burn * Math.max(0, data.period.end - estimate.through)) / dayMs,
     ),
-    coverage: coveragePercent(estimate.totals),
+    coverage,
   };
 }
 

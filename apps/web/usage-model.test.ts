@@ -11,6 +11,7 @@ import {
   formatSpendAxisTick,
   gbHourToRamBlock,
   parseDollars,
+  minimumProjectionCoverage,
   projectMonth,
   ramBlockToGbHour,
   spendAxisTicks,
@@ -148,7 +149,7 @@ test("projectMonth falls back to the measured daily pace with its coverage when 
         ...data,
         estimate: { ...data.estimate, forecastUnavailable: reason },
       }),
-    ).toEqual({ kind: "unavailable", reason });
+    ).toEqual({ kind: "unavailable", reason, coverage: 86 });
   // Only today has measurements: no complete day sets a pace.
   expect(
     projectMonth({
@@ -165,7 +166,48 @@ test("projectMonth falls back to the measured daily pace with its coverage when 
         ],
       },
     }),
-  ).toEqual({ kind: "unavailable", reason: "no-day" });
+  ).toEqual({ kind: "unavailable", reason: "no-day", coverage: 86 });
+});
+
+test("projectMonth needs at least 75% measured before projecting a pace past measurement gaps", () => {
+  const day = 86_400_000;
+  const start = Date.UTC(2026, 10, 1);
+  const withCoverage = (completePodMinutes: number) =>
+    projectMonth({
+      period: { end: Date.UTC(2026, 11, 1) },
+      estimate: {
+        through: start + 10 * day,
+        totals: {
+          cost: { total: 20_000_000 },
+          expectedPodMinutes: 1_000,
+          completePodMinutes,
+        },
+        days: Array.from({ length: 10 }, (_, index) => ({
+          dayStart: start + index * day,
+          cost: { total: 2_000_000 },
+        })),
+        forecast: null,
+        forecastUnavailable: "insufficient-coverage",
+      },
+    });
+  expect(minimumProjectionCoverage).toBe(75);
+  // Exactly 75% measured still projects $20 + $2/day for the remaining 20 days.
+  expect(withCoverage(750)).toEqual({
+    kind: "measured-pace",
+    microdollars: 60_000_000,
+    coverage: 75,
+  });
+  // 74.9% rounds down to 74%, just below the threshold.
+  expect(withCoverage(749)).toEqual({
+    kind: "unavailable",
+    reason: "insufficient-coverage",
+    coverage: 74,
+  });
+  expect(withCoverage(0)).toEqual({
+    kind: "unavailable",
+    reason: "insufficient-coverage",
+    coverage: 0,
+  });
 });
 
 test("daily spending axis ticks start at zero and end on a round amount at or above the peak", () => {

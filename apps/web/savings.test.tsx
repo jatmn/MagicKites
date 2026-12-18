@@ -14,6 +14,7 @@ import Savings, {
   RunnerSizing,
   sizingEvidence,
   type RunnerSizingProps,
+  forecastMonthEnd,
   planSavingsRefresh,
   projectMonthlyRunnerHours,
   runScaleToZeroApply,
@@ -27,7 +28,11 @@ import {
 } from "./savings-model.ts";
 import { DetailList } from "./ui/technical-details.tsx";
 import { UsageDetails, type UsageResponse } from "./usage.tsx";
-import { regionalEgress, type PoolJobInsightsView } from "./usage-model.ts";
+import {
+  projectMonth,
+  regionalEgress,
+  type PoolJobInsightsView,
+} from "./usage-model.ts";
 
 const queryKey = [
   "savings",
@@ -936,4 +941,42 @@ test("Savings headline idle cost is the sum of the pool rows, and each card stat
   } finally {
     queries.removeQueries({ queryKey: ["savings"] });
   }
+});
+
+test("Savings monthly projection uses only the manager's forecast and never extrapolates past measurement gaps", () => {
+  const day = 86_400_000;
+  const start = Date.UTC(2026, 10, 1);
+  const gappy = {
+    period: { start, end: Date.UTC(2026, 11, 1), current: true },
+    estimate: {
+      through: start + 10 * day,
+      totals: {
+        cost: { total: 20_000_000 },
+        expectedPodMinutes: 1_000,
+        completePodMinutes: 900,
+      },
+      pools: [{ poolId: "pool-a", runnerHours: 20 }],
+      days: Array.from({ length: 10 }, (_, index) => ({
+        dayStart: start + index * day,
+        cost: { total: 2_000_000 },
+      })),
+      forecast: null,
+      forecastUnavailable: "insufficient-coverage",
+    },
+  } as unknown as UsageResponse;
+  // Costs would project a measured pace here; Savings stays blank, like its runner-hour projection.
+  expect(projectMonth(gappy).kind).toBe("measured-pace");
+  expect(forecastMonthEnd(gappy)).toBeNull();
+  expect(projectMonthlyRunnerHours(gappy, "pool-a")).toBeNull();
+  expect(forecastMonthEnd(undefined)).toBeNull();
+  expect(
+    forecastMonthEnd({
+      ...gappy,
+      estimate: {
+        ...gappy.estimate,
+        forecast: { monthEndMicrodollars: 70_000_000, lookbackDays: 7 },
+        forecastUnavailable: null,
+      },
+    }),
+  ).toBe(70_000_000);
 });

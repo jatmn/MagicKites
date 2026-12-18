@@ -60,22 +60,25 @@ export function costPerPass(
   return count > 0 ? { amount: spend / count, buckets, count } : null;
 }
 
-/** The fleet request spans whole hours. Count gaps even if an interval is omitted. */
-export function idleSpend(report?: AnalyticsResponse) {
-  if (!report || report.rateCardMissing || report.current.length !== 1)
-    return null;
-  const points = measured(report);
-  if (!points.length) return null;
-  const expected = Math.ceil((report.to - report.from) / report.width);
-  return {
-    amount: points.reduce((sum, p) => sum + p.value!, 0),
-    buckets: points.length,
-    expected,
-  };
+/** Each listed pool's measured idle cost from a pool-grouped `idleCost` report. */
+export function poolIdleCosts(
+  report: AnalyticsResponse | undefined,
+  poolIds: readonly string[],
+) {
+  return poolIds.map((poolId) => ({
+    poolId,
+    idleWasteUsd: sumPoolMetric(report, poolId),
+  }));
 }
 
-/** Idle cost across the listed pools: the sum of their own idle costs, so it matches the pool rows. */
-export function poolIdleTotal(rows: readonly PoolEfficiencyRow[]) {
+/**
+ * Idle cost across the listed pools: the sum of each pool's own idle cost.
+ * Costs and Savings both total idle cost this way, so their figures match
+ * the per-pool rows.
+ */
+export function poolIdleTotal(
+  rows: readonly { idleWasteUsd: number | null }[],
+) {
   const measuredRows = rows.filter((row) => row.idleWasteUsd !== null);
   if (!measuredRows.length) return null;
   return {

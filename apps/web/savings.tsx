@@ -9,7 +9,6 @@ import {
   bunnyDefaultRateCardFallback,
   coveragePercent,
   parseDollars,
-  projectMonth,
   type PoolJobInsightsView,
 } from "./usage-model.ts";
 import {
@@ -104,6 +103,11 @@ export function projectMonthlyRunnerHours(
   const periodMs = data.period.end - data.period.start;
   if (!entry || elapsedMs <= 0 || periodMs <= 0) return null;
   return entry.runnerHours * (Math.max(elapsedMs, periodMs) / elapsedMs);
+}
+
+/** Savings projects the month only from the manager's forecast, never from a month with measurement gaps. */
+export function forecastMonthEnd(data: UsageResponse | undefined) {
+  return data?.estimate.forecast?.monthEndMicrodollars ?? null;
 }
 
 export async function runScaleToZeroApply(
@@ -510,11 +514,7 @@ function SavingsReport({
     : week.data?.reports;
   const unit = costPerPass(reports?.cost, reports?.passed);
   const extra = parseDollars(overhead);
-  const projection = data ? projectMonth(data) : null;
-  const projected =
-    projection && projection.kind !== "unavailable"
-      ? projection.microdollars
-      : null;
+  const projected = forecastMonthEnd(data);
   const failed = [usage, week, poolWeek].filter((q) => q.isError);
 
   const saved = spendReduction(reports?.cost);

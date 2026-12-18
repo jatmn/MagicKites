@@ -166,9 +166,11 @@ still requires unique labels when priority is on.
 
 **Costs** reports monthly usage, history and breakdowns by pool and region.
 Set spending limits in **Budgets** and custom prices in **Settings → Bunny**.
-For the month in progress, idle cost covers fully measured intervals so far.
-When measurement gaps rule out the forecast, **Projected month** adds the
-recent daily average to spend so far and shows the measured share.
+For the month in progress, idle cost is the sum of each pool's idle cost in
+its fully measured intervals so far, as on **Savings**. When measurement gaps
+rule out the forecast but at least 75% of runner time is measured,
+**Projected month** adds the recent daily average to spend so far and shows
+the measured share.
 **Costs → By region** compares the same outbound volume at your saved price
 and a dated snapshot of [Bunny regional prices](https://bunny.net/docs/magic-containers/pricing).
 CDN traffic is billed separately.

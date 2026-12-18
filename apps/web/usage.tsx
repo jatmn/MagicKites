@@ -14,7 +14,8 @@ import { RegionalTransferCard } from "./regional-transfer.tsx";
 import {
   buildRegionalTransferComparison,
   formatTransferGb,
-  idleSpend,
+  poolIdleCosts,
+  poolIdleTotal,
 } from "./savings-model.ts";
 import {
   Alert,
@@ -60,6 +61,7 @@ import {
   describePricingSource,
   detectSpendAnomaly,
   formatSpendAxisTick,
+  minimumProjectionCoverage,
   projectMonth,
   recentMonths,
   regionalEgressForCode,
@@ -502,12 +504,12 @@ function historyQuery(scope: string) {
   };
 }
 
-/** Idle spend in fully measured intervals of a range, as Savings measures it. */
+/** Each pool's idle spend over a range, totalled per pool as Savings does. */
 export function idleCostQuery(scope: string, from: number, to: number) {
   const params = new URLSearchParams({
     from: String(from),
     to: String(to),
-    group: "fleet",
+    group: "pool",
     metrics: "idleCost",
   });
   if (scope) params.set("pool", scope);
@@ -553,7 +555,12 @@ function UsageSummary({ data, pool }: { data: UsageResponse; pool: string }) {
     queries,
   );
   const idleReport = sofar.data?.reports.idleCost;
-  const idleSoFar = idleSpend(idleReport);
+  const idleSoFar = poolIdleTotal(
+    poolIdleCosts(
+      idleReport,
+      estimate.pools.map((entry) => entry.poolId),
+    ),
+  );
   const projection = projectMonth(data);
   const pricing = describePricingSource(
     estimate.pricingSource,
@@ -593,19 +600,27 @@ function UsageSummary({ data, pool }: { data: UsageResponse; pool: string }) {
                 projection.kind === "forecast"
                   ? "Last " + projection.lookbackDays + " complete UTC days"
                   : projection.kind === "measured-pace"
-                    ? projection.coverage === null
-                      ? "Recent daily average"
-                      : projection.coverage + "% measured"
+                    ? projection.coverage + "% measured"
                     : projection.reason === "unpriced"
                       ? "Missing recent prices"
                       : projection.reason === "too-early"
                         ? "Needs one full day"
-                        : "Needs one measured full day"
+                        : projection.reason === "insufficient-coverage"
+                          ? "Too many measurement gaps" +
+                            (projection.coverage === null
+                              ? ""
+                              : " · " + projection.coverage + "% measured")
+                          : "Needs one measured full day"
               }
               help={
                 projection.kind === "measured-pace"
                   ? "Spend so far plus the recent daily average for the rest of the month. Unmeasured minutes aren’t priced, so it may run low."
-                  : undefined
+                  : projection.kind === "unavailable" &&
+                      projection.reason === "insufficient-coverage"
+                    ? "A projection needs at least " +
+                      minimumProjectionCoverage +
+                      "% of runner time measured."
+                    : undefined
               }
             />
           )}
@@ -619,13 +634,21 @@ function UsageSummary({ data, pool }: { data: UsageResponse; pool: string }) {
                     ? "Idle cost failed to refresh"
                     : sofar.isPending && range.to > range.from
                       ? "Loading idle cost…"
-                      : idleReport?.rateCardMissing
-                        ? "Missing prices"
-                        : idleSoFar
-                          ? "Fully measured intervals"
-                          : "No activity records yet"
+                      : sofar.data?.seriesLimited.includes("idleCost")
+                        ? "Too many pools to total"
+                        : idleReport?.rateCardMissing
+                          ? "Missing prices"
+                          : !idleSoFar
+                            ? "No activity records yet"
+                            : idleSoFar.pools === idleSoFar.listed
+                              ? "Sum of pools"
+                              : "Sum of " +
+                                idleSoFar.pools +
+                                " of " +
+                                idleSoFar.listed +
+                                " pools"
                 }
-                help="Idle and paused runner time in fully measured intervals of this UTC month so far. Intervals without activity records are left out."
+                help="Idle and paused runner time so far this UTC month: the sum of each pool’s idle cost in its fully measured intervals, as on Savings. Intervals without activity records are left out."
               />
             ) : (
               <StatCard
