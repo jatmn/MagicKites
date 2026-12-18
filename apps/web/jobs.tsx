@@ -488,7 +488,7 @@ function LiveDetails({ job }: { job: LiveJob }) {
     return (
       <DetailsSheet
         label={runner}
-        triggerLabel={`Runner details for ${job.label}`}
+        triggerLabel={`${runner}, runner details for ${job.label}`}
         title={job.label}
         description={runner}
         items={[
@@ -515,7 +515,7 @@ function LiveDetails({ job }: { job: LiveJob }) {
   return (
     <DetailsSheet
       label={queue}
-      triggerLabel={`Queue details for ${job.label}`}
+      triggerLabel={`${queue}, queue details for ${job.label}`}
       title={job.label}
       description={queue}
       items={[

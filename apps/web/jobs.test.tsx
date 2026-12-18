@@ -251,6 +251,15 @@ test("live jobs combine running, starting and waiting in a single table with sel
   }
   expect(html).toContain("Queue or runner");
   expect(html).toContain('data-slot="details-sheet-trigger"');
+  // Each sheet trigger's accessible name starts with its visible text (WCAG 2.5.3).
+  const triggers = [
+    ...html.matchAll(
+      /<button(?=[^>]*data-slot="details-sheet-trigger")[^>]*aria-label="([^"]*)"[^>]*>([^<]*)</g,
+    ),
+  ];
+  expect(triggers.length).toBeGreaterThan(1);
+  for (const [, name = "", visible = ""] of triggers)
+    expect(name.startsWith(visible)).toBe(true);
   expect(html).not.toContain('data-slot="technical-details"');
   expect(html).not.toContain("Pool queues");
   expect(html).not.toContain("Integration");

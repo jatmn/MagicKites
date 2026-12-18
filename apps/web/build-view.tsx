@@ -257,7 +257,7 @@ function buildColumns(
           return (
             <DetailsSheet
               label={`${matches.length} containers`}
-              triggerLabel={`Runner containers for ${job.label ?? "untitled job"}`}
+              triggerLabel={`${matches.length} containers for ${job.label ?? "untitled job"}`}
               title={job.label ?? "Untitled job"}
               description={`${matches.length} containers`}
             >
