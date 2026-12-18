@@ -487,6 +487,10 @@ test("UsageDetails splits monthly sections into tabs, prices immediately with Bu
     />,
   );
   expect(ratesDefaultPanel).toContain("Bunny standard prices");
+  // Standard prices sit in the shared styled disclosure, collapsed by default.
+  expect(ratesDefaultPanel).toMatch(
+    /data-state="closed" data-slot="disclosure"[^]*?<span class="wrap-anywhere">Bunny standard prices · Active<\/span>/,
+  );
   expect(ratesDefaultPanel).toContain("Active");
   expect(ratesDefaultPanel).toContain("Verified 2026-12-14");
   expect(ratesDefaultPanel).toContain(

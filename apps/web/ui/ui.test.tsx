@@ -25,6 +25,9 @@ import {
   CardTitle,
   Checkbox,
   ChoiceCard,
+  CopyButton,
+  copyButtonState,
+  copyToClipboard,
   DataTable,
   DetailsSheet,
   Dialog,
@@ -1511,6 +1514,51 @@ const renderTimeline = (span: number | null) =>
       ]}
     />,
   );
+test("CopyButton copies its value and reports blocked clipboards", async () => {
+  const html = renderToStaticMarkup(
+    <CopyButton value="https://ci.example.org/cb" label="Copy callback URL" />,
+  );
+  expect(html).toContain('data-slot="copy-button"');
+  expect(html).toContain('aria-label="Copy callback URL"');
+  expect(html).toContain('type="button"');
+  expect(html).toContain("<span>Copy</span>");
+  const original = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const written: string[] = [];
+  try {
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        clipboard: {
+          writeText: async (text: string) => {
+            if (text === "blocked") throw new Error("denied");
+            written.push(text);
+          },
+        },
+      },
+    });
+    expect(await copyToClipboard("https://ci.example.org/cb")).toBe(true);
+    expect(written).toEqual(["https://ci.example.org/cb"]);
+    expect(await copyToClipboard("blocked")).toBe(false);
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {},
+    });
+    expect(await copyToClipboard("anything")).toBe(false);
+    // A blocked clipboard is reported, not silent.
+    expect(copyButtonState("Copy callback URL", false)).toEqual({
+      text: "Copy failed",
+      name: "Copy failed: Copy callback URL. The browser blocked the clipboard, so select the text instead",
+      icon: "copy",
+    });
+    expect(copyButtonState("Copy callback URL", true).text).toBe("Copied");
+    expect(copyButtonState("Copy callback URL", null).name).toBe(
+      "Copy callback URL",
+    );
+  } finally {
+    if (original) Object.defineProperty(globalThis, "navigator", original);
+  }
+});
+
 test("phase timeline shares one origin and excludes invalid intervals", () => {
   const html = renderTimeline(40);
   expect(html).toContain('aria-label="Example"');

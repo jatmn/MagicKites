@@ -1,9 +1,12 @@
 import { expect, test } from "bun:test";
+import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { queries } from "./queries.ts";
 import {
+  installationAccessUrl,
   NewPoolRoute,
   Repositories,
+  RepositoriesSection,
   RouteEditor,
   routeValues,
   UnroutedList,
@@ -48,6 +51,90 @@ test("GitHub App settings separate personal repositories from suspended organiza
     html.match(/<button[^>]*role="checkbox"[^>]* disabled=""/g),
   ).toHaveLength(1);
   expect(html).not.toContain("Fork policy for team/lib");
+  // Each installation's repositories sit in the shared styled disclosure with
+  // a direct link to that installation's repository access on GitHub.
+  expect(html.match(/data-slot="disclosure"/g)).toHaveLength(2);
+  expect(html).not.toContain('data-slot="technical-details"');
+  expect(html).toContain(
+    'href="https://github.com/settings/installations/1" target="_blank" rel="noopener noreferrer"',
+  );
+  expect(html).toContain(
+    'href="https://github.com/organizations/team/settings/installations/2"',
+  );
+  expect(html).toContain(
+    'aria-label="Manage repository access for octo on GitHub"',
+  );
+});
+
+function findElement(
+  node: ReactNode,
+  match: (el: ReactElement<Record<string, unknown>>) => boolean,
+): ReactElement<Record<string, unknown>> | null {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = findElement(child, match);
+      if (found) return found;
+    }
+    return null;
+  }
+  if (!isValidElement(node)) return null;
+  const el = node as ReactElement<Record<string, unknown>>;
+  if (match(el)) return el;
+  return findElement(
+    [el.props.children, el.props.headerAction] as ReactNode[],
+    match,
+  );
+}
+
+test("GitHub App Repositories sync reads the installation grants and keeps the toggles", () => {
+  expect(
+    installationAccessUrl({
+      id: 7,
+      login: "example org",
+      type: "Organization",
+    }),
+  ).toBe(
+    "https://github.com/organizations/example%20org/settings/installations/7",
+  );
+  expect(installationAccessUrl({ id: 8, login: "octo", type: "User" })).toBe(
+    "https://github.com/settings/installations/8",
+  );
+  const data = {
+    installations: [
+      { id: 1, type: "User" as const, login: "octo", suspendedAt: null },
+    ],
+    repositories: [
+      {
+        id: 3,
+        installationId: 1,
+        fullName: "octo/app",
+        enabled: 0,
+        private: 0,
+      },
+    ],
+  };
+  let synced = 0;
+  const props = {
+    data,
+    busy: false,
+    sync: () => synced++,
+    toggle: () => {},
+  };
+  const section = RepositoriesSection(props);
+  const button = findElement(
+    section,
+    (el) => el.props.children === "Sync repositories",
+  );
+  if (typeof button?.props.onClick !== "function")
+    throw new Error("Missing Sync repositories action");
+  (button.props.onClick as () => void)();
+  expect(synced).toBe(1);
+  const html = renderToStaticMarkup(section);
+  expect(html).toContain("<span>Sync repositories</span>");
+  expect(html).toContain('aria-label="Enable octo/app"');
+  expect(
+    renderToStaticMarkup(RepositoriesSection({ ...props, busy: true })),
+  ).toMatch(/<button[^>]*disabled=""[^>]*>[\s\S]*?<span>Sync repositories</);
 });
 
 test("GitHub App routing shows ordered sets, retained restrictions and actionable unrouted job details", () => {

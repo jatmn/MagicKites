@@ -6,7 +6,7 @@ The dashboard opens on **Fleet**, which summarizes active runners, completed job
 
 **Costs → History** compares UTC months with recorded usage over the last 400 days. The earliest month may have only partial data. Expand a month for its pools, select a month or pool to open its overview, or export all rows as CSV. The chart marks the first daily maximum across the selected range. Runner hours and peaks use observed pod lifetimes from first sighting through the last observed minute. This matches Analytics running runners at minute resolution. Wider Analytics buckets average the count and can smooth out short peaks. Delayed collection marks the month partial without extending a pod’s observed lifetime. Jobs count when they finish. Partial rows warn of missing usage measurements. Idle and busy estimates also need sampled activity.
 
-**Settings** opens **General** with the dashboard hostname as the installation name and the current manager version. **Buildkite** checks queue read access for visible pools. It cannot verify write permissions or verify queue access without a queue to check. **Bunny** groups API key checks, regions and custom prices. Older price links open that page. Use **Domain** for the manager domain and extra hosts, and **Maintenance** to preview fleet actions. The controls available on each page depend on your grants.
+**Settings** opens **General** with the dashboard hostname as the installation name and the current manager version. **Buildkite** checks queue read access for visible pools. It cannot verify write permissions or verify queue access without a queue to check. **Bunny** shows custom prices, then API key checks, then regions, collapsed by default. Older price links open that page. **Domain** shows the manager domain, extra hosts, CNAME target and GitHub OAuth callback read-only from the deployment configuration. Use **Maintenance** to preview fleet actions. The controls available on each page depend on your grants.
 
 Open **Settings → Limits** to compare each pool’s runner maximum, replicas per app and region, runners per pod, CPU, memory and temporary disk. Select a capacity warning to open the pool’s **Settings → Capacity** page. The fleet capacity meter shows live runner counts. Limits counts occupied runner slots, including packed runners and slots awaiting confirmed removal. Pod CPU and memory show the largest per-pod reservations in each pool, including sidecars and the planner’s multi-runner reserve. Each replica has its own pod. When runner disk telemetry is missing, Bunny reports one pod figure without a container breakdown.
 
@@ -17,7 +17,8 @@ Installation Admins can open **Settings → API usage** to compare outbound Buil
 The manager reports [Buildkite REST quotas](https://buildkite.com/docs/apis/rest-api) and [GraphQL complexity](https://buildkite.com/docs/apis/graphql/graphql-resource-limits) from response headers. Quotas cover all clients sharing the limit. Request totals cover MagicKites only. Missing headers leave utilization unknown. Alerts open at 80% usage and clear below that threshold or at reset. Without a reset, a sample expires after five minutes. An HTTP 429 keeps a separate alert active for five minutes after the latest occurrence.
 
 Installation Admins can open **Settings → GitHub App** to [connect an App](../manager/server/README.md#github-app-settings).
-Enable each public or private repository individually. **Refresh from GitHub** reconciles the selected repositories.
+Enable each public or private repository individually. **Manage repository access on GitHub** opens the installation's
+repository access page. **Sync repositories** reads what each installation grants and removes repositories it no longer grants.
 **Reload settings** reads the saved selection. Replacing App credentials disables all repositories. Pool restrictions remain in place.
 Suspended installations lose access immediately on receipt of their signed event.
 After a suspension, a removal and reinstall, or a switch from all repositories to selected repositories
@@ -185,7 +186,8 @@ time and is the sum of the per-pool idle costs in **Savings by pool**.
 Efficiency shows measured idle cost as a share of total spend, including
 spend in intervals without activity data. The slider models removing that
 share of measured idle time and updates the opportunity for each pool.
-Eligible pools offer **Scale to zero after 2 min idle**.
+Eligible pools offer a **Scale to zero** action (after 2 min idle) beside
+**Settings**; other pools show why in the **Scale to zero** column.
 Under **Monthly projection**, add your hosting cost to
 estimate the combined monthly cost. Provider figures stay separate.
 

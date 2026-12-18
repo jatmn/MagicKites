@@ -16,6 +16,8 @@ import {
   ActionButton,
   Alert,
   DataTable,
+  DetailList,
+  Disclosure,
   EmptyState,
   FormField,
   FormSection,
@@ -469,40 +471,43 @@ export function PriceSettings({
             : []),
         ]}
       />
-      <TechnicalDetails
+      <Disclosure
         keepMounted
         label={"Bunny standard prices · " + (latest ? "Fallback" : "Active")}
-        items={[
-          {
-            label: "CPU per core-hour",
-            value: formatMicrodollarsPrecise(standard.cpuCoreHour),
-          },
-          {
-            label: "Memory per GB-hour",
-            value: formatMicrodollarsPrecise(
-              ramBlockToGbHour(standard.ramBlockHour),
-            ),
-          },
-          ...Object.entries(regional ?? {}).map(([region, cost]) => ({
-            label: region + " per GB",
-            value: formatMicrodollarsPrecise(cost),
-          })),
-          {
-            label: "Other regions per GB",
-            value: formatMicrodollarsPrecise(
-              standard.unknownRegionEgressGb ?? standard.egressGb,
-            ),
-          },
-          {
-            label: "Source",
-            value: (
-              <a href={standard.source} target="_blank" rel="noreferrer">
-                Verified {standard.updatedAt}
-              </a>
-            ),
-          },
-        ]}
-      />
+      >
+        <DetailList
+          items={[
+            {
+              label: "CPU per core-hour",
+              value: formatMicrodollarsPrecise(standard.cpuCoreHour),
+            },
+            {
+              label: "Memory per GB-hour",
+              value: formatMicrodollarsPrecise(
+                ramBlockToGbHour(standard.ramBlockHour),
+              ),
+            },
+            ...Object.entries(regional ?? {}).map(([region, cost]) => ({
+              label: region + " per GB",
+              value: formatMicrodollarsPrecise(cost),
+            })),
+            {
+              label: "Other regions per GB",
+              value: formatMicrodollarsPrecise(
+                standard.unknownRegionEgressGb ?? standard.egressGb,
+              ),
+            },
+            {
+              label: "Source",
+              value: (
+                <a href={standard.source} target="_blank" rel="noreferrer">
+                  Verified {standard.updatedAt}
+                </a>
+              ),
+            },
+          ]}
+        />
+      </Disclosure>
       {!!history.length && (
         <TechnicalDetails
           keepMounted

@@ -51,6 +51,7 @@ import {
   TableRow,
   DetailsSheet,
   TechnicalDetails,
+  TooltipHint,
   UnavailableState,
   type TechnicalDetailItem,
 } from "./ui/index.ts";
@@ -161,6 +162,32 @@ function leaderboardColumns({
   fraction = 50,
 }: LeaderboardProps): DataTableColumn<PoolEfficiencyRow>[] {
   const poolMap = new Map(pools.map((p) => [p.id, p]));
+  const canScale = (target: Pool) => {
+    const allowed = capabilities?.(target);
+    return Boolean(
+      applyScaleToZero &&
+      onApplyScaleToZero &&
+      (!allowed || allowed.includes("edit-scaling-policy")),
+    );
+  };
+  const scaleStatusColumn: DataTableColumn<PoolEfficiencyRow> = {
+    id: "scale-status",
+    header: "Scale to zero",
+    cell: (r) => {
+      const target = poolMap.get(r.poolId);
+      if (!target || !canScale(target)) return null;
+      const action =
+        r.scaleToZeroAction ?? evaluateScaleToZeroAction(target, r);
+      if (action.kind === "action") return null;
+      return (
+        <StatusBadge
+          tone={action.reason === "maximum-zero" ? "attention" : "inactive"}
+        >
+          {action.text}
+        </StatusBadge>
+      );
+    },
+  };
   return [
     {
       id: "pool",
@@ -217,6 +244,7 @@ function leaderboardColumns({
         />
       ),
     },
+    ...(applyScaleToZero && onApplyScaleToZero ? [scaleStatusColumn] : []),
     {
       id: "action",
       header: "Actions",
@@ -226,45 +254,37 @@ function leaderboardColumns({
         const allowed = capabilities?.(target);
         const action =
           r.scaleToZeroAction ?? evaluateScaleToZeroAction(target, r);
-        const label =
-          busyPoolId === r.poolId
-            ? "Saving…"
-            : action.kind === "action"
-              ? action.label + " " + action.detail
-              : null;
+        // Settings comes first so every row's buttons start in the same place.
         return (
           <div className="flex flex-wrap items-center gap-2">
-            {applyScaleToZero &&
-              onApplyScaleToZero &&
-              (!allowed || allowed.includes("edit-scaling-policy")) &&
-              (action.kind === "action" ? (
-                <ActionButton
-                  icon="apply"
-                  variant="outline"
-                  disabled={!!busyPoolId}
-                  aria-label={label + " for " + r.poolName}
-                  onClick={() => onApplyScaleToZero(target)}
-                >
-                  {label}
-                </ActionButton>
-              ) : (
-                <StatusBadge
-                  tone={
-                    action.reason === "maximum-zero" ? "attention" : "inactive"
-                  }
-                >
-                  {action.text}
-                </StatusBadge>
-              ))}
             {openSettings && (!allowed || allowed.includes("view-policy")) && (
               <ActionButton
                 icon="settings"
                 variant="outline"
+                size="sm"
                 aria-label={"Settings for " + r.poolName}
                 onClick={() => openSettings(target)}
               >
                 Settings
               </ActionButton>
+            )}
+            {canScale(target) && action.kind === "action" && (
+              <TooltipHint text={action.label + " " + action.detail}>
+                <ActionButton
+                  icon="apply"
+                  variant="outline"
+                  size="sm"
+                  disabled={!!busyPoolId}
+                  aria-label={
+                    (busyPoolId === r.poolId ? "Saving…" : action.label) +
+                    " for " +
+                    r.poolName
+                  }
+                  onClick={() => onApplyScaleToZero?.(target)}
+                >
+                  {busyPoolId === r.poolId ? "Saving…" : action.label}
+                </ActionButton>
+              </TooltipHint>
             )}
           </div>
         );

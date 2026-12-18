@@ -12,8 +12,10 @@ import {
   Input,
   Label,
   NativeSelect,
+  Panel,
   TechnicalDetails,
 } from "./ui/index.ts";
+import { formGridClasses } from "./ui/form-section.tsx";
 import type { Directory } from "./users.tsx";
 
 type Pool = { id: string; name: string };
@@ -63,6 +65,7 @@ export function accessLabel(grants: Binding[], pools: Pool[]) {
 const scopeHelp =
   "Choose Installation and all pools for actions such as managing users.";
 const firstGrant = [{ role: "read-only", pool: "" }];
+const valueClasses = "text-[length:var(--text-sm)] text-[var(--ink)]";
 
 function GrantRow({
   grant,
@@ -85,67 +88,76 @@ function GrantRow({
     !pools.some((p) => p.id === scope);
   const id = useId();
   return (
-    <div className="grid min-w-0 items-end gap-2 sm:grid-cols-[1fr_1fr_auto]">
-      <FormField label="Role or permission set" htmlFor={id + "-role"}>
-        <div className="grid min-w-0 grid-cols-1">
-          <NativeSelect id={id + "-role"} name="role" defaultValue={grant.role}>
-            {[...Object.keys(builtIns), ...permissions.map((p) => p.name)].map(
-              (role) => (
+    <Panel>
+      <div className="grid min-w-0 items-end gap-3 sm:grid-cols-[1fr_1fr_auto]">
+        <FormField label="Role or permission set" htmlFor={id + "-role"}>
+          <div className="grid min-w-0 grid-cols-1">
+            <NativeSelect
+              id={id + "-role"}
+              name="role"
+              defaultValue={grant.role}
+            >
+              {[
+                ...Object.keys(builtIns),
+                ...permissions.map((p) => p.name),
+              ].map((role) => (
                 <option key={role} value={role}>
                   {roleName(role)}
                 </option>
-              ),
-            )}
-          </NativeSelect>
-        </div>
-      </FormField>
-      <div className="grid min-w-0 gap-2">
-        <FormField label="Pools" htmlFor={id + "-scope"} help={scopeHelp}>
-          <div className="grid min-w-0 grid-cols-1">
-            <NativeSelect
-              id={id + "-scope"}
-              aria-describedby={id + "-scope-help"}
-              required
-              name={manual ? undefined : "pool"}
-              value={scope}
-              onChange={(e) => setScope(e.target.value)}
-            >
-              <option value="">Choose scope</option>
-              <option value="*">Installation and all pools</option>
-              {pools.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name || p.id}
-                </option>
               ))}
-              {missing && <option value={scope}>{scope}</option>}
-              <option value=":">Enter pool ID</option>
             </NativeSelect>
           </div>
         </FormField>
-        {manual && (
-          <FormField label="Pool ID" htmlFor={id + "-pool"}>
-            <Input
-              id={id + "-pool"}
-              name="pool"
-              required
-              maxLength={128}
-              defaultValue={grant.pool === "*" ? "" : grant.pool}
-            />
+        <div className="grid min-w-0 gap-2">
+          <FormField label="Pools" htmlFor={id + "-scope"} help={scopeHelp}>
+            <div className="grid min-w-0 grid-cols-1">
+              <NativeSelect
+                id={id + "-scope"}
+                aria-describedby={id + "-scope-help"}
+                required
+                name={manual ? undefined : "pool"}
+                value={scope}
+                onChange={(e) => setScope(e.target.value)}
+              >
+                <option value="">Choose scope</option>
+                <option value="*">Installation and all pools</option>
+                {pools.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name || p.id}
+                  </option>
+                ))}
+                {missing && <option value={scope}>{scope}</option>}
+                <option value=":">Enter pool ID</option>
+              </NativeSelect>
+            </div>
           </FormField>
-        )}
+          {manual && (
+            <FormField label="Pool ID" htmlFor={id + "-pool"}>
+              <Input
+                id={id + "-pool"}
+                name="pool"
+                required
+                maxLength={128}
+                defaultValue={grant.pool === "*" ? "" : grant.pool}
+              />
+            </FormField>
+          )}
+        </div>
+        <Button variant="destructive" onClick={remove}>
+          Remove grant
+        </Button>
       </div>
-      <Button variant="destructive" onClick={remove}>
-        Remove grant
-      </Button>
-    </div>
+    </Panel>
   );
 }
 
 function Grants({
+  label,
   initial,
   permissions,
   pools,
 }: {
+  label: string;
   initial: Binding[];
   permissions: PermissionSet[];
   pools: Pool[];
@@ -155,7 +167,7 @@ function Grants({
   );
   const next = useRef(rows.length);
   return (
-    <>
+    <FormField label={label}>
       {rows.map((row) => (
         <GrantRow
           key={row.key}
@@ -177,7 +189,7 @@ function Grants({
           Add grant
         </Button>
       </div>
-    </>
+    </FormField>
   );
 }
 
@@ -204,6 +216,9 @@ export function AccessEditor({
     editor.action === "permission" ? editor.permission : undefined;
   const existing = team ?? permission;
   const name = user ? (user.login ?? "Awaiting sign-in") : request?.login;
+  const inherited = user
+    ? data.teams.filter((t) => t.members.includes(user.id))
+    : [];
   const title = user
     ? "Edit " + name
     : request
@@ -317,31 +332,29 @@ export function AccessEditor({
             />
           </FormField>
         )}
-        {(user || request) && (
-          <TechnicalDetails
-            items={[{ label: "GitHub ID", value: user?.id ?? request?.id }]}
-          />
-        )}
-        {user && (
-          <>
+        {user && (user.bootstrap || inherited.length > 0) && (
+          <div className={formGridClasses}>
             {user.bootstrap && (
               <FormField label="Environment access">
-                {roleName(user.bootstrap.role)} ·{" "}
-                {user.bootstrap.pools === "*"
-                  ? poolName("*", pools)
-                  : user.bootstrap.pools
-                      .map((p) => poolName(p, pools))
-                      .join(", ")}
+                <span className={valueClasses}>
+                  {roleName(user.bootstrap.role) +
+                    " · " +
+                    (user.bootstrap.pools === "*"
+                      ? poolName("*", pools)
+                      : user.bootstrap.pools
+                          .map((p) => poolName(p, pools))
+                          .join(", "))}
+                </span>
               </FormField>
             )}
-            {data.teams
-              .filter((t) => t.members.includes(user.id))
-              .map((t) => (
-                <FormField key={t.name} label={"Team · " + t.name}>
+            {inherited.map((t) => (
+              <FormField key={t.name} label={"Team · " + t.name}>
+                <span className={valueClasses}>
                   {accessLabel(t.grants, pools)}
-                </FormField>
-              ))}
-          </>
+                </span>
+              </FormField>
+            ))}
+          </div>
         )}
         {(action === "team" || action === "permission") && (
           <FormField
@@ -411,9 +424,15 @@ export function AccessEditor({
           </FormField>
         ) : (
           <Grants
+            label={action === "team" ? "Team grants" : "Direct grants"}
             initial={user?.direct ?? team?.grants ?? firstGrant}
             permissions={data.permissions}
             pools={pools}
+          />
+        )}
+        {(user || request) && (
+          <TechnicalDetails
+            items={[{ label: "GitHub ID", value: user?.id ?? request?.id }]}
           />
         )}
       </FormSection>

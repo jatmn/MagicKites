@@ -9,6 +9,7 @@ import { failure, send, type EditorSession } from "./settings.ts";
 import {
   Alert,
   Button,
+  CopyButton,
   DataTable,
   EmptyState,
   FormField,
@@ -23,6 +24,7 @@ import {
   type StatusTone,
 } from "./ui/index.ts";
 import { ActionButton, IconButton } from "./ui/icon-button.tsx";
+import { formGridClasses } from "./ui/form-section.tsx";
 
 import type {
   BunnyPermissionCheck as BunnyPermissionCheckView,
@@ -240,6 +242,9 @@ function permissionCheckTooltip(
   return parts.length > 0 ? parts.join(" · ") : undefined;
 }
 
+/** Bunny's CDN dashboard, where a pull zone's General → Hostnames lists its CNAME target. */
+export const bunnyHostnamesUrl = "https://dash.bunny.net/cdn";
+
 export function DomainSettings({
   domains,
   secureOrigin = globalThis.isSecureContext
@@ -262,35 +267,64 @@ export function DomainSettings({
         )
       }
     >
-      <FormField
-        label="Public URL"
-        help="Check certificate issuance and Force SSL in Bunny."
-      >
-        <a className="break-all" href={domains.publicUrl}>
-          {domains.publicUrl}
-        </a>
-      </FormField>
-      <FormField label="Extra hosts">
-        <div className="break-all">{domains.extraHosts.join(", ") || "—"}</div>
-      </FormField>
-      <FormField
-        label="CNAME target"
-        help={
-          "Add " +
-          hostname +
-          " to the endpoint pull zone and point its CNAME here, using flattening at the apex."
-        }
-      >
-        <div className="break-all">
-          {domains.cnameTarget ?? "See Hostnames in Bunny"}
-        </div>
-      </FormField>
+      <Alert tone="muted" badge="Read-only">
+        These values come from the manager’s deployment configuration.
+      </Alert>
+      <div className={formGridClasses}>
+        <FormField
+          label="Public URL"
+          help="Check certificate issuance and Force SSL in Bunny."
+        >
+          <a className="break-all" href={domains.publicUrl}>
+            {domains.publicUrl}
+          </a>
+        </FormField>
+        <FormField label="Extra hosts" htmlFor="manager-extra-hosts">
+          <Input
+            id="manager-extra-hosts"
+            value={domains.extraHosts.join(", ")}
+            placeholder="None"
+            readOnly
+          />
+        </FormField>
+        <FormField
+          label="CNAME target"
+          htmlFor={domains.cnameTarget ? "manager-cname" : undefined}
+          help={
+            "Add " +
+            hostname +
+            " to the endpoint pull zone and point its CNAME here, using flattening at the apex."
+          }
+        >
+          {domains.cnameTarget ? (
+            <Input id="manager-cname" value={domains.cnameTarget} readOnly />
+          ) : (
+            <div>
+              <ActionButton
+                icon="external"
+                variant="outline"
+                href={bunnyHostnamesUrl}
+                external
+                tooltip="Open the endpoint pull zone, then General → Hostnames."
+              >
+                See Hostnames in Bunny
+              </ActionButton>
+            </div>
+          )}
+        </FormField>
+      </div>
       <FormField
         label="GitHub OAuth callback"
         htmlFor="manager-callback"
         help="Register this callback URL in GitHub."
       >
-        <Input id="manager-callback" value={domains.callbackUrl} readOnly />
+        <div className="flex min-w-0 items-center gap-2">
+          <Input id="manager-callback" value={domains.callbackUrl} readOnly />
+          <CopyButton
+            value={domains.callbackUrl}
+            label="Copy GitHub OAuth callback URL"
+          />
+        </div>
       </FormField>
     </FormSection>
   );
