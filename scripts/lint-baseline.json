@@ -863,6 +863,18 @@
         "hardcoded-font-size": 3
       }
     },
-    "semanticControlExceptions": []
+    "semanticControlExceptions": [],
+    "knownRules": [
+      "ad-hoc-surface",
+      "bare-placeholder",
+      "hardcoded-color",
+      "hardcoded-font-size",
+      "missing-page-header",
+      "page-attention-list",
+      "page-notice",
+      "raw-paragraph",
+      "raw-text-child",
+      "surface-token"
+    ]
   }
 }

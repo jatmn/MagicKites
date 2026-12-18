@@ -14,6 +14,8 @@ export interface SemanticControlException {
 export interface WebRulesBaseline {
   violations: Record<string, Record<string, number>>;
   semanticControlExceptions: SemanticControlException[];
+  /** Every web rule the baseline has recorded, kept after its count reaches zero. */
+  knownRules?: string[];
 }
 
 export interface WebRuleViolation {

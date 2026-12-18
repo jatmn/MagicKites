@@ -356,6 +356,18 @@ async function runNativeLinters(
   return errors;
 }
 
+/** Web rules a baseline has ever recorded: its known list plus any rule with a count. */
+export function knownWebRulesOf(
+  web: Partial<WebRulesBaseline> | undefined,
+): Set<string> {
+  return new Set([
+    ...(web?.knownRules ?? []),
+    ...Object.values(web?.violations ?? {}).flatMap((rules) =>
+      Object.keys(rules),
+    ),
+  ]);
+}
+
 /**
  * `newWebRules` may record first counts for web rules the existing baseline has never listed, so a PR that
  * adds a rule can baseline its current violations once. A rule already in the baseline only shrinks.
@@ -414,11 +426,7 @@ export function validateBaselineShrinkOnly(
   }
 
   if (existing.web) {
-    const knownWebRules = new Set(
-      Object.values(existing.web.violations).flatMap((rules) =>
-        Object.keys(rules),
-      ),
-    );
+    const knownWebRules = knownWebRulesOf(existing.web);
     for (const rule of newWebRules) {
       if (knownWebRules.has(rule)) {
         regressions.push(
@@ -505,6 +513,13 @@ async function main(): Promise<void> {
       web: {
         violations: webProbe.counts,
         semanticControlExceptions,
+        knownRules: [
+          ...new Set([
+            ...knownWebRulesOf(existing.web),
+            ...newWebRules,
+            ...knownWebRulesOf({ violations: webProbe.counts }),
+          ]),
+        ].toSorted(),
       },
     };
     const regressions = validateBaselineShrinkOnly(

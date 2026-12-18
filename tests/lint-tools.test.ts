@@ -1305,4 +1305,19 @@ test("validateBaselineShrinkOnly rejects increases across oxlint, styles, and we
   ).toEqual([
     "web rule raw-paragraph is already in the baseline; --record-new-rule only records a rule's first counts",
   ]);
+
+  // A rule whose count reached zero stays known, so it cannot be recorded again.
+  const clearedNotice: LintBaseline = {
+    ...existing,
+    web: { ...existing.web, knownRules: ["page-notice", "raw-paragraph"] },
+  };
+  expect(
+    validateBaselineShrinkOnly(
+      clearedNotice,
+      firstCounts,
+      new Set(["page-notice"]),
+    ),
+  ).toContain(
+    "web rule page-notice is already in the baseline; --record-new-rule only records a rule's first counts",
+  );
 });
