@@ -119,6 +119,33 @@ export const capacityLabels = {
   startingOrRunning: "starting or running",
 } as const;
 
+export const trafficLabels = {
+  title: "Network traffic",
+  titleTooltip:
+    "Bunny measures only the data runners send out, and bills it except traffic through its CDN. Data runners receive isn't measured or billed.",
+  caption: "Network traffic by direction and billing",
+  direction: "Direction",
+  billable: "Billable",
+  nonBillable: "Non-billable",
+  total: "Total",
+  outbound: "Sent out (outbound)",
+  inbound: "Received (inbound)",
+  outboundNonBillableTooltip:
+    "Runner apps have no CDN endpoint, so Bunny bills all data they send out.",
+  inboundBillableTooltip:
+    "Runner apps have no public endpoints, and Bunny doesn't bill data received, so none of it is billable.",
+  partial: "(partial)",
+  partialTooltip:
+    "Some periods have no Bunny traffic readings, so this total may be low.",
+  loading: "Loading traffic readings",
+  noReadings: "No Bunny traffic readings in this period",
+  failed: "Couldn’t load traffic readings",
+  inboundNotReported: "Bunny doesn't report data received",
+  inboundUnavailable: "Data received isn’t reported by Bunny.",
+  inboundUnavailableReason: "It is never billed.",
+  pricingLink: "Bunny pricing",
+} as const;
+
 export const maintenanceLabels = {
   pauseAll: "Pause all runners",
   pauseAllExplanation:

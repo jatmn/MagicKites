@@ -17,6 +17,7 @@ import {
   StatusBadge,
   TechnicalDetails,
   UnavailableState,
+  usageReading,
   type AttentionListItem,
 } from "./ui/index.ts";
 import { bytes, cores, count, numericDateTime } from "./format.ts";
@@ -226,6 +227,7 @@ function fleetStat(label: string, used: Reading, max: Reading, help: string) {
     <StatCard
       label={label}
       value={reading(used, max) ?? "—"}
+      utilization={usageReading(label + " use", used, max, count)}
       help={help}
       detail={
         max == null

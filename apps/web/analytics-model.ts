@@ -95,6 +95,38 @@ export function hasMeasurements(data: AnalyticsResponse | undefined): boolean {
   );
 }
 
+/** The sum of every measured point in the current period, or null without measurements. */
+export function sumReportPoints(
+  report: AnalyticsResponse | undefined,
+): number | null {
+  if (!report) return null;
+  let total = 0;
+  let count = 0;
+  for (const series of report.current) {
+    for (const point of series.points) {
+      if (point.value !== null) {
+        total += point.value;
+        count++;
+      }
+    }
+  }
+  return count > 0 ? total : null;
+}
+
+/** The measured total in the current period, and whether any bucket in it had no reading. */
+export function sumMeasuredPoints(report: AnalyticsResponse | undefined): {
+  total: number | null;
+  partial: boolean;
+} {
+  const total = sumReportPoints(report);
+  const partial =
+    total !== null &&
+    !!report?.current.some((series) =>
+      series.points.some((point) => point.value === null),
+    );
+  return { total, partial };
+}
+
 /** Pick the first panel with renderable measurements for event markers, falling back to the first defined panel or 0. */
 export function selectEventPanelIndex(
   panels: readonly (AnalyticsResponse | undefined)[],

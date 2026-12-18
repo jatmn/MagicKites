@@ -11,9 +11,7 @@ import {
 import {
   formatMicrodollars,
   formatMicrodollarsPrecise,
-  oneDecimal,
-  twoDecimals,
-  wholeNumber,
+  formatTransferGb,
 } from "./format.ts";
 
 export function measured(report?: AnalyticsResponse) {
@@ -886,27 +884,7 @@ export interface RegionalTransferComparison {
   rateComparisons: RegionalRateComparisonRow[];
 }
 
-/** Format outbound transfer volume (in decimal GB) with adaptive KB/MB/GB units. Never renders "0.00 GB" for nonzero traffic. */
-export function formatTransferGb(egressGb: number): string {
-  if (!Number.isFinite(egressGb) || egressGb <= 0) return "0 MB";
-  const kb = egressGb * 1_000_000;
-  if (kb < 1) return "< 1 KB";
-  if (kb < 10) return `${oneDecimal.format(kb)} KB`;
-  const roundedKb = Math.round(kb);
-  if (roundedKb < 1_000) return `${wholeNumber.format(roundedKb)} KB`;
-
-  const mb = egressGb * 1_000;
-  if (mb < 100) {
-    const roundedMb = Math.round(mb * 10) / 10;
-    if (roundedMb < 100) return `${oneDecimal.format(roundedMb)} MB`;
-  }
-  const roundedMb = Math.round(mb);
-  if (roundedMb < 1_000) return `${wholeNumber.format(roundedMb)} MB`;
-
-  if (egressGb < 10) return `${twoDecimals.format(egressGb)} GB`;
-  if (egressGb < 100) return `${oneDecimal.format(egressGb)} GB`;
-  return `${wholeNumber.format(Math.round(egressGb))} GB`;
-}
+export { formatTransferGb };
 
 /** Format a transfer cost in microdollars at readable precision. Below one cent shows "< $0.01" with exact value for hover. */
 export function formatTransferCost(

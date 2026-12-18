@@ -41,17 +41,12 @@ import {
   StatCard,
   StatCardGrid,
   TechnicalDetails,
+  UsageReadout,
+  usageReading,
 } from "./ui/index.ts";
 import { dashboardHref } from "./dashboard-navigation.ts";
 import { MissingDash } from "./ui/info-tip.tsx";
-import {
-  formatUsage,
-  bytes,
-  cores,
-  count,
-  formatDuration,
-  numericTime,
-} from "./format.ts";
+import { bytes, cores, count, formatDuration, numericTime } from "./format.ts";
 
 const logWindows = [
   { id: "15m", label: "Last 15 minutes", ms: 15 * 60_000 },
@@ -450,11 +445,18 @@ export function RunnerDetail({
   ) {
     const kind = reading.podMaximum ? "Bunny maximum" : "Limit";
     const format = metric === "cpu" ? cores : bytes;
+    const meter = usageReading(
+      `${label} use`,
+      reading.used,
+      reading.limit,
+      format,
+    );
     return (
       <StatCard
         label={label}
         value={format(reading.used)}
-        detail={kind + " " + reading.configured}
+        utilization={meter}
+        detail={meter ? meter.valueText : kind + " " + reading.configured}
         tone={
           reading.ratio !== null && reading.ratio > 0.9
             ? "attention"
@@ -463,7 +465,7 @@ export function RunnerDetail({
         help={
           reading.ratio === null
             ? "Bunny hasn’t reported usage yet."
-            : formatUsage(reading.used, reading.limit, format)
+            : kind + " " + reading.configured + "."
         }
       />
     );
@@ -614,18 +616,30 @@ export function RunnerDiagnostics({
     section(runnerDetailLabels.resourcesHeading, [
       [
         runnerDetailLabels.cpuUsedLimit,
-        <>
-          {formatUsage(cpu.used, cpu.limit, cores)}{" "}
+        <UsageReadout
+          variant="gauge"
+          key="cpu"
+          label="CPU use"
+          used={cpu.used}
+          limit={cpu.limit}
+          format={cores}
+        >
           <LimitAttentionBadge ratio={cpu.ratio} metric="cpu" />
-        </>,
+        </UsageReadout>,
       ],
       [runnerDetailLabels.cpuLimit, cpu.configured],
       [
         runnerDetailLabels.memoryUsedLimit,
-        <>
-          {formatUsage(ram.used, ram.limit, bytes)}{" "}
+        <UsageReadout
+          variant="gauge"
+          key="memory"
+          label="Memory use"
+          used={ram.used}
+          limit={ram.limit}
+          format={bytes}
+        >
           <LimitAttentionBadge ratio={ram.ratio} metric="ram" />
-        </>,
+        </UsageReadout>,
       ],
       [runnerDetailLabels.memoryLimit, ram.configured],
       ...(enforcement
@@ -646,17 +660,20 @@ export function RunnerDiagnostics({
         : []),
       [
         runnerDetailLabels.tempDiskUsedLimit,
-        <>
-          {formatUsage(pod.ephemeralBytes, pod.ephemeralLimitBytes, bytes)}
+        <UsageReadout
+          variant="gauge"
+          key="disk"
+          label="Temporary disk use"
+          used={pod.ephemeralBytes}
+          limit={pod.ephemeralLimitBytes}
+          format={bytes}
+        >
           {pod.containers.length > 1 && (
-            <>
-              {" "}
-              <small className="text-[var(--muted)]">
-                (Bunny figure — not the sum of all services)
-              </small>
-            </>
+            <small className="text-[var(--muted)]">
+              (Bunny figure — not the sum of all services)
+            </small>
           )}
-        </>,
+        </UsageReadout>,
         runnerDetailLabels.tempDiskTooltip,
       ],
       [
