@@ -5,9 +5,11 @@ import { dashboardHref, parseDashboardRoute } from "./dashboard-navigation.ts";
 import {
   historyCsv,
   JobHistory,
+  jobEndingItems,
   jobHistoryHref,
   JobHistoryTable,
 } from "./job-history.tsx";
+import { DetailList } from "./ui/index.ts";
 
 const fetchOriginal = globalThis.fetch;
 afterEach(() => {
@@ -36,6 +38,14 @@ const job: FinishedJob = {
   durationMs: 69000,
   outcome: "passed",
   exitStatus: 0,
+  conclusion: null,
+  failedStep: null,
+  signal: null,
+  signalReason: null,
+  canceledBy: null,
+  memoryKills: null,
+  canceledInMagicKites: null,
+  endingRecorded: false,
 };
 
 test("history route round trips all filters including special characters and cursor and restores controls", () => {
@@ -177,4 +187,70 @@ test("history export rejects scope changes and stops at the page budget without 
   expect(page).toBe(2);
   expect(await historyCsv("", access, signal)).toBeNull();
   expect(page).toBe(52);
+});
+
+const details = (row: FinishedJob) =>
+  renderToStaticMarkup(<DetailList items={jobEndingItems(row)} />);
+
+test("failed and canceled history rows explain how they ended in the row details", () => {
+  const failed: FinishedJob = {
+    ...job,
+    id: "github-71",
+    outcome: "failed",
+    exitStatus: null,
+    conclusion: "failure",
+    failedStep: "Run tests",
+    endingRecorded: true,
+  };
+  const canceled: FinishedJob = {
+    ...job,
+    id: "00000000-0000-4000-8000-000000000072",
+    source: "buildkite",
+    webUrl: "javascript:alert(1)",
+    outcome: "canceled",
+    exitStatus: -1,
+    signal: "SIGTERM",
+    signalReason: "cancel",
+    canceledInMagicKites: { githubUserId: "200", replacedRunner: true },
+    endingRecorded: true,
+  };
+  const table = renderToStaticMarkup(
+    <JobHistoryTable jobs={[failed, canceled]} />,
+  );
+  // The status badge names the reason, and details stay in the row's sheet.
+  expect(table).toContain('title="Step “Run tests” failed"');
+  expect(table).toContain(
+    'title="Canceled from the MagicKites Jobs page, which also replaced the runner"',
+  );
+  expect(table).not.toContain('data-slot="technical-details"');
+  const github = details(failed);
+  for (const text of [
+    "Reason",
+    "Cause",
+    "Job step",
+    "Conclusion",
+    "failure",
+    "Failed step",
+    "Run tests",
+    '<a href="' +
+      job.webUrl +
+      '" target="_blank" rel="noopener noreferrer">Open job logs in GitHub</a>',
+  ])
+    expect(github).toContain(text);
+  expect(github).not.toContain("Canceled by");
+  const buildkite = details(canceled);
+  for (const text of [
+    "Exit status",
+    "-1",
+    "Signal",
+    "SIGTERM",
+    "Running step",
+    "Canceled by",
+    "GitHub user 200 in MagicKites",
+    "No log link was recorded",
+  ])
+    expect(buildkite).toContain(text);
+  expect(buildkite).not.toContain("javascript:");
+  expect(details(job)).toContain("Not recorded for this job");
+  expect(details(job)).not.toContain("Reason");
 });

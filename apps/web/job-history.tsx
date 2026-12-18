@@ -9,8 +9,10 @@ import { buildHref, dashboardHref } from "./dashboard-navigation.ts";
 import { csvCell, downloadTextFile } from "./fleet-model.ts";
 import { LocalTime } from "./fleet-view.tsx";
 import {
+  diagnoseJob,
   githubJobLink,
   safeExternalJobUrl,
+  type EndedJob,
   type JobsResponse,
 } from "./jobs-model.ts";
 import { fetchJson, queries } from "./queries.ts";
@@ -25,6 +27,7 @@ import {
   PageShell,
   StatusBadge,
   DetailsSheet,
+  type TechnicalDetailItem,
 } from "./ui/index.ts";
 import { formatDisplaySizeLabel, formatDuration } from "./format.ts";
 
@@ -126,6 +129,32 @@ export async function historyCsv(
 
 export const timeColumn = "w-52 min-w-52 whitespace-nowrap tabular-nums";
 
+/** How a finished job ended, for its row details. */
+export function jobEndingItems(job: EndedJob): TechnicalDetailItem[] {
+  const diagnosis = diagnoseJob(job);
+  if (job.outcome === "passed") return [diagnosis.status];
+  return [
+    { label: "Reason", value: diagnosis.reason },
+    { label: "Cause", value: diagnosis.cause },
+    diagnosis.status,
+    ...(diagnosis.signal ? [{ label: "Signal", value: diagnosis.signal }] : []),
+    diagnosis.step,
+    ...(diagnosis.canceledBy
+      ? [{ label: "Canceled by", value: diagnosis.canceledBy }]
+      : []),
+    {
+      label: "Logs",
+      value: diagnosis.logs ? (
+        <a href={diagnosis.logs.href} target="_blank" rel="noopener noreferrer">
+          {diagnosis.logs.label}
+        </a>
+      ) : (
+        "No log link was recorded"
+      ),
+    },
+  ];
+}
+
 function historyColumns(
   names: Map<string, string>,
 ): DataTableColumn<FinishedJob>[] {
@@ -181,9 +210,11 @@ function historyColumns(
                 : "critical"
           }
           title={
-            job.exitStatus === null
-              ? undefined
-              : "Exit status " + job.exitStatus
+            job.outcome !== "passed"
+              ? diagnoseJob(job).reason
+              : job.exitStatus === null
+                ? undefined
+                : "Exit status " + job.exitStatus
           }
         >
           {states[job.outcome]}
@@ -233,7 +264,7 @@ function historyColumns(
                 </span>
               ),
             },
-            { label: "Exit status", value: job.exitStatus ?? "—" },
+            ...jobEndingItems(job),
           ]}
         />
       ),

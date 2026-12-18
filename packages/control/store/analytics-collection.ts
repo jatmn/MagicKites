@@ -155,12 +155,14 @@ function analyticsJobStatements({
       ? [
           {
             sql: `INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, runnable_at, started_at, finished_at, outcome, size_label,
-          source, pipeline_name, pipeline_slug, repository, branch, build_number, build_id, label, web_url, exit_status)
+          source, pipeline_name, pipeline_slug, repository, branch, build_number, build_id, label, web_url, exit_status,
+          signal, signal_reason, canceled_by, ending_recorded)
         SELECT value ->> '$.id', $runner, $pool, $region, value ->> '$.runnableAt', value ->> '$.startedAt',
           value ->> '$.finishedAt', value ->> '$.outcome', $sizeLabel,
           value ->> '$.source', value ->> '$.pipelineName', value ->> '$.pipelineSlug', value ->> '$.repository',
           value ->> '$.branch', value ->> '$.buildNumber', value ->> '$.buildId', value ->> '$.label',
-          value ->> '$.webUrl', value ->> '$.exitStatus'
+          value ->> '$.webUrl', value ->> '$.exitStatus',
+          value ->> '$.signal', value ->> '$.signalReason', value ->> '$.canceledBy', 1
         FROM json_each($jobs) WHERE value ->> '$.startedAt' >= $created AND value ->> '$.finishedAt' BETWEEN $cutoff AND $at
         ON CONFLICT (job_id) DO NOTHING`,
             args: {

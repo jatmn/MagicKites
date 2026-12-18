@@ -1,5 +1,9 @@
 import { expect, setSystemTime, test } from "bun:test";
-import { BuildkiteReadClient, BuildkiteWriteClient } from "./buildkite.ts";
+import {
+  BuildkiteReadClient,
+  BuildkiteWriteClient,
+  type BuildkiteLiveJob,
+} from "./buildkite.ts";
 import type { ApiMeter, ProviderFetch } from "./http.ts";
 
 const organization = "runner-pilot";
@@ -11,6 +15,7 @@ const queueId = "00000000-0000-4000-8000-000000000001";
 const firstId = "00000000-0000-4000-8000-000000000002";
 const secondId = "00000000-0000-4000-8000-000000000003";
 const jobId = "00000000-0000-4000-8000-000000000004";
+const canceledJobId = "00000000-0000-4000-8000-000000000044";
 const graphqlId = "fixture-graphql-registration";
 
 function firstRegistration() {
@@ -454,6 +459,17 @@ test("reads completed command facts only from the requested Buildkite registrati
     url: "https://buildkite.com/org/app/builds/7#" + jobId,
     exitStatus: "0",
   };
+  const canceled = {
+    ...node,
+    uuid: canceledJobId,
+    state: "CANCELED",
+    finishedAt: null,
+    canceledAt: finishedAt,
+    exitStatus: "-1",
+    signal: "SIGTERM",
+    signalReason: "AGENT_STOP",
+    build: { ...node.build, canceledBy: { name: "Example User" } },
+  };
   await withFixture(
     async (request) => {
       const body = (await request.json()) as {
@@ -462,9 +478,13 @@ test("reads completed command facts only from the requested Buildkite registrati
       };
       expect(body.variables.slug).toBe(`${organization}/${firstId}`);
       expect(body.query).toContain("jobs(first: 25, type: [COMMAND])");
-      expect(body.query).toContain("build { number uuid branch }");
+      expect(body.query).toContain(
+        "build { number uuid branch canceledBy { name } }",
+      );
       expect(body.query).toContain("pipeline { name slug repository { url } }");
-      expect(body.query).toContain("label url exitStatus step { key }");
+      expect(body.query).toContain(
+        "label url exitStatus signal signalReason step { key }",
+      );
       return Response.json({
         data: {
           agent: {
@@ -477,6 +497,7 @@ test("reads completed command facts only from the requested Buildkite registrati
                 { node },
                 { node: { ...node, agent: { uuid: secondId } } },
                 { node: { ...node, state: "RUNNING" } },
+                { node: canceled },
               ],
             },
           },
@@ -499,8 +520,31 @@ test("reads completed command facts only from the requested Buildkite registrati
             label: "unit",
             webUrl: node.url,
             exitStatus: 0,
+            signal: null,
+            signalReason: null,
+            canceledBy: null,
             id: jobId,
             outcome: "soft-failed",
+            runnableAt: Date.parse(runnableAt),
+            startedAt: Date.parse(startedAt),
+            finishedAt: Date.parse(finishedAt),
+          },
+          {
+            source: "buildkite",
+            buildId: secondId,
+            buildNumber: 7,
+            branch: "fix/tests",
+            pipelineName: "App CI",
+            pipelineSlug: "app",
+            repository: "org/app",
+            label: "unit",
+            webUrl: node.url,
+            exitStatus: -1,
+            signal: "SIGTERM",
+            signalReason: "agent_stop",
+            canceledBy: "Example User",
+            id: canceledJobId,
+            outcome: "canceled",
             runnableAt: Date.parse(runnableAt),
             startedAt: Date.parse(startedAt),
             finishedAt: Date.parse(finishedAt),
@@ -1565,10 +1609,15 @@ test("listLiveJobs reads running, waiting and recent failed jobs over GraphQL in
         ]);
       }
       expect(query).toContain("passed: false");
+      // Only finished jobs read how they ended.
+      expect(query).toContain("signal signalReason");
+      expect(query).toContain("canceledBy { name }");
       return liveJobsPage([
         liveJob(failedId, "FINISHED", {
           label: "Integration",
           exitStatus: "137",
+          signal: "SIGKILL",
+          signalReason: null,
           finishedAt: "2026-12-15T09:50:00Z",
           build: {
             uuid: "00000000-0000-4000-8000-000000000102",
@@ -1585,7 +1634,13 @@ test("listLiveJobs reads running, waiting and recent failed jobs over GraphQL in
         liveJob(canceledId, "CANCELED", {
           label: "E2E",
           canceledAt: "2026-12-15T09:55:00Z",
-          build: { ...liveJob(canceledId, "").build, state: "CANCELED" },
+          signal: "SIGTERM",
+          signalReason: "CANCEL",
+          build: {
+            ...liveJob(canceledId, "").build,
+            state: "CANCELED",
+            canceledBy: { name: "Example User" },
+          },
         }),
         liveJob(passedId, "FINISHED", { passed: true }),
         // A failure whose build passed after a retry isn't a recent failure.
@@ -1640,15 +1695,33 @@ test("listLiveJobs reads running, waiting and recent failed jobs over GraphQL in
           id: j.id,
           state: j.state,
           reason: j.failureReason,
+          signal: j.signal,
+          signalReason: j.signalReason,
+          canceledBy: j.canceledBy,
         })),
       ).toEqual([
-        { id: canceledId, state: "canceled", reason: "Canceled" },
+        {
+          id: canceledId,
+          state: "canceled",
+          reason: "Canceled",
+          signal: "SIGTERM",
+          signalReason: "cancel",
+          canceledBy: "Example User",
+        },
         {
           id: failedId,
           state: "failed",
           reason: "Exited with status 137 (killed / out of memory)",
+          signal: "SIGKILL",
+          signalReason: null,
+          canceledBy: null,
         },
       ]);
+      expect(snapshot.running[0]).toMatchObject({
+        signal: null,
+        signalReason: null,
+        canceledBy: null,
+      });
     },
     (purpose, api = "REST") =>
       () => {
@@ -2109,4 +2182,162 @@ test("API usage counts each attempted request, including retries, GraphQL errors
     "setup/REST/success",
     "setup/GraphQL/success",
   ]);
+});
+
+// An error only on the optional cancel actor nulls that field under the
+// GraphQL spec. Every other error keeps failing the read.
+const actorError = (path: (string | number)[]) => ({
+  message: "Not authorized to read this user",
+  path,
+});
+const unrelatedError = {
+  message: "Field error",
+  path: ["agent", "jobs", "edges", 0, "node", "pipeline"],
+};
+
+function canceledAgentJobs(errors: unknown[]) {
+  const startedAt = "2026-11-28T08:01:00Z";
+  return Response.json({
+    data: {
+      agent: {
+        id: graphqlId,
+        uuid: firstId,
+        connectedAt: startedAt,
+        jobs: {
+          pageInfo: { hasNextPage: false },
+          edges: [
+            {
+              node: {
+                uuid: canceledJobId,
+                agent: { uuid: firstId },
+                runnableAt: startedAt,
+                startedAt,
+                finishedAt: null,
+                canceledAt: "2026-11-28T08:03:00Z",
+                state: "CANCELED",
+                passed: false,
+                softFailed: false,
+                label: "Unit tests",
+                url: "https://buildkite.com/org/app/builds/7#" + canceledJobId,
+                exitStatus: "-1",
+                signal: "SIGTERM",
+                signalReason: "CANCEL",
+                step: null,
+                build: {
+                  number: 7,
+                  uuid: secondId,
+                  branch: "main",
+                  canceledBy: null,
+                },
+                pipeline: { name: "App CI", slug: "app", repository: null },
+              },
+            },
+          ],
+        },
+      },
+    },
+    errors,
+  });
+}
+
+test("a GraphQL error only on the build's cancel actor keeps the agent's jobs without an actor", async () => {
+  const path = ["agent", "jobs", "edges", 0, "node", "build", "canceledBy"];
+  const responses = [
+    [actorError(path)],
+    [actorError(path), actorError([...path, "name"])],
+  ].map((errors) =>
+    withFixture(
+      () => canceledAgentJobs(errors),
+      async (client) => {
+        const { jobs } = await client.getAgentJobs({ id: firstId, graphqlId });
+        expect(jobs).toHaveLength(1);
+        expect(jobs[0]).toMatchObject({
+          id: canceledJobId,
+          outcome: "canceled",
+          signal: "SIGTERM",
+          signalReason: "cancel",
+          canceledBy: null,
+        });
+      },
+    ),
+  );
+  await Promise.all(responses);
+});
+
+test("any other GraphQL error still fails the agent jobs read", async () => {
+  const actor = actorError([
+    "agent",
+    "jobs",
+    "edges",
+    0,
+    "node",
+    "build",
+    "canceledBy",
+  ]);
+  const responses = [
+    [unrelatedError],
+    [actor, unrelatedError],
+    [{ message: "Field 'canceledBy' doesn't exist on type 'Build'" }],
+    [{ message: "Bad path", path: "canceledBy" }],
+    [],
+  ].map((errors) =>
+    withFixture(
+      () => canceledAgentJobs(errors),
+      async (client) => {
+        await expect(
+          client.getAgentJobs({ id: firstId, graphqlId }),
+        ).rejects.toThrow("invalid-response");
+      },
+    ),
+  );
+  await Promise.all(responses);
+});
+
+test("a GraphQL error only on the cancel actor keeps recent failures, and any other error leaves them empty", async () => {
+  const canceledId = "00000000-0000-4000-8000-000000000208";
+  const node = liveJob(canceledId, "CANCELED", {
+    label: "E2E",
+    canceledAt: "2026-12-15T09:55:00Z",
+    signal: "SIGTERM",
+    signalReason: "CANCEL",
+    build: {
+      ...liveJob(canceledId, "").build,
+      state: "CANCELED",
+      canceledBy: null,
+    },
+  });
+  const read = async (errors: unknown[]) => {
+    let failed: BuildkiteLiveJob[] = [];
+    await withLiveFixture(
+      async (request) => {
+        const { query } = (await request.json()) as { query: string };
+        if (!query.includes("passed: false")) return liveJobsPage([]);
+        return Response.json({
+          data: {
+            organization: {
+              jobs: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                edges: [{ node }],
+              },
+            },
+          },
+          errors,
+        });
+      },
+      async (client) => {
+        failed = (await client.listLiveJobs({ queues: liveQueues }))
+          .recentFailed;
+      },
+    );
+    return failed;
+  };
+  const path = ["organization", "jobs", "edges", 0, "node", "build"];
+  const kept = await read([actorError([...path, "canceledBy"])]);
+  expect(kept.map((job) => [job.id, job.state, job.canceledBy])).toEqual([
+    [canceledId, "canceled", null],
+  ]);
+  expect(await read([{ message: "Field error", path }])).toEqual([]);
+  expect(
+    await read([actorError([...path, "canceledBy"]), { message: "Other" }]),
+  ).toEqual([]);
 });

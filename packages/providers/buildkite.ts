@@ -45,8 +45,9 @@ const statusFields = `{
   }`;
 const agentStatusQuery = `query AgentStatus($slug: ID!) { agent(slug: $slug) ${statusFields} }`;
 
-// Four additional objects per command (build, pipeline, repository, step).
-// Allow 200 points per page including connection overhead at default weights.
+// Five additional objects per command (build, the user who canceled it,
+// pipeline, repository, step). Allow 200 points per page including connection
+// overhead at default weights.
 const analyticsPageReserve = 200;
 const agentJobsQuery = `query AgentAnalyticsJobs($slug: ID!) {
   agent(slug: $slug) {
@@ -59,8 +60,8 @@ const agentJobsQuery = `query AgentAnalyticsJobs($slug: ID!) {
         node {
           ... on JobTypeCommand {
             uuid agent { uuid } runnableAt startedAt finishedAt canceledAt state passed softFailed
-            label url exitStatus step { key }
-            build { number uuid branch }
+            label url exitStatus signal signalReason step { key }
+            build { number uuid branch canceledBy { name } }
             pipeline { name slug repository { url } }
           }
         }
@@ -80,6 +81,11 @@ export interface BuildkiteJobFact {
   label?: string | null;
   webUrl?: string | null;
   exitStatus?: number | null;
+  /** The signal that killed the command, and why the agent sent it. */
+  signal?: string | null;
+  signalReason?: string | null;
+  /** The user who canceled the build, for a canceled job. */
+  canceledBy?: string | null;
   id: string;
   runnableAt: number | null;
   startedAt: number;
@@ -127,6 +133,9 @@ export interface BuildkiteLiveJob {
   agentName: string | null;
   exitStatus: number | null;
   failureReason: string | null;
+  signal: string | null;
+  signalReason: string | null;
+  canceledBy: string | null;
   retriedInJobId: string | null;
   retriedInJobUrl: string | null;
   stepKey: string | null;
@@ -348,6 +357,49 @@ function jobIdentity(node: Record<string, unknown>) {
   };
 }
 
+const signalPattern = /^[A-Z][A-Z0-9]{0,15}$/;
+const signalReasonPattern = /^[A-Z][A-Z_]{0,39}$/;
+
+/**
+ * What Buildkite reports about how a finished command ended: the signal that
+ * killed it, why the agent sent that signal, and who canceled the build.
+ */
+function jobEnding(node: Record<string, unknown>) {
+  const build = optionalObject(node.build);
+  const name = optionalText(optionalObject(build?.canceledBy)?.name);
+  return {
+    signal:
+      typeof node.signal === "string" && signalPattern.test(node.signal)
+        ? node.signal
+        : null,
+    signalReason:
+      typeof node.signalReason === "string" &&
+      signalReasonPattern.test(node.signalReason)
+        ? node.signalReason.toLowerCase()
+        : null,
+    canceledBy:
+      node.state === "CANCELED" || node.state === "CANCELING"
+        ? (name?.slice(0, 200) ?? null)
+        : null,
+  };
+}
+
+/**
+ * Errors that only null the build's optional cancel actor, which a token may
+ * not be allowed to read. GraphQL nulls just that field and keeps the rest of
+ * the data, so the actor reads as not reported. Any other error fails the read.
+ */
+function onlyCancelActorErrors(errors: unknown): boolean {
+  return (
+    Array.isArray(errors) &&
+    errors.length > 0 &&
+    errors.every((error) => {
+      const path = optionalObject(error)?.path;
+      return Array.isArray(path) && path.includes("canceledBy");
+    })
+  );
+}
+
 function parseOptionalTimestampMs(value: unknown): number | null {
   if (typeof value !== "string" || !value.trim()) return null;
   const parsed = Date.parse(value);
@@ -429,15 +481,18 @@ function optionalText(value: unknown): string | null {
 // Organization jobs filtered by state replace the REST builds list, which
 // needs the `read_builds` scope. Keep the selection small: each object counts
 // towards Buildkite's GraphQL complexity.
-const liveJobFields = `... on JobTypeCommand {
-  id uuid label state passed softFailed exitStatus url agentQueryRules
+// Only finished jobs read how they ended, so the larger live pages stay cheap.
+function liveJobFields(ending: boolean) {
+  return `... on JobTypeCommand {
+  id uuid label state passed softFailed exitStatus url agentQueryRules${ending ? " signal signalReason" : ""}
   runnableAt createdAt startedAt finishedAt canceledAt
   priority { number }
   step { key }
   agent { uuid name }
-  build { uuid number url state }
+  build { uuid number url state${ending ? " canceledBy { name }" : ""} }
   pipeline { slug name repository { url } }
 }`;
+}
 
 /** Like the old failed and canceled builds list, skip failures in builds that later passed. */
 function inFailedBuild(node: unknown): boolean {
@@ -446,12 +501,12 @@ function inFailedBuild(node: unknown): boolean {
 }
 
 // Only the pools' cluster queues, so cost follows MagicKites jobs rather than the organization's.
-function liveJobsQuery(filter: string): string {
+function liveJobsQuery(filter: string, ending = false): string {
   return `query LiveJobs($slug: ID!, $queues: [ID!]!, $first: Int!, $after: String) {
   organization(slug: $slug) {
     jobs(first: $first, after: $after, type: [COMMAND], clusterQueue: $queues, ${filter}) {
       pageInfo { hasNextPage endCursor }
-      edges { node { ${liveJobFields} } }
+      edges { node { ${liveJobFields(ending)} } }
     }
   }
 }`;
@@ -474,6 +529,7 @@ const waitingJobsQuery = liveJobsQuery(
 );
 const failedJobsQuery = liveJobsQuery(
   "state: [FINISHED, BROKEN, CANCELED, CANCELING, TIMED_OUT, EXPIRED], passed: false",
+  true,
 );
 
 function parseLiveJob(
@@ -577,6 +633,7 @@ function parseLiveJob(
       state === "failed" || state === "canceled" || state === "timed_out"
         ? describeFailureReason(job, state, exitStatus)
         : null,
+    ...jobEnding(job),
     // The GraphQL job type has no link to the job that retried it.
     retriedInJobId: null,
     retriedInJobUrl: null,
@@ -1116,7 +1173,10 @@ export class BuildkiteReadClient {
         body: { query, variables: { slug: this.#organization, ...variables } },
       }),
     );
-    if (envelope.errors !== undefined)
+    if (
+      envelope.errors !== undefined &&
+      !onlyCancelActorErrors(envelope.errors)
+    )
       throw new ProviderError("invalid-response");
     const organization = object(envelope.data).organization;
     // The organization is hidden from tokens that can't read it.
@@ -1829,7 +1889,10 @@ export class BuildkiteReadClient {
         getRateLimitDelayMs: buildkiteRateLimitDelayMs,
       }),
     );
-    if (envelope.errors !== undefined)
+    if (
+      envelope.errors !== undefined &&
+      !onlyCancelActorErrors(envelope.errors)
+    )
       throw new ProviderError("invalid-response");
     const agent = object(object(envelope.data).agent);
     if (agent.id !== registration.graphqlId || agent.uuid !== registration.id)
@@ -1879,6 +1942,7 @@ export class BuildkiteReadClient {
       }
       jobs.push({
         ...jobIdentity(node),
+        ...jobEnding(node),
         id: uuid(node.uuid),
         startedAt,
         finishedAt,
