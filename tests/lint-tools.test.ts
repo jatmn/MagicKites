@@ -1156,6 +1156,10 @@ test("check-web-rules keeps surfaces, notices, attention lists, switches and dis
       '      <TableRow className="bg-[var(--surface)] font-semibold" />',
       '      <div className={noticeClasses} data-tone="error" role="alert">{on}</div>',
       '      <div role="status" className="rounded-md border-l-4 bg-[var(--warn-soft)] px-3">{on}</div>',
+      // Translucent fills still paint the surface or tone.
+      '      <div className="rounded-md border bg-[var(--tile)]/80">{on}</div>',
+      '      <span className="bg-(--paper)/50">{on}</span>',
+      '      <div role="alert" className="bg-[var(--error-soft)]/60">{on}</div>',
       '      <section aria-label="Needs attention">{items}</section>',
       "      <h3>Needs attention</h3>",
       '      <button role="switch" aria-checked={on} />',
@@ -1175,10 +1179,10 @@ test("check-web-rules keeps surfaces, notices, attention lists, switches and dis
     baseline: emptyBaseline,
   });
   expect(dirty.counts["apps/web/bad-surfaces.tsx"]).toMatchObject({
-    "ad-hoc-surface": 2,
-    "surface-token": 2,
+    "ad-hoc-surface": 3,
+    "surface-token": 3,
     "surface-override": 3,
-    "page-notice": 2,
+    "page-notice": 3,
     "page-attention-list": 2,
     "page-switch": 3,
     "raw-disclosure": 3,
@@ -1204,7 +1208,7 @@ test("check-web-rules keeps surfaces, notices, attention lists, switches and dis
   expect(
     dirty.errors.some((err) =>
       err.includes(
-        "apps/web/bad-surfaces.tsx: ad-hoc-surface has 2 violations (baseline allows 0)",
+        "apps/web/bad-surfaces.tsx: ad-hoc-surface has 3 violations (baseline allows 0)",
       ),
     ),
   ).toBe(true);
@@ -1280,4 +1284,25 @@ test("validateBaselineShrinkOnly rejects increases across oxlint, styles, and we
   expect(
     regressions.some((r) => r.includes("web.violations apps/web/b.tsx")),
   ).toBe(true);
+
+  // A newly added web rule may record its first counts once, by name; a rule already listed still only shrinks.
+  const firstCounts: LintBaseline = {
+    ...shrunk,
+    web: {
+      violations: {
+        "apps/web/a.tsx": { "raw-paragraph": 1, "page-notice": 2 },
+        "apps/web/b.tsx": { "page-notice": 1 },
+      },
+      semanticControlExceptions: [],
+    },
+  };
+  expect(validateBaselineShrinkOnly(existing, firstCounts)).toHaveLength(2);
+  expect(
+    validateBaselineShrinkOnly(existing, firstCounts, new Set(["page-notice"])),
+  ).toEqual([]);
+  expect(
+    validateBaselineShrinkOnly(existing, shrunk, new Set(["raw-paragraph"])),
+  ).toEqual([
+    "web rule raw-paragraph is already in the baseline; --record-new-rule only records a rule's first counts",
+  ]);
 });

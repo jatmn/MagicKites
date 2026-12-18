@@ -84,4 +84,4 @@ Dashboard work uses the stack above.
 
 The checks read class names from string literals and same-file string constants, so classes built at runtime and hand-rolled `aria-expanded` toggles are left to review; expand buttons such as table group toggles and comboboxes are legitimate.
 
-Existing violations live in `scripts/lint-baseline.json`, which only shrinks toward zero as pages convert. The PR that adds a rule records that rule's current counts; after that, run `bun scripts/lint.ts --update-baseline` after removing violations. `--update-baseline` refuses any increase.
+Existing violations live in `scripts/lint-baseline.json`, which only shrinks toward zero as pages convert. The PR that adds a rule records that rule's current counts with `bun scripts/lint.ts --update-baseline --record-new-rule=<rule>`; after that, run `bun scripts/lint.ts --update-baseline` after removing violations. `--update-baseline` refuses any increase, and `--record-new-rule` refuses a rule the baseline already lists.

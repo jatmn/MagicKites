@@ -222,9 +222,11 @@ const PAGE_DISCLOSURE_PACKAGES: ReadonlySet<string> = new Set([
 ]);
 const PAGE_SWITCH_PACKAGE = "@radix-ui/react-switch";
 
+// An optional opacity suffix (`bg-[var(--tile)]/50`) still paints that surface.
 const SURFACE_BG_RE =
-  /^bg-(?:\[var\(--(page|paper|surface|tile)\)\]|\(--(page|paper|surface|tile)\))$/;
-const SOFT_BG_RE = /^bg-(?:\[var\(--[a-z]+-soft\)\]|\(--[a-z]+-soft\))$/;
+  /^bg-(?:\[var\(--(page|paper|surface|tile)\)\]|\(--(page|paper|surface|tile)\))(?:\/\d+)?$/;
+const SOFT_BG_RE =
+  /^bg-(?:\[var\(--[a-z]+-soft\)\]|\(--[a-z]+-soft\))(?:\/\d+)?$/;
 const FULL_BORDER_RE = /^border(?:-\d+)?$/;
 const PANEL_RADIUS_RE =
   /^rounded(?:-(?:xs|sm|md|lg|xl|[234]xl|\[[^\]]+\]|\([^)]+\)))?$/;

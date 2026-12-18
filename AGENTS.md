@@ -12,7 +12,7 @@ Follow these rules for every change in this repository. For any dashboard change
 
 - Run `bun run lint` before pushing, plus `bun run check` and `bun test` in every affected package.
 - Never add a lint or type suppression (`@ts-ignore`, `@ts-expect-error`, `oxlint-disable*`, `eslint-disable*`, `bun-fmt-ignore`, `prettier-ignore`) to get CI green. Any justified suppression must include an inline reason on the same or immediately preceding line.
-- Never raise counts or budgets in `scripts/lint-baseline.json`. When you clear existing violations, run `bun scripts/lint.ts --update-baseline` to lock in the lower baseline.
+- Never raise counts or budgets in `scripts/lint-baseline.json`. When you clear existing violations, run `bun scripts/lint.ts --update-baseline` to lock in the lower baseline. The one exception is the PR that adds a new web rule: it records that rule's existing violations once with `bun scripts/lint.ts --update-baseline --record-new-rule=<rule>`, which refuses any rule already in the baseline. Never hand-edit the file.
 
 ## Bun native, fast tools
 
