@@ -320,7 +320,7 @@
     "apps/web/main.tsx": {
       "eslint(no-shadow)": 7,
       "eslint(no-unsafe-finally)": 2,
-      "unicorn(consistent-function-scoping)": 2
+      "unicorn(consistent-function-scoping)": 1
     },
     "apps/web/pool-configuration.tsx": {
       "eslint(no-shadow)": 2,

@@ -8,7 +8,7 @@ export function Card({ className, ...props }: ComponentProps<"section">) {
     <section
       data-slot="card"
       className={cn(
-        "min-w-0 rounded-[var(--radius)] bg-[var(--paper)]",
+        "grid min-w-0 gap-[var(--space-3)] rounded-[var(--radius)] border border-[var(--border)] bg-[var(--paper)] p-[var(--panel-space)]",
         className,
       )}
       {...props}
@@ -21,7 +21,7 @@ export function CardHeader({ className, ...props }: ComponentProps<"div">) {
     <div
       data-slot="card-header"
       className={cn(
-        "flex flex-wrap items-center justify-between gap-2 pb-[var(--space-3)]",
+        "flex flex-wrap items-center justify-between gap-2",
         className,
       )}
       {...props}

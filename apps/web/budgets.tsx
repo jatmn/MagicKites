@@ -29,7 +29,9 @@ import {
   Label,
   NativeSelect,
   StatusBadge,
+  DetailsSheet,
   TechnicalDetails,
+  type TechnicalDetailItem,
   type StatusTone,
 } from "./ui/index.ts";
 
@@ -226,9 +228,9 @@ function BudgetDialog({
         <DialogHeader>
           <DialogTitle>Budget · {budgetName(budget)}</DialogTitle>
         </DialogHeader>
-        <BudgetDetails
-          budget={budget}
-          currentPeriodStart={currentPeriodStart}
+        <TechnicalDetails
+          label="Policy details"
+          items={policyDetails(budget, currentPeriodStart)}
         />
         {budget.hold && capabilities.includes("release-hold") && (
           <FormSection
@@ -327,40 +329,32 @@ function BudgetDialog({
   );
 }
 
-function BudgetDetails({
-  budget,
-  currentPeriodStart,
-}: {
-  budget: BudgetView;
-  currentPeriodStart?: number | undefined;
-}) {
+function policyDetails(
+  budget: BudgetView,
+  currentPeriodStart: number | undefined,
+): TechnicalDetailItem[] {
   const policy = budget.policy;
-  return (
-    <TechnicalDetails
-      label="Policy details"
-      items={[
-        {
-          label: "Standing",
-          value: describeBudgetStanding(budget, currentPeriodStart),
-        },
-        {
-          label: "Warn at",
-          value:
-            policy.warningMicrodollars === null
-              ? "At the limit"
-              : formatMicrodollars(policy.warningMicrodollars),
-        },
-        {
-          label: "Safety margin",
-          value: formatMicrodollars(policy.reserveMicrodollars),
-        },
-        {
-          label: "Per new runner",
-          value: formatMicrodollars(budget.effectiveAllowanceMicrodollars),
-        },
-      ]}
-    />
-  );
+  return [
+    {
+      label: "Standing",
+      value: describeBudgetStanding(budget, currentPeriodStart),
+    },
+    {
+      label: "Warn at",
+      value:
+        policy.warningMicrodollars === null
+          ? "At the limit"
+          : formatMicrodollars(policy.warningMicrodollars),
+    },
+    {
+      label: "Safety margin",
+      value: formatMicrodollars(policy.reserveMicrodollars),
+    },
+    {
+      label: "Per new runner",
+      value: formatMicrodollars(budget.effectiveAllowanceMicrodollars),
+    },
+  ];
 }
 const keyFor = (budget: BudgetView) =>
   budget.scope.kind === "fleet" ? "fleet" : "pool:" + budget.scope.poolId;
@@ -405,7 +399,12 @@ function budgetColumns(
       id: "details",
       header: "Details",
       cell: (b) => (
-        <BudgetDetails budget={b} currentPeriodStart={currentPeriodStart} />
+        <DetailsSheet
+          label="Policy details"
+          triggerLabel={"Policy details for " + budgetName(b)}
+          title={"Budget · " + budgetName(b)}
+          items={policyDetails(b, currentPeriodStart)}
+        />
       ),
     },
     {

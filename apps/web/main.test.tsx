@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { AlertsPayload } from "./activity-model.ts";
@@ -174,8 +174,6 @@ function createDashboardHarness(initialHash = "") {
     ["account-role", false],
     ["sign-out", false],
     ["fleet-update", true],
-    ["shortcuts-trigger", true],
-    ["shortcuts-dialog", false],
     ["notice", false],
     ["sign-in", true],
     ["fleet", true],
@@ -2096,6 +2094,39 @@ test("a delayed alert mutation cannot overwrite counts after pool access changes
     openCount: 1,
   });
   expect(harness.html("fleet-update")).toContain("0 open alerts");
+});
+
+test("the global Refresh reloads Users and Jobs history now that they have no page refresh buttons", async () => {
+  const harness = createDashboardHarness("#/users");
+  const access = healthyFleet.access;
+  harness.setFetch((url) => {
+    if (url === "/v1/session") return Response.json(adminSession);
+    if (url === "/v1/fleet") return Response.json(healthyFleet);
+    if (url === "/v1/activity") return Response.json({ access, activity: [] });
+    if (url === "/v1/alerts") return Response.json({ access, alerts: [] });
+    return new Response(null, { status: 404 });
+  });
+  const dashboard = startDashboard({
+    createContainerRoot: harness.createContainerRoot,
+  });
+  cleanup.push(() => dashboard.stop());
+  await waitFor(() => harness.elements.get("refresh")?.hidden === false);
+  const invalidate = spyOn(queries, "invalidateQueries");
+  cleanup.push(() => invalidate.mockRestore());
+  const refreshed = () =>
+    invalidate.mock.calls.map(([filters]) => filters?.queryKey);
+  const clickRefresh = () => {
+    for (const listener of harness.elements
+      .get("refresh")
+      ?.listeners.get("click") ?? [])
+      listener(new Event("click"));
+  };
+  clickRefresh();
+  expect(refreshed()).toContainEqual(["access"]);
+  expect(refreshed()).not.toContainEqual(["job-history"]);
+  harness.navigate("#/jobs/history");
+  clickRefresh();
+  expect(refreshed()).toContainEqual(["job-history"]);
 });
 
 test("Analytics tabs persist in the URL across reloads, keep focus on tab switches, collapse Filters by default, and place Job health and Custom metric inside Resources", async () => {

@@ -30,7 +30,7 @@ export function SelectTrigger({
     <SelectPrimitive.Trigger
       data-slot="select-trigger"
       className={cn(
-        "inline-flex min-h-9 w-full items-center justify-between gap-2 rounded-[var(--radius)] border border-[var(--field-border)] bg-[var(--input-bg)] px-3 py-1.5 text-[length:var(--text-sm)] font-medium text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus)] disabled:cursor-not-allowed disabled:opacity-55 [&>span]:line-clamp-1",
+        "inline-flex min-h-9 w-full max-w-xs items-center justify-between gap-2 rounded-md border border-[var(--field-border)] bg-[var(--input-bg)] px-3 py-1.5 text-[length:var(--text-sm)] font-medium text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus)] disabled:cursor-not-allowed disabled:opacity-55 [&>span]:line-clamp-1",
         className,
       )}
       {...props}
@@ -122,9 +122,15 @@ export function SelectSeparator({
   );
 }
 
+// Inset caret drawn from two currentColor gradients so it follows the theme
+// without wrapping the native control.
+const nativeSelectChevron =
+  "appearance-none bg-no-repeat bg-[image:linear-gradient(45deg,transparent_50%,currentColor_50%),linear-gradient(135deg,currentColor_50%,transparent_50%)] bg-[size:0.3125rem_0.3125rem] bg-[position:calc(100%_-_1rem)_55%,calc(100%_-_0.6875rem)_55%]";
+
 /**
  * Shared native `<select>` primitive for compact toolbar and form selects that
- * submit standard HTML form values or need minimal overhead.
+ * submit standard HTML form values or need minimal overhead. It sizes to its
+ * options and matches the height and radius of the same-size `Button`.
  */
 export function NativeSelect({
   variant = "default",
@@ -135,14 +141,16 @@ export function NativeSelect({
     <select
       data-slot="native-select"
       className={cn(
-        "max-w-full min-w-0 scroll-mt-22 border focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus)] disabled:cursor-not-allowed disabled:opacity-55 aria-invalid:border-[var(--error)]",
+        "w-fit max-w-full min-w-0 scroll-mt-22 rounded-md border pr-8",
+        nativeSelectChevron,
+        "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus)] disabled:cursor-not-allowed disabled:opacity-55 aria-invalid:border-[var(--error)]",
         variant === "sidebar"
-          ? "min-h-8 rounded-md border-[var(--sidebar-control-border)] bg-[var(--sidebar-control-bg)] px-2 py-1 text-[length:var(--text-xs)] text-[var(--sidebar-ink)]"
+          ? "min-h-8 border-[var(--sidebar-control-border)] bg-[var(--sidebar-control-bg)] py-1 pl-2 text-[length:var(--text-xs)] text-[var(--sidebar-ink)]"
           : cn(
-              "rounded-[var(--radius)] border-[var(--field-border)] bg-[var(--input-bg)] text-[length:var(--text-sm)] text-[var(--ink)]",
+              "border-[var(--field-border)] bg-[var(--input-bg)] text-[length:var(--text-sm)] text-[var(--ink)]",
               variant === "compact"
-                ? "px-2 py-1 font-semibold"
-                : "min-h-9 px-2.5 py-1.5 font-medium",
+                ? "min-h-8 py-1 pl-2 font-semibold"
+                : "min-h-9 py-1.5 pl-2.5 font-medium",
             ),
         className,
       )}

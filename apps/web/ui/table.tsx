@@ -81,7 +81,9 @@ export function TableHead({
       data-slot="table-head"
       scope="col"
       className={cn(
-        "px-3 py-2.5 text-[length:var(--text-xs)] font-semibold whitespace-nowrap text-[var(--muted)] [&_button]:cursor-pointer [&_button]:border-0 [&_button]:bg-transparent [&_button]:text-inherit [&_button]:hover:underline aria-[sort=ascending]:[&_button]:after:content-['_↑'] aria-[sort=descending]:[&_button]:after:content-['_↓']",
+        "px-3 py-1.5 text-[length:var(--text-xs)] font-semibold whitespace-nowrap text-[var(--muted)]",
+        // Sort buttons read as header text; help tips keep their own look.
+        "aria-[sort=ascending]:[&_button]:after:content-['_↑'] aria-[sort=descending]:[&_button]:after:content-['_↓'] [&_button:not([data-slot=tooltip-trigger])]:cursor-pointer [&_button:not([data-slot=tooltip-trigger])]:border-0 [&_button:not([data-slot=tooltip-trigger])]:bg-transparent [&_button:not([data-slot=tooltip-trigger])]:text-inherit [&_button:not([data-slot=tooltip-trigger])]:hover:underline",
         align === "right" ? "text-right" : "text-left",
         className,
       )}
@@ -99,7 +101,7 @@ export function TableCell({
     <td
       data-slot="table-cell"
       className={cn(
-        "px-3 py-2.5 align-middle wrap-break-word tabular-nums [&_small]:mt-1 [&_small]:block [&_small]:text-[length:var(--text-xs)] [&_small]:wrap-anywhere [&_small]:text-[var(--muted)]",
+        "px-3 py-1.5 align-middle wrap-break-word tabular-nums [&_small]:mt-0.5 [&_small]:block [&_small]:text-[length:var(--text-xs)] [&_small]:wrap-anywhere [&_small]:text-[var(--muted)]",
         align === "right" ? "text-right tabular-nums" : "text-left",
         className,
       )}

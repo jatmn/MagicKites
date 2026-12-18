@@ -163,6 +163,7 @@ export function FleetStatusLinks({
   return (
     <div className="flex flex-wrap items-center gap-2" aria-live="polite">
       <a
+        className="inline-flex no-underline"
         href={href}
         aria-label={`Fleet health ${label}. ${stream}. View alerts`}
         title={`${stream} · Last updated ${timeShort.format(updatedAt)}`}
@@ -172,6 +173,7 @@ export function FleetStatusLinks({
         </StatusBadge>
       </a>
       <a
+        className="inline-flex no-underline"
         href={href}
         aria-label={
           critical ? `${alertLabel} (${critical} critical)` : undefined

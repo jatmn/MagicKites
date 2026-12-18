@@ -80,6 +80,7 @@ import {
   InfoTip,
   Input,
   NativeSelect,
+  Disclosure,
   Table,
   TableHead,
   TableHeader,
@@ -463,9 +464,6 @@ export function overviewSparkSpecs(
 const filtersClasses =
   "analytics-filters grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] items-end gap-3 [&>label]:grid [&>label]:min-w-0 [&>label]:gap-1 [&>label]:text-[length:var(--text-sm)] [&>label]:font-semibold [&>label]:text-[var(--muted)] [&_select]:w-full";
 
-const detailClasses =
-  "analytics-detail min-w-0 border-t border-[var(--border)] py-2 text-[length:var(--text-sm)] [&>ul]:my-2 [&>ul]:grid [&>ul]:gap-1 [&>ul]:ps-6";
-
 const subsectionClasses =
   "analytics-subsection grid min-w-0 gap-3 border-t border-[var(--border)] pt-4";
 
@@ -586,12 +584,10 @@ function EventLinks({
 }) {
   if (!events.length) return null;
   return (
-    <details className={detailClasses}>
-      <summary>
-        Activity markers ({events.length}
-        {moreEvents ? "+" : ""})
-      </summary>
-      <ul>
+    <Disclosure
+      label={`Activity markers (${events.length}${moreEvents ? "+" : ""})`}
+    >
+      <ul className="grid gap-1 ps-6">
         {events.map((event) => (
           <li key={event.id}>
             <a href={analyticsEventHref(event)}>
@@ -608,7 +604,7 @@ function EventLinks({
           <InfoTip text="Shorten the date range for earlier events." />
         </span>
       )}
-    </details>
+    </Disclosure>
   );
 }
 
@@ -643,11 +639,7 @@ function RecentMeasurements({ data }: { data: AnalyticsResponse }) {
         .slice(0, 25)
     : [];
   return (
-    <details
-      className={detailClasses}
-      onToggle={(event) => setOpen(event.currentTarget.open)}
-    >
-      <summary>Recent data points</summary>
+    <Disclosure label="Recent data points" open={open} onOpenChange={setOpen}>
       {open && (
         <div
           className="min-w-0"
@@ -685,7 +677,7 @@ function RecentMeasurements({ data }: { data: AnalyticsResponse }) {
           </Table>
         </div>
       )}
-    </details>
+    </Disclosure>
   );
 }
 
@@ -1618,8 +1610,7 @@ export function ContainerTimes({ summary }: { summary: ContainerSummary }) {
           reason="Try a wider range."
         />
       )}
-      <details className={detailClasses}>
-        <summary>Uptime by runner</summary>
+      <Disclosure label="Uptime by runner">
         {summary.containersList?.length ? (
           <div
             className="min-w-0"
@@ -1672,7 +1663,7 @@ export function ContainerTimes({ summary }: { summary: ContainerSummary }) {
             <InfoTip text="Narrow the filters to see other runners." />
           </span>
         )}
-      </details>
+      </Disclosure>
     </div>
   );
 }

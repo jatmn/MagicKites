@@ -191,6 +191,8 @@ test("Users routes render one directory table, hiding numeric IDs and grant synt
       expect(html.match(/data-slot="data-table"/g)).toHaveLength(1);
       expect(html).not.toMatch(/725184\d|\*|<details|Manage access|<select/);
       const table = html.slice(html.indexOf("<table"));
+      expect(table).not.toContain('data-slot="technical-details"');
+      expect(html).not.toContain("Refresh access settings");
       if (id === "list") {
         expect(html).toContain("Add user");
         expect(table).toContain(
@@ -198,12 +200,13 @@ test("Users routes render one directory table, hiding numeric IDs and grant synt
         );
         expect(table).toContain(">Admin</td>");
         expect(table).toContain("Installation and all pools, Linux builds");
-        expect(table).toContain("Technical details");
+        expect(table).toContain('aria-label="Details for alex"');
         expect(table.match(/>Suspend<\/button>/g)).toHaveLength(1);
         expect(table.match(/>Remove<\/button>/g)).toHaveLength(1);
         expect(table).toContain("Last admin");
       } else if (id === "requests") {
         expect(table).toContain(">sam<");
+        expect(table).toContain('aria-label="Details for sam"');
         expect(table).toContain(">Approve</button>");
         expect(table).toMatch(/class="[^"]*danger[^"]*">Ignore<\/button>/);
       } else if (id === "teams") {
@@ -218,7 +221,7 @@ test("Users routes render one directory table, hiding numeric IDs and grant synt
       } else {
         expect(table).toContain(">alex<");
         expect(table).toContain("Updated grants");
-        expect(table).toContain("Technical details");
+        expect(table).toContain('data-slot="details-sheet-trigger"');
       }
     }
     const renderEditor = (options: typeof pools) =>

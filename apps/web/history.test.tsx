@@ -623,6 +623,11 @@ test("stale fleet updates do not show healthy even when there are no open alerts
   expect(html).toContain("Attention");
   expect(html).toContain("Out of date");
   expect(html).toContain("0 open alerts");
+  // Both top-bar pills share the compact badge size inside line-box-free links.
+  const links = html.match(/<a\b[^>]*>/g) ?? [];
+  expect(links).toHaveLength(2);
+  for (const link of links) expect(link).toContain("inline-flex");
+  expect(html.match(/data-size="compact"/g)).toHaveLength(2);
 });
 
 test("empty ContainerTimes shows 0 runner hours instead of Unknown", () => {

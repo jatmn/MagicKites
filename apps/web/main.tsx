@@ -26,10 +26,8 @@ import {
   dashboardSections,
   settingsPages,
   type SettingsPage,
-  isShortcutIgnoredTarget,
   parseDashboardRoute,
   resolveDashboardRedirect,
-  resolveGoShortcut,
   takeDashboardDestination,
   type FleetPeriod,
 } from "./dashboard-navigation.ts";
@@ -259,8 +257,6 @@ export function startDashboard(options?: StartDashboardOptions) {
   const signOutButton = byId<HTMLButtonElement>("sign-out");
   const update = byId("fleet-update");
   const updateRoot = makeRoot(update);
-  const shortcutsTrigger = byId<HTMLButtonElement>("shortcuts-trigger");
-  const shortcutsDialog = byId<HTMLDialogElement>("shortcuts-dialog");
   const notice = byId("notice");
   const signIn = byId("sign-in");
   const fleet = byId("fleet");
@@ -1008,8 +1004,6 @@ export function startDashboard(options?: StartDashboardOptions) {
     signedOut = true;
     clearFleet();
     refresh.hidden = true;
-    shortcutsTrigger.hidden = true;
-    if (shortcutsDialog.open) shortcutsDialog.close();
     signIn.hidden = false;
     renderNotice();
   }
@@ -2114,7 +2108,6 @@ export function startDashboard(options?: StartDashboardOptions) {
       }
       renderIdentity();
       refresh.hidden = false;
-      shortcutsTrigger.hidden = false;
       if (
         previous === null ||
         scopeChanged ||
@@ -2306,7 +2299,6 @@ export function startDashboard(options?: StartDashboardOptions) {
       if (inFlight !== controller) return;
       inFlight = null;
       refresh.hidden = signedOut;
-      shortcutsTrigger.hidden = signedOut;
       refresh.removeAttribute("aria-busy");
       if (!shouldScheduleRetry) return;
       const refreshNow = forceNextPoll || controller.signal.aborted;
@@ -2439,6 +2431,10 @@ export function startDashboard(options?: StartDashboardOptions) {
       void queries.invalidateQueries({ queryKey: ["savings"] });
     if (route.section === "history")
       void queries.invalidateQueries({ queryKey: ["manager-history"] });
+    if (route.section === "jobs")
+      void queries.invalidateQueries({ queryKey: ["job-history"] });
+    if (route.section === "users")
+      void queries.invalidateQueries({ queryKey: ["access"] });
     if (route.section === "settings" && currentSession) {
       void queries.invalidateQueries({ queryKey: ["manager-capacity"] });
       void queries.invalidateQueries({ queryKey: ["api-usage"] });
@@ -2454,86 +2450,6 @@ export function startDashboard(options?: StartDashboardOptions) {
       });
     if (route.section === "releases") releasesView?.refresh();
   }
-
-  function focusActiveSearch() {
-    for (const id of [
-      "worker-search",
-      "pool-search",
-      "activity-search",
-      "release-search",
-    ]) {
-      const input = document.getElementById(id) as HTMLInputElement | null;
-      if (input && input.offsetParent !== null) {
-        input.focus();
-        input.select();
-        return;
-      }
-    }
-  }
-
-  let pendingGo = false;
-  let pendingGoTimer: ReturnType<typeof setTimeout> | undefined;
-  const clearPendingGo = () => {
-    pendingGo = false;
-    clearTimeout(pendingGoTimer);
-    pendingGoTimer = undefined;
-  };
-
-  shortcutsTrigger.addEventListener("click", () => {
-    if (!shortcutsDialog.open) shortcutsDialog.showModal();
-  });
-
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (
-      !currentSession ||
-      signedOut ||
-      event.ctrlKey ||
-      event.metaKey ||
-      event.altKey
-    )
-      return;
-    const openDialogElement = document.querySelector("dialog[open]");
-    if (
-      isShortcutIgnoredTarget(
-        event.target as HTMLElement | null,
-        Boolean(openDialogElement),
-      )
-    ) {
-      clearPendingGo();
-      return;
-    }
-    if (pendingGo) {
-      const targetSection = resolveGoShortcut(event.key);
-      clearPendingGo();
-      if (targetSection) {
-        event.preventDefault();
-        window.location.hash = dashboardHref({ section: targetSection });
-        return;
-      }
-    }
-    if (event.repeat) return;
-    if (event.key === "g" && !event.shiftKey) {
-      pendingGo = true;
-      clearTimeout(pendingGoTimer);
-      pendingGoTimer = setTimeout(clearPendingGo, 1_000);
-      return;
-    }
-    if (event.key === "/") {
-      event.preventDefault();
-      focusActiveSearch();
-      return;
-    }
-    if (event.key === "r" && !event.shiftKey) {
-      event.preventDefault();
-      triggerRefresh();
-      return;
-    }
-    if (event.key === "?") {
-      event.preventDefault();
-      if (!shortcutsDialog.open) shortcutsDialog.showModal();
-    }
-  };
-  document.addEventListener("keydown", onKeyDown);
 
   refresh.addEventListener("click", triggerRefresh);
   const onVisibilityChange = () => {
@@ -2551,13 +2467,11 @@ export function startDashboard(options?: StartDashboardOptions) {
     stop() {
       signedOut = true;
       clearTimeout(timer);
-      clearPendingGo();
       inFlight?.abort();
       closeFleetStream();
       resetAccountViews();
       window.removeEventListener("hashchange", onHashChange);
       window.removeEventListener("beforeunload", onBeforeUnload);
-      document.removeEventListener("keydown", onKeyDown);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     },
   };

@@ -19,7 +19,7 @@ const variantClasses: Record<ButtonVariant, string> = {
   default:
     "button primary border-[var(--action)] bg-[var(--action)] text-[var(--action-ink)] hover:border-[var(--action-hover)] hover:bg-[var(--action-hover)]",
   outline:
-    "button secondary border-[var(--field-border)] bg-[var(--paper)] text-[var(--ink)] hover:bg-[var(--surface)] disabled:text-[var(--muted)]",
+    "button secondary border-[var(--field-border)] bg-[var(--control)] text-[var(--ink)] hover:bg-[color-mix(in_srgb,var(--control)_88%,var(--ink))] active:bg-[color-mix(in_srgb,var(--control)_80%,var(--ink))] disabled:text-[var(--muted)]",
   "accent-outline":
     "cursor-pointer border border-[var(--accent-border)] bg-[var(--paper)] text-[var(--accent)] hover:bg-[var(--accent-soft)]",
   "destructive-outline":

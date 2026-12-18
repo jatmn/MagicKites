@@ -32,7 +32,7 @@ function EnabledInfoTip({
           className={
             children != null
               ? "cursor-help border-0 bg-transparent p-0 text-inherit underline decoration-dotted"
-              : "relative z-[1] inline-flex size-[1.15rem] shrink-0 cursor-help items-center justify-center rounded-full border border-[var(--border)] bg-[var(--paper)] p-0 text-[length:var(--text-xs)] leading-none font-bold text-[var(--muted)] hover:border-[var(--field-border)] hover:text-[var(--ink)] focus-visible:border-[var(--field-border)] focus-visible:text-[var(--ink)]"
+              : "relative z-[1] inline-flex size-[1.15rem] shrink-0 cursor-help items-center justify-center rounded-full border border-[var(--field-border)] bg-[var(--control)] p-0 text-[length:var(--text-xs)] leading-none font-bold text-[var(--ink)] hover:border-[var(--accent-border)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)] focus-visible:border-[var(--accent-border)] focus-visible:bg-[var(--accent-soft)] focus-visible:text-[var(--accent)]"
           }
           aria-label={label ?? text}
           title={open ? undefined : text}

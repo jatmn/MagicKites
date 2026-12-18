@@ -1024,16 +1024,13 @@ test("every icon button across all dashboard views has aria-label, title tooltip
   expect(iconLabels).toEqual(
     expect.arrayContaining([
       "DashboardShell: Sign out",
-      "DashboardShell: Keyboard shortcuts",
       "DashboardShell: Refresh",
-      "DashboardShell: Close",
       "CreatePool: Show image repository options",
       "CreatePool: Show image version name (tag) options",
       "RunnerTable: Export runners as CSV",
       "RunnerTable: Export runners as JSON",
       "AnalyticsChart: Brush zoom",
       "AnalyticsChart: Reset chart zoom",
-      "Savings: Refresh savings",
       "BunnyPermissionsHealth: Re-check Bunny permissions",
       "DialogHeading: Close",
     ]),

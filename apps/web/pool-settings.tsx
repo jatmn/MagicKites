@@ -1,9 +1,6 @@
 import { noticeClasses } from "./ui/alert.tsx";
-import {
-  fieldClasses,
-  formGridClasses,
-  advancedClasses,
-} from "./ui/form-section.tsx";
+import { fieldClasses, formGridClasses } from "./ui/form-section.tsx";
+import { Disclosure } from "./ui/disclosure.tsx";
 import {
   useEffect,
   useId,
@@ -760,14 +757,16 @@ export function Scaling({
     report !== undefined
       ? summarizePoolBurstiness(report, baselineRunners)
       : null;
-  const advancedFields = useRef<HTMLDetailsElement>(null);
+  const advancedFields = useRef<HTMLDivElement>(null);
   const advancedDraft =
     draft.shutdownQuietMinutes !== undefined ||
     draft.runnerRefreshMinutes !== undefined;
-  useEffect(() => {
-    if (advancedDraft && advancedFields.current)
-      advancedFields.current.open = true;
-  }, [advancedDraft]);
+  const [advancedOpen, setAdvancedOpen] = useState(advancedDraft);
+  const [openedForDraft, setOpenedForDraft] = useState(advancedDraft);
+  if (openedForDraft !== advancedDraft) {
+    setOpenedForDraft(advancedDraft);
+    if (advancedDraft) setAdvancedOpen(true);
+  }
   function edit(name: keyof Draft, value: string) {
     const edits = { ...draft };
     if (value === defaults[name]) delete edits[name];
@@ -869,7 +868,7 @@ export function Scaling({
             target instanceof HTMLInputElement &&
             advancedFields.current?.contains(target)
           )
-            advancedFields.current.open = true;
+            setAdvancedOpen(true);
           reportInvalid(event, message);
         }}
         onInput={(event) => recheck(event)}
@@ -941,12 +940,14 @@ export function Scaling({
           </Alert>
         )}
         {(hasMode || advancedDraft) && (
-          <details
+          <Disclosure
             data-slot="advanced-settings"
-            className={advancedClasses}
+            label="Advanced scaling"
+            keepMounted
+            open={advancedOpen}
+            onOpenChange={setAdvancedOpen}
             ref={advancedFields}
           >
-            <summary>Advanced scaling</summary>
             <div className={formGridClasses}>
               {number("shutdownQuietMinutes", 0)}
               {number(
@@ -956,7 +957,7 @@ export function Scaling({
                 poolSettingsLabels.replaceIdleHint,
               )}
             </div>
-          </details>
+          </Disclosure>
         )}
         {enabled && (
           <>
@@ -1006,12 +1007,13 @@ export function Scaling({
         )}
       </form>
       {enabled && maximum > 0 && (
-        <details
+        <Disclosure
           aria-label="Quick scaling presets"
+          label="Quick scaling presets & last 24 hours"
+          keepMounted
           open={preview}
-          onToggle={(event) => setPreview(event.currentTarget.open)}
+          onOpenChange={setPreview}
         >
-          <summary>Quick scaling presets &amp; last 24 hours</summary>
           <div className="flex flex-wrap items-center gap-2">
             <InfoTip text="Choose a preset to fill the form, then edit the fields before saving." />
             <ActionButton
@@ -1120,7 +1122,7 @@ export function Scaling({
               warm,
             )}
           {showSchedule && estimate("During working hours", scheduled)}
-        </details>
+        </Disclosure>
       )}
     </Section>
   );

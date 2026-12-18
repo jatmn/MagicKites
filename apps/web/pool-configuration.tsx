@@ -3,7 +3,6 @@ import {
   fieldClasses,
   formGridClasses,
   fieldsetClasses,
-  advancedClasses,
   fieldErrorClasses,
   FieldHelp,
 } from "./ui/form-section.tsx";
@@ -29,6 +28,7 @@ import {
   PageShell,
   InfoTip,
   Button,
+  Disclosure,
 } from "./ui/index.ts";
 import { readJson } from "./queries.ts";
 import { send, poolCapabilities, type EditorSession } from "./settings.ts";
@@ -598,7 +598,8 @@ export function RunnerConfiguration({
             // The browser refuses constrained fields before submit runs, so record its message beside each one.
             if (!(target instanceof HTMLInputElement)) return;
             // A closed Advanced section hides its fields, so open it to show the error.
-            if (target.closest("details")) setAdvancedOpen(true);
+            if (target.closest('[data-slot="advanced-settings"]'))
+              setAdvancedOpen(true);
             const { name, validationMessage } = target;
             setErrors((previous) => ({
               ...previous,
@@ -766,17 +767,13 @@ export function RunnerConfiguration({
             )}
           </fieldset>
           {can("set-runner-resources") && (
-            <details
+            <Disclosure
               data-slot="advanced-settings"
-              className={advancedClasses}
+              label={`Advanced (optional — extra services, persistent volumes, ${remoteBuilderLabels.heading.toLowerCase()} and limits for one runner)`}
+              keepMounted
               open={advancedOpen}
-              onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
+              onOpenChange={setAdvancedOpen}
             >
-              <summary>
-                Advanced (optional — extra services, persistent volumes,{" "}
-                {remoteBuilderLabels.heading.toLowerCase()} and limits for one
-                runner)
-              </summary>
               <fieldset
                 className="m-0 grid min-w-0 gap-2.5 border-0 p-0"
                 disabled={pending}
@@ -883,7 +880,7 @@ export function RunnerConfiguration({
                   }}
                 />
               </fieldset>
-            </details>
+            </Disclosure>
           )}
           <div className="flex flex-wrap items-center gap-2">
             <ActionButton
