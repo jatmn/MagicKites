@@ -24,6 +24,7 @@ import {
   type DataTableColumn,
   EmptyState,
   FormField,
+  InfoTip,
   Input,
   PageHeader,
   PageShell,
@@ -81,6 +82,13 @@ const newEntry: Partial<Record<UsersPage, { label: string; editor: Editor }>> =
     },
     invites: { label: "Create invite", editor: { action: "invite" } },
   };
+
+const pageHelp: Partial<Record<UsersPage, string>> = {
+  requests:
+    "A request is logged when a GitHub user without access signs in and sees the No access screen.",
+  invites:
+    "Create invite makes a single-use link to copy and share. MagicKites doesn't send email.",
+};
 
 const actions: Record<string, string> = {
   add: "Added user",
@@ -645,6 +653,9 @@ export default function Users({
         <PageHeader
           as="h2"
           title={usersPages.find((item) => item.id === page)?.label}
+          status={
+            pageHelp[page] ? <InfoTip text={pageHelp[page]} /> : undefined
+          }
           actions={
             !editor &&
             available &&

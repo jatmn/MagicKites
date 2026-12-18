@@ -1485,3 +1485,143 @@ test("a failed Jobs refresh shows one cause, preserves known jobs and withholds 
     globalThis.fetch = original;
   }
 });
+
+test("queue controls explain intake and why Start runner is disabled, and Search fits its placeholder", () => {
+  const html = (pool: PoolQueueSummaryView, session = managerSession) =>
+    renderToStaticMarkup(
+      <JobsPanel
+        data={{ ...sampleJobsResponse, pools: [pool] }}
+        session={session}
+        selectedPoolId="pool-a"
+      />,
+    );
+  const live = html(samplePoolSummary);
+  expect(live).toMatch(
+    /data-hint="Pausing lets running jobs finish, then runners take no new jobs\. Queued jobs keep waiting until you resume\."[^>]*><button[^>]*aria-label="Pause intake for Linux CI"/,
+  );
+  expect(live).toContain('data-hint="Start a runner now in Linux CI"');
+  // Search is wide enough for "Job, pipeline or repository".
+  expect(live).toMatch(
+    /<div data-slot="form-field" class="[^"]*w-72[^"]*"><div[^>]*><label[^>]*for="jobs-search"/,
+  );
+
+  const paused = html({ ...samplePoolSummary, intakePaused: true });
+  expect(paused).toContain(
+    'data-hint="Resuming lets runners take queued jobs again."',
+  );
+
+  // A disabled Start runner keeps a hover tip and a description with the reason.
+  const full = html({ ...samplePoolSummary, canStartRunner: false });
+  expect(full).toMatch(
+    /<span data-slot="tooltip-hint" data-hint="Pool is already at its maximum runners or turned off" class="[^"]*" data-state="closed"><button[^>]*disabled="" aria-describedby="[^"]+">Start runner<\/button>/,
+  );
+  const viewer = html(samplePoolSummary, {
+    ...managerSession,
+    role: "read-only",
+    capabilities: { pool: ["view-status"], installation: [] },
+  });
+  expect(viewer).toMatch(
+    /data-hint="Manager access required to start a runner"[^>]*><button[^>]*disabled=""/,
+  );
+  expect(viewer).toMatch(
+    /data-hint="Manager access required to change intake\. Pausing[^"]*"[^>]*><button[^>]*disabled=""/,
+  );
+});
+
+test("Approvals explains itself and picks only GitHub pools", () => {
+  const queryKey = ["manager-panel", "/v1/jobs"];
+  const data = {
+    ...sampleJobsResponse,
+    githubPolicy: true,
+    pools: [
+      { ...samplePoolSummary, awaitingApproval: 1 },
+      {
+        ...samplePoolSummary,
+        poolId: "pool-bk",
+        poolName: "Buildkite only",
+      },
+    ],
+  };
+  queries.setQueryData(queryKey, data);
+  let html = "";
+  const jobs = createJobs({ hidden: true } as HTMLElement, {
+    createContainerRoot: () => ({
+      render(node) {
+        html = renderToStaticMarkup(node);
+      },
+    }),
+  });
+  try {
+    jobs.setSession({ ...managerSession, ...data.access });
+    jobs.setVisible(true);
+    jobs.setRoute({ section: "jobs", view: "approvals" });
+    expect(html).toContain(
+      'aria-label="GitHub jobs from forks or unverified contributors wait here until a manager approves or rejects them."',
+    );
+    const picker = html.slice(
+      html.indexOf('id="jobs-filter"'),
+      html.indexOf("</select>", html.indexOf('id="jobs-filter"')),
+    );
+    expect(picker).toContain(">All pools<");
+    expect(picker).toContain(">Linux CI<");
+    expect(picker).not.toContain("Buildkite only");
+  } finally {
+    jobs.hide();
+    queries.clear();
+  }
+});
+
+test("one failed Jobs poll keeps known jobs without a warning; a second names the cause and the last good poll", async () => {
+  const queryKey = ["manager-panel", "/v1/jobs"];
+  const original = globalThis.fetch;
+  let html = "";
+  const updates: [JobsResponse | undefined, string | undefined][] = [];
+  const jobs = createJobs({ hidden: true } as HTMLElement, {
+    createContainerRoot: () => ({
+      render(node) {
+        html = renderToStaticMarkup(node);
+      },
+    }),
+    onData: (data, error) => updates.push([data, error]),
+  });
+  try {
+    queries.setQueryData(queryKey, sampleJobsResponse);
+    globalThis.fetch = (async () =>
+      Response.json(
+        {
+          message:
+            "Couldn't read Buildkite jobs: Buildkite was temporarily unavailable (HTTP 502). MagicKites will try again.",
+        },
+        { status: 503 },
+      )) as unknown as typeof fetch;
+    jobs.setSession({ ...managerSession, ...sampleJobsResponse.access });
+    jobs.setVisible(true);
+    await queries.refetchQueries({ queryKey });
+    expect(html).toContain("Unit tests");
+    expect(html).not.toContain('data-slot="empty-state"');
+    expect(updates.at(-1)).toEqual([sampleJobsResponse, undefined]);
+
+    await queries.refetchQueries({ queryKey });
+    expect(
+      html.match(/Buildkite returned HTTP 502\. Retrying\./g),
+    ).toHaveLength(1);
+    expect(html).toContain("Last successful update ");
+    expect(updates.at(-1)?.[0]).toBeUndefined();
+
+    // A network error is named as such.
+    globalThis.fetch = (async () => {
+      throw new TypeError("Failed to fetch");
+    }) as unknown as typeof fetch;
+    await queries.refetchQueries({ queryKey });
+    expect(html).toContain("Network error while loading jobs.");
+
+    // Recovery clears the warning and the failure count.
+    queries.setQueryData(queryKey, sampleJobsResponse);
+    expect(html).not.toContain("Last successful update");
+    expect(updates.at(-1)).toEqual([sampleJobsResponse, undefined]);
+  } finally {
+    jobs.hide();
+    queries.clear();
+    globalThis.fetch = original;
+  }
+});

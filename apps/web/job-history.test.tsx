@@ -254,3 +254,17 @@ test("failed and canceled history rows explain how they ended in the row details
   expect(details(job)).toContain("Not recorded for this job");
   expect(details(job)).not.toContain("Reason");
 });
+
+test("the History pool filter is a dropdown of known pools with All pools", () => {
+  const pools = [
+    { poolId: "pool-a", poolName: "Linux CI" },
+    { poolId: "pool-b", poolName: "GPU" },
+  ] as unknown as Parameters<typeof JobHistory>[0]["pools"];
+  const html = renderToStaticMarkup(
+    <JobHistory query="pool=pool-b" access={access} pools={pools} />,
+  );
+  expect(html).not.toContain("<datalist");
+  expect(html).toMatch(
+    /<select[^>]*id="history-pool"[^>]*name="pool"[^>]*><option value="">All pools<\/option><option value="pool-a">Linux CI<\/option><option value="pool-b" selected="">GPU<\/option><\/select>/,
+  );
+});

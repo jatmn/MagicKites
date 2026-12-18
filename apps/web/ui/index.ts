@@ -187,6 +187,8 @@ export {
 export {
   Tooltip,
   TooltipContent,
+  TooltipHint,
   TooltipProvider,
   TooltipTrigger,
+  type TooltipHintProps,
 } from "./tooltip.tsx";

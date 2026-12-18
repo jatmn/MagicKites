@@ -1470,7 +1470,7 @@ test("flags grandfathered over-limit pools in Fleet, marks runners unhealthy whe
   const detailHtml = renderToStaticMarkup(
     <RunnerDiagnostics row={runnerRow} />,
   );
-  expect(detailHtml).toContain("<h3>Services</h3>");
+  expect(detailHtml).toContain('data-slot="card-title">Services</h2>');
   expect(detailHtml).toContain("postgres");
   expect(detailHtml).toContain("CrashLoopBackOff");
   expect(detailHtml).toContain("Restarts: 2");

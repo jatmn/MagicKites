@@ -1568,20 +1568,23 @@ type ContainerSummary = Pick<
   "containersList" | "moreContainers" | "lifetimeCounts" | "observedRunnerHours"
 >;
 
-export function ContainerTimes({ summary }: { summary: ContainerSummary }) {
+/** Runner lifetimes in their own section. Runner hours stay in the KPI row above. */
+export function ContainerTimes({
+  summary,
+}: {
+  summary: Omit<ContainerSummary, "observedRunnerHours">;
+}) {
   const ended = summary.lifetimeCounts?.some((count) => count > 0);
   return (
-    <div className="analytics-lifetimes grid min-w-0 gap-3 [&_h3]:text-[length:var(--text-base)]">
-      <StatCardGrid columns="metrics">
-        <StatCard
-          label={analyticsKpiLabels.runnerHours.label}
-          value={formatHours(summary.observedRunnerHours ?? 0)}
-          help={analyticsKpiLabels.runnerHours.tooltip}
-        />
-      </StatCardGrid>
-      <h3>{analyticsPanelTitles.containerLifetime}</h3>
+    <section
+      className={subsectionClasses}
+      aria-label={analyticsPanelTitles.containerLifetime}
+    >
+      <div className={subsectionHeadClasses}>
+        <h3>{analyticsPanelTitles.containerLifetime}</h3>
+      </div>
       {ended ? (
-        <StatCardGrid columns="metrics">
+        <StatCardGrid>
           {[
             "Under 5 min",
             "5–30 min",
@@ -1654,7 +1657,7 @@ export function ContainerTimes({ summary }: { summary: ContainerSummary }) {
           </span>
         )}
       </Disclosure>
-    </div>
+    </section>
   );
 }
 

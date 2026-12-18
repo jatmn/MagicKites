@@ -2,7 +2,7 @@ import type { DataTableColumn } from "./ui/table.tsx";
 import { QueryObserver } from "@tanstack/react-query";
 import { useMemo, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { shellLabels } from "./dashboard-labels.ts";
+import { jobsLabels, shellLabels } from "./dashboard-labels.ts";
 import { UnroutedSection } from "./github-app.tsx";
 import {
   GitHubHolds,
@@ -46,7 +46,12 @@ import {
   type RunningJobView,
   type WaitingJobView,
 } from "./jobs-model.ts";
-import { fetchResponse, ManagerRequestError, queries } from "./queries.ts";
+import {
+  classifyTransportError,
+  fetchResponse,
+  ManagerRequestError,
+  queries,
+} from "./queries.ts";
 import {
   failure,
   formatFailure,
@@ -82,6 +87,8 @@ import {
   StatusBadge,
   TabBar,
   DetailsSheet,
+  InfoTip,
+  TooltipHint,
   UnavailableState,
 } from "./ui/index.ts";
 import {
@@ -91,6 +98,7 @@ import {
   formatUsage,
   formatWaitSeconds,
   numericDateTime,
+  timeWithSeconds,
 } from "./format.ts";
 
 function LiveElapsedCell({ since }: { since: number | null }) {
@@ -267,33 +275,50 @@ function QueueControls({
   const intakeLabel = pool.intakePaused
     ? `Resume intake for ${pool.poolName}`
     : `Pause intake for ${pool.poolName}`;
+  const intakeDisabled = !canPause || busyKey !== null;
+  const intakeBlocked = !writesEnabled
+    ? `${shellLabels.writesOff}.`
+    : !canPause
+      ? "Manager access required to change intake."
+      : "";
+  const intakeTooltip = [
+    intakeBlocked,
+    pool.intakePaused
+      ? jobsLabels.resumeIntakeHelp
+      : jobsLabels.pauseIntakeHelp,
+  ]
+    .filter(Boolean)
+    .join(" ");
   const hasCurrentChoice = waitThresholdChoices.some(
     (c) => c.seconds === pool.oldestWaitAlertThresholdSeconds,
   );
 
   return (
     <>
-      <Button
-        size="sm"
-        variant="default"
-        disabled={startDisabled}
-        title={startTooltip}
-        onClick={() => onStartRunner(pool)}
-      >
-        {startBusy ? "Starting…" : "Start runner"}
-      </Button>
-      <Button
-        size="sm"
-        disabled={!canPause || busyKey !== null}
-        aria-label={intakeLabel}
-        onClick={() => onToggleIntake(pool, !pool.intakePaused)}
-      >
-        {intakeBusy
-          ? "Updating…"
-          : pool.intakePaused
-            ? "Resume intake"
-            : "Pause intake"}
-      </Button>
+      <TooltipHint text={startTooltip}>
+        <Button
+          size="sm"
+          variant="default"
+          disabled={startDisabled}
+          onClick={() => onStartRunner(pool)}
+        >
+          {startBusy ? "Starting…" : "Start runner"}
+        </Button>
+      </TooltipHint>
+      <TooltipHint text={intakeTooltip}>
+        <Button
+          size="sm"
+          disabled={intakeDisabled}
+          aria-label={intakeLabel}
+          onClick={() => onToggleIntake(pool, !pool.intakePaused)}
+        >
+          {intakeBusy
+            ? "Updating…"
+            : pool.intakePaused
+              ? "Resume intake"
+              : "Pause intake"}
+        </Button>
+      </TooltipHint>
       <FormField label="Wait alert" htmlFor="jobs-threshold">
         <NativeSelect
           id="jobs-threshold"
@@ -1392,7 +1417,11 @@ export function JobsPanel({
             onChange={setPoolFilter}
           />
         )}
-        <FormField label="Search" htmlFor="jobs-search">
+        <FormField
+          label="Search"
+          htmlFor="jobs-search"
+          className="w-72 max-w-full"
+        >
           <Input
             type="search"
             id="jobs-search"
@@ -1562,9 +1591,10 @@ type PanelRoot = { render(node: ReactNode): void };
 
 // The manager includes a safe, operator-facing message for live job failures.
 // Keep a single short cause and next step when this poll also feeds Pools.
-function queueFailure(error: Error) {
-  const message =
-    error instanceof ManagerRequestError ? error.reason : undefined;
+function queueFailureCause(error: Error) {
+  if (!(error instanceof ManagerRequestError))
+    return "Queue request failed. Check your connection or retry.";
+  const message = error.reason;
   if (message?.includes("GraphQL access"))
     return "Buildkite denied access. Enable GraphQL on the manager token.";
   if (message?.includes("rejected"))
@@ -1572,10 +1602,35 @@ function queueFailure(error: Error) {
   if (message?.includes("organization"))
     return "Buildkite denied organization access. Check the manager token.";
   if (message?.includes("quota"))
-    return "Buildkite quota exhausted. Retrying after reset.";
-  if (message?.includes("Buildkite"))
-    return "Buildkite did not return usable jobs. Retrying.";
+    return "Buildkite rate limit reached. Retrying after reset.";
+  if (message?.includes("Buildkite")) {
+    const status = /HTTP (\d{3})/.exec(message)?.[1];
+    if (status) return `Buildkite returned HTTP ${status}. Retrying.`;
+    if (message.includes("didn't respond"))
+      return "Buildkite didn't respond (timeout or network error). Retrying.";
+    return "Buildkite returned jobs MagicKites couldn't read. Retrying.";
+  }
+  if (error.kind === "timeout") return "The jobs request timed out. Retrying.";
+  if (error.kind === "network")
+    return "Network error while loading jobs. Check your connection.";
+  if (error.kind === "http" && error.status)
+    return `Jobs request failed with HTTP ${error.status}. Retrying.`;
   return "Queue request failed. Check your connection or retry.";
+}
+
+/** Access problems need an operator change, so even one failure is shown. */
+function needsAccessChange(error: Error) {
+  const message =
+    error instanceof ManagerRequestError ? (error.reason ?? "") : "";
+  return /GraphQL access|rejected|organization/.test(message);
+}
+
+function queueFailure(error: Error, lastSuccessAt: number | null) {
+  return `${queueFailureCause(error)} ${
+    lastSuccessAt
+      ? `Last successful update ${timeWithSeconds.format(lastSuccessAt)}.`
+      : "No successful update yet."
+  }`;
 }
 
 const jobsQueryKey = ["manager-panel", "/v1/jobs"] as const;
@@ -1602,11 +1657,18 @@ export function createJobs(
   let selectedPoolId = "";
   let lastData: JobsResponse | undefined;
   let lastStatus = "";
+  // A single failed poll that the next poll may fix shows no warning.
+  let failuresSinceSuccess = 0;
+  let countedErrorAt = 0;
 
   const queryOptions = () => ({
     queryKey: jobsQueryKey,
     queryFn: async ({ signal }: { signal: AbortSignal }) => {
-      const response = await fetchResponse("/v1/jobs", signal);
+      const response = await fetchResponse("/v1/jobs", signal).catch(
+        (error: unknown) => {
+          throw classifyTransportError(error, "/v1/jobs", signal);
+        },
+      );
       if (!response.ok) {
         const body = (await response
           .json()
@@ -1781,6 +1843,11 @@ export function createJobs(
           <PageHeader
             as="h2"
             title={tabs.find((tab) => tab.id === activeTab)?.label ?? "Jobs"}
+            status={
+              activeTab === "approvals" ? (
+                <InfoTip text={jobsLabels.approvalsHelp} />
+              ) : undefined
+            }
           />
         }
         subNav={subNav}
@@ -1795,7 +1862,9 @@ export function createJobs(
             <>
               {data && (
                 <PoolFilter
-                  pools={data.pools}
+                  pools={data.pools.filter(
+                    (pool) => pool.awaitingApproval !== undefined,
+                  )}
                   selected={selectedPoolId}
                   onChange={selectPool}
                 />
@@ -1843,14 +1912,27 @@ export function createJobs(
   }
 
   function update(result: ReturnType<typeof observer.getCurrentResult>) {
-    const { data, error } = result;
+    const { data, error, errorUpdatedAt, dataUpdatedAt } = result;
+    if (!error) failuresSinceSuccess = 0;
+    else if (errorUpdatedAt !== countedErrorAt) {
+      countedErrorAt = errorUpdatedAt;
+      failuresSinceSuccess += 1;
+    }
+    const transient =
+      error &&
+      data !== undefined &&
+      failuresSinceSuccess < 2 &&
+      !needsAccessChange(error);
     lastData = data;
-    lastStatus = error ? queueFailure(error) : "";
+    lastStatus =
+      error && !transient
+        ? queueFailure(error, data ? dataUpdatedAt : null)
+        : "";
     if (data || error) {
       const scoped =
         data && currentSession && sameJobsAccess(data.access, currentSession);
       options?.onData?.(
-        scoped && !error ? data : undefined,
+        scoped && !lastStatus ? data : undefined,
         lastStatus || undefined,
       );
     }
@@ -1875,6 +1957,7 @@ export function createJobs(
       if (changed) {
         lastData = undefined;
         lastStatus = "";
+        failuresSinceSuccess = 0;
         options?.onData?.(undefined);
         root.render(null);
         if (session && active) void observer.refetch();
@@ -1927,6 +2010,7 @@ export function createJobs(
       container.hidden = true;
       lastData = undefined;
       lastStatus = "";
+      failuresSinceSuccess = 0;
       observer.setOptions(queryOptions());
       options?.onData?.(undefined);
       root.render(null);

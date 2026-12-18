@@ -294,15 +294,23 @@ function createDashboardHarness(initialHash = "") {
     },
     navigate,
     createContainerRoot,
-    setFetch(handler: (url: string) => Promise<Response> | Response) {
-      globalThis.fetch = (async (input: string | URL | Request) => {
+    setFetch(
+      handler: (
+        url: string,
+        init?: RequestInit,
+      ) => Promise<Response> | Response,
+    ) {
+      globalThis.fetch = (async (
+        input: string | URL | Request,
+        init?: RequestInit,
+      ) => {
         const url =
           typeof input === "string"
             ? input
             : input instanceof URL
               ? input.toString()
               : input.url;
-        return await handler(url);
+        return await handler(url, init);
       }) as unknown as typeof fetch;
     },
   };
@@ -565,6 +573,79 @@ test("Pools shows a first-load Buildkite failure once above all affected pools",
   harness.navigate("#/pools");
   await waitFor(() => directory().includes("GraphQL"));
   expect(directory()).not.toContain("oldest 7 min");
+});
+
+test("Pools rows turn a pool off through the shared power flow only after confirmation", async () => {
+  const harness = createDashboardHarness("#/pools");
+  const changes: { method: string | undefined; body: string }[] = [];
+  const pool = {
+    ...healthyFleet.pools[0],
+    power: { off: false, remaining: 0 },
+  };
+  harness.setFetch((url, init) => {
+    if (url === "/v1/session")
+      return Response.json({
+        ...adminSession,
+        capabilities: {
+          ...adminSession.capabilities,
+          pool: [...adminSession.capabilities.pool, "stop-pool", "start-pool"],
+        },
+      });
+    if (url === "/v1/fleet")
+      return Response.json({ ...healthyFleet, pools: [pool] });
+    if (url === "/v1/pools/pool-a/power") {
+      changes.push({ method: init?.method, body: String(init?.body) });
+      return Response.json({}, { status: 202 });
+    }
+    if (url === "/v1/alerts") return Response.json({ alerts: [] });
+    return new Response(null, { status: 404 });
+  });
+  const dashboard = startDashboard({
+    createContainerRoot: harness.createContainerRoot,
+  });
+  cleanup.push(() => dashboard.stop());
+  const intro = "dashboard-page-intro";
+  await waitFor(() => harness.html(intro).includes('role="switch"'));
+  const row = harness.html(intro);
+  expect(row).toMatch(
+    /<button[^>]*role="switch" aria-checked="true" data-state="on"[^>]*aria-label="Pool Linux AMD64 power"/,
+  );
+  expect(row).not.toContain('data-readonly="true"');
+  // Each tag explains itself on hover, including the provider tag.
+  expect(row).toContain(
+    'data-hint="Runs Buildkite jobs from this pool&#x27;s queue."',
+  );
+  expect(row).toMatch(
+    /data-hint="Runners are ready and waiting for jobs\."[^>]*><span[^>]*><span[^>]*><\/span>Idle<\/span>/,
+  );
+
+  // The row switch is wired to the dashboard's own power flow.
+  const directory = harness.rendered.get(intro) as ReactElement<{
+    power: { change: (pool: unknown, off: boolean, revision: number) => void };
+  }>;
+  const prompts: string[] = [];
+  let accept = false;
+  window.confirm = (question) => {
+    prompts.push(String(question));
+    return accept;
+  };
+  directory.props.power.change(pool, false, 1);
+  await Bun.sleep(10);
+  expect(prompts).toEqual([
+    "Turn pool Linux AMD64 off? MagicKites will let running jobs finish, then shut down the runners.",
+  ]);
+  expect(changes).toEqual([]);
+  accept = true;
+  directory.props.power.change(pool, false, 1);
+  await waitFor(() => changes.length === 1);
+  expect(changes).toEqual([
+    { method: "PUT", body: JSON.stringify({ off: true, revision: 1 }) },
+  ]);
+  await waitFor(() =>
+    harness
+      .html(intro)
+      .includes("Pool turned off. Follow shutdown progress here."),
+  );
 });
 
 test("pool pages expose only the selected content and enforce pool-specific grants on direct links", async () => {

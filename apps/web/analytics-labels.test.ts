@@ -679,7 +679,6 @@ test("rendered dashboard components and CSV exports contain zero banned jargon (
       renderToStaticMarkup(
         createElement(ContainerTimes, {
           summary: {
-            observedRunnerHours: 4,
             lifetimeCounts: [1, 0, 0, 0, 0],
             containersList: [
               {
