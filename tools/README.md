@@ -1,6 +1,6 @@
 # Release assets
 
-The release tool builds and validates the project-owned `release.json`, installation templates, and `SHA256SUMS` on your machine. Run it with Bun 1.4.4 from the repository root.
+The release tool builds and validates the project-owned `release.json`, installation templates, and `SHA256SUMS` on your machine. Run it with Bun 1.5.0 from the repository root.
 
 ## Gather the image information
 

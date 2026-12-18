@@ -54,7 +54,7 @@ Ubuntu 24.04 and pick up security updates when the image is rebuilt.
 | Rust (`rustc`, `cargo`)                    | `1.100.1`       | `rust-toolchain.toml`                                    |
 | Node.js (`node`, `npm`, `npx`, `corepack`) | `24.24.0`       | `.nvmrc`, `.node-version`, `mise.toml`, `.tool-versions` |
 | pnpm                                       | `12.29.0`       | `mise.toml`, `.tool-versions`                            |
-| Bun                                        | `1.4.4`         | `.bun-version`, `mise.toml`, `.tool-versions`            |
+| Bun                                        | `1.5.0`         | `.bun-version`, `mise.toml`, `.tool-versions`            |
 | Go (`go`, `gofmt`)                         | `1.25.14`       | `.go-version`, `mise.toml`, `.tool-versions`             |
 
 The first call to one of these commands downloads it, which takes a few seconds,

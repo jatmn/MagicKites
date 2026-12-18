@@ -191,30 +191,15 @@ export async function ensureNativeTool(
     if (asset.archive === "raw") {
       await Bun.write(stagedBinary, bytes);
     } else {
-      const archivePath = join(stageDir, "archive.tar.gz");
-      await Bun.write(archivePath, bytes);
-      const extractDir = join(stageDir, "extract");
-      mkdirSync(extractDir, { recursive: true });
-      const tar = Bun.spawnSync(
-        ["tar", "-xzf", archivePath, "-C", extractDir],
-        {
-          stdout: "pipe",
-          stderr: "pipe",
-        },
-      );
-      if (tar.exitCode !== 0) {
-        throw new Error(
-          `Failed to extract ${name} archive: ${tar.stderr.toString().trim()}`,
-        );
-      }
       const member = asset.binaryInArchive ?? name;
-      const extractedPath = join(extractDir, member);
-      if (!existsSync(extractedPath)) {
+      const files = await new Bun.Archive(bytes).files(member);
+      const binary = files.get(member);
+      if (!binary) {
         throw new Error(
           `Extracted ${name} archive missing expected binary ${member}`,
         );
       }
-      renameSync(extractedPath, stagedBinary);
+      await Bun.write(stagedBinary, binary);
     }
     chmodSync(stagedBinary, 0o755);
     mkdirSync(dirname(binaryPath), { recursive: true });

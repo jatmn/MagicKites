@@ -73,7 +73,7 @@ Costs, Savings, Analytics, Jobs and Alerts keep its history under its name.
 Where they would link to a deleted pool or one of its runners, they show the
 name with a **Pool deleted** or **Runner deleted** tip instead.
 
-Use Bun 1.4.4. From the repository root, validate and bundle the dashboard and check its fleet API:
+Use Bun 1.5.0. From the repository root, validate and bundle the dashboard and check its fleet API:
 
 ```sh
 cd apps/web

@@ -1,6 +1,6 @@
 # Dashboard metrics
 
-This package selects chart ranges and aggregates provider and Buildkite minute data. It runs with Bun 1.4.4.
+This package selects chart ranges and aggregates provider and Buildkite minute data. It runs with Bun 1.5.0.
 
 ```sh
 bun install --frozen-lockfile

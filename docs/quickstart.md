@@ -344,7 +344,7 @@ enough.
 ### Bun image and cache example
 
 The shared runner image installs the same pinned Bun release the manager uses
-(1.4.4) the first time a job runs `bun`. For ephemeral GitHub
+(1.5.0) the first time a job runs `bun`. For ephemeral GitHub
 Actions workflows using `RUNNER_MODE=github-actions` and just-in-time
 registration, see [GitHub Actions runner mode](github-actions-mode.md). Build from the repository root with
 a unique release tag and push and pin its registry digest as in the main guide.
