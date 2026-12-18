@@ -224,6 +224,8 @@ export function RunnerSizeEditor({
 
   async function remove(index: number) {
     const name = view.namedSizes[index]?.name;
+    // An open edit form points at a list position that is about to shift.
+    setEditing(undefined);
     report(
       await save(
         {
@@ -300,7 +302,7 @@ export function RunnerSizeEditor({
       </FormSection>
       <FormSection
         title="Named sizes"
-        help="Named sizes appear in Create pool and Runner setup, and name matching runners everywhere. Changes apply to new runners."
+        help="Named sizes appear in Create pool and Runner setup, and name matching runners everywhere. Renaming or removing a size changes the name shown for existing runners, jobs and analytics with that spec; no runner limits change."
         headerAction={
           !editing && (
             <ActionButton
