@@ -1,4 +1,3 @@
-import { noticeClasses } from "./ui/alert.tsx";
 import {
   fieldClasses,
   formGridClasses,
@@ -646,11 +645,11 @@ export function RunnerConfiguration({
           }}
         >
           {savedOverLimitIssues.length > 0 && (
-            <div className={noticeClasses} data-tone="error" role="alert">
+            <Alert tone="critical">
               <strong>Saved limits are above Bunny&apos;s maximum.</strong> New
               runners won&apos;t start until limits are lowered and saved:{" "}
               {savedOverLimitIssues[0]!.message}
-            </div>
+            </Alert>
           )}
           <Alert
             badge={
@@ -674,8 +673,12 @@ export function RunnerConfiguration({
           </fieldset>
           {can("set-runner-resources") && (
             <fieldset className={fieldsetClasses} disabled={pending}>
-              <legend>Runner size limits</legend>
-              <InfoTip text={resourceFieldLabels.leaveBlankMaxHint} />
+              <legend>
+                <span className="flex items-center gap-1.5">
+                  Runner size limits
+                  <InfoTip text={resourceFieldLabels.leaveBlankMaxHint} />
+                </span>
+              </legend>
               <div className={formGridClasses}>
                 <ResourceLimitFields
                   ceiling={loaded.podCeiling}
@@ -831,11 +834,6 @@ export function RunnerConfiguration({
                     setVolumes(next);
                   }}
                 />
-                <FieldHelp
-                  label="Runner number"
-                  id="override-runner-help"
-                  text={resourceFieldLabels.runnerNumberHint}
-                />
                 {overrideRows.map(({ key, initial }, index) => {
                   const overrideLabel = initial?.slot
                     ? `runner ${initial.slot}`
@@ -844,9 +842,14 @@ export function RunnerConfiguration({
                     <fieldset className={fieldsetClasses} key={key}>
                       <legend>{resourceFieldLabels.limitsForOneRunner}</legend>
                       <div className={formGridClasses}>
-                        <label className={fieldClasses}>
-                          {resourceFieldLabels.runnerNumber}
+                        <FormField
+                          label={resourceFieldLabels.runnerNumber}
+                          htmlFor={`overrideSlot${key}`}
+                          help={resourceFieldLabels.runnerNumberHint}
+                          error={errors[`overrideSlot${key}`]}
+                        >
                           <Input
+                            id={`overrideSlot${key}`}
                             name={`overrideSlot${key}`}
                             type="number"
                             min={1}
@@ -857,17 +860,9 @@ export function RunnerConfiguration({
                             aria-invalid={
                               errors[`overrideSlot${key}`] ? true : undefined
                             }
-                            aria-describedby={`override-runner-help${errors[`overrideSlot${key}`] ? ` overrideSlot${key}-error` : ""}`}
+                            aria-describedby={`overrideSlot${key}-help${errors[`overrideSlot${key}`] ? ` overrideSlot${key}-error` : ""}`}
                           />
-                          {errors[`overrideSlot${key}`] && (
-                            <span
-                              className={fieldErrorClasses}
-                              id={`overrideSlot${key}-error`}
-                            >
-                              {errors[`overrideSlot${key}`]}
-                            </span>
-                          )}
-                        </label>
+                        </FormField>
                         <ResourceLimitFields
                           ceiling={loaded.podCeiling}
                           limits={initial}

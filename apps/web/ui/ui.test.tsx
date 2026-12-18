@@ -536,6 +536,24 @@ describe("apps/web/ui shared layer", () => {
     ).toContain("aria-disabled:opacity-65");
   });
 
+  test("choice buttons fill their grid cell and stack a name over a spec", () => {
+    const html = renderToStaticMarkup(
+      <TooltipHint text="Above the maximum">
+        <Button size="choice" disabled aria-pressed={false}>
+          <span>Large</span>
+          <span>4 cores</span>
+        </Button>
+      </TooltipHint>,
+    );
+    for (const token of ["w-full", "flex-col", "items-start", "text-left"])
+      expect(html).toContain(token);
+    expect(html).not.toContain("min-h-9");
+    // A disabled choice still explains itself through the hint wrapper.
+    expect(html).toMatch(
+      /data-hint="Above the maximum"[^>]*><button[^>]*disabled=""[^>]*aria-describedby=/,
+    );
+  });
+
   test("dialog headers wrap long unbroken names without widening the action row", () => {
     const label = "A".repeat(129);
     const html = renderToStaticMarkup(<DialogHeader>{label}</DialogHeader>);

@@ -824,7 +824,6 @@
         "missing-page-header": 1
       },
       "apps/web/pool-configuration.tsx": {
-        "page-notice": 1,
         "raw-text-child": 1
       },
       "apps/web/pool-create.tsx": {
@@ -851,12 +850,10 @@
         "raw-text-child": 3
       },
       "apps/web/runner-packing-preview.tsx": {
-        "ad-hoc-surface": 1,
-        "raw-text-child": 25
+        "raw-text-child": 14
       },
       "apps/web/runner-resource-fields.tsx": {
-        "ad-hoc-surface": 1,
-        "raw-text-child": 13
+        "raw-text-child": 2
       },
       "apps/web/styles.css": {
         "hardcoded-font-size": 3

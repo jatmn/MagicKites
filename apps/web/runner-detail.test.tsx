@@ -163,7 +163,7 @@ test("unready runner with unknown status explains the missing report and preserv
   expect(failed).not.toContain(fallback);
 });
 
-test("Runner details group fields into compact sub-cards with each limit shown once", () => {
+test("Runner details group fields into compact widgets with each limit shown once and IDs in a plain list", () => {
   const base = makeRow(null);
   const firstSeenAt = Date.UTC(2026, 0, 2, 3, 4, 5);
   const row: ContainerRow = { ...base, pod: { ...base.pod, firstSeenAt } };
@@ -171,12 +171,21 @@ test("Runner details group fields into compact sub-cards with each limit shown o
   const titles = [...html.matchAll(/data-slot="card-title">([^<]*)</g)].map(
     ([, title]) => title,
   );
-  expect(titles).toEqual([
-    "Agent &amp; status",
-    "Resources",
-    "Runner info",
-    "Runtime &amp; IDs",
+  expect(titles).toEqual(["Agent &amp; status", "Resources", "Runner info"]);
+  expect(html).not.toContain("Runtime &amp; IDs");
+  // Resources spans two grid columns so its gauges have room; Runner info spans the row.
+  const cards = [
+    ...html.matchAll(
+      /<section data-slot="runner-detail-card"[^>]*>[\s\S]*?<\/section>/g,
+    ),
+  ].map(([card]) => card);
+  expect(cards.map((card) => card.match(/col-span-(2|full)/)?.[0])).toEqual([
+    undefined,
+    "col-span-2",
+    "col-span-full",
   ]);
+  expect(cards[1]).toContain("minmax(min(100%,15rem),1fr)");
+  expect(cards[0]).toContain("minmax(min(100%,9rem),1fr)");
   // Limits appear only inside the used / limit readings.
   expect(html).not.toMatch(/<dt>(CPU|Memory) limit<\/dt>/);
   expect(html.match(/<dt>CPU used \/ limit<\/dt>/g)).toHaveLength(1);
@@ -185,8 +194,95 @@ test("Runner details group fields into compact sub-cards with each limit shown o
   // A live runner shows when it was first seen instead of a dash.
   expect(html).toContain(`<dt>First seen <button`);
   expect(html).toContain(`dateTime="${new Date(firstSeenAt).toISOString()}"`);
-  // IDs sit together in the Runtime & IDs card.
-  const runtime = html.slice(html.indexOf("Runtime &amp; IDs"));
-  for (const label of ["Runner ID", "Pod ID", "Container ID", "Agent ID"])
-    expect(runtime).toContain(`<dt>${label}</dt>`);
+  // IDs and raw provider states sit in one plain list after the widgets, not in a card.
+  const ids = html.slice(html.indexOf('data-slot="detail-list"'));
+  expect(html.indexOf('data-slot="detail-list"')).toBeGreaterThan(
+    html.lastIndexOf("</section>"),
+  );
+  for (const label of [
+    "Bunny runner status",
+    "Bunny service status",
+    "Runner ID",
+    "Pod ID",
+    "Container ID",
+    "Agent ID",
+    "Runner image ID",
+  ])
+    expect(ids).toContain(`>${label}</dt>`);
+  for (const card of cards) expect(card).not.toContain("<dt>Runner ID</dt>");
+});
+
+test("Runner details split the runner's own report into focused widgets", () => {
+  const reported = {
+    receivedAt: 1_700_000_000_000,
+    memoryBytes: 64 * 2 ** 20,
+    memoryPressure: 12,
+    oomKills: 1,
+    throttledSeconds: 0.5,
+    buildsBytes: 4096,
+    leftovers: ["sleep"],
+    limitEnforcement: "cgroup-v2" as const,
+    cleanupOutcome: "ok" as const,
+    postCleanupBytes: 2048,
+    ephemeralUsedBytes: 8192,
+    job: { id: "job-1", peakMemoryBytes: 128 * 2 ** 20, cpuSeconds: 3.25 },
+  };
+  const html = renderToStaticMarkup(
+    <RunnerDiagnostics row={makeRow(reported)} />,
+  );
+  const cards = new Map(
+    [
+      ...html.matchAll(
+        /<section data-slot="runner-detail-card"[^>]*>[\s\S]*?data-slot="card-title">([^<]*)<[\s\S]*?<\/section>/g,
+      ),
+    ].map(([card, title]) => [title, card]),
+  );
+  // Agent & status beside the wide Resources, the three report widgets in one row, then Runner info across the grid.
+  expect([...cards.keys()]).toEqual([
+    "Agent &amp; status",
+    "Resources",
+    "Job usage",
+    "Limits &amp; throttling",
+    "Disk &amp; cleanup",
+    "Runner info",
+  ]);
+  expect(cards.get("Runner info")).toContain("col-span-full");
+  expect(html).toContain("items-start");
+  expect(html).not.toContain("Reported by the runner<");
+  const expected: Record<string, string[]> = {
+    "Job usage": [
+      "Reported",
+      "Most memory this job used",
+      "CPU time this job used",
+      "Runner memory in use",
+    ],
+    "Limits &amp; throttling": [
+      "Limit enforcement",
+      "Memory pressure (10 s)",
+      "Jobs stopped for running out of memory",
+      "Time slowed by the CPU limit",
+    ],
+    "Disk &amp; cleanup": [
+      "Build files size",
+      "Temporary disk (runner)",
+      "Post-job cleanup",
+      "Post-cleanup disk",
+      "Programs still running after the last job",
+    ],
+  };
+  for (const [title, labels] of Object.entries(expected)) {
+    const card = cards.get(title) ?? "";
+    const found = [...card.matchAll(/<dt>([^<]+?)(?: <button|<\/dt>)/g)].map(
+      ([, label]) => label,
+    );
+    expect(found).toEqual(labels);
+    // Each widget is marked as the runner's own report beside its title.
+    expect(card).toMatch(
+      /data-slot="card-title">[^<]*<\/h2><button[^>]*aria-label="Reported by the runner itself/,
+    );
+  }
+  expect(cards.get("Job usage")).toContain("128 MB");
+  expect(cards.get("Job usage")).toContain("3.3 CPU-seconds");
+  expect(cards.get("Disk &amp; cleanup")).toContain("<dd>Passed</dd>");
+  expect(cards.get("Disk &amp; cleanup")).toContain("<dd>sleep</dd>");
 });

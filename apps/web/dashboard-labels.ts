@@ -234,7 +234,6 @@ export const runnerDetailLabels = {
   dataSentOut: "Data sent out",
   dataSentOutTooltip: "Network traffic leaving the runner (egress).",
   runnerHeading: "Runner info",
-  runtimeHeading: "Runtime & IDs",
   firstSeenTooltip: "When MagicKites first saw this runner on Bunny.",
   runnerState: "Bunny runner status",
   status: "Bunny service status",
@@ -247,7 +246,11 @@ export const runnerDetailLabels = {
     "The exact image version the runner started from (its digest).",
   technicalDetails: "Technical details",
   servicesHeading: "Services",
-  reportedHeading: "Reported by the runner",
+  jobUsageHeading: "Job usage",
+  limitsHeading: "Limits & throttling",
+  diskHeading: "Disk & cleanup",
+  reportedTooltip:
+    "Reported by the runner itself, so job code can change these values.",
   jobPeakMemory: "Most memory this job used",
   jobCpuTime: "CPU time this job used",
   jobMemoryInUse: "Job memory in use",
@@ -323,6 +326,7 @@ export const resourceFieldLabels = {
   memoryLimitMb: "Memory limit (MB)",
   cpuLimitCores: "CPU limit (cores)",
   tempDiskLabel: "Temporary disk",
+  tempDiskNote: "Fixed · smaller than GitHub's 14 GB default",
   tempDiskTooltip:
     "Each service has 10 GB of temporary disk cleared on shutdown, though Bunny reports one figure per replica.",
   limitsForOneRunner: "Limits for one runner",
@@ -332,6 +336,7 @@ export const resourceFieldLabels = {
   runnerLimitsNote:
     "Each size sets CPU and memory limits with 10 GB of temporary disk per runner.",
   runnerLimitsGuideLink: "Runner limits guide",
+  quickSizes: "Quick runner sizes",
 } as const;
 
 export const remoteBuilderLabels = {

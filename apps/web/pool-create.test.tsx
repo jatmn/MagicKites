@@ -890,9 +890,10 @@ test("Compact preset recommends Pullfrog in Create pool and Pool settings withou
       `value="compact"(?:(?!<label)[\\s\\S])*?</label><span[^>]*><button[^>]*aria-label="${tip}"`,
     ),
   );
+  // Runner setup shows the recommendation in the preset's tooltip, not on the button.
   expect(settingsHtml).toMatch(
     new RegExp(
-      `<button(?=[^>]*title="${tip}")(?=[^>]*aria-label="Compact · 2 cores / 2 GB \\(lightweight / Pullfrog\\)")(?![^>]*disabled="")[^>]*>`,
+      `data-hint="${tip}"[^>]*><button(?=[^>]*aria-label="Compact · 2 cores / 2 GB \\(lightweight / Pullfrog\\)")(?![^>]*disabled="")[^>]*><span>Compact</span><span[^>]*>2 cores / 2 GB</span></button>`,
     ),
   );
 
@@ -920,9 +921,9 @@ test("Compact preset recommends Pullfrog in Create pool and Pool settings withou
   expect(trialCreateHtml).toContain(reason);
   expect(trialCreateHtml).not.toContain(`aria-label="${tip}"`);
   expect(trialSettingsHtml).toMatch(
-    /<button(?=[^>]*disabled="")(?=[^>]*title="Above Bunny&#x27;s maximum CPU \(1 core\)")(?=[^>]*aria-label="Compact[^"]*")[^>]*>/,
+    /data-hint="Above Bunny&#x27;s maximum CPU \(1 core\)"[^>]*><button(?=[^>]*disabled="")(?=[^>]*aria-label="Compact[^"]*")[^>]*>/,
   );
-  expect(trialSettingsHtml).not.toContain(`title="${tip}"`);
+  expect(trialSettingsHtml).not.toContain(`data-hint="${tip}"`);
 });
 
 test("RunnerPackingPreview shows apps, scale step, remainder, maxRunnersPerPod cap, and overflow warnings before creation", () => {
@@ -942,10 +943,26 @@ test("RunnerPackingPreview shows apps, scale step, remainder, maxRunnersPerPod c
   expect(remainderHtml).toContain("2 apps");
   expect(remainderHtml).toContain("3 runners per unit");
   expect(remainderHtml).toContain("1 runner in remainder unit");
-  expect(remainderHtml).toContain("App 1:");
-  expect(remainderHtml).toContain("App 2 (remainder):");
   expect(remainderHtml).toContain("4 units");
   expect(remainderHtml).toContain("20 cores · 80 GB");
+  // Planned layout is a shared Panel of short labelled details, one per app.
+  expect(remainderHtml).toMatch(
+    /^<div data-slot="panel"[^>]*aria-label="Planned layout"/,
+  );
+  expect(remainderHtml).not.toContain("<ul");
+  expect(remainderHtml).toContain("<dt>App 1</dt><dd>9 runners<span");
+  expect(remainderHtml).toContain(">3 replicas × 3 runners per unit</span>");
+  expect(remainderHtml).toContain(">6 cores · 24 GB per unit</span>");
+  expect(remainderHtml).toContain(
+    "<dt>App 2 (remainder)</dt><dd>1 runner<span",
+  );
+  // Each help tip sits inside the label it explains.
+  expect(remainderHtml).toMatch(
+    /<strong[^>]*>Planned layout<button[^>]*data-slot="tooltip-trigger"/,
+  );
+  expect(remainderHtml).toMatch(
+    /<dt[^>]*>Scale step<button[^>]*data-slot="tooltip-trigger"/,
+  );
 
   // maxRunnersPerPod = 1 lowers the scale step to 1 runner per unit (10 replicas).
   const cappedHtml = renderToStaticMarkup(
