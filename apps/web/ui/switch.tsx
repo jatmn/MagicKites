@@ -37,12 +37,12 @@ export function LabeledSwitch({
   return (
     <SwitchPrimitive.Root
       data-slot="labeled-switch"
-      className="group inline-flex cursor-pointer items-center gap-1.5 rounded-sm border-0 bg-transparent p-0 text-[length:var(--text-sm)] leading-tight font-semibold whitespace-nowrap text-[var(--ink)] disabled:cursor-default data-[pending=true]:cursor-progress data-[pending=true]:opacity-65 data-[readonly=true]:opacity-85 data-[state=draining]:text-[var(--warn)] data-[state=off]:text-[var(--quiet)] data-[state=on]:text-[var(--accent)]"
+      className="group inline-flex min-h-6 cursor-pointer items-center gap-1.5 rounded-sm border-0 bg-transparent p-0 text-[length:var(--text-sm)] leading-tight font-semibold whitespace-nowrap text-[var(--ink)] disabled:cursor-default data-[pending=true]:cursor-progress data-[pending=true]:opacity-65 data-[readonly=true]:opacity-85 data-[state=draining]:text-[var(--warn)] data-[state=off]:text-[var(--quiet)] data-[state=on]:text-[var(--accent)]"
       {...props}
     >
       <span
         data-slot="labeled-switch-track"
-        className="inline-flex h-4 w-7 flex-none items-center rounded-full bg-[var(--quiet-border)] p-0.5 transition-colors group-data-[state=draining]:bg-[var(--warn-border)] group-data-[state=on]:bg-[var(--accent-border)] motion-reduce:transition-none"
+        className="inline-flex h-4 w-7 flex-none items-center rounded-full bg-[var(--quiet-border)] p-0.5 transition-colors group-enabled:group-hover:ring-2 group-enabled:group-hover:ring-current group-data-[state=draining]:bg-[var(--warn-border)] group-data-[state=on]:bg-[var(--accent-border)] motion-reduce:transition-none"
         aria-hidden="true"
       >
         <SwitchPrimitive.Thumb className="size-3 rounded-full bg-[var(--paper)] shadow-[0_1px_2px_var(--thumb-shadow)] transition-transform group-data-[state=draining]:bg-[var(--action-ink)] group-data-[state=on]:translate-x-3 group-data-[state=on]:bg-[var(--action-ink)] motion-reduce:transition-none" />

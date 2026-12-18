@@ -229,9 +229,11 @@ describe("apps/web/ui shared layer", () => {
     expect(root).toContain("border-0");
     expect(root).toContain("bg-transparent");
     expect(root).toContain("p-0");
+    // A 24px hit area without the pill, and hover feedback on the track.
+    expect(root).toContain("min-h-6");
     expect(root).toContain("data-[state=on]:text-[var(--accent)]");
     for (const cls of root) {
-      expect(cls).not.toMatch(/^(rounded-full|min-h-|py-|ps-|pe-)/);
+      expect(cls).not.toMatch(/^(rounded-full|min-h-9|py-|ps-|pe-)/);
       expect(cls).not.toMatch(/(^|:)border-\[var|(^|:)bg-\[var/);
     }
     const track = classList(
@@ -240,6 +242,7 @@ describe("apps/web/ui shared layer", () => {
     );
     expect(track).toContain("rounded-full");
     expect(track).toContain("h-4");
+    expect(track).toContain("group-enabled:group-hover:ring-2");
     expect(track).toContain("bg-[var(--quiet-border)]");
     expect(track).toContain("group-data-[state=on]:bg-[var(--accent-border)]");
     expect(track).toContain(
@@ -918,6 +921,15 @@ describe("apps/web/ui shared layer", () => {
         /<div[^>]*data-slot="stat-card"[^>]*>/,
       ),
     ).toContain("bg-[var(--tile)]");
+    // Linked tiles shade relative to the tile itself, so hover shows at any level.
+    const linked = classList(
+      renderToStaticMarkup(<StatCard label="Busy" value={2} href="#/fleet" />),
+      /<a[^>]*data-slot="stat-card"[^>]*>|<div[^>]*data-slot="stat-card"[^>]*>/,
+    );
+    expect(linked).toContain(
+      "hover:bg-[color-mix(in_srgb,var(--tile)_92%,var(--ink))]",
+    );
+    expect(linked).not.toContain("hover:bg-[var(--paper)]");
     expect(
       renderToStaticMarkup(
         <Card>
