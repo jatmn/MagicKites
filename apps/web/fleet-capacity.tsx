@@ -1,8 +1,8 @@
 import type { FormEvent, ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { capacityLabels } from "./dashboard-labels.ts";
-import { usageMeter, type FleetResponse } from "./fleet-model.ts";
-import { count, formatUsage } from "./format.ts";
+import type { FleetResponse } from "./fleet-model.ts";
+import { count } from "./format.ts";
 import { NumberField, wholeNumber } from "./pool-settings.tsx";
 import { fetchJson, queries } from "./queries.ts";
 import { failure, send, type EditorSession } from "./settings.ts";
@@ -19,6 +19,7 @@ import {
   StatusBadge,
   TechnicalDetails,
   UnavailableState,
+  usageReading,
   type StatusTone,
 } from "./ui/index.ts";
 import { ActionButton, IconButton } from "./ui/icon-button.tsx";
@@ -136,6 +137,12 @@ export function FleetCeilingMeter({
   applicationQuota: number | null;
 }) {
   const usage = fleetCeilingUtilization(snapshot, fleetCeiling);
+  const used = usageReading(
+    "Fleet maximum runners utilization",
+    usage.activeRunners,
+    usage.fleetCeiling,
+    count,
+  );
   const warning =
     usage.fleetCeiling === 0
       ? capacityLabels.maxZero
@@ -171,17 +178,8 @@ export function FleetCeilingMeter({
         <StatCard
           label={capacityLabels.used}
           value={usage.percent === null ? "—" : usage.percent + "%"}
-          utilization={usageMeter(
-            "Fleet maximum runners utilization",
-            usage.activeRunners,
-            usage.fleetCeiling,
-            count,
-          )}
-          detail={
-            usage.fleetCeiling === null
-              ? undefined
-              : formatUsage(usage.activeRunners, usage.fleetCeiling, count)
-          }
+          utilization={used}
+          detail={used?.valueText}
         />
         <StatCard
           label={capacityLabels.runnersYouCanAdd}

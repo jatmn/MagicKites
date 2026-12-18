@@ -40,6 +40,7 @@ function withTip(text: string, tip: string) {
 export function trafficRows(
   outboundGb: number | null | undefined,
   failed = false,
+  partial = false,
 ): TrafficRow[] {
   const outbound = failed ? (
     <MissingDash reason={trafficLabels.failed} />
@@ -47,6 +48,11 @@ export function trafficRows(
     <MissingDash reason={trafficLabels.loading} />
   ) : outboundGb === null ? (
     <MissingDash reason={trafficLabels.noReadings} />
+  ) : partial ? (
+    withTip(
+      `${formatTransferGb(outboundGb)} ${trafficLabels.partial}`,
+      trafficLabels.partialTooltip,
+    )
   ) : (
     formatTransferGb(outboundGb)
   );
@@ -56,10 +62,13 @@ export function trafficRows(
       id: "outbound",
       direction: trafficLabels.outbound,
       billable: outbound,
-      nonBillable: withTip(
-        formatTransferGb(0),
-        trafficLabels.outboundNonBillableTooltip,
-      ),
+      nonBillable:
+        failed || outboundGb == null
+          ? outbound
+          : withTip(
+              formatTransferGb(0),
+              trafficLabels.outboundNonBillableTooltip,
+            ),
       total: outbound,
     },
     {
@@ -78,12 +87,15 @@ export function trafficRows(
 export function NetworkTrafficCard({
   outboundGb,
   failed,
+  partial,
   period,
 }: {
   /** Data sent out in the period in decimal GB; null without readings, undefined while loading. */
   outboundGb: number | null | undefined;
   /** True when the traffic readings failed to load. */
   failed?: boolean | undefined;
+  /** True when some buckets in the period had no reading, so the total may be low. */
+  partial?: boolean | undefined;
   /** Short period label, such as "24 h". */
   period?: string | undefined;
 }) {
@@ -98,7 +110,7 @@ export function NetworkTrafficCard({
       <CardContent>
         <DataTable
           caption={trafficLabels.caption}
-          rows={trafficRows(outboundGb, failed)}
+          rows={trafficRows(outboundGb, failed, partial)}
           rowKey={(row) => row.id}
           columns={[
             {

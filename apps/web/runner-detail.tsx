@@ -24,7 +24,6 @@ import {
   runnerLimitEnforcement,
   runnerVersion,
   type ContainerRow,
-  usageMeter,
 } from "./fleet-model.ts";
 import { fetchJson } from "./queries.ts";
 import type { RunningJobView } from "./jobs-model.ts";
@@ -42,18 +41,12 @@ import {
   StatCard,
   StatCardGrid,
   TechnicalDetails,
-  UtilizationGauge,
+  UsageReadout,
+  usageReading,
 } from "./ui/index.ts";
 import { dashboardHref } from "./dashboard-navigation.ts";
 import { MissingDash } from "./ui/info-tip.tsx";
-import {
-  formatUsage,
-  bytes,
-  cores,
-  count,
-  formatDuration,
-  numericTime,
-} from "./format.ts";
+import { bytes, cores, count, formatDuration, numericTime } from "./format.ts";
 
 const logWindows = [
   { id: "15m", label: "Last 15 minutes", ms: 15 * 60_000 },
@@ -414,29 +407,6 @@ function RunnerLogs({
   );
 }
 
-function UsageWithGauge({
-  label,
-  used,
-  limit,
-  format,
-  children,
-}: {
-  label: string;
-  used: number | null;
-  limit: number | null;
-  format: (value: number | null) => string;
-  children?: ReactNode;
-}) {
-  const meter = usageMeter(label, used, limit, format);
-  return (
-    <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
-      {meter && <UtilizationGauge size="sm" {...meter} />}
-      {formatUsage(used, limit, format)}
-      {children}
-    </span>
-  );
-}
-
 function formatLimitEnforcement(
   mode: "cgroup-v2" | "supervisor" | "none",
 ): string {
@@ -475,7 +445,7 @@ export function RunnerDetail({
   ) {
     const kind = reading.podMaximum ? "Bunny maximum" : "Limit";
     const format = metric === "cpu" ? cores : bytes;
-    const meter = usageMeter(
+    const meter = usageReading(
       `${label} use`,
       reading.used,
       reading.limit,
@@ -646,7 +616,8 @@ export function RunnerDiagnostics({
     section(runnerDetailLabels.resourcesHeading, [
       [
         runnerDetailLabels.cpuUsedLimit,
-        <UsageWithGauge
+        <UsageReadout
+          variant="gauge"
           key="cpu"
           label="CPU use"
           used={cpu.used}
@@ -654,12 +625,13 @@ export function RunnerDiagnostics({
           format={cores}
         >
           <LimitAttentionBadge ratio={cpu.ratio} metric="cpu" />
-        </UsageWithGauge>,
+        </UsageReadout>,
       ],
       [runnerDetailLabels.cpuLimit, cpu.configured],
       [
         runnerDetailLabels.memoryUsedLimit,
-        <UsageWithGauge
+        <UsageReadout
+          variant="gauge"
           key="memory"
           label="Memory use"
           used={ram.used}
@@ -667,7 +639,7 @@ export function RunnerDiagnostics({
           format={bytes}
         >
           <LimitAttentionBadge ratio={ram.ratio} metric="ram" />
-        </UsageWithGauge>,
+        </UsageReadout>,
       ],
       [runnerDetailLabels.memoryLimit, ram.configured],
       ...(enforcement
@@ -688,7 +660,8 @@ export function RunnerDiagnostics({
         : []),
       [
         runnerDetailLabels.tempDiskUsedLimit,
-        <UsageWithGauge
+        <UsageReadout
+          variant="gauge"
           key="disk"
           label="Temporary disk use"
           used={pod.ephemeralBytes}
@@ -700,7 +673,7 @@ export function RunnerDiagnostics({
               (Bunny figure — not the sum of all services)
             </small>
           )}
-        </UsageWithGauge>,
+        </UsageReadout>,
         runnerDetailLabels.tempDiskTooltip,
       ],
       [

@@ -122,7 +122,7 @@ export const capacityLabels = {
 export const trafficLabels = {
   title: "Network traffic",
   titleTooltip:
-    "Data runners sent out and received, measured by Bunny. Bunny bills data sent out except traffic through its CDN, and doesn't bill data received.",
+    "Bunny measures only the data runners send out, and bills it except traffic through its CDN. Data runners receive isn't measured or billed.",
   caption: "Network traffic by direction and billing",
   direction: "Direction",
   billable: "Billable",
@@ -132,7 +132,11 @@ export const trafficLabels = {
   inbound: "Received (inbound)",
   outboundNonBillableTooltip:
     "Runner apps have no CDN endpoint, so Bunny bills all data they send out.",
-  inboundBillableTooltip: "Bunny doesn't bill data received.",
+  inboundBillableTooltip:
+    "Runner apps have no public endpoints, and Bunny doesn't bill data received, so none of it is billable.",
+  partial: "(partial)",
+  partialTooltip:
+    "Some periods have no Bunny traffic readings, so this total may be low.",
   loading: "Loading traffic readings",
   noReadings: "No Bunny traffic readings in this period",
   failed: "Couldn’t load traffic readings",

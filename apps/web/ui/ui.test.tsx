@@ -98,6 +98,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
   UnavailableState,
+  UsageReadout,
   UtilizationBar,
   UtilizationGauge,
   clearToasts,
@@ -105,6 +106,7 @@ import {
   getToastSnapshot,
   shouldDismissToastOnEscape,
   toast,
+  usageReading,
   utilizationLevel,
   utilizationThresholds,
 } from "./index.ts";
@@ -112,6 +114,10 @@ import {
 afterEach(() => {
   clearToasts();
 });
+
+function cores(value: number | null) {
+  return value === null ? "—" : `${value} cores`;
+}
 
 function gauge(value: number, max = 100) {
   return renderToStaticMarkup(
@@ -302,6 +308,67 @@ describe("apps/web/ui shared layer", () => {
         />,
       ),
     ).toBe("1 core / 0 cores");
+  });
+
+  test("UsageReadout pairs the explicit limit text with a bar or inline gauge, and falls back to text", () => {
+    expect(usageReading("CPU use", 1.5, 2, cores)).toEqual({
+      label: "CPU use",
+      value: 1.5,
+      max: 2,
+      valueText: "1.5 cores / 2 cores · 75%",
+    });
+    expect(usageReading("CPU use", null, 2, cores)).toBeUndefined();
+    expect(usageReading("CPU use", 1, 0, cores)).toBeUndefined();
+    expect(usageReading("CPU use", 1, undefined, cores)).toBeUndefined();
+
+    const bar = renderToStaticMarkup(
+      <UsageReadout
+        variant="bar"
+        label="CPU use"
+        used={1.5}
+        limit={2}
+        format={cores}
+      />,
+    );
+    expect(bar).toContain('data-slot="utilization-bar" data-level="elevated"');
+    expect(bar).toContain("<span>1.5 cores / 2 cores · 75%</span>");
+    expect(
+      renderToStaticMarkup(
+        <UsageReadout
+          variant="bar"
+          label="CPU use"
+          used={null}
+          limit={2}
+          format={cores}
+        />,
+      ),
+    ).toBe("— / 2 cores");
+
+    const inline = renderToStaticMarkup(
+      <UsageReadout
+        variant="gauge"
+        label="Disk use"
+        used={9.5}
+        limit={10}
+        format={cores}
+      >
+        <b>Near limit</b>
+      </UsageReadout>,
+    );
+    expect(inline).toMatch(
+      /^<span data-slot="usage-readout" class="inline-flex flex-wrap items-center gap-x-2 gap-y-1"><span role="meter" aria-label="Disk use"[^]*data-level="high"[^]*<\/svg><\/span>9\.5 cores \/ 10 cores · 95%<b>Near limit<\/b><\/span>$/,
+    );
+    const textOnly = renderToStaticMarkup(
+      <UsageReadout
+        variant="gauge"
+        label="Disk use"
+        used={null}
+        limit={null}
+        format={cores}
+      />,
+    );
+    expect(textOnly).not.toContain("meter");
+    expect(textOnly).toContain(">—</span>");
   });
 
   test("StatCard shows a utilization gauge beside the value", () => {

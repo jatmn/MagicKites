@@ -14,7 +14,7 @@ import {
 } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { AnalyticsDashboardResponse } from "../../packages/metrics/analytics.ts";
-import { hasMeasurements, sumReportPoints } from "./analytics-model.ts";
+import { hasMeasurements, sumMeasuredPoints } from "./analytics-model.ts";
 import { fetchJson, queries } from "./queries.ts";
 import {
   ActionButton,
@@ -35,7 +35,8 @@ import {
   TableHead,
   TableRow,
   TableCell,
-  UtilizationBar,
+  UsageReadout,
+  usageReading,
 } from "./ui/index.ts";
 import { fleetLabels, shellLabels } from "./dashboard-labels.ts";
 import {
@@ -65,7 +66,6 @@ import {
   type RunnerLifecycle,
   type RunnerState,
   type SortField,
-  usageMeter,
 } from "./fleet-model.ts";
 import {
   dashboardHref,
@@ -89,7 +89,6 @@ import {
   count,
   formatDuration,
   dateTime,
-  formatUsage,
   numericDateTime,
   threeDecimals,
 } from "./format.ts";
@@ -196,26 +195,6 @@ export function LimitAttentionBadge({
       tone={over ? "critical" : "attention"}
       title={`${name} use is at ${pct}% of the set limit`}
     />
-  );
-}
-
-/** Usage against a limit in a table cell: explicit text with a utilization bar. */
-export function UsageBar({
-  label,
-  used,
-  limit,
-  format,
-}: {
-  label: string;
-  used: number | null;
-  limit: number | null;
-  format: (value: number | null) => string;
-}) {
-  const meter = usageMeter(label, used, limit, format);
-  return meter ? (
-    <UtilizationBar {...meter} />
-  ) : (
-    formatUsage(used, limit, format)
   );
 }
 
@@ -333,6 +312,7 @@ export function FleetTotals({
   });
   const missing =
     values.unreportingPools ?? values.totalPools - values.observedPools;
+  const outbound = data && sumMeasuredPoints(data.reports.outboundBytes);
   function resource(
     label: string,
     used: number | null,
@@ -349,7 +329,7 @@ export function FleetTotals({
       configured && unconfigured
         ? ` across ${count(configured)} of ${count(configured + unconfigured)} runners`
         : "";
-    const meter = usageMeter(`${label} use`, covered, limit, format);
+    const meter = usageReading(`${label} use`, covered, limit, format);
     return (
       <StatCard
         label={label}
@@ -439,7 +419,8 @@ export function FleetTotals({
       </StatCardGrid>
       <NetworkTrafficCard
         period={formatPeriodLabel(period)}
-        outboundGb={data && sumReportPoints(data.reports.outboundBytes)}
+        outboundGb={outbound?.total}
+        partial={outbound?.partial}
         failed={isError}
       />
       {(isError || chart.isError) && (
@@ -1077,7 +1058,8 @@ const RunnerRow = memo(
         </TableCell>
         <TableCell>{job ? <JobLink job={job} /> : "—"}</TableCell>
         <TableCell align="right">
-          <UsageBar
+          <UsageReadout
+            variant="bar"
             label={`${name} CPU use`}
             used={cpu.used}
             limit={cpu.limit}
@@ -1085,7 +1067,8 @@ const RunnerRow = memo(
           />
         </TableCell>
         <TableCell align="right">
-          <UsageBar
+          <UsageReadout
+            variant="bar"
             label={`${name} memory use`}
             used={ram.used}
             limit={ram.limit}

@@ -8,11 +8,7 @@ import type { FleetResponse } from "../manager/fleet/routes.ts";
 import { runnerCsvDiskLabels } from "./analytics-labels.ts";
 import { csvCell } from "./analytics-model.ts";
 import { humanizeCode } from "./dashboard-labels.ts";
-import {
-  formatDisplaySizeLabel,
-  formatDuration,
-  formatUsage,
-} from "./format.ts";
+import { formatDisplaySizeLabel, formatDuration } from "./format.ts";
 
 export { csvCell };
 export type { FleetResponse };
@@ -587,24 +583,6 @@ export function runnerSizeLabel(
     row.runner.sizeLabel ??
     deriveSizeLabel(row.runner.resourceLimits ?? row.pool.resourceLimits);
   return raw ? formatDisplaySizeLabel(raw) : "Bunny maximum";
-}
-
-/** Usage against a limit for a utilization gauge or bar, or undefined when either side is unknown. */
-export function usageMeter(
-  label: string,
-  used: number | null | undefined,
-  limit: number | null | undefined,
-  format: (value: number | null) => string,
-):
-  { label: string; value: number; max: number; valueText: string } | undefined {
-  if (used == null || limit == null || !Number.isFinite(used) || !(limit > 0))
-    return undefined;
-  return {
-    label,
-    value: used,
-    max: limit,
-    valueText: formatUsage(used, limit, format),
-  };
 }
 
 export function runnerConfiguredLimits(

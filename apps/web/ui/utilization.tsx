@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+import { formatUsage } from "../format.ts";
 import { cn } from "./cn.ts";
 
 export type UtilizationLevel = "low" | "elevated" | "high";
@@ -136,6 +138,66 @@ export function UtilizationBar(props: UtilizationProps) {
           style={{ width: `${current.filled}%` }}
         />
       </span>
+    </span>
+  );
+}
+
+/**
+ * Gauge or bar props for usage against a limit, with the explicit text
+ * ("39.9 MB / 1 GB · 4%"), or undefined when either side is unknown.
+ */
+export function usageReading(
+  label: string,
+  used: number | null | undefined,
+  limit: number | null | undefined,
+  format: (value: number | null) => string,
+): UtilizationProps | undefined {
+  if (used == null || limit == null || !Number.isFinite(used) || !(limit > 0))
+    return undefined;
+  return {
+    label,
+    value: used,
+    max: limit,
+    valueText: formatUsage(used, limit, format),
+  };
+}
+
+/**
+ * Usage against a limit as explicit text with a utilization bar (table
+ * cells) or a small inline gauge (detail rows). Without both readings it
+ * shows the text alone.
+ */
+export function UsageReadout({
+  label,
+  used,
+  limit,
+  format,
+  variant,
+  children,
+}: {
+  label: string;
+  used: number | null;
+  limit: number | null;
+  format: (value: number | null) => string;
+  variant: "bar" | "gauge";
+  /** Extra inline content after the text, such as a status badge (gauge only). */
+  children?: ReactNode;
+}) {
+  const usage = usageReading(label, used, limit, format);
+  if (variant === "bar")
+    return usage ? (
+      <UtilizationBar {...usage} />
+    ) : (
+      formatUsage(used, limit, format)
+    );
+  return (
+    <span
+      data-slot="usage-readout"
+      className="inline-flex flex-wrap items-center gap-x-2 gap-y-1"
+    >
+      {usage && <UtilizationGauge size="sm" {...usage} />}
+      {formatUsage(used, limit, format)}
+      {children}
     </span>
   );
 }

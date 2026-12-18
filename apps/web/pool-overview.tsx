@@ -7,7 +7,6 @@ import {
   poolLimitEnforcement,
   poolOverview,
   type Pool,
-  usageMeter,
 } from "./fleet-model.ts";
 import { describePolicyIssues } from "../../packages/control/activity/policy.ts";
 import {
@@ -31,6 +30,7 @@ import {
   StatCard,
   StatCardGrid,
   UnavailableState,
+  usageReading,
 } from "./ui/index.ts";
 import { bytes, cores, count, formatWaitSeconds } from "./format.ts";
 
@@ -320,13 +320,13 @@ export const PoolOverview = memo(function PoolOverview({
   const totals = pool.jobs?.period === period ? pool.jobs : undefined;
   const stats = poolOverview(pool);
   const states = runnerSegments(pool);
-  const cpuMeter = usageMeter(
+  const cpuMeter = usageReading(
     "Pool CPU use",
     stats.cpuCores,
     stats.cpuLimitCores,
     cores,
   );
-  const ramMeter = usageMeter(
+  const ramMeter = usageReading(
     "Pool memory use",
     stats.ramBytes,
     stats.ramLimitBytes,

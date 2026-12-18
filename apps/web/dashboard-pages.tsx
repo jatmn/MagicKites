@@ -24,7 +24,7 @@ import {
   type FleetResponse,
   type Pool,
 } from "./fleet-model.ts";
-import { UsageBar, useSecondClock } from "./fleet-view.tsx";
+import { useSecondClock } from "./fleet-view.tsx";
 import { type PoolQueueSummaryView } from "./jobs-model.ts";
 import type { ReleasesView } from "./releases-model.ts";
 import { Button } from "./ui/button.tsx";
@@ -33,7 +33,7 @@ import { Input } from "./ui/input.tsx";
 import { PageHeader, PageShell } from "./ui/page-header.tsx";
 import { DataTable, type DataTableColumn } from "./ui/table.tsx";
 import { fetchJson, queries } from "./queries.ts";
-import { AttentionList, EmptyState } from "./ui/index.ts";
+import { AttentionList, EmptyState, UsageReadout } from "./ui/index.ts";
 import { StatusBadge } from "./ui/badge.tsx";
 import { ActionButton } from "./ui/icon-button.tsx";
 import { SidebarNav, type SidebarNavGroup } from "./ui/sidebar-nav.tsx";
@@ -681,7 +681,8 @@ function poolDirectoryColumns(
       align: "right",
       cell: ({ pool, overview }) =>
         overview.cpuLimitCores ? (
-          <UsageBar
+          <UsageReadout
+            variant="bar"
             label={`${pool.name} CPU use`}
             used={overview.cpuCores}
             limit={overview.cpuLimitCores}
@@ -697,7 +698,8 @@ function poolDirectoryColumns(
       align: "right",
       cell: ({ pool, overview }) =>
         overview.ramLimitBytes ? (
-          <UsageBar
+          <UsageReadout
+            variant="bar"
             label={`${pool.name} memory use`}
             used={overview.ramBytes}
             limit={overview.ramLimitBytes}

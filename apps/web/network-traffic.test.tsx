@@ -7,6 +7,7 @@ import type {
 import type { FleetResponse } from "./fleet-model.ts";
 import { FleetTotals } from "./fleet-view.tsx";
 import { AnalyticsDashboard } from "./history.tsx";
+import { sumMeasuredPoints } from "./analytics-model.ts";
 import { NetworkTrafficCard, trafficRows } from "./network-traffic.tsx";
 import { queries } from "./queries.ts";
 
@@ -105,7 +106,12 @@ test("traffic rows split outbound into billable and non-billable and keep unrepo
   expect(html).toContain(
     'aria-label="Runner apps have no CDN endpoint, so Bunny bills all data they send out."',
   );
-  expect(html).toContain('aria-label="Bunny doesn&#x27;t bill data received."');
+  expect(html).toContain(
+    'aria-label="Runner apps have no public endpoints, and Bunny doesn&#x27;t bill data received, so none of it is billable."',
+  );
+  expect(html).toContain(
+    'aria-label="Bunny measures only the data runners send out, and bills it except traffic through its CDN. Data runners receive isn&#x27;t measured or billed."',
+  );
   expect(
     html.match(/aria-label="Bunny doesn&#x27;t report data received"/g),
   ).toHaveLength(2);
@@ -117,13 +123,19 @@ test("traffic rows split outbound into billable and non-billable and keep unrepo
     'href="https://bunny.net/docs/magic-containers/pricing" target="_blank" rel="noopener noreferrer"',
   );
 
-  expect(reasons(undefined)).toContain('aria-label="Loading traffic readings"');
-  expect(reasons(null)).toContain(
-    'aria-label="No Bunny traffic readings in this period"',
-  );
-  expect(reasons(3, true)).toContain(
-    'aria-label="Couldn’t load traffic readings"',
-  );
+  // Without a reading every outbound cell, including non-billable, shows the same reason instead of a zero.
+  for (const [missing, reason] of [
+    [reasons(undefined), "Loading traffic readings"],
+    [reasons(null), "No Bunny traffic readings in this period"],
+    [reasons(3, true), "Couldn’t load traffic readings"],
+  ] as const) {
+    expect(visibleText(missing)).toContain(
+      "Sent out (outbound) — — — Received (inbound) 0 MB — —",
+    );
+    expect(
+      missing.match(new RegExp(`aria-label="${reason}"`, "g")),
+    ).toHaveLength(3);
+  }
   expect(visibleText(reasons(null))).toMatch(
     /^Network traffic Network traffic by direction/,
   );
@@ -143,13 +155,41 @@ test("Fleet overview totals outbound traffic over the selected period", () => {
     ),
   );
   expect(text).toContain("Network traffic (7 d)");
-  expect(text).toContain("Sent out (outbound) 1.25 GB 0 MB 1.25 GB");
+  // One bucket had no reading, so the measured total is marked partial.
+  expect(text).toContain(
+    "Sent out (outbound) 1.25 GB (partial) 0 MB 1.25 GB (partial)",
+  );
   expect(text).toContain("Received (inbound) 0 MB — —");
+});
+
+test("measured totals are partial only when a bucket in the period has no reading", () => {
+  expect(sumMeasuredPoints(outbound([0.5, null, 0.75]))).toEqual({
+    total: 1.25,
+    partial: true,
+  });
+  expect(sumMeasuredPoints(outbound([0.5, 0.75]))).toEqual({
+    total: 1.25,
+    partial: false,
+  });
+  expect(sumMeasuredPoints(outbound([null, null]))).toEqual({
+    total: null,
+    partial: false,
+  });
+  expect(sumMeasuredPoints(undefined)).toEqual({ total: null, partial: false });
+  const html = renderToStaticMarkup(
+    <NetworkTrafficCard outboundGb={1.25} partial />,
+  );
+  expect(html.match(/1\.25 GB \(partial\)/g)).toHaveLength(2);
+  expect(
+    html.match(
+      /aria-label="Some periods have no Bunny traffic readings, so this total may be low\."/g,
+    ),
+  ).toHaveLength(2);
 });
 
 test("Analytics overview requests outbound traffic and shows the billable split", () => {
   expect(visibleText(renderOverview())).toContain(
-    "Sent out (outbound) — 0 MB — Received (inbound) 0 MB — —",
+    "Sent out (outbound) — — — Received (inbound) 0 MB — —",
   );
   const series = queries
     .getQueryCache()

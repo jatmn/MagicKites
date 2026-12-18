@@ -174,8 +174,10 @@ export {
   type ToastTone,
 } from "./toast.tsx";
 export {
+  UsageReadout,
   UtilizationBar,
   UtilizationGauge,
+  usageReading,
   utilizationLevel,
   utilizationThresholds,
   type UtilizationLevel,

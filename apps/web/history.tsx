@@ -45,6 +45,7 @@ import {
   mergeChartReports,
   mergeRunnerSizeSeries,
   selectEventPanelIndex,
+  sumMeasuredPoints,
   sumReportPoints,
 } from "./analytics-model.ts";
 import { groupRunnerSizeCounts } from "../../packages/control/store/runner-resources.ts";
@@ -2044,6 +2045,7 @@ export function AnalyticsDashboard({
     series.data && "reports" in series.data ? series.data : undefined;
   const billingData =
     series.data && "current" in series.data ? series.data : undefined;
+  const outboundTraffic = grid && sumMeasuredPoints(grid.reports.outboundBytes);
   const reports = useMemo<AnalyticsDashboardResponse["reports"]>(
     () =>
       grid?.reports ?? (billingData ? { [selectedMetric]: billingData } : {}),
@@ -2720,7 +2722,8 @@ export function AnalyticsDashboard({
               </div>
             )}
             <NetworkTrafficCard
-              outboundGb={grid && sumReportPoints(grid.reports.outboundBytes)}
+              outboundGb={outboundTraffic?.total}
+              partial={outboundTraffic?.partial}
               failed={series.isError}
             />
             {active && !series.isError && (
