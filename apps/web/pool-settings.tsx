@@ -79,8 +79,8 @@ import {
   formatDurationMinutes,
   browserTimeZone,
   dateTime,
-  usdCents,
-  usdUpToFourDecimals,
+  formatDollars,
+  formatHours,
 } from "./format.ts";
 
 const weekdayNames = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -560,7 +560,6 @@ export function PoolBurstinessCard({
     estimate !== null && idleRate.trim() && Number.isFinite(rate) && rate > 0
       ? estimate * rate
       : null;
-  const usd = (n: number) => usdCents.format(n);
   const bursty =
     estimate !== null && summary.activePercent <= 50 && estimate >= 4;
   const badge: { tone: StatusTone; label: string } =
@@ -600,12 +599,12 @@ export function PoolBurstinessCard({
           />
           <StatCard
             label={poolSettingsLabels.idleHoursSavedPerDay}
-            value={estimate !== null ? `${estimate} h` : "—"}
+            value={estimate !== null ? formatHours(estimate) : "—"}
             detail={
               estimate === null
-                ? `${summary.observedHours} h so far`
+                ? `${formatHours(summary.observedHours)} so far`
                 : dailyUsd !== null
-                  ? `~${usd(dailyUsd)}/day (${usd(dailyUsd * 30)}/mo)`
+                  ? `~${formatDollars(dailyUsd)}/day (${formatDollars(dailyUsd * 30)}/mo)`
                   : undefined
             }
             help={
@@ -829,14 +828,13 @@ export function Scaling({
     const rate = Number(idleRate);
     const cost100 = rate * count * 100;
     const costMonth = rate * count * 24 * 30;
-    const usd = (n: number) => usdUpToFourDecimals.format(n);
     return (
       <Alert>
         {label} · {count} {count === 1 ? "runner" : "runners"}
         {idleRate &&
           rate >= 0 &&
           Number.isFinite(cost100) &&
-          ` · ${usd(cost100)} per 100 idle hours (~${usd(costMonth)}/mo at 24/7)`}
+          ` · ${formatDollars(cost100)} per 100 idle hours (~${formatDollars(costMonth)}/mo at 24/7)`}
       </Alert>
     );
   }

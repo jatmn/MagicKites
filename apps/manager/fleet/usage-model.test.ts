@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { formatMicrodollars } from "../../web/format.ts";
+import {
+  formatMicrodollars,
+  formatMicrodollarsPrecise,
+} from "../../web/format.ts";
 import {
   coveragePercent,
   describeForecast,
@@ -8,7 +11,8 @@ import {
 } from "../../web/usage-model.ts";
 
 test("formats microdollars and parses typed dollar prices exactly", () => {
-  expect(formatMicrodollars(52_000)).toBe("$0.052");
+  expect(formatMicrodollars(52_000)).toBe("$0.05");
+  expect(formatMicrodollarsPrecise(52_000)).toBe("$0.052");
   expect(formatMicrodollars(12_345_678)).toBe("$12.35");
   expect(parseDollars("0.02")).toBe(20_000);
   expect(parseDollars("$1.5")).toBe(1_500_000);

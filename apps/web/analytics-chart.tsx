@@ -45,14 +45,16 @@ import { hasMeasurements } from "./analytics-model.ts";
 import { IconButton } from "./ui/icon-button.tsx";
 import {
   dateTime,
-  sixDecimals,
   chartDayTick,
   chartDayTimeTick,
   chartTimeTick,
+  formatChartTooltip,
+  formatDollars,
+  formatDollarsPrecise,
+  formatHours,
+  formatMinutes,
   preciseDateTime,
   twoDecimals,
-  usdCents,
-  usdUpToThreeDecimals,
 } from "./format.ts";
 
 use([
@@ -272,14 +274,16 @@ export function formatAdaptiveYAxisTick(
 ): string {
   const shown = displayUnit(unit);
   if (shown === "USD") {
+    // Axis steps on a sub-dollar scale need more than cents to stay distinct.
     return maxValue < 1 && maxValue > 0
-      ? usdUpToThreeDecimals.format(value)
-      : usdCents.format(value);
+      ? formatDollarsPrecise(value)
+      : formatDollars(value);
   }
   if (shown === "%") return `${twoDecimals.format(value)}%`;
+  if (shown === "h") return formatHours(value);
   if (shown === "s") {
-    if (maxValue >= 3600) return `${twoDecimals.format(value / 3600)} h`;
-    if (maxValue >= 120) return `${twoDecimals.format(value / 60)} min`;
+    if (maxValue >= 3600) return formatHours(value / 3600);
+    if (maxValue >= 120) return formatMinutes(value / 60);
     return `${twoDecimals.format(value)} s`;
   }
   if (shown === "GB") {
@@ -298,7 +302,34 @@ function formatLocaleXAxisTick(value: number, spanMs: number): string {
 
 function yAxisEmbeddedUnit(unit: string): boolean {
   const shown = displayUnit(unit);
-  return shown === "USD" || shown === "%" || shown === "s" || shown === "GB";
+  return (
+    shown === "USD" ||
+    shown === "%" ||
+    shown === "s" ||
+    shown === "h" ||
+    shown === "GB"
+  );
+}
+
+/** Units that only name what is counted; the series name already says it. */
+const countUnits = new Set(["runners", "jobs", "actions", "count"]);
+
+/** One tooltip value: whole cents for money, the axis unit otherwise, and a bare number for counts. */
+function formatChartTooltipValue(
+  value: number,
+  unit: string,
+  maxValue: number,
+): string {
+  const shown = displayUnit(unit);
+  if (shown === "USD") return formatDollars(value);
+  if (yAxisEmbeddedUnit(unit))
+    return formatAdaptiveYAxisTick(
+      value,
+      unit,
+      Math.max(maxValue, Math.abs(value)),
+    );
+  if (countUnits.has(shown) || !shown) return twoDecimals.format(value);
+  return `${twoDecimals.format(value)} ${shown}`;
 }
 
 export function buildAnalyticsChartOptions({
@@ -526,43 +557,43 @@ export function buildAnalyticsChartOptions({
       backgroundColor: palette.paper,
       borderColor: palette.fieldBorder,
       textStyle: { color: palette.ink },
-      formatter: (input) => {
-        const points = (Array.isArray(input) ? input : [input]).filter(
-          ({ seriesId, value }) =>
-            seriesId !== "events" &&
-            Array.isArray(value) &&
-            typeof value[1] === "number",
-        );
-        return points
-          .map(({ value, seriesName }) => {
-            const [, metric, at, to, sourceFrom, sourceTo] = value as [
-              number,
-              number,
-              number,
-              number,
-              number | null,
-              number | null,
-            ];
-            const bounds =
-              sourceFrom !== null &&
-              sourceTo !== null &&
-              (sourceFrom !== at || sourceTo !== to)
-                ? ` · source ${clock.format(sourceFrom)} to ${clock.format(sourceTo)}`
-                : "";
-            const formatted = yAxisEmbeddedUnit(unit)
-              ? formatAdaptiveYAxisTick(
-                  metric,
-                  unit,
-                  Math.max(maxValue, Math.abs(metric)),
-                )
-              : `${sixDecimals.format(metric)} ${shownUnit}`;
-            return `${seriesName} · ${clock.format(at)} to ${clock.format(to)} · ${formatted}${bounds}`.replace(
-              /[{}]/g,
-              "",
-            );
-          })
-          .join("\n");
-      },
+      formatter: (input) =>
+        formatChartTooltip(
+          (Array.isArray(input) ? input : [input]).flatMap(
+            ({ seriesId, value, seriesName, marker }) => {
+              if (
+                seriesId === "events" ||
+                !Array.isArray(value) ||
+                typeof value[1] !== "number"
+              )
+                return [];
+              const [, metric, at, to, sourceFrom, sourceTo] = value as [
+                number,
+                number,
+                number,
+                number,
+                number | null,
+                number | null,
+              ];
+              return [
+                {
+                  marker: typeof marker === "string" ? marker : "",
+                  name: seriesName ?? "",
+                  value: metric,
+                  at,
+                  to,
+                  sourceFrom,
+                  sourceTo,
+                },
+              ];
+            },
+          ),
+          {
+            clock,
+            formatValue: (metric) =>
+              formatChartTooltipValue(metric, unit, maxValue),
+          },
+        ),
     },
     xAxis: {
       type: "time",

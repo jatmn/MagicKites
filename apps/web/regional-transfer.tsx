@@ -19,7 +19,7 @@ import {
   StatusBadge,
   UnavailableState,
 } from "./ui/index.ts";
-import { formatMicrodollars } from "./format.ts";
+import { formatMicrodollarsPrecise } from "./format.ts";
 
 const LazyRegionalTransferDonut = lazy(() =>
   import("./analytics-chart.tsx")
@@ -145,7 +145,7 @@ export function RegionalTransferCard({
   const reference =
     saved === null
       ? "Bunny regional prices"
-      : "Custom price " + formatMicrodollars(saved) + "/GB";
+      : "Custom price " + formatMicrodollarsPrecise(saved) + "/GB";
   return (
     <>
       <Card data-state={c.state}>
@@ -215,7 +215,7 @@ export function RegionalTransferCard({
               {c.baselineKind === "saved"
                 ? reference
                 : "Lowest price " +
-                  formatMicrodollars(c.baselineRateMicrodollarsPerGb) +
+                  formatMicrodollarsPrecise(c.baselineRateMicrodollarsPerGb) +
                   "/GB"}
             </StatusBadge>
           </CardHeader>

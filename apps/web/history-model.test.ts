@@ -6,6 +6,7 @@ import {
   formatTrendDelta,
   isRunnerReportedMetric,
   mergeChartReports,
+  mergeRunnerSizeSeries,
 } from "./analytics-model.ts";
 import { historyLines } from "./history-model.ts";
 import {
@@ -185,4 +186,84 @@ test("exports structured JSON report preserving runnerReported metadata", () => 
     unit: "cores",
     runnerReported: false,
   });
+});
+
+const point = (at: number, value: number | null) => ({
+  at,
+  to: at + 300_000,
+  value,
+  samples: value === null ? 0 : 1,
+});
+
+test("runner-count series for one size spec merge under its canonical key and label", () => {
+  const report: AnalyticsResponse = {
+    from: 0,
+    to: 900_000,
+    width: 300_000,
+    source: "stored",
+    current: [
+      {
+        id: "Custom · 1 vCPU / 1 GiB",
+        label: "Custom · 1 vCPU / 1 GiB",
+        points: [point(0, 1), point(300_000, 1), point(600_000, null)],
+      },
+      {
+        id: "Custom · 1 core / 1 GB",
+        label: "Custom · 1 core / 1 GB",
+        points: [point(0, null), point(300_000, 1), point(600_000, 2)],
+      },
+      {
+        id: "Standard · 2 cores / 8 GB",
+        label: "Standard · 2 cores / 8 GB",
+        points: [point(0, 2)],
+      },
+    ],
+    previous: {
+      from: -900_000,
+      to: 0,
+      series: [
+        {
+          id: "Custom · 1 vCPU / 1 GiB",
+          label: "Custom · 1 vCPU / 1 GiB",
+          points: [point(-900_000, 1)],
+        },
+        {
+          id: "Custom · 1 core / 1 GB",
+          label: "Custom · 1 core / 1 GB",
+          points: [point(-900_000, 3)],
+        },
+      ],
+    },
+    events: [],
+    moreEvents: false,
+    rateCardMissing: false,
+  };
+  const merged = mergeRunnerSizeSeries(report);
+  expect(
+    merged.current.map(({ id, label, points }) => ({
+      id,
+      label,
+      values: points.map(({ value }) => value),
+    })),
+  ).toEqual([
+    {
+      id: "1000m/1024Mi",
+      label: "Custom · 1 core / 1 GB",
+      values: [1, 2, 2],
+    },
+    {
+      id: "2000m/8192Mi",
+      label: "Standard · 2 cores / 8 GB",
+      values: [2],
+    },
+  ]);
+  expect(merged.current[0]?.points.map(({ samples }) => samples)).toEqual([
+    1, 2, 1,
+  ]);
+  expect(merged.previous?.series.map(({ points }) => points[0]?.value)).toEqual(
+    [4],
+  );
+  // The input report is left untouched.
+  expect(report.current).toHaveLength(3);
+  expect(report.current[0]?.points[1]?.value).toBe(1);
 });

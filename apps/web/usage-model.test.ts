@@ -12,7 +12,7 @@ import {
   parseDollars,
   ramBlockToGbHour,
 } from "./usage-model.ts";
-import { formatMicrodollars } from "./format.ts";
+import { formatMicrodollarsPrecise } from "./format.ts";
 
 test("describePricingSource labels Bunny standard, custom, mixed, and unpriced periods clearly", () => {
   expect(describePricingSource("default", false)).toBe(
@@ -43,13 +43,13 @@ test("bunnyDefaultRateCardFallback matches published Bunny USD rates and formats
     egressGb: 10_000,
     source: "https://bunny.net/docs/magic-containers/pricing",
   });
-  expect(formatMicrodollars(bunnyDefaultRateCardFallback.cpuCoreHour)).toBe(
-    "$0.02",
-  );
-  expect(formatMicrodollars(bunnyDefaultRateCardFallback.ramBlockHour)).toBe(
-    "$0.000313",
-  );
-  expect(formatMicrodollars(bunnyDefaultRateCardFallback.egressGb)).toBe(
+  expect(
+    formatMicrodollarsPrecise(bunnyDefaultRateCardFallback.cpuCoreHour),
+  ).toBe("$0.02");
+  expect(
+    formatMicrodollarsPrecise(bunnyDefaultRateCardFallback.ramBlockHour),
+  ).toBe("$0.000313");
+  expect(formatMicrodollarsPrecise(bunnyDefaultRateCardFallback.egressGb)).toBe(
     "$0.01",
   );
   expect(parseDollars("0.02")).toBe(20_000);

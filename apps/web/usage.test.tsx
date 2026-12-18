@@ -438,6 +438,20 @@ test("UsageDetails splits monthly sections into tabs, prices immediately with Bu
   expect(overviewDefault).toContain("Spending pace and budget");
   expect(overviewDefault).toContain("Daily spending (UTC)");
 
+  const bunnyReported = renderToStaticMarkup(
+    <UsageDetails
+      data={{
+        ...defaultPricedData,
+        provider: { ...defaultPricedData.provider, monthlyCost: 0.586 },
+      }}
+      budgets={budgets}
+      pool=""
+      tab="overview"
+    />,
+  );
+  expect(bunnyReported).toContain("Bunny reported");
+  expect(bunnyReported).toContain(">$0.59<");
+
   // The Prices editor moved out of Costs and still shows the default source and rates.
   expect(overviewDefault).not.toContain("Add custom prices");
   const ratesDefaultPanel = renderToStaticMarkup(
@@ -742,9 +756,11 @@ test("UsageTable supports Group by Pool/Size drill-down and CSV/JSON exports inc
   expect(byPoolHtml).toContain("pool-a");
   expect(byPoolHtml).toContain("Slim · 1 core / 5 GB");
   expect(byPoolHtml).toContain("Standard · 2 cores / 8 GB");
-  expect(byPoolHtml).toContain("$0.019");
-  expect(byPoolHtml).toContain("$0.037");
-  expect(byPoolHtml).toContain("$0.056");
+  // Rows and the pool total round separately from precise microdollars.
+  expect(byPoolHtml).toContain(">$0.02<");
+  expect(byPoolHtml).toContain(">$0.04<");
+  expect(byPoolHtml).toContain(">$0.06<");
+  expect(byPoolHtml).not.toContain("$0.019");
 
   const bySizeHtml = renderToStaticMarkup(
     <UsageTable estimate={est} initialGroupBy="size" />,

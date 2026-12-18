@@ -26,7 +26,7 @@ import {
   StatusBadge,
   DetailsSheet,
 } from "./ui/index.ts";
-import { formatDuration } from "./format.ts";
+import { formatDisplaySizeLabel, formatDuration } from "./format.ts";
 
 type Access = JobsResponse["access"];
 type HistoryResponse = JobHistoryPage & { access: Access };
@@ -216,7 +216,7 @@ function historyColumns(
             { label: "Repository", value: job.repository ?? "—" },
             { label: "Branch", value: job.branch ?? "—" },
             { label: "Runner", value: job.runnerId },
-            { label: "Size", value: job.sizeLabel ?? "—" },
+            { label: "Size", value: formatDisplaySizeLabel(job.sizeLabel) },
             {
               label: "Queued",
               value: (

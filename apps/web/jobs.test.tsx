@@ -621,9 +621,9 @@ test("Analytics OverviewStatusHeader and Jobs DrilldownKpis render live queue de
       />,
     );
   const jobsTabHtml = jobsTab(420);
-  expect(jobsTabHtml).toContain("2 jobs · max 7m");
-  expect(jobsTab(463)).toContain("2 jobs · max 7m43s");
-  expect(jobsTab(4020, 1)).toContain("1 job · max 1h7m");
+  expect(jobsTabHtml).toContain("2 jobs · max 7 min");
+  expect(jobsTab(463)).toContain("2 jobs · max 7 min 43 s");
+  expect(jobsTab(4020, 1)).toContain("1 job · max 1 h 7 min");
   expect(jobsTab(null)).toContain("2 waiting now");
   expect(jobsTabHtml).toContain("Over threshold");
   expect(jobsTabHtml.toLowerCase()).not.toContain("ceiling");

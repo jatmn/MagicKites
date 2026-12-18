@@ -367,8 +367,7 @@
       "react(no-array-index-key)": 1,
       "react(no-object-type-as-default-prop)": 1,
       "react(set-state-in-effect)": 1,
-      "typescript(no-non-null-assertion)": 1,
-      "unicorn(consistent-function-scoping)": 2
+      "typescript(no-non-null-assertion)": 1
     },
     "apps/web/pool-token-warnings.tsx": {
       "jsx-a11y(prefer-tag-over-role)": 1,

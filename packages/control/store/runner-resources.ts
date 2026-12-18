@@ -303,7 +303,7 @@ export function formatMemoryMiB(mib: number): string {
 /**
  * Derive a canonical runner size descriptor from effective CPU/memory limits.
  * Matches shared presets (Slim / Compact / Standard / Large / XL) or falls back to
- * `"Custom · X vCPU / Y GiB"`. Returns null when neither limit is set.
+ * `"Custom · X cores / Y GB"`. Returns null when neither limit is set.
  */
 export function deriveRunnerSize(
   limits?: RunnerResourceLimits | null,
@@ -355,30 +355,96 @@ export function deriveSizeLabel(
   return deriveRunnerSize(limits, fallbackCeiling)?.label ?? null;
 }
 
-/** Short display name for compact count summaries (e.g. "Standard · 2 vCPU / 8 GiB" -> "Standard"). */
+/** Canonical size key: CPU millicores plus memory MiB (e.g. "2000m/8192Mi"; "-" for an unset limit). */
+export function runnerSizeKey(limits: RunnerResourceLimits): string {
+  return `${limits.cpuMillis ?? "-"}m/${limits.memoryMiB ?? "-"}Mi`;
+}
+
+const sizeLabelCpu = /(\d+(?:\.\d+)?)\s*(?:vCPUs?|cores?)\b/i;
+const sizeLabelMemory = /(\d+(?:\.\d+)?)\s*(GiB|GB|MiB|MB)\b/;
+
+/**
+ * Recover the CPU and memory limits from a stored size label, in the current
+ * format ("Standard · 2 cores / 8 GB", "Custom · 1536 MB (1.5 GB)") or the
+ * legacy one ("Custom · 1 vCPU / 1 GiB"). Returns null when the label carries
+ * no spec (such as "Unknown").
+ */
+export function parseRunnerSizeLabel(
+  label: string,
+): RunnerResourceLimits | null {
+  const cpu = sizeLabelCpu.exec(label);
+  const memory = sizeLabelMemory.exec(label);
+  if (!cpu && !memory) return null;
+  const limits: RunnerResourceLimits = {};
+  if (cpu) limits.cpuMillis = Math.round(Number(cpu[1]) * 1_000);
+  if (memory) {
+    const [, amount, unit] = memory;
+    limits.memoryMiB = Math.round(
+      Number(amount) * (unit?.startsWith("G") ? 1_024 : 1),
+    );
+  }
+  return limits;
+}
+
+/**
+ * The canonical key and display label for any stored size label, so differently
+ * spelled labels for the same spec group together. Labels without a spec keep
+ * their trimmed text as both key and label.
+ */
+export function canonicalRunnerSize(sizeLabel: string): {
+  key: string;
+  label: string;
+} {
+  const label = sizeLabel.trim();
+  const limits = parseRunnerSizeLabel(label);
+  return limits
+    ? { key: runnerSizeKey(limits), label: deriveSizeLabel(limits) ?? label }
+    : { key: label, label };
+}
+
+/** The canonical display label for a stored size label (see `canonicalRunnerSize`). */
+export function canonicalRunnerSizeLabel(sizeLabel: string): string {
+  return canonicalRunnerSize(sizeLabel).label;
+}
+
+/** Short display name for compact count summaries (e.g. "Standard · 2 cores / 8 GB" -> "Standard"). */
 export function shortSizeName(sizeLabel: string | null | undefined): string {
   if (!sizeLabel) return "No limit";
   const sep = sizeLabel.indexOf(" · ");
   return sep > 0 ? sizeLabel.slice(0, sep) : sizeLabel;
 }
 
-/** Group runner size labels into sorted count entries and a compact string such as "3 × Slim, 1 × Standard". */
-export function summarizeRunnerSizes(
-  sizeLabels: readonly (string | null | undefined)[],
-): {
-  counts: Array<{ label: string; shortName: string; count: number }>;
-  summary: string;
-} {
-  const map = new Map<string, number>();
-  for (const raw of sizeLabels) {
-    const label = raw && raw.trim() ? raw : "No limit";
-    map.set(label, (map.get(label) ?? 0) + 1);
+export interface RunnerSizeCount {
+  key: string;
+  label: string;
+  shortName: string;
+  /** `shortName`, or the full label when another size shares that name (such as two custom sizes). */
+  displayName: string;
+  count: number;
+}
+
+/**
+ * Sum counts per canonical size key, sorted by preset order then label. A
+ * blank label counts as "No limit".
+ */
+export function groupRunnerSizeCounts(
+  entries: Iterable<{ label: string | null | undefined; count: number }>,
+): RunnerSizeCount[] {
+  const map = new Map<string, { label: string; count: number }>();
+  for (const entry of entries) {
+    const size = canonicalRunnerSize(
+      entry.label && entry.label.trim() ? entry.label : "No limit",
+    );
+    const existing = map.get(size.key);
+    if (existing) existing.count += entry.count;
+    else map.set(size.key, { label: size.label, count: entry.count });
   }
   const presetOrder = new Map<string, number>(
     RUNNER_SIZE_PRESETS.map((preset, index) => [preset.name, index]),
   );
   const counts = [...map.entries()]
-    .map(([label, count]) => ({
+    .map(([key, { label, count }]) => ({
+      key,
       label,
       shortName: shortSizeName(label),
       count,
@@ -388,20 +454,41 @@ export function summarizeRunnerSizes(
       const bo = presetOrder.get(b.shortName) ?? 99;
       return ao - bo || a.label.localeCompare(b.label);
     });
-  // If multiple distinct custom sizes exist, disambiguate with their spec label.
   const shortCounts = new Map<string, number>();
   for (const entry of counts)
     shortCounts.set(
       entry.shortName,
       (shortCounts.get(entry.shortName) ?? 0) + 1,
     );
-  const summary = counts
-    .map(({ label, shortName, count }) => {
-      const display = (shortCounts.get(shortName) ?? 0) > 1 ? label : shortName;
-      return `${count} × ${display}`;
-    })
-    .join(", ");
-  return { counts, summary };
+  return counts.map(({ key, label, shortName, count }) => ({
+    key,
+    label,
+    shortName,
+    displayName: (shortCounts.get(shortName) ?? 0) > 1 ? label : shortName,
+    count,
+  }));
+}
+
+/** Group runner size labels into sorted count entries and a compact string such as "3 × Slim, 1 × Standard". */
+export function summarizeRunnerSizes(
+  sizeLabels: readonly (string | null | undefined)[],
+): {
+  counts: Array<{ label: string; shortName: string; count: number }>;
+  summary: string;
+} {
+  const grouped = groupRunnerSizeCounts(
+    sizeLabels.map((label) => ({ label, count: 1 })),
+  );
+  return {
+    counts: grouped.map(({ label, shortName, count }) => ({
+      label,
+      shortName,
+      count,
+    })),
+    summary: grouped
+      .map(({ displayName, count }) => `${count} × ${displayName}`)
+      .join(", "),
+  };
 }
 
 /**

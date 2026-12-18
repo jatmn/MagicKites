@@ -29,7 +29,12 @@ import { read } from "./queries.ts";
 import { RUNNER_LAYOUT_TEMPLATES } from "./runner-presets.ts";
 import { ActionButton } from "./ui/icon-button.tsx";
 import { InfoTip } from "./ui/info-tip.tsx";
-import { formatUsdFixed, formatCores, formatMemoryMiB } from "./format.ts";
+import {
+  formatCores,
+  formatDollars,
+  formatDollarsPrecise,
+  formatMemoryMiB,
+} from "./format.ts";
 
 function parseEnvLines(text: string): Record<string, string> | undefined {
   const entries: Record<string, string> = {};
@@ -351,11 +356,11 @@ export function PoolLayoutFields({
             <dd>
               {headroom.volumeCount} of {headroom.maxVolumes} configured
               {headroom.volumeCount > 0 &&
-                ` · ${headroom.totalVolumeGb} GB (${formatUsdFixed(headroom.volumeMonthlyUsd, 2)}/mo per runner)`}
+                ` · ${headroom.totalVolumeGb} GB (${formatDollars(headroom.volumeMonthlyUsd)}/mo per runner)`}
               <span className="font-normal text-[var(--muted)]">
                 {" "}
                 · {persistentVolumeThroughputMBps} MB/s read/write ·{" "}
-                {formatUsdFixed(persistentVolumeUsdPerGbMonth, 2)}/GB-month
+                {formatDollarsPrecise(persistentVolumeUsdPerGbMonth)}/GB-month
               </span>
             </dd>
           </div>
@@ -699,7 +704,7 @@ export function PoolLayoutFields({
           <strong>
             Optional persistent volumes{" "}
             <InfoTip
-              text={`Up to ${maxPersistentVolumesPerApp} volumes per app, ${minPersistentVolumeSizeGb}–${maxPersistentVolumeSizeGb} GB each, with read/write throughput of ${persistentVolumeThroughputMBps} MB/s at ${formatUsdFixed(persistentVolumeUsdPerGbMonth, 2)}/GB-month per runner app.`}
+              text={`Up to ${maxPersistentVolumesPerApp} volumes per app, ${minPersistentVolumeSizeGb}–${maxPersistentVolumeSizeGb} GB each, with read/write throughput of ${persistentVolumeThroughputMBps} MB/s at ${formatDollarsPrecise(persistentVolumeUsdPerGbMonth)}/GB-month per runner app.`}
             />
           </strong>
           <ActionButton
@@ -722,7 +727,7 @@ export function PoolLayoutFields({
           >
             <legend>
               Volume {index + 1}: {volume.name || "unnamed"} (
-              {formatUsdFixed(volume.sizeGb * persistentVolumeUsdPerGbMonth, 2)}
+              {formatDollars(volume.sizeGb * persistentVolumeUsdPerGbMonth)}
               /mo)
             </legend>
             <div className={formGridClasses}>
