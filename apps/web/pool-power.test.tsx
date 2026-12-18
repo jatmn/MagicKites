@@ -12,7 +12,7 @@ import { createPool } from "../../packages/control/store/operations.ts";
 import { SqliteControlStore } from "../../packages/control/store/sqlite.ts";
 import { queries } from "./queries.ts";
 import { PoolDeleteConfirmation } from "./pool-delete.tsx";
-import { Button } from "./ui/index.ts";
+import { Button, DataTable } from "./ui/index.ts";
 import { PoolDirectory } from "./dashboard-pages.tsx";
 import type { FleetResponse, Pool } from "./fleet-model.ts";
 import {
@@ -726,11 +726,9 @@ test("pool settings delete a pool only after a confirmation that names it and it
     "removes its 2 runners and their Bunny apps",
   );
   expect(textOf(dialog)).toContain("history under its name");
-  expect(
-    elementsIn(dialog)
-      .filter(({ type }) => type === "li")
-      .map(({ props }) => props.children),
-  ).toEqual(["ci-01", "ci-02"]);
+  const runnerTable = elementsIn(dialog).find(({ type }) => type === DataTable);
+  expect(runnerTable?.props.caption).toBe("Runners to remove");
+  expect(runnerTable?.props.rows).toEqual(["ci-01", "ci-02"]);
   const button = (label: string) => {
     const found = elementsIn(dialog).find(
       ({ type, props }) => type === Button && props.children === label,

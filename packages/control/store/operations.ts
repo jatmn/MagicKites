@@ -23,6 +23,7 @@ import {
 import {
   fleetForceStopReason,
   fleetStopPredicate,
+  poolPowerStatements,
   queueAssignmentGuard,
 } from "./policy.ts";
 import {
@@ -1546,26 +1547,23 @@ export async function archivePool(
         sql: `UPDATE pools SET ${archiveColumns("$actor")} WHERE ${live} AND ${drainedPool}`,
         args,
       },
-      // The rest matches turning the pool off, as a pool Manager would.
+      // Record the request. Turning the pool off below bumps the revision, so bump it here only when it is
+      // already off.
       {
-        sql: `INSERT INTO pool_power_events (pool_id, occurred_at, actor_id, power_off)
-          SELECT pool_id, $now, $actor, 1 FROM pools WHERE ${live} AND power_off = 0`,
-        args,
-      },
-      {
-        sql: `UPDATE operations SET deadline = min(deadline, $now), next_at = min(next_at, $now), reason = 'superseded'
-          WHERE pool_id = $poolId AND finished_at IS NULL AND kind IN ('scale', 'replace-runner')
-            AND json_extract(target_json, '$.shutdown') IS NOT 1
-            AND EXISTS (SELECT 1 FROM pools WHERE ${live} AND power_off = 0)`,
-        args: { $poolId: poolId, $now: now },
-      },
-      {
-        sql: `UPDATE pools SET power_off = 1, revision = revision + 1,
+        sql: `UPDATE pools SET revision = revision + power_off,
             delete_requested_at = coalesce(delete_requested_at, $now),
             delete_requested_by = coalesce(delete_requested_by, $actor)
           WHERE ${live}`,
         args,
       },
+      // Turn the pool off exactly as the power switch does.
+      ...poolPowerStatements({
+        poolId,
+        off: true,
+        actorId,
+        now,
+        where: "archived_at IS NULL",
+      }),
       {
         sql: "SELECT archived_at IS NOT NULL AS archived FROM pools WHERE pool_id = $poolId",
         args: { $poolId: poolId },

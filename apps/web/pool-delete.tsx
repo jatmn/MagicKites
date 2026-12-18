@@ -6,6 +6,7 @@ import {
   Card,
   CardHeader,
   CardTitle,
+  DataTable,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -15,6 +16,15 @@ import {
   InfoTip,
   TooltipHint,
 } from "./ui/index.ts";
+
+const runnerColumns = [
+  {
+    id: "runner",
+    header: "Runner to remove",
+    cell: (name: string) => name,
+    cellClassName: "font-mono",
+  },
+] as const;
 
 const historyKept =
   "Its costs, jobs, alerts and activity stay in history under its name.";
@@ -113,14 +123,14 @@ export function PoolDeleteConfirmation({
           <DialogDescription>{poolDeletionSummary(pool)}</DialogDescription>
         </DialogHeader>
         {names.length > 0 && (
-          <ul
-            aria-label="Runners to remove"
-            className="m-0 grid max-h-48 gap-1 overflow-y-auto pl-5 font-mono text-[length:var(--text-sm)]"
-          >
-            {names.map((name) => (
-              <li key={name}>{name}</li>
-            ))}
-          </ul>
+          <div className="max-h-48 min-w-0 overflow-y-auto">
+            <DataTable
+              caption="Runners to remove"
+              columns={runnerColumns}
+              rows={names}
+              rowKey={(name) => name}
+            />
+          </div>
         )}
         <DialogFooter>
           <Button onClick={onCancel}>Keep pool</Button>
