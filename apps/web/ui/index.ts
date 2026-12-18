@@ -125,6 +125,7 @@ export {
   type SidebarNavItem,
   type SidebarNavProps,
 } from "./sidebar-nav.tsx";
+export { ShareBar } from "./share-bar.tsx";
 export { Skeleton, SkeletonRows } from "./skeleton.tsx";
 export {
   StatCard,

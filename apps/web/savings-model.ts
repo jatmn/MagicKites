@@ -74,6 +74,17 @@ export function idleSpend(report?: AnalyticsResponse) {
   };
 }
 
+/** Idle cost across the listed pools: the sum of their own idle costs, so it matches the pool rows. */
+export function poolIdleTotal(rows: readonly PoolEfficiencyRow[]) {
+  const measuredRows = rows.filter((row) => row.idleWasteUsd !== null);
+  if (!measuredRows.length) return null;
+  return {
+    amount: measuredRows.reduce((sum, row) => sum + (row.idleWasteUsd ?? 0), 0),
+    pools: measuredRows.length,
+    listed: rows.length,
+  };
+}
+
 /** Spend reduction over equal, fully measured windows. Negative means higher spend. */
 export function spendReduction(report?: AnalyticsResponse) {
   const prior = report?.previous;

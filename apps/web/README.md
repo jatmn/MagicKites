@@ -166,6 +166,9 @@ still requires unique labels when priority is on.
 
 **Costs** reports monthly usage, history and breakdowns by pool and region.
 Set spending limits in **Budgets** and custom prices in **Settings → Bunny**.
+For the month in progress, idle cost covers fully measured intervals so far.
+When measurement gaps rule out the forecast, **Projected month** adds the
+recent daily average to spend so far and shows the measured share.
 **Costs → By region** compares the same outbound volume at your saved price
 and a dated snapshot of [Bunny regional prices](https://bunny.net/docs/magic-containers/pricing).
 CDN traffic is billed separately.
@@ -176,10 +179,11 @@ from the prior week’s estimate and reflects changes in workload and prices,
 including saved custom prices. A negative value means spend rose.
 Both periods need complete price coverage.
 Cost per success pairs jobs with priced intervals. Idle cost includes paused
-time. Efficiency shows measured idle cost as a share of total spend, including
-spend in intervals without activity data. The slider estimates savings from
-reducing observed idle cost and updates
-the opportunity for each pool. Eligible pools offer **Scale to zero after 2 min idle**.
+time and is the sum of the per-pool idle costs in **Savings by pool**.
+Efficiency shows measured idle cost as a share of total spend, including
+spend in intervals without activity data. The slider models removing that
+share of measured idle time and updates the opportunity for each pool.
+Eligible pools offer **Scale to zero after 2 min idle**.
 Under **Monthly projection**, add your hosting cost to
 estimate the combined monthly cost. Provider figures stay separate.
 

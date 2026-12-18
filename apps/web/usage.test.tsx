@@ -6,6 +6,8 @@ import {
   BudgetRunwayStrip,
   createUsage,
   DailySpendChart,
+  idleCostQuery,
+  idleCostRange,
   RegionalUsageTable,
   SpendAnomalyBanner,
   UsageDetails,
@@ -21,6 +23,7 @@ import {
 import { Budgets } from "./budgets.tsx";
 import { RateCardForm, PriceSettings } from "./bunny-prices.tsx";
 import { bunnyDefaultRateCardFallback } from "./usage-model.ts";
+import { queries } from "./queries.ts";
 import type { ReactElement } from "react";
 
 const unpriced: UsageTotals = {
@@ -250,6 +253,10 @@ test("renders spend anomaly banner, budget runway overrun warning, daily spend b
   expect(chartHtml).toContain("Daily spending (UTC)");
   expect(chartHtml).toContain('data-anomaly="true"');
   expect(chartHtml).toContain("2026-11-02 UTC");
+  // A labelled Y axis from $0 to a round top above the $2.40 peak.
+  expect(chartHtml.match(/data-axis-tick=/g)).toHaveLength(4);
+  for (const label of ["$0.00", "$1.00", "$2.00", "$3.00"])
+    expect(chartHtml).toContain(">" + label + "</text>");
 
   const regionsHtml = renderToStaticMarkup(
     <RegionalUsageTable regions={usageData.estimate.regions!} priced />,
@@ -258,12 +265,18 @@ test("renders spend anomaly banner, budget runway overrun warning, daily spend b
   expect(regionsHtml).toContain("Europe and North America");
   expect(regionsHtml).toContain("Asia and Oceania");
   expect(regionsHtml).toContain("$0.03/GB");
+  // Each priced region's share of regional spend: $0.06 of $0.08 and $0.03 of $0.08.
+  expect(regionsHtml).toContain(">Share of spend</th>");
+  expect(regionsHtml.match(/data-slot="share-bar"/g)).toHaveLength(2);
+  expect(regionsHtml).toContain("<span>69.1%</span>");
+  expect(regionsHtml).toContain("<span>30.9%</span>");
 
   // Unpriced regional breakdown omits the Estimated cost column rather than filling it with dashes.
   const unpricedRegionsHtml = renderToStaticMarkup(
     <RegionalUsageTable regions={usageData.estimate.regions!} priced={false} />,
   );
   expect(unpricedRegionsHtml).not.toContain("Estimated cost");
+  expect(unpricedRegionsHtml).not.toContain("Share of spend");
   expect(unpricedRegionsHtml).toContain("core-h");
   expect(unpricedRegionsHtml).toContain("GB-h");
 });
@@ -871,4 +884,141 @@ test("history exports the monthly and pool rows, marks the peak and compares adj
   expect(csv[2]).toBe(csv[1]!.replace(",,", ',"\'=A,B",'));
   expect(csv[3]).toContain("10.000000,,,,Complete");
   expect(csv[5]).toEndWith(",,,,,,,Partial");
+});
+
+const withCost = (total: number): UsageTotals => ({
+  ...priced,
+  cost: { cpu: total, ram: 0, egress: 0, total },
+});
+
+test("pool and size cost rows show each row's share of spend, adding up to 100%", () => {
+  const poolA = {
+    poolId: "pool-a",
+    ...withCost(30_000),
+    sizes: [
+      { size: "small", ...withCost(20_000) },
+      { size: "large", ...withCost(10_000) },
+    ],
+  };
+  const poolB = { poolId: "pool-b", ...withCost(10_000) };
+  const table = estimate([poolA, poolB], withCost(40_000));
+  const html = renderToStaticMarkup(<UsageTable estimate={table} />);
+  expect(html).toContain(">Share of spend</th>");
+  // Pool rows, then pool-a's size rows, as shares of all spend; the totals row has none.
+  expect(
+    [...html.matchAll(/data-slot="share-bar"[^>]*><span>([^<]+)</g)].map(
+      (match) => match[1],
+    ),
+  ).toEqual(["75%", "50%", "25%", "25%"]);
+  const bySize = renderToStaticMarkup(
+    <UsageTable estimate={table} initialGroupBy="size" />,
+  );
+  expect(
+    [...bySize.matchAll(/data-slot="share-bar"[^>]*><span>([^<]+)</g)].map(
+      (match) => match[1],
+    ),
+  ).toContain("33.3%");
+});
+
+test("current month overview shows idle cost so far and a projection with its measured share", () => {
+  const day = 86_400_000;
+  const start = Date.UTC(2026, 10, 1);
+  const end = Date.UTC(2026, 11, 1);
+  const through = start + 10 * day + 3 * 3_600_000;
+  const days = Array.from({ length: 10 }, (_, index) => ({
+    dayStart: start + index * day,
+    ...priced,
+    cost: { cpu: 2_000_000, ram: 0, egress: 0, total: 2_000_000 },
+  }));
+  const data: UsageResponse = {
+    period: { start, end, current: true },
+    estimate: {
+      through,
+      totals: {
+        ...priced,
+        expectedPodMinutes: 1_000,
+        completePodMinutes: 860,
+        cost: { cpu: 21_000_000, ram: 0, egress: 0, total: 21_000_000 },
+      },
+      pools: [{ poolId: "pool-a", ...priced }],
+      days,
+      complete: false,
+      pricingSource: "default",
+      forecast: null,
+      forecastUnavailable: "insufficient-coverage",
+      source: "unverified",
+      measured: true,
+      lastCollectedAt: through,
+    },
+    rateCards: [],
+    provider: { monthlyCost: null, apps: 0, observedAt: null, note: "" },
+    assumptions: [],
+  };
+  const range = idleCostRange(data);
+  expect(range).toEqual({ from: start, to: through });
+  const key = idleCostQuery("", range.from, range.to).queryKey;
+  const idleReport = (values: Array<number | null>) => ({
+    reports: {
+      idleCost: {
+        from: range.from,
+        to: range.to,
+        width: 7_200_000,
+        current: [
+          {
+            id: "fleet",
+            label: "Fleet",
+            points: values.map((value, index) => ({
+              at: start + index * 7_200_000,
+              value,
+              samples: value === null ? 0 : 1,
+            })),
+          },
+        ],
+        previous: null,
+        events: [],
+        moreEvents: false,
+        rateCardMissing: false,
+      },
+    },
+    seriesLimited: [],
+    events: [],
+    moreEvents: false,
+  });
+  const overview = () =>
+    renderToStaticMarkup(
+      <UsageDetails data={data} budgets={null} pool="" tab="overview" />,
+    );
+  try {
+    expect(overview()).toContain("Loading idle cost…");
+    queries.setQueryData(key, idleReport([1.5, null, 0.25]));
+    const html = overview();
+    expect(html).toContain("Idle cost month to date");
+    expect(html).toContain(">$1.75<");
+    expect(html).toContain("Fully measured intervals");
+    expect(html).not.toContain("Partial month");
+    // Gaps block the manager's forecast, so the measured pace projects $21 + $2/day × 19.875 days.
+    expect(html).toContain("Projected month");
+    expect(html).toContain(">$60.75<");
+    expect(html).toContain("86% measured");
+    expect(html).not.toContain("measurement gaps");
+    // No idle time was measured yet: the card says why it is blank.
+    queries.setQueryData(key, idleReport([null, null]));
+    expect(overview()).toContain("No activity records yet");
+  } finally {
+    queries.removeQueries({ queryKey: ["manager-usage"] });
+  }
+  // Without a complete measured day there is no pace to project from.
+  const firstDay = renderToStaticMarkup(
+    <UsageDetails
+      data={{
+        ...data,
+        estimate: { ...data.estimate, days: [], forecastUnavailable: null },
+      }}
+      budgets={null}
+      pool=""
+      tab="overview"
+    />,
+  );
+  expect(firstDay).toContain("Needs one measured full day");
+  queries.removeQueries({ queryKey: ["manager-usage"] });
 });

@@ -9,6 +9,7 @@ import {
   bunnyDefaultRateCardFallback,
   coveragePercent,
   parseDollars,
+  projectMonth,
   type PoolJobInsightsView,
 } from "./usage-model.ts";
 import {
@@ -17,7 +18,7 @@ import {
   costPerPass,
   evaluateRightSizing,
   evaluateScaleToZeroAction,
-  idleSpend,
+  poolIdleTotal,
   sizing,
   type PoolEfficiencyRow,
 } from "./savings-model.ts";
@@ -494,7 +495,7 @@ function SavingsReport({
   }, []);
 
   const week = useReport<AnalyticsDashboardResponse>(
-    `/v1/analytics?from=${to - 7 * 86_400_000}&to=${to}&group=fleet&metrics=cost,idleCost,passed&compare=1` +
+    `/v1/analytics?from=${to - 7 * 86_400_000}&to=${to}&group=fleet&metrics=cost,passed&compare=1` +
       scope,
   );
   const poolWeek = useReport<AnalyticsDashboardResponse>(
@@ -507,14 +508,19 @@ function SavingsReport({
   const reports = week.data?.seriesLimited.length
     ? undefined
     : week.data?.reports;
-  const idle = idleSpend(reports?.idleCost);
   const unit = costPerPass(reports?.cost, reports?.passed);
   const extra = parseDollars(overhead);
-  const forecast = data?.estimate.forecast;
+  const projection = data ? projectMonth(data) : null;
+  const projected =
+    projection && projection.kind !== "unavailable"
+      ? projection.microdollars
+      : null;
   const failed = [usage, week, poolWeek].filter((q) => q.isError);
 
   const saved = spendReduction(reports?.cost);
   const leaderboardRows = buildPoolLeaderboard(visible, poolWeek.data?.reports);
+  // The headline idle cost is the sum of the pool rows below, for the same 7 days.
+  const idle = poolIdleTotal(leaderboardRows);
   function refreshAll() {
     const plan = planSavingsRefresh(to, alignedDay(), pools.length);
     if (plan.refetchUsage) void usage.refetch();
@@ -554,29 +560,34 @@ function SavingsReport({
               ? "Needs two fully priced weeks"
               : saved < 0
                 ? "Spend rose vs prior 7 days"
-                : "Compared with prior 7 days"
+                : "Last 7 days vs prior 7"
           }
-          help="This subtracts the last seven days’ estimated spend from the prior week’s estimate and reflects changes in workload and prices, including saved custom prices."
+          help="Measured against the prior 7 days: their estimated spend minus the last 7 days’, reflecting changes in workload and prices, including saved custom prices."
         />
         <StatCard
           label="Savings opportunity"
           value={idle ? formatDollars((idle.amount * fraction) / 100) : "—"}
           detail={
             idle
-              ? fraction + "% of observed idle cost"
+              ? fraction + "% of idle time removed"
               : "Needs measured idle costs"
           }
-          help={savingsLabels.coldStartsNote}
+          help={
+            "Measured against the last 7 days’ idle cost: what removing the Idle reduction share of idle runner time would have saved. " +
+            savingsLabels.coldStartsNote
+          }
         />
         <StatCard
           label={savingsLabels.idleCost7d}
           value={idle ? formatDollars(idle.amount) : "—"}
           detail={
             idle
-              ? idle.buckets + " of " + idle.expected + " intervals priced"
+              ? idle.pools === idle.listed
+                ? "Sum of pools below"
+                : "Sum of " + idle.pools + " of " + idle.listed + " pools"
               : "No priced idle time"
           }
-          help="Idle cost includes paused time."
+          help="Idle and paused runner time in the last 7 days. It is the sum of the idle costs in Savings by pool."
         />
         <StatCard
           label={savingsLabels.costPerSuccess7d}
@@ -594,7 +605,7 @@ function SavingsReport({
           <FormField
             htmlFor="idle-share"
             label={"Idle reduction · " + fraction + "%"}
-            help="This estimates the past week’s cost reduction if the selected share of idle time were removed."
+            help="Models removing this share of the idle runner time measured in the last 7 days. Each opportunity is this share of that idle cost."
           >
             <Input
               id="idle-share"
@@ -634,9 +645,7 @@ function SavingsReport({
           },
           {
             label: "Projected month",
-            value: forecast
-              ? formatMicrodollars(forecast.monthEndMicrodollars)
-              : "—",
+            value: projected === null ? "—" : formatMicrodollars(projected),
           },
         ]}
       >
@@ -662,8 +671,8 @@ function SavingsReport({
           </FormField>
           <FormField htmlFor="projected" label={savingsLabels.totalMonthlyCost}>
             <output id="projected">
-              {forecast && extra !== null
-                ? formatMicrodollars(forecast.monthEndMicrodollars + extra)
+              {projected !== null && extra !== null
+                ? formatMicrodollars(projected + extra)
                 : "—"}
             </output>
           </FormField>
