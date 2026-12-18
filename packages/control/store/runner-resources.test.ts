@@ -596,6 +596,18 @@ test("planRunnerPacking handles exact fits, zero headroom, XL single-runner pods
     runners: 3,
   });
 
+  // Compact preset (2 vCPU / 2 GiB) is CPU-bound at 4 runners per pod.
+  const compact = planRunnerPacking({ runnerCount: 5, presetId: "compact" });
+  expect(compact.ok).toBe(true);
+  if (!compact.ok) throw new Error("expected valid plan");
+  expect(compact.runnerCpuMillis).toBe(2_000);
+  expect(compact.runnerMemoryMiB).toBe(2_048);
+  expect(compact.maxFitPerPod).toBe(4);
+  expect(compact.apps.map((app) => [app.role, app.containersPerPod])).toEqual([
+    ["primary", 4],
+    ["remainder", 1],
+  ]);
+
   // Empty plan for 0 runners.
   const empty = planRunnerPacking({ runnerCount: 0, presetId: "standard" });
   expect(empty.ok).toBe(true);

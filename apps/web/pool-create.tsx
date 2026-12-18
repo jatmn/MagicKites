@@ -18,6 +18,7 @@ import {
   ChoiceCard,
   FormField,
   FormSection,
+  InfoTip,
   Input,
   Label,
   NativeSelect,
@@ -1705,9 +1706,10 @@ export function CreatePool({
                   label={preset.name}
                   title={preset.githubLabel}
                 >
-                  <span>
+                  <span className="flex items-center gap-1">
                     {formatCores(preset.cpuMillis / 1000)} ·{" "}
                     {formatMemoryMiB(preset.memoryMiB)}
+                    {preset.available && <InfoTip text={preset.tooltip} />}
                   </span>
                   <span>
                     {estimatedHourlyCost(preset.cpuMillis, preset.memoryMiB)}

@@ -506,6 +506,7 @@ test("presets match GitHub runner shapes, disable sizes above pod maximum with r
     fullPresets.map((p) => [p.id, p.cpuMillis, p.memoryMiB, p.available]),
   ).toEqual([
     ["slim", 1_000, 5_120, true],
+    ["compact", 2_000, 2_048, true],
     ["standard", 2_000, 8_192, true],
     ["large", 4_000, 16_384, true],
     ["xl", 8_000, 32_768, true],
@@ -517,6 +518,9 @@ test("presets match GitHub runner shapes, disable sizes above pod maximum with r
   ).toBe(true);
   expect(trialPresets.find((p) => p.id === "slim")?.unavailableReason).toBe(
     "Above Bunny's maximum memory (4 GB)",
+  );
+  expect(trialPresets.find((p) => p.id === "compact")?.unavailableReason).toBe(
+    "Above Bunny's maximum CPU (1 core)",
   );
 
   // 700 MiB -> Math.ceil(700 / 64) = 11 Bunny 64 MiB blocks.

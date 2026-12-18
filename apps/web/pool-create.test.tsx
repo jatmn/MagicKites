@@ -388,6 +388,16 @@ test("runner size defaults to Slim, rejects unavailable presets, and defaults Cu
     label: "XL · 8 cores / 32 GB (like 8-core larger)",
   });
 
+  expect(
+    resolveCreateResourceLimits(
+      { size: "compact", customCpu: "", customMemory: "" },
+      defaultPodResourceCeiling,
+    ),
+  ).toEqual({
+    value: { cpuMillis: 2_000, memoryMiB: 2_048 },
+    label: "Compact · 2 cores / 2 GB (lightweight / Pullfrog)",
+  });
+
   // Unavailable presets are refused with a clear reason instead of silently clamping.
   expect(
     resolveCreateResourceLimits(
@@ -850,6 +860,63 @@ test("Create pool and Pool settings share identical preset lists, GitHub labels,
       expect(settingsHtml).toContain(`aria-label="${escapedLabel}"`);
     }
   }
+});
+
+test("Compact preset recommends Pullfrog in Create pool and Pool settings without hiding unavailable reasons", () => {
+  const tip = "Recommended for Pullfrog";
+  const createHtml = renderToStaticMarkup(
+    <CreatePool
+      session={session}
+      onCreated={() => {}}
+      initialChoices={sampleChoices}
+    />,
+  );
+  const settingsHtml = renderToStaticMarkup(
+    <ResourceLimitFields
+      ceiling={defaultPodResourceCeiling}
+      prefix="poolLimit"
+    />,
+  );
+  expect(createHtml).toMatch(
+    /<input(?=[^>]*value="compact")(?![^>]*disabled="")[^>]*>Compact/,
+  );
+  expect(createHtml).toContain("2 cores · 2 GB");
+  expect(
+    createHtml.match(new RegExp(`aria-label="${tip}" title="${tip}"`, "g")),
+  ).toHaveLength(1);
+  expect(settingsHtml).toMatch(
+    new RegExp(
+      `<button(?=[^>]*title="${tip}")(?=[^>]*aria-label="Compact · 2 cores / 2 GB \\(lightweight / Pullfrog\\)")(?![^>]*disabled="")[^>]*>`,
+    ),
+  );
+
+  // On a 1-core trial account Compact is disabled and keeps its CPU reason instead of the tip.
+  const reason = "Above Bunny&#x27;s maximum CPU (1 core)";
+  const trialCreateHtml = renderToStaticMarkup(
+    <CreatePool
+      session={session}
+      onCreated={() => {}}
+      initialChoices={{
+        ...sampleChoices,
+        podCeiling: minimumPodResourceCeiling,
+      }}
+    />,
+  );
+  const trialSettingsHtml = renderToStaticMarkup(
+    <ResourceLimitFields
+      ceiling={minimumPodResourceCeiling}
+      prefix="poolLimit"
+    />,
+  );
+  expect(trialCreateHtml).toMatch(
+    /<input(?=[^>]*value="compact")(?=[^>]*disabled="")[^>]*>/,
+  );
+  expect(trialCreateHtml).toContain(reason);
+  expect(trialCreateHtml).not.toContain(`aria-label="${tip}"`);
+  expect(trialSettingsHtml).toMatch(
+    /<button(?=[^>]*disabled="")(?=[^>]*title="Above Bunny&#x27;s maximum CPU \(1 core\)")(?=[^>]*aria-label="Compact[^"]*")[^>]*>/,
+  );
+  expect(trialSettingsHtml).not.toContain(`title="${tip}"`);
 });
 
 test("RunnerPackingPreview shows apps, scale step, remainder, maxRunnersPerPod cap, and overflow warnings before creation", () => {

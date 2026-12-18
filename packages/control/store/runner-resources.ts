@@ -149,7 +149,7 @@ export interface PodResourceCeiling {
   memoryBytes: number;
 }
 
-export type RunnerPresetId = "slim" | "standard" | "large" | "xl";
+export type RunnerPresetId = "slim" | "compact" | "standard" | "large" | "xl";
 
 export interface RunnerImageRef {
   registryId: string;
@@ -193,6 +193,8 @@ export interface RunnerPresetDefinition {
   memoryMiB: number;
   ephemeralGiB: number;
   githubLabel: string;
+  /** Optional recommendation shown as a tooltip on the preset choice. */
+  tooltip?: string;
 }
 
 export interface DerivedRunnerSize {
@@ -238,7 +240,8 @@ export const defaultMaxReplicasPerAppPerRegion = 10;
 export const defaultMultiRunnerHeadroomMiB = 2_048;
 
 /**
- * Shared runner size presets aligned with GitHub-hosted Linux runner shapes.
+ * Shared runner size presets aligned with GitHub-hosted Linux runner shapes,
+ * plus a lightweight Compact size for agent workloads such as Pullfrog.
  * Every built-in preset fits within Bunny's standard per-pod maximum (8 vCPU / 32 GiB / 10 GiB ephemeral disk).
  */
 export const RUNNER_SIZE_PRESETS: ReadonlyArray<RunnerPresetDefinition> = [
@@ -249,6 +252,15 @@ export const RUNNER_SIZE_PRESETS: ReadonlyArray<RunnerPresetDefinition> = [
     memoryMiB: 5_120,
     ephemeralGiB: ephemeralStorageLimitGiB,
     githubLabel: "like ubuntu-slim",
+  },
+  {
+    id: "compact",
+    name: "Compact",
+    cpuMillis: 2_000,
+    memoryMiB: 2_048,
+    ephemeralGiB: ephemeralStorageLimitGiB,
+    githubLabel: "lightweight / Pullfrog",
+    tooltip: "Recommended for Pullfrog",
   },
   {
     id: "standard",
@@ -290,7 +302,7 @@ export function formatMemoryMiB(mib: number): string {
 
 /**
  * Derive a canonical runner size descriptor from effective CPU/memory limits.
- * Matches shared presets (Slim / Standard / Large / XL) or falls back to
+ * Matches shared presets (Slim / Compact / Standard / Large / XL) or falls back to
  * `"Custom · X vCPU / Y GiB"`. Returns null when neither limit is set.
  */
 export function deriveRunnerSize(
