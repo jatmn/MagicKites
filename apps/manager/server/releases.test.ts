@@ -910,12 +910,22 @@ test("each pool's rollout reports what it waits on from stored runner, observati
     candidates: [],
   });
   await observe(f, { "runner-old": "busy", "runner-new": "idle" });
+  await f.sqlite.runBatch([
+    {
+      sql: `INSERT INTO runner_activity (runner_id, generation, active_job_id, observed_at)
+          VALUES ('runner-old', 1, 'job-0001', $now)`,
+      args: { $now: f.now },
+    },
+  ]);
   expect(await rollout()).toMatchObject({
     ...base,
     state: "waiting-for-busy",
     runnerIds: ["runner-old"],
     candidates: [],
+    // The job a Force update would end.
+    jobs: [{ runnerId: "runner-old", jobId: "job-0001" }],
   });
+  await f.sqlite.runBatch([{ sql: "DELETE FROM runner_activity" }]);
   await observe(f, { "runner-old": "paused", "runner-new": "idle" });
   expect(await rollout()).toMatchObject({
     state: "waiting-for-paused",

@@ -271,6 +271,8 @@ export interface RolloutRunner {
   activity: "idle" | "busy" | "paused" | null;
   /** A job the control loop last saw running. */
   busy: boolean;
+  /** That job's ID, when the control loop saw one. */
+  jobId: string | null;
 }
 
 /** The pool's latest replacement that moves runners to a new release or runner setup. */
@@ -355,6 +357,7 @@ export async function readPoolReleaseRollouts(
           ? activity
           : null,
       busy: typeof row.activeJob === "string",
+      jobId: typeof row.activeJob === "string" ? row.activeJob : null,
     });
   }
   for (const row of operationRows ?? []) {

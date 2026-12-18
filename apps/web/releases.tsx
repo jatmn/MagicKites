@@ -15,7 +15,7 @@ import {
   type ReleasesView,
   type VersionPin,
 } from "./releases-model.ts";
-import { RetryUpdate, RolloutState } from "./rollout-status.tsx";
+import { RolloutActions, RolloutState } from "./rollout-status.tsx";
 import {
   ActionButton,
   Alert,
@@ -247,7 +247,7 @@ function ReleaseActions({
         </ActionButton>
       )}
       {pool.outdated > 0 && pool.rollout && (
-        <RetryUpdate
+        <RolloutActions
           poolId={poolId}
           revision={pool.revision}
           rollout={pool.rollout}

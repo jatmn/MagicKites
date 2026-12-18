@@ -203,6 +203,37 @@ test.each([
   },
 );
 
+test("an agent's running job carries the pipeline and build a forced replacement cancels it by", async () => {
+  await withFixture(
+    () =>
+      Response.json({
+        ...firstRegistration(),
+        job: {
+          id: jobId,
+          graphql_id: "fixture-graphql-job",
+          build_url: `https://api.buildkite.com/v2/organizations/${organization}/pipelines/example-pipeline/builds/42`,
+        },
+      }),
+    async (client) => {
+      expect((await client.getAgent(firstId)).job).toEqual({
+        pipelineSlug: "example-pipeline",
+        buildNumber: 42,
+        jobId,
+        graphqlId: "fixture-graphql-job",
+      });
+    },
+  );
+  // A job without a build it can be canceled through has no reference.
+  await withFixture(
+    () => Response.json(firstRegistration()),
+    async (client) => {
+      const agent = await client.getAgent(firstId);
+      expect(agent.jobId).toBe(jobId);
+      expect(agent.job).toBeUndefined();
+    },
+  );
+});
+
 test("loads an offline agent directly by its immutable ID", async () => {
   const requestedPaths: string[] = [];
   await withFixture(

@@ -29,14 +29,18 @@ export function RolloutState({ rollout }: { rollout: RolloutView }) {
   const { label, tone, detail } = rolloutStatus(rollout);
   return (
     <TooltipHint text={detail}>
-      <StatusBadge tone={tone} size="compact" wrap>
+      <StatusBadge tone={tone} size="compact">
         {label}
       </StatusBadge>
     </TooltipHint>
   );
 }
 
-function retryRefusal(status: number, error: string | undefined) {
+function replacementRefusal(
+  verb: string,
+  status: number,
+  error: string | undefined,
+) {
   if (error === "writes-disabled") return `${shellLabels.writesOff}.`;
   if (error === "retirement-not-verified")
     return maintenanceLabels.safetyChecksPending;
@@ -44,8 +48,8 @@ function retryRefusal(status: number, error: string | undefined) {
     return "The pool changed or another action is running. Check the update again.";
   const reason = describeOperationCode(error);
   return reason
-    ? `The retry was refused: ${reason}.`
-    : "The retry was refused.";
+    ? `The ${verb} was refused: ${reason}.`
+    : `The ${verb} was refused.`;
 }
 
 /** What the retry confirmation says before anything is sent. */
@@ -65,39 +69,74 @@ export function retryUnavailable(rollout: RolloutView) {
       : undefined;
 }
 
+/** The runner holding the rollout up that Force update replaces: a busy or paused one, not a stopped pool. */
+export function forceTarget(rollout: RolloutView) {
+  const blocking =
+    rollout.state === "waiting-for-busy" ||
+    (rollout.state === "waiting-for-paused" && rollout.reason !== "pool-off");
+  return blocking ? rollout.runnerIds[0] : undefined;
+}
+
+/** What the Force update confirmation says, naming the runner and the job it ends. */
+export function forceConfirmation(
+  poolId: string,
+  rollout: RolloutView,
+  runnerId: string,
+) {
+  const job = rollout.jobs?.find((entry) => entry.runnerId === runnerId);
+  return {
+    title: `Force the update for pool ${poolId}?`,
+    description:
+      rollout.state === "waiting-for-busy"
+        ? `Replaces busy runner ${runnerId} now. ${job ? `Its running job ${job.jobId} is canceled` : "The job it runs is interrupted"} and must be run again.`
+        : `Replaces paused runner ${runnerId} now, ignoring its pause. Any job it still runs is interrupted.`,
+  };
+}
+
 /**
- * Ask the manager to replace one idle outdated runner now, through the same authorized, audited operation a
- * person starts from a runner's page. Returns the line to show beside the button.
+ * Ask the manager to replace one outdated runner now, through the same authorized, audited operation a person
+ * starts from a runner's page. A forced replacement takes a busy or paused runner and ends its job. Returns
+ * the line to show beside the button.
  */
 export async function submitRolloutRetry(
   poolId: string,
   revision: number,
   runnerId: string,
   session: EditorSession,
+  force = false,
 ): Promise<string> {
   try {
     const response = await send(
       `/v1/pools/${encodeURIComponent(poolId)}/operations`,
       session,
       "POST",
-      { action: "replace-runner", runnerId, revision },
+      {
+        action: "replace-runner",
+        runnerId,
+        revision,
+        ...(force ? { force: true } : {}),
+      },
       { "Idempotency-Key": crypto.randomUUID() },
     );
     if (response.status === 202) return `Replacing ${runnerId}.`;
     const data = (await response.json().catch(() => ({}))) as {
       error?: string;
     };
-    return retryRefusal(response.status, data.error);
+    return replacementRefusal(
+      force ? "forced update" : "retry",
+      response.status,
+      data.error,
+    );
   } catch {
-    return "The retry wasn’t confirmed. Check the update again.";
+    return `The ${force ? "forced update" : "retry"} wasn’t confirmed. Check the update again.`;
   }
 }
 
 /**
- * Retry a rollout by replacing the next idle outdated runner now. It is offered while nothing is being
- * replaced and an outdated runner is idle, and asks for confirmation first.
+ * Retry a rollout by replacing the next idle outdated runner now, or force it by replacing the busy or paused
+ * runner holding it up. Each asks for confirmation first and needs the replace-runner grant.
  */
-export function RetryUpdate({
+export function RolloutActions({
   poolId,
   revision,
   rollout,
@@ -110,19 +149,31 @@ export function RetryUpdate({
   session: EditorSession | undefined;
   onSubmitted?: (() => void) | undefined;
 }) {
-  const [confirming, setConfirming] = useState(false);
+  const [confirming, setConfirming] = useState<"retry" | "force" | null>(null);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState("");
   if (!session || !poolCapabilities(session, poolId).includes("replace-runner"))
     return null;
-  const runnerId = rollout.candidates[0];
+  const idle = rollout.candidates[0];
+  const blocking = forceTarget(rollout);
   const unavailable = retryUnavailable(rollout);
-  const confirmation = runnerId && retryConfirmation(poolId, runnerId);
+  const runnerId = confirming === "force" ? blocking : idle;
+  const confirmation =
+    runnerId &&
+    (confirming === "force"
+      ? forceConfirmation(poolId, rollout, runnerId)
+      : retryConfirmation(poolId, runnerId));
 
-  async function retry(runner: string, editor: EditorSession) {
+  async function replace(
+    runner: string,
+    editor: EditorSession,
+    force: boolean,
+  ) {
     setPending(true);
     setMessage(maintenanceLabels.sending);
-    setMessage(await submitRolloutRetry(poolId, revision, runner, editor));
+    setMessage(
+      await submitRolloutRetry(poolId, revision, runner, editor, force),
+    );
     setPending(false);
     onSubmitted?.();
   }
@@ -136,17 +187,29 @@ export function RetryUpdate({
           variant="outline"
           aria-label={`Retry update for pool ${poolId}`}
           disabled={pending || !!unavailable}
-          onClick={() => setConfirming(true)}
+          onClick={() => setConfirming("retry")}
         >
           Retry update
         </ActionButton>
       </TooltipHint>
+      {blocking && (
+        <ActionButton
+          icon="replace"
+          size="sm"
+          variant="destructive"
+          aria-label={`Force update for pool ${poolId}`}
+          disabled={pending}
+          onClick={() => setConfirming("force")}
+        >
+          Force update
+        </ActionButton>
+      )}
       <StatusMessage>{message}</StatusMessage>
       {confirming && runnerId && confirmation && (
         <Dialog
           open
           onOpenChange={(open) => {
-            if (!open) setConfirming(false);
+            if (!open) setConfirming(null);
           }}
         >
           <DialogContent>
@@ -155,15 +218,16 @@ export function RetryUpdate({
               <DialogDescription>{confirmation.description}</DialogDescription>
             </DialogHeader>
             <DialogFooter>
-              <Button onClick={() => setConfirming(false)}>Cancel</Button>
+              <Button onClick={() => setConfirming(null)}>Cancel</Button>
               <Button
-                variant="default"
+                variant={confirming === "force" ? "destructive" : "default"}
                 onClick={() => {
-                  setConfirming(false);
-                  void retry(runnerId, session);
+                  const force = confirming === "force";
+                  setConfirming(null);
+                  void replace(runnerId, session, force);
                 }}
               >
-                Retry update
+                {confirming === "force" ? "Force update" : "Retry update"}
               </Button>
             </DialogFooter>
           </DialogContent>
@@ -230,7 +294,7 @@ export function PoolRolloutAlert({
       tone={tone === "attention" ? "attention" : "info"}
       badge={`Updating · ${rollout.runners - rollout.remaining} of ${rollout.runners} runners`}
       actions={
-        <RetryUpdate
+        <RolloutActions
           poolId={poolId}
           revision={revision}
           rollout={rollout}

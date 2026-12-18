@@ -478,6 +478,13 @@ export function presentRollout(
     remaining: outdated.length,
     runnerIds,
     candidates: ids(candidates),
+    // The jobs a Force update would end, named in its confirmation.
+    jobs:
+      code === "waiting-for-busy"
+        ? busy.flatMap(({ runnerId, jobId }) =>
+            jobId ? [{ runnerId, jobId }] : [],
+          )
+        : [],
   });
   if (operation && operation.finishedAt === null)
     return state(

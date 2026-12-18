@@ -24,4 +24,6 @@ Keep mutation gates disabled until the operator verifies scoped Bunny read and d
 
 A plan with `shutdown: true` is a shutdown drain: it pauses the runner even while a job runs, so the agent takes no new work, keeps that pause while the job finishes (`wait`, reason `job-running`), and deletes the runner once it is idle. At its deadline it releases its pause like any drain; the control loop's next attempt pauses again. An elective drain still takes only an idle runner and gives up when work arrives.
 
+A person's forced replacement (`replace-runner` with `force: true`, from **Force update**) deliberately bypasses these decisions. The engine removes that one runner even while it is paused by someone else or runs a job, after the person confirms that the job ends. It is never used by the control loop, a retry or any other retirement. See the [engine](../engine/README.md).
+
 The manager supplies durable storage, the fenced dispatcher, authorization, provider readbacks and usage collection. Persistent shutdown intent and replacement creation use separate control-loop behavior.

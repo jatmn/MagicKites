@@ -638,11 +638,17 @@ function sha256(value: string): string {
 type Action =
   | { action: "scale"; runners: number }
   | { action: "retire-runner"; runnerId: string }
-  | { action: "replace-runner"; runnerId: string }
+  | { action: "replace-runner"; runnerId: string; force?: true }
   | { action: "pause-agent"; runnerId: string; timeoutMinutes: number }
   | { action: "resume-agent"; runnerId: string };
 
 function parseAction(body: Record<string, unknown>): Action {
+  // Force update replaces a paused or busy runner at once, ending its job. Nothing else takes `force`.
+  if (
+    body.force !== undefined &&
+    (body.action !== "replace-runner" || typeof body.force !== "boolean")
+  )
+    throw new RequestError(400, "invalid-field", "force");
   switch (body.action) {
     case "scale":
       return { action: "scale", runners: count(body, "runners", 0, 1_000) };
@@ -652,9 +658,14 @@ function parseAction(body: Record<string, unknown>): Action {
         runnerId: textField(body, "runnerId", runnerIdPattern),
         timeoutMinutes: count(body, "timeoutMinutes", 1, 10_080, 60),
       };
+    case "replace-runner":
+      return {
+        action: body.action,
+        runnerId: textField(body, "runnerId", runnerIdPattern),
+        ...(body.force === true ? { force: true as const } : {}),
+      };
     case "resume-agent":
     case "retire-runner":
-    case "replace-runner":
       return {
         action: body.action,
         runnerId: textField(body, "runnerId", runnerIdPattern),

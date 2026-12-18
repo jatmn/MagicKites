@@ -4291,6 +4291,144 @@ test("operation routes enforce role, pool grant, CSRF and staged writes before t
   await manager.pump.stop();
 });
 
+test("Force update is a replace-runner the operation routes authorize, gate and record with its initiator", async () => {
+  const force = (
+    f: Awaited<ReturnType<typeof fixture>>,
+    write: Awaited<ReturnType<typeof sessionWithCsrf>>,
+    body: object,
+    key = "force-request-1",
+  ) =>
+    f.send(
+      "/v1/pools/pool-a/operations",
+      write(
+        {
+          action: "replace-runner",
+          runnerId: "runner-a",
+          revision: 0,
+          ...body,
+        },
+        "POST",
+        { "Idempotency-Key": key },
+      ),
+    );
+  // Viewing is not enough: force needs the replace-runner grant on the pool.
+  const readOnly = await fixture({
+    grants: "1234:read-only:pool-a",
+    writes: true,
+    verified: [...pilotGates],
+  });
+  await readOnly.lease.step();
+  seed(readOnly.observe);
+  expect(
+    (
+      await force(readOnly, await sessionWithCsrf(readOnly.send), {
+        force: true,
+      })
+    ).status,
+  ).toBe(403);
+  await readOnly.pump.stop();
+
+  // Staged writes and missing retirement checks refuse it like any replacement.
+  const staged = await fixture({
+    grants: "1234:manager:pool-a",
+    writes: false,
+  });
+  await staged.lease.step();
+  seed(staged.observe);
+  expect(
+    await (
+      await force(staged, await sessionWithCsrf(staged.send), { force: true })
+    ).json(),
+  ).toEqual({ error: "writes-disabled" });
+  await staged.pump.stop();
+  const unverified = await fixture({
+    grants: "1234:manager:pool-a",
+    writes: true,
+  });
+  await unverified.lease.step();
+  seed(unverified.observe);
+  const unverifiedWrite = await sessionWithCsrf(unverified.send);
+  expect(
+    (await force(unverified, unverifiedWrite, { force: true })).status,
+  ).toBe(409);
+  await unverified.pump.stop();
+
+  const f = await fixture({
+    grants: "1234:manager:pool-a",
+    writes: true,
+    verified: [...pilotGates],
+  });
+  await f.lease.step();
+  seed(f.observe);
+  await f.loop.stop();
+  await f.pump.stop();
+  const write = await sessionWithCsrf(f.send);
+  // Only replace-runner takes force, and only as a boolean.
+  expect((await force(f, write, { force: "yes" })).status).toBe(400);
+  expect(
+    (
+      await f.send(
+        "/v1/pools/pool-a/operations",
+        write(
+          {
+            action: "retire-runner",
+            runnerId: "runner-a",
+            revision: 0,
+            force: true,
+          },
+          "POST",
+          { "Idempotency-Key": "force-request-2" },
+        ),
+      )
+    ).status,
+  ).toBe(400);
+  // Without CSRF the session is not used.
+  const withoutCsrf = write(
+    {
+      action: "replace-runner",
+      runnerId: "runner-a",
+      revision: 0,
+      force: true,
+    },
+    "POST",
+    { "Idempotency-Key": "force-request-3" },
+  );
+  delete (withoutCsrf.headers as Record<string, string>)["X-CSRF-Token"];
+  expect(
+    (await f.send("/v1/pools/pool-a/operations", withoutCsrf)).status,
+  ).toBe(401);
+  expect(f.observe.query("SELECT count(*) AS n FROM operations").get()).toEqual(
+    { n: 0 },
+  );
+
+  const accepted = await force(f, write, { force: true });
+  expect(accepted.status).toBe(202);
+  const { operationId } = (await accepted.json()) as { operationId: string };
+  expect(
+    f.observe
+      .query(
+        "SELECT id, kind, runner_id, target_json, initiator_type, initiator_id, reason FROM operations",
+      )
+      .all(),
+  ).toEqual([
+    {
+      id: operationId,
+      kind: "replace-runner",
+      runner_id: "runner-a",
+      target_json: '{"runnerId":"runner-a","force":true}',
+      initiator_type: "github",
+      initiator_id: "1234",
+      reason: "api",
+    },
+  ]);
+  // The same key replays the same forced request; a different body under it conflicts.
+  expect(await (await force(f, write, { force: true })).json()).toEqual({
+    operationId,
+    replayed: true,
+  });
+  expect((await force(f, write, {})).status).toBe(409);
+});
+
 test("fleet pauses require an installation grant and a current full preview", async () => {
   const scoped = await fixture({ grants: "1234:manager:pool-a", writes: true });
   await scoped.lease.step();

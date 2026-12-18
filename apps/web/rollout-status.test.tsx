@@ -7,6 +7,8 @@ import {
   type RolloutView,
 } from "./releases-model.ts";
 import {
+  forceConfirmation,
+  forceTarget,
   PoolRolloutAlert,
   PoolRolloutNotice,
   retryConfirmation,
@@ -216,6 +218,97 @@ test("a confirmed retry sends one authorized replace-runner operation for the id
   Object.values(refusals).forEach(([, , text], index) =>
     expect(messages[index]).toMatch(text),
   );
+});
+
+const renderAlert = (value: RolloutView, capabilities = ["replace-runner"]) =>
+  renderToStaticMarkup(
+    <PoolRolloutAlert
+      poolId="linux"
+      revision={4}
+      rollout={value}
+      session={session(capabilities)}
+    />,
+  );
+
+test("Force update shows only where a busy or paused runner holds the rollout up, for runner managers", () => {
+  const busy = rollout({
+    state: "waiting-for-busy",
+    runnerIds: ["runner-01"],
+    jobs: [{ runnerId: "runner-01", jobId: "job-0001" }],
+  });
+  const paused = rollout({
+    state: "waiting-for-paused",
+    runnerIds: ["runner-02"],
+  });
+  const forceButton = /<button[^>]*aria-label="Force update for pool linux"/;
+  expect(renderAlert(busy)).toMatch(forceButton);
+  expect(renderAlert(paused)).toMatch(forceButton);
+  for (const value of [
+    rollout({ state: "waiting-for-paused", reason: "pool-off" }),
+    rollout({ state: "replacing", runnerIds: ["runner-01"] }),
+    rollout({ state: "waiting", candidates: ["runner-03"] }),
+    rollout({ state: "smoke-failed", reason: "upgrade-smoke-failed" }),
+    rollout({ state: "registry-error", reason: "registry-unavailable" }),
+  ])
+    expect(renderAlert(value)).not.toContain("Force update");
+  expect(renderAlert(busy, ["view-policy"])).not.toContain("Force update");
+  expect(forceTarget(busy)).toBe("runner-01");
+  expect(forceTarget(paused)).toBe("runner-02");
+});
+
+test("Force update confirmation names the runner and the job it ends", () => {
+  const busy = rollout({
+    state: "waiting-for-busy",
+    runnerIds: ["runner-01"],
+    jobs: [{ runnerId: "runner-01", jobId: "job-0001" }],
+  });
+  const confirm = forceConfirmation("linux", busy, "runner-01");
+  expect(confirm.title).toBe("Force the update for pool linux?");
+  expect(confirm.description).toContain("busy runner runner-01");
+  expect(confirm.description).toContain("Its running job job-0001 is canceled");
+  expect(
+    forceConfirmation(
+      "linux",
+      rollout({ state: "waiting-for-busy", runnerIds: ["runner-01"] }),
+      "runner-01",
+    ).description,
+  ).toContain("The job it runs is interrupted");
+  expect(
+    forceConfirmation(
+      "linux",
+      rollout({ state: "waiting-for-paused", runnerIds: ["runner-02"] }),
+      "runner-02",
+    ).description,
+  ).toContain("paused runner runner-02 now, ignoring its pause");
+});
+
+test("a confirmed Force update sends the same replace-runner operation with force set", async () => {
+  const sent: RequestInit[] = [];
+  globalThis.fetch = Object.assign(
+    async (_url: string | URL | Request, request?: RequestInit) => {
+      sent.push(request ?? {});
+      return Response.json({ operationId: "op-2" }, { status: 202 });
+    },
+    originalFetch,
+  );
+  expect(
+    await submitRolloutRetry(
+      "linux",
+      4,
+      "runner-01",
+      session(["replace-runner"]),
+      true,
+    ),
+  ).toBe("Replacing runner-01.");
+  const [request] = sent;
+  expect(JSON.parse(String(request?.body))).toEqual({
+    action: "replace-runner",
+    runnerId: "runner-01",
+    revision: 4,
+    force: true,
+  });
+  const headers = (request?.headers ?? {}) as Record<string, string>;
+  expect(headers["Idempotency-Key"]).toMatch(/^[0-9a-f-]{36}$/);
 });
 
 test("the pool's runner pages read the rollout from the shared releases query", () => {

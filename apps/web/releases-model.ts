@@ -30,6 +30,8 @@ export interface RolloutView {
   runnerIds: string[];
   /** Outdated runners idle now, which a retry can replace. */
   candidates: string[];
+  /** Jobs the blocking busy runners run, which a Force update ends. */
+  jobs?: { runnerId: string; jobId: string }[];
 }
 
 export interface PoolReleaseView {

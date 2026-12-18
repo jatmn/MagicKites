@@ -39,7 +39,11 @@ import {
   setFleetCapacity,
 } from "./operations";
 import { readPodMinutes, recordPodMinutes } from "./metrics";
-import { readPoolReleases, setPoolRelease } from "./releases";
+import {
+  readPoolReleaseRollouts,
+  readPoolReleases,
+  setPoolRelease,
+} from "./releases";
 import { readActivity } from "./activity";
 import { readAnalyticsValues, readPoolHealth } from "./analytics";
 import { loadLoopState } from "./loop";
@@ -1193,6 +1197,11 @@ test.skipIf(!referenceUrl)(
         runners: 1,
         outdated: 1,
       }),
+    ]);
+    // The rollout's stored facts read on the reference engine too.
+    const { rollouts } = await readPoolReleaseRollouts(second, ["pool-engine"]);
+    expect(rollouts.get("pool-engine")?.runners).toEqual([
+      expect.objectContaining({ release: true, setup: false }),
     ]);
     expect(
       (await readActivity(second, ["pool-engine"])).filter(
