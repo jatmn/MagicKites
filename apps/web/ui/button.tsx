@@ -10,7 +10,8 @@ export type ButtonVariant =
   | "filter"
   | "accent-outline"
   | "destructive-outline";
-export type ButtonSize = "default" | "xs" | "sm" | "lg" | "icon" | "toolbar";
+export type ButtonSize =
+  "default" | "xs" | "sm" | "lg" | "icon" | "toolbar" | "choice";
 
 const baseClasses =
   "inline-flex items-center justify-center focus-visible:outline-2 focus-visible:outline-offset-2 disabled:pointer-events-none disabled:opacity-50";
@@ -38,6 +39,9 @@ const sizeClasses: Record<ButtonSize, string> = {
   sm: "min-h-8 px-2.5 py-1 text-[length:var(--text-xs)]",
   lg: "min-h-10 px-4 py-2 text-[length:var(--text-base)]",
   icon: "size-9 p-0",
+  // One of an evenly sized set of choices: a name over a short spec, filling its grid cell.
+  choice:
+    "min-h-11 w-full flex-col items-start justify-center gap-0.5 px-2.5 py-1.5 text-left text-[length:var(--text-xs)]",
   toolbar:
     "min-h-[2.3rem] gap-[0.45rem] rounded-[0.45rem] px-3 py-1 text-[length:var(--text-sm)] font-[650] aria-pressed:border-[var(--accent-border)] aria-pressed:bg-[var(--accent-soft)] aria-pressed:text-[var(--accent)]",
 };

@@ -129,5 +129,8 @@ export const fieldClasses =
   "grid min-w-0 gap-1 text-[length:var(--text-sm)] text-[var(--muted)]";
 export const fieldErrorClasses =
   "text-[length:var(--text-xs)] text-[var(--error)]";
+/** A short muted line under a detail value, such as a share or a unit count. */
+export const detailNoteClasses =
+  "block text-[length:var(--text-xs)] font-normal text-[var(--muted)]";
 export const priceListClasses =
   "grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-x-4 gap-y-2 wrap-anywhere [&_dt]:text-[length:var(--text-xs)] [&_dt]:text-[var(--muted)] [&_dd]:font-semibold [&_dd]:tabular-nums";

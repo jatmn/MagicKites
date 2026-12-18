@@ -2,6 +2,7 @@ import { StatusBadge } from "./ui/badge.tsx";
 import { Input } from "./ui/input.tsx";
 import type { StatusTone } from "./ui/badge.tsx";
 import {
+  detailNoteClasses,
   fieldClasses,
   priceListClasses,
   fieldErrorClasses,
@@ -26,6 +27,8 @@ import {
   type ResourcePreset,
 } from "./runner-presets.ts";
 import { Button } from "./ui/button.tsx";
+import { Panel } from "./ui/card.tsx";
+import { TooltipHint } from "./ui/tooltip.tsx";
 import { ActionButton } from "./ui/icon-button.tsx";
 import { InfoTip } from "./ui/info-tip.tsx";
 import { formatMemoryMiB } from "./format.ts";
@@ -221,8 +224,77 @@ export function ResourceLimitFields({
             : " (Bunny's maximum)"
           : "";
 
+  const sizesLabelId = `${prefix}-quick-sizes`;
+
   return (
     <>
+      <div className="col-span-full grid min-w-0 gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="flex items-center gap-1.5 text-[length:var(--text-sm)] font-semibold text-[var(--ink)]">
+            <span id={sizesLabelId}>{resourceFieldLabels.quickSizes}</span>
+            <InfoTip text={resourceFieldLabels.runnerLimitsNote} />
+          </span>
+          <span className="flex flex-wrap items-center gap-3 text-[length:var(--text-xs)]">
+            <a
+              href={runnerLimitsGuideUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {resourceFieldLabels.runnerLimitsGuideLink}
+            </a>
+            {!isOverride && (cpuText !== "" || memoryText !== "") && (
+              <ActionButton
+                icon="reset"
+                variant="outline"
+                size="xs"
+                onClick={() => updateValues("", "")}
+              >
+                {resourceFieldLabels.useBunnyMax}
+              </ActionButton>
+            )}
+          </span>
+        </div>
+        <div
+          className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,8.5rem),1fr))] gap-1.5"
+          role="group"
+          aria-labelledby={sizesLabelId}
+        >
+          {presets.map((preset) => {
+            const active =
+              preset.available &&
+              cpuText === String(preset.cpuMillis / 1_000) &&
+              memoryText === String(preset.memoryMiB);
+            return (
+              <TooltipHint
+                key={preset.id}
+                text={
+                  preset.unavailableReason ??
+                  preset.tooltip ??
+                  preset.githubLabel
+                }
+              >
+                <Button
+                  variant={active ? "default" : "outline"}
+                  size="choice"
+                  aria-pressed={active}
+                  disabled={!preset.available}
+                  aria-label={preset.label}
+                  onClick={() => {
+                    if (!preset.available) return;
+                    updateValues(
+                      String(preset.cpuMillis / 1_000),
+                      String(preset.memoryMiB),
+                    );
+                  }}
+                >
+                  <span>{preset.name}</span>
+                  <span className="font-normal">{preset.specLabel}</span>
+                </Button>
+              </TooltipHint>
+            );
+          })}
+        </div>
+      </div>
       <label className={fieldClasses}>
         {resourceFieldLabels.cpuLimitCores}
         <LimitInput
@@ -250,152 +322,83 @@ export function ResourceLimitFields({
           onChange={(event) => updateValues(cpuText, event.target.value)}
         />
       </label>
-      <div className="col-span-full grid gap-2 rounded-md border border-[var(--border)] bg-[var(--tile)] p-3 text-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <strong>{resourceFieldLabels.resultingSize}</strong>
-          <StatusBadge tone={sizingBadge.tone}>{sizingBadge.label}</StatusBadge>
-        </div>
-        <div
-          className="flex flex-wrap items-center gap-1.5"
-          role="group"
-          aria-label="Quick runner sizes"
-        >
-          {presets.map((preset) => {
-            const active =
-              preset.available &&
-              cpuText === String(preset.cpuMillis / 1_000) &&
-              memoryText === String(preset.memoryMiB);
-            return (
-              <Button
-                key={preset.id}
-                variant={active ? "default" : "outline"}
-                disabled={!preset.available}
-                title={
-                  preset.unavailableReason ??
-                  preset.tooltip ??
-                  preset.githubLabel
-                }
-                aria-label={preset.label}
-                size="xs"
-                onClick={() => {
-                  if (!preset.available) return;
-                  updateValues(
-                    String(preset.cpuMillis / 1_000),
-                    String(preset.memoryMiB),
-                  );
-                }}
-              >
-                <span className="text-left">
-                  {preset.name} · {preset.specLabel}{" "}
-                  <span
-                    className={
-                      active ? "font-normal opacity-90" : "muted font-normal"
-                    }
-                  >
-                    ({preset.githubLabel})
+      <div className="col-span-full grid min-w-0">
+        <Panel data-panel="resulting-size">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <strong>{resourceFieldLabels.resultingSize}</strong>
+            <StatusBadge tone={sizingBadge.tone}>
+              {sizingBadge.label}
+            </StatusBadge>
+          </div>
+          <dl className={priceListClasses}>
+            <div>
+              <dt>{resourceFieldLabels.cpuEachGets}</dt>
+              <dd>
+                {envelope.effectiveCpuCores !== null
+                  ? `${Math.round(envelope.effectiveCpuCores * 1_000) / 1_000} ${envelope.effectiveCpuCores === 1 ? "core" : "cores"}${cpuOrigin}`
+                  : "Invalid"}
+                {envelope.cpuCeilingPercent !== null && (
+                  <span className={detailNoteClasses}>
+                    {envelope.cpuCeilingPercent}% of Bunny&apos;s maximum CPU
                   </span>
-                  {preset.unavailableReason && (
-                    <span className="font-normal text-[var(--muted)]">
-                      {" "}
-                      — {preset.unavailableReason}
-                    </span>
-                  )}
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt>{resourceFieldLabels.memoryEachGets}</dt>
+              <dd>
+                {envelope.effectiveMemoryMiB !== null
+                  ? `${formatMemoryMiB(envelope.effectiveMemoryMiB)}${memoryOrigin}`
+                  : "Invalid"}
+                {(envelope.memoryBlocks64MiB !== null ||
+                  envelope.memoryCeilingPercent !== null) && (
+                  <span className={detailNoteClasses}>
+                    {[
+                      envelope.memoryBlocks64MiB !== null &&
+                        `${envelope.memoryBlocks64MiB} × 64 MB blocks`,
+                      envelope.memoryCeilingPercent !== null &&
+                        `${envelope.memoryCeilingPercent}% of Bunny's maximum memory`,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </span>
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt className="flex items-center gap-1.5">
+                {resourceFieldLabels.tempDiskLabel}
+                <InfoTip text={resourceFieldLabels.tempDiskTooltip} />
+              </dt>
+              <dd>
+                {ephemeralStorageLimitGiB} GB per runner
+                <span className={detailNoteClasses}>
+                  {resourceFieldLabels.tempDiskNote}
                 </span>
-              </Button>
-            );
-          })}
-          {!isOverride && (cpuText !== "" || memoryText !== "") && (
-            <ActionButton
-              icon="reset"
-              variant="outline"
-              size="xs"
-              onClick={() => updateValues("", "")}
-            >
-              {resourceFieldLabels.useBunnyMax}
-            </ActionButton>
-          )}
-        </div>
-        <dl className={priceListClasses}>
-          <div>
-            <dt>{resourceFieldLabels.cpuEachGets}</dt>
-            <dd>
-              {envelope.effectiveCpuCores !== null
-                ? `${Math.round(envelope.effectiveCpuCores * 1_000) / 1_000} ${envelope.effectiveCpuCores === 1 ? "core" : "cores"}${cpuOrigin}`
-                : "Invalid"}
-              {envelope.cpuCeilingPercent !== null && (
-                <span className="font-normal text-[var(--muted)]">
-                  {" "}
-                  · {envelope.cpuCeilingPercent}% of Bunny&apos;s maximum CPU
-                </span>
+              </dd>
+            </div>
+            {envelope.poolMaxRunners !== null &&
+              envelope.poolMaxCpuCores !== null &&
+              envelope.poolMaxMemoryMiB !== null && (
+                <div>
+                  <dt>
+                    Pool total ({envelope.poolMaxRunners}{" "}
+                    {envelope.poolMaxRunners === 1 ? "runner" : "runners"})
+                  </dt>
+                  <dd>
+                    {envelope.poolMaxCpuCores}{" "}
+                    {envelope.poolMaxCpuCores === 1 ? "core" : "cores"} ·{" "}
+                    {formatMemoryMiB(envelope.poolMaxMemoryMiB)}
+                    {envelope.poolMaxMemoryBlocks64MiB !== null && (
+                      <span className={detailNoteClasses}>
+                        {envelope.poolMaxMemoryBlocks64MiB} × 64 MB blocks
+                      </span>
+                    )}
+                  </dd>
+                </div>
               )}
-            </dd>
-          </div>
-          <div>
-            <dt>{resourceFieldLabels.memoryEachGets}</dt>
-            <dd>
-              {envelope.effectiveMemoryMiB !== null
-                ? `${formatMemoryMiB(envelope.effectiveMemoryMiB)}${memoryOrigin}`
-                : "Invalid"}
-              {envelope.memoryBlocks64MiB !== null && (
-                <span className="font-normal text-[var(--muted)]">
-                  {" "}
-                  · {envelope.memoryBlocks64MiB} × 64 MB blocks
-                </span>
-              )}
-              {envelope.memoryCeilingPercent !== null && (
-                <span className="font-normal text-[var(--muted)]">
-                  {" "}
-                  · {envelope.memoryCeilingPercent}% of Bunny&apos;s maximum
-                  memory
-                </span>
-              )}
-            </dd>
-          </div>
-          <div>
-            <dt>
-              {resourceFieldLabels.tempDiskLabel}{" "}
-              <InfoTip text={resourceFieldLabels.tempDiskTooltip} />
-            </dt>
-            <dd>
-              {ephemeralStorageLimitGiB} GB per runner{" "}
-              <span className="font-normal text-[var(--muted)]">
-                (fixed, wiped when the runner stops; smaller than GitHub&apos;s
-                14 GB default)
-              </span>
-            </dd>
-          </div>
-          {envelope.poolMaxRunners !== null &&
-            envelope.poolMaxCpuCores !== null &&
-            envelope.poolMaxMemoryMiB !== null && (
-              <div>
-                <dt>
-                  Pool total ({envelope.poolMaxRunners}{" "}
-                  {envelope.poolMaxRunners === 1 ? "runner" : "runners"})
-                </dt>
-                <dd>
-                  {envelope.poolMaxCpuCores}{" "}
-                  {envelope.poolMaxCpuCores === 1 ? "core" : "cores"} ·{" "}
-                  {formatMemoryMiB(envelope.poolMaxMemoryMiB)}
-                  {envelope.poolMaxMemoryBlocks64MiB !== null && (
-                    <span className="font-normal text-[var(--muted)]">
-                      {" "}
-                      ({envelope.poolMaxMemoryBlocks64MiB} blocks)
-                    </span>
-                  )}
-                </dd>
-              </div>
-            )}
-        </dl>
-        <div className="flex items-center gap-2">
-          <InfoTip text={resourceFieldLabels.runnerLimitsNote} />{" "}
-          <a
-            href={runnerLimitsGuideUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            {resourceFieldLabels.runnerLimitsGuideLink}
-          </a>
-        </div>
+          </dl>
+        </Panel>
       </div>
     </>
   );

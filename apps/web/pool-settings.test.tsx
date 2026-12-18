@@ -1715,6 +1715,77 @@ test("Runner setup shows name, region, size and routing first and keeps the rest
   ).toContain('data-state="open"');
 });
 
+test("Runner setup builds sizes, detail cards, help tips and Advanced from shared components", () => {
+  const html = renderRunnerSetup({
+    runnerResources: {
+      limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
+      overrides: [{ slot: 2, cpuMillis: 1_000 }],
+    },
+  });
+  // Quick sizes are evenly sized choice buttons: name over spec, the rest in a tooltip.
+  const group = html.match(
+    /<div[^>]*role="group" aria-labelledby="poolLimit-quick-sizes">([\s\S]*?)<\/div>/,
+  )?.[1];
+  expect(group).toBeDefined();
+  const presets = [
+    ...(group ?? "").matchAll(
+      /data-hint="([^"]+)"[^>]*><button([^>]*)><span>([^<]+)<\/span><span[^>]*>([^<]+)<\/span><\/button>/g,
+    ),
+  ];
+  expect(presets.map(([, , , name]) => name)).toEqual([
+    "Slim",
+    "Compact",
+    "Standard",
+    "Large",
+    "XL",
+  ]);
+  for (const [, , attributes] of presets) {
+    expect(attributes).toContain("min-h-11 w-full flex-col");
+    expect(attributes).toContain("aria-pressed=");
+  }
+  expect(presets[1]?.[1]).toBe("Recommended for Pullfrog");
+  expect(presets[2]?.[4]).toBe("2 cores / 8 GB");
+  expect(presets[2]?.[2]).toContain('aria-pressed="true"');
+  const visible = (group ?? "")
+    .replace(/<span[^>]*hidden=""[^>]*>[^<]*<\/span>/g, "")
+    .replace(/<[^>]+>/g, " ");
+  expect(visible).not.toContain("like ");
+  expect(visible).not.toContain("Pullfrog");
+  expect(html).toMatch(
+    /<span id="poolLimit-quick-sizes">Quick runner sizes<\/span><button[^>]*aria-label="Each size sets CPU/,
+  );
+  // Resulting runner size and Planned layout are shared Panels, not page-local boxes.
+  for (const [panel, heading] of [
+    ["resulting-size", "Resulting runner size"],
+    ["planned-layout", "Planned layout"],
+  ])
+    expect(html).toMatch(
+      new RegExp(
+        `<div data-slot="panel"[^>]*data-panel="${panel}"[^>]*>[\\s\\S]*?${heading}`,
+      ),
+    );
+  expect(
+    html.slice(0, html.indexOf('data-slot="advanced-settings"')),
+  ).not.toContain("rounded-md border border-[var(--border)]");
+  expect(html).toContain(
+    '<dd>2 cores<span class="block text-[length:var(--text-xs)] font-normal text-[var(--muted)]">25% of Bunny&#x27;s maximum CPU</span></dd>',
+  );
+  // Each help tip sits beside the label it explains.
+  expect(html).toMatch(
+    /<legend><span[^>]*>Runner size limits<button[^>]*aria-label="Leave blank to use Bunny/,
+  );
+  expect(html).toMatch(
+    /<label[^>]*for="overrideSlot0">Runner number<\/label><button[^>]*aria-label="Runner number help"/,
+  );
+  expect(html).toContain('aria-describedby="overrideSlot0-help"');
+  expect(html).not.toContain("override-runner-help");
+  // Advanced is the shared styled disclosure.
+  expect(html).toMatch(
+    /<div[^>]*data-slot="advanced-settings"[^>]*class="grid min-w-0 rounded-\[var\(--radius\)\] border[^"]*"[^>]*><div data-slot="advanced-settings-header"/,
+  );
+  expect(html).not.toMatch(/<details|<summary/);
+});
+
 test("Runner setup saves on a running pool and shows the rollout like a release update", () => {
   const idle = renderRunnerSetup({}, { runners: 3, outdated: 0 });
   expect(idle).not.toContain("Stop the pool");

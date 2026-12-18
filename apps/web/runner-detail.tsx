@@ -35,8 +35,10 @@ import {
   CardHeader,
   CardTitle,
   Checkbox,
+  DetailList,
   EmptyState,
   IconButton,
+  InfoTip,
   Input,
   Label,
   NativeSelect,
@@ -99,25 +101,58 @@ function formatLogLines(items: readonly LogItem[]): string {
 type SectionEntry = [string, ReactNode] | [string, ReactNode, string];
 
 const detailsClasses =
-  "m-0 grid gap-x-4 gap-y-2.5 grid-cols-[repeat(auto-fill,minmax(min(100%,10rem),1fr))] [&_dt]:text-[length:var(--text-xs)] [&_dt]:text-[var(--muted)] [&_dd]:m-0 [&_dd]:mt-0.5 [&_dd]:text-[length:var(--text-sm)] [&_dd]:text-[var(--ink)] [&_dd]:tabular-nums [&_dd]:wrap-anywhere";
+  "m-0 grid gap-x-4 gap-y-2.5 [&_dt]:text-[length:var(--text-xs)] [&_dt]:text-[var(--muted)] [&_dd]:m-0 [&_dd]:mt-0.5 [&_dd]:text-[length:var(--text-sm)] [&_dd]:text-[var(--ink)] [&_dd]:tabular-nums [&_dd]:wrap-anywhere";
+const compactColumns =
+  "grid-cols-[repeat(auto-fill,minmax(min(100%,9rem),1fr))]";
+const roomyColumns =
+  "grid-cols-[repeat(auto-fill,minmax(min(100%,15rem),1fr))]";
 
-/** One compact titled sub-card of label/value pairs. */
-function section(title: string, entries: SectionEntry[]) {
+const widgetSpans = {
+  compact: undefined,
+  wide: "min-[56rem]:col-span-2",
+  full: "col-span-full",
+} as const;
+
+/**
+ * One titled widget of label/value pairs. A compact widget takes one grid
+ * column, a wide one two (with roomier columns) and a full one the whole row.
+ */
+function section(
+  title: string,
+  entries: SectionEntry[],
+  {
+    help,
+    span = "compact",
+  }: { help?: string; span?: keyof typeof widgetSpans } = {},
+) {
+  const wide = span === "wide";
+  // The grid span sits on a wrapper: layout classes belong on the parent, not the shared Card.
   return (
-    <Card key={title} data-slot="runner-detail-card">
-      <CardHeader>
-        <CardTitle>{title}</CardTitle>
-      </CardHeader>
-      <CardContent>
-        <dl className={detailsClasses}>
-          {entries.map(([label, value, help]) => (
-            <Stat key={label} label={label} help={help}>
-              {value}
-            </Stat>
-          ))}
-        </dl>
-      </CardContent>
-    </Card>
+    <div
+      key={title}
+      data-slot="runner-detail-widget"
+      className={`grid min-w-0 ${widgetSpans[span] ?? ""}`}
+    >
+      <Card data-slot="runner-detail-card">
+        <CardHeader>
+          <span className="flex items-center gap-1.5">
+            <CardTitle>{title}</CardTitle>
+            <InfoTip text={help} />
+          </span>
+        </CardHeader>
+        <CardContent>
+          <dl
+            className={`${detailsClasses} ${wide ? roomyColumns : compactColumns}`}
+          >
+            {entries.map(([label, value, tip]) => (
+              <Stat key={label} label={label} help={tip}>
+                {value}
+              </Stat>
+            ))}
+          </dl>
+        </CardContent>
+      </Card>
+    </div>
   );
 }
 
@@ -594,10 +629,7 @@ export function RunnerDiagnostics({
           ]
         : []),
       ...(job
-        ? [
-            ["Job ID", job.id] as SectionEntry,
-            ["Started", <LocalTime value={job.startedAt} />] as SectionEntry,
-          ]
+        ? [["Started", <LocalTime value={job.startedAt} />] as SectionEntry]
         : []),
       ...(liveJob?.repository
         ? [["Repository", liveJob.repository] as SectionEntry]
@@ -611,133 +643,238 @@ export function RunnerDiagnostics({
             : "No",
       ],
     ]),
-    section(runnerDetailLabels.resourcesHeading, [
+    section(
+      runnerDetailLabels.resourcesHeading,
       [
-        runnerDetailLabels.cpuUsedLimit,
-        <UsageReadout
-          variant="gauge"
-          key="cpu"
-          label="CPU use"
-          used={cpu.used}
-          limit={cpu.limit}
-          format={cores}
-        >
-          <LimitAttentionBadge ratio={cpu.ratio} metric="cpu" />
-        </UsageReadout>,
+        [
+          runnerDetailLabels.cpuUsedLimit,
+          <UsageReadout
+            variant="gauge"
+            key="cpu"
+            label="CPU use"
+            used={cpu.used}
+            limit={cpu.limit}
+            format={cores}
+          >
+            <LimitAttentionBadge ratio={cpu.ratio} metric="cpu" />
+          </UsageReadout>,
+        ],
+        [
+          runnerDetailLabels.memoryUsedLimit,
+          <UsageReadout
+            variant="gauge"
+            key="memory"
+            label="Memory use"
+            used={ram.used}
+            limit={ram.limit}
+            format={bytes}
+          >
+            <LimitAttentionBadge ratio={ram.ratio} metric="ram" />
+          </UsageReadout>,
+        ],
+        ...(enforcement
+          ? [
+              [
+                "Limit enforcement",
+                <Badge
+                  label={
+                    enforcement.status === "unverified"
+                      ? "Awaiting limit report"
+                      : enforcement.label
+                  }
+                  tone={enforcement.tone}
+                  title={enforcement.title}
+                />,
+              ] as SectionEntry,
+            ]
+          : []),
+        [
+          runnerDetailLabels.tempDiskUsedLimit,
+          <UsageReadout
+            variant="gauge"
+            key="disk"
+            label="Temporary disk use"
+            used={pod.ephemeralBytes}
+            limit={pod.ephemeralLimitBytes}
+            format={bytes}
+          >
+            {pod.containers.length > 1 && (
+              <small className="text-[var(--muted)]">
+                (Bunny figure — not the sum of all services)
+              </small>
+            )}
+          </UsageReadout>,
+          runnerDetailLabels.tempDiskTooltip,
+        ],
+        [
+          runnerDetailLabels.dataSentOut,
+          pod.egressBytesPerSecond === null ? (
+            <MissingDash reason="Not reported by Bunny" />
+          ) : (
+            `${bytes(pod.egressBytesPerSecond)}/s`
+          ),
+          runnerDetailLabels.dataSentOutTooltip,
+        ],
       ],
-      [
-        runnerDetailLabels.memoryUsedLimit,
-        <UsageReadout
-          variant="gauge"
-          key="memory"
-          label="Memory use"
-          used={ram.used}
-          limit={ram.limit}
-          format={bytes}
-        >
-          <LimitAttentionBadge ratio={ram.ratio} metric="ram" />
-        </UsageReadout>,
-      ],
-      ...(enforcement
-        ? [
+      { span: "wide" },
+    ),
+    // The runner's own report: job code can change it, so it is labelled and nothing else uses it.
+    ...(pod.reported
+      ? [
+          section(
+            runnerDetailLabels.jobUsageHeading,
             [
-              "Limit enforcement",
-              <Badge
-                label={
-                  enforcement.status === "unverified"
-                    ? "Awaiting limit report"
-                    : enforcement.label
-                }
-                tone={enforcement.tone}
-                title={enforcement.title}
-              />,
-            ] as SectionEntry,
-          ]
-        : []),
+              ["Reported", <LocalTime value={pod.reported.receivedAt} />],
+              [
+                runnerDetailLabels.jobPeakMemory,
+                pod.reported.job?.peakMemoryBytes == null
+                  ? "No current job"
+                  : bytes(pod.reported.job.peakMemoryBytes),
+              ],
+              [
+                runnerDetailLabels.jobCpuTime,
+                pod.reported.job?.cpuSeconds == null
+                  ? "No current job"
+                  : `${pod.reported.job.cpuSeconds.toFixed(1)} CPU-seconds`,
+              ],
+              [
+                pod.reported.limitEnforcement === "supervisor"
+                  ? runnerDetailLabels.jobMemoryInUse
+                  : runnerDetailLabels.runnerMemoryInUse,
+                pod.reported.memoryBytes === null ? (
+                  <MissingDash reason="Not reported by the runner" />
+                ) : (
+                  bytes(pod.reported.memoryBytes)
+                ),
+              ],
+            ],
+            { help: runnerDetailLabels.reportedTooltip },
+          ),
+          section(
+            runnerDetailLabels.limitsHeading,
+            [
+              ...(pod.reported.limitEnforcement
+                ? [
+                    [
+                      "Limit enforcement",
+                      formatLimitEnforcement(pod.reported.limitEnforcement),
+                    ] as SectionEntry,
+                  ]
+                : []),
+              [
+                runnerDetailLabels.memoryUse10s,
+                pod.reported.memoryPressure === null ? (
+                  <MissingDash reason="Not reported by the runner" />
+                ) : (
+                  `${pod.reported.memoryPressure}%`
+                ),
+              ],
+              [
+                runnerDetailLabels.oomStops,
+                count(pod.reported.oomKills),
+                runnerDetailLabels.oomStopsTooltip,
+              ],
+              [
+                runnerDetailLabels.cpuSlowed,
+                pod.reported.throttledSeconds === null ? (
+                  <MissingDash reason="Not reported by the runner" />
+                ) : (
+                  `${pod.reported.throttledSeconds.toFixed(1)} s`
+                ),
+                runnerDetailLabels.cpuSlowedTooltip,
+              ],
+            ],
+            { help: runnerDetailLabels.reportedTooltip },
+          ),
+          section(
+            runnerDetailLabels.diskHeading,
+            [
+              [
+                runnerDetailLabels.buildFilesSize,
+                pod.reported.buildsBytes === null ? (
+                  <MissingDash reason="Not reported by the runner" />
+                ) : (
+                  bytes(pod.reported.buildsBytes)
+                ),
+              ],
+              ...(pod.reported.ephemeralUsedBytes !== undefined &&
+              pod.reported.ephemeralUsedBytes !== null
+                ? [
+                    [
+                      "Temporary disk (runner)",
+                      bytes(pod.reported.ephemeralUsedBytes),
+                      runnerDetailLabels.runnerTempDiskTooltip,
+                    ] as SectionEntry,
+                  ]
+                : []),
+              ...(pod.reported.cleanupOutcome
+                ? [
+                    [
+                      "Post-job cleanup",
+                      pod.reported.cleanupOutcome === "ok"
+                        ? "Passed"
+                        : "Failed",
+                    ] as SectionEntry,
+                  ]
+                : []),
+              ...(pod.reported.postCleanupBytes !== undefined &&
+              pod.reported.postCleanupBytes !== null
+                ? [
+                    [
+                      "Post-cleanup disk",
+                      bytes(pod.reported.postCleanupBytes),
+                    ] as SectionEntry,
+                  ]
+                : []),
+              [
+                runnerDetailLabels.leftRunning,
+                pod.reported.leftovers.length
+                  ? pod.reported.leftovers.join(", ")
+                  : "Nothing",
+              ],
+            ],
+            { help: runnerDetailLabels.reportedTooltip },
+          ),
+        ]
+      : []),
+    section(
+      runnerDetailLabels.runnerHeading,
       [
-        runnerDetailLabels.tempDiskUsedLimit,
-        <UsageReadout
-          variant="gauge"
-          key="disk"
-          label="Temporary disk use"
-          used={pod.ephemeralBytes}
-          limit={pod.ephemeralLimitBytes}
-          format={bytes}
-        >
-          {pod.containers.length > 1 && (
-            <small className="text-[var(--muted)]">
-              (Bunny figure — not the sum of all services)
-            </small>
-          )}
-        </UsageReadout>,
-        runnerDetailLabels.tempDiskTooltip,
+        ["Pool", pool.name],
+        ["Queue", pool.queue],
+        ["Region", pod.region],
+        ["Runner", runner.name],
+        ["Size", runnerSizeLabel(row)],
+        [
+          runnerDetailLabels.version,
+          runnerVersion(runner) || "Version not recorded",
+        ],
+        [
+          "Restarts",
+          <>
+            {container.restarts === null
+              ? "Not reported"
+              : count(container.restarts)}{" "}
+            <RestartDetail container={container} />
+          </>,
+        ],
+        [
+          runnerDetailLabels.lastExitCode,
+          count(container.exitCode),
+          runnerDetailLabels.lastExitCodeTooltip,
+        ],
+        [
+          "First seen",
+          <LocalTime value={pod.firstSeenAt} />,
+          runnerDetailLabels.firstSeenTooltip,
+        ],
+        [
+          runnerDetailLabels.poolLastChecked,
+          <LocalTime value={pool.lastObservedAt} />,
+        ],
       ],
-      [
-        runnerDetailLabels.dataSentOut,
-        pod.egressBytesPerSecond === null ? (
-          <MissingDash reason="Not reported by Bunny" />
-        ) : (
-          `${bytes(pod.egressBytesPerSecond)}/s`
-        ),
-        runnerDetailLabels.dataSentOutTooltip,
-      ],
-    ]),
-    section(runnerDetailLabels.runnerHeading, [
-      ["Pool", pool.name],
-      ["Queue", pool.queue],
-      ["Region", pod.region],
-      ["Runner", runner.name],
-      ["Size", runnerSizeLabel(row)],
-      [
-        runnerDetailLabels.version,
-        runnerVersion(runner) || "Version not recorded",
-      ],
-      [
-        "Restarts",
-        <>
-          {container.restarts === null
-            ? "Not reported"
-            : count(container.restarts)}{" "}
-          <RestartDetail container={container} />
-        </>,
-      ],
-      [
-        runnerDetailLabels.lastExitCode,
-        count(container.exitCode),
-        runnerDetailLabels.lastExitCodeTooltip,
-      ],
-      [
-        "First seen",
-        <LocalTime value={pod.firstSeenAt} />,
-        runnerDetailLabels.firstSeenTooltip,
-      ],
-      [
-        runnerDetailLabels.poolLastChecked,
-        <LocalTime value={pool.lastObservedAt} />,
-      ],
-    ]),
-    section(runnerDetailLabels.runtimeHeading, [
-      [runnerDetailLabels.runnerState, pod.status || "Not created yet"],
-      ["Container", container.name],
-      [
-        runnerDetailLabels.status,
-        container.status ??
-          (container.ready
-            ? "Ready"
-            : pod.id
-              ? "Not ready"
-              : "Not created yet"),
-      ],
-      ["Runner ID", runner.id],
-      ["Pod ID", pod.id || "Not assigned"],
-      ["Container ID", container.id || "Not assigned"],
-      ["Agent ID", agent?.id ?? "Not reported by Buildkite"],
-      [
-        runnerDetailLabels.runnerImageId,
-        runner.digest ?? <MissingDash reason="Not reported" />,
-        runnerDetailLabels.runnerImageIdTooltip,
-      ],
-    ]),
+      { span: "full" },
+    ),
     ...(pod.containers.length > 1
       ? [
           section(
@@ -754,112 +891,40 @@ export function RunnerDiagnostics({
                 {entry.exitCode !== null ? ` · Exit ${entry.exitCode}` : ""}
               </>,
             ]),
+            { span: "full" },
           ),
         ]
       : []),
-    // The runner's own report: job code can change it, so it is labelled and nothing else uses it.
-    ...(pod.reported
-      ? [
-          section(runnerDetailLabels.reportedHeading, [
-            ["Reported", <LocalTime value={pod.reported.receivedAt} />],
-            ...(pod.reported.limitEnforcement
-              ? [
-                  [
-                    "Limit enforcement",
-                    formatLimitEnforcement(pod.reported.limitEnforcement),
-                  ] as SectionEntry,
-                ]
-              : []),
-            [
-              runnerDetailLabels.jobPeakMemory,
-              pod.reported.job?.peakMemoryBytes == null
-                ? "No current job"
-                : bytes(pod.reported.job.peakMemoryBytes),
-            ],
-            [
-              runnerDetailLabels.jobCpuTime,
-              pod.reported.job?.cpuSeconds == null
-                ? "No current job"
-                : `${pod.reported.job.cpuSeconds.toFixed(1)} CPU-seconds`,
-            ],
-            [
-              pod.reported.limitEnforcement === "supervisor"
-                ? runnerDetailLabels.jobMemoryInUse
-                : runnerDetailLabels.runnerMemoryInUse,
-              pod.reported.memoryBytes === null ? (
-                <MissingDash reason="Not reported by the runner" />
-              ) : (
-                bytes(pod.reported.memoryBytes)
-              ),
-            ],
-            [
-              runnerDetailLabels.memoryUse10s,
-              pod.reported.memoryPressure === null ? (
-                <MissingDash reason="Not reported by the runner" />
-              ) : (
-                `${pod.reported.memoryPressure}%`
-              ),
-            ],
-            [
-              runnerDetailLabels.oomStops,
-              count(pod.reported.oomKills),
-              runnerDetailLabels.oomStopsTooltip,
-            ],
-            [
-              runnerDetailLabels.cpuSlowed,
-              pod.reported.throttledSeconds === null ? (
-                <MissingDash reason="Not reported by the runner" />
-              ) : (
-                `${pod.reported.throttledSeconds.toFixed(1)} s`
-              ),
-              runnerDetailLabels.cpuSlowedTooltip,
-            ],
-            [
-              runnerDetailLabels.buildFilesSize,
-              pod.reported.buildsBytes === null ? (
-                <MissingDash reason="Not reported by the runner" />
-              ) : (
-                bytes(pod.reported.buildsBytes)
-              ),
-            ],
-            ...(pod.reported.cleanupOutcome
-              ? [
-                  [
-                    "Post-job cleanup",
-                    pod.reported.cleanupOutcome === "ok" ? "Passed" : "Failed",
-                  ] as SectionEntry,
-                ]
-              : []),
-            ...(pod.reported.postCleanupBytes !== undefined &&
-            pod.reported.postCleanupBytes !== null
-              ? [
-                  [
-                    "Post-cleanup disk",
-                    bytes(pod.reported.postCleanupBytes),
-                  ] as SectionEntry,
-                ]
-              : []),
-            ...(pod.reported.ephemeralUsedBytes !== undefined &&
-            pod.reported.ephemeralUsedBytes !== null
-              ? [
-                  [
-                    "Temporary disk (runner)",
-                    bytes(pod.reported.ephemeralUsedBytes),
-                    runnerDetailLabels.runnerTempDiskTooltip,
-                  ] as SectionEntry,
-                ]
-              : []),
-            [
-              runnerDetailLabels.leftRunning,
-              pod.reported.leftovers.length
-                ? pod.reported.leftovers.join(", ")
-                : "Nothing",
-            ],
-          ]),
-        ]
-      : []),
+  ];
+  // Raw IDs and provider states stay in a plain list for support, not a widget.
+  const ids = [
+    {
+      label: runnerDetailLabels.runnerState,
+      value: pod.status || "Not created yet",
+    },
+    {
+      label: runnerDetailLabels.status,
+      value:
+        container.status ??
+        (container.ready ? "Ready" : pod.id ? "Not ready" : "Not created yet"),
+    },
+    { label: "Container", value: container.name },
+    { label: "Runner ID", value: runner.id },
+    { label: "Pod ID", value: pod.id || "Not assigned" },
+    { label: "Container ID", value: container.id || "Not assigned" },
+    { label: "Agent ID", value: agent?.id ?? "Not reported by Buildkite" },
+    ...(job ? [{ label: "Job ID", value: job.id }] : []),
+    {
+      label: runnerDetailLabels.runnerImageId,
+      value: runner.digest ?? <MissingDash reason="Not reported" />,
+    },
   ];
   return (
-    <div className="grid min-w-0 gap-3 min-[56rem]:grid-cols-2">{sections}</div>
+    <div className="grid min-w-0 gap-3">
+      <div className="grid min-w-0 grid-flow-row-dense items-start gap-3 min-[56rem]:grid-cols-2 min-[80rem]:grid-cols-3">
+        {sections}
+      </div>
+      <DetailList items={ids} />
+    </div>
   );
 }

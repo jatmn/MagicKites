@@ -1,6 +1,6 @@
 import { StatusBadge } from "./ui/badge.tsx";
-import { priceListClasses } from "./ui/form-section.tsx";
-import { Alert, EmptyState, FormField, Input } from "./ui/index.ts";
+import { detailNoteClasses, priceListClasses } from "./ui/form-section.tsx";
+import { Alert, EmptyState, FormField, Input, Panel } from "./ui/index.ts";
 import { useId } from "react";
 import {
   defaultMaxReplicasPerAppPerRegion,
@@ -116,13 +116,10 @@ export function RunnerPackingPreview({
   const errorId = `${inputId}-error`;
 
   return (
-    <div
-      className="grid gap-2 rounded-md border border-[var(--border)] bg-[var(--tile)] p-3 text-xs"
-      aria-label={packingPlanLabels.heading}
-    >
+    <Panel data-panel="planned-layout">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <strong>
-          {packingPlanLabels.heading}{" "}
+        <strong className="flex items-center gap-1.5">
+          {packingPlanLabels.heading}
           <InfoTip text={packingPlanLabels.headingTooltip} />
         </strong>
         {plan && (
@@ -170,80 +167,71 @@ export function RunnerPackingPreview({
       {plan && !plan.ok && <Alert tone="critical">{plan.message}</Alert>}
 
       {plan && plan.ok && plan.totalRunners > 0 && (
-        <>
-          <dl className={priceListClasses}>
-            <div>
-              <dt>{packingPlanLabels.appsLabel}</dt>
-              <dd>
-                {plan.totalApps} {plan.totalApps === 1 ? "app" : "apps"}
-              </dd>
-            </div>
-            <div>
+        <dl className={priceListClasses}>
+          <div>
+            <dt>{packingPlanLabels.appsLabel}</dt>
+            <dd>
+              {plan.totalApps} {plan.totalApps === 1 ? "app" : "apps"}
+            </dd>
+          </div>
+          <div>
+            <dt className="flex items-center gap-1.5">
+              {packingPlanLabels.scaleStepLabel}
+              <InfoTip text={packingPlanLabels.scaleStepTooltip} />
+            </dt>
+            <dd>
+              {plan.runnersPerPod}{" "}
+              {plan.runnersPerPod === 1 ? "runner" : "runners"} per unit
+              {plan.remainderRunners > 0 && (
+                <span className={detailNoteClasses}>
+                  {plan.remainderRunners}{" "}
+                  {plan.remainderRunners === 1 ? "runner" : "runners"} in
+                  remainder unit
+                </span>
+              )}
+            </dd>
+          </div>
+          <div>
+            <dt>{packingPlanLabels.totalUnitsLabel}</dt>
+            <dd>
+              {plan.totalPods} {plan.totalPods === 1 ? "unit" : "units"}
+              <span className={detailNoteClasses}>
+                {plan.totalRunners}{" "}
+                {plan.totalRunners === 1 ? "runner" : "runners"} max
+              </span>
+            </dd>
+          </div>
+          <div>
+            <dt>{packingPlanLabels.totalResourcesLabel}</dt>
+            <dd>
+              {formatCores(plan.totalCpuCores)} ·{" "}
+              {formatMemoryMiB(plan.totalMemoryMiB)}
+            </dd>
+          </div>
+          {plan.apps.map((app) => (
+            <div key={app.index}>
               <dt>
-                {packingPlanLabels.scaleStepLabel}{" "}
-                <InfoTip text={packingPlanLabels.scaleStepTooltip} />
+                App {app.index}
+                {app.role === "remainder" ? " (remainder)" : ""}
               </dt>
               <dd>
-                {plan.runnersPerPod}{" "}
-                {plan.runnersPerPod === 1 ? "runner" : "runners"} per unit
-                {plan.remainderRunners > 0 && (
-                  <span className="font-normal text-[var(--muted)]">
-                    {" "}
-                    ({plan.remainderRunners}{" "}
-                    {plan.remainderRunners === 1 ? "runner" : "runners"} in
-                    remainder unit)
-                  </span>
-                )}
-              </dd>
-            </div>
-            <div>
-              <dt>{packingPlanLabels.totalUnitsLabel}</dt>
-              <dd>
-                {plan.totalPods} {plan.totalPods === 1 ? "unit" : "units"}
-                <span className="font-normal text-[var(--muted)]">
-                  {" "}
-                  ({plan.totalRunners}{" "}
-                  {plan.totalRunners === 1 ? "runner" : "runners"} max)
+                {app.runners} {app.runners === 1 ? "runner" : "runners"}
+                <span className={detailNoteClasses}>
+                  {app.replicas} {app.replicas === 1 ? "replica" : "replicas"} ×{" "}
+                  {app.containersPerPod}{" "}
+                  {app.containersPerPod === 1 ? "runner" : "runners"} per unit
+                  {app.sidecarContainersPerPod > 0 &&
+                    ` + ${app.sidecarContainersPerPod} extra ${app.sidecarContainersPerPod === 1 ? "service" : "services"}`}
+                </span>
+                <span className={detailNoteClasses}>
+                  {formatCores(app.podCpuCores)} ·{" "}
+                  {formatMemoryMiB(app.podMemoryMiB)} per unit
                 </span>
               </dd>
             </div>
-            <div>
-              <dt>{packingPlanLabels.totalResourcesLabel}</dt>
-              <dd>
-                {formatCores(plan.totalCpuCores)} ·{" "}
-                {formatMemoryMiB(plan.totalMemoryMiB)}
-              </dd>
-            </div>
-          </dl>
-          <ul className="m-0 grid gap-1 pl-4">
-            {plan.apps.map((app) => (
-              <li key={app.index}>
-                <strong>
-                  App {app.index}
-                  {app.role === "remainder" ? " (remainder)" : ""}:
-                </strong>{" "}
-                {app.containersPerPod}{" "}
-                {app.containersPerPod === 1 ? "runner" : "runners"} per unit
-                {app.sidecarContainersPerPod > 0 && (
-                  <>
-                    {" "}
-                    (+ {app.sidecarContainersPerPod} extra{" "}
-                    {app.sidecarContainersPerPod === 1 ? "service" : "services"}
-                    )
-                  </>
-                )}
-                {" × "}
-                {app.replicas} {app.replicas === 1 ? "replica" : "replicas"} ={" "}
-                {app.runners} {app.runners === 1 ? "runner" : "runners"}{" "}
-                <span className="text-[var(--muted)]">
-                  ({formatCores(app.podCpuCores)} ·{" "}
-                  {formatMemoryMiB(app.podMemoryMiB)} per unit)
-                </span>
-              </li>
-            ))}
-          </ul>
-        </>
+          ))}
+        </dl>
       )}
-    </div>
+    </Panel>
   );
 }
