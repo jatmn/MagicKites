@@ -1191,6 +1191,7 @@ export function startDashboard(options?: StartDashboardOptions) {
         }
         key={`${generation}:${key}`}
         subpage={subpage}
+        session={session}
         jobs={jobs}
         queueSummary={summary}
         queueError={queueError}
@@ -1707,7 +1708,14 @@ export function startDashboard(options?: StartDashboardOptions) {
           (!target?.pod || target.pod === row.pod.id) &&
           (!target?.container || target.container === row.container.name),
       );
-      const row = matches.length === 1 ? matches[0] : undefined;
+      // An alert names a runner's pod, not a container: open its runner container.
+      const row =
+        matches.length === 1
+          ? matches[0]
+          : target?.pod && !target.container
+            ? (matches.find(({ container }) => container.name === "runner") ??
+              matches[0])
+            : undefined;
       if (row) showRunner(row);
       else {
         detailKey = null;

@@ -55,11 +55,12 @@ import {
   type AnalyticsTab,
   type FleetPeriod,
 } from "./dashboard-navigation.ts";
+import { AlertAttentionList } from "./alert-actions.tsx";
 import {
-  collectFleetAttentionItems,
   formatDashCount,
   summarizeFleetHealth,
   useAlertsSnapshot,
+  useFleetAttentionItems,
 } from "./dashboard-pages.tsx";
 import type { FleetResponse } from "./fleet-model.ts";
 import { Badge } from "./fleet-view.tsx";
@@ -811,6 +812,7 @@ export function StatCard({
   help,
   badges,
   detail,
+  wrapDetail,
   href,
   tone,
 }: {
@@ -821,6 +823,7 @@ export function StatCard({
   help?: string | undefined;
   badges?: ReactNode;
   detail?: string | undefined;
+  wrapDetail?: boolean | undefined;
   href?: string | undefined;
   tone?: "good" | "attention" | "critical" | undefined;
 }) {
@@ -829,6 +832,7 @@ export function StatCard({
       label={label}
       help={help}
       detail={detail}
+      wrapDetail={wrapDetail}
       href={href}
       tone={empty ? undefined : tone}
       value={
@@ -1061,7 +1065,9 @@ export function OverviewStatusHeader({
         tone={health?.tone}
         valueTitle={health ? undefined : "Waiting for live fleet status."}
         help={analyticsKpiLabels.fleetHealth.tooltip}
-        detail={health?.detail}
+        detail={health ? `${health.detail}. ${health.impact}` : undefined}
+        wrapDetail
+        href={health?.href}
       />
       <StatCard
         label={analyticsKpiLabels.runners.label}
@@ -1777,53 +1783,8 @@ export function OverviewNeedsAttention({
   fleet?: FleetResponse | null | undefined;
   summary?: AnalyticsSummary | null | undefined;
 }) {
-  const alertState = useAlertsSnapshot();
-  const alertData = alertState?.data;
-  const items = collectFleetAttentionItems(fleet, alertData, summary, session);
-  const emptyMessage = !fleet
-    ? "Waiting for fleet status. Refresh if delayed."
-    : !alertData
-      ? alertState?.status === "error"
-        ? "Alerts failed to load. Refresh to retry."
-        : "Loading live status…"
-      : "All pools and alerts look healthy.";
-  return (
-    <section
-      className="analytics-attention grid min-w-0 gap-2 rounded-[var(--radius)] bg-[var(--surface)] p-3 [&_h3]:text-[length:var(--text-base)]"
-      aria-label="Needs attention"
-    >
-      <h3>Needs attention</h3>
-      {items.length > 0 ? (
-        <ul
-          data-slot="analytics-attention-list"
-          className="m-0 grid list-none gap-2 p-0"
-        >
-          {items.map((item) => (
-            <li
-              key={item.id}
-              className="analytics-attention-item flex flex-wrap items-center gap-2 text-[length:var(--text-sm)]"
-            >
-              <Badge
-                tone={item.severity}
-                label={item.severity === "critical" ? "Critical" : "Attention"}
-              />
-              <a
-                href={item.href}
-                className="analytics-attention-link font-semibold no-underline hover:underline"
-              >
-                {item.label}
-              </a>
-              {item.detail && (
-                <span className="text-[var(--muted)]">{item.detail}</span>
-              )}
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <div className="text-[var(--muted)]">{emptyMessage}</div>
-      )}
-    </section>
-  );
+  const items = useFleetAttentionItems(fleet, summary, session);
+  return <AlertAttentionList items={items} session={session} />;
 }
 
 /** History and monthly cost use the same authorized analytics and CSV contract. */
@@ -2676,6 +2637,11 @@ export function AnalyticsDashboard({
               compare={compare}
               liveQueue={summarizeLiveQueue(queueSummaries, filters.pool)}
             />
+            <OverviewNeedsAttention
+              fleet={fleet}
+              summary={summary.data}
+              session={session}
+            />
             {active && !series.isError && (
               <div
                 className="analytics-spark-grid grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-3"
@@ -2782,11 +2748,6 @@ export function AnalyticsDashboard({
                 />
               </div>
             )}
-            <OverviewNeedsAttention
-              fleet={fleet}
-              summary={summary.data}
-              session={session}
-            />
           </>
         )}
 

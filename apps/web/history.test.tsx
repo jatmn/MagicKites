@@ -526,6 +526,62 @@ test("OverviewStatusHeader renders 6 cards with starting/shutting-down runner br
   expect(noFleetHtml).not.toContain(">3 s / 12 s</span>");
 });
 
+const fleetHealthCard = (html: string) =>
+  html.slice(
+    html.indexOf('data-slot="stat-card"'),
+    html.indexOf('data-slot="stat-card"', html.indexOf("Fleet health")),
+  );
+
+test("Fleet health shows its whole reason and why it matters, and opens Alerts or the Needs attention list", () => {
+  queries.setQueryData(["manager-panel", "/v1/alerts"], {
+    alerts: [
+      {
+        key: "queue-wait-high:pool-a",
+        kind: "queue-wait-high",
+        severity: "warning",
+        status: "open",
+        message: "Linux AMD64 has 3 waiting jobs.",
+        poolId: "pool-a",
+      },
+    ],
+  });
+  const attention = fleetHealthCard(
+    renderToStaticMarkup(
+      <OverviewStatusHeader
+        summary={emptySummary}
+        fleet={activeFleet}
+        canSeeCost={false}
+        compare={false}
+      />,
+    ),
+  );
+  expect(attention).toContain(">Attention</span>");
+  expect(attention).toMatch(/<a href="#\/activity"[^>]*>Fleet health<\/a>/);
+  const [, detailClass, detail] =
+    /<div data-slot="stat-detail" class="([^"]*)"[^>]*>([^<]*)<\/div>/.exec(
+      attention,
+    ) ?? [];
+  expect(detailClass).toContain("wrap-anywhere");
+  expect(detailClass).not.toContain("truncate");
+  expect(detail).toBe(
+    "1 open alert. Jobs can wait longer or scale less until this is reviewed.",
+  );
+
+  queries.setQueryData(["manager-panel", "/v1/alerts"], { alerts: [] });
+  const healthy = fleetHealthCard(
+    renderToStaticMarkup(
+      <OverviewStatusHeader
+        summary={emptySummary}
+        fleet={activeFleet}
+        canSeeCost={false}
+        compare={false}
+      />,
+    ),
+  );
+  expect(healthy).toMatch(/<a href="#\/fleet"[^>]*>Fleet health<\/a>/);
+  expect(healthy).toContain("healthy. Runners start and scale normally.");
+});
+
 test("overviewSparkSpecs defines the 6 overview sparkline tiles including Queue wait, and jobPanels includes Time until a runner is ready", () => {
   const withCost = overviewSparkSpecs(true);
   expect(withCost.map((s) => [s.id, s.tab])).toEqual([
@@ -546,37 +602,56 @@ test("overviewSparkSpecs defines the 6 overview sparkline tiles including Queue 
   expect(jobPanels.map((p) => p.metrics)).toContainEqual(["registration"]);
 });
 
-test("OverviewNeedsAttention reports unavailable status instead of healthy when fleet or alerts are missing, and surfaces failing jobs and limit hits", () => {
+test("OverviewNeedsAttention uses the shared AttentionList, never claims healthy while status is missing, and surfaces failing jobs and limit hits", () => {
+  // Without fleet status there is nothing to list, and the list never claims the fleet is healthy.
   const noFleetHtml = renderToStaticMarkup(
     <OverviewNeedsAttention fleet={null} summary={emptySummary} />,
   );
-  expect(noFleetHtml).not.toContain("All pools and alerts look healthy.");
-  expect(noFleetHtml).toContain(
-    "Waiting for fleet status. Refresh if delayed.",
-  );
+  expect(noFleetHtml).toBe("");
 
   const healthyFleetNoAlerts: FleetResponse = {
     ...activeFleet,
     totals: { ...activeFleet.totals, drainingRunners: 0 },
   };
-  const loadingAlertsHtml = renderToStaticMarkup(
-    <OverviewNeedsAttention
-      fleet={healthyFleetNoAlerts}
-      summary={emptySummary}
-    />,
-  );
-  expect(loadingAlertsHtml).not.toContain("All pools and alerts look healthy.");
-  expect(loadingAlertsHtml).toContain("Loading live status…");
-
-  // Once alerts are loaded and empty with a healthy fleet and zero job issues, it confirms healthy.
   queries.setQueryData(["manager-panel", "/v1/alerts"], { alerts: [] });
-  const healthyHtml = renderToStaticMarkup(
+  expect(
+    renderToStaticMarkup(
+      <OverviewNeedsAttention
+        fleet={healthyFleetNoAlerts}
+        summary={emptySummary}
+      />,
+    ),
+  ).toBe("");
+
+  // Open alerts render as shared AttentionList rows with severity styling and their fix link.
+  queries.setQueryData(["manager-panel", "/v1/alerts"], {
+    alerts: [
+      {
+        key: "pod-failing:pool-a:pod-1",
+        kind: "pod-failing",
+        severity: "critical",
+        status: "open",
+        message: "ci-01 is crashloopbackoff.",
+        poolId: "pool-a",
+        poolName: "Linux AMD64",
+        runnerId: "runner-1",
+        runnerName: "ci-01",
+        podId: "pod-1",
+        link: "#/pools/pool-a",
+      },
+    ],
+  });
+  const alertHtml = renderToStaticMarkup(
     <OverviewNeedsAttention
       fleet={healthyFleetNoAlerts}
       summary={emptySummary}
     />,
   );
-  expect(healthyHtml).toContain("All pools and alerts look healthy.");
+  expect(alertHtml).toContain('data-slot="attention-list"');
+  expect(alertHtml).toContain('data-severity="critical"');
+  expect(alertHtml).toContain('href="#/runners/runner-1?pod=pod-1"');
+  expect(alertHtml).not.toContain("analytics-attention");
+  queries.setQueryData(["manager-panel", "/v1/alerts"], { alerts: [] });
 
   // Failing jobs, memory stops, and CPU throttling surface in Needs attention with drill-down links.
   const items = collectFleetAttentionItems(

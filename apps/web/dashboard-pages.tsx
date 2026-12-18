@@ -2,11 +2,16 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState, useSyncExternalStore } from "react";
 import type { AnalyticsSummary } from "../../packages/metrics/analytics.ts";
 import {
+  alertCondition,
   countOpenAlerts,
   openActionableAlerts,
+  policyIssuesHref,
+  poolFixHref,
   safeAlertLink,
+  settingsPageHref,
   type AlertsPayload,
   type AlertSession,
+  type AlertView,
 } from "./activity-model.ts";
 import {
   fleetLabels,
@@ -44,8 +49,8 @@ import { Input } from "./ui/input.tsx";
 import { PageHeader, PageShell } from "./ui/page-header.tsx";
 import { DataTable, type DataTableColumn } from "./ui/table.tsx";
 import { fetchJson, queries } from "./queries.ts";
+import { AlertAttentionList } from "./alert-actions.tsx";
 import {
-  AttentionList,
   EmptyState,
   StatusMessage,
   TooltipHint,
@@ -259,6 +264,10 @@ export interface FleetHealthSummary {
   label: "Healthy" | "Attention" | "Critical";
   tone: "good" | "attention" | "critical";
   detail: string;
+  /** Why this status matters to jobs and runners. */
+  impact: string;
+  /** Alerts while alerts are open, otherwise Fleet's Needs attention list. */
+  href: string;
   attentionPools: number;
   unavailablePools: number;
 }
@@ -269,6 +278,8 @@ export interface AttentionItem {
   label: string;
   detail?: string;
   href: string;
+  /** The open alert behind this item, which adds Acknowledge and Dismiss. */
+  alert?: AlertView;
 }
 
 export function summarizeFleetHealth(
@@ -289,6 +300,7 @@ export function summarizeFleetHealth(
   ).length;
   const attentionPools = Math.max(unavailablePools, warningPools);
   const { open, critical } = countOpenAlerts(alertData);
+  const href = dashboardHref({ section: open > 0 ? "activity" : "fleet" });
 
   if (critical > 0 || inventoryFailures > 0 || overLimitPools > 0) {
     const reasons: string[] = [];
@@ -308,6 +320,8 @@ export function summarizeFleetHealth(
       label: "Critical",
       tone: "critical",
       detail: reasons.join(" · "),
+      impact: "New runners or jobs can be blocked until this is fixed.",
+      href,
       attentionPools,
       unavailablePools,
     };
@@ -330,6 +344,8 @@ export function summarizeFleetHealth(
       label: "Attention",
       tone: "attention",
       detail: reasons.join(" · "),
+      impact: "Jobs can wait longer or scale less until this is reviewed.",
+      href,
       attentionPools,
       unavailablePools,
     };
@@ -341,6 +357,11 @@ export function summarizeFleetHealth(
       pools.length === 0
         ? "No pools configured"
         : `All ${pools.length} ${pools.length === 1 ? "pool" : "pools"} healthy`,
+    impact:
+      pools.length === 0
+        ? "Create a pool to run jobs."
+        : "Runners start and scale normally.",
+    href,
     attentionPools,
     unavailablePools,
   };
@@ -353,6 +374,98 @@ export function collectFleetAttentionItems(
   session?: AlertSession | null,
 ): AttentionItem[] {
   const items: AttentionItem[] = [];
+  const poolItems: AttentionItem[] = [];
+  // A pool's own item and the open alert for the same condition show once.
+  const conditions = new Map<string, AttentionItem>();
+  const addPoolItem = (item: AttentionItem, kind?: string, poolId?: string) => {
+    poolItems.push(item);
+    if (kind && poolId) conditions.set(alertCondition({ kind, poolId }), item);
+  };
+  if (data) {
+    for (const pool of data.pools) {
+      const href = dashboardHref({ section: "pools", poolId: pool.id });
+      if (pool.podLimitsExceeded?.length) {
+        addPoolItem(
+          {
+            id: `pool-limits:${pool.id}`,
+            severity: "critical",
+            label: `${pool.name}: saved limits exceed active maximum — new runners blocked`,
+            detail: pool.region,
+            href: poolFixHref(pool.id, "runner-setup", session),
+          },
+          "pod-limits-exceeded",
+          pool.id,
+        );
+      }
+      if (pool.control?.inventoryFailure) {
+        addPoolItem(
+          {
+            id: `pool-inv:${pool.id}`,
+            severity: "critical",
+            label: `${pool.name}: Bunny refresh failed`,
+            detail: pool.region,
+            href,
+          },
+          "inventory-unavailable",
+          pool.id,
+        );
+      } else if (pool.status !== "observed") {
+        addPoolItem(
+          {
+            id: `pool-status:${pool.id}`,
+            severity: "attention",
+            label: `${pool.name}: couldn't check runners`,
+            detail: pool.region,
+            href,
+          },
+          "provider-stale",
+          pool.id,
+        );
+      }
+      if (pool.providerAuthErrors?.length || pool.agentsReadable === false) {
+        const reason =
+          pool.providerAuthErrors?.map(describeProviderAuthIssue).join(", ") ||
+          "couldn’t read agent status";
+        addPoolItem({
+          id: `pool-provider:${pool.id}`,
+          severity: "attention",
+          label: `${pool.name}: ${reason}`,
+          detail: pool.region,
+          href:
+            settingsPageHref(
+              pool.providerAuthErrors?.[0]?.provider ?? "buildkite",
+              session,
+            ) ?? href,
+        });
+      }
+      if (pool.control?.policyNotice) {
+        addPoolItem(
+          {
+            id: `pool-policy:${pool.id}`,
+            severity: "attention",
+            label: `${pool.name}: scaling settings need review`,
+            detail: pool.region,
+            href: policyIssuesHref(
+              pool.id,
+              pool.control.policyNotice.issues,
+              session,
+            ),
+          },
+          "scaling-paused",
+          pool.id,
+        );
+      }
+      if (pool.capped) {
+        addPoolItem({
+          id: `pool-capped:${pool.id}`,
+          severity: "attention",
+          label: `${pool.name}: limited to ${pool.capped.maximum} of ${pool.capped.requested} runners`,
+          detail: pool.region,
+          href: poolFixHref(pool.id, "capacity", session),
+        });
+      }
+    }
+  }
   if (alertData) {
     const openAlerts = openActionableAlerts(alertData).sort(
       (a, b) =>
@@ -361,6 +474,12 @@ export function collectFleetAttentionItems(
         (b.lastSeenAt ?? 0) - (a.lastSeenAt ?? 0),
     );
     for (const alert of openAlerts) {
+      const same = alert.poolId && conditions.get(alertCondition(alert));
+      if (same) {
+        same.alert ??= alert;
+        if (alert.severity === "critical") same.severity = "critical";
+        continue;
+      }
       items.push({
         id: `alert:${alert.key ?? alert.message}`,
         severity: alert.severity === "critical" ? "critical" : "attention",
@@ -369,69 +488,12 @@ export function collectFleetAttentionItems(
         href:
           safeAlertLink(alert, session)?.href ??
           dashboardHref({ section: "activity" }),
+        alert,
       });
     }
   }
+  items.push(...poolItems);
   if (data) {
-    for (const pool of data.pools) {
-      const href = dashboardHref({ section: "pools", poolId: pool.id });
-      if (pool.podLimitsExceeded?.length) {
-        items.push({
-          id: `pool-limits:${pool.id}`,
-          severity: "critical",
-          label: `${pool.name}: saved limits exceed active maximum — new runners blocked`,
-          detail: pool.region,
-          href,
-        });
-      }
-      if (pool.control?.inventoryFailure) {
-        items.push({
-          id: `pool-inv:${pool.id}`,
-          severity: "critical",
-          label: `${pool.name}: Bunny refresh failed`,
-          detail: pool.region,
-          href,
-        });
-      } else if (pool.status !== "observed") {
-        items.push({
-          id: `pool-status:${pool.id}`,
-          severity: "attention",
-          label: `${pool.name}: couldn't check runners`,
-          detail: pool.region,
-          href,
-        });
-      }
-      if (pool.providerAuthErrors?.length || pool.agentsReadable === false) {
-        const reason =
-          pool.providerAuthErrors?.map(describeProviderAuthIssue).join(", ") ||
-          "couldn’t read agent status";
-        items.push({
-          id: `pool-provider:${pool.id}`,
-          severity: "attention",
-          label: `${pool.name}: ${reason}`,
-          detail: pool.region,
-          href,
-        });
-      }
-      if (pool.control?.policyNotice) {
-        items.push({
-          id: `pool-policy:${pool.id}`,
-          severity: "attention",
-          label: `${pool.name}: scaling settings need review`,
-          detail: pool.region,
-          href,
-        });
-      }
-      if (pool.capped) {
-        items.push({
-          id: `pool-capped:${pool.id}`,
-          severity: "attention",
-          label: `${pool.name}: limited to ${pool.capped.maximum} of ${pool.capped.requested} runners`,
-          detail: pool.region,
-          href,
-        });
-      }
-    }
     if (data.runnerActions?.writesEnabled === false) {
       items.push({
         id: "writes-disabled",
@@ -492,6 +554,24 @@ export function collectFleetAttentionItems(
   return items;
 }
 
+/** Fleet's Needs attention items, led by a note when alerts couldn't refresh. */
+export function useFleetAttentionItems(
+  data: FleetResponse | null | undefined,
+  summary?: AnalyticsSummary | null,
+  session?: AlertSession | null,
+): AttentionItem[] {
+  const state = useAlertsSnapshot();
+  const items = collectFleetAttentionItems(data, state?.data, summary, session);
+  if (state?.status === "error" || state?.isInvalidated)
+    items.unshift({
+      id: "alerts-error",
+      severity: "attention",
+      label: "Couldn’t refresh alerts. Check Alerts.",
+      href: "#/activity",
+    });
+  return items;
+}
+
 export function formatDashCount(value: number | null | undefined): string {
   return value == null ? "—" : count(value);
 }
@@ -505,20 +585,7 @@ export function FleetAttention({
   data: FleetResponse;
   canCreate: boolean;
 }) {
-  const state = useAlertsSnapshot();
-  const items = collectFleetAttentionItems(
-    data,
-    state?.data,
-    undefined,
-    session,
-  );
-  if (state?.status === "error" || state?.isInvalidated)
-    items.unshift({
-      id: "alerts-error",
-      severity: "attention",
-      label: "Couldn’t refresh alerts. Check Alerts.",
-      href: "#/activity",
-    });
+  const items = useFleetAttentionItems(data, undefined, session);
   return (
     <>
       {!data.pools.length && (
@@ -540,7 +607,7 @@ export function FleetAttention({
           />
         </>
       )}
-      <AttentionList items={items} />
+      <AlertAttentionList items={items} session={session} />
     </>
   );
 }

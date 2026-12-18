@@ -1,15 +1,31 @@
 import { afterEach, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { clearToasts, getToastSnapshot } from "./ui/toast.tsx";
-import { AlertsPanel, sendAlertMutation } from "./activity.tsx";
+import { isValidElement, type ReactElement } from "react";
+import {
+  describePolicyIssues,
+  type PoolPolicyIssue,
+} from "../../packages/control/activity/policy.ts";
+import { AlertsPanel } from "./activity.tsx";
+import {
+  AlertRowActions,
+  sendAlertMutation,
+  storeAlerts,
+} from "./alert-actions.tsx";
 import {
   activityToCsv,
   activityToJson,
   safeAlertLink,
   type AlertSession,
   type AlertsPayload,
+  type AlertView,
 } from "./activity-model.ts";
-import { collectFleetAttentionItems } from "./dashboard-pages.tsx";
+import {
+  collectFleetAttentionItems,
+  FleetAttention,
+} from "./dashboard-pages.tsx";
+import type { FleetResponse, Pool } from "./fleet-model.ts";
+import { queries } from "./queries.ts";
 
 const originalFetch = globalThis.fetch;
 afterEach(() => {
@@ -205,7 +221,9 @@ test("AlertsPanel renders status filter counts, occurrence badges, pool/runner p
   expect(html).toContain("Linux AMD64");
   expect(html).toContain("ci-01");
   expect(html).toContain('href="#/pools/pool-a"');
-  expect(html).toContain("View ci-01 in pool →");
+  // A runner problem opens that runner's details.
+  expect(html).toContain('href="#/runners/runner-1?pod=pod-1"');
+  expect(html).toContain("View ci-01 →");
   expect(html).toContain("Info");
   expect(html).toContain("Stopped Pool");
   expect(html).toContain("Acknowledge all");
@@ -221,6 +239,18 @@ test("AlertsPanel renders status filter counts, occurrence badges, pool/runner p
     "Acknowledge alert: Automatic scaling for Stopped Pool",
   );
   expect(html).toContain("Dismiss alert: Automatic scaling for Stopped Pool");
+  // Bulk actions keep their text; each row has icon-only ✓ and ✕ with a tooltip and a full accessible name.
+  const rowButtons = [
+    ...html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g),
+  ].filter(([, attrs = ""]) =>
+    /aria-label="(Acknowledge|Dismiss) alert: /.test(attrs),
+  );
+  expect(rowButtons).toHaveLength(5);
+  for (const [, attrs, inner = ""] of rowButtons) {
+    expect(attrs).toContain("data-icon-button");
+    expect(attrs).toMatch(/title="(Acknowledge|Dismiss)"/);
+    expect(inner.replace(/<[^>]*>/g, "")).toBe("");
+  }
 });
 
 test("AlertsPanel hides mutation buttons for read-only viewers and scopes them for pool admins", () => {
@@ -230,7 +260,7 @@ test("AlertsPanel hides mutation buttons for read-only viewers and scopes them f
   expect(viewerHtml).not.toContain("Acknowledge all");
   expect(viewerHtml).not.toContain("Dismiss all");
   expect(viewerHtml).not.toContain("alert-actions");
-  expect(viewerHtml).toContain("View ci-01 in pool →");
+  expect(viewerHtml).toContain("View ci-01 →");
 
   const poolAdminHtml = renderToStaticMarkup(
     <AlertsPanel data={basePayload} session={poolAdmin} onUpdated={() => {}} />,
@@ -465,4 +495,332 @@ test("Settings alerts offer only destinations available to this viewer", () => {
     "buildkite",
   ]);
   check(null, [null, null, null, null, null]);
+});
+
+const fixer: AlertSession = {
+  role: "manager",
+  pools: "*",
+  csrfToken: "csrf-fix",
+  capabilities: {
+    pool: [
+      "view-status",
+      "view-policy",
+      "set-runner-resources",
+      "manage-alerts",
+    ],
+    installation: ["view-policy"],
+  },
+};
+
+function poolAlert(kind: string, extra: Partial<AlertView> = {}): AlertView {
+  return {
+    key: `${kind}:pool-a`,
+    kind,
+    severity: "warning",
+    status: "open",
+    message: `${kind} on Linux AMD64.`,
+    poolId: "pool-a",
+    poolName: "Linux AMD64",
+    link: "#/pools/pool-a",
+    ...extra,
+  };
+}
+
+const policyAlert = (...issues: PoolPolicyIssue[]) =>
+  poolAlert("scaling-paused", {
+    message: describePolicyIssues(issues, "Linux AMD64"),
+  });
+
+test("each alert type opens the exact page where it is inspected or fixed, within the viewer's access", () => {
+  const cases: Array<[AlertView, string, string]> = [
+    [
+      policyAlert("missing-scaling-policy", "missing-pool-ceiling"),
+      "#/pools/pool-a/settings/scaling",
+      "#/pools/pool-a",
+    ],
+    [
+      policyAlert("invalid-scaling-policy"),
+      "#/pools/pool-a/settings/scaling",
+      "#/pools/pool-a",
+    ],
+    [
+      policyAlert("missing-pool-ceiling", "missing-fleet-ceiling"),
+      "#/pools/pool-a/settings/capacity",
+      "#/pools/pool-a",
+    ],
+    [
+      policyAlert("missing-fleet-ceiling"),
+      "#/settings/limits",
+      "#/pools/pool-a",
+    ],
+    [
+      poolAlert("pod-limits-exceeded"),
+      "#/pools/pool-a/runner-setup",
+      "#/pools/pool-a",
+    ],
+    [
+      poolAlert("container-restarts", {
+        runnerId: "runner-1",
+        runnerName: "ci-01",
+        podId: "pod-1",
+      }),
+      "#/runners/runner-1?pod=pod-1",
+      "#/runners/runner-1?pod=pod-1",
+    ],
+    [
+      poolAlert("registration-timeout", { runnerId: "runner-2" }),
+      "#/runners/runner-2",
+      "#/runners/runner-2",
+    ],
+    [
+      poolAlert("agents-unknown"),
+      "#/settings/buildkite",
+      "#/settings/buildkite",
+    ],
+    [
+      poolAlert("queue-wait-high", { link: "#/jobs?pool=pool-a" }),
+      "#/jobs?pool=pool-a",
+      "#/jobs?pool=pool-a",
+    ],
+    [
+      {
+        kind: "quota-hold",
+        severity: "critical",
+        message: "Quota.",
+        link: "#/settings",
+      },
+      "#/settings/limits",
+      "#/activity",
+    ],
+    [
+      {
+        kind: "inventory-startup-failed",
+        severity: "warning",
+        message: "Bunny key.",
+        link: "#/settings",
+      },
+      "#/settings/bunny",
+      "#/activity",
+    ],
+  ];
+  for (const [alert, fix, viewing] of cases) {
+    expect(safeAlertLink(alert, fixer)?.href).toBe(fix);
+    // Viewers without access to the fix page get the pool, or Alerts, never a refusal.
+    expect(
+      collectFleetAttentionItems(
+        null,
+        { alerts: [alert] },
+        undefined,
+        viewer,
+      )[0]?.href,
+    ).toBe(viewing);
+  }
+  expect(
+    safeAlertLink(policyAlert("missing-scaling-policy"), fixer)?.label,
+  ).toBe("Open scaling settings →");
+  expect(
+    safeAlertLink(
+      poolAlert("pod-failing", { runnerId: "runner-1", runnerName: "ci-01" }),
+      fixer,
+    )?.label,
+  ).toBe("View ci-01 →");
+});
+
+const basePool: Pool = {
+  id: "pool-a",
+  revision: 1,
+  name: "Linux AMD64",
+  queue: "ci-linux",
+  region: "DE",
+  podCeiling: { cpuMillis: 2_000, memoryBytes: 2 * 1024 ** 3 },
+  desired: 1,
+  inFlight: 1,
+  observed: 1,
+  status: "observed",
+  lastObservedAt: 1_800_000_000_000,
+  agentsReadable: true,
+  queueAgents: [],
+  runners: [],
+};
+
+function fleetOf(pools: Pool[]): FleetResponse {
+  return {
+    access: { githubUserId: 1, pools: "*" },
+    totals: {
+      desiredRunners: 1,
+      inFlightRunners: 1,
+      observedRunners: 1,
+      observedPools: pools.length,
+      totalPools: pools.length,
+      readyPods: 1,
+      connectedAgents: 1,
+      busyAgents: 0,
+      idleAgents: 1,
+      pausedAgents: 0,
+      startingRunners: 0,
+      drainingRunners: 0,
+      unregisteredPods: 0,
+      totalRestarts: 0,
+      cpuCores: 1,
+      cpuLimitCores: 2,
+      cpuUtilizationRatio: 0.5,
+      ramBytes: 1024 ** 3,
+      ramLimitBytes: 2 * 1024 ** 3,
+      ramUtilizationRatio: 0.5,
+      egressBytesPerSecond: 0,
+    },
+    pools,
+  };
+}
+
+const problemFleet = fleetOf([
+  {
+    ...basePool,
+    control: { policyNotice: { at: 1, issues: ["missing-scaling-policy"] } },
+  },
+  {
+    ...basePool,
+    id: "pool-b",
+    name: "Fleet capped",
+    control: { policyNotice: { at: 1, issues: ["missing-fleet-ceiling"] } },
+  },
+  {
+    ...basePool,
+    id: "pool-c",
+    name: "Capped",
+    capped: { requested: 4, maximum: 2 },
+  },
+  {
+    ...basePool,
+    id: "pool-d",
+    name: "Too big",
+    podLimitsExceeded: ["CPU above 2 cores"],
+  },
+  {
+    ...basePool,
+    id: "pool-e",
+    name: "Bunny key",
+    providerAuthErrors: [{ provider: "bunny", status: 401 }],
+  },
+  { ...basePool, id: "pool-f", name: "No agents", agentsReadable: false },
+]);
+
+const fixHrefs = (session: AlertSession | null) =>
+  Object.fromEntries(
+    collectFleetAttentionItems(problemFleet, undefined, undefined, session).map(
+      (item) => [item.id, item.href],
+    ),
+  );
+
+test("Fleet Needs attention items open the page that fixes each pool problem", () => {
+  expect(fixHrefs(fixer)).toMatchObject({
+    "pool-policy:pool-a": "#/pools/pool-a/settings/scaling",
+    "pool-policy:pool-b": "#/settings/limits",
+    "pool-capped:pool-c": "#/pools/pool-c/settings/capacity",
+    "pool-limits:pool-d": "#/pools/pool-d/runner-setup",
+    "pool-provider:pool-e": "#/settings/bunny",
+    "pool-provider:pool-f": "#/settings/buildkite",
+  });
+  // Without access to a fix page, the item still opens the pool.
+  expect(fixHrefs(null)).toMatchObject({
+    "pool-policy:pool-a": "#/pools/pool-a",
+    "pool-capped:pool-c": "#/pools/pool-c",
+    "pool-limits:pool-d": "#/pools/pool-d",
+    "pool-provider:pool-e": "#/pools/pool-e",
+  });
+});
+
+function findButtons(
+  node: unknown,
+  found: ReactElement[] = [],
+): ReactElement[] {
+  if (Array.isArray(node)) for (const child of node) findButtons(child, found);
+  else if (isValidElement(node)) {
+    const props = node.props as { onClick?: unknown; children?: unknown };
+    if (typeof props.onClick === "function") found.push(node);
+    findButtons(props.children, found);
+  }
+  return found;
+}
+
+test("Fleet Needs attention acknowledges and dismisses alerts like Alerts, merged with the pool's own item", () => {
+  const policy = policyAlert("missing-scaling-policy");
+  const runnerKey = "container-restarts:pool-a:pod-1";
+  const runner = poolAlert("container-restarts", {
+    key: runnerKey,
+    severity: "critical",
+    runnerId: "runner-1",
+    runnerName: "ci-01",
+    podId: "pod-1",
+    message: "ci-01 is restarting.",
+  });
+  const fleet = fleetOf(problemFleet.pools.slice(0, 1));
+  const items = collectFleetAttentionItems(
+    fleet,
+    { alerts: [policy, runner] },
+    undefined,
+    fixer,
+  );
+  // The pool's policy item and its alert show once, carrying the alert for its actions.
+  expect(items.map((item) => [item.id, item.alert?.key])).toEqual([
+    ["alert:container-restarts:pool-a:pod-1", runner.key],
+    ["pool-policy:pool-a", policy.key],
+  ]);
+
+  queries.setQueryData(["manager-panel", "/v1/alerts"], {
+    alerts: [policy, runner],
+  });
+  try {
+    const render = (session: AlertSession) =>
+      renderToStaticMarkup(
+        <FleetAttention data={fleet} canCreate={false} session={session} />,
+      );
+    const html = render(fixer);
+    for (const name of [
+      "ci-01 is restarting.",
+      "Linux AMD64: scaling settings need review",
+    ]) {
+      expect(html).toContain(
+        `aria-label="Acknowledge alert: ${name}" title="Acknowledge"`,
+      );
+      expect(html).toContain(
+        `aria-label="Dismiss alert: ${name}" title="Dismiss"`,
+      );
+    }
+    expect(html).not.toContain(">Acknowledge<");
+    // The same permission check as Alerts: read-only viewers and other pools' admins get no actions.
+    expect(render(viewer)).not.toContain("Acknowledge alert");
+    expect(
+      render({
+        ...poolAdmin,
+        pools: ["pool-b"],
+        capabilities: { pool: ["manage-alerts"], installation: [] },
+      }),
+    ).not.toContain("Acknowledge alert");
+
+    // ✓ and ✕ send the alert's key, and the manager's answer updates Fleet at once.
+    const sent: Array<[string, readonly string[]]> = [];
+    const buttons = findButtons(
+      AlertRowActions({
+        alert: runner,
+        actionKey: runnerKey,
+        busy: false,
+        mutate: async (action, keys) => {
+          sent.push([action, keys]);
+        },
+      }),
+    );
+    for (const button of buttons)
+      (button.props as { onClick: () => void }).onClick();
+    expect(sent).toEqual([
+      ["acknowledge", [runnerKey]],
+      ["dismiss", [runnerKey]],
+    ]);
+    storeAlerts({ alerts: [{ ...runner, status: "acknowledged" }, policy] });
+    const after = render(fixer);
+    expect(after).not.toContain("ci-01 is restarting.");
+    expect(after).toContain("Linux AMD64: scaling settings need review");
+  } finally {
+    queries.removeQueries({ queryKey: ["manager-panel", "/v1/alerts"] });
+  }
 });

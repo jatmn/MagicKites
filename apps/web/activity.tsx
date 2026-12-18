@@ -25,12 +25,16 @@ import {
   type AlertsPayload,
   type AlertView,
 } from "./activity-model.ts";
+import {
+  AlertRowActions,
+  alertActionKey,
+  useAlertMutation,
+} from "./alert-actions.tsx";
 import { activityLabels } from "./dashboard-labels.ts";
 import { dashboardHref } from "./dashboard-navigation.ts";
 import { downloadTextFile } from "./fleet-model.ts";
 import { LocalTime } from "./fleet-view.tsx";
 import { fetchJson, queries } from "./queries.ts";
-import { failure, send } from "./settings.ts";
 import {
   ActionButton,
   Alert,
@@ -216,34 +220,6 @@ function panel<T>(
   };
 }
 
-export async function sendAlertMutation(
-  action: "acknowledge" | "dismiss",
-  session: AlertSession,
-  keys: readonly string[],
-): Promise<{ ok: true; data: AlertsPayload } | { ok: false; message: string }> {
-  try {
-    const response = await send(
-      `/v1/alerts/${action}`,
-      {
-        csrfToken: session.csrfToken,
-        capabilities: {
-          pool: [...session.capabilities.pool],
-          installation: [...session.capabilities.installation],
-        },
-      },
-      "POST",
-      { keys },
-    );
-    if (!response.ok) return { ok: false, message: await failure(response) };
-    return { ok: true, data: (await response.json()) as AlertsPayload };
-  } catch {
-    return {
-      ok: false,
-      message: "MagicKites didn't respond. Try updating alerts again.",
-    };
-  }
-}
-
 export function AlertsPanel({
   data,
   session,
@@ -256,11 +232,7 @@ export function AlertsPanel({
   initialFilter?: AlertStatusFilter;
 }) {
   const [filter, setFilter] = useState<AlertStatusFilter>(initialFilter);
-  const [busy, setBusy] = useState(false);
-  const [feedback, setFeedback] = useState<{
-    message: string;
-    tone?: "error";
-  } | null>(null);
+  const { busy, feedback, mutate } = useAlertMutation(session, onUpdated);
   const counts = useMemo(() => alertFilterCounts(data), [data]);
   const visible = useMemo(
     () => filterAlertsByStatus(data, filter),
@@ -277,29 +249,6 @@ export function AlertsPanel({
           alert.severity !== "info" && alert.key ? [alert.key] : [],
         )
       : [];
-
-  async function mutate(
-    action: "acknowledge" | "dismiss",
-    keys: readonly string[],
-  ) {
-    if (!session || !keys.length || busy) return;
-    setBusy(true);
-    setFeedback(null);
-    try {
-      const result = await sendAlertMutation(action, session, keys);
-      if (!result.ok) {
-        setFeedback({ message: result.message, tone: "error" });
-        return;
-      }
-      onUpdated(result.data);
-      const verb = action === "acknowledge" ? "Acknowledged" : "Dismissed";
-      setFeedback({
-        message: `${verb} ${keys.length} ${keys.length === 1 ? "alert" : "alerts"}.`,
-      });
-    } finally {
-      setBusy(false);
-    }
-  }
 
   return (
     <CardContent>
@@ -365,7 +314,7 @@ export function AlertsPanel({
       {visible.length === 0 && <EmptyState message={`No ${filter} alerts`} />}
       {visible.map((alert, index) => {
         const status = alert.status ?? "open";
-        const key = canManageAlert(session, alert) ? alert.key : undefined;
+        const key = alertActionKey(alert, session);
         const link = safeAlertLink(alert, session);
         const poolHref = alert.poolId
           ? dashboardHref({ section: "pools", poolId: alert.poolId })
@@ -386,32 +335,13 @@ export function AlertsPanel({
             tone={tone}
             badge={severityLabels[alert.severity]}
             actions={
-              key &&
-              status !== "resolved" && (
-                <>
-                  {status === "open" && alert.severity !== "info" && (
-                    <ActionButton
-                      icon="check"
-                      variant="accent-outline"
-                      size="sm"
-                      disabled={busy}
-                      aria-label={`Acknowledge alert: ${alert.message}`}
-                      onClick={() => void mutate("acknowledge", [key])}
-                    >
-                      Acknowledge
-                    </ActionButton>
-                  )}
-                  <ActionButton
-                    icon="close"
-                    variant="destructive-outline"
-                    size="sm"
-                    disabled={busy}
-                    aria-label={`Dismiss alert: ${alert.message}`}
-                    onClick={() => void mutate("dismiss", [key])}
-                  >
-                    Dismiss
-                  </ActionButton>
-                </>
+              key && (
+                <AlertRowActions
+                  alert={alert}
+                  actionKey={key}
+                  busy={busy}
+                  mutate={mutate}
+                />
               )
             }
           >

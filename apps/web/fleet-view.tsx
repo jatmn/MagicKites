@@ -824,6 +824,7 @@ export function PoolsPanel({
   children,
   queueError,
   alerts,
+  session,
 }: {
   pool: Pool;
   actions: PoolActions;
@@ -837,6 +838,7 @@ export function PoolsPanel({
   children?: ReactNode;
   queueError?: string | undefined;
   alerts?: import("./activity-model.ts").AlertsPayload | undefined;
+  session?: import("./activity-model.ts").AlertSession | null | undefined;
 }) {
   const menu = poolPageLinks(
     pool.id,
@@ -944,8 +946,7 @@ export function PoolsPanel({
           queueSummary={queueSummary}
           queueError={queueError}
           alerts={alerts}
-          canConfigure={!!actions.configure}
-          canViewPolicy={!!actions.settings}
+          session={session}
         />
       )}
       {children}
