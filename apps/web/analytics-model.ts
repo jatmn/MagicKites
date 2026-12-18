@@ -8,10 +8,12 @@ import {
   type AnalyticsFilters,
   type AnalyticsMetric,
   type AnalyticsResponse,
+  type AnalyticsSeries,
   type AnalyticsSummary,
   type TrendDelta,
   type TrendPolarity,
 } from "../../packages/metrics/analytics.ts";
+import { canonicalRunnerSize } from "../../packages/control/store/runner-resources.ts";
 import { oneDecimal } from "./format.ts";
 
 export {
@@ -146,6 +148,56 @@ export function mergeChartReports(
     previous: first.previous && { ...first.previous, series: lines(true) },
     events,
     rateCardMissing: available.some(({ data }) => data.rateCardMissing),
+  };
+}
+
+function mergeSizeSeries(lines: readonly AnalyticsSeries[]): AnalyticsSeries[] {
+  const merged = new Map<string, AnalyticsSeries>();
+  for (const line of lines) {
+    const size = canonicalRunnerSize(line.label);
+    const existing = merged.get(size.key);
+    if (!existing) {
+      merged.set(size.key, {
+        ...line,
+        id: size.key,
+        label: size.label,
+        points: line.points.map((point) => ({ ...point })),
+      });
+      continue;
+    }
+    const byAt = new Map(existing.points.map((point) => [point.at, point]));
+    for (const point of line.points) {
+      const target = byAt.get(point.at);
+      if (!target) {
+        const copy = { ...point };
+        existing.points.push(copy);
+        byAt.set(copy.at, copy);
+        continue;
+      }
+      target.samples += point.samples;
+      if (point.value !== null)
+        target.value = (target.value ?? 0) + point.value;
+    }
+    existing.points.sort((a, b) => a.at - b.at);
+  }
+  return [...merged.values()];
+}
+
+/**
+ * Merge runner-count series whose size labels spell the same spec differently
+ * (such as "1 vCPU / 1 GiB" and "1 core / 1 GB"), keyed by the canonical size
+ * and labelled with its canonical label. Counts in the same bucket add up.
+ */
+export function mergeRunnerSizeSeries(
+  report: AnalyticsResponse,
+): AnalyticsResponse {
+  return {
+    ...report,
+    current: mergeSizeSeries(report.current),
+    previous: report.previous && {
+      ...report.previous,
+      series: mergeSizeSeries(report.previous.series),
+    },
   };
 }
 

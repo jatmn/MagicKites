@@ -24,10 +24,12 @@ import {
 } from "./ui/index.ts";
 import { csvCell } from "./usage-model.ts";
 import {
+  formatHours,
   formatMicrodollars,
+  formatMinutes,
   csvDollars,
   csvQuantity,
-  threeDecimals,
+  wholeNumber,
 } from "./format.ts";
 
 export type HistoryReport = UsageHistory & {
@@ -257,9 +259,7 @@ export function UsageHistoryPanel({
           </StatusBadge>
         </TableCell>
         <TableCell align="right">
-          {row.runnerHours === null
-            ? "—"
-            : threeDecimals.format(row.runnerHours)}
+          {row.runnerHours === null ? "—" : formatHours(row.runnerHours)}
         </TableCell>
         <TableCell align="right">{money(row.cost)}</TableCell>
         <TableCell align="right">
@@ -274,11 +274,8 @@ export function UsageHistoryPanel({
               "Usage · " + (row.poolId ? row.poolId + " · " : "") + row.month
             }
             items={[
-              { label: "Jobs", value: threeDecimals.format(row.jobs) },
-              {
-                label: "Job minutes",
-                value: threeDecimals.format(row.jobMinutes),
-              },
+              { label: "Jobs", value: wholeNumber.format(row.jobs) },
+              { label: "Job minutes", value: formatMinutes(row.jobMinutes) },
               { label: "Peak runners", value: row.peak ?? "—" },
               {
                 label: "First peak (UTC)",

@@ -43,8 +43,10 @@ import {
   formatTrendDelta,
   hasMeasurements,
   mergeChartReports,
+  mergeRunnerSizeSeries,
   selectEventPanelIndex,
 } from "./analytics-model.ts";
+import { groupRunnerSizeCounts } from "../../packages/control/store/runner-resources.ts";
 import {
   analyticsEventHref,
   analyticsTabs,
@@ -93,13 +95,15 @@ import { TabBar } from "./ui/tabs.tsx";
 import {
   formatDisplaySizeLabel,
   dateTime,
+  oneDecimal,
   sixDecimals,
   formatDurationPair,
   formatDurationSeconds,
   formatPercent,
   formatBucket,
   formatWaitSeconds,
-  formatMicrodollars,
+  formatDollars,
+  formatHours,
 } from "./format.ts";
 
 const AnalyticsChart = lazy(() =>
@@ -461,9 +465,7 @@ export function overviewSparkSpecs(
       unit: "USD",
       summaryText: (r) => {
         const total = sumReportPoints(r.cost);
-        return total === null
-          ? "—"
-          : formatMicrodollars(Math.round(total * 1e6));
+        return total === null ? "—" : formatDollars(total);
       },
     });
   }
@@ -855,7 +857,7 @@ function formatCostStat(
   badges?: ReactNode;
 } {
   if (value !== null) {
-    const formatted = formatMicrodollars(Math.round(value * 1e6));
+    const formatted = formatDollars(value);
     return incomplete
       ? {
           value: formatted,
@@ -877,7 +879,7 @@ function formatCostStat(
       valueTitle: analyticsMetaLabels.missingCostTooltip,
     };
   }
-  return { value: formatMicrodollars(0) };
+  return { value: formatDollars(0) };
 }
 
 function formatRunnerStateDetail(
@@ -1148,26 +1150,20 @@ function formatRunnersBySizeSummary(report?: AnalyticsResponse): {
         if (v > peakVal) peakVal = v;
       }
     }
-    if (lastVal !== null && lastVal > 0) {
-      latest.push({
-        label: series.label,
-        count: Math.round(lastVal * 10) / 10,
-      });
-    }
-    if (peakVal > 0) {
-      peaks.push({ label: series.label, count: Math.round(peakVal * 10) / 10 });
-    }
+    if (lastVal !== null && lastVal > 0)
+      latest.push({ label: series.label, count: lastVal });
+    if (peakVal > 0) peaks.push({ label: series.label, count: peakVal });
   }
-  const chosen = latest.length > 0 ? latest : peaks;
-  if (chosen.length > 0) {
+  const sizes = groupRunnerSizeCounts(latest.length > 0 ? latest : peaks);
+  if (sizes.length > 0) {
     return {
-      value: chosen
+      value: sizes
         .map(
-          ({ label, count }) =>
-            `${sixDecimals.format(count)} × ${formatDisplaySizeLabel(label.split(" · ")[0])}`,
+          ({ displayName, count }) =>
+            `${oneDecimal.format(count)} × ${formatDisplaySizeLabel(displayName)}`,
         )
         .join(", "),
-      detail: `${chosen.length} ${chosen.length === 1 ? "size" : "sizes"} ${latest.length > 0 ? "in range" : "peak in range"}`,
+      detail: `${sizes.length} ${sizes.length === 1 ? "size" : "sizes"} ${latest.length > 0 ? "in range" : "peak in range"}`,
     };
   }
   return { value: "None in range" };
@@ -1197,7 +1193,7 @@ export function DrilldownKpis({
   if (tab === "jobs") {
     const oldestWait =
       liveQueue?.oldestWaitSeconds != null
-        ? formatWaitSeconds(liveQueue.oldestWaitSeconds, "compact")
+        ? formatWaitSeconds(liveQueue.oldestWaitSeconds)
         : null;
     const totalJobs = summary?.totalJobs ?? 0;
     const jobBreakdown =
@@ -1445,9 +1441,7 @@ export function DrilldownKpis({
         />
         <StatCard
           label={analyticsKpiLabels.runnerHours.label}
-          value={
-            runnerHours === null ? "—" : `${sixDecimals.format(runnerHours)} h`
-          }
+          value={runnerHours === null ? "—" : formatHours(runnerHours)}
           empty={runnerHours === null}
           valueTitle={
             runnerHours === null ? "Loading runner hours." : undefined
@@ -1588,7 +1582,7 @@ export function ContainerTimes({ summary }: { summary: ContainerSummary }) {
       <StatCardGrid columns="metrics">
         <StatCard
           label={analyticsKpiLabels.runnerHours.label}
-          value={sixDecimals.format(summary.observedRunnerHours ?? 0)}
+          value={formatHours(summary.observedRunnerHours ?? 0)}
           help={analyticsKpiLabels.runnerHours.tooltip}
         />
       </StatCardGrid>
@@ -1644,9 +1638,7 @@ export function ContainerTimes({ summary }: { summary: ContainerSummary }) {
                     <TableRow key={podId}>
                       <TableCell>{runner}</TableCell>
                       <TableCell>{poolId}</TableCell>
-                      <TableCell align="right">
-                        {sixDecimals.format(hours)}
-                      </TableCell>
+                      <TableCell align="right">{formatHours(hours)}</TableCell>
                       <TableCell>
                         {ended ? "Finished" : "Still running or not confirmed"}
                       </TableCell>
@@ -2010,6 +2002,7 @@ export function AnalyticsDashboard({
       queryKey: ["manager-history", runnersBySizePath],
       queryFn: ({ signal }) =>
         fetchAnalytics<AnalyticsResponse>(runnersBySizePath, signal),
+      select: mergeRunnerSizeSeries,
       enabled:
         ready &&
         !billing &&

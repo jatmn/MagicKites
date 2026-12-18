@@ -25,7 +25,7 @@ import {
   TechnicalDetails,
   UnavailableState,
 } from "./ui/index.ts";
-import { formatMicrodollars, dateTime, utcMonthYear } from "./format.ts";
+import { formatMicrodollarsPrecise, dateTime, utcMonthYear } from "./format.ts";
 
 type Pricing = Pick<
   UsageResponse,
@@ -34,7 +34,7 @@ type Pricing = Pick<
 type Price = Pricing["rateCards"][number];
 const dollars = (value: number) => String(value / 1_000_000);
 const memory = (card: Price) =>
-  formatMicrodollars(ramBlockToGbHour(card.ramBlockHour));
+  formatMicrodollarsPrecise(ramBlockToGbHour(card.ramBlockHour));
 const priceFields = [
   [
     "cpuCoreHour",
@@ -225,7 +225,7 @@ const priceColumns = [
     id: "cpu",
     header: "CPU · USD/core-hour",
     align: "right",
-    cell: (card: Price) => formatMicrodollars(card.cpuCoreHour),
+    cell: (card: Price) => formatMicrodollarsPrecise(card.cpuCoreHour),
   },
   {
     id: "memory",
@@ -237,7 +237,7 @@ const priceColumns = [
     id: "transfer",
     header: "Transfer · USD/GB",
     align: "right",
-    cell: (card: Price) => formatMicrodollars(card.egressGb),
+    cell: (card: Price) => formatMicrodollarsPrecise(card.egressGb),
   },
 ] as const;
 
@@ -475,19 +475,21 @@ export function PriceSettings({
         items={[
           {
             label: "CPU per core-hour",
-            value: formatMicrodollars(standard.cpuCoreHour),
+            value: formatMicrodollarsPrecise(standard.cpuCoreHour),
           },
           {
             label: "Memory per GB-hour",
-            value: formatMicrodollars(ramBlockToGbHour(standard.ramBlockHour)),
+            value: formatMicrodollarsPrecise(
+              ramBlockToGbHour(standard.ramBlockHour),
+            ),
           },
           ...Object.entries(regional ?? {}).map(([region, cost]) => ({
             label: region + " per GB",
-            value: formatMicrodollars(cost),
+            value: formatMicrodollarsPrecise(cost),
           })),
           {
             label: "Other regions per GB",
-            value: formatMicrodollars(
+            value: formatMicrodollarsPrecise(
               standard.unknownRegionEgressGb ?? standard.egressGb,
             ),
           },

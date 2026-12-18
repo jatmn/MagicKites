@@ -789,9 +789,9 @@ test("buildRegionalTransferComparison handles empty, low-traffic, multi-region, 
   });
   expect(custom.rateComparisons[1]).toMatchObject({
     label: "Europe and North America",
-    diffPerGbLabel: "-$0.015/GB",
+    diffPerGbLabel: "−$0.015/GB",
     diffTone: "lower",
-    diffCostToDate: { text: "-$0.15", exact: "-$0.15", subCent: false },
+    diffCostToDate: { text: "−$0.15", exact: "−$0.15", subCent: false },
   });
   expect(custom.rateComparisons[2]).toMatchObject({
     label: "Asia and Oceania",

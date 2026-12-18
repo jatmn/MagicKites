@@ -73,9 +73,11 @@ import {
 import { AnalyticsDashboard } from "./history.tsx";
 import {
   formatDisplaySizeLabel,
+  formatDollars,
+  formatHours,
   formatMicrodollars,
+  formatMicrodollarsPrecise,
   dateTime,
-  fixedTwoDecimals,
   twoDecimals,
 } from "./format.ts";
 
@@ -202,9 +204,7 @@ function UsageRow({
               : "No measurements"}
         </StatusBadge>
       </TableCell>
-      <TableCell align="right">
-        {twoDecimals.format(totals.runnerHours)}
-      </TableCell>
+      <TableCell align="right">{formatHours(totals.runnerHours)}</TableCell>
       {showJobs && (
         <TableCell align="right">
           {totals.jobs === undefined ? "—" : twoDecimals.format(totals.jobs)}
@@ -568,13 +568,13 @@ function UsageSummary({ data, pool }: { data: UsageResponse; pool: string }) {
           {!priced && coverage !== null && (
             <StatCard
               label="Runner hours"
-              value={twoDecimals.format(totals.runnerHours)}
+              value={formatHours(totals.runnerHours)}
             />
           )}
           {provider.monthlyCost !== null && (
             <StatCard
               label="Bunny reported"
-              value={fixedTwoDecimals.format(provider.monthlyCost)}
+              value={formatDollars(provider.monthlyCost)}
               detail={provider.apps + " app" + (provider.apps === 1 ? "" : "s")}
               help={costsLabels.bunnyBillTooltip}
             />
@@ -917,7 +917,7 @@ function regionalColumns(
         const tier = regionalEgressForCode(r.region);
         return tier ? (
           <span title={tier.zone}>
-            {`${formatMicrodollars(tier.microdollarsPerGb)}/GB`}
+            {`${formatMicrodollarsPrecise(tier.microdollarsPerGb)}/GB`}
           </span>
         ) : (
           "—"

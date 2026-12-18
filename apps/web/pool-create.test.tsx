@@ -222,7 +222,7 @@ test("CreatePool groups regions and compares preset costs, selecting Slim or a c
     /<input(?=[^>]*name="runnerSize")(?=[^>]*value="slim")(?=[^>]*checked="")[^>]*>/,
   );
   expect(html).toContain("1 core · 5 GB");
-  expect(html).toContain("≈ $0.045 per hour");
+  expect(html).toContain("≈ $0.05 per hour");
   expect(html).not.toContain('name="poolLimitCpu"');
   expect(html).not.toContain('name="poolLimitMemory"');
   expect(html).toContain("Maximum runners");
@@ -255,7 +255,7 @@ test("CreatePool groups regions and compares preset costs, selecting Slim or a c
   expect(trialHtml).toContain('name="poolLimitMemory"');
   expect(trialHtml).toContain('placeholder="4096 (4 GB/core default)"');
   expect(trialHtml).toContain("1 core · 4 GB");
-  expect(trialHtml).toContain("≈ $0.040 per hour");
+  expect(trialHtml).toContain("≈ $0.04 per hour");
 
   // On a 4 core / 32 GB account, XL is disabled while Slim..Large stay selectable.
   const fourCoreHtml = renderToStaticMarkup(

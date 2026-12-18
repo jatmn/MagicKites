@@ -6,6 +6,8 @@
  * `apps/web/`.
  */
 
+import { canonicalRunnerSizeLabel } from "../../packages/control/store/runner-resources.ts";
+
 export {
   formatCores,
   formatMemoryMiB,
@@ -27,55 +29,62 @@ export const threeDecimals = new Intl.NumberFormat(undefined, {
 export const sixDecimals = new Intl.NumberFormat(undefined, {
   maximumFractionDigits: 6,
 });
-export const fixedTwoDecimals = new Intl.NumberFormat(undefined, {
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-});
 export const percentOneDecimal = new Intl.NumberFormat(undefined, {
   style: "percent",
   maximumFractionDigits: 1,
 });
 
-// US dollars in the viewer's locale.
-export const usdCents = new Intl.NumberFormat(undefined, {
-  style: "currency",
-  currency: "USD",
-  maximumFractionDigits: 2,
-});
-export const usdUpToThreeDecimals = new Intl.NumberFormat(undefined, {
-  style: "currency",
-  currency: "USD",
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 3,
-});
-export const usdUpToFourDecimals = new Intl.NumberFormat(undefined, {
-  style: "currency",
-  currency: "USD",
-  maximumFractionDigits: 4,
-});
-
-// Fixed en-US formats used by Costs and Savings.
-export const enUsWholeNumber = new Intl.NumberFormat("en-US", {
-  maximumFractionDigits: 0,
-});
-export const enUsOneDecimal = new Intl.NumberFormat("en-US", {
-  maximumFractionDigits: 1,
-});
-export const enUsTwoDecimals = new Intl.NumberFormat("en-US", {
-  maximumFractionDigits: 2,
-});
-export const enUsUsdCents = new Intl.NumberFormat("en-US", {
+// Every amount is billed in US dollars, so currency is always written the
+// en-US way ("$1,234.56") whatever the viewer's locale. Other numbers, dates
+// and times follow the viewer's locale.
+const usdAmount = new Intl.NumberFormat("en-US", {
   style: "currency",
   currency: "USD",
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
 });
-const enUsUsdSubCent = new Intl.NumberFormat("en-US", {
+const usdPrecise = new Intl.NumberFormat("en-US", {
   style: "currency",
   currency: "USD",
   minimumFractionDigits: 2,
   maximumFractionDigits: 6,
 });
+const minusSign = "\u2212";
+
+/**
+ * A dollar amount with exactly two decimals ("$1,234.50"). A non-zero amount
+ * under one cent shows "< $0.01" (or "−< $0.01"). Round only here, after
+ * summing precise values.
+ */
+export function formatDollars(usd: number): string {
+  if (!Number.isFinite(usd)) return "—";
+  const sign = usd < 0 ? minusSign : "";
+  const magnitude = Math.abs(usd);
+  if (magnitude > 0 && magnitude < 0.01) return `${sign}< $0.01`;
+  return sign + usdAmount.format(magnitude);
+}
+
+/** A dollar amount from microdollars, formatted like `formatDollars`. */
+export function formatMicrodollars(microdollars: number): string {
+  return formatDollars(microdollars / 1_000_000);
+}
+
+/**
+ * A unit price ("$0.005008" per GB-hour) or an exact value behind a rounded
+ * amount, with two to six decimals. Use `formatDollars` for amounts.
+ */
+export function formatDollarsPrecise(usd: number): string {
+  if (!Number.isFinite(usd)) return "—";
+  const sign = usd < 0 ? minusSign : "";
+  const magnitude = Math.abs(usd);
+  if (magnitude > 0 && magnitude < 0.000_001) return `${sign}< $0.000001`;
+  return sign + usdPrecise.format(magnitude);
+}
+
+/** A unit price from microdollars, formatted like `formatDollarsPrecise`. */
+export function formatMicrodollarsPrecise(microdollars: number): string {
+  return formatDollarsPrecise(microdollars / 1_000_000);
+}
 
 // Dates and times in the viewer's locale and time zone.
 export const dateTime = new Intl.DateTimeFormat(undefined, {
@@ -135,23 +144,6 @@ export const utcMonthYear = new Intl.DateTimeFormat(undefined, {
 /** The viewer's IANA time zone. */
 export function browserTimeZone(): string {
   return Intl.DateTimeFormat().resolvedOptions().timeZone;
-}
-
-/** Dollars from microdollars, with sub-cent precision only for amounts under a dollar (such as rates). */
-export function formatMicrodollars(amount: number): string {
-  return (Math.abs(amount) < 1_000_000 ? enUsUsdSubCent : enUsUsdCents).format(
-    amount / 1_000_000,
-  );
-}
-
-/** Dollars from a dollar amount, formatted like `formatMicrodollars`. */
-export function formatDollars(usd: number): string {
-  return formatMicrodollars(Math.round(usd * 1_000_000));
-}
-
-/** A `$` amount with a fixed number of decimals and no grouping. */
-export function formatUsdFixed(usd: number, digits: number): string {
-  return `$${usd.toFixed(digits)}`;
 }
 
 /** Dollars from microdollars for CSV exports (six decimals, no symbol). */
@@ -235,16 +227,23 @@ export function formatPercent(value: number | null | undefined): string {
 }
 
 /**
- * Normalize any legacy runner size label (e.g. from older stored history rows)
- * so visible UI never displays "GiB", "MiB", "vCPU", or bare "Unknown".
+ * The canonical runner size label for any stored label, current or legacy
+ * ("Custom · 1 vCPU / 1 GiB" shows as "Custom · 1 core / 1 GB"), or a dash
+ * for a missing or "Unknown" size.
  */
 export function formatDisplaySizeLabel(raw: string | null | undefined): string {
   if (!raw || !raw.trim() || raw.trim().toLowerCase() === "unknown") return "—";
-  return raw
-    .replace(/\b1\s*vCPU\b/g, "1 core")
-    .replace(/\bvCPU\b/g, "cores")
-    .replace(/\bGiB\b/g, "GB")
-    .replace(/\bMiB\b/g, "MB");
+  return canonicalRunnerSizeLabel(raw);
+}
+
+/** Hours with up to two decimals ("12.35 h"). */
+export function formatHours(hours: number): string {
+  return `${twoDecimals.format(hours)} h`;
+}
+
+/** Minutes with up to one decimal ("42.5 min"). */
+export function formatMinutes(minutes: number): string {
+  return `${oneDecimal.format(minutes)} min`;
 }
 
 export function formatDuration(ms: number): string {
@@ -316,25 +315,17 @@ export function formatDurationMinutes(minutes: number): string {
   return rem === 0 ? `${hours} h` : `${hours} h ${rem} min`;
 }
 
-export function formatWaitSeconds(
-  seconds: number | null,
-  style: "default" | "compact" = "default",
-): string {
+export function formatWaitSeconds(seconds: number | null): string {
   if (seconds === null || !Number.isFinite(seconds) || seconds < 0) return "—";
-  const gap = style === "compact" ? "" : " ";
-  const minute = style === "compact" ? "m" : "min";
   const total = Math.floor(seconds);
-  if (total < 60) return total + gap + "s";
+  if (total < 60) return `${total} s`;
   const minutes = Math.floor(total / 60);
   const secs = total % 60;
-  if (minutes < 60) {
-    const value = minutes + gap + minute;
-    return secs === 0 ? value : value + gap + secs + gap + "s";
-  }
+  if (minutes < 60)
+    return secs === 0 ? `${minutes} min` : `${minutes} min ${secs} s`;
   const hours = Math.floor(minutes / 60);
   const mins = minutes % 60;
-  const value = hours + gap + "h";
-  return mins === 0 ? value : value + gap + mins + gap + minute;
+  return mins === 0 ? `${hours} h` : `${hours} h ${mins} min`;
 }
 
 /** A metrics bucket width (e.g. "5 min"). */
@@ -343,4 +334,62 @@ export function formatBucket(milliseconds: number): string {
   if (milliseconds < 3_600_000) return `${milliseconds / 60_000} min`;
   if (milliseconds < 86_400_000) return `${milliseconds / 3_600_000} h`;
   return `${milliseconds / 86_400_000} d`;
+}
+
+/** One series value under an analytics chart's axis tooltip. */
+export interface ChartTooltipRow {
+  /** The series color dot (ECharts `params.marker`). */
+  marker: string;
+  name: string;
+  value: number;
+  /** Bucket bounds. */
+  at: number;
+  to: number;
+  /** Read bounds of the stored measurement, when they differ from the bucket. */
+  sourceFrom?: number | null;
+  sourceTo?: number | null;
+}
+
+/**
+ * An axis tooltip: each distinct time range once as a header, then one compact
+ * row per series (color dot, name, value). Zero-value rows are folded into one
+ * "N more at 0" line unless every row is zero. Text is ECharts rich text, so
+ * braces in series names are dropped.
+ */
+export function formatChartTooltip(
+  rows: readonly ChartTooltipRow[],
+  options: {
+    clock: Intl.DateTimeFormat;
+    formatValue: (value: number) => string;
+  },
+): string {
+  const groups = new Map<string, { header: string; rows: ChartTooltipRow[] }>();
+  for (const row of rows) {
+    const source =
+      row.sourceFrom != null &&
+      row.sourceTo != null &&
+      (row.sourceFrom !== row.at || row.sourceTo !== row.to)
+        ? ` · source ${options.clock.formatRange(row.sourceFrom, row.sourceTo)}`
+        : "";
+    const header = options.clock.formatRange(row.at, row.to) + source;
+    const group = groups.get(header);
+    if (group) group.rows.push(row);
+    else groups.set(header, { header, rows: [row] });
+  }
+  return [...groups.values()]
+    .map(({ header, rows: groupRows }) => {
+      const shown = groupRows.some(({ value }) => value !== 0)
+        ? groupRows.filter(({ value }) => value !== 0)
+        : groupRows;
+      const zero = groupRows.length - shown.length;
+      return [
+        header.replace(/[{}]/g, ""),
+        ...shown.map(
+          ({ marker, name, value }) =>
+            `${marker}${name.replace(/[{}]/g, "")}  ${options.formatValue(value).replace(/[{}]/g, "")}`,
+        ),
+        ...(zero > 0 ? [`${zero} more at 0`] : []),
+      ].join("\n");
+    })
+    .join("\n\n");
 }

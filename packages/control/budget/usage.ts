@@ -4,6 +4,7 @@ const day = 24 * hour;
 /** Bunny bills memory in 64 MB blocks. Whether that is 64 MiB is a pilot check; the estimate assumes it. */
 export { ramBlockBytes } from "../store/metrics.ts";
 import { ramBlockBytes } from "../store/metrics.ts";
+import { canonicalRunnerSizeLabel } from "../store/runner-resources.ts";
 export {
   bunnyDefaultEgressForRegion,
   bunnyDefaultEgressSql,
@@ -435,7 +436,8 @@ export function estimateUsage(input: {
       bySize = new Map();
       poolSizes.set(poolId, bySize);
     }
-    return getOrCreate(bySize, size);
+    // Stored labels may spell the same spec differently ("1 vCPU / 1 GiB", "1 core / 1 GB").
+    return getOrCreate(bySize, canonicalRunnerSizeLabel(size));
   };
   // Reuse one structured contribution record across groups so named fields cannot be transposed.
   const contribution: GroupContribution = {

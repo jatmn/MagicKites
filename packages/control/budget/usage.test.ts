@@ -928,7 +928,7 @@ test("tracks per-(pool, size) usage and jobs with exact integer cost reconciliat
     ...makePodBuckets(
       "p4",
       "pool-b",
-      "Standard · 2 vCPU / 8 GiB",
+      "Standard · 2 cores / 8 GB",
       1.5,
       4,
       1e9 / 60,
@@ -939,9 +939,9 @@ test("tracks per-(pool, size) usage and jobs with exact integer cost reconciliat
     buckets,
     jobs: [
       { poolId: "pool-a", size: "Slim · 1 vCPU / 5 GiB", jobs: 7 },
-      { poolId: "pool-a", size: "Standard · 2 vCPU / 8 GiB", jobs: 5 },
+      { poolId: "pool-a", size: "Standard · 2 cores / 8 GB", jobs: 5 },
       { poolId: "pool-a", size: "Large · 4 vCPU / 16 GiB", jobs: 2 },
-      { poolId: "pool-b", size: "Standard · 2 vCPU / 8 GiB", jobs: 9 },
+      { poolId: "pool-b", size: "Standard · 2 cores / 8 GB", jobs: 9 },
     ],
     rateCards: [card],
     from,
@@ -966,11 +966,19 @@ test("tracks per-(pool, size) usage and jobs with exact integer cost reconciliat
     expect(pool.sizes.reduce((s, x) => s + x.jobs, 0)).toBe(pool.jobs);
   }
 
+  // Legacy ("2 vCPU / 8 GiB") and current ("2 cores / 8 GB") labels for one spec share one canonical size.
+  expect(
+    estimate.pools.find((p) => p.poolId === "pool-a")?.sizes.map((s) => s.size),
+  ).toEqual([
+    "Large · 4 cores / 16 GB",
+    "Slim · 1 core / 5 GB",
+    "Standard · 2 cores / 8 GB",
+  ]);
   // Size -> Pool subtotals sum cleanly to each size total and across sizes match pool sums.
   expect(estimate.sizes.map((s) => s.size)).toEqual([
-    "Large · 4 vCPU / 16 GiB",
-    "Slim · 1 vCPU / 5 GiB",
-    "Standard · 2 vCPU / 8 GiB",
+    "Large · 4 cores / 16 GB",
+    "Slim · 1 core / 5 GB",
+    "Standard · 2 cores / 8 GB",
   ]);
   for (const sizeEntry of estimate.sizes) {
     expect(sizeEntry.pools.reduce((s, x) => s + x.cost.total, 0)).toBe(
@@ -981,7 +989,7 @@ test("tracks per-(pool, size) usage and jobs with exact integer cost reconciliat
     );
   }
   const stdSize = estimate.sizes.find(
-    (s) => s.size === "Standard · 2 vCPU / 8 GiB",
+    (s) => s.size === "Standard · 2 cores / 8 GB",
   )!;
   expect(stdSize.pools.map((p) => p.poolId)).toEqual(["pool-a", "pool-b"]);
   expect(stdSize.jobs).toBe(14);

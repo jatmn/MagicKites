@@ -643,7 +643,7 @@ test("empty ContainerTimes shows 0 runner hours instead of Unknown", () => {
   );
   expect(html).not.toContain("Unknown");
   expect(html).toContain(">Runner hours in this period</span>");
-  expect(html).toContain(">0</span>");
+  expect(html).toContain(">0 h</span>");
 });
 
 test("per-tab filter scoping includes Size and hides inapplicable filters while Cost tab hides when caller lacks cost access", () => {
@@ -1014,6 +1014,12 @@ test("chart options auto-fit with 5% leading pad, honor Full range, place legend
   expect(formatAdaptiveYAxisTick(7200, "s", 7200)).toBe("2 h");
   expect(formatAdaptiveYAxisTick(1.25, "USD", 5)).toBe("$1.25");
   expect(formatAdaptiveYAxisTick(95, "%", 100)).toBe("95%");
+  expect(formatAdaptiveYAxisTick(150, "s", 300)).toBe("2.5 min");
+  expect(formatAdaptiveYAxisTick(5400, "s", 7200)).toBe("1.5 h");
+  expect(formatAdaptiveYAxisTick(1.5, "h", 4)).toBe("1.5 h");
+  expect(formatAdaptiveYAxisTick(1234.5, "USD", 2000)).toBe("$1,234.50");
+  // Axis steps on a sub-dollar scale stay distinct.
+  expect(formatAdaptiveYAxisTick(0.002, "USD", 0.004)).toBe("$0.002");
 });
 
 test("pool activity stacks runners, preserves gaps in the waiting line and draws scale markers in both themes", () => {
@@ -1151,4 +1157,91 @@ test("reused analytics chart clears yAxis min when data transitions from non-neg
   } finally {
     chart.dispose();
   }
+});
+
+const sizeSeries = (label: string, value: number) => ({
+  id: label,
+  label,
+  points: [{ at: 0, to: 300_000, value, samples: 1 }],
+});
+
+test("Runners by size counts one entry per spec however its label is spelled", () => {
+  const html = renderToStaticMarkup(
+    <DrilldownKpis
+      tab="runners"
+      summary={emptySummary}
+      reports={{}}
+      containers={{ observedRunnerHours: 0 }}
+      canSeeCost={false}
+      compare={false}
+      runnersBySize={{
+        ...emptyReport,
+        current: [
+          sizeSeries("Custom · 1 vCPU / 1 GiB", 1),
+          sizeSeries("Custom · 1 core / 1 GB", 1),
+          sizeSeries("Standard · 2 vCPU / 8 GiB", 1),
+          sizeSeries("Standard · 2 cores / 8 GB", 0.5),
+        ],
+      }}
+    />,
+  );
+  expect(html).toContain("1.5 × Standard, 2 × Custom");
+  expect(html).toContain("2 sizes in range");
+  expect(html).not.toContain("1 × Custom, 1 × Custom");
+});
+
+test("axis tooltips show the bucket range once with a dot, name and value per series", () => {
+  const at = Date.UTC(2026, 11, 14, 10, 0);
+  const data: AnalyticsResponse = {
+    ...emptyReport,
+    current: [
+      ["Standard", 3],
+      ["Slim", 0],
+      ["Large", 1],
+    ].map(([label, value]) => ({
+      id: String(label),
+      label: String(label),
+      points: [{ at, to: at + 300_000, value: Number(value), samples: 1 }],
+    })),
+  };
+  const tooltipFor = (unit: string, values: number[]) => {
+    const options = buildAnalyticsChartOptions({
+      data,
+      palette: samplePalette,
+      stacked: true,
+      unit,
+      isNarrow: false,
+    });
+    const formatter = (
+      options.tooltip as { formatter: (params: unknown) => string }
+    ).formatter;
+    return formatter(
+      values.map((value, index) => ({
+        seriesId: `series-${index}`,
+        seriesName: ["Standard", "Slim", "Large"][index],
+        marker: `{marker${index}|}`,
+        value: [at, value, at, at + 300_000, null, null],
+      })),
+    );
+  };
+  const countTooltip = tooltipFor("count", [3, 0, 1]);
+  const [header = "", ...rows] = countTooltip.split("\n");
+  expect(header).not.toContain("{");
+  expect(rows).toEqual([
+    "{marker0|}Standard  3",
+    "{marker2|}Large  1",
+    "1 more at 0",
+  ]);
+  expect(countTooltip).not.toContain("count");
+  expect(countTooltip.split(header)).toHaveLength(2);
+
+  expect(tooltipFor("USD", [0.576622, 0.0004, 0]).split("\n").slice(1)).toEqual(
+    ["{marker0|}Standard  $0.58", "{marker1|}Slim  < $0.01", "1 more at 0"],
+  );
+  expect(tooltipFor("h", [12.345, 0, 0]).split("\n")[1]).toBe(
+    "{marker0|}Standard  12.35 h",
+  );
+  expect(tooltipFor("cores", [1.23456, 0, 0]).split("\n")[1]).toBe(
+    "{marker0|}Standard  1.23 cores",
+  );
 });

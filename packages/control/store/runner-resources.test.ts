@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import {
+  canonicalRunnerSize,
   computePodHeadroom,
   defaultMaxReplicasPerAppPerRegion,
   defaultMultiRunnerHeadroomMiB,
@@ -13,6 +14,7 @@ import {
   maxPersistentVolumeSizeGb,
   maxPersistentVolumesPerApp,
   minimumPodResourceCeiling,
+  parseRunnerSizeLabel,
   parseStoredRunnerResources,
   planPodScaling,
   planRunnerPacking,
@@ -20,8 +22,10 @@ import {
   redactExtraContainers,
   redactRemoteBuilder,
   resolvePoolRunnerImage,
+  runnerSizeKey,
   selectPodsToScaleDown,
   selectPodsToScaleUp,
+  summarizeRunnerSizes,
   validatePodLayout,
   validatePoolResources,
   validateRemoteBuilder,
@@ -1002,4 +1006,57 @@ test("resolvePoolRunnerImage resolves every pool to its pinned release of the sh
   expect(isImageDigestPin("tag:0.2.0-rust")).toBe(false);
   expect(isImageDigestPin("")).toBe(false);
   expect(isImageDigestPin(null)).toBe(false);
+});
+
+test("size labels resolve to one canonical key and label per CPU and memory spec", () => {
+  expect(runnerSizeKey({ cpuMillis: 2_000, memoryMiB: 8_192 })).toBe(
+    "2000m/8192Mi",
+  );
+  expect(runnerSizeKey({ cpuMillis: 1_500 })).toBe("1500m/-Mi");
+  expect(parseRunnerSizeLabel("Custom · 1 vCPU / 1 GiB")).toEqual({
+    cpuMillis: 1_000,
+    memoryMiB: 1_024,
+  });
+  expect(parseRunnerSizeLabel("Custom · 1.5 cores / 1536 MB (1.5 GB)")).toEqual(
+    { cpuMillis: 1_500, memoryMiB: 1_536 },
+  );
+  expect(parseRunnerSizeLabel("Custom · 512 MiB")).toEqual({ memoryMiB: 512 });
+  expect(parseRunnerSizeLabel("Unknown")).toBeNull();
+
+  const legacy = canonicalRunnerSize("Custom · 1 vCPU / 1 GiB");
+  const current = canonicalRunnerSize("Custom · 1 core / 1 GB");
+  expect(legacy).toEqual({
+    key: "1000m/1024Mi",
+    label: "Custom · 1 core / 1 GB",
+  });
+  expect(current).toEqual(legacy);
+  // A spec stored as custom before its preset existed takes the preset name.
+  expect(canonicalRunnerSize("Custom · 2 cores / 2 GB")).toEqual({
+    key: "2000m/2048Mi",
+    label: "Compact · 2 cores / 2 GB",
+  });
+  expect(canonicalRunnerSize(" Unknown ")).toEqual({
+    key: "Unknown",
+    label: "Unknown",
+  });
+
+  expect(
+    summarizeRunnerSizes([
+      "Custom · 1 vCPU / 1 GiB",
+      "Custom · 1 core / 1 GB",
+      "Standard · 2 vCPU / 8 GiB",
+      "Standard · 2 cores / 8 GB",
+      "Custom · 3 cores / 6 GB",
+      null,
+    ]),
+  ).toEqual({
+    counts: [
+      { label: "Standard · 2 cores / 8 GB", shortName: "Standard", count: 2 },
+      { label: "Custom · 1 core / 1 GB", shortName: "Custom", count: 2 },
+      { label: "Custom · 3 cores / 6 GB", shortName: "Custom", count: 1 },
+      { label: "No limit", shortName: "No limit", count: 1 },
+    ],
+    summary:
+      "2 × Standard, 2 × Custom · 1 core / 1 GB, 1 × Custom · 3 cores / 6 GB, 1 × No limit",
+  });
 });

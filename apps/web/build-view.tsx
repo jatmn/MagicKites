@@ -29,7 +29,12 @@ import {
   SheetClose,
   type DataTableColumn,
 } from "./ui/index.ts";
-import { bytes, formatDuration, formatUsage } from "./format.ts";
+import {
+  bytes,
+  formatDisplaySizeLabel,
+  formatDuration,
+  formatUsage,
+} from "./format.ts";
 
 type Access = JobsResponse["access"];
 type Page = { jobs: BuildJob[]; next: string | null; access: Access };
@@ -330,9 +335,11 @@ function buildColumns(
             { label: "Runner ID", value: job.runnerId ?? "—" },
             {
               label: "Size",
-              value:
-                job.sizeLabel ??
-                (runner && !job.telemetry ? runnerSizeLabel(runner) : "—"),
+              value: job.sizeLabel
+                ? formatDisplaySizeLabel(job.sizeLabel)
+                : runner && !job.telemetry
+                  ? runnerSizeLabel(runner)
+                  : "—",
             },
             { label: "Queued", value: <LocalTime value={job.queuedAt} /> },
             { label: "Started", value: <LocalTime value={job.startedAt} /> },

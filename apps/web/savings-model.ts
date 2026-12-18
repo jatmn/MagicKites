@@ -10,10 +10,10 @@ import {
 } from "./usage-model.ts";
 import {
   formatMicrodollars,
-  enUsOneDecimal,
-  enUsTwoDecimals,
-  enUsUsdCents,
-  enUsWholeNumber,
+  formatMicrodollarsPrecise,
+  oneDecimal,
+  twoDecimals,
+  wholeNumber,
 } from "./format.ts";
 
 export function measured(report?: AnalyticsResponse) {
@@ -828,7 +828,7 @@ export interface FormattedTransferCost {
 }
 
 export interface FormattedTransferCostDelta {
-  /** Signed inline display string, e.g. "+$0.25", "-$0.12", "+< $0.01", "-< $0.01". */
+  /** Signed inline display string, e.g. "+$0.25", "−$0.12", "+< $0.01", "−< $0.01". */
   text: string;
   /** Signed exact string for hover tooltip, e.g. "+$0.248", "+$0.001". */
   exact: string;
@@ -891,21 +891,21 @@ export function formatTransferGb(egressGb: number): string {
   if (!Number.isFinite(egressGb) || egressGb <= 0) return "0 MB";
   const kb = egressGb * 1_000_000;
   if (kb < 1) return "< 1 KB";
-  if (kb < 10) return `${enUsOneDecimal.format(kb)} KB`;
+  if (kb < 10) return `${oneDecimal.format(kb)} KB`;
   const roundedKb = Math.round(kb);
-  if (roundedKb < 1_000) return `${enUsWholeNumber.format(roundedKb)} KB`;
+  if (roundedKb < 1_000) return `${wholeNumber.format(roundedKb)} KB`;
 
   const mb = egressGb * 1_000;
   if (mb < 100) {
     const roundedMb = Math.round(mb * 10) / 10;
-    if (roundedMb < 100) return `${enUsOneDecimal.format(roundedMb)} MB`;
+    if (roundedMb < 100) return `${oneDecimal.format(roundedMb)} MB`;
   }
   const roundedMb = Math.round(mb);
-  if (roundedMb < 1_000) return `${enUsWholeNumber.format(roundedMb)} MB`;
+  if (roundedMb < 1_000) return `${wholeNumber.format(roundedMb)} MB`;
 
-  if (egressGb < 10) return `${enUsTwoDecimals.format(egressGb)} GB`;
-  if (egressGb < 100) return `${enUsOneDecimal.format(egressGb)} GB`;
-  return `${enUsWholeNumber.format(Math.round(egressGb))} GB`;
+  if (egressGb < 10) return `${twoDecimals.format(egressGb)} GB`;
+  if (egressGb < 100) return `${oneDecimal.format(egressGb)} GB`;
+  return `${wholeNumber.format(Math.round(egressGb))} GB`;
 }
 
 /** Format a transfer cost in microdollars at readable precision. Below one cent shows "< $0.01" with exact value for hover. */
@@ -913,17 +913,14 @@ export function formatTransferCost(
   microdollars: number,
 ): FormattedTransferCost {
   if (!Number.isFinite(microdollars) || microdollars <= 0) {
-    return { text: "$0.00", exact: "$0.00", subCent: false };
+    const zero = formatMicrodollars(0);
+    return { text: zero, exact: zero, subCent: false };
   }
-  const rounded = Math.round(microdollars);
-  if (rounded < 10_000) {
-    const exact = rounded < 1 ? "< $0.000001" : formatMicrodollars(rounded);
-    return { text: "< $0.01", exact, subCent: true };
-  }
+  const rounded = Math.max(1, Math.round(microdollars));
   return {
-    text: enUsUsdCents.format(rounded / 1_000_000),
-    exact: formatMicrodollars(rounded),
-    subCent: false,
+    text: formatMicrodollars(rounded),
+    exact: formatMicrodollarsPrecise(microdollars),
+    subCent: rounded < 10_000,
   };
 }
 
@@ -932,7 +929,7 @@ function formatSignedTransferCostDelta(
 ): FormattedTransferCostDelta | null {
   if (!Number.isFinite(deltaMicrodollars) || deltaMicrodollars === 0)
     return null;
-  const sign = deltaMicrodollars > 0 ? "+" : "-";
+  const sign = deltaMicrodollars > 0 ? "+" : "\u2212";
   const magnitude = formatTransferCost(Math.abs(deltaMicrodollars));
   return {
     text: `${sign}${magnitude.text}`,
@@ -1029,8 +1026,8 @@ export function buildRegionalTransferComparison(
         : diffMicrodollarsPerGb === 0
           ? "Same rate"
           : diffMicrodollarsPerGb > 0
-            ? `+${formatMicrodollars(diffMicrodollarsPerGb)}/GB`
-            : `-${formatMicrodollars(-diffMicrodollarsPerGb)}/GB`;
+            ? `+${formatMicrodollarsPrecise(diffMicrodollarsPerGb)}/GB`
+            : `${formatMicrodollarsPrecise(diffMicrodollarsPerGb)}/GB`;
     const diffTone: RegionalRateComparisonRow["diffTone"] =
       diffMicrodollarsPerGb > 0
         ? "higher"
@@ -1039,7 +1036,7 @@ export function buildRegionalTransferComparison(
           : "neutral";
     return {
       ...row,
-      formattedRate: `${formatMicrodollars(row.rateMicrodollarsPerGb)}/GB`,
+      formattedRate: `${formatMicrodollarsPrecise(row.rateMicrodollarsPerGb)}/GB`,
       diffMicrodollarsPerGb,
       diffPerGbLabel,
       diffTone,
