@@ -10,16 +10,24 @@ import {
 } from "./fleet-model.ts";
 import { describePolicyIssues } from "../../packages/control/activity/policy.ts";
 import {
+  alertCondition,
   describeInventoryFailure,
   openActionableAlerts,
+  policyIssuesHref,
+  poolFixHref,
+  safeAlertLink,
+  settingsPageHref,
+  type AlertSession,
   type AlertsPayload,
 } from "./activity-model.ts";
+import {
+  AlertAttentionList,
+  type AlertAttentionItem,
+} from "./alert-actions.tsx";
 import { type JobsResponse, type PoolQueueSummaryView } from "./jobs-model.ts";
 import { fetchJson, queries } from "./queries.ts";
 import {
   Alert,
-  AttentionList,
-  type AttentionListItem,
   Button,
   Card,
   CardContent,
@@ -126,110 +134,117 @@ function poolWarnings(
   pool: Pool,
   queue: PoolQueueSummaryView | undefined,
   alerts: AlertsPayload | undefined,
-  canConfigure: boolean,
-  canViewPolicy: boolean,
+  session: AlertSession | null | undefined,
 ) {
-  const items: AttentionListItem[] = [];
-  const settings = canViewPolicy
-    ? dashboardHref({
-        section: "pools",
-        poolId: pool.id,
-        subpage: "settings",
-        settingsSection: "scaling",
-      })
-    : undefined;
-  const setup = canConfigure
-    ? dashboardHref({
-        section: "pools",
-        poolId: pool.id,
-        subpage: "runner-setup",
-      })
-    : undefined;
+  const items: AlertAttentionItem[] = [];
+  // The pool's own item and the open alert for the same condition show once.
+  const conditions = new Map<string, number>();
+  const add = (item: AlertAttentionItem, kind?: string) => {
+    const condition = kind && alertCondition({ kind, poolId: pool.id });
+    if (condition && !conditions.has(condition))
+      conditions.set(condition, items.length);
+    items.push(item);
+  };
+  const overview = dashboardHref({ section: "pools", poolId: pool.id });
+  const setup = poolFixHref(pool.id, "runner-setup", session);
   const jobs = dashboardHref({
     section: "pools",
     poolId: pool.id,
     subpage: "jobs",
   });
   if (pool.podLimitsExceeded?.length)
-    items.push({
-      id: "resources",
-      severity: "critical",
-      label: "Saved limits exceed Bunny’s maximum",
-      detail: pool.podLimitsExceeded[0],
-      href: setup,
-    });
+    add(
+      {
+        id: "resources",
+        severity: "critical",
+        label: "Saved limits exceed Bunny’s maximum",
+        detail: pool.podLimitsExceeded[0],
+        href: setup === overview ? undefined : setup,
+      },
+      "pod-limits-exceeded",
+    );
   if (poolLimitEnforcement(pool)?.status === "not-enforced")
-    items.push({
+    add({
       id: "enforcement",
       severity: "critical",
       label: "Limits not enforced",
-      href: setup,
+      href: setup === overview ? undefined : setup,
     });
   if (pool.control?.inventoryFailure)
-    items.push({
-      id: "inventory",
-      severity: "critical",
-      label: describeInventoryFailure(pool.control.inventoryFailure),
-    });
+    add(
+      {
+        id: "inventory",
+        severity: "critical",
+        label: describeInventoryFailure(pool.control.inventoryFailure),
+      },
+      "inventory-unavailable",
+    );
   else if (!pool.runners || pool.status !== "observed")
-    items.push({
-      id: "read",
-      severity: "attention",
-      label: "Couldn’t check runners. Refresh to retry.",
-    });
+    add(
+      {
+        id: "read",
+        severity: "attention",
+        label: "Couldn’t check runners. Refresh to retry.",
+      },
+      "provider-stale",
+    );
   if (pool.observationStale)
-    items.push({
-      id: "stale",
-      severity: "attention",
-      label: "Runner data is stale. Refresh to retry.",
-    });
+    add(
+      {
+        id: "stale",
+        severity: "attention",
+        label: "Runner data is stale. Refresh to retry.",
+      },
+      "provider-stale",
+    );
   for (const issue of pool.providerAuthErrors ?? [])
-    items.push({
+    add({
       id: issue.provider,
       severity: "critical",
       label: describeProviderAuthIssue(issue),
-      href: "#/activity",
+      href: settingsPageHref(issue.provider, session) ?? undefined,
     });
   if (pool.control?.policyNotice) {
     const issues = pool.control.policyNotice.issues;
-    items.push({
-      id: "policy",
-      severity: "attention",
-      label: describePolicyIssues(issues),
-      href: issues.some((issue) => issue !== "missing-fleet-ceiling")
-        ? settings
-        : undefined,
-    });
+    const href = policyIssuesHref(pool.id, issues, session);
+    add(
+      {
+        id: "policy",
+        severity: "attention",
+        label: describePolicyIssues(issues),
+        href: href === overview ? undefined : href,
+      },
+      "scaling-paused",
+    );
   }
-  if (pool.capped)
-    items.push({
+  if (pool.capped) {
+    const href = poolFixHref(pool.id, "capacity", session);
+    add({
       id: "cap",
       severity: "attention",
       label: `Scaling requested ${count(pool.capped.requested)} runners, but the ${pool.limitingPolicy === "adminCeiling" ? "maximum runners" : "maximum runners right now"} is ${count(pool.capped.maximum)}`,
-      actions: canViewPolicy ? (
-        <Button variant="outline" asChild>
-          <a href={dashboardHref({ section: "settings", limitPool: pool.id })}>
-            View limit
-          </a>
-        </Button>
-      ) : undefined,
+      href: href === overview ? undefined : href,
     });
+  }
   if (queue?.intakePaused)
-    items.push({
+    add({
       id: "paused",
       severity: "attention",
       label: "Job intake paused",
       href: jobs,
     });
   if (queue?.waitThresholdExceeded)
-    items.push({
-      id: "delay",
-      severity: "attention",
-      label: `Queue wait exceeds ${formatWaitSeconds(queue.oldestWaitAlertThresholdSeconds)}`,
-      href: jobs,
-    });
+    add(
+      {
+        id: "delay",
+        severity: "attention",
+        label: `Queue wait exceeds ${formatWaitSeconds(queue.oldestWaitAlertThresholdSeconds)}`,
+        href: jobs,
+      },
+      "queue-wait-high",
+    );
   if (queue?.awaitingApproval)
-    items.push({
+    add({
       id: "approvals",
       severity: "attention",
       label: `${count(queue.awaitingApproval)} awaiting approval`,
@@ -240,7 +255,7 @@ function poolWarnings(
       }),
     });
   if (queue?.held)
-    items.push({
+    add({
       id: "held",
       severity: "attention",
       label: `${count(queue.held)} held GitHub ${queue.held === 1 ? "job" : "jobs"}`,
@@ -248,16 +263,27 @@ function poolWarnings(
     });
   if (alerts)
     for (const alert of openActionableAlerts(alerts)) {
-      if (
-        alert.poolId !== pool.id ||
-        items.some((item) => item.label === alert.message)
-      )
+      if (alert.poolId !== pool.id) continue;
+      const index = conditions.get(alertCondition(alert));
+      const same = index === undefined ? undefined : items[index];
+      if (index !== undefined && same) {
+        if (!same.alert)
+          items[index] = {
+            ...same,
+            alert,
+            severity:
+              alert.severity === "critical" ? "critical" : same.severity,
+          };
         continue;
+      }
+      const link = safeAlertLink(alert, session)?.href;
       items.push({
         id: alert.key ?? alert.message,
         severity: alert.severity === "critical" ? "critical" : "attention",
         label: alert.message,
-        href: "#/activity",
+        // This page is the pool overview, so those alerts open Alerts instead.
+        href: link && link !== overview ? link : "#/activity",
+        alert,
       });
     }
   return items;
@@ -268,8 +294,7 @@ export const PoolOverview = memo(function PoolOverview({
   jobs,
   period,
   alerts,
-  canViewPolicy = false,
-  canConfigure = false,
+  session,
   queueError,
   queueSummary,
 }: {
@@ -277,8 +302,8 @@ export const PoolOverview = memo(function PoolOverview({
   jobs?: JobsResponse | undefined;
   period: FleetPeriod;
   alerts?: AlertsPayload | undefined;
-  canViewPolicy?: boolean;
-  canConfigure?: boolean;
+  /** Opens fix pages this viewer can use and acknowledges or dismisses alerts. */
+  session?: AlertSession | null | undefined;
   queueError?: string | undefined;
   queueSummary?: PoolQueueSummaryView | undefined;
 }) {
@@ -442,8 +467,9 @@ export const PoolOverview = memo(function PoolOverview({
           />
         </CardContent>
       </Card>
-      <AttentionList
-        items={poolWarnings(pool, queue, alerts, canConfigure, canViewPolicy)}
+      <AlertAttentionList
+        items={poolWarnings(pool, queue, alerts, session)}
+        session={session}
       />
     </>
   );

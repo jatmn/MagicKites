@@ -841,12 +841,16 @@ test("a capped pool links to its own runner limit alongside app, region and pod 
     createContainerRoot: harness.createContainerRoot,
   });
   cleanup.push(() => dashboard.stop());
-  await waitFor(() => harness.html("pools-panel").includes("View limit"));
-  const link = harness
-    .html("pools-panel")
-    .match(/href="([^"]+)"[^>]*>View limit/)!;
-  expect(link[1]).toBe("#/settings/limits?pool=pool-a");
-  harness.navigate(link[1]!);
+  // The capped notice opens the pool's Capacity settings, where its runner limits are changed.
+  await waitFor(() =>
+    harness
+      .html("pools-panel")
+      .includes('href="#/pools/pool-a/settings/capacity"'),
+  );
+  expect(harness.html("pools-panel")).toMatch(
+    /href="#\/pools\/pool-a\/settings\/capacity"[^>]*>Scaling requested/,
+  );
+  harness.navigate("#/settings/limits?pool=pool-a");
   const html = harness.html("settings-content");
   expect(html).toContain('aria-label="Limits"');
   const readings = html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
@@ -2240,7 +2244,20 @@ test("Analytics tabs persist in the URL across reloads, keep focus on tab switch
   const makeFetch = () => (url: string) => {
     if (url === "/v1/session") return Response.json(adminSession);
     if (url === "/v1/fleet") return Response.json(healthyFleet);
-    if (url === "/v1/alerts") return Response.json({ alerts: [] });
+    if (url === "/v1/alerts")
+      return Response.json({
+        alerts: [
+          {
+            key: "queue-wait-high:pool-a",
+            kind: "queue-wait-high",
+            severity: "warning",
+            status: "open",
+            message: "Linux AMD64 has 3 waiting jobs.",
+            poolId: "pool-a",
+            poolName: "Linux AMD64",
+          },
+        ],
+      });
     if (url.startsWith("/v1/analytics?")) {
       const params = new URLSearchParams(url.slice("/v1/analytics?".length));
       if (params.get("options") === "1") {
@@ -2336,7 +2353,16 @@ test("Analytics tabs persist in the URL across reloads, keep focus on tab switch
     /id="analytics-tab-overview" role="tab"[^>]*href="#\/analytics\/overview" aria-selected="true"/,
   );
   expect(overviewHtml).toContain("Fleet health");
-  expect(overviewHtml).toContain("Needs attention");
+  // Needs attention is the shared list, directly under the KPI cards and above the trends.
+  const kpis = overviewHtml.indexOf('aria-label="Status overview"');
+  const attention = overviewHtml.indexOf('data-slot="attention-list"');
+  expect(kpis).toBeGreaterThan(-1);
+  expect(attention).toBeGreaterThan(kpis);
+  expect(overviewHtml.slice(kpis, attention)).not.toContain("analytics-spark");
+  expect(attention).toBeLessThan(
+    overviewHtml.indexOf('class="analytics-spark-tile '),
+  );
+  expect(overviewHtml).toContain("Linux AMD64 has 3 waiting jobs.");
   expect(overviewHtml).toContain('class="analytics-spark-tile ');
   expect(overviewHtml).toContain("Queue wait");
   expect(overviewHtml).not.toContain("Unknown");

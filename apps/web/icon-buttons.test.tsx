@@ -25,6 +25,7 @@ import type {
 import { JobsPanel } from "./jobs.tsx";
 import { CreatePool } from "./pool-create.tsx";
 import { PoolLayoutFields } from "./pool-layout-fields.tsx";
+import { queries } from "./queries.ts";
 import { RemoteBuilderFields } from "./remote-builder-fields.tsx";
 import { Override, Scaling, Schedule } from "./pool-settings.tsx";
 import { ReleaseDetails } from "./releases.tsx";
@@ -616,6 +617,21 @@ const sampleChartReport: AnalyticsResponse = {
   rateCardMissing: false,
 };
 
+function renderFleetAttentionWithAlerts() {
+  queries.setQueryData(["manager-panel", "/v1/alerts"], sampleAlerts);
+  try {
+    return renderToStaticMarkup(
+      <FleetAttention
+        data={{ ...sampleFleet, pools: [] }}
+        canCreate
+        session={alertsSession}
+      />,
+    );
+  } finally {
+    queries.removeQueries({ queryKey: ["manager-panel", "/v1/alerts"] });
+  }
+}
+
 function renderAllDashboardViews(): Array<[string, string]> {
   const rows = containerRows([samplePool]);
   const power = {
@@ -650,6 +666,7 @@ function renderAllDashboardViews(): Array<[string, string]> {
         <FleetAttention data={{ ...sampleFleet, pools: [] }} canCreate />,
       ),
     ],
+    ["FleetAttention (alerts)", renderFleetAttentionWithAlerts()],
     [
       "PoolDirectory",
       renderToStaticMarkup(
@@ -1041,6 +1058,10 @@ test("every icon button across all dashboard views has aria-label, title tooltip
       "AnalyticsChart: Reset chart zoom",
       "BunnyPermissionsHealth: Re-check Bunny permissions",
       "DialogHeading: Close",
+      "AlertsPanel: Acknowledge alert: Runner ci-01 restarted 3 times.",
+      "AlertsPanel: Dismiss alert: Runner ci-01 restarted 3 times.",
+      "FleetAttention (alerts): Acknowledge alert: Runner ci-01 restarted 3 times.",
+      "FleetAttention (alerts): Dismiss alert: Runner ci-01 restarted 3 times.",
     ]),
   );
   for (const [name, html] of views) {
@@ -1085,8 +1106,6 @@ test("page actions keep BOTH an aria-hidden SVG icon AND visible label text (#17
   const expectedPrimaryCtas: Array<[string, string]> = [
     ["AlertsPanel", "Acknowledge all"],
     ["AlertsPanel", "Dismiss all"],
-    ["AlertsPanel", "Acknowledge"],
-    ["AlertsPanel", "Dismiss"],
     ["DashboardShell", "Sign in with GitHub"],
     ["FleetAttention", "New pool"],
     ["PoolDirectory", "New pool"],

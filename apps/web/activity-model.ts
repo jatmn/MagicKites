@@ -5,9 +5,16 @@ import {
 } from "./settings.ts";
 /** Activity and alert entries as MagicKites sends them, and their wording. */
 
-import { describePolicyIssues } from "../../packages/control/activity/policy.ts";
+import {
+  describePolicyIssues,
+  type PoolPolicyIssue,
+} from "../../packages/control/activity/policy.ts";
 import type { InventoryFailure } from "../../packages/control/store/operations.ts";
-import { dashboardHref } from "./dashboard-navigation.ts";
+import {
+  dashboardHref,
+  settingsPages,
+  type SettingsPage,
+} from "./dashboard-navigation.ts";
 import { activityLabels, humanizeCode } from "./dashboard-labels.ts";
 import { csvCell } from "./fleet-model.ts";
 import { formatDuration } from "./format.ts";
@@ -170,10 +177,123 @@ export function canManageAlert(
   );
 }
 
-export function safeAlertLink(
-  alert: AlertView,
-  session: AlertSession | null = null,
-): { href: string; label: string } | null {
+type Access = AlertSession | null | undefined;
+
+function poolAllows(
+  session: Access,
+  poolId: string,
+  actions: readonly string[],
+): boolean {
+  if (!session) return false;
+  const granted = poolCapabilities(session, poolId);
+  return actions.some((action) => granted.includes(action));
+}
+
+/** A settings page this viewer can open, or null when the page would refuse them. */
+export function settingsPageHref(
+  page: SettingsPage,
+  session: Access,
+): string | null {
+  const access = session?.capabilities;
+  const admin = Boolean(session && isInstallationAdmin(session));
+  const fleetPolicy =
+    access?.installation.includes("view-policy") ||
+    access?.installation.includes("set-application-quota");
+  const allowed =
+    page === "github" || page === "api-usage"
+      ? admin
+      : page === "limits"
+        ? fleetPolicy || access?.pool.includes("view-policy")
+        : page === "bunny"
+          ? fleetPolicy
+          : page === "buildkite"
+            ? access?.installation.includes("create-pool") ||
+              access?.pool.includes("view-status")
+            : true;
+  return allowed ? dashboardHref({ section: "settings", page }) : null;
+}
+
+/** The pool page where a pool problem is fixed, or the pool overview when this viewer can't open it. */
+export function poolFixHref(
+  poolId: string,
+  page: "scaling" | "capacity" | "runner-setup",
+  session: Access,
+): string {
+  const overview = dashboardHref({ section: "pools", poolId });
+  if (page === "runner-setup")
+    return poolAllows(session, poolId, [
+      "set-runner-resources",
+      "set-runner-name-pattern",
+    ])
+      ? dashboardHref({ section: "pools", poolId, subpage: "runner-setup" })
+      : overview;
+  return poolAllows(session, poolId, ["view-policy"])
+    ? dashboardHref({
+        section: "pools",
+        poolId,
+        subpage: "settings",
+        settingsSection: page,
+      })
+    : overview;
+}
+
+/** Scaling policy problems open Scaling, a missing pool maximum opens Capacity, and a missing fleet maximum opens Limits. */
+export function policyIssuesHref(
+  poolId: string,
+  issues: readonly PoolPolicyIssue[],
+  session: Access,
+): string {
+  const policy = issues.some(
+    (issue) =>
+      issue === "missing-scaling-policy" || issue === "invalid-scaling-policy",
+  );
+  if (!policy && issues.includes("missing-pool-ceiling"))
+    return poolFixHref(poolId, "capacity", session);
+  if (!policy && issues.includes("missing-fleet-ceiling"))
+    return (
+      settingsPageHref("limits", session) ??
+      dashboardHref({ section: "pools", poolId })
+    );
+  return poolFixHref(poolId, "scaling", session);
+}
+
+const policyIssueOrder: readonly PoolPolicyIssue[] = [
+  "missing-scaling-policy",
+  "invalid-scaling-policy",
+  "missing-pool-ceiling",
+  "missing-fleet-ceiling",
+];
+
+/** A scaling-paused alert names its issues only in its message, which describePolicyIssues writes in this order. */
+function alertPolicyIssues(alert: AlertView): readonly PoolPolicyIssue[] {
+  for (let mask = 1; mask < 1 << policyIssueOrder.length; mask++) {
+    const issues = policyIssueOrder.filter((_, bit) => mask & (1 << bit));
+    if (describePolicyIssues(issues, alert.poolName) === alert.message)
+      return issues;
+  }
+  return [];
+}
+
+/** Where an alert's problem is inspected or fixed, ahead of the manager's own link. */
+function alertFixHref(alert: AlertView, session: Access): string | null {
+  const { poolId } = alert;
+  if (!poolId) return null;
+  if (alert.runnerId)
+    return dashboardHref({
+      section: "runners",
+      runnerId: alert.runnerId,
+      ...(alert.podId && { pod: alert.podId }),
+    });
+  if (alert.kind === "scaling-paused")
+    return policyIssuesHref(poolId, alertPolicyIssues(alert), session);
+  if (alert.kind === "pod-limits-exceeded")
+    return poolFixHref(poolId, "runner-setup", session);
+  if (alert.kind === "agents-unknown")
+    return settingsPageHref("buildkite", session);
+  return null;
+}
+
+function alertManagerHref(alert: AlertView, session: Access): string | null {
   let href: string | null = null;
   if (
     typeof alert.link === "string" &&
@@ -207,47 +327,50 @@ export function safeAlertLink(
     )
       href = "#/settings/bunny";
   }
-  if (href.startsWith("#/settings/")) {
-    const admin = session && isInstallationAdmin(session);
-    const access = session?.capabilities;
-    const fleetPolicy =
-      access?.installation.includes("view-policy") ||
-      access?.installation.includes("set-application-quota");
-    if (href === "#/settings/github" && !admin) return null;
-    if (
-      href === "#/settings/limits" &&
-      !fleetPolicy &&
-      !access?.pool.includes("view-policy")
-    )
-      return null;
-    if (href === "#/settings/bunny" && !fleetPolicy) return null;
-    if (href === "#/settings/api-usage" && !admin) {
-      if (
-        alert.kind !== "buildkite-jobs-unavailable" ||
-        !access?.pool.includes("view-status")
-      )
-        return null;
-      href = "#/settings/buildkite";
-    }
-  }
-  const label = href.startsWith("#/pools/")
-    ? alert.runnerName
-      ? `View ${alert.runnerName} in pool →`
-      : "View pool →"
-    : href.startsWith("#/jobs")
-      ? "View jobs →"
-      : href === "#/costs/budgets"
-        ? "View budgets →"
-        : href.startsWith("#/usage")
-          ? "View costs →"
-          : href === "#/settings/api-usage"
-            ? "View API usage →"
-            : href.startsWith("#/settings")
-              ? "Open settings →"
-              : href === "#/activity"
-                ? "View alerts →"
-                : "Open details →";
-  return { href, label };
+  const page = settingsPages.find(({ id }) => href === `#/settings/${id}`)?.id;
+  if (page === "api-usage" && alert.kind === "buildkite-jobs-unavailable")
+    return (
+      settingsPageHref(page, session) ??
+      (session?.capabilities.pool.includes("view-status")
+        ? dashboardHref({ section: "settings", page: "buildkite" })
+        : null)
+    );
+  return page ? settingsPageHref(page, session) : href;
+}
+
+function alertLinkLabel(alert: AlertView, href: string): string {
+  if (href.startsWith("#/runners/"))
+    return alert.runnerName ? `View ${alert.runnerName} →` : "View runner →";
+  if (/^#\/pools\/[^/]+\/settings\/scaling$/.test(href))
+    return "Open scaling settings →";
+  if (/^#\/pools\/[^/]+\/settings\/capacity$/.test(href))
+    return "Open capacity settings →";
+  if (/^#\/pools\/[^/]+\/runner-setup$/.test(href))
+    return "Open runner setup →";
+  if (href.startsWith("#/pools/")) return "View pool →";
+  if (href.startsWith("#/jobs")) return "View jobs →";
+  if (href === "#/costs/budgets") return "View budgets →";
+  if (href.startsWith("#/usage")) return "View costs →";
+  if (href === "#/settings/api-usage") return "View API usage →";
+  if (href.startsWith("#/settings")) return "Open settings →";
+  if (href === "#/activity") return "View alerts →";
+  return "Open details →";
+}
+
+/** The page where an alert is inspected or fixed, checked against what this viewer can open. */
+export function safeAlertLink(
+  alert: AlertView,
+  session: AlertSession | null = null,
+): { href: string; label: string } | null {
+  const href = alertFixHref(alert, session) ?? alertManagerHref(alert, session);
+  return href ? { href, label: alertLinkLabel(alert, href) } : null;
+}
+
+/** Names the condition an alert reports, so a page's own notice for that condition and the alert show once. */
+export function alertCondition(
+  alert: Pick<AlertView, "kind" | "poolId">,
+): string {
+  return `${alert.kind}:${alert.poolId ?? ""}`;
 }
 
 export interface ActivityView {

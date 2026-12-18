@@ -313,7 +313,7 @@
     "apps/web/main.test.tsx": {
       "eslint(no-await-in-loop)": 1,
       "oxc(no-map-spread)": 1,
-      "typescript(no-non-null-assertion)": 66,
+      "typescript(no-non-null-assertion)": 64,
       "unicorn(no-array-reverse)": 5,
       "unicorn(no-useless-spread)": 1
     },
@@ -356,7 +356,7 @@
       "unicorn(no-array-reverse)": 1
     },
     "apps/web/pool-settings.test.tsx": {
-      "typescript(no-non-null-assertion)": 10,
+      "typescript(no-non-null-assertion)": 5,
       "unicorn(no-array-reverse)": 1
     },
     "apps/web/pool-settings.tsx": {
@@ -817,8 +817,7 @@
       "apps/web/history.tsx": {
         "ad-hoc-surface": 1,
         "missing-page-header": 1,
-        "page-attention-list": 2,
-        "raw-text-child": 14,
+        "raw-text-child": 13,
         "surface-token": 2
       },
       "apps/web/limits.tsx": {

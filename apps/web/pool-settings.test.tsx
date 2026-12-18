@@ -10,6 +10,7 @@ import { createFleetRoutes } from "../manager/fleet/routes.ts";
 import { createOperationRoutes } from "../manager/server/operations.ts";
 import { createPolicyRoutes } from "../manager/server/policies.ts";
 import { createPool } from "../../packages/control/store/operations.ts";
+import { describePolicyIssues } from "../../packages/control/activity/policy.ts";
 import { defaultPodResourceCeiling } from "../../packages/control/store/runner-resources.ts";
 import { SqliteControlStore } from "../../packages/control/store/sqlite.ts";
 import {
@@ -255,7 +256,7 @@ test("turning a pool on says whether its saved scaling settings will start runne
   );
 });
 
-test("the pool card's scaling warnings open that pool's settings", async () => {
+async function scalingPools() {
   const route = createFleetRoutes({
     authorize: async () => ({ githubUserId: 1, pools: "*" }),
     readTargetLimit: async () => null,
@@ -289,33 +290,85 @@ test("the pool card's scaling warnings open that pool's settings", async () => {
       },
     ],
   });
-  const {
-    pools: [missing, capped],
-  } = (await (
+  const { pools } = (await (
     await route(new Request("https://example.invalid/v1/fleet"))
   ).json()) as FleetResponse;
-  const power = {
-    changes: new Map(),
-    gates: undefined,
-    allowed: () => false,
-    change: () => {},
+  return pools as [Pool, Pool];
+}
+
+const power = {
+  changes: new Map(),
+  gates: undefined,
+  allowed: () => false,
+  change: () => {},
+};
+
+test("the pool card's scaling warnings open that pool's settings", async () => {
+  const [missing, capped] = await scalingPools();
+  const policyViewer = {
+    role: "manager" as const,
+    pools: "*" as const,
+    csrfToken: "csrf",
+    capabilities: { pool: ["view-status", "view-policy"], installation: [] },
   };
-  const panel = (pool: Pool, settings = false) => (
+  const panel = (pool: Pool, session?: typeof policyViewer) => (
     <PoolsPanel
       pool={pool}
       status=""
-      actions={{ deleting: new Set(), power, settings }}
+      session={session}
+      actions={{ deleting: new Set(), power, settings: Boolean(session) }}
     />
   );
-  expect(renderToStaticMarkup(panel(missing!, true))).toContain(
-    `href="#/pools/${missing!.id}/settings/scaling"`,
+  expect(renderToStaticMarkup(panel(missing, policyViewer))).toContain(
+    `href="#/pools/${missing.id}/settings/scaling"`,
   );
-  expect(renderToStaticMarkup(panel(missing!))).not.toContain(
+  expect(renderToStaticMarkup(panel(missing))).not.toContain(
     "/settings/scaling",
   );
-  expect(renderToStaticMarkup(panel(capped!, true))).toContain(
-    `href="#/settings/limits?pool=${capped!.id}"`,
+  // A capped pool opens the Capacity tab that holds its runner limits.
+  const cappedHtml = renderToStaticMarkup(panel(capped, policyViewer));
+  expect(cappedHtml).toContain(`href="#/pools/${capped.id}/settings/capacity"`);
+  expect(cappedHtml).not.toContain("View limit");
+});
+
+test("a pool page shows its policy notice and the matching policy alert once, with the alert's actions", async () => {
+  const issues = ["missing-scaling-policy"] as const;
+  const [pool] = await scalingPools();
+  const alertAdmin = {
+    role: "admin" as const,
+    pools: "*" as const,
+    csrfToken: "csrf",
+    capabilities: {
+      pool: ["view-status", "view-policy", "manage-alerts"],
+      installation: [],
+    },
+  };
+  const policyAlert = {
+    key: "scaling-paused:pool",
+    kind: "scaling-paused",
+    severity: "warning" as const,
+    status: "open" as const,
+    poolId: "pool",
+    poolName: "Pool",
+    // The alert names the pool, so its text differs from the pool's own notice.
+    message: describePolicyIssues(issues, "Pool"),
+  };
+  const html = renderToStaticMarkup(
+    <PoolsPanel
+      pool={pool}
+      status=""
+      session={alertAdmin}
+      alerts={{ alerts: [policyAlert] }}
+      actions={{ deleting: new Set(), power, settings: true }}
+    />,
   );
+  expect(html.match(/data-slot="attention-item"/g)).toHaveLength(1);
+  expect(html).toContain(describePolicyIssues(issues));
+  expect(html).not.toContain(policyAlert.message);
+  expect(html).toContain('href="#/pools/pool/settings/scaling"');
+  const notice = describePolicyIssues(issues);
+  expect(html).toContain(`aria-label="Acknowledge alert: ${notice}"`);
+  expect(html).toContain(`aria-label="Dismiss alert: ${notice}"`);
 });
 
 test("clearing a stop on a pool without a scaling policy keeps its result in place", async () => {
