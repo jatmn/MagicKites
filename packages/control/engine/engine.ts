@@ -1568,6 +1568,7 @@ async function scale(
             ? { resourceLimits: storedLimits }
             : {}),
           ...(sizeLabel ? { sizeLabel } : {}),
+          configRevision: pool.configRevision,
         },
       });
       break;
@@ -3454,7 +3455,13 @@ async function bindRetirement(
       poolId: state.pool.poolId,
       appId,
       appName: runner.plannedName,
-      appNamePrefix: namePrefix(state.pool.namePattern),
+      // A runner named under an earlier template keeps its name until it is
+      // retired. Its recorded app ID and the identity read above still bind it.
+      appNamePrefix: runner.plannedName.startsWith(
+        namePrefix(state.pool.namePattern),
+      )
+        ? namePrefix(state.pool.namePattern)
+        : runner.plannedName,
       imageRepository: identity.repository,
       imageDigest: boundDigest,
       release: registration.runnerRelease!,
@@ -4099,17 +4106,20 @@ async function continueRetirement(
       // A create-first replacement deletes the original only while its successor is connected.
       // An automatic retire-first upgrade deletes the original only if the successor would still be admitted
       // and another runner still takes jobs, so a hold or a lost runner since the drain began keeps it.
+      // A runner setup rollout may retire a pool's only idle runner: the saved setup applies to every runner.
+      const automaticTarget = state.operation.target as {
+        retireFirst?: unknown;
+        configRevision?: unknown;
+      };
       const retireFirst =
         state.operation.initiatorType === "system" &&
-        (state.operation.target as { retireFirst?: unknown }).retireFirst ===
-          true &&
+        automaticTarget.retireFirst === true &&
         progress.rollbackDigest === undefined;
       if (command.kind === "delete-app" && retireFirst && !progress.successor) {
-        const health = await anotherRunnerWorking(
-          deps,
-          state,
-          progress.runnerId,
-        );
+        const health =
+          typeof automaticTarget.configRevision === "number"
+            ? "working"
+            : await anotherRunnerWorking(deps, state, progress.runnerId);
         if (health !== "working")
           return skip(
             typeof health === "object"

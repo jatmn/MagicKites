@@ -29,7 +29,11 @@ import {
   submissionStateArgs,
   submissionStateSql,
 } from "./contracts";
-import { readPoolConfiguration } from "./operations";
+import {
+  readConfigurationRollout,
+  readPoolConfiguration,
+  setPoolConfiguration,
+} from "./operations";
 import { readPoolReleases } from "./releases";
 import { completeRun, issueTarget, nextJob, recordJob } from "./github-jobs";
 import { routeChanges } from "./github-routes";
@@ -226,6 +230,7 @@ test("only the current fence applies the schema and records each migration once"
       { version: 43, applied_at: 1_100 },
       { version: 44, applied_at: 1_100 },
       { version: 45, applied_at: 1_100 },
+      { version: 46, applied_at: 1_100 },
     ]);
   });
 });
@@ -288,6 +293,7 @@ test("rolls back partial DDL and migration history when schema application fails
       { version: 43, applied_at: 1_000 },
       { version: 44, applied_at: 1_000 },
       { version: 45, applied_at: 1_000 },
+      { version: 46, applied_at: 1_000 },
     ]);
   });
 });
@@ -321,6 +327,89 @@ function addRunner(
     )
     .run(id, pool, slot, id, appId);
 }
+
+test("a live pool saves runner setup, advancing its config revision only on a change, and keeps the route, revision, prefix and queue guards", () => {
+  return withStore(async ({ first, observe }) => {
+    const lease = first.claimLease("manager", 100);
+    if (!lease) throw new Error("The test store has no lease");
+    first.applyMigrations(lease);
+    seedPools(observe);
+    observe.run(
+      "UPDATE pools SET name_pattern = 'build-%d', queue_id = 'queue-b' WHERE pool_id = 'pool-b'",
+    );
+    observe.run(`INSERT INTO capacity_policy (scope_kind, scope_id, revision, admin_ceiling, operating_maximum,
+      scaling_json, actor_type, actor_id, changed_at) VALUES ('pool', 'pool-a', 1, 3, 3, '{"mode":"queue"}', 'github', '1', 1)`);
+    addRunner(observe, "one", "pool-a", 1, "app-a");
+    observe.run(`INSERT INTO operations (id, pool_id, request_key, request_hash, expected_revision,
+      kind, affects_capacity, target_json, initiator_type, initiator_id, reason, policy_revision, phase, next_at, deadline)
+      VALUES ('op', 'pool-a', 'req', 'hash', 0, 'scale', 1, '{}', 'system', 'control-loop', 'test', 0, 'apply', 1, 2)`);
+    const revisions = (poolId = "pool-a") =>
+      observe
+        .query(
+          "SELECT revision, config_revision AS config FROM pools WHERE pool_id = ?",
+        )
+        .get(poolId) as { revision: number; config: number };
+    const save = (
+      change: Partial<Parameters<typeof setPoolConfiguration>[1]>,
+      poolId = "pool-a",
+    ) =>
+      setPoolConfiguration(first, {
+        poolId,
+        revision: revisions(poolId).revision,
+        actor: "1",
+        now: 1_000,
+        ...change,
+      });
+    expect(await readConfigurationRollout(first, "pool-a")).toEqual({
+      runners: 1,
+      outdated: 0,
+    });
+    // Rollable changes save beside a live runner and an active operation.
+    expect(await save({ region: "UK" })).toBe("saved");
+    expect(revisions()).toEqual({ revision: 1, config: 1 });
+    expect(await readConfigurationRollout(first, "pool-a")).toEqual({
+      runners: 1,
+      outdated: 1,
+    });
+    // The same values again advance only the pool revision.
+    expect(await save({ region: "UK", volumes: [] })).toBe("saved");
+    expect(revisions()).toEqual({ revision: 2, config: 1 });
+    expect(await save({ token: new Uint8Array([1, 2]) })).toBe("saved");
+    expect(revisions()).toEqual({ revision: 3, config: 2 });
+    expect(
+      await save({
+        runnerResources: { limits: { cpuMillis: 2_000 }, overrides: [] },
+        name: { pattern: "ci-live-%d", prefix: "ci-live-" },
+      }),
+    ).toBe("saved");
+    expect(revisions()).toEqual({ revision: 4, config: 3 });
+    expect(await save({ region: "FR", revision: 3 })).toBe("revision-conflict");
+    expect(
+      await save({ name: { pattern: "build-x-%d", prefix: "build-x-" } }),
+    ).toBe("prefix-overlap");
+    expect(
+      await save(
+        { queue: { clusterId: "cluster", queueId: "queue-id", queueKey: "k" } },
+        "pool-b",
+      ),
+    ).toBe("queue-in-use");
+    // Moving live runners to another route or queue still needs the pool empty and settled.
+    expect(await save({ routingBackend: "github" })).toBe("pool-not-empty");
+    expect(
+      await save({
+        queue: { clusterId: "cluster", queueId: "queue-c", queueKey: "k" },
+      }),
+    ).toBe("pool-not-empty");
+    observe.run("UPDATE runners SET deleted_at = 2000, state = 'deleted'");
+    expect(await save({ routingBackend: "github" })).toBe("operation-active");
+    observe.run(
+      "UPDATE operations SET finished_at = 2000, phase = 'done' WHERE id = 'op'",
+    );
+    expect(await save({ routingBackend: "github" })).toBe("saved");
+    expect(revisions()).toEqual({ revision: 5, config: 4 });
+    expect(revisions("pool-b")).toEqual({ revision: 0, config: 0 });
+  });
+});
 
 test("pod minute batches preserve ordering and the lease fence across the 32-row boundary", () => {
   return withStore(async ({ first, observe }) => {
@@ -895,6 +984,7 @@ test("upgrades a version 1 store in place and keeps its rows", () => {
       { version: 43, applied_at: 1_000 },
       { version: 44, applied_at: 1_000 },
       { version: 45, applied_at: 1_000 },
+      { version: 46, applied_at: 1_000 },
     ]);
     expect(
       observe
@@ -2227,6 +2317,7 @@ test("pool routing rebuild checks foreign keys before commit and preserves exist
         priority_enabled: 0,
         honor_buildkite_priority: 0,
         priority_aging_minutes: null,
+        config_revision: 0,
       })),
     );
     history[0] = history[0]!.map((row) => ({
@@ -2236,6 +2327,7 @@ test("pool routing rebuild checks foreign keys before commit and preserves exist
       supervisor_pause_note: null,
       supervisor_paused_at: null,
       supervisor_pause_minutes: null,
+      config_revision: 0,
     }));
     expect(children()).toEqual(history);
     // Migration 030 replaces two indexes for cursor pagination. Every other existing object must survive.
