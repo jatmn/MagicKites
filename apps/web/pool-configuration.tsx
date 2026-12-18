@@ -712,6 +712,8 @@ export function RunnerConfiguration({
               onChange={(next) => {
                 markFormDirty();
                 setSelectedRoute(next);
+                // Queue fields unmount on a GitHub route and come back at their saved values.
+                if (next === "github") setQueueEdits({});
                 setConfirmed(false);
                 setStatus("");
               }}
