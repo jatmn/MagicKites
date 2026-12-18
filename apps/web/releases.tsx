@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { dashboardHref } from "./dashboard-navigation.ts";
 import { fetchJson, queries } from "./queries.ts";
@@ -21,10 +21,6 @@ import {
   Button,
   Checkbox,
   DataTable,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
   FormField,
   Input,
   Label,
@@ -189,14 +185,15 @@ export function ReleaseTechnicalDetails({
 function ReleaseActions({
   row: { pool, access, pending, reduced, change },
   selected,
-  open,
+  detailsOpen,
+  toggleDetails,
 }: {
   row: ReleaseRow;
   selected: VersionPin | undefined;
-  open: () => void;
+  detailsOpen: boolean;
+  toggleDetails: () => void;
 }) {
   const { poolId, previous } = pool;
-  const focusDetails = useRef(false);
   return (
     <div
       className="flex flex-wrap items-center gap-2 whitespace-nowrap"
@@ -241,39 +238,16 @@ function ReleaseActions({
           Roll back
         </ActionButton>
       )}
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            id={`release-menu-${poolId}`}
-            size="sm"
-            aria-label={`More for pool ${poolId}`}
-          >
-            More
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent
-          align="end"
-          onCloseAutoFocus={(event) => {
-            if (!focusDetails.current) return;
-            focusDetails.current = false;
-            event.preventDefault();
-            const trigger = document
-              .getElementById(`release-details-${poolId}`)
-              ?.querySelector("button");
-            trigger?.focus();
-            trigger?.scrollIntoView({ block: "nearest" });
-          }}
-        >
-          <DropdownMenuItem
-            onSelect={() => {
-              focusDetails.current = true;
-              open();
-            }}
-          >
-            Technical details
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+      <Button
+        id={`release-details-button-${poolId}`}
+        size="sm"
+        aria-label={`Technical details for pool ${poolId}`}
+        aria-expanded={detailsOpen}
+        aria-controls={detailsOpen ? `release-details-${poolId}` : undefined}
+        onClick={toggleDetails}
+      >
+        Technical details
+      </Button>
     </div>
   );
 }
@@ -301,7 +275,8 @@ function releaseColumns(
   rows: ReleaseRow[],
   selected: (pool: PoolReleaseView) => VersionPin | undefined,
   choose: (pool: PoolReleaseView, values: Partial<Choice>) => void,
-  showDetails: (id: string) => void,
+  detailsOpen: (id: string) => boolean,
+  toggleDetails: (id: string) => void,
 ): DataTableColumn<ReleaseRow>[] {
   return [
     {
@@ -416,7 +391,8 @@ function releaseColumns(
         <ReleaseActions
           row={row}
           selected={selected(row.pool)}
-          open={() => showDetails(row.pool.poolId)}
+          detailsOpen={detailsOpen(row.pool.poolId)}
+          toggleDetails={() => toggleDetails(row.pool.poolId)}
         />
       ),
     },
@@ -486,9 +462,27 @@ export function ReleaseDetails({
       ? pool.versions?.[0]
       : pool.versions?.find((pin) => samePin(pin, pool));
   }
-  const columns = releaseColumns(rows, selected, choose, (id) => {
-    if (!details.includes(id)) setDetails([...details, id]);
-  });
+  const columns = releaseColumns(
+    rows,
+    selected,
+    choose,
+    (id) => details.includes(id),
+    (id) => {
+      if (details.includes(id)) {
+        setDetails(details.filter((open) => open !== id));
+        return;
+      }
+      setDetails([...details, id]);
+      // Details render below the table, so the click moves focus to them.
+      requestAnimationFrame(() => {
+        const trigger = document
+          .getElementById(`release-details-${id}`)
+          ?.querySelector("button");
+        trigger?.focus();
+        trigger?.scrollIntoView({ block: "nearest" });
+      });
+    },
+  );
   const warnings = releaseWarnings(view?.pools ?? []);
   return (
     <PageShell
@@ -589,7 +583,7 @@ export function ReleaseDetails({
                 onClose={() => {
                   setDetails(details.filter((id) => id !== row.pool.poolId));
                   document
-                    .getElementById(`release-menu-${row.pool.poolId}`)
+                    .getElementById(`release-details-button-${row.pool.poolId}`)
                     ?.focus();
                 }}
               />

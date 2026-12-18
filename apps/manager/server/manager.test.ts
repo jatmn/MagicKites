@@ -2315,6 +2315,22 @@ test("Fleet retains the recorded release during a manager read failure and times
   expect(container((await fleet()).pools[0]).restartObservedAt).toBeUndefined();
 });
 
+test("Fleet keeps the first observation time of each live pod", async () => {
+  const { send, lease, observe, advance } = await fixture();
+  await lease.step();
+  seed(observe);
+  const session = await signIn(send);
+  const fleet = async () =>
+    (await send("/v1/fleet", { headers: { Cookie: session } })).json();
+  const first = (await fleet()).pools[0];
+  const firstSeen = first.runners[0].pods[0].firstSeenAt;
+  expect(firstSeen).toBe(first.lastObservedAt);
+  advance(30_000);
+  const later = (await fleet()).pools[0];
+  expect(later.lastObservedAt).toBeGreaterThan(firstSeen);
+  expect(later.runners[0].pods[0].firstSeenAt).toBe(firstSeen);
+});
+
 test("reports a runner's release from its registrations, not the pool's target", async () => {
   const { send, lease, observe, providers, advance } = await fixture();
   await lease.step();

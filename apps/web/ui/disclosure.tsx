@@ -3,6 +3,7 @@ import type { ComponentProps, ReactNode } from "react";
 import { useState } from "react";
 import { Icon } from "../icons.tsx";
 import { cn } from "./cn.ts";
+import { InfoTip } from "./info-tip.tsx";
 
 export interface DisclosureProps extends Omit<
   ComponentProps<"div">,
@@ -10,6 +11,8 @@ export interface DisclosureProps extends Omit<
 > {
   /** Text-style trigger label shown beside the chevron. */
   label: ReactNode;
+  /** Optional one-sentence help tip shown beside the trigger. */
+  help?: string | undefined;
   children?: ReactNode;
   /** Preserve form values and include collapsed fields in FormData. */
   keepMounted?: boolean | undefined;
@@ -26,6 +29,7 @@ export interface DisclosureProps extends Omit<
  */
 export function Disclosure({
   label,
+  help,
   children,
   keepMounted = false,
   defaultOpen = false,
@@ -42,6 +46,20 @@ export function Disclosure({
     onOpenChange?.(next);
   };
 
+  const trigger = (
+    <CollapsiblePrimitive.Trigger
+      data-slot={`${slot}-trigger`}
+      className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-sm border-0 bg-transparent p-0 text-left text-[length:var(--text-sm)] font-semibold text-[var(--muted)] transition-colors hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus)] data-[state=open]:text-[var(--ink)]"
+    >
+      <Icon
+        name="chevron-right"
+        size={14}
+        className={cn("transition-transform", isOpen && "rotate-90")}
+      />
+      <span className="wrap-anywhere">{label}</span>
+    </CollapsiblePrimitive.Trigger>
+  );
+
   return (
     <CollapsiblePrimitive.Root
       {...props}
@@ -50,17 +68,14 @@ export function Disclosure({
       onOpenChange={handleOpenChange}
       className={cn("grid min-w-0 justify-items-start", className)}
     >
-      <CollapsiblePrimitive.Trigger
-        data-slot={`${slot}-trigger`}
-        className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-sm border-0 bg-transparent p-0 text-left text-[length:var(--text-sm)] font-semibold text-[var(--muted)] transition-colors hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus)] data-[state=open]:text-[var(--ink)]"
-      >
-        <Icon
-          name="chevron-right"
-          size={14}
-          className={cn("transition-transform", isOpen && "rotate-90")}
-        />
-        <span className="wrap-anywhere">{label}</span>
-      </CollapsiblePrimitive.Trigger>
+      {help ? (
+        <div className="inline-flex max-w-full items-center gap-1.5">
+          {trigger}
+          <InfoTip text={help} />
+        </div>
+      ) : (
+        trigger
+      )}
       <CollapsiblePrimitive.Content
         data-slot={`${slot}-content`}
         {...(keepMounted ? { forceMount: true, hidden: !isOpen } : {})}

@@ -95,7 +95,9 @@ import {
   Textarea,
   Toaster,
   Tooltip,
+  StatusMessage,
   TooltipContent,
+  TooltipHint,
   TooltipProvider,
   TooltipTrigger,
   UnavailableState,
@@ -716,6 +718,62 @@ describe("apps/web/ui shared layer", () => {
     expect(details).toContain('data-slot="technical-details-trigger"');
     expect(details).toContain(trigger.match(/class="([^"]*)"/)?.[1] ?? "-");
     expect(details).toContain('data-slot="detail-list"');
+
+    // A help tip sits beside the trigger, never inside the trigger button.
+    const helped = renderToStaticMarkup(
+      <Disclosure label="Presets" help="Choose a preset to fill the form.">
+        <span>Fields</span>
+      </Disclosure>,
+    );
+    expect(helped).toMatch(
+      /<\/button><button[^>]*aria-label="Choose a preset to fill the form\."/,
+    );
+    expect(helped).not.toMatch(
+      /data-slot="disclosure-trigger"[^>]*>(?:(?!<\/button>)[\s\S])*aria-label="Choose a preset/,
+    );
+  });
+
+  test("StatusMessage is a polite live region that stays mounted while empty", () => {
+    const empty = renderToStaticMarkup(<StatusMessage>{""}</StatusMessage>);
+    // <output> is an implicit role="status" (polite) live region.
+    expect(empty).toMatch(
+      /^<output data-slot="status-message" class="[^"]*empty:sr-only[^"]*"><\/output>$/,
+    );
+    expect(empty).toContain("text-[var(--muted)]");
+    expect(
+      renderToStaticMarkup(<StatusMessage>Pool turned off.</StatusMessage>),
+    ).toContain(">Pool turned off.</output>");
+  });
+
+  test("TooltipHint wraps disabled and enabled controls so the tip still opens", () => {
+    const disabled = renderToStaticMarkup(
+      <TooltipHint text="Pool is turned off">
+        <Button disabled>Start runner</Button>
+      </TooltipHint>,
+    );
+    // The Radix trigger is the wrapper, which still gets pointer events over
+    // the disabled button, and the button keeps the tip as its description.
+    const match =
+      /^<span data-slot="tooltip-hint" data-hint="Pool is turned off"[^>]*data-state="closed"><button[^>]*disabled="" aria-describedby="([^"]+)">Start runner<\/button><span id="([^"]+)" hidden="">Pool is turned off<\/span><\/span>$/.exec(
+        disabled,
+      );
+    expect(match).not.toBeNull();
+    expect(match?.[1]).toBe(match?.[2]);
+    expect(disabled).not.toContain("tabindex");
+    const enabled = renderToStaticMarkup(
+      <TooltipHint text="Start a runner now">
+        <Button>Start runner</Button>
+      </TooltipHint>,
+    );
+    expect(enabled).toContain('data-hint="Start a runner now"');
+    // Without text the child renders unwrapped.
+    expect(
+      renderToStaticMarkup(
+        <TooltipHint text={undefined}>
+          <Button>Start runner</Button>
+        </TooltipHint>,
+      ),
+    ).toBe(renderToStaticMarkup(<Button>Start runner</Button>));
   });
 
   test("DropdownMenuCheckboxItem shows a check only when checked", () => {

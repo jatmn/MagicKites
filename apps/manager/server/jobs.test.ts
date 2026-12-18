@@ -27,6 +27,7 @@ import {
   classifyWaitingReason,
   computeReorderTarget,
   createJobsRoutes,
+  describeLiveJobsFailure,
   intakePauseRenewIntervalMs,
   type JobsSnapshot,
 } from "./jobs.ts";
@@ -2604,4 +2605,27 @@ test("Jobs shows a blocked fork, the overlap jobs it holds and their links until
       pullUrl: null,
     },
   ]);
+});
+
+test("live job read failures name the HTTP status or a missing response", () => {
+  expect(describeLiveJobsFailure({ kind: "unavailable", status: 502 })).toBe(
+    "Couldn't read Buildkite jobs: Buildkite was temporarily unavailable (HTTP 502). MagicKites will try again.",
+  );
+  expect(describeLiveJobsFailure({ kind: "unavailable" })).toBe(
+    "Couldn't read Buildkite jobs: Buildkite didn't respond (timeout or network error). MagicKites will try again.",
+  );
+  // An unreadable success response names no HTTP status as its cause.
+  expect(
+    describeLiveJobsFailure({ kind: "invalid-response", status: 200 }),
+  ).toBe(
+    "Couldn't read Buildkite jobs: Buildkite returned a response MagicKites couldn't read. MagicKites will try again.",
+  );
+  expect(
+    describeLiveJobsFailure({ kind: "invalid-request", status: 422 }),
+  ).toBe(
+    "Couldn't read Buildkite jobs: Buildkite returned a response MagicKites couldn't read (HTTP 422). MagicKites will try again.",
+  );
+  expect(describeLiveJobsFailure({ kind: "unexpected" })).toBe(
+    "Couldn't read Buildkite jobs: Buildkite returned a response MagicKites couldn't read. MagicKites will try again.",
+  );
 });

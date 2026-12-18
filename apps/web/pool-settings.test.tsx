@@ -446,8 +446,9 @@ test("profile preview distinguishes the fixed draft from scheduled capacity and 
   );
   expect(form).toContain("Runners without schedule · 2");
   expect(form).toContain("During working hours · 4 runners");
+  // The disabled preset keeps a hover tip that says why it waits.
   expect(form).toMatch(
-    /<button[^>]*disabled=""[^>]*>(?:<svg[\s\S]*?<\/svg>)?<span>Scale to zero · tuned to your jobs<\/span><\/button>/,
+    /<span data-slot="tooltip-hint" data-hint="[^"]*Available once the last 24 hours of activity load\."[^>]*><button[^>]*disabled=""[^>]*>Scale to zero · tuned to your jobs<\/button>/,
   );
   expect(form).not.toContain("Scale to zero · tuned to your jobs · 10 min");
 });
@@ -599,7 +600,7 @@ test("renders Last 24 hours card, gating savings extrapolation until >= 12h reco
   expect(withRate).toContain("$1.10/day");
 });
 
-test("places Mode, Runners, and inline limits before the collapsed presets and Last 24 hours section", async () => {
+test("places the collapsed presets and Last 24 hours section above Mode, Runners, inline limits and Save", async () => {
   const current = {
     ...(await (await poolRoutes(5)).settings()),
     operatingMaximum: 4,
@@ -656,15 +657,36 @@ test("places Mode, Runners, and inline limits before the collapsed presets and L
   const presetsIdx = presetsTag ? html.indexOf(presetsTag) : -1;
   const burstinessIdx = html.indexOf("Last 24 hours");
 
-  expect(modeIdx).toBeGreaterThan(-1);
+  const resetIdx = html.indexOf("Reset to saved");
+  expect(presetsIdx).toBeGreaterThan(-1);
+  expect(burstinessIdx).toBeGreaterThan(presetsIdx);
+  expect(resetIdx).toBeGreaterThan(presetsIdx);
+  expect(modeIdx).toBeGreaterThan(burstinessIdx);
+  expect(modeIdx).toBeGreaterThan(resetIdx);
   expect(runnersIdx).toBeGreaterThan(modeIdx);
   expect(limitsIdx).toBeGreaterThan(runnersIdx);
   expect(saveIdx).toBeGreaterThan(limitsIdx);
-  expect(presetsIdx).toBeGreaterThan(saveIdx);
-  expect(burstinessIdx).toBeGreaterThan(presetsIdx);
   // Presets & Last 24 hours starts collapsed so core controls stay visible without scrolling.
   expect(presetsTag).toContain('data-slot="disclosure"');
   expect(presetsTag).toContain('data-state="closed"');
+  // The help tip belongs to the presets heading, not to the preset row.
+  const presets = html.slice(presetsIdx, modeIdx);
+  expect(presets).toMatch(
+    /data-slot="disclosure-trigger"[\s\S]*?<\/button><button[^>]*aria-label="Choose a preset to fill the form below/,
+  );
+  expect(presets.match(/aria-label="Choose a preset/g)).toHaveLength(1);
+  // Unselected presets show no check mark; each has a hover tip.
+  for (const label of [
+    "Scale to zero · 2 min idle",
+    "Keep 1 runner ready",
+    "Working hours",
+  ])
+    expect(presets).toMatch(
+      new RegExp(
+        `data-slot="tooltip-hint"[^>]*><button[^>]*>${label}</button>`,
+      ),
+    );
+  expect(presets).not.toContain("M20 6 9 17l-5-5");
   expect(html).toContain("Max 4");
   expect(html).toContain("<dt>Runners allowed now</dt><dd>4</dd>");
   expect(html).toContain("<dt>Maximum runners right now</dt><dd>4</dd>");

@@ -30,6 +30,10 @@ import type { RunningJobView } from "./jobs-model.ts";
 import {
   ActionButton,
   Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
   Checkbox,
   EmptyState,
   IconButton,
@@ -88,21 +92,25 @@ function formatLogLines(items: readonly LogItem[]): string {
 type SectionEntry = [string, ReactNode] | [string, ReactNode, string];
 
 const detailsClasses =
-  "mt-2.5 grid gap-x-4 gap-y-3 min-[28rem]:grid-cols-2 [&_dt]:text-[length:var(--text-xs)] [&_dt]:text-[var(--muted)] [&_dd]:mt-0.5 [&_dd]:text-[length:var(--text-sm)] [&_dd]:text-[var(--ink)] [&_dd]:tabular-nums [&_dd]:wrap-anywhere";
+  "m-0 grid gap-x-4 gap-y-2.5 grid-cols-[repeat(auto-fill,minmax(min(100%,10rem),1fr))] [&_dt]:text-[length:var(--text-xs)] [&_dt]:text-[var(--muted)] [&_dd]:m-0 [&_dd]:mt-0.5 [&_dd]:text-[length:var(--text-sm)] [&_dd]:text-[var(--ink)] [&_dd]:tabular-nums [&_dd]:wrap-anywhere";
 
-function section(title: string, entries: SectionEntry[], extra?: ReactNode) {
+/** One compact titled sub-card of label/value pairs. */
+function section(title: string, entries: SectionEntry[]) {
   return (
-    <section key={title} className="mt-4 border-t border-[var(--border)] pt-4">
-      <h3>{title}</h3>
-      <dl className={detailsClasses}>
-        {entries.map(([label, value, help]) => (
-          <Stat key={label} label={label} help={help}>
-            {value}
-          </Stat>
-        ))}
-      </dl>
-      {extra}
-    </section>
+    <Card key={title} data-slot="runner-detail-card">
+      <CardHeader>
+        <CardTitle>{title}</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <dl className={detailsClasses}>
+          {entries.map(([label, value, help]) => (
+            <Stat key={label} label={label} help={help}>
+              {value}
+            </Stat>
+          ))}
+        </dl>
+      </CardContent>
+    </Card>
   );
 }
 
@@ -557,31 +565,9 @@ export function RunnerDiagnostics({
   const { cpu, ram } = runnerResourceReadings(row);
   const enforcement = runnerLimitEnforcement(row);
   const job = liveJob ?? agent?.job;
-  const technicalDetails = (
-    <>
-      <dl className={detailsClasses}>
-        <Stat label="Size">{runnerSizeLabel(row)}</Stat>
-        <Stat label="Runner ID">{runner.id}</Stat>
-        <Stat label="Pod ID">{pod.id || "Not assigned"}</Stat>
-        <Stat label={runnerDetailLabels.runnerState}>
-          {pod.status || "Not created yet"}
-        </Stat>
-        <Stat label="Container">{container.name}</Stat>
-        <Stat label={runnerDetailLabels.status}>
-          {container.status ??
-            (container.ready
-              ? "Ready"
-              : pod.id
-                ? "Not ready"
-                : "Not created yet")}
-        </Stat>
-        <Stat label="Container ID">{container.id || "Not assigned"}</Stat>
-      </dl>
-    </>
-  );
 
   const sections = [
-    section("Status & Buildkite agent", [
+    section(runnerDetailLabels.agentHeading, [
       ["Status", <LifecycleBadge lifecycle={lifecycle} />],
       ...(lifecycle.detail
         ? [["Status detail", lifecycle.detail] as SectionEntry]
@@ -611,7 +597,6 @@ export function RunnerDiagnostics({
             ? "Yes"
             : "No",
       ],
-      ["Agent ID", agent?.id ?? "Not reported by Buildkite"],
     ]),
     section(runnerDetailLabels.resourcesHeading, [
       [
@@ -627,7 +612,6 @@ export function RunnerDiagnostics({
           <LimitAttentionBadge ratio={cpu.ratio} metric="cpu" />
         </UsageReadout>,
       ],
-      [runnerDetailLabels.cpuLimit, cpu.configured],
       [
         runnerDetailLabels.memoryUsedLimit,
         <UsageReadout
@@ -641,7 +625,6 @@ export function RunnerDiagnostics({
           <LimitAttentionBadge ratio={ram.ratio} metric="ram" />
         </UsageReadout>,
       ],
-      [runnerDetailLabels.memoryLimit, ram.configured],
       ...(enforcement
         ? [
             [
@@ -686,44 +669,62 @@ export function RunnerDiagnostics({
         runnerDetailLabels.dataSentOutTooltip,
       ],
     ]),
-    section(
-      runnerDetailLabels.runnerHeading,
+    section(runnerDetailLabels.runnerHeading, [
+      ["Pool", pool.name],
+      ["Queue", pool.queue],
+      ["Region", pod.region],
+      ["Runner", runner.name],
+      ["Size", runnerSizeLabel(row)],
       [
-        ["Pool", pool.name],
-        ["Queue", pool.queue],
-        ["Region", pod.region],
-        ["Runner", runner.name],
-        [
-          "Restarts",
-          <>
-            {container.restarts === null
-              ? "Not reported"
-              : count(container.restarts)}{" "}
-            <RestartDetail container={container} />
-          </>,
-        ],
-        [
-          runnerDetailLabels.lastExitCode,
-          count(container.exitCode),
-          runnerDetailLabels.lastExitCodeTooltip,
-        ],
-        ["First seen", <LocalTime value={pod.firstSeenAt} />],
-        [
-          runnerDetailLabels.poolLastChecked,
-          <LocalTime value={pool.lastObservedAt} />,
-        ],
-        [
-          runnerDetailLabels.version,
-          runnerVersion(runner) || "Version not recorded",
-        ],
-        [
-          runnerDetailLabels.runnerImageId,
-          runner.digest ?? <MissingDash reason="Not reported" />,
-          runnerDetailLabels.runnerImageIdTooltip,
-        ],
+        runnerDetailLabels.version,
+        runnerVersion(runner) || "Version not recorded",
       ],
-      technicalDetails,
-    ),
+      [
+        "Restarts",
+        <>
+          {container.restarts === null
+            ? "Not reported"
+            : count(container.restarts)}{" "}
+          <RestartDetail container={container} />
+        </>,
+      ],
+      [
+        runnerDetailLabels.lastExitCode,
+        count(container.exitCode),
+        runnerDetailLabels.lastExitCodeTooltip,
+      ],
+      [
+        "First seen",
+        <LocalTime value={pod.firstSeenAt} />,
+        runnerDetailLabels.firstSeenTooltip,
+      ],
+      [
+        runnerDetailLabels.poolLastChecked,
+        <LocalTime value={pool.lastObservedAt} />,
+      ],
+    ]),
+    section(runnerDetailLabels.runtimeHeading, [
+      [runnerDetailLabels.runnerState, pod.status || "Not created yet"],
+      ["Container", container.name],
+      [
+        runnerDetailLabels.status,
+        container.status ??
+          (container.ready
+            ? "Ready"
+            : pod.id
+              ? "Not ready"
+              : "Not created yet"),
+      ],
+      ["Runner ID", runner.id],
+      ["Pod ID", pod.id || "Not assigned"],
+      ["Container ID", container.id || "Not assigned"],
+      ["Agent ID", agent?.id ?? "Not reported by Buildkite"],
+      [
+        runnerDetailLabels.runnerImageId,
+        runner.digest ?? <MissingDash reason="Not reported" />,
+        runnerDetailLabels.runnerImageIdTooltip,
+      ],
+    ]),
     ...(pod.containers.length > 1
       ? [
           section(
@@ -845,5 +846,7 @@ export function RunnerDiagnostics({
         ]
       : []),
   ];
-  return <>{sections}</>;
+  return (
+    <div className="grid min-w-0 gap-3 min-[56rem]:grid-cols-2">{sections}</div>
+  );
 }

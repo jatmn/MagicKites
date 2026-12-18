@@ -8,7 +8,12 @@ import {
   type AlertsPayload,
   type AlertSession,
 } from "./activity-model.ts";
-import { fleetLabels, shellLabels, streamLabels } from "./dashboard-labels.ts";
+import {
+  fleetLabels,
+  poolTagHelp,
+  shellLabels,
+  streamLabels,
+} from "./dashboard-labels.ts";
 import {
   dashboardHref,
   dashboardNavGroups,
@@ -24,7 +29,11 @@ import {
   type FleetResponse,
   type Pool,
 } from "./fleet-model.ts";
-import { useSecondClock } from "./fleet-view.tsx";
+import {
+  PoolPowerSwitch,
+  useSecondClock,
+  type PowerControls,
+} from "./fleet-view.tsx";
 import { type PoolQueueSummaryView } from "./jobs-model.ts";
 import type { ReleasesView } from "./releases-model.ts";
 import { Button } from "./ui/button.tsx";
@@ -33,8 +42,14 @@ import { Input } from "./ui/input.tsx";
 import { PageHeader, PageShell } from "./ui/page-header.tsx";
 import { DataTable, type DataTableColumn } from "./ui/table.tsx";
 import { fetchJson, queries } from "./queries.ts";
-import { AttentionList, EmptyState, UsageReadout } from "./ui/index.ts";
-import { StatusBadge } from "./ui/badge.tsx";
+import {
+  AttentionList,
+  EmptyState,
+  StatusMessage,
+  TooltipHint,
+  UsageReadout,
+} from "./ui/index.ts";
+import { StatusBadge, type StatusBadgeProps } from "./ui/badge.tsx";
 import { ActionButton } from "./ui/icon-button.tsx";
 import { SidebarNav, type SidebarNavGroup } from "./ui/sidebar-nav.tsx";
 import {
@@ -540,6 +555,8 @@ interface PoolDirectoryProps {
   queueReadable?: boolean | undefined;
   queueError?: string | undefined;
   period?: FleetPeriod;
+  /** Turns pools on or off from their row through the shared power flow. */
+  power?: PowerControls | undefined;
 }
 
 function poolDirectoryRows(
@@ -597,8 +614,43 @@ function poolDirectoryRows(
   });
 }
 
+function providerTag(pool: Pool) {
+  return pool.routingBackend === "shared"
+    ? "Shared"
+    : pool.routingBackend === "github"
+      ? "GitHub"
+      : "Buildkite";
+}
+
+function PoolTag({
+  label,
+  help,
+  ...props
+}: Omit<StatusBadgeProps, "children"> & {
+  label: string;
+  help?: string | undefined;
+}) {
+  return (
+    <TooltipHint text={help ?? poolTagHelp[label]}>
+      <StatusBadge {...props}>{label}</StatusBadge>
+    </TooltipHint>
+  );
+}
+
+function PowerChangeStatus({
+  pool,
+  power,
+}: {
+  pool: Pool;
+  power?: PowerControls | undefined;
+}) {
+  return (
+    <StatusMessage>{power?.changes.get(pool.id)?.message ?? ""}</StatusMessage>
+  );
+}
+
 function poolDirectoryColumns(
-  { period = "24h", canViewSettings }: PoolDirectoryProps,
+  { period = "24h", canViewSettings, power }: PoolDirectoryProps,
   versions: ReadonlyMap<string, string> | undefined,
 ) {
   const fields: DataTableColumn<
@@ -618,12 +670,7 @@ function poolDirectoryColumns(
           >
             {pool.name}
           </a>
-          {(pool.routingBackend === "shared" ||
-            pool.routingBackend === "github") && (
-            <StatusBadge size="compact" dot={false}>
-              {pool.routingBackend === "shared" ? "Shared" : "GitHub"}
-            </StatusBadge>
-          )}
+          <PoolTag size="compact" dot={false} label={providerTag(pool)} />
         </div>
       ),
     },
@@ -632,17 +679,41 @@ function poolDirectoryColumns(
       header: "Status",
       cell: ({ pool, warning, busy, queue }) => {
         if (warning)
-          return <StatusBadge tone="attention">{warning}</StatusBadge>;
+          return (
+            <PoolTag
+              tone="attention"
+              label={warning}
+              help={
+                poolTagHelp[warning] ??
+                (pool.providerAuthErrors?.length
+                  ? "Check the API token MagicKites uses for this provider."
+                  : undefined)
+              }
+            />
+          );
         if (pool.power?.off)
           return pool.power.remaining > 0 ? (
-            <StatusBadge tone="attention">Shutting down</StatusBadge>
+            <PoolTag tone="attention" label="Shutting down" />
           ) : (
-            <StatusBadge>Off</StatusBadge>
+            <PoolTag label="Off" />
           );
         if (busy || queue?.runningCount)
-          return <StatusBadge tone="active">Busy</StatusBadge>;
-        return <StatusBadge tone="good">Idle</StatusBadge>;
+          return <PoolTag tone="active" label="Busy" />;
+        return <PoolTag tone="good" label="Idle" />;
       },
+    },
+    {
+      id: "power",
+      header: "Power",
+      cell: ({ pool }) =>
+        pool.power ? (
+          <div className="grid justify-items-start gap-1">
+            <PoolPowerSwitch pool={pool} controls={power} />
+            <PowerChangeStatus pool={pool} power={power} />
+          </div>
+        ) : (
+          "—"
+        ),
     },
     {
       id: "runners",

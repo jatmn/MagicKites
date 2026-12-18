@@ -59,11 +59,16 @@ test("Releases is one table with automatic pilot choices even without GitHub rel
     "Updating · 1 of 2 runners",
     "Shutting down",
     "Roll back",
-    "More for pool linux",
     "Search pools or versions",
     "Filter by version status",
   ])
     expect(html).toContain(label);
+  // Technical details open with one click: a plain toggle, not a menu.
+  expect(html).toMatch(
+    /<button[^>]*aria-label="Technical details for pool linux" aria-expanded="false"[^>]*>Technical details<\/button>/,
+  );
+  expect(html).not.toContain('aria-haspopup="menu"');
+  expect(html).not.toContain(">More<");
   expect(html).toMatch(
     /<option[^>]*selected=""[^>]*>1\.2\.0-pilot\.10<\/option><option[^>]*>1\.2\.0-pilot\.2 \(current\)/,
   );

@@ -27,7 +27,6 @@ import {
   Checkbox,
   FormField,
   FormSection,
-  InfoTip,
   Input,
   NativeSelect,
   PageHeader,
@@ -38,6 +37,7 @@ import {
   StatusBadge,
   type StatusTone,
   TechnicalDetails,
+  TooltipHint,
   UnavailableState,
 } from "./ui/index.ts";
 import { fetchJson, queries, read } from "./queries.ts";
@@ -840,6 +840,36 @@ export function Scaling({
   }
   return (
     <Section title="Scaling">
+      {enabled && maximum > 0 && (
+        <ScalingPresets
+          current={current}
+          cooldown={cooldown}
+          preview={preview}
+          setPreview={setPreview}
+          activityReport={activityReport}
+          activity={activity}
+          burstiness={burstiness}
+          idleRate={idleRate}
+          setIdleRate={setIdleRate}
+          profile={profile}
+          reset={() => setDraft({})}
+          estimates={
+            <>
+              {warm !== null &&
+                Number.isSafeInteger(warm) &&
+                warm >= (values.mode === "queue" ? 0 : 1) &&
+                warm <= maximum &&
+                estimate(
+                  showSchedule
+                    ? "Runners without schedule"
+                    : poolSettingsLabels.keptReadyWhileOpen,
+                  warm,
+                )}
+              {showSchedule && estimate("During working hours", scheduled)}
+            </>
+          }
+        />
+      )}
       <form
         className="grid min-w-0 gap-4"
         onSubmit={(event) => {
@@ -997,125 +1027,143 @@ export function Scaling({
           </>
         )}
       </form>
-      {enabled && maximum > 0 && (
-        <Disclosure
-          aria-label="Quick scaling presets"
-          label="Quick scaling presets & last 24 hours"
-          keepMounted
-          open={preview}
-          onOpenChange={setPreview}
-        >
-          <div className="flex flex-wrap items-center gap-2">
-            <InfoTip text="Choose a preset to fill the form, then edit the fields before saving." />
-            <ActionButton
-              icon="apply"
-              variant="outline"
-              onClick={() => profile("economy")}
-              tooltip={poolSettingsLabels.presetScaleToZero2MinTooltip}
-            >
-              {poolSettingsLabels.presetScaleToZero2Min}
-            </ActionButton>
-            <ActionButton
-              icon="apply"
-              variant="outline"
-              disabled={cooldown === undefined}
-              onClick={() => profile("balanced")}
-              tooltip={poolSettingsLabels.presetTunedTooltip}
-            >
-              {poolSettingsLabels.presetTuned}
-              {cooldown !== undefined &&
-                " · " + (cooldown ?? defaultBalancedMinutes) + " min"}
-            </ActionButton>
-            <ActionButton
-              icon="apply"
-              variant="outline"
-              onClick={() => profile("performance")}
-              tooltip={poolSettingsLabels.presetKeep1Tooltip}
-            >
-              {poolSettingsLabels.presetKeep1}
-            </ActionButton>
-            <ActionButton
-              icon="apply"
-              variant="outline"
-              disabled={!current.schedule}
-              onClick={() => profile("scheduled")}
-              tooltip={poolSettingsLabels.presetWorkingHoursTooltip}
-            >
-              {poolSettingsLabels.presetWorkingHours}
-            </ActionButton>
-            <ActionButton
-              icon="reset"
-              variant="outline"
-              onClick={() => setDraft({})}
-            >
-              Reset to saved
-            </ActionButton>
-          </div>
-          {(preview || activityReport !== undefined) &&
-            (activity.isError &&
-            !activity.isFetching &&
-            activityReport === undefined ? (
-              <Alert tone="critical">
-                Couldn&apos;t load activity for the tuned preset.{" "}
-                <ActionButton
-                  icon="retry"
-                  variant="outline"
-                  onClick={() => void activity.refetch()}
-                >
-                  Retry loading activity
-                </ActionButton>
-              </Alert>
-            ) : cooldown === undefined ? (
-              <Alert>Loading activity for the tuned preset…</Alert>
-            ) : (
-              <InfoTip
-                text={
-                  cooldown === null
-                    ? "Fewer than three quiet gaps in the last day, so this defaults to 10 min."
-                    : "Uses the gaps between busy spells in the last 24 hours."
-                }
-              />
-            ))}
-          {burstiness && (
-            <PoolBurstinessCard summary={burstiness} idleRate={idleRate} />
-          )}
-          <InfoTip
-            text={
-              current.schedule
-                ? "All presets respect saved hours and Working hours uses your opening runner count."
-                : "Set working hours under Schedule to enable Working hours."
-            }
-          />
-          <FormField
-            label={poolSettingsLabels.idleCostPerHour}
-            htmlFor="scaling-idle-cost"
-            help={poolSettingsLabels.excludesWaitAndStartup}
-          >
-            <Input
-              id="scaling-idle-cost"
-              aria-describedby="scaling-idle-cost-help"
-              type="number"
-              min="0"
-              step="any"
-              placeholder="Optional"
-              value={idleRate}
-              onChange={(e) => setIdleRate(e.target.value)}
-            />
-          </FormField>
-          {warm !== null &&
-            Number.isSafeInteger(warm) &&
-            warm >= (values.mode === "queue" ? 0 : 1) &&
-            warm <= maximum &&
-            estimate(
-              showSchedule
-                ? "Runners without schedule"
-                : poolSettingsLabels.keptReadyWhileOpen,
-              warm,
-            )}
-          {showSchedule && estimate("During working hours", scheduled)}
-        </Disclosure>
-      )}
     </Section>
+  );
+}
+
+function ScalingPresets({
+  current,
+  cooldown,
+  preview,
+  setPreview,
+  activityReport,
+  activity,
+  burstiness,
+  idleRate,
+  setIdleRate,
+  profile,
+  reset,
+  estimates,
+}: {
+  current: SettingsView;
+  cooldown: number | null | undefined;
+  preview: boolean;
+  setPreview: (open: boolean) => void;
+  activityReport: AnalyticsResponse | undefined;
+  activity: { isError: boolean; isFetching: boolean; refetch: () => unknown };
+  burstiness: PoolBurstinessSummary | null;
+  idleRate: string;
+  setIdleRate: (value: string) => void;
+  profile: (name: ScalingProfile) => void;
+  reset: () => void;
+  estimates: ReactNode;
+}) {
+  const tuned =
+    cooldown === null
+      ? `${poolSettingsLabels.presetTunedTooltip} Fewer than three quiet gaps in the last day, so this uses ${defaultBalancedMinutes} min.`
+      : cooldown === undefined
+        ? `${poolSettingsLabels.presetTunedTooltip} Available once the last 24 hours of activity load.`
+        : poolSettingsLabels.presetTunedTooltip;
+  const presets = [
+    {
+      id: "economy",
+      label: poolSettingsLabels.presetScaleToZero2Min,
+      help: poolSettingsLabels.presetScaleToZero2MinTooltip,
+      disabled: false,
+    },
+    {
+      id: "balanced",
+      label:
+        poolSettingsLabels.presetTuned +
+        (cooldown !== undefined
+          ? " · " + (cooldown ?? defaultBalancedMinutes) + " min"
+          : ""),
+      help: tuned,
+      disabled: cooldown === undefined,
+    },
+    {
+      id: "performance",
+      label: poolSettingsLabels.presetKeep1,
+      help: poolSettingsLabels.presetKeep1Tooltip,
+      disabled: false,
+    },
+    {
+      id: "scheduled",
+      label: poolSettingsLabels.presetWorkingHours,
+      help: current.schedule
+        ? poolSettingsLabels.presetWorkingHoursTooltip
+        : poolSettingsLabels.presetWorkingHoursUnavailable,
+      disabled: !current.schedule,
+    },
+  ] as const satisfies readonly {
+    id: ScalingProfile;
+    label: string;
+    help: string;
+    disabled: boolean;
+  }[];
+  return (
+    <Disclosure
+      aria-label="Quick scaling presets"
+      label="Quick scaling presets & last 24 hours"
+      help={
+        current.schedule
+          ? `${poolSettingsLabels.presetsHelp} ${poolSettingsLabels.presetsScheduleHelp}`
+          : poolSettingsLabels.presetsHelp
+      }
+      keepMounted
+      open={preview}
+      onOpenChange={setPreview}
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        {presets.map(({ id, label, help, disabled }) => (
+          <TooltipHint key={id} text={help}>
+            <Button disabled={disabled} onClick={() => profile(id)}>
+              {label}
+            </Button>
+          </TooltipHint>
+        ))}
+        <ActionButton icon="reset" variant="outline" onClick={reset}>
+          Reset to saved
+        </ActionButton>
+      </div>
+      {(preview || activityReport !== undefined) &&
+        (activity.isError &&
+        !activity.isFetching &&
+        activityReport === undefined ? (
+          <Alert tone="critical">
+            Couldn&apos;t load activity for the tuned preset.{" "}
+            <ActionButton
+              icon="retry"
+              variant="outline"
+              onClick={() => void activity.refetch()}
+            >
+              Retry loading activity
+            </ActionButton>
+          </Alert>
+        ) : cooldown === undefined ? (
+          <Alert>Loading activity for the tuned preset…</Alert>
+        ) : null)}
+      {burstiness && (
+        <PoolBurstinessCard summary={burstiness} idleRate={idleRate} />
+      )}
+      <FormField
+        label={poolSettingsLabels.idleCostPerHour}
+        htmlFor="scaling-idle-cost"
+        help={poolSettingsLabels.excludesWaitAndStartup}
+      >
+        <Input
+          id="scaling-idle-cost"
+          aria-describedby="scaling-idle-cost-help"
+          type="number"
+          min="0"
+          step="any"
+          placeholder="Optional"
+          value={idleRate}
+          onChange={(e) => setIdleRate(e.target.value)}
+        />
+      </FormField>
+      {estimates}
+    </Disclosure>
   );
 }
 

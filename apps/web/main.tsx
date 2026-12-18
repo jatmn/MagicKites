@@ -1533,6 +1533,7 @@ export function startDashboard(options?: StartDashboardOptions) {
           queueReadable={jobsData?.queueReadable}
           queueError={jobsError}
           period={fleetPeriod}
+          power={poolPowerControls(session, data)}
         />
       );
     } else if (section === "users" && route.section === "users" && session) {

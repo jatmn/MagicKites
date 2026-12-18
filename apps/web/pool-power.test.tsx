@@ -121,7 +121,7 @@ function makeControls(overrides: Partial<PowerControls> = {}): PowerControls {
   };
 }
 
-test("Pools links one compact status row per pool with actions only on the detail page", async () => {
+test("Pools links one compact status row per pool with a power switch in each powered row", async () => {
   const pools = await samplePools();
   const key = ["manager-releases", "pools"];
   queries.setQueryData(key, {
@@ -147,6 +147,7 @@ test("Pools links one compact status row per pool with actions only on the detai
   ).toEqual([
     "Pool",
     "Status",
+    "Power",
     "Runners",
     "Waiting",
     "CPU",
@@ -166,7 +167,9 @@ test("Pools links one compact status row per pool with actions only on the detai
   expect(html).toContain(">Shutting down</span>");
   expect(html).toContain(">0.2.0<");
   expect(html).not.toContain(">0.3.0<");
-  expect(html).not.toContain('role="switch"');
+  // Without power controls the switches show state but stay read-only.
+  expect(html.match(/role="switch"/g)).toHaveLength(3);
+  expect(html.match(/data-readonly="true"/g)).toHaveLength(3);
   expect(html).not.toContain("Runners checked");
   expect(html).not.toContain("Settings for");
   expect(html).not.toContain("mini-metric");

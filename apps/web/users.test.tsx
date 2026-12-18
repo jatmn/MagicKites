@@ -185,6 +185,19 @@ test("Users routes render one directory table, hiding numeric IDs and grant synt
       expect(html).toContain('data-slot="side-menu"');
       expect(html).toContain(`href="#/users/${id}" aria-current="page"`);
       expect(html).toContain(`>${label}</h2>`);
+      // Invites and Access requests explain themselves in one help tip by the title.
+      const help = {
+        requests:
+          "A request is logged when a GitHub user without access signs in and sees the No access screen.",
+        invites:
+          "Create invite makes a single-use link to copy and share. MagicKites doesn&#x27;t send email.",
+      }[id as string];
+      if (help)
+        expect(html).toMatch(
+          new RegExp(
+            `</h2><button[^>]*aria-label="${help.replaceAll(".", "\\.")}"`,
+          ),
+        );
       expect(html).toMatch(
         /Access requests<\/span><span[^>]+data-tone="attention"[^>]*>1<\/span>/,
       );

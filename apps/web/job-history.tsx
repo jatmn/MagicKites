@@ -376,6 +376,7 @@ export function JobHistory({
   const [more, setMore] = useState(() =>
     Object.keys(extraFilters).some((key) => params.has(key)),
   );
+  const poolFilter = params.get("pool") ?? "";
   return (
     <PageShell
       header={
@@ -421,20 +422,22 @@ export function JobHistory({
             />
           </FormField>
           <FormField label="Pool" htmlFor="history-pool">
-            <Input
+            <NativeSelect
               id="history-pool"
               name="pool"
-              list="history-pools"
-              placeholder="All pools"
-              defaultValue={params.get("pool") ?? ""}
-            />
-            <datalist id="history-pools">
+              defaultValue={poolFilter}
+            >
+              <option value="">All pools</option>
+              {poolFilter &&
+                !pools.some((pool) => pool.poolId === poolFilter) && (
+                  <option value={poolFilter}>{poolFilter}</option>
+                )}
               {pools.map((pool) => (
                 <option key={pool.poolId} value={pool.poolId}>
                   {pool.poolName}
                 </option>
               ))}
-            </datalist>
+            </NativeSelect>
           </FormField>
           {(
             [

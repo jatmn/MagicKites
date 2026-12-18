@@ -36,6 +36,48 @@ export const shellLabels = {
     "MagicKites can read Bunny but can't create, change or delete runners until an admin turns this on (provider writes).",
 } as const;
 
+/** Hover help for the provider and status tags in the Pools list. */
+export const poolTagHelp: Readonly<Record<string, string>> = {
+  Buildkite: "Runs Buildkite jobs from this pool's queue.",
+  GitHub: "Runs GitHub Actions jobs.",
+  Shared: "Runs both Buildkite and GitHub Actions jobs.",
+  "Above Bunny limits":
+    "Some runners use more than Bunny allows for this app. Check runner sizes.",
+  "Couldn't check Bunny":
+    "MagicKites couldn't read this pool's runners from Bunny, so status may be out of date.",
+  "Runner data stale":
+    "Runner status comes from an older check. MagicKites keeps retrying.",
+  "Couldn't check agents":
+    "MagicKites couldn't read this pool's Buildkite agents, so busy counts may be missing.",
+  "Scaling settings missing":
+    "No scaling settings are saved, so no runners start. Save them in the pool's Settings.",
+  "Check scaling settings":
+    "The saved scaling settings have a problem. Review them in the pool's Settings.",
+  "Runner limit reached":
+    "The pool already runs its maximum number of runners, so new jobs wait.",
+  "Limits not enforced":
+    "At least one runner reports that its CPU and memory limits aren't enforced, so Bunny's maximum applies.",
+  "Intake paused":
+    "Runners finish their running jobs but take no new ones until intake resumes.",
+  "Long queue wait":
+    "A job has waited longer than this pool's wait alert threshold.",
+  "Runner activity unknown":
+    "MagicKites couldn't tell whether this pool's runners are busy.",
+  "Shutting down":
+    "The pool is turned off. Runners stop after their running jobs finish.",
+  Off: "The pool is turned off, so no runners start.",
+  Busy: "At least one runner is running a job.",
+  Idle: "Runners are ready and waiting for jobs.",
+};
+
+export const jobsLabels = {
+  pauseIntakeHelp:
+    "Pausing lets running jobs finish, then runners take no new jobs. Queued jobs keep waiting until you resume.",
+  resumeIntakeHelp: "Resuming lets runners take queued jobs again.",
+  approvalsHelp:
+    "GitHub jobs from forks or unverified contributors wait here until a manager approves or rejects them.",
+} as const;
+
 export const fleetLabels = {
   runnerSetup: "Runner setup",
   runnerSetupTooltip:
@@ -180,11 +222,10 @@ export const runnerActionLabels = {
 } as const;
 
 export const runnerDetailLabels = {
-  resourcesHeading: "Runner resources",
+  agentHeading: "Agent & status",
+  resourcesHeading: "Resources",
   cpuUsedLimit: "CPU used / limit",
-  cpuLimit: "CPU limit",
   memoryUsedLimit: "Memory used / limit",
-  memoryLimit: "Memory limit",
   tempDiskUsedLimit: "Temporary disk used / limit",
   tempDiskTooltip:
     "10 GB temporary disk per container, wiped when the runner stops (ephemeral storage). Bunny's API reports a single per-pod figure, not the sum of all containers in a multi-container pod.",
@@ -192,7 +233,9 @@ export const runnerDetailLabels = {
     "Temporary disk used inside the runner container, measured on disk (not df) and reported by the runner for diagnosis.",
   dataSentOut: "Data sent out",
   dataSentOutTooltip: "Network traffic leaving the runner (egress).",
-  runnerHeading: "Runner",
+  runnerHeading: "Runner info",
+  runtimeHeading: "Runtime & IDs",
+  firstSeenTooltip: "When MagicKites first saw this runner on Bunny.",
   runnerState: "Bunny runner status",
   status: "Bunny service status",
   lastExitCode: "Last exit code",
@@ -230,7 +273,12 @@ export const poolSettingsLabels = {
   presetKeep1Tooltip: "Jobs start instantly, at the cost of one idle runner.",
   presetWorkingHours: "Working hours",
   presetWorkingHoursTooltip:
-    "Keep runners open during scheduled working hours.",
+    "Keep runners open during scheduled working hours, starting with your opening runner count.",
+  presetWorkingHoursUnavailable:
+    "Set working hours under Schedule to enable Working hours.",
+  presetsHelp:
+    "Choose a preset to fill the form below, then edit the fields before saving.",
+  presetsScheduleHelp: "Every preset respects your saved working hours.",
   modeFixed: "Always N runners",
   modeActivity: "Follow running jobs",
   modeQueue: "Follow waiting jobs, down to zero",

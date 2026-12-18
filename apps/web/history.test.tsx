@@ -632,20 +632,37 @@ test("stale fleet updates do not show healthy even when there are no open alerts
   expect(html.match(/data-size="compact"/g)).toHaveLength(2);
 });
 
-test("empty ContainerTimes shows 0 runner hours instead of Unknown", () => {
-  const html = renderToStaticMarkup(
+test("runner lifetimes are their own section without a second runner hours card", () => {
+  const empty = renderToStaticMarkup(
     <ContainerTimes
       summary={{
-        observedRunnerHours: null,
         lifetimeCounts: [0, 0, 0, 0, 0],
         containersList: [],
         moreContainers: false,
       }}
     />,
   );
-  expect(html).not.toContain("Unknown");
-  expect(html).toContain(">Runner hours in this period</span>");
-  expect(html).toContain(">0 h</span>");
+  expect(empty).not.toContain("Unknown");
+  expect(empty).not.toContain("Runner hours");
+  expect(empty).toMatch(
+    /^<section[^>]*aria-label="How long runners lasted"[^>]*>[\s\S]*<h3>How long runners lasted<\/h3>/,
+  );
+  expect(empty).toContain("No finished runners in this period.");
+  // All five lifetime buckets share one auto-fit row instead of a 4 + 1 grid.
+  const ended = renderToStaticMarkup(
+    <ContainerTimes
+      summary={{
+        lifetimeCounts: [1, 2, 3, 4, 5],
+        containersList: [],
+        moreContainers: false,
+      }}
+    />,
+  );
+  const grids = ended.match(/data-slot="stat-card-grid"[^>]*class="[^"]*"/g);
+  expect(grids).toHaveLength(1);
+  expect(grids?.[0]).toContain("auto-fit");
+  expect(ended).not.toContain("min-[720px]:grid-cols-4");
+  expect(ended.match(/data-slot="stat-card"/g)).toHaveLength(5);
 });
 
 test("per-tab filter scoping includes Size and hides inapplicable filters while Cost tab hides when caller lacks cost access", () => {

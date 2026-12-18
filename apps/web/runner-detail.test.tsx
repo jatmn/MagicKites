@@ -162,3 +162,31 @@ test("unready runner with unknown status explains the missing report and preserv
   );
   expect(failed).not.toContain(fallback);
 });
+
+test("Runner details group fields into compact sub-cards with each limit shown once", () => {
+  const base = makeRow(null);
+  const firstSeenAt = Date.UTC(2026, 0, 2, 3, 4, 5);
+  const row: ContainerRow = { ...base, pod: { ...base.pod, firstSeenAt } };
+  const html = renderToStaticMarkup(<RunnerDiagnostics row={row} />);
+  const titles = [...html.matchAll(/data-slot="card-title">([^<]*)</g)].map(
+    ([, title]) => title,
+  );
+  expect(titles).toEqual([
+    "Agent &amp; status",
+    "Resources",
+    "Runner info",
+    "Runtime &amp; IDs",
+  ]);
+  // Limits appear only inside the used / limit readings.
+  expect(html).not.toMatch(/<dt>(CPU|Memory) limit<\/dt>/);
+  expect(html.match(/<dt>CPU used \/ limit<\/dt>/g)).toHaveLength(1);
+  expect(html.match(/<dt>Memory used \/ limit<\/dt>/g)).toHaveLength(1);
+  expect(html).toContain("2 cores");
+  // A live runner shows when it was first seen instead of a dash.
+  expect(html).toContain(`<dt>First seen <button`);
+  expect(html).toContain(`dateTime="${new Date(firstSeenAt).toISOString()}"`);
+  // IDs sit together in the Runtime & IDs card.
+  const runtime = html.slice(html.indexOf("Runtime &amp; IDs"));
+  for (const label of ["Runner ID", "Pod ID", "Container ID", "Agent ID"])
+    expect(runtime).toContain(`<dt>${label}</dt>`);
+});
