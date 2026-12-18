@@ -627,6 +627,22 @@ export async function recentSystemAttempts(
   }));
 }
 
+/** Whether the pool's latest runner setup rollout toward this revision ended needing attention. */
+export async function configRolloutNeedsAttention(
+  store: BatchRunner,
+  poolId: string,
+  configRevision: number,
+): Promise<boolean> {
+  const [rows] = await store.runBatch([
+    {
+      sql: `SELECT phase FROM operations WHERE pool_id = $poolId AND reason = 'config-rollout'
+        AND json_extract(target_json, '$.configRevision') = $revision ORDER BY rowid DESC LIMIT 1`,
+      args: { $poolId: poolId, $revision: configRevision },
+    },
+  ]);
+  return rows?.[0]?.phase === "needs_attention";
+}
+
 /**
  * Bring a control-loop operation's deadline forward to now, so the engine
  * winds it down at its next step: it finishes an in-flight create or

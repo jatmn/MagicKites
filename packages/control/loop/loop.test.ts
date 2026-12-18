@@ -2068,6 +2068,31 @@ test("a one-runner pool at its ceiling rolls a saved runner setup over once idle
   await rollsOverWhenIdle(null);
 });
 
+test("a runner setup rollout that needs attention waits for the next save instead of resubmitting every pass", async () => {
+  const f = await fixture(fixed(1), { ceiling: 1 });
+  f.addRunner();
+  await saveSetup(f, { region: "UK" });
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted" });
+  f.finishAll("needs_attention");
+  const stuck = async () => {
+    f.advance(minute);
+    expect((await runPass(f.deps))[0]).toMatchObject({
+      outcome: "config-rollout-needs-attention",
+    });
+  };
+  await stuck();
+  await stuck();
+  await stuck();
+  expect(rollouts(f)).toHaveLength(1);
+  await saveSetup(f, { region: "FR" });
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted" });
+  expect(rollouts(f)).toEqual([
+    expect.objectContaining({ intent: "config-rollout:runner-1:1" }),
+    expect.objectContaining({ intent: "config-rollout:runner-1:2" }),
+  ]);
+});
+
 test("saving again during a rollout supersedes it, and the next pass rolls out the latest setup", async () => {
   const f = await fixture(fixed(2));
   f.addRunner();

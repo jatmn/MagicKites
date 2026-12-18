@@ -56,6 +56,7 @@ import {
   type BunnyClient,
 } from "../../providers/bunny.ts";
 import {
+  configRolloutNeedsAttention,
   idleRecoveryRetriesExhausted,
   lastIntentAttempt,
   loadLoopState,
@@ -2546,8 +2547,17 @@ async function upgrade(
   }
   // A saved runner setup has no reduced-capacity approval to wait for. The engine creates the successor
   // first when the pool, fleet and account have room, and otherwise retires the idle runner first, even a
-  // pool's only one, so a pool at its ceiling still rolls over.
-  if (drift === "config" && candidate.releaseDigest === pool.imageDigest)
+  // pool's only one, so a pool at its ceiling still rolls over. One that needed attention waits for the
+  // next save instead of failing again every pass.
+  if (drift === "config" && candidate.releaseDigest === pool.imageDigest) {
+    if (
+      await configRolloutNeedsAttention(
+        deps.store,
+        pool.poolId,
+        pool.configRevision,
+      )
+    )
+      return { poolId: pool.poolId, outcome: "config-rollout-needs-attention" };
     return submit(
       deps,
       lease,
@@ -2564,6 +2574,7 @@ async function upgrade(
       now,
       "config-rollout",
     );
+  }
   // Retiring first is allowed only with another runner left working (connected and not paused), so a
   // successor that never registers can't leave the pool with none. The approval goes to the engine even with
   // room under the ceilings, since a full account quota can still leave no room to create first.
