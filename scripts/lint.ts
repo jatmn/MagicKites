@@ -356,9 +356,26 @@ async function runNativeLinters(
   return errors;
 }
 
+/** Web rules a baseline has ever recorded: its known list plus any rule with a count. */
+export function knownWebRulesOf(
+  web: Partial<WebRulesBaseline> | undefined,
+): Set<string> {
+  return new Set([
+    ...(web?.knownRules ?? []),
+    ...Object.values(web?.violations ?? {}).flatMap((rules) =>
+      Object.keys(rules),
+    ),
+  ]);
+}
+
+/**
+ * `newWebRules` may record first counts for web rules the existing baseline has never listed, so a PR that
+ * adds a rule can baseline its current violations once. A rule already in the baseline only shrinks.
+ */
 export function validateBaselineShrinkOnly(
   existing: Partial<LintBaseline>,
   next: LintBaseline,
+  newWebRules: ReadonlySet<string> = new Set(),
 ): string[] {
   const regressions: string[] = [];
 
@@ -409,9 +426,18 @@ export function validateBaselineShrinkOnly(
   }
 
   if (existing.web) {
+    const knownWebRules = knownWebRulesOf(existing.web);
+    for (const rule of newWebRules) {
+      if (knownWebRules.has(rule)) {
+        regressions.push(
+          `web rule ${rule} is already in the baseline; --record-new-rule only records a rule's first counts`,
+        );
+      }
+    }
     for (const [file, rules] of Object.entries(next.web.violations)) {
       const allowedRules = existing.web.violations[file] ?? {};
       for (const [rule, count] of Object.entries(rules)) {
+        if (newWebRules.has(rule) && !knownWebRules.has(rule)) continue;
         const allowed = allowedRules[rule] ?? 0;
         if (count > allowed) {
           regressions.push(
@@ -429,6 +455,15 @@ async function main(): Promise<void> {
   const repoRoot = resolve(import.meta.dir, "..");
   const baselinePath = resolve(repoRoot, "scripts/lint-baseline.json");
   const updateBaseline = process.argv.includes("--update-baseline");
+  const newWebRules = new Set(
+    process.argv
+      .filter((arg) => arg.startsWith("--record-new-rule="))
+      .map((arg) => arg.slice("--record-new-rule=".length)),
+  );
+  if (newWebRules.size > 0 && !updateBaseline) {
+    console.error("--record-new-rule only applies with --update-baseline.");
+    process.exit(1);
+  }
   const trackedFiles = listTrackedFiles(repoRoot);
 
   const oxlintJson = runOxlintJson(repoRoot);
@@ -478,9 +513,20 @@ async function main(): Promise<void> {
       web: {
         violations: webProbe.counts,
         semanticControlExceptions,
+        knownRules: [
+          ...new Set([
+            ...knownWebRulesOf(existing.web),
+            ...newWebRules,
+            ...knownWebRulesOf({ violations: webProbe.counts }),
+          ]),
+        ].toSorted(),
       },
     };
-    const regressions = validateBaselineShrinkOnly(existing, nextBaseline);
+    const regressions = validateBaselineShrinkOnly(
+      existing,
+      nextBaseline,
+      newWebRules,
+    );
     if (regressions.length > 0) {
       console.error(
         `Refusing to raise scripts/lint-baseline.json (${regressions.length} increase${regressions.length === 1 ? "" : "s"}):\n  ${regressions.slice(0, 15).join("\n  ")}${regressions.length > 15 ? `\n  … and ${regressions.length - 15} more` : ""}\nFix the new violations instead of raising the baseline.`,

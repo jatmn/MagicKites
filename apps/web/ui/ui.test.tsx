@@ -54,6 +54,7 @@ import {
   NativeSelect,
   PageHeader,
   PageShell,
+  Panel,
   PhaseTimeline,
   Select,
   SelectContent,
@@ -942,6 +943,34 @@ describe("apps/web/ui shared layer", () => {
     expect(
       renderToStaticMarkup(<NativeDialog aria-label="Dialog" />),
     ).toContain("[--tile:var(--surface)]");
+  });
+
+  test("nested panels share the bordered tile surface, inset inside a card", () => {
+    const panel = classList(
+      renderToStaticMarkup(<Panel>CPU 2 of 4</Panel>),
+      /<div[^>]*data-slot="panel"[^>]*>/,
+    );
+    for (const cls of [
+      "rounded-[var(--radius)]",
+      "border",
+      "border-[var(--border)]",
+      "bg-[var(--tile)]",
+    ]) {
+      expect(panel).toContain(cls);
+    }
+    expect(panel).not.toContain("bg-[var(--surface)]");
+    expect(panel).not.toContain("bg-[var(--paper)]");
+    expect(
+      renderToStaticMarkup(
+        <Card>
+          <CardContent>
+            <Panel>CPU 2 of 4</Panel>
+          </CardContent>
+        </Card>,
+      ),
+    ).toMatch(
+      /<section[^>]*\[--tile:var\(--surface\)\][^>]*>.*data-slot="panel"/s,
+    );
   });
 
   test("group table rows shade a parent row; plain rows keep the table background", () => {

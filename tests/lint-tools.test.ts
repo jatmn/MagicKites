@@ -1033,7 +1033,7 @@ test("check-web-rules keeps formatters, disclosures, card sections and refresh i
   expect(dirty.counts["apps/web/bad.tsx"]).toMatchObject({
     "local-formatter": 4,
     "local-currency-format": 3,
-    "raw-disclosure": 1,
+    "raw-disclosure": 2,
     "card-structure": 2,
     "page-refresh-button": 2,
   });
@@ -1042,6 +1042,173 @@ test("check-web-rules keeps formatters, disclosures, card sections and refresh i
     dirty.errors.some((err) =>
       err.includes(
         "apps/web/bad.tsx: local-formatter has 4 violations (baseline allows 0)",
+      ),
+    ),
+  ).toBe(true);
+});
+
+test("check-web-rules keeps surfaces, notices, attention lists, switches and disclosures on shared components", () => {
+  const root = makeTempDir("magickites-web-shared-surfaces-");
+  const emptyBaseline: WebRulesBaseline = {
+    violations: {},
+    semanticControlExceptions: [],
+  };
+  // Shared components and the global chrome own their surfaces and live regions.
+  writeRel(
+    root,
+    "apps/web/ui/sample.tsx",
+    [
+      'import * as SwitchPrimitive from "@radix-ui/react-switch";',
+      'import { noticeClasses } from "./alert.tsx";',
+      "export function Sample({ on }: any) {",
+      "  return (",
+      '    <div className="rounded-md border bg-[var(--tile)]">',
+      '      <div className={noticeClasses} role="status" />',
+      '      <span role="switch" aria-checked={on} />',
+      "      <SwitchPrimitive.Root />",
+      "    </div>",
+      "  );",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  writeRel(
+    root,
+    "apps/web/dashboard-shell.tsx",
+    [
+      'import { noticeClasses } from "./ui/alert.tsx";',
+      "export function Shell({ on }: any) {",
+      "  return (",
+      "    <>",
+      '      <div id="notice" className={cn(noticeClasses, "mb-4")} role="status" />',
+      '      <section className="rounded-[var(--radius)] bg-[var(--paper)] p-5">{on}</section>',
+      "    </>",
+      "  );",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  // Pages on the shared equivalents, plus lookalikes that must stay quiet:
+  // borders without a surface, hover and state fills, positioned overlays,
+  // plain live regions, and expand buttons.
+  writeRel(
+    root,
+    "apps/web/clean-surfaces.tsx",
+    [
+      'import { Alert, AttentionList, Button, Card, CardContent, Disclosure, LabeledSwitch, Panel, StatCard, Switch, TableRow } from "./ui/index.ts";',
+      'const inset = "grid gap-2 rounded-md p-3";',
+      "export function Clean({ on, open, toggle, items }: any) {",
+      "  return (",
+      '    <Card className="min-w-0">',
+      "      <CardContent>",
+      '        <StatCard label="Busy" value={2} className="col-span-2" />',
+      '        <Panel className="col-span-full">{on}</Panel>',
+      "        <div className={inset}>{on}</div>",
+      '        <div className="rounded-md border border-[var(--border)] p-3">{on}</div>',
+      '        <div className="rounded-md border hover:bg-[var(--tile)] data-[active=true]:bg-[var(--paper)]">{on}</div>',
+      '        <ul className="absolute rounded-md border bg-[var(--paper)]">{on}</ul>',
+      '        <div className="rounded-lg bg-[var(--surface)]">{on}</div>',
+      '        <Alert tone="attention" role="status" badge="Saved">{on}</Alert>',
+      '        <span role="status" className="text-[var(--muted)]">{on}</span>',
+      "        <AttentionList items={items} />",
+      '        <Switch checked={on} aria-label="Enabled" />',
+      '        <LabeledSwitch role="switch" aria-checked={on}>{on}</LabeledSwitch>',
+      "        <Button aria-expanded={open} onClick={toggle}>{on}</Button>",
+      '        <Disclosure label="Details">{on}</Disclosure>',
+      '        <TableRow variant="group" className="text-right" />',
+      "      </CardContent>",
+      "    </Card>",
+      "  );",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  const shared = [
+    "apps/web/ui/sample.tsx",
+    "apps/web/dashboard-shell.tsx",
+    "apps/web/clean-surfaces.tsx",
+  ];
+  const clean = checkWebRules({
+    repoRoot: root,
+    trackedFiles: shared,
+    baseline: emptyBaseline,
+  });
+  expect(clean.errors).toEqual([]);
+  expect(clean.violations).toEqual([]);
+
+  writeRel(
+    root,
+    "apps/web/bad-surfaces.tsx",
+    [
+      'import * as Collapsible from "@radix-ui/react-collapsible";',
+      'import * as SwitchPrimitive from "@radix-ui/react-switch";',
+      'import { noticeClasses } from "./ui/alert.tsx";',
+      'const nested = "grid gap-2 rounded-md border border-[var(--border)] bg-[var(--tile)] p-3";',
+      "export function Bad({ on, items }: any) {",
+      "  return (",
+      "    <>",
+      "      <div className={nested}>{on}</div>",
+      '      <section className={cn("rounded-[var(--radius)] border", on && "bg-(--surface)")}>{on}</section>',
+      '      <a href="#/x" className="grid rounded-[var(--radius)] bg-[var(--tile)] p-3">{on}</a>',
+      '      <div className="rounded-[var(--radius)] bg-[var(--paper)] p-4">{on}</div>',
+      '      <Card className="bg-[var(--surface)]"><CardContent>{on}</CardContent></Card>',
+      '      <StatCard label="Busy" value={2} className="bg-[var(--paper)]" />',
+      '      <TableRow className="bg-[var(--surface)] font-semibold" />',
+      '      <div className={noticeClasses} data-tone="error" role="alert">{on}</div>',
+      '      <div role="status" className="rounded-md border-l-4 bg-[var(--warn-soft)] px-3">{on}</div>',
+      // Translucent fills still paint the surface or tone.
+      '      <div className="rounded-md border bg-[var(--tile)]/80">{on}</div>',
+      '      <span className="bg-(--paper)/50">{on}</span>',
+      '      <div role="alert" className="bg-[var(--error-soft)]/60">{on}</div>',
+      '      <section aria-label="Needs attention">{items}</section>',
+      "      <h3>Needs attention</h3>",
+      '      <button role="switch" aria-checked={on} />',
+      "      <span aria-checked={on} />",
+      "      <details><summary>{on}</summary></details>",
+      "      <Collapsible.Root />",
+      "      <SwitchPrimitive.Root />",
+      "    </>",
+      "  );",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  const dirty = checkWebRules({
+    repoRoot: root,
+    trackedFiles: [...shared, "apps/web/bad-surfaces.tsx"],
+    baseline: emptyBaseline,
+  });
+  expect(dirty.counts["apps/web/bad-surfaces.tsx"]).toMatchObject({
+    "ad-hoc-surface": 3,
+    "surface-token": 3,
+    "surface-override": 3,
+    "page-notice": 3,
+    "page-attention-list": 2,
+    "page-switch": 3,
+    "raw-disclosure": 3,
+  });
+  for (const file of shared) expect(dirty.counts[file]).toBeUndefined();
+  // Each message names the shared component to use instead.
+  const detailsOf = (rule: string) =>
+    dirty.violations
+      .filter((v) => v.rule === rule)
+      .map((v) => v.detail)
+      .join("\n");
+  expect(detailsOf("ad-hoc-surface")).toContain(
+    "use Card for a section, StatCard for a KPI or Panel for a nested panel",
+  );
+  expect(detailsOf("surface-token")).toContain("Card, StatCard and Panel");
+  expect(detailsOf("surface-override")).toContain('TableRow variant="group"');
+  expect(detailsOf("page-notice")).toContain("use Alert");
+  expect(detailsOf("page-attention-list")).toContain("use AttentionList");
+  expect(detailsOf("page-switch")).toContain("use Switch or LabeledSwitch");
+  expect(detailsOf("raw-disclosure")).toContain(
+    "use Disclosure or TechnicalDetails",
+  );
+  expect(
+    dirty.errors.some((err) =>
+      err.includes(
+        "apps/web/bad-surfaces.tsx: ad-hoc-surface has 3 violations (baseline allows 0)",
       ),
     ),
   ).toBe(true);
@@ -1117,4 +1284,40 @@ test("validateBaselineShrinkOnly rejects increases across oxlint, styles, and we
   expect(
     regressions.some((r) => r.includes("web.violations apps/web/b.tsx")),
   ).toBe(true);
+
+  // A newly added web rule may record its first counts once, by name; a rule already listed still only shrinks.
+  const firstCounts: LintBaseline = {
+    ...shrunk,
+    web: {
+      violations: {
+        "apps/web/a.tsx": { "raw-paragraph": 1, "page-notice": 2 },
+        "apps/web/b.tsx": { "page-notice": 1 },
+      },
+      semanticControlExceptions: [],
+    },
+  };
+  expect(validateBaselineShrinkOnly(existing, firstCounts)).toHaveLength(2);
+  expect(
+    validateBaselineShrinkOnly(existing, firstCounts, new Set(["page-notice"])),
+  ).toEqual([]);
+  expect(
+    validateBaselineShrinkOnly(existing, shrunk, new Set(["raw-paragraph"])),
+  ).toEqual([
+    "web rule raw-paragraph is already in the baseline; --record-new-rule only records a rule's first counts",
+  ]);
+
+  // A rule whose count reached zero stays known, so it cannot be recorded again.
+  const clearedNotice: LintBaseline = {
+    ...existing,
+    web: { ...existing.web, knownRules: ["page-notice", "raw-paragraph"] },
+  };
+  expect(
+    validateBaselineShrinkOnly(
+      clearedNotice,
+      firstCounts,
+      new Set(["page-notice"]),
+    ),
+  ).toContain(
+    "web rule page-notice is already in the baseline; --record-new-rule only records a rule's first counts",
+  );
 });

@@ -33,6 +33,7 @@ export {
   CardFooter,
   CardHeader,
   CardTitle,
+  Panel,
 } from "./card.tsx";
 export { ChoiceCard } from "./choice-card.tsx";
 export { Checkbox } from "./checkbox.tsx";

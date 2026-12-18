@@ -59,3 +59,17 @@ export function CardFooter({ className, ...props }: ComponentProps<"div">) {
     />
   );
 }
+
+/** A nested panel on the tile surface: raised on the page and inset inside a Card. */
+export function Panel({ className, ...props }: ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="panel"
+      className={cn(
+        "grid min-w-0 gap-[var(--space-2)] rounded-[var(--radius)] border border-[var(--border)] bg-[var(--tile)] p-[var(--space-3)]",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
