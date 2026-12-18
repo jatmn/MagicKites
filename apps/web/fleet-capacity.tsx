@@ -273,10 +273,11 @@ export function DomainSettings({
       <div className={formGridClasses}>
         <FormField
           label="Public URL"
-          htmlFor="manager-public-url"
           help="Check certificate issuance and Force SSL in Bunny."
         >
-          <Input id="manager-public-url" value={domains.publicUrl} readOnly />
+          <a className="break-all" href={domains.publicUrl}>
+            {domains.publicUrl}
+          </a>
         </FormField>
         <FormField label="Extra hosts" htmlFor="manager-extra-hosts">
           <Input

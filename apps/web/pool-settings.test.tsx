@@ -1829,7 +1829,11 @@ test("the installation checklist gives exact DNS, HTTPS and OAuth instructions",
   // Every value is read-only and comes from the deployment configuration.
   expect(shown).toContain(">Read-only<");
   expect(shown).toContain("deployment configuration");
-  expect(shown.match(/<input[^>]*readOnly=""/g)).toHaveLength(4);
+  expect(shown.match(/<input[^>]*readOnly=""/g)).toHaveLength(3);
+  // The public URL stays a link to the dashboard host.
+  expect(shown).toContain(
+    '<a class="break-all" href="https://ci.example.org">',
+  );
   expect(shown).not.toContain("See Hostnames in Bunny");
   // The callback has a copy button beside its field.
   expect(shown).toMatch(
@@ -1847,5 +1851,5 @@ test("the installation checklist gives exact DNS, HTTPS and OAuth instructions",
         '" target="_blank" rel="noopener noreferrer"[^>]*>[\\s\\S]*?<span>See Hostnames in Bunny</span></a>',
     ),
   );
-  expect(linked.match(/<input[^>]*readOnly=""/g)).toHaveLength(3);
+  expect(linked.match(/<input[^>]*readOnly=""/g)).toHaveLength(2);
 });

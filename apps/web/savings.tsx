@@ -275,7 +275,11 @@ function leaderboardColumns({
                   variant="outline"
                   size="sm"
                   disabled={!!busyPoolId}
-                  aria-label={action.label + " for " + r.poolName}
+                  aria-label={
+                    (busyPoolId === r.poolId ? "Saving…" : action.label) +
+                    " for " +
+                    r.poolName
+                  }
                   onClick={() => onApplyScaleToZero?.(target)}
                 >
                   {busyPoolId === r.poolId ? "Saving…" : action.label}

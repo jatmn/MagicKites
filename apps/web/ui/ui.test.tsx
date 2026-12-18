@@ -26,6 +26,7 @@ import {
   Checkbox,
   ChoiceCard,
   CopyButton,
+  copyButtonState,
   copyToClipboard,
   DataTable,
   DetailsSheet,
@@ -1543,6 +1544,16 @@ test("CopyButton copies its value and reports blocked clipboards", async () => {
       value: {},
     });
     expect(await copyToClipboard("anything")).toBe(false);
+    // A blocked clipboard is reported, not silent.
+    expect(copyButtonState("Copy callback URL", false)).toEqual({
+      text: "Copy failed",
+      name: "Copy callback URL: the browser blocked the clipboard, select the text instead",
+      icon: "copy",
+    });
+    expect(copyButtonState("Copy callback URL", true).text).toBe("Copied");
+    expect(copyButtonState("Copy callback URL", null).name).toBe(
+      "Copy callback URL",
+    );
   } finally {
     if (original) Object.defineProperty(globalThis, "navigator", original);
   }

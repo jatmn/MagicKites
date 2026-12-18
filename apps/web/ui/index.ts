@@ -41,6 +41,7 @@ export { cn } from "./cn.ts";
 export { DetailsSheet, type DetailsSheetProps } from "./details-sheet.tsx";
 export {
   CopyButton,
+  copyButtonState,
   copyToClipboard,
   type CopyButtonProps,
 } from "./copy-button.tsx";

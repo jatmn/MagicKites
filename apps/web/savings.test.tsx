@@ -323,6 +323,19 @@ test("PoolEfficiencyLeaderboard renders plain-language scale-to-zero action only
   expect(html).toContain('aria-label="Scale to zero for Idle Pool"');
   expect(html).toContain('data-hint="Scale to zero after 2 min idle"');
   expect(html).not.toContain("<span>Scale to zero after 2 min idle</span>");
+  // While a pool saves, its accessible name carries the visible "Saving…" text.
+  const saving = renderToStaticMarkup(
+    <PoolEfficiencyLeaderboard
+      pools={pools}
+      rows={rows}
+      busyPoolId={idleRow.poolId}
+      applyScaleToZero={async () => "ok"}
+      onApplyScaleToZero={() => {}}
+      openSettings={() => {}}
+    />,
+  );
+  expect(saving).toContain('aria-label="Saving… for Idle Pool"');
+  expect(saving).toContain("<span>Saving…</span>");
 
   const rowBlocks = html.match(/<tr[^>]*>[\s\S]*?<\/tr>/g) ?? [];
   const rowFor = (name: string) =>
