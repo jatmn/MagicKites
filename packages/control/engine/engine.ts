@@ -3676,7 +3676,10 @@ async function forceStopping(step: Stepper): Promise<boolean> {
   return stop?.lease === true && stop.force;
 }
 
-/** The next runner a Force stop removes: any with an app that no retirement already holds. */
+/**
+ * The next runner a Force stop removes: the first ready or starting runner with an app. It doesn't skip runners
+ * a retirement already holds, so an interrupted forced removal picks the same runner again and finishes it.
+ */
 function forcedStopRunner(live: readonly EngineRunner[]): EngineRunner | null {
   return (
     live.find(
