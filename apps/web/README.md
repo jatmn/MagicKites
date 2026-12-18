@@ -1,6 +1,6 @@
 # Fleet dashboard
 
-The dashboard opens on **Fleet**, which summarizes active runners, completed jobs, CPU, memory and items needing attention. Select **Active runners** or **Runners** to search, filter and export the runner list. Use the section links for **Pools**, **Jobs**, **Alerts**, **Analytics**, **Costs**, **Savings**, **Releases**, and **Settings**. Each section can be bookmarked, and each pool has a detail link in **Pools**.
+The dashboard opens on **Fleet**, which summarizes active runners, completed jobs, CPU, memory and items needing attention. Select **Active runners** or **Runners** to search, filter and export the runner list. Use the section links for **Pools**, **Jobs**, **Alerts**, **Analytics**, **Costs**, **Savings**, **Releases**, and **Settings**. Each section can be bookmarked, and each pool has a detail link in **Pools**. Expand **Pools** in the navigation to open a pool’s pages directly.
 
 **Alerts** shows open, acknowledged and resolved alerts. Informational alerts appear under **Open** with a separate count. Users with alert permissions can acknowledge warnings and critical alerts or dismiss visible alerts in their scope. **Activity log** lists recent events. Choose **View details** for an event, or filter by category, pool and search text before exporting CSV or JSON.
 
@@ -33,7 +33,7 @@ The collector samples recently verified agents, so some jobs may be missing. A d
 
 Open a pool to see **Overview**. Select **Runners** for that pool’s runners, or **Jobs** for its live queue and recent jobs. Starting jobs count as waiting. Select **Jobs in period** to open **Analytics → Jobs** for the same pool and period. The CPU and memory cards link to **Analytics → Resources**.
 
-The activity bars average complete runner observations. A runner shutting down while finishing a job counts once in the shutdown segment. The line reconstructs the highest number of jobs waiting at once in each interval from recorded queue and start times. It excludes unfinished jobs and can understate earlier peaks while work is in progress. Gaps indicate missing evidence. Scaling markers open the selected event in **Activity log**.
+The activity chart draws one line per runner state, averaging complete runner observations. A runner shutting down while finishing a job counts once as shutting down. The waiting jobs line reconstructs the highest number of jobs waiting at once in each interval from recorded queue and start times. It excludes unfinished jobs and can understate earlier peaks while work is in progress. Gaps indicate missing evidence. Scaling markers open the selected event in **Activity log**.
 
 Open **Pools → New pool** (`#/pools/new`) as an installation Admin, even when no pools exist. Older `#/setup` links redirect here. Enter the pool name and region, choose a runner size, then choose how to route jobs. Each size card estimates the hourly CPU and memory cost for one runner at Bunny’s standard rates. Expand **Advanced** for manual image settings, **Maximum runners**, extra services, volumes or a remote builder.
 

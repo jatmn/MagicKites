@@ -4,10 +4,12 @@ import {
   dashboardHref,
   dashboardNavGroups,
   parseDashboardRoute,
+  poolPageLinks,
   resolveDashboardRedirect,
   type DashboardRoute,
 } from "./dashboard-navigation.ts";
 import { DashboardNav } from "./dashboard-pages.tsx";
+import { poolPageAccess } from "./settings.ts";
 
 describe("dashboard navigation routes and redirects (#268)", () => {
   test("parses and round-trips every route in the #268 information architecture", () => {
@@ -236,6 +238,87 @@ describe("dashboard navigation routes and redirects (#268)", () => {
       'href="#/runners" data-section="runners" aria-current="location"',
     );
   });
+});
+
+function strip(html: string) {
+  return html.replace(/ class="[^"]*"/g, "");
+}
+
+test("Pools in the sidebar expands to the pools and pages the user can open", () => {
+  const session = {
+    pools: ["linux-a", "arm-b"] as const,
+    scopes: {
+      "view-status": ["linux-a", "arm-b"],
+      "view-policy": ["linux-a"],
+      "set-runner-resources": ["arm-b"],
+    },
+    capabilities: {
+      pool: ["view-status", "view-policy", "set-runner-resources"],
+    },
+  };
+  const armB = {
+    id: "arm-b",
+    name: "ARM B",
+    ...poolPageAccess(session, "arm-b"),
+  };
+  const pools = [
+    { id: "linux-a", name: "Linux A", ...poolPageAccess(session, "linux-a") },
+    armB,
+  ];
+  expect(pools.map(({ settings, configure }) => [settings, configure])).toEqual(
+    [
+      [true, false],
+      [false, true],
+    ],
+  );
+  expect(poolPageLinks("arm-b", armB).map(({ label }) => label)).toEqual([
+    "Overview",
+    "Runners",
+    "Jobs",
+    "Runner setup",
+  ]);
+
+  // On the Pools list the tree stays closed and Pools still opens the list.
+  const list = strip(
+    renderToStaticMarkup(
+      <DashboardNav route={{ section: "pools" }} canSeeUsage pools={pools} />,
+    ),
+  );
+  expect(list).toContain(
+    '<a href="#/pools" data-section="pools" aria-current="page">',
+  );
+  expect(list).toMatch(
+    /<button type="button" aria-expanded="false" aria-controls="([^"]+)" aria-label="Pools submenu">.*<ul id="\1" hidden="">/,
+  );
+
+  const html = strip(
+    renderToStaticMarkup(
+      <DashboardNav
+        route={{ section: "pools", poolId: "linux-a", subpage: "settings" }}
+        canSeeUsage
+        pools={pools}
+      />,
+    ),
+  );
+  expect(html).toContain(
+    '<a href="#/pools" data-section="pools" aria-current="location">',
+  );
+  expect(html).toContain(
+    'data-section="pool:linux-a" data-current="true" aria-expanded="true"',
+  );
+  expect(html).toContain('data-section="pool:arm-b" aria-expanded="false"');
+  const visible = html.replace(/<ul id="[^"]+" hidden="">.*?<\/ul>/g, "");
+  expect(visible.match(/href="[^"]+"/g)).toContain(
+    'href="#/pools/linux-a/settings/scaling"',
+  );
+  expect(visible).toContain(
+    '<a href="#/pools/linux-a/settings/scaling" data-section="pool:linux-a:settings" aria-current="page">',
+  );
+  expect(visible).not.toContain("#/pools/linux-a/runner-setup");
+  expect(visible).not.toContain("#/pools/arm-b");
+  expect(html).toContain('href="#/pools/arm-b/runner-setup"');
+  expect(html).not.toContain('href="#/pools/arm-b/settings');
+  expect(html.match(/aria-current="page"/g)).toHaveLength(1);
 });
 
 test("Settings restores the GitHub and Bunny price destinations through old bookmarks", () => {

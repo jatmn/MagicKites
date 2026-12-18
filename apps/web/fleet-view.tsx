@@ -70,6 +70,7 @@ import {
 import {
   dashboardHref,
   fleetPeriods,
+  poolPageLinks,
   type FleetPeriod,
   type PoolSubpage,
 } from "./dashboard-navigation.ts";
@@ -837,36 +838,11 @@ export function PoolsPanel({
   queueError?: string | undefined;
   alerts?: import("./activity-model.ts").AlertsPayload | undefined;
 }) {
-  const href = (destination: PoolSubpage) =>
-    dashboardHref({
-      section: "pools",
-      poolId: pool.id,
-      subpage: destination,
-      ...(destination === "settings"
-        ? { settingsSection: "scaling" as const }
-        : {}),
-    });
-  const menu = [
-    {
-      id: "overview",
-      label: "Overview",
-      href: dashboardHref({ section: "pools", poolId: pool.id, period }),
-    },
-    { id: "runners", label: "Runners", href: href("runners") },
-    { id: "jobs", label: "Jobs", href: href("jobs") },
-    ...(actions.settings
-      ? [{ id: "settings", label: "Settings", href: href("settings") }]
-      : []),
-    ...(actions.configure
-      ? [
-          {
-            id: "runner-setup",
-            label: "Runner setup",
-            href: href("runner-setup"),
-          },
-        ]
-      : []),
-  ];
+  const menu = poolPageLinks(
+    pool.id,
+    { settings: !!actions.settings, configure: !!actions.configure },
+    period,
+  );
   const overview = poolOverview(pool);
   const counts = runnerSegments(pool);
   const state = pool.power?.off

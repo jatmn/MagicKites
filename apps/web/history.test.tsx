@@ -33,10 +33,12 @@ import {
   OverviewNeedsAttention,
   overviewSparkSpecs,
   OverviewStatusHeader,
+  overviewPanels,
   runnerPanels,
   tabApplicableFilters,
   visibleAnalyticsTabs,
 } from "./history.tsx";
+import { poolActivityChart } from "./pool-overview.tsx";
 import { queries } from "./queries.ts";
 import { setRunnerSizeCatalog } from "./runner-size-catalog.ts";
 import { TabBar } from "./ui/tabs.tsx";
@@ -1041,15 +1043,15 @@ test("chart options auto-fit with 5% leading pad, honor Full range, place legend
   expect(formatAdaptiveYAxisTick(0.002, "USD", 0.004)).toBe("$0.002");
 });
 
-test("pool activity stacks runners, preserves gaps in the waiting line and draws scale markers in both themes", () => {
+test("pool activity draws runner states as lines, preserves gaps and draws scale markers in both themes", () => {
   const { from, width } = emptyReport;
   const data = {
     ...emptyReport,
-    to: from + 3 * width,
+    to: from + 4 * width,
     current: ["Busy", "Paused", "Waiting"].map((label) => ({
       id: label.toLowerCase(),
       label,
-      points: [1, null, 2].map((value, i) => ({
+      points: [1, null, 2, 3].map((value, i) => ({
         at: from + i * width,
         value,
         samples: value === null ? 0 : 1,
@@ -1078,23 +1080,26 @@ test("pool activity stacks runners, preserves gaps in the waiting line and draws
     const options = buildAnalyticsChartOptions({
       data,
       palette,
-      stacked: true,
-      unit: "count",
+      unit: poolActivityChart.unit,
+      stacked: poolActivityChart.stacked,
+      overlay: poolActivityChart.overlay,
+      fullRange: poolActivityChart.fullRange,
       isNarrow: palette !== samplePalette,
-      overlay: "waiting",
-      fullRange: true,
     });
     expect(options.series).toMatchObject([
-      { type: "bar", stack: "current" },
-      { type: "bar", stack: "current" },
+      { type: "line", connectNulls: false, color: palette.series[0] },
+      { type: "line", connectNulls: false, color: palette.series[1] },
       {
         type: "line",
         connectNulls: false,
         showSymbol: true,
+        z: 4,
         color: palette.series[2],
       },
       { id: "events", type: "scatter", symbol: "triangle" },
     ]);
+    for (const series of [options.series].flat())
+      expect(series).not.toHaveProperty("stack");
     const chart = init(null, null, {
       renderer: "svg",
       ssr: true,
@@ -1110,6 +1115,59 @@ test("pool activity stacks runners, preserves gaps in the waiting line and draws
       chart.dispose();
     }
   }
+});
+
+test("Analytics overview draws Runners by size and Jobs over time as line charts", () => {
+  const { from, width } = emptyReport;
+  const series = (labels: string[]) =>
+    labels.map((label, index) => ({
+      id: label.toLowerCase(),
+      label,
+      points: [3, null, 1, 2].map((value, i) => ({
+        at: from + i * width,
+        value: value === null ? null : value + index,
+        samples: value === null ? 0 : 1,
+      })),
+    }));
+  for (const [panel, labels] of [
+    [overviewPanels.runnersBySize, ["Standard", "Large"]],
+    [overviewPanels.jobsOverTime, ["Passed", "Failed", "Canceled"]],
+  ] as const) {
+    expect(panel.stacked).toBe(false);
+    const options = buildAnalyticsChartOptions({
+      data: {
+        ...emptyReport,
+        to: from + 4 * width,
+        current: series([...labels]),
+      },
+      palette: samplePalette,
+      unit: "count",
+      stacked: panel.stacked,
+      isNarrow: false,
+    });
+    expect([options.series].flat()).toMatchObject(
+      labels.map((name, index) => ({
+        type: "line",
+        name,
+        connectNulls: false,
+        color: samplePalette.series[index],
+      })),
+    );
+    for (const line of [options.series].flat())
+      expect(line).not.toHaveProperty("stack");
+    const html = renderToStaticMarkup(
+      <AnalyticsPanel
+        {...panel}
+        merged={undefined}
+        runnerReported={false}
+        seriesLimited={false}
+        link="overview"
+      />,
+    );
+    expect(html).toContain(`aria-label="${panel.title}"`);
+  }
+  expect(overviewPanels.runnersBySize.title).toBe("Runners by size");
+  expect(overviewPanels.jobsOverTime.title).toBe("Jobs over time");
 });
 
 test("reused analytics chart clears yAxis min when data transitions from non-negative to negative", () => {

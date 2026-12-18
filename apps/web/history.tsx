@@ -272,6 +272,20 @@ export const runnerPanels: readonly ChartPanel[] = [
   { title: analyticsPanelTitles.containerLifetime, metrics: ["lifetime"] },
 ];
 
+/** Analytics → Overview draws these as line charts, one line per series. */
+export const overviewPanels = {
+  runnersBySize: {
+    title: analyticsPanelTitles.runnersBySize,
+    metrics: ["runners"],
+    stacked: false,
+  },
+  jobsOverTime: {
+    title: analyticsPanelTitles.jobsOverTime,
+    metrics: ["passed", "failed", "canceled"],
+    stacked: false,
+  },
+} as const;
+
 const costPanels: readonly ChartPanel[] = [
   {
     title: analyticsPanelTitles.spendPerPeriod,
@@ -2740,23 +2754,18 @@ export function AnalyticsDashboard({
                 aria-label="Runners and jobs over time"
               >
                 <AnalyticsPanel
-                  title={analyticsPanelTitles.runnersBySize}
-                  metrics={["runners"]}
-                  stack
+                  {...overviewPanels.runnersBySize}
                   merged={runnersBySizeQuery.data}
                   runnerReported={false}
                   seriesLimited={false}
-                  stacked
                   link={`${link}-overview-size`}
                   fullRange={fullRange}
                   help={analyticsKpiLabels.runnersBySize.tooltip}
                 />
                 <AnalyticsPanel
-                  title={analyticsPanelTitles.jobsOverTime}
-                  metrics={["passed", "failed", "canceled"]}
-                  stack
+                  {...overviewPanels.jobsOverTime}
                   merged={mergeChartReports(
-                    ["passed", "failed", "canceled"],
+                    overviewPanels.jobsOverTime.metrics,
                     reports,
                     [],
                   )}
@@ -2767,7 +2776,6 @@ export function AnalyticsDashboard({
                         m === "passed" || m === "failed" || m === "canceled",
                     ),
                   )}
-                  stacked
                   link={`${link}-overview-jobs`}
                   fullRange={fullRange}
                   help={analyticsKpiLabels.jobsRun.tooltip}

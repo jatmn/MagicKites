@@ -54,6 +54,15 @@ export function poolOverviewPath(poolId: string, period: FleetPeriod) {
   return `/v1/analytics?${new URLSearchParams({ poolOverview: "1", pool: poolId, range: period })}`;
 }
 
+/** Pool activity draws one line per runner state with the peak waiting jobs on top. */
+export const poolActivityChart = {
+  label: "Runner states and peak waiting jobs",
+  unit: "count",
+  stacked: false,
+  overlay: "waiting",
+  fullRange: true,
+} as const;
+
 const PoolActivity = memo(function PoolActivity({
   data,
   status,
@@ -71,14 +80,7 @@ const PoolActivity = memo(function PoolActivity({
     return <EmptyState message="No activity recorded. Try a longer period." />;
   return (
     <Suspense fallback={<Alert>Loading activity chart…</Alert>}>
-      <AnalyticsChart
-        data={data}
-        label="Runner states and peak waiting jobs"
-        unit="count"
-        stacked
-        overlay="waiting"
-        fullRange
-      />
+      <AnalyticsChart data={data} {...poolActivityChart} />
     </Suspense>
   );
 });
