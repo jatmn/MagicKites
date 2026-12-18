@@ -310,7 +310,8 @@ export function describeLiveJobsFailure(failure: ProviderFailure): string {
         ? "Couldn't read Buildkite jobs: Buildkite didn't respond (timeout or network error). MagicKites will try again."
         : `Couldn't read Buildkite jobs: Buildkite was temporarily unavailable (HTTP ${failure.status}). MagicKites will try again.`;
     default:
-      return `Couldn't read Buildkite jobs: Buildkite returned a response MagicKites couldn't read${failure.status === undefined ? "" : ` (HTTP ${failure.status})`}. MagicKites will try again.`;
+      // An unreadable body can arrive with a success status, which names no cause.
+      return `Couldn't read Buildkite jobs: Buildkite returned a response MagicKites couldn't read${failure.status !== undefined && failure.status >= 400 ? ` (HTTP ${failure.status})` : ""}. MagicKites will try again.`;
   }
 }
 

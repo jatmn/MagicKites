@@ -45,6 +45,7 @@ import { fetchJson, queries } from "./queries.ts";
 import {
   AttentionList,
   EmptyState,
+  StatusMessage,
   TooltipHint,
   UsageReadout,
 } from "./ui/index.ts";
@@ -644,9 +645,7 @@ function PowerChangeStatus({
   power?: PowerControls | undefined;
 }) {
   return (
-    <output className="text-[length:var(--text-xs)] text-[var(--muted)] empty:sr-only">
-      {power?.changes.get(pool.id)?.message ?? ""}
-    </output>
+    <StatusMessage>{power?.changes.get(pool.id)?.message ?? ""}</StatusMessage>
   );
 }
 

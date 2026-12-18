@@ -1625,3 +1625,51 @@ test("one failed Jobs poll keeps known jobs without a warning; a second names th
     globalThis.fetch = original;
   }
 });
+
+function failWith(message: string) {
+  globalThis.fetch = (async () =>
+    Response.json({ message }, { status: 503 })) as unknown as typeof fetch;
+}
+
+test("a Jobs failure names an HTTP status only for Buildkite error statuses", async () => {
+  const queryKey = ["manager-panel", "/v1/jobs"];
+  const original = globalThis.fetch;
+  let html = "";
+  const jobs = createJobs({ hidden: true } as HTMLElement, {
+    createContainerRoot: () => ({
+      render(node) {
+        html = renderToStaticMarkup(node);
+      },
+    }),
+  });
+  try {
+    // No known jobs yet, so each failure shows at once.
+    failWith(
+      "Couldn't read Buildkite jobs: Buildkite returned a response MagicKites couldn't read (HTTP 200). MagicKites will try again.",
+    );
+    jobs.setSession({ ...managerSession, ...sampleJobsResponse.access });
+    jobs.setVisible(true);
+    await queries.refetchQueries({ queryKey });
+    expect(html).toContain(
+      "Buildkite returned jobs MagicKites couldn&#x27;t read. Retrying.",
+    );
+    expect(html).not.toContain("HTTP 200");
+    expect(html).toContain("No successful update yet.");
+
+    failWith(
+      "Couldn't read Buildkite jobs: Buildkite returned a response MagicKites couldn't read (HTTP 422). MagicKites will try again.",
+    );
+    await queries.refetchQueries({ queryKey });
+    expect(html).toContain("Buildkite returned HTTP 422. Retrying.");
+
+    failWith(
+      "Couldn't read Buildkite jobs: Buildkite was temporarily unavailable (HTTP 503). MagicKites will try again.",
+    );
+    await queries.refetchQueries({ queryKey });
+    expect(html).toContain("Buildkite returned HTTP 503. Retrying.");
+  } finally {
+    jobs.hide();
+    queries.clear();
+    globalThis.fetch = original;
+  }
+});

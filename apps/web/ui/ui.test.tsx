@@ -95,6 +95,7 @@ import {
   Textarea,
   Toaster,
   Tooltip,
+  StatusMessage,
   TooltipContent,
   TooltipHint,
   TooltipProvider,
@@ -730,6 +731,18 @@ describe("apps/web/ui shared layer", () => {
     expect(helped).not.toMatch(
       /data-slot="disclosure-trigger"[^>]*>(?:(?!<\/button>)[\s\S])*aria-label="Choose a preset/,
     );
+  });
+
+  test("StatusMessage is a polite live region that stays mounted while empty", () => {
+    const empty = renderToStaticMarkup(<StatusMessage>{""}</StatusMessage>);
+    // <output> is an implicit role="status" (polite) live region.
+    expect(empty).toMatch(
+      /^<output data-slot="status-message" class="[^"]*empty:sr-only[^"]*"><\/output>$/,
+    );
+    expect(empty).toContain("text-[var(--muted)]");
+    expect(
+      renderToStaticMarkup(<StatusMessage>Pool turned off.</StatusMessage>),
+    ).toContain(">Pool turned off.</output>");
   });
 
   test("TooltipHint wraps disabled and enabled controls so the tip still opens", () => {

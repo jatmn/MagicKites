@@ -184,6 +184,7 @@ export {
   type UtilizationLevel,
   type UtilizationProps,
 } from "./utilization.tsx";
+export { StatusMessage } from "./status-message.tsx";
 export {
   Tooltip,
   TooltipContent,

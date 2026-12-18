@@ -1604,10 +1604,14 @@ function queueFailureCause(error: Error) {
   if (message?.includes("quota"))
     return "Buildkite rate limit reached. Retrying after reset.";
   if (message?.includes("Buildkite")) {
-    const status = /HTTP (\d{3})/.exec(message)?.[1];
-    if (status) return `Buildkite returned HTTP ${status}. Retrying.`;
     if (message.includes("didn't respond"))
       return "Buildkite didn't respond (timeout or network error). Retrying.";
+    // Only an error status names the cause. An unreadable body can arrive with 200.
+    const status = Number(/HTTP (\d{3})/.exec(message)?.[1]);
+    if (message.includes("temporarily unavailable") || status >= 400)
+      return status >= 400
+        ? `Buildkite returned HTTP ${status}. Retrying.`
+        : "Buildkite was temporarily unavailable. Retrying.";
     return "Buildkite returned jobs MagicKites couldn't read. Retrying.";
   }
   if (error.kind === "timeout") return "The jobs request timed out. Retrying.";
