@@ -1,6 +1,6 @@
 # Runner retirement
 
-`beginRetirement` and `advanceRetirement` decide one bounded step of an elective retirement, including the drain used for idle scale-down and replacement. They use supplied UTC Unix milliseconds, recorded identities, provider observations, current authority, and a final usage receipt. Run the package's focused tests with Bun 1.4.4.
+`beginRetirement` and `advanceRetirement` decide one bounded step of an elective retirement, including the drain used for idle scale-down and replacement. They use supplied UTC Unix milliseconds, recorded identities, provider observations, current authority, and a final usage receipt. Run the package's focused tests with Bun 1.5.0.
 
 ```sh
 bun install --frozen-lockfile

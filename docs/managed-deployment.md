@@ -13,7 +13,7 @@ differences, runner images and GitHub App setup.
 
 ## Build and publish pilot images
 
-Use Bun 1.4.4, Bash 4 or newer, and Docker Buildx with Linux AMD64 support.
+Use Bun 1.5.0, Bash 4 or newer, and Docker Buildx with Linux AMD64 support.
 From the repository root, replace the example registry, sign in to it, and
 choose a new SemVer tag. For GitHub Container Registry (GHCR), use a classic
 personal access token with `write:packages` to push. Use separate credentials

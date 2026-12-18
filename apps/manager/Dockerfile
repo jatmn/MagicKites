@@ -1,6 +1,6 @@
 # Build from the repository root:
 #   docker buildx build --platform linux/amd64 -f apps/manager/Dockerfile .
-FROM oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4 AS web-build
+FROM oven/bun:1.5.0-slim@sha256:87bb0c95059d336a4f0eeb75385e4035a6027e7323ac0d91587c2fa83e44123d AS web-build
 
 WORKDIR /src
 COPY apps/web/package.json apps/web/bun.lock apps/web/
@@ -19,7 +19,7 @@ RUN bun apps/web/build.ts /out/web \
     && find /out/web -type d -exec chmod 0755 {} + \
     && find /out/web -type f -exec chmod 0444 {} +
 
-FROM oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4 AS server-build
+FROM oven/bun:1.5.0-slim@sha256:87bb0c95059d336a4f0eeb75385e4035a6027e7323ac0d91587c2fa83e44123d AS server-build
 
 WORKDIR /src
 COPY LICENSE.md /out/doc/magickites/LICENSE.md
@@ -36,7 +36,7 @@ RUN bun build apps/manager/server/main.ts --target bun --minify --keep-names --o
     && chmod 0755 /out/app \
     && chmod 0444 /out/app/server.js
 
-FROM oven/bun:1.4.4-distroless@sha256:153a951ae40106e125898103e6e990ee0f38e6aee7f561029e26cf9fbed23470
+FROM oven/bun:1.5.0-distroless@sha256:68cb4fac8a13b70a8f4921ef471fef7978959debf5b7381210665a873b354df2
 
 COPY --from=server-build /out/app /app
 COPY --from=web-build /out/web /app/web

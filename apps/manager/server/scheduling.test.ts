@@ -67,8 +67,8 @@ test("hints during a pass coalesce with rechecks without increasing collection f
     await elapse(1000);
     expect(passes).toEqual([]);
     loop.wake();
-    // Bun clamps zero-delay timers to 1 ms. Deliver both hints before the pass settles.
-    jest.advanceTimersByTime(1);
+    // Run the zero-delay pass without advancing its start time, then hint before it settles.
+    jest.advanceTimersByTime(0);
     const first = Date.now();
     loop.wake();
     loop.wake();
@@ -89,13 +89,13 @@ test("hints during a pass coalesce with rechecks without increasing collection f
     await elapse(1);
     expect(passes).toHaveLength(3);
     loop.kick();
-    await elapse(1);
+    await elapse(0);
     const kicked = Date.now();
     expect(passes.at(-1)).toBe(kicked);
     // A kick just before 10 seconds cannot replace the delayed queue read.
-    await elapse(9_998);
+    await elapse(9_999);
     loop.kick();
-    await elapse(1);
+    await elapse(0);
     await elapse(29_999);
     expect(passes.slice(-2)).toEqual([kicked, kicked + 9_999]);
     await elapse(1);
@@ -107,12 +107,12 @@ test("hints during a pass coalesce with rechecks without increasing collection f
     expect(passes.at(-1)).toBe(first + 120_000);
     loop.wake();
     loop.kick();
-    await elapse(1);
+    await elapse(0);
     const fresh = Date.now();
     // At exactly 10 seconds a kick covers the recheck.
-    await elapse(9_999);
+    await elapse(10_000);
     loop.kick();
-    await elapse(1);
+    await elapse(0);
     await elapse(30_000);
     expect(passes.slice(-2)).toEqual([fresh, fresh + 10_000]);
   } finally {
@@ -144,7 +144,7 @@ test("a hint during an unhinted pass waits 30 seconds from that pass start", asy
   jest.useFakeTimers({ now: 100_000 });
   try {
     loop.kick();
-    jest.advanceTimersByTime(1);
+    jest.advanceTimersByTime(0);
     const start = Date.now();
     loop.wake();
     await settle();
@@ -202,7 +202,7 @@ test("the pump yields at the batch boundary, follows a near deadline and caps id
   jest.useFakeTimers({ now: 100_000 });
   try {
     pump.start();
-    await elapse(1);
+    await elapse(0);
     const first = Date.now();
     expect(steps).toEqual(["one"]);
     await elapse(49);
@@ -214,7 +214,7 @@ test("the pump yields at the batch boundary, follows a near deadline and caps id
     await elapse(30_000);
     expect(reads).toEqual([first, first + 50, 103_000, 133_000]);
     pump.kick();
-    await elapse(1);
+    await elapse(0);
     expect(reads).toHaveLength(5);
     await pump.pass();
     expect(reads).toHaveLength(6);

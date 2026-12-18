@@ -20,7 +20,11 @@ import {
   validateBaselineShrinkOnly,
   type LintBaseline,
 } from "../scripts/lint.ts";
-import { ensureNativeTool, TOOL_MANIFEST } from "../scripts/lint-tools.ts";
+import {
+  archiveMember,
+  ensureNativeTool,
+  TOOL_MANIFEST,
+} from "../scripts/lint-tools.ts";
 
 const tempDirs: string[] = [];
 
@@ -546,6 +550,19 @@ test("tsconfig coverage detects uncovered TS/TSX and scripts/*.mjs files", () =>
   ]);
   expect(uncovered).toEqual(["dist/generated.ts", "packages/orphan/file.ts"]);
 });
+
+test.each(["bin/tool", "./bin/tool"])(
+  "tool archive selects only %s",
+  async (path) => {
+    const archive = new Bun.Archive({
+      [path]: "expected",
+      "other/tool": "wrong",
+    });
+    const member = await archiveMember(archive, "bin/tool");
+    expect(await member?.text()).toBe("expected");
+    expect(await archiveMember(archive, "tool")).toBeUndefined();
+  },
+);
 
 test("lint-tools manifest pins SHA256 hashes for every platform and rejects corrupted downloads", async () => {
   for (const [name, spec] of Object.entries(TOOL_MANIFEST)) {

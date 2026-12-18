@@ -1,4 +1,4 @@
-# Requires Buildkite agent 4.9.0+ for restore timeouts and Bun 1.4.4.
+# Requires Buildkite agent 4.9.0+ for restore timeouts and Bun 1.5.0.
 # Upload with --no-interpolation. Restrict this queue and pipeline to trusted builds.
 # Only grant the trusted runners access to the cache store and registry.
 steps:
