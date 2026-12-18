@@ -485,7 +485,7 @@
     "packages/control/engine/engine.ts": {
       "eslint(no-await-in-loop)": 12,
       "eslint(no-shadow)": 4,
-      "typescript(no-non-null-assertion)": 43,
+      "typescript(no-non-null-assertion)": 38,
       "unicorn(no-array-sort)": 2,
       "unicorn(no-new-array)": 1
     },

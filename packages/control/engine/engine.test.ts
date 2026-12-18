@@ -3835,6 +3835,173 @@ test("a stranded delete isn't resent to an app that no longer matches its bindin
   expect(revoked.calls.remove).toEqual([two.runner.appId!]);
 });
 
+const cacheSidecar = {
+  name: "cache-proxy",
+  registryId: "4821",
+  image: {
+    namespace: "library",
+    name: "redis",
+    tag: "7",
+    digest: `sha256:${"d".repeat(64)}`,
+  },
+  cpuMillis: 250,
+  memoryMiB: 256,
+};
+
+/**
+ * Save a sidecar for pool-a and have Bunny report each app with the named containers, all deployed and
+ * ready. `runner` copies the app's runner image; any other name reports the sidecar image.
+ */
+async function sidecarPool(
+  f: Awaited<ReturnType<typeof fixture>>,
+  names: () => string[] = () => ["runner", cacheSidecar.name],
+) {
+  expect(
+    await setPoolConfiguration(f.store, {
+      poolId: "pool-a",
+      revision: poolRevision(f),
+      actor: "fixture-actor",
+      now: f.now,
+      extraContainers: [cacheSidecar],
+    }),
+  ).toBe("saved");
+  const { getApp, getOverview } = f.deps.bunny;
+  f.deps.bunny.getApp = async (appId) => {
+    const app = await getApp(appId);
+    const [runner] = app.containers;
+    return {
+      ...app,
+      containers: names().map((name, index) =>
+        name === "runner" && runner
+          ? {
+              id: `container-${index}`,
+              name,
+              image: runner.image,
+              imageDigest: runner.imageDigest,
+            }
+          : {
+              id: `container-${index}`,
+              name,
+              image: "library/redis:7",
+              imageDigest: cacheSidecar.image.digest,
+            },
+      ),
+    };
+  };
+  f.deps.bunny.getOverview = async (appId) => {
+    const overview = await getOverview(appId);
+    for (const pod of overview.regions.flatMap(({ pods }) => pods))
+      pod.containers = names().map((name) => ({
+        id: name,
+        name,
+        status: "Running",
+        ready: true,
+        restarts: 0,
+        exitCode: null,
+      }));
+    return overview;
+  };
+}
+
+async function rollsOutSidecarRunner(poolCeiling: number) {
+  const f = await fixture({ poolCeiling });
+  await sidecarPool(f);
+  const [original] = await poolOf(f, 1);
+  if (!original?.appId) throw new Error("The pool has no runner app");
+  expect(
+    await setPoolConfiguration(f.store, {
+      poolId: "pool-a",
+      revision: poolRevision(f),
+      actor: "fixture-actor",
+      now: f.now,
+      region: "UK",
+    }),
+  ).toBe("saved");
+  const id = await store_submit_system(f, original.id, {
+    steady: 1,
+    configRevision: 2,
+    retireFirst: true,
+  });
+  const outcomes = await run(f, id, true, 80);
+  expect(outcomes[0]).toBe(
+    poolCeiling > 1 ? "replacement-first" : "retirement-started",
+  );
+  expect(outcomes).not.toContain("retirement-identity-invalid");
+  expect(outcomes.at(-1)).toBe("done");
+  expect(f.calls.remove).toEqual([original.appId]);
+  expect(
+    f.observe
+      .query(
+        "SELECT config_revision AS revision FROM runners WHERE state = 'ready'",
+      )
+      .all(),
+  ).toEqual([{ revision: 2 }]);
+}
+
+test("a config rollout retires a single-runner app with a sidecar, creating first with room or retiring first at the ceiling", async () => {
+  await rollsOutSidecarRunner(3);
+  await rollsOutSidecarRunner(1);
+});
+
+test("scaling down retires a single-runner app with a sidecar", async () => {
+  const f = await fixture();
+  await sidecarPool(f);
+  const ready = await poolOf(f, 2);
+  const id = await f.submit("pool-a", "scale", { runners: 1 });
+  const outcomes = await run(f, id, false, 60);
+  expect(outcomes).toContain("retired");
+  expect(outcomes.at(-1)).toBe("done");
+  expect(f.calls.remove).toHaveLength(1);
+  expect(ready.map(({ appId }) => appId)).toContain(f.calls.remove[0] ?? "");
+});
+
+test("a stranded delete of a single-runner app with a sidecar is read back and resent only while its runner container still matches", async () => {
+  const kept = await fixture();
+  await sidecarPool(kept);
+  const one = await strandedDelete(kept);
+  expect(await runUntil(kept, one.id, kept.now + 6 * 3_600_000)).toContain(
+    "delete-resent",
+  );
+  expect(kept.calls.remove.length).toBeGreaterThan(1);
+  expect([...new Set(kept.calls.remove)]).toEqual([one.runner.appId ?? ""]);
+
+  // A second runner container appears once the first delete is out: the app no longer matches its binding.
+  const names = ["runner", cacheSidecar.name];
+  const changed = await fixture();
+  await sidecarPool(changed, () => names);
+  const two = await strandedDelete(changed);
+  expect(
+    await runUntil(changed, two.id, changed.now + 6 * 3_600_000, (outcome) => {
+      if (outcome === "delete-app-sent") names.push("runner");
+    }),
+  ).not.toContain("delete-resent");
+  expect(changed.calls.remove).toEqual([two.runner.appId ?? ""]);
+});
+
+async function refusesRunnerContainers(shape: string[]) {
+  const f = await fixture({ poolCeiling: 1 });
+  let names = ["runner", cacheSidecar.name];
+  await sidecarPool(f, () => names);
+  const [runner] = await poolOf(f, 1);
+  if (!runner) throw new Error("The pool has no runner");
+  names = shape;
+  const id = await f.submit(
+    "pool-a",
+    "replace-runner",
+    { runnerId: runner.id },
+    runner.id,
+  );
+  expect(await run(f, id, true, 20)).toEqual(["retirement-identity-invalid"]);
+  expect(f.calls.pause).toEqual([]);
+  expect(f.calls.remove).toEqual([]);
+}
+
+test("retirement still refuses an app without exactly one runner container", async () => {
+  await refusesRunnerContainers(["runner", "runner", cacheSidecar.name]);
+  await refusesRunnerContainers(["runner", "runner-2"]);
+  await refusesRunnerContainers([cacheSidecar.name, "metrics"]);
+});
+
 test("after a resend the app gets a fresh settle window before a reconnected agent counts as kept", async () => {
   const f = await fixture();
   const { runner, id } = await strandedDelete(f);
