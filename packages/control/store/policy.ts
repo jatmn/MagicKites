@@ -340,6 +340,7 @@ export async function setPoolPower(
   | { outcome: "saved"; scalingJson: string | null }
   | "not-found"
   | "revision-conflict"
+  | "pool-deleting"
 > {
   const args = {
     $poolId: poolId,
@@ -358,6 +359,12 @@ export async function setPoolPower(
         "revision-conflict",
         "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND revision = $revision)",
         { $poolId: poolId, $revision: revision },
+      ),
+      // A pool being deleted stays off until it is archived.
+      guard(
+        "pool-deleting",
+        "$off = 1 OR NOT EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND delete_requested_at IS NOT NULL)",
+        { $poolId: poolId, $off: Number(off) },
       ),
       {
         // Record a real transition before its guarded update, in the same transaction.
@@ -396,7 +403,9 @@ export async function setPoolPower(
   } catch (error) {
     if (
       error instanceof GuardFailedError &&
-      (error.guard === "revision-conflict" || error.guard === "not-found")
+      (error.guard === "revision-conflict" ||
+        error.guard === "not-found" ||
+        error.guard === "pool-deleting")
     )
       return error.guard;
     throw error;

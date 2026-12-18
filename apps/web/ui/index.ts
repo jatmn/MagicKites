@@ -46,6 +46,7 @@ export {
   type CopyButtonProps,
 } from "./copy-button.tsx";
 export { Disclosure, type DisclosureProps } from "./disclosure.tsx";
+export { EntityLink, type EntityLinkProps } from "./entity-link.tsx";
 export {
   Dialog,
   DialogClose,

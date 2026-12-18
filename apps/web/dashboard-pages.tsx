@@ -784,6 +784,7 @@ function poolDirectoryColumns(
       id: "status",
       header: "Status",
       cell: ({ pool, warning, busy, queue }) => {
+        if (pool.deleting) return <PoolTag tone="attention" label="Deleting" />;
         if (warning)
           return (
             <PoolTag

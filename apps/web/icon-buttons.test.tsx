@@ -1217,9 +1217,9 @@ test("icon buttons enforce unified 24x24 icon set, context sizes (row/card/toolb
 test("destructive icon buttons keep red danger styling, tooltip, and confirmation step", () => {
   const views = new Map(renderAllDashboardViews());
 
-  // PoolsPanel delete empty pool
+  // PoolsPanel settings danger zone
   expect(views.get("PoolsPanel")).toMatch(
-    /<button[^>]*button danger[^>]*>.*?<span>Delete empty pool<\/span><\/button>/,
+    /<button[^>]*button danger[^>]*>.*?<span>Delete pool<\/span><\/button>/,
   );
   // The Jobs menus have visible labels and contextual accessible names.
   for (const job of ["Unit tests", "Lint"])

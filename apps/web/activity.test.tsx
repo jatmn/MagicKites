@@ -26,11 +26,13 @@ import {
 } from "./dashboard-pages.tsx";
 import type { FleetResponse, Pool } from "./fleet-model.ts";
 import { queries } from "./queries.ts";
+import { setDeletedPools } from "./deleted-pools.ts";
 
 const originalFetch = globalThis.fetch;
 afterEach(() => {
   globalThis.fetch = originalFetch;
   clearToasts();
+  setDeletedPools([]);
 });
 
 const basePayload: AlertsPayload = {
@@ -251,6 +253,29 @@ test("AlertsPanel renders status filter counts, occurrence badges, pool/runner p
     expect(attrs).toMatch(/title="(Acknowledge|Dismiss)"/);
     expect(inner.replace(/<[^>]*>/g, "")).toBe("");
   }
+});
+
+test("AlertsPanel names a deleted pool and its runner as labels with a tip, not dead links", () => {
+  setDeletedPools(["pool-a"]);
+  const html = renderToStaticMarkup(
+    <AlertsPanel
+      data={basePayload}
+      session={fleetAdmin}
+      onUpdated={() => {}}
+    />,
+  );
+  expect(html).not.toContain('href="#/pools/pool-a"');
+  expect(html).not.toContain('href="#/runners/runner-1');
+  expect(html).not.toContain("View ci-01 →");
+  expect(html).toMatch(
+    /data-hint="Pool deleted"[^>]*><span[^>]*data-deleted="pool"[^>]*>Linux AMD64<\/span>/,
+  );
+  expect(html).toMatch(
+    /data-hint="Runner deleted"[^>]*><span[^>]*data-deleted="runner"[^>]*>ci-01<\/span>/,
+  );
+  // Live pools keep their links.
+  expect(html).toContain('href="#/pools/pool-off');
+  expect(html).toContain("Stopped Pool</a>");
 });
 
 test("AlertsPanel hides mutation buttons for read-only viewers and scopes them for pool admins", () => {

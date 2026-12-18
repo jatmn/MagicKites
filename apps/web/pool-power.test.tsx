@@ -1,4 +1,5 @@
 import { afterEach, expect, mock, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +11,8 @@ import { createOperationRoutes } from "../manager/server/operations.ts";
 import { createPool } from "../../packages/control/store/operations.ts";
 import { SqliteControlStore } from "../../packages/control/store/sqlite.ts";
 import { queries } from "./queries.ts";
+import { PoolDeleteConfirmation } from "./pool-delete.tsx";
+import { Button } from "./ui/index.ts";
 import { PoolDirectory } from "./dashboard-pages.tsx";
 import type { FleetResponse, Pool } from "./fleet-model.ts";
 import {
@@ -551,4 +554,218 @@ test("toggling the switch sends PUT /v1/pools/{id}/power through the manager ope
     "Pool turned on. No scaling settings are saved, so no runners will start.",
   );
   expect(store.listPools("*")[0]!.powerOff).toBeUndefined();
+});
+
+/** Elements in a tree as written, without calling components, so a closed-over dialog can be inspected. */
+function elementsIn(
+  node: ReactNode,
+  found: Array<ReactElement<Record<string, unknown>>> = [],
+): Array<ReactElement<Record<string, unknown>>> {
+  if (Array.isArray(node)) {
+    for (const child of node) elementsIn(child, found);
+    return found;
+  }
+  if (!isValidElement<Record<string, unknown>>(node)) return found;
+  found.push(node);
+  return elementsIn(node.props.children as ReactNode, found);
+}
+
+const readyRunner = (id: string, name: string) => ({
+  id,
+  name,
+  state: "ready",
+  release: "0.2.0",
+  digest: null,
+  pods: [],
+});
+
+const textOf = (node: ReactNode): string =>
+  elementsIn(node)
+    .flatMap(({ props }) =>
+      typeof props.children === "string" ? [props.children] : [],
+    )
+    .join(" ");
+
+test("pool settings delete a pool only after a confirmation that names it and its runners", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "pool-delete-"));
+  cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
+  const file = join(directory, "store.sqlite");
+  const store = new SqliteControlStore(file, undefined, { synchronous: "OFF" });
+  cleanup.push(() => store.close());
+  const lease = store.claimLease("pool-delete-test", 60_000);
+  if (!lease) throw new Error("No lease");
+  store.applyMigrations(lease);
+  await createPool(store, {
+    poolId: "pool-a",
+    orgSlug: "org",
+    clusterId: "cluster",
+    queueId: "queue",
+    queueKey: "ci-linux",
+    region: "DE",
+    registryId: "1",
+    namePattern: "ci-%02d",
+    encryptedAgentToken: new Uint8Array([1]),
+    desiredVersion: "0.2.0",
+    image: {
+      namespace: "jatmn",
+      name: "runner",
+      digest: `sha256:${"b".repeat(64)}`,
+    },
+    adminCeiling: 4,
+    actorId: "1234",
+    now: Date.now(),
+    namePrefix: "ci-",
+  });
+  const observe = new Database(file);
+  cleanup.push(() => observe.close());
+  for (const slot of [1, 2])
+    observe.run(
+      `INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at)
+        VALUES ('runner-${slot}', 'pool-a', ${slot}, 'ci-0${slot}', 'app-${slot}', 'sha256:fixture', 'ready', 'request-${slot}', 1)`,
+    );
+  const storedPool = () => {
+    const [stored] = store.listPools("*");
+    if (!stored) throw new Error("No stored pool");
+    return stored;
+  };
+  const operations = createOperationRoutes({
+    readPrincipal: async () =>
+      ({ githubUserId: 1234, login: "admin", role: "admin" }) as const,
+    grants: new GitHubGrants("1234:admin:*"),
+    store,
+    writesEnabled: true,
+    verified: new Set(),
+    organization: "org",
+    secrets: undefined as never,
+    listApps: async () => [],
+    preflightAgentToken: undefined as never,
+    queueKey: undefined as never,
+    poolArchiveEnabled: true,
+  });
+  const sent: Array<Promise<Response>> = [];
+  const remove = (pool: Pool) =>
+    sent.push(
+      operations(
+        new Request(
+          `https://example.invalid/v1/pools/${encodeURIComponent(pool.id)}`,
+          {
+            method: "DELETE",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ revision: pool.revision }),
+          },
+        ),
+      ),
+    );
+
+  const route = createFleetRoutes({
+    authorize: async () => ({ githubUserId: 1234, pools: "*" }),
+    readTargetLimit: async () => null,
+    readPools: async () => [
+      {
+        id: "pool-a",
+        revision: storedPool().revision,
+        name: "pool-a",
+        queue: "ci-linux",
+        region: "DE",
+        inFlight: 2,
+        lastObservedAt: null,
+        queueAgents: [],
+        current: {
+          runners: [
+            readyRunner("runner-1", "ci-01"),
+            readyRunner("runner-2", "ci-02"),
+          ],
+        },
+        power: { off: false, remaining: 2 },
+      },
+    ],
+  });
+  const [pool] = (
+    (await (
+      await route(new Request("https://example.invalid/v1/fleet"))
+    ).json()) as FleetResponse
+  ).pools as [Pool];
+  const panel = (
+    subpage: "settings" | undefined,
+    target: Pool = pool,
+    canDelete = true,
+  ) =>
+    renderToStaticMarkup(
+      <PoolsPanel
+        pool={target}
+        status=""
+        subpage={subpage}
+        actions={{
+          deleting: new Set(),
+          power: makeControls(),
+          settings: true,
+          ...(canDelete ? { remove } : {}),
+        }}
+      />,
+    );
+
+  // The danger zone sits on the settings pages of a pool the user may delete, and opens no dialog yet.
+  const settings = panel("settings");
+  expect(settings).toContain("Danger zone");
+  expect(settings).toMatch(
+    /<button[^>]*button danger[^>]*>.*?<span>Delete pool<\/span><\/button>/,
+  );
+  expect(settings).not.toContain("Runners to remove");
+  expect(panel(undefined)).not.toContain("Danger zone");
+  // Without delete-pool, or with archiving off, main.tsx passes no remove action.
+  expect(panel("settings", pool, false)).not.toContain("Danger zone");
+
+  const cancel = mock(() => {});
+  const dialog = PoolDeleteConfirmation({
+    pool,
+    onCancel: cancel,
+    onConfirm: () => remove(pool),
+  });
+  expect(textOf(dialog)).toContain("Delete pool pool-a?");
+  expect(textOf(dialog)).toContain(
+    "removes its 2 runners and their Bunny apps",
+  );
+  expect(textOf(dialog)).toContain("history under its name");
+  expect(
+    elementsIn(dialog)
+      .filter(({ type }) => type === "li")
+      .map(({ props }) => props.children),
+  ).toEqual(["ci-01", "ci-02"]);
+  const button = (label: string) => {
+    const found = elementsIn(dialog).find(
+      ({ type, props }) => type === Button && props.children === label,
+    );
+    if (!found) throw new Error(`No ${label} button`);
+    return found;
+  };
+  expect(button("Delete pool").props.variant).toBe("destructive");
+  (button("Keep pool").props.onClick as () => void)();
+  expect(cancel).toHaveBeenCalledTimes(1);
+  // Nothing is sent before the user confirms.
+  expect(sent).toHaveLength(0);
+  expect(storedPool().powerOff).toBeUndefined();
+
+  (button("Delete pool").props.onClick as () => void)();
+  expect(sent).toHaveLength(1);
+  const [request] = sent;
+  if (!request) throw new Error("No DELETE request");
+  const response = await request;
+  expect(response.status).toBe(202);
+  expect(await response.json()).toEqual({ deleting: true });
+  // The pool turns off so its runners drain, and it stays listed until they are gone.
+  expect(storedPool()).toMatchObject({
+    poolId: "pool-a",
+    powerOff: true,
+    deleting: true,
+  });
+  const deleting = { ...pool, deleting: true as const };
+  const deletingHtml = panel("settings", deleting);
+  expect(deletingHtml).toContain(">Deleting<");
+  expect(deletingHtml).toMatch(/<button[^>]*disabled=""[^>]*>.*?Delete pool/);
+  expect(deletingHtml).toContain(
+    "It leaves the pool list once its runners are gone.",
+  );
+  expect(renderToStaticMarkup(<PoolDirectory pools={[deleting]} />)).toContain(
+    ">Deleting<",
+  );
 });

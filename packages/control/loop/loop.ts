@@ -38,6 +38,7 @@ import {
   type OperationSubmissionResult,
 } from "../store/contracts.ts";
 import { recordPodEviction } from "../store/activity.ts";
+import { archiveDeletedPools } from "../store/operations.ts";
 import {
   ephemeralStorageCriticalRatio,
   ephemeralStorageLimitBytes,
@@ -1269,6 +1270,12 @@ export async function runPass(
       }
     }
   }
+  // A deleted pool leaves the active lists once the Off drain has removed its runners.
+  await archiveDeletedPools(deps.store, lease, deps.now()).catch(
+    (error: unknown) => {
+      deps.log?.("loop-archive-error", { error: providerErrorKind(error) });
+    },
+  );
   await recordHeartbeat(deps.store, lease, now).catch((error: unknown) => {
     deps.log?.("loop-heartbeat-error", { error: providerErrorKind(error) });
   });

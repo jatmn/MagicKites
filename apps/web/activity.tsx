@@ -32,6 +32,7 @@ import {
 } from "./alert-actions.tsx";
 import { activityLabels } from "./dashboard-labels.ts";
 import { dashboardHref } from "./dashboard-navigation.ts";
+import { useDeletedPools } from "./deleted-pools.ts";
 import { downloadTextFile } from "./fleet-model.ts";
 import { LocalTime } from "./fleet-view.tsx";
 import { fetchJson, queries } from "./queries.ts";
@@ -49,6 +50,7 @@ import {
   type DataTableColumn,
   DetailsSheet,
   EmptyState,
+  EntityLink,
   IconButton,
   Input,
   MissingDash,
@@ -233,6 +235,7 @@ export function AlertsPanel({
 }) {
   const [filter, setFilter] = useState<AlertStatusFilter>(initialFilter);
   const { busy, feedback, mutate } = useAlertMutation(session, onUpdated);
+  const deletedPools = useDeletedPools();
   const counts = useMemo(() => alertFilterCounts(data), [data]);
   const visible = useMemo(
     () => filterAlertsByStatus(data, filter),
@@ -315,7 +318,13 @@ export function AlertsPanel({
       {visible.map((alert, index) => {
         const status = alert.status ?? "open";
         const key = alertActionKey(alert, session);
-        const link = safeAlertLink(alert, session);
+        const poolDeleted = !!alert.poolId && deletedPools.has(alert.poolId);
+        const fix = safeAlertLink(alert, session);
+        // A deleted pool and its runners have no pages left to open.
+        const link =
+          poolDeleted && fix && /^#\/(pools|runners)\//.test(fix.href)
+            ? null
+            : fix;
         const poolHref = alert.poolId
           ? dashboardHref({ section: "pools", poolId: alert.poolId })
           : undefined;
@@ -350,16 +359,21 @@ export function AlertsPanel({
               <AlertDescription>
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                   {poolHref ? (
-                    <a
+                    <EntityLink
                       href={poolHref}
+                      deleted={poolDeleted ? "pool" : undefined}
                       title={link?.href === poolHref ? link.label : undefined}
                     >
                       {alert.poolName ?? alert.poolId}
-                    </a>
+                    </EntityLink>
                   ) : (
                     activityLabels.fleet
                   )}
-                  {alert.runnerName && <span>{alert.runnerName}</span>}
+                  {alert.runnerName && (
+                    <EntityLink deleted={poolDeleted ? "runner" : undefined}>
+                      {alert.runnerName}
+                    </EntityLink>
+                  )}
                   {alert.count && alert.count > 1 ? (
                     <span
                       aria-label={`${alert.count} occurrences`}
@@ -671,8 +685,14 @@ function EventTime({ at }: { at: number }) {
 }
 
 function PoolLink({ poolId }: { poolId: string | null }) {
+  const deletedPools = useDeletedPools();
   return poolId ? (
-    <a href={dashboardHref({ section: "pools", poolId })}>{poolId}</a>
+    <EntityLink
+      href={dashboardHref({ section: "pools", poolId })}
+      deleted={deletedPools.has(poolId) ? "pool" : undefined}
+    >
+      {poolId}
+    </EntityLink>
   ) : (
     activityLabels.fleet
   );

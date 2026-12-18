@@ -82,6 +82,7 @@ import {
 } from "./jobs-model.ts";
 import { NetworkTrafficCard } from "./network-traffic.tsx";
 import { PoolOverview, runnerSegments } from "./pool-overview.tsx";
+import { PoolDangerZone } from "./pool-delete.tsx";
 import { IconButton } from "./ui/icon-button.tsx";
 import { InfoTip, MissingDash } from "./ui/info-tip.tsx";
 import {
@@ -630,7 +631,7 @@ export async function powerChangeMessage(
 export type PoolWithPower = Pool & { power?: PoolPowerState };
 export type PoolPowerTarget = Pick<
   PoolWithPower,
-  "id" | "name" | "revision" | "power"
+  "id" | "name" | "revision" | "power" | "deleting"
 >;
 export type PowerChanges = ReadonlyMap<
   string,
@@ -671,8 +672,12 @@ export function PoolPowerSwitch<TPool extends PoolPowerTarget = PoolWithPower>({
   const label =
     state === "on" ? "On" : state === "draining" ? "Shutting down" : "Off";
   const pending = controls?.changes.get(pool.id)?.pending === true;
+  // A pool being deleted stays off until it is archived.
   const canToggle = Boolean(
-    controls && revision !== null && controls.allowed(off, pool.id),
+    controls &&
+    revision !== null &&
+    !pool.deleting &&
+    controls.allowed(off, pool.id),
   );
   const detail =
     state === "draining"
@@ -847,7 +852,7 @@ export function PoolsPanel({
   );
   const overview = poolOverview(pool);
   const counts = runnerSegments(pool);
-  const state = pool.power?.off
+  const liveState = pool.power?.off
     ? pool.power.remaining > 0
       ? "Shutting down"
       : "Off"
@@ -865,6 +870,7 @@ export function PoolsPanel({
             : counts.paused
               ? "Paused"
               : "Idle";
+  const state = pool.deleting ? "Deleting" : liveState;
   const metadata = [
     pool.routingBackend === "github" ? "GitHub" : pool.queue,
     pool.region,
@@ -950,21 +956,13 @@ export function PoolsPanel({
         />
       )}
       {children}
-      {actions.remove &&
-        pool.observed === 0 &&
-        pool.revision !== null &&
-        (subpage === "settings" || (!actions.settings && !subpage)) && (
-          <div>
-            <ActionButton
-              icon="delete"
-              variant="destructive"
-              disabled={actions.deleting.has(pool.id)}
-              onClick={() => actions.remove?.(pool)}
-            >
-              Delete empty pool
-            </ActionButton>
-          </div>
-        )}
+      {actions.remove && pool.revision !== null && subpage === "settings" && (
+        <PoolDangerZone
+          pool={pool}
+          busy={actions.deleting.has(pool.id)}
+          onDelete={actions.remove}
+        />
+      )}
     </PageShell>
   );
 }

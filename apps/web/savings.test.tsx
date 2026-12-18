@@ -7,6 +7,7 @@ import {
 } from "./analytics-chart.tsx";
 import type { Pool } from "./fleet-model.ts";
 import { queries } from "./queries.ts";
+import { setDeletedPools } from "./deleted-pools.ts";
 import { RegionalTransferCard } from "./regional-transfer.tsx";
 import Savings, {
   efficiencyDetails,
@@ -982,6 +983,59 @@ test("Savings headline idle cost is the sum of the pool rows, and each card stat
     );
   } finally {
     queries.removeQueries({ queryKey: ["savings"] });
+  }
+});
+
+test("Savings keeps a deleted pool's past spend under its stored name, as a label rather than a link", () => {
+  const to = Math.floor(Date.now() / 86_400_000) * 86_400_000;
+  const poolWeekKey = [
+    "savings",
+    `/v1/analytics?from=${to - 7 * 86_400_000}&to=${to}&group=pool&metrics=cost,idleCost,busyCost,passed,failed,perJob,perBuildMinute`,
+  ];
+  const report = (values: Record<string, number>) => ({
+    from: to - 7 * 86_400_000,
+    to,
+    width: 3_600_000,
+    rateCardMissing: false,
+    previous: null,
+    events: [],
+    moreEvents: false,
+    current: Object.entries(values).map(([id, value]) => ({
+      id,
+      label: id,
+      points: [{ at: to - 3_600_000, value, samples: 1 }],
+    })),
+  });
+  const pools = ["pool-a", "pool-b"].map((id) => ({
+    id,
+    name: id.toUpperCase(),
+    region: "DE",
+    runners: null,
+  })) as unknown as Pool[];
+  queries.setQueryData(poolWeekKey, {
+    ...empty,
+    reports: {
+      cost: report({ "pool-a": 10, "pool-old": 6 }),
+      idleCost: report({ "pool-a": 3, "pool-old": 2 }),
+    },
+  });
+  setDeletedPools(["pool-old", "pool-gone"]);
+  try {
+    const html = renderToStaticMarkup(<Savings pools={pools} />);
+    expect(html).toContain('href="#/pools/pool-a"');
+    expect(html).not.toContain('href="#/pools/pool-old"');
+    expect(html).toMatch(
+      /data-hint="Pool deleted"[^>]*><span[^>]*data-deleted="pool"[^>]*>pool-old<\/span>/,
+    );
+    expect(html).toContain(">Deleted<");
+    // A deleted pool without spend in these 7 days is not listed.
+    expect(html).not.toContain("pool-gone");
+    // The headline still counts the deleted pool's idle cost: $3.00 + $2.00.
+    expect(html).toContain(">$5.00<");
+    expect(html).not.toContain("Settings for pool-old");
+  } finally {
+    queries.removeQueries({ queryKey: ["savings"] });
+    setDeletedPools([]);
   }
 });
 

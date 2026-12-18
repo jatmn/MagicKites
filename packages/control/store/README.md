@@ -99,6 +99,9 @@ the first archive, a pre-archive image is outside the supported rollback
 range because it would still display the archived row. The database also
 guards operation admission. Archive-aware managers keep archived rows out
 of management with either setting and list them only for History and Usage.
+Migration 49 records a deletion request on a pool that still has runners.
+The request turns the pool off, and the control loop archives it once it is
+drained.
 
 `listPools` takes `"*"` or a list of pool IDs and returns each pool's settings,
 without its agent token, with the runners that are not yet deleted.

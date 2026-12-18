@@ -3,12 +3,22 @@ import { cn } from "./cn.ts";
 
 // Adapted from the shadcn/ui card (MIT).
 // https://ui.shadcn.com/docs/components/radix/card
-export function Card({ className, ...props }: ComponentProps<"section">) {
+export function Card({
+  className,
+  tone = "default",
+  ...props
+}: ComponentProps<"section"> & {
+  /** `danger` sets apart irreversible actions, such as deleting a pool. */
+  tone?: "default" | "danger";
+}) {
   return (
     <section
       data-slot="card"
+      data-tone={tone === "default" ? undefined : tone}
       className={cn(
-        "grid min-w-0 gap-[var(--space-3)] rounded-[var(--radius)] border border-[var(--border)] bg-[var(--paper)] p-[var(--panel-space)] [--tile:var(--surface)]",
+        "grid min-w-0 gap-[var(--space-3)] rounded-[var(--radius)] border",
+        tone === "danger" ? "border-[var(--danger)]" : "border-[var(--border)]",
+        "bg-[var(--paper)] p-[var(--panel-space)] [--tile:var(--surface)]",
         className,
       )}
       {...props}

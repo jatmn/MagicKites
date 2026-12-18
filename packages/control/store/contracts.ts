@@ -61,6 +61,7 @@ import migration045 from "../migrations/045.sql" with { type: "text" };
 import migration046 from "../migrations/046.sql" with { type: "text" };
 import migration047 from "../migrations/047.sql" with { type: "text" };
 import migration048 from "../migrations/048.sql" with { type: "text" };
+import migration049 from "../migrations/049.sql" with { type: "text" };
 
 export const migrations = [
   { version: 1, sql: migration001 },
@@ -111,6 +112,7 @@ export const migrations = [
   { version: 46, sql: migration046 },
   { version: 47, sql: migration047 },
   { version: 48, sql: migration048 },
+  { version: 49, sql: migration049 },
 ];
 
 // The lease must exist before a manager can fence the application migrations.
@@ -550,6 +552,8 @@ export interface PoolRecord {
   namePattern: string;
   desiredVersion: string;
   powerOff?: true;
+  /** Set once deletion was requested: the pool is off and is archived when its runners are gone. */
+  deleting?: true;
   runnerResources?: PoolRunnerResources;
   extraContainers?: PoolExtraContainer[];
   volumes?: PoolVolume[];
@@ -561,12 +565,14 @@ export type PoolRecordRow = Omit<
   PoolRecord,
   | "runners"
   | "powerOff"
+  | "deleting"
   | "runnerResources"
   | "extraContainers"
   | "volumes"
   | "remoteBuilder"
 > & {
   powerOff: number;
+  deleting: number;
   runnerResourcesJson: string | null;
   extraContainersJson: string | null;
   volumesJson: string | null;
@@ -582,7 +588,7 @@ const selectedPool =
 export const listPoolsSql = `
   SELECT pool_id AS poolId, revision, routing_backend AS routingBackend, queue_id AS queueId, queue_key AS queueKey, region,
     name_pattern AS namePattern, desired_version AS desiredVersion,
-    power_off AS powerOff,
+    power_off AS powerOff, delete_requested_at IS NOT NULL AS deleting,
     runner_resources_json AS runnerResourcesJson,
     extra_containers_json AS extraContainersJson,
     volumes_json AS volumesJson,
@@ -622,6 +628,7 @@ export function assemblePools(
     pools.map(
       ({
         powerOff,
+        deleting,
         runnerResourcesJson,
         extraContainersJson,
         volumesJson,
@@ -632,6 +639,7 @@ export function assemblePools(
         {
           ...pool,
           ...(powerOff === 1 ? { powerOff: true as const } : {}),
+          ...(deleting === 1 ? { deleting: true as const } : {}),
           ...(runnerResourcesJson
             ? {
                 runnerResources:

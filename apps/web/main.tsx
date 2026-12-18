@@ -63,6 +63,7 @@ import {
   type FleetResponse,
   type Pool,
 } from "./fleet-model.ts";
+import { setDeletedPools } from "./deleted-pools.ts";
 import { toast } from "./ui/toast.tsx";
 import {
   poolCapabilities,
@@ -1885,14 +1886,9 @@ export function startDashboard(options?: StartDashboardOptions) {
     return shouldReload;
   }
 
+  /** Delete a pool the user confirmed in its settings danger zone. */
   async function removePool(pool: Pool, session: Session) {
-    if (
-      !sameAccess(currentSession, session) ||
-      deletingPools.has(pool.id) ||
-      !window.confirm(
-        `Remove empty pool ${pool.name} from management? Its history is kept.`,
-      )
-    )
+    if (!sameAccess(currentSession, session) || deletingPools.has(pool.id))
       return;
     deletingPools.add(pool.id);
     poolActionStatus.set(pool.id, "Deleting pool…");
@@ -1905,16 +1901,25 @@ export function startDashboard(options?: StartDashboardOptions) {
         { revision: pool.revision },
       );
       if (!sameAccess(currentSession, session)) return;
-      if (response.status === 204) {
-        poolActionStatus.set(pool.id, `Pool ${pool.name} was deleted.`);
-        renderPools();
+      if (response.status === 204 || response.status === 202) {
+        poolActionStatus.delete(pool.id);
+        // An empty pool is gone now. Otherwise it is listed as Deleting until its runners are removed.
+        if (response.status === 204)
+          toast.success(`Pool ${pool.name} deleted`, "Its history is kept.");
+        else
+          toast.info(
+            `Deleting pool ${pool.name}`,
+            "Its runners shut down after running jobs finish. Its history is kept.",
+          );
+        if (route.section === "pools" && route.poolId === pool.id)
+          window.location.hash = dashboardHref({ section: "pools" });
         await poll(true);
         return;
       }
       poolActionStatus.set(
         pool.id,
         response.status === 409
-          ? "The pool changed or still has work in progress. Review it before trying again."
+          ? "The pool changed while you were reviewing it. Check it before trying again."
           : "The pool could not be deleted.",
       );
     } catch {
@@ -2252,11 +2257,13 @@ export function startDashboard(options?: StartDashboardOptions) {
         return;
       }
       // Refresh the history choices before rendering so a cold boot on #/history or #/usage has them immediately.
+      const deleted = (data.archivedPools ?? []).filter(
+        (id) => !data.pools.some((pool) => pool.id === id),
+      );
+      setDeletedPools(deleted);
       const historyChoices = [
         ...data.pools.map(({ id, name }) => ({ id, name })),
-        ...(data.archivedPools ?? [])
-          .filter((id) => !data.pools.some((pool) => pool.id === id))
-          .map((id) => ({ id, name: `${id} (archived)` })),
+        ...deleted.map((id) => ({ id, name: `${id} (deleted)` })),
       ];
       const poolKey = JSON.stringify(historyChoices);
       const poolsChanged = poolKey !== historyPools;

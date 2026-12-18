@@ -1504,62 +1504,98 @@ export async function setPoolConfiguration(
   }
 }
 
+/** A pool is drained once no runner row remains and no operation is unfinished or uncertain. */
+const drainedPool = `NOT EXISTS (SELECT 1 FROM runners WHERE runners.pool_id = pools.pool_id AND runners.deleted_at IS NULL)
+  AND NOT EXISTS (SELECT 1 FROM operations WHERE operations.pool_id = pools.pool_id
+    AND (operations.finished_at IS NULL OR operations.provider_effect_uncertain = 1))`;
+
+/** Archiving keeps the row, its ID and all history, and removes the stored agent credential. */
+const archiveColumns = (
+  actor: string,
+) => `archived_at = $now, archived_by = ${actor},
+  revision = revision + 1, encrypted_agent_token = CASE WHEN routing_backend = 'github' THEN NULL ELSE X'00' END,
+  remote_builder_json = NULL`;
+
+/**
+ * Delete a pool. A drained pool is archived at once. Otherwise the pool is
+ * turned off, so the Off drain stops and removes its runners and their apps,
+ * and `archiveDeletedPools` archives it once it is drained.
+ */
 export async function archivePool(
   store: BatchRunner,
   poolId: string,
   expectedRevision: number,
   actorId: string,
   now: number,
-): Promise<
-  | "archived"
-  | "not-found"
-  | "revision-conflict"
-  | "pool-not-empty"
-  | "operation-active"
-> {
-  const args = { $poolId: poolId };
+): Promise<"archived" | "deleting" | "not-found" | "revision-conflict"> {
+  const args = { $poolId: poolId, $now: now, $actor: actorId };
+  const live = "pool_id = $poolId AND archived_at IS NULL";
   try {
-    await store.runBatch([
+    const results = await store.runBatch([
       guard(
         "not-found",
         "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND archived_at IS NULL)",
-        args,
+        { $poolId: poolId },
       ),
       guard(
         "revision-conflict",
         "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND revision = $revision)",
-        { ...args, $revision: expectedRevision },
-      ),
-      guard(
-        "pool-not-empty",
-        "NOT EXISTS (SELECT 1 FROM runners WHERE pool_id = $poolId AND deleted_at IS NULL)",
-        args,
-      ),
-      guard(
-        "operation-active",
-        `NOT EXISTS (SELECT 1 FROM operations WHERE pool_id = $poolId
-        AND (finished_at IS NULL OR provider_effect_uncertain = 1))`,
-        args,
+        { $poolId: poolId, $revision: expectedRevision },
       ),
       {
-        sql: `UPDATE pools SET archived_at = $now, archived_by = $actor, revision = revision + 1,
-          encrypted_agent_token = CASE WHEN routing_backend = 'github' THEN NULL ELSE X'00' END,
-          remote_builder_json = NULL WHERE pool_id = $poolId`,
-        args: { ...args, $now: now, $actor: actorId },
+        sql: `UPDATE pools SET ${archiveColumns("$actor")} WHERE ${live} AND ${drainedPool}`,
+        args,
+      },
+      // The rest matches turning the pool off, as a pool Manager would.
+      {
+        sql: `INSERT INTO pool_power_events (pool_id, occurred_at, actor_id, power_off)
+          SELECT pool_id, $now, $actor, 1 FROM pools WHERE ${live} AND power_off = 0`,
+        args,
+      },
+      {
+        sql: `UPDATE operations SET deadline = min(deadline, $now), next_at = min(next_at, $now), reason = 'superseded'
+          WHERE pool_id = $poolId AND finished_at IS NULL AND kind IN ('scale', 'replace-runner')
+            AND json_extract(target_json, '$.shutdown') IS NOT 1
+            AND EXISTS (SELECT 1 FROM pools WHERE ${live} AND power_off = 0)`,
+        args: { $poolId: poolId, $now: now },
+      },
+      {
+        sql: `UPDATE pools SET power_off = 1, revision = revision + 1,
+            delete_requested_at = coalesce(delete_requested_at, $now),
+            delete_requested_by = coalesce(delete_requested_by, $actor)
+          WHERE ${live}`,
+        args,
+      },
+      {
+        sql: "SELECT archived_at IS NOT NULL AS archived FROM pools WHERE pool_id = $poolId",
+        args: { $poolId: poolId },
       },
     ]);
-    return "archived";
+    return results.at(-1)?.[0]?.archived === 1 ? "archived" : "deleting";
   } catch (error) {
     if (
       error instanceof GuardFailedError &&
-      (error.guard === "not-found" ||
-        error.guard === "revision-conflict" ||
-        error.guard === "pool-not-empty" ||
-        error.guard === "operation-active")
+      (error.guard === "not-found" || error.guard === "revision-conflict")
     )
       return error.guard;
     throw error;
   }
+}
+
+/** Archive each pool whose deletion was requested once it is drained, under the control loop's lease. */
+export async function archiveDeletedPools(
+  store: BatchRunner,
+  lease: LeaseIdentity,
+  now: number,
+): Promise<void> {
+  await store.runBatch([
+    leaseGuard(lease),
+    {
+      sql: `UPDATE pools SET ${archiveColumns("delete_requested_by")}
+        WHERE archived_at IS NULL AND delete_requested_at IS NOT NULL AND ${drainedPool}`,
+      args: { $now: now },
+    },
+  ]);
 }
 
 export function archivedPoolsStatement(poolIds: "*" | readonly string[]) {
