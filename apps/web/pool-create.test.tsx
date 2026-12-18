@@ -884,6 +884,12 @@ test("Compact preset recommends Pullfrog in Create pool and Pool settings withou
   expect(
     createHtml.match(new RegExp(`aria-label="${tip}" title="${tip}"`, "g")),
   ).toHaveLength(1);
+  // The tip button sits beside the card's <label>, not inside it, so it stays out of the radio's name.
+  expect(createHtml).toMatch(
+    new RegExp(
+      `value="compact"(?:(?!<label)[\\s\\S])*?</label><span[^>]*><button[^>]*aria-label="${tip}"`,
+    ),
+  );
   expect(settingsHtml).toMatch(
     new RegExp(
       `<button(?=[^>]*title="${tip}")(?=[^>]*aria-label="Compact · 2 cores / 2 GB \\(lightweight / Pullfrog\\)")(?![^>]*disabled="")[^>]*>`,

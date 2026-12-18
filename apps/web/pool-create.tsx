@@ -1696,28 +1696,33 @@ export function CreatePool({
               aria-label="Runner size"
             >
               {presets.map((preset) => (
-                <ChoiceCard
-                  key={preset.id}
-                  name="runnerSize"
-                  value={preset.id}
-                  checked={runnerSize === preset.id}
-                  disabled={!preset.available}
-                  onChange={() => changeRunnerSize(preset.id)}
-                  label={preset.name}
-                  title={preset.githubLabel}
-                >
-                  <span className="flex items-center gap-1">
-                    {formatCores(preset.cpuMillis / 1000)} ·{" "}
-                    {formatMemoryMiB(preset.memoryMiB)}
-                    {preset.available && <InfoTip text={preset.tooltip} />}
-                  </span>
-                  <span>
-                    {estimatedHourlyCost(preset.cpuMillis, preset.memoryMiB)}
-                  </span>
-                  {preset.unavailableReason && (
-                    <span>{preset.unavailableReason}</span>
+                <div key={preset.id} className="relative grid min-w-0">
+                  <ChoiceCard
+                    name="runnerSize"
+                    value={preset.id}
+                    checked={runnerSize === preset.id}
+                    disabled={!preset.available}
+                    onChange={() => changeRunnerSize(preset.id)}
+                    label={preset.name}
+                    title={preset.githubLabel}
+                  >
+                    <span>
+                      {formatCores(preset.cpuMillis / 1000)} ·{" "}
+                      {formatMemoryMiB(preset.memoryMiB)}
+                    </span>
+                    <span>
+                      {estimatedHourlyCost(preset.cpuMillis, preset.memoryMiB)}
+                    </span>
+                    {preset.unavailableReason && (
+                      <span>{preset.unavailableReason}</span>
+                    )}
+                  </ChoiceCard>
+                  {preset.available && preset.tooltip && (
+                    <span className="absolute top-3 right-3">
+                      <InfoTip text={preset.tooltip} />
+                    </span>
                   )}
-                </ChoiceCard>
+                </div>
               ))}
               <ChoiceCard
                 name="runnerSize"
