@@ -50,7 +50,7 @@ export function SheetContent({
         data-slot="sheet-content"
         data-side={side}
         className={cn(
-          "fixed z-50 flex flex-col gap-4 overflow-y-auto border-[var(--border)] bg-[var(--paper)] p-5 text-[var(--ink)] shadow-xl focus-visible:outline-2 focus-visible:outline-[var(--focus)]",
+          "fixed z-50 flex flex-col gap-4 overflow-y-auto border-[var(--border)] bg-[var(--paper)] p-5 text-[var(--ink)] shadow-xl [--tile:var(--surface)] focus-visible:outline-2 focus-visible:outline-[var(--focus)]",
           sideClasses[side],
           className,
         )}

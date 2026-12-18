@@ -117,7 +117,7 @@ export function RunnerPackingPreview({
 
   return (
     <div
-      className="grid gap-2 rounded-md border border-[var(--border)] bg-[var(--surface)] p-3 text-xs"
+      className="grid gap-2 rounded-md border border-[var(--border)] bg-[var(--tile)] p-3 text-xs"
       aria-label={packingPlanLabels.heading}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">

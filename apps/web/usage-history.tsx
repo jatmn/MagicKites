@@ -238,7 +238,10 @@ export function UsageHistoryPanel({
   function renderRow(row: HistoryRow, summary: boolean) {
     const expandedNow = expanded.includes(row.month);
     return (
-      <TableRow key={row.poolId ?? row.month}>
+      <TableRow
+        key={row.poolId ?? row.month}
+        variant={summary && expandedNow ? "group" : "default"}
+      >
         <TableCell>
           <Button
             variant="ghost"

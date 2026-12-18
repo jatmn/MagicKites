@@ -10,10 +10,11 @@
   background: var(--page);
   line-height: 1.5;
   font-synthesis: none;
-  /* Surface hierarchy: page canvas, cards/panels, inset surfaces, recessed inputs */
+  /* Surface hierarchy: page canvas, cards/panels, inset surfaces, tiles (KPI cards and nested panels: raised on the page, inset in a card), recessed inputs */
   --page: light-dark(#e8eef5, #1b1e23);
   --paper: light-dark(#ffffff, #2a2e34);
   --surface: light-dark(#e6ecf5, #3b4048);
+  --tile: light-dark(#ffffff, #3b4048);
   --input-bg: light-dark(#ffffff, #1f2228);
   --control: light-dark(#ffffff, #40464e);
   --meter-track: light-dark(#d7e0ec, #1b1e23);
@@ -129,7 +130,6 @@
   :where(h1, h2, h3, h4, h5, h6, #main, [role="status"])[tabindex="-1"]:focus {
     outline: none;
   }
-
   h1,
   h2,
   h3,

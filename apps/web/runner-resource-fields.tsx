@@ -250,7 +250,7 @@ export function ResourceLimitFields({
           onChange={(event) => updateValues(cpuText, event.target.value)}
         />
       </label>
-      <div className="col-span-full grid gap-2 rounded-md border border-[var(--border)] bg-[var(--surface)] p-3 text-xs">
+      <div className="col-span-full grid gap-2 rounded-md border border-[var(--border)] bg-[var(--tile)] p-3 text-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <strong>{resourceFieldLabels.resultingSize}</strong>
           <StatusBadge tone={sizingBadge.tone}>{sizingBadge.label}</StatusBadge>

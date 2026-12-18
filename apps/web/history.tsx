@@ -2556,7 +2556,7 @@ export function AnalyticsDashboard({
       {filtersOpen && (
         <div
           id={filterBarId}
-          className="analytics-filter-bar rounded-[var(--radius)] bg-[var(--surface)] p-3"
+          className="analytics-filter-bar rounded-[var(--radius)] bg-[var(--tile)] p-3"
         >
           <div className={filtersClasses}>
             {shownTab !== "regions" && (
@@ -2676,7 +2676,7 @@ export function AnalyticsDashboard({
                         section: "history",
                         tab: spec.tab,
                       })}
-                      className="analytics-spark-tile grid min-w-0 gap-2 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3 text-inherit no-underline hover:border-[var(--accent-border)] hover:bg-[var(--paper)]"
+                      className="analytics-spark-tile grid min-w-0 gap-2 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--tile)] p-3 text-inherit no-underline hover:border-[var(--accent-border)] hover:bg-[color-mix(in_srgb,var(--tile)_92%,var(--ink))]"
                       onClick={(event) => {
                         if (
                           event.metaKey ||

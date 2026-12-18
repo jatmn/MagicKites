@@ -86,6 +86,7 @@ import { InfoTip, MissingDash } from "./ui/info-tip.tsx";
 import {
   bytes,
   cores,
+  coresValue,
   count,
   formatDuration,
   dateTime,
@@ -322,6 +323,7 @@ export function FleetTotals({
     unconfigured: number | undefined,
     format: typeof cores,
     sparkline: ReactNode,
+    headline: typeof cores = format,
   ) {
     const covered = configuredUsed === undefined ? used : configuredUsed;
     const ratio = limit && covered != null ? covered / limit : null;
@@ -333,7 +335,7 @@ export function FleetTotals({
     return (
       <StatCard
         label={label}
-        value={format(used)}
+        value={headline(used)}
         sparkline={sparkline}
         utilization={meter}
         tone={ratio !== null && ratio >= 0.9 ? "attention" : "default"}
@@ -342,7 +344,9 @@ export function FleetTotals({
             ? "Waiting for runner readings"
             : meter
               ? meter.valueText + (coverage ? " (partial)" : "")
-              : undefined
+              : headline === format
+                ? undefined
+                : format(used)
         }
         help={
           limit && covered != null
@@ -405,6 +409,7 @@ export function FleetTotals({
           values.unconfiguredCpuRunners,
           cores,
           trend("cpuCores", "CPU", "cores"),
+          coresValue,
         )}
         {resource(
           "Memory",

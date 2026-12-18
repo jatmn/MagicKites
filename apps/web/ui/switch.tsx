@@ -25,7 +25,11 @@ export function Switch({
   );
 }
 
-/** Controlled switch for operations whose displayed state can lag the requested state. */
+/**
+ * Controlled switch for operations whose displayed state can lag the
+ * requested state. The track color and state text alone show on, off or
+ * draining, so it sits inline with row text.
+ */
 export function LabeledSwitch({
   children,
   ...props
@@ -33,14 +37,15 @@ export function LabeledSwitch({
   return (
     <SwitchPrimitive.Root
       data-slot="labeled-switch"
-      className="group inline-flex min-h-9 cursor-pointer items-center gap-2 rounded-full border border-[var(--field-border)] bg-[var(--paper)] py-1.5 ps-2 pe-3 text-[length:var(--text-sm)] leading-tight font-semibold whitespace-nowrap text-[var(--ink)] enabled:hover:border-current disabled:cursor-default data-[pending=true]:cursor-progress data-[pending=true]:opacity-65 data-[readonly=true]:opacity-85 data-[state=draining]:border-[var(--warn-border)] data-[state=draining]:bg-[var(--warn-soft)] data-[state=draining]:text-[var(--warn)] data-[state=off]:border-[var(--quiet-border)] data-[state=off]:bg-[var(--quiet-soft)] data-[state=off]:text-[var(--quiet)] data-[state=on]:border-[var(--accent-border)] data-[state=on]:bg-[var(--accent-soft)] data-[state=on]:text-[var(--accent)]"
+      className="group inline-flex min-h-6 cursor-pointer items-center gap-1.5 rounded-sm border-0 bg-transparent p-0 text-[length:var(--text-sm)] leading-tight font-semibold whitespace-nowrap text-[var(--ink)] disabled:cursor-default data-[pending=true]:cursor-progress data-[pending=true]:opacity-65 data-[readonly=true]:opacity-85 data-[state=draining]:text-[var(--warn)] data-[state=off]:text-[var(--quiet)] data-[state=on]:text-[var(--accent)]"
       {...props}
     >
       <span
-        className="inline-flex h-5 w-[2.15rem] flex-none items-center rounded-full bg-[var(--quiet-border)] p-[0.15rem] transition-colors group-data-[state=draining]:bg-[var(--warn-border)] group-data-[state=on]:bg-[var(--accent-border)] motion-reduce:transition-none"
+        data-slot="labeled-switch-track"
+        className="inline-flex h-4 w-7 flex-none items-center rounded-full bg-[var(--quiet-border)] p-0.5 transition-colors group-enabled:group-hover:ring-2 group-enabled:group-hover:ring-current group-data-[state=draining]:bg-[var(--warn-border)] group-data-[state=on]:bg-[var(--accent-border)] motion-reduce:transition-none"
         aria-hidden="true"
       >
-        <SwitchPrimitive.Thumb className="size-[0.95rem] rounded-full bg-[var(--paper)] shadow-[0_1px_2px_var(--thumb-shadow)] transition-transform group-data-[state=draining]:bg-[var(--action-ink)] group-data-[state=on]:translate-x-[0.9rem] group-data-[state=on]:bg-[var(--action-ink)] motion-reduce:transition-none" />
+        <SwitchPrimitive.Thumb className="size-3 rounded-full bg-[var(--paper)] shadow-[0_1px_2px_var(--thumb-shadow)] transition-transform group-data-[state=draining]:bg-[var(--action-ink)] group-data-[state=on]:translate-x-3 group-data-[state=on]:bg-[var(--action-ink)] motion-reduce:transition-none" />
       </span>
       <span>{children}</span>
     </SwitchPrimitive.Root>

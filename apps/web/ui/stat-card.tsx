@@ -61,9 +61,9 @@ export function StatCard({
       data-slot="stat-card"
       data-tone={tone}
       className={cn(
-        "relative flex min-w-0 flex-col gap-[var(--space-2)] rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-[var(--space-3)] transition-colors",
+        "relative flex min-w-0 flex-col gap-[var(--space-2)] rounded-[var(--radius)] border border-[var(--border)] bg-[var(--tile)] p-[var(--space-3)] transition-colors",
         href &&
-          "focus-within:border-[var(--accent-border)] hover:border-[var(--accent-border)] hover:bg-[var(--paper)]",
+          "focus-within:border-[var(--accent-border)] hover:border-[var(--accent-border)] hover:bg-[color-mix(in_srgb,var(--tile)_92%,var(--ink))]",
         className,
       )}
     >

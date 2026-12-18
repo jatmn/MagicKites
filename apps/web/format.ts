@@ -173,7 +173,12 @@ export function count(value: number | null): string {
 export function cores(value: number | null): string {
   return value === null
     ? "—"
-    : `${twoDecimals.format(value)} ${value === 1 ? "core" : "cores"}`;
+    : `${coresValue(value)} ${value === 1 ? "core" : "cores"}`;
+}
+
+/** CPU cores without the unit, for a KPI headline whose detail names the unit. */
+export function coresValue(value: number | null): string {
+  return value === null ? "—" : twoDecimals.format(value);
 }
 
 export function bytes(value: number | null): string {
