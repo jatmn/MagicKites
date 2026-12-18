@@ -55,8 +55,6 @@ import {
   usdUpToThreeDecimals,
 } from "./format.ts";
 
-export { dateTime, sixDecimals };
-
 use([
   BarChart,
   LineChart,

@@ -7,15 +7,8 @@ agents alike.
 
 ## Before you open a pull request
 
-- Use Bun 1.4.4. Run `bun run lint` at the repository root, and `bun run check`
-  and `bun test` in every package you changed. For dashboard changes, also run
-  `bun run build` in `apps/web`. `bash scripts/verify.sh packages` runs the
-  checks for every package.
-- Never raise `scripts/lint-baseline.json` and never add a lint or type
-  suppression to get CI green. After you fix existing violations, run
-  `bun scripts/lint.ts --update-baseline` to lock in the lower counts.
-- Never commit real domains, hostnames, IPs, account or resource IDs, tokens,
-  or screenshots. Use `example.org` and synthetic values.
+The checks to run, the lint-baseline and suppression rules, the public-repo
+rule and the pull request text rules are in [AGENTS.md](AGENTS.md).
 
 ## Dashboard rules
 
@@ -32,11 +25,3 @@ agents alike.
   Refresh button.
 - Use the one shared disclosure component. Table cells never contain a
   disclosure; row details open a `DetailsSheet`.
-
-## Pull requests
-
-- Solve one problem per pull request.
-- Use a conventional-commit title in plain language, such as
-  `fix(web): ...` or `docs(agents): ...`.
-- State the problem in a sentence or two, summarize what changed, and describe
-  how you verified it. "Tests pass" alone is not verification.
