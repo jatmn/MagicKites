@@ -8,7 +8,8 @@ import {
   evaluateScaleToZeroAction,
   formatTransferCost,
   formatTransferGb,
-  idleSpend,
+  poolIdleCosts,
+  poolIdleTotal,
   sizing,
   suggestedCooldown,
 } from "./savings-model.ts";
@@ -43,16 +44,6 @@ test("match whole hourly price buckets to both half-hour job counts and keep zer
     { amount: 3, buckets: 1, count: 3 },
   );
   expect(costPerPass(series(60, [9]), series(30, [0, 0]))).toBeNull();
-  expect(idleSpend(series(60, [null]))).toBeNull();
-  expect(idleSpend(series(60, [0]))?.amount).toBe(0);
-});
-
-test("idle coverage counts measured zeroes and leaves missing hours out of the estimate", () => {
-  const idle = series(60, [2, null, 0, 3]);
-  expect(idleSpend(idle)).toEqual({ amount: 5, buckets: 3, expected: 4 });
-  idle.current[0]!.points.splice(1, 1);
-  expect(idleSpend(idle)).toEqual({ amount: 5, buckets: 3, expected: 4 });
-  expect(idleSpend({ ...idle, rateCardMissing: true })).toBeNull();
 });
 
 test("sizing handles long-lived pools with high confidence and ephemeral/limited pools with partial confidence", () => {
@@ -822,4 +813,29 @@ test("buildRegionalTransferComparison handles empty, low-traffic, multi-region, 
       regions: ["ZZ"],
     }),
   ]);
+});
+
+test("pool idle costs total only measured pools, so headline and rows share one definition", () => {
+  const points = (values: (number | null)[]) =>
+    series(60, values).current.flatMap((entry) => entry.points);
+  const report = {
+    ...series(60, [2, null, 0.5]),
+    current: [
+      { id: "pool-a", label: "A", points: points([2, null, 0.5]) },
+      { id: "pool-b", label: "B", points: points([1]) },
+    ],
+  };
+  const rows = poolIdleCosts(report, ["pool-a", "pool-b", "pool-c"]);
+  expect(rows).toEqual([
+    { poolId: "pool-a", idleWasteUsd: 2.5 },
+    { poolId: "pool-b", idleWasteUsd: 1 },
+    { poolId: "pool-c", idleWasteUsd: null },
+  ]);
+  expect(poolIdleTotal(rows)).toEqual({ amount: 3.5, pools: 2, listed: 3 });
+  expect(poolIdleTotal(poolIdleCosts(report, ["pool-c"]))).toBeNull();
+  expect(
+    poolIdleTotal(
+      poolIdleCosts({ ...report, rateCardMissing: true }, ["pool-a"]),
+    ),
+  ).toBeNull();
 });

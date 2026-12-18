@@ -14,6 +14,7 @@ import Savings, {
   RunnerSizing,
   sizingEvidence,
   type RunnerSizingProps,
+  forecastMonthEnd,
   planSavingsRefresh,
   projectMonthlyRunnerHours,
   runScaleToZeroApply,
@@ -27,7 +28,11 @@ import {
 } from "./savings-model.ts";
 import { DetailList } from "./ui/technical-details.tsx";
 import { UsageDetails, type UsageResponse } from "./usage.tsx";
-import { regionalEgress, type PoolJobInsightsView } from "./usage-model.ts";
+import {
+  projectMonth,
+  regionalEgress,
+  type PoolJobInsightsView,
+} from "./usage-model.ts";
 
 const queryKey = [
   "savings",
@@ -874,4 +879,104 @@ test("spend reduction needs consecutive, fully priced windows and accepts genuin
       ],
     }),
   ).toBeNull();
+});
+
+test("Savings headline idle cost is the sum of the pool rows, and each card states its baseline", () => {
+  const to = Math.floor(Date.now() / 86_400_000) * 86_400_000;
+  const poolWeekKey = [
+    "savings",
+    `/v1/analytics?from=${to - 7 * 86_400_000}&to=${to}&group=pool&metrics=cost,idleCost,busyCost,passed,failed,perJob,perBuildMinute`,
+  ];
+  const report = (values: Record<string, number>) => ({
+    from: to - 7 * 86_400_000,
+    to,
+    width: 3_600_000,
+    rateCardMissing: false,
+    previous: null,
+    events: [],
+    moreEvents: false,
+    current: Object.entries(values).map(([id, value]) => ({
+      id,
+      label: id,
+      points: [{ at: to - 3_600_000, value, samples: 1 }],
+    })),
+  });
+  const pools = ["pool-a", "pool-b", "pool-c"].map((id) => ({
+    id,
+    name: id.toUpperCase(),
+    region: "DE",
+    runners: null,
+  })) as unknown as Pool[];
+  queries.setQueryData(poolWeekKey, {
+    ...empty,
+    reports: {
+      cost: report({ "pool-a": 10, "pool-b": 6 }),
+      idleCost: report({ "pool-a": 3, "pool-b": 2 }),
+    },
+  });
+  try {
+    const html = renderToStaticMarkup(<Savings pools={pools} />);
+    const card = (label: string) =>
+      html.match(
+        new RegExp(
+          `<span>${label.replace(/[()]/g, "\\$&")}</span>[\\s\\S]*?data-slot="stat-detail"[^>]*>([^<]*)<`,
+        ),
+      );
+    // $3.00 + $2.00 from the rows below; pool-c has no idle reading yet.
+    const idle = card("Idle cost (last 7 days)");
+    expect(idle?.[0]).toContain(">$5.00<");
+    expect(idle?.[1]).toBe("Sum of 2 of 3 pools");
+    expect(html).toContain(">$3.00<");
+    expect(html).toContain(">$2.00<");
+    const opportunity = card("Savings opportunity");
+    expect(opportunity?.[0]).toContain(">$2.50<");
+    expect(opportunity?.[1]).toBe("50% of idle time removed");
+    expect(html).toMatch(
+      /aria-label="Measured against the last 7 days’ idle cost[^"]*"/,
+    );
+    expect(html).toMatch(/aria-label="Measured against the prior 7 days[^"]*"/);
+    expect(html).toMatch(
+      /title="Models removing this share of the idle runner time[^"]*"/,
+    );
+  } finally {
+    queries.removeQueries({ queryKey: ["savings"] });
+  }
+});
+
+test("Savings monthly projection uses only the manager's forecast and never extrapolates past measurement gaps", () => {
+  const day = 86_400_000;
+  const start = Date.UTC(2026, 10, 1);
+  const gappy = {
+    period: { start, end: Date.UTC(2026, 11, 1), current: true },
+    estimate: {
+      through: start + 10 * day,
+      totals: {
+        cost: { total: 20_000_000 },
+        expectedPodMinutes: 1_000,
+        completePodMinutes: 900,
+      },
+      pools: [{ poolId: "pool-a", runnerHours: 20 }],
+      days: Array.from({ length: 10 }, (_, index) => ({
+        dayStart: start + index * day,
+        cost: { total: 2_000_000 },
+      })),
+      forecast: null,
+      forecastUnavailable: "insufficient-coverage",
+    },
+  } as unknown as UsageResponse;
+  // Costs would project a measured pace here; Savings stays blank, like its runner-hour projection.
+  expect(projectMonth(gappy).kind).toBe("measured-pace");
+  expect(forecastMonthEnd(gappy)).toBeNull();
+  expect(projectMonthlyRunnerHours(gappy, "pool-a")).toBeNull();
+  expect(forecastMonthEnd(undefined)).toBeNull();
+  expect(
+    forecastMonthEnd({
+      ...gappy,
+      estimate: {
+        ...gappy.estimate,
+        forecast: { monthEndMicrodollars: 70_000_000, lookbackDays: 7 },
+        forecastUnavailable: null,
+      },
+    }),
+  ).toBe(70_000_000);
 });

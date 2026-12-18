@@ -70,6 +70,7 @@ import {
   SheetHeader,
   SheetTitle,
   SheetTrigger,
+  ShareBar,
   SideMenu,
   SidebarNav,
   Skeleton,
@@ -308,6 +309,24 @@ describe("apps/web/ui shared layer", () => {
         />,
       ),
     ).toBe("1 core / 0 cores");
+  });
+
+  test("ShareBar shows a part's share of a whole above a neutral accent bar", () => {
+    const html = renderToStaticMarkup(<ShareBar value={95} total={100} />);
+    expect(html).toContain('data-slot="share-bar"');
+    expect(html).toContain("<span>95%</span>");
+    expect(html).toContain('aria-hidden="true"');
+    expect(html).toContain("bg-[var(--accent)]");
+    expect(html).not.toContain("bg-[var(--error)]");
+    expect(html).toContain('style="width:95%"');
+    // A tiny share stays visible; zero draws no fill.
+    expect(renderToStaticMarkup(<ShareBar value={1} total={1000} />)).toContain(
+      'style="width:2%"',
+    );
+    expect(renderToStaticMarkup(<ShareBar value={0} total={10} />)).toContain(
+      'style="width:0%"',
+    );
+    expect(renderToStaticMarkup(<ShareBar value={1} total={0} />)).toBe("—");
   });
 
   test("UsageReadout pairs the explicit limit text with a bar or inline gauge, and falls back to text", () => {

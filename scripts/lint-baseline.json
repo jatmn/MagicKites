@@ -399,12 +399,11 @@
       "react(no-object-type-as-default-prop)": 1
     },
     "apps/web/savings-model.test.ts": {
-      "typescript(no-non-null-assertion)": 1,
       "unicorn(consistent-function-scoping)": 1
     },
     "apps/web/savings-model.ts": {
       "oxc(no-map-spread)": 1,
-      "typescript(no-non-null-assertion)": 9,
+      "typescript(no-non-null-assertion)": 8,
       "unicorn(no-array-sort)": 2
     },
     "apps/web/savings.test.tsx": {

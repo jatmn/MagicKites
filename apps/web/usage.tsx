@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { createRoot } from "react-dom/client";
 import type { UsageTotals } from "../../packages/control/budget/usage.ts";
+import type { AnalyticsDashboardResponse } from "../../packages/metrics/analytics.ts";
 import { costsLabels } from "./dashboard-labels.ts";
 import {
   dashboardHref,
@@ -13,6 +14,8 @@ import { RegionalTransferCard } from "./regional-transfer.tsx";
 import {
   buildRegionalTransferComparison,
   formatTransferGb,
+  poolIdleCosts,
+  poolIdleTotal,
 } from "./savings-model.ts";
 import {
   Alert,
@@ -30,6 +33,7 @@ import {
   NativeSelect,
   PageHeader,
   PageShell,
+  ShareBar,
   StatCard,
   StatCardGrid,
   StatusBadge,
@@ -56,8 +60,12 @@ import {
   dailyBurnRate,
   describePricingSource,
   detectSpendAnomaly,
+  formatSpendAxisTick,
+  minimumProjectionCoverage,
+  projectMonth,
   recentMonths,
   regionalEgressForCode,
+  spendAxisTicks,
   type BudgetView,
   type DefaultRateCardView,
   type PoolJobInsightsView,
@@ -154,6 +162,7 @@ function UsageRow({
   totals,
   priced,
   showJobs,
+  shareOf,
   subrow = false,
   expandable = false,
   expanded = false,
@@ -163,6 +172,8 @@ function UsageRow({
   totals: UsageTotals;
   priced: boolean;
   showJobs: boolean;
+  /** Total spend this row is a share of; the totals row leaves it out. */
+  shareOf?: number;
   subrow?: boolean;
   expandable?: boolean;
   expanded?: boolean;
@@ -211,6 +222,13 @@ function UsageRow({
         </TableCell>
       )}
       {priced && <TableCell align="right">{cost("total")}</TableCell>}
+      {priced && (
+        <TableCell>
+          {shareOf !== undefined && totals.pricedMinutes.any > 0 && (
+            <ShareBar value={totals.cost.total} total={shareOf} />
+          )}
+        </TableCell>
+      )}
       <TableCell>
         <DetailsSheet
           label="Resources"
@@ -329,6 +347,10 @@ export function UsageTable({
     });
   };
   const activeGroupBy: UsageGroupBy = hasSizes ? groupBy : "pool";
+  // Shares are of the rows shown, so top-level rows add up to 100%.
+  const shareOf = (activeGroupBy === "pool" ? estimate.pools : sizeGroups)
+    .filter((entry) => entry.pricedMinutes.any > 0)
+    .reduce((sum, entry) => sum + entry.cost.total, 0);
 
   return (
     <Card>
@@ -383,6 +405,7 @@ export function UsageTable({
               </TableHead>
               {showJobs && <TableHead align="right">Jobs</TableHead>}
               {priced && <TableHead align="right">Total</TableHead>}
+              {priced && <TableHead>Share of spend</TableHead>}
               <TableHead>Details</TableHead>
             </TableRow>
           </TableHeader>
@@ -400,6 +423,7 @@ export function UsageTable({
                       totals={entry}
                       priced={priced}
                       showJobs={showJobs}
+                      shareOf={shareOf}
                       expandable={expandable}
                       expanded={expanded}
                       onToggle={() => toggleGroup(key)}
@@ -412,6 +436,7 @@ export function UsageTable({
                             totals={sub}
                             priced={priced}
                             showJobs={showJobs}
+                            shareOf={shareOf}
                             subrow
                           />
                         ))
@@ -430,6 +455,7 @@ export function UsageTable({
                       totals={entry}
                       priced={priced}
                       showJobs={showJobs}
+                      shareOf={shareOf}
                       expandable={expandable}
                       expanded={expanded}
                       onToggle={() => toggleGroup(key)}
@@ -442,6 +468,7 @@ export function UsageTable({
                             totals={sub}
                             priced={priced}
                             showJobs={showJobs}
+                            shareOf={shareOf}
                             subrow
                           />
                         ))
@@ -477,18 +504,64 @@ function historyQuery(scope: string) {
   };
 }
 
+/** Each pool's idle spend over a range, totalled per pool as Savings does. */
+export function idleCostQuery(scope: string, from: number, to: number) {
+  const params = new URLSearchParams({
+    from: String(from),
+    to: String(to),
+    group: "pool",
+    metrics: "idleCost",
+  });
+  if (scope) params.set("pool", scope);
+  return {
+    queryKey: ["manager-usage", "idle", scope, from, to],
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
+      fetchJson<AnalyticsDashboardResponse>("/v1/analytics?" + params, signal),
+  };
+}
+
+/** The current month's idle cost so far, from its start to the measured-through time. */
+export function idleCostRange(data: UsageResponse) {
+  const to =
+    Math.floor(Math.min(data.estimate.through, data.period.end) / 300_000) *
+    300_000;
+  return { from: data.period.start, to };
+}
+
 function UsageSummary({ data, pool }: { data: UsageResponse; pool: string }) {
   const { estimate, provider, period } = data;
-  const { totals, forecast } = estimate;
+  const { totals } = estimate;
   const coverage = coveragePercent(totals);
   const priced = totals.pricedMinutes.any > 0;
-  // Idle spend is attributed by the history service for the same UTC month and grant.
+  // A finished month's idle spend comes from the history service for the same UTC month and grant.
   const history = useQuery(
-    { ...historyQuery(pool), enabled: priced, staleTime: 60_000 },
+    {
+      ...historyQuery(pool),
+      enabled: priced && !period.current,
+      staleTime: 60_000,
+    },
     queries,
   );
   const month = utcDate(period.start).slice(0, 7);
   const row = history.data?.months?.find((m) => m.month === month);
+  // The month in progress is always partial there, so measure its idle spend so far instead.
+  const range = idleCostRange(data);
+  const sofar = useQuery(
+    {
+      ...idleCostQuery(pool, range.from, range.to),
+      enabled: priced && period.current && range.to > range.from,
+      staleTime: 60_000,
+    },
+    queries,
+  );
+  const idleReport = sofar.data?.reports.idleCost;
+  const idleSoFar = poolIdleTotal(
+    poolIdleCosts(
+      idleReport,
+      estimate.pools.map((entry) => entry.poolId),
+    ),
+  );
+  const projection = projectMonth(data);
   const pricing = describePricingSource(
     estimate.pricingSource,
     Boolean(activeRateCard(data.rateCards, estimate.through)),
@@ -519,41 +592,84 @@ function UsageSummary({ data, pool }: { data: UsageResponse; pool: string }) {
             <StatCard
               label="Projected month"
               value={
-                forecast
-                  ? formatMicrodollars(forecast.monthEndMicrodollars)
-                  : "—"
+                projection.kind === "unavailable"
+                  ? "—"
+                  : formatMicrodollars(projection.microdollars)
               }
               detail={
-                forecast
-                  ? "Last " + forecast.lookbackDays + " complete UTC days"
-                  : estimate.forecastUnavailable === "too-early"
-                    ? "Needs one full day"
-                    : estimate.forecastUnavailable === "unpriced"
+                projection.kind === "forecast"
+                  ? "Last " + projection.lookbackDays + " complete UTC days"
+                  : projection.kind === "measured-pace"
+                    ? projection.coverage + "% measured"
+                    : projection.reason === "unpriced"
                       ? "Missing recent prices"
-                      : "Too many measurement gaps"
+                      : projection.reason === "too-early"
+                        ? "Needs one full day"
+                        : projection.reason === "insufficient-coverage"
+                          ? "Too many measurement gaps" +
+                            (projection.coverage === null
+                              ? ""
+                              : " · " + projection.coverage + "% measured")
+                          : "Needs one measured full day"
+              }
+              help={
+                projection.kind === "measured-pace"
+                  ? "Spend so far plus the recent daily average for the rest of the month. Unmeasured minutes aren’t priced, so it may run low."
+                  : projection.kind === "unavailable" &&
+                      projection.reason === "insufficient-coverage"
+                    ? "A projection needs at least " +
+                      minimumProjectionCoverage +
+                      "% of runner time measured."
+                    : undefined
               }
             />
           )}
-          {priced && (
-            <StatCard
-              label="Idle cost"
-              value={
-                row?.idleCost == null ? "—" : formatMicrodollars(row.idleCost)
-              }
-              detail={
-                history.isError
-                  ? "History failed to refresh"
-                  : history.isPending
-                    ? "Loading history…"
-                    : row?.partial
-                      ? "Partial month"
-                      : row?.idleCost == null
-                        ? "Missing activity records"
-                        : month + " UTC"
-              }
-              help="Idle and busy estimates require recorded activity."
-            />
-          )}
+          {priced &&
+            (period.current ? (
+              <StatCard
+                label="Idle cost month to date"
+                value={idleSoFar ? formatDollars(idleSoFar.amount) : "—"}
+                detail={
+                  sofar.isError
+                    ? "Idle cost failed to refresh"
+                    : sofar.isPending && range.to > range.from
+                      ? "Loading idle cost…"
+                      : sofar.data?.seriesLimited.includes("idleCost")
+                        ? "Too many pools to total"
+                        : idleReport?.rateCardMissing
+                          ? "Missing prices"
+                          : !idleSoFar
+                            ? "No activity records yet"
+                            : idleSoFar.pools === idleSoFar.listed
+                              ? "Sum of pools"
+                              : "Sum of " +
+                                idleSoFar.pools +
+                                " of " +
+                                idleSoFar.listed +
+                                " pools"
+                }
+                help="Idle and paused runner time so far this UTC month: the sum of each pool’s idle cost in its fully measured intervals, as on Savings. Intervals without activity records are left out."
+              />
+            ) : (
+              <StatCard
+                label="Idle cost"
+                value={
+                  row?.idleCost == null ? "—" : formatMicrodollars(row.idleCost)
+                }
+                detail={
+                  history.isError
+                    ? "History failed to refresh"
+                    : history.isPending
+                      ? "Loading history…"
+                      : row?.partial
+                        ? "Partial month"
+                        : row?.idleCost == null
+                          ? "Missing activity records"
+                          : month + " UTC"
+                }
+                help="Idle and busy estimates require recorded activity."
+              />
+            ))}
           {coverage !== null && (
             <StatCard
               label="Measured"
@@ -774,12 +890,16 @@ export function DailySpendChart({
 }) {
   if (!days.length) return null;
   const maxCost = Math.max(...days.map((d) => d.cost.total), 1);
+  const ticks = spendAxisTicks(maxCost);
+  const top = ticks.at(-1) ?? maxCost;
   const width = 640;
   const height = 148;
   const padTop = 14;
   const padBottom = 22;
+  const padLeft = 76;
   const plotHeight = height - padTop - padBottom;
-  const slotWidth = width / days.length;
+  const plotWidth = width - padLeft;
+  const slotWidth = plotWidth / days.length;
   const barWidth = Math.max(4, Math.min(28, slotWidth * 0.72));
   const firstLabel = utcDate(days[0]!.dayStart).slice(5);
   const lastLabel = utcDate(days[days.length - 1]!.dayStart).slice(5);
@@ -802,19 +922,36 @@ export function DailySpendChart({
           role="img"
           aria-label={`Daily estimated spending across ${days.length} UTC day${days.length === 1 ? "" : "s"}, peaking at ${formatMicrodollars(maxCost)}`}
         >
-          <line
-            x1={0}
-            y1={padTop + plotHeight}
-            x2={width}
-            y2={padTop + plotHeight}
-            stroke="var(--border)"
-            strokeWidth={1}
-          />
+          {ticks.map((tick) => {
+            const y = padTop + plotHeight - (tick / top) * plotHeight;
+            return (
+              <g key={tick} data-axis-tick={tick}>
+                <line
+                  x1={padLeft}
+                  y1={y}
+                  x2={width}
+                  y2={y}
+                  stroke="var(--border)"
+                  strokeWidth={1}
+                  strokeDasharray={tick === 0 ? undefined : "3 3"}
+                />
+                <text
+                  x={padLeft - 6}
+                  y={y + 4}
+                  className="text-[length:var(--text-xs)] tabular-nums"
+                  textAnchor="end"
+                  fill="var(--muted)"
+                >
+                  {formatSpendAxisTick(tick, top)}
+                </text>
+              </g>
+            );
+          })}
           {days.map((entry, index) => {
-            const ratio = entry.cost.total / maxCost;
+            const ratio = entry.cost.total / top;
             const barHeight =
               entry.cost.total > 0 ? Math.max(3, ratio * plotHeight) : 1;
-            const x = index * slotWidth + (slotWidth - barWidth) / 2;
+            const x = padLeft + index * slotWidth + (slotWidth - barWidth) / 2;
             const y = padTop + plotHeight - barHeight;
             const isAnomaly =
               anomaly !== null && entry.dayStart === anomaly.dayStart;
@@ -838,7 +975,7 @@ export function DailySpendChart({
             );
           })}
           <text
-            x={2}
+            x={padLeft}
             y={height - 4}
             className="text-[length:var(--text-xs)]"
             fill="var(--muted)"
@@ -866,6 +1003,7 @@ const sentLabel = "Data sent out";
 
 function regionalColumns(
   priced: boolean,
+  shareOf: number,
 ): DataTableColumn<UsageTotals & { region: string }>[] {
   return [
     { id: "region", header: "Region", cell: (r) => r.region },
@@ -907,6 +1045,16 @@ function regionalColumns(
             cell: (r: UsageTotals) =>
               r.pricedMinutes.any ? formatMicrodollars(r.cost.total) : "—",
           },
+          {
+            id: "share",
+            header: "Share of spend",
+            cell: (r: UsageTotals) =>
+              r.pricedMinutes.any ? (
+                <ShareBar value={r.cost.total} total={shareOf} />
+              ) : (
+                "—"
+              ),
+          },
         ]
       : []),
     {
@@ -939,6 +1087,9 @@ export function RegionalUsageTable({
   const sorted = [...regions].sort(
     (a, b) => b.cost.total - a.cost.total || a.region.localeCompare(b.region),
   );
+  const shareOf = regions
+    .filter((r) => r.pricedMinutes.any > 0)
+    .reduce((sum, r) => sum + r.cost.total, 0);
   return (
     <Card aria-label="Costs by region">
       <CardHeader>
@@ -961,7 +1112,7 @@ export function RegionalUsageTable({
                 }
               : undefined
           }
-          columns={regionalColumns(priced)}
+          columns={regionalColumns(priced, shareOf)}
         />
       </CardContent>
     </Card>

@@ -9,6 +9,7 @@ import { csvCell } from "./analytics-model.ts";
 import {
   formatDisplaySizeLabel,
   formatMicrodollars,
+  formatMicrodollarsPrecise,
   csvDollars,
   csvQuantity,
 } from "./format.ts";
@@ -321,6 +322,75 @@ export function dailyBurnRate(estimate: {
   );
 }
 
+/** The least measured share, in percent, that still supports a measured-pace projection. */
+export const minimumProjectionCoverage = 75;
+
+export type MonthProjection =
+  | { kind: "forecast"; microdollars: number; lookbackDays: number }
+  | { kind: "measured-pace"; microdollars: number; coverage: number }
+  | {
+      kind: "unavailable";
+      reason: "too-early" | "unpriced" | "insufficient-coverage" | "no-day";
+      coverage: number | null;
+    };
+
+/**
+ * Month-end spend: the manager's forecast, or, when measurement gaps rule
+ * that out but at least `minimumProjectionCoverage` percent is measured,
+ * spend so far plus the recent daily average for the rest of the month (the
+ * same pace the budget runway uses), with the measured share.
+ */
+export function projectMonth(data: {
+  period: { end: number };
+  estimate: {
+    through: number;
+    totals: {
+      cost: { total: number };
+      expectedPodMinutes: number;
+      completePodMinutes: number;
+    };
+    days?: readonly DailySpendPoint[];
+    forecast: {
+      monthEndMicrodollars: number;
+      lookbackDays: number;
+      dailyAverageMicrodollars?: number;
+    } | null;
+    forecastUnavailable:
+      "too-early" | "insufficient-coverage" | "unpriced" | null;
+  };
+}): MonthProjection {
+  const { estimate } = data;
+  if (estimate.forecast)
+    return {
+      kind: "forecast",
+      microdollars: estimate.forecast.monthEndMicrodollars,
+      lookbackDays: estimate.forecast.lookbackDays,
+    };
+  const coverage = coveragePercent(estimate.totals);
+  if (
+    estimate.forecastUnavailable === "too-early" ||
+    estimate.forecastUnavailable === "unpriced"
+  )
+    return {
+      kind: "unavailable",
+      reason: estimate.forecastUnavailable,
+      coverage,
+    };
+  // Unmeasured minutes aren't priced, so a pace from a gappy month runs low.
+  if (coverage === null || coverage < minimumProjectionCoverage)
+    return { kind: "unavailable", reason: "insufficient-coverage", coverage };
+  const burn = dailyBurnRate(estimate);
+  if (burn === null) return { kind: "unavailable", reason: "no-day", coverage };
+  return {
+    kind: "measured-pace",
+    microdollars: Math.round(
+      estimate.totals.cost.total +
+        (burn * Math.max(0, data.period.end - estimate.through)) / dayMs,
+    ),
+    coverage,
+  };
+}
+
 /** Project budget runway and month-end overrun against a monthly budget limit. */
 export function computeBudgetRunway(input: {
   limitMicrodollars: number | null;
@@ -399,6 +469,29 @@ export function computeBudgetRunway(input: {
     daysUntilExhaustion,
     status: projectedOverrunMicrodollars > 0 ? "projected-overrun" : "on-track",
   };
+}
+
+/** Y-axis ticks in microdollars, from zero to a round top at or above the peak, in two to four steps. */
+export function spendAxisTicks(peakMicrodollars: number): number[] {
+  const peak = Math.max(peakMicrodollars, 10_000);
+  const raw = peak / 4;
+  const magnitude = 10 ** Math.floor(Math.log10(raw));
+  const factor = [1, 2, 2.5, 5].find((f) => f * magnitude >= raw) ?? 10;
+  const step = factor * magnitude;
+  const steps = Math.ceil(peak / step);
+  return Array.from({ length: steps + 1 }, (_, index) =>
+    Math.round(index * step),
+  );
+}
+
+/** A spend axis tick. Sub-dollar scales keep the extra digits that tell ticks apart. */
+export function formatSpendAxisTick(
+  microdollars: number,
+  topMicrodollars: number,
+): string {
+  return topMicrodollars < 1_000_000
+    ? formatMicrodollarsPrecise(microdollars)
+    : formatMicrodollars(microdollars);
 }
 
 /** Detect a spend spike on the newest complete UTC day vs the trailing 7-day baseline. */
