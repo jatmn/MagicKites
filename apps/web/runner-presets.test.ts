@@ -30,7 +30,7 @@ const fourCore8GiBCeiling: PodResourceCeiling = {
   memoryBytes: 8 * 2 ** 30,
 };
 
-test("defines the 4 GitHub-matched runner size presets within Bunny's standard per-pod maximum", () => {
+test("defines the GitHub-matched runner size presets plus the Pullfrog-recommended Compact size within Bunny's standard per-pod maximum", () => {
   expect(RUNNER_SIZE_PRESETS).toEqual([
     {
       id: "slim",
@@ -39,6 +39,15 @@ test("defines the 4 GitHub-matched runner size presets within Bunny's standard p
       memoryMiB: 5_120,
       ephemeralGiB: ephemeralStorageLimitGiB,
       githubLabel: "like ubuntu-slim",
+    },
+    {
+      id: "compact",
+      name: "Compact",
+      cpuMillis: 2_000,
+      memoryMiB: 2_048,
+      ephemeralGiB: ephemeralStorageLimitGiB,
+      githubLabel: "lightweight / Pullfrog",
+      tooltip: "Recommended for Pullfrog",
     },
     {
       id: "standard",
@@ -135,7 +144,7 @@ test("CI guard: every built-in runner-size preset and layout template fits withi
 });
 
 test("evaluates preset availability and operator-facing reasons against the active Bunny maximum and sidecar reservation", () => {
-  // Default Bunny maximum (8 cores / 32 GB): all 4 presets available.
+  // Default Bunny maximum (8 cores / 32 GB): every preset is available.
   const standardAccount = runnerSizePresets(defaultPodResourceCeiling);
   expect(
     standardAccount.map((p) => [
@@ -146,18 +155,20 @@ test("evaluates preset availability and operator-facing reasons against the acti
     ]),
   ).toEqual([
     ["slim", "1 core / 5 GB", true, null],
+    ["compact", "2 cores / 2 GB", true, null],
     ["standard", "2 cores / 8 GB", true, null],
     ["large", "4 cores / 16 GB", true, null],
     ["xl", "8 cores / 32 GB", true, null],
   ]);
   expect(firstAvailablePreset(defaultPodResourceCeiling)?.id).toBe("slim");
 
-  // Trial account (1 core / 4 GB): Slim exceeds memory only; Standard..XL exceed both CPU and memory.
+  // Trial account (1 core / 4 GB): Slim exceeds memory only; Compact exceeds CPU only; Standard..XL exceed both.
   const trialAccount = runnerSizePresets(minimumPodResourceCeiling);
   expect(
     trialAccount.map((p) => [p.id, p.available, p.unavailableReason]),
   ).toEqual([
     ["slim", false, "Above Bunny's maximum memory (4 GB)"],
+    ["compact", false, "Above Bunny's maximum CPU (1 core)"],
     ["standard", false, "Above Bunny's maximum (1 core / 4 GB)"],
     ["large", false, "Above Bunny's maximum (1 core / 4 GB)"],
     ["xl", false, "Above Bunny's maximum (1 core / 4 GB)"],
@@ -170,6 +181,7 @@ test("evaluates preset availability and operator-facing reasons against the acti
     cpuConstrained.map((p) => [p.id, p.available, p.unavailableReason]),
   ).toEqual([
     ["slim", true, null],
+    ["compact", true, null],
     ["standard", true, null],
     ["large", true, null],
     ["xl", false, "Above Bunny's maximum CPU (4 cores)"],
@@ -184,10 +196,32 @@ test("evaluates preset availability and operator-facing reasons against the acti
     withSidecar.map((p) => [p.id, p.available, p.unavailableReason]),
   ).toEqual([
     ["slim", true, null],
+    ["compact", true, null],
     ["standard", true, null],
     ["large", true, null],
     ["xl", false, "Above remaining Bunny maximum (6 cores / 28 GB)"],
   ]);
+
+  // A sidecar leaving 2 cores / 4 GB: Compact is the only preset that still fits.
+  const tightSidecar = runnerSizePresets(fourCore8GiBCeiling, {
+    cpuMillis: 2_000,
+    memoryMiB: 4_096,
+  });
+  expect(
+    tightSidecar.map((p) => [p.id, p.available, p.unavailableReason]),
+  ).toEqual([
+    ["slim", false, "Above remaining Bunny maximum memory (4 GB)"],
+    ["compact", true, null],
+    ["standard", false, "Above remaining Bunny maximum memory (4 GB)"],
+    ["large", false, "Above remaining Bunny maximum (2 cores / 4 GB)"],
+    ["xl", false, "Above remaining Bunny maximum (2 cores / 4 GB)"],
+  ]);
+  expect(
+    firstAvailablePreset(fourCore8GiBCeiling, {
+      cpuMillis: 2_000,
+      memoryMiB: 4_096,
+    })?.id,
+  ).toBe("compact");
 
   // Operator-facing labels and reasons never use "ceiling" wording.
   for (const list of [
@@ -195,6 +229,7 @@ test("evaluates preset availability and operator-facing reasons against the acti
     trialAccount,
     cpuConstrained,
     withSidecar,
+    tightSidecar,
   ]) {
     for (const preset of list) {
       expect(preset.label.toLowerCase()).not.toContain("ceiling");
@@ -277,6 +312,9 @@ test("derives canonical size labels for presets, custom shapes, partial limits, 
   expect(deriveSizeLabel({ cpuMillis: 1_000, memoryMiB: 5_120 })).toBe(
     "Slim · 1 core / 5 GB",
   );
+  expect(deriveSizeLabel({ cpuMillis: 2_000, memoryMiB: 2_048 })).toBe(
+    "Compact · 2 cores / 2 GB",
+  );
   expect(deriveSizeLabel({ cpuMillis: 2_000, memoryMiB: 8_192 })).toBe(
     "Standard · 2 cores / 8 GB",
   );
@@ -302,11 +340,18 @@ test("derives canonical size labels for presets, custom shapes, partial limits, 
     specLabel: "2 cores / 8 GB",
     label: "Standard · 2 cores / 8 GB",
   });
+  expect(deriveRunnerSize({ cpuMillis: 2_000, memoryMiB: 2_048 })).toEqual({
+    presetId: "compact",
+    name: "Compact",
+    specLabel: "2 cores / 2 GB",
+    label: "Compact · 2 cores / 2 GB",
+  });
   expect(shortSizeName("Standard · 2 cores / 8 GB")).toBe("Standard");
   expect(shortSizeName(null)).toBe("No limit");
   expect(
     summarizeRunnerSizes([
       "Standard · 2 cores / 8 GB",
+      "Compact · 2 cores / 2 GB",
       "Slim · 1 core / 5 GB",
       "Slim · 1 core / 5 GB",
       "Slim · 1 core / 5 GB",
@@ -314,8 +359,9 @@ test("derives canonical size labels for presets, custom shapes, partial limits, 
   ).toEqual({
     counts: [
       { label: "Slim · 1 core / 5 GB", shortName: "Slim", count: 3 },
+      { label: "Compact · 2 cores / 2 GB", shortName: "Compact", count: 1 },
       { label: "Standard · 2 cores / 8 GB", shortName: "Standard", count: 1 },
     ],
-    summary: "3 × Slim, 1 × Standard",
+    summary: "3 × Slim, 1 × Compact, 1 × Standard",
   });
 });

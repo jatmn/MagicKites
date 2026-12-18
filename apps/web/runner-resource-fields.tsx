@@ -268,7 +268,11 @@ export function ResourceLimitFields({
                 key={preset.id}
                 variant={active ? "default" : "outline"}
                 disabled={!preset.available}
-                title={preset.unavailableReason ?? preset.githubLabel}
+                title={
+                  preset.unavailableReason ??
+                  preset.tooltip ??
+                  preset.githubLabel
+                }
                 aria-label={preset.label}
                 size="xs"
                 onClick={() => {

@@ -25,7 +25,7 @@ Each container on Bunny Magic Containers gets a fixed **10 GiB** ephemeral writa
 Bunny Magic Containers provides up to **8 vCPU and 32 GiB of RAM per pod** on standard accounts (**1 vCPU and 4 GiB** on trial accounts).
 
 - **Measured CPU:** AMD Zen 3 class, roughly **3.65 GHz**, one thread per core.
-- **Pool sizing presets:** MagicKites exposes four presets matching common GitHub-hosted runner shapes—**Slim** (1 core / 5 GB), **Standard** (2 cores / 8 GB), **Large** (4 cores / 16 GB), and **XL** (8 cores / 32 GB)—plus custom limits up to your account's per-pod maximum. When a pool includes extra sidecar containers, all containers in the pod share that per-pod CPU and memory maximum.
+- **Pool sizing presets:** MagicKites exposes five presets: four matching common GitHub-hosted runner shapes—**Slim** (1 core / 5 GB), **Standard** (2 cores / 8 GB), **Large** (4 cores / 16 GB), and **XL** (8 cores / 32 GB)—and **Compact** (2 cores / 2 GB), recommended for [Pullfrog](github-actions-mode.md#pullfrog-on-a-managed-github-pool); custom limits go up to your account's per-pod maximum. In Pullfrog benchmarks, 1,024 and 1,280 MiB limits were killed during setup while 2,048 MiB passed every run, and a second core shortened setup while more cores added little. When a pool includes extra sidecar containers, all containers in the pod share that per-pod CPU and memory maximum.
 
 ### How runner count and size map to apps, containers, and replicas
 
