@@ -1643,9 +1643,7 @@ test("Runner setup shows name, region, size and routing first and keeps the rest
 test("Runner setup saves on a running pool and shows the rollout like a release update", () => {
   const idle = renderRunnerSetup({}, { runners: 3, outdated: 0 });
   expect(idle).not.toContain("Stop the pool");
-  expect(idle).toContain(
-    "Saved changes apply to new runners at once. Existing runners are replaced as they become idle.",
-  );
+  expect(idle).toContain("Changes roll out to runners as they become idle.");
   expect(idle).not.toContain("Updating");
   expect(idle).not.toMatch(/<fieldset[^>]* disabled=""/);
   const rolling = renderRunnerSetup({}, { runners: 3, outdated: 2 });

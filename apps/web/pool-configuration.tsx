@@ -179,6 +179,7 @@ export function RunnerConfiguration({
   const [selectedRoute, setSelectedRoute] = useState<RoutingBackendId>();
   const savedRoute = current?.routingBackend ?? "buildkite";
   const routingBackend = selectedRoute ?? savedRoute;
+  const [queueEdits, setQueueEdits] = useState<Record<string, boolean>>({});
   const needsQueue = routingBackend !== "github";
   const [overrideRows, setOverrideRows] = useState<
     { key: number; initial?: RunnerResourceOverride }[]
@@ -543,7 +544,18 @@ export function RunnerConfiguration({
           aria-describedby={
             error ? `runner-configuration-${name}-error` : undefined
           }
-          onInput={resetConfirm ? () => setConfirmed(false) : undefined}
+          onInput={
+            resetConfirm
+              ? ({ currentTarget }) => {
+                  setConfirmed(false);
+                  setQueueEdits((edits) => ({
+                    ...edits,
+                    [name]:
+                      currentTarget.value.trim() !== (current?.[name] ?? ""),
+                  }));
+                }
+              : undefined
+          }
         />
         {error && (
           <span
@@ -646,8 +658,7 @@ export function RunnerConfiguration({
                 : undefined
             }
           >
-            Saved changes apply to new runners at once. Existing runners are
-            replaced as they become idle.
+            Changes roll out to runners as they become idle.
           </Alert>
           <fieldset className={fieldsetClasses} disabled={pending}>
             <legend>Runner placement</legend>
@@ -705,9 +716,11 @@ export function RunnerConfiguration({
                 setStatus("");
               }}
             />
-            {routingBackend !== savedRoute && !!rollout?.runners && (
-              <Alert tone="attention">{routeNotice}</Alert>
-            )}
+            {(routingBackend !== savedRoute ||
+              (needsQueue && Object.values(queueEdits).some(Boolean))) &&
+              !!rollout?.runners && (
+                <Alert tone="attention">{routeNotice}</Alert>
+              )}
             {routingBackend !== "buildkite" && (
               <Alert tone="attention">
                 New GitHub routes allow all enabled repositories until an
