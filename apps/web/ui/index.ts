@@ -37,6 +37,8 @@ export {
 export { ChoiceCard } from "./choice-card.tsx";
 export { Checkbox } from "./checkbox.tsx";
 export { cn } from "./cn.ts";
+export { DetailsSheet, type DetailsSheetProps } from "./details-sheet.tsx";
+export { Disclosure, type DisclosureProps } from "./disclosure.tsx";
 export {
   Dialog,
   DialogClose,
@@ -153,6 +155,7 @@ export {
   type TabItem,
 } from "./tabs.tsx";
 export {
+  DetailList,
   TechnicalDetails,
   type TechnicalDetailItem,
   type TechnicalDetailsProps,

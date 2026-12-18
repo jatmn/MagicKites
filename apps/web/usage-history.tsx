@@ -20,7 +20,7 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-  TechnicalDetails,
+  DetailsSheet,
 } from "./ui/index.ts";
 import { csvCell, formatMicrodollars } from "./usage-model.ts";
 
@@ -254,8 +254,12 @@ export function UsageHistoryPanel({
           {money(row.change)}
         </TableCell>
         <TableCell>
-          <TechnicalDetails
+          <DetailsSheet
             label="Usage"
+            triggerLabel={"Usage for " + (row.poolId ?? row.month)}
+            title={
+              "Usage · " + (row.poolId ? row.poolId + " · " : "") + row.month
+            }
             items={[
               { label: "Jobs", value: number.format(row.jobs) },
               { label: "Job minutes", value: number.format(row.jobMinutes) },

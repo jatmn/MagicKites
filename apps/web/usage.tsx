@@ -41,6 +41,7 @@ import {
   TableHead,
   TableHeader,
   TableRow,
+  DetailsSheet,
   TechnicalDetails,
   UnavailableState,
 } from "./ui/index.ts";
@@ -212,8 +213,10 @@ function UsageRow({
       )}
       {priced && <TableCell align="right">{cost("total")}</TableCell>}
       <TableCell>
-        <TechnicalDetails
+        <DetailsSheet
           label="Resources"
+          triggerLabel={"Resources for " + name}
+          title={"Resources · " + name}
           items={[
             {
               label: costsLabels.columns.cpuHours.label,

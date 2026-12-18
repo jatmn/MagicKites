@@ -24,7 +24,7 @@ import {
   PageHeader,
   PageShell,
   StatusBadge,
-  TechnicalDetails,
+  DetailsSheet,
 } from "./ui/index.ts";
 
 type Access = JobsResponse["access"];
@@ -193,9 +193,11 @@ function historyColumns(
       id: "pool",
       header: "Pool & details",
       cell: (job) => (
-        <TechnicalDetails
-          className="data-[state=open]:min-w-64 sm:data-[state=open]:min-w-[26rem]"
+        <DetailsSheet
           label={names.get(job.poolId) ?? job.poolId}
+          triggerLabel={`Details for ${job.label || job.pipelineName || "job"} in ${names.get(job.poolId) ?? job.poolId}`}
+          title={job.label || job.pipelineName || "Job"}
+          description={names.get(job.poolId) ?? job.poolId}
           items={[
             { label: "Pool ID", value: job.poolId },
             { label: "Job ID", value: job.id },
@@ -294,7 +296,7 @@ export function JobHistory({
   pools: JobsResponse["pools"];
 }) {
   const params = new URLSearchParams(query);
-  const { data, isError, refetch } = useQuery(
+  const { data, isError } = useQuery(
     {
       queryKey: ["job-history", query, access.githubUserId, access.pools],
       queryFn: ({ signal }) => loadPage(params, access, signal),
@@ -349,15 +351,12 @@ export function JobHistory({
           as="h2"
           title="History"
           actions={
-            <>
-              <Button onClick={() => void refetch()}>Refresh</Button>
-              <Button
-                onClick={exportJobs}
-                disabled={!data?.jobs.length || !!exporting.current}
-              >
-                Export CSV
-              </Button>
-            </>
+            <Button
+              onClick={exportJobs}
+              disabled={!data?.jobs.length || !!exporting.current}
+            >
+              Export CSV
+            </Button>
           }
         />
       }

@@ -2,11 +2,7 @@ import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { defaultPodResourceCeiling } from "../../packages/control/store/runner-resources.ts";
 import { describeActivity, safeAlertLink } from "./activity-model.ts";
-import {
-  dashboardHref,
-  parseDashboardRoute,
-  resolveGoShortcut,
-} from "./dashboard-navigation.ts";
+import { dashboardHref, parseDashboardRoute } from "./dashboard-navigation.ts";
 import { PoolDirectory } from "./dashboard-pages.tsx";
 import { createFleetRoutes } from "../manager/fleet/routes.ts";
 import {
@@ -254,7 +250,8 @@ test("live jobs combine running, starting and waiting in a single table with sel
     expect(html).toContain(text);
   }
   expect(html).toContain("Queue or runner");
-  expect(html).toContain('data-slot="technical-details-trigger"');
+  expect(html).toContain('data-slot="details-sheet-trigger"');
+  expect(html).not.toContain('data-slot="technical-details"');
   expect(html).not.toContain("Pool queues");
   expect(html).not.toContain("Integration");
   expect(html).not.toContain("icon-button");
@@ -507,7 +504,7 @@ test("jobs redraw only when the parsed build source or ID changes", () => {
   }
 });
 
-test("navigation routes and activity formatting support #/jobs, pool query params, shortcuts, and job audit entries", () => {
+test("navigation routes and activity formatting support #/jobs, pool query params, and job audit entries", () => {
   expect(parseDashboardRoute("#/jobs")).toEqual({ section: "jobs" });
   expect(parseDashboardRoute("#/jobs?pool=pool-a")).toEqual({
     section: "jobs",
@@ -516,7 +513,6 @@ test("navigation routes and activity formatting support #/jobs, pool query param
   expect(dashboardHref({ section: "jobs", poolId: "pool-a" })).toBe(
     "#/jobs?pool=pool-a",
   );
-  expect(resolveGoShortcut("j")).toBe("jobs");
 
   expect(
     safeAlertLink({

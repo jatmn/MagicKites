@@ -24,13 +24,12 @@ import {
   type DataTableColumn,
   EmptyState,
   FormField,
-  IconButton,
   Input,
   PageHeader,
   PageShell,
   SideMenu,
   StatusBadge,
-  TechnicalDetails,
+  DetailsSheet,
   UnavailableState,
 } from "./ui/index.ts";
 import type {
@@ -216,7 +215,10 @@ function accessTable(
           id: "details",
           header: "Details",
           cell: (u) => (
-            <TechnicalDetails
+            <DetailsSheet
+              label="Details"
+              triggerLabel={`Details for ${u.login ?? "user awaiting sign-in"}`}
+              title={u.login ?? "Awaiting sign-in"}
               items={[
                 { label: "GitHub ID", value: u.id },
                 {
@@ -299,7 +301,12 @@ function accessTable(
           id: "details",
           header: "Details",
           cell: (r) => (
-            <TechnicalDetails items={[{ label: "GitHub ID", value: r.id }]} />
+            <DetailsSheet
+              label="Details"
+              triggerLabel={`Details for ${r.login}`}
+              title={r.login}
+              items={[{ label: "GitHub ID", value: r.id }]}
+            />
           ),
         },
         {
@@ -499,7 +506,11 @@ function accessTable(
           id: "details",
           header: "Details",
           cell: (e) => (
-            <TechnicalDetails
+            <DetailsSheet
+              label="Details"
+              triggerLabel={`Details for ${date(e.at)} event`}
+              title={logins.get(e.actor) ?? "Former or unknown user"}
+              description={date(e.at)}
               items={[
                 { label: "GitHub ID", value: e.actor },
                 { label: "Event", value: e.detail },
@@ -568,8 +579,10 @@ export default function Users({
         last.events.length === 100 && (last.events.at(-1)?.id ?? 0) > 1
           ? last.events.at(-1)?.id
           : undefined,
-      // New data comes from Refresh or an acknowledged edit. A reconnect must
-      // not give an open editor a newer revision than the grants it loaded.
+      // New data comes from Refresh or an acknowledged edit. A reconnect or the
+      // global Refresh must not give an open editor a newer revision than the
+      // grants it loaded.
+      enabled: !editor,
       refetchOnReconnect: false,
       gcTime: 0,
     },
@@ -638,27 +651,15 @@ export default function Users({
           title={usersPages.find((item) => item.id === page)?.label}
           actions={
             !editor &&
-            available && (
-              <>
-                <IconButton
-                  label="Refresh access settings"
-                  icon="refresh"
-                  disabled={busy}
-                  onClick={() => {
-                    setNotice(undefined);
-                    void refresh();
-                  }}
-                />
-                {entry && (
-                  <ActionButton
-                    icon="plus"
-                    disabled={busy}
-                    onClick={() => edit(entry.editor)}
-                  >
-                    {entry.label}
-                  </ActionButton>
-                )}
-              </>
+            available &&
+            entry && (
+              <ActionButton
+                icon="plus"
+                disabled={busy}
+                onClick={() => edit(entry.editor)}
+              >
+                {entry.label}
+              </ActionButton>
             )
           }
         />

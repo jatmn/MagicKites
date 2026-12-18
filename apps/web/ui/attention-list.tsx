@@ -55,10 +55,10 @@ export function AttentionList({
               data-slot="attention-item"
               data-severity={item.severity}
               className={cn(
-                "flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius)] border border-l-4 border-[var(--border)] bg-[var(--paper)] px-3 py-2 text-[length:var(--text-sm)]",
+                "flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius)] border border-l-4 px-3 py-2 text-[length:var(--text-sm)]",
                 isCritical
-                  ? "border-l-[var(--error)]"
-                  : "border-l-[var(--warn-border)]",
+                  ? "border-[var(--danger)] bg-[var(--error-soft)]"
+                  : "border-[var(--warn-border)] bg-[var(--warn-soft)]",
               )}
             >
               <div className="flex min-w-0 flex-wrap items-center gap-2">

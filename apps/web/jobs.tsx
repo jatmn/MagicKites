@@ -80,7 +80,7 @@ import {
   StatCardGrid,
   StatusBadge,
   TabBar,
-  TechnicalDetails,
+  DetailsSheet,
   UnavailableState,
 } from "./ui/index.ts";
 
@@ -484,10 +484,13 @@ function LiveDetails({ job }: { job: LiveJob }) {
   ];
   if ("startedAt" in job) {
     const usage = job.runnerUsage;
+    const runner = job.runnerName ?? job.agentName ?? "Runner details";
     return (
-      <TechnicalDetails
-        className="data-[state=open]:min-w-64 sm:data-[state=open]:min-w-[26rem]"
-        label={job.runnerName ?? job.agentName ?? "Runner details"}
+      <DetailsSheet
+        label={runner}
+        triggerLabel={`Runner details for ${job.label}`}
+        title={job.label}
+        description={runner}
         items={[
           ...build,
           {
@@ -506,14 +509,15 @@ function LiveDetails({ job }: { job: LiveJob }) {
       />
     );
   }
+  const queue = job.providerOnly
+    ? job.waitingReason
+    : `#${count(job.position)} · ${job.waitingReason}`;
   return (
-    <TechnicalDetails
-      className="data-[state=open]:min-w-64 sm:data-[state=open]:min-w-[26rem]"
-      label={
-        job.providerOnly
-          ? job.waitingReason
-          : `#${count(job.position)} · ${job.waitingReason}`
-      }
+    <DetailsSheet
+      label={queue}
+      triggerLabel={`Queue details for ${job.label}`}
+      title={job.label}
+      description={queue}
       items={[
         {
           label: job.source === "github" ? "Labels" : "Tags",
@@ -618,12 +622,10 @@ function failedColumns(
       cell: ({ job }) => {
         const label = `${job.pipelineName} #${job.buildNumber}`;
         return job.repository ? (
-          <TechnicalDetails
-            label={label}
-            className="data-[state=open]:min-w-64"
-          >
-            {job.repository}
-          </TechnicalDetails>
+          <>
+            {label}
+            <small>{job.repository}</small>
+          </>
         ) : (
           label
         );

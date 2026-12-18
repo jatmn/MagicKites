@@ -18,9 +18,6 @@ export const streamLabels = {
 export const shellLabels = {
   signIn: "Sign in",
   theme: "Theme",
-  shortcuts: "Keyboard shortcuts",
-  actions: "Actions",
-  navigation: "Navigation",
   checkingSignIn: "Checking your sign-in…",
   runnerDetailsTitle: "Runner details",
   loadingRunners: "Loading runners…",

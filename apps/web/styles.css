@@ -15,6 +15,7 @@
   --paper: light-dark(#ffffff, #2a2e34);
   --surface: light-dark(#e6ecf5, #3b4048);
   --input-bg: light-dark(#ffffff, #1f2228);
+  --control: light-dark(#ffffff, #40464e);
   --meter-track: light-dark(#d7e0ec, #1b1e23);
   --backdrop: light-dark(rgb(16 27 46 / .52), rgb(2 6 14 / .76));
   --dialog-shadow: light-dark(rgb(16 27 46 / .24), rgb(0 0 0 / .65));
@@ -88,7 +89,6 @@
   --space-5: 1.5rem;
   --space-6: 2rem;
   --radius: .7rem;
-  --card-min-h: 6rem;
 }
 :root[data-theme="light"] {
   color-scheme: light;

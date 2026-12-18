@@ -2,7 +2,9 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { DashboardShell } from "./dashboard-shell.tsx";
 import { PoolPowerSwitch } from "./fleet-view.tsx";
+import { Button } from "./ui/button.tsx";
 import { IconButton } from "./ui/icon-button.tsx";
+import { InfoTip } from "./ui/info-tip.tsx";
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -121,6 +123,12 @@ const contrastChecks: ReadonlyArray<{
     bg: "--input-bg",
     min: 4.5,
     label: "Input text on input background",
+  },
+  {
+    fg: "--ink",
+    bg: "--control",
+    min: 4.5,
+    label: "Secondary button and help tip text on control fill",
   },
   {
     fg: "--ink",
@@ -388,6 +396,12 @@ const contrastChecks: ReadonlyArray<{
     label: "Input border on input background",
   },
   {
+    fg: "--field-border",
+    bg: "--control",
+    min: 3.0,
+    label: "Secondary button border on control fill",
+  },
+  {
     fg: "--sidebar-control-border",
     bg: "--sidebar",
     min: 3.0,
@@ -640,6 +654,11 @@ test("light and dark surface hierarchies are clearly separated and sidebar follo
   expect(lightSidebarL).toBeGreaterThanOrEqual(85);
   expect(lightPaperL - lightPageL).toBeGreaterThanOrEqual(5);
   expect(lightPaperL - lightSurfaceL).toBeGreaterThanOrEqual(5);
+
+  // Secondary controls stay white in light mode and lift above cards in dark mode.
+  const control = requireToken("--control");
+  expect(control.light).toBe(paper.light);
+  expect(cieLightness(control.dark) - darkPaperL).toBeGreaterThanOrEqual(7);
 });
 
 test("statuses and actions use distinct hue families in both light and dark themes", () => {
@@ -680,15 +699,20 @@ test("focus reset is restricted to programmatic dashboard landmarks", () => {
   );
 });
 
-test("Icon, shortcuts, and pool power buttons keep visible control boundaries", () => {
+test("Icon, secondary, help tip, and pool power buttons keep visible control boundaries", () => {
   const shell = renderToStaticMarkup(
     createElement(DashboardShell, { theme: "system" }),
   );
+  expect(shell).not.toContain("shortcuts");
   const controls = [
     renderToStaticMarkup(
       createElement(IconButton, { icon: "refresh", label: "Refresh" }),
     ),
-    shell.match(/<button[^>]*id="shortcuts-trigger"[^>]*>/)?.[0] ?? "",
+    shell.match(/<button[^>]*id="refresh"[^>]*>/)?.[0] ?? "",
+    renderToStaticMarkup(
+      createElement(Button, { variant: "outline" }, "Edit limits"),
+    ),
+    renderToStaticMarkup(createElement(InfoTip, { text: "Help" })),
     renderToStaticMarkup(
       createElement(PoolPowerSwitch, {
         pool: {

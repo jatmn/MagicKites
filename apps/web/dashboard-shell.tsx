@@ -1,16 +1,13 @@
 import { shellLabels } from "./dashboard-labels.ts";
 import { PageHeader } from "./ui/page-header.tsx";
-import { NativeDialog, NativeDialogHeader } from "./ui/dialog.tsx";
+import { NativeDialog } from "./ui/dialog.tsx";
 import { NativeSelect } from "./ui/select.tsx";
 import { noticeClasses } from "./ui/alert.tsx";
 import { cn } from "./ui/cn.ts";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { useState } from "react";
-import {
-  navigationShortcuts,
-  rememberDashboardDestination,
-} from "./dashboard-navigation.ts";
+import { rememberDashboardDestination } from "./dashboard-navigation.ts";
 import { DashboardPageSlots } from "./dashboard-pages.tsx";
 import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 import { Toaster } from "./ui/toast.tsx";
@@ -59,12 +56,6 @@ function ThemeControl({ initial }: { initial: Theme }) {
     </label>
   );
 }
-
-const shortcutGroup =
-  "[&_h3]:mb-2 [&_h3]:text-[length:var(--text-sm)] [&_h3]:tracking-wide [&_h3]:text-[var(--muted)] [&_h3]:uppercase";
-
-const shortcutList =
-  "grid gap-1.5 text-[length:var(--text-sm)] [&>div]:flex [&>div]:items-center [&>div]:justify-between [&>div]:gap-4 [&>div]:border-b [&>div]:border-[var(--border)] [&>div]:py-1 [&>div:last-child]:border-0 [&_kbd]:inline-block [&_kbd]:rounded [&_kbd]:border [&_kbd]:border-[var(--field-border)] [&_kbd]:bg-[var(--surface)] [&_kbd]:px-1.5 [&_kbd]:py-0.5 [&_kbd]:font-mono [&_kbd]:text-[length:var(--text-xs)] [&_kbd]:font-semibold";
 
 export function DashboardShell({ theme }: { theme: Theme }) {
   return (
@@ -147,19 +138,10 @@ export function DashboardShell({ theme }: { theme: Theme }) {
             <div className="flex min-w-0 flex-wrap items-center gap-2.5">
               <div id="fleet-update" hidden />
               <IconButton
-                id="shortcuts-trigger"
-                icon="keyboard"
-                label="Keyboard shortcuts"
-                tooltip="Keyboard shortcuts (?)"
-                size="toolbar"
-                hasPopup="dialog"
-                hidden
-              />
-              <IconButton
                 id="refresh"
                 icon="refresh"
                 label="Refresh"
-                tooltip="Refresh (r)"
+                tooltip="Refresh"
                 size="toolbar"
                 hidden
               />
@@ -207,62 +189,6 @@ export function DashboardShell({ theme }: { theme: Theme }) {
         className="max-w-[44rem]"
       ></NativeDialog>
 
-      <NativeDialog
-        id="shortcuts-dialog"
-        className="max-w-[32rem]"
-        aria-labelledby="shortcuts-heading"
-      >
-        <NativeDialogHeader>
-          <h2 id="shortcuts-heading">{shellLabels.shortcuts}</h2>
-          <form method="dialog">
-            <IconButton
-              type="submit"
-              icon="close"
-              label="Close"
-              tooltip="Close"
-              size="card"
-            />
-          </form>
-        </NativeDialogHeader>
-        <div className="grid gap-4 p-[var(--panel-space)]">
-          <section className={shortcutGroup}>
-            <h3>{shellLabels.actions}</h3>
-            <dl className={shortcutList}>
-              <div>
-                <dt>
-                  <kbd>/</kbd>
-                </dt>
-                <dd>Focus search on active page</dd>
-              </div>
-              <div>
-                <dt>
-                  <kbd>r</kbd>
-                </dt>
-                <dd>Refresh now</dd>
-              </div>
-              <div>
-                <dt>
-                  <kbd>?</kbd>
-                </dt>
-                <dd>Show keyboard shortcuts</dd>
-              </div>
-            </dl>
-          </section>
-          <section className={shortcutGroup}>
-            <h3>{shellLabels.navigation}</h3>
-            <dl className={shortcutList}>
-              {navigationShortcuts.map(({ key, label }) => (
-                <div key={key}>
-                  <dt>
-                    <kbd>g</kbd> then <kbd>{key}</kbd>
-                  </dt>
-                  <dd>Go to {label}</dd>
-                </div>
-              ))}
-            </dl>
-          </section>
-        </div>
-      </NativeDialog>
       <Toaster />
     </>
   );

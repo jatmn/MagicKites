@@ -46,7 +46,7 @@ export function StatCard({
       data-slot="stat-card"
       data-tone={tone}
       className={cn(
-        "relative flex min-h-[var(--card-min-h)] min-w-0 flex-col gap-[var(--space-2)] rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-[var(--space-3)] transition-colors",
+        "relative flex min-w-0 flex-col gap-[var(--space-2)] rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-[var(--space-3)] transition-colors",
         href &&
           "focus-within:border-[var(--accent-border)] hover:border-[var(--accent-border)] hover:bg-[var(--paper)]",
         className,
@@ -68,7 +68,7 @@ export function StatCard({
       <div
         data-slot="stat-value"
         className={cn(
-          "mt-auto flex flex-wrap items-baseline gap-x-[var(--space-2)] gap-y-[var(--space-1)] text-[length:var(--text-kpi)] leading-[1.2] font-[650] tabular-nums",
+          "flex flex-wrap items-baseline gap-x-[var(--space-2)] gap-y-[var(--space-1)] text-[length:var(--text-kpi)] leading-[1.2] font-[650] tabular-nums",
           valueToneClasses[tone],
         )}
       >

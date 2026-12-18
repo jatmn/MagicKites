@@ -9,8 +9,11 @@ import type { Pool } from "./fleet-model.ts";
 import { queries } from "./queries.ts";
 import { RegionalTransferCard } from "./regional-transfer.tsx";
 import Savings, {
+  efficiencyDetails,
   PoolEfficiencyLeaderboard,
   RunnerSizing,
+  sizingEvidence,
+  type RunnerSizingProps,
   planSavingsRefresh,
   projectMonthlyRunnerHours,
   runScaleToZeroApply,
@@ -22,6 +25,7 @@ import {
   buildRegionalTransferComparison,
   formatTransferGb,
 } from "./savings-model.ts";
+import { DetailList } from "./ui/technical-details.tsx";
 import { UsageDetails, type UsageResponse } from "./usage.tsx";
 import { regionalEgress, type PoolJobInsightsView } from "./usage-model.ts";
 
@@ -32,6 +36,20 @@ const queryKey = [
 const empty = { reports: {}, seriesLimited: [], events: [], moreEvents: false };
 const render = (runners: [] | null) =>
   renderToStaticMarkup(<RunnerSizing poolId="pool-a" runners={runners} />);
+// The sizing row plus the "Peaks and advice" list its details sheet opens.
+const sizingView = (
+  props: Omit<RunnerSizingProps, "poolId" | "runners"> = {},
+) => {
+  const row = renderToStaticMarkup(
+    <RunnerSizing poolId="pool-a" runners={[]} {...props} />,
+  );
+  expect(row).toContain('aria-label="Peaks and advice for pool-a"');
+  const { details } = sizingEvidence(
+    { poolId: "pool-a", runners: [], ...props },
+    queries.getQueryData(queryKey),
+  );
+  return row + renderToStaticMarkup(<DetailList items={details} />);
+};
 
 afterEach(() => {
   queries.removeQueries({ queryKey, exact: true });
@@ -88,7 +106,7 @@ test("historical peaks and retry are available only while the pool is observed",
   expect(paused).toContain("Runner list missing");
   expect(paused).not.toContain("CPU peaked");
   expect(paused).not.toContain("Retry");
-  const observed = render([]);
+  const observed = sizingView();
   expect(observed).toContain("Retry");
   expect(observed).not.toContain("No runners are running");
   expect(observed).toContain("1 core");
@@ -136,14 +154,10 @@ test("ephemeral pools with sparse samples or seriesLimited still size with low c
     avgArtifactSeconds: 2,
     maxDiskGrowthBytes: 1024,
   };
-  const riskyHtml = renderToStaticMarkup(
-    <RunnerSizing
-      poolId="pool-a"
-      runners={[]}
-      resourceLimits={{ cpuMillis: 2000, memoryMiB: 2048 }}
-      jobInsights={insights}
-    />,
-  );
+  const riskyHtml = sizingView({
+    resourceLimits: { cpuMillis: 2000, memoryMiB: 2048 },
+    jobInsights: insights,
+  });
   expect(riskyHtml).toContain("Low confidence · 2 readings · 5 jobs");
   expect(riskyHtml).toContain("Memory may run out");
   expect(riskyHtml).toContain("Increase memory instead of shrinking");
@@ -151,39 +165,27 @@ test("ephemeral pools with sparse samples or seriesLimited still size with low c
   expect(riskyHtml).toContain("CPU pressure");
 
   // When already at Bunny runner ceiling, renders ceiling-specific guidance instead of suggesting raising to the same value.
-  const ceilingHtml = renderToStaticMarkup(
-    <RunnerSizing
-      poolId="pool-a"
-      runners={[]}
-      podCeiling={{ cpuMillis: 4000, memoryBytes: 8 * 1024 ** 3 }}
-      jobInsights={insights}
-    />,
-  );
+  const ceilingHtml = sizingView({
+    podCeiling: { cpuMillis: 4000, memoryBytes: 8 * 1024 ** 3 },
+    jobInsights: insights,
+  });
   expect(ceilingHtml).toContain("Already at Bunny&#x27;s maximum CPU");
   expect(ceilingHtml).toContain("Already at Bunny&#x27;s maximum memory");
   expect(ceilingHtml).not.toContain("Consider raising CPU");
 
   // Clean telemetry on an over-provisioned pool shows spare capacity and estimated monthly savings.
-  const cleanHtml = renderToStaticMarkup(
-    <RunnerSizing
-      poolId="pool-a"
-      runners={[]}
-      resourceLimits={{ cpuMillis: 4000, memoryMiB: 4096 }}
-      rateCard={{ cpuCoreHour: 20_000, ramBlockHour: 1_000 }}
-      monthlyRunnerHours={100}
-    />,
-  );
+  const cleanHtml = sizingView({
+    resourceLimits: { cpuMillis: 4000, memoryMiB: 4096 },
+    rateCard: { cpuCoreHour: 20_000, ramBlockHour: 1_000 },
+    monthlyRunnerHours: 100,
+  });
   expect(cleanHtml).toContain("Low confidence · 2 readings");
   expect(cleanHtml).toContain("75% spare");
   expect(cleanHtml).toContain("Potential monthly savings");
-  const incomplete = renderToStaticMarkup(
-    <RunnerSizing
-      poolId="pool-a"
-      runners={[]}
-      resourceLimits={{ cpuMillis: 4000, memoryMiB: 4096 }}
-      insightsMissing
-    />,
-  );
+  const incomplete = sizingView({
+    resourceLimits: { cpuMillis: 4000, memoryMiB: 4096 },
+    insightsMissing: true,
+  });
   expect(incomplete).toContain("CPU peak");
   expect(incomplete).not.toContain("1.25 cores");
   expect(incomplete).not.toContain("1.25 GB");
@@ -297,11 +299,19 @@ test("PoolEfficiencyLeaderboard renders plain-language scale-to-zero action only
   expect(html).toContain("Savings by pool");
   expect(html.toLowerCase()).not.toContain("economy");
   expect(html.indexOf("Idle Pool")).toBeLessThan(html.indexOf("Lean Pool"));
-  expect(html).toContain("75%");
-  expect(html).toMatch(/Passed jobs<\/dt><dd[^>]*>4</);
-  expect(html).toMatch(/Failed jobs<\/dt><dd[^>]*>1</);
+  // Efficiency figures open in the row's details sheet, not a disclosure inside the cell.
+  expect(html).toContain('aria-label="Efficiency for Idle Pool"');
+  expect(html).not.toContain('data-slot="technical-details"');
+  const idleRow = rows.find((row) => row.poolName === "Idle Pool");
+  if (!idleRow) throw new Error("Expected Idle Pool row");
+  const details = renderToStaticMarkup(
+    <DetailList items={efficiencyDetails(idleRow)} />,
+  );
+  expect(details).toContain("75%");
+  expect(details).toMatch(/Passed jobs<\/dt><dd[^>]*>4</);
+  expect(details).toMatch(/Failed jobs<\/dt><dd[^>]*>1</);
+  expect(details).toContain("Measured idle cost as % of spend");
   expect(html).toContain("Settings");
-  expect(html).toContain("Measured idle cost as % of spend");
 
   // Only the eligible idle-waste row renders the Scale to zero after 2 min idle button + timeout hint.
   expect(html.match(/>Scale to zero after 2 min idle</g)?.length).toBe(1);

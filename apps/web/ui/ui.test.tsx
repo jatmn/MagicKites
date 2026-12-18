@@ -25,7 +25,9 @@ import {
   Checkbox,
   ChoiceCard,
   DataTable,
+  DetailsSheet,
   Dialog,
+  Disclosure,
   NativeDialog,
   NativeDialogHeader,
   LabeledSwitch,
@@ -432,6 +434,14 @@ describe("apps/web/ui shared layer", () => {
     expect(html).toContain("Needs attention");
     expect(html).toContain('data-severity="critical"');
     expect(html).toContain('data-severity="attention"');
+    // Whole rows are tinted by severity, not just a left sliver.
+    expect(html).toMatch(
+      /<li[^>]*class="[^"]*bg-\[var\(--error-soft\)\][^"]*"[^>]*data-severity="critical"|<li[^>]*data-severity="critical"[^>]*class="[^"]*bg-\[var\(--error-soft\)\]/,
+    );
+    expect(html).toMatch(
+      /<li[^>]*class="[^"]*bg-\[var\(--warn-soft\)\][^"]*"[^>]*data-severity="attention"|<li[^>]*data-severity="attention"[^>]*class="[^"]*bg-\[var\(--warn-soft\)\]/,
+    );
+    expect(html).not.toContain("bg-[var(--paper)]");
     expect(html).toContain('href="#/pools/pool-a"');
     expect(html).toContain("All alerts");
   });
@@ -474,6 +484,129 @@ describe("apps/web/ui shared layer", () => {
     expect(openHtml).toContain('data-state="open"');
     expect(openHtml).toContain("Image digest");
     expect(openHtml).toContain("sha256:abc123");
+  });
+
+  test("Disclosure is one compact text trigger with a chevron, not a boxed select look", () => {
+    const html = renderToStaticMarkup(
+      <Disclosure label="Advanced scaling" keepMounted>
+        <span>Fields</span>
+      </Disclosure>,
+    );
+    const root = html.match(/<div[^>]*data-slot="disclosure"[^>]*>/)?.[0] ?? "";
+    expect(root).not.toMatch(/\bborder\b|bg-\[/);
+    const trigger =
+      html.match(/<button[^>]*data-slot="disclosure-trigger"[^>]*>/)?.[0] ?? "";
+    expect(trigger).toContain("bg-transparent");
+    expect(trigger).toContain("border-0");
+    expect(trigger).toContain('aria-expanded="false"');
+    expect(html).toMatch(
+      /<svg[^>]*aria-hidden="true"[^>]*>[\s\S]*Advanced scaling/,
+    );
+    expect(html).toContain("Fields");
+
+    // TechnicalDetails is the same disclosure with a label/value list.
+    const details = renderToStaticMarkup(
+      <TechnicalDetails
+        defaultOpen
+        items={[{ label: "Job ID", value: "7" }]}
+      />,
+    );
+    expect(details).toContain('data-slot="technical-details-trigger"');
+    expect(details).toContain(trigger.match(/class="([^"]*)"/)?.[1] ?? "-");
+    expect(details).toContain('data-slot="detail-list"');
+  });
+
+  test("DetailsSheet keeps multi-field row details out of table cells", () => {
+    expect(
+      renderToStaticMarkup(<DetailsSheet label="Usage" title="May" />),
+    ).toBe("");
+    const html = renderToStaticMarkup(
+      <Table>
+        <TableBody>
+          <TableRow>
+            <TableCell>
+              <DetailsSheet
+                label="Usage"
+                triggerLabel="Usage for May"
+                title="May"
+                items={[{ label: "Jobs", value: "12" }]}
+              />
+            </TableCell>
+          </TableRow>
+        </TableBody>
+      </Table>,
+    );
+    expect(html).toContain('data-slot="details-sheet-trigger"');
+    expect(html).toContain('aria-label="Usage for May"');
+    expect(html).toContain('aria-haspopup="dialog"');
+    expect(html).not.toContain("Jobs");
+    expect(html).not.toContain("disclosure");
+  });
+
+  test("cards pad their content, stat values follow the label, and table rows stay compact", () => {
+    const card = renderToStaticMarkup(
+      <Card>
+        <CardTitle>Pool activity</CardTitle>
+      </Card>,
+    );
+    expect(card).toContain("p-[var(--panel-space)]");
+    expect(card).toContain("border border-[var(--border)]");
+    expect(card).toContain("gap-[var(--space-3)]");
+
+    const stat = renderToStaticMarkup(<StatCard label="Busy" value={2} />);
+    expect(stat).not.toContain("mt-auto");
+    expect(stat).not.toContain("min-h-");
+
+    const table = renderToStaticMarkup(
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Pool</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          <TableRow>
+            <TableCell>
+              Build #4<small>acme/app</small>
+            </TableCell>
+          </TableRow>
+        </TableBody>
+      </Table>,
+    );
+    expect(table.match(/py-1\.5/g)).toHaveLength(2);
+    expect(table).not.toContain("py-2.5");
+    expect(table).toContain("[&amp;_small]:text-[var(--muted)]");
+  });
+
+  test("selects match button height and radius with an inset chevron, and short fields keep a content width", () => {
+    const select = renderToStaticMarkup(
+      <NativeSelect>
+        <option>All pools</option>
+      </NativeSelect>,
+    );
+    const button = renderToStaticMarkup(<Button>Apply</Button>);
+    for (const shared of ["min-h-9", "rounded-md"]) {
+      expect(select).toContain(shared);
+      expect(button).toContain(shared);
+    }
+    expect(select).toContain("appearance-none");
+    expect(select).toContain("pr-8");
+    expect(select).toContain("w-fit");
+    const compact = renderToStaticMarkup(
+      <NativeSelect variant="compact">
+        <option>1</option>
+      </NativeSelect>,
+    );
+    expect(compact).toContain("min-h-8");
+    expect(renderToStaticMarkup(<Button size="sm">More</Button>)).toContain(
+      "min-h-8",
+    );
+
+    expect(renderToStaticMarkup(<Input type="number" />)).toContain("max-w-40");
+    expect(renderToStaticMarkup(<Input />)).toContain("max-w-md");
+    expect(renderToStaticMarkup(<Input type="range" />)).not.toContain(
+      "max-w-",
+    );
   });
 
   test("FormSection, FormField, and form controls render with labels, help tips, and validation errors", () => {

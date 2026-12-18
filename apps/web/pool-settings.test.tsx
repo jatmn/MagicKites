@@ -650,9 +650,10 @@ test("places Mode, Runners, and inline limits before the collapsed presets and L
   const runnersIdx = html.indexOf('name="fixedCount"');
   const limitsIdx = html.indexOf('aria-label="Runner limits"');
   const saveIdx = html.indexOf("Save scaling");
-  const presetsIdx = html.indexOf(
-    '<details aria-label="Quick scaling presets"',
-  );
+  const presetsTag =
+    html.match(/<div\b[^>]*aria-label="Quick scaling presets"[^>]*>/)?.[0] ??
+    "";
+  const presetsIdx = presetsTag ? html.indexOf(presetsTag) : -1;
   const burstinessIdx = html.indexOf("Last 24 hours");
 
   expect(modeIdx).toBeGreaterThan(-1);
@@ -662,9 +663,8 @@ test("places Mode, Runners, and inline limits before the collapsed presets and L
   expect(presetsIdx).toBeGreaterThan(saveIdx);
   expect(burstinessIdx).toBeGreaterThan(presetsIdx);
   // Presets & Last 24 hours starts collapsed so core controls stay visible without scrolling.
-  expect(html).not.toMatch(
-    /<details aria-label="Quick scaling presets"[^>]*\bopen\b/,
-  );
+  expect(presetsTag).toContain('data-slot="disclosure"');
+  expect(presetsTag).toContain('data-state="closed"');
   expect(html).toContain("Max 4");
   expect(html).toContain("<dt>Runners allowed now</dt><dd>4</dd>");
   expect(html).toContain("<dt>Maximum runners right now</dt><dd>4</dd>");
@@ -1606,7 +1606,8 @@ test("Runner setup shows name, region, size and routing first and keeps the rest
     expect(label).not.toContain('role="img"');
   expect(html).not.toContain('name="imageVariant"');
   expect(html).not.toContain("Runner image");
-  const advanced = html.indexOf('<details data-slot="advanced-settings"');
+  const advancedSection = /<div\b[^>]*data-slot="advanced-settings"[^>]*>/g;
+  const advanced = html.search(advancedSection);
   for (const basic of [
     'name="namePattern"',
     'name="region"',
@@ -1624,14 +1625,15 @@ test("Runner setup shows name, region, size and routing first and keeps the rest
   ]) {
     expect(html.indexOf(extra)).toBeGreaterThan(advanced);
   }
-  expect(html.match(/<details data-slot="advanced-settings"/g)).toHaveLength(1);
+  const sections = html.match(advancedSection) ?? [];
+  expect(sections).toHaveLength(1);
   // Collapsed unless the pool already uses one of its settings.
-  expect(html).not.toMatch(
-    /<details data-slot="advanced-settings"[^>]* open=""/,
-  );
+  expect(sections[0]).toContain('data-state="closed"');
   expect(
-    renderRunnerSetup({ volumes: [{ name: "cache", sizeGb: 10 }] }),
-  ).toMatch(/<details data-slot="advanced-settings"[^>]* open=""/);
+    renderRunnerSetup({ volumes: [{ name: "cache", sizeGb: 10 }] }).match(
+      advancedSection,
+    )?.[0],
+  ).toContain('data-state="open"');
 });
 
 test("the installation checklist gives exact DNS, HTTPS and OAuth instructions", () => {

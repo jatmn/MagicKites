@@ -29,13 +29,7 @@ export function FormSection({
   className,
 }: FormSectionProps) {
   return (
-    <Card
-      data-slot="form-section"
-      className={cn(
-        "grid min-w-0 gap-[var(--space-4)] border border-[var(--border)] p-[var(--panel-space)]",
-        className,
-      )}
-    >
+    <Card data-slot="form-section" className={className}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <h2 className="m-0 text-[length:var(--text-base)] font-semibold text-[var(--ink)]">
@@ -131,8 +125,6 @@ export const formGridClasses =
   "grid min-w-0 items-start gap-3 min-[34rem]:grid-cols-2";
 export const fieldsetClasses =
   "m-0 min-w-0 space-y-2.5 rounded-[var(--radius)] border border-[var(--border)] px-3.5 pt-2.5 pb-3.5 [&>legend]:px-1.5 [&>legend]:font-semibold";
-export const advancedClasses =
-  "min-w-0 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 [&>summary]:cursor-pointer [&>summary]:text-[length:var(--text-sm)] [&>summary]:font-semibold [&>summary+*]:mt-2.5";
 export const fieldClasses =
   "grid min-w-0 gap-1 text-[length:var(--text-sm)] text-[var(--muted)]";
 export const fieldErrorClasses =

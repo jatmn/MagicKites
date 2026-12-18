@@ -36,7 +36,6 @@ import {
   type DataTableColumn,
   EmptyState,
   FormField,
-  IconButton,
   InfoTip,
   Input,
   NativeSelect,
@@ -51,8 +50,10 @@ import {
   TableHead,
   TableHeader,
   TableRow,
+  DetailsSheet,
   TechnicalDetails,
   UnavailableState,
+  type TechnicalDetailItem,
 } from "./ui/index.ts";
 
 function useReport<T>(path: string, enabled = true) {
@@ -126,6 +127,24 @@ interface LeaderboardProps {
   statusText?: string | undefined;
 }
 
+/** Per-pool efficiency figures shown in the leaderboard row's details sheet. */
+export function efficiencyDetails(r: PoolEfficiencyRow): TechnicalDetailItem[] {
+  return [
+    { label: "Region", value: r.region },
+    {
+      label: "Measured idle cost as % of spend",
+      value: r.idlePercent === null ? "—" : r.idlePercent + "%",
+    },
+    { label: "Passed jobs", value: r.passedJobs ?? "—" },
+    { label: "Failed jobs", value: r.failedJobs ?? "—" },
+    { label: "Cost per job", value: price(r.costPerJobUsd) },
+    {
+      label: savingsLabels.costPerBuildMinute,
+      value: price(r.costPerBuildMinuteUsd),
+    },
+  ];
+}
+
 function leaderboardColumns({
   pools,
   capabilities,
@@ -184,23 +203,11 @@ function leaderboardColumns({
       id: "details",
       header: "Details",
       cell: (r) => (
-        <TechnicalDetails
+        <DetailsSheet
           label="Efficiency"
-          keepMounted
-          items={[
-            { label: "Region", value: r.region },
-            {
-              label: "Measured idle cost as % of spend",
-              value: r.idlePercent === null ? "—" : r.idlePercent + "%",
-            },
-            { label: "Passed jobs", value: r.passedJobs ?? "—" },
-            { label: "Failed jobs", value: r.failedJobs ?? "—" },
-            { label: "Cost per job", value: price(r.costPerJobUsd) },
-            {
-              label: savingsLabels.costPerBuildMinute,
-              value: price(r.costPerBuildMinuteUsd),
-            },
-          ]}
+          triggerLabel={"Efficiency for " + r.poolName}
+          title={"Efficiency · " + r.poolName}
+          items={efficiencyDetails(r)}
         />
       ),
     },
@@ -521,18 +528,7 @@ function SavingsReport({
         <PageHeader
           as="h2"
           title={savingsLabels.pageTitle}
-          actions={
-            <>
-              {controls}
-              <IconButton
-                icon="refresh"
-                size="toolbar"
-                label="Refresh savings"
-                tooltip="Refresh"
-                onClick={refreshAll}
-              />
-            </>
-          }
+          actions={controls}
         />
       }
     >
@@ -746,11 +742,12 @@ function SizingRow({
   );
 }
 
-function ObservedSizing(
+/** Right-sizing evidence for one observed pool, including the row's detail items. */
+export function sizingEvidence(
   props: RunnerSizingProps & { runners: NonNullable<Pool["runners"]> },
+  report: AnalyticsDashboardResponse | undefined,
 ) {
   const {
-    poolId,
     runners,
     resourceLimits,
     podCeiling,
@@ -758,18 +755,6 @@ function ObservedSizing(
     rateCard,
     monthlyRunnerHours,
   } = props;
-  const resources = useReport<AnalyticsDashboardResponse>(
-    "/v1/analytics?range=7d&group=runner&metrics=cpuPeak,ramPeak&pool=" +
-      encodeURIComponent(poolId),
-  );
-  const report = resources.data;
-  if (resources.isPending)
-    return (
-      <SizingRow
-        {...props}
-        status={<StatusBadge tone="active">Loading runner usage…</StatusBadge>}
-      />
-    );
   const seriesLimited = (report?.seriesLimited.length ?? 0) > 0;
   const cpuTelemetryPeak =
     jobInsights?.maxCpuCores != null ? jobInsights.maxCpuCores * 1000 : null;
@@ -823,6 +808,77 @@ function ObservedSizing(
   const savings = incomplete
     ? null
     : advice.estimatedMonthlySavingsMicrodollars;
+  const details: TechnicalDetailItem[] = [
+    ...(cpu
+      ? [
+          {
+            label: "CPU peak",
+            value: formatCores(Math.ceil(cpu.peak)),
+          },
+          { label: "CPU evidence", value: stats(advice.cpu) },
+        ]
+      : []),
+    ...(ram
+      ? [
+          {
+            label: "Memory peak",
+            value: formatGb(Math.ceil(ram.peak)),
+          },
+          { label: "Memory evidence", value: stats(advice.ram) },
+        ]
+      : []),
+    ...(advice.cpu.warning
+      ? [{ label: "CPU pressure", value: advice.cpu.warning }]
+      : []),
+    ...(advice.ram.warning
+      ? [{ label: "Memory pressure", value: advice.ram.warning }]
+      : []),
+    ...(savings !== null
+      ? [
+          {
+            label: "Potential monthly savings",
+            value: formatMicrodollars(savings),
+          },
+        ]
+      : []),
+  ];
+  return {
+    seriesLimited,
+    cpu,
+    ram,
+    advice,
+    throttled,
+    oom,
+    incomplete,
+    details,
+  };
+}
+
+function ObservedSizing(
+  props: RunnerSizingProps & { runners: NonNullable<Pool["runners"]> },
+) {
+  const resources = useReport<AnalyticsDashboardResponse>(
+    "/v1/analytics?range=7d&group=runner&metrics=cpuPeak,ramPeak&pool=" +
+      encodeURIComponent(props.poolId),
+  );
+  if (resources.isPending)
+    return (
+      <SizingRow
+        {...props}
+        status={<StatusBadge tone="active">Loading runner usage…</StatusBadge>}
+      />
+    );
+  const {
+    seriesLimited,
+    cpu,
+    ram,
+    advice,
+    throttled,
+    oom,
+    incomplete,
+    details,
+  } = sizingEvidence(props, resources.data);
+  const label = props.name ?? props.poolId;
   return (
     <SizingRow
       {...props}
@@ -899,43 +955,11 @@ function ObservedSizing(
         </Button>
       )}
       {(cpu || ram || oom || throttled) && (
-        <TechnicalDetails
+        <DetailsSheet
           label="Peaks and advice"
-          keepMounted
-          items={[
-            ...(cpu
-              ? [
-                  {
-                    label: "CPU peak",
-                    value: formatCores(Math.ceil(cpu.peak)),
-                  },
-                  { label: "CPU evidence", value: stats(advice.cpu) },
-                ]
-              : []),
-            ...(ram
-              ? [
-                  {
-                    label: "Memory peak",
-                    value: formatGb(Math.ceil(ram.peak)),
-                  },
-                  { label: "Memory evidence", value: stats(advice.ram) },
-                ]
-              : []),
-            ...(advice.cpu.warning
-              ? [{ label: "CPU pressure", value: advice.cpu.warning }]
-              : []),
-            ...(advice.ram.warning
-              ? [{ label: "Memory pressure", value: advice.ram.warning }]
-              : []),
-            ...(savings !== null
-              ? [
-                  {
-                    label: "Potential monthly savings",
-                    value: formatMicrodollars(savings),
-                  },
-                ]
-              : []),
-          ]}
+          triggerLabel={"Peaks and advice for " + label}
+          title={"Peaks and advice · " + label}
+          items={details}
         />
       )}
     </SizingRow>

@@ -19,7 +19,6 @@ import { allDisplayedDashboardLabels } from "./dashboard-labels.ts";
 import {
   analyticsTabs,
   dashboardSections,
-  navigationShortcuts,
   usageTabs,
 } from "./dashboard-navigation.ts";
 import { PoolDirectory, FleetStatusLinks } from "./dashboard-pages.tsx";
@@ -285,7 +284,6 @@ test("no displayed Analytics, Dashboard, Navigation, Error, Alert, or CSV label 
     ...analyticsTabs.map((t) => t.label),
     ...usageTabs.map((t) => t.label),
     ...dashboardSections.map((s) => s.label),
-    ...navigationShortcuts.map((s) => s.label),
     describePricingSource("default", false),
     describePricingSource("custom", true),
     describePricingSource("mixed", true),
@@ -1459,7 +1457,6 @@ test("analytics CSS rules use only type-scale and spacing tokens", () => {
     "--space-5: 1.5rem;",
     "--space-6: 2rem;",
     "--radius:",
-    "--card-min-h:",
   ]) {
     expect(stylesCss, `styles.css must define ${token}`).toContain(token);
   }

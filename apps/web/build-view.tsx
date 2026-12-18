@@ -30,7 +30,8 @@ import {
   StatCard,
   StatCardGrid,
   StatusBadge,
-  TechnicalDetails,
+  DetailsSheet,
+  SheetClose,
   type DataTableColumn,
 } from "./ui/index.ts";
 
@@ -254,18 +255,23 @@ function buildColumns(
               </Button>
             );
           return (
-            <TechnicalDetails label={`${matches.length} containers`}>
-              {matches.map((row) => (
-                <Button
-                  key={row.key}
-                  size="sm"
-                  onClick={() => runners.open(row)}
-                >
-                  {row.pod.id} · {row.container.name}
-                </Button>
-              ))}
+            <DetailsSheet
+              label={`${matches.length} containers`}
+              triggerLabel={`Runner containers for ${job.label ?? "untitled job"}`}
+              title={job.label ?? "Untitled job"}
+              description={`${matches.length} containers`}
+            >
+              <div className="flex flex-wrap gap-2">
+                {matches.map((row) => (
+                  <SheetClose asChild key={row.key}>
+                    <Button size="sm" onClick={() => runners.open(row)}>
+                      {row.pod.id} · {row.container.name}
+                    </Button>
+                  </SheetClose>
+                ))}
+              </div>
               {history}
-            </TechnicalDetails>
+            </DetailsSheet>
           );
         }
         return (
@@ -318,9 +324,10 @@ function buildColumns(
     cell: (job) => {
       const runner = buildRunners(job, byId)[0];
       return (
-        <TechnicalDetails
-          className="data-[state=open]:min-w-64 sm:data-[state=open]:min-w-[26rem]"
+        <DetailsSheet
           label="Timing and IDs"
+          triggerLabel={`Timing and IDs for ${job.label ?? "untitled job"}`}
+          title={job.label ?? "Untitled job"}
           items={[
             { label: "Job ID", value: job.id },
             { label: "Build ID", value: build.id },
