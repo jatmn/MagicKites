@@ -1112,7 +1112,7 @@ test("page actions keep BOTH an aria-hidden SVG icon AND visible label text (#17
     ["CreatePool", "Create pool"],
     ["PriceSettings", "Add custom prices"],
     ["RateCardForm", "Add custom prices"],
-    ["PoolEfficiencyLeaderboard", "Scale to zero after 2 min idle"],
+    ["PoolEfficiencyLeaderboard", "Scale to zero"],
     ["ReleaseDetails", "Update"],
     ["ReleaseDetails", "Roll back"],
     ["PoolSettings (Scaling)", "Save scaling"],

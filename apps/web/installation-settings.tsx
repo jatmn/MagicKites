@@ -21,6 +21,7 @@ import {
   Alert,
   Button,
   DataTable,
+  Disclosure,
   EmptyState,
   FormSection,
   SideMenu,
@@ -261,19 +262,21 @@ function Regions({ session, data }: SettingsProps) {
         />
       )}
       {!!rows.length && (
-        <DataTable
-          rows={rows}
-          rowKey={(row) => row.name}
-          caption="Bunny regions"
-          columns={[
-            { id: "region", header: "Region", cell: (row) => row.name },
-            {
-              id: "status",
-              header: "Status",
-              cell: (row) => regionStatus(row.capacity),
-            },
-          ]}
-        />
+        <Disclosure label={"Region capacity (" + rows.length + ")"}>
+          <DataTable
+            rows={rows}
+            rowKey={(row) => row.name}
+            caption="Bunny regions"
+            columns={[
+              { id: "region", header: "Region", cell: (row) => row.name },
+              {
+                id: "status",
+                header: "Status",
+                cell: (row) => regionStatus(row.capacity),
+              },
+            ]}
+          />
+        </Disclosure>
       )}
       {!rows.length && (!canCreate || regions || lookup.isPending) && (
         <EmptyState
@@ -286,6 +289,18 @@ function Regions({ session, data }: SettingsProps) {
       )}
     </FormSection>
   );
+}
+
+/**
+ * Sections rendered below the manager-owned panels (`#fleet-capacity`), so the
+ * Bunny page reads prices, then API key permissions, then regions.
+ */
+export function SettingsTrailingContent(props: SettingsProps) {
+  const { installation, pool } = props.session.capabilities;
+  return props.page === "bunny" &&
+    (installation.includes("create-pool") || pool.includes("view-status")) ? (
+    <Regions {...props} />
+  ) : null;
 }
 
 export function SettingsContent(props: SettingsProps) {
@@ -325,7 +340,6 @@ export function SettingsContent(props: SettingsProps) {
     case "bunny":
       return (
         <div className="grid min-w-0 gap-4">
-          {(canSetup || pool.includes("view-status")) && <Regions {...props} />}
           {canSeeUsage && (
             <Suspense fallback={loading}>
               <BunnyPrices

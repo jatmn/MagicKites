@@ -11397,6 +11397,7 @@ test("GitHub App settings discover selected repositories, isolate token permissi
   const requests: object[] = [];
   const logs: unknown[] = [];
   let failInventory = false;
+  let samRepositories = [{ id: 1, full_name: "sam/app", private: false }];
   let removed = [{ id: 2 }];
   let duringDiscovery: (() => Promise<void>) | undefined;
   let mutateDuringRequest: (() => Promise<void>) | undefined;
@@ -11412,9 +11413,7 @@ test("GitHub App settings discover selected repositories, isolate token permissi
         if (failInventory)
           return new Response("private-provider-detail", { status: 403 });
         if (bearer === "metadata-10")
-          return Response.json({
-            repositories: [{ id: 1, full_name: "sam/app", private: false }],
-          });
+          return Response.json({ repositories: samRepositories });
         expect(bearer).toBe("metadata-20");
         return searchParams.get("page") === "1"
           ? Response.json(
@@ -11690,6 +11689,14 @@ test("GitHub App settings discover selected repositories, isolate token permissi
   ).toEqual([]);
   expect(discoveries).toBe(1);
   await expect(token(1, "jobs")).rejects.toThrow();
+  // Sync repositories drops entries an installation no longer grants.
+  const listed = async (body?: object) =>
+    (body ? await change(body) : await read()).repositories.map(
+      (row: { fullName: string }) => row.fullName,
+    );
+  expect(await listed()).toContain("sam/app");
+  samRepositories = [];
+  expect(await listed({ action: "refresh" })).toEqual(["team/app", "team/lib"]);
   expect(JSON.stringify(logs)).not.toMatch(
     /PRIVATE KEY|fixture-webhook|fixture-installation|private-provider-detail/,
   );

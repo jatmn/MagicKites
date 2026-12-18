@@ -39,6 +39,11 @@ export { ChoiceCard } from "./choice-card.tsx";
 export { Checkbox } from "./checkbox.tsx";
 export { cn } from "./cn.ts";
 export { DetailsSheet, type DetailsSheetProps } from "./details-sheet.tsx";
+export {
+  CopyButton,
+  copyToClipboard,
+  type CopyButtonProps,
+} from "./copy-button.tsx";
 export { Disclosure, type DisclosureProps } from "./disclosure.tsx";
 export {
   Dialog,

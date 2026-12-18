@@ -6,9 +6,11 @@ import { useEffect, useId, useState, type FocusEvent } from "react";
 import { fetchJson, fetchResponse, queries } from "./queries.ts";
 import { send, type EditorSession } from "./settings.ts";
 import {
+  ActionButton,
   Alert,
   Checkbox,
   DataTable,
+  Disclosure,
   FormField,
   InfoTip,
   EmptyState,
@@ -120,6 +122,21 @@ function repositoryColumns(
   ];
 }
 
+type Installation = Directory["installations"][number];
+
+/** GitHub's page for choosing which repositories an App installation can access. */
+export function installationAccessUrl(
+  installation: Pick<Installation, "id" | "login" | "type">,
+) {
+  const id = encodeURIComponent(String(installation.id));
+  return installation.type === "Organization"
+    ? "https://github.com/organizations/" +
+        encodeURIComponent(installation.login) +
+        "/settings/installations/" +
+        id
+    : "https://github.com/settings/installations/" + id;
+}
+
 export function Repositories({
   data,
   busy,
@@ -156,7 +173,22 @@ export function Repositories({
               rows.length +
               " enabled");
         return (
-          <TechnicalDetails key={installation.id} label={title} keepMounted>
+          <Disclosure key={installation.id} label={title} keepMounted>
+            <div>
+              <ActionButton
+                icon="external"
+                variant="outline"
+                href={installationAccessUrl(installation)}
+                external
+                aria-label={
+                  "Manage repository access for " +
+                  installation.login +
+                  " on GitHub"
+                }
+              >
+                Manage repository access on GitHub
+              </ActionButton>
+            </div>
             <DataTable
               rows={rows}
               rowKey={(row) => String(row.id)}
@@ -167,10 +199,46 @@ export function Repositories({
               }}
               columns={repositoryColumns(toggle, busy, suspended)}
             />
-          </TechnicalDetails>
+          </Disclosure>
         );
       })}
     </>
+  );
+}
+
+/** Repository access per installation, with GitHub's access page and a full sync. */
+export function RepositoriesSection({
+  data,
+  busy,
+  sync,
+  toggle,
+}: {
+  data: Pick<Directory, "installations" | "repositories">;
+  busy: boolean;
+  sync: () => void;
+  toggle: RepositoryToggle;
+}) {
+  return (
+    <FormSection
+      title="Repositories"
+      help="New repositories start disabled, with private repositories requiring contributors and public repositories blocking forks by default."
+      headerAction={
+        <ActionButton
+          icon="refresh"
+          variant="outline"
+          disabled={busy}
+          tooltip="Read the repositories each installation grants and remove the rest."
+          onClick={sync}
+        >
+          Sync repositories
+        </ActionButton>
+      }
+    >
+      <Alert tone="attention">
+        Allow all can expose self-hosted runners to untrusted code.
+      </Alert>
+      <Repositories data={data} busy={busy} toggle={toggle} />
+    </FormSection>
   );
 }
 
@@ -557,7 +625,10 @@ export default function GitHubApp({
     ? data?.routes.find((row) => row.poolId === onlyPool)
     : undefined;
 
-  async function update(change?: object, signal?: AbortSignal) {
+  async function update(
+    change?: { action: string; [field: string]: unknown },
+    signal?: AbortSignal,
+  ) {
     setBusy(true);
     setMessage("");
     try {
@@ -577,7 +648,12 @@ export default function GitHubApp({
       // A pool revision can change without a new GitHub App revision.
       if (onlyPool && !change && !signal)
         setRouteReload((version) => version + 1);
-      if (change) setMessage("GitHub App settings updated.");
+      if (change)
+        setMessage(
+          change.action === "refresh"
+            ? "Repositories synced with GitHub."
+            : "GitHub App settings updated.",
+        );
       return true;
     } catch {
       if (!signal?.aborted)
@@ -606,15 +682,6 @@ export default function GitHubApp({
   );
   const controls = (
     <div className="flex flex-wrap items-center gap-2">
-      {!onlyPool && data?.configured && (
-        <Button
-          variant="outline"
-          disabled={busy}
-          onClick={() => void update({ action: "refresh" })}
-        >
-          Refresh from GitHub
-        </Button>
-      )}
       <Button variant="outline" disabled={busy} onClick={() => void update()}>
         Reload settings
       </Button>
@@ -649,7 +716,7 @@ export default function GitHubApp({
       >
         {controls}
         {data && (
-          <TechnicalDetails
+          <Disclosure
             key={String(data.configured)}
             label={
               data.configured
@@ -733,30 +800,23 @@ export default function GitHubApp({
                 </Button>
               </div>
             </form>
-          </TechnicalDetails>
+          </Disclosure>
         )}
       </FormSection>
       {data?.configured && (
-        <FormSection
-          title="Repositories"
-          help="New repositories start disabled, with private repositories requiring contributors and public repositories blocking forks by default."
-        >
-          <Alert tone="attention">
-            Allow all can expose self-hosted runners to untrusted code.
-          </Alert>
-          <Repositories
-            data={data}
-            busy={busy}
-            toggle={(id, enabled, forkPolicyOverride) =>
-              void update({
-                action: "repository",
-                id,
-                enabled,
-                forkPolicyOverride,
-              })
-            }
-          />
-        </FormSection>
+        <RepositoriesSection
+          data={data}
+          busy={busy}
+          sync={() => void update({ action: "refresh" })}
+          toggle={(id, enabled, forkPolicyOverride) =>
+            void update({
+              action: "repository",
+              id,
+              enabled,
+              forkPolicyOverride,
+            })
+          }
+        />
       )}
     </div>
   );

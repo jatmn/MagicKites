@@ -318,30 +318,57 @@ test("PoolEfficiencyLeaderboard renders plain-language scale-to-zero action only
   expect(details).toContain("Measured idle cost as % of spend");
   expect(html).toContain("Settings");
 
-  // Only the eligible idle-waste row renders the Scale to zero after 2 min idle button + timeout hint.
-  expect(html.match(/>Scale to zero after 2 min idle</g)?.length).toBe(1);
-  expect(html).toContain(
-    'aria-label="Scale to zero after 2 min idle for Idle Pool"',
-  );
+  // Only the eligible idle-waste row renders the short Scale to zero button; the idle delay is its tooltip.
+  expect(html.match(/<span>Scale to zero<\/span>/g)?.length).toBe(1);
+  expect(html).toContain('aria-label="Scale to zero for Idle Pool"');
+  expect(html).toContain('data-hint="Scale to zero after 2 min idle"');
+  expect(html).not.toContain("<span>Scale to zero after 2 min idle</span>");
 
   const rowBlocks = html.match(/<tr[^>]*>[\s\S]*?<\/tr>/g) ?? [];
   const rowFor = (name: string) =>
     rowBlocks.find((tr) => tr.includes(name)) ?? "";
-  expect(rowFor("Idle Pool")).toContain("Scale to zero after 2 min idle");
-  expect(rowFor("Idle Pool")).toContain("after 2 min idle");
-  expect(rowFor("Lean Pool")).toContain("Already scales to zero");
-  expect(rowFor("Lean Pool")).not.toContain("Scale to zero after 2 min idle");
-  expect(rowFor("Busy Pool")).toContain("No idle waste");
-  expect(rowFor("Busy Pool")).not.toContain("Scale to zero after 2 min idle");
-  expect(rowFor("Fresh Pool")).toContain("No idle data yet");
-  expect(rowFor("Fresh Pool")).not.toContain("Scale to zero after 2 min idle");
-  expect(rowFor("Zero Max Pool")).toContain("Set maximum runners first");
-  expect(rowFor("Zero Max Pool")).not.toContain(
-    "Scale to zero after 2 min idle",
+  // Status badges sit in their own column, never in the Actions cell beside buttons.
+  const cells = (name: string) =>
+    rowFor(name).match(/<td[^>]*>[\s\S]*?<\/td>/g) ?? [];
+  const statusCell = (name: string) => cells(name).at(-2) ?? "";
+  const actionCell = (name: string) => cells(name).at(-1) ?? "";
+  expect(html).toMatch(/>Scale to zero<\/th>[\s\S]*?>Actions<\/th>/);
+  expect(actionCell("Idle Pool")).toContain(
+    'aria-label="Scale to zero for Idle Pool"',
   );
+  expect(statusCell("Idle Pool")).not.toContain("status-badge");
+  for (const [name, text] of [
+    ["Lean Pool", "Already scales to zero"],
+    ["Busy Pool", "No idle waste"],
+    ["Fresh Pool", "No idle data yet"],
+    ["Zero Max Pool", "Set maximum runners first"],
+  ] as const) {
+    expect(statusCell(name)).toContain(text);
+    expect(actionCell(name)).not.toContain(text);
+    expect(actionCell(name)).not.toContain("Scale to zero");
+  }
+  // Every Actions cell starts with Settings, so buttons line up row to row.
+  for (const name of ["Idle Pool", "Lean Pool", "Zero Max Pool"]) {
+    expect(actionCell(name)).toMatch(
+      /^<td[^>]*><div[^>]*><button[^>]*aria-label="Settings for /,
+    );
+  }
+  expect(actionCell("Idle Pool").indexOf("Settings for")).toBeLessThan(
+    actionCell("Idle Pool").indexOf("Scale to zero for"),
+  );
+  // Without the scale-to-zero action, the status column is left out.
+  const readOnly = renderToStaticMarkup(
+    <PoolEfficiencyLeaderboard
+      pools={pools}
+      rows={rows}
+      openSettings={() => {}}
+    />,
+  );
+  expect(readOnly).not.toContain(">Scale to zero</th>");
+  expect(readOnly).not.toContain("Already scales to zero");
 });
 
-test("Savings single-pool quick action shows Scale to zero after 2 min idle only when eligible and omits Economy wording", () => {
+test("Savings single-pool quick action shows Scale to zero only when eligible and omits Economy wording", () => {
   const singlePool = (overrides: Record<string, unknown>) =>
     ({
       id: "pool-a",
@@ -365,7 +392,7 @@ test("Savings single-pool quick action shows Scale to zero after 2 min idle only
   );
   expect(noDataHtml.toLowerCase()).not.toContain("economy");
   expect(noDataHtml).toContain("No idle data yet");
-  expect(noDataHtml).not.toContain("Scale to zero after 2 min idle");
+  expect(noDataHtml).not.toContain('aria-label="Scale to zero for Pool A"');
 
   // Already on queue mode: shows "Already scales to zero" with no action button.
   const alreadyHtml = renderToStaticMarkup(
@@ -377,7 +404,7 @@ test("Savings single-pool quick action shows Scale to zero after 2 min idle only
   );
   expect(alreadyHtml.toLowerCase()).not.toContain("economy");
   expect(alreadyHtml).toContain("Already scales to zero");
-  expect(alreadyHtml).not.toContain("Scale to zero after 2 min idle");
+  expect(alreadyHtml).not.toContain('aria-label="Scale to zero for Pool A"');
 
   // No policy + maximum 0: shows "Set maximum runners first" with no action button.
   const zeroMaxHtml = renderToStaticMarkup(
@@ -389,9 +416,9 @@ test("Savings single-pool quick action shows Scale to zero after 2 min idle only
   );
   expect(zeroMaxHtml.toLowerCase()).not.toContain("economy");
   expect(zeroMaxHtml).toContain("Set maximum runners first");
-  expect(zeroMaxHtml).not.toContain("Scale to zero after 2 min idle");
+  expect(zeroMaxHtml).not.toContain('aria-label="Scale to zero for Pool A"');
 
-  // Eligible pool with observed idle waste > 0 renders the Scale to zero after 2 min idle action + timeout hint.
+  // Eligible pool with observed idle waste > 0 renders the Scale to zero action with the idle delay as its tooltip.
   const to = Math.floor(Date.now() / 86_400_000) * 86_400_000;
   const poolWeekKey = [
     "savings",
@@ -430,8 +457,10 @@ test("Savings single-pool quick action shows Scale to zero after 2 min idle only
       />,
     );
     expect(eligibleHtml.toLowerCase()).not.toContain("economy");
-    expect(eligibleHtml).toContain("Scale to zero after 2 min idle");
-    expect(eligibleHtml).toContain("after 2 min idle");
+    expect(eligibleHtml).toContain('aria-label="Scale to zero for Pool A"');
+    expect(eligibleHtml).toContain(
+      'data-hint="Scale to zero after 2 min idle"',
+    );
   } finally {
     queries.removeQueries({ queryKey: poolWeekKey, exact: true });
   }

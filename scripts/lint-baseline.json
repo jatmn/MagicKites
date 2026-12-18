@@ -800,9 +800,6 @@
       "apps/web/dashboard-pages.tsx": {
         "surface-token": 2
       },
-      "apps/web/fleet-capacity.tsx": {
-        "raw-text-child": 2
-      },
       "apps/web/fleet-model.ts": {
         "bare-placeholder": 3
       },

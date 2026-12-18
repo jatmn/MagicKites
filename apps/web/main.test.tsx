@@ -4,7 +4,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { AlertsPayload } from "./activity-model.ts";
 import { describeFleetLoadError, type FleetResponse } from "./fleet-model.ts";
 import { CapacityLimits } from "./limits.tsx";
-import { SettingsContent } from "./installation-settings.tsx";
+import {
+  SettingsContent,
+  SettingsTrailingContent,
+} from "./installation-settings.tsx";
+import { DashboardPageSlots } from "./dashboard-pages.tsx";
 import { startDashboard } from "./main.tsx";
 import { queries, resetQueries } from "./queries.ts";
 
@@ -194,6 +198,7 @@ function createDashboardHarness(initialHash = "") {
     ["settings-menu", false],
     ["settings-content", true],
     ["fleet-capacity", true],
+    ["settings-trailing", true],
     ["fleet-maintenance", true],
     ["history", true],
     ["usage", true],
@@ -2894,7 +2899,8 @@ test("Settings links each page and isolates a mixed viewer’s limits from insta
     );
   }
   harness.navigate("#/settings/bunny");
-  expect(content()).toContain("Pool regions");
+  expect(harness.html("settings-trailing")).toContain("Pool regions");
+  expect(harness.elements.get("settings-trailing")?.hidden).toBe(false);
   expect(content()).not.toContain("Add custom prices");
   harness.navigate("#/settings/limits");
   expect(content()).toContain("Linux AMD64");
@@ -2958,6 +2964,45 @@ test("Bunny sign-in renewal resets price edits but keeps Costs fresh for the sam
   saved();
   await waitFor(historyReady);
   expect(historyReads).toBe(2);
+});
+
+test("Bunny settings read prices, then API key permissions, then collapsed regions", () => {
+  const queryKey = ["settings", "setup"];
+  cleanup.push(() => queries.removeQueries({ queryKey }));
+  queries.setQueryData(queryKey, {
+    regions: [
+      { id: "DE", name: "Germany", hasCapacity: true },
+      { id: "UK", name: "United Kingdom", hasCapacity: false },
+    ],
+    clusters: null,
+  });
+  const props = {
+    page: "bunny",
+    data: healthyFleet,
+    selected: undefined,
+    jobs: undefined,
+    jobsError: undefined,
+    session: adminSession,
+    refresh: () => {},
+  } as const;
+  // Prices render in #settings-content, permissions in #fleet-capacity, and
+  // regions in #settings-trailing, which the page lays out in that order.
+  const slots = renderToStaticMarkup(<DashboardPageSlots />);
+  const at = (id: string) => slots.indexOf('id="' + id + '"');
+  expect(at("settings-content")).toBeLessThan(at("fleet-capacity"));
+  expect(at("fleet-capacity")).toBeLessThan(at("settings-trailing"));
+  expect(renderToStaticMarkup(<SettingsContent {...props} />)).not.toContain(
+    "Regions",
+  );
+  const regions = renderToStaticMarkup(<SettingsTrailingContent {...props} />);
+  expect(regions).toContain(">Regions</h2>");
+  expect(regions).toMatch(
+    /data-state="closed" data-slot="disclosure"[\s\S]*Region capacity \(2\)/,
+  );
+  expect(regions).not.toContain("Capacity available");
+  expect(
+    renderToStaticMarkup(<SettingsTrailingContent {...props} page="domain" />),
+  ).toBe("");
 });
 
 test("Failed Buildkite setup retries keep the current queue diagnosis", async () => {

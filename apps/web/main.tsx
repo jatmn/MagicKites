@@ -4,7 +4,11 @@ import { EmptyState, UnavailableState } from "./ui/empty-state.tsx";
 import { Button } from "./ui/button.tsx";
 import { PageHeader } from "./ui/page-header.tsx";
 import { jobHistoryHref } from "./job-history.tsx";
-import { SettingsMenu, SettingsContent } from "./installation-settings.tsx";
+import {
+  SettingsMenu,
+  SettingsContent,
+  SettingsTrailingContent,
+} from "./installation-settings.tsx";
 import { isInvite, startInvite } from "./invite.ts";
 import {
   FleetTotals,
@@ -280,6 +284,8 @@ export function startDashboard(options?: StartDashboardOptions) {
   const settingsMenu = makeRoot(byId("settings-menu"));
   const settingsContent = byId("settings-content");
   const settingsRoot = makeRoot(settingsContent);
+  const settingsTrailing = byId("settings-trailing");
+  const settingsTrailingRoot = makeRoot(settingsTrailing);
   let settingsPage: SettingsPage | null = null;
   let route = parseDashboardRoute(canonicalizeLocationHash());
   let routeIndex = window.navigation?.currentEntry?.index;
@@ -1665,6 +1671,21 @@ export function startDashboard(options?: StartDashboardOptions) {
           refresh={triggerRefresh}
         />,
       );
+      settingsTrailing.hidden = settingsPage !== "bunny";
+      settingsTrailingRoot.render(
+        settingsPage === "bunny" ? (
+          <SettingsTrailingContent
+            key={generation}
+            session={session}
+            page={settingsPage}
+            data={data}
+            jobs={undefined}
+            jobsError={undefined}
+            selected={undefined}
+            refresh={triggerRefresh}
+          />
+        ) : null,
+      );
       if (settingsPage === "maintenance" && canMaintain && data) {
         if (maintenanceView)
           maintenanceView.update(session, data.pools, ensureRows());
@@ -1672,6 +1693,8 @@ export function startDashboard(options?: StartDashboardOptions) {
       }
     } else if (previousPage) {
       settingsRoot.render(null);
+      settingsTrailing.hidden = true;
+      settingsTrailingRoot.render(null);
       settingsHeading.render(null);
       settingsMenu.render(null);
     }

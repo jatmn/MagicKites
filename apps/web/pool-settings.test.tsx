@@ -17,6 +17,7 @@ import {
   bunnyKeyRotationRunbookUrl,
   BunnyPermissionsHealth,
   DomainSettings,
+  bunnyHostnamesUrl,
   createFleetCapacity,
   FleetCeilingMeter,
   fleetCeilingUtilization,
@@ -1825,4 +1826,26 @@ test("the installation checklist gives exact DNS, HTTPS and OAuth instructions",
       />,
     ),
   ).toContain("Unverified");
+  // Every value is read-only and comes from the deployment configuration.
+  expect(shown).toContain(">Read-only<");
+  expect(shown).toContain("deployment configuration");
+  expect(shown.match(/<input[^>]*readOnly=""/g)).toHaveLength(4);
+  expect(shown).not.toContain("See Hostnames in Bunny");
+  // The callback has a copy button beside its field.
+  expect(shown).toMatch(
+    /id="manager-callback"[^>]*>[\s\S]*?data-slot="copy-button"[^>]*aria-label="Copy GitHub OAuth callback URL"/,
+  );
+  // Without a configured CNAME target, link straight to Bunny's hostnames.
+  const { cnameTarget: _cname, ...unknownTarget } = domains;
+  const linked = renderToStaticMarkup(
+    <DomainSettings domains={unknownTarget} />,
+  );
+  expect(linked).toMatch(
+    new RegExp(
+      '<a href="' +
+        bunnyHostnamesUrl +
+        '" target="_blank" rel="noopener noreferrer"[^>]*>[\\s\\S]*?<span>See Hostnames in Bunny</span></a>',
+    ),
+  );
+  expect(linked.match(/<input[^>]*readOnly=""/g)).toHaveLength(3);
 });

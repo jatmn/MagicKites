@@ -260,6 +260,14 @@ test("Users routes render one directory table, hiding numeric IDs and grant synt
     expect(form).toContain("Enter pool ID");
     expect(form).toContain("Remove grant");
     expect(form).not.toContain("7251846");
+    // Shared card and form layout: one form section, each grant on a nested
+    // panel, and Technical details on the shared styled disclosure at the end.
+    expect(form.match(/data-slot="form-section"/g)).toHaveLength(1);
+    expect(form).toContain(">Direct grants</label>");
+    expect(form.match(/data-slot="panel"/g)?.length).toBeGreaterThan(0);
+    expect(form).toMatch(
+      /data-slot="panel"[\s\S]*Remove grant[\s\S]*Add grant[\s\S]*data-state="closed" data-slot="technical-details"[\s\S]*Technical details[\s\S]*Save direct grants/,
+    );
   } finally {
     queries.removeQueries({ queryKey: key });
     queries.setQueryDefaults(key, defaults);

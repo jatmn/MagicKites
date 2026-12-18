@@ -256,7 +256,7 @@ dedicated label and pool if the 65-minute job timeout could delay short jobs.
 - **Missed webhooks.** The lease holder [reconciles jobs](github-actions-mode.md#manager-job-reconciliation)
   on takeover, then about every minute for active repositories and every
   five minutes for idle ones. If an installation change was missed or its
-  delivery exceeded 64 KiB, use **Refresh from GitHub**. Redeliver failed revocations and
+  delivery exceeded 64 KiB, use **Sync repositories**. Redeliver failed revocations and
   confirm affected repositories are disabled or removed.
 - **Cancellation and timeouts.** Cancel in GitHub Actions. GitHub handles a
   running cancellation and the supervisor reports the exit. The manager

@@ -1089,6 +1089,7 @@ export function DashboardPageSlots() {
         >
           <div id="settings-content" hidden />
           <div id="fleet-capacity" hidden />
+          <div id="settings-trailing" hidden />
           <div id="fleet-maintenance" hidden />
         </PageShell>
       </div>
