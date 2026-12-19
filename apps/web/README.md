@@ -1,5 +1,9 @@
 # Fleet dashboard
 
+**Browser requirements** — Use Chrome 123+, Safari 17.5+ or Firefox 120+.
+Both themes rely on native CSS [`light-dark()`](https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Values/color_value/light-dark).
+The dashboard build emits no fallback colors for older browsers.
+
 The dashboard opens on **Fleet**, which summarizes active runners, completed jobs, CPU, memory and items needing attention. Select **Active runners** or **Runners** to search, filter and export the runner list. Use the section links for **Pools**, **Jobs**, **Alerts**, **Analytics**, **Costs**, **Savings**, **Releases**, and **Settings**. Each section can be bookmarked, and each pool has a detail link in **Pools**. Expand **Pools** in the navigation to open a pool’s pages directly.
 
 **Alerts** shows open, acknowledged and resolved alerts. Informational alerts appear under **Open** with a separate count. Users with alert permissions can acknowledge warnings and critical alerts or dismiss visible alerts in their scope. **Activity log** lists recent events. Choose **View details** for an event, or filter by category, pool and search text before exporting CSV or JSON.
