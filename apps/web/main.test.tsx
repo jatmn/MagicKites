@@ -16,6 +16,7 @@ import {
 import { DashboardPageSlots } from "./dashboard-pages.tsx";
 import { startDashboard } from "./main.tsx";
 import { queries, resetQueries } from "./queries.ts";
+import { findReactElement } from "./tests/find-react-element.ts";
 
 interface FakeElement {
   id: string;
@@ -1481,24 +1482,26 @@ test("Settings recovers fleet-dependent panels on its own when /v1/fleet comes b
   expect(settingsHarness.elements.get("fleet-maintenance")!.hidden).toBe(false);
 });
 
-function findReactElement(
-  node: ReactNode,
-  match: (el: ReactElement<Record<string, unknown>>) => boolean,
-): ReactElement<Record<string, unknown>> | null {
-  if (Array.isArray(node)) {
-    for (const child of node) {
-      const found = findReactElement(child, match);
-      if (found) return found;
-    }
-    return null;
-  }
-  if (!isValidElement(node)) return null;
-  const el = node as ReactElement<Record<string, unknown>>;
-  if (match(el)) return el;
-  return findReactElement(
-    [el.props.children, el.props.header, el.props.actions] as ReactNode[],
-    match,
-  );
+function usageBudget(limitMicrodollars: number, poolId?: string) {
+  return {
+    scope: poolId ? { kind: "pool", poolId } : { kind: "fleet" },
+    policy: {
+      revision: 1,
+      mode: poolId ? "block" : "warn",
+      limitMicrodollars,
+      reserveMicrodollars: 0,
+      warningMicrodollars: null,
+      runnerAllowanceMicrodollars: 0,
+    },
+    hold: null,
+    effectiveAllowanceMicrodollars: 0,
+    holdGeneration: 0,
+    usage: null,
+    usageStatus: "missing",
+    warning: false,
+    headroomMicrodollars: null,
+    exhausted: false,
+  };
 }
 
 test("cold Costs History retries a timeout and offers Retry when the network stays down", async () => {
@@ -1578,7 +1581,7 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
   };
 
   const usageRequests: string[] = [];
-  const makeFetch = () => (url: string) => {
+  const fetchUsage = (url: string) => {
     if (url === "/v1/session") return Response.json(adminSession);
     if (url === "/v1/fleet") return Response.json(multiPoolFleet);
     if (url === "/v1/alerts") return Response.json({ alerts: [] });
@@ -1647,63 +1650,9 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
       return Response.json({
         period: { start, end },
         budgets: [
-          {
-            scope: { kind: "fleet" },
-            policy: {
-              revision: 1,
-              mode: "warn",
-              limitMicrodollars: 100_000_000,
-              reserveMicrodollars: 0,
-              warningMicrodollars: null,
-              runnerAllowanceMicrodollars: 0,
-            },
-            hold: null,
-            effectiveAllowanceMicrodollars: 0,
-            holdGeneration: 0,
-            usage: null,
-            usageStatus: "missing",
-            warning: false,
-            headroomMicrodollars: null,
-            exhausted: false,
-          },
-          {
-            scope: { kind: "pool", poolId: "pool-a" },
-            policy: {
-              revision: 1,
-              mode: "block",
-              limitMicrodollars: 50_000_000,
-              reserveMicrodollars: 0,
-              warningMicrodollars: null,
-              runnerAllowanceMicrodollars: 0,
-            },
-            hold: null,
-            effectiveAllowanceMicrodollars: 0,
-            holdGeneration: 0,
-            usage: null,
-            usageStatus: "missing",
-            warning: false,
-            headroomMicrodollars: null,
-            exhausted: false,
-          },
-          {
-            scope: { kind: "pool", poolId: "pool-b" },
-            policy: {
-              revision: 1,
-              mode: "block",
-              limitMicrodollars: 30_000_000,
-              reserveMicrodollars: 0,
-              warningMicrodollars: null,
-              runnerAllowanceMicrodollars: 0,
-            },
-            hold: null,
-            effectiveAllowanceMicrodollars: 0,
-            holdGeneration: 0,
-            usage: null,
-            usageStatus: "missing",
-            warning: false,
-            headroomMicrodollars: null,
-            exhausted: false,
-          },
+          usageBudget(100_000_000),
+          usageBudget(50_000_000, "pool-a"),
+          usageBudget(30_000_000, "pool-b"),
         ],
       });
     }
@@ -1712,7 +1661,7 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
 
   // Legacy bookmarks open the standalone editor without fetching monthly costs.
   const harness = createDashboardHarness("#/usage/budgets");
-  harness.setFetch(makeFetch());
+  harness.setFetch(fetchUsage);
   const dashboard = startDashboard({
     createContainerRoot: harness.createContainerRoot,
     retryDelayMs: 1_000,
@@ -1825,10 +1774,12 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
   expect(usageRequests.at(-1)).toBe("/v1/usage?history=1&pool=pool-a");
   expect(harness.html("usage")).toContain("Export usage history as CSV");
   expect(harness.html("usage")).not.toContain("Month (UTC)<select");
-  const panel = findReactElement(
-    harness.rendered.get("usage"),
-    (el) => typeof el.props.open === "function" && !!el.props.data,
-  );
+  const historyPanel = () =>
+    findReactElement(
+      harness.rendered.get("usage"),
+      (el) => typeof el.props.open === "function" && !!el.props.data,
+    );
+  const panel = historyPanel();
   expect(panel).not.toBeNull();
   (panel!.props.open as (month: string) => void)("2026-11");
   await waitFor(
@@ -1849,10 +1800,7 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
   expect(
     usageRequests.filter((url) => url === "/v1/usage?history=1&pool=pool-a"),
   ).toHaveLength(4);
-  const older = findReactElement(
-    harness.rendered.get("usage"),
-    (el) => typeof el.props.open === "function" && !!el.props.data,
-  );
+  const older = historyPanel();
   const tail = new Date(Date.now() - 400 * 86_400_000)
     .toISOString()
     .slice(0, 7);
@@ -1884,7 +1832,7 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
   for (const step of cleanup.splice(0).reverse()) step();
 
   const reloaded = createDashboardHarness(persistedHash);
-  reloaded.setFetch(makeFetch());
+  reloaded.setFetch(fetchUsage);
   const reloadedDash = startDashboard({
     createContainerRoot: reloaded.createContainerRoot,
     retryDelayMs: 1_000,
