@@ -8,7 +8,12 @@ import { afterEach, expect, mock, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isValidElement, type ReactElement, type ReactNode } from "react";
+import {
+  isValidElement,
+  type ComponentProps,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { GitHubGrants } from "../manager/auth/grants.ts";
 import { createFleetRoutes } from "../manager/fleet/routes.ts";
@@ -182,6 +187,26 @@ const fixedPolicy = (fixedCount: number) => ({
   runnerRefreshMinutes: null,
 });
 
+function renderScaling(
+  current: SettingsView,
+  overrides: Partial<Omit<ComponentProps<typeof Scaling>, "current">> = {},
+) {
+  return renderToStaticMarkup(
+    <Scaling
+      current={current}
+      draft={{}}
+      setDraft={() => {}}
+      conflicting={null}
+      reapply={() => {}}
+      enabled
+      save={async () => {}}
+      message={() => {}}
+      status={null}
+      {...overrides}
+    />,
+  );
+}
+
 test("a refused scaling save names the field and limit next to Save policy", async () => {
   const pool = await poolRoutes(2);
   const settings = await pool.settings();
@@ -204,19 +229,7 @@ test("a refused scaling save names the field and limit next to Save policy", asy
       target={target}
     />
   );
-  const scaling = renderToStaticMarkup(
-    <Scaling
-      current={settings}
-      draft={{}}
-      setDraft={() => {}}
-      conflicting={null}
-      reapply={() => {}}
-      enabled
-      save={async () => {}}
-      message={() => {}}
-      status={status("scaling-policy")}
-    />,
-  );
+  const scaling = renderScaling(settings, { status: status("scaling-policy") });
   expect(scaling).toContain("<dt>Runners allowed now</dt><dd>2</dd>");
   expect(scaling).toContain("<dt>Maximum runners right now</dt><dd>2</dd>");
   expect(scaling).toContain("<dt>Maximum runners</dt><dd>2</dd>");
@@ -493,19 +506,7 @@ test("profile preview distinguishes the fixed draft from scheduled capacity and 
       openingTarget: 4,
     },
   };
-  const form = renderToStaticMarkup(
-    <Scaling
-      current={current}
-      draft={{ fixedCount: "2" }}
-      setDraft={() => {}}
-      conflicting={null}
-      reapply={() => {}}
-      enabled
-      save={async () => {}}
-      message={() => {}}
-      status={null}
-    />,
-  );
+  const form = renderScaling(current, { draft: { fixedCount: "2" } });
   expect(form).toContain("Runners without schedule · 2");
   expect(form).toContain("During working hours · 4 runners");
   // The disabled preset keeps a hover tip that says why it waits.
@@ -543,19 +544,7 @@ test("Queue settings save without a hidden warm minimum and round trip through t
     shutdownQuietMinutes: 0,
     runnerRefreshMinutes: null,
   });
-  const form = renderToStaticMarkup(
-    <Scaling
-      current={current}
-      draft={{}}
-      setDraft={() => {}}
-      conflicting={null}
-      reapply={() => {}}
-      enabled
-      save={async () => {}}
-      message={() => {}}
-      status={null}
-    />,
-  );
+  const form = renderScaling(current);
   expect(form).toContain("Needs a dedicated Buildkite queue");
   expect(form).not.toMatch(/name="(fixedCount|idleMin)"/);
 });
@@ -590,20 +579,7 @@ test("renders Last 24 hours card, gating savings extrapolation until >= 12h reco
     moreEvents: false,
     rateCardMissing: false,
   };
-  const html = renderToStaticMarkup(
-    <Scaling
-      current={current}
-      draft={{}}
-      setDraft={() => {}}
-      conflicting={null}
-      reapply={() => {}}
-      enabled
-      save={async () => {}}
-      message={() => {}}
-      status={null}
-      activityReport={report}
-    />,
-  );
+  const html = renderScaling(current, { activityReport: report });
   expect(html).toContain("Last 24 hours");
   expect(html).not.toMatch(/<p[ >]/);
   expect(html.match(/data-slot="stat-card"/g)).toHaveLength(4);
@@ -692,22 +668,10 @@ test("places the collapsed presets and Last 24 hours section above Mode, Runners
     rateCardMissing: false,
   };
   const openCapacity = mock(() => {});
-  const element = (
-    <Scaling
-      current={current}
-      draft={{}}
-      setDraft={() => {}}
-      conflicting={null}
-      reapply={() => {}}
-      enabled
-      save={async () => {}}
-      message={() => {}}
-      status={null}
-      activityReport={report}
-      onOpenCapacity={openCapacity}
-    />
-  );
-  const html = renderToStaticMarkup(element);
+  const html = renderScaling(current, {
+    activityReport: report,
+    onOpenCapacity: openCapacity,
+  });
 
   const modeIdx = html.indexOf('name="mode"');
   const runnersIdx = html.indexOf('name="fixedCount"');
@@ -767,19 +731,7 @@ test("places the collapsed presets and Last 24 hours section above Mode, Runners
 
 test("GitHub-only scaling offers queue presets alongside Fixed and Activity", async () => {
   const current = await (await poolRoutes(3)).settings();
-  const html = renderToStaticMarkup(
-    <Scaling
-      current={{ ...current, routingBackend: "github" }}
-      draft={{}}
-      setDraft={() => {}}
-      conflicting={null}
-      reapply={() => {}}
-      enabled
-      save={async () => {}}
-      message={() => {}}
-      status={null}
-    />,
-  );
+  const html = renderScaling({ ...current, routingBackend: "github" });
   expect(html).toContain('value="fixed"');
   expect(html).toContain('value="activity"');
   expect(html).toContain('value="queue"');
@@ -796,19 +748,7 @@ test("unconfigured pool opens as No settings saved and requires an explicit mode
   const save = mock(async () => {});
   const message = mock(() => {});
   const renderUnconfigured = (enabled: boolean, current = settings) =>
-    renderToStaticMarkup(
-      <Scaling
-        current={current}
-        draft={{}}
-        setDraft={() => {}}
-        conflicting={null}
-        reapply={() => {}}
-        enabled={enabled}
-        save={save}
-        message={message}
-        status={null}
-      />,
-    );
+    renderScaling(current, { enabled, save, message });
   const readOnly = renderUnconfigured(false);
   expect(readOnly).toContain(
     "Ask a pool administrator to save scaling settings before runners start.",
@@ -878,19 +818,10 @@ test("unconfigured pool opens as No settings saved and requires an explicit mode
       expect(response.status).toBe(200);
     },
   );
-  const chosenHtml = renderToStaticMarkup(
-    <Scaling
-      current={settings}
-      draft={{ mode: "fixed" }}
-      setDraft={() => {}}
-      conflicting={null}
-      reapply={() => {}}
-      enabled
-      save={chosenSave}
-      message={() => {}}
-      status={null}
-    />,
-  );
+  const chosenHtml = renderScaling(settings, {
+    draft: { mode: "fixed" },
+    save: chosenSave,
+  });
   expect(chosenHtml).toContain('name="fixedCount"');
   expect(chosenHtml).not.toMatch(
     /<button[^>]*type="submit"[^>]*disabled=""[^>]*>(?:<svg[\s\S]*?<\/svg>)?<span>Save scaling<\/span><\/button>/,
@@ -935,19 +866,7 @@ test("limited saved scaling values name the specific field, saved value, and bin
     ).status,
   ).toBe(200);
   const clampedByOpMax = await pool.settings();
-  const opMaxHtml = renderToStaticMarkup(
-    <Scaling
-      current={clampedByOpMax}
-      draft={{}}
-      setDraft={() => {}}
-      conflicting={null}
-      reapply={() => {}}
-      enabled
-      save={async () => {}}
-      message={() => {}}
-      status={null}
-    />,
-  );
+  const opMaxHtml = renderScaling(clampedByOpMax);
   expect(opMaxHtml).toContain(
     "Number of runners is saved as 5, limited to 3 by Maximum runners right now.",
   );
@@ -963,37 +882,16 @@ test("limited saved scaling values name the specific field, saved value, and bin
     ).status,
   ).toBe(200);
   const clampedByCeiling = await pool.settings();
-  const ceilingHtml = renderToStaticMarkup(
-    <Scaling
-      current={clampedByCeiling}
-      draft={{}}
-      setDraft={() => {}}
-      conflicting={null}
-      reapply={() => {}}
-      enabled
-      save={async () => {}}
-      message={() => {}}
-      status={null}
-    />,
-  );
+  const ceilingHtml = renderScaling(clampedByCeiling);
   expect(ceilingHtml).toContain(
     "Number of runners is saved as 5, limited to 2 by both Maximum runners and Maximum runners right now.",
   );
 
   // When operatingMaximum is unset (null) and adminCeiling limits, names the maximum runners limit specifically.
-  const ceilingOnlyHtml = renderToStaticMarkup(
-    <Scaling
-      current={{ ...clampedByCeiling, operatingMaximum: null }}
-      draft={{}}
-      setDraft={() => {}}
-      conflicting={null}
-      reapply={() => {}}
-      enabled
-      save={async () => {}}
-      message={() => {}}
-      status={null}
-    />,
-  );
+  const ceilingOnlyHtml = renderScaling({
+    ...clampedByCeiling,
+    operatingMaximum: null,
+  });
   expect(ceilingOnlyHtml).toContain(
     "Number of runners is saved as 5, limited to 2 by Maximum runners.",
   );
