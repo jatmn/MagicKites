@@ -4311,50 +4311,30 @@ test("Force update is a replace-runner the operation routes authorize, gate and 
         { "Idempotency-Key": key },
       ),
     );
-  // Viewing is not enough: force needs the replace-runner grant on the pool.
-  const readOnly = await fixture({
+  const manager = "1234:manager:pool-a";
+  async function denied(options: Parameters<typeof fixture>[0]) {
+    const f = await fixture(options);
+    await f.lease.step();
+    seed(f.observe);
+    try {
+      return await force(f, await sessionWithCsrf(f.send), { force: true });
+    } finally {
+      await f.pump.stop();
+    }
+  }
+  const readOnly = await denied({
     grants: "1234:read-only:pool-a",
     writes: true,
     verified: [...pilotGates],
   });
-  await readOnly.lease.step();
-  seed(readOnly.observe);
-  expect(
-    (
-      await force(readOnly, await sessionWithCsrf(readOnly.send), {
-        force: true,
-      })
-    ).status,
-  ).toBe(403);
-  await readOnly.pump.stop();
-
-  // Staged writes and missing retirement checks refuse it like any replacement.
-  const staged = await fixture({
-    grants: "1234:manager:pool-a",
-    writes: false,
-  });
-  await staged.lease.step();
-  seed(staged.observe);
-  expect(
-    await (
-      await force(staged, await sessionWithCsrf(staged.send), { force: true })
-    ).json(),
-  ).toEqual({ error: "writes-disabled" });
-  await staged.pump.stop();
-  const unverified = await fixture({
-    grants: "1234:manager:pool-a",
-    writes: true,
-  });
-  await unverified.lease.step();
-  seed(unverified.observe);
-  const unverifiedWrite = await sessionWithCsrf(unverified.send);
-  expect(
-    (await force(unverified, unverifiedWrite, { force: true })).status,
-  ).toBe(409);
-  await unverified.pump.stop();
+  expect(readOnly.status).toBe(403);
+  const staged = await denied({ grants: manager, writes: false });
+  expect(await staged.json()).toEqual({ error: "writes-disabled" });
+  const unverified = await denied({ grants: manager, writes: true });
+  expect(unverified.status).toBe(409);
 
   const f = await fixture({
-    grants: "1234:manager:pool-a",
+    grants: manager,
     writes: true,
     verified: [...pilotGates],
   });
