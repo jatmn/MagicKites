@@ -114,11 +114,36 @@ function git(directory: string, ...args: string[]) {
   return result.stdout.toString().trim();
 }
 
-function releaseCommand(directory: string, ...args: string[]) {
+function writeManifest(
+  directory: string,
+  sourceCommit: string,
+  manager?: typeof managerMetadata,
+) {
+  return writeFile(
+    join(directory, "input.json"),
+    JSON.stringify({ ...runnerManifest, ...manager, sourceCommit }),
+  );
+}
+
+function generateArgs(output = "assets") {
+  return ["generate", "--manifest", "input.json", "--out", output];
+}
+
+const validateArgs = ["validate", "--directory", "assets"];
+
+function releaseCommand(directory: string, args: string[]) {
   return Bun.spawnSync({
     cmd: [process.execPath, cli, ...args],
     cwd: directory,
   });
+}
+
+function expectValidationError(directory: string, diagnostic: string) {
+  const result = releaseCommand(directory, validateArgs);
+  expect(result.exitCode).toBe(1);
+  const error = result.stderr.toString();
+  expect(error).toContain(diagnostic);
+  return error;
 }
 
 async function withCheckout(
@@ -164,23 +189,9 @@ test("generates both digest-pinned templates from the tagged commit and verifies
       join(directory, "templates/runner.json"),
       "uncommitted changes",
     );
-    await writeFile(
-      join(directory, "input.json"),
-      JSON.stringify({
-        ...runnerManifest,
-        ...managerMetadata,
-        sourceCommit: commit,
-      }),
-    );
+    await writeManifest(directory, commit, managerMetadata);
 
-    const generation = releaseCommand(
-      directory,
-      "generate",
-      "--manifest",
-      "input.json",
-      "--out",
-      "assets",
-    );
+    const generation = releaseCommand(directory, generateArgs());
     expect(generation.stderr.toString()).toBe("");
     expect(generation.exitCode).toBe(0);
 
@@ -241,35 +252,18 @@ test("generates both digest-pinned templates from the tagged commit and verifies
         secret: false,
       });
     }
-    expect(
-      releaseCommand(directory, "validate", "--directory", "assets").exitCode,
-    ).toBe(0);
+    expect(releaseCommand(directory, validateArgs).exitCode).toBe(0);
 
-    const overwrite = releaseCommand(
-      directory,
-      "generate",
-      "--manifest",
-      "input.json",
-      "--out",
-      "assets",
-    );
+    const overwrite = releaseCommand(directory, generateArgs());
     expect(overwrite.exitCode).toBe(1);
-    expect(
-      releaseCommand(directory, "validate", "--directory", "assets").exitCode,
-    ).toBe(0);
+    expect(releaseCommand(directory, validateArgs).exitCode).toBe(0);
 
     const managerPath = join(directory, "assets/manager.json");
     const safeManagerTemplate = await readFile(managerPath, "utf8");
     manager.containers[0].environment.BK_BUNNY_WEBHOOK_SECRET.secret = false;
     await writeFile(managerPath, JSON.stringify(manager));
-    const exposed = releaseCommand(
+    expectValidationError(
       directory,
-      "validate",
-      "--directory",
-      "assets",
-    );
-    expect(exposed.exitCode).toBe(1);
-    expect(exposed.stderr.toString()).toContain(
       "invalid environment prompt for BK_BUNNY_WEBHOOK_SECRET",
     );
 
@@ -296,142 +290,60 @@ test("generates both digest-pinned templates from the tagged commit and verifies
       sumsPath,
       sums.replace(sha(safeManagerTemplate), sha(previous)),
     );
-    expect(
-      releaseCommand(directory, "validate", "--directory", "assets").exitCode,
-    ).toBe(0);
+    expect(releaseCommand(directory, validateArgs).exitCode).toBe(0);
     await writeFile(sumsPath, sums);
 
     await writeFile(
       managerPath,
       safeManagerTemplate.replace('"default": "off"', '"default": "on"'),
     );
-    const writesOn = releaseCommand(
-      directory,
-      "validate",
-      "--directory",
-      "assets",
-    );
-    expect(writesOn.exitCode).toBe(1);
-    expect(writesOn.stderr.toString()).toContain(
-      "manager writes must default to off",
-    );
+    expectValidationError(directory, "manager writes must default to off");
 
     await writeFile(
       managerPath,
       safeManagerTemplate.replace('"kind": "cdn"', '"kind": "anycast"'),
     );
-    const publicEndpoint = releaseCommand(
-      directory,
-      "validate",
-      "--directory",
-      "assets",
-    );
-    expect(publicEndpoint.exitCode).toBe(1);
-    expect(publicEndpoint.stderr.toString()).toContain(
-      "requires one CDN endpoint",
-    );
+    expectValidationError(directory, "requires one CDN endpoint");
     await writeFile(managerPath, safeManagerTemplate);
 
     await writeFile(
       join(directory, "assets/runner.json"),
       JSON.stringify(runner),
     );
-    const changedBytes = releaseCommand(
-      directory,
-      "validate",
-      "--directory",
-      "assets",
-    );
-    expect(changedBytes.exitCode).toBe(1);
-    expect(changedBytes.stderr.toString()).toContain("checksums do not match");
+    expectValidationError(directory, "checksums do not match");
   });
 });
 
 test("rejects manifests from the wrong tag and generates a runner-only asset set", async () => {
   await withCheckout(async (directory, commit) => {
-    await writeFile(
-      join(directory, "input.json"),
-      JSON.stringify(runnerManifest),
-    );
-    const generation = releaseCommand(
-      directory,
-      "generate",
-      "--manifest",
-      "input.json",
-      "--out",
-      "assets",
-    );
+    await writeManifest(directory, runnerManifest.sourceCommit);
+    const generation = releaseCommand(directory, generateArgs());
     expect(generation.exitCode).toBe(1);
     expect(generation.stderr.toString()).toContain("must match the local");
     expect(existsSync(join(directory, "assets"))).toBe(false);
 
-    await writeFile(
-      join(directory, "input.json"),
-      JSON.stringify({ ...runnerManifest, sourceCommit: commit }),
-    );
-    expect(
-      releaseCommand(
-        directory,
-        "generate",
-        "--manifest",
-        "input.json",
-        "--out",
-        "assets",
-      ).exitCode,
-    ).toBe(0);
+    await writeManifest(directory, commit);
+    expect(releaseCommand(directory, generateArgs()).exitCode).toBe(0);
     expect(existsSync(join(directory, "assets/manager.json"))).toBe(false);
-    expect(
-      releaseCommand(directory, "validate", "--directory", "assets").exitCode,
-    ).toBe(0);
+    expect(releaseCommand(directory, validateArgs).exitCode).toBe(0);
 
     for (const name of ["manager.json", "unlisted.txt"]) {
       const extra = join(directory, "assets", name);
       await writeFile(extra, "not a declared release asset");
-      const validation = releaseCommand(
-        directory,
-        "validate",
-        "--directory",
-        "assets",
-      );
-      expect(validation.exitCode).toBe(1);
-      expect(validation.stderr.toString()).toContain("unexpected entry");
+      expectValidationError(directory, "unexpected entry");
       await rm(extra);
     }
 
     await rm(join(directory, "assets/runner.json"));
     await mkdir(join(directory, "assets/runner.json"));
-    const validation = releaseCommand(
-      directory,
-      "validate",
-      "--directory",
-      "assets",
-    );
-    expect(validation.exitCode).toBe(1);
-    expect(validation.stderr.toString()).toContain(
-      "runner template must be a regular file",
-    );
+    expectValidationError(directory, "runner template must be a regular file");
   });
 });
 
 test("publishes a complete asset directory once when two generators race", async () => {
   await withCheckout(async (directory, commit) => {
-    await writeFile(
-      join(directory, "input.json"),
-      JSON.stringify({
-        ...runnerManifest,
-        ...managerMetadata,
-        sourceCommit: commit,
-      }),
-    );
-    const cmd = [
-      process.execPath,
-      cli,
-      "generate",
-      "--manifest",
-      "input.json",
-      "--out",
-      "assets",
-    ];
+    await writeManifest(directory, commit, managerMetadata);
+    const cmd = [process.execPath, cli, ...generateArgs()];
     const first = Bun.spawn({ cmd, cwd: directory, stderr: "pipe" });
     const second = Bun.spawn({ cmd, cwd: directory, stderr: "pipe" });
     const statuses = await Promise.all([first.exited, second.exited]);
@@ -441,41 +353,20 @@ test("publishes a complete asset directory once when two generators race", async
         name.startsWith(".release-assets-"),
       ),
     ).toBe(false);
-    expect(
-      releaseCommand(directory, "validate", "--directory", "assets").exitCode,
-    ).toBe(0);
+    expect(releaseCommand(directory, validateArgs).exitCode).toBe(0);
 
     await mkdir(join(directory, "reserved"));
-    expect(
-      releaseCommand(
-        directory,
-        "generate",
-        "--manifest",
-        "input.json",
-        "--out",
-        "reserved",
-      ).exitCode,
-    ).toBe(1);
+    expect(releaseCommand(directory, generateArgs("reserved")).exitCode).toBe(
+      1,
+    );
     expect(await readdir(join(directory, "reserved"))).toEqual([]);
   });
 });
 
 test("rejects an asset changed after validation reads it", async () => {
   await withCheckout(async (directory, commit) => {
-    await writeFile(
-      join(directory, "input.json"),
-      JSON.stringify({ ...runnerManifest, sourceCommit: commit }),
-    );
-    expect(
-      releaseCommand(
-        directory,
-        "generate",
-        "--manifest",
-        "input.json",
-        "--out",
-        "assets",
-      ).exitCode,
-    ).toBe(0);
+    await writeManifest(directory, commit);
+    expect(releaseCommand(directory, generateArgs()).exitCode).toBe(0);
 
     const preload = join(directory, "mutate-after-read.ts");
     await writeFile(
@@ -497,15 +388,7 @@ test("rejects an asset changed after validation reads it", async () => {
     `,
     );
     const validation = Bun.spawnSync({
-      cmd: [
-        process.execPath,
-        "--preload",
-        preload,
-        cli,
-        "validate",
-        "--directory",
-        "assets",
-      ],
+      cmd: [process.execPath, "--preload", preload, cli, ...validateArgs],
       cwd: directory,
     });
     expect(validation.exitCode).toBe(1);
@@ -527,21 +410,10 @@ test("requires the tagged templates locally in a partial clone", async () => {
       pathToFileURL(directory).href,
       partial,
     );
-    await writeFile(
-      join(partial, "input.json"),
-      JSON.stringify({ ...runnerManifest, sourceCommit: commit }),
-    );
+    await writeManifest(partial, commit);
     const tracePath = join(partial, "trace.log");
     const generation = Bun.spawnSync({
-      cmd: [
-        process.execPath,
-        cli,
-        "generate",
-        "--manifest",
-        "input.json",
-        "--out",
-        "assets",
-      ],
+      cmd: [process.execPath, cli, ...generateArgs()],
       cwd: partial,
       env: { ...process.env, GIT_TRACE: tracePath },
     });
@@ -556,20 +428,8 @@ test("requires the tagged templates locally in a partial clone", async () => {
 
 test("rejects unsafe runner template fields before publication and omits secret values from errors", async () => {
   await withCheckout(async (directory, commit) => {
-    await writeFile(
-      join(directory, "input.json"),
-      JSON.stringify({ ...runnerManifest, sourceCommit: commit }),
-    );
-    expect(
-      releaseCommand(
-        directory,
-        "generate",
-        "--manifest",
-        "input.json",
-        "--out",
-        "assets",
-      ).exitCode,
-    ).toBe(0);
+    await writeManifest(directory, commit);
+    expect(releaseCommand(directory, generateArgs()).exitCode).toBe(0);
 
     const templatePath = join(directory, "assets/runner.json");
     const generated = await readFile(templatePath, "utf8");
@@ -610,15 +470,8 @@ test("rejects unsafe runner template fields before publication and omits secret 
     ];
     for (const [changed, diagnostic] of invalidTemplates) {
       await writeFile(templatePath, changed);
-      const result = releaseCommand(
-        directory,
-        "validate",
-        "--directory",
-        "assets",
-      );
-      expect(result.exitCode).toBe(1);
-      expect(result.stderr.toString()).toContain(diagnostic);
-      expect(result.stderr.toString()).not.toContain(secret);
+      const error = expectValidationError(directory, diagnostic);
+      expect(error).not.toContain(secret);
     }
   });
 });
