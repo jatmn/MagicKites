@@ -86,42 +86,25 @@ test("selects 10-second live observations for the short rolling presets", () => 
   ).toBe("minute");
 });
 
+const fallBackNoon = Date.parse("2026-11-01T20:00:00Z");
+for (const [preset, at, start, bucketMinutes, readTier] of [
+  ["today", fallBackNoon, "2026-11-01T07:00:00Z", 5, "five-minute"],
+  ["this-week", fallBackNoon, "2026-10-26T07:00:00Z", 30, "five-minute"],
+  ["this-month", now, "2026-11-01T07:00:00Z", 120, "hourly"],
+  ["this-year", now, "2026-01-01T08:00:00Z", 1440, "daily"],
+] as const) {
+  test("starts " + preset + " at local midnight in Los Angeles", () => {
+    const timeZone = "America/Los_Angeles";
+    expect(selectMetricsRange({ preset, timeZone, now: at })).toMatchObject({
+      from: Date.parse(start),
+      to: at,
+      bucketMilliseconds: bucketMinutes * MINUTE_MS,
+      readTier,
+    });
+  });
+}
+
 test("uses named local calendar boundaries across daylight-saving transitions", () => {
-  const timeZone = "America/Los_Angeles";
-  const localNoonOnFallBack = Date.parse("2026-11-01T20:00:00Z");
-  expect(
-    selectMetricsRange({ preset: "today", timeZone, now: localNoonOnFallBack }),
-  ).toMatchObject({
-    from: Date.parse("2026-11-01T07:00:00Z"),
-    to: localNoonOnFallBack,
-    bucketMilliseconds: 5 * MINUTE_MS,
-    readTier: "five-minute",
-  });
-  expect(
-    selectMetricsRange({
-      preset: "this-week",
-      timeZone,
-      now: localNoonOnFallBack,
-    }),
-  ).toMatchObject({
-    from: Date.parse("2026-10-26T07:00:00Z"),
-    bucketMilliseconds: 30 * MINUTE_MS,
-    readTier: "five-minute",
-  });
-  expect(
-    selectMetricsRange({ preset: "this-month", timeZone, now }),
-  ).toMatchObject({
-    from: Date.parse("2026-11-01T07:00:00Z"),
-    bucketMilliseconds: 120 * MINUTE_MS,
-    readTier: "hourly",
-  });
-  expect(
-    selectMetricsRange({ preset: "this-year", timeZone, now }),
-  ).toMatchObject({
-    from: Date.parse("2026-01-01T08:00:00Z"),
-    bucketMilliseconds: 1440 * MINUTE_MS,
-    readTier: "daily",
-  });
   expect(
     selectMetricsRange({
       preset: "today",
@@ -134,36 +117,23 @@ test("uses named local calendar boundaries across daylight-saving transitions", 
   ).toThrow("named time zone");
 });
 
-test("keeps custom windows bounded and chooses read tiers by age as well as duration", () => {
-  const day = 1440 * MINUTE_MS;
-  expect(
-    selectMetricsRange({ from: now - 20 * MINUTE_MS, to: now, now }),
-  ).toMatchObject({
-    bucketMilliseconds: MINUTE_MS,
-    readTier: "minute",
+const day = 1440 * MINUTE_MS;
+const threeDaysAgo = now - 3 * day;
+for (const [from, to, bucketMilliseconds, readTier] of [
+  [now - 20 * MINUTE_MS, now, MINUTE_MS, "minute"],
+  [threeDaysAgo, threeDaysAgo + 20 * MINUTE_MS, 5 * MINUTE_MS, "five-minute"],
+  [now - 60 * day, now - 59 * day, 120 * MINUTE_MS, "hourly"],
+  [now - 4 * 365 * day, now, 7 * day, "daily"],
+] as const) {
+  test("selects " + readTier + " data for a custom window", () => {
+    expect(selectMetricsRange({ from, to, now })).toMatchObject({
+      bucketMilliseconds,
+      readTier,
+    });
   });
-  expect(
-    selectMetricsRange({
-      from: now - 3 * day,
-      to: now - 3 * day + 20 * MINUTE_MS,
-      now,
-    }),
-  ).toMatchObject({
-    bucketMilliseconds: 5 * MINUTE_MS,
-    readTier: "five-minute",
-  });
-  expect(
-    selectMetricsRange({ from: now - 60 * day, to: now - 59 * day, now }),
-  ).toMatchObject({
-    bucketMilliseconds: 120 * MINUTE_MS,
-    readTier: "hourly",
-  });
-  expect(
-    selectMetricsRange({ from: now - 4 * 365 * day, to: now, now }),
-  ).toMatchObject({
-    bucketMilliseconds: 7 * day,
-    readTier: "daily",
-  });
+}
+
+test("rejects custom windows outside retention or ending in the future", () => {
   expect(() =>
     selectMetricsRange({ from: now - 6 * 365 * day, to: now, now }),
   ).toThrow("retention");
