@@ -42,8 +42,15 @@ const session = (capabilities: string[]) => ({
   capabilities: { pool: capabilities, installation: [] },
 });
 
+type RolloutCase = [Partial<RolloutView>, string, RegExp];
+const waiting = (reason: string, detail: RegExp): RolloutCase => [
+  { state: "waiting", reason },
+  "Waiting to replace runners",
+  detail,
+];
+
 test("each rollout state names what it waits for and when it last changed", () => {
-  const cases: [Partial<RolloutView>, string, RegExp][] = [
+  const cases: RolloutCase[] = [
     [
       { state: "replacing", runnerIds: ["runner-01"] },
       "Replacing runners",
@@ -99,21 +106,9 @@ test("each rollout state names what it waits for and when it last changed", () =
       "Registry error",
       /Couldn’t reach the image registry/,
     ],
-    [
-      { state: "waiting", reason: "replacement-headroom" },
-      "Waiting to replace runners",
-      /not enough room/,
-    ],
-    [
-      { state: "waiting", reason: "budget-hold" },
-      "Waiting to replace runners",
-      /budget/,
-    ],
-    [
-      { state: "waiting", reason: "application-quota" },
-      "Waiting to replace runners",
-      /Bunny app limit/,
-    ],
+    waiting("replacement-headroom", /not enough room/),
+    waiting("budget-hold", /budget/),
+    waiting("application-quota", /Bunny app limit/),
   ];
   for (const [values, label, detail] of cases) {
     const status = rolloutStatus(rollout(values));

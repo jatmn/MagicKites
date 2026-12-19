@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { queries } from "./queries.ts";
+import { findReactElement } from "./tests/find-react-element.ts";
 import {
   installationAccessUrl,
   NewPoolRoute,
@@ -66,26 +66,6 @@ test("GitHub App settings separate personal repositories from suspended organiza
   );
 });
 
-function findElement(
-  node: ReactNode,
-  match: (el: ReactElement<Record<string, unknown>>) => boolean,
-): ReactElement<Record<string, unknown>> | null {
-  if (Array.isArray(node)) {
-    for (const child of node) {
-      const found = findElement(child, match);
-      if (found) return found;
-    }
-    return null;
-  }
-  if (!isValidElement(node)) return null;
-  const el = node as ReactElement<Record<string, unknown>>;
-  if (match(el)) return el;
-  return findElement(
-    [el.props.children, el.props.headerAction] as ReactNode[],
-    match,
-  );
-}
-
 test("GitHub App Repositories sync reads the installation grants and keeps the toggles", () => {
   expect(
     installationAccessUrl({
@@ -121,9 +101,10 @@ test("GitHub App Repositories sync reads the installation grants and keeps the t
     toggle: () => {},
   };
   const section = RepositoriesSection(props);
-  const button = findElement(
+  const button = findReactElement(
     section,
     (el) => el.props.children === "Sync repositories",
+    ["headerAction"],
   );
   if (typeof button?.props.onClick !== "function")
     throw new Error("Missing Sync repositories action");
@@ -136,6 +117,8 @@ test("GitHub App Repositories sync reads the installation grants and keeps the t
     renderToStaticMarkup(RepositoriesSection({ ...props, busy: true })),
   ).toMatch(/<button[^>]*disabled=""[^>]*>[\s\S]*?<span>Sync repositories</);
 });
+
+const buildkitePriority = "Honor Buildkite job priority";
 
 test("GitHub App routing shows ordered sets, retained restrictions and actionable unrouted job details", () => {
   const route = {
@@ -168,7 +151,7 @@ test("GitHub App routing shows ordered sets, retained restrictions and actionabl
     /type="button"[^>]*button secondary[^>]*>Reload settings</,
   );
   expect(footer).toContain(">Saved.</output>");
-  expect(form).not.toContain("Honor Buildkite job priority");
+  expect(form).not.toContain(buildkitePriority);
   // All five help buttons share a flex row with their label.
   expect(
     form.match(
@@ -196,14 +179,11 @@ test("GitHub App routing shows ordered sets, retained restrictions and actionabl
   const descriptions = [...form.matchAll(/aria-describedby="([^"]+-help)"/g)];
   expect(descriptions).toHaveLength(5);
   for (const [, id] of descriptions) expect(form).toContain(`id="${id}"`);
+  const strictRoute = { ...route, strictFifo: true };
   const strict = renderToStaticMarkup(
-    <RouteEditor
-      {...editor}
-      route={{ ...route, strictFifo: true }}
-      routingBackend="shared"
-    />,
+    <RouteEditor {...editor} route={strictRoute} routingBackend="shared" />,
   );
-  expect(strict).toContain("Honor Buildkite job priority");
+  expect(strict).toContain(buildkitePriority);
   expect(strict.match(/aria-checked="true"/g)).toHaveLength(2);
   expect(form.match(/aria-checked="true"/g)).toHaveLength(1);
   const html = renderToStaticMarkup(
@@ -231,11 +211,11 @@ test("new pool routing uses the current App revision and never saves an empty re
     expect(html).toContain('name="githubRevision" value="9"');
     expect(html).toContain("self-hosted, linux, x64, magickites");
     expect(html).not.toContain("<form");
-    expect(html).not.toContain("Honor Buildkite job priority");
+    expect(html).not.toContain(buildkitePriority);
     for (const routingBackend of ["shared", "buildkite"] as const)
       expect(
         renderToStaticMarkup(<NewPoolRoute routingBackend={routingBackend} />),
-      ).toContain("Honor Buildkite job priority");
+      ).toContain(buildkitePriority);
     const values = new FormData();
     for (const [key, value] of Object.entries({
       sets: "self-hosted, linux\nfast",
