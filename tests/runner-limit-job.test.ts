@@ -24,6 +24,27 @@ function tempDir(prefix: string): string {
   return dir;
 }
 
+function limitedJob(
+  driver: string,
+  limits: string[],
+  env: Record<string, string> = {},
+) {
+  return {
+    cmd: [
+      "python3",
+      "-I",
+      limitJob,
+      ...limits,
+      "--",
+      "python3",
+      "-I",
+      "-c",
+      driver,
+    ],
+    env: { PATH: process.env.PATH, ...env },
+  };
+}
+
 function parseKv(text: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const line of text.trim().split("\n")) {
@@ -68,26 +89,14 @@ for idx, p in enumerate(smalls):
 `;
 
   const result = Bun.spawnSync(
-    [
-      "python3",
-      "-I",
-      limitJob,
-      "--memory-mib",
-      "128",
-      "--telemetry-file",
-      telemetryFile,
-      "--",
-      "python3",
-      "-I",
-      "-c",
+    limitedJob(
       driver,
-    ],
-    {
-      env: {
+      ["--memory-mib", "128", "--telemetry-file", telemetryFile],
+      {
         PATH: `${binDir}:${process.env.PATH}`,
         BUILDKITE_JOB_ID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
       },
-    },
+    ),
   );
 
   const stdout = result.stdout.toString();
@@ -139,21 +148,12 @@ print(f"nonzero={sum(1 for c in codes if c != 0)}")
 `;
 
   const result = Bun.spawnSync(
-    [
-      "python3",
-      "-I",
-      limitJob,
+    limitedJob(driver, [
       "--memory-mib",
       "96",
       "--telemetry-file",
       telemetryFile,
-      "--",
-      "python3",
-      "-I",
-      "-c",
-      driver,
-    ],
-    { env: { PATH: process.env.PATH } },
+    ]),
   );
 
   expect(result.exitCode).toBe(0);
@@ -214,21 +214,12 @@ sys.exit(1)
 `;
 
   const result = Bun.spawnSync(
-    [
-      "python3",
-      "-I",
-      limitJob,
+    limitedJob(driver, [
       "--memory-mib",
       "96",
       "--telemetry-file",
       telemetryFile,
-      "--",
-      "python3",
-      "-I",
-      "-c",
-      driver,
-    ],
-    { env: { PATH: process.env.PATH } },
+    ]),
   );
 
   expect(result.exitCode).toBe(0);
@@ -276,21 +267,12 @@ print(f"cpu={elapsed_cpu:.3f}")
 `;
 
   const result = Bun.spawnSync(
-    [
-      "python3",
-      "-I",
-      limitJob,
+    limitedJob(burner, [
       "--cpu-millis",
       "50",
       "--telemetry-file",
       telemetryFile,
-      "--",
-      "python3",
-      "-I",
-      "-c",
-      burner,
-    ],
-    { env: { PATH: process.env.PATH } },
+    ]),
   );
 
   expect(result.exitCode).toBe(0);
@@ -311,19 +293,10 @@ print(f"cpu={elapsed_cpu:.3f}")
   // When host has >= 2 CPUs, --cpu-millis 1500 pins to ceil(1500/1000) = 2 CPUs.
   const hostCpus = cpus().length;
   const affCheck = Bun.spawnSync(
-    [
-      "python3",
-      "-I",
-      limitJob,
+    limitedJob("import os; print(len(os.sched_getaffinity(0)))", [
       "--cpu-millis",
       "1500",
-      "--",
-      "python3",
-      "-I",
-      "-c",
-      "import os; print(len(os.sched_getaffinity(0)))",
-    ],
-    { env: { PATH: process.env.PATH } },
+    ]),
   );
   expect(affCheck.exitCode).toBe(0);
   expect(Number(affCheck.stdout.toString().trim())).toBe(Math.min(2, hostCpus));
@@ -351,23 +324,8 @@ print(json.dumps(data))
 `;
 
   // 1. Both CPU and memory limits, no overrides.
-  const defaults = Bun.spawnSync(
-    [
-      "python3",
-      "-I",
-      limitJob,
-      "--cpu-millis",
-      "1500",
-      "--memory-mib",
-      "1024",
-      "--",
-      "python3",
-      "-I",
-      "-c",
-      probe,
-    ],
-    { env: { PATH: process.env.PATH } },
-  );
+  const both = ["--cpu-millis", "1500", "--memory-mib", "1024"];
+  const defaults = Bun.spawnSync(limitedJob(probe, both));
   expect(defaults.exitCode).toBe(0);
   const d = JSON.parse(defaults.stdout.toString());
   expect(d).toMatchObject({
@@ -397,42 +355,12 @@ print(json.dumps(data))
     DOTNET_GCHeapHardLimit: "10000000",
     JAVA_TOOL_OPTIONS: "-Xmx256m",
   };
-  const overridden = Bun.spawnSync(
-    [
-      "python3",
-      "-I",
-      limitJob,
-      "--cpu-millis",
-      "1500",
-      "--memory-mib",
-      "1024",
-      "--",
-      "python3",
-      "-I",
-      "-c",
-      probe,
-    ],
-    { env: { PATH: process.env.PATH, ...overrides } },
-  );
+  const overridden = Bun.spawnSync(limitedJob(probe, both, overrides));
   expect(overridden.exitCode).toBe(0);
   expect(JSON.parse(overridden.stdout.toString())).toMatchObject(overrides);
 
   // 3. CPU-only leaves memory hints unset.
-  const cpuOnly = Bun.spawnSync(
-    [
-      "python3",
-      "-I",
-      limitJob,
-      "--cpu-millis",
-      "2000",
-      "--",
-      "python3",
-      "-I",
-      "-c",
-      probe,
-    ],
-    { env: { PATH: process.env.PATH } },
-  );
+  const cpuOnly = Bun.spawnSync(limitedJob(probe, ["--cpu-millis", "2000"]));
   expect(cpuOnly.exitCode).toBe(0);
   expect(JSON.parse(cpuOnly.stdout.toString())).toMatchObject({
     CARGO_BUILD_JOBS: "2",
@@ -445,21 +373,7 @@ print(json.dumps(data))
   });
 
   // 4. Memory-only leaves CPU hints unset.
-  const memOnly = Bun.spawnSync(
-    [
-      "python3",
-      "-I",
-      limitJob,
-      "--memory-mib",
-      "512",
-      "--",
-      "python3",
-      "-I",
-      "-c",
-      probe,
-    ],
-    { env: { PATH: process.env.PATH } },
-  );
+  const memOnly = Bun.spawnSync(limitedJob(probe, ["--memory-mib", "512"]));
   expect(memOnly.exitCode).toBe(0);
   expect(JSON.parse(memOnly.stdout.toString())).toMatchObject({
     CARGO_BUILD_JOBS: null,
@@ -476,10 +390,11 @@ print(json.dumps(data))
 test("resumes a SIGSTOP-throttled job tree before forwarding SIGTERM so cancellation completes cleanly", async () => {
   const dir = tempDir("limit-job-sigterm-");
   const marker = join(dir, "cancelled");
+  const pidFile = join(dir, "worker.pid");
   const telemetryFile = join(dir, "supervisor.state");
 
   const worker = `
-import signal, sys
+import os, signal, sys
 
 def on_term(_sig, _frame):
     with open(${JSON.stringify(marker)}, "w") as f:
@@ -487,42 +402,42 @@ def on_term(_sig, _frame):
     sys.exit(42)
 
 signal.signal(signal.SIGTERM, on_term)
+with open(${JSON.stringify(pidFile)}, "w") as f:
+    f.write(str(os.getpid()))
 x = 0
 while True:
     x += 1
 `;
 
-  const proc = Bun.spawn(
-    [
-      "python3",
-      "-I",
-      limitJob,
+  const proc = Bun.spawn({
+    ...limitedJob(worker, [
       "--cpu-millis",
       "100",
       "--telemetry-file",
       telemetryFile,
-      "--",
-      "python3",
-      "-I",
-      "-c",
-      worker,
-    ],
-    { env: { PATH: process.env.PATH } },
-  );
-
-  // Give the burner >350ms to burn its 0.2s burst and enter SIGSTOP throttling.
-  await Bun.sleep(450);
-  proc.kill("SIGTERM");
-
-  const exitCode = await Promise.race([
-    proc.exited,
-    Bun.sleep(3000).then(() => {
-      proc.kill("SIGKILL");
-      return -999;
-    }),
-  ]);
-
-  expect(exitCode).toBe(42);
+    ]),
+    timeout: 3_000,
+    killSignal: "SIGKILL",
+  });
+  try {
+    // Only cancel once the worker has installed its handler and the limiter has stopped it.
+    await expect
+      .poll(
+        () => {
+          if (!existsSync(pidFile)) return;
+          const pid = readFileSync(pidFile, "utf8");
+          if (!pid) return;
+          const status = readFileSync(`/proc/${pid}/status`, "utf8");
+          return /^State:\s+(\S)/m.exec(status)?.[1];
+        },
+        { interval: 10, timeout: 2_500 },
+      )
+      .toBe("T");
+  } finally {
+    if (!proc.killed) proc.kill("SIGTERM");
+    await proc.exited;
+  }
+  expect(proc.exitCode).toBe(42);
   expect(readFileSync(marker, "utf8")).toBe("clean-cancel\n");
   const kv = parseKv(readFileSync(telemetryFile, "utf8"));
   expect(kv.active).toBe("0");
