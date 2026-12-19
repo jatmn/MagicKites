@@ -1491,6 +1491,52 @@ function findReactElement(
   );
 }
 
+test("cold Costs History retries a timeout and offers Retry when the network stays down", async () => {
+  const harness = createDashboardHarness("#/usage/history");
+  let reads = 0;
+  let offline = false;
+  harness.setFetch((url) => {
+    if (url === "/v1/session") return Response.json(adminSession);
+    if (url === "/v1/fleet") return Response.json(healthyFleet);
+    if (url === "/v1/alerts") return Response.json({ alerts: [] });
+    if (url === "/v1/usage?history=1") {
+      if (++reads === 1) throw new DOMException("", "TimeoutError");
+      if (offline) throw new TypeError("private network details");
+      return Response.json({ months: [], series: [] });
+    }
+    return new Response(null, { status: 404 });
+  });
+  const dashboard = startDashboard({
+    createContainerRoot: harness.createContainerRoot,
+  });
+  cleanup.push(() => dashboard.stop());
+  const page = () => harness.html("usage");
+  const ready = () => page().includes("No usage recorded");
+  await waitFor(ready);
+  expect(reads).toBe(2);
+
+  harness.navigate("#/costs/budgets");
+  await waitFor(() => page().includes("Budgets failed to refresh."));
+  expect(page()).toContain("HTTP 404");
+
+  offline = true;
+  queries.removeQueries({ queryKey: ["manager-usage", "history"] });
+  harness.navigate("#/usage/history");
+  await waitFor(() => page().includes("Cost history failed to refresh."));
+  expect(reads).toBe(4);
+  expect(page()).toContain("Network error");
+  expect(page()).not.toContain("private network details");
+  const retry = findReactElement(
+    harness.rendered.get("usage"),
+    (el) => el.props.actionLabel === "Retry",
+  )?.props.onAction;
+  if (typeof retry !== "function") throw new Error("Missing Retry action");
+  offline = false;
+  retry();
+  await waitFor(() => ready() && !page().includes("failed to refresh"));
+  expect(reads).toBe(5);
+});
+
 test("Usage tabs persist in the URL across reloads, share Month/Pool filters and exports, and keep focus on tab switches", async () => {
   const start = Date.UTC(2026, 11, 1);
   const end = Date.UTC(2027, 0, 1);
@@ -1758,8 +1804,14 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
     filteredMonth,
   ]);
 
+  // Leaving Costs cancels the first read. On return, another consumer can
+  // cancel the shared query while History still needs it.
   harness.navigate("#/usage/history");
+  harness.navigate("#/fleet");
+  harness.navigate("#/usage/history");
+  await queries.cancelQueries({ queryKey: ["manager-usage", "history"] });
   await waitFor(() => harness.html("usage").includes("Peak 3"));
+  expect(harness.html("usage")).not.toContain("failed to refresh");
   expect(usageRequests.at(-1)).toBe("/v1/usage?history=1&pool=pool-a");
   expect(harness.html("usage")).toContain("Export usage history as CSV");
   expect(harness.html("usage")).not.toContain("Month (UTC)<select");
@@ -1786,7 +1838,7 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
   await waitFor(() => harness.html("usage").includes("Peak 3"));
   expect(
     usageRequests.filter((url) => url === "/v1/usage?history=1&pool=pool-a"),
-  ).toHaveLength(2);
+  ).toHaveLength(4);
   const older = findReactElement(
     harness.rendered.get("usage"),
     (el) => typeof el.props.open === "function" && !!el.props.data,

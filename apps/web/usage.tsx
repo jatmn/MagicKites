@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { CancelledError, useQuery } from "@tanstack/react-query";
 import { createRoot } from "react-dom/client";
 import type { UsageTotals } from "../../packages/control/budget/usage.ts";
 import type { AnalyticsDashboardResponse } from "../../packages/metrics/analytics.ts";
@@ -50,7 +50,13 @@ import {
   UnavailableState,
 } from "./ui/index.ts";
 import type { EditorSession } from "./settings.ts";
-import { fetchJson, queries } from "./queries.ts";
+import {
+  classifyTransportError,
+  fetchJson,
+  fetchResponse,
+  ManagerRequestError,
+  queries,
+} from "./queries.ts";
 import {
   activeRateCard,
   buildUsageCsv,
@@ -499,14 +505,43 @@ export function UsageTable({
   );
 }
 
+function usageQuery<T>(path: string, ...key: string[]) {
+  const endpoint = path.replace(/\?.*/, "");
+  return {
+    queryKey: ["manager-usage", ...key],
+    queryFn: async ({ signal }: { signal: AbortSignal }) => {
+      try {
+        const response = await fetchResponse(path, signal);
+        if (!response.ok)
+          throw new ManagerRequestError("http", endpoint, response.status);
+        return (await response.json()) as T;
+      } catch (error) {
+        if (error instanceof SyntaxError)
+          throw new ManagerRequestError("parse", endpoint);
+        throw classifyTransportError(error, endpoint, signal);
+      }
+    },
+    retry: (attempt: number, error: Error) =>
+      attempt === 0 &&
+      error instanceof ManagerRequestError &&
+      (error.kind === "timeout" || error.kind === "network"),
+    retryDelay: 0,
+  };
+}
+
+function usageFailure(error: unknown) {
+  if (error instanceof ManagerRequestError) {
+    if (error.kind === "http") return `HTTP ${error.status}`;
+    if (error.kind === "timeout") return "Request timed out.";
+    if (error.kind === "network") return "Network error.";
+  }
+  return "Invalid response.";
+}
+
 function historyQuery(scope: string) {
   const params = new URLSearchParams({ history: "1" });
   if (scope) params.set("pool", scope);
-  return {
-    queryKey: ["manager-usage", "history", scope],
-    queryFn: ({ signal }: { signal: AbortSignal }) =>
-      fetchJson<HistoryReport>("/v1/usage?" + params, signal),
-  };
+  return usageQuery<HistoryReport>("/v1/usage?" + params, "history", scope);
 }
 
 /** Each pool's idle spend over a range, totalled per pool as Savings does. */
@@ -1256,7 +1291,7 @@ export function createUsage(
   let pool = "";
   let tab: UsageTab = "overview";
   let status = "";
-  let failed = false;
+  let failure = "";
   let notice: { text: string; warning: boolean } | null = null;
   let history: HistoryReport | null = null;
   let report: { data: UsageResponse; pool: string } | null = null;
@@ -1458,7 +1493,7 @@ export function createUsage(
             title={isBudget ? "Budgets" : costsLabels.pageTitle}
             actions={controls}
             status={
-              !failed && status ? (
+              !failure && status ? (
                 <span role="status" className="text-xs text-[var(--muted)]">
                   {status}
                 </span>
@@ -1475,9 +1510,10 @@ export function createUsage(
             {notice.text}
           </Alert>
         )}
-        {failed && (
+        {failure && (
           <UnavailableState
             message={status}
+            reason={failure}
             actionLabel="Retry"
             onAction={() => void load(true)}
           />
@@ -1543,7 +1579,7 @@ export function createUsage(
       queries.removeQueries({ queryKey: ["manager-usage"] });
     } else {
       foreground = current;
-      failed = false;
+      failure = "";
       status = "Loading…";
       notice = null;
       if (isHistory) history = null;
@@ -1573,19 +1609,22 @@ export function createUsage(
           isBudget
             ? null
             : queries.fetchQuery({
-                queryKey: ["manager-usage", month, scope],
+                ...usageQuery<UsageResponse>(
+                  "/v1/usage?" + params,
+                  month,
+                  scope,
+                ),
                 staleTime: force ? 0 : 30_000,
-                queryFn: ({ signal }) =>
-                  fetchJson<UsageResponse>("/v1/usage?" + params, signal),
               }),
           queries
             .fetchQuery({
-              queryKey: ["manager-usage", "budgets"],
+              ...usageQuery<BudgetReport>("/v1/budgets", "budgets"),
               staleTime: force ? 0 : 30_000,
-              queryFn: ({ signal }) =>
-                fetchJson<BudgetReport>("/v1/budgets", signal),
             })
-            .catch(() => null),
+            .catch((error) => {
+              if (isBudget) throw error;
+              return null;
+            }),
         ]);
         if (current !== request || editing) return;
         if (isBudget && !budgets) throw new Error("Budget read failed");
@@ -1598,11 +1637,16 @@ export function createUsage(
           ? "Last collected " + dateTime.format(data.estimate.lastCollectedAt)
           : "";
       }
-      failed = false;
+      failure = "";
       render();
-    } catch {
+    } catch (error) {
       if (current !== request || editing) return;
-      failed = true;
+      // A shared observer can unmount and cancel a read this page still needs.
+      if (error instanceof CancelledError) {
+        void load(force, write);
+        return;
+      }
+      failure = usageFailure(error);
       if (isBudget) budgetReport = null;
       if (write)
         notice = {
@@ -1632,7 +1676,7 @@ export function createUsage(
     cancelReads(true);
     report = null;
     budgetReport = null;
-    failed = false;
+    failure = "";
     history = null;
     status = "";
     notice = null;
