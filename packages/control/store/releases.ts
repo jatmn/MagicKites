@@ -284,6 +284,8 @@ export interface RolloutRunner {
 /** The pool's latest replacement that moves runners to a new release or runner setup. */
 export interface RolloutOperation {
   id: string;
+  /** A release replacement may still owe the pool its only runner after retiring first. */
+  restoring: boolean;
   runnerId: string | null;
   phase: string;
   errorCode: string | null;
@@ -293,6 +295,7 @@ export interface RolloutOperation {
 }
 
 export interface PoolRollout {
+  waitReason?: string;
   runners: RolloutRunner[];
   operation: RolloutOperation | null;
 }
@@ -322,6 +325,8 @@ export async function readPoolReleaseRollouts(
       sql: `SELECT rn.pool_id AS poolId, rn.runner_id AS runnerId, rn.state,
           (p.image_digest IS NOT NULL AND rn.release_digest IS NOT p.image_digest) AS release,
           (rn.config_revision < p.config_revision) AS setup,
+          CASE WHEN json_extract(a.snapshot_json, '$.rolloutWait.revision') = p.revision
+            THEN json_extract(a.snapshot_json, '$.rolloutWait.reason') END AS waitReason,
           ra.active_job_id AS activeJob,
           (SELECT json_extract(entry.value, '$.activity') FROM analytics_samples AS s, json_each(s.runners_json) AS entry
             WHERE s.pool_id = rn.pool_id
@@ -329,13 +334,17 @@ export async function readPoolReleaseRollouts(
               AND json_extract(entry.value, '$.runnerId') = rn.runner_id) AS activity
         FROM runners AS rn JOIN pools AS p ON p.pool_id = rn.pool_id
           LEFT JOIN runner_activity AS ra ON ra.runner_id = rn.runner_id
+          LEFT JOIN pool_activity AS a ON a.pool_id = rn.pool_id
         WHERE rn.deleted_at IS NULL AND rn.state IN (${occupying}) AND p.archived_at IS NULL${rolloutScope("rn.pool_id", poolIds)}
         ORDER BY rn.pool_id, rn.slot`,
       args: scoped,
     },
     {
       sql: `SELECT p.pool_id AS poolId, o.id, o.runner_id AS runnerId, o.phase, o.error_code AS errorCode,
-          o.finished_at AS finishedAt, coalesce(o.activity_at, o.finished_at, o.next_at) AS at
+          o.finished_at AS finishedAt, coalesce(o.activity_at, o.finished_at, o.next_at) AS at,
+          (json_extract(o.target_json, '$.upgrade') = 1 AND json_extract(o.target_json, '$.retireFirst') = 1
+            AND o.phase <> 'done' AND NOT EXISTS (SELECT 1 FROM operations newer
+              WHERE newer.pool_id = p.pool_id AND newer.affects_capacity = 1 AND newer.rowid > o.rowid)) AS restoring
         FROM pools AS p JOIN operations AS o ON o.rowid = (
           SELECT rowid FROM operations WHERE pool_id = p.pool_id AND kind = 'replace-runner'
             AND reason IN ('upgrade', 'config-rollout', 'api')
@@ -353,7 +362,9 @@ export async function readPoolReleaseRollouts(
   };
   for (const row of runnerRows ?? []) {
     const activity = row.activity;
-    rollout(String(row.poolId)).runners.push({
+    const current = rollout(String(row.poolId));
+    if (typeof row.waitReason === "string") current.waitReason = row.waitReason;
+    current.runners.push({
       runnerId: String(row.runnerId),
       state: String(row.state),
       release: Number(row.release) === 1,
@@ -367,8 +378,20 @@ export async function readPoolReleaseRollouts(
     });
   }
   for (const row of operationRows ?? []) {
-    rollout(String(row.poolId)).operation = {
+    const current = rollout(String(row.poolId));
+    // A sole successor already has the new digest, but registration and smoke must still pass.
+    const restoring = Number(row.restoring) === 1;
+    const [successor] = current.runners;
+    if (
+      restoring &&
+      current.runners.length === 1 &&
+      successor &&
+      (successor.state === "starting" || successor.state === "creating")
+    )
+      successor.release = true;
+    current.operation = {
       id: String(row.id),
+      restoring,
       runnerId: typeof row.runnerId === "string" ? row.runnerId : null,
       phase: String(row.phase),
       errorCode: typeof row.errorCode === "string" ? row.errorCode : null,
@@ -376,5 +399,11 @@ export async function readPoolReleaseRollouts(
       at: time(row.at),
     };
   }
-  return { pools: (poolRows ?? []).map(parsePoolRelease), rollouts };
+  const pools = (poolRows ?? []).map(parsePoolRelease);
+  for (const pool of pools) {
+    const current = rollouts.get(pool.poolId);
+    if (current)
+      pool.outdated = current.runners.filter((runner) => runner.release).length;
+  }
+  return { pools, rollouts };
 }

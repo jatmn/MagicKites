@@ -14,6 +14,7 @@ import {
   setPoolConfiguration,
   setFleetCapacity,
 } from "../store/operations.ts";
+import { setPoolRelease, readPoolReleaseRollouts } from "../store/releases.ts";
 import { supersedeOperation } from "../store/loop.ts";
 import {
   readActivity,
@@ -2209,13 +2210,9 @@ const runningJob = {
 
 /** One ready runner whose only registration runs a Buildkite job, or is paused by someone else. */
 async function blockingRunner(
-  options: { poolCeiling?: number; paused?: boolean } = {},
+  options: { poolCeiling?: number; quota?: number; paused?: boolean } = {},
 ) {
-  const f = await fixture(
-    options.poolCeiling === undefined
-      ? {}
-      : { poolCeiling: options.poolCeiling },
-  );
+  const f = await fixture(options);
   const [runner] = await poolOf(f, 1);
   const [registration] = f.registrations;
   if (!runner?.appId || !registration) throw new Error("no ready runner");
@@ -2237,7 +2234,7 @@ async function blockingRunner(
     );
   const successor = () =>
     f.runners().find(({ state, id }) => state === "ready" && id !== runner.id);
-  return { f, runner, appId: runner.appId, replace, successor };
+  return { f, runner, appId: runner.appId, registration, replace, successor };
 }
 
 test("a forced replacement cancels a busy runner's Buildkite job and replaces the runner at once", async () => {
@@ -2463,6 +2460,89 @@ test("an automatic upgrade that accepted reduced capacity retires first on a ful
   expect(outcomes.at(-1)).toBe("done");
   expect(f.runners().filter(({ state }) => state === "ready")).toHaveLength(2);
 });
+
+test.each(["passed", "failed"] as const)(
+  "an approved single-runner release update waits for idle and verifies the new digest (smoke %s)",
+  async (smoke) => {
+    const {
+      f,
+      appId: original,
+      registration,
+    } = await blockingRunner({ poolCeiling: 1, quota: 2 });
+    const before = await f.deps.bunny.listApps();
+    const next = `sha256:${"c".repeat(64)}`;
+    const pin = (image: string) =>
+      setPoolRelease(f.store, {
+        poolId: "pool-a",
+        expectedRevision: poolRevision(f),
+        actorId: "1234",
+        version: image === next ? "0.3.0" : "0.2.0",
+        digest: image,
+        reducedCapacity: true,
+        now: f.now,
+      });
+    expect(await pin(next)).toBe("saved");
+    const loop = { ...f.deps, store: f.store };
+    expect((await runPass(loop))[0]?.outcome).toBe("upgrade-waiting-for-idle");
+    f.agentState(registration.id).busy = false;
+    delete registration.job;
+    const [pass] = await runPass(loop);
+    expect(pass?.outcome).toBe("submitted");
+    const id = pass?.operationId;
+    if (!id) throw new Error("No release operation");
+    const checks: string[] = [];
+    f.deps.upgradeSmoke = {
+      matchesCluster: async () => true,
+      start: async ({ requestId }) => {
+        checks.push(requestId);
+      },
+      read: async () => (checks.length === 1 ? smoke : "passed"),
+    };
+    const outcomes = await runUntil(f, id, f.now + 90_000, (outcome) => {
+      if (outcome === "retired" && smoke === "passed") {
+        // The provider still counts the deleted app for one poll.
+        const list = f.deps.bunny.listApps;
+        f.deps.bunny.listApps = async () => {
+          f.deps.bunny.listApps = list;
+          return before;
+        };
+      }
+      const created = f.apps.at(-1);
+      if (outcome === "created" && created)
+        f.register(created.id, { runnerRelease: "0.3.0" });
+    });
+    expect(outcomes[0]).toBe("retirement-started");
+    if (smoke === "passed") expect(outcomes).toContain("application-quota");
+    expect(outcomes).toContain(`upgrade-smoke-${smoke}`);
+    expect(f.calls.remove).toEqual([original]);
+    if (smoke === "failed") {
+      expect(await f.view(id)).toMatchObject({
+        phase: "needs_attention",
+        uncertain: true,
+      });
+      expect(f.runners().at(-1)?.state).toBe("starting");
+      expect(
+        (await readPoolReleaseRollouts(f.store, ["pool-a"])).pools[0]?.outdated,
+      ).toBe(1);
+      const getApp = f.deps.bunny.getApp;
+      f.deps.bunny.getApp = async (appId) => {
+        const app = await getApp(appId);
+        for (const container of app.containers) container.imageDigest = next;
+        return app;
+      };
+      expect(await pin(digest)).toBe("saved");
+      expect((await run(f, id, true, 80)).at(-1)).toBe("done");
+      expect(new Set(checks).size).toBe(2);
+    }
+    expect(
+      f.observe
+        .query(
+          "SELECT release_digest AS digest FROM runners WHERE state = 'ready'",
+        )
+        .all(),
+    ).toEqual([{ digest: smoke === "passed" ? next : digest }]);
+  },
+);
 
 test("a create-first upgrade waits for the successor smoke job before starting retirement", async () => {
   const f = await fixture();
@@ -3515,6 +3595,49 @@ test("an automatic retire-first upgrade keeps the original if a budget hold land
   expect(outcomes).toContain("budget-hold");
   expect(f.calls.remove).toEqual([]);
 });
+
+test.each(["lower quota", "unlisted app"] as const)(
+  "a release retry keeps the only runner when admission changes during drain (%s)",
+  async (change) => {
+    const f = await fixture({ poolCeiling: 1, quota: 2 });
+    const [runner] = await poolOf(f, 1);
+    f.deps.upgradeSmoke = {
+      matchesCluster: async () => true,
+      start: async () => {},
+      read: async () => "passed",
+    };
+    if (!runner) throw new Error("No ready runner");
+    const id = await f.submit(
+      "pool-a",
+      "replace-runner",
+      { runnerId: runner.id, upgrade: true, retireFirst: true },
+      runner.id,
+    );
+    expect((await advance(f.deps, id)).outcome).toBe("retirement-started");
+    const list = f.deps.bunny.listApps;
+    f.deps.bunny.listApps = async () => {
+      f.deps.bunny.listApps = list;
+      const apps = await list();
+      if (change === "lower quota")
+        await setFleetCapacity(f.store, {
+          applicationQuota: 1,
+          fleetCeiling: 5,
+          expectedRevision: 1,
+          actorId: "1234",
+          now: f.now,
+        });
+      else
+        f.observe
+          .run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id,
+          release_digest, state, create_request_key, created_at)
+        VALUES ('other', 'pool-b', 1, 'pool-b-01', 'other', 'd', 'ready', 'other', 1)`);
+      return apps;
+    };
+    expect((await run(f, id, false, 60)).at(-1)).toBe("application-quota");
+    expect(f.calls.remove).toEqual([]);
+    expect(f.runners()[0]?.state).toBe("ready");
+  },
+);
 
 test("an automatic retire-first upgrade keeps the original when the budget would refuse its successor", async () => {
   const f = await fixture({ quota: 2 });

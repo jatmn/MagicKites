@@ -2108,6 +2108,13 @@ async function passPool(
       : budget.usageCheckFailed
         ? "budget-usage-unavailable"
         : undefined;
+  // A blocked upgrade may not have an operation from which the dashboard can read a reason.
+  const waitReason =
+    pass.outcome === "upgrade-waiting-for-room"
+      ? "replacement-headroom"
+      : pass.outcome === "upgrade-waiting-for-budget" || budget.unavailable
+        ? budget.reason
+        : null;
   const abandonedBefore = pool.runners.some(
     (r) => r.abandonedScale && !r.registrationTimeout,
   )
@@ -2118,6 +2125,9 @@ async function passPool(
     activity: observed.activity,
     snapshot: {
       ...observed.activity,
+      ...(waitReason
+        ? { rolloutWait: { revision: pool.revision, reason: waitReason } }
+        : {}),
       ...(policyNotice !== undefined ? { policyNotice } : {}),
       ...(capacityTarget !== undefined ? { capacityTarget } : {}),
       ...(spares.length ? { spares } : {}),
@@ -2582,14 +2592,14 @@ async function upgrade(
       "config-rollout",
     );
   }
-  // Retiring first is allowed only with another runner left working (connected and not paused), so a
-  // successor that never registers can't leave the pool with none. The approval goes to the engine even with
-  // room under the ceilings, since a full account quota can still leave no room to create first.
+  // Approval to lose one runner can temporarily empty a one-runner pool. Larger pools must
+  // keep another working runner. The engine still creates first whenever quota and ceilings allow.
   const retireFirst =
     pool.reducedCapacityUpgrade &&
-    [...observed.workingRunners].some(
-      (runnerId) => runnerId !== candidate.runnerId,
-    );
+    (steady === 1 ||
+      [...observed.workingRunners].some(
+        (runnerId) => runnerId !== candidate.runnerId,
+      ));
   if (!room && !retireFirst)
     return { poolId: pool.poolId, outcome: "upgrade-waiting-for-room" };
   // The operation names the release it moves to, so a later release change supersedes it.

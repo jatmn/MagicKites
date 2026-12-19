@@ -462,7 +462,6 @@ export function presentRollout(
 ) {
   const live = rollout?.runners ?? [];
   const outdated = live.filter((runner) => runner.release || runner.setup);
-  if (!outdated.length) return null;
   // An operation from before the latest release change says nothing about this rollout.
   const latest = rollout?.operation ?? null;
   // A replacement a newer release change superseded, or one whose smoke check passed, ended normally.
@@ -473,6 +472,12 @@ export function presentRollout(
         !settledSmokeCodes.has(latest.errorCode ?? "")))
       ? latest
       : null;
+  // Between retirement and creation there is still one slot to restore, even if creation failed.
+  if (
+    !outdated.length &&
+    !(operation?.restoring && !live.length && !pool.powerOff)
+  )
+    return null;
   const since = Math.max(pool.changedAt ?? 0, operation?.at ?? 0) || null;
   const busy = outdated.filter(
     (runner) => runner.activity === "busy" || (!runner.activity && runner.busy),
@@ -491,8 +496,8 @@ export function presentRollout(
     state: code,
     reason,
     since: at,
-    runners: live.length,
-    remaining: outdated.length,
+    runners: live.length || 1,
+    remaining: outdated.length || 1,
     runnerIds,
     candidates: ids(candidates),
     // The jobs a Force update would end, named in its confirmation. The engine cancels a Buildkite job
@@ -514,6 +519,13 @@ export function presentRollout(
           )
         : [],
   });
+  if (
+    operation?.restoring &&
+    !live.length &&
+    operation.finishedAt === null &&
+    operation.errorCode
+  )
+    return state("waiting", operation.errorCode);
   if (operation && operation.finishedAt === null)
     return state(
       "replacing",
@@ -538,6 +550,7 @@ export function presentRollout(
     return state("waiting-for-busy", null, ids(busy));
   if (!candidates.length && paused.length)
     return state("waiting-for-paused", null, ids(paused));
+  if (rollout?.waitReason) return state("waiting", rollout.waitReason);
   if (discovery.discoveryError === "registry-unavailable")
     return state("registry-error", discovery.discoveryError);
   return state(
