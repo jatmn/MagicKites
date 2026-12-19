@@ -1,5 +1,6 @@
+import type { RoutingBackendId } from "../../packages/control/store/contracts.ts";
 import { Textarea } from "./ui/input.tsx";
-import { fieldClasses, FieldHelp } from "./ui/form-section.tsx";
+import { FieldHelp } from "./ui/form-section.tsx";
 import type { DataTableColumn } from "./ui/table.tsx";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useState, type FocusEvent } from "react";
@@ -12,7 +13,7 @@ import {
   DataTable,
   Disclosure,
   FormField,
-  InfoTip,
+  StatusMessage,
   EmptyState,
   Label,
   TechnicalDetails,
@@ -257,7 +258,10 @@ interface Route {
 
 type RouteFields = Omit<Route, "poolId" | "poolRevision">;
 
-export function routeValues(values: FormData): RouteFields | null {
+export function routeValues(
+  values: FormData,
+  routingBackend: RoutingBackendId,
+): RouteFields | null {
   const repositories = values.has("allRepositories")
     ? []
     : values.getAll("allowedRepository").map(Number);
@@ -270,7 +274,9 @@ export function routeValues(values: FormData): RouteFields | null {
     forkPolicy: String(values.get("forkPolicy")) || null,
     strictFifo: values.has("strictFifo"),
     priorityEnabled: values.has("priorityEnabled"),
-    honorBuildkitePriority: values.has("honorBuildkitePriority"),
+    ...(routingBackend !== "github" && {
+      honorBuildkitePriority: values.has("honorBuildkitePriority"),
+    }),
     priorityAgingMinutes: values.get("age") ? Number(values.get("age")) : null,
     position: Number(values.get("position")),
     labelSets,
@@ -281,11 +287,13 @@ export function routeValues(values: FormData): RouteFields | null {
 function RoutingFields({
   route,
   repositories,
-  busy,
+  routingBackend,
+  editor,
 }: {
   route: RouteFields;
   repositories: Directory["repositories"];
-  busy?: boolean;
+  routingBackend: RoutingBackendId;
+  editor?: { busy: boolean; reload(): void; status: string };
 }) {
   const prefix = useId();
   const [all, setAll] = useState(!route.repositories.length);
@@ -298,7 +306,7 @@ function RoutingFields({
   );
   for (const id of route.repositories)
     if (!names.has(id)) names.set(id, "Unavailable repository #" + id);
-  return (
+  const fields = (
     <>
       <FormField
         label="Label sets"
@@ -344,16 +352,15 @@ function RoutingFields({
           defaultValue={route.position}
         />
       </FormField>
-      <div className="flex min-h-9 items-center gap-2 self-end text-[length:var(--text-sm)] accent-[var(--accent)]">
-        <label>
+      <div className="flex items-center gap-2">
+        <Label>
           <Checkbox
             aria-describedby={`${prefix}-fifo-help`}
             name="strictFifo"
-
             defaultChecked={route.strictFifo}
-          />{" "}
+          />
           Strict FIFO
-        </label>
+        </Label>
         <FieldHelp
           label="Strict FIFO"
           id={`${prefix}-fifo-help`}
@@ -362,30 +369,34 @@ function RoutingFields({
       </div>
       <fieldset className={choiceClasses}>
         <legend>Queue priority</legend>
-        <label>
-          <Checkbox
-            name="priorityEnabled"
-            aria-describedby={`${prefix}-priority-help`}
-
-            defaultChecked={route.priorityEnabled}
-          />{" "}
-          Enable priority
-        </label>
-        <FieldHelp
-          label="Enable priority"
-          id={`${prefix}-priority-help`}
-          text="Enable magickites-priority-high, magickites-priority-low and manual reordering in Jobs, or leave off for first in, first out."
-        />
-        <label>
-          <Checkbox
-            name="honorBuildkitePriority"
-
-            defaultChecked={route.honorBuildkitePriority}
-          />{" "}
-          Honor Buildkite job priority
-        </label>
-        <label className={fieldClasses} htmlFor={`${prefix}-age`}>
-          Raise priority one level after (minutes)
+        <div className="flex items-center gap-2">
+          <Label>
+            <Checkbox
+              name="priorityEnabled"
+              aria-describedby={`${prefix}-priority-help`}
+              defaultChecked={route.priorityEnabled}
+            />
+            Enable priority
+          </Label>
+          <FieldHelp
+            label="Enable priority"
+            id={`${prefix}-priority-help`}
+            text="Enable magickites-priority-high, magickites-priority-low and manual reordering in Jobs, or leave off for first in, first out."
+          />
+        </div>
+        {routingBackend !== "github" && (
+          <Label>
+            <Checkbox
+              name="honorBuildkitePriority"
+              defaultChecked={route.honorBuildkitePriority}
+            />
+            Honor Buildkite job priority
+          </Label>
+        )}
+        <FormField
+          label="Raise priority one level after (minutes)"
+          htmlFor={`${prefix}-age`}
+        >
           <Input
             id={`${prefix}-age`}
             name="age"
@@ -395,7 +406,7 @@ function RoutingFields({
             defaultValue={route.priorityAgingMinutes ?? ""}
             placeholder="Off"
           />
-        </label>
+        </FormField>
       </fieldset>
       <fieldset className={choiceClasses}>
         <legend>Allowed repositories</legend>
@@ -434,41 +445,87 @@ function RoutingFields({
           <Alert tone="attention">Choose at least one repository.</Alert>
         )}
       </fieldset>
-      {busy !== undefined && (
-        <Button type="submit" disabled={busy || (!all && !selection.length)}>
-          Save pool routing
-        </Button>
-      )}
     </>
+  );
+  if (!editor) return fields;
+  return (
+    <FormSection
+      title="Routing"
+      help="Change the routing backend in Runner setup."
+      footer={
+        <>
+          <Button
+            type="submit"
+            variant="default"
+            disabled={editor.busy || (!all && !selection.length)}
+          >
+            Save pool routing
+          </Button>
+          <Button
+            variant="outline"
+            disabled={editor.busy}
+            onClick={editor.reload}
+          >
+            Reload settings
+          </Button>
+          <StatusMessage>{editor.status}</StatusMessage>
+        </>
+      }
+    >
+      <Alert tone="attention">
+        Allow all can expose self-hosted runners to untrusted code.
+      </Alert>
+      {fields}
+    </FormSection>
   );
 }
 
 export function RouteEditor({
   route,
   repositories,
-  busy,
+  routingBackend,
   save,
+  ...editor
 }: {
   route: Route;
   repositories: Directory["repositories"];
+  routingBackend: RoutingBackendId;
   busy: boolean;
+  status: string;
+  reload(): void;
   save(route: Route): void;
 }) {
   return (
     <form
-      className="mt-2.5 grid min-w-0 gap-3 [&>button]:justify-self-start"
       onSubmit={(event) => {
         event.preventDefault();
-        const fields = routeValues(new FormData(event.currentTarget));
-        if (fields) save({ ...route, ...fields });
+        const fields = routeValues(
+          new FormData(event.currentTarget),
+          routingBackend,
+        );
+        if (fields)
+          save({
+            poolId: route.poolId,
+            poolRevision: route.poolRevision,
+            ...fields,
+          });
       }}
     >
-      <RoutingFields route={route} repositories={repositories} busy={busy} />
+      <RoutingFields
+        route={route}
+        repositories={repositories}
+        routingBackend={routingBackend}
+        editor={editor}
+      />
     </form>
   );
 }
 
-export function NewPoolRoute() {
+export function NewPoolRoute({
+  routingBackend,
+}: {
+  routingBackend: RoutingBackendId;
+}) {
   const directory = useQuery(
     {
       queryKey: ["new-pool-routing"],
@@ -495,6 +552,7 @@ export function NewPoolRoute() {
         value={directory.data.revision}
       />
       <RoutingFields
+        routingBackend={routingBackend}
         repositories={directory.data.repositories}
         route={{
           labelSets: [["self-hosted", "linux", "x64", "magickites"]],
@@ -615,14 +673,14 @@ export default function GitHubApp({
   onlyPool,
 }: {
   session: EditorSession & { githubUserId: number };
-  onlyPool?: string;
+  onlyPool?: { poolId: string; routingBackend: RoutingBackendId };
 }) {
   const [data, setData] = useState<Directory>();
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [routeReload, setRouteReload] = useState(0);
   const route = onlyPool
-    ? data?.routes.find((row) => row.poolId === onlyPool)
+    ? data?.routes.find((row) => row.poolId === onlyPool.poolId)
     : undefined;
 
   async function update(
@@ -652,7 +710,9 @@ export default function GitHubApp({
         setMessage(
           change.action === "refresh"
             ? "Repositories synced with GitHub."
-            : "GitHub App settings updated.",
+            : change.action === "routing"
+              ? "Pool routing saved."
+              : "GitHub App settings updated.",
         );
       return true;
     } catch {
@@ -671,35 +731,40 @@ export default function GitHubApp({
     return () => controller.abort();
   }, []);
 
-  const editor = route && data && (
-    <RouteEditor
-      key={JSON.stringify([route.poolId, data.revision, routeReload])}
-      route={route}
-      repositories={data.repositories}
-      busy={busy}
-      save={(value) => void update({ action: "routing", ...value })}
-    />
-  );
+  const reload = () => void update();
+  const status = busy ? "Loading GitHub App settings…" : message;
   const controls = (
     <div className="flex flex-wrap items-center gap-2">
-      <Button variant="outline" disabled={busy} onClick={() => void update()}>
+      <Button variant="outline" disabled={busy} onClick={reload}>
         Reload settings
       </Button>
-      <Alert>{busy ? "Loading GitHub App settings…" : message}</Alert>
+      <Alert>{status}</Alert>
     </div>
   );
   if (onlyPool)
     return (
       <div data-busy={busy || undefined}>
-        <Alert tone="attention">
-          Allow all can expose self-hosted runners to untrusted code.{" "}
-          <InfoTip text="Change the routing backend in Runner setup." />
-        </Alert>
-        {data && !route && (
-          <Alert tone="critical">This pool no longer has a GitHub route.</Alert>
+        {route && data ? (
+          <RouteEditor
+            key={JSON.stringify([route.poolId, data.revision, routeReload])}
+            route={route}
+            repositories={data.repositories}
+            routingBackend={onlyPool.routingBackend}
+            busy={busy}
+            status={status}
+            reload={reload}
+            save={(value) => void update({ action: "routing", ...value })}
+          />
+        ) : (
+          <FormSection title="Routing">
+            {data && (
+              <Alert tone="critical">
+                This pool no longer has a GitHub route.
+              </Alert>
+            )}
+            {controls}
+          </FormSection>
         )}
-        {editor}
-        {controls}
       </div>
     );
   return (

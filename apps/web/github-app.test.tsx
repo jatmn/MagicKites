@@ -145,14 +145,36 @@ test("GitHub App routing shows ordered sets, retained restrictions and actionabl
     labelSets: [["self-hosted", "light"], ["small"]],
     repositories: [9],
   };
+  const editor = {
+    repositories: [],
+    busy: false,
+    save: () => {},
+    reload: () => {},
+    status: "Saved.",
+  };
   const form = renderToStaticMarkup(
-    <RouteEditor
-      route={route}
-      repositories={[]}
-      busy={false}
-      save={() => {}}
-    />,
+    <RouteEditor {...editor} route={route} routingBackend="github" />,
   );
+  expect(form).toMatch(
+    /<section data-slot="form-section"[^>]*>.*>Routing<\/h2>.*<textarea/,
+  );
+  const footer = form.match(
+    /data-slot="form-section-footer"[^>]*>(.*?)<\/div>/,
+  )?.[1];
+  expect(footer).toMatch(
+    /type="submit"[^>]*button primary[^>]*>Save pool routing</,
+  );
+  expect(footer).toMatch(
+    /type="button"[^>]*button secondary[^>]*>Reload settings</,
+  );
+  expect(footer).toContain(">Saved.</output>");
+  expect(form).not.toContain("Honor Buildkite job priority");
+  // All five help buttons share a flex row with their label.
+  expect(
+    form.match(
+      /<div class="flex items-center [^"]*"><label[^>]*>.*?<\/label><button[^>]*aria-label="[^"]+ help"/g,
+    ),
+  ).toHaveLength(5);
   expect(form).toContain("self-hosted, light\nsmall");
   expect(form).toContain('value="11"');
   expect(form).toContain("Unavailable repository #9");
@@ -176,12 +198,12 @@ test("GitHub App routing shows ordered sets, retained restrictions and actionabl
   for (const [, id] of descriptions) expect(form).toContain(`id="${id}"`);
   const strict = renderToStaticMarkup(
     <RouteEditor
+      {...editor}
       route={{ ...route, strictFifo: true }}
-      repositories={[]}
-      busy={false}
-      save={() => {}}
+      routingBackend="shared"
     />,
   );
+  expect(strict).toContain("Honor Buildkite job priority");
   expect(strict.match(/aria-checked="true"/g)).toHaveLength(2);
   expect(form.match(/aria-checked="true"/g)).toHaveLength(1);
   const html = renderToStaticMarkup(
@@ -205,10 +227,15 @@ test("new pool routing uses the current App revision and never saves an empty re
   const queryKey = ["new-pool-routing"];
   queries.setQueryData(queryKey, { revision: 9, repositories: [] });
   try {
-    const html = renderToStaticMarkup(<NewPoolRoute />);
+    const html = renderToStaticMarkup(<NewPoolRoute routingBackend="github" />);
     expect(html).toContain('name="githubRevision" value="9"');
     expect(html).toContain("self-hosted, linux, x64, magickites");
     expect(html).not.toContain("<form");
+    expect(html).not.toContain("Honor Buildkite job priority");
+    for (const routingBackend of ["shared", "buildkite"] as const)
+      expect(
+        renderToStaticMarkup(<NewPoolRoute routingBackend={routingBackend} />),
+      ).toContain("Honor Buildkite job priority");
     const values = new FormData();
     for (const [key, value] of Object.entries({
       sets: "self-hosted, linux\nfast",
@@ -220,9 +247,9 @@ test("new pool routing uses the current App revision and never saves an empty re
       age: "30",
     }))
       values.set(key, value);
-    expect(routeValues(values)).toBeNull();
+    expect(routeValues(values, "shared")).toBeNull();
     values.set("allowedRepository", "7");
-    expect(routeValues(values)).toEqual({
+    expect(routeValues(values, "shared")).toEqual({
       labelSets: [["self-hosted", "linux"], ["fast"]],
       position: 10,
       repositories: [7],
@@ -232,6 +259,11 @@ test("new pool routing uses the current App revision and never saves an empty re
       honorBuildkitePriority: true,
       priorityAgingMinutes: 30,
     });
+    values.delete("honorBuildkitePriority");
+    expect(routeValues(values, "github")).not.toHaveProperty(
+      "honorBuildkitePriority",
+    );
+    expect(routeValues(values, "shared")?.honorBuildkitePriority).toBe(false);
   } finally {
     queries.removeQueries({ queryKey });
   }
