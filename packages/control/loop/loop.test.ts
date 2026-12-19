@@ -1696,6 +1696,7 @@ const nextDigest = `sha256:${"c".repeat(64)}`;
 async function release(
   f: Awaited<ReturnType<typeof fixture>>,
   reducedCapacity = false,
+  pin = { version: "0.3.0", digest: nextDigest },
 ) {
   const { revision } = f.observe
     .query("SELECT revision FROM pools WHERE pool_id = 'pool-a'")
@@ -1704,8 +1705,7 @@ async function release(
     await setPoolRelease(f.store, {
       poolId: "pool-a",
       expectedRevision: revision,
-      version: "0.3.0",
-      digest: nextDigest,
+      ...pin,
       reducedCapacity,
       actorId: "1234",
       now: f.now,
@@ -1714,12 +1714,7 @@ async function release(
 }
 
 test("a new release replaces one idle runner at a time, creating its successor first", async () => {
-  const f = await fixture({
-    mode: "fixed",
-    fixedCount: 2,
-    shutdownQuietMinutes: 10,
-    runnerRefreshMinutes: null,
-  });
+  const f = await fixture(fixed(2));
   const first = f.addRunner();
   f.addRunner();
   expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady" });
@@ -1761,15 +1756,7 @@ test("a new release replaces one idle runner at a time, creating its successor f
 });
 
 test("an upgrade with no room waits, unless the release change accepted reduced capacity", async () => {
-  const f = await fixture(
-    {
-      mode: "fixed",
-      fixedCount: 2,
-      shutdownQuietMinutes: 10,
-      runnerRefreshMinutes: null,
-    },
-    { ceiling: 2 },
-  );
+  const f = await fixture(fixed(2), { ceiling: 2 });
   f.addRunner();
   f.addRunner();
   await release(f);
@@ -1791,15 +1778,7 @@ test("an upgrade with no room waits, unless the release change accepted reduced 
 
 test("an approved reduced-capacity upgrade tells the engine it may retire first even with room under the ceilings", async () => {
   // A full account quota can leave no room to create first, which only the engine sees.
-  const f = await fixture(
-    {
-      mode: "fixed",
-      fixedCount: 2,
-      shutdownQuietMinutes: 10,
-      runnerRefreshMinutes: null,
-    },
-    { ceiling: 3 },
-  );
+  const f = await fixture(fixed(2), { ceiling: 3 });
   f.addRunner();
   f.addRunner();
   await release(f, true);
@@ -1822,35 +1801,14 @@ test("a single runner waits for room without reduced capacity approval", async (
 });
 
 test("a release change supersedes an upgrade in a pool with a policy, and lets one finish in a pool without", async () => {
-  for (const scaling of [
-    {
-      mode: "fixed",
-      fixedCount: 2,
-      shutdownQuietMinutes: 10,
-      runnerRefreshMinutes: null,
-    },
-    null,
-  ]) {
+  for (const scaling of [fixed(2), null]) {
     const f = await fixture(scaling);
     f.addRunner();
     f.addRunner();
     await release(f);
     expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted" });
     // The Admin rolls back while the replacement is in flight.
-    const { revision } = f.observe
-      .query("SELECT revision FROM pools WHERE pool_id = 'pool-a'")
-      .get() as { revision: number };
-    expect(
-      await setPoolRelease(f.store, {
-        poolId: "pool-a",
-        expectedRevision: revision,
-        version: "0.2.0",
-        digest,
-        reducedCapacity: false,
-        actorId: "1234",
-        now: f.now,
-      }),
-    ).toBe("saved");
+    await release(f, false, { version: "0.2.0", digest });
     f.advance(minute);
     const [result] = await runPass(f.deps);
     if (scaling) {
@@ -1874,15 +1832,7 @@ test("a release change supersedes an upgrade in a pool with a policy, and lets o
 });
 
 test("retire-first needs another runner that takes jobs: a paused one doesn't count", async () => {
-  const f = await fixture(
-    {
-      mode: "fixed",
-      fixedCount: 2,
-      shutdownQuietMinutes: 10,
-      runnerRefreshMinutes: null,
-    },
-    { ceiling: 2 },
-  );
+  const f = await fixture(fixed(2), { ceiling: 2 });
   f.addRunner();
   const other = f.addRunner();
   await release(f, true);
@@ -1896,15 +1846,7 @@ test("retire-first needs another runner that takes jobs: a paused one doesn't co
 });
 
 test("a budget that stops growth stops an upgrade, even one that may retire first", async () => {
-  const f = await fixture(
-    {
-      mode: "fixed",
-      fixedCount: 1,
-      shutdownQuietMinutes: 10,
-      runnerRefreshMinutes: null,
-    },
-    { ceiling: 1 },
-  );
+  const f = await fixture(fixed(1), { ceiling: 1 });
   f.addRunner();
   seedSpend(f);
   await budget(f, fleetScope, "block", 500_000);
