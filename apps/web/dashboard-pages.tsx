@@ -94,9 +94,9 @@ function NavAlertsBadge() {
       tone={critical > 0 ? "critical" : "attention"}
       size="compact"
       dot={false}
-      aria-label={`${open} open ${open === 1 ? "alert" : "alerts"}`}
     >
-      {open}
+      <span aria-hidden="true">{open}</span>
+      <span className="sr-only">{`${open} open ${open === 1 ? "alert" : "alerts"}`}</span>
     </StatusBadge>
   );
 }
@@ -284,6 +284,7 @@ export interface FleetHealthSummary {
 
 export interface AttentionItem {
   id: string;
+  group?: "Alerts" | "Pool status" | "Fleet status";
   severity: "critical" | "attention";
   label: string;
   detail?: string;
@@ -388,6 +389,7 @@ export function collectFleetAttentionItems(
   // A pool's own item and the open alert for the same condition show once.
   const conditions = new Map<string, AttentionItem>();
   const addPoolItem = (item: AttentionItem, kind?: string, poolId?: string) => {
+    item.group = "Pool status";
     poolItems.push(item);
     if (kind && poolId) conditions.set(alertCondition({ kind, poolId }), item);
   };
@@ -432,21 +434,29 @@ export function collectFleetAttentionItems(
           pool.id,
         );
       }
-      if (pool.providerAuthErrors?.length || pool.agentsReadable === false) {
-        const reason =
-          pool.providerAuthErrors?.map(describeProviderAuthIssue).join(", ") ||
-          "couldn’t read agent status";
-        addPoolItem({
-          id: `pool-provider:${pool.id}`,
-          severity: "attention",
-          label: `${pool.name}: ${reason}`,
-          detail: pool.region,
-          href:
-            settingsPageHref(
-              pool.providerAuthErrors?.[0]?.provider ?? "buildkite",
-              session,
-            ) ?? href,
-        });
+      for (const provider of ["bunny", "buildkite"] as const) {
+        const issue = pool.providerAuthErrors?.find(
+          (entry) => entry.provider === provider,
+        );
+        if (
+          !issue &&
+          (provider !== "buildkite" || pool.agentsReadable !== false)
+        )
+          continue;
+        const reason = issue
+          ? describeProviderAuthIssue(issue)
+          : "couldn’t read agent status";
+        addPoolItem(
+          {
+            id: `pool-${provider}:${pool.id}`,
+            severity: "attention",
+            label: `${pool.name}: ${reason}`,
+            detail: pool.region,
+            href: settingsPageHref(provider, session) ?? href,
+          },
+          provider === "buildkite" ? "agents-unknown" : undefined,
+          pool.id,
+        );
       }
       if (pool.control?.policyNotice) {
         addPoolItem(
@@ -486,12 +496,14 @@ export function collectFleetAttentionItems(
     for (const alert of openAlerts) {
       const same = alert.poolId && conditions.get(alertCondition(alert));
       if (same) {
+        same.group = "Alerts";
         same.alert ??= alert;
         if (alert.severity === "critical") same.severity = "critical";
         continue;
       }
       items.push({
         id: `alert:${alert.key ?? alert.message}`,
+        group: "Alerts",
         severity: alert.severity === "critical" ? "critical" : "attention",
         label: alert.message,
         detail: alert.poolName ?? "Alert",
@@ -507,6 +519,7 @@ export function collectFleetAttentionItems(
     if (data.runnerActions?.writesEnabled === false) {
       items.push({
         id: "writes-disabled",
+        group: "Fleet status",
         severity: "attention",
         label: shellLabels.writesOff,
         detail: "Settings",
@@ -517,6 +530,7 @@ export function collectFleetAttentionItems(
       const n = data.totals.drainingRunners!;
       items.push({
         id: "shutting-down",
+        group: "Fleet status",
         severity: "attention",
         label: `${n} ${n === 1 ? "runner is" : "runners are"} shutting down`,
         detail: "Runners",
@@ -534,6 +548,7 @@ export function collectFleetAttentionItems(
           : `${sixDecimals.format(timedOutJobs)} timed-out ${timedOutJobs === 1 ? "job" : "jobs"} in range`;
       items.push({
         id: "analytics:failed-jobs",
+        group: "Fleet status",
         severity: "attention",
         label,
         detail: "Jobs",
@@ -544,6 +559,7 @@ export function collectFleetAttentionItems(
     if (oomStops > 0) {
       items.push({
         id: "analytics:memory-limit-hits",
+        group: "Fleet status",
         severity: "critical",
         label: `${sixDecimals.format(oomStops)} ${oomStops === 1 ? "job" : "jobs"} stopped for running out of memory`,
         detail: "Job health",
@@ -554,6 +570,7 @@ export function collectFleetAttentionItems(
     if (cpuSlowed > 0) {
       items.push({
         id: "analytics:cpu-limit-hits",
+        group: "Fleet status",
         severity: "attention",
         label: `${formatDurationSeconds(cpuSlowed)} slowed by the CPU limit`,
         detail: "Job health",

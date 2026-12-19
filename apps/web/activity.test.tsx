@@ -698,6 +698,9 @@ function fleetOf(pools: Pool[]): FleetResponse {
   };
 }
 
+const poolC = { ...basePool, id: "pool-c", name: "Capped" };
+const cappedPool = { ...poolC, capped: { requested: 4, maximum: 2 } };
+
 const problemFleet = fleetOf([
   {
     ...basePool,
@@ -709,12 +712,7 @@ const problemFleet = fleetOf([
     name: "Fleet capped",
     control: { policyNotice: { at: 1, issues: ["missing-fleet-ceiling"] } },
   },
-  {
-    ...basePool,
-    id: "pool-c",
-    name: "Capped",
-    capped: { requested: 4, maximum: 2 },
-  },
+  cappedPool,
   {
     ...basePool,
     id: "pool-d",
@@ -743,16 +741,46 @@ test("Fleet Needs attention items open the page that fixes each pool problem", (
     "pool-policy:pool-b": "#/settings/limits",
     "pool-capped:pool-c": "#/pools/pool-c/settings/capacity",
     "pool-limits:pool-d": "#/pools/pool-d/runner-setup",
-    "pool-provider:pool-e": "#/settings/bunny",
-    "pool-provider:pool-f": "#/settings/buildkite",
+    "pool-bunny:pool-e": "#/settings/bunny",
+    "pool-buildkite:pool-f": "#/settings/buildkite",
   });
   // Without access to a fix page, the item still opens the pool.
   expect(fixHrefs(null)).toMatchObject({
     "pool-policy:pool-a": "#/pools/pool-a",
     "pool-capped:pool-c": "#/pools/pool-c",
     "pool-limits:pool-d": "#/pools/pool-d",
-    "pool-provider:pool-e": "#/pools/pool-e",
+    "pool-bunny:pool-e": "#/pools/pool-e",
   });
+});
+
+test("unreadable agents merge with their alert, keeping Bunny access separate", () => {
+  const fleet = fleetOf([
+    {
+      ...basePool,
+      agentsReadable: false,
+      providerAuthErrors: [
+        { provider: "bunny", status: 401 },
+        { provider: "buildkite", status: 403 },
+      ],
+    },
+  ]);
+  const alert = poolAlert("agents-unknown");
+  const items = collectFleetAttentionItems(
+    fleet,
+    { alerts: [alert] },
+    undefined,
+    fixer,
+  );
+  expect(items.map((item) => [item.label, item.href, item.alert?.key])).toEqual(
+    [
+      ["Linux AMD64: Bunny API token rejected", "#/settings/bunny", undefined],
+      [
+        "Linux AMD64: Buildkite API permission denied",
+        "#/settings/buildkite",
+        alert.key,
+      ],
+    ],
+  );
 });
 
 function findButtons(
@@ -796,9 +824,9 @@ test("Fleet Needs attention acknowledges and dismisses alerts like Alerts, merge
     alerts: [policy, runner],
   });
   try {
-    const render = (session: AlertSession) =>
+    const render = (session: AlertSession, data = fleet) =>
       renderToStaticMarkup(
-        <FleetAttention data={fleet} canCreate={false} session={session} />,
+        <FleetAttention data={data} canCreate={false} session={session} />,
       );
     const html = render(fixer);
     for (const name of [
@@ -842,7 +870,15 @@ test("Fleet Needs attention acknowledges and dismisses alerts like Alerts, merge
       ["dismiss", [runnerKey]],
     ]);
     storeAlerts({ alerts: [{ ...runner, status: "acknowledged" }, policy] });
-    const after = render(fixer);
+    const mixed = render(fixer, fleetOf([...fleet.pools, cappedPool]));
+    expect(mixed).toContain("Alerts (1)");
+    const status = mixed.split("Pool status (1)")[1];
+    expect(status).toContain('href="#/pools/pool-c/settings/capacity"');
+    expect(status).toContain("Capped: limited to 2 of 4 runners");
+    expect(status).not.toContain("<button");
+    const after = render(fixer, fleetOf([...fleet.pools, poolC]));
+    expect(after).not.toContain("Pool status");
+    expect(after).not.toContain("limited to");
     expect(after).not.toContain("ci-01 is restarting.");
     expect(after).toContain("Linux AMD64: scaling settings need review");
   } finally {
