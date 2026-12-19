@@ -122,7 +122,11 @@ function poolTree(
       id: `pool:${pool.id}`,
       label: pool.name,
       current: here ? ("location" as const) : undefined,
-      children: poolPageLinks(pool.id, pool).map((link) => ({
+      children: poolPageLinks(
+        pool.id,
+        pool,
+        here ? route.period : undefined,
+      ).map((link) => ({
         id: `pool:${pool.id}:${link.id}`,
         label: link.label,
         href: link.href,
@@ -179,7 +183,13 @@ export function DashboardNav({
         };
       }),
   }));
-  return <SidebarNav groups={groups} ariaLabel="Dashboard sections" />;
+  return (
+    <SidebarNav
+      groups={groups}
+      route={dashboardHref(route)}
+      ariaLabel="Dashboard sections"
+    />
+  );
 }
 
 export type StreamMode = "sse" | "polling" | "reconnecting";

@@ -1215,8 +1215,6 @@ export function startDashboard(options?: StartDashboardOptions) {
         actions={{
           deleting: deletingPools,
           power: poolPowerControls(session, data),
-          settings: canView,
-          configure: canConfigure,
           remove:
             data.poolArchiveEnabled && caps.includes("delete-pool")
               ? (pool) => void removePool(pool, session)
@@ -1428,8 +1426,6 @@ export function startDashboard(options?: StartDashboardOptions) {
       jobsView.setVisible(false);
     }
     navigation.hidden = !section;
-    const runnerId = route.section === "runners" ? route.runnerId : undefined;
-    const poolSubpage = route.section === "pools" ? route.subpage : undefined;
     const navPools =
       session && data
         ? data.pools.map((entry) => ({
@@ -1439,7 +1435,7 @@ export function startDashboard(options?: StartDashboardOptions) {
           }))
         : [];
     const navKey = section
-      ? `${section}\0${poolId ?? ""}\0${poolSubpage ?? ""}\0${runnerId ?? ""}\0${showLog}\0${budgetsPage}\0${sizingPage}\0${canSeeUsage ? 1 : 0}\0${manageUsers}\0${JSON.stringify(navPools)}`
+      ? JSON.stringify([route, canSeeUsage, manageUsers, navPools])
       : "";
     if (navKey !== lastNavKey) {
       lastNavKey = navKey;

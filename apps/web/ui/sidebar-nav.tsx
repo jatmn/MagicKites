@@ -23,37 +23,51 @@ export interface SidebarNavGroup {
 
 export interface SidebarNavProps {
   groups: readonly SidebarNavGroup[];
+  /** Distinguishes routes that share a highlighted sidebar item. */
+  route?: string | undefined;
   ariaLabel?: string | undefined;
   className?: string | undefined;
 }
 
-/** IDs of branches that contain the current item, outermost first. */
+function containsCurrent(items: readonly SidebarNavItem[]): boolean {
+  return items.some(
+    (item) => item.current || (item.children && containsCurrent(item.children)),
+  );
+}
+
+/** Branches to open, including a branch whose own link is the current page. */
 export function sidebarNavCurrentBranches(
   items: readonly SidebarNavItem[],
 ): string[] {
   for (const item of items) {
-    if (!item.children?.length) continue;
-    const inner = sidebarNavCurrentBranches(item.children);
-    if (inner.length || item.children.some((child) => child.current))
-      return [item.id, ...inner];
+    if (
+      item.children?.length &&
+      (item.current || containsCurrent(item.children))
+    )
+      return [item.id, ...sidebarNavCurrentBranches(item.children)];
   }
   return [];
 }
 
 export type SidebarNavExpansion = {
   readonly expanded: ReadonlySet<string>;
-  /** Branches last opened to reveal the current item. */
+  /** The route and the branches available for it on the last render. */
   readonly revealed: string;
 };
 
 export type SidebarNavExpansionAction =
   | { readonly type: "toggle"; readonly id: string }
-  | { readonly type: "reveal"; readonly ids: readonly string[] };
+  | {
+      readonly type: "reveal";
+      readonly route: string;
+      readonly ids: readonly string[];
+    };
 
-/**
- * Branches stay open or closed while the user navigates. Moving to a new
- * current item opens the branches around it and leaves the others alone.
- */
+function revealKey(route: string, ids: readonly string[]) {
+  return [route, ...ids].join("\0");
+}
+
+/** Keep manual toggles across refreshes until navigation or the current branch becomes available. */
 export function sidebarNavExpansion(
   state: SidebarNavExpansion,
   action: SidebarNavExpansionAction,
@@ -63,16 +77,16 @@ export function sidebarNavExpansion(
     if (!expanded.delete(action.id)) expanded.add(action.id);
     return { ...state, expanded };
   }
-  const revealed = action.ids.join("\0");
+  const revealed = revealKey(action.route, action.ids);
   if (revealed === state.revealed) return state;
   return {
-    expanded: new Set([...state.expanded, ...action.ids]),
+    expanded: new Set(action.ids),
     revealed,
   };
 }
 
 const rowClasses =
-  "flex min-h-9 min-w-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-[length:var(--text-sm)] font-medium no-underline transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus)] min-[68rem]:gap-2.5";
+  "flex min-w-0 items-center gap-2 rounded-lg px-2.5 text-[length:var(--text-sm)] font-medium no-underline transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--focus)] min-[68rem]:gap-2.5";
 const activeClasses =
   "bg-[var(--sidebar-active-bg)] font-semibold text-[var(--sidebar-active-ink)] shadow-[inset_3px_0_var(--sidebar-active-border)]";
 /** A current branch that is open marks its path; the current child carries the highlight. */
@@ -96,11 +110,15 @@ function NavTree({
   expanded: ReadonlySet<string>;
   onToggle: (id: string) => void;
 }) {
+  const rowStyle = cn(
+    rowClasses,
+    depth === 0 ? "min-h-9 py-1.5" : "min-h-8 py-1 min-[68rem]:min-h-7",
+  );
   return items.map((item) => {
     const children = item.children ?? [];
     const branch = children.length > 0;
     const open = branch && expanded.has(item.id);
-    const holdsCurrent = branch && sidebarNavCurrentBranches([item]).length > 0;
+    const holdsCurrent = branch && containsCurrent(children);
     const tone =
       item.current === undefined && !(holdsCurrent && !open)
         ? idleClasses
@@ -134,7 +152,7 @@ function NavTree({
         href={item.href}
         data-section={item.id}
         aria-current={item.current}
-        className={cn(rowClasses, tone, branch && "flex-1")}
+        className={cn(rowStyle, tone, branch && "flex-1")}
       >
         {content}
       </a>
@@ -146,7 +164,7 @@ function NavTree({
         aria-expanded={open}
         aria-controls={listId}
         onClick={() => onToggle(item.id)}
-        className={cn(rowClasses, toggleClasses, tone, "w-full")}
+        className={cn(rowStyle, toggleClasses, tone, "w-full")}
       >
         {chevron}
         {content}
@@ -163,10 +181,7 @@ function NavTree({
       <Wrapper
         key={item.id}
         data-slot="sidebar-nav-branch"
-        className={cn(
-          "grid min-w-0 gap-0.5",
-          open && depth === 0 && "basis-full",
-        )}
+        className={cn("grid min-w-0", open && depth === 0 && "basis-full")}
       >
         {item.href ? (
           <div className="flex min-w-0 items-center gap-0.5">
@@ -178,7 +193,7 @@ function NavTree({
               aria-label={`${item.label} submenu`}
               onClick={() => onToggle(item.id)}
               className={cn(
-                "flex size-9 shrink-0 items-center justify-center rounded-lg",
+                "flex size-8 shrink-0 items-center justify-center rounded-lg min-[68rem]:size-7",
                 toggleClasses,
                 idleClasses,
               )}
@@ -192,7 +207,7 @@ function NavTree({
         <ul
           id={listId}
           hidden={!open}
-          className="m-0 ms-4 grid list-none gap-0.5 border-s border-[var(--sidebar-surface)] ps-2"
+          className="m-0 ms-4 grid list-none border-s border-[var(--sidebar-surface)] ps-2"
         >
           <NavTree
             items={children}
@@ -214,6 +229,7 @@ function NavTree({
  */
 export function SidebarNav({
   groups,
+  route = "",
   ariaLabel = "Dashboard sections",
   className,
 }: SidebarNavProps) {
@@ -222,16 +238,17 @@ export function SidebarNav({
   const currentBranches = sidebarNavCurrentBranches(
     nonEmptyGroups.flatMap((group) => group.items),
   );
+  const revealed = revealKey(route, currentBranches);
   const [state, dispatch] = useReducer(
     sidebarNavExpansion,
     currentBranches,
     (ids): SidebarNavExpansion => ({
       expanded: new Set(ids),
-      revealed: ids.join("\0"),
+      revealed,
     }),
   );
-  if (currentBranches.join("\0") !== state.revealed)
-    dispatch({ type: "reveal", ids: currentBranches });
+  if (revealed !== state.revealed)
+    dispatch({ type: "reveal", route, ids: currentBranches });
   const onToggle = (id: string) => dispatch({ type: "toggle", id });
   return (
     <nav

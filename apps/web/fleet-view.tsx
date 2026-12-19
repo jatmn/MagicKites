@@ -19,7 +19,6 @@ import { fetchJson, queries } from "./queries.ts";
 import {
   ActionButton,
   Alert,
-  SideMenu,
   PageShell,
   Button,
   EmptyState,
@@ -70,7 +69,6 @@ import {
 import {
   dashboardHref,
   fleetPeriods,
-  poolPageLinks,
   type FleetPeriod,
   type PoolSubpage,
 } from "./dashboard-navigation.ts";
@@ -741,8 +739,6 @@ export function PoolPowerFeedback<
 }
 
 interface PoolActions {
-  settings?: boolean;
-  configure?: boolean;
   remove?: ((pool: Pool) => void) | undefined;
   deleting: ReadonlySet<string>;
   power: PowerControls;
@@ -845,11 +841,6 @@ export function PoolsPanel({
   alerts?: import("./activity-model.ts").AlertsPayload | undefined;
   session?: import("./activity-model.ts").AlertSession | null | undefined;
 }) {
-  const menu = poolPageLinks(
-    pool.id,
-    { settings: !!actions.settings, configure: !!actions.configure },
-    period,
-  );
   const overview = poolOverview(pool);
   const counts = runnerSegments(pool);
   const liveState = pool.power?.off
@@ -935,13 +926,6 @@ export function PoolsPanel({
             </Alert>
           )}
         </>
-      }
-      sideMenu={
-        <SideMenu
-          ariaLabel="Pool pages"
-          items={menu}
-          activeId={subpage ?? "overview"}
-        />
       }
     >
       {!subpage && (

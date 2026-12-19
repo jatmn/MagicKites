@@ -699,8 +699,6 @@ function renderAllDashboardViews(): Array<[string, string]> {
           actions={{
             deleting: new Set(),
             power,
-            settings: true,
-            configure: true,
             remove: () => {},
           }}
         />,
@@ -1193,25 +1191,6 @@ test("icon buttons enforce unified 24x24 icon set, context sizes (row/card/toolb
       /href="https:\/\/buildkite\.com\/acme\/app\/builds\/42#job-1"/g,
     )?.length,
   ).toBe(1);
-
-  // Pool settings are a labelled route in the side menu.
-  const poolsHtml = renderToStaticMarkup(
-    <PoolsPanel
-      pool={samplePool}
-      status=""
-      actions={{
-        deleting: new Set(),
-        power: {
-          changes: new Map(),
-          gates: undefined,
-          allowed: () => false,
-          change: () => {},
-        },
-        settings: true,
-      }}
-    />,
-  );
-  expect(poolsHtml).toContain('href="#/pools/pool-a/settings/scaling"');
 });
 
 test("destructive icon buttons keep red danger styling, tooltip, and confirmation step", () => {
