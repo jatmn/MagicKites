@@ -265,7 +265,7 @@ export function syncReview(
 
 // GitHub can retain the opening base SHA after regenerating the merge against newer main.
 // Match the exact GitHub merge and its PR parent, then measure against its first parent.
-export function matchesMerge(pr: PullRequest, merge: string, head: string) {
+function matchesMerge(pr: PullRequest, merge: string, head: string) {
   return (
     pr.state === "open" &&
     pr.base.ref === "main" &&
@@ -280,21 +280,55 @@ const run = (cmd: string, ...args: string[]) =>
     encoding: "utf8",
     maxBuffer: 32 * 1024 * 1024,
   }).trim();
-const api: Api = (path, ...args) =>
-  JSON.parse(
-    run("gh", "api", `repos/${process.env.GITHUB_REPOSITORY}/${path}`, ...args),
-  );
 
-function main() {
-  const event = JSON.parse(
-    readFileSync(process.env.GITHUB_EVENT_PATH ?? "", "utf8"),
-  );
+// Only read the fetched objects. Never check out or execute PR code.
+function prepareReport(number: number, pr: PullRequest, manual: boolean) {
+  try {
+    run(
+      "git",
+      "-c",
+      "credential.helper=!gh auth git-credential",
+      "fetch",
+      "--no-tags",
+      "--depth=2",
+      "origin",
+      `refs/pull/${number}/merge`,
+    );
+  } catch (error) {
+    console.warn("Could not fetch the PR merge ref", error);
+    return;
+  }
+  const [merge, base, head] = run(
+    "git",
+    "rev-parse",
+    "FETCH_HEAD",
+    "FETCH_HEAD^1",
+    "FETCH_HEAD^2",
+  ).split("\n");
+  if (!merge || !base || !head || !matchesMerge(pr, merge, head)) return;
+  const diff = testCost(base, merge);
+  const showReport =
+    manual ||
+    testCostVerdict(diff, pr.body) !== "NO_CHANGES" ||
+    explained(pr.body);
+  const body = showReport
+    ? report(diff, inventory(base), inventory(merge), pr)
+    : null;
+  return { merge, head, diff, body };
+}
+
+export function refreshReport(
+  event: Event,
+  api: Api,
+  prepare = prepareReport,
+  pause: (ms: number) => void = Bun.sleepSync,
+) {
   const number = reportNumber(event);
   if (!number || !Number.isSafeInteger(number) || number <= 0) return;
   const current = () => api(`pulls/${number}`) as PullRequest;
-  // GitHub regenerates the merge ref asynchronously. Inspect blobs only, never run PR code.
-  for (let attempt = 0; attempt < 5; attempt++) {
-    if (attempt) Bun.sleepSync(3000);
+  // Allow about two minutes for GitHub to regenerate the merge within the five-minute job.
+  for (let attempt = 0; attempt < 15; attempt++) {
+    if (attempt) pause(Math.min(1000 * 2 ** (attempt - 1), 10_000));
     const pr = current();
     if (pr.state !== "open" || pr.base.ref !== "main") return;
     if (pr.mergeable === false) {
@@ -306,47 +340,35 @@ function main() {
       );
     }
     if (pr.mergeable == null) continue;
-    try {
-      run(
-        "git",
-        "-c",
-        "credential.helper=!gh auth git-credential",
-        "fetch",
-        "--no-tags",
-        "--depth=2",
-        "origin",
-        `refs/pull/${number}/merge`,
-      );
-    } catch (error) {
-      if (attempt === 4) throw error;
-      continue;
-    }
-    const [merge, base, head] = run(
-      "git",
-      "rev-parse",
-      "FETCH_HEAD",
-      "FETCH_HEAD^1",
-      "FETCH_HEAD^2",
-    ).split("\n");
-    if (!merge || !base || !head || !matchesMerge(pr, merge, head)) continue;
-    const diff = testCost(base, merge);
-    const showReport =
-      Boolean(event.issue) ||
-      testCostVerdict(diff, pr.body) !== "NO_CHANGES" ||
-      explained(pr.body);
-    const body = showReport
-      ? report(diff, inventory(base), inventory(merge), pr)
-      : null;
+    const result = prepare(number, pr, Boolean(event.issue));
+    if (!result) continue;
+    const { merge, head, diff, body } = result;
+    // The ref or explanation may have changed while we measured the diff.
     const live = current();
     if (
       !matchesMerge(live, merge, head) ||
       explained(live.body) !== explained(pr.body)
     )
-      return;
+      continue;
     updateComment(api, number, body);
     return syncReview(api, number, live, diff);
   }
-  throw new Error("GitHub has no current merge ref for this PR");
+  throw new Error(`GitHub did not provide a stable merge for PR #${number}`);
 }
 
-if (import.meta.main) main();
+if (import.meta.main) {
+  const api: Api = (path, ...args) =>
+    JSON.parse(
+      run(
+        "gh",
+        "api",
+        `repos/${process.env.GITHUB_REPOSITORY}/${path}`,
+        ...args,
+      ),
+    );
+
+  const event = JSON.parse(
+    readFileSync(process.env.GITHUB_EVENT_PATH ?? "", "utf8"),
+  );
+  refreshReport(event, api);
+}

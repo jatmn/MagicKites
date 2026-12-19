@@ -63,7 +63,10 @@ cannot establish a pass.
 
 The report workflow runs trusted default-branch code on `pull_request_target`
 and edits to the bot checkbox. It reads Git objects without checking out or
-executing the PR. It verifies the current merge and head before posting.
+executing the PR. If GitHub is still preparing the merge, or if the merge,
+head or explanation status changes during measurement, the reporter retries
+with increasing delays for about two minutes. If no stable result is available,
+the job fails and leaves the previous report untouched.
 The bot requests changes once per unresolved violation and dismisses only its
 own marked requests on resolution. It never approves. On its own PRs, or if
 GitHub denies review writes, rely on the comment and required check. Investigate

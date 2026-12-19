@@ -8,7 +8,7 @@ verify_lint() {
     bun run lint
 }
 
-# Bun 1.4 prints a duration on each pass. Preserve its exit status via pipefail.
+# Bun prints a duration on each pass. Preserve its exit status via pipefail.
 run_tests() {
     bun test "$@" 2>&1 | awk '
         { print }

@@ -1,7 +1,7 @@
-import { expect, test } from "bun:test";
+import { expect, mock, test } from "bun:test";
 import { category, summarize, testCostVerdict } from "../scripts/test-cost.ts";
 import {
-  matchesMerge,
+  refreshReport,
   report,
   reportNumber,
   syncReview,
@@ -55,15 +55,7 @@ test("cleanup credit is capped by the actual gap closed, and refresh only toggle
     pr,
   );
   expect(body).toContain("closes 7 lines (14.00%)");
-  let from = "";
-  updateComment(
-    (_, ...args) => {
-      if (!args.length) return [];
-      from = args.at(-1)?.slice(5) ?? "";
-    },
-    1,
-    body,
-  );
+  const from = body + "\n\n- [ ] 🔄 **Re-run test cost**";
   const comment = { user: bot, body: from.replace("[ ]", "[x]") };
   const event = {
     action: "edited",
@@ -72,34 +64,22 @@ test("cleanup credit is capped by the actual gap closed, and refresh only toggle
     comment,
   };
   expect(reportNumber(event)).toBe(1);
-  const patch: string[] = [];
-  updateComment(
-    (path, ...args) => {
-      if (!args.length) return [{ id: 2, ...comment }];
-      patch.push(path, ...args);
-    },
-    1,
-    body,
-  );
-  expect(patch).toEqual([
+  const patch = mock(() => [{ id: 2, ...comment }]);
+  updateComment(patch, 1, body);
+  expect(patch).toHaveBeenLastCalledWith(
     "issues/comments/2",
     "-X",
     "PATCH",
     "-f",
     "body=" + from,
-  ]);
-  expect(
-    reportNumber({ ...event, comment: { ...comment, user: pr.user } }),
-  ).toBeUndefined();
-  expect(
-    reportNumber({
-      ...event,
-      comment: { ...comment, body: comment.body + "edit" },
-    }),
-  ).toBeUndefined();
+  );
+  const edit = (change: Partial<typeof comment>) =>
+    reportNumber({ ...event, comment: { ...comment, ...change } });
+  expect(edit({ user: pr.user })).toBeUndefined();
+  expect(edit({ body: comment.body + "edit" })).toBeUndefined();
 });
 
-test("ignore stale or conflicting GitHub merge results", () => {
+test("retry stale merge and description reads, fail on persistent instability", () => {
   const live = {
     ...pr,
     state: "open",
@@ -107,12 +87,32 @@ test("ignore stale or conflicting GitHub merge results", () => {
     mergeable: true,
     merge_commit_sha: "merge",
   };
-  expect(matchesMerge(live, "merge", "abc")).toBe(true);
-  expect(matchesMerge(live, "old", "abc")).toBe(false);
-  expect(matchesMerge(live, "merge", "old")).toBe(false);
-  expect(matchesMerge({ ...live, mergeable: false }, "merge", "abc")).toBe(
-    false,
-  );
+  const pending = { ...live, mergeable: null };
+  const changes = [
+    { merge_commit_sha: "old" },
+    { head: { sha: "new" } },
+    { body: "Test cost: explained" },
+    { mergeable: false },
+  ];
+  const unstable = changes.flatMap((change) => [live, { ...live, ...change }]);
+  const reads = [...unstable, pending, pending, live, live];
+  const writes: string[] = [];
+  function api(path: string, ...args: string[]) {
+    if (path === "pulls/1") return reads.shift() ?? pending;
+    if (args.length) writes.push(path);
+    return [];
+  }
+  const prepare = () => ({
+    merge: live.merge_commit_sha,
+    head: live.head.sha,
+    diff: summarize(1, 0, 0, 0),
+    body: "report",
+  });
+  const refresh = () => refreshReport({ number: 1 }, api, prepare, () => {});
+  refresh();
+  expect(reads).toHaveLength(0);
+  expect(refresh).toThrow("stable merge");
+  expect(writes).toEqual(["issues/1/comments"]);
 });
 
 test("block on the current commit once, then dismiss only our own request", () => {
