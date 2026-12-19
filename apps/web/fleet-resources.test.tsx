@@ -1,12 +1,16 @@
 import { PoolOverview } from "./pool-overview.tsx";
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createFleetRoutes } from "../manager/fleet/routes.ts";
+import {
+  createFleetRoutes,
+  type PoolSnapshot,
+} from "../manager/fleet/routes.ts";
 import {
   containerRows,
   sameRunnerRow,
   selectRows,
   type FleetResponse,
+  type Pool,
 } from "./fleet-model.ts";
 import { dashboardHref, parseDashboardRoute } from "./dashboard-navigation.ts";
 import {
@@ -43,6 +47,80 @@ import {
   minimumPodResourceCeiling,
 } from "../../packages/control/store/runner-resources.ts";
 
+type FleetReaders = Omit<
+  Parameters<typeof createFleetRoutes>[0],
+  "authorize" | "readTargetLimit"
+>;
+
+function requestFleet(readers: FleetReaders) {
+  const route = createFleetRoutes({
+    authorize: async () => ({ githubUserId: 1, pools: "*" }),
+    readTargetLimit: async () => null,
+    ...readers,
+  });
+  return route(new Request("https://example.invalid/v1/fleet"));
+}
+
+async function readFleet(readers: FleetReaders): Promise<FleetResponse> {
+  return (await requestFleet(readers)).json();
+}
+
+const podDefaults = {
+  region: "DE",
+  firstSeenAt: null,
+  status: "running",
+  agent: null,
+  cpuLimitCores: 8,
+  ramLimitBytes: 32 * 2 ** 30,
+  ephemeralBytes: null,
+  ephemeralLimitBytes: null,
+  egressBytesPerSecond: null,
+};
+
+function readyContainer(id: string) {
+  return { id, name: "runner", ready: true, restarts: 0, exitCode: null };
+}
+
+function renderRunnerTable(
+  pools: readonly Pool[],
+  rows: ReturnType<typeof containerRows>,
+) {
+  return renderToStaticMarkup(
+    <RunnerTable
+      rows={rows}
+      pools={pools}
+      completeCoverage
+      state={initialRunnerTableState}
+      onChange={() => {}}
+    />,
+  );
+}
+
+function renderPoolPanel(
+  pool: Pool,
+  options: Pick<
+    Parameters<typeof PoolsPanel>[0],
+    "period" | "onPeriodChange"
+  > = {},
+) {
+  return renderToStaticMarkup(
+    <PoolsPanel
+      pool={pool}
+      status=""
+      {...options}
+      actions={{
+        deleting: new Set(),
+        power: {
+          changes: new Map(),
+          gates: undefined,
+          allowed: () => false,
+          change: () => {},
+        },
+      }}
+    />,
+  );
+}
+
 /** The headline value and detail text of the KPI card with this label. */
 function statCard(html: string, label: string) {
   const card =
@@ -56,9 +134,7 @@ function statCard(html: string, label: string) {
 }
 
 test("renders observed usage against configured runner limits without leaking Bunny pod maximums onto Fleet or Pool cards", async () => {
-  const route = createFleetRoutes({
-    authorize: async () => ({ githubUserId: 1, pools: "*" }),
-    readTargetLimit: async () => null,
+  const { pools } = await readFleet({
     readJobCounts: async () =>
       new Map([["pool", { jobsRun: 14, passed: 12, failed: 2 }]]),
     readPools: async () => [
@@ -85,27 +161,12 @@ test("renders observed usage against configured runner limits without leaking Bu
               resourceLimits: { cpuMillis: 1_250, memoryMiB: 512 },
               pods: [
                 {
+                  ...podDefaults,
                   id: "pod",
                   region: "region",
-                  firstSeenAt: null,
-                  status: "running",
-                  agent: null,
                   cpuCores: 0.5,
-                  cpuLimitCores: 8,
                   ramBytes: 256 * 2 ** 20,
-                  ramLimitBytes: 32 * 2 ** 30,
-                  ephemeralBytes: null,
-                  ephemeralLimitBytes: null,
-                  egressBytesPerSecond: null,
-                  containers: [
-                    {
-                      id: "container",
-                      name: "runner",
-                      ready: true,
-                      restarts: 0,
-                      exitCode: null,
-                    },
-                  ],
+                  containers: [readyContainer("container")],
                 },
               ],
             },
@@ -114,18 +175,8 @@ test("renders observed usage against configured runner limits without leaking Bu
       },
     ],
   });
-  const { pools } = (await (
-    await route(new Request("https://example.invalid/v1/fleet"))
-  ).json()) as FleetResponse;
-  const table = renderToStaticMarkup(
-    <RunnerTable
-      rows={containerRows(pools)}
-      pools={pools}
-      completeCoverage
-      state={initialRunnerTableState}
-      onChange={() => {}}
-    />,
-  );
+  const rows = containerRows(pools);
+  const table = renderRunnerTable(pools, rows);
   expect(table).toContain('href="#/pools/pool"');
   expect(table).not.toContain("All pools");
   expect(table.match(/data-slot="table-head"/g)).toHaveLength(7);
@@ -138,7 +189,7 @@ test("renders observed usage against configured runner limits without leaking Bu
   expect(
     table.match(/data-slot="utilization-bar" data-level="low"/g),
   ).toHaveLength(2);
-  const [first] = containerRows(pools);
+  const [first] = rows;
   if (!first) throw new Error("Expected a runner");
   const detail = renderToStaticMarkup(<RunnerDiagnostics row={first} />);
   expect(detail).toContain("Custom · 1.25 cores / 512 MB");
@@ -154,23 +205,10 @@ test("renders observed usage against configured runner limits without leaking Bu
   });
   expect(statCard(runnerPage, "Memory").value).toBe("256 MB");
 
-  const pool = renderToStaticMarkup(
-    <PoolsPanel
-      pool={pools[0]!}
-      status=""
-      period="24h"
-      onPeriodChange={() => {}}
-      actions={{
-        deleting: new Set(),
-        power: {
-          changes: new Map(),
-          gates: undefined,
-          allowed: () => false,
-          change: () => {},
-        },
-      }}
-    />,
-  );
+  const pool = renderPoolPanel(pools[0]!, {
+    period: "24h",
+    onPeriodChange: () => {},
+  });
   expect(pool).toContain('id="pools-heading"');
   expect(pool).toContain('href="#/pools"');
   expect(pool.match(/data-slot="stat-card"/g)).toHaveLength(6);
@@ -220,9 +258,7 @@ test("renders observed usage against configured runner limits without leaking Bu
 });
 
 test("shows near and over-limit diagnostics with actual usage, and filters runners by Size", async () => {
-  const route = createFleetRoutes({
-    authorize: async () => ({ githubUserId: 1, pools: "*" }),
-    readTargetLimit: async () => null,
+  const fleet = await readFleet({
     readPools: async () => [
       {
         id: "pool-mix",
@@ -247,28 +283,12 @@ test("shows near and over-limit diagnostics with actual usage, and filters runne
               resourceLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
               pods: [
                 {
+                  ...podDefaults,
                   id: "pod-near",
-                  region: "DE",
-                  firstSeenAt: null,
-                  status: "running",
-                  agent: null,
                   // 1.9 / 2.0 = 95% (>90% attention), even though Bunny pod ceiling is 8 vCPU.
                   cpuCores: 1.9,
-                  cpuLimitCores: 8,
                   ramBytes: 4 * 2 ** 30,
-                  ramLimitBytes: 32 * 2 ** 30,
-                  ephemeralBytes: null,
-                  ephemeralLimitBytes: null,
-                  egressBytesPerSecond: null,
-                  containers: [
-                    {
-                      id: "c-near",
-                      name: "runner",
-                      ready: true,
-                      restarts: 0,
-                      exitCode: null,
-                    },
-                  ],
+                  containers: [readyContainer("c-near")],
                 },
               ],
             },
@@ -281,28 +301,12 @@ test("shows near and over-limit diagnostics with actual usage, and filters runne
               resourceLimits: { cpuMillis: 1_000, memoryMiB: 5_120 },
               pods: [
                 {
+                  ...podDefaults,
                   id: "pod-over",
-                  region: "DE",
-                  firstSeenAt: null,
-                  status: "running",
-                  agent: null,
                   // 1.2 / 1.0 = 120% (>100%: bar capped at value="1" while label displays 1.2 cores / 1 core (120%)).
                   cpuCores: 1.2,
-                  cpuLimitCores: 8,
                   ramBytes: 6 * 2 ** 30,
-                  ramLimitBytes: 32 * 2 ** 30,
-                  ephemeralBytes: null,
-                  ephemeralLimitBytes: null,
-                  egressBytesPerSecond: null,
-                  containers: [
-                    {
-                      id: "c-over",
-                      name: "runner",
-                      ready: true,
-                      restarts: 0,
-                      exitCode: null,
-                    },
-                  ],
+                  containers: [readyContainer("c-over")],
                 },
               ],
             },
@@ -311,20 +315,8 @@ test("shows near and over-limit diagnostics with actual usage, and filters runne
       },
     ],
   });
-
-  const fleet = (await (
-    await route(new Request("https://example.invalid/v1/fleet"))
-  ).json()) as FleetResponse;
   const rows = containerRows(fleet.pools);
-  const html = renderToStaticMarkup(
-    <RunnerTable
-      rows={rows}
-      pools={fleet.pools}
-      completeCoverage
-      state={initialRunnerTableState}
-      onChange={() => {}}
-    />,
-  );
+  const html = renderRunnerTable(fleet.pools, rows);
 
   expect(html).toContain("Standard · 2 cores / 8 GB");
   expect(html).toContain("Slim · 1 core / 5 GB");
@@ -351,21 +343,7 @@ test("shows near and over-limit diagnostics with actual usage, and filters runne
   expect(onlySlim.map((r) => r.runner.id)).toEqual(["r-over"]);
 
   // Pool card shows runner count by size.
-  const poolHtml = renderToStaticMarkup(
-    <PoolsPanel
-      pool={fleet.pools[0]!}
-      status=""
-      actions={{
-        deleting: new Set(),
-        power: {
-          changes: new Map(),
-          gates: undefined,
-          allowed: () => false,
-          change: () => {},
-        },
-      }}
-    />,
-  );
+  const poolHtml = renderPoolPanel(fleet.pools[0]!);
   expect(poolHtml).toContain("1 × Slim, 1 × Standard");
 });
 
@@ -853,9 +831,7 @@ test("invalid resource limits show invalid sizing and overrides inherit pool lim
 test("renders real runner lifecycle states, job links, failure reasons, and stale last-known age consistently in RunnerTable and RunnerDetail", async () => {
   const now = Date.now();
   const jobUrl = "https://buildkite.com/acme/pipeline/builds/42#job-1";
-  const route = createFleetRoutes({
-    authorize: async () => ({ githubUserId: 1, pools: "*" }),
-    readTargetLimit: async () => null,
+  const { pools } = await readFleet({
     readPools: async () => [
       {
         id: "pool-live",
@@ -885,18 +861,14 @@ test("renders real runner lifecycle states, job links, failure reasons, and stal
               digest: null,
               pods: [
                 {
+                  ...podDefaults,
                   id: "pod-pull",
-                  region: "DE",
-                  firstSeenAt: null,
                   status: "Pending",
                   agent: "unknown",
                   cpuCores: null,
                   cpuLimitCores: 2,
                   ramBytes: null,
                   ramLimitBytes: null,
-                  ephemeralBytes: null,
-                  ephemeralLimitBytes: null,
-                  egressBytesPerSecond: null,
                   containers: [
                     {
                       id: "c-pull",
@@ -918,8 +890,8 @@ test("renders real runner lifecycle states, job links, failure reasons, and stal
               digest: null,
               pods: [
                 {
+                  ...podDefaults,
                   id: "pod-busy",
-                  region: "DE",
                   firstSeenAt: now - 60_000,
                   status: "Running",
                   agent: {
@@ -939,18 +911,8 @@ test("renders real runner lifecycle states, job links, failure reasons, and stal
                   cpuLimitCores: 2,
                   ramBytes: null,
                   ramLimitBytes: null,
-                  ephemeralBytes: null,
-                  ephemeralLimitBytes: null,
-                  egressBytesPerSecond: null,
                   containers: [
-                    {
-                      id: "c-busy",
-                      name: "runner",
-                      status: "Running",
-                      ready: true,
-                      restarts: 0,
-                      exitCode: null,
-                    },
+                    { ...readyContainer("c-busy"), status: "Running" },
                   ],
                 },
               ],
@@ -963,8 +925,8 @@ test("renders real runner lifecycle states, job links, failure reasons, and stal
               digest: null,
               pods: [
                 {
+                  ...podDefaults,
                   id: "pod-failed",
-                  region: "DE",
                   firstSeenAt: now - 120_000,
                   status: "Running",
                   agent: "unknown",
@@ -972,9 +934,6 @@ test("renders real runner lifecycle states, job links, failure reasons, and stal
                   cpuLimitCores: 2,
                   ramBytes: null,
                   ramLimitBytes: null,
-                  ephemeralBytes: null,
-                  ephemeralLimitBytes: null,
-                  egressBytesPerSecond: null,
                   containers: [
                     {
                       id: "c-failed",
@@ -1011,6 +970,7 @@ test("renders real runner lifecycle states, job links, failure reasons, and stal
               digest: null,
               pods: [
                 {
+                  ...podDefaults,
                   id: "pod-stale",
                   region: "NY",
                   firstSeenAt: now - 300_000,
@@ -1031,18 +991,8 @@ test("renders real runner lifecycle states, job links, failure reasons, and stal
                   cpuLimitCores: 2,
                   ramBytes: null,
                   ramLimitBytes: null,
-                  ephemeralBytes: null,
-                  ephemeralLimitBytes: null,
-                  egressBytesPerSecond: null,
                   containers: [
-                    {
-                      id: "c-stale",
-                      name: "runner",
-                      status: "Running",
-                      ready: true,
-                      restarts: 0,
-                      exitCode: null,
-                    },
+                    { ...readyContainer("c-stale"), status: "Running" },
                   ],
                 },
               ],
@@ -1052,20 +1002,8 @@ test("renders real runner lifecycle states, job links, failure reasons, and stal
       },
     ],
   });
-
-  const { pools } = (await (
-    await route(new Request("https://example.invalid/v1/fleet"))
-  ).json()) as FleetResponse;
   const rows = containerRows(pools, now);
-  const tableHtml = renderToStaticMarkup(
-    <RunnerTable
-      rows={rows}
-      pools={pools}
-      completeCoverage
-      state={initialRunnerTableState}
-      onChange={() => {}}
-    />,
-  );
+  const tableHtml = renderRunnerTable(pools, rows);
 
   expect(tableHtml).toContain("Queued");
   expect(tableHtml).toContain("Pulling image");
@@ -1132,203 +1070,90 @@ test("surfaces limit enforcement state in fleet table, pool overview, and pool d
     ["pod-none", { ...baseReported, limitEnforcement: "none" }],
     ["pod-partial-sup", { ...baseReported, limitEnforcement: "supervisor" }],
   ]);
-  const makePod = (id: string) => ({
-    id,
-    region: "DE",
-    firstSeenAt: now - 30_000,
-    status: "Running",
-    agent: null,
-    cpuCores: 0.5,
-    cpuLimitCores: 8,
-    ramBytes: 256 * 2 ** 20,
-    ramLimitBytes: 32 * 2 ** 30,
-    ephemeralBytes: null,
-    ephemeralLimitBytes: null,
-    egressBytesPerSecond: null,
-    containers: [
-      {
-        id: `c-${id}`,
-        name: "runner",
-        status: "Running",
-        ready: true,
-        restarts: 0,
-        exitCode: null,
+  const limits = { resourceLimits: { cpuMillis: 2_000, memoryMiB: 4_096 } };
+  function enforcementPool(
+    name: string,
+    settings: Pick<PoolSnapshot, "resourceLimits">,
+    runners: [runner: string, pod: string][],
+  ): PoolSnapshot {
+    const key = name.toLowerCase();
+    return {
+      id: `pool-${key}`,
+      revision: 1,
+      name: `${name} pool`,
+      queue: `q-${key}`,
+      region: "DE",
+      inFlight: runners.length,
+      lastObservedAt: now,
+      queueAgents: [],
+      ...settings,
+      current: {
+        runners: runners.map(([runner, pod]) => ({
+          id: `r-${runner}`,
+          name: `ci-${runner}`,
+          state: "ready",
+          release: "0.2.0",
+          digest: null,
+          ...settings,
+          pods: [
+            {
+              ...podDefaults,
+              id: pod,
+              firstSeenAt: now - 30_000,
+              status: "Running",
+              cpuCores: 0.5,
+              ramBytes: 256 * 2 ** 20,
+              containers: [
+                { ...readyContainer(`c-${pod}`), status: "Running" },
+              ],
+            },
+          ],
+        })),
       },
-    ],
-  });
+    };
+  }
 
-  const route = createFleetRoutes({
-    authorize: async () => ({ githubUserId: 1, pools: "*" }),
-    readTargetLimit: async () => null,
+  const { pools } = await readFleet({
     reported: (podId) => reportedByPod.get(podId) ?? null,
     readPools: async () => [
-      {
-        id: "pool-enforced",
-        revision: 1,
-        name: "Enforced pool",
-        queue: "q-enforced",
-        region: "DE",
-        inFlight: 2,
-        lastObservedAt: now,
-        queueAgents: [],
-        resourceLimits: { cpuMillis: 2_000, memoryMiB: 4_096 },
-        current: {
-          runners: [
-            {
-              id: "r-cg",
-              name: "ci-cg",
-              state: "ready",
-              release: "0.2.0",
-              digest: null,
-              resourceLimits: { cpuMillis: 2_000, memoryMiB: 4_096 },
-              pods: [makePod("pod-cgroup")],
-            },
-            {
-              id: "r-sup",
-              name: "ci-sup",
-              state: "ready",
-              release: "0.2.0",
-              digest: null,
-              resourceLimits: { cpuMillis: 2_000, memoryMiB: 4_096 },
-              pods: [makePod("pod-sup")],
-            },
-          ],
-        },
-      },
-      {
-        id: "pool-unenforced",
-        revision: 1,
-        name: "Unenforced pool",
-        queue: "q-unenforced",
-        region: "DE",
-        inFlight: 2,
-        lastObservedAt: now,
-        queueAgents: [],
-        resourceLimits: { cpuMillis: 2_000, memoryMiB: 4_096 },
-        current: {
-          runners: [
-            {
-              id: "r-ok",
-              name: "ci-ok",
-              state: "ready",
-              release: "0.2.0",
-              digest: null,
-              resourceLimits: { cpuMillis: 2_000, memoryMiB: 4_096 },
-              pods: [makePod("pod-sup")],
-            },
-            {
-              id: "r-none",
-              name: "ci-none",
-              state: "ready",
-              release: "0.2.0",
-              digest: null,
-              resourceLimits: { cpuMillis: 2_000, memoryMiB: 4_096 },
-              pods: [makePod("pod-none")],
-            },
-          ],
-        },
-      },
-      {
-        id: "pool-unreported",
-        revision: 1,
-        name: "Unreported pool",
-        queue: "q-unreported",
-        region: "DE",
-        inFlight: 2,
-        lastObservedAt: now,
-        queueAgents: [],
-        resourceLimits: { cpuMillis: 2_000, memoryMiB: 4_096 },
-        current: {
-          runners: [
-            {
-              id: "r-p1",
-              name: "ci-p1",
-              state: "ready",
-              release: "0.2.0",
-              digest: null,
-              resourceLimits: { cpuMillis: 2_000, memoryMiB: 4_096 },
-              pods: [makePod("pod-partial-sup")],
-            },
-            {
-              id: "r-p2",
-              name: "ci-p2",
-              state: "ready",
-              release: "0.2.0",
-              digest: null,
-              resourceLimits: { cpuMillis: 2_000, memoryMiB: 4_096 },
-              pods: [makePod("pod-missing")],
-            },
-          ],
-        },
-      },
-      {
-        id: "pool-unlimited",
-        revision: 1,
-        name: "Unlimited pool",
-        queue: "q-unlimited",
-        region: "DE",
-        inFlight: 1,
-        lastObservedAt: now,
-        queueAgents: [],
-        current: {
-          runners: [
-            {
-              id: "r-unlim",
-              name: "ci-unlim",
-              state: "ready",
-              release: "0.2.0",
-              digest: null,
-              pods: [makePod("pod-unlim")],
-            },
-          ],
-        },
-      },
+      enforcementPool("Enforced", limits, [
+        ["cg", "pod-cgroup"],
+        ["sup", "pod-sup"],
+      ]),
+      enforcementPool("Unenforced", limits, [
+        ["ok", "pod-sup"],
+        ["none", "pod-none"],
+      ]),
+      enforcementPool("Unreported", limits, [
+        ["p1", "pod-partial-sup"],
+        ["p2", "pod-missing"],
+      ]),
+      enforcementPool("Unlimited", {}, [["unlim", "pod-unlim"]]),
     ],
   });
-
-  const { pools } = (await (
-    await route(new Request("https://example.invalid/v1/fleet"))
-  ).json()) as FleetResponse;
-  const actions = {
-    deleting: new Set<string>(),
-    power: {
-      changes: new Map(),
-      gates: undefined,
-      allowed: () => false,
-      change: () => {},
-    },
-  };
 
   // 1. All active runners reporting cgroup-v2 or supervisor -> Enforced.
   const enforcedPool = pools.find((p) => p.id === "pool-enforced")!;
-  const enforcedPanel = renderToStaticMarkup(
-    <PoolsPanel pool={enforcedPool} status="" actions={actions} />,
-  );
+  const enforcedPanel = renderPoolPanel(enforcedPool);
   expect(enforcedPanel).not.toContain("Limits not enforced");
   expect(enforcedPanel).not.toContain(">Enforced<");
 
   // 2. Any runner reporting none -> Not enforced (never looks active/enforced).
   const unenforcedPool = pools.find((p) => p.id === "pool-unenforced")!;
-  const unenforcedPanel = renderToStaticMarkup(
-    <PoolsPanel pool={unenforcedPool} status="" actions={actions} />,
-  );
+  const unenforcedPanel = renderPoolPanel(unenforcedPool);
   expect(unenforcedPanel).toContain("Limits not enforced");
   expect(unenforcedPanel).not.toContain(">Enforced<");
 
   // 3. Any runner missing telemetry -> Not checked (never Enforced).
   const unreportedPool = pools.find((p) => p.id === "pool-unreported")!;
-  const unreportedPanel = renderToStaticMarkup(
-    <PoolsPanel pool={unreportedPool} status="" actions={actions} />,
-  );
+  const unreportedPanel = renderPoolPanel(unreportedPool);
   expect(unreportedPanel).not.toContain("Not checked");
   expect(unreportedPanel).not.toContain("Limits not enforced");
   expect(unreportedPanel).not.toContain(">Enforced<");
 
   // 4. Pool with no configured limits -> no enforcement row.
   const unlimitedPool = pools.find((p) => p.id === "pool-unlimited")!;
-  const unlimitedPanel = renderToStaticMarkup(
-    <PoolsPanel pool={unlimitedPool} status="" actions={actions} />,
-  );
+  const unlimitedPanel = renderPoolPanel(unlimitedPool);
   expect(unlimitedPanel).not.toContain("Limit enforcement");
 
   // 5. Only failed enforcement needs attention in the directory.
@@ -1370,9 +1195,7 @@ test("surfaces limit enforcement state in fleet table, pool overview, and pool d
 test("flags grandfathered over-limit pools in Fleet, marks runners unhealthy when an extra container fails, and renders PoolLayoutFields headroom without ceiling prose", async () => {
   const now = Date.now();
   const pgDigest = `sha256:${"d".repeat(64)}`;
-  const route = createFleetRoutes({
-    authorize: async () => ({ githubUserId: 1, pools: "*" }),
-    readTargetLimit: async () => null,
+  const fleetData = await readFleet({
     readPodCeiling: async () => minimumPodResourceCeiling,
     readPools: async () => [
       {
@@ -1415,8 +1238,8 @@ test("flags grandfathered over-limit pools in Fleet, marks runners unhealthy whe
               digest: pgDigest,
               pods: [
                 {
+                  ...podDefaults,
                   id: "pod-multi",
-                  region: "DE",
                   firstSeenAt: now - 30_000,
                   status: "Running",
                   agent: {
@@ -1428,21 +1251,11 @@ test("flags grandfathered over-limit pools in Fleet, marks runners unhealthy whe
                     job: null,
                   },
                   cpuCores: 0.5,
-                  cpuLimitCores: 8,
                   ramBytes: 256 * 2 ** 20,
-                  ramLimitBytes: 32 * 2 ** 30,
                   ephemeralBytes: Math.round(8.5 * 2 ** 30),
                   ephemeralLimitBytes: 10 * 2 ** 30,
-                  egressBytesPerSecond: null,
                   containers: [
-                    {
-                      id: "c-runner",
-                      name: "runner",
-                      status: "Running",
-                      ready: true,
-                      restarts: 0,
-                      exitCode: null,
-                    },
+                    { ...readyContainer("c-runner"), status: "Running" },
                     {
                       id: "c-pg",
                       name: "postgres",
@@ -1460,10 +1273,6 @@ test("flags grandfathered over-limit pools in Fleet, marks runners unhealthy whe
       },
     ],
   });
-
-  const fleetData = (await (
-    await route(new Request("https://example.invalid/v1/fleet"))
-  ).json()) as FleetResponse;
   const { pools } = fleetData;
   expect(pools[0]!.podLimitsExceeded?.length).toBeGreaterThan(0);
 
@@ -1488,18 +1297,7 @@ test("flags grandfathered over-limit pools in Fleet, marks runners unhealthy whe
     }),
   );
 
-  const actions = {
-    deleting: new Set<string>(),
-    power: {
-      changes: new Map(),
-      gates: undefined,
-      allowed: () => false,
-      change: () => {},
-    },
-  };
-  const panelHtml = renderToStaticMarkup(
-    <PoolsPanel pool={pools[0]!} status="" actions={actions} />,
-  );
+  const panelHtml = renderPoolPanel(pools[0]!);
   expect(panelHtml).toContain("Saved limits exceed Bunny’s maximum");
   expect(panelHtml).not.toContain("Services per runner");
   expect(panelHtml).not.toContain("Persistent volumes");
@@ -1571,9 +1369,7 @@ test("flags grandfathered over-limit pools in Fleet, marks runners unhealthy whe
 });
 
 test("FleetTotals displays partial configured-limit coverage, canceled jobs, and no busy-share meter on Jobs card", async () => {
-  const route = createFleetRoutes({
-    authorize: async () => ({ githubUserId: 1, pools: "*" }),
-    readTargetLimit: async () => null,
+  const fleet = await readFleet({
     readJobCounts: async () =>
       new Map([
         [
@@ -1604,27 +1400,11 @@ test("FleetTotals displays partial configured-limit coverage, canceled jobs, and
               resourceLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
               pods: [
                 {
+                  ...podDefaults,
                   id: "p1",
-                  region: "DE",
-                  firstSeenAt: null,
-                  status: "running",
-                  agent: null,
                   cpuCores: 1.5,
-                  cpuLimitCores: 8,
                   ramBytes: 4 * 2 ** 30,
-                  ramLimitBytes: 32 * 2 ** 30,
-                  ephemeralBytes: null,
-                  ephemeralLimitBytes: null,
-                  egressBytesPerSecond: null,
-                  containers: [
-                    {
-                      id: "c1",
-                      name: "runner",
-                      ready: true,
-                      restarts: 0,
-                      exitCode: null,
-                    },
-                  ],
+                  containers: [readyContainer("c1")],
                 },
               ],
             },
@@ -1651,27 +1431,11 @@ test("FleetTotals displays partial configured-limit coverage, canceled jobs, and
               digest: null,
               pods: [
                 {
+                  ...podDefaults,
                   id: "p2",
-                  region: "DE",
-                  firstSeenAt: null,
-                  status: "running",
-                  agent: null,
                   cpuCores: 3.0,
-                  cpuLimitCores: 8,
                   ramBytes: 12 * 2 ** 30,
-                  ramLimitBytes: 32 * 2 ** 30,
-                  ephemeralBytes: null,
-                  ephemeralLimitBytes: null,
-                  egressBytesPerSecond: null,
-                  containers: [
-                    {
-                      id: "c2",
-                      name: "runner",
-                      ready: true,
-                      restarts: 0,
-                      exitCode: null,
-                    },
-                  ],
+                  containers: [readyContainer("c2")],
                 },
               ],
             },
@@ -1680,10 +1444,6 @@ test("FleetTotals displays partial configured-limit coverage, canceled jobs, and
       },
     ],
   });
-
-  const fleet = (await (
-    await route(new Request("https://example.invalid/v1/fleet"))
-  ).json()) as FleetResponse;
   const totalsHtml = renderToStaticMarkup(
     <FleetTotals
       values={fleet.totals}
@@ -1705,22 +1465,7 @@ test("FleetTotals displays partial configured-limit coverage, canceled jobs, and
   expect(totalsHtml).toContain("10 passed, 2 failed, 3 canceled");
   expect(totalsHtml).not.toContain('data-metric="jobs"');
 
-  const poolHtml = renderToStaticMarkup(
-    <PoolsPanel
-      pool={fleet.pools[0]!}
-      status=""
-      period="24h"
-      actions={{
-        deleting: new Set(),
-        power: {
-          changes: new Map(),
-          gates: undefined,
-          allowed: () => false,
-          change: () => {},
-        },
-      }}
-    />,
-  );
+  const poolHtml = renderPoolPanel(fleet.pools[0]!, { period: "24h" });
   expect(poolHtml).toContain("10 passed, 2 failed, 3 canceled");
 
   // RunnerDetail matches Fleet/Pool configured-limit rules for both configured and unconfigured pools.
@@ -1753,9 +1498,7 @@ test("FleetTotals displays partial configured-limit coverage, canceled jobs, and
 });
 
 test("Fleet distinguishes an unreadable Buildkite queue from runner startup and shows recorded data", async () => {
-  const route = createFleetRoutes({
-    authorize: async () => ({ githubUserId: 1, pools: "*" }),
-    readTargetLimit: async () => null,
+  const fleet = await readFleet({
     readPools: async () => [
       {
         id: "pilot",
@@ -1779,18 +1522,12 @@ test("Fleet distinguishes an unreadable Buildkite queue from runner startup and 
               resourceLimits: { cpuMillis: 1_000 },
               pods: [
                 {
+                  ...podDefaults,
                   id: "pod",
-                  region: "DE",
-                  firstSeenAt: null,
                   status: "Running",
                   agent: "unknown",
                   cpuCores: null,
-                  cpuLimitCores: 8,
                   ramBytes: 0,
-                  ramLimitBytes: 32 * 2 ** 30,
-                  ephemeralBytes: null,
-                  ephemeralLimitBytes: null,
-                  egressBytesPerSecond: null,
                   containers: [
                     {
                       id: "c",
@@ -1810,9 +1547,6 @@ test("Fleet distinguishes an unreadable Buildkite queue from runner startup and 
       },
     ],
   });
-  const fleet = (await (
-    await route(new Request("https://example.invalid/v1/fleet"))
-  ).json()) as FleetResponse;
   expect(summarizeFleetHealth(fleet, undefined).label).toBe("Attention");
   const attention = collectFleetAttentionItems(fleet, {
     alerts: Array.from({ length: 5 }, (_, i) => ({
@@ -1832,15 +1566,7 @@ test("Fleet distinguishes an unreadable Buildkite queue from runner startup and 
     }),
   );
   const rows = containerRows(fleet.pools);
-  const table = renderToStaticMarkup(
-    <RunnerTable
-      rows={rows}
-      pools={fleet.pools}
-      completeCoverage
-      state={initialRunnerTableState}
-      onChange={() => {}}
-    />,
-  );
+  const table = renderRunnerTable(fleet.pools, rows);
   const detail = renderToStaticMarkup(
     <RunnerDetail row={rows[0]!} viewLogs={false} />,
   );
@@ -1935,9 +1661,7 @@ test("RemoteBuilderFields renders plain-language no-Docker note, preserves maske
   expect(html.replace(/<[^>]+>/g, " ").toLowerCase()).not.toContain("ceiling");
 
   // Keep configured endpoints off Overview and never expose stored secrets.
-  const route = createFleetRoutes({
-    authorize: async () => ({ githubUserId: 1, pools: "*" }),
-    readTargetLimit: async () => null,
+  const response = await requestFleet({
     readPools: async () => [
       {
         id: "pool-bk",
@@ -1957,27 +1681,11 @@ test("RemoteBuilderFields renders plain-language no-Docker note, preserves maske
       },
     ],
   });
-  const fleetText = await (
-    await route(new Request("https://example.invalid/v1/fleet"))
-  ).text();
+  const fleetText = await response.text();
   expect(fleetText).not.toContain("should-never-leak");
   expect(fleetText).not.toContain("v1:");
   const fleet = JSON.parse(fleetText) as FleetResponse;
-  const panelHtml = renderToStaticMarkup(
-    <PoolsPanel
-      pool={fleet.pools[0]!}
-      status=""
-      actions={{
-        deleting: new Set(),
-        power: {
-          changes: new Map(),
-          gates: undefined,
-          allowed: () => false,
-          change: () => {},
-        },
-      }}
-    />,
-  );
+  const panelHtml = renderPoolPanel(fleet.pools[0]!);
   expect(fleetText).toContain("tls://buildkit.internal:1234");
   expect(panelHtml).not.toContain("tls://buildkit.internal:1234");
   expect(panelHtml).not.toContain("Remote image builder");
