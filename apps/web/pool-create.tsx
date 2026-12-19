@@ -1132,7 +1132,7 @@ export function CreatePool({
     let githubRouting;
     if (editRouting) {
       const values = new FormData(event.currentTarget);
-      const fields = routeValues(values);
+      const fields = routeValues(values, routingBackend);
       if (!values.has("githubRevision") || !fields) {
         setAdvanced(true);
         setStatus(
@@ -2116,7 +2116,7 @@ export function CreatePool({
                   <code className="wrap-anywhere">{pinnedDigest}</code>
                 </Alert>
               )}
-              {editRouting && <NewPoolRoute />}
+              {editRouting && <NewPoolRoute routingBackend={routingBackend} />}
               <RunnerPackingPreview
                 runnerCount={maxRunners}
                 runnerLimits={liveRunnerLimits}

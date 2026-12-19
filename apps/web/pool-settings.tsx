@@ -1457,9 +1457,10 @@ export function PoolSettings({
       target={statusTarget}
     />
   );
+  const routingBackend = view?.routingBackend;
   const canRoute =
     isInstallationAdmin(session) &&
-    (view?.routingBackend === "github" || view?.routingBackend === "shared");
+    (routingBackend === "github" || routingBackend === "shared");
   const hrefFor = (settingsSection: PoolSettingsSection) =>
     dashboardHref({
       section: "pools",
@@ -1526,7 +1527,10 @@ export function PoolSettings({
         >
           {page === "routing" &&
             (canRoute && isInstallationAdmin(session) ? (
-              <GitHubApp session={session} onlyPool={poolId} />
+              <GitHubApp
+                session={session}
+                onlyPool={{ poolId, routingBackend }}
+              />
             ) : (
               <UnavailableState
                 message="Routing requires a GitHub pool and installation admin access."
