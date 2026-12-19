@@ -1063,5 +1063,7 @@ and `view-policy` to open Settings.
    Removing runners needs provider writes and the five retirement checks.
    Archival keeps the pool ID and history and removes the saved agent credential.
 
-Setting the flag back to `off` blocks new deletions. Existing archives remain
-in the database, so rollback still requires a manager that understands them.
+Setting the flag back to `off` blocks new deletions. Any deletion already
+underway continues until the runners are gone and all operations are resolved.
+The manager then archives the pool. Archives remain in the database, so
+rollback still requires a manager that understands them.
