@@ -325,7 +325,7 @@ test("the pool card's scaling warnings open that pool's settings", async () => {
       pool={pool}
       status=""
       session={session}
-      actions={{ deleting: new Set(), power, settings: Boolean(session) }}
+      actions={{ deleting: new Set(), power }}
     />
   );
   expect(renderToStaticMarkup(panel(missing, policyViewer))).toContain(
@@ -368,7 +368,7 @@ test("a pool page shows its policy notice and the matching policy alert once, wi
       status=""
       session={alertAdmin}
       alerts={{ alerts: [policyAlert] }}
-      actions={{ deleting: new Set(), power, settings: true }}
+      actions={{ deleting: new Set(), power }}
     />,
   );
   expect(html.match(/data-slot="attention-item"/g)).toHaveLength(1);

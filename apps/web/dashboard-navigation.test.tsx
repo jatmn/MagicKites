@@ -278,28 +278,32 @@ test("Pools in the sidebar expands to the pools and pages the user can open", ()
     "Runner setup",
   ]);
 
-  // On the Pools list the tree stays closed and Pools still opens the list.
-  const list = strip(
-    renderToStaticMarkup(
-      <DashboardNav route={{ section: "pools" }} canSeeUsage pools={pools} />,
-    ),
-  );
+  const nav = (href: string) =>
+    strip(
+      renderToStaticMarkup(
+        <DashboardNav
+          route={parseDashboardRoute(href)}
+          canSeeUsage
+          pools={pools}
+        />,
+      ),
+    );
+  const list = nav("#/pools");
   expect(list).toContain(
     '<a href="#/pools" data-section="pools" aria-current="page">',
   );
   expect(list).toMatch(
-    /<button type="button" aria-expanded="false" aria-controls="([^"]+)" aria-label="Pools submenu">.*<ul id="\1" hidden="">/,
+    /<button type="button" aria-expanded="true" aria-controls="([^"]+)" aria-label="Pools submenu">.*<ul id="\1">/,
   );
+  expect(list.match(/aria-expanded="false"/g)).toHaveLength(2);
+  for (const href of ["#/fleet", "#/usage"]) {
+    expect(nav(href).match(/aria-expanded="false"/g)).toHaveLength(3);
+  }
 
-  const html = strip(
-    renderToStaticMarkup(
-      <DashboardNav
-        route={{ section: "pools", poolId: "linux-a", subpage: "settings" }}
-        canSeeUsage
-        pools={pools}
-      />,
-    ),
+  expect(nav("#/pools/linux-a?period=7d")).toContain(
+    'href="#/pools/linux-a?period=7d"',
   );
+  const html = nav("#/pools/linux-a/settings/routing");
   expect(html).toContain(
     '<a href="#/pools" data-section="pools" aria-current="location">',
   );

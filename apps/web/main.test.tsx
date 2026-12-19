@@ -701,8 +701,10 @@ test("pool pages expose only the selected content and enforce pool-specific gran
   const html = () => harness.html("pools-panel");
   await waitFor(() => html().includes("ci-linux"));
   expect(html().match(/data-slot="stat-card"/g)).toHaveLength(6);
-  expect(html()).toContain('href="#/pools/pool-a/settings/scaling"');
-  expect(html()).not.toContain('href="#/pools/pool-a/runner-setup"');
+  expect(html()).not.toContain('aria-label="Pool pages"');
+  const nav = harness.html("dashboard-navigation");
+  expect(nav).toContain('href="#/pools/pool-a/settings/scaling"');
+  expect(nav).not.toContain('href="#/pools/pool-a/runner-setup"');
   expect(harness.html("runner-table")).toBe("");
   harness.navigate("#/pools/pool-a/runners");
   expect(html()).not.toContain('data-slot="stat-card"');
@@ -719,7 +721,9 @@ test("pool pages expose only the selected content and enforce pool-specific gran
   expect(html()).toContain("Ask a pool administrator for access");
   harness.navigate("#/pools/pool-b/settings/scaling");
   expect(html()).toContain("Ask a pool administrator for access");
-  expect(html()).toContain('href="#/pools/pool-b/runner-setup"');
+  expect(harness.html("dashboard-navigation")).toContain(
+    'href="#/pools/pool-b/runner-setup"',
+  );
   expect(html()).not.toContain("ci-01");
   harness.navigate("#/pools/missing/settings/scaling");
   expect(html()).toBe("");

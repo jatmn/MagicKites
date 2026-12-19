@@ -698,7 +698,6 @@ test("pool settings delete a pool only after a confirmation that names it and it
         actions={{
           deleting: new Set(),
           power: makeControls(),
-          settings: true,
           ...(canDelete ? { remove } : {}),
         }}
       />,

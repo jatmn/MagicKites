@@ -1420,35 +1420,32 @@ describe("apps/web/ui shared layer", () => {
     expect(html.match(/<ul [^>]*hidden=""/g)).toHaveLength(1);
   });
 
-  test("SidebarNav keeps toggled branches while navigating and reveals the new current item", () => {
-    let state: SidebarNavExpansion = {
-      expanded: new Set(["pools", "pool:alpha"]),
-      revealed: "pools\0pool:alpha",
+  test("SidebarNav keeps manual toggles only until the next navigation", () => {
+    let state: SidebarNavExpansion = { expanded: new Set(), revealed: "" };
+    const navigate = (route: string, ...ids: string[]) => {
+      state = sidebarNavExpansion(state, { type: "reveal", route, ids });
+      return [...state.expanded];
     };
-    state = sidebarNavExpansion(state, { type: "toggle", id: "pool:gamma" });
+    const pool = ["pools", "pool:alpha"];
+    navigate("#/pools/alpha/settings/scaling", ...pool);
+    state = sidebarNavExpansion(state, { type: "toggle", id: "pool:beta" });
     state = sidebarNavExpansion(state, { type: "toggle", id: "pool:alpha" });
-    expect([...state.expanded]).toEqual(["pools", "pool:gamma"]);
-
-    // Revisiting the same location keeps the user's choice.
-    expect(
-      sidebarNavExpansion(state, {
-        type: "reveal",
-        ids: ["pools", "pool:alpha"],
-      }),
-    ).toBe(state);
-    // Leaving the pools keeps the tree as it was.
-    state = sidebarNavExpansion(state, { type: "reveal", ids: [] });
-    expect([...state.expanded]).toEqual(["pools", "pool:gamma"]);
-    // Moving to another pool opens it without closing the others.
-    state = sidebarNavExpansion(state, {
-      type: "reveal",
-      ids: ["pools", "pool:beta"],
-    });
-    expect(state.expanded).toEqual(
-      new Set(["pools", "pool:gamma", "pool:beta"]),
-    );
+    expect(navigate("#/pools/alpha/settings/scaling", ...pool)).toEqual([
+      "pools",
+      "pool:beta",
+    ]);
+    expect(navigate("#/pools/alpha/settings/routing", ...pool)).toEqual(pool);
+    expect(navigate("#/pools/beta", "pools", "pool:beta")).toEqual([
+      "pools",
+      "pool:beta",
+    ]);
+    expect(navigate("#/pools", "pools")).toEqual(["pools"]);
     state = sidebarNavExpansion(state, { type: "toggle", id: "pools" });
     expect(state.expanded.has("pools")).toBe(false);
+    for (const route of ["#/fleet", "#/usage"]) {
+      navigate("#/pools/alpha", ...pool);
+      expect(navigate(route)).toEqual([]);
+    }
   });
 
   test("toast placement follows the focused modal and falls back to the open native or Radix dialog", () => {

@@ -17,8 +17,8 @@ export interface SideMenuProps<T extends string = string> {
 }
 
 /**
- * Shared sub-page side menu for multi-page sections (Settings, Users, Pool
- * settings). Each item links to its own URL and marks the active page with
+ * Shared sub-page side menu for multi-page sections (Settings, Users).
+ * Each item links to its own URL and marks the active page with
  * `aria-current="page"`.
  */
 export function SideMenu<T extends string>({
