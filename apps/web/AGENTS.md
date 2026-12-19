@@ -62,6 +62,14 @@ Dashboard work uses the stack above.
 - Analytics is the visual reference: new pages reuse its tab bar, cards, and type scale.
 - Use design tokens and Tailwind utilities only — no static inline `style` props and no hard-coded colors or font sizes (runtime-computed values such as dynamic widths or coordinates are allowed).
 
+## Settings template
+
+- Each pool settings tab and admin settings page groups editable content in one or more shared `Card` or `FormSection` sections. Use `StatCard` for read-only summary metrics.
+- Keep help beside its label. Use `FormField` with `help`, or put the label and `FieldHelp` / `InfoTip` together in an inline flex row.
+- Put the primary Save `Button` and secondary actions such as Reload or Cancel in one row. Prefer the `FormSection` footer. Allow wrapping on small screens.
+- Hide fields that do not apply to the selected backend or mode. Preserve saved values for hidden fields.
+- Extend the rendered settings tests when adding a tab or page. They cover composition across components that static checks cannot follow.
+
 ## CI enforcement
 
 `bun run lint` enforces these rules on every PR via `oxlint`, `scripts/check-styles.ts`, and `scripts/check-web-rules.ts`:
@@ -78,6 +86,7 @@ Dashboard work uses the stack above.
 - An element labelled or headed "Needs attention" fails (`page-attention-list`); use `AttentionList`.
 - `role="switch"` or `aria-checked` on a page element, or a Radix Switch import, fails (`page-switch`); use `Switch` or `LabeledSwitch`.
 - `Card` children other than `CardHeader`, `CardContent`, or `CardFooter`, and `CardHeader` inside `CardContent`, fail (`card-structure`).
+- Settings controls outside a shared section (`settings-section`), help tips directly in a grid or block (`field-help-inline`), and statically separate submit and secondary actions in a form (`form-action-row`) fail.
 - A button labelled exactly "Refresh", or a refresh-labelled button whose handler refetches queries, outside the dashboard shell fails (`page-refresh-button`). The dashboard shell (`dashboard-shell.tsx`) is also exempt from `surface-token` and `page-notice`.
 - Routed pages that do not render a shared page header imported from `apps/web/ui/` fail.
 - Duplicate CSS declaration blocks, duplicate selectors, CSS line-budget growth, and unallowlisted page-prefixed CSS selectors fail.

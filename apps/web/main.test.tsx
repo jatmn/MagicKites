@@ -1,6 +1,11 @@
+import { settingsPages } from "./dashboard-navigation.ts";
+import {
+  expectSettingsTemplate,
+  renderLoadedGitHub,
+} from "./tests/settings-template.ts";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { isValidElement, type ReactElement, type ReactNode } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+import { renderToReadableStream, renderToStaticMarkup } from "react-dom/server";
 import type { AlertsPayload } from "./activity-model.ts";
 import { describeFleetLoadError, type FleetResponse } from "./fleet-model.ts";
 import { CapacityLimits } from "./limits.tsx";
@@ -2895,6 +2900,53 @@ test("Users subpages keep the access editor bound to one session and page", asyn
   expect(next()).toBe(false);
   expect(users()).toBeNull();
   expect(harness.html(intro)).toContain("Ask an installation administrator");
+});
+
+// Domain and Maintenance use separate manager-owned roots, covered alongside
+// their editors in pool-settings.test.tsx.
+test("admin settings pages use the shared settings template", async () => {
+  const podCeiling = { cpuMillis: 4000, memoryBytes: 16 * 2 ** 30 };
+  const data = {
+    ...healthyFleet,
+    limits: { maxReplicasPerAppPerRegion: 5, podCeiling },
+  };
+  cleanup.push(resetQueries);
+  queries.setQueryData(["settings", "runner-sizes"], {
+    podCeiling,
+    namedSizes: [],
+    hiddenPresets: [],
+  });
+  queries.setQueryData(["settings", "prices"], { rateCards: [] });
+  queries.setQueryData(["api-usage", "24h"], {
+    from: 0,
+    to: 60_000,
+    width: 60_000,
+    buckets: [],
+    quotas: [],
+    errorCauses: [],
+  });
+  await Promise.all(
+    settingsPages.map(async ({ id }) => {
+      if (id === "domain" || id === "maintenance") return;
+      const page = (
+        <SettingsContent
+          page={id}
+          data={data}
+          session={adminSession}
+          selected={undefined}
+          jobs={undefined}
+          jobsError={undefined}
+          refresh={() => {}}
+        />
+      );
+      // Resolve the lazy panel before inspecting its markup.
+      const stream = await renderToReadableStream(page);
+      await stream.allReady;
+      let html = await new Response(stream).text();
+      if (id === "github") html = renderLoadedGitHub(page);
+      expectSettingsTemplate(html, id, id === "github" ? 1 : 0);
+    }),
+  );
 });
 
 test("Settings links each page and isolates a mixed viewer’s limits from installation-only controls", async () => {

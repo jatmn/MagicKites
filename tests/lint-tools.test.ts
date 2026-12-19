@@ -1064,6 +1064,51 @@ test("check-web-rules keeps formatters, disclosures, card sections and refresh i
   ).toBe(true);
 });
 
+test("settings guard fields, inline help and related form actions independently", () => {
+  const repoRoot = makeTempDir("magickites-settings-");
+  const file = "apps/web/pool-settings.tsx";
+  const check = (component: string) => {
+    writeRel(
+      repoRoot,
+      file,
+      `import { Card, FormSection } from "./ui/index.ts";
+      ${component}
+      const Search = async () => <Input />;`,
+    );
+    return checkWebRules({
+      repoRoot,
+      trackedFiles: [file],
+      baseline: { violations: {}, semanticControlExceptions: [] },
+    });
+  };
+  const form = (body: string) =>
+    check(`export const RoutingSettings = () =>
+    <form>{ready && <>${body}</>}</form>;`).errors;
+  const save = '<Button type="submit">Save</Button>';
+  const reload = "<Button>Reload settings</Button>";
+  const field = '<Label>Order</Label><FieldHelp label="Order" />';
+  expect(
+    form(`<FormSection footer={<>${save}${reload}</>}>
+    <div className="flex">${field}</div><Input /></FormSection>
+    <Card><CardContent><FormField help="Time"><NativeSelect /></FormField></CardContent></Card>`),
+  ).toEqual([]);
+  expect(
+    form(`<FormSection><div className="flex">
+    <div>${save}</div><div>${reload}</div></div></FormSection>`),
+  ).toEqual([]);
+  const errors = form(`<div><Input /></div><FormSection>
+    <fieldset className="grid">${field}</fieldset>
+    <div><label>Time</label><InfoTip /></div>
+    <div>${save}</div><div>${reload}</div></FormSection>`);
+  expect(errors.join("\n")).toContain("settings-section has 1 violation");
+  expect(errors.join("\n")).toContain("field-help-inline has 2 violations");
+  expect(errors.join("\n")).toContain("form-action-row has 1 violation");
+  const bare = check(`export function PoolSettings() {
+      return <FormField label="Order"><Input /></FormField>;
+    }`);
+  expect(bare.counts[file]).toEqual({ "settings-section": 1 });
+});
+
 test("check-web-rules keeps surfaces, notices, attention lists, switches and disclosures on shared components", () => {
   const root = makeTempDir("magickites-web-shared-surfaces-");
   const emptyBaseline: WebRulesBaseline = {

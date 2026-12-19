@@ -795,7 +795,8 @@
         "raw-text-child": 3
       },
       "apps/web/api-usage.tsx": {
-        "missing-page-header": 1
+        "missing-page-header": 1,
+        "settings-section": 1
       },
       "apps/web/dashboard-pages.tsx": {
         "surface-token": 2
@@ -860,6 +861,8 @@
     "knownRules": [
       "ad-hoc-surface",
       "bare-placeholder",
+      "field-help-inline",
+      "form-action-row",
       "hardcoded-color",
       "hardcoded-font-size",
       "missing-page-header",
@@ -867,6 +870,7 @@
       "page-notice",
       "raw-paragraph",
       "raw-text-child",
+      "settings-section",
       "surface-token"
     ]
   }
