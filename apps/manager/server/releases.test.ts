@@ -973,46 +973,8 @@ test("each pool's rollout reports what it waits on from stored runner, observati
     runnerIds: ["runner-old"],
     since: at,
   });
-  await f.sqlite.runBatch([{ sql: "DELETE FROM operations" }]);
-  await replacement(f, {
-    id: "op-2",
-    phase: "deferred",
-    at,
-    finishedAt: at,
-    errorCode: "upgrade-smoke-failed",
-  });
-  expect(await rollout()).toMatchObject({
-    state: "smoke-failed",
-    reason: "upgrade-smoke-failed",
-    since: at,
-  });
-  await f.sqlite.runBatch([{ sql: "DELETE FROM operations" }]);
-  await replacement(f, {
-    id: "op-3",
-    phase: "needs_attention",
-    at,
-    finishedAt: at,
-    errorCode: "replacement-preflight-unknown",
-  });
-  expect(await rollout()).toMatchObject({
-    state: "needs-attention",
-    reason: "replacement-preflight-unknown",
-  });
-  await f.sqlite.runBatch([{ sql: "DELETE FROM operations" }]);
-  await replacement(f, {
-    id: "op-4",
-    phase: "deferred",
-    at,
-    finishedAt: at,
-    errorCode: "replacement-headroom",
-  });
-  expect(await rollout()).toMatchObject({
-    state: "waiting",
-    reason: "replacement-headroom",
-    candidates: ["runner-old"],
-  });
-  // Smoke codes that aren't a failed check: superseded is a normal end, the others need attention.
-  const smokeEnd = async (errorCode: string, phase: string) => {
+
+  async function finish(phase: string, errorCode: string, reason = "upgrade") {
     await f.sqlite.runBatch([{ sql: "DELETE FROM operations" }]);
     await replacement(f, {
       id: `op-${errorCode}`,
@@ -1020,47 +982,43 @@ test("each pool's rollout reports what it waits on from stored runner, observati
       at,
       finishedAt: at,
       errorCode,
+      reason,
     });
-    return rollout();
-  };
-  expect(await smokeEnd("upgrade-smoke-superseded", "deferred")).toMatchObject({
+  }
+  async function needsAttention(reason: string) {
+    await finish("needs_attention", reason);
+    expect(await rollout()).toMatchObject({ state: "needs-attention", reason });
+  }
+  await finish("deferred", "upgrade-smoke-failed");
+  expect(await rollout()).toMatchObject({
+    state: "smoke-failed",
+    reason: "upgrade-smoke-failed",
+    since: at,
+  });
+  await needsAttention("replacement-preflight-unknown");
+  await finish("deferred", "replacement-headroom");
+  expect(await rollout()).toMatchObject({
     state: "waiting",
-    reason: null,
+    reason: "replacement-headroom",
+    candidates: ["runner-old"],
   });
-  expect(
-    await smokeEnd("upgrade-smoke-unconfirmed", "needs_attention"),
-  ).toMatchObject({
-    state: "needs-attention",
-    reason: "upgrade-smoke-unconfirmed",
-  });
-  expect(
-    await smokeEnd("upgrade-smoke-trigger-deadline", "needs_attention"),
-  ).toMatchObject({
-    state: "needs-attention",
-    reason: "upgrade-smoke-trigger-deadline",
-  });
-  expect(
-    await smokeEnd("upgrade-smoke-read-unavailable", "needs_attention"),
-  ).toMatchObject({
-    state: "needs-attention",
-    reason: "upgrade-smoke-read-unavailable",
-  });
-  expect(
-    await smokeEnd("upgrade-smoke-cluster-mismatch", "deferred"),
-  ).toMatchObject({
+  // Superseded is a normal end. An unconfirmed check still needs attention.
+  await finish("deferred", "upgrade-smoke-superseded");
+  expect(await rollout()).toMatchObject({ state: "waiting", reason: null });
+  await needsAttention("upgrade-smoke-unconfirmed");
+  await needsAttention("upgrade-smoke-trigger-deadline");
+  await needsAttention("upgrade-smoke-read-unavailable");
+  await finish("deferred", "upgrade-smoke-cluster-mismatch");
+  expect(await rollout()).toMatchObject({
     state: "smoke-failed",
     reason: "upgrade-smoke-cluster-mismatch",
   });
   // An idle refresh is not part of the rollout.
-  await f.sqlite.runBatch([{ sql: "DELETE FROM operations" }]);
-  await replacement(f, {
-    id: "op-5",
-    phase: "needs_attention",
-    at,
-    finishedAt: at,
-    errorCode: "replacement-preflight-unknown",
-    reason: "idle-refresh",
-  });
+  await finish(
+    "needs_attention",
+    "replacement-preflight-unknown",
+    "idle-refresh",
+  );
   expect(await rollout()).toMatchObject({ state: "waiting", reason: null });
 
   // A failed registry lookup is shown once discovery has run.
@@ -1092,14 +1050,7 @@ test("each pool's rollout reports what it waits on from stored runner, observati
   ]);
 
   // A release change after the last failure starts over, and counts from the change.
-  await f.sqlite.runBatch([{ sql: "DELETE FROM operations" }]);
-  await replacement(f, {
-    id: "op-6",
-    phase: "deferred",
-    at,
-    finishedAt: at,
-    errorCode: "upgrade-smoke-failed",
-  });
+  await finish("deferred", "upgrade-smoke-failed");
   registryUp = true;
   await f.get(3, "?discover=1");
   const changed = await f.put(3, "pool-a", {
