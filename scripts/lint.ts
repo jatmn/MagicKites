@@ -16,6 +16,7 @@ import {
 import { findUnusedTypeScriptFiles } from "./check-unused.ts";
 import { checkWebRules, type WebRulesBaseline } from "./check-web-rules.ts";
 import { ensureNativeTool } from "./lint-tools.ts";
+import { checkTestCost } from "./test-cost.ts";
 
 export interface LintBaseline {
   formatScope: FormatScope;
@@ -452,6 +453,7 @@ export function validateBaselineShrinkOnly(
 }
 
 async function main(): Promise<void> {
+  checkTestCost();
   const repoRoot = resolve(import.meta.dir, "..");
   const baselinePath = resolve(repoRoot, "scripts/lint-baseline.json");
   const updateBaseline = process.argv.includes("--update-baseline");

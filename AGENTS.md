@@ -14,6 +14,14 @@ Follow these rules for every change in this repository. For any dashboard change
 - Never add a lint or type suppression (`@ts-ignore`, `@ts-expect-error`, `oxlint-disable*`, `eslint-disable*`, `bun-fmt-ignore`, `prettier-ignore`) to get CI green. Any justified suppression must include an inline reason on the same or immediately preceding line.
 - Never raise counts or budgets in `scripts/lint-baseline.json`. When you clear existing violations, run `bun scripts/lint.ts --update-baseline` to lock in the lower baseline. The one exception is the PR that adds a new web rule: it records that rule's existing violations once with `bun scripts/lint.ts --update-baseline --record-new-rule=<rule>`, which refuses any rule the baseline has ever recorded (it keeps their names in `web.knownRules`). Never hand-edit the file.
 
+## Test cost and review
+
+- Aim for 30 nonblank test and fixture lines per 100 production lines across MagicKites. Run `bun scripts/test-cost.ts` to inspect the diff. Follow the [test cost policy](docs/test-cost.md) when lint asks for a `Test cost:` explanation.
+- Find the existing owner, case and fixture first. Extend the nearest case for each distinct failure. Use the existing manager operations, provider clients in `packages/providers/`, control engine and store contracts, and dashboard primitives. Explain why reuse is impossible before adding a second implementation, harness or fixture.
+- Test a behavior at its cheapest reliable layer. Preserve checks that need a real database, process or image. Prefer a clock or completion signal over sleeps. Never pad production, weaken assertions, add retries or raise timeouts to meet a metric.
+- Pullfrog, CodeRabbit, Copilot and human reviewers should flag duplicated setup, unrelated rewrites, avoidable waits, repeated startup and lost assertions. Cite the changed line, the existing helper or check and the smaller fix. Compare the same case on base and head before claiming a slowdown. Never request deletion solely for size.
+- When monitoring a PR, treat a current GitHub Actions test cost `CHANGES_REQUESTED` as blocking. Check the latest head, description, required checks and open reviews after the fix. An advisory calls for inspection. For cleanup, identify the surviving assertion or the retired behavior.
+
 ## Bun native, fast tools
 
 - Use Bun for installs, scripts, type-checking (`bun check`), formatting (`bun fmt`), and tests (`bun test`).
