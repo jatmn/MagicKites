@@ -29,6 +29,10 @@ import { utcBudgetPeriod } from "../budget/budget.ts";
 import { runPass } from "../loop/loop.ts";
 import { rotateRunnerCredential } from "../store/runner-credentials.ts";
 import { collectAnalyticsJobs } from "../loop/analytics.ts";
+import type {
+  UpgradeSmoke,
+  UpgradeSmokeTarget,
+} from "../../providers/upgrade-smoke.ts";
 import type { BuildkiteRegistration } from "../../providers/buildkite.ts";
 import {
   BunnyWriteClient,
@@ -2461,6 +2465,10 @@ test("an automatic upgrade that accepted reduced capacity retires first on a ful
   expect(f.runners().filter(({ state }) => state === "ready")).toHaveLength(2);
 });
 
+function smokeProbe(read: UpgradeSmoke["read"]): UpgradeSmoke {
+  return { matchesCluster: async () => true, start: async () => {}, read };
+}
+
 test.each(["passed", "failed"] as const)(
   "an approved single-runner release update waits for idle and verifies the new digest (smoke %s)",
   async (smoke) => {
@@ -2549,8 +2557,7 @@ test("a create-first upgrade waits for the successor smoke job before starting r
   const [original] = await poolOf(f, 1);
   let status: "pending" | "passed" = "pending";
   let readUnavailable = false;
-  const attempts: import("../../providers/upgrade-smoke.ts").UpgradeSmokeTarget[] =
-    [];
+  const attempts: UpgradeSmokeTarget[] = [];
   f.deps.upgradeSmoke = {
     matchesCluster: async () => true,
     start: async (target) => {
@@ -2682,11 +2689,7 @@ test("a registration after an upgrade timeout does not replace its missing smoke
 test("an unbound timed-out upgrade retirement leaves spare capacity available immediately", async () => {
   const f = await fixture({ poolCeiling: 3 });
   const [original] = await poolOf(f, 1);
-  f.deps.upgradeSmoke = {
-    matchesCluster: async () => true,
-    start: async () => {},
-    read: async () => "passed",
-  };
+  f.deps.upgradeSmoke = smokeProbe(async () => "passed");
   const upgrade = await store_submit_system(f, original!.id, { upgrade: true });
   expect((await advance(f.deps, upgrade)).outcome).toBe("replacement-first");
   expect((await advance(f.deps, upgrade)).outcome).toBe("created");
@@ -2726,11 +2729,7 @@ test("rolling back a create-first upgrade retires the extra runner in a full man
       "UPDATE pools SET image_digest = ? WHERE pool_id = 'pool-a'",
       [upgradeDigest],
     );
-    f.deps.upgradeSmoke = {
-      matchesCluster: async () => true,
-      start: async () => {},
-      read: async () => smoke,
-    };
+    f.deps.upgradeSmoke = smokeProbe(async () => smoke);
     const upgrade = await store_submit_system(f, original!.id, {
       upgrade: true,
       digest: upgradeDigest,
@@ -2787,23 +2786,14 @@ test("lifting a shutdown hold lets a verified replacement finish in a full manua
     upgraded,
   ]);
   let status: "pending" | "passed" = "pending";
-  f.deps.upgradeSmoke = {
-    matchesCluster: async () => true,
-    start: async () => {},
-    read: async () => status,
-  };
+  f.deps.upgradeSmoke = smokeProbe(async () => status);
   const upgrade = await store_submit_system(f, original!.id, { upgrade: true });
   await advance(f.deps, upgrade);
   await advance(f.deps, upgrade);
   const successor = f.runners().find(({ id }) => id !== original!.id)!;
   f.register(successor.appId!);
   expect((await advance(f.deps, upgrade)).outcome).toBe("upgrade-smoke-intent");
-  await fleetBudget(f, {
-    limit: 1,
-    spend: 2,
-    allowance: 0,
-    hold: shutdownHold(f.now),
-  });
+  await triggerBudgetShutdown(f);
   const parked = await advance(f.deps, upgrade);
   expect(parked.outcome).toBe("upgrade-smoke-budget-shutdown");
   expect(parked.nextAt).toBe(f.now + 60_000);
@@ -2856,11 +2846,7 @@ test.each(["pending", "passed"] as const)(
       "UPDATE pools SET image_digest = ? WHERE pool_id = 'pool-a'",
       [upgraded],
     );
-    f.deps.upgradeSmoke = {
-      matchesCluster: async () => true,
-      start: async () => {},
-      read: async () => smoke,
-    };
+    f.deps.upgradeSmoke = smokeProbe(async () => smoke);
     const upgrade = await store_submit_system(f, original!.id, {
       upgrade: true,
       digest: upgraded,
@@ -2886,12 +2872,7 @@ test.each(["pending", "passed"] as const)(
     expect((await advance(f.deps, upgrade)).outcome).toBe(
       "upgrade-smoke-intent",
     );
-    await fleetBudget(f, {
-      limit: 1,
-      spend: 2,
-      allowance: 0,
-      hold: shutdownHold(f.now),
-    });
+    await triggerBudgetShutdown(f);
     const parked = await advance(f.deps, upgrade);
     expect(parked.outcome).toBe("upgrade-smoke-budget-shutdown");
     expect(
@@ -3273,12 +3254,7 @@ test.each([
       errorCode: "upgrade-smoke-forbidden",
     });
     expect(f.calls.remove).toHaveLength(0);
-    await fleetBudget(f, {
-      limit: 1,
-      spend: 2,
-      allowance: 0,
-      hold: shutdownHold(f.now),
-    });
+    await triggerBudgetShutdown(f);
     expect((await advance(f.deps, upgrade)).outcome).toBe(
       "upgrade-smoke-budget-shutdown",
     );
@@ -3515,20 +3491,7 @@ test("an automatic retire-first upgrade keeps the original if a hold lands while
       ) {
         armed = false;
         if (trouble === "hold") {
-          await fleetBudget(f, {
-            limit: 1_000_000,
-            spend: 2_000_000,
-            allowance: 0,
-            hold: {
-              mode: "block",
-              latchedAtMs: f.now,
-              periodStartMs: utcBudgetPeriod(f.now).startMs,
-              policyRevision: 1,
-              reason: "exhausted",
-              spendMicrodollars: 2_000_000,
-              coveredThroughMs: f.now,
-            },
-          });
+          await blockFleetGrowth(f);
         } else {
           const runBatch = f.deps.store.runBatch.bind(f.deps.store);
           let failures = 1;
@@ -3574,20 +3537,7 @@ test("an automatic retire-first upgrade keeps the original if a budget hold land
     const result = await advance(f.deps, id);
     outcomes.push(result.outcome);
     if (result.outcome === "pause-agent-sent") {
-      await fleetBudget(f, {
-        limit: 1_000_000,
-        spend: 2_000_000,
-        allowance: 0,
-        hold: {
-          mode: "block",
-          latchedAtMs: f.now,
-          periodStartMs: utcBudgetPeriod(f.now).startMs,
-          policyRevision: 1,
-          reason: "exhausted",
-          spendMicrodollars: 2_000_000,
-          coveredThroughMs: f.now,
-        },
-      });
+      await blockFleetGrowth(f);
     }
     if (result.nextAt === null) break;
     if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
@@ -3601,11 +3551,7 @@ test.each(["lower quota", "unlisted app"] as const)(
   async (change) => {
     const f = await fixture({ poolCeiling: 1, quota: 2 });
     const [runner] = await poolOf(f, 1);
-    f.deps.upgradeSmoke = {
-      matchesCluster: async () => true,
-      start: async () => {},
-      read: async () => "passed",
-    };
+    f.deps.upgradeSmoke = smokeProbe(async () => "passed");
     if (!runner) throw new Error("No ready runner");
     const id = await f.submit(
       "pool-a",
@@ -3642,20 +3588,7 @@ test.each(["lower quota", "unlisted app"] as const)(
 test("an automatic retire-first upgrade keeps the original when the budget would refuse its successor", async () => {
   const f = await fixture({ quota: 2 });
   const [runner] = await poolOf(f, 1);
-  await fleetBudget(f, {
-    limit: 1_000_000,
-    spend: 2_000_000,
-    allowance: 0,
-    hold: {
-      mode: "block",
-      latchedAtMs: f.now,
-      periodStartMs: utcBudgetPeriod(f.now).startMs,
-      policyRevision: 1,
-      reason: "exhausted",
-      spendMicrodollars: 2_000_000,
-      coveredThroughMs: f.now,
-    },
-  });
+  await blockFleetGrowth(f);
   expect(
     await run(
       f,
@@ -3671,17 +3604,12 @@ async function store_submit_system(
   runnerId: string,
   extra: object = {},
 ) {
-  const revision = (
-    f.observe
-      .query("SELECT revision FROM pools WHERE pool_id = 'pool-a'")
-      .get() as { revision: number }
-  ).revision;
   const result = f.store.submitOperation({
     poolId: "pool-a",
     runnerId,
     requestKey: `system-${runnerId}`,
     requestHash: "h",
-    expectedRevision: revision,
+    expectedRevision: poolRevision(f),
     kind: "replace-runner",
     affectsCapacity: true,
     targetJson: JSON.stringify({ runnerId, ...extra }),
@@ -4398,6 +4326,42 @@ test("a stranded delete is not resent after the stored runner no longer owns the
 });
 
 /** Store a fleet budget and the usage the control loop last evaluated it with. */
+function blockFleetGrowth(f: Awaited<ReturnType<typeof fixture>>) {
+  return fleetBudget(f, {
+    limit: 1_000_000,
+    spend: 2_000_000,
+    allowance: 0,
+    hold: {
+      mode: "block",
+      latchedAtMs: f.now,
+      periodStartMs: utcBudgetPeriod(f.now).startMs,
+      policyRevision: 1,
+      reason: "exhausted",
+      spendMicrodollars: 2_000_000,
+      coveredThroughMs: f.now,
+    },
+  });
+}
+
+const shutdownHold = (now: number) => ({
+  mode: "shutdown",
+  latchedAtMs: now,
+  periodStartMs: utcBudgetPeriod(now).startMs,
+  policyRevision: 1,
+  reason: "exhausted",
+  spendMicrodollars: 1,
+  coveredThroughMs: now,
+});
+
+function triggerBudgetShutdown(f: Awaited<ReturnType<typeof fixture>>) {
+  return fleetBudget(f, {
+    limit: 1,
+    spend: 2,
+    allowance: 0,
+    hold: shutdownHold(f.now),
+  });
+}
+
 async function fleetBudget(
   f: Awaited<ReturnType<typeof fixture>>,
   options: { limit: number; spend: number; allowance: number; hold?: object },
@@ -4435,20 +4399,7 @@ async function fleetBudget(
 
 test("a budget hold defers a scale-up before anything is created", async () => {
   const f = await fixture();
-  await fleetBudget(f, {
-    limit: 1_000_000,
-    spend: 2_000_000,
-    allowance: 0,
-    hold: {
-      mode: "block",
-      latchedAtMs: f.now,
-      periodStartMs: utcBudgetPeriod(f.now).startMs,
-      policyRevision: 1,
-      reason: "exhausted",
-      spendMicrodollars: 2_000_000,
-      coveredThroughMs: f.now,
-    },
-  });
+  await blockFleetGrowth(f);
   expect(
     await run(f, await f.submit("pool-a", "scale", { runners: 1 })),
   ).toEqual(["budget-hold"]);
@@ -4617,16 +4568,6 @@ test("a fleet stop saved during create dispatch withholds the call and releases 
   ).toEqual([]);
 });
 
-const shutdownHold = (now: number) => ({
-  mode: "shutdown",
-  latchedAtMs: now,
-  periodStartMs: utcBudgetPeriod(now).startMs,
-  policyRevision: 1,
-  reason: "exhausted",
-  spendMicrodollars: 1,
-  coveredThroughMs: now,
-});
-
 test("a budget shutdown drains a known runner while a lost create is still fenced", async () => {
   const f = await fixture();
   const [known] = await poolOf(f, 1);
@@ -4643,12 +4584,7 @@ test("a budget shutdown drains a known runner while a lost create is still fence
   );
   f.advanceTime(120_000);
   expect((await advance(f.deps, create)).outcome).toBe("create-unconfirmed");
-  await fleetBudget(f, {
-    limit: 1,
-    spend: 2,
-    allowance: 0,
-    hold: shutdownHold(f.now),
-  });
+  await triggerBudgetShutdown(f);
 
   const [recovery] = await runPass({ ...f.deps, store: f.store });
   expect(recovery).toMatchObject({ poolId: "pool-a", outcome: "submitted" });
@@ -4793,12 +4729,7 @@ test.each(["dedicated", "previously shared"] as const)(
       );
     }
 
-    await fleetBudget(f, {
-      limit: 1,
-      spend: 2,
-      allowance: 0,
-      hold: shutdownHold(f.now),
-    });
+    await triggerBudgetShutdown(f);
     const [shutdown] = await runPass({ ...f.deps, store: f.store });
     expect(shutdown?.outcome).toBe("submitted");
     expect(
@@ -4860,12 +4791,7 @@ test.each([
     await advance(f.deps, create);
     f.advanceTime(120_000);
     expect((await advance(f.deps, create)).outcome).toBe("create-unconfirmed");
-    await fleetBudget(f, {
-      limit: 1,
-      spend: 2,
-      allowance: 0,
-      hold: shutdownHold(f.now),
-    });
+    await triggerBudgetShutdown(f);
     const overview = f.deps.bunny.getOverview;
     f.deps.bunny.getOverview = async (appId) => {
       if (unavailable.has(appId)) throw new ProviderError("unavailable");
@@ -4952,12 +4878,7 @@ test("a budget shutdown retires nothing once its hold is gone, and pauses a busy
 
   const f = await fixture();
   const [runner] = await poolOf(f, 1);
-  await fleetBudget(f, {
-    limit: 1,
-    spend: 2,
-    allowance: 0,
-    hold: shutdownHold(f.now),
-  });
+  await triggerBudgetShutdown(f);
   // The only runner is busy: a shutdown pauses it so it takes no new job, and waits for its job.
   f.agentState(f.registrations[0]!.id).busy = true;
   const id = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
@@ -5386,12 +5307,7 @@ test("a shutdown superseded while it waits on a busy runner releases the pause a
   const f = await fixture();
   const deadlines: number[] = [];
   await poolOf(f, 1);
-  await fleetBudget(f, {
-    limit: 1,
-    spend: 2,
-    allowance: 0,
-    hold: shutdownHold(f.now),
-  });
+  await triggerBudgetShutdown(f);
   f.agentState(f.registrations[0]!.id).busy = true;
   const id = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
   const outcomes: string[] = [];
@@ -5435,12 +5351,7 @@ test("a shutdown superseded while it waits on a busy runner releases the pause a
 test("a hold released during a shutdown's final provider reads stops the delete", async () => {
   const f = await fixture();
   await poolOf(f, 1);
-  await fleetBudget(f, {
-    limit: 1,
-    spend: 2,
-    allowance: 0,
-    hold: shutdownHold(f.now),
-  });
+  await triggerBudgetShutdown(f);
   const id = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
   const getApp = f.deps.bunny.getApp;
   f.deps.bunny.getApp = async (appId) => {
@@ -5471,12 +5382,7 @@ test("a hold released during a shutdown's final provider reads stops the delete"
 test("a finished shutdown reading back a busy runner's pause releases it once its hold is released", async () => {
   const f = await fixture();
   await poolOf(f, 1);
-  await fleetBudget(f, {
-    limit: 1,
-    spend: 2,
-    allowance: 0,
-    hold: shutdownHold(f.now),
-  });
+  await triggerBudgetShutdown(f);
   f.agentState(f.registrations[0]!.id).busy = true;
   const id = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
   const listAgents = f.deps.buildkite.listAgents;
@@ -5511,12 +5417,7 @@ test("a finished shutdown reading back a busy runner's pause releases it once it
 test("a finished shutdown still reading back its pause deletes nothing once its hold is released", async () => {
   const f = await fixture();
   await poolOf(f, 1);
-  await fleetBudget(f, {
-    limit: 1,
-    spend: 2,
-    allowance: 0,
-    hold: shutdownHold(f.now),
-  });
+  await triggerBudgetShutdown(f);
   const id = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
   const listAgents = f.deps.buildkite.listAgents;
   for (let step = 0; step < 20; step++) {
@@ -5578,12 +5479,7 @@ const lastOutcome = (f: Awaited<ReturnType<typeof fixture>>, id: string) =>
 test("a shutdown's pause isn't sent if the lease moves during the reads before it", async () => {
   const f = await fixture();
   await poolOf(f, 1);
-  await fleetBudget(f, {
-    limit: 1,
-    spend: 2,
-    allowance: 0,
-    hold: shutdownHold(f.now),
-  });
+  await triggerBudgetShutdown(f);
   const id = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
   const held = f.deps.lease()!;
   f.deps.lease = () => held;
@@ -5616,12 +5512,7 @@ test("a shutdown's pause isn't sent if the lease moves during the reads before i
 test("a stranded shutdown delete isn't resent once the hold is released while its resend is being saved", async () => {
   const f = await fixture();
   await poolOf(f, 1);
-  await fleetBudget(f, {
-    limit: 1,
-    spend: 2,
-    allowance: 0,
-    hold: shutdownHold(f.now),
-  });
+  await triggerBudgetShutdown(f);
   f.behaviour.remove = (appId) => {
     for (const registration of f.registrations)
       if (registration.bunnyAppId === appId)
@@ -5661,12 +5552,7 @@ test("a stranded shutdown delete isn't resent once the hold is released while it
 test("a shutdown's delete readback carries on while budgets can't be read", async () => {
   const f = await fixture();
   await poolOf(f, 1);
-  await fleetBudget(f, {
-    limit: 1,
-    spend: 2,
-    allowance: 0,
-    hold: shutdownHold(f.now),
-  });
+  await triggerBudgetShutdown(f);
   const id = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
   let failing = false;
   const runBatch = f.deps.store.runBatch.bind(f.deps.store);
@@ -5696,12 +5582,7 @@ test("a shutdown's delete readback carries on while budgets can't be read", asyn
 test("a shutdown whose hold is released while it waits on a busy runner releases the pause and deletes nothing", async () => {
   const f = await fixture();
   await poolOf(f, 1);
-  await fleetBudget(f, {
-    limit: 1,
-    spend: 2,
-    allowance: 0,
-    hold: shutdownHold(f.now),
-  });
+  await triggerBudgetShutdown(f);
   f.agentState(f.registrations[0]!.id).busy = true;
   const id = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
   const outcomes: string[] = [];
@@ -7494,12 +7375,7 @@ test.each([false, true])(
     );
     f.deps.telemetryUrl = "https://ci.example.org/v1/telemetry";
     const [runner] = await poolOf(f, 1);
-    await fleetBudget(f, {
-      limit: 1,
-      spend: 2,
-      allowance: 0,
-      hold: shutdownHold(f.now),
-    });
+    await triggerBudgetShutdown(f);
     f.observe.run(
       "INSERT INTO queue_receipts(buildkite_id, pool_id) VALUES ('test-job', 'pool-a')",
     );
