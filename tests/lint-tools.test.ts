@@ -625,29 +625,41 @@ const emptyBaseline: WebRulesBaseline = {
   semanticControlExceptions: [],
 };
 
+function webFixture(prefix: string) {
+  const repoRoot = makeTempDir(prefix);
+  function write(sources: Record<string, string>) {
+    for (const [file, source] of Object.entries(sources)) {
+      writeRel(repoRoot, file, source);
+    }
+    return Object.keys(sources);
+  }
+  function check(trackedFiles: readonly string[], baseline = emptyBaseline) {
+    return checkWebRules({ repoRoot, trackedFiles, baseline });
+  }
+  return { write, check };
+}
+
+function expectWebErrors(errors: readonly string[], ...snippets: string[]) {
+  for (const snippet of snippets) {
+    expect(
+      errors.some((err) => err.includes(snippet)),
+      `expected error containing "${snippet}", got:\n${errors.join("\n")}`,
+    ).toBe(true);
+  }
+}
+
 test("check-web-rules rejects raw paragraphs, raw text children, raw controls, static styles, hard-coded colors/font-sizes, bare placeholders, and missing page headers", () => {
-  const root = makeTempDir("magickites-web-rules-");
+  const { write, check } = webFixture("magickites-web-rules-");
 
   // Compliant shared UI components and compliant routed page pass with zero violations.
-  writeRel(
-    root,
-    "apps/web/ui/button.tsx",
-    'export function Button({ children }: { children: string }) { return <button type="button">{children}</button>; }\n',
-  );
-  writeRel(
-    root,
-    "apps/web/ui/page-header.tsx",
-    "export function PageHeader({ title }: { title: string }) { return <header><h1>{title}</h1></header>; }\n",
-  );
-  writeRel(
-    root,
-    "apps/web/ui/empty-state.tsx",
-    "export function EmptyState({ reason }: { reason: string }) { return <section><p>Unavailable</p><p>{reason}</p></section>; }\n",
-  );
-  writeRel(
-    root,
-    "apps/web/pages/clean.tsx",
-    [
+  const cleanFiles = write({
+    "apps/web/ui/button.tsx":
+      'export function Button({ children }: { children: string }) { return <button type="button">{children}</button>; }\n',
+    "apps/web/ui/page-header.tsx":
+      "export function PageHeader({ title }: { title: string }) { return <header><h1>{title}</h1></header>; }\n",
+    "apps/web/ui/empty-state.tsx":
+      "export function EmptyState({ reason }: { reason: string }) { return <section><p>Unavailable</p><p>{reason}</p></section>; }\n",
+    "apps/web/pages/clean.tsx": [
       'import { Button } from "../ui/button.tsx";',
       'import { EmptyState } from "../ui/empty-state.tsx";',
       'import { PageHeader } from "../ui/page-header.tsx";',
@@ -664,27 +676,14 @@ test("check-web-rules rejects raw paragraphs, raw text children, raw controls, s
       "}",
       "",
     ].join("\n"),
-  );
-
-  const cleanTracked = [
-    "apps/web/ui/button.tsx",
-    "apps/web/ui/page-header.tsx",
-    "apps/web/ui/empty-state.tsx",
-    "apps/web/pages/clean.tsx",
-  ];
-  const cleanResult = checkWebRules({
-    repoRoot: root,
-    trackedFiles: cleanTracked,
-    baseline: emptyBaseline,
   });
+  const cleanResult = check(cleanFiles);
   expect(cleanResult.errors).toEqual([]);
   expect(cleanResult.violations).toEqual([]);
 
   // Add a violating routed page with sample violations across every rule.
-  writeRel(
-    root,
-    "apps/web/pages/bad.tsx",
-    [
+  const badFiles = write({
+    "apps/web/pages/bad.tsx": [
       "export function BadPage() {",
       "  return (",
       '    <section className="bg-[#123456] text-[14px]" style={{ marginTop: 8, color: "#ff0000", fontSize: "13px" }}>',
@@ -704,31 +703,12 @@ test("check-web-rules rejects raw paragraphs, raw text children, raw controls, s
       "}",
       "",
     ].join("\n"),
-  );
-  writeRel(
-    root,
-    "apps/web/bad-model.ts",
-    'export const item = { label: "Not checked" };\n',
-  );
-  writeRel(
-    root,
-    "apps/web/bad.css",
-    ".bad { color: #ff0000; font-size: 13px; }\n",
-  );
-
-  const dirtyTracked = [
-    ...cleanTracked,
-    "apps/web/pages/bad.tsx",
-    "apps/web/bad-model.ts",
-    "apps/web/bad.css",
-  ];
-  const dirtyResult = checkWebRules({
-    repoRoot: root,
-    trackedFiles: dirtyTracked,
-    baseline: emptyBaseline,
+    "apps/web/bad-model.ts": 'export const item = { label: "Not checked" };\n',
+    "apps/web/bad.css": ".bad { color: #ff0000; font-size: 13px; }\n",
   });
-
-  const expectedRules = [
+  const dirtyResult = check([...cleanFiles, ...badFiles]);
+  expectWebErrors(
+    dirtyResult.errors,
     "apps/web/pages/bad.tsx: raw-paragraph",
     "apps/web/pages/bad.tsx: raw-text-child",
     "apps/web/pages/bad.tsx: raw-control:button",
@@ -745,88 +725,42 @@ test("check-web-rules rejects raw paragraphs, raw text children, raw controls, s
     "apps/web/bad-model.ts: bare-placeholder",
     "apps/web/bad.css: hardcoded-color",
     "apps/web/bad.css: hardcoded-font-size",
-  ];
-  for (const snippet of expectedRules) {
-    expect(
-      dirtyResult.errors.some((err) => err.includes(snippet)),
-      `expected error containing "${snippet}", got:\n${dirtyResult.errors.join("\n")}`,
-    ).toBe(true);
-  }
+  );
 });
 
 test("check-web-rules supports semantic control allowlist entries with reasons and ratchets shrinking baselines", () => {
-  const root = makeTempDir("magickites-web-allowlist-");
-  writeRel(
-    root,
-    "apps/web/splitter.tsx",
-    'export function Splitter() { return <button aria-label="Resize panel" />; }\n',
+  const { write, check } = webFixture("magickites-web-allowlist-");
+  const file = "apps/web/splitter.tsx";
+  const tracked = write({
+    [file]:
+      'export function Splitter() { return <button aria-label="Resize panel" />; }\n',
+  });
+  const checkReason = (reason: string) =>
+    check(tracked, {
+      violations: {},
+      semanticControlExceptions: [{ file, tag: "button", count: 1, reason }],
+    });
+
+  const allowed = checkReason(
+    "Resize handle for split pane, not a button control",
   );
-  const tracked = ["apps/web/splitter.tsx"];
-
-  // Valid semantic exception with reason passes.
-  const allowed = checkWebRules({
-    repoRoot: root,
-    trackedFiles: tracked,
-    baseline: {
-      violations: {},
-      semanticControlExceptions: [
-        {
-          file: "apps/web/splitter.tsx",
-          tag: "button",
-          count: 1,
-          reason: "Resize handle for split pane, not a button control",
-        },
-      ],
-    },
-  });
   expect(allowed.errors).toEqual([]);
-
-  // Missing/short reason is rejected.
-  const shortReason = checkWebRules({
-    repoRoot: root,
-    trackedFiles: tracked,
-    baseline: {
-      violations: {},
-      semanticControlExceptions: [
-        {
-          file: "apps/web/splitter.tsx",
-          tag: "button",
-          count: 1,
-          reason: "ok",
-        },
-      ],
-    },
-  });
-  expect(
-    shortReason.errors.some((err) => err.includes("must include a reason")),
-  ).toBe(true);
+  expectWebErrors(checkReason("ok").errors, "must include a reason");
 
   // Shrinking baseline forces --update-baseline when counts improve.
-  const canShrink = checkWebRules({
-    repoRoot: root,
-    trackedFiles: tracked,
-    baseline: {
-      violations: {
-        "apps/web/splitter.tsx": { "raw-control:button": 2 },
-      },
-      semanticControlExceptions: [],
-    },
+  const canShrink = check(tracked, {
+    violations: { [file]: { "raw-control:button": 2 } },
+    semanticControlExceptions: [],
   });
-  expect(
-    canShrink.errors.some((err) =>
-      err.includes("web rules baseline can shrink"),
-    ),
-  ).toBe(true);
+  expectWebErrors(canShrink.errors, "web rules baseline can shrink");
 });
 
 test("check-web-rules requires PageHeader and EmptyState to be imported from apps/web/ui/, catches span/heading/list raw text, and ignores CSS ID selectors", () => {
-  const root = makeTempDir("magickites-web-hardening-");
+  const { write, check } = webFixture("magickites-web-hardening-");
 
   // Page-local PageHeader and EmptyState must NOT satisfy shared component rules.
-  writeRel(
-    root,
-    "apps/web/pages/spoof.tsx",
-    [
+  const spoof = write({
+    "apps/web/pages/spoof.tsx": [
       "function PageHeader({ title }: { title: string }) {",
       "  return <header><h1>{title}</h1></header>;",
       "}",
@@ -846,12 +780,10 @@ test("check-web-rules requires PageHeader and EmptyState to be imported from app
       "}",
       "",
     ].join("\n"),
-  );
+  });
   // CSS ID selectors starting with hex letters must NOT trip the color check.
-  writeRel(
-    root,
-    "apps/web/selectors.css",
-    [
+  const css = write({
+    "apps/web/selectors.css": [
       "#add-row {",
       "  margin: 0;",
       "}",
@@ -860,20 +792,19 @@ test("check-web-rules requires PageHeader and EmptyState to be imported from app
       "}",
       "",
     ].join("\n"),
-  );
-  // Hard-coded colors inside @keyframes MUST still be caught.
-  writeRel(
-    root,
-    "apps/web/keyframes.css",
-    ["@keyframes pulse {", "  from {", "    color: #fff;", "  }", "}", ""].join(
-      "\n",
-    ),
-  );
+    // Hard-coded colors inside @keyframes MUST still be caught.
+    "apps/web/keyframes.css": [
+      "@keyframes pulse {",
+      "  from {",
+      "    color: #fff;",
+      "  }",
+      "}",
+      "",
+    ].join("\n"),
+  });
   // Package imports ahead of shared UI imports (named or default, with or without semicolons) must resolve cleanly.
-  writeRel(
-    root,
-    "apps/web/pages/with-pkg-imports.tsx",
-    [
+  const imports = write({
+    "apps/web/pages/with-pkg-imports.tsx": [
       'import { useState } from "react";',
       'import type { ReactNode } from "react"',
       'import { PageHeader } from "../ui/page-header";',
@@ -883,11 +814,7 @@ test("check-web-rules requires PageHeader and EmptyState to be imported from app
       "}",
       "",
     ].join("\n"),
-  );
-  writeRel(
-    root,
-    "apps/web/pages/with-default-import.tsx",
-    [
+    "apps/web/pages/with-default-import.tsx": [
       'import { useMemo } from "react"',
       'import PageHeader from "../ui/page-header.tsx";',
       "export function DefaultPage() {",
@@ -896,84 +823,41 @@ test("check-web-rules requires PageHeader and EmptyState to be imported from app
       "}",
       "",
     ].join("\n"),
-  );
-
-  const res = checkWebRules({
-    repoRoot: root,
-    trackedFiles: [
-      "apps/web/pages/spoof.tsx",
-      "apps/web/pages/with-pkg-imports.tsx",
-      "apps/web/pages/with-default-import.tsx",
-      "apps/web/selectors.css",
-      "apps/web/keyframes.css",
-    ],
-    baseline: emptyBaseline,
   });
 
-  expect(
-    res.errors.some((err) =>
-      err.includes("apps/web/pages/spoof.tsx: missing-page-header"),
-    ),
-  ).toBe(true);
-  expect(
-    res.errors.some((err) =>
-      err.includes("apps/web/pages/spoof.tsx: bare-placeholder"),
-    ),
-  ).toBe(true);
-  expect(
-    res.errors.some((err) =>
-      err.includes("apps/web/pages/spoof.tsx: raw-text-child has 3"),
-    ),
-  ).toBe(true);
-  expect(res.errors.some((err) => err.includes("apps/web/selectors.css"))).toBe(
+  const { errors } = check([...spoof, ...imports, ...css]);
+  expectWebErrors(
+    errors,
+    "apps/web/pages/spoof.tsx: missing-page-header",
+    "apps/web/pages/spoof.tsx: bare-placeholder",
+    "apps/web/pages/spoof.tsx: raw-text-child has 3",
+  );
+  expect(errors.some((err) => err.includes("apps/web/selectors.css"))).toBe(
     false,
   );
-  expect(
-    res.errors.some((err) =>
-      err.includes("apps/web/keyframes.css: hardcoded-color"),
-    ),
-  ).toBe(true);
-  expect(
-    res.errors.some((err) =>
-      err.includes("apps/web/pages/with-pkg-imports.tsx"),
-    ),
-  ).toBe(false);
-  expect(
-    res.errors.some((err) =>
-      err.includes("apps/web/pages/with-default-import.tsx"),
-    ),
-  ).toBe(false);
+  expectWebErrors(errors, "apps/web/keyframes.css: hardcoded-color");
+  for (const file of imports) {
+    expect(errors.some((err) => err.includes(file))).toBe(false);
+  }
 });
 
 test("check-web-rules keeps formatters, disclosures, card sections and refresh in their shared homes", () => {
-  const root = makeTempDir("magickites-web-shared-homes-");
+  const { write, check } = webFixture("magickites-web-shared-homes-");
   // The shared formatting module and the global chrome may do what pages may not.
-  writeRel(
-    root,
-    "apps/web/format.ts",
-    [
+  const shared = write({
+    "apps/web/format.ts": [
       "export const decimal = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });",
       "export const formatUsdFixed = (usd: number) => `$${usd.toFixed(2)}`;",
       "export const local = (at: number) => new Date(at).toLocaleString();",
       "",
     ].join("\n"),
-  );
-  writeRel(
-    root,
-    "apps/web/dashboard-shell.tsx",
-    'export function Shell() { return <IconButton icon="refresh" label="Refresh" />; }\n',
-  );
-  writeRel(
-    root,
-    "apps/web/ui/card.tsx",
-    "export function Card() { return <section><details><summary>Raw</summary></details></section>; }\n",
-  );
-  // A compliant page: card sections (also behind conditionals and fragments),
-  // retries, server actions with refresh wording, and lookalike strings.
-  writeRel(
-    root,
-    "apps/web/clean.tsx",
-    [
+    "apps/web/dashboard-shell.tsx":
+      'export function Shell() { return <IconButton icon="refresh" label="Refresh" />; }\n',
+    "apps/web/ui/card.tsx":
+      "export function Card() { return <section><details><summary>Raw</summary></details></section>; }\n",
+    // A compliant page: card sections (also behind conditionals and fragments),
+    // retries, server actions with refresh wording, and lookalike strings.
+    "apps/web/clean.tsx": [
       'const digits = new RegExp("^\\\\d+$", "u");',
       "const sorter = new Intl.Collator(undefined, { numeric: true });",
       "export function Clean({ ok, query, update, recheck }: any) {",
@@ -992,24 +876,12 @@ test("check-web-rules keeps formatters, disclosures, card sections and refresh i
       "}",
       "",
     ].join("\n"),
-  );
-  const shared = [
-    "apps/web/format.ts",
-    "apps/web/dashboard-shell.tsx",
-    "apps/web/ui/card.tsx",
-    "apps/web/clean.tsx",
-  ];
-  const clean = checkWebRules({
-    repoRoot: root,
-    trackedFiles: shared,
-    baseline: emptyBaseline,
   });
+  const clean = check(shared);
   expect(clean.errors).toEqual([]);
 
-  writeRel(
-    root,
-    "apps/web/bad.tsx",
-    [
+  const badFiles = write({
+    "apps/web/bad.tsx": [
       "const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });",
       'const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });',
       'const usd = (n: number) => n.toLocaleString(undefined, { style: "currency", currency: "USD" });',
@@ -1034,12 +906,8 @@ test("check-web-rules keeps formatters, disclosures, card sections and refresh i
       "}",
       "",
     ].join("\n"),
-  );
-  const dirty = checkWebRules({
-    repoRoot: root,
-    trackedFiles: [...shared, "apps/web/bad.tsx"],
-    baseline: emptyBaseline,
   });
+  const dirty = check([...shared, ...badFiles]);
   expect(dirty.counts["apps/web/bad.tsx"]).toMatchObject({
     "local-formatter": 4,
     "local-currency-format": 3,
@@ -1048,31 +916,22 @@ test("check-web-rules keeps formatters, disclosures, card sections and refresh i
     "page-refresh-button": 2,
   });
   for (const file of shared) expect(dirty.counts[file]).toBeUndefined();
-  expect(
-    dirty.errors.some((err) =>
-      err.includes(
-        "apps/web/bad.tsx: local-formatter has 4 violations (baseline allows 0)",
-      ),
-    ),
-  ).toBe(true);
+  expectWebErrors(
+    dirty.errors,
+    "apps/web/bad.tsx: local-formatter has 4 violations (baseline allows 0)",
+  );
 });
 
 test("settings guard fields, inline help and related form actions independently", () => {
-  const repoRoot = makeTempDir("magickites-settings-");
+  const { write, check: scan } = webFixture("magickites-settings-");
   const file = "apps/web/pool-settings.tsx";
   const check = (component: string) => {
-    writeRel(
-      repoRoot,
-      file,
-      `import { Card, FormSection } from "./ui/index.ts";
+    const tracked = write({
+      [file]: `import { Card, FormSection } from "./ui/index.ts";
       ${component}
       const Search = async () => <Input />;`,
-    );
-    return checkWebRules({
-      repoRoot,
-      trackedFiles: [file],
-      baseline: emptyBaseline,
     });
+    return scan(tracked);
   };
   const form = (body: string) =>
     check(`export const RoutingSettings = () =>
@@ -1109,12 +968,10 @@ test("settings guard fields, inline help and related form actions independently"
 });
 
 test("check-web-rules keeps surfaces, notices, attention lists, switches and disclosures on shared components", () => {
-  const root = makeTempDir("magickites-web-shared-surfaces-");
+  const { write, check } = webFixture("magickites-web-shared-surfaces-");
   // Shared components and the global chrome own their surfaces and live regions.
-  writeRel(
-    root,
-    "apps/web/ui/sample.tsx",
-    [
+  const shared = write({
+    "apps/web/ui/sample.tsx": [
       'import * as SwitchPrimitive from "@radix-ui/react-switch";',
       'import { noticeClasses } from "./alert.tsx";',
       "export function Sample({ on }: any) {",
@@ -1128,11 +985,7 @@ test("check-web-rules keeps surfaces, notices, attention lists, switches and dis
       "}",
       "",
     ].join("\n"),
-  );
-  writeRel(
-    root,
-    "apps/web/dashboard-shell.tsx",
-    [
+    "apps/web/dashboard-shell.tsx": [
       'import { noticeClasses } from "./ui/alert.tsx";',
       "export function Shell({ on }: any) {",
       "  return (",
@@ -1144,14 +997,10 @@ test("check-web-rules keeps surfaces, notices, attention lists, switches and dis
       "}",
       "",
     ].join("\n"),
-  );
-  // Pages on the shared equivalents, plus lookalikes that must stay quiet:
-  // borders without a surface, hover and state fills, positioned overlays,
-  // plain live regions, and expand buttons.
-  writeRel(
-    root,
-    "apps/web/clean-surfaces.tsx",
-    [
+    // Pages on the shared equivalents, plus lookalikes that must stay quiet:
+    // borders without a surface, hover and state fills, positioned overlays,
+    // plain live regions, and expand buttons.
+    "apps/web/clean-surfaces.tsx": [
       'import { Alert, AttentionList, Button, Card, CardContent, Disclosure, LabeledSwitch, Panel, StatCard, Switch, TableRow } from "./ui/index.ts";',
       'const inset = "grid gap-2 rounded-md p-3";',
       "export function Clean({ on, open, toggle, items }: any) {",
@@ -1179,24 +1028,13 @@ test("check-web-rules keeps surfaces, notices, attention lists, switches and dis
       "}",
       "",
     ].join("\n"),
-  );
-  const shared = [
-    "apps/web/ui/sample.tsx",
-    "apps/web/dashboard-shell.tsx",
-    "apps/web/clean-surfaces.tsx",
-  ];
-  const clean = checkWebRules({
-    repoRoot: root,
-    trackedFiles: shared,
-    baseline: emptyBaseline,
   });
+  const clean = check(shared);
   expect(clean.errors).toEqual([]);
   expect(clean.violations).toEqual([]);
 
-  writeRel(
-    root,
-    "apps/web/bad-surfaces.tsx",
-    [
+  const badFiles = write({
+    "apps/web/bad-surfaces.tsx": [
       'import * as Collapsible from "@radix-ui/react-collapsible";',
       'import * as SwitchPrimitive from "@radix-ui/react-switch";',
       'import { noticeClasses } from "./ui/alert.tsx";',
@@ -1229,12 +1067,8 @@ test("check-web-rules keeps surfaces, notices, attention lists, switches and dis
       "}",
       "",
     ].join("\n"),
-  );
-  const dirty = checkWebRules({
-    repoRoot: root,
-    trackedFiles: [...shared, "apps/web/bad-surfaces.tsx"],
-    baseline: emptyBaseline,
   });
+  const dirty = check([...shared, ...badFiles]);
   expect(dirty.counts["apps/web/bad-surfaces.tsx"]).toMatchObject({
     "ad-hoc-surface": 3,
     "surface-token": 3,
@@ -1262,13 +1096,10 @@ test("check-web-rules keeps surfaces, notices, attention lists, switches and dis
   expect(detailsOf("raw-disclosure")).toContain(
     "use Disclosure or TechnicalDetails",
   );
-  expect(
-    dirty.errors.some((err) =>
-      err.includes(
-        "apps/web/bad-surfaces.tsx: ad-hoc-surface has 3 violations (baseline allows 0)",
-      ),
-    ),
-  ).toBe(true);
+  expectWebErrors(
+    dirty.errors,
+    "apps/web/bad-surfaces.tsx: ad-hoc-surface has 3 violations (baseline allows 0)",
+  );
 });
 
 test("validateBaselineShrinkOnly rejects increases across oxlint, styles, and web baselines while allowing decreases", () => {
