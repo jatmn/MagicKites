@@ -945,6 +945,26 @@ test("each pool's rollout reports what it waits on from stored runner, observati
     candidates: ["runner-old"],
   });
 
+  // A pass can decline the replacement without submitting an operation.
+  await f.sqlite.runBatch([
+    {
+      sql: `INSERT INTO pool_activity (pool_id, generation, state, observed_at, snapshot_json)
+      SELECT pool_id, 0, 'idle', $at, json_object('rolloutWait', json_object('revision', revision, 'reason', 'budget-hold'))
+      FROM pools WHERE pool_id = 'pool-a'`,
+      args: { $at: f.now },
+    },
+  ]);
+  expect(await rollout()).toMatchObject({
+    state: "waiting",
+    reason: "budget-hold",
+  });
+  await f.sqlite.runBatch([
+    {
+      sql: "UPDATE pool_activity SET snapshot_json = json_set(snapshot_json, '$.rolloutWait.revision', -1)",
+    },
+  ]);
+  expect(await rollout()).toMatchObject({ reason: null });
+
   // The latest rollout replacement explains the state, with when it last changed.
   const at = f.now - 60_000;
   await replacement(f, { id: "op-1", phase: "drain", at });
@@ -1094,6 +1114,29 @@ test("each pool's rollout reports what it waits on from stored runner, observati
     since: f.now,
     runners: 2,
     remaining: 2,
+  });
+
+  // Retiring first leaves a slot to restore, even if creating the successor was deferred.
+  await replacement(f, { id: "empty", phase: "inspect", at: f.now });
+  await f.sqlite.runBatch([
+    { sql: "UPDATE runners SET state = 'deleted', deleted_at = created_at" },
+    {
+      sql: "UPDATE operations SET target_json = json_set(target_json, '$.retireFirst', 1)",
+    },
+  ]);
+  expect(await rollout()).toMatchObject({
+    state: "replacing",
+    runners: 1,
+    remaining: 1,
+  });
+  await f.sqlite.runBatch([
+    {
+      sql: "UPDATE operations SET error_code = 'application-quota' WHERE id = 'empty'",
+    },
+  ]);
+  expect(await rollout()).toMatchObject({
+    state: "waiting",
+    reason: "application-quota",
   });
 
   // On a GitHub pool the engine can't cancel the job; deleting the runner interrupts it.

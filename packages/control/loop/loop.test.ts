@@ -10,7 +10,11 @@ import {
 import { setPoolCapacity, setPoolPower } from "../store/policy.ts";
 import { setBudgetPolicy } from "../store/budget.ts";
 import { retireRateCard, saveRateCard } from "../store/usage.ts";
-import { readPoolReleases, setPoolRelease } from "../store/releases.ts";
+import {
+  readPoolReleaseRollouts,
+  readPoolReleases,
+  setPoolRelease,
+} from "../store/releases.ts";
 import { SqliteControlStore } from "../store/sqlite.ts";
 import { readAnalyticsEvents } from "../store/analytics-events.ts";
 import {
@@ -1805,22 +1809,16 @@ test("an approved reduced-capacity upgrade tells the engine it may retire first 
   });
 });
 
-test("a one-runner pool never retires first, so a successor that doesn't register can't leave it with none", async () => {
-  const f = await fixture(
-    {
-      mode: "fixed",
-      fixedCount: 1,
-      shutdownQuietMinutes: 10,
-      runnerRefreshMinutes: null,
-    },
-    { ceiling: 1 },
-  );
+test("a single runner waits for room without reduced capacity approval", async () => {
+  const f = await fixture(fixed(1), { ceiling: 1 });
   f.addRunner();
-  await release(f, true);
-  expect((await runPass(f.deps))[0]).toMatchObject({
-    outcome: "upgrade-waiting-for-room",
-  });
+  await release(f);
+  expect((await runPass(f.deps))[0]?.outcome).toBe("upgrade-waiting-for-room");
   expect(f.operations()).toEqual([]);
+  expect(
+    (await readPoolReleaseRollouts(f.store, "*")).rollouts.get("pool-a")
+      ?.waitReason,
+  ).toBe("replacement-headroom");
 });
 
 test("a release change supersedes an upgrade in a pool with a policy, and lets one finish in a pool without", async () => {
@@ -1916,6 +1914,10 @@ test("a budget that stops growth stops an upgrade, even one that may retire firs
     budget: "budget-hold",
   });
   expect(f.operations()).toEqual([]);
+  expect(
+    (await readPoolReleaseRollouts(f.store, "*")).rollouts.get("pool-a")
+      ?.waitReason,
+  ).toBe("budget-hold");
 });
 
 test("a pool without a scaling policy upgrades too, but only idle runners and only with writes and pilot checks", async () => {

@@ -275,6 +275,42 @@ const latestPolicy = (column: string, kind: string, id: string) => `
   (SELECT ${column} FROM capacity_policy WHERE scope_kind = '${kind}' AND scope_id = ${id}
    ORDER BY revision DESC LIMIT 1)`;
 
+const poolCount = `coalesce((SELECT sum(${runnerCapacitySql}) FROM runners WHERE deleted_at IS NULL AND pool_id = $poolId AND state IN (${occupying})), 0)`;
+const fleetCount = `coalesce((SELECT sum(${runnerCapacitySql}) FROM runners WHERE deleted_at IS NULL AND state IN (${occupying})), 0)`;
+const applicationCount = `$accountApps + (SELECT count(*) FROM runners WHERE deleted_at IS NULL AND state = 'creating' AND app_id IS NULL)
+        + (SELECT count(*) FROM runners WHERE deleted_at IS NULL AND state IN (${occupying}) AND app_id IS NOT NULL
+          AND $listed IS NOT NULL AND app_id NOT IN (SELECT value FROM json_each($listed)))`;
+
+/** Check the same limits as insertRunner after trading the retiring app for one successor. */
+export async function readReplacementLimit(
+  store: BatchRunner,
+  poolId: string,
+  apps: readonly { id: string }[],
+  retiringApp: string,
+): Promise<string | null> {
+  // The original still occupies the runner and fleet slots. Count its app neither
+  // as a remaining account app nor as a managed app missing from the inventory.
+  const remaining = apps.map(({ id }) => id).filter((id) => id !== retiringApp);
+  const [rows] = await store.runBatch([
+    {
+      sql: `SELECT CASE
+        WHEN ${applicationCount} >= coalesce(${latestPolicy("application_quota", "fleet", "'*'")}, 0) THEN 'application-quota'
+        WHEN ${fleetCount} > coalesce(${latestPolicy("admin_ceiling", "fleet", "'*'")}, 0) THEN 'fleet-ceiling'
+        WHEN ${poolCount} > coalesce(${latestPolicy("admin_ceiling", "pool", "$poolId")}, 0)
+          OR ${poolCount} > ${latestPolicy("operating_maximum", "pool", "$poolId")} THEN 'pool-ceiling'
+      END AS blocker`,
+      args: {
+        $poolId: poolId,
+        $accountApps: remaining.length,
+        $listed: JSON.stringify([...remaining, retiringApp]),
+      },
+    },
+  ]);
+  const row = rows?.[0];
+  if (!row) throw new Error("Missing replacement limits");
+  return optionalText(row.blocker);
+}
+
 /** Read an operation with its pool, runners and the capacity limits that apply to it. */
 export async function loadEngineState(
   store: BatchRunner,
@@ -651,8 +687,6 @@ export async function commitOperationStep(
     // Re-read the current policy here, so a ceiling or quota an Admin lowered
     // since the step started applies, and pools that share the fleet ceiling
     // can't both take its last place.
-    const poolCount = `coalesce((SELECT sum(${runnerCapacitySql}) FROM runners WHERE deleted_at IS NULL AND pool_id = $poolId AND state IN (${occupying})), 0)`;
-    const fleetCount = `coalesce((SELECT sum(${runnerCapacitySql}) FROM runners WHERE deleted_at IS NULL AND state IN (${occupying})), 0)`;
     const adding = runnerCapacityFromLimits(runner.resourceLimits);
     statements.push(
       guard(
@@ -662,9 +696,7 @@ export async function commitOperationStep(
       AND ${poolCount} + $adding <= ${latestPolicy("admin_ceiling", "pool", "$poolId")}
       AND ${poolCount} + $adding <= coalesce(${latestPolicy("operating_maximum", "pool", "$poolId")}, ${latestPolicy("admin_ceiling", "pool", "$poolId")})
       AND ${fleetCount} + $adding <= ${latestPolicy("admin_ceiling", "fleet", "'*'")}
-      AND $accountApps + (SELECT count(*) FROM runners WHERE deleted_at IS NULL AND state = 'creating' AND app_id IS NULL)
-        + (SELECT count(*) FROM runners WHERE deleted_at IS NULL AND state IN (${occupying}) AND app_id IS NOT NULL
-          AND $listed IS NOT NULL AND app_id NOT IN (SELECT value FROM json_each($listed)))
+      AND ${applicationCount}
         < ${latestPolicy("application_quota", "fleet", "'*'")}
       AND NOT ${stoppedPool}
       AND NOT ${poweredOffPool}

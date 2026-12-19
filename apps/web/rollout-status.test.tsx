@@ -102,7 +102,17 @@ test("each rollout state names what it waits for and when it last changed", () =
     [
       { state: "waiting", reason: "replacement-headroom" },
       "Waiting to replace runners",
-      /The last attempt waited/,
+      /not enough room/,
+    ],
+    [
+      { state: "waiting", reason: "budget-hold" },
+      "Waiting to replace runners",
+      /budget/,
+    ],
+    [
+      { state: "waiting", reason: "application-quota" },
+      "Waiting to replace runners",
+      /Bunny app limit/,
     ],
   ];
   for (const [values, label, detail] of cases) {

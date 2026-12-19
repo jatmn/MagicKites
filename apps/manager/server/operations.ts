@@ -66,6 +66,7 @@ import type {
   RoutingBackendId,
 } from "../../../packages/control/store/contracts.ts";
 import { applyFleetMaintenance } from "../../../packages/control/store/fleet-maintenance.ts";
+import { readPoolReleaseRollouts } from "../../../packages/control/store/releases.ts";
 import { setPoolPower } from "../../../packages/control/store/policy.ts";
 import {
   archivePool,
@@ -1818,6 +1819,20 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       return reply({ error: "retirement-not-verified", missing }, 409);
 
     const runnerId = "runnerId" in action ? action.runnerId : undefined;
+    // Retry update is a confirmed replacement. A stale release still requires upgrade verification.
+    if (action.action === "replace-runner" && !action.force) {
+      const { rollouts } = await readPoolReleaseRollouts(options.store, [
+        poolId,
+      ]);
+      if (
+        rollouts
+          .get(poolId)
+          ?.runners.some(
+            (runner) => runner.runnerId === runnerId && runner.release,
+          )
+      )
+        Object.assign(target, { upgrade: true, retireFirst: true });
+    }
     const result = await options.store.submitOperation({
       poolId,
       ...(runnerId !== undefined ? { runnerId } : {}),

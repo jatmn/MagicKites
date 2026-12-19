@@ -17,6 +17,7 @@ import {
   loadEngineState,
   occupyingStates,
   ownsRunnerApp,
+  readReplacementLimit,
   rescheduleOperation,
   type EngineOperation,
   type EngineRunner,
@@ -211,6 +212,7 @@ type RetireProgress = {
  */
 type Carried = {
   restoreTo?: number;
+  rollbackDigest?: string;
   thenRetire?: string;
   successor?: string;
   manualCleanup?: true;
@@ -885,6 +887,9 @@ async function scale(
     return step.finish("deferred", "pool-off");
   }
   const carry: Carried = {
+    ...(progress.rollbackDigest
+      ? { rollbackDigest: progress.rollbackDigest }
+      : {}),
     ...(progress.restoreTo !== undefined
       ? { restoreTo: progress.restoreTo }
       : {}),
@@ -1150,7 +1155,10 @@ async function scale(
         if (matches.length !== expectedAgents || !registered.bunnyPodId)
           return retry("upgrade-smoke-pod-unknown");
         const target = {
-          requestId: state.operation.id,
+          // Retiring the only runner first can require a second, distinct smoke job on rollback.
+          requestId: progress.rollbackDigest
+            ? runner.runnerId
+            : state.operation.id,
           appId: runner.appId,
           podId: registered.bunnyPodId,
           queue: pool.queueKey,
@@ -1322,6 +1330,32 @@ async function scale(
       stopped.powerOff ? "pool-off" : "fleet-stopped",
     );
 
+  // An empty pool has no outdated runner to trigger another upgrade. Keep the
+  // same operation and its smoke check through temporary admission failures.
+  const blocked = async (
+    reason: string,
+    extra: Partial<Pick<OperationStep, "updateRunner">> = {},
+  ): Promise<AdvanceResult> => {
+    if (
+      liveCapacity ||
+      progress.restoreTo !== 1 ||
+      !isReleaseUpgrade(state.operation)
+    )
+      return step.finish("deferred", reason, extra);
+    const nextAt = Math.min(deps.now() + pollMs, state.operation.deadline);
+    if (!extra.updateRunner && state.operation.errorCode === reason)
+      return step.later(nextAt, reason);
+    await step.commit({
+      phase: "inspect",
+      progress: carry,
+      nextAt,
+      outcome: reason,
+      errorCode: reason,
+      ...extra,
+    });
+    return { nextAt, outcome: reason };
+  };
+
   // Admission: the request, the pool's Admin ceiling and Manager maximum, the
   // fleet ceiling and the account's application quota all have to allow one more.
   const { limits } = state;
@@ -1330,16 +1364,16 @@ async function scale(
     limits.fleetCeiling === null ||
     limits.poolCeiling === null
   ) {
-    return step.finish("deferred", "capacity-policy-missing");
+    return blocked("capacity-policy-missing");
   }
   const poolLimit = Math.min(
     target,
     limits.poolCeiling,
     limits.operatingMaximum ?? limits.poolCeiling,
   );
-  if (liveCapacity >= poolLimit) return step.finish("deferred", "pool-ceiling");
+  if (liveCapacity >= poolLimit) return blocked("pool-ceiling");
   if (limits.fleetOccupied >= limits.fleetCeiling)
-    return step.finish("deferred", "fleet-ceiling");
+    return blocked("fleet-ceiling");
   const resolvedImage = resolvePoolRunnerImage(pool);
   if (!resolvedImage)
     return step.finish("needs_attention", "pool-image-missing");
@@ -1353,7 +1387,7 @@ async function scale(
   }
   // A newly acknowledged app can be absent from the next inventory.
   if (apps.length + limits.pendingCreates >= limits.applicationQuota) {
-    return step.finish("deferred", "application-quota");
+    return blocked("application-quota");
   }
   // Every runner not yet deleted, orphaned ones included, still holds its slot.
   const slot = freeSlot(state.runners.map(({ slot: used }) => used));
@@ -1371,10 +1405,9 @@ async function scale(
   );
   const { containersPerPod, replicas } = packingStep;
   const addingCapacity = containersPerPod * replicas;
-  if (liveCapacity + addingCapacity > poolLimit)
-    return step.finish("deferred", "pool-ceiling");
+  if (liveCapacity + addingCapacity > poolLimit) return blocked("pool-ceiling");
   if (limits.fleetOccupied + addingCapacity > limits.fleetCeiling)
-    return step.finish("deferred", "fleet-ceiling");
+    return blocked("fleet-ceiling");
   const podCombinedLimits: RunnerResourceLimits =
     containersPerPod > 1
       ? {
@@ -1543,10 +1576,7 @@ async function scale(
       deps.now(),
     );
     if (!admission)
-      return step.finish(
-        "deferred",
-        `budget-${decision.fleet.denial ?? decision.pool.denial}`,
-      );
+      return blocked(`budget-${decision.fleet.denial ?? decision.pool.denial}`);
     // The dispatch window starts when the intent is recorded, not when the step began reading.
     intentAt = deps.now();
     // The reads above may have taken the operation past its deadline.
@@ -1598,7 +1628,7 @@ async function scale(
     } catch (error) {
       // The transaction re-read the ceilings and quota, and one no longer allows this runner.
       if (error instanceof GuardFailedError && error.guard === "capacity")
-        return step.finish("deferred", "capacity-limit");
+        return blocked("capacity-limit");
       // A budget changed since it was read, or reservations used its headroom: evaluate again.
       if (error instanceof GuardFailedError && error.guard === "budget") {
         if (attempt < budgetCommitAttempts) continue;
@@ -1645,11 +1675,9 @@ async function scale(
     });
   }
   if (!again.mayProceed) {
-    return step.finish(
-      "deferred",
-      `budget-${again.fleet.denial ?? again.pool.denial}`,
-      { updateRunner: { runnerId, state: "deleted", deletedAt: deps.now() } },
-    );
+    return blocked(`budget-${again.fleet.denial ?? again.pool.denial}`, {
+      updateRunner: { runnerId, state: "deleted", deletedAt: deps.now() },
+    });
   }
 
   // Persist the transition before a write can leave the process. Older create intents without
@@ -1786,7 +1814,7 @@ async function scale(
       case "quota":
         // Admit nothing more until an Admin enters the quota again.
         await latchApplicationQuota(deps.store, step.lease, now);
-        return step.finish("deferred", "application-quota", released);
+        return blocked("application-quota", released);
       case "rate-limited":
         await step.commit({
           phase: "inspect",
@@ -1915,7 +1943,7 @@ async function startUpgradeSmoke(
         }
       : {}),
   });
-  // A dropped response never resends the build. The operation ID is its durable lookup key.
+  // A dropped response never resends the build. The stored request ID is its durable lookup key.
   const check = await leaseAndShutdownHold(
     deps.store,
     step.lease,
@@ -2172,14 +2200,16 @@ async function reverseUpgrade(
     smoke?.parkedForPinChange &&
     smoke.triggerPending &&
     state.operationRunnerAppMissing;
+  const restoreSingle = smoke?.restoreTo === 1 && !smoke.thenRetire;
   if (
+    !restoreSingle &&
     !originalMissing &&
     (!original?.appId ||
       original.state !== "ready" ||
       (original.releaseDigest !== digest && !smoke?.triggerPending))
   )
     return null;
-  // A successor can be retired when the original still works or is already confirmed gone.
+  // A retire-first rollback must recreate the previous release, as the original is already gone.
   return retireAbandonedSuccessor(
     step,
     runner,
@@ -2218,6 +2248,7 @@ async function retireAbandonedSuccessor(
   }
   return commitRetirement(step, runner, retirement, {
     ...(successor !== undefined ? { successor } : {}),
+    ...(unverifiedSmoke?.restoreTo === 1 ? { restoreTo: 1 } : {}),
     rollback: {
       digest,
       deadline,
@@ -3396,10 +3427,17 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
       (state.operation.target as { retireFirst?: unknown }).retireFirst ===
       true;
     if (state.operation.initiatorType === "system" && !retireFirst)
-      return step.finish("deferred", "replacement-headroom");
-    if (state.operation.initiatorType === "system") {
-      // An automatic upgrade that retires first must be able to create the successor afterwards: a budget
-      // that would refuse it now keeps the original instead of deleting it.
+      return step.finish(
+        "deferred",
+        !quotaRoom && isReleaseUpgrade(state.operation)
+          ? "application-quota"
+          : "replacement-headroom",
+      );
+    if (
+      state.operation.initiatorType === "system" ||
+      isReleaseUpgrade(state.operation)
+    ) {
+      // A budget that would refuse the successor keeps the original instead of deleting it.
       const budgets = await readBudgets(deps.store, [state.pool.poolId]);
       const { decision, admission } = admitRunner(
         budgets.fleet,
@@ -4284,20 +4322,35 @@ async function continueRetirement(
       if (recheck.kind !== "mutate" || recheck.command.kind !== command.kind)
         return skip("dispatch-rechecked");
       // A create-first replacement deletes the original only while its successor is connected.
-      // An automatic retire-first upgrade deletes the original only if the successor would still be admitted
-      // and another runner still takes jobs, so a hold or a lost runner since the drain began keeps it.
-      // A runner setup rollout may retire a pool's only idle runner: the saved setup applies to every runner.
+      // A retire-first upgrade must still admit its successor. Only a single-runner release
+      // replacement or a runner setup rollout can proceed without another working runner.
       const automaticTarget = state.operation.target as {
         retireFirst?: unknown;
         configRevision?: unknown;
       };
       const retireFirst =
-        state.operation.initiatorType === "system" &&
         automaticTarget.retireFirst === true &&
-        progress.rollbackDigest === undefined;
+        (state.operation.initiatorType === "system" ||
+          isReleaseUpgrade(state.operation)) &&
+        progress.restoreTo !== undefined;
       if (command.kind === "delete-app" && retireFirst && !progress.successor) {
+        const singleUpgrade =
+          isReleaseUpgrade(state.operation) && progress.restoreTo === 1;
+        if (singleUpgrade) {
+          // The account inventory and ceilings may have changed while the runner drained.
+          const apps = await deps.bunny.listApps().catch(() => null);
+          const blocker = apps
+            ? await readReplacementLimit(
+                deps.store,
+                state.pool.poolId,
+                apps,
+                command.appId,
+              )
+            : "inventory-unavailable";
+          if (blocker) return skip(blocker, blocker);
+        }
         const health =
-          typeof automaticTarget.configRevision === "number"
+          typeof automaticTarget.configRevision === "number" || singleUpgrade
             ? "working"
             : await anotherRunnerWorking(deps, state, progress.runnerId);
         if (health !== "working")
@@ -4489,6 +4542,7 @@ async function continueRetirement(
           phase: "inspect",
           progress: {
             restoreTo: progress.restoreTo,
+            rollbackDigest: progress.rollbackDigest,
             manualCleanup: progress.manualCleanup,
             ...(progress.replacePacking
               ? { replacePacking: progress.replacePacking }

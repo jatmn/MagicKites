@@ -4427,6 +4427,22 @@ test("Force update is a replace-runner the operation routes authorize, gate and 
     replayed: true,
   });
   expect((await force(f, write, {})).status).toBe(409);
+
+  // A confirmed retry of a release change can retire first but must still test the successor.
+  f.observe.run("UPDATE operations SET phase = 'done', finished_at = 1");
+  f.observe.run(
+    "UPDATE pools SET image_digest = ?, image_namespace = 'example', image_name = 'runner' WHERE pool_id = 'pool-a'",
+    [`sha256:${"b".repeat(64)}`],
+  );
+  const retry = await force(f, write, { revision: 1 }, "release-retry");
+  expect(retry.status).toBe(202);
+  expect(
+    f.observe
+      .query(
+        "SELECT json_extract(target_json, '$.upgrade') AS upgrade, json_extract(target_json, '$.retireFirst') AS retireFirst FROM operations WHERE request_key='release-retry'",
+      )
+      .get(),
+  ).toEqual({ upgrade: 1, retireFirst: 1 });
 });
 
 test("fleet pauses require an installation grant and a current full preview", async () => {

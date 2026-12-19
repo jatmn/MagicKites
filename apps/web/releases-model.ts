@@ -134,7 +134,7 @@ export function samePin(
 
 export function releaseStatus(pool: PoolReleaseView) {
   if (!pool.digest) return "unpinned";
-  if (pool.outdated > 0) return "updating";
+  if (pool.outdated > 0 || (!pool.runners && pool.rollout)) return "updating";
   if (pool.upgradeAvailable && pool.versions?.length) return "available";
   if (!pool.discoveryError && samePin(pool.versions?.[0], pool))
     return "current";
@@ -203,7 +203,10 @@ function runnerList(ids: readonly string[]) {
 /** The rollout's state, its badge tone and one sentence on what it waits for, with when it last changed. */
 export function rolloutStatus(rollout: RolloutView) {
   const { state, reason, runnerIds } = rollout;
-  const reasonText = describeOperationCode(reason);
+  const reasonText =
+    reason === "budget-hold"
+      ? "a budget hold is active"
+      : describeOperationCode(reason);
   const detail =
     state === "replacing"
       ? runnerIds.length
@@ -226,7 +229,7 @@ export function rolloutStatus(rollout: RolloutView) {
                 ? "Couldn’t reach the image registry. Check registry access."
                 : reasonText
                   ? `The last attempt waited: ${reasonText}.`
-                  : "The next idle runner is replaced shortly.";
+                  : "Waiting for the next check of idle runners.";
   return {
     label:
       state === "waiting-for-paused" && reason === "pool-off"
