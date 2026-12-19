@@ -95,6 +95,16 @@ function migrationHistory(database: Database) {
     .all();
 }
 
+function expectedMigrationHistory(
+  appliedAt: number,
+  firstAppliedAt = appliedAt,
+) {
+  return Array.from({ length: 49 }, (_, index) => ({
+    version: index + 1,
+    applied_at: index === 0 ? firstAppliedAt : appliedAt,
+  }));
+}
+
 function tableExists(database: Database, name: string): boolean {
   return (
     database
@@ -184,57 +194,7 @@ test("only the current fence applies the schema and records each migration once"
     expect(tableExists(observe, "web_sessions")).toBe(true);
     setTime(1_150);
     expect(second.applyMigrations(current)).toBe(true);
-    expect(migrationHistory(observe)).toEqual([
-      { version: 1, applied_at: 1_100 },
-      { version: 2, applied_at: 1_100 },
-      { version: 3, applied_at: 1_100 },
-      { version: 4, applied_at: 1_100 },
-      { version: 5, applied_at: 1_100 },
-      { version: 6, applied_at: 1_100 },
-      { version: 7, applied_at: 1_100 },
-      { version: 8, applied_at: 1_100 },
-      { version: 9, applied_at: 1_100 },
-      { version: 10, applied_at: 1_100 },
-      { version: 11, applied_at: 1_100 },
-      { version: 12, applied_at: 1_100 },
-      { version: 13, applied_at: 1_100 },
-      { version: 14, applied_at: 1_100 },
-      { version: 15, applied_at: 1_100 },
-      { version: 16, applied_at: 1_100 },
-      { version: 17, applied_at: 1_100 },
-      { version: 18, applied_at: 1_100 },
-      { version: 19, applied_at: 1_100 },
-      { version: 20, applied_at: 1_100 },
-      { version: 21, applied_at: 1_100 },
-      { version: 22, applied_at: 1_100 },
-      { version: 23, applied_at: 1_100 },
-      { version: 24, applied_at: 1_100 },
-      { version: 25, applied_at: 1_100 },
-      { version: 26, applied_at: 1_100 },
-      { version: 27, applied_at: 1_100 },
-      { version: 28, applied_at: 1_100 },
-      { version: 29, applied_at: 1_100 },
-      { version: 30, applied_at: 1_100 },
-      { version: 31, applied_at: 1_100 },
-      { version: 32, applied_at: 1_100 },
-      { version: 33, applied_at: 1_100 },
-      { version: 34, applied_at: 1_100 },
-      { version: 35, applied_at: 1_100 },
-      { version: 36, applied_at: 1_100 },
-      { version: 37, applied_at: 1_100 },
-      { version: 38, applied_at: 1_100 },
-      { version: 39, applied_at: 1_100 },
-      { version: 40, applied_at: 1_100 },
-      { version: 41, applied_at: 1_100 },
-      { version: 42, applied_at: 1_100 },
-      { version: 43, applied_at: 1_100 },
-      { version: 44, applied_at: 1_100 },
-      { version: 45, applied_at: 1_100 },
-      { version: 46, applied_at: 1_100 },
-      { version: 47, applied_at: 1_100 },
-      { version: 48, applied_at: 1_100 },
-      { version: 49, applied_at: 1_100 },
-    ]);
+    expect(migrationHistory(observe)).toEqual(expectedMigrationHistory(1_100));
   });
 });
 
@@ -250,57 +210,7 @@ test("rolls back partial DDL and migration history when schema application fails
 
     observe.run("DROP TABLE runners");
     expect(first.applyMigrations(lease)).toBe(true);
-    expect(migrationHistory(observe)).toEqual([
-      { version: 1, applied_at: 1_000 },
-      { version: 2, applied_at: 1_000 },
-      { version: 3, applied_at: 1_000 },
-      { version: 4, applied_at: 1_000 },
-      { version: 5, applied_at: 1_000 },
-      { version: 6, applied_at: 1_000 },
-      { version: 7, applied_at: 1_000 },
-      { version: 8, applied_at: 1_000 },
-      { version: 9, applied_at: 1_000 },
-      { version: 10, applied_at: 1_000 },
-      { version: 11, applied_at: 1_000 },
-      { version: 12, applied_at: 1_000 },
-      { version: 13, applied_at: 1_000 },
-      { version: 14, applied_at: 1_000 },
-      { version: 15, applied_at: 1_000 },
-      { version: 16, applied_at: 1_000 },
-      { version: 17, applied_at: 1_000 },
-      { version: 18, applied_at: 1_000 },
-      { version: 19, applied_at: 1_000 },
-      { version: 20, applied_at: 1_000 },
-      { version: 21, applied_at: 1_000 },
-      { version: 22, applied_at: 1_000 },
-      { version: 23, applied_at: 1_000 },
-      { version: 24, applied_at: 1_000 },
-      { version: 25, applied_at: 1_000 },
-      { version: 26, applied_at: 1_000 },
-      { version: 27, applied_at: 1_000 },
-      { version: 28, applied_at: 1_000 },
-      { version: 29, applied_at: 1_000 },
-      { version: 30, applied_at: 1_000 },
-      { version: 31, applied_at: 1_000 },
-      { version: 32, applied_at: 1_000 },
-      { version: 33, applied_at: 1_000 },
-      { version: 34, applied_at: 1_000 },
-      { version: 35, applied_at: 1_000 },
-      { version: 36, applied_at: 1_000 },
-      { version: 37, applied_at: 1_000 },
-      { version: 38, applied_at: 1_000 },
-      { version: 39, applied_at: 1_000 },
-      { version: 40, applied_at: 1_000 },
-      { version: 41, applied_at: 1_000 },
-      { version: 42, applied_at: 1_000 },
-      { version: 43, applied_at: 1_000 },
-      { version: 44, applied_at: 1_000 },
-      { version: 45, applied_at: 1_000 },
-      { version: 46, applied_at: 1_000 },
-      { version: 47, applied_at: 1_000 },
-      { version: 48, applied_at: 1_000 },
-      { version: 49, applied_at: 1_000 },
-    ]);
+    expect(migrationHistory(observe)).toEqual(expectedMigrationHistory(1_000));
   });
 });
 
@@ -944,57 +854,9 @@ test("upgrades a version 1 store in place and keeps its rows", () => {
     addRunner(observe, "existing", "pool-a", 1, "app-a");
 
     expect(first.applyMigrations(lease)).toBe(true);
-    expect(migrationHistory(observe)).toEqual([
-      { version: 1, applied_at: 500 },
-      { version: 2, applied_at: 1_000 },
-      { version: 3, applied_at: 1_000 },
-      { version: 4, applied_at: 1_000 },
-      { version: 5, applied_at: 1_000 },
-      { version: 6, applied_at: 1_000 },
-      { version: 7, applied_at: 1_000 },
-      { version: 8, applied_at: 1_000 },
-      { version: 9, applied_at: 1_000 },
-      { version: 10, applied_at: 1_000 },
-      { version: 11, applied_at: 1_000 },
-      { version: 12, applied_at: 1_000 },
-      { version: 13, applied_at: 1_000 },
-      { version: 14, applied_at: 1_000 },
-      { version: 15, applied_at: 1_000 },
-      { version: 16, applied_at: 1_000 },
-      { version: 17, applied_at: 1_000 },
-      { version: 18, applied_at: 1_000 },
-      { version: 19, applied_at: 1_000 },
-      { version: 20, applied_at: 1_000 },
-      { version: 21, applied_at: 1_000 },
-      { version: 22, applied_at: 1_000 },
-      { version: 23, applied_at: 1_000 },
-      { version: 24, applied_at: 1_000 },
-      { version: 25, applied_at: 1_000 },
-      { version: 26, applied_at: 1_000 },
-      { version: 27, applied_at: 1_000 },
-      { version: 28, applied_at: 1_000 },
-      { version: 29, applied_at: 1_000 },
-      { version: 30, applied_at: 1_000 },
-      { version: 31, applied_at: 1_000 },
-      { version: 32, applied_at: 1_000 },
-      { version: 33, applied_at: 1_000 },
-      { version: 34, applied_at: 1_000 },
-      { version: 35, applied_at: 1_000 },
-      { version: 36, applied_at: 1_000 },
-      { version: 37, applied_at: 1_000 },
-      { version: 38, applied_at: 1_000 },
-      { version: 39, applied_at: 1_000 },
-      { version: 40, applied_at: 1_000 },
-      { version: 41, applied_at: 1_000 },
-      { version: 42, applied_at: 1_000 },
-      { version: 43, applied_at: 1_000 },
-      { version: 44, applied_at: 1_000 },
-      { version: 45, applied_at: 1_000 },
-      { version: 46, applied_at: 1_000 },
-      { version: 47, applied_at: 1_000 },
-      { version: 48, applied_at: 1_000 },
-      { version: 49, applied_at: 1_000 },
-    ]);
+    expect(migrationHistory(observe)).toEqual(
+      expectedMigrationHistory(1_000, 500),
+    );
     expect(
       observe
         .query("SELECT runner_id, telemetry_token_hash FROM runners")
