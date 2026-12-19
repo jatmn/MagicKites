@@ -5,7 +5,8 @@ Containers app. It stores pool settings, sessions, and operations in Bunny
 Database and stays up when runner pools scale to zero. Start with a disposable
 Bunny deployment, a self-hosted Buildkite queue, and a trusted pilot repository.
 Run the local preflight before deploying and use the dashboard's guided setup
-to create the first pool.
+to create the first pool. For upgrades, check the [manager environment and
+grants](#manager-environment-and-grants) before redeploying.
 
 For GitHub Actions or shared pools, see
 [Direct GitHub Actions routing](github-actions-routing.md) for deployment
@@ -233,15 +234,9 @@ BK_BUNNY_TRIM_IDLE=on
 BK_BUNNY_PARALLEL_STARTS=3
 ```
 
-Grants are a comma-separated list of `numeric-id:role:pool-id` entries. Use
-`read-only`, `manager`, or `admin` for the role and `*` for installation-wide
-access. Keep an `admin:*` entry for recovery. Manage additional users, teams,
-permission sets and invites in [Users](../apps/manager/auth/README.md#manage-access)
-without redeploying. Dashboard sessions slide on activity for 7 days (`SESSION_IDLE_TIMEOUT_SECONDS`,
-default `604800`, allowed `900`–`2592000`) up to a 30-day absolute maximum lifetime
-(`SESSION_MAX_LIFETIME_SECONDS`, default `2592000`, at least the idle timeout and at
-most `7776000`); set either optional variable to tune them.
-[Authentication reference](../apps/manager/auth/README.md)
+Keep a trusted installation Admin in the environment for recovery. See the
+[manager environment and grants](#manager-environment-and-grants) for all
+settings and [how to enable pool deletion](#delete-a-pool).
 
 ## Run the managed preflight
 
@@ -802,9 +797,7 @@ based on measured idle cost. Eligible pools offer **Scale to zero when idle** af
    on the pool in **Releases** and confirm the previous version. Verify the restored version with
    a smoke job and a representative workload.
 
-For published release discovery, configure the release registry as described
-in the [manager server reference](../apps/manager/server/README.md). That
-reference also covers [pool deletion](../apps/manager/server/README.md#pools-and-operations).
+For published release discovery, see [fleet controls and releases](#fleet-controls-and-releases).
 
 ## Pool runner image
 
@@ -819,10 +812,7 @@ on upgrade: the migration drops the stored variant, and each runner still on a
 shared image. `POST /v1/pools` and `PUT /v1/pools/{id}/configuration` ignore an
 `imageVariant` field.
 
-`BK_BUNNY_VARIANT_IMAGES_JSON` is deprecated and ignored. When it is set, the
-manager logs one `deprecated-variable` warning at startup. Remove it from the
-manager environment; a later release drops it. To give a pool more tools, pin a
-derived image as described in
+To give a pool more tools, pin a derived image as described in
 [Use your own container image](runner-image.md#use-your-own-container-image).
 
 ## Wake the manager on scheduled jobs
@@ -946,3 +936,132 @@ If runner-reported details are missing in a container's detail dialog:
   verifying a newly started pod against Bunny's live app overview) and see the
   [runner telemetry reference](../apps/manager/server/README.md#runner-telemetry)
   for status codes and limits.
+
+## Manager environment and grants
+
+Set these on the manager container and redeploy after a change. The
+[configuration reader](../apps/manager/server/config.ts) trims surrounding
+whitespace. **Required** means no default. A blank optional value uses its
+default. A missing required value or invalid setting stops startup with exit
+status 64. The [manager template](../templates/manager.json) exposes a subset
+of these settings.
+
+Use printable ASCII without spaces for tokens. A key of 32 bytes
+uses 43 unpadded base64url characters. Generate a separate random key for each
+purpose and keep credentials in secret fields.
+
+### Network and sign-in
+
+| Variable                       | Default    | Allowed values and effect                                                                                                                                 |
+| ------------------------------ | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PUBLIC_URL`                   | Required   | HTTPS origin only, such as `https://ci.example.org`. Sets the dashboard, OAuth and runner callback origin.                                                |
+| `PUBLIC_EXTRA_HOSTS`           | None       | Comma-separated, distinct DNS names excluding the canonical host. Accepts [aliases during a move](#move-an-existing-installation).                        |
+| `BUNNY_CNAME_TARGET`           | None       | Pull Zone DNS name to display in **Settings → Domain**. Host access stays unchanged.                                                                      |
+| `PORT`                         | `3000`     | HTTP listener port, 1–65535. Match the CDN endpoint to it.                                                                                                |
+| `MANAGER_ASSETS_DIR`           | `/app/web` | Directory containing the built dashboard files.                                                                                                           |
+| `RUNNER_HTTPS_PROXY_IPS`       | None       | Comma-separated IPv4 or IPv6 addresses of trusted TLS proxies for runner requests.                                                                        |
+| `RUNNER_HTTPS_PROXY_SECRET`    | None       | 32-byte key for the [proxy header](#troubleshoot-runner-telemetry). An HTTP hop requires forwarded HTTPS and either the matching secret or a listed peer. |
+| `GITHUB_CLIENT_ID`             | Required   | GitHub OAuth App client ID in token format for dashboard sign-in.                                                                                         |
+| `GITHUB_CLIENT_SECRET`         | Required   | Matching OAuth App secret in token format for the sign-in exchange.                                                                                       |
+| `SESSION_KEY`                  | Required   | 32-byte key protecting the OAuth sign-in transaction.                                                                                                     |
+| `SESSION_IDLE_TIMEOUT_SECONDS` | `604800`   | 900–2592000 seconds. Activity extends the session up to the absolute limit.                                                                               |
+| `SESSION_MAX_LIFETIME_SECONDS` | `2592000`  | At least the idle timeout and at most 7776000 seconds. Requires sign-in again when reached.                                                               |
+| `BK_BUNNY_GRANTS`              | Required   | Comma-separated [GitHub account grants](#grant-access). An empty string leaves only saved access in effect.                                               |
+
+### Bunny and storage
+
+| Variable                    | Default  | Allowed values and effect                                                                                                                |
+| --------------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `BUNNY_API_KEY`             | Required | Scoped Magic Containers token for app inventory, metrics and runner management.                                                          |
+| `BUNNY_DNS_API_KEY`         | None     | Scoped DNS token for permission checks. Supply with `BUNNY_DNS_ZONE_ID`.                                                                 |
+| `BUNNY_DNS_ZONE_ID`         | None     | Positive decimal ID without leading zeros of the DNS zone to check.                                                                      |
+| `BUNNY_PULLZONE_API_KEY`    | None     | Scoped Pull Zone token for permission checks. Supply with `BUNNY_PULLZONE_ID`.                                                           |
+| `BUNNY_PULLZONE_ID`         | None     | Positive decimal ID without leading zeros of the Pull Zone to check.                                                                     |
+| `BUNNY_DATABASE_URL`        | Required | Database URL with a host and no embedded credentials. Use `https://` or `libsql://`. HTTP is allowed only for the local loopback server. |
+| `BUNNY_DATABASE_AUTH_TOKEN` | Required | Full-access token for the manager database.                                                                                              |
+| `SECRETS_KEY`               | Required | 32-byte key distinct from `SESSION_KEY`. Keep it across redeployments to decrypt saved credentials.                                      |
+
+Use distinct tokens for Magic Containers, DNS and the Pull Zone. Each optional
+zone check needs both its key and ID.
+
+The [server entry point](../apps/manager/server/main.ts) also reads
+`BUNNY_BOOTSTRAP_MAX_WAIT_MS` for the database startup retry limit. Use a
+safe integer of at least 1000 milliseconds. Missing or invalid values use
+`600000`. Leave `BUNNYNET_MC_PODID` to Bunny. The manager uses the pod ID
+or, if absent, the hostname as the prefix of its lease holder ID.
+
+### Buildkite
+
+Leave all four unset for a GitHub-only installation. Setting any one requires
+both `BUILDKITE_API_TOKEN` and `BUILDKITE_ORG`.
+
+| Variable                          | Default | Allowed values and effect                                                                                                                                                                                                  |
+| --------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `BUILDKITE_API_TOKEN`             | None    | Organization API token with the [scopes for the operations you use](#prepare-manager-credentials).                                                                                                                         |
+| `BUILDKITE_ORG`                   | None    | Organization slug for API requests. Start with a letter or digit and use letters, digits, `_` or `-`.                                                                                                                      |
+| `BK_BUNNY_WEBHOOK_SECRET`         | None    | Random token for [signed queue notifications](#wake-the-manager-on-scheduled-jobs). Use at least 32 characters with eight or more distinct characters. Avoid tokens made by repeating a shorter string. Polling continues. |
+| `BK_BUNNY_UPGRADE_SMOKE_PIPELINE` | None    | Pipeline slug for [upgrade smoke jobs](#pilot-an-upgrade-and-rollback). Same characters and first character rule as the organization slug, up to 128 characters.                                                           |
+
+### Fleet controls and releases
+
+| Variable                        | Default                        | Allowed values and effect                                                                                                                                                              |
+| ------------------------------- | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `BK_BUNNY_WRITES`               | Required (template sets `off`) | `off` blocks provider mutations. Set `on` after [preflight and validation](#validate-before-enabling-writes).                                                                          |
+| `BK_BUNNY_VERIFIED`             | None                           | Comma-separated [pilot check names](#validate-retirement-after-the-first-smoke-build). Record all five retirement checks to retire runners and `usage-estimate` after comparing costs. |
+| `BK_BUNNY_POOL_ARCHIVE`         | `off`                          | `on` enables [pool deletion](#delete-a-pool) for authorized users. `off` blocks new requests.                                                                                          |
+| `BK_BUNNY_TRIM_IDLE`            | `on`                           | `on` allows [idle trimming](#tune-burst-capacity) while other jobs run in a Queue pool. `off` disables it.                                                                             |
+| `BK_BUNNY_PARALLEL_STARTS`      | `3`                            | 1–8 concurrent runner starts per scale operation.                                                                                                                                      |
+| `BK_BUNNY_MAX_REPLICAS_PER_APP` | `10`                           | 1–100 pod replicas per Bunny app in one region.                                                                                                                                        |
+| `BK_BUNNY_RELEASE_REPOSITORY`   | `jatmn/MagicKites`             | Public GitHub `owner/repo` for release checks. Owner uses 1–39 letters, digits or hyphens. Repository uses 1–100 of those characters plus `.` and `_`.                                 |
+| `BK_BUNNY_RELEASE_CHANNEL`      | `stable`                       | `stable` skips prereleases. `prerelease` includes them alongside stable releases.                                                                                                      |
+| `BK_BUNNY_RELEASE_REGISTRY_ID`  | None                           | Bunny registry ID, 1–128 printable ASCII characters without spaces. Required to use published digests for the matching image repository.                                               |
+| `BK_BUNNY_MANAGER_RELEASE`      | `dev`                          | Version string reported for the running manager. Use the image's build-time value from `MANAGER_RELEASE`.                                                                              |
+| `BK_BUNNY_VARIANT_IMAGES_JSON`  | Unset                          | Deprecated. The manager ignores any nonblank value and logs `deprecated-variable` once at startup. Remove it and use the [shared image](#pool-runner-image).                           |
+
+### Grant access
+
+Set `BK_BUNNY_GRANTS` to `<numeric-github-id>:<role>:<pool-id>` entries.
+Use a positive numeric GitHub ID without leading zeros and an exact pool ID,
+or `*` for the installation and all pools. Repeat the same ID and role for
+additional pools.
+Keep a trusted `<numeric-github-id>:admin:*` entry for recovery.
+[Users](../apps/manager/auth/README.md#manage-access) adds saved user and
+team grants alongside environment grants. Without a grant the account has no
+access. Custom permission sets grant only the selected actions.
+
+Each built-in role includes the preceding roles at the same scope.
+[Grant checks](../apps/manager/auth/grants.ts) apply to the target pool or
+installation. An installation action requires `*`.
+
+| Minimum role | Scope                | Grants                                                                                                                                                 |
+| ------------ | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `read-only`  | Pool                 | `view-status`                                                                                                                                          |
+| `read-only`  | Pool or installation | `view-usage`, `view-policy`                                                                                                                            |
+| `manager`    | Pool                 | `edit-schedule`, `edit-scaling-policy`, `set-manual-override`, `start-pool`, `stop-pool`, `set-operating-limit`, `scale`                               |
+| `manager`    | Pool                 | `pause-agent`, `resume-agent`, `replace-runner`, `retire-runner`, `view-logs`, `set-runner-name-pattern`, `set-runner-resources`, `approve-github-job` |
+| `manager`    | Installation         | `pause-fleet`                                                                                                                                          |
+| `admin`      | Pool                 | `delete-pool`, `change-pool-queue`, `change-agent-token`, `set-pool-region`, `change-pool-release`, `upgrade`, `rollback`                              |
+| `admin`      | Pool or installation | `set-capacity-ceiling`, `edit-budget-policy`, `raise-budget`, `release-hold`, `manage-alerts`                                                          |
+| `admin`      | Installation         | `create-pool`, `stop-fleet`, `set-application-quota`, `manage-users`                                                                                   |
+
+### Delete a pool
+
+**Pool → Settings → Delete pool** requires both `BK_BUNNY_POOL_ARCHIVE=on`
+and the `delete-pool` grant for that pool. Pool and installation Admins have
+this grant. For a custom permission set, include `view-status` to see the pool
+and `view-policy` to open Settings.
+
+1. Keep archival off until **every manager that can take over or roll back
+   understands archived pools**. Replace older standby and rollback images first.
+2. The template omits this flag. In Magic Containers, open the deployed
+   manager's **Container Settings → Edit → Environment Variables**, add
+   `BK_BUNNY_POOL_ARCHIVE=on` and select **Update Container**. Verify that
+   `GET /v1/fleet` returns `poolArchiveEnabled` set to `true`.
+3. Check the pool and runners in the confirmation dialog. An empty pool with
+   no unresolved work is archived immediately. Otherwise the pool turns off,
+   lets jobs finish and waits for runner removal and outstanding operations.
+   Removing runners needs provider writes and the five retirement checks.
+   Archival keeps the pool ID and history and removes the saved agent credential.
+
+Setting the flag back to `off` blocks new deletions. Existing archives remain
+in the database, so rollback still requires a manager that understands them.
