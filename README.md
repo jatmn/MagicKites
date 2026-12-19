@@ -73,6 +73,7 @@ bash scripts/verify.sh manager
 - [Runner source](runner/), [shared runner image and toolset](docs/runner-image.md), [GitHub Actions runner mode](docs/github-actions-mode.md), [Bunny runner limits](docs/runner-limits.md), [remote BuildKit builder & supported matrix](docs/remote-builder.md), and [smoke pipeline](examples/smoke/.buildkite/pipeline.yml)
 - [Manager configuration and API](apps/manager/server/README.md), [Bunny scoped API key permissions and rotation](docs/managed-deployment.md#rotating-a-bunny-scoped-api-key), and [dashboard](apps/web/README.md)
 - [Release asset tooling](tools/README.md) and [deployment templates](templates/)
+- [Bun 1.5.0 lint and manager decisions](docs/bun-1.5.md)
 
 ## License
 
