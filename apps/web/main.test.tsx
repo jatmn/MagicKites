@@ -1,6 +1,11 @@
+import { settingsPages } from "./dashboard-navigation.ts";
+import {
+  expectSettingsTemplate,
+  renderLoadedSettings,
+} from "./tests/settings-template.ts";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { isValidElement, type ReactElement, type ReactNode } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+import { renderToReadableStream, renderToStaticMarkup } from "react-dom/server";
 import type { AlertsPayload } from "./activity-model.ts";
 import { describeFleetLoadError, type FleetResponse } from "./fleet-model.ts";
 import { CapacityLimits } from "./limits.tsx";
@@ -337,6 +342,11 @@ const adminSession = {
     ],
     pool: ["view-status", "view-policy", "edit-scaling-policy", "view-usage"],
   },
+};
+
+const settingsLimits = {
+  maxReplicasPerAppPerRegion: 5,
+  podCeiling: { cpuMillis: 4_000, memoryBytes: 16 * 2 ** 30 },
 };
 
 const healthyFleet: FleetResponse = {
@@ -767,8 +777,7 @@ test("a capped pool links to its own runner limit alongside app, region and pod 
     ...healthyFleet,
     totals: { ...healthyFleet.totals, observedRunners: 3 },
     limits: {
-      maxReplicasPerAppPerRegion: 5,
-      podCeiling: { cpuMillis: 4_000, memoryBytes: 16 * 2 ** 30 },
+      ...settingsLimits,
       account: {
         fleetCeiling: 20,
         applicationQuota: 3,
@@ -883,10 +892,7 @@ test("Limits counts packed runner reservations, sidecars and planner headroom ev
   const runner = pool.runners![0]!;
   const data: FleetResponse = {
     ...healthyFleet,
-    limits: {
-      maxReplicasPerAppPerRegion: 5,
-      podCeiling: { cpuMillis: 4_000, memoryBytes: 16 * 2 ** 30 },
-    },
+    limits: settingsLimits,
   };
   const readings = (routingBackend: "buildkite" | "github") =>
     renderToStaticMarkup(
@@ -2897,6 +2903,49 @@ test("Users subpages keep the access editor bound to one session and page", asyn
   expect(harness.html(intro)).toContain("Ask an installation administrator");
 });
 
+const adminSettings = {
+  data: healthyFleet,
+  selected: undefined,
+  jobs: undefined,
+  jobsError: undefined,
+  session: adminSession,
+  refresh: () => {},
+};
+
+// Domain and Maintenance use separate manager-owned roots, covered alongside
+// their editors in pool-settings.test.tsx.
+test("admin settings pages use the shared settings template", async () => {
+  const data = { ...healthyFleet, limits: settingsLimits };
+  cleanup.push(resetQueries);
+  queries.setQueryData(["settings", "runner-sizes"], {
+    podCeiling: settingsLimits.podCeiling,
+    namedSizes: [],
+    hiddenPresets: [],
+  });
+  queries.setQueryData(["settings", "prices"], { rateCards: [] });
+  queries.setQueryData(["api-usage", "24h"], {
+    from: 0,
+    to: 60_000,
+    width: 60_000,
+    buckets: [],
+    quotas: [],
+    errorCauses: [],
+  });
+  await Promise.all(
+    settingsPages.map(async ({ id }) => {
+      if (id === "domain" || id === "maintenance") return;
+      const page = <SettingsContent {...adminSettings} page={id} data={data} />;
+      // Resolve the lazy panel before inspecting its markup.
+      const stream = await renderToReadableStream(page);
+      await stream.allReady;
+      let html = await new Response(stream).text();
+      if (id === "github")
+        html = renderLoadedSettings(page, { configured: false });
+      expectSettingsTemplate(html, id, id === "github" ? 1 : 0);
+    }),
+  );
+});
+
 test("Settings links each page and isolates a mixed viewer’s limits from installation-only controls", async () => {
   const harness = createDashboardHarness("#/settings");
   const panel = harness.elements.get("pools-panel");
@@ -2918,10 +2967,7 @@ test("Settings links each page and isolates a mixed viewer’s limits from insta
           ...healthyFleet.pools,
           { ...healthyFleet.pools[0], id: "pool-b", name: "Other pool" },
         ],
-        limits: {
-          maxReplicasPerAppPerRegion: 5,
-          podCeiling: { cpuMillis: 4000, memoryBytes: 16 * 2 ** 30 },
-        },
+        limits: settingsLimits,
       });
     if (url === "/v1/alerts") return Response.json({ alerts: [] });
     if (url === "/v1/jobs")
@@ -3028,15 +3074,7 @@ test("Bunny settings read prices, then API key permissions, then collapsed regio
     ],
     clusters: null,
   });
-  const props = {
-    page: "bunny",
-    data: healthyFleet,
-    selected: undefined,
-    jobs: undefined,
-    jobsError: undefined,
-    session: adminSession,
-    refresh: () => {},
-  } as const;
+  const props = { ...adminSettings, page: "bunny" } as const;
   // Prices render in #settings-content, permissions in #fleet-capacity, and
   // regions in #settings-trailing, which the page lays out in that order.
   const slots = renderToStaticMarkup(<DashboardPageSlots />);
@@ -3064,13 +3102,9 @@ test("Failed Buildkite setup retries keep the current queue diagnosis", async ()
   const render = () =>
     renderToStaticMarkup(
       <SettingsContent
+        {...adminSettings}
         page="buildkite"
-        data={healthyFleet}
-        selected={undefined}
-        jobs={undefined}
         jobsError={diagnosis}
-        session={adminSession}
-        refresh={() => {}}
       />,
     );
   queries.setQueryData(queryKey, {

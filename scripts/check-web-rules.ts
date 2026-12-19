@@ -182,6 +182,101 @@ const REFETCH_CALLS: ReadonlySet<string> = new Set([
   "resetQueries",
 ]);
 
+const SETTINGS_SECTIONS = new Set(["Card", "FormSection"]);
+const SETTINGS_CONTROLS = new Set([
+  "FormField",
+  "NumberField",
+  "Input",
+  "Textarea",
+  "NativeSelect",
+  "Select",
+  "Switch",
+  "LabeledSwitch",
+  "Checkbox",
+  "input",
+  "select",
+  "textarea",
+]);
+
+// Legacy settings bodies also live in modules with non-settings helpers
+// (notably github-app.tsx, shared with pool creation and Jobs).
+const SETTINGS_BODIES = new Set([
+  "RouteEditor",
+  "RoutingFields",
+  "GitHubApp",
+  "Buildkite",
+  "Regions",
+  "General",
+  "RunnerSizeEditor",
+  "ApiUsage",
+  "ApiReport",
+  "CapacityLimits",
+  "createFleetCapacity",
+  "createFleetMaintenance",
+]);
+
+interface LayoutParent {
+  tag: string;
+  end: number;
+  sectionProps: ObjectPropertySlice[] | undefined;
+  row: boolean;
+  stacked: boolean;
+  actions?: { submit?: FormAction; secondary: FormAction[] };
+}
+
+interface FormAction {
+  row: LayoutParent;
+  region: ObjectPropertySlice | undefined;
+}
+
+// Bun emits named functions and parenthesized arrow parameters. Bound each
+// settings body so another export in the same module can render unrelated UI.
+function settingsBodyEnd(
+  tokens: readonly JsToken[],
+  start: number,
+  settingsFile: boolean,
+) {
+  const name = tokens[start + 1]?.value ?? "";
+  const previous =
+    tokens[start - (tokens[start - 1]?.value === "async" ? 2 : 1)]?.value;
+  if (
+    !name.includes("Settings") &&
+    !SETTINGS_BODIES.has(name) &&
+    !(
+      settingsFile &&
+      (previous === "export" ||
+        previous === "default" ||
+        /(?:Tab|Page)$/.test(name)) &&
+      !name.endsWith("Field")
+    )
+  )
+    return -1;
+  let open = start + 2;
+  if (tokens[start]?.value === "const") {
+    if (tokens[open]?.value !== "=") return -1;
+    open += tokens[open + 1]?.value === "async" ? 2 : 1;
+  }
+  if (tokens[open]?.value !== "(") return -1;
+  let body = findMatchingClose(tokens, open, "(", ")") + 1;
+  if (tokens[body]?.value === "=>") body++;
+  if (tokens[body]?.value === "{")
+    return findMatchingClose(tokens, body, "{", "}");
+  return expressionEnd(tokens, body);
+}
+
+// Stop at the next top-level comma or statement.
+function expressionEnd(tokens: readonly JsToken[], body: number) {
+  for (let i = body; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (token?.kind !== "punct") continue;
+    if (token.value === ";" || token.value === ",") return i;
+    if (token.value === "(") i = findMatchingClose(tokens, i, "(", ")");
+    if (token.value === "{") i = findMatchingClose(tokens, i, "{", "}");
+    if (token.value === "[") i = findMatchingClose(tokens, i, "[", "]");
+  }
+  return tokens.length;
+}
+
 const CARD_SECTIONS: ReadonlySet<string> = new Set([
   "CardHeader",
   "CardContent",
@@ -1265,6 +1360,7 @@ function surfaceTokenOf(classes: readonly string[]): {
 interface SharedUiImports {
   headerLocalNames: Set<string>;
   emptyLocalNames: Set<string>;
+  sectionLocalNames: Set<string>;
   uiNamespaces: Set<string>;
 }
 
@@ -1281,6 +1377,7 @@ function collectSharedUiImports(
 ): SharedUiImports {
   const headerLocalNames = new Set<string>();
   const emptyLocalNames = new Set<string>();
+  const sectionLocalNames = new Set<string>();
   const uiNamespaces = new Set<string>();
 
   const stripped = source
@@ -1333,6 +1430,7 @@ function collectSharedUiImports(
         if (SHARED_HEADER_COMPONENTS.has(imported)) {
           headerLocalNames.add(local);
         }
+        if (SETTINGS_SECTIONS.has(imported)) sectionLocalNames.add(local);
         if (SHARED_EMPTY_COMPONENTS.has(imported)) {
           emptyLocalNames.add(local);
         }
@@ -1340,7 +1438,7 @@ function collectSharedUiImports(
     }
   }
 
-  return { headerLocalNames, emptyLocalNames, uiNamespaces };
+  return { headerLocalNames, emptyLocalNames, sectionLocalNames, uiNamespaces };
 }
 
 function matchesSharedUiComponent(
@@ -1376,6 +1474,7 @@ function analyzeTsOrTsxFile(
     : {
         headerLocalNames: new Set<string>(),
         emptyLocalNames: new Set<string>(),
+        sectionLocalNames: new Set<string>(),
         uiNamespaces: new Set<string>(),
       };
 
@@ -1411,10 +1510,33 @@ function analyzeTsOrTsxFile(
   const handledFontSizeTokens = new Set<number>();
   const handledPlaceholderTokens = new Set<number>();
   let rendersSharedHeader = false;
+  const parents: LayoutParent[] = [];
+  const forms: LayoutParent[] = [];
+  const settingsFile = /settings[./-]/i.test(file);
+  let detachedEnd = -1;
+  let settingsEnd = -1;
 
   // Pass 1: Walk every JSX factory call `jsx_*(tag, props)` / `jsxs_*(tag, props)`.
   for (let i = 0; i < tokens.length; i += 1) {
     const tok = tokens[i];
+    if (
+      isPageTsx &&
+      i > settingsEnd &&
+      tok?.kind === "ident" &&
+      (tok.value === "function" || tok.value === "const")
+    ) {
+      settingsEnd = settingsBodyEnd(tokens, i, settingsFile);
+    } else if (
+      i < settingsEnd &&
+      i > detachedEnd &&
+      tok?.kind === "ident" &&
+      tok.value === "const" &&
+      tokens[i + 2]?.value === "="
+    ) {
+      // JSX saved in a local variable or field factory has no lexical section.
+      // Its enclosing section can only be checked on the rendered page.
+      detachedEnd = expressionEnd(tokens, i + 3);
+    }
     if (!tok || tok.kind !== "ident" || !isJsxFactoryIdent(tok.value)) {
       continue;
     }
@@ -1541,6 +1663,101 @@ function analyzeTsOrTsxFile(
             stringConstants,
           )
         : [];
+
+      // Factory calls are nested in source order. Keep their closing offsets so
+      // conditional children, list items and fragments retain their actual parent.
+      while (parents.length && (parents.at(-1)?.end ?? -1) < i) parents.pop();
+      const parent = parents.at(-1);
+      const tag = componentLeaf ?? tagLabel;
+      const type = staticPropValue("type");
+      const button = BUTTON_COMPONENTS.has(tag) || tag === "button";
+      const submit = type === "submit" && button;
+      if (
+        i < settingsEnd &&
+        i > detachedEnd &&
+        (SETTINGS_CONTROLS.has(tag) || submit) &&
+        type !== "hidden" &&
+        !parents.some((p) => p.sectionProps || p.tag === "FormField")
+      ) {
+        violations.push({
+          file,
+          rule: "settings-section",
+          detail: `<${tag}> outside a shared Card or FormSection`,
+        });
+      }
+      if (
+        (tag === "FieldHelp" || tag === "InfoTip") &&
+        parent &&
+        !parent.row &&
+        (parent.stacked ||
+          [
+            "div",
+            "fieldset",
+            "form",
+            "section",
+            "FormField",
+            "FormSection",
+            "CardContent",
+          ].includes(parent.tag))
+      ) {
+        violations.push({
+          file,
+          rule: "field-help-inline",
+          detail: `<${tag}> in <${parent.tag}> needs an inline row with its label`,
+        });
+      }
+      if (parent && button) {
+        const form = parents.findLast((p) => p.tag === "form");
+        const children = propOf("children");
+        if (form?.actions) {
+          const row =
+            parents.findLast((p) => p.row && p.end <= form.end) ?? parent;
+          // A FormSection puts its header, body and footer in different
+          // containers even when the buttons have the same JSX parent.
+          const region = parents
+            .findLast((p) => p.sectionProps && p.end < form.end)
+            ?.sectionProps?.find(
+              ({ valStart, valEnd }) => valStart <= i && i < valEnd,
+            );
+          const action = { row, region };
+          if (submit) form.actions.submit = action;
+          else if (
+            type === "reset" ||
+            (children &&
+              staticStringsIn(tokens, children.valStart, children.valEnd).some(
+                (text) => /^(?:reload|cancel|reset)\b/i.test(text.trim()),
+              ))
+          )
+            form.actions.secondary.push(action);
+        }
+      }
+      if (!isFragmentIdent(tag)) {
+        const stacked = classes.some(
+          (cls) =>
+            cls === "grid" || cls.startsWith("flex-col") || cls === "block",
+        );
+        const node: LayoutParent = {
+          tag,
+          end: parenClose,
+          stacked,
+          row:
+            !stacked &&
+            classes.some((cls) => cls === "flex" || cls === "inline-flex"),
+          sectionProps: matchesSharedUiComponent(
+            componentTag,
+            sharedUiImports.sectionLocalNames,
+            sharedUiImports.uiNamespaces,
+            SETTINGS_SECTIONS,
+          )
+            ? props
+            : undefined,
+        };
+        parents.push(node);
+        if (tag === "form") {
+          node.actions = { secondary: [] };
+          forms.push(node);
+        }
+      }
 
       if (intrinsicTag !== null) {
         // Popovers, sticky bars and floating labels need an opaque fill, not an elevation.
@@ -1765,6 +1982,23 @@ function analyzeTsOrTsxFile(
           }
         }
       }
+    }
+  }
+
+  for (const form of forms) {
+    const { submit, secondary } = form.actions ?? {};
+    if (
+      submit &&
+      secondary?.some(
+        ({ row, region }) =>
+          row !== submit.row || region !== submit.region || row.stacked,
+      )
+    ) {
+      violations.push({
+        file,
+        rule: "form-action-row",
+        detail: "Put submit and secondary actions together in one row",
+      });
     }
   }
 

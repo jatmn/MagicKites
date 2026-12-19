@@ -1,3 +1,8 @@
+import { poolSettingsSections } from "./dashboard-navigation.ts";
+import {
+  expectSettingsTemplate,
+  renderLoadedSettings,
+} from "./tests/settings-template.ts";
 import { InfoTip } from "./ui/info-tip.tsx";
 import { afterEach, expect, mock, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -1011,6 +1016,46 @@ test("runner limits keep the help and error descriptions apart from the label", 
   expect(html).toContain('aria-describedby="maximum-error maximum-help"');
 });
 
+test("all pool settings tabs use the shared settings template", async () => {
+  const pool = await poolRoutes(4);
+  const current = {
+    ...(await pool.settings()),
+    scaling: fixedPolicy(1),
+    routingBackend: "github",
+  };
+  const session = {
+    ...admin,
+    pools: "*" as const,
+    csrfToken: "test",
+    capabilities: {
+      pool: ["edit-scaling-policy", "edit-schedule", "set-capacity-ceiling"],
+      installation: [],
+    },
+  };
+  const route = {
+    poolId: current.poolId,
+    position: 1,
+    labelSets: [["linux"]],
+    repositories: [],
+  };
+  const directory = { routes: [route], repositories: [] };
+  for (const { id } of poolSettingsSections) {
+    const html = renderLoadedSettings(
+      <PoolSettings
+        poolId={current.poolId}
+        session={session}
+        page={id}
+        powerPending={false}
+        onSaved={() => {}}
+        canContinue={() => true}
+      />,
+      current,
+      id === "routing" ? directory : undefined,
+    );
+    expectSettingsTemplate(html, id, 1);
+  }
+});
+
 test("Routing never renders an unreachable tab list while checking access", () => {
   const html = renderToStaticMarkup(
     <PoolSettings
@@ -1176,6 +1221,7 @@ test("createFleetCapacity clears stale fleetSnapshot when /v1/fleet fails or omi
   resetQueries();
   await view.update(session);
   const afterError = renderToStaticMarkup(rendered);
+  expectSettingsTemplate(afterError, "limits", 1);
   expect(afterError).toContain("Save fleet capacity");
   expect(afterError).not.toContain("7 starting or running");
   expect(afterError).not.toContain("Fleet maximum runners utilization");
@@ -1393,6 +1439,7 @@ test("Force stop all runners sits apart on the right and sends nothing until its
     },
   );
   maintenance.update(session, pools, rows);
+  expectSettingsTemplate(renderToStaticMarkup(section), "maintenance", 0);
 
   // The two actions that let jobs finish stay on the left; Force stop is the destructive one on the right.
   const row = findElement(
@@ -2008,6 +2055,7 @@ test("the installation checklist gives exact DNS, HTTPS and OAuth instructions",
   const shown = renderToStaticMarkup(
     <DomainSettings domains={domains} secureOrigin={domains.publicUrl} />,
   );
+  expectSettingsTemplate(shown, "domain", 0);
   for (const text of [
     "CNAME",
     domains.cnameTarget,

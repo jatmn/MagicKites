@@ -197,10 +197,6 @@ export function NumberField({
   );
 }
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
-  return <FormSection title={title}>{children}</FormSection>;
-}
-
 export function SaveStatus({
   feedback,
   section,
@@ -279,9 +275,9 @@ export function Schedule({
     <Alert>Open all hours unless stopped.</Alert>
   );
   if (!schedule && !enabled)
-    return <Section title="Schedule">{availability}</Section>;
+    return <FormSection title="Schedule">{availability}</FormSection>;
   return (
-    <Section title={schedule ? "Schedule" : "Set working hours"}>
+    <FormSection title={schedule ? "Schedule" : "Set working hours"}>
       {availability}
       <form
         className="grid min-w-0 gap-4"
@@ -403,7 +399,7 @@ export function Schedule({
           </div>
         )}
       </form>
-    </Section>
+    </FormSection>
   );
 }
 
@@ -436,7 +432,7 @@ export function Override({
   // Clearing a stop without a scaling policy removes the button, but its result still shows here.
   if (!current.scaling)
     return stopped || reporting ? (
-      <Section title="Start or stop">
+      <FormSection title="Start or stop">
         <div className="flex flex-wrap items-end gap-2">
           {stopped && (
             <ActionButton
@@ -449,10 +445,10 @@ export function Override({
           )}
           {status}
         </div>
-      </Section>
+      </FormSection>
     ) : null;
   return (
-    <Section title="Start or stop">
+    <FormSection title="Start or stop">
       <div className="flex flex-wrap items-end gap-2">
         <NumberField
           label="Runners while started (optional)"
@@ -500,7 +496,7 @@ export function Override({
         </div>
         {status}
       </div>
-    </Section>
+    </FormSection>
   );
 }
 
@@ -839,7 +835,7 @@ export function Scaling({
     );
   }
   return (
-    <Section title="Scaling">
+    <FormSection title="Scaling">
       {enabled && maximum > 0 && (
         <ScalingPresets
           current={current}
@@ -1027,7 +1023,7 @@ export function Scaling({
           </>
         )}
       </form>
-    </Section>
+    </FormSection>
   );
 }
 
