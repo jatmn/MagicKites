@@ -2,6 +2,23 @@
 
 The release tool builds and validates the project-owned `release.json`, installation templates, and `SHA256SUMS` on your machine. Run it with Bun 1.5.0 from the repository root.
 
+## Upgrade notes
+
+For every PR that adds, changes or requires an environment variable, feature
+flag or grant, update the [operator reference](../docs/managed-deployment.md#manager-environment-and-grants)
+and include **Upgrade notes** in the PR. Give the name, default or built-in
+role and scope, accepted values, effect and any action required to use the
+feature. Include the exact setting or grant and any rollout or rollback
+prerequisites. Say when no operator action is needed. Use placeholders for
+credentials and deployment details.
+
+Before publishing each release, compare the changes since the previous release
+with the [manager configuration](../apps/manager/server/config.ts) and
+[grant policy](../apps/manager/auth/grants.ts). Verify that the operator
+reference covers each change and include every new, changed or newly required
+setting and grant in the release notes under **Upgrade notes**. State what
+operators must set or grant, the default and when to apply the change.
+
 ## Gather the image information
 
 Build from a fresh detached checkout of the existing `v<version>` Git tag. For example, run this from the repository root, using a new path for the worktree:
