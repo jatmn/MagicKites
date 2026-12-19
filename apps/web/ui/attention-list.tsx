@@ -1,9 +1,12 @@
 import type { ReactNode } from "react";
+import { count } from "../format.ts";
 import { StatusBadge } from "./badge.tsx";
 import { cn } from "./cn.ts";
 
 export interface AttentionListItem {
   readonly id: string;
+  /** Items sharing a group appear under one counted heading. */
+  readonly group?: string | undefined;
   readonly severity: "critical" | "attention";
   readonly label: string;
   readonly detail?: string | undefined;
@@ -46,7 +49,34 @@ export function AttentionList({
         </h2>
         {headerAction}
       </div>
-      <ul className="m-0 grid list-none gap-[var(--space-2)] p-0">
+      {Array.from(
+        Map.groupBy(items, (item) => item.group),
+        ([group, rows]) => (
+          <AttentionGroup key={group ?? ""} group={group} items={rows} />
+        ),
+      )}
+    </section>
+  );
+}
+
+function AttentionGroup({
+  group,
+  items,
+}: {
+  group: string | undefined;
+  items: readonly AttentionListItem[];
+}) {
+  return (
+    <>
+      {group && (
+        <h3 className="m-0 text-[length:var(--text-sm)] font-semibold text-[var(--ink)]">
+          {group} ({count(items.length)})
+        </h3>
+      )}
+      <ul
+        aria-label={group}
+        className="m-0 grid list-none gap-[var(--space-2)] p-0"
+      >
         {items.map((item) => {
           const isCritical = item.severity === "critical";
           return (
@@ -92,6 +122,6 @@ export function AttentionList({
           );
         })}
       </ul>
-    </section>
+    </>
   );
 }

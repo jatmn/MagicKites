@@ -1827,7 +1827,7 @@ test("Fleet distinguishes an unreadable Buildkite queue from runner startup and 
   );
   expect(attention).toContainEqual(
     expect.objectContaining({
-      id: "pool-provider:pilot",
+      id: "pool-buildkite:pilot",
       href: "#/pools/pilot",
     }),
   );
