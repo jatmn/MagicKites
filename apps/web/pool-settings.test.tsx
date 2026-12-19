@@ -1,8 +1,10 @@
-import * as React from "react";
 import { poolSettingsSections } from "./dashboard-navigation.ts";
-import { expectSettingsTemplate } from "./tests/settings-template.ts";
+import {
+  expectSettingsTemplate,
+  renderLoadedSettings,
+} from "./tests/settings-template.ts";
 import { InfoTip } from "./ui/info-tip.tsx";
-import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { afterEach, expect, mock, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1030,46 +1032,27 @@ test("all pool settings tabs use the shared settings template", async () => {
       installation: [],
     },
   };
-  const useState = React.useState;
-  const state = spyOn(React, "useState");
-  try {
-    for (const { id } of poolSettingsSections) {
-      // Server rendering skips effects. Seed the loaded views while leaving
-      // the components and the rest of React's state handling intact.
-      let directory = id === "routing";
-      state
-        .mockImplementation((initial?: unknown) => {
-          if (directory && initial === undefined) {
-            directory = false;
-            return useState({
-              routes: [
-                {
-                  poolId: current.poolId,
-                  position: 1,
-                  labelSets: [["linux"]],
-                  repositories: [],
-                },
-              ],
-              repositories: [],
-            });
-          }
-          return useState(initial);
-        })
-        .mockReturnValueOnce([current, () => {}]);
-      const html = renderToStaticMarkup(
-        <PoolSettings
-          poolId={current.poolId}
-          session={session}
-          page={id}
-          powerPending={false}
-          onSaved={() => {}}
-          canContinue={() => true}
-        />,
-      );
-      expectSettingsTemplate(html, id, 1);
-    }
-  } finally {
-    state.mockRestore();
+  const route = {
+    poolId: current.poolId,
+    position: 1,
+    labelSets: [["linux"]],
+    repositories: [],
+  };
+  const directory = { routes: [route], repositories: [] };
+  for (const { id } of poolSettingsSections) {
+    const html = renderLoadedSettings(
+      <PoolSettings
+        poolId={current.poolId}
+        session={session}
+        page={id}
+        powerPending={false}
+        onSaved={() => {}}
+        canContinue={() => true}
+      />,
+      current,
+      id === "routing" ? directory : undefined,
+    );
+    expectSettingsTemplate(html, id, 1);
   }
 });
 

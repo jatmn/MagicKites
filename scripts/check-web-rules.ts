@@ -218,10 +218,15 @@ const SETTINGS_BODIES = new Set([
 interface LayoutParent {
   tag: string;
   end: number;
-  section: boolean;
+  sectionProps: ObjectPropertySlice[] | undefined;
   row: boolean;
   stacked: boolean;
-  actions?: { submit?: LayoutParent; secondary: LayoutParent[] };
+  actions?: { submit?: FormAction; secondary: FormAction[] };
+}
+
+interface FormAction {
+  row: LayoutParent;
+  region: ObjectPropertySlice | undefined;
 }
 
 // Bun emits named functions and parenthesized arrow parameters. Bound each
@@ -1672,7 +1677,7 @@ function analyzeTsOrTsxFile(
         i > detachedEnd &&
         (SETTINGS_CONTROLS.has(tag) || submit) &&
         type !== "hidden" &&
-        !parents.some((p) => p.section || p.tag === "FormField")
+        !parents.some((p) => p.sectionProps || p.tag === "FormField")
       ) {
         violations.push({
           file,
@@ -1707,7 +1712,15 @@ function analyzeTsOrTsxFile(
         if (form?.actions) {
           const row =
             parents.findLast((p) => p.row && p.end <= form.end) ?? parent;
-          if (submit) form.actions.submit = row;
+          // A FormSection puts its header, body and footer in different
+          // containers even when the buttons have the same JSX parent.
+          const region = parents
+            .findLast((p) => p.sectionProps && p.end < form.end)
+            ?.sectionProps?.find(
+              ({ valStart, valEnd }) => valStart <= i && i < valEnd,
+            );
+          const action = { row, region };
+          if (submit) form.actions.submit = action;
           else if (
             type === "reset" ||
             (children &&
@@ -1715,7 +1728,7 @@ function analyzeTsOrTsxFile(
                 (text) => /^(?:reload|cancel|reset)\b/i.test(text.trim()),
               ))
           )
-            form.actions.secondary.push(row);
+            form.actions.secondary.push(action);
         }
       }
       if (!isFragmentIdent(tag)) {
@@ -1730,12 +1743,14 @@ function analyzeTsOrTsxFile(
           row:
             !stacked &&
             classes.some((cls) => cls === "flex" || cls === "inline-flex"),
-          section: matchesSharedUiComponent(
+          sectionProps: matchesSharedUiComponent(
             componentTag,
             sharedUiImports.sectionLocalNames,
             sharedUiImports.uiNamespaces,
             SETTINGS_SECTIONS,
-          ),
+          )
+            ? props
+            : undefined,
         };
         parents.push(node);
         if (tag === "form") {
@@ -1972,7 +1987,13 @@ function analyzeTsOrTsxFile(
 
   for (const form of forms) {
     const { submit, secondary } = form.actions ?? {};
-    if (submit && secondary?.some((row) => row !== submit || submit.stacked)) {
+    if (
+      submit &&
+      secondary?.some(
+        ({ row, region }) =>
+          row !== submit.row || region !== submit.region || row.stacked,
+      )
+    ) {
       violations.push({
         file,
         rule: "form-action-row",

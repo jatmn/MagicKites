@@ -2,8 +2,13 @@ import { expect, spyOn } from "bun:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-// Effects do not run on the server. Render a disconnected App with editable credentials.
-export function renderLoadedGitHub(page: React.ReactNode) {
+// Server rendering skips the effects that load the settings and GitHub directory.
+export function renderLoadedSettings(
+  page: React.ReactNode,
+  settings: object,
+  directory?: object,
+) {
+  const useState = React.useState;
   const location = Object.getOwnPropertyDescriptor(globalThis, "location");
   const state = spyOn(React, "useState");
   try {
@@ -11,7 +16,16 @@ export function renderLoadedGitHub(page: React.ReactNode) {
       configurable: true,
       value: new URL("https://example.org"),
     });
-    state.mockReturnValueOnce([{ configured: false }, () => {}]);
+    state
+      .mockImplementation((initial?: unknown) => {
+        if (directory && initial === undefined) {
+          const loaded = directory;
+          directory = undefined;
+          return useState(loaded);
+        }
+        return useState(initial);
+      })
+      .mockReturnValueOnce([settings, () => {}]);
     return renderToStaticMarkup(page);
   } finally {
     state.mockRestore();

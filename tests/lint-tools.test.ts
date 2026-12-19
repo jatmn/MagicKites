@@ -620,12 +620,13 @@ test("check-styles exempts separate vendor pseudo-element rules from duplicate d
   expect(res.snapshot.duplicateDeclarationBlocks).toEqual({});
 });
 
+const emptyBaseline: WebRulesBaseline = {
+  violations: {},
+  semanticControlExceptions: [],
+};
+
 test("check-web-rules rejects raw paragraphs, raw text children, raw controls, static styles, hard-coded colors/font-sizes, bare placeholders, and missing page headers", () => {
   const root = makeTempDir("magickites-web-rules-");
-  const emptyBaseline: WebRulesBaseline = {
-    violations: {},
-    semanticControlExceptions: [],
-  };
 
   // Compliant shared UI components and compliant routed page pass with zero violations.
   writeRel(
@@ -820,10 +821,6 @@ test("check-web-rules supports semantic control allowlist entries with reasons a
 
 test("check-web-rules requires PageHeader and EmptyState to be imported from apps/web/ui/, catches span/heading/list raw text, and ignores CSS ID selectors", () => {
   const root = makeTempDir("magickites-web-hardening-");
-  const emptyBaseline: WebRulesBaseline = {
-    violations: {},
-    semanticControlExceptions: [],
-  };
 
   // Page-local PageHeader and EmptyState must NOT satisfy shared component rules.
   writeRel(
@@ -950,10 +947,6 @@ test("check-web-rules requires PageHeader and EmptyState to be imported from app
 
 test("check-web-rules keeps formatters, disclosures, card sections and refresh in their shared homes", () => {
   const root = makeTempDir("magickites-web-shared-homes-");
-  const emptyBaseline: WebRulesBaseline = {
-    violations: {},
-    semanticControlExceptions: [],
-  };
   // The shared formatting module and the global chrome may do what pages may not.
   writeRel(
     root,
@@ -1078,7 +1071,7 @@ test("settings guard fields, inline help and related form actions independently"
     return checkWebRules({
       repoRoot,
       trackedFiles: [file],
-      baseline: { violations: {}, semanticControlExceptions: [] },
+      baseline: emptyBaseline,
     });
   };
   const form = (body: string) =>
@@ -1096,6 +1089,12 @@ test("settings guard fields, inline help and related form actions independently"
     form(`<FormSection><div className="flex">
     <div>${save}</div><div>${reload}</div></div></FormSection>`),
   ).toEqual([]);
+  for (const split of [
+    `<FormSection footer={${save}}>${reload}</FormSection>`,
+    `<FormSection footer={${save}} headerAction={<Button>Cancel</Button>} />`,
+    `<FormSection headerAction={${save}}><Button type="reset" /></FormSection>`,
+  ])
+    expect(form(split).join("\n")).toContain("form-action-row has 1 violation");
   const errors = form(`<div><Input /></div><FormSection>
     <fieldset className="grid">${field}</fieldset>
     <div><label>Time</label><InfoTip /></div>
@@ -1111,10 +1110,6 @@ test("settings guard fields, inline help and related form actions independently"
 
 test("check-web-rules keeps surfaces, notices, attention lists, switches and disclosures on shared components", () => {
   const root = makeTempDir("magickites-web-shared-surfaces-");
-  const emptyBaseline: WebRulesBaseline = {
-    violations: {},
-    semanticControlExceptions: [],
-  };
   // Shared components and the global chrome own their surfaces and live regions.
   writeRel(
     root,
