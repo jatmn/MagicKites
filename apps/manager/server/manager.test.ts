@@ -6007,19 +6007,56 @@ test.each(["fleet", "pool"] as const)(
   },
 );
 
+const fixedPolicy = {
+  policy: {
+    mode: "fixed",
+    fixedCount: 1,
+    shutdownQuietMinutes: 10,
+    runnerRefreshMinutes: null,
+  },
+  revision: 1,
+};
+
+async function poolSettingsSession(
+  send: Awaited<ReturnType<typeof fixture>>["send"],
+) {
+  const write = await sessionWithCsrf(send);
+  const settings = async () => {
+    const response = await send("/v1/pools/pool-c/settings", {
+      headers: { Cookie: write(null).headers.Cookie },
+    });
+    return (await response.json()).settings;
+  };
+  const put = (setting: string, body: unknown) =>
+    send(`/v1/pools/pool-c/${setting}`, write(body, "PUT"));
+  const editAvailability = async (
+    setting: "schedule" | "override",
+    value: unknown,
+  ) =>
+    put(setting, {
+      [setting]: value,
+      settingsVersion: (await settings()).settingsVersion,
+    });
+  return { write, settings, put, editAvailability };
+}
+
+async function poolSettingsFixture(
+  options: Parameters<typeof fixture>[0] = {},
+) {
+  const f = await fixture({ grants: "1234:admin:*", ...options });
+  await f.lease.step();
+  const session = await poolSettingsSession(f.send);
+  await f.send("/v1/pools", session.write(newPool));
+  return { f, ...session };
+}
+
 test("pool settings editors check role, revision and limits, and a lower ceiling clamps saved targets", async () => {
-  const admin = await fixture({ grants: "1234:admin:*", writes: false });
-  await admin.lease.step();
-  let write = await sessionWithCsrf(admin.send);
-  await admin.send("/v1/pools", write(newPool));
-  const settings = async () =>
-    (
-      await (
-        await admin.send("/v1/pools/pool-c/settings", {
-          headers: { Cookie: write(null).headers.Cookie },
-        })
-      ).json()
-    ).settings;
+  const {
+    f: admin,
+    settings,
+    put,
+    editAvailability,
+  } = await poolSettingsFixture();
   const first = await settings();
   expect(first).toMatchObject({
     policyRevision: 1,
@@ -6029,9 +6066,6 @@ test("pool settings editors check role, revision and limits, and a lower ceiling
     history: [],
   });
 
-  const put = (setting: string, body: unknown) =>
-    admin.send(`/v1/pools/pool-c/${setting}`, write(body, "PUT"));
-  const version = async () => (await settings()).settingsVersion as string;
   // Weekdays 08:00-18:00 in Berlin, opening with two runners.
   const schedule = {
     timeZone: "Europe/Berlin",
@@ -6053,12 +6087,6 @@ test("pool settings editors check role, revision and limits, and a lower ceiling
       })
     ).status,
   ).toBe(422);
-  const fixedOne = {
-    mode: "fixed",
-    fixedCount: 1,
-    shutdownQuietMinutes: 10,
-    runnerRefreshMinutes: null,
-  };
   const poolRevision = () =>
     (
       admin.observe
@@ -6067,11 +6095,7 @@ test("pool settings editors check role, revision and limits, and a lower ceiling
     ).revision;
   const before = poolRevision();
   expect(
-    (
-      await (
-        await put("scaling-policy", { policy: fixedOne, revision: 1 })
-      ).json()
-    ).settings,
+    (await (await put("scaling-policy", fixedPolicy)).json()).settings,
   ).toMatchObject({ policyRevision: 2 });
   // A capacity change also advances the pool revision, so an operation computed from the old policy is refused.
   expect(poolRevision()).toBe(before + 1);
@@ -6088,26 +6112,16 @@ test("pool settings editors check role, revision and limits, and a lower ceiling
   ).toBe(409);
   expect(
     await (
-      await put("schedule", {
-        schedule: { ...schedule, endMinute: 480 },
-        settingsVersion: await version(),
-      })
+      await editAvailability("schedule", { ...schedule, endMinute: 480 })
     ).json(),
   ).toMatchObject({ error: "invalid-field", field: "endMinute" });
   expect(
-    (
-      await put("schedule", {
-        schedule: { ...schedule, openingTarget: 4 },
-        settingsVersion: await version(),
-      })
-    ).status,
+    (await editAvailability("schedule", { ...schedule, openingTarget: 4 }))
+      .status,
   ).toBe(422);
 
   const opened = await (
-    await put("override", {
-      override: { kind: "open", count: 1 },
-      settingsVersion: await version(),
-    })
+    await editAvailability("override", { kind: "open", count: 1 })
   ).json();
   expect(opened.settings.override).toEqual({
     kind: "open",
@@ -6115,26 +6129,14 @@ test("pool settings editors check role, revision and limits, and a lower ceiling
     until: opened.settings.nextTransition.at,
   });
   expect(
-    (
-      await put("override", {
-        override: { kind: "open", count: 9 },
-        settingsVersion: await version(),
-      })
-    ).status,
+    (await editAvailability("override", { kind: "open", count: 9 })).status,
   ).toBe(400);
 
   // Operations advance the pool revision; they don't make a settings edit conflict.
   admin.observe.run(
     "UPDATE pools SET revision = revision + 5 WHERE pool_id = 'pool-c'",
   );
-  expect(
-    (
-      await put("override", {
-        override: null,
-        settingsVersion: await version(),
-      })
-    ).status,
-  ).toBe(200);
+  expect((await editAvailability("override", null)).status).toBe(200);
 
   expect(
     (await put("operating-limit", { operatingMaximum: 4, revision: 2 })).status,
@@ -6196,14 +6198,8 @@ test("pool settings editors check role, revision and limits, and a lower ceiling
   ).toEqual({ n: 5 });
 
   // Turning the schedule off keeps the pool open or stopped as it is now.
-  const off = (
-    await (
-      await put("schedule", {
-        schedule: null,
-        settingsVersion: await version(),
-      })
-    ).json()
-  ).settings;
+  const off = (await (await editAvailability("schedule", null)).json())
+    .settings;
   expect(off.schedule).toBeNull();
   expect(off.override).toMatchObject({ until: null });
   expect(off.override.kind).toBe(off.availability.open ? "open" : "stop");
@@ -6215,7 +6211,7 @@ test("pool settings editors check role, revision and limits, and a lower ceiling
   });
   await manager.lease.step();
   seed(manager.observe);
-  write = await sessionWithCsrf(manager.send);
+  const write = await sessionWithCsrf(manager.send);
   expect(
     (
       await manager.send(
@@ -6465,66 +6461,34 @@ test.each([false, true])(
   },
 );
 
+const dailySchedule = {
+  timeZone: "UTC",
+  weekdays: [1, 2, 3, 4, 5, 6, 7],
+  startMinute: 0,
+  endMinute: 1439,
+  openingTarget: 1,
+};
+
 test("an expired manual stop isn't revived when the schedule is saved", async () => {
-  const f = await fixture({ grants: "1234:admin:*", writes: false });
-  await f.lease.step();
-  let write = await sessionWithCsrf(f.send);
-  await f.send("/v1/pools", write(newPool));
-  const settings = async () =>
-    (
-      await (
-        await f.send("/v1/pools/pool-c/settings", {
-          headers: { Cookie: write(null).headers.Cookie },
-        })
-      ).json()
-    ).settings;
-  const put = (setting: string, body: unknown) =>
-    f.send(`/v1/pools/pool-c/${setting}`, write(body, "PUT"));
-  const schedule = {
-    timeZone: "UTC",
-    weekdays: [1, 2, 3, 4, 5, 6, 7],
-    startMinute: 0,
-    endMinute: 1439,
-    openingTarget: 1,
-  };
-  await put("scaling-policy", {
-    policy: {
-      mode: "fixed",
-      fixedCount: 1,
-      shutdownQuietMinutes: 10,
-      runnerRefreshMinutes: null,
-    },
-    revision: 1,
-  });
-  await put("schedule", {
-    schedule,
-    settingsVersion: (await settings()).settingsVersion,
-  });
+  const { f, put, editAvailability } = await poolSettingsFixture();
+  await put("scaling-policy", fixedPolicy);
+  await editAvailability("schedule", dailySchedule);
   const stopped = (
-    await (
-      await put("override", {
-        override: { kind: "stop" },
-        settingsVersion: (await settings()).settingsVersion,
-      })
-    ).json()
+    await (await editAvailability("override", { kind: "stop" })).json()
   ).settings;
   // Past the override's end, the schedule decides again.
   f.advance(stopped.override.until - 1_800_000_000_000 + 60_000);
   // Sessions last an hour, so sign in again after the jump.
-  write = await sessionWithCsrf(f.send);
-  expect(await settings()).toMatchObject({
+  const renewed = await poolSettingsSession(f.send);
+  expect(await renewed.settings()).toMatchObject({
     override: null,
     availability: { open: true, source: "schedule" },
   });
-  const resaved = (
-    await (
-      await put("schedule", {
-        schedule: { ...schedule, openingTarget: 2 },
-        settingsVersion: (await settings()).settingsVersion,
-      })
-    ).json()
-  ).settings;
-  expect(resaved).toMatchObject({
+  const resaved = await renewed.editAvailability("schedule", {
+    ...dailySchedule,
+    openingTarget: 2,
+  });
+  expect((await resaved.json()).settings).toMatchObject({
     override: null,
     availability: { open: true, source: "schedule" },
   });
@@ -6532,33 +6496,11 @@ test("an expired manual stop isn't revived when the schedule is saved", async ()
 });
 
 test("saving a schedule preserves a fleet stop until an operator clears it", async () => {
-  const f = await fixture({
-    grants: "1234:admin:*",
+  const { f, write, put, editAvailability } = await poolSettingsFixture({
     writes: true,
     verified: [...pilotGates],
   });
-  await f.lease.step();
-  const write = await sessionWithCsrf(f.send);
-  await f.send("/v1/pools", write(newPool));
-  const settings = async () =>
-    (
-      await (
-        await f.send("/v1/pools/pool-c/settings", {
-          headers: { Cookie: write(null).headers.Cookie },
-        })
-      ).json()
-    ).settings;
-  const put = (setting: string, body: unknown) =>
-    f.send(`/v1/pools/pool-c/${setting}`, write(body, "PUT"));
-  await put("scaling-policy", {
-    policy: {
-      mode: "fixed",
-      fixedCount: 1,
-      shutdownQuietMinutes: 10,
-      runnerRefreshMinutes: null,
-    },
-    revision: 1,
-  });
+  await put("scaling-policy", fixedPolicy);
   const pool = (await f.store.listPools("*"))[0]!;
   expect(
     (
@@ -6577,17 +6519,7 @@ test("saving a schedule preserves a fleet stop until an operator clears it", asy
       )
     ).status,
   ).toBe(202);
-  const schedule = {
-    timeZone: "UTC",
-    weekdays: [1, 2, 3, 4, 5, 6, 7],
-    startMinute: 0,
-    endMinute: 1439,
-    openingTarget: 1,
-  };
-  const saved = await put("schedule", {
-    schedule,
-    settingsVersion: (await settings()).settingsVersion,
-  });
+  const saved = await editAvailability("schedule", dailySchedule);
   expect(saved.status).toBe(200);
   expect((await saved.json()).settings).toMatchObject({
     override: { kind: "stop", until: null },
@@ -6600,14 +6532,7 @@ test("saving a schedule preserves a fleet stop until an operator clears it", asy
       .query("SELECT kind FROM operations WHERE affects_capacity = 1")
       .all(),
   ).toEqual([]);
-  expect(
-    (
-      await put("override", {
-        override: null,
-        settingsVersion: (await settings()).settingsVersion,
-      })
-    ).status,
-  ).toBe(200);
+  expect((await editAvailability("override", null)).status).toBe(200);
   expect(
     f.observe
       .query(
@@ -6619,33 +6544,9 @@ test("saving a schedule preserves a fleet stop until an operator clears it", asy
 });
 
 test("an ordinary stop expires at the first opening when an operator enables scheduling", async () => {
-  const f = await fixture({ grants: "1234:admin:*" });
-  await f.lease.step();
-  const write = await sessionWithCsrf(f.send);
-  await f.send("/v1/pools", write(newPool));
-  const settings = async () =>
-    (
-      await (
-        await f.send("/v1/pools/pool-c/settings", {
-          headers: { Cookie: write(null).headers.Cookie },
-        })
-      ).json()
-    ).settings;
-  const put = (setting: string, body: unknown) =>
-    f.send(`/v1/pools/pool-c/${setting}`, write(body, "PUT"));
-  await put("scaling-policy", {
-    policy: {
-      mode: "fixed",
-      fixedCount: 1,
-      shutdownQuietMinutes: 10,
-      runnerRefreshMinutes: null,
-    },
-    revision: 1,
-  });
-  const stopped = await put("override", {
-    override: { kind: "stop" },
-    settingsVersion: (await settings()).settingsVersion,
-  });
+  const { f, settings, put, editAvailability } = await poolSettingsFixture();
+  await put("scaling-policy", fixedPolicy);
+  const stopped = await editAvailability("override", { kind: "stop" });
   expect(stopped.status).toBe(200);
   expect((await stopped.json()).settings.override).toEqual({
     kind: "stop",
@@ -6653,16 +6554,10 @@ test("an ordinary stop expires at the first opening when an operator enables sch
     until: null,
   });
   // The fixture clock is 08:00 UTC.
-  const schedule = {
-    timeZone: "UTC",
-    weekdays: [1, 2, 3, 4, 5, 6, 7],
+  const saved = await editAvailability("schedule", {
+    ...dailySchedule,
     startMinute: 481,
     endMinute: 540,
-    openingTarget: 1,
-  };
-  const saved = await put("schedule", {
-    schedule,
-    settingsVersion: (await settings()).settingsVersion,
   });
   expect(saved.status).toBe(200);
   expect((await saved.json()).settings).toMatchObject({
