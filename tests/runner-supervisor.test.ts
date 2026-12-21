@@ -278,6 +278,7 @@ async function run(orders: object[], options: Options = {}) {
       }
       const body = (await req.json()) as Record<string, unknown>;
       if (path === "/v1/runner/telemetry" && body.pod === "pod") {
+        const { signal } = req;
         // Delay authentication across renewal and cleanup. Dispatch must reach
         // the next claim while the reporter is still waiting for its reply.
         if (options.rotate && renewals === 1) {
@@ -285,7 +286,7 @@ async function run(orders: object[], options: Options = {}) {
           await Promise.race([nextClaim.promise, proc.exited]);
         }
         if (proof !== "Bearer " + token) {
-          rejectedTelemetry++;
+          if (!signal.aborted) rejectedTelemetry++;
           return new Response(null, { status: 401 });
         }
         telemetry++;
