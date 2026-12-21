@@ -1158,6 +1158,47 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     }
   }
 
+  // Manual entry remains possible for scoped credentials without region reads.
+  // A listed region can be full temporarily. Only reject an unknown ID.
+  async function checkRegionChoices(
+    regions: ReturnType<typeof poolRegions>,
+    request: Request,
+    deadline: number,
+    saved?: { region: string; additionalRegions?: string[] },
+  ) {
+    const previous = new Set(
+      saved
+        ? [saved.region, ...(saved.additionalRegions ?? [])].map((code) =>
+            code.toUpperCase(),
+          )
+        : [],
+    );
+    const next = [regions.region, ...regions.additionalRegions].filter(
+      (code) => !previous.has(code.toUpperCase()),
+    );
+    if (!next.length || !options.setup?.listRegions) return;
+    const remaining = Math.floor(deadline - performance.now());
+    if (request.signal.aborted || remaining <= 0)
+      throw new RequestError(503, "region-check-timeout");
+    const signal = AbortSignal.any([
+      request.signal,
+      AbortSignal.timeout(Math.min(remaining, 1500)),
+    ]);
+    const inventory = await options.setup.listRegions(signal).catch(() => null);
+    if (request.signal.aborted || performance.now() >= deadline)
+      throw new RequestError(503, "region-check-timeout");
+    if (!inventory) return;
+    const known = new Set(inventory.map(({ id }) => id.toUpperCase()));
+    for (const code of next)
+      if (!known.has(code.toUpperCase()))
+        throw new RequestError(
+          400,
+          "invalid-field",
+          code === regions.region ? "region" : "additionalRegions",
+          "Choose a region listed by Bunny.",
+        );
+  }
+
   async function createPoolRoute(request: Request): Promise<Response> {
     const deadline = performance.now() + poolSaveBudgetMs;
     const user = await principal(request);
@@ -1272,6 +1313,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
         throw error;
       }
     }
+    await checkRegionChoices(regions, request, deadline);
     const agentToken =
       !queue || generate
         ? undefined
@@ -1541,6 +1583,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       if (loadedConfiguration.revision !== revision)
         throw new RequestError(409, "revision-conflict");
       const regions = poolRegions(body, loadedConfiguration);
+      await checkRegionChoices(regions, request, deadline, loadedConfiguration);
       if (Object.hasOwn(body, "region")) change.region = regions.region;
       if (Object.hasOwn(body, "additionalRegions"))
         change.additionalRegions = regions.additionalRegions;

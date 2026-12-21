@@ -1465,22 +1465,63 @@ export async function setPoolConfiguration(
       if (current![0]!.pattern !== change.name.pattern)
         await verifyName(change.name.pattern);
     }
-    await store.runBatch([
-      ...eligible,
-      {
-        // Every SET expression reads the row before this update, so config_revision advances only when the setup changes.
-        sql: `UPDATE pools SET revision = revision + 1,
-          config_revision = config_revision + (coalesce($pattern, name_pattern) IS NOT name_pattern
+    const placementChanged = `coalesce($region, region) IS NOT region
+            OR coalesce($additionalRegions, additional_regions_json) IS NOT additional_regions_json`;
+    const setupChanged = `coalesce($pattern, name_pattern) IS NOT name_pattern
             OR coalesce($routing, routing_backend) IS NOT routing_backend
             OR ($routing IS NOT 'github' AND (coalesce($cluster, cluster_id) IS NOT cluster_id
               OR coalesce($queue, queue_id) IS NOT queue_id OR coalesce($queueKey, queue_key) IS NOT queue_key
               OR $token IS NOT NULL))
-            OR coalesce($region, region) IS NOT region
-            OR coalesce($additionalRegions, additional_regions_json) IS NOT additional_regions_json
             OR coalesce($runnerResources, runner_resources_json) IS NOT runner_resources_json
             OR ($setExtraContainers = 1 AND $extraContainers IS NOT extra_containers_json)
             OR ($setVolumes = 1 AND $volumes IS NOT volumes_json)
-            OR ($setRemoteBuilder = 1 AND $remoteBuilder IS NOT remote_builder_json)),
+            OR ($setRemoteBuilder = 1 AND $remoteBuilder IS NOT remote_builder_json)`;
+    const setup = {
+      ...route,
+      $pattern: change.name?.pattern ?? null,
+      $token: change.token ?? null,
+      $region: change.region ?? null,
+      $additionalRegions: change.additionalRegions
+        ? JSON.stringify(change.additionalRegions)
+        : null,
+      $runnerResources: change.runnerResources
+        ? JSON.stringify(change.runnerResources)
+        : null,
+      $setExtraContainers: change.extraContainers !== undefined ? 1 : 0,
+      $extraContainers: change.extraContainers?.length
+        ? JSON.stringify(change.extraContainers)
+        : null,
+      $setVolumes: change.volumes !== undefined ? 1 : 0,
+      $volumes: change.volumes?.length ? JSON.stringify(change.volumes) : null,
+      $setRemoteBuilder: change.remoteBuilder !== undefined ? 1 : 0,
+      $remoteBuilder: change.remoteBuilder
+        ? JSON.stringify(change.remoteBuilder)
+        : null,
+    };
+    await store.runBatch([
+      ...eligible,
+      // A region-only edit changes future placement without invalidating
+      // already eligible apps. Never clear an earlier setup change.
+      ...(change.region !== undefined || change.additionalRegions !== undefined
+        ? [
+            {
+              sql: `UPDATE runners AS r SET config_revision = config_revision + 1,
+           planned_region = coalesce(planned_region, (SELECT region FROM pools WHERE pool_id = $poolId))
+         WHERE r.pool_id=$poolId AND r.deleted_at IS NULL AND EXISTS (
+           SELECT 1 FROM pools AS p WHERE p.pool_id=$poolId AND p.config_revision=r.config_revision
+             AND (${placementChanged}) AND NOT (${setupChanged})
+             AND coalesce(${runnerRegionSql("r")},p.region) COLLATE NOCASE IN (
+               SELECT coalesce($region,p.region)
+               UNION ALL SELECT value FROM json_each(coalesce($additionalRegions,p.additional_regions_json))
+             )
+         )`,
+              args: setup,
+            },
+          ]
+        : []),
+      {
+        sql: `UPDATE pools SET revision = revision + 1,
+          config_revision = config_revision + (${setupChanged} OR ${placementChanged}),
           name_pattern = coalesce($pattern, name_pattern),
           routing_backend = coalesce($routing, routing_backend),
           org_slug = CASE WHEN $routing = 'github' THEN NULL ELSE coalesce($org, org_slug) END,
@@ -1495,31 +1536,7 @@ export async function setPoolConfiguration(
           volumes_json = CASE WHEN $setVolumes = 1 THEN $volumes ELSE volumes_json END,
           remote_builder_json = CASE WHEN $setRemoteBuilder = 1 THEN $remoteBuilder ELSE remote_builder_json END
           WHERE pool_id = $poolId`,
-        args: {
-          ...route,
-          $org: change.orgSlug ?? null,
-          $pattern: change.name?.pattern ?? null,
-          $token: change.token ?? null,
-          $region: change.region ?? null,
-          $additionalRegions: change.additionalRegions
-            ? JSON.stringify(change.additionalRegions)
-            : null,
-          $runnerResources: change.runnerResources
-            ? JSON.stringify(change.runnerResources)
-            : null,
-          $setExtraContainers: change.extraContainers !== undefined ? 1 : 0,
-          $extraContainers: change.extraContainers?.length
-            ? JSON.stringify(change.extraContainers)
-            : null,
-          $setVolumes: change.volumes !== undefined ? 1 : 0,
-          $volumes: change.volumes?.length
-            ? JSON.stringify(change.volumes)
-            : null,
-          $setRemoteBuilder: change.remoteBuilder !== undefined ? 1 : 0,
-          $remoteBuilder: change.remoteBuilder
-            ? JSON.stringify(change.remoteBuilder)
-            : null,
-        },
+        args: { ...setup, $org: change.orgSlug ?? null },
       },
       {
         sql: `INSERT INTO operations (id, pool_id, request_key, request_hash, expected_revision, kind,

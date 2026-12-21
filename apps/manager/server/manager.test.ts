@@ -3388,6 +3388,27 @@ test("pool setup discovers authorized provider choices and a pinned image withou
   );
   expect(missing.status).toBe(503);
   expect(await missing.json()).toEqual({ error: "image-digest-unavailable" });
+  const write = await sessionWithCsrf(f.send);
+  seed(f.observe);
+  const save = (additionalRegions: string[]) =>
+    f.send(
+      "/v1/pools/pool-a/configuration",
+      write({ revision: 0, additionalRegions }, "PUT"),
+    );
+  expect(await (await save(["ZZ"])).json()).toMatchObject({
+    error: "invalid-field",
+    field: "additionalRegions",
+  });
+  expect(
+    await (
+      await f.send(
+        "/v1/pools",
+        write({ ...newPool, additionalRegions: ["ZZ"] }),
+      )
+    ).json(),
+  ).toMatchObject({ error: "invalid-field", field: "additionalRegions" });
+  // A listed region can be temporarily full. Accept its ID from page two.
+  expect((await save(["ny"])).status).toBe(200);
   const rejected = await f.send(
     "/v1/setup/image-digest?registryId=https%3A%2F%2Flocalhost&namespace=jatmn&name=runner&tag=0.2.0",
     { headers },
@@ -9020,6 +9041,10 @@ test("pool create and configuration validate runner resources against Bunny's ac
     grants: "1234:admin:*",
     setupFetch: async (url, init) => {
       expect(init.method).toBe("GET");
+      if (url.pathname === "/mc/regions")
+        return Response.json({
+          items: [{ id: "DE", name: "Frankfurt", hasCapacity: true }],
+        });
       expect(url.pathname).toBe("/mc/limits");
       reads++;
       return Response.json({

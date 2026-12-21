@@ -1976,12 +1976,26 @@ test("a runner setup saved on a live pool replaces idle runners one at a time an
   expect(rollouts(f)).toHaveLength(2);
 });
 
-test("saving the same runner setup again rolls nothing out", async () => {
-  const f = await fixture(fixed(1));
+test("a full pool keeps an eligible runner through region edits, but replaces it when excluded", async () => {
+  const f = await fixture(fixed(1), { ceiling: 1 });
   f.addRunner();
   await saveSetup(f, { region: "DE", volumes: [] });
   expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady" });
   expect(rollouts(f)).toEqual([]);
+  await saveSetup(f, { additionalRegions: ["UK"] });
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady" });
+  await saveSetup(f, { region: "UK", additionalRegions: ["de"], volumes: [] });
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady" });
+  expect(rollouts(f)).toEqual([]);
+  await saveSetup(f, { additionalRegions: [] });
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted" });
+  expect(rollouts(f)[0]).toMatchObject({
+    kind: "replace-runner",
+    runner: "runner-1",
+  });
 });
 
 async function rollsOverWhenIdle(scaling: object | null) {
