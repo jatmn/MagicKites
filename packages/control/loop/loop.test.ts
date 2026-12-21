@@ -3666,6 +3666,16 @@ test("a recovered queue successor uses the occupied spare slot to finish its own
     "UPDATE runners SET config_revision=1,create_request_key=? WHERE runner_id=?",
     [first.operationId + ":2", next.runnerId],
   );
+  // The counted target excludes the temporary spare. Even if the original
+  // gets more work, never scale away its already verified replacement.
+  f.observe.run("UPDATE pools SET override_kind='open', override_count=1");
+  f.status.set(original.agentId, { busy: job(1), paused: false });
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({
+    outcome: "upgrade-waiting-for-idle",
+    target: 1,
+  });
+  f.status.set(original.agentId, { busy: null, paused: false });
   f.advance(minute);
   expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted" });
   expect(rollouts(f).at(-1)).toMatchObject({

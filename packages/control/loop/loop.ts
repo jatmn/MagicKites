@@ -1885,7 +1885,29 @@ async function passPool(
       }
     }
     const missing = missingPilotGates(deps.verified);
-    if (active) {
+    // An explicit target can already exclude the temporary replacement.
+    // Scaling first could discard the healthy destination and restart the move.
+    const recovery =
+      moving &&
+      !active &&
+      !stopPending &&
+      deps.writesEnabled &&
+      !missing.length &&
+      target > 0 &&
+      target < occupied
+        ? await resumeQueueDrain(
+            deps,
+            lease,
+            pool,
+            observed,
+            occupied,
+            now,
+            target,
+          )
+        : null;
+    if (recovery) {
+      result = { ...recovery, demand, target };
+    } else if (active) {
       // A control-loop operation that no longer matches the target winds down so the pass can recompute.
       // A refresh keeps the pool at the steady size it recorded, so it is
       // judged by the target with that many runners managed: its own temporary
@@ -2553,6 +2575,44 @@ function outdatedRunners(pool: LoopPool, observed?: Observed) {
       );
 }
 
+/** Finish a verified pair without taking another budget or app slot. */
+async function resumeQueueDrain(
+  deps: LoopDependencies,
+  lease: LeaseIdentity,
+  pool: LoopPool,
+  observed: Observed,
+  occupied: number,
+  now: number,
+  reductionTarget?: number,
+): Promise<PassDecision | null> {
+  const pair = await readyQueueReplacement(deps.store, pool.poolId);
+  if (!pair) return null;
+  const successor = pool.runners.find((r) => r.runnerId === pair.successor);
+  if (!successor)
+    return { poolId: pool.poolId, outcome: "successor-unhealthy" };
+  const steady = occupied - successor.containersPerPod * successor.replicas;
+  if (reductionTarget !== undefined && reductionTarget !== steady) return null;
+  if (
+    !observed.activity.complete ||
+    pool.runners.some((r) => r.state !== "ready") ||
+    !observed.idleRunners.has(pair.original)
+  )
+    return { poolId: pool.poolId, outcome: "upgrade-waiting-for-idle" };
+  if (!observed.workingRunners.has(pair.successor))
+    return { poolId: pool.poolId, outcome: "successor-unhealthy" };
+  return submit(
+    deps,
+    lease,
+    pool,
+    `queue-drain:${pair.original}:${pair.successor}`,
+    "replace-runner",
+    { runnerId: pair.original, steady, configRevision: pool.configRevision },
+    pair.original,
+    now,
+    "config-rollout",
+  );
+}
+
 /**
  * Replace one idle runner that still runs an old release or runner setup. With room for one
  * more runner the engine creates its successor first; without, it retires
@@ -2570,32 +2630,16 @@ async function upgrade(
   fleetOccupied: number,
   now: number,
 ): Promise<PassDecision> {
-  // Finishing a verified pair consumes no new budget or application slot.
-  // Prefer this even if an earlier failed attempt needs attention.
   if (pool.runners.some((r) => r.previousQueue)) {
-    const pair = await readyQueueReplacement(deps.store, pool.poolId);
-    if (pair) {
-      if (!observed.idleRunners.has(pair.original))
-        return { poolId: pool.poolId, outcome: "upgrade-waiting-for-idle" };
-      const successor = pool.runners.find((r) => r.runnerId === pair.successor);
-      if (!successor || !observed.workingRunners.has(pair.successor))
-        return { poolId: pool.poolId, outcome: "successor-unhealthy" };
-      return submit(
-        deps,
-        lease,
-        pool,
-        `queue-drain:${pair.original}:${pair.successor}`,
-        "replace-runner",
-        {
-          runnerId: pair.original,
-          steady: steady - successor.containersPerPod * successor.replicas,
-          configRevision: pool.configRevision,
-        },
-        pair.original,
-        now,
-        "config-rollout",
-      );
-    }
+    const recovery = await resumeQueueDrain(
+      deps,
+      lease,
+      pool,
+      observed,
+      steady,
+      now,
+    );
+    if (recovery) return recovery;
   }
   const candidate = outdatedRunners(pool, observed).find(({ runnerId }) =>
     observed.idleRunners.has(runnerId),
