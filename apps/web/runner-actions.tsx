@@ -143,19 +143,22 @@ export function createRunnerActions(
         row.runner.failedQueueSuccessor &&
         row.runner.state === "starting" &&
         poolCapabilities(session, row.pool.id).includes("retire-runner");
+      // An accepted request advances the revision. Replay the original key and
+      // revision after a lost response so the manager can return its operation.
       if (
         !state.submitting &&
         state.pending?.removeFailedQueueSuccessor &&
-        (!row.runner.failedQueueSuccessor ||
-          row.runner.state !== "starting" ||
-          row.pool.revision !== state.pending.revision)
+        (!row.runner.failedQueueSuccessor || row.runner.state !== "starting")
       ) {
         state.pending = null;
         state.message = "";
       }
       const canRetry =
         !state.pending?.removeFailedQueueSuccessor ||
-        (cleanup && gates?.writesEnabled && retirementChecks.length === 0);
+        (cleanup &&
+          row.pool.revision !== null &&
+          gates?.writesEnabled &&
+          retirementChecks.length === 0);
       const missingRetirementRelease =
         row.runner.upgradeRegistrationTimedOut === true && !row.runner.release;
       const hint = !gates?.writesEnabled
