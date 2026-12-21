@@ -177,6 +177,7 @@ export interface ManagerParts {
         BuildkiteReadClient,
         | "getQueueKey"
         | "getAgentJobs"
+        | "getSharedJobs"
         | "listClusters"
         | "listQueues"
         | "listLiveJobs"
@@ -1056,6 +1057,13 @@ export function createManager(parts: ManagerParts) {
             buildkite: {
               getAgentJobs: (agent, signal) =>
                 parts.buildkite.getAgentJobs!(agent, signal),
+              ...(parts.buildkite.getSharedJobs
+                ? {
+                    getSharedJobs: parts.buildkite.getSharedJobs.bind(
+                      parts.buildkite,
+                    ),
+                  }
+                : {}),
             },
           },
         }

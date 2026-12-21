@@ -679,7 +679,7 @@
       "eslint(no-control-regex)": 1,
       "eslint(no-shadow)": 3,
       "typescript(no-non-null-assertion)": 2,
-      "unicorn(consistent-function-scoping)": 2
+      "unicorn(consistent-function-scoping)": 1
     },
     "packages/providers/bunny.test.ts": {
       "typescript(no-non-null-assertion)": 7

@@ -11,7 +11,10 @@ import { runnerSetDigest } from "../fleet/maintenance-preview.ts";
 import { SecretBox } from "../../../packages/control/engine/secrets.ts";
 import { collectAnalyticsJobs } from "../../../packages/control/loop/analytics.ts";
 import { minimumPodResourceCeiling } from "../../../packages/control/store/runner-resources.ts";
-import { releaseOrder } from "../../../packages/control/store/work-orders.ts";
+import {
+  releaseOrder,
+  syncBuildkiteJobs,
+} from "../../../packages/control/store/work-orders.ts";
 import { githubRegistration } from "../../../packages/control/store/github-routes.ts";
 import { migrations } from "../../../packages/control/store/contracts.ts";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
@@ -13855,6 +13858,9 @@ test("priority labels preserve strict GitHub matching, subset holds and the 100-
 
 test("supervisor FIFO claims the earlier shared job, fences both runners and reconciles the actual GitHub start", async () => {
   const f = await dispatchFixture();
+  f.observe.run(
+    "UPDATE runners SET supervised = 1 WHERE runner_id = 'runner-a'",
+  );
   const tokens: Record<string, unknown>[] = [];
   const purposes: string[] = [];
   const options = {
@@ -13954,6 +13960,9 @@ test("supervisor FIFO claims the earlier shared job, fences both runners and rec
     cancelled: false,
     cleanupOk: true,
   };
+  expect((await f.a({ event: "started", claimId: order.claimId })).status).toBe(
+    204,
+  );
   expect((await f.a(finish)).status).toBe(204);
   expect((await f.a(finish)).status).toBe(204);
   const displaced = await (await f.a()).json();
@@ -13993,6 +14002,98 @@ test("supervisor FIFO claims the earlier shared job, fences both runners and rec
     label: "tests",
     repository: "team/app",
   });
+
+  // The acquisition wrapper exited zero, but only Buildkite knows which agent won and how the job ended.
+  let app = "app-b";
+  const provider = new BuildkiteReadClient({
+    organization: "org",
+    token: "fixture",
+    fetch: async (_url, init) => {
+      const { variables } = JSON.parse(String(init.body));
+      expect(variables).toEqual({ s0: "org/" + jobId });
+      return Response.json({
+        data: {
+          j0: {
+            uuid: jobId,
+            startedAt: started_at,
+            finishedAt: started_at,
+            state: "FINISHED",
+            passed: false,
+            softFailed: false,
+            exitStatus: "7",
+            agent: {
+              uuid: agentId,
+              clusterQueue: { uuid: queueId },
+              metaData: [
+                "bunny-app-id=" + app,
+                "bunny-pod-id=pod",
+                "bunny-region=DE",
+              ],
+            },
+          },
+        },
+      });
+    },
+  });
+  const { headers } = (await sessionWithCsrf(f.send))({});
+  // A long job can finish after its last queue sighting is already a day old.
+  f.observe.run(
+    "UPDATE queue_receipts SET observed_at = 0 WHERE buildkite_id = ?",
+    [jobId],
+  );
+  const refresh = async () => {
+    await f.lease.step();
+    const lease = f.lease.lease;
+    if (!lease) throw new Error("Lease missing");
+    await syncBuildkiteJobs(f.store, lease, {
+      running: [],
+      waiting: [],
+      recentFailed: [],
+    });
+  };
+  const receipt = () =>
+    f.observe
+      .query("SELECT id FROM queue_receipts WHERE buildkite_id = ?")
+      .get(jobId);
+  const history = async () => {
+    await refresh();
+    await collectAnalyticsJobs({
+      store: f.store,
+      lease: () => f.lease.lease,
+      now: f.now,
+      buildkite: provider,
+    });
+    return (
+      await (
+        await f.send(
+          "/v1/jobs/history?pool=pool-a&source=buildkite&state=unsuccessful",
+          { headers },
+        )
+      ).json()
+    ).jobs;
+  };
+  expect(await history()).toEqual([]);
+  expect(receipt()).not.toBeNull();
+  app = "app-a";
+  f.observe.run("UPDATE pools SET region = 'UK' WHERE pool_id = 'pool-a'");
+  f.advance(300_000);
+  expect(await history()).toMatchObject([
+    { id: jobId, runnerId: "runner-a", outcome: "failed", exitStatus: 7 },
+  ]);
+  expect(f.observe.query("SELECT * FROM analytics_job_reads").all()).toEqual(
+    [],
+  );
+  f.advance(86_400_000 - 300_000);
+  await refresh();
+  expect(receipt()).not.toBeNull();
+  f.advance(1);
+  await refresh();
+  expect(receipt()).toBeNull();
+  expect(
+    f.observe
+      .query("SELECT region FROM analytics_jobs WHERE job_id = ?")
+      .get(jobId),
+  ).toEqual({ region: "DE" });
 });
 
 test.each([422, 502])(
