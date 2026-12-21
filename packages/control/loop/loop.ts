@@ -518,7 +518,11 @@ async function observe(
           registration,
           runner.appId,
           runner.previousQueue?.queueKey ?? pool.queueKey,
-          runner.releaseVersion ?? pool.desiredVersion,
+          // A runner row's release can go stale when its image changes outside
+          // MagicKites. Its app ID and queue still identify the agent.
+          registration.runnerRelease ??
+            runner.releaseVersion ??
+            pool.desiredVersion,
         )
       ) {
         sample.agent = {
@@ -579,7 +583,9 @@ async function observe(
         registration,
         runner.appId,
         runner.previousQueue?.queueKey ?? pool.queueKey,
-        runner.releaseVersion ?? pool.desiredVersion,
+        registration.runnerRelease ??
+          runner.releaseVersion ??
+          pool.desiredVersion,
       )
     ) {
       sample.agent = { id: registration.id, graphqlId: registration.graphqlId };

@@ -2269,6 +2269,52 @@ test("without headroom a replacement retires first and then restores the pool", 
   expect(live[0]!.id).not.toBe(runner!.id);
 });
 
+test("a runner whose Bunny image changed outside MagicKites reports the drift, or retires and keeps analytics when it runs the pool's release", async () => {
+  const f = await fixture({ poolCeiling: 1 });
+  const [runner] = await poolOf(f, 1);
+  if (!runner?.appId) throw new Error("no runner");
+  const live = `sha256:${"c".repeat(64)}`;
+  const getApp = f.deps.bunny.getApp;
+  f.deps.bunny.getApp = async (appId) => {
+    const app = await getApp(appId);
+    for (const container of app.containers) container.imageDigest = live;
+    return app;
+  };
+  const replace = () =>
+    f.submit("pool-a", "replace-runner", { runnerId: runner.id }, runner.id);
+  const drifted = await replace();
+  expect((await advance(f.deps, drifted)).outcome).toBe(
+    "retirement-image-drift",
+  );
+  expect(
+    (await readActivity(f.store, ["pool-a"])).find(
+      (entry) => entry.operation?.id === drifted,
+    )?.operation,
+  ).toMatchObject({
+    phase: "needs_attention",
+    imageDrift: { recorded: digest, live },
+  });
+
+  // The row is stale, but the app and its agent both run the pool's release.
+  f.deps.bunny.getApp = getApp;
+  f.observe.run(
+    "UPDATE runners SET release_digest = ?, release_version = '0.1.0'",
+    [live],
+  );
+  await runPass({ ...f.deps, store: f.store });
+  expect(
+    f.observe
+      .query(
+        "SELECT value ->> '$.agentId' FROM analytics_samples, json_each(runners_json) WHERE pool_id = 'pool-a'",
+      )
+      .values(),
+  ).toEqual(f.registrations.map(({ id }) => [id]));
+  const outcomes = await run(f, await replace(), true, 80);
+  expect(outcomes[0]).toBe("retirement-started");
+  expect(outcomes.at(-1)).toBe("done");
+  expect(f.calls.remove).toEqual([runner.appId]);
+});
+
 test.each([0, 6])(
   "a late delete confirmation preserves retire-first rollout progress after %i extra hours",
   async (hours) => {

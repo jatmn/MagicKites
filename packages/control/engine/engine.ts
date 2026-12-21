@@ -2485,7 +2485,7 @@ async function retireAbandonedSuccessor(
       ? step.reconciled(false, "retirement-identity-invalid")
       : step.finish("needs_attention", "retirement-identity-invalid");
   }
-  if (retirement === "unknown")
+  if (retirement === "unknown" || isImageDrift(retirement))
     return step.later(
       step.now + reconcileMs,
       "upgrade-rollback-identity-unknown",
@@ -3793,10 +3793,17 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
   return startRetirement(step, runner);
 }
 
+type ImageDrift = `image-drift:${string}`;
+
+function isImageDrift(bound: unknown): bound is ImageDrift {
+  return typeof bound === "string" && bound.startsWith("image-drift:");
+}
+
 /**
  * Bind a drain to the runner's app ID, name, repository and digest, its
  * pod layout and all its registrations with their release tag. Unknown when
- * that identity can't be read right now; invalid when it never could be.
+ * that identity can't be read right now; invalid when it never could be;
+ * `image-drift:<live digest>` when only the recorded image digest differs.
  * Only the app endpoint can confirm absence.
  */
 async function bindRetirement(
@@ -3804,7 +3811,7 @@ async function bindRetirement(
   runner: EngineRunner,
   shutdown = false,
   deadline = step.operation.deadline,
-): Promise<RetirementState | "absent" | "unknown" | "invalid"> {
+): Promise<RetirementState | "absent" | "unknown" | "invalid" | ImageDrift> {
   const { deps, state, now } = step;
   const appId = runner.appId!;
   const app = await deps.bunny
@@ -3843,21 +3850,31 @@ async function bindRetirement(
   const pinnedDigest = isImageDigestPin(runner.releaseDigest)
     ? runner.releaseDigest
     : null;
-  const boundDigest = pinnedDigest ?? identity.digest;
   const [registration, ...other] = registrations;
+  // An image changed outside MagicKites can't match the recorded pin again.
+  // Bind it when the app and every agent run the pool's release; otherwise report it.
+  const drifted = pinnedDigest !== null && identity.digest !== pinnedDigest;
+  const poolRelease =
+    drifted &&
+    identity.digest === effectivePoolDigest(state.pool) &&
+    registrations.every(
+      ({ runnerRelease }) => runnerRelease === state.pool.desiredVersion,
+    );
+  const boundDigest = identity.digest;
   const pod = identity.pods[0];
   if (
     !pod ||
     identity.pods.length !== replicas ||
     registrations.length !== runnerCapacity(runner) ||
     !boundDigest ||
-    (pinnedDigest !== null && identity.digest !== pinnedDigest) ||
     !registration?.runnerRelease
   ) {
     return "unknown";
   }
   if (other.length) {
-    const release = runner.releaseVersion ?? registration.runnerRelease;
+    const release = drifted
+      ? registration.runnerRelease
+      : (runner.releaseVersion ?? registration.runnerRelease);
     if (
       app.id !== appId ||
       app.name !== runner.plannedName ||
@@ -3879,6 +3896,7 @@ async function bindRetirement(
     )
       return "unknown";
   }
+  if (drifted && !poolRelease) return `image-drift:${boundDigest}`;
   try {
     return beginRetirement(
       {
@@ -4090,6 +4108,15 @@ async function startRetirement(
     return inventoryRead
       ? step.afterInventoryRead(now + pollMs, "retirement-identity-unknown")
       : step.later(now + pollMs, "retirement-identity-unknown");
+  }
+  if (isImageDrift(bound)) {
+    const imageDrift = {
+      recorded: runner.releaseDigest,
+      live: bound.slice("image-drift:".length),
+    };
+    return step.finish("needs_attention", "retirement-image-drift", {
+      progress: { imageDrift },
+    });
   }
   if (bound.siblings || (runner.previousQueue && successor))
     bound.phase = { kind: "inspect", waitForIdle: true };
