@@ -239,6 +239,7 @@ async function run(orders: object[], options: Options = {}) {
   let renewAttempts = 0;
   let renewalSeconds = 0;
   let telemetry = 0;
+  const secondSample = Promise.withResolvers<void>();
   let claims = 0;
   let badProofs = 0;
   let refused = false;
@@ -272,6 +273,7 @@ async function run(orders: object[], options: Options = {}) {
       const body = (await req.json()) as Record<string, unknown>;
       if (path === "/v1/runner/telemetry" && body.pod === "pod") {
         telemetry++;
+        if (telemetry === 2) secondSample.resolve();
         if (options.wakeReporter && telemetry === 1) {
           process.kill(
             Number(readFileSync(join(state, "reporter.pid"), "utf8").trim()),
@@ -293,6 +295,10 @@ async function run(orders: object[], options: Options = {}) {
         }
         const next = orders.shift();
         if (next instanceof Response) return next;
+        // Draining terminates the independent reporter. Let the two jobs run
+        // freely, then require its next sample before sending the final drain.
+        if (!next && options.wakeReporter)
+          await Promise.race([secondSample.promise, proc.exited]);
         return Response.json(next ?? { action: "drain" });
       }
       if (path === "/v1/runner/report") {
