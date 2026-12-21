@@ -9221,6 +9221,76 @@ test("uses trial bounds until a Bunny ceiling is verified and retains verified b
   });
 });
 
+test.each(["denied", "partial"])(
+  "cached Bunny limits stay visible but cannot authorize a packed replacement after a %s refresh",
+  async (failure) => {
+    let fresh = true;
+    const f = await fixture({
+      grants: "1234:admin:*",
+      writes: true,
+      verified: [...pilotGates],
+      setupFetch: async () =>
+        !fresh && failure === "denied"
+          ? Response.json({}, { status: 403 })
+          : Response.json({
+              maxCpuMilliCoresPerPod: 8000,
+              maxMemoryBytesPerPod: fresh ? 32 * 2 ** 30 : null,
+            }),
+    });
+    await f.lease.step();
+    seed(f.observe);
+    f.observe.run(
+      `UPDATE runners SET resource_limits_json='{"containersPerPod":1,"replicas":1,"packingRole":"remainder"}'`,
+    );
+    f.observe
+      .run(`INSERT INTO capacity_policy (scope_kind, scope_id, revision, application_quota, admin_ceiling, actor_type, actor_id, changed_at)
+      VALUES ('fleet','*',1,1,1,'github','1234',1000),('pool','pool-a',1,NULL,1,'github','1234',1000)`);
+    const app = { id: "app-a", name: "ci-01", status: "active" };
+    f.created.push(app);
+    f.parts.bunny.getApp = async () => ({ ...app, containers: [] });
+    const remove = spyOn(f.parts.bunnyWrite, "deleteApp");
+    const write = await sessionWithCsrf(f.send);
+    const ceiling = async () =>
+      (
+        await (
+          await f.send("/v1/pools/pool-a/configuration", {
+            headers: { Cookie: write(null).headers.Cookie },
+          })
+        ).json()
+      ).podCeiling;
+    const previous = await ceiling();
+    expect(previous).toEqual({ cpuMillis: 8000, memoryBytes: 32 * 2 ** 30 });
+    fresh = false;
+    // A partial refresh blocks preflight. A denial within the cache lifetime must still block the forced delete.
+    if (failure === "partial") {
+      f.advance(31_000);
+      await f.lease.step();
+      expect(await ceiling()).toEqual(previous);
+    }
+    const response = await f.send(
+      "/v1/pools/pool-a/operations",
+      write(
+        {
+          action: "replace-runner",
+          runnerId: "runner-a",
+          revision: 0,
+          force: true,
+        },
+        "POST",
+        { "Idempotency-Key": "stale-limits-request" },
+      ),
+    );
+    expect(response.status).toBe(202);
+    await f.pump.pass();
+    await f.pump.stop();
+    expect(
+      f.observe.query("SELECT phase, error_code FROM operations").get(),
+    ).toEqual({ phase: "deferred", error_code: "replacement-packing-unknown" });
+    expect(remove).not.toHaveBeenCalled();
+    expect(await ceiling()).toEqual(previous);
+  },
+);
+
 test("verified account ceilings take precedence over later app allocations, per resource", async () => {
   let account = {
     maxCpuMilliCoresPerPod: 1_000,

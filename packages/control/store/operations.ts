@@ -545,6 +545,8 @@ export interface OperationStep {
   fromPhase: OperationPhase;
   phase: OperationPhase;
   nextAt: number;
+  /** After a forced delete settles, allow a bounded window to restore the removed capacity. */
+  forcedRestoreDeadline?: number;
   /** Resume an upgrade on the current pin, if no other capacity operation has the pool. */
   resumeUpgrade?: {
     digest: string;
@@ -849,7 +851,8 @@ export async function commitOperationStep(
         $finishedAt: step.finished ? (step.finishedAt ?? step.now) : null,
         $errorCode: step.errorCode ?? null,
         $uncertain: step.uncertain ? 1 : 0,
-        $deadline: step.resumeUpgrade?.deadline ?? null,
+        $deadline:
+          step.resumeUpgrade?.deadline ?? step.forcedRestoreDeadline ?? null,
       },
     },
     {

@@ -298,7 +298,8 @@ export function createManager(parts: ManagerParts) {
   type BunnyPodLimits = Awaited<
     ReturnType<NonNullable<ManagerParts["bunny"]["getPodLimits"]>>
   >;
-  let accountLimits: { expiresAt: number; result: Promise<void> } | undefined;
+  let accountLimits:
+    { expiresAt: number; result: Promise<BunnyPodLimits | null> } | undefined;
   const verifiedAccount: Partial<PodResourceCeiling> = {};
   const observedApp: Partial<PodResourceCeiling> = {};
   const podLimitAgeMs = 30_000;
@@ -307,27 +308,39 @@ export function createManager(parts: ManagerParts) {
     target: Partial<PodResourceCeiling>,
     values: BunnyPodLimits,
   ) {
+    let complete = true;
     for (const key of ["cpuMillis", "memoryBytes"] as const) {
       const value = values[key];
       if (value !== null && Number.isSafeInteger(value) && value > 0)
         target[key] = value;
+      else complete = false;
     }
+    return complete;
   }
 
-  async function readPodCeiling(): Promise<PodResourceCeiling> {
+  async function readPodCeiling(
+    mode?: "verified" | "refresh",
+  ): Promise<PodResourceCeiling> {
     if (
       parts.bunny.getPodLimits &&
-      (!accountLimits || accountLimits.expiresAt <= now())
+      (mode === "refresh" || !accountLimits || accountLimits.expiresAt <= now())
     ) {
       accountLimits = {
         expiresAt: now() + podLimitAgeMs,
-        result: parts.bunny.getPodLimits(AbortSignal.timeout(1_500)).then(
-          (limits) => rememberPodLimits(verifiedAccount, limits),
-          () => {},
-        ),
+        result: parts.bunny
+          .getPodLimits(AbortSignal.timeout(1_500))
+          .catch(() => null),
       };
     }
-    await accountLimits?.result;
+    // A slower dashboard read must not overwrite a forced refresh.
+    const current = accountLimits;
+    const limits = await current?.result;
+    const confirmed =
+      limits &&
+      current === accountLimits &&
+      rememberPodLimits(verifiedAccount, limits);
+    // Last-known or inferred limits can inform the dashboard, but cannot authorize retirement.
+    if (mode && !confirmed) throw new Error("Bunny pod limits unavailable");
     return {
       cpuMillis:
         verifiedAccount.cpuMillis ??
