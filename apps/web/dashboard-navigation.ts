@@ -161,7 +161,13 @@ export type DashboardRoute =
   | { section: "setup" }
   | { section: "releases" }
   | { section: "fleet"; period?: FleetPeriod }
-  | { section: "runners"; runnerId?: string; pod?: string; container?: string }
+  | {
+      section: "runners";
+      runnerId?: string;
+      view?: "history";
+      pod?: string;
+      container?: string;
+    }
   | {
       section: "pools";
       poolId?: string;
@@ -395,10 +401,12 @@ export function parseDashboardRoute(fragment: string): DashboardRoute {
   if (baseFragment === "#/runners") {
     return { section: "runners" };
   }
-  const runnerMatch = /^#\/runners\/([^/]+)$/.exec(baseFragment);
+  const runnerMatch = /^#\/runners\/([^/]+)(\/history)?$/.exec(baseFragment);
   if (runnerMatch) {
     const runnerId = decodeEntityId(runnerMatch[1], 256);
     if (runnerId) {
+      if (runnerMatch[2])
+        return { section: "runners", runnerId, view: "history" };
       const pod = queryParams?.get("pod");
       const container = queryParams?.get("container");
       return {
@@ -518,10 +526,12 @@ export function dashboardHref(route: DashboardRoute): string {
   }
   if (route.section === "runners") {
     if (!route.runnerId) return "#/runners";
+    const path = `#/runners/${encodeURIComponent(route.runnerId)}`;
+    if (route.view === "history") return path + "/history";
     const query = new URLSearchParams();
     if (route.pod) query.set("pod", route.pod);
     if (route.container) query.set("container", route.container);
-    return `#/runners/${encodeURIComponent(route.runnerId)}${query.size ? "?" + query : ""}`;
+    return query.size ? path + "?" + query : path;
   }
   if (route.section === "jobs") {
     if (route.build) {

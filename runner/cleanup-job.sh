@@ -17,6 +17,7 @@ home_dir=${HOME:-/home/buildkite-agent}
 rustup_dir=${RUSTUP_HOME:-$home_dir/.rustup}
 mise_data_dir=${MISE_DATA_DIR:-$home_dir/.local/share/mise}
 tool_cache_dir=${RUNNER_TOOL_CACHE:-}
+plugins_dir=${BUILDKITE_PLUGINS_PATH:-/var/lib/buildkite-agent/plugins}
 # Bunny Magic Containers fixed ephemeral limit: 10 GiB per container.
 limit_bytes=${BK_BUNNY_EPHEMERAL_LIMIT_BYTES:-10737418240}
 warn_pct=${BK_BUNNY_DISK_WARN_PERCENT:-80}
@@ -30,6 +31,13 @@ case $reject_pct in ''|*[!0-9]*) reject_pct=90 ;; esac
 # Refuse to clean root or empty paths.
 safe_dir() {
     case ${1-} in
+        # The shipped Actions installation is protected except for the work
+        # directory and the direct entries enumerated by clean_directory_contents.
+        /opt/actions-runner/_work/*/*|/opt/actions-runner/_work/.|/opt/actions-runner/_work/..)
+            return 1 ;;
+        /opt/actions-runner/_work|/opt/actions-runner/_work/*)
+            [ "$builds_dir" = /opt/actions-runner/_work ] && [ ! -L "$builds_dir" ]
+            return ;;
         ''|/|/usr|/usr/*|/bin|/bin/*|/sbin|/sbin/*|/lib|/lib/*|/lib64|/lib64/*|/etc|/etc/*|/opt|/opt/*|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*)
             return 1 ;;
         /*) return 0 ;;
@@ -100,6 +108,7 @@ measure_ephemeral_bytes() {
         "$home_dir/.yarn" \
         "$rustup_dir" \
         "$mise_data_dir" \
+        "$plugins_dir" \
         "$tool_cache_dir"
     do
         [ -n "$_dir" ] || continue
@@ -233,11 +242,13 @@ case $mode in
         used=$(measure_ephemeral_bytes)
         guard=$(guard_level "$used")
         write_cleanup_state "$outcome" "$used" "$used" "$guard"
-        # A failed sweep must keep a supervised container out of the next claim.
-        if [ "${MAGICKITES_SUPERVISED_JOB-}" = 1 ] && [ "$outcome" = failed ]; then exit 1; fi
         if [ "$guard" = warning ] || [ "$guard" = exceeded ]; then
             pct=$((used * 100 / limit_bytes))
             printf 'bunny runner: warning: ephemeral disk usage after cleanup is %s%% (%s / %s bytes)\n' "$pct" "$used" "$limit_bytes" >&2
+        fi
+        # Do not claim another job when the sweep could not free enough space.
+        if [ "${MAGICKITES_SUPERVISED_JOB-}" = 1 ] && { [ "$outcome" = failed ] || [ "$guard" = exceeded ]; }; then
+            exit 1
         fi
         exit 0
         ;;

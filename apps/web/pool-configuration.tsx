@@ -349,7 +349,9 @@ export function RunnerConfiguration({
           })
           .sort((a, b) => a.slot - b.slot);
         const parsedGroupCap = parseMaxRunnersPerPodText(
-          value("poolMaxRunnersPerPod"),
+          routingBackend === "buildkite"
+            ? value("poolMaxRunnersPerPod")
+            : String(current.runnerResources?.maxRunnersPerPod ?? ""),
         );
         if (parsedGroupCap.error) {
           throw Object.assign(new Error(parsedGroupCap.error), {
@@ -691,6 +693,7 @@ export function RunnerConfiguration({
                 />
               </div>
               <RunnerPackingPreview
+                routingBackend={routingBackend}
                 runnerCount={maxRunners}
                 runnerLimits={poolLimits}
                 extraContainers={extraContainers}

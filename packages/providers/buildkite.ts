@@ -2131,7 +2131,7 @@ export interface PauseRequest {
   /**
    * Buildkite accepts 1 to 10,080 minutes (7 days).
    * Omitting `timeoutInMinutes` retains the agent's existing pause timeout (which defaults to 5 minutes);
-   * pass `MAX_PAUSE_TIMEOUT_MINUTES` and renew before expiry to hold an operator intake pause indefinitely.
+   * an already-paused agent rejects another pause with HTTP 422, so this is a finite hold.
    */
   timeoutInMinutes?: number;
 }

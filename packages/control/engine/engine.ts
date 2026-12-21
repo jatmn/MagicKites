@@ -55,7 +55,9 @@ import type {
 import {
   advanceRetirement,
   beginRetirement,
+  intermediatePause,
   recordUnsentDispatch,
+  retirementRemoved,
   type DrainGates,
   type DrainObservation,
   type FinalUsageReceipt,
@@ -63,6 +65,7 @@ import {
 } from "../drain/retirement.ts";
 import {
   bytesPerMiB,
+  computePodHeadroom,
   defaultMaxReplicasPerAppPerRegion,
   defaultPodResourceCeiling,
   deriveSizeLabel,
@@ -1298,14 +1301,6 @@ async function scale(
     // A superseded replacement keeps both runners rather than starting a drain it couldn't finish.
     if (now >= state.operation.deadline)
       return step.finish("deferred", "deadline");
-    if (runnerCapacity(old) > 1) {
-      return startPackedRetirement(step, old, {
-        ...(progress.successor !== undefined
-          ? { successor: progress.successor }
-          : {}),
-        finishOnDelete: true,
-      });
-    }
     return startRetirement(
       step,
       old,
@@ -1419,7 +1414,7 @@ async function scale(
             : {}),
         }
       : resourceLimits;
-  const layoutIssues = validatePodLayout(
+  const layout = computePodHeadroom(
     {
       runnerLimits: podCombinedLimits,
       ...(pool.extraContainers !== undefined
@@ -1429,7 +1424,7 @@ async function scale(
     },
     podCeiling,
   );
-  if (layoutIssues.length > 0) {
+  if (layout.issues.length > 0) {
     return step.finish("needs_attention", "pod-resource-limit-exceeded");
   }
   if (
@@ -1622,6 +1617,7 @@ async function scale(
             : {}),
           ...(sizeLabel ? { sizeLabel } : {}),
           configRevision: pool.configRevision,
+          volumeGb: layout.totalVolumeGb * replicas,
         },
       });
       break;
@@ -2498,13 +2494,26 @@ async function drainGates(
   };
 }
 
-/**
- * A single-runner app's runner container: its only container, or the one named `runner` beside extra
- * services. A packed app (`runner-N`) or any other shape has none, so its identity stays unknown.
- */
-function runnerContainer<T extends { name: string }>(
-  containers: readonly T[],
-): T | null {
+/** Every runner in a packed pod must have the same image identity. Ignore sidecars. */
+function runnerContainer<
+  T extends { name: string; image: string; imageDigest: string | null },
+>(containers: readonly T[], expected = 1): T | null {
+  if (expected > 1) {
+    const packed = containers.filter(({ name }) =>
+      /^runner(-\d+)?$/.test(name),
+    );
+    const first = packed[0];
+    if (!first || packed.length !== expected) return null;
+    const names = new Set(packed.map(({ name }) => name));
+    return packed.every(
+      ({ image, imageDigest }, index) =>
+        names.has(`runner-${index + 1}`) &&
+        imageDigest === first.imageDigest &&
+        repositoryOf(image) === repositoryOf(first.image),
+    )
+      ? first
+      : null;
+  }
   if (containers.length === 1) return containers[0] ?? null;
   const runners = containers.filter(({ name }) => name === "runner");
   return runners.length === 1 &&
@@ -2524,7 +2533,7 @@ export function repositoryOf(image: string): string {
 function runnerStateFor(retirement: RetirementState): string {
   const { phase } = retirement;
   if (phase.kind === "done") return "deleted";
-  if (phase.kind === "deferred") return "ready";
+  if (phase.kind === "deferred" && !holdsEffect(retirement)) return "ready";
   if (
     phase.kind === "delete-readback" ||
     (phase.kind === "needs-attention" && phase.unresolved === "delete")
@@ -2536,7 +2545,15 @@ function runnerStateFor(retirement: RetirementState): string {
 
 /** Phases in which the drain may hold a pause or have a mutation in flight. */
 function holdsEffect(retirement: RetirementState): boolean {
-  return !["inspect", "done", "deferred"].includes(retirement.phase.kind);
+  if (retirement.phase.kind === "done") return false;
+  return (
+    !["inspect", "deferred"].includes(retirement.phase.kind) ||
+    Boolean(
+      retirement.siblings?.some(
+        ({ pause, pendingRelease }) => pause || pendingRelease,
+      ),
+    )
+  );
 }
 
 /**
@@ -2556,6 +2573,10 @@ async function observeDrain(
   const spare = (state.operation.target as { spare?: Spare }).spare;
   const observedAt = deps.now();
 
+  const perPod =
+    1 +
+    (retirement.siblings?.filter(({ podId }) => podId === plan.podId).length ??
+      0);
   const expectAbsent =
     retirement.phase.kind === "delete-readback" ||
     (retirement.phase.kind === "needs-attention" &&
@@ -2574,7 +2595,7 @@ async function observeDrain(
         }
         return { state: "unknown", appId: plan.appId };
       }
-      if (!runnerContainer(found.containers))
+      if (!runnerContainer(found.containers, perPod))
         return { state: "unknown", appId: plan.appId };
       [overviewResult] = await Promise.allSettled([
         deps.bunny.getOverview(plan.appId),
@@ -2596,7 +2617,7 @@ async function observeDrain(
       found = appResult.value;
       overviewResult = settledOverview;
     }
-    const container = runnerContainer(found.containers);
+    const container = runnerContainer(found.containers, perPod);
     if (container && overviewResult.status === "fulfilled") {
       const overview = overviewResult.value;
       return {
@@ -2616,6 +2637,7 @@ async function observeDrain(
 
   const readAgent = async (): Promise<{
     agent: DrainObservation["agent"];
+    siblings: DrainObservation["agent"][];
     membership: DrainObservation["membership"];
     interveningFinish: boolean;
   }> => {
@@ -2628,6 +2650,7 @@ async function observeDrain(
       matchingAgentIds: [],
     };
     let interveningFinish = false;
+    let siblings: DrainObservation["agent"][] = [];
     try {
       const registrations = await routing.listRegistrations(
         deps,
@@ -2639,19 +2662,40 @@ async function observeDrain(
           .filter(({ bunnyAppId }) => bunnyAppId === plan.appId)
           .map(({ id }) => id),
       };
-      const listed = registrations.find(({ id }) => id === plan.agentId);
-      if (spare && listed) {
-        interveningFinish = spareFinish(listed, observedAt) !== spare.finished;
-      }
-      if (listed && listed.connectionState === "connected") {
-        const status = await routing.status(deps, listed);
-        agent = {
-          state: "connected",
+      const targetOnly = intermediatePause(retirement);
+      const readMember = async ({
+        agentId,
+      }: {
+        agentId: string;
+      }): Promise<DrainObservation["agent"]> => {
+        const listed = registrations.find(({ id }) => id === agentId);
+        if (spare && listed && agentId === plan.agentId)
+          interveningFinish =
+            spareFinish(listed, observedAt) !== spare.finished;
+        if (!listed || listed.connectionState !== "connected")
+          return {
+            state: await routing.readAbsentRegistrationState(deps, agentId),
+            agentId,
+          };
+        const identity = {
+          state: "connected" as const,
           agentId: listed.id,
           queueId: listed.queue ?? "",
           appTag: listed.bunnyAppId ?? "",
           podTag: listed.bunnyPodId ?? "",
           releaseTag: listed.runnerRelease ?? "",
+        };
+        if (targetOnly && agentId !== plan.agentId)
+          return {
+            ...identity,
+            activity: "unknown",
+            pause: { state: "unknown" },
+          };
+        const status = await routing.status(deps, listed).catch(() => null);
+        if (!status || status.connectionState !== "connected")
+          return { state: "unknown", agentId };
+        return {
+          ...identity,
           activity:
             status.activity.kind === "busy"
               ? "running"
@@ -2670,16 +2714,22 @@ async function observeDrain(
               }
             : { state: "unpaused" },
         };
-      } else {
-        agent = {
-          state: await routing.readAbsentRegistrationState(deps, plan.agentId),
-          agentId: plan.agentId,
-        };
-      }
+      };
+      [agent, siblings] = await Promise.all([
+        readMember(plan),
+        // A pause or resume readback needs just its target. Check every
+        // registration for a new pause, a delete or confirmation of removal.
+        retirement.siblings &&
+        (retirement.phase.kind === "inspect" ||
+          retirement.phase.kind === "drain" ||
+          membership.matchingAgentIds.length === 0)
+          ? Promise.all(retirement.siblings.map(readMember))
+          : [],
+      ]);
     } catch {
       membership = { complete: false, matchingAgentIds: [] };
     }
-    return { agent, membership, interveningFinish };
+    return { agent, siblings, membership, interveningFinish };
   };
 
   const [app, read] = await Promise.all([readApp(), readAgent()]);
@@ -2717,6 +2767,7 @@ async function observeDrain(
     observedAt,
     app,
     agent,
+    siblings: read.siblings,
     membership,
     activity: {
       scope: "runner",
@@ -2744,212 +2795,6 @@ export function runnerResourceWeight(
   const cpuMillis = limits?.cpuMillis ?? defaultPodResourceCeiling.cpuMillis;
   const memoryMiB = limits?.memoryMiB ?? defaultMemoryMiB;
   return cpuMillis * cpuWeightUnit + memoryMiB * memoryWeightUnit;
-}
-
-/** Safely retire a packed multi-container app only when every sibling runner container in the app is idle. */
-async function retirePackedApp(
-  step: Stepper,
-  runner: EngineRunner,
-  registrations: readonly Registration[],
-  shutdown: boolean,
-  progress: Pick<
-    ScaleProgress,
-    "restoreTo" | "manualCleanup" | "replacePacking"
-  >,
-  finishOnDelete = false,
-): Promise<AdvanceResult> {
-  const { deps, state, now } = step;
-  const appId = runner.appId!;
-  const note = `MagicKites draining packed pod ${runner.plannedName} (${state.operation.id})`;
-  const timeoutInMinutes = shutdown ? 360 : 10;
-  const pausedIds: string[] = [];
-
-  try {
-    for (const registration of registrations) {
-      await step.routing.holdIntake(deps, registration.id, {
-        note,
-        timeoutInMinutes,
-      });
-      pausedIds.push(registration.id);
-    }
-  } catch {
-    for (const id of pausedIds) {
-      await step.routing.releaseIntake(deps, id).catch(() => {});
-    }
-    return step.later(now + pollMs, "packed-pod-pause-failed");
-  }
-
-  // Re-verify EVERY sibling container in the pod is still idle after the pause barrier.
-  const rechecked = await Promise.all(
-    registrations.map((registration) =>
-      step.routing.status(deps, registration).catch(() => null),
-    ),
-  );
-  const anyBusy = rechecked.some(
-    (status) => !status || status.activity.kind !== "idle",
-  );
-  if (anyBusy) {
-    if (!shutdown) {
-      for (const id of pausedIds) {
-        await step.routing.releaseIntake(deps, id).catch(() => {});
-      }
-      return step.later(now + pollMs, "busy-sibling-protected");
-    }
-    return step.later(now + pollMs, "waiting-for-busy-sibling");
-  }
-
-  try {
-    await deps.bunnyWrite.deleteApp(appId);
-  } catch (error) {
-    if (!(error instanceof ProviderWriteError && error.kind === "not-found")) {
-      return step.later(now + pollMs, `packed-pod-delete-${errorKind(error)}`);
-    }
-  }
-  const deletedAt = deps.now();
-  const updateRunner = {
-    runnerId: runner.runnerId,
-    state: "deleted" as const,
-    expectedState: runner.state,
-    deletedAt,
-  };
-  if (finishOnDelete) {
-    return step.finish("done", null, { updateRunner });
-  }
-  await step.commit({
-    phase: "inspect",
-    progress,
-    nextAt: deletedAt,
-    outcome: "packed-pod-retired",
-    updateRunner,
-  });
-  return { nextAt: deletedAt, outcome: "packed-pod-retired" };
-}
-
-/** Verify identity, sibling idleness, and optional successor health before retiring a packed app. */
-async function startPackedRetirement(
-  step: Stepper,
-  runner: EngineRunner,
-  options: {
-    restoreTo?: number;
-    replacePacking?: ScalePackingStep;
-    successor?: string;
-    shutdown?: boolean;
-    finishOnDelete?: boolean;
-    inventoryRead?: true;
-  } = {},
-): Promise<AdvanceResult> {
-  if (forcedReplacement(step.operation, runner))
-    return forceRetirement(
-      step,
-      runner,
-      options.finishOnDelete
-        ? {}
-        : {
-            ...(options.restoreTo !== undefined
-              ? { restoreTo: options.restoreTo }
-              : {}),
-            ...(options.replacePacking
-              ? { replacePacking: options.replacePacking }
-              : {}),
-          },
-    );
-  const { deps, state, now } = step;
-  const appId = runner.appId!;
-  const app = await deps.bunny
-    .getApp(appId)
-    .catch((error: unknown) =>
-      errorKind(error) === "not-found" ? null : undefined,
-    );
-  if (app === null) {
-    const nextAt = deps.now();
-    const updateRunner = missingAppRunnerChange(runner, nextAt);
-    if (options.finishOnDelete || options.restoreTo === undefined) {
-      return step.finish("done", null, { updateRunner });
-    }
-    await step.commit({
-      phase: "inspect",
-      progress: {
-        restoreTo: options.restoreTo,
-        ...(options.replacePacking
-          ? { replacePacking: options.replacePacking }
-          : {}),
-      },
-      nextAt,
-      outcome: "runner-app-missing",
-      updateRunner,
-    });
-    return { nextAt, outcome: "runner-app-missing" };
-  }
-  if (!app) {
-    return options.inventoryRead
-      ? step.afterInventoryRead(now + pollMs, "retirement-identity-unknown")
-      : step.later(now + pollMs, "retirement-identity-unknown");
-  }
-  let registrations: Registration[];
-  try {
-    registrations = (
-      await step.routing.listRegistrations(deps, state.pool.queueId)
-    ).filter(
-      (reg) => reg.bunnyAppId === appId && reg.connectionState === "connected",
-    );
-  } catch {
-    return options.inventoryRead
-      ? step.afterInventoryRead(now + pollMs, "retirement-identity-unknown")
-      : step.later(now + pollMs, "retirement-identity-unknown");
-  }
-  const expectedAgents = runnerCapacity(runner);
-  if (registrations.length < expectedAgents) {
-    if (now >= state.operation.deadline)
-      return step.finish("deferred", "retirement-identity-unknown");
-    return options.inventoryRead
-      ? step.afterInventoryRead(now + pollMs, "retirement-identity-unknown")
-      : step.later(now + pollMs, "retirement-identity-unknown");
-  }
-  const statuses = await Promise.all(
-    registrations.map((reg) =>
-      step.routing.status(deps, reg).catch(() => null),
-    ),
-  );
-  if (statuses.some((status) => !status)) {
-    return options.inventoryRead
-      ? step.afterInventoryRead(now + pollMs, "retirement-identity-unknown")
-      : step.later(now + pollMs, "retirement-identity-unknown");
-  }
-  if (!options.shutdown && statuses.some((status) => status!.paused)) {
-    return step.finish("deferred", "retirement-pre-existing-pause");
-  }
-  if (
-    !options.shutdown &&
-    statuses.some((status) => status!.activity.kind !== "idle")
-  ) {
-    return step.later(now + pollMs, "busy-sibling-protected");
-  }
-  if (options.successor) {
-    const health = await successorWorking(deps, state, options.successor);
-    if (health !== "working") {
-      return step.later(
-        now + pollMs,
-        typeof health === "object"
-          ? `successor-health-read-${health.error}`
-          : "successor-unhealthy",
-      );
-    }
-  }
-  return retirePackedApp(
-    step,
-    runner,
-    registrations,
-    options.shutdown ?? false,
-    {
-      ...(options.restoreTo !== undefined
-        ? { restoreTo: options.restoreTo }
-        : {}),
-      ...(options.replacePacking
-        ? { replacePacking: options.replacePacking }
-        : {}),
-    },
-    options.finishOnDelete ?? false,
-  );
 }
 
 /** Pick an idle runner (or whole idle packed pod) to retire: planned order, outdated release, highest resource envelope, then idle longest. */
@@ -3079,7 +2924,11 @@ async function chooseRetirement(
       const connected = matches.filter(
         (m) => m.connectionState === "connected" && Boolean(m.runnerRelease),
       );
-      if (connected.length < expectedAgents) continue;
+      if (
+        matches.length !== expectedAgents ||
+        connected.length !== expectedAgents
+      )
+        continue;
       eligible.push({
         runner,
         registration: connected[0]!,
@@ -3192,7 +3041,7 @@ async function chooseRetirement(
   if (shutdown) candidates.push(...busy.sort(compare));
   // Take the best runner that can be bound; one whose identity can't be read is left untouched.
   for (const candidate of candidates) {
-    const { runner, allRegistrations } = candidate;
+    const { runner } = candidate;
     const carryProgress = {
       ...(progress.restoreTo !== undefined
         ? { restoreTo: progress.restoreTo }
@@ -3201,15 +3050,6 @@ async function chooseRetirement(
         ? { manualCleanup: progress.manualCleanup }
         : {}),
     };
-    if (runnerCapacity(runner) > 1) {
-      return retirePackedApp(
-        step,
-        runner,
-        allRegistrations,
-        shutdown,
-        carryProgress,
-      );
-    }
     const bound = await bindRetirement(step, runner, shutdown, deadline);
     if (
       spare &&
@@ -3320,12 +3160,6 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
         return { nextAt: null, outcome: "lease-lost-before-dispatch" };
       if (!stop.hold) return step.finish("deferred", "fleet-stop-cleared");
     }
-    if (runnerCapacity(runner) > 1) {
-      return startPackedRetirement(step, runner, {
-        shutdown: target.shutdown === true && target.recoveryLane !== "idle",
-        finishOnDelete: true,
-      });
-    }
     const bound = await bindRetirement(
       step,
       runner,
@@ -3365,9 +3199,8 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
         ? registrations
         : registrations.filter((reg) => reg.connectionState === "connected");
     if (
-      expectedAgents === 1
-        ? preflightRegs.length !== 1
-        : preflightRegs.length < expectedAgents
+      registrations.length !== expectedAgents ||
+      preflightRegs.length !== expectedAgents
     ) {
       return step.afterInventoryRead(
         now + pollMs,
@@ -3466,28 +3299,18 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
       return step.finish("deferred", "fleet-ceiling");
     if (occupied > poolLimit) return step.finish("deferred", "pool-ceiling");
     // Without headroom, a person's replacement retires first and creates after: capacity dips meanwhile.
-    if (expectedAgents > 1) {
-      return startPackedRetirement(step, runner, {
-        restoreTo: occupied,
-        ...(replacePacking !== undefined ? { replacePacking } : {}),
-        inventoryRead: true,
-      });
-    }
     return startRetirement(step, runner, {
       restoreTo: occupied,
       ...(replacePacking !== undefined ? { replacePacking } : {}),
       inventoryRead: true,
     });
   }
-  if (runnerCapacity(runner) > 1) {
-    return startPackedRetirement(step, runner, { finishOnDelete: true });
-  }
   return startRetirement(step, runner);
 }
 
 /**
  * Bind a drain to the runner's app ID, name, repository and digest, its
- * single pod and its single registration with a release tag. Unknown when
+ * pod layout and all its registrations with their release tag. Unknown when
  * that identity can't be read right now; invalid when it never could be.
  * Only the app endpoint can confirm absence.
  */
@@ -3506,7 +3329,9 @@ async function bindRetirement(
     );
   if (app === null) return "absent";
   if (!app) return "unknown";
-  const container = runnerContainer(app.containers);
+  const perPod = runner.resourceLimits?.containersPerPod ?? 1;
+  const replicas = runner.resourceLimits?.replicas ?? 1;
+  const container = runnerContainer(app.containers, perPod);
   if (!container) return "invalid";
   let identity: { repository: string; digest: string | null; pods: string[] };
   let registrations: Registration[];
@@ -3515,6 +3340,8 @@ async function bindRetirement(
       deps.bunny.getOverview(appId),
       step.routing.listRegistrations(deps, state.pool.queueId),
     ]);
+    if (runnerCapacity(runner) > 1 && overview.activeInstances !== replicas)
+      return "unknown";
     identity = {
       repository: repositoryOf(container.image),
       digest: container.imageDigest,
@@ -3532,45 +3359,124 @@ async function bindRetirement(
     ? runner.releaseDigest
     : null;
   const boundDigest = pinnedDigest ?? identity.digest;
+  const [registration, ...other] = registrations;
+  const pod = identity.pods[0];
   if (
-    identity.pods.length !== 1 ||
-    registrations.length !== 1 ||
+    !pod ||
+    identity.pods.length !== replicas ||
+    registrations.length !== runnerCapacity(runner) ||
     !boundDigest ||
     (pinnedDigest !== null && identity.digest !== pinnedDigest) ||
-    !registrations[0]!.runnerRelease
+    !registration?.runnerRelease
   ) {
     return "unknown";
   }
-  const registration = registrations[0]!;
-  try {
-    return beginRetirement({
-      operationId: state.operation.id,
-      runnerId: runner.runnerId,
-      poolId: state.pool.poolId,
-      appId,
-      appName: runner.plannedName,
-      // A runner named under an earlier template keeps its name until it is
-      // retired. Its recorded app ID and the identity read above still bind it.
-      appNamePrefix: runner.plannedName.startsWith(
-        namePrefix(state.pool.namePattern),
+  if (other.length) {
+    const release = runner.releaseVersion ?? registration.runnerRelease;
+    if (
+      app.id !== appId ||
+      app.name !== runner.plannedName ||
+      new Set(identity.pods).size !== replicas ||
+      identity.pods.some(
+        (id) =>
+          registrations.filter(({ bunnyPodId }) => bunnyPodId === id).length !==
+          perPod,
+      ) ||
+      registrations.some(
+        (reg) =>
+          !step.routing.isReady(reg, appId, state.pool.queueKey, release),
       )
-        ? namePrefix(state.pool.namePattern)
-        : runner.plannedName,
-      imageRepository: identity.repository,
-      imageDigest: boundDigest,
-      release: registration.runnerRelease!,
-      podId: identity.pods[0]!,
-      agentId: registration.id,
-      queueId: state.pool.queueKey,
-      activityScope: "runner",
-      activityGeneration: runner.activityGeneration,
-      ...(shutdown ? { shutdown: true } : {}),
-      earliestAt: now,
-      deadline: Math.min(deadline, now + retirementWindowMs),
-    });
+    )
+      return "unknown";
+  }
+  try {
+    return beginRetirement(
+      {
+        operationId: state.operation.id,
+        runnerId: runner.runnerId,
+        poolId: state.pool.poolId,
+        appId,
+        appName: runner.plannedName,
+        // A runner named under an earlier template keeps its name until it is
+        // retired. Its recorded app ID and the identity read above still bind it.
+        appNamePrefix: runner.plannedName.startsWith(
+          namePrefix(state.pool.namePattern),
+        )
+          ? namePrefix(state.pool.namePattern)
+          : runner.plannedName,
+        imageRepository: identity.repository,
+        imageDigest: boundDigest,
+        release: registration.runnerRelease,
+        podId: other.length ? (registration.bunnyPodId ?? "") : pod,
+        agentId: registration.id,
+        queueId: state.pool.queueKey,
+        activityScope: "runner",
+        activityGeneration: runner.activityGeneration,
+        ...(shutdown ? { shutdown: true } : {}),
+        earliestAt: now,
+        deadline: Math.min(deadline, now + retirementWindowMs),
+      },
+      other.map(({ id, bunnyPodId }) => ({
+        agentId: id,
+        podId: bunnyPodId ?? "",
+      })),
+    );
   } catch {
     return "invalid";
   }
+}
+
+/**
+ * A registration can turn over while an elective packed drain waits for idle.
+ * Rebind only before the first proposal. The next step reads the entire app
+ * again under the original identity, activity generation and deadline.
+ */
+async function refreshIdleRoster(
+  step: Stepper,
+  retirement: RetirementState,
+  membership: DrainObservation["membership"],
+): Promise<RetirementState | undefined> {
+  const { plan, phase, siblings } = retirement;
+  if (
+    phase.kind !== "inspect" ||
+    !phase.waitForIdle ||
+    !siblings ||
+    step.operation.uncertain ||
+    holdsEffect(retirement) ||
+    !membership.complete ||
+    membership.matchingAgentIds.length !== siblings.length + 1 ||
+    [plan, ...siblings].every(({ agentId }) =>
+      membership.matchingAgentIds.includes(agentId),
+    )
+  )
+    return;
+  const runner = step.state.runners.find((r) => r.runnerId === plan.runnerId);
+  if (runner?.appId !== plan.appId || runner.plannedName !== plan.appName)
+    return;
+  const bound = await bindRetirement(step, runner, false, plan.deadline);
+  if (
+    typeof bound === "string" ||
+    !bound.siblings ||
+    bound.plan.imageDigest !== plan.imageDigest ||
+    bound.plan.imageRepository !== plan.imageRepository ||
+    bound.plan.release !== plan.release ||
+    bound.plan.queueId !== plan.queueId
+  )
+    return;
+  // Both reads must agree on the new registrations. Each one replaces a
+  // slot on an original pod, even when the provider reordered the list.
+  const slots = [plan, ...siblings].map(({ podId }) => podId);
+  for (const { agentId, podId } of [bound.plan, ...bound.siblings]) {
+    const index = slots.indexOf(podId);
+    if (index < 0 || !membership.matchingAgentIds.includes(agentId)) return;
+    slots.splice(index, 1);
+  }
+  if (slots.length) return;
+  return {
+    plan: { ...plan, agentId: bound.plan.agentId, podId: bound.plan.podId },
+    siblings: bound.siblings,
+    phase,
+  };
 }
 
 async function commitRetirement(
@@ -3694,6 +3600,7 @@ async function startRetirement(
       ? step.afterInventoryRead(now + pollMs, "retirement-identity-unknown")
       : step.later(now + pollMs, "retirement-identity-unknown");
   }
+  if (bound.siblings) bound.phase = { kind: "inspect", waitForIdle: true };
   return commitRetirement(step, runner, bound, {
     ...(restoreTo !== undefined ? { restoreTo } : {}),
     ...(replacePacking !== undefined ? { replacePacking } : {}),
@@ -3759,6 +3666,7 @@ async function forceRetirement(
       return step.finish("deferred", "retirement-identity-unknown");
     return step.later(now + pollMs, "retirement-identity-unknown");
   }
+  let volumeEndUnconfirmed = false;
   if (app !== null) {
     if (app.name !== runner.plannedName)
       return step.finish("needs_attention", "retirement-identity-invalid");
@@ -3792,6 +3700,8 @@ async function forceRetirement(
     );
     try {
       await deps.bunnyWrite.deleteApp(appId);
+      // A successful DELETE is asynchronous. Only a 404 confirms absence.
+      volumeEndUnconfirmed = true;
     } catch (error) {
       if (!(error instanceof ProviderWriteError && error.kind === "not-found"))
         return step.later(now + pollMs, `forced-delete-${errorKind(error)}`);
@@ -3806,6 +3716,7 @@ async function forceRetirement(
           state: "deleted" as const,
           expectedState: runner.state,
           deletedAt,
+          volumeEndUnconfirmed,
         };
   if (restoreTo === undefined)
     return step.finish("done", null, { updateRunner });
@@ -4009,15 +3920,7 @@ async function continueRetirement(
       phase.kind === "delete-readback" ||
       (phase.kind === "needs-attention" && phase.unresolved === "delete");
     const { app, agent, membership } = observation;
-    // The drain's own test for removal: the app gone and its registration disconnected.
-    const removed =
-      app.state === "absent" &&
-      membership.complete &&
-      membership.matchingAgentIds.length === 0 &&
-      (agent.state === "disconnected" ||
-        agent.state === "lost" ||
-        agent.state === "stopped");
-    if (removed) {
+    if (retirementRemoved(progress.retirement, observation)) {
       return step.reconciled(false, "retired", {
         updateRunner: {
           runnerId: progress.runnerId,
@@ -4070,6 +3973,8 @@ async function continueRetirement(
       app.podIds.every((podId) => podId === plan.podId) &&
       (app.podIds.length > 0 || app.activeInstances === 0);
     const stranded =
+      // A packed app needs proof of every sibling's pause. Never replay its delete.
+      !progress.retirement.siblings &&
       deleting &&
       bound &&
       membership.complete &&
@@ -4226,7 +4131,15 @@ async function continueRetirement(
     next.plan.deadline === plan.deadline
       ? next
       : { ...next, plan: { ...next.plan, deadline: plan.deadline } };
-  const raw = advanceRetirement(retirement, await input(observation));
+  let raw = advanceRetirement(retirement, await input(observation));
+  if (raw.kind === "wait" && raw.reason === "observation") {
+    const refreshed = await refreshIdleRoster(
+      step,
+      retirement,
+      observation.membership,
+    );
+    if (refreshed) raw = { kind: "transition", state: refreshed };
+  }
   const decision =
     "state" in raw ? { ...raw, state: keepPlan(raw.state) } : raw;
   switch (decision.kind) {
@@ -4376,7 +4289,8 @@ async function continueRetirement(
         progress.successor &&
         (command.kind === "delete-app" ||
           (command.kind === "pause-agent" &&
-            progress.rollbackDigest !== undefined))
+            (progress.rollbackDigest !== undefined ||
+              progress.retirement.siblings)))
       ) {
         const health = await successorWorking(deps, state, progress.successor);
         if (health !== "working")

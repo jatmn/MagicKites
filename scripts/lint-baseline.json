@@ -103,8 +103,8 @@
     },
     "apps/manager/server/jobs.test.ts": {
       "eslint(no-await-in-loop)": 10,
-      "oxc(no-map-spread)": 2,
-      "typescript(no-non-null-assertion)": 9,
+      "oxc(no-map-spread)": 1,
+      "typescript(no-non-null-assertion)": 7,
       "unicorn(no-array-fill-with-reference-type)": 1,
       "unicorn(no-array-reverse)": 1
     },
@@ -470,17 +470,16 @@
     "packages/control/engine/engine.test.ts": {
       "eslint(no-await-in-loop)": 71,
       "eslint(no-shadow)": 4,
-      "eslint(no-unused-expressions)": 1,
       "oxc(no-map-spread)": 1,
-      "typescript(no-non-null-assertion)": 511,
+      "typescript(no-non-null-assertion)": 510,
       "unicorn(consistent-function-scoping)": 2,
       "unicorn(no-array-reverse)": 1,
       "unicorn(prefer-array-find)": 1
     },
     "packages/control/engine/engine.ts": {
-      "eslint(no-await-in-loop)": 12,
+      "eslint(no-await-in-loop)": 9,
       "eslint(no-shadow)": 4,
-      "typescript(no-non-null-assertion)": 38,
+      "typescript(no-non-null-assertion)": 30,
       "unicorn(no-array-sort)": 2,
       "unicorn(no-new-array)": 1
     },

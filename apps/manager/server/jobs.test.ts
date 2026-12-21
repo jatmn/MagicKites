@@ -13,6 +13,7 @@ import { recordJobResources } from "../../../packages/control/store/telemetry.ts
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
 import {
   BuildkiteReadClient,
+  BuildkiteWriteClient,
   MAX_PAUSE_TIMEOUT_MINUTES,
   type BuildkiteLiveJob,
   type BuildkiteLiveJobsSnapshot,
@@ -30,7 +31,6 @@ import {
   computeReorderTarget,
   createJobsRoutes,
   describeLiveJobsFailure,
-  intakePauseRenewIntervalMs,
   type JobsSnapshot,
   type JobsRoutesOptions,
 } from "./jobs.ts";
@@ -1343,7 +1343,7 @@ test("rejects cross-pool spoofed poolId with 404 across cancel, cancel-and-repla
   ).toBe(422);
 });
 
-test("intake pause sends explicit 7-day max timeout, skips steady-state writes, pauses newly connected agents, and renews after 24h", async () => {
+test("intake shows finite Buildkite holds, skips repeat pauses and rechecks after expiry", async () => {
   const newAgentId = "00000000-0000-4000-8000-000000002055";
   const h = await createTestHarness();
 
@@ -1408,37 +1408,45 @@ test("intake pause sends explicit 7-day max timeout, skips steady-state writes, 
     },
   ]);
 
-  // The roster lacks the second pause status. Its direct checks must not postpone renewal.
-  h.pools[0] = {
-    ...h.pools[0]!,
-    queueAgents: (h.pools[0]!.queueAgents ?? []).map((a) => ({
-      ...a,
-      paused: a.id === newAgentId ? null : true,
-    })),
-  };
-  h.advance(intakePauseRenewIntervalMs / 2);
+  const summary = async () =>
+    (await (await h.get("/v1/jobs?pool=pool-a", 200)).json()).pools[0];
+  // A successful pause cannot be extended. Even a stale status and a 422
+  // on the next write must not move its confirmed expiry forward.
+  const until = (await summary()).buildkiteHoldUntil;
+  expect(until).toBe(1_700_000_600_000 + MAX_PAUSE_TIMEOUT_MINUTES * 60_000);
+  h.advance(24 * 3_600_000);
   expect(await h.route.syncPausedIntake()).toEqual([]);
   expect(h.calls.pauseRequests).toHaveLength(2);
-
-  // 4. After 24h, both paused agents are renewed with MAX_PAUSE_TIMEOUT_MINUTES well before the 7-day expiry.
-  h.advance(intakePauseRenewIntervalMs / 2);
-  const renewed = await h.route.syncPausedIntake();
-  expect(renewed).toEqual([agentAId, newAgentId]);
-  expect(h.calls.pauseRequests.slice(2)).toEqual([
-    {
-      agentId: agentAId,
-      note: "magickites:intake-paused",
-      timeoutInMinutes: MAX_PAUSE_TIMEOUT_MINUTES,
+  expect((await summary()).buildkiteHoldUntil).toBe(until);
+  h.advance(6 * 24 * 3_600_000);
+  const write = h.routeOptions.buildkiteWrite;
+  const pause = write.pauseAgent;
+  let conflicts = 0;
+  const client = new BuildkiteWriteClient({
+    organization: "org",
+    token: "fixture",
+    fetch: async () => {
+      conflicts++;
+      return Response.json(
+        { message: "Agent is already paused" },
+        { status: 422 },
+      );
     },
-    {
-      agentId: newAgentId,
-      note: "magickites:intake-paused",
-      timeoutInMinutes: MAX_PAUSE_TIMEOUT_MINUTES,
-    },
-  ]);
-
-  // Immediate follow-up after renewal emits ZERO writes.
+  });
+  write.pauseAgent = client.pauseAgent.bind(client);
+  h.pauseNotes.clear();
   expect(await h.route.syncPausedIntake()).toEqual([]);
+  expect(conflicts).toBe(2);
+  expect(await summary()).toMatchObject({
+    intakePauseRequested: true,
+    intakePaused: false,
+    buildkiteHoldUntil: null,
+  });
+  if (!pause) throw new Error("missing pause fixture");
+  write.pauseAgent = pause;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await h.route.syncPausedIntake();
+  expect((await summary()).intakePaused).toBe(true);
   expect(h.calls.pauseRequests).toHaveLength(4);
 
   // 5. Resuming clears intake pause and emits no further pause writes.
@@ -1477,7 +1485,7 @@ test("intake respects operator pauses, unmanaged queue members and supervisors a
   h.pauseNotes.delete(agent.id);
   expect(await h.route.syncPausedIntake()).toEqual([agent.id]);
   h.pauseNotes.set(agent.id, null);
-  h.advance(intakePauseRenewIntervalMs);
+  h.advance(24 * 3_600_000);
   expect(await h.route.syncPausedIntake()).toEqual([]);
   expect((await toggle(false)).status).toBe(200);
   expect(h.calls.resumedAgents).toEqual([]);
@@ -1553,9 +1561,19 @@ test("resume discovers held agents after an empty stale queue and restart", asyn
   expect(h.calls.resumedAgents).toEqual([agentAId]);
 });
 
+const rosterRegistration = (id: string) => ({
+  id,
+  name: "ci-01",
+  queue: "ci-linux",
+  connection_state: "connected",
+  meta_data: ["bunny-app-id=app-1"],
+});
+
 test("resume survives an incomplete Buildkite listing and finds the held agent on page six", async () => {
   const h = await createTestHarness();
   h.pauseNotes.set(agentAId, "magickites:intake-paused");
+  const early = "00000000-0000-4000-8000-000000002055";
+  h.pauseNotes.set(early, "magickites:intake-paused");
   const last = Promise.withResolvers<Response>();
   let attempts = 0;
   const client = new BuildkiteReadClient({
@@ -1567,7 +1585,9 @@ test("resume survives an incomplete Buildkite listing and finds the held agent o
         return ++attempts === 1 ? Response.json({}) : last.promise;
       const next = new URL(url);
       next.searchParams.set("page", String(page + 1));
-      return Response.json([], { headers: { Link: `<${next}>; rel="next"` } });
+      return Response.json(page === 1 ? [rosterRegistration(early)] : [], {
+        headers: { Link: `<${next}>; rel="next"` },
+      });
     },
   });
   h.routeOptions.readPools = createFleetReader({
@@ -1584,6 +1604,7 @@ test("resume survives an incomplete Buildkite listing and finds the held agent o
   expect(
     (await readActivity(h.store, ["pool-a"]))[0]?.operation?.target,
   ).toMatchObject({ pendingResume: true });
+  expect(h.calls.resumedAgents).toEqual([early]);
   h.restart();
   h.advance(10_001);
   await h.route.syncPausedIntake();
@@ -1591,20 +1612,10 @@ test("resume survives an incomplete Buildkite listing and finds the held agent o
   h.advance(10_001);
   await h.route.syncPausedIntake();
   expect(attempts).toBe(2);
-  last.resolve(
-    Response.json([
-      {
-        id: agentAId,
-        name: "ci-01",
-        queue: "ci-linux",
-        connection_state: "connected",
-        meta_data: ["bunny-app-id=app-1"],
-      },
-    ]),
-  );
+  last.resolve(Response.json([rosterRegistration(agentAId)]));
   await new Promise<void>((resolve) => setImmediate(resolve));
   await h.route.syncPausedIntake();
-  expect(h.calls.resumedAgents).toEqual([agentAId]);
+  expect(h.calls.resumedAgents).toEqual([early, agentAId]);
 });
 
 test("only the latest intake request can act on a delayed roster and claim the write", async () => {
@@ -2289,6 +2300,9 @@ test("finished jobs report how they ended in Jobs and history, with MagicKites c
           'https://github.com/example/app/actions/runs/9/job/71', 'failure', 'Run tests', 1),
           ('github-72', 'runner-1', 'pool-a', 'DE', 0, $at, 'canceled', 'github', '9',
           'https://github.com/example/app/actions/runs/9/job/72', 'cancelled', NULL, 1),
+          ('github-73', 'runner-1', 'pool-a', 'DE', 0, $at, 'timed-out', 'github', '9', NULL, 'timed_out', NULL, 1),
+          ('github-74', 'runner-1', 'pool-a', 'DE', 0, $at, 'passed', 'github', '9', NULL, 'success', NULL, 1),
+          ('github-75', 'runner-1', 'pool-a', 'DE', 0, $at, 'failed', 'github', '9', NULL, 'skipped', NULL, 1),
           -- Collected before migration 048, so nothing says how it ended.
           ('before-048', 'runner-1', 'pool-a', 'DE', 0, $at, 'failed', 'buildkite', '9',
           'https://buildkite.com/org/app/builds/9', NULL, NULL, NULL)`,
@@ -2356,6 +2370,15 @@ test("finished jobs report how they ended in Jobs and history, with MagicKites c
     outcome: "canceled",
     conclusion: "cancelled",
   });
+  const failures = await h.get(
+    "/v1/jobs/history?source=github&state=unsuccessful&pool=pool-a",
+    300,
+  );
+  expect((await failures.json()).jobs).toMatchObject([
+    { id: "github-73", outcome: "timed-out" },
+    { id: "github-72", outcome: "canceled" },
+    { id: "github-71", failedStep: "Run tests" },
+  ]);
   expect(row("before-048")).toEqual({
     ...none,
     outcome: "failed",

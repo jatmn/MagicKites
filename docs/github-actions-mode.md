@@ -50,7 +50,7 @@ A successful scan clears the warning.
 The multi-stage [`runner/Dockerfile`](../runner/Dockerfile) includes a
 `github-actions-runner` target built directly on `base`. It keeps the shared
 non-root `buildkite-agent` user (`uid 10001`), base utilities, entrypoint
-wrapper, post-job disk cleanup, and job resource limit supervisor, and adds:
+wrapper, disk guard and cleanup, and job resource limit supervisor, and adds:
 
 - **Pinned `actions/runner`:** `2.339.0` (Linux x64, SHA256-verified from
   [`runner/versions.env`](../runner/versions.env)) installed read-only under
@@ -218,7 +218,10 @@ container a GitHub API token:
 1. **Validate configuration:** The entrypoint checks `RUNNER_MODE`, credentials,
    scope, labels, runner group ID, resource limits, and `/opt/actions-runner/run.sh`
    before making any GitHub API call. Invalid or missing settings exit `64`
-   immediately.
+   immediately. Before registration or listener setup, the disk guard clears
+   stale work if needed. If usage stays at or above the rejection threshold
+   (90% by default), the runner refuses the job. A supervised runner that
+   remains over the threshold after cleanup stops accepting work.
 2. **Request JIT config:** When no pre-minted JIT config is provided, the
    entrypoint calls:
    - Organization scope: `POST ${GITHUB_API_URL}/orgs/${GITHUB_ACTIONS_ORG}/actions/runners/generate-jitconfig`

@@ -7,6 +7,7 @@ import {
 } from "./batch";
 import type { LeaseIdentity } from "./contracts";
 import { confirmAfterMs } from "./metrics";
+import { persistentVolumeMicrodollarsPerGbMonth } from "./runner-resources";
 
 const minute = 60_000;
 const hour = 60 * minute;
@@ -517,6 +518,80 @@ export async function lastCostSnapshotAttempt(
   ]);
   const at = rows![0]?.at;
   return at === null || at === undefined ? null : Number(at);
+}
+
+export interface VolumeEstimate {
+  from: number;
+  through: number;
+  gbHours: number | null;
+  costMicrodollars: number | null;
+  microdollarsPerGbMonth: number;
+  unknownApps: number;
+}
+
+/** Price the requested volume capacity over each acknowledged app's lifetime.
+ * Pool edits and pod restarts must not retroactively resize the allocation.
+ * An accepted forced DELETE ends the estimate, but leaves a coverage gap in
+ * its month. Earlier periods keep all of their previously confirmed hours. */
+export async function readVolumeEstimate(
+  store: BatchRunner,
+  query: {
+    poolIds: "*" | readonly string[];
+    from: number;
+    to: number;
+    monthMs: number;
+  },
+): Promise<VolumeEstimate> {
+  // Use equality for one pool. SQLite can otherwise prefer the fleet range
+  // after ANALYZE because json_each does not expose the size of its input.
+  const fleet = query.poolIds === "*";
+  const single = !fleet && query.poolIds.length === 1;
+  const scope = fleet
+    ? ""
+    : single
+      ? "AND pool_id = $pools"
+      : "AND pool_id IN (SELECT value FROM json_each($pools))";
+  const [rows] = await store.runBatch([
+    {
+      sql: `SELECT total(volume_gb * max(0,
+          min(coalesce(deleted_at, $to), $to) - max(app_acknowledged_at, $from))) AS gbMs,
+        count(*) FILTER (WHERE volume_gb IS NULL OR app_acknowledged_at IS NULL
+          OR (volume_end_unconfirmed = 1 AND deleted_at < $to)) AS unknownApps
+      FROM runners
+      WHERE (app_id IS NOT NULL OR deleted_at IS NULL)
+        AND coalesce(app_acknowledged_at, created_at) < $to
+        AND volume_gb IS NOT 0
+        AND coalesce(deleted_at, 9223372036854775807) >= $from
+        AND (deleted_at IS NOT $from OR volume_end_unconfirmed = 1)
+        ${scope}`,
+      args: {
+        $from: query.from,
+        $to: query.to,
+        ...(fleet
+          ? {}
+          : {
+              $pools: single ? query.poolIds[0] : JSON.stringify(query.poolIds),
+            }),
+      },
+    },
+  ]);
+  const row = rows?.[0];
+  if (!row) throw new Error("Missing volume aggregate");
+  const gbMs = Number(row.gbMs);
+  const unknownApps = Number(row.unknownApps);
+  const missing = gbMs === 0 && unknownApps > 0;
+  return {
+    from: query.from,
+    through: query.to,
+    gbHours: missing ? null : gbMs / hour,
+    costMicrodollars: missing
+      ? null
+      : Math.round(
+          (gbMs / query.monthMs) * persistentVolumeMicrodollarsPerGbMonth,
+        ),
+    microdollarsPerGbMonth: persistentVolumeMicrodollarsPerGbMonth,
+    unknownApps,
+  };
 }
 
 /** Each app's newest sample in a period, for the given pools. Samples are never summed over time. */

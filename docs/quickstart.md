@@ -235,7 +235,11 @@ defaults and runner-slot overrides in the
 
 ### Planning apps, containers, and replicas
 
-When you request a pool's maximum runner count and per-runner size, MagicKites
+GitHub Actions and shared pools use one Bunny app per runner. Each supervisor
+needs its own credential. Pass `routingBackend: "github"` or `"shared"` to
+`POST /v1/pools/plan` to check the app quota you need for these pools.
+
+When you request a Buildkite pool's maximum runner count and per-runner size, MagicKites
 computes a packed layout of Bunny apps, runner containers per pod, and replicas
 before you create the pool (visible in **Create pool**, **Runner setup**,
 **Pool settings**, and via `POST /v1/pools/plan`):

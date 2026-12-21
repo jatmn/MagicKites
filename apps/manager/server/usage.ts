@@ -14,6 +14,7 @@ import {
   latestCostSnapshots,
   readRateCardHistory,
   readRateCards,
+  readVolumeEstimate,
   retireRateCard,
   saveRateCard,
   type RateCard,
@@ -51,7 +52,8 @@ const assumptions = [
   "CPU is priced per consumed core-hour, from Bunny's CPU usage measurements.",
   `Memory is priced per GB-hour, billed by Bunny in ${ramBlockBytes / 1024 / 1024} MB increments.`,
   "Data sent out is measured from Bunny's traffic chart per GB, using Bunny's regional prices by default ($0.01 EU/NA, $0.03 Asia/Oceania, $0.045 South America, $0.06 Middle East/Africa and other regions), or one flat price when custom prices are set.",
-  "Persistent volumes, reserved IPs, Buildkite, MagicKites itself, and its database aren't included in the runner estimate.",
+  "Persistent volume estimates use requested capacity from app confirmation to deletion. For forced deletions the estimate stops when Bunny accepts the request and flags that month as incomplete. Detached copies and external changes may affect Bunny charges.",
+  "Runner totals and budgets exclude volumes, reserved IPs, Buildkite, MagicKites itself and its database.",
   "Missing minutes appear as gaps and aren't priced as zero.",
 ];
 
@@ -192,6 +194,7 @@ export function createUsageRoutes(options: UsageRoutesOptions) {
     const [
       { estimate, measured, lastCollectedAt, rateCards },
       snapshots,
+      volumeEstimate,
       jobInsightPools,
       rateCardHistory,
     ] = await Promise.all([
@@ -201,6 +204,13 @@ export function createUsageRoutes(options: UsageRoutesOptions) {
         now: time,
       }),
       latestCostSnapshots(options.store, { poolIds, from, to: period.endMs }),
+      // Allocation records survive telemetry pruning, even in the oldest month.
+      readVolumeEstimate(options.store, {
+        poolIds,
+        from: period.startMs,
+        to: insightsTo,
+        monthMs: period.endMs - period.startMs,
+      }),
       readPoolJobInsights(options.store, {
         poolIds,
         from: insightsFrom,
@@ -229,6 +239,7 @@ export function createUsageRoutes(options: UsageRoutesOptions) {
       defaultRateCard: defaultRateCardPayload,
       rateCards: rateCards.map(presentRateCard),
       rateCardHistory: rateCardHistory.map(presentRateCardHistory),
+      volumeEstimate,
       provider: {
         // The newest sample per app, summed across apps and never across samples.
         monthlyCost: snapshots.length
