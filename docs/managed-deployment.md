@@ -790,15 +790,15 @@ authenticated credential renewal.
    unchecked for a create-first replacement. If a Buildkite-only pool has no
    compatible smoke pipeline, scale it to zero and wait for every runner
    to stop before changing the image.
-5. Follow the operation in Activity. Confirm that the new runner is ready
-   before the old one retires. On Buildkite-only pools, also verify the
-   passing smoke job. Use the
-   [Buildkite job lookup](quickstart.md#verify-the-smoke-jobs-agent) to compare
-   the smoke job's `agent.id` with the new Buildkite agent ID. Match the
-   connected agent's `bunny-pod-id` tag to the successor pod in Bunny.
-   After retirement, the old registration may remain visible as `stopped`. It
-   should be absent from the connected agents on the queue and receive no
-   new jobs.
+5. Follow the operation in **Activity**. For a create-first replacement,
+   verify readiness before the original runner retires.
+   - **GitHub Actions and shared pools** — Confirm that the new supervisor
+     checked in and the original runner retired.
+   - **Buildkite-only pools** — Verify the passing smoke job. Use the
+     [Buildkite job lookup](quickstart.md#verify-the-smoke-jobs-agent) to compare
+     its `agent.id` with the new agent ID. Match the `bunny-pod-id` tag to
+     the new pod in Bunny. The old agent may appear as `stopped` after
+     retirement. Confirm it is disconnected and receives no new jobs.
 6. To test rollback, choose **Roll back** on the pool in **Releases** and
    confirm the previous version. Repeat the checks in step 5 and run a
    representative workload on the restored version.
