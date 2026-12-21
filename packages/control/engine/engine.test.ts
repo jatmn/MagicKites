@@ -9,6 +9,7 @@ import {
   createPool,
   listDueOperations,
   markRunnerAppMissing,
+  readConfigurationRollout,
   readFleetCapacity,
   readOperationView,
   setPoolConfiguration,
@@ -2267,6 +2268,42 @@ test("without headroom a replacement retires first and then restores the pool", 
   expect(live).toHaveLength(1);
   expect(live[0]!.id).not.toBe(runner!.id);
 });
+
+test.each([0, 6])(
+  "a late delete confirmation preserves retire-first rollout progress after %i extra hours",
+  async (hours) => {
+    const f = await fixture({ poolCeiling: 1 });
+    const [runner] = await poolOf(f, 1);
+    if (!runner) throw new Error("no original");
+    const id = await f.submit(
+      "pool-a",
+      "replace-runner",
+      { runnerId: runner.id },
+      runner.id,
+    );
+    f.observe.run(
+      "UPDATE pools SET config_revision = config_revision + 1 WHERE pool_id = 'pool-a'",
+    );
+    f.observe.run("UPDATE operations SET reason = 'api' WHERE id = ?", [id]);
+    const getApp = f.deps.bunny.getApp;
+    await run(f, id, false, 40, "delete-app-sent");
+    f.deps.bunny.getApp = async () => {
+      throw new ProviderError("unavailable");
+    };
+    await run(f, id, false, 100, "retirement-needs-attention");
+    expect(await f.view(id)).toMatchObject({
+      phase: "needs_attention",
+      uncertain: true,
+    });
+    f.advanceTime(hours * 3_600_000);
+    f.deps.bunny.getApp = getApp;
+    expect((await run(f, id, false)).at(-1)).toBe("retired");
+    expect(await readConfigurationRollout(f.store, "pool-a")).toEqual({
+      runners: 1,
+      outdated: 1,
+    });
+  },
+);
 
 test("a replacement keeps its operator's pause and creates nothing for a paused original", async () => {
   const f = await fixture();

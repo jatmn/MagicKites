@@ -928,7 +928,15 @@ test("each pool's rollout reports what it waits on from stored runner, observati
   expect(await rollout()).toBeNull();
   await seedRunner(f, "runner-old", 1, digest("z"));
   await seedRunner(f, "runner-new", 2, digest("a"));
-  const base = { runners: 2, remaining: 1 };
+  const packed = {
+    sql: `UPDATE runners SET resource_limits_json = '{"containersPerPod":2,"replicas":3}' WHERE slot = 1`,
+  };
+  await f.sqlite.runBatch([packed]);
+  const base = { runners: 7, remaining: 6 };
+  expect((await (await f.get(3)).json()).pools[0]).toMatchObject({
+    runners: 7,
+    outdated: 6,
+  });
 
   // Not yet observed: the rollout waits, and nothing can be retried.
   expect(await rollout()).toMatchObject({
@@ -1087,36 +1095,67 @@ test("each pool's rollout reports what it waits on from stored runner, observati
     digest: digest("b"),
   });
   expect(changed.status).toBe(200);
+  expect((await changed.json()).pool).toMatchObject({
+    runners: 7,
+    outdated: 7,
+  });
   expect(await rollout()).toMatchObject({
     state: "waiting",
     reason: null,
     since: f.now,
-    runners: 2,
-    remaining: 2,
+    runners: 7,
+    remaining: 7,
   });
 
-  // Retiring first leaves a slot to restore, even if creating the successor was deferred.
-  await replacement(f, { id: "empty", phase: "inspect", at: f.now });
+  // The updated sibling stays live while the packed app retires first.
+  await replacement(f, { id: "restore", phase: "inspect", at: f.now });
   await f.sqlite.runBatch([
-    { sql: "UPDATE runners SET state = 'deleted', deleted_at = created_at" },
     {
-      sql: "UPDATE operations SET target_json = json_set(target_json, '$.retireFirst', 1)",
+      sql: "UPDATE runners SET state = 'deleted', deleted_at = created_at WHERE runner_id = 'runner-old'",
+    },
+    {
+      sql: "UPDATE runners SET release_digest = $current WHERE runner_id = 'runner-new'",
+      args: { $current: digest("b") },
+    },
+    {
+      sql: `UPDATE operations SET target_json = '{"runnerId":"runner-old","upgrade":true,"retireFirst":true}',
+          progress_json = '{"restoreTo":7}' WHERE id = 'restore'`,
+    },
+  ]);
+  const pending = {
+    runners: 7,
+    outdated: 6,
+    rollout: { ...base, state: "replacing", candidates: [] },
+  };
+  expect((await (await f.get(3)).json()).pools[0]).toMatchObject(pending);
+  await f.sqlite.runBatch([
+    {
+      sql: "UPDATE operations SET error_code = 'application-quota' WHERE id = 'restore'",
     },
   ]);
   expect(await rollout()).toMatchObject({
-    state: "replacing",
-    runners: 1,
-    remaining: 1,
-  });
-  await f.sqlite.runBatch([
-    {
-      sql: "UPDATE operations SET error_code = 'application-quota' WHERE id = 'empty'",
-    },
-  ]);
-  expect(await rollout()).toMatchObject({
+    ...base,
     state: "waiting",
     reason: "application-quota",
   });
+
+  await seedRunner(f, "runner-next", 1, digest("b"));
+  await f.sqlite.runBatch([
+    packed,
+    {
+      sql: "UPDATE runners SET state = 'starting', create_request_key = 'restore:1' WHERE runner_id = 'runner-next'",
+    },
+    {
+      sql: `UPDATE operations SET error_code = NULL, progress_json = '{"step":"smoke","restoreTo":7,"runnerId":"runner-next"}' WHERE id = 'restore'`,
+    },
+  ]);
+  expect((await (await f.get(3)).json()).pools[0]).toMatchObject(pending);
+  await f.sqlite.runBatch([
+    {
+      sql: "UPDATE runners SET state = 'ready' WHERE runner_id = 'runner-next'",
+    },
+  ]);
+  expect(await rollout()).toBeNull();
 
   // On a GitHub pool the engine can't cancel the job; deleting the runner interrupts it.
   const github = await createFixture({
@@ -1148,15 +1187,32 @@ test("each pool's rollout reports what it waits on from stored runner, observati
 
   // A saved runner setup rolls out the same way.
   const setup = await createFixture();
-  await seedRunner(setup, "runner-current", 1, digest("a"));
+  await seedRunner(setup, "runner-old", 1, digest("a"));
   await setup.sqlite.runBatch([
+    packed,
     {
       sql: "UPDATE pools SET config_revision = config_revision + 1 WHERE pool_id = 'pool-a'",
     },
   ]);
   expect((await (await setup.get(3)).json()).pools[0].rollout).toMatchObject({
     state: "waiting",
-    runners: 1,
-    remaining: 1,
+    runners: 6,
+    remaining: 6,
+  });
+  await replacement(setup, {
+    id: "config",
+    phase: "inspect",
+    at: setup.now,
+    reason: "config-rollout",
+  });
+  await setup.sqlite.runBatch([
+    { sql: "UPDATE runners SET state = 'deleted', deleted_at = created_at" },
+    {
+      sql: `UPDATE operations SET target_json = '{"runnerId":"runner-old","configRevision":1,"retireFirst":true}', progress_json = '{"restoreTo":6}'`,
+    },
+  ]);
+  expect((await (await setup.get(3)).json()).pools[0]).toMatchObject({
+    outdated: 0,
+    rollout: { state: "replacing", runners: 6, remaining: 6, candidates: [] },
   });
 });

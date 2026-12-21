@@ -1304,7 +1304,7 @@ export async function readPoolConfiguration(
       name_pattern AS namePattern, region, additional_regions_json AS additionalRegionsJson, runner_resources_json AS runnerResourcesJson,
       extra_containers_json AS extraContainersJson, volumes_json AS volumesJson,
       remote_builder_json AS remoteBuilderJson,
-      (SELECT json_set(previous_queue_json, '$.runners', count(*)) FROM runners
+      (SELECT json_set(previous_queue_json, '$.runners', sum(${runnerCapacitySql})) FROM runners
         WHERE pool_id = $poolId AND deleted_at IS NULL AND previous_queue_json IS NOT NULL
         GROUP BY previous_queue_json) AS previousQueueJson
       FROM pools WHERE pool_id = $poolId AND archived_at IS NULL`,
@@ -1362,18 +1362,57 @@ export async function readPoolConfiguration(
   };
 }
 
-/** The pool's live runners and how many still run an older runner setup. */
+/**
+ * Rollout progress includes the slots a retire-first replacement still owes.
+ * A retireFirst request can actually create first, so require a deleted source
+ * and its restore target. A terminal failure can clear progress after retirement.
+ * Bind $replacement so the store does not mistake the kind for a REPLACE write.
+ */
+export function rolloutSlotsSql(scope: string): string {
+  return `WITH restoring AS (
+    SELECT p.pool_id, o.id, ${runnerCapacitySql} AS capacity,
+      (p.image_digest IS NOT NULL AND original.release_digest IS NOT p.image_digest) AS release,
+      (original.config_revision < p.config_revision) AS setup
+    FROM pools p JOIN operations o ON o.rowid = (
+      SELECT rowid FROM operations WHERE pool_id = p.pool_id AND affects_capacity = 1
+      ORDER BY rowid DESC LIMIT 1)
+    JOIN runners original ON original.pool_id = p.pool_id AND original.runner_id = o.runner_id
+    WHERE p.archived_at IS NULL AND p.power_off = 0${scope}
+      AND o.kind = $replacement AND o.reason IN ('upgrade', 'config-rollout', 'api')
+      AND o.phase <> 'done' AND original.deleted_at IS NOT NULL
+      AND json_extract(o.progress_json, '$.thenRetire') IS NULL
+      AND (json_extract(o.progress_json, '$.restoreTo') > 0 OR
+        (o.finished_at IS NOT NULL AND EXISTS (
+          SELECT 1 FROM operation_events WHERE operation_id = o.id AND to_phase = 'inspect'
+            AND outcome_code IN ('retired', 'forced-retirement', 'runner-app-missing'))))
+  ), live AS (
+    SELECT r.pool_id, r.runner_id, r.slot, r.state, ${runnerCapacitySql} AS capacity, owed.id AS replaces,
+      ((p.image_digest IS NOT NULL AND r.release_digest IS NOT p.image_digest)
+        OR (r.state IN ('creating','starting') AND coalesce(owed.release, 0))) AS release,
+      (r.config_revision < p.config_revision
+        OR (r.state IN ('creating','starting') AND coalesce(owed.setup, 0))) AS setup
+    FROM runners r JOIN pools p USING (pool_id)
+    LEFT JOIN restoring owed ON owed.pool_id = r.pool_id AND r.create_request_key = owed.id || ':' || r.slot
+    WHERE r.deleted_at IS NULL AND r.state IN (${occupying}) AND p.archived_at IS NULL${scope}
+  ), rollout_slots AS (
+    SELECT pool_id, runner_id, slot, state, capacity, release, setup FROM live
+    UNION ALL
+    SELECT pool_id, NULL, NULL, NULL, capacity, release, setup FROM restoring
+    WHERE (release OR setup) AND NOT EXISTS (SELECT 1 FROM live WHERE replaces = restoring.id)
+  )`;
+}
+
+/** The pool's setup progress, including capacity still being replaced. */
 export async function readConfigurationRollout(
   store: BatchRunner,
   poolId: string,
 ): Promise<{ runners: number; outdated: number }> {
   const [rows] = await store.runBatch([
     {
-      sql: `SELECT count(*) AS runners,
-        coalesce(sum(runners.config_revision < pools.config_revision), 0) AS outdated
-        FROM runners JOIN pools USING (pool_id)
-        WHERE runners.pool_id = $poolId AND runners.deleted_at IS NULL AND runners.state IN (${occupying})`,
-      args: { $poolId: poolId },
+      sql: `${rolloutSlotsSql(" AND p.pool_id = $poolId")}
+        SELECT coalesce(sum(capacity), 0) AS runners, coalesce(sum(capacity * setup), 0) AS outdated
+        FROM rollout_slots`,
+      args: { $poolId: poolId, $replacement: "replace-runner" },
     },
   ]);
   const [row] = rows ?? [];

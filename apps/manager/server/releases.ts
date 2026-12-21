@@ -6,6 +6,7 @@ import {
   readPoolReleaseRollouts,
   readPoolReleases,
   readPoolReleaseWithReplacement,
+  rolloutCapacity,
   type PoolRelease,
   type PoolRollout,
   type RolloutRunner,
@@ -229,6 +230,7 @@ function presentPool(
   pool: PoolRelease,
   latest: PublishedRelease | null,
   registryId: string | undefined,
+  missingRelease = 0,
 ) {
   return {
     poolId: pool.poolId,
@@ -239,8 +241,8 @@ function presentPool(
     reducedCapacity: pool.reducedCapacity,
     changedBy: pool.changedBy,
     changedAt: pool.changedAt,
-    runners: pool.runners,
-    outdated: pool.outdated,
+    runners: pool.runners + missingRelease,
+    outdated: pool.outdated + missingRelease,
     upgradeAvailable:
       latest !== null &&
       sameImage(pool, latest, registryId) &&
@@ -482,12 +484,8 @@ export function presentRollout(
         !settledSmokeCodes.has(latest.errorCode ?? "")))
       ? latest
       : null;
-  // Between retirement and creation there is still one slot to restore, even if creation failed.
-  if (
-    !outdated.length &&
-    !(operation?.restoring && !live.length && !pool.powerOff)
-  )
-    return null;
+  const restoreCapacity = rollout?.missing?.capacity ?? 0;
+  if (!outdated.length && !restoreCapacity) return null;
   const since = Math.max(pool.changedAt ?? 0, operation?.at ?? 0) || null;
   const busy = outdated.filter(
     (runner) => runner.activity === "busy" || (!runner.activity && runner.busy),
@@ -506,8 +504,8 @@ export function presentRollout(
     state: code,
     reason,
     since: at,
-    runners: live.length || 1,
-    remaining: outdated.length || 1,
+    runners: pool.runners + restoreCapacity,
+    remaining: rolloutCapacity(outdated) + restoreCapacity,
     runnerIds,
     candidates: ids(candidates),
     // The jobs a Force update would end, named in its confirmation. The engine cancels a Buildkite job
@@ -529,12 +527,7 @@ export function presentRollout(
           )
         : [],
   });
-  if (
-    operation?.restoring &&
-    !live.length &&
-    operation.finishedAt === null &&
-    operation.errorCode
-  )
+  if (restoreCapacity && operation?.finishedAt === null && operation.errorCode)
     return state("waiting", operation.errorCode);
   if (operation && operation.finishedAt === null)
     return state(
@@ -647,12 +640,18 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
       upgradeSmokeConfigured: options.upgradeSmoke !== undefined,
       pools: pools.map((pool) => {
         const discovered = presentDiscovery(options, cache, pool, release);
+        const rollout = rollouts.get(pool.poolId);
         return Object.assign(
-          presentPool(pool, release, options.releaseRegistryId),
+          presentPool(
+            pool,
+            release,
+            options.releaseRegistryId,
+            rollout?.missing?.release ? rollout.missing.capacity : 0,
+          ),
           { powerOff: pool.powerOff, liveDigest: pool.liveDigest },
           discovered,
           {
-            rollout: presentRollout(pool, rollouts.get(pool.poolId), {
+            rollout: presentRollout(pool, rollout, {
               smokeError: discovered.smokeError ?? null,
               discoveryError: discovered.discoveryError ?? null,
             }),

@@ -5,7 +5,11 @@ import {
   type BatchRunner,
   type BatchStatement,
 } from "./batch";
-import { occupyingStates } from "./operations";
+import {
+  occupyingStates,
+  rolloutSlotsSql,
+  runnerCapacitySql,
+} from "./operations";
 
 const occupying = occupyingStates.map((state) => `'${state}'`).join(", ");
 
@@ -30,9 +34,9 @@ function poolReleasesSql(
         AND r.revision = (SELECT max(revision) FROM pool_releases WHERE pool_id = p.pool_id)
       LEFT JOIN (
         SELECT rn.pool_id,
-          count(*) AS runners,
+          sum(${runnerCapacitySql}) AS runners,
           CASE WHEN count(rn.release_digest) = count(*) AND min(rn.release_digest) = max(rn.release_digest) THEN min(rn.release_digest) END AS liveDigest,
-          sum(CASE WHEN p2.image_digest IS NOT NULL AND rn.release_digest IS NOT p2.image_digest THEN 1 ELSE 0 END) AS outdated${extraRunnerSelect}
+          sum(CASE WHEN p2.image_digest IS NOT NULL AND rn.release_digest IS NOT p2.image_digest THEN ${runnerCapacitySql} ELSE 0 END) AS outdated${extraRunnerSelect}
         FROM runners AS rn
         JOIN pools AS p2 ON p2.pool_id = rn.pool_id
         WHERE rn.deleted_at IS NULL AND rn.state IN (${occupying})
@@ -265,9 +269,10 @@ export async function readPoolReleases(
   return rows!.map(parsePoolRelease);
 }
 
-/** A live runner as the rollout sees it: what it still needs and what the control loop last observed. */
+/** Each app is replaced as a unit even when it hosts multiple runners. */
 export interface RolloutRunner {
   runnerId: string;
+  capacity: number;
   state: string;
   /** Still runs another release than the pool's pin. */
   release: boolean;
@@ -281,11 +286,13 @@ export interface RolloutRunner {
   jobId: string | null;
 }
 
+export function rolloutCapacity(runners: readonly RolloutRunner[]): number {
+  return runners.reduce((total, runner) => total + runner.capacity, 0);
+}
+
 /** The pool's latest replacement that moves runners to a new release or runner setup. */
 export interface RolloutOperation {
   id: string;
-  /** A release replacement may still owe the pool its only runner after retiring first. */
-  restoring: boolean;
   runnerId: string | null;
   phase: string;
   errorCode: string | null;
@@ -295,6 +302,8 @@ export interface RolloutOperation {
 }
 
 export interface PoolRollout {
+  /** Capacity without a live app yet. Never use it as an action target. */
+  missing?: { capacity: number; release: boolean };
   waitReason?: string;
   runners: RolloutRunner[];
   operation: RolloutOperation | null;
@@ -318,13 +327,15 @@ export async function readPoolReleaseRollouts(
 ): Promise<{ pools: PoolRelease[]; rollouts: Map<string, PoolRollout> }> {
   if (poolIds !== "*" && poolIds.length === 0)
     return { pools: [], rollouts: new Map() };
-  const scoped = poolIds === "*" ? {} : { $pools: JSON.stringify(poolIds) };
+  const scoped = {
+    $replacement: "replace-runner",
+    ...(poolIds === "*" ? {} : { $pools: JSON.stringify(poolIds) }),
+  };
   const [poolRows, runnerRows, operationRows] = await store.runBatch([
     poolReleasesStatement(poolIds),
     {
-      sql: `SELECT rn.pool_id AS poolId, rn.runner_id AS runnerId, rn.state,
-          (p.image_digest IS NOT NULL AND rn.release_digest IS NOT p.image_digest) AS release,
-          (rn.config_revision < p.config_revision) AS setup,
+      sql: `${rolloutSlotsSql(rolloutScope("p.pool_id", poolIds))}
+        SELECT rn.pool_id AS poolId, rn.runner_id AS runnerId, rn.state, rn.capacity, rn.release, rn.setup,
           CASE WHEN json_extract(a.snapshot_json, '$.rolloutWait.revision') = p.revision
             THEN json_extract(a.snapshot_json, '$.rolloutWait.reason') END AS waitReason,
           ra.active_job_id AS activeJob,
@@ -332,21 +343,17 @@ export async function readPoolReleaseRollouts(
             WHERE s.pool_id = rn.pool_id
               AND s.slot = (SELECT max(slot) FROM analytics_samples WHERE pool_id = rn.pool_id)
               AND json_extract(entry.value, '$.runnerId') = rn.runner_id) AS activity
-        FROM runners AS rn JOIN pools AS p ON p.pool_id = rn.pool_id
+        FROM rollout_slots AS rn JOIN pools AS p ON p.pool_id = rn.pool_id
           LEFT JOIN runner_activity AS ra ON ra.runner_id = rn.runner_id
           LEFT JOIN pool_activity AS a ON a.pool_id = rn.pool_id
-        WHERE rn.deleted_at IS NULL AND rn.state IN (${occupying}) AND p.archived_at IS NULL${rolloutScope("rn.pool_id", poolIds)}
         ORDER BY rn.pool_id, rn.slot`,
       args: scoped,
     },
     {
       sql: `SELECT p.pool_id AS poolId, o.id, o.runner_id AS runnerId, o.phase, o.error_code AS errorCode,
-          o.finished_at AS finishedAt, coalesce(o.activity_at, o.finished_at, o.next_at) AS at,
-          (json_extract(o.target_json, '$.upgrade') = 1 AND json_extract(o.target_json, '$.retireFirst') = 1
-            AND o.phase <> 'done' AND NOT EXISTS (SELECT 1 FROM operations newer
-              WHERE newer.pool_id = p.pool_id AND newer.affects_capacity = 1 AND newer.rowid > o.rowid)) AS restoring
+          o.finished_at AS finishedAt, coalesce(o.activity_at, o.finished_at, o.next_at) AS at
         FROM pools AS p JOIN operations AS o ON o.rowid = (
-          SELECT rowid FROM operations WHERE pool_id = p.pool_id AND kind = 'replace-runner'
+          SELECT rowid FROM operations WHERE pool_id = p.pool_id AND kind = $replacement
             AND reason IN ('upgrade', 'config-rollout', 'api')
           ORDER BY rowid DESC LIMIT 1)
         WHERE p.archived_at IS NULL${rolloutScope("p.pool_id", poolIds)}`,
@@ -364,8 +371,16 @@ export async function readPoolReleaseRollouts(
     const activity = row.activity;
     const current = rollout(String(row.poolId));
     if (typeof row.waitReason === "string") current.waitReason = row.waitReason;
+    if (row.runnerId === null) {
+      current.missing = {
+        capacity: Number(row.capacity),
+        release: Number(row.release) === 1,
+      };
+      continue;
+    }
     current.runners.push({
       runnerId: String(row.runnerId),
+      capacity: Number(row.capacity),
       state: String(row.state),
       release: Number(row.release) === 1,
       setup: Number(row.setup) === 1,
@@ -379,19 +394,8 @@ export async function readPoolReleaseRollouts(
   }
   for (const row of operationRows ?? []) {
     const current = rollout(String(row.poolId));
-    // A sole successor already has the new digest, but registration and smoke must still pass.
-    const restoring = Number(row.restoring) === 1;
-    const [successor] = current.runners;
-    if (
-      restoring &&
-      current.runners.length === 1 &&
-      successor &&
-      (successor.state === "starting" || successor.state === "creating")
-    )
-      successor.release = true;
     current.operation = {
       id: String(row.id),
-      restoring,
       runnerId: typeof row.runnerId === "string" ? row.runnerId : null,
       phase: String(row.phase),
       errorCode: typeof row.errorCode === "string" ? row.errorCode : null,
@@ -403,7 +407,9 @@ export async function readPoolReleaseRollouts(
   for (const pool of pools) {
     const current = rollouts.get(pool.poolId);
     if (current)
-      pool.outdated = current.runners.filter((runner) => runner.release).length;
+      pool.outdated = rolloutCapacity(
+        current.runners.filter((runner) => runner.release),
+      );
   }
   return { pools, rollouts };
 }

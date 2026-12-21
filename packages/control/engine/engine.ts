@@ -4631,6 +4631,10 @@ async function continueRetirement(
     ...(usage !== undefined ? { usage } : {}),
   });
 
+  // A late confirmation releases the fence but a retire-first replacement
+  // still owes its slots. Keep only the target, never a pending delete.
+  const retiredProgress = { restoreTo: progress.restoreTo };
+
   // A retirement left unresolved past its pause's lifetime. The pause has
   // expired by now, so only the delete can still be outstanding.
   if (
@@ -4644,6 +4648,7 @@ async function continueRetirement(
     const { app, agent, membership } = observation;
     if (retirementRemoved(progress.retirement, observation)) {
       return step.reconciled(false, "retired", {
+        progress: retiredProgress,
         updateRunner: {
           runnerId: progress.runnerId,
           state: "deleted",
@@ -5181,7 +5186,10 @@ async function continueRetirement(
         return step.reconciled(
           false,
           phase.kind === "done" ? "retired" : "retirement-released",
-          { updateRunner: runnerChange(decision.state, now) },
+          {
+            updateRunner: runnerChange(decision.state, now),
+            ...(phase.kind === "done" ? { progress: retiredProgress } : {}),
+          },
         );
       }
       if (phase.kind === "done") {
