@@ -237,6 +237,7 @@ function agentSnapshot(
     paused: status?.paused ?? null,
     // A supervisor reports a claim ID. Only the Jobs feed can identify the actual provider job.
     ...(supervisor ? { supervisor } : {}),
+    ...(supervisor && jobId ? { supervisorClaimId: jobId } : {}),
     job:
       jobId && !supervisor
         ? { id: jobId, label: jobId, startedAt: null, webUrl: null }
@@ -472,6 +473,7 @@ export function createFleetReader(sources: FleetSources) {
     // Show every runner that is not yet deleted, including one being deleted.
     const live = pool.runners;
     let poolFailed = false;
+    const overviewStartedAt = now();
     const [registrations, overviews] = await Promise.all([
       queue.listed,
       Promise.all(
@@ -533,7 +535,10 @@ export function createFleetReader(sources: FleetSources) {
                   const prior = previous
                     .get(runner.runnerId)
                     ?.find((p) => p.id === pod.name && p.region === region);
-                  return podSnapshot(pod, region, overview, prior, observedAt);
+                  return {
+                    ...podSnapshot(pod, region, overview, prior, observedAt),
+                    overviewStartedAt,
+                  };
                 }),
               ),
             )

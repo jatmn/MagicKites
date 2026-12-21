@@ -93,8 +93,11 @@ export function createWorkOrders(options: {
           ? drain()
           : empty();
       }
-      const { waitSeconds } = body;
+      const { waitSeconds, podId } = body;
       if (
+        (podId !== undefined &&
+          (typeof podId !== "string" ||
+            !/^[A-Za-z0-9._-]{1,128}$/.test(podId))) ||
         typeof waitSeconds !== "number" ||
         !Number.isInteger(waitSeconds) ||
         waitSeconds < 0 ||
@@ -173,7 +176,14 @@ export function createWorkOrders(options: {
         const payload = JSON.stringify({ action: "run", claimId, ...order });
         if (Buffer.byteLength(payload) > 96 * 1024) return empty(503);
         provisioned = true;
-        sent = await dispatchOrder(store, lease, proof, reservation, jitId);
+        sent = await dispatchOrder(
+          store,
+          lease,
+          proof,
+          reservation,
+          jitId,
+          podId ?? null,
+        );
         return sent
           ? new Response(payload, {
               headers: { "Content-Type": "application/json" },

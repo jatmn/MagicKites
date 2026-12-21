@@ -107,7 +107,7 @@ const trigger = `g.event AS trigger_event, g.trigger_actor, g.trigger_associatio
 
 export async function dashboardOrders(store: BatchRunner, pools: string[]) {
   const args = { $pools: JSON.stringify(pools) };
-  const [jobs, running, holds] = await store.runBatch([
+  const [jobs, running, holds, assignments] = await store.runBatch([
     {
       sql: `SELECT j.*, g.run_id, g.workflow, g.label, g.labels, g.pull_number, ${trigger}, r.full_name, a.approved_at
           FROM (${waitingQueue}) j
@@ -128,8 +128,28 @@ export async function dashboardOrders(store: BatchRunner, pools: string[]) {
       args,
     },
     readHolds(pools),
+    {
+      // Provider status can outlive the claim. Attribute live readings only
+      // while this supervisor still owns the actual job.
+      sql: `SELECT c.claim_id, c.runner_id, c.pool_id, c.pod_id, c.dispatched_at, c.actual_github_id, q.buildkite_id
+          FROM runner_claims c JOIN runners r USING (runner_id, pool_id)
+          JOIN queue_receipts q ON q.id = c.job_id
+          LEFT JOIN github_jobs g ON g.job_id = c.actual_github_id
+          WHERE c.pool_id IN (SELECT value FROM json_each($pools))
+            AND r.supervised = 1 AND r.deleted_at IS NULL AND r.app_id IS NOT NULL AND r.app_missing = 0
+            AND c.dispatched_at IS NOT NULL AND c.finished_at IS NULL AND c.released = 0 AND c.expires_at > {{now}}
+            AND ((g.status = 'in_progress' AND g.runner_name = c.jit_runner_name AND g.repository_id = c.repository_id)
+              OR (q.buildkite_id IS NOT NULL AND q.pool_id = c.pool_id AND q.state = 'running' AND c.wrapper_started_at IS NOT NULL))`,
+      args,
+    },
   ]);
   return {
+    assignments: new Map(
+      (assignments ?? []).map((row) => [
+        String(row.actual_github_id ?? row.buildkite_id),
+        row,
+      ]),
+    ),
     waiting: jobs!,
     running: running!,
     held: (holds ?? []).map(toHeldJob),
@@ -270,12 +290,13 @@ export async function dispatchOrder(
   proof: RunnerProof,
   reservation: Record<string, unknown>,
   jitId: number | null,
+  podId: string | null = null,
 ) {
   const [, , rows] = await store.runBatch([
     leaseGuard(lease),
     runnerGuard(proof, "work-order:claim"),
     {
-      sql: `UPDATE runner_claims SET dispatched_at = {{now}}, expires_at = {{now}} + ${startWindow}, jit_runner_id = $jit
+      sql: `UPDATE runner_claims SET dispatched_at = {{now}}, pod_id = $podId, expires_at = {{now}} + ${startWindow}, jit_runner_id = $jit
             WHERE claim_id = $claim AND runner_id = $runnerId AND finished_at IS NULL AND expires_at > {{now}}
               AND dispatched_at IS NULL AND EXISTS (
                 SELECT 1 FROM runners r JOIN pools p USING (pool_id) JOIN dispatch_queue j USING (pool_id)
@@ -287,6 +308,7 @@ export async function dispatchOrder(
             RETURNING claim_id`,
       args: {
         $claim: reservation.claim_id,
+        $podId: podId,
         $runnerId: proof.runnerId,
         $revision: reservation.revision,
         $labels: reservation.labels_json,

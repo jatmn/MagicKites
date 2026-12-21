@@ -13436,7 +13436,7 @@ async function dispatchFixture(
     return (body?: object) =>
       f.send("/v1/runner/" + (body ? "report" : "claim"), {
         method: "POST",
-        body: JSON.stringify(body ?? { waitSeconds: 0 }),
+        body: JSON.stringify(body ?? { waitSeconds: 0, podId: "pod-1" }),
         headers: {
           Authorization: "Bearer " + credential.token,
           "X-Forwarded-Proto": "https",
@@ -15823,13 +15823,58 @@ test("Fleet separates supervisor reservations from the actual GitHub job in Jobs
     runner_name: claim.runnerName,
     started_at: new Date(f.parts.now!()).toISOString(),
   });
+  const running = async () => (await read("/v1/jobs?pool=pool-a")).running;
+  // The cached observation still describes a reservation, not a running job.
+  expect(await running()).toMatchObject([{ id: "121", runnerUsage: null }]);
   f.advance(10_001);
   const active = await read("/v1/fleet");
   expect(active.pools[0].counts.jobsRunningNow).toBe(1);
   expect(active.pools[0].queueAgents).toContainEqual(
     expect.objectContaining({ supervisor: "running" }),
   );
-  expect((await read("/v1/jobs?pool=pool-a")).running).toMatchObject([
-    { id: "121", source: "github", runnerId: "runner-a" },
+  expect(JSON.stringify(active)).not.toContain(claim.claimId);
+  expect(await running()).toMatchObject([
+    {
+      id: "121",
+      source: "github",
+      runnerId: "runner-a",
+      runnerUsage: {
+        memoryBytes: 0,
+        podMemoryLimitBytes: 4096,
+        diskBytes: 10,
+        diskLimitBytes: 100,
+        buildsBytes: null,
+      },
+    },
   ]);
+  // The overview starts before the provider job, but the pool refresh ends later.
+  f.observe.run("UPDATE github_jobs SET started_at = ? WHERE job_id = '121'", [
+    f.now() + 10_002,
+  ]);
+  f.providers.overview = async () => {
+    f.advance(2);
+    return overview();
+  };
+  f.advance(10_001);
+  expect(await running()).toMatchObject([{ id: "121", runnerUsage: null }]);
+  await f.lease.step();
+  f.providers.overview = async () => overview("pod-2");
+  f.advance(10_001);
+  expect(await running()).toMatchObject([{ id: "121", runnerUsage: null }]);
+  // A replacement pod or an expired claim must not lend its readings to the old job.
+  f.providers.overview = async () => {
+    const app = overview();
+    app.regions[0]?.pods.push(...(overview("pod-2").regions[0]?.pods ?? []));
+    return app;
+  };
+  f.advance(10_001);
+  expect(await running()).toMatchObject([{ id: "121", runnerUsage: null }]);
+  await f.lease.step();
+  f.providers.overview = async () => overview();
+  f.advance(10_001);
+  expect((await running())[0].runnerUsage.diskBytes).toBe(10);
+  f.observe.run("UPDATE runner_claims SET expires_at = 0 WHERE claim_id = ?", [
+    claim.claimId,
+  ]);
+  expect(await running()).toMatchObject([{ id: "121", runnerUsage: null }]);
 });
