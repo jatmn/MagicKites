@@ -890,6 +890,8 @@ export interface AgentTokenWarningDetail {
 
 export interface AgentTokenPreflight {
   status: "verified" | "unverified";
+  /** Positive evidence from a strict check. An ordinary verified token can allow other queues. */
+  queueMoveReady?: true;
   warnings: string[];
   warningDetails?: AgentTokenWarningDetail[];
 }
@@ -1437,6 +1439,7 @@ export class BuildkiteReadClient {
     { clusterId, queueId, queueKey }: BuildkitePoolQueue,
     signal: AbortSignal,
     now = Date.now,
+    purpose?: "queue-move",
   ): Promise<AgentTokenPreflight | AgentTokenRejection> {
     const identityRead = this.#http
       .readJson({
@@ -1561,6 +1564,14 @@ export class BuildkiteReadClient {
       );
     }
 
+    if (purpose === "queue-move" && queue.dispatchPaused !== false) {
+      return tokenRejection(
+        "agent-token-queue-dispatch",
+        "Enable job dispatch on the destination queue and verify that Buildkite reports it as enabled.",
+        "queueId",
+      );
+    }
+
     const warningDetails: AgentTokenWarningDetail[] = [];
     const warn = (code: AgentTokenWarningCode, message: string) => {
       warningDetails.push({ code, message });
@@ -1586,6 +1597,7 @@ export class BuildkiteReadClient {
       );
 
     let scopeVerified = false;
+    let exclusiveJobAccess = false;
     if (id) {
       const url = new URL(
         `/v2/organizations/${this.#organization}/clusters/${clusterId}/tokens/${id}`,
@@ -1671,6 +1683,9 @@ export class BuildkiteReadClient {
             "The runner container’s egress must be inside the Buildkite agent token’s IP allow list.",
           );
         }
+        exclusiveJobAccess =
+          allowedQueues?.length === 1 &&
+          permissions?.includes("run_jobs") === true;
         scopeVerified =
           (scope.allow_all_queues === true || allowedQueues !== null) &&
           permissions !== null &&
@@ -1681,6 +1696,15 @@ export class BuildkiteReadClient {
             typeof scope.allowed_ip_addresses === "string");
       }
     }
+    if (
+      purpose === "queue-move" &&
+      !(identityVerified && scopeVerified && exclusiveJobAccess)
+    ) {
+      return tokenRejection(
+        "agent-token-queue-scope-required",
+        "Use a verified Buildkite token with run_jobs permission and access to the destination queue only. Check the manager’s access to token details.",
+      );
+    }
     if (!scopeVerified)
       warn(
         "token-unverified",
@@ -1688,9 +1712,12 @@ export class BuildkiteReadClient {
       );
     if (identityVerified && scopeVerified) {
       const warnings = warningDetails.map(({ message }) => message);
-      return warningDetails.length
-        ? { status: "verified", warnings, warningDetails }
-        : { status: "verified", warnings };
+      return {
+        status: "verified",
+        warnings,
+        ...(warningDetails.length ? { warningDetails } : {}),
+        ...(purpose === "queue-move" ? { queueMoveReady: true } : {}),
+      };
     }
     const allDetails: AgentTokenWarningDetail[] = [
       { code: "token-unverified", message: registrationWarning },
