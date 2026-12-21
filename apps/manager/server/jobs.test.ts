@@ -8,7 +8,10 @@ import { pilotGates } from "../../../packages/control/engine/engine.ts";
 import { recordAnalyticsJobsBatch } from "../../../packages/control/store/analytics-collection.ts";
 import type { JobHistoryPage } from "../../../packages/control/store/job-history.ts";
 import { readActivity } from "../../../packages/control/store/activity.ts";
-import { createPool } from "../../../packages/control/store/operations.ts";
+import {
+  createPool,
+  setPoolConfiguration,
+} from "../../../packages/control/store/operations.ts";
 import { recordJobResources } from "../../../packages/control/store/telemetry.ts";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
 import {
@@ -990,6 +993,87 @@ test("retry and retry-build support normal and high priority retries and record 
   const activity = await readActivity(h.store, ["pool-a"]);
   expect(activity.some((e) => e.action === "retry-job")).toBe(true);
   expect(activity.some((e) => e.action === "retry-build")).toBe(true);
+});
+
+test("reusing a Buildkite queue never transfers past jobs or retry grants", async () => {
+  // A drained and handed its queue to B between the two failures.
+  const now = 1_700_000_575_000;
+  const h = await createTestHarness({
+    grants: "200:manager:pool-a,300:manager:pool-b",
+    nowMs: now + 25_000,
+  });
+  await h.store.runBatch([
+    {
+      sql: "UPDATE runners SET state = 'deleted', deleted_at = $at",
+      args: { $at: now },
+    },
+  ]);
+  async function move(index: number, queueKey: string) {
+    const pool = h.pools[index];
+    if (!pool) throw new Error("Missing test pool");
+    expect(
+      await setPoolConfiguration(h.store, {
+        poolId: pool.id,
+        revision: 0,
+        actor: "100",
+        now,
+        queue: { clusterId: "cluster", queueId: queueKey, queueKey },
+      }),
+    ).toBe("saved");
+    h.pools[index] = {
+      ...pool,
+      queue: queueKey,
+      current: null,
+      queueAgents: [],
+    };
+  }
+  await move(0, "ci-next");
+  await move(1, "ci-linux");
+  const failures = async (user: number) =>
+    (
+      (await (await h.get("/v1/jobs", user)).json()) as JobsSnapshot
+    ).recentFailed.map((job) => job.id);
+  // Until provider history arrives, only the job after the handoff is attributable.
+  expect(await failures(300)).toEqual([failedJob2Id]);
+  await h.store.runBatch([
+    {
+      sql: `INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, started_at, finished_at, outcome, source)
+      VALUES ($job, 'runner-1', 'pool-a', 'DE', 0, 1, 'failed', 'buildkite')`,
+      args: { $job: failedJob1Id },
+    },
+  ]);
+  expect(await failures(300)).toEqual([failedJob2Id]);
+  expect(await failures(200)).toEqual([failedJob1Id]);
+
+  const build = { pipelineSlug: "app", buildNumber: 11 };
+  const retry = (user: number) =>
+    h.post("/v1/jobs/retry", { ...build, jobId: failedJob1Id }, user);
+  expect((await retry(200)).status).toBe(404);
+  expect((await retry(300)).status).toBe(404);
+  expect(h.calls.retried).toEqual([]);
+  expect((await h.post("/v1/jobs/retry-build", build, 300)).status).toBe(200);
+  expect(h.calls.retriedBuilds[0]?.jobIds).toEqual([failedJob2Id]);
+
+  // An overlapping route outside B's view also blocks the queue fallback.
+  await h.store.runBatch([
+    { sql: "UPDATE pools SET queue_key = 'ci-linux' WHERE pool_id = 'pool-a'" },
+  ]);
+  expect(await failures(300)).toEqual([]);
+
+  // An earlier shared dispatch to A rules out attributing the second job by queue alone.
+  await h.store.runBatch([
+    { sql: "UPDATE pools SET queue_key = 'ci-next' WHERE pool_id = 'pool-a'" },
+    {
+      sql: "INSERT INTO queue_receipts (id, buildkite_id, pool_id) VALUES (1, $job, 'pool-a')",
+      args: { $job: failedJob2Id },
+    },
+    {
+      sql: `INSERT INTO runner_claims (claim_id, runner_id, job_id, pool_id, claimed_at, expires_at, dispatched_at)
+           VALUES ('claim', 'runner-1', 1, 'pool-a', 1, 3, 2)`,
+    },
+  ]);
+  expect(await failures(300)).toEqual([]);
+  expect((await h.post("/v1/jobs/retry-build", build, 300)).status).toBe(404);
 });
 
 test("oldest-wait threshold surfaces a queue-wait-high alert in computeAlerts", async () => {
