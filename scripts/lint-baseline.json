@@ -322,7 +322,6 @@
       "unicorn(consistent-function-scoping)": 1
     },
     "apps/web/pool-configuration.tsx": {
-      "eslint(no-shadow)": 2,
       "oxc(no-map-spread)": 2,
       "typescript(no-non-null-assertion)": 5,
       "unicorn(no-array-sort)": 1

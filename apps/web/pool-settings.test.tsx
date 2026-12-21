@@ -1802,7 +1802,7 @@ function renderRunnerSetup(
   rollout?: { runners: number; outdated: number },
   savedWarnings: ComponentProps<
     typeof RunnerConfiguration
-  >["savedWarnings"] = [],
+  >["savedWarnings"] = null,
 ) {
   return renderToStaticMarkup(
     <RunnerConfiguration
@@ -1926,14 +1926,25 @@ test("Only a distinct Buildkite queue in the same cluster can roll with running 
 });
 
 test("Runner setup reports remaining old runners and locks routing while allowing token repair", () => {
-  const paused = [
-    { code: "queue-dispatch-paused", message: "Dispatch is paused." },
-  ];
+  const paused = {
+    revision: 2,
+    details: [
+      { code: "queue-dispatch-paused", message: "Dispatch is paused." },
+    ],
+  };
   const unavailable = renderRunnerSetup(null, undefined, paused);
   expect(unavailable).toContain("Reload setup");
   expect(unavailable).toContain("Unpause this queue in Buildkite");
+  const newer = renderRunnerSetup(
+    { revision: 3, queueKey: "ci-next" },
+    undefined,
+    paused,
+  );
+  expect(newer).not.toContain("Unpause this queue in Buildkite");
+  expect(newer).not.toContain("Queue paused");
   const html = renderRunnerSetup(
     {
+      revision: 2,
       previousQueue: {
         clusterId: "cluster",
         queueId: "old-id",

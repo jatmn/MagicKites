@@ -58,6 +58,7 @@ import type { RoutingBackendId } from "../../packages/control/store/contracts.ts
 import {
   PoolRouting,
   queueChangeMode,
+  sameQueue,
   useQueueProgress,
   type QueueTarget,
 } from "./pool-routing.tsx";
@@ -137,6 +138,11 @@ const fieldLabels: Record<string, string> = {
   "remoteBuilder.keepCredentialKeys": "saved builder credentials",
 };
 
+interface SavedTokenWarnings {
+  revision: number;
+  details: PoolTokenWarningDetail[];
+}
+
 export function RunnerConfiguration({
   poolId,
   session,
@@ -149,9 +155,9 @@ export function RunnerConfiguration({
 }: {
   poolId: string;
   session: EditorSession;
-  onSaved: (warnings: PoolTokenWarningDetail[]) => void;
+  onSaved: (warnings: SavedTokenWarnings | null) => void;
   fleetRevision?: number | null | undefined;
-  savedWarnings?: PoolTokenWarningDetail[];
+  savedWarnings?: SavedTokenWarnings | null;
   active: () => boolean;
   onReload: (reason: "retry" | "discard") => void;
   /** Optional preloaded configuration for deterministic tests. */
@@ -375,13 +381,7 @@ export function RunnerConfiguration({
         change.additionalRegions = additional.regions;
     }
     if (routingBackend !== savedRoute) change.routingBackend = routingBackend;
-    if (
-      needsQueue &&
-      canEditQueue &&
-      Object.entries(queue).some(
-        ([name, value]) => value !== current[name as keyof typeof queue],
-      )
-    ) {
+    if (needsQueue && canEditQueue && !sameQueue(current, queue)) {
       change.queue = queue;
     }
     if (can("set-runner-resources")) {
@@ -558,10 +558,20 @@ export function RunnerConfiguration({
       if (!active()) return;
       if (response.ok) {
         const result = (await response.json().catch(() => null)) as {
+          configuration?: Pick<Configuration, "revision"> | null;
           agentTokenPreflight?: AgentTokenPreflight;
         } | null;
         if (!active()) return;
-        onSaved(preflightWarningDetails(result?.agentTokenPreflight));
+        // The guarded write advances exactly once. A concurrent edit may
+        // already be reflected in the manager's subsequent readback.
+        const revision = current.revision + 1;
+        const details = preflightWarningDetails(result?.agentTokenPreflight);
+        onSaved(
+          details.length &&
+            (result?.configuration?.revision ?? revision) === revision
+            ? { revision, details }
+            : null,
+        );
         return;
       }
       const problem = (await response.json().catch(() => null)) as {
@@ -687,10 +697,14 @@ export function RunnerConfiguration({
         )
       : [];
 
-  // The save succeeded even if the next configuration read fails.
-  const warnings = savedWarnings && (
-    <PoolTokenWarnings warningDetails={savedWarnings} />
-  );
+  // A failed read can leave an older snapshot in the query cache. Keep the
+  // warning through retries, but never show it for a different revision.
+  const warnings = savedWarnings &&
+    (!current || current.revision === savedWarnings.revision) &&
+    (latest?.configuration.revision ?? 0) <= savedWarnings.revision &&
+    (fleetRevision ?? 0) <= savedWarnings.revision && (
+      <PoolTokenWarnings warningDetails={savedWarnings.details} />
+    );
   return (
     <>
       {!(loaded && current) && (
@@ -838,7 +852,9 @@ export function RunnerConfiguration({
                 setStatus("");
               }}
             />
-            {warnings}
+            {routingBackend === savedRoute &&
+              sameQueue(current, draftQueue) &&
+              warnings}
             {progress.isError && (
               <Alert tone="attention">
                 Showing last known queue status. Refresh to check progress.
@@ -1139,10 +1155,10 @@ export function RunnerSetup({
   const [version, setVersion] = useState(0);
   // Remount after a save to clear credentials and read the new revision.
   // Keep the warning alongside the refreshed progress and repair controls.
-  const [savedWarnings, setSavedWarnings] = useState<PoolTokenWarningDetail[]>(
-    [],
+  const [savedWarnings, setSavedWarnings] = useState<SavedTokenWarnings | null>(
+    null,
   );
-  function reload(warnings: PoolTokenWarningDetail[]) {
+  function reload(warnings: SavedTokenWarnings | null) {
     setSavedWarnings(warnings);
     setVersion((v) => v + 1);
   }
@@ -1168,7 +1184,7 @@ export function RunnerSetup({
           reload(warnings);
           onSaved();
         }}
-        onReload={(reason) => reload(reason === "retry" ? savedWarnings : [])}
+        onReload={(reason) => reload(reason === "retry" ? savedWarnings : null)}
       />
     </PageShell>
   );

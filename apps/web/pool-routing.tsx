@@ -18,6 +18,14 @@ interface SavedRoute {
   queueKey: string | null;
 }
 
+export function sameQueue(current: SavedRoute, target: QueueTarget) {
+  return (
+    target.clusterId === current.clusterId &&
+    target.queueId === current.queueId &&
+    target.queueKey === current.queueKey
+  );
+}
+
 export function queueChangeMode(
   current: SavedRoute,
   backend: RoutingBackendId,
@@ -26,13 +34,7 @@ export function queueChangeMode(
 ) {
   if (!runners) return "none";
   if (backend !== (current.routingBackend ?? "buildkite")) return "stop";
-  if (
-    backend === "github" ||
-    (target.clusterId === current.clusterId &&
-      target.queueId === current.queueId &&
-      target.queueKey === current.queueKey)
-  )
-    return "none";
+  if (backend === "github" || sameQueue(current, target)) return "none";
   const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
   return backend === "buildkite" &&
     uuid.test(target.clusterId) &&
