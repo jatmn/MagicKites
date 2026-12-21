@@ -55,6 +55,7 @@ import type {
 import {
   advanceRetirement,
   beginRetirement,
+  intermediatePause,
   recordUnsentDispatch,
   retirementRemoved,
   type DrainGates,
@@ -2545,7 +2546,11 @@ function holdsEffect(retirement: RetirementState): boolean {
   if (retirement.phase.kind === "done") return false;
   return (
     !["inspect", "deferred"].includes(retirement.phase.kind) ||
-    Boolean(retirement.siblings?.some(({ pause }) => pause))
+    Boolean(
+      retirement.siblings?.some(
+        ({ pause, pendingRelease }) => pause || pendingRelease,
+      ),
+    )
   );
 }
 
@@ -2655,6 +2660,7 @@ async function observeDrain(
           .filter(({ bunnyAppId }) => bunnyAppId === plan.appId)
           .map(({ id }) => id),
       };
+      const targetOnly = intermediatePause(retirement);
       const readMember = async ({
         agentId,
       }: {
@@ -2669,16 +2675,25 @@ async function observeDrain(
             state: await routing.readAbsentRegistrationState(deps, agentId),
             agentId,
           };
-        const status = await routing.status(deps, listed).catch(() => null);
-        if (!status || status.connectionState !== "connected")
-          return { state: "unknown", agentId };
-        return {
-          state: "connected",
+        const identity = {
+          state: "connected" as const,
           agentId: listed.id,
           queueId: listed.queue ?? "",
           appTag: listed.bunnyAppId ?? "",
           podTag: listed.bunnyPodId ?? "",
           releaseTag: listed.runnerRelease ?? "",
+        };
+        if (targetOnly && agentId !== plan.agentId)
+          return {
+            ...identity,
+            activity: "unknown",
+            pause: { state: "unknown" },
+          };
+        const status = await routing.status(deps, listed).catch(() => null);
+        if (!status || status.connectionState !== "connected")
+          return { state: "unknown", agentId };
+        return {
+          ...identity,
           activity:
             status.activity.kind === "busy"
               ? "running"
@@ -3528,6 +3543,7 @@ async function startRetirement(
       ? step.afterInventoryRead(now + pollMs, "retirement-identity-unknown")
       : step.later(now + pollMs, "retirement-identity-unknown");
   }
+  if (bound.siblings) bound.phase = { kind: "inspect", waitForIdle: true };
   return commitRetirement(step, runner, bound, {
     ...(restoreTo !== undefined ? { restoreTo } : {}),
     ...(replacePacking !== undefined ? { replacePacking } : {}),

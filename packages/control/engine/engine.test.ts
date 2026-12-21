@@ -6784,7 +6784,15 @@ test("engine provisions packed multi-container runner apps with replicas, enforc
   // 3. Once ALL siblings in the packed primary app become idle, primary app retires cleanly while remainder stays ready!
   f.agentState("pri-agent-4").busy = false;
   f.advanceTime(15_000);
+  let statuses = 0;
+  const readStatus = f.deps.buildkite.getAgentStatus;
+  f.deps.buildkite.getAgentStatus = (registration) => {
+    statuses++;
+    return readStatus(registration);
+  };
   const outcomes = await run(f, opBlocked, false, 40);
+  // Selection, initial roster, per-agent mutations and final delete checks.
+  expect(statuses).toBeLessThanOrEqual(9 * f.calls.pause.length);
   expect(outcomes).toContain("final-usage-collected");
   expect(outcomes.at(-1)).toBe("done");
   expect(f.calls.pause).toHaveLength(9);
@@ -6942,6 +6950,27 @@ test.each(["operator", "expiry", "extra", "hold"])(
   },
 );
 
+test("a stopped registration cannot block cancellation of other packed pauses", async () => {
+  const { f } = await packedPool();
+  await triggerBudgetShutdown(f);
+  const op = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
+  await run(f, op, false, 15, "final-usage-collected");
+  const stopped = f.registrations.find((r) => r.id === "old-agent-3");
+  if (!stopped) throw new Error("missing sibling");
+  stopped.connectionState = "stopped";
+  f.observe.run(
+    "UPDATE budget_state SET hold_json = NULL, version = version + 1",
+  );
+  await run(f, op, false, 15, "drain-observation");
+  expect(f.calls.resume.toSorted()).toEqual(["old-agent-1", "old-agent-2"]);
+  expect(f.runners()[0]?.state).toBe("draining");
+  f.restart();
+  stopped.connectionState = "connected";
+  await run(f, op, false);
+  expect(f.calls.resume.at(-1)).toBe("old-agent-3");
+  expect(f.calls.remove).toEqual([]);
+});
+
 test("a rejected sibling pause releases only the confirmed pauses", async () => {
   const { f, oldRunner } = await packedPool();
   const pause = f.behaviour.pause;
@@ -6977,6 +7006,7 @@ test("replace-runner completes cleanly on a packed multi-container app without s
     }),
   ).toBe("saved");
   // Replace the packed 3x1 app (create-first since 3 + 3 = 6 <= poolCeiling 10).
+  f.agentState("old-agent-2").busy = true;
   const opReplace = await f.submit(
     "pool-a",
     "replace-runner",
@@ -7004,6 +7034,16 @@ test("replace-runner completes cleanly on a packed multi-container app without s
     });
   f.advanceTime(15_000);
   expect((await advance(f.deps, opReplace)).outcome).toBe("registered");
+  expect((await run(f, opReplace, false, 10, "drain-job-running")).at(-1)).toBe(
+    "drain-job-running",
+  );
+  expect(f.calls.pause).toEqual([]);
+  expect(f.calls.remove).toEqual([]);
+  f.agentState("old-agent-2").busy = false;
+  f.observe.run(
+    "INSERT INTO runner_activity (runner_id, generation, observed_at) VALUES (?, 1, ?)",
+    [oldRunner.id, f.now],
+  );
   // Retiring the old packed app deletes oldAppId and finishes cleanly to done.
   expect((await run(f, opReplace, false)).at(-1)).toBe("done");
   expect(f.calls.remove).toEqual([oldAppId]);

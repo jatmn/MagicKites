@@ -123,7 +123,7 @@ type DeferralReason =
   | "dispatch-skipped";
 
 type Phase =
-  | { kind: "inspect" }
+  | { kind: "inspect"; waitForIdle?: true }
   | {
       kind: "pause-readback";
       disposition: "requested";
@@ -182,6 +182,8 @@ type Phase =
 
 type Sibling = Pick<RetirementPlan, "podId" | "agentId"> & {
   pause?: OwnedPause;
+  /** Keep a blocked release's exact pause and deadline while cleaning up other agents. */
+  pendingRelease?: Extract<Phase, { kind: "release" }>;
 };
 
 export type RetirementState = {
@@ -321,7 +323,7 @@ function selectSibling(
   state: RetirementState,
   next: Sibling,
   phase: Phase,
-  pause?: OwnedPause,
+  held: Pick<Sibling, "pause" | "pendingRelease"> = {},
 ): RetirementDecision {
   const { agentId, podId } = state.plan;
   return transition(
@@ -330,7 +332,7 @@ function selectSibling(
       plan: { ...state.plan, agentId: next.agentId, podId: next.podId },
       siblings: [
         ...(state.siblings ?? []).filter((member) => member !== next),
-        { agentId, podId, ...(pause ? { pause } : {}) },
+        { agentId, podId, ...held },
       ],
     },
     phase,
@@ -391,6 +393,15 @@ function matchingRegistration(
   return agent;
 }
 
+// Between the first and last pause, check all registration identities but
+// only the current target's activity. The deletion barrier checks every pause.
+export function intermediatePause(state: RetirementState): boolean {
+  return (
+    state.phase.kind === "inspect" &&
+    Boolean(state.siblings?.some((member) => member.pause))
+  );
+}
+
 /** The whole app must still be exclusively accounted for, including each replica. */
 function exclusiveRegistration(
   state: RetirementState,
@@ -423,7 +434,7 @@ function exclusiveRegistration(
     if (!match) return;
     agents.push(match);
   }
-  return agents;
+  return intermediatePause(state) ? [agent] : agents;
 }
 
 export function retirementRemoved(
@@ -655,7 +666,8 @@ function afterCommand(
         expiresAt: expiry,
       };
       const next = state.siblings?.find((member) => !member.pause);
-      if (next) return selectSibling(state, next, { kind: "inspect" }, pause);
+      if (next)
+        return selectSibling(state, next, { kind: "inspect" }, { pause });
       return transition(state, { kind: "drain", pause });
     }
   }
@@ -733,6 +745,27 @@ function afterCommand(
   });
 }
 
+function nextRelease(
+  state: RetirementState,
+  reason: DeferralReason,
+  now: number,
+  pendingRelease?: Extract<Phase, { kind: "release" }>,
+): RetirementDecision | undefined {
+  const next = state.siblings?.find((member) => member.pause);
+  if (!next?.pause) return;
+  return selectSibling(
+    state,
+    next,
+    {
+      kind: "release",
+      reason,
+      pause: next.pause,
+      verifyBy: now + verifyWindow,
+    },
+    pendingRelease ? { pendingRelease } : {},
+  );
+}
+
 function releasePause(
   state: RetirementState,
   phase: Extract<Phase, { kind: "release" }>,
@@ -780,6 +813,8 @@ function releasePause(
     });
   }
   if (state.phase.kind === "release" && input.now >= phase.verifyBy) {
+    const next = nextRelease(state, phase.reason, input.now, phase);
+    if (next) return next;
     return transition(state, {
       kind: "needs-attention",
       unresolved: "owned-pause",
@@ -836,7 +871,12 @@ function releasePause(
       nextAt: input.now + verifyWindow,
     };
   }
-  return wait(input.now, phase.verifyBy, "observation");
+  // Visit untried siblings once before returning to a blocked target. A
+  // pending command is never rotated away until its readback has settled.
+  return (
+    nextRelease(state, phase.reason, input.now, phase) ??
+    wait(input.now, phase.verifyBy, "observation")
+  );
 }
 
 export function advanceRetirement(
@@ -852,15 +892,12 @@ export function advanceRetirement(
   const observation = freshObservation(input);
   switch (phase.kind) {
     case "deferred": {
-      const next = state.siblings?.find((member) => member.pause);
-      if (next?.pause)
-        return selectSibling(state, next, {
-          kind: "release",
-          reason: phase.reason,
-          pause: next.pause,
-          verifyBy: now + verifyWindow,
-        });
-      return { kind: "settled", state };
+      const next = nextRelease(state, phase.reason, now);
+      if (next) return next;
+      const blocked = state.siblings?.find((member) => member.pendingRelease);
+      return blocked?.pendingRelease
+        ? selectSibling(state, blocked, blocked.pendingRelease)
+        : { kind: "settled", state };
     }
     case "done":
       return { kind: "settled", state };
@@ -920,9 +957,9 @@ export function advanceRetirement(
   const agent = agents?.[0];
   if (!agent || !agents || !retirementEvidence)
     return wait(now, plan.deadline, "observation");
-  for (const [index, sibling] of (state.siblings ?? []).entries()) {
-    const other = agents[index + 1];
-    if (!other || other.pause.state === "unknown")
+  for (const [index, other] of agents.slice(1).entries()) {
+    const sibling = state.siblings?.[index];
+    if (!sibling || other.pause.state === "unknown")
       return wait(now, plan.deadline, "observation");
     if (sibling.pause) {
       if (
@@ -948,6 +985,19 @@ export function advanceRetirement(
   const busy =
     activity.state !== "idle" ||
     agents.some((member) => member.activity !== "idle");
+  if (phase.kind === "inspect" && phase.waitForIdle) {
+    // A named packed retirement may already have a running successor.
+    // Allow the original job to finish before binding the idle generation.
+    if (busy) return wait(now, plan.deadline, "job-running");
+    if (activity.generation > plan.activityGeneration)
+      return transition(
+        {
+          ...state,
+          plan: { ...plan, activityGeneration: activity.generation },
+        },
+        phase,
+      );
+  }
   if (plan.shutdown === true) {
     // A shutdown drain keeps its pause while a job runs: no new job starts, and the running one finishes.
     // The wait holds only while that pause is still the one it set; a lost or changed pause goes through
