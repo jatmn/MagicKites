@@ -470,6 +470,21 @@ function JobActions({ job, children }: { job: Job; children?: ReactNode }) {
 }
 
 // Positions refer to the entire pool queue, even while search hides other jobs.
+// The supervisor orders all receipts together. Buildkite orders each queue independently.
+function queueOrderKey(job: WaitingJobView) {
+  return JSON.stringify([job.poolId, job.receiptId == null ? job.queue : null]);
+}
+
+export function waitingQueueSizes(jobs: readonly WaitingJobView[]) {
+  const sizes = new Map<string, number>();
+  for (const job of jobs) {
+    if (job.providerOnly) continue;
+    const bucket = queueOrderKey(job);
+    sizes.set(bucket, (sizes.get(bucket) ?? 0) + 1);
+  }
+  return (job: WaitingJobView) => sizes.get(queueOrderKey(job)) ?? 1;
+}
+
 export function reorderAvailability(
   job: WaitingJobView,
   session: JobsSession | null,
@@ -561,9 +576,13 @@ function LiveDetails({ job }: { job: LiveJob }) {
       />
     );
   }
-  const queue = job.providerOnly
+  const position = job.providerOnly
     ? job.waitingReason
     : `#${count(job.position)} · ${job.waitingReason}`;
+  const queue =
+    job.queue && job.receiptId == null
+      ? `${job.queue} · ${position}`
+      : position;
   return (
     <DetailsSheet
       label={queue}
@@ -935,15 +954,10 @@ export function JobsPanel({
     return oldest;
   }, [scoped.waiting]);
 
-  const waitingCountByPool = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const job of scoped.waiting) {
-      if (job.providerOnly) continue;
-      const key = job.poolId ?? "__unmatched__";
-      counts.set(key, (counts.get(key) ?? 0) + 1);
-    }
-    return counts;
-  }, [scoped.waiting]);
+  const queueSize = useMemo(
+    () => waitingQueueSizes(scoped.waiting),
+    [scoped.waiting],
+  );
 
   async function runAction(key: string, task: () => Promise<void>) {
     setBusyKey(key);
@@ -1433,7 +1447,7 @@ export function JobsPanel({
       job,
       session,
       data.writesEnabled,
-      waitingCountByPool.get(job.poolId ?? "__unmatched__") ?? 1,
+      queueSize(job),
     );
     return (
       <div className="flex flex-wrap gap-2">

@@ -11,7 +11,7 @@ import {
 import type { LeaseIdentity } from "./contracts.ts";
 import { readHolds, toHeldJob } from "./github-approvals.ts";
 import { runnerGuard, type RunnerProof } from "./runner-credentials.ts";
-import { activePoolQueues } from "./policy.ts";
+import { activePoolQueues, ownedJobQueues } from "./policy.ts";
 
 // A long-running job can outlive the last queue observation. Keep its
 // dispatched claim for the entire reconciliation window after it closes.
@@ -34,6 +34,18 @@ export async function readLiveJobQueues(
   return rows as unknown as LiveJobQueue[];
 }
 
+export async function readJobQueueOwners(store: BatchRunner) {
+  const [rows] = await store.runBatch([
+    { sql: `SELECT * FROM ${ownedJobQueues}` },
+  ]);
+  return rows as unknown as {
+    poolId: string;
+    queueId: string;
+    queueKey: string;
+    keyOwners: number;
+  }[];
+}
+
 /** A single provider snapshot serves every shared pool. Never acquire a job
  * with an extra tag constraint or infer a pool from an ambiguous queue key. */
 export async function syncBuildkiteJobs(
@@ -54,6 +66,7 @@ export async function syncBuildkiteJobs(
     )
     .map((job) => ({
       id: job.id,
+      queueId: job.queueId?.toLowerCase(),
       queue: job.queue ?? (job.agentQueryRules.length === 0 ? "default" : null),
       at: job.queuedAt,
       priority: job.priority,
@@ -69,10 +82,11 @@ export async function syncBuildkiteJobs(
       sql: `INSERT INTO queue_receipts (buildkite_id, pool_id, queue_key, arrived_at, priority, observed_at, state)
             SELECT item.value ->> '$.id', p.pool_id, p.queue_key, item.value ->> '$.at', item.value ->> '$.priority',
               {{now}}, item.value ->> '$.state'
-            FROM json_each($rows) item JOIN pools p ON p.queue_key = item.value ->> '$.queue'
+            FROM json_each($rows) item JOIN ${ownedJobQueues} q ON q.queueKey = item.value ->> '$.queue'
+              AND q.idOwners = 1 AND q.keyOwners = 1
+              AND (item.value ->> '$.queueId' IS NULL OR q.queueId = item.value ->> '$.queueId')
+            JOIN pools p ON p.pool_id = q.poolId AND lower(p.queue_id) = q.queueId
             WHERE p.routing_backend = 'shared' AND p.archived_at IS NULL
-              AND NOT EXISTS (SELECT 1 FROM ${activePoolQueues} other WHERE other.queue_key = p.queue_key
-                AND other.pool_id <> p.pool_id)
             ORDER BY item.key
             ON CONFLICT(buildkite_id) DO UPDATE SET pool_id = excluded.pool_id, queue_key = excluded.queue_key, priority = excluded.priority,
               observed_at = excluded.observed_at, state = excluded.state`,

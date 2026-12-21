@@ -132,6 +132,7 @@ export interface BuildkiteLiveJob {
   state: BuildkiteLiveJobState;
   webUrl: string | null;
   queue: string | null;
+  queueId?: string;
   agentQueryRules: readonly string[];
   /** Direct acquisition ignores tag rules, so require a verified queue-only request. */
   acquisitionOrder?: number;
@@ -547,6 +548,7 @@ function liveJobFields(ending: boolean) {
   return `... on JobTypeCommand {
   id uuid label state passed softFailed exitStatus url agentQueryRules${ending ? " signal signalReason" : ""}
   runnableAt createdAt startedAt finishedAt canceledAt
+  clusterQueue { key uuid }
   priority { number }
   step { key }
   agent { uuid name }
@@ -634,6 +636,15 @@ function parseLiveJob(
   if (!pipeline || !buildId || !buildNumber || !pipelineSlug) return null;
 
   const rules = parseQueryRules(job.agentQueryRules);
+  // A cluster's default queue can have any key, even with no queue rule.
+  const resolved = optionalObject(job.clusterQueue);
+  const queue = optionalText(resolved?.key) ?? extractQueueFromRules(rules);
+  const queueId = resolved?.uuid;
+  if (
+    queueId !== undefined &&
+    (typeof queueId !== "string" || !uuidPattern.test(queueId))
+  )
+    return null;
   const agent = optionalObject(job.agent);
   const agentId =
     agent && typeof agent.uuid === "string" && uuidPattern.test(agent.uuid)
@@ -660,8 +671,10 @@ function parseLiveJob(
     job.state === "SCHEDULED" &&
     Array.isArray(job.agentQueryRules) &&
     rules.length === job.agentQueryRules.length &&
+    queue !== null &&
+    queueKeyPattern.test(queue) &&
     (rules.length === 0 ||
-      (rules.length === 1 && /^queue=[^*?]+$/.test(rules[0] ?? "")))
+      (rules.length === 1 && rules[0] === `queue=${queue}`))
       ? receiptOrder
       : undefined;
 
@@ -678,7 +691,8 @@ function parseLiveJob(
     webUrl:
       safeBuildkiteUrl(job.url) ??
       (buildWebUrl ? `${buildWebUrl}#${id}` : null),
-    queue: extractQueueFromRules(rules),
+    queue,
+    ...(queueId ? { queueId: queueId.toLowerCase() } : {}),
     agentQueryRules: rules,
     ...(acquisitionOrder !== undefined ? { acquisitionOrder } : {}),
     priority,
