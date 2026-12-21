@@ -276,6 +276,9 @@ const intakePauseNote = "magickites:intake-paused";
 
 // A steady paused flag can hide an intervening operator resume and pause.
 const holdRecheckMs = 30_000;
+// Allow two regular 60-second passes and provider latency. The actual hold
+// expiry and a direct change of owner always take precedence.
+const holdConfirmationMs = 150_000;
 type Hold = { until: number; checkedAt: number };
 
 type Intake =
@@ -922,7 +925,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         : Math.min(
             ...agents.map(({ id }) => {
               const hold = setting.holds.get(id);
-              return hold && observedAt - hold.checkedAt < 2 * holdRecheckMs
+              return hold && observedAt - hold.checkedAt < holdConfirmationMs
                 ? hold.until
                 : 0;
             }),
@@ -1528,12 +1531,11 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
           position: index + 1,
           queuedAt: job.queuedAt,
           waitSeconds,
-          waitingReason:
-            job.receiptId && claimsPaused
+          waitingReason: job.providerOnly
+            ? "Waiting in Buildkite"
+            : job.receiptId && claimsPaused
               ? "Pool intake paused"
-              : job.providerOnly && !providerPaused
-                ? "Waiting in Buildkite"
-                : waitingReason,
+              : waitingReason,
         });
       });
     }

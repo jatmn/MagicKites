@@ -1369,8 +1369,12 @@ test("intake shows finite Buildkite holds, skips repeat pauses and rechecks afte
     queueAgents: (poolA.queueAgents ?? []).map((a) => ({ ...a, paused: true })),
   };
 
-  // 2. Immediate steady-state sync emits ZERO redundant Buildkite writes.
-  h.advance(60_000);
+  // A regular pass is one minute apart, plus provider latency.
+  const confirmed = async () =>
+    (await h.route.readQueueSummaries({ allPools: true })).get("pool-a")
+      ?.intakePaused;
+  h.advance(65_000);
+  expect(await confirmed()).toBe(true);
   expect(await h.route.syncPausedIntake()).toEqual([]);
   expect(h.calls.pauseRequests).toHaveLength(1);
 
@@ -2685,6 +2689,31 @@ test("shared Jobs preserves dispatch order, actual GitHub matches and scoped app
       waitingReason: "Waiting in Buildkite",
     },
   ]);
+  // The operator releases the managed runner and intake takes its place.
+  // An external agent can still pick up a job without a supervisor receipt.
+  const mixed = h.pools[0];
+  const managed = mixed?.queueAgents?.[0];
+  if (!mixed || !managed) throw new Error("missing mixed queue");
+  h.pools[0] = {
+    ...mixed,
+    queueAgents: [
+      managed,
+      {
+        ...managed,
+        id: crypto.randomUUID(),
+        managed: false,
+        activity: "idle",
+        job: null,
+      },
+    ],
+  };
+  h.pauseNotes.clear();
+  expect(await h.route.syncPausedIntake()).toEqual([agentAId]);
+  const held: JobsSnapshot = await (await h.get("/v1/jobs", 200)).json();
+  expect(held.pools[0]?.intakePaused).toBe(true);
+  expect(held.waiting.find((j) => j.providerOnly)?.waitingReason).toBe(
+    "Waiting in Buildkite",
+  );
   expect(snapshot.running).toMatchObject([
     { source: "buildkite" },
     {
