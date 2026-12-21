@@ -911,6 +911,23 @@ function tokenRejection(
   return { status: "rejected", code, field, message };
 }
 
+function tokenLookupUnavailable(result: unknown) {
+  return (
+    result === null ||
+    (result instanceof ProviderError &&
+      (result.kind === "rate-limited" ||
+        result.kind === "unavailable" ||
+        result.kind === "invalid-response"))
+  );
+}
+
+function retryTokenCheck() {
+  return tokenRejection(
+    "agent-token-queue-unavailable",
+    "Buildkite could not verify the agent token’s queue access. Try again when the service is available.",
+  );
+}
+
 const registrationWarning =
   "Agent token is unverified. The first runner registration is the real check. Wait for one runner to register before scaling out. A 401 can mean the queue denied access or the token is bad. A “failed to connect” error can mean the queue is missing. For IP restriction errors, check the runner container’s egress against the token’s allow list.";
 
@@ -1482,6 +1499,8 @@ export class BuildkiteReadClient {
         `Buildkite rejected the agent token (HTTP ${identityResult.status}). Check the token value and its IP allow list.`,
       );
     }
+    if (purpose === "queue-move" && tokenLookupUnavailable(identityResult))
+      return retryTokenCheck();
     const identity =
       identityResult instanceof ProviderError ? null : identityResult;
     const tokenType =
@@ -1606,7 +1625,7 @@ export class BuildkiteReadClient {
       // Buildkite otherwise returns 404 for revoked tokens.
       url.searchParams.set("include_revoked", "true");
       // Buildkite can hide token details without the relevant cluster permissions.
-      const scope = await this.#http
+      const scopeResult = await this.#http
         .readJson({
           purpose: "setup",
           url,
@@ -1620,7 +1639,12 @@ export class BuildkiteReadClient {
           successStatus: 200,
         })
         .then(object)
-        .catch(() => null);
+        .catch((error: unknown) =>
+          error instanceof ProviderError ? error : null,
+        );
+      if (purpose === "queue-move" && tokenLookupUnavailable(scopeResult))
+        return retryTokenCheck();
+      const scope = scopeResult instanceof ProviderError ? null : scopeResult;
       if (
         scope &&
         identityField(scope.id, uuidPattern)?.toLowerCase() === id.toLowerCase()

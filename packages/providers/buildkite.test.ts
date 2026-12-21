@@ -943,6 +943,26 @@ test("queue moves require verified, exclusive run_jobs scope and enabled dispatc
       });
     }),
   );
+  for (const result of await Promise.all([
+    preflightFixture({ scope: () => new Response(null, { status: 503 }) }).run(
+      "queue-move",
+    ),
+    preflightFixture({
+      identity: () => new Response(null, { status: 429 }),
+    }).run("queue-move"),
+  ]))
+    expect(result).toMatchObject({
+      status: "rejected",
+      code: "agent-token-queue-unavailable",
+      field: "agentToken",
+    });
+  expect(
+    await preflightFixture({
+      scope: () => new Response(null, { status: 503 }),
+    }).run(),
+  ).toMatchObject({
+    status: "unverified",
+  });
   const unverified = preflightFixture({ identity: () => Response.json({}) });
   expect(await unverified.run("queue-move")).toMatchObject({
     status: "rejected",
