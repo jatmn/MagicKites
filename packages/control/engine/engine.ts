@@ -63,6 +63,7 @@ import {
 } from "../drain/retirement.ts";
 import {
   bytesPerMiB,
+  computePodHeadroom,
   defaultMaxReplicasPerAppPerRegion,
   defaultPodResourceCeiling,
   deriveSizeLabel,
@@ -1419,7 +1420,7 @@ async function scale(
             : {}),
         }
       : resourceLimits;
-  const layoutIssues = validatePodLayout(
+  const layout = computePodHeadroom(
     {
       runnerLimits: podCombinedLimits,
       ...(pool.extraContainers !== undefined
@@ -1429,7 +1430,7 @@ async function scale(
     },
     podCeiling,
   );
-  if (layoutIssues.length > 0) {
+  if (layout.issues.length > 0) {
     return step.finish("needs_attention", "pod-resource-limit-exceeded");
   }
   if (
@@ -1622,6 +1623,7 @@ async function scale(
             : {}),
           ...(sizeLabel ? { sizeLabel } : {}),
           configRevision: pool.configRevision,
+          volumeGb: layout.totalVolumeGb * replicas,
         },
       });
       break;
@@ -3759,6 +3761,7 @@ async function forceRetirement(
       return step.finish("deferred", "retirement-identity-unknown");
     return step.later(now + pollMs, "retirement-identity-unknown");
   }
+  let volumeEndUnconfirmed = false;
   if (app !== null) {
     if (app.name !== runner.plannedName)
       return step.finish("needs_attention", "retirement-identity-invalid");
@@ -3792,6 +3795,8 @@ async function forceRetirement(
     );
     try {
       await deps.bunnyWrite.deleteApp(appId);
+      // A successful DELETE is asynchronous. Only a 404 confirms absence.
+      volumeEndUnconfirmed = true;
     } catch (error) {
       if (!(error instanceof ProviderWriteError && error.kind === "not-found"))
         return step.later(now + pollMs, `forced-delete-${errorKind(error)}`);
@@ -3806,6 +3811,7 @@ async function forceRetirement(
           state: "deleted" as const,
           expectedState: runner.state,
           deletedAt,
+          volumeEndUnconfirmed,
         };
   if (restoreTo === undefined)
     return step.finish("done", null, { updateRunner });
