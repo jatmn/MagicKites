@@ -2647,17 +2647,14 @@ async function reconcile(step: Stepper): Promise<AdvanceResult> {
       (runner) => runner.state === "creating" && runner.appId === null,
     );
     if (!pending) {
-      // A queue move still needs registration proof for its exact successor.
-      // Re-enter the acknowledged-create path with the original deadlines.
+      // Adoption resolves an ambiguous or missing create. Verify the exact
+      // successor even if the original has disappeared since dispatch.
       const progress = operation.progress as ScaleProgress;
       if (
         operation.kind === "replace-runner" &&
-        operation.errorCode === "create-unconfirmed" &&
+        state.operationRunnerOnPreviousQueue &&
         progress.step === "create" &&
         progress.thenRetire === operation.runnerId &&
-        state.runners.some(
-          (r) => r.runnerId === progress.thenRetire && r.previousQueue,
-        ) &&
         state.runners.some(
           (r) =>
             r.runnerId === progress.runnerId &&
