@@ -30,6 +30,7 @@ import {
   describeLiveJobsFailure,
   intakePauseRenewIntervalMs,
   type JobsSnapshot,
+  type JobsRoutesOptions,
 } from "./jobs.ts";
 
 const cleanup: Array<() => void> = [];
@@ -362,7 +363,8 @@ async function createTestHarness(
   const grants = new GitHubGrants(
     options.grants ?? "100:admin:*,200:manager:pool-a,300:read-only:*",
   );
-  const route = createJobsRoutes({
+  const pauseNotes = new Map<string, string | null>();
+  const routeOptions: JobsRoutesOptions = {
     readPrincipal: async (request) => {
       const userIdHeader = request.headers.get("X-Test-User");
       const uid = userIdHeader ? Number(userIdHeader) : (options.userId ?? 100);
@@ -391,12 +393,35 @@ async function createTestHarness(
             job: null,
           }
         : null,
-    buildkite:
-      options.listLiveJobs === false
+    buildkite: {
+      ...(options.listLiveJobs === false
         ? {}
-        : { listLiveJobs: options.listLiveJobs ?? (async () => liveSnapshot) },
+        : { listLiveJobs: options.listLiveJobs ?? (async () => liveSnapshot) }),
+      getAgent: async (id) => ({
+        id,
+        graphqlId: id,
+        name: "ci",
+        queue: "ci-linux",
+        connectionState: "connected",
+        bunnyAppId: "app-1",
+        bunnyPodId: null,
+        bunnyRegion: "DE",
+        runnerRelease: "0.2.0",
+        jobId: null,
+        lastJobFinishedAt: null,
+      }),
+      getAgentStatus: async ({ id }) => ({
+        connectionState: "connected",
+        activity: { kind: "idle" },
+        paused: pauseNotes.has(id),
+        pausedNote: pauseNotes.get(id) ?? null,
+        pausedAt: null,
+        pausedTimeoutInMinutes: null,
+      }),
+    },
     buildkiteWrite: {
       pauseAgent: async (agentId, req) => {
+        pauseNotes.set(agentId, req.note);
         calls.pausedAgents.push(agentId);
         calls.pauseRequests.push({
           agentId,
@@ -407,6 +432,7 @@ async function createTestHarness(
         });
       },
       resumeAgent: async (agentId) => {
+        pauseNotes.delete(agentId);
         calls.resumedAgents.push(agentId);
       },
       cancelJob: async (ref) => {
@@ -492,7 +518,8 @@ async function createTestHarness(
     },
     ...(options.approvalGuard ? { approvalGuard: options.approvalGuard } : {}),
     ...(options.log ? { log: options.log } : {}),
-  });
+  };
+  let route = createJobsRoutes(routeOptions);
 
   const post = (
     path: string,
@@ -522,7 +549,13 @@ async function createTestHarness(
   return {
     store,
     lease,
-    route,
+    get route() {
+      return route;
+    },
+    restart() {
+      route = createJobsRoutes(routeOptions);
+    },
+    pauseNotes,
     pools,
     liveSnapshot,
     calls,
@@ -842,6 +875,7 @@ test("cancel, cancel-and-replace, start-runner, and intake pause/resume execute 
   expect(pausedSnapshot.pools[0]?.intakePaused).toBe(true);
   expect(pausedSnapshot.waiting[0]?.waitingReason).toBe("Pool intake paused");
 
+  h.restart();
   const resumeRes = await h.post(
     "/v1/jobs/intake",
     { poolId: "pool-a", paused: false },
@@ -1410,6 +1444,54 @@ test("intake pause sends explicit 7-day max timeout, skips steady-state writes, 
   expect(resumeRes.status).toBe(200);
   expect(await h.route.syncPausedIntake()).toEqual([]);
   expect(h.calls.pauseRequests).toHaveLength(4);
+});
+
+test("intake respects operator pauses, unmanaged queue members and supervisors across restart", async () => {
+  const h = await createTestHarness();
+  const pool = h.pools[0];
+  const agent = pool?.queueAgents?.[0];
+  if (!pool || !agent) throw new Error("Missing queue agent");
+  const other = "00000000-0000-4000-8000-000000002056";
+  h.pools[0] = {
+    ...pool,
+    routingBackend: "shared",
+    queueAgents: [
+      agent,
+      { ...agent, id: other, managed: false },
+      { ...agent, id: "supervisor-runner-2", supervisor: "checked-in" },
+    ],
+  };
+  const toggle = (paused: boolean) =>
+    h.post("/v1/jobs/intake", { poolId: pool.id, paused }, 200);
+  h.pauseNotes.set(agent.id, "operator");
+  expect((await toggle(true)).status).toBe(200);
+  expect(h.calls.pausedAgents).toEqual([]);
+  h.restart();
+  expect(await h.route.syncPausedIntake()).toEqual([]);
+  h.pauseNotes.delete(agent.id);
+  expect(await h.route.syncPausedIntake()).toEqual([agent.id]);
+  h.pauseNotes.set(agent.id, null);
+  h.advance(intakePauseRenewIntervalMs);
+  expect(await h.route.syncPausedIntake()).toEqual([]);
+  expect((await toggle(false)).status).toBe(200);
+  expect(h.calls.resumedAgents).toEqual([]);
+  expect(h.pauseNotes.has(agent.id)).toBe(true);
+
+  h.pools[0] = { ...pool, queueAgents: [{ ...agent, paused: true }] };
+  h.restart();
+  const snapshot = (await (
+    await h.get("/v1/jobs?pool=pool-a", 200)
+  ).json()) as JobsSnapshot;
+  expect(snapshot.pools[0]?.intakePaused).toBe(false);
+  expect(snapshot.waiting[0]?.waitingReason).not.toBe("Pool intake paused");
+
+  // The stored runner has changed since this queue snapshot was taken.
+  await h.store.runBatch([
+    { sql: "UPDATE runners SET app_id = 'app-2' WHERE runner_id = 'runner-1'" },
+  ]);
+  h.pauseNotes.set(agent.id, "magickites:intake-paused");
+  expect((await toggle(false)).status).toBe(200);
+  expect(h.calls.resumedAgents).toEqual([]);
 });
 
 test("per-pool oldest-wait alert threshold persists via POST /v1/jobs/wait-threshold and drives computeAlerts", async () => {
