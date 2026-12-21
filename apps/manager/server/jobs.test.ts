@@ -1595,6 +1595,37 @@ test("GitHub-only intake persists without waiting for Buildkite", async () => {
   ).toMatchObject({ paused: false, pendingResume: false });
 });
 
+function gateResumeCompletion(store: SqliteControlStore) {
+  const started = Promise.withResolvers<void>();
+  const unblock = Promise.withResolvers<void>();
+  const batch = store.runBatch.bind(store);
+  const gate = {
+    writes: 0,
+    async waitForStart(pass: Promise<unknown>) {
+      await Promise.race([started.promise, pass]);
+      expect(gate.writes).toBe(1);
+    },
+    release() {
+      store.runBatch = batch;
+      unblock.resolve();
+    },
+  };
+  store.runBatch = async (statements) => {
+    if (
+      statements.some(
+        ({ sql }) =>
+          sql.includes("UPDATE operations") && sql.includes("pendingResume"),
+      )
+    ) {
+      gate.writes++;
+      started.resolve();
+      await unblock.promise;
+    }
+    return batch(statements);
+  };
+  return gate;
+}
+
 test("intake retries a failed resume after restart and rechecks the pause owner", async () => {
   const h = await createTestHarness();
   const pool = h.pools[0];
@@ -1622,32 +1653,23 @@ test("intake retries a failed resume after restart and rechecks the pause owner"
   h.restart();
   // Both background passes time out before SQLite finishes its single write.
   const deadline = new AbortController();
-  const gate = Promise.withResolvers<void>();
-  const batch = h.store.runBatch.bind(h.store);
-  let writes = 0;
-  h.store.runBatch = async (statements) => {
-    if (statements.some(({ sql }) => sql.includes("UPDATE operations"))) {
-      writes++;
-      await gate.promise;
-    }
-    return batch(statements);
-  };
+  const gate = gateResumeCompletion(h.store);
   const timeout = spyOn(AbortSignal, "timeout").mockReturnValue(
     deadline.signal,
   );
   try {
     const first = h.route.syncPausedIntake();
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await gate.waitForStart(first);
     const retry = h.route.syncPausedIntake();
     await new Promise<void>((resolve) => setImmediate(resolve));
     deadline.abort();
     await Promise.all([first, retry]);
   } finally {
     timeout.mockRestore();
-    gate.resolve();
+    gate.release();
   }
   await new Promise<void>((resolve) => setImmediate(resolve));
-  expect(writes).toBe(1);
+  expect(gate.writes).toBe(1);
   const live = await (await h.get("/v1/jobs", 200)).json();
   expect(live.pools[0].intakeResumePending).toBeUndefined();
   expect(h.calls.resumedAgents).toEqual([agent.id]);
@@ -1676,24 +1698,14 @@ test("late intake completion cannot clear a newer resume for the same pool", asy
   };
   expect((await resume()).status).toBe(200);
   available = true;
-  const started = Promise.withResolvers<void>();
-  const unblock = Promise.withResolvers<void>();
-  const batch = h.store.runBatch.bind(h.store);
-  h.store.runBatch = async (statements) => {
-    if (statements.some(({ sql }) => sql.includes("UPDATE operations"))) {
-      started.resolve();
-      await unblock.promise;
-    }
-    return batch(statements);
-  };
+  const gate = gateResumeCompletion(h.store);
   const completion = h.route.syncPausedIntake();
-  await Promise.race([started.promise, completion]);
-  h.store.runBatch = batch;
-  available = false;
   try {
+    await gate.waitForStart(completion);
+    available = false;
     expect((await resume()).status).toBe(200);
   } finally {
-    unblock.resolve();
+    gate.release();
   }
   await completion;
   expect(
