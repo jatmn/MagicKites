@@ -954,6 +954,10 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       registration.connectionState !== "connected"
     )
       return false;
+    const status = await options.buildkite.getAgentStatus(registration, signal);
+    signal.throwIfAborted();
+    // The runner can retire during either provider read. Resolve persisted
+    // ownership last, then check the current request without another await.
     const [owned] = await options.store.runBatch([
       {
         sql: `SELECT 1 FROM runners r JOIN pools p USING (pool_id)
@@ -967,10 +971,11 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         },
       },
     ]);
-    if (!owned?.length) return false;
     signal.throwIfAborted();
-    const status = await options.buildkite.getAgentStatus(registration, signal);
-    signal.throwIfAborted();
+    if (!owned?.length) {
+      if (setting.paused) setting.holds.delete(id);
+      return false;
+    }
     if (
       intake.get(pool.id) !== setting ||
       status.connectionState !== "connected"
@@ -1480,7 +1485,10 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       // An intake hold covers managed runners only. External agents can
       // still take direct Buildkite jobs even when this pool is powered off.
       const external = pool?.queueAgents?.some(
-        (agent) => !agent.managed && agent.connection === "connected",
+        (agent) =>
+          !agent.managed &&
+          agent.connection === "connected" &&
+          agent.paused !== true,
       );
       const providerPaused =
         paused?.buildkiteHoldUntil != null || pool?.power?.off === true;
@@ -1537,7 +1545,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
           queuedAt: job.queuedAt,
           waitSeconds,
           waitingReason:
-            job.providerOnly || (external && !job.receiptId)
+            job.providerOnly || (providerPaused && external && !job.receiptId)
               ? "Waiting in Buildkite"
               : job.receiptId && claimsPaused
                 ? "Pool intake paused"

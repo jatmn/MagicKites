@@ -8,7 +8,10 @@ import { pilotGates } from "../../../packages/control/engine/engine.ts";
 import { recordAnalyticsJobsBatch } from "../../../packages/control/store/analytics-collection.ts";
 import type { JobHistoryPage } from "../../../packages/control/store/job-history.ts";
 import { readActivity } from "../../../packages/control/store/activity.ts";
-import { createPool } from "../../../packages/control/store/operations.ts";
+import {
+  createPool,
+  markRunnerAppMissing,
+} from "../../../packages/control/store/operations.ts";
 import { recordJobResources } from "../../../packages/control/store/telemetry.ts";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
 import {
@@ -754,6 +757,7 @@ test("GET /v1/jobs returns live running, waiting with reasons, recent failed, ru
     },
   ]);
   h.route.invalidateCache();
+  h.pools[0] = withExternalAgent(h.pools[0], true);
   const budgetBody = (await (
     await h.get("/v1/jobs?pool=pool-a", 100)
   ).json()) as JobsSnapshot;
@@ -806,7 +810,10 @@ test("enforces CSRF and read-only / pool-grant restrictions on all job action ro
   ).toBe(404);
 });
 
-function withExternalAgent(mixed: PoolSnapshot | undefined): PoolSnapshot {
+function withExternalAgent(
+  mixed: PoolSnapshot | undefined,
+  paused = false,
+): PoolSnapshot {
   const managed = mixed?.queueAgents?.[0];
   if (!mixed || !managed) throw new Error("missing mixed queue");
   return {
@@ -816,6 +823,7 @@ function withExternalAgent(mixed: PoolSnapshot | undefined): PoolSnapshot {
       {
         ...managed,
         id: crypto.randomUUID(),
+        paused,
         managed: false,
         activity: "idle",
         job: null,
@@ -1721,6 +1729,27 @@ test("a slow pause cannot overwrite a later resume after restart", async () => {
   expect(h.calls.pausedAgents).toEqual([]);
   const snapshot = await (await h.get("/v1/jobs?pool=pool-a", 200)).json();
   expect(snapshot.pools[0].intakePaused).toBe(false);
+});
+
+test("intake skips a runner removed during the provider status read", async () => {
+  const h = await createTestHarness();
+  const read = h.buildkite.getAgentStatus;
+  h.buildkite.getAgentStatus = async (agent) => {
+    const status = await read(agent);
+    await markRunnerAppMissing(
+      h.store,
+      h.lease,
+      "runner-1",
+      "app-1",
+      1_700_000_600_000,
+    );
+    return status;
+  };
+  expect(
+    (await h.post("/v1/jobs/intake", { poolId: "pool-a", paused: true }, 200))
+      .status,
+  ).toBe(200);
+  expect(h.calls.pausedAgents).toEqual([]);
 });
 
 test("a blocked intake read cannot outlive the request and write a late pause", async () => {
