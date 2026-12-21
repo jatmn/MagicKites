@@ -182,7 +182,7 @@ type Phase =
 
 type Sibling = Pick<RetirementPlan, "podId" | "agentId"> & {
   pause?: OwnedPause;
-  /** Keep a blocked release's exact pause and deadline while cleaning up other agents. */
+  /** Keep a blocked release's exact pause and readback barrier during sibling cleanup. */
   pendingRelease?: Extract<Phase, { kind: "release" }>;
 };
 
@@ -895,8 +895,13 @@ export function advanceRetirement(
       const next = nextRelease(state, phase.reason, now);
       if (next) return next;
       const blocked = state.siblings?.find((member) => member.pendingRelease);
+      // Only untried pauses can block a release. Once they are exhausted,
+      // give each saved target one full verification window of its own.
       return blocked?.pendingRelease
-        ? selectSibling(state, blocked, blocked.pendingRelease)
+        ? selectSibling(state, blocked, {
+            ...blocked.pendingRelease,
+            verifyBy: now + verifyWindow,
+          })
         : { kind: "settled", state };
     }
     case "done":

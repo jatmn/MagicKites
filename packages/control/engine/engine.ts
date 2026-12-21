@@ -3372,6 +3372,8 @@ async function bindRetirement(
   if (other.length) {
     const release = runner.releaseVersion ?? registration.runnerRelease;
     if (
+      app.id !== appId ||
+      app.name !== runner.plannedName ||
       new Set(identity.pods).size !== replicas ||
       identity.pods.some(
         (id) =>
@@ -3420,6 +3422,59 @@ async function bindRetirement(
   } catch {
     return "invalid";
   }
+}
+
+/**
+ * A registration can turn over while an elective packed drain waits for idle.
+ * Rebind only before the first proposal. The next step reads the entire app
+ * again under the original identity, activity generation and deadline.
+ */
+async function refreshIdleRoster(
+  step: Stepper,
+  retirement: RetirementState,
+  membership: DrainObservation["membership"],
+): Promise<RetirementState | undefined> {
+  const { plan, phase, siblings } = retirement;
+  if (
+    phase.kind !== "inspect" ||
+    !phase.waitForIdle ||
+    !siblings ||
+    step.operation.uncertain ||
+    holdsEffect(retirement) ||
+    !membership.complete ||
+    membership.matchingAgentIds.length !== siblings.length + 1 ||
+    [plan, ...siblings].every(({ agentId }) =>
+      membership.matchingAgentIds.includes(agentId),
+    )
+  )
+    return;
+  const runner = step.state.runners.find((r) => r.runnerId === plan.runnerId);
+  if (runner?.appId !== plan.appId || runner.plannedName !== plan.appName)
+    return;
+  const bound = await bindRetirement(step, runner, false, plan.deadline);
+  if (
+    typeof bound === "string" ||
+    !bound.siblings ||
+    bound.plan.imageDigest !== plan.imageDigest ||
+    bound.plan.imageRepository !== plan.imageRepository ||
+    bound.plan.release !== plan.release ||
+    bound.plan.queueId !== plan.queueId
+  )
+    return;
+  // Both reads must agree on the new registrations. Each one replaces a
+  // slot on an original pod, even when the provider reordered the list.
+  const slots = [plan, ...siblings].map(({ podId }) => podId);
+  for (const { agentId, podId } of [bound.plan, ...bound.siblings]) {
+    const index = slots.indexOf(podId);
+    if (index < 0 || !membership.matchingAgentIds.includes(agentId)) return;
+    slots.splice(index, 1);
+  }
+  if (slots.length) return;
+  return {
+    plan: { ...plan, agentId: bound.plan.agentId, podId: bound.plan.podId },
+    siblings: bound.siblings,
+    phase,
+  };
 }
 
 async function commitRetirement(
@@ -4070,7 +4125,15 @@ async function continueRetirement(
     next.plan.deadline === plan.deadline
       ? next
       : { ...next, plan: { ...next.plan, deadline: plan.deadline } };
-  const raw = advanceRetirement(retirement, await input(observation));
+  let raw = advanceRetirement(retirement, await input(observation));
+  if (raw.kind === "wait" && raw.reason === "observation") {
+    const refreshed = await refreshIdleRoster(
+      step,
+      retirement,
+      observation.membership,
+    );
+    if (refreshed) raw = { kind: "transition", state: refreshed };
+  }
   const decision =
     "state" in raw ? { ...raw, state: keepPlan(raw.state) } : raw;
   switch (decision.kind) {

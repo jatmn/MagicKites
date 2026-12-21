@@ -6961,12 +6961,15 @@ test("a stopped registration cannot block cancellation of other packed pauses", 
   f.observe.run(
     "UPDATE budget_state SET hold_json = NULL, version = version + 1",
   );
-  await run(f, op, false, 15, "drain-observation");
+  await run(f, op, false, 10, "resume-agent-sent");
+  await run(f, op, false, 10, "resume-agent-sent");
   expect(f.calls.resume.toSorted()).toEqual(["old-agent-1", "old-agent-2"]);
   expect(f.runners()[0]?.state).toBe("draining");
   f.restart();
   stopped.connectionState = "connected";
-  await run(f, op, false);
+  // Sibling readbacks outlast the stopped target's original cleanup window.
+  f.advanceTime(60_000);
+  expect(await run(f, op, false)).not.toContain("retirement-needs-attention");
   expect(f.calls.resume.at(-1)).toBe("old-agent-3");
   expect(f.calls.remove).toEqual([]);
 });
@@ -7039,13 +7042,30 @@ test("replace-runner completes cleanly on a packed multi-container app without s
   );
   expect(f.calls.pause).toEqual([]);
   expect(f.calls.remove).toEqual([]);
+  const sibling = f.registrations.find((r) => r.id === "old-agent-3");
+  if (!sibling) throw new Error("missing sibling");
+  sibling.id = "renewed-agent";
+  sibling.bunnyPodId = "unrelated-pod";
+  expect((await advance(f.deps, opReplace)).outcome).toBe("drain-observation");
+  sibling.bunnyPodId = `pod-${oldAppId}`;
   f.agentState("old-agent-2").busy = false;
   f.observe.run(
     "INSERT INTO runner_activity (runner_id, generation, observed_at) VALUES (?, 1, ?)",
     [oldRunner.id, f.now],
   );
+  // After the first pause a different registration cannot take its place.
+  await run(f, opReplace, false, 10, "pause-agent-sent");
+  sibling.id = "late-agent";
+  await run(f, opReplace, false, 5, "drain-observation");
+  expect(f.calls.pause).toHaveLength(1);
+  sibling.id = "renewed-agent";
   // Retiring the old packed app deletes oldAppId and finishes cleanly to done.
   expect((await run(f, opReplace, false)).at(-1)).toBe("done");
+  expect(f.calls.pause).toMatchObject([
+    { id: "old-agent-1" },
+    { id: "old-agent-2" },
+    { id: "renewed-agent" },
+  ]);
   expect(f.calls.remove).toEqual([oldAppId]);
   expect(f.runners().map((r) => ({ id: r.id, state: r.state }))).toEqual([
     { id: oldRunner.id, state: "deleted" },
