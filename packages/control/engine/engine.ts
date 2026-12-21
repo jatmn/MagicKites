@@ -575,7 +575,7 @@ class Stepper {
   }
 }
 
-type SidecarRunner = Pick<
+type DeploymentRunner = Pick<
   EngineRunner,
   "runnerId" | "appId" | "plannedName" | "releaseDigest"
 > &
@@ -585,12 +585,22 @@ type Sidecars = readonly { name: string; image: { digest: string } }[];
 /** Every replica must have its own complete, unambiguous set of runner slots and healthy sidecars. */
 function allPodContainersReady(
   overview: Awaited<ReturnType<BunnyClient["getOverview"]>>,
-  { runnerId, plannedName, containersPerPod = 1, replicas = 1 }: SidecarRunner,
+  {
+    runnerId,
+    plannedName,
+    containersPerPod = 1,
+    replicas = 1,
+  }: DeploymentRunner,
   registrations: readonly Registration[],
   extraContainers: Sidecars,
 ): boolean {
   const pods = overview.regions.flatMap((region) => region.pods);
   if (
+    !isBunnyContainerReady(overview) ||
+    overview.regions.some(
+      (region) =>
+        region.status !== undefined && region.status.toLowerCase() !== "active",
+    ) ||
     pods.length !== replicas ||
     overview.activeInstances !== replicas ||
     overview.desiredInstances !== replicas ||
@@ -631,9 +641,9 @@ function allPodContainersReady(
 }
 
 /** Use the same proof during creation and late recovery. Only read the template for a ready deployment. */
-export async function verifySidecarApp(
+export async function verifyRunnerDeployment(
   overview: Awaited<ReturnType<BunnyClient["getOverview"]>>,
-  runner: SidecarRunner,
+  runner: DeploymentRunner,
   registrations: readonly Registration[],
   extraContainers: Sidecars,
   readApp: (
@@ -646,7 +656,12 @@ export async function verifySidecarApp(
   )
     return "containers-not-ready";
   const app = await readApp(runner.appId);
-  if (!app || app.id !== runner.appId || app.name !== runner.plannedName)
+  if (
+    !app ||
+    !isBunnyContainerReady(app) ||
+    app.id !== runner.appId ||
+    app.name !== runner.plannedName
+  )
     return "containers-not-ready";
   return allContainersMatchDigests(
     app.containers,
@@ -1170,14 +1185,16 @@ async function scale(
     const registered =
       matches.length >= expectedAgents ? matches[0] : undefined;
     if (registered) {
-      if (pool.extraContainers?.length) {
-        let failure: Awaited<ReturnType<typeof verifySidecarApp>>;
+      const pins =
+        runner.resourceLimits?.sidecarPins ?? pool.extraContainers ?? [];
+      if (expectedAgents > 1 || pins.length > 0) {
+        let failure: Awaited<ReturnType<typeof verifyRunnerDeployment>>;
         try {
-          failure = await verifySidecarApp(
+          failure = await verifyRunnerDeployment(
             await deps.bunny.getOverview(runner.appId),
             { ...runner.resourceLimits, ...runner },
             matches,
-            pool.extraContainers,
+            pins,
             (id) => deps.bunny.getApp(id),
           );
         } catch (error) {
@@ -1480,24 +1497,25 @@ async function scale(
     containersPerPod > 1 ||
     replicas > 1 ||
     packingStep.packingAppIndex !== undefined;
-  const storedLimits: StoredRunnerLimits | undefined =
-    Object.keys(resourceLimits).length > 0 || hasPackingMeta
+  const storedLimits: StoredRunnerLimits = {
+    ...resourceLimits,
+    sidecarPins: (pool.extraContainers ?? []).map(({ name, image }) => ({
+      name,
+      image: { digest: image.digest },
+    })),
+    ...(hasPackingMeta
       ? {
-          ...resourceLimits,
-          ...(hasPackingMeta
-            ? {
-                containersPerPod,
-                replicas,
-                ...(packingStep.packingAppIndex !== undefined
-                  ? { packingAppIndex: packingStep.packingAppIndex }
-                  : {}),
-                ...(packingStep.packingRole !== undefined
-                  ? { packingRole: packingStep.packingRole }
-                  : {}),
-              }
+          containersPerPod,
+          replicas,
+          ...(packingStep.packingAppIndex !== undefined
+            ? { packingAppIndex: packingStep.packingAppIndex }
+            : {}),
+          ...(packingStep.packingRole !== undefined
+            ? { packingRole: packingStep.packingRole }
             : {}),
         }
-      : undefined;
+      : {}),
+  };
   if (apps.some(({ name }) => name === plannedName)) {
     // An app the database doesn't know already has this name.
     return step.finish("needs_attention", "runner-name-taken");
@@ -1655,9 +1673,7 @@ async function scale(
           ...(deps.telemetryUrl !== undefined
             ? { telemetryUrl: deps.telemetryUrl }
             : {}),
-          ...(storedLimits !== undefined
-            ? { resourceLimits: storedLimits }
-            : {}),
+          resourceLimits: storedLimits,
           ...(sizeLabel ? { sizeLabel } : {}),
           configRevision: pool.configRevision,
         },

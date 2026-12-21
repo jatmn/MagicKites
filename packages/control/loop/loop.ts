@@ -15,7 +15,7 @@ import {
   missingPilotGates,
   registrationTimeoutMs,
   spareFinish,
-  verifySidecarApp,
+  verifyRunnerDeployment,
   type PilotGate,
   type Spare,
 } from "../engine/engine.ts";
@@ -261,7 +261,7 @@ async function observe(
   const runners: Observed["runners"] = [];
   const analytics: AnalyticsRunnerSample[] = [];
   const recoveredRegistrations: Observed["recoveredRegistrations"] = [];
-  const pendingSidecars = new Map<string, Registration[]>();
+  const pendingDeployments = new Map<string, Registration[]>();
   let latestFinish: number | null = null;
   const byApp = Map.groupBy(
     registrations ?? [],
@@ -426,8 +426,11 @@ async function observe(
         ),
       );
       if (ready.length >= expectedAgents) {
-        if (pool.extraContainers?.length)
-          pendingSidecars.set(runner.runnerId, ready);
+        if (
+          expectedAgents > 1 ||
+          (runner.sidecarPins ?? pool.extraContainers)?.length
+        )
+          pendingDeployments.set(runner.runnerId, ready);
         else
           recoveredRegistrations.push({
             runnerId: runner.runnerId,
@@ -704,16 +707,15 @@ async function observe(
     const overviews = await Promise.all(
       observableRunners.map(async (runner) => {
         const overview = await readOverview(runner.appId);
-        const ready = pendingSidecars.get(runner.runnerId);
+        const ready = pendingDeployments.get(runner.runnerId);
         const recovered =
           overview &&
           ready &&
-          pool.extraContainers &&
-          (await verifySidecarApp(
+          (await verifyRunnerDeployment(
             overview,
             runner,
             ready,
-            pool.extraContainers,
+            runner.sidecarPins ?? pool.extraContainers ?? [],
             readApp,
           )) === null;
         return { runner, overview, recovered };

@@ -599,7 +599,8 @@ export const listPoolsSql = `
 
 export const listRunnersSql = `
   SELECT pool_id AS poolId, runner_id AS runnerId, slot, planned_name AS plannedName,
-    app_id AS appId, release_digest AS releaseDigest, release_version AS releaseVersion, state, resource_limits_json AS resourceLimitsJson,
+    app_id AS appId, release_digest AS releaseDigest, release_version AS releaseVersion, state,
+    nullif(json_remove(resource_limits_json, '$.sidecarPins'), '{}') AS resourceLimitsJson,
     size_label AS sizeLabel,
     CASE WHEN state = 'starting' AND registration_timeout = 'upgrade' THEN 1 END AS upgradeRegistrationTimedOut
   FROM runners WHERE deleted_at IS NULL AND ${selectedPool}

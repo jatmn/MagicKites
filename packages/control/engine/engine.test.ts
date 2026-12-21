@@ -36,6 +36,7 @@ import type {
 import type { BuildkiteRegistration } from "../../providers/buildkite.ts";
 import {
   BunnyWriteClient,
+  runnerContainerNames,
   type RunnerAppRequest,
 } from "../../providers/bunny.ts";
 import { ProviderError, ProviderWriteError } from "../../providers/http.ts";
@@ -4267,6 +4268,17 @@ test.each(["startup", "late scale"] as const)(
       sidecar.imageDigest = digest;
       expect(await verify()).toBe("starting");
       sidecar.imageDigest = cacheSidecar.image.digest;
+      expect(
+        await setPoolConfiguration(f.store, {
+          poolId: "pool-a",
+          revision: poolRevision(f),
+          actor: "fixture-actor",
+          now: f.now,
+          extraContainers: [
+            { ...cacheSidecar, image: { ...cacheSidecar.image, digest } },
+          ],
+        }),
+      ).toBe("saved");
     }
     expect(await verify()).toBe("ready");
   },
@@ -6778,6 +6790,46 @@ test("remote builder blocks createRunnerApp when credentials are unreadable or c
   expect(f.calls.create).toEqual([]);
 });
 
+async function packedDeployment(
+  f: Awaited<ReturnType<typeof fixture>>,
+  appId: string,
+  ...podNames: string[]
+) {
+  const { getApp, getOverview } = f.deps.bunny;
+  const app = await getApp(appId);
+  const overview = await getOverview(appId);
+  const request = f.calls.create.find((entry) => entry.name === app.name);
+  const region = overview.regions[0];
+  const pod = region?.pods[0];
+  const image = app.containers[0];
+  if (!request || !region || !pod || !image)
+    throw new Error("missing deployment");
+  const names = runnerContainerNames(request.runnerContainers ?? 1);
+  app.containers = names.map((name) => ({
+    image: image.image,
+    imageDigest: image.imageDigest,
+    id: name,
+    name,
+  }));
+  overview.activeInstances = overview.desiredInstances = request.replicas ?? 1;
+  region.pods = podNames.map((name) =>
+    Object.assign(structuredClone(pod), {
+      name,
+      containers: names.map((slot) => ({
+        id: slot,
+        name: slot,
+        status: "ready",
+        restarts: 0,
+        exitCode: null,
+      })),
+    }),
+  );
+  f.deps.bunny.getOverview = async (id) =>
+    id === appId ? overview : getOverview(id);
+  f.deps.bunny.getApp = async (id) => (id === appId ? app : getApp(id));
+  return { app, overview };
+}
+
 test("engine provisions packed multi-container runner apps with replicas, enforces busy-sibling spin-down safety, and retires primary before remainder", async () => {
   const f = await fixture({ quota: 10, fleetCeiling: 20, poolCeiling: 10 });
   expect(
@@ -6808,7 +6860,7 @@ test("engine provisions packed multi-container runner apps with replicas, enforc
     f.registrations.push({
       id: `pri-agent-${i}`,
       graphqlId: `gql-pri-${i}`,
-      name: `pool-a-01-c${i}`,
+      name: `pool-a-01-c${((i - 1) % 3) + 1}`,
       queue: "queue-pool-a",
       connectionState: "connected",
       jobId: null,
@@ -6827,7 +6879,7 @@ test("engine provisions packed multi-container runner apps with replicas, enforc
     f.registrations.push({
       id: `pri-agent-${i}`,
       graphqlId: `gql-pri-${i}`,
-      name: `pool-a-01-c${i}`,
+      name: `pool-a-01-c${((i - 1) % 3) + 1}`,
       queue: "queue-pool-a",
       connectionState: "connected",
       jobId: null,
@@ -6838,6 +6890,15 @@ test("engine provisions packed multi-container runner apps with replicas, enforc
       runnerRelease: "0.2.0",
     });
   }
+  f.advanceTime(15_000);
+  expect((await advance(f.deps, opUp)).outcome).toBe("containers-not-ready");
+  await packedDeployment(
+    f,
+    primaryAppId,
+    "pod-pri-1",
+    "pod-pri-2",
+    "pod-pri-3",
+  );
   f.advanceTime(15_000);
   expect((await advance(f.deps, opUp)).outcome).toBe("registered");
 
@@ -6949,6 +7010,23 @@ test("the control loop promotes a packed app that registers every agent after it
 
   register(3);
   await runPass(loop);
+  expect(f.runners().map(({ state }) => state)).toEqual(["starting"]);
+  const { app, overview } = await packedDeployment(f, appId, "pod-1");
+  overview.status = "progressing";
+  await runPass(loop);
+  expect(f.runners().map(({ state }) => state)).toEqual(["starting"]);
+  overview.status = "active";
+  app.status = "progressing";
+  await runPass(loop);
+  expect(f.runners().map(({ state }) => state)).toEqual(["starting"]);
+  app.status = "active";
+  const region = overview.regions[0];
+  if (!region) throw new Error("missing region");
+  region.status = "progressing";
+  await runPass(loop);
+  expect(f.runners().map(({ state }) => state)).toEqual(["starting"]);
+  region.status = "active";
+  await runPass(loop);
   expect(f.runners().map(({ state }) => state)).toEqual(["ready"]);
 });
 
@@ -6995,6 +7073,7 @@ test("replace-runner completes cleanly on a packed multi-container app without s
       runnerRelease: "0.2.0",
     });
   }
+  await packedDeployment(f, oldAppId, "pod-old-1");
   f.advanceTime(15_000);
   expect((await advance(f.deps, opUp)).outcome).toBe("registered");
   expect((await advance(f.deps, opUp)).outcome).toBe("done");
@@ -7047,6 +7126,7 @@ test("replace-runner completes cleanly on a packed multi-container app without s
       runnerRelease: "0.2.0",
     });
   }
+  await packedDeployment(f, newAppId, "pod-new-1");
   f.advanceTime(15_000);
   expect((await advance(f.deps, opReplace)).outcome).toBe("registered");
   // Retiring the old packed app deletes oldAppId and finishes cleanly to done.
@@ -7097,11 +7177,12 @@ test("replace-runner refreshing a 1x1 remainder in a 10-runner packed pool (3x3 
   });
   expect((await advance(f.deps, opUp)).outcome).toBe("created");
   const primaryRunner = f.runners()[0]!;
+  if (!primaryRunner.appId) throw new Error("missing primary app");
   for (let i = 1; i <= 9; i++) {
     f.registrations.push({
       id: `pri-${i}`,
       graphqlId: `gql-pri-${i}`,
-      name: `pool-a-01-c${i}`,
+      name: `pool-a-01-c${((i - 1) % 3) + 1}`,
       queue: "queue-pool-a",
       connectionState: "connected",
       jobId: null,
@@ -7112,6 +7193,13 @@ test("replace-runner refreshing a 1x1 remainder in a 10-runner packed pool (3x3 
       runnerRelease: "0.2.0",
     });
   }
+  await packedDeployment(
+    f,
+    primaryRunner.appId,
+    "pod-pri-1",
+    "pod-pri-2",
+    "pod-pri-3",
+  );
   f.advanceTime(15_000);
   expect((await advance(f.deps, opUp)).outcome).toBe("registered");
 

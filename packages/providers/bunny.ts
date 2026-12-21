@@ -225,6 +225,15 @@ function parsePod(value: unknown) {
   };
 }
 
+function parseOverviewRegion(value: unknown) {
+  const region = record(value);
+  return {
+    region: text(region.region),
+    ...(region.status == null ? {} : { status: text(region.status) }),
+    pods: items(region.pods).map(parsePod),
+  };
+}
+
 function parseOverview(value: unknown) {
   const overview = record(value);
   const limits = overview.limits == null ? {} : record(overview.limits);
@@ -239,13 +248,7 @@ function parseOverview(value: unknown) {
         limits.outboundBandwidthBytesPerSecond,
       ),
     },
-    regions: items(overview.regions).map((item) => {
-      const region = record(item);
-      return {
-        region: text(region.region),
-        pods: items(region.pods).map(parsePod),
-      };
-    }),
+    regions: items(overview.regions).map(parseOverviewRegion),
   };
 }
 

@@ -11,6 +11,8 @@ export interface RunnerResourceLimits {
  * multi-container or multi-replica app.
  */
 export interface StoredRunnerLimits extends RunnerResourceLimits {
+  /** Startup proof captured at create intent. An empty list distinguishes a plain app from an older row. */
+  sidecarPins?: { name: string; image: { digest: string } }[];
   containersPerPod?: number;
   replicas?: number;
   packingAppIndex?: number;
