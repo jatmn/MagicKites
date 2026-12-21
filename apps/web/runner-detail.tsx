@@ -25,6 +25,8 @@ import {
   runnerVersion,
   type ContainerRow,
 } from "./fleet-model.ts";
+import { RunnerHistory } from "./history.tsx";
+import { jobHistoryHref } from "./job-history.tsx";
 import { fetchJson } from "./queries.ts";
 import type { RunningJobView } from "./jobs-model.ts";
 import {
@@ -537,11 +539,22 @@ export function RunnerDetail({
             { label: "Details" },
           ]}
           actions={
-            <Button asChild size="sm">
-              <a href={dashboardHref({ section: "pools", poolId: pool.id })}>
-                {pool.name}
-              </a>
-            </Button>
+            <>
+              <Button asChild size="sm" variant="outline">
+                <a
+                  href={jobHistoryHref(
+                    new URLSearchParams({ pool: pool.id, runner: runner.id }),
+                  )}
+                >
+                  Runner job history
+                </a>
+              </Button>
+              <Button asChild size="sm">
+                <a href={dashboardHref({ section: "pools", poolId: pool.id })}>
+                  {pool.name}
+                </a>
+              </Button>
+            </>
           }
         />
       }
@@ -584,6 +597,7 @@ export function RunnerDetail({
       {enforcement?.status === "not-enforced" && (
         <EmptyState tone="unavailable" message={enforcement.detail} />
       )}
+      <RunnerHistory pool={pool.id} runner={runner.id} name={runner.name} />
       <TechnicalDetails>
         <RunnerDiagnostics row={row} liveJob={liveJob} />
       </TechnicalDetails>

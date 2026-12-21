@@ -70,6 +70,10 @@ import { NetworkTrafficCard } from "./network-traffic.tsx";
 import { queries } from "./queries.ts";
 import { Button } from "./ui/button.tsx";
 import {
+  Card,
+  CardHeader,
+  CardTitle,
+  CardContent,
   StatCard as SharedStatCard,
   StatCardGrid,
   StatusBadge,
@@ -775,6 +779,146 @@ function ReportChart({
         </>
       )}
     </Suspense>
+  );
+}
+
+/** A runner can span multiple pods. Both live and stored readings cover the app. */
+export function RunnerHistory({
+  pool,
+  runner,
+  name,
+}: {
+  pool: string;
+  runner: string;
+  name: string;
+}) {
+  const link = useId();
+  const [range, setRange] = useState("1h");
+  const [metric, setMetric] = useState<AnalyticsMetric>("cpuCores");
+  const panel = resourceCorePanels.find(({ metrics }) => metrics[0] === metric);
+  const path = `/v1/analytics?${new URLSearchParams({ pool, runner, range, metrics: panel?.metrics.join(",") ?? metric })}`;
+  const refresh = range === "5m" ? 10_000 : 60_000;
+  const { data, isError, refetch } = useQuery(
+    {
+      queryKey: ["manager-history", path],
+      queryFn: async ({ signal }) => {
+        const response = await fetchAnalytics<AnalyticsDashboardResponse>(
+          path,
+          signal,
+        );
+        // The default aggregate is labelled "Visible fleet". Use the filtered
+        // runner in legends and CSV without fetching the entire runner roster.
+        for (const report of Object.values(response.reports))
+          for (const series of report.current) {
+            series.id = runner;
+            series.label = name;
+          }
+        return response;
+      },
+      staleTime: Math.min(refresh, 30_000),
+      refetchInterval: refresh,
+    },
+    queries,
+  );
+  const chart = useMemo(
+    () =>
+      data &&
+      panel &&
+      mergeChartReports(panel.metrics, data.reports, data.events),
+    [data, panel],
+  );
+  return (
+    <Card>
+      <CardHeader>
+        <div className="flex flex-wrap items-center gap-2">
+          <CardTitle>Runner app history</CardTitle>
+          <InfoTip text="Includes all copies of this runner app and their extra services. Stored peaks are the highest one-minute averages. Gaps mean no reading was available." />
+          {chart && !isError && (
+            <StatusBadge dot={false}>
+              {chart.source === "live" ? "Live · " : ""}
+              {analyticsMetaLabels.pointInterval(formatBucket(chart.width))}
+            </StatusBadge>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <NativeSelect
+            aria-label="Runner resource"
+            variant="compact"
+            value={metric}
+            onChange={(event) =>
+              setMetric(event.target.value as AnalyticsMetric)
+            }
+          >
+            {resourceCorePanels.map(({ title, metrics }) => (
+              <option key={title} value={metrics[0]}>
+                {title}
+              </option>
+            ))}
+          </NativeSelect>
+          <NativeSelect
+            aria-label="Runner history range"
+            variant="compact"
+            value={range}
+            onChange={(event) => setRange(event.target.value)}
+          >
+            {Object.entries(ranges).map(
+              ([id, label]) =>
+                id !== "custom" && (
+                  <option key={id} value={id}>
+                    {label}
+                  </option>
+                ),
+            )}
+          </NativeSelect>
+          <IconButton
+            icon="export-csv"
+            label="Download runner measurements as CSV"
+            size="toolbar"
+            disabled={
+              isError || !!data?.seriesLimited.length || !hasMeasurements(chart)
+            }
+            onClick={() => data && downloadCsv(data.reports)}
+          />
+        </div>
+      </CardHeader>
+      <CardContent>
+        {isError ? (
+          <UnavailableState
+            message="Couldn’t load runner history."
+            actionLabel="Retry"
+            onAction={() => void refetch()}
+          />
+        ) : !data ? (
+          <EmptyState message="Loading runner history…" />
+        ) : (
+          <>
+            {data.seriesLimited.length ? (
+              <UnavailableState
+                message="Too many measurements."
+                reason="Choose a shorter range."
+              />
+            ) : chart &&
+              panel &&
+              (hasMeasurements(chart) || chart.events.length) ? (
+              <ReportChart
+                data={chart}
+                title={panel.title}
+                unit={analyticsMetrics[metric].unit}
+                stack={false}
+                link={link}
+                fullRange={false}
+              />
+            ) : (
+              <EmptyState
+                message="No measurements for this runner."
+                reason="Try another resource or a longer range."
+              />
+            )}
+            <EventLinks events={data.events} moreEvents={data.moreEvents} />
+          </>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 

@@ -2489,7 +2489,10 @@ export function startDashboard(options?: StartDashboardOptions) {
       void queries.invalidateQueries({ queryKey: ["pool-overview"] });
     if (route.section === "savings")
       void queries.invalidateQueries({ queryKey: ["savings"] });
-    if (route.section === "history")
+    if (
+      route.section === "history" ||
+      (route.section === "runners" && route.runnerId)
+    )
       void queries.invalidateQueries({ queryKey: ["manager-history"] });
     if (route.section === "jobs") {
       void queries.invalidateQueries({ queryKey: ["job-history"] });
