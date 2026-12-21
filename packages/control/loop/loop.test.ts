@@ -3364,6 +3364,31 @@ test("multi-replica scale-down never deletes a 3x3 packed app for a partial repl
     runners: 0,
     retireRunnerIds: ["packed-pri", "packed-rem"],
   });
+
+  // A new cap during a queue move cannot retire a fraction of the source app.
+  f.finishAll();
+  f.observe.run("UPDATE pools SET override_kind=NULL");
+  await saveSetup(f, {
+    queue: {
+      clusterId: "cluster",
+      queueId: crypto.randomUUID(),
+      queueKey: "next",
+    },
+    token: new Uint8Array([2]),
+    rollQueue: true,
+  });
+  f.observe.run(
+    "UPDATE capacity_policy SET operating_maximum=7 WHERE scope_kind='pool'",
+  );
+  const list = f.deps.buildkite.listAgents;
+  f.deps.buildkite.listAgents = async (id) => (id === queueId ? list(id) : []);
+  f.advance(minute);
+  const count = f.operations().length;
+  expect((await runPass(f.deps))[0]).toMatchObject({
+    target: 10,
+    outcome: "upgrade-waiting-for-room",
+  });
+  expect(f.operations()).toHaveLength(count);
 });
 
 test("a runner left on a removed toolchain variant tag is outdated and upgrades to the pool's shared image", async () => {
@@ -3599,7 +3624,16 @@ test("a live queue move holds capacity through incomplete reads, busy work and a
     }),
   });
   f.finishAll();
-  f.observe.run("UPDATE pools SET override_kind='stop'");
+  // The busy source still exists, but operators can add destination capacity.
+  f.observe.run("UPDATE pools SET override_kind='open', override_count=4");
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({
+    demand: { reason: "manual", count: 4 },
+    outcome: "submitted",
+    target: 3,
+  });
+  f.finishAll();
+  f.observe.run("UPDATE pools SET override_kind='stop', override_count=NULL");
   f.advance(minute);
   expect((await runPass(f.deps))[0]).toMatchObject({
     outcome: "submitted",

@@ -1565,7 +1565,9 @@ async function passPool(
         // A shutdown hold drains the pool to zero through the usual retirement path.
         shutdownHold: budget.shutdown,
       });
-      const target = clampCapacity(moving ? managedCount : demand.count, {
+      const requested =
+        moving && demand.reason !== "manual" ? managedCount : demand.count;
+      const target = clampCapacity(requested, {
         perPoolAdmin: pool.poolCeiling!,
         perPoolOperating: pool.operatingMaximum ?? pool.poolCeiling!,
         fleetRemainingForPool: Math.max(
@@ -1690,7 +1692,8 @@ async function passPool(
         }>
       | undefined;
     let podScaleDownRunnerIds: string[] | undefined;
-    if (!moving && !budget.shutdown && !fleetStop) {
+    // Never round the occupancy hold up, but keep whole-app retirement for cap changes.
+    if ((!moving || target !== occupied) && !budget.shutdown && !fleetStop) {
       const podCounts = new Map<string, number>();
       for (const podId of observed.runnerPodIds.values()) {
         podCounts.set(podId, (podCounts.get(podId) ?? 0) + 1);
