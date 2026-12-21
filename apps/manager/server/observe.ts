@@ -1391,6 +1391,7 @@ export function createFleetReader(sources: FleetSources) {
           ...(observationStale ? { observationStale } : {}),
           ...(providerAuthErrors.length > 0 ? { providerAuthErrors } : {}),
           queueAgents,
+          queueAgentsStale: usingStaleQueue,
           ...(lastKnown ? { lastKnownRunners: lastKnown.runners } : {}),
           current: projectedCurrent,
         };

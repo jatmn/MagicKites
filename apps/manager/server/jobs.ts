@@ -954,35 +954,37 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
   // After restart, replay the latest resume only while its seven-day hold could remain.
   async function syncPausedIntake(
     poolsOverride?: readonly PoolSnapshot[],
-    request?: { poolId: string; signal: AbortSignal },
+    request?: { poolId: string; setting: Intake; signal: AbortSignal },
   ): Promise<string[]> {
-    const selected = request?.poolId;
     const signal = request?.signal ?? AbortSignal.timeout(2500);
     if (!request)
       await raceCallerSignal(ensureSettingsLoaded(), signal).catch(() => {});
     if (!options.writesEnabled || signal.aborted) return [];
-    const ids = [];
+    // A roster read can outlast another toggle, even one with the same value.
+    // Keep each pass tied to the exact setting that requested the read.
+    const selected = new Map<string, Intake>();
     for (const [id, setting] of intake) {
-      if (selected && id !== selected) continue;
+      if (request && (id !== request.poolId || setting !== request.setting))
+        continue;
       if (!setting.paused && setting.until <= now()) intake.delete(id);
       else if (
         setting.paused
           ? options.buildkiteWrite.pauseAgent
           : options.buildkiteWrite.resumeAgent
       )
-        ids.push(id);
+        selected.set(id, setting);
     }
-    if (!ids.length) return [];
+    if (!selected.size) return [];
     const pools =
       poolsOverride ??
       (await raceCallerSignal(
-        options.readPools({ poolIds: ids }),
+        options.readPools({ poolIds: [...selected.keys()] }),
         signal,
       ).catch(() => []));
     const work: { pool: PoolSnapshot; id: string; setting: Intake }[] = [];
     for (const pool of pools) {
-      const setting = intake.get(pool.id);
-      if (!setting || (selected && selected !== pool.id) || !pool.queueAgents)
+      const setting = selected.get(pool.id);
+      if (!setting || intake.get(pool.id) !== setting || !pool.queueAgents)
         continue;
       const connected = collectConnectedAgents(pool);
       const connectedIds = new Set(connected.map((agent) => agent.id));
@@ -991,7 +993,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
           if (!connectedIds.has(id)) setting.checked.delete(id);
       } else {
         // A cached roster can omit held agents. Only close discovery after a fresh read.
-        if (pool.observationStale || pool.current?.agentsReadable === false)
+        if (pool.queueAgentsStale || pool.current?.agentsReadable === false)
           continue;
         setting.pending ??= connectedIds;
       }
@@ -1010,7 +1012,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       }
     }
     // A slow first queue must not starve later pools on each pass.
-    const first = selected
+    const first = request
       ? 0
       : Math.max(
           0,
@@ -1048,14 +1050,17 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       Promise.all(Array.from({ length: Math.min(work.length, 4) }, worker)),
       signal,
     ).catch(() => {});
-    if (!selected)
+    if (!request)
       nextIntakeAgent =
         index < work.length
           ? work[(first + index) % work.length]?.id
           : undefined;
-    for (const id of ids) {
-      const setting = intake.get(id);
-      if (setting && !setting.paused && setting.pending?.size === 0)
+    for (const [id, setting] of selected) {
+      if (
+        intake.get(id) === setting &&
+        !setting.paused &&
+        setting.pending?.size === 0
+      )
         intake.delete(id);
     }
     return affected;
@@ -2073,6 +2078,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     await raceCallerSignal(save, signal);
     const affectedAgents = await syncPausedIntake(undefined, {
       poolId,
+      setting,
       signal,
     });
     // Annotate only this operation. A missing annotation is retried on restart.

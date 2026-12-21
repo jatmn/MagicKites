@@ -558,6 +558,7 @@ async function createTestHarness(
       route = createJobsRoutes(routeOptions);
     },
     pauseNotes,
+    routeOptions,
     buildkite: routeOptions.buildkite,
     pools,
     liveSnapshot,
@@ -1534,17 +1535,59 @@ test("resume discovers held agents after an empty stale queue and restart", asyn
   const toggle = (paused: boolean) =>
     h.post("/v1/jobs/intake", { poolId: pool.id, paused }, 200);
   expect((await toggle(true)).status).toBe(200);
+  const observationStale = { observedAt: 1, ageMs: 1000 };
   h.pools[0] = {
     ...pool,
     queueAgents: [],
-    observationStale: { observedAt: 1, ageMs: 1000 },
+    queueAgentsStale: true,
+    observationStale,
   };
   expect((await toggle(false)).status).toBe(200);
   await h.route.syncPausedIntake();
   h.restart();
-  h.pools[0] = pool;
+  // Only Bunny remains stale. The new queue can now release the held agent.
+  h.pools[0] = { ...pool, observationStale };
   await h.route.syncPausedIntake();
   expect(h.calls.resumedAgents).toEqual([agentAId]);
+});
+
+test("only the latest intake request can act on a delayed roster and claim the write", async () => {
+  const h = await createTestHarness();
+  h.pauseNotes.set(agentAId, "magickites:intake-paused");
+  const roster = Promise.withResolvers<PoolSnapshot[]>();
+  const requests: Promise<Response>[] = [];
+  const start = async (paused: boolean) => {
+    const started = Promise.withResolvers<void>();
+    h.routeOptions.readPools = () => {
+      started.resolve();
+      return roster.promise;
+    };
+    requests.push(h.post("/v1/jobs/intake", { poolId: "pool-a", paused }, 200));
+    await started.promise;
+  };
+  await start(true);
+  await start(false);
+  await start(false);
+  roster.resolve(h.pools);
+  const results = await Promise.all(
+    requests.map(async (request) => (await request).json()),
+  );
+  expect(results.map((result) => result.affectedAgents)).toEqual([
+    [],
+    [],
+    [agentAId],
+  ]);
+  expect(h.calls.resumedAgents).toEqual([agentAId]);
+  const audit = await readActivity(h.store, ["pool-a"]);
+  expect(
+    audit
+      .filter((entry) => entry.action.endsWith("-intake"))
+      .map((entry) => entry.operation?.target),
+  ).toMatchObject([
+    { paused: false, affectedAgents: [agentAId], pendingResume: false },
+    { paused: false, affectedAgents: [] },
+    { paused: true, affectedAgents: [] },
+  ]);
 });
 
 test("a slow pause cannot overwrite a later resume after restart", async () => {
