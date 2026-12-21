@@ -228,6 +228,8 @@ export interface EngineState {
   limits: CapacityLimits;
   /** The explicit retirement target or create-first upgrade original was reconciled as missing. */
   operationRunnerAppMissing: boolean;
+  /** The operation's runner used the previous queue, even if its app is gone. */
+  operationRunnerOnPreviousQueue: boolean;
 }
 
 function integer(value: unknown): number {
@@ -337,6 +339,10 @@ export async function loadEngineState(
               AND runner_id = CASE WHEN operations.kind = 'retire-runner' THEN json_extract(operations.target_json, '$.runnerId')
                 ELSE json_extract(operations.progress_json, '$.thenRetire') END
           ) AS operationRunnerAppMissing,
+          EXISTS (
+            SELECT 1 FROM runners WHERE pool_id = pools.pool_id AND runner_id = operations.runner_id
+              AND previous_queue_json IS NOT NULL
+          ) AS operationRunnerOnPreviousQueue,
           desired_version AS desiredVersion, image_namespace AS imageNamespace, image_name AS imageName,
           image_digest AS imageDigest, power_off AS powerOff, runner_resources_json AS runnerResourcesJson,
           extra_containers_json AS extraContainersJson, volumes_json AS volumesJson,
@@ -379,6 +385,7 @@ export async function loadEngineState(
   return {
     operation: readOperation(operation),
     operationRunnerAppMissing: pool.operationRunnerAppMissing === 1,
+    operationRunnerOnPreviousQueue: pool.operationRunnerOnPreviousQueue === 1,
     pool: {
       poolId: text(pool.poolId),
       routingBackend: pool.routingBackend as RoutingBackendId,
