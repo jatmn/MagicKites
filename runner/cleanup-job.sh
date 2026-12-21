@@ -31,6 +31,13 @@ case $reject_pct in ''|*[!0-9]*) reject_pct=90 ;; esac
 # Refuse to clean root or empty paths.
 safe_dir() {
     case ${1-} in
+        # The shipped Actions installation is protected except for the work
+        # directory and the direct entries enumerated by clean_directory_contents.
+        /opt/actions-runner/_work/*/*|/opt/actions-runner/_work/.|/opt/actions-runner/_work/..)
+            return 1 ;;
+        /opt/actions-runner/_work|/opt/actions-runner/_work/*)
+            [ "$builds_dir" = /opt/actions-runner/_work ] && [ ! -L "$builds_dir" ]
+            return ;;
         ''|/|/usr|/usr/*|/bin|/bin/*|/sbin|/sbin/*|/lib|/lib/*|/lib64|/lib64/*|/etc|/etc/*|/opt|/opt/*|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*)
             return 1 ;;
         /*) return 0 ;;
