@@ -8381,8 +8381,12 @@ test.each([false, true])(
   },
 );
 
-async function movingPool(ceiling: number, force = false, originals = 1) {
+async function movingPool(
+  ceiling: number,
+  { force = false, sidecar = false, originals = 1 } = {},
+) {
   const f = await fixture({ poolCeiling: ceiling });
+  if (sidecar) await sidecarPool(f);
   const [runner] = await poolOf(f, originals);
   if (!runner?.appId || !f.registrations[0]) throw new Error("missing fixture");
   f.observe.run(
@@ -8406,6 +8410,81 @@ test("a live queue move never retires the source first, including a manual retry
   expect(f.calls.pause).toEqual([]);
   expect(f.calls.remove).toEqual([]);
 });
+
+async function rediscoveredReplacement(
+  inventory: "stale" | "duplicate" | "missing source",
+) {
+  const { f, operation, originalApp } = await movingPool(2);
+  const create = f.behaviour.create;
+  f.behaviour.create = async (request) => {
+    await create(request);
+    throw new ProviderWriteError("unavailable", 504, { uncertain: true });
+  };
+  const list = f.deps.bunny.listApps;
+  const stale = await list();
+  const next = async () => (await advance(f.deps, operation)).outcome;
+  expect(await next()).toBe("replacement-first");
+  expect(await next()).toBe("create-uncertain-unavailable");
+  f.takeLease();
+  if (inventory === "duplicate") {
+    const apps = await list();
+    const successor = apps.find((app) => app.id === "app-2");
+    if (!successor) throw new Error("missing successor");
+    f.deps.bunny.listApps = async () => [
+      ...apps,
+      { ...successor, id: "other" },
+    ];
+    expect(await next()).toBe("duplicate-runner-apps");
+    expect(f.runners()[1]?.appId).toBeNull();
+  } else {
+    f.deps.bunny.listApps = async () => stale;
+    expect(await next()).toBe("create-unconfirmed");
+  }
+  if (inventory === "missing source") {
+    const lease = f.deps.lease();
+    const [source] = f.runners();
+    if (!lease || !source) throw new Error("missing source fixture");
+    await f.behaviour.remove(originalApp);
+    await markRunnerAppMissing(f.store, lease, source.id, originalApp, f.now);
+  }
+  f.deps.bunny.listApps = list;
+  f.advanceTime(60_000);
+  expect(await next()).toBe("app-found");
+  f.restart();
+  f.advanceTime(60_000);
+  expect(await next()).toBe("app-recorded");
+  expect(await next()).toBe("registration-pending");
+  return { f, next };
+}
+
+test.each(["stale", "duplicate"] as const)(
+  "a lost queue replacement resumes verification after takeover without renewing the drain deadline (%s)",
+  async (inventory) => {
+    const { f, next } = await rediscoveredReplacement(inventory);
+    f.register("app-2", { queue: "old" });
+    expect(await next()).toBe("registration-unknown-invalid-response");
+    f.registrations.pop();
+    f.register("app-2");
+    expect(await next()).toBe("registered");
+    expect(await next()).toBe("deadline");
+    expect(f.runners().map((r) => r.state)).toEqual(["ready", "ready"]);
+    expect(f.calls.create).toHaveLength(2);
+    expect(f.calls.pause).toEqual([]);
+    expect(f.calls.remove).toEqual([]);
+  },
+);
+
+test("a lost queue replacement can still register late when the source disappears during readback", async () => {
+  const { f, next } = await rediscoveredReplacement("missing source");
+  f.advanceTime(14 * 60_000);
+  expect(await next()).toBe("registration-timeout");
+  f.register("app-2");
+  await runPass({ ...f.deps, store: f.store });
+  expect(f.runners().map((r) => r.state)).toEqual(["deleted", "ready"]);
+  expect(f.calls.create).toHaveLength(2);
+  expect(f.calls.remove).toEqual([]);
+});
+
 test("a live queue move verifies the successor on the destination and resumes the old queue drain after restart", async () => {
   const { f, operation, originalApp } = await movingPool(2);
   expect((await advance(f.deps, operation)).outcome).toBe("replacement-first");
@@ -8422,7 +8501,7 @@ test("a live queue move verifies the successor on the destination and resumes th
 });
 
 test("a resumed queue move uses its own ready successor after a drain is superseded", async () => {
-  const { f, operation } = await movingPool(5, false, 2);
+  const { f, operation } = await movingPool(5, { originals: 2 });
   const original = f.runners()[1];
   if (!original?.appId) throw new Error("Missing second source");
   const originalApp = original.appId;
@@ -8465,7 +8544,7 @@ test("a resumed queue move uses its own ready successor after a drain is superse
 });
 
 test("a forced move reserves the source queue until Bunny confirms removal, even across restart", async () => {
-  const { f, operation, originalApp } = await movingPool(2, true);
+  const { f, operation, originalApp } = await movingPool(2, { force: true });
   const remove = f.behaviour.remove;
   f.behaviour.remove = async () => {};
   await run(f, operation, true, 30, "registered");
@@ -8482,3 +8561,196 @@ test("a forced move reserves the source queue until Bunny confirms removal, even
   expect(f.calls.remove).toEqual([originalApp]);
   expect(f.runners().filter((r) => r.state === "ready")).toHaveLength(1);
 });
+
+test("a wrong-queue successor fails readiness but permits confirmed cleanup after both rosters agree", async () => {
+  const { f, operation } = await movingPool(2);
+  await run(f, operation, false, 3, "created");
+  const successor = f.runners()[1];
+  if (!successor?.appId) throw new Error("missing queue successor");
+  f.register(successor.appId, {
+    id: "misrouted",
+    queue: "old",
+    job: runningJob,
+  });
+  f.agentState("misrouted").busy = true;
+  expect((await advance(f.deps, operation)).outcome).toBe(
+    "registration-unknown-invalid-response",
+  );
+  f.advanceTime(15 * 60_000);
+  expect((await advance(f.deps, operation)).outcome).toBe(
+    "registration-timeout",
+  );
+  const removal = await f.submit(
+    "pool-a",
+    "retire-runner",
+    { runnerId: successor.id, removeFailedQueueSuccessor: true },
+    successor.id,
+  );
+  const list = f.deps.buildkite.listAgents;
+  f.deps.buildkite.listAgents = async (id) => {
+    if (id !== "source") throw new ProviderError("unavailable", 503);
+    return list(id);
+  };
+  const blocked = async () => {
+    const result = await advance(f.deps, removal);
+    expect(result.outcome).toBe("retirement-identity-unknown");
+    f.advanceTime((result.nextAt ?? f.now) - f.now);
+  };
+  await blocked();
+  f.deps.buildkite.listAgents = list;
+  f.register(successor.appId);
+  await blocked();
+  f.registrations.pop();
+  expect(f.calls.pause).toEqual([]);
+  expect(f.calls.cancel).toEqual([]);
+  expect(f.calls.remove).toEqual([]);
+  expect((await run(f, removal, false, 4)).at(-1)).toBe("done");
+  expect(f.calls.pause).toEqual([expect.objectContaining({ id: "misrouted" })]);
+  expect(f.calls.cancel).toEqual([runningJob]);
+  expect(f.calls.remove).toEqual([successor.appId]);
+  expect(f.runners().map(({ state }) => state)).toEqual(["ready", "deleted"]);
+});
+
+test.each(["registration-timeout", "container-digest-mismatch"])(
+  "a failed queue successor allows confirmed removal after %s, leaving the source available for retry",
+  async (failure) => {
+    const timeout = failure === "registration-timeout";
+    const { f, operation, originalApp } = await movingPool(2, {
+      sidecar: !timeout,
+    });
+    await run(f, operation, false, 3, "created");
+    const [original, successor] = f.runners();
+    if (!original || !successor?.appId) throw new Error("missing queue pair");
+    const getApp = f.deps.bunny.getApp;
+    if (timeout) f.advanceTime(15 * 60_000);
+    else {
+      f.register(successor.appId, { id: "destination", job: runningJob });
+      f.agentState("destination").busy = true;
+      f.deps.bunny.getApp = async (id) => {
+        const app = await getApp(id);
+        for (const container of app.containers)
+          if (container.name === cacheSidecar.name)
+            container.imageDigest = digest;
+        return app;
+      };
+    }
+    expect((await advance(f.deps, operation)).outcome).toBe(failure);
+    expect(f.store.listPools(["pool-a"])[0]?.runners[1]).toMatchObject({
+      state: "starting",
+      failedQueueSuccessor: true,
+    });
+    const retire = (runnerId: string, confirm = true) =>
+      f.submit(
+        "pool-a",
+        "retire-runner",
+        { runnerId, ...(confirm ? { removeFailedQueueSuccessor: true } : {}) },
+        runnerId,
+      );
+    expect(await run(f, await retire(successor.id, false), false)).toEqual([
+      "runner-not-ready",
+    ]);
+    expect(await run(f, await retire(original.id), false)).toEqual([
+      "runner-not-ready",
+    ]);
+    expect(f.calls.remove).toEqual([]);
+    if (timeout) {
+      f.deps.bunny.getApp = async (id) => ({
+        ...(await getApp(id)),
+        id: originalApp,
+      });
+      expect(await run(f, await retire(successor.id), false)).toEqual([
+        "retirement-identity-invalid",
+      ]);
+      f.deps.bunny.getApp = getApp;
+    }
+    const removal = await retire(successor.id);
+    if (timeout) {
+      const remove = f.behaviour.remove;
+      f.behaviour.remove = async () => {
+        throw new ProviderWriteError("unavailable", 503, { uncertain: true });
+      };
+      expect((await advance(f.deps, removal)).outcome).toBe(
+        "forced-delete-unavailable",
+      );
+      f.advanceTime(3_600_000);
+      expect((await advance(f.deps, removal)).outcome).toBe(
+        "forced-delete-unconfirmed",
+      );
+      f.register(successor.appId);
+      await runPass({ ...f.deps, store: f.store });
+      expect(f.runners()[1]?.state).toBe("starting");
+      await remove(successor.appId);
+      f.behaviour.remove = remove;
+    }
+    f.restart();
+    if (timeout) f.advanceTime(120_000);
+    expect((await run(f, removal, false)).at(-1)).toBe(
+      timeout ? "forced-retirement" : "done",
+    );
+    expect(f.calls.remove).toEqual([successor.appId]);
+    expect(f.calls.cancel).toEqual(timeout ? [] : [runningJob]);
+    expect(f.runners().map((r) => r.state)).toEqual(["ready", "deleted"]);
+    expect(f.calls.create).toHaveLength(2);
+    f.deps.bunny.getApp = getApp;
+    const retry = await f.submit(
+      "pool-a",
+      "replace-runner",
+      { runnerId: original.id },
+      original.id,
+    );
+    expect((await run(f, retry, true, 50)).at(-1)).toBe("done");
+    expect(f.calls.remove).toEqual([successor.appId, originalApp]);
+  },
+);
+
+test.each(["status", "pause", "accepted"])(
+  "failed replacement removal remains fenced across %s",
+  async (boundary) => {
+    const { f, operation } = await movingPool(2);
+    await run(f, operation, false, 3, "created");
+    const next = f.runners()[1];
+    if (!next?.appId) throw new Error("missing replacement");
+    f.advanceTime(15 * 60_000);
+    expect((await advance(f.deps, operation)).outcome).toBe(
+      "registration-timeout",
+    );
+    const id = await f.submit(
+      "pool-a",
+      "retire-runner",
+      { runnerId: next.id, removeFailedQueueSuccessor: true },
+      next.id,
+    );
+    const tick = async () => (await advance(f.deps, id)).outcome;
+    if (boundary === "accepted") {
+      const remove = f.behaviour.remove;
+      f.behaviour.remove = async () => {};
+      expect(await tick()).toBe("forced-delete-accepted");
+      f.advanceTime(3 * 3_600_000);
+      expect(await tick()).toBe("forced-delete-unconfirmed");
+      f.restart();
+      f.register(next.appId);
+      expect(await tick()).toBe("forced-delete-unconfirmed");
+      await runPass({ ...f.deps, store: f.store });
+      expect(f.runners()[1]?.state).toBe("starting");
+      expect((await f.view(id))?.uncertain).toBe(true);
+      await remove(next.appId);
+      expect(await tick()).toBe("forced-retirement");
+      expect(f.calls.remove).toEqual([next.appId]);
+      return;
+    }
+    f.register(next.appId, { id: "late", job: runningJob });
+    f.agentState("late").busy = true;
+    const status = f.deps.buildkite.getAgentStatus;
+    f.deps.buildkite.getAgentStatus = async (registration) => {
+      if (boundary === "status") f.takeLease();
+      return status(registration);
+    };
+    f.behaviour.pause = async () => {
+      f.takeLease();
+    };
+    expect(await tick()).toBe("lease-lost-before-dispatch");
+    expect(f.calls.pause).toHaveLength(boundary === "status" ? 0 : 1);
+    expect(f.calls.cancel).toEqual([]);
+    expect(f.calls.remove).toEqual([]);
+  },
+);

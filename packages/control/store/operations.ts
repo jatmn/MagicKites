@@ -9,6 +9,7 @@ import {
 import { issueRunnerCredential } from "./runner-credentials.ts";
 import {
   additionalRegionsFromJson,
+  failedQueueSuccessorSql,
   runnerRegionSql,
   runnerQueue,
   type RunnerQueue,
@@ -177,6 +178,7 @@ export interface EngineRunner extends RunnerQueue {
   releaseVersion: string | null;
   state: string;
   registrationTimeout: RegistrationTimeout | null;
+  failedQueueSuccessor?: true;
   powerDrainRetryAt: number | null;
   /** The control loop's activity generation for the runner, or 0 before it observed one. */
   activityGeneration: number;
@@ -228,6 +230,8 @@ export interface EngineState {
   limits: CapacityLimits;
   /** The explicit retirement target or create-first upgrade original was reconciled as missing. */
   operationRunnerAppMissing: boolean;
+  /** The operation's runner used the previous queue, even if its app is gone. */
+  operationRunnerOnPreviousQueue: boolean;
 }
 
 function integer(value: unknown): number {
@@ -337,6 +341,10 @@ export async function loadEngineState(
               AND runner_id = CASE WHEN operations.kind = 'retire-runner' THEN json_extract(operations.target_json, '$.runnerId')
                 ELSE json_extract(operations.progress_json, '$.thenRetire') END
           ) AS operationRunnerAppMissing,
+          EXISTS (
+            SELECT 1 FROM runners WHERE pool_id = pools.pool_id AND runner_id = operations.runner_id
+              AND previous_queue_json IS NOT NULL
+          ) AS operationRunnerOnPreviousQueue,
           desired_version AS desiredVersion, image_namespace AS imageNamespace, image_name AS imageName,
           image_digest AS imageDigest, power_off AS powerOff, runner_resources_json AS runnerResourcesJson,
           extra_containers_json AS extraContainersJson, volumes_json AS volumesJson,
@@ -350,6 +358,7 @@ export async function loadEngineState(
           create_request_key AS createRequestKey, slot, planned_name AS plannedName, app_id AS appId,
           ${runnerRegionSql("runners")} AS region,
           release_digest AS releaseDigest, release_version AS releaseVersion, state,
+          (${failedQueueSuccessorSql}) AS failedQueueSuccessor,
           registration_timeout AS registrationTimeout, power_drain_retry_at AS powerDrainRetryAt,
           coalesce(runner_activity.generation, 0) AS activityGeneration,
           runners.resource_limits_json AS resourceLimitsJson,
@@ -379,6 +388,7 @@ export async function loadEngineState(
   return {
     operation: readOperation(operation),
     operationRunnerAppMissing: pool.operationRunnerAppMissing === 1,
+    operationRunnerOnPreviousQueue: pool.operationRunnerOnPreviousQueue === 1,
     pool: {
       poolId: text(pool.poolId),
       routingBackend: pool.routingBackend as RoutingBackendId,
@@ -429,6 +439,7 @@ export async function loadEngineState(
     },
     runners: runners!.map((runner) => ({
       ...runnerQueue(runner.previousQueueJson),
+      ...(runner.failedQueueSuccessor ? { failedQueueSuccessor: true } : {}),
       runnerId: text(runner.runnerId),
       registrationSince: integer(runner.registrationSince),
       createRequestKey: text(runner.createRequestKey),
@@ -564,6 +575,8 @@ export interface OperationStep {
   outcome?: string;
   insertRunner?: NewRunner & { poolId: string };
   updateRunner?: RunnerChange;
+  /** Recheck the failed destination and source before any forced cleanup effect. */
+  failedQueueApp?: string;
   /** A create's budget admission, checked and reserved in the same transaction. */
   budget?: BudgetAdmission;
 }
@@ -764,6 +777,15 @@ export async function commitOperationStep(
   if (step.budget)
     statements.push(
       ...budgetStatements(step.operationId, step.now, step.budget),
+    );
+  if (step.failedQueueApp)
+    statements.push(
+      guard(
+        "runner",
+        `EXISTS (SELECT 1 FROM runners WHERE runner_id = (SELECT runner_id FROM operations WHERE id = $id)
+      AND app_id = $appId AND ${failedQueueSuccessorSql})`,
+        { $id: step.operationId, $appId: step.failedQueueApp },
+      ),
     );
   const change = step.updateRunner;
   if (change) {

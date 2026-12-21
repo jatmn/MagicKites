@@ -299,12 +299,18 @@ const holdConfirmationMs = 150_000;
 type Hold = { until: number; checkedAt: number };
 
 type Intake =
-  | { paused: true; holds: Map<string, Hold>; priorPauses: Set<string> }
+  | {
+      paused: true;
+      operationId: string;
+      holds: Map<string, Hold>;
+      lookupUntil: Map<string, number>;
+    }
   | {
       paused: false;
       operationId: string;
       until: number;
       pending: Set<string>;
+      checked: Set<string>;
       discovered: boolean;
       completion?: Promise<void>;
     };
@@ -315,12 +321,13 @@ function intakeSetting(
   operationId: string,
 ): Intake {
   return paused
-    ? { paused, holds: new Map(), priorPauses: new Set() }
+    ? { paused, operationId, holds: new Map(), lookupUntil: new Map() }
     : {
         paused,
         operationId,
         until: at + holdDurationMs,
         pending: new Set(),
+        checked: new Set(),
         discovered: false,
       };
 }
@@ -971,7 +978,8 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
           sql: `SELECT o.id, o.pool_id AS poolId, o.kind, coalesce(o.activity_at, o.finished_at, o.next_at) AS at,
               json_extract(o.target_json, '$.pendingResume') AS pendingResume,
               json_extract(o.target_json, CASE o.kind WHEN 'pause-intake'
-                THEN '$.affectedAgents' ELSE '$.heldAgents' END) AS lookupIds
+                THEN '$.affectedAgents' ELSE '$.heldAgents' END) AS lookupIds,
+              json_extract(o.target_json, '$.pauseLookupUntil') AS pauseLookupUntil
             FROM operations AS o
             WHERE o.kind IN ('pause-intake', 'resume-intake')
               AND o.rowid = (
@@ -1001,12 +1009,22 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
           Number(row.at),
           String(row.id),
         );
-        if (row.lookupIds && Number(row.at) + holdDurationMs > now()) {
+        const expiry = Number(row.at) + holdDurationMs;
+        if (row.lookupIds && expiry > now()) {
           // Old operations can supply lookup IDs, never a confirmed hold.
-          const lookup = setting.paused ? setting.priorPauses : setting.pending;
           const ids: unknown = JSON.parse(String(row.lookupIds));
           if (Array.isArray(ids))
-            for (const id of ids) if (typeof id === "string") lookup.add(id);
+            for (const id of ids) {
+              if (typeof id !== "string") continue;
+              if (setting.paused) setting.lookupUntil.set(id, expiry);
+              else setting.pending.add(id);
+            }
+        }
+        if (setting.paused && row.pauseLookupUntil) {
+          const deadlines = JSON.parse(String(row.pauseLookupUntil));
+          for (const [agent, until] of Object.entries(deadlines))
+            if (typeof until === "number" && until > now())
+              setting.lookupUntil.set(agent, until);
         }
         intake.set(String(row.poolId), setting);
       }
@@ -1092,16 +1110,38 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       registration.connectionState !== "connected"
     )
       return false;
-    const ownsRunner = async () => {
-      const [rows] = await options.store.runBatch([
-        {
-          sql: `SELECT 1 FROM runners r JOIN pools p USING (pool_id)
+    const ownsRunner = async (pauseUntil?: number) => {
+      const owner = `SELECT 1 FROM runners r JOIN pools p USING (pool_id)
             WHERE r.pool_id = $pool AND r.app_id = $app AND r.deleted_at IS NULL
             AND r.app_missing = 0 AND r.supervised = 0 AND p.archived_at IS NULL
             AND p.routing_backend <> 'github'
             AND ($runner IS NULL OR r.runner_id = $runner)
-            AND coalesce(json_extract(r.previous_queue_json,'$.queueKey'), p.queue_key) = $queue`,
+            AND coalesce(json_extract(r.previous_queue_json,'$.queueKey'), p.queue_key) = $queue`;
+      // Save a lookup hint before even a background pause can reach Buildkite.
+      // Concurrent workers merge their own deadlines into this exact operation.
+      const [rows] = await options.store.runBatch([
+        {
+          sql:
+            pauseUntil === undefined
+              ? owner
+              : `UPDATE operations
+            SET target_json=json_set(target_json, '$.pauseLookupUntil', json_patch(
+              (SELECT json_group_object(key, value)
+                 FROM json_each(operations.target_json, '$.pauseLookupUntil')
+                WHERE value > $now), $hint))
+            WHERE id=$operation AND pool_id=$pool AND kind='pause-intake'
+              AND id=(SELECT id FROM operations WHERE pool_id=$pool
+                AND kind IN ('pause-intake','resume-intake')
+                ORDER BY coalesce(activity_at,finished_at,next_at) DESC, rowid DESC LIMIT 1)
+              AND EXISTS (${owner}) RETURNING id`,
           args: {
+            ...(pauseUntil === undefined
+              ? {}
+              : {
+                  $operation: setting.operationId,
+                  $now: now(),
+                  $hint: JSON.stringify({ [id]: pauseUntil }),
+                }),
             $pool: pool.id,
             $app: registration.bunnyAppId,
             $runner: agent.runnerId ?? null,
@@ -1113,13 +1153,20 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     };
     const status = await options.buildkite.getAgentStatus(registration, signal);
     signal.throwIfAborted();
-    const owned = await ownsRunner();
+    const applying =
+      setting.paused &&
+      !status.paused &&
+      status.connectionState === "connected";
+    const owned = await ownsRunner(
+      applying ? now() + holdDurationMs : undefined,
+    );
+    if (applying) await intakeCommit;
     signal.throwIfAborted();
     if (
       setting.paused &&
       (!owned || !status.paused || status.pausedNote !== intakePauseNote)
     )
-      setting.priorPauses.delete(id);
+      setting.lookupUntil.delete(id);
     if (!owned) {
       if (setting.paused) setting.holds.delete(id);
       return false;
@@ -1138,15 +1185,17 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
               ? Date.parse(status.pausedAt) +
                 status.pausedTimeoutInMinutes * 60_000
               : setting.holds.get(id)?.until;
-          if (until && Number.isFinite(until))
+          if (until && Number.isFinite(until)) {
             setting.holds.set(id, { until, checkedAt: now() });
-          else setting.holds.delete(id);
+            setting.lookupUntil.set(id, until);
+          } else setting.holds.delete(id);
         }
         return false;
       }
       setting.holds.delete(id);
       if (!options.buildkiteWrite.pauseAgent) return false;
       const until = now() + holdDurationMs;
+      setting.lookupUntil.set(id, until);
       await options.buildkiteWrite.pauseAgent(
         id,
         {
@@ -1259,13 +1308,16 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       const connected = collectConnectedAgents(pool, candidates);
       const connectedIds = new Set(connected.map((agent) => agent.id));
       if (setting.paused) {
+        const at = now();
+        for (const [id, until] of setting.lookupUntil)
+          if (until <= at) setting.lookupUntil.delete(id);
         if (complete)
           for (const id of setting.holds.keys())
             if (!connectedIds.has(id)) setting.holds.delete(id);
       } else {
         // Check visible agents immediately. Only a complete roster closes discovery.
-        if (!setting.discovered || !complete)
-          for (const id of connectedIds) setting.pending.add(id);
+        for (const id of connectedIds)
+          if (!setting.checked.has(id)) setting.pending.add(id);
         setting.discovered = complete;
         if (complete)
           for (const id of setting.pending)
@@ -1302,14 +1354,22 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         if (!item) return;
         const { pool, agent, setting } = item;
         const { id } = agent;
-        if (intake.get(pool.id) !== setting || changingAgents.has(id)) continue;
+        if (
+          intake.get(pool.id) !== setting ||
+          changingAgents.has(id) ||
+          (!setting.paused && setting.checked.has(id))
+        )
+          continue;
         changingAgents.add(id);
         try {
           const changed = await ("missing" in agent
             ? checkMissingAgent(pool.id, id, signal)
             : setAgentIntake(pool, agent, setting, signal));
           if (changed === "retry") continue;
-          if (!setting.paused) setting.pending.delete(id);
+          if (!setting.paused) {
+            setting.pending.delete(id);
+            setting.checked.add(id);
+          }
           if (changed) affected.push(id);
         } catch (error) {
           if (!(
@@ -2572,18 +2632,28 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       // A missing registration can still hold our pause. Retain lookup IDs
       // across a restart, never a previous observation's authority to write.
       const previous = intake.get(poolId);
-      if (!githubOnly && !setting.paused && previous)
-        setting.pending = new Set(
-          previous.paused
-            ? [...previous.priorPauses, ...previous.holds.keys()]
-            : previous.pending,
-        );
+      if (!githubOnly && previous) {
+        const inherit = (agent: string, until: number) => {
+          if (until <= now()) return;
+          if (setting.paused) setting.lookupUntil.set(agent, until);
+          else setting.pending.add(agent);
+        };
+        if (previous.paused) {
+          for (const [agent, until] of previous.lookupUntil)
+            inherit(agent, until);
+        } else {
+          for (const agent of previous.pending) inherit(agent, previous.until);
+        }
+      }
       const target = {
         poolId,
         paused,
         ...(!paused ? { pendingResume: !githubOnly } : {}),
         ...(!setting.paused && setting.pending.size
           ? { heldAgents: [...setting.pending] }
+          : {}),
+        ...(setting.paused && setting.lookupUntil.size
+          ? { pauseLookupUntil: Object.fromEntries(setting.lookupUntil) }
           : {}),
       };
       await options.store.runBatch(

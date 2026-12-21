@@ -2225,7 +2225,7 @@ test("a rolling queue keeps old jobs scoped and retries intake discovery across 
     },
   ]);
   const old = await h.buildkite.getAgent(agentAId);
-  const next = {
+  let next = {
     ...old,
     id: "agent-new",
     queue: "next-key",
@@ -2307,6 +2307,18 @@ test("a rolling queue keeps old jobs scoped and retries intake discovery across 
     intakeResumePending: true,
   });
   expect(h.calls.resumedAgents).toEqual([next.id]);
+  const status = h.buildkite.getAgentStatus;
+  let repeatChecks = 0;
+  h.buildkite.getAgentStatus = async (...args) => {
+    repeatChecks++;
+    return status(...args);
+  };
+  await h.route.syncPausedIntake();
+  await h.route.syncPausedIntake();
+  h.advance(10_001); // A refreshed partial roster still names the same agent.
+  await h.route.syncPausedIntake();
+  expect(repeatChecks).toBe(0);
+  h.buildkite.getAgentStatus = status;
   h.restart();
   source = "visible";
   h.advance(10_001);
@@ -2321,26 +2333,55 @@ test("a rolling queue keeps old jobs scoped and retries intake discovery across 
   expect(h.calls.resumedAgents).toEqual([next.id, agentAId]);
   expect(h.pauseNotes.get(next.id)).toBe("operator");
 
-  // A successful listing can still omit a registration we just paused.
+  // Only the destination is visible during the request. The background
+  // pass picks up the source later, even after the initial hold has expired.
   h.pauseNotes.delete(next.id);
-  await toggle(true);
+  source = "failed";
+  h.advance(10_001);
+  expect((await (await toggle(true)).json()).affectedAgents).toEqual([next.id]);
+  source = "visible";
+  h.advance(MAX_PAUSE_TIMEOUT_MINUTES * 60_000 + 1);
+  const expired = next.id;
+  h.pauseNotes.delete(expired);
+  next = { ...next, id: "replacement" };
+  expect((await h.route.syncPausedIntake()).toSorted()).toEqual([
+    agentAId,
+    next.id,
+  ]);
+  const audit = (await readActivity(h.store, ["pool-a"]))[0]?.operation?.target;
+  expect(audit).not.toHaveProperty(["pauseLookupUntil", expired]);
+  expect(audit).toMatchObject({
+    pauseLookupUntil: {
+      [agentAId]: expect.any(Number),
+      [next.id]: expect.any(Number),
+    },
+  });
   h.restart();
   source = "omitted";
   h.advance(10_001);
+  // Repeating pause while the source is hidden must retain its lookup ID.
+  expect((await (await toggle(true)).json()).affectedAgents).toEqual([]);
+  h.restart();
   expect(await (await toggle(false)).json()).toMatchObject({
     affectedAgents: [next.id],
     intakeResumePending: true,
   });
   expect(h.pauseNotes.get(agentAId)).toBe("magickites:intake-paused");
   h.restart();
+  const direct: string[] = [];
+  h.buildkite.getAgent = async (id) => {
+    direct.push(id);
+    return id === agentAId ? old : next;
+  };
   await h.route.syncPausedIntake();
+  expect(direct).toContain(agentAId);
   expect(
     (await readActivity(h.store, ["pool-a"]))[0]?.operation?.target,
   ).toMatchObject({ pendingResume: true });
   source = "visible";
   h.advance(10_001);
   await h.route.syncPausedIntake();
-  expect(h.calls.resumedAgents).toEqual([next.id, agentAId, next.id, agentAId]);
+  expect(h.calls.resumedAgents).toEqual([expired, agentAId, next.id, agentAId]);
   expect(
     (await readActivity(h.store, ["pool-a"]))[0]?.operation?.target,
   ).toMatchObject({ pendingResume: false });

@@ -215,6 +215,7 @@ function sameRunnerInputs(
         runner.plannedName === next.plannedName &&
         runner.releaseDigest === next.releaseDigest &&
         runner.state === next.state &&
+        runner.failedQueueSuccessor === next.failedQueueSuccessor &&
         runner.upgradeRegistrationTimedOut ===
           next.upgradeRegistrationTimedOut &&
         runner.sizeLabel === next.sizeLabel
@@ -603,6 +604,9 @@ export function createFleetReader(sources: FleetSources) {
           ...(replicasByRegion !== undefined ? { replicasByRegion } : {}),
           name: runner.plannedName,
           state: runner.state,
+          ...(runner.failedQueueSuccessor
+            ? { failedQueueSuccessor: true as const }
+            : {}),
           ...(runner.upgradeRegistrationTimedOut
             ? { upgradeRegistrationTimedOut: true as const }
             : {}),
@@ -925,6 +929,9 @@ export function createFleetReader(sources: FleetSources) {
                 id: runner.runnerId,
                 name: runner.plannedName,
                 state: runner.state,
+                ...(runner.failedQueueSuccessor
+                  ? { failedQueueSuccessor: true as const }
+                  : {}),
                 ...(runner.upgradeRegistrationTimedOut
                   ? { upgradeRegistrationTimedOut: true as const }
                   : {}),

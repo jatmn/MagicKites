@@ -552,6 +552,7 @@ export interface RunnerRecord extends RunnerQueue {
   releaseVersion?: string;
   state: string;
   upgradeRegistrationTimedOut?: true;
+  failedQueueSuccessor?: true;
   resourceLimits?: RunnerResourceLimits;
   sizeLabel?: string;
 }
@@ -561,6 +562,7 @@ export type RunnerRecordRow = Omit<
   | "plannedRegion"
   | "previousQueue"
   | "upgradeRegistrationTimedOut"
+  | "failedQueueSuccessor"
   | "resourceLimits"
   | "sizeLabel"
   | "releaseVersion"
@@ -570,6 +572,7 @@ export type RunnerRecordRow = Omit<
   releaseVersion: string | null;
   poolId: string;
   upgradeRegistrationTimedOut: number | null;
+  failedQueueSuccessor: number;
   resourceLimitsJson: string | null;
   sizeLabel: string | null;
 };
@@ -636,6 +639,18 @@ export const listPoolsSql = `
   ORDER BY pool_id
 `;
 
+/** Only a failed create-first replacement of an app still on the source queue.
+ * A pool can have unrelated starts, and a digest failure has no timeout marker. */
+export const failedQueueSuccessorSql = `runners.state = 'starting' AND runners.app_id IS NOT NULL
+  AND runners.previous_queue_json IS NULL AND runners.supervised = 0 AND EXISTS (
+    SELECT 1 FROM operations o JOIN runners source ON source.runner_id = o.runner_id AND source.pool_id = o.pool_id
+    WHERE o.id = substr(runners.create_request_key, 1, length(runners.create_request_key) - length(runners.slot) - 1)
+      AND runners.create_request_key = o.id || ':' || runners.slot AND o.pool_id = runners.pool_id
+      AND o.kind = 'replace-runner' AND o.phase = 'needs_attention' AND o.provider_effect_uncertain = 0
+      AND o.error_code IN ('registration-timeout', 'container-digest-mismatch')
+      AND source.previous_queue_json IS NOT NULL AND source.deleted_at IS NULL AND source.state = 'ready'
+      AND source.app_id IS NOT NULL AND source.app_id <> runners.app_id)`;
+
 export const listRunnersSql = `
   SELECT pool_id AS poolId, runner_id AS runnerId, slot, planned_name AS plannedName,
     planned_region AS plannedRegion,
@@ -643,6 +658,7 @@ export const listRunnersSql = `
     nullif(json_remove(resource_limits_json, '$.sidecarPins'), '{}') AS resourceLimitsJson,
     size_label AS sizeLabel,
     previous_queue_json AS previousQueueJson,
+    (${failedQueueSuccessorSql}) AS failedQueueSuccessor,
     CASE WHEN state = 'starting' AND registration_timeout = 'upgrade' THEN 1 END AS upgradeRegistrationTimedOut
   FROM runners WHERE deleted_at IS NULL AND ${selectedPool}
   ORDER BY pool_id, slot
@@ -718,6 +734,7 @@ export function assemblePools(
     poolId,
     plannedRegion,
     upgradeRegistrationTimedOut,
+    failedQueueSuccessor,
     previousQueueJson,
     resourceLimitsJson,
     sizeLabel,
@@ -729,6 +746,7 @@ export function assemblePools(
       ...(plannedRegion ? { plannedRegion } : {}),
       ...runnerQueue(previousQueueJson),
       ...(releaseVersion ? { releaseVersion } : {}),
+      ...(failedQueueSuccessor ? { failedQueueSuccessor: true } : {}),
       ...(upgradeRegistrationTimedOut
         ? { upgradeRegistrationTimedOut: true }
         : {}),

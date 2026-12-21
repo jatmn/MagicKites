@@ -49,6 +49,12 @@ export interface RoutingBackend {
     queueId: string,
     options?: RegistrationListOptions,
   ): Promise<Registration[]>;
+  /** Only for confirmed removal of a failed queue successor, never readiness. */
+  listFailedQueueApp?(
+    source: Source<RoutingReads>,
+    queueId: string,
+    appId: string,
+  ): Promise<Registration[]>;
   readRegistration(
     source: Source<RoutingLookup>,
     id: string,
@@ -441,10 +447,27 @@ class MovingBuildkiteBackend extends BuildkiteBackend {
     super();
   }
 
-  override async listRegistrations(
+  override listRegistrations(
     source: Source<RoutingReads>,
     queueId: string,
     options?: RegistrationListOptions,
+  ) {
+    return this.roster(source, queueId, options);
+  }
+
+  listFailedQueueApp(
+    source: Source<RoutingReads>,
+    queueId: string,
+    appId: string,
+  ) {
+    return this.roster(source, queueId, undefined, appId);
+  }
+
+  private async roster(
+    source: Source<RoutingReads>,
+    queueId: string,
+    options?: RegistrationListOptions,
+    cleanupApp?: string,
   ) {
     const expected = new Map<string, string>();
     for (const { appId, previousQueue } of this.runners) {
@@ -459,8 +482,11 @@ class MovingBuildkiteBackend extends BuildkiteBackend {
         throw new ProviderError("invalid-response");
       expected.set(appId, previousQueue?.queueKey ?? this.destination);
     }
+    if (cleanupApp && expected.get(cleanupApp) !== this.destination)
+      throw new ProviderError("invalid-response");
     // Only pass the abort signal. Interactive pagination can return a partial roster.
-    const partial = this.includeExternal && options?.onIncompleteRoster;
+    const partial =
+      !cleanupApp && this.includeExternal && options?.onIncompleteRoster;
     const failures: unknown[] = [];
     const read = async (id: string) => {
       try {
@@ -485,16 +511,26 @@ class MovingBuildkiteBackend extends BuildkiteBackend {
       [current, this.destination],
       [previous, this.previous.queueKey],
     ] as const) {
+      const matchedOtherQueue = listed.length > 0;
       for (const agent of agents) {
         if (seen.has(agent.id)) throw new ProviderError("invalid-response");
         seen.add(agent.id);
         if (!agent.bunnyAppId || !expected.has(agent.bunnyAppId)) {
           // External agents can accept direct jobs, but never count towards
           // managed capacity or participate in retirement.
-          if (this.includeExternal && agent.queue === key) listed.push(agent);
+          if (!cleanupApp && this.includeExternal && agent.queue === key)
+            listed.push(agent);
           continue;
         }
-        if (agent.queue !== key || expected.get(agent.bunnyAppId) !== key)
+        if (cleanupApp && agent.bunnyAppId !== cleanupApp) continue;
+        // A failed app can be on either verified queue, but evidence from
+        // both is ambiguous. Ordinary observations still require its planned route.
+        if (
+          agent.queue !== key ||
+          (cleanupApp
+            ? matchedOtherQueue
+            : expected.get(agent.bunnyAppId) !== key)
+        )
           throw new ProviderError("invalid-response");
         listed.push(agent);
       }
