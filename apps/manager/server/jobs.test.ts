@@ -1484,9 +1484,17 @@ test("intake respects operator pauses, unmanaged queue members and supervisors a
   expect(await h.route.syncPausedIntake()).toEqual([]);
   h.pauseNotes.delete(agent.id);
   expect(await h.route.syncPausedIntake()).toEqual([agent.id]);
+  // An operator resumes and pauses again between roster reads. The flag never changes.
+  h.pools[0] = { ...pool, queueAgents: [{ ...agent, paused: true }] };
   h.pauseNotes.set(agent.id, null);
-  h.advance(24 * 3_600_000);
+  h.advance(60_000);
   expect(await h.route.syncPausedIntake()).toEqual([]);
+  const status = await (await h.get("/v1/jobs?pool=pool-a", 200)).json();
+  expect(status.pools[0]).toMatchObject({
+    intakePauseRequested: true,
+    intakePaused: false,
+    buildkiteHoldUntil: null,
+  });
   expect((await toggle(false)).status).toBe(200);
   expect(h.calls.resumedAgents).toEqual([]);
   expect(h.pauseNotes.has(agent.id)).toBe(true);
@@ -2649,12 +2657,19 @@ test("shared Jobs preserves dispatch order, actual GitHub matches and scoped app
       sql: "UPDATE github_jobs SET status = 'in_progress', started_at = 203, runner_name = 'jit' WHERE job_id = 2",
     },
   ]);
+  h.pauseNotes.set(agentAId, "operator");
+  await h.post("/v1/jobs/intake", { poolId: "pool-a", paused: true }, 200);
   const snapshot = await (await h.get("/v1/jobs", 200)).json();
   expect(snapshot.pools).toMatchObject([
     { poolId: "pool-a", awaitingApproval: 51, runningCount: 2, queueDepth: 4 },
   ]);
   expect(snapshot.waiting).toMatchObject([
-    { id: waitingJob1Id, source: "buildkite", position: 1 },
+    {
+      id: waitingJob1Id,
+      source: "buildkite",
+      position: 1,
+      waitingReason: "Pool intake paused",
+    },
     {
       id: "1",
       source: "github",
@@ -2664,7 +2679,11 @@ test("shared Jobs preserves dispatch order, actual GitHub matches and scoped app
       agentQueryRules: ["linux", "self-hosted", "x64", "magickites"],
     },
     { id: waitingJob2Id, source: "buildkite", position: 3 },
-    { id: waitingJob3Id, providerOnly: true },
+    {
+      id: waitingJob3Id,
+      providerOnly: true,
+      waitingReason: "Waiting in Buildkite",
+    },
   ]);
   expect(snapshot.running).toMatchObject([
     { source: "buildkite" },

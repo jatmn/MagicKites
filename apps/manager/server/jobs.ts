@@ -274,8 +274,12 @@ const hour = 3_600_000;
 const holdDurationMs = MAX_PAUSE_TIMEOUT_MINUTES * 60_000;
 const intakePauseNote = "magickites:intake-paused";
 
+// A steady paused flag can hide an intervening operator resume and pause.
+const holdRecheckMs = 30_000;
+type Hold = { until: number; checkedAt: number };
+
 type Intake =
-  | { paused: true; holds: Map<string, number> }
+  | { paused: true; holds: Map<string, Hold> }
   | { paused: false; until: number; pending?: Set<string> };
 
 function intakeSetting(paused: boolean, at: number): Intake {
@@ -892,7 +896,13 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
 
   // Supervisor claims are gated transactionally. Buildkite pauses are finite:
   // the provider rejects extensions and may dispatch between expiry and reconciliation.
-  function pauseState(pool: PoolSnapshot | undefined, poolId = pool?.id) {
+  function pauseState(
+    pool: PoolSnapshot | undefined,
+    poolId = pool?.id,
+  ): Pick<
+    PoolQueueSummary,
+    "intakePaused" | "intakePauseRequested" | "buildkiteHoldUntil"
+  > {
     const setting = poolId && intake.get(poolId);
     if (!setting || !setting.paused) return { intakePaused: false };
     const requested = { intakePauseRequested: true };
@@ -905,10 +915,18 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         !agents.length)
     )
       return { ...requested, intakePaused: true };
+    const observedAt = now();
     const until =
       pool?.queueAgentsStale || !agents.length
         ? 0
-        : Math.min(...agents.map(({ id }) => setting.holds.get(id) ?? 0));
+        : Math.min(
+            ...agents.map(({ id }) => {
+              const hold = setting.holds.get(id);
+              return hold && observedAt - hold.checkedAt < 2 * holdRecheckMs
+                ? hold.until
+                : 0;
+            }),
+          );
     const confirmed = until > now();
     return {
       ...requested,
@@ -958,11 +976,15 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     if (setting.paused) {
       if (status.paused) {
         if (status.pausedNote !== intakePauseNote) setting.holds.delete(id);
-        else if (status.pausedAt && status.pausedTimeoutInMinutes) {
+        else {
           const until =
-            Date.parse(status.pausedAt) +
-            status.pausedTimeoutInMinutes * 60_000;
-          if (Number.isFinite(until)) setting.holds.set(id, until);
+            status.pausedAt && status.pausedTimeoutInMinutes
+              ? Date.parse(status.pausedAt) +
+                status.pausedTimeoutInMinutes * 60_000
+              : setting.holds.get(id)?.until;
+          if (until && Number.isFinite(until))
+            setting.holds.set(id, { until, checkedAt: now() });
+          else setting.holds.delete(id);
         }
         return false;
       }
@@ -977,7 +999,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         },
         signal,
       );
-      setting.holds.set(id, until);
+      setting.holds.set(id, { until, checkedAt: now() });
     } else if (
       status.paused &&
       status.pausedNote === intakePauseNote &&
@@ -1046,9 +1068,12 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       for (const agent of connected) {
         if (changingAgents.has(agent.id)) continue;
         if (setting.paused) {
+          const hold = setting.holds.get(agent.id);
           if (
             agent.paused === true &&
-            (setting.holds.get(agent.id) ?? 0) > now()
+            hold &&
+            hold.until > now() &&
+            now() - hold.checkedAt < holdRecheckMs
           )
             continue;
         } else if (setting.pending && !setting.pending.has(agent.id)) continue;
@@ -1448,15 +1473,17 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         );
       const pool =
         bucket === "__unmatched__" ? null : (poolById.get(bucket) ?? null);
-      const paused = pool
-        ? pauseState(pool).intakePaused || pool.power?.off === true
-        : false;
+      const paused = pool && pauseState(pool);
+      const providerPaused =
+        paused?.buildkiteHoldUntil != null || pool?.power?.off === true;
+      const claimsPaused =
+        paused?.intakePauseRequested === true || pool?.power?.off === true;
       const overBudget = pool ? poolIsOverBudget(pool.id, budgets) : false;
       const startingRunner = pool ? poolHasStartingRunner(pool) : false;
       const atMaximum = pool ? poolIsAtMaximum(pool) : false;
       const waitingReason = classifyWaitingReason({
         hasMatchingPool: pool !== null,
-        intakePaused: paused,
+        intakePaused: providerPaused,
         overBudget,
         startingRunner,
         atMaximum,
@@ -1501,9 +1528,12 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
           position: index + 1,
           queuedAt: job.queuedAt,
           waitSeconds,
-          waitingReason: job.providerOnly
-            ? "Waiting in Buildkite"
-            : waitingReason,
+          waitingReason:
+            job.receiptId && claimsPaused
+              ? "Pool intake paused"
+              : job.providerOnly && !providerPaused
+                ? "Waiting in Buildkite"
+                : waitingReason,
         });
       });
     }
