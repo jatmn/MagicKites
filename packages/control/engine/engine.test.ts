@@ -574,6 +574,7 @@ test("scales a pool up one runner at a time and verifies each registration", asy
     registryId: "4821",
     image: { namespace: "jatmn", name: "runner", tag: "0.2.0", digest },
     environment: {
+      RUNNER_MODE: "buildkite",
       BUILDKITE_AGENT_TOKEN: "agent-token-pool-a",
       BUILDKITE_AGENT_QUEUE: "queue-pool-a",
       BUILDKITE_AGENT_NAME: "pool-a-01",

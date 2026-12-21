@@ -167,6 +167,7 @@ export class BuildkiteBackend implements RoutingBackend {
     name: string,
   ): Record<string, string> {
     return {
+      RUNNER_MODE: "buildkite",
       BUILDKITE_AGENT_TOKEN: agentToken,
       BUILDKITE_AGENT_QUEUE: queueKey,
       BUILDKITE_AGENT_NAME: name,
