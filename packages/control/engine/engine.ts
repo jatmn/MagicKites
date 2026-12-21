@@ -2152,7 +2152,8 @@ async function startUpgradeSmoke(
       step.routing.isReady(agent, target.appId, state.pool.queueKey, release),
     );
     const registered = matches[0];
-    if (matches.length !== 1 || !registered?.bunnyPodId)
+    // A packed successor registers one agent per container, as its first verification required.
+    if (matches.length !== runnerCapacity(runner) || !registered?.bunnyPodId)
       return step.later(now + reconcileMs, "upgrade-smoke-pod-unknown");
     target = {
       ...target,

@@ -2918,10 +2918,8 @@ test("a create-first upgrade waits for the successor smoke job before starting r
   expect(attempts).toHaveLength(1);
 });
 
-test("a retried smoke check sends a new build for the same successor and finishes the upgrade", async () => {
-  const f = await fixture();
-  const [original] = await poolOf(f, 1);
-  if (!original?.appId) throw new Error("No original runner");
+test("a retried smoke check sends a new build for the same packed successor and finishes the upgrade", async () => {
+  const { f, oldRunner, oldAppId } = await packedPool();
   const attempts: string[] = [];
   f.deps.upgradeSmoke = {
     matchesCluster: async () => true,
@@ -2932,12 +2930,17 @@ test("a retried smoke check sends a new build for the same successor and finishe
     read: async ({ requestId }) =>
       requestId === attempts[0] ? "failed" : "passed",
   };
-  const id = await store_submit_system(f, original.id, { upgrade: true });
+  const id = await store_submit_system(f, oldRunner.id, { upgrade: true });
   expect(await retryUpgradeSmoke(f.store, id, "1234", f.now)).toBe(false);
   await advance(f.deps, id);
   await advance(f.deps, id);
-  const successor = f.runners().find((runner) => runner.id !== original.id);
-  f.register(String(successor?.appId));
+  const successor = f.runners().find((runner) => runner.id !== oldRunner.id);
+  for (let i = 1; i <= 3; i++)
+    f.register(String(successor?.appId), {
+      id: `new-agent-${i}`,
+      name: `${successor?.name}-c${i}`,
+    });
+  f.advanceTime(15_000);
   expect((await advance(f.deps, id)).outcome).toBe("upgrade-smoke-intent");
   expect((await advance(f.deps, id)).outcome).toBe("upgrade-smoke-failed");
   expect(await f.view(id)).toMatchObject({
@@ -2955,8 +2958,8 @@ test("a retried smoke check sends a new build for the same successor and finishe
   expect(f.runners().find((runner) => runner.id === successor?.id)?.state).toBe(
     "ready",
   );
-  expect((await run(f, id, true, 80)).at(-1)).toBe("done");
-  expect(f.calls.remove).toEqual([original.appId]);
+  expect((await run(f, id, false, 80)).at(-1)).toBe("done");
+  expect(f.calls.remove).toEqual([oldAppId]);
   expect(
     f.observe
       .query(
