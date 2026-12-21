@@ -343,7 +343,7 @@ test("operator-facing UI components and messages use maximum wording instead of 
       },
     }),
   ).toMatch(
-    /started by automatic scaling\. Smoke check run again by GitHub user 1234\.$/,
+    /started by automatic scaling\. Smoke check retry requested by GitHub user 1234\.$/,
   );
 
   const clamps = describeScalingClamps(

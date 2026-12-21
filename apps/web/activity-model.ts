@@ -921,7 +921,7 @@ export function describeActivity(entry: ActivityView): string {
         : `${phaseLabel}${reason ? `: ${reason}` : ""}`;
     const confirmation = uncertain ? ", still being confirmed" : "";
     const retried = smokeRetry
-      ? ` Smoke check run again by ${who(smokeRetry.actor)}.`
+      ? ` Smoke check retry requested by ${who(smokeRetry.actor)}.`
       : "";
     const activity = `${describeOperationAction(entry.action)}${runners} on ${where}, ${state}${confirmation}, started by ${who(entry.actor)}.${retried}`;
     if (inventoryFailure)
