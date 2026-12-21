@@ -1426,7 +1426,39 @@ test("Jobs routes keep pool filters and isolate failures, approvals and history"
     queries.setQueryData(queryKey, data);
     const failed = parseDashboardRoute("#/jobs/failed?pool=pool-a");
     if (failed.section !== "jobs") throw new Error("Expected Jobs route");
+    const url = "https://github.com/example/app/actions/runs/41/job/71";
+    queries.setQueryData(
+      [
+        "job-history",
+        "source=github&state=unsuccessful&pool=pool-a&from=2023-11-08",
+        100,
+        "*",
+      ],
+      {
+        access: data.access,
+        jobs: [
+          {
+            ...data.recentFailed[0],
+            source: "github",
+            id: "github-71",
+            buildId: "41",
+            label: "Actions test",
+            outcome: "failed",
+            conclusion: "failure",
+            failedStep: "Run tests",
+            webUrl: url,
+            exitStatus: null,
+            startedAt: 1,
+          },
+        ],
+      },
+    );
     jobs.setRoute(failed);
+    expect(html).toContain("Step “Run tests” failed");
+    expect(html).toContain('href="#/jobs/build?source=github&amp;build=41"');
+    expect(html).toContain('href="' + url + '"');
+    expect(html).toContain("Open GitHub");
+    expect(html).not.toContain("Actions for Actions test");
     expect(html).toContain("Failure reason");
     expect(html).toContain("Integration");
     expect(html).not.toContain("Running job");

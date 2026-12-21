@@ -316,6 +316,25 @@ export function JobHistoryTable({
   );
 }
 
+export function useJobHistoryPage(
+  query: string,
+  access: Access,
+  enabled = true,
+  refetchInterval: number | false = false,
+) {
+  return useQuery(
+    {
+      queryKey: ["job-history", query, access.githubUserId, access.pools],
+      queryFn: ({ signal }) =>
+        loadPage(new URLSearchParams(query), access, signal),
+      gcTime: 0,
+      enabled,
+      refetchInterval,
+    },
+    queries,
+  );
+}
+
 export function JobHistory({
   query,
   access,
@@ -328,14 +347,7 @@ export function JobHistory({
   pools: JobsResponse["pools"];
 }) {
   const params = new URLSearchParams(query);
-  const { data, isError } = useQuery(
-    {
-      queryKey: ["job-history", query, access.githubUserId, access.pools],
-      queryFn: ({ signal }) => loadPage(params, access, signal),
-      gcTime: 0,
-    },
-    queries,
-  );
+  const { data, isError } = useJobHistoryPage(query, access);
   const exporting = useRef<AbortController | null>(null);
   useEffect(() => () => exporting.current?.abort(), []);
   const [message, setMessage] = useState("");
@@ -441,7 +453,11 @@ export function JobHistory({
           </FormField>
           {(
             [
-              ["state", "Outcome", states],
+              [
+                "state",
+                "Outcome",
+                { ...states, unsuccessful: "Failed, timed out or canceled" },
+              ],
               ["source", "Source", sources],
             ] as const
           ).map(([name, label, options]) => (

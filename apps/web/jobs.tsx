@@ -1,3 +1,4 @@
+import type { FinishedJob } from "../../packages/control/store/job-history.ts";
 import type { DataTableColumn } from "./ui/table.tsx";
 import { QueryObserver } from "@tanstack/react-query";
 import { useMemo, useState, type ReactNode } from "react";
@@ -20,7 +21,9 @@ import {
   jobEndingItems,
   jobHistoryHref,
   sameJobsAccess,
+  states,
   timeColumn,
+  useJobHistoryPage,
 } from "./job-history.tsx";
 import { BuildView, type RunnerLookup } from "./build-view.tsx";
 import {
@@ -354,7 +357,16 @@ function QueueControls({
 }
 
 type LiveJob = RunningJobView | WaitingJobView | Hold;
-type Job = RunningJobView | WaitingJobView | RecentFailedJobView;
+type GitHubFailure = FinishedJob & {
+  source: "github";
+  label: string;
+  poolName: string | null;
+};
+type FailedRow = {
+  job: RecentFailedJobView | GitHubFailure;
+  group: FailedBuildGroup | null;
+};
+type Job = RunningJobView | WaitingJobView | FailedRow["job"];
 
 function JobLink({ job }: { job: Job }) {
   const source =
@@ -385,7 +397,7 @@ function JobLink({ job }: { job: Job }) {
 }
 
 /** GitHub rows link the pull request, or the Actions job without one. */
-function LiveJobLink({ job }: { job: LiveJob }) {
+function JobWithSourceLink({ job }: { job: LiveJob | GitHubFailure }) {
   if ("reason" in job)
     return (
       <span className="flex flex-wrap gap-x-2">
@@ -416,7 +428,7 @@ function PoolLink({ job }: { job: Job }) {
   );
 }
 
-function JobActions({ job, children }: { job: Job; children: ReactNode }) {
+function JobActions({ job, children }: { job: Job; children?: ReactNode }) {
   const github = "source" in job && job.source === "github";
   const url = safeExternalJobUrl(job.webUrl, github ? "github" : "buildkite");
   const retried =
@@ -589,8 +601,9 @@ function matchesJob(job: Job | Hold, query: string) {
           job.repository,
           job.pipelineName,
           job.poolName,
-          job.queue,
+          "queue" in job ? job.queue : null,
           job.buildNumber,
+          "failedStep" in job ? job.failedStep : null,
           "runnerName" in job ? job.runnerName : null,
           "waitingReason" in job ? job.waitingReason : null,
           "failureReason" in job ? job.failureReason : null,
@@ -646,21 +659,26 @@ function failedColumns(
   canManage: (job: Job) => boolean,
   executeRetry: (job: RecentFailedJobView, high: boolean) => void,
   executeRetryBuild: (group: FailedBuildGroup, high: boolean) => void,
-): DataTableColumn<{
-  job: RecentFailedJobView;
-  group: FailedBuildGroup | null;
-}>[] {
+): DataTableColumn<FailedRow>[] {
   return [
     {
       id: "job",
       header: "Job",
-      cell: ({ job }) => <JobLink job={job} />,
+      cell: ({ job }) =>
+        "outcome" in job && job.pullUrl ? (
+          <JobWithSourceLink job={job} />
+        ) : (
+          <JobLink job={job} />
+        ),
     },
     {
       id: "build",
       header: "Build",
       cell: ({ job }) => {
-        const label = `${job.pipelineName} #${job.buildNumber}`;
+        const label =
+          "outcome" in job
+            ? (job.pipelineName ?? "GitHub Actions")
+            : `${job.pipelineName} #${job.buildNumber}`;
         return job.repository ? (
           <>
             {label}
@@ -674,15 +692,14 @@ function failedColumns(
     {
       id: "status",
       header: "Status",
-      cell: ({ job }) => (
-        <StatusBadge tone={job.state === "canceled" ? "attention" : "critical"}>
-          {job.state === "canceled"
-            ? "Canceled"
-            : job.state === "timed_out"
-              ? "Timed out"
-              : "Failed"}
-        </StatusBadge>
-      ),
+      cell: ({ job }) => {
+        const { outcome } = "outcome" in job ? job : endedJob(job);
+        return (
+          <StatusBadge tone={outcome === "canceled" ? "attention" : "critical"}>
+            {states[outcome]}
+          </StatusBadge>
+        );
+      },
     },
     {
       id: "pool",
@@ -693,7 +710,7 @@ function failedColumns(
       id: "reason",
       header: "Failure reason",
       cell: ({ job }) => {
-        const ended = endedJob(job);
+        const ended = "outcome" in job ? job : endedJob(job);
         const { reason } = diagnoseJob(ended);
         return (
           <DetailsSheet
@@ -715,38 +732,41 @@ function failedColumns(
     {
       id: "actions",
       header: "Actions",
-      cell: ({ job, group }) => (
-        <JobActions job={job}>
-          <DropdownMenuItem
-            disabled={controlsDisabled || !canManage(job)}
-            onSelect={() => void executeRetry(job, false)}
-          >
-            Retry job
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            disabled={controlsDisabled || !canManage(job)}
-            onSelect={() => void executeRetry(job, true)}
-          >
-            Retry with high priority
-          </DropdownMenuItem>
-          {group && (
-            <>
-              <DropdownMenuItem
-                disabled={controlsDisabled || !group.jobs.some(canManage)}
-                onSelect={() => void executeRetryBuild(group, false)}
-              >
-                {retryBuildLabel(group, false)}
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                disabled={controlsDisabled || !group.jobs.some(canManage)}
-                onSelect={() => void executeRetryBuild(group, true)}
-              >
-                {retryBuildLabel(group, true)}
-              </DropdownMenuItem>
-            </>
-          )}
-        </JobActions>
-      ),
+      cell: ({ job, group }) =>
+        "outcome" in job ? (
+          <JobActions job={job} />
+        ) : (
+          <JobActions job={job}>
+            <DropdownMenuItem
+              disabled={controlsDisabled || !canManage(job)}
+              onSelect={() => void executeRetry(job, false)}
+            >
+              Retry job
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              disabled={controlsDisabled || !canManage(job)}
+              onSelect={() => void executeRetry(job, true)}
+            >
+              Retry with high priority
+            </DropdownMenuItem>
+            {group && (
+              <>
+                <DropdownMenuItem
+                  disabled={controlsDisabled || !group.jobs.some(canManage)}
+                  onSelect={() => void executeRetryBuild(group, false)}
+                >
+                  {retryBuildLabel(group, false)}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  disabled={controlsDisabled || !group.jobs.some(canManage)}
+                  onSelect={() => void executeRetryBuild(group, true)}
+                >
+                  {retryBuildLabel(group, true)}
+                </DropdownMenuItem>
+              </>
+            )}
+          </JobActions>
+        ),
     },
   ];
 }
@@ -759,7 +779,7 @@ function liveColumns(
     {
       id: "job",
       header: "Job",
-      cell: (job) => <LiveJobLink job={job} />,
+      cell: (job) => <JobWithSourceLink job={job} />,
     },
     { id: "status", header: "Status", cell: liveStatus },
     {
@@ -1273,11 +1293,49 @@ export function JobsPanel({
   const waiting = scoped.waiting.filter((job) => matchesJob(job, query));
   const holds = scoped.holds.filter((job) => matchesJob(job, query));
   const live: LiveJob[] = [...running, ...waiting, ...holds];
-  const failed = failedGroups.flatMap((group) =>
+  const failed: FailedRow[] = failedGroups.flatMap((group) =>
     group.jobs
       .filter((job) => matchesJob(job, query))
       .map((job, index) => ({ job, group: index === 0 ? group : null })),
   );
+  const github = selectedPool
+    ? selectedPool.awaitingApproval !== undefined
+    : data.githubPolicy;
+  // Only the Failed tab needs history. Scope and filter before the page limit.
+  const includeGitHub = view === "failed" && !!github;
+  const githubFilters = {
+    source: "github",
+    state: "unsuccessful",
+    ...(activePoolId ? { pool: activePoolId } : {}),
+  };
+  const history = useJobHistoryPage(
+    includeGitHub
+      ? new URLSearchParams({
+          ...githubFilters,
+          from: new Date(data.generatedAt - 6 * 86_400_000)
+            .toISOString()
+            .slice(0, 10),
+        }).toString()
+      : "",
+    data.access,
+    includeGitHub,
+    jobsRefreshMs,
+  );
+  if (includeGitHub && history.isSuccess) {
+    const names = new Map(
+      scoped.pools.map((pool) => [pool.poolId, pool.poolName]),
+    );
+    for (const row of history.data.jobs) {
+      if (row.source !== "github") continue;
+      const job: GitHubFailure = {
+        ...row,
+        source: row.source,
+        label: row.label ?? "GitHub job",
+        poolName: names.get(row.poolId) ?? null,
+      };
+      if (matchesJob(job, query)) failed.push({ job, group: null });
+    }
+  }
   const controlsDisabled = busyKey !== null;
   function canManage(job: Job) {
     return (
@@ -1396,9 +1454,17 @@ export function JobsPanel({
     (total, entry) => total + (entry.awaitingApproval ?? 0),
     0,
   );
-  const github = selectedPool
-    ? selectedPool.awaitingApproval !== undefined
-    : data.githubPolicy;
+  const historyNotice = !includeGitHub
+    ? undefined
+    : history.isError
+      ? {
+          message: "Couldn’t load recent GitHub failures.",
+          actionLabel: "Retry",
+          onAction: () => void history.refetch(),
+        }
+      : !history.data
+        ? { message: "Loading recent GitHub failures…" }
+        : undefined;
   const emptyMessage = query
     ? "No jobs match this search."
     : view === "failed"
@@ -1436,6 +1502,15 @@ export function JobsPanel({
             onChange={(event) => setSearch(event.target.value)}
           />
         </FormField>
+        {includeGitHub && (
+          <TooltipHint text="This table includes the latest 100 GitHub failures, timeouts and cancellations over seven UTC days. Open history for older jobs.">
+            <Button asChild size="sm">
+              <a href={jobHistoryHref(new URLSearchParams(githubFilters))}>
+                GitHub failure history
+              </a>
+            </Button>
+          </TooltipHint>
+        )}
         {view === "live" && selectedPool && (
           <QueueControls
             pool={selectedPool}
@@ -1501,13 +1576,20 @@ export function JobsPanel({
       {view === "failed" ? (
         <DataTable
           caption="Failed and canceled jobs"
-          rows={failed}
+          rows={
+            includeGitHub
+              ? failed.toSorted(
+                  (a, b) => (b.job.finishedAt ?? 0) - (a.job.finishedAt ?? 0),
+                )
+              : failed
+          }
           rowKey={({ job }) => job.id}
-          empty={empty}
+          empty={historyNotice ?? empty}
           unavailableNote={
-            !incomplete && failed.some(({ job }) => job.finishedAt === null)
+            historyNotice ??
+            (!incomplete && failed.some(({ job }) => job.finishedAt === null)
               ? { message: "Buildkite didn’t report when some jobs finished." }
-              : undefined
+              : undefined)
           }
           columns={failedColumns(
             controlsDisabled,
