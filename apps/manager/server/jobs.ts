@@ -184,6 +184,7 @@ export interface PoolQueueSummary {
   oldestWaitSeconds: number | null;
   intakePaused: boolean;
   intakePauseRequested?: boolean;
+  intakeResumePending?: boolean;
   buildkiteHoldUntil?: number | null;
   oldestWaitAlertThresholdSeconds: number;
   waitThresholdExceeded: boolean;
@@ -906,10 +907,16 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     poolId = pool?.id,
   ): Pick<
     PoolQueueSummary,
-    "intakePaused" | "intakePauseRequested" | "buildkiteHoldUntil"
+    | "intakePaused"
+    | "intakePauseRequested"
+    | "intakeResumePending"
+    | "buildkiteHoldUntil"
   > {
     const setting = poolId && intake.get(poolId);
-    if (!setting || !setting.paused) return { intakePaused: false };
+    if (!setting || !setting.paused)
+      return setting && setting.until > now()
+        ? { intakePaused: false, intakeResumePending: true }
+        : { intakePaused: false };
     const requested = { intakePauseRequested: true };
     const agents = pool ? collectConnectedAgents(pool) : [];
     if (

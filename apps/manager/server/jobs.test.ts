@@ -1798,7 +1798,8 @@ test.each(["operator", "retired", "slow", "late operator"])(
       { poolId: "pool-a", paused: false },
       200,
     );
-    expect(await result.json()).toMatchObject({ affectedAgents: [] });
+    const summary = await result.json();
+    expect(summary).toMatchObject({ affectedAgents: [] });
     expect(h.calls.resumedAgents).toEqual([]);
     expect(h.pauseNotes.get(agentAId)).toBe(
       change.endsWith("operator") ? "operator" : "magickites:intake-paused",
@@ -1808,8 +1809,26 @@ test.each(["operator", "retired", "slow", "late operator"])(
       expect(
         (await readActivity(h.store, ["pool-a"]))[0]?.operation?.target,
       ).toMatchObject({ pendingResume: true });
+      expect(summary).toMatchObject({
+        intakePaused: false,
+        intakeResumePending: true,
+      });
       h.restart();
+      lookups = 0;
       await h.route.syncPausedIntake();
+      if (change === "slow") {
+        lookups = 0;
+        const snapshot = (await (
+          await h.get("/v1/jobs", 200)
+        ).json()) as JobsSnapshot;
+        expect(snapshot.pools[0]?.intakeResumePending).toBe(true);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        await h.route.syncPausedIntake();
+      }
+      const snapshot = (await (
+        await h.get("/v1/jobs", 200)
+      ).json()) as JobsSnapshot;
+      expect(snapshot.pools[0]?.intakeResumePending).toBeUndefined();
       expect(h.calls.resumedAgents).toEqual(
         change === "slow" ? [agentAId] : [],
       );

@@ -1601,6 +1601,10 @@ test("queue controls explain intake and why Start runner is disabled, and Search
     /<div data-slot="form-field" class="[^"]*w-72[^"]*"><div[^>]*><label[^>]*for="jobs-search"/,
   );
 
+  const resuming = html({ ...samplePoolSummary, intakeResumePending: true });
+  expect(resuming).toContain("Intake resume pending");
+  expect(resuming).toContain("Pause intake for Linux CI");
+  expect(live).not.toContain("Intake resume pending");
   const unconfirmed = html({
     ...samplePoolSummary,
     intakePauseRequested: true,

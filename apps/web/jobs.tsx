@@ -1545,6 +1545,12 @@ export function JobsPanel({
           </StatusBadge>
         )}
       </fieldset>
+      {view === "live" && selectedPool?.intakeResumePending && (
+        <Alert tone="attention">
+          Intake resume pending. Some Buildkite agents may stay paused until
+          MagicKites verifies their holds or the holds expire.
+        </Alert>
+      )}
       {view === "live" && selectedPool?.buildkiteHoldUntil !== undefined && (
         <Alert tone="attention">
           {selectedPool.buildkiteHoldUntil === null

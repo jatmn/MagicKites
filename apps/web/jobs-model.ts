@@ -134,6 +134,7 @@ export interface PoolQueueSummaryView {
   oldestWaitSeconds: number | null;
   intakePaused: boolean;
   intakePauseRequested?: boolean;
+  intakeResumePending?: boolean;
   buildkiteHoldUntil?: number | null;
   oldestWaitAlertThresholdSeconds: number;
   waitThresholdExceeded: boolean;
