@@ -18,6 +18,7 @@ import {
   occupyingStates,
   ownsRunnerApp,
   readReplacementLimit,
+  readyQueueReplacement,
   rescheduleOperation,
   type EngineOperation,
   type EngineRunner,
@@ -371,6 +372,7 @@ export async function advance(
 
 type ForcedDelete = {
   forcedDeleteApp: string;
+  acceptedSourceRunner?: string;
   forcedRestore?: { restoreTo: number; replacePacking?: ScalePackingStep };
 };
 
@@ -400,7 +402,9 @@ class Stepper {
 
   get pendingForcedDelete() {
     const intent = this.operation.progress as Partial<ForcedDelete>;
-    return this.operation.kind === "replace-runner" && intent.forcedDeleteApp
+    return (this.operation.kind === "replace-runner" ||
+      intent.acceptedSourceRunner) &&
+      intent.forcedDeleteApp
       ? (intent as ForcedDelete)
       : null;
   }
@@ -3316,7 +3320,8 @@ async function readForcedDelete(
 ): Promise<AdvanceResult | null> {
   const { state, operation, deps, now } = step;
   const runner = state.runners.find(
-    ({ runnerId }) => runnerId === operation.runnerId,
+    ({ runnerId }) =>
+      runnerId === (intent.acceptedSourceRunner ?? operation.runnerId),
   );
   const app = await deps.bunny
     .getApp(intent.forcedDeleteApp)
@@ -3344,7 +3349,7 @@ async function readForcedDelete(
             step.routing.isReady(
               registration,
               runner.appId,
-              state.pool.queueKey,
+              runner.previousQueue?.queueKey ?? state.pool.queueKey,
               runner.releaseVersion ?? state.pool.desiredVersion,
             ),
           )
@@ -3355,6 +3360,8 @@ async function readForcedDelete(
     }
     if (now >= operation.deadline)
       return step.finish("needs_attention", "forced-delete-unconfirmed");
+    if (intent.acceptedSourceRunner)
+      return step.later(now + pollMs, "forced-delete-unconfirmed");
     if (!app) return step.later(now + pollMs, "retirement-identity-unknown");
     if (
       !runner ||
@@ -3538,6 +3545,17 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
       statuses.some((status) => status!.paused)
     ) {
       return step.finish("deferred", "retirement-pre-existing-pause");
+    }
+    if (runner.previousQueue) {
+      const pair = await readyQueueReplacement(deps.store, state.pool.poolId);
+      if (pair?.original === runner.runnerId) {
+        const next = state.runners.find((r) => r.runnerId === pair.successor);
+        if (!next || runnerCapacity(next) !== expectedAgents)
+          return step.finish("deferred", "successor-unhealthy");
+        const blocker = await successorBlocker(deps, state, pair.successor);
+        if (blocker) return step.finish("deferred", blocker);
+        return startRetirement(step, runner, { successor: pair.successor });
+      }
     }
     const occupied = totalCapacity(state.runners.filter(occupying));
     const { limits } = state;
@@ -3934,7 +3952,8 @@ async function startRetirement(
       ? step.afterInventoryRead(now + pollMs, "retirement-identity-unknown")
       : step.later(now + pollMs, "retirement-identity-unknown");
   }
-  if (bound.siblings) bound.phase = { kind: "inspect", waitForIdle: true };
+  if (bound.siblings || (runner.previousQueue && successor))
+    bound.phase = { kind: "inspect", waitForIdle: true };
   return commitRetirement(step, runner, bound, {
     ...(restoreTo !== undefined ? { restoreTo } : {}),
     ...(replacePacking !== undefined ? { replacePacking } : {}),
@@ -4107,21 +4126,21 @@ async function forceRetirement(
       return withhold("successor-health-read-unavailable");
     // An interrupted DELETE may still remove this app asynchronously. Keep
     // that evidence through restarts and subsequent rejected attempts.
+    const intent: ForcedDelete = {
+      forcedDeleteApp: appId,
+      ...(restoreTo === undefined
+        ? {}
+        : {
+            forcedRestore: {
+              restoreTo,
+              ...(replacePacking ? { replacePacking } : {}),
+            },
+          }),
+    };
     if (replacement && !priorDelete) {
       await step.commit({
         phase: step.phase,
-        progress: {
-          ...progress,
-          forcedDeleteApp: appId,
-          ...(restoreTo === undefined
-            ? {}
-            : {
-                forcedRestore: {
-                  restoreTo,
-                  ...(replacePacking ? { replacePacking } : {}),
-                },
-              }),
-        },
+        progress: { ...progress, ...intent },
         uncertain: true,
         nextAt: deps.now() + pollMs,
         outcome: "forced-delete-intent",
@@ -4152,6 +4171,16 @@ async function forceRetirement(
       if (!(error instanceof ProviderWriteError && error.kind === "not-found"))
         return step.later(now + pollMs, `forced-delete-${errorKind(error)}`);
     }
+    // Queue reservations are attached to live runner rows. Keep the source
+    // reserved until the app is gone, including during a forced fleet stop.
+    if (runner.previousQueue && volumeEndUnconfirmed)
+      return step.wait(
+        step.phase,
+        { ...intent, acceptedSourceRunner: runner.runnerId },
+        deps.now() + pollMs,
+        "forced-delete-accepted",
+        true,
+      );
   }
   const deletedAt = deps.now();
   const updateRunner =

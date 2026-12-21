@@ -3640,3 +3640,36 @@ test("a live queue move holds capacity through incomplete reads, busy work and a
     target: 0,
   });
 });
+
+test("a recovered queue successor uses the occupied spare slot to finish its own rollout", async () => {
+  const f = await fixture(fixed(1), { ceiling: 2 });
+  const original = f.addRunner();
+  const queue = {
+    clusterId: "cluster",
+    queueId: crypto.randomUUID(),
+    queueKey: "next",
+  };
+  await saveSetup(f, { queue, token: new Uint8Array([2]), rollQueue: true });
+  f.deps.buildkite.listAgents = async (id) =>
+    f.registrations.filter(
+      (r) => r.queue === (id === queueId ? "ci-linux" : "next"),
+    );
+  const [first] = await runPass(f.deps);
+  if (!first?.operationId) throw new Error("No queue replacement");
+  expect(first.outcome).toBe("submitted");
+  f.finishAll("needs_attention");
+  const next = f.addRunner();
+  const dest = f.registrations[1];
+  if (!dest) throw new Error("Missing successor");
+  dest.queue = "next";
+  f.observe.run(
+    "UPDATE runners SET config_revision=1,create_request_key=? WHERE runner_id=?",
+    [first.operationId + ":2", next.runnerId],
+  );
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted" });
+  expect(rollouts(f).at(-1)).toMatchObject({
+    kind: "replace-runner",
+    runner: original.runnerId,
+  });
+});

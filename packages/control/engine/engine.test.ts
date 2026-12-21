@@ -8242,7 +8242,7 @@ test.each([false, true])(
   },
 );
 
-async function movingPool(ceiling: number) {
+async function movingPool(ceiling: number, force = false) {
   const f = await fixture({ poolCeiling: ceiling });
   const [runner] = await poolOf(f, 1);
   if (!runner?.appId || !f.registrations[0]) throw new Error("missing fixture");
@@ -8259,7 +8259,7 @@ async function movingPool(ceiling: number) {
   const operation = await f.submit(
     "pool-a",
     "replace-runner",
-    { runnerId: runner.id, retireFirst: true },
+    { runnerId: runner.id, retireFirst: true, force },
     runner.id,
   );
   return { f, operation, originalApp: runner.appId };
@@ -8285,4 +8285,54 @@ test("a live queue move verifies the successor on the destination and resumes th
   expect((await run(f, operation, false, 40)).at(-1)).toBe("done");
   expect(f.calls.remove).toEqual([originalApp]);
   expect(f.runners().filter(({ state }) => state === "ready")).toHaveLength(1);
+});
+
+test("a resumed queue move uses its own ready successor after a drain is superseded", async () => {
+  const { f, operation, originalApp } = await movingPool(2);
+  const original = f.runners()[0];
+  if (!original) throw new Error("Missing source");
+  await run(f, operation, true, 20, "registered");
+  f.observe.run("UPDATE operations SET deadline=? WHERE id=?", [
+    f.now,
+    operation,
+  ]);
+  expect((await advance(f.deps, operation)).outcome).toBe("deadline");
+  f.restart();
+  const retry = await f.submit(
+    "pool-a",
+    "replace-runner",
+    { runnerId: original.id },
+    original.id,
+  );
+  expect((await advance(f.deps, retry)).outcome).toBe("retirement-started");
+  const agent = f.registrations.find((r) => r.bunnyAppId === originalApp);
+  if (!agent) throw new Error("Missing source agent");
+  f.agentState(agent.id).busy = true;
+  expect((await run(f, retry, false, 10, "drain-job-running")).at(-1)).toBe(
+    "drain-job-running",
+  );
+  expect(f.calls.remove).toEqual([]);
+  f.agentState(agent.id).busy = false;
+  expect((await run(f, retry, false, 40)).at(-1)).toBe("done");
+  expect(f.calls.create).toHaveLength(2);
+  expect(f.calls.remove).toEqual([originalApp]);
+});
+
+test("a forced move reserves the source queue until Bunny confirms removal, even across restart", async () => {
+  const { f, operation, originalApp } = await movingPool(2, true);
+  const remove = f.behaviour.remove;
+  f.behaviour.remove = async () => {};
+  await run(f, operation, true, 30, "registered");
+  const sent = await advance(f.deps, operation);
+  expect(sent.outcome).toBe("forced-delete-accepted");
+  f.restart();
+  f.advanceTime((sent.nextAt ?? f.now) - f.now);
+  const pending = await advance(f.deps, operation);
+  expect(pending.outcome).toBe("forced-delete-unconfirmed");
+  expect(f.runners().filter((r) => r.state === "ready")).toHaveLength(2);
+  await remove(originalApp);
+  f.advanceTime((pending.nextAt ?? f.now) - f.now);
+  expect((await advance(f.deps, operation)).outcome).toBe("done");
+  expect(f.calls.remove).toEqual([originalApp]);
+  expect(f.runners().filter((r) => r.state === "ready")).toHaveLength(1);
 });

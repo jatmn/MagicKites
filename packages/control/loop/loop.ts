@@ -39,7 +39,10 @@ import {
   type OperationSubmissionResult,
 } from "../store/contracts.ts";
 import { recordPodEviction } from "../store/activity.ts";
-import { archiveDeletedPools } from "../store/operations.ts";
+import {
+  archiveDeletedPools,
+  readyQueueReplacement,
+} from "../store/operations.ts";
 import {
   ephemeralStorageCriticalRatio,
   ephemeralStorageLimitBytes,
@@ -2567,6 +2570,33 @@ async function upgrade(
   fleetOccupied: number,
   now: number,
 ): Promise<PassDecision> {
+  // Finishing a verified pair consumes no new budget or application slot.
+  // Prefer this even if an earlier failed attempt needs attention.
+  if (pool.runners.some((r) => r.previousQueue)) {
+    const pair = await readyQueueReplacement(deps.store, pool.poolId);
+    if (pair) {
+      if (!observed.idleRunners.has(pair.original))
+        return { poolId: pool.poolId, outcome: "upgrade-waiting-for-idle" };
+      const successor = pool.runners.find((r) => r.runnerId === pair.successor);
+      if (!successor || !observed.workingRunners.has(pair.successor))
+        return { poolId: pool.poolId, outcome: "successor-unhealthy" };
+      return submit(
+        deps,
+        lease,
+        pool,
+        `queue-drain:${pair.original}:${pair.successor}`,
+        "replace-runner",
+        {
+          runnerId: pair.original,
+          steady: steady - successor.containersPerPod * successor.replicas,
+          configRevision: pool.configRevision,
+        },
+        pair.original,
+        now,
+        "config-rollout",
+      );
+    }
+  }
   const candidate = outdatedRunners(pool, observed).find(({ runnerId }) =>
     observed.idleRunners.has(runnerId),
   );

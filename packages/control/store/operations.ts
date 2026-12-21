@@ -1891,3 +1891,31 @@ export async function readOperationView(
     nextAt: operation.nextAt,
   };
 }
+
+/** A deferred move may already own the only available app slot. Reconnect
+ * the destination app to the exact replacement that created it. */
+export async function readyQueueReplacement(
+  store: BatchRunner,
+  poolId: string,
+) {
+  const [rows] = await store.runBatch([
+    {
+      sql: `SELECT source.runner_id AS original, dest.runner_id AS successor
+      FROM runners dest JOIN operations o
+        ON o.id = substr(dest.create_request_key, 1, instr(dest.create_request_key, ':') - 1)
+        AND dest.create_request_key = o.id || ':' || dest.slot AND o.pool_id = dest.pool_id
+      JOIN runners source ON source.runner_id = o.runner_id AND source.pool_id = o.pool_id
+      WHERE dest.pool_id = $pool AND dest.previous_queue_json IS NULL
+        AND dest.deleted_at IS NULL AND dest.state = 'ready' AND dest.app_id IS NOT NULL
+        AND o.kind = 'replace-runner' AND o.finished_at IS NOT NULL AND o.provider_effect_uncertain = 0
+        AND source.previous_queue_json IS NOT NULL AND source.deleted_at IS NULL
+        AND source.state = 'ready' AND source.app_id IS NOT NULL
+      ORDER BY source.slot, dest.slot LIMIT 1`,
+      args: { $pool: poolId },
+    },
+  ]);
+  const row = rows?.[0];
+  return row
+    ? { original: text(row.original), successor: text(row.successor) }
+    : null;
+}
