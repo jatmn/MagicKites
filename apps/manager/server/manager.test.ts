@@ -1165,6 +1165,49 @@ test("shows hand-deployed agents on the pool queue when provider writes are off"
   expect(calls.overview).toBe(0);
 });
 
+test("powered-off Jobs distinguishes an unread source queue from an empty destination", async () => {
+  const f = await fixture();
+  await f.lease.step();
+  seed(f.observe);
+  f.observe.run("DELETE FROM pools WHERE pool_id='pool-b'");
+  f.observe.run(`UPDATE runners SET previous_queue_json = (
+    SELECT json_object('clusterId',cluster_id,'queueId',queue_id,'queueKey',queue_key) FROM pools)`);
+  f.observe.run("UPDATE pools SET queue_id=?, queue_key='other', power_off=1", [
+    otherQueueId,
+  ]);
+  f.providers.agents = async (id) =>
+    id === queueId
+      ? [registration({ bunnyAppId: null, bunnyPodId: null })]
+      : [];
+  const runnableAt = new Date(f.now()).toISOString();
+  const client = new BuildkiteReadClient({
+    organization: "org",
+    token: "fixture",
+    fetch: async (_, init) =>
+      scheduledJobsResponse(init, [
+        { id: jobId, rules: ["queue=ci-linux"], priority: 1, runnableAt },
+        { id: agentId, rules: ["queue=other"], priority: 0, runnableAt },
+      ]),
+  });
+  f.parts.buildkite.listLiveJobs = client.listLiveJobs.bind(client);
+  const headers = { Cookie: await signIn(f.send) };
+  const waiting = async () =>
+    (await (await f.send("/v1/jobs", { headers })).json()).waiting;
+  expect(await waiting()).toMatchObject([
+    { queue: "ci-linux", waitingReason: "Waiting in Buildkite" },
+    { queue: "other", waitingReason: "Pool intake paused" },
+  ]);
+
+  f.advance(16_000);
+  f.providers.agents = async () => {
+    throw new ProviderError("unavailable");
+  };
+  expect(await waiting()).toMatchObject([
+    { waitingReason: "Waiting in Buildkite" },
+    { waitingReason: "Waiting in Buildkite" },
+  ]);
+});
+
 test("keeps provider gaps distinct from confirmed absence", async () => {
   const { send, lease, observe, providers, advance, calls } = await fixture();
   await lease.step();

@@ -1799,7 +1799,16 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
           pauseState({ ...pool, queueAgents }).buildkiteHoldUntil == null
         )
           return fallback;
-        return queueAgents?.some(
+        // Powering off the pool cannot stop external agents. An empty
+        // destination roster says nothing about an unread draining queue.
+        if (
+          !queueAgents ||
+          pool.queueAgentsStale ||
+          pool.current?.agentsReadable === false ||
+          (queue !== pool.queue && !queueAgents.length)
+        )
+          return "Waiting in Buildkite";
+        return queueAgents.some(
           (agent) =>
             !agent.managed &&
             agent.connection === "connected" &&
