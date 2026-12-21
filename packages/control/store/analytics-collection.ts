@@ -7,6 +7,7 @@ import {
 import type { BuildkiteSharedJob } from "../../providers/buildkite.ts";
 import type { LeaseIdentity } from "./contracts.ts";
 import type { RegistrationJobs } from "../routing/backend.ts";
+import { sharedHistoryWindowMs } from "./work-orders.ts";
 
 export const analyticsSampleMs = 5 * 60_000;
 const day = 86_400_000;
@@ -36,10 +37,10 @@ export interface AnalyticsAgent {
 }
 
 export type SharedClaim = BuildkiteSharedJob &
-  Omit<AnalyticsAgent, "id" | "graphqlId">;
+  Omit<AnalyticsAgent, "id" | "graphqlId" | "region">;
 
 export interface AnalyticsJobRecord {
-  agent: AnalyticsAgent | SharedClaim;
+  agent: AnalyticsAgent | (SharedClaim & { region: string });
   result: RegistrationJobs;
   readStartedAt: number;
   now: number;
@@ -238,7 +239,7 @@ export async function beginAnalyticsCollection(
       // Receipts outlive the ephemeral agent. Sample unresolved claims so
       // lost acquisitions cannot keep newer completions out of every batch.
       sql: `SELECT q.buildkite_id AS jobId, p.org_slug AS organization, lower(p.queue_id) AS queueId,
-          r.app_id AS appId, r.runner_id AS runnerId, c.pool_id AS poolId, p.region,
+          r.app_id AS appId, r.runner_id AS runnerId, c.pool_id AS poolId,
           r.size_label AS sizeLabel, r.created_at AS createdAt
         FROM runner_claims c JOIN queue_receipts q ON q.id = c.job_id AND q.pool_id = c.pool_id
         JOIN runners r USING (pool_id, runner_id) JOIN pools p ON p.pool_id = c.pool_id
@@ -246,7 +247,7 @@ export async function beginAnalyticsCollection(
           AND r.supervised = 1 AND r.app_id IS NOT NULL AND p.org_slug IS NOT NULL AND p.queue_id IS NOT NULL
           AND p.queue_key = q.queue_key AND NOT EXISTS (SELECT 1 FROM analytics_jobs WHERE job_id = q.buildkite_id)
         ORDER BY random() LIMIT $limit`,
-      args: { $cutoff: now - day, $limit: maxShared },
+      args: { $cutoff: now - sharedHistoryWindowMs, $limit: maxShared },
     },
   ]);
   return {
@@ -258,7 +259,6 @@ export async function beginAnalyticsCollection(
       appId: String(row.appId),
       runnerId: String(row.runnerId),
       poolId: String(row.poolId),
-      region: String(row.region),
       sizeLabel: typeof row.sizeLabel === "string" ? row.sizeLabel : null,
       createdAt: Number(row.createdAt),
     })),

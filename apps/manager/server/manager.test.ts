@@ -11,7 +11,10 @@ import { runnerSetDigest } from "../fleet/maintenance-preview.ts";
 import { SecretBox } from "../../../packages/control/engine/secrets.ts";
 import { collectAnalyticsJobs } from "../../../packages/control/loop/analytics.ts";
 import { minimumPodResourceCeiling } from "../../../packages/control/store/runner-resources.ts";
-import { releaseOrder } from "../../../packages/control/store/work-orders.ts";
+import {
+  releaseOrder,
+  syncBuildkiteJobs,
+} from "../../../packages/control/store/work-orders.ts";
 import { githubRegistration } from "../../../packages/control/store/github-routes.ts";
 import { migrations } from "../../../packages/control/store/contracts.ts";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
@@ -14021,7 +14024,11 @@ test("supervisor FIFO claims the earlier shared job, fences both runners and rec
             agent: {
               uuid: agentId,
               clusterQueue: { uuid: queueId },
-              metaData: ["bunny-app-id=" + app],
+              metaData: [
+                "bunny-app-id=" + app,
+                "bunny-pod-id=pod",
+                "bunny-region=DE",
+              ],
             },
           },
         },
@@ -14029,8 +14036,27 @@ test("supervisor FIFO claims the earlier shared job, fences both runners and rec
     },
   });
   const { headers } = (await sessionWithCsrf(f.send))({});
-  const history = async () => {
+  // A long job can finish after its last queue sighting is already a day old.
+  f.observe.run(
+    "UPDATE queue_receipts SET observed_at = 0 WHERE buildkite_id = ?",
+    [jobId],
+  );
+  const refresh = async () => {
     await f.lease.step();
+    const lease = f.lease.lease;
+    if (!lease) throw new Error("Lease missing");
+    await syncBuildkiteJobs(f.store, lease, {
+      running: [],
+      waiting: [],
+      recentFailed: [],
+    });
+  };
+  const receipt = () =>
+    f.observe
+      .query("SELECT id FROM queue_receipts WHERE buildkite_id = ?")
+      .get(jobId);
+  const history = async () => {
+    await refresh();
     await collectAnalyticsJobs({
       store: f.store,
       lease: () => f.lease.lease,
@@ -14047,7 +14073,9 @@ test("supervisor FIFO claims the earlier shared job, fences both runners and rec
     ).jobs;
   };
   expect(await history()).toEqual([]);
+  expect(receipt()).not.toBeNull();
   app = "app-a";
+  f.observe.run("UPDATE pools SET region = 'UK' WHERE pool_id = 'pool-a'");
   f.advance(300_000);
   expect(await history()).toMatchObject([
     { id: jobId, runnerId: "runner-a", outcome: "failed", exitStatus: 7 },
@@ -14055,6 +14083,17 @@ test("supervisor FIFO claims the earlier shared job, fences both runners and rec
   expect(f.observe.query("SELECT * FROM analytics_job_reads").all()).toEqual(
     [],
   );
+  f.advance(86_400_000 - 300_000);
+  await refresh();
+  expect(receipt()).not.toBeNull();
+  f.advance(1);
+  await refresh();
+  expect(receipt()).toBeNull();
+  expect(
+    f.observe
+      .query("SELECT region FROM analytics_jobs WHERE job_id = ?")
+      .get(jobId),
+  ).toEqual({ region: "DE" });
 });
 
 test.each([422, 502])(

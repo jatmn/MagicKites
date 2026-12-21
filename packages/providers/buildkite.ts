@@ -1957,6 +1957,7 @@ export class BuildkiteReadClient {
     query: string,
     variables: Record<string, string>,
     signal?: AbortSignal,
+    aliases?: ReadonlySet<string>,
   ) {
     if (Date.now() < this.#graphQLReserveUntil)
       throw new ProviderError("rate-limited");
@@ -1973,12 +1974,21 @@ export class BuildkiteReadClient {
         getRateLimitDelayMs: buildkiteRateLimitDelayMs,
       }),
     );
-    if (
-      envelope.errors !== undefined &&
-      !onlyCancelActorErrors(envelope.errors)
-    )
+    const data = object(envelope.data);
+    const { errors } = envelope;
+    if (errors === undefined) return data;
+    if (!aliases && onlyCancelActorErrors(errors)) return data;
+    if (!aliases || !Array.isArray(errors) || !errors.length)
       throw new ProviderError("invalid-response");
-    return object(envelope.data);
+    // Discard only the affected command. A request error or an unrecognised
+    // path cannot safely be isolated to one of the requested jobs.
+    for (const error of errors) {
+      const path = optionalObject(error)?.path;
+      if (!Array.isArray(path) || !aliases.has(path[0]))
+        throw new ProviderError("invalid-response");
+      if (!path.includes("canceledBy")) delete data[path[0]];
+    }
+    return data;
   }
 
   /** A supervised acquisition creates a short-lived agent. Verify the actual
@@ -2015,6 +2025,7 @@ export class BuildkiteReadClient {
       `query SharedAnalyticsJobs(${args}) { ${selections} }`,
       variables,
       signal,
+      new Set(eligible.map(({ i }) => "j" + i)),
     );
     return claims.map((claim, i) => {
       const job = optionalObject(data["j" + i]);
@@ -2032,7 +2043,17 @@ export class BuildkiteReadClient {
         runnerTag(tags, "bunny-app-id") !== claim.appId
       )
         return null;
-      return commandFact(job);
+      // A pool can move while its original runner finishes in another region.
+      const region = runnerTag(tags, "bunny-region");
+      if (!region || !/^[A-Za-z0-9-]{1,32}$/.test(region)) return null;
+      try {
+        const fact = commandFact(job);
+        return fact && { ...fact, region };
+      } catch (error) {
+        if (error instanceof ProviderError && error.kind === "invalid-response")
+          return null;
+        throw error;
+      }
     });
   }
 

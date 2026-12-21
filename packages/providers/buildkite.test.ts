@@ -512,10 +512,12 @@ test("reads completed command facts only from the requested Buildkite registrati
           s0: organization + "/" + jobId,
           s2: organization + "/" + canceledJobId,
           s3: organization + "/" + secondId,
+          s4: organization + "/" + firstId,
+          s5: organization + "/" + queueId,
         });
         const agent = {
           uuid: firstId,
-          metaData: ["bunny-app-id=app"],
+          metaData: ["bunny-app-id=app", "bunny-pod-id=pod", "bunny-region=DE"],
           clusterQueue: { uuid: queueId },
         };
         return Response.json({
@@ -523,7 +525,14 @@ test("reads completed command facts only from the requested Buildkite registrati
             j0: { ...node, agent },
             j2: { ...canceled, agent },
             j3: { ...node, uuid: secondId, state: "RUNNING", agent },
+            j4: { ...node, uuid: firstId, agent },
+            j5: {
+              ...node,
+              uuid: queueId,
+              agent: { ...agent, metaData: ["bunny-app-id=app"] },
+            },
           },
+          errors: [{ path: ["j4", "build", "number"] }],
         });
       }
       expect(body.variables.slug).toBe(`${organization}/${firstId}`);
@@ -611,11 +620,15 @@ test("reads completed command facts only from the requested Buildkite registrati
           { ...claim, organization: "another-org" },
           { ...claim, jobId: canceledJobId },
           { ...claim, jobId: secondId },
+          { ...claim, jobId: firstId },
+          { ...claim, jobId: queueId },
         ]),
       ).toMatchObject([
         null,
         null,
-        { outcome: "canceled", canceledBy: "Example User" },
+        { outcome: "canceled", canceledBy: "Example User", region: "DE" },
+        null,
+        null,
         null,
       ]);
     },

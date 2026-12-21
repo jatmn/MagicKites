@@ -51,7 +51,7 @@ async function readAnalyticsJobs(
     // A single command never establishes registration or gap coverage.
     return [
       {
-        agent: claim,
+        agent: { ...claim, region: job.region },
         readStartedAt,
         now,
         result: { jobs: [job], connectedAt: null, complete: false },

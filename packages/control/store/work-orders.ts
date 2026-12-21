@@ -12,6 +12,9 @@ import type { LeaseIdentity } from "./contracts.ts";
 import { readHolds, toHeldJob } from "./github-approvals.ts";
 import { runnerGuard, type RunnerProof } from "./runner-credentials.ts";
 
+// A long-running job can outlive the last queue observation. Keep its
+// dispatched claim for the entire reconciliation window after it closes.
+export const sharedHistoryWindowMs = 86_400_000;
 const startWindow = 60_000;
 const registrationRetry = 30_000;
 // The listener can spend its first minute waiting for GitHub to assign work.
@@ -77,8 +80,9 @@ export async function syncBuildkiteJobs(
     },
     {
       sql: `DELETE FROM queue_receipts WHERE id IN (SELECT id FROM queue_receipts
-              WHERE buildkite_id IS NOT NULL AND observed_at < {{now}} - 86400000
-              AND NOT EXISTS (SELECT 1 FROM runner_claims WHERE job_id = queue_receipts.id AND finished_at IS NULL)
+              WHERE buildkite_id IS NOT NULL AND observed_at < {{now}} - ${sharedHistoryWindowMs}
+              AND NOT EXISTS (SELECT 1 FROM runner_claims WHERE job_id = queue_receipts.id
+                AND (finished_at IS NULL OR (dispatched_at IS NOT NULL AND finished_at >= {{now}} - ${sharedHistoryWindowMs})))
               LIMIT 64)`,
     },
   ]);
