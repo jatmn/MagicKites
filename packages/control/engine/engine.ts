@@ -1583,7 +1583,7 @@ async function scale(
   const resourceLimits = resolveRunnerLimits(pool.runnerResources, slot);
   const podCeiling = !deps.readPodCeiling
     ? defaultPodResourceCeiling
-    : restoringForced
+    : restoringForced && progress.replacePacking
       ? await deps.readPodCeiling("verified").catch(() => null)
       : await deps.readPodCeiling();
   if (!podCeiling) return blocked("replacement-packing-unknown");

@@ -2304,6 +2304,12 @@ test("a forced replacement cancels a busy runner's Buildkite job and replaces th
 
 test("a forced replacement without headroom removes the busy runner first and then restores the pool", async () => {
   const { f, replace, successor } = await blockingRunner({ poolCeiling: 1 });
+  // No saved packing requires verification. Normal create can still
+  // validate a singleton using the minimum account limits.
+  f.deps.readPodCeiling = async (mode) => {
+    if (mode) throw new Error("limits unavailable");
+    return { cpuMillis: 1_000, memoryBytes: 4 * 1024 ** 3 };
+  };
   const outcomes = await run(f, await replace(true), true, 80);
   expect(outcomes[0]).toBe("forced-retirement");
   expect(outcomes).toEqual(expect.arrayContaining(["created", "registered"]));
