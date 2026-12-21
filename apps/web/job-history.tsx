@@ -15,7 +15,7 @@ import {
   type EndedJob,
   type JobsResponse,
 } from "./jobs-model.ts";
-import { fetchJson, queries } from "./queries.ts";
+import { fetchResponse, queries } from "./queries.ts";
 import { Button } from "./ui/button.tsx";
 import {
   DataTable,
@@ -41,6 +41,8 @@ export const states = {
   canceled: "Canceled",
 };
 export const sources = { buildkite: "Buildkite", github: "GitHub" };
+export const historyAccessChanged =
+  "Job history access changed. Check your session and retry.";
 
 export function jobHistoryHref(params: URLSearchParams) {
   return dashboardHref({ section: "jobs", historyQuery: params.toString() });
@@ -65,14 +67,13 @@ async function loadPage(
   access: Access,
   signal: AbortSignal,
 ) {
-  const response = await fetchJson<HistoryResponse>(
-    "/v1/jobs/history?" + params,
-    signal,
-  );
-  if (!sameJobsAccess(response.access, access)) {
-    throw new Error("Session changed");
-  }
-  return response;
+  const response = await fetchResponse("/v1/jobs/history?" + params, signal);
+  // A thrown refresh error preserves old rows. Replace them on access loss,
+  // including a pool hidden by the manager's 404 response.
+  if ([401, 403, 404].includes(response.status)) return null;
+  if (!response.ok) throw new Error("unavailable");
+  const page = (await response.json()) as HistoryResponse;
+  return page?.access && sameJobsAccess(page.access, access) ? page : null;
 }
 
 /** Start at the newest match even from a later page. A failed or over-limit export never downloads a partial file. */
@@ -91,7 +92,9 @@ export async function historyCsv(
   let length = 0;
   for (let page = 0; page < 50; page++) {
     signal.throwIfAborted();
-    const { jobs, next } = await loadPage(params, access, signal);
+    const result = await loadPage(params, access, signal);
+    if (!result) throw new Error("Session changed");
+    const { jobs, next } = result;
     for (const job of jobs) {
       const line = [
         job.id,
@@ -347,7 +350,7 @@ export function JobHistory({
   pools: JobsResponse["pools"];
 }) {
   const params = new URLSearchParams(query);
-  const { data, isError } = useJobHistoryPage(query, access);
+  const { data, isError, refetch } = useJobHistoryPage(query, access);
   const exporting = useRef<AbortController | null>(null);
   useEffect(() => () => exporting.current?.abort(), []);
   const [message, setMessage] = useState("");
@@ -511,10 +514,16 @@ export function JobHistory({
           </div>
         </form>
         {message && <EmptyState message={message} />}
-        {isError ? (
+        {data === null || isError ? (
           <EmptyState
             tone="error"
-            message="Couldn’t load job history. Check the filters and try again."
+            message={
+              data === null
+                ? historyAccessChanged
+                : "Couldn’t load job history. Check the filters and try again."
+            }
+            actionLabel="Retry"
+            onAction={() => void refetch()}
           />
         ) : !data ? (
           <EmptyState message="Loading job history…" />

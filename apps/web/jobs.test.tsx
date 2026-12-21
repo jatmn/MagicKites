@@ -1400,6 +1400,7 @@ test("unrouted GitHub jobs are available only to installation admins in the all-
 });
 
 test("Jobs routes keep pool filters and isolate failures, approvals and history", async () => {
+  const original = globalThis.fetch;
   const queryKey = ["manager-panel", "/v1/jobs"];
   const data = {
     ...sampleJobsResponse,
@@ -1427,12 +1428,9 @@ test("Jobs routes keep pool filters and isolate failures, approvals and history"
     const failed = parseDashboardRoute("#/jobs/failed?pool=pool-a");
     if (failed.section !== "jobs") throw new Error("Expected Jobs route");
     const url = "https://github.com/example/app/actions/runs/41/job/71";
-    const historyKey = [
-      "job-history",
-      "source=github&state=unsuccessful&pool=pool-a&from=2023-11-08",
-      100,
-      "*",
-    ];
+    const historyQuery =
+      "source=github&state=unsuccessful&pool=pool-a&from=2023-11-08";
+    const historyKey = ["job-history", historyQuery, 100, "*"];
     queries.setQueryData(historyKey, {
       access: data.access,
       jobs: [
@@ -1473,12 +1471,13 @@ test("Jobs routes keep pool filters and isolate failures, approvals and history"
     queries.setQueryData(queryKey, sampleJobsResponse);
     expect(html).toContain("Actions test");
     queries.setQueryData(queryKey, data);
-    await queries.prefetchQuery({
-      queryKey: historyKey,
-      queryFn: async () => {
-        throw new Error("Offline");
-      },
-    });
+    const refreshHistory = async (response: Response) => {
+      globalThis.fetch = (async () => response) as unknown as typeof fetch;
+      await queries.refetchQueries({ queryKey: historyKey });
+      jobs.setSession({ ...managerSession, ...data.access });
+    };
+    const previous = queries.getQueryData(historyKey);
+    await refreshHistory(new Response(null, { status: 503 }));
     jobs.setRoute({ section: "jobs", view: "failed", poolId: "pool-b" });
     expect(html).not.toContain("Actions test");
     jobs.setRoute(failed);
@@ -1486,6 +1485,23 @@ test("Jobs routes keep pool filters and isolate failures, approvals and history"
       "Couldn’t refresh GitHub failures. Showing the last update.",
     );
     expect(html).toContain("Actions test");
+    await refreshHistory(new Response(null, { status: 401 }));
+    expect(html).not.toContain("Actions test");
+    expect(html).toContain("Job history access changed");
+    await refreshHistory(new Response(null, { status: 503 }));
+    expect(html).not.toContain("Actions test");
+    await refreshHistory(Response.json(previous));
+    expect(html).toContain("Actions test");
+    await refreshHistory(
+      Response.json({
+        access: { ...data.access, pools: ["pool-b"] },
+        jobs: [],
+      }),
+    );
+    expect(html).not.toContain("Actions test");
+    jobs.setRoute({ section: "jobs", historyQuery });
+    expect(html).toContain("Job history access changed");
+    expect(html).toContain("Retry");
     jobs.setRoute({ section: "jobs", view: "approvals", poolId: "pool-a" });
     expect(html).toContain("Loading approvals");
     expect(html).not.toContain("Integration");
@@ -1500,6 +1516,7 @@ test("Jobs routes keep pool filters and isolate failures, approvals and history"
     expect(html).toContain("Timeline");
     expect(html).toContain("#/jobs/history?build=run%2B1&amp;source=github");
   } finally {
+    globalThis.fetch = original;
     jobs.hide();
     queries.clear();
   }

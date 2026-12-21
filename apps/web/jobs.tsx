@@ -18,6 +18,7 @@ import {
 } from "./github-holds.tsx";
 import {
   JobHistory,
+  historyAccessChanged,
   jobEndingItems,
   jobHistoryHref,
   sameJobsAccess,
@@ -1459,13 +1460,18 @@ export function JobsPanel({
     (total, entry) => total + (entry.awaitingApproval ?? 0),
     0,
   );
+  const historyFailed = history.data === null || history.isError;
   const historyNotice = !includeGitHub
     ? undefined
-    : history.isError
+    : historyFailed
       ? {
-          message: history.data
-            ? "Couldn’t refresh GitHub failures. Showing the last update."
-            : "Couldn’t load recent GitHub failures.",
+          tone: "error" as const,
+          message:
+            history.data === null
+              ? historyAccessChanged
+              : history.data
+                ? "Couldn’t refresh GitHub failures. Showing the last update."
+                : "Couldn’t load recent GitHub failures.",
           actionLabel: "Retry",
           onAction: () => void history.refetch(),
         }
@@ -1589,7 +1595,7 @@ export function JobsPanel({
           rowKey={({ job }) => job.id}
           empty={historyNotice ?? empty}
           unavailableNote={
-            !history.isError &&
+            !historyFailed &&
             !incomplete &&
             failed.some(({ job }) => job.finishedAt === null)
               ? { message: "Buildkite didn’t report when some jobs finished." }
