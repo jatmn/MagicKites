@@ -36,7 +36,10 @@ export type Registration = BuildkiteRegistration & {
 };
 export type RegistrationStatus = BuildkiteAgentStatus;
 export type RegistrationJobs = BuildkiteAgentJobs;
-export type RegistrationListOptions = ListAgentsOptions;
+export type RegistrationListOptions = ListAgentsOptions & {
+  /** Fleet only. A failed queue read still rejects the combined roster. */
+  onIncompleteRoster?: (agents: Registration[]) => void;
+};
 type RegistrationRef = Pick<Registration, "id" | "graphqlId">;
 type StaleState = "disconnected" | "lost" | "stopped" | "unknown";
 
@@ -457,12 +460,21 @@ class MovingBuildkiteBackend extends BuildkiteBackend {
       expected.set(appId, previousQueue?.queueKey ?? this.destination);
     }
     // Only pass the abort signal. Interactive pagination can return a partial roster.
-    const read = (id: string) =>
-      super.listRegistrations(
-        source,
-        id,
-        options?.signal ? { signal: options.signal } : undefined,
-      );
+    const partial = this.includeExternal && options?.onIncompleteRoster;
+    const failures: unknown[] = [];
+    const read = async (id: string) => {
+      try {
+        return await super.listRegistrations(
+          source,
+          id,
+          options?.signal ? { signal: options.signal } : undefined,
+        );
+      } catch (error) {
+        if (!partial) throw error;
+        failures.push(error);
+        return [];
+      }
+    };
     const [current, previous] = await Promise.all([
       read(queueId),
       read(this.previous.queueId),
@@ -486,6 +498,10 @@ class MovingBuildkiteBackend extends BuildkiteBackend {
           throw new ProviderError("invalid-response");
         listed.push(agent);
       }
+    }
+    if (failures.length) {
+      if (partial && failures.length === 1) partial(listed);
+      throw failures[0];
     }
     return listed;
   }

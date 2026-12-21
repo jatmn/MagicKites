@@ -2231,8 +2231,12 @@ test("a rolling queue keeps old jobs scoped and retries intake discovery across 
     queue: "next-key",
     bunnyAppId: "app-new",
   };
-  let failed = false;
-  h.buildkite.getAgent = async (id) => (id === agentAId ? old : next);
+  let source: "visible" | "failed" | "omitted" = "visible";
+  h.buildkite.getAgent = async (id) => {
+    if (id !== agentAId) return next;
+    if (source === "omitted") throw new ProviderError("unavailable");
+    return old;
+  };
   h.routeOptions.readPools = createFleetReader({
     store: h.store,
     now: () => h.routeOptions.now?.() ?? 0,
@@ -2245,8 +2249,8 @@ test("a rolling queue keeps old jobs scoped and retries intake discovery across 
       ...h.buildkite,
       listAgents: async (id) => {
         if (id === "next") return [next];
-        if (failed) throw new ProviderError("unavailable");
-        return [old];
+        if (source === "failed") throw new ProviderError("unavailable");
+        return source === "omitted" ? [] : [old];
       },
     },
   });
@@ -2296,12 +2300,15 @@ test("a rolling queue keeps old jobs scoped and retries intake discovery across 
     h.post("/v1/jobs/intake", { poolId: "pool-a", paused }, 200);
   await toggle(true);
   expect(h.calls.pausedAgents.toSorted()).toEqual([agentAId, next.id]);
-  failed = true;
+  source = "failed";
   h.advance(10_001);
-  await toggle(false);
-  expect(h.calls.resumedAgents).toEqual([]);
+  expect(await (await toggle(false)).json()).toMatchObject({
+    affectedAgents: [next.id],
+    intakeResumePending: true,
+  });
+  expect(h.calls.resumedAgents).toEqual([next.id]);
   h.restart();
-  failed = false;
+  source = "visible";
   h.advance(10_001);
   h.pauseNotes.set(agentAId, "operator");
   await h.route.syncPausedIntake();
@@ -2313,6 +2320,30 @@ test("a rolling queue keeps old jobs scoped and retries intake discovery across 
   await toggle(false);
   expect(h.calls.resumedAgents).toEqual([next.id, agentAId]);
   expect(h.pauseNotes.get(next.id)).toBe("operator");
+
+  // A successful listing can still omit a registration we just paused.
+  h.pauseNotes.delete(next.id);
+  await toggle(true);
+  h.restart();
+  source = "omitted";
+  h.advance(10_001);
+  expect(await (await toggle(false)).json()).toMatchObject({
+    affectedAgents: [next.id],
+    intakeResumePending: true,
+  });
+  expect(h.pauseNotes.get(agentAId)).toBe("magickites:intake-paused");
+  h.restart();
+  await h.route.syncPausedIntake();
+  expect(
+    (await readActivity(h.store, ["pool-a"]))[0]?.operation?.target,
+  ).toMatchObject({ pendingResume: true });
+  source = "visible";
+  h.advance(10_001);
+  await h.route.syncPausedIntake();
+  expect(h.calls.resumedAgents).toEqual([next.id, agentAId, next.id, agentAId]);
+  expect(
+    (await readActivity(h.store, ["pool-a"]))[0]?.operation?.target,
+  ).toMatchObject({ pendingResume: false });
 });
 
 test("resume discovers held agents after an empty stale queue and restart", async () => {

@@ -1939,6 +1939,18 @@ test("a rolling queue observes only the right registration for each app and keep
   ]);
   expect(calls.agents).toBe(2);
   advance(10_001);
+  providers.agents = async (id) => {
+    if (id === "next") throw new ProviderError("forbidden");
+    return [old];
+  };
+  const partial = await pool();
+  expect(partial).toMatchObject({
+    queueAgents: null,
+    agentsReadable: false,
+    providerAuthErrors: [{ provider: "buildkite", status: 403 }],
+  });
+  expect(partial).not.toHaveProperty("intakeCandidates");
+  advance(10_001);
   providers.agents = async (id) => (id === "next" ? [successor] : []);
   providers.agent = async () => old;
   expect((await pool()).runners[0].pods[0].agent.id).toBe(agentId);

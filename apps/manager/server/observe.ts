@@ -57,6 +57,13 @@ interface DirectEvidence {
   agentId?: string;
 }
 
+function awaitingConfirmation(read: DirectEvidence) {
+  return (
+    read.failed > read.confirmed ||
+    [...read.pending].some((version) => version > read.confirmed)
+  );
+}
+
 interface QueueRead {
   routing: RoutingBackend;
   startedAt: number;
@@ -67,6 +74,7 @@ interface QueueRead {
   listed: Promise<Registration[] | null>;
   pending: Promise<void>;
   agents: Map<string, ObservedAgent> | null;
+  intakeCandidates?: ObservedAgent[];
   directReads: Map<string, DirectEvidence>;
   readStatus(registration: Registration): Promise<RegistrationStatus | null>;
 }
@@ -397,6 +405,13 @@ export function createFleetReader(sources: FleetSources) {
         firstPageTimeoutMs: 2_000,
         totalBudgetMs: 4_000,
         maxPages: 5,
+        onIncompleteRoster: (registrations) => {
+          // Keep the public roster unknown. Jobs must recheck each candidate directly.
+          queue.intakeCandidates = registrations.map((registration) => ({
+            registration,
+            snapshot: agentSnapshot(registration, null),
+          }));
+        },
         onPartial: () => {
           queue.pagination = "pending";
         },
@@ -1097,10 +1112,7 @@ export function createFleetReader(sources: FleetSources) {
         if (key) liveKeys.add(key);
         const entry = key ? matches.get(key) : undefined;
         const direct = key ? directReads.get(key) : undefined;
-        const unconfirmed =
-          direct &&
-          (direct.failed > direct.confirmed ||
-            [...direct.pending].some((version) => version > direct.confirmed));
+        const unconfirmed = direct && awaitingConfirmation(direct);
         const unavailable = entry
           ? !entry.direct && !entry.detailed
           : unconfirmed;
@@ -1337,8 +1349,9 @@ export function createFleetReader(sources: FleetSources) {
         const owners = new Map(
           pool.runners.map(({ appId, runnerId }) => [appId, runnerId]),
         );
-        const queueAgents: QueueAgentSnapshot[] | null = effectiveAgents
-          ? [...effectiveAgents.values()]
+        const listed = effectiveAgents?.values() ?? queue.intakeCandidates;
+        const queueAgents: QueueAgentSnapshot[] | null = listed
+          ? [...listed]
               .filter(({ snapshot }) => snapshot.connection === "connected")
               .map(({ registration, snapshot }) => {
                 const runnerId =
@@ -1445,8 +1458,19 @@ export function createFleetReader(sources: FleetSources) {
           lastObservedAt,
           ...(observationStale ? { observationStale } : {}),
           ...(providerAuthErrors.length > 0 ? { providerAuthErrors } : {}),
-          queueAgents,
-          queueAgentsStale: usingStaleQueue || queue.pagination !== "complete",
+          queueAgents: effectiveAgents ? queueAgents : null,
+          ...(!effectiveAgents && queueAgents
+            ? { intakeCandidates: queueAgents }
+            : {}),
+          queueAgentsStale:
+            usingStaleQueue ||
+            !!queue.intakeCandidates ||
+            queue.pagination !== "complete" ||
+            [...queue.directReads].some(
+              ([pod, read]) =>
+                owners.has(pod.slice(0, pod.indexOf("/"))) &&
+                awaitingConfirmation(read),
+            ),
           ...(lastKnown ? { lastKnownRunners: lastKnown.runners } : {}),
           current: projectedCurrent,
         };

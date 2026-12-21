@@ -299,12 +299,13 @@ const holdConfirmationMs = 150_000;
 type Hold = { until: number; checkedAt: number };
 
 type Intake =
-  | { paused: true; holds: Map<string, Hold> }
+  | { paused: true; holds: Map<string, Hold>; priorPauses: Set<string> }
   | {
       paused: false;
       operationId: string;
       until: number;
-      pending?: Set<string>;
+      pending: Set<string>;
+      discovered: boolean;
       completion?: Promise<void>;
     };
 
@@ -314,8 +315,14 @@ function intakeSetting(
   operationId: string,
 ): Intake {
   return paused
-    ? { paused, holds: new Map() }
-    : { paused, operationId, until: at + holdDurationMs };
+    ? { paused, holds: new Map(), priorPauses: new Set() }
+    : {
+        paused,
+        operationId,
+        until: at + holdDurationMs,
+        pending: new Set(),
+        discovered: false,
+      };
 }
 
 const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -700,9 +707,9 @@ function poolIsOverBudget(
   return poolBudget?.hold !== null && poolBudget !== undefined;
 }
 
-function collectConnectedAgents(pool: PoolSnapshot) {
+function collectConnectedAgents(pool: PoolSnapshot, agents = pool.queueAgents) {
   if (pool.routingBackend === "github") return [];
-  return (pool.queueAgents ?? []).filter(
+  return (agents ?? []).filter(
     (agent) =>
       agent.managed &&
       agent.connection === "connected" &&
@@ -962,7 +969,9 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       const [intakeRows, thresholdRows] = await options.store.runBatch([
         {
           sql: `SELECT o.id, o.pool_id AS poolId, o.kind, coalesce(o.activity_at, o.finished_at, o.next_at) AS at,
-              json_extract(o.target_json, '$.pendingResume') AS pendingResume
+              json_extract(o.target_json, '$.pendingResume') AS pendingResume,
+              json_extract(o.target_json, CASE o.kind WHEN 'pause-intake'
+                THEN '$.affectedAgents' ELSE '$.heldAgents' END) AS lookupIds
             FROM operations AS o
             WHERE o.kind IN ('pause-intake', 'resume-intake')
               AND o.rowid = (
@@ -987,14 +996,19 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       if (settingsLoaded) return;
       for (const row of intakeRows ?? []) {
         if (row.kind === "resume-intake" && row.pendingResume === 0) continue;
-        intake.set(
-          String(row.poolId),
-          intakeSetting(
-            row.kind === "pause-intake",
-            Number(row.at),
-            String(row.id),
-          ),
+        const setting = intakeSetting(
+          row.kind === "pause-intake",
+          Number(row.at),
+          String(row.id),
         );
+        if (row.lookupIds && Number(row.at) + holdDurationMs > now()) {
+          // Old operations can supply lookup IDs, never a confirmed hold.
+          const lookup = setting.paused ? setting.priorPauses : setting.pending;
+          const ids: unknown = JSON.parse(String(row.lookupIds));
+          if (Array.isArray(ids))
+            for (const id of ids) if (typeof id === "string") lookup.add(id);
+        }
+        intake.set(String(row.poolId), setting);
       }
       for (const row of thresholdRows ?? []) {
         const value = Number(row.thresholdSeconds);
@@ -1101,6 +1115,11 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     signal.throwIfAborted();
     const owned = await ownsRunner();
     signal.throwIfAborted();
+    if (
+      setting.paused &&
+      (!owned || !status.paused || status.pausedNote !== intakePauseNote)
+    )
+      setting.priorPauses.delete(id);
     if (!owned) {
       if (setting.paused) setting.holds.delete(id);
       return false;
@@ -1230,24 +1249,28 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     }[] = [];
     for (const pool of pools) {
       const setting = selected.get(pool.id);
-      if (!setting || intake.get(pool.id) !== setting || !pool.queueAgents)
-        continue;
+      const candidates = pool.queueAgents ?? pool.intakeCandidates;
+      if (!setting || intake.get(pool.id) !== setting) continue;
       if (request) request.observed = pool;
-      const connected = collectConnectedAgents(pool);
+      const complete =
+        !!pool.queueAgents &&
+        !pool.queueAgentsStale &&
+        pool.current?.agentsReadable !== false;
+      const connected = collectConnectedAgents(pool, candidates);
       const connectedIds = new Set(connected.map((agent) => agent.id));
       if (setting.paused) {
-        if (!pool.queueAgentsStale)
+        if (complete)
           for (const id of setting.holds.keys())
             if (!connectedIds.has(id)) setting.holds.delete(id);
       } else {
         // Check visible agents immediately. Only a complete roster closes discovery.
-        if (!pool.queueAgentsStale && pool.current?.agentsReadable !== false) {
-          if (setting.pending) {
-            for (const id of setting.pending)
-              if (!connectedIds.has(id) && !changingAgents.has(id))
-                work.push({ pool, agent: { id, missing: true }, setting });
-          } else setting.pending = connectedIds;
-        }
+        if (!setting.discovered || !complete)
+          for (const id of connectedIds) setting.pending.add(id);
+        setting.discovered = complete;
+        if (complete)
+          for (const id of setting.pending)
+            if (!connectedIds.has(id) && !changingAgents.has(id))
+              work.push({ pool, agent: { id, missing: true }, setting });
       }
       for (const agent of connected) {
         if (changingAgents.has(agent.id)) continue;
@@ -1260,7 +1283,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
             now() - hold.checkedAt < holdRecheckMs
           )
             continue;
-        } else if (setting.pending && !setting.pending.has(agent.id)) continue;
+        } else if (!setting.pending.has(agent.id)) continue;
         work.push({ pool, agent, setting });
       }
     }
@@ -1286,7 +1309,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
             ? checkMissingAgent(pool.id, id, signal)
             : setAgentIntake(pool, agent, setting, signal));
           if (changed === "retry") continue;
-          if (!setting.paused) setting.pending?.delete(id);
+          if (!setting.paused) setting.pending.delete(id);
           if (changed) affected.push(id);
         } catch (error) {
           if (!(
@@ -1316,7 +1339,8 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     const completed = [...selected].flatMap(([poolId, setting]) =>
       intake.get(poolId) === setting &&
       !setting.paused &&
-      setting.pending?.size === 0
+      setting.discovered &&
+      setting.pending.size === 0
         ? [{ poolId, setting }]
         : [],
     );
@@ -2543,13 +2567,25 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     const setting = intakeSetting(paused, now(), id);
     // Supervisor claims follow the committed operation immediately. Only
     // Buildkite resumes need a durable marker for provider reconciliation.
-    const target = {
-      poolId,
-      paused,
-      ...(!paused ? { pendingResume: !githubOnly } : {}),
-    };
     const save = intakeCommit.then(async () => {
       signal.throwIfAborted();
+      // A missing registration can still hold our pause. Retain lookup IDs
+      // across a restart, never a previous observation's authority to write.
+      const previous = intake.get(poolId);
+      if (!githubOnly && !setting.paused && previous)
+        setting.pending = new Set(
+          previous.paused
+            ? [...previous.priorPauses, ...previous.holds.keys()]
+            : previous.pending,
+        );
+      const target = {
+        poolId,
+        paused,
+        ...(!paused ? { pendingResume: !githubOnly } : {}),
+        ...(!setting.paused && setting.pending.size
+          ? { heldAgents: [...setting.pending] }
+          : {}),
+      };
       await options.store.runBatch(
         auditStatements(user, poolId, kind, target, "ok", id),
       );
