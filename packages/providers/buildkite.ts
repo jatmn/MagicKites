@@ -2238,6 +2238,7 @@ export class BuildkiteWriteClient {
     agentId: string,
     action: "pause" | "resume",
     body?: unknown,
+    signal?: AbortSignal,
   ): Promise<void> {
     if (typeof agentId !== "string" || !uuidPattern.test(agentId))
       throw invalidWrite();
@@ -2248,6 +2249,7 @@ export class BuildkiteWriteClient {
       fetch: this.#fetch,
       headers: this.#headers,
       body,
+      signal,
       classify: (status) => (status === 422 ? "conflict" : undefined),
     });
   }
@@ -2255,6 +2257,7 @@ export class BuildkiteWriteClient {
   async pauseAgent(
     agentId: string,
     { note, timeoutInMinutes }: PauseRequest,
+    signal?: AbortSignal,
   ): Promise<void> {
     if (
       typeof note !== "string" ||
@@ -2272,11 +2275,11 @@ export class BuildkiteWriteClient {
       timeoutInMinutes === undefined
         ? { note }
         : { note, timeout_in_minutes: timeoutInMinutes };
-    await this.#send(agentId, "pause", body);
+    await this.#send(agentId, "pause", body, signal);
   }
 
-  async resumeAgent(agentId: string): Promise<void> {
-    await this.#send(agentId, "resume");
+  async resumeAgent(agentId: string, signal?: AbortSignal): Promise<void> {
+    await this.#send(agentId, "resume", undefined, signal);
   }
 
   #validateJobRef(ref: BuildkiteJobRef): void {

@@ -526,10 +526,12 @@ async function createTestHarness(
     body: unknown,
     userId = 100,
     csrf = "valid-csrf",
+    signal?: AbortSignal,
   ) =>
     route(
       new Request(`https://ci.example.test${path}`, {
         method: "POST",
+        ...(signal ? { signal } : {}),
         headers: {
           "Content-Type": "application/json",
           "X-Test-User": String(userId),
@@ -556,6 +558,7 @@ async function createTestHarness(
       route = createJobsRoutes(routeOptions);
     },
     pauseNotes,
+    buildkite: routeOptions.buildkite,
     pools,
     liveSnapshot,
     calls,
@@ -1492,6 +1495,66 @@ test("intake respects operator pauses, unmanaged queue members and supervisors a
   h.pauseNotes.set(agent.id, "magickites:intake-paused");
   expect((await toggle(false)).status).toBe(200);
   expect(h.calls.resumedAgents).toEqual([]);
+});
+
+test("intake retries a failed resume after restart and rechecks the pause owner", async () => {
+  const h = await createTestHarness();
+  const pool = h.pools[0];
+  const agent = pool?.queueAgents?.[0];
+  if (!pool || !agent) throw new Error("Missing queue agent");
+  const other = "00000000-0000-4000-8000-000000002056";
+  h.pools[0] = { ...pool, queueAgents: [agent, { ...agent, id: other }] };
+  const toggle = (paused: boolean) =>
+    h.post("/v1/jobs/intake", { poolId: pool.id, paused }, 200);
+  expect((await toggle(true)).status).toBe(200);
+  const status = h.buildkite.getAgentStatus;
+  const budgets = new Set<AbortSignal | undefined>();
+  h.buildkite.getAgentStatus = async (_, signal) => {
+    budgets.add(signal);
+    throw new Error("unavailable");
+  };
+  expect((await toggle(false)).status).toBe(200);
+  expect(budgets.has(undefined)).toBe(false);
+  expect(budgets.size).toBe(1);
+  await h.route.syncPausedIntake();
+  expect(budgets.size).toBe(2);
+  expect(h.calls.resumedAgents).toEqual([]);
+  h.pauseNotes.set(other, "operator");
+  h.buildkite.getAgentStatus = status;
+  h.restart();
+  await h.route.syncPausedIntake();
+  expect(h.calls.resumedAgents).toEqual([agent.id]);
+  expect(h.pauseNotes.get(other)).toBe("operator");
+});
+
+test("a blocked intake read cannot outlive the request and write a late pause", async () => {
+  const h = await createTestHarness();
+  const controller = new AbortController();
+  const gate = Promise.withResolvers<void>();
+  const status = h.buildkite.getAgentStatus;
+  let budget: AbortSignal | undefined;
+  h.buildkite.getAgentStatus = async (agent, signal) => {
+    budget = signal;
+    controller.abort();
+    if (signal) await gate.promise;
+    return status(agent);
+  };
+  try {
+    const result = await h.post(
+      "/v1/jobs/intake",
+      { poolId: "pool-a", paused: true },
+      200,
+      "valid-csrf",
+      controller.signal,
+    );
+    expect(result.status).toBe(200);
+    expect(budget?.aborted).toBe(true);
+  } finally {
+    gate.resolve();
+  }
+  h.buildkite.getAgentStatus = status;
+  await h.post("/v1/jobs/intake", { poolId: "pool-a", paused: false }, 200);
+  expect(h.calls.pausedAgents).toEqual([]);
 });
 
 test("per-pool oldest-wait alert threshold persists via POST /v1/jobs/wait-threshold and drives computeAlerts", async () => {

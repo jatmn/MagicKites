@@ -109,13 +109,12 @@
       "unicorn(no-array-reverse)": 1
     },
     "apps/manager/server/jobs.ts": {
-      "eslint(no-await-in-loop)": 3,
+      "eslint(no-await-in-loop)": 2,
       "eslint(no-control-regex)": 1,
       "oxc(no-map-spread)": 1,
       "typescript(no-non-null-assertion)": 6,
       "unicorn(consistent-function-scoping)": 2,
-      "unicorn(no-array-sort)": 1,
-      "unicorn(no-useless-spread)": 1
+      "unicorn(no-array-sort)": 1
     },
     "apps/manager/server/lease-pump.test.ts": {
       "unicorn(consistent-function-scoping)": 1
