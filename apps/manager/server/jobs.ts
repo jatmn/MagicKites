@@ -191,6 +191,8 @@ export interface PoolQueueSummary {
 }
 
 export interface PoolQueueAlertSummary {
+  /** One source in a shared pool could not be read. Known waits can still raise alerts. */
+  incomplete?: boolean;
   poolId: string;
   poolName: string;
   queue: string;
@@ -1555,6 +1557,9 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     for (const pool of pools) {
       if (!live && (!waits || !acceptsGitHub(pool))) continue;
       map.set(pool.id, {
+        ...(pool.routingBackend === "shared" && (!live || !waits)
+          ? { incomplete: true }
+          : {}),
         poolId: pool.id,
         poolName: pool.name,
         queue: pool.queue,

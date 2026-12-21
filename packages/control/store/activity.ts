@@ -706,6 +706,8 @@ export interface ReconcileAlertsOptions {
   databaseBytesUnavailable?: boolean;
   /** Pool IDs whose Bunny observations failed, so pod/agent alerts for them are not falsely resolved. */
   unobservedPoolIds?: ReadonlySet<string>;
+  /** Queue providers are observed separately from Bunny pods. */
+  unobservedQueuePoolIds?: ReadonlySet<string>;
 }
 
 /** Fleet-wide alert kinds visible only to callers with wildcard (`*`) pool access. */
@@ -829,6 +831,12 @@ function canAutoResolve(
   state: StoredAlertState,
   options: ReconcileAlertsOptions,
 ): boolean {
+  if (
+    state.kind === "queue-wait-high" &&
+    state.poolId !== null &&
+    options.unobservedQueuePoolIds?.has(state.poolId)
+  )
+    return false;
   if (options.budgetsUnavailable && budgetAlertKinds.has(state.kind))
     return false;
   if (options.databaseBytesUnavailable && state.kind === "database-size")
