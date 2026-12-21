@@ -17,6 +17,7 @@ home_dir=${HOME:-/home/buildkite-agent}
 rustup_dir=${RUSTUP_HOME:-$home_dir/.rustup}
 mise_data_dir=${MISE_DATA_DIR:-$home_dir/.local/share/mise}
 tool_cache_dir=${RUNNER_TOOL_CACHE:-}
+plugins_dir=${BUILDKITE_PLUGINS_PATH:-/var/lib/buildkite-agent/plugins}
 # Bunny Magic Containers fixed ephemeral limit: 10 GiB per container.
 limit_bytes=${BK_BUNNY_EPHEMERAL_LIMIT_BYTES:-10737418240}
 warn_pct=${BK_BUNNY_DISK_WARN_PERCENT:-80}
@@ -100,6 +101,7 @@ measure_ephemeral_bytes() {
         "$home_dir/.yarn" \
         "$rustup_dir" \
         "$mise_data_dir" \
+        "$plugins_dir" \
         "$tool_cache_dir"
     do
         [ -n "$_dir" ] || continue

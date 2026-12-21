@@ -505,7 +505,7 @@ test("manager drain lets the current job finish, and idle SIGTERM ignores a late
 
 test("persistent disk pressure prevents the Actions listener and the next claim", async () => {
   const result = await run([github, buildkite], {
-    env: { BK_BUNNY_EPHEMERAL_LIMIT_BYTES: "1", RUNNER_TOOL_CACHE: root },
+    env: { BK_BUNNY_EPHEMERAL_LIMIT_BYTES: "1", BUILDKITE_PLUGINS_PATH: root },
   });
   expect(result).toMatchObject({ code: 1, claims: 1, timeline: ["cleanup"] });
   expect(result.reports.at(-1)).toMatchObject({
