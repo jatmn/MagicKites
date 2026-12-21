@@ -2152,7 +2152,8 @@ async function startUpgradeSmoke(
       step.routing.isReady(agent, target.appId, state.pool.queueKey, release),
     );
     const registered = matches[0];
-    if (matches.length !== 1 || !registered?.bunnyPodId)
+    // A packed successor registers one agent per container, as its first verification required.
+    if (matches.length !== runnerCapacity(runner) || !registered?.bunnyPodId)
       return step.later(now + reconcileMs, "upgrade-smoke-pod-unknown");
     target = {
       ...target,
@@ -2362,9 +2363,10 @@ async function verifyUpgradeSmoke(
       unavailable = `upgrade-smoke-read-${errorKind(error)}`;
       return null;
     });
-  if (result === "passed") {
+  if (typeof result === "object" && result !== null) {
+    // Prove the agent that ran the job, which may be a packed sibling of the one seen at dispatch.
     const agent = await step.routing
-      .readRegistration(deps, progress.target.agentId)
+      .readRegistration(deps, result.agentId)
       .catch((error: unknown) => {
         unavailable = `upgrade-smoke-agent-read-${errorKind(error)}`;
         return null;

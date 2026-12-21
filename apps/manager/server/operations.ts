@@ -80,7 +80,10 @@ import {
   readPoolConfiguration,
   readStoredExtraContainers,
   readStoredRemoteBuilder,
+  readOperationRecord,
   readOperationView,
+  retryUpgradeSmoke,
+  type EngineOperation,
   setPoolConfiguration,
   setFleetCapacity,
   UnconfirmedPoolTokenWrite,
@@ -101,6 +104,8 @@ export interface OperationRoutesOptions {
   };
   secrets: SecretBox;
   writesEnabled: boolean;
+  /** Whether the engine may still advance this operation for its initiator, as each engine step checks. */
+  operationAuthorized(operation: EngineOperation): Promise<boolean>;
   poolArchiveEnabled?: boolean;
   /** Pilot checks recorded in BK_BUNNY_VERIFIED. Retirement needs the retirement checks. */
   verified: ReadonlySet<PilotGate>;
@@ -168,6 +173,7 @@ const poolPath = /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})$/;
 const poolOperationsPath =
   /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})\/operations$/;
 const operationPath = /^\/v1\/operations\/([A-Za-z0-9-]{1,64})$/;
+const smokeRetryPath = /^\/v1\/operations\/([A-Za-z0-9-]{1,64})\/retry-smoke$/;
 const hour = 3_600_000;
 
 class RequestError extends Error {
@@ -2155,6 +2161,40 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     return reply({ operation: view });
   }
 
+  /** Run a release upgrade's failed smoke check again on the successor it already created. */
+  async function retrySmokeRoute(
+    request: Request,
+    operationId: string,
+  ): Promise<Response> {
+    const user = await principal(request);
+    const operation = await readOperationRecord(options.store, operationId);
+    if (
+      !operation ||
+      !options.grants.allows(user, "view-status", {
+        kind: "pool",
+        poolId: operation.poolId,
+      })
+    ) {
+      return reply({ error: "not-found" }, 404);
+    }
+    require(user, "replace-runner", operation.poolId);
+    if (!options.writesEnabled) throw new RequestError(403, "writes-disabled");
+    // The engine sends the new build for the upgrade's initiator, so never accept a retry it would withhold.
+    if (!(await options.operationAuthorized(operation)))
+      return reply({ error: "smoke-retry-initiator-unauthorized" }, 409);
+    if (
+      !(await retryUpgradeSmoke(
+        options.store,
+        operationId,
+        String(user.githubUserId),
+        now(),
+      ))
+    )
+      return reply({ error: "smoke-retry-unavailable" }, 409);
+    options.onSubmitted?.();
+    return reply({ operationId }, 202);
+  }
+
   async function planPoolRoute(request: Request): Promise<Response> {
     if (request.method !== "POST")
       throw new RequestError(405, "method-not-allowed");
@@ -2346,6 +2386,12 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
         if (operation) {
           if (request.method === "GET")
             return await operationRoute(request, operation[1]!);
+          return reply({ error: "method-not-allowed" }, 405);
+        }
+        const [, retryId] = smokeRetryPath.exec(pathname) ?? [];
+        if (retryId) {
+          if (request.method === "POST")
+            return await retrySmokeRoute(request, retryId);
           return reply({ error: "method-not-allowed" }, 405);
         }
       }

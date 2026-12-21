@@ -402,6 +402,7 @@ export interface ActivityView {
     refusedRunner?: string;
     imageDrift?: { recorded: string; live: string };
     inventoryFailure?: InventoryFailure;
+    smokeRetry?: { actor: string; at: number };
   };
 }
 
@@ -818,6 +819,7 @@ export function describeActivity(entry: ActivityView): string {
       target,
       inventoryFailure,
       refusedRunner,
+      smokeRetry,
       imageDrift,
     } = entry.operation;
     if (
@@ -918,7 +920,10 @@ export function describeActivity(entry: ActivityView): string {
         ? "done"
         : `${phaseLabel}${reason ? `: ${reason}` : ""}`;
     const confirmation = uncertain ? ", still being confirmed" : "";
-    const activity = `${describeOperationAction(entry.action)}${runners} on ${where}, ${state}${confirmation}, started by ${who(entry.actor)}.`;
+    const retried = smokeRetry
+      ? ` Smoke check retry requested by ${who(smokeRetry.actor)}.`
+      : "";
+    const activity = `${describeOperationAction(entry.action)}${runners} on ${where}, ${state}${confirmation}, started by ${who(entry.actor)}.${retried}`;
     if (inventoryFailure)
       return `${activity} ${describeInventoryFailure(inventoryFailure)}`;
     if (imageDrift && code === "retirement-image-drift")

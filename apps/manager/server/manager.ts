@@ -945,6 +945,28 @@ export function createManager(parts: ManagerParts) {
     }
     return apps;
   }
+  // Recheck the initiator's current grant before each new mutation.
+  // The control loop acts on stored policy. A person's operation needs their current grant.
+  const operationAuthorized: EngineDependencies["authorized"] = async (
+    operation,
+  ) => {
+    if (operation.initiatorType === "system") return true;
+    if (operation.initiatorType !== "github") return false;
+    const githubUserId = Number(operation.initiatorId);
+    const grant = await access.resolve(githubUserId);
+    if (!grant) return false;
+    const actor = { githubUserId, grant };
+    return (
+      ((operation.target as { fleetPause?: boolean }).fleetPause !== true ||
+        config.grants.allows(actor, "pause-fleet", {
+          kind: "installation",
+        })) &&
+      config.grants.allows(actor, operation.kind as Capability, {
+        kind: "pool",
+        poolId: operation.poolId,
+      })
+    );
+  };
   const telemetryUrl = new URL("/v1/telemetry", config.publicUrl).href;
   const pump = new OperationPump({
     engine: {
@@ -980,26 +1002,7 @@ export function createManager(parts: ManagerParts) {
       openRemoteBuilderCredentials: (poolId, sealed) =>
         secrets.openRemoteBuilderCredentials(poolId, sealed),
       writesEnabled: config.writesEnabled,
-      // Recheck the initiator's current grant before each new mutation.
-      // The control loop acts on stored policy. A person's operation needs their current grant.
-      authorized: async (operation) => {
-        if (operation.initiatorType === "system") return true;
-        if (operation.initiatorType !== "github") return false;
-        const githubUserId = Number(operation.initiatorId);
-        const grant = await access.resolve(githubUserId);
-        if (!grant) return false;
-        const actor = { githubUserId, grant };
-        return (
-          ((operation.target as { fleetPause?: boolean }).fleetPause !== true ||
-            config.grants.allows(actor, "pause-fleet", {
-              kind: "installation",
-            })) &&
-          config.grants.allows(actor, operation.kind as Capability, {
-            kind: "pool",
-            poolId: operation.poolId,
-          })
-        );
-      },
+      authorized: operationAuthorized,
       verified: config.verified,
       ...(config.parallelStarts !== undefined
         ? { parallelStarts: config.parallelStarts }
@@ -1123,6 +1126,7 @@ export function createManager(parts: ManagerParts) {
     store: parts.store,
     secrets,
     writesEnabled: config.writesEnabled,
+    operationAuthorized: async (operation) => operationAuthorized(operation),
     ...(config.poolArchiveEnabled !== undefined
       ? { poolArchiveEnabled: config.poolArchiveEnabled }
       : {}),

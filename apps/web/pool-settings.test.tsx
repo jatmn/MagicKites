@@ -127,6 +127,7 @@ async function poolRoutes(adminCeiling: number) {
     grants,
     store,
     writesEnabled: false,
+    operationAuthorized: async () => true,
     verified: new Set(),
     organization: "org",
     secrets: undefined as never,

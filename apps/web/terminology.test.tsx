@@ -323,6 +323,28 @@ test("operator-facing UI components and messages use maximum wording instead of 
   expect(deferredFleet.toLowerCase()).not.toContain("ceiling");
   expect(deferredPool).toContain("pool maximum runners reached");
   expect(deferredFleet).toContain("fleet maximum runners reached");
+  expect(
+    describeActivity({
+      at: 1,
+      kind: "operation",
+      poolId: "pool-a",
+      actor: "system:control-loop",
+      action: "replace-runner",
+      operation: {
+        id: "op3",
+        phase: "needs_attention",
+        reason: "upgrade",
+        target: {},
+        errorCode: "upgrade-smoke-failed",
+        finished: true,
+        uncertain: true,
+        lastOutcome: "upgrade-smoke-retry-requested",
+        smokeRetry: { actor: "github:1234", at: 1 },
+      },
+    }),
+  ).toMatch(
+    /started by automatic scaling\. Smoke check retry requested by GitHub user 1234\.$/,
+  );
 
   const clamps = describeScalingClamps(
     {

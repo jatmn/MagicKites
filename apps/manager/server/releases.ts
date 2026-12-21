@@ -537,8 +537,19 @@ export function presentRollout(
       operation.at ?? since,
     );
   // Other smoke codes, such as an unconfirmed result or a run that never started, need attention below.
+  // A pool Manager can run a failed smoke check again on the same replacement, once.
   if (operation?.errorCode && failedSmokeCodes.has(operation.errorCode))
-    return state("smoke-failed", operation.errorCode, [], operation.finishedAt);
+    return {
+      ...state("smoke-failed", operation.errorCode, [], operation.finishedAt),
+      ...(operation.smokeRetry
+        ? {
+            smokeRetry: {
+              operationId: operation.id,
+              queued: operation.smokeRetry === "queued",
+            },
+          }
+        : {}),
+    };
   if (discovery.smokeError && outdated.some((runner) => runner.release))
     return state("smoke-failed", discovery.smokeError);
   if (operation?.phase === "needs_attention")

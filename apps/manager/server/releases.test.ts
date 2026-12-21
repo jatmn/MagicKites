@@ -1031,6 +1031,22 @@ test("each pool's rollout reports what it waits on from stored runner, observati
     reason: "upgrade-smoke-failed",
     since: at,
   });
+  expect((await rollout()).smokeRetry).toBeUndefined();
+  // The engine parks a failed check for readback; Releases offers its retry once, as the route accepts it.
+  const parkSmoke = (progress: string) =>
+    f.sqlite.runBatch([
+      {
+        sql: `UPDATE operations SET phase = 'needs_attention', provider_effect_uncertain = 1, progress_json = $progress`,
+        args: { $progress: progress },
+      },
+    ]);
+  await parkSmoke('{"step":"smoke"}');
+  expect((await rollout()).smokeRetry).toEqual({
+    operationId: "op-upgrade-smoke-failed",
+    queued: false,
+  });
+  await parkSmoke('{"step":"smoke","triggerPending":true}');
+  expect((await rollout()).smokeRetry).toMatchObject({ queued: true });
   await needsAttention("replacement-preflight-unknown");
   await finish("deferred", "replacement-headroom");
   expect(await rollout()).toMatchObject({
