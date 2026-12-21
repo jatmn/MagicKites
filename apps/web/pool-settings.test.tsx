@@ -1936,21 +1936,32 @@ test("Runner setup reports remaining old runners and locks routing while allowin
   const unavailable = renderRunnerSetup(null, undefined, paused);
   expect(unavailable).toContain("Reload setup");
   expect(unavailable).toContain("Saved with 1 warning for ci-linux");
-  expect(unavailable).toContain("Unpause this queue in Buildkite");
+  expect(unavailable).toContain("If dispatch is still paused");
+  const completed = renderRunnerSetup(
+    { revision: 3, agentTokenRevision: 2 },
+    { runners: 5, outdated: 0 },
+    paused,
+  );
+  expect(completed).toContain("Paused at save");
+  expect(completed).toContain(
+    "Job dispatch was paused when you saved this queue.",
+  );
+  expect(completed).not.toContain("Dispatch is paused.");
+  expect(completed).toContain("If dispatch is still paused");
   const newer = renderRunnerSetup(
     { revision: 3, agentTokenRevision: 2, queueKey: "ci-next" },
     undefined,
     paused,
   );
-  expect(newer).not.toContain("Unpause this queue in Buildkite");
-  expect(newer).not.toContain("Queue paused");
+  expect(newer).not.toContain("If dispatch is still paused");
+  expect(newer).not.toContain("Paused at save");
   expect(
     renderRunnerSetup(
       { revision: 3, agentTokenRevision: 3 },
       undefined,
       paused,
     ),
-  ).not.toContain("Queue paused");
+  ).not.toContain("Paused at save");
   const html = renderRunnerSetup(
     {
       revision: 3,
@@ -1965,7 +1976,7 @@ test("Runner setup reports remaining old runners and locks routing while allowin
     { runners: 5, outdated: 3 },
     paused,
   );
-  expect(html).toContain("Queue paused");
+  expect(html).toContain("Paused at save");
   expect(html).toContain("Saved with 1 warning");
   expect(html.replace(/<[^>]+>/g, "")).toContain("2 runners still on ci-old");
   expect(html).toContain("ci-linux");

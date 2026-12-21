@@ -18,6 +18,7 @@ export interface PoolTokenWarningDetail {
 interface WarningClassification {
   label: string;
   tone: "attention" | "critical";
+  savedMessage?: string;
   nextStep?: string;
   unverified?: boolean;
 }
@@ -41,10 +42,11 @@ const codeClassifications: Record<PoolTokenWarningCode, WarningClassification> =
         "Turn on the Run jobs permission on this Buildkite agent token, or replace it.",
     },
     "queue-dispatch-paused": {
-      label: "Queue paused",
+      label: "Paused at save",
       tone: "attention",
+      savedMessage: "Job dispatch was paused when you saved this queue.",
       nextStep:
-        "Unpause this queue in Buildkite when you're ready to run jobs.",
+        "If dispatch is still paused, unpause the queue in Buildkite when you're ready to run jobs.",
     },
     "token-ip-allow-list": {
       label: "Allowed IP addresses",
@@ -105,10 +107,16 @@ export function PoolTokenWarnings({
     ? warningDetails
     : warnings.map((message) => ({ message }));
   if (entries.length === 0) return null;
-  const items = entries.map(({ message, code }) => ({
-    warning: message,
-    ...classifyPoolTokenWarning(message, code),
-  }));
+  const items = entries.map(({ message, code }) => {
+    const classification = classifyPoolTokenWarning(message, code);
+    // A refresh does not repeat preflight. Quote legacy notices so any
+    // additional provider details stay intact.
+    const warning =
+      classification.savedMessage && !isPoolTokenWarningCode(code ?? "")
+        ? `At save time, the check reported “${message}”`
+        : (classification.savedMessage ?? message);
+    return { ...classification, warning };
+  });
   const hasCritical = items.some((item) => item.tone === "critical");
   const hasUnverified = items.some((item) => item.unverified);
   const summary = hasCritical

@@ -47,7 +47,7 @@ test("classifyPoolTokenWarning prefers stable codes over English prose and falls
       "queue-dispatch-paused",
     ),
   ).toMatchObject({
-    label: "Queue paused",
+    label: "Paused at save",
     tone: "attention",
   });
   expect(
@@ -75,7 +75,7 @@ test("classifyPoolTokenWarning prefers stable codes over English prose and falls
       "future-code",
     ),
   ).toMatchObject({
-    label: "Queue paused",
+    label: "Paused at save",
     tone: "attention",
   });
   expect(

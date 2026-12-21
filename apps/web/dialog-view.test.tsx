@@ -674,12 +674,12 @@ test("PoolTokenWarnings renders structured badges, preserves verbatim warnings, 
   expect(unverified).toContain("Token not checked");
   expect(unverified).toContain("Saved with 3 warnings");
   expect(unverified).toContain("Token check");
-  expect(unverified).toContain("Queue paused");
+  expect(unverified).toContain("Paused at save");
   expect(unverified).toContain(
     "Agent token is unverified. The first runner registration is the real check.",
   );
   expect(unverified).toContain(
-    "Job dispatch is paused for the selected Buildkite queue.",
+    "At save time, the check reported “Job dispatch is paused for the selected Buildkite queue.”",
   );
   expect(
     unverified.match(
@@ -687,7 +687,7 @@ test("PoolTokenWarnings renders structured badges, preserves verbatim warnings, 
     ),
   ).toHaveLength(1);
   expect(unverified).toContain(
-    "Unpause this queue in Buildkite when you&#x27;re ready to run jobs.",
+    "If dispatch is still paused, unpause the queue in Buildkite when you&#x27;re ready to run jobs.",
   );
 
   const critical = renderToStaticMarkup(
