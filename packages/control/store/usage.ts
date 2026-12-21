@@ -7,6 +7,7 @@ import {
 } from "./batch";
 import type { LeaseIdentity } from "./contracts";
 import { confirmAfterMs } from "./metrics";
+import { persistentVolumeMicrodollarsPerGbMonth } from "./runner-resources";
 
 const minute = 60_000;
 const hour = 60 * minute;
@@ -517,6 +518,65 @@ export async function lastCostSnapshotAttempt(
   ]);
   const at = rows![0]?.at;
   return at === null || at === undefined ? null : Number(at);
+}
+
+export interface VolumeEstimate {
+  from: number;
+  through: number;
+  gbHours: number | null;
+  costMicrodollars: number | null;
+  microdollarsPerGbMonth: number;
+  unknownApps: number;
+}
+
+/** Price the requested volume capacity over each acknowledged app's lifetime.
+ * Pool edits and pod restarts must not retroactively resize the allocation.
+ * Exclude refused creates. Unconfirmed creates and older apps can leave gaps. */
+export async function readVolumeEstimate(
+  store: BatchRunner,
+  query: {
+    poolIds: "*" | readonly string[];
+    from: number;
+    to: number;
+    monthMs: number;
+  },
+): Promise<VolumeEstimate> {
+  const [rows] = await store.runBatch([
+    {
+      sql: `SELECT total(volume_gb * max(0,
+          min(coalesce(deleted_at, $to), $to) - max(app_acknowledged_at, $from))) AS gbMs,
+        count(*) FILTER (WHERE volume_gb IS NULL OR app_acknowledged_at IS NULL) AS unknownApps
+      FROM runners
+      WHERE (app_id IS NOT NULL OR deleted_at IS NULL)
+        AND coalesce(app_acknowledged_at, created_at) < $to
+        AND (deleted_at IS NULL OR deleted_at > $from)
+        AND (volume_gb IS NULL OR volume_gb > 0)
+        AND ($all OR pool_id IN (SELECT value FROM json_each($pools)))`,
+      args: {
+        $from: query.from,
+        $to: query.to,
+        $all: query.poolIds === "*" ? 1 : 0,
+        $pools: JSON.stringify(query.poolIds === "*" ? [] : query.poolIds),
+      },
+    },
+  ]);
+  const row = rows?.[0];
+  if (!row) throw new Error("Missing volume aggregate");
+  const gbMs = Number(row.gbMs);
+  const unknownApps = Number(row.unknownApps);
+  const missing = gbMs === 0 && unknownApps > 0;
+  return {
+    from: query.from,
+    through: query.to,
+    gbHours: missing ? null : gbMs / hour,
+    costMicrodollars: missing
+      ? null
+      : Math.round(
+          (gbMs / query.monthMs) * persistentVolumeMicrodollarsPerGbMonth,
+        ),
+    microdollarsPerGbMonth: persistentVolumeMicrodollarsPerGbMonth,
+    unknownApps,
+  };
 }
 
 /** Each app's newest sample in a period, for the given pools. Samples are never summed over time. */

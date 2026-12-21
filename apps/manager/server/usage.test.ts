@@ -144,8 +144,23 @@ async function setup() {
   return { route, store };
 }
 
-test("GET /v1/usage returns runner-reported 7-day jobInsights scoped by RBAC and period", async () => {
-  const { route } = await setup();
+test("GET /v1/usage scopes volume estimates and 7-day job insights by pool and period", async () => {
+  const { route, store } = await setup();
+  // A 20 GB app was confirmed a day after intent and deleted after ten days of December.
+  // Pool B predates allocation records.
+  await store.runBatch([
+    {
+      sql: `UPDATE runners SET created_at = $start - 16 * $day,
+        app_acknowledged_at = $start - 15 * $day,
+        volume_gb = 20, state = 'deleted', deleted_at = $start + 10 * $day
+        WHERE pool_id = 'pool-a'`,
+      args: { $start: Date.UTC(2026, 11, 1), $day: day },
+    },
+    {
+      sql: "UPDATE runners SET created_at = $before WHERE pool_id = 'pool-b'",
+      args: { $before: now - day },
+    },
+  ]);
 
   // Installation admin sees both pools' current 7-day job insights.
   const adminRes = await route(
@@ -171,6 +186,10 @@ test("GET /v1/usage returns runner-reported 7-day jobInsights scoped by RBAC and
     };
   };
   expect(adminBody.period.current).toBe(true);
+  expect(adminBody).toMatchObject({
+    volumeEstimate: { gbHours: 4800, unknownApps: 1 },
+    estimate: { totals: { cost: { total: 0 } } },
+  });
   expect(adminBody.jobInsights).toMatchObject({
     source: "runner-reported",
     windowDays: 7,
@@ -197,7 +216,23 @@ test("GET /v1/usage returns runner-reported 7-day jobInsights scoped by RBAC and
   );
   expect(scopedRes.status).toBe(200);
   const scopedBody = (await scopedRes.json()) as typeof adminBody;
+  expect(scopedBody).toMatchObject({
+    volumeEstimate: {
+      gbHours: 4800,
+      costMicrodollars: 645_161,
+      unknownApps: 0,
+    },
+  });
   expect(scopedBody.jobInsights.pools.map((p) => p.poolId)).toEqual(["pool-a"]);
+
+  const legacy = await route(
+    new Request("https://manager.test/v1/usage?pool=pool-b", {
+      headers: { "X-Test-User": "1" },
+    }),
+  );
+  expect(await legacy.json()).toMatchObject({
+    volumeEstimate: { gbHours: null, costMicrodollars: null, unknownApps: 1 },
+  });
 
   const deniedPool = await route(
     new Request("https://manager.test/v1/usage?pool=pool-b", {
@@ -215,6 +250,9 @@ test("GET /v1/usage returns runner-reported 7-day jobInsights scoped by RBAC and
   expect(novRes.status).toBe(200);
   const novBody = (await novRes.json()) as typeof adminBody;
   expect(novBody.period.current).toBe(false);
+  expect(novBody).toMatchObject({
+    volumeEstimate: { gbHours: 7200, costMicrodollars: 1_000_000 },
+  });
   expect(novBody.jobInsights.to).toBe(Date.UTC(2026, 11, 1));
   expect(novBody.jobInsights.from).toBe(Date.UTC(2026, 11, 1) - 7 * day);
   expect(novBody.jobInsights.pools).toHaveLength(1);

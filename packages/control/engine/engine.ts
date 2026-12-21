@@ -63,6 +63,7 @@ import {
 } from "../drain/retirement.ts";
 import {
   bytesPerMiB,
+  computePodHeadroom,
   defaultMaxReplicasPerAppPerRegion,
   defaultPodResourceCeiling,
   deriveSizeLabel,
@@ -1419,7 +1420,7 @@ async function scale(
             : {}),
         }
       : resourceLimits;
-  const layoutIssues = validatePodLayout(
+  const layout = computePodHeadroom(
     {
       runnerLimits: podCombinedLimits,
       ...(pool.extraContainers !== undefined
@@ -1429,7 +1430,7 @@ async function scale(
     },
     podCeiling,
   );
-  if (layoutIssues.length > 0) {
+  if (layout.issues.length > 0) {
     return step.finish("needs_attention", "pod-resource-limit-exceeded");
   }
   if (
@@ -1622,6 +1623,7 @@ async function scale(
             : {}),
           ...(sizeLabel ? { sizeLabel } : {}),
           configRevision: pool.configRevision,
+          volumeGb: layout.totalVolumeGb * replicas,
         },
       });
       break;

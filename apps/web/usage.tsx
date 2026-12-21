@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { CancelledError, useQuery } from "@tanstack/react-query";
 import { createRoot } from "react-dom/client";
 import type { UsageTotals } from "../../packages/control/budget/usage.ts";
+import type { VolumeEstimate } from "../../packages/control/store/usage.ts";
 import type { AnalyticsDashboardResponse } from "../../packages/metrics/analytics.ts";
 import { costsLabels } from "./dashboard-labels.ts";
 import {
@@ -93,6 +94,7 @@ import {
   formatMicrodollarsPrecise,
   dateTime,
   twoDecimals,
+  wholeNumber,
 } from "./format.ts";
 
 export interface UsagePoolEntry extends UsageTotals {
@@ -137,6 +139,7 @@ export interface UsageResponse {
     changedAt?: number;
   }>;
   rateCardHistory?: RateCardHistoryView[];
+  volumeEstimate?: VolumeEstimate;
   provider: {
     monthlyCost: number | null;
     apps: number;
@@ -569,7 +572,11 @@ export function idleCostRange(data: UsageResponse) {
 }
 
 function UsageSummary({ data, pool }: { data: UsageResponse; pool: string }) {
-  const { estimate, provider, period } = data;
+  const { estimate, provider, period, volumeEstimate } = data;
+  const volumes =
+    volumeEstimate?.gbHours || volumeEstimate?.unknownApps
+      ? volumeEstimate
+      : null;
   const { totals } = estimate;
   const coverage = coveragePercent(totals);
   const priced = totals.pricedMinutes.any > 0;
@@ -608,7 +615,7 @@ function UsageSummary({ data, pool }: { data: UsageResponse; pool: string }) {
   );
   return (
     <>
-      {coverage === null && provider.monthlyCost === null ? (
+      {coverage === null && provider.monthlyCost === null && !volumes ? (
         <EmptyState message="No runner measurements for this month." />
       ) : (
         <StatCardGrid>
@@ -727,6 +734,25 @@ function UsageSummary({ data, pool }: { data: UsageResponse; pool: string }) {
               value={formatHours(totals.runnerHours)}
             />
           )}
+          {volumes && (
+            <StatCard
+              label="Volume estimate"
+              value={
+                volumes.costMicrodollars === null
+                  ? "—"
+                  : formatMicrodollars(volumes.costMicrodollars)
+              }
+              detail={
+                volumes.gbHours === null
+                  ? "Missing allocation records"
+                  : twoDecimals.format(volumes.gbHours) +
+                    " GB-hours" +
+                    (volumes.unknownApps ? " · gaps" : "")
+              }
+              tone={volumes.unknownApps ? "attention" : "default"}
+              help={`Requested storage at ${formatMicrodollarsPrecise(volumes.microdollarsPerGbMonth)}/GB-month per replica, separate from runner totals and budgets. Older or unconfirmed apps may lack records.`}
+            />
+          )}
           {provider.monthlyCost !== null && (
             <StatCard
               label="Bunny reported"
@@ -764,6 +790,18 @@ function UsageSummary({ data, pool }: { data: UsageResponse; pool: string }) {
             label: "Memory GB-hours",
             value: twoDecimals.format(totals.ramGbHours),
           },
+          ...(volumes
+            ? [
+                {
+                  label: "Volume estimate through",
+                  value: dateTime.format(volumes.through),
+                },
+                {
+                  label: "Apps missing volume data",
+                  value: wholeNumber.format(volumes.unknownApps),
+                },
+              ]
+            : []),
           { label: "Provider", value: provider.note },
           ...data.assumptions.map((text, index) => ({
             label: "Assumption " + (index + 1),

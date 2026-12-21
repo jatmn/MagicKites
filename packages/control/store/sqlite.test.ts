@@ -99,7 +99,7 @@ function expectedMigrationHistory(
   appliedAt: number,
   firstAppliedAt = appliedAt,
 ) {
-  return Array.from({ length: 49 }, (_, index) => ({
+  return Array.from({ length: 50 }, (_, index) => ({
     version: index + 1,
     applied_at: index === 0 ? firstAppliedAt : appliedAt,
   }));
@@ -2217,6 +2217,7 @@ test("pool routing rebuild checks foreign keys before commit and preserves exist
       supervisor_paused_at: null,
       supervisor_pause_minutes: null,
       config_revision: 0,
+      volume_gb: null,
     }));
     expect(children()).toEqual(history);
     // Migration 030 replaces two indexes for cursor pagination. Every other existing object must survive.

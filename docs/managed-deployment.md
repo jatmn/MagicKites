@@ -637,7 +637,14 @@ Pools default to a single `runner` container with zero extra configuration. You
 can optionally attach sidecar containers (such as Postgres on `localhost:5432`,
 all required to be ready before a runner counts as healthy) and up to **2
 persistent volumes** per app (**1–100 GB** each, **10 MB/s** read/write
-throughput, **$0.10/GB-month** per runner app). Every runner image also runs a
+throughput, **$0.10/GB-month** per pod replica). **Costs → Overview** estimates
+[provisioned storage](https://bunny.net/docs/magic-containers/pricing#persistent-volumes)
+from app confirmation to deletion, prorated by UTC month. Containers in one pod
+share each volume. Check Bunny for [detached instances](https://bunny.net/docs/magic-containers/persistent-volumes#scaling-behavior)
+and external changes. Apps created before migration 050 lack allocation records.
+Volume estimates stay separate from runner totals, forecasts and budgets.
+
+Every runner image also runs a
 forced `pre-exit` disk cleanup hook after each job (pass, fail, or cancel) and
 a pre-job 90% disk guard so ephemeral usage stays below Bunny's 10 GiB eviction
 threshold; the control loop pauses or replaces runners at ≥90% ephemeral usage

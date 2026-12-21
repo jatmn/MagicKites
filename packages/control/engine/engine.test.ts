@@ -6703,6 +6703,7 @@ test("engine provisions packed multi-container runner apps with replicas, enforc
       revision: f.store.listPools(["pool-a"])[0]!.revision,
       actor: "fixture-actor",
       now: f.now,
+      volumes: [{ name: "cache", sizeGb: 5, runnerMountPath: "/cache" }],
       runnerResources: {
         limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
         overrides: [],
@@ -6763,6 +6764,10 @@ test("engine provisions packed multi-container runner apps with replicas, enforc
   expect(f.calls.create).toHaveLength(2);
   expect(f.calls.create[1]!.runnerContainers).toBeUndefined();
   expect(f.calls.create[1]!.replicas).toBeUndefined();
+  // Each replica gets its own volume, shared across its runner containers.
+  expect(
+    f.observe.query("SELECT volume_gb FROM runners ORDER BY slot").values(),
+  ).toEqual([[15], [5]]);
   const remainderAppId = f.runners()[1]!.appId!;
   f.registrations.push({
     id: "rem-agent-1",
