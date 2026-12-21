@@ -1549,7 +1549,7 @@ function liveJob(
     exitStatus: null,
     url: null,
     agentQueryRules: ["queue=ci-linux"],
-    clusterQueue: { key: "ci-linux" },
+    clusterQueue: { key: "ci-linux", uuid: liveQueueId },
     runnableAt: null,
     createdAt: null,
     startedAt: null,
@@ -1656,7 +1656,7 @@ test("listLiveJobs reads running, waiting and recent failed jobs over GraphQL in
         first: query.includes("passed: false") ? 30 : 100,
       });
       expect(query).toContain("type: [COMMAND]");
-      expect(query).toContain("clusterQueue { key }");
+      expect(query).toContain("clusterQueue { key uuid }");
       if (query.includes("state: [RUNNING]")) {
         return liveJobsPage([
           liveJob(runningId, "RUNNING", {
@@ -1746,6 +1746,7 @@ test("listLiveJobs reads running, waiting and recent failed jobs over GraphQL in
         label: ":test_tube: Unit tests",
         state: "running",
         queue: "ci-linux",
+        queueId: liveQueueId,
         agentQueryRules: ["arch=amd64"],
         agentId: firstId,
         agentName: "ci-linux-01",
@@ -1773,7 +1774,14 @@ test("listLiveJobs reads running, waiting and recent failed jobs over GraphQL in
         "ci-linux",
         "ci-linux",
       ]);
-      expect(snapshot.recentFailed[1]?.queue).toBe("ci-linux");
+      expect(snapshot.waiting.map((job) => job.queueId)).toEqual([
+        undefined,
+        liveQueueId,
+      ]);
+      expect(snapshot.recentFailed[1]).toMatchObject({
+        queue: "ci-linux",
+        queueId: liveQueueId,
+      });
       expect(snapshot.waiting.map((job) => job.acquisitionOrder)).toEqual([
         2, 1,
       ]);

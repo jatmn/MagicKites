@@ -8,6 +8,7 @@ import { pilotGates } from "../../../packages/control/engine/engine.ts";
 import { recordAnalyticsJobsBatch } from "../../../packages/control/store/analytics-collection.ts";
 import type { JobHistoryPage } from "../../../packages/control/store/job-history.ts";
 import { readActivity } from "../../../packages/control/store/activity.ts";
+import { syncBuildkiteJobs } from "../../../packages/control/store/work-orders.ts";
 import { createPool } from "../../../packages/control/store/operations.ts";
 import { recordJobResources } from "../../../packages/control/store/telemetry.ts";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
@@ -769,6 +770,129 @@ test("GET /v1/jobs returns live running, waiting with reasons, recent failed, ru
     await h.get("/v1/jobs?pool=pool-a", 100)
   ).json()) as JobsSnapshot;
   expect(budgetBody.waiting[0]?.waitingReason).toBe("Over budget");
+
+  // Same key, different clusters. The second queue is also its cluster's default.
+  const queueA = "00000000-0000-4000-8000-000000000011";
+  const queueB = "AAAAAAAA-0000-4000-8000-000000000012";
+  await h.store.runBatch([
+    {
+      sql: "UPDATE pools SET queue_key='ci-linux', cluster_id=$cluster, queue_id=$queue WHERE pool_id='pool-b'",
+      args: { $cluster: buildId, $queue: queueB.toLowerCase() },
+    },
+  ]);
+  const [source, other] = h.pools;
+  if (!source || !other) throw new Error("missing test pools");
+  Object.assign(other, { queue: "ci-linux" });
+  const foreign = { queueId: queueB, agentQueryRules: [] };
+  const first = makeJob({ queueId: queueA, acquisitionOrder: 1, priority: 7 });
+  const second = makeJob({
+    ...foreign,
+    id: poolBJobId,
+    acquisitionOrder: 2,
+    priority: 600,
+  });
+  h.liveSnapshot.waiting = [
+    first,
+    second,
+    makeJob({ id: waitingJob2Id, acquisitionOrder: 3 }),
+    makeJob({ id: waitingJob3Id, queueId: buildId }),
+  ];
+  h.liveSnapshot.running = [
+    makeJob({
+      ...foreign,
+      state: "running",
+      id: runningJobId,
+      agentId: agentAId,
+    }),
+  ];
+  h.liveSnapshot.recentFailed = [
+    makeJob({
+      ...foreign,
+      state: "failed",
+      id: failedJob1Id,
+      agentId: agentAId,
+    }),
+  ];
+  h.route.invalidateCache();
+  const visible = async () =>
+    (await (await h.get("/v1/jobs", 200)).json()) as JobsSnapshot;
+  const scoped = await visible();
+  expect(scoped.waiting.map((j) => j.id)).toEqual([first.id]);
+  expect(scoped.running).toEqual([]);
+  expect(scoped.recentFailed).toEqual([]);
+  expect(
+    (await h.route.readQueueSummaries({ poolIds: ["pool-a"] })).get("pool-a")
+      ?.queueDepth,
+  ).toBe(1);
+  const all = (await (await h.get("/v1/jobs")).json()) as JobsSnapshot;
+  expect(all.waiting.find((job) => job.id === second.id)).toMatchObject({
+    poolId: "pool-b",
+    position: 1,
+  });
+  const job = { pipelineSlug: "app", buildNumber: 12 };
+  expect(
+    (await h.post("/v1/jobs/cancel", { ...job, jobId: second.id }, 200)).status,
+  ).toBe(404);
+  expect((await h.post("/v1/jobs/retry-build", job, 200)).status).toBe(404);
+  expect(
+    await (
+      await h.post(
+        "/v1/jobs/reorder",
+        { ...job, jobId: first.id, direction: "up" },
+        200,
+      )
+    ).json(),
+  ).toMatchObject({ moved: false, oldPosition: 1 });
+  expect(h.calls.reprioritized).toEqual([]);
+
+  h.liveSnapshot.recentFailed.push(
+    makeJob({ id: failedJob2Id, state: "failed", queueId: queueA }),
+  );
+  const retry = await h.post(
+    "/v1/jobs/retry",
+    { ...job, jobId: failedJob2Id, highPriority: true },
+    200,
+  );
+  expect(await retry.json()).toMatchObject({ retried: { priority: 100 } });
+
+  Object.assign(source, { routingBackend: "shared" });
+  await h.store.runBatch([
+    { sql: "UPDATE pools SET routing_backend='shared'" },
+  ]);
+  const sync = async () => {
+    await syncBuildkiteJobs(h.store, h.lease, h.liveSnapshot);
+    const [rows] = await h.store.runBatch([
+      {
+        sql: "SELECT pool_id, buildkite_id FROM queue_receipts WHERE state='waiting'",
+      },
+    ]);
+    return rows;
+  };
+  // Shared dispatch requires a unique key, even when the exact owner is known.
+  expect(await sync()).toEqual([]);
+  expect((await visible()).waiting).toMatchObject([
+    { id: first.id, providerOnly: true },
+  ]);
+  await h.store.runBatch([
+    { sql: "UPDATE pools SET queue_key='other' WHERE pool_id='pool-b'" },
+  ]);
+  h.liveSnapshot.waiting = [first, second];
+  expect(await sync()).toEqual([{ pool_id: "pool-a", buildkite_id: first.id }]);
+  // A stale receipt must not let the scoped caller see a foreign provider job.
+  await h.store.runBatch([
+    {
+      sql: "UPDATE queue_receipts SET buildkite_id=$foreign WHERE buildkite_id=$own",
+      args: { $foreign: second.id, $own: first.id },
+    },
+  ]);
+  expect((await visible()).waiting.map((j) => j.id)).toEqual([first.id]);
+  await h.store.runBatch([
+    {
+      sql: "UPDATE pools SET queue_id=$queue WHERE pool_id='pool-b'",
+      args: { $queue: queueA },
+    },
+  ]);
+  expect((await visible()).waiting).toEqual([]);
 });
 
 test("enforces CSRF and read-only / pool-grant restrictions on all job action routes", async () => {

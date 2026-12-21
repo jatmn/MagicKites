@@ -50,6 +50,7 @@ import {
 
 const publicUrl = "https://ci-admin.example.test";
 const queueId = "4f7a3c2e-1b2d-4e5f-8a9b-0c1d2e3f4a5b";
+const otherQueueId = "4f7a3c2e-1b2d-4e5f-8a9b-0c1d2e3f4a5c";
 const agentId = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
 const jobId = "9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f";
 const cleanup: Array<() => unknown> = [];
@@ -66,9 +67,11 @@ function scheduledJobsResponse(
 ) {
   const { query } = JSON.parse(String(init.body)) as { query: string };
   if (query.includes("LiveJobQueues")) {
-    const node = { id: "ClusterQueue---fixture", uuid: queueId };
+    const edges = [queueId, otherQueueId].map((uuid) => ({
+      node: { id: "ClusterQueue---" + uuid, uuid },
+    }));
     return Response.json({
-      data: { organization: { cluster: { queues: { edges: [{ node }] } } } },
+      data: { organization: { cluster: { queues: { edges } } } },
     });
   }
   const nodes = query.includes("SCHEDULED")
@@ -76,6 +79,9 @@ function scheduledJobsResponse(
         uuid: job.id,
         state: "SCHEDULED",
         agentQueryRules: job.rules,
+        clusterQueue: job.rules.includes("queue=other")
+          ? { key: "other", uuid: otherQueueId }
+          : { key: "ci-linux", uuid: queueId },
         priority: { number: job.priority },
         runnableAt: job.runnableAt,
         build: { uuid: agentId, number: 1 },
@@ -13542,7 +13548,8 @@ async function dispatchFixture(
     [newPool.clusterId],
   );
   f.observe.run(
-    "UPDATE pools SET queue_key = 'other' WHERE pool_id = 'pool-b'",
+    "UPDATE pools SET queue_key = 'other', queue_id = ? WHERE pool_id = 'pool-b'",
+    [otherQueueId],
   );
   f.observe
     .run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state,

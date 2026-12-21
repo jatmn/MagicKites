@@ -25,6 +25,7 @@ import {
 import {
   dashboardOrders,
   moveWaitingOrder,
+  readJobQueueOwners,
 } from "../../../packages/control/store/work-orders.ts";
 import {
   readBudgets,
@@ -577,17 +578,25 @@ function jobQueue(job: Pick<BuildkiteLiveJob, "queue" | "agentQueryRules">) {
   return job.queue ?? (job.agentQueryRules.length === 0 ? "default" : null);
 }
 
-function matchPoolForJob(
-  job: Pick<BuildkiteLiveJob, "queue" | "agentQueryRules">,
-  pools: readonly PoolSnapshot[],
-): PoolSnapshot | null {
-  const targetQueue = jobQueue(job);
-  if (!targetQueue) return null;
-  return (
-    pools.find(
-      (pool) => pool.routingBackend !== "github" && pool.queue === targetQueue,
-    ) ?? null
-  );
+type JobRoute = { pool: PoolSnapshot; queueId: string };
+type JobTarget = Pick<
+  BuildkiteLiveJob,
+  "queue" | "queueId" | "agentQueryRules"
+>;
+type QueueLookup = (job: JobTarget) => JobRoute | undefined;
+
+function retryPriority(
+  waiting: BuildkiteLiveJob[],
+  targets: BuildkiteLiveJob[],
+  resolveQueue: QueueLookup,
+) {
+  const queues = new Set(targets.map((job) => resolveQueue(job)?.queueId));
+  let highest = 0;
+  for (const job of waiting) {
+    const id = resolveQueue(job)?.queueId;
+    if (id && queues.has(id)) highest = Math.max(highest, job.priority);
+  }
+  return Math.min(10_000, Math.max(100, highest + 10));
 }
 
 function text(value: unknown) {
@@ -727,7 +736,7 @@ function supervisorUsage(
 
 function findRunnerForJob(
   job: BuildkiteLiveJob,
-  pools: readonly PoolSnapshot[],
+  pool: PoolSnapshot | null,
   reported?: (podId: string) => ReportedSnapshot | null,
 ): {
   pool: PoolSnapshot | null;
@@ -735,7 +744,7 @@ function findRunnerForJob(
   runnerName: string | null;
   usage: RunningJobUsage | null;
 } {
-  for (const pool of pools) {
+  if (pool) {
     for (const runner of pool.current?.runners ?? []) {
       for (const pod of runner.pods) {
         const agent = pod.agent && pod.agent !== "unknown" ? pod.agent : null;
@@ -759,7 +768,6 @@ function findRunnerForJob(
       return { pool, runnerId: null, runnerName: queueAgent.name, usage: null };
     }
   }
-  const pool = matchPoolForJob(job, pools);
   return { pool, runnerId: null, runnerName: job.agentName, usage: null };
 }
 
@@ -1178,6 +1186,32 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     });
   }
 
+  // The provider snapshot can outlive a pool edit. Match it to current queue
+  // assignments on every read and action, including grant-filtered reads.
+  async function readJobPools(
+    scope: Parameters<JobsRoutesOptions["readPools"]>[0],
+  ) {
+    const [pools, owners] = await Promise.all([
+      options.readPools(scope),
+      readJobQueueOwners(options.store),
+    ]);
+    const byPool = new Map(pools.map((pool) => [pool.id, pool]));
+    const byId = new Map<string, JobRoute>();
+    const byKey = new Map<string, JobRoute>();
+    for (const { poolId, queueId, queueKey, keyOwners } of owners) {
+      const pool = byPool.get(poolId);
+      if (!pool || pool.routingBackend === "github") continue;
+      const assignment = { pool, queueId };
+      byId.set(queueId, assignment);
+      if (keyOwners === 1) byKey.set(queueKey, assignment);
+    }
+    const resolveQueue = (job: JobTarget) =>
+      job.queueId !== undefined
+        ? byId.get(job.queueId.toLowerCase())
+        : byKey.get(jobQueue(job) ?? "");
+    return { pools, resolveQueue };
+  }
+
   async function buildSnapshot(
     scope: { allPools: true } | { poolIds: readonly string[] },
     access: { githubUserId: number; pools: "*" | readonly string[] },
@@ -1185,8 +1219,8 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
   ): Promise<JobsSnapshot> {
     await ensureSettingsLoaded();
     const poolScope = "allPools" in scope ? ("*" as const) : scope.poolIds;
-    const [pools, budgets, live] = await Promise.all([
-      options.readPools(scope),
+    const [{ pools, resolveQueue }, budgets, live] = await Promise.all([
+      readJobPools(scope),
       readBudgets(options.store, poolScope).catch(() => null),
       readLiveJobs(optionsFilter?.signal, optionsFilter?.force, true),
     ]);
@@ -1200,7 +1234,11 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     const running: RunningJobItem[] = [];
     if (live) {
       for (const job of live.running) {
-        const matched = findRunnerForJob(job, pools, options.reported);
+        const matched = findRunnerForJob(
+          job,
+          resolveQueue(job)?.pool ?? null,
+          options.reported,
+        );
         const poolId = matched.pool?.id ?? null;
         if (optionsFilter?.poolId && poolId !== optionsFilter.poolId) continue;
         if (poolId !== null ? !allowedPools.has(poolId) : !canSeeUnmatched)
@@ -1238,7 +1276,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     type Waiting = Omit<
       WaitingJobItem,
       "position" | "poolId" | "poolName" | "waitingReason" | "waitSeconds"
-    >;
+    > & { queueId?: string };
     const waitingByBucket = new Map<string, Waiting[]>();
     const supervised = pools.filter(acceptsGitHub);
     const provider =
@@ -1317,7 +1355,8 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         const id = String(row.external_id);
         const github = row.source === "github";
         const job = github ? null : provider?.get(id);
-        if (!github && !job) continue;
+        if (!github && (!job || resolveQueue(job)?.pool.id !== poolId))
+          continue;
         if (job) provider?.delete(id);
         const list = waitingByBucket.get(poolId) ?? [];
         list.push({
@@ -1338,7 +1377,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     }
 
     for (const job of provider?.values() ?? live?.waiting ?? []) {
-      const pool = matchPoolForJob(job, pools);
+      const pool = resolveQueue(job)?.pool ?? null;
       const poolId = pool?.id ?? null;
       if (optionsFilter?.poolId && poolId !== optionsFilter.poolId) continue;
       if (poolId !== null ? !allowedPools.has(poolId) : !canSeeUnmatched)
@@ -1392,8 +1431,10 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
             : (job.queue ?? pool?.queue ?? null);
         let position = index + 1;
         if (job.receiptId == null && !job.providerOnly) {
-          position = (directPositions.get(queue) ?? 0) + 1;
-          directPositions.set(queue, position);
+          const identity =
+            resolveQueue(job)?.queueId ?? job.queueId?.toLowerCase() ?? queue;
+          position = (directPositions.get(identity) ?? 0) + 1;
+          directPositions.set(identity, position);
         }
         const waitSeconds =
           job.queuedAt !== null
@@ -1442,7 +1483,11 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
 
     const recentFailed: RecentFailedJobItem[] = [];
     for (const job of live?.recentFailed ?? []) {
-      const matched = findRunnerForJob(job, pools, options.reported);
+      const matched = findRunnerForJob(
+        job,
+        resolveQueue(job)?.pool ?? null,
+        options.reported,
+      );
       const poolId = matched.pool?.id ?? null;
       if (optionsFilter?.poolId && poolId !== optionsFilter.poolId) continue;
       if (poolId !== null ? !allowedPools.has(poolId) : !canSeeUnmatched)
@@ -1601,7 +1646,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     scope: { allPools: true } | { poolIds: readonly string[] },
   ): Promise<ReadonlyMap<string, PoolQueueAlertSummary>> {
     await ensureSettingsLoaded();
-    const pools = await options.readPools(scope);
+    const { pools, resolveQueue } = await readJobPools(scope);
     const supervised = pools.filter(acceptsGitHub).map((pool) => pool.id);
     // Only Buildkite needs a fresh provider read. The dispatch view excludes
     // held, claimed and completed Actions jobs using the same rules as Jobs.
@@ -1650,7 +1695,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       );
     }
     for (const job of live?.waiting ?? []) {
-      const pool = matchPoolForJob(job, pools);
+      const pool = resolveQueue(job)?.pool ?? null;
       if (!pool) continue;
       const summary = map.get(pool.id);
       if (!summary) continue;
@@ -1712,11 +1757,11 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     job: BuildkiteLiveJob;
     poolId: string | null;
     runnerId: string | null;
-    allPools: readonly PoolSnapshot[];
+    resolveQueue: QueueLookup;
     live: BuildkiteLiveJobsSnapshot;
   }> {
-    const [allPools, live] = await Promise.all([
-      options.readPools({ allPools: true }),
+    const [{ resolveQueue }, live] = await Promise.all([
+      readJobPools({ allPools: true }),
       readLiveJobs(request.signal, true),
     ]);
     if (!live) throw new RequestError(503, "jobs-unavailable");
@@ -1736,16 +1781,8 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         "The requested job was not found in live Buildkite state.",
       );
     }
-    const matched =
-      found.state === "running"
-        ? findRunnerForJob(found, allPools, options.reported)
-        : {
-            pool:
-              matchPoolForJob(found, allPools) ??
-              findRunnerForJob(found, allPools, options.reported).pool,
-            runnerId: null,
-          };
-    const derivedPoolId = matched.pool?.id ?? null;
+    const owner = resolveQueue(found)?.pool ?? null;
+    const derivedPoolId = owner?.id ?? null;
     if (
       request.explicitPoolId !== null &&
       request.explicitPoolId !== derivedPoolId
@@ -1755,8 +1792,11 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     return {
       job: found,
       poolId: derivedPoolId,
-      runnerId: matched.runnerId,
-      allPools,
+      runnerId:
+        found.state === "running"
+          ? findRunnerForJob(found, owner, options.reported).runnerId
+          : null,
+      resolveQueue,
       live,
     };
   }
@@ -2219,11 +2259,8 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       "pause-agent",
     );
     if (!options.writesEnabled) throw new RequestError(403, "writes-disabled");
-    if (
-      resolved.allPools.some(
-        (pool) => pool.id === poolId && pool.routingBackend === "shared",
-      )
-    ) {
+    const target = resolved.resolveQueue(resolved.job);
+    if (target?.pool.routingBackend === "shared") {
       throw new RequestError(
         409,
         "queue-changed",
@@ -2234,12 +2271,10 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     if (!options.buildkiteWrite.reprioritizeJob)
       throw new RequestError(503, "jobs-write-unavailable");
 
-    const sameQueueJobs = resolved.live.waiting.filter((item) => {
-      const itemPool = matchPoolForJob(item, resolved.allPools);
-      return (
-        itemPool?.id === poolId && jobQueue(item) === jobQueue(resolved.job)
-      );
-    });
+    const sameQueueJobs = resolved.live.waiting.filter(
+      (item) =>
+        target && resolved.resolveQueue(item)?.queueId === target.queueId,
+    );
     const calc = computeReorderTarget(sameQueueJobs, jobId, direction);
     if (!calc) return reply({ error: "job-not-found" }, 404);
     if (!calc.moved) {
@@ -2385,21 +2420,20 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     if (!options.buildkiteWrite.retryJob)
       throw new RequestError(503, "jobs-write-unavailable");
 
-    let priority = 0;
-    if (highPriority) {
-      const highestWaiting = resolved.live.waiting.reduce(
-        (max, item) => Math.max(max, item.priority),
-        0,
-      );
-      priority = Math.min(10_000, Math.max(100, highestWaiting + 10));
-    }
+    const priority = highPriority
+      ? retryPriority(
+          resolved.live.waiting,
+          [resolved.job],
+          resolved.resolveQueue,
+        )
+      : undefined;
 
     const retried = await options.buildkiteWrite.retryJob(
       {
         pipelineSlug,
         buildNumber,
         jobId,
-        ...(highPriority ? { priority } : {}),
+        ...(priority !== undefined ? { priority } : {}),
         highPriority,
       },
       request.signal,
@@ -2451,8 +2485,8 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     if (!options.buildkiteWrite.retryFailedJobsInBuild)
       throw new RequestError(503, "jobs-write-unavailable");
 
-    const [allPools, live] = await Promise.all([
-      options.readPools({ allPools: true }),
+    const [{ resolveQueue }, live] = await Promise.all([
+      readJobPools({ allPools: true }),
       readLiveJobs(request.signal, true),
     ]);
     if (!live) throw new RequestError(503, "jobs-unavailable");
@@ -2476,10 +2510,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     const authorizedJobs: Array<{ job: BuildkiteLiveJob; poolId: string }> = [];
     for (const job of matching) {
       // Derive each job's real owning pool independently; never substitute explicitPoolId.
-      const derivedPool =
-        matchPoolForJob(job, allPools) ??
-        findRunnerForJob(job, allPools, options.reported).pool;
-      const derivedPoolId = derivedPool?.id ?? null;
+      const derivedPoolId = resolveQueue(job)?.pool.id ?? null;
       if (derivedPoolId === null) continue;
       if (explicitPoolId !== null && derivedPoolId !== explicitPoolId) continue;
       if (
@@ -2509,14 +2540,13 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       );
     }
 
-    let priority: number | undefined;
-    if (highPriority) {
-      const highestWaiting = live.waiting.reduce(
-        (max, item) => Math.max(max, item.priority),
-        0,
-      );
-      priority = Math.min(10_000, Math.max(100, highestWaiting + 10));
-    }
+    const priority = highPriority
+      ? retryPriority(
+          live.waiting,
+          authorizedJobs.map(({ job }) => job),
+          resolveQueue,
+        )
+      : undefined;
 
     const result = await options.buildkiteWrite.retryFailedJobsInBuild(
       {

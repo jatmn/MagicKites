@@ -132,6 +132,7 @@ export interface BuildkiteLiveJob {
   state: BuildkiteLiveJobState;
   webUrl: string | null;
   queue: string | null;
+  queueId?: string;
   agentQueryRules: readonly string[];
   /** Direct acquisition ignores tag rules, so require a verified queue-only request. */
   acquisitionOrder?: number;
@@ -547,7 +548,7 @@ function liveJobFields(ending: boolean) {
   return `... on JobTypeCommand {
   id uuid label state passed softFailed exitStatus url agentQueryRules${ending ? " signal signalReason" : ""}
   runnableAt createdAt startedAt finishedAt canceledAt
-  clusterQueue { key }
+  clusterQueue { key uuid }
   priority { number }
   step { key }
   agent { uuid name }
@@ -636,9 +637,14 @@ function parseLiveJob(
 
   const rules = parseQueryRules(job.agentQueryRules);
   // A cluster's default queue can have any key, even with no queue rule.
-  const queue =
-    optionalText(optionalObject(job.clusterQueue)?.key) ??
-    extractQueueFromRules(rules);
+  const resolved = optionalObject(job.clusterQueue);
+  const queue = optionalText(resolved?.key) ?? extractQueueFromRules(rules);
+  const queueId = resolved?.uuid;
+  if (
+    queueId !== undefined &&
+    (typeof queueId !== "string" || !uuidPattern.test(queueId))
+  )
+    return null;
   const agent = optionalObject(job.agent);
   const agentId =
     agent && typeof agent.uuid === "string" && uuidPattern.test(agent.uuid)
@@ -686,6 +692,7 @@ function parseLiveJob(
       safeBuildkiteUrl(job.url) ??
       (buildWebUrl ? `${buildWebUrl}#${id}` : null),
     queue,
+    ...(queueId ? { queueId: queueId.toLowerCase() } : {}),
     agentQueryRules: rules,
     ...(acquisitionOrder !== undefined ? { acquisitionOrder } : {}),
     priority,
