@@ -152,6 +152,8 @@ interface AgentSnapshot {
 }
 
 export interface QueueAgentSnapshot extends AgentSnapshot {
+  /** During a queue move only managed registrations have a runner owner. */
+  readonly runnerId?: string;
   /** An untagged observation belongs to the pool's configured queue. */
   readonly queue?: string;
   readonly podId: string | null;
@@ -221,6 +223,7 @@ export interface ReportedSnapshot {
 }
 
 interface RunnerSnapshot {
+  readonly previousQueue?: string;
   readonly id: string;
   readonly plannedRegion?: string;
   readonly name: string;
@@ -238,6 +241,7 @@ interface RunnerSnapshot {
 }
 
 export interface PoolSnapshot {
+  readonly previousQueue?: string;
   readonly id: string;
   /** The pool settings revision an operation submission must name. */
   readonly revision?: number;
@@ -275,6 +279,8 @@ export interface PoolSnapshot {
   readonly providerAuthErrors?: readonly ProviderAuthIssue[];
   /** Null means the queue list was unavailable, including when no managed runners exist. */
   readonly queueAgents: readonly QueueAgentSnapshot[] | null;
+  /** Internal lookup candidates from the healthy half of a moving queue. */
+  readonly intakeCandidates?: readonly QueueAgentSnapshot[];
   /** The roster is cached during refresh, or pagination has not completed successfully. */
   readonly queueAgentsStale?: boolean;
   /** Last observed runners kept for stale display when Bunny is briefly unavailable. */
@@ -596,6 +602,7 @@ function projectPool(
   const projectRunner = ({
     id,
     plannedRegion,
+    previousQueue,
     name,
     state,
     upgradeRegistrationTimedOut,
@@ -614,6 +621,7 @@ function projectPool(
       undefined;
     return {
       id,
+      ...(previousQueue ? { previousQueue } : {}),
       name,
       state,
       ...(plannedRegion ? { plannedRegion } : {}),
@@ -633,6 +641,7 @@ function projectPool(
     revision: pool.revision ?? null,
     name: pool.name,
     queue: pool.queue,
+    ...(pool.previousQueue ? { previousQueue: pool.previousQueue } : {}),
     ...(pool.routingBackend ? { routingBackend: pool.routingBackend } : {}),
     region: pool.region,
     ...(pool.additionalRegions?.length
@@ -693,6 +702,8 @@ function projectPool(
         podId: agent.podId,
         region: agent.region,
         managed: agent.managed,
+        ...(agent.runnerId ? { runnerId: agent.runnerId } : {}),
+        ...(agent.queue ? { queue: agent.queue } : {}),
       })) ?? null,
     observed: pool.current?.runners.length ?? null,
     agentsReadable: pool.current?.agentsReadable ?? null,

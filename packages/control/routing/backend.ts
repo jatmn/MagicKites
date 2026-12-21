@@ -36,7 +36,10 @@ export type Registration = BuildkiteRegistration & {
 };
 export type RegistrationStatus = BuildkiteAgentStatus;
 export type RegistrationJobs = BuildkiteAgentJobs;
-export type RegistrationListOptions = ListAgentsOptions;
+export type RegistrationListOptions = ListAgentsOptions & {
+  /** Fleet only. A failed queue read still rejects the combined roster. */
+  onIncompleteRoster?: (agents: Registration[]) => void;
+};
 type RegistrationRef = Pick<Registration, "id" | "graphqlId">;
 type StaleState = "disconnected" | "lost" | "stopped" | "unknown";
 
@@ -439,6 +442,7 @@ class MovingBuildkiteBackend extends BuildkiteBackend {
     private destination: string,
     private previous: BuildkitePoolQueue,
     private runners: readonly RoutedApp[],
+    private includeExternal: boolean,
   ) {
     super();
   }
@@ -448,7 +452,7 @@ class MovingBuildkiteBackend extends BuildkiteBackend {
     queueId: string,
     options?: RegistrationListOptions,
   ) {
-    return this.roster(source, queueId, options?.signal);
+    return this.roster(source, queueId, options);
   }
 
   listFailedQueueApp(
@@ -462,7 +466,7 @@ class MovingBuildkiteBackend extends BuildkiteBackend {
   private async roster(
     source: Source<RoutingReads>,
     queueId: string,
-    signal?: AbortSignal,
+    options?: RegistrationListOptions,
     cleanupApp?: string,
   ) {
     const expected = new Map<string, string>();
@@ -481,23 +485,43 @@ class MovingBuildkiteBackend extends BuildkiteBackend {
     if (cleanupApp && expected.get(cleanupApp) !== this.destination)
       throw new ProviderError("invalid-response");
     // Only pass the abort signal. Interactive pagination can return a partial roster.
-    const read = (id: string) =>
-      super.listRegistrations(source, id, signal ? { signal } : undefined);
+    const partial =
+      !cleanupApp && this.includeExternal && options?.onIncompleteRoster;
+    const failures: unknown[] = [];
+    const read = async (id: string) => {
+      try {
+        return await super.listRegistrations(
+          source,
+          id,
+          options?.signal ? { signal: options.signal } : undefined,
+        );
+      } catch (error) {
+        if (!partial) throw error;
+        failures.push(error);
+        return [];
+      }
+    };
     const [current, previous] = await Promise.all([
       read(queueId),
       read(this.previous.queueId),
     ]);
     const seen = new Set<string>();
-    const managed: Registration[] = [];
+    const listed: Registration[] = [];
     for (const [agents, key] of [
       [current, this.destination],
       [previous, this.previous.queueKey],
     ] as const) {
-      const matchedOtherQueue = managed.length > 0;
+      const matchedOtherQueue = listed.length > 0;
       for (const agent of agents) {
         if (seen.has(agent.id)) throw new ProviderError("invalid-response");
         seen.add(agent.id);
-        if (!agent.bunnyAppId || !expected.has(agent.bunnyAppId)) continue;
+        if (!agent.bunnyAppId || !expected.has(agent.bunnyAppId)) {
+          // External agents can accept direct jobs, but never count towards
+          // managed capacity or participate in retirement.
+          if (!cleanupApp && this.includeExternal && agent.queue === key)
+            listed.push(agent);
+          continue;
+        }
         if (cleanupApp && agent.bunnyAppId !== cleanupApp) continue;
         // A failed app can be on either verified queue, but evidence from
         // both is ambiguous. Ordinary observations still require its planned route.
@@ -508,10 +532,21 @@ class MovingBuildkiteBackend extends BuildkiteBackend {
             : expected.get(agent.bunnyAppId) !== key)
         )
           throw new ProviderError("invalid-response");
-        managed.push(agent);
+        listed.push(agent);
       }
     }
-    return managed;
+    if (failures.length) {
+      if (partial && failures.length === 1) partial(listed);
+      // A faster outage on one queue must not mask a permission issue on the other.
+      throw (
+        failures.find(
+          (error) =>
+            error instanceof ProviderError &&
+            (error.kind === "unauthorized" || error.kind === "forbidden"),
+        ) ?? failures[0]
+      );
+    }
+    return listed;
   }
 }
 
@@ -528,6 +563,11 @@ export function routingBackendFor(
   const runners = control?.runners;
   const previous = runners?.find((r) => r.previousQueue)?.previousQueue;
   return runners && previous && pool.queueKey
-    ? new MovingBuildkiteBackend(pool.queueKey, previous, runners)
+    ? new MovingBuildkiteBackend(
+        pool.queueKey,
+        previous,
+        runners,
+        control?.fleet === true,
+      )
     : buildkite;
 }
