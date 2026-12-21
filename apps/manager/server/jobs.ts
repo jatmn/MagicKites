@@ -7,7 +7,10 @@ import {
   missingPilotGates,
   type PilotGate,
 } from "../../../packages/control/engine/engine.ts";
-import { isSupervisor } from "../../../packages/control/routing/backend.ts";
+import {
+  isSupervisor,
+  routingBackendFor,
+} from "../../../packages/control/routing/backend.ts";
 import {
   decideJob,
   heldJobs,
@@ -1109,6 +1112,25 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     return true;
   }
 
+  // An omitted ID is only a lookup key, never authority to resume.
+  async function checkMissingAgent(
+    poolId: string,
+    id: string,
+    signal: AbortSignal,
+  ) {
+    const routing = routingBackendFor({ poolId });
+    const state = await routing.readAbsentRegistrationState(
+      {
+        buildkite: {
+          getAgent: (agentId) => options.buildkite.getAgent(agentId, signal),
+        },
+      },
+      id,
+    );
+    signal.throwIfAborted();
+    return state === "unknown" ? "retry" : false;
+  }
+
   type IntakeRequest = {
     poolId: string;
     setting: Intake;
@@ -1147,7 +1169,12 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         options.readPools({ poolIds: [...selected.keys()] }),
         signal,
       ).catch(() => []));
-    const work: { pool: PoolSnapshot; id: string; setting: Intake }[] = [];
+    const work: {
+      pool: PoolSnapshot;
+      id: string;
+      setting: Intake;
+      missing?: true;
+    }[] = [];
     for (const pool of pools) {
       const setting = selected.get(pool.id);
       if (!setting || intake.get(pool.id) !== setting || !pool.queueAgents)
@@ -1161,8 +1188,13 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
             if (!connectedIds.has(id)) setting.holds.delete(id);
       } else {
         // Check visible agents immediately. Only a complete roster closes discovery.
-        if (!pool.queueAgentsStale && pool.current?.agentsReadable !== false)
-          setting.pending ??= connectedIds;
+        if (!pool.queueAgentsStale && pool.current?.agentsReadable !== false) {
+          if (setting.pending) {
+            for (const id of setting.pending)
+              if (!connectedIds.has(id) && !changingAgents.has(id))
+                work.push({ pool, id, setting, missing: true });
+          } else setting.pending = connectedIds;
+        }
       }
       for (const agent of connected) {
         if (changingAgents.has(agent.id)) continue;
@@ -1196,7 +1228,9 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         if (intake.get(pool.id) !== setting || changingAgents.has(id)) continue;
         changingAgents.add(id);
         try {
-          const changed = await setAgentIntake(pool, id, setting, signal);
+          const changed = await (item.missing
+            ? checkMissingAgent(pool.id, id, signal)
+            : setAgentIntake(pool, id, setting, signal));
           if (changed === "retry") continue;
           if (!setting.paused) setting.pending?.delete(id);
           if (changed) affected.push(id);

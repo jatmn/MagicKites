@@ -1921,6 +1921,49 @@ const rosterRegistration = (id: string) => ({
   meta_data: ["bunny-app-id=app-1"],
 });
 
+test("resume confirms a missing registration before clearing its pending notice", async () => {
+  const h = await createTestHarness();
+  const pool = h.pools[0];
+  if (!pool) throw new Error("Missing pool");
+  h.pauseNotes.set(agentAId, "magickites:intake-paused");
+  const status = h.buildkite.getAgentStatus;
+  h.buildkite.getAgentStatus = async () => {
+    throw new ProviderError("unavailable");
+  };
+  const response = await h.post(
+    "/v1/jobs/intake",
+    { poolId: pool.id, paused: false },
+    200,
+  );
+  expect((await response.json()).intakeResumePending).toBe(true);
+  h.buildkite.getAgentStatus = status;
+
+  const reads: string[] = [];
+  const get = h.buildkite.getAgent;
+  h.buildkite.getAgent = async (id, signal) => {
+    reads.push(id);
+    if (!signal) throw new Error("missing worker deadline");
+    if (reads.length === 1) throw new ProviderError("unavailable", 503);
+    if (reads.length === 2) return get(id, signal);
+    throw new ProviderError("not-found", 404);
+  };
+  h.pools[0] = { ...pool, queueAgents: [], queueAgentsStale: true };
+  await h.route.syncPausedIntake();
+  expect(reads).toEqual([]);
+  h.pools[0] = { ...pool, queueAgents: [] };
+  await h.route.syncPausedIntake();
+  await h.route.syncPausedIntake();
+  const target = async () =>
+    (await readActivity(h.store, [pool.id]))[0]?.operation?.target;
+  expect(await target()).toMatchObject({ pendingResume: true });
+  await h.route.syncPausedIntake();
+  expect(await target()).toMatchObject({ pendingResume: false });
+  expect(reads).toEqual([agentAId, agentAId, agentAId]);
+  expect(h.calls.resumedAgents).toEqual([]);
+  const live = await (await h.get("/v1/jobs", 200)).json();
+  expect(live.pools[0].intakeResumePending).toBeUndefined();
+});
+
 test("resume survives an incomplete Buildkite listing and finds the held agent on page six", async () => {
   const h = await createTestHarness();
   h.pauseNotes.set(agentAId, "magickites:intake-paused");
