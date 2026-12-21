@@ -545,6 +545,8 @@ export interface OperationStep {
   fromPhase: OperationPhase;
   phase: OperationPhase;
   nextAt: number;
+  /** After a forced delete settles, allow a bounded window to restore the removed capacity. */
+  forcedRestoreDeadline?: number;
   /** Resume an upgrade on the current pin, if no other capacity operation has the pool. */
   resumeUpgrade?: {
     digest: string;
@@ -849,7 +851,8 @@ export async function commitOperationStep(
         $finishedAt: step.finished ? (step.finishedAt ?? step.now) : null,
         $errorCode: step.errorCode ?? null,
         $uncertain: step.uncertain ? 1 : 0,
-        $deadline: step.resumeUpgrade?.deadline ?? null,
+        $deadline:
+          step.resumeUpgrade?.deadline ?? step.forcedRestoreDeadline ?? null,
       },
     },
     {
@@ -1567,32 +1570,18 @@ export async function setPoolConfiguration(
             },
           ]
         : []),
-      {
-        sql: `UPDATE pools SET revision = revision + 1,
-          config_revision = config_revision + (${setupChanged} OR ${placementChanged}),
-          name_pattern = coalesce($pattern, name_pattern),
-          routing_backend = coalesce($routing, routing_backend),
-          org_slug = CASE WHEN $routing = 'github' THEN NULL ELSE coalesce($org, org_slug) END,
-          cluster_id = CASE WHEN $routing = 'github' THEN NULL ELSE coalesce($cluster, cluster_id) END,
-          queue_id = CASE WHEN $routing = 'github' THEN NULL ELSE coalesce($queue, queue_id) END,
-          queue_key = CASE WHEN $routing = 'github' THEN NULL ELSE coalesce($queueKey, queue_key) END,
-          encrypted_agent_token = CASE WHEN $routing = 'github' THEN NULL ELSE coalesce($token, encrypted_agent_token) END,
-          region = coalesce($region, region),
-          additional_regions_json = coalesce($additionalRegions, additional_regions_json),
-          runner_resources_json = coalesce($runnerResources, runner_resources_json),
-          extra_containers_json = CASE WHEN $setExtraContainers = 1 THEN $extraContainers ELSE extra_containers_json END,
-          volumes_json = CASE WHEN $setVolumes = 1 THEN $volumes ELSE volumes_json END,
-          remote_builder_json = CASE WHEN $setRemoteBuilder = 1 THEN $remoteBuilder ELSE remote_builder_json END
-          WHERE pool_id = $poolId`,
-        args: { ...setup, $org: change.orgSlug ?? null },
-      },
+      // Capture the departing key before changing the pool. Other pools may
+      // become its sole owner without a configuration edit of their own.
       {
         sql: `INSERT INTO operations (id, pool_id, request_key, request_hash, expected_revision, kind,
-          affects_capacity, target_json, initiator_type, initiator_id, reason, policy_revision, phase, next_at, deadline, finished_at, activity_at)
+          affects_capacity, target_json, initiator_type, initiator_id, reason, policy_revision, phase, next_at, deadline, finished_at, activity_at, progress_json)
           VALUES ($id, $poolId, $id, $id, $revision, 'pool-configuration', 0,
-            $target, 'github', $actor, 'pool-configuration', 0, 'done', $now, $now, $now, $now)`,
+            $target, 'github', $actor, 'pool-configuration', 0, 'done', $now, $now, $now, $now,
+            CASE WHEN ${movesRoute} THEN
+              (SELECT json_object('previousQueueKey', queue_key) FROM pools WHERE pool_id = $poolId)
+              ELSE '{"queueUnchanged":true}' END)`,
         args: {
-          ...args,
+          ...route,
           $id: auditId,
           $revision: change.revision,
           $actor: change.actor,
@@ -1618,6 +1607,25 @@ export async function setPoolConfiguration(
             tokenRotated: !!change.token,
           }),
         },
+      },
+      {
+        sql: `UPDATE pools SET revision = revision + 1,
+          config_revision = config_revision + (${setupChanged} OR ${placementChanged}),
+          name_pattern = coalesce($pattern, name_pattern),
+          routing_backend = coalesce($routing, routing_backend),
+          org_slug = CASE WHEN $routing = 'github' THEN NULL ELSE coalesce($org, org_slug) END,
+          cluster_id = CASE WHEN $routing = 'github' THEN NULL ELSE coalesce($cluster, cluster_id) END,
+          queue_id = CASE WHEN $routing = 'github' THEN NULL ELSE coalesce($queue, queue_id) END,
+          queue_key = CASE WHEN $routing = 'github' THEN NULL ELSE coalesce($queueKey, queue_key) END,
+          encrypted_agent_token = CASE WHEN $routing = 'github' THEN NULL ELSE coalesce($token, encrypted_agent_token) END,
+          region = coalesce($region, region),
+          additional_regions_json = coalesce($additionalRegions, additional_regions_json),
+          runner_resources_json = coalesce($runnerResources, runner_resources_json),
+          extra_containers_json = CASE WHEN $setExtraContainers = 1 THEN $extraContainers ELSE extra_containers_json END,
+          volumes_json = CASE WHEN $setVolumes = 1 THEN $volumes ELSE volumes_json END,
+          remote_builder_json = CASE WHEN $setRemoteBuilder = 1 THEN $remoteBuilder ELSE remote_builder_json END
+          WHERE pool_id = $poolId`,
+        args: { ...setup, $org: change.orgSlug ?? null },
       },
     ]);
     return "saved";

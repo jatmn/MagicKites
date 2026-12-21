@@ -11,7 +11,7 @@ import {
 import type { LeaseIdentity } from "./contracts.ts";
 import { readHolds, toHeldJob } from "./github-approvals.ts";
 import { runnerGuard, type RunnerProof } from "./runner-credentials.ts";
-import { activePoolQueues } from "./policy.ts";
+import { activePoolQueues, ownedJobQueues } from "./policy.ts";
 
 // A long-running job can outlive the last queue observation. Keep its
 // dispatched claim for the entire reconciliation window after it closes.
@@ -33,17 +33,6 @@ export async function readLiveJobQueues(
   ]);
   return rows as unknown as LiveJobQueue[];
 }
-
-/** Resolve ownership across the installation before applying dashboard grants.
- * A queue key may be shared by different clusters, or an ID by fixed pools. */
-const ownedJobQueues = `(
-  SELECT * FROM (
-    SELECT pool_id AS poolId, lower(queue_id) AS queueId, queue_key AS queueKey,
-      count(*) OVER (PARTITION BY lower(queue_id)) AS idOwners,
-      count(*) OVER (PARTITION BY queue_key) AS keyOwners
-    FROM ${activePoolQueues}
-  ) WHERE idOwners = 1
-)`;
 
 export async function readJobQueueOwners(store: BatchRunner) {
   const [rows] = await store.runBatch([
@@ -94,7 +83,7 @@ export async function syncBuildkiteJobs(
             SELECT item.value ->> '$.id', p.pool_id, p.queue_key, item.value ->> '$.at', item.value ->> '$.priority',
               {{now}}, item.value ->> '$.state'
             FROM json_each($rows) item JOIN ${ownedJobQueues} q ON q.queueKey = item.value ->> '$.queue'
-              AND q.keyOwners = 1
+              AND q.idOwners = 1 AND q.keyOwners = 1
               AND (item.value ->> '$.queueId' IS NULL OR q.queueId = item.value ->> '$.queueId')
             JOIN pools p ON p.pool_id = q.poolId AND lower(p.queue_id) = q.queueId
             WHERE p.routing_backend = 'shared' AND p.archived_at IS NULL

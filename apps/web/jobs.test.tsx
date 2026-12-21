@@ -185,6 +185,7 @@ const sampleJobsResponse: JobsResponse = {
       finishedAt: 1_699_999_900_000,
       exitStatus: 137,
       failureReason: "Exited with status 137 (killed / out of memory)",
+      retryEligible: true,
       retriedInJobId: null,
       retriedInJobUrl: null,
       conclusion: null,
@@ -213,6 +214,7 @@ const sampleJobsResponse: JobsResponse = {
       finishedAt: 1_699_999_920_000,
       exitStatus: null,
       failureReason: "Canceled",
+      retryEligible: true,
       retriedInJobId: null,
       retriedInJobUrl: null,
       conclusion: null,
@@ -354,6 +356,9 @@ test("failed jobs keep visible build scope and count in both priority choices", 
   );
   expect(retryBuildLabel(group, true)).toBe(
     "Retry all 2 failed jobs in App CI #41 with high priority",
+  );
+  expect(retryBuildLabel({ ...group, jobs: [] }, false)).toBe(
+    "Retry failed jobs in App CI #41",
   );
 });
 

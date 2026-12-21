@@ -36,6 +36,7 @@ import type {
   OperationSubmissionResult,
 } from "../../../packages/control/store/contracts.ts";
 import {
+  readFailedJobPools,
   readJobEvidence,
   readJobHistory,
   type JobEnding,
@@ -144,6 +145,7 @@ export interface WaitingJobItem {
 
 export interface RecentFailedJobItem extends JobEnding {
   id: string;
+  retryEligible: boolean;
   buildId: string;
   buildNumber: number;
   pipelineSlug: string;
@@ -736,39 +738,65 @@ function supervisorUsage(
 
 function findRunnerForJob(
   job: BuildkiteLiveJob,
-  pool: PoolSnapshot | null,
+  owner: PoolSnapshot | null,
   reported?: (podId: string) => ReportedSnapshot | null,
-): {
-  pool: PoolSnapshot | null;
-  runnerId: string | null;
-  runnerName: string | null;
-  usage: RunningJobUsage | null;
-} {
-  if (pool) {
+  siblings?: readonly (PoolSnapshot | undefined)[],
+) {
+  const unmatched = {
+    pool: null,
+    runnerId: null,
+    runnerName: job.agentName,
+    usage: null,
+  };
+  let match:
+    | {
+        pool: PoolSnapshot;
+        runner: ObservedRunner;
+        pod: ObservedRunner["pods"][number];
+      }
+    | undefined;
+  for (const pool of siblings ?? [owner]) {
+    // On a shared UUID every sibling must be observable to prove uniqueness.
+    if (
+      !pool ||
+      pool.routingBackend === "github" ||
+      (siblings &&
+        (!pool.current ||
+          pool.observationStale ||
+          pool.current.agentsReadable === false))
+    )
+      return unmatched;
     for (const runner of pool.current?.runners ?? []) {
       for (const pod of runner.pods) {
-        const agent = pod.agent && pod.agent !== "unknown" ? pod.agent : null;
-        if (!agent) continue;
-        const matchesAgent =
-          (job.agentId && agent.id === job.agentId) ||
-          (agent.job && agent.job.id === job.id);
-        if (!matchesAgent) continue;
-        return {
-          pool,
-          runnerId: runner.id,
-          runnerName: runner.name,
-          usage: runnerUsage(pool, runner, pod, reported?.(pod.id)),
-        };
+        const agent = pod.agent;
+        if (!agent || agent === "unknown" || pod.agentAmbiguous) continue;
+        if (job.agentId ? agent.id !== job.agentId : agent.job?.id !== job.id)
+          continue;
+        if (match) return unmatched;
+        match = { pool, runner, pod };
       }
     }
-    const queueAgent = job.agentId
-      ? pool.queueAgents?.find((agent) => agent.id === job.agentId)
-      : pool.queueAgents?.find((agent) => agent.job?.id === job.id);
-    if (queueAgent) {
-      return { pool, runnerId: null, runnerName: queueAgent.name, usage: null };
-    }
   }
-  return { pool, runnerId: null, runnerName: job.agentName, usage: null };
+  if (match) {
+    const { pool, runner, pod } = match;
+    return {
+      pool,
+      runnerId: runner.id,
+      runnerName: runner.name,
+      usage: runnerUsage(pool, runner, pod, reported?.(pod.id)),
+    };
+  }
+  // Every sibling sees the same queue agents. Only a managed pod can
+  // distinguish between pools that share a queue.
+  if (!owner) return unmatched;
+  const queueAgent = job.agentId
+    ? owner.queueAgents?.find((agent) => agent.id === job.agentId)
+    : owner.queueAgents?.find((agent) => agent.job?.id === job.id);
+  return {
+    ...unmatched,
+    pool: owner,
+    runnerName: queueAgent?.name ?? job.agentName,
+  };
 }
 
 function synthesizeRunningFromFleet(
@@ -1186,10 +1214,35 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     });
   }
 
+  function failedJobPools(
+    jobs: readonly BuildkiteLiveJob[],
+    resolveQueue: QueueLookup,
+  ) {
+    return readFailedJobPools(
+      options.store,
+      jobs.map((job) => {
+        const assignment = resolveQueue(job);
+        return {
+          id: job.id,
+          queue: jobQueue(job) ?? assignment?.pool.queue ?? null,
+          ...(job.queueId ? { queueId: job.queueId.toLowerCase() } : {}),
+          poolId: assignment?.pool.id ?? null,
+          // Cancellation can happen after the queue has changed hands.
+          at:
+            job.startedAt ??
+            (job.state === "canceled"
+              ? job.queuedAt
+              : (job.finishedAt ?? job.queuedAt)),
+        };
+      }),
+    );
+  }
+
   // The provider snapshot can outlive a pool edit. Match it to current queue
   // assignments on every read and action, including grant-filtered reads.
   async function readJobPools(
     scope: Parameters<JobsRoutesOptions["readPools"]>[0],
+    loadSiblings = false,
   ) {
     const [pools, owners] = await Promise.all([
       options.readPools(scope),
@@ -1198,18 +1251,50 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     const byPool = new Map(pools.map((pool) => [pool.id, pool]));
     const byId = new Map<string, JobRoute>();
     const byKey = new Map<string, JobRoute>();
-    for (const { poolId, queueId, queueKey, keyOwners } of owners) {
+    const shared = new Map<string, string[]>();
+    const missing = new Set<string>();
+    for (const [queueId, rows] of Map.groupBy(owners, (row) => row.queueId)) {
+      if (rows.length > 1) {
+        if (!rows.some((row) => byPool.has(row.poolId))) continue;
+        shared.set(
+          queueId,
+          rows.map((row) => row.poolId),
+        );
+        for (const { poolId } of rows)
+          if (!byPool.has(poolId)) missing.add(poolId);
+        continue;
+      }
+      const [row] = rows;
+      if (!row) continue;
+      const { poolId, queueKey, keyOwners } = row;
       const pool = byPool.get(poolId);
       if (!pool || pool.routingBackend === "github") continue;
       const assignment = { pool, queueId };
       byId.set(queueId, assignment);
       if (keyOwners === 1) byKey.set(queueKey, assignment);
     }
+    // Siblings outside the caller's grants participate only in the uniqueness
+    // check. Never add them to the response, summaries or intake processing.
+    if (loadSiblings && missing.size && "poolIds" in scope) {
+      for (const peer of await options.readPools({ poolIds: [...missing] }))
+        byPool.set(peer.id, peer);
+    }
     const resolveQueue = (job: JobTarget) =>
       job.queueId !== undefined
         ? byId.get(job.queueId.toLowerCase())
         : byKey.get(jobQueue(job) ?? "");
-    return { pools, resolveQueue };
+    const resolveRunning = (job: BuildkiteLiveJob) => {
+      const siblings = job.queueId
+        ? shared.get(job.queueId.toLowerCase())
+        : undefined;
+      return findRunnerForJob(
+        job,
+        resolveQueue(job)?.pool ?? null,
+        options.reported,
+        siblings?.map((id) => byPool.get(id)),
+      );
+    };
+    return { pools, resolveQueue, resolveRunning };
   }
 
   async function buildSnapshot(
@@ -1219,11 +1304,12 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
   ): Promise<JobsSnapshot> {
     await ensureSettingsLoaded();
     const poolScope = "allPools" in scope ? ("*" as const) : scope.poolIds;
-    const [{ pools, resolveQueue }, budgets, live] = await Promise.all([
-      readJobPools(scope),
-      readBudgets(options.store, poolScope).catch(() => null),
-      readLiveJobs(optionsFilter?.signal, optionsFilter?.force, true),
-    ]);
+    const [{ pools, resolveQueue, resolveRunning }, budgets, live] =
+      await Promise.all([
+        readJobPools(scope, true),
+        readBudgets(options.store, poolScope).catch(() => null),
+        readLiveJobs(optionsFilter?.signal, optionsFilter?.force, true),
+      ]);
     // Pause any newly connected unpaused agents in pools whose intake is paused.
     void syncPausedIntake(pools).catch(() => {});
 
@@ -1234,11 +1320,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     const running: RunningJobItem[] = [];
     if (live) {
       for (const job of live.running) {
-        const matched = findRunnerForJob(
-          job,
-          resolveQueue(job)?.pool ?? null,
-          options.reported,
-        );
+        const matched = resolveRunning(job);
         const poolId = matched.pool?.id ?? null;
         if (optionsFilter?.poolId && poolId !== optionsFilter.poolId) continue;
         if (poolId !== null ? !allowedPools.has(poolId) : !canSeeUnmatched)
@@ -1482,18 +1564,18 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     }
 
     const recentFailed: RecentFailedJobItem[] = [];
-    for (const job of live?.recentFailed ?? []) {
-      const matched = findRunnerForJob(
-        job,
-        resolveQueue(job)?.pool ?? null,
-        options.reported,
-      );
-      const poolId = matched.pool?.id ?? null;
+    const failures = live?.recentFailed ?? [];
+    const owners = await failedJobPools(failures, resolveQueue);
+    for (const job of failures) {
+      const owner = owners.get(job.id);
+      const poolId = owner?.poolId ?? null;
       if (optionsFilter?.poolId && poolId !== optionsFilter.poolId) continue;
       if (poolId !== null ? !allowedPools.has(poolId) : !canSeeUnmatched)
         continue;
+      const pool = pools.find((p) => p.id === poolId);
       recentFailed.push({
         id: job.id,
+        retryEligible: !!owner?.retryPoolId,
         buildId: job.buildId,
         buildNumber: job.buildNumber,
         pipelineSlug: job.pipelineSlug,
@@ -1508,8 +1590,8 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
               : "failed",
         webUrl: job.webUrl,
         poolId,
-        poolName: matched.pool?.name ?? null,
-        queue: job.queue ?? matched.pool?.queue ?? null,
+        poolName: pool?.name ?? null,
+        queue: jobQueue(job) ?? pool?.queue ?? null,
         finishedAt: job.finishedAt,
         exitStatus: job.exitStatus,
         failureReason: job.failureReason,
@@ -1760,7 +1842,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     resolveQueue: QueueLookup;
     live: BuildkiteLiveJobsSnapshot;
   }> {
-    const [{ resolveQueue }, live] = await Promise.all([
+    const [{ resolveQueue, resolveRunning }, live] = await Promise.all([
       readJobPools({ allPools: true }),
       readLiveJobs(request.signal, true),
     ]);
@@ -1781,8 +1863,13 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         "The requested job was not found in live Buildkite state.",
       );
     }
-    const owner = resolveQueue(found)?.pool ?? null;
-    const derivedPoolId = owner?.id ?? null;
+    const running = found.state === "running" ? resolveRunning(found) : null;
+    const derivedPoolId = request.buckets.includes("recentFailed")
+      ? ((await failedJobPools([found], resolveQueue)).get(found.id)
+          ?.retryPoolId ?? null)
+      : running
+        ? (running.pool?.id ?? null)
+        : (resolveQueue(found)?.pool.id ?? null);
     if (
       request.explicitPoolId !== null &&
       request.explicitPoolId !== derivedPoolId
@@ -1792,10 +1879,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     return {
       job: found,
       poolId: derivedPoolId,
-      runnerId:
-        found.state === "running"
-          ? findRunnerForJob(found, owner, options.reported).runnerId
-          : null,
+      runnerId: running?.runnerId ?? null,
       resolveQueue,
       live,
     };
@@ -2508,9 +2592,9 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     );
 
     const authorizedJobs: Array<{ job: BuildkiteLiveJob; poolId: string }> = [];
+    const owners = await failedJobPools(matching, resolveQueue);
     for (const job of matching) {
-      // Derive each job's real owning pool independently; never substitute explicitPoolId.
-      const derivedPoolId = resolveQueue(job)?.pool.id ?? null;
+      const derivedPoolId = owners.get(job.id)?.retryPoolId ?? null;
       if (derivedPoolId === null) continue;
       if (explicitPoolId !== null && derivedPoolId !== explicitPoolId) continue;
       if (

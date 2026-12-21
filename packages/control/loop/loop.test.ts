@@ -3364,6 +3364,31 @@ test("multi-replica scale-down never deletes a 3x3 packed app for a partial repl
     runners: 0,
     retireRunnerIds: ["packed-pri", "packed-rem"],
   });
+
+  // A new cap during a queue move cannot retire a fraction of the source app.
+  f.finishAll();
+  f.observe.run("UPDATE pools SET override_kind=NULL");
+  await saveSetup(f, {
+    queue: {
+      clusterId: "cluster",
+      queueId: crypto.randomUUID(),
+      queueKey: "next",
+    },
+    token: new Uint8Array([2]),
+    rollQueue: true,
+  });
+  f.observe.run(
+    "UPDATE capacity_policy SET operating_maximum=7 WHERE scope_kind='pool'",
+  );
+  const list = f.deps.buildkite.listAgents;
+  f.deps.buildkite.listAgents = async (id) => (id === queueId ? list(id) : []);
+  f.advance(minute);
+  const count = f.operations().length;
+  expect((await runPass(f.deps))[0]).toMatchObject({
+    target: 10,
+    outcome: "upgrade-waiting-for-room",
+  });
+  expect(f.operations()).toHaveLength(count);
 });
 
 test("a runner left on a removed toolchain variant tag is outdated and upgrades to the pool's shared image", async () => {
@@ -3551,3 +3576,67 @@ test.each(["shared", "github"])(
     expect(refreshes > 0).toBe(shared);
   },
 );
+
+test("a live queue move holds capacity through incomplete reads, busy work and a full pool", async () => {
+  const f = await fixture(fixed(1), { ceiling: 2 });
+  const busy = f.addRunner();
+  f.addRunner();
+  const next = {
+    clusterId: "cluster",
+    queueId: crypto.randomUUID(),
+    queueKey: "next",
+  };
+  await saveSetup(f, {
+    queue: next,
+    token: new Uint8Array([2]),
+    rollQueue: true,
+  });
+  f.status.set(busy.agentId, { busy: job(1), paused: false });
+  const list = f.deps.buildkite.listAgents;
+  let missing = true;
+  f.deps.buildkite.listAgents = async (id) => {
+    if (id === queueId) return list(id);
+    expect(id).toBe(next.queueId);
+    if (missing) throw new Error("unavailable");
+    return [];
+  };
+  expect((await runPass(f.deps))[0]).toMatchObject({ target: 2 });
+  expect(rollouts(f)).toHaveLength(0);
+  missing = false;
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({
+    outcome: "upgrade-waiting-for-room",
+  });
+  expect(rollouts(f)).toHaveLength(0);
+  f.observe.run(
+    "UPDATE capacity_policy SET admin_ceiling=3, operating_maximum=3 WHERE scope_kind='pool'",
+  );
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted" });
+  expect(rollouts(f)).toHaveLength(1);
+  expect(rollouts(f)[0]).toMatchObject({
+    runner: "runner-2",
+    kind: "replace-runner",
+    target: JSON.stringify({
+      runnerId: "runner-2",
+      steady: 2,
+      configRevision: 1,
+    }),
+  });
+  f.finishAll();
+  // The busy source still exists, but operators can add destination capacity.
+  f.observe.run("UPDATE pools SET override_kind='open', override_count=4");
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({
+    demand: { reason: "manual", count: 4 },
+    outcome: "submitted",
+    target: 3,
+  });
+  f.finishAll();
+  f.observe.run("UPDATE pools SET override_kind='stop', override_count=NULL");
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({
+    outcome: "submitted",
+    target: 0,
+  });
+});

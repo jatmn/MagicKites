@@ -39,6 +39,7 @@ export function poolPageAccess(
   return {
     settings: caps.includes("view-policy"),
     configure:
+      caps.includes("set-pool-region") ||
       caps.includes("set-runner-resources") ||
       caps.includes("set-runner-name-pattern"),
   };

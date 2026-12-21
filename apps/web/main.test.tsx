@@ -3079,6 +3079,12 @@ test("Bunny settings read prices, then API key permissions, then collapsed regio
     /data-state="closed" data-slot="disclosure"[\s\S]*Region capacity \(2\)/,
   );
   expect(regions).not.toContain("Capacity available");
+  const data = structuredClone(healthyFleet);
+  for (const pool of data.pools)
+    Object.assign(pool, { additionalRegions: ["uk", "LA"] });
+  expect(
+    renderToStaticMarkup(<SettingsTrailingContent {...props} data={data} />),
+  ).toContain("Region capacity (3)");
   expect(
     renderToStaticMarkup(<SettingsTrailingContent {...props} page="domain" />),
   ).toBe("");

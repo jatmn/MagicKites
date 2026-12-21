@@ -904,6 +904,8 @@ export interface AgentTokenWarningDetail {
 
 export interface AgentTokenPreflight {
   status: "verified" | "unverified";
+  /** Positive evidence from a strict check. An ordinary verified token can allow other queues. */
+  queueMoveReady?: true;
   warnings: string[];
   warningDetails?: AgentTokenWarningDetail[];
 }
@@ -921,6 +923,23 @@ function tokenRejection(
   field: AgentTokenRejection["field"] = "agentToken",
 ): AgentTokenRejection {
   return { status: "rejected", code, field, message };
+}
+
+function tokenLookupUnavailable(result: unknown) {
+  return (
+    result === null ||
+    (result instanceof ProviderError &&
+      (result.kind === "rate-limited" ||
+        result.kind === "unavailable" ||
+        result.kind === "invalid-response"))
+  );
+}
+
+function retryTokenCheck() {
+  return tokenRejection(
+    "agent-token-queue-unavailable",
+    "Buildkite could not verify the agent token’s queue access. Try again when the service is available.",
+  );
 }
 
 const registrationWarning =
@@ -1451,6 +1470,7 @@ export class BuildkiteReadClient {
     { clusterId, queueId, queueKey }: BuildkitePoolQueue,
     signal: AbortSignal,
     now = Date.now,
+    purpose?: "queue-move",
   ): Promise<AgentTokenPreflight | AgentTokenRejection> {
     const identityRead = this.#http
       .readJson({
@@ -1493,6 +1513,8 @@ export class BuildkiteReadClient {
         `Buildkite rejected the agent token (HTTP ${identityResult.status}). Check the token value and its IP allow list.`,
       );
     }
+    if (purpose === "queue-move" && tokenLookupUnavailable(identityResult))
+      return retryTokenCheck();
     const identity =
       identityResult instanceof ProviderError ? null : identityResult;
     const tokenType =
@@ -1575,6 +1597,14 @@ export class BuildkiteReadClient {
       );
     }
 
+    if (purpose === "queue-move" && queue.dispatchPaused !== false) {
+      return tokenRejection(
+        "agent-token-queue-dispatch",
+        "Enable job dispatch on the destination queue and verify that Buildkite reports it as enabled.",
+        "queueId",
+      );
+    }
+
     const warningDetails: AgentTokenWarningDetail[] = [];
     const warn = (code: AgentTokenWarningCode, message: string) => {
       warningDetails.push({ code, message });
@@ -1600,6 +1630,7 @@ export class BuildkiteReadClient {
       );
 
     let scopeVerified = false;
+    let exclusiveJobAccess = false;
     if (id) {
       const url = new URL(
         `/v2/organizations/${this.#organization}/clusters/${clusterId}/tokens/${id}`,
@@ -1608,7 +1639,7 @@ export class BuildkiteReadClient {
       // Buildkite otherwise returns 404 for revoked tokens.
       url.searchParams.set("include_revoked", "true");
       // Buildkite can hide token details without the relevant cluster permissions.
-      const scope = await this.#http
+      const scopeResult = await this.#http
         .readJson({
           purpose: "setup",
           url,
@@ -1622,7 +1653,12 @@ export class BuildkiteReadClient {
           successStatus: 200,
         })
         .then(object)
-        .catch(() => null);
+        .catch((error: unknown) =>
+          error instanceof ProviderError ? error : null,
+        );
+      if (purpose === "queue-move" && tokenLookupUnavailable(scopeResult))
+        return retryTokenCheck();
+      const scope = scopeResult instanceof ProviderError ? null : scopeResult;
       if (
         scope &&
         identityField(scope.id, uuidPattern)?.toLowerCase() === id.toLowerCase()
@@ -1685,6 +1721,9 @@ export class BuildkiteReadClient {
             "The runner container’s egress must be inside the Buildkite agent token’s IP allow list.",
           );
         }
+        exclusiveJobAccess =
+          allowedQueues?.length === 1 &&
+          permissions?.includes("run_jobs") === true;
         scopeVerified =
           (scope.allow_all_queues === true || allowedQueues !== null) &&
           permissions !== null &&
@@ -1695,6 +1734,15 @@ export class BuildkiteReadClient {
             typeof scope.allowed_ip_addresses === "string");
       }
     }
+    if (
+      purpose === "queue-move" &&
+      !(identityVerified && scopeVerified && exclusiveJobAccess)
+    ) {
+      return tokenRejection(
+        "agent-token-queue-scope-required",
+        "Use a verified Buildkite token with run_jobs permission and access to the destination queue only. Check the manager’s access to token details.",
+      );
+    }
     if (!scopeVerified)
       warn(
         "token-unverified",
@@ -1702,9 +1750,12 @@ export class BuildkiteReadClient {
       );
     if (identityVerified && scopeVerified) {
       const warnings = warningDetails.map(({ message }) => message);
-      return warningDetails.length
-        ? { status: "verified", warnings, warningDetails }
-        : { status: "verified", warnings };
+      return {
+        status: "verified",
+        warnings,
+        ...(warningDetails.length ? { warningDetails } : {}),
+        ...(purpose === "queue-move" ? { queueMoveReady: true } : {}),
+      };
     }
     const allDetails: AgentTokenWarningDetail[] = [
       { code: "token-unverified", message: registrationWarning },

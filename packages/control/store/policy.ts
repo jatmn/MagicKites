@@ -36,6 +36,15 @@ export const activePoolQueues = `(
   UNION ALL SELECT pool_id, cluster_id, queue_id, queue_key, 1 FROM moving
 )`;
 
+/** Resolve ownership across the installation before applying dashboard grants.
+ * A queue key may be shared by different clusters, or an ID by fixed pools. */
+export const ownedJobQueues = `(
+  SELECT pool_id AS poolId, lower(queue_id) AS queueId, queue_key AS queueKey,
+    count(*) OVER (PARTITION BY lower(queue_id)) AS idOwners,
+    count(*) OVER (PARTITION BY queue_key) AS keyOwners
+  FROM ${activePoolQueues}
+)`;
+
 /** Queue demand belongs to a single pool. Check both sides inside the write transaction. */
 export function queueAssignmentGuard(
   poolId: string,

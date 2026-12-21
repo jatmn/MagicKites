@@ -769,12 +769,13 @@ function preflightFixture({
   });
   return {
     reads,
-    run: () =>
+    run: (purpose?: "queue-move") =>
       client.preflightAgentToken(
         agentToken,
         preflightQueue,
         new AbortController().signal,
         () => Date.UTC(2030, 0, 1),
+        purpose,
       ),
   };
 }
@@ -908,6 +909,65 @@ test.each([
     expect(await run()).toMatchObject({ status: "rejected", code });
   },
 );
+
+test("queue moves require verified, exclusive run_jobs scope and enabled dispatch", async () => {
+  expect(await preflightFixture().run("queue-move")).toMatchObject({
+    status: "verified",
+    queueMoveReady: true,
+  });
+  await Promise.all(
+    [
+      { allow_all_queues: true },
+      { allowed_queue_ids: [queueId, jobId] },
+      { allowed_queue_ids: null },
+      { permissions: [] },
+      { permissions: null },
+    ].map(async (scope) => {
+      const check = preflightFixture({
+        scope: () => Response.json({ ...preflightScope, ...scope }),
+      });
+      expect(await check.run("queue-move")).toMatchObject({
+        status: "rejected",
+        code: "agent-token-queue-scope-required",
+      });
+    }),
+  );
+  await Promise.all(
+    [true, undefined].map(async (dispatch_paused) => {
+      const check = preflightFixture({
+        queue: () => Response.json({ ...preflightQueueEntry, dispatch_paused }),
+      });
+      expect(await check.run("queue-move")).toMatchObject({
+        status: "rejected",
+        field: "queueId",
+      });
+    }),
+  );
+  for (const result of await Promise.all([
+    preflightFixture({ scope: () => new Response(null, { status: 503 }) }).run(
+      "queue-move",
+    ),
+    preflightFixture({
+      identity: () => new Response(null, { status: 429 }),
+    }).run("queue-move"),
+  ]))
+    expect(result).toMatchObject({
+      status: "rejected",
+      code: "agent-token-queue-unavailable",
+      field: "agentToken",
+    });
+  expect(
+    await preflightFixture({
+      scope: () => new Response(null, { status: 503 }),
+    }).run(),
+  ).toMatchObject({
+    status: "unverified",
+  });
+  const unverified = preflightFixture({ identity: () => Response.json({}) });
+  expect(await unverified.run("queue-move")).toMatchObject({
+    status: "rejected",
+  });
+});
 
 test("allows all-queue access and warns about paused dispatch, job permissions and egress", async () => {
   const { run } = preflightFixture({

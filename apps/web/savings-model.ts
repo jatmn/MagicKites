@@ -2,6 +2,7 @@ import type {
   AnalyticsDashboardResponse,
   AnalyticsResponse,
 } from "../../packages/metrics/analytics.ts";
+import { poolRegions } from "./bunny-regions.ts";
 import type { PoolScalingMode } from "../../packages/control/store/policy.ts";
 import {
   regionalEgress,
@@ -552,6 +553,7 @@ export interface PoolLeaderboardInput {
   id: string;
   name: string;
   region: string;
+  additionalRegions?: readonly string[] | undefined;
   desired?: number | null;
   observed?: number | null;
   scalingMode?: PoolScalingMode;
@@ -774,7 +776,7 @@ export function buildPoolLeaderboard(
     return {
       poolId: pool.id,
       poolName: pool.name,
-      region: pool.region,
+      region: poolRegions(pool).join(", "),
       scalingSummary,
       spendUsd,
       idleWasteUsd,

@@ -79,7 +79,11 @@ export interface RoutingBackend {
     timeoutMs: number,
   ): Promise<{ at: number; jobs: number }> | undefined;
   holdIntake(writer: Writer, id: string, request: PauseRequest): Promise<void>;
-  releaseIntake(writer: Writer, id: string): Promise<void>;
+  releaseIntake(
+    writer: Writer,
+    id: string,
+    expectedNote?: string,
+  ): Promise<void>;
   bootstrapEnvironment(
     agentToken: string,
     queueKey: string,
@@ -200,7 +204,13 @@ type RoutePool = {
   routingBackend?: string;
   queueKey?: string | null;
 };
-type Control = { store: BatchRunner; lease?: LeaseIdentity; fleet?: boolean };
+type RoutedApp = { appId: string | null; previousQueue?: BuildkitePoolQueue };
+type Control = {
+  store: BatchRunner;
+  lease?: LeaseIdentity;
+  fleet?: boolean;
+  runners?: readonly RoutedApp[];
+};
 const supervisorPrefix = "supervisor-";
 export const supervisorId = (runnerId: string) => supervisorPrefix + runnerId;
 export const isSupervisor = (id: string) => id.startsWith(supervisorPrefix);
@@ -379,18 +389,24 @@ class SupervisedBackend extends BuildkiteBackend {
     };
   }
 
-  private async pause(id: string, request?: PauseRequest) {
+  private async pause(
+    id: string,
+    request?: PauseRequest,
+    expectedNote?: string,
+  ) {
     if (!this.control.lease) throw new Error("Missing lease");
     await this.control.store.runBatch([
       leaseGuard(this.control.lease),
       {
         sql: `UPDATE runners SET supervisor_paused_at = CASE WHEN $note IS NOT NULL THEN {{now}} END,
             supervisor_pause_note = $note, supervisor_pause_minutes = $minutes
-            WHERE runner_id = $runner AND pool_id = $pool AND supervised = 1 AND deleted_at IS NULL`,
+            WHERE runner_id = $runner AND pool_id = $pool AND supervised = 1 AND deleted_at IS NULL
+            AND ($expected IS NULL OR supervisor_pause_note = $expected)`,
         args: {
           $runner: id.slice(supervisorPrefix.length),
           $pool: this.pool.poolId,
           $note: request?.note ?? null,
+          $expected: expectedNote ?? null,
           $minutes: request ? (request.timeoutInMinutes ?? 5) : null,
         },
       },
@@ -403,8 +419,69 @@ class SupervisedBackend extends BuildkiteBackend {
       : super.holdIntake(writer, id, request);
   }
 
-  override releaseIntake(writer: Writer, id: string) {
-    return isSupervisor(id) ? this.pause(id) : super.releaseIntake(writer, id);
+  override releaseIntake(writer: Writer, id: string, expectedNote?: string) {
+    return isSupervisor(id)
+      ? this.pause(id, undefined, expectedNote)
+      : super.releaseIntake(writer, id);
+  }
+}
+
+/** A queue move keeps each app on its original route until the app is retired.
+ * Never infer absence from a partial list or pick a winner for conflicting identities. */
+class MovingBuildkiteBackend extends BuildkiteBackend {
+  constructor(
+    private destination: string,
+    private previous: BuildkitePoolQueue,
+    private runners: readonly RoutedApp[],
+  ) {
+    super();
+  }
+
+  override async listRegistrations(
+    source: Source<RoutingReads>,
+    queueId: string,
+    options?: RegistrationListOptions,
+  ) {
+    const expected = new Map<string, string>();
+    for (const { appId, previousQueue } of this.runners) {
+      if (!appId) continue;
+      if (
+        expected.has(appId) ||
+        (previousQueue &&
+          (previousQueue.clusterId !== this.previous.clusterId ||
+            previousQueue.queueId !== this.previous.queueId ||
+            previousQueue.queueKey !== this.previous.queueKey))
+      )
+        throw new ProviderError("invalid-response");
+      expected.set(appId, previousQueue?.queueKey ?? this.destination);
+    }
+    // Only pass the abort signal. Interactive pagination can return a partial roster.
+    const read = (id: string) =>
+      super.listRegistrations(
+        source,
+        id,
+        options?.signal ? { signal: options.signal } : undefined,
+      );
+    const [current, previous] = await Promise.all([
+      read(queueId),
+      read(this.previous.queueId),
+    ]);
+    const seen = new Set<string>();
+    const managed: Registration[] = [];
+    for (const [agents, key] of [
+      [current, this.destination],
+      [previous, this.previous.queueKey],
+    ] as const) {
+      for (const agent of agents) {
+        if (seen.has(agent.id)) throw new ProviderError("invalid-response");
+        seen.add(agent.id);
+        if (!agent.bunnyAppId || !expected.has(agent.bunnyAppId)) continue;
+        if (agent.queue !== key || expected.get(agent.bunnyAppId) !== key)
+          throw new ProviderError("invalid-response");
+        managed.push(agent);
+      }
+    }
+    return managed;
   }
 }
 
@@ -413,8 +490,14 @@ export function routingBackendFor(
   pool: RoutePool,
   control?: Control,
 ): RoutingBackend {
-  return control &&
+  if (
+    control &&
     (pool.routingBackend === "github" || pool.routingBackend === "shared")
-    ? new SupervisedBackend(pool, control)
+  )
+    return new SupervisedBackend(pool, control);
+  const runners = control?.runners;
+  const previous = runners?.find((r) => r.previousQueue)?.previousQueue;
+  return runners && previous && pool.queueKey
+    ? new MovingBuildkiteBackend(pool.queueKey, previous, runners)
     : buildkite;
 }

@@ -1791,6 +1791,9 @@ test("Runner setup shows the saved GitHub route without queue or token fields", 
   expect(shared).toContain("One runner per app");
   expect(html).not.toContain('name="queueId"');
   expect(html).not.toContain('name="agentToken"');
+  expect(html).toMatch(
+    /<input(?=[^>]*name="additionalRegions")(?=[^>]*disabled)[^>]*>/,
+  );
 });
 
 function renderRunnerSetup(
@@ -1834,7 +1837,9 @@ function renderRunnerSetup(
 }
 
 test("Runner setup shows name, region, size and routing first and keeps the rest in one Advanced section", () => {
-  const html = renderRunnerSetup();
+  const html = renderRunnerSetup({ additionalRegions: ["SG", "LA"] });
+  expect(html).toContain('value="SG, LA"');
+  expect(html).toContain("Clear additional regions");
   for (const id of ["runner-configuration-agentToken", "confirm-queue-token"]) {
     expect(html).toContain(`for="${id}"`);
     expect(html).toContain(`aria-describedby="${id}-help"`);
@@ -1849,6 +1854,7 @@ test("Runner setup shows name, region, size and routing first and keeps the rest
   for (const basic of [
     'name="namePattern"',
     'name="region"',
+    'name="additionalRegions"',
     "Runner size limits",
     "Job routing",
   ]) {
