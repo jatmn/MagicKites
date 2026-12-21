@@ -286,12 +286,21 @@ type Hold = { until: number; checkedAt: number };
 
 type Intake =
   | { paused: true; holds: Map<string, Hold> }
-  | { paused: false; until: number; pending?: Set<string> };
+  | {
+      paused: false;
+      operationId: string;
+      until: number;
+      pending?: Set<string>;
+    };
 
-function intakeSetting(paused: boolean, at: number): Intake {
+function intakeSetting(
+  paused: boolean,
+  at: number,
+  operationId: string,
+): Intake {
   return paused
     ? { paused, holds: new Map() }
-    : { paused, until: at + holdDurationMs };
+    : { paused, operationId, until: at + holdDurationMs };
 }
 
 const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -853,7 +862,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     try {
       const [intakeRows, thresholdRows] = await options.store.runBatch([
         {
-          sql: `SELECT o.pool_id AS poolId, o.kind, coalesce(o.activity_at, o.finished_at, o.next_at) AS at,
+          sql: `SELECT o.id, o.pool_id AS poolId, o.kind, coalesce(o.activity_at, o.finished_at, o.next_at) AS at,
               json_extract(o.target_json, '$.pendingResume') AS pendingResume
             FROM operations AS o
             WHERE o.kind IN ('pause-intake', 'resume-intake')
@@ -881,7 +890,11 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         if (row.kind === "resume-intake" && row.pendingResume === 0) continue;
         intake.set(
           String(row.poolId),
-          intakeSetting(row.kind === "pause-intake", Number(row.at)),
+          intakeSetting(
+            row.kind === "pause-intake",
+            Number(row.at),
+            String(row.id),
+          ),
         );
       }
       for (const row of thresholdRows ?? []) {
@@ -905,6 +918,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
   function pauseState(
     pool: PoolSnapshot | undefined,
     poolId = pool?.id,
+    githubOnly = pool?.routingBackend === "github",
   ): Pick<
     PoolQueueSummary,
     | "intakePaused"
@@ -914,13 +928,13 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
   > {
     const setting = poolId && intake.get(poolId);
     if (!setting || !setting.paused)
-      return setting && setting.until > now()
+      return !githubOnly && setting && setting.until > now()
         ? { intakePaused: false, intakeResumePending: true }
         : { intakePaused: false };
     const requested = { intakePauseRequested: true };
     const agents = pool ? collectConnectedAgents(pool) : [];
     if (
-      pool?.routingBackend === "github" ||
+      githubOnly ||
       (pool?.routingBackend === "shared" &&
         pool.queueAgents &&
         !pool.queueAgentsStale &&
@@ -1162,13 +1176,35 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         index < work.length
           ? work[(first + index) % work.length]?.id
           : undefined;
-    for (const [id, setting] of selected) {
-      if (
-        intake.get(id) === setting &&
-        !setting.paused &&
-        setting.pending?.size === 0
-      )
-        intake.delete(id);
+    // Persist completion before forgetting it. A concurrent toggle may replace
+    // a setting while the write is in flight, including with another resume.
+    const completed = [...selected].flatMap(([poolId, setting]) =>
+      intake.get(poolId) === setting &&
+      !setting.paused &&
+      setting.pending?.size === 0
+        ? [{ poolId, setting }]
+        : [],
+    );
+    if (completed.length && !signal.aborted) {
+      const ids = completed.map(({ setting }) => setting.operationId);
+      try {
+        await raceCallerSignal(
+          options.store.runBatch([
+            {
+              sql: `UPDATE operations SET target_json = json_set(target_json, '$.pendingResume', json('false'))
+                WHERE kind = 'resume-intake' AND id IN (SELECT value FROM json_each($ids))`,
+              args: { $ids: JSON.stringify(ids) },
+            },
+          ]),
+          signal,
+        );
+        for (const { poolId, setting } of completed)
+          if (intake.get(poolId) === setting) intake.delete(poolId);
+        if (!request) options.onChanged?.();
+      } catch {
+        // Keep the empty pending set so a later pass can retry just the write.
+        options.log?.("jobs-intake-completion-unavailable");
+      }
     }
     return affected;
   }
@@ -2185,31 +2221,37 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     // this one while a provider is slow, without reversing the audit order.
     const id = crypto.randomUUID();
     const kind = paused ? "pause-intake" : "resume-intake";
-    const setting = intakeSetting(paused, now());
+    const githubOnly = policy.routingBackend === "github";
+    const setting = intakeSetting(paused, now(), id);
+    // Supervisor claims follow the committed operation immediately. Only
+    // Buildkite resumes need a durable marker for provider reconciliation.
+    const target = {
+      poolId,
+      paused,
+      ...(!paused ? { pendingResume: !githubOnly } : {}),
+    };
     const save = intakeCommit.then(async () => {
       signal.throwIfAborted();
       await options.store.runBatch(
-        auditStatements(user, poolId, kind, { poolId, paused }, "ok", id),
+        auditStatements(user, poolId, kind, target, "ok", id),
       );
-      intake.set(poolId, setting);
+      if (githubOnly && !paused) intake.delete(poolId);
+      else intake.set(poolId, setting);
     });
     intakeCommit = save.catch(() => {});
     await raceCallerSignal(save, signal);
     const action: IntakeRequest = { poolId, setting, signal };
-    const affectedAgents = await syncPausedIntake(undefined, action);
-    // Annotate only this operation. A missing annotation is retried on restart.
+    const affectedAgents = githubOnly
+      ? []
+      : await syncPausedIntake(undefined, action);
+    // A delayed annotation must never reopen a completed resume.
     await options.store
       .runBatch([
         {
           sql: "UPDATE operations SET target_json = json_patch(target_json, $result) WHERE id = $id",
           args: {
             $id: id,
-            $result: JSON.stringify({
-              affectedAgents,
-              ...(!paused
-                ? { pendingResume: intake.get(poolId) === setting }
-                : {}),
-            }),
+            $result: JSON.stringify({ affectedAgents }),
           },
         },
       ])
@@ -2220,7 +2262,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     options.onChanged?.();
     return reply({
       poolId,
-      ...pauseState(action.observed, poolId),
+      ...pauseState(action.observed, poolId, githubOnly),
       affectedAgents,
     });
   }

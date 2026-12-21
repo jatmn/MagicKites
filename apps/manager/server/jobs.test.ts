@@ -1555,6 +1555,46 @@ test("intake respects operator pauses, unmanaged queue members and supervisors a
   expect(h.calls.resumedAgents).toEqual([]);
 });
 
+test("GitHub-only intake persists without waiting for Buildkite", async () => {
+  const h = await createTestHarness({ listLiveJobs: false });
+  await h.store.runBatch([
+    {
+      sql: `UPDATE pools SET routing_backend = 'github', org_slug = NULL, cluster_id = NULL,
+        queue_id = NULL, queue_key = NULL, encrypted_agent_token = NULL WHERE pool_id = 'pool-a'`,
+    },
+  ]);
+  h.pools[0] = makePoolSnapshot({
+    id: "pool-a",
+    name: "CI",
+    queue: "github",
+    routingBackend: "github",
+    queueAgents: null,
+    current: null,
+  });
+  h.routeOptions.buildkiteWrite = {};
+  const toggle = async (paused: boolean) => {
+    const response = await h.post(
+      "/v1/jobs/intake",
+      { poolId: "pool-a", paused },
+      200,
+    );
+    expect(response.status).toBe(200);
+    const result = await response.json();
+    h.restart();
+    const snapshot = await (await h.get("/v1/jobs", 200)).json();
+    for (const summary of [result, snapshot.pools[0]]) {
+      expect(summary.intakeResumePending).toBeUndefined();
+      expect(summary.buildkiteHoldUntil).toBeUndefined();
+      expect(summary.intakePaused).toBe(paused);
+    }
+  };
+  await toggle(true);
+  await toggle(false);
+  expect(
+    (await readActivity(h.store, ["pool-a"]))[0]?.operation?.target,
+  ).toMatchObject({ paused: false, pendingResume: false });
+});
+
 test("intake retries a failed resume after restart and rechecks the pause owner", async () => {
   const h = await createTestHarness();
   const pool = h.pools[0];
@@ -1583,6 +1623,57 @@ test("intake retries a failed resume after restart and rechecks the pause owner"
   await h.route.syncPausedIntake();
   expect(h.calls.resumedAgents).toEqual([agent.id]);
   expect(h.pauseNotes.get(other)).toBe("operator");
+  h.restart();
+  h.buildkite.getAgentStatus = async () => {
+    throw new Error("unavailable");
+  };
+  const snapshot = await (await h.get("/v1/jobs", 200)).json();
+  expect(snapshot.pools[0].intakeResumePending).toBeUndefined();
+  expect(
+    (await readActivity(h.store, ["pool-a"]))[0]?.operation?.target,
+  ).toMatchObject({ pendingResume: false, affectedAgents: [] });
+});
+
+test("late intake completion cannot clear a newer resume for the same pool", async () => {
+  const h = await createTestHarness();
+  h.pauseNotes.set(agentAId, "magickites:intake-paused");
+  const resume = () =>
+    h.post("/v1/jobs/intake", { poolId: "pool-a", paused: false }, 200);
+  const status = h.buildkite.getAgentStatus;
+  let available = false;
+  h.buildkite.getAgentStatus = async (agent) => {
+    if (!available) throw new Error("unavailable");
+    return status(agent);
+  };
+  expect((await resume()).status).toBe(200);
+  available = true;
+  const started = Promise.withResolvers<void>();
+  const unblock = Promise.withResolvers<void>();
+  const batch = h.store.runBatch.bind(h.store);
+  h.store.runBatch = async (statements) => {
+    if (statements.some(({ sql }) => sql.includes("UPDATE operations"))) {
+      started.resolve();
+      await unblock.promise;
+    }
+    return batch(statements);
+  };
+  const completion = h.route.syncPausedIntake();
+  await Promise.race([started.promise, completion]);
+  h.store.runBatch = batch;
+  available = false;
+  try {
+    expect((await resume()).status).toBe(200);
+  } finally {
+    unblock.resolve();
+  }
+  await completion;
+  expect(
+    (await readActivity(h.store, ["pool-a"]))
+      .slice(0, 2)
+      .map((entry) => entry.operation?.target),
+  ).toMatchObject([{ pendingResume: true }, { pendingResume: false }]);
+  const snapshot = await (await h.get("/v1/jobs", 200)).json();
+  expect(snapshot.pools[0].intakeResumePending).toBe(true);
 });
 
 test("resume discovers held agents after an empty stale queue and restart", async () => {
