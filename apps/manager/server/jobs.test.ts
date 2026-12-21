@@ -2351,6 +2351,12 @@ test("shared Jobs preserves dispatch order, actual GitHub matches and scoped app
   expect(snapshot.pools).toMatchObject([
     { poolId: "pool-a", awaitingApproval: 51, runningCount: 2, queueDepth: 4 },
   ]);
+  const scoped = await h.route.readQueueSummaries({ poolIds: ["pool-a"] });
+  expect([...scoped.keys()]).toEqual(["pool-a"]);
+  expect(scoped.get("pool-a")).toMatchObject({
+    queueDepth: 4,
+    oldestWaitSeconds: snapshot.pools[0].oldestWaitSeconds,
+  });
   expect(snapshot.waiting).toMatchObject([
     { id: waitingJob1Id, source: "buildkite", position: 1 },
     {
@@ -2387,12 +2393,12 @@ test("Jobs shows a blocked fork, the overlap jobs it holds and their links until
     pools: [
       makePoolSnapshot({
         id: "pool-a",
-        name: "Mixed",
+        name: "Actions",
         queue: "ci-linux",
-        routingBackend: "shared",
+        routingBackend: "github",
       }),
     ],
-    live: { running: [], waiting: [], recentFailed: [] },
+    listLiveJobs: false,
     // The production guard checks approve-github-job on the pool.
     approvalGuard: async (user, pool) =>
       user === 200 && pool === "pool-a" ? { sql: "SELECT 1" } : null,
@@ -2400,7 +2406,8 @@ test("Jobs shows a blocked fork, the overlap jobs it holds and their links until
   const labels = '["self-hosted","linux","x64","magickites"]';
   await h.store.runBatch([
     {
-      sql: "UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'",
+      sql: `UPDATE pools SET routing_backend = 'github', org_slug = NULL, cluster_id = NULL, queue_id = NULL,
+            queue_key = NULL, encrypted_agent_token = NULL WHERE pool_id = 'pool-a'`,
     },
     {
       sql: "INSERT INTO github_installations VALUES (1, 'example', 'Organization', NULL)",
@@ -2431,6 +2438,12 @@ test("Jobs shows a blocked fork, the overlap jobs it holds and their links until
   ]);
   const read = async () =>
     (await (await h.get("/v1/jobs", 200)).json()) as JobsSnapshot;
+  const summary = async () =>
+    (await h.route.readQueueSummaries({ allPools: true })).get("pool-a");
+  expect(await summary()).toMatchObject({
+    queueDepth: 0,
+    oldestWaitSeconds: null,
+  });
   const fork = {
     id: 201,
     poolId: "pool-a",
@@ -2573,6 +2586,11 @@ test("Jobs shows a blocked fork, the overlap jobs it holds and their links until
     },
     { id: "203", pullUrl: "https://github.com/example/app/pull/8" },
   ]);
+
+  expect(await summary()).toMatchObject({
+    queueDepth: 2,
+    oldestWaitSeconds: snapshot.pools[0]?.oldestWaitSeconds,
+  });
 
   // History keeps each job's pull request or Actions link after it finishes.
   await h.store.runBatch(

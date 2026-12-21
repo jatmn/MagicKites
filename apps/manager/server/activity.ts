@@ -1137,6 +1137,14 @@ export function createActivityRoutes(options: ActivityRoutesOptions) {
       const unobservedPoolIds = new Set(
         pools.filter((pool) => pool.current === null).map((pool) => pool.id),
       );
+      const unobservedQueuePoolIds = new Set<string>();
+      if (options.readQueueSummaries) {
+        for (const pool of pools) {
+          const summary = queueSummaries.get(pool.id);
+          if (!summary || summary.incomplete)
+            unobservedQueuePoolIds.add(pool.id);
+        }
+      }
       const reconciled = await reconcileAlertStates(
         options.store,
         poolIds,
@@ -1146,6 +1154,7 @@ export function createActivityRoutes(options: ActivityRoutesOptions) {
           budgetsUnavailable: budgets === null,
           databaseBytesUnavailable: databaseBytes === null,
           unobservedPoolIds,
+          unobservedQueuePoolIds,
         },
       );
       const snapshot = buildAlertsSnapshot(reconciled);
@@ -1156,7 +1165,10 @@ export function createActivityRoutes(options: ActivityRoutesOptions) {
         });
       }
       // Don't cache degraded alerts when budgets or pool observations failed to load.
-      const cacheable = budgets !== null && unobservedPoolIds.size === 0;
+      const cacheable =
+        budgets !== null &&
+        unobservedPoolIds.size === 0 &&
+        unobservedQueuePoolIds.size === 0;
       if (cacheable && gen === generation) {
         setBounded(alertsCache, cacheKey, {
           value: snapshot,
