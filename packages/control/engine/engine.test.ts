@@ -4148,6 +4148,11 @@ test("a stranded replacement waits for its successor to recover before resending
   await runUntil(f, op, f.now + 6 * 3_600_000);
   expect(f.calls.remove).toEqual([original.appId]);
   f.agentState(successor.id).paused = false;
+  expireSuccessorAtLease(f, op, "delete-resend-proposed", successor.id);
+  expect((await advance(f.deps, op)).outcome).toBe("delete-resend-withheld");
+  expect(f.calls.remove).toEqual([original.appId]);
+  // A withheld resend must not start another two-hour settlement window.
+  f.agentState(successor.id).paused = false;
   expect(await runUntil(f, op, f.now + 120_000)).toContain("delete-resent");
 });
 
@@ -5694,6 +5699,28 @@ const lastOutcome = (f: Awaited<ReturnType<typeof fixture>>, id: string) =>
       )
       .get(id) as { outcome: string } | null
   )?.outcome;
+
+function expireSuccessorAtLease(
+  f: Awaited<ReturnType<typeof fixture>>,
+  op: string,
+  proposal: "forced-delete-intent" | "delete-resend-proposed",
+  agentId: string,
+) {
+  let delayed = false;
+  afterBatch(f, (statements) => {
+    if (
+      !delayed &&
+      statements.some(({ sql }) =>
+        sql.includes("SELECT 1 AS held FROM manager_lease"),
+      ) &&
+      lastOutcome(f, op) === proposal
+    ) {
+      delayed = true;
+      f.agentState(agentId).paused = true;
+      f.advanceTime(5_000);
+    }
+  });
+}
 
 test("a shutdown's pause isn't sent if the lease moves during the reads before it", async () => {
   const f = await fixture();
@@ -7409,6 +7436,77 @@ test.each([
         )
         .values(),
     ).toEqual([[1, 3]]);
+  },
+);
+
+test.each(["source", "lease", "retry"])(
+  "a forced replacement withholds an expired successor proof during %s",
+  async (delay) => {
+    const { f, oldRunner, oldAppId } = await packedPool();
+    const op = await f.submit(
+      "pool-a",
+      "replace-runner",
+      { runnerId: oldRunner.id, force: true },
+      oldRunner.id,
+    );
+    await run(f, op, false, 4, "created");
+    const next = f.runners().at(-1);
+    if (!next?.appId) throw new Error("missing successor");
+    for (let i = 1; i <= 3; i++)
+      f.register(next.appId, {
+        id: `next-${i}`,
+        graphqlId: `gql-next-${i}`,
+        name: `${next.name}-c${i}`,
+      });
+    await run(f, op, false, 4, "registered");
+    // Preserve an earlier hold even when it carries the same note.
+    Object.assign(f.agentState("old-agent-2"), {
+      paused: true,
+      note: `MagicKites forced replacement (${op})`,
+    });
+    Object.assign(f.agentState("old-agent-3"), {
+      paused: true,
+      note: "operator",
+    });
+    const prior = delay === "retry";
+    if (prior) {
+      f.behaviour.remove = async () => {
+        throw new ProviderWriteError("unavailable", 503, { uncertain: true });
+      };
+      const first = await advance(f.deps, op);
+      expect(first.outcome).toBe("forced-delete-unavailable");
+      f.restart();
+      f.advanceTime((first.nextAt ?? f.now) - f.now);
+      f.agentState("old-agent-1").paused = false;
+    }
+    if (delay === "lease") {
+      expireSuccessorAtLease(f, op, "forced-delete-intent", "next-3");
+    } else {
+      const pause = f.behaviour.pause;
+      f.behaviour.pause = async (id, request) => {
+        await pause(id, request);
+        f.agentState("next-3").paused = true;
+        f.advanceTime(5_000);
+        // The hold took effect even if its acknowledgement was lost.
+        if (!prior)
+          throw new ProviderWriteError("unavailable", 503, { uncertain: true });
+      };
+    }
+    expect((await advance(f.deps, op)).outcome).toBe(
+      "successor-health-read-unavailable",
+    );
+    expect(f.calls.remove).toEqual(prior ? [oldAppId] : []);
+    expect(f.calls.resume).toEqual(prior ? [] : ["old-agent-1"]);
+    expect(f.agentState("old-agent-2").paused).toBe(true);
+    expect(f.agentState("old-agent-3").paused).toBe(true);
+    expect(await f.view(op)).toMatchObject({ uncertain: prior });
+    expect(
+      f.observe
+        .query(
+          "SELECT json_extract(progress_json, '$.forcedDeleteApp') AS app FROM operations WHERE id = ?",
+        )
+        .get(op),
+    ).toEqual({ app: prior ? oldAppId : null });
   },
 );
 

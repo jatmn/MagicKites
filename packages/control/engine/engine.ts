@@ -3999,11 +3999,22 @@ async function forceRetirement(
       .catch(() => null);
     if (!registrations)
       return step.later(now + pollMs, "retirement-identity-unknown");
+    const sendBefore = Math.min(
+      deps.now() + dispatchWindowMs,
+      state.operation.deadline,
+    );
     if (successor) {
-      const blocker = await successorBlocker(deps, state, successor);
+      const blocker = await successorBlocker(
+        deps,
+        state,
+        successor,
+        sendBefore,
+      );
       if (blocker) return step.finish("deferred", blocker);
       if (!(await leaseStillHeld(deps.store, step.lease)))
         return { nextAt: null, outcome: "lease-lost-before-dispatch" };
+      if (deps.now() >= sendBefore)
+        return step.finish("deferred", "successor-health-read-unavailable");
     }
     if (replacePacking) {
       const next = await replacementPacking(step, replacePacking, {
@@ -4016,18 +4027,54 @@ async function forceRetirement(
     const progress = state.operation.progress as ScaleProgress;
     const priorDelete = step.pendingForcedDelete?.forcedDeleteApp === appId;
     const note = `MagicKites ${replacement ? "forced replacement" : "force stop"} (${state.operation.id})`;
+    const held: Registration[] = [];
+    const withhold = async (outcome: string) => {
+      // A prior send can still take effect. Keep its readback and holds.
+      if (priorDelete) return step.later(deps.now() + pollMs, outcome);
+      await Promise.all(
+        held.map(async (registration) => {
+          // A supervisor carries status in the registration itself.
+          const current = await step.routing
+            .readRegistration(deps, registration.id)
+            .catch(() => null);
+          if (
+            !current ||
+            current.id !== registration.id ||
+            current.bunnyAppId !== appId ||
+            current.queue !== registration.queue
+          )
+            return;
+          const status = await step.routing
+            .status(deps, current)
+            .catch(() => null);
+          if (!status?.paused || status.pausedNote !== note) return;
+          const stop = await leaseAndFleetStop(
+            deps.store,
+            step.lease,
+            state.pool.poolId,
+          ).catch(() => null);
+          if (stop?.lease && !stop.hold && !stop.powerOff)
+            await step.routing
+              .releaseIntake(deps, registration.id, note)
+              .catch(() => {});
+        }),
+      );
+      return step.wait(step.phase, progress, deps.now() + pollMs, outcome);
+    };
     await Promise.all(
       registrations.map(async (registration) => {
         const status = await step.routing
           .status(deps, registration)
           .catch(() => null);
-        if (status && !status.paused)
-          await step.routing
+        if (status && !status.paused) {
+          const mayBeHeld = await step.routing
             .holdIntake(deps, registration.id, {
               note,
               timeoutInMinutes: 10,
             })
-            .catch(() => {});
+            .then(() => true, uncertainWrite);
+          if (mayBeHeld) held.push(registration);
+        }
         if (
           registration.job &&
           !isSupervisor(registration.id) &&
@@ -4038,6 +4085,8 @@ async function forceRetirement(
             .catch(() => {});
       }),
     );
+    if (successor && deps.now() >= sendBefore)
+      return withhold("successor-health-read-unavailable");
     // An interrupted DELETE may still remove this app asynchronously. Keep
     // that evidence through restarts and subsequent rejected attempts.
     if (replacement && !priorDelete) {
@@ -4060,6 +4109,12 @@ async function forceRetirement(
         outcome: "forced-delete-intent",
       });
     }
+    if (successor) {
+      if (!(await leaseStillHeld(deps.store, step.lease)))
+        return { nextAt: null, outcome: "lease-lost-before-dispatch" };
+      if (deps.now() >= sendBefore)
+        return withhold("successor-health-read-unavailable");
+    }
     try {
       await deps.bunnyWrite.deleteApp(appId);
       // A successful DELETE is asynchronous. Only a 404 confirms absence.
@@ -4074,40 +4129,7 @@ async function forceRetirement(
         !error.details.uncertain &&
         error.kind !== "not-found"
       ) {
-        await Promise.all(
-          registrations.map(async (registration) => {
-            // A supervisor carries status in the registration itself.
-            const current = await step.routing
-              .readRegistration(deps, registration.id)
-              .catch(() => null);
-            if (
-              !current ||
-              current.id !== registration.id ||
-              current.bunnyAppId !== appId ||
-              current.queue !== registration.queue
-            )
-              return;
-            const status = await step.routing
-              .status(deps, current)
-              .catch(() => null);
-            if (!status?.paused || status.pausedNote !== note) return;
-            const stop = await leaseAndFleetStop(
-              deps.store,
-              step.lease,
-              state.pool.poolId,
-            ).catch(() => null);
-            if (stop?.lease && !stop.hold && !stop.powerOff)
-              await step.routing
-                .releaseIntake(deps, registration.id, note)
-                .catch(() => {});
-          }),
-        );
-        return step.wait(
-          step.phase,
-          progress,
-          deps.now() + pollMs,
-          `forced-delete-${errorKind(error)}`,
-        );
+        return withhold(`forced-delete-${errorKind(error)}`);
       }
       if (!(error instanceof ProviderWriteError && error.kind === "not-found"))
         return step.later(now + pollMs, `forced-delete-${errorKind(error)}`);
@@ -4446,8 +4468,14 @@ async function continueRetirement(
       (await deps.authorized(state.operation)) &&
       now >= settleFrom + deleteSettleMs;
     if (stranded) {
+      const sendBefore = deps.now() + dispatchWindowMs;
       if (progress.successor) {
-        const blocker = await successorBlocker(deps, state, progress.successor);
+        const blocker = await successorBlocker(
+          deps,
+          state,
+          progress.successor,
+          sendBefore,
+        );
         if (blocker) return step.later(now + reconcileMs, blocker);
       }
       if (progress.replacePacking) {
@@ -4510,7 +4538,12 @@ async function continueRetirement(
                 };
       if (check !== null && !check.lease)
         return { nextAt: null, outcome: "lease-lost-before-dispatch" };
-      if (!owned || check === null || !check.hold) {
+      if (
+        !owned ||
+        check === null ||
+        !check.hold ||
+        (progress.successor && deps.now() >= sendBefore)
+      ) {
         const outcome = owned
           ? "delete-resend-withheld"
           : "delete-ownership-unconfirmed";
