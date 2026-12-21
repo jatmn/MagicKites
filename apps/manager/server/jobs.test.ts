@@ -806,6 +806,24 @@ test("enforces CSRF and read-only / pool-grant restrictions on all job action ro
   ).toBe(404);
 });
 
+function withExternalAgent(mixed: PoolSnapshot | undefined): PoolSnapshot {
+  const managed = mixed?.queueAgents?.[0];
+  if (!mixed || !managed) throw new Error("missing mixed queue");
+  return {
+    ...mixed,
+    queueAgents: [
+      managed,
+      {
+        ...managed,
+        id: crypto.randomUUID(),
+        managed: false,
+        activity: "idle",
+        job: null,
+      },
+    ],
+  };
+}
+
 test("cancel, cancel-and-replace, start-runner, and intake pause/resume execute and write audit logs", async () => {
   const h = await createTestHarness();
 
@@ -880,6 +898,15 @@ test("cancel, cancel-and-replace, start-runner, and intake pause/resume execute 
   ).json()) as JobsSnapshot;
   expect(pausedSnapshot.pools[0]?.intakePaused).toBe(true);
   expect(pausedSnapshot.waiting[0]?.waitingReason).toBe("Pool intake paused");
+
+  // The managed runner remains held, but this direct queue now has
+  // another connected agent outside the manager's control.
+  h.pools[0] = withExternalAgent(h.pools[0]);
+  const external: JobsSnapshot = await (
+    await h.get("/v1/jobs?pool=pool-a", 200)
+  ).json();
+  expect(external.pools[0]?.intakePaused).toBe(true);
+  expect(external.waiting[0]?.waitingReason).toBe("Waiting in Buildkite");
 
   h.restart();
   const resumeRes = await h.post(
@@ -2691,22 +2718,7 @@ test("shared Jobs preserves dispatch order, actual GitHub matches and scoped app
   ]);
   // The operator releases the managed runner and intake takes its place.
   // An external agent can still pick up a job without a supervisor receipt.
-  const mixed = h.pools[0];
-  const managed = mixed?.queueAgents?.[0];
-  if (!mixed || !managed) throw new Error("missing mixed queue");
-  h.pools[0] = {
-    ...mixed,
-    queueAgents: [
-      managed,
-      {
-        ...managed,
-        id: crypto.randomUUID(),
-        managed: false,
-        activity: "idle",
-        job: null,
-      },
-    ],
-  };
+  h.pools[0] = withExternalAgent(h.pools[0]);
   h.pauseNotes.clear();
   expect(await h.route.syncPausedIntake()).toEqual([agentAId]);
   const held: JobsSnapshot = await (await h.get("/v1/jobs", 200)).json();

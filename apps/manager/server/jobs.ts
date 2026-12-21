@@ -1477,6 +1477,11 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       const pool =
         bucket === "__unmatched__" ? null : (poolById.get(bucket) ?? null);
       const paused = pool && pauseState(pool);
+      // An intake hold covers managed runners only. External agents can
+      // still take direct Buildkite jobs even when this pool is powered off.
+      const external = pool?.queueAgents?.some(
+        (agent) => !agent.managed && agent.connection === "connected",
+      );
       const providerPaused =
         paused?.buildkiteHoldUntil != null || pool?.power?.off === true;
       const claimsPaused =
@@ -1531,11 +1536,12 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
           position: index + 1,
           queuedAt: job.queuedAt,
           waitSeconds,
-          waitingReason: job.providerOnly
-            ? "Waiting in Buildkite"
-            : job.receiptId && claimsPaused
-              ? "Pool intake paused"
-              : waitingReason,
+          waitingReason:
+            job.providerOnly || (external && !job.receiptId)
+              ? "Waiting in Buildkite"
+              : job.receiptId && claimsPaused
+                ? "Pool intake paused"
+                : waitingReason,
         });
       });
     }
