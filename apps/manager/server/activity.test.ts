@@ -846,6 +846,7 @@ test("alert lifecycle API persists acknowledge/dismiss, enforces admin & pool sc
     poolAdmin: { githubUserId: 300, login: "pool-admin", role: "admin" },
     fleetAdmin: { githubUserId: 400, login: "fleet-admin", role: "admin" },
   };
+  let wait: number | null = 0;
   const route = createActivityRoutes({
     now: () => clock,
     readPrincipal: async (req) =>
@@ -854,6 +855,23 @@ test("alert lifecycle API persists acknowledge/dismiss, enforces admin & pool sc
       "100:read-only:*,200:manager:*,300:admin:pool-a,400:admin:*",
     ),
     store,
+    readQueueSummaries: async () => {
+      if (wait === null) throw new Error("Queue unavailable");
+      return new Map(
+        ["pool-a", "pool-b", "pool-off"].map((id) => [
+          id,
+          {
+            poolId: id,
+            poolName: id,
+            queue: id,
+            queueDepth: id === "pool-a" && wait ? 1 : 0,
+            oldestWaitSeconds: wait,
+            intakePaused: false,
+            oldestWaitAlertThresholdSeconds: 300,
+          },
+        ]),
+      );
+    },
     readPools: async (scope) => {
       const ids =
         "allPools" in scope ? ["pool-a", "pool-b", "pool-off"] : scope.poolIds;
@@ -1042,6 +1060,19 @@ test("alert lifecycle API persists acknowledge/dismiss, enforces admin & pool sc
       count: 2,
     }),
   );
+  // A failed queue read is not evidence that the wait has cleared.
+  const queue = async (seconds: number | null) => {
+    wait = seconds;
+    clock += 10_000;
+    const page = await (await get("/v1/alerts", "fleetAdmin")).json();
+    return page.alerts.find(
+      (a: { kind: string }) => a.kind === "queue-wait-high",
+    );
+  };
+  expect(await queue(350)).toMatchObject({ count: 1 });
+  expect(await queue(null)).toMatchObject({ count: 1 });
+  expect(await queue(370)).toMatchObject({ count: 1 });
+  expect(await queue(0)).toBeUndefined();
 });
 
 test("missing Bunny Statistics permission raises one specific alert and suppresses forbidden-only pool collection warnings while keeping transient ones", () => {

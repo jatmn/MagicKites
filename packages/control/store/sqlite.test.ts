@@ -100,7 +100,7 @@ function expectedMigrationHistory(
   appliedAt: number,
   firstAppliedAt = appliedAt,
 ) {
-  return Array.from({ length: 50 }, (_, index) => ({
+  return Array.from({ length: 51 }, (_, index) => ({
     version: index + 1,
     applied_at: index === 0 ? firstAppliedAt : appliedAt,
   }));

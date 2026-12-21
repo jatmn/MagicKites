@@ -39,6 +39,7 @@ export interface LoopRunner {
   sizeLabel: string | null;
   /** The pool's runner setup revision the runner was created from. */
   configRevision: number;
+  sidecarPins?: StoredRunnerLimits["sidecarPins"];
   /** Number of runner containers inside each pod of this app (1 for single-runner apps). */
   containersPerPod: number;
   /** Number of pod replicas for this app (1 for single-replica apps). */
@@ -243,6 +244,9 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
         optionalText(row.sizeLabel) ??
         (parsedLimits ? deriveSizeLabel(parsedLimits) : null),
       configRevision: int(row.configRevision),
+      ...(parsedLimits?.sidecarPins
+        ? { sidecarPins: parsedLimits.sidecarPins }
+        : {}),
       containersPerPod,
       replicas,
       packingAppIndex,

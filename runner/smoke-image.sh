@@ -312,6 +312,13 @@ SMOKE
             cp -f /opt/actions-runner/run-helper.sh.template /opt/actions-runner/run-helper.sh
             test -w /opt/actions-runner/_diag
             test -w /opt/actions-runner/_work
+            mkdir -p /opt/actions-runner/_work/stale-checkout
+            touch /opt/actions-runner/_diag/keep
+            ln -s ../_diag /opt/actions-runner/_work/diagnostics
+            BK_BUNNY_BUILDS_DIR=/opt/actions-runner/_work /usr/local/bin/bunny-cleanup-job --post-job
+            test ! -e /opt/actions-runner/_work/stale-checkout
+            test ! -L /opt/actions-runner/_work/diagnostics
+            test -f /opt/actions-runner/_diag/keep
             test -w "$GITHUB_ACTIONS_WORK_DIR"
             dpkg -s libicu74 libkrb5-3 libssl3t64 libstdc++6 zlib1g > /dev/null
             gha_ver=$("${GITHUB_ACTIONS_RUNNER_DIR}/bin/Runner.Listener" --version)

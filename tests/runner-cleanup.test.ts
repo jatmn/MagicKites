@@ -241,14 +241,15 @@ test("global pre-exit and environment hooks wire bunny-cleanup-job cleanly", () 
   );
 });
 
-test("pre-job guard counts toolchains installed on first use and post-job cleanup keeps them", () => {
+test("pre-job guard counts installed toolchains and plugins and post-job cleanup keeps them", () => {
   const box = createSandbox();
-  // Bunny counts these writes toward the 10 GiB disk. 60 KiB in each of the three install dirs crosses
-  // 90% of a 200 KiB cap only when all three are measured.
+  // Bunny counts these writes toward the 10 GiB disk. 60 KiB in each of the four install dirs crosses
+  // 90% of a 260 KiB cap only when all four are measured.
   const installs = {
     RUSTUP_HOME: join(box.home, ".rustup"),
     MISE_DATA_DIR: join(box.home, ".local", "share", "mise"),
     RUNNER_TOOL_CACHE: join(box.root, "hostedtoolcache"),
+    BUILDKITE_PLUGINS_PATH: join(box.root, "plugins"),
   };
   for (const dir of Object.values(installs)) {
     mkdirSync(join(dir, "toolchain"), { recursive: true });
@@ -261,7 +262,7 @@ test("pre-job guard counts toolchains installed on first use and post-job cleanu
     BK_BUNNY_TMP_DIR: box.tmp,
     BK_BUNNY_JOB_TMP_DIR: box.jobTmp,
     BK_BUNNY_SYSTEM_TMP_DIR: box.sysTmp,
-    BK_BUNNY_EPHEMERAL_LIMIT_BYTES: String(200 * 1024),
+    BK_BUNNY_EPHEMERAL_LIMIT_BYTES: String(260 * 1024),
     ...installs,
   };
 

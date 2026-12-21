@@ -178,6 +178,7 @@ async function createTestHarness(
     >;
     pools?: PoolSnapshot[];
     live?: BuildkiteLiveJobsSnapshot;
+    reportedJob?: string;
     inPlaceReorder?: boolean;
     requeueFail?: boolean;
     listLiveJobs?:
@@ -388,7 +389,13 @@ async function createTestHarness(
             throttledSeconds: 0,
             buildsBytes: 1_500_000_000,
             leftovers: [],
-            job: null,
+            job: options.reportedJob
+              ? {
+                  id: options.reportedJob,
+                  peakMemoryBytes: null,
+                  cpuSeconds: null,
+                }
+              : null,
           }
         : null,
     buildkite:
@@ -2293,6 +2300,75 @@ test("only pool managers can move waiting receipts, including one place within a
   expect(h.calls.reprioritized).toHaveLength(0);
 });
 
+test("shared Buildkite usage requires the active claim and a matching pod job report", async () => {
+  const options = { reportedJob: runningJobId };
+  const h = await createTestHarness(options);
+  const pool = h.pools[0];
+  const runner = pool?.current?.runners[0];
+  const pod = runner?.pods[0];
+  if (!pool || !runner || !pod?.agent || pod.agent === "unknown")
+    throw new Error("missing test runner");
+  const agent = {
+    ...pod.agent,
+    id: "supervisor-runner-1",
+    supervisorClaimId: "claim",
+    supervisor: "running",
+    job: null,
+  } as const;
+  h.pools[0] = {
+    ...pool,
+    routingBackend: "shared",
+    queueAgents: [],
+    current: {
+      agentsReadable: true,
+      runners: [
+        {
+          ...runner,
+          pods: [
+            {
+              ...pod,
+              agent,
+              overviewStartedAt: 1_700_000_600_000,
+              ramBytes: null,
+              ephemeralBytes: null,
+            },
+          ],
+        },
+      ],
+    },
+  };
+  await h.store.runBatch([
+    {
+      sql: "UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'",
+    },
+    { sql: "UPDATE runners SET supervised = 1" },
+    {
+      sql: `INSERT INTO queue_receipts (id, buildkite_id, pool_id, queue_key, state, arrived_at)
+            VALUES (1, $job, 'pool-a', 'ci-linux', 'running', 100)`,
+      args: { $job: runningJobId },
+    },
+    {
+      sql: `INSERT INTO runner_claims (claim_id, runner_id, job_id, pool_id, claimed_at, expires_at, dispatched_at, wrapper_started_at, pod_id)
+            VALUES ('claim', 'runner-1', 1, 'pool-a', 101, {{now}} + 60000, 102, 103, $pod)`,
+      args: { $pod: pod.id },
+    },
+  ]);
+  const usage = async () =>
+    (await (await h.get("/v1/jobs", 200)).json()).running[0].runnerUsage;
+  expect(await usage()).toMatchObject({
+    memoryBytes: 2 * 1024 ** 3,
+    diskBytes: 1_500_000_000,
+    configuredMemoryBytes: 4 * 1024 ** 3,
+  });
+  options.reportedJob = waitingJob1Id;
+  expect(await usage()).toBeNull();
+  options.reportedJob = runningJobId;
+  await h.store.runBatch([
+    { sql: "UPDATE runner_claims SET claim_id = 'next'" },
+  ]);
+  expect(await usage()).toBeNull();
+});
+
 test("shared Jobs preserves dispatch order, actual GitHub matches and scoped approval totals beyond one page", async () => {
   const h = await createTestHarness({
     pools: [
@@ -2351,6 +2427,12 @@ test("shared Jobs preserves dispatch order, actual GitHub matches and scoped app
   expect(snapshot.pools).toMatchObject([
     { poolId: "pool-a", awaitingApproval: 51, runningCount: 2, queueDepth: 4 },
   ]);
+  const scoped = await h.route.readQueueSummaries({ poolIds: ["pool-a"] });
+  expect([...scoped.keys()]).toEqual(["pool-a"]);
+  expect(scoped.get("pool-a")).toMatchObject({
+    queueDepth: 4,
+    oldestWaitSeconds: snapshot.pools[0].oldestWaitSeconds,
+  });
   expect(snapshot.waiting).toMatchObject([
     { id: waitingJob1Id, source: "buildkite", position: 1 },
     {
@@ -2387,12 +2469,12 @@ test("Jobs shows a blocked fork, the overlap jobs it holds and their links until
     pools: [
       makePoolSnapshot({
         id: "pool-a",
-        name: "Mixed",
+        name: "Actions",
         queue: "ci-linux",
-        routingBackend: "shared",
+        routingBackend: "github",
       }),
     ],
-    live: { running: [], waiting: [], recentFailed: [] },
+    listLiveJobs: false,
     // The production guard checks approve-github-job on the pool.
     approvalGuard: async (user, pool) =>
       user === 200 && pool === "pool-a" ? { sql: "SELECT 1" } : null,
@@ -2400,7 +2482,8 @@ test("Jobs shows a blocked fork, the overlap jobs it holds and their links until
   const labels = '["self-hosted","linux","x64","magickites"]';
   await h.store.runBatch([
     {
-      sql: "UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'",
+      sql: `UPDATE pools SET routing_backend = 'github', org_slug = NULL, cluster_id = NULL, queue_id = NULL,
+            queue_key = NULL, encrypted_agent_token = NULL WHERE pool_id = 'pool-a'`,
     },
     {
       sql: "INSERT INTO github_installations VALUES (1, 'example', 'Organization', NULL)",
@@ -2431,6 +2514,12 @@ test("Jobs shows a blocked fork, the overlap jobs it holds and their links until
   ]);
   const read = async () =>
     (await (await h.get("/v1/jobs", 200)).json()) as JobsSnapshot;
+  const summary = async () =>
+    (await h.route.readQueueSummaries({ allPools: true })).get("pool-a");
+  expect(await summary()).toMatchObject({
+    queueDepth: 0,
+    oldestWaitSeconds: null,
+  });
   const fork = {
     id: 201,
     poolId: "pool-a",
@@ -2573,6 +2662,11 @@ test("Jobs shows a blocked fork, the overlap jobs it holds and their links until
     },
     { id: "203", pullUrl: "https://github.com/example/app/pull/8" },
   ]);
+
+  expect(await summary()).toMatchObject({
+    queueDepth: 2,
+    oldestWaitSeconds: snapshot.pools[0]?.oldestWaitSeconds,
+  });
 
   // History keeps each job's pull request or Actions link after it finishes.
   await h.store.runBatch(

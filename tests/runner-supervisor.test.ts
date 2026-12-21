@@ -166,7 +166,9 @@ async function run(orders: object[], options: Options = {}) {
     [
       "#!/bin/bash",
       "set -eu",
-      "[[ $* == --post-job && -z ${BUILDKITE_AGENT_TOKEN-}${GITHUB_ACTIONS_JIT_CONFIG-}${MAGICKITES_RUNNER_TOKEN-} ]]",
+      "[[ -z ${BUILDKITE_AGENT_TOKEN-}${GITHUB_ACTIONS_JIT_CONFIG-}${MAGICKITES_RUNNER_TOKEN-} ]]",
+      'if [[ $* == --pre-job ]]; then exec "$TEST/cleanup" "$@"; fi',
+      "[[ $* == --post-job ]]",
       'if [[ -e $TEST/active ]]; then ! kill -0 "$(tail -1 "$TEST/pids")" 2>/dev/null || exit 1; fi',
       'echo cleanup >> "$TEST/trace"',
       'if [[ -e $TEST/helper ]]; then [[ ! -e /proc/$(cat "$TEST/helper") ]] || exit 1; fi',
@@ -200,6 +202,7 @@ async function run(orders: object[], options: Options = {}) {
           ]
         : []),
       ...(options.ignoreStop ? ["trap '' TERM"] : []),
+      '[[ "$BUILDKITE_AGENT_TAGS" == "bunny-app-id=app,bunny-pod-id=pod,bunny-region=DE,runner-release=test" ]]',
       "[[ $BUILDKITE_AGENT_QUEUE == my-queue && $BUILDKITE_AGENT_SPAWN == 1 && $BUILDKITE_AGENT_TOKEN == order-only ]]",
       "[[ -z ${GITHUB_ACTIONS_JIT_CONFIG-} ]]",
       'echo buildkite >> "$TEST/trace"',
@@ -278,7 +281,11 @@ async function run(orders: object[], options: Options = {}) {
         }
         return new Response(null, { status: 204 });
       }
-      if (path === "/v1/runner/claim" && body.waitSeconds === 20) {
+      if (
+        path === "/v1/runner/claim" &&
+        body.waitSeconds === 20 &&
+        body.podId === "pod"
+      ) {
         claims++;
         if (options.idleSignal) {
           proc.kill("SIGTERM");
@@ -329,6 +336,7 @@ async function run(orders: object[], options: Options = {}) {
       MAGICKITES_RUNNER_ID: "runner",
       BUNNYNET_MC_APPID: "app",
       BUNNYNET_MC_PODID: "pod",
+      BUNNYNET_MC_REGION: "DE",
       BUILDKITE_AGENT_QUEUE: "my-queue",
       BK_BUNNY_BUILDS_DIR: join(dir, "builds"),
       BK_BUNNY_TMP_DIR: tmp,
@@ -498,6 +506,17 @@ test("manager drain lets the current job finish, and idle SIGTERM ignores a late
     code: 0,
     claims: 1,
     timeline: [],
+  });
+});
+
+test("persistent disk pressure prevents the Actions listener and the next claim", async () => {
+  const result = await run([github, buildkite], {
+    env: { BK_BUNNY_EPHEMERAL_LIMIT_BYTES: "1", BUILDKITE_PLUGINS_PATH: root },
+  });
+  expect(result).toMatchObject({ code: 1, claims: 1, timeline: ["cleanup"] });
+  expect(result.reports.at(-1)).toMatchObject({
+    exitStatus: 1,
+    cleanupOk: false,
   });
 });
 
