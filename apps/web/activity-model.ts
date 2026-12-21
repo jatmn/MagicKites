@@ -921,7 +921,7 @@ export function describeActivity(entry: ActivityView): string {
     const activity = `${describeOperationAction(entry.action)}${runners} on ${where}, ${state}${confirmation}, started by ${who(entry.actor)}.`;
     if (inventoryFailure)
       return `${activity} ${describeInventoryFailure(inventoryFailure)}`;
-    if (imageDrift)
+    if (imageDrift && code === "retirement-image-drift")
       return `${activity} Bunny runs ${imageDrift.live}; MagicKites recorded ${imageDrift.recorded}.`;
     if (lastOutcome === "delete-ownership-unconfirmed") {
       return `${activity} Couldn't confirm this pool owns the Bunny app, so MagicKites didn't delete it.`;

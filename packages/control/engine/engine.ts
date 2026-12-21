@@ -2488,7 +2488,9 @@ async function retireAbandonedSuccessor(
   if (retirement === "unknown" || isImageDrift(retirement))
     return step.later(
       step.now + reconcileMs,
-      "upgrade-rollback-identity-unknown",
+      isImageDrift(retirement)
+        ? "retirement-image-drift"
+        : "upgrade-rollback-identity-unknown",
     );
   if (retirement === "absent") {
     const updateRunner = missingAppRunnerChange(runner, step.deps.now());
@@ -3318,6 +3320,7 @@ async function chooseRetirement(
   // If no idle runner can be bound, shutdown can pause a busy runner while its job finishes.
   if (shutdown) candidates.push(...busy.sort(compare));
   // Take the best runner that can be bound; one whose identity can't be read is left untouched.
+  let drifted: ReturnType<typeof imageDriftProgress> | undefined;
   for (const candidate of candidates) {
     const { runner } = candidate;
     const carryProgress = {
@@ -3349,6 +3352,18 @@ async function chooseRetirement(
     }
     if (typeof bound !== "string")
       return commitRetirement(step, runner, bound, carryProgress);
+    if (isImageDrift(bound)) drifted ??= imageDriftProgress(runner, bound);
+  }
+  if (drifted) {
+    // Keep waiting for a runner that can be bound, and show why this one can't.
+    const nextAt = now + pollMs;
+    await step.commit({
+      phase: step.phase,
+      progress: { ...progress, ...drifted },
+      nextAt,
+      outcome: "retirement-image-drift",
+    });
+    return { nextAt, outcome: "retirement-image-drift" };
   }
   return step.later(now + pollMs, "retirement-identity-unknown");
 }
@@ -3600,6 +3615,7 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
       return step.finish("done", null, {
         updateRunner: missingAppRunnerChange(runner, step.deps.now()),
       });
+    if (isImageDrift(bound)) return deferImageDrift(step, runner, bound);
     if (typeof bound === "string")
       return step.finish("deferred", "retirement-identity-unknown");
     return commitRetirement(step, runner, bound);
@@ -3654,6 +3670,23 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
       statuses.some((status) => status!.paused)
     ) {
       return step.finish("deferred", "retirement-pre-existing-pause");
+    }
+    // A successor created before the drain declines a drifted original would leave both running.
+    if (!forcedReplacement(state.operation, runner)) {
+      const app = await deps.bunny.getApp(runner.appId).catch(() => null);
+      const container =
+        app &&
+        runnerContainer(
+          app.containers,
+          runner.resourceLimits?.containersPerPod ?? 1,
+        );
+      const drift = imageDrift(
+        runner,
+        state.pool,
+        container?.imageDigest ?? null,
+        registrations,
+      );
+      if (drift) return deferImageDrift(step, runner, drift);
     }
     const occupied = totalCapacity(state.runners.filter(occupying));
     const { steady, queueSuccessor } = state.operation.target as {
@@ -3800,6 +3833,47 @@ function isImageDrift(bound: unknown): bound is ImageDrift {
 }
 
 /**
+ * An image changed outside MagicKites can't match the runner's recorded pin
+ * again. It is still the runner's when the app and every agent run the pool's
+ * release; otherwise its live digest is reported.
+ */
+function imageDrift(
+  runner: EngineRunner,
+  pool: EngineState["pool"],
+  live: string | null,
+  registrations: readonly Registration[],
+): ImageDrift | null {
+  if (!isImageDigestPin(runner.releaseDigest) || !live) return null;
+  if (live === runner.releaseDigest) return null;
+  const poolRelease =
+    live === effectivePoolDigest(pool) &&
+    registrations.every(
+      ({ runnerRelease }) => runnerRelease === pool.desiredVersion,
+    );
+  return poolRelease ? null : `image-drift:${live}`;
+}
+
+function imageDriftProgress(runner: EngineRunner, drift: ImageDrift) {
+  return {
+    imageDrift: {
+      recorded: runner.releaseDigest,
+      live: drift.slice("image-drift:".length),
+    },
+  };
+}
+
+/** Drift persists, so the loop backs off as for any deferral. */
+function deferImageDrift(
+  step: Stepper,
+  runner: EngineRunner,
+  drift: ImageDrift,
+): Promise<AdvanceResult> {
+  return step.finish("deferred", "retirement-image-drift", {
+    progress: imageDriftProgress(runner, drift),
+  });
+}
+
+/**
  * Bind a drain to the runner's app ID, name, repository and digest, its
  * pod layout and all its registrations with their release tag. Unknown when
  * that identity can't be read right now; invalid when it never could be;
@@ -3851,15 +3925,8 @@ async function bindRetirement(
     ? runner.releaseDigest
     : null;
   const [registration, ...other] = registrations;
-  // An image changed outside MagicKites can't match the recorded pin again.
-  // Bind it when the app and every agent run the pool's release; otherwise report it.
   const drifted = pinnedDigest !== null && identity.digest !== pinnedDigest;
-  const poolRelease =
-    drifted &&
-    identity.digest === effectivePoolDigest(state.pool) &&
-    registrations.every(
-      ({ runnerRelease }) => runnerRelease === state.pool.desiredVersion,
-    );
+  const drift = imageDrift(runner, state.pool, identity.digest, registrations);
   const boundDigest = identity.digest;
   const pod = identity.pods[0];
   if (
@@ -3896,7 +3963,7 @@ async function bindRetirement(
     )
       return "unknown";
   }
-  if (drifted && !poolRelease) return `image-drift:${boundDigest}`;
+  if (drift) return drift;
   try {
     return beginRetirement(
       {
@@ -4109,15 +4176,7 @@ async function startRetirement(
       ? step.afterInventoryRead(now + pollMs, "retirement-identity-unknown")
       : step.later(now + pollMs, "retirement-identity-unknown");
   }
-  if (isImageDrift(bound)) {
-    const imageDrift = {
-      recorded: runner.releaseDigest,
-      live: bound.slice("image-drift:".length),
-    };
-    return step.finish("needs_attention", "retirement-image-drift", {
-      progress: { imageDrift },
-    });
-  }
+  if (isImageDrift(bound)) return deferImageDrift(step, runner, bound);
   if (bound.siblings || (runner.previousQueue && successor))
     bound.phase = { kind: "inspect", waitForIdle: true };
   return commitRetirement(step, runner, bound, {

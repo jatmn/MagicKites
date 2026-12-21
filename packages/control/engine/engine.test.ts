@@ -2270,7 +2270,7 @@ test("without headroom a replacement retires first and then restores the pool", 
 });
 
 test("a runner whose Bunny image changed outside MagicKites reports the drift, or retires and keeps analytics when it runs the pool's release", async () => {
-  const f = await fixture({ poolCeiling: 1 });
+  const f = await fixture();
   const [runner] = await poolOf(f, 1);
   if (!runner?.appId) throw new Error("no runner");
   const live = `sha256:${"c".repeat(64)}`;
@@ -2280,20 +2280,26 @@ test("a runner whose Bunny image changed outside MagicKites reports the drift, o
     for (const container of app.containers) container.imageDigest = live;
     return app;
   };
-  const replace = () =>
-    f.submit("pool-a", "replace-runner", { runnerId: runner.id }, runner.id);
-  const drifted = await replace();
-  expect((await advance(f.deps, drifted)).outcome).toBe(
-    "retirement-image-drift",
+  const drift = async (id: string) => {
+    expect((await advance(f.deps, id)).outcome).toBe("retirement-image-drift");
+    expect(
+      (await readActivity(f.store, ["pool-a"])).find(
+        (entry) => entry.operation?.id === id,
+      )?.operation,
+    ).toMatchObject({ imageDrift: { recorded: digest, live } });
+  };
+  // A create-first replacement stops before creating a successor.
+  const replace = await f.submit(
+    "pool-a",
+    "replace-runner",
+    { runnerId: runner.id },
+    runner.id,
   );
-  expect(
-    (await readActivity(f.store, ["pool-a"])).find(
-      (entry) => entry.operation?.id === drifted,
-    )?.operation,
-  ).toMatchObject({
-    phase: "needs_attention",
-    imageDrift: { recorded: digest, live },
-  });
+  await drift(replace);
+  expect(await f.view(replace)).toMatchObject({ phase: "deferred" });
+  expect(f.calls.create).toHaveLength(1);
+  const scale = await f.submit("pool-a", "scale", { runners: 0 });
+  await drift(scale);
 
   // The row is stale, but the app and its agent both run the pool's release.
   f.deps.bunny.getApp = getApp;
@@ -2309,8 +2315,8 @@ test("a runner whose Bunny image changed outside MagicKites reports the drift, o
       )
       .values(),
   ).toEqual(f.registrations.map(({ id }) => [id]));
-  const outcomes = await run(f, await replace(), true, 80);
-  expect(outcomes[0]).toBe("retirement-started");
+  const outcomes = await run(f, scale, false, 60);
+  expect(outcomes).toContain("retirement-started");
   expect(outcomes.at(-1)).toBe("done");
   expect(f.calls.remove).toEqual([runner.appId]);
 });
