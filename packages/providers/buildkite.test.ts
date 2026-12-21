@@ -1549,6 +1549,7 @@ function liveJob(
     exitStatus: null,
     url: null,
     agentQueryRules: ["queue=ci-linux"],
+    clusterQueue: { key: "ci-linux" },
     runnableAt: null,
     createdAt: null,
     startedAt: null,
@@ -1655,12 +1656,13 @@ test("listLiveJobs reads running, waiting and recent failed jobs over GraphQL in
         first: query.includes("passed: false") ? 30 : 100,
       });
       expect(query).toContain("type: [COMMAND]");
+      expect(query).toContain("clusterQueue { key }");
       if (query.includes("state: [RUNNING]")) {
         return liveJobsPage([
           liveJob(runningId, "RUNNING", {
             label: ":test_tube: Unit tests",
             url: `https://buildkite.com/runner-pilot/app/builds/42#${runningId}`,
-            agentQueryRules: ["queue=ci-linux", "arch=amd64"],
+            agentQueryRules: ["arch=amd64"],
             runnableAt: "2026-12-15T10:00:00Z",
             startedAt: "2026-12-15T10:00:10Z",
             agent: { uuid: firstId, name: "ci-linux-01" },
@@ -1675,10 +1677,12 @@ test("listLiveJobs reads running, waiting and recent failed jobs over GraphQL in
       ) {
         return liveJobsPage([
           liveJob(waitLowId, "SCHEDULED", {
+            agentQueryRules: [],
             label: "Lint",
             runnableAt: "2026-12-15T10:01:00Z",
           }),
           liveJob(waitHighId, "SCHEDULED", {
+            clusterQueue: null, // Fall back to the explicit queue rule.
             label: "Deploy preview",
             priority: { number: 10 },
             runnableAt: "2026-12-15T10:02:00Z",
@@ -1691,6 +1695,7 @@ test("listLiveJobs reads running, waiting and recent failed jobs over GraphQL in
       expect(query).toContain("canceledBy { name }");
       return liveJobsPage([
         liveJob(failedId, "FINISHED", {
+          agentQueryRules: [],
           label: "Integration",
           exitStatus: "137",
           signal: "SIGKILL",
@@ -1741,7 +1746,7 @@ test("listLiveJobs reads running, waiting and recent failed jobs over GraphQL in
         label: ":test_tube: Unit tests",
         state: "running",
         queue: "ci-linux",
-        agentQueryRules: ["queue=ci-linux", "arch=amd64"],
+        agentQueryRules: ["arch=amd64"],
         agentId: firstId,
         agentName: "ci-linux-01",
         queuedAt: Date.parse("2026-12-15T10:00:00Z"),
@@ -1764,6 +1769,11 @@ test("listLiveJobs reads running, waiting and recent failed jobs over GraphQL in
           `https://buildkite.com/runner-pilot/app/builds/42#${waitLowId}`,
         ],
       ]);
+      expect(snapshot.waiting.map((job) => job.queue)).toEqual([
+        "ci-linux",
+        "ci-linux",
+      ]);
+      expect(snapshot.recentFailed[1]?.queue).toBe("ci-linux");
       expect(snapshot.waiting.map((job) => job.acquisitionOrder)).toEqual([
         2, 1,
       ]);
@@ -1810,6 +1820,35 @@ test("listLiveJobs reads running, waiting and recent failed jobs over GraphQL in
   );
   // One more request finds the cluster queue's GraphQL ID.
   expect(observations).toEqual(Array.from({ length: 4 }, () => "jobs/GraphQL"));
+});
+
+test("listLiveJobs resolves queue labels without making unsupported jobs acquirable", async () => {
+  const jobs = [
+    liveJob(firstId, "SCHEDULED", {
+      agentQueryRules: ["queue=ci-linux", "arch=arm64"],
+    }),
+    liveJob(secondId, "SCHEDULED", { agentQueryRules: ["queue=*"] }),
+    liveJob(jobId, "SCHEDULED", { agentQueryRules: ["queue=other"] }),
+    liveJob(canceledJobId, "SCHEDULED", {
+      agentQueryRules: [],
+      clusterQueue: null,
+    }),
+  ];
+  await withLiveFixture(
+    async (request) =>
+      liveJobsPage((await request.text()).includes("SCHEDULED") ? jobs : []),
+    async (client) => {
+      const { waiting } = await client.listLiveJobs({ queues: liveQueues });
+      expect(waiting.map((job) => job.queue)).toEqual([
+        "ci-linux",
+        "ci-linux",
+        "ci-linux",
+        null,
+      ]);
+      for (const job of waiting)
+        expect(job).not.toHaveProperty("acquisitionOrder");
+    },
+  );
 });
 
 function queueEdge(id: string, uuid: string) {

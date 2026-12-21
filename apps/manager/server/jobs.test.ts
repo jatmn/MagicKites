@@ -274,6 +274,7 @@ async function createTestHarness(
       makeJob({
         id: waitingJob2Id,
         label: "Build",
+        agentQueryRules: [], // Buildkite chose ci-linux as the cluster default.
         priority: 5,
         queuedAt: nowMs - 200_000,
       }),
@@ -713,6 +714,11 @@ test("GET /v1/jobs returns live running, waiting with reasons, recent failed, ru
     position: 1,
     waitSeconds: 400,
     waitingReason: "All runners busy",
+  });
+  expect(adminBody.waiting.find((j) => j.id === waitingJob2Id)).toMatchObject({
+    poolId: "pool-a",
+    queue: "ci-linux",
+    position: 2,
   });
   expect(adminBody.waiting.find((j) => j.id === poolBJobId)).toMatchObject({
     poolId: "pool-b",
