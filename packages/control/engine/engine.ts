@@ -2487,10 +2487,12 @@ async function retireAbandonedSuccessor(
       ? step.reconciled(false, "retirement-identity-invalid")
       : step.finish("needs_attention", "retirement-identity-invalid");
   }
-  if (retirement === "unknown")
+  if (retirement === "unknown" || isImageDrift(retirement))
     return step.later(
       step.now + reconcileMs,
-      "upgrade-rollback-identity-unknown",
+      isImageDrift(retirement)
+        ? "retirement-image-drift"
+        : "upgrade-rollback-identity-unknown",
     );
   if (retirement === "absent") {
     const updateRunner = missingAppRunnerChange(runner, step.deps.now());
@@ -3112,8 +3114,23 @@ async function chooseRetirement(
   if (!deps.writesEnabled) return step.finish("deferred", "writes-disabled");
   if (!(await deps.authorized(state.operation)))
     return step.finish("deferred", "authorization-revoked");
+  // Drift persists, so a scale-down it held up finishes with its digests.
+  const { imageDrift: storedDrift } = state.operation.progress as Partial<
+    ReturnType<typeof imageDriftProgress>
+  >;
   if (now >= state.operation.deadline)
-    return step.finish("deferred", "deadline");
+    return storedDrift
+      ? step.finish("deferred", "retirement-image-drift", {
+          progress: { imageDrift: storedDrift },
+        })
+      : step.finish("deferred", "deadline");
+  // Another blocker replaces a drift diagnosis, so the deadline won't report stale digests.
+  const wait = async (outcome: string): Promise<AdvanceResult> => {
+    const nextAt = now + pollMs;
+    if (!storedDrift) return step.later(nextAt, outcome);
+    await step.commit({ phase: step.phase, progress, nextAt, outcome });
+    return { nextAt, outcome };
+  };
   let registrations: Registration[];
   try {
     registrations = await step.routing.listRegistrations(
@@ -3273,10 +3290,7 @@ async function chooseRetirement(
   if (spare && !candidates.length)
     return step.finish("deferred", "stale-surplus");
   if (!candidates.length && !(shutdown && busy.length)) {
-    return step.later(
-      now + pollMs,
-      coolingDown ? "pool-power-drain-backoff" : "no-idle-runner",
-    );
+    return wait(coolingDown ? "pool-power-drain-backoff" : "no-idle-runner");
   }
   // Runners on an older release go first: by image digest, as the control loop's upgrades judge it.
   const expectedDigest = effectivePoolDigest(state.pool);
@@ -3320,6 +3334,7 @@ async function chooseRetirement(
   // If no idle runner can be bound, shutdown can pause a busy runner while its job finishes.
   if (shutdown) candidates.push(...busy.sort(compare));
   // Take the best runner that can be bound; one whose identity can't be read is left untouched.
+  let drifted: ReturnType<typeof imageDriftProgress> | undefined;
   for (const candidate of candidates) {
     const { runner } = candidate;
     const carryProgress = {
@@ -3351,8 +3366,25 @@ async function chooseRetirement(
     }
     if (typeof bound !== "string")
       return commitRetirement(step, runner, bound, carryProgress);
+    if (isImageDrift(bound)) drifted ??= imageDriftProgress(runner, bound);
   }
-  return step.later(now + pollMs, "retirement-identity-unknown");
+  if (drifted) {
+    // Keep waiting for a runner that can be bound, and show why this one can't.
+    const nextAt = now + pollMs;
+    if (
+      storedDrift?.recorded === drifted.imageDrift.recorded &&
+      storedDrift.live === drifted.imageDrift.live
+    )
+      return step.later(nextAt, "retirement-image-drift");
+    await step.commit({
+      phase: step.phase,
+      progress: { ...progress, ...drifted },
+      nextAt,
+      outcome: "retirement-image-drift",
+    });
+    return { nextAt, outcome: "retirement-image-drift" };
+  }
+  return wait("retirement-identity-unknown");
 }
 
 /** Check the original app even if its agents have gone or the limits service is down.
@@ -3602,6 +3634,7 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
       return step.finish("done", null, {
         updateRunner: missingAppRunnerChange(runner, step.deps.now()),
       });
+    if (isImageDrift(bound)) return deferImageDrift(step, runner, bound);
     if (typeof bound === "string")
       return step.finish("deferred", "retirement-identity-unknown");
     return commitRetirement(step, runner, bound);
@@ -3656,6 +3689,23 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
       statuses.some((status) => status!.paused)
     ) {
       return step.finish("deferred", "retirement-pre-existing-pause");
+    }
+    // A successor created before the drain declines a drifted original would leave both running.
+    if (!forcedReplacement(state.operation, runner)) {
+      const app = await deps.bunny.getApp(runner.appId).catch(() => null);
+      const container =
+        app &&
+        runnerContainer(
+          app.containers,
+          runner.resourceLimits?.containersPerPod ?? 1,
+        );
+      const drift = imageDrift(
+        runner,
+        state.pool,
+        container?.imageDigest ?? null,
+        registrations,
+      );
+      if (drift) return deferImageDrift(step, runner, drift);
     }
     const occupied = totalCapacity(state.runners.filter(occupying));
     const { steady, queueSuccessor } = state.operation.target as {
@@ -3795,10 +3845,58 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
   return startRetirement(step, runner);
 }
 
+type ImageDrift = `image-drift:${string}`;
+
+function isImageDrift(bound: unknown): bound is ImageDrift {
+  return typeof bound === "string" && bound.startsWith("image-drift:");
+}
+
+/**
+ * An image changed outside MagicKites can't match the runner's recorded pin
+ * again. It is still the runner's when the app and every agent run the pool's
+ * release; otherwise its live digest is reported.
+ */
+function imageDrift(
+  runner: EngineRunner,
+  pool: EngineState["pool"],
+  live: string | null,
+  registrations: readonly Registration[],
+): ImageDrift | null {
+  if (!isImageDigestPin(runner.releaseDigest) || !live) return null;
+  if (live === runner.releaseDigest) return null;
+  const poolRelease =
+    live === effectivePoolDigest(pool) &&
+    registrations.every(
+      ({ runnerRelease }) => runnerRelease === pool.desiredVersion,
+    );
+  return poolRelease ? null : `image-drift:${live}`;
+}
+
+function imageDriftProgress(runner: EngineRunner, drift: ImageDrift) {
+  return {
+    imageDrift: {
+      recorded: runner.releaseDigest,
+      live: drift.slice("image-drift:".length),
+    },
+  };
+}
+
+/** Drift persists, so the loop backs off as for any deferral. */
+function deferImageDrift(
+  step: Stepper,
+  runner: EngineRunner,
+  drift: ImageDrift,
+): Promise<AdvanceResult> {
+  return step.finish("deferred", "retirement-image-drift", {
+    progress: imageDriftProgress(runner, drift),
+  });
+}
+
 /**
  * Bind a drain to the runner's app ID, name, repository and digest, its
  * pod layout and all its registrations with their release tag. Unknown when
- * that identity can't be read right now; invalid when it never could be.
+ * that identity can't be read right now; invalid when it never could be;
+ * `image-drift:<live digest>` when only the recorded image digest differs.
  * Only the app endpoint can confirm absence.
  */
 async function bindRetirement(
@@ -3806,7 +3904,7 @@ async function bindRetirement(
   runner: EngineRunner,
   shutdown = false,
   deadline = step.operation.deadline,
-): Promise<RetirementState | "absent" | "unknown" | "invalid"> {
+): Promise<RetirementState | "absent" | "unknown" | "invalid" | ImageDrift> {
   const { deps, state, now } = step;
   const appId = runner.appId!;
   const app = await deps.bunny
@@ -3845,21 +3943,24 @@ async function bindRetirement(
   const pinnedDigest = isImageDigestPin(runner.releaseDigest)
     ? runner.releaseDigest
     : null;
-  const boundDigest = pinnedDigest ?? identity.digest;
   const [registration, ...other] = registrations;
+  const drifted = pinnedDigest !== null && identity.digest !== pinnedDigest;
+  const drift = imageDrift(runner, state.pool, identity.digest, registrations);
+  const boundDigest = identity.digest;
   const pod = identity.pods[0];
   if (
     !pod ||
     identity.pods.length !== replicas ||
     registrations.length !== runnerCapacity(runner) ||
     !boundDigest ||
-    (pinnedDigest !== null && identity.digest !== pinnedDigest) ||
     !registration?.runnerRelease
   ) {
     return "unknown";
   }
   if (other.length) {
-    const release = runner.releaseVersion ?? registration.runnerRelease;
+    const release = drifted
+      ? registration.runnerRelease
+      : (runner.releaseVersion ?? registration.runnerRelease);
     if (
       app.id !== appId ||
       app.name !== runner.plannedName ||
@@ -3881,6 +3982,7 @@ async function bindRetirement(
     )
       return "unknown";
   }
+  if (drift) return drift;
   try {
     return beginRetirement(
       {
@@ -4093,6 +4195,7 @@ async function startRetirement(
       ? step.afterInventoryRead(now + pollMs, "retirement-identity-unknown")
       : step.later(now + pollMs, "retirement-identity-unknown");
   }
+  if (isImageDrift(bound)) return deferImageDrift(step, runner, bound);
   if (bound.siblings || (runner.previousQueue && successor))
     bound.phase = { kind: "inspect", waitForIdle: true };
   return commitRetirement(step, runner, bound, {
