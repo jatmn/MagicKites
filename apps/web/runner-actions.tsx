@@ -143,6 +143,19 @@ export function createRunnerActions(
         row.runner.failedQueueSuccessor &&
         row.runner.state === "starting" &&
         poolCapabilities(session, row.pool.id).includes("retire-runner");
+      if (
+        !state.submitting &&
+        state.pending?.removeFailedQueueSuccessor &&
+        (!row.runner.failedQueueSuccessor ||
+          row.runner.state !== "starting" ||
+          row.pool.revision !== state.pending.revision)
+      ) {
+        state.pending = null;
+        state.message = "";
+      }
+      const canRetry =
+        !state.pending?.removeFailedQueueSuccessor ||
+        (cleanup && gates?.writesEnabled && retirementChecks.length === 0);
       const missingRetirementRelease =
         row.runner.upgradeRegistrationTimedOut === true && !row.runner.release;
       const hint = !gates?.writesEnabled
@@ -150,7 +163,7 @@ export function createRunnerActions(
         : retirementChecks.length
           ? runnerActionLabels.requiresChecks
           : cleanup
-            ? "Removing this app ends all its jobs. Fix the queue setup, then retry from the original runner."
+            ? "Check the destination queue and token first. Removing this app ends all its jobs and can trigger an automatic retry."
             : !connected
               ? runnerActionLabels.requiresConnected
               : missingRetirementRelease &&
@@ -237,12 +250,22 @@ export function createRunnerActions(
               </ActionButton>
             ))}
           </div>
-          {state.pending && !state.submitting && (
-            <ActionButton icon="retry" onClick={() => void submit()}>
-              Retry submission
+          {state.pending && !state.submitting && canRetry && (
+            <ActionButton
+              icon="retry"
+              variant={
+                state.pending.removeFailedQueueSuccessor
+                  ? "destructive"
+                  : "default"
+              }
+              onClick={() => void submit()}
+            >
+              {state.pending.removeFailedQueueSuccessor
+                ? "Retry removal"
+                : "Retry submission"}
             </ActionButton>
           )}
-          {state.message && <EmptyState message={state.message} />}
+          {state.message && canRetry && <EmptyState message={state.message} />}
         </>,
       );
     }

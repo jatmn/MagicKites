@@ -8487,6 +8487,55 @@ test("a forced move reserves the source queue until Bunny confirms removal, even
   expect(f.runners().filter((r) => r.state === "ready")).toHaveLength(1);
 });
 
+test("a wrong-queue successor fails readiness but permits confirmed cleanup after both rosters agree", async () => {
+  const { f, operation } = await movingPool(2);
+  await run(f, operation, false, 3, "created");
+  const successor = f.runners()[1];
+  if (!successor?.appId) throw new Error("missing queue successor");
+  f.register(successor.appId, {
+    id: "misrouted",
+    queue: "old",
+    job: runningJob,
+  });
+  f.agentState("misrouted").busy = true;
+  expect((await advance(f.deps, operation)).outcome).toBe(
+    "registration-unknown-invalid-response",
+  );
+  f.advanceTime(15 * 60_000);
+  expect((await advance(f.deps, operation)).outcome).toBe(
+    "registration-timeout",
+  );
+  const removal = await f.submit(
+    "pool-a",
+    "retire-runner",
+    { runnerId: successor.id, removeFailedQueueSuccessor: true },
+    successor.id,
+  );
+  const list = f.deps.buildkite.listAgents;
+  f.deps.buildkite.listAgents = async (id) => {
+    if (id !== "source") throw new ProviderError("unavailable", 503);
+    return list(id);
+  };
+  const blocked = async () => {
+    const result = await advance(f.deps, removal);
+    expect(result.outcome).toBe("retirement-identity-unknown");
+    f.advanceTime((result.nextAt ?? f.now) - f.now);
+  };
+  await blocked();
+  f.deps.buildkite.listAgents = list;
+  f.register(successor.appId);
+  await blocked();
+  f.registrations.pop();
+  expect(f.calls.pause).toEqual([]);
+  expect(f.calls.cancel).toEqual([]);
+  expect(f.calls.remove).toEqual([]);
+  expect((await run(f, removal, false, 4)).at(-1)).toBe("done");
+  expect(f.calls.pause).toEqual([expect.objectContaining({ id: "misrouted" })]);
+  expect(f.calls.cancel).toEqual([runningJob]);
+  expect(f.calls.remove).toEqual([successor.appId]);
+  expect(f.runners().map(({ state }) => state)).toEqual(["ready", "deleted"]);
+});
+
 test.each(["registration-timeout", "container-digest-mismatch"])(
   "a failed queue successor allows confirmed removal after %s, leaving the source available for retry",
   async (failure) => {
@@ -8576,5 +8625,57 @@ test.each(["registration-timeout", "container-digest-mismatch"])(
     );
     expect((await run(f, retry, true, 50)).at(-1)).toBe("done");
     expect(f.calls.remove).toEqual([successor.appId, originalApp]);
+  },
+);
+
+test.each(["status", "pause", "accepted"])(
+  "failed replacement removal remains fenced across %s",
+  async (boundary) => {
+    const { f, operation } = await movingPool(2);
+    await run(f, operation, false, 3, "created");
+    const next = f.runners()[1];
+    if (!next?.appId) throw new Error("missing replacement");
+    f.advanceTime(15 * 60_000);
+    expect((await advance(f.deps, operation)).outcome).toBe(
+      "registration-timeout",
+    );
+    const id = await f.submit(
+      "pool-a",
+      "retire-runner",
+      { runnerId: next.id, removeFailedQueueSuccessor: true },
+      next.id,
+    );
+    const tick = async () => (await advance(f.deps, id)).outcome;
+    if (boundary === "accepted") {
+      const remove = f.behaviour.remove;
+      f.behaviour.remove = async () => {};
+      expect(await tick()).toBe("forced-delete-accepted");
+      f.advanceTime(3 * 3_600_000);
+      expect(await tick()).toBe("forced-delete-unconfirmed");
+      f.restart();
+      f.register(next.appId);
+      expect(await tick()).toBe("forced-delete-unconfirmed");
+      await runPass({ ...f.deps, store: f.store });
+      expect(f.runners()[1]?.state).toBe("starting");
+      expect((await f.view(id))?.uncertain).toBe(true);
+      await remove(next.appId);
+      expect(await tick()).toBe("forced-retirement");
+      expect(f.calls.remove).toEqual([next.appId]);
+      return;
+    }
+    f.register(next.appId, { id: "late", job: runningJob });
+    f.agentState("late").busy = true;
+    const status = f.deps.buildkite.getAgentStatus;
+    f.deps.buildkite.getAgentStatus = async (registration) => {
+      if (boundary === "status") f.takeLease();
+      return status(registration);
+    };
+    f.behaviour.pause = async () => {
+      f.takeLease();
+    };
+    expect(await tick()).toBe("lease-lost-before-dispatch");
+    expect(f.calls.pause).toHaveLength(boundary === "status" ? 0 : 1);
+    expect(f.calls.cancel).toEqual([]);
+    expect(f.calls.remove).toEqual([]);
   },
 );

@@ -3383,9 +3383,13 @@ async function readForcedDelete(
     );
   if (app !== null) {
     if (finished) {
-      // As in normal drain readback, a surviving app alone cannot prove
-      // the delete failed. Require a live registration past settlement.
+      // A late registration cannot revoke an accepted removal. Clearing
+      // its fence would let this failed app replace the source before the
+      // provider finishes deleting it.
       if (
+        !(
+          intent.acceptedSourceRunner && removingFailedQueueSuccessor(operation)
+        ) &&
         now >= operation.deadline + deleteSettleMs &&
         app &&
         runner &&
@@ -4163,11 +4167,18 @@ async function forceRetirement(
   if (app !== null) {
     if (app.id !== appId || app.name !== runner.plannedName)
       return step.finish("needs_attention", "retirement-identity-invalid");
-    const registrations = await step.routing
-      .listRegistrations(deps, state.pool.queueId)
-      .then((all) => all.filter((reg) => reg.bunnyAppId === appId))
-      .catch(() => null);
-    if (!registrations) return retry("retirement-identity-unknown");
+    const registrations = await (
+      failedQueueSuccessor
+        ? step.routing.listFailedQueueApp?.(deps, state.pool.queueId, appId)
+        : step.routing
+            .listRegistrations(deps, state.pool.queueId)
+            .then((all) => all.filter((reg) => reg.bunnyAppId === appId))
+    )?.catch(() => null);
+    if (
+      !registrations ||
+      (failedQueueSuccessor && registrations.length > runnerCapacity(runner))
+    )
+      return retry("retirement-identity-unknown");
     const sendBefore = Math.min(
       deps.now() + dispatchWindowMs,
       state.operation.deadline,
@@ -4246,13 +4257,16 @@ async function forceRetirement(
         nextAt: deps.now() + pollMs,
         outcome: "forced-delete-intent",
       });
+    // A status read or a pause can outlive our lease. Recheck at each write.
+    const mayWrite = async () =>
+      (await leaseStillHeld(deps.store, step.lease)) &&
+      deps.now() < (successor ? sendBefore : state.operation.deadline);
     await Promise.all(
       registrations.map(async (registration) => {
         const status = await step.routing
           .status(deps, registration)
           .catch(() => null);
-        if (successor && deps.now() >= sendBefore) return;
-        if (status && !status.paused) {
+        if (status && !status.paused && (await mayWrite())) {
           const mayBeHeld = await step.routing
             .holdIntake(deps, registration.id, {
               note,
@@ -4261,11 +4275,11 @@ async function forceRetirement(
             .then(() => true, uncertainWrite);
           if (mayBeHeld) held.push(registration);
         }
-        if (successor && deps.now() >= sendBefore) return;
         if (
           registration.job &&
           !isSupervisor(registration.id) &&
-          status?.activity.kind !== "idle"
+          status?.activity.kind !== "idle" &&
+          (await mayWrite())
         )
           await deps.buildkiteWrite
             .cancelJob?.(registration.job)

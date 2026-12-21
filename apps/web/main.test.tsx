@@ -539,6 +539,7 @@ test("runner links select the correct pod and container and gate logs and action
   harness.navigate("#/runners/failed");
   const actions = harness.html("runner-actions");
   expect(actions).toContain("Remove failed replacement");
+  expect(actions).toContain("can trigger an automatic retry");
   expect(actions).not.toContain(" disabled=");
   expect(actions).not.toContain("must be connected");
 });
