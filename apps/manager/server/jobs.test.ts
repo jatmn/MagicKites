@@ -319,6 +319,7 @@ async function createTestHarness(
         label: "E2E",
         state: "canceled",
         failureReason: "Canceled",
+        queuedAt: nowMs - 22_000,
         finishedAt: nowMs - 20_000,
       }),
     ],
@@ -1041,6 +1042,16 @@ test("reusing a Buildkite queue never transfers past jobs or retry grants", asyn
   }
   await move(0, "ci-next");
   await move(1, "ci-linux");
+  // This command never started. Its later cancellation cannot transfer it to B.
+  h.liveSnapshot.recentFailed.push(
+    makeJob({
+      id: requeuedJobId,
+      buildNumber: 11,
+      state: "canceled",
+      queuedAt: now - 1,
+      finishedAt: now + 1,
+    }),
+  );
   const failures = async (user: number) =>
     (
       (await (await h.get("/v1/jobs", user)).json()) as JobsSnapshot
@@ -1061,10 +1072,11 @@ test("reusing a Buildkite queue never transfers past jobs or retry grants", asyn
   ).toMatchObject([{ id: failedJob1Id, retryEligible: false }]);
 
   const build = { pipelineSlug: "app", buildNumber: 11 };
-  const retry = (user: number) =>
-    h.post("/v1/jobs/retry", { ...build, jobId: failedJob1Id }, user);
+  const retry = (user: number, jobId = failedJob1Id) =>
+    h.post("/v1/jobs/retry", { ...build, jobId }, user);
   expect((await retry(200)).status).toBe(404);
   expect((await retry(300)).status).toBe(404);
+  expect((await retry(300, requeuedJobId)).status).toBe(404);
   expect(h.calls.retried).toEqual([]);
   expect((await h.post("/v1/jobs/retry-build", build, 300)).status).toBe(200);
   expect(h.calls.retriedBuilds[0]?.jobIds).toEqual([failedJob2Id]);
@@ -2049,6 +2061,7 @@ test("finished jobs report how they ended in Jobs and history, with MagicKites c
       id: runningJobId,
       label: "Unit tests",
       state: "canceled",
+      startedAt: at - 90_000,
       signal: "SIGTERM",
       signalReason: "cancel",
       finishedAt: at,

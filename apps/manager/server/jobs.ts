@@ -1192,7 +1192,12 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
           id: job.id,
           queue: jobQueue(job) ?? pool?.queue ?? null,
           poolId: pool?.id ?? null,
-          at: job.startedAt ?? job.finishedAt ?? job.queuedAt,
+          // Cancellation can happen after the queue has changed hands.
+          at:
+            job.startedAt ??
+            (job.state === "canceled"
+              ? job.queuedAt
+              : (job.finishedAt ?? job.queuedAt)),
         };
       }),
     );
