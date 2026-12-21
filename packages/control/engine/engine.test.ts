@@ -7386,6 +7386,28 @@ test("forced replacement reads back a late deletion before registration and plac
   expect(f.calls.remove).toEqual([oldAppId]);
 });
 
+test("an expired forced delete releases capacity only after the original is still serving past settlement", async () => {
+  const { f, registration, replace } = await blockingRunner({ poolCeiling: 1 });
+  f.behaviour.remove = async () => {
+    throw new ProviderWriteError("unavailable", 503, { uncertain: true });
+  };
+  const id = await replace(true);
+  expect((await advance(f.deps, id)).outcome).toBe("forced-delete-unavailable");
+  f.advanceTime(3_600_000);
+  expect((await advance(f.deps, id)).outcome).toBe("forced-delete-unconfirmed");
+  f.restart();
+  f.advanceTime(3_600_000);
+  expect((await advance(f.deps, id)).nextAt).not.toBeNull();
+  f.advanceTime(4_000_000);
+  registration.connectionState = "disconnected";
+  expect((await advance(f.deps, id)).nextAt).not.toBeNull();
+  registration.connectionState = "connected";
+  f.advanceTime(120_000);
+  expect((await advance(f.deps, id)).nextAt).toBeNull();
+  expect(f.calls.remove).toHaveLength(1);
+  await f.submit("pool-a", "scale", { runners: 1 });
+});
+
 test("a definitive forced delete refusal releases a new supervisor hold", async () => {
   const f = await fixture({ poolCeiling: 1 });
   f.observe.run(

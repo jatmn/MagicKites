@@ -3262,7 +3262,6 @@ async function chooseRetirement(
   return step.later(now + pollMs, "retirement-identity-unknown");
 }
 
-/** `retire-runner` and `replace-runner` act on the runner named in the operation. */
 /** Check the original app even if its agents have gone or the limits service is down.
  * Only a still-present, owned app can go back through the normal dispatch checks. */
 async function readForcedDelete(
@@ -3280,7 +3279,34 @@ async function readForcedDelete(
     );
   const finished = operation.finishedAt !== null;
   if (app !== null) {
-    if (finished) return step.reconciled(true, "forced-delete-unconfirmed");
+    if (finished) {
+      // As in normal drain readback, a surviving app alone cannot prove
+      // the delete failed. Require a live registration past settlement.
+      if (
+        now >= operation.deadline + deleteSettleMs &&
+        app &&
+        runner &&
+        runner.appId === intent.forcedDeleteApp &&
+        runner.plannedName === app.name &&
+        app.id === runner.appId
+      ) {
+        const registrations = await step.routing
+          .listRegistrations(deps, state.pool.queueId)
+          .catch(() => null);
+        if (
+          registrations?.some((registration) =>
+            step.routing.isReady(
+              registration,
+              runner.appId,
+              state.pool.queueKey,
+              runner.releaseVersion ?? state.pool.desiredVersion,
+            ),
+          )
+        )
+          return step.reconciled(false, "retirement-expired");
+      }
+      return step.reconciled(true, "forced-delete-unconfirmed");
+    }
     if (now >= operation.deadline)
       return step.finish("needs_attention", "forced-delete-unconfirmed");
     if (!app) return step.later(now + pollMs, "retirement-identity-unknown");
@@ -3310,6 +3336,7 @@ async function readForcedDelete(
   return { nextAt, outcome: "forced-retirement" };
 }
 
+/** `retire-runner` and `replace-runner` act on the runner named in the operation. */
 async function retireOne(step: Stepper): Promise<AdvanceResult> {
   const { state, now } = step;
   const progress = state.operation.progress as ScaleProgress;
