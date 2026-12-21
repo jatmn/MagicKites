@@ -408,6 +408,26 @@ const editor = {
   capabilities: { pool: admin, installation: [] },
 };
 
+test("per-pool smoke results take precedence over a missing installation pipeline", async () => {
+  const c = releasesController(() =>
+    Response.json({
+      ...view,
+      upgradeSmokeConfigured: false,
+      pools: [
+        { ...pool, smokeError: null },
+        { ...pool, poolId: "legacy" },
+      ],
+    }),
+  );
+  c.releases.show(editor);
+  await c.settle(() => !!c.props()?.view);
+  expect(c.props()?.view?.pools.map((p) => p.smokeError)).toEqual([
+    null,
+    "upgrade-smoke-not-configured",
+  ]);
+  c.releases.hide();
+});
+
 test("a stored read without versions drops the stale list and looks the versions up again", async () => {
   let published = false;
   const discovered = { ...view, pools: [pool] };
