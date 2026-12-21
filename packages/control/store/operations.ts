@@ -1570,7 +1570,7 @@ export async function setPoolConfiguration(
             },
           ]
         : []),
-      // Capture the departing key before changing the pool. Other pools may
+      // Capture the departing queue before changing the pool. Other pools may
       // become its sole owner without a configuration edit of their own.
       {
         sql: `INSERT INTO operations (id, pool_id, request_key, request_hash, expected_revision, kind,
@@ -1578,7 +1578,8 @@ export async function setPoolConfiguration(
           VALUES ($id, $poolId, $id, $id, $revision, 'pool-configuration', 0,
             $target, 'github', $actor, 'pool-configuration', 0, 'done', $now, $now, $now, $now,
             CASE WHEN ${movesRoute} THEN
-              (SELECT json_object('previousQueueKey', queue_key) FROM pools WHERE pool_id = $poolId)
+              (SELECT json_object('previousQueueKey', queue_key, 'previousQueueId', queue_id)
+                FROM pools WHERE pool_id = $poolId)
               ELSE '{"queueUnchanged":true}' END)`,
         args: {
           ...route,

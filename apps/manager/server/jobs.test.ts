@@ -1323,7 +1323,7 @@ test("reusing a Buildkite queue never transfers past jobs or retry grants", asyn
   expect((await h.post("/v1/jobs/retry-build", build, 300)).status).toBe(404);
 });
 
-test.each(["creation", "move", "archive", "legacy"])(
+test.each(["creation", "move", "archive", "drain", "legacy"])(
   "queue fallback excludes failures before sole ownership by %s",
   async (boundary) => {
     const now = 1_700_000_575_000;
@@ -1331,41 +1331,55 @@ test.each(["creation", "move", "archive", "legacy"])(
       nowMs: now + 25_000,
       ...(boundary === "creation" ? { poolCreatedAt: now } : {}),
     });
-    if (boundary !== "creation") {
+    const queueId = "AAAAAAAA-0000-4000-8000-000000000011";
+    const otherQueue = "00000000-0000-4000-8000-000000000012";
+    const write = (sql: string, args?: Record<string, unknown>) =>
+      h.store.runBatch([{ sql, args }]);
+    const move = (revision: number, queueKey: string) =>
+      setPoolConfiguration(h.store, {
+        poolId: "pool-b",
+        revision,
+        actor: "100",
+        now: now + revision,
+        queue: {
+          clusterId: "cluster",
+          queueId: revision === 0 ? "gpu" : otherQueue,
+          queueKey,
+        },
+      });
+    if (boundary === "drain") {
+      await write(
+        `UPDATE runners SET pool_id='pool-b', state='deleted', deleted_at=$at,
+        previous_queue_json=json_object('queueKey','ci-linux','queueId',$id)`,
+        { $at: now, $id: otherQueue },
+      );
+    } else if (boundary !== "creation") {
       // A scoped manager cannot see B. It shared the key before leaving.
-      await h.store.runBatch([
-        { sql: "UPDATE pools SET queue_key='ci-linux' WHERE pool_id='pool-b'" },
-      ]);
+      await write(
+        "UPDATE pools SET cluster_id='cluster', queue_key='ci-linux' WHERE pool_id='pool-b'",
+      );
       if (boundary === "archive") {
         expect(await archivePool(h.store, "pool-b", 0, "100", now)).toBe(
           "archived",
         );
       } else {
-        expect(
-          await setPoolConfiguration(h.store, {
-            poolId: "pool-b",
-            revision: 0,
-            actor: "100",
-            now,
-            queue: { clusterId: "cluster", queueId: "gpu", queueKey: "ci-gpu" },
-          }),
-        ).toBe("saved");
+        expect(await move(0, "ci-gpu")).toBe("saved");
         if (boundary === "legacy")
-          await h.store.runBatch([
-            {
-              sql: "UPDATE operations SET progress_json='{}' WHERE kind='pool-configuration'",
-            },
-          ]);
+          await write(
+            "UPDATE operations SET progress_json='{}' WHERE kind='pool-configuration'",
+          );
       }
     }
-    expect(
-      (await (await h.get("/v1/jobs", 200)).json()).recentFailed,
-    ).toMatchObject([{ id: failedJob2Id, retryEligible: true }]);
     const build = { pipelineSlug: "app", buildNumber: 11 };
-    expect(
+    const failures = async () =>
+      (await (await h.get("/v1/jobs", 200)).json()).recentFailed;
+    const retry = async () =>
       (await h.post("/v1/jobs/retry", { ...build, jobId: failedJob1Id }, 200))
-        .status,
-    ).toBe(404);
+        .status;
+    expect(await failures()).toMatchObject([
+      { id: failedJob2Id, retryEligible: true },
+    ]);
+    expect(await retry()).toBe(404);
     expect(
       (
         await h.post(
@@ -1377,6 +1391,39 @@ test.each(["creation", "move", "archive", "legacy"])(
     ).toBe(404);
     expect(h.calls.retried).toEqual([]);
     expect(h.calls.retriedBuilds).toEqual([]);
+
+    // An exact UUID distinguishes A from B's identically named queue.
+    if (boundary === "creation") return;
+    await write("UPDATE pools SET queue_id=lower($id) WHERE pool_id='pool-a'", {
+      $id: queueId,
+    });
+    if (boundary === "move") expect(await move(1, "ci-linux")).toBe("saved");
+    const earlier = h.liveSnapshot.recentFailed[0];
+    if (!earlier) throw new Error("Missing failed job");
+    earlier.queueId = queueId;
+    h.route.invalidateCache();
+    if (boundary !== "legacy") {
+      expect(await failures()).toContainEqual(
+        expect.objectContaining({ id: earlier.id, retryEligible: true }),
+      );
+      expect(await retry()).toBe(200);
+    }
+    // Older audits had only the key. The same UUID still conflicts after a rename.
+    if (boundary === "move")
+      await write(
+        "UPDATE operations SET progress_json=json_remove(progress_json,'$.previousQueueId') WHERE kind='pool-configuration'",
+      );
+    if (boundary === "archive")
+      await write(
+        "UPDATE pools SET queue_id=$id, queue_key='renamed' WHERE pool_id='pool-b'",
+        { $id: queueId },
+      );
+    if (boundary === "drain")
+      await write(
+        "UPDATE runners SET previous_queue_json=json_object('queueKey','renamed','queueId',$id)",
+        { $id: queueId },
+      );
+    expect(await retry()).toBe(404);
   },
 );
 

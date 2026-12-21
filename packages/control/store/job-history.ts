@@ -105,6 +105,11 @@ function magicKitesCancel(value: unknown): JobEnding["canceledInMagicKites"] {
     : null;
 }
 
+// A key can name queues in multiple clusters. SQL equality yields NULL if
+// either ID is missing, so only those older records fall back to the key.
+const historicalQueueMatches = (id: string, key: string) =>
+  `coalesce((${id}) = (j.value ->> '$.queueId') COLLATE NOCASE, (${key}) = r.queue_key)`;
+
 /** Buildkite's command history survives queue reassignment. A retry also
  * needs a unique current destination owned by that same pool. A dispatch
  * can veto a conflicting match, but cannot prove the job actually ran.
@@ -130,9 +135,9 @@ export async function readFailedJobPools(
       sql: `WITH routes AS (
           SELECT poolId AS pool_id, queueKey AS queue_key, queueId AS queue_id, keyOwners FROM ${ownedJobQueues} WHERE idOwners = 1
         ), released AS (
-          SELECT pool_id, queue_key, archived_at AS at FROM pools WHERE archived_at IS NOT NULL
+          SELECT pool_id, queue_id, queue_key, archived_at AS at FROM pools WHERE archived_at IS NOT NULL
           UNION ALL
-          SELECT pool_id, previous_queue_json ->> '$.queueKey', max(deleted_at)
+          SELECT pool_id, previous_queue_json ->> '$.queueId', previous_queue_json ->> '$.queueKey', max(deleted_at)
           FROM runners WHERE previous_queue_json IS NOT NULL AND deleted_at IS NOT NULL
           GROUP BY pool_id, previous_queue_json
         )
@@ -141,7 +146,7 @@ export async function readFailedJobPools(
         LEFT JOIN analytics_jobs a ON a.job_id = j.value ->> '$.id' AND a.source IS NOT 'github'
         LEFT JOIN routes r ON r.pool_id = j.value ->> '$.poolId'
           AND CASE WHEN j.value ->> '$.queueId' IS NULL THEN r.keyOwners = 1 AND r.queue_key = j.value ->> '$.queue'
-                   ELSE r.queue_id = j.value ->> '$.queueId' END
+                   ELSE r.queue_id = lower(j.value ->> '$.queueId') END
           AND NOT EXISTS (
             SELECT 1 FROM queue_receipts q JOIN runner_claims c ON c.job_id = q.id
             WHERE q.buildkite_id = j.value ->> '$.id' AND c.dispatched_at IS NOT NULL AND c.pool_id <> r.pool_id)
@@ -149,14 +154,15 @@ export async function readFailedJobPools(
             j.value ->> '$.at' > (SELECT changed_at FROM capacity_policy
               WHERE scope_kind = 'pool' AND scope_id = r.pool_id AND revision = 1)
             AND NOT EXISTS (SELECT 1 FROM released
-              WHERE released.queue_key = r.queue_key AND released.pool_id <> r.pool_id AND released.at >= j.value ->> '$.at')
+              WHERE released.pool_id <> r.pool_id AND released.at >= j.value ->> '$.at'
+                AND ${historicalQueueMatches("released.queue_id", "released.queue_key")})
             AND NOT EXISTS (
               SELECT 1 FROM operations o WHERE o.kind = 'pool-configuration' AND o.finished_at >= j.value ->> '$.at'
                 AND (o.target_json ->> '$.queue' IS NOT NULL OR o.target_json ->> '$.routingBackend' = 'github')
                 AND o.progress_json ->> '$.queueUnchanged' IS NOT 1
-                AND (o.target_json ->> '$.queue.queueKey' = r.queue_key
+                AND (${historicalQueueMatches("o.target_json ->> '$.queue.queueId'", "o.target_json ->> '$.queue.queueKey'")}
                   OR json_type(o.progress_json, '$.previousQueueKey') IS NULL
-                  OR (o.pool_id <> r.pool_id AND o.progress_json ->> '$.previousQueueKey' = r.queue_key)))
+                  OR (o.pool_id <> r.pool_id AND ${historicalQueueMatches("o.progress_json ->> '$.previousQueueId'", "o.progress_json ->> '$.previousQueueKey'")})))
           ))`,
       args: { $jobs: JSON.stringify(jobs) },
     },
