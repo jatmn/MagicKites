@@ -103,6 +103,7 @@ type FleetMaintenanceView = ReturnType<
 >;
 type RunnerDetailBundle = {
   RunnerDetail: typeof import("./runner-detail.tsx").RunnerDetail;
+  RunnerHistoryPage: typeof import("./runner-detail.tsx").RunnerHistoryPage;
   actions: ReturnType<
     typeof import("./runner-actions.tsx").createRunnerActions
   >;
@@ -476,12 +477,14 @@ export function startDashboard(options?: StartDashboardOptions) {
     return maintenanceView;
   });
   const loadRunnerDetail = lazyModule(async () => {
-    const [{ RunnerDetail }, { createRunnerActions }] = await Promise.all([
-      import("./runner-detail.tsx"),
-      import("./runner-actions.tsx"),
-    ]);
+    const [{ RunnerDetail, RunnerHistoryPage }, { createRunnerActions }] =
+      await Promise.all([
+        import("./runner-detail.tsx"),
+        import("./runner-actions.tsx"),
+      ]);
     runnerDetailBundle = {
       RunnerDetail,
+      RunnerHistoryPage,
       actions: createRunnerActions(
         byId("runner-actions"),
         () => {
@@ -1728,9 +1731,9 @@ export function startDashboard(options?: StartDashboardOptions) {
           (!target?.pod || target.pod === row.pod.id) &&
           (!target?.container || target.container === row.container.name),
       );
-      // An alert names a runner's pod, not a container: open its runner container.
+      // History needs only the parent app. A pod alert opens its runner container.
       const row =
-        matches.length === 1
+        target?.view === "history" || matches.length === 1
           ? matches[0]
           : target?.pod && !target.container
             ? (matches.find(({ container }) => container.name === "runner") ??
@@ -1980,10 +1983,20 @@ export function startDashboard(options?: StartDashboardOptions) {
 
   function renderDetail(row: ContainerRow) {
     if (!runnerDetailBundle) return;
-    const { RunnerDetail, actions } = runnerDetailBundle;
-    actions.update(row, currentSession, runnerActionGates);
-
+    const { RunnerDetail, RunnerHistoryPage, actions } = runnerDetailBundle;
     detailMounted = true;
+    if (route.section === "runners" && route.view === "history") {
+      actions.clear();
+      detailContent.render(
+        <RunnerHistoryPage
+          key={row.runner.id}
+          pool={row.pool}
+          runner={row.runner}
+        />,
+      );
+      return;
+    }
+    actions.update(row, currentSession, runnerActionGates);
     detailContent.render(
       <RunnerDetail
         key={row.key}
@@ -2489,7 +2502,10 @@ export function startDashboard(options?: StartDashboardOptions) {
       void queries.invalidateQueries({ queryKey: ["pool-overview"] });
     if (route.section === "savings")
       void queries.invalidateQueries({ queryKey: ["savings"] });
-    if (route.section === "history")
+    if (
+      route.section === "history" ||
+      (route.section === "runners" && route.view === "history")
+    )
       void queries.invalidateQueries({ queryKey: ["manager-history"] });
     if (route.section === "jobs") {
       void queries.invalidateQueries({ queryKey: ["job-history"] });

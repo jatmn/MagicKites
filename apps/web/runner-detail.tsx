@@ -25,6 +25,8 @@ import {
   runnerVersion,
   type ContainerRow,
 } from "./fleet-model.ts";
+import { RunnerHistory } from "./history.tsx";
+import { jobHistoryHref } from "./job-history.tsx";
 import { fetchJson } from "./queries.ts";
 import type { RunningJobView } from "./jobs-model.ts";
 import {
@@ -470,6 +472,28 @@ function formatLimitEnforcement(
   }
 }
 
+export function RunnerHistoryPage({
+  pool,
+  runner,
+}: Pick<ContainerRow, "pool" | "runner">) {
+  return (
+    <PageShell
+      header={
+        <PageHeader
+          title={runner.name}
+          as="h2"
+          breadcrumbs={[
+            { label: "Runners", href: "#/runners" },
+            { label: "Resource history" },
+          ]}
+        />
+      }
+    >
+      <RunnerHistory pool={pool.id} runner={runner.id} name={runner.name} />
+    </PageShell>
+  );
+}
+
 export function RunnerDetail({
   row,
   viewLogs,
@@ -537,11 +561,33 @@ export function RunnerDetail({
             { label: "Details" },
           ]}
           actions={
-            <Button asChild size="sm">
-              <a href={dashboardHref({ section: "pools", poolId: pool.id })}>
-                {pool.name}
-              </a>
-            </Button>
+            <>
+              <Button asChild size="sm" variant="outline">
+                <a
+                  href={dashboardHref({
+                    section: "runners",
+                    runnerId: runner.id,
+                    view: "history",
+                  })}
+                >
+                  Resource history
+                </a>
+              </Button>
+              <Button asChild size="sm" variant="outline">
+                <a
+                  href={jobHistoryHref(
+                    new URLSearchParams({ pool: pool.id, runner: runner.id }),
+                  )}
+                >
+                  Runner job history
+                </a>
+              </Button>
+              <Button asChild size="sm">
+                <a href={dashboardHref({ section: "pools", poolId: pool.id })}>
+                  {pool.name}
+                </a>
+              </Button>
+            </>
           }
         />
       }

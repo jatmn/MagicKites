@@ -490,11 +490,42 @@ test("runner links select the correct pod and container and gate logs and action
   expect(harness.html("runner-table")).toContain(
     'href="#/runners/runner-1?pod=second&amp;container=database"',
   );
+  const historyKey = [
+    "manager-history",
+    "/v1/analytics?pool=pool-a&runner=runner-1&range=1h&metrics=cpuCores%2CcpuPeak",
+  ];
+  queries.setQueryData(historyKey, {
+    reports: { cpuCores: { current: [], previous: null, width: 60_000 } },
+    events: [
+      {
+        id: "op:pause:1",
+        at: 60_000,
+        kind: "pause",
+        action: "pause-agent",
+        poolId: pool.id,
+      },
+    ],
+    seriesLimited: [],
+    moreEvents: false,
+  });
   harness.navigate("#/runners/runner-1?pod=second&container=database");
   await waitFor(() => harness.html("detail-content").includes("2 cores"));
+  const detail = harness.html("detail-content");
+  expect(detail).toContain(
+    'href="#/jobs/history?pool=pool-a&amp;runner=runner-1"',
+  );
+  expect(detail).toContain('href="#/runners/runner-1/history"');
+  expect(detail).not.toContain("Runner history range");
   expect(harness.html("detail-content")).toContain(">Logs<");
   expect(harness.html("detail-content")).not.toContain("Show recent logs");
   expect(harness.html("runner-actions")).toContain(">Pause runner<");
+  harness.navigate("#/runners/runner-1/history");
+  const history = harness.html("detail-content");
+  expect(history).toContain("Each point = 1 min");
+  expect(history).toContain("Activity markers (1)");
+  expect(history).toContain("Last 5 minutes");
+  expect(history).not.toContain(">Logs<");
+  expect(harness.html("runner-actions")).toBe("");
   harness.navigate("#/runners/runner-1?pod=gone&container=database");
   expect(harness.html("detail-content")).toContain("Runner no longer listed");
   expect(harness.html("runner-actions")).toBe("");
@@ -2231,6 +2262,12 @@ test("the global Refresh reloads Users, Jobs history, build jobs and unrouted Gi
   expect(refreshed()).toContainEqual(["job-history"]);
   expect(refreshed()).toContainEqual(["build-jobs"]);
   expect(refreshed()).toContainEqual(["github-unrouted"]);
+  harness.navigate("#/runners/runner-1");
+  clickRefresh();
+  expect(refreshed()).not.toContainEqual(["manager-history"]);
+  harness.navigate("#/runners/runner-1/history");
+  clickRefresh();
+  expect(refreshed()).toContainEqual(["manager-history"]);
 });
 
 test("Analytics tabs persist in the URL across reloads, keep focus on tab switches, collapse Filters by default, and place Job health and Custom metric inside Resources", async () => {

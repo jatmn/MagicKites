@@ -18,6 +18,10 @@ describe("dashboard navigation routes and redirects (#268)", () => {
       ["#/fleet?period=7d", { section: "fleet", period: "7d" }],
       ["#/runners", { section: "runners" }],
       ["#/runners/ci-01", { section: "runners", runnerId: "ci-01" }],
+      [
+        "#/runners/ci-01/history",
+        { section: "runners", runnerId: "ci-01", view: "history" },
+      ],
       ["#/pools", { section: "pools" }],
       ["#/pools/new", { section: "setup" }],
       ["#/pools/%6Eew", { section: "pools", poolId: "new" }],
