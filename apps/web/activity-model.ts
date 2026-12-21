@@ -876,7 +876,7 @@ export function describeActivity(entry: ActivityView): string {
         return `Retried ${count} failed ${count === 1 ? "job" : "jobs"} in build${buildNum}${hp} on ${where}, started by ${who(entry.actor)}.`;
       }
       if (entry.action === "pause-intake") {
-        return `Paused pool intake on ${where}, started by ${who(entry.actor)}.`;
+        return `Requested an intake pause on ${where}, started by ${who(entry.actor)}.`;
       }
       if (entry.action === "set-wait-threshold") {
         const seconds =
@@ -889,7 +889,7 @@ export function describeActivity(entry: ActivityView): string {
             : "updated threshold";
         return `Set queue wait alert to ${duration} on ${where}, started by ${who(entry.actor)}.`;
       }
-      return `Resumed pool intake on ${where}, started by ${who(entry.actor)}.`;
+      return `Requested intake resumption on ${where}, started by ${who(entry.actor)}.`;
     }
     const runners =
       typeof target === "object" && target !== null && "runners" in target
