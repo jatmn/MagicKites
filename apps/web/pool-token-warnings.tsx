@@ -95,7 +95,9 @@ export function classifyPoolTokenWarning(
 export function PoolTokenWarnings({
   warnings = [],
   warningDetails,
+  savedQueueKey,
 }: {
+  savedQueueKey?: string;
   warnings?: string[];
   warningDetails?: PoolTokenWarningDetail[];
 }) {
@@ -133,9 +135,10 @@ export function PoolTokenWarnings({
         <StatusBadge tone={hasCritical ? "critical" : "attention"}>
           {summary}
         </StatusBadge>
-        <strong>
+        <strong className="wrap-anywhere">
           Saved with{" "}
           {entries.length === 1 ? "1 warning" : `${entries.length} warnings`}
+          {savedQueueKey && ` for ${savedQueueKey}`}
         </strong>
       </div>
       <ul className="m-0 grid list-none gap-2 p-0">

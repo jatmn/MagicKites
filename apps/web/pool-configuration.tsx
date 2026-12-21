@@ -85,6 +85,8 @@ import {
 
 export interface Configuration {
   revision: number;
+  /** Pool revision at the last token rotation. Absent on older managers. */
+  agentTokenRevision?: number;
   namePattern: string;
   region: string;
   additionalRegions?: string[];
@@ -140,7 +142,19 @@ const fieldLabels: Record<string, string> = {
 
 interface SavedTokenWarnings {
   revision: number;
+  queue: QueueTarget;
   details: PoolTokenWarningDetail[];
+}
+
+function warningsFor(
+  saved: SavedTokenWarnings | null,
+  configuration?: Configuration | null,
+) {
+  if (!saved || !configuration) return saved;
+  const revision = configuration.agentTokenRevision ?? configuration.revision;
+  return revision === saved.revision && sameQueue(configuration, saved.queue)
+    ? saved
+    : null;
 }
 
 export function RunnerConfiguration({
@@ -150,16 +164,18 @@ export function RunnerConfiguration({
   active,
   onReload,
   fleetRevision,
-  savedWarnings,
+  fleetQueue,
+  savedWarnings = null,
   initialLoaded,
 }: {
   poolId: string;
   session: EditorSession;
   onSaved: (warnings: SavedTokenWarnings | null) => void;
   fleetRevision?: number | null | undefined;
+  fleetQueue?: string;
   savedWarnings?: SavedTokenWarnings | null;
   active: () => boolean;
-  onReload: (reason: "retry" | "discard") => void;
+  onReload: (warnings: SavedTokenWarnings | null) => void;
   /** Optional preloaded configuration for deterministic tests. */
   initialLoaded?: RunnerSetupSnapshot;
 }) {
@@ -304,6 +320,16 @@ export function RunnerConfiguration({
   const previousQueue = latest?.configuration.previousQueue;
   const outdatedDraft =
     current && current.revision !== latest?.configuration.revision;
+  // Before a fresh read, the cache can still hold the pre-save snapshot.
+  // A newer Fleet revision alone may just be a replacement starting.
+  const retainedWarnings =
+    savedWarnings &&
+    fleetRevision != null &&
+    fleetRevision > savedWarnings.revision &&
+    fleetQueue != null &&
+    fleetQueue !== savedWarnings.queue.queueKey
+      ? null
+      : warningsFor(savedWarnings, current ? latest?.configuration : undefined);
   // A move can begin or advance elsewhere. Refresh an untouched form,
   // but never replace a draft or submit it against a different revision.
   useEffect(() => {
@@ -313,8 +339,8 @@ export function RunnerConfiguration({
       !saving.current &&
       !progress.isError
     )
-      onReload("discard");
-  }, [outdatedDraft, progress.isError, onReload]);
+      onReload(retainedWarnings);
+  }, [outdatedDraft, progress.isError, onReload, retainedWarnings]);
   const canEditQueue =
     !previousQueue &&
     !outdatedDraft &&
@@ -558,20 +584,23 @@ export function RunnerConfiguration({
       if (!active()) return;
       if (response.ok) {
         const result = (await response.json().catch(() => null)) as {
-          configuration?: Pick<Configuration, "revision"> | null;
+          configuration?: Configuration | null;
           agentTokenPreflight?: AgentTokenPreflight;
         } | null;
         if (!active()) return;
-        // The guarded write advances exactly once. A concurrent edit may
-        // already be reflected in the manager's subsequent readback.
-        const revision = current.revision + 1;
+        // A rotation is recorded at the submitted revision plus one. The
+        // readback can already include a handoff or another token change.
         const details = preflightWarningDetails(result?.agentTokenPreflight);
-        onSaved(
-          details.length &&
-            (result?.configuration?.revision ?? revision) === revision
-            ? { revision, details }
-            : null,
-        );
+        const notice = change.agentToken
+          ? details.length
+            ? {
+                revision: current.revision + 1,
+                queue: change.queue ? queue : draftQueue,
+                details,
+              }
+            : null
+          : retainedWarnings;
+        onSaved(warningsFor(notice, result?.configuration));
         return;
       }
       const problem = (await response.json().catch(() => null)) as {
@@ -697,14 +726,12 @@ export function RunnerConfiguration({
         )
       : [];
 
-  // A failed read can leave an older snapshot in the query cache. Keep the
-  // warning through retries, but never show it for a different revision.
-  const warnings = savedWarnings &&
-    (!current || current.revision === savedWarnings.revision) &&
-    (latest?.configuration.revision ?? 0) <= savedWarnings.revision &&
-    (fleetRevision ?? 0) <= savedWarnings.revision && (
-      <PoolTokenWarnings warningDetails={savedWarnings.details} />
-    );
+  const warnings = retainedWarnings && (
+    <PoolTokenWarnings
+      savedQueueKey={retainedWarnings.queue.queueKey}
+      warningDetails={retainedWarnings.details}
+    />
+  );
   return (
     <>
       {!(loaded && current) && (
@@ -712,7 +739,10 @@ export function RunnerConfiguration({
           {warnings}
           <Alert
             actions={
-              <Button variant="outline" onClick={() => onReload("retry")}>
+              <Button
+                variant="outline"
+                onClick={() => onReload(retainedWarnings)}
+              >
                 Reload setup
               </Button>
             }
@@ -1122,7 +1152,7 @@ export function RunnerConfiguration({
                   !pending && (
                     <Button
                       variant="outline"
-                      onClick={() => onReload("discard")}
+                      onClick={() => onReload(retainedWarnings)}
                     >
                       Reload setup
                     </Button>
@@ -1144,6 +1174,7 @@ export function RunnerConfiguration({
 export function RunnerSetup({
   poolId,
   fleetRevision,
+  fleetQueue,
   session,
   onSaved,
 }: {
@@ -1151,6 +1182,7 @@ export function RunnerSetup({
   session: EditorSession;
   onSaved: () => void;
   fleetRevision: number | null;
+  fleetQueue: string;
 }) {
   const [version, setVersion] = useState(0);
   // Remount after a save to clear credentials and read the new revision.
@@ -1179,12 +1211,13 @@ export function RunnerSetup({
         session={session}
         active={active}
         fleetRevision={fleetRevision}
+        fleetQueue={fleetQueue}
         savedWarnings={savedWarnings}
         onSaved={(warnings) => {
           reload(warnings);
           onSaved();
         }}
-        onReload={(reason) => reload(reason === "retry" ? savedWarnings : null)}
+        onReload={reload}
       />
     </PageShell>
   );

@@ -1191,6 +1191,7 @@ export function startDashboard(options?: StartDashboardOptions) {
         <RunnerSetup
           poolId={key}
           fleetRevision={pool.revision}
+          fleetQueue={pool.queue}
           session={session}
           onSaved={onSaved}
         />

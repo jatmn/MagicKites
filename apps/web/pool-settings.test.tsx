@@ -1928,23 +1928,33 @@ test("Only a distinct Buildkite queue in the same cluster can roll with running 
 test("Runner setup reports remaining old runners and locks routing while allowing token repair", () => {
   const paused = {
     revision: 2,
+    queue: { clusterId: "cluster", queueId: "queue", queueKey: "ci-linux" },
     details: [
       { code: "queue-dispatch-paused", message: "Dispatch is paused." },
     ],
   };
   const unavailable = renderRunnerSetup(null, undefined, paused);
   expect(unavailable).toContain("Reload setup");
+  expect(unavailable).toContain("Saved with 1 warning for ci-linux");
   expect(unavailable).toContain("Unpause this queue in Buildkite");
   const newer = renderRunnerSetup(
-    { revision: 3, queueKey: "ci-next" },
+    { revision: 3, agentTokenRevision: 2, queueKey: "ci-next" },
     undefined,
     paused,
   );
   expect(newer).not.toContain("Unpause this queue in Buildkite");
   expect(newer).not.toContain("Queue paused");
+  expect(
+    renderRunnerSetup(
+      { revision: 3, agentTokenRevision: 3 },
+      undefined,
+      paused,
+    ),
+  ).not.toContain("Queue paused");
   const html = renderRunnerSetup(
     {
-      revision: 2,
+      revision: 3,
+      agentTokenRevision: 2,
       previousQueue: {
         clusterId: "cluster",
         queueId: "old-id",
