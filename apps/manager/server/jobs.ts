@@ -564,6 +564,10 @@ export function computeReorderTarget(
   };
 }
 
+function acceptsGitHub(pool: PoolSnapshot) {
+  return pool.routingBackend === "shared" || pool.routingBackend === "github";
+}
+
 function matchPoolForJob(
   job: Pick<BuildkiteLiveJob, "queue" | "agentQueryRules">,
   pools: readonly PoolSnapshot[],
@@ -1195,10 +1199,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       "position" | "poolId" | "poolName" | "waitingReason" | "waitSeconds"
     >;
     const waitingByBucket = new Map<string, Waiting[]>();
-    const supervised = pools.filter(
-      (pool) =>
-        pool.routingBackend === "shared" || pool.routingBackend === "github",
-    );
+    const supervised = pools.filter(acceptsGitHub);
     const provider =
       live && supervised.some((pool) => pool.routingBackend === "shared")
         ? new Map(live.waiting.map((job) => [job.id, job]))
@@ -1527,17 +1528,32 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
   async function readQueueSummaries(
     scope: { allPools: true } | { poolIds: readonly string[] },
   ): Promise<ReadonlyMap<string, PoolQueueAlertSummary>> {
-    if (!options.buildkite.listLiveJobs) return new Map();
     await ensureSettingsLoaded();
-    const [pools, live] = await Promise.all([
-      options.readPools(scope),
-      // Oldest-wait alerts measure against now, so they never use an old snapshot.
-      readLiveJobs().catch(() => null),
+    const pools = await options.readPools(scope);
+    const supervised = pools.filter(acceptsGitHub).map((pool) => pool.id);
+    // Only Buildkite needs a fresh provider read. The dispatch view excludes
+    // held, claimed and completed Actions jobs using the same rules as Jobs.
+    const [live, waits] = await Promise.all([
+      pools.some((pool) => pool.routingBackend !== "github")
+        ? readLiveJobs().catch(() => null)
+        : null,
+      supervised.length
+        ? options.store
+            .runBatch([
+              {
+                sql: `SELECT pool_id, count(*) AS depth, min(arrived_at) AS oldest
+                      FROM dispatch_queue WHERE source = 'github' AND state = 'waiting'
+                      AND pool_id IN (SELECT value FROM json_each($pools)) GROUP BY pool_id`,
+                args: { $pools: JSON.stringify(supervised) },
+              },
+            ])
+            .catch(() => null)
+        : null,
     ]);
-    if (!live) return new Map();
     const time = now();
     const map = new Map<string, PoolQueueAlertSummary>();
     for (const pool of pools) {
+      if (!live && (!waits || !acceptsGitHub(pool))) continue;
       map.set(pool.id, {
         poolId: pool.id,
         poolName: pool.name,
@@ -1549,7 +1565,16 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         oldestWaitAlertThresholdSeconds: thresholdForPool(pool.id),
       });
     }
-    for (const job of live.waiting) {
+    for (const row of waits?.[0] ?? []) {
+      const summary = map.get(String(row.pool_id));
+      if (!summary) continue;
+      summary.queueDepth = Number(row.depth);
+      summary.oldestWaitSeconds = Math.max(
+        0,
+        Math.floor((time - Number(row.oldest)) / 1_000),
+      );
+    }
+    for (const job of live?.waiting ?? []) {
       const pool = matchPoolForJob(job, pools);
       if (!pool) continue;
       const summary = map.get(pool.id);
