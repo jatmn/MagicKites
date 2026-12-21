@@ -267,6 +267,7 @@ test("reads overview indicators and keeps missing pod measurements distinct from
         regions: [
           {
             region: "DE",
+            status: "progressing",
             pods: [
               {
                 name: "pod-a",
@@ -301,6 +302,7 @@ test("reads overview indicators and keeps missing pod measurements distinct from
         regions: [
           {
             region: "DE",
+            status: "progressing",
             pods: [
               {
                 name: "pod-a",

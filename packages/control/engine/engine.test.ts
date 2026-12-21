@@ -37,6 +37,7 @@ import type {
 import type { BuildkiteRegistration } from "../../providers/buildkite.ts";
 import {
   BunnyWriteClient,
+  runnerContainerNames,
   type RunnerAppRequest,
 } from "../../providers/bunny.ts";
 import { ProviderError, ProviderWriteError } from "../../providers/http.ts";
@@ -236,8 +237,9 @@ async function fixture(
       },
       getOverview: async (appId) => {
         const app = apps.find(({ id }) => id === appId) ?? missing();
-        const replicas =
-          calls.create.find(({ name }) => name === app.name)?.replicas ?? 1;
+        const request = calls.create.find(({ name }) => name === app.name);
+        const replicas = request?.replicas ?? 1;
+        const names = runnerContainerNames(request?.runnerContainers ?? 1);
         return {
           status: "active",
           activeInstances: replicas,
@@ -255,7 +257,13 @@ async function fixture(
                 ephemeralStorageBytes: 0,
                 ephemeralStorageLimitBytes: 0,
                 outboundBytesPerSecond: 0,
-                containers: [],
+                containers: names.map((name) => ({
+                  id: name,
+                  name,
+                  status: "ready",
+                  restarts: 0,
+                  exitCode: null,
+                })),
               })),
             },
           ],
@@ -4172,7 +4180,7 @@ const cacheSidecar = {
 
 /**
  * Save a sidecar for pool-a and have Bunny report each app with the named containers, all deployed and
- * ready. `runner` copies the app's runner image; any other name reports the sidecar image.
+ * ready. Runner containers copy the app's image and the cache uses its own pin.
  */
 async function sidecarPool(
   f: Awaited<ReturnType<typeof fixture>>,
@@ -4194,7 +4202,7 @@ async function sidecarPool(
     return {
       ...app,
       containers: names().map((name, index) =>
-        name === "runner" && runner
+        name !== cacheSidecar.name && runner
           ? {
               id: `container-${index}`,
               name,
@@ -4224,6 +4232,97 @@ async function sidecarPool(
     return overview;
   };
 }
+
+test.each(["startup", "late scale"] as const)(
+  "%s verifies packed runner slots, every replica and the sidecar pins",
+  async (mode) => {
+    const f = await fixture({ poolCeiling: 4 });
+    await sidecarPool(f, () => ["runner-1", "runner-2", cacheSidecar.name]);
+    const id = await f.submit("pool-a", "scale", {
+      runners: 4,
+      packing: [
+        { appIndex: 1, role: "primary", containersPerPod: 2, replicas: 2 },
+      ],
+    });
+    expect((await advance(f.deps, id)).outcome).toBe("created");
+    const appId = f.runners()[0]?.appId;
+    if (!appId) throw new Error("missing packed app");
+    const overview = await f.deps.bunny.getOverview(appId);
+    const pods = overview.regions[0]?.pods;
+    const first = pods?.[0];
+    const second = pods?.[1];
+    if (!first || !second || !pods) throw new Error("missing replicas");
+    f.deps.bunny.getOverview = async () => overview;
+    for (const pod of pods)
+      for (const slot of [1, 2])
+        f.register(appId, { bunnyPodId: pod.name, name: `pool-a-01-c${slot}` });
+    if (mode === "late scale") {
+      f.advanceTime(15 * 60_000);
+      expect((await advance(f.deps, id)).outcome).toBe("registration-timeout");
+    }
+    const verify = async () => {
+      f.advanceTime(15_000);
+      if (mode === "startup") await advance(f.deps, id);
+      else await runPass({ ...f.deps, store: f.store });
+      return f.runners()[0]?.state;
+    };
+    const last = f.registrations.at(-1);
+    const cache = second.containers.at(-1);
+    if (!last || !cache) throw new Error("missing replica");
+    pods.pop();
+    expect(await verify()).toBe("starting");
+    pods.push(second);
+    last.bunnyPodId = first.name;
+    expect(await verify()).toBe("starting");
+    last.bunnyPodId = second.name;
+    last.name = "pool-a-01-c1";
+    expect(await verify()).toBe("starting");
+    last.name = "pool-a-01-c2";
+    const agentId = last.id;
+    last.id = f.registrations[0]?.id ?? "";
+    expect(await verify()).toBe("starting");
+    last.id = agentId;
+    cache.ready = false;
+    expect(await verify()).toBe("starting");
+    cache.ready = true;
+    if (mode === "late scale") {
+      const app = await f.deps.bunny.getApp(appId);
+      const sidecar = app.containers.at(-1);
+      if (!sidecar) throw new Error("missing app template");
+      f.deps.bunny.getApp = async () => {
+        throw new ProviderError("unavailable");
+      };
+      expect(await verify()).toBe("starting");
+      f.deps.bunny.getApp = async () => ({ ...app, name: "another-app" });
+      expect(await verify()).toBe("starting");
+      // A valid single-runner template is still the wrong shape for these packed pods.
+      f.deps.bunny.getApp = async () => ({
+        ...app,
+        containers: [
+          { ...sidecar, name: "runner", imageDigest: digest },
+          sidecar,
+        ],
+      });
+      expect(await verify()).toBe("starting");
+      f.deps.bunny.getApp = async () => app;
+      sidecar.imageDigest = digest;
+      expect(await verify()).toBe("starting");
+      sidecar.imageDigest = cacheSidecar.image.digest;
+      expect(
+        await setPoolConfiguration(f.store, {
+          poolId: "pool-a",
+          revision: poolRevision(f),
+          actor: "fixture-actor",
+          now: f.now,
+          extraContainers: [
+            { ...cacheSidecar, image: { ...cacheSidecar.image, digest } },
+          ],
+        }),
+      ).toBe("saved");
+    }
+    expect(await verify()).toBe("ready");
+  },
+);
 
 async function rollsOutSidecarRunner(poolCeiling: number) {
   const f = await fixture({ poolCeiling });
@@ -6521,7 +6620,7 @@ test("multi-container pool unseals sidecar env for createRunnerApp, gates on exp
   });
   f.deps.bunny.getApp = async (appId) => ({
     id: appId,
-    name: "pool-a-01",
+    name: f.apps.find((app) => app.id === appId)?.name ?? "",
     status: "Running",
     containers: [
       {
@@ -6765,7 +6864,7 @@ test("engine provisions packed multi-container runner apps with replicas, enforc
     f.register(primaryAppId, {
       id: `pri-agent-${i}`,
       graphqlId: `gql-pri-${i}`,
-      name: `pool-a-01-c${i}`,
+      name: `pool-a-01-c${((i - 1) % 3) + 1}`,
       bunnyPodId: `pod-${primaryAppId}-${Math.ceil(i / 3)}`,
     });
   // Wait for all nine agents across the three replicas.
@@ -6774,6 +6873,13 @@ test("engine provisions packed multi-container runner apps with replicas, enforc
   f.advanceTime(15_000);
   expect((await advance(f.deps, opUp)).outcome).toBe("registration-pending");
   for (let i = 3; i <= 9; i++) registerPrimary(i);
+  const { getOverview } = f.deps.bunny;
+  const partial = await getOverview(primaryAppId);
+  partial.regions[0]?.pods.splice(1);
+  f.deps.bunny.getOverview = async () => partial;
+  f.advanceTime(15_000);
+  expect((await advance(f.deps, opUp)).outcome).toBe("containers-not-ready");
+  f.deps.bunny.getOverview = getOverview;
   f.advanceTime(15_000);
   expect((await advance(f.deps, opUp)).outcome).toBe("registered");
 
@@ -6865,7 +6971,7 @@ test("the control loop promotes a packed app that registers every agent after it
       jobId: null,
       lastJobFinishedAt: null,
       bunnyAppId: appId,
-      bunnyPodId: "pod-1",
+      bunnyPodId: `pod-${appId}`,
       bunnyRegion: "DE",
       runnerRelease: "0.2.0",
     });
@@ -6879,6 +6985,30 @@ test("the control loop promotes a packed app that registers every agent after it
   expect(f.runners().map(({ state }) => state)).toEqual(["starting"]);
 
   register(3);
+  const app = await f.deps.bunny.getApp(appId);
+  const overview = await f.deps.bunny.getOverview(appId);
+  f.deps.bunny.getOverview = async () => overview;
+  f.deps.bunny.getApp = async () => app;
+  const last = f.registrations.at(-1);
+  if (!last) throw new Error("missing registration");
+  last.name = "pool-a-01-c2";
+  await runPass(loop);
+  expect(f.runners().map(({ state }) => state)).toEqual(["starting"]);
+  last.name = "pool-a-01-c3";
+  overview.status = "progressing";
+  await runPass(loop);
+  expect(f.runners().map(({ state }) => state)).toEqual(["starting"]);
+  overview.status = "active";
+  app.status = "progressing";
+  await runPass(loop);
+  expect(f.runners().map(({ state }) => state)).toEqual(["starting"]);
+  app.status = "active";
+  const region = overview.regions[0];
+  if (!region) throw new Error("missing region");
+  region.status = "progressing";
+  await runPass(loop);
+  expect(f.runners().map(({ state }) => state)).toEqual(["starting"]);
+  region.status = "active";
   await runPass(loop);
   expect(f.runners().map(({ state }) => state)).toEqual(["ready"]);
 });
@@ -7136,17 +7266,18 @@ test("replace-runner refreshing a 1x1 remainder in a 10-runner packed pool (3x3 
   });
   expect((await advance(f.deps, opUp)).outcome).toBe("created");
   const primaryRunner = f.runners()[0]!;
+  if (!primaryRunner.appId) throw new Error("missing primary app");
   for (let i = 1; i <= 9; i++) {
     f.registrations.push({
       id: `pri-${i}`,
       graphqlId: `gql-pri-${i}`,
-      name: `pool-a-01-c${i}`,
+      name: `pool-a-01-c${((i - 1) % 3) + 1}`,
       queue: "queue-pool-a",
       connectionState: "connected",
       jobId: null,
       lastJobFinishedAt: null,
       bunnyAppId: primaryRunner.appId!,
-      bunnyPodId: `pod-pri-${Math.ceil(i / 3)}`,
+      bunnyPodId: `pod-${primaryRunner.appId}-${Math.ceil(i / 3)}`,
       bunnyRegion: "DE",
       runnerRelease: "0.2.0",
     });
@@ -7421,6 +7552,8 @@ test("a shared runner moves to the new canonical host before credential expiry",
 
 test("GitHub-only readiness needs authenticated renewal and drains without Buildkite", async () => {
   const f = await fixture();
+  // A supervisor can verify its one pod and sidecar without a Buildkite pod tag.
+  await sidecarPool(f);
   f.observe
     .run(`UPDATE pools SET routing_backend = 'github', org_slug = NULL, cluster_id = NULL, queue_id = NULL,
     queue_key = NULL, encrypted_agent_token = NULL, image_name = 'github-actions-runner' WHERE pool_id = 'pool-a'`);
