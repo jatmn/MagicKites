@@ -2309,12 +2309,23 @@ test("a runner whose Bunny image changed outside MagicKites reports the drift, o
   f.advanceTime(10_000);
   await drift(scale);
   expect(events()).toEqual(seen);
-  const { deadline } = f.observe
-    .query("SELECT deadline FROM operations WHERE id = ?")
-    .get(scale) as { deadline: number };
-  f.advanceTime(deadline - f.now);
+  const toDeadline = (id: string) => {
+    const { deadline } = f.observe
+      .query("SELECT deadline FROM operations WHERE id = ?")
+      .get(id) as { deadline: number };
+    f.advanceTime(deadline - f.now);
+  };
+  toDeadline(scale);
   await drift(scale);
   expect(await f.view(scale)).toMatchObject({ phase: "deferred" });
+  // A later blocker replaces the drift, so the deadline doesn't report it.
+  const busy = await f.submit("pool-a", "scale", { runners: 0 });
+  await drift(busy);
+  for (const { id } of f.registrations) f.agentState(id).busy = true;
+  expect((await advance(f.deps, busy)).outcome).toBe("no-idle-runner");
+  toDeadline(busy);
+  expect((await advance(f.deps, busy)).outcome).toBe("deadline");
+  for (const { id } of f.registrations) f.agentState(id).busy = false;
 
   // The row is stale, but the app and its agent both run the pool's release.
   f.deps.bunny.getApp = getApp;

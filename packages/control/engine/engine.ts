@@ -3122,6 +3122,13 @@ async function chooseRetirement(
           progress: { imageDrift: storedDrift },
         })
       : step.finish("deferred", "deadline");
+  // Another blocker replaces a drift diagnosis, so the deadline won't report stale digests.
+  const wait = async (outcome: string): Promise<AdvanceResult> => {
+    const nextAt = now + pollMs;
+    if (!storedDrift) return step.later(nextAt, outcome);
+    await step.commit({ phase: step.phase, progress, nextAt, outcome });
+    return { nextAt, outcome };
+  };
   let registrations: Registration[];
   try {
     registrations = await step.routing.listRegistrations(
@@ -3281,10 +3288,7 @@ async function chooseRetirement(
   if (spare && !candidates.length)
     return step.finish("deferred", "stale-surplus");
   if (!candidates.length && !(shutdown && busy.length)) {
-    return step.later(
-      now + pollMs,
-      coolingDown ? "pool-power-drain-backoff" : "no-idle-runner",
-    );
+    return wait(coolingDown ? "pool-power-drain-backoff" : "no-idle-runner");
   }
   // Runners on an older release go first: by image digest, as the control loop's upgrades judge it.
   const expectedDigest = effectivePoolDigest(state.pool);
@@ -3378,7 +3382,7 @@ async function chooseRetirement(
     });
     return { nextAt, outcome: "retirement-image-drift" };
   }
-  return step.later(now + pollMs, "retirement-identity-unknown");
+  return wait("retirement-identity-unknown");
 }
 
 /** Check the original app even if its agents have gone or the limits service is down.
