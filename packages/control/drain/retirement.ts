@@ -70,6 +70,7 @@ export type DrainObservation = {
         state: "disconnected" | "lost" | "stopped" | "unknown";
         agentId: string;
       };
+  siblings?: DrainObservation["agent"][];
   membership: { complete: boolean; matchingAgentIds: readonly string[] };
   activity: {
     scope: RetirementPlan["activityScope"];
@@ -179,7 +180,16 @@ type Phase =
       observeAfter?: number;
     };
 
-export type RetirementState = { plan: RetirementPlan; phase: Phase };
+type Sibling = Pick<RetirementPlan, "podId" | "agentId"> & {
+  pause?: OwnedPause;
+};
+
+export type RetirementState = {
+  plan: RetirementPlan;
+  phase: Phase;
+  /** The other registrations bound to this app. Only one mutation may be in flight. */
+  siblings?: Sibling[];
+};
 
 type Mutation =
   | {
@@ -285,13 +295,50 @@ function validatePlan(plan: RetirementPlan) {
   }
 }
 
-export function beginRetirement(plan: RetirementPlan): RetirementState {
+export function beginRetirement(
+  plan: RetirementPlan,
+  siblings: Pick<Sibling, "podId" | "agentId">[] = [],
+): RetirementState {
   validatePlan(plan);
-  return { plan: { ...plan }, phase: { kind: "inspect" } };
+  const ids = new Set([plan.agentId]);
+  for (const { agentId, podId } of siblings) {
+    validatePlan({ ...plan, agentId, podId });
+    if (ids.has(agentId)) throw new RangeError("duplicate retirement agent");
+    ids.add(agentId);
+  }
+  return {
+    plan: { ...plan },
+    phase: { kind: "inspect" },
+    ...(siblings.length
+      ? { siblings: siblings.map(({ agentId, podId }) => ({ agentId, podId })) }
+      : {}),
+  };
+}
+
+// Move the per-agent state machine to the next sibling. Keep the entire bound
+// roster, including exact expiries from earlier pause readbacks, across restarts.
+function selectSibling(
+  state: RetirementState,
+  next: Sibling,
+  phase: Phase,
+  pause?: OwnedPause,
+): RetirementDecision {
+  const { agentId, podId } = state.plan;
+  return transition(
+    {
+      ...state,
+      plan: { ...state.plan, agentId: next.agentId, podId: next.podId },
+      siblings: [
+        ...(state.siblings ?? []).filter((member) => member !== next),
+        { agentId, podId, ...(pause ? { pause } : {}) },
+      ],
+    },
+    phase,
+  );
 }
 
 function transition(state: RetirementState, phase: Phase): RetirementDecision {
-  return { kind: "transition", state: { plan: state.plan, phase } };
+  return { kind: "transition", state: { ...state, phase } };
 }
 
 function wait(
@@ -344,37 +391,63 @@ function matchingRegistration(
   return agent;
 }
 
+/** The whole app must still be exclusively accounted for, including each replica. */
 function exclusiveRegistration(
-  plan: RetirementPlan,
-  observation?: DrainObservation,
-): ConnectedAgent | undefined {
-  if (!observation || observation.app.state !== "present") return;
+  state: RetirementState,
+  observation: DrainObservation,
+): ConnectedAgent[] | undefined {
+  const { plan, siblings = [] } = state;
   const { app, membership } = observation;
+  if (app.state !== "present") return;
+  const pods = new Set([plan.podId, ...siblings.map(({ podId }) => podId)]);
   if (
     !Array.isArray(app.podIds) ||
-    app.podIds.length !== 1 ||
+    app.podIds.length !== pods.size ||
+    (siblings.length && app.activeInstances !== pods.size) ||
     !Array.isArray(membership.matchingAgentIds) ||
-    membership.matchingAgentIds.length !== 1
-  ) {
+    membership.matchingAgentIds.length !== siblings.length + 1
+  )
     return;
+  const agent = matchingRegistration(plan, observation);
+  if (!agent) return;
+  const agents = [agent];
+  for (const { agentId, podId } of siblings) {
+    const other = observation.siblings?.find(
+      (sibling) => sibling.agentId === agentId,
+    );
+    if (!other) return;
+    const match = matchingRegistration(
+      { ...plan, agentId, podId },
+      { ...observation, agent: other },
+    );
+    if (!match) return;
+    agents.push(match);
   }
-  return matchingRegistration(plan, observation);
+  return agents;
 }
 
-function removed(
-  plan: RetirementPlan,
+export function retirementRemoved(
+  state: RetirementState,
   observation?: DrainObservation,
 ): boolean {
-  return (
-    observation?.app.state === "absent" &&
-    observation.app.appId === plan.appId &&
-    (observation.agent.state === "disconnected" ||
-      observation.agent.state === "lost" ||
-      observation.agent.state === "stopped") &&
-    observation.agent.agentId === plan.agentId &&
-    observation.membership.complete === true &&
-    Array.isArray(observation.membership.matchingAgentIds) &&
-    observation.membership.matchingAgentIds.length === 0
+  if (
+    !observation ||
+    observation.app.state !== "absent" ||
+    observation.app.appId !== state.plan.appId ||
+    observation.membership.complete !== true ||
+    !Array.isArray(observation.membership.matchingAgentIds) ||
+    observation.membership.matchingAgentIds.length !== 0
+  )
+    return false;
+  const agents = [observation.agent, ...(observation.siblings ?? [])];
+  return [state.plan, ...(state.siblings ?? [])].every(({ agentId }) =>
+    agents.some(
+      (agent) =>
+        agent.agentId === agentId &&
+        (agent.state === "disconnected" ||
+          agent.state === "lost" ||
+          agent.state === "stopped"),
+    ),
   );
 }
 
@@ -458,7 +531,7 @@ function proposal(
 ): RetirementDecision {
   return {
     kind: "mutate",
-    state: { plan: state.plan, phase },
+    state: { ...state, phase },
     command,
     observedAt: observation.observedAt,
     sendBefore,
@@ -491,7 +564,7 @@ export function recordUnsentDispatch(
   state: RetirementState,
   now: number,
 ): RetirementState {
-  const { plan, phase } = state;
+  const { phase } = state;
   const pendingResume =
     phase.kind === "resume-readback" ||
     (phase.kind === "needs-attention" && phase.unresolved === "resume");
@@ -507,13 +580,13 @@ export function recordUnsentDispatch(
   }
   if (phase.kind === "pause-readback") {
     return {
-      plan,
+      ...state,
       phase: { kind: "deferred", reason: "dispatch-skipped", pause: "none" },
     };
   }
   if (phase.kind === "delete-readback") {
     return {
-      plan,
+      ...state,
       phase: {
         kind: "release",
         pause: phase.pause,
@@ -534,11 +607,11 @@ export function recordUnsentDispatch(
   };
   if (now >= verifyBy) {
     return {
-      plan,
+      ...state,
       phase: { kind: "needs-attention", unresolved: "owned-pause", ...cleanup },
     };
   }
-  return { plan, phase: { kind: "release", verifyBy, ...cleanup } };
+  return { ...state, phase: { kind: "release", verifyBy, ...cleanup } };
 }
 
 function afterCommand(
@@ -555,7 +628,7 @@ function afterCommand(
       ? observation
       : undefined;
   const { plan } = state;
-  if (phase.kind === "delete-readback" && removed(plan, evidence)) {
+  if (phase.kind === "delete-readback" && retirementRemoved(state, evidence)) {
     return transition(state, { kind: "done" });
   }
 
@@ -576,19 +649,33 @@ function afterCommand(
       expiry >= phase.issued.proposedAt + duration - observationMaxAge &&
       expiry <= phase.issued.verifyBy + duration
     ) {
-      return transition(state, {
-        kind: "drain",
-        pause: {
-          disposition: "acknowledged",
-          confirmedAt: evidence.observedAt,
-          expiresAt: expiry,
-        },
-      });
+      const pause: OwnedPause = {
+        disposition: "acknowledged",
+        confirmedAt: evidence.observedAt,
+        expiresAt: expiry,
+      };
+      const next = state.siblings?.find((member) => !member.pause);
+      if (next) return selectSibling(state, next, { kind: "inspect" }, pause);
+      return transition(state, { kind: "drain", pause });
     }
   }
 
+  // A sibling acquired an operator pause while our pause was in flight.
+  // Keep it intact and release the others that we have already confirmed.
+  if (
+    state.siblings &&
+    phase.kind === "pause-readback" &&
+    canAttributePause(input.gates) &&
+    agent?.pause.state === "paused" &&
+    agent.pause.note !== null &&
+    agent.pause.note !== pauseNote(plan)
+  )
+    return defer(state, input, "pre-existing-pause");
   if (phase.kind === "resume-readback" && canAttributePause(input.gates)) {
-    if (removed(plan, evidence) || agent?.pause.state === "unpaused") {
+    if (
+      retirementRemoved(state, evidence) ||
+      agent?.pause.state === "unpaused"
+    ) {
       return transition(state, {
         kind: "deferred",
         reason: phase.reason,
@@ -661,7 +748,7 @@ function releasePause(
       ? observation
       : undefined;
   const agent = matchingRegistration(plan, evidence);
-  if (removed(plan, evidence))
+  if (retirementRemoved(state, evidence))
     return transition(state, {
       kind: "deferred",
       reason: phase.reason,
@@ -680,7 +767,11 @@ function releasePause(
     canAttribute &&
     agent?.pause.state === "paused" &&
     agent.pause.note !== null &&
-    agent.pause.note !== pauseNote(plan)
+    (agent.pause.note !== pauseNote(plan) ||
+      (state.siblings &&
+        agent.pause.expiresAt !== null &&
+        Number.isSafeInteger(agent.pause.expiresAt) &&
+        agent.pause.expiresAt !== phase.pause.expiresAt))
   ) {
     return transition(state, {
       kind: "deferred",
@@ -760,8 +851,18 @@ export function advanceRetirement(
 
   const observation = freshObservation(input);
   switch (phase.kind) {
+    case "deferred": {
+      const next = state.siblings?.find((member) => member.pause);
+      if (next?.pause)
+        return selectSibling(state, next, {
+          kind: "release",
+          reason: phase.reason,
+          pause: next.pause,
+          verifyBy: now + verifyWindow,
+        });
+      return { kind: "settled", state };
+    }
     case "done":
-    case "deferred":
       return { kind: "settled", state };
     case "needs-attention":
       switch (phase.unresolved) {
@@ -808,15 +909,31 @@ export function advanceRetirement(
     observation.observedAt < phase.pause.confirmedAt
       ? undefined
       : observation;
-  if (removed(plan, retirementEvidence))
+  if (retirementRemoved(state, retirementEvidence))
     return transition(state, { kind: "done" });
   if (!canRetire(input.gates))
     return defer(state, input, "capability-or-authority");
   if (now >= plan.deadline) return defer(state, input, "deadline");
 
-  const agent = exclusiveRegistration(plan, retirementEvidence);
-  if (!agent || !retirementEvidence)
+  const agents =
+    retirementEvidence && exclusiveRegistration(state, retirementEvidence);
+  const agent = agents?.[0];
+  if (!agent || !agents || !retirementEvidence)
     return wait(now, plan.deadline, "observation");
+  for (const [index, sibling] of (state.siblings ?? []).entries()) {
+    const other = agents[index + 1];
+    if (!other || other.pause.state === "unknown")
+      return wait(now, plan.deadline, "observation");
+    if (sibling.pause) {
+      if (
+        !samePause(plan, sibling.pause, other.pause, now) ||
+        sibling.pause.expiresAt < now + dispatchWindow + mutationTimeout
+      )
+        return defer(state, input, "pause-changed");
+    } else if (other.pause.state === "paused") {
+      return defer(state, input, "pre-existing-pause");
+    }
+  }
   const activity = retirementEvidence.activity;
   const activityId =
     plan.activityScope === "pool" ? plan.poolId : plan.runnerId;
@@ -824,11 +941,13 @@ export function advanceRetirement(
     activity.scope !== plan.activityScope ||
     activity.scopeId !== activityId ||
     activity.state === "unknown" ||
-    agent.activity === "unknown"
+    agents.some((member) => member.activity === "unknown")
   ) {
     return wait(now, plan.deadline, "observation");
   }
-  const busy = activity.state !== "idle" || agent.activity !== "idle";
+  const busy =
+    activity.state !== "idle" ||
+    agents.some((member) => member.activity !== "idle");
   if (plan.shutdown === true) {
     // A shutdown drain keeps its pause while a job runs: no new job starts, and the running one finishes.
     // The wait holds only while that pause is still the one it set; a lost or changed pause goes through
