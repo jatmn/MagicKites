@@ -9,6 +9,7 @@ import { recordAnalyticsJobsBatch } from "../../../packages/control/store/analyt
 import type { JobHistoryPage } from "../../../packages/control/store/job-history.ts";
 import { readActivity } from "../../../packages/control/store/activity.ts";
 import {
+  archivePool,
   createPool,
   setPoolConfiguration,
 } from "../../../packages/control/store/operations.ts";
@@ -191,6 +192,7 @@ async function createTestHarness(
           force?: boolean;
         }) => Promise<BuildkiteLiveJobsSnapshot>);
     nowMs?: number;
+    poolCreatedAt?: number;
     thresholdSeconds?: number;
     approvalGuard?: (
       user: number,
@@ -241,7 +243,7 @@ async function createTestHarness(
         runnerRefreshMinutes: null,
       }),
       actorId: "100",
-      now: nowMs,
+      now: options.poolCreatedAt ?? nowMs - 600_000,
       namePrefix: prefix,
     });
   }
@@ -951,6 +953,16 @@ test("reorder supports up/down/top in place and cancel-and-requeue fallback with
 
 test("retry and retry-build support normal and high priority retries and record audit entries", async () => {
   const h = await createTestHarness();
+  // A later change to an unrelated key leaves A's direct jobs retryable.
+  expect(
+    await setPoolConfiguration(h.store, {
+      poolId: "pool-b",
+      revision: 0,
+      actor: "100",
+      now: 1_700_000_600_000,
+      queue: { clusterId: "cluster", queueId: "other", queueKey: "other" },
+    }),
+  ).toBe("saved");
 
   const retrySingle = await h.post(
     "/v1/jobs/retry",
@@ -1044,6 +1056,9 @@ test("reusing a Buildkite queue never transfers past jobs or retry grants", asyn
   ]);
   expect(await failures(300)).toEqual([failedJob2Id]);
   expect(await failures(200)).toEqual([failedJob1Id]);
+  expect(
+    (await (await h.get("/v1/jobs", 200)).json()).recentFailed,
+  ).toMatchObject([{ id: failedJob1Id, retryEligible: false }]);
 
   const build = { pipelineSlug: "app", buildNumber: 11 };
   const retry = (user: number) =>
@@ -1075,6 +1090,63 @@ test("reusing a Buildkite queue never transfers past jobs or retry grants", asyn
   expect(await failures(300)).toEqual([]);
   expect((await h.post("/v1/jobs/retry-build", build, 300)).status).toBe(404);
 });
+
+test.each(["creation", "move", "archive", "legacy"])(
+  "queue fallback excludes failures before sole ownership by %s",
+  async (boundary) => {
+    const now = 1_700_000_575_000;
+    const h = await createTestHarness({
+      nowMs: now + 25_000,
+      ...(boundary === "creation" ? { poolCreatedAt: now } : {}),
+    });
+    if (boundary !== "creation") {
+      // A scoped manager cannot see B. It shared the key before leaving.
+      await h.store.runBatch([
+        { sql: "UPDATE pools SET queue_key='ci-linux' WHERE pool_id='pool-b'" },
+      ]);
+      if (boundary === "archive") {
+        expect(await archivePool(h.store, "pool-b", 0, "100", now)).toBe(
+          "archived",
+        );
+      } else {
+        expect(
+          await setPoolConfiguration(h.store, {
+            poolId: "pool-b",
+            revision: 0,
+            actor: "100",
+            now,
+            queue: { clusterId: "cluster", queueId: "gpu", queueKey: "ci-gpu" },
+          }),
+        ).toBe("saved");
+        if (boundary === "legacy")
+          await h.store.runBatch([
+            {
+              sql: "UPDATE operations SET progress_json='{}' WHERE kind='pool-configuration'",
+            },
+          ]);
+      }
+    }
+    expect(
+      (await (await h.get("/v1/jobs", 200)).json()).recentFailed,
+    ).toMatchObject([{ id: failedJob2Id, retryEligible: true }]);
+    const build = { pipelineSlug: "app", buildNumber: 11 };
+    expect(
+      (await h.post("/v1/jobs/retry", { ...build, jobId: failedJob1Id }, 200))
+        .status,
+    ).toBe(404);
+    expect(
+      (
+        await h.post(
+          "/v1/jobs/retry-build",
+          { ...build, jobIds: [failedJob1Id] },
+          200,
+        )
+      ).status,
+    ).toBe(404);
+    expect(h.calls.retried).toEqual([]);
+    expect(h.calls.retriedBuilds).toEqual([]);
+  },
+);
 
 test("oldest-wait threshold surfaces a queue-wait-high alert in computeAlerts", async () => {
   const h = await createTestHarness({ thresholdSeconds: 300 });

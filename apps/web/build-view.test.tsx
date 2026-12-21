@@ -350,6 +350,7 @@ test("retries remain distinct and take precedence over stale live data while wai
     finishedAt: 12000,
     exitStatus: null,
     failureReason: null,
+    retryEligible: true,
     retriedInJobId: null,
     retriedInJobUrl: null,
     conclusion: null,

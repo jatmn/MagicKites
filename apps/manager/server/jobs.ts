@@ -144,6 +144,7 @@ export interface WaitingJobItem {
 
 export interface RecentFailedJobItem extends JobEnding {
   id: string;
+  retryEligible: boolean;
   buildId: string;
   buildNumber: number;
   pipelineSlug: string;
@@ -1453,13 +1454,15 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     const failures = live?.recentFailed ?? [];
     const owners = await failedJobPools(failures, pools);
     for (const job of failures) {
-      const poolId = owners.get(job.id)?.poolId ?? null;
+      const owner = owners.get(job.id);
+      const poolId = owner?.poolId ?? null;
       if (optionsFilter?.poolId && poolId !== optionsFilter.poolId) continue;
       if (poolId !== null ? !allowedPools.has(poolId) : !canSeeUnmatched)
         continue;
       const pool = pools.find((p) => p.id === poolId);
       recentFailed.push({
         id: job.id,
+        retryEligible: !!owner?.retryPoolId,
         buildId: job.buildId,
         buildNumber: job.buildNumber,
         pipelineSlug: job.pipelineSlug,
