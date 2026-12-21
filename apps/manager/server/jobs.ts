@@ -784,6 +784,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     options.oldestWaitAlertThresholdSeconds ??
     defaultOldestWaitAlertThresholdSeconds;
   const intake = new Map<string, Intake>();
+  let intakeCommit = Promise.resolve();
   const waitThresholds = new Map<string, number>();
   const changingAgents = new Set<string>();
   let nextIntakeAgent: string | undefined;
@@ -863,6 +864,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
               )`,
         },
       ]);
+      if (settingsLoaded) return;
       for (const row of intakeRows ?? []) {
         if (row.kind === "resume-intake" && row.pendingResume === 0) continue;
         intake.set(
@@ -987,7 +989,12 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       if (setting.paused) {
         for (const id of setting.checked.keys())
           if (!connectedIds.has(id)) setting.checked.delete(id);
-      } else setting.pending ??= connectedIds;
+      } else {
+        // A cached roster can omit held agents. Only close discovery after a fresh read.
+        if (pool.observationStale || pool.current?.agentsReadable === false)
+          continue;
+        setting.pending ??= connectedIds;
+      }
       for (const agent of connected) {
         if (changingAgents.has(agent.id)) continue;
         if (setting.paused) {
@@ -1077,9 +1084,9 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     kind: string,
     target: Record<string, unknown>,
     outcomeCode = "ok",
+    id = crypto.randomUUID(),
   ): BatchStatement[] {
     const at = now();
-    const id = crypto.randomUUID();
     const requestKey = `audit:${kind}:${id}`;
     const targetJson = JSON.stringify(target);
     const requestHash = sha256(
@@ -2050,20 +2057,50 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
 
     await raceCallerSignal(ensureSettingsLoaded(), signal);
     if (!settingsLoaded) throw new RequestError(503, "jobs-unavailable");
-    intake.set(poolId, intakeSetting(paused, now()));
+    // Commit the setting before provider I/O. A later toggle can supersede
+    // this one while a provider is slow, without reversing the audit order.
+    const id = crypto.randomUUID();
+    const kind = paused ? "pause-intake" : "resume-intake";
+    const setting = intakeSetting(paused, now());
+    const save = intakeCommit.then(async () => {
+      signal.throwIfAborted();
+      await options.store.runBatch(
+        auditStatements(user, poolId, kind, { poolId, paused }, "ok", id),
+      );
+      intake.set(poolId, setting);
+    });
+    intakeCommit = save.catch(() => {});
+    await raceCallerSignal(save, signal);
     const affectedAgents = await syncPausedIntake(undefined, {
       poolId,
       signal,
     });
-    await recordAudit(user, poolId, paused ? "pause-intake" : "resume-intake", {
-      poolId,
-      paused,
-      affectedAgents,
-      ...(!paused ? { pendingResume: intake.has(poolId) } : {}),
-    });
+    // Annotate only this operation. A missing annotation is retried on restart.
+    await options.store
+      .runBatch([
+        {
+          sql: "UPDATE operations SET target_json = json_patch(target_json, $result) WHERE id = $id",
+          args: {
+            $id: id,
+            $result: JSON.stringify({
+              affectedAgents,
+              ...(!paused
+                ? { pendingResume: intake.get(poolId) === setting }
+                : {}),
+            }),
+          },
+        },
+      ])
+      .catch(() =>
+        options.log?.("jobs-intake-annotation-unavailable", { poolId, id }),
+      );
     invalidateCache();
     options.onChanged?.();
-    return reply({ poolId, intakePaused: paused, affectedAgents });
+    return reply({
+      poolId,
+      intakePaused: intake.get(poolId)?.paused === true,
+      affectedAgents,
+    });
   }
 
   async function handleWaitThreshold(

@@ -1527,6 +1527,53 @@ test("intake retries a failed resume after restart and rechecks the pause owner"
   expect(h.pauseNotes.get(other)).toBe("operator");
 });
 
+test("resume discovers held agents after an empty stale queue and restart", async () => {
+  const h = await createTestHarness();
+  const pool = h.pools[0];
+  if (!pool) throw new Error("Missing pool");
+  const toggle = (paused: boolean) =>
+    h.post("/v1/jobs/intake", { poolId: pool.id, paused }, 200);
+  expect((await toggle(true)).status).toBe(200);
+  h.pools[0] = {
+    ...pool,
+    queueAgents: [],
+    observationStale: { observedAt: 1, ageMs: 1000 },
+  };
+  expect((await toggle(false)).status).toBe(200);
+  await h.route.syncPausedIntake();
+  h.restart();
+  h.pools[0] = pool;
+  await h.route.syncPausedIntake();
+  expect(h.calls.resumedAgents).toEqual([agentAId]);
+});
+
+test("a slow pause cannot overwrite a later resume after restart", async () => {
+  const h = await createTestHarness();
+  const toggle = (paused: boolean) =>
+    h.post("/v1/jobs/intake", { poolId: "pool-a", paused }, 200);
+  const started = Promise.withResolvers<void>();
+  const unblock = Promise.withResolvers<void>();
+  const status = h.buildkite.getAgentStatus;
+  h.buildkite.getAgentStatus = async (agent) => {
+    started.resolve();
+    await unblock.promise;
+    return status(agent);
+  };
+  const pause = toggle(true);
+  await started.promise;
+  try {
+    expect((await toggle(false)).status).toBe(200);
+  } finally {
+    unblock.resolve();
+  }
+  expect(await (await pause).json()).toMatchObject({ intakePaused: false });
+  h.restart();
+  await h.route.syncPausedIntake();
+  expect(h.calls.pausedAgents).toEqual([]);
+  const snapshot = await (await h.get("/v1/jobs?pool=pool-a", 200)).json();
+  expect(snapshot.pools[0].intakePaused).toBe(false);
+});
+
 test("a blocked intake read cannot outlive the request and write a late pause", async () => {
   const h = await createTestHarness();
   const controller = new AbortController();
