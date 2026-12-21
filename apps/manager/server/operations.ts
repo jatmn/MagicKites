@@ -22,6 +22,7 @@ import {
 } from "../../../packages/providers/http.ts";
 import type {
   AgentTokenPreflight,
+  QueueTokenPurpose,
   BuildkitePoolQueue,
   BuildkiteReadClient,
   BuildkiteWriteClient,
@@ -1031,11 +1032,49 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     }
   }
 
+  async function verifyQueueKey(
+    queue: BuildkitePoolQueue,
+    deadline: number,
+    requestSignal: AbortSignal,
+    original = false,
+  ) {
+    const unavailable = new RequestError(
+      503,
+      "queue-verification-unavailable",
+      original ? undefined : "queueId",
+      original
+        ? "Could not verify the original Buildkite queue. Check access to the cluster and try again."
+        : undefined,
+    );
+    const remaining = Math.floor(deadline - performance.now());
+    if (remaining <= 0 || requestSignal.aborted) throw unavailable;
+    const signal = AbortSignal.any([
+      requestSignal,
+      AbortSignal.timeout(remaining),
+    ]);
+    const key = await options
+      .queueKey(queue.clusterId, queue.queueId, signal)
+      .catch(() => null);
+    if (key === null || signal.aborted || performance.now() >= deadline)
+      throw unavailable;
+    if (key !== queue.queueKey)
+      throw new RequestError(
+        409,
+        "queue-key-mismatch",
+        original ? undefined : "queueKey",
+        original
+          ? "The original Buildkite queue key changed. Restore it before moving live runners."
+          : undefined,
+      );
+    return signal;
+  }
+
   async function verifyPastedAgentToken(
     token: string,
     queue: BuildkitePoolQueue,
     deadline: number,
     requestSignal: AbortSignal,
+    purpose?: QueueTokenPurpose,
   ): Promise<AgentTokenPreflight> {
     const remaining = Math.floor(deadline - performance.now());
     const timeoutMessage =
@@ -1057,7 +1096,13 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       requestSignal,
       AbortSignal.timeout(remaining),
     ]);
-    const result = await options.preflightAgentToken(token, queue, signal, now);
+    const result = await options.preflightAgentToken(
+      token,
+      queue,
+      signal,
+      now,
+      purpose,
+    );
     if (requestSignal.aborted) throw timeout();
     if (result.status === "rejected") {
       options.log?.("agent-token-preflight", {
@@ -1072,6 +1117,20 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       );
     }
     if (signal.aborted || performance.now() >= deadline) throw timeout();
+    if (
+      purpose &&
+      (result.status !== "verified" ||
+        !(purpose === "queue-move"
+          ? result.queueMoveReady
+          : result.queueRepairReady))
+    ) {
+      throw new RequestError(
+        422,
+        "agent-token-queue-scope-required",
+        "agentToken",
+        "Verify a new token with run_jobs permission for the destination queue only.",
+      );
+    }
     options.log?.("agent-token-preflight", {
       status: result.status,
       message: result.warnings.join(" "),
@@ -1341,29 +1400,12 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       ? null
       : agentToken === undefined
         ? async () => {
-            const { clusterId, queueId, queueKey } = queue;
-            const remaining = Math.floor(deadline - performance.now());
-            if (remaining <= 0 || request.signal.aborted)
-              throw new RequestError(
-                503,
-                "queue-verification-unavailable",
-                "queueId",
-              );
-            const signal = AbortSignal.any([
+            const { clusterId, queueId } = queue;
+            const signal = await verifyQueueKey(
+              queue,
+              deadline,
               request.signal,
-              AbortSignal.timeout(remaining),
-            ]);
-            const providerKey = await options
-              .queueKey(clusterId, queueId, signal)
-              .catch(() => null);
-            if (providerKey === null || signal.aborted)
-              throw new RequestError(
-                503,
-                "queue-verification-unavailable",
-                "queueId",
-              );
-            if (providerKey !== queueKey)
-              throw new RequestError(409, "queue-key-mismatch", "queueKey");
+            );
 
             try {
               const token = await generateToken!(
@@ -1615,6 +1657,20 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       require(user, "change-pool-queue", poolId);
       change.queue = buildkiteQueue(object(body.queue));
     }
+    if (Object.hasOwn(body, "rollQueue") && typeof body.rollQueue !== "boolean")
+      throw new RequestError(400, "invalid-field", "rollQueue");
+    if (body.rollQueue === true) {
+      require(user, "change-pool-queue", poolId);
+      require(user, "change-agent-token", poolId);
+      if (!change.queue)
+        throw new RequestError(
+          400,
+          "invalid-field",
+          "queue",
+          "Select a different Buildkite queue.",
+        );
+      change.rollQueue = true;
+    }
     const editsLayout =
       Object.hasOwn(body, "runnerResources") ||
       Object.hasOwn(body, "extraContainers") ||
@@ -1707,6 +1763,56 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
         throw new RequestError(409, "revision-conflict");
       const route = change.routingBackend ?? current.routingBackend;
       requireProvider(route);
+      if (
+        current.previousQueue &&
+        (change.rollQueue || change.queue || change.routingBackend)
+      ) {
+        throw new RequestError(
+          409,
+          "queue-change-active",
+          undefined,
+          "Wait for the previous queue change to finish before changing routing again.",
+        );
+      }
+      if (change.rollQueue) {
+        const next = change.queue;
+        if (
+          !next ||
+          current.routingBackend !== "buildkite" ||
+          route !== "buildkite" ||
+          !current.clusterId ||
+          !current.queueId ||
+          !current.queueKey ||
+          current.clusterId.toLowerCase() !== next.clusterId.toLowerCase() ||
+          current.queueId.toLowerCase() === next.queueId.toLowerCase() ||
+          current.queueKey.toLowerCase() === next.queueKey.toLowerCase()
+        ) {
+          throw new RequestError(
+            400,
+            "invalid-field",
+            "queue",
+            "A live move needs a different Buildkite queue ID and key in the same cluster. For other changes, stop the pool and let current actions finish.",
+          );
+        }
+        if (!options.writesEnabled)
+          throw new RequestError(
+            403,
+            "writes-disabled",
+            undefined,
+            "Enable provider writes before moving live runners.",
+          );
+        const missing = missingPilotGates(options.verified);
+        if (missing.length)
+          return reply(
+            {
+              error: "retirement-not-verified",
+              missing,
+              message:
+                "Complete the runner retirement checks before moving live runners.",
+            },
+            409,
+          );
+      }
       if (route === "github") {
         if (updatesToken)
           throw new RequestError(
@@ -1732,11 +1838,25 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
           queueId: current.queueId!,
           queueKey: current.queueKey!,
         };
+        // Preflight reads the destination by ID and checks its key. The original route
+        // must still resolve as saved, too, before the old runners can be drained.
+        if (change.rollQueue)
+          await verifyQueueKey(
+            buildkiteQueue(current),
+            deadline,
+            request.signal,
+            true,
+          );
         agentTokenPreflight = await verifyPastedAgentToken(
           token,
           queue,
           deadline,
           request.signal,
+          change.rollQueue
+            ? "queue-move"
+            : current.previousQueue
+              ? "queue-repair"
+              : undefined,
         );
         change.token = await options.secrets.seal(poolId, token);
         if (performance.now() >= deadline || request.signal.aborted) {
@@ -1787,12 +1907,35 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
         agentTokenPreflight,
       });
     }
+    if (result === "queue-change-capacity")
+      throw new RequestError(
+        409,
+        result,
+        undefined,
+        "Leave room for one more Bunny app and all runners in the largest app. Check Maximum runners, Maximum runners right now, Fleet maximum runners and the Bunny application quota.",
+      );
+    if (change.rollQueue && result === "pool-not-empty")
+      throw new RequestError(
+        409,
+        result,
+        undefined,
+        "A live move needs a running pool with a pinned image, capacity, a scaling policy and all runners ready on the current setup. Reload setup or wait for updates to finish.",
+      );
+    if (change.rollQueue && result === "operation-active")
+      throw new RequestError(
+        409,
+        result,
+        undefined,
+        "Finish pending pool actions before moving live runners.",
+      );
     if (result === "queue-in-use") {
       throw new RequestError(
         422,
         result,
         "queueId",
-        "Queue scaling requires a dedicated queue. Choose a different queue.",
+        change.rollQueue
+          ? "A live move needs exclusive use of both Buildkite queues. Check the original and destination queues."
+          : "Queue scaling requires a dedicated queue. Choose a different queue.",
       );
     }
     return reply({ error: result }, result === "not-found" ? 404 : 409);

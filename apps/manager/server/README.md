@@ -172,7 +172,22 @@ back, include `queue` with `clusterId`, `queueId` and `queueKey`, plus
 `agentToken` and `confirmedQueueToken: true`. The manager checks and
 encrypts the replacement token before saving.
 
-`GET /v1/pools/{id}/configuration` returns the routing backend, current queue, region, name pattern and revision without the token. A Manager can change the name pattern, and a pool Admin can also change the region, queue or agent token through `PUT`. Queue changes require a new agent token. Both queue changes and token rotations require `confirmedQueueToken: true` and run the [agent token preflight](#agent-token-preflight). Only a routing backend or queue change needs the pool empty with no active or unresolved operations, and otherwise returns `409 pool-not-empty` or `409 operation-active`. Other changes save while runners run. A save that changes the runner setup advances the pool's `config_revision`, and the control loop replaces runners created from an earlier one as they become idle. `GET` and `PUT` return `rollout` with the pool's live `runners` and how many are `outdated`. A changed name pattern is checked against existing Bunny apps before it is saved. A matching app returns `409 name-pattern-app-conflict` and an unavailable inventory returns `503 app-inventory-unavailable`. The next runner uses the saved settings. Each save records its actor and changed fields in Activity.
+`GET /v1/pools/{id}/configuration` returns the routing backend, current queue, region, name pattern and revision without the token. A Manager can change the name pattern, and a pool Admin can also change the region, queue or agent token through `PUT`. Queue changes require a new agent token. Both queue changes and token rotations require `confirmedQueueToken: true` and run the [agent token preflight](#agent-token-preflight). By default, changing the routing backend or queue requires an empty pool with no active or unresolved operations. A conflict returns `409 pool-not-empty` or `409 operation-active`. Other changes save while runners run. A save that changes the runner setup advances the pool's `config_revision`, and the control loop replaces runners created from an earlier one as they become idle. `GET` and `PUT` return `rollout` with the pool's live `runners` and how many are `outdated`. A changed name pattern is checked against existing Bunny apps before it is saved. A matching app returns `409 name-pattern-app-conflict` and an unavailable inventory returns `503 app-inventory-unavailable`. The next runner uses the saved settings. Each save records its actor and changed fields in Activity.
+
+For a live Buildkite-only move, send `rollQueue: true` with `revision`, a different
+queue ID and key in the same cluster under `queue`, a new `agentToken` and
+`confirmedQueueToken: true`. Upgrade all managers first. Enable verified writes,
+finish pending actions and enable dispatch on the destination. Leave room for
+one more app under the **Bunny application quota** and enough slots for the
+largest app under **Maximum runners**, **Maximum runners right now** and
+**Fleet maximum runners**. A full limit returns `409 queue-change-capacity`.
+The controller rechecks Bunny inventory before creation. Redirect new builds
+and let queued jobs start on the source. Existing jobs stay on their original
+queue. Both queues remain reserved while `configuration.previousQueue` reports
+the old queue and its remaining runner count. During the move, omit `queue` and
+`routingBackend` to rotate the destination token. Both the move and a repair
+require verified `run_jobs` access to the destination queue alone. A repair
+can proceed while dispatch is paused and leaves the pause in place.
 
 A pool Admin can send `DELETE /v1/pools/{id}` with its current `revision` when `BK_BUNNY_POOL_ARCHIVE=on`. An empty pool with no active or unresolved operations is archived at once and the route returns `204`. Otherwise the route turns the pool off, records the deletion request and returns `202` with `{ "deleting": true }`. The Off drain lets running jobs finish, then removes the runners and their Bunny apps. The pool stays listed with `deleting: true` and can't be turned back on (`409 pool-deleting`). The control loop archives it once no runner or unresolved operation remains. Archiving removes the stored agent credential and records the requesting actor. The pool row, its ID and all history are kept: costs, jobs, runner activity, alerts and Activity still name the pool, and `GET /v1/fleet` lists it in `archivedPools`. A conflicting revision returns `409`.
 

@@ -291,6 +291,10 @@ const latestPolicy = (column: string, kind: string, id: string) => `
 
 const poolCount = `coalesce((SELECT sum(${runnerCapacitySql}) FROM runners WHERE deleted_at IS NULL AND pool_id = $poolId AND state IN (${occupying})), 0)`;
 const fleetCount = `coalesce((SELECT sum(${runnerCapacitySql}) FROM runners WHERE deleted_at IS NULL AND state IN (${occupying})), 0)`;
+const runnerCeilingsAllow = (adding: string) => `
+  ${poolCount} + ${adding} <= ${latestPolicy("admin_ceiling", "pool", "$poolId")}
+  AND ${poolCount} + ${adding} <= coalesce(${latestPolicy("operating_maximum", "pool", "$poolId")}, ${latestPolicy("admin_ceiling", "pool", "$poolId")})
+  AND ${fleetCount} + ${adding} <= ${latestPolicy("admin_ceiling", "fleet", "'*'")}`;
 const applicationCount = `$accountApps + (SELECT count(*) FROM runners WHERE deleted_at IS NULL AND state = 'creating' AND app_id IS NULL)
         + (SELECT count(*) FROM runners WHERE deleted_at IS NULL AND state IN (${occupying}) AND app_id IS NOT NULL
           AND $listed IS NOT NULL AND app_id NOT IN (SELECT value FROM json_each($listed)))`;
@@ -726,9 +730,7 @@ export async function commitOperationStep(
         "capacity",
         `
       ${poolCount} + $adding <= $target
-      AND ${poolCount} + $adding <= ${latestPolicy("admin_ceiling", "pool", "$poolId")}
-      AND ${poolCount} + $adding <= coalesce(${latestPolicy("operating_maximum", "pool", "$poolId")}, ${latestPolicy("admin_ceiling", "pool", "$poolId")})
-      AND ${fleetCount} + $adding <= ${latestPolicy("admin_ceiling", "fleet", "'*'")}
+      AND ${runnerCeilingsAllow("$adding")}
       AND ${applicationCount}
         < ${latestPolicy("application_quota", "fleet", "'*'")}
       AND NOT ${stoppedPool}
@@ -1463,15 +1465,19 @@ const canRollQueue = `EXISTS (SELECT 1 FROM pools AS p WHERE p.pool_id = $poolId
   AND NOT EXISTS (SELECT 1 FROM budget_state WHERE ((scope_kind = 'fleet' AND scope_id = '*') OR (scope_kind = 'pool' AND scope_id = $poolId))
     AND json_extract(hold_json, '$.mode') = 'shutdown')
   AND p.image_digest IS NOT NULL AND p.image_namespace IS NOT NULL AND p.image_name IS NOT NULL
-  AND ${latestPolicy("application_quota", "fleet", "'*'")} > 0
-  AND ${latestPolicy("admin_ceiling", "fleet", "'*'")} > 0
-  AND ${latestPolicy("admin_ceiling", "pool", "$poolId")} > 0
-  AND coalesce(${latestPolicy("operating_maximum", "pool", "$poolId")}, 1) > 0
   AND ${latestPolicy("scaling_json", "pool", "$poolId")} IS NOT NULL
   AND EXISTS (SELECT 1 FROM runners WHERE pool_id = $poolId AND deleted_at IS NULL)
   AND NOT EXISTS (SELECT 1 FROM runners AS r WHERE r.pool_id = $poolId AND r.deleted_at IS NULL
     AND (r.previous_queue_json IS NOT NULL OR r.state <> 'ready' OR r.supervised OR r.app_missing
       OR r.release_digest <> p.image_digest OR r.config_revision <> p.config_revision)))`;
+
+// Any idle source can go first. Check the largest packed app under the same
+// ceilings as creation. The engine rechecks live Bunny inventory before each create.
+const queueReplacementFits = `(SELECT ${runnerCeilingsAllow("slots")}
+  AND (SELECT count(*) FROM runners WHERE deleted_at IS NULL AND state IN (${occupying}))
+    < ${latestPolicy("application_quota", "fleet", "'*'")}
+  FROM (SELECT max(${runnerCapacitySql}) AS slots FROM runners
+    WHERE pool_id = $poolId AND deleted_at IS NULL))`;
 
 /**
  * Save the runner setup. An explicit live queue move records the original route
@@ -1503,6 +1509,7 @@ export async function setPoolConfiguration(
   | "not-found"
   | "revision-conflict"
   | "pool-not-empty"
+  | "queue-change-capacity"
   | "operation-active"
   | "prefix-overlap"
   | "queue-in-use"
@@ -1550,6 +1557,9 @@ export async function setPoolConfiguration(
       SELECT 1 FROM pools WHERE pool_id <> $poolId AND archived_at IS NULL AND ${matchesPrefix(poolNamePrefix)}))`,
       { ...args, $prefix: change.name?.prefix ?? null },
     ),
+    ...(rolling
+      ? [guard("queue-change-capacity", queueReplacementFits, args)]
+      : []),
     ...(change.queue
       ? [queueAssignmentGuard(change.poolId, change.queue, rolling)]
       : []),
@@ -1697,6 +1707,7 @@ export async function setPoolConfiguration(
       (error.guard === "not-found" ||
         error.guard === "revision-conflict" ||
         error.guard === "pool-not-empty" ||
+        error.guard === "queue-change-capacity" ||
         error.guard === "operation-active" ||
         error.guard === "prefix-overlap" ||
         error.guard === "queue-in-use")

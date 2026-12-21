@@ -3368,6 +3368,9 @@ test("multi-replica scale-down never deletes a 3x3 packed app for a partial repl
   // A new cap during a queue move cannot retire a fraction of the source app.
   f.finishAll();
   f.observe.run("UPDATE pools SET override_kind=NULL");
+  f.observe.run(
+    "UPDATE capacity_policy SET admin_ceiling=19, operating_maximum=19 WHERE scope_kind='pool'; UPDATE capacity_policy SET admin_ceiling=19 WHERE scope_kind='fleet'",
+  );
   await saveSetup(f, {
     queue: {
       clusterId: "cluster",
@@ -3578,7 +3581,7 @@ test.each(["shared", "github"])(
 );
 
 test("a live queue move holds capacity through incomplete reads, busy work and a full pool", async () => {
-  const f = await fixture(fixed(1), { ceiling: 2 });
+  const f = await fixture(fixed(1), { ceiling: 3 });
   const busy = f.addRunner();
   f.addRunner();
   const next = {
@@ -3591,6 +3594,9 @@ test("a live queue move holds capacity through incomplete reads, busy work and a
     token: new Uint8Array([2]),
     rollQueue: true,
   });
+  f.observe.run(
+    "UPDATE capacity_policy SET operating_maximum=2 WHERE scope_kind='pool'",
+  );
   f.status.set(busy.agentId, { busy: job(1), paused: false });
   const list = f.deps.buildkite.listAgents;
   let missing = true;

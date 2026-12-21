@@ -427,13 +427,31 @@ test("rolling a Buildkite queue reserves both queues and keeps each live runner 
     observe.run(
       "UPDATE runners SET release_digest = (SELECT image_digest FROM pools WHERE pool_id = 'pool-a')",
     );
-    observe.run(
-      "UPDATE capacity_policy SET application_quota = 0 WHERE scope_kind = 'fleet'",
-    );
-    expect(await save()).toBe("pool-not-empty");
-    observe.run(
-      "UPDATE capacity_policy SET application_quota = 4 WHERE scope_kind = 'fleet'",
-    );
+    // Seven slots in use plus six more for the largest replacement.
+    const limits = (
+      pool: number,
+      operating: number | null,
+      fleet: number,
+      apps: number,
+    ) => {
+      observe.run(
+        "UPDATE capacity_policy SET admin_ceiling=?, operating_maximum=? WHERE scope_kind='pool'",
+        [pool, operating],
+      );
+      observe.run(
+        "UPDATE capacity_policy SET admin_ceiling=?, application_quota=? WHERE scope_kind='fleet'",
+        [fleet, apps],
+      );
+    };
+    limits(12, null, 13, 3);
+    expect(await save()).toBe("queue-change-capacity");
+    limits(13, 12, 13, 3);
+    expect(await save()).toBe("queue-change-capacity");
+    limits(13, null, 12, 3);
+    expect(await save()).toBe("queue-change-capacity");
+    limits(13, null, 13, 2);
+    expect(await save()).toBe("queue-change-capacity");
+    limits(13, null, 13, 3);
     expect(await save({ rollQueue: false })).toBe("pool-not-empty");
     expect(await save({ token: new Uint8Array() })).toBe("pool-not-empty");
     expect(await save({ routingBackend: "shared" })).toBe("pool-not-empty");
