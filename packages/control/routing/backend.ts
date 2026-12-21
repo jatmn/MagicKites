@@ -537,7 +537,14 @@ class MovingBuildkiteBackend extends BuildkiteBackend {
     }
     if (failures.length) {
       if (partial && failures.length === 1) partial(listed);
-      throw failures[0];
+      // A faster outage on one queue must not mask a permission issue on the other.
+      throw (
+        failures.find(
+          (error) =>
+            error instanceof ProviderError &&
+            (error.kind === "unauthorized" || error.kind === "forbidden"),
+        ) ?? failures[0]
+      );
     }
     return listed;
   }

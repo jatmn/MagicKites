@@ -1950,10 +1950,33 @@ test("a rolling queue observes only the right registration for each app and keep
     providerAuthErrors: [{ provider: "buildkite", status: 403 }],
   });
   expect(partial).not.toHaveProperty("intakeCandidates");
+  const bothFail = async (
+    destination: boolean,
+    kind: "forbidden" | "unauthorized",
+  ) => {
+    advance(10_001);
+    providers.agents = async (id) => {
+      if ((id === "next") !== destination)
+        throw new ProviderError("unavailable");
+      await Promise.resolve();
+      throw new ProviderError(kind);
+    };
+    expect(await pool()).toMatchObject({
+      queueAgents: null,
+      agentsReadable: false,
+      providerAuthErrors: [
+        { provider: "buildkite", status: kind === "forbidden" ? 403 : 401 },
+      ],
+    });
+  };
+  await bothFail(false, "forbidden");
+  await bothFail(true, "unauthorized");
   advance(10_001);
   providers.agents = async (id) => (id === "next" ? [successor] : []);
   providers.agent = async () => old;
-  expect((await pool()).runners[0].pods[0].agent.id).toBe(agentId);
+  const recovered = await pool();
+  expect(recovered).not.toHaveProperty("providerAuthErrors");
+  expect(recovered.runners[0].pods[0].agent.id).toBe(agentId);
   advance(10_001);
   providers.agents = async (id) =>
     id === "next" ? [successor] : [registration({ id: successor.id })];
