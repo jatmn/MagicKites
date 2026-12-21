@@ -7326,6 +7326,56 @@ test.each([
   },
 );
 
+test("a rejected forced retry keeps holds while an earlier delete might still complete", async () => {
+  const { f, oldRunner } = await packedPool(3);
+  const op = await f.submit(
+    "pool-a",
+    "replace-runner",
+    { runnerId: oldRunner.id, force: true },
+    oldRunner.id,
+  );
+  f.behaviour.remove = async () => {
+    throw new ProviderWriteError("unavailable", 503, { uncertain: true });
+  };
+  const first = await advance(f.deps, op);
+  expect(first.outcome).toBe("forced-delete-unavailable");
+  f.restart();
+  f.advanceTime((first.nextAt ?? f.now) - f.now);
+  f.behaviour.remove = async () => {
+    throw new ProviderWriteError("rate-limited", 429, { uncertain: false });
+  };
+  expect((await advance(f.deps, op)).outcome).toBe(
+    "forced-delete-rate-limited",
+  );
+  expect(f.calls.pause).toHaveLength(3);
+  expect(f.calls.resume).toEqual([]);
+});
+
+test("a definitive forced delete refusal releases a new supervisor hold", async () => {
+  const f = await fixture({ poolCeiling: 1 });
+  f.observe.run(
+    "UPDATE pools SET routing_backend='shared' WHERE pool_id='pool-a'",
+  );
+  f.deps.telemetryUrl = "https://ci.example.org/v1/telemetry";
+  const [runner] = await poolOf(f, 1);
+  if (!runner) throw new Error("missing runner");
+  const op = await f.submit(
+    "pool-a",
+    "replace-runner",
+    { runnerId: runner.id, force: true },
+    runner.id,
+  );
+  f.behaviour.remove = async () => {
+    throw new ProviderWriteError("rate-limited", 429, { uncertain: false });
+  };
+  expect((await advance(f.deps, op)).outcome).toBe(
+    "forced-delete-rate-limited",
+  );
+  expect(
+    f.observe.query("SELECT supervisor_pause_note FROM runners").get(),
+  ).toEqual({ supervisor_pause_note: null });
+});
+
 test("a refused forced delete releases its own packed pauses before a limits outage stops retry", async () => {
   const { f, oldRunner } = await packedPool(3);
   const op = await f.submit(

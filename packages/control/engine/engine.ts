@@ -3856,7 +3856,10 @@ async function forceRetirement(
       });
       if (typeof next === "string") return step.finish("deferred", next);
     }
-    const note = `MagicKites ${forcedReplacement(state.operation, runner) ? "forced replacement" : "force stop"} (${state.operation.id})`;
+    const replacement = forcedReplacement(state.operation, runner);
+    const progress = state.operation.progress as { forcedDeleteApp?: string };
+    const priorDelete = progress.forcedDeleteApp === appId;
+    const note = `MagicKites ${replacement ? "forced replacement" : "force stop"} (${state.operation.id})`;
     await Promise.all(
       registrations.map(async (registration) => {
         const status = await step.routing
@@ -3879,6 +3882,17 @@ async function forceRetirement(
             .catch(() => {});
       }),
     );
+    // An interrupted DELETE may still remove this app asynchronously. Keep
+    // that evidence through restarts and subsequent rejected attempts.
+    if (replacement && !priorDelete) {
+      await step.commit({
+        phase: step.phase,
+        progress: { ...progress, forcedDeleteApp: appId },
+        uncertain: true,
+        nextAt: deps.now() + pollMs,
+        outcome: "forced-delete-intent",
+      });
+    }
     try {
       await deps.bunnyWrite.deleteApp(appId);
       // A successful DELETE is asynchronous. Only a 404 confirms absence.
@@ -3887,15 +3901,27 @@ async function forceRetirement(
       // The next attempt can fail its packing checks before reaching this
       // app. Undo our holds on a definite refusal while ownership is known.
       if (
-        forcedReplacement(state.operation, runner) &&
+        replacement &&
+        !priorDelete &&
         error instanceof ProviderWriteError &&
         !error.details.uncertain &&
         error.kind !== "not-found"
       ) {
         await Promise.all(
           registrations.map(async (registration) => {
+            // A supervisor carries status in the registration itself.
+            const current = await step.routing
+              .readRegistration(deps, registration.id)
+              .catch(() => null);
+            if (
+              !current ||
+              current.id !== registration.id ||
+              current.bunnyAppId !== appId ||
+              current.queue !== registration.queue
+            )
+              return;
             const status = await step.routing
-              .status(deps, registration)
+              .status(deps, current)
               .catch(() => null);
             if (!status?.paused || status.pausedNote !== note) return;
             const stop = await leaseAndFleetStop(
@@ -3905,9 +3931,15 @@ async function forceRetirement(
             ).catch(() => null);
             if (stop?.lease && !stop.hold && !stop.powerOff)
               await step.routing
-                .releaseIntake(deps, registration.id)
+                .releaseIntake(deps, registration.id, note)
                 .catch(() => {});
           }),
+        );
+        return step.wait(
+          step.phase,
+          progress,
+          deps.now() + pollMs,
+          `forced-delete-${errorKind(error)}`,
         );
       }
       if (!(error instanceof ProviderWriteError && error.kind === "not-found"))
