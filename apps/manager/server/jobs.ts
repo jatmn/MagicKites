@@ -274,12 +274,12 @@ export const intakePauseRenewIntervalMs = 24 * hour;
 const intakePauseNote = "magickites:intake-paused";
 
 type Intake =
-  | { paused: true; checked: Map<string, number> }
+  | { paused: true; pausedAt: Map<string, number> }
   | { paused: false; until: number; pending?: Set<string> };
 
 function intakeSetting(paused: boolean, at: number): Intake {
   return paused
-    ? { paused, checked: new Map() }
+    ? { paused, pausedAt: new Map() }
     : { paused, until: at + MAX_PAUSE_TIMEOUT_MINUTES * 60_000 };
 }
 
@@ -928,12 +928,12 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       return false;
     if (status.paused && status.pausedNote !== intakePauseNote) return false;
     if (setting.paused) {
-      const lastChecked = setting.checked.get(id);
+      const lastPaused = setting.pausedAt.get(id);
       if (
         !options.buildkiteWrite.pauseAgent ||
         (status.paused &&
-          lastChecked !== undefined &&
-          now() - lastChecked < intakePauseRenewIntervalMs)
+          lastPaused !== undefined &&
+          now() - lastPaused < intakePauseRenewIntervalMs)
       )
         return false;
       await options.buildkiteWrite.pauseAgent(
@@ -989,10 +989,11 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       const connected = collectConnectedAgents(pool);
       const connectedIds = new Set(connected.map((agent) => agent.id));
       if (setting.paused) {
-        for (const id of setting.checked.keys())
-          if (!connectedIds.has(id)) setting.checked.delete(id);
+        if (!pool.queueAgentsStale)
+          for (const id of setting.pausedAt.keys())
+            if (!connectedIds.has(id)) setting.pausedAt.delete(id);
       } else {
-        // A cached roster can omit held agents. Only close discovery after a fresh read.
+        // Cached and partial rosters can both omit held agents.
         if (pool.queueAgentsStale || pool.current?.agentsReadable === false)
           continue;
         setting.pending ??= connectedIds;
@@ -1000,7 +1001,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       for (const agent of connected) {
         if (changingAgents.has(agent.id)) continue;
         if (setting.paused) {
-          const last = setting.checked.get(agent.id);
+          const last = setting.pausedAt.get(agent.id);
           if (
             agent.paused === true &&
             last !== undefined &&
@@ -1029,8 +1030,9 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         changingAgents.add(id);
         try {
           const changed = await setAgentIntake(pool, id, setting, signal);
-          if (setting.paused) setting.checked.set(id, now());
-          else setting.pending?.delete(id);
+          if (setting.paused) {
+            if (changed) setting.pausedAt.set(id, now());
+          } else setting.pending?.delete(id);
           if (changed) affected.push(id);
         } catch (error) {
           if (!(

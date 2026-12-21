@@ -12,6 +12,7 @@ import { createPool } from "../../../packages/control/store/operations.ts";
 import { recordJobResources } from "../../../packages/control/store/telemetry.ts";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
 import {
+  BuildkiteReadClient,
   MAX_PAUSE_TIMEOUT_MINUTES,
   type BuildkiteLiveJob,
   type BuildkiteLiveJobsSnapshot,
@@ -23,6 +24,7 @@ import {
 } from "../../../packages/providers/buildkite.ts";
 import { ProviderError } from "../../../packages/providers/http.ts";
 import { computeAlerts } from "./activity.ts";
+import { createFleetReader } from "./observe.ts";
 import {
   classifyWaitingReason,
   computeReorderTarget,
@@ -1406,20 +1408,20 @@ test("intake pause sends explicit 7-day max timeout, skips steady-state writes, 
     },
   ]);
 
-  // Mark newAgent as paused; another steady-state pass emits ZERO writes.
+  // The roster lacks the second pause status. Its direct checks must not postpone renewal.
   h.pools[0] = {
     ...h.pools[0]!,
     queueAgents: (h.pools[0]!.queueAgents ?? []).map((a) => ({
       ...a,
-      paused: true,
+      paused: a.id === newAgentId ? null : true,
     })),
   };
-  h.advance(60_000);
+  h.advance(intakePauseRenewIntervalMs / 2);
   expect(await h.route.syncPausedIntake()).toEqual([]);
   expect(h.calls.pauseRequests).toHaveLength(2);
 
   // 4. After 24h, both paused agents are renewed with MAX_PAUSE_TIMEOUT_MINUTES well before the 7-day expiry.
-  h.advance(intakePauseRenewIntervalMs);
+  h.advance(intakePauseRenewIntervalMs / 2);
   const renewed = await h.route.syncPausedIntake();
   expect(renewed).toEqual([agentAId, newAgentId]);
   expect(h.calls.pauseRequests.slice(2)).toEqual([
@@ -1547,6 +1549,60 @@ test("resume discovers held agents after an empty stale queue and restart", asyn
   h.restart();
   // Only Bunny remains stale. The new queue can now release the held agent.
   h.pools[0] = { ...pool, observationStale };
+  await h.route.syncPausedIntake();
+  expect(h.calls.resumedAgents).toEqual([agentAId]);
+});
+
+test("resume survives an incomplete Buildkite listing and finds the held agent on page six", async () => {
+  const h = await createTestHarness();
+  h.pauseNotes.set(agentAId, "magickites:intake-paused");
+  const last = Promise.withResolvers<Response>();
+  let attempts = 0;
+  const client = new BuildkiteReadClient({
+    organization: "org",
+    token: "fixture",
+    fetch: async (url) => {
+      const page = Number(url.searchParams.get("page"));
+      if (page === 6)
+        return ++attempts === 1 ? Response.json({}) : last.promise;
+      const next = new URL(url);
+      next.searchParams.set("page", String(page + 1));
+      return Response.json([], { headers: { Link: `<${next}>; rel="next"` } });
+    },
+  });
+  h.routeOptions.readPools = createFleetReader({
+    store: h.store,
+    now: () => h.routeOptions.now?.() ?? 0,
+    bunny: {
+      getOverview: async () => {
+        throw new Error("Bunny offline");
+      },
+    },
+    buildkite: { ...h.buildkite, listAgents: client.listAgents.bind(client) },
+  });
+  await h.post("/v1/jobs/intake", { poolId: "pool-a", paused: false }, 200);
+  expect(
+    (await readActivity(h.store, ["pool-a"]))[0]?.operation?.target,
+  ).toMatchObject({ pendingResume: true });
+  h.restart();
+  h.advance(10_001);
+  await h.route.syncPausedIntake();
+  expect(attempts).toBe(2);
+  h.advance(10_001);
+  await h.route.syncPausedIntake();
+  expect(attempts).toBe(2);
+  last.resolve(
+    Response.json([
+      {
+        id: agentAId,
+        name: "ci-01",
+        queue: "ci-linux",
+        connection_state: "connected",
+        meta_data: ["bunny-app-id=app-1"],
+      },
+    ]),
+  );
+  await new Promise<void>((resolve) => setImmediate(resolve));
   await h.route.syncPausedIntake();
   expect(h.calls.resumedAgents).toEqual([agentAId]);
 });

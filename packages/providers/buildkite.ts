@@ -876,6 +876,10 @@ export interface ListAgentsOptions {
   totalBudgetMs?: number;
   /** Maximum pages fetched interactively before continuing in background. */
   maxPages?: number;
+  /** Called before returning a partial list or starting the remaining pages. */
+  onPartial?: () => void;
+  /** Pagination stopped without a complete roster. */
+  onBackgroundError?: () => void;
   /** Invoked when remaining pages complete in the background to warm cache. */
   onBackgroundComplete?: (registrations: BuildkiteRegistration[]) => void;
 }
@@ -1683,7 +1687,11 @@ export class BuildkiteReadClient {
     let fetched = 0;
 
     const continueInBackground = (startPage: number) => {
-      if (!options.onBackgroundComplete || callerSignal?.aborted) return;
+      options.onPartial?.();
+      if (!options.onBackgroundComplete || callerSignal?.aborted) {
+        options.onBackgroundError?.();
+        return;
+      }
       const notify = options.onBackgroundComplete;
       const bgUrl = new URL(url);
       const bgEntries = new Map(entries);
@@ -1701,15 +1709,18 @@ export class BuildkiteReadClient {
             getRateLimitDelayMs: buildkiteRateLimitDelayMs,
             retry: false,
           });
-          if (!Array.isArray(data)) return;
+          if (!Array.isArray(data)) throw new ProviderError("invalid-response");
           for (const entry of data) {
             const parsed = parseRegistration(entry);
+            if (bgEntries.has(parsed.id))
+              throw new ProviderError("invalid-response");
             bgEntries.set(parsed.id, parsed);
           }
           next = nextPage(headers.get("Link"), bgUrl, next);
         }
-        if (next === null) notify([...bgEntries.values()]);
-      })().catch(() => {});
+        if (next !== null) throw new ProviderError("unavailable");
+        notify([...bgEntries.values()]);
+      })().catch(() => options.onBackgroundError?.());
     };
 
     while (page !== null) {
