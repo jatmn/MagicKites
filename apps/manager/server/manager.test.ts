@@ -10924,6 +10924,31 @@ test("POST /v1/pools/plan computes packing plans from live provider limits and p
     },
   });
 
+  const supervised = await Promise.all(
+    ["github", "shared"].map(async (routingBackend) => {
+      const response = await f.send(
+        "/v1/pools/plan",
+        write({
+          runnerCount: 10,
+          presetId: "standard",
+          routingBackend,
+          maxRunnersPerPod: 3,
+        }),
+      );
+      return response.json();
+    }),
+  );
+  for (const result of supervised) {
+    expect(result).toMatchObject({
+      plan: {
+        totalApps: 10,
+        totalPods: 10,
+        totalRunners: 10,
+        runnersPerPod: 1,
+      },
+    });
+  }
+
   // Sidecar + maxRunnersPerPod respected.
   const sidecarPlanRes = await f.send(
     "/v1/pools/plan",

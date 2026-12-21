@@ -1,3 +1,5 @@
+import type { RoutingBackendId } from "./contracts.ts";
+
 export interface RunnerResourceLimits {
   cpuMillis?: number;
   memoryMiB?: number;
@@ -1809,6 +1811,8 @@ export interface PodPackingHeadroom {
 }
 
 export interface RunnerPackingInput {
+  /** GitHub and shared pools require an independent supervisor credential per app. */
+  routingBackend?: RoutingBackendId;
   /** Requested maximum number of runners (>= 0; 0 yields an empty plan). */
   runnerCount: number;
   /** Optional preset ID from RUNNER_SIZE_PRESETS (alternative to explicit CPU/memory). */
@@ -2119,6 +2123,8 @@ export function planRunnerPacking(
     }
   }
 
+  const supervised =
+    input.routingBackend === "github" || input.routingBackend === "shared";
   const rawAvailCpuMillis = maxPodCpuMillis - sidecarCpuMillis;
   const rawAvailMemoryMiB = maxPodMemoryMiB - sidecarMemoryMiB;
 
@@ -2173,7 +2179,7 @@ export function planRunnerPacking(
       Math.floor(rawAvailCpuMillis / runnerCpuMillis),
       Math.floor(rawAvailMemoryMiB / runnerMemoryMiB),
     );
-    if (rawFit <= 1) {
+    if (rawFit <= 1 || supervised) {
       maxFitPerPod = 1;
       headroomUsed = { cpuMillis: 0, memoryMiB: 0 };
     } else {
@@ -2197,16 +2203,17 @@ export function planRunnerPacking(
     }
   }
 
-  const effectiveMaxRunnersPerPod =
-    input.maxRunnersPerPod !== undefined
-      ? Math.min(maxFitPerPod, input.maxRunnersPerPod)
-      : maxFitPerPod;
+  const effectiveMaxRunnersPerPod = supervised
+    ? 1
+    : Math.min(maxFitPerPod, input.maxRunnersPerPod ?? maxFitPerPod);
 
   const region = input.region?.trim() ? input.region.trim() : null;
   const limitsUsed: PodPackingLimits = {
     maxPodCpuCores: roundCpuCoresFromMillis(maxPodCpuMillis),
     maxPodMemoryMiB,
-    maxReplicasPerAppPerRegion: limits.maxReplicasPerAppPerRegion,
+    maxReplicasPerAppPerRegion: supervised
+      ? 1
+      : limits.maxReplicasPerAppPerRegion,
   };
 
   if (input.runnerCount === 0) {
@@ -2269,7 +2276,7 @@ export function planRunnerPacking(
   while (remainingFullPods > 0) {
     const replicas = Math.min(
       remainingFullPods,
-      limits.maxReplicasPerAppPerRegion,
+      limitsUsed.maxReplicasPerAppPerRegion,
     );
     pushApp("primary", runnersPerPod, replicas);
     remainingFullPods -= replicas;

@@ -1667,6 +1667,7 @@ export function PoolSettings({
                 </div>
                 {layoutConfig && (
                   <RunnerPackingPreview
+                    routingBackend={routingBackend ?? "buildkite"}
                     runnerCount={view.effectiveOperatingMaximum}
                     runnerLimits={layoutConfig.runnerResources?.limits}
                     extraContainers={layoutConfig.extraContainers}

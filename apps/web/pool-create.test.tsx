@@ -150,6 +150,8 @@ test("CreatePool selects GitHub Actions without queue fields when Buildkite is n
   expect(html).toContain(
     '<option value="github" selected="">GitHub Actions</option>',
   );
+  expect(html).toContain("2 apps");
+  expect(html).not.toContain('name="maxRunnersPerPod"');
   const routing = html.match(/<select[^>]+name="routingBackend"[^>]*>/)?.[0];
   const id = routing?.match(/ id="([^"]+)"/)?.[1];
   expect(id).toBeDefined();

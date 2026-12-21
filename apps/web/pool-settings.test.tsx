@@ -949,7 +949,17 @@ test("all pool settings tabs use the shared settings template", async () => {
       />,
       current,
       id === "routing" ? directory : undefined,
+      id === "capacity"
+        ? {
+            podCeiling: defaultPodResourceCeiling,
+            runnerResources: {
+              limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
+              overrides: [],
+            },
+          }
+        : undefined,
     );
+    if (id === "capacity") expect(html).toContain("4 apps");
     expectSettingsTemplate(html, id, 1);
   }
 });
@@ -1776,6 +1786,9 @@ test("Runner setup shows the saved GitHub route without queue or token fields", 
     '<option value="github" selected="">GitHub Actions</option>',
   );
   expect(html).toContain(">New GitHub routes allow all enabled repositories");
+  const shared = renderRunnerSetup({ routingBackend: "shared" });
+  expect(shared).not.toContain('name="poolMaxRunnersPerPod"');
+  expect(shared).toContain("One runner per app");
   expect(html).not.toContain('name="queueId"');
   expect(html).not.toContain('name="agentToken"');
 });

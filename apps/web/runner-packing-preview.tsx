@@ -1,3 +1,4 @@
+import type { RoutingBackendId } from "../../packages/control/store/contracts.ts";
 import { StatusBadge } from "./ui/badge.tsx";
 import { detailNoteClasses, priceListClasses } from "./ui/form-section.tsx";
 import { Alert, EmptyState, FormField, Input, Panel } from "./ui/index.ts";
@@ -16,6 +17,7 @@ import { InfoTip } from "./ui/info-tip.tsx";
 import { formatCores, formatMemoryMiB } from "./format.ts";
 
 export interface RunnerPackingPreviewProps {
+  routingBackend?: RoutingBackendId;
   runnerCount: number | null;
   runnerLimits?: RunnerResourceLimits | undefined;
   extraContainers?: readonly PoolExtraContainer[] | undefined;
@@ -54,6 +56,7 @@ export function parseMaxRunnersPerPodText(raw: string): {
 }
 
 export function RunnerPackingPreview({
+  routingBackend = "buildkite",
   runnerCount,
   runnerLimits,
   extraContainers,
@@ -69,8 +72,9 @@ export function RunnerPackingPreview({
   onMaxRunnersPerPodBlur,
 }: RunnerPackingPreviewProps) {
   const inputId = useId();
+  const supervised = routingBackend !== "buildkite";
   const parsedFromText =
-    maxRunnersPerPodText !== undefined
+    !supervised && maxRunnersPerPodText !== undefined
       ? parseMaxRunnersPerPodText(maxRunnersPerPodText)
       : undefined;
   const effectiveMaxRunnersPerPod = parsedFromText
@@ -91,6 +95,7 @@ export function RunnerPackingPreview({
   const plan =
     runnerCount !== null && runnerCount >= 0
       ? planRunnerPacking({
+          routingBackend,
           runnerCount,
           ...(runnerLimits?.cpuMillis !== undefined
             ? { cpuMillis: runnerLimits.cpuMillis }
@@ -111,8 +116,9 @@ export function RunnerPackingPreview({
       : null;
 
   const showInput =
-    onMaxRunnersPerPodChange !== undefined ||
-    maxRunnersPerPodInputName !== undefined;
+    !supervised &&
+    (onMaxRunnersPerPodChange !== undefined ||
+      maxRunnersPerPodInputName !== undefined);
   const errorId = `${inputId}-error`;
 
   return (
@@ -120,7 +126,13 @@ export function RunnerPackingPreview({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <strong className="flex items-center gap-1.5">
           {packingPlanLabels.heading}
-          <InfoTip text={packingPlanLabels.headingTooltip} />
+          <InfoTip
+            text={
+              supervised
+                ? "One runner per app. Each GitHub or shared runner needs its own supervisor credential."
+                : packingPlanLabels.headingTooltip
+            }
+          />
         </strong>
         {plan && (
           <StatusBadge tone={plan.ok ? "good" : "critical"}>
@@ -177,7 +189,9 @@ export function RunnerPackingPreview({
           <div>
             <dt className="flex items-center gap-1.5">
               {packingPlanLabels.scaleStepLabel}
-              <InfoTip text={packingPlanLabels.scaleStepTooltip} />
+              {!supervised && (
+                <InfoTip text={packingPlanLabels.scaleStepTooltip} />
+              )}
             </dt>
             <dd>
               {plan.runnersPerPod}{" "}
@@ -208,10 +222,10 @@ export function RunnerPackingPreview({
               {formatMemoryMiB(plan.totalMemoryMiB)}
             </dd>
           </div>
-          {plan.apps.map((app) => (
+          {plan.apps.slice(0, supervised ? 1 : undefined).map((app) => (
             <div key={app.index}>
               <dt>
-                App {app.index}
+                {supervised ? "Each app" : `App ${app.index}`}
                 {app.role === "remainder" ? " (remainder)" : ""}
               </dt>
               <dd>
