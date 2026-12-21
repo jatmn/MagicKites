@@ -2300,6 +2300,21 @@ test("a runner whose Bunny image changed outside MagicKites reports the drift, o
   expect(f.calls.create).toHaveLength(1);
   const scale = await f.submit("pool-a", "scale", { runners: 0 });
   await drift(scale);
+  // Unchanged drift adds no event, and the deadline keeps the digests.
+  const events = () =>
+    f.observe
+      .query("SELECT count(*) FROM operation_events WHERE operation_id = ?")
+      .values(scale);
+  const seen = events();
+  f.advanceTime(10_000);
+  await drift(scale);
+  expect(events()).toEqual(seen);
+  const { deadline } = f.observe
+    .query("SELECT deadline FROM operations WHERE id = ?")
+    .get(scale) as { deadline: number };
+  f.advanceTime(deadline - f.now);
+  await drift(scale);
+  expect(await f.view(scale)).toMatchObject({ phase: "deferred" });
 
   // The row is stale, but the app and its agent both run the pool's release.
   f.deps.bunny.getApp = getApp;
@@ -2307,7 +2322,7 @@ test("a runner whose Bunny image changed outside MagicKites reports the drift, o
     "UPDATE runners SET release_digest = ?, release_version = '0.1.0'",
     [live],
   );
-  await runPass({ ...f.deps, store: f.store });
+  const [upgrade] = await runPass({ ...f.deps, store: f.store });
   expect(
     f.observe
       .query(
@@ -2315,7 +2330,20 @@ test("a runner whose Bunny image changed outside MagicKites reports the drift, o
       )
       .values(),
   ).toEqual(f.registrations.map(({ id }) => [id]));
-  const outcomes = await run(f, scale, false, 60);
+  // The pass's own upgrade stops at once: the fixture has no smoke test.
+  if (!upgrade?.operationId) throw new Error("no upgrade");
+  await run(f, upgrade.operationId);
+  const outcomes = await run(
+    f,
+    await f.submit(
+      "pool-a",
+      "replace-runner",
+      { runnerId: runner.id },
+      runner.id,
+    ),
+    true,
+    80,
+  );
   expect(outcomes).toContain("retirement-started");
   expect(outcomes.at(-1)).toBe("done");
   expect(f.calls.remove).toEqual([runner.appId]);

@@ -3112,8 +3112,16 @@ async function chooseRetirement(
   if (!deps.writesEnabled) return step.finish("deferred", "writes-disabled");
   if (!(await deps.authorized(state.operation)))
     return step.finish("deferred", "authorization-revoked");
+  // Drift persists, so a scale-down it held up finishes with its digests.
+  const { imageDrift: storedDrift } = state.operation.progress as Partial<
+    ReturnType<typeof imageDriftProgress>
+  >;
   if (now >= state.operation.deadline)
-    return step.finish("deferred", "deadline");
+    return storedDrift
+      ? step.finish("deferred", "retirement-image-drift", {
+          progress: { imageDrift: storedDrift },
+        })
+      : step.finish("deferred", "deadline");
   let registrations: Registration[];
   try {
     registrations = await step.routing.listRegistrations(
@@ -3357,6 +3365,11 @@ async function chooseRetirement(
   if (drifted) {
     // Keep waiting for a runner that can be bound, and show why this one can't.
     const nextAt = now + pollMs;
+    if (
+      storedDrift?.recorded === drifted.imageDrift.recorded &&
+      storedDrift.live === drifted.imageDrift.live
+    )
+      return step.later(nextAt, "retirement-image-drift");
     await step.commit({
       phase: step.phase,
       progress: { ...progress, ...drifted },
