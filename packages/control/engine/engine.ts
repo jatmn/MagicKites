@@ -3886,6 +3886,7 @@ async function startRetirement(
     return forceRetirement(step, runner, {
       ...(restoreTo !== undefined ? { restoreTo } : {}),
       ...(replacePacking !== undefined ? { replacePacking } : {}),
+      ...(successor !== undefined ? { successor } : {}),
     });
   const { state, now } = step;
   const bound = await bindRetirement(step, runner);
@@ -3963,7 +3964,12 @@ async function forceRetirement(
   {
     restoreTo,
     replacePacking,
-  }: { restoreTo?: number; replacePacking?: ScalePackingStep },
+    successor,
+  }: {
+    restoreTo?: number;
+    replacePacking?: ScalePackingStep;
+    successor?: string;
+  },
 ): Promise<AdvanceResult> {
   const { deps, state, now } = step;
   const appId = runner.appId;
@@ -3993,6 +3999,12 @@ async function forceRetirement(
       .catch(() => null);
     if (!registrations)
       return step.later(now + pollMs, "retirement-identity-unknown");
+    if (successor) {
+      const blocker = await successorBlocker(deps, state, successor);
+      if (blocker) return step.finish("deferred", blocker);
+      if (!(await leaseStillHeld(deps.store, step.lease)))
+        return { nextAt: null, outcome: "lease-lost-before-dispatch" };
+    }
     if (replacePacking) {
       const next = await replacementPacking(step, replacePacking, {
         retiringId: runner.runnerId,
@@ -4132,7 +4144,6 @@ async function readRunnerHealth(
   deps: EngineDependencies,
   state: EngineState,
   apps: ReadonlySet<string>,
-  firstMatchOnly: boolean,
 ): Promise<RunnerHealth> {
   const routing = routingBackendFor(state.pool, { store: deps.store });
   if (!apps.size) return "not-working";
@@ -4167,7 +4178,6 @@ async function readRunnerHealth(
       } catch (error) {
         unavailable ??= { error: errorKind(error) };
       }
-      if (firstMatchOnly) break;
     }
     return unavailable ?? "not-working";
   } catch (error) {
@@ -4187,20 +4197,70 @@ function anotherRunnerWorking(
         : [],
     ),
   );
-  return readRunnerHealth(deps, state, others, false);
+  return readRunnerHealth(deps, state, others);
 }
 
-function successorWorking(
+/** A replacement must still supply every slot it promised when it became ready. */
+async function successorBlocker(
   deps: EngineDependencies,
   state: EngineState,
   runnerId: string,
-): Promise<RunnerHealth> {
+  before = deps.now() + dispatchWindowMs,
+): Promise<string | null> {
   const successor = state.runners.find(
     (runner) => runner.runnerId === runnerId,
   );
-  return successor?.appId && successor.state === "ready"
-    ? readRunnerHealth(deps, state, new Set([successor.appId]), true)
-    : Promise.resolve("not-working");
+  if (!successor?.appId || successor.state !== "ready")
+    return "successor-unhealthy";
+  const { pool } = state;
+  const routing = routingBackendFor(pool, { store: deps.store });
+  const release = successor.releaseVersion ?? pool.desiredVersion;
+  try {
+    const [roster, overview] = await Promise.all([
+      routing.listRegistrations(deps, pool.queueId),
+      deps.bunny.getOverview(successor.appId),
+    ]);
+    const members = roster.filter((r) => r.bunnyAppId === successor.appId);
+    if (
+      members.length !== runnerCapacity(successor) ||
+      members.some(
+        (r) => !routing.isReady(r, successor.appId, pool.queueKey, release),
+      ) ||
+      (await verifyRunnerDeployment(
+        overview,
+        { ...successor.resourceLimits, ...successor },
+        members,
+        successor.resourceLimits?.sidecarPins ?? pool.extraContainers ?? [],
+        (id) => deps.bunny.getApp(id),
+      ))
+    )
+      return "successor-unhealthy";
+
+    // Buildkite accepts at most eight agents per query. Limit independent reads
+    // to the same concurrency as scale-down and never start another late batch.
+    const batch = members.length > 1 ? routing.batchStatus(deps) : undefined;
+    const check = async (start: number): Promise<string | null> => {
+      if (deps.now() >= before) return "successor-health-read-unavailable";
+      const group = members.slice(start, start + (batch ? 8 : 6));
+      const statuses = batch
+        ? await batch(group)
+        : await Promise.all(group.map((r) => routing.status(deps, r)));
+      if (statuses.length !== group.length || statuses.includes(null))
+        return "successor-health-read-invalid-response";
+      if (
+        statuses.some(
+          (s) => s?.connectionState !== "connected" || s.paused !== false,
+        )
+      )
+        return "successor-unhealthy";
+      if (deps.now() >= before) return "successor-health-read-unavailable";
+      const next = start + group.length;
+      return next === members.length ? null : check(next);
+    };
+    return await check(0);
+  } catch (error) {
+    return `successor-health-read-${errorKind(error)}`;
+  }
 }
 
 async function continueRetirement(
@@ -4385,16 +4445,11 @@ async function continueRetirement(
       // A new delete needs the initiator's current grant; without it the operation only reads back.
       (await deps.authorized(state.operation)) &&
       now >= settleFrom + deleteSettleMs;
-    const successor =
-      stranded && progress.rollbackDigest !== undefined && progress.successor
-        ? await successorWorking(deps, state, progress.successor)
-        : "working";
-    if (typeof successor === "object")
-      return step.later(
-        now + reconcileMs,
-        `successor-health-read-${successor.error}`,
-      );
-    if (stranded && successor === "working") {
+    if (stranded) {
+      if (progress.successor) {
+        const blocker = await successorBlocker(deps, state, progress.successor);
+        if (blocker) return step.later(now + reconcileMs, blocker);
+      }
       if (progress.replacePacking) {
         const next = await replacementPacking(step, progress.replacePacking, {
           retiringId: progress.runnerId,
@@ -4694,13 +4749,13 @@ async function continueRetirement(
             (progress.rollbackDigest !== undefined ||
               progress.retirement.siblings)))
       ) {
-        const health = await successorWorking(deps, state, progress.successor);
-        if (health !== "working")
-          return skip(
-            typeof health === "object"
-              ? `successor-health-read-${health.error}`
-              : "successor-unhealthy",
-          );
+        const blocker = await successorBlocker(
+          deps,
+          state,
+          progress.successor,
+          decision.sendBefore,
+        );
+        if (blocker) return skip(blocker);
       }
       // The saved setup or provider limits can change while the original drains.
       if (command.kind === "delete-app" && progress.replacePacking) {

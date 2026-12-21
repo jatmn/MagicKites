@@ -205,10 +205,6 @@ async function fixture(
       return Promise.resolve();
     },
   };
-  const appImage = {
-    image: "registry.example.test/jatmn/runner:0.2.0",
-    imageDigest: digest,
-  };
   const missing = () => {
     throw new ProviderError("not-found", 404);
   };
@@ -221,9 +217,8 @@ async function fixture(
         apps.map(({ id, name, status }) => ({ id, name, status })),
       getApp: async (appId) => {
         const app = apps.find(({ id }) => id === appId) ?? missing();
-        const count =
-          calls.create.findLast(({ name }) => name === app.name)
-            ?.runnerContainers ?? 1;
+        const request = calls.create.findLast(({ name }) => name === app.name);
+        const count = request?.runnerContainers ?? 1;
         return {
           id: app.id,
           name: app.name,
@@ -231,7 +226,8 @@ async function fixture(
           containers: Array.from({ length: count }, (_, i) => ({
             id: count === 1 ? "container" : `container-${i + 1}`,
             name: count === 1 ? "runner" : `runner-${i + 1}`,
-            ...appImage,
+            image: "registry.example.test/jatmn/runner:0.2.0",
+            imageDigest: request?.image.digest ?? digest,
           })),
         };
       },
@@ -4126,6 +4122,35 @@ async function runUntil(
   return outcomes;
 }
 
+test("a stranded replacement waits for its successor to recover before resending the delete", async () => {
+  const f = await fixture();
+  const [original] = await poolOf(f, 1);
+  if (!original?.appId) throw new Error("no original");
+  const op = await f.submit(
+    "pool-a",
+    "replace-runner",
+    { runnerId: original.id },
+    original.id,
+  );
+  await run(f, op, true, 10, "registered");
+  const successor = f.registrations.find(
+    (r) => r.bunnyAppId !== original.appId,
+  );
+  if (!successor) throw new Error("no successor");
+  const remove = f.behaviour.remove;
+  f.behaviour.remove = async () => {
+    f.behaviour.remove = remove;
+    for (const r of f.registrations)
+      if (r.bunnyAppId === original.appId) r.connectionState = "disconnected";
+    f.agentState(successor.id).paused = true;
+    throw new ProviderWriteError("unavailable", undefined, { uncertain: true });
+  };
+  await runUntil(f, op, f.now + 6 * 3_600_000);
+  expect(f.calls.remove).toEqual([original.appId]);
+  f.agentState(successor.id).paused = false;
+  expect(await runUntil(f, op, f.now + 120_000)).toContain("delete-resent");
+});
+
 test("a stranded delete isn't resent to an app that no longer matches its binding, or without the initiator's grant", async () => {
   const renamed = await fixture();
   const one = await strandedDelete(renamed);
@@ -7604,6 +7629,77 @@ async function packedRemainder(poolCeiling: number) {
 
   return { f, primaryRunner, remainderRunner };
 }
+
+test.each([
+  "disconnected",
+  "paused",
+  "release",
+  "queue",
+  "pod",
+  "duplicate",
+  "partial",
+  "slow",
+  "forced",
+])(
+  "a packed successor must still cover every slot before removal (%s)",
+  async (change) => {
+    const { f, primaryRunner } = await packedRemainder(20);
+    const forced = change === "forced";
+    const op = await f.submit(
+      "pool-a",
+      "replace-runner",
+      { runnerId: primaryRunner.id, force: forced },
+      primaryRunner.id,
+    );
+    expect((await run(f, op, false, 4, "created")).at(-1)).toBe("created");
+    const next = f.runners().at(-1);
+    if (!next?.appId) throw new Error("missing successor");
+    for (let i = 0; i < 9; i++)
+      f.register(next.appId, {
+        id: `next-${i}`,
+        graphqlId: `gql-next-${i}`,
+        name: `${next.name}-c${(i % 3) + 1}`,
+        bunnyPodId: `pod-${next.appId}-${Math.floor(i / 3) + 1}`,
+      });
+    const checkpoint = forced ? "registered" : "final-usage-collected";
+    expect((await run(f, op, false, 50, checkpoint)).at(-1)).toBe(checkpoint);
+    const last = f.registrations.find((r) => r.id === "next-8");
+    if (!last) throw new Error("missing last sibling");
+    if (change === "disconnected") last.connectionState = "disconnected";
+    if (change === "paused" || forced) f.agentState(last.id).paused = true;
+    if (change === "release") last.runnerRelease = "0.1.0";
+    if (change === "queue") last.queue = "other-queue";
+    if (change === "pod") last.bunnyPodId = "unrelated";
+    if (change === "duplicate") last.id = "next-0";
+    const sizes: number[] = [];
+    if (change === "partial" || change === "slow")
+      f.deps.buildkite.getAgentStatuses = async (regs) => {
+        sizes.push(regs.length);
+        if (change === "slow") f.advanceTime(5_000);
+        return Promise.all(
+          regs.map((r) =>
+            r.id === last.id ? null : f.deps.buildkite.getAgentStatus(r),
+          ),
+        );
+      };
+    const outcomes = await run(f, op, false, 50);
+    expect(outcomes).toContain(
+      change === "partial"
+        ? "successor-health-read-invalid-response"
+        : change === "slow"
+          ? "successor-health-read-unavailable"
+          : "successor-unhealthy",
+    );
+    if (change === "partial") expect(sizes).toEqual([8, 1]);
+    if (change === "slow") expect(sizes).toEqual([8]);
+    expect(f.calls.remove).toEqual([]);
+    expect(f.calls.pause).toHaveLength(forced ? 0 : 9);
+    expect(f.calls.resume).toHaveLength(f.calls.pause.length);
+    expect(f.runners().find((r) => r.id === primaryRunner.id)?.state).toBe(
+      "ready",
+    );
+  },
+);
 
 test.each(["preflight", "draining", "new slot"])(
   "packed remainder checks its successor slot before removal (%s)",
