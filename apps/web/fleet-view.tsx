@@ -1,3 +1,5 @@
+import { poolRegions } from "./bunny-regions.ts";
+import { detailNoteClasses } from "./ui/form-section.tsx";
 import { LabeledSwitch } from "./ui/switch.tsx";
 import { noticeClasses } from "./ui/alert.tsx";
 import { cn } from "./ui/cn.ts";
@@ -864,7 +866,7 @@ export function PoolsPanel({
   const state = pool.deleting ? "Deleting" : liveState;
   const metadata = [
     pool.routingBackend === "github" ? "GitHub" : pool.queue,
-    pool.region,
+    poolRegions(pool).join(", "),
     overview.poolSize?.label,
     overview.runnersBySize.counts.length
       ? overview.runnersBySize.summary
@@ -1016,6 +1018,9 @@ const RunnerRow = memo(
           >
             {row.pool.name}
           </a>
+          <span className={detailNoteClasses}>
+            {row.pod.id ? row.pod.region : `Planned · ${row.pod.region}`}
+          </span>
         </TableCell>
         <TableCell>
           <LifecycleBadge lifecycle={lifecycle} />

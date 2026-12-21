@@ -22,6 +22,7 @@ export interface RunnerPackingPreviewProps {
   runnerLimits?: RunnerResourceLimits | undefined;
   extraContainers?: readonly PoolExtraContainer[] | undefined;
   region?: string | undefined;
+  additionalRegions?: readonly string[] | undefined;
   ceiling: PodResourceCeiling;
   maxReplicasPerAppPerRegion?: number | undefined;
   /** Parsed numeric maxRunnersPerPod (used when not editing via maxRunnersPerPodText). */
@@ -61,6 +62,7 @@ export function RunnerPackingPreview({
   runnerLimits,
   extraContainers,
   region,
+  additionalRegions,
   ceiling,
   maxReplicasPerAppPerRegion = defaultMaxReplicasPerAppPerRegion,
   maxRunnersPerPod,
@@ -222,6 +224,22 @@ export function RunnerPackingPreview({
               {formatMemoryMiB(plan.totalMemoryMiB)}
             </dd>
           </div>
+          {plan.region && !!additionalRegions?.length && (
+            <div>
+              <dt className="flex items-center gap-1.5">
+                {packingPlanLabels.placement}
+                <InfoTip text="These totals cover the whole pool. The manager places each new app in the region with the fewest occupied runner slots, using the order shown to break ties. Some regions may receive no apps." />
+              </dt>
+              <dd>
+                {[plan.region, ...additionalRegions].join(", ")}
+                <span className={detailNoteClasses}>
+                  {supervised
+                    ? packingPlanLabels.perApp
+                    : packingPlanLabels.packedPlacement}
+                </span>
+              </dd>
+            </div>
+          )}
           {plan.apps.slice(0, supervised ? 1 : undefined).map((app) => (
             <div key={app.index}>
               <dt>

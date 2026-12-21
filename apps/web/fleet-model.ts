@@ -457,7 +457,7 @@ export function containerRows(
       if (runner.pods.length === 0) {
         const pod: Pod = {
           id: "",
-          region: pool.region,
+          region: runner.plannedRegion ?? pool.region,
           firstSeenAt: null,
           status: "",
           containers: [],

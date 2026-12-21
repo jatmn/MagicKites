@@ -1,3 +1,4 @@
+import { regionCodePattern } from "./bunny-regions.ts";
 import type { RoutingBackendId } from "../../packages/control/store/contracts.ts";
 import type { BunnyImageRepository } from "../../packages/providers/bunny.ts";
 import {
@@ -29,7 +30,7 @@ export const imagePrefixPattern = /^[a-z0-9][a-z0-9./_-]*$/;
 export const imageTagPattern = /^[a-zA-Z0-9]+(?:[._-]{1,2}[a-zA-Z0-9]+)*$/;
 export const digestPattern = /^sha256:[0-9a-f]{64}$/;
 export const poolIdPattern = /^[a-z0-9][a-z0-9-]{0,62}$/;
-export const regionCodePattern = /^[A-Za-z0-9-]{1,32}$/;
+export { regionCodePattern };
 export const tagLookupLimit = 100;
 
 const namePatternShape = /^([a-z0-9][a-z0-9-]*)?%(0[1-9])?d([a-z0-9-]*)$/;
@@ -362,6 +363,7 @@ export function buildCreatePoolPayload(input: {
   agentToken: string;
   namePattern: string;
   region: string;
+  additionalRegions?: readonly string[];
   registryId: string;
   image: BunnyImageRepository & { tag: string; digest: string };
   adminCeiling: number;
@@ -392,6 +394,11 @@ export function buildCreatePoolPayload(input: {
         }),
     namePattern: input.namePattern.trim(),
     region: input.region.trim(),
+    ...(input.additionalRegions?.length
+      ? {
+          additionalRegions: input.additionalRegions.map((code) => code.trim()),
+        }
+      : {}),
     registryId: input.registryId.trim(),
     image: {
       namespace: input.image.namespace,

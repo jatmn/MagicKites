@@ -224,3 +224,39 @@ export function describeBunnyRegionCode(
   const meta = regionCatalog[trimmed.toUpperCase()];
   return meta ? `${meta.city}, ${meta.country} (${trimmed})` : trimmed;
 }
+
+export const regionCodePattern = /^[A-Za-z0-9-]{1,32}$/;
+export const maxAdditionalRegions = 15;
+
+export function poolRegions(pool: {
+  region: string;
+  additionalRegions?: readonly string[] | undefined;
+}) {
+  return [pool.region, ...(pool.additionalRegions ?? [])];
+}
+
+export function parseAdditionalRegions(primary: string, text: string) {
+  const regions = text.trim() ? text.split(",").map((code) => code.trim()) : [];
+  const seen = new Set([primary.trim().toUpperCase()]);
+  if (regions.length > maxAdditionalRegions)
+    return {
+      regions: [],
+      error: `Choose up to ${maxAdditionalRegions} additional regions.`,
+    };
+  for (const code of regions) {
+    if (!regionCodePattern.test(code))
+      return {
+        regions: [],
+        error:
+          "Separate codes with commas. Use 1 to 32 letters, digits or hyphens per code.",
+      };
+    const key = code.toUpperCase();
+    if (seen.has(key))
+      return {
+        regions: [],
+        error: `Region ${code} is already listed. Use each region once.`,
+      };
+    seen.add(key);
+  }
+  return { regions };
+}

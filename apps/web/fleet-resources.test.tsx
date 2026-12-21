@@ -1002,9 +1002,17 @@ test("renders real runner lifecycle states, job links, failure reasons, and stal
       },
     ],
   });
+  for (const runner of pools[0]?.runners ?? [])
+    Object.assign(runner, { plannedRegion: "LA" });
   const rows = containerRows(pools, now);
   const tableHtml = renderRunnerTable(pools, rows);
-
+  expect(rows.find((row) => row.runner.id === "r-queued")?.pod.region).toBe(
+    "LA",
+  );
+  expect(rows.find((row) => row.runner.id === "r-pulling")?.pod.region).toBe(
+    "DE",
+  );
+  expect(tableHtml).toContain("Planned · LA");
   expect(tableHtml).toContain("Queued");
   expect(tableHtml).toContain("Pulling image");
   expect(tableHtml).toContain("Running job");

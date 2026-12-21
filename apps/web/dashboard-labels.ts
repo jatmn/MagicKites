@@ -380,6 +380,9 @@ export const packingPlanLabels = {
     "Leave blank to fit as many runners as possible in each group, or lower the limit for smaller scaling steps.",
   maxRunnersPerGroupPlaceholder: "Auto (pack full)",
   appsLabel: "Bunny apps",
+  placement: "Region order",
+  perApp: "One region per app",
+  packedPlacement: "Each app’s replicas stay together",
   scaleStepLabel: "Scale step",
   scaleStepTooltip:
     "Scaling adds whole replicas and removes only fully idle ones, starting the smaller remainder app first and stopping it last.",
