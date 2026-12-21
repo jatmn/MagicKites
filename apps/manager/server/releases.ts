@@ -6,6 +6,7 @@ import {
   readPoolReleaseRollouts,
   readPoolReleases,
   readPoolReleaseWithReplacement,
+  rolloutCapacity,
   type PoolRelease,
   type PoolRollout,
   type RolloutRunner,
@@ -482,12 +483,12 @@ export function presentRollout(
         !settledSmokeCodes.has(latest.errorCode ?? "")))
       ? latest
       : null;
-  // Between retirement and creation there is still one slot to restore, even if creation failed.
-  if (
-    !outdated.length &&
-    !(operation?.restoring && !live.length && !pool.powerOff)
-  )
-    return null;
+  // A retire-first rollout still owes the original app's capacity if creation failed.
+  const restoreCapacity =
+    operation?.restoring && !live.length && !pool.powerOff
+      ? operation.capacity
+      : 0;
+  if (!outdated.length && !restoreCapacity) return null;
   const since = Math.max(pool.changedAt ?? 0, operation?.at ?? 0) || null;
   const busy = outdated.filter(
     (runner) => runner.activity === "busy" || (!runner.activity && runner.busy),
@@ -506,8 +507,8 @@ export function presentRollout(
     state: code,
     reason,
     since: at,
-    runners: live.length || 1,
-    remaining: outdated.length || 1,
+    runners: pool.runners || restoreCapacity,
+    remaining: rolloutCapacity(outdated) || restoreCapacity,
     runnerIds,
     candidates: ids(candidates),
     // The jobs a Force update would end, named in its confirmation. The engine cancels a Buildkite job
@@ -529,12 +530,7 @@ export function presentRollout(
           )
         : [],
   });
-  if (
-    operation?.restoring &&
-    !live.length &&
-    operation.finishedAt === null &&
-    operation.errorCode
-  )
+  if (restoreCapacity && operation?.finishedAt === null && operation.errorCode)
     return state("waiting", operation.errorCode);
   if (operation && operation.finishedAt === null)
     return state(

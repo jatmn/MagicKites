@@ -928,7 +928,15 @@ test("each pool's rollout reports what it waits on from stored runner, observati
   expect(await rollout()).toBeNull();
   await seedRunner(f, "runner-old", 1, digest("z"));
   await seedRunner(f, "runner-new", 2, digest("a"));
-  const base = { runners: 2, remaining: 1 };
+  const packed = {
+    sql: `UPDATE runners SET resource_limits_json = '{"containersPerPod":2,"replicas":3}' WHERE slot = 1`,
+  };
+  await f.sqlite.runBatch([packed]);
+  const base = { runners: 7, remaining: 6 };
+  expect((await (await f.get(3)).json()).pools[0]).toMatchObject({
+    runners: 7,
+    outdated: 6,
+  });
 
   // Not yet observed: the rollout waits, and nothing can be retried.
   expect(await rollout()).toMatchObject({
@@ -1087,15 +1095,19 @@ test("each pool's rollout reports what it waits on from stored runner, observati
     digest: digest("b"),
   });
   expect(changed.status).toBe(200);
+  expect((await changed.json()).pool).toMatchObject({
+    runners: 7,
+    outdated: 7,
+  });
   expect(await rollout()).toMatchObject({
     state: "waiting",
     reason: null,
     since: f.now,
-    runners: 2,
-    remaining: 2,
+    runners: 7,
+    remaining: 7,
   });
 
-  // Retiring first leaves a slot to restore, even if creating the successor was deferred.
+  // Retiring first leaves all six slots to restore until the new app verifies.
   await replacement(f, { id: "empty", phase: "inspect", at: f.now });
   await f.sqlite.runBatch([
     { sql: "UPDATE runners SET state = 'deleted', deleted_at = created_at" },
@@ -1105,8 +1117,8 @@ test("each pool's rollout reports what it waits on from stored runner, observati
   ]);
   expect(await rollout()).toMatchObject({
     state: "replacing",
-    runners: 1,
-    remaining: 1,
+    runners: 6,
+    remaining: 6,
   });
   await f.sqlite.runBatch([
     {
@@ -1116,6 +1128,19 @@ test("each pool's rollout reports what it waits on from stored runner, observati
   expect(await rollout()).toMatchObject({
     state: "waiting",
     reason: "application-quota",
+  });
+
+  await seedRunner(f, "runner-next", 1, digest("b"));
+  await f.sqlite.runBatch([
+    packed,
+    {
+      sql: "UPDATE runners SET state = 'starting' WHERE runner_id = 'runner-next'",
+    },
+  ]);
+  expect((await (await f.get(3)).json()).pools[0]).toMatchObject({
+    runners: 6,
+    outdated: 6,
+    rollout: { remaining: 6 },
   });
 
   // On a GitHub pool the engine can't cancel the job; deleting the runner interrupts it.
@@ -1150,13 +1175,14 @@ test("each pool's rollout reports what it waits on from stored runner, observati
   const setup = await createFixture();
   await seedRunner(setup, "runner-current", 1, digest("a"));
   await setup.sqlite.runBatch([
+    packed,
     {
       sql: "UPDATE pools SET config_revision = config_revision + 1 WHERE pool_id = 'pool-a'",
     },
   ]);
   expect((await (await setup.get(3)).json()).pools[0].rollout).toMatchObject({
     state: "waiting",
-    runners: 1,
-    remaining: 1,
+    runners: 6,
+    remaining: 6,
   });
 });

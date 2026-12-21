@@ -1304,7 +1304,7 @@ export async function readPoolConfiguration(
       name_pattern AS namePattern, region, additional_regions_json AS additionalRegionsJson, runner_resources_json AS runnerResourcesJson,
       extra_containers_json AS extraContainersJson, volumes_json AS volumesJson,
       remote_builder_json AS remoteBuilderJson,
-      (SELECT json_set(previous_queue_json, '$.runners', count(*)) FROM runners
+      (SELECT json_set(previous_queue_json, '$.runners', sum(${runnerCapacitySql})) FROM runners
         WHERE pool_id = $poolId AND deleted_at IS NULL AND previous_queue_json IS NOT NULL
         GROUP BY previous_queue_json) AS previousQueueJson
       FROM pools WHERE pool_id = $poolId AND archived_at IS NULL`,
@@ -1369,8 +1369,8 @@ export async function readConfigurationRollout(
 ): Promise<{ runners: number; outdated: number }> {
   const [rows] = await store.runBatch([
     {
-      sql: `SELECT count(*) AS runners,
-        coalesce(sum(runners.config_revision < pools.config_revision), 0) AS outdated
+      sql: `SELECT coalesce(sum(${runnerCapacitySql}), 0) AS runners,
+        coalesce(sum(CASE WHEN runners.config_revision < pools.config_revision THEN ${runnerCapacitySql} ELSE 0 END), 0) AS outdated
         FROM runners JOIN pools USING (pool_id)
         WHERE runners.pool_id = $poolId AND runners.deleted_at IS NULL AND runners.state IN (${occupying})`,
       args: { $poolId: poolId },

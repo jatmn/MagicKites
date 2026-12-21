@@ -348,6 +348,9 @@ test("rolling a Buildkite queue reserves both queues and keeps each live runner 
     );
     addRunner(observe, "one", "pool-a", 1, "app-a");
     addRunner(observe, "two", "pool-a", 2, "app-b");
+    observe.run(
+      `UPDATE runners SET resource_limits_json = '{"containersPerPod":2,"replicas":3}' WHERE slot = 1`,
+    );
     const save = (
       change: Partial<Parameters<typeof setPoolConfiguration>[1]> = {},
     ) =>
@@ -415,11 +418,11 @@ test("rolling a Buildkite queue reserves both queues and keeps each live runner 
     expect(await save({ revision: 1 })).toBe("saved");
     expect(await readPoolConfiguration(second, "pool-a")).toMatchObject({
       ...queue,
-      previousQueue: { ...old, runners: 2 },
+      previousQueue: { ...old, runners: 7 },
     });
     expect(await readConfigurationRollout(second, "pool-a")).toEqual({
-      runners: 2,
-      outdated: 2,
+      runners: 7,
+      outdated: 7,
     });
     expect(
       (await loadEngineState(second, op))?.runners[0]?.previousQueue,
@@ -434,6 +437,9 @@ test("rolling a Buildkite queue reserves both queues and keeps each live runner 
     expect(await save({ revision: 2, queue: old })).toBe("pool-not-empty");
     expect(await save({ revision: 2, rollQueue: false, queue })).toBe("saved");
     addRunner(observe, "three", "pool-a", 3, "app-c");
+    observe.run(
+      "UPDATE runners SET config_revision = (SELECT config_revision FROM pools WHERE pool_id = 'pool-a') WHERE slot = 3",
+    );
     expect(
       second.listPools(["pool-a"])[0]?.runners.map((r) => r.previousQueue),
     ).toEqual([old, old, undefined]);
@@ -452,6 +458,10 @@ test("rolling a Buildkite queue reserves both queues and keeps each live runner 
     expect(
       (await readPoolConfiguration(second, "pool-a"))?.previousQueue?.runners,
     ).toBe(1);
+    expect(await readConfigurationRollout(second, "pool-a")).toEqual({
+      runners: 2,
+      outdated: 1,
+    });
     expect(await claim()).toBe("queue-in-use");
     expect(await claim({ ...old, queueId: "recreated" })).toBe("queue-in-use");
     observe.run(
