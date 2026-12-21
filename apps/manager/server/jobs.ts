@@ -273,6 +273,8 @@ const liveFailureAlertAfter = 3;
 const hour = 3_600_000;
 const holdDurationMs = MAX_PAUSE_TIMEOUT_MINUTES * 60_000;
 const intakePauseNote = "magickites:intake-paused";
+// Leave room for the write within a 2.5s reconciliation pass.
+const resumeProofMs = 1_000;
 
 // A steady paused flag can hide an intervening operator resume and pause.
 const holdRecheckMs = 30_000;
@@ -954,25 +956,27 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       registration.connectionState !== "connected"
     )
       return false;
+    const ownsRunner = async () => {
+      const [rows] = await options.store.runBatch([
+        {
+          sql: `SELECT 1 FROM runners r JOIN pools p USING (pool_id)
+            WHERE r.pool_id = $pool AND r.app_id = $app AND r.deleted_at IS NULL
+            AND r.app_missing = 0 AND r.supervised = 0 AND p.archived_at IS NULL
+            AND p.queue_key = $queue AND p.routing_backend <> 'github'`,
+          args: {
+            $pool: pool.id,
+            $app: registration.bunnyAppId,
+            $queue: registration.queue,
+          },
+        },
+      ]);
+      return Boolean(rows?.length);
+    };
     const status = await options.buildkite.getAgentStatus(registration, signal);
     signal.throwIfAborted();
-    // The runner can retire during either provider read. Resolve persisted
-    // ownership last, then check the current request without another await.
-    const [owned] = await options.store.runBatch([
-      {
-        sql: `SELECT 1 FROM runners r JOIN pools p USING (pool_id)
-        WHERE r.pool_id = $pool AND r.app_id = $app AND r.deleted_at IS NULL
-        AND r.app_missing = 0 AND r.supervised = 0 AND p.archived_at IS NULL
-        AND p.queue_key = $queue AND p.routing_backend <> 'github'`,
-        args: {
-          $pool: pool.id,
-          $app: registration.bunnyAppId,
-          $queue: registration.queue,
-        },
-      },
-    ]);
+    const owned = await ownsRunner();
     signal.throwIfAborted();
-    if (!owned?.length) {
+    if (!owned) {
       if (setting.paused) setting.holds.delete(id);
       return false;
     }
@@ -1013,6 +1017,25 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       status.pausedNote === intakePauseNote &&
       options.buildkiteWrite.resumeAgent
     ) {
+      // Buildkite resumes unconditionally. An operator can replace the hold
+      // during the ownership lookup, or the runner can retire during the
+      // confirmation. Recheck both once, then defer a stale proof to sync.
+      const started = now();
+      const latest = await options.buildkite.getAgentStatus(
+        registration,
+        signal,
+      );
+      signal.throwIfAborted();
+      if (
+        latest.connectionState !== "connected" ||
+        !latest.paused ||
+        latest.pausedNote !== intakePauseNote
+      )
+        return false;
+      const stillOwned = await ownsRunner();
+      signal.throwIfAborted();
+      if (!stillOwned || intake.get(pool.id) !== setting) return false;
+      if (now() - started >= resumeProofMs) return "retry";
       await options.buildkiteWrite.resumeAgent(id, signal);
     } else return false;
     return true;
@@ -1106,6 +1129,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         changingAgents.add(id);
         try {
           const changed = await setAgentIntake(pool, id, setting, signal);
+          if (changed === "retry") continue;
           if (!setting.paused) setting.pending?.delete(id);
           if (changed) affected.push(id);
         } catch (error) {

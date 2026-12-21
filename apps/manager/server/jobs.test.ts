@@ -1752,6 +1752,71 @@ test("intake skips a runner removed during the provider status read", async () =
   expect(h.calls.pausedAgents).toEqual([]);
 });
 
+test.each(["operator", "retired", "slow", "late operator"])(
+  "resume checks both owners on delayed intake reads (%s)",
+  async (change) => {
+    const h = await createTestHarness();
+    h.pauseNotes.set(agentAId, "magickites:intake-paused");
+    const batch = h.store.runBatch.bind(h.store);
+    let lookups = 0;
+    h.store.runBatch = async (statements) => {
+      const rows = await batch(statements);
+      if (
+        statements.some(
+          ({ args }) => args?.$app === "app-1" && args.$pool === "pool-a",
+        )
+      ) {
+        lookups++;
+        if (change === "operator") h.pauseNotes.set(agentAId, "operator");
+        if (
+          lookups === 2 &&
+          (change === "slow" || change === "late operator")
+        ) {
+          if (change === "late operator")
+            h.pauseNotes.set(agentAId, "operator");
+          h.advance(1_000);
+        }
+      }
+      return rows;
+    };
+    const read = h.buildkite.getAgentStatus;
+    let reads = 0;
+    h.buildkite.getAgentStatus = async (agent, signal) => {
+      const status = await read(agent, signal);
+      if (++reads === 2 && change === "retired")
+        await markRunnerAppMissing(
+          h.store,
+          h.lease,
+          "runner-1",
+          "app-1",
+          1_700_000_600_000,
+        );
+      return status;
+    };
+    const result = await h.post(
+      "/v1/jobs/intake",
+      { poolId: "pool-a", paused: false },
+      200,
+    );
+    expect(await result.json()).toMatchObject({ affectedAgents: [] });
+    expect(h.calls.resumedAgents).toEqual([]);
+    expect(h.pauseNotes.get(agentAId)).toBe(
+      change.endsWith("operator") ? "operator" : "magickites:intake-paused",
+    );
+    expect(reads).toBe(2);
+    if (change === "slow" || change === "late operator") {
+      expect(
+        (await readActivity(h.store, ["pool-a"]))[0]?.operation?.target,
+      ).toMatchObject({ pendingResume: true });
+      h.restart();
+      await h.route.syncPausedIntake();
+      expect(h.calls.resumedAgents).toEqual(
+        change === "slow" ? [agentAId] : [],
+      );
+    }
+  },
+);
+
 test("a blocked intake read cannot outlive the request and write a late pause", async () => {
   const h = await createTestHarness();
   const controller = new AbortController();
