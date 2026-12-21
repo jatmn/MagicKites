@@ -152,6 +152,8 @@ interface AgentSnapshot {
 }
 
 export interface QueueAgentSnapshot extends AgentSnapshot {
+  /** An untagged observation belongs to the pool's configured queue. */
+  readonly queue?: string;
   readonly podId: string | null;
   readonly region: string | null;
   readonly managed: boolean;

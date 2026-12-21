@@ -618,7 +618,7 @@ function jobQueue(job: Pick<BuildkiteLiveJob, "queue" | "agentQueryRules">) {
   return job.queue ?? (job.agentQueryRules.length === 0 ? "default" : null);
 }
 
-type JobRoute = { pool: PoolSnapshot; queueId: string };
+type JobRoute = { pool: PoolSnapshot; queueId: string; queueKey: string };
 type JobTarget = Pick<
   BuildkiteLiveJob,
   "queue" | "queueId" | "agentQueryRules"
@@ -1556,7 +1556,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       const { poolId, queueKey, keyOwners } = row;
       const pool = byPool.get(poolId);
       if (!pool || pool.routingBackend === "github") continue;
-      const assignment = { pool, queueId };
+      const assignment = { pool, queueId, queueKey };
       byId.set(queueId, assignment);
       if (keyOwners === 1) byKey.set(queueKey, assignment);
     }
@@ -1776,42 +1776,66 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         );
       const pool =
         bucket === "__unmatched__" ? null : (poolById.get(bucket) ?? null);
-      const paused = pool && pauseState(pool);
-      // An intake hold covers managed runners only. External agents can
-      // still take direct Buildkite jobs even when this pool is powered off.
-      const external = pool?.queueAgents?.some(
-        (agent) =>
-          !agent.managed &&
-          agent.connection === "connected" &&
-          agent.paused !== true,
-      );
-      const providerPaused =
-        paused?.buildkiteHoldUntil != null || pool?.power?.off === true;
       const claimsPaused =
-        paused?.intakePauseRequested === true || pool?.power?.off === true;
-      const overBudget = pool ? poolIsOverBudget(pool.id, budgets) : false;
-      const startingRunner = pool ? poolHasStartingRunner(pool) : false;
-      const atMaximum = pool ? poolIsAtMaximum(pool) : false;
-      const waitingReason = classifyWaitingReason({
+        pool?.power?.off === true || (pool && intake.get(pool.id)?.paused);
+      const fallback = classifyWaitingReason({
         hasMatchingPool: pool !== null,
-        intakePaused: providerPaused,
-        overBudget,
-        startingRunner,
-        atMaximum,
+        intakePaused: false,
+        overBudget: pool ? poolIsOverBudget(pool.id, budgets) : false,
+        startingRunner: pool ? poolHasStartingRunner(pool) : false,
+        atMaximum: pool ? poolIsAtMaximum(pool) : false,
       });
 
-      const directPositions = new Map<string | null, number>();
+      // Supervisor claims follow the pool setting. A direct Buildkite job
+      // can still dispatch on the other queue while a pool is moving.
+      function directReason(queue: string | null): WaitingReason {
+        if (!pool || !claimsPaused) return fallback;
+        const queueAgents =
+          pool.queueAgents?.filter(
+            (agent) => (agent.queue ?? pool.queue) === queue,
+          ) ?? null;
+        if (
+          !pool.power?.off &&
+          pauseState({ ...pool, queueAgents }).buildkiteHoldUntil == null
+        )
+          return fallback;
+        return queueAgents?.some(
+          (agent) =>
+            !agent.managed &&
+            agent.connection === "connected" &&
+            agent.paused !== true,
+        )
+          ? "Waiting in Buildkite"
+          : "Pool intake paused";
+      }
+
+      const direct = new Map<
+        string | null,
+        { position: number; reason: WaitingReason }
+      >();
       jobs.forEach((job, index) => {
+        const assignment =
+          job.receiptId == null ? resolveQueue(job) : undefined;
         const queue =
           job.receiptId == null
-            ? jobQueue(job)
+            ? (assignment?.queueKey ?? jobQueue(job))
             : (job.queue ?? pool?.queue ?? null);
         let position = index + 1;
+        let waitingReason: WaitingReason = job.providerOnly
+          ? "Waiting in Buildkite"
+          : claimsPaused
+            ? "Pool intake paused"
+            : fallback;
         if (job.receiptId == null && !job.providerOnly) {
           const identity =
-            resolveQueue(job)?.queueId ?? job.queueId?.toLowerCase() ?? queue;
-          position = (directPositions.get(identity) ?? 0) + 1;
-          directPositions.set(identity, position);
+            assignment?.queueId ?? job.queueId?.toLowerCase() ?? queue;
+          const group = direct.get(identity) ?? {
+            position: 0,
+            reason: directReason(queue),
+          };
+          position = ++group.position;
+          waitingReason = group.reason;
+          direct.set(identity, group);
         }
         const waitSeconds =
           job.queuedAt !== null
@@ -1851,12 +1875,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
           position,
           queuedAt: job.queuedAt,
           waitSeconds,
-          waitingReason:
-            job.providerOnly || (providerPaused && external && !job.receiptId)
-              ? "Waiting in Buildkite"
-              : job.receiptId && claimsPaused
-                ? "Pool intake paused"
-                : waitingReason,
+          waitingReason,
         });
       });
     }

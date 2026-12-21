@@ -1044,6 +1044,7 @@ test("enforces CSRF and read-only / pool-grant restrictions on all job action ro
 function withExternalAgent(
   mixed: PoolSnapshot | undefined,
   paused = false,
+  queue?: string,
 ): PoolSnapshot {
   const managed = mixed?.queueAgents?.[0];
   if (!mixed || !managed) throw new Error("missing mixed queue");
@@ -1055,6 +1056,7 @@ function withExternalAgent(
         ...managed,
         id: crypto.randomUUID(),
         paused,
+        ...(queue ? { queue } : {}),
         managed: false,
         activity: "idle",
         job: null,
@@ -1816,6 +1818,40 @@ test("rejects cross-pool spoofed poolId with 404 across cancel, cancel-and-repla
       )
     ).status,
   ).toBe(422);
+});
+
+test("intake holds and external agents apply only on the resolved Buildkite queue during a move", async () => {
+  const h = await createTestHarness();
+  const source = "00000000-0000-4000-8000-000000000019";
+  await h.store.runBatch([
+    {
+      sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at, previous_queue_json)
+      SELECT 'old', pool_id, 2, 'ci-02', 'app-old', release_digest, 'ready', 'seed-old', created_at,
+        json_object('queueId',$source,'queueKey','old') FROM runners WHERE runner_id='runner-1'`,
+      args: { $source: source },
+    },
+  ]);
+  // Both jobs request the same tag, but the UUID places the second on the draining queue.
+  h.liveSnapshot.waiting = [
+    makeJob({}),
+    makeJob({ id: waitingJob2Id, queueId: source }),
+  ];
+  await h.post("/v1/jobs/intake", { poolId: "pool-a", paused: true }, 200);
+  expect(h.calls.pausedAgents).toEqual([agentAId]);
+  const waiting = async () =>
+    (await (await h.get("/v1/jobs", 200)).json()).waiting;
+  expect(await waiting()).toMatchObject([
+    { queue: "ci-linux", position: 1, waitingReason: "Pool intake paused" },
+    { queue: "old", position: 1, waitingReason: "All runners busy" },
+  ]);
+  h.pools[0] = {
+    ...withExternalAgent(h.pools[0], false, "old"),
+    power: { off: true, remaining: 2 },
+  };
+  expect(await waiting()).toMatchObject([
+    { waitingReason: "Pool intake paused" },
+    { waitingReason: "Waiting in Buildkite" },
+  ]);
 });
 
 test("intake shows finite Buildkite holds, skips repeat pauses and rechecks after expiry", async () => {
