@@ -15823,13 +15823,43 @@ test("Fleet separates supervisor reservations from the actual GitHub job in Jobs
     runner_name: claim.runnerName,
     started_at: new Date(f.parts.now!()).toISOString(),
   });
+  const running = async () => (await read("/v1/jobs?pool=pool-a")).running;
+  // The cached observation still describes a reservation, not a running job.
+  expect(await running()).toMatchObject([{ id: "121", runnerUsage: null }]);
   f.advance(10_001);
   const active = await read("/v1/fleet");
   expect(active.pools[0].counts.jobsRunningNow).toBe(1);
   expect(active.pools[0].queueAgents).toContainEqual(
     expect.objectContaining({ supervisor: "running" }),
   );
-  expect((await read("/v1/jobs?pool=pool-a")).running).toMatchObject([
-    { id: "121", source: "github", runnerId: "runner-a" },
+  expect(JSON.stringify(active)).not.toContain(claim.claimId);
+  expect(await running()).toMatchObject([
+    {
+      id: "121",
+      source: "github",
+      runnerId: "runner-a",
+      runnerUsage: {
+        memoryBytes: 0,
+        podMemoryLimitBytes: 4096,
+        diskBytes: 10,
+        diskLimitBytes: 100,
+        buildsBytes: null,
+      },
+    },
   ]);
+  // A replacement pod or an expired claim must not lend its readings to the old job.
+  f.providers.overview = async () => {
+    const app = overview();
+    app.regions[0]?.pods.push(...(overview("pod-2").regions[0]?.pods ?? []));
+    return app;
+  };
+  f.advance(10_001);
+  expect(await running()).toMatchObject([{ id: "121", runnerUsage: null }]);
+  f.providers.overview = async () => overview();
+  f.advance(10_001);
+  expect((await running())[0].runnerUsage.diskBytes).toBe(10);
+  f.observe.run("UPDATE runner_claims SET expires_at = 0 WHERE claim_id = ?", [
+    claim.claimId,
+  ]);
+  expect(await running()).toMatchObject([{ id: "121", runnerUsage: null }]);
 });

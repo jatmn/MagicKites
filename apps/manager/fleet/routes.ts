@@ -140,6 +140,8 @@ interface JobSnapshot {
 }
 
 interface AgentSnapshot {
+  /** Internal join key for a live order. Omitted by projectAgent. */
+  readonly supervisorClaimId?: string;
   readonly supervisor?: "checked-in" | "reserved" | "running";
   readonly id: string;
   readonly name: string;

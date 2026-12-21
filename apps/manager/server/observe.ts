@@ -237,6 +237,7 @@ function agentSnapshot(
     paused: status?.paused ?? null,
     // A supervisor reports a claim ID. Only the Jobs feed can identify the actual provider job.
     ...(supervisor ? { supervisor } : {}),
+    ...(supervisor && jobId ? { supervisorClaimId: jobId } : {}),
     job:
       jobId && !supervisor
         ? { id: jobId, label: jobId, startedAt: null, webUrl: null }
