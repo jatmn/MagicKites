@@ -1998,6 +1998,9 @@ test("finished jobs report how they ended in Jobs and history, with MagicKites c
           'https://github.com/example/app/actions/runs/9/job/71', 'failure', 'Run tests', 1),
           ('github-72', 'runner-1', 'pool-a', 'DE', 0, $at, 'canceled', 'github', '9',
           'https://github.com/example/app/actions/runs/9/job/72', 'cancelled', NULL, 1),
+          ('github-73', 'runner-1', 'pool-a', 'DE', 0, $at, 'timed-out', 'github', '9', NULL, 'timed_out', NULL, 1),
+          ('github-74', 'runner-1', 'pool-a', 'DE', 0, $at, 'passed', 'github', '9', NULL, 'success', NULL, 1),
+          ('github-75', 'runner-1', 'pool-a', 'DE', 0, $at, 'failed', 'github', '9', NULL, 'skipped', NULL, 1),
           -- Collected before migration 048, so nothing says how it ended.
           ('before-048', 'runner-1', 'pool-a', 'DE', 0, $at, 'failed', 'buildkite', '9',
           'https://buildkite.com/org/app/builds/9', NULL, NULL, NULL)`,
@@ -2065,6 +2068,15 @@ test("finished jobs report how they ended in Jobs and history, with MagicKites c
     outcome: "canceled",
     conclusion: "cancelled",
   });
+  const failures = await h.get(
+    "/v1/jobs/history?source=github&state=unsuccessful&pool=pool-a",
+    300,
+  );
+  expect((await failures.json()).jobs).toMatchObject([
+    { id: "github-73", outcome: "timed-out" },
+    { id: "github-72", outcome: "canceled" },
+    { id: "github-71", failedStep: "Run tests" },
+  ]);
   expect(row("before-048")).toEqual({
     ...none,
     outcome: "failed",

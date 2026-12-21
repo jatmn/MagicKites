@@ -166,6 +166,12 @@ export async function readJobHistory(
   };
   for (const key of Object.keys(conditions) as (keyof typeof conditions)[]) {
     if (filters[key] === undefined) continue;
+    if (key === "state" && filters.state === "unsuccessful") {
+      predicates.push(
+        "outcome IN ('failed', 'timed-out', 'canceled') AND coalesce(conclusion, '') NOT IN ('neutral', 'skipped')",
+      );
+      continue;
+    }
     predicates.push(conditions[key]);
     args["$" + key] = filters[key];
   }

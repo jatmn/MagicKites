@@ -34,7 +34,7 @@ Open a job with a recorded build for **List** or **Timeline**. Both include retr
 
 Elapsed time spans the first queue time to the last finish, or the live snapshot for work in progress. Total wait and run sum each attempt separately, so parallel jobs can add up to more than elapsed time. Startup highlights the measured registration interval inside the first observed wait on that runner. This overlap cannot prove which job triggered scaling. The waterfall places code download first and file transfers last because the runner reports durations only. Running is the remaining execution time when both are known. Missing phase readings stay unknown. Large builds show 100 rows at a time. **Load more jobs** fetches the next 1,000 attempts and totals appear once all pages are loaded.
 
-The collector samples recently verified agents, so some jobs may be missing. A dash marks a missing reading. GitHub history requires a workflow job collector.
+The collector samples recently verified agents, so some jobs may be missing. A dash marks a missing reading. GitHub history includes completed jobs matched to a managed runner.
 
 Open a pool to see **Overview**. Select **Runners** for that pool’s runners, or **Jobs** for its live queue and recent jobs. Starting jobs count as waiting. Select **Jobs in period** to open **Analytics → Jobs** for the same pool and period. The CPU and memory cards link to **Analytics → Resources**.
 
@@ -106,7 +106,7 @@ or from the pool’s **Settings → Routing** page.
 **Runner setup** changes the routing backend for an empty pool. Switching back
 from Buildkite restores the previous selection, or the defaults for a new route.
 
-**Jobs** shows running jobs and the waiting queue. Choose a pool to start a runner, change intake or set its wait alert. Use **Actions** on a waiting job to change its priority. **Failed & canceled** has retries for individual jobs and whole builds. Select a job's reason, or a **History** row's details, to see how it ended: the exit status or GitHub conclusion, the step, whether the runner or the job's step caused it, who canceled it when the provider or MagicKites recorded that, and a link to its logs. Search narrows the list, while retrying a build includes matching failures outside the search.
+**Jobs** shows running jobs and the waiting queue. Choose a pool to start a runner, change intake or set its wait alert. Use **Actions** on a waiting job to change its priority. **Failed & canceled** combines recent Buildkite jobs with up to 100 GitHub failures, timeouts and cancellations from the last seven UTC days on GitHub and shared pools. Use **GitHub failure history** for older results. Retry Buildkite jobs or builds here and choose **Open GitHub** to rerun workflows in Actions. Select a job's reason, or a **History** row's details, to see how it ended: the exit status or GitHub conclusion, the step, whether the runner or the job's step caused it, who canceled it when the provider or MagicKites recorded that, and a link to its logs. Search narrows the list, while retrying a build includes matching failures outside the search.
 Held and blocked GitHub jobs appear in **Jobs** with their cause and the jobs holding them.
 **Details** shows the policy evidence, the blocker chain and the pull request or Actions links.
 A pool Manager or Admin can **Dismiss** a held job. It never gets a MagicKites runner,
