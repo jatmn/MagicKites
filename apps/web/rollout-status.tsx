@@ -69,6 +69,50 @@ export function retryUnavailable(rollout: RolloutView) {
       : undefined;
 }
 
+/** The replacement whose failed smoke check can run again on the runner it created, if any. */
+export function smokeRetryTarget(rollout: RolloutView) {
+  return rollout.state === "smoke-failed" &&
+    rollout.reason === "upgrade-smoke-failed"
+    ? rollout.operationId
+    : undefined;
+}
+
+/** What the smoke check retry confirmation says before anything is sent. */
+export function smokeRetryConfirmation(poolId: string) {
+  return {
+    title: `Run the smoke check again for pool ${poolId}?`,
+    description:
+      "Starts a new smoke build on the replacement runner the update already created. If it passes, the runner becomes ready and the update continues.",
+  };
+}
+
+/**
+ * Ask the manager to run a release update's failed smoke check again under a new Buildkite build. Returns the
+ * line to show beside the button.
+ */
+export async function submitSmokeRetry(
+  operationId: string,
+  session: EditorSession,
+): Promise<string> {
+  try {
+    const response = await send(
+      `/v1/operations/${encodeURIComponent(operationId)}/retry-smoke`,
+      session,
+      "POST",
+      {},
+    );
+    if (response.status === 202) return "Running the smoke check again.";
+    const data = (await response.json().catch(() => ({}))) as {
+      error?: string;
+    };
+    if (data.error === "smoke-retry-unavailable")
+      return "The smoke check is no longer waiting for a retry. Check the update again.";
+    return replacementRefusal("smoke check retry", response.status, data.error);
+  } catch {
+    return "The smoke check retry wasn’t confirmed. Check the update again.";
+  }
+}
+
 /** The runner holding the rollout up that Force update replaces: a busy or paused one, not a stopped pool. */
 export function forceTarget(rollout: RolloutView) {
   const blocking =
@@ -133,8 +177,9 @@ export async function submitRolloutRetry(
 }
 
 /**
- * Retry a rollout by replacing the next idle outdated runner now, or force it by replacing the busy or paused
- * runner holding it up. Each asks for confirmation first and needs the replace-runner grant.
+ * Retry a rollout by replacing the next idle outdated runner now, force it by replacing the busy or paused
+ * runner holding it up, or run a failed smoke check again. Each asks for confirmation first and needs the
+ * replace-runner grant.
  */
 export function RolloutActions({
   poolId,
@@ -149,20 +194,25 @@ export function RolloutActions({
   session: EditorSession | undefined;
   onSubmitted?: (() => void) | undefined;
 }) {
-  const [confirming, setConfirming] = useState<"retry" | "force" | null>(null);
+  const [confirming, setConfirming] = useState<
+    "retry" | "force" | "smoke" | null
+  >(null);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState("");
   if (!session || !poolCapabilities(session, poolId).includes("replace-runner"))
     return null;
   const idle = rollout.candidates[0];
   const blocking = forceTarget(rollout);
+  const smokeOperation = smokeRetryTarget(rollout);
   const unavailable = retryUnavailable(rollout);
   const runnerId = confirming === "force" ? blocking : idle;
   const confirmation =
-    runnerId &&
-    (confirming === "force"
-      ? forceConfirmation(poolId, rollout, runnerId)
-      : retryConfirmation(poolId, runnerId));
+    confirming === "smoke"
+      ? smokeOperation && smokeRetryConfirmation(poolId)
+      : runnerId &&
+        (confirming === "force"
+          ? forceConfirmation(poolId, rollout, runnerId)
+          : retryConfirmation(poolId, runnerId));
 
   async function replace(
     runner: string,
@@ -174,6 +224,14 @@ export function RolloutActions({
     setMessage(
       await submitRolloutRetry(poolId, revision, runner, editor, force),
     );
+    setPending(false);
+    onSubmitted?.();
+  }
+
+  async function retrySmoke(operationId: string, editor: EditorSession) {
+    setPending(true);
+    setMessage(maintenanceLabels.sending);
+    setMessage(await submitSmokeRetry(operationId, editor));
     setPending(false);
     onSubmitted?.();
   }
@@ -192,6 +250,18 @@ export function RolloutActions({
           Retry update
         </ActionButton>
       </TooltipHint>
+      {smokeOperation && (
+        <ActionButton
+          icon="retry"
+          size="sm"
+          variant="outline"
+          aria-label={`Retry smoke check for pool ${poolId}`}
+          disabled={pending}
+          onClick={() => setConfirming("smoke")}
+        >
+          Retry smoke check
+        </ActionButton>
+      )}
       {blocking && (
         <ActionButton
           icon="replace"
@@ -205,7 +275,7 @@ export function RolloutActions({
         </ActionButton>
       )}
       <StatusMessage>{message}</StatusMessage>
-      {confirming && runnerId && confirmation && (
+      {confirming && confirmation && (
         <Dialog
           open
           onOpenChange={(open) => {
@@ -224,10 +294,17 @@ export function RolloutActions({
                 onClick={() => {
                   const force = confirming === "force";
                   setConfirming(null);
-                  void replace(runnerId, session, force);
+                  if (confirming === "smoke") {
+                    if (smokeOperation)
+                      void retrySmoke(smokeOperation, session);
+                  } else if (runnerId) void replace(runnerId, session, force);
                 }}
               >
-                {confirming === "force" ? "Force update" : "Retry update"}
+                {confirming === "force"
+                  ? "Force update"
+                  : confirming === "smoke"
+                    ? "Retry smoke check"
+                    : "Retry update"}
               </Button>
             </DialogFooter>
           </DialogContent>

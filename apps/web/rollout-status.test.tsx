@@ -13,7 +13,9 @@ import {
   PoolRolloutNotice,
   retryConfirmation,
   retryUnavailable,
+  smokeRetryTarget,
   submitRolloutRetry,
+  submitSmokeRetry,
 } from "./rollout-status.tsx";
 import { resetActionNotifications } from "./settings.ts";
 import { clearToasts } from "./ui/toast.tsx";
@@ -336,6 +338,46 @@ test("a confirmed Force update sends the same replace-runner operation with forc
   });
   const headers = (request?.headers ?? {}) as Record<string, string>;
   expect(headers["Idempotency-Key"]).toMatch(/^[0-9a-f-]{36}$/);
+});
+
+test("only a failed smoke check offers Retry smoke check, which posts to its operation", async () => {
+  const failed = rollout({
+    state: "smoke-failed",
+    reason: "upgrade-smoke-failed",
+    operationId: "op-smoke",
+  });
+  const button = /<button[^>]*aria-label="Retry smoke check for pool linux"/;
+  expect(renderAlert(failed)).toMatch(button);
+  expect(renderAlert(failed, ["view-policy"])).not.toMatch(button);
+  const cantRun = { ...failed, reason: "upgrade-smoke-cluster-mismatch" };
+  expect(smokeRetryTarget(cantRun)).toBeUndefined();
+  expect(renderAlert(cantRun)).not.toMatch(button);
+
+  const sent: { url: string; init: RequestInit }[] = [];
+  let status = 202;
+  globalThis.fetch = Object.assign(
+    async (url: string | URL | Request, init?: RequestInit) => {
+      sent.push({ url: String(url), init: init ?? {} });
+      return status === 202
+        ? Response.json({ operationId: "op-smoke" }, { status })
+        : Response.json({ error: "smoke-retry-unavailable" }, { status });
+    },
+    originalFetch,
+  );
+  const editor = session(["replace-runner"]);
+  expect(await submitSmokeRetry("op-smoke", editor)).toBe(
+    "Running the smoke check again.",
+  );
+  const [{ url, init }] = sent as [(typeof sent)[number]];
+  expect(url).toBe("/v1/operations/op-smoke/retry-smoke");
+  expect(init.method).toBe("POST");
+  expect((init.headers as Record<string, string>)["X-CSRF-Token"]).toBe(
+    "synthetic-csrf",
+  );
+  status = 409;
+  expect(await submitSmokeRetry("op-smoke", editor)).toMatch(
+    /no longer waiting for a retry/,
+  );
 });
 
 test("the pool's runner pages read the rollout from the shared releases query", () => {

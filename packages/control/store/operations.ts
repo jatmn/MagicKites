@@ -930,6 +930,45 @@ export async function rescheduleOperation(
 }
 
 /**
+ * A person asks a release upgrade whose smoke check failed to run it again on the same successor. The next
+ * engine step sends a new build under a fresh request ID, because Buildkite keeps the failed build and its
+ * `magickites-upgrade` tag. Bumping the generation makes any engine step already reading the failed check
+ * fail its guard. Returns false unless the operation is still waiting on that failed check.
+ */
+export async function retryUpgradeSmoke(
+  store: BatchRunner,
+  operationId: string,
+  initiatorId: string,
+  now: number,
+): Promise<boolean> {
+  const args = {
+    $id: operationId,
+    $requestId: `${operationId}-retry-${crypto.randomUUID().slice(0, 8)}`,
+    $now: now,
+  };
+  const [updated] = await store.runBatch([
+    {
+      sql: `UPDATE operations SET next_at = $now, generation = generation + 1,
+          progress_json = json_set(progress_json, '$.target.requestId', $requestId, '$.triggerPending', json('true'))
+        WHERE id = $id AND kind = 'replace-runner' AND phase = 'needs_attention'
+          AND error_code = 'upgrade-smoke-failed' AND finished_at IS NOT NULL AND provider_effect_uncertain = 1
+          AND json_extract(progress_json, '$.step') = 'smoke'
+          AND json_extract(progress_json, '$.triggerPending') IS NULL
+        RETURNING id`,
+      args,
+    },
+    {
+      sql: `INSERT INTO operation_events (operation_id, sequence, occurred_at, initiator_type, initiator_id,
+          from_phase, to_phase, outcome_code)
+        SELECT id, generation, $now, 'github', $initiatorId, phase, phase, 'upgrade-smoke-retry-requested'
+        FROM operations WHERE changes() = 1 AND id = $id`,
+      args: { $id: operationId, $now: now, $initiatorId: initiatorId },
+    },
+  ]);
+  return updated?.length === 1;
+}
+
+/**
  * Bunny refused a creation at its application limit. Record a system
  * revision of the fleet policy with a quota of zero. That holds admission
  * closed whatever the app count does later, until an Admin enters the quota

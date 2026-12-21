@@ -1030,6 +1030,7 @@ test("each pool's rollout reports what it waits on from stored runner, observati
     state: "smoke-failed",
     reason: "upgrade-smoke-failed",
     since: at,
+    operationId: "op-upgrade-smoke-failed",
   });
   await needsAttention("replacement-preflight-unknown");
   await finish("deferred", "replacement-headroom");

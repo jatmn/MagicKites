@@ -81,6 +81,7 @@ import {
   readStoredExtraContainers,
   readStoredRemoteBuilder,
   readOperationView,
+  retryUpgradeSmoke,
   setPoolConfiguration,
   setFleetCapacity,
   UnconfirmedPoolTokenWrite,
@@ -168,6 +169,7 @@ const poolPath = /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})$/;
 const poolOperationsPath =
   /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})\/operations$/;
 const operationPath = /^\/v1\/operations\/([A-Za-z0-9-]{1,64})$/;
+const smokeRetryPath = /^\/v1\/operations\/([A-Za-z0-9-]{1,64})\/retry-smoke$/;
 const hour = 3_600_000;
 
 class RequestError extends Error {
@@ -2155,6 +2157,37 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     return reply({ operation: view });
   }
 
+  /** Run a release upgrade's failed smoke check again on the successor it already created. */
+  async function retrySmokeRoute(
+    request: Request,
+    operationId: string,
+  ): Promise<Response> {
+    const user = await principal(request);
+    const view = await readOperationView(options.store, operationId);
+    if (
+      !view ||
+      !options.grants.allows(user, "view-status", {
+        kind: "pool",
+        poolId: view.poolId,
+      })
+    ) {
+      return reply({ error: "not-found" }, 404);
+    }
+    require(user, "replace-runner", view.poolId);
+    if (!options.writesEnabled) throw new RequestError(403, "writes-disabled");
+    if (
+      !(await retryUpgradeSmoke(
+        options.store,
+        operationId,
+        String(user.githubUserId),
+        now(),
+      ))
+    )
+      return reply({ error: "smoke-retry-unavailable" }, 409);
+    options.onSubmitted?.();
+    return reply({ operationId }, 202);
+  }
+
   async function planPoolRoute(request: Request): Promise<Response> {
     if (request.method !== "POST")
       throw new RequestError(405, "method-not-allowed");
@@ -2346,6 +2379,12 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
         if (operation) {
           if (request.method === "GET")
             return await operationRoute(request, operation[1]!);
+          return reply({ error: "method-not-allowed" }, 405);
+        }
+        const [, retryId] = smokeRetryPath.exec(pathname) ?? [];
+        if (retryId) {
+          if (request.method === "POST")
+            return await retrySmokeRoute(request, retryId);
           return reply({ error: "method-not-allowed" }, 405);
         }
       }

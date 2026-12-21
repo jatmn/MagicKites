@@ -805,7 +805,10 @@ authenticated credential renewal.
      [Buildkite job lookup](quickstart.md#verify-the-smoke-jobs-agent) to compare
      its `agent.id` with the new agent ID. Match the `bunny-pod-id` tag to
      the new pod in Bunny. The old agent may appear as `stopped` after
-     retirement. Confirm it is disconnected and receives no new jobs.
+     retirement. Confirm it is disconnected and receives no new jobs. If the
+     smoke job failed, fix the smoke pipeline, then choose **Retry smoke
+     check** on the pool in **Releases**. The retry starts a new build with
+     its own tag; rebuilding the failed build in Buildkite doesn't count.
 6. To test rollback, choose **Roll back** on the pool in **Releases** and
    confirm the previous version. Repeat the checks in step 5 and run a
    representative workload on the restored version.

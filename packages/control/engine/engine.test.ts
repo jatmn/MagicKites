@@ -12,6 +12,7 @@ import {
   readConfigurationRollout,
   readFleetCapacity,
   readOperationView,
+  retryUpgradeSmoke,
   setPoolConfiguration,
   setFleetCapacity,
 } from "../store/operations.ts";
@@ -2915,6 +2916,54 @@ test("a create-first upgrade waits for the successor smoke job before starting r
   expect((await run(f, id, true, 80)).at(-1)).toBe("done");
   expect(f.calls.remove).toEqual([original!.appId!]);
   expect(attempts).toHaveLength(1);
+});
+
+test("a retried smoke check sends a new build for the same successor and finishes the upgrade", async () => {
+  const f = await fixture();
+  const [original] = await poolOf(f, 1);
+  if (!original?.appId) throw new Error("No original runner");
+  const attempts: string[] = [];
+  f.deps.upgradeSmoke = {
+    matchesCluster: async () => true,
+    start: async ({ requestId }) => {
+      attempts.push(requestId);
+    },
+    // Buildkite keeps the failed first build, so only a new request ID can pass.
+    read: async ({ requestId }) =>
+      requestId === attempts[0] ? "failed" : "passed",
+  };
+  const id = await store_submit_system(f, original.id, { upgrade: true });
+  expect(await retryUpgradeSmoke(f.store, id, "1234", f.now)).toBe(false);
+  await advance(f.deps, id);
+  await advance(f.deps, id);
+  const successor = f.runners().find((runner) => runner.id !== original.id);
+  f.register(String(successor?.appId));
+  expect((await advance(f.deps, id)).outcome).toBe("upgrade-smoke-intent");
+  expect((await advance(f.deps, id)).outcome).toBe("upgrade-smoke-failed");
+  expect(await f.view(id)).toMatchObject({
+    phase: "needs_attention",
+    errorCode: "upgrade-smoke-failed",
+    uncertain: true,
+  });
+
+  expect(await retryUpgradeSmoke(f.store, id, "1234", f.now)).toBe(true);
+  expect(await retryUpgradeSmoke(f.store, id, "1234", f.now)).toBe(false);
+  expect((await advance(f.deps, id)).outcome).toBe("upgrade-smoke-intent");
+  expect(attempts).toEqual([id, expect.stringMatching(`^${id}-retry-`)]);
+  expect(await f.view(id)).toMatchObject({ phase: "verify", finishedAt: null });
+  expect((await advance(f.deps, id)).outcome).toBe("upgrade-smoke-passed");
+  expect(f.runners().find((runner) => runner.id === successor?.id)?.state).toBe(
+    "ready",
+  );
+  expect((await run(f, id, true, 80)).at(-1)).toBe("done");
+  expect(f.calls.remove).toEqual([original.appId]);
+  expect(
+    f.observe
+      .query(
+        "SELECT initiator_type AS type, initiator_id AS actor FROM operation_events WHERE operation_id = ? AND outcome_code = 'upgrade-smoke-retry-requested'",
+      )
+      .all(id),
+  ).toEqual([{ type: "github", actor: "1234" }]);
 });
 
 test("a registration after an upgrade timeout does not replace its missing smoke proof", async () => {

@@ -4533,6 +4533,11 @@ test("operation routes enforce role, pool grant, CSRF and staged writes before t
     { headers: { Cookie: write(null).headers.Cookie } },
   );
   expect(hidden.status).toBe(404);
+  const hiddenRetry = await manager.send(
+    `/v1/operations/${(other as { operationId: string }).operationId}/retry-smoke`,
+    write({}),
+  );
+  expect(hiddenRetry.status).toBe(404);
   await manager.pump.stop();
 });
 
@@ -4707,6 +4712,37 @@ test("Force update is a replace-runner the operation routes authorize, gate and 
   });
   f.observe.run("UPDATE runners SET state='ready' WHERE runner_id='failed'");
   expect(await (await remove()).json()).toMatchObject({ replayed: true });
+
+  // Only a failed smoke check runs again, once, under a new Buildkite request ID.
+  const smokeRetry = (id: string) =>
+    f.send(`/v1/operations/${id}/retry-smoke`, write({}));
+  const upgrade = f.observe
+    .query("SELECT id FROM operations WHERE request_key='release-retry'")
+    .get() as { id: string };
+  expect((await smokeRetry(upgrade.id)).status).toBe(409);
+  f.observe.run(
+    "UPDATE operations SET phase='done', finished_at=3 WHERE request_key='cleanup-1'",
+  );
+  f.observe.run(
+    `UPDATE operations SET error_code='upgrade-smoke-failed', provider_effect_uncertain=1,
+      progress_json=json_object('step','smoke','runnerId','failed','target',json_object('requestId',id))
+    WHERE id=?`,
+    [upgrade.id],
+  );
+  expect((await smokeRetry("missing-operation")).status).toBe(404);
+  expect(await (await smokeRetry(upgrade.id)).json()).toEqual({
+    operationId: upgrade.id,
+  });
+  expect((await smokeRetry(upgrade.id)).status).toBe(409);
+  const progress = f.observe
+    .query(
+      "SELECT json_extract(progress_json, '$.target.requestId') AS requestId, json_extract(progress_json, '$.triggerPending') AS pending FROM operations WHERE id=?",
+    )
+    .get(upgrade.id) as { requestId: string; pending: number };
+  expect(progress).toEqual({
+    requestId: expect.stringMatching(`^${upgrade.id}-retry-`),
+    pending: 1,
+  });
 });
 
 test("fleet pauses require an installation grant and a current full preview", async () => {

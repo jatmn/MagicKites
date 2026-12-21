@@ -765,6 +765,7 @@ const operationCodeMessages: Readonly<Record<string, string>> = {
   "upgrade-smoke-trigger-deadline": "timed out starting the version test job",
   "upgrade-smoke-pool-off":
     "pool was turned off before the version test job ran",
+  "upgrade-smoke-retry-requested": "version test job will run again",
 };
 
 export function describeOperationCode(
