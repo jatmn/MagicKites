@@ -400,6 +400,7 @@ export interface ActivityView {
     startedAt?: number | null;
     lastOutcome: string | null;
     refusedRunner?: string;
+    imageDrift?: { recorded: string; live: string };
     inventoryFailure?: InventoryFailure;
   };
 }
@@ -726,6 +727,7 @@ const operationCodeMessages: Readonly<Record<string, string>> = {
   "retirement-identity-invalid": "runner identity on Bunny didn't match",
   "retirement-identity-unknown":
     "couldn't confirm which Bunny app belongs to this runner",
+  "retirement-image-drift": "runner image was changed outside MagicKites",
   "retirement-pre-existing-pause": "runner was already paused before removal",
   "replacement-headroom":
     "not enough room under the runner limit to start a replacement first",
@@ -816,6 +818,7 @@ export function describeActivity(entry: ActivityView): string {
       target,
       inventoryFailure,
       refusedRunner,
+      imageDrift,
     } = entry.operation;
     if (
       entry.action === "cancel-job" ||
@@ -918,6 +921,8 @@ export function describeActivity(entry: ActivityView): string {
     const activity = `${describeOperationAction(entry.action)}${runners} on ${where}, ${state}${confirmation}, started by ${who(entry.actor)}.`;
     if (inventoryFailure)
       return `${activity} ${describeInventoryFailure(inventoryFailure)}`;
+    if (imageDrift && code === "retirement-image-drift")
+      return `${activity} Bunny runs ${imageDrift.live}; MagicKites recorded ${imageDrift.recorded}.`;
     if (lastOutcome === "delete-ownership-unconfirmed") {
       return `${activity} Couldn't confirm this pool owns the Bunny app, so MagicKites didn't delete it.`;
     }

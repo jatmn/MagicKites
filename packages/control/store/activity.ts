@@ -33,6 +33,7 @@ export interface ActivityEntry {
     startedAt: number | null;
     lastOutcome: string | null;
     refusedRunner?: string;
+    imageDrift?: { recorded: string; live: string };
     inventoryFailure?: InventoryFailure;
   };
   detail?: unknown;
@@ -268,6 +269,7 @@ export async function readActivity(
           coalesce(o.activity_at, o.finished_at, o.next_at) AS at,
           ${inventoryFailure} AS inventoryFailure,
           json_extract(o.progress_json, '$.refusedRunner') AS refusedRunner,
+          json_extract(o.progress_json, '$.imageDrift') AS imageDrift,
           (SELECT outcome_code FROM operation_events WHERE operation_id = o.id ORDER BY sequence DESC LIMIT 1) AS lastOutcome
         FROM candidates AS c CROSS JOIN operations AS o ON o.rowid = c.id
         WHERE ${scope("o.pool_id")}
@@ -345,6 +347,9 @@ export async function readActivity(
             : String(row.lastOutcome),
         ...(typeof row.refusedRunner === "string"
           ? { refusedRunner: row.refusedRunner }
+          : {}),
+        ...(typeof row.imageDrift === "string"
+          ? { imageDrift: JSON.parse(row.imageDrift) }
           : {}),
         ...(typeof row.inventoryFailure === "string"
           ? {
