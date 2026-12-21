@@ -504,6 +504,8 @@ export interface NewRunner {
   telemetryUrl?: string;
   resourceLimits?: StoredRunnerLimits;
   sizeLabel?: string | null;
+  /** Total provisioned GB across pod replicas, independent of the number of mounts. */
+  volumeGb?: number;
   /** The pool's runner setup revision the runner was created from. */
   configRevision?: number;
 }
@@ -517,6 +519,7 @@ export interface RunnerChange {
   appId?: string;
   appAcknowledgedAt?: number;
   deletedAt?: number;
+  volumeEndUnconfirmed?: boolean;
   appMissing?: true;
 }
 
@@ -711,8 +714,8 @@ export async function commitOperationStep(
       ),
       {
         sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, release_digest, release_version, state,
-          create_request_key, created_at, supervised, telemetry_token_hash, telemetry_url, resource_limits_json, size_label, config_revision)
-        VALUES ($runnerId, $poolId, $slot, $plannedName, $releaseDigest, $releaseVersion, 'creating', $requestKey, $createdAt, $supervised, $tokenHash, $telemetryUrl, $resourceLimits, $sizeLabel, $configRevision)`,
+          create_request_key, created_at, supervised, telemetry_token_hash, telemetry_url, resource_limits_json, size_label, config_revision, volume_gb)
+        VALUES ($runnerId, $poolId, $slot, $plannedName, $releaseDigest, $releaseVersion, 'creating', $requestKey, $createdAt, $supervised, $tokenHash, $telemetryUrl, $resourceLimits, $sizeLabel, $configRevision, $volumeGb)`,
         args: {
           $runnerId: runner.runnerId,
           $poolId: runner.poolId,
@@ -731,6 +734,7 @@ export async function commitOperationStep(
           $sizeLabel:
             runner.sizeLabel ?? deriveSizeLabel(runner.resourceLimits),
           $configRevision: runner.configRevision ?? 0,
+          $volumeGb: runner.volumeGb ?? null,
         },
       },
     );
@@ -769,6 +773,7 @@ export async function commitOperationStep(
       {
         sql: `UPDATE runners SET state = $state, app_id = coalesce($appId, app_id), deleted_at = $deletedAt,
           app_acknowledged_at = coalesce(app_acknowledged_at, $acknowledgedAt),
+          volume_end_unconfirmed = $volumeEndUnconfirmed,
           registration_timeout = CASE WHEN $state IN ('ready', 'deleted') THEN NULL
             ELSE coalesce($registrationTimeout, registration_timeout) END,
           power_drain_retry_at = coalesce($powerDrainRetryAt, power_drain_retry_at), app_missing = $appMissing
@@ -778,6 +783,7 @@ export async function commitOperationStep(
           $state: change.state,
           $appId: change.appId ?? null,
           $deletedAt: change.deletedAt ?? null,
+          $volumeEndUnconfirmed: change.volumeEndUnconfirmed ? 1 : 0,
           $acknowledgedAt: change.appAcknowledgedAt ?? null,
           $runnerId: change.runnerId,
           $id: step.operationId,

@@ -365,6 +365,7 @@ function parseHistoryFilters(params: URLSearchParams): JobHistoryFilters {
             "soft-failed",
             "timed-out",
             "canceled",
+            "unsuccessful",
           ].includes(value)
         )
           throw invalid(key);

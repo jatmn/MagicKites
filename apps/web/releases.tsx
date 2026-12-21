@@ -664,14 +664,14 @@ export function ReleaseDetails({
     </PageShell>
   );
 }
-/** The pools this session may see, with the smoke prerequisite the manager reports for the whole view. */
+/** A per-pool result of null clears the prerequisite. Only fall back for managers that omit the field. */
 function visible(latest: ReleasesView, editor: EditorSession) {
   latest.pools = latest.pools.filter((pool) =>
     poolCapabilities(editor, pool.poolId).includes("view-policy"),
   );
   if (latest.upgradeSmokeConfigured === false)
     for (const pool of latest.pools)
-      if (pool.runners && pool.digest)
+      if (pool.runners && pool.digest && pool.smokeError === undefined)
         pool.smokeError = "upgrade-smoke-not-configured";
   return latest;
 }

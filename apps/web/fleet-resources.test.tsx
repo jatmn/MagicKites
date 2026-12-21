@@ -1359,7 +1359,7 @@ test("flags grandfathered over-limit pools in Fleet, marks runners unhealthy whe
   expect(layoutHtml).toContain("POSTGRES_PASSWORD");
   expect(layoutHtml).toContain("10 MB/s read/write");
   expect(layoutHtml).toContain("$0.10/GB-month");
-  expect(layoutHtml).toContain("$2.50/mo per runner");
+  expect(layoutHtml).toContain("$2.50/mo per replica");
   expect(layoutHtml).toContain(
     "Total CPU (9 cores across runner and extra services) is above Bunny&#x27;s maximum (8 cores).",
   );

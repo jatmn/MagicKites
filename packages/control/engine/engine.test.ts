@@ -23,6 +23,7 @@ import {
 } from "../store/activity.ts";
 import { GuardFailedError } from "../store/batch.ts";
 import { setBudgetPolicy } from "../store/budget.ts";
+import { readVolumeEstimate } from "../store/usage.ts";
 import { applyFleetMaintenance } from "../store/fleet-maintenance.ts";
 import { setPoolPower } from "../store/policy.ts";
 import { utcBudgetPeriod } from "../budget/budget.ts";
@@ -220,36 +221,50 @@ async function fixture(
         apps.map(({ id, name, status }) => ({ id, name, status })),
       getApp: async (appId) => {
         const app = apps.find(({ id }) => id === appId) ?? missing();
+        const count =
+          calls.create.find(({ name }) => name === app.name)
+            ?.runnerContainers ?? 1;
         return {
           id: app.id,
           name: app.name,
           status: app.status,
-          containers: [{ id: "container", name: "runner", ...appImage }],
+          containers: Array.from({ length: count }, (_, i) => ({
+            id: count === 1 ? "container" : `container-${i + 1}`,
+            name: count === 1 ? "runner" : `runner-${i + 1}`,
+            ...appImage,
+          })),
         };
       },
       getOverview: async (appId) => {
-        apps.find(({ id }) => id === appId) ?? missing();
+        const app = apps.find(({ id }) => id === appId) ?? missing();
+        const request = calls.create.find(({ name }) => name === app.name);
+        const replicas = request?.replicas ?? 1;
+        const names = runnerContainerNames(request?.runnerContainers ?? 1);
         return {
           status: "active",
-          activeInstances: 1,
-          desiredInstances: 1,
+          activeInstances: replicas,
+          desiredInstances: replicas,
           limits: { cpuCores: 1, ramBytes: 1, outboundBytesPerSecond: null },
           regions: [
             {
               region: "DE",
-              pods: [
-                {
-                  name: `pod-${appId}`,
-                  status: "running",
-                  lastHeartbeat: null,
-                  cpuCores: 0,
-                  ramBytes: 0,
-                  ephemeralStorageBytes: 0,
-                  ephemeralStorageLimitBytes: 0,
-                  outboundBytesPerSecond: 0,
-                  containers: [],
-                },
-              ],
+              pods: Array.from({ length: replicas }, (_, i) => ({
+                name: replicas === 1 ? `pod-${appId}` : `pod-${appId}-${i + 1}`,
+                status: "running",
+                lastHeartbeat: null,
+                cpuCores: 0,
+                ramBytes: 0,
+                ephemeralStorageBytes: 0,
+                ephemeralStorageLimitBytes: 0,
+                outboundBytesPerSecond: 0,
+                containers: names.map((name) => ({
+                  id: name,
+                  name,
+                  status: "ready",
+                  restarts: 0,
+                  exitCode: null,
+                })),
+              })),
             },
           ],
         };
@@ -403,6 +418,14 @@ async function fixture(
     runners,
     view,
     agentState,
+    restart() {
+      const reopened = new SqliteControlStore(filename, () => now, {
+        synchronous: "OFF",
+        journalMode: "MEMORY",
+      });
+      cleanup.push(() => reopened.close());
+      deps.store = reopened;
+    },
     advanceTime(ms: number) {
       now += ms;
     },
@@ -426,6 +449,7 @@ async function run(
   id: string,
   registerNew = true,
   maxSteps = 20,
+  until?: string,
 ) {
   const outcomes: string[] = [];
   for (let step = 0; step < maxSteps; step++) {
@@ -454,6 +478,7 @@ async function run(
       }
     }
     if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
+    if (result.outcome === until) return outcomes;
   }
   throw new Error(`operation did not finish: ${outcomes.join(", ")}`);
 }
@@ -575,6 +600,7 @@ test("scales a pool up one runner at a time and verifies each registration", asy
     registryId: "4821",
     image: { namespace: "jatmn", name: "runner", tag: "0.2.0", digest },
     environment: {
+      RUNNER_MODE: "buildkite",
       BUILDKITE_AGENT_TOKEN: "agent-token-pool-a",
       BUILDKITE_AGENT_QUEUE: "queue-pool-a",
       BUILDKITE_AGENT_NAME: "pool-a-01",
@@ -2244,6 +2270,11 @@ async function blockingRunner(
 
 test("a forced replacement cancels a busy runner's Buildkite job and replaces the runner at once", async () => {
   const { f, appId, replace, successor } = await blockingRunner();
+  f.observe.run("UPDATE runners SET volume_gb = 10");
+  // Bunny accepts the request while the app is still present.
+  f.behaviour.remove = async () => {};
+  const from = f.now;
+  f.advanceTime(3_600_000);
   const outcomes = await run(f, await replace(true), true, 80);
   expect(outcomes.slice(0, 3)).toEqual([
     "replacement-first",
@@ -2256,6 +2287,18 @@ test("a forced replacement cancels a busy runner's Buildkite job and replaces th
   expect(f.calls.remove).toEqual([appId]);
   expect(outcomes).not.toContain("retirement-started");
   expect(f.runners().filter(({ state }) => state === "ready")).toHaveLength(1);
+  const volumes = (to: number) =>
+    readVolumeEstimate(f.store, {
+      poolIds: ["pool-a"],
+      from,
+      to,
+      monthMs: 30 * 86_400_000,
+    });
+  expect(await volumes(from + 3_600_000)).toMatchObject({
+    gbHours: 10,
+    unknownApps: 0,
+  });
+  expect(await volumes(f.now + 1)).toMatchObject({ unknownApps: 1 });
   expect(successor()).toBeDefined();
 });
 
@@ -4207,11 +4250,8 @@ test.each(["startup", "late scale"] as const)(
     const overview = await f.deps.bunny.getOverview(appId);
     const pods = overview.regions[0]?.pods;
     const first = pods?.[0];
-    if (!first || !pods) throw new Error("missing pod");
-    const second = structuredClone(first);
-    second.name = "pod-2";
-    pods.push(second);
-    overview.activeInstances = overview.desiredInstances = 2;
+    const second = pods?.[1];
+    if (!first || !second || !pods) throw new Error("missing replicas");
     f.deps.bunny.getOverview = async () => overview;
     for (const pod of pods)
       for (const slot of [1, 2])
@@ -6790,47 +6830,7 @@ test("remote builder blocks createRunnerApp when credentials are unreadable or c
   expect(f.calls.create).toEqual([]);
 });
 
-async function packedDeployment(
-  f: Awaited<ReturnType<typeof fixture>>,
-  appId: string,
-  ...podNames: string[]
-) {
-  const { getApp, getOverview } = f.deps.bunny;
-  const app = await getApp(appId);
-  const overview = await getOverview(appId);
-  const request = f.calls.create.find((entry) => entry.name === app.name);
-  const region = overview.regions[0];
-  const pod = region?.pods[0];
-  const image = app.containers[0];
-  if (!request || !region || !pod || !image)
-    throw new Error("missing deployment");
-  const names = runnerContainerNames(request.runnerContainers ?? 1);
-  app.containers = names.map((name) => ({
-    image: image.image,
-    imageDigest: image.imageDigest,
-    id: name,
-    name,
-  }));
-  overview.activeInstances = overview.desiredInstances = request.replicas ?? 1;
-  region.pods = podNames.map((name) =>
-    Object.assign(structuredClone(pod), {
-      name,
-      containers: names.map((slot) => ({
-        id: slot,
-        name: slot,
-        status: "ready",
-        restarts: 0,
-        exitCode: null,
-      })),
-    }),
-  );
-  f.deps.bunny.getOverview = async (id) =>
-    id === appId ? overview : getOverview(id);
-  f.deps.bunny.getApp = async (id) => (id === appId ? app : getApp(id));
-  return { app, overview };
-}
-
-test("engine provisions packed multi-container runner apps with replicas, enforces busy-sibling spin-down safety, and retires primary before remainder", async () => {
+async function packingFixture() {
   const f = await fixture({ quota: 10, fleetCeiling: 20, poolCeiling: 10 });
   expect(
     await setPoolConfiguration(f.store, {
@@ -6838,6 +6838,7 @@ test("engine provisions packed multi-container runner apps with replicas, enforc
       revision: f.store.listPools(["pool-a"])[0]!.revision,
       actor: "fixture-actor",
       now: f.now,
+      volumes: [{ name: "cache", sizeGb: 5, runnerMountPath: "/cache" }],
       runnerResources: {
         limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
         overrides: [],
@@ -6847,7 +6848,11 @@ test("engine provisions packed multi-container runner apps with replicas, enforc
   f.deps.readPodCeiling = async () => defaultPodResourceCeiling;
   f.deps.readPodPackingLimits = async () =>
     podPackingLimitsFromCeiling(defaultPodResourceCeiling, 10);
+  return f;
+}
 
+test("engine provisions packed multi-container runner apps with replicas, enforces busy-sibling spin-down safety, and retires primary before remainder", async () => {
+  const f = await packingFixture();
   // 1. Scale from 0 -> 10 Standard runners: provisions ONLY 2 Bunny apps (App 1: 3 containers × 3 replicas = 9; App 2: 1 container × 1 replica = 1).
   const opUp = await f.submit("pool-a", "scale", { runners: 10 });
   expect((await advance(f.deps, opUp)).outcome).toBe("created");
@@ -6855,50 +6860,26 @@ test("engine provisions packed multi-container runner apps with replicas, enforc
   expect(f.calls.create[0]).toMatchObject({ runnerContainers: 3, replicas: 3 });
 
   const primaryAppId = f.runners()[0]!.appId!;
-  // Only 2 of 9 agents registered -> verify stays pending until all 9 agents register.
-  for (let i = 1; i <= 2; i++) {
-    f.registrations.push({
+  const registerPrimary = (i: number) =>
+    f.register(primaryAppId, {
       id: `pri-agent-${i}`,
       graphqlId: `gql-pri-${i}`,
       name: `pool-a-01-c${((i - 1) % 3) + 1}`,
-      queue: "queue-pool-a",
-      connectionState: "connected",
-      jobId: null,
-      lastJobFinishedAt: null,
-      bunnyAppId: primaryAppId,
-      bunnyPodId: `pod-pri-${Math.ceil(i / 3)}`,
-      bunnyRegion: "DE",
-      runnerRelease: "0.2.0",
+      bunnyPodId: `pod-${primaryAppId}-${Math.ceil(i / 3)}`,
     });
-  }
+  // Wait for all nine agents across the three replicas.
+  registerPrimary(1);
+  registerPrimary(2);
   f.advanceTime(15_000);
   expect((await advance(f.deps, opUp)).outcome).toBe("registration-pending");
-
-  // Register remaining 7 agents (total 9 across 3 replicas × 3 containers) -> promotes primary app to ready!
-  for (let i = 3; i <= 9; i++) {
-    f.registrations.push({
-      id: `pri-agent-${i}`,
-      graphqlId: `gql-pri-${i}`,
-      name: `pool-a-01-c${((i - 1) % 3) + 1}`,
-      queue: "queue-pool-a",
-      connectionState: "connected",
-      jobId: null,
-      lastJobFinishedAt: null,
-      bunnyAppId: primaryAppId,
-      bunnyPodId: `pod-pri-${Math.ceil(i / 3)}`,
-      bunnyRegion: "DE",
-      runnerRelease: "0.2.0",
-    });
-  }
+  for (let i = 3; i <= 9; i++) registerPrimary(i);
+  const { getOverview } = f.deps.bunny;
+  const partial = await getOverview(primaryAppId);
+  partial.regions[0]?.pods.splice(1);
+  f.deps.bunny.getOverview = async () => partial;
   f.advanceTime(15_000);
   expect((await advance(f.deps, opUp)).outcome).toBe("containers-not-ready");
-  await packedDeployment(
-    f,
-    primaryAppId,
-    "pod-pri-1",
-    "pod-pri-2",
-    "pod-pri-3",
-  );
+  f.deps.bunny.getOverview = getOverview;
   f.advanceTime(15_000);
   expect((await advance(f.deps, opUp)).outcome).toBe("registered");
 
@@ -6907,20 +6888,12 @@ test("engine provisions packed multi-container runner apps with replicas, enforc
   expect(f.calls.create).toHaveLength(2);
   expect(f.calls.create[1]!.runnerContainers).toBeUndefined();
   expect(f.calls.create[1]!.replicas).toBeUndefined();
+  // Each replica gets its own volume, shared across its runner containers.
+  expect(
+    f.observe.query("SELECT volume_gb FROM runners ORDER BY slot").values(),
+  ).toEqual([[15], [5]]);
   const remainderAppId = f.runners()[1]!.appId!;
-  f.registrations.push({
-    id: "rem-agent-1",
-    graphqlId: "gql-rem-1",
-    name: "pool-a-02",
-    queue: "queue-pool-a",
-    connectionState: "connected",
-    jobId: null,
-    lastJobFinishedAt: null,
-    bunnyAppId: remainderAppId,
-    bunnyPodId: "pod-rem-1",
-    bunnyRegion: "DE",
-    runnerRelease: "0.2.0",
-  });
+  f.register(remainderAppId, { id: "rem-agent-1", graphqlId: "gql-rem-1" });
   f.advanceTime(15_000);
   expect((await advance(f.deps, opUp)).outcome).toBe("registered");
   expect((await advance(f.deps, opUp)).outcome).toBe("done");
@@ -6930,14 +6903,7 @@ test("engine provisions packed multi-container runner apps with replicas, enforc
   // Asking to retire ONLY the packed primary app refuses while any sibling is busy!
   const primaryRunnerId = f.runners()[0]!.id;
   const remainderRunnerId = f.runners()[1]!.id;
-  const busyAgents = new Set<string>(["pri-agent-4"]);
-  const origGetStatus = f.deps.buildkite.getAgentStatus;
-  f.deps.buildkite.getAgentStatus = async (reg) => {
-    const base = await origGetStatus(reg);
-    return busyAgents.has(reg.id)
-      ? { ...base, activity: { kind: "busy", jobId: "job-busy-sibling" } }
-      : base;
-  };
+  f.agentState("pri-agent-4").busy = true;
   const opBlocked = await f.submit("pool-a", "scale", {
     runners: 1,
     retireRunnerIds: [primaryRunnerId],
@@ -6946,11 +6912,21 @@ test("engine provisions packed multi-container runner apps with replicas, enforc
   expect(f.calls.remove).toEqual([]);
 
   // 3. Once ALL siblings in the packed primary app become idle, primary app retires cleanly while remainder stays ready!
-  busyAgents.clear();
+  f.agentState("pri-agent-4").busy = false;
   f.advanceTime(15_000);
-  expect((await advance(f.deps, opBlocked)).outcome).toBe("packed-pod-retired");
+  let statuses = 0;
+  const readStatus = f.deps.buildkite.getAgentStatus;
+  f.deps.buildkite.getAgentStatus = (registration) => {
+    statuses++;
+    return readStatus(registration);
+  };
+  const outcomes = await run(f, opBlocked, false, 40);
+  // Selection, initial roster, per-agent mutations and final delete checks.
+  expect(statuses).toBeLessThanOrEqual(9 * f.calls.pause.length);
+  expect(outcomes).toContain("final-usage-collected");
+  expect(outcomes.at(-1)).toBe("done");
+  expect(f.calls.pause).toHaveLength(9);
   expect(f.calls.remove).toEqual([primaryAppId]);
-  expect((await advance(f.deps, opBlocked)).outcome).toBe("done");
   expect(f.runners().map((r) => ({ id: r.id, state: r.state }))).toEqual([
     { id: primaryRunnerId, state: "deleted" },
     { id: remainderRunnerId, state: "ready" },
@@ -6995,7 +6971,7 @@ test("the control loop promotes a packed app that registers every agent after it
       jobId: null,
       lastJobFinishedAt: null,
       bunnyAppId: appId,
-      bunnyPodId: "pod-1",
+      bunnyPodId: `pod-${appId}`,
       bunnyRegion: "DE",
       runnerRelease: "0.2.0",
     });
@@ -7009,9 +6985,16 @@ test("the control loop promotes a packed app that registers every agent after it
   expect(f.runners().map(({ state }) => state)).toEqual(["starting"]);
 
   register(3);
+  const app = await f.deps.bunny.getApp(appId);
+  const overview = await f.deps.bunny.getOverview(appId);
+  f.deps.bunny.getOverview = async () => overview;
+  f.deps.bunny.getApp = async () => app;
+  const last = f.registrations.at(-1);
+  if (!last) throw new Error("missing registration");
+  last.name = "pool-a-01-c2";
   await runPass(loop);
   expect(f.runners().map(({ state }) => state)).toEqual(["starting"]);
-  const { app, overview } = await packedDeployment(f, appId, "pod-1");
+  last.name = "pool-a-01-c3";
   overview.status = "progressing";
   await runPass(loop);
   expect(f.runners().map(({ state }) => state)).toEqual(["starting"]);
@@ -7030,24 +7013,8 @@ test("the control loop promotes a packed app that registers every agent after it
   expect(f.runners().map(({ state }) => state)).toEqual(["ready"]);
 });
 
-test("replace-runner completes cleanly on a packed multi-container app without stalling on replacement-preflight-unknown", async () => {
-  const f = await fixture({ quota: 10, fleetCeiling: 20, poolCeiling: 10 });
-  expect(
-    await setPoolConfiguration(f.store, {
-      poolId: "pool-a",
-      revision: f.store.listPools(["pool-a"])[0]!.revision,
-      actor: "fixture-actor",
-      now: f.now,
-      runnerResources: {
-        limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
-        overrides: [],
-      },
-    }),
-  ).toBe("saved");
-  f.deps.readPodCeiling = async () => defaultPodResourceCeiling;
-  f.deps.readPodPackingLimits = async () =>
-    podPackingLimitsFromCeiling(defaultPodResourceCeiling, 10);
-
+async function packedPool() {
+  const f = await packingFixture();
   // Seed one ready packed 3x1 primary app (3 containers in 1 pod).
   const opUp = await f.submit("pool-a", "scale", {
     runners: 3,
@@ -7058,26 +7025,130 @@ test("replace-runner completes cleanly on a packed multi-container app without s
   expect((await advance(f.deps, opUp)).outcome).toBe("created");
   const oldRunner = f.runners()[0]!;
   const oldAppId = oldRunner.appId!;
-  for (let i = 1; i <= 3; i++) {
-    f.registrations.push({
+  for (let i = 1; i <= 3; i++)
+    f.register(oldAppId, {
       id: `old-agent-${i}`,
       graphqlId: `gql-old-${i}`,
       name: `pool-a-01-c${i}`,
-      queue: "queue-pool-a",
-      connectionState: "connected",
-      jobId: null,
-      lastJobFinishedAt: null,
-      bunnyAppId: oldAppId,
-      bunnyPodId: "pod-old-1",
-      bunnyRegion: "DE",
-      runnerRelease: "0.2.0",
     });
-  }
-  await packedDeployment(f, oldAppId, "pod-old-1");
   f.advanceTime(15_000);
   expect((await advance(f.deps, opUp)).outcome).toBe("registered");
   expect((await advance(f.deps, opUp)).outcome).toBe("done");
 
+  return { f, oldRunner, oldAppId };
+}
+
+test("a packed shutdown keeps its pauses across steps, then reconciles a lost delete response for all siblings", async () => {
+  const { f, oldAppId } = await packedPool();
+  f.agentState("old-agent-1").busy = true;
+  await triggerBudgetShutdown(f);
+  const op = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
+  expect((await run(f, op, false, 15, "drain-job-running")).at(-1)).toBe(
+    "drain-job-running",
+  );
+  expect(f.calls.pause).toHaveLength(3);
+  expect(f.calls.remove).toEqual([]);
+  expect(f.runners()[0]?.state).toBe("draining");
+  f.restart();
+  f.agentState("old-agent-1").busy = false;
+  const remove = f.behaviour.remove;
+  f.behaviour.remove = async (id) => {
+    await remove(id);
+    throw new ProviderWriteError("unavailable", undefined, { uncertain: true });
+  };
+  const getAgent = f.deps.buildkite.getAgent;
+  f.deps.buildkite.getAgent = async (id) => {
+    const read = await getAgent(id);
+    return id === "old-agent-1"
+      ? { ...read, connectionState: "connected" }
+      : read;
+  };
+  await run(f, op, false, 10, "drain-mutation-readback");
+  expect(f.runners()[0]?.state).toBe("deleting");
+  f.deps.buildkite.getAgent = getAgent;
+  expect((await run(f, op, false)).at(-1)).toBe("done");
+  expect(f.calls.remove).toEqual([oldAppId]);
+  expect(f.calls.pause).toHaveLength(3);
+});
+
+test.each(["operator", "expiry", "extra", "hold"])(
+  "packed retirement preserves external pauses and rechecks the whole app before deletion (%s)",
+  async (change) => {
+    const { f, oldAppId } = await packedPool();
+    await triggerBudgetShutdown(f);
+    const op = await f.submit("pool-a", "scale", {
+      runners: 0,
+      shutdown: true,
+    });
+    await run(f, op, false, 15, "final-usage-collected");
+    const changedPause = change === "operator" || change === "expiry";
+    if (change === "operator") f.agentState("old-agent-1").note = "maintenance";
+    if (change === "expiry") f.agentState("old-agent-1").timeout = 120;
+    if (change === "extra") {
+      f.register(oldAppId, { id: "unexpected" });
+      expect((await advance(f.deps, op)).outcome).toBe("drain-observation");
+    }
+    if (!changedPause)
+      f.observe.run(
+        "UPDATE budget_state SET hold_json = NULL, version = version + 1",
+      );
+    await run(f, op, false);
+    expect(f.calls.remove).toEqual([]);
+    expect(f.calls.resume.toSorted()).toEqual(
+      changedPause
+        ? ["old-agent-2", "old-agent-3"]
+        : ["old-agent-1", "old-agent-2", "old-agent-3"],
+    );
+    expect(f.agentState("old-agent-1").paused).toBe(changedPause);
+    expect(f.runners()[0]?.state).toBe("ready");
+  },
+);
+
+test("a stopped registration cannot block cancellation of other packed pauses", async () => {
+  const { f } = await packedPool();
+  await triggerBudgetShutdown(f);
+  const op = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
+  await run(f, op, false, 15, "final-usage-collected");
+  const stopped = f.registrations.find((r) => r.id === "old-agent-3");
+  if (!stopped) throw new Error("missing sibling");
+  stopped.connectionState = "stopped";
+  f.observe.run(
+    "UPDATE budget_state SET hold_json = NULL, version = version + 1",
+  );
+  await run(f, op, false, 10, "resume-agent-sent");
+  await run(f, op, false, 10, "resume-agent-sent");
+  expect(f.calls.resume.toSorted()).toEqual(["old-agent-1", "old-agent-2"]);
+  expect(f.runners()[0]?.state).toBe("draining");
+  f.restart();
+  stopped.connectionState = "connected";
+  // Sibling readbacks outlast the stopped target's original cleanup window.
+  f.advanceTime(60_000);
+  expect(await run(f, op, false)).not.toContain("retirement-needs-attention");
+  expect(f.calls.resume.at(-1)).toBe("old-agent-3");
+  expect(f.calls.remove).toEqual([]);
+});
+
+test("a rejected sibling pause releases only the confirmed pauses", async () => {
+  const { f, oldRunner } = await packedPool();
+  const pause = f.behaviour.pause;
+  f.behaviour.pause = async (id, request) => {
+    if (id === "old-agent-2")
+      throw new ProviderWriteError("conflict", 422, { uncertain: false });
+    await pause(id, request);
+  };
+  const op = await f.submit(
+    "pool-a",
+    "retire-runner",
+    { runnerId: oldRunner.id },
+    oldRunner.id,
+  );
+  expect((await run(f, op, false)).at(-1)).toBe("retirement-dispatch-skipped");
+  expect(f.calls.remove).toEqual([]);
+  expect(f.calls.resume).toEqual(["old-agent-1"]);
+});
+
+test("replace-runner completes cleanly on a packed multi-container app without stalling on replacement-preflight-unknown", async () => {
+  const { f, oldRunner, oldAppId } = await packedPool();
   // A live save changes each runner's limits: the replacement keeps the app's 3x1 geometry, and so its capacity.
   expect(
     await setPoolConfiguration(f.store, {
@@ -7092,6 +7163,7 @@ test("replace-runner completes cleanly on a packed multi-container app without s
     }),
   ).toBe("saved");
   // Replace the packed 3x1 app (create-first since 3 + 3 = 6 <= poolCeiling 10).
+  f.agentState("old-agent-2").busy = true;
   const opReplace = await f.submit(
     "pool-a",
     "replace-runner",
@@ -7111,26 +7183,43 @@ test("replace-runner completes cleanly on a packed multi-container app without s
 
   const newRunner = f.runners().find((r) => r.id !== oldRunner.id)!;
   const newAppId = newRunner.appId!;
-  for (let i = 1; i <= 3; i++) {
-    f.registrations.push({
+  for (let i = 1; i <= 3; i++)
+    f.register(newAppId, {
       id: `new-agent-${i}`,
       graphqlId: `gql-new-${i}`,
       name: `pool-a-02-c${i}`,
-      queue: "queue-pool-a",
-      connectionState: "connected",
-      jobId: null,
-      lastJobFinishedAt: null,
-      bunnyAppId: newAppId,
-      bunnyPodId: "pod-new-1",
-      bunnyRegion: "DE",
-      runnerRelease: "0.2.0",
     });
-  }
-  await packedDeployment(f, newAppId, "pod-new-1");
   f.advanceTime(15_000);
   expect((await advance(f.deps, opReplace)).outcome).toBe("registered");
+  expect((await run(f, opReplace, false, 10, "drain-job-running")).at(-1)).toBe(
+    "drain-job-running",
+  );
+  expect(f.calls.pause).toEqual([]);
+  expect(f.calls.remove).toEqual([]);
+  const sibling = f.registrations.find((r) => r.id === "old-agent-3");
+  if (!sibling) throw new Error("missing sibling");
+  sibling.id = "renewed-agent";
+  sibling.bunnyPodId = "unrelated-pod";
+  expect((await advance(f.deps, opReplace)).outcome).toBe("drain-observation");
+  sibling.bunnyPodId = `pod-${oldAppId}`;
+  f.agentState("old-agent-2").busy = false;
+  f.observe.run(
+    "INSERT INTO runner_activity (runner_id, generation, observed_at) VALUES (?, 1, ?)",
+    [oldRunner.id, f.now],
+  );
+  // After the first pause a different registration cannot take its place.
+  await run(f, opReplace, false, 10, "pause-agent-sent");
+  sibling.id = "late-agent";
+  await run(f, opReplace, false, 5, "drain-observation");
+  expect(f.calls.pause).toHaveLength(1);
+  sibling.id = "renewed-agent";
   // Retiring the old packed app deletes oldAppId and finishes cleanly to done.
-  expect((await advance(f.deps, opReplace)).outcome).toBe("done");
+  expect((await run(f, opReplace, false)).at(-1)).toBe("done");
+  expect(f.calls.pause).toMatchObject([
+    { id: "old-agent-1" },
+    { id: "old-agent-2" },
+    { id: "renewed-agent" },
+  ]);
   expect(f.calls.remove).toEqual([oldAppId]);
   expect(f.runners().map((r) => ({ id: r.id, state: r.state }))).toEqual([
     { id: oldRunner.id, state: "deleted" },
@@ -7188,18 +7277,11 @@ test("replace-runner refreshing a 1x1 remainder in a 10-runner packed pool (3x3 
       jobId: null,
       lastJobFinishedAt: null,
       bunnyAppId: primaryRunner.appId!,
-      bunnyPodId: `pod-pri-${Math.ceil(i / 3)}`,
+      bunnyPodId: `pod-${primaryRunner.appId}-${Math.ceil(i / 3)}`,
       bunnyRegion: "DE",
       runnerRelease: "0.2.0",
     });
   }
-  await packedDeployment(
-    f,
-    primaryRunner.appId,
-    "pod-pri-1",
-    "pod-pri-2",
-    "pod-pri-3",
-  );
   f.advanceTime(15_000);
   expect((await advance(f.deps, opUp)).outcome).toBe("registered");
 

@@ -38,6 +38,15 @@ function bodyRows(html: string) {
     }));
 }
 
+const volumeEstimate = {
+  from: Date.UTC(2026, 10, 1),
+  through: Date.UTC(2026, 10, 5),
+  gbHours: 720,
+  costMicrodollars: 100_000,
+  microdollarsPerGbMonth: 100_000,
+  unknownApps: 1,
+};
+
 const unpriced: UsageTotals = {
   coreHours: 1.5,
   ramBlockHours: 48,
@@ -468,6 +477,7 @@ test("UsageDetails splits monthly sections into tabs, prices immediately with Bu
       data={{
         ...defaultPricedData,
         provider: { ...defaultPricedData.provider, monthlyCost: 0.586 },
+        volumeEstimate,
       }}
       budgets={budgets}
       pool=""
@@ -476,6 +486,9 @@ test("UsageDetails splits monthly sections into tabs, prices immediately with Bu
   );
   expect(bunnyReported).toContain("Bunny reported");
   expect(bunnyReported).toContain(">$0.59<");
+  expect(bunnyReported).toContain("Volume estimate");
+  expect(bunnyReported).toContain(">$0.10<");
+  expect(bunnyReported).toContain("720 GB-hours · gaps");
 
   // The Prices editor moved out of Costs and still shows the default source and rates.
   expect(overviewDefault).not.toContain("Add custom prices");
@@ -822,8 +835,10 @@ test("UsageTable supports Group by Pool/Size drill-down and CSV/JSON exports inc
       current: true,
     },
     estimate: est,
+    volumeEstimate,
   };
   const csv = buildUsageCsv(report);
+  expect(csv.split("\n")[1]).toEndWith(",0.056000,720.0000,0.100000,1");
   expect(csv).toContain(
     "Section,Scope,Size,Runner hours,Jobs,CPU hours,Memory GB-hours,Data sent out (GB),CPU (USD),Memory (USD),Data sent out (USD),Total (USD)",
   );
@@ -839,6 +854,7 @@ test("UsageTable supports Group by Pool/Size drill-down and CSV/JSON exports inc
     }>;
     sizes: Array<{ size: string; jobs: number }>;
   };
+  expect(json).toMatchObject({ volumeEstimate });
   expect(json.pools[0]!.sizes.map((s) => [s.size, s.jobs])).toEqual([
     ["Slim · 1 vCPU / 5 GiB", 4],
     ["Standard · 2 vCPU / 8 GiB", 6],

@@ -5,6 +5,7 @@ import {
   bunnyRegionalEgressForCode,
   type BuiltinRateCard,
 } from "../../packages/control/budget/bunny-rates.ts";
+import type { VolumeEstimate } from "../../packages/control/store/usage.ts";
 import { csvCell } from "./analytics-model.ts";
 import {
   formatDisplaySizeLabel,
@@ -555,6 +556,7 @@ export interface UsageExportSizeGroup extends UsageExportTotals {
 }
 
 export interface UsageExportInput {
+  volumeEstimate?: VolumeEstimate;
   period: { start: number; end: number; current: boolean };
   estimate: {
     through: number;
@@ -593,12 +595,16 @@ export function buildUsageCsv(data: UsageExportInput): string {
     "Memory (USD)",
     "Data sent out (USD)",
     "Total (USD)",
+    "Volume GB-hours",
+    "Volume estimate outside total (USD)",
+    "Apps missing volume data",
   ];
   const row = (
     section: string,
     scope: string,
     size: string,
     t: UsageExportTotals,
+    volumes?: VolumeEstimate,
   ) =>
     [
       section,
@@ -613,12 +619,17 @@ export function buildUsageCsv(data: UsageExportInput): string {
       csvDollars(t.cost.ram),
       csvDollars(t.cost.egress),
       csvDollars(t.cost.total),
+      volumes?.gbHours == null ? null : csvQuantity(volumes.gbHours),
+      csvDollars(volumes?.costMicrodollars ?? null),
+      volumes?.unknownApps,
     ]
       .map(csvCell)
       .join(",");
 
   const lines = [header.join(",")];
-  lines.push(row("total", "all", "", data.estimate.totals));
+  lines.push(
+    row("total", "all", "", data.estimate.totals, data.volumeEstimate),
+  );
   for (const pool of data.estimate.pools) {
     lines.push(row("pool", pool.poolId, "", pool));
     for (const sizeEntry of pool.sizes ?? []) {
@@ -667,6 +678,7 @@ export function buildUsageJson(data: UsageExportInput): string {
         },
         through: new Date(data.estimate.through).toISOString(),
         totals: data.estimate.totals,
+        volumeEstimate: data.volumeEstimate,
         dailyBurnRateMicrodollars: burnRate,
         forecast: data.estimate.forecast,
         anomaly,

@@ -356,7 +356,7 @@ export function PoolLayoutFields({
             <dd>
               {headroom.volumeCount} of {headroom.maxVolumes} configured
               {headroom.volumeCount > 0 &&
-                ` · ${headroom.totalVolumeGb} GB (${formatDollars(headroom.volumeMonthlyUsd)}/mo per runner)`}
+                ` · ${headroom.totalVolumeGb} GB (${formatDollars(headroom.volumeMonthlyUsd)}/mo per replica)`}
               <span className="font-normal text-[var(--muted)]">
                 {" "}
                 · {persistentVolumeThroughputMBps} MB/s read/write ·{" "}
@@ -704,7 +704,7 @@ export function PoolLayoutFields({
           <strong>
             Optional persistent volumes{" "}
             <InfoTip
-              text={`Up to ${maxPersistentVolumesPerApp} volumes per app, ${minPersistentVolumeSizeGb}–${maxPersistentVolumeSizeGb} GB each, with read/write throughput of ${persistentVolumeThroughputMBps} MB/s at ${formatDollarsPrecise(persistentVolumeUsdPerGbMonth)}/GB-month per runner app.`}
+              text={`Up to ${maxPersistentVolumesPerApp} volumes per app, ${minPersistentVolumeSizeGb}–${maxPersistentVolumeSizeGb} GB each, with read/write throughput of ${persistentVolumeThroughputMBps} MB/s at ${formatDollarsPrecise(persistentVolumeUsdPerGbMonth)}/GB-month per replica. All services in one replica share each volume.`}
             />
           </strong>
           <ActionButton
@@ -728,7 +728,7 @@ export function PoolLayoutFields({
             <legend>
               Volume {index + 1}: {volume.name || "unnamed"} (
               {formatDollars(volume.sizeGb * persistentVolumeUsdPerGbMonth)}
-              /mo)
+              /mo per replica)
             </legend>
             <div className={formGridClasses}>
               <LayoutInput
