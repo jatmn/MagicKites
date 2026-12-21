@@ -93,6 +93,7 @@ export interface WaitingJobView {
 
 export interface RecentFailedJobView extends JobEnding {
   id: string;
+  retryEligible: boolean;
   buildId: string;
   buildNumber: number;
   pipelineSlug: string;
