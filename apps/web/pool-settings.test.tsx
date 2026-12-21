@@ -1776,6 +1776,9 @@ test("Runner setup shows the saved GitHub route without queue or token fields", 
     '<option value="github" selected="">GitHub Actions</option>',
   );
   expect(html).toContain(">New GitHub routes allow all enabled repositories");
+  const shared = renderRunnerSetup({ routingBackend: "shared" });
+  expect(shared).not.toContain('name="poolMaxRunnersPerPod"');
+  expect(shared).toContain("One runner per app");
   expect(html).not.toContain('name="queueId"');
   expect(html).not.toContain('name="agentToken"');
 });

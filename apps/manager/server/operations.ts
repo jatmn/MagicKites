@@ -1899,6 +1899,10 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       throw new RequestError(403, "forbidden");
     const body = await readJson(request);
     const runnerCount = count(body, "runnerCount", 0, maxRunnerSlot);
+    const route =
+      body.routingBackend === undefined
+        ? "buildkite"
+        : routingBackend(body.routingBackend);
     let presetId: RunnerPresetId | undefined;
     if (
       Object.hasOwn(body, "presetId") &&
@@ -2012,6 +2016,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       maxReplicasPerAppPerRegion,
     );
     const plan = planRunnerPacking({
+      routingBackend: route,
       runnerCount,
       ...(presetId !== undefined ? { presetId } : {}),
       ...(cpuMillis !== undefined ? { cpuMillis } : {}),

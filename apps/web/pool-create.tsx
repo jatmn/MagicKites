@@ -1224,7 +1224,9 @@ export function CreatePool({
       return;
     }
     const limits: RunnerResourceLimits = resolvedLimits.value;
-    const parsedGroupCap = parseMaxRunnersPerPodText(maxRunnersPerPodText);
+    const parsedGroupCap = parseMaxRunnersPerPodText(
+      routingBackend === "buildkite" ? maxRunnersPerPodText : "",
+    );
     if (parsedGroupCap.error) {
       showFieldError("maxRunnersPerPod", parsedGroupCap.error);
       return;
@@ -1244,6 +1246,7 @@ export function CreatePool({
     }
     const remoteBuilder = buildRemoteBuilderPayload(remoteBuilderDraft);
     const packingCheck = planRunnerPacking({
+      routingBackend,
       runnerCount: maxRunners,
       ...(limits.cpuMillis !== undefined
         ? { cpuMillis: limits.cpuMillis }
@@ -2118,6 +2121,7 @@ export function CreatePool({
               )}
               {editRouting && <NewPoolRoute routingBackend={routingBackend} />}
               <RunnerPackingPreview
+                routingBackend={routingBackend}
                 runnerCount={maxRunners}
                 runnerLimits={liveRunnerLimits}
                 extraContainers={extraContainers}
