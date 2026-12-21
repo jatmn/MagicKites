@@ -327,7 +327,10 @@ export async function readPoolReleaseRollouts(
 ): Promise<{ pools: PoolRelease[]; rollouts: Map<string, PoolRollout> }> {
   if (poolIds !== "*" && poolIds.length === 0)
     return { pools: [], rollouts: new Map() };
-  const scoped = poolIds === "*" ? {} : { $pools: JSON.stringify(poolIds) };
+  const scoped = {
+    $replacement: "replace-runner",
+    ...(poolIds === "*" ? {} : { $pools: JSON.stringify(poolIds) }),
+  };
   const [poolRows, runnerRows, operationRows] = await store.runBatch([
     poolReleasesStatement(poolIds),
     {
@@ -350,7 +353,7 @@ export async function readPoolReleaseRollouts(
       sql: `SELECT p.pool_id AS poolId, o.id, o.runner_id AS runnerId, o.phase, o.error_code AS errorCode,
           o.finished_at AS finishedAt, coalesce(o.activity_at, o.finished_at, o.next_at) AS at
         FROM pools AS p JOIN operations AS o ON o.rowid = (
-          SELECT rowid FROM operations WHERE pool_id = p.pool_id AND kind = 'replace-runner'
+          SELECT rowid FROM operations WHERE pool_id = p.pool_id AND kind = $replacement
             AND reason IN ('upgrade', 'config-rollout', 'api')
           ORDER BY rowid DESC LIMIT 1)
         WHERE p.archived_at IS NULL${rolloutScope("p.pool_id", poolIds)}`,

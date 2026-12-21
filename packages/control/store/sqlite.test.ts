@@ -37,7 +37,7 @@ import {
   readPoolConfiguration,
   setPoolConfiguration,
 } from "./operations";
-import { readPoolReleases } from "./releases";
+import { readPoolReleaseRollouts, readPoolReleases } from "./releases";
 import { completeRun, issueTarget, nextJob, recordJob } from "./github-jobs";
 import { routeChanges } from "./github-routes";
 import {
@@ -345,7 +345,15 @@ test("setup progress follows a retired packed app through lost create and regist
         initiator_type,initiator_id,reason,policy_revision,phase,next_at,deadline,progress_json)
       VALUES ('op','pool-a','old','key','hash',0,'replace-runner',1,'{"runnerId":"old","configRevision":1,"retireFirst":true}',
         'system','control-loop','config-rollout',0,'drain',2000,9000,'{"step":"retire","restoreTo":6}')`);
-    expect(await progress()).toEqual(pending);
+    // Polling progress must not compete for the control loop's write lock.
+    observe.run("BEGIN IMMEDIATE");
+    try {
+      expect(await progress()).toEqual(pending);
+      const { rollouts } = await readPoolReleaseRollouts(first, ["pool-a"]);
+      expect(rollouts.get("pool-a")?.missing?.capacity).toBe(6);
+    } finally {
+      observe.run("ROLLBACK");
+    }
     // A create-first operation can carry restoreTo even when the original disappears.
     observe.run(
       `UPDATE operations SET progress_json = '{"restoreTo":12,"thenRetire":"old"}'`,

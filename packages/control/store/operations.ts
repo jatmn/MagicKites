@@ -1366,6 +1366,7 @@ export async function readPoolConfiguration(
  * Rollout progress includes the slots a retire-first replacement still owes.
  * A retireFirst request can actually create first, so require a deleted source
  * and its restore target. A terminal failure can clear progress after retirement.
+ * Bind $replacement so the store does not mistake the kind for a REPLACE write.
  */
 export function rolloutSlotsSql(scope: string): string {
   return `WITH restoring AS (
@@ -1377,7 +1378,7 @@ export function rolloutSlotsSql(scope: string): string {
       ORDER BY rowid DESC LIMIT 1)
     JOIN runners original ON original.pool_id = p.pool_id AND original.runner_id = o.runner_id
     WHERE p.archived_at IS NULL AND p.power_off = 0${scope}
-      AND o.kind = 'replace-runner' AND o.reason IN ('upgrade', 'config-rollout', 'api')
+      AND o.kind = $replacement AND o.reason IN ('upgrade', 'config-rollout', 'api')
       AND o.phase <> 'done' AND original.deleted_at IS NOT NULL
       AND json_extract(o.progress_json, '$.thenRetire') IS NULL
       AND (json_extract(o.progress_json, '$.restoreTo') > 0 OR
@@ -1411,7 +1412,7 @@ export async function readConfigurationRollout(
       sql: `${rolloutSlotsSql(" AND p.pool_id = $poolId")}
         SELECT coalesce(sum(capacity), 0) AS runners, coalesce(sum(capacity * setup), 0) AS outdated
         FROM rollout_slots`,
-      args: { $poolId: poolId },
+      args: { $poolId: poolId, $replacement: "replace-runner" },
     },
   ]);
   const [row] = rows ?? [];
