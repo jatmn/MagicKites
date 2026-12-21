@@ -6731,8 +6731,8 @@ test("remote builder blocks createRunnerApp when credentials are unreadable or c
   expect(f.calls.create).toEqual([]);
 });
 
-async function packingFixture() {
-  const f = await fixture({ quota: 10, fleetCeiling: 20, poolCeiling: 10 });
+async function packingFixture(poolCeiling = 10) {
+  const f = await fixture({ quota: 10, fleetCeiling: 20, poolCeiling });
   expect(
     await setPoolConfiguration(f.store, {
       poolId: "pool-a",
@@ -6883,8 +6883,8 @@ test("the control loop promotes a packed app that registers every agent after it
   expect(f.runners().map(({ state }) => state)).toEqual(["ready"]);
 });
 
-async function packedPool() {
-  const f = await packingFixture();
+async function packedPool(poolCeiling = 10) {
+  const f = await packingFixture(poolCeiling);
   // Seed one ready packed 3x1 primary app (3 containers in 1 pod).
   const opUp = await f.submit("pool-a", "scale", {
     runners: 3,
@@ -7107,6 +7107,88 @@ test("replace-runner completes cleanly on a packed multi-container app without s
     packingRole: "primary",
   });
 });
+
+test.each([
+  "larger",
+  "cap",
+  "infeasible",
+  "override",
+  "limit changed",
+  "unknown",
+])(
+  "a saved packed setup keeps three agents in one app or retains the original (%s)",
+  async (change) => {
+    const createFirst = change === "cap";
+    const { f, oldAppId, oldRunner } = await packedPool(createFirst ? 10 : 3);
+    expect(
+      await setPoolConfiguration(f.store, {
+        poolId: "pool-a",
+        revision: poolRevision(f),
+        actor: "fixture-actor",
+        now: f.now,
+        runnerResources: {
+          limits:
+            change === "larger"
+              ? { cpuMillis: 3000, memoryMiB: 12288 }
+              : { cpuMillis: 2000, memoryMiB: 8192 },
+          ...(change !== "larger" ? { maxRunnersPerPod: 1 } : {}),
+          overrides:
+            change === "override" ? [{ slot: 1, cpuMillis: 1000 }] : [],
+        },
+      }),
+    ).toBe("saved");
+    const [decision] = await runPass({ ...f.deps, store: f.store });
+    expect(decision?.outcome).toBe("submitted");
+    const op = decision?.operationId;
+    if (!op) throw new Error("no setup rollout");
+    expect(
+      f.observe.query("SELECT reason FROM operations WHERE id = ?").get(op),
+    ).toEqual({ reason: "config-rollout" });
+    if (change === "limit changed")
+      await run(f, op, false, 20, "final-usage-collected");
+    if (change === "infeasible" || change === "limit changed")
+      f.deps.readPodPackingLimits = async () =>
+        podPackingLimitsFromCeiling(defaultPodResourceCeiling, 2);
+    if (change === "unknown")
+      f.deps.readPodPackingLimits = async () => {
+        throw new Error("provider limits unavailable");
+      };
+    if (!createFirst && change !== "larger") {
+      expect((await run(f, op, false, 20)).at(-1)).toBe(
+        change === "unknown"
+          ? "replacement-packing-unknown"
+          : "replacement-packing-infeasible",
+      );
+      expect(f.calls.remove).toEqual([]);
+      expect(f.calls.create).toHaveLength(1);
+      expect(f.runners()[0]?.state).toBe("ready");
+      expect(f.calls.pause).toHaveLength(change === "limit changed" ? 3 : 0);
+      expect(f.calls.resume).toHaveLength(f.calls.pause.length);
+      return;
+    }
+    const path = await run(f, op, false, 20, "created");
+    expect(path[0]).toBe(
+      createFirst ? "replacement-first" : "retirement-started",
+    );
+    expect(f.calls.remove).toEqual(createFirst ? [] : [oldAppId]);
+    expect(f.calls.create[1]?.runnerContainers).toBeUndefined();
+    expect(f.calls.create[1]?.replicas).toBe(3);
+    const app = f.runners().find((r) => r.id !== oldRunner.id)?.appId;
+    if (!app) throw new Error("missing successor");
+    for (let i = 1; i <= 3; i++)
+      f.register(app, { bunnyPodId: `pod-${app}-${i}` });
+    expect((await run(f, op, false)).at(-1)).toBe("done");
+    expect(f.calls.remove).toEqual([oldAppId]);
+    expect(f.calls.create).toHaveLength(2);
+    expect(
+      f.observe
+        .query(
+          "SELECT json_extract(resource_limits_json, '$.containersPerPod'), json_extract(resource_limits_json, '$.replicas') FROM runners WHERE state = 'ready'",
+        )
+        .values(),
+    ).toEqual([[1, 3]]);
+  },
+);
 
 test("replace-runner refreshing a 1x1 remainder in a 10-runner packed pool (3x3 + 1x1) uses total agent capacity for restoreTo and never shrinks the 3x3 app", async () => {
   const f = await fixture({ quota: 10, fleetCeiling: 20, poolCeiling: 12 });

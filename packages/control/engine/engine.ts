@@ -669,32 +669,126 @@ function runnerPackingStep(runner: EngineRunner): ScalePackingStep | undefined {
   };
 }
 
+async function poolPackingPlan(
+  step: Stepper,
+  runnerCount: number,
+  ceiling?: PodResourceCeiling,
+) {
+  const {
+    deps,
+    state: { pool },
+  } = step;
+  const podCeiling =
+    ceiling ??
+    (deps.readPodCeiling
+      ? await deps.readPodCeiling()
+      : defaultPodResourceCeiling);
+  const packingLimits = deps.readPodPackingLimits
+    ? await deps.readPodPackingLimits()
+    : podPackingLimitsFromCeiling(
+        podCeiling,
+        deps.maxReplicasPerAppPerRegion ?? defaultMaxReplicasPerAppPerRegion,
+      );
+  return planRunnerPacking({
+    runnerCount,
+    ...pool.runnerResources?.limits,
+    extraContainers: pool.extraContainers ?? [],
+    region: pool.region,
+    ...(pool.runnerResources?.maxRunnersPerPod !== undefined
+      ? { maxRunnersPerPod: pool.runnerResources.maxRunnersPerPod }
+      : {}),
+    limits: {
+      ...packingLimits,
+      maxPodCpuCores: Math.min(
+        packingLimits.maxPodCpuCores,
+        podCeiling.cpuMillis / 1000,
+      ),
+      maxPodMemoryMiB: Math.min(
+        packingLimits.maxPodMemoryMiB,
+        Math.floor(podCeiling.memoryBytes / bytesPerMiB),
+      ),
+    },
+  });
+}
+
+type PackingBlocker =
+  "replacement-packing-infeasible" | "replacement-packing-unknown";
+
+/** A replacement has one successor app. Keep its old shape when it still
+ * fits. Otherwise use whole, identical pods with exactly the same capacity. */
+async function replacementPacking(
+  step: Stepper,
+  previous: ScalePackingStep,
+  ceiling?: PodResourceCeiling,
+): Promise<ScalePackingStep | PackingBlocker> {
+  const { pool } = step.state;
+  const count = previous.containersPerPod * previous.replicas;
+  if (count === 1) return previous;
+  if (
+    pool.routingBackend !== "buildkite" ||
+    pool.runnerResources?.overrides.length
+  )
+    return "replacement-packing-infeasible";
+  const plan = await poolPackingPlan(step, count, ceiling).catch(() => null);
+  if (!plan) return "replacement-packing-unknown";
+  if (!plan.ok) return "replacement-packing-infeasible";
+  // The Bunny write client caps requests at 32 runner containers and 100 replicas.
+  const width = Math.min(plan.runnersPerPod, 32);
+  const replicas = Math.min(plan.limitsUsed.maxReplicasPerAppPerRegion, 100);
+  if (previous.containersPerPod <= width && previous.replicas <= replicas)
+    return previous;
+  // A full pod plus a remainder would require a second app. A smaller exact
+  // divisor can still fit, e.g. three replicas of one when at most two fit.
+  for (
+    let containersPerPod = width;
+    containersPerPod >= 1;
+    containersPerPod--
+  ) {
+    if (count % containersPerPod === 0 && count / containersPerPod <= replicas)
+      return {
+        ...previous,
+        containersPerPod,
+        replicas: count / containersPerPod,
+      };
+  }
+  return "replacement-packing-infeasible";
+}
+
 async function resolveNextPackingStep(
   step: Stepper,
   live: readonly EngineRunner[],
   target: number,
   poolLimit: number,
   podCeiling: PodResourceCeiling,
-): Promise<{
-  containersPerPod: number;
-  replicas: number;
-  packingAppIndex?: number;
-  packingRole?: "primary" | "remainder";
-}> {
+): Promise<
+  | {
+      containersPerPod: number;
+      replicas: number;
+      packingAppIndex?: number;
+      packingRole?: "primary" | "remainder";
+    }
+  | PackingBlocker
+> {
   const { deps, state } = step;
   const { pool, limits } = state;
+  const progress = state.operation.progress as ScaleProgress;
+  if (progress.replacePacking) {
+    const next = await replacementPacking(
+      step,
+      progress.replacePacking,
+      podCeiling,
+    );
+    if (typeof next === "string") return next;
+    return {
+      containersPerPod: next.containersPerPod,
+      replicas: next.replicas,
+      packingAppIndex: next.appIndex,
+      packingRole: next.role,
+    };
+  }
   // Replicas and packed containers share an environment. Only one supervisor can own a rotating token.
   if (pool.routingBackend !== "buildkite")
     return { containersPerPod: 1, replicas: 1 };
-  const progress = state.operation.progress as ScaleProgress;
-  if ("replacePacking" in progress && progress.replacePacking) {
-    return {
-      containersPerPod: progress.replacePacking.containersPerPod,
-      replicas: progress.replacePacking.replicas,
-      packingAppIndex: progress.replacePacking.appIndex,
-      packingRole: progress.replacePacking.role,
-    };
-  }
   const requested = state.operation.target as {
     packing?: ScalePackingStep | readonly ScalePackingStep[];
   };
@@ -772,12 +866,6 @@ async function resolveNextPackingStep(
     return { containersPerPod: 1, replicas: 1 };
   }
 
-  const packingLimits = deps.readPodPackingLimits
-    ? await deps.readPodPackingLimits()
-    : podPackingLimitsFromCeiling(
-        podCeiling,
-        deps.maxReplicasPerAppPerRegion ?? defaultMaxReplicasPerAppPerRegion,
-      );
   const planMaxRunners = Math.max(
     target,
     Math.min(
@@ -785,23 +873,7 @@ async function resolveNextPackingStep(
       limits.operatingMaximum ?? limits.poolCeiling ?? target,
     ),
   );
-  const plan = planRunnerPacking({
-    runnerCount: planMaxRunners,
-    ...(resources.limits.cpuMillis !== undefined
-      ? { cpuMillis: resources.limits.cpuMillis }
-      : {}),
-    ...(resources.limits.memoryMiB !== undefined
-      ? { memoryMiB: resources.limits.memoryMiB }
-      : {}),
-    extraContainers: (pool.extraContainers ?? []).map(
-      ({ name, cpuMillis, memoryMiB }) => ({ name, cpuMillis, memoryMiB }),
-    ),
-    region: pool.region,
-    ...(resources.maxRunnersPerPod !== undefined
-      ? { maxRunnersPerPod: resources.maxRunnersPerPod }
-      : {}),
-    limits: packingLimits,
-  });
+  const plan = await poolPackingPlan(step, planMaxRunners, podCeiling);
   if (
     !plan.ok ||
     (plan.runnersPerPod <= 1 &&
@@ -1398,6 +1470,7 @@ async function scale(
     poolLimit,
     podCeiling,
   );
+  if (typeof packingStep === "string") return blocked(packingStep);
   const { containersPerPod, replicas } = packingStep;
   const addingCapacity = containersPerPod * replicas;
   if (liveCapacity + addingCapacity > poolLimit) return blocked("pool-ceiling");
@@ -3225,7 +3298,11 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
       return step.finish("deferred", "retirement-pre-existing-pause");
     }
     const occupied = totalCapacity(state.runners.filter(occupying));
-    const replacePacking = runnerPackingStep(runner);
+    const previous = runnerPackingStep(runner);
+    const replacePacking =
+      previous && (await replacementPacking(step, previous));
+    if (typeof replacePacking === "string")
+      return step.finish("deferred", replacePacking);
     const { limits } = state;
     const poolLimit = Math.min(
       limits.poolCeiling ?? 0,
@@ -4299,6 +4376,11 @@ async function continueRetirement(
               ? `successor-health-read-${health.error}`
               : "successor-unhealthy",
           );
+      }
+      // The saved setup or provider limits can change while the original drains.
+      if (command.kind === "delete-app" && progress.replacePacking) {
+        const next = await replacementPacking(step, progress.replacePacking);
+        if (typeof next === "string") return skip(next, next);
       }
       if (command.kind === "delete-app" && !(await stillOwned()))
         return skip("delete-ownership-unconfirmed");
