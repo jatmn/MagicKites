@@ -7351,6 +7351,41 @@ test("a rejected forced retry keeps holds while an earlier delete might still co
   expect(f.calls.resume).toEqual([]);
 });
 
+test("forced replacement reads back a late deletion before registration and placement checks", async () => {
+  const { f, oldRunner, oldAppId } = await packedPool(3);
+  const op = await f.submit(
+    "pool-a",
+    "replace-runner",
+    { runnerId: oldRunner.id, force: true },
+    oldRunner.id,
+  );
+  const remove = f.behaviour.remove;
+  f.behaviour.remove = async () => {
+    throw new ProviderWriteError("unavailable", 503, { uncertain: true });
+  };
+  const first = await advance(f.deps, op);
+  expect(first.outcome).toBe("forced-delete-unavailable");
+  f.restart();
+  f.advanceTime((first.nextAt ?? f.now) - f.now);
+  const ceiling = f.deps.readPodCeiling;
+  f.deps.readPodCeiling = async () => {
+    throw new Error("unavailable");
+  };
+  const retry = await advance(f.deps, op);
+  expect(retry.outcome).toBe("replacement-packing-unknown");
+  expect(retry.nextAt).not.toBeNull();
+  await remove(oldAppId);
+  f.registrations.length = 0;
+  f.restart();
+  f.advanceTime((retry.nextAt ?? f.now) - f.now);
+  expect((await advance(f.deps, op)).outcome).toBe("forced-retirement");
+  if (ceiling) f.deps.readPodCeiling = ceiling;
+  else delete f.deps.readPodCeiling;
+  expect((await advance(f.deps, op)).outcome).toBe("created");
+  expect(f.calls.create[1]?.runnerContainers).toBe(3);
+  expect(f.calls.remove).toEqual([oldAppId]);
+});
+
 test("a definitive forced delete refusal releases a new supervisor hold", async () => {
   const f = await fixture({ poolCeiling: 1 });
   f.observe.run(

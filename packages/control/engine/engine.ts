@@ -322,6 +322,10 @@ export async function advance(
 
   const step = new Stepper(deps, lease, state, now);
   try {
+    if (step.pendingForcedDelete) {
+      const result = await readForcedDelete(step, step.pendingForcedDelete);
+      if (result) return result;
+    }
     // Finished operations may still have provider readback or parked smoke work.
     if (state.operation.finishedAt !== null) return await reconcile(step);
     switch (state.operation.kind) {
@@ -365,6 +369,11 @@ export async function advance(
   }
 }
 
+type ForcedDelete = {
+  forcedDeleteApp: string;
+  forcedRestore?: { restoreTo: number; replacePacking?: ScalePackingStep };
+};
+
 class Stepper {
   readonly routing: RoutingBackend;
   generation: number;
@@ -383,6 +392,13 @@ class Stepper {
 
   get operation() {
     return this.state.operation;
+  }
+
+  get pendingForcedDelete() {
+    const intent = this.operation.progress as Partial<ForcedDelete>;
+    return this.operation.kind === "replace-runner" && intent.forcedDeleteApp
+      ? (intent as ForcedDelete)
+      : null;
   }
 
   async commit(
@@ -539,6 +555,13 @@ class Stepper {
       Pick<OperationStep, "updateRunner" | "uncertain" | "progress">
     > = {},
   ): Promise<AdvanceResult> {
+    // A preflight failure can block a second send, but it cannot prove
+    // that the first DELETE failed. Keep the readback across restarts.
+    if (phase !== "done" && this.pendingForcedDelete) {
+      if (phase === "deferred" && this.now < this.operation.deadline)
+        return this.later(this.now + pollMs, errorCode ?? phase);
+      extra = { ...extra, uncertain: true };
+    }
     // An unresolved effect keeps its progress, which the readback needs.
     const progress =
       extra.progress ?? (extra.uncertain ? this.state.operation.progress : {});
@@ -3240,6 +3263,53 @@ async function chooseRetirement(
 }
 
 /** `retire-runner` and `replace-runner` act on the runner named in the operation. */
+/** Check the original app even if its agents have gone or the limits service is down.
+ * Only a still-present, owned app can go back through the normal dispatch checks. */
+async function readForcedDelete(
+  step: Stepper,
+  intent: ForcedDelete,
+): Promise<AdvanceResult | null> {
+  const { state, operation, deps, now } = step;
+  const runner = state.runners.find(
+    ({ runnerId }) => runnerId === operation.runnerId,
+  );
+  const app = await deps.bunny
+    .getApp(intent.forcedDeleteApp)
+    .catch((error: unknown) =>
+      errorKind(error) === "not-found" ? null : undefined,
+    );
+  const finished = operation.finishedAt !== null;
+  if (app !== null) {
+    if (finished) return step.reconciled(true, "forced-delete-unconfirmed");
+    if (now >= operation.deadline)
+      return step.finish("needs_attention", "forced-delete-unconfirmed");
+    if (!app) return step.later(now + pollMs, "retirement-identity-unknown");
+    if (
+      !runner ||
+      runner.appId !== app.id ||
+      runner.plannedName !== app.name ||
+      !forcedReplacement(operation, runner)
+    )
+      return step.finish("needs_attention", "retirement-identity-invalid");
+    return null;
+  }
+  const change =
+    runner && runner.appId === intent.forcedDeleteApp
+      ? { updateRunner: missingAppRunnerChange(runner, deps.now()) }
+      : {};
+  if (finished) return step.reconciled(false, "forced-retirement", change);
+  if (!intent.forcedRestore) return step.finish("done", null, change);
+  const nextAt = deps.now();
+  await step.commit({
+    phase: "inspect",
+    progress: intent.forcedRestore,
+    outcome: "forced-retirement",
+    nextAt,
+    ...change,
+  });
+  return { nextAt, outcome: "forced-retirement" };
+}
+
 async function retireOne(step: Stepper): Promise<AdvanceResult> {
   const { state, now } = step;
   const progress = state.operation.progress as ScaleProgress;
@@ -3399,6 +3469,7 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
       limits.applicationQuota !== null &&
       apps.length + limits.pendingCreates < limits.applicationQuota;
     const createFirst =
+      !step.pendingForcedDelete &&
       occupied + expectedAgents <= poolLimit &&
       limits.fleetCeiling !== null &&
       limits.fleetOccupied + expectedAgents <= limits.fleetCeiling &&
@@ -3857,8 +3928,8 @@ async function forceRetirement(
       if (typeof next === "string") return step.finish("deferred", next);
     }
     const replacement = forcedReplacement(state.operation, runner);
-    const progress = state.operation.progress as { forcedDeleteApp?: string };
-    const priorDelete = progress.forcedDeleteApp === appId;
+    const progress = state.operation.progress as ScaleProgress;
+    const priorDelete = step.pendingForcedDelete?.forcedDeleteApp === appId;
     const note = `MagicKites ${replacement ? "forced replacement" : "force stop"} (${state.operation.id})`;
     await Promise.all(
       registrations.map(async (registration) => {
@@ -3887,7 +3958,18 @@ async function forceRetirement(
     if (replacement && !priorDelete) {
       await step.commit({
         phase: step.phase,
-        progress: { ...progress, forcedDeleteApp: appId },
+        progress: {
+          ...progress,
+          forcedDeleteApp: appId,
+          ...(restoreTo === undefined
+            ? {}
+            : {
+                forcedRestore: {
+                  restoreTo,
+                  ...(replacePacking ? { replacePacking } : {}),
+                },
+              }),
+        },
         uncertain: true,
         nextAt: deps.now() + pollMs,
         outcome: "forced-delete-intent",
