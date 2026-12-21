@@ -1513,16 +1513,22 @@ async function scale(
       stopped.powerOff ? "pool-off" : "fleet-stopped",
     );
 
-  // An empty pool has no outdated runner to trigger another upgrade. Keep the
-  // same operation and its smoke check through temporary admission failures.
+  // A removed original cannot trigger another replacement on the next
+  // pass. Keep its exact restoration target through transient admission failures.
+  const restoringForced =
+    state.operation.kind === "replace-runner" &&
+    (state.operation.target as { force?: unknown }).force === true &&
+    progress.restoreTo !== undefined &&
+    !progress.thenRetire;
   const blocked = async (
     reason: string,
     extra: Partial<Pick<OperationStep, "updateRunner">> = {},
   ): Promise<AdvanceResult> => {
     if (
-      liveCapacity ||
-      progress.restoreTo !== 1 ||
-      !isReleaseUpgrade(state.operation)
+      !restoringForced &&
+      (liveCapacity ||
+        progress.restoreTo !== 1 ||
+        !isReleaseUpgrade(state.operation))
     )
       return step.finish("deferred", reason, extra);
     const nextAt = Math.min(deps.now() + pollMs, state.operation.deadline);
@@ -1575,9 +1581,12 @@ async function scale(
   const slot = nextRunnerSlot(state.runners);
   const plannedName = runnerName(pool.namePattern, slot);
   const resourceLimits = resolveRunnerLimits(pool.runnerResources, slot);
-  const podCeiling = deps.readPodCeiling
-    ? await deps.readPodCeiling()
-    : defaultPodResourceCeiling;
+  const podCeiling = !deps.readPodCeiling
+    ? defaultPodResourceCeiling
+    : restoringForced
+      ? await deps.readPodCeiling("verified").catch(() => null)
+      : await deps.readPodCeiling();
+  if (!podCeiling) return blocked("replacement-packing-unknown");
   const packingStep = await resolveNextPackingStep(
     step,
     live,
@@ -3323,11 +3332,19 @@ async function readForcedDelete(
     runner && runner.appId === intent.forcedDeleteApp
       ? { updateRunner: missingAppRunnerChange(runner, deps.now()) }
       : {};
-  if (finished) return step.reconciled(false, "forced-retirement", change);
-  if (!intent.forcedRestore) return step.finish("done", null, change);
+  if (!intent.forcedRestore)
+    return finished
+      ? step.reconciled(false, "forced-retirement", change)
+      : step.finish("done", null, change);
+  // The uncertain operation still owns the capacity slot. Resume only
+  // the missing successor, through normal scale authorization and admission.
   const nextAt = deps.now();
   await step.commit({
     phase: "inspect",
+    forcedRestoreDeadline: Math.max(
+      operation.deadline,
+      nextAt + registrationTimeoutMs,
+    ),
     progress: intent.forcedRestore,
     outcome: "forced-retirement",
     nextAt,
