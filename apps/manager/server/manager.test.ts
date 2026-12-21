@@ -5107,6 +5107,129 @@ test("fleet stop confirms a large fleet within the manager body limit", async ()
   await f.pump.stop();
 });
 
+test("a live Buildkite queue move verifies both queues and keeps token repair scoped to the destination", async () => {
+  const { clusterId, queueKey } = newPool;
+  const queue = { clusterId, queueId: crypto.randomUUID(), queueKey: "next" };
+  const tokenId = crypto.randomUUID();
+  let sourceKey = queueKey;
+  let allowed = [queueId];
+  const provider: ProviderFetch = async (url) => {
+    if (url.pathname === "/v3/token")
+      return Response.json({
+        uuid: tokenId,
+        token_type: "cluster",
+        organization_slug: "example-org",
+        cluster_uuid: clusterId,
+      });
+    if (url.pathname.endsWith("/tokens/" + tokenId))
+      return Response.json({
+        id: tokenId,
+        allow_all_queues: false,
+        allowed_queue_ids: allowed,
+        permissions: ["run_jobs"],
+      });
+    if (url.pathname.endsWith("/queues/" + queueId))
+      return Response.json({
+        id: queueId,
+        key: sourceKey,
+        dispatch_paused: false,
+      });
+    if (url.pathname.endsWith("/queues/" + queue.queueId))
+      return Response.json({
+        id: queue.queueId,
+        key: queue.queueKey,
+        dispatch_paused: false,
+      });
+    return new Response(null, { status: 404 });
+  };
+  const f = await fixture({
+    grants: "1234:admin:*",
+    writes: true,
+    verified: [...pilotGates],
+    setupFetch: provider,
+    preflightFetch: provider,
+  });
+  await f.loop.stop();
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  await f.send(
+    "/v1/policies/fleet",
+    write({ applicationQuota: 10, fleetCeiling: 4, revision: 0 }, "PUT"),
+  );
+  expect(
+    (
+      await f.send(
+        "/v1/pools",
+        write({ ...newPool, scalingPolicy: fixedPolicy.policy }),
+      )
+    ).status,
+  ).toBe(201);
+  f.observe
+    .run(`INSERT INTO runners (runner_id,pool_id,slot,planned_name,app_id,release_digest,state,create_request_key,created_at)
+    SELECT 'runner-a',pool_id,1,'ci-linux-01','app-a',image_digest,'starting','request-a',1 FROM pools WHERE pool_id='pool-c'`);
+  const edit = (changes: object) =>
+    f.send(
+      "/v1/pools/pool-c/configuration",
+      write(
+        {
+          revision: 0,
+          agentToken: "fixture-rotated",
+          confirmedQueueToken: true,
+          ...changes,
+        },
+        "PUT",
+      ),
+    );
+  const move = { queue, rollQueue: true };
+  allowed = [queue.queueId];
+  await Promise.all(
+    [
+      { rollQueue: true },
+      { ...move, rollQueue: "true" },
+      { ...move, agentToken: undefined },
+      { ...move, routingBackend: "shared" },
+      { ...move, queue: { ...queue, clusterId: crypto.randomUUID() } },
+      { ...move, queue: { ...queue, queueId: queueId.toUpperCase() } },
+      { ...move, queue: { ...queue, queueKey: queueKey.toUpperCase() } },
+    ].map(async (bad) => {
+      expect((await edit(bad)).status).toBe(400);
+    }),
+  );
+  expect((await edit({ ...move, confirmedQueueToken: false })).status).toBe(
+    400,
+  );
+  expect(await (await edit({ ...move, revision: 1 })).json()).toEqual({
+    error: "revision-conflict",
+  });
+  sourceKey = "renamed";
+  expect(await (await edit(move)).json()).toMatchObject({
+    error: "queue-key-mismatch",
+  });
+  sourceKey = queueKey;
+  expect(await (await edit(move)).json()).toMatchObject({
+    error: "pool-not-empty",
+    message: expect.stringContaining("ready"),
+  });
+  f.observe.run("UPDATE runners SET state='ready'");
+  expect(await (await edit({ queue })).json()).toEqual({
+    error: "pool-not-empty",
+  });
+  allowed = [queueId, queue.queueId];
+  expect((await edit(move)).status).toBe(422);
+  allowed = [queue.queueId];
+  const previousQueue = { clusterId, queueId, queueKey, runners: 1 };
+  expect(await (await edit(move)).json()).toMatchObject({
+    configuration: { ...queue, revision: 1, previousQueue },
+  });
+  expect((await edit({ ...move, revision: 1 })).status).toBe(409);
+  allowed = [queueId, queue.queueId];
+  expect((await edit({ revision: 1 })).status).toBe(422);
+  allowed = [queue.queueId];
+  expect(await (await edit({ revision: 1 })).json()).toMatchObject({
+    configuration: { ...queue, revision: 2, previousQueue },
+  });
+});
+
 test("an empty pool can be reconfigured with scoped roles and a fresh queue token", async () => {
   const queue = {
     clusterId: newPool.clusterId,
@@ -5268,6 +5391,14 @@ test("an empty pool can be reconfigured with scoped roles and a fresh queue toke
       await manager.send(
         "/v1/pools/pool-a/configuration",
         managerWrite({ revision: 0, additionalRegions: ["UK"] }, "PUT"),
+      )
+    ).status,
+  ).toBe(403);
+  expect(
+    (
+      await manager.send(
+        "/v1/pools/pool-a/configuration",
+        managerWrite({ revision: 0, queue, rollQueue: true }, "PUT"),
       )
     ).status,
   ).toBe(403);
