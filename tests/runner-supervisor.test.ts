@@ -239,6 +239,9 @@ async function run(orders: object[], options: Options = {}) {
   let renewAttempts = 0;
   let renewalSeconds = 0;
   let telemetry = 0;
+  let rejectedTelemetry = 0;
+  const firstSample = Promise.withResolvers<void>();
+  const nextClaim = Promise.withResolvers<void>();
   const secondSample = Promise.withResolvers<void>();
   let claims = 0;
   let badProofs = 0;
@@ -252,9 +255,10 @@ async function run(orders: object[], options: Options = {}) {
     tls: { key: Bun.file(key), cert: Bun.file(cert) },
     async fetch(req) {
       const path = new URL(req.url).pathname;
+      const proof = req.headers.get("authorization");
       if (
         req.method !== "POST" ||
-        req.headers.get("authorization") !== "Bearer " + token ||
+        proof !== "Bearer " + token ||
         req.headers.get("x-magickites-runner-id") !== "runner" ||
         req.headers.get("x-magickites-app-id") !== "app"
       ) {
@@ -267,11 +271,24 @@ async function run(orders: object[], options: Options = {}) {
           renewalSeconds = Number(readFileSync(clock, "utf8"));
         if (renewalSeconds < (options.adoptAfterSeconds ?? 0))
           return new Response(null, { status: 401 });
+        if (options.rotate && renewals === 1)
+          await Promise.race([firstSample.promise, proc.exited]);
         token = String(++renewals).padStart(43, "b");
         return new Response(token);
       }
       const body = (await req.json()) as Record<string, unknown>;
       if (path === "/v1/runner/telemetry" && body.pod === "pod") {
+        const { signal } = req;
+        // Delay authentication across renewal and cleanup. Dispatch must reach
+        // the next claim while the reporter is still waiting for its reply.
+        if (options.rotate && renewals === 1) {
+          firstSample.resolve();
+          await Promise.race([nextClaim.promise, proc.exited]);
+        }
+        if (proof !== "Bearer " + token) {
+          if (!signal.aborted) rejectedTelemetry++;
+          return new Response(null, { status: 401 });
+        }
         telemetry++;
         if (telemetry === 2) secondSample.resolve();
         if (options.wakeReporter && telemetry === 1) {
@@ -289,6 +306,7 @@ async function run(orders: object[], options: Options = {}) {
         body.podId === "pod"
       ) {
         claims++;
+        if (claims === 2) nextClaim.resolve();
         if (options.idleSignal) {
           proc.kill("SIGTERM");
           await Bun.sleep(150);
@@ -389,6 +407,7 @@ async function run(orders: object[], options: Options = {}) {
       renewAttempts,
       renewalSeconds,
       telemetry,
+      rejectedTelemetry,
       reports,
       timeline: timeline(),
     };
@@ -444,6 +463,7 @@ test("manager cancellation reaches the running agent after renewal and cleanup p
   expect(result).toMatchObject({
     code: 0,
     claims: 2,
+    rejectedTelemetry: 1,
     timeline: ["buildkite", "stopped", "cleanup"],
   });
   expect(result.reports.at(-1)).toEqual({
