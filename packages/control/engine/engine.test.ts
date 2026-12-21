@@ -8406,6 +8406,41 @@ test("a live queue move never retires the source first, including a manual retry
   expect(f.calls.pause).toEqual([]);
   expect(f.calls.remove).toEqual([]);
 });
+
+test("a lost queue replacement resumes verification after takeover without renewing the drain deadline", async () => {
+  const { f, operation } = await movingPool(2);
+  const create = f.behaviour.create;
+  f.behaviour.create = async (request) => {
+    await create(request);
+    throw new ProviderWriteError("unavailable", 504, { uncertain: true });
+  };
+  const list = f.deps.bunny.listApps;
+  f.deps.bunny.listApps = async () =>
+    (await list()).filter(({ id }) => id !== "app-2");
+  const next = async () => (await advance(f.deps, operation)).outcome;
+  expect(await next()).toBe("replacement-first");
+  expect(await next()).toBe("create-uncertain-unavailable");
+  f.takeLease();
+  expect(await next()).toBe("create-unconfirmed");
+  f.deps.bunny.listApps = list;
+  f.advanceTime(60_000);
+  expect(await next()).toBe("app-found");
+  f.restart();
+  f.advanceTime(60_000);
+  expect(await next()).toBe("app-recorded");
+  expect(await next()).toBe("registration-pending");
+  f.register("app-2", { queue: "old" });
+  expect(await next()).toBe("registration-unknown-invalid-response");
+  f.registrations.pop();
+  f.register("app-2");
+  expect(await next()).toBe("registered");
+  expect(await next()).toBe("deadline");
+  expect(f.runners().map((r) => r.state)).toEqual(["ready", "ready"]);
+  expect(f.calls.create).toHaveLength(2);
+  expect(f.calls.pause).toEqual([]);
+  expect(f.calls.remove).toEqual([]);
+});
+
 test("a live queue move verifies the successor on the destination and resumes the old queue drain after restart", async () => {
   const { f, operation, originalApp } = await movingPool(2);
   expect((await advance(f.deps, operation)).outcome).toBe("replacement-first");

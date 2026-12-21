@@ -2646,7 +2646,30 @@ async function reconcile(step: Stepper): Promise<AdvanceResult> {
     const pending = state.runners.find(
       (runner) => runner.state === "creating" && runner.appId === null,
     );
-    if (!pending) return step.reconciled(false, "resolved");
+    if (!pending) {
+      // A queue move still needs registration proof for its exact successor.
+      // Re-enter the acknowledged-create path with the original deadlines.
+      const progress = operation.progress as ScaleProgress;
+      if (
+        operation.kind === "replace-runner" &&
+        operation.errorCode === "create-unconfirmed" &&
+        progress.step === "create" &&
+        progress.thenRetire === operation.runnerId &&
+        state.runners.some(
+          (r) => r.runnerId === progress.thenRetire && r.previousQueue,
+        ) &&
+        state.runners.some(
+          (r) =>
+            r.runnerId === progress.runnerId &&
+            r.createRequestKey === operation.id + ":" + r.slot &&
+            r.state === "starting" &&
+            r.appId &&
+            !r.previousQueue,
+        )
+      )
+        return scale(step);
+      return step.reconciled(false, "resolved");
+    }
     let apps: Awaited<ReturnType<typeof deps.bunny.listApps>>;
     try {
       apps = (await deps.bunny.listApps()).filter(
