@@ -1,6 +1,66 @@
 import { useId } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { fetchJson, queries } from "./queries.ts";
+import type { RunnerSetupSnapshot } from "./pool-configuration.tsx";
 import { FormField, NativeSelect } from "./ui/index.ts";
 import type { RoutingBackendId } from "../../packages/control/store/contracts.ts";
+
+export interface QueueTarget {
+  clusterId: string;
+  queueId: string;
+  queueKey: string;
+}
+
+interface SavedRoute {
+  routingBackend?: RoutingBackendId;
+  clusterId: string | null;
+  queueId: string | null;
+  queueKey: string | null;
+}
+
+export function queueChangeMode(
+  current: SavedRoute,
+  backend: RoutingBackendId,
+  target: QueueTarget,
+  runners: number,
+) {
+  if (!runners) return "none";
+  if (backend !== (current.routingBackend ?? "buildkite")) return "stop";
+  if (
+    backend === "github" ||
+    (target.clusterId === current.clusterId &&
+      target.queueId === current.queueId &&
+      target.queueKey === current.queueKey)
+  )
+    return "none";
+  const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+  return backend === "buildkite" &&
+    uuid.test(target.clusterId) &&
+    target.clusterId.toLowerCase() === current.clusterId?.toLowerCase() &&
+    current.queueId &&
+    current.queueKey &&
+    uuid.test(target.queueId) &&
+    target.queueId.toLowerCase() !== current.queueId.toLowerCase() &&
+    /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(target.queueKey) &&
+    target.queueKey.toLowerCase() !== current.queueKey.toLowerCase()
+    ? "roll"
+    : "stop";
+}
+
+export function useQueueProgress(path: string, enabled: boolean) {
+  // Observe the initial read so Refresh and drain progress never replace an in-progress draft.
+  return useQuery(
+    {
+      queryKey: ["manager-json", path],
+      queryFn: ({ signal }) => fetchJson<RunnerSetupSnapshot>(path, signal),
+      enabled,
+      staleTime: 15_000,
+      refetchInterval: (query) =>
+        query.state.data?.configuration.previousQueue ? 15_000 : false,
+    },
+    queries,
+  );
+}
 
 export function PoolRouting({
   value,

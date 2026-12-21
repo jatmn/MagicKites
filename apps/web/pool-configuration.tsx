@@ -21,6 +21,7 @@ import {
 import {
   Input,
   Alert,
+  AlertTitle,
   Checkbox,
   FormField,
   PageHeader,
@@ -55,7 +56,13 @@ import {
   type RunnerResourceOverride,
 } from "../../packages/control/store/runner-resources.ts";
 import type { RoutingBackendId } from "../../packages/control/store/contracts.ts";
-import { PoolRouting } from "./pool-routing.tsx";
+import {
+  PoolRouting,
+  queueChangeMode,
+  useQueueProgress,
+  type QueueTarget,
+} from "./pool-routing.tsx";
+import { count } from "./format.ts";
 import { PoolRolloutNotice } from "./rollout-status.tsx";
 import { PoolLayoutFields } from "./pool-layout-fields.tsx";
 import {
@@ -85,6 +92,7 @@ export interface Configuration {
   clusterId: string | null;
   queueId: string | null;
   queueKey: string | null;
+  previousQueue?: QueueTarget & { runners: number };
   runnerResources?: PoolRunnerResources;
   extraContainers?: PoolExtraContainer[];
   volumes?: PoolVolume[];
@@ -102,15 +110,18 @@ function hasAdvancedSettings(configuration: Configuration | undefined) {
   );
 }
 
-/** Live runners, and how many still run an older runner setup. */
-interface Rollout {
-  runners: number;
-  outdated: number;
+export interface RunnerSetupSnapshot {
+  configuration: Configuration;
+  podCeiling: PodResourceCeiling;
+  maxReplicasPerAppPerRegion?: number;
+  /** Live runners, and how many still run an older runner setup. */
+  rollout?: { runners: number; outdated: number };
 }
 
 /** Fields shown in the Advanced section; an error on one opens it. */
 const advancedField = /^(?:override|remoteBuilder|extraContainers|volumes)/;
 const reviewFields = "Review the highlighted fields.";
+const confirmQueueMove = "Confirm the live queue change before saving.";
 const routeNotice =
   "Stop the pool and let current actions finish before changing its job routing or queue.";
 const fieldLabels: Record<string, string> = {
@@ -141,21 +152,9 @@ export function RunnerConfiguration({
   active: () => boolean;
   dismiss: () => void;
   /** Optional preloaded configuration for deterministic tests. */
-  initialLoaded?: {
-    configuration: Configuration;
-    podCeiling: PodResourceCeiling;
-    rollout?: Rollout;
-  };
+  initialLoaded?: RunnerSetupSnapshot;
 }) {
-  const [loaded, setLoaded] = useState<
-    | {
-        configuration: Configuration;
-        podCeiling: PodResourceCeiling;
-        maxReplicasPerAppPerRegion?: number;
-        rollout?: Rollout;
-      }
-    | undefined
-  >(initialLoaded);
+  const [loaded, setLoaded] = useState(initialLoaded);
   const [maxRunners, setMaxRunners] = useState<number | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState(() =>
     hasAdvancedSettings(initialLoaded?.configuration),
@@ -183,11 +182,11 @@ export function RunnerConfiguration({
         : emptyRemoteBuilderDraft(),
     );
   const current = loaded?.configuration;
-  const rollout = loaded?.rollout;
   const [selectedRoute, setSelectedRoute] = useState<RoutingBackendId>();
   const savedRoute = current?.routingBackend ?? "buildkite";
   const routingBackend = selectedRoute ?? savedRoute;
-  const [queueEdits, setQueueEdits] = useState<Record<string, boolean>>({});
+  const [queueEdits, setQueueEdits] = useState<Partial<QueueTarget>>({});
+  const [rollQueue, setRollQueue] = useState(false);
   const needsQueue = routingBackend !== "github";
   const [overrideRows, setOverrideRows] = useState<
     { key: number; initial?: RunnerResourceOverride }[]
@@ -210,7 +209,9 @@ export function RunnerConfiguration({
   const [errors, setErrors] = useState<Partial<Record<string, string>>>({});
   const formRef = useRef<HTMLFormElement>(null);
   const saving = useRef(false);
+  const hasEdits = useRef(false);
   const markFormDirty = () => {
+    hasEdits.current = true;
     formRef.current
       ?.querySelector("input")
       ?.dispatchEvent(new Event("change", { bubbles: true }));
@@ -231,7 +232,7 @@ export function RunnerConfiguration({
   const canViewPolicy = can("view-policy");
   useEffect(() => {
     if (initialLoaded) return;
-    void readJson<NonNullable<typeof loaded>>(path).then(
+    void readJson<RunnerSetupSnapshot>(path).then(
       (data) => {
         if (!active()) return;
         setLoaded(data);
@@ -287,9 +288,56 @@ export function RunnerConfiguration({
     }
   }, [active, canViewPolicy, initialLoaded, path, poolId]);
 
+  const progress = useQueueProgress(path, !!current && !initialLoaded);
+  const latest = initialLoaded ?? progress.data ?? loaded;
+  const rollout = latest?.rollout;
+  const previousQueue = latest?.configuration.previousQueue;
+  const outdatedDraft =
+    current && current.revision !== latest?.configuration.revision;
+  // Starting each replacement advances the pool revision. Refresh an untouched
+  // form, but never replace a draft or silently submit it against a new revision.
+  useEffect(() => {
+    if (
+      current?.previousQueue &&
+      outdatedDraft &&
+      !hasEdits.current &&
+      !saving.current &&
+      !progress.isError
+    )
+      dismiss();
+  }, [current, outdatedDraft, progress.isError, dismiss]);
+  const canEditQueue =
+    !previousQueue &&
+    !outdatedDraft &&
+    can("change-pool-queue") &&
+    can("change-agent-token");
+  const draftQueue = {
+    clusterId: queueEdits.clusterId ?? current?.clusterId ?? "",
+    queueId: queueEdits.queueId ?? current?.queueId ?? "",
+    queueKey: queueEdits.queueKey ?? current?.queueKey ?? "",
+  };
+  const queueMode =
+    current && canEditQueue
+      ? queueChangeMode(
+          current,
+          routingBackend,
+          draftQueue,
+          rollout?.runners ?? 0,
+        )
+      : "none";
+  function resetConfirmation() {
+    if (status === routeNotice || status === confirmQueueMove) setStatus("");
+    setConfirmed(false);
+    setRollQueue(false);
+  }
+
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!loaded || !current || saving.current) return;
+    if (!loaded || !current || saving.current || outdatedDraft) return;
+    if (!canEditQueue && routingBackend !== savedRoute) {
+      setStatus("Routing can no longer be changed. Reload setup.");
+      return;
+    }
     setErrors({});
     const fields = new FormData(event.currentTarget);
     const value = (name: string) => String(fields.get(name) ?? "").trim();
@@ -326,7 +374,7 @@ export function RunnerConfiguration({
     if (routingBackend !== savedRoute) change.routingBackend = routingBackend;
     if (
       needsQueue &&
-      can("change-pool-queue") &&
+      canEditQueue &&
       Object.entries(queue).some(
         ([name, value]) => value !== current[name as keyof typeof queue],
       )
@@ -463,6 +511,23 @@ export function RunnerConfiguration({
         return;
       }
     }
+    if (queueMode === "stop") {
+      setStatus(routeNotice);
+      return;
+    }
+    if (queueMode === "roll") {
+      if (
+        !rollQueue ||
+        !change.queue ||
+        queue.clusterId !== draftQueue.clusterId ||
+        queue.queueId !== draftQueue.queueId ||
+        queue.queueKey !== draftQueue.queueKey
+      ) {
+        setStatus(confirmQueueMove);
+        return;
+      }
+      change.rollQueue = true;
+    }
     if (needsQueue && can("change-agent-token") && (change.queue || token)) {
       if (!token || !confirmed) {
         if (!token)
@@ -529,7 +594,7 @@ export function RunnerConfiguration({
             ? "This pool changed while you were editing it. Reload setup before trying again."
             : problem?.error === "pool-not-empty" ||
                 problem?.error === "operation-active"
-              ? routeNotice
+              ? "Let current pool actions finish and reload setup to review queue change options."
               : problem?.error === "prefix-overlap"
                 ? "This runner name template overlaps another pool."
                 : problem?.error === "name-pattern-app-conflict"
@@ -563,6 +628,7 @@ export function RunnerConfiguration({
       | "extraContainers"
       | "volumes"
       | "remoteBuilder"
+      | "previousQueue"
     >,
     allowed: boolean,
     resetConfirm = false,
@@ -584,12 +650,9 @@ export function RunnerConfiguration({
           onInput={
             resetConfirm
               ? ({ currentTarget }) => {
-                  setConfirmed(false);
-                  setQueueEdits((edits) => ({
-                    ...edits,
-                    [name]:
-                      currentTarget.value.trim() !== (current?.[name] ?? ""),
-                  }));
+                  resetConfirmation();
+                  const edited = currentTarget.value.trim();
+                  setQueueEdits((edits) => ({ ...edits, [name]: edited }));
                 }
               : undefined
           }
@@ -668,6 +731,7 @@ export function RunnerConfiguration({
             setStatus(reviewFields);
           }}
           onInput={({ target }) => {
+            hasEdits.current = true;
             if (!(target instanceof HTMLInputElement)) return;
             if (target.name === "region") setPrimaryEdit(target.value);
             if (!errors[target.name]) return;
@@ -765,24 +829,47 @@ export function RunnerConfiguration({
             </fieldset>
           )}
           <fieldset className={fieldsetClasses} disabled={pending}>
-            <legend>Job routing</legend>
+            <legend>Queues and credentials</legend>
             <PoolRouting
               value={routingBackend}
-              disabled={!can("change-pool-queue") || !can("change-agent-token")}
+              disabled={!canEditQueue}
               onChange={(next) => {
                 markFormDirty();
                 setSelectedRoute(next);
                 // Queue fields unmount on a GitHub route and come back at their saved values.
                 if (next === "github") setQueueEdits({});
-                setConfirmed(false);
+                resetConfirmation();
                 setStatus("");
               }}
             />
-            {(routingBackend !== savedRoute ||
-              (needsQueue && Object.values(queueEdits).some(Boolean))) &&
-              !!rollout?.runners && (
-                <Alert tone="attention">{routeNotice}</Alert>
-              )}
+            {progress.isError && (
+              <Alert tone="attention">
+                Showing last known queue status. Refresh to check progress.
+              </Alert>
+            )}
+            {previousQueue && (
+              <Alert tone="attention">
+                <AlertTitle>
+                  Moving runners to{" "}
+                  <span className="wrap-anywhere">
+                    {latest?.configuration.queueKey}
+                  </span>
+                </AlertTitle>
+                {count(previousQueue.runners)}{" "}
+                {previousQueue.runners === 1 ? "runner" : "runners"} still on{" "}
+                <span className="wrap-anywhere">{previousQueue.queueKey}</span>.
+                Existing jobs stay there. Both queues stay reserved until the
+                move finishes. You can replace the destination token while
+                dispatch is paused.
+              </Alert>
+            )}
+            {queueMode === "stop" && (
+              <Alert tone="attention">
+                {routingBackend === "buildkite" && savedRoute === "buildkite"
+                  ? "For a live move, enter a different queue ID and name in the same cluster. Otherwise stop the pool and let current actions finish."
+                  : routeNotice}
+              </Alert>
+            )}
             {routingBackend !== "buildkite" && (
               <Alert tone="attention">
                 New GitHub routes allow all enabled repositories until an
@@ -800,23 +887,13 @@ export function RunnerConfiguration({
               <>
                 <div className={formGridClasses}>
                   {input(
-                    "Buildkite cluster",
+                    "Buildkite cluster ID",
                     "clusterId",
-                    can("change-pool-queue"),
+                    canEditQueue,
                     true,
                   )}
-                  {input(
-                    "Buildkite queue",
-                    "queueId",
-                    can("change-pool-queue"),
-                    true,
-                  )}
-                  {input(
-                    "Queue name",
-                    "queueKey",
-                    can("change-pool-queue"),
-                    true,
-                  )}
+                  {input("Buildkite queue ID", "queueId", canEditQueue, true)}
+                  {input("Queue key", "queueKey", canEditQueue, true)}
                   {can("change-agent-token") && (
                     <FormField
                       label="Buildkite agent token (one queue only)"
@@ -836,7 +913,7 @@ export function RunnerConfiguration({
                         maxLength={512}
                         aria-invalid={errors.agentToken ? true : undefined}
                         aria-describedby={`runner-configuration-agentToken-help${errors.agentToken ? " runner-configuration-agentToken-error" : ""}`}
-                        onInput={() => setConfirmed(false)}
+                        onInput={resetConfirmation}
                       />
                     </FormField>
                   )}
@@ -847,7 +924,11 @@ export function RunnerConfiguration({
                       id="confirm-queue-token"
                       aria-describedby="confirm-queue-token-help"
                       checked={confirmed}
-                      onCheckedChange={(next) => setConfirmed(next === true)}
+                      onCheckedChange={(next) => {
+                        hasEdits.current = true;
+                        setConfirmed(next === true);
+                        setRollQueue(false);
+                      }}
                     />
                     <label htmlFor="confirm-queue-token">
                       I selected the new token for this queue.
@@ -855,9 +936,51 @@ export function RunnerConfiguration({
                     <FieldHelp
                       label="Queue token confirmation"
                       id="confirm-queue-token-help"
-                      text="If the token check against your Buildkite organization, cluster and queue fails on save, confirm the first runner connects before scaling up."
+                      text={
+                        queueMode === "roll" || previousQueue
+                          ? "Buildkite must verify a new token scoped to the destination queue with run_jobs permission."
+                          : "If the token check against your Buildkite organization, cluster and queue fails on save, confirm the first runner connects before scaling up."
+                      }
                     />
                   </div>
+                )}
+                {queueMode === "roll" && (
+                  <>
+                    <Alert tone="attention" id="queue-roll-impact">
+                      <AlertTitle>Before moving runners</AlertTitle>
+                      Redirect new builds to{" "}
+                      <span className="wrap-anywhere">
+                        {draftQueue.queueKey}
+                      </span>{" "}
+                      and let waiting jobs start on{" "}
+                      <span className="wrap-anywhere">{current.queueKey}</span>.
+                      Jobs stay on their original queue. Enable dispatch on the
+                      destination and wait for runners to be ready and pool
+                      actions to finish. Both queues stay reserved while each
+                      replacement starts before the old app retires. Leave room
+                      for one more app and enough runner slots to replace the
+                      largest app in the pool.
+                    </Alert>
+                    <div className="flex min-h-9 items-center gap-2 text-[length:var(--text-sm)]">
+                      <Checkbox
+                        id="confirm-queue-roll"
+                        aria-describedby="queue-roll-impact"
+                        checked={rollQueue}
+                        disabled={!confirmed}
+                        onCheckedChange={(next) => {
+                          if (status === confirmQueueMove) setStatus("");
+                          setRollQueue(next === true);
+                        }}
+                      />
+                      <label
+                        htmlFor="confirm-queue-roll"
+                        className="wrap-anywhere"
+                      >
+                        Move live runners to {draftQueue.queueKey} one app at a
+                        time.
+                      </label>
+                    </div>
+                  </>
                 )}
               </>
             )}
@@ -975,11 +1098,11 @@ export function RunnerConfiguration({
               icon="save"
               type="submit"
               variant="default"
-              disabled={pending}
+              disabled={pending || outdatedDraft}
             >
               Save runner setup
             </ActionButton>
-            {status && (
+            {(status || outdatedDraft) && (
               <Alert
                 tone={pending ? "info" : "critical"}
                 actions={
@@ -990,7 +1113,9 @@ export function RunnerConfiguration({
                   )
                 }
               >
-                {status}
+                {outdatedDraft
+                  ? "The pool changed. Reload setup before saving."
+                  : status}
               </Alert>
             )}
           </div>

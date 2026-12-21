@@ -2530,6 +2530,17 @@ export function startDashboard(options?: StartDashboardOptions) {
       void queries.invalidateQueries({
         queryKey: ["manager-releases", "pools"],
       });
+    if (
+      route.section === "pools" &&
+      route.subpage === "runner-setup" &&
+      route.poolId
+    )
+      void queries.invalidateQueries({
+        queryKey: [
+          "manager-json",
+          `/v1/pools/${encodeURIComponent(route.poolId)}/configuration`,
+        ],
+      });
     if (route.section === "releases") releasesView?.refresh();
   }
 
