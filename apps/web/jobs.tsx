@@ -873,7 +873,7 @@ function incompleteQueue(data: JobsResponse, pools: JobsResponse["pools"]) {
 }
 
 export function JobsPanel({
-  data,
+  data: input,
   session,
   selectedPoolId = "",
   view = "live",
@@ -882,7 +882,7 @@ export function JobsPanel({
   onSelectPool,
   onMutated,
 }: {
-  data: JobsResponse;
+  data: JobsResponse | Pick<JobsResponse, "access" | "generatedAt">;
   session: JobsSession | null;
   selectedPoolId?: string;
   view?: "live" | "failed";
@@ -891,6 +891,7 @@ export function JobsPanel({
   onSelectPool?: (poolId: string) => void;
   onMutated?: () => void;
 }) {
+  const data = "pools" in input ? input : undefined;
   const [search, setSearch] = useState("");
   const [localPoolFilter, setLocalPoolFilter] = useState(selectedPoolId);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -910,7 +911,10 @@ export function JobsPanel({
   };
 
   const scoped = useMemo(
-    () => filterJobsByPool(data, activePoolId),
+    () =>
+      data
+        ? filterJobsByPool(data, activePoolId)
+        : { running: [], waiting: [], holds: [], recentFailed: [], pools: [] },
     [data, activePoolId],
   );
   const failedGroups = useMemo(
@@ -1300,9 +1304,9 @@ export function JobsPanel({
   );
   const github = selectedPool
     ? selectedPool.awaitingApproval !== undefined
-    : data.githubPolicy;
-  // Only the Failed tab needs history. Scope and filter before the page limit.
-  const includeGitHub = view === "failed" && !!github;
+    : data?.githubPolicy;
+  // History can outlive a routing change and does not require a live queue.
+  const includeGitHub = view === "failed";
   const githubFilters = {
     source: "github",
     state: "unsuccessful",
@@ -1312,16 +1316,16 @@ export function JobsPanel({
     includeGitHub
       ? new URLSearchParams({
           ...githubFilters,
-          from: new Date(data.generatedAt - 6 * 86_400_000)
+          from: new Date(input.generatedAt - 6 * 86_400_000)
             .toISOString()
             .slice(0, 10),
         }).toString()
       : "",
-    data.access,
+    input.access,
     includeGitHub,
     jobsRefreshMs,
   );
-  if (includeGitHub && history.isSuccess) {
+  if (includeGitHub && history.data) {
     const names = new Map(
       scoped.pools.map((pool) => [pool.poolId, pool.poolName]),
     );
@@ -1339,12 +1343,13 @@ export function JobsPanel({
   const controlsDisabled = busyKey !== null;
   function canManage(job: Job) {
     return (
-      data.writesEnabled &&
+      !!data?.writesEnabled &&
       job.poolId !== null &&
       canManagePoolJobs(session, job.poolId, "pause-agent")
     );
   }
   function liveActions(job: LiveJob) {
+    if (!data) return null;
     if ("reason" in job) {
       const canDismiss =
         data.writesEnabled &&
@@ -1449,7 +1454,7 @@ export function JobsPanel({
       </div>
     );
   }
-  const incomplete = partial || incompleteQueue(data, scoped.pools);
+  const incomplete = !data || partial || incompleteQueue(data, scoped.pools);
   const awaiting = scoped.pools.reduce(
     (total, entry) => total + (entry.awaitingApproval ?? 0),
     0,
@@ -1458,7 +1463,9 @@ export function JobsPanel({
     ? undefined
     : history.isError
       ? {
-          message: "Couldn’t load recent GitHub failures.",
+          message: history.data
+            ? "Couldn’t refresh GitHub failures. Showing the last update."
+            : "Couldn’t load recent GitHub failures.",
           actionLabel: "Retry",
           onAction: () => void history.refetch(),
         }
@@ -1484,7 +1491,7 @@ export function JobsPanel({
       >
         {!fixedPool && (
           <PoolFilter
-            pools={data.pools}
+            pools={data?.pools ?? []}
             selected={activePoolId}
             onChange={setPoolFilter}
           />
@@ -1511,7 +1518,7 @@ export function JobsPanel({
             </Button>
           </TooltipHint>
         )}
-        {view === "live" && selectedPool && (
+        {view === "live" && data && selectedPool && (
           <QueueControls
             pool={selectedPool}
             session={session}
@@ -1527,7 +1534,7 @@ export function JobsPanel({
             <a href={approvalsHref}>{count(awaiting)} awaiting approval</a>
           </Button>
         )}
-        {!data.writesEnabled && (
+        {data && !data.writesEnabled && (
           <StatusBadge tone="attention" title={shellLabels.writesOffTooltip}>
             {shellLabels.writesOff}
           </StatusBadge>
@@ -1576,20 +1583,17 @@ export function JobsPanel({
       {view === "failed" ? (
         <DataTable
           caption="Failed and canceled jobs"
-          rows={
-            includeGitHub
-              ? failed.toSorted(
-                  (a, b) => (b.job.finishedAt ?? 0) - (a.job.finishedAt ?? 0),
-                )
-              : failed
-          }
+          rows={failed.toSorted(
+            (a, b) => (b.job.finishedAt ?? 0) - (a.job.finishedAt ?? 0),
+          )}
           rowKey={({ job }) => job.id}
           empty={historyNotice ?? empty}
           unavailableNote={
-            historyNotice ??
-            (!incomplete && failed.some(({ job }) => job.finishedAt === null)
+            !history.isError &&
+            !incomplete &&
+            failed.some(({ job }) => job.finishedAt === null)
               ? { message: "Buildkite didn’t report when some jobs finished." }
-              : undefined)
+              : historyNotice
           }
           columns={failedColumns(
             controlsDisabled,
@@ -1598,7 +1602,7 @@ export function JobsPanel({
             executeRetryBuild,
           )}
         />
-      ) : (
+      ) : data ? (
         <>
           <StatCardGrid>
             <StatCard
@@ -1670,7 +1674,7 @@ export function JobsPanel({
             columns={liveColumns(data, liveActions)}
           />
         </>
-      )}
+      ) : null}
     </>
   );
 }
@@ -1971,11 +1975,12 @@ export function createJobs(
           ) : (
             <>
               {notice}
-              {data ? (
+              {!data && !notice && <EmptyState message="Loading jobs…" />}
+              {(data || activeTab === "failed") && (
                 <JobsPanel
                   key={key}
                   session={session}
-                  data={data}
+                  data={data ?? { access: session, generatedAt: Date.now() }}
                   view={activeTab === "failed" ? "failed" : "live"}
                   selectedPoolId={selectedPoolId}
                   onSelectPool={selectPool}
@@ -1985,8 +1990,6 @@ export function createJobs(
                     options?.onMutated?.();
                   }}
                 />
-              ) : (
-                !notice && <EmptyState message="Loading jobs…" />
               )}
               {activeTab === "live" &&
                 !selectedPoolId &&

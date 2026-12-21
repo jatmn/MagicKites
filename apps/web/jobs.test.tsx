@@ -1399,7 +1399,7 @@ test("unrouted GitHub jobs are available only to installation admins in the all-
   }
 });
 
-test("Jobs routes keep pool filters and isolate failures, approvals and history", () => {
+test("Jobs routes keep pool filters and isolate failures, approvals and history", async () => {
   const queryKey = ["manager-panel", "/v1/jobs"];
   const data = {
     ...sampleJobsResponse,
@@ -1427,32 +1427,30 @@ test("Jobs routes keep pool filters and isolate failures, approvals and history"
     const failed = parseDashboardRoute("#/jobs/failed?pool=pool-a");
     if (failed.section !== "jobs") throw new Error("Expected Jobs route");
     const url = "https://github.com/example/app/actions/runs/41/job/71";
-    queries.setQueryData(
-      [
-        "job-history",
-        "source=github&state=unsuccessful&pool=pool-a&from=2023-11-08",
-        100,
-        "*",
+    const historyKey = [
+      "job-history",
+      "source=github&state=unsuccessful&pool=pool-a&from=2023-11-08",
+      100,
+      "*",
+    ];
+    queries.setQueryData(historyKey, {
+      access: data.access,
+      jobs: [
+        {
+          ...data.recentFailed[0],
+          source: "github",
+          id: "github-71",
+          buildId: "41",
+          label: "Actions test",
+          outcome: "failed",
+          conclusion: "failure",
+          failedStep: "Run tests",
+          webUrl: url,
+          exitStatus: null,
+          startedAt: 1,
+        },
       ],
-      {
-        access: data.access,
-        jobs: [
-          {
-            ...data.recentFailed[0],
-            source: "github",
-            id: "github-71",
-            buildId: "41",
-            label: "Actions test",
-            outcome: "failed",
-            conclusion: "failure",
-            failedStep: "Run tests",
-            webUrl: url,
-            exitStatus: null,
-            startedAt: 1,
-          },
-        ],
-      },
-    );
+    });
     jobs.setRoute(failed);
     expect(html).toContain("Step “Run tests” failed");
     expect(html).toContain('href="#/jobs/build?source=github&amp;build=41"');
@@ -1471,6 +1469,23 @@ test("Jobs routes keep pool filters and isolate failures, approvals and history"
       expect(html).toContain('href="' + href + '"');
       expect(dashboardHref(parseDashboardRoute(href))).toBe(href);
     }
+    // Changing today's backend does not erase a pool's earlier Actions jobs.
+    queries.setQueryData(queryKey, sampleJobsResponse);
+    expect(html).toContain("Actions test");
+    queries.setQueryData(queryKey, data);
+    await queries.prefetchQuery({
+      queryKey: historyKey,
+      queryFn: async () => {
+        throw new Error("Offline");
+      },
+    });
+    jobs.setRoute({ section: "jobs", view: "failed", poolId: "pool-b" });
+    expect(html).not.toContain("Actions test");
+    jobs.setRoute(failed);
+    expect(html).toContain(
+      "Couldn’t refresh GitHub failures. Showing the last update.",
+    );
+    expect(html).toContain("Actions test");
     jobs.setRoute({ section: "jobs", view: "approvals", poolId: "pool-a" });
     expect(html).toContain("Loading approvals");
     expect(html).not.toContain("Integration");
@@ -1509,7 +1524,6 @@ test("a failed Jobs refresh shows one cause, preserves known jobs and withholds 
     onData: (data) => updates.push(data),
   });
   try {
-    queries.setQueryData(queryKey, sampleJobsResponse);
     globalThis.fetch = (async () =>
       Response.json(
         {
@@ -1519,7 +1533,16 @@ test("a failed Jobs refresh shows one cause, preserves known jobs and withholds 
         { status: 503 },
       )) as unknown as typeof fetch;
     jobs.setSession(session);
+    jobs.setRoute({ section: "jobs", view: "failed", poolId: "pool-a" });
     jobs.setVisible(true);
+    await queries.refetchQueries({ queryKey });
+    expect(html).toContain("Enable GraphQL");
+    expect(html).toContain("Loading recent GitHub failures");
+    expect(html).toContain(
+      "#/jobs/history?source=github&amp;state=unsuccessful&amp;pool=pool-a",
+    );
+    jobs.setRoute({ section: "jobs" });
+    queries.setQueryData(queryKey, sampleJobsResponse);
     expect(updates.at(-1)).toEqual(sampleJobsResponse);
     await queries.refetchQueries({ queryKey });
     expect(html.match(/Enable GraphQL/g)).toHaveLength(1);
