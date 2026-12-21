@@ -189,7 +189,7 @@ function createRunnerSandbox(
   writeFileSync(
     cleanupWrapper,
     `#!/bin/sh
-printf 'cleanup-start\\n' >> "${timelineLog}"
+[ "$1" != --post-job ] || printf 'cleanup-start\\n' >> "${timelineLog}"
 exec "${cleanupScript}" "$@"
 `,
     { mode: 0o755 },
@@ -365,6 +365,25 @@ function assertNoSecretsLeaked(stdout: string, stderr: string) {
   expect(combined).not.toMatch(/Bearer\s+\S+/i);
   expect(combined).not.toMatch(/Authorization\s*:/i);
 }
+
+test("disk still full after cleanup blocks Actions registration and launch", async () => {
+  const box = createRunnerSandbox();
+  const result = await runEntrypoint(
+    ["start"],
+    baseEnv(box, {
+      GITHUB_ACTIONS_TOKEN: SECRET_TOKEN,
+      GITHUB_ACTIONS_SCOPE: "org",
+      GITHUB_ACTIONS_ORG: "example-org",
+      BK_BUNNY_EPHEMERAL_LIMIT_BYTES: "1",
+      RUNNER_TOOL_CACHE: box.runnerDir,
+    }),
+  );
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr).toContain("refusing job");
+  assertNoSecretsLeaked(result.stdout, result.stderr);
+  expect(recordedRequests).toHaveLength(0);
+  expect(existsSync(box.runnerLog)).toBe(false);
+});
 
 test("org-scope JIT registration starts runner with --jitconfig, scrubs token from runner env, runs post-job cleanup, and exits 0", async () => {
   const box = createRunnerSandbox();

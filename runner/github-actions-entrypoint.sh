@@ -197,6 +197,16 @@ else
     fi
 fi
 
+run_disk_cleanup() {
+    BK_BUNNY_BUILDS_DIR="${BK_BUNNY_BUILDS_DIR:-$work_dir}" \
+        "${BUNNY_CLEANUP_SCRIPT:-/usr/local/bin/bunny-cleanup-job}" "$1"
+}
+
+# A pre-job sweep can empty the job temp directory. Run it before staging
+# the supervised listener or requesting a manual registration.
+[[ -x $runner_dir/run.sh ]] || fail "actions/runner executable not found at $runner_dir/run.sh"
+run_disk_cleanup --pre-job || exit 1
+
 if [[ ${MAGICKITES_SUPERVISED_JOB-} == 1 ]]; then
     # The listener writes JIT files next to bin/. Keep the image read-only
     # and dispose of the registration even if run.sh is killed mid-job.
@@ -209,9 +219,6 @@ if [[ ${MAGICKITES_SUPERVISED_JOB-} == 1 ]]; then
     runner_dir=$scratch
 fi
 run_sh="$runner_dir/run.sh"
-if [[ ! -x $run_sh ]]; then
-    fail "actions/runner executable not found at $run_sh"
-fi
 
 runner_pid=
 caught_signal=
@@ -429,18 +436,8 @@ run_post_job_cleanup() {
     fi
     cleaned_up=true
 
-    local cleanup_bin=${BUNNY_CLEANUP_SCRIPT:-/usr/local/bin/bunny-cleanup-job}
-    if [[ -x $cleanup_bin ]]; then
-        local cleanup_rc=0
-        if [[ -n ${BK_BUNNY_BUILDS_DIR-} ]]; then
-            "$cleanup_bin" --post-job || cleanup_rc=$?
-        else
-            BK_BUNNY_BUILDS_DIR="$work_dir" "$cleanup_bin" --post-job || cleanup_rc=$?
-        fi
-        if (( cleanup_rc != 0 )); then
-            printf 'bunny runner: warning: post-job cleanup exited with status %s\n' "$cleanup_rc" >&2
-        fi
-    fi
+    run_disk_cleanup --post-job ||
+        printf 'bunny runner: warning: post-job cleanup exited with status %s\n' "$?" >&2
 }
 
 if [[ $work_dir == /* ]]; then

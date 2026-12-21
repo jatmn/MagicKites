@@ -166,7 +166,9 @@ async function run(orders: object[], options: Options = {}) {
     [
       "#!/bin/bash",
       "set -eu",
-      "[[ $* == --post-job && -z ${BUILDKITE_AGENT_TOKEN-}${GITHUB_ACTIONS_JIT_CONFIG-}${MAGICKITES_RUNNER_TOKEN-} ]]",
+      "[[ -z ${BUILDKITE_AGENT_TOKEN-}${GITHUB_ACTIONS_JIT_CONFIG-}${MAGICKITES_RUNNER_TOKEN-} ]]",
+      'if [[ $* == --pre-job ]]; then exec "$TEST/cleanup" "$@"; fi',
+      "[[ $* == --post-job ]]",
       'if [[ -e $TEST/active ]]; then ! kill -0 "$(tail -1 "$TEST/pids")" 2>/dev/null || exit 1; fi',
       'echo cleanup >> "$TEST/trace"',
       'if [[ -e $TEST/helper ]]; then [[ ! -e /proc/$(cat "$TEST/helper") ]] || exit 1; fi',
@@ -498,6 +500,17 @@ test("manager drain lets the current job finish, and idle SIGTERM ignores a late
     code: 0,
     claims: 1,
     timeline: [],
+  });
+});
+
+test("persistent disk pressure prevents the Actions listener and the next claim", async () => {
+  const result = await run([github, buildkite], {
+    env: { BK_BUNNY_EPHEMERAL_LIMIT_BYTES: "1", RUNNER_TOOL_CACHE: root },
+  });
+  expect(result).toMatchObject({ code: 1, claims: 1, timeline: ["cleanup"] });
+  expect(result.reports.at(-1)).toMatchObject({
+    exitStatus: 1,
+    cleanupOk: false,
   });
 });
 
