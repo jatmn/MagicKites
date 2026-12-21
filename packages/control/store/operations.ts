@@ -10,9 +10,12 @@ import { issueRunnerCredential } from "./runner-credentials.ts";
 import {
   additionalRegionsFromJson,
   runnerRegionSql,
+  runnerQueue,
+  type RunnerQueue,
   type LeaseIdentity,
   type RoutingBackendId,
 } from "./contracts";
+import type { BuildkitePoolQueue } from "../../providers/buildkite.ts";
 import {
   deriveSizeLabel,
   parseStoredRunnerResources,
@@ -161,7 +164,7 @@ export interface EnginePool {
 
 export type RegistrationTimeout = "scale" | "upgrade";
 
-export interface EngineRunner {
+export interface EngineRunner extends RunnerQueue {
   registrationSince: number;
   createRequestKey: string;
   runnerId: string;
@@ -350,7 +353,7 @@ export async function loadEngineState(
           registration_timeout AS registrationTimeout, power_drain_retry_at AS powerDrainRetryAt,
           coalesce(runner_activity.generation, 0) AS activityGeneration,
           runners.resource_limits_json AS resourceLimitsJson,
-          runners.size_label AS sizeLabel
+          runners.size_label AS sizeLabel, previous_queue_json AS previousQueueJson
         FROM runners LEFT JOIN runner_activity ON runner_activity.runner_id = runners.runner_id
         WHERE deleted_at IS NULL
           AND pool_id = (SELECT pool_id FROM operations WHERE id = $id)
@@ -425,6 +428,7 @@ export async function loadEngineState(
       configRevision: integer(pool.configRevision),
     },
     runners: runners!.map((runner) => ({
+      ...runnerQueue(runner.previousQueueJson),
       runnerId: text(runner.runnerId),
       registrationSince: integer(runner.registrationSince),
       createRequestKey: text(runner.createRequestKey),
@@ -1274,7 +1278,10 @@ export async function readPoolConfiguration(
       sql: `SELECT revision, routing_backend AS routingBackend, cluster_id AS clusterId, queue_id AS queueId, queue_key AS queueKey,
       name_pattern AS namePattern, region, additional_regions_json AS additionalRegionsJson, runner_resources_json AS runnerResourcesJson,
       extra_containers_json AS extraContainersJson, volumes_json AS volumesJson,
-      remote_builder_json AS remoteBuilderJson
+      remote_builder_json AS remoteBuilderJson,
+      (SELECT json_set(previous_queue_json, '$.runners', count(*)) FROM runners
+        WHERE pool_id = $poolId AND deleted_at IS NULL AND previous_queue_json IS NOT NULL
+        GROUP BY previous_queue_json) AS previousQueueJson
       FROM pools WHERE pool_id = $poolId AND archived_at IS NULL`,
       args: { $poolId: poolId },
     },
@@ -1288,6 +1295,7 @@ export async function readPoolConfiguration(
     extraContainersJson,
     volumesJson,
     remoteBuilderJson,
+    previousQueueJson,
     ...configuration
   } = row;
   return {
@@ -1299,6 +1307,13 @@ export async function readPoolConfiguration(
     clusterId: optionalText(configuration.clusterId),
     queueId: optionalText(configuration.queueId),
     queueKey: optionalText(configuration.queueKey),
+    ...(typeof previousQueueJson === "string"
+      ? {
+          previousQueue: JSON.parse(previousQueueJson) as BuildkitePoolQueue & {
+            runners: number;
+          },
+        }
+      : {}),
     ...(typeof runnerResourcesJson === "string"
       ? { runnerResources: parseStoredRunnerResources(runnerResourcesJson) }
       : {}),
@@ -1374,11 +1389,29 @@ export async function readStoredRemoteBuilder(
     : undefined;
 }
 
+/** Only a settled Buildkite pool can replace its agents onto another queue in the same cluster. */
+const canRollQueue = `EXISTS (SELECT 1 FROM pools AS p WHERE p.pool_id = $poolId
+  AND p.routing_backend = 'buildkite' AND coalesce($routing, p.routing_backend) = 'buildkite'
+  AND p.cluster_id = $cluster COLLATE NOCASE AND p.queue_id <> $queue COLLATE NOCASE
+  AND p.queue_key <> $queueKey COLLATE NOCASE AND trim($queue) <> '' AND trim($queueKey) <> ''
+  AND $hasToken = 1
+  AND p.power_off = 0 AND p.delete_requested_at IS NULL AND NOT (${fleetStopPredicate})
+  AND NOT EXISTS (SELECT 1 FROM budget_state WHERE ((scope_kind = 'fleet' AND scope_id = '*') OR (scope_kind = 'pool' AND scope_id = $poolId))
+    AND json_extract(hold_json, '$.mode') = 'shutdown')
+  AND p.image_digest IS NOT NULL AND p.image_namespace IS NOT NULL AND p.image_name IS NOT NULL
+  AND ${latestPolicy("application_quota", "fleet", "'*'")} > 0
+  AND ${latestPolicy("admin_ceiling", "fleet", "'*'")} > 0
+  AND ${latestPolicy("admin_ceiling", "pool", "$poolId")} > 0
+  AND coalesce(${latestPolicy("operating_maximum", "pool", "$poolId")}, 1) > 0
+  AND ${latestPolicy("scaling_json", "pool", "$poolId")} IS NOT NULL
+  AND EXISTS (SELECT 1 FROM runners WHERE pool_id = $poolId AND deleted_at IS NULL)
+  AND NOT EXISTS (SELECT 1 FROM runners AS r WHERE r.pool_id = $poolId AND r.deleted_at IS NULL
+    AND (r.previous_queue_json IS NOT NULL OR r.state <> 'ready' OR r.supervised OR r.app_missing
+      OR r.release_digest <> p.image_digest OR r.config_revision <> p.config_revision)))`;
+
 /**
- * Save a pool's runner setup. Runners keep running: one created from an older
- * setup is replaced by the control loop once idle. Only a change of job routing
- * or queue still needs the pool empty and settled, since live runners can't
- * move to another queue.
+ * Save the runner setup. An explicit live queue move records the original route
+ * until each idle app is replaced. Other routing changes require an empty pool.
  */
 export async function setPoolConfiguration(
   store: BatchRunner,
@@ -1390,7 +1423,8 @@ export async function setPoolConfiguration(
     name?: { pattern: string; prefix: string };
     routingBackend?: RoutingBackendId;
     orgSlug?: string;
-    queue?: { clusterId: string; queueId: string; queueKey: string };
+    queue?: BuildkitePoolQueue;
+    rollQueue?: boolean;
     token?: Uint8Array;
     region?: string;
     additionalRegions?: string[];
@@ -1410,6 +1444,7 @@ export async function setPoolConfiguration(
   | "queue-in-use"
 > {
   const args = { $poolId: change.poolId };
+  const rolling = change.rollQueue === true;
   const route = {
     ...args,
     $routing: change.routingBackend ?? null,
@@ -1434,13 +1469,15 @@ export async function setPoolConfiguration(
     ),
     guard(
       "pool-not-empty",
-      `NOT ${movesRoute} OR NOT EXISTS (SELECT 1 FROM runners WHERE pool_id = $poolId AND deleted_at IS NULL)`,
-      route,
+      rolling
+        ? canRollQueue
+        : `NOT ${movesRoute} OR NOT EXISTS (SELECT 1 FROM runners WHERE pool_id = $poolId AND deleted_at IS NULL)`,
+      rolling ? { ...route, $hasToken: change.token?.length ? 1 : 0 } : route,
     ),
     guard(
       "operation-active",
       `NOT ${movesRoute} OR NOT EXISTS (SELECT 1 FROM operations WHERE pool_id = $poolId
-      AND (finished_at IS NULL OR provider_effect_uncertain = 1))`,
+      AND ${rolling ? pendingStep : "(finished_at IS NULL OR provider_effect_uncertain = 1)"})`,
       route,
     ),
     guard(
@@ -1450,7 +1487,7 @@ export async function setPoolConfiguration(
       { ...args, $prefix: change.name?.prefix ?? null },
     ),
     ...(change.queue
-      ? [queueAssignmentGuard(change.poolId, change.queue)]
+      ? [queueAssignmentGuard(change.poolId, change.queue, rolling)]
       : []),
   ];
   try {
@@ -1500,6 +1537,17 @@ export async function setPoolConfiguration(
     };
     await store.runBatch([
       ...eligible,
+      ...(rolling
+        ? [
+            {
+              sql: `UPDATE runners SET previous_queue_json = (
+            SELECT json_object('clusterId', cluster_id, 'queueId', queue_id, 'queueKey', queue_key)
+            FROM pools WHERE pool_id = $poolId)
+          WHERE pool_id = $poolId AND deleted_at IS NULL`,
+              args,
+            },
+          ]
+        : []),
       // A region-only edit changes future placement without invalidating
       // already eligible apps. Never clear an earlier setup change.
       ...(change.region !== undefined || change.additionalRegions !== undefined
@@ -1553,6 +1601,7 @@ export async function setPoolConfiguration(
             namePattern: change.name?.pattern,
             routingBackend: change.routingBackend,
             queue: change.queue,
+            rollQueue: rolling || undefined,
             region: change.region,
             additionalRegions: change.additionalRegions,
             runnerResources: change.runnerResources,

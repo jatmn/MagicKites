@@ -1,5 +1,6 @@
 /// <reference path="./sql.d.ts" />
 import { Buffer } from "node:buffer";
+import type { BuildkitePoolQueue } from "../../providers/buildkite.ts";
 import {
   parseStoredRunnerResources,
   redactExtraContainers,
@@ -65,6 +66,7 @@ import migration049 from "../migrations/049.sql" with { type: "text" };
 import migration050 from "../migrations/050.sql" with { type: "text" };
 import migration051 from "../migrations/051.sql" with { type: "text" };
 import migration052 from "../migrations/052.sql" with { type: "text" };
+import migration053 from "../migrations/053.sql" with { type: "text" };
 
 export const migrations = [
   { version: 1, sql: migration001 },
@@ -119,6 +121,7 @@ export const migrations = [
   { version: 50, sql: migration050 },
   { version: 51, sql: migration051 },
   { version: 52, sql: migration052 },
+  { version: 53, sql: migration053 },
 ];
 
 // The lease must exist before a manager can fence the application migrations.
@@ -528,7 +531,18 @@ export function additionalRegionsFromJson(value: unknown) {
     : {};
 }
 
-export interface RunnerRecord {
+/** A live Buildkite app still registered on the source queue during a move. */
+export interface RunnerQueue {
+  previousQueue?: BuildkitePoolQueue;
+}
+
+export function runnerQueue(json: unknown): RunnerQueue {
+  return typeof json === "string"
+    ? { previousQueue: JSON.parse(json) as BuildkitePoolQueue }
+    : {};
+}
+
+export interface RunnerRecord extends RunnerQueue {
   runnerId: string;
   slot: number;
   plannedName: string;
@@ -545,12 +559,14 @@ export interface RunnerRecord {
 export type RunnerRecordRow = Omit<
   RunnerRecord,
   | "plannedRegion"
+  | "previousQueue"
   | "upgradeRegistrationTimedOut"
   | "resourceLimits"
   | "sizeLabel"
   | "releaseVersion"
 > & {
   plannedRegion: string | null;
+  previousQueueJson: string | null;
   releaseVersion: string | null;
   poolId: string;
   upgradeRegistrationTimedOut: number | null;
@@ -626,6 +642,7 @@ export const listRunnersSql = `
     app_id AS appId, release_digest AS releaseDigest, release_version AS releaseVersion, state,
     nullif(json_remove(resource_limits_json, '$.sidecarPins'), '{}') AS resourceLimitsJson,
     size_label AS sizeLabel,
+    previous_queue_json AS previousQueueJson,
     CASE WHEN state = 'starting' AND registration_timeout = 'upgrade' THEN 1 END AS upgradeRegistrationTimedOut
   FROM runners WHERE deleted_at IS NULL AND ${selectedPool}
   ORDER BY pool_id, slot
@@ -701,6 +718,7 @@ export function assemblePools(
     poolId,
     plannedRegion,
     upgradeRegistrationTimedOut,
+    previousQueueJson,
     resourceLimitsJson,
     sizeLabel,
     releaseVersion,
@@ -709,6 +727,7 @@ export function assemblePools(
     byPool.get(poolId)?.runners.push({
       ...runner,
       ...(plannedRegion ? { plannedRegion } : {}),
+      ...runnerQueue(previousQueueJson),
       ...(releaseVersion ? { releaseVersion } : {}),
       ...(upgradeRegistrationTimedOut
         ? { upgradeRegistrationTimedOut: true }
