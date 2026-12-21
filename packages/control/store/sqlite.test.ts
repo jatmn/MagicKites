@@ -15,6 +15,7 @@ import {
   readRateCardHistory,
   readRateCards,
   readUsagePeriodInputs,
+  readVolumeEstimate,
   retireRateCard,
   saveRateCard,
   syncBuiltinRateCard,
@@ -505,6 +506,40 @@ function operationId(result: OperationSubmissionResult): string {
   }
   return result.operationId;
 }
+
+test("fleet and pool volume reports search intervals by end time", () => {
+  return withStore(async ({ first }) => {
+    const lease = first.claimLease("manager", 100);
+    if (!lease) throw new Error("missing lease");
+    first.applyMigrations(lease);
+    const period = { from: 1000, to: 2000, monthMs: 30 * 86_400_000 };
+    const plan = async (poolIds: "*" | string[]) => {
+      let details = "";
+      await readVolumeEstimate(
+        {
+          runBatch: async (batch) => {
+            const sql = batch.map((item) => ({
+              ...item,
+              sql: "EXPLAIN QUERY PLAN " + item.sql,
+            }));
+            const result = await first.runBatch(sql);
+            details = result
+              .flat()
+              .map((row) => row.detail)
+              .join("\n");
+            return first.runBatch(batch);
+          },
+        },
+        { ...period, poolIds },
+      );
+      return details;
+    };
+    expect(await plan("*")).toMatch(/SEARCH runners .*\(<expr>>/);
+    expect(await plan(["pool-a"])).toMatch(
+      /SEARCH runners .*\(pool_id=\? AND <expr>>/,
+    );
+  });
+});
 
 test("operation admission searches the active capacity and runner indexes", () => {
   return withStore(({ first, observe }) => {
@@ -2218,6 +2253,7 @@ test("pool routing rebuild checks foreign keys before commit and preserves exist
       supervisor_pause_minutes: null,
       config_revision: 0,
       volume_gb: null,
+      volume_end_unconfirmed: 0,
     }));
     expect(children()).toEqual(history);
     // Migration 030 replaces two indexes for cursor pagination. Every other existing object must survive.

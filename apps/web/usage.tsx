@@ -750,7 +750,7 @@ function UsageSummary({ data, pool }: { data: UsageResponse; pool: string }) {
                     (volumes.unknownApps ? " · gaps" : "")
               }
               tone={volumes.unknownApps ? "attention" : "default"}
-              help={`Requested storage at ${formatMicrodollarsPrecise(volumes.microdollarsPerGbMonth)}/GB-month per replica, separate from runner totals and budgets. Older or unconfirmed apps may lack records.`}
+              help={`Requested storage at ${formatMicrodollarsPrecise(volumes.microdollarsPerGbMonth)}/GB-month per replica, separate from runner totals and budgets. Gaps include missing records and forced deletions, where the estimate stops when Bunny accepts the request.`}
             />
           )}
           {provider.monthlyCost !== null && (

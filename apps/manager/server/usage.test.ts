@@ -424,6 +424,10 @@ test("Costs History includes retained days before the picker and clips the oldes
     );
   await store.runBatch([
     {
+      sql: "UPDATE runners SET created_at = $start, app_acknowledged_at = $start, volume_gb = 10 WHERE pool_id = 'pool-a'",
+      args: { $start: Date.UTC(2025, 10, 1) },
+    },
+    {
       sql: `INSERT INTO metric_watermarks (name, position) VALUES
       ('rollup:hourly', $now), ('rollup:five-minute', $now), ('collected:app-pool-a', $now)`,
       args: { $now: now },
@@ -470,6 +474,12 @@ test("Costs History includes retained days before the picker and clips the oldes
   expect(await overview.json()).toMatchObject({
     period: { start: Date.UTC(2025, 10, 1) },
     estimate: { from, complete: false },
+    volumeEstimate: {
+      from: Date.UTC(2025, 10, 1),
+      gbHours: 7200,
+      costMicrodollars: 1_000_000,
+      unknownApps: 0,
+    },
   });
 });
 

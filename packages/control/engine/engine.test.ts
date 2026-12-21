@@ -23,6 +23,7 @@ import {
 } from "../store/activity.ts";
 import { GuardFailedError } from "../store/batch.ts";
 import { setBudgetPolicy } from "../store/budget.ts";
+import { readVolumeEstimate } from "../store/usage.ts";
 import { applyFleetMaintenance } from "../store/fleet-maintenance.ts";
 import { setPoolPower } from "../store/policy.ts";
 import { utcBudgetPeriod } from "../budget/budget.ts";
@@ -2243,6 +2244,11 @@ async function blockingRunner(
 
 test("a forced replacement cancels a busy runner's Buildkite job and replaces the runner at once", async () => {
   const { f, appId, replace, successor } = await blockingRunner();
+  f.observe.run("UPDATE runners SET volume_gb = 10");
+  // Bunny accepts the request while the app is still present.
+  f.behaviour.remove = async () => {};
+  const from = f.now;
+  f.advanceTime(3_600_000);
   const outcomes = await run(f, await replace(true), true, 80);
   expect(outcomes.slice(0, 3)).toEqual([
     "replacement-first",
@@ -2255,6 +2261,18 @@ test("a forced replacement cancels a busy runner's Buildkite job and replaces th
   expect(f.calls.remove).toEqual([appId]);
   expect(outcomes).not.toContain("retirement-started");
   expect(f.runners().filter(({ state }) => state === "ready")).toHaveLength(1);
+  const volumes = (to: number) =>
+    readVolumeEstimate(f.store, {
+      poolIds: ["pool-a"],
+      from,
+      to,
+      monthMs: 30 * 86_400_000,
+    });
+  expect(await volumes(from + 3_600_000)).toMatchObject({
+    gbHours: 10,
+    unknownApps: 0,
+  });
+  expect(await volumes(f.now + 1)).toMatchObject({ unknownApps: 1 });
   expect(successor()).toBeDefined();
 });
 

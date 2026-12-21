@@ -519,6 +519,7 @@ export interface RunnerChange {
   appId?: string;
   appAcknowledgedAt?: number;
   deletedAt?: number;
+  volumeEndUnconfirmed?: boolean;
   appMissing?: true;
 }
 
@@ -772,6 +773,7 @@ export async function commitOperationStep(
       {
         sql: `UPDATE runners SET state = $state, app_id = coalesce($appId, app_id), deleted_at = $deletedAt,
           app_acknowledged_at = coalesce(app_acknowledged_at, $acknowledgedAt),
+          volume_end_unconfirmed = $volumeEndUnconfirmed,
           registration_timeout = CASE WHEN $state IN ('ready', 'deleted') THEN NULL
             ELSE coalesce($registrationTimeout, registration_timeout) END,
           power_drain_retry_at = coalesce($powerDrainRetryAt, power_drain_retry_at), app_missing = $appMissing
@@ -781,6 +783,7 @@ export async function commitOperationStep(
           $state: change.state,
           $appId: change.appId ?? null,
           $deletedAt: change.deletedAt ?? null,
+          $volumeEndUnconfirmed: change.volumeEndUnconfirmed ? 1 : 0,
           $acknowledgedAt: change.appAcknowledgedAt ?? null,
           $runnerId: change.runnerId,
           $id: step.operationId,
