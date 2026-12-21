@@ -39,7 +39,10 @@ import {
   type OperationSubmissionResult,
 } from "../store/contracts.ts";
 import { recordPodEviction } from "../store/activity.ts";
-import { archiveDeletedPools } from "../store/operations.ts";
+import {
+  archiveDeletedPools,
+  readyQueueReplacements,
+} from "../store/operations.ts";
 import {
   ephemeralStorageCriticalRatio,
   ephemeralStorageLimitBytes,
@@ -1882,7 +1885,29 @@ async function passPool(
       }
     }
     const missing = missingPilotGates(deps.verified);
-    if (active) {
+    // An explicit target can already exclude the temporary replacement.
+    // Scaling first could discard the healthy destination and restart the move.
+    const recovery =
+      moving &&
+      !active &&
+      !stopPending &&
+      deps.writesEnabled &&
+      !missing.length &&
+      target > 0 &&
+      target < occupied
+        ? await resumeQueueDrain(
+            deps,
+            lease,
+            pool,
+            observed,
+            occupied,
+            now,
+            (count) => count === target && targetFor(count).target === count,
+          )
+        : null;
+    if (recovery) {
+      result = { ...recovery, demand, target };
+    } else if (active) {
       // A control-loop operation that no longer matches the target winds down so the pass can recompute.
       // A refresh keeps the pool at the steady size it recorded, so it is
       // judged by the target with that many runners managed: its own temporary
@@ -2058,6 +2083,7 @@ async function passPool(
           fleetCeiling,
           fleetOccupied,
           now,
+          targetFor,
         )),
         demand,
         target,
@@ -2550,6 +2576,55 @@ function outdatedRunners(pool: LoopPool, observed?: Observed) {
       );
 }
 
+/** Finish a verified pair without taking another budget or app slot. */
+async function resumeQueueDrain(
+  deps: LoopDependencies,
+  lease: LeaseIdentity,
+  pool: LoopPool,
+  observed: Observed,
+  occupied: number,
+  now: number,
+  acceptsSteady: (steady: number) => boolean,
+): Promise<PassDecision | null> {
+  const pairs = await readyQueueReplacements(deps.store, pool.poolId);
+  if (!pairs.length) return null;
+  const ready =
+    observed.activity.complete &&
+    pool.runners.every((r) => r.state === "ready");
+  let wait: PassDecision | null = null;
+  for (const { original, successor } of pairs) {
+    const next = pool.runners.find((r) => r.runnerId === successor);
+    if (!next) return { poolId: pool.poolId, outcome: "successor-unhealthy" };
+    const steady = occupied - next.containersPerPod * next.replicas;
+    if (!acceptsSteady(steady)) continue;
+    if (!ready || !observed.idleRunners.has(original)) {
+      wait ??= { poolId: pool.poolId, outcome: "upgrade-waiting-for-idle" };
+      continue;
+    }
+    if (!observed.workingRunners.has(successor)) {
+      wait = { poolId: pool.poolId, outcome: "successor-unhealthy" };
+      continue;
+    }
+    return submit(
+      deps,
+      lease,
+      pool,
+      `queue-drain:${original}:${successor}`,
+      "replace-runner",
+      {
+        runnerId: original,
+        steady,
+        configRevision: pool.configRevision,
+        queueSuccessor: successor,
+      },
+      original,
+      now,
+      "config-rollout",
+    );
+  }
+  return wait;
+}
+
 /**
  * Replace one idle runner that still runs an old release or runner setup. With room for one
  * more runner the engine creates its successor first; without, it retires
@@ -2566,7 +2641,20 @@ async function upgrade(
   fleetCeiling: number,
   fleetOccupied: number,
   now: number,
+  targetFor?: (count: number) => { target: number },
 ): Promise<PassDecision> {
+  if (pool.runners.some((r) => r.previousQueue)) {
+    const recovery = await resumeQueueDrain(
+      deps,
+      lease,
+      pool,
+      observed,
+      steady,
+      now,
+      (count) => !targetFor || targetFor(count).target === count,
+    );
+    if (recovery) return recovery;
+  }
   const candidate = outdatedRunners(pool, observed).find(({ runnerId }) =>
     observed.idleRunners.has(runnerId),
   );
