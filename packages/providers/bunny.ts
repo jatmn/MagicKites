@@ -1116,39 +1116,42 @@ export interface RunnerAppRequest {
   replicas?: number;
 }
 
+/** Names are local to one pod. Each replica gets the same runner slots. */
+export function runnerContainerNames(runnerContainers: number) {
+  return runnerContainers === 1
+    ? ["runner"]
+    : Array.from({ length: runnerContainers }, (_, i) => `runner-${i + 1}`);
+}
+
+export function packedAgentName(base: string, slot: number) {
+  return `${base}-c${slot}`;
+}
+
 /** Check whether an app's containers match the expected runner and extra container digests. */
 export function allContainersMatchDigests(
   appContainers: readonly { name: string; imageDigest: string | null }[],
   runnerDigest: string | null | undefined,
   extraContainers: readonly { name: string; image: { digest: string } }[] = [],
+  runnerContainers = appContainers.length - extraContainers.length,
 ): boolean {
-  const byName = new Map(
-    appContainers.map((container) => [container.name, container.imageDigest]),
-  );
-  const extraNames = new Set(extraContainers.map((extra) => extra.name));
   if (
-    !extraContainers.every(
-      (extra) => byName.get(extra.name) === extra.image.digest,
-    )
+    runnerContainers < 1 ||
+    appContainers.length !== runnerContainers + extraContainers.length ||
+    new Set(appContainers.map((container) => container.name)).size !==
+      appContainers.length
   )
     return false;
-  const runnerEntries = [...byName.entries()].filter(
-    ([name]) => !extraNames.has(name),
+  const runners = new Set(runnerContainerNames(runnerContainers));
+  const extras = new Map(
+    extraContainers.map((extra) => [extra.name, extra.image.digest]),
   );
-  if (runnerEntries.length === 0) return false;
-  const matchesRunnerDigest = (digest: string | null) =>
-    !runnerDigest || digest === runnerDigest;
-  if (runnerEntries.length === 1) {
-    return (
-      runnerEntries[0]![0] === "runner" &&
-      matchesRunnerDigest(runnerEntries[0]![1])
-    );
-  }
-  const expectedNames = new Set(
-    Array.from({ length: runnerEntries.length }, (_, i) => `runner-${i + 1}`),
-  );
-  return runnerEntries.every(
-    ([name, digest]) => expectedNames.has(name) && matchesRunnerDigest(digest),
+  return (
+    extras.size === extraContainers.length &&
+    appContainers.every(({ name, imageDigest }) =>
+      runners.has(name)
+        ? !runnerDigest || runnerDigest === imageDigest
+        : extras.has(name) && extras.get(name) === imageDigest,
+    )
   );
 }
 
@@ -1262,14 +1265,7 @@ function validateRunnerApp(request: RunnerAppRequest): void {
   const extraContainers = request.extraContainers ?? [];
   if (!Array.isArray(extraContainers) || extraContainers.length > 4)
     throw invalidWrite();
-  const containerNames = new Set<string>(
-    runnerContainers === 1
-      ? ["runner"]
-      : Array.from(
-          { length: runnerContainers },
-          (_, index) => `runner-${index + 1}`,
-        ),
-  );
+  const containerNames = new Set(runnerContainerNames(runnerContainers));
   for (const extra of extraContainers) {
     const validExtra =
       typeof extra.name === "string" &&
@@ -1402,6 +1398,7 @@ export class BunnyWriteClient {
       }));
     const baseAgentName =
       request.environment.BUILDKITE_AGENT_NAME ?? request.name;
+    const runnerNames = runnerContainerNames(runnerContainers);
     const runnerTemplates =
       runnerContainers === 1
         ? [
@@ -1422,15 +1419,14 @@ export class BunnyWriteClient {
               volumeMounts: runnerVolumeMounts,
             },
           ]
-        : Array.from({ length: runnerContainers }, (_, index) => {
-            const slotIndex = index + 1;
+        : Array.from(runnerNames, (containerName, index) => {
             const containerEnv: Record<string, string> = {
               ...request.environment,
-              BUILDKITE_AGENT_NAME: `${baseAgentName}-c${slotIndex}`,
+              BUILDKITE_AGENT_NAME: packedAgentName(baseAgentName, index + 1),
               BUILDKITE_AGENT_SPAWN: "1",
             };
             return {
-              name: `runner-${slotIndex}`,
+              name: containerName,
               imageNamespace: image.namespace,
               imageName: image.name,
               imageTag: image.tag,

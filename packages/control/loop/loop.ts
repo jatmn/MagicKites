@@ -15,6 +15,7 @@ import {
   missingPilotGates,
   registrationTimeoutMs,
   spareFinish,
+  verifySidecarApp,
   type PilotGate,
   type Spare,
 } from "../engine/engine.ts";
@@ -260,6 +261,7 @@ async function observe(
   const runners: Observed["runners"] = [];
   const analytics: AnalyticsRunnerSample[] = [];
   const recoveredRegistrations: Observed["recoveredRegistrations"] = [];
+  const pendingSidecars = new Map<string, Registration[]>();
   let latestFinish: number | null = null;
   const byApp = Map.groupBy(
     registrations ?? [],
@@ -413,20 +415,25 @@ async function observe(
       (runner.registrationTimeout === "scale" ||
         (runner.abandonedScale &&
           !runner.registrationTimeout &&
-          matches.length === expectedAgents)) &&
-      matches.filter((registration) =>
+          matches.length === expectedAgents))
+    ) {
+      const ready = matches.filter((agent) =>
         routing.isReady(
-          registration,
+          agent,
           runner.appId,
           pool.queueKey,
           runner.releaseVersion ?? pool.desiredVersion,
         ),
-      ).length >= expectedAgents
-    ) {
-      recoveredRegistrations.push({
-        runnerId: runner.runnerId,
-        appId: runner.appId,
-      });
+      );
+      if (ready.length >= expectedAgents) {
+        if (pool.extraContainers?.length)
+          pendingSidecars.set(runner.runnerId, ready);
+        else
+          recoveredRegistrations.push({
+            runnerId: runner.runnerId,
+            appId: runner.appId,
+          });
+      }
     }
     if (packedRegs) {
       const allReadable =
@@ -695,13 +702,30 @@ async function observe(
         (runner.state === "ready" || runner.state === "starting"),
     );
     const overviews = await Promise.all(
-      observableRunners.map(async (runner) => ({
-        runner,
-        overview: await readOverview(runner.appId),
-      })),
+      observableRunners.map(async (runner) => {
+        const overview = await readOverview(runner.appId);
+        const ready = pendingSidecars.get(runner.runnerId);
+        const recovered =
+          overview &&
+          ready &&
+          pool.extraContainers &&
+          (await verifySidecarApp(
+            overview,
+            runner,
+            ready,
+            pool.extraContainers,
+            readApp,
+          )) === null;
+        return { runner, overview, recovered };
+      }),
     );
-    for (const { runner, overview } of overviews) {
+    for (const { runner, overview, recovered } of overviews) {
       if (!overview) continue;
+      if (recovered)
+        recoveredRegistrations.push({
+          runnerId: runner.runnerId,
+          appId: runner.appId,
+        });
       let runnerFlaggedSidecar = false;
       for (const { pods } of overview.regions) {
         for (const pod of pods) {
@@ -852,6 +876,7 @@ async function observe(
             app.containers,
             expectedRunnerContainerDigest,
             pool.extraContainers,
+            runner.containersPerPod,
           )
         ) {
           driftedRunners.set(runner.runnerId, "release");

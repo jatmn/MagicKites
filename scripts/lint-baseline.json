@@ -506,7 +506,6 @@
     },
     "packages/control/loop/loop.ts": {
       "eslint(no-await-in-loop)": 6,
-      "eslint(no-shadow)": 1,
       "oxc(no-map-spread)": 1,
       "typescript(no-non-null-assertion)": 27,
       "unicorn(no-array-sort)": 2
@@ -690,7 +689,7 @@
       "eslint(no-await-in-loop)": 1,
       "eslint(no-shadow)": 3,
       "oxc(no-map-spread)": 1,
-      "typescript(no-non-null-assertion)": 4
+      "typescript(no-non-null-assertion)": 2
     },
     "packages/providers/github-app.ts": {
       "eslint(no-await-in-loop)": 7,

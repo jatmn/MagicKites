@@ -28,6 +28,7 @@ import {
 } from "../store/operations.ts";
 import {
   isSupervisor,
+  supervisorId,
   routingBackendFor,
   type Registration,
   type RegistrationStatus,
@@ -39,6 +40,8 @@ import {
 import {
   allContainersMatchDigests,
   isBunnyContainerReady,
+  packedAgentName,
+  runnerContainerNames,
   type BunnyClient,
   type BunnyWriteClient,
 } from "../../providers/bunny.ts";
@@ -78,7 +81,6 @@ import {
   validateRemoteBuilder,
   type PodPackingLimits,
   type PodResourceCeiling,
-  type PoolExtraContainer,
   type RunnerResourceLimits,
   type RunningPodState,
   type StoredRunnerLimits,
@@ -573,33 +575,87 @@ class Stepper {
   }
 }
 
-/**
- * Multi-container pods count as ready only when the pod itself, the primary
- * `runner` container, and every configured extra container are present and ready.
- */
-export function allPodContainersReady(
+type SidecarRunner = Pick<
+  EngineRunner,
+  "runnerId" | "appId" | "plannedName" | "releaseDigest"
+> &
+  Pick<StoredRunnerLimits, "containersPerPod" | "replicas">;
+type Sidecars = readonly { name: string; image: { digest: string } }[];
+
+/** Every replica must have its own complete, unambiguous set of runner slots and healthy sidecars. */
+function allPodContainersReady(
   overview: Awaited<ReturnType<BunnyClient["getOverview"]>>,
-  extraContainers: readonly PoolExtraContainer[],
-  podId: string | null = null,
+  { runnerId, plannedName, containersPerPod = 1, replicas = 1 }: SidecarRunner,
+  registrations: readonly Registration[],
+  extraContainers: Sidecars,
 ): boolean {
   const pods = overview.regions.flatMap((region) => region.pods);
-  const matching = podId ? pods.filter((pod) => pod.name === podId) : pods;
-  if (matching.length === 0) return false;
-  const expectedNames = [
-    "runner",
-    ...extraContainers.map((container) => container.name),
-  ];
-  return matching.every((pod) => {
-    if (!isBunnyContainerReady({ status: pod.status })) return false;
-    if (pod.containers.length < expectedNames.length) return false;
-    const byName = new Map(
-      pod.containers.map((container) => [container.name, container]),
+  if (
+    pods.length !== replicas ||
+    overview.activeInstances !== replicas ||
+    overview.desiredInstances !== replicas ||
+    new Set(pods.map((pod) => pod.name)).size !== replicas ||
+    registrations.length !== containersPerPod * replicas ||
+    new Set(registrations.map((agent) => agent.id)).size !==
+      registrations.length
+  )
+    return false;
+
+  const runners = runnerContainerNames(containersPerPod);
+  const expectedNames = [...runners, ...extraContainers.map((c) => c.name)];
+  const agentNames = runners.map((_, index) =>
+    containersPerPod === 1
+      ? plannedName
+      : packedAgentName(plannedName, index + 1),
+  );
+  // A supervisor authenticates by renewal, has no pod tag and owns a single slot.
+  const supervised =
+    registrations.length === 1 &&
+    registrations[0]?.id === supervisorId(runnerId);
+  const byPod = Map.groupBy(registrations, (agent) => agent.bunnyPodId);
+  return pods.every((pod) => {
+    if (
+      !isBunnyContainerReady(pod) ||
+      pod.containers.length !== expectedNames.length
+    )
+      return false;
+    const agents = byPod.get(supervised ? null : pod.name);
+    if (agents?.length !== containersPerPod) return false;
+    const names = new Set(agents.map((agent) => agent.name));
+    if (!agentNames.every((name) => names.has(name))) return false;
+    const ready = new Set(
+      pod.containers.filter(isBunnyContainerReady).map((c) => c.name),
     );
-    return expectedNames.every((name) => {
-      const observed = byName.get(name);
-      return observed !== undefined && isBunnyContainerReady(observed);
-    });
+    return expectedNames.every((name) => ready.has(name));
   });
+}
+
+/** Use the same proof during creation and late recovery. Only read the template for a ready deployment. */
+export async function verifySidecarApp(
+  overview: Awaited<ReturnType<BunnyClient["getOverview"]>>,
+  runner: SidecarRunner,
+  registrations: readonly Registration[],
+  extraContainers: Sidecars,
+  readApp: (
+    id: string,
+  ) => Promise<Awaited<ReturnType<BunnyClient["getApp"]>> | null>,
+) {
+  if (
+    !runner.appId ||
+    !allPodContainersReady(overview, runner, registrations, extraContainers)
+  )
+    return "containers-not-ready";
+  const app = await readApp(runner.appId);
+  if (!app || app.id !== runner.appId || app.name !== runner.plannedName)
+    return "containers-not-ready";
+  return allContainersMatchDigests(
+    app.containers,
+    isImageDigestPin(runner.releaseDigest) ? runner.releaseDigest : undefined,
+    extraContainers,
+    runner.containersPerPod ?? 1,
+  )
+    ? null
+    : "container-digest-mismatch";
 }
 
 // Keep the pre-refactor named export from this module.
@@ -1115,39 +1171,21 @@ async function scale(
       matches.length >= expectedAgents ? matches[0] : undefined;
     if (registered) {
       if (pool.extraContainers?.length) {
-        let overview: Awaited<ReturnType<typeof deps.bunny.getOverview>>;
+        let failure: Awaited<ReturnType<typeof verifySidecarApp>>;
         try {
-          overview = await deps.bunny.getOverview(runner.appId);
+          failure = await verifySidecarApp(
+            await deps.bunny.getOverview(runner.appId),
+            { ...runner.resourceLimits, ...runner },
+            matches,
+            pool.extraContainers,
+            (id) => deps.bunny.getApp(id),
+          );
         } catch (error) {
           return retry(`containers-unknown-${errorKind(error)}`);
         }
-        if (
-          !allPodContainersReady(
-            overview,
-            pool.extraContainers,
-            registered.bunnyPodId,
-          )
-        ) {
-          return retry("containers-not-ready");
-        }
-        let app: Awaited<ReturnType<typeof deps.bunny.getApp>>;
-        try {
-          app = await deps.bunny.getApp(runner.appId);
-        } catch (error) {
-          return retry(`containers-unknown-${errorKind(error)}`);
-        }
-        const expectedRunnerDigest = isImageDigestPin(runner.releaseDigest)
-          ? runner.releaseDigest
-          : undefined;
-        if (
-          !allContainersMatchDigests(
-            app.containers,
-            expectedRunnerDigest,
-            pool.extraContainers,
-          )
-        ) {
-          return step.finish("needs_attention", "container-digest-mismatch");
-        }
+        if (failure === "container-digest-mismatch")
+          return step.finish("needs_attention", failure);
+        if (failure) return retry(failure);
       }
       // Buildkite smoke targets a long-lived agent. A supervised successor
       // proves its identity through renewal and never exposes a Buildkite ID.
