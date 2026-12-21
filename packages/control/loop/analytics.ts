@@ -1,10 +1,16 @@
 import { routingBackendFor, type RoutingJobReads } from "../routing/backend.ts";
+import {
+  sharedJobsPerRead,
+  type BuildkiteReadClient,
+} from "../../providers/buildkite.ts";
 import { providerErrorKind } from "../../providers/http.ts";
 import {
   analyticsSampleMs,
   beginAnalyticsCollection,
   recordAnalyticsJobsBatch,
+  type AnalyticsAgent,
   type AnalyticsJobRecord,
+  type SharedClaim,
 } from "../store/analytics-collection.ts";
 import type { BatchRunner } from "../store/batch.ts";
 import type { LeaseIdentity } from "../store/contracts.ts";
@@ -12,15 +18,49 @@ import type { LeaseIdentity } from "../store/contracts.ts";
 export interface AnalyticsCollection {
   store: BatchRunner;
   lease(): LeaseIdentity | null;
-  buildkite: RoutingJobReads;
+  buildkite: RoutingJobReads &
+    Partial<Pick<BuildkiteReadClient, "getSharedJobs">>;
   now(): number;
   log?: (event: string, detail: Record<string, string>) => void;
 }
 
-// Eight 25-job pages budgeted at 200 points each stay below the 5,000-point user limit per five minutes.
+// Both direct agent pages and batches of shared jobs fit the 200-point reserve per read.
 const readsPerSlot = 8;
 
-/** Independent of scaling. Scope each provider read to a recently matched managed registration. */
+type AnalyticsRead = AnalyticsAgent | SharedClaim[];
+
+async function readAnalyticsJobs(
+  deps: AnalyticsCollection,
+  target: AnalyticsRead,
+  signal: AbortSignal,
+): Promise<AnalyticsJobRecord[]> {
+  const readStartedAt = deps.now();
+  if (!Array.isArray(target)) {
+    const result = await routingBackendFor(target).registrationJobs(
+      deps,
+      target,
+      signal,
+    );
+    return [{ agent: target, result, readStartedAt, now: deps.now() }];
+  }
+  const jobs = await deps.buildkite.getSharedJobs?.(target, signal);
+  const now = deps.now();
+  return target.flatMap((claim, i) => {
+    const job = jobs?.[i];
+    if (job?.id !== claim.jobId) return [];
+    // A single command never establishes registration or gap coverage.
+    return [
+      {
+        agent: claim,
+        readStartedAt,
+        now,
+        result: { jobs: [job], connectedAt: null, complete: false },
+      },
+    ];
+  });
+}
+
+/** Independent of scaling. Only read jobs for matched registrations and dispatched claims. */
 export async function collectAnalyticsJobs(
   deps: AnalyticsCollection,
 ): Promise<void> {
@@ -28,34 +68,36 @@ export async function collectAnalyticsJobs(
   const held = lease();
   const at = now();
   if (!held) return;
-  const agents = await beginAnalyticsCollection(store, held, at);
-  if (!agents || agents.length === 0) return;
+  const targets = await beginAnalyticsCollection(
+    store,
+    held,
+    at,
+    readsPerSlot * sharedJobsPerRead,
+  );
+  if (!targets) return;
+  const { agents, shared } = targets;
+  const reads: AnalyticsRead[] = [...agents];
+  if (deps.buildkite.getSharedJobs)
+    for (let i = 0; i < shared.length; i += sharedJobsPerRead)
+      reads.push(shared.slice(i, i + sharedJobsPerRead));
+  if (!reads.length) return;
   const signal = AbortSignal.timeout(4 * 60_000);
   const offset = Math.floor(at / analyticsSampleMs) * readsPerSlot;
   const collected: AnalyticsJobRecord[] = [];
   let loopFailed = false;
   try {
-    for (
-      let index = 0;
-      index < Math.min(readsPerSlot, agents.length);
-      index++
-    ) {
+    for (let index = 0; index < Math.min(readsPerSlot, reads.length); index++) {
       if (signal.aborted || lease()?.fence !== held.fence) break;
-      const agent = agents[(offset + index) % agents.length]!;
+      const target = reads[(offset + index) % reads.length]!;
       try {
-        const readStartedAt = now();
-        const result = await routingBackendFor(agent).registrationJobs(
-          deps,
-          agent,
-          signal,
-        );
-        collected.push({ agent, result, readStartedAt, now: now() });
+        collected.push(...(await readAnalyticsJobs(deps, target, signal)));
       } catch (error) {
         const kind = providerErrorKind(error);
         if (kind === "rate-limited") break;
         log?.("analytics-job-read-error", {
-          pool: agent.poolId,
-          runner: agent.runnerId,
+          ...(Array.isArray(target)
+            ? { source: "shared" }
+            : { pool: target.poolId, runner: target.runnerId }),
           error: kind,
         });
       }

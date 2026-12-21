@@ -505,8 +505,27 @@ test("reads completed command facts only from the requested Buildkite registrati
     async (request) => {
       const body = (await request.json()) as {
         query: string;
-        variables: { slug: string };
+        variables: Record<string, string>;
       };
+      if (body.query.includes("SharedAnalyticsJobs")) {
+        expect(body.variables).toEqual({
+          s0: organization + "/" + jobId,
+          s2: organization + "/" + canceledJobId,
+          s3: organization + "/" + secondId,
+        });
+        const agent = {
+          uuid: firstId,
+          metaData: ["bunny-app-id=app"],
+          clusterQueue: { uuid: queueId },
+        };
+        return Response.json({
+          data: {
+            j0: { ...node, agent },
+            j2: { ...canceled, agent },
+            j3: { ...node, uuid: secondId, state: "RUNNING", agent },
+          },
+        });
+      }
       expect(body.variables.slug).toBe(`${organization}/${firstId}`);
       expect(body.query).toContain("jobs(first: 25, type: [COMMAND])");
       expect(body.query).toContain(
@@ -585,6 +604,20 @@ test("reads completed command facts only from the requested Buildkite registrati
       await expect(
         client.getAgentJobs({ id: firstId, graphqlId: "another-agent" }),
       ).rejects.toThrow("invalid-response");
+      const claim = { organization, jobId, queueId, appId: "app" };
+      expect(
+        await client.getSharedJobs([
+          { ...claim, queueId: secondId },
+          { ...claim, organization: "another-org" },
+          { ...claim, jobId: canceledJobId },
+          { ...claim, jobId: secondId },
+        ]),
+      ).toMatchObject([
+        null,
+        null,
+        { outcome: "canceled", canceledBy: "Example User" },
+        null,
+      ]);
     },
   );
 });
