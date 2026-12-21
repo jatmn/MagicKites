@@ -1188,7 +1188,12 @@ export function startDashboard(options?: StartDashboardOptions) {
           powerPending={poolPowerChanges.get(key)?.pending === true}
         />
       ) : (
-        <RunnerSetup poolId={key} session={session} onSaved={onSaved} />
+        <RunnerSetup
+          poolId={key}
+          fleetRevision={pool.revision}
+          session={session}
+          onSaved={onSaved}
+        />
       );
     }
     pools.render(

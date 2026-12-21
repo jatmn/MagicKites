@@ -14,7 +14,6 @@ import {
 } from "react";
 import type { AgentTokenPreflight } from "../../packages/providers/buildkite.ts";
 import {
-  fleetLabels,
   remoteBuilderLabels,
   resourceFieldLabels,
 } from "./dashboard-labels.ts";
@@ -144,11 +143,15 @@ export function RunnerConfiguration({
   onSaved,
   active,
   dismiss,
+  fleetRevision,
+  savedWarnings,
   initialLoaded,
 }: {
   poolId: string;
   session: EditorSession;
-  onSaved: () => void;
+  onSaved: (warnings: PoolTokenWarningDetail[]) => void;
+  fleetRevision?: number | null | undefined;
+  savedWarnings?: PoolTokenWarningDetail[];
   active: () => boolean;
   dismiss: () => void;
   /** Optional preloaded configuration for deterministic tests. */
@@ -202,9 +205,6 @@ export function RunnerConfiguration({
     initialLoaded ? "" : "Loading runner setup…",
   );
   const [pending, setPending] = useState(false);
-  const [savedWarnings, setSavedWarnings] = useState<PoolTokenWarningDetail[]>(
-    [],
-  );
   const [confirmed, setConfirmed] = useState(false);
   const [errors, setErrors] = useState<Partial<Record<string, string>>>({});
   const formRef = useRef<HTMLFormElement>(null);
@@ -288,24 +288,27 @@ export function RunnerConfiguration({
     }
   }, [active, canViewPolicy, initialLoaded, path, poolId]);
 
-  const progress = useQueueProgress(path, !!current && !initialLoaded);
+  const progress = useQueueProgress(
+    path,
+    !!current && !initialLoaded,
+    fleetRevision,
+  );
   const latest = initialLoaded ?? progress.data ?? loaded;
   const rollout = latest?.rollout;
   const previousQueue = latest?.configuration.previousQueue;
   const outdatedDraft =
     current && current.revision !== latest?.configuration.revision;
-  // Starting each replacement advances the pool revision. Refresh an untouched
-  // form, but never replace a draft or silently submit it against a new revision.
+  // A move can begin or advance elsewhere. Refresh an untouched form,
+  // but never replace a draft or submit it against a different revision.
   useEffect(() => {
     if (
-      current?.previousQueue &&
       outdatedDraft &&
       !hasEdits.current &&
       !saving.current &&
       !progress.isError
     )
       dismiss();
-  }, [current, outdatedDraft, progress.isError, dismiss]);
+  }, [outdatedDraft, progress.isError, dismiss]);
   const canEditQueue =
     !previousQueue &&
     !outdatedDraft &&
@@ -558,10 +561,7 @@ export function RunnerConfiguration({
           agentTokenPreflight?: AgentTokenPreflight;
         } | null;
         if (!active()) return;
-        const warnings = preflightWarningDetails(result?.agentTokenPreflight);
-        if (warnings.length) setSavedWarnings(warnings);
-        else dismiss();
-        onSaved();
+        onSaved(preflightWarningDetails(result?.agentTokenPreflight));
         return;
       }
       const problem = (await response.json().catch(() => null)) as {
@@ -668,17 +668,6 @@ export function RunnerConfiguration({
       </label>
     );
   }
-
-  if (savedWarnings.length)
-    return (
-      <>
-        <Alert tone="good">{fleetLabels.runnerSetup} saved</Alert>
-        <Button variant="outline" onClick={dismiss}>
-          Reload setup
-        </Button>
-        <PoolTokenWarnings warningDetails={savedWarnings} />
-      </>
-    );
 
   const savedOverLimitIssues =
     loaded && current
@@ -842,6 +831,9 @@ export function RunnerConfiguration({
                 setStatus("");
               }}
             />
+            {savedWarnings && (
+              <PoolTokenWarnings warningDetails={savedWarnings} />
+            )}
             {progress.isError && (
               <Alert tone="attention">
                 Showing last known queue status. Refresh to check progress.
@@ -1127,14 +1119,25 @@ export function RunnerConfiguration({
 
 export function RunnerSetup({
   poolId,
+  fleetRevision,
   session,
   onSaved,
 }: {
   poolId: string;
   session: EditorSession;
   onSaved: () => void;
+  fleetRevision: number | null;
 }) {
   const [version, setVersion] = useState(0);
+  // Remount after a save to clear credentials and read the new revision.
+  // Keep the warning alongside the refreshed progress and repair controls.
+  const [savedWarnings, setSavedWarnings] = useState<PoolTokenWarningDetail[]>(
+    [],
+  );
+  function reload(warnings: PoolTokenWarningDetail[]) {
+    setSavedWarnings(warnings);
+    setVersion((v) => v + 1);
+  }
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -1151,8 +1154,13 @@ export function RunnerSetup({
         poolId={poolId}
         session={session}
         active={active}
-        onSaved={onSaved}
-        dismiss={() => setVersion((v) => v + 1)}
+        fleetRevision={fleetRevision}
+        savedWarnings={savedWarnings}
+        onSaved={(warnings) => {
+          reload(warnings);
+          onSaved();
+        }}
+        dismiss={() => reload([])}
       />
     </PageShell>
   );

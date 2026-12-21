@@ -1800,10 +1800,14 @@ test("Runner setup shows the saved GitHub route without queue or token fields", 
 function renderRunnerSetup(
   configuration: Partial<Configuration> = {},
   rollout?: { runners: number; outdated: number },
+  savedWarnings: ComponentProps<
+    typeof RunnerConfiguration
+  >["savedWarnings"] = [],
 ) {
   return renderToStaticMarkup(
     <RunnerConfiguration
       poolId="pool-a"
+      savedWarnings={savedWarnings}
       session={{
         csrfToken: "tok",
         capabilities: {
@@ -1930,7 +1934,10 @@ test("Runner setup reports remaining old runners and locks routing while allowin
       },
     },
     { runners: 5, outdated: 3 },
+    [{ code: "queue-dispatch-paused", message: "Dispatch is paused." }],
   );
+  expect(html).toContain("Queue paused");
+  expect(html).toContain("Saved with 1 warning");
   expect(html.replace(/<[^>]+>/g, "")).toContain("2 runners still on ci-old");
   expect(html).toContain("ci-linux");
   expect(html).not.toContain("old-id");

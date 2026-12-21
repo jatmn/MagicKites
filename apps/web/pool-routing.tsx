@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useEffect, useId } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { fetchJson, queries } from "./queries.ts";
 import type { RunnerSetupSnapshot } from "./pool-configuration.tsx";
@@ -47,19 +47,36 @@ export function queueChangeMode(
     : "stop";
 }
 
-export function useQueueProgress(path: string, enabled: boolean) {
-  // Observe the initial read so Refresh and drain progress never replace an in-progress draft.
-  return useQuery(
+export function useQueueProgress(
+  path: string,
+  enabled: boolean,
+  fleetRevision?: number | null,
+) {
+  // An operator in another tab can start a move while this editor is idle.
+  const behindFleet = (data?: RunnerSetupSnapshot) =>
+    fleetRevision != null &&
+    !!data &&
+    data.configuration.revision < fleetRevision;
+  const progress = useQuery(
     {
       queryKey: ["manager-json", path],
       queryFn: ({ signal }) => fetchJson<RunnerSetupSnapshot>(path, signal),
       enabled,
       staleTime: 15_000,
       refetchInterval: (query) =>
-        query.state.data?.configuration.previousQueue ? 15_000 : false,
+        query.state.data?.configuration.previousQueue ||
+        behindFleet(query.state.data)
+          ? 15_000
+          : false,
     },
     queries,
   );
+  const { refetch } = progress;
+  const newerRevision = behindFleet(progress.data) ? fleetRevision : null;
+  useEffect(() => {
+    if (enabled && newerRevision != null) void refetch();
+  }, [enabled, newerRevision, refetch]);
+  return progress;
 }
 
 export function PoolRouting({
