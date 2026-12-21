@@ -41,6 +41,7 @@ import {
   JobsPanel,
   readReorderResponse,
   reorderAvailability,
+  waitingQueueSizes,
   retryBuildLabel,
 } from "./jobs.tsx";
 import { RunnerDetail } from "./runner-detail.tsx";
@@ -1137,6 +1138,31 @@ test("Jobs shows GitHub priority, provider links and pool-specific reorder avail
       .top,
   ).toBe(false);
   expect(reorderAvailability(job, managerSession, false, 2).top).toBe(false);
+});
+
+test("Buildkite positions count only neighbors on the same provider queue", () => {
+  const [first, second] = sampleJobsResponse.waiting;
+  if (!first || !second) throw new Error("Missing waiting jobs");
+  const split = { ...second, queue: "ci-next", position: 1 };
+  const html = renderToStaticMarkup(
+    <JobsPanel
+      session={managerSession}
+      data={{ ...sampleJobsResponse, waiting: [first, split] }}
+    />,
+  );
+  expect(html).toContain("ci-next · #1");
+  const size = waitingQueueSizes([
+    first,
+    split,
+    { ...first, providerOnly: true },
+  ]);
+  expect(size(first)).toBe(1);
+  expect(size(split)).toBe(1);
+  const shared = [
+    { ...first, receiptId: 11 },
+    { ...split, source: "github" as const, receiptId: 12 },
+  ];
+  expect(waitingQueueSizes(shared)({ ...first, receiptId: 11 })).toBe(2);
 });
 
 test("Jobs keeps provider-only shared work visible without offering local reorder", () => {
