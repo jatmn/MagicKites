@@ -50,9 +50,9 @@ memory, gVisor, and sizing guidance.
   blocking growth, and draining to a stop.
 - The **release tooling** prepares and validates installation assets for
   digest-pinned images. The manager can discover published releases and replace
-  runners for upgrades or rollback. A create-first release upgrade or rollback
-  requires a passing Buildkite smoke job on the successor before the old runner
-  retires.
+  runners for upgrades or rollback. Before a create-first replacement retires
+  the old runner, the successor must pass a smoke job on Buildkite-only pools
+  or renew its supervisor credentials on GitHub Actions and shared pools.
 
 See the [roadmap](buildkite-magic-containers-plan.md) for remaining pilot,
 release, and feature work.

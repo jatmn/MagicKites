@@ -428,17 +428,10 @@ test("PUT /v1/pools/:id/release commits in 2 DB batches, returns fresh state on 
   });
 });
 
-test("PUT /v1/pools/:id/release enforces upgrade-smoke gating when needsReplacement is true and guards concurrent runner inventory changes", async () => {
+test("live replacements gate only Buildkite pools on upgrade smoke and guard concurrent inventory changes", async () => {
   // 1. Live runner on older digest sets needsReplacement === true and requires configured, compatible upgradeSmoke.
   const noSmoke = await createFixture();
-  await noSmoke.sqlite.runBatch([
-    {
-      sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, release_version,
-            state, create_request_key, created_at)
-          VALUES ('runner-old', 'pool-a', 1, 'a-01', 'app-old', $digest, '0.1.0', 'ready', 'req-old', $now)`,
-      args: { $digest: digest("a"), $now: noSmoke.now },
-    },
-  ]);
+  await seedRunner(noSmoke, "runner-old", 1, digest("a"));
   expect(
     await readPoolReleaseWithReplacement(noSmoke.sqlite, "pool-a", digest("b")),
   ).toMatchObject({
@@ -479,6 +472,39 @@ test("PUT /v1/pools/:id/release enforces upgrade-smoke gating when needsReplacem
     },
   ]);
 
+  const checkSupervised = async (f: typeof noSmoke) => {
+    await seedRunner(f, "supervised", 1, digest("a"), "pool-b");
+    // User 2 can discover only pool-b. Even a cached pipeline error for its cluster must stay on pool-a.
+    const discovered = await (await f.get(2, "?discover=1")).json();
+    expect(discovered.pools).toMatchObject([
+      { poolId: "pool-b", smokeError: null },
+    ]);
+    const next = { revision: 0, version: "0.2.0", digest: digest("b") };
+    expect((await f.put(3, "pool-b", next)).status).toBe(200);
+    // The missing registry is still reported, independently of smoke checks.
+    const stored = await (await f.get(2)).json();
+    expect(stored.pools[0]).toMatchObject({
+      smokeError: null,
+      rollout: { state: "registry-error" },
+    });
+    // Once the new image is live, restoring the previous pin requires another replacement.
+    await f.sqlite.runBatch([
+      {
+        sql: "UPDATE runners SET release_digest = $digest, release_version = '0.2.0' WHERE runner_id = 'supervised'",
+        args: { $digest: next.digest },
+      },
+    ]);
+    const previous = { revision: 1, version: "0.1.0", digest: digest("a") };
+    expect((await f.put(3, "pool-b", previous)).status).toBe(200);
+  };
+  await noSmoke.sqlite.runBatch([
+    {
+      sql: `UPDATE pools SET routing_backend = 'github', org_slug = NULL, cluster_id = NULL, queue_id = NULL,
+      queue_key = NULL, encrypted_agent_token = NULL WHERE pool_id = 'pool-b'`,
+    },
+  ]);
+  await checkSupervised(noSmoke);
+
   // 2. With upgradeSmoke configured, validate unavailable (503), cluster mismatch (409), and matching cluster (200).
   let smokeMode: "error" | "mismatch" | "ok" = "error";
   const checkedClusters: string[] = [];
@@ -497,14 +523,7 @@ test("PUT /v1/pools/:id/release enforces upgrade-smoke gating when needsReplacem
       },
     },
   });
-  await withSmoke.sqlite.runBatch([
-    {
-      sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, release_version,
-            state, create_request_key, created_at)
-          VALUES ('runner-old', 'pool-a', 1, 'a-01', 'app-old', $digest, '0.1.0', 'ready', 'req-old', $now)`,
-      args: { $digest: digest("a"), $now: withSmoke.now },
-    },
-  ]);
+  await seedRunner(withSmoke, "runner-old", 1, digest("a"));
 
   const preflight = async () =>
     (await (await withSmoke.get(3, "?discover=1")).json()).pools[0].smokeError;
@@ -530,6 +549,13 @@ test("PUT /v1/pools/:id/release enforces upgrade-smoke gating when needsReplacem
   expect(await mismatch.json()).toEqual({
     error: "upgrade-smoke-cluster-mismatch",
   });
+
+  await withSmoke.sqlite.runBatch([
+    {
+      sql: "UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-b'",
+    },
+  ]);
+  await checkSupervised(withSmoke);
 
   smokeMode = "ok";
   expect(await preflight()).toBeNull();
@@ -804,16 +830,18 @@ async function seedRunner(
   runnerId: string,
   slot: number,
   releaseDigest: string,
+  poolId = "pool-a",
 ) {
   await f.sqlite.runBatch([
     {
       sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, release_version,
             state, create_request_key, created_at)
-          VALUES ($runner, 'pool-a', $slot, $name, $app, $digest, '0.0.9', 'ready', $key, $now)`,
+          VALUES ($runner, $pool, $slot, $name, $app, $digest, '0.1.0', 'ready', $key, $now)`,
       args: {
         $runner: runnerId,
         $slot: slot,
-        $name: `a-0${slot}`,
+        $pool: poolId,
+        $name: `${poolId.slice(-1)}-0${slot}`,
         $app: `app-${runnerId}`,
         $digest: releaseDigest,
         $key: `req-${runnerId}`,

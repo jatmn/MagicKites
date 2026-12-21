@@ -748,6 +748,10 @@ based on measured idle cost. Eligible pools offer **Scale to zero when idle** af
 
 ## Pilot an upgrade and rollback
 
+Enable writes and record the five retirement checks. For GitHub Actions and
+shared pools, skip step 3. The manager verifies the new supervisor through
+authenticated credential renewal.
+
 1. Build and push two runner versions to the same image repository in the
    registry configured for the pool. Use SemVer tags without a leading `v`
    or build metadata, such as `0.1.0-pilot.1` and `0.1.0-pilot.2`. Record
@@ -756,9 +760,9 @@ based on measured idle cost. Eligible pools offer **Scale to zero when idle** af
    least two. Leave a spare runner slot under **Fleet maximum runners** and a spare app
    slot under Bunny's account quota. Any enforcing budget must allow the
    extra runner while both versions are up.
-3. With writes enabled and the five retirement checks recorded, create a
-   separate Buildkite pipeline in the pool's cluster for upgrade smoke. In
-   **Build Triggers**, turn off code pushes and pull requests. For an existing
+3. For Buildkite-only pools, create a separate Buildkite pipeline in the
+   pool's cluster for upgrade smoke. In **Build Triggers**, turn off code
+   pushes and pull requests. For an existing
    GitHub-backed pipeline, choose **Disable Incoming GitHub Webhook Processing**
    under **Settings → GitHub** to stop repository events, including tag pushes.
    The manager starts upgrade smoke through the Buildkite API and supplies the
@@ -783,19 +787,21 @@ based on measured idle cost. Eligible pools offer **Scale to zero when idle** af
    work without a published GitHub release. If the image is outside the list,
    open the pool's **Technical details**, enter its **Version** and **Image ID
    (digest), Linux AMD64**, then choose **Set version**. Leave reduced capacity
-   unchecked for a create-first replacement. If no compatible smoke pipeline
-   is available, scale the pool to zero and wait for every runner to stop
-   before changing the image.
-5. Follow the operation in Activity. Confirm that the new runner registers
-   and passes the smoke job before the old one retires. Use the
+   unchecked for a create-first replacement. If a Buildkite-only pool has no
+   compatible smoke pipeline, scale it to zero and wait for every runner
+   to stop before changing the image.
+5. Follow the operation in Activity. Confirm that the new runner is ready
+   before the old one retires. On Buildkite-only pools, also verify the
+   passing smoke job. Use the
    [Buildkite job lookup](quickstart.md#verify-the-smoke-jobs-agent) to compare
    the smoke job's `agent.id` with the new Buildkite agent ID. Match the
    connected agent's `bunny-pod-id` tag to the successor pod in Bunny.
    After retirement, the old registration may remain visible as `stopped`. It
    should be absent from the connected agents on the queue and receive no
-   new jobs. To test rollback from the new runner, choose **Roll back**
-   on the pool in **Releases** and confirm the previous version. Verify the restored version with
-   a smoke job and a representative workload.
+   new jobs.
+6. To test rollback, choose **Roll back** on the pool in **Releases** and
+   confirm the previous version. Repeat the checks in step 5 and run a
+   representative workload on the restored version.
 
 For published release discovery, see [fleet controls and releases](#fleet-controls-and-releases).
 
@@ -1000,7 +1006,7 @@ both `BUILDKITE_API_TOKEN` and `BUILDKITE_ORG`.
 | `BUILDKITE_API_TOKEN`             | None    | Organization API token with the [scopes for the operations you use](#prepare-manager-credentials).                                                                                                                         |
 | `BUILDKITE_ORG`                   | None    | Organization slug for API requests. Start with a letter or digit and use letters, digits, `_` or `-`.                                                                                                                      |
 | `BK_BUNNY_WEBHOOK_SECRET`         | None    | Random token for [signed queue notifications](#wake-the-manager-on-scheduled-jobs). Use at least 32 characters with eight or more distinct characters. Avoid tokens made by repeating a shorter string. Polling continues. |
-| `BK_BUNNY_UPGRADE_SMOKE_PIPELINE` | None    | Pipeline slug for [upgrade smoke jobs](#pilot-an-upgrade-and-rollback). Same characters and first character rule as the organization slug, up to 128 characters.                                                           |
+| `BK_BUNNY_UPGRADE_SMOKE_PIPELINE` | None    | Pipeline slug for [upgrade smoke jobs](#pilot-an-upgrade-and-rollback) on Buildkite-only pools. Same characters and first character rule as the organization slug, up to 128 characters.                                   |
 
 ### Fleet controls and releases
 

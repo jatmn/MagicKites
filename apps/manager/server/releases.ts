@@ -270,6 +270,11 @@ function repositoryKey(pool: PoolRelease) {
   return JSON.stringify([pool.registryId, pool.image]);
 }
 
+// GitHub and shared successors prove readiness by renewing their supervisor credentials.
+function usesUpgradeSmoke(pool: PoolRelease) {
+  return pool.routingBackend === "buildkite";
+}
+
 // Only the Releases page asks for discovery, after it shows the last known results. The manager's one
 // registry client does the lookups, and a caller only sees results for pools its grant shows. A slow
 // repository must not hide other pools or stop the operator from rolling back.
@@ -290,7 +295,12 @@ async function discover(
   for (const pool of pools) {
     const { image, registryId, clusterId } = pool;
     if (!image) continue;
-    if (pool.runners && upgradeSmoke && !smoke.has(clusterId)) {
+    if (
+      pool.runners &&
+      usesUpgradeSmoke(pool) &&
+      upgradeSmoke &&
+      !smoke.has(clusterId)
+    ) {
       smoke.set(clusterId, "upgrade-smoke-pipeline-unavailable");
       work.push(async () => {
         const matches = await upgradeSmoke.matchesCluster(clusterId);
@@ -401,7 +411,7 @@ function presentDiscovery(
     catalog &&
     (!pool.image || catalog.latestDigest === (latest?.manifest.digest ?? null));
   const smokeError =
-    !pool.image || !pool.runners
+    !pool.image || !pool.runners || !usesUpgradeSmoke(pool)
       ? null
       : !options.upgradeSmoke
         ? "upgrade-smoke-not-configured"
@@ -717,7 +727,7 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
         pool: presentPool(current, published, options.releaseRegistryId),
       });
     }
-    if (needsReplacement) {
+    if (needsReplacement && usesUpgradeSmoke(current)) {
       if (!options.upgradeSmoke)
         return reject(poolId, 409, "upgrade-smoke-not-configured");
       try {
