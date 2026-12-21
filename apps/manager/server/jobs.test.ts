@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1620,7 +1620,36 @@ test("intake retries a failed resume after restart and rechecks the pause owner"
   h.pauseNotes.set(other, "operator");
   h.buildkite.getAgentStatus = status;
   h.restart();
-  await h.route.syncPausedIntake();
+  // Both background passes time out before SQLite finishes its single write.
+  const deadline = new AbortController();
+  const gate = Promise.withResolvers<void>();
+  const batch = h.store.runBatch.bind(h.store);
+  let writes = 0;
+  h.store.runBatch = async (statements) => {
+    if (statements.some(({ sql }) => sql.includes("UPDATE operations"))) {
+      writes++;
+      await gate.promise;
+    }
+    return batch(statements);
+  };
+  const timeout = spyOn(AbortSignal, "timeout").mockReturnValue(
+    deadline.signal,
+  );
+  try {
+    const first = h.route.syncPausedIntake();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const retry = h.route.syncPausedIntake();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    deadline.abort();
+    await Promise.all([first, retry]);
+  } finally {
+    timeout.mockRestore();
+    gate.resolve();
+  }
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(writes).toBe(1);
+  const live = await (await h.get("/v1/jobs", 200)).json();
+  expect(live.pools[0].intakeResumePending).toBeUndefined();
   expect(h.calls.resumedAgents).toEqual([agent.id]);
   expect(h.pauseNotes.get(other)).toBe("operator");
   h.restart();

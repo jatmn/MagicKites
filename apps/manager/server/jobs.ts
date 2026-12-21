@@ -291,6 +291,7 @@ type Intake =
       operationId: string;
       until: number;
       pending?: Set<string>;
+      completion?: Promise<void>;
     };
 
 function intakeSetting(
@@ -1186,25 +1187,35 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         : [],
     );
     if (completed.length && !signal.aborted) {
-      const ids = completed.map(({ setting }) => setting.operationId);
-      try {
-        await raceCallerSignal(
-          options.store.runBatch([
+      // Share the commit across passes and let it settle after a caller times out.
+      const fresh = completed.filter(({ setting }) => !setting.completion);
+      if (fresh.length) {
+        const ids = fresh.map(({ setting }) => setting.operationId);
+        const commit = options.store
+          .runBatch([
             {
               sql: `UPDATE operations SET target_json = json_set(target_json, '$.pendingResume', json('false'))
                 WHERE kind = 'resume-intake' AND id IN (SELECT value FROM json_each($ids))`,
               args: { $ids: JSON.stringify(ids) },
             },
-          ]),
-          signal,
-        );
-        for (const { poolId, setting } of completed)
-          if (intake.get(poolId) === setting) intake.delete(poolId);
-        if (!request) options.onChanged?.();
-      } catch {
-        // Keep the empty pending set so a later pass can retry just the write.
-        options.log?.("jobs-intake-completion-unavailable");
+          ])
+          .then(
+            () => {
+              for (const { poolId, setting } of fresh)
+                if (intake.get(poolId) === setting) intake.delete(poolId);
+              if (!request || signal.aborted) options.onChanged?.();
+            },
+            () => {
+              for (const { setting } of fresh) delete setting.completion;
+              options.log?.("jobs-intake-completion-unavailable");
+            },
+          );
+        for (const { setting } of fresh) setting.completion = commit;
       }
+      await raceCallerSignal(
+        Promise.all(completed.map(({ setting }) => setting.completion)),
+        signal,
+      ).catch(() => {});
     }
     return affected;
   }
