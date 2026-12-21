@@ -7482,6 +7482,10 @@ test.each(["source", "lease", "retry"])(
     if (delay === "lease") {
       expireSuccessorAtLease(f, op, "forced-delete-intent", "next-3");
     } else {
+      const busy = f.registrations.find((reg) => reg.id === "old-agent-1");
+      if (!busy) throw new Error("missing original agent");
+      busy.job = runningJob;
+      f.agentState(busy.id).busy = true;
       const pause = f.behaviour.pause;
       f.behaviour.pause = async (id, request) => {
         await pause(id, request);
@@ -7495,6 +7499,7 @@ test.each(["source", "lease", "retry"])(
     expect((await advance(f.deps, op)).outcome).toBe(
       "successor-health-read-unavailable",
     );
+    expect(f.calls.cancel).toEqual([]);
     expect(f.calls.remove).toEqual(prior ? [oldAppId] : []);
     expect(f.calls.resume).toEqual(prior ? [] : ["old-agent-1"]);
     expect(f.agentState("old-agent-2").paused).toBe(true);

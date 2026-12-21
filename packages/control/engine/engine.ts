@@ -4066,6 +4066,7 @@ async function forceRetirement(
         const status = await step.routing
           .status(deps, registration)
           .catch(() => null);
+        if (successor && deps.now() >= sendBefore) return;
         if (status && !status.paused) {
           const mayBeHeld = await step.routing
             .holdIntake(deps, registration.id, {
@@ -4075,6 +4076,7 @@ async function forceRetirement(
             .then(() => true, uncertainWrite);
           if (mayBeHeld) held.push(registration);
         }
+        if (successor && deps.now() >= sendBefore) return;
         if (
           registration.job &&
           !isSupervisor(registration.id) &&
