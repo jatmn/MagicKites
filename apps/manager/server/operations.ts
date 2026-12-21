@@ -63,6 +63,7 @@ import type {
   OperationSubmission,
   OperationSubmissionResult,
   PoolRecord,
+  PoolSelection,
   RoutingBackendId,
 } from "../../../packages/control/store/contracts.ts";
 import { applyFleetMaintenance } from "../../../packages/control/store/fleet-maintenance.ts";
@@ -95,7 +96,7 @@ export interface OperationRoutesOptions {
     submitOperation(
       command: OperationSubmission,
     ): MaybePromise<OperationSubmissionResult>;
-    listPools(scope: "*"): MaybePromise<PoolRecord[]>;
+    listPools(scope: PoolSelection): MaybePromise<PoolRecord[]>;
   };
   secrets: SecretBox;
   writesEnabled: boolean;
@@ -670,12 +671,22 @@ function sha256(value: string): string {
 
 type Action =
   | { action: "scale"; runners: number }
-  | { action: "retire-runner"; runnerId: string }
+  | {
+      action: "retire-runner";
+      runnerId: string;
+      removeFailedQueueSuccessor?: true;
+    }
   | { action: "replace-runner"; runnerId: string; force?: true }
   | { action: "pause-agent"; runnerId: string; timeoutMinutes: number }
   | { action: "resume-agent"; runnerId: string };
 
 function parseAction(body: Record<string, unknown>): Action {
+  if (
+    body.removeFailedQueueSuccessor !== undefined &&
+    (body.action !== "retire-runner" ||
+      body.removeFailedQueueSuccessor !== true)
+  )
+    throw new RequestError(400, "invalid-field", "removeFailedQueueSuccessor");
   // Force update replaces a paused or busy runner at once, ending its job. Nothing else takes `force`.
   if (
     body.force !== undefined &&
@@ -697,8 +708,15 @@ function parseAction(body: Record<string, unknown>): Action {
         runnerId: textField(body, "runnerId", runnerIdPattern),
         ...(body.force === true ? { force: true as const } : {}),
       };
-    case "resume-agent":
     case "retire-runner":
+      return {
+        action: body.action,
+        runnerId: textField(body, "runnerId", runnerIdPattern),
+        ...(body.removeFailedQueueSuccessor === true
+          ? { removeFailedQueueSuccessor: true }
+          : {}),
+      };
+    case "resume-agent":
       return {
         action: body.action,
         runnerId: textField(body, "runnerId", runnerIdPattern),
@@ -1908,6 +1926,20 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       return reply({ error: "retirement-not-verified", missing }, 409);
 
     const runnerId = "runnerId" in action ? action.runnerId : undefined;
+    if (
+      action.action === "retire-runner" &&
+      action.removeFailedQueueSuccessor
+    ) {
+      const [pool] = await options.store.listPools([poolId]);
+      if (
+        pool?.routingBackend !== "buildkite" ||
+        !pool.runners.some(
+          (runner) =>
+            runner.runnerId === runnerId && runner.failedQueueSuccessor,
+        )
+      )
+        return reply({ error: "runner-not-ready" }, 409);
+    }
     // Retry update is a confirmed replacement. A stale release still requires upgrade verification.
     if (action.action === "replace-runner" && !action.force) {
       const { rollouts } = await readPoolReleaseRollouts(options.store, [

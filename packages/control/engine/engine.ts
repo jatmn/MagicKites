@@ -270,6 +270,15 @@ function forcedReplacement(
   );
 }
 
+function removingFailedQueueSuccessor(operation: EngineOperation): boolean {
+  return (
+    operation.kind === "retire-runner" &&
+    operation.initiatorType === "github" &&
+    (operation.target as { removeFailedQueueSuccessor?: unknown })
+      .removeFailedQueueSuccessor === true
+  );
+}
+
 function isReleaseUpgrade(operation: EngineOperation): boolean {
   return (
     operation.kind === "replace-runner" &&
@@ -414,6 +423,7 @@ class Stepper {
   get pendingForcedDelete() {
     const intent = this.operation.progress as Partial<ForcedDelete>;
     return (this.operation.kind === "replace-runner" ||
+      removingFailedQueueSuccessor(this.operation) ||
       intent.acceptedSourceRunner) &&
       intent.forcedDeleteApp
       ? (intent as ForcedDelete)
@@ -3421,7 +3431,8 @@ async function readForcedDelete(
       !runner ||
       runner.appId !== app.id ||
       runner.plannedName !== app.name ||
-      !forcedReplacement(operation, runner)
+      (!forcedReplacement(operation, runner) &&
+        !removingFailedQueueSuccessor(operation))
     )
       return step.finish("needs_attention", "retirement-identity-invalid");
     return null;
@@ -3483,6 +3494,21 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
   const runner = state.runners.find(
     (candidate) => candidate.runnerId === runnerId,
   );
+  // A confirmed cleanup must never degrade into a normal retirement if late
+  // registration (or a different rollout) has made the target ineligible.
+  if (
+    (state.operation.target as { removeFailedQueueSuccessor?: unknown })
+      .removeFailedQueueSuccessor === true
+  ) {
+    if (
+      !removingFailedQueueSuccessor(state.operation) ||
+      state.pool.routingBackend !== "buildkite" ||
+      !runner?.failedQueueSuccessor ||
+      state.operation.runnerId !== runner.runnerId
+    )
+      return step.finish("deferred", "runner-not-ready");
+    return forceRetirement(step, runner, { failedQueueSuccessor: true });
+  }
   // An operator can drain a failed upgrade successor without promoting it past the smoke gate.
   const retireTimedOutUpgrade =
     state.operation.kind === "retire-runner" &&
@@ -4077,7 +4103,7 @@ function forcedStopRunner(live: readonly EngineRunner[]): EngineRunner | null {
 }
 
 /**
- * Remove a forced replacement's original, or a runner under Force stop all runners, now instead of draining
+ * Remove a forced replacement's original, a confirmed failed destination or a fleet stop target without draining
  * it. The runner stops taking work where its pause can still be set, and a Buildkite job it runs is canceled
  * through Buildkite before its app is deleted. Any other job ends with the app. A paused runner is taken as
  * it is.
@@ -4089,7 +4115,9 @@ async function forceRetirement(
     restoreTo,
     replacePacking,
     successor,
+    failedQueueSuccessor,
   }: {
+    failedQueueSuccessor?: true;
     restoreTo?: number;
     replacePacking?: ScalePackingStep;
     successor?: string;
@@ -4133,7 +4161,7 @@ async function forceRetirement(
   }
   let volumeEndUnconfirmed = false;
   if (app !== null) {
-    if (app.name !== runner.plannedName)
+    if (app.id !== appId || app.name !== runner.plannedName)
       return step.finish("needs_attention", "retirement-identity-invalid");
     const registrations = await step.routing
       .listRegistrations(deps, state.pool.queueId)
@@ -4167,7 +4195,12 @@ async function forceRetirement(
     const replacement = forcedReplacement(state.operation, runner);
     const progress = state.operation.progress as ScaleProgress;
     const priorDelete = step.pendingForcedDelete?.forcedDeleteApp === appId;
-    const note = `MagicKites ${replacement ? "forced replacement" : "force stop"} (${state.operation.id})`;
+    const action = replacement
+      ? "forced replacement"
+      : failedQueueSuccessor
+        ? "failed queue replacement removal"
+        : "force stop";
+    const note = `MagicKites ${action} (${state.operation.id})`;
     const held: Registration[] = [];
     const withhold = async (outcome: string) => {
       // A prior send can still take effect. Keep its readback and holds.
@@ -4202,6 +4235,17 @@ async function forceRetirement(
       );
       return step.wait(step.phase, progress, deps.now() + pollMs, outcome);
     };
+    // Recheck both sides of the move under the lease before pausing, canceling
+    // or deleting. This intent has no restore target and survives restarts.
+    if (failedQueueSuccessor)
+      await step.commit({
+        phase: step.phase,
+        progress: { forcedDeleteApp: appId },
+        uncertain: true,
+        failedQueueApp: appId,
+        nextAt: deps.now() + pollMs,
+        outcome: "forced-delete-intent",
+      });
     await Promise.all(
       registrations.map(async (registration) => {
         const status = await step.routing
@@ -4258,10 +4302,10 @@ async function forceRetirement(
         outcome: "forced-delete-intent",
       });
     }
-    if (successor) {
+    if (successor || failedQueueSuccessor) {
       if (!(await leaseStillHeld(deps.store, step.lease)))
         return { nextAt: null, outcome: "lease-lost-before-dispatch" };
-      if (deps.now() >= sendBefore)
+      if (successor && deps.now() >= sendBefore)
         return withhold("successor-health-read-unavailable");
     }
     try {
@@ -4272,7 +4316,7 @@ async function forceRetirement(
       // The next attempt can fail its packing checks before reaching this
       // app. Undo our holds on a definite refusal while ownership is known.
       if (
-        replacement &&
+        (replacement || failedQueueSuccessor) &&
         !priorDelete &&
         error instanceof ProviderWriteError &&
         !error.details.uncertain &&
@@ -4285,7 +4329,7 @@ async function forceRetirement(
     }
     // Queue reservations are attached to live runner rows. Keep the source
     // reserved until the app is gone, including during a forced fleet stop.
-    if (runner.previousQueue && volumeEndUnconfirmed)
+    if ((runner.previousQueue || failedQueueSuccessor) && volumeEndUnconfirmed)
       return step.wait(
         step.phase,
         { ...intent, acceptedSourceRunner: runner.runnerId },

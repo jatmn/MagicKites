@@ -465,19 +465,26 @@ test("runner links select the correct pod and container and gate logs and action
       },
     ],
   };
+  const failed = {
+    ...runner,
+    id: "failed",
+    state: "starting",
+    failedQueueSuccessor: true,
+    pods: [],
+  };
   harness.setFetch((url) => {
     if (url === "/v1/session")
       return Response.json({
         ...adminSession,
         capabilities: {
           ...adminSession.capabilities,
-          pool: ["view-logs", "pause-agent"],
+          pool: ["view-logs", "pause-agent", "retire-runner"],
         },
       });
     if (url === "/v1/fleet")
       return Response.json({
         ...healthyFleet,
-        pools: [{ ...pool, runners: [packed] }],
+        pools: [{ ...pool, runners: [packed, failed] }],
       });
     if (url === "/v1/alerts") return Response.json({ alerts: [] });
     return new Response(null, { status: 404 });
@@ -529,6 +536,11 @@ test("runner links select the correct pod and container and gate logs and action
   harness.navigate("#/runners/runner-1?pod=gone&container=database");
   expect(harness.html("detail-content")).toContain("Runner no longer listed");
   expect(harness.html("runner-actions")).toBe("");
+  harness.navigate("#/runners/failed");
+  const actions = harness.html("runner-actions");
+  expect(actions).toContain("Remove failed replacement");
+  expect(actions).not.toContain(" disabled=");
+  expect(actions).not.toContain("must be connected");
 });
 
 test("Pools shows a first-load Buildkite failure once above all affected pools", async () => {

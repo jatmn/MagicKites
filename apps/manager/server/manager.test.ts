@@ -4470,6 +4470,14 @@ test("Force update is a replace-runner the operation routes authorize, gate and 
     { n: 0 },
   );
 
+  const cleanupRequest = {
+    action: "retire-runner",
+    removeFailedQueueSuccessor: true,
+  };
+  expect(
+    (await force(f, write, { removeFailedQueueSuccessor: true })).status,
+  ).toBe(400);
+  expect((await force(f, write, cleanupRequest)).status).toBe(409);
   const accepted = await force(f, write, { force: true });
   expect(accepted.status).toBe(202);
   const { operationId } = (await accepted.json()) as { operationId: string };
@@ -4512,6 +4520,37 @@ test("Force update is a replace-runner the operation routes authorize, gate and 
       )
       .get(),
   ).toEqual({ upgrade: 1, retireFirst: 1 });
+
+  f.observe.run(
+    "UPDATE operations SET phase='needs_attention', finished_at=2, error_code='registration-timeout' WHERE request_key='release-retry'",
+  );
+  f.observe.run(
+    "UPDATE runners SET previous_queue_json=json_object('queueKey','old')",
+  );
+  f.observe
+    .run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at)
+    SELECT 'failed', pool_id, 2, 'ci-02', 'app-new', 'sha256:fixture', 'starting', id || ':2', 2
+    FROM operations WHERE request_key='release-retry'`);
+  const remove = () =>
+    force(
+      f,
+      write,
+      { ...cleanupRequest, runnerId: "failed", revision: 2 },
+      "cleanup-1",
+    );
+  expect((await remove()).status).toBe(202);
+  expect(
+    f.observe
+      .query(
+        "SELECT kind, target_json FROM operations WHERE request_key='cleanup-1'",
+      )
+      .get(),
+  ).toEqual({
+    kind: "retire-runner",
+    target_json: '{"runnerId":"failed","removeFailedQueueSuccessor":true}',
+  });
+  f.observe.run("UPDATE runners SET state='ready' WHERE runner_id='failed'");
+  expect(await (await remove()).json()).toMatchObject({ replayed: true });
 });
 
 test("fleet pauses require an installation grant and a current full preview", async () => {

@@ -9,6 +9,7 @@ import {
 import { issueRunnerCredential } from "./runner-credentials.ts";
 import {
   additionalRegionsFromJson,
+  failedQueueSuccessorSql,
   runnerRegionSql,
   runnerQueue,
   type RunnerQueue,
@@ -177,6 +178,7 @@ export interface EngineRunner extends RunnerQueue {
   releaseVersion: string | null;
   state: string;
   registrationTimeout: RegistrationTimeout | null;
+  failedQueueSuccessor?: true;
   powerDrainRetryAt: number | null;
   /** The control loop's activity generation for the runner, or 0 before it observed one. */
   activityGeneration: number;
@@ -350,6 +352,7 @@ export async function loadEngineState(
           create_request_key AS createRequestKey, slot, planned_name AS plannedName, app_id AS appId,
           ${runnerRegionSql("runners")} AS region,
           release_digest AS releaseDigest, release_version AS releaseVersion, state,
+          (${failedQueueSuccessorSql}) AS failedQueueSuccessor,
           registration_timeout AS registrationTimeout, power_drain_retry_at AS powerDrainRetryAt,
           coalesce(runner_activity.generation, 0) AS activityGeneration,
           runners.resource_limits_json AS resourceLimitsJson,
@@ -429,6 +432,7 @@ export async function loadEngineState(
     },
     runners: runners!.map((runner) => ({
       ...runnerQueue(runner.previousQueueJson),
+      ...(runner.failedQueueSuccessor ? { failedQueueSuccessor: true } : {}),
       runnerId: text(runner.runnerId),
       registrationSince: integer(runner.registrationSince),
       createRequestKey: text(runner.createRequestKey),
@@ -564,6 +568,8 @@ export interface OperationStep {
   outcome?: string;
   insertRunner?: NewRunner & { poolId: string };
   updateRunner?: RunnerChange;
+  /** Recheck the failed destination and source before any forced cleanup effect. */
+  failedQueueApp?: string;
   /** A create's budget admission, checked and reserved in the same transaction. */
   budget?: BudgetAdmission;
 }
@@ -764,6 +770,15 @@ export async function commitOperationStep(
   if (step.budget)
     statements.push(
       ...budgetStatements(step.operationId, step.now, step.budget),
+    );
+  if (step.failedQueueApp)
+    statements.push(
+      guard(
+        "runner",
+        `EXISTS (SELECT 1 FROM runners WHERE runner_id = (SELECT runner_id FROM operations WHERE id = $id)
+      AND app_id = $appId AND ${failedQueueSuccessorSql})`,
+        { $id: step.operationId, $appId: step.failedQueueApp },
+      ),
     );
   const change = step.updateRunner;
   if (change) {

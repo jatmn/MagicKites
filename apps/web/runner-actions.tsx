@@ -32,6 +32,7 @@ const actionIcons: Record<Action, IconName> = {
 
 interface Submission {
   readonly action: Action;
+  readonly removeFailedQueueSuccessor?: true;
   readonly key: string;
   readonly revision: number;
 }
@@ -138,21 +139,31 @@ export function createRunnerActions(
     function render() {
       const connected = row.agent?.connection === "connected";
       const retirementChecks = gates?.missingRetirementChecks ?? [];
+      const cleanup =
+        row.runner.failedQueueSuccessor &&
+        row.runner.state === "starting" &&
+        poolCapabilities(session, row.pool.id).includes("retire-runner");
       const missingRetirementRelease =
         row.runner.upgradeRegistrationTimedOut === true && !row.runner.release;
       const hint = !gates?.writesEnabled
         ? `${shellLabels.writesOff}.`
         : retirementChecks.length
           ? runnerActionLabels.requiresChecks
-          : !connected
-            ? runnerActionLabels.requiresConnected
-            : missingRetirementRelease &&
-                poolCapabilities(session, row.pool.id).includes("retire-runner")
-              ? runnerActionLabels.requiresVersionTag
-              : "";
-      const choices = (Object.keys(actions) as Action[]).filter((action) =>
-        poolCapabilities(session, row.pool.id).includes(action),
-      );
+          : cleanup
+            ? "Removing this app ends all its jobs. Fix the queue setup, then retry from the original runner."
+            : !connected
+              ? runnerActionLabels.requiresConnected
+              : missingRetirementRelease &&
+                  poolCapabilities(session, row.pool.id).includes(
+                    "retire-runner",
+                  )
+                ? runnerActionLabels.requiresVersionTag
+                : "";
+      const choices: Action[] = cleanup
+        ? ["retire-runner"]
+        : (Object.keys(actions) as Action[]).filter((action) =>
+            poolCapabilities(session, row.pool.id).includes(action),
+          );
       const enabled = (action: Action) => {
         const agentReady =
           action === "pause-agent"
@@ -173,9 +184,9 @@ export function createRunnerActions(
           state.operationId === null &&
           gates?.writesEnabled &&
           row.pool.revision !== null &&
-          runnerReady &&
-          connected &&
-          agentReady
+          (cleanup
+            ? retirementChecks.length === 0 && !!row.runner.failedQueueSuccessor
+            : runnerReady && connected && agentReady)
         );
       };
       root.render(
@@ -207,19 +218,22 @@ export function createRunnerActions(
                   const detail = job ? ` Current job: ${job.label}.` : "";
                   if (
                     !window.confirm(
-                      `${actions[action]} for ${row.runner.name} in ${row.pool.name}?${detail}`,
+                      cleanup
+                        ? `Remove failed replacement ${row.runner.name} in ${row.pool.name}? This deletes the whole Bunny app and ends all its jobs, including any that aren't visible.${detail}`
+                        : `${actions[action]} for ${row.runner.name} in ${row.pool.name}?${detail}`,
                     )
                   )
                     return;
                   state.pending = {
                     action,
+                    ...(cleanup ? { removeFailedQueueSuccessor: true } : {}),
                     key: crypto.randomUUID(),
                     revision: row.pool.revision,
                   };
                   void submit();
                 }}
               >
-                {actions[action]}
+                {cleanup ? "Remove failed replacement" : actions[action]}
               </ActionButton>
             ))}
           </div>
@@ -292,7 +306,7 @@ export function createRunnerActions(
 
     async function submit() {
       if (!current() || state.pending === null || state.submitting) return;
-      const { action, key: requestKey, revision } = state.pending;
+      const { key: requestKey, ...request } = state.pending;
       state.submitting = true;
       state.message = maintenanceLabels.sending;
       redraw();
@@ -301,7 +315,7 @@ export function createRunnerActions(
           `/v1/pools/${encodeURIComponent(row.pool.id)}/operations`,
           session,
           "POST",
-          { action, runnerId: row.runner.id, revision },
+          { ...request, runnerId: row.runner.id },
           { "Idempotency-Key": requestKey },
         );
         if (response.status === 429) {
