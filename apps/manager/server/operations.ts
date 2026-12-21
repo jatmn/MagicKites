@@ -22,6 +22,7 @@ import {
 } from "../../../packages/providers/http.ts";
 import type {
   AgentTokenPreflight,
+  QueueTokenPurpose,
   BuildkitePoolQueue,
   BuildkiteReadClient,
   BuildkiteWriteClient,
@@ -1073,7 +1074,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     queue: BuildkitePoolQueue,
     deadline: number,
     requestSignal: AbortSignal,
-    purpose?: "queue-move",
+    purpose?: QueueTokenPurpose,
   ): Promise<AgentTokenPreflight> {
     const remaining = Math.floor(deadline - performance.now());
     const timeoutMessage =
@@ -1117,8 +1118,11 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     }
     if (signal.aborted || performance.now() >= deadline) throw timeout();
     if (
-      purpose === "queue-move" &&
-      (result.status !== "verified" || !result.queueMoveReady)
+      purpose &&
+      (result.status !== "verified" ||
+        !(purpose === "queue-move"
+          ? result.queueMoveReady
+          : result.queueRepairReady))
     ) {
       throw new RequestError(
         422,
@@ -1848,7 +1852,11 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
           queue,
           deadline,
           request.signal,
-          change.rollQueue || current.previousQueue ? "queue-move" : undefined,
+          change.rollQueue
+            ? "queue-move"
+            : current.previousQueue
+              ? "queue-repair"
+              : undefined,
         );
         change.token = await options.secrets.seal(poolId, token);
         if (performance.now() >= deadline || request.signal.aborted) {
@@ -1899,6 +1907,13 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
         agentTokenPreflight,
       });
     }
+    if (result === "queue-change-capacity")
+      throw new RequestError(
+        409,
+        result,
+        undefined,
+        "Leave room for one more Bunny app and all runners in the largest app. Check Maximum runners, Maximum runners right now, Fleet maximum runners and the Bunny application quota.",
+      );
     if (change.rollQueue && result === "pool-not-empty")
       throw new RequestError(
         409,

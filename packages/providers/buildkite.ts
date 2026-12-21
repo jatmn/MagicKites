@@ -902,10 +902,14 @@ export interface AgentTokenWarningDetail {
   message: string;
 }
 
+export type QueueTokenPurpose = "queue-move" | "queue-repair";
+
 export interface AgentTokenPreflight {
   status: "verified" | "unverified";
   /** Positive evidence from a strict check. An ordinary verified token can allow other queues. */
   queueMoveReady?: true;
+  /** A repair may be verified while the operator is holding dispatch. */
+  queueRepairReady?: true;
   warnings: string[];
   warningDetails?: AgentTokenWarningDetail[];
 }
@@ -1474,7 +1478,7 @@ export class BuildkiteReadClient {
     { clusterId, queueId, queueKey }: BuildkitePoolQueue,
     signal: AbortSignal,
     now = Date.now,
-    purpose?: "queue-move",
+    purpose?: QueueTokenPurpose,
   ): Promise<AgentTokenPreflight | AgentTokenRejection> {
     const identityRead = this.#http
       .readJson({
@@ -1517,7 +1521,7 @@ export class BuildkiteReadClient {
         `Buildkite rejected the agent token (HTTP ${identityResult.status}). Check the token value and its IP allow list.`,
       );
     }
-    if (purpose === "queue-move" && tokenLookupUnavailable(identityResult))
+    if (purpose && tokenLookupUnavailable(identityResult))
       return retryTokenCheck();
     const identity =
       identityResult instanceof ProviderError ? null : identityResult;
@@ -1660,7 +1664,7 @@ export class BuildkiteReadClient {
         .catch((error: unknown) =>
           error instanceof ProviderError ? error : null,
         );
-      if (purpose === "queue-move" && tokenLookupUnavailable(scopeResult))
+      if (purpose && tokenLookupUnavailable(scopeResult))
         return retryTokenCheck();
       const scope = scopeResult instanceof ProviderError ? null : scopeResult;
       if (
@@ -1738,10 +1742,7 @@ export class BuildkiteReadClient {
             typeof scope.allowed_ip_addresses === "string");
       }
     }
-    if (
-      purpose === "queue-move" &&
-      !(identityVerified && scopeVerified && exclusiveJobAccess)
-    ) {
+    if (purpose && !(identityVerified && scopeVerified && exclusiveJobAccess)) {
       return tokenRejection(
         "agent-token-queue-scope-required",
         "Use a verified Buildkite token with run_jobs permission and access to the destination queue only. Check the manager’s access to token details.",
@@ -1759,6 +1760,7 @@ export class BuildkiteReadClient {
         warnings,
         ...(warningDetails.length ? { warningDetails } : {}),
         ...(purpose === "queue-move" ? { queueMoveReady: true } : {}),
+        ...(purpose === "queue-repair" ? { queueRepairReady: true } : {}),
       };
     }
     const allDetails: AgentTokenWarningDetail[] = [

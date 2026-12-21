@@ -5112,6 +5112,7 @@ test("a live Buildkite queue move verifies both queues and keeps token repair sc
   const queue = { clusterId, queueId: crypto.randomUUID(), queueKey: "next" };
   const tokenId = crypto.randomUUID();
   let sourceKey = queueKey;
+  let paused = false;
   let allowed = [queueId];
   const provider: ProviderFetch = async (url) => {
     if (url.pathname === "/v3/token")
@@ -5138,7 +5139,7 @@ test("a live Buildkite queue move verifies both queues and keeps token repair sc
       return Response.json({
         id: queue.queueId,
         key: queue.queueKey,
-        dispatch_paused: false,
+        dispatch_paused: paused,
       });
     return new Response(null, { status: 404 });
   };
@@ -5217,16 +5218,37 @@ test("a live Buildkite queue move verifies both queues and keeps token repair sc
   allowed = [queueId, queue.queueId];
   expect((await edit(move)).status).toBe(422);
   allowed = [queue.queueId];
+  paused = true;
+  expect(await (await edit(move)).json()).toMatchObject({
+    error: "agent-token-queue-dispatch",
+  });
+  paused = false;
+  f.observe.run(
+    "UPDATE capacity_policy SET operating_maximum=1 WHERE scope_id='pool-c'",
+  );
+  const full = await edit(move);
+  expect(full.status).toBe(409);
+  expect(await full.json()).toMatchObject({ error: "queue-change-capacity" });
+  f.observe.run(
+    "UPDATE capacity_policy SET operating_maximum=2 WHERE scope_id='pool-c'",
+  );
   const previousQueue = { clusterId, queueId, queueKey, runners: 1 };
   expect(await (await edit(move)).json()).toMatchObject({
     configuration: { ...queue, revision: 1, previousQueue },
   });
   expect((await edit({ ...move, revision: 1 })).status).toBe(409);
+  paused = true;
   allowed = [queueId, queue.queueId];
-  expect((await edit({ revision: 1 })).status).toBe(422);
+  expect(await (await edit({ revision: 1 })).json()).toMatchObject({
+    error: "agent-token-queue-scope-required",
+  });
   allowed = [queue.queueId];
   expect(await (await edit({ revision: 1 })).json()).toMatchObject({
     configuration: { ...queue, revision: 2, previousQueue },
+    agentTokenPreflight: {
+      status: "verified",
+      warningDetails: [{ code: "queue-dispatch-paused" }],
+    },
   });
 });
 

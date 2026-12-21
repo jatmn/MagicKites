@@ -177,12 +177,17 @@ encrypts the replacement token before saving.
 For a live Buildkite-only move, send `rollQueue: true` with `revision`, a different
 queue ID and key in the same cluster under `queue`, a new `agentToken` and
 `confirmedQueueToken: true`. Upgrade all managers first. Enable verified writes,
-finish pending actions and leave room for a replacement app. Redirect new builds
+finish pending actions and enable dispatch on the destination. Leave room for
+one more app under the **Bunny application quota** and enough slots for the
+largest app under **Maximum runners**, **Maximum runners right now** and
+**Fleet maximum runners**. A full limit returns `409 queue-change-capacity`.
+The controller rechecks Bunny inventory before creation. Redirect new builds
 and let queued jobs start on the source. Existing jobs stay on their original
 queue. Both queues remain reserved while `configuration.previousQueue` reports
 the old queue and its remaining runner count. During the move, omit `queue` and
 `routingBackend` to rotate the destination token. Both the move and a repair
-require verified `run_jobs` access to the destination queue alone.
+require verified `run_jobs` access to the destination queue alone. A repair
+can proceed while dispatch is paused and leaves the pause in place.
 
 A pool Admin can send `DELETE /v1/pools/{id}` with its current `revision` when `BK_BUNNY_POOL_ARCHIVE=on`. An empty pool with no active or unresolved operations is archived at once and the route returns `204`. Otherwise the route turns the pool off, records the deletion request and returns `202` with `{ "deleting": true }`. The Off drain lets running jobs finish, then removes the runners and their Bunny apps. The pool stays listed with `deleting: true` and can't be turned back on (`409 pool-deleting`). The control loop archives it once no runner or unresolved operation remains. Archiving removes the stored agent credential and records the requesting actor. The pool row, its ID and all history are kept: costs, jobs, runner activity, alerts and Activity still name the pool, and `GET /v1/fleet` lists it in `archivedPools`. A conflicting revision returns `409`.
 
