@@ -238,6 +238,7 @@ function agentSnapshot(
     paused: status?.paused ?? null,
     // A supervisor reports a claim ID. Only the Jobs feed can identify the actual provider job.
     ...(supervisor ? { supervisor } : {}),
+    ...(supervisor && jobId ? { supervisorClaimId: jobId } : {}),
     job:
       jobId && !supervisor
         ? { id: jobId, label: jobId, startedAt: null, webUrl: null }
@@ -480,6 +481,7 @@ export function createFleetReader(sources: FleetSources) {
     // Show every runner that is not yet deleted, including one being deleted.
     const live = pool.runners;
     let poolFailed = false;
+    const overviewStartedAt = now();
     const [registrations, overviews] = await Promise.all([
       queue.listed,
       Promise.all(
@@ -541,7 +543,10 @@ export function createFleetReader(sources: FleetSources) {
                   const prior = previous
                     .get(runner.runnerId)
                     ?.find((p) => p.id === pod.name && p.region === region);
-                  return podSnapshot(pod, region, overview, prior, observedAt);
+                  return {
+                    ...podSnapshot(pod, region, overview, prior, observedAt),
+                    overviewStartedAt,
+                  };
                 }),
               ),
             )
@@ -553,10 +558,13 @@ export function createFleetReader(sources: FleetSources) {
           ) ??
           undefined;
         const replicasByRegion = overview
-          ? regionalReplicas(overview, pool.region)
+          ? regionalReplicas(overview, runner.plannedRegion ?? pool.region)
           : undefined;
         return {
           id: runner.runnerId,
+          ...(runner.plannedRegion
+            ? { plannedRegion: runner.plannedRegion }
+            : {}),
           ...(replicasByRegion !== undefined ? { replicasByRegion } : {}),
           name: runner.plannedName,
           state: runner.state,
@@ -1357,6 +1365,9 @@ export function createFleetReader(sources: FleetSources) {
             ? { routingBackend: pool.routingBackend }
             : {}),
           region: pool.region,
+          ...(pool.additionalRegions?.length
+            ? { additionalRegions: pool.additionalRegions }
+            : {}),
           ...(pool.runnerResources
             ? {
                 resourceLimits: pool.runnerResources.limits,

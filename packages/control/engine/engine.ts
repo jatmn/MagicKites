@@ -28,6 +28,7 @@ import {
 } from "../store/operations.ts";
 import {
   isSupervisor,
+  supervisorId,
   routingBackendFor,
   type Registration,
   type RegistrationStatus,
@@ -39,6 +40,8 @@ import {
 import {
   allContainersMatchDigests,
   isBunnyContainerReady,
+  packedAgentName,
+  runnerContainerNames,
   type BunnyClient,
   type BunnyWriteClient,
 } from "../../providers/bunny.ts";
@@ -81,7 +84,6 @@ import {
   validateRemoteBuilder,
   type PodPackingLimits,
   type PodResourceCeiling,
-  type PoolExtraContainer,
   type RunnerResourceLimits,
   type RunningPodState,
   type StoredRunnerLimits,
@@ -149,8 +151,10 @@ export interface EngineDependencies {
    * report nothing.
    */
   telemetryUrl?: string;
-  /** Active per-pod hard maximum from Bunny; defaults to 8 vCPU / 32 GiB when unset. */
-  readPodCeiling?: () => Promise<PodResourceCeiling>;
+  /** Verified reads require a complete account response. Refresh bypasses the cache before deletion. */
+  readPodCeiling?: (
+    mode?: "verified" | "refresh",
+  ) => Promise<PodResourceCeiling>;
   /** Optional live pod + replica packing limits from provider capabilities and config. */
   readPodPackingLimits?: () => Promise<PodPackingLimits>;
   /** Optional per-region replica limit override when deriving packing limits from readPodCeiling. */
@@ -318,6 +322,10 @@ export async function advance(
 
   const step = new Stepper(deps, lease, state, now);
   try {
+    if (step.pendingForcedDelete) {
+      const result = await readForcedDelete(step, step.pendingForcedDelete);
+      if (result) return result;
+    }
     // Finished operations may still have provider readback or parked smoke work.
     if (state.operation.finishedAt !== null) return await reconcile(step);
     switch (state.operation.kind) {
@@ -361,6 +369,11 @@ export async function advance(
   }
 }
 
+type ForcedDelete = {
+  forcedDeleteApp: string;
+  forcedRestore?: { restoreTo: number; replacePacking?: ScalePackingStep };
+};
+
 class Stepper {
   readonly routing: RoutingBackend;
   generation: number;
@@ -379,6 +392,13 @@ class Stepper {
 
   get operation() {
     return this.state.operation;
+  }
+
+  get pendingForcedDelete() {
+    const intent = this.operation.progress as Partial<ForcedDelete>;
+    return this.operation.kind === "replace-runner" && intent.forcedDeleteApp
+      ? (intent as ForcedDelete)
+      : null;
   }
 
   async commit(
@@ -535,6 +555,13 @@ class Stepper {
       Pick<OperationStep, "updateRunner" | "uncertain" | "progress">
     > = {},
   ): Promise<AdvanceResult> {
+    // A preflight failure can block a second send, but it cannot prove
+    // that the first DELETE failed. Keep the readback across restarts.
+    if (phase !== "done" && this.pendingForcedDelete) {
+      if (phase === "deferred" && this.now < this.operation.deadline)
+        return this.later(this.now + pollMs, errorCode ?? phase);
+      extra = { ...extra, uncertain: true };
+    }
     // An unresolved effect keeps its progress, which the readback needs.
     const progress =
       extra.progress ?? (extra.uncertain ? this.state.operation.progress : {});
@@ -576,33 +603,102 @@ class Stepper {
   }
 }
 
-/**
- * Multi-container pods count as ready only when the pod itself, the primary
- * `runner` container, and every configured extra container are present and ready.
- */
-export function allPodContainersReady(
+type DeploymentRunner = Pick<
+  EngineRunner,
+  "runnerId" | "appId" | "plannedName" | "releaseDigest"
+> &
+  Pick<StoredRunnerLimits, "containersPerPod" | "replicas">;
+type Sidecars = readonly { name: string; image: { digest: string } }[];
+
+/** Every replica must have its own complete, unambiguous set of runner slots and healthy sidecars. */
+function allPodContainersReady(
   overview: Awaited<ReturnType<BunnyClient["getOverview"]>>,
-  extraContainers: readonly PoolExtraContainer[],
-  podId: string | null = null,
+  {
+    runnerId,
+    plannedName,
+    containersPerPod = 1,
+    replicas = 1,
+  }: DeploymentRunner,
+  registrations: readonly Registration[],
+  extraContainers: Sidecars,
 ): boolean {
   const pods = overview.regions.flatMap((region) => region.pods);
-  const matching = podId ? pods.filter((pod) => pod.name === podId) : pods;
-  if (matching.length === 0) return false;
-  const expectedNames = [
-    "runner",
-    ...extraContainers.map((container) => container.name),
-  ];
-  return matching.every((pod) => {
-    if (!isBunnyContainerReady({ status: pod.status })) return false;
-    if (pod.containers.length < expectedNames.length) return false;
-    const byName = new Map(
-      pod.containers.map((container) => [container.name, container]),
+  if (
+    !isBunnyContainerReady(overview) ||
+    overview.regions.some(
+      (region) =>
+        region.status !== undefined && region.status.toLowerCase() !== "active",
+    ) ||
+    pods.length !== replicas ||
+    overview.activeInstances !== replicas ||
+    overview.desiredInstances !== replicas ||
+    new Set(pods.map((pod) => pod.name)).size !== replicas ||
+    registrations.length !== containersPerPod * replicas ||
+    new Set(registrations.map((agent) => agent.id)).size !==
+      registrations.length
+  )
+    return false;
+
+  const runners = runnerContainerNames(containersPerPod);
+  const expectedNames = [...runners, ...extraContainers.map((c) => c.name)];
+  const agentNames = runners.map((_, index) =>
+    containersPerPod === 1
+      ? plannedName
+      : packedAgentName(plannedName, index + 1),
+  );
+  // A supervisor authenticates by renewal, has no pod tag and owns a single slot.
+  const supervised =
+    registrations.length === 1 &&
+    registrations[0]?.id === supervisorId(runnerId);
+  const byPod = Map.groupBy(registrations, (agent) => agent.bunnyPodId);
+  return pods.every((pod) => {
+    if (
+      !isBunnyContainerReady(pod) ||
+      pod.containers.length !== expectedNames.length
+    )
+      return false;
+    const agents = byPod.get(supervised ? null : pod.name);
+    if (agents?.length !== containersPerPod) return false;
+    const names = new Set(agents.map((agent) => agent.name));
+    if (!agentNames.every((name) => names.has(name))) return false;
+    const ready = new Set(
+      pod.containers.filter(isBunnyContainerReady).map((c) => c.name),
     );
-    return expectedNames.every((name) => {
-      const observed = byName.get(name);
-      return observed !== undefined && isBunnyContainerReady(observed);
-    });
+    return expectedNames.every((name) => ready.has(name));
   });
+}
+
+/** Use the same proof during creation and late recovery. Only read the template for a ready deployment. */
+export async function verifyRunnerDeployment(
+  overview: Awaited<ReturnType<BunnyClient["getOverview"]>>,
+  runner: DeploymentRunner,
+  registrations: readonly Registration[],
+  extraContainers: Sidecars,
+  readApp: (
+    id: string,
+  ) => Promise<Awaited<ReturnType<BunnyClient["getApp"]>> | null>,
+) {
+  if (
+    !runner.appId ||
+    !allPodContainersReady(overview, runner, registrations, extraContainers)
+  )
+    return "containers-not-ready";
+  const app = await readApp(runner.appId);
+  if (
+    !app ||
+    !isBunnyContainerReady(app) ||
+    app.id !== runner.appId ||
+    app.name !== runner.plannedName
+  )
+    return "containers-not-ready";
+  return allContainersMatchDigests(
+    app.containers,
+    isImageDigestPin(runner.releaseDigest) ? runner.releaseDigest : undefined,
+    extraContainers,
+    runner.containersPerPod ?? 1,
+  )
+    ? null
+    : "container-digest-mismatch";
 }
 
 // Keep the pre-refactor named export from this module.
@@ -649,6 +745,27 @@ function totalCapacity(
   return runners.reduce((sum, runner) => sum + runnerCapacity(runner), 0);
 }
 
+/** Each Bunny app pins all its replicas to one region. Balance the capacity
+ * that will remain after a create-first replacement retires its original. */
+function placementRegion(
+  pool: EngineState["pool"],
+  live: readonly EngineRunner[],
+  replacing?: string,
+): string {
+  if (!pool.additionalRegions?.length) return pool.region;
+  const occupied = new Map<string, number>();
+  for (const runner of live) {
+    if (runner.runnerId === replacing || !runner.region) continue;
+    const key = runner.region.toUpperCase();
+    occupied.set(key, (occupied.get(key) ?? 0) + runnerCapacity(runner));
+  }
+  const count = (region: string) => occupied.get(region.toUpperCase()) ?? 0;
+  return pool.additionalRegions.reduce(
+    (best, region) => (count(region) < count(best) ? region : best),
+    pool.region,
+  );
+}
+
 function runnerPackingStep(runner: EngineRunner): ScalePackingStep | undefined {
   const limits = runner.resourceLimits;
   const containersPerPod = limits?.containersPerPod ?? 1;
@@ -669,32 +786,162 @@ function runnerPackingStep(runner: EngineRunner): ScalePackingStep | undefined {
   };
 }
 
+// Orphaned runners still hold their slots. Only a retire-first replacement frees one before creation.
+function nextRunnerSlot(runners: readonly EngineRunner[], retiringId?: string) {
+  return freeSlot(
+    runners
+      .filter((runner) => runner.runnerId !== retiringId)
+      .map((runner) => runner.slot),
+  );
+}
+
+async function poolPackingPlan(
+  step: Stepper,
+  runnerCount: number,
+  podCeiling: PodResourceCeiling,
+  runnerLimits = step.state.pool.runnerResources?.limits,
+) {
+  const {
+    deps,
+    state: { pool },
+  } = step;
+  const packingLimits = deps.readPodPackingLimits
+    ? await deps.readPodPackingLimits()
+    : podPackingLimitsFromCeiling(
+        podCeiling,
+        deps.maxReplicasPerAppPerRegion ?? defaultMaxReplicasPerAppPerRegion,
+      );
+  return planRunnerPacking({
+    runnerCount,
+    ...runnerLimits,
+    extraContainers: pool.extraContainers ?? [],
+    region: pool.region,
+    ...(pool.runnerResources?.maxRunnersPerPod !== undefined
+      ? { maxRunnersPerPod: pool.runnerResources.maxRunnersPerPod }
+      : {}),
+    limits: {
+      ...packingLimits,
+      maxPodCpuCores: Math.min(
+        packingLimits.maxPodCpuCores,
+        podCeiling.cpuMillis / 1000,
+      ),
+      maxPodMemoryMiB: Math.min(
+        packingLimits.maxPodMemoryMiB,
+        Math.floor(podCeiling.memoryBytes / bytesPerMiB),
+      ),
+    },
+  });
+}
+
+const numberedRunnerName = /^runner-\d+$/;
+
+type PackingBlocker =
+  "replacement-packing-infeasible" | "replacement-packing-unknown";
+
+/** A replacement has one successor app. Keep its old shape when it still
+ * fits. Otherwise use whole, identical pods with exactly the same capacity. */
+async function replacementPacking(
+  step: Stepper,
+  previous: ScalePackingStep,
+  check: { ceiling?: PodResourceCeiling; retiringId?: string; refresh?: true },
+): Promise<ScalePackingStep | PackingBlocker> {
+  const { pool, runners } = step.state;
+  const count = previous.containersPerPod * previous.replicas;
+  // Bunny generates runner-N names for packed pods. Even a narrower shape
+  // would leave runnerContainer unable to distinguish a sidecar from a runner.
+  if (
+    pool.extraContainers?.some(({ name }) => numberedRunnerName.test(name)) ||
+    (count > 1 &&
+      (pool.routingBackend !== "buildkite" ||
+        pool.runnerResources?.overrides.length))
+  )
+    return "replacement-packing-infeasible";
+  const ceiling =
+    check.ceiling ??
+    (step.deps.readPodCeiling
+      ? await step.deps
+          .readPodCeiling(check.refresh ? "refresh" : "verified")
+          .catch(() => null)
+      : defaultPodResourceCeiling);
+  if (!ceiling) return "replacement-packing-unknown";
+  let limits: RunnerResourceLimits | undefined;
+  if (count === 1) {
+    // Singletons use the actual free slot and fill any unspecified share from the remaining pod.
+    const slot = nextRunnerSlot(runners, check.retiringId);
+    const layout = computePodHeadroom(
+      {
+        runnerLimits: resolveRunnerLimits(pool.runnerResources, slot),
+        extraContainers: pool.extraContainers ?? [],
+        volumes: pool.volumes ?? [],
+      },
+      ceiling,
+    );
+    if (layout.overLimit) return "replacement-packing-infeasible";
+    limits = {
+      cpuMillis: layout.runnerCpuMillis,
+      memoryMiB: layout.runnerMemoryMiB,
+    };
+  }
+  const plan = await poolPackingPlan(step, count, ceiling, limits).catch(
+    () => null,
+  );
+  if (!plan) return "replacement-packing-unknown";
+  if (!plan.ok) return "replacement-packing-infeasible";
+  // The Bunny write client caps requests at 32 runner containers and 100 replicas.
+  const width = Math.min(plan.runnersPerPod, 32);
+  const replicas = Math.min(plan.limitsUsed.maxReplicasPerAppPerRegion, 100);
+  if (previous.containersPerPod <= width && previous.replicas <= replicas)
+    return previous;
+  // A full pod plus a remainder would require a second app. A smaller exact
+  // divisor can still fit, e.g. three replicas of one when at most two fit.
+  for (
+    let containersPerPod = width;
+    containersPerPod >= 1;
+    containersPerPod--
+  ) {
+    if (count % containersPerPod === 0 && count / containersPerPod <= replicas)
+      return {
+        ...previous,
+        containersPerPod,
+        replicas: count / containersPerPod,
+      };
+  }
+  return "replacement-packing-infeasible";
+}
+
 async function resolveNextPackingStep(
   step: Stepper,
   live: readonly EngineRunner[],
   target: number,
   poolLimit: number,
   podCeiling: PodResourceCeiling,
-): Promise<{
-  containersPerPod: number;
-  replicas: number;
-  packingAppIndex?: number;
-  packingRole?: "primary" | "remainder";
-}> {
+): Promise<
+  | {
+      containersPerPod: number;
+      replicas: number;
+      packingAppIndex?: number;
+      packingRole?: "primary" | "remainder";
+    }
+  | PackingBlocker
+> {
   const { deps, state } = step;
   const { pool, limits } = state;
+  const progress = state.operation.progress as ScaleProgress;
+  if (progress.replacePacking) {
+    const next = await replacementPacking(step, progress.replacePacking, {
+      ceiling: podCeiling,
+    });
+    if (typeof next === "string") return next;
+    return {
+      containersPerPod: next.containersPerPod,
+      replicas: next.replicas,
+      packingAppIndex: next.appIndex,
+      packingRole: next.role,
+    };
+  }
   // Replicas and packed containers share an environment. Only one supervisor can own a rotating token.
   if (pool.routingBackend !== "buildkite")
     return { containersPerPod: 1, replicas: 1 };
-  const progress = state.operation.progress as ScaleProgress;
-  if ("replacePacking" in progress && progress.replacePacking) {
-    return {
-      containersPerPod: progress.replacePacking.containersPerPod,
-      replicas: progress.replacePacking.replicas,
-      packingAppIndex: progress.replacePacking.appIndex,
-      packingRole: progress.replacePacking.role,
-    };
-  }
   const requested = state.operation.target as {
     packing?: ScalePackingStep | readonly ScalePackingStep[];
   };
@@ -772,12 +1019,6 @@ async function resolveNextPackingStep(
     return { containersPerPod: 1, replicas: 1 };
   }
 
-  const packingLimits = deps.readPodPackingLimits
-    ? await deps.readPodPackingLimits()
-    : podPackingLimitsFromCeiling(
-        podCeiling,
-        deps.maxReplicasPerAppPerRegion ?? defaultMaxReplicasPerAppPerRegion,
-      );
   const planMaxRunners = Math.max(
     target,
     Math.min(
@@ -785,23 +1026,7 @@ async function resolveNextPackingStep(
       limits.operatingMaximum ?? limits.poolCeiling ?? target,
     ),
   );
-  const plan = planRunnerPacking({
-    runnerCount: planMaxRunners,
-    ...(resources.limits.cpuMillis !== undefined
-      ? { cpuMillis: resources.limits.cpuMillis }
-      : {}),
-    ...(resources.limits.memoryMiB !== undefined
-      ? { memoryMiB: resources.limits.memoryMiB }
-      : {}),
-    extraContainers: (pool.extraContainers ?? []).map(
-      ({ name, cpuMillis, memoryMiB }) => ({ name, cpuMillis, memoryMiB }),
-    ),
-    region: pool.region,
-    ...(resources.maxRunnersPerPod !== undefined
-      ? { maxRunnersPerPod: resources.maxRunnersPerPod }
-      : {}),
-    limits: packingLimits,
-  });
+  const plan = await poolPackingPlan(step, planMaxRunners, podCeiling);
   if (
     !plan.ok ||
     (plan.runnersPerPod <= 1 &&
@@ -1117,40 +1342,24 @@ async function scale(
     const registered =
       matches.length >= expectedAgents ? matches[0] : undefined;
     if (registered) {
-      if (pool.extraContainers?.length) {
-        let overview: Awaited<ReturnType<typeof deps.bunny.getOverview>>;
+      const pins =
+        runner.resourceLimits?.sidecarPins ?? pool.extraContainers ?? [];
+      if (expectedAgents > 1 || pins.length > 0) {
+        let failure: Awaited<ReturnType<typeof verifyRunnerDeployment>>;
         try {
-          overview = await deps.bunny.getOverview(runner.appId);
+          failure = await verifyRunnerDeployment(
+            await deps.bunny.getOverview(runner.appId),
+            { ...runner.resourceLimits, ...runner },
+            matches,
+            pins,
+            (id) => deps.bunny.getApp(id),
+          );
         } catch (error) {
           return retry(`containers-unknown-${errorKind(error)}`);
         }
-        if (
-          !allPodContainersReady(
-            overview,
-            pool.extraContainers,
-            registered.bunnyPodId,
-          )
-        ) {
-          return retry("containers-not-ready");
-        }
-        let app: Awaited<ReturnType<typeof deps.bunny.getApp>>;
-        try {
-          app = await deps.bunny.getApp(runner.appId);
-        } catch (error) {
-          return retry(`containers-unknown-${errorKind(error)}`);
-        }
-        const expectedRunnerDigest = isImageDigestPin(runner.releaseDigest)
-          ? runner.releaseDigest
-          : undefined;
-        if (
-          !allContainersMatchDigests(
-            app.containers,
-            expectedRunnerDigest,
-            pool.extraContainers,
-          )
-        ) {
-          return step.finish("needs_attention", "container-digest-mismatch");
-        }
+        if (failure === "container-digest-mismatch")
+          return step.finish("needs_attention", failure);
+        if (failure) return retry(failure);
       }
       // Buildkite smoke targets a long-lived agent. A supervised successor
       // proves its identity through renewal and never exposes a Buildkite ID.
@@ -1325,16 +1534,22 @@ async function scale(
       stopped.powerOff ? "pool-off" : "fleet-stopped",
     );
 
-  // An empty pool has no outdated runner to trigger another upgrade. Keep the
-  // same operation and its smoke check through temporary admission failures.
+  // A removed original cannot trigger another replacement on the next
+  // pass. Keep its exact restoration target through transient admission failures.
+  const restoringForced =
+    state.operation.kind === "replace-runner" &&
+    (state.operation.target as { force?: unknown }).force === true &&
+    progress.restoreTo !== undefined &&
+    !progress.thenRetire;
   const blocked = async (
     reason: string,
     extra: Partial<Pick<OperationStep, "updateRunner">> = {},
   ): Promise<AdvanceResult> => {
     if (
-      liveCapacity ||
-      progress.restoreTo !== 1 ||
-      !isReleaseUpgrade(state.operation)
+      !restoringForced &&
+      (liveCapacity ||
+        progress.restoreTo !== 1 ||
+        !isReleaseUpgrade(state.operation))
     )
       return step.finish("deferred", reason, extra);
     const nextAt = Math.min(deps.now() + pollMs, state.operation.deadline);
@@ -1384,13 +1599,16 @@ async function scale(
   if (apps.length + limits.pendingCreates >= limits.applicationQuota) {
     return blocked("application-quota");
   }
-  // Every runner not yet deleted, orphaned ones included, still holds its slot.
-  const slot = freeSlot(state.runners.map(({ slot: used }) => used));
+  const slot = nextRunnerSlot(state.runners);
   const plannedName = runnerName(pool.namePattern, slot);
+  const plannedRegion = placementRegion(pool, live, progress.thenRetire);
   const resourceLimits = resolveRunnerLimits(pool.runnerResources, slot);
-  const podCeiling = deps.readPodCeiling
-    ? await deps.readPodCeiling()
-    : defaultPodResourceCeiling;
+  const podCeiling = !deps.readPodCeiling
+    ? defaultPodResourceCeiling
+    : restoringForced && progress.replacePacking
+      ? await deps.readPodCeiling("verified").catch(() => null)
+      : await deps.readPodCeiling();
+  if (!podCeiling) return blocked("replacement-packing-unknown");
   const packingStep = await resolveNextPackingStep(
     step,
     live,
@@ -1398,6 +1616,7 @@ async function scale(
     poolLimit,
     podCeiling,
   );
+  if (typeof packingStep === "string") return blocked(packingStep);
   const { containersPerPod, replicas } = packingStep;
   const addingCapacity = containersPerPod * replicas;
   if (liveCapacity + addingCapacity > poolLimit) return blocked("pool-ceiling");
@@ -1437,24 +1656,25 @@ async function scale(
     containersPerPod > 1 ||
     replicas > 1 ||
     packingStep.packingAppIndex !== undefined;
-  const storedLimits: StoredRunnerLimits | undefined =
-    Object.keys(resourceLimits).length > 0 || hasPackingMeta
+  const storedLimits: StoredRunnerLimits = {
+    ...resourceLimits,
+    sidecarPins: (pool.extraContainers ?? []).map(({ name, image }) => ({
+      name,
+      image: { digest: image.digest },
+    })),
+    ...(hasPackingMeta
       ? {
-          ...resourceLimits,
-          ...(hasPackingMeta
-            ? {
-                containersPerPod,
-                replicas,
-                ...(packingStep.packingAppIndex !== undefined
-                  ? { packingAppIndex: packingStep.packingAppIndex }
-                  : {}),
-                ...(packingStep.packingRole !== undefined
-                  ? { packingRole: packingStep.packingRole }
-                  : {}),
-              }
+          containersPerPod,
+          replicas,
+          ...(packingStep.packingAppIndex !== undefined
+            ? { packingAppIndex: packingStep.packingAppIndex }
+            : {}),
+          ...(packingStep.packingRole !== undefined
+            ? { packingRole: packingStep.packingRole }
             : {}),
         }
-      : undefined;
+      : {}),
+  };
   if (apps.some(({ name }) => name === plannedName)) {
     // An app the database doesn't know already has this name.
     return step.finish("needs_attention", "runner-name-taken");
@@ -1597,6 +1817,7 @@ async function scale(
           poolId: pool.poolId,
           slot,
           plannedName,
+          plannedRegion,
           releaseDigest: resolvedImage.digest,
           releaseVersion: pool.desiredVersion,
           createRequestKey: `${state.operation.id}:${slot}`,
@@ -1612,9 +1833,7 @@ async function scale(
           ...(deps.telemetryUrl !== undefined
             ? { telemetryUrl: deps.telemetryUrl }
             : {}),
-          ...(storedLimits !== undefined
-            ? { resourceLimits: storedLimits }
-            : {}),
+          resourceLimits: storedLimits,
           ...(sizeLabel ? { sizeLabel } : {}),
           configRevision: pool.configRevision,
           volumeGb: layout.totalVolumeGb * replicas,
@@ -1654,16 +1873,17 @@ async function scale(
       stop.powerOff ? "pool-off" : "fleet-stopped",
       { updateRunner: { runnerId, state: "deleted", deletedAt: deps.now() } },
     );
-  if (deps.now() - intentAt >= dispatchWindowMs) {
+  const replan = async (outcome: string) => {
     await step.commit({
       phase: "inspect",
       progress: { ...carry },
       nextAt: deps.now(),
-      outcome: "dispatch-late",
+      outcome,
       updateRunner: { runnerId, state: "deleted", deletedAt: deps.now() },
     });
-    return { nextAt: deps.now(), outcome: "dispatch-late" };
-  }
+    return { nextAt: deps.now(), outcome };
+  };
+  if (deps.now() - intentAt >= dispatchWindowMs) return replan("dispatch-late");
   if (deps.now() >= state.operation.deadline) {
     // Withheld at the deadline: nothing was sent, so free the slot and stop.
     return step.finish("deferred", "deadline", {
@@ -1676,6 +1896,10 @@ async function scale(
     });
   }
 
+  // Finish the provider reads before the final lease and placement check.
+  const dispatchCeiling = deps.readPodCeiling
+    ? await deps.readPodCeiling()
+    : podCeiling;
   // Persist the transition before a write can leave the process. Older create intents without
   // dispatchPending already mean a request could have been sent and still require readback.
   await step.commit({
@@ -1709,11 +1933,12 @@ async function scale(
     });
   }
 
+  // A concurrent setup save may have removed the chosen region since intent.
+  if (finalStop.configRevision !== pool.configRevision)
+    return replan("runner-configuration-changed");
+
   let appId: string;
   try {
-    const dispatchCeiling = deps.readPodCeiling
-      ? await deps.readPodCeiling()
-      : podCeiling;
     if (
       validatePodLayout(
         {
@@ -1750,7 +1975,7 @@ async function scale(
         : undefined);
     const created = await deps.bunnyWrite.createRunnerApp({
       name: plannedName,
-      region: pool.region,
+      region: plannedRegion,
       registryId: resolvedImage.registryId,
       image: {
         namespace: resolvedImage.namespace,
@@ -2517,7 +2742,7 @@ function runnerContainer<
   if (containers.length === 1) return containers[0] ?? null;
   const runners = containers.filter(({ name }) => name === "runner");
   return runners.length === 1 &&
-    !containers.some(({ name }) => /^runner-\d+$/.test(name))
+    !containers.some(({ name }) => numberedRunnerName.test(name))
     ? (runners[0] ?? null)
     : null;
 }
@@ -3075,6 +3300,88 @@ async function chooseRetirement(
   return step.later(now + pollMs, "retirement-identity-unknown");
 }
 
+/** Check the original app even if its agents have gone or the limits service is down.
+ * Only a still-present, owned app can go back through the normal dispatch checks. */
+async function readForcedDelete(
+  step: Stepper,
+  intent: ForcedDelete,
+): Promise<AdvanceResult | null> {
+  const { state, operation, deps, now } = step;
+  const runner = state.runners.find(
+    ({ runnerId }) => runnerId === operation.runnerId,
+  );
+  const app = await deps.bunny
+    .getApp(intent.forcedDeleteApp)
+    .catch((error: unknown) =>
+      errorKind(error) === "not-found" ? null : undefined,
+    );
+  const finished = operation.finishedAt !== null;
+  if (app !== null) {
+    if (finished) {
+      // As in normal drain readback, a surviving app alone cannot prove
+      // the delete failed. Require a live registration past settlement.
+      if (
+        now >= operation.deadline + deleteSettleMs &&
+        app &&
+        runner &&
+        runner.appId === intent.forcedDeleteApp &&
+        runner.plannedName === app.name &&
+        app.id === runner.appId
+      ) {
+        const registrations = await step.routing
+          .listRegistrations(deps, state.pool.queueId)
+          .catch(() => null);
+        if (
+          registrations?.some((registration) =>
+            step.routing.isReady(
+              registration,
+              runner.appId,
+              state.pool.queueKey,
+              runner.releaseVersion ?? state.pool.desiredVersion,
+            ),
+          )
+        )
+          return step.reconciled(false, "retirement-expired");
+      }
+      return step.reconciled(true, "forced-delete-unconfirmed");
+    }
+    if (now >= operation.deadline)
+      return step.finish("needs_attention", "forced-delete-unconfirmed");
+    if (!app) return step.later(now + pollMs, "retirement-identity-unknown");
+    if (
+      !runner ||
+      runner.appId !== app.id ||
+      runner.plannedName !== app.name ||
+      !forcedReplacement(operation, runner)
+    )
+      return step.finish("needs_attention", "retirement-identity-invalid");
+    return null;
+  }
+  const change =
+    runner && runner.appId === intent.forcedDeleteApp
+      ? { updateRunner: missingAppRunnerChange(runner, deps.now()) }
+      : {};
+  if (!intent.forcedRestore)
+    return finished
+      ? step.reconciled(false, "forced-retirement", change)
+      : step.finish("done", null, change);
+  // The uncertain operation still owns the capacity slot. Resume only
+  // the missing successor, through normal scale authorization and admission.
+  const nextAt = deps.now();
+  await step.commit({
+    phase: "inspect",
+    forcedRestoreDeadline: Math.max(
+      operation.deadline,
+      nextAt + registrationTimeoutMs,
+    ),
+    progress: intent.forcedRestore,
+    outcome: "forced-retirement",
+    nextAt,
+    ...change,
+  });
+  return { nextAt, outcome: "forced-retirement" };
+}
+
 /** `retire-runner` and `replace-runner` act on the runner named in the operation. */
 async function retireOne(step: Stepper): Promise<AdvanceResult> {
   const { state, now } = step;
@@ -3225,7 +3532,6 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
       return step.finish("deferred", "retirement-pre-existing-pause");
     }
     const occupied = totalCapacity(state.runners.filter(occupying));
-    const replacePacking = runnerPackingStep(runner);
     const { limits } = state;
     const poolLimit = Math.min(
       limits.poolCeiling ?? 0,
@@ -3235,12 +3541,23 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
     const quotaRoom =
       limits.applicationQuota !== null &&
       apps.length + limits.pendingCreates < limits.applicationQuota;
-    if (
+    const createFirst =
+      !step.pendingForcedDelete &&
       occupied + expectedAgents <= poolLimit &&
       limits.fleetCeiling !== null &&
       limits.fleetOccupied + expectedAgents <= limits.fleetCeiling &&
-      quotaRoom
-    ) {
+      quotaRoom;
+    const previous = runnerPackingStep(runner);
+    const replacePacking =
+      previous &&
+      (await replacementPacking(
+        step,
+        previous,
+        createFirst ? {} : { retiringId: runner.runnerId },
+      ));
+    if (typeof replacePacking === "string")
+      return step.finish("deferred", replacePacking);
+    if (createFirst) {
       // Headroom allows the successor first, so healthy capacity never dips.
       await step.commit({
         phase: "inspect",
@@ -3676,6 +3993,17 @@ async function forceRetirement(
       .catch(() => null);
     if (!registrations)
       return step.later(now + pollMs, "retirement-identity-unknown");
+    if (replacePacking) {
+      const next = await replacementPacking(step, replacePacking, {
+        retiringId: runner.runnerId,
+        refresh: true,
+      });
+      if (typeof next === "string") return step.finish("deferred", next);
+    }
+    const replacement = forcedReplacement(state.operation, runner);
+    const progress = state.operation.progress as ScaleProgress;
+    const priorDelete = step.pendingForcedDelete?.forcedDeleteApp === appId;
+    const note = `MagicKites ${replacement ? "forced replacement" : "force stop"} (${state.operation.id})`;
     await Promise.all(
       registrations.map(async (registration) => {
         const status = await step.routing
@@ -3684,7 +4012,7 @@ async function forceRetirement(
         if (status && !status.paused)
           await step.routing
             .holdIntake(deps, registration.id, {
-              note: `MagicKites ${forcedReplacement(state.operation, runner) ? "forced replacement" : "force stop"} (${state.operation.id})`,
+              note,
               timeoutInMinutes: 10,
             })
             .catch(() => {});
@@ -3698,11 +4026,77 @@ async function forceRetirement(
             .catch(() => {});
       }),
     );
+    // An interrupted DELETE may still remove this app asynchronously. Keep
+    // that evidence through restarts and subsequent rejected attempts.
+    if (replacement && !priorDelete) {
+      await step.commit({
+        phase: step.phase,
+        progress: {
+          ...progress,
+          forcedDeleteApp: appId,
+          ...(restoreTo === undefined
+            ? {}
+            : {
+                forcedRestore: {
+                  restoreTo,
+                  ...(replacePacking ? { replacePacking } : {}),
+                },
+              }),
+        },
+        uncertain: true,
+        nextAt: deps.now() + pollMs,
+        outcome: "forced-delete-intent",
+      });
+    }
     try {
       await deps.bunnyWrite.deleteApp(appId);
       // A successful DELETE is asynchronous. Only a 404 confirms absence.
       volumeEndUnconfirmed = true;
     } catch (error) {
+      // The next attempt can fail its packing checks before reaching this
+      // app. Undo our holds on a definite refusal while ownership is known.
+      if (
+        replacement &&
+        !priorDelete &&
+        error instanceof ProviderWriteError &&
+        !error.details.uncertain &&
+        error.kind !== "not-found"
+      ) {
+        await Promise.all(
+          registrations.map(async (registration) => {
+            // A supervisor carries status in the registration itself.
+            const current = await step.routing
+              .readRegistration(deps, registration.id)
+              .catch(() => null);
+            if (
+              !current ||
+              current.id !== registration.id ||
+              current.bunnyAppId !== appId ||
+              current.queue !== registration.queue
+            )
+              return;
+            const status = await step.routing
+              .status(deps, current)
+              .catch(() => null);
+            if (!status?.paused || status.pausedNote !== note) return;
+            const stop = await leaseAndFleetStop(
+              deps.store,
+              step.lease,
+              state.pool.poolId,
+            ).catch(() => null);
+            if (stop?.lease && !stop.hold && !stop.powerOff)
+              await step.routing
+                .releaseIntake(deps, registration.id, note)
+                .catch(() => {});
+          }),
+        );
+        return step.wait(
+          step.phase,
+          progress,
+          deps.now() + pollMs,
+          `forced-delete-${errorKind(error)}`,
+        );
+      }
       if (!(error instanceof ProviderWriteError && error.kind === "not-found"))
         return step.later(now + pollMs, `forced-delete-${errorKind(error)}`);
     }
@@ -4001,6 +4395,14 @@ async function continueRetirement(
         `successor-health-read-${successor.error}`,
       );
     if (stranded && successor === "working") {
+      if (progress.replacePacking) {
+        const next = await replacementPacking(step, progress.replacePacking, {
+          retiringId: progress.runnerId,
+          refresh: true,
+        });
+        if (typeof next === "string")
+          return step.later(now + reconcileMs, next);
+      }
       // Recheck the app after any successor reads, and confirm the stored owner before dispatch.
       const latest = await deps.bunny.getApp(plan.appId).catch(() => null);
       const container = latest ? runnerContainer(latest.containers) : null;
@@ -4299,6 +4701,14 @@ async function continueRetirement(
               ? `successor-health-read-${health.error}`
               : "successor-unhealthy",
           );
+      }
+      // The saved setup or provider limits can change while the original drains.
+      if (command.kind === "delete-app" && progress.replacePacking) {
+        const next = await replacementPacking(step, progress.replacePacking, {
+          retiringId: progress.runnerId,
+          refresh: true,
+        });
+        if (typeof next === "string") return skip(next, next);
       }
       if (command.kind === "delete-app" && !(await stillOwned()))
         return skip("delete-ownership-unconfirmed");

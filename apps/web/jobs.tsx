@@ -648,15 +648,17 @@ export function retryBuildLabel(
   highPriority: boolean,
 ) {
   const target =
-    group.jobs.length === 1
-      ? "1 failed job"
-      : `all ${group.jobs.length} failed jobs`;
+    group.jobs.length === 0
+      ? "failed jobs"
+      : group.jobs.length === 1
+        ? "1 failed job"
+        : `all ${group.jobs.length} failed jobs`;
   return `Retry ${target} in ${group.pipelineName} #${group.buildNumber}${highPriority ? " with high priority" : ""}`;
 }
 
 function failedColumns(
   controlsDisabled: boolean,
-  canManage: (job: Job) => boolean,
+  canRetry: (job: RecentFailedJobView) => boolean,
   executeRetry: (job: RecentFailedJobView, high: boolean) => void,
   executeRetryBuild: (group: FailedBuildGroup, high: boolean) => void,
 ): DataTableColumn<FailedRow>[] {
@@ -738,13 +740,13 @@ function failedColumns(
         ) : (
           <JobActions job={job}>
             <DropdownMenuItem
-              disabled={controlsDisabled || !canManage(job)}
+              disabled={controlsDisabled || !canRetry(job)}
               onSelect={() => void executeRetry(job, false)}
             >
               Retry job
             </DropdownMenuItem>
             <DropdownMenuItem
-              disabled={controlsDisabled || !canManage(job)}
+              disabled={controlsDisabled || !canRetry(job)}
               onSelect={() => void executeRetry(job, true)}
             >
               Retry with high priority
@@ -752,13 +754,13 @@ function failedColumns(
             {group && (
               <>
                 <DropdownMenuItem
-                  disabled={controlsDisabled || !group.jobs.some(canManage)}
+                  disabled={controlsDisabled || !group.jobs.length}
                   onSelect={() => void executeRetryBuild(group, false)}
                 >
                   {retryBuildLabel(group, false)}
                 </DropdownMenuItem>
                 <DropdownMenuItem
-                  disabled={controlsDisabled || !group.jobs.some(canManage)}
+                  disabled={controlsDisabled || !group.jobs.length}
                   onSelect={() => void executeRetryBuild(group, true)}
                 >
                   {retryBuildLabel(group, true)}
@@ -1297,11 +1299,20 @@ export function JobsPanel({
   const waiting = scoped.waiting.filter((job) => matchesJob(job, query));
   const holds = scoped.holds.filter((job) => matchesJob(job, query));
   const live: LiveJob[] = [...running, ...waiting, ...holds];
-  const failed: FailedRow[] = failedGroups.flatMap((group) =>
-    group.jobs
+  function canRetry(job: RecentFailedJobView) {
+    return job.retryEligible && canManage(job);
+  }
+  const failed: FailedRow[] = failedGroups.flatMap((group) => {
+    // A build can span pools. Its first row may no longer have a retry route.
+    const retry = {
+      ...group,
+      poolId: activePoolId || null,
+      jobs: group.jobs.filter(canRetry),
+    };
+    return group.jobs
       .filter((job) => matchesJob(job, query))
-      .map((job, index) => ({ job, group: index === 0 ? group : null })),
-  );
+      .map((job, index) => ({ job, group: index === 0 ? retry : null }));
+  });
   const github = selectedPool
     ? selectedPool.awaitingApproval !== undefined
     : data?.githubPolicy;
@@ -1615,7 +1626,7 @@ export function JobsPanel({
           }
           columns={failedColumns(
             controlsDisabled,
-            canManage,
+            canRetry,
             executeRetry,
             executeRetryBuild,
           )}

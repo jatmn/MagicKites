@@ -23,30 +23,54 @@ const proposedMode = (scalingJson?: string) =>
     ? currentMode("$poolId")
     : "json_extract($scaling, '$.mode')";
 
+/** The source and destination remain occupied until the last old runner leaves.
+ * Agents listen by key, while the API identifies queues by ID. */
+export const activePoolQueues = `(
+  WITH moving AS (
+    SELECT DISTINCT pool_id, json_extract(previous_queue_json, '$.clusterId') AS cluster_id,
+      json_extract(previous_queue_json, '$.queueId') AS queue_id, json_extract(previous_queue_json, '$.queueKey') AS queue_key
+    FROM runners WHERE deleted_at IS NULL AND previous_queue_json IS NOT NULL
+  )
+  SELECT pool_id, cluster_id, queue_id, queue_key, pool_id IN (SELECT pool_id FROM moving) AS reserved
+    FROM pools WHERE archived_at IS NULL AND cluster_id IS NOT NULL AND queue_id IS NOT NULL
+  UNION ALL SELECT pool_id, cluster_id, queue_id, queue_key, 1 FROM moving
+)`;
+
 /** Queue demand belongs to a single pool. Check both sides inside the write transaction. */
 export function queueAssignmentGuard(
   poolId: string,
   change: {
     clusterId?: string | null;
     queueId?: string | null;
+    queueKey?: string | null;
     scalingJson?: string;
   },
+  rolling = false,
 ) {
+  // A live move needs exclusive use of both queues until the last old app leaves.
   // A policy-only edit must always be able to leave Queue mode on an already shared queue.
   const mode = proposedMode(change.scalingJson);
   return guard(
     "queue-in-use",
     `NOT EXISTS (
-    SELECT 1 FROM pools AS other
-    WHERE other.pool_id <> $poolId AND other.archived_at IS NULL
-      AND other.cluster_id = coalesce($cluster, (SELECT cluster_id FROM pools WHERE pool_id = $poolId)) COLLATE NOCASE
-      AND other.queue_id = coalesce($queue, (SELECT queue_id FROM pools WHERE pool_id = $poolId)) COLLATE NOCASE
-      AND (${mode} = 'queue' OR ($queue IS NOT NULL AND ${currentMode("other.pool_id")} = 'queue'))
+    WITH requested AS (
+      SELECT coalesce($cluster, (SELECT cluster_id FROM pools WHERE pool_id = $poolId)) AS cluster_id,
+        coalesce($queue, (SELECT queue_id FROM pools WHERE pool_id = $poolId)) AS queue_id, $queueKey AS queue_key
+      UNION ALL SELECT cluster_id, queue_id, queue_key FROM pools WHERE $roll = 1 AND pool_id = $poolId
+    )
+    SELECT 1 FROM ${activePoolQueues} AS other JOIN requested
+      ON other.cluster_id = requested.cluster_id COLLATE NOCASE
+        AND (other.queue_id = requested.queue_id COLLATE NOCASE
+          OR (($roll = 1 OR other.reserved) AND other.queue_key = requested.queue_key COLLATE NOCASE))
+    WHERE other.pool_id <> $poolId AND ($roll = 1 OR ${mode} = 'queue'
+      OR ($queue IS NOT NULL AND (other.reserved OR ${currentMode("other.pool_id")} = 'queue')))
   )`,
     {
       $poolId: poolId,
+      $roll: rolling ? 1 : 0,
       $cluster: change.clusterId ?? null,
       $queue: change.queueId ?? null,
+      $queueKey: change.queueKey ?? null,
       ...(change.scalingJson === undefined
         ? {}
         : { $scaling: change.scalingJson }),

@@ -9,8 +9,10 @@ import { recordAnalyticsJobsBatch } from "../../../packages/control/store/analyt
 import type { JobHistoryPage } from "../../../packages/control/store/job-history.ts";
 import { readActivity } from "../../../packages/control/store/activity.ts";
 import {
+  archivePool,
   createPool,
   markRunnerAppMissing,
+  setPoolConfiguration,
 } from "../../../packages/control/store/operations.ts";
 import { recordJobResources } from "../../../packages/control/store/telemetry.ts";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
@@ -184,6 +186,7 @@ async function createTestHarness(
     >;
     pools?: PoolSnapshot[];
     live?: BuildkiteLiveJobsSnapshot;
+    reportedJob?: string;
     inPlaceReorder?: boolean;
     requeueFail?: boolean;
     listLiveJobs?:
@@ -193,6 +196,7 @@ async function createTestHarness(
           force?: boolean;
         }) => Promise<BuildkiteLiveJobsSnapshot>);
     nowMs?: number;
+    poolCreatedAt?: number;
     thresholdSeconds?: number;
     approvalGuard?: (
       user: number,
@@ -243,7 +247,7 @@ async function createTestHarness(
         runnerRefreshMinutes: null,
       }),
       actorId: "100",
-      now: nowMs,
+      now: options.poolCreatedAt ?? nowMs - 600_000,
       namePrefix: prefix,
     });
   }
@@ -319,6 +323,7 @@ async function createTestHarness(
         label: "E2E",
         state: "canceled",
         failureReason: "Canceled",
+        queuedAt: nowMs - 22_000,
         finishedAt: nowMs - 20_000,
       }),
     ],
@@ -395,7 +400,13 @@ async function createTestHarness(
             throttledSeconds: 0,
             buildsBytes: 1_500_000_000,
             leftovers: [],
-            job: null,
+            job: options.reportedJob
+              ? {
+                  id: options.reportedJob,
+                  peakMemoryBytes: null,
+                  cpuSeconds: null,
+                }
+              : null,
           }
         : null,
     buildkite: {
@@ -1016,6 +1027,16 @@ test("reorder supports up/down/top in place and cancel-and-requeue fallback with
 
 test("retry and retry-build support normal and high priority retries and record audit entries", async () => {
   const h = await createTestHarness();
+  // A later change to an unrelated key leaves A's direct jobs retryable.
+  expect(
+    await setPoolConfiguration(h.store, {
+      poolId: "pool-b",
+      revision: 0,
+      actor: "100",
+      now: 1_700_000_600_000,
+      queue: { clusterId: "cluster", queueId: "other", queueKey: "other" },
+    }),
+  ).toBe("saved");
 
   const retrySingle = await h.post(
     "/v1/jobs/retry",
@@ -1059,6 +1080,158 @@ test("retry and retry-build support normal and high priority retries and record 
   expect(activity.some((e) => e.action === "retry-job")).toBe(true);
   expect(activity.some((e) => e.action === "retry-build")).toBe(true);
 });
+
+test("reusing a Buildkite queue never transfers past jobs or retry grants", async () => {
+  // A drained and handed its queue to B between the two failures.
+  const now = 1_700_000_575_000;
+  const h = await createTestHarness({
+    grants: "200:manager:pool-a,300:manager:pool-b",
+    nowMs: now + 25_000,
+  });
+  await h.store.runBatch([
+    {
+      sql: "UPDATE runners SET state = 'deleted', deleted_at = $at",
+      args: { $at: now },
+    },
+  ]);
+  async function move(index: number, queueKey: string) {
+    const pool = h.pools[index];
+    if (!pool) throw new Error("Missing test pool");
+    expect(
+      await setPoolConfiguration(h.store, {
+        poolId: pool.id,
+        revision: 0,
+        actor: "100",
+        now,
+        queue: { clusterId: "cluster", queueId: queueKey, queueKey },
+      }),
+    ).toBe("saved");
+    h.pools[index] = {
+      ...pool,
+      queue: queueKey,
+      current: null,
+      queueAgents: [],
+    };
+  }
+  await move(0, "ci-next");
+  await move(1, "ci-linux");
+  // This command never started. Its later cancellation cannot transfer it to B.
+  h.liveSnapshot.recentFailed.push(
+    makeJob({
+      id: requeuedJobId,
+      buildNumber: 11,
+      state: "canceled",
+      queuedAt: now - 1,
+      finishedAt: now + 1,
+    }),
+  );
+  const failures = async (user: number) =>
+    (
+      (await (await h.get("/v1/jobs", user)).json()) as JobsSnapshot
+    ).recentFailed.map((job) => job.id);
+  // Until provider history arrives, only the job after the handoff is attributable.
+  expect(await failures(300)).toEqual([failedJob2Id]);
+  await h.store.runBatch([
+    {
+      sql: `INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, started_at, finished_at, outcome, source)
+      VALUES ($job, 'runner-1', 'pool-a', 'DE', 0, 1, 'failed', 'buildkite')`,
+      args: { $job: failedJob1Id },
+    },
+  ]);
+  expect(await failures(300)).toEqual([failedJob2Id]);
+  expect(await failures(200)).toEqual([failedJob1Id]);
+  expect(
+    (await (await h.get("/v1/jobs", 200)).json()).recentFailed,
+  ).toMatchObject([{ id: failedJob1Id, retryEligible: false }]);
+
+  const build = { pipelineSlug: "app", buildNumber: 11 };
+  const retry = (user: number, jobId = failedJob1Id) =>
+    h.post("/v1/jobs/retry", { ...build, jobId }, user);
+  expect((await retry(200)).status).toBe(404);
+  expect((await retry(300)).status).toBe(404);
+  expect((await retry(300, requeuedJobId)).status).toBe(404);
+  expect(h.calls.retried).toEqual([]);
+  expect((await h.post("/v1/jobs/retry-build", build, 300)).status).toBe(200);
+  expect(h.calls.retriedBuilds[0]?.jobIds).toEqual([failedJob2Id]);
+
+  // An overlapping route outside B's view also blocks the queue fallback.
+  await h.store.runBatch([
+    { sql: "UPDATE pools SET queue_key = 'ci-linux' WHERE pool_id = 'pool-a'" },
+  ]);
+  expect(await failures(300)).toEqual([]);
+
+  // An earlier shared dispatch to A rules out attributing the second job by queue alone.
+  await h.store.runBatch([
+    { sql: "UPDATE pools SET queue_key = 'ci-next' WHERE pool_id = 'pool-a'" },
+    {
+      sql: "INSERT INTO queue_receipts (id, buildkite_id, pool_id) VALUES (1, $job, 'pool-a')",
+      args: { $job: failedJob2Id },
+    },
+    {
+      sql: `INSERT INTO runner_claims (claim_id, runner_id, job_id, pool_id, claimed_at, expires_at, dispatched_at)
+           VALUES ('claim', 'runner-1', 1, 'pool-a', 1, 3, 2)`,
+    },
+  ]);
+  expect(await failures(300)).toEqual([]);
+  expect((await h.post("/v1/jobs/retry-build", build, 300)).status).toBe(404);
+});
+
+test.each(["creation", "move", "archive", "legacy"])(
+  "queue fallback excludes failures before sole ownership by %s",
+  async (boundary) => {
+    const now = 1_700_000_575_000;
+    const h = await createTestHarness({
+      nowMs: now + 25_000,
+      ...(boundary === "creation" ? { poolCreatedAt: now } : {}),
+    });
+    if (boundary !== "creation") {
+      // A scoped manager cannot see B. It shared the key before leaving.
+      await h.store.runBatch([
+        { sql: "UPDATE pools SET queue_key='ci-linux' WHERE pool_id='pool-b'" },
+      ]);
+      if (boundary === "archive") {
+        expect(await archivePool(h.store, "pool-b", 0, "100", now)).toBe(
+          "archived",
+        );
+      } else {
+        expect(
+          await setPoolConfiguration(h.store, {
+            poolId: "pool-b",
+            revision: 0,
+            actor: "100",
+            now,
+            queue: { clusterId: "cluster", queueId: "gpu", queueKey: "ci-gpu" },
+          }),
+        ).toBe("saved");
+        if (boundary === "legacy")
+          await h.store.runBatch([
+            {
+              sql: "UPDATE operations SET progress_json='{}' WHERE kind='pool-configuration'",
+            },
+          ]);
+      }
+    }
+    expect(
+      (await (await h.get("/v1/jobs", 200)).json()).recentFailed,
+    ).toMatchObject([{ id: failedJob2Id, retryEligible: true }]);
+    const build = { pipelineSlug: "app", buildNumber: 11 };
+    expect(
+      (await h.post("/v1/jobs/retry", { ...build, jobId: failedJob1Id }, 200))
+        .status,
+    ).toBe(404);
+    expect(
+      (
+        await h.post(
+          "/v1/jobs/retry-build",
+          { ...build, jobIds: [failedJob1Id] },
+          200,
+        )
+      ).status,
+    ).toBe(404);
+    expect(h.calls.retried).toEqual([]);
+    expect(h.calls.retriedBuilds).toEqual([]);
+  },
+);
 
 test("oldest-wait threshold surfaces a queue-wait-high alert in computeAlerts", async () => {
   const h = await createTestHarness({ thresholdSeconds: 300 });
@@ -2472,6 +2645,7 @@ test("finished jobs report how they ended in Jobs and history, with MagicKites c
       id: runningJobId,
       label: "Unit tests",
       state: "canceled",
+      startedAt: at - 90_000,
       signal: "SIGTERM",
       signalReason: "cancel",
       finishedAt: at,
@@ -2879,6 +3053,75 @@ test("only pool managers can move waiting receipts, including one place within a
   expect(h.calls.reprioritized).toHaveLength(0);
 });
 
+test("shared Buildkite usage requires the active claim and a matching pod job report", async () => {
+  const options = { reportedJob: runningJobId };
+  const h = await createTestHarness(options);
+  const pool = h.pools[0];
+  const runner = pool?.current?.runners[0];
+  const pod = runner?.pods[0];
+  if (!pool || !runner || !pod?.agent || pod.agent === "unknown")
+    throw new Error("missing test runner");
+  const agent = {
+    ...pod.agent,
+    id: "supervisor-runner-1",
+    supervisorClaimId: "claim",
+    supervisor: "running",
+    job: null,
+  } as const;
+  h.pools[0] = {
+    ...pool,
+    routingBackend: "shared",
+    queueAgents: [],
+    current: {
+      agentsReadable: true,
+      runners: [
+        {
+          ...runner,
+          pods: [
+            {
+              ...pod,
+              agent,
+              overviewStartedAt: 1_700_000_600_000,
+              ramBytes: null,
+              ephemeralBytes: null,
+            },
+          ],
+        },
+      ],
+    },
+  };
+  await h.store.runBatch([
+    {
+      sql: "UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'",
+    },
+    { sql: "UPDATE runners SET supervised = 1" },
+    {
+      sql: `INSERT INTO queue_receipts (id, buildkite_id, pool_id, queue_key, state, arrived_at)
+            VALUES (1, $job, 'pool-a', 'ci-linux', 'running', 100)`,
+      args: { $job: runningJobId },
+    },
+    {
+      sql: `INSERT INTO runner_claims (claim_id, runner_id, job_id, pool_id, claimed_at, expires_at, dispatched_at, wrapper_started_at, pod_id)
+            VALUES ('claim', 'runner-1', 1, 'pool-a', 101, {{now}} + 60000, 102, 103, $pod)`,
+      args: { $pod: pod.id },
+    },
+  ]);
+  const usage = async () =>
+    (await (await h.get("/v1/jobs", 200)).json()).running[0].runnerUsage;
+  expect(await usage()).toMatchObject({
+    memoryBytes: 2 * 1024 ** 3,
+    diskBytes: 1_500_000_000,
+    configuredMemoryBytes: 4 * 1024 ** 3,
+  });
+  options.reportedJob = waitingJob1Id;
+  expect(await usage()).toBeNull();
+  options.reportedJob = runningJobId;
+  await h.store.runBatch([
+    { sql: "UPDATE runner_claims SET claim_id = 'next'" },
+  ]);
+  expect(await usage()).toBeNull();
+});
+
 test("shared Jobs preserves dispatch order, actual GitHub matches and scoped approval totals beyond one page", async () => {
   const h = await createTestHarness({
     pools: [
@@ -2939,6 +3182,12 @@ test("shared Jobs preserves dispatch order, actual GitHub matches and scoped app
   expect(snapshot.pools).toMatchObject([
     { poolId: "pool-a", awaitingApproval: 51, runningCount: 2, queueDepth: 4 },
   ]);
+  const scoped = await h.route.readQueueSummaries({ poolIds: ["pool-a"] });
+  expect([...scoped.keys()]).toEqual(["pool-a"]);
+  expect(scoped.get("pool-a")).toMatchObject({
+    queueDepth: 4,
+    oldestWaitSeconds: snapshot.pools[0].oldestWaitSeconds,
+  });
   expect(snapshot.waiting).toMatchObject([
     {
       id: waitingJob1Id,
@@ -2994,12 +3243,12 @@ test("Jobs shows a blocked fork, the overlap jobs it holds and their links until
     pools: [
       makePoolSnapshot({
         id: "pool-a",
-        name: "Mixed",
+        name: "Actions",
         queue: "ci-linux",
-        routingBackend: "shared",
+        routingBackend: "github",
       }),
     ],
-    live: { running: [], waiting: [], recentFailed: [] },
+    listLiveJobs: false,
     // The production guard checks approve-github-job on the pool.
     approvalGuard: async (user, pool) =>
       user === 200 && pool === "pool-a" ? { sql: "SELECT 1" } : null,
@@ -3007,7 +3256,8 @@ test("Jobs shows a blocked fork, the overlap jobs it holds and their links until
   const labels = '["self-hosted","linux","x64","magickites"]';
   await h.store.runBatch([
     {
-      sql: "UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'",
+      sql: `UPDATE pools SET routing_backend = 'github', org_slug = NULL, cluster_id = NULL, queue_id = NULL,
+            queue_key = NULL, encrypted_agent_token = NULL WHERE pool_id = 'pool-a'`,
     },
     {
       sql: "INSERT INTO github_installations VALUES (1, 'example', 'Organization', NULL)",
@@ -3038,6 +3288,12 @@ test("Jobs shows a blocked fork, the overlap jobs it holds and their links until
   ]);
   const read = async () =>
     (await (await h.get("/v1/jobs", 200)).json()) as JobsSnapshot;
+  const summary = async () =>
+    (await h.route.readQueueSummaries({ allPools: true })).get("pool-a");
+  expect(await summary()).toMatchObject({
+    queueDepth: 0,
+    oldestWaitSeconds: null,
+  });
   const fork = {
     id: 201,
     poolId: "pool-a",
@@ -3180,6 +3436,11 @@ test("Jobs shows a blocked fork, the overlap jobs it holds and their links until
     },
     { id: "203", pullUrl: "https://github.com/example/app/pull/8" },
   ]);
+
+  expect(await summary()).toMatchObject({
+    queueDepth: 2,
+    oldestWaitSeconds: snapshot.pools[0]?.oldestWaitSeconds,
+  });
 
   // History keeps each job's pull request or Actions link after it finishes.
   await h.store.runBatch(

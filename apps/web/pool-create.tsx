@@ -89,7 +89,8 @@ import {
   subscribeRunnerSizeCatalog,
 } from "./runner-size-catalog.ts";
 import { useRunnerSizeCatalog } from "./runner-size-settings.ts";
-import { groupBunnyRegions } from "./bunny-regions.ts";
+import { groupBunnyRegions, parseAdditionalRegions } from "./bunny-regions.ts";
+import { AdditionalRegions, RegionOptions } from "./pool-regions.tsx";
 import {
   buildCreatePoolPayload,
   defaultRunnerSizeForCeiling,
@@ -118,7 +119,8 @@ import {
 const fieldLabels = {
   id: "Pool name",
   namePattern: "Runner name template",
-  region: "Region",
+  region: "Primary region",
+  additionalRegions: "List of additional region codes",
   adminCeiling: "Maximum runners",
   clusterId: "Buildkite cluster",
   queueId: "Buildkite queue",
@@ -540,6 +542,8 @@ export function CreatePool({
     return available?.length === 1 ? available[0]!.id : "";
   });
   const [manualRegion, setManualRegion] = useState(false);
+  const [regionList, setRegionList] = useState("");
+  const additional = parseAdditionalRegions(region, regionList);
   const [registryId, setRegistryId] = useState(
     () =>
       initialChoices?.releaseRegistryId ??
@@ -1200,6 +1204,10 @@ export function CreatePool({
       showFieldError("region", regionError);
       return;
     }
+    if (additional.error) {
+      setFocusField("additionalRegions");
+      return;
+    }
     const ceilingError = validateField("adminCeiling", adminCeiling);
     if (ceilingError || maxRunners === null) {
       showFieldError(
@@ -1289,6 +1297,7 @@ export function CreatePool({
           agentToken,
           namePattern: trimmedPattern,
           region: trimmedRegion,
+          additionalRegions: additional.regions,
           registryId: trimmedRegistry,
           image: { ...imageRepository, tag: trimmedTag, digest: pinnedDigest },
           adminCeiling: maxRunners,
@@ -1676,7 +1685,7 @@ export function CreatePool({
               })}
               {discoverRegion ? (
                 <FormField
-                  label="Region"
+                  label={fieldLabels.region}
                   htmlFor="create-pool-region"
                   error={errors.region}
                 >
@@ -1695,15 +1704,7 @@ export function CreatePool({
                     }}
                   >
                     <option value="">Choose a region</option>
-                    {regionGroups.map(({ group, options }) => (
-                      <optgroup key={group} label={group}>
-                        {options.map((option) => (
-                          <option key={option.value} value={option.value}>
-                            {option.label}
-                          </option>
-                        ))}
-                      </optgroup>
-                    ))}
+                    <RegionOptions groups={regionGroups} />
                   </NativeSelect>
                 </FormField>
               ) : (
@@ -1717,6 +1718,18 @@ export function CreatePool({
                 })
               )}
             </div>
+            <AdditionalRegions
+              primary={region}
+              groups={regionGroups}
+              value={regionList}
+              regions={additional.regions}
+              error={additional.error ?? errors.additionalRegions}
+              onChange={(value) => {
+                markDirty();
+                setRegionList(value);
+                setFieldError("additionalRegions", undefined);
+              }}
+            />
             {choices === null && (
               <Alert tone="attention">
                 Setup lookup failed. Enter provider details manually.
@@ -2126,6 +2139,7 @@ export function CreatePool({
                 runnerLimits={liveRunnerLimits}
                 extraContainers={extraContainers}
                 region={region}
+                additionalRegions={additional.regions}
                 ceiling={podCeiling}
                 maxReplicasPerAppPerRegion={choices?.maxReplicasPerAppPerRegion}
                 maxRunnersPerPodText={maxRunnersPerPodText}

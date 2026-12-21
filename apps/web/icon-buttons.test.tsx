@@ -372,6 +372,7 @@ const sampleJobs: JobsResponse = {
       finishedAt: 1_699_999_900_000,
       exitStatus: 1,
       failureReason: "Exited with status 1",
+      retryEligible: true,
       retriedInJobId: null,
       retriedInJobUrl: null,
       conclusion: null,

@@ -364,7 +364,11 @@ class Supervisor:
                         self.interruptible = True
                         if self.stopping.is_set():
                             break
-                        order = self.manager.request("claim", {"waitSeconds": POLL_SECONDS})
+                        request = {"waitSeconds": POLL_SECONDS}
+                        pod = os.getenv("BUNNYNET_MC_PODID", "")
+                        if ID.fullmatch(pod):
+                            request["podId"] = pod
+                        order = self.manager.request("claim", request)
                     finally:
                         self.interruptible = False
                     # Back off if a proxy or manager returns empty polls immediately.

@@ -202,6 +202,7 @@ async function run(orders: object[], options: Options = {}) {
           ]
         : []),
       ...(options.ignoreStop ? ["trap '' TERM"] : []),
+      '[[ "$BUILDKITE_AGENT_TAGS" == "bunny-app-id=app,bunny-pod-id=pod,bunny-region=DE,runner-release=test" ]]',
       "[[ $BUILDKITE_AGENT_QUEUE == my-queue && $BUILDKITE_AGENT_SPAWN == 1 && $BUILDKITE_AGENT_TOKEN == order-only ]]",
       "[[ -z ${GITHUB_ACTIONS_JIT_CONFIG-} ]]",
       'echo buildkite >> "$TEST/trace"',
@@ -280,7 +281,11 @@ async function run(orders: object[], options: Options = {}) {
         }
         return new Response(null, { status: 204 });
       }
-      if (path === "/v1/runner/claim" && body.waitSeconds === 20) {
+      if (
+        path === "/v1/runner/claim" &&
+        body.waitSeconds === 20 &&
+        body.podId === "pod"
+      ) {
         claims++;
         if (options.idleSignal) {
           proc.kill("SIGTERM");
@@ -331,6 +336,7 @@ async function run(orders: object[], options: Options = {}) {
       MAGICKITES_RUNNER_ID: "runner",
       BUNNYNET_MC_APPID: "app",
       BUNNYNET_MC_PODID: "pod",
+      BUNNYNET_MC_REGION: "DE",
       BUILDKITE_AGENT_QUEUE: "my-queue",
       BK_BUNNY_BUILDS_DIR: join(dir, "builds"),
       BK_BUNNY_TMP_DIR: tmp,

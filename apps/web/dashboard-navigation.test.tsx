@@ -260,6 +260,10 @@ test("Pools in the sidebar expands to the pools and pages the user can open", ()
       pool: ["view-status", "view-policy", "set-runner-resources"],
     },
   };
+  expect(
+    poolPageAccess({ capabilities: { pool: ["set-pool-region"] } }, "linux-a")
+      .configure,
+  ).toBe(true);
   const armB = {
     id: "arm-b",
     name: "ARM B",

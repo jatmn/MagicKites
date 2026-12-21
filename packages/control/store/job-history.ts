@@ -1,5 +1,6 @@
 import type { BatchRunner } from "./batch.ts";
 import type { PoolSelection } from "./contracts.ts";
+import { activePoolQueues } from "./policy.ts";
 
 /** How a job ended. Each field is null when nobody reported it. */
 export interface JobEnding {
@@ -102,6 +103,71 @@ function magicKitesCancel(value: unknown): JobEnding["canceledInMagicKites"] {
         replacedRunner: parsed.replacedRunner === 1,
       }
     : null;
+}
+
+/** Buildkite's command history survives queue reassignment. A retry also
+ * needs a unique current destination owned by that same pool. A dispatch
+ * can veto a conflicting match, but cannot prove the job actually ran.
+ * Without history the job must postdate both the assignment and any
+ * overlap. Older configuration audits did not record the departing key. */
+export async function readFailedJobPools(
+  store: BatchRunner,
+  jobs: readonly {
+    id: string;
+    queue: string | null;
+    poolId: string | null;
+    at: number | null;
+  }[],
+) {
+  const result = new Map<
+    string,
+    { poolId: string | null; retryPoolId: string | null }
+  >();
+  if (!jobs.length) return result;
+  const [rows = []] = await store.runBatch([
+    {
+      sql: `WITH routes AS (
+          SELECT queue_key, min(pool_id) AS pool_id FROM ${activePoolQueues}
+          GROUP BY queue_key HAVING count(DISTINCT pool_id) = 1
+        ), released AS (
+          SELECT pool_id, queue_key, archived_at AS at FROM pools WHERE archived_at IS NOT NULL
+          UNION ALL
+          SELECT pool_id, previous_queue_json ->> '$.queueKey', max(deleted_at)
+          FROM runners WHERE previous_queue_json IS NOT NULL AND deleted_at IS NOT NULL
+          GROUP BY pool_id, previous_queue_json
+        )
+        SELECT j.value ->> '$.id' AS id, a.pool_id AS recorded, r.pool_id AS destination
+        FROM json_each($jobs) j
+        LEFT JOIN analytics_jobs a ON a.job_id = j.value ->> '$.id' AND a.source IS NOT 'github'
+        LEFT JOIN routes r ON r.queue_key = j.value ->> '$.queue' AND r.pool_id = j.value ->> '$.poolId'
+          AND NOT EXISTS (
+            SELECT 1 FROM queue_receipts q JOIN runner_claims c ON c.job_id = q.id
+            WHERE q.buildkite_id = j.value ->> '$.id' AND c.dispatched_at IS NOT NULL AND c.pool_id <> r.pool_id)
+          AND (a.job_id IS NOT NULL OR (
+            j.value ->> '$.at' > (SELECT changed_at FROM capacity_policy
+              WHERE scope_kind = 'pool' AND scope_id = r.pool_id AND revision = 1)
+            AND NOT EXISTS (SELECT 1 FROM released
+              WHERE released.queue_key = r.queue_key AND released.pool_id <> r.pool_id AND released.at >= j.value ->> '$.at')
+            AND NOT EXISTS (
+              SELECT 1 FROM operations o WHERE o.kind = 'pool-configuration' AND o.finished_at >= j.value ->> '$.at'
+                AND (o.target_json ->> '$.queue' IS NOT NULL OR o.target_json ->> '$.routingBackend' = 'github')
+                AND o.progress_json ->> '$.queueUnchanged' IS NOT 1
+                AND (o.target_json ->> '$.queue.queueKey' = r.queue_key
+                  OR json_type(o.progress_json, '$.previousQueueKey') IS NULL
+                  OR (o.pool_id <> r.pool_id AND o.progress_json ->> '$.previousQueueKey' = r.queue_key)))
+          ))`,
+      args: { $jobs: JSON.stringify(jobs) },
+    },
+  ]);
+  for (const row of rows) {
+    const owner = row.recorded ?? row.destination;
+    const poolId = typeof owner === "string" ? owner : null;
+    result.set(String(row.id), {
+      poolId,
+      retryPoolId: row.destination === poolId ? poolId : null,
+    });
+  }
+  return result;
 }
 
 /** MagicKites' own evidence for how finished Buildkite jobs ended. */

@@ -15,6 +15,7 @@ import {
   missingPilotGates,
   registrationTimeoutMs,
   spareFinish,
+  verifyRunnerDeployment,
   type PilotGate,
   type Spare,
 } from "../engine/engine.ts";
@@ -260,6 +261,7 @@ async function observe(
   const runners: Observed["runners"] = [];
   const analytics: AnalyticsRunnerSample[] = [];
   const recoveredRegistrations: Observed["recoveredRegistrations"] = [];
+  const pendingDeployments = new Map<string, Registration[]>();
   let latestFinish: number | null = null;
   const byApp = Map.groupBy(
     registrations ?? [],
@@ -395,6 +397,7 @@ async function observe(
   } of observations) {
     const sample: AnalyticsRunnerSample = {
       runnerId: runner.runnerId,
+      ...(runner.region ? { region: runner.region } : {}),
       activity: null,
       state: runner.state,
       ...(runner.sizeLabel ? { sizeLabel: runner.sizeLabel } : {}),
@@ -413,20 +416,28 @@ async function observe(
       (runner.registrationTimeout === "scale" ||
         (runner.abandonedScale &&
           !runner.registrationTimeout &&
-          matches.length === expectedAgents)) &&
-      matches.filter((registration) =>
+          matches.length === expectedAgents))
+    ) {
+      const ready = matches.filter((agent) =>
         routing.isReady(
-          registration,
+          agent,
           runner.appId,
           pool.queueKey,
           runner.releaseVersion ?? pool.desiredVersion,
         ),
-      ).length >= expectedAgents
-    ) {
-      recoveredRegistrations.push({
-        runnerId: runner.runnerId,
-        appId: runner.appId,
-      });
+      );
+      if (ready.length >= expectedAgents) {
+        if (
+          expectedAgents > 1 ||
+          (runner.sidecarPins ?? pool.extraContainers)?.length
+        )
+          pendingDeployments.set(runner.runnerId, ready);
+        else
+          recoveredRegistrations.push({
+            runnerId: runner.runnerId,
+            appId: runner.appId,
+          });
+      }
     }
     if (packedRegs) {
       const allReadable =
@@ -695,13 +706,29 @@ async function observe(
         (runner.state === "ready" || runner.state === "starting"),
     );
     const overviews = await Promise.all(
-      observableRunners.map(async (runner) => ({
-        runner,
-        overview: await readOverview(runner.appId),
-      })),
+      observableRunners.map(async (runner) => {
+        const overview = await readOverview(runner.appId);
+        const ready = pendingDeployments.get(runner.runnerId);
+        const recovered =
+          overview &&
+          ready &&
+          (await verifyRunnerDeployment(
+            overview,
+            runner,
+            ready,
+            runner.sidecarPins ?? pool.extraContainers ?? [],
+            readApp,
+          )) === null;
+        return { runner, overview, recovered };
+      }),
     );
-    for (const { runner, overview } of overviews) {
+    for (const { runner, overview, recovered } of overviews) {
       if (!overview) continue;
+      if (recovered)
+        recoveredRegistrations.push({
+          runnerId: runner.runnerId,
+          appId: runner.appId,
+        });
       let runnerFlaggedSidecar = false;
       for (const { pods } of overview.regions) {
         for (const pod of pods) {
@@ -852,6 +879,7 @@ async function observe(
             app.containers,
             expectedRunnerContainerDigest,
             pool.extraContainers,
+            runner.containersPerPod,
           )
         ) {
           driftedRunners.set(runner.runnerId, "release");

@@ -3,7 +3,8 @@ import { ddlStatements } from "./bunny.ts";
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readAnalyticsValues } from "./analytics";
-import { recordObservation } from "./loop";
+import { loadLoopState, recordObservation } from "./loop";
+import { readLiveJobQueues } from "./work-orders";
 import {
   readAllPodMinutes,
   readPodMinutes,
@@ -31,6 +32,7 @@ import {
   submissionStateSql,
 } from "./contracts";
 import {
+  loadEngineState,
   readConfigurationRollout,
   readPoolConfiguration,
   setPoolConfiguration,
@@ -100,7 +102,7 @@ function expectedMigrationHistory(
   appliedAt: number,
   firstAppliedAt = appliedAt,
 ) {
-  return Array.from({ length: 50 }, (_, index) => ({
+  return Array.from({ length: 53 }, (_, index) => ({
     version: index + 1,
     applied_at: index === 0 ? firstAppliedAt : appliedAt,
   }));
@@ -325,6 +327,144 @@ test("a live pool saves runner setup, advancing its config revision only on a ch
     expect(await save({ routingBackend: "github" })).toBe("saved");
     expect(revisions()).toEqual({ revision: 5, config: 4 });
     expect(revisions("pool-b")).toEqual({ revision: 0, config: 0 });
+  });
+});
+
+test("rolling a Buildkite queue reserves both queues and keeps each live runner on its original route", () => {
+  return withStore(async ({ first, second, observe }) => {
+    const lease = first.claimLease("manager", 100);
+    if (!lease) throw new Error("missing lease");
+    first.applyMigrations(lease);
+    seedPools(observe);
+    const old = {
+      clusterId: "cluster",
+      queueId: "queue-id",
+      queueKey: "queue-key",
+    };
+    const queue = { ...old, queueId: "next-id", queueKey: "next-key" };
+    const other = { ...old, queueId: "other-id", queueKey: "other-key" };
+    observe.run(
+      "UPDATE pools SET queue_id = 'other-id', queue_key = 'other-key' WHERE pool_id = 'pool-b'",
+    );
+    addRunner(observe, "one", "pool-a", 1, "app-a");
+    addRunner(observe, "two", "pool-a", 2, "app-b");
+    const save = (
+      change: Partial<Parameters<typeof setPoolConfiguration>[1]> = {},
+    ) =>
+      setPoolConfiguration(first, {
+        poolId: "pool-a",
+        revision: 0,
+        actor: "1",
+        now: 1000,
+        rollQueue: true,
+        token: new Uint8Array([1]),
+        queue,
+        ...change,
+      });
+    observe.run("UPDATE runners SET state = 'ready'");
+    expect(await save()).toBe("pool-not-empty");
+    observe.run(
+      "UPDATE pools SET image_namespace = 'jatmn', image_name = 'runner', image_digest = ?",
+      ["sha256:" + "a".repeat(64)],
+    );
+    observe.run(`INSERT INTO capacity_policy(scope_kind,scope_id,revision,application_quota,admin_ceiling,scaling_json,actor_type,actor_id,changed_at)
+      VALUES ('pool','pool-a',1,NULL,3,'{"mode":"fixed","fixedCount":2,"shutdownQuietMinutes":0,"runnerRefreshMinutes":null}','github','1',1),
+        ('fleet','*',1,4,4,NULL,'github','1',1)`);
+    expect(await save()).toBe("pool-not-empty");
+    observe.run(
+      "UPDATE runners SET release_digest = (SELECT image_digest FROM pools WHERE pool_id = 'pool-a')",
+    );
+    observe.run(
+      "UPDATE capacity_policy SET application_quota = 0 WHERE scope_kind = 'fleet'",
+    );
+    expect(await save()).toBe("pool-not-empty");
+    observe.run(
+      "UPDATE capacity_policy SET application_quota = 4 WHERE scope_kind = 'fleet'",
+    );
+    expect(await save({ rollQueue: false })).toBe("pool-not-empty");
+    expect(await save({ token: new Uint8Array() })).toBe("pool-not-empty");
+    expect(await save({ routingBackend: "shared" })).toBe("pool-not-empty");
+    expect(await save({ queue: { ...queue, clusterId: "other" } })).toBe(
+      "pool-not-empty",
+    );
+    expect(await save({ queue: { ...queue, queueId: "QUEUE-ID" } })).toBe(
+      "pool-not-empty",
+    );
+    expect(await save({ queue: { ...queue, queueKey: "QUEUE-KEY" } })).toBe(
+      "pool-not-empty",
+    );
+    expect(await save({ queue: other })).toBe("queue-in-use");
+    observe.run("UPDATE runners SET state = 'starting' WHERE slot = 2");
+    expect(await save()).toBe("pool-not-empty");
+    observe.run("UPDATE runners SET state = 'ready'");
+    observe.run("UPDATE pools SET power_off = 1");
+    expect(await save()).toBe("pool-not-empty");
+    observe.run("UPDATE pools SET power_off = 0");
+    const op = operationId(first.submitOperation(submission()));
+    expect(await save({ revision: 1 })).toBe("operation-active");
+    observe.run(
+      "UPDATE operations SET phase = 'needs_attention', finished_at = 1001, provider_effect_uncertain = 1",
+    );
+    expect(await save({ revision: 1 })).toBe("operation-active");
+    observe.run(
+      `UPDATE operations SET provider_effect_uncertain = 0, progress_json = '{"pausedForShutdown":1}'`,
+    );
+    expect(await save({ revision: 1 })).toBe("operation-active");
+    observe.run("UPDATE operations SET progress_json = '{}'");
+    expect(await save()).toBe("revision-conflict");
+    expect(await save({ revision: 1 })).toBe("saved");
+    expect(await readPoolConfiguration(second, "pool-a")).toMatchObject({
+      ...queue,
+      previousQueue: { ...old, runners: 2 },
+    });
+    expect(await readConfigurationRollout(second, "pool-a")).toEqual({
+      runners: 2,
+      outdated: 2,
+    });
+    expect(
+      (await loadEngineState(second, op))?.runners[0]?.previousQueue,
+    ).toEqual(old);
+    expect(
+      (await loadLoopState(second)).pools[0]?.runners[1]?.previousQueue,
+    ).toEqual(old);
+    expect(await readLiveJobQueues(second)).toContainEqual({
+      clusterId: "cluster",
+      queueId: old.queueId,
+    });
+    expect(await save({ revision: 2, queue: old })).toBe("pool-not-empty");
+    expect(await save({ revision: 2, rollQueue: false, queue })).toBe("saved");
+    addRunner(observe, "three", "pool-a", 3, "app-c");
+    expect(
+      second.listPools(["pool-a"])[0]?.runners.map((r) => r.previousQueue),
+    ).toEqual([old, old, undefined]);
+    const claim = (target = old) =>
+      setPoolConfiguration(second, {
+        poolId: "pool-b",
+        revision: 0,
+        actor: "2",
+        now: 1002,
+        queue: target,
+      });
+    expect(await claim(queue)).toBe("queue-in-use");
+    observe.run(
+      "UPDATE runners SET state = 'deleted', deleted_at = 1002 WHERE slot = 1",
+    );
+    expect(
+      (await readPoolConfiguration(second, "pool-a"))?.previousQueue?.runners,
+    ).toBe(1);
+    expect(await claim()).toBe("queue-in-use");
+    expect(await claim({ ...old, queueId: "recreated" })).toBe("queue-in-use");
+    observe.run(
+      "UPDATE runners SET state = 'deleted', deleted_at = 1003 WHERE slot = 2",
+    );
+    expect(await readPoolConfiguration(second, "pool-a")).not.toHaveProperty(
+      "previousQueue",
+    );
+    expect(await readLiveJobQueues(second)).not.toContainEqual({
+      clusterId: "cluster",
+      queueId: old.queueId,
+    });
+    expect(await claim()).toBe("saved");
   });
 });
 
@@ -2242,6 +2382,7 @@ test("pool routing rebuild checks foreign keys before commit and preserves exist
         config_revision: 0,
         delete_requested_at: null,
         delete_requested_by: null,
+        additional_regions_json: "[]",
       })),
     );
     history[0] = history[0]!.map((row) => ({
@@ -2254,6 +2395,8 @@ test("pool routing rebuild checks foreign keys before commit and preserves exist
       config_revision: 0,
       volume_gb: null,
       volume_end_unconfirmed: 0,
+      planned_region: "DE",
+      previous_queue_json: null,
     }));
     expect(children()).toEqual(history);
     // Migration 030 replaces two indexes for cursor pagination. Every other existing object must survive.

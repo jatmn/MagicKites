@@ -29,7 +29,13 @@ import {
   Button,
   Disclosure,
 } from "./ui/index.ts";
-import { readJson } from "./queries.ts";
+import { readJson, usePoolSetup } from "./queries.ts";
+import { AdditionalRegions } from "./pool-regions.tsx";
+import {
+  groupBunnyRegions,
+  parseAdditionalRegions,
+  regionCodePattern,
+} from "./bunny-regions.ts";
 import { send, poolCapabilities, type EditorSession } from "./settings.ts";
 import {
   PoolTokenWarnings,
@@ -74,6 +80,7 @@ export interface Configuration {
   revision: number;
   namePattern: string;
   region: string;
+  additionalRegions?: string[];
   routingBackend?: RoutingBackendId;
   clusterId: string | null;
   queueId: string | null;
@@ -108,7 +115,8 @@ const routeNotice =
   "Stop the pool and let current actions finish before changing its job routing or queue.";
 const fieldLabels: Record<string, string> = {
   namePattern: "runner name template",
-  region: "region",
+  region: "primary region",
+  additionalRegions: "additional regions",
   clusterId: "Buildkite cluster",
   queueId: "Buildkite queue",
   queueKey: "queue name",
@@ -211,6 +219,15 @@ export function RunnerConfiguration({
     poolCapabilities(session, poolId).includes(capability);
   const path = `/v1/pools/${encodeURIComponent(poolId)}/configuration`;
 
+  const canEditRegion = can("set-pool-region");
+  const canDiscover =
+    canEditRegion && session.capabilities.installation.includes("create-pool");
+  const setup = usePoolSetup(canDiscover);
+  const [primaryEdit, setPrimaryEdit] = useState<string>();
+  const [listEdit, setListEdit] = useState<string>();
+  const primary = primaryEdit ?? current?.region ?? "";
+  const regionList = listEdit ?? current?.additionalRegions?.join(", ") ?? "";
+  const additional = parseAdditionalRegions(primary, regionList);
   const canViewPolicy = can("view-policy");
   useEffect(() => {
     if (initialLoaded) return;
@@ -287,8 +304,25 @@ export function RunnerConfiguration({
     const change: Record<string, unknown> = {};
     if (can("set-runner-name-pattern") && name !== current.namePattern)
       change.namePattern = name;
-    if (can("set-pool-region") && region !== current.region)
-      change.region = region;
+    if (canEditRegion) {
+      if (!regionCodePattern.test(region)) {
+        setErrors({ region: "Enter a valid region code." });
+        setStatus(reviewFields);
+        return;
+      }
+      if (additional.error) {
+        formRef.current
+          ?.querySelector<HTMLInputElement>('[name="additionalRegions"]')
+          ?.focus();
+        return;
+      }
+      if (region !== current.region) change.region = region;
+      if (
+        additional.regions.join(",") !==
+        (current.additionalRegions ?? []).join(",")
+      )
+        change.additionalRegions = additional.regions;
+    }
     if (routingBackend !== savedRoute) change.routingBackend = routingBackend;
     if (
       needsQueue &&
@@ -524,6 +558,7 @@ export function RunnerConfiguration({
     name: keyof Omit<
       Configuration,
       | "revision"
+      | "additionalRegions"
       | "runnerResources"
       | "extraContainers"
       | "volumes"
@@ -633,8 +668,9 @@ export function RunnerConfiguration({
             setStatus(reviewFields);
           }}
           onInput={({ target }) => {
-            if (!(target instanceof HTMLInputElement) || !errors[target.name])
-              return;
+            if (!(target instanceof HTMLInputElement)) return;
+            if (target.name === "region") setPrimaryEdit(target.value);
+            if (!errors[target.name]) return;
             const { name, validity, validationMessage } = target;
             const next = {
               ...errors,
@@ -670,8 +706,24 @@ export function RunnerConfiguration({
                 "namePattern",
                 can("set-runner-name-pattern"),
               )}
-              {input("Region", "region", can("set-pool-region"))}
+              {input("Primary region", "region", canEditRegion)}
             </div>
+            <AdditionalRegions
+              primary={primary}
+              groups={canDiscover ? groupBunnyRegions(setup.data?.regions) : []}
+              value={regionList}
+              regions={additional.regions}
+              error={additional.error ?? errors.additionalRegions}
+              disabled={!canEditRegion}
+              onChange={(value) => {
+                markFormDirty();
+                setListEdit(value);
+                setErrors((previous) => ({
+                  ...previous,
+                  additionalRegions: undefined,
+                }));
+              }}
+            />
           </fieldset>
           {can("set-runner-resources") && (
             <fieldset className={fieldsetClasses} disabled={pending}>
@@ -697,7 +749,8 @@ export function RunnerConfiguration({
                 runnerCount={maxRunners}
                 runnerLimits={poolLimits}
                 extraContainers={extraContainers}
-                region={current.region}
+                region={primary}
+                additionalRegions={additional.regions}
                 ceiling={loaded.podCeiling}
                 maxReplicasPerAppPerRegion={loaded.maxReplicasPerAppPerRegion}
                 maxRunnersPerPodText={maxRunnersPerPodText}

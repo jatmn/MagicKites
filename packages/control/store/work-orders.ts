@@ -11,21 +11,24 @@ import {
 import type { LeaseIdentity } from "./contracts.ts";
 import { readHolds, toHeldJob } from "./github-approvals.ts";
 import { runnerGuard, type RunnerProof } from "./runner-credentials.ts";
+import { activePoolQueues } from "./policy.ts";
 
+// A long-running job can outlive the last queue observation. Keep its
+// dispatched claim for the entire reconciliation window after it closes.
+export const sharedHistoryWindowMs = 86_400_000;
 const startWindow = 60_000;
 const registrationRetry = 30_000;
 // The listener can spend its first minute waiting for GitHub to assign work.
 // Allow another minute for the event or reconciliation to confirm the match.
 const githubStartGrace = 120_000;
 
-/** The cluster queues of unarchived Buildkite and shared pools. */
+/** Include both queues while a live Buildkite pool changes queues. */
 export async function readLiveJobQueues(
   store: BatchRunner,
 ): Promise<LiveJobQueue[]> {
   const [rows] = await store.runBatch([
     {
-      sql: `SELECT DISTINCT lower(cluster_id) AS clusterId, lower(queue_id) AS queueId FROM pools
-      WHERE archived_at IS NULL AND cluster_id IS NOT NULL AND queue_id IS NOT NULL`,
+      sql: `SELECT DISTINCT lower(cluster_id) AS clusterId, lower(queue_id) AS queueId FROM ${activePoolQueues}`,
     },
   ]);
   return rows as unknown as LiveJobQueue[];
@@ -68,8 +71,8 @@ export async function syncBuildkiteJobs(
               {{now}}, item.value ->> '$.state'
             FROM json_each($rows) item JOIN pools p ON p.queue_key = item.value ->> '$.queue'
             WHERE p.routing_backend = 'shared' AND p.archived_at IS NULL
-              AND NOT EXISTS (SELECT 1 FROM pools other WHERE other.queue_key = p.queue_key
-                AND other.pool_id <> p.pool_id AND other.archived_at IS NULL)
+              AND NOT EXISTS (SELECT 1 FROM ${activePoolQueues} other WHERE other.queue_key = p.queue_key
+                AND other.pool_id <> p.pool_id)
             ORDER BY item.key
             ON CONFLICT(buildkite_id) DO UPDATE SET pool_id = excluded.pool_id, queue_key = excluded.queue_key, priority = excluded.priority,
               observed_at = excluded.observed_at, state = excluded.state`,
@@ -77,8 +80,9 @@ export async function syncBuildkiteJobs(
     },
     {
       sql: `DELETE FROM queue_receipts WHERE id IN (SELECT id FROM queue_receipts
-              WHERE buildkite_id IS NOT NULL AND observed_at < {{now}} - 86400000
-              AND NOT EXISTS (SELECT 1 FROM runner_claims WHERE job_id = queue_receipts.id AND finished_at IS NULL)
+              WHERE buildkite_id IS NOT NULL AND observed_at < {{now}} - ${sharedHistoryWindowMs}
+              AND NOT EXISTS (SELECT 1 FROM runner_claims WHERE job_id = queue_receipts.id
+                AND (finished_at IS NULL OR (dispatched_at IS NOT NULL AND finished_at >= {{now}} - ${sharedHistoryWindowMs})))
               LIMIT 64)`,
     },
   ]);
@@ -107,7 +111,7 @@ const trigger = `g.event AS trigger_event, g.trigger_actor, g.trigger_associatio
 
 export async function dashboardOrders(store: BatchRunner, pools: string[]) {
   const args = { $pools: JSON.stringify(pools) };
-  const [jobs, running, holds] = await store.runBatch([
+  const [jobs, running, holds, assignments] = await store.runBatch([
     {
       sql: `SELECT j.*, g.run_id, g.workflow, g.label, g.labels, g.pull_number, ${trigger}, r.full_name, a.approved_at
           FROM (${waitingQueue}) j
@@ -128,8 +132,28 @@ export async function dashboardOrders(store: BatchRunner, pools: string[]) {
       args,
     },
     readHolds(pools),
+    {
+      // Provider status can outlive the claim. Attribute live readings only
+      // while this supervisor still owns the actual job.
+      sql: `SELECT c.claim_id, c.runner_id, c.pool_id, c.pod_id, c.dispatched_at, c.actual_github_id, q.buildkite_id
+          FROM runner_claims c JOIN runners r USING (runner_id, pool_id)
+          JOIN queue_receipts q ON q.id = c.job_id
+          LEFT JOIN github_jobs g ON g.job_id = c.actual_github_id
+          WHERE c.pool_id IN (SELECT value FROM json_each($pools))
+            AND r.supervised = 1 AND r.deleted_at IS NULL AND r.app_id IS NOT NULL AND r.app_missing = 0
+            AND c.dispatched_at IS NOT NULL AND c.finished_at IS NULL AND c.released = 0 AND c.expires_at > {{now}}
+            AND ((g.status = 'in_progress' AND g.runner_name = c.jit_runner_name AND g.repository_id = c.repository_id)
+              OR (q.buildkite_id IS NOT NULL AND q.pool_id = c.pool_id AND q.state = 'running' AND c.wrapper_started_at IS NOT NULL))`,
+      args,
+    },
   ]);
   return {
+    assignments: new Map(
+      (assignments ?? []).map((row) => [
+        String(row.actual_github_id ?? row.buildkite_id),
+        row,
+      ]),
+    ),
     waiting: jobs!,
     running: running!,
     held: (holds ?? []).map(toHeldJob),
@@ -270,12 +294,13 @@ export async function dispatchOrder(
   proof: RunnerProof,
   reservation: Record<string, unknown>,
   jitId: number | null,
+  podId: string | null = null,
 ) {
   const [, , rows] = await store.runBatch([
     leaseGuard(lease),
     runnerGuard(proof, "work-order:claim"),
     {
-      sql: `UPDATE runner_claims SET dispatched_at = {{now}}, expires_at = {{now}} + ${startWindow}, jit_runner_id = $jit
+      sql: `UPDATE runner_claims SET dispatched_at = {{now}}, pod_id = $podId, expires_at = {{now}} + ${startWindow}, jit_runner_id = $jit
             WHERE claim_id = $claim AND runner_id = $runnerId AND finished_at IS NULL AND expires_at > {{now}}
               AND dispatched_at IS NULL AND EXISTS (
                 SELECT 1 FROM runners r JOIN pools p USING (pool_id) JOIN dispatch_queue j USING (pool_id)
@@ -287,6 +312,7 @@ export async function dispatchOrder(
             RETURNING claim_id`,
       args: {
         $claim: reservation.claim_id,
+        $podId: podId,
         $runnerId: proof.runnerId,
         $revision: reservation.revision,
         $labels: reservation.labels_json,

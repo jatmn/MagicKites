@@ -471,7 +471,7 @@
       "eslint(no-await-in-loop)": 71,
       "eslint(no-shadow)": 4,
       "oxc(no-map-spread)": 1,
-      "typescript(no-non-null-assertion)": 510,
+      "typescript(no-non-null-assertion)": 509,
       "unicorn(consistent-function-scoping)": 2,
       "unicorn(no-array-reverse)": 1,
       "unicorn(prefer-array-find)": 1
@@ -504,7 +504,6 @@
     },
     "packages/control/loop/loop.ts": {
       "eslint(no-await-in-loop)": 6,
-      "eslint(no-shadow)": 1,
       "oxc(no-map-spread)": 1,
       "typescript(no-non-null-assertion)": 27,
       "unicorn(no-array-sort)": 2
@@ -679,7 +678,7 @@
       "eslint(no-control-regex)": 1,
       "eslint(no-shadow)": 3,
       "typescript(no-non-null-assertion)": 2,
-      "unicorn(consistent-function-scoping)": 2
+      "unicorn(consistent-function-scoping)": 1
     },
     "packages/providers/bunny.test.ts": {
       "typescript(no-non-null-assertion)": 7
@@ -688,7 +687,7 @@
       "eslint(no-await-in-loop)": 1,
       "eslint(no-shadow)": 3,
       "oxc(no-map-spread)": 1,
-      "typescript(no-non-null-assertion)": 4
+      "typescript(no-non-null-assertion)": 2
     },
     "packages/providers/github-app.ts": {
       "eslint(no-await-in-loop)": 7,

@@ -11,7 +11,10 @@ import { runnerSetDigest } from "../fleet/maintenance-preview.ts";
 import { SecretBox } from "../../../packages/control/engine/secrets.ts";
 import { collectAnalyticsJobs } from "../../../packages/control/loop/analytics.ts";
 import { minimumPodResourceCeiling } from "../../../packages/control/store/runner-resources.ts";
-import { releaseOrder } from "../../../packages/control/store/work-orders.ts";
+import {
+  releaseOrder,
+  syncBuildkiteJobs,
+} from "../../../packages/control/store/work-orders.ts";
 import { githubRegistration } from "../../../packages/control/store/github-routes.ts";
 import { migrations } from "../../../packages/control/store/contracts.ts";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
@@ -2830,6 +2833,71 @@ const newPool = {
   },
 };
 
+test("pool placement validates the complete region list on create and partial updates", async () => {
+  const f = await fixture({ grants: "1234:admin:*" });
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  const create = (additionalRegions: unknown) =>
+    f.send(
+      "/v1/pools",
+      write({ ...newPool, region: " DE ", additionalRegions }),
+    );
+  await Promise.all(
+    [
+      null,
+      "UK",
+      ["de"],
+      ["UK", " uk "],
+      [42],
+      ["x/y"],
+      [""],
+      ["x".repeat(33)],
+      Array.from({ length: 16 }, (_, i) => String(i)),
+    ].map(async (invalid) => {
+      const response = await create(invalid);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({
+        error: "invalid-field",
+        field: "additionalRegions",
+      });
+    }),
+  );
+  expect((await create([" UK ", "SG"])).status).toBe(201);
+  const path = "/v1/pools/pool-c/configuration";
+  const edit = (body: object) => f.send(path, write(body, "PUT"));
+  expect((await edit({ revision: 0, region: "sg" })).status).toBe(400);
+  expect((await edit({ revision: 0, additionalRegions: ["DE"] })).status).toBe(
+    400,
+  );
+  expect(
+    await (await edit({ revision: 0, region: " FR " })).json(),
+  ).toMatchObject({
+    configuration: {
+      revision: 1,
+      region: "FR",
+      additionalRegions: ["UK", "SG"],
+    },
+  });
+  expect(
+    await (await edit({ revision: 1, additionalRegions: ["NY"] })).json(),
+  ).toMatchObject({
+    configuration: { revision: 2, additionalRegions: ["NY"] },
+  });
+  const headers = write(null).headers;
+  expect(await (await f.send("/v1/fleet", { headers })).json()).toMatchObject({
+    pools: [{ id: newPool.id, region: "FR", additionalRegions: ["NY"] }],
+  });
+  expect((await edit({ revision: 2, additionalRegions: [] })).status).toBe(200);
+  expect(
+    (await (await f.send(path, { headers })).json()).configuration,
+  ).not.toHaveProperty("additionalRegions");
+  expect(
+    f.observe
+      .query("SELECT config_revision FROM pools WHERE pool_id='pool-c'")
+      .get(),
+  ).toEqual({ config_revision: 3 });
+});
+
 test("GitHub-only setup skips Buildkite checks, persists across reads and never dispatches to Buildkite", async () => {
   const preflight = mock(async () => Response.json({}));
   const f = await fixture({
@@ -3320,6 +3388,27 @@ test("pool setup discovers authorized provider choices and a pinned image withou
   );
   expect(missing.status).toBe(503);
   expect(await missing.json()).toEqual({ error: "image-digest-unavailable" });
+  const write = await sessionWithCsrf(f.send);
+  seed(f.observe);
+  const save = (additionalRegions: string[]) =>
+    f.send(
+      "/v1/pools/pool-a/configuration",
+      write({ revision: 0, additionalRegions }, "PUT"),
+    );
+  expect(await (await save(["ZZ"])).json()).toMatchObject({
+    error: "invalid-field",
+    field: "additionalRegions",
+  });
+  expect(
+    await (
+      await f.send(
+        "/v1/pools",
+        write({ ...newPool, additionalRegions: ["ZZ"] }),
+      )
+    ).json(),
+  ).toMatchObject({ error: "invalid-field", field: "additionalRegions" });
+  // A listed region can be temporarily full. Accept its ID from page two.
+  expect((await save(["ny"])).status).toBe(200);
   const rejected = await f.send(
     "/v1/setup/image-digest?registryId=https%3A%2F%2Flocalhost&namespace=jatmn&name=runner&tag=0.2.0",
     { headers },
@@ -4976,6 +5065,14 @@ test("an empty pool can be reconfigured with scoped roles and a fresh queue toke
       await manager.send(
         "/v1/pools/pool-a/configuration",
         managerWrite({ revision: 0, region: "UK" }, "PUT"),
+      )
+    ).status,
+  ).toBe(403);
+  expect(
+    (
+      await manager.send(
+        "/v1/pools/pool-a/configuration",
+        managerWrite({ revision: 0, additionalRegions: ["UK"] }, "PUT"),
       )
     ).status,
   ).toBe(403);
@@ -6944,6 +7041,24 @@ function seedUsage(observe: Database) {
     );
   }
 }
+
+test("regional transfer costs use measured pods even when runner placement and pool settings differ", async () => {
+  const f = await fixture({ grants: "1234:read-only:pool-a" });
+  await f.lease.step();
+  seedUsage(f.observe);
+  f.observe.run(
+    "UPDATE runners SET planned_region = 'BR' WHERE runner_id = 'runner-a'",
+  );
+  f.observe.run("UPDATE pods SET region = 'SG' WHERE pod_id = 'pod-a'");
+  f.observe.run(
+    "UPDATE metric_buckets SET average = 1e9 / 60 WHERE metric = 'outboundBytes' AND scope_id = 'pod-a'",
+  );
+  const headers = { Cookie: await signIn(f.send) };
+  const usage = await (await f.send("/v1/usage", { headers })).json();
+  expect(usage.estimate.regions).toMatchObject([
+    { region: "SG", egressGb: 1, cost: { egress: 30_000 } },
+  ]);
+});
 
 test("usage is estimated only from the caller's pools, beside Bunny's newest monthlyCost per app", async () => {
   const f = await fixture({ grants: "1234:read-only:pool-a" });
@@ -8926,6 +9041,10 @@ test("pool create and configuration validate runner resources against Bunny's ac
     grants: "1234:admin:*",
     setupFetch: async (url, init) => {
       expect(init.method).toBe("GET");
+      if (url.pathname === "/mc/regions")
+        return Response.json({
+          items: [{ id: "DE", name: "Frankfurt", hasCapacity: true }],
+        });
       expect(url.pathname).toBe("/mc/limits");
       reads++;
       return Response.json({
@@ -9101,6 +9220,76 @@ test("uses trial bounds until a Bunny ceiling is verified and retains verified b
     configuration: { revision: 1, runnerResources: request },
   });
 });
+
+test.each(["denied", "partial"])(
+  "cached Bunny limits stay visible but cannot authorize a packed replacement after a %s refresh",
+  async (failure) => {
+    let fresh = true;
+    const f = await fixture({
+      grants: "1234:admin:*",
+      writes: true,
+      verified: [...pilotGates],
+      setupFetch: async () =>
+        !fresh && failure === "denied"
+          ? Response.json({}, { status: 403 })
+          : Response.json({
+              maxCpuMilliCoresPerPod: 8000,
+              maxMemoryBytesPerPod: fresh ? 32 * 2 ** 30 : null,
+            }),
+    });
+    await f.lease.step();
+    seed(f.observe);
+    f.observe.run(
+      `UPDATE runners SET resource_limits_json='{"containersPerPod":1,"replicas":1,"packingRole":"remainder"}'`,
+    );
+    f.observe
+      .run(`INSERT INTO capacity_policy (scope_kind, scope_id, revision, application_quota, admin_ceiling, actor_type, actor_id, changed_at)
+      VALUES ('fleet','*',1,1,1,'github','1234',1000),('pool','pool-a',1,NULL,1,'github','1234',1000)`);
+    const app = { id: "app-a", name: "ci-01", status: "active" };
+    f.created.push(app);
+    f.parts.bunny.getApp = async () => ({ ...app, containers: [] });
+    const remove = spyOn(f.parts.bunnyWrite, "deleteApp");
+    const write = await sessionWithCsrf(f.send);
+    const ceiling = async () =>
+      (
+        await (
+          await f.send("/v1/pools/pool-a/configuration", {
+            headers: { Cookie: write(null).headers.Cookie },
+          })
+        ).json()
+      ).podCeiling;
+    const previous = await ceiling();
+    expect(previous).toEqual({ cpuMillis: 8000, memoryBytes: 32 * 2 ** 30 });
+    fresh = false;
+    // A partial refresh blocks preflight. A denial within the cache lifetime must still block the forced delete.
+    if (failure === "partial") {
+      f.advance(31_000);
+      await f.lease.step();
+      expect(await ceiling()).toEqual(previous);
+    }
+    const response = await f.send(
+      "/v1/pools/pool-a/operations",
+      write(
+        {
+          action: "replace-runner",
+          runnerId: "runner-a",
+          revision: 0,
+          force: true,
+        },
+        "POST",
+        { "Idempotency-Key": "stale-limits-request" },
+      ),
+    );
+    expect(response.status).toBe(202);
+    await f.pump.pass();
+    await f.pump.stop();
+    expect(
+      f.observe.query("SELECT phase, error_code FROM operations").get(),
+    ).toEqual({ phase: "deferred", error_code: "replacement-packing-unknown" });
+    expect(remove).not.toHaveBeenCalled();
+    expect(await ceiling()).toEqual(previous);
+  },
+);
 
 test("verified account ceilings take precedence over later app allocations, per resource", async () => {
   let account = {
@@ -9721,7 +9910,7 @@ test("fleet limits reuse inventory, count packed runners and scope account usage
     await f.lease.step();
     seed(f.observe);
     f.observe.run(
-      `UPDATE runners SET resource_limits_json = '{"containersPerPod":2,"replicas":4}'`,
+      `UPDATE runners SET planned_region = 'SG', resource_limits_json = '{"containersPerPod":2,"replicas":4}'`,
     );
     f.observe
       .run(`INSERT INTO capacity_policy (scope_kind, scope_id, revision, admin_ceiling, application_quota,
@@ -9757,7 +9946,7 @@ test("fleet limits reuse inventory, count packed runners and scope account usage
       occupiedRunners: 9,
       limitingPolicy: "adminCeiling",
       runners: [
-        { replicasByRegion: [{ region: "DE", count: 4 }] },
+        { plannedRegion: "SG", replicasByRegion: [{ region: "DE", count: 4 }] },
         {
           replicasByRegion: [
             { region: "DE", count: 1 },
@@ -13436,7 +13625,7 @@ async function dispatchFixture(
     return (body?: object) =>
       f.send("/v1/runner/" + (body ? "report" : "claim"), {
         method: "POST",
-        body: JSON.stringify(body ?? { waitSeconds: 0 }),
+        body: JSON.stringify(body ?? { waitSeconds: 0, podId: "pod-1" }),
         headers: {
           Authorization: "Bearer " + credential.token,
           "X-Forwarded-Proto": "https",
@@ -13855,6 +14044,9 @@ test("priority labels preserve strict GitHub matching, subset holds and the 100-
 
 test("supervisor FIFO claims the earlier shared job, fences both runners and reconciles the actual GitHub start", async () => {
   const f = await dispatchFixture();
+  f.observe.run(
+    "UPDATE runners SET supervised = 1 WHERE runner_id = 'runner-a'",
+  );
   const tokens: Record<string, unknown>[] = [];
   const purposes: string[] = [];
   const options = {
@@ -13954,6 +14146,9 @@ test("supervisor FIFO claims the earlier shared job, fences both runners and rec
     cancelled: false,
     cleanupOk: true,
   };
+  expect((await f.a({ event: "started", claimId: order.claimId })).status).toBe(
+    204,
+  );
   expect((await f.a(finish)).status).toBe(204);
   expect((await f.a(finish)).status).toBe(204);
   const displaced = await (await f.a()).json();
@@ -13993,6 +14188,98 @@ test("supervisor FIFO claims the earlier shared job, fences both runners and rec
     label: "tests",
     repository: "team/app",
   });
+
+  // The acquisition wrapper exited zero, but only Buildkite knows which agent won and how the job ended.
+  let app = "app-b";
+  const provider = new BuildkiteReadClient({
+    organization: "org",
+    token: "fixture",
+    fetch: async (_url, init) => {
+      const { variables } = JSON.parse(String(init.body));
+      expect(variables).toEqual({ s0: "org/" + jobId });
+      return Response.json({
+        data: {
+          j0: {
+            uuid: jobId,
+            startedAt: started_at,
+            finishedAt: started_at,
+            state: "FINISHED",
+            passed: false,
+            softFailed: false,
+            exitStatus: "7",
+            agent: {
+              uuid: agentId,
+              clusterQueue: { uuid: queueId },
+              metaData: [
+                "bunny-app-id=" + app,
+                "bunny-pod-id=pod",
+                "bunny-region=DE",
+              ],
+            },
+          },
+        },
+      });
+    },
+  });
+  const { headers } = (await sessionWithCsrf(f.send))({});
+  // A long job can finish after its last queue sighting is already a day old.
+  f.observe.run(
+    "UPDATE queue_receipts SET observed_at = 0 WHERE buildkite_id = ?",
+    [jobId],
+  );
+  const refresh = async () => {
+    await f.lease.step();
+    const lease = f.lease.lease;
+    if (!lease) throw new Error("Lease missing");
+    await syncBuildkiteJobs(f.store, lease, {
+      running: [],
+      waiting: [],
+      recentFailed: [],
+    });
+  };
+  const receipt = () =>
+    f.observe
+      .query("SELECT id FROM queue_receipts WHERE buildkite_id = ?")
+      .get(jobId);
+  const history = async () => {
+    await refresh();
+    await collectAnalyticsJobs({
+      store: f.store,
+      lease: () => f.lease.lease,
+      now: f.now,
+      buildkite: provider,
+    });
+    return (
+      await (
+        await f.send(
+          "/v1/jobs/history?pool=pool-a&source=buildkite&state=unsuccessful",
+          { headers },
+        )
+      ).json()
+    ).jobs;
+  };
+  expect(await history()).toEqual([]);
+  expect(receipt()).not.toBeNull();
+  app = "app-a";
+  f.observe.run("UPDATE pools SET region = 'UK' WHERE pool_id = 'pool-a'");
+  f.advance(300_000);
+  expect(await history()).toMatchObject([
+    { id: jobId, runnerId: "runner-a", outcome: "failed", exitStatus: 7 },
+  ]);
+  expect(f.observe.query("SELECT * FROM analytics_job_reads").all()).toEqual(
+    [],
+  );
+  f.advance(86_400_000 - 300_000);
+  await refresh();
+  expect(receipt()).not.toBeNull();
+  f.advance(1);
+  await refresh();
+  expect(receipt()).toBeNull();
+  expect(
+    f.observe
+      .query("SELECT region FROM analytics_jobs WHERE job_id = ?")
+      .get(jobId),
+  ).toEqual({ region: "DE" });
 });
 
 test.each([422, 502])(
@@ -15823,13 +16110,58 @@ test("Fleet separates supervisor reservations from the actual GitHub job in Jobs
     runner_name: claim.runnerName,
     started_at: new Date(f.parts.now!()).toISOString(),
   });
+  const running = async () => (await read("/v1/jobs?pool=pool-a")).running;
+  // The cached observation still describes a reservation, not a running job.
+  expect(await running()).toMatchObject([{ id: "121", runnerUsage: null }]);
   f.advance(10_001);
   const active = await read("/v1/fleet");
   expect(active.pools[0].counts.jobsRunningNow).toBe(1);
   expect(active.pools[0].queueAgents).toContainEqual(
     expect.objectContaining({ supervisor: "running" }),
   );
-  expect((await read("/v1/jobs?pool=pool-a")).running).toMatchObject([
-    { id: "121", source: "github", runnerId: "runner-a" },
+  expect(JSON.stringify(active)).not.toContain(claim.claimId);
+  expect(await running()).toMatchObject([
+    {
+      id: "121",
+      source: "github",
+      runnerId: "runner-a",
+      runnerUsage: {
+        memoryBytes: 0,
+        podMemoryLimitBytes: 4096,
+        diskBytes: 10,
+        diskLimitBytes: 100,
+        buildsBytes: null,
+      },
+    },
   ]);
+  // The overview starts before the provider job, but the pool refresh ends later.
+  f.observe.run("UPDATE github_jobs SET started_at = ? WHERE job_id = '121'", [
+    f.now() + 10_002,
+  ]);
+  f.providers.overview = async () => {
+    f.advance(2);
+    return overview();
+  };
+  f.advance(10_001);
+  expect(await running()).toMatchObject([{ id: "121", runnerUsage: null }]);
+  await f.lease.step();
+  f.providers.overview = async () => overview("pod-2");
+  f.advance(10_001);
+  expect(await running()).toMatchObject([{ id: "121", runnerUsage: null }]);
+  // A replacement pod or an expired claim must not lend its readings to the old job.
+  f.providers.overview = async () => {
+    const app = overview();
+    app.regions[0]?.pods.push(...(overview("pod-2").regions[0]?.pods ?? []));
+    return app;
+  };
+  f.advance(10_001);
+  expect(await running()).toMatchObject([{ id: "121", runnerUsage: null }]);
+  await f.lease.step();
+  f.providers.overview = async () => overview();
+  f.advance(10_001);
+  expect((await running())[0].runnerUsage.diskBytes).toBe(10);
+  f.observe.run("UPDATE runner_claims SET expires_at = 0 WHERE claim_id = ?", [
+    claim.claimId,
+  ]);
+  expect(await running()).toMatchObject([{ id: "121", runnerUsage: null }]);
 });

@@ -1,4 +1,5 @@
-import { QueryClient } from "@tanstack/react-query";
+import type { BunnyRegionChoice } from "../../packages/providers/bunny.ts";
+import { QueryClient, useQuery } from "@tanstack/react-query";
 
 // The manager scopes each response to the current session.
 export const queries = new QueryClient({
@@ -144,4 +145,21 @@ export function readJson<T>(path: string): Promise<T> {
     queryKey: ["manager-json", path],
     queryFn: ({ signal }) => fetchJson<T>(path, signal),
   });
+}
+
+export function usePoolSetup(canCreate: boolean) {
+  return useQuery(
+    {
+      queryKey: ["settings", "setup"],
+      enabled: canCreate,
+      queryFn: ({ signal }) =>
+        fetchJson<{
+          regions: BunnyRegionChoice[] | null;
+          buildkiteConfigured?: boolean;
+          clusters: unknown[] | null;
+        }>("/v1/setup/pool-options", signal),
+      gcTime: 0,
+    },
+    queries,
+  );
 }

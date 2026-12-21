@@ -1,5 +1,5 @@
 import { guard, leaseGuard, type BatchRunner } from "../store/batch.ts";
-import type { LeaseIdentity } from "../store/contracts.ts";
+import { runnerRegionSql, type LeaseIdentity } from "../store/contracts.ts";
 import type {
   BuildkiteAgentJobs,
   BuildkiteAgentStatus,
@@ -79,7 +79,11 @@ export interface RoutingBackend {
     timeoutMs: number,
   ): Promise<{ at: number; jobs: number }> | undefined;
   holdIntake(writer: Writer, id: string, request: PauseRequest): Promise<void>;
-  releaseIntake(writer: Writer, id: string): Promise<void>;
+  releaseIntake(
+    writer: Writer,
+    id: string,
+    expectedNote?: string,
+  ): Promise<void>;
   bootstrapEnvironment(
     agentToken: string,
     queueKey: string,
@@ -233,7 +237,7 @@ class SupervisedBackend extends BuildkiteBackend {
         { $pool: this.pool.poolId },
       ),
       {
-        sql: `SELECT r.runner_id, r.planned_name, r.app_id, r.release_version, p.region, r.supervised,
+        sql: `SELECT r.runner_id, r.planned_name, r.app_id, r.release_version, coalesce(${runnerRegionSql("r")}, p.region) AS region, r.supervised,
               r.supervisor_seen_at, r.supervisor_pause_note, r.supervisor_paused_at, r.supervisor_pause_minutes,
               r.supervisor_paused_at + r.supervisor_pause_minutes * 60000 > {{now}} AS paused,
               rc.expires_at <= {{now}} AS expired, rc.revoked_at, c.claim_id,
@@ -379,18 +383,24 @@ class SupervisedBackend extends BuildkiteBackend {
     };
   }
 
-  private async pause(id: string, request?: PauseRequest) {
+  private async pause(
+    id: string,
+    request?: PauseRequest,
+    expectedNote?: string,
+  ) {
     if (!this.control.lease) throw new Error("Missing lease");
     await this.control.store.runBatch([
       leaseGuard(this.control.lease),
       {
         sql: `UPDATE runners SET supervisor_paused_at = CASE WHEN $note IS NOT NULL THEN {{now}} END,
             supervisor_pause_note = $note, supervisor_pause_minutes = $minutes
-            WHERE runner_id = $runner AND pool_id = $pool AND supervised = 1 AND deleted_at IS NULL`,
+            WHERE runner_id = $runner AND pool_id = $pool AND supervised = 1 AND deleted_at IS NULL
+            AND ($expected IS NULL OR supervisor_pause_note = $expected)`,
         args: {
           $runner: id.slice(supervisorPrefix.length),
           $pool: this.pool.poolId,
           $note: request?.note ?? null,
+          $expected: expectedNote ?? null,
           $minutes: request ? (request.timeoutInMinutes ?? 5) : null,
         },
       },
@@ -403,8 +413,10 @@ class SupervisedBackend extends BuildkiteBackend {
       : super.holdIntake(writer, id, request);
   }
 
-  override releaseIntake(writer: Writer, id: string) {
-    return isSupervisor(id) ? this.pause(id) : super.releaseIntake(writer, id);
+  override releaseIntake(writer: Writer, id: string, expectedNote?: string) {
+    return isSupervisor(id)
+      ? this.pause(id, undefined, expectedNote)
+      : super.releaseIntake(writer, id);
   }
 }
 
