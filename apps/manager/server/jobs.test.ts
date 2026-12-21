@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,12 +11,15 @@ import { readActivity } from "../../../packages/control/store/activity.ts";
 import {
   archivePool,
   createPool,
+  markRunnerAppMissing,
   setPoolConfiguration,
 } from "../../../packages/control/store/operations.ts";
 import { syncBuildkiteJobs } from "../../../packages/control/store/work-orders.ts";
 import { recordJobResources } from "../../../packages/control/store/telemetry.ts";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
 import {
+  BuildkiteReadClient,
+  BuildkiteWriteClient,
   MAX_PAUSE_TIMEOUT_MINUTES,
   type BuildkiteLiveJob,
   type BuildkiteLiveJobsSnapshot,
@@ -28,13 +31,14 @@ import {
 } from "../../../packages/providers/buildkite.ts";
 import { ProviderError } from "../../../packages/providers/http.ts";
 import { computeAlerts } from "./activity.ts";
+import { createFleetReader } from "./observe.ts";
 import {
   classifyWaitingReason,
   computeReorderTarget,
   createJobsRoutes,
   describeLiveJobsFailure,
-  intakePauseRenewIntervalMs,
   type JobsSnapshot,
+  type JobsRoutesOptions,
 } from "./jobs.ts";
 
 const cleanup: Array<() => void> = [];
@@ -371,7 +375,8 @@ async function createTestHarness(
   const grants = new GitHubGrants(
     options.grants ?? "100:admin:*,200:manager:pool-a,300:read-only:*",
   );
-  const route = createJobsRoutes({
+  const pauseNotes = new Map<string, string | null>();
+  const routeOptions: JobsRoutesOptions = {
     readPrincipal: async (request) => {
       const userIdHeader = request.headers.get("X-Test-User");
       const uid = userIdHeader ? Number(userIdHeader) : (options.userId ?? 100);
@@ -406,12 +411,35 @@ async function createTestHarness(
               : null,
           }
         : null,
-    buildkite:
-      options.listLiveJobs === false
+    buildkite: {
+      ...(options.listLiveJobs === false
         ? {}
-        : { listLiveJobs: options.listLiveJobs ?? (async () => liveSnapshot) },
+        : { listLiveJobs: options.listLiveJobs ?? (async () => liveSnapshot) }),
+      getAgent: async (id) => ({
+        id,
+        graphqlId: id,
+        name: "ci",
+        queue: "ci-linux",
+        connectionState: "connected",
+        bunnyAppId: "app-1",
+        bunnyPodId: null,
+        bunnyRegion: "DE",
+        runnerRelease: "0.2.0",
+        jobId: null,
+        lastJobFinishedAt: null,
+      }),
+      getAgentStatus: async ({ id }) => ({
+        connectionState: "connected",
+        activity: { kind: "idle" },
+        paused: pauseNotes.has(id),
+        pausedNote: pauseNotes.get(id) ?? null,
+        pausedAt: null,
+        pausedTimeoutInMinutes: null,
+      }),
+    },
     buildkiteWrite: {
       pauseAgent: async (agentId, req) => {
+        pauseNotes.set(agentId, req.note);
         calls.pausedAgents.push(agentId);
         calls.pauseRequests.push({
           agentId,
@@ -422,6 +450,7 @@ async function createTestHarness(
         });
       },
       resumeAgent: async (agentId) => {
+        pauseNotes.delete(agentId);
         calls.resumedAgents.push(agentId);
       },
       cancelJob: async (ref) => {
@@ -507,17 +536,20 @@ async function createTestHarness(
     },
     ...(options.approvalGuard ? { approvalGuard: options.approvalGuard } : {}),
     ...(options.log ? { log: options.log } : {}),
-  });
+  };
+  let route = createJobsRoutes(routeOptions);
 
   const post = (
     path: string,
     body: unknown,
     userId = 100,
     csrf = "valid-csrf",
+    signal?: AbortSignal,
   ) =>
     route(
       new Request(`https://ci.example.test${path}`, {
         method: "POST",
+        ...(signal ? { signal } : {}),
         headers: {
           "Content-Type": "application/json",
           "X-Test-User": String(userId),
@@ -537,7 +569,15 @@ async function createTestHarness(
   return {
     store,
     lease,
-    route,
+    get route() {
+      return route;
+    },
+    restart() {
+      route = createJobsRoutes(routeOptions);
+    },
+    pauseNotes,
+    routeOptions,
+    buildkite: routeOptions.buildkite,
     pools,
     liveSnapshot,
     calls,
@@ -772,6 +812,7 @@ test("GET /v1/jobs returns live running, waiting with reasons, recent failed, ru
     },
   ]);
   h.route.invalidateCache();
+  h.pools[0] = withExternalAgent(h.pools[0], true);
   const budgetBody = (await (
     await h.get("/v1/jobs?pool=pool-a", 100)
   ).json()) as JobsSnapshot;
@@ -1000,6 +1041,28 @@ test("enforces CSRF and read-only / pool-grant restrictions on all job action ro
   ).toBe(404);
 });
 
+function withExternalAgent(
+  mixed: PoolSnapshot | undefined,
+  paused = false,
+): PoolSnapshot {
+  const managed = mixed?.queueAgents?.[0];
+  if (!mixed || !managed) throw new Error("missing mixed queue");
+  return {
+    ...mixed,
+    queueAgents: [
+      managed,
+      {
+        ...managed,
+        id: crypto.randomUUID(),
+        paused,
+        managed: false,
+        activity: "idle",
+        job: null,
+      },
+    ],
+  };
+}
+
 test("cancel, cancel-and-replace, start-runner, and intake pause/resume execute and write audit logs", async () => {
   const h = await createTestHarness();
 
@@ -1075,6 +1138,16 @@ test("cancel, cancel-and-replace, start-runner, and intake pause/resume execute 
   expect(pausedSnapshot.pools[0]?.intakePaused).toBe(true);
   expect(pausedSnapshot.waiting[0]?.waitingReason).toBe("Pool intake paused");
 
+  // The managed runner remains held, but this direct queue now has
+  // another connected agent outside the manager's control.
+  h.pools[0] = withExternalAgent(h.pools[0]);
+  const external: JobsSnapshot = await (
+    await h.get("/v1/jobs?pool=pool-a", 200)
+  ).json();
+  expect(external.pools[0]?.intakePaused).toBe(true);
+  expect(external.waiting[0]?.waitingReason).toBe("Waiting in Buildkite");
+
+  h.restart();
   const resumeRes = await h.post(
     "/v1/jobs/intake",
     { poolId: "pool-a", paused: false },
@@ -1745,7 +1818,7 @@ test("rejects cross-pool spoofed poolId with 404 across cancel, cancel-and-repla
   ).toBe(422);
 });
 
-test("intake pause sends explicit 7-day max timeout, skips steady-state writes, pauses newly connected agents, and renews after 24h", async () => {
+test("intake shows finite Buildkite holds, skips repeat pauses and rechecks after expiry", async () => {
   const newAgentId = "00000000-0000-4000-8000-000000002055";
   const h = await createTestHarness();
 
@@ -1771,8 +1844,12 @@ test("intake pause sends explicit 7-day max timeout, skips steady-state writes, 
     queueAgents: (poolA.queueAgents ?? []).map((a) => ({ ...a, paused: true })),
   };
 
-  // 2. Immediate steady-state sync emits ZERO redundant Buildkite writes.
-  h.advance(60_000);
+  // A regular pass is one minute apart, plus provider latency.
+  const confirmed = async () =>
+    (await h.route.readQueueSummaries({ allPools: true })).get("pool-a")
+      ?.intakePaused;
+  h.advance(65_000);
+  expect(await confirmed()).toBe(true);
   expect(await h.route.syncPausedIntake()).toEqual([]);
   expect(h.calls.pauseRequests).toHaveLength(1);
 
@@ -1810,37 +1887,45 @@ test("intake pause sends explicit 7-day max timeout, skips steady-state writes, 
     },
   ]);
 
-  // Mark newAgent as paused; another steady-state pass emits ZERO writes.
-  h.pools[0] = {
-    ...h.pools[0]!,
-    queueAgents: (h.pools[0]!.queueAgents ?? []).map((a) => ({
-      ...a,
-      paused: true,
-    })),
-  };
-  h.advance(60_000);
+  const summary = async () =>
+    (await (await h.get("/v1/jobs?pool=pool-a", 200)).json()).pools[0];
+  // A successful pause cannot be extended. Even a stale status and a 422
+  // on the next write must not move its confirmed expiry forward.
+  const until = (await summary()).buildkiteHoldUntil;
+  expect(until).toBe(1_700_000_600_000 + MAX_PAUSE_TIMEOUT_MINUTES * 60_000);
+  h.advance(24 * 3_600_000);
   expect(await h.route.syncPausedIntake()).toEqual([]);
   expect(h.calls.pauseRequests).toHaveLength(2);
-
-  // 4. After 24h, both paused agents are renewed with MAX_PAUSE_TIMEOUT_MINUTES well before the 7-day expiry.
-  h.advance(intakePauseRenewIntervalMs);
-  const renewed = await h.route.syncPausedIntake();
-  expect(renewed).toEqual([agentAId, newAgentId]);
-  expect(h.calls.pauseRequests.slice(2)).toEqual([
-    {
-      agentId: agentAId,
-      note: "magickites:intake-paused",
-      timeoutInMinutes: MAX_PAUSE_TIMEOUT_MINUTES,
+  expect((await summary()).buildkiteHoldUntil).toBe(until);
+  h.advance(6 * 24 * 3_600_000);
+  const write = h.routeOptions.buildkiteWrite;
+  const pause = write.pauseAgent;
+  let conflicts = 0;
+  const client = new BuildkiteWriteClient({
+    organization: "org",
+    token: "fixture",
+    fetch: async () => {
+      conflicts++;
+      return Response.json(
+        { message: "Agent is already paused" },
+        { status: 422 },
+      );
     },
-    {
-      agentId: newAgentId,
-      note: "magickites:intake-paused",
-      timeoutInMinutes: MAX_PAUSE_TIMEOUT_MINUTES,
-    },
-  ]);
-
-  // Immediate follow-up after renewal emits ZERO writes.
+  });
+  write.pauseAgent = client.pauseAgent.bind(client);
+  h.pauseNotes.clear();
   expect(await h.route.syncPausedIntake()).toEqual([]);
+  expect(conflicts).toBe(2);
+  expect(await summary()).toMatchObject({
+    intakePauseRequested: true,
+    intakePaused: false,
+    buildkiteHoldUntil: null,
+  });
+  if (!pause) throw new Error("missing pause fixture");
+  write.pauseAgent = pause;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await h.route.syncPausedIntake();
+  expect((await summary()).intakePaused).toBe(true);
   expect(h.calls.pauseRequests).toHaveLength(4);
 
   // 5. Resuming clears intake pause and emits no further pause writes.
@@ -1852,6 +1937,548 @@ test("intake pause sends explicit 7-day max timeout, skips steady-state writes, 
   expect(resumeRes.status).toBe(200);
   expect(await h.route.syncPausedIntake()).toEqual([]);
   expect(h.calls.pauseRequests).toHaveLength(4);
+});
+
+test("intake respects operator pauses, unmanaged queue members and supervisors across restart", async () => {
+  const h = await createTestHarness();
+  const pool = h.pools[0];
+  const agent = pool?.queueAgents?.[0];
+  if (!pool || !agent) throw new Error("Missing queue agent");
+  const other = "00000000-0000-4000-8000-000000002056";
+  h.pools[0] = {
+    ...pool,
+    routingBackend: "shared",
+    queueAgents: [
+      agent,
+      { ...agent, id: other, managed: false },
+      { ...agent, id: "supervisor-runner-2", supervisor: "checked-in" },
+    ],
+  };
+  const toggle = (paused: boolean) =>
+    h.post("/v1/jobs/intake", { poolId: pool.id, paused }, 200);
+  h.pauseNotes.set(agent.id, "operator");
+  expect((await toggle(true)).status).toBe(200);
+  expect(h.calls.pausedAgents).toEqual([]);
+  h.restart();
+  expect(await h.route.syncPausedIntake()).toEqual([]);
+  h.pauseNotes.delete(agent.id);
+  expect(await h.route.syncPausedIntake()).toEqual([agent.id]);
+  // An operator resumes and pauses again between roster reads. The flag never changes.
+  h.pools[0] = { ...pool, queueAgents: [{ ...agent, paused: true }] };
+  h.pauseNotes.set(agent.id, null);
+  h.advance(60_000);
+  expect(await h.route.syncPausedIntake()).toEqual([]);
+  const status = await (await h.get("/v1/jobs?pool=pool-a", 200)).json();
+  expect(status.pools[0]).toMatchObject({
+    intakePauseRequested: true,
+    intakePaused: false,
+    buildkiteHoldUntil: null,
+  });
+  expect((await toggle(false)).status).toBe(200);
+  expect(h.calls.resumedAgents).toEqual([]);
+  expect(h.pauseNotes.has(agent.id)).toBe(true);
+
+  h.pools[0] = { ...pool, queueAgents: [{ ...agent, paused: true }] };
+  h.restart();
+  const snapshot = (await (
+    await h.get("/v1/jobs?pool=pool-a", 200)
+  ).json()) as JobsSnapshot;
+  expect(snapshot.pools[0]?.intakePaused).toBe(false);
+  expect(snapshot.waiting[0]?.waitingReason).not.toBe("Pool intake paused");
+
+  // The stored runner has changed since this queue snapshot was taken.
+  await h.store.runBatch([
+    { sql: "UPDATE runners SET app_id = 'app-2' WHERE runner_id = 'runner-1'" },
+  ]);
+  h.pauseNotes.set(agent.id, "magickites:intake-paused");
+  expect((await toggle(false)).status).toBe(200);
+  expect(h.calls.resumedAgents).toEqual([]);
+});
+
+test("GitHub-only intake persists without waiting for Buildkite", async () => {
+  const h = await createTestHarness({ listLiveJobs: false });
+  await h.store.runBatch([
+    {
+      sql: `UPDATE pools SET routing_backend = 'github', org_slug = NULL, cluster_id = NULL,
+        queue_id = NULL, queue_key = NULL, encrypted_agent_token = NULL WHERE pool_id = 'pool-a'`,
+    },
+  ]);
+  h.pools[0] = makePoolSnapshot({
+    id: "pool-a",
+    name: "CI",
+    queue: "github",
+    routingBackend: "github",
+    queueAgents: null,
+    current: null,
+  });
+  h.routeOptions.buildkiteWrite = {};
+  const toggle = async (paused: boolean) => {
+    const response = await h.post(
+      "/v1/jobs/intake",
+      { poolId: "pool-a", paused },
+      200,
+    );
+    expect(response.status).toBe(200);
+    const result = await response.json();
+    h.restart();
+    const snapshot = await (await h.get("/v1/jobs", 200)).json();
+    for (const summary of [result, snapshot.pools[0]]) {
+      expect(summary.intakeResumePending).toBeUndefined();
+      expect(summary.buildkiteHoldUntil).toBeUndefined();
+      expect(summary.intakePaused).toBe(paused);
+    }
+  };
+  await toggle(true);
+  await toggle(false);
+  expect(
+    (await readActivity(h.store, ["pool-a"]))[0]?.operation?.target,
+  ).toMatchObject({ paused: false, pendingResume: false });
+});
+
+function gateResumeCompletion(store: SqliteControlStore) {
+  const started = Promise.withResolvers<void>();
+  const unblock = Promise.withResolvers<void>();
+  const batch = store.runBatch.bind(store);
+  const gate = {
+    writes: 0,
+    async waitForStart(pass: Promise<unknown>) {
+      await Promise.race([started.promise, pass]);
+      expect(gate.writes).toBe(1);
+    },
+    release() {
+      store.runBatch = batch;
+      unblock.resolve();
+    },
+  };
+  store.runBatch = async (statements) => {
+    if (
+      statements.some(
+        ({ sql }) =>
+          sql.includes("UPDATE operations") && sql.includes("pendingResume"),
+      )
+    ) {
+      gate.writes++;
+      started.resolve();
+      await unblock.promise;
+    }
+    return batch(statements);
+  };
+  return gate;
+}
+
+test("intake retries a failed resume after restart and rechecks the pause owner", async () => {
+  const h = await createTestHarness();
+  const pool = h.pools[0];
+  const agent = pool?.queueAgents?.[0];
+  if (!pool || !agent) throw new Error("Missing queue agent");
+  const other = "00000000-0000-4000-8000-000000002056";
+  h.pools[0] = { ...pool, queueAgents: [agent, { ...agent, id: other }] };
+  const toggle = (paused: boolean) =>
+    h.post("/v1/jobs/intake", { poolId: pool.id, paused }, 200);
+  expect((await toggle(true)).status).toBe(200);
+  const status = h.buildkite.getAgentStatus;
+  const budgets = new Set<AbortSignal | undefined>();
+  h.buildkite.getAgentStatus = async (_, signal) => {
+    budgets.add(signal);
+    throw new Error("unavailable");
+  };
+  expect((await toggle(false)).status).toBe(200);
+  expect(budgets.has(undefined)).toBe(false);
+  expect(budgets.size).toBe(1);
+  await h.route.syncPausedIntake();
+  expect(budgets.size).toBe(2);
+  expect(h.calls.resumedAgents).toEqual([]);
+  h.pauseNotes.set(other, "operator");
+  h.buildkite.getAgentStatus = status;
+  h.restart();
+  // Both background passes time out before SQLite finishes its single write.
+  const deadline = new AbortController();
+  const gate = gateResumeCompletion(h.store);
+  const timeout = spyOn(AbortSignal, "timeout").mockReturnValue(
+    deadline.signal,
+  );
+  try {
+    const first = h.route.syncPausedIntake();
+    await gate.waitForStart(first);
+    const retry = h.route.syncPausedIntake();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    deadline.abort();
+    await Promise.all([first, retry]);
+  } finally {
+    timeout.mockRestore();
+    gate.release();
+  }
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(gate.writes).toBe(1);
+  const live = await (await h.get("/v1/jobs", 200)).json();
+  expect(live.pools[0].intakeResumePending).toBeUndefined();
+  expect(h.calls.resumedAgents).toEqual([agent.id]);
+  expect(h.pauseNotes.get(other)).toBe("operator");
+  h.restart();
+  h.buildkite.getAgentStatus = async () => {
+    throw new Error("unavailable");
+  };
+  const snapshot = await (await h.get("/v1/jobs", 200)).json();
+  expect(snapshot.pools[0].intakeResumePending).toBeUndefined();
+  expect(
+    (await readActivity(h.store, ["pool-a"]))[0]?.operation?.target,
+  ).toMatchObject({ pendingResume: false, affectedAgents: [] });
+});
+
+test("late intake completion cannot clear a newer resume for the same pool", async () => {
+  const h = await createTestHarness();
+  h.pauseNotes.set(agentAId, "magickites:intake-paused");
+  const resume = () =>
+    h.post("/v1/jobs/intake", { poolId: "pool-a", paused: false }, 200);
+  const status = h.buildkite.getAgentStatus;
+  let available = false;
+  h.buildkite.getAgentStatus = async (agent) => {
+    if (!available) throw new Error("unavailable");
+    return status(agent);
+  };
+  expect((await resume()).status).toBe(200);
+  available = true;
+  const gate = gateResumeCompletion(h.store);
+  const completion = h.route.syncPausedIntake();
+  try {
+    await gate.waitForStart(completion);
+    available = false;
+    expect((await resume()).status).toBe(200);
+  } finally {
+    gate.release();
+  }
+  await completion;
+  expect(
+    (await readActivity(h.store, ["pool-a"]))
+      .slice(0, 2)
+      .map((entry) => entry.operation?.target),
+  ).toMatchObject([{ pendingResume: true }, { pendingResume: false }]);
+  const snapshot = await (await h.get("/v1/jobs", 200)).json();
+  expect(snapshot.pools[0].intakeResumePending).toBe(true);
+});
+
+test("resume discovers held agents after an empty stale queue and restart", async () => {
+  const h = await createTestHarness();
+  const pool = h.pools[0];
+  if (!pool) throw new Error("Missing pool");
+  const toggle = (paused: boolean) =>
+    h.post("/v1/jobs/intake", { poolId: pool.id, paused }, 200);
+  expect((await toggle(true)).status).toBe(200);
+  const observationStale = { observedAt: 1, ageMs: 1000 };
+  h.pools[0] = {
+    ...pool,
+    queueAgents: [],
+    queueAgentsStale: true,
+    observationStale,
+  };
+  expect((await toggle(false)).status).toBe(200);
+  await h.route.syncPausedIntake();
+  h.restart();
+  // Only Bunny remains stale. The new queue can now release the held agent.
+  h.pools[0] = { ...pool, observationStale };
+  await h.route.syncPausedIntake();
+  expect(h.calls.resumedAgents).toEqual([agentAId]);
+});
+
+const rosterRegistration = (id: string) => ({
+  id,
+  name: "ci-01",
+  queue: "ci-linux",
+  connection_state: "connected",
+  meta_data: ["bunny-app-id=app-1"],
+});
+
+test("resume confirms a missing registration before clearing its pending notice", async () => {
+  const h = await createTestHarness();
+  const pool = h.pools[0];
+  if (!pool) throw new Error("Missing pool");
+  h.pauseNotes.set(agentAId, "magickites:intake-paused");
+  const status = h.buildkite.getAgentStatus;
+  h.buildkite.getAgentStatus = async () => {
+    throw new ProviderError("unavailable");
+  };
+  const response = await h.post(
+    "/v1/jobs/intake",
+    { poolId: pool.id, paused: false },
+    200,
+  );
+  expect((await response.json()).intakeResumePending).toBe(true);
+  h.buildkite.getAgentStatus = status;
+
+  const reads: string[] = [];
+  const get = h.buildkite.getAgent;
+  h.buildkite.getAgent = async (id, signal) => {
+    reads.push(id);
+    if (!signal) throw new Error("missing worker deadline");
+    if (reads.length === 1) throw new ProviderError("unavailable", 503);
+    if (reads.length === 2) return get(id, signal);
+    throw new ProviderError("not-found", 404);
+  };
+  h.pools[0] = { ...pool, queueAgents: [], queueAgentsStale: true };
+  await h.route.syncPausedIntake();
+  expect(reads).toEqual([]);
+  h.pools[0] = { ...pool, queueAgents: [] };
+  await h.route.syncPausedIntake();
+  await h.route.syncPausedIntake();
+  const target = async () =>
+    (await readActivity(h.store, [pool.id]))[0]?.operation?.target;
+  expect(await target()).toMatchObject({ pendingResume: true });
+  await h.route.syncPausedIntake();
+  expect(await target()).toMatchObject({ pendingResume: false });
+  expect(reads).toEqual([agentAId, agentAId, agentAId]);
+  expect(h.calls.resumedAgents).toEqual([]);
+  const live = await (await h.get("/v1/jobs", 200)).json();
+  expect(live.pools[0].intakeResumePending).toBeUndefined();
+});
+
+test("resume survives an incomplete Buildkite listing and finds the held agent on page six", async () => {
+  const h = await createTestHarness();
+  h.pauseNotes.set(agentAId, "magickites:intake-paused");
+  const early = "00000000-0000-4000-8000-000000002055";
+  h.pauseNotes.set(early, "magickites:intake-paused");
+  const last = Promise.withResolvers<Response>();
+  let attempts = 0;
+  const client = new BuildkiteReadClient({
+    organization: "org",
+    token: "fixture",
+    fetch: async (url) => {
+      const page = Number(url.searchParams.get("page"));
+      if (page === 6)
+        return ++attempts === 1 ? Response.json({}) : last.promise;
+      const next = new URL(url);
+      next.searchParams.set("page", String(page + 1));
+      return Response.json(page === 1 ? [rosterRegistration(early)] : [], {
+        headers: { Link: `<${next}>; rel="next"` },
+      });
+    },
+  });
+  h.routeOptions.readPools = createFleetReader({
+    store: h.store,
+    now: () => h.routeOptions.now?.() ?? 0,
+    bunny: {
+      getOverview: async () => {
+        throw new Error("Bunny offline");
+      },
+    },
+    buildkite: { ...h.buildkite, listAgents: client.listAgents.bind(client) },
+  });
+  await h.post("/v1/jobs/intake", { poolId: "pool-a", paused: false }, 200);
+  expect(
+    (await readActivity(h.store, ["pool-a"]))[0]?.operation?.target,
+  ).toMatchObject({ pendingResume: true });
+  expect(h.calls.resumedAgents).toEqual([early]);
+  h.restart();
+  h.advance(10_001);
+  await h.route.syncPausedIntake();
+  expect(attempts).toBe(2);
+  h.advance(10_001);
+  await h.route.syncPausedIntake();
+  expect(attempts).toBe(2);
+  last.resolve(Response.json([rosterRegistration(agentAId)]));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await h.route.syncPausedIntake();
+  expect(h.calls.resumedAgents).toEqual([early, agentAId]);
+});
+
+test("only the latest intake request can act on a delayed roster and claim the write", async () => {
+  const h = await createTestHarness();
+  h.pauseNotes.set(agentAId, "magickites:intake-paused");
+  const roster = Promise.withResolvers<PoolSnapshot[]>();
+  const requests: Promise<Response>[] = [];
+  const start = async (paused: boolean) => {
+    const started = Promise.withResolvers<void>();
+    h.routeOptions.readPools = () => {
+      started.resolve();
+      return roster.promise;
+    };
+    requests.push(h.post("/v1/jobs/intake", { poolId: "pool-a", paused }, 200));
+    await started.promise;
+  };
+  await start(true);
+  await start(false);
+  await start(false);
+  roster.resolve(h.pools);
+  const results = await Promise.all(
+    requests.map(async (request) => (await request).json()),
+  );
+  expect(results.map((result) => result.affectedAgents)).toEqual([
+    [],
+    [],
+    [agentAId],
+  ]);
+  expect(h.calls.resumedAgents).toEqual([agentAId]);
+  const audit = await readActivity(h.store, ["pool-a"]);
+  expect(
+    audit
+      .filter((entry) => entry.action.endsWith("-intake"))
+      .map((entry) => entry.operation?.target),
+  ).toMatchObject([
+    { paused: false, affectedAgents: [agentAId], pendingResume: false },
+    { paused: false, affectedAgents: [] },
+    { paused: true, affectedAgents: [] },
+  ]);
+});
+
+test("a slow pause cannot overwrite a later resume after restart", async () => {
+  const h = await createTestHarness();
+  const toggle = (paused: boolean) =>
+    h.post("/v1/jobs/intake", { poolId: "pool-a", paused }, 200);
+  const started = Promise.withResolvers<void>();
+  const unblock = Promise.withResolvers<void>();
+  const status = h.buildkite.getAgentStatus;
+  h.buildkite.getAgentStatus = async (agent) => {
+    started.resolve();
+    await unblock.promise;
+    return status(agent);
+  };
+  const pause = toggle(true);
+  await started.promise;
+  try {
+    expect((await toggle(false)).status).toBe(200);
+  } finally {
+    unblock.resolve();
+  }
+  expect(await (await pause).json()).toMatchObject({ intakePaused: false });
+  h.restart();
+  await h.route.syncPausedIntake();
+  expect(h.calls.pausedAgents).toEqual([]);
+  const snapshot = await (await h.get("/v1/jobs?pool=pool-a", 200)).json();
+  expect(snapshot.pools[0].intakePaused).toBe(false);
+});
+
+test("intake skips a runner removed during the provider status read", async () => {
+  const h = await createTestHarness();
+  const read = h.buildkite.getAgentStatus;
+  h.buildkite.getAgentStatus = async (agent) => {
+    const status = await read(agent);
+    await markRunnerAppMissing(
+      h.store,
+      h.lease,
+      "runner-1",
+      "app-1",
+      1_700_000_600_000,
+    );
+    return status;
+  };
+  expect(
+    (await h.post("/v1/jobs/intake", { poolId: "pool-a", paused: true }, 200))
+      .status,
+  ).toBe(200);
+  expect(h.calls.pausedAgents).toEqual([]);
+});
+
+test.each(["operator", "retired", "slow", "late operator"])(
+  "resume checks both owners on delayed intake reads (%s)",
+  async (change) => {
+    const h = await createTestHarness();
+    h.pauseNotes.set(agentAId, "magickites:intake-paused");
+    const batch = h.store.runBatch.bind(h.store);
+    let lookups = 0;
+    h.store.runBatch = async (statements) => {
+      const rows = await batch(statements);
+      if (
+        statements.some(
+          ({ args }) => args?.$app === "app-1" && args.$pool === "pool-a",
+        )
+      ) {
+        lookups++;
+        if (change === "operator") h.pauseNotes.set(agentAId, "operator");
+        if (
+          lookups === 2 &&
+          (change === "slow" || change === "late operator")
+        ) {
+          if (change === "late operator")
+            h.pauseNotes.set(agentAId, "operator");
+          h.advance(1_000);
+        }
+      }
+      return rows;
+    };
+    const read = h.buildkite.getAgentStatus;
+    let reads = 0;
+    h.buildkite.getAgentStatus = async (agent, signal) => {
+      const status = await read(agent, signal);
+      if (++reads === 2 && change === "retired")
+        await markRunnerAppMissing(
+          h.store,
+          h.lease,
+          "runner-1",
+          "app-1",
+          1_700_000_600_000,
+        );
+      return status;
+    };
+    const result = await h.post(
+      "/v1/jobs/intake",
+      { poolId: "pool-a", paused: false },
+      200,
+    );
+    const summary = await result.json();
+    expect(summary).toMatchObject({ affectedAgents: [] });
+    expect(h.calls.resumedAgents).toEqual([]);
+    expect(h.pauseNotes.get(agentAId)).toBe(
+      change.endsWith("operator") ? "operator" : "magickites:intake-paused",
+    );
+    expect(reads).toBe(2);
+    if (change === "slow" || change === "late operator") {
+      expect(
+        (await readActivity(h.store, ["pool-a"]))[0]?.operation?.target,
+      ).toMatchObject({ pendingResume: true });
+      expect(summary).toMatchObject({
+        intakePaused: false,
+        intakeResumePending: true,
+      });
+      h.restart();
+      lookups = 0;
+      await h.route.syncPausedIntake();
+      if (change === "slow") {
+        lookups = 0;
+        const snapshot = (await (
+          await h.get("/v1/jobs", 200)
+        ).json()) as JobsSnapshot;
+        expect(snapshot.pools[0]?.intakeResumePending).toBe(true);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        await h.route.syncPausedIntake();
+      }
+      const snapshot = (await (
+        await h.get("/v1/jobs", 200)
+      ).json()) as JobsSnapshot;
+      expect(snapshot.pools[0]?.intakeResumePending).toBeUndefined();
+      expect(h.calls.resumedAgents).toEqual(
+        change === "slow" ? [agentAId] : [],
+      );
+    }
+  },
+);
+
+test("a blocked intake read cannot outlive the request and write a late pause", async () => {
+  const h = await createTestHarness();
+  const controller = new AbortController();
+  const gate = Promise.withResolvers<void>();
+  const status = h.buildkite.getAgentStatus;
+  let budget: AbortSignal | undefined;
+  h.buildkite.getAgentStatus = async (agent, signal) => {
+    budget = signal;
+    controller.abort();
+    if (signal) await gate.promise;
+    return status(agent);
+  };
+  try {
+    const result = await h.post(
+      "/v1/jobs/intake",
+      { poolId: "pool-a", paused: true },
+      200,
+      "valid-csrf",
+      controller.signal,
+    );
+    expect(result.status).toBe(200);
+    expect(budget?.aborted).toBe(true);
+  } finally {
+    gate.resolve();
+  }
+  h.buildkite.getAgentStatus = status;
+  await h.post("/v1/jobs/intake", { poolId: "pool-a", paused: false }, 200);
+  expect(h.calls.pausedAgents).toEqual([]);
 });
 
 test("per-pool oldest-wait alert threshold persists via POST /v1/jobs/wait-threshold and drives computeAlerts", async () => {
@@ -2859,6 +3486,8 @@ test("shared Jobs preserves dispatch order, actual GitHub matches and scoped app
       sql: "UPDATE github_jobs SET status = 'in_progress', started_at = 203, runner_name = 'jit' WHERE job_id = 2",
     },
   ]);
+  h.pauseNotes.set(agentAId, "operator");
+  await h.post("/v1/jobs/intake", { poolId: "pool-a", paused: true }, 200);
   const snapshot = await (await h.get("/v1/jobs", 200)).json();
   expect(snapshot.pools).toMatchObject([
     { poolId: "pool-a", awaitingApproval: 51, runningCount: 2, queueDepth: 4 },
@@ -2870,7 +3499,12 @@ test("shared Jobs preserves dispatch order, actual GitHub matches and scoped app
     oldestWaitSeconds: snapshot.pools[0].oldestWaitSeconds,
   });
   expect(snapshot.waiting).toMatchObject([
-    { id: waitingJob1Id, source: "buildkite", position: 1 },
+    {
+      id: waitingJob1Id,
+      source: "buildkite",
+      position: 1,
+      waitingReason: "Pool intake paused",
+    },
     {
       id: "1",
       source: "github",
@@ -2880,8 +3514,22 @@ test("shared Jobs preserves dispatch order, actual GitHub matches and scoped app
       agentQueryRules: ["linux", "self-hosted", "x64", "magickites"],
     },
     { id: waitingJob2Id, source: "buildkite", position: 3 },
-    { id: waitingJob3Id, providerOnly: true },
+    {
+      id: waitingJob3Id,
+      providerOnly: true,
+      waitingReason: "Waiting in Buildkite",
+    },
   ]);
+  // The operator releases the managed runner and intake takes its place.
+  // An external agent can still pick up a job without a supervisor receipt.
+  h.pools[0] = withExternalAgent(h.pools[0]);
+  h.pauseNotes.clear();
+  expect(await h.route.syncPausedIntake()).toEqual([agentAId]);
+  const held: JobsSnapshot = await (await h.get("/v1/jobs", 200)).json();
+  expect(held.pools[0]?.intakePaused).toBe(true);
+  expect(held.waiting.find((j) => j.providerOnly)?.waitingReason).toBe(
+    "Waiting in Buildkite",
+  );
   expect(snapshot.running).toMatchObject([
     { source: "buildkite" },
     {

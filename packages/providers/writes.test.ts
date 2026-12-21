@@ -528,6 +528,13 @@ test("pauses and resumes one registration with a finite timeout", async () => {
     status: undefined,
     details: { uncertain: false },
   });
+  const expired = AbortSignal.abort();
+  expect(
+    await writeFailure(client.resumeAgent(agentId, expired)),
+  ).toMatchObject({ details: { uncertain: false } });
+  expect(
+    await writeFailure(client.pauseAgent(agentId, { note: "test" }, expired)),
+  ).toMatchObject({ details: { uncertain: false } });
   expect(seen).toHaveLength(4);
 });
 

@@ -255,12 +255,13 @@ function QueueControls({
 }) {
   const canScale =
     writesEnabled && canManagePoolJobs(session, pool.poolId, "scale");
+  const pauseRequested = pool.intakePauseRequested ?? pool.intakePaused;
   const canPause =
     writesEnabled &&
     canManagePoolJobs(
       session,
       pool.poolId,
-      pool.intakePaused ? "resume-agent" : "pause-agent",
+      pauseRequested ? "resume-agent" : "pause-agent",
     );
   const canEditThreshold = canManagePoolJobs(
     session,
@@ -278,7 +279,7 @@ function QueueControls({
       : !pool.canStartRunner
         ? "Pool is already at its maximum runners or turned off"
         : `Start a runner now in ${pool.poolName}`;
-  const intakeLabel = pool.intakePaused
+  const intakeLabel = pauseRequested
     ? `Resume intake for ${pool.poolName}`
     : `Pause intake for ${pool.poolName}`;
   const intakeDisabled = !canPause || busyKey !== null;
@@ -289,9 +290,7 @@ function QueueControls({
       : "";
   const intakeTooltip = [
     intakeBlocked,
-    pool.intakePaused
-      ? jobsLabels.resumeIntakeHelp
-      : jobsLabels.pauseIntakeHelp,
+    pauseRequested ? jobsLabels.resumeIntakeHelp : jobsLabels.pauseIntakeHelp,
   ]
     .filter(Boolean)
     .join(" ");
@@ -316,11 +315,11 @@ function QueueControls({
           size="sm"
           disabled={intakeDisabled}
           aria-label={intakeLabel}
-          onClick={() => onToggleIntake(pool, !pool.intakePaused)}
+          onClick={() => onToggleIntake(pool, !pauseRequested)}
         >
           {intakeBusy
             ? "Updating…"
-            : pool.intakePaused
+            : pauseRequested
               ? "Resume intake"
               : "Pause intake"}
         </Button>
@@ -1071,8 +1070,8 @@ export function JobsPanel({
       }
       setFeedback({
         message: paused
-          ? `Paused pool intake for ${pool.poolName}.`
-          : `Resumed pool intake for ${pool.poolName}.`,
+          ? `Requested an intake pause for ${pool.poolName}.`
+          : `Requested intake resumption for ${pool.poolName}.`,
       });
       onMutated?.();
     });
@@ -1571,6 +1570,19 @@ export function JobsPanel({
           </StatusBadge>
         )}
       </fieldset>
+      {view === "live" && selectedPool?.intakeResumePending && (
+        <Alert tone="attention">
+          Intake resume pending. Some Buildkite agents may stay paused until
+          MagicKites verifies their holds or the holds expire.
+        </Alert>
+      )}
+      {view === "live" && selectedPool?.buildkiteHoldUntil !== undefined && (
+        <Alert tone="attention">
+          {selectedPool.buildkiteHoldUntil === null
+            ? "Intake pause requested. Buildkite holds are unconfirmed. Agents may take jobs."
+            : `The earliest Buildkite hold expires at ${numericDateTime.format(selectedPool.buildkiteHoldUntil)}. Agents may take jobs before MagicKites can pause them again.`}
+        </Alert>
+      )}
       {feedback && (
         <Alert tone={feedback.tone === "error" ? "critical" : "info"}>
           {feedback.message}

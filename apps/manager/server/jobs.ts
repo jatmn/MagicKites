@@ -8,6 +8,10 @@ import {
   type PilotGate,
 } from "../../../packages/control/engine/engine.ts";
 import {
+  isSupervisor,
+  routingBackendFor,
+} from "../../../packages/control/routing/backend.ts";
+import {
   decideJob,
   heldJobs,
   type HeldJob,
@@ -187,6 +191,9 @@ export interface PoolQueueSummary {
   queueDepth: number;
   oldestWaitSeconds: number | null;
   intakePaused: boolean;
+  intakePauseRequested?: boolean;
+  intakeResumePending?: boolean;
+  buildkiteHoldUntil?: number | null;
   oldestWaitAlertThresholdSeconds: number;
   waitThresholdExceeded: boolean;
   canStartRunner: boolean;
@@ -237,7 +244,8 @@ export interface JobsRoutesOptions {
   ): Promise<readonly PoolSnapshot[]>;
   refreshSharedJobs?(live: BuildkiteLiveJobsSnapshot): Promise<void>;
   reported?(podId: string): ReportedSnapshot | null;
-  buildkite: Partial<Pick<BuildkiteReadClient, "listLiveJobs">>;
+  buildkite: Pick<BuildkiteReadClient, "getAgent" | "getAgentStatus"> &
+    Partial<Pick<BuildkiteReadClient, "listLiveJobs">>;
   /** The pools' cluster queues, which scope live Buildkite job reads. */
   liveJobQueues?(): Promise<readonly LiveJobQueue[]>;
   buildkiteWrite: Partial<
@@ -274,8 +282,38 @@ const liveRetryMaxMs = 300_000;
 /** A transient failure becomes an alert once it repeats this many times in a row. */
 const liveFailureAlertAfter = 3;
 const hour = 3_600_000;
-/** Renew paused intake agents every 24h, well ahead of Buildkite's 7-day (10,080m) pause maximum. */
-export const intakePauseRenewIntervalMs = 24 * hour;
+const holdDurationMs = MAX_PAUSE_TIMEOUT_MINUTES * 60_000;
+const intakePauseNote = "magickites:intake-paused";
+// Leave room for the write within a 2.5s reconciliation pass.
+const resumeProofMs = 1_000;
+
+// A steady paused flag can hide an intervening operator resume and pause.
+const holdRecheckMs = 30_000;
+// Allow two regular 60-second passes and provider latency. The actual hold
+// expiry and a direct change of owner always take precedence.
+const holdConfirmationMs = 150_000;
+type Hold = { until: number; checkedAt: number };
+
+type Intake =
+  | { paused: true; holds: Map<string, Hold> }
+  | {
+      paused: false;
+      operationId: string;
+      until: number;
+      pending?: Set<string>;
+      completion?: Promise<void>;
+    };
+
+function intakeSetting(
+  paused: boolean,
+  at: number,
+  operationId: string,
+): Intake {
+  return paused
+    ? { paused, holds: new Map() }
+    : { paused, operationId, until: at + holdDurationMs };
+}
+
 const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const poolIdPattern = /^[^/\\,*:\s\x00-\x1f\x7f]{1,128}$/;
 const pipelineSlugPattern = /^[a-z0-9][a-z0-9_-]{0,100}$/i;
@@ -658,12 +696,14 @@ function poolIsOverBudget(
   return poolBudget?.hold !== null && poolBudget !== undefined;
 }
 
-function poolAllAgentsPaused(pool: PoolSnapshot): boolean {
-  const agents = pool.queueAgents;
-  if (!agents || agents.length === 0) return false;
-  const connected = agents.filter((agent) => agent.connection === "connected");
-  return (
-    connected.length > 0 && connected.every((agent) => agent.paused === true)
+function collectConnectedAgents(pool: PoolSnapshot) {
+  if (pool.routingBackend === "github") return [];
+  return (pool.queueAgents ?? []).filter(
+    (agent) =>
+      agent.managed &&
+      agent.connection === "connected" &&
+      !agent.supervisor &&
+      !isSupervisor(agent.id),
   );
 }
 
@@ -848,11 +888,11 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
   const defaultThresholdSeconds =
     options.oldestWaitAlertThresholdSeconds ??
     defaultOldestWaitAlertThresholdSeconds;
-  const intakePaused = new Map<string, boolean>();
+  const intake = new Map<string, Intake>();
+  let intakeCommit = Promise.resolve();
   const waitThresholds = new Map<string, number>();
-  const pausingAgents = new Set<string>();
-  const lastPauseRenewedAt = new Map<string, number>();
-  const pausedPoolAgents = new Map<string, Set<string>>();
+  const changingAgents = new Set<string>();
+  let nextIntakeAgent: string | undefined;
   let settingsLoaded = false;
   let cachedLiveJobs: {
     value: BuildkiteLiveJobsSnapshot;
@@ -906,7 +946,8 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     try {
       const [intakeRows, thresholdRows] = await options.store.runBatch([
         {
-          sql: `SELECT o.pool_id AS poolId, o.kind
+          sql: `SELECT o.id, o.pool_id AS poolId, o.kind, coalesce(o.activity_at, o.finished_at, o.next_at) AS at,
+              json_extract(o.target_json, '$.pendingResume') AS pendingResume
             FROM operations AS o
             WHERE o.kind IN ('pause-intake', 'resume-intake')
               AND o.rowid = (
@@ -928,10 +969,16 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
               )`,
         },
       ]);
+      if (settingsLoaded) return;
       for (const row of intakeRows ?? []) {
-        intakePaused.set(
+        if (row.kind === "resume-intake" && row.pendingResume === 0) continue;
+        intake.set(
           String(row.poolId),
-          String(row.kind) === "pause-intake",
+          intakeSetting(
+            row.kind === "pause-intake",
+            Number(row.at),
+            String(row.id),
+          ),
         );
       }
       for (const row of thresholdRows ?? []) {
@@ -950,101 +997,341 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     }
   }
 
-  function collectConnectedAgents(
-    pool: PoolSnapshot,
-  ): Array<{ id: string; paused: boolean | null }> {
-    const byId = new Map<string, boolean | null>();
-    for (const agent of pool.queueAgents ?? []) {
-      if (agent.connection === "connected") byId.set(agent.id, agent.paused);
-    }
-    for (const runner of pool.current?.runners ?? []) {
-      for (const pod of runner.pods) {
-        const agent = pod.agent && pod.agent !== "unknown" ? pod.agent : null;
-        if (agent && agent.connection === "connected" && !byId.has(agent.id)) {
-          byId.set(agent.id, agent.paused);
-        }
-      }
-    }
-    return [...byId.entries()].map(([id, paused]) => ({ id, paused }));
+  // Supervisor claims are gated transactionally. Buildkite pauses are finite:
+  // the provider rejects extensions and may dispatch between expiry and reconciliation.
+  function pauseState(
+    pool: PoolSnapshot | undefined,
+    poolId = pool?.id,
+    githubOnly = pool?.routingBackend === "github",
+  ): Pick<
+    PoolQueueSummary,
+    | "intakePaused"
+    | "intakePauseRequested"
+    | "intakeResumePending"
+    | "buildkiteHoldUntil"
+  > {
+    const setting = poolId && intake.get(poolId);
+    if (!setting || !setting.paused)
+      return !githubOnly && setting && setting.until > now()
+        ? { intakePaused: false, intakeResumePending: true }
+        : { intakePaused: false };
+    const requested = { intakePauseRequested: true };
+    const agents = pool ? collectConnectedAgents(pool) : [];
+    if (
+      githubOnly ||
+      (pool?.routingBackend === "shared" &&
+        pool.queueAgents &&
+        !pool.queueAgentsStale &&
+        !agents.length)
+    )
+      return { ...requested, intakePaused: true };
+    const observedAt = now();
+    const until =
+      pool?.queueAgentsStale || !agents.length
+        ? 0
+        : Math.min(
+            ...agents.map(({ id }) => {
+              const hold = setting.holds.get(id);
+              return hold && observedAt - hold.checkedAt < holdConfirmationMs
+                ? hold.until
+                : 0;
+            }),
+          );
+    const confirmed = until > now();
+    return {
+      ...requested,
+      intakePaused: confirmed,
+      buildkiteHoldUntil: confirmed ? until : null,
+    };
   }
 
-  /**
-   * Ensure newly connected unpaused agents in any intake-paused pool are paused with Buildkite's
-   * 7-day maximum timeout, and renew already-paused agents every 24h so pauses never lapse while
-   * steady-state passes emit zero redundant Buildkite writes.
-   */
+  // Fleet snapshots can be stale and deliberately omit private pause notes.
+  // Verify the registration and current pause owner before every mutation.
+  async function setAgentIntake(
+    pool: PoolSnapshot,
+    id: string,
+    setting: Intake,
+    signal: AbortSignal,
+  ) {
+    const registration = await options.buildkite.getAgent(id, signal);
+    signal.throwIfAborted();
+    if (
+      registration.queue !== pool.queue ||
+      !registration.bunnyAppId ||
+      registration.connectionState !== "connected"
+    )
+      return false;
+    const ownsRunner = async () => {
+      const [rows] = await options.store.runBatch([
+        {
+          sql: `SELECT 1 FROM runners r JOIN pools p USING (pool_id)
+            WHERE r.pool_id = $pool AND r.app_id = $app AND r.deleted_at IS NULL
+            AND r.app_missing = 0 AND r.supervised = 0 AND p.archived_at IS NULL
+            AND p.queue_key = $queue AND p.routing_backend <> 'github'`,
+          args: {
+            $pool: pool.id,
+            $app: registration.bunnyAppId,
+            $queue: registration.queue,
+          },
+        },
+      ]);
+      return Boolean(rows?.length);
+    };
+    const status = await options.buildkite.getAgentStatus(registration, signal);
+    signal.throwIfAborted();
+    const owned = await ownsRunner();
+    signal.throwIfAborted();
+    if (!owned) {
+      if (setting.paused) setting.holds.delete(id);
+      return false;
+    }
+    if (
+      intake.get(pool.id) !== setting ||
+      status.connectionState !== "connected"
+    )
+      return false;
+    if (setting.paused) {
+      if (status.paused) {
+        if (status.pausedNote !== intakePauseNote) setting.holds.delete(id);
+        else {
+          const until =
+            status.pausedAt && status.pausedTimeoutInMinutes
+              ? Date.parse(status.pausedAt) +
+                status.pausedTimeoutInMinutes * 60_000
+              : setting.holds.get(id)?.until;
+          if (until && Number.isFinite(until))
+            setting.holds.set(id, { until, checkedAt: now() });
+          else setting.holds.delete(id);
+        }
+        return false;
+      }
+      setting.holds.delete(id);
+      if (!options.buildkiteWrite.pauseAgent) return false;
+      const until = now() + holdDurationMs;
+      await options.buildkiteWrite.pauseAgent(
+        id,
+        {
+          note: intakePauseNote,
+          timeoutInMinutes: MAX_PAUSE_TIMEOUT_MINUTES,
+        },
+        signal,
+      );
+      setting.holds.set(id, { until, checkedAt: now() });
+    } else if (
+      status.paused &&
+      status.pausedNote === intakePauseNote &&
+      options.buildkiteWrite.resumeAgent
+    ) {
+      // Buildkite resumes unconditionally. An operator can replace the hold
+      // during the ownership lookup, or the runner can retire during the
+      // confirmation. Recheck both once, then defer a stale proof to sync.
+      const started = now();
+      const latest = await options.buildkite.getAgentStatus(
+        registration,
+        signal,
+      );
+      signal.throwIfAborted();
+      if (
+        latest.connectionState !== "connected" ||
+        !latest.paused ||
+        latest.pausedNote !== intakePauseNote
+      )
+        return false;
+      const stillOwned = await ownsRunner();
+      signal.throwIfAborted();
+      if (!stillOwned || intake.get(pool.id) !== setting) return false;
+      if (now() - started >= resumeProofMs) return "retry";
+      await options.buildkiteWrite.resumeAgent(id, signal);
+    } else return false;
+    return true;
+  }
+
+  // An omitted ID is only a lookup key, never authority to resume.
+  async function checkMissingAgent(
+    poolId: string,
+    id: string,
+    signal: AbortSignal,
+  ) {
+    const routing = routingBackendFor({ poolId });
+    const state = await routing.readAbsentRegistrationState(
+      {
+        buildkite: {
+          getAgent: (agentId) => options.buildkite.getAgent(agentId, signal),
+        },
+      },
+      id,
+    );
+    signal.throwIfAborted();
+    return state === "unknown" ? "retry" : false;
+  }
+
+  type IntakeRequest = {
+    poolId: string;
+    setting: Intake;
+    signal: AbortSignal;
+    observed?: PoolSnapshot;
+  };
+
+  // A resume is retried until each observed registration has been checked.
+  // After restart, replay the latest resume only while its seven-day hold could remain.
   async function syncPausedIntake(
     poolsOverride?: readonly PoolSnapshot[],
+    request?: IntakeRequest,
   ): Promise<string[]> {
-    await ensureSettingsLoaded();
-    if (!options.writesEnabled || !options.buildkiteWrite.pauseAgent) return [];
-    const pausedPoolIds = [...intakePaused.entries()]
-      .filter(([, paused]) => paused)
-      .map(([poolId]) => poolId);
-    if (pausedPoolIds.length === 0) return [];
-    const pools = poolsOverride
-      ? poolsOverride.filter((pool) => intakePaused.get(pool.id) === true)
-      : await options
-          .readPools({ poolIds: pausedPoolIds })
-          .catch(() => [] as readonly PoolSnapshot[]);
-    const time = now();
-    const pausedNow: string[] = [];
+    const signal = request?.signal ?? AbortSignal.timeout(2500);
+    if (!request)
+      await raceCallerSignal(ensureSettingsLoaded(), signal).catch(() => {});
+    if (!options.writesEnabled || signal.aborted) return [];
+    // A roster read can outlast another toggle, even one with the same value.
+    // Keep each pass tied to the exact setting that requested the read.
+    const selected = new Map<string, Intake>();
+    for (const [id, setting] of intake) {
+      if (request && (id !== request.poolId || setting !== request.setting))
+        continue;
+      if (!setting.paused && setting.until <= now()) intake.delete(id);
+      else if (
+        setting.paused
+          ? options.buildkiteWrite.pauseAgent
+          : options.buildkiteWrite.resumeAgent
+      )
+        selected.set(id, setting);
+    }
+    if (!selected.size) return [];
+    const pools =
+      poolsOverride ??
+      (await raceCallerSignal(
+        options.readPools({ poolIds: [...selected.keys()] }),
+        signal,
+      ).catch(() => []));
+    const work: {
+      pool: PoolSnapshot;
+      id: string;
+      setting: Intake;
+      missing?: true;
+    }[] = [];
     for (const pool of pools) {
-      if (intakePaused.get(pool.id) !== true) continue;
+      const setting = selected.get(pool.id);
+      if (!setting || intake.get(pool.id) !== setting || !pool.queueAgents)
+        continue;
+      if (request) request.observed = pool;
       const connected = collectConnectedAgents(pool);
       const connectedIds = new Set(connected.map((agent) => agent.id));
-      const tracked = pausedPoolAgents.get(pool.id) ?? new Set<string>();
-      for (const previousId of [...tracked]) {
-        if (!connectedIds.has(previousId)) {
-          tracked.delete(previousId);
-          lastPauseRenewedAt.delete(previousId);
+      if (setting.paused) {
+        if (!pool.queueAgentsStale)
+          for (const id of setting.holds.keys())
+            if (!connectedIds.has(id)) setting.holds.delete(id);
+      } else {
+        // Check visible agents immediately. Only a complete roster closes discovery.
+        if (!pool.queueAgentsStale && pool.current?.agentsReadable !== false) {
+          if (setting.pending) {
+            for (const id of setting.pending)
+              if (!connectedIds.has(id) && !changingAgents.has(id))
+                work.push({ pool, id, setting, missing: true });
+          } else setting.pending = connectedIds;
         }
       }
-      pausedPoolAgents.set(pool.id, tracked);
       for (const agent of connected) {
-        if (pausingAgents.has(agent.id)) continue;
-        const lastRenewed = lastPauseRenewedAt.get(agent.id);
-        const needsPause = agent.paused !== true;
-        const needsRenew =
-          agent.paused === true &&
-          (lastRenewed === undefined ||
-            time - lastRenewed >= intakePauseRenewIntervalMs);
-        if (!needsPause && !needsRenew) {
-          tracked.add(agent.id);
-          continue;
-        }
-        pausingAgents.add(agent.id);
-        try {
-          await options.buildkiteWrite.pauseAgent(agent.id, {
-            note: "magickites:intake-paused",
-            timeoutInMinutes: MAX_PAUSE_TIMEOUT_MINUTES,
-          });
-          if (intakePaused.get(pool.id) === true) {
-            lastPauseRenewedAt.set(agent.id, time);
-            tracked.add(agent.id);
-          }
-          pausedNow.push(agent.id);
-        } catch (error) {
+        if (changingAgents.has(agent.id)) continue;
+        if (setting.paused) {
+          const hold = setting.holds.get(agent.id);
           if (
-            error instanceof ProviderWriteError &&
-            error.kind === "conflict"
-          ) {
-            if (agent.paused === true && intakePaused.get(pool.id) === true) {
-              lastPauseRenewedAt.set(agent.id, time);
-              tracked.add(agent.id);
-            }
-          } else {
+            agent.paused === true &&
+            hold &&
+            hold.until > now() &&
+            now() - hold.checkedAt < holdRecheckMs
+          )
+            continue;
+        } else if (setting.pending && !setting.pending.has(agent.id)) continue;
+        work.push({ pool, id: agent.id, setting });
+      }
+    }
+    // A slow first queue must not starve later pools on each pass.
+    const first = request
+      ? 0
+      : Math.max(
+          0,
+          work.findIndex((item) => item.id === nextIntakeAgent),
+        );
+    let index = 0;
+    const affected: string[] = [];
+    async function worker() {
+      while (!signal.aborted && index < work.length) {
+        const item = work[(first + index++) % work.length];
+        if (!item) return;
+        const { pool, id, setting } = item;
+        if (intake.get(pool.id) !== setting || changingAgents.has(id)) continue;
+        changingAgents.add(id);
+        try {
+          const changed = await (item.missing
+            ? checkMissingAgent(pool.id, id, signal)
+            : setAgentIntake(pool, id, setting, signal));
+          if (changed === "retry") continue;
+          if (!setting.paused) setting.pending?.delete(id);
+          if (changed) affected.push(id);
+        } catch (error) {
+          if (!(
+            error instanceof ProviderWriteError && error.kind === "conflict"
+          )) {
             options.log?.("jobs-intake-sync-error", {
               poolId: pool.id,
               error: error instanceof Error ? error.name : "unknown",
             });
           }
         } finally {
-          pausingAgents.delete(agent.id);
+          changingAgents.delete(id);
         }
       }
     }
-    return pausedNow;
+    await raceCallerSignal(
+      Promise.all(Array.from({ length: Math.min(work.length, 4) }, worker)),
+      signal,
+    ).catch(() => {});
+    if (!request)
+      nextIntakeAgent =
+        index < work.length
+          ? work[(first + index) % work.length]?.id
+          : undefined;
+    // Persist completion before forgetting it. A concurrent toggle may replace
+    // a setting while the write is in flight, including with another resume.
+    const completed = [...selected].flatMap(([poolId, setting]) =>
+      intake.get(poolId) === setting &&
+      !setting.paused &&
+      setting.pending?.size === 0
+        ? [{ poolId, setting }]
+        : [],
+    );
+    if (completed.length && !signal.aborted) {
+      // Share the commit across passes and let it settle after a caller times out.
+      const fresh = completed.filter(({ setting }) => !setting.completion);
+      if (fresh.length) {
+        const ids = fresh.map(({ setting }) => setting.operationId);
+        const commit = options.store
+          .runBatch([
+            {
+              sql: `UPDATE operations SET target_json = json_set(target_json, '$.pendingResume', json('false'))
+                WHERE kind = 'resume-intake' AND id IN (SELECT value FROM json_each($ids))`,
+              args: { $ids: JSON.stringify(ids) },
+            },
+          ])
+          .then(
+            () => {
+              for (const { poolId, setting } of fresh)
+                if (intake.get(poolId) === setting) intake.delete(poolId);
+              if (!request || signal.aborted) options.onChanged?.();
+            },
+            () => {
+              for (const { setting } of fresh) delete setting.completion;
+              options.log?.("jobs-intake-completion-unavailable");
+            },
+          );
+        for (const { setting } of fresh) setting.completion = commit;
+      }
+      await raceCallerSignal(
+        Promise.all(completed.map(({ setting }) => setting.completion)),
+        signal,
+      ).catch(() => {});
+    }
+    return affected;
   }
 
   async function recordAudit(
@@ -1070,9 +1357,9 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     kind: string,
     target: Record<string, unknown>,
     outcomeCode = "ok",
+    id = crypto.randomUUID(),
   ): BatchStatement[] {
     const at = now();
-    const id = crypto.randomUUID();
     const requestKey = `audit:${kind}:${id}`;
     const targetJson = JSON.stringify(target);
     const requestHash = sha256(
@@ -1310,7 +1597,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         readBudgets(options.store, poolScope).catch(() => null),
         readLiveJobs(optionsFilter?.signal, optionsFilter?.force, true),
       ]);
-    // Pause any newly connected unpaused agents in pools whose intake is paused.
+    // Use this observation to reconcile intake without blocking the viewer.
     void syncPausedIntake(pools).catch(() => {});
 
     const time = now();
@@ -1489,17 +1776,25 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         );
       const pool =
         bucket === "__unmatched__" ? null : (poolById.get(bucket) ?? null);
-      const paused = pool
-        ? intakePaused.get(pool.id) === true ||
-          pool.power?.off === true ||
-          poolAllAgentsPaused(pool)
-        : false;
+      const paused = pool && pauseState(pool);
+      // An intake hold covers managed runners only. External agents can
+      // still take direct Buildkite jobs even when this pool is powered off.
+      const external = pool?.queueAgents?.some(
+        (agent) =>
+          !agent.managed &&
+          agent.connection === "connected" &&
+          agent.paused !== true,
+      );
+      const providerPaused =
+        paused?.buildkiteHoldUntil != null || pool?.power?.off === true;
+      const claimsPaused =
+        paused?.intakePauseRequested === true || pool?.power?.off === true;
       const overBudget = pool ? poolIsOverBudget(pool.id, budgets) : false;
       const startingRunner = pool ? poolHasStartingRunner(pool) : false;
       const atMaximum = pool ? poolIsAtMaximum(pool) : false;
       const waitingReason = classifyWaitingReason({
         hasMatchingPool: pool !== null,
-        intakePaused: paused,
+        intakePaused: providerPaused,
         overBudget,
         startingRunner,
         atMaximum,
@@ -1556,9 +1851,12 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
           position,
           queuedAt: job.queuedAt,
           waitSeconds,
-          waitingReason: job.providerOnly
-            ? "Waiting in Buildkite"
-            : waitingReason,
+          waitingReason:
+            job.providerOnly || (providerPaused && external && !job.receiptId)
+              ? "Waiting in Buildkite"
+              : job.receiptId && claimsPaused
+                ? "Pool intake paused"
+                : waitingReason,
         });
       });
     }
@@ -1645,8 +1943,6 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
               : Math.max(oldestWaitSeconds, job.waitSeconds);
         }
       }
-      const paused =
-        intakePaused.get(pool.id) === true || poolAllAgentsPaused(pool);
       const poolThreshold = thresholdForPool(pool.id);
       const effectiveMax = pool.effectiveOperatingMaximum ?? null;
       const canStartRunner =
@@ -1671,7 +1967,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         runningCount: poolRunning.length,
         queueDepth: poolWaiting.length,
         oldestWaitSeconds,
-        intakePaused: paused,
+        ...pauseState(pool),
         oldestWaitAlertThresholdSeconds: poolThreshold,
         waitThresholdExceeded:
           oldestWaitSeconds !== null && oldestWaitSeconds >= poolThreshold,
@@ -1762,8 +2058,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         queue: pool.queue,
         queueDepth: 0,
         oldestWaitSeconds: null,
-        intakePaused:
-          intakePaused.get(pool.id) === true || poolAllAgentsPaused(pool),
+        intakePaused: pauseState(pool).intakePaused,
         oldestWaitAlertThresholdSeconds: thresholdForPool(pool.id),
       });
     }
@@ -2180,65 +2475,64 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     );
     if (!options.writesEnabled) throw new RequestError(403, "writes-disabled");
 
-    const policy = await readPoolPolicy(options.store, poolId);
+    // Reserve time for the audit write within the dashboard's nine-second request.
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(6000)]);
+    const policy = await raceCallerSignal(
+      readPoolPolicy(options.store, poolId),
+      signal,
+    );
     if (!policy) return reply({ error: "not-found" }, 404);
 
-    // Best-effort pause or resume connected agents in this pool so live intake reflects the operator's choice.
-    const pools = await options
-      .readPools({ poolIds: [poolId] })
-      .catch(() => [] as readonly PoolSnapshot[]);
-    const pool = pools.find((entry) => entry.id === poolId);
-    const connectedAgents = pool ? collectConnectedAgents(pool) : [];
-    const affectedAgents: string[] = [];
-    const time = now();
-    const tracked = paused
-      ? (pausedPoolAgents.get(poolId) ?? new Set<string>())
-      : pausedPoolAgents.get(poolId);
-    if (paused && tracked) pausedPoolAgents.set(poolId, tracked);
-    if (!paused) {
-      if (tracked) {
-        for (const agentId of tracked) lastPauseRenewedAt.delete(agentId);
-        pausedPoolAgents.delete(poolId);
-      }
-      for (const agent of connectedAgents) lastPauseRenewedAt.delete(agent.id);
-    }
-    for (const agent of connectedAgents) {
-      try {
-        if (paused && options.buildkiteWrite.pauseAgent) {
-          // Pass Buildkite's documented 7-day max (omitting timeoutInMinutes retains the 5m default).
-          await options.buildkiteWrite.pauseAgent(agent.id, {
-            note: "magickites:intake-paused",
-            timeoutInMinutes: MAX_PAUSE_TIMEOUT_MINUTES,
-          });
-          lastPauseRenewedAt.set(agent.id, time);
-          tracked?.add(agent.id);
-          affectedAgents.push(agent.id);
-        } else if (!paused && options.buildkiteWrite.resumeAgent) {
-          await options.buildkiteWrite.resumeAgent(agent.id);
-          affectedAgents.push(agent.id);
-        }
-      } catch (error) {
-        if (!(
-          error instanceof ProviderWriteError && error.kind === "conflict"
-        )) {
-          options.log?.("jobs-intake-agent-error", {
-            poolId,
-            error: error instanceof Error ? error.name : "unknown",
-          });
-        }
-      }
-    }
-
-    await ensureSettingsLoaded();
-    intakePaused.set(poolId, paused);
-    await recordAudit(user, poolId, paused ? "pause-intake" : "resume-intake", {
+    await raceCallerSignal(ensureSettingsLoaded(), signal);
+    if (!settingsLoaded) throw new RequestError(503, "jobs-unavailable");
+    // Commit the setting before provider I/O. A later toggle can supersede
+    // this one while a provider is slow, without reversing the audit order.
+    const id = crypto.randomUUID();
+    const kind = paused ? "pause-intake" : "resume-intake";
+    const githubOnly = policy.routingBackend === "github";
+    const setting = intakeSetting(paused, now(), id);
+    // Supervisor claims follow the committed operation immediately. Only
+    // Buildkite resumes need a durable marker for provider reconciliation.
+    const target = {
       poolId,
       paused,
-      affectedAgents,
+      ...(!paused ? { pendingResume: !githubOnly } : {}),
+    };
+    const save = intakeCommit.then(async () => {
+      signal.throwIfAborted();
+      await options.store.runBatch(
+        auditStatements(user, poolId, kind, target, "ok", id),
+      );
+      if (githubOnly && !paused) intake.delete(poolId);
+      else intake.set(poolId, setting);
     });
+    intakeCommit = save.catch(() => {});
+    await raceCallerSignal(save, signal);
+    const action: IntakeRequest = { poolId, setting, signal };
+    const affectedAgents = githubOnly
+      ? []
+      : await syncPausedIntake(undefined, action);
+    // A delayed annotation must never reopen a completed resume.
+    await options.store
+      .runBatch([
+        {
+          sql: "UPDATE operations SET target_json = json_patch(target_json, $result) WHERE id = $id",
+          args: {
+            $id: id,
+            $result: JSON.stringify({ affectedAgents }),
+          },
+        },
+      ])
+      .catch(() =>
+        options.log?.("jobs-intake-annotation-unavailable", { poolId, id }),
+      );
     invalidateCache();
     options.onChanged?.();
-    return reply({ poolId, intakePaused: paused, affectedAgents });
+    return reply({
+      poolId,
+      ...pauseState(action.observed, poolId, githubOnly),
+      affectedAgents,
+    });
   }
 
   async function handleWaitThreshold(

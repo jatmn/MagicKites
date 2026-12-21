@@ -60,6 +60,7 @@ interface QueueRead {
   startedAt: number;
   completedAt: number | null;
   failed: boolean;
+  pagination: "complete" | "pending" | "failed";
   authError: ProviderAuthIssue | null;
   listed: Promise<Registration[] | null>;
   pending: Promise<void>;
@@ -363,6 +364,7 @@ export function createFleetReader(sources: FleetSources) {
 
   async function observeAgents(
     pool: PoolRecord,
+    queue: QueueRead,
     onBackgroundComplete: (registrations: Registration[]) => void,
   ): Promise<{
     registrations: Registration[] | null;
@@ -374,6 +376,12 @@ export function createFleetReader(sources: FleetSources) {
         firstPageTimeoutMs: 2_000,
         totalBudgetMs: 4_000,
         maxPages: 5,
+        onPartial: () => {
+          queue.pagination = "pending";
+        },
+        onBackgroundError: () => {
+          queue.pagination = "failed";
+        },
         onBackgroundComplete: (all) => {
           onBackgroundComplete(
             all.filter((registration) => registration.queue === queueKey),
@@ -622,33 +630,23 @@ export function createFleetReader(sources: FleetSources) {
       lastGoodQueues.set(key, { agents: new Map(map), observedAt: now() });
     };
 
-    const listed = observeAgents(pool, (all) => {
-      if (queueReads.get(key) !== queue) return;
-      mergeAgents(all);
-    }).then(({ registrations, authError }) => {
-      queue.authError = authError;
-      if (registrations) {
-        queue.failed = false;
-        // Start with REST evidence and apply each detailed read as it settles.
-        queue.agents = new Map(
-          registrations
-            .filter(
-              (agent) => connection(agent.connectionState) === "connected",
-            )
-            .map((registration) => [
-              registration.id,
-              { registration, snapshot: agentSnapshot(registration, null) },
-            ]),
-        );
-        lastGoodQueues.set(key, {
-          agents: new Map(queue.agents),
-          observedAt: now(),
-        });
-      } else {
-        queue.failed = true;
-      }
-      return registrations;
-    });
+    const listed = Promise.resolve()
+      .then(() =>
+        observeAgents(pool, queue, (all) => {
+          if (queueReads.get(key) !== queue) return;
+          mergeAgents(all);
+          queue.pagination = "complete";
+          if (queue.completedAt !== null) queue.completedAt = now();
+        }),
+      )
+      .then(({ registrations, authError }) => {
+        queue.authError = authError;
+        queue.failed = !registrations;
+        // Either callback can arrive first. Keep the supervisor overlay and
+        // any later Buildkite pages when the foreground result settles.
+        if (registrations) mergeAgents(registrations);
+        return registrations;
+      });
     const pending = listed
       .then(async () => {
         const candidates = [...(queue.agents?.values() ?? [])];
@@ -706,6 +704,7 @@ export function createFleetReader(sources: FleetSources) {
       startedAt,
       completedAt: null,
       failed: false,
+      pagination: "complete",
       authError: null,
       listed,
       pending,
@@ -1245,8 +1244,9 @@ export function createFleetReader(sources: FleetSources) {
     }
     const time = now();
     for (const [key, queue] of queueReads) {
+      // A bounded background read can take longer than the ordinary cache lifetime.
       const expired =
-        queue.completedAt === null
+        queue.completedAt === null || queue.pagination === "pending"
           ? time - queue.startedAt >= observationLifetimeMs
           : time - queue.completedAt >= maxAgeMs;
       if (expired) queueReads.delete(key);
@@ -1402,6 +1402,7 @@ export function createFleetReader(sources: FleetSources) {
           ...(observationStale ? { observationStale } : {}),
           ...(providerAuthErrors.length > 0 ? { providerAuthErrors } : {}),
           queueAgents,
+          queueAgentsStale: usingStaleQueue || queue.pagination !== "complete",
           ...(lastKnown ? { lastKnownRunners: lastKnown.runners } : {}),
           current: projectedCurrent,
         };

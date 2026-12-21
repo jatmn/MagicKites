@@ -272,6 +272,8 @@ export interface PoolSnapshot {
   readonly providerAuthErrors?: readonly ProviderAuthIssue[];
   /** Null means the queue list was unavailable, including when no managed runners exist. */
   readonly queueAgents: readonly QueueAgentSnapshot[] | null;
+  /** The roster is cached during refresh, or pagination has not completed successfully. */
+  readonly queueAgentsStale?: boolean;
   /** Last observed runners kept for stale display when Bunny is briefly unavailable. */
   readonly lastKnownRunners?: readonly RunnerSnapshot[];
   readonly current: {

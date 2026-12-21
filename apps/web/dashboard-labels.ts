@@ -58,7 +58,7 @@ export const poolTagHelp: Readonly<Record<string, string>> = {
   "Limits not enforced":
     "At least one runner reports that its CPU and memory limits aren't enforced, so Bunny's maximum applies.",
   "Intake paused":
-    "Runners finish their running jobs but take no new ones until intake resumes.",
+    "Running jobs can finish. Buildkite agents can take jobs between seven-day holds.",
   "Long queue wait":
     "A job has waited longer than this pool's wait alert threshold.",
   Deleting:
@@ -74,7 +74,7 @@ export const poolTagHelp: Readonly<Record<string, string>> = {
 
 export const jobsLabels = {
   pauseIntakeHelp:
-    "Pausing lets running jobs finish, then runners take no new jobs. Queued jobs keep waiting until you resume.",
+    "Pausing lets running jobs finish. Buildkite holds last up to seven days. Agents may take jobs between holds.",
   resumeIntakeHelp: "Resuming lets runners take queued jobs again.",
   approvalsHelp:
     "GitHub jobs from forks or unverified contributors wait here until a manager approves or rejects them.",

@@ -968,6 +968,10 @@ export interface ListAgentsOptions {
   totalBudgetMs?: number;
   /** Maximum pages fetched interactively before continuing in background. */
   maxPages?: number;
+  /** Called before returning a partial list or starting the remaining pages. */
+  onPartial?: () => void;
+  /** Pagination stopped without a complete roster. */
+  onBackgroundError?: () => void;
   /** Invoked when remaining pages complete in the background to warm cache. */
   onBackgroundComplete?: (registrations: BuildkiteRegistration[]) => void;
 }
@@ -1807,7 +1811,11 @@ export class BuildkiteReadClient {
     let fetched = 0;
 
     const continueInBackground = (startPage: number) => {
-      if (!options.onBackgroundComplete || callerSignal?.aborted) return;
+      options.onPartial?.();
+      if (!options.onBackgroundComplete || callerSignal?.aborted) {
+        options.onBackgroundError?.();
+        return;
+      }
       const notify = options.onBackgroundComplete;
       const bgUrl = new URL(url);
       const bgEntries = new Map(entries);
@@ -1825,15 +1833,18 @@ export class BuildkiteReadClient {
             getRateLimitDelayMs: buildkiteRateLimitDelayMs,
             retry: false,
           });
-          if (!Array.isArray(data)) return;
+          if (!Array.isArray(data)) throw new ProviderError("invalid-response");
           for (const entry of data) {
             const parsed = parseRegistration(entry);
+            if (bgEntries.has(parsed.id))
+              throw new ProviderError("invalid-response");
             bgEntries.set(parsed.id, parsed);
           }
           next = nextPage(headers.get("Link"), bgUrl, next);
         }
-        if (next === null) notify([...bgEntries.values()]);
-      })().catch(() => {});
+        if (next !== null) throw new ProviderError("unavailable");
+        notify([...bgEntries.values()]);
+      })().catch(() => options.onBackgroundError?.());
     };
 
     while (page !== null) {
@@ -2289,7 +2300,7 @@ export interface PauseRequest {
   /**
    * Buildkite accepts 1 to 10,080 minutes (7 days).
    * Omitting `timeoutInMinutes` retains the agent's existing pause timeout (which defaults to 5 minutes);
-   * pass `MAX_PAUSE_TIMEOUT_MINUTES` and renew before expiry to hold an operator intake pause indefinitely.
+   * an already-paused agent rejects another pause with HTTP 422, so this is a finite hold.
    */
   timeoutInMinutes?: number;
 }
@@ -2407,6 +2418,7 @@ export class BuildkiteWriteClient {
     agentId: string,
     action: "pause" | "resume",
     body?: unknown,
+    signal?: AbortSignal,
   ): Promise<void> {
     if (typeof agentId !== "string" || !uuidPattern.test(agentId))
       throw invalidWrite();
@@ -2417,6 +2429,7 @@ export class BuildkiteWriteClient {
       fetch: this.#fetch,
       headers: this.#headers,
       body,
+      signal,
       classify: (status) => (status === 422 ? "conflict" : undefined),
     });
   }
@@ -2424,6 +2437,7 @@ export class BuildkiteWriteClient {
   async pauseAgent(
     agentId: string,
     { note, timeoutInMinutes }: PauseRequest,
+    signal?: AbortSignal,
   ): Promise<void> {
     if (
       typeof note !== "string" ||
@@ -2441,11 +2455,11 @@ export class BuildkiteWriteClient {
       timeoutInMinutes === undefined
         ? { note }
         : { note, timeout_in_minutes: timeoutInMinutes };
-    await this.#send(agentId, "pause", body);
+    await this.#send(agentId, "pause", body, signal);
   }
 
-  async resumeAgent(agentId: string): Promise<void> {
-    await this.#send(agentId, "resume");
+  async resumeAgent(agentId: string, signal?: AbortSignal): Promise<void> {
+    await this.#send(agentId, "resume", undefined, signal);
   }
 
   #validateJobRef(ref: BuildkiteJobRef): void {

@@ -1624,7 +1624,7 @@ test("queue controls explain intake and why Start runner is disabled, and Search
     );
   const live = html(samplePoolSummary);
   expect(live).toMatch(
-    /data-hint="Pausing lets running jobs finish, then runners take no new jobs\. Queued jobs keep waiting until you resume\."[^>]*><button[^>]*aria-label="Pause intake for Linux CI"/,
+    /data-hint="Pausing lets running jobs finish\. Buildkite holds last up to seven days\. Agents may take jobs between holds."[^>]*><button[^>]*aria-label="Pause intake for Linux CI"/,
   );
   expect(live).toContain('data-hint="Start a runner now in Linux CI"');
   // Search is wide enough for "Job, pipeline or repository".
@@ -1632,7 +1632,23 @@ test("queue controls explain intake and why Start runner is disabled, and Search
     /<div data-slot="form-field" class="[^"]*w-72[^"]*"><div[^>]*><label[^>]*for="jobs-search"/,
   );
 
-  const paused = html({ ...samplePoolSummary, intakePaused: true });
+  const resuming = html({ ...samplePoolSummary, intakeResumePending: true });
+  expect(resuming).toContain("Intake resume pending");
+  expect(resuming).toContain("Pause intake for Linux CI");
+  expect(live).not.toContain("Intake resume pending");
+  const unconfirmed = html({
+    ...samplePoolSummary,
+    intakePauseRequested: true,
+    buildkiteHoldUntil: null,
+  });
+  expect(unconfirmed).toContain("Buildkite holds are unconfirmed");
+  expect(unconfirmed).toContain("Resume intake for Linux CI");
+  const paused = html({
+    ...samplePoolSummary,
+    intakePaused: true,
+    buildkiteHoldUntil: 1_700_000_000_000,
+  });
+  expect(paused).toContain("earliest Buildkite hold expires");
   expect(paused).toContain(
     'data-hint="Resuming lets runners take queued jobs again."',
   );
