@@ -2572,6 +2572,37 @@ test("Force stop continues past pending queue sources and confirms them independ
   expect(live()).toEqual([]);
 });
 
+test("Force stop releases queue sources while the destination read keeps failing", async () => {
+  const { f, operation, poll, remove, first, second, destination } =
+    await forceStopDuringMove();
+  const getApp = f.deps.bunny.getApp;
+  f.deps.bunny.getApp = async (id) => {
+    if (id === destination) throw new ProviderError("unavailable", 503);
+    return getApp(id);
+  };
+  const retry = async (readback: string) => {
+    expect(await poll()).toBe("retirement-identity-unknown");
+    f.restart();
+    expect(await poll()).toBe(readback);
+  };
+  await retry("forced-delete-unconfirmed");
+  await remove(first);
+  await remove(second);
+  await retry("forced-retirement");
+  await retry("forced-retirement");
+  expect(f.runners().map(({ state }) => state)).toEqual([
+    "deleted",
+    "deleted",
+    "ready",
+  ]);
+  expect((await f.view(operation))?.uncertain).toBe(false);
+  expect(f.calls.cancel).toEqual([]);
+  f.deps.bunny.getApp = getApp;
+  expect((await run(f, operation, false)).at(-1)).toBe("done");
+  expect(f.calls.cancel).toEqual([runningJob]);
+  expect(f.calls.remove).toEqual([first, second, destination]);
+});
+
 test("Force stop expiry keeps independent source readbacks without dispatching another delete", async () => {
   const { f, operation, poll, remove, first, second } =
     await forceStopDuringMove();
@@ -8391,7 +8422,7 @@ test("a live queue move verifies the successor on the destination and resumes th
 });
 
 test("a resumed queue move uses its own ready successor after a drain is superseded", async () => {
-  const { f, operation } = await movingPool(4, false, 2);
+  const { f, operation } = await movingPool(5, false, 2);
   const original = f.runners()[1];
   if (!original?.appId) throw new Error("Missing second source");
   const originalApp = original.appId;
@@ -8401,21 +8432,24 @@ test("a resumed queue move uses its own ready successor after a drain is superse
     expect((await advance(f.deps, id)).outcome).toBe("deadline");
   };
   await interrupt(operation);
-  await interrupt(
-    await f.submit(
+  const replace = (extra = {}) =>
+    f.submit(
       "pool-a",
       "replace-runner",
-      { runnerId: original.id },
+      { runnerId: original.id, ...extra },
       original.id,
-    ),
-  );
+    );
+  await interrupt(await replace());
+  // The counted target absorbed the first spare before another interrupted attempt.
+  await interrupt(await replace({ steady: 4 }));
   f.restart();
-  const retry = await f.submit(
-    "pool-a",
-    "replace-runner",
-    { runnerId: original.id },
-    original.id,
-  );
+  const unrelated = f.runners()[2];
+  const older = f.registrations[3];
+  if (!unrelated || !older) throw new Error("Missing spare runners");
+  const wrong = await replace({ queueSuccessor: unrelated.id });
+  expect((await advance(f.deps, wrong)).outcome).toBe("successor-unhealthy");
+  f.agentState(older.id).paused = true;
+  const retry = await replace();
   expect((await advance(f.deps, retry)).outcome).toBe("retirement-started");
   const agent = f.registrations.find((r) => r.bunnyAppId === originalApp);
   if (!agent) throw new Error("Missing source agent");
@@ -8426,7 +8460,7 @@ test("a resumed queue move uses its own ready successor after a drain is superse
   expect(f.calls.remove).toEqual([]);
   f.agentState(agent.id).busy = false;
   expect((await run(f, retry, false, 40)).at(-1)).toBe("done");
-  expect(f.calls.create).toHaveLength(4);
+  expect(f.calls.create).toHaveLength(5);
   expect(f.calls.remove).toEqual([originalApp]);
 });
 

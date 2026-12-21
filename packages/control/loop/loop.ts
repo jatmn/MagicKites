@@ -2611,7 +2611,12 @@ async function resumeQueueDrain(
       pool,
       `queue-drain:${original}:${successor}`,
       "replace-runner",
-      { runnerId: original, steady, configRevision: pool.configRevision },
+      {
+        runnerId: original,
+        steady,
+        configRevision: pool.configRevision,
+        queueSuccessor: successor,
+      },
       original,
       now,
       "config-rollout",

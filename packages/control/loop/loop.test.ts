@@ -3700,6 +3700,7 @@ test("a recovered queue successor uses the occupied spare slot to finish its own
   expect(rollouts(f).at(-1)).toMatchObject({
     kind: "replace-runner",
     runner: second.runnerId,
+    target: expect.stringContaining('"queueSuccessor":"runner-4"'),
   });
   f.advance(minute);
   expect((await runPass(f.deps))[0]).toMatchObject({
