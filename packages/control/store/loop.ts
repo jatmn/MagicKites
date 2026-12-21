@@ -1,5 +1,6 @@
 import { leaseGuard, type BatchRow, type BatchRunner } from "./batch";
 import {
+  runnerRegionSql,
   startupReadback,
   type LeaseIdentity,
   type RoutingBackendId,
@@ -26,6 +27,7 @@ const latestPolicy = (column: string, kind: string, id: string) => `
 export interface LoopRunner {
   runnerId: string;
   plannedName: string;
+  region: string | null;
   appId: string | null;
   state: string;
   /** The image digest the runner was created from. */
@@ -177,6 +179,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
     },
     {
       sql: `SELECT runners.pool_id AS poolId, runners.runner_id AS runnerId, runners.planned_name AS plannedName, app_id AS appId, state,
+          ${runnerRegionSql("runners")} AS region,
           release_digest AS releaseDigest, release_version AS releaseVersion, registration_timeout AS registrationTimeout,
           supervised, telemetry_url AS telemetryUrl, telemetry_url IS NULL AND telemetry_token_hash IS NOT NULL AS legacyTelemetry,
           EXISTS (SELECT 1 FROM runner_credentials c WHERE c.runner_id = runners.runner_id
@@ -231,6 +234,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
     list.push({
       runnerId: String(row.runnerId),
       plannedName: String(row.plannedName),
+      region: optionalText(row.region),
       appId: optionalText(row.appId),
       state: String(row.state),
       releaseDigest: String(row.releaseDigest),

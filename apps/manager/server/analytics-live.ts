@@ -135,7 +135,7 @@ export class AnalyticsLive {
             onlyRegion.size === 1
               ? region!
               : onlyRegion.size === 0
-                ? pool.region
+                ? (runner.plannedRegion ?? pool.region)
                 : "",
           release: runner.release || runner.digest || "",
           size:

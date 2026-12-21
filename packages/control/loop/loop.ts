@@ -397,6 +397,7 @@ async function observe(
   } of observations) {
     const sample: AnalyticsRunnerSample = {
       runnerId: runner.runnerId,
+      ...(runner.region ? { region: runner.region } : {}),
       activity: null,
       state: runner.state,
       ...(runner.sizeLabel ? { sizeLabel: runner.sizeLabel } : {}),

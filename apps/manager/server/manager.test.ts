@@ -2833,6 +2833,71 @@ const newPool = {
   },
 };
 
+test("pool placement validates the complete region list on create and partial updates", async () => {
+  const f = await fixture({ grants: "1234:admin:*" });
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  const create = (additionalRegions: unknown) =>
+    f.send(
+      "/v1/pools",
+      write({ ...newPool, region: " DE ", additionalRegions }),
+    );
+  await Promise.all(
+    [
+      null,
+      "UK",
+      ["de"],
+      ["UK", " uk "],
+      [42],
+      ["x/y"],
+      [""],
+      ["x".repeat(33)],
+      Array.from({ length: 16 }, (_, i) => String(i)),
+    ].map(async (invalid) => {
+      const response = await create(invalid);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({
+        error: "invalid-field",
+        field: "additionalRegions",
+      });
+    }),
+  );
+  expect((await create([" UK ", "SG"])).status).toBe(201);
+  const path = "/v1/pools/pool-c/configuration";
+  const edit = (body: object) => f.send(path, write(body, "PUT"));
+  expect((await edit({ revision: 0, region: "sg" })).status).toBe(400);
+  expect((await edit({ revision: 0, additionalRegions: ["DE"] })).status).toBe(
+    400,
+  );
+  expect(
+    await (await edit({ revision: 0, region: " FR " })).json(),
+  ).toMatchObject({
+    configuration: {
+      revision: 1,
+      region: "FR",
+      additionalRegions: ["UK", "SG"],
+    },
+  });
+  expect(
+    await (await edit({ revision: 1, additionalRegions: ["NY"] })).json(),
+  ).toMatchObject({
+    configuration: { revision: 2, additionalRegions: ["NY"] },
+  });
+  const headers = write(null).headers;
+  expect(await (await f.send("/v1/fleet", { headers })).json()).toMatchObject({
+    pools: [{ id: newPool.id, region: "FR", additionalRegions: ["NY"] }],
+  });
+  expect((await edit({ revision: 2, additionalRegions: [] })).status).toBe(200);
+  expect(
+    (await (await f.send(path, { headers })).json()).configuration,
+  ).not.toHaveProperty("additionalRegions");
+  expect(
+    f.observe
+      .query("SELECT config_revision FROM pools WHERE pool_id='pool-c'")
+      .get(),
+  ).toEqual({ config_revision: 3 });
+});
+
 test("GitHub-only setup skips Buildkite checks, persists across reads and never dispatches to Buildkite", async () => {
   const preflight = mock(async () => Response.json({}));
   const f = await fixture({
@@ -4984,6 +5049,14 @@ test("an empty pool can be reconfigured with scoped roles and a fresh queue toke
   ).toBe(403);
   expect(
     (
+      await manager.send(
+        "/v1/pools/pool-a/configuration",
+        managerWrite({ revision: 0, additionalRegions: ["UK"] }, "PUT"),
+      )
+    ).status,
+  ).toBe(403);
+  expect(
+    (
       await manager.send(path, {
         headers: { Cookie: managerWrite(null).headers.Cookie },
       })
@@ -6947,6 +7020,24 @@ function seedUsage(observe: Database) {
     );
   }
 }
+
+test("regional transfer costs use measured pods even when runner placement and pool settings differ", async () => {
+  const f = await fixture({ grants: "1234:read-only:pool-a" });
+  await f.lease.step();
+  seedUsage(f.observe);
+  f.observe.run(
+    "UPDATE runners SET planned_region = 'BR' WHERE runner_id = 'runner-a'",
+  );
+  f.observe.run("UPDATE pods SET region = 'SG' WHERE pod_id = 'pod-a'");
+  f.observe.run(
+    "UPDATE metric_buckets SET average = 1e9 / 60 WHERE metric = 'outboundBytes' AND scope_id = 'pod-a'",
+  );
+  const headers = { Cookie: await signIn(f.send) };
+  const usage = await (await f.send("/v1/usage", { headers })).json();
+  expect(usage.estimate.regions).toMatchObject([
+    { region: "SG", egressGb: 1, cost: { egress: 30_000 } },
+  ]);
+});
 
 test("usage is estimated only from the caller's pools, beside Bunny's newest monthlyCost per app", async () => {
   const f = await fixture({ grants: "1234:read-only:pool-a" });
@@ -9724,7 +9815,7 @@ test("fleet limits reuse inventory, count packed runners and scope account usage
     await f.lease.step();
     seed(f.observe);
     f.observe.run(
-      `UPDATE runners SET resource_limits_json = '{"containersPerPod":2,"replicas":4}'`,
+      `UPDATE runners SET planned_region = 'SG', resource_limits_json = '{"containersPerPod":2,"replicas":4}'`,
     );
     f.observe
       .run(`INSERT INTO capacity_policy (scope_kind, scope_id, revision, admin_ceiling, application_quota,
@@ -9760,7 +9851,7 @@ test("fleet limits reuse inventory, count packed runners and scope account usage
       occupiedRunners: 9,
       limitingPolicy: "adminCeiling",
       runners: [
-        { replicasByRegion: [{ region: "DE", count: 4 }] },
+        { plannedRegion: "SG", replicasByRegion: [{ region: "DE", count: 4 }] },
         {
           replicasByRegion: [
             { region: "DE", count: 1 },

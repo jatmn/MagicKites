@@ -230,6 +230,38 @@ function textField(
   return value;
 }
 
+function poolRegions(
+  body: Record<string, unknown>,
+  saved?: { region: string; additionalRegions?: string[] },
+) {
+  function code(value: unknown, field: string) {
+    const trimmed = typeof value === "string" ? value.trim() : "";
+    if (trimmed.length > 32 || !regionPattern.test(trimmed))
+      throw new RequestError(400, "invalid-field", field);
+    return trimmed;
+  }
+  const region = code(
+    body.region === undefined ? saved?.region : body.region,
+    "region",
+  );
+  const extra =
+    body.additionalRegions === undefined
+      ? (saved?.additionalRegions ?? [])
+      : body.additionalRegions;
+  if (!Array.isArray(extra) || extra.length > 15)
+    throw new RequestError(400, "invalid-field", "additionalRegions");
+  const seen = new Set([region.toUpperCase()]);
+  const additionalRegions = extra.map((value) => {
+    const next = code(value, "additionalRegions");
+    const key = next.toUpperCase();
+    if (seen.has(key))
+      throw new RequestError(400, "invalid-field", "additionalRegions");
+    seen.add(key);
+    return next;
+  });
+  return { region, additionalRegions };
+}
+
 function count(
   input: Record<string, unknown>,
   field: string,
@@ -1134,6 +1166,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     rejectMultiAgentSpawn(body);
     const image = object(body.image);
     const poolId = textField(body, "id", poolIdPattern, 63);
+    const regions = poolRegions(body);
     const namePattern = textField(body, "namePattern", namePatternChars, 64);
     if (!validNamePattern(namePattern))
       throw new RequestError(400, "invalid-field", "namePattern");
@@ -1310,7 +1343,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
           clusterId: queue?.clusterId ?? null,
           queueId: queue?.queueId ?? null,
           queueKey: queue?.queueKey ?? null,
-          region: textField(body, "region", regionPattern, 32),
+          ...regions,
           registryId: textField(body, "registryId", printable),
           namePattern,
           desiredVersion,
@@ -1496,9 +1529,21 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
         throw new RequestError(400, "invalid-field", "namePattern");
       change.name = { pattern, prefix: namePrefix(pattern) };
     }
-    if (Object.hasOwn(body, "region")) {
+    let loadedConfiguration:
+      Awaited<ReturnType<typeof readPoolConfiguration>> | undefined;
+    if (
+      Object.hasOwn(body, "region") ||
+      Object.hasOwn(body, "additionalRegions")
+    ) {
       require(user, "set-pool-region", poolId);
-      change.region = textField(body, "region", regionPattern, 32);
+      loadedConfiguration = await readPoolConfiguration(options.store, poolId);
+      if (!loadedConfiguration) throw new RequestError(404, "not-found");
+      if (loadedConfiguration.revision !== revision)
+        throw new RequestError(409, "revision-conflict");
+      const regions = poolRegions(body, loadedConfiguration);
+      if (Object.hasOwn(body, "region")) change.region = regions.region;
+      if (Object.hasOwn(body, "additionalRegions"))
+        change.additionalRegions = regions.additionalRegions;
     }
     if (Object.hasOwn(body, "routingBackend")) {
       require(user, "change-pool-queue", poolId);
@@ -1509,15 +1554,15 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       require(user, "change-pool-queue", poolId);
       change.queue = buildkiteQueue(object(body.queue));
     }
-    let loadedConfiguration:
-      Awaited<ReturnType<typeof readPoolConfiguration>> | undefined;
     const editsLayout =
       Object.hasOwn(body, "runnerResources") ||
       Object.hasOwn(body, "extraContainers") ||
       Object.hasOwn(body, "volumes");
     if (editsLayout) {
       require(user, "set-runner-resources", poolId);
-      const saved = await readPoolConfiguration(options.store, poolId);
+      const saved =
+        loadedConfiguration ??
+        (await readPoolConfiguration(options.store, poolId));
       if (!saved) throw new RequestError(404, "not-found");
       if (saved.revision !== revision)
         throw new RequestError(409, "revision-conflict");
@@ -1652,6 +1697,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     if (
       !change.name &&
       !change.region &&
+      change.additionalRegions === undefined &&
       !change.token &&
       !change.routingBackend &&
       !change.runnerResources &&

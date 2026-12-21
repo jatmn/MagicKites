@@ -720,6 +720,27 @@ function totalCapacity(
   return runners.reduce((sum, runner) => sum + runnerCapacity(runner), 0);
 }
 
+/** Each Bunny app pins all its replicas to one region. Balance the capacity
+ * that will remain after a create-first replacement retires its original. */
+function placementRegion(
+  pool: EngineState["pool"],
+  live: readonly EngineRunner[],
+  replacing?: string,
+): string {
+  if (!pool.additionalRegions?.length) return pool.region;
+  const occupied = new Map<string, number>();
+  for (const runner of live) {
+    if (runner.runnerId === replacing || !runner.region) continue;
+    const key = runner.region.toUpperCase();
+    occupied.set(key, (occupied.get(key) ?? 0) + runnerCapacity(runner));
+  }
+  const count = (region: string) => occupied.get(region.toUpperCase()) ?? 0;
+  return pool.additionalRegions.reduce(
+    (best, region) => (count(region) < count(best) ? region : best),
+    pool.region,
+  );
+}
+
 function runnerPackingStep(runner: EngineRunner): ScalePackingStep | undefined {
   const limits = runner.resourceLimits;
   const containersPerPod = limits?.containersPerPod ?? 1;
@@ -1442,6 +1463,7 @@ async function scale(
   // Every runner not yet deleted, orphaned ones included, still holds its slot.
   const slot = freeSlot(state.runners.map(({ slot: used }) => used));
   const plannedName = runnerName(pool.namePattern, slot);
+  const plannedRegion = placementRegion(pool, live, progress.thenRetire);
   const resourceLimits = resolveRunnerLimits(pool.runnerResources, slot);
   const podCeiling = deps.readPodCeiling
     ? await deps.readPodCeiling()
@@ -1653,6 +1675,7 @@ async function scale(
           poolId: pool.poolId,
           slot,
           plannedName,
+          plannedRegion,
           releaseDigest: resolvedImage.digest,
           releaseVersion: pool.desiredVersion,
           createRequestKey: `${state.operation.id}:${slot}`,
@@ -1708,16 +1731,17 @@ async function scale(
       stop.powerOff ? "pool-off" : "fleet-stopped",
       { updateRunner: { runnerId, state: "deleted", deletedAt: deps.now() } },
     );
-  if (deps.now() - intentAt >= dispatchWindowMs) {
+  const replan = async (outcome: string) => {
     await step.commit({
       phase: "inspect",
       progress: { ...carry },
       nextAt: deps.now(),
-      outcome: "dispatch-late",
+      outcome,
       updateRunner: { runnerId, state: "deleted", deletedAt: deps.now() },
     });
-    return { nextAt: deps.now(), outcome: "dispatch-late" };
-  }
+    return { nextAt: deps.now(), outcome };
+  };
+  if (deps.now() - intentAt >= dispatchWindowMs) return replan("dispatch-late");
   if (deps.now() >= state.operation.deadline) {
     // Withheld at the deadline: nothing was sent, so free the slot and stop.
     return step.finish("deferred", "deadline", {
@@ -1730,6 +1754,10 @@ async function scale(
     });
   }
 
+  // Finish the provider reads before the final lease and placement check.
+  const dispatchCeiling = deps.readPodCeiling
+    ? await deps.readPodCeiling()
+    : podCeiling;
   // Persist the transition before a write can leave the process. Older create intents without
   // dispatchPending already mean a request could have been sent and still require readback.
   await step.commit({
@@ -1763,11 +1791,12 @@ async function scale(
     });
   }
 
+  // A concurrent setup save may have removed the chosen region since intent.
+  if (finalStop.configRevision !== pool.configRevision)
+    return replan("runner-configuration-changed");
+
   let appId: string;
   try {
-    const dispatchCeiling = deps.readPodCeiling
-      ? await deps.readPodCeiling()
-      : podCeiling;
     if (
       validatePodLayout(
         {
@@ -1804,7 +1833,7 @@ async function scale(
         : undefined);
     const created = await deps.bunnyWrite.createRunnerApp({
       name: plannedName,
-      region: pool.region,
+      region: plannedRegion,
       registryId: resolvedImage.registryId,
       image: {
         namespace: resolvedImage.namespace,

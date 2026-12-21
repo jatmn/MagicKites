@@ -1448,7 +1448,7 @@ test("the commit guards reject a fleet overrun and a runner from another pool", 
   ).toEqual({ state: "ready" });
 });
 
-test("an intent is never sent after the lease moved or the dispatch window passed", async () => {
+test("an intent is never sent after the lease moved, its region changed or the dispatch window passed", async () => {
   // The manager stalls between committing the create intent and sending it.
   const stall = async (
     f: Awaited<ReturnType<typeof fixture>>,
@@ -1483,6 +1483,24 @@ test("an intent is never sent after the lease moved or the dispatch window passe
     phase: "inspect",
     uncertain: false,
   });
+
+  const edited = await fixture();
+  // A placement edit lands during the last provider read, after the intent.
+  edited.deps.readPodCeiling = async () => {
+    if (edited.runners().length === 1)
+      edited.observe.run(
+        "UPDATE pools SET region = 'SG', config_revision = 1 WHERE pool_id = 'pool-a'",
+      );
+    return defaultPodResourceCeiling;
+  };
+  const editedId = await edited.submit("pool-a", "scale", { runners: 1 });
+  expect(await run(edited, editedId)).toEqual([
+    "runner-configuration-changed",
+    "created",
+    "registered",
+    "done",
+  ]);
+  expect(edited.calls.create.map(({ region }) => region)).toEqual(["SG"]);
 
   const moved = await fixture();
   await stall(moved, () => moved.takeLease());
@@ -1768,6 +1786,41 @@ function poolRevision(f: Awaited<ReturnType<typeof fixture>>) {
       .get() as { revision: number }
   ).revision;
 }
+
+test("replacement balances occupied runner capacity after the original leaves and retains its placement across edits", async () => {
+  const f = await fixture({ poolCeiling: 5 });
+  const save = (region: string) =>
+    setPoolConfiguration(f.store, {
+      poolId: "pool-a",
+      revision: poolRevision(f),
+      actor: "fixture-actor",
+      now: f.now,
+      region,
+      additionalRegions: ["UK"],
+    });
+  expect(await save("DE")).toBe("saved");
+  const [first] = await poolOf(f, 3);
+  if (!first) throw new Error("missing original");
+  expect(f.calls.create.map(({ region }) => region)).toEqual([
+    "DE",
+    "UK",
+    "DE",
+  ]);
+  const replace = await f.submit(
+    "pool-a",
+    "replace-runner",
+    { runnerId: first.id, steady: 3 },
+    first.id,
+  );
+  expect((await run(f, replace, true, 80)).at(-1)).toBe("done");
+  expect(f.calls.create.at(-1)?.region).toBe("DE");
+  expect(await save("SG")).toBe("saved");
+  expect(
+    f.store.listPools(["pool-a"])[0]?.runners.map((r) => r.plannedRegion),
+  ).toEqual(["UK", "DE", "DE"]);
+  await poolOf(f, 4);
+  expect(f.calls.create.at(-1)?.region).toBe("SG");
+});
 
 test("a replacement after a live runner setup save launches the saved setup and retires the original by its old name", async () => {
   const f = await fixture();
@@ -6838,6 +6891,7 @@ async function packingFixture() {
       revision: f.store.listPools(["pool-a"])[0]!.revision,
       actor: "fixture-actor",
       now: f.now,
+      additionalRegions: ["UK"],
       volumes: [{ name: "cache", sizeGb: 5, runnerMountPath: "/cache" }],
       runnerResources: {
         limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
@@ -6888,6 +6942,7 @@ test("engine provisions packed multi-container runner apps with replicas, enforc
   expect(f.calls.create).toHaveLength(2);
   expect(f.calls.create[1]!.runnerContainers).toBeUndefined();
   expect(f.calls.create[1]!.replicas).toBeUndefined();
+  expect(f.calls.create.map(({ region }) => region)).toEqual(["DE", "UK"]);
   // Each replica gets its own volume, shared across its runner containers.
   expect(
     f.observe.query("SELECT volume_gb FROM runners ORDER BY slot").values(),
@@ -7404,7 +7459,7 @@ test("domain moves skip runners without telemetry or pools without a configured 
 test("shared runners get distinct supervisor credentials and retire them with the app", async () => {
   const f = await fixture();
   f.observe.run(
-    "UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'",
+    `UPDATE pools SET routing_backend = 'shared', additional_regions_json = '["SG"]' WHERE pool_id = 'pool-a'`,
   );
   f.deps.telemetryUrl = "https://ci-admin.example.test/v1/telemetry";
   await run(
@@ -7418,6 +7473,18 @@ test("shared runners get distinct supervisor credentials and retire them with th
   );
   const ready = f.runners().filter((runner) => runner.state === "ready");
   expect(ready).toHaveLength(2);
+  expect(f.calls.create.map(({ region }) => region)).toEqual(["DE", "SG"]);
+  f.observe
+    .run(`INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at)
+    SELECT 'observed', runner_id, app_id, 'UK', 1, 1 FROM runners WHERE slot = 1`);
+  await runPass({ ...f.deps, store: f.store });
+  expect(
+    f.observe
+      .query(
+        "SELECT value ->> '$.region' FROM analytics_samples, json_each(runners_json) WHERE pool_id = 'pool-a' ORDER BY value ->> '$.runnerId'",
+      )
+      .values(),
+  ).toEqual([["UK"], ["SG"]]);
   const tokens = new Set<string>();
   for (const [index, runner] of ready.entries()) {
     const { environment } = f.calls.create[index]!;
