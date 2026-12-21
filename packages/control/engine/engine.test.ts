@@ -7326,6 +7326,34 @@ test.each([
   },
 );
 
+test("a refused forced delete releases its own packed pauses before a limits outage stops retry", async () => {
+  const { f, oldRunner } = await packedPool(3);
+  const op = await f.submit(
+    "pool-a",
+    "replace-runner",
+    { runnerId: oldRunner.id, force: true },
+    oldRunner.id,
+  );
+  f.behaviour.remove = async () => {
+    // Another operator replaces a pause after the send.
+    f.agentState("old-agent-2").note = "operator";
+    throw new ProviderWriteError("rate-limited", 429, { uncertain: false });
+  };
+  const first = await advance(f.deps, op);
+  expect(first.outcome).toBe("forced-delete-rate-limited");
+  f.advanceTime((first.nextAt ?? f.now) - f.now);
+  f.restart();
+  f.deps.readPodCeiling = async () => {
+    throw new Error("unavailable");
+  };
+  expect((await advance(f.deps, op)).outcome).toBe(
+    "replacement-packing-unknown",
+  );
+  expect(f.calls.resume.toSorted()).toEqual(["old-agent-1", "old-agent-3"]);
+  expect(f.agentState("old-agent-2").paused).toBe(true);
+  expect(f.calls.remove).toHaveLength(1);
+});
+
 test("a saved sidecar named runner-1 cannot displace a packed runner", async () => {
   const { f, oldRunner } = await packedPool(3);
   expect(

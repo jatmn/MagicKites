@@ -3856,6 +3856,7 @@ async function forceRetirement(
       });
       if (typeof next === "string") return step.finish("deferred", next);
     }
+    const note = `MagicKites ${forcedReplacement(state.operation, runner) ? "forced replacement" : "force stop"} (${state.operation.id})`;
     await Promise.all(
       registrations.map(async (registration) => {
         const status = await step.routing
@@ -3864,7 +3865,7 @@ async function forceRetirement(
         if (status && !status.paused)
           await step.routing
             .holdIntake(deps, registration.id, {
-              note: `MagicKites ${forcedReplacement(state.operation, runner) ? "forced replacement" : "force stop"} (${state.operation.id})`,
+              note,
               timeoutInMinutes: 10,
             })
             .catch(() => {});
@@ -3883,6 +3884,32 @@ async function forceRetirement(
       // A successful DELETE is asynchronous. Only a 404 confirms absence.
       volumeEndUnconfirmed = true;
     } catch (error) {
+      // The next attempt can fail its packing checks before reaching this
+      // app. Undo our holds on a definite refusal while ownership is known.
+      if (
+        forcedReplacement(state.operation, runner) &&
+        error instanceof ProviderWriteError &&
+        !error.details.uncertain &&
+        error.kind !== "not-found"
+      ) {
+        await Promise.all(
+          registrations.map(async (registration) => {
+            const status = await step.routing
+              .status(deps, registration)
+              .catch(() => null);
+            if (!status?.paused || status.pausedNote !== note) return;
+            const stop = await leaseAndFleetStop(
+              deps.store,
+              step.lease,
+              state.pool.poolId,
+            ).catch(() => null);
+            if (stop?.lease && !stop.hold && !stop.powerOff)
+              await step.routing
+                .releaseIntake(deps, registration.id)
+                .catch(() => {});
+          }),
+        );
+      }
       if (!(error instanceof ProviderWriteError && error.kind === "not-found"))
         return step.later(now + pollMs, `forced-delete-${errorKind(error)}`);
     }
