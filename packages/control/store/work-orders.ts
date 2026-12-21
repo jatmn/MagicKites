@@ -11,6 +11,7 @@ import {
 import type { LeaseIdentity } from "./contracts.ts";
 import { readHolds, toHeldJob } from "./github-approvals.ts";
 import { runnerGuard, type RunnerProof } from "./runner-credentials.ts";
+import { activePoolQueues } from "./policy.ts";
 
 // A long-running job can outlive the last queue observation. Keep its
 // dispatched claim for the entire reconciliation window after it closes.
@@ -21,14 +22,13 @@ const registrationRetry = 30_000;
 // Allow another minute for the event or reconciliation to confirm the match.
 const githubStartGrace = 120_000;
 
-/** The cluster queues of unarchived Buildkite and shared pools. */
+/** Include both queues while a live Buildkite pool changes queues. */
 export async function readLiveJobQueues(
   store: BatchRunner,
 ): Promise<LiveJobQueue[]> {
   const [rows] = await store.runBatch([
     {
-      sql: `SELECT DISTINCT lower(cluster_id) AS clusterId, lower(queue_id) AS queueId FROM pools
-      WHERE archived_at IS NULL AND cluster_id IS NOT NULL AND queue_id IS NOT NULL`,
+      sql: `SELECT DISTINCT lower(cluster_id) AS clusterId, lower(queue_id) AS queueId FROM ${activePoolQueues}`,
     },
   ]);
   return rows as unknown as LiveJobQueue[];
@@ -71,8 +71,8 @@ export async function syncBuildkiteJobs(
               {{now}}, item.value ->> '$.state'
             FROM json_each($rows) item JOIN pools p ON p.queue_key = item.value ->> '$.queue'
             WHERE p.routing_backend = 'shared' AND p.archived_at IS NULL
-              AND NOT EXISTS (SELECT 1 FROM pools other WHERE other.queue_key = p.queue_key
-                AND other.pool_id <> p.pool_id AND other.archived_at IS NULL)
+              AND NOT EXISTS (SELECT 1 FROM ${activePoolQueues} other WHERE other.queue_key = p.queue_key
+                AND other.pool_id <> p.pool_id)
             ORDER BY item.key
             ON CONFLICT(buildkite_id) DO UPDATE SET pool_id = excluded.pool_id, queue_key = excluded.queue_key, priority = excluded.priority,
               observed_at = excluded.observed_at, state = excluded.state`,

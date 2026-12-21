@@ -1,7 +1,9 @@
 import { leaseGuard, type BatchRow, type BatchRunner } from "./batch";
 import {
   runnerRegionSql,
+  runnerQueue,
   startupReadback,
+  type RunnerQueue,
   type LeaseIdentity,
   type RoutingBackendId,
 } from "./contracts";
@@ -24,7 +26,7 @@ const latestPolicy = (column: string, kind: string, id: string) => `
   (SELECT ${column} FROM capacity_policy WHERE scope_kind = '${kind}' AND scope_id = ${id}
    ORDER BY revision DESC LIMIT 1)`;
 
-export interface LoopRunner {
+export interface LoopRunner extends RunnerQueue {
   runnerId: string;
   plannedName: string;
   region: string | null;
@@ -187,7 +189,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
           (SELECT c.restart_at FROM runner_credentials c WHERE c.runner_id = runners.runner_id
             AND c.revoked_at IS NULL AND c.restart_at <= {{now}} - 60000) AS supervisorRestartAt,
           power_drain_retry_at AS powerDrainRetryAt, size_label AS sizeLabel, resource_limits_json AS resourceLimitsJson,
-          runners.config_revision AS configRevision,
+          runners.config_revision AS configRevision, previous_queue_json AS previousQueueJson,
           state = 'starting' AND EXISTS (
             SELECT 1 FROM operations o WHERE o.id = substr(runners.create_request_key, 1, instr(runners.create_request_key, ':') - 1)
               AND o.pool_id = runners.pool_id AND o.kind = 'scale' AND o.finished_at IS NOT NULL
@@ -232,6 +234,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
         ? parsedLimits.packingRole
         : null;
     list.push({
+      ...runnerQueue(row.previousQueueJson),
       runnerId: String(row.runnerId),
       plannedName: String(row.plannedName),
       region: optionalText(row.region),
