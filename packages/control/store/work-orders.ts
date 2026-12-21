@@ -131,7 +131,7 @@ export async function dashboardOrders(store: BatchRunner, pools: string[]) {
     {
       // Provider status can outlive the claim. Attribute live readings only
       // while this supervisor still owns the actual job.
-      sql: `SELECT c.claim_id, c.runner_id, c.pool_id, c.dispatched_at, c.actual_github_id, q.buildkite_id
+      sql: `SELECT c.claim_id, c.runner_id, c.pool_id, c.pod_id, c.dispatched_at, c.actual_github_id, q.buildkite_id
           FROM runner_claims c JOIN runners r USING (runner_id, pool_id)
           JOIN queue_receipts q ON q.id = c.job_id
           LEFT JOIN github_jobs g ON g.job_id = c.actual_github_id
@@ -290,12 +290,13 @@ export async function dispatchOrder(
   proof: RunnerProof,
   reservation: Record<string, unknown>,
   jitId: number | null,
+  podId: string | null = null,
 ) {
   const [, , rows] = await store.runBatch([
     leaseGuard(lease),
     runnerGuard(proof, "work-order:claim"),
     {
-      sql: `UPDATE runner_claims SET dispatched_at = {{now}}, expires_at = {{now}} + ${startWindow}, jit_runner_id = $jit
+      sql: `UPDATE runner_claims SET dispatched_at = {{now}}, pod_id = $podId, expires_at = {{now}} + ${startWindow}, jit_runner_id = $jit
             WHERE claim_id = $claim AND runner_id = $runnerId AND finished_at IS NULL AND expires_at > {{now}}
               AND dispatched_at IS NULL AND EXISTS (
                 SELECT 1 FROM runners r JOIN pools p USING (pool_id) JOIN dispatch_queue j USING (pool_id)
@@ -307,6 +308,7 @@ export async function dispatchOrder(
             RETURNING claim_id`,
       args: {
         $claim: reservation.claim_id,
+        $podId: podId,
         $runnerId: proof.runnerId,
         $revision: reservation.revision,
         $labels: reservation.labels_json,

@@ -703,8 +703,9 @@ function supervisorUsage(
     agent.supervisor !== "running" ||
     agent.id !== supervisorId(runner.id) ||
     agent.supervisorClaimId !== assignment.claim_id ||
-    pool.lastObservedAt === null ||
-    pool.lastObservedAt < since
+    pod.id !== assignment.pod_id ||
+    pod.overviewStartedAt === undefined ||
+    pod.overviewStartedAt < since
   )
     return null;
   const report = reported?.(pod.id);

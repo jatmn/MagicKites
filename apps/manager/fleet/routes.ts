@@ -174,6 +174,8 @@ interface LastKnownAgentSnapshot {
 }
 
 interface PodSnapshot {
+  /** Internal lower bound on the Bunny reading, before any queued overview requests. */
+  readonly overviewStartedAt?: number;
   readonly id: string;
   readonly region: string;
   readonly firstSeenAt: number | null;

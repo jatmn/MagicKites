@@ -278,7 +278,11 @@ async function run(orders: object[], options: Options = {}) {
         }
         return new Response(null, { status: 204 });
       }
-      if (path === "/v1/runner/claim" && body.waitSeconds === 20) {
+      if (
+        path === "/v1/runner/claim" &&
+        body.waitSeconds === 20 &&
+        body.podId === "pod"
+      ) {
         claims++;
         if (options.idleSignal) {
           proc.kill("SIGTERM");

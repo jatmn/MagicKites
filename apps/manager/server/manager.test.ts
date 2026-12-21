@@ -13436,7 +13436,7 @@ async function dispatchFixture(
     return (body?: object) =>
       f.send("/v1/runner/" + (body ? "report" : "claim"), {
         method: "POST",
-        body: JSON.stringify(body ?? { waitSeconds: 0 }),
+        body: JSON.stringify(body ?? { waitSeconds: 0, podId: "pod-1" }),
         headers: {
           Authorization: "Bearer " + credential.token,
           "X-Forwarded-Proto": "https",
@@ -15847,6 +15847,20 @@ test("Fleet separates supervisor reservations from the actual GitHub job in Jobs
       },
     },
   ]);
+  // The overview starts before the provider job, but the pool refresh ends later.
+  f.observe.run("UPDATE github_jobs SET started_at = ? WHERE job_id = '121'", [
+    f.now() + 10_002,
+  ]);
+  f.providers.overview = async () => {
+    f.advance(2);
+    return overview();
+  };
+  f.advance(10_001);
+  expect(await running()).toMatchObject([{ id: "121", runnerUsage: null }]);
+  await f.lease.step();
+  f.providers.overview = async () => overview("pod-2");
+  f.advance(10_001);
+  expect(await running()).toMatchObject([{ id: "121", runnerUsage: null }]);
   // A replacement pod or an expired claim must not lend its readings to the old job.
   f.providers.overview = async () => {
     const app = overview();
@@ -15855,6 +15869,7 @@ test("Fleet separates supervisor reservations from the actual GitHub job in Jobs
   };
   f.advance(10_001);
   expect(await running()).toMatchObject([{ id: "121", runnerUsage: null }]);
+  await f.lease.step();
   f.providers.overview = async () => overview();
   f.advance(10_001);
   expect((await running())[0].runnerUsage.diskBytes).toBe(10);

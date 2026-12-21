@@ -2324,7 +2324,15 @@ test("shared Buildkite usage requires the active claim and a matching pod job re
       runners: [
         {
           ...runner,
-          pods: [{ ...pod, agent, ramBytes: null, ephemeralBytes: null }],
+          pods: [
+            {
+              ...pod,
+              agent,
+              overviewStartedAt: 1_700_000_600_000,
+              ramBytes: null,
+              ephemeralBytes: null,
+            },
+          ],
         },
       ],
     },
@@ -2340,8 +2348,9 @@ test("shared Buildkite usage requires the active claim and a matching pod job re
       args: { $job: runningJobId },
     },
     {
-      sql: `INSERT INTO runner_claims (claim_id, runner_id, job_id, pool_id, claimed_at, expires_at, dispatched_at, wrapper_started_at)
-            VALUES ('claim', 'runner-1', 1, 'pool-a', 101, {{now}} + 60000, 102, 103)`,
+      sql: `INSERT INTO runner_claims (claim_id, runner_id, job_id, pool_id, claimed_at, expires_at, dispatched_at, wrapper_started_at, pod_id)
+            VALUES ('claim', 'runner-1', 1, 'pool-a', 101, {{now}} + 60000, 102, 103, $pod)`,
+      args: { $pod: pod.id },
     },
   ]);
   const usage = async () =>

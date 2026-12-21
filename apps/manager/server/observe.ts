@@ -473,6 +473,7 @@ export function createFleetReader(sources: FleetSources) {
     // Show every runner that is not yet deleted, including one being deleted.
     const live = pool.runners;
     let poolFailed = false;
+    const overviewStartedAt = now();
     const [registrations, overviews] = await Promise.all([
       queue.listed,
       Promise.all(
@@ -534,7 +535,10 @@ export function createFleetReader(sources: FleetSources) {
                   const prior = previous
                     .get(runner.runnerId)
                     ?.find((p) => p.id === pod.name && p.region === region);
-                  return podSnapshot(pod, region, overview, prior, observedAt);
+                  return {
+                    ...podSnapshot(pod, region, overview, prior, observedAt),
+                    overviewStartedAt,
+                  };
                 }),
               ),
             )
