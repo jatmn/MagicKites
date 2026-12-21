@@ -220,6 +220,7 @@ export interface ReportedSnapshot {
 
 interface RunnerSnapshot {
   readonly id: string;
+  readonly plannedRegion?: string;
   readonly name: string;
   readonly state: string;
   readonly upgradeRegistrationTimedOut?: true;
@@ -241,6 +242,7 @@ export interface PoolSnapshot {
   readonly queue: string;
   readonly routingBackend?: "buildkite" | "github" | "shared";
   readonly region: string;
+  readonly additionalRegions?: readonly string[];
   readonly resourceLimits?: RunnerResourceLimits;
   readonly runnerResources?: PoolRunnerResources;
   readonly extraContainers?: readonly PoolExtraContainer[];
@@ -588,6 +590,7 @@ function projectPool(
     : null;
   const projectRunner = ({
     id,
+    plannedRegion,
     name,
     state,
     upgradeRegistrationTimedOut,
@@ -607,6 +610,7 @@ function projectPool(
       id,
       name,
       state,
+      ...(plannedRegion ? { plannedRegion } : {}),
       ...(upgradeRegistrationTimedOut ? { upgradeRegistrationTimedOut } : {}),
       release,
       ...(recordedRelease ? { recordedRelease } : {}),
@@ -624,6 +628,9 @@ function projectPool(
     queue: pool.queue,
     ...(pool.routingBackend ? { routingBackend: pool.routingBackend } : {}),
     region: pool.region,
+    ...(pool.additionalRegions?.length
+      ? { additionalRegions: pool.additionalRegions }
+      : {}),
     podCeiling,
     ...(pool.resourceLimits ? { resourceLimits: pool.resourceLimits } : {}),
     ...(pool.extraContainers?.length

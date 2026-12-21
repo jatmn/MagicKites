@@ -7,7 +7,12 @@ import {
   type BatchStatement,
 } from "./batch";
 import { issueRunnerCredential } from "./runner-credentials.ts";
-import type { LeaseIdentity, RoutingBackendId } from "./contracts";
+import {
+  additionalRegionsFromJson,
+  runnerRegionSql,
+  type LeaseIdentity,
+  type RoutingBackendId,
+} from "./contracts";
 import {
   deriveSizeLabel,
   parseStoredRunnerResources,
@@ -139,6 +144,7 @@ export interface EnginePool {
   queueId: string;
   queueKey: string;
   region: string;
+  additionalRegions?: string[];
   registryId: string;
   namePattern: string;
   encryptedAgentToken: Uint8Array;
@@ -161,6 +167,7 @@ export interface EngineRunner {
   runnerId: string;
   slot: number;
   plannedName: string;
+  region: string | null;
   appId: string | null;
   releaseDigest: string;
   /** The release tag the runner was created with, or null for a runner created before it was recorded. */
@@ -321,7 +328,7 @@ export async function loadEngineState(
     { sql: `SELECT ${operationColumns} FROM operations WHERE id = $id`, args },
     {
       sql: `SELECT pools.pool_id AS poolId, routing_backend AS routingBackend, revision, cluster_id AS clusterId, queue_id AS queueId, queue_key AS queueKey, region,
-          registry_id AS registryId, name_pattern AS namePattern, encrypted_agent_token AS token,
+          additional_regions_json AS additionalRegionsJson, registry_id AS registryId, name_pattern AS namePattern, encrypted_agent_token AS token,
           EXISTS (
             SELECT 1 FROM runners WHERE pool_id = pools.pool_id AND app_missing = 1
               AND runner_id = CASE WHEN operations.kind = 'retire-runner' THEN json_extract(operations.target_json, '$.runnerId')
@@ -338,6 +345,7 @@ export async function loadEngineState(
     {
       sql: `SELECT runners.runner_id AS runnerId, coalesce(runners.app_acknowledged_at, runners.created_at) AS registrationSince,
           create_request_key AS createRequestKey, slot, planned_name AS plannedName, app_id AS appId,
+          ${runnerRegionSql("runners")} AS region,
           release_digest AS releaseDigest, release_version AS releaseVersion, state,
           registration_timeout AS registrationTimeout, power_drain_retry_at AS powerDrainRetryAt,
           coalesce(runner_activity.generation, 0) AS activityGeneration,
@@ -376,6 +384,7 @@ export async function loadEngineState(
       queueId: optionalText(pool.queueId) ?? text(pool.poolId),
       queueKey: optionalText(pool.queueKey) ?? text(pool.poolId),
       region: text(pool.region),
+      ...additionalRegionsFromJson(pool.additionalRegionsJson),
       registryId: text(pool.registryId),
       namePattern: text(pool.namePattern),
       encryptedAgentToken:
@@ -421,6 +430,7 @@ export async function loadEngineState(
       createRequestKey: text(runner.createRequestKey),
       slot: integer(runner.slot),
       plannedName: text(runner.plannedName),
+      region: optionalText(runner.region),
       appId: optionalText(runner.appId),
       releaseDigest: text(runner.releaseDigest),
       releaseVersion: optionalText(runner.releaseVersion),
@@ -489,6 +499,7 @@ export interface NewRunner {
   runnerId: string;
   slot: number;
   plannedName: string;
+  plannedRegion?: string;
   releaseDigest: string;
   releaseVersion: string;
   createRequestKey: string;
@@ -714,8 +725,8 @@ export async function commitOperationStep(
       ),
       {
         sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, release_digest, release_version, state,
-          create_request_key, created_at, supervised, telemetry_token_hash, telemetry_url, resource_limits_json, size_label, config_revision, volume_gb)
-        VALUES ($runnerId, $poolId, $slot, $plannedName, $releaseDigest, $releaseVersion, 'creating', $requestKey, $createdAt, $supervised, $tokenHash, $telemetryUrl, $resourceLimits, $sizeLabel, $configRevision, $volumeGb)`,
+          create_request_key, created_at, supervised, telemetry_token_hash, telemetry_url, resource_limits_json, size_label, config_revision, volume_gb, planned_region)
+        VALUES ($runnerId, $poolId, $slot, $plannedName, $releaseDigest, $releaseVersion, 'creating', $requestKey, $createdAt, $supervised, $tokenHash, $telemetryUrl, $resourceLimits, $sizeLabel, $configRevision, $volumeGb, $plannedRegion)`,
         args: {
           $runnerId: runner.runnerId,
           $poolId: runner.poolId,
@@ -735,6 +746,7 @@ export async function commitOperationStep(
             runner.sizeLabel ?? deriveSizeLabel(runner.resourceLimits),
           $configRevision: runner.configRevision ?? 0,
           $volumeGb: runner.volumeGb ?? null,
+          $plannedRegion: runner.plannedRegion ?? null,
         },
       },
     );
@@ -1004,6 +1016,7 @@ export async function leaseAndFleetStop(
   /** The fleet stop is a Force stop all runners. */
   force: boolean;
   powerOff: boolean;
+  configRevision: number | null;
   deadline: number | null;
 }> {
   const [rows] = await store.runBatch([
@@ -1011,6 +1024,7 @@ export async function leaseAndFleetStop(
       sql: `SELECT EXISTS (SELECT 1 FROM manager_lease WHERE id = 1 AND holder_id = $holder
       AND fence = $fence AND lease_until > {{now}}) AS lease, ${stoppedPool} AS hold, ${poweredOffPool} AS powerOff,
       EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND ${fleetStopPredicate} AND stop_reason = $force) AS force,
+      (SELECT config_revision FROM pools WHERE pool_id = $poolId) AS configRevision,
       (SELECT deadline FROM operations WHERE id = $operationId) AS deadline`,
       args: {
         $holder: lease.holderId,
@@ -1027,6 +1041,7 @@ export async function leaseAndFleetStop(
     hold: Number(row.hold) === 1,
     force: Number(row.force) === 1,
     powerOff: row.powerOff === 1,
+    configRevision: optionalInteger(row.configRevision),
     deadline: optionalInteger(row.deadline),
   };
 }
@@ -1055,6 +1070,7 @@ export interface NewPool {
   queueId: string | null;
   queueKey: string | null;
   region: string;
+  additionalRegions?: string[];
   registryId: string;
   namePattern: string;
   encryptedAgentToken: Uint8Array | null;
@@ -1173,10 +1189,10 @@ export async function createPool(
           )
         : noClaim,
       {
-        sql: `INSERT INTO pools (pool_id, routing_backend, org_slug, cluster_id, queue_id, queue_key, region, registry_id,
+        sql: `INSERT INTO pools (pool_id, routing_backend, org_slug, cluster_id, queue_id, queue_key, region, additional_regions_json, registry_id,
             name_pattern, encrypted_agent_token, desired_version, image_namespace, image_name, image_digest,
             runner_resources_json, extra_containers_json, volumes_json, remote_builder_json)
-          VALUES ($poolId, $routing, $org, $cluster, $queueId, $queueKey, $region, $registry, $pattern, $token,
+          VALUES ($poolId, $routing, $org, $cluster, $queueId, $queueKey, $region, $additionalRegions, $registry, $pattern, $token,
             $version, $namespace, $name, $digest, $runnerResources, $extraContainers, $volumes, $remoteBuilder)`,
         args: {
           ...args,
@@ -1186,6 +1202,7 @@ export async function createPool(
           $queueId: pool.queueId,
           $queueKey: pool.queueKey,
           $region: pool.region,
+          $additionalRegions: JSON.stringify(pool.additionalRegions ?? []),
           $registry: pool.registryId,
           $pattern: pool.namePattern,
           $token: token,
@@ -1255,7 +1272,7 @@ export async function readPoolConfiguration(
   const [rows] = await store.runBatch([
     {
       sql: `SELECT revision, routing_backend AS routingBackend, cluster_id AS clusterId, queue_id AS queueId, queue_key AS queueKey,
-      name_pattern AS namePattern, region, runner_resources_json AS runnerResourcesJson,
+      name_pattern AS namePattern, region, additional_regions_json AS additionalRegionsJson, runner_resources_json AS runnerResourcesJson,
       extra_containers_json AS extraContainersJson, volumes_json AS volumesJson,
       remote_builder_json AS remoteBuilderJson
       FROM pools WHERE pool_id = $poolId AND archived_at IS NULL`,
@@ -1266,6 +1283,7 @@ export async function readPoolConfiguration(
   if (!row) return null;
   const {
     revision,
+    additionalRegionsJson,
     runnerResourcesJson,
     extraContainersJson,
     volumesJson,
@@ -1275,6 +1293,8 @@ export async function readPoolConfiguration(
   return {
     ...configuration,
     revision: integer(revision),
+    region: text(configuration.region),
+    ...additionalRegionsFromJson(additionalRegionsJson),
     routingBackend: configuration.routingBackend as RoutingBackendId,
     clusterId: optionalText(configuration.clusterId),
     queueId: optionalText(configuration.queueId),
@@ -1373,6 +1393,7 @@ export async function setPoolConfiguration(
     queue?: { clusterId: string; queueId: string; queueKey: string };
     token?: Uint8Array;
     region?: string;
+    additionalRegions?: string[];
     runnerResources?: PoolRunnerResources;
     extraContainers?: PoolExtraContainer[];
     volumes?: PoolVolume[];
@@ -1444,21 +1465,63 @@ export async function setPoolConfiguration(
       if (current![0]!.pattern !== change.name.pattern)
         await verifyName(change.name.pattern);
     }
-    await store.runBatch([
-      ...eligible,
-      {
-        // Every SET expression reads the row before this update, so config_revision advances only when the setup changes.
-        sql: `UPDATE pools SET revision = revision + 1,
-          config_revision = config_revision + (coalesce($pattern, name_pattern) IS NOT name_pattern
+    const placementChanged = `coalesce($region, region) IS NOT region
+            OR coalesce($additionalRegions, additional_regions_json) IS NOT additional_regions_json`;
+    const setupChanged = `coalesce($pattern, name_pattern) IS NOT name_pattern
             OR coalesce($routing, routing_backend) IS NOT routing_backend
             OR ($routing IS NOT 'github' AND (coalesce($cluster, cluster_id) IS NOT cluster_id
               OR coalesce($queue, queue_id) IS NOT queue_id OR coalesce($queueKey, queue_key) IS NOT queue_key
               OR $token IS NOT NULL))
-            OR coalesce($region, region) IS NOT region
             OR coalesce($runnerResources, runner_resources_json) IS NOT runner_resources_json
             OR ($setExtraContainers = 1 AND $extraContainers IS NOT extra_containers_json)
             OR ($setVolumes = 1 AND $volumes IS NOT volumes_json)
-            OR ($setRemoteBuilder = 1 AND $remoteBuilder IS NOT remote_builder_json)),
+            OR ($setRemoteBuilder = 1 AND $remoteBuilder IS NOT remote_builder_json)`;
+    const setup = {
+      ...route,
+      $pattern: change.name?.pattern ?? null,
+      $token: change.token ?? null,
+      $region: change.region ?? null,
+      $additionalRegions: change.additionalRegions
+        ? JSON.stringify(change.additionalRegions)
+        : null,
+      $runnerResources: change.runnerResources
+        ? JSON.stringify(change.runnerResources)
+        : null,
+      $setExtraContainers: change.extraContainers !== undefined ? 1 : 0,
+      $extraContainers: change.extraContainers?.length
+        ? JSON.stringify(change.extraContainers)
+        : null,
+      $setVolumes: change.volumes !== undefined ? 1 : 0,
+      $volumes: change.volumes?.length ? JSON.stringify(change.volumes) : null,
+      $setRemoteBuilder: change.remoteBuilder !== undefined ? 1 : 0,
+      $remoteBuilder: change.remoteBuilder
+        ? JSON.stringify(change.remoteBuilder)
+        : null,
+    };
+    await store.runBatch([
+      ...eligible,
+      // A region-only edit changes future placement without invalidating
+      // already eligible apps. Never clear an earlier setup change.
+      ...(change.region !== undefined || change.additionalRegions !== undefined
+        ? [
+            {
+              sql: `UPDATE runners AS r SET config_revision = config_revision + 1,
+           planned_region = coalesce(planned_region, (SELECT region FROM pools WHERE pool_id = $poolId))
+         WHERE r.pool_id=$poolId AND r.deleted_at IS NULL AND EXISTS (
+           SELECT 1 FROM pools AS p WHERE p.pool_id=$poolId AND p.config_revision=r.config_revision
+             AND (${placementChanged}) AND NOT (${setupChanged})
+             AND coalesce(${runnerRegionSql("r")},p.region) COLLATE NOCASE IN (
+               SELECT coalesce($region,p.region)
+               UNION ALL SELECT value FROM json_each(coalesce($additionalRegions,p.additional_regions_json))
+             )
+         )`,
+              args: setup,
+            },
+          ]
+        : []),
+      {
+        sql: `UPDATE pools SET revision = revision + 1,
+          config_revision = config_revision + (${setupChanged} OR ${placementChanged}),
           name_pattern = coalesce($pattern, name_pattern),
           routing_backend = coalesce($routing, routing_backend),
           org_slug = CASE WHEN $routing = 'github' THEN NULL ELSE coalesce($org, org_slug) END,
@@ -1467,33 +1530,13 @@ export async function setPoolConfiguration(
           queue_key = CASE WHEN $routing = 'github' THEN NULL ELSE coalesce($queueKey, queue_key) END,
           encrypted_agent_token = CASE WHEN $routing = 'github' THEN NULL ELSE coalesce($token, encrypted_agent_token) END,
           region = coalesce($region, region),
+          additional_regions_json = coalesce($additionalRegions, additional_regions_json),
           runner_resources_json = coalesce($runnerResources, runner_resources_json),
           extra_containers_json = CASE WHEN $setExtraContainers = 1 THEN $extraContainers ELSE extra_containers_json END,
           volumes_json = CASE WHEN $setVolumes = 1 THEN $volumes ELSE volumes_json END,
           remote_builder_json = CASE WHEN $setRemoteBuilder = 1 THEN $remoteBuilder ELSE remote_builder_json END
           WHERE pool_id = $poolId`,
-        args: {
-          ...route,
-          $org: change.orgSlug ?? null,
-          $pattern: change.name?.pattern ?? null,
-          $token: change.token ?? null,
-          $region: change.region ?? null,
-          $runnerResources: change.runnerResources
-            ? JSON.stringify(change.runnerResources)
-            : null,
-          $setExtraContainers: change.extraContainers !== undefined ? 1 : 0,
-          $extraContainers: change.extraContainers?.length
-            ? JSON.stringify(change.extraContainers)
-            : null,
-          $setVolumes: change.volumes !== undefined ? 1 : 0,
-          $volumes: change.volumes?.length
-            ? JSON.stringify(change.volumes)
-            : null,
-          $setRemoteBuilder: change.remoteBuilder !== undefined ? 1 : 0,
-          $remoteBuilder: change.remoteBuilder
-            ? JSON.stringify(change.remoteBuilder)
-            : null,
-        },
+        args: { ...setup, $org: change.orgSlug ?? null },
       },
       {
         sql: `INSERT INTO operations (id, pool_id, request_key, request_hash, expected_revision, kind,
@@ -1511,6 +1554,7 @@ export async function setPoolConfiguration(
             routingBackend: change.routingBackend,
             queue: change.queue,
             region: change.region,
+            additionalRegions: change.additionalRegions,
             runnerResources: change.runnerResources,
             extraContainers: redactExtraContainers(change.extraContainers),
             volumes: change.volumes,

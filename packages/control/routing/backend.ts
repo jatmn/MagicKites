@@ -1,5 +1,5 @@
 import { guard, leaseGuard, type BatchRunner } from "../store/batch.ts";
-import type { LeaseIdentity } from "../store/contracts.ts";
+import { runnerRegionSql, type LeaseIdentity } from "../store/contracts.ts";
 import type {
   BuildkiteAgentJobs,
   BuildkiteAgentStatus,
@@ -233,7 +233,7 @@ class SupervisedBackend extends BuildkiteBackend {
         { $pool: this.pool.poolId },
       ),
       {
-        sql: `SELECT r.runner_id, r.planned_name, r.app_id, r.release_version, p.region, r.supervised,
+        sql: `SELECT r.runner_id, r.planned_name, r.app_id, r.release_version, coalesce(${runnerRegionSql("r")}, p.region) AS region, r.supervised,
               r.supervisor_seen_at, r.supervisor_pause_note, r.supervisor_paused_at, r.supervisor_pause_minutes,
               r.supervisor_paused_at + r.supervisor_pause_minutes * 60000 > {{now}} AS paused,
               rc.expires_at <= {{now}} AS expired, rc.revoked_at, c.claim_id,

@@ -550,10 +550,13 @@ export function createFleetReader(sources: FleetSources) {
           ) ??
           undefined;
         const replicasByRegion = overview
-          ? regionalReplicas(overview, pool.region)
+          ? regionalReplicas(overview, runner.plannedRegion ?? pool.region)
           : undefined;
         return {
           id: runner.runnerId,
+          ...(runner.plannedRegion
+            ? { plannedRegion: runner.plannedRegion }
+            : {}),
           ...(replicasByRegion !== undefined ? { replicasByRegion } : {}),
           name: runner.plannedName,
           state: runner.state,
@@ -1362,6 +1365,9 @@ export function createFleetReader(sources: FleetSources) {
             ? { routingBackend: pool.routingBackend }
             : {}),
           region: pool.region,
+          ...(pool.additionalRegions?.length
+            ? { additionalRegions: pool.additionalRegions }
+            : {}),
           ...(pool.runnerResources
             ? {
                 resourceLimits: pool.runnerResources.limits,

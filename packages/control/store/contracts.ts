@@ -64,6 +64,7 @@ import migration048 from "../migrations/048.sql" with { type: "text" };
 import migration049 from "../migrations/049.sql" with { type: "text" };
 import migration050 from "../migrations/050.sql" with { type: "text" };
 import migration051 from "../migrations/051.sql" with { type: "text" };
+import migration052 from "../migrations/052.sql" with { type: "text" };
 
 export const migrations = [
   { version: 1, sql: migration001 },
@@ -117,6 +118,7 @@ export const migrations = [
   { version: 49, sql: migration049 },
   { version: 50, sql: migration050 },
   { version: 51, sql: migration051 },
+  { version: 52, sql: migration052 },
 ];
 
 // The lease must exist before a manager can fence the application migrations.
@@ -515,10 +517,22 @@ export const advanceRevisionSql = `
   WHERE pool_id = $poolId AND changes() = 1
 `;
 
+/** A provider observation takes precedence over the region pinned at create. */
+export const runnerRegionSql = (alias: "runners" | "r") =>
+  `coalesce((SELECT region FROM pods WHERE runner_id = ${alias}.runner_id
+    ORDER BY first_seen_at DESC LIMIT 1), ${alias}.planned_region)`;
+
+export function additionalRegionsFromJson(value: unknown) {
+  return typeof value === "string" && value !== "[]"
+    ? { additionalRegions: JSON.parse(value) as string[] }
+    : {};
+}
+
 export interface RunnerRecord {
   runnerId: string;
   slot: number;
   plannedName: string;
+  plannedRegion?: string;
   appId: string | null;
   releaseDigest: string;
   releaseVersion?: string;
@@ -530,11 +544,13 @@ export interface RunnerRecord {
 
 export type RunnerRecordRow = Omit<
   RunnerRecord,
+  | "plannedRegion"
   | "upgradeRegistrationTimedOut"
   | "resourceLimits"
   | "sizeLabel"
   | "releaseVersion"
 > & {
+  plannedRegion: string | null;
   releaseVersion: string | null;
   poolId: string;
   upgradeRegistrationTimedOut: number | null;
@@ -553,6 +569,7 @@ export interface PoolRecord {
   queueId: string | null;
   queueKey: string | null;
   region: string;
+  additionalRegions?: string[];
   namePattern: string;
   desiredVersion: string;
   powerOff?: true;
@@ -568,6 +585,7 @@ export interface PoolRecord {
 export type PoolRecordRow = Omit<
   PoolRecord,
   | "runners"
+  | "additionalRegions"
   | "powerOff"
   | "deleting"
   | "runnerResources"
@@ -575,6 +593,7 @@ export type PoolRecordRow = Omit<
   | "volumes"
   | "remoteBuilder"
 > & {
+  additionalRegionsJson: string;
   powerOff: number;
   deleting: number;
   runnerResourcesJson: string | null;
@@ -591,7 +610,7 @@ const selectedPool =
 
 export const listPoolsSql = `
   SELECT pool_id AS poolId, revision, routing_backend AS routingBackend, queue_id AS queueId, queue_key AS queueKey, region,
-    name_pattern AS namePattern, desired_version AS desiredVersion,
+    additional_regions_json AS additionalRegionsJson, name_pattern AS namePattern, desired_version AS desiredVersion,
     power_off AS powerOff, delete_requested_at IS NOT NULL AS deleting,
     runner_resources_json AS runnerResourcesJson,
     extra_containers_json AS extraContainersJson,
@@ -603,6 +622,7 @@ export const listPoolsSql = `
 
 export const listRunnersSql = `
   SELECT pool_id AS poolId, runner_id AS runnerId, slot, planned_name AS plannedName,
+    planned_region AS plannedRegion,
     app_id AS appId, release_digest AS releaseDigest, release_version AS releaseVersion, state,
     nullif(json_remove(resource_limits_json, '$.sidecarPins'), '{}') AS resourceLimitsJson,
     size_label AS sizeLabel,
@@ -634,6 +654,7 @@ export function assemblePools(
       ({
         powerOff,
         deleting,
+        additionalRegionsJson,
         runnerResourcesJson,
         extraContainersJson,
         volumesJson,
@@ -643,6 +664,7 @@ export function assemblePools(
         pool.poolId,
         {
           ...pool,
+          ...additionalRegionsFromJson(additionalRegionsJson),
           ...(powerOff === 1 ? { powerOff: true as const } : {}),
           ...(deleting === 1 ? { deleting: true as const } : {}),
           ...(runnerResourcesJson
@@ -677,6 +699,7 @@ export function assemblePools(
   );
   for (const {
     poolId,
+    plannedRegion,
     upgradeRegistrationTimedOut,
     resourceLimitsJson,
     sizeLabel,
@@ -685,6 +708,7 @@ export function assemblePools(
   } of runners) {
     byPool.get(poolId)?.runners.push({
       ...runner,
+      ...(plannedRegion ? { plannedRegion } : {}),
       ...(releaseVersion ? { releaseVersion } : {}),
       ...(upgradeRegistrationTimedOut
         ? { upgradeRegistrationTimedOut: true }
