@@ -35,20 +35,17 @@ provider-specific observations in the capability record.
 
 ## Deferred feature ideas
 
-- **Rolling pool configuration changes.** Apply eligible name, region, queue,
-  or credential changes by replacing runners. The current editor requires a
-  drained pool and applies changes to future runners.
+- **Rolling pool changes.** Runner setup changes and same-cluster Buildkite
+  queue moves can roll out to live pools. Switching backends or clusters
+  still requires an empty pool.
 - **Queue-driven wake and per-job runners.** Evaluate Buildkite Stacks only if
   pilot measurements justify it. Measure cold starts and check reservation
   expiry, cancellation, quota limits, and orphan cleanup.
   [Buildkite Stacks API](https://buildkite.com/docs/apis/agent-api/stacks)
-- **Additional runner layouts.** Explore spreading a pool across regions, a
-  database sidecar recipe, and in-place pod recreation. Revisit scoped
-  permissions before considering pod recreation.
-- **Additional reporting.** Explore queue backlog once a reliable source is
-  verified, richer per-runner history and live charts, CSV exports for audit
-  and usage, and metering for allocated volumes or IPs if those resources are
-  added.
+- **Additional runner layouts.** Pools can span regions. Revisit scoped
+  permissions before considering in-place pod recreation.
+- **Additional reporting.** Validate queue backlog and volume estimates
+  against pilot data. Add IP metering if managed IP allocations are introduced.
 
 ## Pilot results
 

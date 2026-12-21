@@ -188,6 +188,9 @@ the old queue and its remaining runner count. During the move, omit `queue` and
 `routingBackend` to rotate the destination token. Both the move and a repair
 require verified `run_jobs` access to the destination queue alone. A repair
 can proceed while dispatch is paused and leaves the pause in place.
+For Buildkite and shared routes, the configuration includes `agentTokenRevision`,
+the pool revision at the last token rotation or zero for the original token.
+A runner handoff advances `revision` and leaves `agentTokenRevision` unchanged.
 
 A pool Admin can send `DELETE /v1/pools/{id}` with its current `revision` when `BK_BUNNY_POOL_ARCHIVE=on`. An empty pool with no active or unresolved operations is archived at once and the route returns `204`. Otherwise the route turns the pool off, records the deletion request and returns `202` with `{ "deleting": true }`. The Off drain lets running jobs finish, then removes the runners and their Bunny apps. The pool stays listed with `deleting: true` and can't be turned back on (`409 pool-deleting`). The control loop archives it once no runner or unresolved operation remains. Archiving removes the stored agent credential and records the requesting actor. The pool row, its ID and all history are kept: costs, jobs, runner activity, alerts and Activity still name the pool, and `GET /v1/fleet` lists it in `archivedPools`. A conflicting revision returns `409`.
 

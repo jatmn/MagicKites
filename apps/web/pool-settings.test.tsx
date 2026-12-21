@@ -60,6 +60,7 @@ import {
   RunnerConfiguration,
   type Configuration,
 } from "./pool-configuration.tsx";
+import { queueChangeMode } from "./pool-routing.tsx";
 import { resetQueries } from "./queries.ts";
 import {
   policyFromFields,
@@ -1767,7 +1768,7 @@ test("Runner setup shows the saved GitHub route without queue or token fields", 
       }}
       onSaved={() => {}}
       active={() => true}
-      dismiss={() => {}}
+      onReload={() => {}}
       initialLoaded={{
         podCeiling: defaultPodResourceCeiling,
         configuration: {
@@ -1797,12 +1798,16 @@ test("Runner setup shows the saved GitHub route without queue or token fields", 
 });
 
 function renderRunnerSetup(
-  configuration: Partial<Configuration> = {},
+  configuration: Partial<Configuration> | null = {},
   rollout?: { runners: number; outdated: number },
+  savedWarnings: ComponentProps<
+    typeof RunnerConfiguration
+  >["savedWarnings"] = null,
 ) {
   return renderToStaticMarkup(
     <RunnerConfiguration
       poolId="pool-a"
+      savedWarnings={savedWarnings}
       session={{
         csrfToken: "tok",
         capabilities: {
@@ -1818,20 +1823,22 @@ function renderRunnerSetup(
       }}
       onSaved={() => {}}
       active={() => true}
-      dismiss={() => {}}
-      initialLoaded={{
-        podCeiling: defaultPodResourceCeiling,
-        configuration: {
-          revision: 0,
-          namePattern: "ci-%02d",
-          region: "DE",
-          clusterId: "cluster",
-          queueId: "queue",
-          queueKey: "ci-linux",
-          ...configuration,
+      onReload={() => {}}
+      {...(configuration && {
+        initialLoaded: {
+          podCeiling: defaultPodResourceCeiling,
+          configuration: {
+            revision: 0,
+            namePattern: "ci-%02d",
+            region: "DE",
+            clusterId: "cluster",
+            queueId: "queue",
+            queueKey: "ci-linux",
+            ...configuration,
+          },
+          ...(rollout ? { rollout } : {}),
         },
-        ...(rollout ? { rollout } : {}),
-      }}
+      })}
     />,
   );
 }
@@ -1878,6 +1885,111 @@ test("Runner setup shows name, region, size and routing first and keeps the rest
       advancedSection,
     )?.[0],
   ).toContain('data-state="open"');
+});
+
+test("Only a distinct Buildkite queue in the same cluster can roll with running agents", () => {
+  const saved = {
+    clusterId: "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa",
+    queueId: "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb",
+    queueKey: "ci-old",
+  };
+  const next = {
+    clusterId: saved.clusterId.toUpperCase(),
+    queueId: "cccccccc-cccc-4ccc-cccc-cccccccccccc",
+    queueKey: "ci-new",
+  };
+  expect(queueChangeMode(saved, "buildkite", next, 3)).toBe("roll");
+  expect(queueChangeMode(saved, "buildkite", next, 0)).toBe("none");
+  expect(queueChangeMode(saved, "buildkite", saved, 3)).toBe("none");
+  for (const edit of [
+    { clusterId: next.queueId },
+    { queueId: saved.queueId.toUpperCase() },
+    { queueId: "partial" },
+    { queueKey: saved.queueKey.toUpperCase() },
+    { queueKey: "" },
+  ]) {
+    expect(queueChangeMode(saved, "buildkite", { ...next, ...edit }, 3)).toBe(
+      "stop",
+    );
+  }
+  for (const route of ["shared", "github"] as const) {
+    expect(queueChangeMode(saved, route, next, 3)).toBe("stop");
+    expect(
+      queueChangeMode(
+        { ...saved, routingBackend: route },
+        "buildkite",
+        next,
+        3,
+      ),
+    ).toBe("stop");
+  }
+});
+
+test("Runner setup reports remaining old runners and locks routing while allowing token repair", () => {
+  const paused = {
+    revision: 2,
+    queue: { clusterId: "cluster", queueId: "queue", queueKey: "ci-linux" },
+    details: [
+      { code: "queue-dispatch-paused", message: "Dispatch is paused." },
+    ],
+  };
+  const unavailable = renderRunnerSetup(null, undefined, paused);
+  expect(unavailable).toContain("Reload setup");
+  expect(unavailable).toContain("Saved with 1 warning for ci-linux");
+  expect(unavailable).toContain("If dispatch is still paused");
+  const completed = renderRunnerSetup(
+    { revision: 3, agentTokenRevision: 2 },
+    { runners: 5, outdated: 0 },
+    paused,
+  );
+  expect(completed).toContain("Paused at save");
+  expect(completed).toContain(
+    "Job dispatch was paused when you saved this queue.",
+  );
+  expect(completed).not.toContain("Dispatch is paused.");
+  expect(completed).toContain("If dispatch is still paused");
+  const newer = renderRunnerSetup(
+    { revision: 3, agentTokenRevision: 2, queueKey: "ci-next" },
+    undefined,
+    paused,
+  );
+  expect(newer).not.toContain("If dispatch is still paused");
+  expect(newer).not.toContain("Paused at save");
+  expect(
+    renderRunnerSetup(
+      { revision: 3, agentTokenRevision: 3 },
+      undefined,
+      paused,
+    ),
+  ).not.toContain("Paused at save");
+  const html = renderRunnerSetup(
+    {
+      revision: 3,
+      agentTokenRevision: 2,
+      previousQueue: {
+        clusterId: "cluster",
+        queueId: "old-id",
+        queueKey: "ci-old",
+        runners: 2,
+      },
+    },
+    { runners: 5, outdated: 3 },
+    paused,
+  );
+  expect(html).toContain("Paused at save");
+  expect(html).toContain("Saved with 1 warning");
+  expect(html.replace(/<[^>]+>/g, "")).toContain("2 runners still on ci-old");
+  expect(html).toContain("ci-linux");
+  expect(html).not.toContain("old-id");
+  expect(html).toContain("destination queue with run_jobs permission");
+  const field = (name: string) =>
+    html.match(new RegExp(`<(?:select|input)[^>]*name="${name}"[^>]*>`))?.[0];
+  for (const name of ["routingBackend", "clusterId", "queueId", "queueKey"]) {
+    expect(field(name)).toContain('disabled=""');
+  }
+  expect(field("agentToken")).toContain('type="password"');
+  expect(field("agentToken")).not.toContain('disabled=""');
+  expect(html).not.toContain('id="confirm-queue-roll"');
 });
 
 test("Runner setup builds sizes, detail cards, help tips and Advanced from shared components", () => {

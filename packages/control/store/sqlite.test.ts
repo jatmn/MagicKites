@@ -486,6 +486,7 @@ test("rolling a Buildkite queue reserves both queues and keeps each live runner 
     expect(await save({ revision: 1 })).toBe("saved");
     expect(await readPoolConfiguration(second, "pool-a")).toMatchObject({
       ...queue,
+      agentTokenRevision: 2,
       previousQueue: { ...old, runners: 7 },
     });
     expect(await readConfigurationRollout(second, "pool-a")).toEqual({
@@ -504,6 +505,21 @@ test("rolling a Buildkite queue reserves both queues and keeps each live runner 
     });
     expect(await save({ revision: 2, queue: old })).toBe("pool-not-empty");
     expect(await save({ revision: 2, rollQueue: false, queue })).toBe("saved");
+    operationId(
+      first.submitOperation(
+        submission({
+          expectedRevision: 3,
+          requestKey: "handoff",
+          kind: "replace-runner",
+          reason: "config-rollout",
+          runnerId: "one",
+        }),
+      ),
+    );
+    expect(await readPoolConfiguration(second, "pool-a")).toMatchObject({
+      revision: 4,
+      agentTokenRevision: 3,
+    });
     addRunner(observe, "three", "pool-a", 3, "app-c");
     observe.run(
       "UPDATE runners SET config_revision = (SELECT config_revision FROM pools WHERE pool_id = 'pool-a') WHERE slot = 3",

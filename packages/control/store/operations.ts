@@ -1300,12 +1300,17 @@ export async function readPoolConfiguration(
   store: BatchRunner,
   poolId: string,
 ) {
+  // The rotation audit and token are written together. Its committed pool
+  // revision stays stable across handoffs, unlike the current pool revision.
   const [rows] = await store.runBatch([
     {
       sql: `SELECT revision, routing_backend AS routingBackend, cluster_id AS clusterId, queue_id AS queueId, queue_key AS queueKey,
       name_pattern AS namePattern, region, additional_regions_json AS additionalRegionsJson, runner_resources_json AS runnerResourcesJson,
       extra_containers_json AS extraContainersJson, volumes_json AS volumesJson,
       remote_builder_json AS remoteBuilderJson,
+      (SELECT coalesce(max(expected_revision) + 1, 0) FROM operations
+        WHERE pool_id = $poolId AND initiator_type = 'github' AND reason = 'pool-configuration'
+          AND kind = 'pool-configuration' AND json_extract(target_json, '$.tokenRotated') = 1) AS agentTokenRevision,
       (SELECT json_set(previous_queue_json, '$.runners', sum(${runnerCapacitySql})) FROM runners
         WHERE pool_id = $poolId AND deleted_at IS NULL AND previous_queue_json IS NOT NULL
         GROUP BY previous_queue_json) AS previousQueueJson
@@ -1317,6 +1322,7 @@ export async function readPoolConfiguration(
   if (!row) return null;
   const {
     revision,
+    agentTokenRevision,
     additionalRegionsJson,
     runnerResourcesJson,
     extraContainersJson,
@@ -1328,6 +1334,9 @@ export async function readPoolConfiguration(
   return {
     ...configuration,
     revision: integer(revision),
+    ...(configuration.routingBackend === "github"
+      ? {}
+      : { agentTokenRevision: integer(agentTokenRevision) }),
     region: text(configuration.region),
     ...additionalRegionsFromJson(additionalRegionsJson),
     routingBackend: configuration.routingBackend as RoutingBackendId,

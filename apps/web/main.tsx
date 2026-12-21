@@ -1188,7 +1188,13 @@ export function startDashboard(options?: StartDashboardOptions) {
           powerPending={poolPowerChanges.get(key)?.pending === true}
         />
       ) : (
-        <RunnerSetup poolId={key} session={session} onSaved={onSaved} />
+        <RunnerSetup
+          poolId={key}
+          fleetRevision={pool.revision}
+          fleetQueue={pool.queue}
+          session={session}
+          onSaved={onSaved}
+        />
       );
     }
     pools.render(
@@ -2529,6 +2535,17 @@ export function startDashboard(options?: StartDashboardOptions) {
     if (route.section === "pools" || route.section === "runners")
       void queries.invalidateQueries({
         queryKey: ["manager-releases", "pools"],
+      });
+    if (
+      route.section === "pools" &&
+      route.subpage === "runner-setup" &&
+      route.poolId
+    )
+      void queries.invalidateQueries({
+        queryKey: [
+          "manager-json",
+          `/v1/pools/${encodeURIComponent(route.poolId)}/configuration`,
+        ],
       });
     if (route.section === "releases") releasesView?.refresh();
   }

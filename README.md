@@ -39,13 +39,14 @@ memory, gVisor, and sizing guidance.
   ([Limits glossary](docs/managed-deployment.md#limits-glossary)).
   Activity scaling keeps a warm runner. [Queue scaling](docs/managed-deployment.md#scale-an-idle-queue-to-zero)
   can drain to zero and wake on scheduled jobs with Buildkite advanced queue metrics.
-- **Fleet operations** let you create pools, edit drained pool configuration,
+- **Fleet operations** let you spread a pool across regions, roll out runner
+  settings and move a live Buildkite pool between queues in one cluster,
   delete pools while keeping their history when enabled, pause or resume an agent, retire or replace
   a runner, and pause or drain the managed fleet. Operations persist across browser and
   manager restarts.
 - The **dashboard** uses GitHub sign-in with scoped Read-only, Manager, and
-  Admin roles. It shows current jobs, logs, alerts, metrics, estimated runner
-  costs, budgets, and operation progress. The dashboard streams fleet and
+  Admin roles. It shows live and failed jobs, runner history, logs, alerts,
+  estimated compute and volume costs, budgets, and operation progress. The dashboard streams fleet and
   activity updates and falls back to polling. Budget actions include warning,
   blocking growth, and draining to a stop.
 - The **release tooling** prepares and validates installation assets for
