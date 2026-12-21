@@ -1086,7 +1086,7 @@ test("rendered dashboard components and CSV exports contain zero banned jargon (
           },
           onSaved: () => {},
           active: () => true,
-          dismiss: () => {},
+          onReload: () => {},
           initialLoaded: {
             podCeiling: { cpuMillis: 8_000, memoryBytes: 32 * 2 ** 30 },
             configuration: {

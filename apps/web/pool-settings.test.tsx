@@ -1768,7 +1768,7 @@ test("Runner setup shows the saved GitHub route without queue or token fields", 
       }}
       onSaved={() => {}}
       active={() => true}
-      dismiss={() => {}}
+      onReload={() => {}}
       initialLoaded={{
         podCeiling: defaultPodResourceCeiling,
         configuration: {
@@ -1798,7 +1798,7 @@ test("Runner setup shows the saved GitHub route without queue or token fields", 
 });
 
 function renderRunnerSetup(
-  configuration: Partial<Configuration> = {},
+  configuration: Partial<Configuration> | null = {},
   rollout?: { runners: number; outdated: number },
   savedWarnings: ComponentProps<
     typeof RunnerConfiguration
@@ -1823,20 +1823,22 @@ function renderRunnerSetup(
       }}
       onSaved={() => {}}
       active={() => true}
-      dismiss={() => {}}
-      initialLoaded={{
-        podCeiling: defaultPodResourceCeiling,
-        configuration: {
-          revision: 0,
-          namePattern: "ci-%02d",
-          region: "DE",
-          clusterId: "cluster",
-          queueId: "queue",
-          queueKey: "ci-linux",
-          ...configuration,
+      onReload={() => {}}
+      {...(configuration && {
+        initialLoaded: {
+          podCeiling: defaultPodResourceCeiling,
+          configuration: {
+            revision: 0,
+            namePattern: "ci-%02d",
+            region: "DE",
+            clusterId: "cluster",
+            queueId: "queue",
+            queueKey: "ci-linux",
+            ...configuration,
+          },
+          ...(rollout ? { rollout } : {}),
         },
-        ...(rollout ? { rollout } : {}),
-      }}
+      })}
     />,
   );
 }
@@ -1924,6 +1926,12 @@ test("Only a distinct Buildkite queue in the same cluster can roll with running 
 });
 
 test("Runner setup reports remaining old runners and locks routing while allowing token repair", () => {
+  const paused = [
+    { code: "queue-dispatch-paused", message: "Dispatch is paused." },
+  ];
+  const unavailable = renderRunnerSetup(null, undefined, paused);
+  expect(unavailable).toContain("Reload setup");
+  expect(unavailable).toContain("Unpause this queue in Buildkite");
   const html = renderRunnerSetup(
     {
       previousQueue: {
@@ -1934,7 +1942,7 @@ test("Runner setup reports remaining old runners and locks routing while allowin
       },
     },
     { runners: 5, outdated: 3 },
-    [{ code: "queue-dispatch-paused", message: "Dispatch is paused." }],
+    paused,
   );
   expect(html).toContain("Queue paused");
   expect(html).toContain("Saved with 1 warning");

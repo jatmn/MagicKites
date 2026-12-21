@@ -142,7 +142,7 @@ export function RunnerConfiguration({
   session,
   onSaved,
   active,
-  dismiss,
+  onReload,
   fleetRevision,
   savedWarnings,
   initialLoaded,
@@ -153,7 +153,7 @@ export function RunnerConfiguration({
   fleetRevision?: number | null | undefined;
   savedWarnings?: PoolTokenWarningDetail[];
   active: () => boolean;
-  dismiss: () => void;
+  onReload: (reason: "retry" | "discard") => void;
   /** Optional preloaded configuration for deterministic tests. */
   initialLoaded?: RunnerSetupSnapshot;
 }) {
@@ -307,8 +307,8 @@ export function RunnerConfiguration({
       !saving.current &&
       !progress.isError
     )
-      dismiss();
-  }, [outdatedDraft, progress.isError, dismiss]);
+      onReload("discard");
+  }, [outdatedDraft, progress.isError, onReload]);
   const canEditQueue =
     !previousQueue &&
     !outdatedDraft &&
@@ -687,18 +687,25 @@ export function RunnerConfiguration({
         )
       : [];
 
+  // The save succeeded even if the next configuration read fails.
+  const warnings = savedWarnings && (
+    <PoolTokenWarnings warningDetails={savedWarnings} />
+  );
   return (
     <>
       {!(loaded && current) && (
-        <Alert
-          actions={
-            <Button variant="outline" onClick={dismiss}>
-              Reload setup
-            </Button>
-          }
-        >
-          {status}
-        </Alert>
+        <>
+          {warnings}
+          <Alert
+            actions={
+              <Button variant="outline" onClick={() => onReload("retry")}>
+                Reload setup
+              </Button>
+            }
+          >
+            {status}
+          </Alert>
+        </>
       )}
       {loaded && current && (
         <form
@@ -831,9 +838,7 @@ export function RunnerConfiguration({
                 setStatus("");
               }}
             />
-            {savedWarnings && (
-              <PoolTokenWarnings warningDetails={savedWarnings} />
-            )}
+            {warnings}
             {progress.isError && (
               <Alert tone="attention">
                 Showing last known queue status. Refresh to check progress.
@@ -1099,7 +1104,10 @@ export function RunnerConfiguration({
                 tone={pending ? "info" : "critical"}
                 actions={
                   !pending && (
-                    <Button variant="outline" onClick={dismiss}>
+                    <Button
+                      variant="outline"
+                      onClick={() => onReload("discard")}
+                    >
                       Reload setup
                     </Button>
                   )
@@ -1160,7 +1168,7 @@ export function RunnerSetup({
           reload(warnings);
           onSaved();
         }}
-        dismiss={() => reload([])}
+        onReload={(reason) => reload(reason === "retry" ? savedWarnings : [])}
       />
     </PageShell>
   );
