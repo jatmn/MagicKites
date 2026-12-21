@@ -2302,12 +2302,30 @@ test("a rolling queue keeps old jobs scoped and retries intake discovery across 
   expect(h.calls.pausedAgents.toSorted()).toEqual([agentAId, next.id]);
   source = "failed";
   h.advance(10_001);
+  // An inconclusive registration, status or final confirmation must not be
+  // cached as a completed check while only the destination is readable.
+  const status = h.buildkite.getAgentStatus;
+  const directAgent = h.buildkite.getAgent;
+  h.buildkite.getAgent = async (...args) => ({
+    ...(await directAgent(...args)),
+    connectionState: "unknown",
+  });
   expect(await (await toggle(false)).json()).toMatchObject({
-    affectedAgents: [next.id],
+    affectedAgents: [],
     intakeResumePending: true,
   });
+  h.buildkite.getAgent = directAgent;
+  let reads = 0;
+  h.buildkite.getAgentStatus = async (...args) => {
+    const current = await status(...args);
+    return ++reads === 2 ? current : { ...current, connectionState: "unknown" };
+  };
+  expect(await h.route.syncPausedIntake()).toEqual([]);
+  expect(await h.route.syncPausedIntake()).toEqual([]);
+  expect(reads).toBe(3);
+  h.buildkite.getAgentStatus = status;
+  expect(await h.route.syncPausedIntake()).toEqual([next.id]);
   expect(h.calls.resumedAgents).toEqual([next.id]);
-  const status = h.buildkite.getAgentStatus;
   let repeatChecks = 0;
   h.buildkite.getAgentStatus = async (...args) => {
     repeatChecks++;

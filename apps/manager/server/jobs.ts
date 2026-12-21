@@ -59,6 +59,7 @@ import {
   type BuildkiteLiveJobsSnapshot,
   type BuildkiteReadClient,
   type BuildkiteWriteClient,
+  type ConnectionState,
   type LiveJobQueue,
 } from "../../../packages/providers/buildkite.ts";
 import {
@@ -297,6 +298,13 @@ const holdRecheckMs = 30_000;
 // expiry and a direct change of owner always take precedence.
 const holdConfirmationMs = 150_000;
 type Hold = { until: number; checkedAt: number };
+
+// Only a connected registration or a confirmed departure can settle a check.
+function inconclusiveConnection(state: ConnectionState) {
+  return (
+    state === "unknown" || state === "stopping" || state === "never_connected"
+  );
+}
 
 type Intake =
   | {
@@ -1103,6 +1111,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     const id = agent.id;
     const registration = await options.buildkite.getAgent(id, signal);
     signal.throwIfAborted();
+    if (inconclusiveConnection(registration.connectionState)) return "retry";
     if (
       registration.id !== id ||
       registration.queue !== (agent.queue ?? pool.queue) ||
@@ -1153,6 +1162,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     };
     const status = await options.buildkite.getAgentStatus(registration, signal);
     signal.throwIfAborted();
+    if (inconclusiveConnection(status.connectionState)) return "retry";
     const applying =
       setting.paused &&
       !status.paused &&
@@ -1219,6 +1229,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         signal,
       );
       signal.throwIfAborted();
+      if (inconclusiveConnection(latest.connectionState)) return "retry";
       if (
         latest.connectionState !== "connected" ||
         !latest.paused ||
