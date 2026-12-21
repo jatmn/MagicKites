@@ -16,6 +16,7 @@ import {
   describeBunnyRegionCode,
   formatBunnyRegion,
   groupBunnyRegions,
+  parseAdditionalRegions,
 } from "./bunny-regions.ts";
 import {
   buildCreatePoolPayload,
@@ -178,6 +179,26 @@ test("manual Buildkite token help covers the first runner when verification is u
   );
 });
 
+test("additional placement codes are ordered, trimmed, unique and bounded", () => {
+  expect(parseAdditionalRegions(" DE ", "  ").regions).toEqual([]);
+  expect(parseAdditionalRegions(" DE ", " SG, LA, eu-2 ").regions).toEqual([
+    "SG",
+    "LA",
+    "eu-2",
+  ]);
+  const codes = Array.from({ length: 15 }, (_, i) => `r-${i}`).join(",");
+  expect(parseAdditionalRegions(" DE ", codes).error).toBeUndefined();
+  for (const value of [
+    "de",
+    "LA, la",
+    "SG,,NY",
+    "bad/code",
+    "x".repeat(33),
+    codes + ",LA",
+  ])
+    expect(parseAdditionalRegions(" DE ", value).error).toBeDefined();
+});
+
 test("CreatePool groups regions and compares preset costs, selecting Slim or a custom size that fits", () => {
   const html = renderToStaticMarkup(
     <CreatePool
@@ -216,6 +237,8 @@ test("CreatePool groups regions and compares preset costs, selecting Slim or a c
   expect(html).toContain("Frankfurt, DE (DE)");
   expect(html).toContain("Singapore, SG (SG) — capacity unavailable");
   expect(html).not.toContain("LA (LA)");
+  expect(html).toContain('name="additionalRegions"');
+  expect(html).toContain('aria-label="Add a Bunny region"');
 
   expect(html.match(/data-slot="choice-card"/g)).toHaveLength(
     runnerSizePresets(defaultPodResourceCeiling).length + 1,
@@ -933,6 +956,8 @@ test("RunnerPackingPreview shows apps, scale step, remainder, maxRunnersPerPod c
   const remainderHtml = renderToStaticMarkup(
     <RunnerPackingPreview
       runnerCount={10}
+      region="DE"
+      additionalRegions={["LA", "SG"]}
       runnerLimits={{ cpuMillis: 2_000, memoryMiB: 8_192 }}
       ceiling={defaultPodResourceCeiling}
       maxRunnersPerPodText=""
@@ -943,6 +968,8 @@ test("RunnerPackingPreview shows apps, scale step, remainder, maxRunnersPerPod c
   expect(remainderHtml).toContain("Planned layout");
   expect(remainderHtml).toContain("Max runners per group (optional)");
   expect(remainderHtml).toContain("2 apps");
+  expect(remainderHtml).toContain("DE, LA, SG");
+  expect(remainderHtml).toContain("replicas stay together");
   expect(remainderHtml).toContain("3 runners per unit");
   expect(remainderHtml).toContain("1 runner in remainder unit");
   expect(remainderHtml).toContain("4 units");
@@ -1049,6 +1076,7 @@ test("RunnerPackingPreview shows apps, scale step, remainder, maxRunnersPerPod c
     agentToken: "",
     namePattern: "ci-packed-%02d",
     region: "DE",
+    additionalRegions: [" LA ", "SG"],
     registryId: "42",
     image: {
       namespace: "jatmn",
@@ -1060,6 +1088,7 @@ test("RunnerPackingPreview shows apps, scale step, remainder, maxRunnersPerPod c
     limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
     maxRunnersPerPod: 2,
   });
+  expect(payload.additionalRegions).toEqual(["LA", "SG"]);
   expect(payload.runnerResources).toEqual({
     limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
     overrides: [],

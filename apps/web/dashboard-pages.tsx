@@ -1,3 +1,5 @@
+import { poolRegions } from "./bunny-regions.ts";
+import { detailNoteClasses } from "./ui/form-section.tsx";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState, useSyncExternalStore } from "react";
 import type { AnalyticsSummary } from "../../packages/metrics/analytics.ts";
@@ -396,13 +398,14 @@ export function collectFleetAttentionItems(
   if (data) {
     for (const pool of data.pools) {
       const href = dashboardHref({ section: "pools", poolId: pool.id });
+      const regions = poolRegions(pool).join(", ");
       if (pool.podLimitsExceeded?.length) {
         addPoolItem(
           {
             id: `pool-limits:${pool.id}`,
             severity: "critical",
             label: `${pool.name}: saved limits exceed active maximum — new runners blocked`,
-            detail: pool.region,
+            detail: regions,
             href: poolFixHref(pool.id, "runner-setup", session),
           },
           "pod-limits-exceeded",
@@ -415,7 +418,7 @@ export function collectFleetAttentionItems(
             id: `pool-inv:${pool.id}`,
             severity: "critical",
             label: `${pool.name}: Bunny refresh failed`,
-            detail: pool.region,
+            detail: regions,
             href,
           },
           "inventory-unavailable",
@@ -427,7 +430,7 @@ export function collectFleetAttentionItems(
             id: `pool-status:${pool.id}`,
             severity: "attention",
             label: `${pool.name}: couldn't check runners`,
-            detail: pool.region,
+            detail: regions,
             href,
           },
           "provider-stale",
@@ -451,7 +454,7 @@ export function collectFleetAttentionItems(
             id: `pool-${provider}:${pool.id}`,
             severity: "attention",
             label: `${pool.name}: ${reason}`,
-            detail: pool.region,
+            detail: regions,
             href: settingsPageHref(provider, session) ?? href,
           },
           provider === "buildkite" ? "agents-unknown" : undefined,
@@ -464,7 +467,7 @@ export function collectFleetAttentionItems(
             id: `pool-policy:${pool.id}`,
             severity: "attention",
             label: `${pool.name}: scaling settings need review`,
-            detail: pool.region,
+            detail: regions,
             href: policyIssuesHref(
               pool.id,
               pool.control.policyNotice.issues,
@@ -480,7 +483,7 @@ export function collectFleetAttentionItems(
           id: `pool-capped:${pool.id}`,
           severity: "attention",
           label: `${pool.name}: limited to ${pool.capped.maximum} of ${pool.capped.requested} runners`,
-          detail: pool.region,
+          detail: regions,
           href: poolFixHref(pool.id, "capacity", session),
         });
       }
@@ -703,7 +706,7 @@ function poolDirectoryRows(
     if (statusFilter === "off" && !pool.power?.off) return [];
     if (
       query &&
-      ![pool.name, pool.id, pool.queue, pool.region].some((field) =>
+      ![pool.name, pool.id, pool.queue, ...poolRegions(pool)].some((field) =>
         field.toLowerCase().includes(query),
       )
     )
@@ -804,6 +807,9 @@ function poolDirectoryColumns(
             {pool.name}
           </a>
           <PoolTag size="compact" dot={false} label={providerTag(pool)} />
+          <span className={detailNoteClasses}>
+            {poolRegions(pool).join(", ")}
+          </span>
         </div>
       ),
     },

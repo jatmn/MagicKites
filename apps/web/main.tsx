@@ -2514,6 +2514,8 @@ export function startDashboard(options?: StartDashboardOptions) {
     }
     if (route.section === "users")
       void queries.invalidateQueries({ queryKey: ["access"] });
+    if (route.section === "pools" && route.subpage === "runner-setup")
+      void queries.invalidateQueries({ queryKey: ["settings", "setup"] });
     if (route.section === "settings" && currentSession) {
       void queries.invalidateQueries({ queryKey: ["manager-capacity"] });
       void queries.invalidateQueries({ queryKey: ["api-usage"] });

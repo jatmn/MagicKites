@@ -5,6 +5,7 @@ import {
 import type { FleetResponse } from "../manager/fleet/routes.ts";
 import { runnerCsvDiskLabels } from "./analytics-labels.ts";
 import { csvCell } from "./analytics-model.ts";
+import { regionCodeKey } from "./bunny-regions.ts";
 import { humanizeCode } from "./dashboard-labels.ts";
 import {
   displayRunnerSize,
@@ -457,7 +458,7 @@ export function containerRows(
       if (runner.pods.length === 0) {
         const pod: Pod = {
           id: "",
-          region: pool.region,
+          region: runner.plannedRegion ?? "",
           firstSeenAt: null,
           status: "",
           containers: [],
@@ -1120,7 +1121,8 @@ export function filterContainers(row: ContainerRow, filters: Filters): boolean {
     matchesQuickStatus(row, filters.quickStatus) &&
     (!filters.pool || pool.id === filters.pool) &&
     (!filters.size || runnerSizeLabel(row) === filters.size) &&
-    (!filters.region || pod.region === filters.region) &&
+    (!filters.region ||
+      regionCodeKey(pod.region) === regionCodeKey(filters.region)) &&
     (!filters.state || state === filters.state) &&
     (!filters.release || runnerVersion(runner) === filters.release)
   );
@@ -1145,17 +1147,7 @@ export function selectRows(
   field: SortField,
   direction: SortDirection,
 ): ContainerRow[] {
-  const query = filters.worker.trim().toLowerCase();
-  const filtered = rows.filter(
-    (row) =>
-      (!query || matchesSearch(row, query)) &&
-      matchesQuickStatus(row, filters.quickStatus) &&
-      (!filters.pool || row.pool.id === filters.pool) &&
-      (!filters.size || runnerSizeLabel(row) === filters.size) &&
-      (!filters.region || row.pod.region === filters.region) &&
-      (!filters.state || row.state === filters.state) &&
-      (!filters.release || runnerVersion(row.runner) === filters.release),
-  );
+  const filtered = rows.filter((row) => filterContainers(row, filters));
   return filtered.sort((a, b) => compareContainers(a, b, field, direction));
 }
 

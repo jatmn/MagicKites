@@ -1200,6 +1200,7 @@ export function PoolSettings({
   const [view, setView] = useState<SettingsView | null>(null);
   const [layoutConfig, setLayoutConfig] = useState<{
     region?: string | undefined;
+    additionalRegions?: string[] | undefined;
     runnerResources?: PoolRunnerResources | undefined;
     extraContainers?: PoolExtraContainer[] | undefined;
     podCeiling: PodResourceCeiling;
@@ -1280,6 +1281,7 @@ export function PoolSettings({
         const data = (await response.json().catch(() => null)) as {
           configuration?: {
             region?: string;
+            additionalRegions?: string[];
             runnerResources?: PoolRunnerResources;
             extraContainers?: PoolExtraContainer[];
           };
@@ -1289,6 +1291,7 @@ export function PoolSettings({
         if (!active() || !data?.podCeiling) return;
         setLayoutConfig({
           region: data.configuration?.region,
+          additionalRegions: data.configuration?.additionalRegions,
           runnerResources: data.configuration?.runnerResources,
           extraContainers: data.configuration?.extraContainers,
           podCeiling: data.podCeiling,
@@ -1672,6 +1675,7 @@ export function PoolSettings({
                     runnerLimits={layoutConfig.runnerResources?.limits}
                     extraContainers={layoutConfig.extraContainers}
                     region={layoutConfig.region}
+                    additionalRegions={layoutConfig.additionalRegions}
                     ceiling={layoutConfig.podCeiling}
                     maxReplicasPerAppPerRegion={
                       layoutConfig.maxReplicasPerAppPerRegion
