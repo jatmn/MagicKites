@@ -949,7 +949,17 @@ test("all pool settings tabs use the shared settings template", async () => {
       />,
       current,
       id === "routing" ? directory : undefined,
+      id === "capacity"
+        ? {
+            podCeiling: defaultPodResourceCeiling,
+            runnerResources: {
+              limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
+              overrides: [],
+            },
+          }
+        : undefined,
     );
+    if (id === "capacity") expect(html).toContain("4 apps");
     expectSettingsTemplate(html, id, 1);
   }
 });

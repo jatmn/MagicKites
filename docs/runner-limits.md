@@ -29,7 +29,9 @@ Bunny Magic Containers provides up to **8 vCPU and 32 GiB of RAM per pod** on st
 
 ### How runner count and size map to apps, containers, and replicas
 
-Given a requested maximum runner count, per-runner CPU and memory, optional sidecars, and your account's per-pod and per-region replica limits (read from provider capabilities and manager configuration rather than hard-coded), MagicKites plans the fewest Bunny apps needed:
+GitHub Actions and shared pools need one Bunny app per runner, each with its own supervisor credential. Ten runners require ten apps.
+
+For Buildkite pools, MagicKites plans the fewest Bunny apps that fit your runner count, sizes, sidecars and replica limits:
 
 1. **Per-pod fit:** Subtract sidecar CPU/memory and pod headroom (2 GiB by default when packing more than one runner per pod so RAM-backed `/tmp` and pod overhead have breathing room; single-runner pods can still use the full per-pod maximum) from the per-pod maximum. Each runner container runs one Buildkite agent and receives its own 10 GiB disk. If even one runner plus sidecars cannot fit in a single pod, the planner rejects the layout before creation.
 2. **Replicas and remainder app:** Pack full pods up to `min(fitByCpu, fitByMemory, maxRunnersPerPod)`, split identical pods into apps of at most `maxReplicasPerAppPerRegion` replicas (default 10 via `BK_BUNNY_MAX_REPLICAS_PER_APP`), and add at most one smaller remainder app when the requested count is not evenly divisible. For example, **10 Standard runners (`2 cores / 8 GB`)** on `8 cores / 32 GB` pack **3 runners per pod** → **App 1** (`3 containers/pod × 3 replicas = 9 runners`) + **App 2 (remainder)** (`1 container/pod × 1 replica = 1 runner`).

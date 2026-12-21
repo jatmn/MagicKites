@@ -7,6 +7,7 @@ export function renderLoadedSettings(
   page: React.ReactNode,
   settings: object,
   directory?: object,
+  layout?: object,
 ) {
   const useState = React.useState;
   const location = Object.getOwnPropertyDescriptor(globalThis, "location");
@@ -26,6 +27,7 @@ export function renderLoadedSettings(
         return useState(initial);
       })
       .mockReturnValueOnce([settings, () => {}]);
+    if (layout) state.mockReturnValueOnce([layout, () => {}]);
     return renderToStaticMarkup(page);
   } finally {
     state.mockRestore();
