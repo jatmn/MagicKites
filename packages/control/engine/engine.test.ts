@@ -2488,6 +2488,114 @@ test("Force stop all runners removes busy, paused and idle runners at once and k
   expect(f.calls.create).toHaveLength(3);
 });
 
+function sourceRegistrations(
+  f: Awaited<ReturnType<typeof fixture>>,
+  count: number,
+) {
+  for (const registration of f.registrations.slice(0, count))
+    registration.queue = "old";
+  const list = f.deps.buildkite.listAgents;
+  f.deps.buildkite.listAgents = async (id) =>
+    (await list(id)).filter(
+      ({ queue }) => queue === (id === "source" ? "old" : "queue-pool-a"),
+    );
+}
+
+async function forceStopDuringMove() {
+  const f = await fixture();
+  const [first, second, destination] = await poolOf(f, 3);
+  const busy = f.registrations[2];
+  if (!first?.appId || !second?.appId || !destination?.appId || !busy)
+    throw new Error("missing queue move fixture");
+  f.observe.run(
+    "UPDATE runners SET previous_queue_json=json_object('clusterId','cluster','queueId','source','queueKey','old') WHERE slot < ?",
+    [destination.slot],
+  );
+  sourceRegistrations(f, 2);
+  busy.job = runningJob;
+  f.agentState(busy.id).busy = true;
+  const remove = f.behaviour.remove;
+  f.behaviour.remove = async (id) => {
+    if (id === destination.appId) await remove(id);
+  };
+  await applyFleetMaintenance(
+    f.store,
+    "force-stop",
+    f.store.listPools("*"),
+    "1234",
+    f.now,
+  );
+  const pass = await runPass({ ...f.deps, store: f.store });
+  const operation = pass.find(({ poolId }) => poolId === "pool-a")?.operationId;
+  if (!operation) throw new Error("missing force stop");
+  const poll = async () => {
+    const result = await advance(f.deps, operation);
+    if (result.nextAt !== null) f.advanceTime(result.nextAt - f.now);
+    return result.outcome;
+  };
+  expect(await poll()).toBe("forced-delete-accepted");
+  f.restart();
+  expect(await poll()).toBe("forced-delete-accepted");
+  return {
+    f,
+    operation,
+    poll,
+    remove,
+    first: first.appId,
+    second: second.appId,
+    destination: destination.appId,
+  };
+}
+
+test("Force stop continues past pending queue sources and confirms them independently after restart", async () => {
+  const { f, operation, poll, remove, first, second, destination } =
+    await forceStopDuringMove();
+  f.restart();
+  expect(await poll()).toBe("forced-retirement");
+  expect(f.calls.cancel).toEqual([runningJob]);
+  const live = () =>
+    f
+      .runners()
+      .filter((r) => r.state === "ready")
+      .map((r) => r.appId);
+  expect(live()).toEqual([first, second]);
+  f.restart();
+  expect(await poll()).toBe("forced-delete-unconfirmed");
+  await remove(second);
+  await run(f, operation, false, 2, "forced-retirement");
+  expect(live()).toEqual([first]);
+  f.restart();
+  expect(await poll()).toBe("forced-delete-unconfirmed");
+  await remove(first);
+  expect((await run(f, operation, false)).at(-1)).toBe("done");
+  expect(f.calls.remove).toEqual([first, second, destination]);
+  expect(live()).toEqual([]);
+});
+
+test("Force stop expiry keeps independent source readbacks without dispatching another delete", async () => {
+  const { f, operation, poll, remove, first, second } =
+    await forceStopDuringMove();
+  f.observe.run("UPDATE operations SET deadline=? WHERE id=?", [
+    f.now,
+    operation,
+  ]);
+  const finishedAt = f.now;
+  expect(await poll()).toBe("forced-delete-unconfirmed");
+  const confirm = async (app: string, uncertain: boolean) => {
+    f.restart();
+    await remove(app);
+    expect(await poll()).toBe("forced-retirement");
+    expect(await f.view(operation)).toMatchObject({
+      finishedAt,
+      uncertain,
+    });
+  };
+  await confirm(second, true);
+  await confirm(first, false);
+  expect(f.calls.remove).toEqual([first, second]);
+  expect(f.calls.cancel).toEqual([]);
+});
+
 test("Force stop all runners also removes a turned-off pool's busy runner at once", async () => {
   const { f, appIds, drain } = await mixedPool();
   const [pool] = f.store.listPools("*");
@@ -8242,20 +8350,15 @@ test.each([false, true])(
   },
 );
 
-async function movingPool(ceiling: number, force = false) {
+async function movingPool(ceiling: number, force = false, originals = 1) {
   const f = await fixture({ poolCeiling: ceiling });
-  const [runner] = await poolOf(f, 1);
+  const [runner] = await poolOf(f, originals);
   if (!runner?.appId || !f.registrations[0]) throw new Error("missing fixture");
   f.observe.run(
     "UPDATE runners SET previous_queue_json = json_object('clusterId','cluster','queueId','source','queueKey','old')",
   );
   f.observe.run("UPDATE pools SET config_revision=1 WHERE pool_id='pool-a'");
-  f.registrations[0].queue = "old";
-  const list = f.deps.buildkite.listAgents;
-  f.deps.buildkite.listAgents = async (id) =>
-    (await list(id)).filter(
-      ({ queue }) => queue === (id === "source" ? "old" : "queue-pool-a"),
-    );
+  sourceRegistrations(f, originals);
   const operation = await f.submit(
     "pool-a",
     "replace-runner",
@@ -8288,15 +8391,24 @@ test("a live queue move verifies the successor on the destination and resumes th
 });
 
 test("a resumed queue move uses its own ready successor after a drain is superseded", async () => {
-  const { f, operation, originalApp } = await movingPool(2);
-  const original = f.runners()[0];
-  if (!original) throw new Error("Missing source");
-  await run(f, operation, true, 20, "registered");
-  f.observe.run("UPDATE operations SET deadline=? WHERE id=?", [
-    f.now,
-    operation,
-  ]);
-  expect((await advance(f.deps, operation)).outcome).toBe("deadline");
+  const { f, operation } = await movingPool(4, false, 2);
+  const original = f.runners()[1];
+  if (!original?.appId) throw new Error("Missing second source");
+  const originalApp = original.appId;
+  const interrupt = async (id: string) => {
+    await run(f, id, true, 20, "registered");
+    f.observe.run("UPDATE operations SET deadline=? WHERE id=?", [f.now, id]);
+    expect((await advance(f.deps, id)).outcome).toBe("deadline");
+  };
+  await interrupt(operation);
+  await interrupt(
+    await f.submit(
+      "pool-a",
+      "replace-runner",
+      { runnerId: original.id },
+      original.id,
+    ),
+  );
   f.restart();
   const retry = await f.submit(
     "pool-a",
@@ -8314,7 +8426,7 @@ test("a resumed queue move uses its own ready successor after a drain is superse
   expect(f.calls.remove).toEqual([]);
   f.agentState(agent.id).busy = false;
   expect((await run(f, retry, false, 40)).at(-1)).toBe("done");
-  expect(f.calls.create).toHaveLength(2);
+  expect(f.calls.create).toHaveLength(4);
   expect(f.calls.remove).toEqual([originalApp]);
 });
 

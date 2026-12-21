@@ -3642,8 +3642,9 @@ test("a live queue move holds capacity through incomplete reads, busy work and a
 });
 
 test("a recovered queue successor uses the occupied spare slot to finish its own rollout", async () => {
-  const f = await fixture(fixed(1), { ceiling: 2 });
+  const f = await fixture(fixed(2), { ceiling: 4 });
   const original = f.addRunner();
+  const second = f.addRunner();
   const queue = {
     clusterId: "cluster",
     queueId: crypto.randomUUID(),
@@ -3654,32 +3655,54 @@ test("a recovered queue successor uses the occupied spare slot to finish its own
     f.registrations.filter(
       (r) => r.queue === (id === queueId ? "ci-linux" : "next"),
     );
-  const [first] = await runPass(f.deps);
-  if (!first?.operationId) throw new Error("No queue replacement");
-  expect(first.outcome).toBe("submitted");
-  f.finishAll("needs_attention");
-  const next = f.addRunner();
-  const dest = f.registrations[1];
-  if (!dest) throw new Error("Missing successor");
-  dest.queue = "next";
-  f.observe.run(
-    "UPDATE runners SET config_revision=1,create_request_key=? WHERE runner_id=?",
-    [first.operationId + ":2", next.runnerId],
-  );
-  // The counted target excludes the temporary spare. Even if the original
-  // gets more work, never scale away its already verified replacement.
-  f.observe.run("UPDATE pools SET override_kind='open', override_count=1");
+  const interrupted = async () => {
+    const [pass] = await runPass(f.deps);
+    if (!pass?.operationId) throw new Error("No queue replacement");
+    expect(pass.outcome).toBe("submitted");
+    f.finishAll();
+    return pass.operationId;
+  };
+  const first = await interrupted();
   f.status.set(original.agentId, { busy: job(1), paused: false });
+  f.advance(minute);
+  const other = await interrupted();
+  for (const id of [first, other]) {
+    const next = f.addRunner();
+    const dest = f.registrations.at(-1);
+    if (!dest) throw new Error("Missing successor");
+    dest.queue = "next";
+    f.observe.run(
+      "UPDATE runners SET config_revision=1,create_request_key=? || ':' || slot WHERE runner_id=?",
+      [id, next.runnerId],
+    );
+  }
+  // A target that includes both spares would supersede a drain on the next pass.
+  f.status.set(original.agentId, { busy: null, paused: false });
+  f.observe.run("UPDATE pools SET override_kind='open', override_count=4");
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({
+    outcome: "upgrade-waiting-for-room",
+    target: 4,
+  });
+  expect(rollouts(f)).toHaveLength(2);
+  // Even with a counted target, keep the verified replacements while both sources are busy.
+  f.status.set(original.agentId, { busy: job(1), paused: false });
+  f.observe.run("UPDATE pools SET override_count=3");
+  f.status.set(second.agentId, { busy: job(2), paused: false });
   f.advance(minute);
   expect((await runPass(f.deps))[0]).toMatchObject({
     outcome: "upgrade-waiting-for-idle",
-    target: 1,
+    target: 3,
   });
-  f.status.set(original.agentId, { busy: null, paused: false });
+  f.status.set(second.agentId, { busy: null, paused: false });
   f.advance(minute);
   expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted" });
   expect(rollouts(f).at(-1)).toMatchObject({
     kind: "replace-runner",
-    runner: original.runnerId,
+    runner: second.runnerId,
+  });
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({
+    outcome: "operation-active",
   });
 });

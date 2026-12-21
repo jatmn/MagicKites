@@ -1894,9 +1894,10 @@ export async function readOperationView(
 
 /** A deferred move may already own the only available app slot. Reconnect
  * the destination app to the exact replacement that created it. */
-export async function readyQueueReplacement(
+export async function readyQueueReplacements(
   store: BatchRunner,
   poolId: string,
+  original?: string,
 ) {
   const [rows] = await store.runBatch([
     {
@@ -1910,12 +1911,13 @@ export async function readyQueueReplacement(
         AND o.kind = 'replace-runner' AND o.finished_at IS NOT NULL AND o.provider_effect_uncertain = 0
         AND source.previous_queue_json IS NOT NULL AND source.deleted_at IS NULL
         AND source.state = 'ready' AND source.app_id IS NOT NULL
-      ORDER BY source.slot, dest.slot LIMIT 1`,
-      args: { $pool: poolId },
+        AND ($original IS NULL OR source.runner_id = $original)
+      ORDER BY source.slot, dest.slot`,
+      args: { $pool: poolId, $original: original ?? null },
     },
   ]);
-  const row = rows?.[0];
-  return row
-    ? { original: text(row.original), successor: text(row.successor) }
-    : null;
+  return (rows ?? []).map((row) => ({
+    original: text(row.original),
+    successor: text(row.successor),
+  }));
 }

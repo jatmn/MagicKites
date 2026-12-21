@@ -18,7 +18,7 @@ import {
   occupyingStates,
   ownsRunnerApp,
   readReplacementLimit,
-  readyQueueReplacement,
+  readyQueueReplacements,
   rescheduleOperation,
   type EngineOperation,
   type EngineRunner,
@@ -370,11 +370,21 @@ export async function advance(
   }
 }
 
+type AcceptedSource = { forcedDeleteApp: string; acceptedSourceRunner: string };
+
 type ForcedDelete = {
   forcedDeleteApp: string;
   acceptedSourceRunner?: string;
+  otherSources?: AcceptedSource[];
   forcedRestore?: { restoreTo: number; replacePacking?: ScalePackingStep };
 };
+
+function acceptedSources(intent: ForcedDelete): AcceptedSource[] {
+  const { forcedDeleteApp, acceptedSourceRunner, otherSources = [] } = intent;
+  return acceptedSourceRunner
+    ? [{ forcedDeleteApp, acceptedSourceRunner }, ...otherSources]
+    : [];
+}
 
 class Stepper {
   readonly routing: RoutingBackend;
@@ -592,7 +602,7 @@ class Stepper {
   async reconciled(
     uncertain: boolean,
     outcome: string,
-    extra: Partial<Pick<OperationStep, "updateRunner">> = {},
+    extra: Partial<Pick<OperationStep, "updateRunner" | "progress">> = {},
   ): Promise<AdvanceResult> {
     const { operation } = this.state;
     const nextAt = this.now + reconcileMs;
@@ -3319,6 +3329,36 @@ async function readForcedDelete(
   intent: ForcedDelete,
 ): Promise<AdvanceResult | null> {
   const { state, operation, deps, now } = step;
+  const finished = operation.finishedAt !== null;
+  const stopping = operation.kind === "scale";
+  const accepted = acceptedSources(intent);
+  // Each accepted source still reserves its queue. Dispatch the rest of
+  // a forced stop before waiting on asynchronous Bunny deletion.
+  if (
+    stopping &&
+    !finished &&
+    intent.forcedRestore?.restoreTo === 0 &&
+    now < operation.deadline
+  ) {
+    const other = forcedStopRunner(
+      state.runners.filter(
+        (runner) =>
+          !accepted.some(
+            (source) =>
+              source.acceptedSourceRunner === runner.runnerId ||
+              source.forcedDeleteApp === runner.appId,
+          ),
+      ),
+    );
+    if (other && (await forceStopping(step)) && deps.now() < operation.deadline)
+      return forceRetirement(step, other, { restoreTo: 0 });
+  }
+  // Poll one source per pass. A delayed first app must not hold later
+  // reservations after those apps disappear, even during reconciliation.
+  const [current, next, ...rest] = accepted;
+  const remaining = next && { ...intent, ...next, otherSources: rest };
+  const rotated = remaining &&
+    current && { ...remaining, otherSources: [...rest, current] };
   const runner = state.runners.find(
     ({ runnerId }) =>
       runnerId === (intent.acceptedSourceRunner ?? operation.runnerId),
@@ -3328,7 +3368,6 @@ async function readForcedDelete(
     .catch((error: unknown) =>
       errorKind(error) === "not-found" ? null : undefined,
     );
-  const finished = operation.finishedAt !== null;
   if (app !== null) {
     if (finished) {
       // As in normal drain readback, a surviving app alone cannot prove
@@ -3354,12 +3393,24 @@ async function readForcedDelete(
             ),
           )
         )
-          return step.reconciled(false, "retirement-expired");
+          return step.reconciled(!!remaining, "retirement-expired", {
+            progress: remaining ?? {},
+          });
       }
-      return step.reconciled(true, "forced-delete-unconfirmed");
+      return step.reconciled(true, "forced-delete-unconfirmed", {
+        progress: rotated ?? intent,
+      });
     }
     if (now >= operation.deadline)
       return step.finish("needs_attention", "forced-delete-unconfirmed");
+    if (rotated)
+      return step.wait(
+        step.phase,
+        rotated,
+        now + pollMs,
+        "forced-delete-unconfirmed",
+        true,
+      );
     if (intent.acceptedSourceRunner)
       return step.later(now + pollMs, "forced-delete-unconfirmed");
     if (!app) return step.later(now + pollMs, "retirement-identity-unknown");
@@ -3376,6 +3427,11 @@ async function readForcedDelete(
     runner && runner.appId === intent.forcedDeleteApp
       ? { updateRunner: missingAppRunnerChange(runner, deps.now()) }
       : {};
+  if (stopping && finished)
+    return step.reconciled(!!remaining, "forced-retirement", {
+      progress: remaining ?? {},
+      ...change,
+    });
   if (!intent.forcedRestore)
     return finished
       ? step.reconciled(false, "forced-retirement", change)
@@ -3385,11 +3441,11 @@ async function readForcedDelete(
   const nextAt = deps.now();
   await step.commit({
     phase: "inspect",
-    forcedRestoreDeadline: Math.max(
-      operation.deadline,
-      nextAt + registrationTimeoutMs,
-    ),
-    progress: intent.forcedRestore,
+    forcedRestoreDeadline: stopping
+      ? operation.deadline
+      : Math.max(operation.deadline, nextAt + registrationTimeoutMs),
+    progress: remaining ?? intent.forcedRestore,
+    uncertain: !!remaining,
     outcome: "forced-retirement",
     nextAt,
     ...change,
@@ -3546,9 +3602,20 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
     ) {
       return step.finish("deferred", "retirement-pre-existing-pause");
     }
-    if (runner.previousQueue) {
-      const pair = await readyQueueReplacement(deps.store, state.pool.poolId);
-      if (pair?.original === runner.runnerId) {
+    const occupied = totalCapacity(state.runners.filter(occupying));
+    const steady = (state.operation.target as { steady?: number }).steady;
+    // A counted target can have absorbed an earlier replacement. In that
+    // case the source still needs a new spare before it can retire.
+    if (
+      runner.previousQueue &&
+      (steady === undefined || occupied - expectedAgents >= steady)
+    ) {
+      const [pair] = await readyQueueReplacements(
+        deps.store,
+        state.pool.poolId,
+        runner.runnerId,
+      );
+      if (pair) {
         const next = state.runners.find((r) => r.runnerId === pair.successor);
         if (!next || runnerCapacity(next) !== expectedAgents)
           return step.finish("deferred", "successor-unhealthy");
@@ -3557,7 +3624,6 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
         return startRetirement(step, runner, { successor: pair.successor });
       }
     }
-    const occupied = totalCapacity(state.runners.filter(occupying));
     const { limits } = state;
     const poolLimit = Math.min(
       limits.poolCeiling ?? 0,
@@ -4007,6 +4073,10 @@ async function forceRetirement(
   },
 ): Promise<AdvanceResult> {
   const { deps, state, now } = step;
+  const stopping = state.operation.kind === "scale";
+  const pendingStop = stopping ? step.pendingForcedDelete : null;
+  if (stopping && now >= state.operation.deadline)
+    return step.finish("deferred", "deadline");
   const appId = runner.appId;
   if (!appId) return step.finish("deferred", "runner-not-ready");
   if (missingPilotGates(deps.verified).length)
@@ -4124,10 +4194,16 @@ async function forceRetirement(
     );
     if (successor && deps.now() >= sendBefore)
       return withhold("successor-health-read-unavailable");
+    if (
+      stopping &&
+      (!(await forceStopping(step)) || deps.now() >= state.operation.deadline)
+    )
+      return step.later(deps.now() + pollMs, "force-stop-withheld");
     // An interrupted DELETE may still remove this app asynchronously. Keep
     // that evidence through restarts and subsequent rejected attempts.
     const intent: ForcedDelete = {
       forcedDeleteApp: appId,
+      ...(pendingStop ? { otherSources: acceptedSources(pendingStop) } : {}),
       ...(restoreTo === undefined
         ? {}
         : {
@@ -4177,7 +4253,7 @@ async function forceRetirement(
       return step.wait(
         step.phase,
         { ...intent, acceptedSourceRunner: runner.runnerId },
-        deps.now() + pollMs,
+        deps.now() + (stopping ? 0 : pollMs),
         "forced-delete-accepted",
         true,
       );
@@ -4197,7 +4273,11 @@ async function forceRetirement(
     return step.finish("done", null, { updateRunner });
   await step.commit({
     phase: "inspect",
-    progress: { restoreTo, ...(replacePacking ? { replacePacking } : {}) },
+    progress: pendingStop ?? {
+      restoreTo,
+      ...(replacePacking ? { replacePacking } : {}),
+    },
+    uncertain: !!pendingStop,
     nextAt: deletedAt,
     outcome: "forced-retirement",
     updateRunner,

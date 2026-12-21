@@ -41,7 +41,7 @@ import {
 import { recordPodEviction } from "../store/activity.ts";
 import {
   archiveDeletedPools,
-  readyQueueReplacement,
+  readyQueueReplacements,
 } from "../store/operations.ts";
 import {
   ephemeralStorageCriticalRatio,
@@ -1902,7 +1902,7 @@ async function passPool(
             observed,
             occupied,
             now,
-            target,
+            (count) => count === target && targetFor(count).target === count,
           )
         : null;
     if (recovery) {
@@ -2083,6 +2083,7 @@ async function passPool(
           fleetCeiling,
           fleetOccupied,
           now,
+          targetFor,
         )),
         demand,
         target,
@@ -2583,34 +2584,40 @@ async function resumeQueueDrain(
   observed: Observed,
   occupied: number,
   now: number,
-  reductionTarget?: number,
+  acceptsSteady: (steady: number) => boolean,
 ): Promise<PassDecision | null> {
-  const pair = await readyQueueReplacement(deps.store, pool.poolId);
-  if (!pair) return null;
-  const successor = pool.runners.find((r) => r.runnerId === pair.successor);
-  if (!successor)
-    return { poolId: pool.poolId, outcome: "successor-unhealthy" };
-  const steady = occupied - successor.containersPerPod * successor.replicas;
-  if (reductionTarget !== undefined && reductionTarget !== steady) return null;
-  if (
-    !observed.activity.complete ||
-    pool.runners.some((r) => r.state !== "ready") ||
-    !observed.idleRunners.has(pair.original)
-  )
-    return { poolId: pool.poolId, outcome: "upgrade-waiting-for-idle" };
-  if (!observed.workingRunners.has(pair.successor))
-    return { poolId: pool.poolId, outcome: "successor-unhealthy" };
-  return submit(
-    deps,
-    lease,
-    pool,
-    `queue-drain:${pair.original}:${pair.successor}`,
-    "replace-runner",
-    { runnerId: pair.original, steady, configRevision: pool.configRevision },
-    pair.original,
-    now,
-    "config-rollout",
-  );
+  const pairs = await readyQueueReplacements(deps.store, pool.poolId);
+  if (!pairs.length) return null;
+  const ready =
+    observed.activity.complete &&
+    pool.runners.every((r) => r.state === "ready");
+  let wait: PassDecision | null = null;
+  for (const { original, successor } of pairs) {
+    const next = pool.runners.find((r) => r.runnerId === successor);
+    if (!next) return { poolId: pool.poolId, outcome: "successor-unhealthy" };
+    const steady = occupied - next.containersPerPod * next.replicas;
+    if (!acceptsSteady(steady)) continue;
+    if (!ready || !observed.idleRunners.has(original)) {
+      wait ??= { poolId: pool.poolId, outcome: "upgrade-waiting-for-idle" };
+      continue;
+    }
+    if (!observed.workingRunners.has(successor)) {
+      wait = { poolId: pool.poolId, outcome: "successor-unhealthy" };
+      continue;
+    }
+    return submit(
+      deps,
+      lease,
+      pool,
+      `queue-drain:${original}:${successor}`,
+      "replace-runner",
+      { runnerId: original, steady, configRevision: pool.configRevision },
+      original,
+      now,
+      "config-rollout",
+    );
+  }
+  return wait;
 }
 
 /**
@@ -2629,6 +2636,7 @@ async function upgrade(
   fleetCeiling: number,
   fleetOccupied: number,
   now: number,
+  targetFor?: (count: number) => { target: number },
 ): Promise<PassDecision> {
   if (pool.runners.some((r) => r.previousQueue)) {
     const recovery = await resumeQueueDrain(
@@ -2638,6 +2646,7 @@ async function upgrade(
       observed,
       steady,
       now,
+      (count) => !targetFor || targetFor(count).target === count,
     );
     if (recovery) return recovery;
   }
