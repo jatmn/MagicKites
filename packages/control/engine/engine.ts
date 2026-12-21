@@ -2363,9 +2363,10 @@ async function verifyUpgradeSmoke(
       unavailable = `upgrade-smoke-read-${errorKind(error)}`;
       return null;
     });
-  if (result === "passed") {
+  if (typeof result === "object" && result !== null) {
+    // Prove the agent that ran the job, which may be a packed sibling of the one seen at dispatch.
     const agent = await step.routing
-      .readRegistration(deps, progress.target.agentId)
+      .readRegistration(deps, result.agentId)
       .catch((error: unknown) => {
         unavailable = `upgrade-smoke-agent-read-${errorKind(error)}`;
         return null;

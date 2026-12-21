@@ -606,7 +606,7 @@
     },
     "packages/control/store/operations.ts": {
       "oxc(no-map-spread)": 1,
-      "typescript(no-non-null-assertion)": 24
+      "typescript(no-non-null-assertion)": 23
     },
     "packages/control/store/policy.ts": {
       "typescript(no-non-null-assertion)": 4

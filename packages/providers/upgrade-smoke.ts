@@ -10,13 +10,20 @@ export interface UpgradeSmokeTarget {
   appId: string;
   podId: string;
   queue: string;
+  /** The registration seen at dispatch. A packed pod's sibling agents share its queue, app and pod tags. */
   agentId: string;
 }
+
+/**
+ * A passed smoke job names the agent that ran it. Any agent in the target pod can take the job, so the caller
+ * proves that this agent's registration belongs to the target app, pod and queue.
+ */
+export type UpgradeSmokeResult = "pending" | "failed" | { agentId: string };
 
 export interface UpgradeSmoke {
   matchesCluster(clusterId: string): Promise<boolean>;
   start(target: UpgradeSmokeTarget): Promise<void>;
-  read(target: UpgradeSmokeTarget): Promise<"pending" | "passed" | "failed">;
+  read(target: UpgradeSmokeTarget): Promise<UpgradeSmokeResult>;
 }
 
 const identifier = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
@@ -106,9 +113,7 @@ export class BuildkiteUpgradeSmoke implements UpgradeSmoke {
     });
   }
 
-  async read(
-    target: UpgradeSmokeTarget,
-  ): Promise<"pending" | "passed" | "failed"> {
+  async read(target: UpgradeSmokeTarget): Promise<UpgradeSmokeResult> {
     const url = new URL(this.#url);
     url.searchParams.set(`meta_data[${receipt}]`, target.requestId);
     url.searchParams.set("per_page", "2");
@@ -144,12 +149,13 @@ export class BuildkiteUpgradeSmoke implements UpgradeSmoke {
       `bunny-app-id=${target.appId}`,
       `bunny-pod-id=${target.podId}`,
     ];
+    const agentId = record(job.agent)?.id;
     return job.state === "passed" &&
       job.exit_status === 0 &&
-      record(job.agent)?.id === target.agentId &&
+      typeof agentId === "string" &&
       Array.isArray(rules) &&
       expectedRules.every((rule) => rules.includes(rule))
-      ? "passed"
+      ? { agentId }
       : "failed";
   }
 }

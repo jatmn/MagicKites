@@ -401,6 +401,7 @@ export interface ActivityView {
     lastOutcome: string | null;
     refusedRunner?: string;
     inventoryFailure?: InventoryFailure;
+    smokeRetry?: { actor: string; at: number };
   };
 }
 
@@ -816,6 +817,7 @@ export function describeActivity(entry: ActivityView): string {
       target,
       inventoryFailure,
       refusedRunner,
+      smokeRetry,
     } = entry.operation;
     if (
       entry.action === "cancel-job" ||
@@ -915,7 +917,10 @@ export function describeActivity(entry: ActivityView): string {
         ? "done"
         : `${phaseLabel}${reason ? `: ${reason}` : ""}`;
     const confirmation = uncertain ? ", still being confirmed" : "";
-    const activity = `${describeOperationAction(entry.action)}${runners} on ${where}, ${state}${confirmation}, started by ${who(entry.actor)}.`;
+    const retried = smokeRetry
+      ? ` Smoke check run again by ${who(smokeRetry.actor)}.`
+      : "";
+    const activity = `${describeOperationAction(entry.action)}${runners} on ${where}, ${state}${confirmation}, started by ${who(entry.actor)}.${retried}`;
     if (inventoryFailure)
       return `${activity} ${describeInventoryFailure(inventoryFailure)}`;
     if (lastOutcome === "delete-ownership-unconfirmed") {

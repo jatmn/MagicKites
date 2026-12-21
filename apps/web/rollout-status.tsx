@@ -73,7 +73,7 @@ export function retryUnavailable(rollout: RolloutView) {
 export function smokeRetryTarget(rollout: RolloutView) {
   return rollout.state === "smoke-failed" &&
     rollout.reason === "upgrade-smoke-failed"
-    ? rollout.operationId
+    ? rollout.smokeRetry
     : undefined;
 }
 
@@ -107,6 +107,8 @@ export async function submitSmokeRetry(
     };
     if (data.error === "smoke-retry-unavailable")
       return "The smoke check is no longer waiting for a retry. Check the update again.";
+    if (data.error === "smoke-retry-initiator-unauthorized")
+      return "The person who started this update no longer has access to the pool, so its smoke check can’t run again.";
     return replacementRefusal("smoke check retry", response.status, data.error);
   } catch {
     return "The smoke check retry wasn’t confirmed. Check the update again.";
@@ -203,7 +205,10 @@ export function RolloutActions({
     return null;
   const idle = rollout.candidates[0];
   const blocking = forceTarget(rollout);
-  const smokeOperation = smokeRetryTarget(rollout);
+  const smokeRetry = smokeRetryTarget(rollout);
+  const smokeOperation = smokeRetry?.queued
+    ? undefined
+    : smokeRetry?.operationId;
   const unavailable = retryUnavailable(rollout);
   const runnerId = confirming === "force" ? blocking : idle;
   const confirmation =
@@ -250,17 +255,23 @@ export function RolloutActions({
           Retry update
         </ActionButton>
       </TooltipHint>
-      {smokeOperation && (
-        <ActionButton
-          icon="retry"
-          size="sm"
-          variant="outline"
-          aria-label={`Retry smoke check for pool ${poolId}`}
-          disabled={pending}
-          onClick={() => setConfirming("smoke")}
+      {smokeRetry && (
+        <TooltipHint
+          text={
+            smokeRetry.queued ? "A new smoke check is starting." : undefined
+          }
         >
-          Retry smoke check
-        </ActionButton>
+          <ActionButton
+            icon="retry"
+            size="sm"
+            variant="outline"
+            aria-label={`Retry smoke check for pool ${poolId}`}
+            disabled={pending || !smokeOperation}
+            onClick={() => setConfirming("smoke")}
+          >
+            Retry smoke check
+          </ActionButton>
+        </TooltipHint>
       )}
       {blocking && (
         <ActionButton

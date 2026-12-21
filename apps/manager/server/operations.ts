@@ -80,8 +80,10 @@ import {
   readPoolConfiguration,
   readStoredExtraContainers,
   readStoredRemoteBuilder,
+  readOperationRecord,
   readOperationView,
   retryUpgradeSmoke,
+  type EngineOperation,
   setPoolConfiguration,
   setFleetCapacity,
   UnconfirmedPoolTokenWrite,
@@ -102,6 +104,8 @@ export interface OperationRoutesOptions {
   };
   secrets: SecretBox;
   writesEnabled: boolean;
+  /** Whether the engine may still advance this operation for its initiator, as each engine step checks. */
+  operationAuthorized(operation: EngineOperation): Promise<boolean>;
   poolArchiveEnabled?: boolean;
   /** Pilot checks recorded in BK_BUNNY_VERIFIED. Retirement needs the retirement checks. */
   verified: ReadonlySet<PilotGate>;
@@ -2163,18 +2167,21 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     operationId: string,
   ): Promise<Response> {
     const user = await principal(request);
-    const view = await readOperationView(options.store, operationId);
+    const operation = await readOperationRecord(options.store, operationId);
     if (
-      !view ||
+      !operation ||
       !options.grants.allows(user, "view-status", {
         kind: "pool",
-        poolId: view.poolId,
+        poolId: operation.poolId,
       })
     ) {
       return reply({ error: "not-found" }, 404);
     }
-    require(user, "replace-runner", view.poolId);
+    require(user, "replace-runner", operation.poolId);
     if (!options.writesEnabled) throw new RequestError(403, "writes-disabled");
+    // The engine sends the new build for the upgrade's initiator, so never accept a retry it would withhold.
+    if (!(await options.operationAuthorized(operation)))
+      return reply({ error: "smoke-retry-initiator-unauthorized" }, 409);
     if (
       !(await retryUpgradeSmoke(
         options.store,

@@ -4730,6 +4730,17 @@ test("Force update is a replace-runner the operation routes authorize, gate and 
     [upgrade.id],
   );
   expect((await smokeRetry("missing-operation")).status).toBe(404);
+  // The engine would withhold the build for an initiator who lost the pool, so the route refuses it.
+  const initiator = (id: string) =>
+    f.observe.run("UPDATE operations SET initiator_id=? WHERE id=?", [
+      id,
+      upgrade.id,
+    ]);
+  initiator("999");
+  expect(await (await smokeRetry(upgrade.id)).json()).toEqual({
+    error: "smoke-retry-initiator-unauthorized",
+  });
+  initiator("1234");
   expect(await (await smokeRetry(upgrade.id)).json()).toEqual({
     operationId: upgrade.id,
   });

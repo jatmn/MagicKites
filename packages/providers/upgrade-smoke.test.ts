@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { BuildkiteUpgradeSmoke } from "./upgrade-smoke.ts";
 
-test("accepts only a passed, targeted smoke job on the expected registration", async () => {
+test("accepts only a passed smoke job targeted at the app and pod, and names its agent", async () => {
   const target = {
     requestId: "test-op",
     appId: "runner-app",
@@ -9,7 +9,7 @@ test("accepts only a passed, targeted smoke job on the expected registration", a
     queue: "ci-linux",
     agentId: "expected",
   };
-  let agentId = "different";
+  let podRule = "bunny-pod-id=other-pod";
   const client = new BuildkiteUpgradeSmoke({
     organization: "example",
     pipeline: "smoke",
@@ -43,11 +43,11 @@ test("accepts only a passed, targeted smoke job on the expected registration", a
               step_key: "magickites-upgrade-smoke",
               state: "passed",
               exit_status: 0,
-              agent: { id: agentId },
+              agent: { id: "sibling" },
               agent_query_rules: [
                 "queue=ci-linux",
                 "bunny-app-id=runner-app",
-                "bunny-pod-id=runner-pod",
+                podRule,
               ],
             },
           ],
@@ -59,6 +59,7 @@ test("accepts only a passed, targeted smoke job on the expected registration", a
   expect(await client.matchesCluster("cluster-a")).toBe(true);
   await client.start(target);
   expect(await client.read(target)).toBe("failed");
-  agentId = target.agentId;
-  expect(await client.read(target)).toBe("passed");
+  podRule = "bunny-pod-id=runner-pod";
+  // A sibling agent in the target pod may run the job; the engine verifies its registration.
+  expect(await client.read(target)).toEqual({ agentId: "sibling" });
 });

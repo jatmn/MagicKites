@@ -35,8 +35,11 @@ export interface RolloutView {
    * interrupted when the runner's app is deleted.
    */
   jobs?: { runnerId: string; jobId: string; canceled?: boolean }[];
-  /** The replacement whose smoke check failed, which a pool Manager can run again. */
-  operationId?: string;
+  /**
+   * The replacement whose smoke check failed, which a pool Manager can run again. `queued` once a retry was
+   * asked for and the engine hasn't started it.
+   */
+  smokeRetry?: { operationId: string; queued: boolean };
 }
 
 export interface PoolReleaseView {

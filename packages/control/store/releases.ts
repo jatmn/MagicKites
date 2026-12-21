@@ -9,6 +9,7 @@ import {
   occupyingStates,
   rolloutSlotsSql,
   runnerCapacitySql,
+  smokeRetryEligibleSql,
 } from "./operations";
 
 const occupying = occupyingStates.map((state) => `'${state}'`).join(", ");
@@ -299,6 +300,8 @@ export interface RolloutOperation {
   finishedAt: number | null;
   /** When the operation last took a step. */
   at: number | null;
+  /** Whether a person can run its failed smoke check again, or already asked and the engine hasn't started it. */
+  smokeRetry: "available" | "queued" | null;
 }
 
 export interface PoolRollout {
@@ -351,7 +354,11 @@ export async function readPoolReleaseRollouts(
     },
     {
       sql: `SELECT p.pool_id AS poolId, o.id, o.runner_id AS runnerId, o.phase, o.error_code AS errorCode,
-          o.finished_at AS finishedAt, coalesce(o.activity_at, o.finished_at, o.next_at) AS at
+          o.finished_at AS finishedAt, coalesce(o.activity_at, o.finished_at, o.next_at) AS at,
+          CASE WHEN ${smokeRetryEligibleSql("o.")} THEN 'available'
+            WHEN o.error_code = 'upgrade-smoke-failed' AND o.finished_at IS NOT NULL
+              AND json_extract(o.progress_json, '$.step') = 'smoke'
+              AND json_extract(o.progress_json, '$.triggerPending') = 1 THEN 'queued' END AS smokeRetry
         FROM pools AS p JOIN operations AS o ON o.rowid = (
           SELECT rowid FROM operations WHERE pool_id = p.pool_id AND kind = $replacement
             AND reason IN ('upgrade', 'config-rollout', 'api')
@@ -401,6 +408,10 @@ export async function readPoolReleaseRollouts(
       errorCode: typeof row.errorCode === "string" ? row.errorCode : null,
       finishedAt: time(row.finishedAt),
       at: time(row.at),
+      smokeRetry:
+        row.smokeRetry === "available" || row.smokeRetry === "queued"
+          ? row.smokeRetry
+          : null,
     };
   }
   const pools = (poolRows ?? []).map(parsePoolRelease);

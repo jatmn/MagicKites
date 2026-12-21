@@ -2741,8 +2741,21 @@ test("an automatic upgrade that accepted reduced capacity retires first on a ful
   expect(f.runners().filter(({ state }) => state === "ready")).toHaveLength(2);
 });
 
-function smokeProbe(read: UpgradeSmoke["read"]): UpgradeSmoke {
-  return { matchesCluster: async () => true, start: async () => {}, read };
+/** A fake smoke pipeline whose passing job ran on the agent seen at dispatch. */
+function smokeProbe(
+  read: (
+    target: UpgradeSmokeTarget,
+  ) => Promise<"pending" | "passed" | "failed">,
+  start: UpgradeSmoke["start"] = async () => {},
+): UpgradeSmoke {
+  return {
+    matchesCluster: async () => true,
+    start,
+    read: async (target) => {
+      const state = await read(target);
+      return state === "passed" ? { agentId: target.agentId } : state;
+    },
+  };
 }
 
 test.each(["passed", "failed"] as const)(
@@ -2775,13 +2788,12 @@ test.each(["passed", "failed"] as const)(
     const id = pass?.operationId;
     if (!id) throw new Error("No release operation");
     const checks: string[] = [];
-    f.deps.upgradeSmoke = {
-      matchesCluster: async () => true,
-      start: async ({ requestId }) => {
+    f.deps.upgradeSmoke = smokeProbe(
+      async () => (checks.length === 1 ? smoke : "passed"),
+      async ({ requestId }) => {
         checks.push(requestId);
       },
-      read: async () => (checks.length === 1 ? smoke : "passed"),
-    };
+    );
     const outcomes = await runUntil(f, id, f.now + 90_000, (outcome) => {
       if (outcome === "retired" && smoke === "passed") {
         // The provider still counts the deleted app for one poll.
@@ -2834,18 +2846,17 @@ test("a create-first upgrade waits for the successor smoke job before starting r
   let status: "pending" | "passed" = "pending";
   let readUnavailable = false;
   const attempts: UpgradeSmokeTarget[] = [];
-  f.deps.upgradeSmoke = {
-    matchesCluster: async () => true,
-    start: async (target) => {
-      attempts.push(target);
-      throw new Error("write was accepted but the response was lost");
-    },
-    read: async (target) => {
+  f.deps.upgradeSmoke = smokeProbe(
+    async (target) => {
       expect(target).toEqual(attempts[0]!);
       if (readUnavailable) throw new ProviderError("forbidden");
       return status;
     },
-  };
+    async (target) => {
+      attempts.push(target);
+      throw new Error("write was accepted but the response was lost");
+    },
+  );
   const id = await store_submit_system(f, original!.id, { upgrade: true });
   expect((await advance(f.deps, id)).outcome).toBe("replacement-first");
   expect((await advance(f.deps, id)).outcome).toBe("created");
@@ -2921,6 +2932,8 @@ test("a create-first upgrade waits for the successor smoke job before starting r
 test("a retried smoke check sends a new build for the same packed successor and finishes the upgrade", async () => {
   const { f, oldRunner, oldAppId } = await packedPool();
   const attempts: string[] = [];
+  // Any agent the job's queue, app and pod tags select may run it.
+  let jobAgent = "old-agent-1";
   f.deps.upgradeSmoke = {
     matchesCluster: async () => true,
     start: async ({ requestId }) => {
@@ -2928,7 +2941,7 @@ test("a retried smoke check sends a new build for the same packed successor and 
     },
     // Buildkite keeps the failed first build, so only a new request ID can pass.
     read: async ({ requestId }) =>
-      requestId === attempts[0] ? "failed" : "passed",
+      requestId === attempts[0] ? "failed" : { agentId: jobAgent },
   };
   const id = await store_submit_system(f, oldRunner.id, { upgrade: true });
   expect(await retryUpgradeSmoke(f.store, id, "1234", f.now)).toBe(false);
@@ -2949,37 +2962,42 @@ test("a retried smoke check sends a new build for the same packed successor and 
     uncertain: true,
   });
 
-  expect(await retryUpgradeSmoke(f.store, id, "1234", f.now)).toBe(true);
-  expect(await retryUpgradeSmoke(f.store, id, "1234", f.now)).toBe(false);
+  const retriedAt = f.now;
+  expect(await retryUpgradeSmoke(f.store, id, "1234", retriedAt)).toBe(true);
+  expect(await retryUpgradeSmoke(f.store, id, "1234", retriedAt)).toBe(false);
   expect((await advance(f.deps, id)).outcome).toBe("upgrade-smoke-intent");
   expect(attempts).toEqual([id, expect.stringMatching(`^${id}-retry-`)]);
   expect(await f.view(id)).toMatchObject({ phase: "verify", finishedAt: null });
+  // A job outside the successor's pod proves nothing; a sibling of the dispatched agent does.
+  expect((await advance(f.deps, id)).outcome).toBe("upgrade-smoke-pending");
+  jobAgent = "new-agent-3";
   expect((await advance(f.deps, id)).outcome).toBe("upgrade-smoke-passed");
   expect(f.runners().find((runner) => runner.id === successor?.id)?.state).toBe(
     "ready",
   );
   expect((await run(f, id, false, 80)).at(-1)).toBe("done");
   expect(f.calls.remove).toEqual([oldAppId]);
+  // Activity keeps the upgrade's initiator and names who ran the check again.
   expect(
-    f.observe
-      .query(
-        "SELECT initiator_type AS type, initiator_id AS actor FROM operation_events WHERE operation_id = ? AND outcome_code = 'upgrade-smoke-retry-requested'",
-      )
-      .all(id),
-  ).toEqual([{ type: "github", actor: "1234" }]);
+    (await readActivity(f.store, ["pool-a"])).find(
+      ({ operation }) => operation?.id === id,
+    ),
+  ).toMatchObject({
+    actor: "system:control-loop",
+    operation: { smokeRetry: { actor: "github:1234", at: retriedAt } },
+  });
 });
 
 test("a registration after an upgrade timeout does not replace its missing smoke proof", async () => {
   const f = await fixture({ poolCeiling: 2 });
   const [original] = await poolOf(f, 1);
   let smokeStarts = 0;
-  f.deps.upgradeSmoke = {
-    matchesCluster: async () => true,
-    start: async () => {
+  f.deps.upgradeSmoke = smokeProbe(
+    async () => "passed",
+    async () => {
       smokeStarts++;
     },
-    read: async () => "passed",
-  };
+  );
   const upgrade = await store_submit_system(f, original!.id, { upgrade: true });
   expect((await advance(f.deps, upgrade)).outcome).toBe("replacement-first");
   expect((await advance(f.deps, upgrade)).outcome).toBe("created");
@@ -3249,16 +3267,15 @@ test.each(["before dispatch", "during rollback retirement"] as const)(
     pin(upgraded);
     const triggered: string[] = [];
     let status: "pending" | "passed" = "pending";
-    f.deps.upgradeSmoke = {
-      matchesCluster: async () => true,
-      start: async (target) => {
-        triggered.push(target.requestId);
-      },
-      read: async (target) => {
+    f.deps.upgradeSmoke = smokeProbe(
+      async (target) => {
         expect(triggered).toEqual([target.requestId]);
         return status;
       },
-    };
+      async (target) => {
+        triggered.push(target.requestId);
+      },
+    );
     const upgrade = await store_submit_system(f, original!.id, {
       upgrade: true,
       digest: upgraded,
@@ -3359,14 +3376,13 @@ test.each(["reselected", "superseded"] as const)(
       );
     const smokeCalls: string[] = [];
     let smokeJobAgentId: string;
-    f.deps.upgradeSmoke = {
-      matchesCluster: async () => true,
-      start: async (target) => {
+    f.deps.upgradeSmoke = smokeProbe(
+      async (target) =>
+        target.agentId === smokeJobAgentId ? "passed" : "failed",
+      async (target) => {
         smokeCalls.push(target.agentId);
       },
-      read: async (target) =>
-        target.agentId === smokeJobAgentId ? "passed" : "failed",
-    };
+    );
     const upgrade = await store_submit_system(f, original!.id, {
       upgrade: true,
       digest: upgraded,

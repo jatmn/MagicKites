@@ -929,6 +929,20 @@ export async function rescheduleOperation(
   ]);
 }
 
+/** The event recording who asked for a failed smoke check to run again. */
+export const smokeRetryOutcome = "upgrade-smoke-retry-requested";
+
+/**
+ * A replacement parked on its failed smoke check, which a person can run again. Releases offers the retry from
+ * this same condition. `o` qualifies the operations columns, such as `o.`. It names no write keyword, so a
+ * read using it stays a read.
+ */
+export const smokeRetryEligibleSql = (o = "") =>
+  `${o}phase = 'needs_attention' AND ${o}error_code = 'upgrade-smoke-failed'
+    AND ${o}finished_at IS NOT NULL AND ${o}provider_effect_uncertain = 1
+    AND json_extract(${o}progress_json, '$.step') = 'smoke'
+    AND json_extract(${o}progress_json, '$.triggerPending') IS NULL`;
+
 /**
  * A person asks a release upgrade whose smoke check failed to run it again on the same successor. The next
  * engine step sends a new build under a fresh request ID, because Buildkite keeps the failed build and its
@@ -950,17 +964,14 @@ export async function retryUpgradeSmoke(
     {
       sql: `UPDATE operations SET next_at = $now, generation = generation + 1,
           progress_json = json_set(progress_json, '$.target.requestId', $requestId, '$.triggerPending', json('true'))
-        WHERE id = $id AND kind = 'replace-runner' AND phase = 'needs_attention'
-          AND error_code = 'upgrade-smoke-failed' AND finished_at IS NOT NULL AND provider_effect_uncertain = 1
-          AND json_extract(progress_json, '$.step') = 'smoke'
-          AND json_extract(progress_json, '$.triggerPending') IS NULL
+        WHERE id = $id AND kind = 'replace-runner' AND ${smokeRetryEligibleSql()}
         RETURNING id`,
       args,
     },
     {
       sql: `INSERT INTO operation_events (operation_id, sequence, occurred_at, initiator_type, initiator_id,
           from_phase, to_phase, outcome_code)
-        SELECT id, generation, $now, 'github', $initiatorId, phase, phase, 'upgrade-smoke-retry-requested'
+        SELECT id, generation, $now, 'github', $initiatorId, phase, phase, '${smokeRetryOutcome}'
         FROM operations WHERE changes() = 1 AND id = $id`,
       args: { $id: operationId, $now: now, $initiatorId: initiatorId },
     },
@@ -1988,19 +1999,27 @@ export interface OperationView {
   nextAt: number;
 }
 
-export async function readOperationView(
+/** One operation as the engine reads it, with its initiator, or null when there is none. */
+export async function readOperationRecord(
   store: BatchRunner,
   operationId: string,
-): Promise<OperationView | null> {
+): Promise<EngineOperation | null> {
   const [rows] = await store.runBatch([
     {
       sql: `SELECT ${operationColumns} FROM operations WHERE id = $id`,
       args: { $id: operationId },
     },
   ]);
-  const row = rows![0];
-  if (!row) return null;
-  const operation = readOperation(row);
+  const row = rows?.[0];
+  return row ? readOperation(row) : null;
+}
+
+export async function readOperationView(
+  store: BatchRunner,
+  operationId: string,
+): Promise<OperationView | null> {
+  const operation = await readOperationRecord(store, operationId);
+  if (!operation) return null;
   return {
     id: operation.id,
     poolId: operation.poolId,

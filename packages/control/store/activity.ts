@@ -4,7 +4,7 @@ import {
   type PoolPolicyNotice,
 } from "../activity/policy.ts";
 import type { BatchRow, BatchRunner, BatchStatement } from "./batch";
-import type { InventoryFailure } from "./operations.ts";
+import { smokeRetryOutcome, type InventoryFailure } from "./operations.ts";
 import { poolSettingsEvents } from "./policy.ts";
 
 export interface ActivityEntry {
@@ -34,6 +34,8 @@ export interface ActivityEntry {
     lastOutcome: string | null;
     refusedRunner?: string;
     inventoryFailure?: InventoryFailure;
+    /** The latest person who asked for its failed smoke check to run again, and when. */
+    smokeRetry?: { actor: string; at: number };
   };
   detail?: unknown;
 }
@@ -268,7 +270,10 @@ export async function readActivity(
           coalesce(o.activity_at, o.finished_at, o.next_at) AS at,
           ${inventoryFailure} AS inventoryFailure,
           json_extract(o.progress_json, '$.refusedRunner') AS refusedRunner,
-          (SELECT outcome_code FROM operation_events WHERE operation_id = o.id ORDER BY sequence DESC LIMIT 1) AS lastOutcome
+          (SELECT outcome_code FROM operation_events WHERE operation_id = o.id ORDER BY sequence DESC LIMIT 1) AS lastOutcome,
+          (SELECT json_object('actor', initiator_type || ':' || initiator_id, 'at', occurred_at) FROM operation_events
+            WHERE operation_id = o.id AND outcome_code = '${smokeRetryOutcome}'
+            ORDER BY sequence DESC LIMIT 1) AS smokeRetry
         FROM candidates AS c CROSS JOIN operations AS o ON o.rowid = c.id
         WHERE ${scope("o.pool_id")}
         ORDER BY at DESC, o.rowid DESC LIMIT $limit`,
@@ -345,6 +350,14 @@ export async function readActivity(
             : String(row.lastOutcome),
         ...(typeof row.refusedRunner === "string"
           ? { refusedRunner: row.refusedRunner }
+          : {}),
+        ...(typeof row.smokeRetry === "string"
+          ? {
+              smokeRetry: JSON.parse(row.smokeRetry) as {
+                actor: string;
+                at: number;
+              },
+            }
           : {}),
         ...(typeof row.inventoryFailure === "string"
           ? {
