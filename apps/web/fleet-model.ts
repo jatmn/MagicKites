@@ -56,7 +56,10 @@ export interface LifecycleInput {
     Pool,
     "status" | "agentsReadable" | "lastObservedAt" | "power" | "routingBackend"
   >;
-  runner: Pick<Runner, "state" | "upgradeRegistrationTimedOut">;
+  runner: Pick<
+    Runner,
+    "state" | "upgradeRegistrationTimedOut" | "failedQueueSuccessor"
+  >;
   pod: Pick<
     Pod,
     | "id"
@@ -120,10 +123,11 @@ function classifyFailureStatus(status: string | undefined): string | null {
 }
 
 function describeFailure(
-  runner: Pick<Runner, "state" | "upgradeRegistrationTimedOut">,
+  runner: LifecycleInput["runner"],
   pod: Pick<Pod, "status" | "containers">,
   container: Pick<Container, "id" | "name" | "status" | "ready" | "exitCode">,
 ): string | null {
+  if (runner.failedQueueSuccessor) return "Queue change failed during startup";
   if (runner.upgradeRegistrationTimedOut)
     return "Didn't connect to Buildkite in time";
   if (runner.state === "deleted" || runner.state === "stopped") return null;
@@ -1175,6 +1179,7 @@ export function sameRunnerRow(a: ContainerRow, b: ContainerRow): boolean {
     a.pool.podCeiling.memoryBytes === b.pool.podCeiling.memoryBytes &&
     a.runner.pods.length === b.runner.pods.length &&
     a.runner.state === b.runner.state &&
+    a.runner.failedQueueSuccessor === b.runner.failedQueueSuccessor &&
     a.runner.upgradeRegistrationTimedOut ===
       b.runner.upgradeRegistrationTimedOut &&
     a.runner.release === b.runner.release &&

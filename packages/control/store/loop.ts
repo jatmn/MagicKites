@@ -511,10 +511,15 @@ export async function recordObservation(
           },
         ]
       : []),
+    // A confirmed destination removal can race a late registration. Keep the
+    // app out of ready capacity until the operator's request is settled.
     ...(observation.recoveredRegistrations ?? []).map(
       ({ runnerId, appId }) => ({
         sql: `UPDATE runners SET state = 'ready', registration_timeout = NULL
         WHERE pool_id = $poolId AND runner_id = $runnerId AND app_id = $appId
+          AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.runner_id = runners.runner_id
+            AND o.kind = 'retire-runner' AND (o.finished_at IS NULL OR o.provider_effect_uncertain = 1)
+            AND json_extract(o.target_json, '$.removeFailedQueueSuccessor') = 1)
           AND state = 'starting' AND (registration_timeout = 'scale' OR
             (registration_timeout IS NULL AND EXISTS (
               SELECT 1 FROM operations o WHERE o.id || ':' || runners.slot = runners.create_request_key

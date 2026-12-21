@@ -226,6 +226,7 @@ interface RunnerSnapshot {
   readonly name: string;
   readonly state: string;
   readonly upgradeRegistrationTimedOut?: true;
+  readonly failedQueueSuccessor?: true;
   /** The registration tag is also used by the retirement check. */
   readonly release: string;
   readonly recordedRelease?: string;
@@ -598,6 +599,7 @@ function projectPool(
     name,
     state,
     upgradeRegistrationTimedOut,
+    failedQueueSuccessor,
     release,
     recordedRelease,
     digest,
@@ -615,6 +617,7 @@ function projectPool(
       name,
       state,
       ...(plannedRegion ? { plannedRegion } : {}),
+      ...(failedQueueSuccessor ? { failedQueueSuccessor } : {}),
       ...(upgradeRegistrationTimedOut ? { upgradeRegistrationTimedOut } : {}),
       release,
       ...(recordedRelease ? { recordedRelease } : {}),
