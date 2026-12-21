@@ -230,6 +230,7 @@ function presentPool(
   pool: PoolRelease,
   latest: PublishedRelease | null,
   registryId: string | undefined,
+  missingRelease = 0,
 ) {
   return {
     poolId: pool.poolId,
@@ -240,8 +241,8 @@ function presentPool(
     reducedCapacity: pool.reducedCapacity,
     changedBy: pool.changedBy,
     changedAt: pool.changedAt,
-    runners: pool.runners,
-    outdated: pool.outdated,
+    runners: pool.runners + missingRelease,
+    outdated: pool.outdated + missingRelease,
     upgradeAvailable:
       latest !== null &&
       sameImage(pool, latest, registryId) &&
@@ -483,11 +484,7 @@ export function presentRollout(
         !settledSmokeCodes.has(latest.errorCode ?? "")))
       ? latest
       : null;
-  // A retire-first rollout still owes the original app's capacity if creation failed.
-  const restoreCapacity =
-    operation?.restoring && !live.length && !pool.powerOff
-      ? operation.capacity
-      : 0;
+  const restoreCapacity = rollout?.missing?.capacity ?? 0;
   if (!outdated.length && !restoreCapacity) return null;
   const since = Math.max(pool.changedAt ?? 0, operation?.at ?? 0) || null;
   const busy = outdated.filter(
@@ -507,8 +504,8 @@ export function presentRollout(
     state: code,
     reason,
     since: at,
-    runners: pool.runners || restoreCapacity,
-    remaining: rolloutCapacity(outdated) || restoreCapacity,
+    runners: pool.runners + restoreCapacity,
+    remaining: rolloutCapacity(outdated) + restoreCapacity,
     runnerIds,
     candidates: ids(candidates),
     // The jobs a Force update would end, named in its confirmation. The engine cancels a Buildkite job
@@ -643,12 +640,18 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
       upgradeSmokeConfigured: options.upgradeSmoke !== undefined,
       pools: pools.map((pool) => {
         const discovered = presentDiscovery(options, cache, pool, release);
+        const rollout = rollouts.get(pool.poolId);
         return Object.assign(
-          presentPool(pool, release, options.releaseRegistryId),
+          presentPool(
+            pool,
+            release,
+            options.releaseRegistryId,
+            rollout?.missing?.release ? rollout.missing.capacity : 0,
+          ),
           { powerOff: pool.powerOff, liveDigest: pool.liveDigest },
           discovered,
           {
-            rollout: presentRollout(pool, rollouts.get(pool.poolId), {
+            rollout: presentRollout(pool, rollout, {
               smokeError: discovered.smokeError ?? null,
               discoveryError: discovered.discoveryError ?? null,
             }),

@@ -330,6 +330,48 @@ test("a live pool saves runner setup, advancing its config revision only on a ch
   });
 });
 
+test("setup progress follows a retired packed app through lost create and registration", () =>
+  withStore(async ({ first, observe }) => {
+    const lease = first.claimLease("manager", 100);
+    if (!lease) throw new Error("missing lease");
+    first.applyMigrations(lease);
+    seedPools(observe);
+    const progress = () => readConfigurationRollout(first, "pool-a");
+    const pending = { runners: 6, outdated: 6 };
+    addRunner(observe, "old", "pool-a", 1, "app-a");
+    observe.run(`UPDATE pools SET config_revision = 1;
+      UPDATE runners SET state = 'deleted', deleted_at = 2000, resource_limits_json = '{"containersPerPod":2,"replicas":3}';
+      INSERT INTO operations (id,pool_id,runner_id,request_key,request_hash,expected_revision,kind,affects_capacity,target_json,
+        initiator_type,initiator_id,reason,policy_revision,phase,next_at,deadline,progress_json)
+      VALUES ('op','pool-a','old','key','hash',0,'replace-runner',1,'{"runnerId":"old","configRevision":1,"retireFirst":true}',
+        'system','control-loop','config-rollout',0,'drain',2000,9000,'{"step":"retire","restoreTo":6}')`);
+    expect(await progress()).toEqual(pending);
+    // A create-first operation can carry restoreTo even when the original disappears.
+    observe.run(
+      `UPDATE operations SET progress_json = '{"restoreTo":12,"thenRetire":"old"}'`,
+    );
+    expect(await progress()).toEqual({ runners: 0, outdated: 0 });
+    addRunner(observe, "new", "pool-a", 1, null);
+    observe.run(`UPDATE runners SET resource_limits_json = '{"containersPerPod":2,"replicas":3}',
+        create_request_key = 'op:1', config_revision = 1 WHERE runner_id = 'new';
+      UPDATE operations SET phase = 'needs_attention', provider_effect_uncertain = 1, finished_at = 3000,
+        progress_json = '{"step":"create","runnerId":"new","restoreTo":6}'`);
+    expect(await progress()).toEqual(pending);
+    // Reconciliation can clear the create progress before late registration.
+    observe.run(`UPDATE runners SET app_id = 'app-b', state = 'starting' WHERE runner_id = 'new';
+      UPDATE operations SET provider_effect_uncertain = 0, progress_json = '{}';
+      INSERT INTO operation_events (operation_id, sequence, occurred_at, initiator_type, initiator_id, to_phase, outcome_code)
+        VALUES ('op', 1, 2000, 'system', 'operation-engine', 'inspect', 'retired')`);
+    expect(await progress()).toEqual(pending);
+    observe.run("UPDATE runners SET state = 'ready' WHERE runner_id = 'new'");
+    expect(await progress()).toEqual({ runners: 6, outdated: 0 });
+    operationId(first.submitOperation(submission()));
+    observe.run(
+      "UPDATE runners SET state = 'deleted', deleted_at = 4000 WHERE runner_id = 'new'",
+    );
+    expect(await progress()).toEqual({ runners: 0, outdated: 0 });
+  }));
+
 test("rolling a Buildkite queue reserves both queues and keeps each live runner on its original route", () => {
   return withStore(async ({ first, second, observe }) => {
     const lease = first.claimLease("manager", 100);
