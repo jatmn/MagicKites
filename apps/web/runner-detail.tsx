@@ -472,6 +472,28 @@ function formatLimitEnforcement(
   }
 }
 
+export function RunnerHistoryPage({
+  pool,
+  runner,
+}: Pick<ContainerRow, "pool" | "runner">) {
+  return (
+    <PageShell
+      header={
+        <PageHeader
+          title={runner.name}
+          as="h2"
+          breadcrumbs={[
+            { label: "Runners", href: "#/runners" },
+            { label: "Resource history" },
+          ]}
+        />
+      }
+    >
+      <RunnerHistory pool={pool.id} runner={runner.id} name={runner.name} />
+    </PageShell>
+  );
+}
+
 export function RunnerDetail({
   row,
   viewLogs,
@@ -542,6 +564,17 @@ export function RunnerDetail({
             <>
               <Button asChild size="sm" variant="outline">
                 <a
+                  href={dashboardHref({
+                    section: "runners",
+                    runnerId: runner.id,
+                    view: "history",
+                  })}
+                >
+                  Resource history
+                </a>
+              </Button>
+              <Button asChild size="sm" variant="outline">
+                <a
                   href={jobHistoryHref(
                     new URLSearchParams({ pool: pool.id, runner: runner.id }),
                   )}
@@ -597,7 +630,6 @@ export function RunnerDetail({
       {enforcement?.status === "not-enforced" && (
         <EmptyState tone="unavailable" message={enforcement.detail} />
       )}
-      <RunnerHistory pool={pool.id} runner={runner.id} name={runner.name} />
       <TechnicalDetails>
         <RunnerDiagnostics row={row} liveJob={liveJob} />
       </TechnicalDetails>

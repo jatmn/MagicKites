@@ -514,12 +514,18 @@ test("runner links select the correct pod and container and gate logs and action
   expect(detail).toContain(
     'href="#/jobs/history?pool=pool-a&amp;runner=runner-1"',
   );
-  expect(detail).toContain("Each point = 1 min");
-  expect(detail).toContain("Activity markers (1)");
-  expect(detail).toContain("Last 5 minutes");
+  expect(detail).toContain('href="#/runners/runner-1/history"');
+  expect(detail).not.toContain("Runner history range");
   expect(harness.html("detail-content")).toContain(">Logs<");
   expect(harness.html("detail-content")).not.toContain("Show recent logs");
   expect(harness.html("runner-actions")).toContain(">Pause runner<");
+  harness.navigate("#/runners/runner-1/history");
+  const history = harness.html("detail-content");
+  expect(history).toContain("Each point = 1 min");
+  expect(history).toContain("Activity markers (1)");
+  expect(history).toContain("Last 5 minutes");
+  expect(history).not.toContain(">Logs<");
+  expect(harness.html("runner-actions")).toBe("");
   harness.navigate("#/runners/runner-1?pod=gone&container=database");
   expect(harness.html("detail-content")).toContain("Runner no longer listed");
   expect(harness.html("runner-actions")).toBe("");
@@ -2257,6 +2263,9 @@ test("the global Refresh reloads Users, Jobs history, build jobs and unrouted Gi
   expect(refreshed()).toContainEqual(["build-jobs"]);
   expect(refreshed()).toContainEqual(["github-unrouted"]);
   harness.navigate("#/runners/runner-1");
+  clickRefresh();
+  expect(refreshed()).not.toContainEqual(["manager-history"]);
+  harness.navigate("#/runners/runner-1/history");
   clickRefresh();
   expect(refreshed()).toContainEqual(["manager-history"]);
 });

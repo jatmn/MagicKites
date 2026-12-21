@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { skipToken, useQuery } from "@tanstack/react-query";
 import {
   lazy,
   Suspense,
@@ -793,8 +793,14 @@ export function RunnerHistory({
   name: string;
 }) {
   const link = useId();
-  const [range, setRange] = useState("1h");
-  const [metric, setMetric] = useState<AnalyticsMetric>("cpuCores");
+  // Keep the selection warm across container changes with the same lifetime as the app's reports.
+  const controls = ["runner-history-controls", pool, runner];
+  const { data: selection } = useQuery<{
+    range: string;
+    metric: AnalyticsMetric;
+  }>({ queryKey: controls, queryFn: skipToken }, queries);
+  const range = selection?.range ?? "1h";
+  const metric = selection?.metric ?? "cpuCores";
   const panel = resourceCorePanels.find(({ metrics }) => metrics[0] === metric);
   const path = `/v1/analytics?${new URLSearchParams({ pool, runner, range, metrics: panel?.metrics.join(",") ?? metric })}`;
   const refresh = range === "5m" ? 10_000 : 60_000;
@@ -832,7 +838,7 @@ export function RunnerHistory({
       <CardHeader>
         <div className="flex flex-wrap items-center gap-2">
           <CardTitle>Runner app history</CardTitle>
-          <InfoTip text="Includes all copies of this runner app and their extra services. Stored peaks are the highest one-minute averages. Gaps mean no reading was available." />
+          <InfoTip text="Includes all copies of this runner app and their extra services. Stored peaks are the highest one-minute averages. Gaps can mean missing readings. For apps with multiple pods, older CPU and memory averages may be available without a simultaneous peak." />
           {chart && !isError && (
             <StatusBadge dot={false}>
               {chart.source === "live" ? "Live · " : ""}
@@ -846,7 +852,10 @@ export function RunnerHistory({
             variant="compact"
             value={metric}
             onChange={(event) =>
-              setMetric(event.target.value as AnalyticsMetric)
+              queries.setQueryData(controls, {
+                range,
+                metric: event.target.value,
+              })
             }
           >
             {resourceCorePanels.map(({ title, metrics }) => (
@@ -859,7 +868,12 @@ export function RunnerHistory({
             aria-label="Runner history range"
             variant="compact"
             value={range}
-            onChange={(event) => setRange(event.target.value)}
+            onChange={(event) =>
+              queries.setQueryData(controls, {
+                metric,
+                range: event.target.value,
+              })
+            }
           >
             {Object.entries(ranges).map(
               ([id, label]) =>
@@ -906,7 +920,7 @@ export function RunnerHistory({
                 unit={analyticsMetrics[metric].unit}
                 stack={false}
                 link={link}
-                fullRange={false}
+                fullRange
               />
             ) : (
               <EmptyState
