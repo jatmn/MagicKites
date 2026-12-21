@@ -189,7 +189,7 @@ function createRunnerSandbox(
   writeFileSync(
     cleanupWrapper,
     `#!/bin/sh
-printf 'cleanup-start\\n' >> "${timelineLog}"
+[ "$1" != --post-job ] || printf 'cleanup-start\\n' >> "${timelineLog}"
 exec "${cleanupScript}" "$@"
 `,
     { mode: 0o755 },
@@ -365,6 +365,62 @@ function assertNoSecretsLeaked(stdout: string, stderr: string) {
   expect(combined).not.toMatch(/Bearer\s+\S+/i);
   expect(combined).not.toMatch(/Authorization\s*:/i);
 }
+
+test("disk still full after cleanup blocks Actions registration and launch", async () => {
+  const box = createRunnerSandbox();
+  const result = await runEntrypoint(
+    ["start"],
+    baseEnv(box, {
+      GITHUB_ACTIONS_TOKEN: SECRET_TOKEN,
+      GITHUB_ACTIONS_SCOPE: "org",
+      GITHUB_ACTIONS_ORG: "example-org",
+      BK_BUNNY_EPHEMERAL_LIMIT_BYTES: "1",
+      RUNNER_TOOL_CACHE: box.runnerDir,
+    }),
+  );
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr).toContain("refusing job");
+  assertNoSecretsLeaked(result.stdout, result.stderr);
+  expect(recordedRequests).toHaveLength(0);
+  expect(existsSync(box.runnerLog)).toBe(false);
+});
+
+test("a stop during the Actions disk check skips registration and launch", async () => {
+  const box = createRunnerSandbox();
+  writeFileSync(box.cleanupWrapper, '#!/bin/bash\nkill -TERM "$PPID"\n');
+  const result = await runEntrypoint(
+    ["start"],
+    baseEnv(box, {
+      GITHUB_ACTIONS_TOKEN: SECRET_TOKEN,
+      GITHUB_ACTIONS_SCOPE: "org",
+      GITHUB_ACTIONS_ORG: "example-org",
+      BUNNY_CLEANUP_SCRIPT: box.cleanupWrapper,
+    }),
+  );
+  expect(result.exitCode).toBe(0);
+  expect(recordedRequests).toHaveLength(0);
+  expect(existsSync(box.runnerLog)).toBe(false);
+});
+
+test("the disk guard sweeps a relative work folder below the Actions installation before launch", async () => {
+  const box = createRunnerSandbox();
+  const work = join(box.runnerDir, "_work");
+  mkdirSync(work);
+  writeFileSync(join(work, "stale"), "a".repeat(2 * 1024 ** 2));
+  writeFileSync(
+    join(box.runnerDir, "run.sh"),
+    '#!/bin/bash\n[[ ! -e "$(dirname "$0")/_work/stale" ]]\n',
+  );
+  const result = await runEntrypoint(
+    ["start"],
+    baseEnv(box, {
+      GITHUB_ACTIONS_WORK_DIR: "_work",
+      GITHUB_ACTIONS_JIT_CONFIG: SECRET_JIT,
+      BK_BUNNY_EPHEMERAL_LIMIT_BYTES: String(1024 ** 2),
+    }),
+  );
+  expect(result.exitCode, result.stderr).toBe(0);
+});
 
 test("org-scope JIT registration starts runner with --jitconfig, scrubs token from runner env, runs post-job cleanup, and exits 0", async () => {
   const box = createRunnerSandbox();

@@ -197,22 +197,6 @@ else
     fi
 fi
 
-if [[ ${MAGICKITES_SUPERVISED_JOB-} == 1 ]]; then
-    # The listener writes JIT files next to bin/. Keep the image read-only
-    # and dispose of the registration even if run.sh is killed mid-job.
-    job_tmp=${BK_BUNNY_JOB_TMP_DIR:-${BK_BUNNY_TMP_DIR:-/var/lib/buildkite-agent/tmp}/job}
-    mkdir -p -- "$job_tmp"
-    chmod 0700 -- "$job_tmp"
-    scratch=$(mktemp -d -- "$job_tmp/actions.XXXXXXXX")
-    cp -R --reflink=auto -- "$runner_dir"/{bin,run.sh,run-helper.sh.template} "$scratch/"
-    ln -s -- "$runner_dir/externals" "$scratch/externals"
-    runner_dir=$scratch
-fi
-run_sh="$runner_dir/run.sh"
-if [[ ! -x $run_sh ]]; then
-    fail "actions/runner executable not found at $run_sh"
-fi
-
 runner_pid=
 caught_signal=
 forwarded_signal=false
@@ -233,6 +217,38 @@ on_signal() {
 
 trap 'on_signal TERM' TERM
 trap 'on_signal INT' INT
+
+# Actions resolves relative work folders against its installation. Do not
+# allow a relative cleanup target to reach the installation itself or its parent.
+if [[ $work_dir != /* ]]; then
+    install_dir=$(realpath -- "$runner_dir") || fail "invalid Actions runner directory"
+    work_dir=$(realpath -m -- "$install_dir/$work_dir") || fail "invalid Actions work directory"
+    [[ $work_dir == "$install_dir/"* ]] || fail "relative Actions work directory must stay under the runner"
+fi
+
+run_disk_cleanup() {
+    BK_BUNNY_BUILDS_DIR="${BK_BUNNY_BUILDS_DIR:-$work_dir}" \
+        "${BUNNY_CLEANUP_SCRIPT:-/usr/local/bin/bunny-cleanup-job}" "$1"
+}
+
+# A pre-job sweep can empty the job temp directory. Run it before staging
+# the supervised listener or requesting a manual registration.
+[[ -x $runner_dir/run.sh ]] || fail "actions/runner executable not found at $runner_dir/run.sh"
+run_disk_cleanup --pre-job || exit 1
+[[ -z $caught_signal ]] || exit 0
+
+if [[ ${MAGICKITES_SUPERVISED_JOB-} == 1 ]]; then
+    # The listener writes JIT files next to bin/. Keep the image read-only
+    # and dispose of the registration even if run.sh is killed mid-job.
+    job_tmp=${BK_BUNNY_JOB_TMP_DIR:-${BK_BUNNY_TMP_DIR:-/var/lib/buildkite-agent/tmp}/job}
+    mkdir -p -- "$job_tmp"
+    chmod 0700 -- "$job_tmp"
+    scratch=$(mktemp -d -- "$job_tmp/actions.XXXXXXXX")
+    cp -R --reflink=auto -- "$runner_dir"/{bin,run.sh,run-helper.sh.template} "$scratch/"
+    ln -s -- "$runner_dir/externals" "$scratch/externals"
+    runner_dir=$scratch
+fi
+run_sh="$runner_dir/run.sh"
 
 register_jit_runner() {
     local py_register reg_out reg_rc=0
@@ -429,25 +445,13 @@ run_post_job_cleanup() {
     fi
     cleaned_up=true
 
-    local cleanup_bin=${BUNNY_CLEANUP_SCRIPT:-/usr/local/bin/bunny-cleanup-job}
-    if [[ -x $cleanup_bin ]]; then
-        local cleanup_rc=0
-        if [[ -n ${BK_BUNNY_BUILDS_DIR-} ]]; then
-            "$cleanup_bin" --post-job || cleanup_rc=$?
-        else
-            BK_BUNNY_BUILDS_DIR="$work_dir" "$cleanup_bin" --post-job || cleanup_rc=$?
-        fi
-        if (( cleanup_rc != 0 )); then
-            printf 'bunny runner: warning: post-job cleanup exited with status %s\n' "$cleanup_rc" >&2
-        fi
-    fi
+    run_disk_cleanup --post-job ||
+        printf 'bunny runner: warning: post-job cleanup exited with status %s\n' "$?" >&2
 }
 
-if [[ $work_dir == /* ]]; then
-    mkdir -p -- "$work_dir" || fail_runtime "could not create GitHub Actions work directory"
-fi
+mkdir -p -- "$work_dir" || fail_runtime "could not create GitHub Actions work directory"
 
-if [[ -z $_gh_jit_config ]]; then
+if [[ -z $caught_signal && -z $_gh_jit_config ]]; then
     register_jit_runner
 fi
 
