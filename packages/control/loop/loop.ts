@@ -224,9 +224,14 @@ async function observe(
   queueAgentsCache?: Map<string, Promise<Registration[]>>,
   bunnyCache?: BunnyPassCache,
 ): Promise<Observed> {
-  const routing = routingBackendFor(pool, { store: deps.store });
-  const cacheKey =
-    pool.routingBackend === "buildkite"
+  const routing = routingBackendFor(pool, {
+    store: deps.store,
+    runners: pool.runners,
+  });
+  const source = pool.runners.find((r) => r.previousQueue)?.previousQueue;
+  const cacheKey = source
+    ? JSON.stringify([pool.poolId, pool.queueId, source.queueId])
+    : pool.routingBackend === "buildkite"
       ? pool.queueId
       : "supervisor:" + pool.poolId;
   let registrations: Registration[] | null = null;
@@ -238,7 +243,9 @@ async function observe(
       queueAgentsCache?.set(cacheKey, pending);
     }
     registrations = (await pending).filter(
-      ({ queue }) => queue === pool.queueKey,
+      ({ queue }) =>
+        queue === pool.queueKey ||
+        (source !== undefined && queue === source.queueKey),
     );
   } catch (error) {
     readFailure = "agent-list";
@@ -422,7 +429,7 @@ async function observe(
         routing.isReady(
           agent,
           runner.appId,
-          pool.queueKey,
+          runner.previousQueue?.queueKey ?? pool.queueKey,
           runner.releaseVersion ?? pool.desiredVersion,
         ),
       );
@@ -507,7 +514,7 @@ async function observe(
         routing.isReady(
           registration,
           runner.appId,
-          pool.queueKey,
+          runner.previousQueue?.queueKey ?? pool.queueKey,
           runner.releaseVersion ?? pool.desiredVersion,
         )
       ) {
@@ -568,7 +575,7 @@ async function observe(
       routing.isReady(
         registration,
         runner.appId,
-        pool.queueKey,
+        runner.previousQueue?.queueKey ?? pool.queueKey,
         runner.releaseVersion ?? pool.desiredVersion,
       )
     ) {
@@ -1471,7 +1478,16 @@ async function passPool(
   } else {
     let schedule = scheduleState(pool, now);
     let availability = resolveAvailability(schedule, pool.override, now);
+    // Destination demand alone cannot size a split pool. Keep the current
+    // capacity through replacement. Stops, closed schedules and caps still apply.
+    const moving =
+      pool.runners.some((r) => r.previousQueue) &&
+      availability.open &&
+      !budget.shutdown &&
+      !pool.fleetStop &&
+      !pool.powerOff;
     if (
+      !moving &&
       policy.mode === "queue" &&
       availability.open &&
       !budget.shutdown &&
@@ -1549,7 +1565,7 @@ async function passPool(
         // A shutdown hold drains the pool to zero through the usual retirement path.
         shutdownHold: budget.shutdown,
       });
-      const target = clampCapacity(demand.count, {
+      const target = clampCapacity(moving ? managedCount : demand.count, {
         perPoolAdmin: pool.poolCeiling!,
         perPoolOperating: pool.operatingMaximum ?? pool.poolCeiling!,
         fleetRemainingForPool: Math.max(
@@ -1674,7 +1690,7 @@ async function passPool(
         }>
       | undefined;
     let podScaleDownRunnerIds: string[] | undefined;
-    if (!budget.shutdown && !fleetStop) {
+    if (!moving && !budget.shutdown && !fleetStop) {
       const podCounts = new Map<string, number>();
       for (const podId of observed.runnerPodIds.values()) {
         podCounts.set(podId, (podCounts.get(podId) ?? 0) + 1);
@@ -2561,6 +2577,8 @@ async function upgrade(
     steady + candidateCapacity <=
       Math.min(pool.poolCeiling!, pool.operatingMaximum ?? pool.poolCeiling!) &&
     fleetOccupied + candidateCapacity <= fleetCeiling;
+  if (candidate.previousQueue && !room)
+    return { poolId: pool.poolId, outcome: "upgrade-waiting-for-room" };
   // Keep the image pin and register the successor before retiring a reporting runner.
   const drift = observed.driftedRunners.get(candidate.runnerId);
   if (
@@ -2590,7 +2608,8 @@ async function upgrade(
       drift === "restart" ? candidate.supervisorRestartAt : null,
     );
   }
-  // A saved runner setup has no reduced-capacity approval to wait for. The engine creates the successor
+  // Moving queues always require a verified successor before retirement.
+  // Other saved runner setups can proceed with reduced capacity. The engine creates the successor
   // first when the pool, fleet and account have room, and otherwise retires the idle runner first, even a
   // pool's only one, so a pool at its ceiling still rolls over. One that needed attention waits for the
   // next save instead of failing again every pass.
@@ -2613,7 +2632,7 @@ async function upgrade(
         runnerId: candidate.runnerId,
         steady,
         configRevision: pool.configRevision,
-        retireFirst: true,
+        ...(candidate.previousQueue ? {} : { retireFirst: true }),
       },
       candidate.runnerId,
       now,
@@ -2623,6 +2642,7 @@ async function upgrade(
   // Approval to lose one runner can temporarily empty a one-runner pool. Larger pools must
   // keep another working runner. The engine still creates first whenever quota and ceilings allow.
   const retireFirst =
+    !candidate.previousQueue &&
     pool.reducedCapacityUpgrade &&
     (steady === 1 ||
       [...observed.workingRunners].some(

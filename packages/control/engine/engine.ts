@@ -374,7 +374,11 @@ class Stepper {
     readonly state: EngineState,
     readonly now: number,
   ) {
-    this.routing = routingBackendFor(state.pool, { store: deps.store, lease });
+    this.routing = routingBackendFor(state.pool, {
+      runners: state.runners,
+      store: deps.store,
+      lease,
+    });
     this.generation = state.operation.generation;
     this.phase = state.operation.phase;
   }
@@ -2371,7 +2375,8 @@ async function agentPause(step: Stepper): Promise<AdvanceResult> {
     ).filter(
       (registration) =>
         registration.bunnyAppId === runner.appId &&
-        registration.queue === state.pool.queueKey,
+        registration.queue ===
+          (runner.previousQueue?.queueKey ?? state.pool.queueKey),
     );
   } catch {
     return step.later(now + pollMs, "registration-unknown");
@@ -2651,7 +2656,10 @@ async function observeDrain(
   state: EngineState,
   retirement: RetirementState,
 ): Promise<DrainObservation> {
-  const routing = routingBackendFor(state.pool, { store: deps.store });
+  const routing = routingBackendFor(state.pool, {
+    runners: state.runners,
+    store: deps.store,
+  });
   const { plan } = retirement;
   const spare = (state.operation.target as { spare?: Spare }).spare;
   const observedAt = deps.now();
@@ -3342,7 +3350,10 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
     const retireFirst =
       (state.operation.target as { retireFirst?: unknown }).retireFirst ===
       true;
-    if (state.operation.initiatorType === "system" && !retireFirst)
+    if (
+      runner.previousQueue ||
+      (state.operation.initiatorType === "system" && !retireFirst)
+    )
       return step.finish(
         "deferred",
         !quotaRoom && isReleaseUpgrade(state.operation)
@@ -3467,7 +3478,12 @@ async function bindRetirement(
       ) ||
       registrations.some(
         (reg) =>
-          !step.routing.isReady(reg, appId, state.pool.queueKey, release),
+          !step.routing.isReady(
+            reg,
+            appId,
+            runner.previousQueue?.queueKey ?? state.pool.queueKey,
+            release,
+          ),
       )
     )
       return "unknown";
@@ -3492,7 +3508,7 @@ async function bindRetirement(
         release: registration.runnerRelease,
         podId: other.length ? (registration.bunnyPodId ?? "") : pod,
         agentId: registration.id,
-        queueId: state.pool.queueKey,
+        queueId: runner.previousQueue?.queueKey ?? state.pool.queueKey,
         activityScope: "runner",
         activityGeneration: runner.activityGeneration,
         ...(shutdown ? { shutdown: true } : {}),
@@ -3823,7 +3839,10 @@ async function readRunnerHealth(
   apps: ReadonlySet<string>,
   firstMatchOnly: boolean,
 ): Promise<RunnerHealth> {
-  const routing = routingBackendFor(state.pool, { store: deps.store });
+  const routing = routingBackendFor(state.pool, {
+    runners: state.runners,
+    store: deps.store,
+  });
   if (!apps.size) return "not-working";
   try {
     const registrations = await routing.listRegistrations(
@@ -3835,7 +3854,9 @@ async function readRunnerHealth(
       if (
         !registration.bunnyAppId ||
         !apps.has(registration.bunnyAppId) ||
-        registration.queue !== state.pool.queueKey ||
+        registration.queue !==
+          (state.runners.find((r) => r.appId === registration.bunnyAppId)
+            ?.previousQueue?.queueKey ?? state.pool.queueKey) ||
         registration.connectionState !== "connected"
       )
         continue;

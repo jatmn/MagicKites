@@ -7740,3 +7740,48 @@ test.each([false, true])(
     }
   },
 );
+
+async function movingPool(ceiling: number) {
+  const f = await fixture({ poolCeiling: ceiling });
+  const [runner] = await poolOf(f, 1);
+  if (!runner?.appId || !f.registrations[0]) throw new Error("missing fixture");
+  f.observe.run(
+    "UPDATE runners SET previous_queue_json = json_object('clusterId','cluster','queueId','source','queueKey','old')",
+  );
+  f.observe.run("UPDATE pools SET config_revision=1 WHERE pool_id='pool-a'");
+  f.registrations[0].queue = "old";
+  const list = f.deps.buildkite.listAgents;
+  f.deps.buildkite.listAgents = async (id) =>
+    (await list(id)).filter(
+      ({ queue }) => queue === (id === "source" ? "old" : "queue-pool-a"),
+    );
+  const operation = await f.submit(
+    "pool-a",
+    "replace-runner",
+    { runnerId: runner.id, retireFirst: true },
+    runner.id,
+  );
+  return { f, operation, originalApp: runner.appId };
+}
+test("a live queue move never retires the source first, including a manual retry", async () => {
+  const { f, operation } = await movingPool(1);
+  expect((await advance(f.deps, operation)).outcome).toBe(
+    "replacement-headroom",
+  );
+  expect(f.calls.pause).toEqual([]);
+  expect(f.calls.remove).toEqual([]);
+});
+test("a live queue move verifies the successor on the destination and resumes the old queue drain after restart", async () => {
+  const { f, operation, originalApp } = await movingPool(2);
+  expect((await advance(f.deps, operation)).outcome).toBe("replacement-first");
+  expect((await run(f, operation, true, 40, "retirement-started")).at(-1)).toBe(
+    "retirement-started",
+  );
+  expect(f.calls.create.at(-1)?.environment.BUILDKITE_AGENT_QUEUE).toBe(
+    "queue-pool-a",
+  );
+  f.restart();
+  expect((await run(f, operation, false, 40)).at(-1)).toBe("done");
+  expect(f.calls.remove).toEqual([originalApp]);
+  expect(f.runners().filter(({ state }) => state === "ready")).toHaveLength(1);
+});
