@@ -13,6 +13,7 @@ import {
   createPool,
   markRunnerAppMissing,
   setPoolConfiguration,
+  setFleetCapacity,
 } from "../../../packages/control/store/operations.ts";
 import { syncBuildkiteJobs } from "../../../packages/control/store/work-orders.ts";
 import { recordJobResources } from "../../../packages/control/store/telemetry.ts";
@@ -2191,6 +2192,127 @@ test("late intake completion cannot clear a newer resume for the same pool", asy
   ).toMatchObject([{ pendingResume: true }, { pendingResume: false }]);
   const snapshot = await (await h.get("/v1/jobs", 200)).json();
   expect(snapshot.pools[0].intakeResumePending).toBe(true);
+});
+
+test("a rolling queue keeps old jobs scoped and retries intake discovery across both queues", async () => {
+  const h = await createTestHarness();
+  await setFleetCapacity(h.store, {
+    applicationQuota: 4,
+    fleetCeiling: 4,
+    expectedRevision: 0,
+    actorId: "100",
+    now: 1,
+  });
+  expect(
+    await setPoolConfiguration(h.store, {
+      poolId: "pool-a",
+      revision: 1,
+      actor: "100",
+      now: 2,
+      queue: {
+        clusterId: "00000000-0000-4000-8000-000000000010",
+        queueId: "next",
+        queueKey: "next-key",
+      },
+      token: new Uint8Array([1]),
+      rollQueue: true,
+    }),
+  ).toBe("saved");
+  await h.store.runBatch([
+    {
+      sql: `INSERT INTO runners (runner_id,pool_id,slot,planned_name,app_id,release_digest,state,create_request_key,created_at)
+      VALUES ('new','pool-a',2,'ci-02','app-new','digest','ready','next',2)`,
+    },
+  ]);
+  const old = await h.buildkite.getAgent(agentAId);
+  const next = {
+    ...old,
+    id: "agent-new",
+    queue: "next-key",
+    bunnyAppId: "app-new",
+  };
+  let failed = false;
+  h.buildkite.getAgent = async (id) => (id === agentAId ? old : next);
+  h.routeOptions.readPools = createFleetReader({
+    store: h.store,
+    now: () => h.routeOptions.now?.() ?? 0,
+    bunny: {
+      getOverview: async () => {
+        throw new Error("Bunny offline");
+      },
+    },
+    buildkite: {
+      ...h.buildkite,
+      listAgents: async (id) => {
+        if (id === "next") return [next];
+        if (failed) throw new ProviderError("unavailable");
+        return [old];
+      },
+    },
+  });
+  const destinationJob = "00000000-0000-4000-8000-000000001013";
+  const onNext = { queue: "next-key", agentQueryRules: ["queue=next-key"] };
+  h.liveSnapshot.waiting.push(
+    makeJob({
+      ...onNext,
+      id: "00000000-0000-4000-8000-000000001012",
+      priority: 2,
+    }),
+    makeJob({ ...onNext, id: destinationJob, priority: 1 }),
+  );
+  const jobs = (await (await h.get("/v1/jobs", 200)).json()) as JobsSnapshot;
+  expect(jobs.waiting.find((j) => j.id === waitingJob1Id)?.position).toBe(1);
+  expect(jobs.waiting.find((j) => j.queue === "next-key")?.position).toBe(1);
+  const moveUp = async (jobId: string) =>
+    (
+      await h.post(
+        "/v1/jobs/reorder",
+        {
+          jobId,
+          poolId: "pool-a",
+          pipelineSlug: "app",
+          buildNumber: 12,
+          direction: "up",
+        },
+        200,
+      )
+    ).json();
+  expect(await moveUp(waitingJob3Id)).toMatchObject({
+    oldPosition: 3,
+    newPosition: 2,
+    priority: 6,
+  });
+  expect(await moveUp(destinationJob)).toMatchObject({
+    oldPosition: 2,
+    newPosition: 1,
+    priority: 3,
+  });
+  expect(jobs.running[0]).toMatchObject({
+    poolId: "pool-a",
+    queue: "ci-linux",
+    runnerId: "runner-1",
+  });
+  const toggle = (paused: boolean) =>
+    h.post("/v1/jobs/intake", { poolId: "pool-a", paused }, 200);
+  await toggle(true);
+  expect(h.calls.pausedAgents.toSorted()).toEqual([agentAId, next.id]);
+  failed = true;
+  h.advance(10_001);
+  await toggle(false);
+  expect(h.calls.resumedAgents).toEqual([]);
+  h.restart();
+  failed = false;
+  h.advance(10_001);
+  h.pauseNotes.set(agentAId, "operator");
+  await h.route.syncPausedIntake();
+  expect(h.calls.resumedAgents).toEqual([next.id]);
+  expect(h.pauseNotes.get(agentAId)).toBe("operator");
+  h.pauseNotes.delete(agentAId);
+  await toggle(true);
+  h.pauseNotes.set(next.id, "operator");
+  await toggle(false);
+  expect(h.calls.resumedAgents).toEqual([next.id, agentAId]);
+  expect(h.pauseNotes.get(next.id)).toBe("operator");
 });
 
 test("resume discovers held agents after an empty stale queue and restart", async () => {

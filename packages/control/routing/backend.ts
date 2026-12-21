@@ -433,6 +433,7 @@ class MovingBuildkiteBackend extends BuildkiteBackend {
     private destination: string,
     private previous: BuildkitePoolQueue,
     private runners: readonly RoutedApp[],
+    private includeExternal: boolean,
   ) {
     super();
   }
@@ -467,7 +468,7 @@ class MovingBuildkiteBackend extends BuildkiteBackend {
       read(this.previous.queueId),
     ]);
     const seen = new Set<string>();
-    const managed: Registration[] = [];
+    const listed: Registration[] = [];
     for (const [agents, key] of [
       [current, this.destination],
       [previous, this.previous.queueKey],
@@ -475,13 +476,18 @@ class MovingBuildkiteBackend extends BuildkiteBackend {
       for (const agent of agents) {
         if (seen.has(agent.id)) throw new ProviderError("invalid-response");
         seen.add(agent.id);
-        if (!agent.bunnyAppId || !expected.has(agent.bunnyAppId)) continue;
+        if (!agent.bunnyAppId || !expected.has(agent.bunnyAppId)) {
+          // External agents can accept direct jobs, but never count towards
+          // managed capacity or participate in retirement.
+          if (this.includeExternal && agent.queue === key) listed.push(agent);
+          continue;
+        }
         if (agent.queue !== key || expected.get(agent.bunnyAppId) !== key)
           throw new ProviderError("invalid-response");
-        managed.push(agent);
+        listed.push(agent);
       }
     }
-    return managed;
+    return listed;
   }
 }
 
@@ -498,6 +504,11 @@ export function routingBackendFor(
   const runners = control?.runners;
   const previous = runners?.find((r) => r.previousQueue)?.previousQueue;
   return runners && previous && pool.queueKey
-    ? new MovingBuildkiteBackend(pool.queueKey, previous, runners)
+    ? new MovingBuildkiteBackend(
+        pool.queueKey,
+        previous,
+        runners,
+        control?.fleet === true,
+      )
     : buildkite;
 }

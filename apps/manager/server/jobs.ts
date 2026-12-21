@@ -1,6 +1,10 @@
 import type { AuthenticatedPrincipal } from "../auth/github.ts";
 import type { Capability, GitHubGrants, GrantSummary } from "../auth/grants.ts";
-import type { PoolSnapshot, ReportedSnapshot } from "../fleet/routes.ts";
+import type {
+  PoolSnapshot,
+  QueueAgentSnapshot,
+  ReportedSnapshot,
+} from "../fleet/routes.ts";
 import { isBunnyReadyStatus } from "./observe.ts";
 import { supervisorId } from "../../../packages/control/routing/backend.ts";
 import {
@@ -778,12 +782,15 @@ function supervisorUsage(
 
 function findRunnerForJob(
   job: BuildkiteLiveJob,
-  owner: PoolSnapshot | null,
+  assignment: JobRoute | undefined,
   reported?: (podId: string) => ReportedSnapshot | null,
   siblings?: readonly (PoolSnapshot | undefined)[],
 ) {
+  const owner = assignment?.pool;
+  const expectedQueue = assignment?.queueKey ?? job.queue;
   const unmatched = {
     pool: null,
+    queue: expectedQueue,
     runnerId: null,
     runnerName: job.agentName,
     usage: null,
@@ -807,6 +814,8 @@ function findRunnerForJob(
     )
       return unmatched;
     for (const runner of pool.current?.runners ?? []) {
+      const queue = runner.previousQueue ?? pool.queue;
+      if (expectedQueue && queue !== expectedQueue) continue;
       for (const pod of runner.pods) {
         const agent = pod.agent;
         if (!agent || agent === "unknown" || pod.agentAmbiguous) continue;
@@ -821,6 +830,7 @@ function findRunnerForJob(
     const { pool, runner, pod } = match;
     return {
       pool,
+      queue: runner.previousQueue ?? pool.queue,
       runnerId: runner.id,
       runnerName: runner.name,
       usage: runnerUsage(pool, runner, pod, reported?.(pod.id)),
@@ -832,10 +842,15 @@ function findRunnerForJob(
   const queueAgent = job.agentId
     ? owner.queueAgents?.find((agent) => agent.id === job.agentId)
     : owner.queueAgents?.find((agent) => agent.job?.id === job.id);
+  const agent =
+    queueAgent && (queueAgent.queue ?? owner.queue) === expectedQueue
+      ? queueAgent
+      : undefined;
   return {
     ...unmatched,
     pool: owner,
-    runnerName: queueAgent?.name ?? job.agentName,
+    runnerId: agent?.managed ? (agent.runnerId ?? null) : null,
+    runnerName: agent?.name ?? job.agentName,
   };
 }
 
@@ -857,13 +872,13 @@ function synthesizeRunningFromFleet(
           buildId: "",
           buildNumber: 0,
           pipelineSlug: "",
-          pipelineName: pool.queue,
+          pipelineName: runner.previousQueue ?? pool.queue,
           repository: null,
           label: agent.job.label,
           webUrl: agent.job.webUrl,
           poolId: pool.id,
           poolName: pool.name,
-          queue: pool.queue,
+          queue: runner.previousQueue ?? pool.queue,
           runnerId: runner.id,
           runnerName: runner.name,
           agentId: agent.id,
@@ -1049,14 +1064,16 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
   // Verify the registration and current pause owner before every mutation.
   async function setAgentIntake(
     pool: PoolSnapshot,
-    id: string,
+    agent: QueueAgentSnapshot,
     setting: Intake,
     signal: AbortSignal,
   ) {
+    const id = agent.id;
     const registration = await options.buildkite.getAgent(id, signal);
     signal.throwIfAborted();
     if (
-      registration.queue !== pool.queue ||
+      registration.id !== id ||
+      registration.queue !== (agent.queue ?? pool.queue) ||
       !registration.bunnyAppId ||
       registration.connectionState !== "connected"
     )
@@ -1067,10 +1084,13 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
           sql: `SELECT 1 FROM runners r JOIN pools p USING (pool_id)
             WHERE r.pool_id = $pool AND r.app_id = $app AND r.deleted_at IS NULL
             AND r.app_missing = 0 AND r.supervised = 0 AND p.archived_at IS NULL
-            AND p.queue_key = $queue AND p.routing_backend <> 'github'`,
+            AND p.routing_backend <> 'github'
+            AND ($runner IS NULL OR r.runner_id = $runner)
+            AND coalesce(json_extract(r.previous_queue_json,'$.queueKey'), p.queue_key) = $queue`,
           args: {
             $pool: pool.id,
             $app: registration.bunnyAppId,
+            $runner: agent.runnerId ?? null,
             $queue: registration.queue,
           },
         },
@@ -1205,9 +1225,8 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       ).catch(() => []));
     const work: {
       pool: PoolSnapshot;
-      id: string;
+      agent: QueueAgentSnapshot | { id: string; missing: true };
       setting: Intake;
-      missing?: true;
     }[] = [];
     for (const pool of pools) {
       const setting = selected.get(pool.id);
@@ -1226,7 +1245,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
           if (setting.pending) {
             for (const id of setting.pending)
               if (!connectedIds.has(id) && !changingAgents.has(id))
-                work.push({ pool, id, setting, missing: true });
+                work.push({ pool, agent: { id, missing: true }, setting });
           } else setting.pending = connectedIds;
         }
       }
@@ -1242,7 +1261,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
           )
             continue;
         } else if (setting.pending && !setting.pending.has(agent.id)) continue;
-        work.push({ pool, id: agent.id, setting });
+        work.push({ pool, agent, setting });
       }
     }
     // A slow first queue must not starve later pools on each pass.
@@ -1250,7 +1269,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       ? 0
       : Math.max(
           0,
-          work.findIndex((item) => item.id === nextIntakeAgent),
+          work.findIndex((item) => item.agent.id === nextIntakeAgent),
         );
     let index = 0;
     const affected: string[] = [];
@@ -1258,13 +1277,14 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       while (!signal.aborted && index < work.length) {
         const item = work[(first + index++) % work.length];
         if (!item) return;
-        const { pool, id, setting } = item;
+        const { pool, agent, setting } = item;
+        const { id } = agent;
         if (intake.get(pool.id) !== setting || changingAgents.has(id)) continue;
         changingAgents.add(id);
         try {
-          const changed = await (item.missing
+          const changed = await ("missing" in agent
             ? checkMissingAgent(pool.id, id, signal)
-            : setAgentIntake(pool, id, setting, signal));
+            : setAgentIntake(pool, agent, setting, signal));
           if (changed === "retry") continue;
           if (!setting.paused) setting.pending?.delete(id);
           if (changed) affected.push(id);
@@ -1289,7 +1309,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     if (!request)
       nextIntakeAgent =
         index < work.length
-          ? work[(first + index) % work.length]?.id
+          ? work[(first + index) % work.length]?.agent.id
           : undefined;
     // Persist completion before forgetting it. A concurrent toggle may replace
     // a setting while the write is in flight, including with another resume.
@@ -1576,7 +1596,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         : undefined;
       return findRunnerForJob(
         job,
-        resolveQueue(job)?.pool ?? null,
+        resolveQueue(job),
         options.reported,
         siblings?.map((id) => byPool.get(id)),
       );
@@ -1624,7 +1644,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
           webUrl: job.webUrl,
           poolId,
           poolName: matched.pool?.name ?? null,
-          queue: job.queue ?? matched.pool?.queue ?? null,
+          queue: job.queue ?? matched.queue ?? matched.pool?.queue ?? null,
           runnerId: matched.runnerId,
           runnerName: matched.runnerName,
           agentId: job.agentId,
@@ -1805,7 +1825,9 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
           !queueAgents ||
           pool.queueAgentsStale ||
           pool.current?.agentsReadable === false ||
-          (queue !== pool.queue && !queueAgents.length)
+          (queue !== pool.queue &&
+            queue !== pool.previousQueue &&
+            !queueAgents.length)
         )
           return "Waiting in Buildkite";
         return queueAgents.some(

@@ -1165,7 +1165,7 @@ test("shows hand-deployed agents on the pool queue when provider writes are off"
   expect(calls.overview).toBe(0);
 });
 
-test("powered-off Jobs distinguishes an unread source queue from an empty destination", async () => {
+test("powered-off Jobs distinguishes external capacity, empty queues and a failed refresh", async () => {
   const f = await fixture();
   await f.lease.step();
   seed(f.observe);
@@ -1195,6 +1195,13 @@ test("powered-off Jobs distinguishes an unread source queue from an empty destin
     (await (await f.send("/v1/jobs", { headers })).json()).waiting;
   expect(await waiting()).toMatchObject([
     { queue: "ci-linux", waitingReason: "Waiting in Buildkite" },
+    { queue: "other", waitingReason: "Pool intake paused" },
+  ]);
+
+  f.advance(16_000);
+  f.providers.agents = async () => [];
+  expect(await waiting()).toMatchObject([
+    { queue: "ci-linux", waitingReason: "Pool intake paused" },
     { queue: "other", waitingReason: "Pool intake paused" },
   ]);
 
@@ -1883,6 +1890,71 @@ test("counts a missing list registration confirmed connected by a direct lookup"
   expect(disconnected.pools[0]).toMatchObject({
     queueAgents: [],
     runners: [{ pods: [{ agent: { id: agentId, connection: "offline" } }] }],
+  });
+});
+
+test("a rolling queue observes only the right registration for each app and keeps failures unknown", async () => {
+  const { send, lease, observe, providers, calls, advance } = await fixture();
+  await lease.step();
+  seed(observe);
+  observe.run(
+    `UPDATE runners SET previous_queue_json = (SELECT json_object('clusterId',cluster_id,'queueId',queue_id,'queueKey',queue_key) FROM pools WHERE pool_id='pool-a')`,
+  );
+  observe.run(
+    "UPDATE pools SET queue_id='next', queue_key='next-key' WHERE pool_id='pool-a'",
+  );
+  observe.run(`INSERT INTO runners (runner_id,pool_id,slot,planned_name,app_id,release_digest,state,create_request_key,created_at)
+    VALUES ('new','pool-a',2,'ci-02','app-new','digest','ready','next',2)`);
+  const successor = registration({
+    id: "agent-new",
+    bunnyAppId: "app-new",
+    queue: "next-key",
+  });
+  const old = registration();
+  providers.agents = async (id) =>
+    id === "next"
+      ? [successor]
+      : [old, registration({ id: "unmanaged", bunnyAppId: "elsewhere" })];
+  const session = await signIn(send);
+  const pool = async () =>
+    (
+      await (
+        await send("/v1/pools/pool-a", { headers: { Cookie: session } })
+      ).json()
+    ).pool;
+  const observed = await pool();
+  expect(observed).toMatchObject({
+    queue: "next-key",
+    previousQueue: "ci-linux",
+    agentsReadable: true,
+    runners: [
+      { previousQueue: "ci-linux", pods: [{ agent: { id: agentId } }] },
+      { pods: [{ agent: { id: "agent-new" } }] },
+    ],
+  });
+  expect(observed.queueAgents).toMatchObject([
+    { id: "agent-new", managed: true, runnerId: "new", queue: "next-key" },
+    { id: agentId, managed: true, runnerId: "runner-a", queue: "ci-linux" },
+    { id: "unmanaged", managed: false, queue: "ci-linux" },
+  ]);
+  expect(calls.agents).toBe(2);
+  advance(10_001);
+  providers.agents = async (id) => (id === "next" ? [successor] : []);
+  providers.agent = async () => old;
+  expect((await pool()).runners[0].pods[0].agent.id).toBe(agentId);
+  advance(10_001);
+  providers.agents = async (id) =>
+    id === "next" ? [successor] : [registration({ id: successor.id })];
+  expect(await pool()).toMatchObject({
+    queueAgents: null,
+    agentsReadable: false,
+  });
+  observe.run(
+    "UPDATE runners SET state='deleted',deleted_at=3 WHERE runner_id='runner-a'",
+  );
+  expect(await pool()).toMatchObject({
+    queue: "next-key",
+    queueAgents: [{ id: "agent-new" }],
   });
 });
 
