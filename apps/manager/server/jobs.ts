@@ -573,12 +573,15 @@ function acceptsGitHub(pool: PoolSnapshot) {
   return pool.routingBackend === "shared" || pool.routingBackend === "github";
 }
 
+function jobQueue(job: Pick<BuildkiteLiveJob, "queue" | "agentQueryRules">) {
+  return job.queue ?? (job.agentQueryRules.length === 0 ? "default" : null);
+}
+
 function matchPoolForJob(
   job: Pick<BuildkiteLiveJob, "queue" | "agentQueryRules">,
   pools: readonly PoolSnapshot[],
 ): PoolSnapshot | null {
-  const targetQueue =
-    job.queue ?? (job.agentQueryRules.length === 0 ? "default" : null);
+  const targetQueue = jobQueue(job);
   if (!targetQueue) return null;
   return (
     pools.find(
@@ -1381,7 +1384,17 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         atMaximum,
       });
 
+      const directPositions = new Map<string | null, number>();
       jobs.forEach((job, index) => {
+        const queue =
+          job.receiptId == null
+            ? jobQueue(job)
+            : (job.queue ?? pool?.queue ?? null);
+        let position = index + 1;
+        if (job.receiptId == null && !job.providerOnly) {
+          position = (directPositions.get(queue) ?? 0) + 1;
+          directPositions.set(queue, position);
+        }
         const waitSeconds =
           job.queuedAt !== null
             ? Math.max(0, Math.floor((time - job.queuedAt) / 1_000))
@@ -1400,7 +1413,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
           ...(job.trigger !== undefined ? { trigger: job.trigger } : {}),
           poolId: pool?.id ?? null,
           poolName: pool?.name ?? null,
-          queue: job.queue ?? pool?.queue ?? null,
+          queue,
           agentQueryRules: job.agentQueryRules,
           priority: job.priority,
           ...(job.source !== undefined ? { source: job.source } : {}),
@@ -1417,7 +1430,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
           ...(job.prioritySource !== undefined
             ? { prioritySource: job.prioritySource }
             : {}),
-          position: index + 1,
+          position,
           queuedAt: job.queuedAt,
           waitSeconds,
           waitingReason: job.providerOnly
@@ -2223,7 +2236,9 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
 
     const sameQueueJobs = resolved.live.waiting.filter((item) => {
       const itemPool = matchPoolForJob(item, resolved.allPools);
-      return (itemPool?.id ?? null) === poolId;
+      return (
+        itemPool?.id === poolId && jobQueue(item) === jobQueue(resolved.job)
+      );
     });
     const calc = computeReorderTarget(sameQueueJobs, jobId, direction);
     if (!calc) return reply({ error: "job-not-found" }, 404);

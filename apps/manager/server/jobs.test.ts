@@ -649,6 +649,43 @@ test("jobs identifies when a fleet-only fallback cannot report queue depth", asy
   expect(result.pools.map((pool) => pool.poolId)).toEqual(["pool-a"]);
 });
 
+test("unmatched Buildkite queue positions restart on each queue, including default", async () => {
+  const h = await createTestHarness({
+    live: {
+      running: [],
+      recentFailed: [],
+      waiting: [
+        makeJob({
+          id: waitingJob1Id,
+          queue: "mac",
+          agentQueryRules: ["queue=mac"],
+          priority: 10,
+        }),
+        makeJob({
+          id: waitingJob2Id,
+          queue: null,
+          agentQueryRules: [],
+          priority: 5,
+        }),
+        makeJob({
+          id: waitingJob3Id,
+          queue: "default",
+          agentQueryRules: ["queue=default"],
+          priority: 1,
+        }),
+      ],
+    },
+  });
+  const result = (await (await h.get("/v1/jobs", 100)).json()) as JobsSnapshot;
+  expect(
+    result.waiting.map(({ queue, position }) => [queue, position]),
+  ).toEqual([
+    ["mac", 1],
+    ["default", 1],
+    ["default", 2],
+  ]);
+});
+
 test("GET /v1/jobs returns live running, waiting with reasons, recent failed, runner usage, and enforces grant scoping", async () => {
   const h = await createTestHarness();
 
