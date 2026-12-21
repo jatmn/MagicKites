@@ -272,12 +272,11 @@ function ReleaseActions({
 function VersionStatus({ pool }: { pool: PoolReleaseView }) {
   const status = releaseStatus(pool);
   const { tone, label } = releaseStatuses[status];
-  const total = pool.runners || pool.rollout?.runners || 0;
   const updated = pool.runners - pool.outdated;
   const badge = (
     <StatusBadge tone={tone}>
       {status === "updating"
-        ? `${label} · ${updated} of ${total} runners`
+        ? `${label} · ${updated} of ${pool.runners} runners`
         : label}
     </StatusBadge>
   );

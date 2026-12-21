@@ -361,9 +361,20 @@ test("an updating pool shows its rollout blocker beside its progress, with a ret
     /aria-label="Retry update for pool linux"[^>]*disabled=""/,
   );
   expect(render(admin)).not.toContain("Retry update");
+  rolling.runners = rolling.outdated = 6;
+  Object.assign(rolling.rollout ?? {}, {
+    state: "replacing",
+    runners: 6,
+    remaining: 6,
+  });
+  expect(render(admin)).toContain("Updating · 0 of 6 runners");
+  // A setup-only replacement shares the rollout notice but has no release work.
   rolling.runners = rolling.outdated = 0;
-  Object.assign(rolling.rollout ?? {}, { state: "replacing", runners: 1 });
-  expect(render(admin)).toContain("Updating · 0 of 1 runners");
+  rolling.upgradeAvailable = false;
+  delete rolling.versions;
+  const setup = render(admin).split("<tr ")[2] ?? "";
+  expect(setup).not.toContain("Updating ·");
+  expect(setup).toContain("Pinned");
 });
 
 /** The Releases controller with a stubbed manager, recording what it renders. */

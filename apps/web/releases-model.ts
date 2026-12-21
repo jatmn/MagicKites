@@ -134,7 +134,7 @@ export function samePin(
 
 export function releaseStatus(pool: PoolReleaseView) {
   if (!pool.digest) return "unpinned";
-  if (pool.outdated > 0 || (!pool.runners && pool.rollout)) return "updating";
+  if (pool.outdated > 0) return "updating";
   if (pool.upgradeAvailable && pool.versions?.length) return "available";
   if (!pool.discoveryError && samePin(pool.versions?.[0], pool))
     return "current";
