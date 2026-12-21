@@ -191,6 +191,19 @@ test("renders observed usage against configured runner limits without leaking Bu
   ).toHaveLength(2);
   const [first] = rows;
   if (!first) throw new Error("Expected a runner");
+  const [unplanned] = containerRows([
+    { ...first.pool, runners: [{ ...first.runner, pods: [] }] },
+  ]);
+  if (!unplanned) throw new Error("Expected a podless runner");
+  expect(unplanned.pod.region).toBe("");
+  expect(renderRunnerTable(pools, [unplanned])).toContain(
+    "Region not recorded",
+  );
+  const diagnostics = renderToStaticMarkup(
+    <RunnerDiagnostics row={unplanned} />,
+  );
+  expect(diagnostics).not.toContain("Planned region");
+  expect(diagnostics).toContain("Not recorded");
   const detail = renderToStaticMarkup(<RunnerDiagnostics row={first} />);
   expect(detail).toContain("Custom · 1.25 cores / 512 MB");
   expect(detail).toContain("0.5 cores / 1.25 cores · 40%");
@@ -846,6 +859,7 @@ test("renders real runner lifecycle states, job links, failure reasons, and stal
           agentsReadable: true,
           runners: [
             {
+              plannedRegion: "la",
               id: "r-queued",
               name: "ci-queued",
               state: "creating",
@@ -854,6 +868,7 @@ test("renders real runner lifecycle states, job links, failure reasons, and stal
               pods: [],
             },
             {
+              plannedRegion: "la",
               id: "r-pulling",
               name: "ci-pulling",
               state: "starting",
@@ -926,6 +941,7 @@ test("renders real runner lifecycle states, job links, failure reasons, and stal
               pods: [
                 {
                   ...podDefaults,
+                  region: "LA",
                   id: "pod-failed",
                   firstSeenAt: now - 120_000,
                   status: "Running",
@@ -1002,17 +1018,24 @@ test("renders real runner lifecycle states, job links, failure reasons, and stal
       },
     ],
   });
-  for (const runner of pools[0]?.runners ?? [])
-    Object.assign(runner, { plannedRegion: "LA" });
   const rows = containerRows(pools, now);
   const tableHtml = renderRunnerTable(pools, rows);
   expect(rows.find((row) => row.runner.id === "r-queued")?.pod.region).toBe(
-    "LA",
+    "la",
   );
   expect(rows.find((row) => row.runner.id === "r-pulling")?.pod.region).toBe(
     "DE",
   );
-  expect(tableHtml).toContain("Planned · LA");
+  expect(tableHtml).toContain("Planned · la");
+  expect(tableHtml.match(/<option value="la"/gi)).toHaveLength(1);
+  for (const region of ["la", "LA"]) {
+    const filter = { ...initialRunnerTableState.filter, region };
+    const selected = selectRows(rows, filter, "worker", "ascending");
+    expect(selected.map((row) => row.worker)).toEqual([
+      "ci-failed",
+      "ci-queued",
+    ]);
+  }
   expect(tableHtml).toContain("Queued");
   expect(tableHtml).toContain("Pulling image");
   expect(tableHtml).toContain("Running job");

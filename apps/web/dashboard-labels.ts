@@ -81,6 +81,7 @@ export const jobsLabels = {
 } as const;
 
 export const fleetLabels = {
+  regionNotRecorded: "Region not recorded",
   runnerSetup: "Runner setup",
   runnerSetupTooltip:
     "Queue, region, name template, size limits and remote image builder.",

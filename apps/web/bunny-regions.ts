@@ -228,6 +228,10 @@ export function describeBunnyRegionCode(
 export const regionCodePattern = /^[A-Za-z0-9-]{1,32}$/;
 export const maxAdditionalRegions = 15;
 
+export function regionCodeKey(code: string) {
+  return code.trim().toUpperCase();
+}
+
 export function poolRegions(pool: {
   region: string;
   additionalRegions?: readonly string[] | undefined;
@@ -237,7 +241,7 @@ export function poolRegions(pool: {
 
 export function parseAdditionalRegions(primary: string, text: string) {
   const regions = text.trim() ? text.split(",").map((code) => code.trim()) : [];
-  const seen = new Set([primary.trim().toUpperCase()]);
+  const seen = new Set([regionCodeKey(primary)]);
   if (regions.length > maxAdditionalRegions)
     return {
       regions: [],
@@ -250,7 +254,7 @@ export function parseAdditionalRegions(primary: string, text: string) {
         error:
           "Separate codes with commas. Use 1 to 32 letters, digits or hyphens per code.",
       };
-    const key = code.toUpperCase();
+    const key = regionCodeKey(code);
     if (seen.has(key))
       return {
         regions: [],

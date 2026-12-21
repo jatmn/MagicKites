@@ -888,7 +888,10 @@ export function RunnerDiagnostics({
       [
         ["Pool", pool.name],
         ["Queue", pool.queue],
-        [pod.id ? "Region" : "Planned region", pod.region],
+        [
+          !pod.id && pod.region ? "Planned region" : "Region",
+          pod.region || "Not recorded",
+        ],
         ["Runner", runner.name],
         ["Size", runnerSizeLabel(row)],
         [

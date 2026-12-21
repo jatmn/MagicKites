@@ -1,4 +1,4 @@
-import { poolRegions } from "./bunny-regions.ts";
+import { poolRegions, regionCodeKey } from "./bunny-regions.ts";
 import { detailNoteClasses } from "./ui/form-section.tsx";
 import { LabeledSwitch } from "./ui/switch.tsx";
 import { noticeClasses } from "./ui/alert.tsx";
@@ -1019,7 +1019,11 @@ const RunnerRow = memo(
             {row.pool.name}
           </a>
           <span className={detailNoteClasses}>
-            {row.pod.id ? row.pod.region : `Planned · ${row.pod.region}`}
+            {!row.pod.region
+              ? fleetLabels.regionNotRecorded
+              : row.pod.id
+                ? row.pod.region
+                : `Planned · ${row.pod.region}`}
           </span>
         </TableCell>
         <TableCell>
@@ -1144,7 +1148,9 @@ export function RunnerTable({
     () => ({
       pool: choices(pools.map((pool) => [pool.id, pool.name])),
       size: choiceNames(rows.map((row) => runnerSizeLabel(row))),
-      region: choiceNames(rows.map((row) => row.pod.region)),
+      region: choiceNames(
+        rows.map((row) => regionCodeKey(row.pod.region)).filter(Boolean),
+      ),
       state: choiceNames(rows.map((row) => row.state)),
       release: choiceNames(
         rows.map((row) => runnerVersion(row.runner)).filter(Boolean),
@@ -1153,7 +1159,7 @@ export function RunnerTable({
     [pools, rows],
   );
   const activeFilter = useMemo(() => {
-    const current = { ...filter };
+    const current = { ...filter, region: regionCodeKey(filter.region) };
     for (const key of Object.keys(options) as Filter[]) {
       if (!options[key].some(([value]) => value === current[key]))
         current[key] = "";

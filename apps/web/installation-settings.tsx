@@ -4,6 +4,7 @@ import {
   describeBunnyRegionCode,
   formatBunnyRegion,
   poolRegions,
+  regionCodeKey,
 } from "./bunny-regions.ts";
 import {
   dashboardHref,
@@ -208,7 +209,7 @@ function Buildkite({ data, session, jobs, jobsError, refresh }: SettingsProps) {
 
 function regionStatus(capacity: boolean | null) {
   return capacity === null ? (
-    <StatusBadge tone="active">Configured</StatusBadge>
+    <StatusBadge tone="inactive">Capacity not reported</StatusBadge>
   ) : capacity ? (
     <StatusBadge tone="good">Capacity available</StatusBadge>
   ) : (
@@ -219,25 +220,29 @@ function regionStatus(capacity: boolean | null) {
 function Regions({ session, data }: SettingsProps) {
   const canCreate = session.capabilities.installation.includes("create-pool");
   const lookup = usePoolSetup(canCreate);
-  const regions = lookup.isError ? null : lookup.data?.regions;
-  const visible = [
-    ...new Set(
-      data?.pools
-        .filter((pool) =>
-          poolCapabilities(session, pool.id).includes("view-status"),
-        )
-        .flatMap(poolRegions),
-    ),
-  ];
-  const rows: { name: string; capacity: boolean | null }[] =
-    regions?.map((region) => ({
+  const regions = canCreate && !lookup.isError ? lookup.data?.regions : null;
+  const byRegion = new Map<
+    string,
+    { name: string; capacity: boolean | null }
+  >();
+  for (const region of regions ?? []) {
+    byRegion.set(regionCodeKey(region.id), {
       name: formatBunnyRegion(region).shortLabel,
       capacity: region.hasCapacity,
-    })) ??
-    visible.map((code) => ({
-      name: describeBunnyRegionCode(code),
-      capacity: null,
-    }));
+    });
+  }
+  for (const pool of data?.pools ?? []) {
+    if (!poolCapabilities(session, pool.id).includes("view-status")) continue;
+    for (const code of poolRegions(pool)) {
+      const key = regionCodeKey(code);
+      if (!byRegion.has(key))
+        byRegion.set(key, {
+          name: describeBunnyRegionCode(code),
+          capacity: null,
+        });
+    }
+  }
+  const rows = [...byRegion.values()];
   return (
     <FormSection title={regions ? "Regions" : "Pool regions"}>
       {canCreate && !lookup.isPending && !regions && (
