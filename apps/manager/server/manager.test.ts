@@ -2780,13 +2780,16 @@ test("a session store failure answers 503 and leaves the viewer signed in", asyn
     event: string;
     detail?: Record<string, string | number> | undefined;
   }> = [];
-  const { send, providers } = await seededFixture({
+  const { send, statusOf, providers } = await seededFixture({
     log: (event, detail) => logged.push({ event, detail }),
   });
   const user = await signedInReader(send);
   providers.sessionFailure = true;
   await user.get("/v1/fleet", 503);
-  await user.get("/v1/stream?skipInitial=1", 503);
+  // Status only: an unexpected stream would never end.
+  expect(
+    await statusOf("/v1/stream?skipInitial=1", { headers: user.headers }),
+  ).toBe(503);
   await user.get("/v1/session", 503);
   expect(logged).toContainEqual({
     event: "fleet-unavailable",
