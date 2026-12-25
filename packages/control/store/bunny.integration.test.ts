@@ -12,7 +12,11 @@ import {
   BunnyControlStoreError,
   ddlStatements,
 } from "./bunny";
-import { migrations, type OperationSubmission } from "./contracts";
+import {
+  migrations,
+  type LeaseIdentity,
+  type OperationSubmission,
+} from "./contracts";
 import { GuardFailedError } from "./batch";
 import { issueRunnerCredential, mintRunnerToken } from "./runner-credentials";
 import { reserveOrder, dispatchOrder, reportOrder } from "./work-orders";
@@ -68,14 +72,64 @@ function requireLoopbackReferenceUrl(raw: string): URL {
   return url;
 }
 
+/** A fetch whose requests go to the test's own handler. */
+const fakeFetch = (
+  handler: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>,
+): typeof fetch => Object.assign(handler, { preconnect: fetch.preconnect });
+
+type Step = { stmt: { sql: string } };
+
+const stepsOf = (init?: RequestInit) =>
+  (
+    JSON.parse(String(init?.body)) as {
+      requests: [{ batch: { steps: Step[] } }];
+    }
+  ).requests[0].batch.steps;
+
+/** The server's reply when every statement succeeds without rows. */
+const emptyReply = (steps: Step[]) => {
+  const step = {
+    cols: [],
+    rows: [],
+    affected_row_count: 0,
+    last_insert_rowid: null,
+  };
+  const result = {
+    step_results: steps.map(() => step),
+    step_errors: steps.map(() => null),
+  };
+  return Response.json({ results: [{ type: "ok", response: { result } }] });
+};
+
+/** Connects to a disposable reference database, which must be empty. */
+async function openReference(rawUrl: string, name: string) {
+  const url = requireLoopbackReferenceUrl(rawUrl);
+  const config = { url: url.toString(), authToken: "", timeout: 5_000 };
+  const observer = connect(config);
+  if (expectedSqliteVersion) {
+    const version = await observer
+      .prepare<{ version: string }>("SELECT sqlite_version() AS version")
+      .first("version");
+    expect(version).toBe(expectedSqliteVersion);
+  }
+  if (await observer.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").first()) {
+    throw new Error(`The ${name} must be empty`);
+  }
+  return {
+    config,
+    observer,
+    run: (sql: string) => observer.prepare(sql).run(),
+    all: (sql: string) => observer.prepare(sql).all(),
+  };
+}
+
 test("opening the Bunny store supplies a transport deadline by default", async () => {
   const observed = Promise.withResolvers<AbortSignal | null>();
-  const recordRequest: typeof fetch = Object.assign(
+  const recordRequest = fakeFetch(
     async (_input: RequestInfo | URL, init?: RequestInit) => {
       observed.resolve(init?.signal ?? null);
       throw new Error("Fixture stops the request before it leaves the process");
     },
-    { preconnect: fetch.preconnect },
   );
   await expect(
     BunnyControlStore.open({
@@ -92,41 +146,15 @@ test("Bunny bootstrap and signalled sessions use the credentials selected at ope
   const environmentToken = "fixture-environment-token";
   const explicitToken = "fixture-explicit-token";
   const requests: Array<{ url: string; authorization: string | null }> = [];
-  const recordRequest: typeof fetch = Object.assign(
+  const recordRequest = fakeFetch(
     async (input: RequestInfo | URL, init?: RequestInit) => {
       requests.push({
         url: String(input),
         authorization: new Headers(init?.headers).get("authorization"),
       });
-      const {
-        requests: [
-          {
-            batch: { steps },
-          },
-        ],
-      } = JSON.parse(String(init?.body)) as {
-        requests: [{ batch: { steps: unknown[] } }];
-      };
-      return Response.json({
-        results: [
-          {
-            type: "ok",
-            response: {
-              result: {
-                step_results: steps.map(() => ({
-                  cols: [],
-                  rows: [],
-                  affected_row_count: 0,
-                  last_insert_rowid: null,
-                })),
-                step_errors: steps.map(() => null),
-              },
-            },
-          },
-        ],
-      });
+      const steps = stepsOf(init);
+      return emptyReply(steps);
     },
-    { preconnect: fetch.preconnect },
   );
   const environment = [ENV_DATABASE_URL, ENV_DATABASE_AUTH_TOKEN].map(
     (name) => [name, process.env[name]] as const,
@@ -177,40 +205,14 @@ test("Bunny bootstrap and signalled sessions use the credentials selected at ope
 test("read-only batches use BEGIN DEFERRED, writes use BEGIN IMMEDIATE, and session calls reuse one Database client", async () => {
   const beginSqls: string[] = [];
   const signals: Array<AbortSignal | undefined> = [];
-  const recordRequest: typeof fetch = Object.assign(
+  const recordRequest = fakeFetch(
     async (_input: RequestInfo | URL, init?: RequestInit) => {
       signals.push(init?.signal ?? undefined);
-      const {
-        requests: [
-          {
-            batch: { steps },
-          },
-        ],
-      } = JSON.parse(String(init?.body)) as {
-        requests: [{ batch: { steps: Array<{ stmt: { sql: string } }> } }];
-      };
+      const steps = stepsOf(init);
       const begin = steps.find(({ stmt }) => stmt.sql.startsWith("BEGIN "));
       if (begin) beginSqls.push(begin.stmt.sql);
-      return Response.json({
-        results: [
-          {
-            type: "ok",
-            response: {
-              result: {
-                step_results: steps.map(() => ({
-                  cols: [],
-                  rows: [],
-                  affected_row_count: 0,
-                  last_insert_rowid: null,
-                })),
-                step_errors: steps.map(() => null),
-              },
-            },
-          },
-        ],
-      });
+      return emptyReply(steps);
     },
-    { preconnect: fetch.preconnect },
   );
 
   const origBatch = Database.prototype.batch;
@@ -270,48 +272,16 @@ test("read-only batches use BEGIN DEFERRED, writes use BEGIN IMMEDIATE, and sess
 });
 
 test("BunnyControlStore preserves TIMEOUT client error code without leaking raw transport details", async () => {
-  const timeoutFetch: typeof fetch = Object.assign(
-    async () => {
-      const error = new Error("secret internal host 10.0.0.99 timed out");
-      error.name = "TimeoutError";
-      throw error;
-    },
-    { preconnect: fetch.preconnect },
-  );
+  const timeoutFetch = fakeFetch(async () => {
+    const error = new Error("secret internal host 10.0.0.99 timed out");
+    error.name = "TimeoutError";
+    throw error;
+  });
   const store = await BunnyControlStore.open({
     url: "http://127.0.0.1:8080",
-    fetch: Object.assign(
-      async (_input: RequestInfo | URL, init?: RequestInit) => {
-        const {
-          requests: [
-            {
-              batch: { steps },
-            },
-          ],
-        } = JSON.parse(String(init?.body)) as {
-          requests: [{ batch: { steps: unknown[] } }];
-        };
-        return Response.json({
-          results: [
-            {
-              type: "ok",
-              response: {
-                result: {
-                  step_results: steps.map(() => ({
-                    cols: [],
-                    rows: [],
-                    affected_row_count: 0,
-                    last_insert_rowid: null,
-                  })),
-                  step_errors: steps.map(() => null),
-                },
-              },
-            },
-          ],
-        });
-      },
-      { preconnect: fetch.preconnect },
-    ),
+    fetch: fakeFetch(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      return emptyReply(stepsOf(init));
+    }),
   });
   expect(store).toBeDefined();
   await expect(
@@ -329,19 +299,10 @@ test("BunnyControlStore preserves TIMEOUT client error code without leaking raw 
 test.skipIf(!referenceUrl)(
   "runs the control store contract through the official SDK and sqld",
   async () => {
-    const url = requireLoopbackReferenceUrl(referenceUrl!);
-
-    const config = { url: url.toString(), authToken: "", timeout: 5_000 };
-    const observer = connect(config);
-    if (expectedSqliteVersion) {
-      const version = await observer
-        .prepare<{ version: string }>("SELECT sqlite_version() AS version")
-        .first("version");
-      expect(version).toBe(expectedSqliteVersion);
-    }
-    if (await observer.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").first()) {
-      throw new Error("The reference database must be empty");
-    }
+    const { config, observer, run, all } = await openReference(
+      referenceUrl!,
+      "reference database",
+    );
     const batch = Database.prototype.batch;
     const withoutForeignKeys = spyOn(
       Database.prototype,
@@ -366,34 +327,28 @@ test.skipIf(!referenceUrl)(
     expect(await second.claimLease("second", 60_000)).toBeNull();
     expect((await first.renewLease(initialLease, 60_000))?.fence).toBe(1);
 
-    await observer
-      .prepare("UPDATE manager_lease SET lease_until = 0 WHERE id = 1")
-      .run();
+    await run("UPDATE manager_lease SET lease_until = 0 WHERE id = 1");
     const takeover = (await second.claimLease("second", 60_000))!;
     expect(takeover.fence).toBe(2);
     expect(await first.renewLease(initialLease, 60_000)).toBeNull();
     expect(await first.releaseLease(initialLease)).toBe(false);
     expect(await first.applyMigrations(initialLease)).toBe(false);
 
-    await observer.prepare("CREATE TABLE runners (legacy INTEGER)").run();
+    await run("CREATE TABLE runners (legacy INTEGER)");
     await expect(second.applyMigrations(takeover)).rejects.toBeInstanceOf(
       BunnyControlStoreError,
     );
-    expect(
-      await observer.prepare("SELECT version FROM schema_migrations").all(),
-    ).toEqual([]);
+    expect(await all("SELECT version FROM schema_migrations")).toEqual([]);
     expect(
       await observer
         .prepare("SELECT name FROM sqlite_schema WHERE name = 'pools'")
         .first(),
     ).toBeNull();
-    await observer.prepare("DROP TABLE runners").run();
+    await run("DROP TABLE runners");
     expect(await second.applyMigrations(takeover)).toBe(true);
     expect(await first.applyMigrations(takeover)).toBe(true);
     expect(
-      await observer
-        .prepare("SELECT version FROM schema_migrations ORDER BY version")
-        .all(),
+      await all("SELECT version FROM schema_migrations ORDER BY version"),
     ).toEqual(migrations.map(({ version }) => ({ version })));
     // The hosted batch adapter must keep changes() and duplicate rollback local to the receipt transaction.
     const delivery = receipt("delivery-1", "workflow_job");
@@ -446,15 +401,11 @@ test.skipIf(!referenceUrl)(
     ).toBe("queued");
 
     // A newer manager's additive version doesn't stop this one.
-    await observer
-      .prepare(
-        "INSERT INTO schema_migrations (version, applied_at) VALUES (99, 0)",
-      )
-      .run();
+    await run(
+      "INSERT INTO schema_migrations (version, applied_at) VALUES (99, 0)",
+    );
     expect(await second.applyMigrations(takeover)).toBe(true);
-    await observer
-      .prepare("DELETE FROM schema_migrations WHERE version = 99")
-      .run();
+    await run("DELETE FROM schema_migrations WHERE version = 99");
 
     for (const pool of ["pool-a", "pool-b"]) {
       await observer
@@ -469,15 +420,11 @@ test.skipIf(!referenceUrl)(
         .bind(pool)
         .run();
     }
-    await observer
-      .prepare(
-        `
+    await run(`
     INSERT INTO runners (
       runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at
     ) VALUES ('runner-b', 'pool-b', 1, 'ci-1', 'app-b', 'fixture-digest', 'ready', 'fixture-request', 1000)
-  `,
-      )
-      .run();
+  `);
     expect(await first.listPools(["pool-b", "missing"])).toEqual([
       {
         poolId: "pool-b",
@@ -510,11 +457,13 @@ test.skipIf(!referenceUrl)(
       ["pool-b", 1],
     ]);
 
-    await first.runBatch([
-      {
-        sql: "UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-b'",
-      },
-    ]);
+    const setBackend = (backend: string) =>
+      first.runBatch([
+        {
+          sql: `UPDATE pools SET routing_backend = '${backend}' WHERE pool_id = 'pool-b'`,
+        },
+      ]);
+    await setBackend("shared");
     const routes = routeChanges({
       poolId: "pool-b",
       poolRevision: 0,
@@ -534,17 +483,9 @@ test.skipIf(!referenceUrl)(
       repositoryId: 5,
       labels: ["Linux"],
     });
-    await first.runBatch([
-      {
-        sql: "UPDATE pools SET routing_backend = 'buildkite' WHERE pool_id = 'pool-b'",
-      },
-    ]);
+    await setBackend("buildkite");
     expect(await githubRegistration(second, "pool-b", 13)).toBeNull();
-    await first.runBatch([
-      {
-        sql: "UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-b'",
-      },
-    ]);
+    await setBackend("shared");
     expect(await githubRegistration(second, "pool-b", 13)).toMatchObject({
       repositoryId: 5,
       labels: ["Linux"],
@@ -555,6 +496,8 @@ test.skipIf(!referenceUrl)(
       appId: "app-b",
       hash: mintRunnerToken().hash,
     };
+    const reserve = (store: BunnyControlStore, lease: LeaseIdentity) =>
+      reserveOrder(store, lease, proof, "shared");
     await first.runBatch([
       issueRunnerCredential(proof.runnerId, proof.hash),
       recordJob({
@@ -562,13 +505,11 @@ test.skipIf(!referenceUrl)(
         metadata: { event: "push", actor: "test", triggeringActor: null },
       }),
     ]);
-    await expect(
-      reserveOrder(first, initialLease, proof, "shared"),
-    ).rejects.toMatchObject({ guard: "lease" });
+    await expect(reserve(first, initialLease)).rejects.toMatchObject({
+      guard: "lease",
+    });
     // Event metadata alone does not prove the actor's association.
-    expect(
-      await reserveOrder(second, takeover, proof, "shared"),
-    ).toBeUndefined();
+    expect(await reserve(second, takeover)).toBeUndefined();
     await first.runBatch([
       completeRun(job.repository, job.installation, job.id, job.run, {
         event: "push",
@@ -579,37 +520,17 @@ test.skipIf(!referenceUrl)(
         evidence: { actor: "test", association: "MEMBER", fork: false },
       }),
     ]);
-    const order = await reserveOrder(second, takeover, proof, "shared");
+    const order = await reserve(second, takeover);
     expect(order).toMatchObject({ labels_json: '["Linux"]', repository_id: 5 });
-    expect(
-      await reserveOrder(first, takeover, proof, "shared"),
-    ).toBeUndefined();
+    expect(await reserve(first, takeover)).toBeUndefined();
     expect(await dispatchOrder(first, takeover, proof, order!, 42)).toBe(true);
-    expect(
-      await reportOrder(
-        second,
-        takeover,
-        proof,
-        String(order!.claim_id),
-        "started",
-      ),
-    ).toBe(true);
-    expect(
-      await reportOrder(
-        second,
-        takeover,
-        proof,
-        String(order!.claim_id),
-        "finished",
-      ),
-    ).toBe(true);
+    const report = (status: "started" | "finished") =>
+      reportOrder(second, takeover, proof, String(order!.claim_id), status);
+    expect(await report("started")).toBe(true);
+    expect(await report("finished")).toBe(true);
     await first.runBatch([recordJob({ ...job, labels: ["linux", "gpu"] })]);
     expect(await githubRegistration(second, "pool-b", 13)).toBeNull();
-    await first.runBatch([
-      {
-        sql: "UPDATE pools SET routing_backend = 'buildkite' WHERE pool_id = 'pool-b'",
-      },
-    ]);
+    await setBackend("buildkite");
 
     const command: OperationSubmission = {
       poolId: "pool-a",
@@ -669,7 +590,7 @@ test.skipIf(!referenceUrl)(
     });
 
     let dropResponse = false;
-    const dropAfterReply: typeof fetch = Object.assign(
+    const dropAfterReply = fakeFetch(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const response = await fetch(input, init);
         if (dropResponse) {
@@ -678,7 +599,6 @@ test.skipIf(!referenceUrl)(
         }
         return response;
       },
-      { preconnect: fetch.preconnect },
     );
     const disconnecting = await BunnyControlStore.open({
       ...config,
@@ -699,24 +619,16 @@ test.skipIf(!referenceUrl)(
     const retry = await second.submitOperation(otherPool);
     expect(retry).toMatchObject({ status: "accepted", replayed: true });
 
-    await observer
-      .prepare(
-        `
+    await run(`
     UPDATE operations SET phase = 'done', finished_at = next_at WHERE pool_id = 'pool-a'
-  `,
-      )
-      .run();
-    await observer
-      .prepare(
-        `
+  `);
+    await run(`
     CREATE TRIGGER fixture_skip_revision BEFORE UPDATE OF revision ON pools
     WHEN OLD.pool_id = 'pool-a'
     BEGIN
       SELECT RAISE(IGNORE);
     END
-  `,
-      )
-      .run();
+  `);
     await expect(
       first.submitOperation({
         ...command,
@@ -800,11 +712,9 @@ test.skipIf(!referenceUrl)(
     };
     await first.create(active);
     await first.create(expired);
-    await observer
-      .prepare(
-        "UPDATE web_sessions SET expires_at = 2, revoked_at = 1 WHERE revoked_at IS NOT NULL",
-      )
-      .run();
+    await run(
+      "UPDATE web_sessions SET expires_at = 2, revoked_at = 1 WHERE revoked_at IS NOT NULL",
+    );
 
     await expect(first.create(active)).rejects.toMatchObject({
       kind: "constraint",
@@ -829,7 +739,7 @@ test.skipIf(!referenceUrl)(
 
     let stalledRequest:
       ReturnType<typeof Promise.withResolvers<AbortSignal | null>> | undefined;
-    const stallFetch: typeof fetch = Object.assign(
+    const stallFetch = fakeFetch(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         if (!stalledRequest) return fetch(input, init);
         const signal = init?.signal;
@@ -841,20 +751,19 @@ test.skipIf(!referenceUrl)(
           });
         });
       },
-      { preconnect: fetch.preconnect },
     );
     const cancellable = await BunnyControlStore.open({
       ...config,
       fetch: stallFetch,
     });
-    for (const operation of [
-      (signal: AbortSignal) => cancellable.create(session, signal),
-      (signal: AbortSignal) => cancellable.find(active.tokenHash, signal),
-      (signal: AbortSignal) =>
+    const sessionCalls: Array<(signal: AbortSignal) => Promise<unknown>> = [
+      (signal) => cancellable.create(session, signal),
+      (signal) => cancellable.find(active.tokenHash, signal),
+      (signal) =>
         cancellable.touch(active.tokenHash, active.expiresAt + 1, signal),
-      (signal: AbortSignal) =>
-        cancellable.revoke(active.tokenHash, revokedAt, signal),
-    ]) {
+      (signal) => cancellable.revoke(active.tokenHash, revokedAt, signal),
+    ];
+    for (const operation of sessionCalls) {
       stalledRequest = Promise.withResolvers<AbortSignal | null>();
       const controller = new AbortController();
       const reason = new Error("Session store operation timed out");
@@ -869,81 +778,46 @@ test.skipIf(!referenceUrl)(
 
     // The engine's guarded batches behave the same on libSQL.
     const digest = `sha256:${"d".repeat(64)}`;
+    const enginePool = {
+      poolId: "pool-engine",
+      orgSlug: "org",
+      clusterId: "cluster",
+      queueId: "queue-id",
+      queueKey: "ci",
+      region: "DE",
+      registryId: "1",
+      namePattern: "engine-%02d",
+      encryptedAgentToken: new Uint8Array([1, 2, 3]),
+      desiredVersion: "0.2.0",
+      image: { namespace: "jatmn", name: "runner", digest },
+      adminCeiling: 1,
+      actorId: "1234",
+      now: 1,
+      namePrefix: "engine-",
+    };
+    const encryptedAgentToken = new Uint8Array([1]);
+    expect(await createPool(second, enginePool)).toBe("created");
     expect(
-      await createPool(second, {
-        poolId: "pool-engine",
-        orgSlug: "org",
-        clusterId: "cluster",
-        queueId: "queue-id",
-        queueKey: "ci",
-        region: "DE",
-        registryId: "1",
-        namePattern: "engine-%02d",
-        encryptedAgentToken: new Uint8Array([1, 2, 3]),
-        desiredVersion: "0.2.0",
-        image: { namespace: "jatmn", name: "runner", digest },
-        adminCeiling: 1,
-        actorId: "1234",
-        now: 1,
-        namePrefix: "engine-",
-      }),
-    ).toBe("created");
-    expect(
-      await createPool(second, {
-        poolId: "pool-engine",
-        orgSlug: "org",
-        clusterId: "cluster",
-        queueId: "queue-id",
-        queueKey: "ci",
-        region: "DE",
-        registryId: "1",
-        namePattern: "engine-%02d",
-        encryptedAgentToken: new Uint8Array([1]),
-        desiredVersion: "0.2.0",
-        image: { namespace: "jatmn", name: "runner", digest },
-        adminCeiling: 1,
-        actorId: "1234",
-        now: 1,
-        namePrefix: "engine-",
-      }),
+      await createPool(second, { ...enginePool, encryptedAgentToken }),
     ).toBe("exists");
     expect(
       await createPool(second, {
+        ...enginePool,
         poolId: "pool-other",
-        orgSlug: "org",
-        clusterId: "cluster",
-        queueId: "queue-id",
-        queueKey: "ci",
-        region: "DE",
-        registryId: "1",
         namePattern: "engine-1%d",
-        encryptedAgentToken: new Uint8Array([1]),
-        desiredVersion: "0.2.0",
-        image: { namespace: "jatmn", name: "runner", digest },
-        adminCeiling: 1,
-        actorId: "1234",
-        now: 1,
+        encryptedAgentToken,
         namePrefix: "engine-1",
       }),
     ).toBe("prefix-overlap");
-    expect(
-      await setFleetCapacity(second, {
-        applicationQuota: 5,
-        fleetCeiling: 5,
-        expectedRevision: 0,
-        actorId: "1234",
-        now: 1,
-      }),
-    ).toBe(1);
-    expect(
-      await setFleetCapacity(second, {
-        applicationQuota: 5,
-        fleetCeiling: 5,
-        expectedRevision: 0,
-        actorId: "1234",
-        now: 1,
-      }),
-    ).toBeNull();
+    const capacity = {
+      applicationQuota: 5,
+      fleetCeiling: 5,
+      expectedRevision: 0,
+      actorId: "1234",
+      now: 1,
+    };
+    expect(await setFleetCapacity(second, capacity)).toBe(1);
+    expect(await setFleetCapacity(second, capacity)).toBeNull();
     // Saving the fleet capacity advanced every pool's revision.
     const engineOperation = await second.submitOperation({
       ...command,
@@ -994,11 +868,9 @@ test.skipIf(!referenceUrl)(
     await commitOperationStep(second, takeover, runnerStep);
     // The database keeps each operation's latest step for the activity feed, whatever wrote it.
     expect(
-      await observer
-        .prepare(
-          `SELECT activity_at FROM operations WHERE id = '${engineOperation.operationId}'`,
-        )
-        .all(),
+      await all(
+        `SELECT activity_at FROM operations WHERE id = '${engineOperation.operationId}'`,
+      ),
     ).toEqual([{ activity_at: 2 }]);
     // A stale generation, an exhausted pool limit and a stale fence each abort the whole batch.
     await expect(
@@ -1025,11 +897,9 @@ test.skipIf(!referenceUrl)(
       }),
     ).rejects.toMatchObject({ guard: "lease" });
     expect(
-      await observer
-        .prepare(
-          "SELECT runner_id, state FROM runners WHERE pool_id = 'pool-engine'",
-        )
-        .all(),
+      await all(
+        "SELECT runner_id, state FROM runners WHERE pool_id = 'pool-engine'",
+      ),
     ).toEqual([{ runner_id: "engine-runner", state: "creating" }]);
     expect(
       (await loadEngineState(second, engineOperation.operationId))!.operation,
@@ -1159,9 +1029,9 @@ test.skipIf(!referenceUrl)(
     // A release change is guarded by the pool revision, records what it replaced, and shows in activity and the loop.
     const poolRevision = Number(
       (
-        (await observer
-          .prepare("SELECT revision FROM pools WHERE pool_id = 'pool-engine'")
-          .all()) as Array<{ revision: number }>
+        (await all(
+          "SELECT revision FROM pools WHERE pool_id = 'pool-engine'",
+        )) as Array<{ revision: number }>
       )[0]!.revision,
     );
     const nextDigest = `sha256:${"e".repeat(64)}`;
@@ -1221,29 +1091,13 @@ test.skipIf(!referenceUrl)(
     ).toMatchObject({ imageDigest: nextDigest, reducedCapacityUpgrade: true });
 
     // Two collectors can see the same missing app, but only the current lease can mark it gone.
-    await expect(
-      markRunnerAppMissing(
-        second,
-        initialLease,
-        "engine-runner",
-        "app-engine",
-        200_001,
-      ),
-    ).rejects.toMatchObject({ guard: "lease" });
-    await markRunnerAppMissing(
-      second,
-      takeover,
-      "engine-runner",
-      "app-engine",
-      200_002,
-    );
-    await markRunnerAppMissing(
-      second,
-      takeover,
-      "engine-runner",
-      "app-engine",
-      200_003,
-    );
+    const markMissing = (lease: LeaseIdentity, at: number) =>
+      markRunnerAppMissing(second, lease, "engine-runner", "app-engine", at);
+    await expect(markMissing(initialLease, 200_001)).rejects.toMatchObject({
+      guard: "lease",
+    });
+    await markMissing(takeover, 200_002);
+    await markMissing(takeover, 200_003);
     const removed = (await readActivity(second, ["pool-engine"])).filter(
       ({ action }) => action === "runner-app-missing",
     );
@@ -1273,16 +1127,12 @@ test.skipIf(!referenceUrl)(
       (await loadEngineState(second, engineOperation.operationId))!.runners,
     ).toEqual([]);
 
-    await observer
-      .prepare(
-        `
+    await run(`
     INSERT INTO pools (pool_id, org_slug, cluster_id, queue_id, queue_key, region, registry_id,
       name_pattern, encrypted_agent_token, desired_version)
     SELECT 'pool-archive', org_slug, cluster_id, queue_id, queue_key, region, registry_id,
       name_pattern, encrypted_agent_token, desired_version FROM pools WHERE pool_id = 'pool-a'
-  `,
-      )
-      .run();
+  `);
     const insertWithoutArchiveCheck = (id: string, poolId: string) =>
       observer
         .prepare(
@@ -1310,18 +1160,10 @@ test.skipIf(!referenceUrl)(
 test.skipIf(!upgradeReferenceUrl)(
   "upgrades a pre-024 sqld database with historical rows through migration 024 and later",
   async () => {
-    const url = requireLoopbackReferenceUrl(upgradeReferenceUrl!);
-    const config = { url: url.toString(), authToken: "", timeout: 5_000 };
-    const observer = connect(config);
-    if (expectedSqliteVersion) {
-      const version = await observer
-        .prepare<{ version: string }>("SELECT sqlite_version() AS version")
-        .first("version");
-      expect(version).toBe(expectedSqliteVersion);
-    }
-    if (await observer.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").first()) {
-      throw new Error("The upgrade reference database must be empty");
-    }
+    const { config, observer, run, all } = await openReference(
+      upgradeReferenceUrl!,
+      "upgrade reference database",
+    );
 
     const store = await BunnyControlStore.open(config);
     const lease = (await store.claimLease("upgrade-manager", 60_000))!;
@@ -1343,16 +1185,12 @@ test.skipIf(!upgradeReferenceUrl)(
       );
     }
 
-    await observer
-      .prepare(
-        `
+    await run(`
     INSERT INTO pools (
       pool_id, org_slug, cluster_id, queue_id, queue_key, region, registry_id,
       name_pattern, encrypted_agent_token, desired_version
     ) VALUES ('pool-a', 'org', 'cluster', 'queue-id', 'queue-key', 'DE', 'registry', 'ci-%d', x'CAFE', '0.1.0')
-  `,
-      )
-      .run();
+  `);
 
     const insertRunnerSql = `
     INSERT INTO runners (
@@ -1360,75 +1198,44 @@ test.skipIf(!upgradeReferenceUrl)(
       state, create_request_key, created_at, resource_limits_json
     ) VALUES (?, 'pool-a', ?, ?, ?, 'sha256:${"a".repeat(64)}', '0.1.0', 'ready', ?, 1000, ?)
   `;
-    const runners: Array<
-      [string, number, string, string, string, string | null]
-    > = [
-      [
-        "r-slim",
-        1,
-        "ci-1",
-        "app-1",
-        "k1",
-        JSON.stringify({ cpuMillis: 1_000, memoryMiB: 5_120 }),
-      ],
-      [
-        "r-std",
-        2,
-        "ci-2",
-        "app-2",
-        "k2",
-        JSON.stringify({ cpuMillis: 2_000, memoryMiB: 8_192 }),
-      ],
-      [
-        "r-std-2",
-        3,
-        "ci-3",
-        "app-3",
-        "k3",
-        JSON.stringify({ cpuMillis: 2_000, memoryMiB: 8_192 }),
-      ],
-      [
-        "r-large",
-        4,
-        "ci-4",
-        "app-4",
-        "k4",
-        JSON.stringify({ cpuMillis: 4_000, memoryMiB: 16_384 }),
-      ],
-      [
-        "r-xl",
-        5,
-        "ci-5",
-        "app-5",
-        "k5",
-        JSON.stringify({ cpuMillis: 8_000, memoryMiB: 32_768 }),
-      ],
-      [
-        "r-custom",
-        6,
-        "ci-6",
-        "app-6",
-        "k6",
-        JSON.stringify({ cpuMillis: 1_250, memoryMiB: 512 }),
-      ],
-      [
-        "r-legacy-cores",
-        7,
-        "ci-7",
-        "app-7",
-        "k7",
-        JSON.stringify({ cpuCores: 3, memoryMiB: 6_144 }),
-      ],
-      ["r-null", 8, "ci-8", "app-8", "k8", null],
+    const runners: Array<[id: string, limits: object | null]> = [
+      ["r-slim", { cpuMillis: 1_000, memoryMiB: 5_120 }],
+      ["r-std", { cpuMillis: 2_000, memoryMiB: 8_192 }],
+      ["r-std-2", { cpuMillis: 2_000, memoryMiB: 8_192 }],
+      ["r-large", { cpuMillis: 4_000, memoryMiB: 16_384 }],
+      ["r-xl", { cpuMillis: 8_000, memoryMiB: 32_768 }],
+      ["r-custom", { cpuMillis: 1_250, memoryMiB: 512 }],
+      ["r-legacy-cores", { cpuCores: 3, memoryMiB: 6_144 }],
+      ["r-null", null],
     ];
     await observer.batch(
-      runners.map((params) =>
-        observer.prepare(insertRunnerSql).bind(...params),
-      ),
+      runners.map(([id, limits], index) => {
+        const n = index + 1;
+        return observer
+          .prepare(insertRunnerSql)
+          .bind(
+            id,
+            n,
+            `ci-${n}`,
+            `app-${n}`,
+            `k${n}`,
+            limits && JSON.stringify(limits),
+          );
+      }),
       { mode: "immediate" },
     );
 
     const slot = 300_000;
+    const samples: Array<
+      [offset: number, ...runners: Array<[id: string, activity: string]>]
+    > = [
+      [0, ["r-std", "idle"]],
+      [300_000, ["r-null", "idle"]],
+      [600_000, ["r-std", "idle"], ["r-std-2", "busy"]],
+      [900_000, ["r-slim", "idle"], ["r-std", "busy"]],
+      [1_200_000, ["r-std", "idle"], ["r-null", "busy"]],
+      [1_500_000],
+    ];
     await observer.batch(
       [
         observer.prepare(`
@@ -1441,47 +1248,21 @@ test.skipIf(!upgradeReferenceUrl)(
           .prepare(
             `
       INSERT INTO analytics_samples (pool_id, slot, observed_at, region, runners_json)
-      VALUES
-        ('pool-a', ?, ?, 'DE', ?),
-        ('pool-a', ?, ?, 'DE', ?),
-        ('pool-a', ?, ?, 'DE', ?),
-        ('pool-a', ?, ?, 'DE', ?),
-        ('pool-a', ?, ?, 'DE', ?),
-        ('pool-a', ?, ?, 'DE', ?)
+      VALUES ${samples.map(() => "('pool-a', ?, ?, 'DE', ?)").join(", ")}
     `,
           )
           .bind(
-            slot,
-            slot + 10_000,
-            JSON.stringify([
-              { runnerId: "r-std", activity: "idle", state: "ready" },
+            ...samples.flatMap(([offset, ...states]) => [
+              slot + offset,
+              slot + offset + 10_000,
+              JSON.stringify(
+                states.map(([runnerId, activity]) => ({
+                  runnerId,
+                  activity,
+                  state: "ready",
+                })),
+              ),
             ]),
-            slot + 300_000,
-            slot + 310_000,
-            JSON.stringify([
-              { runnerId: "r-null", activity: "idle", state: "ready" },
-            ]),
-            slot + 600_000,
-            slot + 610_000,
-            JSON.stringify([
-              { runnerId: "r-std", activity: "idle", state: "ready" },
-              { runnerId: "r-std-2", activity: "busy", state: "ready" },
-            ]),
-            slot + 900_000,
-            slot + 910_000,
-            JSON.stringify([
-              { runnerId: "r-slim", activity: "idle", state: "ready" },
-              { runnerId: "r-std", activity: "busy", state: "ready" },
-            ]),
-            slot + 1_200_000,
-            slot + 1_210_000,
-            JSON.stringify([
-              { runnerId: "r-std", activity: "idle", state: "ready" },
-              { runnerId: "r-null", activity: "busy", state: "ready" },
-            ]),
-            slot + 1_500_000,
-            slot + 1_510_000,
-            "[]",
           ),
       ],
       { mode: "immediate" },
@@ -1507,16 +1288,12 @@ test.skipIf(!upgradeReferenceUrl)(
     );
     const poolColumns =
       "pool_id, org_slug, cluster_id, queue_id, queue_key, hex(encrypted_agent_token) AS token";
-    const oldPools = await observer
-      .prepare(`SELECT ${poolColumns} FROM pools ORDER BY pool_id`)
-      .all();
+    const oldPools = await all(
+      `SELECT ${poolColumns} FROM pools ORDER BY pool_id`,
+    );
     const schema = () =>
-      observer
-        .prepare(
-          `SELECT name, sql FROM sqlite_schema WHERE
-    (type = 'index' AND tbl_name = 'pools') OR (type = 'trigger' AND sql LIKE '%FROM pools%') ORDER BY name`,
-        )
-        .all();
+      all(`SELECT name, sql FROM sqlite_schema WHERE
+    (type = 'index' AND tbl_name = 'pools') OR (type = 'trigger' AND sql LIKE '%FROM pools%') ORDER BY name`);
     const before = await schema();
 
     // Hrana commits each migration separately. Make the pool swap fail at its final foreign-key check.
@@ -1538,55 +1315,39 @@ test.skipIf(!upgradeReferenceUrl)(
         .first("version"),
     ).toBe(28);
     expect(
-      await observer
-        .prepare(
-          "SELECT name FROM pragma_table_info('pools') WHERE name = 'routing_backend'",
-        )
-        .all(),
+      await all(
+        "SELECT name FROM pragma_table_info('pools') WHERE name = 'routing_backend'",
+      ),
     ).toEqual([]);
     expect(await schema()).toEqual(before);
     expect(
-      await observer
-        .prepare(`SELECT ${poolColumns} FROM pools ORDER BY pool_id`)
-        .all(),
+      await all(`SELECT ${poolColumns} FROM pools ORDER BY pool_id`),
     ).toEqual(oldPools);
-    await observer.prepare("DROP TABLE orphan_fixture").run();
+    await run("DROP TABLE orphan_fixture");
     expect(await store.applyMigrations(lease)).toBe(true);
     expect(
-      await observer
-        .prepare("SELECT version FROM schema_migrations ORDER BY version")
-        .all(),
+      await all("SELECT version FROM schema_migrations ORDER BY version"),
     ).toEqual(migrations.map(({ version }) => ({ version })));
 
     expect(
-      await observer
-        .prepare(
-          `SELECT ${poolColumns}, routing_backend FROM pools ORDER BY pool_id`,
-        )
-        .all(),
+      await all(
+        `SELECT ${poolColumns}, routing_backend FROM pools ORDER BY pool_id`,
+      ),
     ).toEqual(
       oldPools.map((row) => ({ ...row, routing_backend: "buildkite" })),
     );
     expect(await schema()).toEqual(before);
+    expect(await all("SELECT * FROM pragma_foreign_key_check")).toEqual([]);
     expect(
-      await observer.prepare("SELECT * FROM pragma_foreign_key_check").all(),
-    ).toEqual([]);
-    expect(
-      await observer
-        .prepare("SELECT runner_id FROM operations WHERE id = 'op'")
-        .all(),
+      await all("SELECT runner_id FROM operations WHERE id = 'op'"),
     ).toEqual([{ runner_id: "r-slim" }]);
     expect(
-      await observer
-        .prepare("SELECT version FROM pool_releases WHERE pool_id = 'pool-b'")
-        .all(),
+      await all("SELECT version FROM pool_releases WHERE pool_id = 'pool-b'"),
     ).toEqual([{ version: "0.2.0" }]);
     expect(
-      await observer
-        .prepare(
-          "SELECT runner_id AS id, size_label AS label FROM runners ORDER BY slot",
-        )
-        .all(),
+      await all(
+        "SELECT runner_id AS id, size_label AS label FROM runners ORDER BY slot",
+      ),
     ).toEqual([
       { id: "r-slim", label: "Slim · 1 vCPU / 5 GiB" },
       { id: "r-std", label: "Standard · 2 vCPU / 8 GiB" },
@@ -1599,22 +1360,18 @@ test.skipIf(!upgradeReferenceUrl)(
     ]);
 
     expect(
-      await observer
-        .prepare(
-          "SELECT job_id AS id, size_label AS label FROM analytics_jobs ORDER BY job_id",
-        )
-        .all(),
+      await all(
+        "SELECT job_id AS id, size_label AS label FROM analytics_jobs ORDER BY job_id",
+      ),
     ).toEqual([
       { id: "j-null", label: null },
       { id: "j-std", label: "Standard · 2 vCPU / 8 GiB" },
     ]);
 
     expect(
-      await observer
-        .prepare(
-          "SELECT slot, size_label AS label FROM analytics_samples ORDER BY slot",
-        )
-        .all(),
+      await all(
+        "SELECT slot, size_label AS label FROM analytics_samples ORDER BY slot",
+      ),
     ).toEqual([
       { slot, label: "Standard · 2 vCPU / 8 GiB" },
       { slot: slot + 300_000, label: null },
@@ -1650,28 +1407,29 @@ test.skipIf(!upgradeReferenceUrl)(
 
     // Verify sample-backed analytics across the entire seeded window, including multi-runner,
     // mixed-size, and mixed labelled+unlabelled samples.
-    const sampleRunnersBySize = await readAnalyticsValues(
-      store,
-      { pools: "*", group: "size", filters: {} },
-      {
-        from: slot,
-        to: slot + 1_800_000,
-        bucketMilliseconds: 300_000,
-        readTier: "five-minute",
-        native: true,
-        now: slot + 1_800_000,
-      },
-      "runners",
-    );
-    expect(
-      sampleRunnersBySize
+    const valuesBySize = async (metric: "runners" | "passed", to: number) =>
+      (
+        await readAnalyticsValues(
+          store,
+          { pools: "*", group: "size", filters: {} },
+          {
+            from: slot,
+            to,
+            bucketMilliseconds: 300_000,
+            readTier: "five-minute",
+            native: true,
+            now: to,
+          },
+          metric,
+        )
+      )
         .map(({ id, at, value }) => [id, at, value])
         .sort(
           (a, b) =>
             Number(a[1]) - Number(b[1]) ||
             String(a[0]).localeCompare(String(b[0])),
-        ),
-    ).toEqual([
+        );
+    expect(await valuesBySize("runners", slot + 1_800_000)).toEqual([
       ["Standard · 2 vCPU / 8 GiB", slot, 1],
       ["Unknown", slot + 300_000, 1],
       ["Standard · 2 vCPU / 8 GiB", slot + 600_000, 2],
@@ -1681,29 +1439,7 @@ test.skipIf(!upgradeReferenceUrl)(
       ["Unknown", slot + 1_200_000, 1],
       ["Unknown", slot + 1_500_000, 0],
     ]);
-
-    const analyticsSizes = await readAnalyticsValues(
-      store,
-      { pools: "*", group: "size", filters: {} },
-      {
-        from: slot,
-        to: slot + 600_000,
-        bucketMilliseconds: 300_000,
-        readTier: "five-minute",
-        native: true,
-        now: slot + 600_000,
-      },
-      "passed",
-    );
-    expect(
-      analyticsSizes
-        .map(({ id, at, value }) => [id, at, value])
-        .sort(
-          (a, b) =>
-            String(a[0]).localeCompare(String(b[0])) ||
-            Number(a[1]) - Number(b[1]),
-        ),
-    ).toEqual([
+    expect(await valuesBySize("passed", slot + 600_000)).toEqual([
       ["Standard · 2 vCPU / 8 GiB", slot, 1],
       ["Unknown", slot, 1],
     ]);
