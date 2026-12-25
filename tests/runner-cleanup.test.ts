@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 const cleanupScript = resolve(import.meta.dir, "../runner/cleanup-job.sh");
 const telemetryScript = resolve(import.meta.dir, "../runner/telemetry.sh");
@@ -37,7 +37,23 @@ function createSandbox() {
     mkdirSync(dir, { recursive: true });
   }
   writeFileSync(join(toolchain, "bun"), "preinstalled-binary");
-  return { root, builds, tmp, jobTmp, sysTmp, home, state, toolchain };
+  // Everything but the system tmp dir, for which the script then uses its default `/tmp`.
+  const defaultTmpEnv = {
+    HOME: home,
+    BK_BUNNY_TELEMETRY_STATE: state,
+    BK_BUNNY_BUILDS_DIR: builds,
+    BK_BUNNY_TMP_DIR: tmp,
+    BK_BUNNY_JOB_TMP_DIR: jobTmp,
+  };
+  const env = { ...defaultTmpEnv, BK_BUNNY_SYSTEM_TMP_DIR: sysTmp };
+  return { root, builds, jobTmp, home, state, toolchain, env, defaultTmpEnv };
+}
+
+/** Write a file and the directories above it, and return its path. */
+function seed(path: string, content: string) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, content);
+  return path;
 }
 
 function runCleanup(args: string[], env: Record<string, string>) {
@@ -52,54 +68,35 @@ test("post-job cleanup wipes build checkout (including read-only files), job tmp
   const box = createSandbox();
   const checkout = join(box.builds, "org", "repo");
   const readonlyDir = join(checkout, "readonly-mod");
-  mkdirSync(readonlyDir, { recursive: true });
-  writeFileSync(join(readonlyDir, "artifact.bin"), "x".repeat(64 * 1024));
-  chmodSync(join(readonlyDir, "artifact.bin"), 0o444);
+  chmodSync(seed(join(readonlyDir, "artifact.bin"), "x".repeat(65536)), 0o444);
   chmodSync(readonlyDir, 0o555);
-
-  writeFileSync(join(box.jobTmp, "scratch.tmp"), "y".repeat(32 * 1024));
-  writeFileSync(join(box.sysTmp, "owned.tmp"), "z".repeat(16 * 1024));
-
-  const npmCache = join(box.home, ".npm");
-  const goModCache = join(box.home, "go", "pkg", "mod");
-  const dotCache = join(box.home, ".cache", "bun");
-  const gitMirrors = join(box.home, "git-mirrors");
-  for (const dir of [npmCache, goModCache, dotCache, gitMirrors]) {
-    mkdirSync(dir, { recursive: true });
-  }
-  writeFileSync(join(npmCache, "pkg.tgz"), "n".repeat(16 * 1024));
-  writeFileSync(join(goModCache, "mod.zip"), "g".repeat(16 * 1024));
-  chmodSync(join(goModCache, "mod.zip"), 0o444);
-  writeFileSync(join(dotCache, "bun.bin"), "b".repeat(16 * 1024));
-  writeFileSync(join(gitMirrors, "repo.git"), "mirror-data");
+  const goMod = join(box.home, "go", "pkg", "mod", "mod.zip");
+  const wiped = [
+    seed(join(box.jobTmp, "scratch.tmp"), "y".repeat(32 * 1024)),
+    seed(join(box.root, "sys-tmp", "owned.tmp"), "z".repeat(16 * 1024)),
+    seed(join(box.home, ".npm", "pkg.tgz"), "n".repeat(16 * 1024)),
+    seed(goMod, "g".repeat(16 * 1024)),
+    seed(join(box.home, ".cache", "bun", "bun.bin"), "b".repeat(16 * 1024)),
+  ];
+  chmodSync(goMod, 0o444);
+  const mirror = seed(join(box.home, "git-mirrors", "repo.git"), "mirror-data");
 
   const res = runCleanup(["--post-job"], {
-    HOME: box.home,
-    BK_BUNNY_TELEMETRY_STATE: box.state,
-    BK_BUNNY_BUILDS_DIR: box.builds,
-    BK_BUNNY_TMP_DIR: box.tmp,
-    BK_BUNNY_JOB_TMP_DIR: box.jobTmp,
-    BK_BUNNY_SYSTEM_TMP_DIR: box.sysTmp,
+    ...box.env,
     BK_BUNNY_CHECKOUT: "mirror",
     BUILDKITE_BUILD_CHECKOUT_PATH: checkout,
   });
   expect(res.exitCode).toBe(0);
 
   // Build checkout, job tmp, owned /tmp, and workspace caches are wiped.
-  expect(existsSync(checkout)).toBe(false);
-  expect(existsSync(join(box.jobTmp, "scratch.tmp"))).toBe(false);
-  expect(existsSync(join(box.sysTmp, "owned.tmp"))).toBe(false);
-  expect(existsSync(join(npmCache, "pkg.tgz"))).toBe(false);
-  expect(existsSync(join(goModCache, "mod.zip"))).toBe(false);
-  expect(existsSync(join(dotCache, "bun.bin"))).toBe(false);
+  for (const path of [checkout, ...wiped])
+    expect(existsSync(path), path).toBe(false);
 
   // Preinstalled layer and opted-in git mirror stay intact.
   expect(readFileSync(join(box.toolchain, "bun"), "utf8")).toBe(
     "preinstalled-binary",
   );
-  expect(readFileSync(join(gitMirrors, "repo.git"), "utf8")).toBe(
-    "mirror-data",
-  );
+  expect(readFileSync(mirror, "utf8")).toBe("mirror-data");
 
   // Cleanup state records ok outcome and post-cleanup byte count.
   const stateText = readFileSync(join(box.state, "cleanup.state"), "utf8");
@@ -123,13 +120,8 @@ test("post-job cleanup lets Buildkite finish its pre-exit wrapper while removing
   writeFileSync(join(box.jobTmp, "scratch.tmp"), "job data");
 
   const result = runCleanup(["--post-job"], {
-    HOME: box.home,
+    ...box.env,
     TMPDIR: `${active}/`,
-    BK_BUNNY_TELEMETRY_STATE: box.state,
-    BK_BUNNY_BUILDS_DIR: box.builds,
-    BK_BUNNY_TMP_DIR: box.tmp,
-    BK_BUNNY_JOB_TMP_DIR: box.jobTmp,
-    BK_BUNNY_SYSTEM_TMP_DIR: box.sysTmp,
   });
   expect(result.exitCode).toBe(0);
   writeFileSync(join(wrapper, "hook-after-env"), "after");
@@ -144,28 +136,16 @@ test("pre-job ephemeral usage guard cleans recoverable leftovers and refuses job
   // Seed 200 KiB in builds and set a 200 KiB limit -> >=90%, so emergency cleanup clears it!
   writeFileSync(join(box.builds, "leftover.bin"), "x".repeat(200 * 1024));
   const recovered = runCleanup(["--pre-job"], {
-    HOME: box.home,
-    BK_BUNNY_TELEMETRY_STATE: box.state,
-    BK_BUNNY_BUILDS_DIR: box.builds,
-    BK_BUNNY_TMP_DIR: box.tmp,
-    BK_BUNNY_JOB_TMP_DIR: box.jobTmp,
-    BK_BUNNY_SYSTEM_TMP_DIR: box.sysTmp,
+    ...box.env,
     BK_BUNNY_EPHEMERAL_LIMIT_BYTES: String(200 * 1024),
   });
   expect(recovered.exitCode).toBe(0);
   expect(existsSync(join(box.builds, "leftover.bin"))).toBe(false);
 
   // Seed unrecoverable usage in mirror directory (kept when BK_BUNNY_CHECKOUT=mirror) above 90% of tiny test cap -> refuses job!
-  const mirrors = join(box.home, "git-mirrors");
-  mkdirSync(mirrors, { recursive: true });
-  writeFileSync(join(mirrors, "huge.pack"), "m".repeat(120 * 1024));
+  seed(join(box.home, "git-mirrors", "huge.pack"), "m".repeat(120 * 1024));
   const refused = runCleanup(["--pre-job"], {
-    HOME: box.home,
-    BK_BUNNY_TELEMETRY_STATE: box.state,
-    BK_BUNNY_BUILDS_DIR: box.builds,
-    BK_BUNNY_TMP_DIR: box.tmp,
-    BK_BUNNY_JOB_TMP_DIR: box.jobTmp,
-    BK_BUNNY_SYSTEM_TMP_DIR: box.sysTmp,
+    ...box.env,
     BK_BUNNY_CHECKOUT: "mirror",
     BK_BUNNY_EPHEMERAL_LIMIT_BYTES: String(100 * 1024),
   });
@@ -189,14 +169,7 @@ test("telemetry reporter includes cleanupOutcome, postCleanupBytes, and ephemera
     },
   });
   try {
-    const clean = runCleanup(["--post-job"], {
-      HOME: box.home,
-      BK_BUNNY_TELEMETRY_STATE: box.state,
-      BK_BUNNY_BUILDS_DIR: box.builds,
-      BK_BUNNY_TMP_DIR: box.tmp,
-      BK_BUNNY_JOB_TMP_DIR: box.jobTmp,
-      BK_BUNNY_SYSTEM_TMP_DIR: box.sysTmp,
-    });
+    const clean = runCleanup(["--post-job"], box.env);
     expect(clean.exitCode).toBe(0);
 
     const proc = Bun.spawn(["/bin/sh", telemetryScript], {
@@ -217,16 +190,13 @@ test("telemetry reporter includes cleanupOutcome, postCleanupBytes, and ephemera
     });
     expect(await proc.exited).toBe(0);
     expect(reports).toHaveLength(1);
-    const report = reports[0] as {
+    expect(reports[0]).toMatchObject({
       sample: {
-        cleanupOutcome?: string;
-        postCleanupBytes?: number;
-        ephemeralUsedBytes?: number;
-      };
-    };
-    expect(report.sample.cleanupOutcome).toBe("ok");
-    expect(typeof report.sample.postCleanupBytes).toBe("number");
-    expect(typeof report.sample.ephemeralUsedBytes).toBe("number");
+        cleanupOutcome: "ok",
+        postCleanupBytes: expect.any(Number),
+        ephemeralUsedBytes: expect.any(Number),
+      },
+    });
   } finally {
     server.stop(true);
   }
@@ -251,26 +221,18 @@ test("pre-job guard counts installed toolchains and plugins and post-job cleanup
     RUNNER_TOOL_CACHE: join(box.root, "hostedtoolcache"),
     BUILDKITE_PLUGINS_PATH: join(box.root, "plugins"),
   };
-  for (const dir of Object.values(installs)) {
-    mkdirSync(join(dir, "toolchain"), { recursive: true });
-    writeFileSync(join(dir, "toolchain", "bin"), "t".repeat(60 * 1024));
-  }
+  const binaries = Object.values(installs).map((dir) =>
+    seed(join(dir, "toolchain", "bin"), "t".repeat(60 * 1024)),
+  );
   const env = {
-    HOME: box.home,
-    BK_BUNNY_TELEMETRY_STATE: box.state,
-    BK_BUNNY_BUILDS_DIR: box.builds,
-    BK_BUNNY_TMP_DIR: box.tmp,
-    BK_BUNNY_JOB_TMP_DIR: box.jobTmp,
-    BK_BUNNY_SYSTEM_TMP_DIR: box.sysTmp,
+    ...box.env,
     BK_BUNNY_EPHEMERAL_LIMIT_BYTES: String(260 * 1024),
     ...installs,
   };
 
   const cleaned = runCleanup(["--post-job"], env);
   expect(cleaned.exitCode).toBe(0);
-  for (const dir of Object.values(installs)) {
-    expect(existsSync(join(dir, "toolchain", "bin"))).toBe(true);
-  }
+  for (const path of binaries) expect(existsSync(path), path).toBe(true);
 
   const refused = runCleanup(["--pre-job"], env);
   expect(refused.exitCode).toBe(1);
@@ -281,25 +243,17 @@ test("pre-job guard counts installed toolchains and plugins and post-job cleanup
 
 test("measure_ephemeral_bytes counts /tmp by default even when BK_BUNNY_SYSTEM_TMP_DIR is unset", () => {
   const box = createSandbox();
-  const fakeBin = join(box.root, "fake-bin");
   const duLog = join(box.root, "du-paths.log");
-  mkdirSync(fakeBin, { recursive: true });
   // Intercept `du` calls inside the scratch PATH so we verify `/tmp` is measured without writing to host `/tmp`.
-  const duStub = join(fakeBin, "du");
-  writeFileSync(
-    duStub,
+  const duStub = seed(
+    join(box.root, "fake-bin", "du"),
     `#!/bin/sh\nfor arg in "$@"; do case "$arg" in -*) ;; *) printf '%s\\n' "$arg" >> "${duLog}" ;; esac; done\nprintf '0\\t/stub\\n'\n`,
   );
   chmodSync(duStub, 0o755);
 
   const res = runCleanup(["--pre-job"], {
-    PATH: `${fakeBin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
-    HOME: box.home,
-    BK_BUNNY_TELEMETRY_STATE: box.state,
-    BK_BUNNY_BUILDS_DIR: box.builds,
-    BK_BUNNY_TMP_DIR: box.tmp,
-    BK_BUNNY_JOB_TMP_DIR: box.jobTmp,
-    // Intentionally omit BK_BUNNY_SYSTEM_TMP_DIR so cleanup-job.sh uses its default `/tmp`.
+    PATH: `${dirname(duStub)}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+    ...box.defaultTmpEnv,
   });
   expect(res.exitCode).toBe(0);
   const measuredPaths = readFileSync(duLog, "utf8").trim().split("\n");

@@ -211,6 +211,35 @@ function run(
   };
 }
 
+/** Start an agent with valid credentials. */
+const start = (
+  env: Record<string, string> = {},
+  mode?: Parameters<typeof run>[2],
+  hasLimitJob?: boolean,
+) => run(["start"], { ...credentials, ...env }, mode, hasLimitJob);
+
+/** The wrapper stopped with this reason, before upstream and without printing the token. */
+function expectRefused(result: ReturnType<typeof run>, reason: string) {
+  expect(result.code).toBe(64);
+  expect(result.out).toBe("");
+  expect(result.error).toContain(reason);
+  expect(result.error).not.toContain(credentials.BUILDKITE_AGENT_TOKEN);
+}
+
+const newHome = () => mkdtempSync(join(fixtureDir, "home-"));
+
+/** Wait for a complete line, not just the empty file a redirect creates. */
+async function readLine(path: string) {
+  for (
+    let n = 0;
+    n < 100 &&
+    (!existsSync(path) || !readFileSync(path, "utf8").endsWith("\n"));
+    n++
+  )
+    await Bun.sleep(10);
+  return readFileSync(path, "utf8");
+}
+
 test("passes inspection commands through without credentials", () => {
   const result = run(["--version"]);
   expect(result.code).toBe(0);
@@ -218,9 +247,8 @@ test("passes inspection commands through without credentials", () => {
 });
 
 test("mirror checkout replaces inherited shallow flags for both clones and fetches", () => {
-  const result = run(["start"], {
-    ...credentials,
-    HOME: mkdtempSync(join(fixtureDir, "home-")),
+  const result = start({
+    HOME: newHome(),
     BK_BUNNY_CHECKOUT: "mirror",
     BUILDKITE_GIT_CLONE_FLAGS: "--depth 5",
     BUILDKITE_GIT_CLONE_MIRROR_FLAGS: "--depth=1",
@@ -231,23 +259,16 @@ test("mirror checkout replaces inherited shallow flags for both clones and fetch
 });
 
 test("rejects an unusable mirror directory before calling upstream", () => {
-  const home = mkdtempSync(join(fixtureDir, "home-"));
+  const home = newHome();
   writeFileSync(join(home, "git-mirrors"), "not a directory");
-  const result = run(["start"], {
-    ...credentials,
-    HOME: home,
-    BK_BUNNY_CHECKOUT: "mirror",
-  });
-  expect(result.code).toBe(64);
-  expect(result.out).toBe("");
-  expect(result.error).toContain("could not create Git mirror directory");
+  expectRefused(
+    start({ HOME: home, BK_BUNNY_CHECKOUT: "mirror" }),
+    "could not create Git mirror directory",
+  );
 });
 
 test("rejects start without credentials before calling upstream", () => {
-  const result = run(["start"]);
-  expect(result.code).toBe(64);
-  expect(result.out).toBe("");
-  expect(result.error).toContain("BUILDKITE_AGENT_TOKEN BUILDKITE_AGENT_QUEUE");
+  expectRefused(run(["start"]), "BUILDKITE_AGENT_TOKEN BUILDKITE_AGENT_QUEUE");
 });
 
 test("forwards an exact name and appends Bunny and release tags", () => {
@@ -275,87 +296,54 @@ test("forwards an exact name and appends Bunny and release tags", () => {
 test.each(["2", "3", "8", "0", "-1", "many"])(
   "rejects BUILDKITE_AGENT_SPAWN=%s to enforce one agent per container",
   (spawn) => {
-    const result = run(["start"], {
-      ...credentials,
-      BUILDKITE_AGENT_SPAWN: spawn,
-    });
-    expect(result.code).toBe(64);
-    expect(result.out).toBe("");
-    expect(result.error).toContain("BUILDKITE_AGENT_SPAWN must be 1");
+    const result = start({ BUILDKITE_AGENT_SPAWN: spawn });
+    expectRefused(result, "BUILDKITE_AGENT_SPAWN must be 1");
     expect(result.error).toContain("10 GiB ephemeral disk");
-    expect(result.error).not.toContain(credentials.BUILDKITE_AGENT_TOKEN);
   },
 );
 
 test("rejects multi-agent spawn env vars and CLI flags", () => {
-  const perCpu = run(["start"], {
-    ...credentials,
-    BUILDKITE_AGENT_SPAWN_PER_CPU: "2",
-  });
-  expect(perCpu.code).toBe(64);
-  expect(perCpu.out).toBe("");
-  expect(perCpu.error).toContain(
-    "BUILDKITE_AGENT_SPAWN_PER_CPU is not supported",
-  );
-
-  const withPriority = run(["start"], {
-    ...credentials,
-    BUILDKITE_AGENT_SPAWN_WITH_PRIORITY: "true",
-  });
-  expect(withPriority.code).toBe(64);
-  expect(withPriority.out).toBe("");
-  expect(withPriority.error).toContain(
-    "BUILDKITE_AGENT_SPAWN_WITH_PRIORITY is not supported",
-  );
+  for (const [name, value] of [
+    ["BUILDKITE_AGENT_SPAWN_PER_CPU", "2"],
+    ["BUILDKITE_AGENT_SPAWN_WITH_PRIORITY", "true"],
+  ] as const)
+    expectRefused(start({ [name]: value }), `${name} is not supported`);
 
   for (const args of [
     ["start", "--spawn=2"],
     ["start", "--spawn", "2"],
     ["start", "--spawn-per-cpu=2"],
     ["start", "--spawn-with-priority"],
-  ]) {
-    const cli = run(args, credentials);
-    expect(cli.code).toBe(64);
-    expect(cli.out).toBe("");
-    expect(cli.error).toContain(
+  ])
+    expectRefused(
+      run(args, credentials),
       "multiple agents per container are not supported",
     );
-  }
 });
 
 test("defaults the name and works without Bunny metadata", () => {
-  const result = run(["start"], credentials);
+  const result = start();
   expect(result.code).toBe(0);
   expect(result.out).toContain("name=bunny-%random\n");
   expect(result.out).toContain("tags=runner-release=0.1.0-pilot.1\n");
 });
 
-test("allows an empty runner-release file and aborts when the file is missing", () => {
-  const emptyRelease = join(fixtureDir, "empty-runner-release");
-  writeFileSync(emptyRelease, "");
-  const empty = run(["start"], {
-    ...credentials,
-    TEST_RUNNER_RELEASE_FILE: emptyRelease,
-  });
-  expect(empty.code).toBe(0);
-  expect(empty.out).toContain("tags=runner-release=\n");
+test.each([
+  ["an empty", "", ""],
+  ["an unterminated", "0.1.0-pilot.2", "0.1.0-pilot.2"],
+])("allows %s runner-release file", (_name, content, release) => {
+  const file = join(newHome(), "runner-release");
+  writeFileSync(file, content);
+  const result = start({ TEST_RUNNER_RELEASE_FILE: file });
+  expect(result.code).toBe(0);
+  expect(result.out).toContain(`tags=runner-release=${release}\n`);
+});
 
-  const noNewlineRelease = join(fixtureDir, "no-newline-runner-release");
-  writeFileSync(noNewlineRelease, "0.1.0-pilot.2");
-  const noNewline = run(["start"], {
-    ...credentials,
-    TEST_RUNNER_RELEASE_FILE: noNewlineRelease,
-  });
-  expect(noNewline.code).toBe(0);
-  expect(noNewline.out).toContain("tags=runner-release=0.1.0-pilot.2\n");
-
-  const missing = run(["start"], {
-    ...credentials,
-    TEST_RUNNER_RELEASE_FILE: join(fixtureDir, "missing-runner-release"),
-  });
-  expect(missing.code).toBe(64);
-  expect(missing.out).toBe("");
-  expect(missing.error).toContain("missing runner-release metadata");
+test("aborts when the runner-release file is missing", () => {
+  expectRefused(
+    start({ TEST_RUNNER_RELEASE_FILE: join(newHome(), "runner-release") }),
+    "missing runner-release metadata",
+  );
 });
 
 test.each([
@@ -366,26 +354,15 @@ test.each([
 ])(
   "rejects reserved or malformed user tags with a value-free diagnostic",
   (tags) => {
-    const result = run(["start"], {
-      ...credentials,
-      BUILDKITE_AGENT_TAGS: tags,
-    });
-    expect(result.code).toBe(64);
-    expect(result.out).toBe("");
-    expect(result.error).toContain("BUILDKITE_AGENT_TAGS");
+    const result = start({ BUILDKITE_AGENT_TAGS: tags });
+    expectRefused(result, "BUILDKITE_AGENT_TAGS");
     expect(result.error).not.toContain(tags);
-    expect(result.error).not.toContain(credentials.BUILDKITE_AGENT_TOKEN);
   },
 );
 
 test("rejects Bunny metadata containing tag delimiters", () => {
-  const result = run(["start"], {
-    ...credentials,
-    BUNNYNET_MC_REGION: "de,queue=other",
-  });
-  expect(result.code).toBe(64);
-  expect(result.out).toBe("");
-  expect(result.error).toContain("BUNNYNET_MC_REGION");
+  const result = start({ BUNNYNET_MC_REGION: "de,queue=other" });
+  expectRefused(result, "BUNNYNET_MC_REGION");
   expect(result.error).not.toContain("queue=other");
 });
 
@@ -396,33 +373,21 @@ test("starts the telemetry reporter only when the manager set it up, and keeps t
     BK_BUNNY_TELEMETRY_URL: "https://ci-admin.example.test/v1/telemetry",
     BK_BUNNY_TELEMETRY_TOKEN: "fixture-telemetry-token",
   };
-  const withoutPod = run(["start"], { ...credentials, ...telemetry });
+  const withoutPod = start(telemetry);
   expect(withoutPod.out).toContain("telemetry-token=\n");
   await Bun.sleep(50);
   expect(existsSync(log)).toBe(false);
 
-  const started = run(["start"], {
-    ...credentials,
-    ...telemetry,
-    BUNNYNET_MC_PODID: "pod-1",
-  });
+  const started = start({ ...telemetry, BUNNYNET_MC_PODID: "pod-1" });
   expect(started.code).toBe(0);
   expect(started.out).toContain("telemetry-token=\n");
-  // Wait for the reporter to finish writing its line, not just create the 0-byte redirected file.
-  for (
-    let n = 0;
-    n < 100 && (!existsSync(log) || !readFileSync(log, "utf8").endsWith("\n"));
-    n++
-  )
-    await Bun.sleep(10);
-  expect(readFileSync(log, "utf8")).toBe("token=fixture-telemetry-token\n");
+  expect(await readLine(log)).toBe("token=fixture-telemetry-token\n");
 });
 
 test.each(["1", "500", "1000", "3999"])(
   "keeps one agent per container within a CPU limit of %s millicores and uses supervisor when cgroup v2 is unavailable",
   (cpu) => {
-    const result = run(["start"], {
-      ...credentials,
+    const result = start({
       BK_BUNNY_JOB_CPU_MILLIS: cpu,
       TEST_PRINT_BOOTSTRAP: "1",
     });
@@ -437,17 +402,12 @@ test.each(["1", "500", "1000", "3999"])(
 );
 
 test("falls back to bunny-limit-job for both CPU and memory when cgroup v2 is unavailable, and warns only if supervisor is also missing", () => {
-  const supervised = run(
-    ["start"],
-    {
-      ...credentials,
-      BK_BUNNY_JOB_CPU_MILLIS: "1500",
-      BK_BUNNY_JOB_MEMORY_MIB: "2048",
-      TEST_PRINT_BOOTSTRAP: "1",
-    },
-    "unavailable",
-    true,
-  );
+  const env = {
+    BK_BUNNY_JOB_CPU_MILLIS: "1500",
+    BK_BUNNY_JOB_MEMORY_MIB: "2048",
+    TEST_PRINT_BOOTSTRAP: "1",
+  };
+  const supervised = start(env, "unavailable", true);
   expect(supervised.code).toBe(0);
   expect(supervised.error).toBe("");
   expect(supervised.out).toContain("limit-enforcement=supervisor\n");
@@ -455,17 +415,7 @@ test("falls back to bunny-limit-job for both CPU and memory when cgroup v2 is un
     `bootstrap=${join(fixtureDir, "limit-job")} --cpu-millis 1500 --memory-mib 2048 -- /usr/local/bin/bunny-buildkite-bootstrap\n`,
   );
 
-  const unenforced = run(
-    ["start"],
-    {
-      ...credentials,
-      BK_BUNNY_JOB_CPU_MILLIS: "1500",
-      BK_BUNNY_JOB_MEMORY_MIB: "2048",
-      TEST_PRINT_BOOTSTRAP: "1",
-    },
-    "unavailable",
-    false,
-  );
+  const unenforced = start(env, "unavailable", false);
   expect(unenforced.code).toBe(0);
   expect(unenforced.out).toContain("limit-enforcement=none\n");
   expect(unenforced.out).toContain("bootstrap=\n");
@@ -478,18 +428,14 @@ test("falls back to bunny-limit-job for both CPU and memory when cgroup v2 is un
 });
 
 test("places the job bootstrap in a limited sibling and keeps the agent outside a low memory cap", () => {
-  const env = {
-    ...credentials,
-    BK_BUNNY_JOB_CPU_MILLIS: "1500",
-    BK_BUNNY_JOB_MEMORY_MIB: "1",
-  };
-  const idle = run(["start"], env, "full");
+  const env = { BK_BUNNY_JOB_CPU_MILLIS: "1500", BK_BUNNY_JOB_MEMORY_MIB: "1" };
+  const idle = start(env, "full");
   expect(idle.code).toBe(0);
   expect(idle.error).toBe("");
   expect(idle.limits.pid).toBe("");
   expect(idle.agent.pid).toMatch(/^\d+$/);
 
-  const running = run(["start"], { ...env, TEST_RUN_JOB: "1" }, "full");
+  const running = start({ ...env, TEST_RUN_JOB: "1" }, "full");
   expect(running.code).toBe(0);
   expect(running.error).toBe("");
   expect(running.oomGroup).toBe("1");
@@ -510,10 +456,8 @@ test("places the job bootstrap in a limited sibling and keeps the agent outside 
 });
 
 test("warns and keeps the job's telemetry on the pod cgroup if attachment fails", () => {
-  const result = run(
-    ["start"],
+  const result = start(
     {
-      ...credentials,
       BK_BUNNY_JOB_CPU_MILLIS: "500",
       TEST_RUN_JOB: "1",
       TEST_JOB_JOIN_FAIL: "1",
@@ -527,10 +471,8 @@ test("warns and keeps the job's telemetry on the pod cgroup if attachment fails"
 });
 
 test("requires attachment to the configured memory cgroup before launching the job", () => {
-  const result = run(
-    ["start"],
+  const result = start(
     {
-      ...credentials,
       BK_BUNNY_JOB_MEMORY_MIB: "64",
       TEST_RUN_JOB: "1",
       TEST_JOB_JOIN_FAIL: "1",
@@ -561,17 +503,11 @@ test("warns when a custom bootstrap would bypass native job enforcement", () => 
 });
 
 test("uses supervisor for missing memory controller when cgroup v2 is partial, and warns only if supervisor is unavailable", () => {
-  const hybrid = run(
-    ["start"],
-    {
-      ...credentials,
-      BK_BUNNY_JOB_CPU_MILLIS: "250",
-      BK_BUNNY_JOB_MEMORY_MIB: "128",
-      TEST_PRINT_BOOTSTRAP: "1",
-    },
-    "cpu-only",
-    true,
-  );
+  const env = {
+    BK_BUNNY_JOB_CPU_MILLIS: "250",
+    BK_BUNNY_JOB_MEMORY_MIB: "128",
+  };
+  const hybrid = start({ ...env, TEST_PRINT_BOOTSTRAP: "1" }, "cpu-only", true);
   expect(hybrid.code).toBe(0);
   expect(hybrid.error).toBe("");
   expect(hybrid.limits.cpu).toBe(`${250 * 1_000} ${1_000 ** 2}`);
@@ -580,16 +516,7 @@ test("uses supervisor for missing memory controller when cgroup v2 is partial, a
     `bootstrap=${join(fixtureDir, "limit-job")} --memory-mib 128 -- /usr/local/bin/bunny-buildkite-bootstrap --job-cgroup '${hybrid.jobGroup}'\n`,
   );
 
-  const partial = run(
-    ["start"],
-    {
-      ...credentials,
-      BK_BUNNY_JOB_CPU_MILLIS: "250",
-      BK_BUNNY_JOB_MEMORY_MIB: "128",
-    },
-    "cpu-only",
-    false,
-  );
+  const partial = start(env, "cpu-only", false);
   expect(partial.code).toBe(0);
   expect(partial.error).toContain(
     "configured native job memory limit could not be enforced",
@@ -600,14 +527,14 @@ test("uses supervisor for missing memory controller when cgroup v2 is partial, a
 });
 
 test("rejects malformed resource settings and skips enforcement for help", () => {
-  const env = { ...credentials, BK_BUNNY_JOB_MEMORY_MIB: "invalid-fixture" };
-  const started = run(["start"], env);
+  const env = { BK_BUNNY_JOB_MEMORY_MIB: "invalid-fixture" };
+  const started = start(env);
   expect(started.code).toBe(64);
   expect(started.error).toContain(
     "memory limit in MiB must be a positive whole number",
   );
   expect(started.error).not.toContain(env.BK_BUNNY_JOB_MEMORY_MIB);
-  const help = run(["start", "--help"], env);
+  const help = run(["start", "--help"], { ...credentials, ...env });
   expect(help.code).toBe(0);
   expect(help.error).toBe("");
   expect(help.out).toContain("arg=--help\n");
@@ -646,63 +573,52 @@ test("telemetry-mark records unsupervised and supervised lifecycles without grep
     );
   }
 
-  const runMark = (
+  /** Record one phase of a job without printing an error. */
+  const mark = (
+    job: string,
     args: string[],
     env: Record<string, string> = {},
     pathDir = minimalBin,
-  ) =>
-    Bun.spawnSync(["/bin/sh", markSource.pathname, ...args], {
+  ) => {
+    const result = Bun.spawnSync(["/bin/sh", markSource.pathname, ...args], {
       env: {
         PATH: pathDir,
         BK_BUNNY_TELEMETRY_STATE: state,
         BK_BUNNY_TELEMETRY_CGROUP: cgroup,
+        BUILDKITE_JOB_ID: job,
         ...env,
       },
     });
+    expect(result.stderr.toString()).toBe("");
+    expect(result.exitCode).toBe(0);
+  };
 
   // Unsupervised job: single-pass cpu.stat + current cleanup + reporter wakeup without grep/cat.
   const job1 = "0f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f";
-  expect(runMark(["job-start"], { BUILDKITE_JOB_ID: job1 }).exitCode).toBe(0);
-  expect(runMark(["checkout-start"], { BUILDKITE_JOB_ID: job1 }).exitCode).toBe(
-    0,
-  );
-  expect(runMark(["checkout-end"], { BUILDKITE_JOB_ID: job1 }).exitCode).toBe(
-    0,
-  );
-  expect(runMark(["artifact-start"], { BUILDKITE_JOB_ID: job1 }).exitCode).toBe(
-    0,
-  );
-  expect(runMark(["artifact-end"], { BUILDKITE_JOB_ID: job1 }).exitCode).toBe(
-    0,
-  );
+  mark(job1, ["job-start"]);
+  mark(job1, ["checkout-start"]);
+  mark(job1, ["checkout-end"]);
+  mark(job1, ["artifact-start"]);
+  mark(job1, ["artifact-end"]);
+  const pidFile = join(state, "reporter.pid");
   const reporterProc = Bun.spawn(
     [
       "/bin/sh",
       "-c",
       'sleep 5 & pid=$!; trap \'kill "$pid" 2>/dev/null; exit 42\' USR1; printf "%s\\n" "$$" > "$1"; wait "$pid"',
       "--",
-      join(state, "reporter.pid"),
+      pidFile,
     ],
     { env: { PATH: process.env.PATH } },
   );
   try {
-    for (
-      let n = 0;
-      n < 100 &&
-      (!existsSync(join(state, "reporter.pid")) ||
-        !readFileSync(join(state, "reporter.pid"), "utf8").endsWith("\n"));
-      n++
-    ) {
-      await Bun.sleep(10);
-    }
-    const finished1 = runMark(["finished"], { BUILDKITE_JOB_ID: job1 });
-    expect(finished1.exitCode).toBe(0);
-    expect(finished1.stderr.toString()).toBe("");
+    await readLine(pidFile);
+    mark(job1, ["finished"]);
     expect(await reporterProc.exited).toBe(42);
   } finally {
     reporterProc.kill();
   }
-  rmSync(join(state, "reporter.pid"), { force: true });
+  rmSync(pidFile, { force: true });
   const lines1 = readFileSync(join(jobsDir, job1), "utf8").trim().split("\n");
   expect(lines1.map((line) => line.split("=")[0])).toEqual([
     "started",
@@ -724,30 +640,18 @@ test("telemetry-mark records unsupervised and supervised lifecycles without grep
 
   // Supervised job: pre-exit skips without even invoking date/grep/cat; supervisor finishes cleanly.
   const job2 = "1f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f";
-  expect(
-    runMark(["job-start"], {
-      BUILDKITE_JOB_ID: job2,
-      BK_BUNNY_JOB_CPU_CGROUP: leaf,
-      BK_BUNNY_JOB_MEMORY_CGROUP: leaf,
-    }).exitCode,
-  ).toBe(0);
+  mark(job2, ["job-start"], {
+    BK_BUNNY_JOB_CPU_CGROUP: leaf,
+    BK_BUNNY_JOB_MEMORY_CGROUP: leaf,
+  });
 
   const emptyBin = join(root, "empty-bin");
   mkdirSync(emptyBin);
-  const preExitSkip = runMark(
-    ["finished"],
-    { BUILDKITE_JOB_ID: job2 },
-    emptyBin,
-  );
-  expect(preExitSkip.exitCode).toBe(0);
+  mark(job2, ["finished"], {}, emptyBin);
   expect(readFileSync(join(jobsDir, job2), "utf8")).not.toContain("finished=");
 
   writeFileSync(join(leaf, "memory.events"), "oom_kill 5\n");
-  const supervisorFinish = runMark(["finished", leaf], {
-    BUILDKITE_JOB_ID: job2,
-  });
-  expect(supervisorFinish.exitCode).toBe(0);
-  expect(supervisorFinish.stderr.toString()).toBe("");
+  mark(job2, ["finished", leaf]);
   const record2 = readFileSync(join(jobsDir, job2), "utf8");
   expect(record2).toContain("job-cpu-quota=1\n");
   expect(record2).toContain("job-oom-start=3\n");
@@ -758,7 +662,17 @@ test("telemetry-mark records unsupervised and supervised lifecycles without grep
   expect(existsSync(join(state, "current"))).toBe(false);
 });
 
-test("global hooks fast-path when telemetry is off and never fail a job when telemetry fails", () => {
+const hookPhases: Record<string, string> = {
+  environment: "job-start",
+  "pre-checkout": "checkout-start",
+  "post-checkout": "checkout-end",
+  "pre-artifact": "artifact-start",
+  "post-artifact": "artifact-end",
+  "pre-exit": "finished",
+};
+
+/** An empty telemetry state and copies of the hooks that log their calls to a fake mark. */
+function hookBox() {
   const root = mkdtempSync(join(fixtureDir, "hooks-"));
   const state = join(root, "state");
   mkdirSync(state);
@@ -769,141 +683,98 @@ test("global hooks fast-path when telemetry is off and never fail a job when tel
     `#!/bin/sh\nprintf '%s\\n' "$*" >> "${callsLog}"\nexit "\${FAKE_MARK_EXIT:-0}"\n`,
     { mode: 0o755 },
   );
-
-  const hookPhases: Record<string, string> = {
-    environment: "job-start",
-    "pre-checkout": "checkout-start",
-    "post-checkout": "checkout-end",
-    "pre-artifact": "artifact-start",
-    "post-artifact": "artifact-end",
-    "pre-exit": "finished",
+  return {
+    state,
+    curlConfig: join(state, "curl.conf"),
+    copyHook(name: string, original: string) {
+      expect(original).toContain("/usr/local/bin/bunny-telemetry-mark");
+      const copy = join(root, name);
+      writeFileSync(
+        copy,
+        original.replace("/usr/local/bin/bunny-telemetry-mark", fakeMark),
+        { mode: 0o755 },
+      );
+      return copy;
+    },
+    calls: () =>
+      existsSync(callsLog)
+        ? readFileSync(callsLog, "utf8").trim().split("\n")
+        : [],
   };
+}
 
+function runHook(command: string[], env: Record<string, string> = {}) {
+  const result = Bun.spawnSync(command, {
+    env: { PATH: process.env.PATH, ...env },
+  });
+  return {
+    code: result.exitCode,
+    out: result.stdout.toString(),
+    error: result.stderr.toString(),
+  };
+}
+
+test("global hooks fast-path when telemetry is off and never fail a job when telemetry fails", () => {
+  const { state, curlConfig, copyHook, calls } = hookBox();
+  const env = { BK_BUNNY_TELEMETRY_STATE: state };
   const expectedCalls: string[] = [];
   for (const [hookName, phase] of Object.entries(hookPhases)) {
-    const hookCopy = join(root, hookName);
-    const original = readFileSync(join(hooksDir, hookName), "utf8");
-    expect(original).toContain("/usr/local/bin/bunny-telemetry-mark");
-    writeFileSync(
-      hookCopy,
-      original.replace("/usr/local/bin/bunny-telemetry-mark", fakeMark),
-      { mode: 0o755 },
+    const hook = copyHook(
+      hookName,
+      readFileSync(join(hooksDir, hookName), "utf8"),
     );
+    const source = `. "$1"; printf 'survived\\n'`;
+    const sourced = ["bash", "-e", "-c", source, "--", hook];
 
     // Telemetry off: neither executed nor sourced hook spawns bunny-telemetry-mark, and sourcing preserves the shell.
-    const offExec = Bun.spawnSync(["sh", hookCopy], {
-      env: { PATH: process.env.PATH, BK_BUNNY_TELEMETRY_STATE: state },
+    expect(runHook(["sh", hook], env)).toEqual({ code: 0, out: "", error: "" });
+    expect(runHook(sourced, env)).toEqual({
+      code: 0,
+      out: "survived\n",
+      error: "",
     });
-    expect(offExec.exitCode).toBe(0);
-    expect(offExec.stderr.toString()).toBe("");
-
-    const offSource = Bun.spawnSync(
-      ["bash", "-e", "-c", `. "$1"; printf 'survived\\n'`, "--", hookCopy],
-      {
-        env: { PATH: process.env.PATH, BK_BUNNY_TELEMETRY_STATE: state },
-      },
-    );
-    expect(offSource.exitCode).toBe(0);
-    expect(offSource.stdout.toString()).toBe("survived\n");
-    expect(offSource.stderr.toString()).toBe("");
-    const loggedBefore = existsSync(callsLog)
-      ? readFileSync(callsLog, "utf8").trim().split("\n").filter(Boolean)
-      : [];
-    expect(loggedBefore).toEqual(expectedCalls);
+    expect(calls()).toEqual(expectedCalls);
 
     // Telemetry on with failing mark: warning is emitted, exit stays 0, sourced shell survives under set -e.
-    writeFileSync(join(state, "curl.conf"), "");
-    const failSource = Bun.spawnSync(
-      ["bash", "-e", "-c", `. "$1"; printf 'survived\\n'`, "--", hookCopy],
-      {
-        env: {
-          PATH: process.env.PATH,
-          BK_BUNNY_TELEMETRY_STATE: state,
-          FAKE_MARK_EXIT: "1",
-        },
-      },
-    );
-    expect(failSource.exitCode).toBe(0);
-    expect(failSource.stdout.toString()).toBe("survived\n");
-    expect(failSource.stderr.toString()).toBe(
-      `Runner telemetry could not record ${phase}.\n`,
-    );
-    rmSync(join(state, "curl.conf"));
+    writeFileSync(curlConfig, "");
+    expect(runHook(sourced, { ...env, FAKE_MARK_EXIT: "1" })).toEqual({
+      code: 0,
+      out: "survived\n",
+      error: `Runner telemetry could not record ${phase}.\n`,
+    });
+    rmSync(curlConfig);
     expectedCalls.push(phase);
   }
-
-  expect(readFileSync(callsLog, "utf8").trim().split("\n")).toEqual(
-    expectedCalls,
-  );
+  expect(calls()).toEqual(expectedCalls);
 });
 
 test("global hooks match telemetry-mark's default state path when BK_BUNNY_TELEMETRY_STATE is unset", () => {
   const defaultStatePath = "/var/lib/buildkite-agent/telemetry";
-  const markText = readFileSync(markSource, "utf8");
-  expect(markText).toContain(
+  expect(readFileSync(markSource, "utf8")).toContain(
     `state=\${BK_BUNNY_TELEMETRY_STATE:-${defaultStatePath}}`,
   );
-
-  const hookPhases: Record<string, string> = {
-    environment: "job-start",
-    "pre-checkout": "checkout-start",
-    "post-checkout": "checkout-end",
-    "pre-artifact": "artifact-start",
-    "post-artifact": "artifact-end",
-    "pre-exit": "finished",
-  };
   expect(readdirSync(hooksDir).sort()).toEqual(Object.keys(hookPhases).sort());
 
-  const root = mkdtempSync(join(fixtureDir, "hooks-default-"));
-  const defaultState = join(root, "default-state");
-  mkdirSync(defaultState);
-  const callsLog = join(root, "calls.log");
-  const fakeMark = join(root, "fake-mark");
-  writeFileSync(fakeMark, `#!/bin/sh\nprintf '%s\\n' "$*" >> "${callsLog}"\n`, {
-    mode: 0o755,
-  });
-
+  const { state, curlConfig, copyHook, calls } = hookBox();
   const expectedCalls: string[] = [];
   for (const [hookName, phase] of Object.entries(hookPhases)) {
     const original = readFileSync(join(hooksDir, hookName), "utf8");
     expect(original).toContain(
       `\${BK_BUNNY_TELEMETRY_STATE:-${defaultStatePath}}/curl.conf`,
     );
+    const hook = copyHook(hookName, original.replace(defaultStatePath, state));
 
-    const hookCopy = join(root, hookName);
-    writeFileSync(
-      hookCopy,
-      original
-        .replace(defaultStatePath, defaultState)
-        .replace("/usr/local/bin/bunny-telemetry-mark", fakeMark),
-      { mode: 0o755 },
-    );
+    // Without the default curl.conf, the hook fast-paths without calling mark.
+    expect(runHook(["sh", hook])).toEqual({ code: 0, out: "", error: "" });
+    expect(calls()).toEqual(expectedCalls);
 
-    // With BK_BUNNY_TELEMETRY_STATE unset and no default curl.conf, the hook fast-paths without calling mark.
-    const offResult = Bun.spawnSync(["sh", hookCopy], {
-      env: { PATH: process.env.PATH },
-    });
-    expect(offResult.exitCode).toBe(0);
-    expect(offResult.stderr.toString()).toBe("");
-    const loggedBefore = existsSync(callsLog)
-      ? readFileSync(callsLog, "utf8").trim().split("\n").filter(Boolean)
-      : [];
-    expect(loggedBefore).toEqual(expectedCalls);
-
-    // With BK_BUNNY_TELEMETRY_STATE unset and default curl.conf present, the hook invokes mark for its phase.
-    writeFileSync(join(defaultState, "curl.conf"), "");
-    const onResult = Bun.spawnSync(["sh", hookCopy], {
-      env: { PATH: process.env.PATH },
-    });
-    expect(onResult.exitCode).toBe(0);
-    expect(onResult.stderr.toString()).toBe("");
-    rmSync(join(defaultState, "curl.conf"));
+    // With the default curl.conf, the hook invokes mark for its phase.
+    writeFileSync(curlConfig, "");
+    expect(runHook(["sh", hook])).toEqual({ code: 0, out: "", error: "" });
+    rmSync(curlConfig);
     expectedCalls.push(phase);
   }
-
-  expect(readFileSync(callsLog, "utf8").trim().split("\n")).toEqual(
-    expectedCalls,
-  );
+  expect(calls()).toEqual(expectedCalls);
 });
 
 test("bootstrap clears leftover read-only directories from previous jobs before creating TMPDIR", () => {
@@ -934,17 +805,10 @@ test("bootstrap clears leftover read-only directories from previous jobs before 
 test("shared runners pass the supervisor token only to the reporter", async () => {
   const log = join(fixtureDir, "reporter.log");
   rmSync(log, { force: true });
-  const started = run(["start"], {
-    ...credentials,
+  const started = start({
     BUNNYNET_MC_PODID: "pod-1",
     MAGICKITES_RUNNER_TOKEN: "supervisor-fixture",
   });
   expect(started.code).toBe(0);
-  for (
-    let n = 0;
-    n < 100 && (!existsSync(log) || !readFileSync(log, "utf8").endsWith("\n"));
-    n++
-  )
-    await Bun.sleep(10);
-  expect(readFileSync(log, "utf8")).toBe("token=supervisor-fixture\n");
+  expect(await readLine(log)).toBe("token=supervisor-fixture\n");
 });
