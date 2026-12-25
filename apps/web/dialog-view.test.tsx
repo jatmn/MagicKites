@@ -8,7 +8,6 @@ import {
   isDialogDismissBlocked,
   openDialog,
   type DialogRect,
-  type DialogRoot,
 } from "./dialog-view.tsx";
 import { PoolTokenWarnings } from "./pool-token-warnings.tsx";
 import { Button } from "./ui/button.tsx";
@@ -44,73 +43,53 @@ function find(
   return find(node.props.children as ReactNode, match);
 }
 
-interface FakeFocusable {
-  isConnected: boolean;
-  focusCalls: number;
-  focus(): void;
-}
-
-function fakeFocusable(isConnected = true): FakeFocusable {
+function fakeFocusable(onFocus = () => {}) {
   return {
-    isConnected,
+    isConnected: true,
     focusCalls: 0,
     focus() {
       this.focusCalls += 1;
+      onFocus();
     },
   };
 }
 
-function fakeDialog(
-  options: {
-    activeElement?: FakeFocusable | null;
-    rect?: DialogRect;
-    busySelectorMatch?: boolean;
-    dirtySelectorMatch?: boolean;
-  } = {},
+/** Open a dialog on fake elements that record what openDialog does to them. */
+function openFakeDialog(
+  activeElement: ReturnType<typeof fakeFocusable> | null = null,
+  events: string[] = [],
+  onDismiss?: () => void,
 ) {
   const listeners = new Map<string, Set<EventListener>>();
   const attributes = new Map<string, string>();
-  const events: string[] = [];
-  let rendered: ReactNode = null;
-  let unmountCalls = 0;
-  let closeCalls = 0;
-  let showModalCalls = 0;
-  let busySelectorMatch = options.busySelectorMatch ?? false;
-  let dirtySelectorMatch = options.dirtySelectorMatch ?? false;
+  // Whether a selector finds a disabled Close button or a dirty descendant.
+  const matches = { busy: false, dirty: false };
+  let isActive: (() => boolean) | undefined;
 
-  const body = { tagName: "BODY" };
   const ownerDocument = {
-    body,
+    body: { tagName: "BODY" },
     documentElement: { tagName: "HTML" },
-    activeElement: options.activeElement ?? null,
+    activeElement,
   };
 
-  const dialog = {
+  const fake = {
     open: false,
     ownerDocument,
-    setAttribute(name: string, value: string) {
-      attributes.set(name, value);
-    },
-    getAttribute(name: string) {
-      return attributes.get(name) ?? null;
-    },
-    removeAttribute(name: string) {
-      attributes.delete(name);
-    },
-    contains(node: unknown) {
-      return node === dialog;
-    },
+    setAttribute: (name: string, value: string) =>
+      void attributes.set(name, value),
+    getAttribute: (name: string) => attributes.get(name) ?? null,
+    removeAttribute: (name: string) => void attributes.delete(name),
+    contains: (node: unknown) => node === fake,
     querySelector(selector: string) {
-      if (selector.includes("data-dirty"))
-        return dirtySelectorMatch ? {} : null;
-      return busySelectorMatch &&
-        selector.includes('[data-slot="native-dialog-header"] button:disabled')
-        ? {}
-        : null;
+      const found = selector.includes("data-dirty")
+        ? matches.dirty
+        : matches.busy &&
+          selector.includes(
+            '[data-slot="native-dialog-header"] button:disabled',
+          );
+      return found ? {} : null;
     },
-    getBoundingClientRect() {
-      return options.rect ?? dialogRect;
-    },
+    getBoundingClientRect: () => dialogRect,
     addEventListener(type: string, listener: EventListener) {
       const set = listeners.get(type) ?? new Set<EventListener>();
       set.add(listener);
@@ -120,67 +99,59 @@ function fakeDialog(
       listeners.get(type)?.delete(listener);
     },
     showModal() {
-      showModalCalls += 1;
-      dialog.open = true;
+      fake.open = true;
       events.push("showModal");
       // Opening a modal moves browser focus away from the trigger element.
       ownerDocument.activeElement = null;
     },
     close() {
-      closeCalls += 1;
-      dialog.open = false;
+      fake.open = false;
       events.push("close");
     },
   };
-
-  const root: DialogRoot = {
-    render(node: ReactNode) {
-      rendered = node;
+  const dialog = fake as unknown as HTMLDialogElement;
+  const controls = openDialog(
+    dialog,
+    "pool-heading",
+    (active) => {
+      isActive = active;
+      return <p>Content</p>;
     },
-    unmount() {
-      unmountCalls += 1;
-      events.push("unmount");
-    },
-  };
-
-  function dispatch(type: string, event: Record<string, unknown> = {}) {
-    const payload = { target: dialog, ...event };
-    for (const listener of [...(listeners.get(type) ?? [])]) {
-      listener(payload as unknown as Event);
-    }
-  }
-
-  return {
-    dialog: dialog as unknown as HTMLDialogElement,
-    ownerDocument,
-    attributes,
-    events,
-    dispatch,
-    setBusySelectorMatch(value: boolean) {
-      busySelectorMatch = value;
-    },
-    setDirtySelectorMatch(value: boolean) {
-      dirtySelectorMatch = value;
-    },
-    listenerCount(type: string) {
-      return listeners.get(type)?.size ?? 0;
-    },
-    get rendered() {
-      return rendered;
-    },
-    get unmountCalls() {
-      return unmountCalls;
-    },
-    get closeCalls() {
-      return closeCalls;
-    },
-    get showModalCalls() {
-      return showModalCalls;
-    },
-    options: {
-      createDialogRoot: () => root,
+    onDismiss,
+    {
+      createDialogRoot: () => ({
+        render() {},
+        unmount: () => void events.push("unmount"),
+      }),
       sync: (fn: () => void) => fn(),
     },
+  );
+  const attribute = (name: string, value: string) => (on: boolean) => {
+    if (on) dialog.setAttribute(name, value);
+    else dialog.removeAttribute(name);
+  };
+
+  return {
+    ...controls,
+    dialog,
+    ownerDocument,
+    attributes,
+    isActive: () => isActive?.(),
+    /** Each way to block dismissal. */
+    blockers: [
+      attribute("closedby", "none"),
+      attribute("data-busy", "true"),
+      (on: boolean) => void (matches.busy = on),
+    ],
+    markDirty: attribute("data-dirty", "true"),
+    markChildDirty: (on: boolean) => void (matches.dirty = on),
+    dispatch(type: string, event: Record<string, unknown> = {}) {
+      const payload = { target: dialog, ...event };
+      for (const listener of [...(listeners.get(type) ?? [])])
+        listener(payload as unknown as Event);
+    },
+    listenerCount: (type: string) => listeners.get(type)?.size ?? 0,
+    calls: (name: string) => events.filter((event) => event === name).length,
   };
 }
 
@@ -217,91 +188,32 @@ test("DialogHeading renders Close or Cancel with dismiss marker, disabled state,
 });
 
 test("isBackdropClick distinguishes genuine outside pointer clicks from interior, border, and synthetic clicks", () => {
-  // Strictly outside all four edges.
-  expect(
-    isBackdropClick(dialogRect, {
-      clientX: 99,
-      clientY: 200,
-      detail: 1,
-      button: 0,
-    }),
-  ).toBe(true);
-  expect(
-    isBackdropClick(dialogRect, {
-      clientX: 501,
-      clientY: 200,
-      detail: 1,
-      button: 0,
-    }),
-  ).toBe(true);
-  expect(
-    isBackdropClick(dialogRect, {
-      clientX: 250,
-      clientY: 79,
-      detail: 1,
-      button: 0,
-    }),
-  ).toBe(true);
-  expect(
-    isBackdropClick(dialogRect, {
-      clientX: 250,
-      clientY: 381,
-      detail: 1,
-      button: 0,
-    }),
-  ).toBe(true);
-
-  // Inside and on exact borders.
-  expect(
-    isBackdropClick(dialogRect, {
-      clientX: 250,
-      clientY: 200,
-      detail: 1,
-      button: 0,
-    }),
-  ).toBe(false);
-  expect(
-    isBackdropClick(dialogRect, {
-      clientX: 100,
-      clientY: 80,
-      detail: 1,
-      button: 0,
-    }),
-  ).toBe(false);
-  expect(
-    isBackdropClick(dialogRect, {
-      clientX: 500,
-      clientY: 380,
-      detail: 1,
-      button: 0,
-    }),
-  ).toBe(false);
-
-  // Synthetic/keyboard clicks, non-primary button, and zero-sized dialog rects.
-  expect(
-    isBackdropClick(dialogRect, {
-      clientX: 0,
-      clientY: 0,
-      detail: 1,
-      button: 0,
-    }),
-  ).toBe(false);
-  expect(
-    isBackdropClick(dialogRect, {
-      clientX: 20,
-      clientY: 20,
-      detail: 0,
-      button: 0,
-    }),
-  ).toBe(false);
-  expect(
-    isBackdropClick(dialogRect, {
-      clientX: 20,
-      clientY: 20,
-      detail: 1,
-      button: 2,
-    }),
-  ).toBe(false);
+  for (const [clientX, clientY, outside, click] of [
+    // Strictly outside all four edges.
+    [99, 200, true],
+    [501, 200, true],
+    [250, 79, true],
+    [250, 381, true],
+    // Inside and on exact borders.
+    [250, 200, false],
+    [100, 80, false],
+    [500, 380, false],
+    // Synthetic/keyboard clicks and a non-primary button.
+    [0, 0, false],
+    [20, 20, false, { detail: 0 }],
+    [20, 20, false, { button: 2 }],
+  ] as const)
+    expect(
+      isBackdropClick(dialogRect, {
+        clientX,
+        clientY,
+        detail: 1,
+        button: 0,
+        ...click,
+      }),
+      `${clientX},${clientY} ${JSON.stringify(click)}`,
+    ).toBe(outside);
+  // A zero-sized dialog rect.
   expect(
     isBackdropClick(
       { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 },
@@ -310,59 +222,38 @@ test("isBackdropClick distinguishes genuine outside pointer clicks from interior
   ).toBe(false);
 });
 
-test("openDialog captures focus, restores it after close on connected triggers, and cleans up listeners", () => {
-  const trigger = fakeFocusable(true);
-  const harness = fakeDialog({ activeElement: trigger });
-  const origFocus = trigger.focus.bind(trigger);
-  trigger.focus = () => {
-    harness.events.push("focus");
-    origFocus();
-  };
-  let isActive: (() => boolean) | undefined;
-  let onDismissCalls = 0;
+const listenedEvents = [
+  "cancel",
+  "close",
+  "pointerdown",
+  "click",
+  "input",
+  "change",
+  "reset",
+];
 
-  const controls = openDialog(
-    harness.dialog,
-    "pool-heading",
-    (active) => {
-      isActive = active;
-      return <p>Content</p>;
-    },
-    () => {
-      onDismissCalls += 1;
-      harness.events.push("onDismiss");
-    },
-    harness.options,
+test("openDialog captures focus, restores it after close on connected triggers, and cleans up listeners", () => {
+  const events: string[] = [];
+  const trigger = fakeFocusable(() => events.push("focus"));
+  const opened = openFakeDialog(trigger, events, () =>
+    events.push("onDismiss"),
   );
 
-  expect(harness.attributes.get("aria-labelledby")).toBe("pool-heading");
-  expect(harness.showModalCalls).toBe(1);
-  expect(harness.listenerCount("cancel")).toBe(1);
-  expect(harness.listenerCount("close")).toBe(1);
-  expect(harness.listenerCount("pointerdown")).toBe(1);
-  expect(harness.listenerCount("click")).toBe(1);
-  expect(harness.listenerCount("input")).toBe(1);
-  expect(harness.listenerCount("change")).toBe(1);
-  expect(harness.listenerCount("reset")).toBe(1);
-  expect(isActive?.()).toBe(true);
+  expect(opened.attributes.get("aria-labelledby")).toBe("pool-heading");
+  expect(opened.calls("showModal")).toBe(1);
+  for (const type of listenedEvents)
+    expect(opened.listenerCount(type), type).toBe(1);
+  expect(opened.isActive()).toBe(true);
 
-  controls.dismiss();
-  controls.dismiss();
+  opened.dismiss();
+  opened.dismiss();
 
-  expect(harness.closeCalls).toBe(1);
-  expect(harness.unmountCalls).toBe(1);
-  expect(onDismissCalls).toBe(1);
   expect(trigger.focusCalls).toBe(1);
-  expect(isActive?.()).toBe(false);
-  expect(harness.listenerCount("cancel")).toBe(0);
-  expect(harness.listenerCount("close")).toBe(0);
-  expect(harness.listenerCount("pointerdown")).toBe(0);
-  expect(harness.listenerCount("click")).toBe(0);
-  expect(harness.listenerCount("input")).toBe(0);
-  expect(harness.listenerCount("change")).toBe(0);
-  expect(harness.listenerCount("reset")).toBe(0);
+  expect(opened.isActive()).toBe(false);
+  for (const type of listenedEvents)
+    expect(opened.listenerCount(type), type).toBe(0);
   // Focus restoration must run after dialog.close() and onDismiss() so the page is no longer inert.
-  expect(harness.events).toEqual([
+  expect(events).toEqual([
     "showModal",
     "close",
     "unmount",
@@ -372,291 +263,121 @@ test("openDialog captures focus, restores it after close on connected triggers, 
 });
 
 test("openDialog skips focus restoration for disconnected triggers or suspended dismissals, and refreshes focus on resume", () => {
-  const disconnected = fakeFocusable(true);
-  const first = fakeDialog({ activeElement: disconnected });
-  const firstControls = openDialog(
-    first.dialog,
-    "first",
-    () => null,
-    undefined,
-    first.options,
-  );
+  const disconnected = fakeFocusable();
+  const first = openFakeDialog(disconnected);
   disconnected.isConnected = false;
-  firstControls.dismiss();
+  first.dismiss();
   expect(disconnected.focusCalls).toBe(0);
 
-  const original = fakeFocusable(true);
-  const second = fakeDialog({ activeElement: original });
-  const secondControls = openDialog(
-    second.dialog,
-    "second",
-    () => null,
-    undefined,
-    second.options,
-  );
-  secondControls.suspend();
+  const original = fakeFocusable();
+  const second = openFakeDialog(original);
+  second.suspend();
   // Queued native close while suspended must not unmount or restore focus.
   second.dispatch("close");
-  expect(second.unmountCalls).toBe(0);
+  expect(second.calls("unmount")).toBe(0);
   expect(original.focusCalls).toBe(0);
 
   // Resuming captures the newly focused page heading as the return focus target.
-  const heading = fakeFocusable(true);
+  const heading = fakeFocusable();
   second.ownerDocument.activeElement = heading;
-  secondControls.resume();
-  secondControls.dismiss();
+  second.resume();
+  second.dismiss();
   expect(heading.focusCalls).toBe(1);
   expect(original.focusCalls).toBe(0);
 
   // Dismissing while suspended (e.g. clearing route drafts on sign-out) must not hijack focus.
-  const thirdTrigger = fakeFocusable(true);
-  const third = fakeDialog({ activeElement: thirdTrigger });
-  const thirdControls = openDialog(
-    third.dialog,
-    "third",
-    () => null,
-    undefined,
-    third.options,
-  );
-  thirdControls.suspend();
-  thirdControls.dismiss();
+  const thirdTrigger = fakeFocusable();
+  const third = openFakeDialog(thirdTrigger);
+  third.suspend();
+  third.dismiss();
   expect(thirdTrigger.focusCalls).toBe(0);
 });
 
 test("openDialog dismisses on real backdrop clicks unless dragging from inside, synthetic, or blocked", () => {
-  const trigger = fakeFocusable(true);
-  const harness = fakeDialog({ activeElement: trigger });
-  const child = {};
-  openDialog(
-    harness.dialog,
-    "backdrop-test",
-    () => null,
-    undefined,
-    harness.options,
-  );
+  const trigger = fakeFocusable();
+  const opened = openFakeDialog(trigger);
+  const { dialog, dispatch } = opened;
+  const pointer = (type: string, detail: number, event: object = {}) =>
+    dispatch(type, { clientX: 20, clientY: 20, button: 0, detail, ...event });
+  // A genuine press has detail 0 on pointerdown per the Pointer Events spec.
+  const pressBackdrop = () => {
+    pointer("pointerdown", 0);
+    pointer("click", 1);
+  };
+  const expectOpen = () => expect(opened.calls("unmount")).toBe(0);
 
   // Dragging from inside the dialog (or selecting a <select> option) and releasing outside must not dismiss.
-  harness.dispatch("pointerdown", {
-    target: child,
-    clientX: 200,
-    clientY: 200,
-    detail: 0,
-    button: 0,
-  });
-  harness.dispatch("click", {
-    target: harness.dialog,
-    clientX: 20,
-    clientY: 20,
-    detail: 1,
-    button: 0,
-  });
-  expect(harness.unmountCalls).toBe(0);
+  pointer("pointerdown", 0, { target: {}, clientX: 200, clientY: 200 });
+  pointer("click", 1);
+  expectOpen();
 
   // Synthetic click with detail === 0 or (0, 0) must not dismiss.
-  harness.dispatch("click", {
-    target: harness.dialog,
-    clientX: 20,
-    clientY: 20,
-    detail: 0,
-    button: 0,
-  });
-  harness.dispatch("click", {
-    target: harness.dialog,
-    clientX: 0,
-    clientY: 0,
-    detail: 1,
-    button: 0,
-  });
-  expect(harness.unmountCalls).toBe(0);
+  pointer("click", 0);
+  pointer("click", 1, { clientX: 0, clientY: 0 });
+  expectOpen();
 
   // Blocked by closedby="none", data-busy="true", or disabled Close/Cancel button.
-  harness.dialog.setAttribute("closedby", "none");
-  expect(isDialogDismissBlocked(harness.dialog)).toBe(true);
-  harness.dispatch("pointerdown", {
-    target: harness.dialog,
-    clientX: 20,
-    clientY: 20,
-    detail: 0,
-    button: 0,
-  });
-  harness.dispatch("click", {
-    target: harness.dialog,
-    clientX: 20,
-    clientY: 20,
-    detail: 1,
-    button: 0,
-  });
-  expect(harness.unmountCalls).toBe(0);
-  harness.dialog.removeAttribute("closedby");
-
-  harness.dialog.setAttribute("data-busy", "true");
-  expect(isDialogDismissBlocked(harness.dialog)).toBe(true);
-  harness.dispatch("pointerdown", {
-    target: harness.dialog,
-    clientX: 20,
-    clientY: 20,
-    detail: 0,
-    button: 0,
-  });
-  harness.dispatch("click", {
-    target: harness.dialog,
-    clientX: 20,
-    clientY: 20,
-    detail: 1,
-    button: 0,
-  });
-  expect(harness.unmountCalls).toBe(0);
-  harness.dialog.removeAttribute("data-busy");
-
-  harness.setBusySelectorMatch(true);
-  expect(isDialogDismissBlocked(harness.dialog)).toBe(true);
-  harness.dispatch("pointerdown", {
-    target: harness.dialog,
-    clientX: 20,
-    clientY: 20,
-    detail: 0,
-    button: 0,
-  });
-  harness.dispatch("click", {
-    target: harness.dialog,
-    clientX: 20,
-    clientY: 20,
-    detail: 1,
-    button: 0,
-  });
-  expect(harness.unmountCalls).toBe(0);
-  harness.setBusySelectorMatch(false);
+  for (const block of opened.blockers) {
+    block(true);
+    expect(isDialogDismissBlocked(dialog)).toBe(true);
+    pressBackdrop();
+    expectOpen();
+    block(false);
+  }
 
   // Dirty form input blocks backdrop-click dismissal so unsaved edits are never silently discarded.
-  harness.dispatch("input", { target: { tagName: "INPUT" } });
-  harness.dispatch("pointerdown", {
-    target: harness.dialog,
-    clientX: 20,
-    clientY: 20,
-    detail: 0,
-    button: 0,
-  });
-  harness.dispatch("click", {
-    target: harness.dialog,
-    clientX: 20,
-    clientY: 20,
-    detail: 1,
-    button: 0,
-  });
-  expect(harness.unmountCalls).toBe(0);
+  dispatch("input", { target: { tagName: "INPUT" } });
+  pressBackdrop();
+  expectOpen();
 
   // Resetting the form clears the dirty guard so clean dialogs can dismiss on backdrop click again.
-  harness.dispatch("reset", {});
+  dispatch("reset", {});
 
   // Button-driven drafts marked via data-dirty="true" on the dialog or a descendant also block backdrop-click dismissal.
-  harness.dialog.setAttribute("data-dirty", "true");
-  expect(isDialogDirty(harness.dialog)).toBe(true);
-  harness.dispatch("pointerdown", {
-    target: harness.dialog,
-    clientX: 20,
-    clientY: 20,
-    detail: 0,
-    button: 0,
-  });
-  harness.dispatch("click", {
-    target: harness.dialog,
-    clientX: 20,
-    clientY: 20,
-    detail: 1,
-    button: 0,
-  });
-  expect(harness.unmountCalls).toBe(0);
-  harness.dialog.removeAttribute("data-dirty");
-  expect(isDialogDirty(harness.dialog)).toBe(false);
+  for (const draft of [opened.markDirty, opened.markChildDirty]) {
+    draft(true);
+    expect(isDialogDirty(dialog)).toBe(true);
+    pressBackdrop();
+    expectOpen();
+    draft(false);
+    expect(isDialogDirty(dialog)).toBe(false);
+  }
 
-  harness.setDirtySelectorMatch(true);
-  expect(isDialogDirty(harness.dialog)).toBe(true);
-  harness.dispatch("pointerdown", {
-    target: harness.dialog,
-    clientX: 20,
-    clientY: 20,
-    detail: 0,
-    button: 0,
-  });
-  harness.dispatch("click", {
-    target: harness.dialog,
-    clientX: 20,
-    clientY: 20,
-    detail: 1,
-    button: 0,
-  });
-  expect(harness.unmountCalls).toBe(0);
-  harness.setDirtySelectorMatch(false);
-  expect(isDialogDirty(harness.dialog)).toBe(false);
-
-  // Genuine backdrop pointerdown (detail === 0 per Pointer Events spec) + click (detail === 1) dismisses cleanly.
-  harness.dispatch("pointerdown", {
-    target: harness.dialog,
-    clientX: 20,
-    clientY: 20,
-    detail: 0,
-    button: 0,
-  });
-  harness.dispatch("click", {
-    target: harness.dialog,
-    clientX: 20,
-    clientY: 20,
-    detail: 1,
-    button: 0,
-  });
-  expect(harness.unmountCalls).toBe(1);
-  expect(harness.closeCalls).toBe(1);
+  pressBackdrop();
+  expect(opened.calls("unmount")).toBe(1);
+  expect(opened.calls("close")).toBe(1);
   expect(trigger.focusCalls).toBe(1);
-  expect(harness.listenerCount("click")).toBe(0);
-  expect(harness.listenerCount("pointerdown")).toBe(0);
+  expect(opened.listenerCount("click")).toBe(0);
+  expect(opened.listenerCount("pointerdown")).toBe(0);
 });
 
 test("openDialog blocks native Escape cancel events when busy or dismiss is blocked, and allows them when unblocked", () => {
-  const harness = fakeDialog();
-  const controls = openDialog(
-    harness.dialog,
-    "cancel-test",
-    () => null,
-    undefined,
-    harness.options,
-  );
-
-  const fireCancel = () => {
-    let prevented = false;
-    harness.dispatch("cancel", {
-      preventDefault() {
-        prevented = true;
-      },
-    });
-    return prevented;
+  const opened = openFakeDialog();
+  const cancelPrevented = () => {
+    const preventDefault = mock(() => {});
+    opened.dispatch("cancel", { preventDefault });
+    return preventDefault.mock.calls.length > 0;
   };
 
-  expect(fireCancel()).toBe(false);
-
-  harness.dialog.setAttribute("closedby", "none");
-  expect(fireCancel()).toBe(true);
-  harness.dialog.removeAttribute("closedby");
-
-  harness.dialog.setAttribute("data-busy", "true");
-  expect(fireCancel()).toBe(true);
-  harness.dialog.removeAttribute("data-busy");
-
-  harness.setBusySelectorMatch(true);
-  expect(fireCancel()).toBe(true);
-  harness.setBusySelectorMatch(false);
+  expect(cancelPrevented()).toBe(false);
+  for (const block of opened.blockers) {
+    block(true);
+    expect(cancelPrevented()).toBe(true);
+    block(false);
+  }
 
   // Dirty drafts guard backdrop clicks only; explicit Escape cancel still works while not busy.
-  harness.setDirtySelectorMatch(true);
-  expect(fireCancel()).toBe(false);
-  harness.setDirtySelectorMatch(false);
+  opened.markChildDirty(true);
+  expect(cancelPrevented()).toBe(false);
+  opened.markChildDirty(false);
 
-  controls.suspend();
-  expect(fireCancel()).toBe(true);
-  controls.resume();
-  expect(fireCancel()).toBe(false);
+  opened.suspend();
+  expect(cancelPrevented()).toBe(true);
+  opened.resume();
+  expect(cancelPrevented()).toBe(false);
 
-  controls.dismiss();
-  expect(harness.listenerCount("cancel")).toBe(0);
+  opened.dismiss();
+  expect(opened.listenerCount("cancel")).toBe(0);
 });
 
 test("PoolTokenWarnings renders structured badges, preserves verbatim warnings, and deduplicates next steps", () => {

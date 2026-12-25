@@ -43,6 +43,25 @@ const view: ReleasesView = {
   pools: [pool],
 };
 const change = () => {};
+const editor = {
+  csrfToken: "synthetic",
+  capabilities: { pool: admin, installation: [] },
+};
+const gpu = { ...pool, poolId: "gpu" };
+/** The pool as stored, before its versions are discovered. */
+const { versions: _versions, ...undiscovered } = pool;
+const render = (
+  pools: PoolReleaseView[],
+  props: Partial<ComponentProps<typeof ReleaseDetails>> = {},
+) =>
+  renderToStaticMarkup(
+    <ReleaseDetails
+      view={{ ...view, pools }}
+      capabilities={admin}
+      change={change}
+      {...props}
+    />,
+  );
 const originalFetch = globalThis.fetch;
 afterEach(() => {
   globalThis.fetch = originalFetch;
@@ -51,16 +70,7 @@ afterEach(() => {
 });
 
 test("Releases is one table with automatic pilot choices even without GitHub releases", () => {
-  const html = renderToStaticMarkup(
-    <ReleaseDetails
-      view={{
-        ...view,
-        pools: [pool, { ...pool, poolId: "gpu", powerOff: true, outdated: 1 }],
-      }}
-      capabilities={admin}
-      change={change}
-    />,
-  );
+  const html = render([pool, { ...gpu, powerOff: true, outdated: 1 }]);
   expect(html.match(/<table\b/g)).toHaveLength(1);
   expect(html.match(/<tr\b/g)).toHaveLength(3);
   expect(html.match(/<th\b/g)).toHaveLength(7);
@@ -90,13 +100,7 @@ test("Releases is one table with automatic pilot choices even without GitHub rel
 });
 
 test("an incomplete list shows a verified update but requires an explicit choice", () => {
-  const html = renderToStaticMarkup(
-    <ReleaseDetails
-      view={{ ...view, pools: [{ ...pool, discoveryError: "partial" }] }}
-      capabilities={admin}
-      change={change}
-    />,
-  );
+  const html = render([{ ...pool, discoveryError: "partial" }]);
   const table = html.slice(html.indexOf("<table"));
   expect(table).toContain("Update available");
   expect(table).toContain("1.2.0-pilot.10");
@@ -139,72 +143,48 @@ test("manual pins and saved drafts live only inside the Technical details row", 
 });
 
 test("scoped release grants gate each pool and each operation separately", () => {
-  const other = { ...pool, poolId: "gpu" };
-  const html = renderToStaticMarkup(
-    <ReleaseDetails
-      view={{ ...view, pools: [pool, other] }}
-      session={{
-        csrfToken: "synthetic",
-        capabilities: { pool: admin, installation: [] },
-        scopes: {
-          "view-policy": "*",
-          "view-status": ["gpu"],
-          "change-pool-release": "*",
-          upgrade: ["gpu"],
-          rollback: ["linux"],
-        },
-      }}
-      capabilities={admin}
-      change={change}
-    />,
-  );
-  const [, linux, gpu] = html.split("<tr ").slice(1);
-  expect(linux).toContain("Roll back");
-  expect(linux).not.toMatch(/<a |Version for pool|>Update</);
-  expect(gpu).toContain("Version for pool gpu");
-  expect(gpu).toContain(">Update<");
-  expect(gpu).not.toContain("Roll back");
-  const restricted = renderToStaticMarkup(
-    <ReleaseDetails
-      view={view}
-      capabilities={["upgrade", "rollback"]}
-      change={change}
-    />,
-  );
+  const html = render([pool, gpu], {
+    session: {
+      ...editor,
+      scopes: {
+        "view-policy": "*",
+        "view-status": ["gpu"],
+        "change-pool-release": "*",
+        upgrade: ["gpu"],
+        rollback: ["linux"],
+      },
+    },
+  });
+  const [, linuxRow, gpuRow] = html.split("<tr ").slice(1);
+  expect(linuxRow).toContain("Roll back");
+  expect(linuxRow).not.toMatch(/<a |Version for pool|>Update</);
+  expect(gpuRow).toContain("Version for pool gpu");
+  expect(gpuRow).toContain(">Update<");
+  expect(gpuRow).not.toContain("Roll back");
+  const restricted = render([pool], { capabilities: ["upgrade", "rollback"] });
   expect(restricted).not.toMatch(/Roll back|Version for pool|>Update</);
 });
 
 test("one actionable notice precedes blocked changes, with same-image rollback still allowed", () => {
-  const active = {
-    ...pool,
-    liveDigest: digest("b"),
-    smokeError: "upgrade-smoke-not-configured",
-  } as const;
-  const html = renderToStaticMarkup(
-    <ReleaseDetails
-      capabilities={admin}
-      change={change}
-      view={{
-        ...view,
-        pools: [
-          active,
-          {
-            ...pool,
-            poolId: "gpu",
-            discoveryError: "partial",
-            smokeError: "upgrade-smoke-cluster-mismatch",
-          },
-          {
-            ...pool,
-            poolId: "offline",
-            versions: [],
-            discoveryError: "registry-unavailable",
-            smokeError: "upgrade-smoke-pipeline-unavailable",
-          },
-        ],
-      }}
-    />,
-  );
+  const html = render([
+    {
+      ...pool,
+      liveDigest: digest("b"),
+      smokeError: "upgrade-smoke-not-configured",
+    },
+    {
+      ...gpu,
+      discoveryError: "partial",
+      smokeError: "upgrade-smoke-cluster-mismatch",
+    },
+    {
+      ...pool,
+      poolId: "offline",
+      versions: [],
+      discoveryError: "registry-unavailable",
+      smokeError: "upgrade-smoke-pipeline-unavailable",
+    },
+  ]);
   expect(html.match(/data-slot="alert" data-tone="attention"/g)).toHaveLength(
     1,
   );
@@ -222,31 +202,16 @@ test("one actionable notice precedes blocked changes, with same-image rollback s
 });
 
 test("a custom pin, no image and incomplete discovery never imply up to date", () => {
-  const html = renderToStaticMarkup(
-    <ReleaseDetails
-      capabilities={admin}
-      change={change}
-      view={{
-        ...view,
-        pools: [
-          { ...pool, version: "2.0.0", upgradeAvailable: false },
-          {
-            ...pool,
-            poolId: "gpu",
-            digest: null,
-            previous: null,
-            versions: [],
-          },
-          {
-            ...pool,
-            poolId: "incomplete",
-            versions: [],
-            discoveryError: "no-versions",
-          },
-        ],
-      }}
-    />,
-  );
+  const html = render([
+    { ...pool, version: "2.0.0", upgradeAvailable: false },
+    { ...gpu, digest: null, previous: null, versions: [] },
+    {
+      ...pool,
+      poolId: "incomplete",
+      versions: [],
+      discoveryError: "no-versions",
+    },
+  ]);
   const table = html.slice(html.indexOf("<table"));
   expect(table).toContain("Pinned");
   expect(table).toContain("Image needed");
@@ -258,43 +223,26 @@ test("a custom pin, no image and incomplete discovery never imply up to date", (
 });
 
 test("filters and pending updates are independent by pool", () => {
-  const rolling = { ...pool, poolId: "gpu", outdated: 1 };
-  const props = {
-    view: { ...view, pools: [pool, rolling] },
-    capabilities: admin,
-    change,
-    pending: new Set(["linux"]),
-  };
-  const rows = renderToStaticMarkup(<ReleaseDetails {...props} />).split(
-    "<tr ",
-  );
+  const pools = [pool, { ...gpu, outdated: 1 }];
+  const pending = new Set(["linux"]);
+  const rows = render(pools, { pending }).split("<tr ");
   expect(rows[2]?.match(/<button[^>]*disabled=""/g)).toHaveLength(2);
   expect(rows[3]).not.toContain('disabled=""');
-  const filtered = renderToStaticMarkup(
-    <ReleaseDetails {...props} initialFilter="updating" />,
-  );
+  const filtered = render(pools, { pending, initialFilter: "updating" });
   expect(filtered).not.toContain("linux");
   expect(filtered).toContain("gpu");
-  expect(
-    renderToStaticMarkup(<ReleaseDetails {...props} initialQuery="linux" />),
-  ).not.toContain("gpu");
-  expect(
-    renderToStaticMarkup(<ReleaseDetails {...props} initialQuery="other" />),
-  ).toContain("Reset filters");
+  const searched = render(pools, { pending, initialQuery: "linux" });
+  expect(searched).not.toContain("gpu");
+  expect(render(pools, { pending, initialQuery: "other" })).toContain(
+    "Reset filters",
+  );
 });
 
 test("Technical details open as a full-width row directly beneath their pool's row", () => {
-  const html = renderToStaticMarkup(
-    <ReleaseDetails
-      view={{ ...view, pools: [pool, { ...pool, poolId: "gpu" }] }}
-      capabilities={admin}
-      change={change}
-      initialDetails={["linux"]}
-    />,
-  );
+  const html = render([pool, gpu], { initialDetails: ["linux"] });
   const table = html.slice(html.indexOf("<table"), html.indexOf("</table>"));
-  const [, , linux, details, gpu] = table.split("<tr ");
-  expect(linux).toMatch(
+  const [, , linuxRow, details, gpuRow] = table.split("<tr ");
+  expect(linuxRow).toMatch(
     /<button[^>]*aria-label="Technical details for pool linux" aria-expanded="true" aria-controls="release-details-linux"/,
   );
   expect(details).toMatch(/^[^>]*id="release-details-linux"/);
@@ -302,23 +250,16 @@ test("Technical details open as a full-width row directly beneath their pool's r
   expect(details).toContain(digest("a"));
   expect(details).toContain("Set version");
   expect(details).not.toMatch(/data-slot="(?:disclosure|technical-details)/);
-  expect(gpu).toMatch(
+  expect(gpuRow).toMatch(
     /<button[^>]*aria-label="Technical details for pool gpu" aria-expanded="false"/,
   );
-  expect(gpu).not.toContain("aria-controls");
+  expect(gpuRow).not.toContain("aria-controls");
   // Nothing about the pool's pin is rendered after the table.
   expect(html.slice(html.indexOf("</table>"))).not.toContain(digest("a"));
 });
 
 test("the table shows the stored release state while versions are still being discovered", () => {
-  const { versions: _versions, ...stored } = pool;
-  const html = renderToStaticMarkup(
-    <ReleaseDetails
-      view={{ ...view, pools: [{ ...stored, upgradeAvailable: false }] }}
-      capabilities={admin}
-      change={change}
-    />,
-  );
+  const html = render([{ ...undiscovered, upgradeAvailable: false }]);
   expect(html).toContain("<table");
   expect(html).not.toContain("Loading versions");
   expect(html).toContain('aria-label="Checking the registry for versions"');
@@ -340,19 +281,15 @@ test("an updating pool shows its rollout blocker beside its progress, with a ret
       candidates: [],
     },
   };
-  const render = (capabilities: string[]) =>
-    renderToStaticMarkup(
-      <ReleaseDetails
-        view={{ ...view, pools: [rolling] }}
-        capabilities={capabilities}
-        session={{
-          csrfToken: "synthetic",
-          capabilities: { pool: capabilities, installation: [] },
-        }}
-        change={change}
-      />,
-    );
-  const html = render([...admin, "replace-runner"]);
+  const show = (capabilities: string[]) =>
+    render([rolling], {
+      capabilities,
+      session: {
+        csrfToken: "synthetic",
+        capabilities: { pool: capabilities, installation: [] },
+      },
+    });
+  const html = show([...admin, "replace-runner"]);
   const row = html.split("<tr ")[2] ?? "";
   expect(row).toContain("Updating · 1 of 2 runners");
   expect(row).toContain("Waiting for a busy runner");
@@ -360,19 +297,19 @@ test("an updating pool shows its rollout blocker beside its progress, with a ret
   expect(row).toMatch(
     /aria-label="Retry update for pool linux"[^>]*disabled=""/,
   );
-  expect(render(admin)).not.toContain("Retry update");
+  expect(show(admin)).not.toContain("Retry update");
   rolling.runners = rolling.outdated = 6;
   Object.assign(rolling.rollout ?? {}, {
     state: "replacing",
     runners: 6,
     remaining: 6,
   });
-  expect(render(admin)).toContain("Updating · 0 of 6 runners");
+  expect(show(admin)).toContain("Updating · 0 of 6 runners");
   // A setup-only replacement shares the rollout notice but has no release work.
   rolling.runners = rolling.outdated = 0;
   rolling.upgradeAvailable = false;
   delete rolling.versions;
-  const setup = render(admin).split("<tr ")[2] ?? "";
+  const setup = show(admin).split("<tr ")[2] ?? "";
   expect(setup).not.toContain("Updating ·");
   expect(setup).toContain("Pinned");
 });
@@ -414,11 +351,6 @@ function releasesController(
   };
 }
 
-const editor = {
-  csrfToken: "synthetic",
-  capabilities: { pool: admin, installation: [] },
-};
-
 test("per-pool smoke results take precedence over a missing installation pipeline", async () => {
   const c = releasesController(() =>
     Response.json({
@@ -442,7 +374,6 @@ test("per-pool smoke results take precedence over a missing installation pipelin
 test("a stored read without versions drops the stale list and looks the versions up again", async () => {
   let published = false;
   const discovered = { ...view, pools: [pool] };
-  const { versions: _versions, ...undiscovered } = pool;
   const c = releasesController((url) =>
     url.searchParams.get("discover") === "1"
       ? published
@@ -474,7 +405,6 @@ test("a stored read without versions drops the stale list and looks the versions
 });
 
 test("a failed discovery shows a retryable error instead of checking forever", async () => {
-  const { versions: _versions, ...undiscovered } = pool;
   let registryUp = false;
   const c = releasesController((url) =>
     url.searchParams.get("discover") === "1"

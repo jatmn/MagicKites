@@ -13,6 +13,7 @@ import { poolPageAccess } from "./settings.ts";
 
 describe("dashboard navigation routes and redirects (#268)", () => {
   test("parses and round-trips every route in the #268 information architecture", () => {
+    const poolRoute = { section: "pools", poolId: "pool-a" } as const;
     const cases: Array<[string, DashboardRoute]> = [
       ["#/fleet", { section: "fleet" }],
       ["#/fleet?period=7d", { section: "fleet", period: "7d" }],
@@ -29,59 +30,19 @@ describe("dashboard navigation routes and redirects (#268)", () => {
         "#/pools/%6Eew/runner-setup",
         { section: "pools", poolId: "new", subpage: "runner-setup" },
       ],
-      ["#/pools/pool-a", { section: "pools", poolId: "pool-a" }],
-      [
-        "#/pools/pool-a/runners",
-        { section: "pools", poolId: "pool-a", subpage: "runners" },
-      ],
-      [
-        "#/pools/pool-a/jobs",
-        { section: "pools", poolId: "pool-a", subpage: "jobs" },
-      ],
-      [
-        "#/pools/pool-a/settings",
-        { section: "pools", poolId: "pool-a", subpage: "settings" },
-      ],
-      [
-        "#/pools/pool-a/settings/scaling",
-        {
-          section: "pools",
-          poolId: "pool-a",
-          subpage: "settings",
-          settingsSection: "scaling",
-        },
-      ],
-      [
-        "#/pools/pool-a/settings/schedule",
-        {
-          section: "pools",
-          poolId: "pool-a",
-          subpage: "settings",
-          settingsSection: "schedule",
-        },
-      ],
-      [
-        "#/pools/pool-a/settings/capacity",
-        {
-          section: "pools",
-          poolId: "pool-a",
-          subpage: "settings",
-          settingsSection: "capacity",
-        },
-      ],
-      [
-        "#/pools/pool-a/settings/routing",
-        {
-          section: "pools",
-          poolId: "pool-a",
-          subpage: "settings",
-          settingsSection: "routing",
-        },
-      ],
-      [
-        "#/pools/pool-a/runner-setup",
-        { section: "pools", poolId: "pool-a", subpage: "runner-setup" },
-      ],
+      ["#/pools/pool-a", poolRoute],
+      ...(["runners", "jobs", "settings", "runner-setup"] as const).map(
+        (subpage): [string, DashboardRoute] => [
+          `#/pools/pool-a/${subpage}`,
+          { ...poolRoute, subpage },
+        ],
+      ),
+      ...(["scaling", "schedule", "capacity", "routing"] as const).map(
+        (settingsSection): [string, DashboardRoute] => [
+          `#/pools/pool-a/settings/${settingsSection}`,
+          { ...poolRoute, subpage: "settings", settingsSection },
+        ],
+      ),
       ["#/jobs", { section: "jobs" }],
       ["#/jobs/failed", { section: "jobs", view: "failed" }],
       ["#/jobs/history", { section: "jobs", historyQuery: "" }],
