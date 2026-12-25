@@ -1,12 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import {
-  mkdtempSync,
-  existsSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -66,6 +60,8 @@ function run(event, overrides = {}) {
     const eventPath = join(directory, "event.json");
     const outputPath = join(directory, "output");
     writeFileSync(eventPath, JSON.stringify(event));
+    // GitHub creates the output file before the step starts.
+    writeFileSync(outputPath, "");
     const result = spawnSync(process.execPath, [script], {
       encoding: "utf8",
       env: {
@@ -81,7 +77,7 @@ function run(event, overrides = {}) {
     });
     return {
       ...result,
-      output: existsSync(outputPath) ? readFileSync(outputPath, "utf8") : "",
+      output: readFileSync(outputPath, "utf8"),
       eventPath,
       eventAfter: JSON.parse(readFileSync(eventPath, "utf8")),
     };
