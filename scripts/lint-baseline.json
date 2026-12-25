@@ -221,7 +221,7 @@
       "typescript(no-non-null-assertion)": 10
     },
     "apps/web/analytics-labels.test.ts": {
-      "typescript(no-non-null-assertion)": 24
+      "typescript(no-non-null-assertion)": 11
     },
     "apps/web/analytics-model.ts": {
       "oxc(no-map-spread)": 1,

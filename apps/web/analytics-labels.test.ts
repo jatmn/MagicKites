@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { createElement } from "react";
+import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
   analyticsMetrics,
@@ -89,47 +89,10 @@ import { computeAlerts } from "../manager/server/activity.ts";
 /** Plain-language dashboard copy policy (#165): banned technical/vendor jargon in visible UI text (tooltips and collapsed technical-details disclosures are allowed). */
 const bannedJargon = new RegExp(
   [
-    "\\bephemeral\\b",
-    "\\begress\\b",
-    "\\bp50\\b",
-    "\\bp95\\b",
-    "\\boom\\b",
-    "\\bthrottled?\\b",
-    "\\bregistrations?\\b",
-    "\\bregisters\\b",
-    "\\bpods?\\b",
-    "\\bcontainers?\\b",
-    "\\bdraining?\\b",
-    "\\bretirement\\b",
-    "\\bobserved\\b",
-    "\\bobservations?\\b",
-    "\\bunobserved\\b",
-    "\\bin[\\s-]+flight\\b",
-    "\\bcontrol\\s+loop\\b",
-    "\\bprovider\\s+writes\\b",
-    "\\brate\\s+cards?\\b",
-    "\\bsse\\b",
-    "\\bstale\\b",
-    "\\bpartial\\b",
-    "\\beconomy\\b",
-    "\\bceilings?\\b",
-    "\\bheadroom\\b",
-    "\\benvelopes?\\b",
-    "\\bclamped\\b",
-    "\\bburstiness\\b",
-    "\\btelemetry\\b",
-    "\\brollouts?\\b",
-    "\\bdrift\\b",
-    "\\binventory\\b",
-    "\\bpreflight\\b",
-    "\\bmcpu\\b",
-    "\\bmib\\b",
-    "\\bgib\\b",
-    "\\bthe\\s+manager\\b",
-    "\\bunknown\\b",
-    "\\bBK_BUNNY_[A-Z0-9_]+\\b",
-    "\\bHTTP\\s+\\d{3}\\b",
-    "\\b(?:read_clusters|write_clusters|run_jobs)\\b",
+    "\\b(ephemeral|egress|p50|p95|oom|throttled?|registrations?|registers|pods?|containers?|draining?|retirement|observed|observations?|unobserved)\\b",
+    "\\b(in[\\s-]+flight|control\\s+loop|provider\\s+writes|rate\\s+cards?|sse|stale|partial|economy|ceilings?|headroom|envelopes?|clamped)\\b",
+    "\\b(burstiness|telemetry|rollouts?|drift|inventory|preflight|mcpu|mib|gib|the\\s+manager|unknown)\\b",
+    "\\b(BK_BUNNY_[A-Z0-9_]+|HTTP\\s+\\d{3}|read_clusters|write_clusters|run_jobs)\\b",
   ].join("|"),
   "i",
 );
@@ -169,6 +132,19 @@ const sampleSummary: AnalyticsSummary = {
   oomKills: 1,
   throttledSeconds: 4,
 };
+
+const container = (id: string, name: string) => ({
+  id,
+  name,
+  ready: true,
+  restarts: 0,
+  exitCode: null,
+});
+const runnerContainer = container("c1", "runner");
+const postgresContainer = container("c2", "postgres");
+const twoContainers = [runnerContainer, postgresContainer];
+const digest = (letter: string) => `sha256:${letter.repeat(64)}`;
+const noop = () => {};
 
 const sampleFleet: FleetResponse = {
   access: { githubUserId: 1, pools: "*" },
@@ -223,15 +199,7 @@ const sampleFleet: FleetResponse = {
               region: "DE",
               firstSeenAt: null,
               status: "Running",
-              containers: [
-                {
-                  id: "c1",
-                  name: "runner",
-                  ready: true,
-                  restarts: 0,
-                  exitCode: null,
-                },
-              ],
+              containers: [runnerContainer],
               agent: null,
               cpuCores: 1,
               cpuLimitCores: 2,
@@ -274,6 +242,16 @@ const sampleReport: AnalyticsResponse = {
   rateCardMissing: false,
 };
 
+const samplePool = sampleFleet.pools[0]!;
+const samplePod = samplePool.runners![0]!.pods[0]!;
+
+type FleetLoadError = Parameters<typeof describeFleetLoadError>[0];
+const loadError = (
+  error: Pick<FleetLoadError, "kind"> & Partial<FleetLoadError>,
+) =>
+  describeFleetLoadError({ target: "fleet", hasExistingFleet: false, ...error })
+    .message;
+
 test("no displayed Analytics, Dashboard, Navigation, Error, Alert, or CSV label violates the plain-language copy policy (#165)", () => {
   const catalogLabels = [
     ...allDisplayedAnalyticsLabels(),
@@ -288,75 +266,24 @@ test("no displayed Analytics, Dashboard, Navigation, Error, Alert, or CSV label 
     describePricingSource("custom", true),
     describePricingSource("mixed", true),
     describePricingSource("none", false),
-    describeFleetLoadError({
+    ...[
+      "store-timeout",
+      "provider-auth",
+      "rate-limited",
+      "starting",
+      "budget",
+      "internal",
+    ].map((reason) => loadError({ kind: "http", status: 503, reason })),
+    loadError({
       kind: "http",
-      target: "fleet",
-      status: 503,
-      reason: "store-timeout",
-      hasExistingFleet: false,
-    }).message,
-    describeFleetLoadError({
-      kind: "http",
-      target: "fleet",
       status: 503,
       reason: "store-unavailable",
       hasExistingFleet: true,
-    }).message,
-    describeFleetLoadError({
-      kind: "http",
-      target: "fleet",
-      status: 503,
-      reason: "provider-auth",
-      hasExistingFleet: false,
-    }).message,
-    describeFleetLoadError({
-      kind: "http",
-      target: "fleet",
-      status: 503,
-      reason: "rate-limited",
-      hasExistingFleet: false,
-    }).message,
-    describeFleetLoadError({
-      kind: "http",
-      target: "fleet",
-      status: 503,
-      reason: "starting",
-      hasExistingFleet: false,
-    }).message,
-    describeFleetLoadError({
-      kind: "http",
-      target: "fleet",
-      status: 503,
-      reason: "budget",
-      hasExistingFleet: false,
-    }).message,
-    describeFleetLoadError({
-      kind: "http",
-      target: "fleet",
-      status: 503,
-      reason: "internal",
-      hasExistingFleet: false,
-    }).message,
-    describeFleetLoadError({
-      kind: "timeout",
-      target: "fleet",
-      hasExistingFleet: false,
-    }).message,
-    describeFleetLoadError({
-      kind: "network",
-      target: "fleet",
-      hasExistingFleet: false,
-    }).message,
-    describeFleetLoadError({
-      kind: "parse",
-      target: "fleet",
-      hasExistingFleet: false,
-    }).message,
-    describeFleetLoadError({
-      kind: "render",
-      target: "fleet",
-      hasExistingFleet: true,
-    }).message,
+    }),
+    loadError({ kind: "timeout" }),
+    loadError({ kind: "network" }),
+    loadError({ kind: "parse" }),
+    loadError({ kind: "render", hasExistingFleet: true }),
     describeProviderAuthIssue({ provider: "bunny", status: 403 }),
     describeProviderAuthIssue({ provider: "buildkite", status: 401 }),
     describeInventoryFailure({
@@ -372,56 +299,50 @@ test("no displayed Analytics, Dashboard, Navigation, Error, Alert, or CSV label 
     formatFailure(422, { field: "customMemoryLimit" }),
     formatFailure(500, { error: "some-unknown-code" }),
     formatFailure(500, { error: "pod-drain-headroom-error" }),
-    describeOperationCode("application-quota")!,
-    describeOperationCode("fleet-stopped")!,
-    describeOperationCode("runners-not-ready")!,
-    describeOperationCode("pool-ceiling")!,
-    describeOperationCode("fleet-ceiling")!,
-    describeOperationCode("pod-resource-limit-exceeded")!,
-    describeOperationCode("ephemeral-storage-high")!,
-    describeOperationCode("container-unhealthy")!,
-    describeOperationCode("container-unhealthy-rate-limited")!,
-    describeOperationCode("container-digest-mismatch")!,
-    describeOperationCode("container-env-unreadable")!,
-    describeOperationCode("invalid-remote-builder")!,
-    describeOperationCode("remote-builder-credentials-unreadable")!,
-    describeOperationCode("unmapped-engine-reason")!,
-    describeOperationCode("custom-pod-drain-code")!,
-    describeActivity({
-      at: 1,
-      kind: "operation",
-      poolId: "pool-a",
-      actor: "system:control-loop",
-      action: "scale",
-      operation: {
-        id: "op1",
-        phase: "needs_attention",
-        reason: "loop",
-        target: { runners: 2 },
-        errorCode: "registration-timeout",
-        finished: true,
-        uncertain: false,
-        lastOutcome: "registration-timeout",
-      },
-    }),
-    describeActivity({
-      at: 1,
-      kind: "operation",
-      poolId: "pool-a",
-      actor: "system:control-loop",
-      action: "replace-runner",
-      operation: {
-        id: "op2",
-        phase: "needs_attention",
-        reason: "loop",
-        target: {},
+    ...[
+      "application-quota",
+      "fleet-stopped",
+      "runners-not-ready",
+      "pool-ceiling",
+      "fleet-ceiling",
+      "pod-resource-limit-exceeded",
+      "ephemeral-storage-high",
+      "container-unhealthy",
+      "container-unhealthy-rate-limited",
+      "container-digest-mismatch",
+      "container-env-unreadable",
+      "invalid-remote-builder",
+      "remote-builder-credentials-unreadable",
+      "unmapped-engine-reason",
+      "custom-pod-drain-code",
+    ].map((code) => describeOperationCode(code)),
+    ...[
+      { action: "scale", errorCode: "registration-timeout" },
+      {
+        action: "replace-runner",
         errorCode: "retirement-image-drift",
-        finished: true,
-        uncertain: false,
-        lastOutcome: "retirement-image-drift",
         imageDrift: { recorded: "sha256:aaa", live: "sha256:bbb" },
       },
-    }),
+    ].map(({ action, errorCode, ...drift }) =>
+      describeActivity({
+        at: 1,
+        kind: "operation",
+        poolId: "pool-a",
+        actor: "system:control-loop",
+        action,
+        operation: {
+          id: "op1",
+          phase: "needs_attention",
+          reason: "loop",
+          target: action === "scale" ? { runners: 2 } : {},
+          errorCode,
+          finished: true,
+          uncertain: false,
+          lastOutcome: errorCode,
+          ...drift,
+        },
+      }),
+    ),
     describeActivity({
       at: 2,
       kind: "control-loop",
@@ -434,20 +355,15 @@ test("no displayed Analytics, Dashboard, Navigation, Error, Alert, or CSV label 
         reason: "ephemeral-storage-evicted",
       },
     }),
-    describeActivity({
-      at: 3,
-      kind: "budget",
-      poolId: null,
-      actor: "github:1",
-      action: "hold-latched",
-    }),
-    describeActivity({
-      at: 4,
-      kind: "budget",
-      poolId: null,
-      actor: "github:1",
-      action: "rate-card-added",
-    }),
+    ...["hold-latched", "rate-card-added"].map((action) =>
+      describeActivity({
+        at: 3,
+        kind: "budget",
+        poolId: null,
+        actor: "github:1",
+        action,
+      }),
+    ),
     describeBudgetStanding({
       scope: { kind: "fleet" },
       policy: {
@@ -496,7 +412,7 @@ test("no displayed Analytics, Dashboard, Navigation, Error, Alert, or CSV label 
       pools: [
         ...sampleFleet.pools,
         {
-          ...sampleFleet.pools[0]!,
+          ...samplePool,
           id: "pool-multi",
           current: {
             runners: [
@@ -508,35 +424,10 @@ test("no displayed Analytics, Dashboard, Navigation, Error, Alert, or CSV label 
                 digest: null,
                 pods: [
                   {
+                    ...samplePod,
                     id: "p-multi",
-                    region: "DE",
-                    firstSeenAt: null,
-                    status: "Running",
-                    containers: [
-                      {
-                        id: "c1",
-                        name: "runner",
-                        ready: true,
-                        restarts: 0,
-                        exitCode: null,
-                      },
-                      {
-                        id: "c2",
-                        name: "postgres",
-                        ready: true,
-                        restarts: 0,
-                        exitCode: null,
-                      },
-                    ],
-                    agent: null,
-                    cpuCores: 1,
-                    cpuLimitCores: 2,
-                    ramBytes: 512 * 1024 ** 2,
-                    ramLimitBytes: 1024 ** 3,
+                    containers: twoContainers,
                     ephemeralBytes: 920 * 1024 ** 2,
-                    ephemeralLimitBytes: 1024 ** 3,
-                    egressBytesPerSecond: null,
-                    reported: null,
                   },
                 ],
               },
@@ -584,788 +475,530 @@ test("no displayed Analytics, Dashboard, Navigation, Error, Alert, or CSV label 
 
   const violations: string[] = [];
   for (const label of catalogLabels) {
-    if (label === undefined) throw new Error("Missing dashboard label");
+    if (label == null) throw new Error("Missing dashboard label");
     const match = bannedJargon.exec(label);
     if (match) violations.push(`"${label}" matched banned term "${match[0]}"`);
   }
   expect(violations).toEqual([]);
 });
 
+const podCeiling = { cpuMillis: 8_000, memoryBytes: 32 * 2 ** 30 };
+const fixedScaling = {
+  mode: "fixed",
+  fixedCount: 2,
+  shutdownQuietMinutes: 10,
+  runnerRefreshMinutes: null,
+};
+const usageSession = {
+  csrfToken: "tok",
+  capabilities: {
+    installation: ["view-usage", "edit-budget-policy"],
+    pool: ["view-usage"],
+  },
+};
+const usageTotals = {
+  coreHours: 1,
+  ramBlockHours: 16,
+  ramGbHours: 1,
+  egressGb: 0.5,
+  runnerHours: 2,
+  expectedPodMinutes: 120,
+  completePodMinutes: 120,
+  unpricedPodMinutes: 0,
+  pricedMinutes: { any: 120, cpu: 120, ram: 120, egress: 120 },
+  cost: { cpu: 20_000, ram: 5_000, egress: 5_000, total: 30_000 },
+};
+const usageStart = Date.UTC(2026, 10, 1);
+const usageThrough = Date.UTC(2026, 10, 6);
+const sampleUsage: UsageResponse = {
+  period: { start: usageStart, end: Date.UTC(2026, 11, 1), current: true },
+  estimate: {
+    through: usageThrough,
+    totals: usageTotals,
+    pools: [{ poolId: "pool-a", ...usageTotals }],
+    regions: [{ region: "DE", ...usageTotals }],
+    days: [{ dayStart: usageStart, ...usageTotals }],
+    complete: true,
+    pricingSource: "default",
+    forecast: {
+      monthEndMicrodollars: 180_000,
+      lookbackDays: 5,
+      dailyAverageMicrodollars: 6_000,
+    },
+    forecastUnavailable: null,
+    source: "validated-estimate",
+    measured: true,
+    lastCollectedAt: usageThrough,
+  },
+  defaultRateCard: bunnyDefaultRateCardFallback,
+  rateCards: [],
+  rateCardHistory: [],
+  provider: { monthlyCost: 1.5, apps: 1, observedAt: usageThrough, note: "" },
+  assumptions: [
+    "CPU, memory, and data sent out come from Bunny's per-minute readings.",
+  ],
+};
+
 test("rendered dashboard components and CSV exports contain zero banned jargon (#165) and zero Unknown", () => {
   const rows = containerRows(sampleFleet.pools);
-  const renderedSamples = [
-    [
-      "OverviewStatusHeader",
-      renderToStaticMarkup(
-        createElement(OverviewStatusHeader, {
-          summary: sampleSummary,
-          fleet: sampleFleet,
-          canSeeCost: true,
-          compare: false,
-        }),
-      ),
-    ],
-    [
-      "OverviewNeedsAttention",
-      renderToStaticMarkup(
-        createElement(OverviewNeedsAttention, {
-          fleet: sampleFleet,
-          summary: sampleSummary,
-        }),
-      ),
-    ],
-    [
-      "DrilldownKpis(jobs)",
-      renderToStaticMarkup(
+  const renderedSamples: Record<string, ReactElement> = {
+    OverviewStatusHeader: createElement(OverviewStatusHeader, {
+      summary: sampleSummary,
+      fleet: sampleFleet,
+      canSeeCost: true,
+      compare: false,
+    }),
+    OverviewNeedsAttention: createElement(OverviewNeedsAttention, {
+      fleet: sampleFleet,
+      summary: sampleSummary,
+    }),
+    ...Object.fromEntries(
+      (
+        [
+          "jobs",
+          "resources",
+          "runners",
+          "cost",
+          "regions",
+          "operations",
+        ] as const
+      ).map((tab) => [
+        `DrilldownKpis(${tab})`,
         createElement(DrilldownKpis, {
-          tab: "jobs",
+          tab,
           summary: sampleSummary,
           reports: {},
-          containers: undefined,
+          containers:
+            tab === "runners" ? { observedRunnerHours: 4 } : undefined,
           canSeeCost: true,
           compare: false,
         }),
-      ),
-    ],
-    [
-      "DrilldownKpis(resources)",
-      renderToStaticMarkup(
-        createElement(DrilldownKpis, {
-          tab: "resources",
-          summary: sampleSummary,
-          reports: {},
-          containers: undefined,
-          canSeeCost: true,
-          compare: false,
-        }),
-      ),
-    ],
-    [
-      "DrilldownKpis(runners)",
-      renderToStaticMarkup(
-        createElement(DrilldownKpis, {
-          tab: "runners",
-          summary: sampleSummary,
-          reports: {},
-          containers: { observedRunnerHours: 4 },
-          canSeeCost: true,
-          compare: false,
-        }),
-      ),
-    ],
-    [
-      "DrilldownKpis(cost)",
-      renderToStaticMarkup(
-        createElement(DrilldownKpis, {
-          tab: "cost",
-          summary: sampleSummary,
-          reports: {},
-          containers: undefined,
-          canSeeCost: true,
-          compare: false,
-        }),
-      ),
-    ],
-    [
-      "DrilldownKpis(regions)",
-      renderToStaticMarkup(
-        createElement(DrilldownKpis, {
-          tab: "regions",
-          summary: sampleSummary,
-          reports: {},
-          containers: undefined,
-          canSeeCost: true,
-          compare: false,
-        }),
-      ),
-    ],
-    [
-      "DrilldownKpis(operations)",
-      renderToStaticMarkup(
-        createElement(DrilldownKpis, {
-          tab: "operations",
-          summary: sampleSummary,
-          reports: {},
-          containers: undefined,
-          canSeeCost: true,
-          compare: false,
-        }),
-      ),
-    ],
-    [
-      "ContainerTimes",
-      renderToStaticMarkup(
-        createElement(ContainerTimes, {
-          summary: {
-            lifetimeCounts: [1, 0, 0, 0, 0],
-            containersList: [
-              {
-                podId: "p1",
-                runner: "ci-01",
-                poolId: "pool-a",
-                hours: 2,
-                ended: false,
-              },
-            ],
-            moreContainers: true,
+      ]),
+    ),
+    ContainerTimes: createElement(ContainerTimes, {
+      summary: {
+        lifetimeCounts: [1, 0, 0, 0, 0],
+        containersList: [
+          {
+            podId: "p1",
+            runner: "ci-01",
+            poolId: "pool-a",
+            hours: 2,
+            ended: false,
           },
-        }),
-      ),
-    ],
-    [
-      "AnalyticsPanel",
-      renderToStaticMarkup(
-        createElement(AnalyticsPanel, {
-          title: "Runner disk (temporary)",
-          metrics: ["ephemeralStorageBytes"],
-          merged: sampleReport,
-          runnerReported: true,
-          seriesLimited: false,
-          stacked: false,
-          link: "lbl-test",
-        }),
-      ),
-    ],
-    [
-      "FleetTotals",
-      renderToStaticMarkup(
-        createElement(FleetTotals, { values: sampleFleet.totals }),
-      ),
-    ],
-    [
-      "PoolDirectory",
-      renderToStaticMarkup(
-        createElement(PoolDirectory, { pools: sampleFleet.pools }),
-      ),
-    ],
-    [
-      "PoolsPanel",
-      renderToStaticMarkup(
-        createElement(PoolsPanel, {
-          pool: sampleFleet.pools[0]!,
-          status: "",
-          writesEnabled: false,
-          actions: {
-            deleting: new Set<string>(),
-            power: {
-              changes: new Map(),
-              gates: undefined,
-              allowed: () => false,
-              change: () => {},
+        ],
+        moreContainers: true,
+      },
+    }),
+    AnalyticsPanel: createElement(AnalyticsPanel, {
+      title: "Runner disk (temporary)",
+      metrics: ["ephemeralStorageBytes"],
+      merged: sampleReport,
+      runnerReported: true,
+      seriesLimited: false,
+      stacked: false,
+      link: "lbl-test",
+    }),
+    FleetTotals: createElement(FleetTotals, { values: sampleFleet.totals }),
+    PoolDirectory: createElement(PoolDirectory, { pools: sampleFleet.pools }),
+    PoolsPanel: createElement(PoolsPanel, {
+      pool: samplePool,
+      status: "",
+      writesEnabled: false,
+      actions: {
+        deleting: new Set<string>(),
+        power: {
+          changes: new Map(),
+          gates: undefined,
+          allowed: () => false,
+          change: noop,
+        },
+      },
+    }),
+    RunnerTable: createElement(RunnerTable, {
+      rows,
+      pools: sampleFleet.pools,
+      completeCoverage: false,
+      state: initialRunnerTableState,
+      onChange: noop,
+    }),
+    RunnerDetail: createElement(RunnerDetail, {
+      row: rows[0]!,
+      viewLogs: false,
+    }),
+    "RunnerDetail(multi-service)": createElement(RunnerDetail, {
+      row: {
+        ...rows[0]!,
+        pod: {
+          ...rows[0]!.pod,
+          containers: twoContainers,
+        },
+      },
+      viewLogs: false,
+    }),
+    FleetCeilingMeter: createElement(FleetCeilingMeter, {
+      snapshot: { inFlightRunners: 2, observedRunners: 1 },
+      fleetCeiling: 5,
+      applicationQuota: 10,
+    }),
+    BunnyPermissionsHealth: createElement(BunnyPermissionsHealth, {
+      report: {
+        checkedAt: 1_800_000_000_000,
+        probedAppId: "app-1",
+        missingPermissions: ["Statistics"],
+        checks: [
+          {
+            id: "listApps",
+            label: "List apps",
+            permission: "Read",
+            status: "ok",
+          },
+          {
+            id: "getCharts",
+            label: "Metrics charts",
+            permission: "Statistics",
+            status: "missing-permission",
+            failure: {
+              kind: "forbidden",
+              status: 403,
+              providerCode: "scopedApiKey.forbidden",
             },
           },
-        }),
-      ),
-    ],
-    [
-      "RunnerTable",
-      renderToStaticMarkup(
-        createElement(RunnerTable, {
-          rows,
-          pools: sampleFleet.pools,
-          completeCoverage: false,
-          state: initialRunnerTableState,
-          onChange: () => {},
-        }),
-      ),
-    ],
-    [
-      "RunnerDetail",
-      renderToStaticMarkup(
-        createElement(RunnerDetail, { row: rows[0]!, viewLogs: false }),
-      ),
-    ],
-    [
-      "RunnerDetail(multi-service)",
-      renderToStaticMarkup(
-        createElement(RunnerDetail, {
-          row: {
-            ...rows[0]!,
-            pod: {
-              ...rows[0]!.pod,
-              containers: [
-                {
-                  id: "c1",
-                  name: "runner",
-                  ready: true,
-                  restarts: 0,
-                  exitCode: null,
-                },
-                {
-                  id: "c2",
-                  name: "postgres",
-                  ready: true,
-                  restarts: 0,
-                  exitCode: null,
-                },
-              ],
-            },
+        ],
+      },
+      onRecheck: noop,
+    }),
+    MaintenanceSummaryStrip: createElement(MaintenanceSummaryStrip, {
+      pools: sampleFleet.pools,
+      rows,
+    }),
+    MaintenanceImpactPanel: createElement(MaintenanceImpactPanel, {
+      action: "stop",
+      impact: {
+        poolsCount: 1,
+        poolsWithRunners: 1,
+        totalRunners: 2,
+        busyRunners: 1,
+        idleRunners: 1,
+        drainingRunners: 0,
+        pausedRunners: 0,
+        otherRunners: 0,
+        runningJobs: 1,
+      },
+    }),
+    ResourceLimitFields: createElement(ResourceLimitFields, {
+      ceiling: podCeiling,
+      limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
+      prefix: "p",
+      maxRunners: 2,
+    }),
+    PoolLayoutFields: createElement(PoolLayoutFields, {
+      ceiling: podCeiling,
+      runnerLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
+      extraContainers: [
+        {
+          name: "postgres",
+          registryId: "1",
+          image: {
+            namespace: "library",
+            name: "postgres",
+            tag: "16",
+            digest: digest("a"),
           },
-          viewLogs: false,
-        }),
-      ),
-    ],
-    [
-      "FleetCeilingMeter",
-      renderToStaticMarkup(
-        createElement(FleetCeilingMeter, {
-          snapshot: { inFlightRunners: 2, observedRunners: 1 },
-          fleetCeiling: 5,
-          applicationQuota: 10,
-        }),
-      ),
-    ],
-    [
-      "BunnyPermissionsHealth",
-      renderToStaticMarkup(
-        createElement(BunnyPermissionsHealth, {
-          report: {
-            checkedAt: 1_800_000_000_000,
-            probedAppId: "app-1",
-            missingPermissions: ["Statistics"],
-            checks: [
-              {
-                id: "listApps",
-                label: "List apps",
-                permission: "Read",
-                status: "ok",
-              },
-              {
-                id: "getCharts",
-                label: "Metrics charts",
-                permission: "Statistics",
-                status: "missing-permission",
-                failure: {
-                  kind: "forbidden",
-                  status: 403,
-                  providerCode: "scopedApiKey.forbidden",
-                },
-              },
-            ],
+          cpuMillis: 1_000,
+          memoryMiB: 2_048,
+        },
+      ],
+      volumes: [{ name: "cache", sizeGb: 10, runnerMountPath: "/cache" }],
+      onExtraContainersChange: noop,
+      onVolumesChange: noop,
+    }),
+    RemoteBuilderFields: createElement(RemoteBuilderFields, {
+      draft: {
+        dockerHost: "tcp://builder.internal:2376",
+        buildkitHost: "tls://buildkit.internal:1234",
+        keepCredentialKeys: ["BUILDKIT_TLS_KEY"],
+        credentialRows: [{ id: 1, key: "BUILDKIT_TLS_CERT", value: "" }],
+      },
+      onChange: noop,
+    }),
+    PoolTokenWarnings: createElement(PoolTokenWarnings, {
+      warnings: [
+        "legacy-token-missing-scopes",
+        "agent-token-org-mismatch",
+        "agent-token-queue-mismatch",
+      ],
+    }),
+    JobsPanel: createElement(JobsPanel, {
+      session: {
+        role: "admin",
+        pools: "*",
+        csrfToken: "tok",
+        capabilities: {
+          installation: [],
+          pool: ["reorder-jobs", "cancel-jobs"],
+        },
+      },
+      data: {
+        access: { githubUserId: 1, pools: "*" },
+        generatedAt: 1_800_000_000_000,
+        writesEnabled: true,
+        missingRetirementChecks: [],
+        running: [],
+        waiting: [
+          {
+            poolId: "pool-a",
+            poolName: "Linux AMD64",
+            queue: "ci-linux",
+            id: "j1",
+            uuid: "u1",
+            label: "Test",
+            state: "scheduled",
+            buildNumber: 12,
+            pipelineSlug: "app",
+            pipelineName: "App",
+            branch: "main",
+            commit: "abc1234",
+            createdAt: "2026-12-14T00:00:00Z",
+            runnableAt: "2026-12-14T00:00:00Z",
+            waitSeconds: 45,
+            webUrl: null,
+            priority: 0,
+            agentQueryRules: [],
           },
-          onRecheck: () => {},
-        }),
-      ),
-    ],
-    [
-      "MaintenanceSummaryStrip",
-      renderToStaticMarkup(
-        createElement(MaintenanceSummaryStrip, {
-          pools: sampleFleet.pools,
-          rows,
-        }),
-      ),
-    ],
-    [
-      "MaintenanceImpactPanel",
-      renderToStaticMarkup(
-        createElement(MaintenanceImpactPanel, {
-          action: "stop",
-          impact: {
-            poolsCount: 1,
-            poolsWithRunners: 1,
-            totalRunners: 2,
-            busyRunners: 1,
-            idleRunners: 1,
-            drainingRunners: 0,
-            pausedRunners: 0,
-            otherRunners: 0,
-            runningJobs: 1,
+        ],
+        recentFailed: [],
+        pools: [
+          {
+            poolId: "pool-a",
+            poolName: "Linux AMD64",
+            queue: "ci-linux",
+            runningCount: 0,
+            queueDepth: 1,
+            oldestWaitSeconds: 45,
+            intakePaused: false,
+            oldestWaitAlertThresholdSeconds: 300,
+            waitThresholdExceeded: false,
+            canStartRunner: true,
+            inFlight: 1,
+            effectiveOperatingMaximum: 4,
           },
-        }),
-      ),
-    ],
-    [
-      "ResourceLimitFields",
-      renderToStaticMarkup(
-        createElement(ResourceLimitFields, {
-          ceiling: { cpuMillis: 8_000, memoryBytes: 32 * 2 ** 30 },
-          limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
-          prefix: "p",
-          maxRunners: 2,
-        }),
-      ),
-    ],
-    [
-      "PoolLayoutFields",
-      renderToStaticMarkup(
-        createElement(PoolLayoutFields, {
-          ceiling: { cpuMillis: 8_000, memoryBytes: 32 * 2 ** 30 },
-          runnerLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
-          extraContainers: [
-            {
-              name: "postgres",
-              registryId: "1",
-              image: {
-                namespace: "library",
-                name: "postgres",
-                tag: "16",
-                digest: `sha256:${"a".repeat(64)}`,
-              },
-              cpuMillis: 1_000,
-              memoryMiB: 2_048,
-            },
-          ],
-          volumes: [{ name: "cache", sizeGb: 10, runnerMountPath: "/cache" }],
-          onExtraContainersChange: () => {},
-          onVolumesChange: () => {},
-        }),
-      ),
-    ],
-    [
-      "RemoteBuilderFields",
-      renderToStaticMarkup(
-        createElement(RemoteBuilderFields, {
-          draft: {
-            dockerHost: "tcp://builder.internal:2376",
-            buildkitHost: "tls://buildkit.internal:1234",
-            keepCredentialKeys: ["BUILDKIT_TLS_KEY"],
-            credentialRows: [{ id: 1, key: "BUILDKIT_TLS_CERT", value: "" }],
+        ],
+      } as never,
+    }),
+    PoolBurstinessCard: createElement(PoolBurstinessCard, {
+      summary: {
+        measuredBuckets: 288,
+        activeBuckets: 24,
+        activePercent: 8,
+        longestIdleGapMinutes: 600,
+        burstCount: 4,
+        peakBusy: 2,
+        observedHours: 24,
+        estimatedIdleHoursSavedPerDay: 22,
+        baselineRunners: 1,
+      },
+      idleRate: "0.05",
+    }),
+    Scaling: createElement(Scaling, {
+      current: {
+        poolId: "pool-a",
+        revision: 1,
+        policyRevision: 1,
+        settingsVersion: 1,
+        changedBy: null,
+        changedAt: null,
+        history: [],
+        adminCeiling: 4,
+        operatingMaximum: 3,
+        effectiveOperatingMaximum: 3,
+        scaling: fixedScaling,
+        effectiveScaling: fixedScaling,
+        scalingInvalid: false,
+        schedule: null,
+        override: null,
+        powerOff: false,
+        availability: { open: true, source: "always" },
+        nextTransition: null,
+        effectiveTarget: 2,
+      } as never,
+      draft: {},
+      setDraft: noop,
+      conflicting: null,
+      reapply: noop,
+      enabled: true,
+      save: async () => {},
+      message: noop,
+      status: null,
+    }),
+    CreatePool: createElement(CreatePool, {
+      session: {
+        csrfToken: "tok",
+        capabilities: { installation: ["create-pool"], pool: [] },
+      },
+      onCreated: noop,
+      initialChoices: {
+        clusters: [
+          {
+            id: "11111111-1111-4111-8111-111111111111",
+            name: "Primary CI",
           },
-          onChange: () => {},
+        ],
+        registries: [{ id: "42", name: "Registry" }],
+        regions: [{ id: "DE", name: "DE", hasCapacity: true }],
+        releaseRegistryId: "42",
+        canGenerateAgentToken: true,
+        podCeiling,
+      },
+    }),
+    RunnerConfiguration: createElement(RunnerConfiguration, {
+      poolId: "pool-a",
+      session: {
+        csrfToken: "tok",
+        capabilities: {
+          installation: [],
+          pool: ["set-runner-resources", "set-runner-name-pattern"],
+        },
+      },
+      onSaved: noop,
+      active: () => true,
+      onReload: noop,
+      initialLoaded: {
+        podCeiling,
+        configuration: {
+          revision: 1,
+          namePattern: "ci-%02d",
+          region: "DE",
+          clusterId: "11111111-1111-4111-8111-111111111111",
+          queueId: "22222222-2222-4222-8222-222222222222",
+          queueKey: "ci-linux",
+        },
+      },
+    }),
+    Savings: createElement(Savings, {
+      pools: sampleFleet.pools,
+      openSettings: noop,
+    }),
+    RunnerSizing: createElement(RunnerSizing, {
+      poolId: "pool-a",
+      runners: [],
+    }),
+    PoolEfficiencyLeaderboard: createElement(PoolEfficiencyLeaderboard, {
+      pools: sampleFleet.pools,
+      rows: [],
+      openSettings: noop,
+    }),
+    RegionalTransferCard: createElement(RegionalTransferCard, {
+      comparison: buildRegionalTransferComparison({
+        totalEgressGb: 12.4,
+        regions: [
+          { region: "DE", egressGb: 10 },
+          { region: "SG", egressGb: 2.4 },
+        ],
+        savedEgressMicrodollarsPerGb: 10_000,
+      }),
+    }),
+    ...Object.fromEntries(
+      (["overview", "by-pool", "by-region"] as const).map((tab) => [
+        `UsageDetails(${tab})`,
+        createElement(UsageDetails, {
+          data: sampleUsage,
+          budgets: [],
+          pool: "",
+          tab,
         }),
-      ),
-    ],
-    [
-      "PoolTokenWarnings",
-      renderToStaticMarkup(
-        createElement(PoolTokenWarnings, {
-          warnings: [
-            "legacy-token-missing-scopes",
-            "agent-token-org-mismatch",
-            "agent-token-queue-mismatch",
-          ],
-        }),
-      ),
-    ],
-    [
-      "JobsPanel",
-      renderToStaticMarkup(
-        createElement(JobsPanel, {
-          session: {
-            role: "admin",
-            pools: "*",
-            csrfToken: "tok",
-            capabilities: {
-              installation: [],
-              pool: ["reorder-jobs", "cancel-jobs"],
-            },
-          },
-          data: {
-            access: { githubUserId: 1, pools: "*" },
-            generatedAt: 1_800_000_000_000,
-            writesEnabled: true,
-            missingRetirementChecks: [],
-            running: [],
-            waiting: [
-              {
-                poolId: "pool-a",
-                poolName: "Linux AMD64",
-                queue: "ci-linux",
-                id: "j1",
-                uuid: "u1",
-                label: "Test",
-                state: "scheduled",
-                buildNumber: 12,
-                pipelineSlug: "app",
-                pipelineName: "App",
-                branch: "main",
-                commit: "abc1234",
-                createdAt: "2026-12-14T00:00:00Z",
-                runnableAt: "2026-12-14T00:00:00Z",
-                waitSeconds: 45,
-                webUrl: null,
-                priority: 0,
-                agentQueryRules: [],
-              },
-            ],
-            recentFailed: [],
-            pools: [
-              {
-                poolId: "pool-a",
-                poolName: "Linux AMD64",
-                queue: "ci-linux",
-                runningCount: 0,
-                queueDepth: 1,
-                oldestWaitSeconds: 45,
-                intakePaused: false,
-                oldestWaitAlertThresholdSeconds: 300,
-                waitThresholdExceeded: false,
-                canStartRunner: true,
-                inFlight: 1,
-                effectiveOperatingMaximum: 4,
-              },
-            ],
-          } as never,
-        }),
-      ),
-    ],
-    [
-      "PoolBurstinessCard",
-      renderToStaticMarkup(
-        createElement(PoolBurstinessCard, {
-          summary: {
-            measuredBuckets: 288,
-            activeBuckets: 24,
-            activePercent: 8,
-            longestIdleGapMinutes: 600,
-            burstCount: 4,
-            peakBusy: 2,
-            observedHours: 24,
-            estimatedIdleHoursSavedPerDay: 22,
-            baselineRunners: 1,
-          },
-          idleRate: "0.05",
-        }),
-      ),
-    ],
-    [
-      "Scaling",
-      renderToStaticMarkup(
-        createElement(Scaling, {
-          current: {
+      ]),
+    ),
+    Budgets: createElement(Budgets, {
+      budgets: [],
+      pool: "",
+      editor: {
+        session: usageSession,
+        reload: noop,
+        active: () => true,
+        discard: noop,
+        open: noop,
+      },
+    }),
+    PriceSettings: createElement(PriceSettings, {
+      data: sampleUsage,
+      session: usageSession,
+      reload: async () => true,
+    }),
+    RateCardForm: createElement(RateCardForm, {
+      periodStart: Date.UTC(2026, 10, 1),
+      hasExistingCards: false,
+      defaultCard: bunnyDefaultRateCardFallback,
+      pending: false,
+      save: noop,
+      cancel: noop,
+    }),
+    ...Object.fromEntries(
+      (
+        [
+          ["sse", 1_800_000_000_000],
+          ["polling", 1_800_000_000_000],
+          ["reconnecting", 1_800_000_000_000],
+          // Out of date.
+          ["sse", 1_000],
+        ] as const
+      ).map(([mode, updatedAt]) => [
+        `FleetStatusLinks(${mode} ${updatedAt})`,
+        createElement(FleetStatusLinks, { data: sampleFleet, mode, updatedAt }),
+      ]),
+    ),
+    ReleaseDetails: createElement(ReleaseDetails, {
+      view: {
+        latest: {
+          version: "1.2.0",
+          tag: "v1.2.0",
+          prerelease: false,
+          publishedAt: null,
+          url: "https://github.com/jatmn/MagicKites/releases/tag/v1.2.0",
+          notes: "",
+          digest: digest("a"),
+          agentVersion: "4.13",
+        },
+        checkedAt: 1,
+        error: null,
+        manager: { version: "1.1.0", updateAvailable: true },
+        registryConfigured: false,
+        pools: [
+          {
             poolId: "pool-a",
             revision: 1,
-            policyRevision: 1,
-            settingsVersion: 1,
+            version: "1.1.0",
+            digest: digest("b"),
+            previous: null,
+            reducedCapacity: false,
             changedBy: null,
             changedAt: null,
-            history: [],
-            adminCeiling: 4,
-            operatingMaximum: 3,
-            effectiveOperatingMaximum: 3,
-            scaling: {
-              mode: "fixed",
-              fixedCount: 2,
-              shutdownQuietMinutes: 10,
-              runnerRefreshMinutes: null,
-            },
-            effectiveScaling: {
-              mode: "fixed",
-              fixedCount: 2,
-              shutdownQuietMinutes: 10,
-              runnerRefreshMinutes: null,
-            },
-            scalingInvalid: false,
-            schedule: null,
-            override: null,
-            powerOff: false,
-            availability: { open: true, source: "always" },
-            nextTransition: null,
-            effectiveTarget: 2,
-          } as never,
-          draft: {},
-          setDraft: () => {},
-          conflicting: null,
-          reapply: () => {},
-          enabled: true,
-          save: async () => {},
-          message: () => {},
-          status: null,
-        }),
-      ),
-    ],
-    [
-      "CreatePool",
-      renderToStaticMarkup(
-        createElement(CreatePool, {
-          session: {
-            csrfToken: "tok",
-            capabilities: { installation: ["create-pool"], pool: [] },
+            runners: 2,
+            outdated: 1,
+            upgradeAvailable: true,
           },
-          onCreated: () => {},
-          initialChoices: {
-            clusters: [
-              {
-                id: "11111111-1111-4111-8111-111111111111",
-                name: "Primary CI",
-              },
-            ],
-            registries: [{ id: "42", name: "Registry" }],
-            regions: [{ id: "DE", name: "DE", hasCapacity: true }],
-            releaseRegistryId: "42",
-            canGenerateAgentToken: true,
-            podCeiling: { cpuMillis: 8_000, memoryBytes: 32 * 2 ** 30 },
-          },
-        }),
-      ),
-    ],
-    [
-      "RunnerConfiguration",
-      renderToStaticMarkup(
-        createElement(RunnerConfiguration, {
-          poolId: "pool-a",
-          session: {
-            csrfToken: "tok",
-            capabilities: {
-              installation: [],
-              pool: ["set-runner-resources", "set-runner-name-pattern"],
-            },
-          },
-          onSaved: () => {},
-          active: () => true,
-          onReload: () => {},
-          initialLoaded: {
-            podCeiling: { cpuMillis: 8_000, memoryBytes: 32 * 2 ** 30 },
-            configuration: {
-              revision: 1,
-              namePattern: "ci-%02d",
-              region: "DE",
-              clusterId: "11111111-1111-4111-8111-111111111111",
-              queueId: "22222222-2222-4222-8222-222222222222",
-              queueKey: "ci-linux",
-            },
-          },
-        }),
-      ),
-    ],
-    [
-      "Savings",
-      renderToStaticMarkup(
-        createElement(Savings, {
-          pools: sampleFleet.pools,
-          openSettings: () => {},
-        }),
-      ),
-    ],
-    [
-      "RunnerSizing",
-      renderToStaticMarkup(
-        createElement(RunnerSizing, { poolId: "pool-a", runners: [] }),
-      ),
-    ],
-    [
-      "PoolEfficiencyLeaderboard",
-      renderToStaticMarkup(
-        createElement(PoolEfficiencyLeaderboard, {
-          pools: sampleFleet.pools,
-          rows: [],
-          openSettings: () => {},
-        }),
-      ),
-    ],
-    [
-      "RegionalTransferCard",
-      renderToStaticMarkup(
-        createElement(RegionalTransferCard, {
-          comparison: buildRegionalTransferComparison({
-            totalEgressGb: 12.4,
-            regions: [
-              { region: "DE", egressGb: 10 },
-              { region: "SG", egressGb: 2.4 },
-            ],
-            savedEgressMicrodollarsPerGb: 10_000,
-          }),
-        }),
-      ),
-    ],
-    ...(["overview", "by-pool", "by-region", "budgets", "rates"] as const).map(
-      (tab) => {
-        const start = Date.UTC(2026, 10, 1);
-        const end = Date.UTC(2026, 11, 1);
-        const through = start + 5 * 86_400_000;
-        const totals = {
-          coreHours: 1,
-          ramBlockHours: 16,
-          ramGbHours: 1,
-          egressGb: 0.5,
-          runnerHours: 2,
-          expectedPodMinutes: 120,
-          completePodMinutes: 120,
-          unpricedPodMinutes: 0,
-          pricedMinutes: { any: 120, cpu: 120, ram: 120, egress: 120 },
-          cost: { cpu: 20_000, ram: 5_000, egress: 5_000, total: 30_000 },
-        };
-        const usageData: UsageResponse = {
-          period: { start, end, current: true },
-          estimate: {
-            through,
-            totals,
-            pools: [{ poolId: "pool-a", ...totals }],
-            regions: [{ region: "DE", ...totals }],
-            days: [{ dayStart: start, ...totals }],
-            complete: true,
-            pricingSource: "default",
-            forecast: {
-              monthEndMicrodollars: 180_000,
-              lookbackDays: 5,
-              dailyAverageMicrodollars: 6_000,
-            },
-            forecastUnavailable: null,
-            source: "validated-estimate",
-            measured: true,
-            lastCollectedAt: through,
-          },
-          defaultRateCard: bunnyDefaultRateCardFallback,
-          rateCards: [],
-          rateCardHistory: [],
-          provider: {
-            monthlyCost: 1.5,
-            apps: 1,
-            observedAt: through,
-            note: "",
-          },
-          assumptions: [
-            "CPU, memory, and data sent out come from Bunny's per-minute readings.",
-          ],
-        };
-        const editor = {
-          session: {
-            csrfToken: "tok",
-            capabilities: {
-              installation: ["view-usage", "edit-budget-policy"],
-              pool: ["view-usage"],
-            },
-          },
-          reload: () => {},
-          active: () => true,
-          discard: () => {},
-        };
-        return [
-          `UsageDetails(${tab})`,
-          renderToStaticMarkup(
-            tab === "rates"
-              ? createElement(PriceSettings, {
-                  data: usageData,
-                  session: editor.session,
-                  reload: async () => true,
-                })
-              : tab === "budgets"
-                ? createElement(Budgets, {
-                    budgets: [],
-                    pool: "",
-                    editor: { ...editor, open: () => {} },
-                  })
-                : createElement(UsageDetails, {
-                    data: usageData,
-                    budgets: [],
-                    pool: "",
-                    tab,
-                  }),
-          ),
-        ] as const;
+        ],
       },
-    ),
-    [
-      "RateCardForm",
-      renderToStaticMarkup(
-        createElement(RateCardForm, {
-          periodStart: Date.UTC(2026, 10, 1),
-          hasExistingCards: false,
-          defaultCard: bunnyDefaultRateCardFallback,
-          pending: false,
-          save: () => {},
-          cancel: () => {},
-        }),
-      ),
-    ],
-    [
-      "FleetStatusLinks(sse)",
-      renderToStaticMarkup(
-        createElement(FleetStatusLinks, {
-          data: sampleFleet,
-          mode: "sse",
-          updatedAt: 1_800_000_000_000,
-        }),
-      ),
-    ],
-    [
-      "FleetStatusLinks(polling)",
-      renderToStaticMarkup(
-        createElement(FleetStatusLinks, {
-          data: sampleFleet,
-          mode: "polling",
-          updatedAt: 1_800_000_000_000,
-        }),
-      ),
-    ],
-    [
-      "FleetStatusLinks(reconnecting)",
-      renderToStaticMarkup(
-        createElement(FleetStatusLinks, {
-          data: sampleFleet,
-          mode: "reconnecting",
-          updatedAt: 1_800_000_000_000,
-        }),
-      ),
-    ],
-    [
-      "FleetStatusLinks(outOfDate)",
-      renderToStaticMarkup(
-        createElement(FleetStatusLinks, {
-          data: sampleFleet,
-          mode: "sse",
-          updatedAt: 1_000,
-        }),
-      ),
-    ],
-    [
-      "ReleaseDetails",
-      renderToStaticMarkup(
-        createElement(ReleaseDetails, {
-          view: {
-            latest: {
-              version: "1.2.0",
-              tag: "v1.2.0",
-              prerelease: false,
-              publishedAt: null,
-              url: "https://github.com/jatmn/MagicKites/releases/tag/v1.2.0",
-              notes: "",
-              digest: `sha256:${"a".repeat(64)}`,
-              agentVersion: "4.13",
-            },
-            checkedAt: 1,
-            error: null,
-            manager: { version: "1.1.0", updateAvailable: true },
-            registryConfigured: false,
-            pools: [
-              {
-                poolId: "pool-a",
-                revision: 1,
-                version: "1.1.0",
-                digest: `sha256:${"b".repeat(64)}`,
-                previous: null,
-                reducedCapacity: false,
-                changedBy: null,
-                changedAt: null,
-                runners: 2,
-                outdated: 1,
-                upgradeAvailable: true,
-              },
-            ],
-          },
-          capabilities: ["upgrade", "change-pool-release"],
-          change: () => {},
-        }),
-      ),
-    ],
-    [
-      "RunnerPackingPreview(remainder)",
-      renderToStaticMarkup(
-        createElement(RunnerPackingPreview, {
-          runnerCount: 10,
-          runnerLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
-          ceiling: { cpuMillis: 8_000, memoryBytes: 32 * 2 ** 30 },
-          maxRunnersPerPodText: "",
-          maxRunnersPerPodInputName: "maxRunnersPerPod",
-          onMaxRunnersPerPodChange: () => {},
-        }),
-      ),
-    ],
-    [
-      "RunnerPackingPreview(overflow)",
-      renderToStaticMarkup(
-        createElement(RunnerPackingPreview, {
-          runnerCount: 2,
-          runnerLimits: { cpuMillis: 10_000, memoryMiB: 8_192 },
-          ceiling: { cpuMillis: 8_000, memoryBytes: 32 * 2 ** 30 },
-        }),
-      ),
-    ],
-  ] as const;
+      capabilities: ["upgrade", "change-pool-release"],
+      change: noop,
+    }),
+    "RunnerPackingPreview(remainder)": createElement(RunnerPackingPreview, {
+      runnerCount: 10,
+      runnerLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
+      ceiling: podCeiling,
+      maxRunnersPerPodText: "",
+      maxRunnersPerPodInputName: "maxRunnersPerPod",
+      onMaxRunnersPerPodChange: noop,
+    }),
+    "RunnerPackingPreview(overflow)": createElement(RunnerPackingPreview, {
+      runnerCount: 2,
+      runnerLimits: { cpuMillis: 10_000, memoryMiB: 8_192 },
+      ceiling: podCeiling,
+    }),
+  };
 
-  for (const [name, html] of renderedSamples) {
-    const text = visibleText(html);
+  for (const [name, sample] of Object.entries(renderedSamples)) {
+    const text = visibleText(renderToStaticMarkup(sample));
     expect(text, `${name} must not show "Unknown"`).not.toContain("Unknown");
     expect(text, `${name} must not contain banned jargon`).not.toMatch(
       bannedJargon,
@@ -1406,28 +1039,32 @@ test("rendered dashboard components and CSV exports contain zero banned jargon (
 });
 
 test("unmapped error, operation, field, and release codes are humanized instead of dropped", () => {
-  expect(describeOperationCode("application-quota")).toBe(
-    "Bunny app limit reached",
-  );
-  expect(describeOperationCode("fleet-stopped")).toBe("fleet is stopped");
-  expect(describeOperationCode("runners-not-ready")).toBe(
-    "existing runners aren't ready yet",
-  );
-  expect(describeOperationCode("unmapped-engine-reason")).toBe(
-    "unmapped engine reason",
-  );
-  expect(describeOperationCode("custom-pod-drain-code")).toBe(
-    "custom runner shut down code",
-  );
-  expect(formatFailure(500, { error: "backend-timeout-exceeded" })).toBe(
-    "The change couldn't be saved: backend timeout exceeded.",
-  );
-  expect(formatFailure(422, { field: "pool.customTimeoutMinutes" })).toBe(
-    "Check custom timeout minutes.",
-  );
-  expect(releaseFailure("github-rate-limited")).toBe(
-    "The version couldn't be changed: github rate limited.",
-  );
+  for (const [message, expected] of [
+    [describeOperationCode("application-quota"), "Bunny app limit reached"],
+    [describeOperationCode("fleet-stopped"), "fleet is stopped"],
+    [
+      describeOperationCode("runners-not-ready"),
+      "existing runners aren't ready yet",
+    ],
+    [describeOperationCode("unmapped-engine-reason"), "unmapped engine reason"],
+    [
+      describeOperationCode("custom-pod-drain-code"),
+      "custom runner shut down code",
+    ],
+    [
+      formatFailure(500, { error: "backend-timeout-exceeded" }),
+      "The change couldn't be saved: backend timeout exceeded.",
+    ],
+    [
+      formatFailure(422, { field: "pool.customTimeoutMinutes" }),
+      "Check custom timeout minutes.",
+    ],
+    [
+      releaseFailure("github-rate-limited"),
+      "The version couldn't be changed: github rate limited.",
+    ],
+  ])
+    expect(message).toBe(expected);
 });
 
 test("plain-language tooltips preserve technical definitions where operators need them", () => {
