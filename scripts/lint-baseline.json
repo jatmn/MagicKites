@@ -553,7 +553,7 @@
       "eslint(no-shadow)": 1
     },
     "packages/control/store/budget.test.ts": {
-      "typescript(no-non-null-assertion)": 29,
+      "typescript(no-non-null-assertion)": 18,
       "unicorn(no-array-reverse)": 1,
       "unicorn(no-array-sort)": 2
     },
@@ -629,7 +629,7 @@
     },
     "packages/control/store/sqlite.test.ts": {
       "oxc(no-map-spread)": 2,
-      "typescript(no-non-null-assertion)": 36,
+      "typescript(no-non-null-assertion)": 20,
       "unicorn(consistent-function-scoping)": 2,
       "unicorn(no-array-reverse)": 1,
       "unicorn(no-array-sort)": 4

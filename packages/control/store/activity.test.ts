@@ -1,4 +1,5 @@
 import { createApiUsage, readApiUsage } from "./api-usage.ts";
+import type { BatchStatement } from "./batch.ts";
 import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -16,9 +17,23 @@ import {
   reconcileAlertStates,
 } from "./activity.ts";
 
+type Store = Pick<SqliteControlStore, "runBatch">;
+type Range = "1h" | "24h" | "30d";
+
 const cleanup: Array<() => void> = [];
 afterEach(() => {
   for (const step of cleanup.splice(0).reverse()) step();
+});
+
+/** A store that shows every batch to `see` before running it. */
+const watched = (
+  store: Store,
+  see: (batch: Parameters<Store["runBatch"]>[0]) => void,
+): Store => ({
+  runBatch(batch) {
+    see(batch);
+    return store.runBatch(batch);
+  },
 });
 
 async function fixture(poolCount = 2) {
@@ -96,11 +111,22 @@ async function fixture(poolCount = 2) {
     });
     return result.operationId;
   };
+  /** Reconcile what a caller limited to pool-0 can see. */
+  const reconcile = (
+    alerts: Parameters<typeof reconcileAlertStates>[2],
+    options?: Parameters<typeof reconcileAlertStates>[4],
+  ) => reconcileAlertStates(store, ["pool-0"], alerts, now, options);
+  const readUsage = (range: Range) =>
+    readApiUsage(store, now, range, { sql: "SELECT 1" });
+  const rows = async (sql: string) => (await store.runBatch([{ sql }]))[0];
   return {
     store,
     lease,
     filename,
     finishedOperation,
+    reconcile,
+    readUsage,
+    rows,
     advance(ms: number) {
       now += ms;
     },
@@ -176,15 +202,9 @@ test("a scoped feed is driven by the grant even once the planner has statistics"
   // Capture the feed's operations statement and ask SQLite how it would run it, for a scoped caller and one
   // with every pool.
   for (const scope of [["pool-0"], "*"] as const) {
-    const statements: Array<{ sql: string; args?: Record<string, unknown> }> =
-      [];
+    const statements: BatchStatement[] = [];
     await readActivity(
-      {
-        runBatch: (batch) => {
-          statements.push(...(batch as typeof statements));
-          return f.store.runBatch(batch);
-        },
-      },
+      watched(f.store, (batch) => statements.push(...batch)),
       scope,
     );
     const feed = statements.find(({ sql }) => sql.includes("WITH candidates"))!;
@@ -214,12 +234,7 @@ test("readAlertFacts skips the database size pragma round-trip when a cached byt
 
   const sqls: string[] = [];
   const facts = await readAlertFacts(
-    {
-      runBatch: (batch) => {
-        sqls.push(...batch.map(({ sql }) => sql));
-        return f.store.runBatch(batch);
-      },
-    },
+    watched(f.store, (batch) => sqls.push(...batch.map(({ sql }) => sql))),
     ["pool-0"],
     f.now,
     { databaseBytes: actualBytes },
@@ -245,23 +260,23 @@ test("reconcileAlertStates deduplicates, avoids polling count inflation, auto-re
     eventFingerprint: "restarts:3:up",
   };
 
+  const alertWith = (fields: object) =>
+    expect.objectContaining({ key: baseAlert.key, ...fields });
+  const untouched = {
+    acknowledgedBy: null,
+    acknowledgedAt: null,
+    resolvedAt: null,
+  };
+
   // 1. First observation opens alert with count = 1.
-  const first = await reconcileAlertStates(
-    f.store,
-    ["pool-0"],
-    [baseAlert],
-    f.now,
-  );
+  const first = await f.reconcile([baseAlert]);
   expect(first.active).toEqual([
-    expect.objectContaining({
-      key: baseAlert.key,
+    alertWith({
       status: "open",
       count: 1,
       firstSeenAt: f.now,
       lastSeenAt: f.now,
-      acknowledgedBy: null,
-      acknowledgedAt: null,
-      resolvedAt: null,
+      ...untouched,
     }),
   ]);
   expect(first.resolved).toEqual([]);
@@ -270,13 +285,10 @@ test("reconcileAlertStates deduplicates, avoids polling count inflation, auto-re
   const firstTime = f.now;
   f.advance(10_000);
   let writesOnIdenticalPoll = 0;
-  const spyStore = {
-    runBatch: (batch: Parameters<typeof f.store.runBatch>[0]) => {
-      if (batch.some(({ sql }) => /\b(?:INSERT|UPDATE|DELETE)\b/i.test(sql)))
-        writesOnIdenticalPoll++;
-      return f.store.runBatch(batch);
-    },
-  };
+  const spyStore = watched(f.store, (batch) => {
+    if (batch.some(({ sql }) => /\b(?:INSERT|UPDATE|DELETE)\b/i.test(sql)))
+      writesOnIdenticalPoll++;
+  });
   const poll = await reconcileAlertStates(
     spyStore,
     ["pool-0"],
@@ -297,12 +309,7 @@ test("reconcileAlertStates deduplicates, avoids polling count inflation, auto-re
     message: "p0-01's container has restarted 4 times.",
     eventFingerprint: "restarts:4:up",
   };
-  const recurred = await reconcileAlertStates(
-    f.store,
-    ["pool-0"],
-    [fourthRestart],
-    f.now,
-  );
+  const recurred = await f.reconcile([fourthRestart]);
   expect(recurred.active[0]).toMatchObject({
     status: "open",
     count: 2,
@@ -314,18 +321,11 @@ test("reconcileAlertStates deduplicates, avoids polling count inflation, auto-re
   f.advance(5_000);
   const ackAt = f.now;
   await acknowledgeAlertStates(f.store, [baseAlert.key], "alice", ackAt);
-  const duringOutage = await reconcileAlertStates(
-    f.store,
-    ["pool-0"],
-    [],
-    f.now,
-    {
-      unobservedPoolIds: new Set(["pool-0"]),
-    },
-  );
+  const duringOutage = await f.reconcile([], {
+    unobservedPoolIds: new Set(["pool-0"]),
+  });
   expect(duringOutage.active).toEqual([
-    expect.objectContaining({
-      key: baseAlert.key,
+    alertWith({
       status: "acknowledged",
       acknowledgedBy: "alice",
       acknowledgedAt: ackAt,
@@ -336,16 +336,10 @@ test("reconcileAlertStates deduplicates, avoids polling count inflation, auto-re
   // 5. Once observable and cleared, the alert auto-resolves with resolvedAt.
   f.advance(15_000);
   const resolvedAt = f.now;
-  const cleared = await reconcileAlertStates(
-    f.store,
-    ["pool-0"],
-    [],
-    resolvedAt,
-  );
+  const cleared = await f.reconcile([]);
   expect(cleared.active).toEqual([]);
   expect(cleared.resolved).toEqual([
-    expect.objectContaining({
-      key: baseAlert.key,
+    alertWith({
       status: "resolved",
       resolvedAt,
       count: 2,
@@ -356,22 +350,14 @@ test("reconcileAlertStates deduplicates, avoids polling count inflation, auto-re
 
   // 6. Recurring after resolution reopens to open, clears resolved/acknowledged fields, and bumps count.
   f.advance(60_000);
-  const reopened = await reconcileAlertStates(
-    f.store,
-    ["pool-0"],
-    [fourthRestart],
-    f.now,
-  );
+  const reopened = await f.reconcile([fourthRestart]);
   expect(reopened.active).toEqual([
-    expect.objectContaining({
-      key: baseAlert.key,
+    alertWith({
       status: "open",
       count: 3,
       firstSeenAt: firstTime,
       lastSeenAt: f.now,
-      acknowledgedBy: null,
-      acknowledgedAt: null,
-      resolvedAt: null,
+      ...untouched,
     }),
   ]);
   expect(reopened.resolved).toEqual([]);
@@ -386,37 +372,18 @@ test("reconcileAlertStates deduplicates, avoids polling count inflation, auto-re
     dismissedBy: "alice",
   });
   f.advance(10_000);
-  const stillHidden = await reconcileAlertStates(
-    f.store,
-    ["pool-0"],
-    [fourthRestart],
-    f.now,
-  );
-  expect(stillHidden.active).toEqual([]);
-  expect(stillHidden.resolved).toEqual([]);
+  const hidden = { active: [], resolved: [] };
+  expect(await f.reconcile([fourthRestart])).toEqual(hidden);
 
   // Condition clears while dismissed -> still hidden, marked cleared internally.
   f.advance(10_000);
-  const clearedWhileDismissed = await reconcileAlertStates(
-    f.store,
-    ["pool-0"],
-    [],
-    f.now,
-  );
-  expect(clearedWhileDismissed.active).toEqual([]);
-  expect(clearedWhileDismissed.resolved).toEqual([]);
+  expect(await f.reconcile([])).toEqual(hidden);
 
   // Condition recurs after clearing -> reopens to open!
   f.advance(10_000);
-  const reopenedFromDismiss = await reconcileAlertStates(
-    f.store,
-    ["pool-0"],
-    [fourthRestart],
-    f.now,
-  );
+  const reopenedFromDismiss = await f.reconcile([fourthRestart]);
   expect(reopenedFromDismiss.active).toEqual([
-    expect.objectContaining({
-      key: baseAlert.key,
+    alertWith({
       status: "open",
       count: 4,
       firstSeenAt: firstTime,
@@ -455,9 +422,7 @@ test("reconcileAlertStates isolates pool-scoped callers from other pools and fle
 
   // A pool-0 caller sees neither pool-1 nor fleet budget alerts and does not auto-resolve them.
   f.advance(10_000);
-  const pool0View = await reconcileAlertStates(f.store, ["pool-0"], [], f.now);
-  expect(pool0View.active).toEqual([]);
-  expect(pool0View.resolved).toEqual([]);
+  expect(await f.reconcile([])).toEqual({ active: [], resolved: [] });
 
   // Wildcard caller still sees both intact and open.
   const rows = await readAlertStatesByKeys(f.store, [
@@ -472,8 +437,7 @@ test("reconcileAlertStates isolates pool-scoped callers from other pools and fle
 
 test("API usage replays ambiguous commits once, combines managers and minutes, and prunes old data", async () => {
   const f = await fixture(0);
-  const read = (range: "1h" | "24h" | "30d") =>
-    readApiUsage(f.store, f.now, range, { sql: "SELECT 1" });
+  const buckets = async (range: Range) => (await f.readUsage(range)).buckets;
   let lost = true;
   const one = createApiUsage(
     {
@@ -503,17 +467,17 @@ test("API usage replays ambiguous commits once, combines managers and minutes, a
   );
   await two.flush();
   await one.flush();
-  expect((await read("1h")).buckets).toMatchObject([
+  expect(await buckets("1h")).toMatchObject([
     { requests: 3, limited: 1, errors: 1 },
   ]);
-  expect((await read("1h")).quotas).toMatchObject([
+  expect((await f.readUsage("1h")).quotas).toMatchObject([
     { limit: 100, remaining: 98 },
   ]);
   f.advance(60_000);
   record("success");
   await one.flush();
-  expect((await read("1h")).buckets).toHaveLength(2);
-  expect((await read("24h")).buckets).toMatchObject([
+  expect(await buckets("1h")).toHaveLength(2);
+  expect(await buckets("24h")).toMatchObject([
     { requests: 4, limited: 1, errors: 1 },
   ]);
   // A lost acknowledgement during compaction must not duplicate the hour.
@@ -522,43 +486,24 @@ test("API usage replays ambiguous commits once, combines managers and minutes, a
   record("success");
   await expect(one.flush()).rejects.toThrow("lost acknowledgement");
   await one.flush();
-  expect((await read("24h")).buckets).toMatchObject([{ requests: 1 }]);
-  expect((await read("30d")).buckets).toMatchObject([
+  expect(await buckets("24h")).toMatchObject([{ requests: 1 }]);
+  expect(await buckets("30d")).toMatchObject([
     { requests: 4, limited: 1, errors: 1 },
     { requests: 1, limited: 0, errors: 0 },
   ]);
+  const minutes = "SELECT count(*) AS n FROM api_usage_minutes";
+  expect(await f.rows(minutes)).toEqual([{ n: 1 }]);
   expect(
-    (
-      await f.store.runBatch([
-        { sql: "SELECT count(*) AS n FROM api_usage_minutes" },
-      ])
-    )[0],
-  ).toEqual([{ n: 1 }]);
-  expect(
-    (
-      await f.store.runBatch([
-        { sql: "SELECT requests, limited, errors FROM api_usage_hours" },
-      ])
-    )[0],
+    await f.rows("SELECT requests, limited, errors FROM api_usage_hours"),
   ).toEqual([{ requests: 4, limited: 1, errors: 1 }]);
   f.advance(31 * 86_400_000);
   record("success");
   await one.flush();
-  expect((await read("30d")).buckets).toMatchObject([{ requests: 1 }]);
-  expect(
-    (
-      await f.store.runBatch([
-        { sql: "SELECT count(*) AS n FROM api_usage_hours" },
-      ])
-    )[0],
-  ).toEqual([{ n: 0 }]);
-  expect(
-    (
-      await f.store.runBatch([
-        { sql: "SELECT count(*) AS n FROM api_usage_minutes" },
-      ])
-    )[0],
-  ).toEqual([{ n: 1 }]);
+  expect(await buckets("30d")).toMatchObject([{ requests: 1 }]);
+  expect(await f.rows("SELECT count(*) AS n FROM api_usage_hours")).toEqual([
+    { n: 0 },
+  ]);
+  expect(await f.rows(minutes)).toEqual([{ n: 1 }]);
 });
 
 test("API usage compacts a full month once across the minute and hour boundary", async () => {
@@ -578,31 +523,23 @@ test("API usage compacts a full month once across the minute and hour boundary",
   const usage = createApiUsage(f.store, () => f.now);
   usage.client("Bunny")("logs")("error");
   await usage.flush();
-  const read = (range: "1h" | "24h" | "30d") =>
-    readApiUsage(f.store, f.now, range, { sql: "SELECT 1" });
-  const month = await read("30d");
-  expect(month.buckets.map((row) => row.requests)).toEqual(
-    Array(30).fill(1440),
-  );
-  expect(month.buckets.at(-1)?.errors).toBe(1);
-  expect((await read("24h")).buckets.map((row) => row.requests)).toEqual(
-    Array(24).fill(60),
-  );
-  expect((await read("1h")).buckets.map((row) => row.requests)).toEqual(
-    Array(60).fill(1),
-  );
-  const [counts] = await f.store.runBatch([
-    {
-      sql: "SELECT (SELECT count(*) FROM api_usage_minutes) AS minutes, (SELECT count(*) FROM api_usage_hours) AS hours",
-    },
-  ]);
-  expect(counts).toEqual([{ minutes: 1500, hours: 695 }]);
+  const { buckets: month } = await f.readUsage("30d");
+  const { buckets: day } = await f.readUsage("24h");
+  const { buckets: hour } = await f.readUsage("1h");
+  expect(month.map((row) => row.requests)).toEqual(Array(30).fill(1440));
+  expect(day.map((row) => row.requests)).toEqual(Array(24).fill(60));
+  expect(hour.map((row) => row.requests)).toEqual(Array(60).fill(1));
+  expect(month.at(-1)?.errors).toBe(1);
+  expect(
+    await f.rows(
+      "SELECT (SELECT count(*) FROM api_usage_minutes) AS minutes, (SELECT count(*) FROM api_usage_hours) AS hours",
+    ),
+  ).toEqual([{ minutes: 1500, hours: 695 }]);
 });
 
 test("API usage keeps each error cause's latest time across managers and drops it after 30 days", async () => {
   const f = await fixture(0);
-  const read = (range: "1h" | "24h" | "30d") =>
-    readApiUsage(f.store, f.now, range, { sql: "SELECT 1" });
+  const causes = async (range: Range) => (await f.readUsage(range)).errorCauses;
   const one = createApiUsage(f.store, () => f.now);
   const two = createApiUsage(f.store, () => f.now);
   const jobs = one.client("Buildkite")("jobs", "GraphQL");
@@ -615,7 +552,7 @@ test("API usage keeps each error cause's latest time across managers and drops i
   await two.flush();
   // An older replay from the first manager must not move the time back.
   await one.flush();
-  expect((await read("1h")).errorCauses).toEqual([
+  expect(await causes("1h")).toEqual([
     {
       provider: "Buildkite",
       api: "GraphQL",
@@ -632,13 +569,12 @@ test("API usage keeps each error cause's latest time across managers and drops i
     },
   ]);
   f.advance(2 * 3_600_000);
-  expect((await read("1h")).errorCauses).toEqual([]);
-  expect((await read("24h")).errorCauses).toHaveLength(2);
+  expect(await causes("1h")).toEqual([]);
+  expect(await causes("24h")).toHaveLength(2);
   f.advance(31 * 86_400_000);
   one.client("Bunny")("fleet")("success");
   await one.flush();
-  const [rows] = await f.store.runBatch([
-    { sql: "SELECT count(*) AS n FROM api_error_causes" },
+  expect(await f.rows("SELECT count(*) AS n FROM api_error_causes")).toEqual([
+    { n: 0 },
   ]);
-  expect(rows).toEqual([{ n: 0 }]);
 });
