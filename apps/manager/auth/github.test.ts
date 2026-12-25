@@ -169,26 +169,25 @@ function callback(state: string, transaction: string, extraParams = "") {
   );
 }
 
-async function completeSignIn(auth: GitHubAuth) {
+async function completeSignIn(auth: GitHubAuth, extraParams?: string) {
   const flow = await start(auth);
-  return auth.handle(callback(flow.state, flow.transaction));
+  const response = await auth.handle(
+    callback(flow.state, flow.transaction, extraParams),
+  );
+  return { ...flow, response };
 }
 
 async function signIn(auth: GitHubAuth) {
-  const transaction = await start(auth);
-  const response = await auth.handle(
-    callback(
-      transaction.state,
-      transaction.transaction,
-      "&returnTo=https://elsewhere.invalid/",
-    ),
+  const { response, ...flow } = await completeSignIn(
+    auth,
+    "&returnTo=https://elsewhere.invalid/",
   );
   const rawCookie = cookie(response);
   expect(response.status).toBe(302);
   expect(response.headers.get("Location")).toBe("/");
   expect(response.headers.get("Cache-Control")).toBe("private, no-store");
   expect(response.headers.getSetCookie()).toEqual([rawCookie]);
-  return { ...transaction, rawCookie, session: rawCookie.split(";")[0]! };
+  return { ...flow, rawCookie, session: rawCookie.split(";")[0]! };
 }
 
 function assertCookieSecurity(header: string) {
@@ -502,7 +501,7 @@ test("exchanges the PKCE verifier once and stores only the hashed opaque session
 
 test("denies an unenrolled numeric ID", async () => {
   const { auth, records } = fixture(102);
-  const response = await completeSignIn(auth);
+  const { response } = await completeSignIn(auth);
   expect(response.status).toBe(403);
   expect(response.headers.getSetCookie()).toEqual([]);
   expect(records.size).toBe(0);
@@ -528,7 +527,7 @@ test("provider and storage failures expose safe error responses", async () => {
     [unavailableProvider, 502, "github-authentication-failed"],
     [unavailableStore, 503, "authentication-unavailable"],
   ] as const) {
-    const response = await completeSignIn(auth);
+    const { response } = await completeSignIn(auth);
     expect(response.status).toBe(status);
     expect(await response.json()).toEqual({ error });
     expectUncached(response);
@@ -722,7 +721,7 @@ test("a direct unsafe application request requires same-origin, session-bound CS
 
 test("rejects a GitHub token with prior scopes before using it", async () => {
   const { auth, records, requests } = fixture(101, "repo,user");
-  const response = await completeSignIn(auth);
+  const { response } = await completeSignIn(auth);
   expect(response.status).toBe(502);
   expect(await response.json()).toEqual({
     error: "github-authentication-failed",
