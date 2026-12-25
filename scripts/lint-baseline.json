@@ -680,7 +680,7 @@
       "unicorn(consistent-function-scoping)": 1
     },
     "packages/providers/bunny.test.ts": {
-      "typescript(no-non-null-assertion)": 7
+      "typescript(no-non-null-assertion)": 1
     },
     "packages/providers/bunny.ts": {
       "eslint(no-await-in-loop)": 1,
