@@ -1,5 +1,4 @@
 import { afterEach, expect, mock, test } from "bun:test";
-import { Database } from "bun:sqlite";
 import type { ReactElement, ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { queries } from "./queries.ts";
@@ -378,10 +377,8 @@ const textOf = (node: ReactNode): string =>
     .join(" ");
 
 test("pool settings delete a pool only after a confirmation that names it and its runners", async () => {
-  const { store, file } = openStore("pool-delete-test", cleanup);
+  const { store, observe } = openStore("pool-delete-test", cleanup);
   await createSamplePool(store, 4);
-  const observe = new Database(file);
-  cleanup.push(() => observe.close());
   for (const slot of [1, 2])
     observe.run(
       `INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at)

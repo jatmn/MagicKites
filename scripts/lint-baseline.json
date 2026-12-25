@@ -42,7 +42,7 @@
     },
     "apps/manager/server/activity.test.ts": {
       "eslint(no-await-in-loop)": 1,
-      "typescript(no-non-null-assertion)": 5,
+      "typescript(no-non-null-assertion)": 4,
       "unicorn(no-array-reverse)": 1
     },
     "apps/manager/server/activity.ts": {
@@ -57,7 +57,7 @@
     "apps/manager/server/analytics.test.ts": {
       "eslint(no-await-in-loop)": 5,
       "eslint(no-shadow)": 4,
-      "typescript(no-non-null-assertion)": 49,
+      "typescript(no-non-null-assertion)": 48,
       "unicorn(no-array-fill-with-reference-type)": 1,
       "unicorn(no-array-sort)": 1
     },
@@ -174,7 +174,6 @@
     },
     "apps/manager/server/releases.test.ts": {
       "eslint(no-await-in-loop)": 1,
-      "typescript(no-non-null-assertion)": 1,
       "unicorn(no-array-reverse)": 1
     },
     "apps/manager/server/releases.ts": {
@@ -194,7 +193,7 @@
     },
     "apps/manager/server/usage.test.ts": {
       "eslint(no-await-in-loop)": 2,
-      "typescript(no-non-null-assertion)": 3,
+      "typescript(no-non-null-assertion)": 2,
       "unicorn(no-array-reverse)": 1,
       "unicorn(no-array-sort)": 1
     },
@@ -570,7 +569,7 @@
     },
     "packages/control/store/job-insights.test.ts": {
       "eslint(no-await-in-loop)": 2,
-      "typescript(no-non-null-assertion)": 3,
+      "typescript(no-non-null-assertion)": 2,
       "unicorn(no-array-reverse)": 1
     },
     "packages/control/store/job-insights.ts": {

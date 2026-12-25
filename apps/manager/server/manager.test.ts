@@ -2,8 +2,7 @@ import { createApiUsage } from "../../../packages/control/store/api-usage.ts";
 import { createHmac, generateKeyPairSync, verify } from "node:crypto";
 import { Database, type SQLQueryBindings } from "bun:sqlite";
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { GitHubGrants } from "../auth/grants.ts";
 import { poolOverview } from "../../web/fleet-model.ts";
@@ -47,6 +46,7 @@ import {
   pilotGates,
   type PilotGate,
 } from "../../../packages/control/engine/engine.ts";
+import { openControlStore } from "../../../packages/control/store/tests/open-control-store.ts";
 
 const publicUrl = "https://ci-admin.example.test";
 const queueId = "4f7a3c2e-1b2d-4e5f-8a9b-0c1d2e3f4a5b";
@@ -238,29 +238,23 @@ async function fixture(
     analyticsJobs?: ManagerParts["buildkite"]["getAgentJobs"] | undefined;
     maxReplicasPerAppPerRegion?: number | undefined;
     warmObservations?: boolean | undefined;
+    /** Start before any migration has run. */
+    emptyStore?: boolean | undefined;
   } = {},
 ) {
-  const directory = mkdtempSync(join(tmpdir(), "manager-server-"));
-  cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
+  let now = 1_800_000_000_000;
+  const { directory, store, observe } = openControlStore(
+    "manager-server",
+    () => now,
+    cleanup,
+    { empty: options.emptyStore ?? false },
+  );
   writeFileSync(
     join(directory, "index.html"),
     "<!doctype html><title>Fleet</title>",
   );
   writeFileSync(join(directory, "index-abcd1234.js"), "console.log(1)");
   writeFileSync(join(directory, "notes.txt"), "not served");
-  const filename = join(directory, "store.sqlite");
-  let now = 1_800_000_000_000;
-  const store = new SqliteControlStore(filename, () => now, {
-    synchronous: "OFF",
-    journalMode: "MEMORY",
-  });
-  const observe = new Database(filename);
-  observe.run("PRAGMA synchronous = OFF");
-  cleanup.push(
-    () => observe.close(),
-    () => store.close(),
-  );
-
   const calls = { overview: 0, agents: 0, status: 0, direct: 0 };
   const created: Array<{ id: string; name: string; status: string }> = [];
   const createdRequests: Array<
@@ -1554,6 +1548,7 @@ test("a manager that loses its lease stops claiming to hold it and keeps the app
 test("readiness identifies the failed startup stage without returning database errors and clears on recovery", async () => {
   const failure = Promise.withResolvers<void>();
   const { lease, parts, send, readJson, statusOf, advance } = await fixture({
+    emptyStore: true,
     log(event) {
       if (event === "lease-error") failure.resolve();
     },
@@ -1589,7 +1584,7 @@ test("readiness identifies the failed startup stage without returning database e
 });
 
 test("the startup loop reports incompatible migration history and releases the lease", async () => {
-  const { lease, observe, store } = await fixture();
+  const { lease, observe, store } = await fixture({ emptyStore: true });
   observe.run(
     "INSERT INTO schema_migrations (version, applied_at) VALUES (2, 1)",
   );
@@ -7748,7 +7743,7 @@ test("releases: everyone sees the latest release and their pools; only an Admin 
   await viewerUser.put("/v1/pools/pool-a/release", change, 403);
   await viewerUser.put("/v1/pools/pool-b/release", change, 404);
 
-  const f = await fixture({ grants: "1234:admin:*" });
+  const f = await fixture({ emptyStore: true, grants: "1234:admin:*" });
   // Version 2 originally allowed an image path without a digest.
   const completePinConstraint =
     /\nCONSTRAINT pools_image_pin_complete CHECK \(\n[^\n]+\n\)/;

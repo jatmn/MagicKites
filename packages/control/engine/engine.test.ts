@@ -1,8 +1,5 @@
-import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { SqliteControlStore } from "../store/sqlite.ts";
 import {
   commitOperationStep,
@@ -55,6 +52,7 @@ import {
 } from "../store/runner-resources.ts";
 import { namePrefix, runnerName, validNamePattern } from "./names.ts";
 import { SecretBox } from "./secrets.ts";
+import { openControlStore } from "../store/tests/open-control-store.ts";
 
 const queueId = "4f7a3c2e-1b2d-4e5f-8a9b-0c1d2e3f4a5b";
 const digest = `sha256:${"b".repeat(64)}`;
@@ -77,25 +75,16 @@ async function fixture(
     fleetPolicy?: boolean;
   } = {},
 ) {
-  const directory = mkdtempSync(join(tmpdir(), "engine-"));
-  cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
-  const filename = join(directory, "store.sqlite");
   let now = 1_800_000_000_000;
-  const store = new SqliteControlStore(filename, () => now, {
-    synchronous: "OFF",
-    journalMode: "MEMORY",
-  });
-  const observe = new Database(filename);
-  observe.run("PRAGMA synchronous = OFF");
-  cleanup.push(
-    () => observe.close(),
-    () => store.close(),
+  const { filename, store, observe } = openControlStore(
+    "engine",
+    () => now,
+    cleanup,
   );
   let lease: { holderId: string; fence: number } = store.claimLease(
     "engine-test",
     86_400_000,
   )!;
-  store.applyMigrations(lease);
   const secrets = new SecretBox(Buffer.alloc(32, 9).toString("base64url"));
 
   for (const poolId of ["pool-a", "pool-b"]) {

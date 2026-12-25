@@ -1,10 +1,8 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { GitHubGrants } from "../../manager/auth/grants.ts";
 import { createOperationRoutes } from "../../manager/server/operations.ts";
 import { createPool } from "../../../packages/control/store/operations.ts";
-import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
+import type { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
+import { openControlStore } from "../../../packages/control/store/tests/open-control-store.ts";
 
 /** The signed-in administrator every sample route answers. */
 export const adminAccess = {
@@ -13,17 +11,11 @@ export const adminAccess = {
   grants: new GitHubGrants("1234:admin:*"),
 };
 
-/** A migrated store in its own directory, removed by the pushed cleanup steps. */
+/** A migrated store with its lease claimed, removed by the pushed cleanup steps. */
 export function openStore(name: string, cleanup: Array<() => void>) {
-  const directory = mkdtempSync(join(tmpdir(), `${name}-`));
-  cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
-  const file = join(directory, "store.sqlite");
-  const store = new SqliteControlStore(file, undefined, { synchronous: "OFF" });
-  cleanup.push(() => store.close());
-  const lease = store.claimLease(name, 60_000);
-  if (!lease) throw new Error("No lease");
-  store.applyMigrations(lease);
-  return { store, file };
+  const { store, observe } = openControlStore(name, Date.now, cleanup);
+  if (!store.claimLease(name, 60_000)) throw new Error("No lease");
+  return { store, observe };
 }
 
 /** Store pool-a, a Buildkite pool without scaling settings. */

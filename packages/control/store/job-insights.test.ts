@@ -1,11 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { SqliteControlStore } from "./sqlite.ts";
 import { createPool } from "./operations.ts";
 import { recordJobResources, type JobResources } from "./telemetry.ts";
 import { readPoolJobInsights } from "./job-insights.ts";
+import { openControlStore } from "./tests/open-control-store.ts";
 
 const cleanup: Array<() => void> = [];
 afterEach(() => {
@@ -16,19 +13,8 @@ const day = 86_400_000;
 const baseTime = Date.UTC(2026, 11, 10, 12, 0, 0);
 
 async function fixture(poolIds = ["pool-a", "pool-b"]) {
-  const dir = mkdtempSync(join(tmpdir(), "job-insights-"));
-  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
-  const store = new SqliteControlStore(
-    join(dir, "store.sqlite"),
-    () => baseTime,
-    {
-      synchronous: "OFF",
-      journalMode: "MEMORY",
-    },
-  );
-  cleanup.push(() => store.close());
-  const lease = store.claimLease("insights-test", day)!;
-  store.applyMigrations(lease);
+  const { store } = openControlStore("job-insights", () => baseTime, cleanup);
+  store.claimLease("insights-test", day);
 
   for (let i = 0; i < poolIds.length; i++) {
     const poolId = poolIds[i]!;

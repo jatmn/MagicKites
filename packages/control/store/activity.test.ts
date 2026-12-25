@@ -1,11 +1,7 @@
 import { createApiUsage, readApiUsage } from "./api-usage.ts";
 import type { BatchStatement } from "./batch.ts";
-import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { SqliteControlStore } from "./sqlite.ts";
+import type { SqliteControlStore } from "./sqlite.ts";
 import { commitOperationStep, createPool } from "./operations.ts";
 import {
   acknowledgeAlertStates,
@@ -16,6 +12,7 @@ import {
   readDatabaseBytes,
   reconcileAlertStates,
 } from "./activity.ts";
+import { openControlStore } from "./tests/open-control-store.ts";
 
 type Store = Pick<SqliteControlStore, "runBatch">;
 type Range = "1h" | "24h" | "30d";
@@ -37,17 +34,13 @@ const watched = (
 });
 
 async function fixture(poolCount = 2) {
-  const directory = mkdtempSync(join(tmpdir(), "activity-store-"));
-  cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
   let now = 1_800_000_000_000;
-  const filename = join(directory, "store.sqlite");
-  const store = new SqliteControlStore(filename, () => now, {
-    synchronous: "OFF",
-    journalMode: "MEMORY",
-  });
-  cleanup.push(() => store.close());
+  const { store, observe } = openControlStore(
+    "activity-store",
+    () => now,
+    cleanup,
+  );
   const lease = store.claimLease("activity-test", 86_400_000)!;
-  store.applyMigrations(lease);
   for (let n = 0; n < poolCount; n++) {
     await createPool(store, {
       poolId: `pool-${n}`,
@@ -122,7 +115,7 @@ async function fixture(poolCount = 2) {
   return {
     store,
     lease,
-    filename,
+    observe,
     finishedOperation,
     reconcile,
     readUsage,
@@ -196,9 +189,7 @@ test("a scoped feed is driven by the grant even once the planner has statistics"
   const f = await fixture();
   for (let n = 0; n < 300; n++)
     await f.finishedOperation(n % 30 === 0 ? "pool-0" : "pool-1");
-  const observe = new Database(f.filename);
-  cleanup.push(() => observe.close());
-  observe.run("ANALYZE");
+  f.observe.run("ANALYZE");
   // Capture the feed's operations statement and ask SQLite how it would run it, for a scoped caller and one
   // with every pool.
   for (const scope of [["pool-0"], "*"] as const) {
@@ -209,7 +200,7 @@ test("a scoped feed is driven by the grant even once the planner has statistics"
     );
     const feed = statements.find(({ sql }) => sql.includes("WITH candidates"))!;
     const plan = (
-      observe
+      f.observe
         .query(`EXPLAIN QUERY PLAN ${feed.sql}`)
         .all(feed.args as never) as Array<{ detail: string }>
     ).map(({ detail }) => detail);

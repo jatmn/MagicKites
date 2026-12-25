@@ -1,7 +1,4 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { GitHubGrants } from "../auth/grants.ts";
 import type { AuthenticatedPrincipal } from "../auth/github.ts";
 import type {
@@ -14,7 +11,7 @@ import {
 } from "../../../packages/control/store/operations.ts";
 import { setPoolCapacity } from "../../../packages/control/store/policy.ts";
 import { readPoolReleaseWithReplacement } from "../../../packages/control/store/releases.ts";
-import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
+import type { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
 import {
   ReleaseCheckError,
   type PublishedRelease,
@@ -25,6 +22,7 @@ import {
   ReleaseWatcher,
   type ReleaseRoutesOptions,
 } from "./releases.ts";
+import { openControlStore } from "../../../packages/control/store/tests/open-control-store.ts";
 
 const cleanup: Array<() => void> = [];
 afterEach(() => {
@@ -80,16 +78,13 @@ async function createFixture(
     ) => Promise<void> | void;
   } = {},
 ) {
-  const dir = mkdtempSync(join(tmpdir(), "releases-route-"));
-  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   let now = 1_800_000_000_000;
-  const sqlite = new SqliteControlStore(join(dir, "store.sqlite"), () => now, {
-    synchronous: "OFF",
-    journalMode: "MEMORY",
-  });
-  cleanup.push(() => sqlite.close());
-  const lease = sqlite.claimLease("releases-test", 86_400_000)!;
-  sqlite.applyMigrations(lease);
+  const { store: sqlite } = openControlStore(
+    "releases-route",
+    () => now,
+    cleanup,
+  );
+  sqlite.claimLease("releases-test", 86_400_000);
 
   for (const [poolId, queueId, prefix, pattern] of [
     ["pool-a", "4f7a3c2e-1b2d-4e5f-8a9b-0c1d2e3f4a5b", "a-", "a-%02d"],

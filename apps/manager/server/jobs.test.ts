@@ -1,7 +1,4 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { GitHubGrants } from "../auth/grants.ts";
 import type { PoolSnapshot } from "../fleet/routes.ts";
 import { pilotGates } from "../../../packages/control/engine/engine.ts";
@@ -17,7 +14,7 @@ import {
 } from "../../../packages/control/store/operations.ts";
 import { syncBuildkiteJobs } from "../../../packages/control/store/work-orders.ts";
 import { recordJobResources } from "../../../packages/control/store/telemetry.ts";
-import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
+import type { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
 import {
   BuildkiteReadClient,
   BuildkiteWriteClient,
@@ -41,6 +38,7 @@ import {
   type JobsSnapshot,
   type JobsRoutesOptions,
 } from "./jobs.ts";
+import { openControlStore } from "../../../packages/control/store/tests/open-control-store.ts";
 
 const cleanup: Array<() => void> = [];
 afterEach(() => {
@@ -213,14 +211,8 @@ async function createTestHarness(
     log?: (event: string, detail?: Record<string, string | number>) => void;
   } = {},
 ) {
-  const dir = mkdtempSync(join(tmpdir(), "jobs-route-"));
-  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
-  const store = new SqliteControlStore(join(dir, "store.sqlite"), undefined, {
-    synchronous: "OFF",
-  });
-  cleanup.push(() => store.close());
+  const { store } = openControlStore("jobs-route", Date.now, cleanup);
   const lease = store.claimLease("jobs-test", 60_000)!;
-  store.applyMigrations(lease);
 
   for (const [poolId, queueKey, prefix] of [
     ["pool-a", "ci-linux", "ci-"],

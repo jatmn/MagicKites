@@ -1,8 +1,5 @@
 import { createApiUsage } from "../../../packages/control/store/api-usage.ts";
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
 import {
   computeAlerts,
@@ -11,6 +8,7 @@ import {
 } from "./activity.ts";
 import { GitHubGrants } from "../auth/grants.ts";
 import type { PoolSnapshot } from "../fleet/routes.ts";
+import { openControlStore } from "../../../packages/control/store/tests/open-control-store.ts";
 
 const cleanup: Array<() => void> = [];
 afterEach(() => {
@@ -667,16 +665,9 @@ test("computeAlerts deduplicates identical conditions, provides contextual links
 });
 
 test("alert lifecycle API persists acknowledge/dismiss, enforces admin & pool scopes, filters by status, and excludes non-open alerts from openCount", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "alerts-api-"));
-  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   let clock = now;
-  const store = new SqliteControlStore(join(dir, "store.sqlite"), () => clock, {
-    synchronous: "OFF",
-    journalMode: "MEMORY",
-  });
-  cleanup.push(() => store.close());
-  const lease = store.claimLease("alerts-test", 86_400_000)!;
-  store.applyMigrations(lease);
+  const { store } = openControlStore("alerts-api", () => clock, cleanup);
+  store.claimLease("alerts-test", 86_400_000);
 
   let poolAFailing = true;
   let poolBFailing = true;
