@@ -29,8 +29,27 @@ interface MetricsResponse {
   points: SeriesPoint[];
 }
 
-async function createFixture(initialNow: number) {
-  let now = initialNow;
+type Metric = "cpuCores" | "ramBytes" | "outboundBytes";
+const tierMinutes = { "five-minute": 5, hourly: 60, daily: 1440 };
+
+const point = (
+  bucketStart: number,
+  [average, peak, total]: [number | null, number | null, number | null],
+  expectedMinutes: number,
+  completeMinutes = expectedMinutes,
+) => ({
+  bucketStart,
+  average,
+  peak,
+  total,
+  expectedMinutes,
+  completeMinutes,
+});
+
+const month = (scope: string) =>
+  `metric=outboundBytes&scope=${scope}&preset=this-month&timeZone=UTC`;
+
+async function createFixture(now: number) {
   const sqlite = new SqliteControlStore(":memory:", () => now);
   cleanup.push(() => sqlite.close());
   const lease = sqlite.claimLease("metrics-test", 86_400_000)!;
@@ -94,6 +113,15 @@ async function createFixture(initialNow: number) {
       }),
     );
 
+  /** A successful read, checked against the number of store batches it may use. */
+  async function read(userId: number, query: string, batches = 1) {
+    batchCalls = 0;
+    const response = await get(userId, query);
+    expect(response.status).toBe(200);
+    expect(batchCalls).toBe(batches);
+    return (await response.json()) as MetricsResponse;
+  }
+
   async function seedPod(
     poolId: string,
     runnerId: string,
@@ -136,84 +164,65 @@ async function createFixture(initialNow: number) {
     ]);
   }
 
+  /** Each row covers all of its tier's minutes unless it says how many completed. */
   async function seedBuckets(
-    rows: Array<{
-      tier: "five-minute" | "hourly" | "daily";
-      scopeKind: "fleet" | "pool" | "pod";
-      scopeId: string;
-      metric: "cpuCores" | "ramBytes" | "outboundBytes";
-      bucketStart: number;
-      average: number | null;
-      peak: number | null;
-      total: number | null;
-      expectedMinutes: number;
-      completeMinutes: number;
-    }>,
+    scopeKind: "fleet" | "pool" | "pod",
+    scopeId: string,
+    rows: Array<
+      [
+        tier: keyof typeof tierMinutes,
+        metric: Metric,
+        bucketStart: number,
+        average: number,
+        peak: number,
+        total: number | null,
+        completeMinutes?: number,
+      ]
+    >,
   ) {
     await sqlite.runBatch(
-      rows.map((row) => ({
+      rows.map(([tier, metric, start, average, peak, total, complete]) => ({
         sql: `INSERT INTO metric_buckets (tier, scope_kind, scope_id, metric, bucket_start, average, peak, total,
               expected_minutes, complete_minutes, fetched_at)
             VALUES ($tier, $scopeKind, $scopeId, $metric, $bucketStart, $average, $peak, $total,
               $expectedMinutes, $completeMinutes, $fetchedAt)`,
         args: {
-          $tier: row.tier,
-          $scopeKind: row.scopeKind,
-          $scopeId: row.scopeId,
-          $metric: row.metric,
-          $bucketStart: row.bucketStart,
-          $average: row.average,
-          $peak: row.peak,
-          $total: row.total,
-          $expectedMinutes: row.expectedMinutes,
-          $completeMinutes: row.completeMinutes,
+          $tier: tier,
+          $scopeKind: scopeKind,
+          $scopeId: scopeId,
+          $metric: metric,
+          $bucketStart: start,
+          $average: average,
+          $peak: peak,
+          $total: total,
+          $expectedMinutes: tierMinutes[tier],
+          $completeMinutes: complete ?? tierMinutes[tier],
           $fetchedAt: now,
         },
       })),
     );
   }
 
+  /** Raw minutes of pod-a in pool-a. */
   async function seedMinutes(
-    rows: Array<{
-      podId: string;
-      poolId: string;
-      metric: "cpuCores" | "ramBytes" | "outboundBytes";
-      minuteStart: number;
-      value: number;
-    }>,
+    metric: Metric,
+    rows: Array<[minuteStart: number, value: number]>,
   ) {
     await sqlite.runBatch(
-      rows.map((row) => ({
+      rows.map(([minuteStart, value]) => ({
         sql: `INSERT INTO pod_minutes (pod_id, pool_id, metric, minute_start, value, partial, source, fetched_at)
-            VALUES ($podId, $poolId, $metric, $minuteStart, $value, 0, 'bunny-minute', $fetchedAt)`,
+            VALUES ('pod-a', 'pool-a', $metric, $minuteStart, $value, 0, 'bunny-minute', $fetchedAt)`,
         args: {
-          $podId: row.podId,
-          $poolId: row.poolId,
-          $metric: row.metric,
-          $minuteStart: row.minuteStart,
-          $value: row.value,
-          $fetchedAt: row.minuteStart + minuteMs,
+          $metric: metric,
+          $minuteStart: minuteStart,
+          $value: value,
+          $fetchedAt: minuteStart + minuteMs,
         },
       })),
     );
   }
 
-  return {
-    sqlite,
-    get,
-    seedPod,
-    seedBuckets,
-    seedMinutes,
-    get batchCalls() {
-      return batchCalls;
-    },
-    resetBatchCalls() {
-      batchCalls = 0;
-    },
-    setNow(value: number) {
-      now = value;
-    },
-  };
+  return { get, read, seedPod, seedBuckets, seedMinutes };
 }
 
 test("GET /v1/metrics coalesces daily, hourly, five-minute, and pod_minutes spans into one batch with exact mergeSpans math", async () => {
@@ -236,158 +245,55 @@ test("GET /v1/metrics coalesces daily, hourly, five-minute, and pod_minutes span
     jan4 + 2 * hourMs + 5 * minuteMs,
     jan4 + 2 * hourMs + 6 * minuteMs,
   );
-  await f.seedBuckets([
+  await f.seedBuckets("fleet", "*", [
     // Daily rows for Jan 1 and Jan 3 (Jan 2 intentionally omitted to verify missing history stays a gap).
-    {
-      tier: "daily",
-      scopeKind: "fleet",
-      scopeId: "*",
-      metric: "outboundBytes",
-      bucketStart: jan1,
-      average: 100,
-      peak: 250,
-      total: 144_000,
-      expectedMinutes: 1440,
-      completeMinutes: 1440,
-    },
-    {
-      tier: "daily",
-      scopeKind: "fleet",
-      scopeId: "*",
-      metric: "outboundBytes",
-      bucketStart: jan3,
-      average: 200,
-      peak: 400,
-      total: 288_000,
-      expectedMinutes: 1440,
-      completeMinutes: 1440,
-    },
+    ["daily", "outboundBytes", jan1, 100, 250, 144_000],
+    ["daily", "outboundBytes", jan3, 200, 400, 288_000],
     // Hourly rows on Jan 4: 00:00 (avg 10, 60m, total 600) and 01:00 (avg 20, 60m, total 1200).
-    {
-      tier: "hourly",
-      scopeKind: "fleet",
-      scopeId: "*",
-      metric: "outboundBytes",
-      bucketStart: jan4,
-      average: 10,
-      peak: 30,
-      total: 600,
-      expectedMinutes: 60,
-      completeMinutes: 60,
-    },
-    {
-      tier: "hourly",
-      scopeKind: "fleet",
-      scopeId: "*",
-      metric: "outboundBytes",
-      bucketStart: jan4 + hourMs,
-      average: 20,
-      peak: 55,
-      total: 1200,
-      expectedMinutes: 60,
-      completeMinutes: 60,
-    },
+    ["hourly", "outboundBytes", jan4, 10, 30, 600],
+    ["hourly", "outboundBytes", jan4 + hourMs, 20, 55, 1200],
     // Five-minute row on Jan 4 02:00: avg 40, 5m, total 200, peak 70.
-    {
-      tier: "five-minute",
-      scopeKind: "fleet",
-      scopeId: "*",
-      metric: "outboundBytes",
-      bucketStart: jan4 + 2 * hourMs,
-      average: 40,
-      peak: 70,
-      total: 200,
-      expectedMinutes: 5,
-      completeMinutes: 5,
-    },
+    ["five-minute", "outboundBytes", jan4 + 2 * hourMs, 40, 70, 200],
     // Also seed ramBytes on Jan 1 to verify ramBytes total is always nulled in chart output.
-    {
-      tier: "daily",
-      scopeKind: "fleet",
-      scopeId: "*",
-      metric: "ramBytes",
-      bucketStart: jan1,
-      average: 1_000,
-      peak: 2_000,
-      total: 99_999,
-      expectedMinutes: 1440,
-      completeMinutes: 1440,
-    },
+    ["daily", "ramBytes", jan1, 1_000, 2_000, 99_999],
   ]);
   // Two raw pod_minutes on Jan 4 02:05 (60) and 02:06 (90) -> avg 75, peak 90, total 150, 2m complete.
-  await f.seedMinutes([
-    {
-      podId: "pod-a",
-      poolId: "pool-a",
-      metric: "outboundBytes",
-      minuteStart: jan4 + 2 * hourMs + 5 * minuteMs,
-      value: 60,
-    },
-    {
-      podId: "pod-a",
-      poolId: "pool-a",
-      metric: "outboundBytes",
-      minuteStart: jan4 + 2 * hourMs + 6 * minuteMs,
-      value: 90,
-    },
+  await f.seedMinutes("outboundBytes", [
+    [jan4 + 2 * hourMs + 5 * minuteMs, 60],
+    [jan4 + 2 * hourMs + 6 * minuteMs, 90],
   ]);
 
-  f.resetBatchCalls();
-  const response = await f.get(
+  const body = await f.read(
     1,
     "metric=outboundBytes&scope=fleet&preset=this-year&timeZone=UTC",
   );
-  expect(response.status).toBe(200);
-  expect(f.batchCalls).toBe(1);
-
-  const body = (await response.json()) as MetricsResponse;
   expect(body.bucketMilliseconds).toBe(dayMs);
   expect(body.points).toHaveLength(4);
-  expect(body.points[0]).toEqual({
-    bucketStart: jan1,
-    average: 100,
-    peak: 250,
-    total: 144_000,
-    expectedMinutes: 1440,
-    completeMinutes: 1440,
-  });
-  // Jan 2 gap stays null, never zero.
-  expect(body.points[1]).toEqual({
-    bucketStart: jan1 + dayMs,
-    average: null,
-    peak: null,
-    total: null,
-    expectedMinutes: 0,
-    completeMinutes: 0,
-  });
-  expect(body.points[2]).toEqual({
-    bucketStart: jan3,
-    average: 200,
-    peak: 400,
-    total: 288_000,
-    expectedMinutes: 1440,
-    completeMinutes: 1440,
-  });
+  expect(body.points.slice(0, 3)).toEqual([
+    point(jan1, [100, 250, 144_000], 1440),
+    // Jan 2 gap stays null, never zero.
+    point(jan1 + dayMs, [null, null, null], 0),
+    point(jan3, [200, 400, 288_000], 1440),
+  ]);
   // Jan 4 merges hourly (120m: 600 + 1200 = 1800) + five-minute (5m: 200) + pod_minutes (2m: 60 + 90 = 150)
   // => weighted average = 2150 / 127 across 127 complete minutes, peak = max(55, 70, 90) = 90.
   // Because Jan 4 is still open (end > now), rollupMinuteSeries leaves its total null and mergeSpans keeps it null.
-  expect(body.points[3]!.bucketStart).toBe(jan4);
-  expect(body.points[3]!.expectedMinutes).toBe(127);
-  expect(body.points[3]!.completeMinutes).toBe(127);
-  expect(body.points[3]!.peak).toBe(90);
-  expect(body.points[3]!.total).toBeNull();
-  expect(body.points[3]!.average).toBeCloseTo(2_150 / 127, 10);
+  const [, , , open] = body.points;
+  expect(open).toMatchObject({
+    bucketStart: jan4,
+    expectedMinutes: 127,
+    completeMinutes: 127,
+    peak: 90,
+    total: null,
+  });
+  expect(open?.average).toBeCloseTo(2_150 / 127, 10);
 
   // Verify ramBytes strips block-minute totals in chart output.
-  f.resetBatchCalls();
-  const ramRes = await f.get(
+  const ram = await f.read(
     1,
     "metric=ramBytes&scope=fleet&preset=this-year&timeZone=UTC",
   );
-  expect(ramRes.status).toBe(200);
-  expect(f.batchCalls).toBe(1);
-  const ramBody = (await ramRes.json()) as MetricsResponse;
-  expect(ramBody.points[0]).toMatchObject({
+  expect(ram.points[0]).toMatchObject({
     bucketStart: jan1,
     average: 1_000,
     peak: 2_000,
@@ -423,163 +329,62 @@ test("GET /v1/metrics handles calendar this-month across non-UTC offset boundari
     jan31_2200 + 15 * minuteMs,
     jan31_2200 + 16 * minuteMs,
   );
-  await f.seedBuckets([
+  await f.seedBuckets("fleet", "*", [
     // Leading five-minute slot [18:30, 18:35): cpu avg 4, peak 5, 5m.
-    {
-      tier: "five-minute",
-      scopeKind: "fleet",
-      scopeId: "*",
-      metric: "cpuCores",
-      bucketStart: jan31_1830,
-      average: 4,
-      peak: 5,
-      total: null,
-      expectedMinutes: 5,
-      completeMinutes: 5,
-    },
+    ["five-minute", "cpuCores", jan31_1830, 4, 5, null],
     // Hourly [19:00, 20:00) joins the same [18:00, 20:00) display bucket via mergeSpans: avg 2, peak 3, 60m.
-    {
-      tier: "hourly",
-      scopeKind: "fleet",
-      scopeId: "*",
-      metric: "cpuCores",
-      bucketStart: jan31_1900,
-      average: 2,
-      peak: 3,
-      total: null,
-      expectedMinutes: 60,
-      completeMinutes: 60,
-    },
+    ["hourly", "cpuCores", jan31_1900, 2, 3, null],
     // Hourly [20:00, 21:00) (avg 1, 30m complete) + [21:00, 22:00) (avg 3, 60m complete) combine into [20:00, 22:00).
-    {
-      tier: "hourly",
-      scopeKind: "fleet",
-      scopeId: "*",
-      metric: "cpuCores",
-      bucketStart: jan31_2000,
-      average: 1,
-      peak: 2,
-      total: null,
-      expectedMinutes: 60,
-      completeMinutes: 30,
-    },
-    {
-      tier: "hourly",
-      scopeKind: "fleet",
-      scopeId: "*",
-      metric: "cpuCores",
-      bucketStart: jan31_2100,
-      average: 3,
-      peak: 6,
-      total: null,
-      expectedMinutes: 60,
-      completeMinutes: 60,
-    },
+    ["hourly", "cpuCores", jan31_2000, 1, 2, null, 30],
+    ["hourly", "cpuCores", jan31_2100, 3, 6, null],
     // Trailing five-minute [22:00, 22:05): avg 2, peak 2.5, 5m.
-    {
-      tier: "five-minute",
-      scopeKind: "fleet",
-      scopeId: "*",
-      metric: "cpuCores",
-      bucketStart: jan31_2200,
-      average: 2,
-      peak: 2.5,
-      total: null,
-      expectedMinutes: 5,
-      completeMinutes: 5,
-    },
+    ["five-minute", "cpuCores", jan31_2200, 2, 2.5, null],
     // Closed multi-span bucket [18:00, 20:00) for additive outboundBytes sums totals across five-minute + hourly spans.
-    {
-      tier: "five-minute",
-      scopeKind: "fleet",
-      scopeId: "*",
-      metric: "outboundBytes",
-      bucketStart: jan31_1830,
-      average: 50,
-      peak: 80,
-      total: 250,
-      expectedMinutes: 5,
-      completeMinutes: 5,
-    },
-    {
-      tier: "hourly",
-      scopeKind: "fleet",
-      scopeId: "*",
-      metric: "outboundBytes",
-      bucketStart: jan31_1900,
-      average: 20,
-      peak: 40,
-      total: 1_200,
-      expectedMinutes: 60,
-      completeMinutes: 60,
-    },
+    ["five-minute", "outboundBytes", jan31_1830, 50, 80, 250],
+    ["hourly", "outboundBytes", jan31_1900, 20, 40, 1_200],
   ]);
   // Trailing pod_minutes [22:15, 22:17): 5 cores, 7 cores -> avg 6, peak 7, 2m.
-  await f.seedMinutes([
-    {
-      podId: "pod-a",
-      poolId: "pool-a",
-      metric: "cpuCores",
-      minuteStart: jan31_2200 + 15 * minuteMs,
-      value: 5,
-    },
-    {
-      podId: "pod-a",
-      poolId: "pool-a",
-      metric: "cpuCores",
-      minuteStart: jan31_2200 + 16 * minuteMs,
-      value: 7,
-    },
+  await f.seedMinutes("cpuCores", [
+    [jan31_2200 + 15 * minuteMs, 5],
+    [jan31_2200 + 16 * minuteMs, 7],
   ]);
 
-  f.resetBatchCalls();
-  const response = await f.get(
+  const body = await f.read(
     1,
     "metric=cpuCores&scope=fleet&preset=this-month&timeZone=Asia/Kolkata",
   );
-  expect(response.status).toBe(200);
-  expect(f.batchCalls).toBe(1);
-
-  const body = (await response.json()) as MetricsResponse;
   expect(body.from).toBe(jan31_1830);
   expect(body.to).toBe(now);
   expect(body.bucketMilliseconds).toBe(2 * hourMs);
   expect(body.points).toHaveLength(3);
-
-  // [18:00, 20:00): merged 5m @ 4 + 60m @ 2 => (20 + 120) / 65, peak 5.
-  expect(body.points[0]!.bucketStart).toBe(jan31_1800);
-  expect(body.points[0]!.expectedMinutes).toBe(65);
-  expect(body.points[0]!.completeMinutes).toBe(65);
-  expect(body.points[0]!.peak).toBe(5);
-  expect(body.points[0]!.average).toBeCloseTo(140 / 65, 10);
-
-  // [20:00, 22:00): combined 30m @ 1 + 60m @ 3 => (30 + 180) / 90 = 210 / 90, expected 120, complete 90, peak 6.
-  expect(body.points[1]!.bucketStart).toBe(jan31_2000);
-  expect(body.points[1]!.expectedMinutes).toBe(120);
-  expect(body.points[1]!.completeMinutes).toBe(90);
-  expect(body.points[1]!.peak).toBe(6);
-  expect(body.points[1]!.average).toBeCloseTo(210 / 90, 10);
-
-  // [22:00, 24:00): merged 5m @ 2 + 2m @ (5, 7) => (10 + 12) / 7, peak 7.
-  expect(body.points[2]!.bucketStart).toBe(jan31_2200);
-  expect(body.points[2]!.expectedMinutes).toBe(7);
-  expect(body.points[2]!.completeMinutes).toBe(7);
-  expect(body.points[2]!.peak).toBe(7);
-  expect(body.points[2]!.average).toBeCloseTo(22 / 7, 10);
+  for (const [i, bucketStart, expectedMinutes, completeMinutes, peak, sum] of [
+    // [18:00, 20:00): merged 5m @ 4 + 60m @ 2 => (20 + 120) / 65, peak 5.
+    [0, jan31_1800, 65, 65, 5, 140],
+    // [20:00, 22:00): combined 30m @ 1 + 60m @ 3 => (30 + 180) / 90 = 210 / 90, expected 120, complete 90, peak 6.
+    [1, jan31_2000, 120, 90, 6, 210],
+    // [22:00, 24:00): merged 5m @ 2 + 2m @ (5, 7) => (10 + 12) / 7, peak 7.
+    [2, jan31_2200, 7, 7, 7, 22],
+  ] as const) {
+    expect(body.points[i]).toMatchObject({
+      bucketStart,
+      expectedMinutes,
+      completeMinutes,
+      peak,
+    });
+    expect(body.points[i]?.average).toBeCloseTo(sum / completeMinutes, 10);
+  }
 
   // Verify mergeSpans sums totals across five-minute + hourly spans on the closed [18:00, 20:00) bucket.
-  f.resetBatchCalls();
-  const outboundRes = await f.get(
+  const outbound = await f.read(
     1,
     "metric=outboundBytes&scope=fleet&preset=this-month&timeZone=Asia/Kolkata",
   );
-  expect(outboundRes.status).toBe(200);
-  expect(f.batchCalls).toBe(1);
-  const outboundBody = (await outboundRes.json()) as MetricsResponse;
-  expect(outboundBody.points[0]!.bucketStart).toBe(jan31_1800);
-  expect(outboundBody.points[0]!.total).toBe(1_450);
-  expect(outboundBody.points[0]!.peak).toBe(80);
-  expect(outboundBody.points[0]!.average).toBeCloseTo(1_450 / 65, 10);
+  expect(outbound.points[0]).toMatchObject({
+    bucketStart: jan31_1800,
+    total: 1_450,
+    peak: 80,
+  });
+  expect(outbound.points[0]?.average).toBeCloseTo(1_450 / 65, 10);
 });
 
 test("GET /v1/metrics enforces RBAC across single-pool, multi-pool summed fleet, and pod scopes", async () => {
@@ -589,168 +394,44 @@ test("GET /v1/metrics enforces RBAC across single-pool, multi-pool summed fleet,
 
   await f.seedPod("pool-a", "runner-a", "app-a", "pod-a", feb1, feb1 + hourMs);
   await f.seedPod("pool-b", "runner-b", "app-b", "pod-b", feb1, feb1 + hourMs);
-  await f.seedBuckets([
-    // Hour 00:00: pool-a complete (avg 1, total 60), pool-b complete (avg 2, total 120), pool-c (avg 10, total 600).
-    {
-      tier: "hourly",
-      scopeKind: "pool",
-      scopeId: "pool-a",
-      metric: "outboundBytes",
-      bucketStart: feb1,
-      average: 1,
-      peak: 3,
-      total: 60,
-      expectedMinutes: 60,
-      completeMinutes: 60,
-    },
-    {
-      tier: "hourly",
-      scopeKind: "pool",
-      scopeId: "pool-b",
-      metric: "outboundBytes",
-      bucketStart: feb1,
-      average: 2,
-      peak: 5,
-      total: 120,
-      expectedMinutes: 60,
-      completeMinutes: 60,
-    },
-    {
-      tier: "hourly",
-      scopeKind: "pool",
-      scopeId: "pool-c",
-      metric: "outboundBytes",
-      bucketStart: feb1,
-      average: 10,
-      peak: 20,
-      total: 600,
-      expectedMinutes: 60,
-      completeMinutes: 60,
-    },
-    // Hour 01:00: pool-a complete, pool-b incomplete (50/60) -> summed fleet must leave average & total null for hour 01:00.
-    {
-      tier: "hourly",
-      scopeKind: "pool",
-      scopeId: "pool-a",
-      metric: "outboundBytes",
-      bucketStart: feb1 + hourMs,
-      average: 4,
-      peak: 8,
-      total: 240,
-      expectedMinutes: 60,
-      completeMinutes: 60,
-    },
-    {
-      tier: "hourly",
-      scopeKind: "pool",
-      scopeId: "pool-b",
-      metric: "outboundBytes",
-      bucketStart: feb1 + hourMs,
-      average: 6,
-      peak: 9,
-      total: 300,
-      expectedMinutes: 60,
-      completeMinutes: 50,
-    },
-    // Pod-level bucket for pod-a.
-    {
-      tier: "hourly",
-      scopeKind: "pod",
-      scopeId: "pod-a",
-      metric: "outboundBytes",
-      bucketStart: feb1,
-      average: 1,
-      peak: 3,
-      total: 60,
-      expectedMinutes: 60,
-      completeMinutes: 60,
-    },
+  // Hour 00:00: pool-a complete (avg 1, total 60), pool-b complete (avg 2, total 120), pool-c (avg 10, total 600).
+  // Hour 01:00: pool-a complete, pool-b incomplete (50/60) -> summed fleet must leave average & total null for hour 01:00.
+  await f.seedBuckets("pool", "pool-a", [
+    ["hourly", "outboundBytes", feb1, 1, 3, 60],
+    ["hourly", "outboundBytes", feb1 + hourMs, 4, 8, 240],
+  ]);
+  await f.seedBuckets("pool", "pool-b", [
+    ["hourly", "outboundBytes", feb1, 2, 5, 120],
+    ["hourly", "outboundBytes", feb1 + hourMs, 6, 9, 300, 50],
+  ]);
+  await f.seedBuckets("pool", "pool-c", [
+    ["hourly", "outboundBytes", feb1, 10, 20, 600],
+  ]);
+  await f.seedBuckets("pod", "pod-a", [
+    ["hourly", "outboundBytes", feb1, 1, 3, 60],
   ]);
 
   // Unauthenticated caller is rejected with 401.
-  expect(
-    (
-      await f.get(
-        null,
-        "metric=outboundBytes&scope=fleet&preset=this-month&timeZone=UTC",
-      )
-    ).status,
-  ).toBe(401);
+  expect((await f.get(null, month("fleet"))).status).toBe(401);
 
   // User 2 (pool-a only): fleet scope returns pool-a's unsummed rows directly (preserving peak).
-  f.resetBatchCalls();
-  const singlePoolFleet = await f.get(
-    2,
-    "metric=outboundBytes&scope=fleet&preset=this-month&timeZone=UTC",
-  );
-  expect(singlePoolFleet.status).toBe(200);
-  expect(f.batchCalls).toBe(1);
-  const singleBody = (await singlePoolFleet.json()) as MetricsResponse;
-  expect(singleBody.points).toEqual([
-    {
-      bucketStart: feb1,
-      average: (1 * 60 + 4 * 60) / 120,
-      peak: 8,
-      total: 300,
-      expectedMinutes: 120,
-      completeMinutes: 120,
-    },
+  expect((await f.read(2, month("fleet"))).points).toEqual([
+    point(feb1, [(1 * 60 + 4 * 60) / 120, 8, 300], 120),
   ]);
 
   // User 2 cannot read pool-b or pod-b.
-  expect(
-    (
-      await f.get(
-        2,
-        "metric=outboundBytes&scope=pool&id=pool-b&preset=this-month&timeZone=UTC",
-      )
-    ).status,
-  ).toBe(404);
-  expect(
-    (
-      await f.get(
-        2,
-        "metric=outboundBytes&scope=pod&id=pod-b&preset=this-month&timeZone=UTC",
-      )
-    ).status,
-  ).toBe(404);
+  expect((await f.get(2, month("pool&id=pool-b"))).status).toBe(404);
+  expect((await f.get(2, month("pod&id=pod-b"))).status).toBe(404);
 
   // User 2 can read pod-a (1 pod-ownership lookup + 1 coalesced metrics read batch).
-  f.resetBatchCalls();
-  const podRes = await f.get(
-    2,
-    "metric=outboundBytes&scope=pod&id=pod-a&preset=this-month&timeZone=UTC",
-  );
-  expect(podRes.status).toBe(200);
-  expect(f.batchCalls).toBe(2);
-  expect(((await podRes.json()) as MetricsResponse).points).toEqual([
-    {
-      bucketStart: feb1,
-      average: 1,
-      peak: 3,
-      total: 60,
-      expectedMinutes: 60,
-      completeMinutes: 60,
-    },
+  expect((await f.read(2, month("pod&id=pod-a"), 2)).points).toEqual([
+    point(feb1, [1, 3, 60], 60),
   ]);
 
   // User 3 (pool-a + pool-b, excluding pool-c): fleet scope sums pool-a & pool-b per stored bucket,
   // drops peak to null, omits pool-c, and treats incomplete hour 01:00 as unmeasured for the sum.
-  f.resetBatchCalls();
-  const multiPoolFleet = await f.get(
-    3,
-    "metric=outboundBytes&scope=fleet&preset=this-month&timeZone=UTC",
-  );
-  expect(multiPoolFleet.status).toBe(200);
-  expect(f.batchCalls).toBe(1);
-  expect(((await multiPoolFleet.json()) as MetricsResponse).points).toEqual([
-    {
-      bucketStart: feb1,
-      average: 3, // only hour 00:00 (1 + 2) had every granted pool complete
-      peak: null,
-      total: null, // hour 01:00 was incomplete so the 2h display total stays unknown
-      expectedMinutes: 120,
-      completeMinutes: 60,
-    },
+  expect((await f.read(3, month("fleet"))).points).toEqual([
+    // Only hour 00:00 (1 + 2) had every granted pool complete, so the 2h display total stays unknown.
+    point(feb1, [3, null, null], 120, 60),
   ]);
 });

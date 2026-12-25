@@ -144,7 +144,7 @@
     },
     "apps/manager/server/metrics.test.ts": {
       "eslint(no-await-in-loop)": 1,
-      "typescript(no-non-null-assertion)": 26,
+      "typescript(no-non-null-assertion)": 1,
       "unicorn(no-array-reverse)": 1
     },
     "apps/manager/server/metrics.ts": {
