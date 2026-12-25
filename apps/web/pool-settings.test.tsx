@@ -106,9 +106,12 @@ async function poolRoutes(adminCeiling: number) {
   return {
     settings,
     save,
-    /** Save against the current revision, which must succeed, and read the result. */
-    saved: async (setting: string, body: object) => {
-      const { policyRevision: revision } = await settings();
+    /** Save over the settings last read, which must succeed, and read the result. */
+    saved: async (
+      { policyRevision: revision }: SettingsView,
+      setting: string,
+      body: object,
+    ) => {
       expect((await save(setting, { revision, ...body })).status).toBe(200);
       return settings();
     },
@@ -211,7 +214,10 @@ test("turning a pool on says whether its saved scaling settings will start runne
   );
 
   expect((await pool.power(true)).status).toBe(202);
-  await pool.saved("scaling-policy", { policy: fixedPolicy(1) });
+  const { policyRevision: revision } = await pool.settings();
+  const policy = fixedPolicy(1);
+  const save = await pool.save("scaling-policy", { revision, policy });
+  expect(save.status).toBe(200);
   expect(await powerChangeMessage(await pool.power(false), true)).toBe(
     "Pool turned on. Saved settings apply.",
   );
@@ -451,7 +457,9 @@ test("Queue settings save without a hidden warm minimum and round trip through t
     runnerRefreshMinutes: "",
   });
   if ("error" in policy) throw new Error(policy.error);
-  const current = await pool.saved("scaling-policy", { policy: policy.value });
+  const current = await pool.saved(await pool.settings(), "scaling-policy", {
+    policy: policy.value,
+  });
   expect(current.scaling).toEqual({
     mode: "queue",
     busyTarget: 3,
@@ -703,19 +711,24 @@ test("unconfigured pool opens as No settings saved and requires an explicit mode
 
 test("limited saved scaling values name the specific field, saved value, and binding limit", async () => {
   const pool = await poolRoutes(5);
-  await pool.saved("scaling-policy", { policy: fixedPolicy(5) });
+  const saved = await pool.saved(await pool.settings(), "scaling-policy", {
+    policy: fixedPolicy(5),
+  });
 
   // Lowering operating maximum below saved fixedCount limits by the operating maximum.
-  const opMaxHtml = renderScaling(
-    await pool.saved("operating-limit", { operatingMaximum: 3 }),
-  );
+  const clampedByOpMax = await pool.saved(saved, "operating-limit", {
+    operatingMaximum: 3,
+  });
+  const opMaxHtml = renderScaling(clampedByOpMax);
   expect(opMaxHtml).toContain(
     "Number of runners is saved as 5, limited to 3 by Maximum runners right now.",
   );
   expect(opMaxHtml).not.toContain("Some saved values are above today's limits");
 
   // Lowering admin ceiling also lowers the stored operating maximum, limiting by both limits.
-  const clampedByCeiling = await pool.saved("ceiling", { adminCeiling: 2 });
+  const clampedByCeiling = await pool.saved(clampedByOpMax, "ceiling", {
+    adminCeiling: 2,
+  });
   const ceilingHtml = renderScaling(clampedByCeiling);
   expect(ceilingHtml).toContain(
     "Number of runners is saved as 5, limited to 2 by both Maximum runners and Maximum runners right now.",

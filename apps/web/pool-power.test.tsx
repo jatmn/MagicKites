@@ -304,7 +304,6 @@ test("shows the draining blocked note when provider writes are off or retirement
 
   // Not shown when the pool is On or already Off with zero remaining runners.
   hides(renderPanels(writesOff, poolOn, poolOff), writesOffMsg);
-  hides(renderPanels(writesOff, poolOff), writesOffMsg);
 
   // Also shows missing safety checks warning when writes are enabled.
   const unverified = makeControls({
