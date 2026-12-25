@@ -985,32 +985,25 @@ test("New pool requires installation permission even by direct link", async () =
 test("signed-in admin keeps navigation, identity, Settings, and Setup usable while /v1/fleet returns 503 and recovers automatically", async () => {
   let fleetAvailable = false;
   let fleetRequests = 0;
-  const {
-    element,
-    html,
-    navigate,
-    notice,
-    rendered,
-    sectionSlot,
-    shows,
-  } = openDashboard(
-    "",
-    {
-      "/v1/fleet": () => {
-        fleetRequests++;
-        return fleetAvailable ? healthyFleet : fleetUnavailable();
+  const { element, html, navigate, notice, rendered, sectionSlot, shows } =
+    openDashboard(
+      "",
+      {
+        "/v1/fleet": () => {
+          fleetRequests++;
+          return fleetAvailable ? healthyFleet : fleetUnavailable();
+        },
+        "/v1/policies/fleet": fleetPolicy,
+        "/v1/pools/setup": {
+          clusters: [],
+          registries: [],
+          regions: [],
+          repositories: [],
+          podCeiling: { cpuMillis: 2_000, memoryBytes: 2 * 1024 ** 3 },
+        },
       },
-      "/v1/policies/fleet": fleetPolicy,
-      "/v1/pools/setup": {
-        clusters: [],
-        registries: [],
-        regions: [],
-        repositories: [],
-        podCeiling: { cpuMillis: 2_000, memoryBytes: 2 * 1024 ** 3 },
-      },
-    },
-    { retryDelayMs: 25 },
-  );
+      { retryDelayMs: 25 },
+    );
 
   // Initial /v1/fleet fails with 503: sidebar and account identity must still be visible.
   await notice("Runner status is still loading. Retrying…");
