@@ -46,6 +46,8 @@ const selectIds = (
     ({ runner }) => runner.id,
   );
 
+const sampleContainer = containerRows(samplePools())[0]!.container;
+
 test.each([
   ["ACTIVE", true, "Ready"],
   ["PullingImage", false, "Downloading image"],
@@ -64,9 +66,12 @@ test.each([
 ] as const)(
   "labels a %s container (ready: %p) as %s",
   (status, ready, label) => {
-    const { container } = containerRows(samplePools())[0]!;
     expect(
-      containerStatusLabel({ ...container, ready, ...(status && { status }) }),
+      containerStatusLabel({
+        ...sampleContainer,
+        ready,
+        ...(status && { status }),
+      }),
     ).toBe(label);
   },
 );
@@ -661,26 +666,33 @@ const busyAgent: PoolAgent = {
   },
 };
 
-/** The sample pool's first runner alone, with one pod unless `pod` is null. */
+/**
+ * The sample pool's first runner alone, with one pod unless `pod` is null.
+ * `service` adds a second container after the first and returns its row.
+ */
 function runnerRow({
   runner = {},
   pod = {},
   container = {},
+  service,
   pool: poolChange = {},
 }: {
   runner?: Partial<PoolRunner>;
   pod?: Partial<RunnerPod> | null;
   container?: Partial<RunnerPod["containers"][number]>;
+  service?: Partial<RunnerPod["containers"][number]>;
   pool?: Partial<Pool>;
 }) {
   const [pool] = samplePools();
   const base = pool!.runners![0]!;
   const basePod = base.pods[0]!;
-  const containers = [{ ...basePod.containers[0]!, ...container }];
+  const worker = basePod.containers[0]!;
+  const containers = [{ ...worker, ...container }];
+  if (service)
+    containers.push({ ...worker, id: "service", name: "service", ...service });
   const pods = pod ? [{ ...basePod, containers, ...pod }] : [];
   const runners = [{ ...base, pods, ...runner }];
-  const [row] = containerRows([{ ...pool!, runners, ...poolChange }], now);
-  return row!;
+  return containerRows([{ ...pool!, runners, ...poolChange }], now).at(-1)!;
 }
 
 test.each<[string, Parameters<typeof runnerRow>[0], Partial<RunnerLifecycle>]>([
@@ -771,29 +783,29 @@ test.each<[string, Parameters<typeof runnerRow>[0], Partial<RunnerLifecycle>]>([
     { label: "Stopped", tone: "inactive", detail: "Exited" },
   ],
   [
-    "a failed image pull",
+    "a failed image pull beside a healthy container",
     {
       runner: { state: "starting" },
       pod: { status: "Pending" },
-      container: { status: "ImagePullBackOff", ready: false },
+      service: { status: "ImagePullBackOff", ready: false },
     },
     { label: "Failed", tone: "critical", detail: "Image pull failed" },
   ],
   [
-    "a crash loop",
+    "a crash loop beside a healthy container",
     {
       runner: { state: "ready" },
       pod: { status: "Running" },
-      container: { status: "CrashLoopBackOff", ready: false },
+      service: { status: "CrashLoopBackOff", ready: false },
     },
     { label: "Failed", tone: "critical", detail: "Restarting repeatedly" },
   ],
   [
-    "an out-of-memory exit",
+    "an out-of-memory exit beside a healthy container",
     {
       runner: { state: "ready" },
       pod: { status: "Running" },
-      container: { ready: false, exitCode: 137 },
+      service: { ready: false, exitCode: 137 },
     },
     {
       label: "Failed",
