@@ -12,11 +12,14 @@ function migratedDatabase(): Uint8Array {
   try {
     const file = join(directory, "store.sqlite");
     const store = new SqliteControlStore(file, () => 0, { synchronous: "OFF" });
-    const lease = store.claimLease("migrations", 1);
-    if (!lease || !store.applyMigrations(lease))
-      throw new Error("The store did not migrate");
-    store.close();
-    const database = new Database(file);
+    try {
+      const lease = store.claimLease("migrations", 1);
+      if (!lease || !store.applyMigrations(lease))
+        throw new Error("The store did not migrate");
+    } finally {
+      store.close();
+    }
+    using database = new Database(file);
     database.run(
       "UPDATE manager_lease SET holder_id = NULL, lease_until = NULL, fence = 0",
     );
@@ -46,12 +49,10 @@ export function openControlStore(
     synchronous: "OFF",
     journalMode: "MEMORY",
   });
+  cleanup.push(() => store.close());
   const observe = new Database(filename);
+  cleanup.push(() => observe.close());
   observe.run("PRAGMA synchronous = OFF");
   observe.run("UPDATE schema_migrations SET applied_at = ?", [clock()]);
-  cleanup.push(
-    () => observe.close(),
-    () => store.close(),
-  );
   return { directory, filename, store, observe };
 }
