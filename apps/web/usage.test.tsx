@@ -27,7 +27,7 @@ import { queries } from "./queries.ts";
 import { buildPoolLeaderboard, poolIdleTotal } from "./savings-model.ts";
 import type { ReactElement } from "react";
 import { analyticsReport, analyticsSeries } from "./tests/analytics-report.ts";
-import { reactElements } from "./tests/find-react-element.ts";
+import { findReactElement } from "./tests/find-react-element.ts";
 import { hides, shows } from "./tests/markup.ts";
 
 const day = 86_400_000;
@@ -555,22 +555,18 @@ test("background refresh does not clobber dirty budget dialogs", async () => {
     const initialFetches = fetchCount;
     expect(initialFetches).toBe(1);
 
-    const findDetails = () => {
-      for (const element of reactElements(lastRendered))
-        if (element.type === Budgets)
-          return element.props as {
-            editor: { open: () => void; discard: () => void };
-          };
-      return null;
-    };
+    const findDetails = () =>
+      findReactElement(lastRendered, ({ type }) => type === Budgets, []) as {
+        props: { editor: { open: () => void; discard: () => void } };
+      } | null;
 
     const details = findDetails();
     expect(details).not.toBeNull();
-    details!.editor.open();
+    details!.props.editor.open();
     view.invalidatePrices();
     view.refresh();
     expect(fetchCount).toBe(initialFetches);
-    details?.editor.discard();
+    details?.props.editor.discard();
     expect(findDetails()).toBeNull();
     await rendered();
     expect(fetchCount).toBe(initialFetches + 1);

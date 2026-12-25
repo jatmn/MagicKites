@@ -24,28 +24,3 @@ export function findReactElement(
     slots,
   );
 }
-
-type Element = ReactElement<Record<string, unknown>>;
-
-/**
- * Elements in a tree, parents first and one at a time, so a search stops at its
- * match. `expand` calls each function component for its output, except `opaque`,
- * a component that needs a real render.
- */
-export function* reactElements(
-  node: ReactNode,
-  { expand = false, opaque }: { expand?: boolean; opaque?: unknown } = {},
-): Generator<Element, void> {
-  if (Array.isArray(node)) {
-    for (const child of node) yield* reactElements(child, { expand, opaque });
-    return;
-  }
-  if (!isValidElement<Record<string, unknown>>(node)) return;
-  yield node;
-  if (expand && node.type === opaque) return;
-  const children =
-    expand && typeof node.type === "function"
-      ? (node.type as (props: unknown) => ReactNode)(node.props)
-      : (node.props.children as ReactNode);
-  yield* reactElements(children, { expand, opaque });
-}
