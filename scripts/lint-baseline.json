@@ -59,9 +59,9 @@
       "unicorn(prefer-set-has)": 1
     },
     "apps/manager/server/analytics.test.ts": {
-      "eslint(no-await-in-loop)": 10,
-      "eslint(no-shadow)": 5,
-      "typescript(no-non-null-assertion)": 112,
+      "eslint(no-await-in-loop)": 5,
+      "eslint(no-shadow)": 4,
+      "typescript(no-non-null-assertion)": 49,
       "unicorn(no-array-fill-with-reference-type)": 1,
       "unicorn(no-array-sort)": 1
     },
@@ -143,7 +143,7 @@
     },
     "apps/manager/server/metrics.test.ts": {
       "eslint(no-await-in-loop)": 1,
-      "typescript(no-non-null-assertion)": 26,
+      "typescript(no-non-null-assertion)": 1,
       "unicorn(no-array-reverse)": 1
     },
     "apps/manager/server/metrics.ts": {
