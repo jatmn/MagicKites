@@ -67,149 +67,125 @@ function runGit(cwd: string, args: string[]): void {
   }
 }
 
+function expectErrors(errors: readonly string[], ...snippets: string[]) {
+  for (const snippet of snippets) {
+    expect(
+      errors.some((err) => err.includes(snippet)),
+      `expected error containing "${snippet}", got:\n${errors.join("\n")}`,
+    ).toBe(true);
+  }
+}
+
+const emptyStyles: StylesBaseline = {
+  cssMaxLines: 100,
+  duplicateDeclarationBlocks: {},
+  duplicateSelectors: {},
+  allowedPagePrefixedSelectors: [],
+};
+
+/** Write the stylesheets and check them against a baseline that allows no duplicates. */
+function checkCss(
+  repoRoot: string,
+  sheets: Record<string, string>,
+  baseline: Partial<StylesBaseline>,
+) {
+  for (const [file, css] of Object.entries(sheets))
+    writeRel(repoRoot, file, css);
+  return checkStylesAndDirectives({
+    repoRoot,
+    cssFiles: Object.keys(sheets),
+    sourceFiles: [],
+    baseline: { ...emptyStyles, ...baseline },
+  });
+}
+
 test("check-styles catches duplicate blocks, duplicate selectors, unallowlisted page prefixes, and CSS line budget overflows", () => {
   const root = makeTempDir("magickites-styles-");
-  const baseline: StylesBaseline = {
+  const baseline = {
     cssMaxLines: 7,
-    duplicateDeclarationBlocks: {},
-    duplicateSelectors: {},
     allowedPagePrefixedSelectors: [".fleet-legacy"],
   };
-
-  writeRel(
-    root,
-    "apps/web/styles.css",
-    [
-      ".card-shell {",
-      "  display: flex;",
-      "  gap: 8px;",
-      "}",
-      ".fleet-legacy {",
-      "  color: red;",
-      "}",
-      "",
-    ].join("\n"),
-  );
-
-  const clean = checkStylesAndDirectives({
-    repoRoot: root,
-    cssFiles: ["apps/web/styles.css"],
-    sourceFiles: [],
-    baseline,
-  });
+  const sheet = {
+    "apps/web/styles.css": `.card-shell {
+  display: flex;
+  gap: 8px;
+}
+.fleet-legacy {
+  color: red;
+}
+`,
+  };
+  const clean = checkCss(root, sheet, baseline);
   expect(clean.errors).toEqual([]);
   expect(clean.snapshot.totalCssLines).toBe(7);
 
   // Ratchet: when CSS shrinks or an allowlisted selector is removed, require --update-baseline.
-  const canShrink = checkStylesAndDirectives({
-    repoRoot: root,
-    cssFiles: ["apps/web/styles.css"],
-    sourceFiles: [],
-    baseline: {
-      ...baseline,
-      cssMaxLines: 12,
-      allowedPagePrefixedSelectors: [".fleet-legacy", ".fleet-removed"],
-    },
+  const canShrink = checkCss(root, sheet, {
+    cssMaxLines: 12,
+    allowedPagePrefixedSelectors: [".fleet-legacy", ".fleet-removed"],
   });
-  expect(
-    canShrink.errors.some((err) => err.includes("CSS line budget can shrink")),
-  ).toBe(true);
-  expect(
-    canShrink.errors.some((err) =>
-      err.includes("Page-prefixed CSS allowlist can shrink"),
-    ),
-  ).toBe(true);
+  expectErrors(
+    canShrink.errors,
+    "CSS line budget can shrink",
+    "Page-prefixed CSS allowlist can shrink",
+  );
 
   // Add a duplicate declaration block, duplicate selector, unallowlisted page prefix, and exceed line budget.
-  writeRel(
+  const broken = checkCss(
     root,
-    "apps/web/styles.css",
-    [
-      ".card-shell {",
-      "  display: flex;",
-      "  gap: 8px;",
-      "}",
-      ".other-shell {",
-      "  display: flex;",
-      "  gap: 8px;",
-      "}",
-      ".card-shell {",
-      "  padding: 4px;",
-      "}",
-      ".fleet-new-banner {",
-      "  margin: 0;",
-      "}",
-      "",
-    ].join("\n"),
-  );
-
-  const broken = checkStylesAndDirectives({
-    repoRoot: root,
-    cssFiles: ["apps/web/styles.css"],
-    sourceFiles: [],
+    {
+      "apps/web/styles.css": `.card-shell {
+  display: flex;
+  gap: 8px;
+}
+.other-shell {
+  display: flex;
+  gap: 8px;
+}
+.card-shell {
+  padding: 4px;
+}
+.fleet-new-banner {
+  margin: 0;
+}
+`,
+    },
     baseline,
-  });
-  expect(
-    broken.errors.some((err) => err.includes("CSS line budget exceeded")),
-  ).toBe(true);
-  expect(
-    broken.errors.some((err) =>
-      err.includes("Duplicate CSS declaration block"),
-    ),
-  ).toBe(true);
-  expect(
-    broken.errors.some((err) => err.includes("Duplicate CSS selector")),
-  ).toBe(true);
-  expect(
-    broken.errors.some((err) =>
-      err.includes('Page-prefixed CSS selector ".fleet-new-banner"'),
-    ),
-  ).toBe(true);
+  );
+  expectErrors(
+    broken.errors,
+    "CSS line budget exceeded",
+    "Duplicate CSS declaration block",
+    "Duplicate CSS selector",
+    'Page-prefixed CSS selector ".fleet-new-banner"',
+  );
 
   // Also catches cross-file duplicate selectors, native CSS nesting, and escaped backslashes.
-  writeRel(
+  const nestedAndCross = checkCss(
     root,
-    "apps/web/a.css",
-    [
-      ".card-box {",
-      '  content: "\\\\";',
-      "  .fleet-nested {",
-      "    display: flex;",
-      "    gap: 4px;",
-      "  }",
-      "}",
-      "",
-    ].join("\n"),
-  );
-  writeRel(
-    root,
-    "apps/web/b.css",
-    [".card-box {", "  display: flex;", "  gap: 4px;", "}", ""].join("\n"),
-  );
-  const nestedAndCross = checkStylesAndDirectives({
-    repoRoot: root,
-    cssFiles: ["apps/web/a.css", "apps/web/b.css"],
-    sourceFiles: [],
-    baseline: {
-      cssMaxLines: 100,
-      duplicateDeclarationBlocks: {},
-      duplicateSelectors: {},
-      allowedPagePrefixedSelectors: [],
+    {
+      "apps/web/a.css": `.card-box {
+  content: "\\\\";
+  .fleet-nested {
+    display: flex;
+    gap: 4px;
+  }
+}
+`,
+      "apps/web/b.css": `.card-box {
+  display: flex;
+  gap: 4px;
+}
+`,
     },
-  });
-  expect(
-    nestedAndCross.errors.some((err) =>
-      err.includes("Duplicate CSS selector (2 occurrences"),
-    ),
-  ).toBe(true);
-  expect(
-    nestedAndCross.errors.some((err) =>
-      err.includes("Duplicate CSS declaration block"),
-    ),
-  ).toBe(true);
-  expect(
-    nestedAndCross.errors.some((err) => err.includes('".fleet-nested"')),
-  ).toBe(true);
+    {},
+  );
+  expectErrors(
+    nestedAndCross.errors,
+    "Duplicate CSS selector (2 occurrences",
+    "Duplicate CSS declaration block",
+    '".fleet-nested"',
+  );
 });
 
 test("check-styles requires explanatory reasons on suppression directives", () => {
@@ -311,87 +287,55 @@ test("check-unused fails on unimported TS/TSX files and passes when imported or 
   );
 });
 
+function changedLines(repoRoot: string, baseRef = "HEAD") {
+  return checkFormatting({ repoRoot, scope: "changed-lines", baseRef });
+}
+
+/** A committed file whose line 1 is badly formatted, with `line3` as the function body. */
+function existingFile(line3: string): string {
+  return [
+    "const untouchedBadlyFormatted={a:1,b:2,c:3}",
+    "export function greet(name: string) {",
+    line3,
+    "}",
+    "",
+  ].join("\n");
+}
+
 test("check-format enforces bun fmt only on changed lines in PR 1 mode and whole repo in all mode", () => {
   const root = makeTempDir("magickites-fmt-");
   runGit(root, ["init", "-q"]);
   writeRel(root, "bunfig.toml", "[fmt]\nsortTailwindcss = true\n");
-  writeRel(
-    root,
-    "src/existing.ts",
-    [
-      "const untouchedBadlyFormatted={a:1,b:2,c:3}",
-      "export function greet(name: string) {",
-      '  return "hello " + name;',
-      "}",
-      "",
-    ].join("\n"),
-  );
+  writeRel(root, "src/existing.ts", existingFile('  return "hello " + name;'));
   runGit(root, ["add", "."]);
   runGit(root, ["commit", "-q", "-m", "base"]);
 
   // Edit line 3 with properly formatted code while line 1 remains untouched & unformatted.
-  writeRel(
-    root,
-    "src/existing.ts",
-    [
-      "const untouchedBadlyFormatted={a:1,b:2,c:3}",
-      "export function greet(name: string) {",
-      "  return `hello ${name}`;",
-      "}",
-      "",
-    ].join("\n"),
-  );
-  const changedClean = checkFormatting({
-    repoRoot: root,
-    scope: "changed-lines",
-    baseRef: "HEAD",
-  });
-  expect(changedClean.failures).toEqual([]);
+  writeRel(root, "src/existing.ts", existingFile("  return `hello ${name}`;"));
+  expect(changedLines(root).failures).toEqual([]);
 
   // In "all" mode, the untouched unformatted line 1 fails immediately.
   const allMode = checkFormatting({ repoRoot: root, scope: "all" });
   expect(allMode.failures.length).toBeGreaterThan(0);
 
   // Introducing unformatted syntax on the changed line fails in "changed-lines" mode.
-  writeRel(
-    root,
-    "src/existing.ts",
-    [
-      "const untouchedBadlyFormatted={a:1,b:2,c:3}",
-      "export function greet(name: string) {",
-      "  return 'hi'+name",
-      "}",
-      "",
-    ].join("\n"),
-  );
-  const changedDirty = checkFormatting({
-    repoRoot: root,
-    scope: "changed-lines",
-    baseRef: "HEAD",
-  });
+  writeRel(root, "src/existing.ts", existingFile("  return 'hi'+name"));
+  const changedDirty = changedLines(root);
   expect(changedDirty.failures).toHaveLength(1);
   expect(changedDirty.failures[0]?.file).toBe("src/existing.ts");
   expect(changedDirty.failures[0]?.lines).toContain(3);
 
   // Newly added unformatted file also fails in "changed-lines" mode.
   writeRel(root, "src/added.ts", "export const x={a:1,b:2}\n");
-  const addedDirty = checkFormatting({
-    repoRoot: root,
-    scope: "changed-lines",
-    baseRef: "HEAD",
-  });
-  expect(addedDirty.failures.some((f) => f.file === "src/added.ts")).toBe(true);
+  expect(
+    changedLines(root).failures.some((f) => f.file === "src/added.ts"),
+  ).toBe(true);
 
   // Pure rename of an existing unformatted file does not fail on untouched lines.
   rmSync(join(root, "src/added.ts"));
   runGit(root, ["checkout", "--", "src/existing.ts"]);
   runGit(root, ["mv", "src/existing.ts", "src/renamed.ts"]);
-  const renamedClean = checkFormatting({
-    repoRoot: root,
-    scope: "changed-lines",
-    baseRef: "HEAD",
-  });
-  expect(renamedClean.failures).toEqual([]);
+  expect(changedLines(root).failures).toEqual([]);
 });
 
 test("check-format fails closed when Git base cannot resolve or git diff fails", () => {
@@ -414,11 +358,7 @@ test("check-format fails closed when Git base cannot resolve or git diff fails",
   runGit(repoDir, ["add", "."]);
   runGit(repoDir, ["commit", "-q", "-m", "base"]);
 
-  const badExplicitBase = checkFormatting({
-    repoRoot: repoDir,
-    scope: "changed-lines",
-    baseRef: "refs/heads/does-not-exist",
-  });
+  const badExplicitBase = changedLines(repoDir, "refs/heads/does-not-exist");
   expect(badExplicitBase.failures).toHaveLength(1);
   expect(badExplicitBase.failures[0]?.reason).toContain(
     "Could not resolve a Git base ref",
@@ -470,48 +410,28 @@ test("check-format fails closed when Git base cannot resolve or git diff fails",
 });
 
 test("oxlint baseline comparison rejects regressions and ratchets down when counts shrink", () => {
-  const baseline = {
-    "apps/web/view.tsx": {
-      "typescript(no-non-null-assertion)": 2,
-    },
-  };
+  const code = "typescript(no-non-null-assertion)";
+  const baseline = { "apps/web/view.tsx": { [code]: 2 } };
+  const inView = (filename: string, count: number) =>
+    Array.from({ length: count }, () => ({ filename, code }));
 
-  const exact = aggregateOxlintCounts("/repo", [
-    {
-      filename: "/repo/apps/web/view.tsx",
-      code: "typescript(no-non-null-assertion)",
-    },
-    {
-      filename: "/repo/apps/web/view.tsx",
-      code: "typescript(no-non-null-assertion)",
-    },
-  ]);
+  const exact = aggregateOxlintCounts(
+    "/repo",
+    inView("/repo/apps/web/view.tsx", 2),
+  );
   expect(compareOxlintAgainstBaseline(exact, baseline)).toEqual([]);
 
-  const shrunk = aggregateOxlintCounts("/repo", [
-    {
-      filename: "/repo/apps/web/view.tsx",
-      code: "typescript(no-non-null-assertion)",
-    },
-  ]);
+  const shrunk = aggregateOxlintCounts(
+    "/repo",
+    inView("/repo/apps/web/view.tsx", 1),
+  );
   const shrinkErrors = compareOxlintAgainstBaseline(shrunk, baseline);
   expect(shrinkErrors).toHaveLength(1);
   expect(shrinkErrors[0]).toContain("oxlint baseline can shrink");
   expect(shrinkErrors[0]).toContain("--update-baseline");
 
   const regressed = aggregateOxlintCounts("/repo", [
-    {
-      filename: "apps/web/view.tsx",
-      code: "typescript(no-non-null-assertion)",
-    },
-    {
-      filename: "apps/web/view.tsx",
-      code: "typescript(no-non-null-assertion)",
-    },
-    {
-      filename: "apps/web/view.tsx",
-      code: "typescript(no-non-null-assertion)",
-    },
+    ...inView("apps/web/view.tsx", 3),
     { filename: "apps/web/new.tsx", code: "jsx-a11y(alt-text)" },
   ]);
   const errors = compareOxlintAgainstBaseline(regressed, baseline);
@@ -590,32 +510,21 @@ test("lint-tools manifest pins SHA256 hashes for every platform and rejects corr
 
 test("check-styles exempts separate vendor pseudo-element rules from duplicate declaration blocks", () => {
   const root = makeTempDir("magickites-vendor-css-");
-  writeRel(
+  const res = checkCss(
     root,
-    "apps/web/styles.css",
-    [
-      "meter.metric-track::-webkit-meter-optimum-value {",
-      "  background: currentColor;",
-      "  border-radius: inherit;",
-      "}",
-      "meter.metric-track::-moz-meter-bar {",
-      "  background: currentColor;",
-      "  border-radius: inherit;",
-      "}",
-      "",
-    ].join("\n"),
-  );
-  const res = checkStylesAndDirectives({
-    repoRoot: root,
-    cssFiles: ["apps/web/styles.css"],
-    sourceFiles: [],
-    baseline: {
-      cssMaxLines: 8,
-      duplicateDeclarationBlocks: {},
-      duplicateSelectors: {},
-      allowedPagePrefixedSelectors: [],
+    {
+      "apps/web/styles.css": `meter.metric-track::-webkit-meter-optimum-value {
+  background: currentColor;
+  border-radius: inherit;
+}
+meter.metric-track::-moz-meter-bar {
+  background: currentColor;
+  border-radius: inherit;
+}
+`,
     },
-  });
+    { cssMaxLines: 8 },
+  );
   expect(res.errors).toEqual([]);
   expect(res.snapshot.duplicateDeclarationBlocks).toEqual({});
 });
@@ -637,15 +546,6 @@ function webFixture(prefix: string) {
     return checkWebRules({ repoRoot, trackedFiles, baseline });
   }
   return { write, check };
-}
-
-function expectWebErrors(errors: readonly string[], ...snippets: string[]) {
-  for (const snippet of snippets) {
-    expect(
-      errors.some((err) => err.includes(snippet)),
-      `expected error containing "${snippet}", got:\n${errors.join("\n")}`,
-    ).toBe(true);
-  }
 }
 
 test("check-web-rules rejects raw paragraphs, raw text children, raw controls, static styles, hard-coded colors/font-sizes, bare placeholders, and missing page headers", () => {
@@ -707,7 +607,7 @@ test("check-web-rules rejects raw paragraphs, raw text children, raw controls, s
     "apps/web/bad.css": ".bad { color: #ff0000; font-size: 13px; }\n",
   });
   const dirtyResult = check([...cleanFiles, ...badFiles]);
-  expectWebErrors(
+  expectErrors(
     dirtyResult.errors,
     "apps/web/pages/bad.tsx: raw-paragraph",
     "apps/web/pages/bad.tsx: raw-text-child",
@@ -745,14 +645,14 @@ test("check-web-rules supports semantic control allowlist entries with reasons a
     "Resize handle for split pane, not a button control",
   );
   expect(allowed.errors).toEqual([]);
-  expectWebErrors(checkReason("ok").errors, "must include a reason");
+  expectErrors(checkReason("ok").errors, "must include a reason");
 
   // Shrinking baseline forces --update-baseline when counts improve.
   const canShrink = check(tracked, {
     violations: { [file]: { "raw-control:button": 2 } },
     semanticControlExceptions: [],
   });
-  expectWebErrors(canShrink.errors, "web rules baseline can shrink");
+  expectErrors(canShrink.errors, "web rules baseline can shrink");
 });
 
 test("check-web-rules requires PageHeader and EmptyState to be imported from apps/web/ui/, catches span/heading/list raw text, and ignores CSS ID selectors", () => {
@@ -826,7 +726,7 @@ test("check-web-rules requires PageHeader and EmptyState to be imported from app
   });
 
   const { errors } = check([...spoof, ...imports, ...css]);
-  expectWebErrors(
+  expectErrors(
     errors,
     "apps/web/pages/spoof.tsx: missing-page-header",
     "apps/web/pages/spoof.tsx: bare-placeholder",
@@ -835,7 +735,7 @@ test("check-web-rules requires PageHeader and EmptyState to be imported from app
   expect(errors.some((err) => err.includes("apps/web/selectors.css"))).toBe(
     false,
   );
-  expectWebErrors(errors, "apps/web/keyframes.css: hardcoded-color");
+  expectErrors(errors, "apps/web/keyframes.css: hardcoded-color");
   for (const file of imports) {
     expect(errors.some((err) => err.includes(file))).toBe(false);
   }
@@ -916,7 +816,7 @@ test("check-web-rules keeps formatters, disclosures, card sections and refresh i
     "page-refresh-button": 2,
   });
   for (const file of shared) expect(dirty.counts[file]).toBeUndefined();
-  expectWebErrors(
+  expectErrors(
     dirty.errors,
     "apps/web/bad.tsx: local-formatter has 4 violations (baseline allows 0)",
   );
@@ -1096,82 +996,67 @@ test("check-web-rules keeps surfaces, notices, attention lists, switches and dis
   expect(detailsOf("raw-disclosure")).toContain(
     "use Disclosure or TechnicalDetails",
   );
-  expectWebErrors(
+  expectErrors(
     dirty.errors,
     "apps/web/bad-surfaces.tsx: ad-hoc-surface has 3 violations (baseline allows 0)",
   );
 });
 
+const lintBaseline = (
+  shadowed: number,
+  styles: Partial<StylesBaseline>,
+  violations: WebRulesBaseline["violations"],
+): LintBaseline => ({
+  formatScope: "all",
+  oxlint: { "apps/web/a.tsx": { "eslint(no-shadow)": shadowed } },
+  styles: { ...emptyStyles, ...styles },
+  web: { violations, semanticControlExceptions: [] },
+});
+
 test("validateBaselineShrinkOnly rejects increases across oxlint, styles, and web baselines while allowing decreases", () => {
-  const existing: LintBaseline = {
-    formatScope: "all",
-    oxlint: { "apps/web/a.tsx": { "eslint(no-shadow)": 2 } },
-    styles: {
-      cssMaxLines: 100,
-      duplicateDeclarationBlocks: {},
+  const existing = lintBaseline(
+    2,
+    {
       duplicateSelectors: { ".dup": 2 },
       allowedPagePrefixedSelectors: [".fleet-old"],
     },
-    web: {
-      violations: { "apps/web/a.tsx": { "raw-paragraph": 3 } },
-      semanticControlExceptions: [],
-    },
-  };
+    { "apps/web/a.tsx": { "raw-paragraph": 3 } },
+  );
 
   // Shrinking counts pass.
-  const shrunk: LintBaseline = {
-    formatScope: "all",
-    oxlint: { "apps/web/a.tsx": { "eslint(no-shadow)": 1 } },
-    styles: {
-      cssMaxLines: 90,
-      duplicateDeclarationBlocks: {},
-      duplicateSelectors: {},
-      allowedPagePrefixedSelectors: [],
-    },
-    web: {
-      violations: { "apps/web/a.tsx": { "raw-paragraph": 1 } },
-      semanticControlExceptions: [],
-    },
-  };
+  const shrunk = lintBaseline(
+    1,
+    { cssMaxLines: 90 },
+    { "apps/web/a.tsx": { "raw-paragraph": 1 } },
+  );
   expect(validateBaselineShrinkOnly(existing, shrunk)).toEqual([]);
 
   // Raising any count or adding a new selector/file fails.
-  const raised: LintBaseline = {
-    formatScope: "all",
-    oxlint: { "apps/web/a.tsx": { "eslint(no-shadow)": 3 } },
-    styles: {
+  const raised = lintBaseline(
+    3,
+    {
       cssMaxLines: 101,
       duplicateDeclarationBlocks: { "a:1; b:2": 2 },
       duplicateSelectors: { ".dup": 3 },
       allowedPagePrefixedSelectors: [".fleet-old", ".fleet-new"],
     },
-    web: {
-      violations: {
-        "apps/web/a.tsx": { "raw-paragraph": 4 },
-        "apps/web/b.tsx": { "inline-style": 1 },
-      },
-      semanticControlExceptions: [],
+    {
+      "apps/web/a.tsx": { "raw-paragraph": 4 },
+      "apps/web/b.tsx": { "inline-style": 1 },
     },
-  };
+  );
   const regressions = validateBaselineShrinkOnly(existing, raised);
   expect(regressions.length).toBe(7);
-  expect(regressions.some((r) => r.includes("oxlint"))).toBe(true);
-  expect(regressions.some((r) => r.includes("styles.cssMaxLines"))).toBe(true);
-  expect(
-    regressions.some((r) => r.includes("styles.duplicateDeclarationBlocks")),
-  ).toBe(true);
-  expect(regressions.some((r) => r.includes("styles.duplicateSelectors"))).toBe(
-    true,
+  expectErrors(
+    regressions,
+    "oxlint",
+    "styles.cssMaxLines",
+    "styles.duplicateDeclarationBlocks",
+    "styles.duplicateSelectors",
+    "styles.allowedPagePrefixedSelectors",
+    "web.violations apps/web/a.tsx",
+    "web.violations apps/web/b.tsx",
   );
-  expect(
-    regressions.some((r) => r.includes("styles.allowedPagePrefixedSelectors")),
-  ).toBe(true);
-  expect(
-    regressions.some((r) => r.includes("web.violations apps/web/a.tsx")),
-  ).toBe(true);
-  expect(
-    regressions.some((r) => r.includes("web.violations apps/web/b.tsx")),
-  ).toBe(true);
 
   // A newly added web rule may record its first counts once, by name; a rule already listed still only shrinks.
   const firstCounts: LintBaseline = {

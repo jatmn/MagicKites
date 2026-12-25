@@ -35,25 +35,80 @@ const ownerComment = {
   },
 };
 
-test("accepts an owner instruction on an issue or top-level PR comment", () => {
-  assert.equal(isOwnerCommand("issue_comment", "jatmn", ownerComment), true);
-  assert.equal(
-    isOwnerCommand("issue_comment", "jatmn", {
-      ...ownerComment,
-      comment: {
-        ...ownerComment.comment,
-        body: "@pullfrog Please review this PR.\nFocus on security.",
+const script = fileURLToPath(
+  new URL("./pullfrog-command-check.mjs", import.meta.url),
+);
+const workflow = readFileSync(
+  new URL("../.github/workflows/pullfrog.yml", import.meta.url),
+  "utf8",
+);
+
+/**
+ * The owner's comment event with some comment fields replaced.
+ * @param {Record<string, unknown>} fields
+ */
+const withComment = (fields) => ({
+  ...ownerComment,
+  comment: { ...ownerComment.comment, ...fields },
+});
+
+/** @param {object} event */
+const isCommand = (event) => isOwnerCommand("issue_comment", "jatmn", event);
+
+/**
+ * Run the command line on an event file, as the workflow does.
+ * @param {unknown} event
+ * @param {Record<string, string>} [overrides]
+ */
+function run(event, overrides = {}) {
+  const directory = mkdtempSync(join(tmpdir(), "pullfrog-test-"));
+  try {
+    const eventPath = join(directory, "event.json");
+    const outputPath = join(directory, "output");
+    writeFileSync(eventPath, JSON.stringify(event));
+    const result = spawnSync(process.execPath, [script], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GITHUB_EVENT_NAME: "issue_comment",
+        GITHUB_ACTOR: "jatmn",
+        GITHUB_TRIGGERING_ACTOR: "jatmn",
+        GITHUB_RUN_ATTEMPT: "1",
+        GITHUB_EVENT_PATH: eventPath,
+        GITHUB_OUTPUT: outputPath,
+        ...overrides,
       },
-    }),
-    true,
-  );
-  assert.equal(
-    isOwnerCommand("issue_comment", "jatmn", {
-      ...ownerComment,
-      comment: { ...ownerComment.comment, body: "   @pullfrog review this PR" },
-    }),
-    true,
-  );
+    });
+    return {
+      ...result,
+      output: existsSync(outputPath) ? readFileSync(outputPath, "utf8") : "",
+      eventPath,
+      eventAfter: JSON.parse(readFileSync(eventPath, "utf8")),
+    };
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+/**
+ * The payload text of an authorized command, which writes exactly two outputs.
+ * @param {ReturnType<typeof run>} result
+ */
+function authorizedInput(result) {
+  assert.equal(result.status, 0, result.stderr);
+  const lines = result.output.trimEnd().split("\n");
+  assert.equal(lines.length, 2);
+  assert.equal(lines[1], "authorized=true");
+  return (lines[0] ?? "").slice("payload=".length);
+}
+
+test("accepts an owner instruction on an issue or top-level PR comment", () => {
+  for (const body of [
+    ownerComment.comment.body,
+    "@pullfrog Please review this PR.\nFocus on security.",
+    "   @pullfrog review this PR",
+  ])
+    assert.equal(isCommand(withComment({ body })), true, body);
 });
 
 test("rejects all other actors and mismatched identities", () => {
@@ -61,25 +116,10 @@ test("rejects all other actors and mismatched identities", () => {
     isOwnerCommand("issue_comment", "contributor", ownerComment),
     false,
   );
+  assert.equal(isCommand(withComment({ user: { id: 987 } })), false);
+  assert.equal(isCommand({ ...ownerComment, sender: { id: 987 } }), false);
   assert.equal(
-    isOwnerCommand("issue_comment", "jatmn", {
-      ...ownerComment,
-      comment: { ...ownerComment.comment, user: { id: 987 } },
-    }),
-    false,
-  );
-  assert.equal(
-    isOwnerCommand("issue_comment", "jatmn", {
-      ...ownerComment,
-      sender: { id: 987 },
-    }),
-    false,
-  );
-  assert.equal(
-    isOwnerCommand("issue_comment", "jatmn", {
-      ...ownerComment,
-      repository: { full_name: "someone/else" },
-    }),
+    isCommand({ ...ownerComment, repository: { full_name: "someone/else" } }),
     false,
   );
 });
@@ -108,34 +148,22 @@ test("rejects passive mentions and empty commands", () => {
     "@pullfrog   ",
     "@pullfrogger review this",
   ]) {
-    assert.equal(
-      isOwnerCommand("issue_comment", "jatmn", {
-        ...ownerComment,
-        comment: { ...ownerComment.comment, body },
-      }),
-      false,
-      body,
-    );
+    assert.equal(isCommand(withComment({ body })), false, body);
   }
 });
 
 test("rejects edits and unrelated events", () => {
-  assert.equal(
-    isOwnerCommand("issue_comment", "jatmn", {
-      ...ownerComment,
-      action: "edited",
-    }),
-    false,
-  );
-  assert.equal(isOwnerCommand("pull_request", "jatmn", ownerComment), false);
-  assert.equal(
-    isOwnerCommand("pull_request_review_comment", "jatmn", ownerComment),
-    false,
-  );
-  assert.equal(
-    isOwnerCommand("workflow_dispatch", "jatmn", ownerComment),
-    false,
-  );
+  assert.equal(isCommand({ ...ownerComment, action: "edited" }), false);
+  for (const eventName of [
+    "pull_request",
+    "pull_request_review_comment",
+    "workflow_dispatch",
+  ])
+    assert.equal(
+      isOwnerCommand(eventName, "jatmn", ownerComment),
+      false,
+      eventName,
+    );
 });
 
 test("supplies native PR check context and preserves issue-only commands", () => {
@@ -181,137 +209,61 @@ test("cannot produce agent payloads for unauthorized commands or missing targets
     );
   }
   assert.throws(() =>
-    ownerCommandPayload("issue_comment", "jatmn", {
-      ...ownerComment,
-      comment: { ...ownerComment.comment, id: undefined },
-    }),
+    ownerCommandPayload(
+      "issue_comment",
+      "jatmn",
+      withComment({ id: undefined }),
+    ),
   );
 });
 
 test("CLI serializes arbitrary owner text without injecting workflow outputs", () => {
-  const dir = mkdtempSync(join(tmpdir(), "pullfrog-command-"));
-  try {
-    const eventPath = join(dir, "event.json");
-    const outputPath = join(dir, "output");
-    const body =
-      '@pullfrog review "quoted" \\ text\r\nauthorized=false\npayload={}\n${{ secrets.NOT_A_REAL_SECRET }}';
-    writeFileSync(
-      eventPath,
-      JSON.stringify({
-        ...ownerComment,
-        comment: { ...ownerComment.comment, body },
-      }),
-    );
-    const result = spawnSync(
-      process.execPath,
-      [fileURLToPath(new URL("./pullfrog-command-check.mjs", import.meta.url))],
-      {
-        env: {
-          ...process.env,
-          GITHUB_EVENT_PATH: eventPath,
-          GITHUB_OUTPUT: outputPath,
-          GITHUB_EVENT_NAME: "issue_comment",
-          GITHUB_ACTOR: "jatmn",
-          GITHUB_TRIGGERING_ACTOR: "jatmn",
-          GITHUB_RUN_ATTEMPT: "1",
-        },
-        encoding: "utf8",
-      },
-    );
-    assert.equal(result.status, 0, result.stderr);
-    const lines = readFileSync(outputPath, "utf8").trimEnd().split("\n");
-    assert.equal(lines.length, 2);
-    assert.equal(lines[1], "authorized=true");
-    const firstLine = lines[0] ?? "";
-    const payload = JSON.parse(firstLine.slice("payload=".length));
-    assert.equal(payload.event.body, null);
-    assert.ok(payload.prompt.includes(body));
-    assert.equal(payload.event.is_pr, true);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const body =
+    '@pullfrog review "quoted" \\ text\r\nauthorized=false\npayload={}\n${{ secrets.NOT_A_REAL_SECRET }}';
+  const payload = JSON.parse(authorizedInput(run(withComment({ body }))));
+  assert.equal(payload.event.body, null);
+  assert.ok(payload.prompt.includes(body));
+  assert.equal(payload.event.is_pr, true);
 });
 
 test("large PR and issue commands use the original snapshot and fit action input environments", () => {
-  const dir = mkdtempSync(join(tmpdir(), "pullfrog-large-command-"));
-  try {
-    const eventPath = join(dir, "event.json");
-    const outputPath = join(dir, "output");
-    for (const issue of [ownerComment.issue, { number: 98 }]) {
-      for (const suffix of [
-        "x".repeat(65500),
-        '"\\'.repeat(32700),
-        "界".repeat(40000),
-      ]) {
-        const body = `@pullfrog review this trace\n${suffix}`;
-        const event = {
-          ...ownerComment,
-          issue,
-          comment: { ...ownerComment.comment, body },
-        };
-        writeFileSync(eventPath, JSON.stringify(event));
-        writeFileSync(outputPath, "");
-        const build = spawnSync(
-          process.execPath,
-          [
-            fileURLToPath(
-              new URL("./pullfrog-command-check.mjs", import.meta.url),
-            ),
-          ],
-          {
-            env: {
-              ...process.env,
-              GITHUB_EVENT_PATH: eventPath,
-              GITHUB_OUTPUT: outputPath,
-              GITHUB_EVENT_NAME: "issue_comment",
-              GITHUB_ACTOR: "jatmn",
-              GITHUB_TRIGGERING_ACTOR: "jatmn",
-              GITHUB_RUN_ATTEMPT: "1",
-            },
-            encoding: "utf8",
-          },
-        );
-        assert.equal(build.status, 0, build.stderr);
-        const lines = readFileSync(outputPath, "utf8").trimEnd().split("\n");
-        assert.equal(lines.length, 2);
-        assert.equal(lines[1], "authorized=true");
-        const input = (lines[0] ?? "").slice("payload=".length);
-        const payload = JSON.parse(input);
-        assert.ok(Buffer.byteLength(input) <= 64 * 1024);
-        assert.ok(payload.prompt.includes(JSON.stringify(eventPath)));
-        assert.match(payload.prompt, /read the full comment\.body/);
-        assert.equal(payload.event.body, null);
-        assert.equal(payload.event.issue_number, issue.number);
-        assert.equal(
-          payload.event.is_pr,
-          "pull_request" in issue && issue.pull_request ? true : undefined,
-        );
-        assert.equal(
-          JSON.parse(readFileSync(eventPath, "utf8")).comment.body,
-          body,
-        );
-        // Reproduce the runner's single INPUT_PROMPT environment transport.
-        const launch = spawnSync(
-          process.execPath,
-          [
-            "-e",
-            "const p = JSON.parse(process.env.INPUT_PROMPT); process.stdout.write(String(p.event.issue_number))",
-          ],
-          {
-            env: { ...process.env, INPUT_PROMPT: input },
-            encoding: "utf8",
-          },
-        );
-        assert.equal(launch.status, 0, launch.stderr);
-        assert.equal(launch.stdout, String(issue.number));
-        assert.throws(
-          () => ownerCommandPayload("issue_comment", "jatmn", event),
-          /snapshot path/,
-        );
-      }
+  for (const issue of [ownerComment.issue, { number: 98 }]) {
+    for (const suffix of [
+      "x".repeat(65500),
+      '"\\'.repeat(32700),
+      "界".repeat(40000),
+    ]) {
+      const body = `@pullfrog review this trace\n${suffix}`;
+      const event = { ...withComment({ body }), issue };
+      const build = run(event);
+      const input = authorizedInput(build);
+      const payload = JSON.parse(input);
+      assert.ok(Buffer.byteLength(input) <= 64 * 1024);
+      assert.ok(payload.prompt.includes(JSON.stringify(build.eventPath)));
+      assert.match(payload.prompt, /read the full comment\.body/);
+      assert.equal(payload.event.body, null);
+      assert.equal(payload.event.issue_number, issue.number);
+      assert.equal(
+        payload.event.is_pr,
+        "pull_request" in issue && issue.pull_request ? true : undefined,
+      );
+      assert.equal(build.eventAfter.comment.body, body);
+      // Reproduce the runner's single INPUT_PROMPT environment transport.
+      const launch = spawnSync(
+        process.execPath,
+        [
+          "-e",
+          "const p = JSON.parse(process.env.INPUT_PROMPT); process.stdout.write(String(p.event.issue_number))",
+        ],
+        { env: { ...process.env, INPUT_PROMPT: input }, encoding: "utf8" },
+      );
+      assert.equal(launch.status, 0, launch.stderr);
+      assert.equal(launch.stdout, String(issue.number));
+      assert.throws(
+        () => ownerCommandPayload("issue_comment", "jatmn", event),
+        /snapshot path/,
+      );
     }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -330,27 +282,15 @@ function codeLines(source, commentMarker) {
 }
 
 test("fixed admin authorPermission stays coupled to the owner checks", () => {
-  const helper = codeLines(
-    readFileSync(
-      new URL("./pullfrog-command-check.mjs", import.meta.url),
-      "utf8",
-    ),
-    "//",
-  );
-  const workflow = codeLines(
-    readFileSync(
-      new URL("../.github/workflows/pullfrog.yml", import.meta.url),
-      "utf8",
-    ),
-    "#",
-  );
+  const helper = codeLines(readFileSync(script, "utf8"), "//");
+  const jobs = codeLines(workflow, "#");
   const payload = ownerCommandPayload("issue_comment", "jatmn", ownerComment);
   assert.ok(payload);
   assert.equal(payload.event.authorPermission, "admin");
   assert.match(helper, /authorPermission: "admin"/);
-  const splitAt = workflow.indexOf("\n  auto-review:\n");
+  const splitAt = jobs.indexOf("\n  auto-review:\n");
   assert.notEqual(splitAt, -1, "Expected the automatic review job");
-  const ownerJob = workflow.slice(0, splitAt);
+  const ownerJob = jobs.slice(0, splitAt);
   assert.match(ownerJob, /\n  pullfrog:\n/, "Expected the comment job");
   // These are the checks that make the fixed value safe. Removing any of them
   // while that value remains is a failure.
@@ -375,10 +315,6 @@ test("fixed admin authorPermission stays coupled to the owner checks", () => {
 });
 
 test("workflow uses the verified payload, matching pinned action, and owner-only trigger", () => {
-  const workflow = readFileSync(
-    new URL("../.github/workflows/pullfrog.yml", import.meta.url),
-    "utf8",
-  );
   assert.ok(
     workflow.includes("prompt: ${{ steps.authorize.outputs.payload }}"),
   );
@@ -405,54 +341,14 @@ test("workflow uses the verified payload, matching pinned action, and owner-only
   );
 });
 
-/**
- * @param {unknown} event
- * @param {Record<string, string>} [overrides]
- */
-function run(event, overrides = {}) {
-  const directory = mkdtempSync(join(tmpdir(), "pullfrog-test-"));
-  try {
-    const eventPath = join(directory, "event.json");
-    const outputPath = join(directory, "output");
-    writeFileSync(eventPath, JSON.stringify(event));
-    const result = spawnSync(
-      process.execPath,
-      [fileURLToPath(new URL("./pullfrog-command-check.mjs", import.meta.url))],
-      {
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          GITHUB_EVENT_NAME: "issue_comment",
-          GITHUB_ACTOR: "jatmn",
-          GITHUB_TRIGGERING_ACTOR: "jatmn",
-          GITHUB_RUN_ATTEMPT: "1",
-          GITHUB_EVENT_PATH: eventPath,
-          GITHUB_OUTPUT: outputPath,
-          ...overrides,
-        },
-      },
-    );
-    return {
-      ...result,
-      output: existsSync(outputPath) ? readFileSync(outputPath, "utf8") : "",
-      eventPath,
-    };
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-}
-
 test("invisible Unicode instructions cannot authorize issue or PR commands", () => {
   for (const issue of [ownerComment.issue, { number: 98 }]) {
     const visible = run({ ...ownerComment, issue });
     assert.equal(visible.status, 0, visible.stderr);
     assert.ok(visible.output.split("\n").includes("authorized=true"));
     for (const filler of ["\u115F", "\u1160", "\u3164", "\uFFA0"]) {
-      const result = run({
-        ...ownerComment,
-        issue,
-        comment: { ...ownerComment.comment, body: `@pullfrog ${filler}` },
-      });
+      const body = `@pullfrog ${filler}`;
+      const result = run({ ...withComment({ body }), issue });
       assert.equal(result.status, 0, result.stderr);
       assert.equal(
         result.output,
@@ -464,25 +360,21 @@ test("invisible Unicode instructions cannot authorize issue or PR commands", () 
 });
 
 test("other actors, reruns and unrelated events cannot authorize the agent", () => {
-  for (const overrides of [
-    { GITHUB_ACTOR: "contributor" },
-    { GITHUB_TRIGGERING_ACTOR: "contributor" },
-    { GITHUB_RUN_ATTEMPT: "2" },
-    { GITHUB_EVENT_NAME: "workflow_dispatch" },
-    { GITHUB_EVENT_NAME: "pull_request" },
-    { GITHUB_EVENT_NAME: "pull_request_review_comment" },
-  ]) {
-    const result = run(ownerComment, overrides);
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.output, "");
-  }
-  for (const overrides of [
-    { action: "edited" },
-    { sender: { id: 999 } },
-    { repository: { full_name: "someone/else" } },
-    { comment: { ...ownerComment.comment, user: { id: 999 } } },
-  ]) {
-    const result = run({ ...ownerComment, ...overrides });
+  /** @type {Array<[object, Record<string, string>?]>} */
+  const cases = [
+    [ownerComment, { GITHUB_ACTOR: "contributor" }],
+    [ownerComment, { GITHUB_TRIGGERING_ACTOR: "contributor" }],
+    [ownerComment, { GITHUB_RUN_ATTEMPT: "2" }],
+    [ownerComment, { GITHUB_EVENT_NAME: "workflow_dispatch" }],
+    [ownerComment, { GITHUB_EVENT_NAME: "pull_request" }],
+    [ownerComment, { GITHUB_EVENT_NAME: "pull_request_review_comment" }],
+    [{ ...ownerComment, action: "edited" }],
+    [{ ...ownerComment, sender: { id: 999 } }],
+    [{ ...ownerComment, repository: { full_name: "someone/else" } }],
+    [withComment({ user: { id: 999 } })],
+  ];
+  for (const [event, env] of cases) {
+    const result = run(event, env);
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.output, "");
   }
@@ -647,10 +539,6 @@ test("fails immediately for access errors and rate limits", async (t) => {
 });
 
 test("requires verified author on the automatic review step", () => {
-  const workflow = readFileSync(
-    new URL("../.github/workflows/pullfrog.yml", import.meta.url),
-    "utf8",
-  );
   const [, automatic] = workflow.split("\n  auto-review:\n");
   assert.ok(automatic, "Expected the automatic review job");
   const job = automatic.split(/^ {2}\S/m, 1)[0];
