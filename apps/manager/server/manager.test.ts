@@ -192,6 +192,30 @@ function registration(overrides: Record<string, unknown> = {}) {
   };
 }
 
+/** Every GitHub App test signs with this key. Making one per test is slow. */
+const appKey = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const appPrivateKey = appKey.privateKey
+  .export({ format: "pem", type: "pkcs1" })
+  .toString();
+
+/**
+ * Most setup tests do not answer the region list, which the manager treats as
+ * optional. Fail it with no retry delay, so that they do not wait for real retries.
+ */
+function withoutRegionWaits(fetch: ProviderFetch): ProviderFetch {
+  return async (url, init) => {
+    try {
+      return await fetch(url, init);
+    } catch (error) {
+      if (url.pathname !== "/mc/regions") throw error;
+      return new Response(null, {
+        status: 503,
+        headers: { "Retry-After": "0" },
+      });
+    }
+  };
+}
+
 async function fixture(
   options: {
     githubOnly?: boolean | undefined;
@@ -292,7 +316,7 @@ async function fixture(
     options.setupFetch &&
     new BunnyClient({
       accessKey: "fixture-bunny-key",
-      fetch: options.setupFetch,
+      fetch: withoutRegionWaits(options.setupFetch),
     });
   const buildkiteOptions = {
     organization: "example-org",
@@ -10773,12 +10797,9 @@ test("an unconfigured manager leaves GitHub webhooks off and requires an install
 });
 
 test("GitHub App settings discover selected repositories, isolate token permissions and revoke on signed events", async () => {
-  const { privateKey, publicKey } = generateKeyPairSync("rsa", {
-    modulusLength: 2048,
-  });
   const config = {
     appId: "456",
-    privateKey: privateKey.export({ format: "pem", type: "pkcs1" }).toString(),
+    privateKey: appPrivateKey,
     webhookSecret: "fixture-webhook-secret",
   };
   const installations = [
@@ -10830,7 +10851,7 @@ test("GitHub App settings discover selected repositories, isolate token permissi
         verify(
           "RSA-SHA256",
           Buffer.from(header + "." + payload),
-          publicKey,
+          appKey.publicKey,
           Buffer.from(signature!, "base64url"),
         ),
       ).toBe(true);
@@ -11116,11 +11137,10 @@ async function webhookFixture(
     extraHosts: ["alias.example.test"],
   });
   await f.lease.step();
-  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const config = {
     appId: "456",
     webhookSecret: "github-fixture",
-    privateKey: privateKey.export({ format: "pem", type: "pkcs1" }).toString(),
+    privateKey: appPrivateKey,
   };
   const sealed = await new SecretBox(f.parts.config.secretsKey).sealGitHubApp(
     JSON.stringify(config),
