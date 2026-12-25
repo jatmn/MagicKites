@@ -24,16 +24,43 @@ const unhandled: unknown[] = [];
 process.on("unhandledRejection", (error) => unhandled.push(error));
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
-test("a snapshot that finishes after the client left writes nothing and raises nothing", async () => {
-  const source = slowFleet();
-  const route = createStreamRoute({ fleet: source.fleet, intervalMs: 5 });
+type Route = ReturnType<typeof createStreamRoute>;
+/** Open a stream and read it one frame at a time. */
+async function open(
+  stream: Parameters<typeof createStreamRoute>[0] | Route,
+  query = "?dedupe=1",
+  init?: RequestInit,
+) {
+  const route =
+    typeof stream === "function" ? stream : createStreamRoute(stream);
   const response = await route(
-    new Request("https://ci-admin.example.test/v1/stream"),
+    new Request("https://ci-admin.example.test/v1/stream" + query, init),
   );
   const reader = response.body!.getReader();
-  expect(new TextDecoder().decode((await reader.read()).value)).toStartWith(
-    "event: fleet\n",
+  return {
+    status: response.status,
+    reader,
+    next: async () => new TextDecoder().decode((await reader.read()).value),
+  };
+}
+
+const isAlerts = (frame: string) => frame.startsWith("event: alerts\n");
+
+/** The first alerts frame among the next `frames`. */
+async function nextAlerts(next: () => Promise<string>, frames: number) {
+  for (let i = 0; i < frames; i++) {
+    const frame = await next();
+    if (isAlerts(frame)) return frame;
+  }
+}
+
+test("a snapshot that finishes after the client left writes nothing and raises nothing", async () => {
+  const source = slowFleet();
+  const { reader, next } = await open(
+    { fleet: source.fleet, intervalMs: 5 },
+    "",
   );
+  expect(await next()).toStartWith("event: fleet\n");
   await settle();
   // A snapshot is in flight; ticks don't start another one.
   expect(source.calls).toBe(2);
@@ -45,39 +72,26 @@ test("a snapshot that finishes after the client left writes nothing and raises n
 
 test("the lifetime ending during a snapshot closes the stream without an error", async () => {
   const source = slowFleet();
-  const route = createStreamRoute({
-    fleet: source.fleet,
-    intervalMs: 5,
-    lifetimeMs: 15,
-  });
-  const response = await route(
-    new Request("https://ci-admin.example.test/v1/stream"),
+  const { reader, next } = await open(
+    { fleet: source.fleet, intervalMs: 5, lifetimeMs: 15 },
+    "",
   );
-  const reader = response.body!.getReader();
   await reader.read();
   await settle();
   source.release();
   await settle();
-  expect(new TextDecoder().decode((await reader.read()).value)).toStartWith(
-    "event: rollover\n",
-  );
+  expect(await next()).toStartWith("event: rollover\n");
   expect((await reader.read()).done).toBe(true);
   expect(unhandled).toEqual([]);
 });
 
 test("dedupe=1 emits a lightweight heartbeat when the fleet snapshot has not changed", async () => {
   let version = 1;
-  const route = createStreamRoute({
+  const { reader, next } = await open({
     fleet: async () => Response.json({ pools: [], version }),
     intervalMs: 10,
     lifetimeMs: 500,
   });
-  const response = await route(
-    new Request("https://ci-admin.example.test/v1/stream?dedupe=1"),
-  );
-  const reader = response.body!.getReader();
-  const next = async () =>
-    new TextDecoder().decode((await reader.read()).value);
   try {
     expect(await next()).toStartWith("event: fleet\n");
     expect(await next()).toBe("event: heartbeat\ndata: {}\n\n");
@@ -92,7 +106,7 @@ test("dedupe=1 emits a lightweight heartbeat when the fleet snapshot has not cha
 
 test("streams deduped alerts frames alongside fleet and activity", async () => {
   let alertCount = 1;
-  const route = createStreamRoute({
+  const { reader, next } = await open({
     fleet: async () => Response.json({ pools: [] }),
     activity: async () => Response.json({ activity: [] }),
     alerts: async () =>
@@ -104,43 +118,18 @@ test("streams deduped alerts frames alongside fleet and activity", async () => {
     intervalMs: 15,
     lifetimeMs: 500,
   });
-  const response = await route(
-    new Request("https://ci-admin.example.test/v1/stream?dedupe=1"),
-  );
-  const reader = response.body!.getReader();
-  const decode = new TextDecoder();
-  const readEvent = async () => {
-    const chunk = await reader.read();
-    return decode.decode(chunk.value);
-  };
   try {
-    const initial = [await readEvent(), await readEvent(), await readEvent()];
+    const initial = [await next(), await next(), await next()];
     expect(initial.some((e) => e.startsWith("event: fleet\n"))).toBe(true);
     expect(initial.some((e) => e.startsWith("event: activity\n"))).toBe(true);
-    expect(
-      initial.some(
-        (e) => e.startsWith("event: alerts\n") && e.includes('"a-0"'),
-      ),
-    ).toBe(true);
+    expect(initial.some((e) => isAlerts(e) && e.includes('"a-0"'))).toBe(true);
 
     // Unchanged tick emits heartbeat and skips duplicate activity/alerts frames.
-    expect(await readEvent()).toBe("event: heartbeat\ndata: {}\n\n");
+    expect(await next()).toBe("event: heartbeat\ndata: {}\n\n");
 
     // Changing alerts emits a new alerts frame on the next tick.
     alertCount = 2;
-    const events: string[] = [];
-    for (
-      let i = 0;
-      i < 3 && !events.some((e) => e.startsWith("event: alerts\n"));
-      i++
-    ) {
-      events.push(await readEvent());
-    }
-    expect(
-      events.some(
-        (e) => e.startsWith("event: alerts\n") && e.includes('"a-1"'),
-      ),
-    ).toBe(true);
+    expect(await nextAlerts(next, 3)).toContain('"a-1"');
   } finally {
     await reader.cancel();
   }
@@ -148,7 +137,7 @@ test("streams deduped alerts frames alongside fleet and activity", async () => {
 
 test("dedupe resends identical alerts after an unavailable frame", async () => {
   let reads = 0;
-  const route = createStreamRoute({
+  const { reader } = await open({
     fleet: async () => Response.json({ pools: [] }),
     alerts: async () =>
       ++reads === 2
@@ -157,11 +146,6 @@ test("dedupe resends identical alerts after an unavailable frame", async () => {
     intervalMs: 10,
     lifetimeMs: 500,
   });
-  const response = await route(
-    new Request("https://example.org/v1/stream?dedupe=1"),
-  );
-  const reader = response.body?.getReader();
-  if (!reader) throw new Error("Missing stream");
   try {
     const frames = await Promise.all(
       Array.from({ length: 6 }, () => reader.read()),
@@ -197,11 +181,7 @@ test("skipInitial=1 authorizes without calling fleet up front, sends initial ale
   });
 
   // Unauthenticated skipInitial=1 still returns 401 without calling fleet.
-  const denied = await route(
-    new Request(
-      "https://ci-admin.example.test/v1/stream?dedupe=1&skipInitial=1",
-    ),
-  );
+  const denied = await open(route, "?dedupe=1&skipInitial=1");
   expect(denied.status).toBe(401);
   expect(fleetCalls).toBe(0);
   expect(authCalls).toBe(1);
@@ -218,24 +198,17 @@ test("skipInitial=1 authorizes without calling fleet up front, sends initial ale
     return origRemove(type, listener, opts);
   }) as typeof ac.signal.removeEventListener;
 
-  const ok = await route(
-    new Request(
-      "https://ci-admin.example.test/v1/stream?dedupe=1&skipInitial=1",
-      {
-        headers: { "x-ok": "1" },
-        signal: ac.signal,
-      },
-    ),
+  const { status, reader, next } = await open(
+    route,
+    "?dedupe=1&skipInitial=1",
+    { headers: { "x-ok": "1" }, signal: ac.signal },
   );
-  expect(ok.status).toBe(200);
-  const reader = ok.body!.getReader();
-  const firstFrame = new TextDecoder().decode((await reader.read()).value);
-  expect(firstFrame).toStartWith("event: alerts\n");
+  expect(status).toBe(200);
+  expect(await next()).toStartWith("event: alerts\n");
   expect(fleetCalls).toBe(0);
 
   // First interval tick fetches fleet once.
-  const secondFrame = new TextDecoder().decode((await reader.read()).value);
-  expect(secondFrame).toStartWith("event: fleet\n");
+  expect(await next()).toStartWith("event: fleet\n");
   expect(fleetCalls).toBe(1);
 
   await reader.cancel();
@@ -244,29 +217,26 @@ test("skipInitial=1 authorizes without calling fleet up front, sends initial ale
 
 test("skipInitial=1 without an authorize callback still awaits fleet snapshot and rejects unauthorized callers", async () => {
   let fleetCalls = 0;
-  const route = createStreamRoute({
-    fleet: async () => {
-      fleetCalls++;
-      return Response.json(
-        { error: "authentication-required" },
-        { status: 401 },
-      );
+  const { status } = await open(
+    {
+      fleet: async () => {
+        fleetCalls++;
+        return Response.json(
+          { error: "authentication-required" },
+          { status: 401 },
+        );
+      },
+      intervalMs: 40,
     },
-    intervalMs: 40,
-  });
-
-  const denied = await route(
-    new Request(
-      "https://ci-admin.example.test/v1/stream?dedupe=1&skipInitial=1",
-    ),
+    "?dedupe=1&skipInitial=1",
   );
-  expect(denied.status).toBe(401);
+  expect(status).toBe(401);
   expect(fleetCalls).toBe(1);
 });
 
 test("stream emits updated alerts frame with decremented openCount after alert acknowledge or dismiss", async () => {
   let state: "open" | "acknowledged" | "dismissed" = "open";
-  const route = createStreamRoute({
+  const { reader, next } = await open({
     fleet: async () => Response.json({ pools: [] }),
     alerts: async () =>
       Response.json({
@@ -295,36 +265,19 @@ test("stream emits updated alerts frame with decremented openCount after alert a
     intervalMs: 15,
     lifetimeMs: 500,
   });
-  const response = await route(
-    new Request("https://ci-admin.example.test/v1/stream?dedupe=1"),
-  );
-  const reader = response.body!.getReader();
-  const decode = new TextDecoder();
-  const readEvent = async () => decode.decode((await reader.read()).value);
   try {
-    const initial = [await readEvent(), await readEvent()];
-    const firstAlerts = initial.find((frame) =>
-      frame.startsWith("event: alerts\n"),
-    );
-    expect(firstAlerts).toContain('"openCount":1');
+    const initial = [await next(), await next()];
+    expect(initial.find(isAlerts)).toContain('"openCount":1');
 
     // Acknowledging emits a new deduped alerts frame with openCount 0.
     state = "acknowledged";
-    let ackFrame: string | undefined;
-    for (let i = 0; i < 4 && !ackFrame; i++) {
-      const frame = await readEvent();
-      if (frame.startsWith("event: alerts\n")) ackFrame = frame;
-    }
+    const ackFrame = await nextAlerts(next, 4);
     expect(ackFrame).toContain('"status":"acknowledged"');
     expect(ackFrame).toContain('"openCount":0');
 
     // Dismissing emits a new alerts frame removing the alert.
     state = "dismissed";
-    let dismissFrame: string | undefined;
-    for (let i = 0; i < 4 && !dismissFrame; i++) {
-      const frame = await readEvent();
-      if (frame.startsWith("event: alerts\n")) dismissFrame = frame;
-    }
+    const dismissFrame = await nextAlerts(next, 4);
     expect(dismissFrame).toContain('"alerts":[]');
     expect(dismissFrame).toContain('"openCount":0');
   } finally {

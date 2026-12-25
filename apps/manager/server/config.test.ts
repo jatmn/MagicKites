@@ -17,9 +17,13 @@ const environment = {
   BK_BUNNY_WRITES: "off",
 };
 
-function failure(overrides: Record<string, string | undefined>): ConfigError {
+type Overrides = Record<string, string | undefined>;
+const read = (overrides: Overrides = {}) =>
+  readConfig({ ...environment, ...overrides });
+
+function failure(overrides: Overrides): ConfigError {
   try {
-    readConfig({ ...environment, ...overrides });
+    read(overrides);
   } catch (error) {
     if (error instanceof ConfigError) return error;
     throw error;
@@ -27,8 +31,14 @@ function failure(overrides: Record<string, string | undefined>): ConfigError {
   throw new Error("Expected a configuration error");
 }
 
+/** The configuration is refused for exactly these variables. */
+const expectInvalid = (overrides: Overrides, ...names: string[]) =>
+  expect(failure(overrides).invalid).toEqual(names);
+const expectMissing = (overrides: Overrides, ...names: string[]) =>
+  expect(failure(overrides).missing).toEqual(names);
+
 test("reads the manager template's environment with the default port and asset directory", () => {
-  const config = readConfig(environment);
+  const config = read();
   expect(config).toMatchObject({
     publicUrl: environment.PUBLIC_URL,
     port: 3000,
@@ -38,8 +48,7 @@ test("reads the manager template's environment with the default port and asset d
   });
   expect(config.grants.roleFor(1234)).toBe("admin");
   expect(
-    readConfig({
-      ...environment,
+    read({
       SESSION_IDLE_TIMEOUT_SECONDS: "900",
       SESSION_MAX_LIFETIME_SECONDS: "900",
     }),
@@ -48,8 +57,7 @@ test("reads the manager template's environment with the default port and asset d
     sessionMaxLifetimeSeconds: 900,
   });
   expect(
-    readConfig({
-      ...environment,
+    read({
       SESSION_IDLE_TIMEOUT_SECONDS: "2592000",
       SESSION_MAX_LIFETIME_SECONDS: "7776000",
     }),
@@ -57,49 +65,32 @@ test("reads the manager template's environment with the default port and asset d
     sessionIdleTimeoutSeconds: 2_592_000,
     sessionMaxLifetimeSeconds: 7_776_000,
   });
-  expect(
-    readConfig({ ...environment, PORT: "8080", MANAGER_ASSETS_DIR: "/srv/ui" }),
-  ).toMatchObject({
+  expect(read({ PORT: "8080", MANAGER_ASSETS_DIR: "/srv/ui" })).toMatchObject({
     port: 8080,
     assetsDirectory: "/srv/ui",
     writesEnabled: false,
   });
-  expect(
-    readConfig({ ...environment, BK_BUNNY_WRITES: "on" }).writesEnabled,
-  ).toBe(true);
+  expect(read({ BK_BUNNY_WRITES: "on" }).writesEnabled).toBe(true);
   expect(config).toMatchObject({ trimIdleRunners: true, parallelStarts: 3 });
   expect(
-    readConfig({
-      ...environment,
-      BK_BUNNY_TRIM_IDLE: "off",
-      BK_BUNNY_PARALLEL_STARTS: "8",
-    }),
+    read({ BK_BUNNY_TRIM_IDLE: "off", BK_BUNNY_PARALLEL_STARTS: "8" }),
   ).toMatchObject({ trimIdleRunners: false, parallelStarts: 8 });
-  expect(readConfig(environment).poolArchiveEnabled).toBe(false);
-  expect(
-    readConfig({ ...environment, BK_BUNNY_POOL_ARCHIVE: "on" })
-      .poolArchiveEnabled,
-  ).toBe(true);
+  expect(read().poolArchiveEnabled).toBe(false);
+  expect(read({ BK_BUNNY_POOL_ARCHIVE: "on" }).poolArchiveEnabled).toBe(true);
   expect([
-    ...readConfig({
-      ...environment,
-      BK_BUNNY_VERIFIED: " resume, scoped-delete ",
-    }).verified,
+    ...read({ BK_BUNNY_VERIFIED: " resume, scoped-delete " }).verified,
   ]).toEqual(["resume", "scoped-delete"]);
-  expect(readConfig(environment).verified.size).toBe(0);
+  expect(read().verified.size).toBe(0);
 });
 
 test("only a deployment without Buildkite settings can omit both credentials", () => {
   const direct = {
-    ...environment,
     BUILDKITE_ORG: undefined,
     BUILDKITE_API_TOKEN: undefined,
   };
-  expect(readConfig(direct).buildkiteOrg).toBeFalsy();
-  expect(failure({ BUILDKITE_ORG: " " }).missing).toEqual(["BUILDKITE_ORG"]);
-  expect(failure({ BUILDKITE_API_TOKEN: undefined }).missing).toEqual([
-    "BUILDKITE_API_TOKEN",
-  ]);
+  expect(read(direct).buildkiteOrg).toBeFalsy();
+  expectMissing({ BUILDKITE_ORG: " " }, "BUILDKITE_ORG");
+  expectMissing({ BUILDKITE_API_TOKEN: undefined }, "BUILDKITE_API_TOKEN");
   for (const settings of [
     { BK_BUNNY_WEBHOOK_SECRET: "3d29bf7182ce406af195e2da847cb563" },
     { BK_BUNNY_UPGRADE_SMOKE_PIPELINE: "smoke" },
@@ -112,12 +103,9 @@ test("only a deployment without Buildkite settings can omit both credentials", (
 });
 
 test("the optional webhook token rejects short and repetitive values without echoing them", () => {
-  expect(readConfig(environment).webhookSecret).toBeUndefined();
+  expect(read().webhookSecret).toBeUndefined();
   const token = "3d29bf7182ce406af195e2da847cb563";
-  expect(
-    readConfig({ ...environment, BK_BUNNY_WEBHOOK_SECRET: token })
-      .webhookSecret,
-  ).toBe(token);
+  expect(read({ BK_BUNNY_WEBHOOK_SECRET: token }).webhookSecret).toBe(token);
   for (const secret of [
     token.slice(1),
     "a".repeat(32),
@@ -131,11 +119,9 @@ test("the optional webhook token rejects short and repetitive values without ech
 });
 
 test("an explicitly empty allowlist denies every account", () => {
-  const config = readConfig({ ...environment, BK_BUNNY_GRANTS: "" });
+  const config = read({ BK_BUNNY_GRANTS: "" });
   expect(config.grants.roleFor(1234)).toBeNull();
-  expect(failure({ BK_BUNNY_GRANTS: undefined }).missing).toEqual([
-    "BK_BUNNY_GRANTS",
-  ]);
+  expectMissing({ BK_BUNNY_GRANTS: undefined }, "BK_BUNNY_GRANTS");
 });
 
 test("names missing and invalid variables without printing any value", () => {
@@ -204,29 +190,24 @@ test("rejects SESSION_MAX_LIFETIME_SECONDS below a custom SESSION_IDLE_TIMEOUT_S
 
 test("accepts a loopback reference database over plain HTTP", () => {
   expect(
-    readConfig({ ...environment, BUNNY_DATABASE_URL: "http://127.0.0.1:8080" })
-      .databaseUrl,
+    read({ BUNNY_DATABASE_URL: "http://127.0.0.1:8080" }).databaseUrl,
   ).toBe("http://127.0.0.1:8080");
 });
 
 test("reads BK_BUNNY_MAX_REPLICAS_PER_APP with default 10", () => {
-  expect(readConfig(environment).maxReplicasPerAppPerRegion).toBe(10);
+  expect(read().maxReplicasPerAppPerRegion).toBe(10);
   expect(
-    readConfig({ ...environment, BK_BUNNY_MAX_REPLICAS_PER_APP: "25" })
-      .maxReplicasPerAppPerRegion,
+    read({ BK_BUNNY_MAX_REPLICAS_PER_APP: "25" }).maxReplicasPerAppPerRegion,
   ).toBe(25);
 });
 
 test("ignores the deprecated BK_BUNNY_VARIANT_IMAGES_JSON and reports it for a startup warning", () => {
-  expect(readConfig(environment).deprecatedVariables).toBeUndefined();
+  expect(read().deprecatedVariables).toBeUndefined();
   for (const value of [
     JSON.stringify({ rust: { tag: "0.2.0-rust" } }),
     "not-json",
   ]) {
-    const config = readConfig({
-      ...environment,
-      BK_BUNNY_VARIANT_IMAGES_JSON: value,
-    });
+    const config = read({ BK_BUNNY_VARIANT_IMAGES_JSON: value });
     expect(config.deprecatedVariables).toEqual([
       "BK_BUNNY_VARIANT_IMAGES_JSON",
     ]);
@@ -240,7 +221,7 @@ test("optional Bunny zone keys require distinct secrets and matching zone IDs", 
     BUNNY_PULLZONE_API_KEY: "fixture-pull",
     BUNNY_PULLZONE_ID: "2",
   };
-  expect(readConfig({ ...environment, ...dns, ...pull }).bunnyZones).toEqual({
+  expect(read({ ...dns, ...pull }).bunnyZones).toEqual({
     dns: { accessKey: "fixture-dns", zoneId: "1" },
     pull: { accessKey: "fixture-pull", zoneId: "2" },
   });
@@ -257,8 +238,7 @@ test("optional Bunny zone keys require distinct secrets and matching zone IDs", 
 
 test("validates bare, distinct DNS names and an HTTPS origin before listening", () => {
   expect(
-    readConfig({
-      ...environment,
+    read({
       PUBLIC_URL: "https://CI.example.org/",
       PUBLIC_EXTRA_HOSTS: "old.example.org, Endpoint.example.org",
       BUNNY_CNAME_TARGET: "ZONE.example.org",
@@ -287,30 +267,23 @@ test("validates bare, distinct DNS names and an HTTPS origin before listening", 
     "a..org",
     "-a.org",
   ]) {
-    expect(failure({ PUBLIC_EXTRA_HOSTS: value }).invalid).toEqual([
-      "PUBLIC_EXTRA_HOSTS",
-    ]);
+    expectInvalid({ PUBLIC_EXTRA_HOSTS: value }, "PUBLIC_EXTRA_HOSTS");
   }
-  expect(failure({ BUNNY_CNAME_TARGET: "bad.org/path" }).invalid).toEqual([
-    "BUNNY_CNAME_TARGET",
-  ]);
+  expectInvalid({ BUNNY_CNAME_TARGET: "bad.org/path" }, "BUNNY_CNAME_TARGET");
 });
 
 test("runner HTTPS proxies require exact IPs or a valid origin secret", () => {
-  expect(readConfig(environment).runnerHttpsProxyIps).toBeUndefined();
-  expect(readConfig(environment).runnerHttpsProxySecret).toBeUndefined();
+  expect(read().runnerHttpsProxyIps).toBeUndefined();
+  expect(read().runnerHttpsProxySecret).toBeUndefined();
   expect(
-    readConfig({ ...environment, RUNNER_HTTPS_PROXY_SECRET: key(3) })
-      .runnerHttpsProxySecret,
+    read({ RUNNER_HTTPS_PROXY_SECRET: key(3) }).runnerHttpsProxySecret,
   ).toBe(key(3));
-  expect(failure({ RUNNER_HTTPS_PROXY_SECRET: "short" }).invalid).toEqual([
+  expectInvalid(
+    { RUNNER_HTTPS_PROXY_SECRET: "short" },
     "RUNNER_HTTPS_PROXY_SECRET",
-  ]);
+  );
   expect(
-    readConfig({ ...environment, RUNNER_HTTPS_PROXY_IPS: "203.0.113.1, ::1" })
-      .runnerHttpsProxyIps,
+    read({ RUNNER_HTTPS_PROXY_IPS: "203.0.113.1, ::1" }).runnerHttpsProxyIps,
   ).toEqual(["203.0.113.1", "::1"]);
-  expect(failure({ RUNNER_HTTPS_PROXY_IPS: "*" }).invalid).toEqual([
-    "RUNNER_HTTPS_PROXY_IPS",
-  ]);
+  expectInvalid({ RUNNER_HTTPS_PROXY_IPS: "*" }, "RUNNER_HTTPS_PROXY_IPS");
 });

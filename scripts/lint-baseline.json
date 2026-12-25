@@ -184,13 +184,9 @@
     "apps/manager/server/releases.ts": {
       "typescript(no-non-null-assertion)": 2
     },
-    "apps/manager/server/scheduling.test.ts": {
-      "typescript(no-non-null-assertion)": 3,
-      "unicorn(consistent-function-scoping)": 4
-    },
     "apps/manager/server/stream.test.ts": {
-      "eslint(no-await-in-loop)": 3,
-      "typescript(no-non-null-assertion)": 6
+      "eslint(no-await-in-loop)": 1,
+      "typescript(no-non-null-assertion)": 1
     },
     "apps/manager/server/stream.ts": {
       "typescript(no-non-null-assertion)": 1
