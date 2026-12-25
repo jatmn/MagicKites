@@ -16,111 +16,31 @@ import {
   type AlertsPayload,
 } from "../../web/activity-model.ts";
 
-test("describes operations with their progress and who started them, and settings and budget events", () => {
-  const operation = (overrides: object) => ({
-    at: 1,
-    kind: "operation" as const,
-    poolId: "pool-a",
-    actor: "github:1234",
-    action: "scale",
-    operation: {
-      id: "op",
-      phase: "apply",
-      reason: "manual",
-      target: { runners: 2 },
-      errorCode: null,
-      finished: false,
-      uncertain: false,
-      lastOutcome: null,
-      ...overrides,
-    },
-  });
-  expect(describeActivity(operation({}))).toBe(
+const operation = (
+  overrides: object = {},
+  actor = "github:1234",
+): ActivityView => ({
+  at: 1,
+  kind: "operation",
+  poolId: "pool-a",
+  actor,
+  action: "scale",
+  operation: {
+    id: "op",
+    phase: "apply",
+    reason: "manual",
+    target: { runners: 2 },
+    errorCode: null,
+    finished: false,
+    uncertain: false,
+    lastOutcome: null,
+    ...overrides,
+  },
+});
+
+test("describes operations with their progress and who started them", () => {
+  expect(describeActivity(operation())).toBe(
     "Scale pool to 2 on pool pool-a, in progress, started by GitHub user 1234.",
-  );
-  expect(
-    describeActivity({
-      ...operation({
-        phase: "deferred",
-        finished: true,
-        errorCode: "budget-hold",
-      }),
-      actor: "system:control-loop",
-    }),
-  ).toBe(
-    "Scale pool to 2 on pool pool-a, postponed: spending stop is active, started by automatic scaling.",
-  );
-  expect(
-    describeActivity({
-      ...operation({
-        phase: "deferred",
-        finished: true,
-        errorCode: "pool-ceiling",
-      }),
-      actor: "system:control-loop",
-    }),
-  ).toBe(
-    "Scale pool to 2 on pool pool-a, postponed: pool maximum runners reached, started by automatic scaling.",
-  );
-  expect(
-    describeActivity({
-      ...operation({
-        phase: "deferred",
-        finished: true,
-        errorCode: "fleet-ceiling",
-      }),
-      actor: "system:control-loop",
-    }),
-  ).toBe(
-    "Scale pool to 2 on pool pool-a, postponed: fleet maximum runners reached, started by automatic scaling.",
-  );
-  expect(
-    describeActivity({
-      ...operation({
-        phase: "deferred",
-        finished: true,
-        errorCode: "application-quota",
-      }),
-      actor: "system:control-loop",
-    }),
-  ).toBe(
-    "Scale pool to 2 on pool pool-a, postponed: Bunny app limit reached, started by automatic scaling.",
-  );
-  expect(
-    describeActivity({
-      ...operation({
-        phase: "deferred",
-        finished: true,
-        errorCode: "fleet-stopped",
-      }),
-      actor: "system:control-loop",
-    }),
-  ).toBe(
-    "Scale pool to 2 on pool pool-a, postponed: fleet is stopped, started by automatic scaling.",
-  );
-  expect(
-    describeActivity({
-      ...operation({
-        phase: "deferred",
-        finished: true,
-        errorCode: "runners-not-ready",
-      }),
-      actor: "system:control-loop",
-    }),
-  ).toBe(
-    "Scale pool to 2 on pool pool-a, postponed: existing runners aren't ready yet, started by automatic scaling.",
-  );
-  expect(
-    describeActivity({
-      ...operation({
-        phase: "needs_attention",
-        finished: true,
-        errorCode: "unexpected-custom_code",
-      }),
-      actor: "system:control-loop",
-    }),
-  ).toBe(
-    "Scale pool to 2 on pool pool-a, needs attention: unexpected custom code, started by automatic scaling.",
   );
   expect(
     describeActivity(
@@ -130,56 +50,69 @@ test("describes operations with their progress and who started them, and setting
       }),
     ),
   ).toContain("in progress: Buildkite didn't respond");
+  const failed = { phase: "needs_attention", finished: true };
   expect(
     describeActivity(
-      operation({
-        phase: "needs_attention",
-        finished: true,
-        errorCode: "registration-timeout",
-      }),
+      operation({ ...failed, errorCode: "registration-timeout" }),
     ),
   ).toContain(
     "needs attention: runner didn't connect to Buildkite within 15 minutes",
   );
-  expect(
-    describeActivity({
-      ...operation({
-        phase: "needs_attention",
-        finished: true,
-        uncertain: true,
-      }),
-    }),
-  ).toContain("needs attention, still being confirmed");
-  expect(
-    describeActivity({
-      at: 1,
-      kind: "settings",
-      poolId: "pool-a",
-      actor: "github:7",
-      action: "override",
-    }),
-  ).toBe("Start or stop changed on pool pool-a by GitHub user 7.");
-  expect(
-    describeActivity({
-      at: 1,
-      kind: "budget",
-      poolId: null,
-      actor: "system:control-loop",
-      action: "hold-latched",
-    }),
-  ).toBe("Spending stopped for the fleet by automatic scaling.");
+  expect(describeActivity(operation({ ...failed, uncertain: true }))).toContain(
+    "needs attention, still being confirmed",
+  );
 });
 
-test("describes a capacity change", () => {
+test.each([
+  ["deferred", "budget-hold", "postponed: spending stop is active"],
+  ["deferred", "pool-ceiling", "postponed: pool maximum runners reached"],
+  ["deferred", "fleet-ceiling", "postponed: fleet maximum runners reached"],
+  ["deferred", "application-quota", "postponed: Bunny app limit reached"],
+  ["deferred", "fleet-stopped", "postponed: fleet is stopped"],
+  [
+    "deferred",
+    "runners-not-ready",
+    "postponed: existing runners aren't ready yet",
+  ],
+  [
+    "needs_attention",
+    "unexpected-custom_code",
+    "needs attention: unexpected custom code",
+  ],
+])("describes a %s operation with %s", (phase, errorCode, outcome) => {
   expect(
-    describeActivity({
-      at: 1,
-      kind: "capacity",
-      poolId: null,
-      actor: "github:7",
-      action: "fleet-capacity",
-    }),
-  ).toBe("Runner limits or scaling changed for the fleet by GitHub user 7.");
+    describeActivity(
+      operation({ phase, finished: true, errorCode }, "system:control-loop"),
+    ),
+  ).toBe(
+    `Scale pool to 2 on pool pool-a, ${outcome}, started by automatic scaling.`,
+  );
+});
+
+test.each<[ActivityView["kind"], string | null, string, string, string]>([
+  [
+    "settings",
+    "pool-a",
+    "github:7",
+    "override",
+    "Start or stop changed on pool pool-a by GitHub user 7.",
+  ],
+  [
+    "budget",
+    null,
+    "system:control-loop",
+    "hold-latched",
+    "Spending stopped for the fleet by automatic scaling.",
+  ],
+  [
+    "capacity",
+    null,
+    "github:7",
+    "fleet-capacity",
+    "Runner limits or scaling changed for the fleet by GitHub user 7.",
+  ],
+])("describes a %s event", (kind, poolId, actor, action, text) => {
+  expect(describeActivity({ at: 1, kind, poolId, actor, action })).toBe(text);
 });
 
 test("matches control-loop entries under Needs attention and filters by search and pool", () => {
@@ -232,17 +165,14 @@ test("matches control-loop entries under Needs attention and filters by search a
   expect(matchesActivityFilter(entries[3]!, "attention")).toBe(true);
   expect(matchesActivityFilter(entries[0]!, "attention")).toBe(false);
 
-  expect(
-    filterActivityEntries(entries, "attention", "", "pool-a").map(
-      (e) => e.action,
-    ),
-  ).toEqual(["runner-app-missing"]);
-  expect(
-    filterActivityEntries(entries, "all", "ci-01", "").map((e) => e.action),
-  ).toEqual(["runner-app-missing"]);
-  expect(
-    filterActivityEntries(entries, "all", "", "__fleet__").map((e) => e.action),
-  ).toEqual(["hold-latched"]);
+  for (const [filter, search, pool, action] of [
+    ["attention", "", "pool-a", "runner-app-missing"],
+    ["all", "ci-01", "", "runner-app-missing"],
+    ["all", "", "__fleet__", "hold-latched"],
+  ] as const)
+    expect(
+      filterActivityEntries(entries, filter, search, pool).map((e) => e.action),
+    ).toEqual([action]);
 
   expect(operationDurationMs(entries[0]!)).toBe(45_000);
   expect(formatOperationDuration(45_000)).toBe("45 s");
@@ -309,16 +239,14 @@ test("alert lifecycle model counts only open non-info alerts, gates admin scope,
     resolved: 1,
     info: 1,
   });
-  expect(filterAlertsByStatus(payload, "open").map((a) => a.key)).toEqual([
-    "pod-failing:pool-a:pod-1",
-    "scaling-paused:pool-off",
-  ]);
-  expect(
-    filterAlertsByStatus(payload, "acknowledged").map((a) => a.key),
-  ).toEqual(["heartbeat-late"]);
-  expect(filterAlertsByStatus(payload, "resolved").map((a) => a.key)).toEqual([
-    "budget-warning:fleet",
-  ]);
+  for (const [status, keys] of [
+    ["open", ["pod-failing:pool-a:pod-1", "scaling-paused:pool-off"]],
+    ["acknowledged", ["heartbeat-late"]],
+    ["resolved", ["budget-warning:fleet"]],
+  ] as const)
+    expect(filterAlertsByStatus(payload, status).map((a) => a.key)).toEqual([
+      ...keys,
+    ]);
 
   const viewer = {
     role: "read-only" as const,

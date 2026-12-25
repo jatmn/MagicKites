@@ -7,11 +7,12 @@ const forkRepository = { id: 3 };
 const basePull = { number: 1, head: { repo: baseRepository } };
 const forkPull = { number: 2, head: { repo: forkRepository } };
 const unknownPull = { number: 3 };
-const cases: [
+type Case = [
   string,
   Pick<TriggerRun, "head_repository" | "pull_requests">,
   boolean | null,
-][] = [
+];
+const cases: Case[] = [
   [
     "keeps a base run head with no PR list unknown",
     { head_repository: baseRepository },
@@ -95,44 +96,45 @@ const unexpectedRequest = () => {
   throw new Error("Unexpected GitHub lookup");
 };
 
-for (const event of [
+const url = "https://example.org/repos/team/app";
+const run = (fields: Partial<TriggerRun>): TriggerRun => ({
+  id: 10,
+  run_attempt: 1,
+  event: "issue_comment",
+  repository: baseRepository,
+  ...fields,
+});
+
+/** Classify a run whose own evidence must settle it without a GitHub lookup. */
+const classify = (fields: Partial<TriggerRun>, ...issue: number[]) =>
+  triggerEvidence(
+    run(fields),
+    baseRepository.id,
+    url,
+    unexpectedRequest,
+    {},
+    unexpectedRequest,
+    new AbortController().signal,
+    ...issue,
+  );
+
+describe.each([
   "issue_comment",
   "pull_request_review",
   "pull_request_review_comment",
-]) {
-  describe(event, () => {
-    test.each(cases)("%s", async (_name, evidence, fork) => {
-      const result = await triggerEvidence(
-        {
-          id: 10,
-          run_attempt: 1,
-          event,
-          repository: baseRepository,
-          ...evidence,
-        },
-        baseRepository.id,
-        "https://example.org/repos/team/app",
-        unexpectedRequest,
-        {},
-        unexpectedRequest,
-        new AbortController().signal,
-      );
-      expect(result.fork).toBe(fork);
-    });
+])("%s", (event) => {
+  test.each(cases)("%s", async (_name, evidence, fork) => {
+    expect((await classify({ event, ...evidence })).fork).toBe(fork);
   });
-}
+});
+
+const answer = (
+  fork: boolean | null,
+  pull: number | null,
+  requests: string[] = [],
+) => ({ fork, pull, requests });
 
 describe("issue_comment with a reserved issue label", () => {
-  const url = "https://example.org/repos/team/app";
-  const run = (fields: Partial<TriggerRun> = {}): TriggerRun => ({
-    id: 10,
-    run_attempt: 1,
-    event: "issue_comment",
-    repository: baseRepository,
-    head_repository: baseRepository,
-    pull_requests: [],
-    ...fields,
-  });
   const lookup = async (
     reply: () => Response,
     fields?: Partial<TriggerRun>,
@@ -140,7 +142,11 @@ describe("issue_comment with a reserved issue label", () => {
   ) => {
     const requests: string[] = [];
     const result = await triggerEvidence(
-      run(fields),
+      run({
+        head_repository: baseRepository,
+        pull_requests: [],
+        ...fields,
+      }),
       baseRepository.id,
       url,
       async (target, init) => {
@@ -198,12 +204,9 @@ describe("issue_comment with a reserved issue label", () => {
       null,
     ],
   ] as const)("classifies %s", async (_name, reply, fork, number) => {
-    const result = await lookup(reply);
-    expect(result).toEqual({
-      fork,
-      pull: number,
-      requests: [url + "/pulls/7"],
-    });
+    expect(await lookup(reply)).toEqual(
+      answer(fork, number, [url + "/pulls/7"]),
+    );
   });
 
   test("retries other lookup failures", async () => {
@@ -214,40 +217,28 @@ describe("issue_comment with a reserved issue label", () => {
 
   test("never lets a base-repository label override fork evidence", async () => {
     const base = pull({ repo: baseRepository });
-    expect(await lookup(base, { head_repository: forkRepository })).toEqual({
-      fork: true,
-      pull: null,
-      requests: [],
-    });
-    expect(await lookup(base, { pull_requests: [forkPull] })).toEqual({
-      fork: true,
-      pull: null,
-      requests: [],
-    });
-    expect(await lookup(base, { pull_requests: [unknownPull] })).toEqual({
-      fork: null,
-      pull: 7,
-      requests: [url + "/pulls/7"],
-    });
+    expect(await lookup(base, { head_repository: forkRepository })).toEqual(
+      answer(true, null),
+    );
+    expect(await lookup(base, { pull_requests: [forkPull] })).toEqual(
+      answer(true, null),
+    );
+    expect(await lookup(base, { pull_requests: [unknownPull] })).toEqual(
+      answer(null, 7, [url + "/pulls/7"]),
+    );
   });
 
   test.each([null, 0, -7, 1.5, Number.NaN, 2 ** 53])(
     "ignores the issue value %p",
     async (issue) => {
-      expect(await lookup(pull({ repo: baseRepository }), {}, issue)).toEqual({
-        fork: null,
-        pull: null,
-        requests: [],
-      });
+      expect(await lookup(pull({ repo: baseRepository }), {}, issue)).toEqual(
+        answer(null, null),
+      );
     },
   );
 });
 
-const ignoredLabelCases: [
-  string,
-  Pick<TriggerRun, "head_repository" | "pull_requests">,
-  boolean | null,
-][] = [
+const ignoredLabelCases: Case[] = [
   ["pull_request_review", { pull_requests: [forkPull] }, true],
   ["pull_request_review_comment", {}, null],
   ["pull_request", { head_repository: forkRepository }, true],
@@ -260,22 +251,6 @@ const ignoredLabelCases: [
 test.each(ignoredLabelCases)(
   "%s ignores a reserved issue label",
   async (event, fields, fork) => {
-    const result = await triggerEvidence(
-      {
-        id: 10,
-        run_attempt: 1,
-        event,
-        repository: baseRepository,
-        ...fields,
-      },
-      baseRepository.id,
-      "https://example.org/repos/team/app",
-      unexpectedRequest,
-      {},
-      unexpectedRequest,
-      new AbortController().signal,
-      7,
-    );
-    expect(result.fork).toBe(fork);
+    expect((await classify({ event, ...fields }, 7)).fork).toBe(fork);
   },
 );

@@ -38,18 +38,13 @@ test("builds a schedule payload or names the field to fix", () => {
       openingTarget: 2,
     },
   });
-  expect(scheduleFromFields({ ...fields, weekdays: [] })).toMatchObject({
-    field: "weekdays",
-  });
-  expect(scheduleFromFields({ ...fields, end: "08:00" })).toMatchObject({
-    field: "endMinute",
-  });
-  expect(scheduleFromFields({ ...fields, openingTarget: "0" })).toMatchObject({
-    field: "openingTarget",
-  });
-  expect(scheduleFromFields({ ...fields, timeZone: " " })).toMatchObject({
-    field: "timeZone",
-  });
+  for (const [changed, field] of [
+    [{ ...fields, weekdays: new Array<number>() }, "weekdays"],
+    [{ ...fields, end: "08:00" }, "endMinute"],
+    [{ ...fields, openingTarget: "0" }, "openingTarget"],
+    [{ ...fields, timeZone: " " }, "timeZone"],
+  ] as const)
+    expect(scheduleFromFields(changed)).toMatchObject({ field });
 });
 
 test("builds Fixed and Activity policies with refresh off when left blank", () => {
@@ -102,61 +97,45 @@ test("builds Fixed and Activity policies with refresh off when left blank", () =
 });
 
 test("describes specific clamped scaling fields and which limit enforces them", () => {
-  const labels = {
-    fixedCount: "Runners (Fixed)",
-    idleMin: "Minimum running while idle",
-    busyTarget: "Target while jobs are running",
+  type Pool = Parameters<typeof describeScalingClamps>[0];
+  const clamps = (
+    scaling: Pool["scaling"],
+    effectiveScaling: Pool["effectiveScaling"],
+    maximums: Omit<Pool, "scaling" | "effectiveScaling">,
+  ) =>
+    describeScalingClamps(
+      { scaling, effectiveScaling, ...maximums },
+      {
+        fixedCount: "Runners (Fixed)",
+        idleMin: "Minimum running while idle",
+        busyTarget: "Target while jobs are running",
+      },
+    );
+  const operating = {
+    operatingMaximum: 3,
+    adminCeiling: 5,
+    effectiveOperatingMaximum: 3,
   };
-  expect(
-    describeScalingClamps(
-      {
-        scaling: null,
-        effectiveScaling: null,
-        operatingMaximum: 3,
-        adminCeiling: 5,
-        effectiveOperatingMaximum: 3,
-      },
-      labels,
-    ),
-  ).toEqual([]);
-  expect(
-    describeScalingClamps(
-      {
-        scaling: { mode: "fixed", fixedCount: 5 },
-        effectiveScaling: { mode: "fixed", fixedCount: 3 },
-        operatingMaximum: 3,
-        adminCeiling: 5,
-        effectiveOperatingMaximum: 3,
-      },
-      labels,
-    ),
-  ).toEqual([
+  const saved = { mode: "fixed", fixedCount: 5 };
+  expect(clamps(null, null, operating)).toEqual([]);
+  expect(clamps(saved, { mode: "fixed", fixedCount: 3 }, operating)).toEqual([
     "Runners (Fixed) is saved as 5, limited to 3 by Maximum runners right now.",
   ]);
+  const admin = { adminCeiling: 2, effectiveOperatingMaximum: 2 };
   expect(
-    describeScalingClamps(
-      {
-        scaling: { mode: "fixed", fixedCount: 5 },
-        effectiveScaling: { mode: "fixed", fixedCount: 2 },
-        operatingMaximum: 4,
-        adminCeiling: 2,
-        effectiveOperatingMaximum: 2,
-      },
-      labels,
+    clamps(
+      saved,
+      { mode: "fixed", fixedCount: 2 },
+      { ...admin, operatingMaximum: 4 },
     ),
   ).toEqual([
     "Runners (Fixed) is saved as 5, limited to 2 by Maximum runners.",
   ]);
   expect(
-    describeScalingClamps(
-      {
-        scaling: { mode: "activity", idleMin: 3, busyTarget: 6 },
-        effectiveScaling: { mode: "activity", idleMin: 2, busyTarget: 2 },
-        operatingMaximum: 2,
-        adminCeiling: 2,
-        effectiveOperatingMaximum: 2,
-      },
-      labels,
+    clamps(
+      { mode: "activity", idleMin: 3, busyTarget: 6 },
+      { mode: "activity", idleMin: 2, busyTarget: 2 },
+      { ...admin, operatingMaximum: 2 },
     ),
   ).toEqual([
     "Minimum running while idle is saved as 3, limited to 2 by both Maximum runners and Maximum runners right now.",
@@ -184,41 +163,26 @@ test("describes availability with its source and end", () => {
     changedAt: null,
     history: [],
   };
-  const at = (value: number) => `t${value}`;
-  expect(describeAvailability(base, at)).toBe(
-    "Open (schedule, 2 runners) until t1000",
-  );
+  const describe = (changes: Partial<SettingsView> = {}) =>
+    describeAvailability({ ...base, ...changes }, (value) => `t${value}`);
+  expect(describe()).toBe("Open (schedule, 2 runners) until t1000");
+  const stop = { kind: "stop", count: null, until: 500 } as const;
   expect(
-    describeAvailability(
-      {
-        ...base,
-        availability: { open: false, source: "override" },
-        override: { kind: "stop", count: null, until: 500 },
-      },
-      at,
-    ),
+    describe({
+      availability: { open: false, source: "override" },
+      override: stop,
+    }),
   ).toBe("Stopped (manual) until t500");
   // A schedule-driven state ignores an override's end, and the target shown is the clamped one.
+  expect(describe({ override: stop, effectiveTarget: 1 })).toBe(
+    "Open (schedule, 1 runners) until t1000",
+  );
   expect(
-    describeAvailability(
-      {
-        ...base,
-        override: { kind: "stop", count: null, until: 500 },
-        effectiveTarget: 1,
-      },
-      at,
-    ),
-  ).toBe("Open (schedule, 1 runners) until t1000");
-  expect(
-    describeAvailability(
-      {
-        ...base,
-        availability: { open: true, source: "always", target: null },
-        effectiveTarget: null,
-        nextTransition: null,
-      },
-      at,
-    ),
+    describe({
+      availability: { open: true, source: "always", target: null },
+      effectiveTarget: null,
+      nextTransition: null,
+    }),
   ).toBe("Open (no schedule)");
 });
 
@@ -245,14 +209,12 @@ test("summarizes 24h job burstiness and gates daily savings extrapolation on >= 
     rateCardMissing: false,
   });
 
+  const summarize = (values: Array<number | null>) =>
+    summarizePoolBurstiness(makeReport(values), 2, 2);
+
   // < 12h observed: 2 bursts separated by 3 idle buckets, then a missing gap, then 2 idle buckets.
   // No daily savings extrapolation until >= 12h of valid observations exist.
-  const shortSummary = summarizePoolBurstiness(
-    makeReport([1, 2, 0, 0, 0, 1, 0, null, 0, 0]),
-    2,
-    2,
-  );
-  expect(shortSummary).toEqual({
+  expect(summarize([1, 2, 0, 0, 0, 1, 0, null, 0, 0])).toEqual({
     measuredBuckets: 9,
     activeBuckets: 3,
     activePercent: 33,
@@ -266,10 +228,7 @@ test("summarizes 24h job burstiness and gates daily savings extrapolation on >= 
 
   // Boundary check: 143 measured 5m buckets (11h 55m) still suppresses extrapolation; 144 (12h) enables it.
   const almost12h = [1, 2, ...Array<number>(141).fill(0)];
-  expect(
-    summarizePoolBurstiness(makeReport(almost12h), 2, 2)
-      ?.estimatedIdleHoursSavedPerDay,
-  ).toBeNull();
+  expect(summarize(almost12h)?.estimatedIdleHoursSavedPerDay).toBeNull();
 
   // 144 measured buckets (12h) with 2 bursts (2 buckets, 1 bucket), a missing gap, and 141 idle buckets.
   const twelveHourValues: Array<number | null> = [
@@ -282,12 +241,7 @@ test("summarizes 24h job burstiness and gates daily savings extrapolation on >= 
     null,
     ...Array<number>(138).fill(0),
   ];
-  const fullSummary = summarizePoolBurstiness(
-    makeReport(twelveHourValues),
-    2,
-    2,
-  );
-  expect(fullSummary).toEqual({
+  expect(summarize(twelveHourValues)).toEqual({
     measuredBuckets: 144,
     activeBuckets: 3,
     activePercent: 2,
@@ -322,18 +276,15 @@ test("quantifies maintenance impact across pools, busy/idle runners, and dedupli
     { id: "pool-b", runners: [{ id: "r4", state: "ready" }] },
     { id: "pool-empty", runners: [] },
   ];
+  const shared = {
+    runner: { id: "r1", state: "ready" },
+    state: "Busy",
+    agent: { job: { id: "job-1", label: "build" } },
+  };
   const rows = [
     // r1 has two containers reporting the same job ID -> should count as 1 busy runner & 1 job.
-    {
-      runner: { id: "r1", state: "ready" },
-      state: "Busy",
-      agent: { job: { id: "job-1", label: "build" } },
-    },
-    {
-      runner: { id: "r1", state: "ready" },
-      state: "Busy",
-      agent: { job: { id: "job-1", label: "build" } },
-    },
+    shared,
+    structuredClone(shared),
     // r2 is idle with null agent job (must NOT be classified as busy!).
     { runner: { id: "r2", state: "ready" }, state: "Idle", agent: null },
     // r3 is draining while finishing a job with unavailable details.

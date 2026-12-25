@@ -17,8 +17,7 @@
       "typescript(no-non-null-assertion)": 2
     },
     "apps/manager/fleet/activity-model.test.ts": {
-      "typescript(no-non-null-assertion)": 12,
-      "unicorn(consistent-function-scoping)": 1
+      "typescript(no-non-null-assertion)": 12
     },
     "apps/manager/fleet/fleet-model.test.ts": {
       "typescript(no-non-null-assertion)": 59,
@@ -35,9 +34,6 @@
       "eslint(no-control-regex)": 1,
       "eslint(no-shadow)": 1,
       "typescript(no-non-null-assertion)": 1
-    },
-    "apps/manager/fleet/settings-model.test.ts": {
-      "unicorn(consistent-function-scoping)": 1
     },
     "apps/manager/server/access.ts": {
       "eslint(no-shadow)": 1,
@@ -652,9 +648,6 @@
     },
     "packages/metrics/ranges.test.ts": {
       "eslint(no-shadow)": 1
-    },
-    "packages/metrics/rollup.test.ts": {
-      "typescript(no-non-null-assertion)": 1
     },
     "packages/metrics/rollup.ts": {
       "eslint(no-shadow)": 2,
