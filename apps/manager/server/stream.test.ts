@@ -25,6 +25,9 @@ process.on("unhandledRejection", (error) => unhandled.push(error));
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 type Route = ReturnType<typeof createStreamRoute>;
+const streamRequest = (query: string, init?: RequestInit) =>
+  new Request("https://ci-admin.example.test/v1/stream" + query, init);
+
 /** Open a stream and read it one frame at a time. */
 async function open(
   stream: Parameters<typeof createStreamRoute>[0] | Route,
@@ -33,9 +36,7 @@ async function open(
 ) {
   const route =
     typeof stream === "function" ? stream : createStreamRoute(stream);
-  const response = await route(
-    new Request("https://ci-admin.example.test/v1/stream" + query, init),
-  );
+  const response = await route(streamRequest(query, init));
   const reader = response.body!.getReader();
   return {
     status: response.status,
@@ -181,7 +182,7 @@ test("skipInitial=1 authorizes without calling fleet up front, sends initial ale
   });
 
   // Unauthenticated skipInitial=1 still returns 401 without calling fleet.
-  const denied = await open(route, "?dedupe=1&skipInitial=1");
+  const denied = await route(streamRequest("?dedupe=1&skipInitial=1"));
   expect(denied.status).toBe(401);
   expect(fleetCalls).toBe(0);
   expect(authCalls).toBe(1);
@@ -217,20 +218,18 @@ test("skipInitial=1 authorizes without calling fleet up front, sends initial ale
 
 test("skipInitial=1 without an authorize callback still awaits fleet snapshot and rejects unauthorized callers", async () => {
   let fleetCalls = 0;
-  const { status } = await open(
-    {
-      fleet: async () => {
-        fleetCalls++;
-        return Response.json(
-          { error: "authentication-required" },
-          { status: 401 },
-        );
-      },
-      intervalMs: 40,
+  const route = createStreamRoute({
+    fleet: async () => {
+      fleetCalls++;
+      return Response.json(
+        { error: "authentication-required" },
+        { status: 401 },
+      );
     },
-    "?dedupe=1&skipInitial=1",
-  );
-  expect(status).toBe(401);
+    intervalMs: 40,
+  });
+  const denied = await route(streamRequest("?dedupe=1&skipInitial=1"));
+  expect(denied.status).toBe(401);
   expect(fleetCalls).toBe(1);
 });
 

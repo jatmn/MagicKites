@@ -244,11 +244,13 @@ test("OperationPump.pass() never overlaps an in-flight kicked pass", async () =>
     active--;
     return [[]];
   });
+  jest.useFakeTimers();
   try {
     pump.kick();
+    await elapse(0);
     await started.promise;
     const direct = pump.pass();
-    await Bun.sleep(5);
+    await elapse(5);
     expect(maxActive).toBe(1);
     gate.resolve();
     await direct;
@@ -256,6 +258,7 @@ test("OperationPump.pass() never overlaps an in-flight kicked pass", async () =>
     expect(calls).toBe(2);
   } finally {
     await pump.stop();
+    jest.useRealTimers();
   }
 });
 
