@@ -49,43 +49,10 @@ import { type UsageResponse } from "./usage.tsx";
 /** Plain-language copy policy (#165) applied to icon-button labels and tooltips. */
 const bannedJargon = new RegExp(
   [
-    "\\bephemeral\\b",
-    "\\begress\\b",
-    "\\bp50\\b",
-    "\\bp95\\b",
-    "\\boom\\b",
-    "\\bthrottled?\\b",
-    "\\bregistrations?\\b",
-    "\\bpods?\\b",
-    "\\bcontainers?\\b",
-    "\\bdraining?\\b",
-    "\\bretirement\\b",
-    "\\bobserved\\b",
-    "\\bunobserved\\b",
-    "\\bin[\\s-]+flight\\b",
-    "\\bcontrol\\s+loop\\b",
-    "\\bprovider\\s+writes\\b",
-    "\\brate\\s+cards?\\b",
-    "\\bsse\\b",
-    "\\bstale\\b",
-    "\\beconomy\\b",
-    "\\bceilings?\\b",
-    "\\bheadroom\\b",
-    "\\benvelopes?\\b",
-    "\\bclamped\\b",
-    "\\bburstiness\\b",
-    "\\btelemetry\\b",
-    "\\brollouts?\\b",
-    "\\bdrift\\b",
-    "\\binventory\\b",
-    "\\bpreflight\\b",
-    "\\bmcpu\\b",
-    "\\bmib\\b",
-    "\\bgib\\b",
-    "\\bthe\\s+manager\\b",
-    "\\bunknown\\b",
-    "\\bBK_BUNNY_[A-Z0-9_]+\\b",
-    "\\bHTTP\\s+\\d{3}\\b",
+    "\\b(ephemeral|egress|p50|p95|oom|throttled?|registrations?|pods?|containers?|draining?|retirement|observed|unobserved)\\b",
+    "\\b(in[\\s-]+flight|control\\s+loop|provider\\s+writes|rate\\s+cards?|sse|stale|economy|ceilings?|headroom|envelopes?|clamped)\\b",
+    "\\b(burstiness|telemetry|rollouts?|drift|inventory|preflight|mcpu|mib|gib|the\\s+manager|unknown)\\b",
+    "\\b(BK_BUNNY_[A-Z0-9_]+|HTTP\\s+\\d{3})\\b",
   ].join("|"),
   "i",
 );
@@ -170,6 +137,8 @@ function findElement(
   if (predicate(node)) return node;
   return findElement(node.props.children as ReactNode, predicate);
 }
+
+const noop = () => {};
 
 const samplePool: Pool = {
   id: "pool-a",
@@ -284,23 +253,30 @@ const sampleQueueSummary: PoolQueueSummaryView = {
   currentJobs: [],
 };
 
+const sampleJob = (job: number, buildNumber: number, label: string) => {
+  const id = `00000000-0000-4000-8000-000000000${job}`;
+  return {
+    id,
+    buildId: `00000000-0000-4000-8000-0000000000${buildNumber}`,
+    buildNumber,
+    pipelineSlug: "app",
+    pipelineName: "App CI",
+    repository: "acme/app",
+    label,
+    webUrl: `https://buildkite.com/acme/app/builds/${buildNumber}#${id}`,
+    poolId: "pool-a",
+    poolName: "Linux AMD64",
+    queue: "ci-linux",
+  };
+};
+const waitingJob = { agentQueryRules: ["queue=ci-linux"], priority: 0 };
+
 const sampleJobs: JobsResponse = {
   access: { githubUserId: 1, pools: "*" },
   running: [
     {
-      id: "00000000-0000-4000-8000-000000000101",
+      ...sampleJob(101, 42, "Unit tests"),
       graphqlId: "Job---1",
-      buildId: "00000000-0000-4000-8000-000000000901",
-      buildNumber: 42,
-      pipelineSlug: "app",
-      pipelineName: "App CI",
-      repository: "acme/app",
-      label: "Unit tests",
-      webUrl:
-        "https://buildkite.com/acme/app/builds/42#00000000-0000-4000-8000-000000000101",
-      poolId: "pool-a",
-      poolName: "Linux AMD64",
-      queue: "ci-linux",
       runnerId: "runner-1",
       runnerName: "ci-01",
       agentId: "agent-1",
@@ -312,42 +288,18 @@ const sampleJobs: JobsResponse = {
   ],
   waiting: [
     {
-      id: "00000000-0000-4000-8000-000000000102",
+      ...sampleJob(102, 42, "Lint"),
       graphqlId: "Job---2",
-      buildId: "00000000-0000-4000-8000-000000000901",
-      buildNumber: 42,
-      pipelineSlug: "app",
-      pipelineName: "App CI",
-      repository: "acme/app",
-      label: "Lint",
-      webUrl:
-        "https://buildkite.com/acme/app/builds/42#00000000-0000-4000-8000-000000000102",
-      poolId: "pool-a",
-      poolName: "Linux AMD64",
-      queue: "ci-linux",
-      agentQueryRules: ["queue=ci-linux"],
-      priority: 0,
+      ...waitingJob,
       position: 1,
       queuedAt: 1_700_000_000_000,
       waitSeconds: 180,
       waitingReason: "Starting a runner",
     },
     {
-      id: "00000000-0000-4000-8000-000000000103",
+      ...sampleJob(103, 43, "Build"),
       graphqlId: "Job---3",
-      buildId: "00000000-0000-4000-8000-000000000902",
-      buildNumber: 43,
-      pipelineSlug: "app",
-      pipelineName: "App CI",
-      repository: "acme/app",
-      label: "Build",
-      webUrl:
-        "https://buildkite.com/acme/app/builds/43#00000000-0000-4000-8000-000000000103",
-      poolId: "pool-a",
-      poolName: "Linux AMD64",
-      queue: "ci-linux",
-      agentQueryRules: ["queue=ci-linux"],
-      priority: 0,
+      ...waitingJob,
       position: 2,
       queuedAt: 1_700_000_060_000,
       waitSeconds: 120,
@@ -356,19 +308,8 @@ const sampleJobs: JobsResponse = {
   ],
   recentFailed: [
     {
-      id: "00000000-0000-4000-8000-000000000104",
-      buildId: "00000000-0000-4000-8000-000000000900",
-      buildNumber: 41,
-      pipelineSlug: "app",
-      pipelineName: "App CI",
-      repository: "acme/app",
-      label: "Integration",
+      ...sampleJob(104, 41, "Integration"),
       state: "failed",
-      webUrl:
-        "https://buildkite.com/acme/app/builds/41#00000000-0000-4000-8000-000000000104",
-      poolId: "pool-a",
-      poolName: "Linux AMD64",
-      queue: "ci-linux",
       finishedAt: 1_699_999_900_000,
       exitStatus: 1,
       failureReason: "Exited with status 1",
@@ -436,6 +377,12 @@ const sampleAlerts: AlertsPayload = {
   counts: { open: 1, acknowledged: 0, resolved: 0, info: 0 },
 };
 
+const fixedScaling: SettingsView["scaling"] = {
+  mode: "fixed",
+  fixedCount: 2,
+  shutdownQuietMinutes: 10,
+  runnerRefreshMinutes: null,
+};
 const sampleSettings: SettingsView = {
   poolId: "pool-a",
   revision: 1,
@@ -444,18 +391,8 @@ const sampleSettings: SettingsView = {
   adminCeiling: 5,
   operatingMaximum: 5,
   effectiveOperatingMaximum: 5,
-  scaling: {
-    mode: "fixed",
-    fixedCount: 2,
-    shutdownQuietMinutes: 10,
-    runnerRefreshMinutes: null,
-  },
-  effectiveScaling: {
-    mode: "fixed",
-    fixedCount: 2,
-    shutdownQuietMinutes: 10,
-    runnerRefreshMinutes: null,
-  },
+  scaling: fixedScaling,
+  effectiveScaling: fixedScaling,
   schedule: {
     timeZone: "UTC",
     weekdays: [1, 2, 3, 4, 5],
@@ -472,6 +409,19 @@ const sampleSettings: SettingsView = {
   history: [],
 };
 
+const usageTotals = {
+  coreHours: 10,
+  ramBlockHours: 40,
+  ramGbHours: 10,
+  egressGb: 5,
+  runnerHours: 10,
+  jobs: 25,
+  expectedPodMinutes: 600,
+  completePodMinutes: 600,
+  unpricedPodMinutes: 0,
+  pricedMinutes: { any: 600, cpu: 600, ram: 600, egress: 600 },
+  cost: { cpu: 200_000, ram: 50_000, egress: 25_000, total: 275_000 },
+};
 const sampleUsage: UsageResponse = {
   period: {
     start: Date.UTC(2026, 10, 1),
@@ -480,49 +430,12 @@ const sampleUsage: UsageResponse = {
   },
   estimate: {
     through: Date.UTC(2026, 10, 15),
-    totals: {
-      coreHours: 10,
-      ramBlockHours: 40,
-      ramGbHours: 10,
-      egressGb: 5,
-      runnerHours: 10,
-      jobs: 25,
-      expectedPodMinutes: 600,
-      completePodMinutes: 600,
-      unpricedPodMinutes: 0,
-      pricedMinutes: { any: 600, cpu: 600, ram: 600, egress: 600 },
-      cost: { cpu: 200_000, ram: 50_000, egress: 25_000, total: 275_000 },
-    },
+    totals: usageTotals,
     pools: [
       {
         poolId: "pool-a",
-        coreHours: 10,
-        ramBlockHours: 40,
-        ramGbHours: 10,
-        egressGb: 5,
-        runnerHours: 10,
-        jobs: 25,
-        expectedPodMinutes: 600,
-        completePodMinutes: 600,
-        unpricedPodMinutes: 0,
-        pricedMinutes: { any: 600, cpu: 600, ram: 600, egress: 600 },
-        cost: { cpu: 200_000, ram: 50_000, egress: 25_000, total: 275_000 },
-        sizes: [
-          {
-            size: "2 cores / 4 GB",
-            coreHours: 10,
-            ramBlockHours: 40,
-            ramGbHours: 10,
-            egressGb: 5,
-            runnerHours: 10,
-            jobs: 25,
-            expectedPodMinutes: 600,
-            completePodMinutes: 600,
-            unpricedPodMinutes: 0,
-            pricedMinutes: { any: 600, cpu: 600, ram: 600, egress: 600 },
-            cost: { cpu: 200_000, ram: 50_000, egress: 25_000, total: 275_000 },
-          },
-        ],
+        ...usageTotals,
+        sizes: [{ size: "2 cores / 4 GB", ...usageTotals }],
       },
     ],
     regions: [],
@@ -590,26 +503,12 @@ const sampleChartReport: AnalyticsResponse = {
     {
       id: "*",
       label: "Visible fleet",
-      points: [
-        {
-          at: Date.UTC(2026, 10, 1, 0, 0),
-          to: Date.UTC(2026, 10, 1, 0, 5),
-          value: 1,
-          samples: 1,
-        },
-        {
-          at: Date.UTC(2026, 10, 1, 1, 0),
-          to: Date.UTC(2026, 10, 1, 1, 5),
-          value: 2,
-          samples: 1,
-        },
-        {
-          at: Date.UTC(2026, 10, 1, 2, 0),
-          to: Date.UTC(2026, 10, 1, 2, 5),
-          value: 3,
-          samples: 1,
-        },
-      ],
+      points: [0, 1, 2].map((hour) => ({
+        at: Date.UTC(2026, 10, 1, hour, 0),
+        to: Date.UTC(2026, 10, 1, hour, 5),
+        value: hour + 1,
+        samples: 1,
+      })),
     },
   ],
   previous: null,
@@ -618,28 +517,13 @@ const sampleChartReport: AnalyticsResponse = {
   rateCardMissing: false,
 };
 
-function renderFleetAttentionWithAlerts() {
-  queries.setQueryData(["manager-panel", "/v1/alerts"], sampleAlerts);
-  try {
-    return renderToStaticMarkup(
-      <FleetAttention
-        data={{ ...sampleFleet, pools: [] }}
-        canCreate
-        session={alertsSession}
-      />,
-    );
-  } finally {
-    queries.removeQueries({ queryKey: ["manager-panel", "/v1/alerts"] });
-  }
-}
-
-function renderAllDashboardViews(): Array<[string, string]> {
+function renderAllDashboardViews(): Map<string, string> {
   const rows = containerRows([samplePool]);
   const power = {
     changes: new Map(),
     gates: undefined,
     allowed: () => true,
-    change: () => {},
+    change: noop,
   };
   const adminEditor = {
     session: {
@@ -655,335 +539,285 @@ function renderAllDashboardViews(): Array<[string, string]> {
       },
     },
     active: () => true,
-    reload: () => {},
-    discard: () => {},
+    reload: noop,
+    discard: noop,
   };
 
-  return [
-    ["DashboardShell", renderToStaticMarkup(<DashboardShell theme="system" />)],
-    [
-      "FleetAttention",
-      renderToStaticMarkup(
-        <FleetAttention data={{ ...sampleFleet, pools: [] }} canCreate />,
-      ),
-    ],
-    ["FleetAttention (alerts)", renderFleetAttentionWithAlerts()],
-    [
-      "PoolDirectory",
-      renderToStaticMarkup(
-        <PoolDirectory
-          pools={[samplePool]}
-          canCreate
-          queueSummaries={new Map([["pool-a", sampleQueueSummary]])}
-        />,
-      ),
-    ],
-    [
-      "CreatePool",
-      renderToStaticMarkup(
-        <CreatePool
-          session={{
-            csrfToken: "test",
-            capabilities: { installation: ["create-pool"], pool: [] },
-          }}
-          onCreated={() => {}}
-        />,
-      ),
-    ],
-    [
-      "PoolsPanel",
-      renderToStaticMarkup(
-        <PoolsPanel
-          pool={samplePool}
-          status=""
-          subpage="settings"
-          actions={{
-            deleting: new Set(),
-            power,
-            remove: () => {},
-          }}
-        />,
-      ),
-    ],
-    [
-      "RunnerTable",
-      renderToStaticMarkup(
-        <RunnerTable
-          rows={rows}
-          pools={[samplePool]}
-          completeCoverage
-          state={initialRunnerTableState}
-          onChange={() => {}}
-        />,
-      ),
-    ],
-    [
-      "RunnerTable (empty filter)",
-      renderToStaticMarkup(
-        <RunnerTable
-          rows={rows}
-          pools={[samplePool]}
-          completeCoverage
-          state={{
-            ...initialRunnerTableState,
-            filter: { ...initialRunnerTableState.filter, worker: "no-match" },
-          }}
-          onChange={() => {}}
-        />,
-      ),
-    ],
-    [
-      "JobsPanel",
-      renderToStaticMarkup(
-        <JobsPanel data={sampleJobs} session={jobsSession} />,
-      ),
-    ],
-    [
-      "AlertsPanel",
-      renderToStaticMarkup(
-        <AlertsPanel
-          data={sampleAlerts}
-          session={alertsSession}
-          onUpdated={() => {}}
-        />,
-      ),
-    ],
-    [
-      "AnalyticsChart",
-      renderToStaticMarkup(
-        <AnalyticsChart
-          data={sampleChartReport}
-          label="CPU"
-          unit="cores"
-          stacked={false}
-        />,
-      ),
-    ],
-    [
-      "PriceSettings",
-      renderToStaticMarkup(
-        <PriceSettings
-          data={sampleUsage}
-          session={adminEditor.session}
-          reload={async () => true}
-        />,
-      ),
-    ],
-    [
-      "UsageDetails (budgets)",
-      renderToStaticMarkup(
-        <Budgets
-          budgets={[
-            {
-              scope: { kind: "fleet" },
-              policy: {
-                revision: 1,
-                mode: "warn",
-                limitMicrodollars: 100_000_000,
-                warningMicrodollars: 80_000_000,
-                reserveMicrodollars: 5_000_000,
-                runnerAllowanceMicrodollars: 0,
-              },
-              effectiveAllowanceMicrodollars: 0,
-              holdGeneration: 0,
-              usageStatus: "fresh",
-              usage: {
-                spendMicrodollars: 25_000_000,
-                coveredThroughMs: Date.UTC(2026, 10, 15),
-                complete: true,
-                source: "validated-estimate",
-              },
-              hold: null,
-              warning: false,
-              headroomMicrodollars: 75_000_000,
-              exhausted: false,
+  const views: Record<string, ReactElement> = {
+    DashboardShell: <DashboardShell theme="system" />,
+    FleetAttention: (
+      <FleetAttention data={{ ...sampleFleet, pools: [] }} canCreate />
+    ),
+    PoolDirectory: (
+      <PoolDirectory
+        pools={[samplePool]}
+        canCreate
+        queueSummaries={new Map([["pool-a", sampleQueueSummary]])}
+      />
+    ),
+    CreatePool: (
+      <CreatePool
+        session={{
+          csrfToken: "test",
+          capabilities: { installation: ["create-pool"], pool: [] },
+        }}
+        onCreated={noop}
+      />
+    ),
+    PoolsPanel: (
+      <PoolsPanel
+        pool={samplePool}
+        status=""
+        subpage="settings"
+        actions={{
+          deleting: new Set(),
+          power,
+          remove: noop,
+        }}
+      />
+    ),
+    RunnerTable: (
+      <RunnerTable
+        rows={rows}
+        pools={[samplePool]}
+        completeCoverage
+        state={initialRunnerTableState}
+        onChange={noop}
+      />
+    ),
+    "RunnerTable (empty filter)": (
+      <RunnerTable
+        rows={rows}
+        pools={[samplePool]}
+        completeCoverage
+        state={{
+          ...initialRunnerTableState,
+          filter: { ...initialRunnerTableState.filter, worker: "no-match" },
+        }}
+        onChange={noop}
+      />
+    ),
+    JobsPanel: <JobsPanel data={sampleJobs} session={jobsSession} />,
+    AlertsPanel: (
+      <AlertsPanel
+        data={sampleAlerts}
+        session={alertsSession}
+        onUpdated={noop}
+      />
+    ),
+    AnalyticsChart: (
+      <AnalyticsChart
+        data={sampleChartReport}
+        label="CPU"
+        unit="cores"
+        stacked={false}
+      />
+    ),
+    PriceSettings: (
+      <PriceSettings
+        data={sampleUsage}
+        session={adminEditor.session}
+        reload={async () => true}
+      />
+    ),
+    "UsageDetails (budgets)": (
+      <Budgets
+        budgets={[
+          {
+            scope: { kind: "fleet" },
+            policy: {
+              revision: 1,
+              mode: "warn",
+              limitMicrodollars: 100_000_000,
+              warningMicrodollars: 80_000_000,
+              reserveMicrodollars: 5_000_000,
+              runnerAllowanceMicrodollars: 0,
             },
-          ]}
-          pool=""
-          editor={{ ...adminEditor, open: () => {} }}
-        />,
-      ),
-    ],
-    [
-      "RateCardForm",
-      renderToStaticMarkup(
-        <RateCardForm
-          periodStart={Date.UTC(2026, 10, 1)}
-          hasExistingCards={false}
-          defaultCard={bunnyDefaultRateCardFallback}
-          pending={false}
-          save={() => {}}
-          cancel={() => {}}
-        />,
-      ),
-    ],
-    [
-      "Savings",
-      renderToStaticMarkup(
-        <Savings
-          pools={[samplePool]}
-          openSettings={() => {}}
-          openConfiguration={() => {}}
-          applyScaleToZero={async () => "ok"}
-        />,
-      ),
-    ],
-    [
-      "PoolEfficiencyLeaderboard",
-      renderToStaticMarkup(
-        <PoolEfficiencyLeaderboard
-          pools={[samplePool]}
-          rows={[
-            {
-              poolId: "pool-a",
-              poolName: "Linux AMD64",
-              region: "DE",
-              scalingSummary: "Always 2",
-              spendUsd: 40,
-              idleWasteUsd: 25,
-              busyCostUsd: 15,
-              idlePercent: 62.5,
-              passedJobs: 20,
-              failedJobs: 0,
-              costPerJobUsd: 2,
-              costPerBuildMinuteUsd: 0.1,
-              scaleToZeroAction: {
-                kind: "action",
-                label: "Scale to zero",
-                detail: "after 2 min idle",
-              },
+            effectiveAllowanceMicrodollars: 0,
+            holdGeneration: 0,
+            usageStatus: "fresh",
+            usage: {
+              spendMicrodollars: 25_000_000,
+              coveredThroughMs: Date.UTC(2026, 10, 15),
+              complete: true,
+              source: "validated-estimate",
             },
-          ]}
-          applyScaleToZero={async () => "ok"}
-          openSettings={() => {}}
-          busyPoolId={null}
-          onApplyScaleToZero={() => {}}
-        />,
-      ),
-    ],
-    [
-      "ReleaseDetails",
-      renderToStaticMarkup(
-        <ReleaseDetails
-          view={sampleReleases}
-          capabilities={["change-pool-release", "upgrade", "rollback"]}
-          change={() => {}}
-        />,
-      ),
-    ],
-    [
-      "BunnyPermissionsHealth",
-      renderToStaticMarkup(
-        <BunnyPermissionsHealth
-          report={{
-            checkedAt: 1_700_000_000_000,
-            probedAppId: "app-1",
-            checks: [],
-            missingPermissions: [],
-          }}
-          onRecheck={() => {}}
-        />,
-      ),
-    ],
-    [
-      "PoolSettings (Scaling)",
-      renderToStaticMarkup(
-        <Scaling
-          current={sampleSettings}
-          draft={{}}
-          setDraft={() => {}}
-          conflicting={null}
-          reapply={() => {}}
-          enabled
-          save={async () => {}}
-          message={() => {}}
-          status={null}
-          onOpenCapacity={() => {}}
-        />,
-      ),
-    ],
-    [
-      "PoolSettings (Schedule)",
-      renderToStaticMarkup(
-        <Schedule
-          current={sampleSettings}
-          enabled
-          save={async () => {}}
-          message={() => {}}
-          status={null}
-          recheck={() => {}}
-        />,
-      ),
-    ],
-    [
-      "PoolSettings (Override)",
-      renderToStaticMarkup(
-        <Override
-          current={sampleSettings}
-          onCountChange={() => {}}
-          save={async () => {}}
-          message={() => {}}
-          status={null}
-          reporting={false}
-        />,
-      ),
-    ],
-    [
-      "PoolLayoutFields",
-      renderToStaticMarkup(
-        <PoolLayoutFields
-          ceiling={defaultPodResourceCeiling}
-          runnerLimits={{ cpuMillis: 2_000, memoryMiB: 4_096 }}
-          extraContainers={[
-            {
+            hold: null,
+            warning: false,
+            headroomMicrodollars: 75_000_000,
+            exhausted: false,
+          },
+        ]}
+        pool=""
+        editor={{ ...adminEditor, open: noop }}
+      />
+    ),
+    RateCardForm: (
+      <RateCardForm
+        periodStart={Date.UTC(2026, 10, 1)}
+        hasExistingCards={false}
+        defaultCard={bunnyDefaultRateCardFallback}
+        pending={false}
+        save={noop}
+        cancel={noop}
+      />
+    ),
+    Savings: (
+      <Savings
+        pools={[samplePool]}
+        openSettings={noop}
+        openConfiguration={noop}
+        applyScaleToZero={async () => "ok"}
+      />
+    ),
+    PoolEfficiencyLeaderboard: (
+      <PoolEfficiencyLeaderboard
+        pools={[samplePool]}
+        rows={[
+          {
+            poolId: "pool-a",
+            poolName: "Linux AMD64",
+            region: "DE",
+            scalingSummary: "Always 2",
+            spendUsd: 40,
+            idleWasteUsd: 25,
+            busyCostUsd: 15,
+            idlePercent: 62.5,
+            passedJobs: 20,
+            failedJobs: 0,
+            costPerJobUsd: 2,
+            costPerBuildMinuteUsd: 0.1,
+            scaleToZeroAction: {
+              kind: "action",
+              label: "Scale to zero",
+              detail: "after 2 min idle",
+            },
+          },
+        ]}
+        applyScaleToZero={async () => "ok"}
+        openSettings={noop}
+        busyPoolId={null}
+        onApplyScaleToZero={noop}
+      />
+    ),
+    ReleaseDetails: (
+      <ReleaseDetails
+        view={sampleReleases}
+        capabilities={["change-pool-release", "upgrade", "rollback"]}
+        change={noop}
+      />
+    ),
+    BunnyPermissionsHealth: (
+      <BunnyPermissionsHealth
+        report={{
+          checkedAt: 1_700_000_000_000,
+          probedAppId: "app-1",
+          checks: [],
+          missingPermissions: [],
+        }}
+        onRecheck={noop}
+      />
+    ),
+    "PoolSettings (Scaling)": (
+      <Scaling
+        current={sampleSettings}
+        draft={{}}
+        setDraft={noop}
+        conflicting={null}
+        reapply={noop}
+        enabled
+        save={async () => {}}
+        message={noop}
+        status={null}
+        onOpenCapacity={noop}
+      />
+    ),
+    "PoolSettings (Schedule)": (
+      <Schedule
+        current={sampleSettings}
+        enabled
+        save={async () => {}}
+        message={noop}
+        status={null}
+        recheck={noop}
+      />
+    ),
+    "PoolSettings (Override)": (
+      <Override
+        current={sampleSettings}
+        onCountChange={noop}
+        save={async () => {}}
+        message={noop}
+        status={null}
+        reporting={false}
+      />
+    ),
+    PoolLayoutFields: (
+      <PoolLayoutFields
+        ceiling={defaultPodResourceCeiling}
+        runnerLimits={{ cpuMillis: 2_000, memoryMiB: 4_096 }}
+        extraContainers={[
+          {
+            name: "redis",
+            registryId: "1",
+            image: {
+              namespace: "library",
               name: "redis",
-              registryId: "1",
-              image: {
-                namespace: "library",
-                name: "redis",
-                tag: "7",
-                digest: `sha256:${"d".repeat(64)}`,
-              },
-              cpuMillis: 500,
-              memoryMiB: 512,
-              keepEnvironmentKeys: ["REDIS_PASS"],
+              tag: "7",
+              digest: `sha256:${"d".repeat(64)}`,
             },
-          ]}
-          volumes={[{ name: "cache", sizeGb: 10 }]}
-          onExtraContainersChange={() => {}}
-          onVolumesChange={() => {}}
+            cpuMillis: 500,
+            memoryMiB: 512,
+            keepEnvironmentKeys: ["REDIS_PASS"],
+          },
+        ]}
+        volumes={[{ name: "cache", sizeGb: 10 }]}
+        onExtraContainersChange={noop}
+        onVolumesChange={noop}
+      />
+    ),
+    RemoteBuilderFields: (
+      <RemoteBuilderFields
+        draft={{
+          dockerHost: "tcp://builder.internal:2376",
+          buildkitHost: "tls://buildkit.internal:1234",
+          keepCredentialKeys: ["BUILDKIT_TLS_KEY"],
+          credentialRows: [{ id: 1, key: "BUILDKIT_AUTH_TOKEN", value: "tok" }],
+        }}
+        onChange={noop}
+      />
+    ),
+    RunnerDetail: <RunnerDetail row={rows[0]!} viewLogs />,
+    DialogHeading: (
+      <DialogHeading id="dlg-h" close={noop}>
+        Pool settings
+      </DialogHeading>
+    ),
+  };
+  const html = new Map(
+    Object.entries(views).map(([name, view]) => [
+      name,
+      renderToStaticMarkup(view),
+    ]),
+  );
+  // The same page again, once its alerts have loaded.
+  const queryKey = ["manager-panel", "/v1/alerts"];
+  queries.setQueryData(queryKey, sampleAlerts);
+  try {
+    html.set(
+      "FleetAttention (alerts)",
+      renderToStaticMarkup(
+        <FleetAttention
+          data={{ ...sampleFleet, pools: [] }}
+          canCreate
+          session={alertsSession}
         />,
       ),
-    ],
-    [
-      "RemoteBuilderFields",
-      renderToStaticMarkup(
-        <RemoteBuilderFields
-          draft={{
-            dockerHost: "tcp://builder.internal:2376",
-            buildkitHost: "tls://buildkit.internal:1234",
-            keepCredentialKeys: ["BUILDKIT_TLS_KEY"],
-            credentialRows: [
-              { id: 1, key: "BUILDKIT_AUTH_TOKEN", value: "tok" },
-            ],
-          }}
-          onChange={() => {}}
-        />,
-      ),
-    ],
-    [
-      "RunnerDetail",
-      renderToStaticMarkup(<RunnerDetail row={rows[0]!} viewLogs />),
-    ],
-    [
-      "DialogHeading",
-      renderToStaticMarkup(
-        <DialogHeading id="dlg-h" close={() => {}}>
-          Pool settings
-        </DialogHeading>,
-      ),
-    ],
-  ];
+    );
+  } finally {
+    queries.removeQueries({ queryKey });
+  }
+  return html;
 }
 
 test("every icon button across all dashboard views has aria-label, title tooltip, aria-hidden SVG, and plain-language wording (#179)", () => {
@@ -1016,31 +850,19 @@ test("every icon button across all dashboard views has aria-label, title tooltip
         inner!,
       );
 
-      if (!ariaLabel || !ariaLabel.trim()) {
-        failures.push(
-          `${viewName}: icon control missing aria-label: ${opening}`,
-        );
-      }
-      if (!title || !title.trim()) {
-        failures.push(
-          `${viewName}: icon control missing title tooltip: ${opening}`,
-        );
-      }
-      if (!hasAriaHiddenSvg) {
-        failures.push(
-          `${viewName}: icon control missing aria-hidden SVG icon: ${opening}`,
-        );
-      }
-      if (ariaLabel && bannedJargon.test(ariaLabel)) {
-        failures.push(
-          `${viewName}: aria-label violates #165 plain language: "${ariaLabel}"`,
-        );
-      }
-      if (title && bannedJargon.test(title)) {
-        failures.push(
-          `${viewName}: title tooltip violates #165 plain language: "${title}"`,
-        );
-      }
+      const problems = {
+        "icon control missing aria-label": !ariaLabel?.trim(),
+        "icon control missing title tooltip": !title?.trim(),
+        "icon control missing aria-hidden SVG icon": !hasAriaHiddenSvg,
+        "aria-label violates #165 plain language": bannedJargon.test(
+          ariaLabel ?? "",
+        ),
+        "title tooltip violates #165 plain language": bannedJargon.test(
+          title ?? "",
+        ),
+      };
+      for (const [problem, found] of Object.entries(problems))
+        if (found) failures.push(`${viewName}: ${problem}: ${opening}`);
     }
   }
 
@@ -1063,16 +885,13 @@ test("every icon button across all dashboard views has aria-label, title tooltip
       "FleetAttention (alerts): Dismiss alert: Runner ci-01 restarted 3 times.",
     ]),
   );
-  for (const [name, html] of views) {
-    if (name === "UsageDetails (budgets)")
-      expect(html).toMatch(
-        /aria-label="Edit budget for Fleet.*?>.*Edit<\/span><\/button>/,
-      );
-    if (name === "Savings" || name === "PoolEfficiencyLeaderboard")
-      expect(html).toMatch(
-        /aria-label="Settings for Linux AMD64".*?>.*Settings<\/span><\/button>/,
-      );
-  }
+  expect(views.get("UsageDetails (budgets)")).toMatch(
+    /aria-label="Edit budget for Fleet.*?>.*Edit<\/span><\/button>/,
+  );
+  for (const name of ["Savings", "PoolEfficiencyLeaderboard"])
+    expect(views.get(name)).toMatch(
+      /aria-label="Settings for Linux AMD64".*?>.*Settings<\/span><\/button>/,
+    );
   expect(failures).toEqual([]);
 });
 
@@ -1100,7 +919,7 @@ test("no common dashboard action remains a plain text-only button without an ico
 });
 
 test("page actions keep BOTH an aria-hidden SVG icon AND visible label text (#179)", () => {
-  const views = new Map(renderAllDashboardViews());
+  const views = renderAllDashboardViews();
 
   const expectedPrimaryCtas: Array<[string, string]> = [
     ["AlertsPanel", "Acknowledge all"],
@@ -1141,22 +960,19 @@ test("icon buttons enforce unified 24x24 icon set, context sizes (row/card/toolb
   }
 
   // Context sizes map cleanly to CSS classes and SVG dimensions
-  const rowHtml = renderToStaticMarkup(
-    <IconButton icon="edit" size="row" label="Edit item" />,
-  );
-  const cardHtml = renderToStaticMarkup(
-    <IconButton icon="settings" size="card" label="Pool settings" />,
-  );
-  const toolbarHtml = renderToStaticMarkup(
-    <IconButton icon="refresh" size="toolbar" label="Refresh" />,
-  );
-
-  expect(rowHtml).toContain("icon-button-row");
-  expect(rowHtml).toContain('width="15" height="15"');
-  expect(cardHtml).toContain("icon-button-card");
-  expect(cardHtml).toContain('width="16" height="16"');
-  expect(toolbarHtml).toContain("icon-button-toolbar");
-  expect(toolbarHtml).toContain('width="17" height="17"');
+  for (const [icon, size, pixels, label] of [
+    ["edit", "row", 15, "Edit item"],
+    ["settings", "card", 16, "Pool settings"],
+    ["refresh", "toolbar", 17, "Refresh"],
+  ] as const) {
+    const html = renderToStaticMarkup(
+      <IconButton icon={icon} size={size} label={label} />,
+    );
+    expect(html).toContain(`icon-button-${size}`);
+    expect(html).toContain(`width="${pixels}" height="${pixels}"`);
+    expect(html).toContain("focus-visible:outline-3");
+    expect(html).toContain("focus-visible:outline-[var(--focus)]");
+  }
 
   // ActionButton renders icon + text consistently
   const actionHtml = renderToStaticMarkup(
@@ -1168,11 +984,6 @@ test("icon buttons enforce unified 24x24 icon set, context sizes (row/card/toolb
   expect(actionHtml).toContain('aria-hidden="true"');
   expect(actionHtml).toContain("<span>Save settings</span>");
 
-  for (const html of [rowHtml, cardHtml, toolbarHtml]) {
-    expect(html).toContain("focus-visible:outline-3");
-    expect(html).toContain("focus-visible:outline-[var(--focus)]");
-  }
-
   // RunnerTable renders ONE runner link and ONE external job link per row (no duplicate controls)
   const rows = containerRows([samplePool]);
   const runnerTableHtml = renderToStaticMarkup(
@@ -1181,7 +992,7 @@ test("icon buttons enforce unified 24x24 icon set, context sizes (row/card/toolb
       pools={[samplePool]}
       completeCoverage
       state={initialRunnerTableState}
-      onChange={() => {}}
+      onChange={noop}
     />,
   );
   expect(
@@ -1195,45 +1006,49 @@ test("icon buttons enforce unified 24x24 icon set, context sizes (row/card/toolb
 });
 
 test("destructive icon buttons keep red danger styling, tooltip, and confirmation step", () => {
-  const views = new Map(renderAllDashboardViews());
+  const views = renderAllDashboardViews();
 
-  // PoolsPanel settings danger zone
-  expect(views.get("PoolsPanel")).toMatch(
-    /<button[^>]*button danger[^>]*>.*?<span>Delete pool<\/span><\/button>/,
-  );
-  // The Jobs menus have visible labels and contextual accessible names.
-  for (const job of ["Unit tests", "Lint"])
-    expect(views.get("JobsPanel")).toMatch(
-      new RegExp('aria-label="Actions for ' + job + '"[^>]*>Actions</button>'),
-    );
-  // Prices moved to Bunny, with a labelled destructive action.
-  expect(views.get("PriceSettings")).toMatch(
-    /<button[^>]*button danger[^>]*>.*?<span>Remove<\/span>/,
-  );
-  // PoolSettings Override Stop now
-  expect(views.get("PoolSettings (Override)")).toMatch(
-    /<button[^>]*button danger[^>]*>.*?<span>Stop now<\/span>/,
-  );
-  // Advanced controls retain contextual labels and show visible verbs.
-  expect(views.get("PoolLayoutFields")).toMatch(
-    /<button[^>]*button danger[^>]*aria-label="Remove service redis"[^>]*>.*?<span>Remove service<\/span>/,
-  );
-  expect(views.get("PoolLayoutFields")).toMatch(
-    /<button[^>]*button danger[^>]*aria-label="Remove volume cache"[^>]*>.*?<span>Remove volume<\/span>/,
-  );
-
-  expect(views.get("PoolLayoutFields")).toMatch(
-    /aria-label="Remove REDIS_PASS"[^>]*>.*?<span>Remove<\/span>/,
-  );
-  expect(views.get("RemoteBuilderFields")).toMatch(
-    /aria-label="Remove BUILDKIT_TLS_KEY"[^>]*>.*?<span>Remove<\/span>/,
-  );
-  expect(views.get("RemoteBuilderFields")).toMatch(
-    /button danger[^>]*aria-label="Remove builder credential BUILDKIT_AUTH_TOKEN"[^>]*>.*?<span>Remove builder credential<\/span>/,
-  );
-  expect(views.get("RemoteBuilderFields")).toMatch(
-    /button danger[^>]*aria-label="Clear remote image builder"[^>]*>.*?<span>Clear remote image builder<\/span>/,
-  );
+  for (const [view, pattern] of [
+    [
+      "PoolsPanel",
+      /<button[^>]*button danger[^>]*>.*?<span>Delete pool<\/span><\/button>/,
+    ],
+    // The Jobs menus have visible labels and contextual accessible names.
+    ["JobsPanel", /aria-label="Actions for Unit tests"[^>]*>Actions<\/button>/],
+    ["JobsPanel", /aria-label="Actions for Lint"[^>]*>Actions<\/button>/],
+    // Prices moved to Bunny, with a labelled destructive action.
+    ["PriceSettings", /<button[^>]*button danger[^>]*>.*?<span>Remove<\/span>/],
+    [
+      "PoolSettings (Override)",
+      /<button[^>]*button danger[^>]*>.*?<span>Stop now<\/span>/,
+    ],
+    // Advanced controls retain contextual labels and show visible verbs.
+    [
+      "PoolLayoutFields",
+      /<button[^>]*button danger[^>]*aria-label="Remove service redis"[^>]*>.*?<span>Remove service<\/span>/,
+    ],
+    [
+      "PoolLayoutFields",
+      /<button[^>]*button danger[^>]*aria-label="Remove volume cache"[^>]*>.*?<span>Remove volume<\/span>/,
+    ],
+    [
+      "PoolLayoutFields",
+      /aria-label="Remove REDIS_PASS"[^>]*>.*?<span>Remove<\/span>/,
+    ],
+    [
+      "RemoteBuilderFields",
+      /aria-label="Remove BUILDKIT_TLS_KEY"[^>]*>.*?<span>Remove<\/span>/,
+    ],
+    [
+      "RemoteBuilderFields",
+      /button danger[^>]*aria-label="Remove builder credential BUILDKIT_AUTH_TOKEN"[^>]*>.*?<span>Remove builder credential<\/span>/,
+    ],
+    [
+      "RemoteBuilderFields",
+      /button danger[^>]*aria-label="Clear remote image builder"[^>]*>.*?<span>Clear remote image builder<\/span>/,
+    ],
+  ] as const)
+    expect(views.get(view)).toMatch(pattern);
 
   // Verify Override Stop now confirms before invoking save
   const save = mock(async () => {});
@@ -1248,9 +1063,9 @@ test("destructive icon buttons keep red danger styling, tooltip, and confirmatio
     function CaptureOverride() {
       captured = Override({
         current: sampleSettings,
-        onCountChange: () => {},
+        onCountChange: noop,
         save,
-        message: () => {},
+        message: noop,
         status: null,
         reporting: false,
       });
