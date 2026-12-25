@@ -100,6 +100,19 @@ function scheduledJobsResponse(
   });
 }
 
+/** Answer the manager's live job reads with these scheduled Buildkite jobs. */
+function scheduleBuildkiteJobs(
+  parts: ManagerParts,
+  jobs: () => Parameters<typeof scheduledJobsResponse>[1],
+) {
+  const client = new BuildkiteReadClient({
+    organization: "example-org",
+    token: "fixture",
+    fetch: async (_url, init) => scheduledJobsResponse(init, jobs()),
+  });
+  parts.buildkite.listLiveJobs = client.listLiveJobs.bind(client);
+}
+
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 });
@@ -11794,6 +11807,9 @@ test("GitHub webhook admission enforces the event list, size, delivery ID and se
   ).toEqual([{ delivery_id: "new" }]);
 });
 
+/** The labels of a job that the seeded shared pool runs. */
+const runnerLabels = ["self-hosted", "linux", "x64", "magickites"];
+
 const jobPayload = (action: string, fields: object = {}) => ({
   action,
   installation: { id: 20 },
@@ -11823,10 +11839,7 @@ test("GitHub webhook acknowledges a durable job before run discovery, dedupes an
         permissions: { actions: "read", metadata: "read" },
         repository_ids: [2],
       });
-      return Response.json({
-        token: "read-jobs",
-        expires_at: "2030-01-01T00:00:00Z",
-      });
+      return pollToken();
     }
     expect(new Headers(init.headers).get("Authorization")).toBe(
       "Bearer read-jobs",
@@ -11918,10 +11931,7 @@ test("GitHub webhook ignores unavailable repositories and recovers missing attem
     calls.push(path);
     if (offline) return new Response(null, { status: 503 });
     if (path === "/app/installations/20/access_tokens")
-      return Response.json({
-        token: "fixture",
-        expires_at: "2030-01-01T00:00:00Z",
-      });
+      return pollToken("fixture");
     if (path === "/repos/team/app/actions/jobs/123") {
       return Response.json({
         id: 123,
@@ -12097,8 +12107,8 @@ test("GitHub webhook preserves a forwarded revocation on redelivery and reports 
   expect(logs).not.toContain("github-inventory-retry");
 });
 
-const pollToken = () =>
-  Response.json({ token: "read-jobs", expires_at: "2030-01-01T00:00:00Z" });
+const pollToken = (token = "read-jobs") =>
+  Response.json({ token, expires_at: "2030-01-01T00:00:00Z" });
 const pollRun = {
   id: 456,
   run_attempt: 2,
@@ -12580,10 +12590,7 @@ test("GitHub label routes use live pool priority, repository selection and a sco
   const f = await webhookFixture(
     async (url) =>
       url.endsWith("/access_tokens")
-        ? Response.json({
-            token: "fixture",
-            expires_at: "2030-01-01T00:00:00Z",
-          })
+        ? pollToken("fixture")
         : Response.json({ id: 456, run_attempt: 2, event: "push" }),
     undefined,
     "1234:admin:*",
@@ -12909,21 +12916,14 @@ test("pool priority orders GitHub and Buildkite together in Jobs and supervisor 
   await f.postJob(140, "queued", {
     labels: [...f.labels, "MagicKites-priority-high"],
   });
-  const client = new BuildkiteReadClient({
-    organization: "org",
-    token: "fixture",
-    fetch: async (_url, init) =>
-      scheduledJobsResponse(init, [
-        {
-          id: jobId,
-
-          rules: ["queue=ci-linux"],
-          priority: 7,
-          runnableAt: created_at,
-        },
-      ]),
-  });
-  f.parts.buildkite.listLiveJobs = client.listLiveJobs.bind(client);
+  scheduleBuildkiteJobs(f.parts, () => [
+    {
+      id: jobId,
+      rules: ["queue=ci-linux"],
+      priority: 7,
+      runnableAt: created_at,
+    },
+  ]);
   f.parts.buildkiteWrite.createQueueAgentToken = async () => "fixture";
   const providerWrite = mock(async () => {
     throw new Error("Unexpected provider priority write");
@@ -13012,28 +13012,20 @@ test("shared Jobs scopes receipts by pool and keeps tagged Buildkite work visibl
     "UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-b'",
   );
   const editor = await signedIn(f.send);
-  const client = new BuildkiteReadClient({
-    organization: "org",
-    token: "fixture",
-    fetch: async (_url, init) =>
-      scheduledJobsResponse(init, [
-        {
-          id: jobId,
-
-          rules: ["queue=other"],
-          priority: 0,
-          runnableAt: new Date(f.parts.now!()).toISOString(),
-        },
-        {
-          id: queueId,
-
-          rules: ["queue=ci-linux", "gpu=true"],
-          priority: 9,
-          runnableAt: new Date(f.parts.now!()).toISOString(),
-        },
-      ]),
-  });
-  f.parts.buildkite.listLiveJobs = client.listLiveJobs.bind(client);
+  scheduleBuildkiteJobs(f.parts, () => [
+    {
+      id: jobId,
+      rules: ["queue=other"],
+      priority: 0,
+      runnableAt: new Date(f.parts.now!()).toISOString(),
+    },
+    {
+      id: queueId,
+      rules: ["queue=ci-linux", "gpu=true"],
+      priority: 9,
+      runnableAt: new Date(f.parts.now!()).toISOString(),
+    },
+  ]);
   await f.postJob(123);
   f.advance(16_000);
   const queue = async (path: string) =>
@@ -13253,14 +13245,12 @@ test("supervisor FIFO claims the earlier shared job, fences both runners and rec
       return scheduledJobsResponse(init, [
         {
           id: jobId,
-
           rules: ["queue=ci-linux"],
           priority: -2,
           runnableAt: new Date(f.parts.now!() - 8000).toISOString(),
         },
         {
           id: queueId,
-
           rules: ["queue=ci-linux", "gpu=true"],
           priority: 9,
           runnableAt: new Date(f.parts.now!() - 9000).toISOString(),
@@ -13302,7 +13292,7 @@ test("supervisor FIFO claims the earlier shared job, fences both runners and rec
   });
   expect(f.registrations[0]).toMatchObject({
     name: next.runnerName,
-    labels: ["self-hosted", "linux", "x64", "magickites"],
+    labels: runnerLabels,
     work_folder: "/var/lib/buildkite-agent/builds",
   });
   expect((await f.a({ event: "started", claimId: next.claimId })).status).toBe(
@@ -13992,21 +13982,14 @@ test("supervisor webhooks wake shared demand and refresh Buildkite jobs even at 
   expect(f.readRows("SELECT source FROM dispatch_queue")).toEqual([
     { source: "github" },
   ]);
-  const client = new BuildkiteReadClient({
-    organization: "example-org",
-    token: "fixture",
-    fetch: async (_url, init) =>
-      scheduledJobsResponse(init, [
-        {
-          id: jobId,
-
-          rules: ["queue=ci-linux"],
-          priority: 0,
-          runnableAt: new Date(f.parts.now!() - 8000).toISOString(),
-        },
-      ]),
-  });
-  f.parts.buildkite.listLiveJobs = client.listLiveJobs.bind(client);
+  scheduleBuildkiteJobs(f.parts, () => [
+    {
+      id: jobId,
+      rules: ["queue=ci-linux"],
+      priority: 0,
+      runnableAt: new Date(f.parts.now!() - 8000).toISOString(),
+    },
+  ]);
   const timestamp = Math.floor(f.parts.now!() / 1000);
   const body = JSON.stringify({ event: "job.scheduled" });
   const signature = createHmac("sha256", "buildkite-fixture")
@@ -14133,6 +14116,34 @@ test("GitHub policy applies repository defaults, pool settings, admin overrides 
   expect(state()).toMatchObject({ policy_result: "needs-approval" });
 });
 
+/** A public repository on a shared pool, whose jobs belong to these runs. */
+async function runsFixture(
+  runs: { id: number }[],
+  lookup: (url: string) => Response | undefined,
+) {
+  const f = await webhookFixture(async (url) => {
+    if (url.endsWith("/access_tokens")) return pollToken();
+    const reply = lookup(url);
+    if (reply) return reply;
+    if (url.includes("/collaborators/"))
+      return new Response(null, { status: 404 });
+    const run = runs.find(({ id }) => url.endsWith(`/runs/${id}/attempts/2`));
+    if (!run) throw new Error("Unexpected GitHub request");
+    return Response.json({
+      run_attempt: 2,
+      repository: { id: 2 },
+      head_repository: { id: 2 },
+      pull_requests: [],
+      ...run,
+    });
+  });
+  seed(f.observe, "shared");
+  f.observe.run(
+    "UPDATE github_repositories SET private = 0 WHERE repository_id = 2",
+  );
+  return f;
+}
+
 const commentDispatchCases: [string, number | null, number | null][] = [
   ["a linked base PR", 2, 0],
   ["a linked fork PR", 3, 1],
@@ -14164,35 +14175,19 @@ test.each(commentDispatchCases)(
         actor: { login: "automation[bot]" },
       },
     ];
-    const f = await webhookFixture(async (url) => {
-      if (url.endsWith("/access_tokens")) return pollToken();
+    const f = await runsFixture(runs, (url) => {
       if (url.endsWith("/collaborators/owner"))
         return new Response(null, { status: 204 });
-      if (url.includes("/collaborators/"))
-        return new Response(null, { status: 404 });
-      const run = runs.find(({ id }) => url.endsWith(`/runs/${id}/attempts/2`));
-      if (!run) throw new Error("Unexpected GitHub request");
-      return Response.json({
-        run_attempt: 2,
-        repository: { id: 2 },
-        head_repository: { id: 2 },
-        pull_requests: [],
-        ...run,
-      });
     });
-    seed(f.observe);
-    f.observe.run(
-      "UPDATE github_repositories SET private = 0 WHERE repository_id = 2",
-    );
-    f.observe.run(
-      "UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'",
-    );
-    const labels = ["self-hosted", "linux", "x64", "magickites"];
     const replies = await Promise.all(
       runs.map(({ id }) =>
         f.post(
           "workflow_job",
-          jobPayload("queued", { id: id + 100, run_id: id, labels }),
+          jobPayload("queued", {
+            id: id + 100,
+            run_id: id,
+            labels: runnerLabels,
+          }),
         ),
       ),
     );
@@ -14267,12 +14262,15 @@ test("GitHub run lookups keep the linked pull request and head repository for jo
     return Response.json({ run_attempt: 2, repository: { id: 2 }, ...run });
   });
   seed(f.observe, "shared");
-  const labels = ["self-hosted", "linux", "x64", "magickites"];
   const replies = await Promise.all(
     runs.map(({ id }) =>
       f.post(
         "workflow_job",
-        jobPayload("queued", { id: id + 100, run_id: id, labels }),
+        jobPayload("queued", {
+          id: id + 100,
+          run_id: id,
+          labels: runnerLabels,
+        }),
       ),
     ),
   );
@@ -14293,6 +14291,7 @@ test("GitHub run lookups keep the linked pull request and head repository for jo
   ]);
 });
 
+const issue4 = ["magickites-issue-4"];
 const issueLabelCases: [
   string,
   string,
@@ -14301,39 +14300,11 @@ const issueLabelCases: [
   number | null,
   string,
 ][] = [
-  [
-    "a base-repository PR",
-    "issue_comment",
-    ["magickites-issue-4"],
-    2,
-    0,
-    "allowed",
-  ],
-  ["a fork PR", "issue_comment", ["magickites-issue-4"], 3, 1, "blocked-fork"],
-  [
-    "a deleted fork",
-    "issue_comment",
-    ["magickites-issue-4"],
-    null,
-    1,
-    "blocked-fork",
-  ],
-  [
-    "a plain issue",
-    "issue_comment",
-    ["magickites-issue-4"],
-    404,
-    null,
-    "blocked-fork",
-  ],
-  [
-    "a failed lookup",
-    "issue_comment",
-    ["magickites-issue-4"],
-    503,
-    null,
-    "checking",
-  ],
+  ["a base-repository PR", "issue_comment", issue4, 2, 0, "allowed"],
+  ["a fork PR", "issue_comment", issue4, 3, 1, "blocked-fork"],
+  ["a deleted fork", "issue_comment", issue4, null, 1, "blocked-fork"],
+  ["a plain issue", "issue_comment", issue4, 404, null, "blocked-fork"],
+  ["a failed lookup", "issue_comment", issue4, 503, null, "checking"],
   [
     "conflicting labels",
     "issue_comment",
@@ -14350,14 +14321,7 @@ const issueLabelCases: [
     null,
     "blocked-fork",
   ],
-  [
-    "a review run",
-    "pull_request_review",
-    ["magickites-issue-4"],
-    2,
-    null,
-    "blocked-fork",
-  ],
+  ["a review run", "pull_request_review", issue4, 2, null, "blocked-fork"],
 ];
 
 test.each(issueLabelCases)(
@@ -14372,10 +14336,7 @@ test.each(issueLabelCases)(
         actor: { login: "automation[bot]" },
       },
     ];
-    const f = await webhookFixture(async (url) => {
-      if (url.endsWith("/access_tokens")) return pollToken();
-      if (url.includes("/collaborators/"))
-        return new Response(null, { status: 404 });
+    const f = await runsFixture(runs, (url) => {
       if (url.includes("/pulls/")) {
         lookups.push(new URL(url).pathname);
         if (head === 404 || head === 503)
@@ -14386,24 +14347,7 @@ test.each(issueLabelCases)(
           head: { repo: head === null ? null : { id: head } },
         });
       }
-      const run = runs.find(({ id }) => url.endsWith(`/runs/${id}/attempts/2`));
-      if (!run) throw new Error("Unexpected GitHub request");
-      return Response.json({
-        run_attempt: 2,
-        repository: { id: 2 },
-        head_repository: { id: 2 },
-        pull_requests: [],
-        ...run,
-      });
     });
-    seed(f.observe);
-    f.observe.run(
-      "UPDATE github_repositories SET private = 0 WHERE repository_id = 2",
-    );
-    f.observe.run(
-      "UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'",
-    );
-    const labels = ["self-hosted", "linux", "x64", "magickites"];
     const replies = await Promise.all(
       [
         [456, issueLabels],
@@ -14414,7 +14358,7 @@ test.each(issueLabelCases)(
           jobPayload("queued", {
             id: Number(id) + 100,
             run_id: id,
-            labels: [...labels, ...(extra as string[])],
+            labels: [...runnerLabels, ...(extra as string[])],
           }),
         ),
       ),
@@ -14445,7 +14389,7 @@ test.each(issueLabelCases)(
         policy_result: policyResult,
         allowed: policyResult === "allowed" ? 1 : 0,
         matched_labels: JSON.stringify([
-          ...labels,
+          ...runnerLabels,
           ...issueLabels.map((label) => label.toLowerCase()),
         ]),
       },
@@ -14456,7 +14400,7 @@ test.each(issueLabelCases)(
         pull_number: null,
         policy_result: "allowed",
         allowed: 1,
-        matched_labels: JSON.stringify(labels),
+        matched_labels: JSON.stringify(runnerLabels),
       },
     ]);
   },
@@ -14482,7 +14426,6 @@ test("a reserved issue label travels with the runner registration for comment an
       });
   });
   f.observe.run("UPDATE github_repositories SET private = 0");
-  const route = ["self-hosted", "linux", "x64", "magickites"];
   // A push run never consults the label. Its own head decides.
   await f.postJob(131, "queued", {
     labels: [...f.labels, "MagicKites-Issue-9"],
@@ -14502,8 +14445,8 @@ test("a reserved issue label travels with the runner registration for comment an
   expect((await f.a()).status).toBe(200);
   expect((await f.b()).status).toBe(200);
   expect(f.registrations.map(({ labels }) => labels)).toEqual([
-    [...route, "magickites-issue-4"],
-    [...route, "magickites-issue-9"],
+    [...runnerLabels, "magickites-issue-4"],
+    [...runnerLabels, "magickites-issue-9"],
   ]);
 });
 
@@ -14550,10 +14493,7 @@ test("GitHub policy uses the comment or review author and the pull author, never
           permissions: { pull_requests: "read" },
           repository_ids: [2],
         });
-        return Response.json({
-          token: "read-pulls",
-          expires_at: "2030-01-01T00:00:00Z",
-        });
+        return pollToken("read-pulls");
       }
       return pollToken();
     }
@@ -14582,75 +14522,35 @@ test("GitHub policy uses the comment or review author and the pull author, never
   });
   seed(f.observe, "shared");
   for (let i = 0; i < records.length; i++) {
-    const fields = {
-      id: 200 + i,
-      run_id: 100 + i,
-      labels: ["self-hosted", "linux", "x64", "magickites"],
-    };
+    const fields = { id: 200 + i, run_id: 100 + i, labels: runnerLabels };
     expect(
       (await f.post("workflow_job", jobPayload("queued", fields))).status,
     ).toBe(204);
   }
   await f.githubApp.processPending();
-  const results = f.readRows(
-    "SELECT trigger_actor, trigger_association, is_fork, policy_result FROM github_policy ORDER BY job_id",
-  );
-  expect(results).toEqual([
-    {
-      trigger_actor: "owner",
-      trigger_association: "COLLABORATOR",
-      is_fork: 1,
-      policy_result: "allowed",
-    },
-    {
-      trigger_actor: "guest",
-      trigger_association: null,
-      is_fork: 1,
-      policy_result: "blocked-actor",
-    },
-    {
-      trigger_actor: "reviewer",
-      trigger_association: "MEMBER",
-      is_fork: 1,
-      policy_result: "allowed",
-    },
-    {
-      trigger_actor: "other",
-      trigger_association: "NONE",
-      is_fork: 1,
-      policy_result: "blocked-actor",
-    },
-    {
-      trigger_actor: "guest",
-      trigger_association: "CONTRIBUTOR",
-      is_fork: 1,
-      policy_result: "blocked-actor",
-    },
-    ...["push", "schedule"].map(() => ({
-      trigger_actor: "owner",
-      trigger_association: "COLLABORATOR",
-      is_fork: 0,
-      policy_result: "allowed",
+  expect(
+    f.readRows(
+      "SELECT trigger_actor, trigger_association, is_fork, policy_result FROM github_policy ORDER BY job_id",
+    ),
+  ).toEqual(
+    [
+      ["owner", "COLLABORATOR", 1, "allowed"],
+      ["guest", null, 1, "blocked-actor"],
+      ["reviewer", "MEMBER", 1, "allowed"],
+      ["other", "NONE", 1, "blocked-actor"],
+      ["guest", "CONTRIBUTOR", 1, "blocked-actor"],
+      ["owner", "COLLABORATOR", 0, "allowed"],
+      ["owner", "COLLABORATOR", 0, "allowed"],
+      ["guest", null, 0, "blocked-actor"],
+      [null, null, null, "blocked-actor"],
+      ["owner", "OWNER", 1, "allowed"],
+    ].map(([trigger_actor, trigger_association, is_fork, policy_result]) => ({
+      trigger_actor,
+      trigger_association,
+      is_fork,
+      policy_result,
     })),
-    {
-      trigger_actor: "guest",
-      trigger_association: null,
-      is_fork: 0,
-      policy_result: "blocked-actor",
-    },
-    {
-      trigger_actor: null,
-      trigger_association: null,
-      is_fork: null,
-      policy_result: "blocked-actor",
-    },
-    {
-      trigger_actor: "owner",
-      trigger_association: "OWNER",
-      is_fork: 1,
-      policy_result: "allowed",
-    },
-  ]);
+  );
   expect(checked.sort()).toEqual(["guest", "guest", "owner", "owner", "owner"]);
   f.observe.run(
     "UPDATE pools SET fork_policy = 'block-forks' WHERE pool_id = 'pool-a'",
@@ -14760,9 +14660,7 @@ test("GitHub policy checks per-pool permission before approving, listing or reje
     );
     await f.post(
       "workflow_job",
-      jobPayload("queued", {
-        labels: ["self-hosted", "linux", "x64", "magickites"],
-      }),
+      jobPayload("queued", { labels: runnerLabels }),
     );
     await f.githubApp.processPending();
     const editor = await signedIn(f.send);
@@ -14794,10 +14692,7 @@ test("GitHub policy enriches a polled attempt once and reuses the evidence for s
       return Response.json({
         workflow_runs: url.includes("status=queued") ? [pollRun] : [],
       });
-    const job = {
-      ...pollJob,
-      labels: ["self-hosted", "linux", "x64", "magickites"],
-    };
+    const job = { ...pollJob, labels: runnerLabels };
     return Response.json({ jobs: [job, { ...job, id: 124 }] });
   });
   seed(f.observe, "shared");
@@ -14834,10 +14729,7 @@ test("GitHub policy verifies the exact fork PR when the run omits links and reje
   const f = await webhookFixture(async (url, init) => {
     if (url.endsWith("/access_tokens"))
       return JSON.parse(String(init.body)).permissions.pull_requests
-        ? Response.json({
-            token: "read-pulls",
-            expires_at: "2030-01-01T00:00:00Z",
-          })
+        ? pollToken("read-pulls")
         : pollToken();
     if (url.includes("/commits/")) {
       lookups.push(url + " " + new Headers(init.headers).get("Authorization"));
@@ -14864,11 +14756,7 @@ test("GitHub policy verifies the exact fork PR when the run omits links and reje
   });
   seed(f.observe, "shared");
   const post = async (run: number) => {
-    const fields = {
-      id: run + 100,
-      run_id: run,
-      labels: ["self-hosted", "linux", "x64", "magickites"],
-    };
+    const fields = { id: run + 100, run_id: run, labels: runnerLabels };
     await f.post("workflow_job", jobPayload("queued", fields));
     await f.githubApp.processPending();
   };
@@ -14931,12 +14819,7 @@ test("GitHub policy retries temporary collaborator failures and caches only defi
     });
   });
   seed(f.observe, "shared");
-  await f.post(
-    "workflow_job",
-    jobPayload("queued", {
-      labels: ["self-hosted", "linux", "x64", "magickites"],
-    }),
-  );
+  await f.post("workflow_job", jobPayload("queued", { labels: runnerLabels }));
   await f.githubApp.processPending();
   const result = () =>
     f.readRow("SELECT policy_result, evidence_event FROM github_policy");
@@ -14998,12 +14881,7 @@ test("GitHub policy retries a temporary fork lookup outage without persisting an
     });
   });
   seed(f.observe, "shared");
-  await f.post(
-    "workflow_job",
-    jobPayload("queued", {
-      labels: ["self-hosted", "linux", "x64", "magickites"],
-    }),
-  );
+  await f.post("workflow_job", jobPayload("queued", { labels: runnerLabels }));
   await f.githubApp.processPending();
   const result = () =>
     f.readRow("SELECT policy_result, trigger_actor FROM github_policy");
@@ -15052,10 +14930,7 @@ test("GitHub policy resolves an unlinked fork by owner and branch only with one 
   const f = await webhookFixture(async (url, init) => {
     if (url.endsWith("/access_tokens"))
       return JSON.parse(String(init.body)).permissions.pull_requests
-        ? Response.json({
-            token: "read-pulls",
-            expires_at: "2030-01-01T00:00:00Z",
-          })
+        ? pollToken("read-pulls")
         : pollToken();
     if (url.includes("/attempts/"))
       return Response.json({
@@ -15076,11 +14951,7 @@ test("GitHub policy resolves an unlinked fork by owner and branch only with one 
   });
   seed(f.observe, "shared");
   for (let i = 0; i < results.length; i++) {
-    const fields = {
-      id: 200 + i,
-      run_id: 100 + i,
-      labels: ["self-hosted", "linux", "x64", "magickites"],
-    };
+    const fields = { id: 200 + i, run_id: 100 + i, labels: runnerLabels };
     await f.post("workflow_job", jobPayload("queued", fields));
     await f.githubApp.processPending();
   }
