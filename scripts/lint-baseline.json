@@ -327,7 +327,7 @@
       "typescript(no-non-null-assertion)": 1
     },
     "apps/web/pool-create.test.tsx": {
-      "typescript(no-non-null-assertion)": 17,
+      "typescript(no-non-null-assertion)": 12,
       "unicorn(no-array-reverse)": 1
     },
     "apps/web/pool-create.tsx": {
@@ -347,11 +347,11 @@
       "eslint(no-shadow)": 1
     },
     "apps/web/pool-power.test.tsx": {
-      "typescript(no-non-null-assertion)": 17,
+      "typescript(no-non-null-assertion)": 3,
       "unicorn(no-array-reverse)": 1
     },
     "apps/web/pool-settings.test.tsx": {
-      "typescript(no-non-null-assertion)": 5,
+      "typescript(no-non-null-assertion)": 4,
       "unicorn(no-array-reverse)": 1
     },
     "apps/web/pool-settings.tsx": {
