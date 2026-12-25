@@ -27,6 +27,8 @@ import {
   buildRegionalTransferComparison,
   formatTransferGb,
 } from "./savings-model.ts";
+import { analyticsReport, analyticsSeries } from "./tests/analytics-report.ts";
+import { hides, shows } from "./tests/markup.ts";
 import { DetailList } from "./ui/technical-details.tsx";
 import { UsageDetails, type UsageResponse } from "./usage.tsx";
 import {
@@ -35,6 +37,8 @@ import {
   type PoolJobInsightsView,
 } from "./usage-model.ts";
 
+const day = 86_400_000;
+const hour = 3_600_000;
 const queryKey = [
   "savings",
   "/v1/analytics?range=7d&group=runner&metrics=cpuPeak,ramPeak&pool=pool-a",
@@ -56,6 +60,56 @@ const sizingView = (
   );
   return row + renderToStaticMarkup(<DetailList items={details} />);
 };
+
+/** One hourly reading per pool for each metric, in the last hour before `to`. */
+const poolReports = (
+  metrics: Record<string, Record<string, number>>,
+  from = 0,
+  to = hour,
+  labels: Record<string, string> = {},
+) =>
+  Object.fromEntries(
+    Object.entries(metrics).map(([metric, pools]) => [
+      metric,
+      analyticsReport({
+        from,
+        to,
+        width: hour,
+        current: Object.entries(pools).map(([id, value]) =>
+          analyticsSeries(id, [value], {
+            from: to - hour,
+            label: labels[id] ?? id,
+          }),
+        ),
+      }),
+    ]),
+  );
+/** Caches the last seven full days of pool readings where Savings looks for them. */
+const cachePoolWeek = (
+  metrics: Record<string, Record<string, number>>,
+  labels?: Record<string, string>,
+) => {
+  const to = Math.floor(Date.now() / day) * day;
+  const from = to - 7 * day;
+  queries.setQueryData(
+    [
+      "savings",
+      `/v1/analytics?from=${from}&to=${to}&group=pool&metrics=cost,idleCost,busyCost,passed,failed,perJob,perBuildMinute`,
+    ],
+    { ...empty, reports: poolReports(metrics, from, to, labels) },
+  );
+};
+const listedPools = (...ids: string[]) =>
+  ids.map((id) => ({
+    id,
+    name: id.toUpperCase(),
+    region: "DE",
+    runners: null,
+  })) as unknown as Pool[];
+const renderSavings = (
+  pools: Pool[],
+  props: Partial<Parameters<typeof Savings>[0]> = {},
+) => renderToStaticMarkup(<Savings pools={pools} {...props} />);
 
 afterEach(() => {
   queries.removeQueries({ queryKey, exact: true });
@@ -81,21 +135,16 @@ test("only an observed pool mounts the sizing query, even when the runner list i
 });
 
 test("historical peaks and retry are available only while the pool is observed", async () => {
-  const points = Array.from({ length: 6 }, (_, at) => ({
-    at,
-    value: 1,
-    samples: 1,
-  }));
-  const cpuPeak = {
-    from: 0,
+  const cpuPeak = analyticsReport({
     to: 6,
     width: 1,
-    rateCardMissing: false,
-    previous: null,
-    events: [],
-    moreEvents: false,
-    current: [{ id: "retired", label: "Retired runner", points }],
-  };
+    current: [
+      analyticsSeries("retired", [1, 1, 1, 1, 1, 1], {
+        label: "Retired runner",
+        width: 1,
+      }),
+    ],
+  });
   queries.setQueryData(queryKey, { ...empty, reports: { cpuPeak } });
   // Keep the failed refresh cached until the server render, which has no mounted observers.
   await expect(
@@ -109,37 +158,26 @@ test("historical peaks and retry are available only while the pool is observed",
   ).rejects.toThrow("offline");
 
   const paused = render(null);
-  expect(paused).toContain("Runner list missing");
-  expect(paused).not.toContain("CPU peaked");
-  expect(paused).not.toContain("Retry");
+  shows(paused, "Runner list missing");
+  hides(paused, "CPU peaked", "Retry");
   const observed = sizingView();
-  expect(observed).toContain("Retry");
-  expect(observed).not.toContain("No runners are running");
-  expect(observed).toContain("1 core");
-  expect(observed).toContain("Refresh failed");
+  shows(observed, "Retry");
+  hides(observed, "No runners are running");
+  shows(observed, "1 core", "Refresh failed");
 });
 
 test("ephemeral pools with sparse samples or seriesLimited still size with low confidence and job telemetry guardrails", () => {
   // Sparse ephemeral runner (only 2 intervals) + seriesLimited -> still renders recommendation with Low confidence badge.
-  const sparsePeak = {
-    from: 0,
+  const sparsePeak = analyticsReport({
     to: 2,
     width: 1,
-    rateCardMissing: false,
-    previous: null,
-    events: [],
-    moreEvents: false,
     current: [
-      {
-        id: "ephemeral-1",
+      analyticsSeries("ephemeral-1", [0.8, 1.0], {
         label: "Ephemeral",
-        points: [
-          { at: 0, value: 0.8, samples: 1 },
-          { at: 1, value: 1.0, samples: 1 },
-        ],
-      },
+        width: 1,
+      }),
     ],
-  };
+  });
   queries.setQueryData(queryKey, {
     ...empty,
     seriesLimited: ["cpuPeak"],
@@ -164,11 +202,10 @@ test("ephemeral pools with sparse samples or seriesLimited still size with low c
     resourceLimits: { cpuMillis: 2000, memoryMiB: 2048 },
     jobInsights: insights,
   });
-  expect(riskyHtml).toContain("Low confidence · 2 readings · 5 jobs");
-  expect(riskyHtml).toContain("Memory may run out");
-  expect(riskyHtml).toContain("Increase memory instead of shrinking");
-  expect(riskyHtml).toContain("CPU is the limit");
-  expect(riskyHtml).toContain("CPU pressure");
+  shows(riskyHtml, "Low confidence · 2 readings · 5 jobs");
+  shows(riskyHtml, "Memory may run out");
+  shows(riskyHtml, "Increase memory instead of shrinking", "CPU is the limit");
+  shows(riskyHtml, "CPU pressure");
 
   // When already at Bunny runner ceiling, renders ceiling-specific guidance instead of suggesting raising to the same value.
   const ceilingHtml = sizingView({
@@ -185,122 +222,72 @@ test("ephemeral pools with sparse samples or seriesLimited still size with low c
     rateCard: { cpuCoreHour: 20_000, ramBlockHour: 1_000 },
     monthlyRunnerHours: 100,
   });
-  expect(cleanHtml).toContain("Low confidence · 2 readings");
-  expect(cleanHtml).toContain("75% spare");
-  expect(cleanHtml).toContain("Potential monthly savings");
+  shows(cleanHtml, "Low confidence · 2 readings", "75% spare");
+  shows(cleanHtml, "Potential monthly savings");
   const incomplete = sizingView({
     resourceLimits: { cpuMillis: 4000, memoryMiB: 4096 },
     insightsMissing: true,
   });
-  expect(incomplete).toContain("CPU peak");
-  expect(incomplete).not.toContain("1.25 cores");
-  expect(incomplete).not.toContain("1.25 GB");
-  expect(incomplete).not.toContain("Potential monthly savings");
+  shows(incomplete, "CPU peak");
+  hides(incomplete, "1.25 cores", "1.25 GB", "Potential monthly savings");
 });
 
 test("PoolEfficiencyLeaderboard renders plain-language scale-to-zero action only on eligible idle-waste pools", () => {
-  const poolSeries = (entries: Array<[string, number[]]>) => ({
-    from: 0,
-    to: 3600_000,
-    width: 3600_000,
-    rateCardMissing: false,
-    previous: null,
-    events: [],
-    moreEvents: false,
-    current: entries.map(([id, vals]) => ({
+  const pools = (
+    [
+      ["pool-idle", "Idle Pool", "DE", 3, 3, "fixed", 3],
+      ["pool-lean", "Lean Pool", "NY", 1, 1, "queue", 3],
+      ["pool-busy-only", "Busy Pool", "SG", 2, 2, "fixed", 2],
+      ["pool-fresh", "Fresh Pool", "LA", 1, 0, "fixed", 2],
+      ["pool-unconfigured", "Zero Max Pool", "UK", null, 0, null, 0],
+    ] as const
+  ).map(
+    ([
       id,
-      label: id,
-      points: vals.map((value, i) => ({ at: i * 3600_000, value, samples: 1 })),
-    })),
-  });
-  const pools = [
-    {
-      id: "pool-idle",
-      name: "Idle Pool",
-      region: "DE",
-      desired: 3,
-      observed: 3,
-      scalingMode: "fixed",
-      effectiveOperatingMaximum: 3,
-    },
-    {
-      id: "pool-lean",
-      name: "Lean Pool",
-      region: "NY",
-      desired: 1,
-      observed: 1,
-      scalingMode: "queue",
-      effectiveOperatingMaximum: 3,
-    },
-    {
-      id: "pool-busy-only",
-      name: "Busy Pool",
-      region: "SG",
-      desired: 2,
-      observed: 2,
-      scalingMode: "fixed",
-      effectiveOperatingMaximum: 2,
-    },
-    {
-      id: "pool-fresh",
-      name: "Fresh Pool",
-      region: "LA",
-      desired: 1,
-      observed: 0,
-      scalingMode: "fixed",
-      effectiveOperatingMaximum: 2,
-    },
-    {
-      id: "pool-unconfigured",
-      name: "Zero Max Pool",
-      region: "UK",
-      desired: null,
-      observed: 0,
-      scalingMode: null,
-      effectiveOperatingMaximum: 0,
-    },
-  ] as unknown as Pool[];
-  const rows = buildPoolLeaderboard(pools, {
-    cost: poolSeries([
-      ["pool-idle", [12]],
-      ["pool-lean", [4]],
-      ["pool-busy-only", [6]],
-    ]),
-    idleCost: poolSeries([
-      ["pool-idle", [9]],
-      ["pool-lean", [0.5]],
-      ["pool-busy-only", [0]],
-    ]),
-    busyCost: poolSeries([
-      ["pool-idle", [3]],
-      ["pool-lean", [3.5]],
-      ["pool-busy-only", [6]],
-    ]),
-    passed: poolSeries([
-      ["pool-idle", [4]],
-      ["pool-lean", [8]],
-      ["pool-busy-only", [10]],
-    ]),
-    failed: poolSeries([
-      ["pool-idle", [1]],
-      ["pool-lean", [0]],
-      ["pool-busy-only", [0]],
-    ]),
-    perBuildMinute: poolSeries([
-      ["pool-idle", [0.12]],
-      ["pool-lean", [0.02]],
-      ["pool-busy-only", [0.05]],
-    ]),
-  });
+      name,
+      region,
+      desired,
+      observed,
+      scalingMode,
+      effectiveOperatingMaximum,
+    ]) => ({
+      id,
+      name,
+      region,
+      desired,
+      observed,
+      scalingMode,
+      effectiveOperatingMaximum,
+    }),
+  ) as unknown as Pool[];
+  const rows = buildPoolLeaderboard(
+    pools,
+    poolReports({
+      cost: { "pool-idle": 12, "pool-lean": 4, "pool-busy-only": 6 },
+      idleCost: { "pool-idle": 9, "pool-lean": 0.5, "pool-busy-only": 0 },
+      busyCost: { "pool-idle": 3, "pool-lean": 3.5, "pool-busy-only": 6 },
+      passed: { "pool-idle": 4, "pool-lean": 8, "pool-busy-only": 10 },
+      failed: { "pool-idle": 1, "pool-lean": 0, "pool-busy-only": 0 },
+      perBuildMinute: {
+        "pool-idle": 0.12,
+        "pool-lean": 0.02,
+        "pool-busy-only": 0.05,
+      },
+    }),
+  );
+  const readOnly = {
+    pools,
+    rows,
+    openSettings: () => {},
+  };
+  const editable = {
+    ...readOnly,
+    applyScaleToZero: async () => "ok",
+    onApplyScaleToZero: () => {},
+  };
 
   const html = renderToStaticMarkup(
-    <PoolEfficiencyLeaderboard
-      pools={pools}
-      rows={rows}
-      applyScaleToZero={async () => "ok"}
-      onApplyScaleToZero={() => {}}
-      openSettings={() => {}}
-    />,
+    <PoolEfficiencyLeaderboard {...editable} />,
   );
   expect(html).toContain("Savings by pool");
   expect(html.toLowerCase()).not.toContain("economy");
@@ -326,17 +313,9 @@ test("PoolEfficiencyLeaderboard renders plain-language scale-to-zero action only
   expect(html).not.toContain("<span>Scale to zero after 2 min idle</span>");
   // While a pool saves, its accessible name carries the visible "Saving…" text.
   const saving = renderToStaticMarkup(
-    <PoolEfficiencyLeaderboard
-      pools={pools}
-      rows={rows}
-      busyPoolId={idleRow.poolId}
-      applyScaleToZero={async () => "ok"}
-      onApplyScaleToZero={() => {}}
-      openSettings={() => {}}
-    />,
+    <PoolEfficiencyLeaderboard {...editable} busyPoolId={idleRow.poolId} />,
   );
-  expect(saving).toContain('aria-label="Saving… for Idle Pool"');
-  expect(saving).toContain("<span>Saving…</span>");
+  shows(saving, 'aria-label="Saving… for Idle Pool"', "<span>Saving…</span>");
 
   const rowBlocks = html.match(/<tr[^>]*>[\s\S]*?<\/tr>/g) ?? [];
   const rowFor = (name: string) =>
@@ -371,112 +350,65 @@ test("PoolEfficiencyLeaderboard renders plain-language scale-to-zero action only
     actionCell("Idle Pool").indexOf("Scale to zero for"),
   );
   // Without the scale-to-zero action, the status column is left out.
-  const readOnly = renderToStaticMarkup(
-    <PoolEfficiencyLeaderboard
-      pools={pools}
-      rows={rows}
-      openSettings={() => {}}
-    />,
+  hides(
+    renderToStaticMarkup(<PoolEfficiencyLeaderboard {...readOnly} />),
+    ">Scale to zero</th>",
+    "Already scales to zero",
   );
-  expect(readOnly).not.toContain(">Scale to zero</th>");
-  expect(readOnly).not.toContain("Already scales to zero");
 });
 
+const renderSingle = (overrides: object = {}) => {
+  const pool = {
+    id: "pool-a",
+    name: "Pool A",
+    region: "DE",
+    desired: 2,
+    observed: 2,
+    runners: null,
+    scalingMode: "fixed",
+    effectiveOperatingMaximum: 2,
+    ...overrides,
+  } as unknown as Pool;
+  const html = renderSavings([pool], {
+    applyScaleToZero: async () => "ok",
+    openSettings: () => {},
+  });
+  hides(html.toLowerCase(), "economy");
+  return html;
+};
+
 test("Savings single-pool quick action shows Scale to zero only when eligible and omits Economy wording", () => {
-  const singlePool = (overrides: Record<string, unknown>) =>
-    ({
-      id: "pool-a",
-      name: "Pool A",
-      region: "DE",
-      desired: 2,
-      observed: 2,
-      runners: null,
-      scalingMode: "fixed",
-      effectiveOperatingMaximum: 2,
-      ...overrides,
-    }) as unknown as Pool;
-
-  // Without idle data yet, single-pool card shows plain status instead of an action button.
-  const noDataHtml = renderToStaticMarkup(
-    <Savings
-      pools={[singlePool({})]}
-      applyScaleToZero={async () => "ok"}
-      openSettings={() => {}}
-    />,
-  );
-  expect(noDataHtml.toLowerCase()).not.toContain("economy");
-  expect(noDataHtml).toContain("No idle data yet");
-  expect(noDataHtml).not.toContain('aria-label="Scale to zero for Pool A"');
-
-  // Already on queue mode: shows "Already scales to zero" with no action button.
-  const alreadyHtml = renderToStaticMarkup(
-    <Savings
-      pools={[singlePool({ scalingMode: "queue" })]}
-      applyScaleToZero={async () => "ok"}
-      openSettings={() => {}}
-    />,
-  );
-  expect(alreadyHtml.toLowerCase()).not.toContain("economy");
-  expect(alreadyHtml).toContain("Already scales to zero");
-  expect(alreadyHtml).not.toContain('aria-label="Scale to zero for Pool A"');
-
-  // No policy + maximum 0: shows "Set maximum runners first" with no action button.
-  const zeroMaxHtml = renderToStaticMarkup(
-    <Savings
-      pools={[singlePool({ scalingMode: null, effectiveOperatingMaximum: 0 })]}
-      applyScaleToZero={async () => "ok"}
-      openSettings={() => {}}
-    />,
-  );
-  expect(zeroMaxHtml.toLowerCase()).not.toContain("economy");
-  expect(zeroMaxHtml).toContain("Set maximum runners first");
-  expect(zeroMaxHtml).not.toContain('aria-label="Scale to zero for Pool A"');
+  // Without idle data, in queue mode, or without a policy and a maximum of 0, the card shows plain status instead of an action button.
+  for (const [overrides, status] of [
+    [{}, "No idle data yet"],
+    [{ scalingMode: "queue" }, "Already scales to zero"],
+    [
+      { scalingMode: null, effectiveOperatingMaximum: 0 },
+      "Set maximum runners first",
+    ],
+  ] as const) {
+    const html = renderSingle(overrides);
+    shows(html, status);
+    hides(html, 'aria-label="Scale to zero for Pool A"');
+  }
 
   // Eligible pool with observed idle waste > 0 renders the Scale to zero action with the idle delay as its tooltip.
-  const to = Math.floor(Date.now() / 86_400_000) * 86_400_000;
-  const poolWeekKey = [
-    "savings",
-    `/v1/analytics?from=${to - 7 * 86_400_000}&to=${to}&group=pool&metrics=cost,idleCost,busyCost,passed,failed,perJob,perBuildMinute`,
-  ];
-  const makeSeries = (value: number) => ({
-    from: to - 7 * 86_400_000,
-    to,
-    width: 3_600_000,
-    rateCardMissing: false,
-    previous: null,
-    events: [],
-    moreEvents: false,
-    current: [
-      {
-        id: "pool-a",
-        label: "Pool A",
-        points: [{ at: to - 3_600_000, value, samples: 1 }],
-      },
-    ],
-  });
-  queries.setQueryData(poolWeekKey, {
-    ...empty,
-    reports: {
-      cost: makeSeries(12),
-      idleCost: makeSeries(8),
-      busyCost: makeSeries(4),
+  cachePoolWeek(
+    {
+      cost: { "pool-a": 12 },
+      idleCost: { "pool-a": 8 },
+      busyCost: { "pool-a": 4 },
     },
-  });
+    { "pool-a": "Pool A" },
+  );
   try {
-    const eligibleHtml = renderToStaticMarkup(
-      <Savings
-        pools={[singlePool({})]}
-        applyScaleToZero={async () => "ok"}
-        openSettings={() => {}}
-      />,
-    );
-    expect(eligibleHtml.toLowerCase()).not.toContain("economy");
-    expect(eligibleHtml).toContain('aria-label="Scale to zero for Pool A"');
-    expect(eligibleHtml).toContain(
+    shows(
+      renderSingle(),
+      'aria-label="Scale to zero for Pool A"',
       'data-hint="Scale to zero after 2 min idle"',
     );
   } finally {
-    queries.removeQueries({ queryKey: poolWeekKey, exact: true });
+    queries.removeQueries({ queryKey: ["savings"] });
   }
 });
 
@@ -490,27 +422,20 @@ test("runScaleToZeroApply catches rejections and planSavingsRefresh avoids disab
     }),
   ).toBe("Could not save scale-to-zero policy for Idle Pool.");
 
-  // Same hour with no pools: do not force disabled poolWeek refetch.
-  expect(planSavingsRefresh(3_600_000, 3_600_000, 0)).toEqual({
-    updateTo: null,
-    refetchUsage: true,
-    refetchWeek: true,
-    refetchPoolWeek: false,
-  });
-  // Same hour with pools: refetch both week and poolWeek.
-  expect(planSavingsRefresh(3_600_000, 3_600_000, 2)).toEqual({
-    updateTo: null,
-    refetchUsage: true,
-    refetchWeek: true,
-    refetchPoolWeek: true,
-  });
-  // Hour rolled over: update `to` and let the new query keys fetch instead of refetching stale keys.
-  expect(planSavingsRefresh(3_600_000, 7_200_000, 2)).toEqual({
-    updateTo: 7_200_000,
-    refetchUsage: true,
-    refetchWeek: false,
-    refetchPoolWeek: false,
-  });
+  for (const [now, poolCount, updateTo, refetchWeek, refetchPoolWeek] of [
+    // Same hour with no pools: do not force disabled poolWeek refetch.
+    [hour, 0, null, true, false],
+    // Same hour with pools: refetch both week and poolWeek.
+    [hour, 2, null, true, true],
+    // Hour rolled over: update `to` and let the new query keys fetch instead of refetching stale keys.
+    [2 * hour, 2, 2 * hour, false, false],
+  ] as const)
+    expect(planSavingsRefresh(hour, now, poolCount)).toEqual({
+      updateTo,
+      refetchUsage: true,
+      refetchWeek,
+      refetchPoolWeek,
+    });
 
   // Monthly runner-hour extrapolation is suppressed whenever forecastUnavailable is non-null.
   const start = Date.UTC(2026, 10, 1);
@@ -518,33 +443,25 @@ test("runScaleToZeroApply catches rejections and planSavingsRefresh avoids disab
   const baseUsage = {
     period: { start, end, current: true },
     estimate: {
-      through: start + 10 * 86_400_000,
+      through: start + 10 * day,
       pools: [{ poolId: "pool-a", runnerHours: 20 }],
       forecastUnavailable: null,
     },
   } as unknown as UsageResponse;
   expect(projectMonthlyRunnerHours(baseUsage, "pool-a")).toBeCloseTo(60, 6);
-  expect(
-    projectMonthlyRunnerHours(
-      {
-        ...baseUsage,
-        estimate: { ...baseUsage.estimate, forecastUnavailable: "too-early" },
-      },
-      "pool-a",
-    ),
-  ).toBeNull();
-  expect(
-    projectMonthlyRunnerHours(
-      {
-        ...baseUsage,
-        estimate: {
-          ...baseUsage.estimate,
-          forecastUnavailable: "insufficient-coverage",
+  for (const forecastUnavailable of [
+    "too-early",
+    "insufficient-coverage",
+  ] as const)
+    expect(
+      projectMonthlyRunnerHours(
+        {
+          ...baseUsage,
+          estimate: { ...baseUsage.estimate, forecastUnavailable },
         },
-      },
-      "pool-a",
-    ),
-  ).toBeNull();
+        "pool-a",
+      ),
+    ).toBeNull();
 });
 
 test("buildTransferDonutOptions uses theme palette tokens for donut slices and tooltips in light and dark themes", () => {
@@ -657,115 +574,80 @@ test("buildTransferDonutOptions uses theme palette tokens for donut slices and t
       totalLabel={comparison.formattedTotal}
     />,
   );
-  expect(donutHtml).toContain("h-52 w-full");
-  expect(donutHtml).toContain('role="img"');
+  shows(donutHtml, "h-52 w-full", 'role="img"');
   expect(donutHtml).toContain(
     'aria-label="Data sent out by pricing region: 12.4 GB total. Europe and North America 10 GB (81%), Asia and Oceania 2.4 GB (19%)"',
   );
-  expect(donutHtml).toContain(">12.4 GB</strong>");
+  shows(donutHtml, ">12.4 GB</strong>");
 });
+
+const renderTransfer = (
+  input: Parameters<typeof buildRegionalTransferComparison>[0],
+) =>
+  renderToStaticMarkup(
+    <RegionalTransferCard
+      comparison={buildRegionalTransferComparison(input)}
+    />,
+  );
 
 test("RegionalTransferCard renders compact empty and low-traffic states with dynamic threshold and accessible exact values", () => {
   const threshold = formatTransferGb(LOW_TRANSFER_THRESHOLD_GB);
-  const emptyHtml = renderToStaticMarkup(
-    <RegionalTransferCard
-      comparison={buildRegionalTransferComparison({
-        totalEgressGb: 0,
-        savedEgressMicrodollarsPerGb: null,
-      })}
-    />,
-  );
-  expect(emptyHtml).toContain("Data sent out, by region");
-  expect(emptyHtml).toContain('data-state="empty"');
-  expect(emptyHtml).toContain("0 MB");
-  expect(emptyHtml).toContain("No data sent out this month.");
-  expect(emptyHtml).toContain("Bunny regional prices");
-  expect(emptyHtml).not.toContain("Loading chart");
-  expect(emptyHtml).not.toContain("Regional data price comparison");
-  expect(emptyHtml).toContain(regionalEgress.source);
-  expect(emptyHtml).toContain(`checked ${regionalEgress.checked}`);
+  const emptyHtml = renderTransfer({
+    totalEgressGb: 0,
+    savedEgressMicrodollarsPerGb: null,
+  });
+  shows(emptyHtml, "Data sent out, by region", 'data-state="empty"', "0 MB");
+  shows(emptyHtml, "No data sent out this month.", "Bunny regional prices");
+  hides(emptyHtml, "Loading chart", "Regional data price comparison");
+  shows(emptyHtml, regionalEgress.source, `checked ${regionalEgress.checked}`);
 
-  const lowHtml = renderToStaticMarkup(
-    <RegionalTransferCard
-      comparison={buildRegionalTransferComparison({
-        totalEgressGb: 0.0002,
-        regions: [{ region: "DE", egressGb: 0.0002 }],
-        savedEgressMicrodollarsPerGb: 10_000,
-      })}
-    />,
-  );
-  expect(lowHtml).toContain('data-state="low"');
-  expect(lowHtml).toContain("200 KB");
-  expect(lowHtml).toContain(">Custom price $0.01/GB<");
-  expect(lowHtml).toContain(`under ${threshold}`);
-  expect(lowHtml).toContain("&lt; $0.01");
-  expect(lowHtml).toContain('data-slot="tooltip-trigger"');
-  expect(lowHtml).toContain('aria-label="&lt; $0.01 (Exact: $0.000002)"');
-  expect(lowHtml).not.toContain("0.00 GB");
-  expect(lowHtml).not.toContain("Loading chart");
-  expect(lowHtml).toContain(regionalEgress.source);
-  expect(lowHtml).toContain(`checked ${regionalEgress.checked}`);
+  const lowHtml = renderTransfer({
+    totalEgressGb: 0.0002,
+    regions: [{ region: "DE", egressGb: 0.0002 }],
+    savedEgressMicrodollarsPerGb: 10_000,
+  });
+  shows(lowHtml, 'data-state="low"', "200 KB", ">Custom price $0.01/GB<");
+  shows(lowHtml, `under ${threshold}`, "&lt; $0.01");
+  shows(lowHtml, 'data-slot="tooltip-trigger"');
+  shows(lowHtml, 'aria-label="&lt; $0.01 (Exact: $0.000002)"');
+  hides(lowHtml, "0.00 GB", "Loading chart");
+  shows(lowHtml, regionalEgress.source, `checked ${regionalEgress.checked}`);
 });
 
 test("RegionalTransferCard renders month-to-date labels, lazy donut slot, keyboard-accessible sub-cent costs, and source footnote", () => {
   // Small active transfer (5 MB): adaptive MB unit + keyboard-focusable < $0.01 with exact detail.
-  const subCentHtml = renderToStaticMarkup(
-    <RegionalTransferCard
-      comparison={buildRegionalTransferComparison({
-        totalEgressGb: 0.005,
-        regions: [{ region: "DE", egressGb: 0.005 }],
-        savedEgressMicrodollarsPerGb: 10_000,
-      })}
-    />,
-  );
-  expect(subCentHtml).toContain("5 MB");
-  expect(subCentHtml).not.toContain("0.00 GB");
-  expect(subCentHtml).toContain("&lt; $0.01");
-  expect(subCentHtml).toContain('data-slot="tooltip-trigger"');
-  expect(subCentHtml).toContain('aria-label="&lt; $0.01 (Exact: $0.00005)"');
+  const subCentHtml = renderTransfer({
+    totalEgressGb: 0.005,
+    regions: [{ region: "DE", egressGb: 0.005 }],
+    savedEgressMicrodollarsPerGb: 10_000,
+  });
+  shows(subCentHtml, "5 MB");
+  hides(subCentHtml, "0.00 GB");
+  shows(subCentHtml, "&lt; $0.01", 'data-slot="tooltip-trigger"');
+  shows(subCentHtml, 'aria-label="&lt; $0.01 (Exact: $0.00005)"');
   expect(subCentHtml).toMatch(
     /Loading chart|role="img" aria-label="Data sent out by pricing region/,
   );
-  expect(subCentHtml).toContain("Custom price");
-  expect(subCentHtml).toContain("Estimated cost");
-  expect(subCentHtml).not.toContain("Est. month cost");
-  expect(subCentHtml).not.toContain("/mo");
+  shows(subCentHtml, "Custom price", "Estimated cost");
+  hides(subCentHtml, "Est. month cost", "/mo");
 
   // Multi-region active transfer renders both pricing zones, highlights current rate, shows to-date diffs, and keeps footnote.
-  const multiHtml = renderToStaticMarkup(
-    <RegionalTransferCard
-      comparison={buildRegionalTransferComparison({
-        totalEgressGb: 12.4,
-        regions: [
-          { region: "DE", egressGb: 6.2 },
-          { region: "NY", egressGb: 3.8 },
-          { region: "SG", egressGb: 2.4 },
-        ],
-        savedEgressMicrodollarsPerGb: 10_000,
-      })}
-    />,
-  );
-  expect(multiHtml).toContain("12.4 GB");
-  expect(multiHtml).toContain("Sent");
-  expect(multiHtml).toContain("Data sent out by region");
-  expect(multiHtml).toContain("DE, NY");
-  expect(multiHtml).toContain(">SG<");
-  expect(multiHtml).toContain("Price comparison by region");
-  expect(multiHtml).toContain("Estimated cost");
-  expect(multiHtml).not.toContain("Est. month cost");
-  expect(multiHtml).not.toContain("/mo");
-  expect(multiHtml).toContain("+$0.25");
-  expect(multiHtml).toContain("Exact difference: +$0.248");
-  expect(multiHtml).toContain("Custom price");
-  expect(multiHtml).toContain("+$0.02/GB");
-  expect(multiHtml).toContain("+$0.035/GB");
-  expect(multiHtml).toContain("+$0.05/GB");
-  expect(multiHtml).toContain("$0.12");
-  expect(multiHtml).toContain("$0.37");
-  expect(multiHtml).toContain("$0.56");
-  expect(multiHtml).toContain("$0.74");
-  expect(multiHtml).toContain(regionalEgress.source);
-  expect(multiHtml).toContain(`checked ${regionalEgress.checked}`);
+  const multiHtml = renderTransfer({
+    totalEgressGb: 12.4,
+    regions: [
+      { region: "DE", egressGb: 6.2 },
+      { region: "NY", egressGb: 3.8 },
+      { region: "SG", egressGb: 2.4 },
+    ],
+    savedEgressMicrodollarsPerGb: 10_000,
+  });
+  shows(multiHtml, "12.4 GB", "Sent", "Data sent out by region", "DE, NY");
+  shows(multiHtml, ">SG<", "Price comparison by region", "Estimated cost");
+  hides(multiHtml, "Est. month cost", "/mo");
+  shows(multiHtml, "+$0.25", "Exact difference: +$0.248", "Custom price");
+  shows(multiHtml, "+$0.02/GB", "+$0.035/GB", "+$0.05/GB", "$0.12", "$0.37");
+  shows(multiHtml, "$0.56", "$0.74", regionalEgress.source);
+  shows(multiHtml, `checked ${regionalEgress.checked}`);
   expect(multiHtml.toLowerCase()).not.toContain("ceiling");
 });
 
@@ -774,83 +656,81 @@ const renderRegion = (data: UsageResponse) =>
     <UsageDetails tab="by-region" pool="" budgets={null} data={data} />,
   );
 
+const makeTotals = (egressGb: number) => ({
+  coreHours: 1,
+  ramBlockHours: 16,
+  ramGbHours: 1,
+  egressGb,
+  runnerHours: 1,
+  expectedPodMinutes: 60,
+  completePodMinutes: 60,
+  unpricedPodMinutes: 0,
+  pricedMinutes: { cpu: 60, ram: 60, egress: 60, any: 60 },
+  cost: {
+    cpu: 20_000,
+    ram: 16_000,
+    egress: Math.round(egressGb * 10_000),
+    total: 36_000 + Math.round(egressGb * 10_000),
+  },
+});
+
+const regionalUsage = (
+  egressGb: number,
+  regions: Array<{ region: string; egressGb: number }>,
+) =>
+  ({
+    period: {
+      start: Date.UTC(2026, 11, 1),
+      end: Date.UTC(2027, 0, 1),
+      current: true,
+    },
+    estimate: {
+      through: Date.UTC(2026, 11, 10),
+      totals: makeTotals(egressGb),
+      pools: [],
+      regions: regions.map((r) => ({
+        region: r.region,
+        ...makeTotals(r.egressGb),
+      })),
+      complete: true,
+      forecast: null,
+      forecastUnavailable: "too-early" as const,
+      source: "validated-estimate" as const,
+      measured: true,
+      lastCollectedAt: Date.UTC(2026, 11, 10),
+    },
+    rateCards: [
+      {
+        effectiveFrom: 0,
+        cpuCoreHour: 20_000,
+        ramBlockHour: 1_000,
+        egressGb: 10_000,
+      },
+    ],
+    provider: { monthlyCost: null, apps: 0, observedAt: null, note: "" },
+    assumptions: [],
+  }) as unknown as UsageResponse;
+
 test("Only Costs by region shows transfer for measured zero and multi-region traffic", () => {
   const usageKey = ["savings", "/v1/usage?"];
-  const makeTotals = (egressGb: number) => ({
-    coreHours: 1,
-    ramBlockHours: 16,
-    ramGbHours: 1,
-    egressGb,
-    runnerHours: 1,
-    expectedPodMinutes: 60,
-    completePodMinutes: 60,
-    unpricedPodMinutes: 0,
-    pricedMinutes: { cpu: 60, ram: 60, egress: 60, any: 60 },
-    cost: {
-      cpu: 20_000,
-      ram: 16_000,
-      egress: Math.round(egressGb * 10_000),
-      total: 36_000 + Math.round(egressGb * 10_000),
-    },
-  });
-  const baseUsage = (
-    egressGb: number,
-    regions: Array<{ region: string; egressGb: number }>,
-  ) =>
-    ({
-      period: {
-        start: Date.UTC(2026, 11, 1),
-        end: Date.UTC(2027, 0, 1),
-        current: true,
-      },
-      estimate: {
-        through: Date.UTC(2026, 11, 10),
-        totals: makeTotals(egressGb),
-        pools: [],
-        regions: regions.map((r) => ({
-          region: r.region,
-          ...makeTotals(r.egressGb),
-        })),
-        complete: true,
-        forecast: null,
-        forecastUnavailable: "too-early" as const,
-        source: "validated-estimate" as const,
-        measured: true,
-        lastCollectedAt: Date.UTC(2026, 11, 10),
-      },
-      rateCards: [
-        {
-          effectiveFrom: 0,
-          cpuCoreHour: 20_000,
-          ramBlockHour: 1_000,
-          egressGb: 10_000,
-        },
-      ],
-      provider: { monthlyCost: null, apps: 0, observedAt: null, note: "" },
-      assumptions: [],
-    }) as unknown as UsageResponse;
 
-  const zeroHtml = renderRegion(baseUsage(0, []));
-  expect(zeroHtml).toContain("Data sent out, by region");
-  expect(zeroHtml).toContain('data-state="empty"');
-  expect(zeroHtml).toContain("0 MB");
-  const missing = baseUsage(0, []);
+  const zeroHtml = renderRegion(regionalUsage(0, []));
+  shows(zeroHtml, "Data sent out, by region", 'data-state="empty"', "0 MB");
+  const missing = regionalUsage(0, []);
   missing.estimate.totals.pricedMinutes.egress = 0;
   missing.estimate.totals.completePodMinutes = 0;
   expect(renderRegion(missing)).not.toContain("0 MB");
   expect(renderRegion(missing)).toContain("No transfer measurements");
-  const small = baseUsage(0.00006, [{ region: "DE", egressGb: 0.00006 }]);
+  const small = regionalUsage(0.00006, [{ region: "DE", egressGb: 0.00006 }]);
   small.estimate.complete = false;
   expect(renderRegion(small)).toContain("Partial coverage");
   expect(renderRegion(small)).toContain("60 KB");
-  const active = baseUsage(4.5, [
+  const active = regionalUsage(4.5, [
     { region: "DE", egressGb: 3.5 },
     { region: "BR", egressGb: 1 },
   ]);
   const activeHtml = renderRegion(active);
-  expect(activeHtml).toContain("4.5 GB");
-  expect(activeHtml).toContain("Europe and North America");
-  expect(activeHtml).toContain("South America");
+  shows(activeHtml, "4.5 GB", "Europe and North America", "South America");
   expect(activeHtml).toMatch(
     /Loading chart|role="img" aria-label="Data sent out by pricing region/,
   );
@@ -862,8 +742,8 @@ test("Only Costs by region shows transfer for measured zero and multi-region tra
       { id: "pool-a", name: "Pool A", runners: null },
       { id: "pool-b", name: "Pool B", runners: null },
     ] as unknown as Pool[];
-    const savings = renderToStaticMarkup(<Savings pools={pools} />);
-    const sizing = renderToStaticMarkup(<Savings pools={pools} sizingPage />);
+    const savings = renderSavings(pools);
+    const sizing = renderSavings(pools, { sizingPage: true });
     expect(savings).not.toContain("Price comparison by region");
     expect(savings.match(/<table /g)).toHaveLength(1);
     expect(savings).toContain('href="#/savings/sizing"');
@@ -872,93 +752,60 @@ test("Only Costs by region shows transfer for measured zero and multi-region tra
     );
     expect(savings).toContain("Savings opportunity");
     expect(savings).not.toContain("Suggested CPU");
-    expect(sizing).toContain("Suggested CPU");
-    expect(sizing).toContain("Suggested memory");
-    expect(sizing).toContain("Pool A");
-    expect(sizing).toContain("Pool B");
-    expect(sizing).not.toContain("Savings opportunity");
-    expect(sizing).not.toContain("Price comparison by region");
+    shows(sizing, "Suggested CPU", "Suggested memory", "Pool A", "Pool B");
+    hides(sizing, "Savings opportunity", "Price comparison by region");
   } finally {
     queries.removeQueries({ queryKey: ["savings"] });
   }
 });
 
-const point = (at: number, value: number, samples = 1) => ({
-  at,
-  value,
-  samples,
-});
-const series = (at: number, value: number, samples = 1) => [
-  { id: "fleet", label: "Fleet", points: [point(at, value, samples)] },
+const series = (from: number, value: number, samples = 1) => [
+  {
+    id: "fleet",
+    label: "Fleet",
+    points: [{ at: from, value, samples }],
+  },
 ];
 
 test("spend reduction needs consecutive, fully priced windows and accepts genuine zeros", () => {
-  const report = {
+  const report = analyticsReport({
     from: 1,
     to: 2,
     width: 1,
     current: series(1, 2),
     previous: { from: 0, to: 1, series: series(0, 3) },
-    events: [],
-    moreEvents: false,
-    rateCardMissing: false,
-  };
-  expect(spendReduction(report)).toBe(1);
-  expect(spendReduction({ ...report, current: series(1, 5) })).toBe(-2);
-  expect(spendReduction({ ...report, current: series(1, 3) })).toBe(0);
-  expect(spendReduction({ ...report, current: series(1, 0) })).toBe(3);
-  expect(spendReduction({ ...report, current: series(1, 0, 0) })).toBeNull();
-  expect(spendReduction({ ...report, rateCardMissing: true })).toBeNull();
-  expect(spendReduction({ ...report, previous: null })).toBeNull();
-  expect(
-    spendReduction({
-      ...report,
-      current: [
-        {
-          id: "fleet",
-          label: "Fleet",
-          points: [{ ...point(1, 2), sourceTo: 1.5 }],
-        },
-      ],
-    }),
-  ).toBeNull();
+  });
+  const partial = [
+    {
+      id: "fleet",
+      label: "Fleet",
+      points: [{ at: 1, value: 2, samples: 1, sourceTo: 1.5 }],
+    },
+  ];
+  for (const [change, reduction] of [
+    [{}, 1],
+    [{ current: series(1, 5) }, -2],
+    [{ current: series(1, 3) }, 0],
+    [{ current: series(1, 0) }, 3],
+    [{ current: series(1, 0, 0) }, null],
+    [{ rateCardMissing: true }, null],
+    [{ previous: null }, null],
+    [{ current: partial }, null],
+  ] as const)
+    expect(
+      spendReduction({ ...report, ...change } as typeof report),
+      JSON.stringify(change),
+    ).toBe(reduction);
 });
 
 test("Savings headline idle cost is the sum of the pool rows, and each card states its baseline", () => {
-  const to = Math.floor(Date.now() / 86_400_000) * 86_400_000;
-  const poolWeekKey = [
-    "savings",
-    `/v1/analytics?from=${to - 7 * 86_400_000}&to=${to}&group=pool&metrics=cost,idleCost,busyCost,passed,failed,perJob,perBuildMinute`,
-  ];
-  const report = (values: Record<string, number>) => ({
-    from: to - 7 * 86_400_000,
-    to,
-    width: 3_600_000,
-    rateCardMissing: false,
-    previous: null,
-    events: [],
-    moreEvents: false,
-    current: Object.entries(values).map(([id, value]) => ({
-      id,
-      label: id,
-      points: [{ at: to - 3_600_000, value, samples: 1 }],
-    })),
-  });
-  const pools = ["pool-a", "pool-b", "pool-c"].map((id) => ({
-    id,
-    name: id.toUpperCase(),
-    region: "DE",
-    runners: null,
-  })) as unknown as Pool[];
-  queries.setQueryData(poolWeekKey, {
-    ...empty,
-    reports: {
-      cost: report({ "pool-a": 10, "pool-b": 6 }),
-      idleCost: report({ "pool-a": 3, "pool-b": 2 }),
-    },
+  const pools = listedPools("pool-a", "pool-b", "pool-c");
+  cachePoolWeek({
+    cost: { "pool-a": 10, "pool-b": 6 },
+    idleCost: { "pool-a": 3, "pool-b": 2 },
   });
   try {
-    const html = renderToStaticMarkup(<Savings pools={pools} />);
+    const html = renderSavings(pools);
     const card = (label: string) =>
       html.match(
         new RegExp(
@@ -969,8 +816,7 @@ test("Savings headline idle cost is the sum of the pool rows, and each card stat
     const idle = card("Idle cost (last 7 days)");
     expect(idle?.[0]).toContain(">$5.00<");
     expect(idle?.[1]).toBe("Sum of 2 of 3 pools");
-    expect(html).toContain(">$3.00<");
-    expect(html).toContain(">$2.00<");
+    shows(html, ">$3.00<", ">$2.00<");
     const opportunity = card("Savings opportunity");
     expect(opportunity?.[0]).toContain(">$2.50<");
     expect(opportunity?.[1]).toBe("50% of idle time removed");
@@ -987,41 +833,14 @@ test("Savings headline idle cost is the sum of the pool rows, and each card stat
 });
 
 test("Savings keeps a deleted pool's past spend under its stored name, as a label rather than a link", () => {
-  const to = Math.floor(Date.now() / 86_400_000) * 86_400_000;
-  const poolWeekKey = [
-    "savings",
-    `/v1/analytics?from=${to - 7 * 86_400_000}&to=${to}&group=pool&metrics=cost,idleCost,busyCost,passed,failed,perJob,perBuildMinute`,
-  ];
-  const report = (values: Record<string, number>) => ({
-    from: to - 7 * 86_400_000,
-    to,
-    width: 3_600_000,
-    rateCardMissing: false,
-    previous: null,
-    events: [],
-    moreEvents: false,
-    current: Object.entries(values).map(([id, value]) => ({
-      id,
-      label: id,
-      points: [{ at: to - 3_600_000, value, samples: 1 }],
-    })),
-  });
-  const pools = ["pool-a", "pool-b"].map((id) => ({
-    id,
-    name: id.toUpperCase(),
-    region: "DE",
-    runners: null,
-  })) as unknown as Pool[];
-  queries.setQueryData(poolWeekKey, {
-    ...empty,
-    reports: {
-      cost: report({ "pool-a": 10, "pool-old": 6 }),
-      idleCost: report({ "pool-a": 3, "pool-old": 2 }),
-    },
+  const pools = listedPools("pool-a", "pool-b");
+  cachePoolWeek({
+    cost: { "pool-a": 10, "pool-old": 6 },
+    idleCost: { "pool-a": 3, "pool-old": 2 },
   });
   setDeletedPools(["pool-old", "pool-gone"]);
   try {
-    const html = renderToStaticMarkup(<Savings pools={pools} />);
+    const html = renderSavings(pools);
     expect(html).toContain('href="#/pools/pool-a"');
     expect(html).not.toContain('href="#/pools/pool-old"');
     expect(html).toMatch(
@@ -1040,7 +859,6 @@ test("Savings keeps a deleted pool's past spend under its stored name, as a labe
 });
 
 test("Savings monthly projection uses only the manager's forecast and never extrapolates past measurement gaps", () => {
-  const day = 86_400_000;
   const start = Date.UTC(2026, 10, 1);
   const gappy = {
     period: { start, end: Date.UTC(2026, 11, 1), current: true },
