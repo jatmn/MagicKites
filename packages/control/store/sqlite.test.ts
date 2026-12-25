@@ -1,4 +1,4 @@
-import { Database } from "bun:sqlite";
+import { Database, type SQLQueryBindings } from "bun:sqlite";
 import { ddlStatements } from "./bunny.ts";
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
@@ -92,6 +92,76 @@ async function withStore(
   }
 }
 
+type Lease = NonNullable<ReturnType<SqliteControlStore["claimLease"]>>;
+type LeasedFixture = Fixture & { lease: Lease };
+
+/** A store whose manager holds the lease and applied every migration. */
+const withMigrated = (run: (fixture: LeasedFixture) => void | Promise<void>) =>
+  withStore((fixture) => {
+    const lease = fixture.first.claimLease("manager", 100);
+    if (!lease) throw new Error("The test store has no lease");
+    expect(fixture.first.applyMigrations(lease)).toBe(true);
+    return run({ ...fixture, lease });
+  });
+
+/** A migrated store that also has pool-a and pool-b. */
+const withPools = (run: (fixture: LeasedFixture) => void | Promise<void>) =>
+  withMigrated((fixture) => {
+    seedPools(fixture.observe);
+    return run(fixture);
+  });
+
+/** Bring a store to the schema before `version`, as an older manager left it. */
+function migrateBefore(
+  database: Database,
+  version: number,
+  appliedAt = 1_000,
+): number {
+  const previous = migrations.filter((entry) => entry.version < version);
+  for (const migration of previous) {
+    database.exec(migration.sql);
+    database.run(
+      "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+      [migration.version, appliedAt],
+    );
+  }
+  return previous.length;
+}
+
+const all = (
+  database: Database,
+  sql: string,
+  ...values: SQLQueryBindings[]
+): unknown[] => database.query(sql).all(...values);
+const get = (
+  database: Database,
+  sql: string,
+  ...values: SQLQueryBindings[]
+): unknown => database.query(sql).get(...values);
+
+const names = (
+  database: Database,
+  sql: string,
+  ...values: SQLQueryBindings[]
+): unknown[] =>
+  database
+    .query<{ name: string }, SQLQueryBindings[]>(sql)
+    .all(...values)
+    .map(({ name }) => name);
+
+/** Each row starts with the constraint that must refuse the values after it. */
+function expectRefused(
+  statement: { run(...values: SQLQueryBindings[]): unknown },
+  rows: [constraint: string, ...values: SQLQueryBindings[]][],
+) {
+  for (const [constraint, ...values] of rows)
+    expect(() => statement.run(...values), String(values)).toThrow(constraint);
+}
+
+const imageDigest = `sha256:${"a".repeat(64)}`;
+const sha256 = (value: string) =>
+  createHash("sha256").update(value).digest("base64url");
+
 function migrationHistory(database: Database) {
   return database
     .query("SELECT version, applied_at FROM schema_migrations ORDER BY version")
@@ -108,17 +178,12 @@ function expectedMigrationHistory(
   }));
 }
 
-function tableExists(database: Database, name: string): boolean {
-  return (
-    database
-      .query<unknown, [string]>(
-        `
-    SELECT name FROM sqlite_schema WHERE type = 'table' AND name = ?
-  `,
-      )
-      .get(name) !== null
-  );
-}
+const tableExists = (database: Database, name: string) =>
+  get(
+    database,
+    "SELECT name FROM sqlite_schema WHERE type = 'table' AND name = ?",
+    name,
+  ) !== null;
 
 test("independent managers renew and take over a lease without accepting stale fences", () => {
   return withStore(({ first, second, setTime }) => {
@@ -248,11 +313,7 @@ function addRunner(
 }
 
 test("a live pool saves runner setup, advancing its config revision only on a change, and keeps the route, revision, prefix and queue guards", () => {
-  return withStore(async ({ first, observe }) => {
-    const lease = first.claimLease("manager", 100);
-    if (!lease) throw new Error("The test store has no lease");
-    first.applyMigrations(lease);
-    seedPools(observe);
+  return withPools(async ({ first, observe }) => {
     observe.run(
       "UPDATE pools SET name_pattern = 'build-%d', queue_id = 'queue-b' WHERE pool_id = 'pool-b'",
     );
@@ -263,11 +324,11 @@ test("a live pool saves runner setup, advancing its config revision only on a ch
       kind, affects_capacity, target_json, initiator_type, initiator_id, reason, policy_revision, phase, next_at, deadline)
       VALUES ('op', 'pool-a', 'req', 'hash', 0, 'scale', 1, '{}', 'system', 'control-loop', 'test', 0, 'apply', 1, 2)`);
     const revisions = (poolId = "pool-a") =>
-      observe
-        .query(
-          "SELECT revision, config_revision AS config FROM pools WHERE pool_id = ?",
-        )
-        .get(poolId) as { revision: number; config: number };
+      get(
+        observe,
+        "SELECT revision, config_revision AS config FROM pools WHERE pool_id = ?",
+        poolId,
+      ) as { revision: number; config: number };
     const save = (
       change: Partial<Parameters<typeof setPoolConfiguration>[1]>,
       poolId = "pool-a",
@@ -331,11 +392,7 @@ test("a live pool saves runner setup, advancing its config revision only on a ch
 });
 
 test("setup progress follows a retired packed app through lost create and registration", () =>
-  withStore(async ({ first, observe }) => {
-    const lease = first.claimLease("manager", 100);
-    if (!lease) throw new Error("missing lease");
-    first.applyMigrations(lease);
-    seedPools(observe);
+  withPools(async ({ first, observe }) => {
     const progress = () => readConfigurationRollout(first, "pool-a");
     const pending = { runners: 6, outdated: 6 };
     addRunner(observe, "old", "pool-a", 1, "app-a");
@@ -381,11 +438,7 @@ test("setup progress follows a retired packed app through lost create and regist
   }));
 
 test("rolling a Buildkite queue reserves both queues and keeps each live runner on its original route", () => {
-  return withStore(async ({ first, second, observe }) => {
-    const lease = first.claimLease("manager", 100);
-    if (!lease) throw new Error("missing lease");
-    first.applyMigrations(lease);
-    seedPools(observe);
+  return withPools(async ({ first, second, observe }) => {
     const old = {
       clusterId: "cluster",
       queueId: "queue-id",
@@ -418,7 +471,7 @@ test("rolling a Buildkite queue reserves both queues and keeps each live runner 
     expect(await save()).toBe("pool-not-empty");
     observe.run(
       "UPDATE pools SET image_namespace = 'jatmn', image_name = 'runner', image_digest = ?",
-      ["sha256:" + "a".repeat(64)],
+      [imageDigest],
     );
     observe.run(`INSERT INTO capacity_policy(scope_kind,scope_id,revision,application_quota,admin_ceiling,scaling_json,actor_type,actor_id,changed_at)
       VALUES ('pool','pool-a',1,NULL,3,'{"mode":"fixed","fixedCount":2,"shutdownQuietMinutes":0,"runnerRefreshMinutes":null}','github','1',1),
@@ -452,18 +505,19 @@ test("rolling a Buildkite queue reserves both queues and keeps each live runner 
     limits(13, null, 13, 2);
     expect(await save()).toBe("queue-change-capacity");
     limits(13, null, 13, 3);
-    expect(await save({ rollQueue: false })).toBe("pool-not-empty");
-    expect(await save({ token: new Uint8Array() })).toBe("pool-not-empty");
-    expect(await save({ routingBackend: "shared" })).toBe("pool-not-empty");
-    expect(await save({ queue: { ...queue, clusterId: "other" } })).toBe(
-      "pool-not-empty",
+    const refused = await Promise.all(
+      (
+        [
+          { rollQueue: false },
+          { token: new Uint8Array() },
+          { routingBackend: "shared" },
+          { queue: { ...queue, clusterId: "other" } },
+          { queue: { ...queue, queueId: "QUEUE-ID" } },
+          { queue: { ...queue, queueKey: "QUEUE-KEY" } },
+        ] as const
+      ).map((change) => save(change)),
     );
-    expect(await save({ queue: { ...queue, queueId: "QUEUE-ID" } })).toBe(
-      "pool-not-empty",
-    );
-    expect(await save({ queue: { ...queue, queueKey: "QUEUE-KEY" } })).toBe(
-      "pool-not-empty",
-    );
+    expect(refused).toEqual(Array(6).fill("pool-not-empty"));
     expect(await save({ queue: other })).toBe("queue-in-use");
     observe.run("UPDATE runners SET state = 'starting' WHERE slot = 2");
     expect(await save()).toBe("pool-not-empty");
@@ -563,10 +617,7 @@ test("rolling a Buildkite queue reserves both queues and keeps each live runner 
 });
 
 test("pod minute batches preserve ordering and the lease fence across the 32-row boundary", () => {
-  return withStore(async ({ first, observe }) => {
-    const lease = first.claimLease("manager", 100)!;
-    first.applyMigrations(lease);
-    seedPools(observe);
+  return withPools(async ({ first, observe, lease }) => {
     addRunner(observe, "one", "pool-a", 1, "app-a");
     const rows: PodMinuteRow[] = Array.from({ length: 33 }, (_, i) => ({
       podId: "pod-a",
@@ -609,37 +660,18 @@ test("pod minute batches preserve ordering and the lease fence across the 32-row
       [...rows, corrected, stale],
     );
     expect(batches).toEqual([[32, 3]]);
-    const read = async () => {
-      const result = await readPodMinutes(first, {
-        poolIds: "*",
-        metric: "cpuCores",
-        from: 0,
-        to: 33 * 60_000,
-      });
-      return result.rows.sort((a, b) => a.minuteStart - b.minuteStart);
-    };
+    const range = { poolIds: "*" as const, from: 0, to: 33 * 60_000 };
+    const readMinutes = () =>
+      readPodMinutes(first, { ...range, metric: "cpuCores" });
+    const read = async () =>
+      (await readMinutes()).rows.sort((a, b) => a.minuteStart - b.minuteStart);
     expect(await read()).toEqual([corrected, ...rows.slice(1)]);
     observe.run(
       "INSERT INTO pod_registrations (pod_id, agent_id, agent_name, first_seen_at, last_seen_at) VALUES ('pod-a', 'agent-1', 'ci-01', 0, 100)",
     );
+    expect((await readMinutes()).pods[0]?.workerName).toBe("ci-01");
     expect(
-      (
-        await readPodMinutes(first, {
-          poolIds: "*",
-          metric: "cpuCores",
-          from: 0,
-          to: 33 * 60_000,
-        })
-      ).pods[0]?.workerName,
-    ).toBe("ci-01");
-    expect(
-      (
-        await readAllPodMinutes(first, {
-          poolIds: "*",
-          from: 0,
-          to: 33 * 60_000,
-        })
-      ).pods[0]?.workerName,
+      (await readAllPodMinutes(first, range)).pods[0]?.workerName,
     ).toBeNull();
     first.releaseLease(lease);
     await expect(recordPodMinutes(first, lease, [], rows)).rejects.toThrow(
@@ -650,9 +682,7 @@ test("pod minute batches preserve ordering and the lease fence across the 32-row
 });
 
 test("preserves app identity and reuses a slot only after deletion", () => {
-  return withStore(({ first, observe }) => {
-    expect(first.applyMigrations(first.claimLease("manager", 100)!)).toBe(true);
-    seedPools(observe);
+  return withPools(({ observe }) => {
     addRunner(observe, "one", "pool-a", 1, "app-a");
     expect(() => addRunner(observe, "two", "pool-a", 1, null)).toThrow(
       "UNIQUE constraint failed: runners.pool_id, runners.slot",
@@ -668,9 +698,7 @@ test("preserves app identity and reuses a slot only after deletion", () => {
 });
 
 test("serializes unfinished operations per pool and runner, including uncertain terminal effects", () => {
-  return withStore(({ first, observe }) => {
-    expect(first.applyMigrations(first.claimLease("manager", 100)!)).toBe(true);
-    seedPools(observe);
+  return withPools(({ observe }) => {
     addRunner(observe, "one", "pool-a", 1, "app-a");
     addRunner(observe, "two", "pool-a", 2, "app-b");
     const insert = observe.query<
@@ -742,10 +770,7 @@ function operationId(result: OperationSubmissionResult): string {
 }
 
 test("fleet and pool volume reports search intervals by end time", () => {
-  return withStore(async ({ first }) => {
-    const lease = first.claimLease("manager", 100);
-    if (!lease) throw new Error("missing lease");
-    first.applyMigrations(lease);
+  return withMigrated(async ({ first }) => {
     const period = { from: 1000, to: 2000, monthMs: 30 * 86_400_000 };
     const plan = async (poolIds: "*" | string[]) => {
       let details = "";
@@ -776,8 +801,7 @@ test("fleet and pool volume reports search intervals by end time", () => {
 });
 
 test("operation admission searches the active capacity and runner indexes", () => {
-  return withStore(({ first, observe }) => {
-    expect(first.applyMigrations(first.claimLease("manager", 100)!)).toBe(true);
+  return withMigrated(({ observe }) => {
     const command = submission({ runnerId: "one" });
     for (const [sql, args] of [
       [submissionStateSql, submissionStateArgs(command)],
@@ -797,9 +821,7 @@ test("operation admission searches the active capacity and runner indexes", () =
 });
 
 test("another connection sees revision conflicts and replays the original request after newer submissions", () => {
-  return withStore(({ first, second, observe }) => {
-    expect(first.applyMigrations(first.claimLease("manager", 100)!)).toBe(true);
-    seedPools(observe);
+  return withPools(({ first, second, observe }) => {
     const initial = submission();
     const originalId = operationId(first.submitOperation(initial));
     expect(
@@ -840,34 +862,29 @@ test("another connection sees revision conflicts and replays the original reques
     });
 
     expect(
-      observe
-        .query("SELECT revision FROM pools WHERE pool_id = 'pool-a'")
-        .get(),
+      get(observe, "SELECT revision FROM pools WHERE pool_id = 'pool-a'"),
     ).toEqual({
       revision: 2,
     });
     expect(
-      observe
-        .query(
-          `
+      all(
+        observe,
+        `
       SELECT id, expected_revision, target_json FROM operations
       WHERE pool_id = 'pool-a' AND request_key = 'initial'
     `,
-        )
-        .all(),
+      ),
     ).toEqual([
       { id: originalId, expected_revision: 0, target_json: initial.targetJson },
     ]);
-    expect(
-      observe.query("SELECT count(*) AS total FROM operations").get(),
-    ).toEqual({ total: 2 });
+    expect(get(observe, "SELECT count(*) AS total FROM operations")).toEqual({
+      total: 2,
+    });
   });
 });
 
 test("reports incompatible operations in the addressed pool, including uncertain terminal ones", () => {
-  return withStore(({ first, second, observe }) => {
-    expect(first.applyMigrations(first.claimLease("manager", 100)!)).toBe(true);
-    seedPools(observe);
+  return withPools(({ first, second, observe }) => {
     addRunner(observe, "one", "pool-a", 1, "app-a");
     addRunner(observe, "two", "pool-a", 2, "app-b");
     const pauseId = operationId(
@@ -936,9 +953,7 @@ test("reports incompatible operations in the addressed pool, including uncertain
 });
 
 test("an operation constraint failure leaves the pool revision unchanged", () => {
-  return withStore(({ first, second, observe }) => {
-    expect(first.applyMigrations(first.claimLease("manager", 100)!)).toBe(true);
-    seedPools(observe);
+  return withPools(({ first, second, observe }) => {
     const otherPoolOperationId = operationId(
       first.submitOperation(submission({ poolId: "pool-b" })),
     );
@@ -947,29 +962,26 @@ test("an operation constraint failure leaves the pool revision unchanged", () =>
       second.submitOperation(submission({ retryOf: otherPoolOperationId })),
     ).toThrow("FOREIGN KEY constraint failed");
     expect(
-      observe
-        .query("SELECT revision FROM pools WHERE pool_id = 'pool-a'")
-        .get(),
+      get(observe, "SELECT revision FROM pools WHERE pool_id = 'pool-a'"),
     ).toEqual({
       revision: 0,
     });
     expect(
-      observe.query("SELECT id FROM operations WHERE pool_id = 'pool-a'").all(),
+      all(observe, "SELECT id FROM operations WHERE pool_id = 'pool-a'"),
     ).toEqual([]);
     operationId(first.submitOperation(submission()));
   });
 });
 
 test("stores session digests as BLOBs and preserves expiry and revocation across connections", () => {
-  return withStore(async ({ first, second, observe }) => {
-    expect(first.applyMigrations(first.claimLease("manager", 100)!)).toBe(true);
+  return withMigrated(async ({ first, second, observe }) => {
     const rawToken = Buffer.alloc(32, 7).toString("base64url");
     const rawCsrf = Buffer.alloc(32, 8).toString("base64url");
     const session = {
-      tokenHash: createHash("sha256").update(rawToken).digest("base64url"),
+      tokenHash: sha256(rawToken),
       githubUserId: 42,
       login: "display-name",
-      csrfVerifier: createHash("sha256").update(rawCsrf).digest("base64url"),
+      csrfVerifier: sha256(rawCsrf),
       expiresAt: 4_102_444_800_457,
       absoluteExpiresAt: 4_105_036_800_457,
       revokedAt: null,
@@ -978,15 +990,14 @@ test("stores session digests as BLOBs and preserves expiry and revocation across
     expect(await second.find(session.tokenHash)).toEqual(session);
     expect(await second.find(rawToken)).toBeNull();
     expect(
-      observe
-        .query(
-          `
+      get(
+        observe,
+        `
       SELECT typeof(token_hash) AS hashType, length(token_hash) AS hashLength,
         typeof(csrf_verifier) AS csrfType, hex(csrf_verifier) AS csrf
       FROM web_sessions
     `,
-        )
-        .get(),
+      ),
     ).toEqual({
       hashType: "blob",
       hashLength: 32,
@@ -1043,16 +1054,14 @@ test("stores session digests as BLOBs and preserves expiry and revocation across
     expect(await first.find(session.tokenHash)).toBeNull();
     expect(await first.find(active.tokenHash)).toEqual(active);
     expect(await first.find(latest.tokenHash)).toEqual(latest);
-    expect(
-      observe.query("SELECT COUNT(*) AS total FROM web_sessions").get(),
-    ).toEqual({ total: 2 });
+    expect(get(observe, "SELECT COUNT(*) AS total FROM web_sessions")).toEqual({
+      total: 2,
+    });
   });
 });
 
 test("lists selected pools with their undeleted runners and no agent token", () => {
-  return withStore(({ first, observe }) => {
-    expect(first.applyMigrations(first.claimLease("manager", 100)!)).toBe(true);
-    seedPools(observe);
+  return withPools(({ first, observe }) => {
     addRunner(observe, "second", "pool-a", 2, null);
     addRunner(observe, "first", "pool-a", 1, "app-a");
     addRunner(observe, "gone", "pool-a", 3, "app-gone");
@@ -1127,16 +1136,13 @@ test("upgrades a version 1 store in place and keeps its rows", () => {
       expectedMigrationHistory(1_000, 500),
     );
     expect(
-      observe
-        .query("SELECT runner_id, telemetry_token_hash FROM runners")
-        .all(),
+      all(observe, "SELECT runner_id, telemetry_token_hash FROM runners"),
     ).toEqual([{ runner_id: "existing", telemetry_token_hash: null }]);
     expect(
-      observe
-        .query(
-          "SELECT image_namespace, image_name, image_digest FROM pools WHERE pool_id = 'pool-a'",
-        )
-        .get(),
+      get(
+        observe,
+        "SELECT image_namespace, image_name, image_digest FROM pools WHERE pool_id = 'pool-a'",
+      ),
     ).toEqual({ image_namespace: null, image_name: null, image_digest: null });
     for (const table of [
       "pool_activity",
@@ -1155,15 +1161,7 @@ test("retains the timeout of a starting runner from a version 10 database", () =
   return withStore(({ first, observe }) => {
     const lease = first.claimLease("manager", 100)!;
     observe.transaction(() => {
-      for (const migration of migrations.filter(
-        ({ version }) => version <= 10,
-      )) {
-        observe.exec(migration.sql);
-        observe.run(
-          "INSERT INTO schema_migrations (version, applied_at) VALUES (?, 500)",
-          [migration.version],
-        );
-      }
+      migrateBefore(observe, 11, 500);
       seedPools(observe);
       addRunner(observe, "old", "pool-a", 1, "app-a");
       addRunner(observe, "unverified", "pool-b", 1, "app-b");
@@ -1180,11 +1178,10 @@ test("retains the timeout of a starting runner from a version 10 database", () =
 
     expect(first.applyMigrations(lease)).toBe(true);
     expect(
-      observe
-        .query(
-          "SELECT runner_id, state, registration_timeout FROM runners ORDER BY runner_id",
-        )
-        .all(),
+      all(
+        observe,
+        "SELECT runner_id, state, registration_timeout FROM runners ORDER BY runner_id",
+      ),
     ).toEqual([
       { runner_id: "old", state: "starting", registration_timeout: "scale" },
       {
@@ -1199,23 +1196,11 @@ test("retains the timeout of a starting runner from a version 10 database", () =
 test("migration 22 backfills pre-migration sessions with absolute_expires_at equal to expires_at", () => {
   return withStore(async ({ first, observe }) => {
     const lease = first.claimLease("manager", 100)!;
-    const tokenHash = createHash("sha256")
-      .update("legacy-session-token")
-      .digest("base64url");
-    const csrfVerifier = createHash("sha256")
-      .update("legacy-csrf-token")
-      .digest("base64url");
+    const tokenHash = sha256("legacy-session-token");
+    const csrfVerifier = sha256("legacy-csrf-token");
     const originalExpiresAt = 4_102_444_800_000;
     observe.transaction(() => {
-      for (const migration of migrations.filter(
-        ({ version }) => version <= 21,
-      )) {
-        observe.exec(migration.sql);
-        observe.run(
-          "INSERT INTO schema_migrations (version, applied_at) VALUES (?, 500)",
-          [migration.version],
-        );
-      }
+      migrateBefore(observe, 22, 500);
       observe
         .query(
           `
@@ -1249,14 +1234,10 @@ test("re-opening a SQLite store preserves active sessions and touched expiry acr
   const directory = mkdtempSync(join(tmpdir(), "control-store-restart-"));
   const filename = join(directory, "store.sqlite");
   const session = {
-    tokenHash: createHash("sha256")
-      .update("persisted-token")
-      .digest("base64url"),
+    tokenHash: sha256("persisted-token"),
     githubUserId: 77,
     login: "operator",
-    csrfVerifier: createHash("sha256")
-      .update("persisted-csrf")
-      .digest("base64url"),
+    csrfVerifier: sha256("persisted-csrf"),
     expiresAt: 4_102_444_800_000,
     absoluteExpiresAt: 4_105_036_800_000,
     revokedAt: null,
@@ -1293,49 +1274,31 @@ test("re-opening a SQLite store preserves active sessions and touched expiry acr
 });
 
 test("pool image pins are complete and contain valid components", () => {
-  return withStore(({ first, observe }) => {
-    expect(first.applyMigrations(first.claimLease("manager", 100)!)).toBe(true);
-    seedPools(observe);
-
-    const digest = `sha256:${"a".repeat(64)}`;
+  return withPools(({ observe }) => {
+    const digest = imageDigest;
+    const incomplete = "pools_image_pin_complete";
     const pin =
       observe.query(`UPDATE pools SET image_namespace = ?, image_name = ?, image_digest = ?
       WHERE pool_id = 'pool-a'`);
     pin.run("ci", "runner", digest);
-    expect(() => pin.run("ci", null, digest)).toThrow(
-      "pools_image_pin_complete",
-    );
-    expect(() => pin.run(null, "runner", digest)).toThrow(
-      "pools_image_pin_complete",
-    );
-    expect(() => pin.run("ci", "runner", null)).toThrow(
-      "pools_image_pin_complete",
-    );
-    // Bind the value so SQLite receives the NUL and trailing bytes.
-    expect(() => pin.run("ci\0extra", "runner", digest)).toThrow(
-      "pools_image_namespace",
-    );
-    expect(() => pin.run("ci", "runner\0extra", digest)).toThrow(
-      "pools_image_name",
-    );
-    for (const invalid of [
-      `sha256:${"g".repeat(64)}`,
-      `sha256:${"A".repeat(64)}`,
-      `sha512:${"a".repeat(64)}`,
-      `${digest}\0extra`,
-    ]) {
-      expect(() => pin.run("ci", "runner", invalid)).toThrow(
-        "pools_image_digest",
-      );
-    }
+    expectRefused(pin, [
+      [incomplete, "ci", null, digest],
+      [incomplete, null, "runner", digest],
+      [incomplete, "ci", "runner", null],
+      // Bind the value so SQLite receives the NUL and trailing bytes.
+      ["pools_image_namespace", "ci\0extra", "runner", digest],
+      ["pools_image_name", "ci", "runner\0extra", digest],
+      ["pools_image_digest", "ci", "runner", `sha256:${"g".repeat(64)}`],
+      ["pools_image_digest", "ci", "runner", `sha256:${"A".repeat(64)}`],
+      ["pools_image_digest", "ci", "runner", `sha512:${"a".repeat(64)}`],
+      ["pools_image_digest", "ci", "runner", `${digest}\0extra`],
+    ]);
     pin.run(null, null, null);
   });
 });
 
 test("activity rows preserve observation times and refresh ownership", () => {
-  return withStore(({ first, observe }) => {
-    expect(first.applyMigrations(first.claimLease("manager", 100)!)).toBe(true);
-    seedPools(observe);
+  return withPools(({ first, observe }) => {
     addRunner(observe, "one", "pool-a", 1, "app-a");
     addRunner(observe, "two", "pool-a", 2, "app-b");
     const refreshId = operationId(
@@ -1347,41 +1310,30 @@ test("activity rows preserve observation times and refresh ownership", () => {
     const poolActivity = observe.query(`INSERT INTO pool_activity
       (pool_id, generation, state, observed_at, idle_since, snapshot_json) VALUES (?, 0, ?, 10, ?, '{}')`);
     poolActivity.run("pool-a", "idle", 10);
-    expect(() => poolActivity.run("pool-b", "active", 5)).toThrow(
-      "idle_since IS NULL OR state = 'idle'",
-    );
-    expect(() => poolActivity.run("pool-b", "idle", 11)).toThrow(
-      "idle_since <= observed_at",
-    );
-    expect(() => poolActivity.run("missing", "idle", 5)).toThrow(
-      "FOREIGN KEY constraint failed",
-    );
+    expectRefused(poolActivity, [
+      ["idle_since IS NULL OR state = 'idle'", "pool-b", "active", 5],
+      ["idle_since <= observed_at", "pool-b", "idle", 11],
+      ["FOREIGN KEY constraint failed", "missing", "idle", 5],
+    ]);
 
     const runnerActivity =
       observe.query(`INSERT INTO runner_activity (runner_id, generation, last_job_id,
       last_finished_at, refreshed_generation, refresh_operation_id, observed_at) VALUES (?, 3, ?, ?, ?, ?, 10)`);
     runnerActivity.run("one", "job", 10, 3, refreshId);
-    expect(() => runnerActivity.run("two", "job", 9, 4, null)).toThrow(
-      "refreshed_generation <= generation",
-    );
-    expect(() => runnerActivity.run("two", "job", null, null, null)).toThrow(
-      "last_job_id IS NULL OR last_finished_at IS NOT NULL",
-    );
-    expect(() => runnerActivity.run("two", null, 11, null, null)).toThrow(
-      "last_finished_at <= observed_at",
-    );
-    expect(() => runnerActivity.run("two", null, 9, 3, refreshId)).toThrow(
-      "FOREIGN KEY constraint failed",
-    );
+    const jobTime = "last_job_id IS NULL OR last_finished_at IS NOT NULL";
+    expectRefused(runnerActivity, [
+      ["refreshed_generation <= generation", "two", "job", 9, 4, null],
+      [jobTime, "two", "job", null, null, null],
+      ["last_finished_at <= observed_at", "two", null, 11, null, null],
+      ["FOREIGN KEY constraint failed", "two", null, 9, 3, refreshId],
+    ]);
     // Buildkite can supply a finish time without its job ID.
     runnerActivity.run("two", null, 9, null, null);
   });
 });
 
 test("capacity policy and reservations are recorded against their own scope", () => {
-  return withStore(({ first, observe }) => {
-    expect(first.applyMigrations(first.claimLease("manager", 100)!)).toBe(true);
-    seedPools(observe);
+  return withPools(({ first, observe }) => {
     const operation = operationId(first.submitOperation(submission()));
     const policy =
       observe.query(`INSERT INTO capacity_policy (scope_kind, scope_id, revision, application_quota,
@@ -1395,36 +1347,28 @@ test("capacity policy and reservations are recorded against their own scope", ()
     // An Admin ceiling change preserves the Manager's saved maximum and scaling.
     policy.run("pool", "pool-a", 3, null, 4, 6, scaling);
     expect(
-      observe
-        .query(
-          `SELECT admin_ceiling, operating_maximum, scaling_json FROM capacity_policy
+      get(
+        observe,
+        `SELECT admin_ceiling, operating_maximum, scaling_json FROM capacity_policy
       WHERE scope_kind = 'pool' AND scope_id = 'pool-a' ORDER BY revision DESC LIMIT 1`,
-        )
-        .get(),
+      ),
     ).toEqual({
       admin_ceiling: 4,
       operating_maximum: 6,
       scaling_json: scaling,
     });
 
-    expect(() => policy.run("pool", "pool-a", 3, null, 4, 6, scaling)).toThrow(
-      "UNIQUE constraint failed: capacity_policy",
-    );
-    expect(() => policy.run("fleet", "pool-a", 2, 20, 10, null, null)).toThrow(
-      "scope_id = '*'",
-    );
-    expect(() => policy.run("fleet", "*", 2, 20, 10, 4, null)).toThrow(
-      "operating_maximum IS NULL",
-    );
-    expect(() => policy.run("pool", "pool-a", 4, 5, 6, 4, scaling)).toThrow(
-      "application_quota IS NULL",
-    );
-    expect(() =>
-      policy.run("pool", "pool-a", 4, null, 6, 4, "not json"),
-    ).toThrow("json_valid(scaling_json)");
-    expect(() => policy.run("pool", "missing", 1, null, 6, 4, scaling)).toThrow(
-      "FOREIGN KEY constraint failed",
-    );
+    const missing = "FOREIGN KEY constraint failed";
+    const badJson = "json_valid(scaling_json)";
+    const repeated = "UNIQUE constraint failed: capacity_policy";
+    expectRefused(policy, [
+      [repeated, "pool", "pool-a", 3, null, 4, 6, scaling],
+      ["scope_id = '*'", "fleet", "pool-a", 2, 20, 10, null, null],
+      ["operating_maximum IS NULL", "fleet", "*", 2, 20, 10, 4, null],
+      ["application_quota IS NULL", "pool", "pool-a", 4, 5, 6, 4, scaling],
+      [badJson, "pool", "pool-a", 4, null, 6, 4, "not json"],
+      [missing, "pool", "missing", 1, null, 6, 4, scaling],
+    ]);
 
     const reserve = observe.query(`INSERT INTO capacity_reservations
       (operation_id, scope_kind, scope_id, instances, reserved_at, covered_until, released_at)
@@ -1432,25 +1376,17 @@ test("capacity policy and reservations are recorded against their own scope", ()
     reserve.run(operation, "pool", "pool-a", null);
     // A create intent that never creates an app can give back its reservation early.
     reserve.run(operation, "fleet", "*", 15);
-    expect(() => reserve.run(operation, "fleet", "wrong", null)).toThrow(
-      "scope_id = '*'",
-    );
-    expect(() => reserve.run(operation, "pool", "pool-b", null)).toThrow(
-      "FOREIGN KEY constraint failed",
-    );
-    expect(() => reserve.run(operation, "pool", "missing", null)).toThrow(
-      "FOREIGN KEY constraint failed",
-    );
-    expect(() => reserve.run("missing-operation", "fleet", "*", null)).toThrow(
-      "FOREIGN KEY constraint failed",
-    );
+    expectRefused(reserve, [
+      ["scope_id = '*'", operation, "fleet", "wrong", null],
+      [missing, operation, "pool", "pool-b", null],
+      [missing, operation, "pool", "missing", null],
+      [missing, "missing-operation", "fleet", "*", null],
+    ]);
   });
 });
 
 test("runner tokens and pod registration history enforce identity", () => {
-  return withStore(({ first, observe }) => {
-    expect(first.applyMigrations(first.claimLease("manager", 100)!)).toBe(true);
-    seedPools(observe);
+  return withPools(({ observe }) => {
     addRunner(observe, "one", "pool-a", 1, "app-a");
     addRunner(observe, "two", "pool-a", 2, "app-b");
 
@@ -1459,40 +1395,35 @@ test("runner tokens and pod registration history enforce identity", () => {
     );
     const digest = Buffer.alloc(32, 0xab);
     setToken.run(digest, "one");
-    expect(() => setToken.run(digest, "two")).toThrow(
-      "UNIQUE constraint failed: runners.telemetry_token_hash",
-    );
-    expect(() => setToken.run(Buffer.from([0xab]), "two")).toThrow(
-      "length(telemetry_token_hash) = 32",
-    );
+    const taken = "UNIQUE constraint failed: runners.telemetry_token_hash";
+    expectRefused(setToken, [
+      [taken, digest, "two"],
+      ["length(telemetry_token_hash) = 32", Buffer.from([0xab]), "two"],
+    ]);
 
     const pod =
       observe.query(`INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at)
       VALUES (?, ?, ?, 'DE', 1, 2)`);
     pod.run("pod-1", "one", "app-a");
-    expect(() => pod.run("pod-2", "one", "app-b")).toThrow(
-      "FOREIGN KEY constraint failed",
-    );
-    expect(() => pod.run("pod-2", "missing", "app-a")).toThrow(
-      "FOREIGN KEY constraint failed",
-    );
+    expectRefused(pod, [
+      ["FOREIGN KEY constraint failed", "pod-2", "one", "app-b"],
+      ["FOREIGN KEY constraint failed", "pod-2", "missing", "app-a"],
+    ]);
 
     const register = observe.query(`INSERT INTO pod_registrations
       (pod_id, agent_id, agent_name, first_seen_at, last_seen_at) VALUES ('pod-1', ?, ?, ?, ?)`);
     register.run("agent-1", "ci-01", 1, 2);
     register.run("agent-2", "ci-02", 3, 4);
-    expect(() => register.run("agent-1", "ci-01", 1, 2)).toThrow(
-      "UNIQUE constraint failed: pod_registrations",
-    );
-    expect(() => register.run("agent-3", "ci-03", 5, 4)).toThrow(
-      "last_seen_at >= first_seen_at",
-    );
+    const known = "UNIQUE constraint failed: pod_registrations";
+    expectRefused(register, [
+      [known, "agent-1", "ci-01", 1, 2],
+      ["last_seen_at >= first_seen_at", "agent-3", "ci-03", 5, 4],
+    ]);
     expect(
-      observe
-        .query(
-          "SELECT agent_name FROM pod_registrations ORDER BY first_seen_at",
-        )
-        .all(),
+      all(
+        observe,
+        "SELECT agent_name FROM pod_registrations ORDER BY first_seen_at",
+      ),
     ).toEqual([{ agent_name: "ci-01" }, { agent_name: "ci-02" }]);
   });
 });
@@ -1524,14 +1455,9 @@ test("a statement given a parameter it doesn't use is refused, as Bunny Database
 });
 
 test("migration 019 creates composite hot-query indexes and parameterNames evicts oldest key only", () => {
-  return withStore(({ first, observe }) => {
-    expect(first.applyMigrations(first.claimLease("manager", 100)!)).toBe(true);
+  return withMigrated(({ observe }) => {
     const indexes = new Set(
-      (
-        observe
-          .query("SELECT name FROM sqlite_schema WHERE type = 'index'")
-          .all() as Array<{ name: string }>
-      ).map(({ name }) => name),
+      names(observe, "SELECT name FROM sqlite_schema WHERE type = 'index'"),
     );
     for (const expected of [
       "metric_buckets_usage",
@@ -1563,10 +1489,7 @@ test("migration 019 creates composite hot-query indexes and parameterNames evict
 });
 
 test("recordJobResources throttles 400-day pruning to once per hour per store", () => {
-  return withStore(async ({ first, observe }) => {
-    const lease = first.claimLease("manager", 100)!;
-    first.applyMigrations(lease);
-    seedPools(observe);
+  return withPools(async ({ first, observe }) => {
     addRunner(observe, "one", "pool-a", 1, "app-a");
     const day = 86_400_000;
     const base = 500 * day;
@@ -1612,98 +1535,60 @@ test("recordJobResources throttles 400-day pruning to once per hour per store", 
     );
     expect(deleteCounts).toEqual([1, 0, 1]);
     expect(
-      observe.query("SELECT job_id FROM job_resources ORDER BY job_id").all(),
+      all(observe, "SELECT job_id FROM job_resources ORDER BY job_id"),
     ).toEqual([{ job_id: id1 }, { job_id: id2 }, { job_id: id3 }]);
   });
 });
 
 test("saveRateCard and retireRateCard preserve full history and audit events, and syncBuiltinRateCard records updates once", () => {
-  return withStore(async ({ first, observe }) => {
-    const lease = first.claimLease("manager", 100)!;
-    first.applyMigrations(lease);
+  return withMigrated(async ({ first, observe }) => {
     const hour = 3_600_000;
 
-    // Adding a custom card records a rate-card-added event and leaves history empty.
-    const added = await saveRateCard(first, {
+    const original = {
       effectiveFrom: hour,
       cpuCoreHour: 25_000,
       ramBlockHour: 400,
       egressGb: 15_000,
       actorId: "42",
       changedAt: 10_000,
-    });
+    };
+    const replacement = {
+      effectiveFrom: hour,
+      cpuCoreHour: 30_000,
+      ramBlockHour: 500,
+      egressGb: 20_000,
+      actorId: "43",
+      changedAt: 20_000,
+    };
+
+    // Adding a custom card records a rate-card-added event and leaves history empty.
+    const added = await saveRateCard(first, { ...original });
     expect(added).toEqual({ action: "added", replaced: [] });
     expect(await readRateCards(first)).toHaveLength(1);
     expect(await readRateCardHistory(first)).toEqual([]);
 
     // A plain add at an existing effectiveFrom conflicts instead of silently overwriting.
     const conflict = await saveRateCard(first, {
-      effectiveFrom: hour,
-      cpuCoreHour: 30_000,
-      ramBlockHour: 500,
-      egressGb: 20_000,
-      actorId: "43",
+      ...replacement,
       changedAt: 15_000,
     });
     expect(conflict).toEqual({ action: "conflict", replaced: [] });
-    expect(await readRateCards(first)).toEqual([
-      {
-        effectiveFrom: hour,
-        cpuCoreHour: 25_000,
-        ramBlockHour: 400,
-        egressGb: 15_000,
-        actorId: "42",
-        changedAt: 10_000,
-      },
-    ]);
+    expect(await readRateCards(first)).toEqual([original]);
 
     // Replacing with an explicit replaceEffectiveFrom archives the old card with status='replaced' and writes rate-card-replaced.
     const replaced = await saveRateCard(
       first,
-      {
-        effectiveFrom: hour,
-        cpuCoreHour: 30_000,
-        ramBlockHour: 500,
-        egressGb: 20_000,
-        actorId: "43",
-        changedAt: 20_000,
-      },
+      { ...replacement },
       { replaceEffectiveFrom: hour },
     );
-    expect(replaced.action).toBe("replaced");
-    expect(replaced.replaced).toEqual([
-      {
-        effectiveFrom: hour,
-        cpuCoreHour: 25_000,
-        ramBlockHour: 400,
-        egressGb: 15_000,
-        actorId: "42",
-        changedAt: 10_000,
-      },
-    ]);
-    expect(await readRateCards(first)).toEqual([
-      {
-        effectiveFrom: hour,
-        cpuCoreHour: 30_000,
-        ramBlockHour: 500,
-        egressGb: 20_000,
-        actorId: "43",
-        changedAt: 20_000,
-      },
-    ]);
+    expect(replaced).toEqual({ action: "replaced", replaced: [original] });
+    expect(await readRateCards(first)).toEqual([replacement]);
 
     // Replacing a nonexistent target also returns conflict without touching existing cards.
     expect(
       await saveRateCard(
         first,
-        {
-          effectiveFrom: hour * 2,
-          cpuCoreHour: 30_000,
-          ramBlockHour: 500,
-          egressGb: 20_000,
-          actorId: "43",
-          changedAt: 25_000,
-        },
+        { ...replacement, effectiveFrom: hour * 2, changedAt: 25_000 },
         { replaceEffectiveFrom: hour * 9 },
       ),
     ).toEqual({ action: "conflict", replaced: [] });
@@ -1765,11 +1650,10 @@ test("saveRateCard and retireRateCard preserve full history and audit events, an
       status: "unchanged",
     });
 
-    const events = observe
-      .query(
-        "SELECT kind, actor_type AS actorType, actor_id AS actorId FROM rate_card_events ORDER BY rowid",
-      )
-      .all();
+    const events = all(
+      observe,
+      "SELECT kind, actor_type AS actorType, actor_id AS actorId FROM rate_card_events ORDER BY rowid",
+    );
     expect(events).toEqual([
       { kind: "rate-card-added", actorType: "github", actorId: "42" },
       { kind: "rate-card-replaced", actorType: "github", actorId: "43" },
@@ -1783,82 +1667,42 @@ test("saveRateCard and retireRateCard preserve full history and audit events, an
   });
 });
 
+const idle = (runnerId: string) =>
+  ({ runnerId, activity: "idle", state: "ready" }) as const;
+const busy = (runnerId: string) =>
+  ({ runnerId, activity: "busy", state: "ready" }) as const;
+
 test("migration 024 backfills size_label on runners, analytics_jobs, and analytics_samples and reports unconfigured history as Unknown", () => {
   return withStore(async ({ first, observe }) => {
     const lease = first.claimLease("manager", 10_000)!;
     // Apply migrations 1..23 directly so we can seed pre-024 historical rows.
-    for (const entry of migrations.filter((m) => m.version < 24)) {
-      observe.run(entry.sql);
-      observe.run(
-        "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
-        [entry.version, 1_000],
-      );
-    }
+    migrateBefore(observe, 24);
     seedPools(observe);
 
     const insertRunner = observe.query(`
       INSERT INTO runners (
         runner_id, pool_id, slot, planned_name, app_id, release_digest, release_version,
         state, create_request_key, created_at, resource_limits_json
-      ) VALUES (?, 'pool-a', ?, ?, ?, 'sha256:${"a".repeat(64)}', '0.1.0', 'ready', ?, 1000, ?)
+      ) VALUES (?, 'pool-a', ?, ?, ?, '${imageDigest}', '0.1.0', 'ready', ?, 1000, ?)
     `);
-    insertRunner.run(
-      "r-slim",
-      1,
-      "ci-1",
-      "app-1",
-      "k1",
-      JSON.stringify({ cpuMillis: 1_000, memoryMiB: 5_120 }),
-    );
-    insertRunner.run(
-      "r-std",
-      2,
-      "ci-2",
-      "app-2",
-      "k2",
-      JSON.stringify({ cpuMillis: 2_000, memoryMiB: 8_192 }),
-    );
-    insertRunner.run(
-      "r-std-2",
-      8,
-      "ci-8",
-      "app-8",
-      "k8",
-      JSON.stringify({ cpuMillis: 2_000, memoryMiB: 8_192 }),
-    );
-    insertRunner.run(
-      "r-large",
-      3,
-      "ci-3",
-      "app-3",
-      "k3",
-      JSON.stringify({ cpuMillis: 4_000, memoryMiB: 16_384 }),
-    );
-    insertRunner.run(
-      "r-xl",
-      4,
-      "ci-4",
-      "app-4",
-      "k4",
-      JSON.stringify({ cpuMillis: 8_000, memoryMiB: 32_768 }),
-    );
-    insertRunner.run(
-      "r-custom",
-      5,
-      "ci-5",
-      "app-5",
-      "k5",
-      JSON.stringify({ cpuMillis: 1_250, memoryMiB: 512 }),
-    );
-    insertRunner.run(
-      "r-legacy-cores",
-      6,
-      "ci-6",
-      "app-6",
-      "k6",
-      JSON.stringify({ cpuCores: 3, memoryMiB: 6_144 }),
-    );
-    insertRunner.run("r-null", 7, "ci-7", "app-7", "k7", null);
+    for (const [id, slot, limits] of [
+      ["r-slim", 1, { cpuMillis: 1_000, memoryMiB: 5_120 }],
+      ["r-std", 2, { cpuMillis: 2_000, memoryMiB: 8_192 }],
+      ["r-std-2", 8, { cpuMillis: 2_000, memoryMiB: 8_192 }],
+      ["r-large", 3, { cpuMillis: 4_000, memoryMiB: 16_384 }],
+      ["r-xl", 4, { cpuMillis: 8_000, memoryMiB: 32_768 }],
+      ["r-custom", 5, { cpuMillis: 1_250, memoryMiB: 512 }],
+      ["r-legacy-cores", 6, { cpuCores: 3, memoryMiB: 6_144 }],
+      ["r-null", 7, null],
+    ] as const)
+      insertRunner.run(
+        id,
+        slot,
+        `ci-${slot}`,
+        `app-${slot}`,
+        `k${slot}`,
+        limits && JSON.stringify(limits),
+      );
 
     const slot = 300_000;
     observe.run(`
@@ -1867,60 +1711,31 @@ test("migration 024 backfills size_label on runners, analytics_jobs, and analyti
         ('j-std', 'r-std', 'pool-a', 'DE', 300000, 360000, 'passed'),
         ('j-null', 'r-null', 'pool-a', 'DE', 300000, 360000, 'passed')
     `);
-    observe.run(
-      `
-      INSERT INTO analytics_samples (pool_id, slot, observed_at, region, runners_json)
-      VALUES
-        ('pool-a', ?, ?, 'DE', ?),
-        ('pool-a', ?, ?, 'DE', ?),
-        ('pool-a', ?, ?, 'DE', ?),
-        ('pool-a', ?, ?, 'DE', ?),
-        ('pool-a', ?, ?, 'DE', ?),
-        ('pool-a', ?, ?, 'DE', ?)
-    `,
-      [
-        slot,
-        slot + 10_000,
-        JSON.stringify([
-          { runnerId: "r-std", activity: "idle", state: "ready" },
-        ]),
-        slot + 300_000,
-        slot + 310_000,
-        JSON.stringify([
-          { runnerId: "r-null", activity: "idle", state: "ready" },
-        ]),
-        slot + 600_000,
-        slot + 610_000,
-        JSON.stringify([
-          { runnerId: "r-std", activity: "idle", state: "ready" },
-          { runnerId: "r-std-2", activity: "busy", state: "ready" },
-        ]),
-        slot + 900_000,
-        slot + 910_000,
-        JSON.stringify([
-          { runnerId: "r-slim", activity: "idle", state: "ready" },
-          { runnerId: "r-std", activity: "busy", state: "ready" },
-        ]),
-        slot + 1_200_000,
-        slot + 1_210_000,
-        JSON.stringify([
-          { runnerId: "r-std", activity: "idle", state: "ready" },
-          { runnerId: "r-null", activity: "busy", state: "ready" },
-        ]),
-        slot + 1_500_000,
-        slot + 1_510_000,
-        "[]",
-      ],
+    const insertSample = observe.query(
+      "INSERT INTO analytics_samples (pool_id, slot, observed_at, region, runners_json) VALUES ('pool-a', ?, ?, 'DE', ?)",
     );
+
+    for (const [offset, runners] of [
+      [0, [idle("r-std")]],
+      [300_000, [idle("r-null")]],
+      [600_000, [idle("r-std"), busy("r-std-2")]],
+      [900_000, [idle("r-slim"), busy("r-std")]],
+      [1_200_000, [idle("r-std"), busy("r-null")]],
+      [1_500_000, []],
+    ] as const)
+      insertSample.run(
+        slot + offset,
+        slot + offset + 10_000,
+        JSON.stringify(runners),
+      );
 
     // Now apply migration 024 via the normal migration path.
     expect(first.applyMigrations(lease)).toBe(true);
 
-    const runnerLabels = observe
-      .query(
-        "SELECT runner_id AS id, size_label AS label FROM runners ORDER BY slot",
-      )
-      .all();
+    const runnerLabels = all(
+      observe,
+      "SELECT runner_id AS id, size_label AS label FROM runners ORDER BY slot",
+    );
     expect(runnerLabels).toEqual([
       { id: "r-slim", label: "Slim · 1 vCPU / 5 GiB" },
       { id: "r-std", label: "Standard · 2 vCPU / 8 GiB" },
@@ -1932,21 +1747,19 @@ test("migration 024 backfills size_label on runners, analytics_jobs, and analyti
       { id: "r-std-2", label: "Standard · 2 vCPU / 8 GiB" },
     ]);
 
-    const jobLabels = observe
-      .query(
-        "SELECT job_id AS id, size_label AS label FROM analytics_jobs ORDER BY job_id",
-      )
-      .all();
+    const jobLabels = all(
+      observe,
+      "SELECT job_id AS id, size_label AS label FROM analytics_jobs ORDER BY job_id",
+    );
     expect(jobLabels).toEqual([
       { id: "j-null", label: null },
       { id: "j-std", label: "Standard · 2 vCPU / 8 GiB" },
     ]);
 
-    const sampleLabels = observe
-      .query(
-        "SELECT slot, size_label AS label FROM analytics_samples ORDER BY slot",
-      )
-      .all();
+    const sampleLabels = all(
+      observe,
+      "SELECT slot, size_label AS label FROM analytics_samples ORDER BY slot",
+    );
     expect(sampleLabels).toEqual([
       { slot, label: "Standard · 2 vCPU / 8 GiB" },
       { slot: slot + 300_000, label: null },
@@ -1958,19 +1771,21 @@ test("migration 024 backfills size_label on runners, analytics_jobs, and analyti
 
     // Sample-backed analytics resolve each runner's own size across single, multi-runner,
     // mixed-size, and mixed labelled+unlabelled samples (never mislabeling r-null as Standard).
-    const sampleRunnersBySize = await readAnalyticsValues(
-      first,
-      { pools: "*", group: "size", filters: {} },
-      {
-        from: slot,
-        to: slot + 1_800_000,
-        bucketMilliseconds: 300_000,
-        readTier: "five-minute",
-        native: true,
-        now: slot + 1_800_000,
-      },
-      "runners",
-    );
+    const valuesBySize = (to: number, metric: "runners" | "passed") =>
+      readAnalyticsValues(
+        first,
+        { pools: "*", group: "size", filters: {} },
+        {
+          from: slot,
+          to,
+          bucketMilliseconds: 300_000,
+          readTier: "five-minute",
+          native: true,
+          now: to,
+        },
+        metric,
+      );
+    const sampleRunnersBySize = await valuesBySize(slot + 1_800_000, "runners");
     expect(
       sampleRunnersBySize
         .map(({ id, at, value }) => [id, at, value])
@@ -2005,19 +1820,11 @@ test("migration 024 backfills size_label on runners, analytics_jobs, and analyti
         region: "DE",
         runners: [
           {
-            runnerId: "r-std",
-            activity: "idle",
+            ...idle("r-std"),
             region: "DE",
-            state: "ready",
             sizeLabel: "Standard · 2 vCPU / 8 GiB",
           },
-          {
-            runnerId: "r-null",
-            activity: "busy",
-            region: "DE",
-            state: "ready",
-            sizeLabel: null,
-          },
+          { ...busy("r-null"), region: "DE", sizeLabel: null },
         ],
       },
     });
@@ -2030,19 +1837,7 @@ test("migration 024 backfills size_label on runners, analytics_jobs, and analyti
     ).toEqual({ label: null });
 
     // Analytics & usage queries report NULL historical size_label as 'Unknown' (never 'Default').
-    const analyticsSizes = await readAnalyticsValues(
-      first,
-      { pools: "*", group: "size", filters: {} },
-      {
-        from: slot,
-        to: slot + 600_000,
-        bucketMilliseconds: 300_000,
-        readTier: "five-minute",
-        native: true,
-        now: slot + 600_000,
-      },
-      "passed",
-    );
+    const analyticsSizes = await valuesBySize(slot + 600_000, "passed");
     expect(analyticsSizes.map(({ id, value }) => [id, value]).sort()).toEqual([
       ["Standard · 2 vCPU / 8 GiB", 1],
       ["Unknown", 1],
@@ -2066,14 +1861,8 @@ test("migration 024 backfills size_label on runners, analytics_jobs, and analyti
 test("migration 042 moves toolchain variant pools onto the shared image and drops pools.image_variant", () => {
   return withStore(async ({ first, observe }) => {
     const lease = first.claimLease("manager", 10_000)!;
-    const previous = migrations.filter(({ version }) => version < 42);
-    for (const migration of previous) {
-      observe.exec(migration.sql);
-      observe.run("INSERT INTO schema_migrations VALUES (?, 1000)", [
-        migration.version,
-      ]);
-    }
-    const digest = `sha256:${"a".repeat(64)}`;
+    migrateBefore(observe, 42);
+    const digest = imageDigest;
     seedPools(observe);
     observe.run(
       "UPDATE pools SET image_namespace = 'jatmn', image_name = 'runner', image_digest = ?",
@@ -2094,19 +1883,16 @@ test("migration 042 moves toolchain variant pools onto the shared image and drop
     );
 
     expect(first.applyMigrations(lease)).toBe(true);
-    const columns = observe
-      .query<{ name: string }, []>(
-        "SELECT name FROM pragma_table_info('pools')",
-      )
-      .all()
-      .map(({ name }) => name);
+    const columns = names(
+      observe,
+      "SELECT name FROM pragma_table_info('pools')",
+    );
     expect(columns).not.toContain("image_variant");
     expect(
-      observe
-        .query(
-          "SELECT pool_id, desired_version, image_digest FROM pools ORDER BY pool_id",
-        )
-        .all(),
+      all(
+        observe,
+        "SELECT pool_id, desired_version, image_digest FROM pools ORDER BY pool_id",
+      ),
     ).toEqual([
       { pool_id: "pool-a", desired_version: "0.1.0", image_digest: digest },
       { pool_id: "pool-b", desired_version: "0.1.0", image_digest: digest },
@@ -2131,6 +1917,31 @@ test("migration 042 moves toolchain variant pools onto the shared image and drop
     ]);
   });
 });
+
+function seedRepository(database: Database) {
+  database.run(
+    "INSERT INTO github_installations VALUES (20, 'team', 'Organization', NULL)",
+  );
+  database.run(
+    "INSERT INTO github_repositories (repository_id, installation_id, full_name, private, enabled) VALUES (2, 20, 'team/app', 0, 1)",
+  );
+}
+
+/** Evidence that the owner's comment started run 5, read through `job`. */
+const completeCommentRun = (
+  job: number,
+  issueKey: string | null,
+  fork: boolean | null,
+) =>
+  completeRun(2, 20, job, 5, {
+    event: "issue_comment",
+    actor: "owner",
+    triggeringActor: "owner",
+    attempt: 1,
+    createdAt: 1000,
+    issueKey,
+    evidence: { actor: "owner", association: "OWNER", fork },
+  });
 
 function githubJob(id: number, run: number, labels: string[]) {
   return recordJob({
@@ -2168,20 +1979,10 @@ test("migration 045 routes and offers reserved issue labels without weakening ov
   return withStore(async ({ first, observe }) => {
     const lease = first.claimLease("manager", 10_000);
     if (!lease) throw new Error("Expected the manager lease");
-    for (const migration of migrations.filter(({ version }) => version < 45)) {
-      observe.exec(migration.sql);
-      observe.run("INSERT INTO schema_migrations VALUES (?, 1000)", [
-        migration.version,
-      ]);
-    }
+    migrateBefore(observe, 45);
     seedPools(observe);
     observe.run("UPDATE pools SET routing_backend = 'shared'");
-    observe.run(
-      "INSERT INTO github_installations VALUES (20, 'team', 'Organization', NULL)",
-    );
-    observe.run(
-      "INSERT INTO github_repositories (repository_id, installation_id, full_name, private, enabled) VALUES (2, 20, 'team/app', 0, 1)",
-    );
+    seedRepository(observe);
     // A route saved before the label was reserved must not stand in for gpu.
     observe.run(
       `UPDATE pool_label_route_settings SET position = 1, labels_json = '["linux","magickites-issue-7"]'
@@ -2195,11 +1996,10 @@ test("migration 045 routes and offers reserved issue labels without weakening ov
       githubJobBefore045(4, 4, [...base, "magickites-issue-8"]),
     ]);
     const routes = () =>
-      observe
-        .query(
-          "SELECT job_id, pool_id, matched_labels FROM github_open_routes ORDER BY job_id",
-        )
-        .all();
+      all(
+        observe,
+        "SELECT job_id, pool_id, matched_labels FROM github_open_routes ORDER BY job_id",
+      );
     expect(routes()).toEqual([
       { job_id: 1, pool_id: null, matched_labels: "[]" },
       { job_id: 2, pool_id: "pool-a", matched_labels: JSON.stringify(base) },
@@ -2238,12 +2038,11 @@ test("migration 045 routes and offers reserved issue labels without weakening ov
           "UPDATE github_jobs SET event = ?, evidence_event = ?, is_fork = ? WHERE job_id = ?",
           [event, event, fork, Number(id)],
         );
-      return observe
-        .query(
-          `SELECT job_id, p.policy_result, d.allowed FROM github_dispatch d JOIN github_policy p USING (job_id)
+      return all(
+        observe,
+        `SELECT job_id, p.policy_result, d.allowed FROM github_dispatch d JOIN github_policy p USING (job_id)
            WHERE job_id IN (1, 2, 4) ORDER BY job_id`,
-        )
-        .all();
+      );
     };
     // A held comment job asks for a label the manual job's runner never offers.
     expect(
@@ -2284,9 +2083,10 @@ test("migration 045 routes and offers reserved issue labels without weakening ov
       observe.run("UPDATE github_jobs SET labels = ? WHERE job_id = 1", [
         JSON.stringify([...labels.slice(0, size), "magickites-issue-7"]),
       ]);
-      return observe
-        .query("SELECT allowed FROM github_dispatch WHERE job_id = 1")
-        .get();
+      return get(
+        observe,
+        "SELECT allowed FROM github_dispatch WHERE job_id = 1",
+      );
     };
     expect(limit(99)).toEqual({ allowed: 1 });
     labels.push("one-too-many");
@@ -2295,16 +2095,8 @@ test("migration 045 routes and offers reserved issue labels without weakening ov
 });
 
 test("comment evidence is shared only with jobs requesting the same issue label", () => {
-  return withStore(async ({ first, observe }) => {
-    const lease = first.claimLease("manager", 10_000);
-    if (!lease) throw new Error("Expected the manager lease");
-    first.applyMigrations(lease);
-    observe.run(
-      "INSERT INTO github_installations VALUES (20, 'team', 'Organization', NULL)",
-    );
-    observe.run(
-      "INSERT INTO github_repositories (repository_id, installation_id, full_name, private, enabled) VALUES (2, 20, 'team/app', 0, 1)",
-    );
+  return withMigrated(async ({ first, observe }) => {
+    seedRepository(observe);
     await first.runBatch([
       githubJob(51, 5, ["self-hosted", "MagicKites-Issue-7"]),
       githubJob(52, 5, ["self-hosted", "magickites-issue-8"]),
@@ -2334,17 +2126,7 @@ test("comment evidence is shared only with jobs requesting the same issue label"
       null,
       null,
     ]);
-    await first.runBatch([
-      completeRun(2, 20, 51, 5, {
-        event: "issue_comment",
-        actor: "owner",
-        triggeringActor: "owner",
-        attempt: 1,
-        createdAt: 1000,
-        issueKey: "magickites-issue-7",
-        evidence: { actor: "owner", association: "OWNER", fork: false },
-      }),
-    ]);
+    await first.runBatch([completeCommentRun(51, "magickites-issue-7", false)]);
     // A later job for the same label reuses the evidence. Others look it up.
     await first.runBatch([
       githubJob(56, 5, ["self-hosted", "MAGICKITES-ISSUE-7"]),
@@ -2352,11 +2134,10 @@ test("comment evidence is shared only with jobs requesting the same issue label"
       githubJob(58, 5, ["self-hosted", "magickites-issue-8"]),
     ]);
     const rows = () =>
-      observe
-        .query(
-          "SELECT job_id, event, is_fork, evidence_event, lookup_at IS NOT NULL AS pending FROM github_jobs ORDER BY job_id",
-        )
-        .all();
+      all(
+        observe,
+        "SELECT job_id, event, is_fork, evidence_event, lookup_at IS NOT NULL AS pending FROM github_jobs ORDER BY job_id",
+      );
     const unchecked = {
       event: null,
       is_fork: null,
@@ -2380,23 +2161,12 @@ test("comment evidence is shared only with jobs requesting the same issue label"
       { job_id: 58, ...unchecked },
     ]);
     // Without the label, comment evidence covers every unlabeled sibling.
-    await first.runBatch([
-      completeRun(2, 20, 53, 5, {
-        event: "issue_comment",
-        actor: "owner",
-        triggeringActor: "owner",
-        attempt: 1,
-        createdAt: 1000,
-        issueKey: null,
-        evidence: { actor: "owner", association: "OWNER", fork: null },
-      }),
-    ]);
+    await first.runBatch([completeCommentRun(53, null, null)]);
     expect(
-      observe
-        .query(
-          "SELECT job_id FROM github_jobs WHERE evidence_event IS NOT NULL ORDER BY job_id",
-        )
-        .all(),
+      all(
+        observe,
+        "SELECT job_id FROM github_jobs WHERE evidence_event IS NOT NULL ORDER BY job_id",
+      ),
     ).toEqual([{ job_id: 51 }, { job_id: 53 }, { job_id: 56 }, { job_id: 57 }]);
     for (const issueTargetValue of [
       ["magickites-issue-999999999999999", 999_999_999_999_999],
@@ -2414,13 +2184,7 @@ test("comment evidence is shared only with jobs requesting the same issue label"
 test("pool routing rebuild checks foreign keys before commit and preserves existing settings and dependents", () => {
   return withStore(async ({ first, observe }) => {
     const lease = first.claimLease("manager", 10_000)!;
-    const previous = migrations.filter(({ version }) => version < 29);
-    for (const migration of previous) {
-      observe.exec(migration.sql);
-      observe.run("INSERT INTO schema_migrations VALUES (?, 1000)", [
-        migration.version,
-      ]);
-    }
+    const previous = migrateBefore(observe, 29);
     seedPools(observe);
     observe.run(
       "UPDATE pools SET image_variant = 'rust', revision = 5, encrypted_agent_token = x'0000FF' WHERE pool_id = 'pool-b'",
@@ -2432,7 +2196,7 @@ test("pool routing rebuild checks foreign keys before commit and preserves exist
     observe.run(
       `INSERT INTO pool_releases (pool_id, revision, version, digest, reduced_capacity, actor_id, changed_at)
       VALUES ('pool-b', 5, '0.1.0', ?, 0, '1', 1000)`,
-      ["sha256:" + "a".repeat(64)],
+      [imageDigest],
     );
     const read = (table: string) =>
       observe
@@ -2460,7 +2224,7 @@ test("pool routing rebuild checks foreign keys before commit and preserves exist
     expect(read("pools")).toEqual(pools);
     expect(tableExists(observe, "pools_new")).toBe(false);
     expect(schema()).toEqual(before);
-    expect(migrationHistory(observe)).toHaveLength(previous.length);
+    expect(migrationHistory(observe)).toHaveLength(previous);
     observe.run("UPDATE runners SET pool_id = 'pool-a'");
     expect(first.applyMigrations(lease)).toBe(true);
     expect(read("pools")).toEqual(
@@ -2501,24 +2265,18 @@ test("pool routing rebuild checks foreign keys before commit and preserves exist
     expect(schema()).toEqual(
       expect.arrayContaining(before.filter((row) => !replaced.has(row.name))),
     );
-    const columns = (name: string) =>
-      observe
-        .query<{ name: string }, [string]>(
+    for (const [index, columns] of [
+      ["analytics_jobs_time", ["finished_at", "job_id"]],
+      ["analytics_jobs_pool_finished", ["pool_id", "finished_at", "job_id"]],
+      ["analytics_jobs_build", ["build_id", "finished_at", "job_id"]],
+    ] as const)
+      expect(
+        names(
+          observe,
           "SELECT name FROM pragma_index_info(?) ORDER BY seqno",
-        )
-        .all(name)
-        .map((row) => row.name);
-    expect(columns("analytics_jobs_time")).toEqual(["finished_at", "job_id"]);
-    expect(columns("analytics_jobs_pool_finished")).toEqual([
-      "pool_id",
-      "finished_at",
-      "job_id",
-    ]);
-    expect(columns("analytics_jobs_build")).toEqual([
-      "build_id",
-      "finished_at",
-      "job_id",
-    ]);
+          index,
+        ),
+      ).toEqual([...columns]);
     expect(read("analytics_jobs")).toEqual([
       {
         job_id: "prior",
@@ -2549,7 +2307,7 @@ test("pool routing rebuild checks foreign keys before commit and preserves exist
         ending_recorded: null,
       },
     ]);
-    expect(observe.query("PRAGMA foreign_key_check").all()).toEqual([]);
+    expect(all(observe, "PRAGMA foreign_key_check")).toEqual([]);
     for (const value of ["github", "other"]) {
       expect(() =>
         observe.run("UPDATE pools SET routing_backend = ?", [value]),
