@@ -23,7 +23,7 @@ import {
   collectFleetAttentionItems,
   FleetStatusLinks,
 } from "./dashboard-pages.tsx";
-import type { FleetResponse } from "./fleet-model.ts";
+import type { FleetResponse, Pool } from "./fleet-model.ts";
 import {
   AnalyticsPanel,
   AnalyticsTabs,
@@ -41,6 +41,8 @@ import {
 import { poolActivityChart } from "./pool-overview.tsx";
 import { queries } from "./queries.ts";
 import { setRunnerSizeCatalog } from "./runner-size-catalog.ts";
+import { analyticsReport, analyticsSeries } from "./tests/analytics-report.ts";
+import { hides, shows } from "./tests/markup.ts";
 import { TabBar } from "./ui/tabs.tsx";
 
 use([SVGRenderer]);
@@ -99,16 +101,55 @@ const samplePalette: ChartPalette = {
   },
 };
 
-const emptyReport: AnalyticsResponse = {
+const emptyReport = analyticsReport({
   from: Date.UTC(2026, 11, 14, 0, 0),
   to: Date.UTC(2026, 11, 15, 0, 0),
-  width: 300_000,
   source: "stored",
-  current: [],
-  previous: null,
-  events: [],
-  moreEvents: false,
-  rateCardMissing: false,
+});
+
+const activePool: Pool = {
+  id: "pool-a",
+  revision: 1,
+  name: "Linux AMD64",
+  queue: "ci-linux",
+  region: "DE",
+  podCeiling: { cpuMillis: 2_000, memoryBytes: 2 * 1024 ** 3 },
+  desired: 5,
+  inFlight: 4,
+  observed: 4,
+  status: "observed",
+  lastObservedAt: Date.UTC(2026, 11, 15, 0, 0),
+  agentsReadable: true,
+  queueAgents: [],
+  runners: [],
+};
+
+const activeFleet: FleetResponse = {
+  access: { githubUserId: 1, pools: "*" },
+  totals: {
+    desiredRunners: 5,
+    inFlightRunners: 4,
+    observedRunners: 4,
+    observedPools: 1,
+    totalPools: 1,
+    readyPods: 3,
+    connectedAgents: 3,
+    busyAgents: 2,
+    idleAgents: 1,
+    pausedAgents: 0,
+    startingRunners: 1,
+    drainingRunners: 1,
+    unregisteredPods: 0,
+    totalRestarts: 0,
+    cpuCores: 2,
+    cpuLimitCores: 4,
+    cpuUtilizationRatio: 0.5,
+    ramBytes: 2 * 1024 ** 3,
+    ramLimitBytes: 8 * 1024 ** 3,
+    ramUtilizationRatio: 0.25,
+    egressBytesPerSecond: 0,
+  },
+  pools: [activePool],
 };
 
 const missingTotalsFleet: FleetResponse = {
@@ -138,12 +179,7 @@ const missingTotalsFleet: FleetResponse = {
   },
   pools: [
     {
-      id: "pool-a",
-      revision: 1,
-      name: "Linux AMD64",
-      queue: "ci-linux",
-      region: "DE",
-      podCeiling: { cpuMillis: 2_000, memoryBytes: 2 * 1024 ** 3 },
+      ...activePool,
       desired: 2,
       inFlight: 0,
       observed: 0,
@@ -156,140 +192,114 @@ const missingTotalsFleet: FleetResponse = {
   ],
 };
 
-const activeFleet: FleetResponse = {
-  access: { githubUserId: 1, pools: "*" },
-  totals: {
-    desiredRunners: 5,
-    inFlightRunners: 4,
-    observedRunners: 4,
-    observedPools: 1,
-    totalPools: 1,
-    readyPods: 3,
-    connectedAgents: 3,
-    busyAgents: 2,
-    idleAgents: 1,
-    pausedAgents: 0,
-    startingRunners: 1,
-    drainingRunners: 1,
-    unregisteredPods: 0,
-    totalRestarts: 0,
-    cpuCores: 2,
-    cpuLimitCores: 4,
-    cpuUtilizationRatio: 0.5,
-    ramBytes: 2 * 1024 ** 3,
-    ramLimitBytes: 8 * 1024 ** 3,
-    ramUtilizationRatio: 0.25,
-    egressBytesPerSecond: 0,
-  },
-  pools: [
-    {
-      id: "pool-a",
-      revision: 1,
-      name: "Linux AMD64",
-      queue: "ci-linux",
-      region: "DE",
-      podCeiling: { cpuMillis: 2_000, memoryBytes: 2 * 1024 ** 3 },
-      desired: 5,
-      inFlight: 4,
-      observed: 4,
-      status: "observed",
-      lastObservedAt: Date.UTC(2026, 11, 15, 0, 0),
-      agentsReadable: true,
-      queueAgents: [],
-      runners: [],
-    },
-  ],
-};
+/** The KPI cards of one Analytics tab, over an empty range unless told otherwise. */
+const renderKpis = (
+  tab: Parameters<typeof DrilldownKpis>[0]["tab"],
+  props: Partial<Parameters<typeof DrilldownKpis>[0]> = {},
+) =>
+  renderToStaticMarkup(
+    <DrilldownKpis
+      tab={tab}
+      summary={emptySummary}
+      reports={{}}
+      containers={undefined}
+      canSeeCost
+      compare={false}
+      {...props}
+    />,
+  );
+
+const renderStatus = (
+  props: Partial<Parameters<typeof OverviewStatusHeader>[0]> = {},
+) =>
+  renderToStaticMarkup(
+    <OverviewStatusHeader
+      summary={emptySummary}
+      fleet={activeFleet}
+      canSeeCost={false}
+      compare={false}
+      {...props}
+    />,
+  );
+
+const setAlerts = (...alerts: object[]) =>
+  queries.setQueryData(["manager-panel", "/v1/alerts"], { alerts });
+
+/** Options of an unstacked, wide chart in the light palette. */
+const chartOptions = (
+  data: AnalyticsResponse,
+  options: Partial<Parameters<typeof buildAnalyticsChartOptions>[0]> = {},
+) =>
+  buildAnalyticsChartOptions({
+    data,
+    unit: "cores",
+    stacked: false,
+    palette: samplePalette,
+    isNarrow: false,
+    ...options,
+  });
+
+/** The SVG text a chart draws after each set of options in turn. */
+function drawChart(
+  width: number,
+  height: number,
+  ...steps: Array<Parameters<ReturnType<typeof init>["setOption"]>[0]>
+) {
+  const chart = init(null, null, { renderer: "svg", ssr: true, width, height });
+  try {
+    for (const step of steps)
+      chart.setOption(step, { replaceMerge: ["series", "dataZoom"] });
+    return chart.renderToSVGString();
+  } finally {
+    chart.dispose();
+  }
+}
+
+const sizeSeries = (label: string, value: number) => ({
+  id: label,
+  label,
+  points: [{ at: 0, to: 300_000, value, samples: 1 }],
+});
 
 test("DrilldownKpis empty state renders zeros, em dashes with tooltip reasons, and zero Unknown", () => {
-  const jobsHtml = renderToStaticMarkup(
-    <DrilldownKpis
-      tab="jobs"
-      summary={emptySummary}
-      reports={{}}
-      containers={undefined}
-      canSeeCost
-      compare={false}
-    />,
-  );
-  const runnersHtml = renderToStaticMarkup(
-    <DrilldownKpis
-      tab="runners"
-      summary={emptySummary}
-      reports={{}}
-      containers={{ observedRunnerHours: 0 }}
-      canSeeCost
-      compare={false}
-    />,
-  );
-  const resourcesHtml = renderToStaticMarkup(
-    <DrilldownKpis
-      tab="resources"
-      summary={emptySummary}
-      reports={{}}
-      containers={undefined}
-      canSeeCost
-      compare={false}
-    />,
-  );
-  const costHtml = renderToStaticMarkup(
-    <DrilldownKpis
-      tab="cost"
-      summary={emptySummary}
-      reports={{}}
-      containers={undefined}
-      canSeeCost
-      compare={false}
-    />,
-  );
+  const jobsHtml = renderKpis("jobs");
+  const runnersHtml = renderKpis("runners", {
+    containers: { observedRunnerHours: 0 },
+  });
+  const resourcesHtml = renderKpis("resources");
+  const costHtml = renderKpis("cost");
 
   for (const html of [jobsHtml, runnersHtml, resourcesHtml, costHtml]) {
-    expect(html).not.toContain("Unknown");
-    expect(html).not.toContain("<dl");
-    expect(html).toContain('data-slot="stat-card"');
+    hides(html, "Unknown", "<dl");
+    shows(html, 'data-slot="stat-card"');
   }
 
   expect(jobsHtml).toContain(">0</span>");
   expect(jobsHtml.match(/data-empty="true"[^>]*>—<\/span>/g)).toHaveLength(3);
-  expect(jobsHtml).toContain(
-    'title="No non-canceled completed jobs in this range."',
-  );
-  expect(jobsHtml).toContain('title="No completed jobs in this range."');
+  shows(jobsHtml, 'title="No non-canceled completed jobs in this range."');
+  shows(jobsHtml, 'title="No completed jobs in this range."');
   expect(jobsHtml).toContain(
     'title="No completed jobs with queue wait times in this range."',
   );
 
-  expect(runnersHtml).toContain(">Runners now</span>");
-  expect(runnersHtml).toContain(">0</span>");
-  expect(runnersHtml).toContain(">0 h</span>");
-  expect(runnersHtml).toContain(
-    'title="No new runners connected in this range."',
-  );
-  expect(runnersHtml).toContain(
-    'title="No runner activity samples in this range."',
-  );
+  shows(runnersHtml, ">Runners now</span>", ">0</span>", ">0 h</span>");
+  shows(runnersHtml, 'title="No new runners connected in this range."');
+  shows(runnersHtml, 'title="No runner activity samples in this range."');
 
   expect(resourcesHtml).toContain(">0 memory · 0 s CPU</span>");
   expect(costHtml.match(/>\$0\.00<\/span>/g)).toHaveLength(2);
 });
 
 test("DrilldownKpis incomplete cost shows em dash with tooltip when unpriced and Partial badge when partially priced", () => {
-  const costHtml = renderToStaticMarkup(
-    <DrilldownKpis
-      tab="cost"
-      summary={{
-        ...emptySummary,
-        todayCost: null,
-        todayCostIncomplete: true,
-        monthCost: 1.5,
-        monthCostIncomplete: true,
-      }}
-      reports={{}}
-      containers={undefined}
-      canSeeCost
-      compare={false}
-    />,
-  );
+  const costHtml = renderKpis("cost", {
+    summary: {
+      ...emptySummary,
+      todayCost: null,
+      todayCostIncomplete: true,
+      monthCost: 1.5,
+      monthCostIncomplete: true,
+    },
+  });
 
   expect(costHtml).not.toContain("Unknown");
   expect(costHtml).toContain(
@@ -341,189 +351,99 @@ test("DrilldownKpis populated state renders numeric stats, compact job breakdown
     },
   };
 
-  const jobsHtml = renderToStaticMarkup(
-    <DrilldownKpis
-      tab="jobs"
-      summary={populated}
-      reports={{}}
-      containers={undefined}
-      canSeeCost
-      compare
-    />,
-  );
-  expect(jobsHtml).toContain(">10</span>");
-  expect(jobsHtml).toContain("9 passed · 1 failed");
-  expect(jobsHtml).toContain(">90%</span>");
-  expect(jobsHtml).toContain(">12.4 s / 2 min 15 s</span>");
-  expect(jobsHtml).toContain("Average 45 s");
-  expect(jobsHtml).toContain(">2.5 s / 15 s</span>");
-  expect(jobsHtml).toContain("vs prior");
+  const compared = { summary: populated, compare: true };
+  const jobsHtml = renderKpis("jobs", compared);
+  shows(jobsHtml, ">10</span>", "9 passed · 1 failed", ">90%</span>");
+  shows(jobsHtml, ">12.4 s / 2 min 15 s</span>", "Average 45 s");
+  shows(jobsHtml, ">2.5 s / 15 s</span>", "vs prior");
 
-  const runnersHtml = renderToStaticMarkup(
-    <DrilldownKpis
-      tab="runners"
-      summary={populated}
-      reports={{}}
-      containers={{ observedRunnerHours: 12.5 }}
-      canSeeCost
-      compare
-      fleet={{
-        ...activeFleet,
-        pools: [
-          {
-            ...activeFleet.pools[0]!,
-            // Deliberately different from the range-scoped analytics series to prove the KPI uses the selected range, not live fleet.
-            runners: [
-              {
-                id: "r99",
-                name: "ci-99",
-                state: "ready",
-                release: "1.0",
-                digest: null,
-                sizeLabel: "XL · 8 vCPU / 32 GiB",
-                pods: [],
-              },
-            ],
-          },
-        ],
-      }}
-      runnersBySize={{
-        from: 0,
-        to: 3_600_000,
-        width: 300_000,
-        source: "stored",
-        current: [
-          {
-            id: "Slim · 1 vCPU / 5 GiB",
-            label: "Slim · 1 vCPU / 5 GiB",
-            points: [{ at: 0, to: 300_000, value: 1, samples: 1 }],
-          },
-          {
-            id: "Standard · 2 vCPU / 8 GiB",
-            label: "Standard · 2 vCPU / 8 GiB",
-            points: [{ at: 0, to: 300_000, value: 2, samples: 1 }],
-          },
-        ],
-        previous: null,
-        events: [],
-        moreEvents: false,
-        rateCardMissing: false,
-      }}
-    />,
-  );
-  expect(runnersHtml).toContain(">3</span>");
-  expect(runnersHtml).toContain("Runners by size");
-  expect(runnersHtml).toContain(">1 × Slim</span>");
-  expect(runnersHtml).toContain(">2 × Standard</span>");
-  expect(runnersHtml).not.toContain("1 × XL");
-  expect(runnersHtml).toContain("Jobs run");
-  expect(runnersHtml).toContain("9 passed · 1 failed");
-  expect(runnersHtml).toContain(">6 s / 18 s</span>");
-  expect(runnersHtml).toContain(">25%</span>");
-  expect(runnersHtml).toContain(">12.5 h</span>");
-  expect(runnersHtml).toContain("vs prior");
+  const runnersHtml = renderKpis("runners", {
+    ...compared,
+    containers: { observedRunnerHours: 12.5 },
+    fleet: {
+      ...activeFleet,
+      pools: [
+        {
+          ...activePool,
+          // Deliberately different from the range-scoped analytics series to prove the KPI uses the selected range, not live fleet.
+          runners: [
+            {
+              id: "r99",
+              name: "ci-99",
+              state: "ready",
+              release: "1.0",
+              digest: null,
+              sizeLabel: "XL · 8 vCPU / 32 GiB",
+              pods: [],
+            },
+          ],
+        },
+      ],
+    },
+    runnersBySize: analyticsReport({
+      to: 3_600_000,
+      source: "stored",
+      current: [
+        sizeSeries("Slim · 1 vCPU / 5 GiB", 1),
+        sizeSeries("Standard · 2 vCPU / 8 GiB", 2),
+      ],
+    }),
+  });
+  shows(runnersHtml, ">3</span>", "Runners by size", ">1 × Slim</span>");
+  shows(runnersHtml, ">2 × Standard</span>");
+  hides(runnersHtml, "1 × XL");
+  shows(runnersHtml, "Jobs run", "9 passed · 1 failed", ">6 s / 18 s</span>");
+  shows(runnersHtml, ">25%</span>", ">12.5 h</span>", "vs prior");
 
-  const costHtml = renderToStaticMarkup(
-    <DrilldownKpis
-      tab="cost"
-      summary={populated}
-      reports={{}}
-      containers={undefined}
-      canSeeCost
-      compare
-    />,
-  );
-  expect(costHtml).toContain(">$1.25</span>");
-  expect(costHtml).toContain(">$14.50</span>");
+  const costHtml = renderKpis("cost", compared);
+  shows(costHtml, ">$1.25</span>", ">$14.50</span>");
 
-  const resourcesHtml = renderToStaticMarkup(
-    <DrilldownKpis
-      tab="resources"
-      summary={populated}
-      reports={{}}
-      containers={undefined}
-      canSeeCost
-      compare
-    />,
-  );
+  const resourcesHtml = renderKpis("resources", compared);
   expect(resourcesHtml).toContain(">2 memory · 7.5 s CPU</span>");
 });
 
 test("OverviewStatusHeader renders 6 cards with starting/shutting-down runner breakdown, combined Cost, valid Alerts link HTML, and em-dash Queue depth fallback", () => {
-  const html = renderToStaticMarkup(
-    <OverviewStatusHeader
-      summary={{
-        ...emptySummary,
-        queueWaitP50Seconds: 3,
-        queueWaitP95Seconds: 12,
-        todayCost: 2.4,
-        monthCost: 22.1,
-      }}
-      fleet={activeFleet}
-      canSeeCost
-      compare={false}
-    />,
-  );
-  expect(html).not.toContain("Unknown");
-  expect(html).not.toContain("<dl");
-  expect(html).not.toContain("<dt");
+  const html = renderStatus({
+    summary: {
+      ...emptySummary,
+      queueWaitP50Seconds: 3,
+      queueWaitP95Seconds: 12,
+      todayCost: 2.4,
+      monthCost: 22.1,
+    },
+    canSeeCost: true,
+  });
+  hides(html, "Unknown", "<dl", "<dt");
   // Exactly 6 cards when cost is visible (no orphan 7th card on row 2).
   expect(html.match(/<div data-slot="stat-card"/g)).toHaveLength(6);
-  expect(html).toContain("Fleet health");
-  expect(html).toContain("Healthy");
-  expect(html).toContain("Runners");
+  shows(html, "Fleet health", "Healthy", "Runners");
   // Keep the secondary line short and put nonzero transitions in the help tip.
-  expect(html).toContain("2 busy · 1 idle");
-  expect(html).toContain("1 starting and 1 shutting down");
-  expect(html).toContain("Jobs waiting");
-  expect(html).toContain(">2</span>");
-  expect(html).toContain("Wait 3 s / 12 s");
-  expect(html).toContain("Jobs");
+  shows(html, "2 busy · 1 idle", "1 starting and 1 shutting down");
+  shows(html, "Jobs waiting", ">2</span>", "Wait 3 s / 12 s", "Jobs");
   expect(html).toMatch(/<a href="#\/activity"[^>]*>Alerts<\/a>/);
-  for (const view of [
-    html,
-    ...(["cost", "regions"] as const).map((tab) =>
-      renderToStaticMarkup(
-        <DrilldownKpis
-          tab={tab}
-          summary={emptySummary}
-          reports={{}}
-          containers={undefined}
-          canSeeCost
-          compare={false}
-        />,
-      ),
-    ),
-  ]) {
-    expect(view).toContain(">Cost this month</span>");
-    expect(view).toContain("so far this UTC month");
+  for (const view of [html, renderKpis("cost"), renderKpis("regions")]) {
+    shows(view, ">Cost this month</span>", "so far this UTC month");
   }
-  expect(html).toContain(">$22.10</span>");
-  expect(html).toContain("Today $2.40");
+  shows(html, ">$22.10</span>", "Today $2.40");
 
   // When fleet is absent, Jobs waiting renders em dash with tooltip (never puts typical/slowest wait as primary value).
-  const noFleetHtml = renderToStaticMarkup(
-    <OverviewStatusHeader
-      summary={{
-        ...emptySummary,
-        queueWaitP50Seconds: 3,
-        queueWaitP95Seconds: 12,
-      }}
-      fleet={null}
-      canSeeCost={false}
-      compare={false}
-    />,
-  );
+  const noFleetHtml = renderStatus({
+    summary: {
+      ...emptySummary,
+      queueWaitP50Seconds: 3,
+      queueWaitP95Seconds: 12,
+    },
+    fleet: null,
+  });
   expect(noFleetHtml).toContain("min-[1280px]:grid-cols-5");
   expect(noFleetHtml.match(/<div data-slot="stat-card"/g)).toHaveLength(5);
-  expect(noFleetHtml).not.toContain(">Cost this month</span>");
-  expect(noFleetHtml).not.toContain("Unknown");
-  expect(noFleetHtml).toContain('title="Waiting for live fleet status."');
+  hides(noFleetHtml, ">Cost this month</span>", "Unknown");
+  shows(noFleetHtml, 'title="Waiting for live fleet status."');
   expect(noFleetHtml).toContain(
     'title="Live count of jobs waiting is unavailable until fleet status loads."',
   );
-  expect(noFleetHtml).toContain("Wait 3 s / 12 s");
-  expect(noFleetHtml).not.toContain(">3 s / 12 s</span>");
+  shows(noFleetHtml, "Wait 3 s / 12 s");
+  hides(noFleetHtml, ">3 s / 12 s</span>");
 });
 
 const fleetHealthCard = (html: string) =>
@@ -533,28 +453,15 @@ const fleetHealthCard = (html: string) =>
   );
 
 test("Fleet health shows its whole reason and why it matters, and opens Alerts or the Needs attention list", () => {
-  queries.setQueryData(["manager-panel", "/v1/alerts"], {
-    alerts: [
-      {
-        key: "queue-wait-high:pool-a",
-        kind: "queue-wait-high",
-        severity: "warning",
-        status: "open",
-        message: "Linux AMD64 has 3 waiting jobs.",
-        poolId: "pool-a",
-      },
-    ],
+  setAlerts({
+    key: "queue-wait-high:pool-a",
+    kind: "queue-wait-high",
+    severity: "warning",
+    status: "open",
+    message: "Linux AMD64 has 3 waiting jobs.",
+    poolId: "pool-a",
   });
-  const attention = fleetHealthCard(
-    renderToStaticMarkup(
-      <OverviewStatusHeader
-        summary={emptySummary}
-        fleet={activeFleet}
-        canSeeCost={false}
-        compare={false}
-      />,
-    ),
-  );
+  const attention = fleetHealthCard(renderStatus());
   expect(attention).toContain(">Attention</span>");
   expect(attention).toMatch(/<a href="#\/activity"[^>]*>Fleet health<\/a>/);
   const [, detailClass, detail] =
@@ -567,17 +474,8 @@ test("Fleet health shows its whole reason and why it matters, and opens Alerts o
     "1 open alert. Jobs can wait longer or scale less until this is reviewed.",
   );
 
-  queries.setQueryData(["manager-panel", "/v1/alerts"], { alerts: [] });
-  const healthy = fleetHealthCard(
-    renderToStaticMarkup(
-      <OverviewStatusHeader
-        summary={emptySummary}
-        fleet={activeFleet}
-        canSeeCost={false}
-        compare={false}
-      />,
-    ),
-  );
+  setAlerts();
+  const healthy = fleetHealthCard(renderStatus());
   expect(healthy).toMatch(/<a href="#\/fleet"[^>]*>Fleet health<\/a>/);
   expect(healthy).toContain("healthy. Runners start and scale normally.");
 });
@@ -604,54 +502,38 @@ test("overviewSparkSpecs defines the 6 overview sparkline tiles including Queue 
 
 test("OverviewNeedsAttention uses the shared AttentionList, never claims healthy while status is missing, and surfaces failing jobs and limit hits", () => {
   // Without fleet status there is nothing to list, and the list never claims the fleet is healthy.
-  const noFleetHtml = renderToStaticMarkup(
-    <OverviewNeedsAttention fleet={null} summary={emptySummary} />,
-  );
-  expect(noFleetHtml).toBe("");
+  const render = (fleet: FleetResponse | null) =>
+    renderToStaticMarkup(
+      <OverviewNeedsAttention fleet={fleet} summary={emptySummary} />,
+    );
+  expect(render(null)).toBe("");
 
   const healthyFleetNoAlerts: FleetResponse = {
     ...activeFleet,
     totals: { ...activeFleet.totals, drainingRunners: 0 },
   };
-  queries.setQueryData(["manager-panel", "/v1/alerts"], { alerts: [] });
-  expect(
-    renderToStaticMarkup(
-      <OverviewNeedsAttention
-        fleet={healthyFleetNoAlerts}
-        summary={emptySummary}
-      />,
-    ),
-  ).toBe("");
+  setAlerts();
+  expect(render(healthyFleetNoAlerts)).toBe("");
 
   // Open alerts render as shared AttentionList rows with severity styling and their fix link.
-  queries.setQueryData(["manager-panel", "/v1/alerts"], {
-    alerts: [
-      {
-        key: "pod-failing:pool-a:pod-1",
-        kind: "pod-failing",
-        severity: "critical",
-        status: "open",
-        message: "ci-01 is crashloopbackoff.",
-        poolId: "pool-a",
-        poolName: "Linux AMD64",
-        runnerId: "runner-1",
-        runnerName: "ci-01",
-        podId: "pod-1",
-        link: "#/pools/pool-a",
-      },
-    ],
+  setAlerts({
+    key: "pod-failing:pool-a:pod-1",
+    kind: "pod-failing",
+    severity: "critical",
+    status: "open",
+    message: "ci-01 is crashloopbackoff.",
+    poolId: "pool-a",
+    poolName: "Linux AMD64",
+    runnerId: "runner-1",
+    runnerName: "ci-01",
+    podId: "pod-1",
+    link: "#/pools/pool-a",
   });
-  const alertHtml = renderToStaticMarkup(
-    <OverviewNeedsAttention
-      fleet={healthyFleetNoAlerts}
-      summary={emptySummary}
-    />,
-  );
-  expect(alertHtml).toContain('data-slot="attention-list"');
-  expect(alertHtml).toContain('data-severity="critical"');
-  expect(alertHtml).toContain('href="#/runners/runner-1?pod=pod-1"');
-  expect(alertHtml).not.toContain("analytics-attention");
-  queries.setQueryData(["manager-panel", "/v1/alerts"], { alerts: [] });
+  const alertHtml = render(healthyFleetNoAlerts);
+  shows(alertHtml, 'data-slot="attention-list"', 'data-severity="critical"');
+  shows(alertHtml, 'href="#/runners/runner-1?pod=pod-1"');
+  hides(alertHtml, "analytics-attention");
+  setAlerts();
 
   // Failing jobs, memory stops, and CPU throttling surface in Needs attention with drill-down links.
   const items = collectFleetAttentionItems(
@@ -665,14 +547,23 @@ test("OverviewNeedsAttention uses the shared AttentionList, never claims healthy
       throttledSeconds: 18,
     },
   );
-  expect(items.map((item) => [item.id, item.href])).toEqual([
-    ["analytics:failed-jobs", "#/analytics/jobs"],
-    ["analytics:memory-limit-hits", "#/analytics/resources"],
-    ["analytics:cpu-limit-hits", "#/analytics/resources"],
+  expect(items.map((item) => [item.id, item.href, item.label])).toEqual([
+    [
+      "analytics:failed-jobs",
+      "#/analytics/jobs",
+      "2 failed jobs in range (1 timed out)",
+    ],
+    [
+      "analytics:memory-limit-hits",
+      "#/analytics/resources",
+      "3 jobs stopped for running out of memory",
+    ],
+    [
+      "analytics:cpu-limit-hits",
+      "#/analytics/resources",
+      "18 s slowed by the CPU limit",
+    ],
   ]);
-  expect(items[0]!.label).toBe("2 failed jobs in range (1 timed out)");
-  expect(items[1]!.label).toBe("3 jobs stopped for running out of memory");
-  expect(items[2]!.label).toBe("18 s slowed by the CPU limit");
 });
 
 test("missing fleet readings show an attention link instead of the fleet metrics", () => {
@@ -683,15 +574,12 @@ test("missing fleet readings show an attention link instead of the fleet metrics
       updatedAt={Date.now()}
     />,
   );
-  expect(html).toContain("Attention");
-  expect(html).toContain("Checking alerts");
-  expect(html).not.toContain("0 open alerts");
-  expect(html).not.toContain("Shutting down");
-  expect(html).not.toContain("Pools needing attention");
+  shows(html, "Attention", "Checking alerts");
+  hides(html, "0 open alerts", "Shutting down", "Pools needing attention");
 });
 
 test("stale fleet updates do not show healthy even when there are no open alerts", () => {
-  queries.setQueryData(["manager-panel", "/v1/alerts"], { alerts: [] });
+  setAlerts();
   const html = renderToStaticMarkup(
     <FleetStatusLinks
       data={activeFleet}
@@ -699,9 +587,7 @@ test("stale fleet updates do not show healthy even when there are no open alerts
       updatedAt={Date.now() - 31_000}
     />,
   );
-  expect(html).toContain("Attention");
-  expect(html).toContain("Out of date");
-  expect(html).toContain("0 open alerts");
+  shows(html, "Attention", "Out of date", "0 open alerts");
   // Both top-bar pills share the compact badge size inside line-box-free links.
   const links = html.match(/<a\b[^>]*>/g) ?? [];
   expect(links).toHaveLength(2);
@@ -709,32 +595,22 @@ test("stale fleet updates do not show healthy even when there are no open alerts
   expect(html.match(/data-size="compact"/g)).toHaveLength(2);
 });
 
-test("runner lifetimes are their own section without a second runner hours card", () => {
-  const empty = renderToStaticMarkup(
+const renderLifetimes = (lifetimeCounts: number[]) =>
+  renderToStaticMarkup(
     <ContainerTimes
-      summary={{
-        lifetimeCounts: [0, 0, 0, 0, 0],
-        containersList: [],
-        moreContainers: false,
-      }}
+      summary={{ lifetimeCounts, containersList: [], moreContainers: false }}
     />,
   );
-  expect(empty).not.toContain("Unknown");
-  expect(empty).not.toContain("Runner hours");
+
+test("runner lifetimes are their own section without a second runner hours card", () => {
+  const empty = renderLifetimes([0, 0, 0, 0, 0]);
+  hides(empty, "Unknown", "Runner hours");
   expect(empty).toMatch(
     /^<section[^>]*aria-label="How long runners lasted"[^>]*>[\s\S]*<h3>How long runners lasted<\/h3>/,
   );
   expect(empty).toContain("No finished runners in this period.");
   // All five lifetime buckets share one auto-fit row instead of a 4 + 1 grid.
-  const ended = renderToStaticMarkup(
-    <ContainerTimes
-      summary={{
-        lifetimeCounts: [1, 2, 3, 4, 5],
-        containersList: [],
-        moreContainers: false,
-      }}
-    />,
-  );
+  const ended = renderLifetimes([1, 2, 3, 4, 5]);
   const grids = ended.match(/data-slot="stat-card-grid"[^>]*class="[^"]*"/g);
   expect(grids).toHaveLength(1);
   expect(grids?.[0]).toContain("auto-fit");
@@ -743,35 +619,15 @@ test("runner lifetimes are their own section without a second runner hours card"
 });
 
 test("per-tab filter scoping includes Size and hides inapplicable filters while Cost tab hides when caller lacks cost access", () => {
-  expect(tabApplicableFilters("jobs")).toEqual([
-    "pool",
-    "runner",
-    "size",
-    "release",
-  ]);
-  expect(tabApplicableFilters("cost")).toEqual(["pool", "size", "region"]);
-  expect(tabApplicableFilters("regions")).toEqual(["pool", "size", "region"]);
-  expect(tabApplicableFilters("overview")).toEqual([
-    "pool",
-    "runner",
-    "size",
-    "region",
-    "release",
-  ]);
-  expect(tabApplicableFilters("resources")).toEqual([
-    "pool",
-    "runner",
-    "size",
-    "region",
-    "release",
-  ]);
-  expect(tabApplicableFilters("runners")).toEqual([
-    "pool",
-    "runner",
-    "size",
-    "region",
-    "release",
-  ]);
+  for (const [tab, filters] of [
+    ["jobs", ["pool", "runner", "size", "release"]],
+    ["cost", ["pool", "size", "region"]],
+    ["regions", ["pool", "size", "region"]],
+    ["overview", ["pool", "runner", "size", "region", "release"]],
+    ["resources", ["pool", "runner", "size", "region", "release"]],
+    ["runners", ["pool", "runner", "size", "region", "release"]],
+  ] as const)
+    expect(tabApplicableFilters(tab), tab).toEqual([...filters]);
   expect(
     runnerPanels.find((panel) => panel.title === "Jobs over time"),
   ).toMatchObject({
@@ -807,11 +663,9 @@ test("shared TabBar supports URL hashes, aria-selected, and Arrow/Home/End keybo
       onSelectTab={() => {}}
     />,
   );
-  expect(tabsHtml).toContain('role="tablist"');
-  expect(tabsHtml).toContain('href="#/analytics/overview"');
-  expect(tabsHtml).toContain('href="#/analytics/resources"');
-  expect(tabsHtml).toContain('aria-selected="true"');
-  expect(tabsHtml).not.toContain('href="#/analytics/cost"');
+  shows(tabsHtml, 'role="tablist"', 'href="#/analytics/overview"');
+  shows(tabsHtml, 'href="#/analytics/resources"', 'aria-selected="true"');
+  hides(tabsHtml, 'href="#/analytics/cost"');
 
   const selected: string[] = [];
   const tree = TabBar({
@@ -850,20 +704,23 @@ test("shared TabBar supports URL hashes, aria-selected, and Arrow/Home/End keybo
   expect(selected).toEqual(["jobs", "resources", "overview", "resources"]);
 });
 
-test("empty AnalyticsChart collapses to a one-line row and AnalyticsPanel uses plain interval metadata", () => {
-  const emptyHtml = renderToStaticMarkup(
+const renderChart = (data: AnalyticsResponse, variant?: "spark") =>
+  renderToStaticMarkup(
     <AnalyticsChart
-      data={emptyReport}
+      data={data}
       label="CPU"
       unit="cores"
       stacked={false}
+      {...(variant && { variant })}
     />,
   );
+
+test("empty AnalyticsChart collapses to a one-line row and AnalyticsPanel uses plain interval metadata", () => {
+  const emptyHtml = renderChart(emptyReport);
   expect(emptyHtml).toMatch(
     /^<div data-slot="empty-state"[^>]*role="status"[^>]*><div[^>]*><span>No measurements for this range<\/span><\/div><\/div>$/,
   );
-  expect(emptyHtml).not.toContain("Brush");
-  expect(emptyHtml).not.toContain("Reset");
+  hides(emptyHtml, "Brush", "Reset");
 
   const panelHtml = renderToStaticMarkup(
     <AnalyticsPanel
@@ -876,36 +733,33 @@ test("empty AnalyticsChart collapses to a one-line row and AnalyticsPanel uses p
       link="test-link"
     />,
   );
-  expect(panelHtml).toContain("<h3>Runner disk (temporary)</h3>");
-  expect(panelHtml).toContain("Each point = 5 min");
-  expect(panelHtml).toContain("Reported by the runner");
-  expect(panelHtml).toContain("<span>No measurements for this range</span>");
+  shows(panelHtml, "<h3>Runner disk (temporary)</h3>", "Each point = 5 min");
+  shows(panelHtml, "Reported by the runner");
+  shows(panelHtml, "<span>No measurements for this range</span>");
 });
 
 test("chart options auto-fit with 5% leading pad, honor Full range, place legend above plot, remove slider, render 1-2 point series as scatter markers and 3+ as lines, and support spark variant", () => {
-  const from = Date.UTC(2026, 11, 14, 0, 0);
-  const to = Date.UTC(2026, 11, 15, 0, 0);
+  const { from, to } = emptyReport;
   const latePoint = Date.UTC(2026, 11, 14, 18, 0);
-  const onePointReport: AnalyticsResponse = {
-    from,
-    to,
-    width: 300_000,
-    source: "stored",
+  /** Visible-fleet cores in five-minute buckets; a null is an empty bucket. */
+  const fleetReport = (
+    ...samples: Array<[at: number, value: number | null]>
+  ) => ({
+    ...emptyReport,
     current: [
       {
         id: "*",
         label: "Visible fleet",
-        points: [
-          { at: from, to: from + 300_000, value: null, samples: 0 },
-          { at: latePoint, to: latePoint + 300_000, value: 2.5, samples: 1 },
-        ],
+        points: samples.map(([at, value]) => ({
+          at,
+          to: at + 300_000,
+          value,
+          samples: value === null ? 0 : 1,
+        })),
       },
     ],
-    previous: null,
-    events: [],
-    moreEvents: false,
-    rateCardMissing: false,
-  };
+  });
+  const onePointReport = fleetReport([from, null], [latePoint, 2.5]);
 
   // Auto-fit applies 5% leading padding (6h * 5% = 18m > 5m bucket width); fullRange restores full [from, to].
   const fitted = computeChartXRange(onePointReport, false);
@@ -917,14 +771,7 @@ test("chart options auto-fit with 5% leading pad, honor Full range, place legend
     max: to,
   });
 
-  const autoOptions = buildAnalyticsChartOptions({
-    data: onePointReport,
-    unit: "cores",
-    stacked: false,
-    palette: samplePalette,
-    isNarrow: false,
-    fullRange: false,
-  });
+  const autoOptions = chartOptions(onePointReport, { fullRange: false });
   expect(autoOptions.xAxis).toMatchObject({ min: fitted.min, max: to });
   // Legend sits above the plot area outside grid top.
   const legendTop = Number((autoOptions.legend as { top: number }).top);
@@ -942,32 +789,10 @@ test("chart options auto-fit with 5% leading pad, honor Full range, place legend
   expect(singleSeries.symbolSize).toBe(8);
 
   // Two-point series also renders as scatter markers (not a line).
-  const twoPointReport: AnalyticsResponse = {
-    ...onePointReport,
-    current: [
-      {
-        id: "*",
-        label: "Visible fleet",
-        points: [
-          { at: latePoint, to: latePoint + 300_000, value: 1.5, samples: 1 },
-          {
-            at: latePoint + 600_000,
-            to: latePoint + 900_000,
-            value: 3.0,
-            samples: 1,
-          },
-        ],
-      },
-    ],
-  };
-  const twoPointOpts = buildAnalyticsChartOptions({
-    data: twoPointReport,
-    unit: "cores",
-    stacked: false,
-    palette: samplePalette,
-    isNarrow: false,
-    fullRange: true,
-  });
+  const twoPointOpts = chartOptions(
+    fleetReport([latePoint, 1.5], [latePoint + 600_000, 3.0]),
+    { fullRange: true },
+  );
   expect(twoPointOpts.xAxis).toMatchObject({ min: from, max: to });
   const twoSeries = (
     twoPointOpts.series as Array<{ type: string; symbolSize?: number }>
@@ -976,77 +801,29 @@ test("chart options auto-fit with 5% leading pad, honor Full range, place legend
   expect(twoSeries.symbolSize).toBe(8);
 
   // Three-point series renders as a line and renders cleanly to SVG.
-  const threePointReport: AnalyticsResponse = {
-    ...onePointReport,
-    current: [
-      {
-        id: "*",
-        label: "Visible fleet",
-        points: [
-          { at: latePoint, to: latePoint + 300_000, value: 1.5, samples: 1 },
-          {
-            at: latePoint + 300_000,
-            to: latePoint + 600_000,
-            value: 2.2,
-            samples: 1,
-          },
-          {
-            at: latePoint + 600_000,
-            to: latePoint + 900_000,
-            value: 3.0,
-            samples: 1,
-          },
-        ],
-      },
-    ],
-  };
-  const threePointOpts = buildAnalyticsChartOptions({
-    data: threePointReport,
-    unit: "cores",
-    stacked: false,
-    palette: samplePalette,
-    isNarrow: false,
-    fullRange: true,
-  });
+  const threePointReport = fleetReport(
+    [latePoint, 1.5],
+    [latePoint + 300_000, 2.2],
+    [latePoint + 600_000, 3.0],
+  );
+  const threePointOpts = chartOptions(threePointReport, { fullRange: true });
   const threeSeries = (
     threePointOpts.series as Array<{ type: string; showSymbol?: boolean }>
   )[0]!;
   expect(threeSeries.type).toBe("line");
   expect(threeSeries.showSymbol).toBe(true);
 
-  const chart = init(null, null, {
-    renderer: "svg",
-    ssr: true,
-    width: 640,
-    height: 320,
-  });
-  chart.setOption(threePointOpts);
-  const svg = chart.renderToSVGString();
-  chart.dispose();
-  expect(svg).toContain("Visible fleet");
-  expect(svg).toContain("cores");
+  const svg = drawChart(640, 320, threePointOpts);
+  shows(svg, "Visible fleet", "cores");
 
   // Populated full chart renders compact Brush/Reset icon toolbar.
-  const populatedHtml = renderToStaticMarkup(
-    <AnalyticsChart
-      data={threePointReport}
-      label="CPU"
-      unit="cores"
-      stacked={false}
-    />,
-  );
-  expect(populatedHtml).toContain("analytics-chart-toolbar");
-  expect(populatedHtml).toContain('aria-label="Brush zoom"');
-  expect(populatedHtml).toContain('title="Brush to zoom"');
-  expect(populatedHtml).toContain('aria-label="Reset chart zoom"');
-  expect(populatedHtml).toContain('title="Reset zoom"');
+  const populatedHtml = renderChart(threePointReport);
+  shows(populatedHtml, "analytics-chart-toolbar", 'aria-label="Brush zoom"');
+  shows(populatedHtml, 'title="Brush to zoom"');
+  shows(populatedHtml, 'aria-label="Reset chart zoom"', 'title="Reset zoom"');
 
   // Sparkline variant hides axes, legend, dataZoom, and toolbar.
-  const sparkOpts = buildAnalyticsChartOptions({
-    data: threePointReport,
-    unit: "cores",
-    stacked: false,
-    palette: samplePalette,
+  const sparkOpts = chartOptions(threePointReport, {
     isNarrow: true,
     variant: "spark",
   });
@@ -1060,62 +837,42 @@ test("chart options auto-fit with 5% leading pad, honor Full range, place legend
 
   // With no line segments, isolated measurements need their own markers.
   const isolated = {
-    data: {
-      ...onePointReport,
-      current: [
-        {
-          id: "*",
-          label: "Jobs",
-          points: [0, null, 1, null, 2].map((value, i) => ({
-            at: latePoint + i * onePointReport.width,
-            value,
-            samples: value === null ? 0 : 1,
-          })),
-        },
-      ],
-    },
-    unit: "jobs",
-    stacked: false,
-    palette: samplePalette,
-    isNarrow: true,
+    ...onePointReport,
+    current: [
+      analyticsSeries("*", [0, null, 1, null, 2], {
+        label: "Jobs",
+        from: latePoint,
+      }),
+    ],
   };
-  const sparseSpark = buildAnalyticsChartOptions({
-    ...isolated,
-    variant: "spark",
-  });
-  expect(sparseSpark.series).toMatchObject([
-    { type: "scatter", symbolSize: 5 },
-  ]);
-  expect(buildAnalyticsChartOptions(isolated).series).toMatchObject([
+  const narrowJobs = { unit: "jobs", isNarrow: true };
+  expect(
+    chartOptions(isolated, { ...narrowJobs, variant: "spark" }).series,
+  ).toMatchObject([{ type: "scatter", symbolSize: 5 }]);
+  expect(chartOptions(isolated, narrowJobs).series).toMatchObject([
     { type: "line", connectNulls: false },
   ]);
-  const sparkHtml = renderToStaticMarkup(
-    <AnalyticsChart
-      data={threePointReport}
-      label="CPU"
-      unit="cores"
-      stacked={false}
-      variant="spark"
-    />,
-  );
-  expect(sparkHtml).toContain("analytics-chart-spark");
-  expect(sparkHtml).not.toContain("Brush");
-  expect(sparkHtml).not.toContain("Reset");
+  const sparkHtml = renderChart(threePointReport, "spark");
+  shows(sparkHtml, "analytics-chart-spark");
+  hides(sparkHtml, "Brush", "Reset");
 
   // Adaptive y-axis unit formatting.
-  expect(formatAdaptiveYAxisTick(0.5, "GB", 0.75)).toBe("500 MB");
-  expect(formatAdaptiveYAxisTick(2, "GB", 4)).toBe("2 GB");
-  expect(formatAdaptiveYAxisTick(0.25, "GB", 0.5)).toBe("250 MB");
-  expect(formatAdaptiveYAxisTick(180, "s", 300)).toBe("3 min");
-  expect(formatAdaptiveYAxisTick(7200, "s", 7200)).toBe("2 h");
-  expect(formatAdaptiveYAxisTick(1.25, "USD", 5)).toBe("$1.25");
-  expect(formatAdaptiveYAxisTick(95, "%", 100)).toBe("95%");
-  expect(formatAdaptiveYAxisTick(150, "s", 300)).toBe("2.5 min");
-  expect(formatAdaptiveYAxisTick(5400, "s", 7200)).toBe("1.5 h");
-  expect(formatAdaptiveYAxisTick(1.5, "h", 4)).toBe("1.5 h");
-  expect(formatAdaptiveYAxisTick(1234.5, "USD", 2000)).toBe("$1,234.50");
-  // Axis steps on a sub-dollar scale stay distinct.
-  expect(formatAdaptiveYAxisTick(0.002, "USD", 0.004)).toBe("$0.002");
+  for (const [value, unit, maximum, label] of [
+    [0.5, "GB", 0.75, "500 MB"],
+    [2, "GB", 4, "2 GB"],
+    [0.25, "GB", 0.5, "250 MB"],
+    [180, "s", 300, "3 min"],
+    [7200, "s", 7200, "2 h"],
+    [1.25, "USD", 5, "$1.25"],
+    [95, "%", 100, "95%"],
+    [150, "s", 300, "2.5 min"],
+    [5400, "s", 7200, "1.5 h"],
+    [1.5, "h", 4, "1.5 h"],
+    [1234.5, "USD", 2000, "$1,234.50"],
+    // Axis steps on a sub-dollar scale stay distinct.
+    [0.002, "USD", 0.004, "$0.002"],
+  ] as const)
+    expect(formatAdaptiveYAxisTick(value, unit, maximum)).toBe(label);
 });
 
 test("pool activity draws runner states as lines, preserves gaps and draws scale markers in both themes", () => {
@@ -1123,15 +880,9 @@ test("pool activity draws runner states as lines, preserves gaps and draws scale
   const data = {
     ...emptyReport,
     to: from + 4 * width,
-    current: ["Busy", "Paused", "Waiting"].map((label) => ({
-      id: label.toLowerCase(),
-      label,
-      points: [1, null, 2, 3].map((value, i) => ({
-        at: from + i * width,
-        value,
-        samples: value === null ? 0 : 1,
-      })),
-    })),
+    current: ["Busy", "Paused", "Waiting"].map((label) =>
+      analyticsSeries(label.toLowerCase(), [1, null, 2, 3], { label, from }),
+    ),
     events: [
       {
         at: from,
@@ -1152,8 +903,7 @@ test("pool activity draws runner states as lines, preserves gaps and draws scale
       series: ["#5ee3b3", "#8cb8ff", "#ffb366"],
     },
   ]) {
-    const options = buildAnalyticsChartOptions({
-      data,
+    const options = chartOptions(data, {
       palette,
       unit: poolActivityChart.unit,
       stacked: poolActivityChart.stacked,
@@ -1175,51 +925,31 @@ test("pool activity draws runner states as lines, preserves gaps and draws scale
     ]);
     for (const series of [options.series].flat())
       expect(series).not.toHaveProperty("stack");
-    const chart = init(null, null, {
-      renderer: "svg",
-      ssr: true,
-      width: palette === samplePalette ? 900 : 360,
-      height: 320,
-    });
-    try {
-      chart.setOption(options);
-      const svg = chart.renderToSVGString();
-      for (const color of palette.series.slice(0, 3))
-        expect(svg).toContain(color);
-    } finally {
-      chart.dispose();
-    }
+    const svg = drawChart(palette === samplePalette ? 900 : 360, 320, options);
+    for (const color of palette.series.slice(0, 3))
+      expect(svg).toContain(color);
   }
 });
 
 test("Analytics overview draws Runners by size and Jobs over time as line charts", () => {
   const { from, width } = emptyReport;
-  const series = (labels: string[]) =>
-    labels.map((label, index) => ({
-      id: label.toLowerCase(),
-      label,
-      points: [3, null, 1, 2].map((value, i) => ({
-        at: from + i * width,
-        value: value === null ? null : value + index,
-        samples: value === null ? 0 : 1,
-      })),
-    }));
+  const series = (labels: readonly string[]) =>
+    labels.map((label, index) =>
+      analyticsSeries(
+        label.toLowerCase(),
+        [3 + index, null, 1 + index, 2 + index],
+        { label, from },
+      ),
+    );
   for (const [panel, labels] of [
     [overviewPanels.runnersBySize, ["Standard", "Large"]],
     [overviewPanels.jobsOverTime, ["Passed", "Failed", "Canceled"]],
   ] as const) {
     expect(panel.stacked).toBe(false);
-    const options = buildAnalyticsChartOptions({
-      data: {
-        ...emptyReport,
-        to: from + 4 * width,
-        current: series([...labels]),
-      },
-      palette: samplePalette,
-      unit: "count",
-      stacked: panel.stacked,
-      isNarrow: false,
-    });
+    const options = chartOptions(
+      { ...emptyReport, to: from + 4 * width, current: series(labels) },
+      { unit: "count", stacked: panel.stacked },
+    );
     expect([options.series].flat()).toMatchObject(
       labels.map((name, index) => ({
         type: "line",
@@ -1247,100 +977,47 @@ test("Analytics overview draws Runners by size and Jobs over time as line charts
 
 test("reused analytics chart clears yAxis min when data transitions from non-negative to negative", () => {
   const { from, width } = emptyReport;
-  const nonNegative = {
-    ...emptyReport,
-    to: from + 2 * width,
-    current: [
+  const optionsFor = (values: number[]) =>
+    chartOptions(
       {
-        id: "a",
-        label: "Series A",
-        points: [
-          { at: from, value: 4, samples: 1 },
-          { at: from + width, value: 8, samples: 1 },
-        ],
+        ...emptyReport,
+        to: from + 2 * width,
+        current: [analyticsSeries("a", values, { label: "Series A", from })],
       },
-    ],
-  };
-  const withNegative = {
-    ...nonNegative,
-    current: [
-      {
-        id: "a",
-        label: "Series A",
-        points: [
-          { at: from, value: -10, samples: 1 },
-          { at: from + width, value: 5, samples: 1 },
-        ],
-      },
-    ],
-  };
-
-  const positiveOptions = buildAnalyticsChartOptions({
-    data: nonNegative,
-    unit: "count",
-    stacked: false,
-    palette: samplePalette,
-    isNarrow: false,
-    fullRange: true,
-  });
-  const negativeOptions = buildAnalyticsChartOptions({
-    data: withNegative,
-    unit: "count",
-    stacked: false,
-    palette: samplePalette,
-    isNarrow: false,
-    fullRange: true,
-  });
+      { unit: "count", fullRange: true },
+    );
+  const positiveOptions = optionsFor([4, 8]);
+  const negativeOptions = optionsFor([-10, 5]);
 
   const negativeYAxis = negativeOptions.yAxis as Record<string, unknown>;
   expect(Object.hasOwn(negativeYAxis, "min")).toBe(true);
   expect(negativeYAxis.min).toBeUndefined();
 
-  const chart = init(null, null, {
-    renderer: "svg",
-    ssr: true,
-    width: 600,
-    height: 300,
-  });
-  try {
-    chart.setOption(positiveOptions, { replaceMerge: ["series", "dataZoom"] });
-    chart.setOption(negativeOptions, { replaceMerge: ["series", "dataZoom"] });
-    expect(chart.renderToSVGString()).toMatch(/>-\d+<\/text>/);
-  } finally {
-    chart.dispose();
-  }
+  expect(drawChart(600, 300, positiveOptions, negativeOptions)).toMatch(
+    />-\d+<\/text>/,
+  );
 });
 
-const sizeSeries = (label: string, value: number) => ({
-  id: label,
-  label,
-  points: [{ at: 0, to: 300_000, value, samples: 1 }],
-});
+const renderSizes = (sizes: Array<[label: string, value: number]>) =>
+  renderKpis("runners", {
+    containers: { observedRunnerHours: 0 },
+    canSeeCost: false,
+    runnersBySize: {
+      ...emptyReport,
+      current: sizes.map(([label, value]) => sizeSeries(label, value)),
+    },
+  });
 
 test("Runners by size counts one entry per spec however its label is spelled", () => {
-  const html = renderToStaticMarkup(
-    <DrilldownKpis
-      tab="runners"
-      summary={emptySummary}
-      reports={{}}
-      containers={{ observedRunnerHours: 0 }}
-      canSeeCost={false}
-      compare={false}
-      runnersBySize={{
-        ...emptyReport,
-        current: [
-          sizeSeries("Custom · 1 vCPU / 1 GiB", 1),
-          sizeSeries("Custom · 1 core / 1 GB", 1),
-          sizeSeries("Standard · 2 vCPU / 8 GiB", 1),
-          sizeSeries("Standard · 2 cores / 8 GB", 0.5),
-        ],
-      }}
-    />,
-  );
-  expect(html).toContain(">1.5 × Standard</span>");
-  expect(html).toContain(">2 × Custom</span>");
-  expect(html).toContain("2 sizes in range");
-  expect(html).not.toContain(">1 × Custom</span>");
+  const html = renderSizes([
+    ["Custom · 1 vCPU / 1 GiB", 1],
+    ["Custom · 1 core / 1 GB", 1],
+    ["Standard · 2 vCPU / 8 GiB", 1],
+    ["Standard · 2 cores / 8 GB", 0.5],
+  ]);
+  shows(html, ">1.5 × Standard</span>", ">2 × Custom</span>");
+  shows(html, "2 sizes in range");
+  hides(html, ">1 × Custom</span>");
 });
 
 test("Runners by size shows pill chips named after presets and Settings sizes, with other custom specs grouped", () => {
@@ -1349,31 +1026,17 @@ test("Runners by size shows pill chips named after presets and Settings sizes, w
     hiddenPresets: [],
   });
   try {
-    const html = renderToStaticMarkup(
-      <DrilldownKpis
-        tab="runners"
-        summary={emptySummary}
-        reports={{}}
-        containers={{ observedRunnerHours: 0 }}
-        canSeeCost={false}
-        compare={false}
-        runnersBySize={{
-          ...emptyReport,
-          current: [
-            sizeSeries("Standard · 2 cores / 8 GB", 2),
-            sizeSeries("Custom · 3 cores / 6 GB", 1),
-            sizeSeries("Custom · 1 core / 1 GB", 1),
-            sizeSeries("Custom · 1.5 cores / 3 GB", 1),
-          ],
-        }}
-      />,
-    );
+    const html = renderSizes([
+      ["Standard · 2 cores / 8 GB", 2],
+      ["Custom · 3 cores / 6 GB", 1],
+      ["Custom · 1 core / 1 GB", 1],
+      ["Custom · 1.5 cores / 3 GB", 1],
+    ]);
     const chips = [
       ...html.matchAll(/data-slot="status-badge"[^>]*>([^<]*)<\/span>/g),
     ].map((match) => match[1]);
     expect(chips).toEqual(["2 × Standard", "1 × Builder", "2 × Custom"]);
-    expect(html).toContain('title="Builder · 3 cores / 6 GB"');
-    expect(html).toContain("3 sizes in range");
+    shows(html, 'title="Builder · 3 cores / 6 GB"', "3 sizes in range");
   } finally {
     setRunnerSizeCatalog({ namedSizes: [], hiddenPresets: [] });
   }
@@ -1394,13 +1057,7 @@ test("axis tooltips show the bucket range once with a dot, name and value per se
     })),
   };
   const tooltipFor = (unit: string, values: number[]) => {
-    const options = buildAnalyticsChartOptions({
-      data,
-      palette: samplePalette,
-      stacked: true,
-      unit,
-      isNarrow: false,
-    });
+    const options = chartOptions(data, { stacked: true, unit });
     const formatter = (
       options.tooltip as { formatter: (params: unknown) => string }
     ).formatter;

@@ -277,7 +277,7 @@
     },
     "apps/web/history.test.tsx": {
       "react-hooks(rules-of-hooks)": 1,
-      "typescript(no-non-null-assertion)": 8
+      "typescript(no-non-null-assertion)": 4
     },
     "apps/web/history.tsx": {
       "eslint(no-shadow)": 5,
@@ -402,8 +402,7 @@
       "unicorn(no-array-sort)": 2
     },
     "apps/web/savings.test.tsx": {
-      "typescript(no-non-null-assertion)": 4,
-      "unicorn(consistent-function-scoping)": 3
+      "typescript(no-non-null-assertion)": 4
     },
     "apps/web/settings-model.ts": {
       "typescript(no-non-null-assertion)": 1,
