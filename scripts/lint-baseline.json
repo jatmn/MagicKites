@@ -447,12 +447,7 @@
     "packages/control/budget/admission.ts": {
       "unicorn(consistent-function-scoping)": 1
     },
-    "packages/control/budget/budget.test.ts": {
-      "unicorn(consistent-function-scoping)": 1
-    },
     "packages/control/budget/usage.test.ts": {
-      "eslint(no-shadow)": 5,
-      "oxc(no-map-spread)": 2,
       "typescript(no-non-null-assertion)": 3,
       "unicorn(consistent-function-scoping)": 2
     },
