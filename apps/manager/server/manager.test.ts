@@ -560,9 +560,10 @@ async function seededFixture(
   return f;
 }
 
-async function signIn(
-  send: Awaited<ReturnType<typeof fixture>>["send"],
-): Promise<string> {
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+type Send = Fixture["send"];
+
+async function signIn(send: Send): Promise<string> {
   const start = await send("/auth/github/start");
   expect(start.status).toBe(302);
   const transaction = start.headers.get("Set-Cookie")!.split(";")[0]!;
@@ -589,16 +590,11 @@ async function accessFixture(writes = false) {
     streamIntervalMs: 10,
   });
   await f.lease.step();
-  const admin = await sessionWithCsrf(f.send);
-  const directory = () =>
-    f.readJson("/v1/access", { headers: admin({}).headers });
+  const admin = await signedIn(f.send);
+  const directory = () => admin.get("/v1/access");
   const edit = async (change: Record<string, unknown>, status = 200) => {
-    const response = await f.send(
-      "/v1/access",
-      admin({ revision: (await directory()).revision, ...change }),
-    );
-    expect(response.status).toBe(status);
-    return response.json();
+    const { revision } = await directory();
+    return admin.post("/v1/access", { revision, ...change }, status);
   };
   const callback = async (id: number, link?: string) => {
     identity.id = id;
@@ -664,22 +660,20 @@ test("access requests, named grants, scoped teams and immediate revocation use t
     id: 321,
     grants: [{ role: "Observer", pool: "pool-a" }],
   });
-  const cookie = await signIn(send);
-  const get = (path: string) => send(path, { headers: { Cookie: cookie } });
+  const user = await signedInReader(send);
+  const get = (path: string) => send(path, { headers: user.headers });
   const beforeRead = (await directory()).events;
   expect((await get("/v1/access")).status).toBe(403);
   expect((await directory()).events).toEqual(beforeRead);
-  const deniedEdit = await sessionWithCsrf(send);
-  expect(
-    await statusOf("/v1/access", deniedEdit({ action: "suspend", id: 1234 })),
-  ).toBe(403);
+  const demoted = await signedIn(send);
+  await demoted.post("/v1/access", { action: "suspend", id: 1234 }, 403);
   expect((await directory()).events).toContainEqual(
     expect.objectContaining({ actor: 321, action: "Denied access management" }),
   );
   expect(
     await statusOf("/v1/access", {
       method: "POST",
-      headers: { Cookie: admin({}).headers.Cookie },
+      headers: admin.headers,
     }),
   ).toBe(401);
   expect((await get("/v1/session")).status).toBe(200);
@@ -724,16 +718,12 @@ test("access requests, named grants, scoped teams and immediate revocation use t
   expect(events).toContain("event: end");
   await edit({ action: "resume", id: 321 });
   expect((await get("/v1/session")).status).toBe(401);
-  const again = await signIn(send);
+  const again = await signedInReader(send);
   await edit({ action: "remove", id: 321 });
-  expect(await statusOf("/v1/session", { headers: { Cookie: again } })).toBe(
-    401,
-  );
+  await again.get("/v1/session", 401);
   await edit({ action: "suspend", id: 1234 }, 400);
   await edit({ action: "remove", id: 1234 }, 400);
-  expect(
-    await statusOf("/v1/access", admin({ action: "update", revision: 0 })),
-  ).toBe(409);
+  await admin.post("/v1/access", { action: "update", revision: 0 }, 409);
   expect((await directory()).events).toContainEqual(
     expect.objectContaining({ actor: 321, action: "Denied sign-in" }),
   );
@@ -780,11 +770,12 @@ test("a queued scale operation rechecks the initiating team's current grants bef
   await f.loop.stop();
   // Hold the scheduled pass until after the team has been edited.
   f.pump.kick = () => {};
-  expect(await f.statusOf("/v1/pools", f.admin(newPool))).toBe(201);
-  await f.send(
-    "/v1/policies/fleet",
-    f.admin({ applicationQuota: 10, fleetCeiling: 4, revision: 0 }, "PUT"),
-  );
+  await f.admin.post("/v1/pools", newPool, 201);
+  await f.admin.put("/v1/policies/fleet", {
+    applicationQuota: 10,
+    fleetCeiling: 4,
+    revision: 0,
+  });
   await f.edit({
     action: "add",
     login: "pending",
@@ -797,14 +788,12 @@ test("a queued scale operation rechecks the initiating team's current grants bef
     grants: [{ role: "manager", pool: "pool-c" }],
   });
   f.identity.id = 5678;
-  const write = await sessionWithCsrf(f.send);
-  const response = await f.send(
-    "/v1/pools/pool-c/operations",
-    write({ action: "scale", runners: 1, revision: 1 }, "POST", {
-      "Idempotency-Key": "team-scale",
-    }),
+  const user = await signedIn(f.send);
+  await user.operate(
+    "pool-c",
+    { action: "scale", runners: 1, revision: 1 },
+    "team-scale",
   );
-  expect(response.status).toBe(202);
   await f.edit({ action: "delete-team", name: "Operators" });
   await f.pump.pass();
   expect(
@@ -817,9 +806,7 @@ test("a queued scale operation rechecks the initiating team's current grants bef
     id: 5678,
     grants: [{ role: "manager", pool: "pool-c" }],
   });
-  expect(await f.statusOf("/v1/session", { headers: write({}).headers })).toBe(
-    401,
-  );
+  await user.get("/v1/session", 401);
 });
 
 test("links are single-use and expire, login invites follow numeric IDs through renames", async () => {
@@ -905,7 +892,7 @@ test("an installation Admin added by login cannot remove the final Admin after b
   });
   identity.id = 5678;
   identity.login = "renamed";
-  const write = await sessionWithCsrf(send);
+  const user = await signedIn(send);
   await lease.stop();
   const manager = createManager({
     ...parts,
@@ -916,7 +903,12 @@ test("an installation Admin added by login cannot remove the final Admin after b
     () => manager.loop.stop(),
   );
   await manager.lease.step();
-  const init = write({ revision: 3, action: "update", id: 5678, grants: [] });
+  const init = user.init({
+    revision: 3,
+    action: "update",
+    id: 5678,
+    grants: [],
+  });
   const response = await manager.app(
     new Request(publicUrl + "/v1/access", {
       ...init,
@@ -1077,8 +1069,7 @@ test("signs in through the forwarded origin and shows only granted pools with pr
 
 test("fleet container readiness follows Bunny status even when the agent and metrics are available", async () => {
   const { send, providers, advance } = await seededFixture();
-  const session = await signIn(send);
-  const headers = { Cookie: session };
+  const user = await signedInReader(send);
   for (const [status, ready] of [
     ["rEaDy", true],
     ["ACTIVE", true],
@@ -1097,9 +1088,7 @@ test("fleet container readiness follows Bunny status even when the agent and met
       return result;
     };
     advance(10_000);
-    const response = await send("/v1/fleet", { headers });
-    expect(response.status).toBe(200);
-    const fleet = await response.json();
+    const fleet = await user.get("/v1/fleet");
     const [pod] = fleet.pools[0].runners[0].pods;
     expect(pod.containers[0].ready).toBe(ready);
     expect(pod).toMatchObject({
@@ -1111,9 +1100,7 @@ test("fleet container readiness follows Bunny status even when the agent and met
     });
     expect(fleet.totals.readyPods).toBe(ready ? 1 : 0);
     if (ready || status === "Failed") {
-      const alertsResponse = await send("/v1/alerts", { headers });
-      expect(alertsResponse.status).toBe(200);
-      const { alerts } = (await alertsResponse.json()) as {
+      const { alerts } = (await user.get("/v1/alerts")) as {
         alerts: Array<{ kind: string }>;
       };
       const kinds = alerts.map(({ kind }) => kind);
@@ -1652,12 +1639,10 @@ test.each(["github", "shared"])(
 
 test("uses detailed agent status and keeps the matched container identity during a status outage", async () => {
   const { send, readJson, providers, advance } = await seededFixture();
-  const session = await signIn(send);
-  const fleet = () => readJson("/v1/fleet", { headers: { Cookie: session } });
+  const user = await signedInReader(send);
+  const fleet = () => readJson("/v1/fleet", { headers: user.headers });
   const alertKinds = async () => {
-    const response = await send("/v1/alerts", { headers: { Cookie: session } });
-    expect(response.status).toBe(200);
-    const { alerts } = (await response.json()) as {
+    const { alerts } = (await user.get("/v1/alerts")) as {
       alerts: Array<{ kind: string }>;
     };
     return alerts.map(({ kind }) => kind);
@@ -1707,12 +1692,10 @@ test("uses detailed agent status and keeps the matched container identity during
 
 test("preserves last-known agent and runner snapshots across brief Buildkite and Bunny outages without hiding alerts", async () => {
   const { send, readJson, providers, advance } = await seededFixture();
-  const session = await signIn(send);
-  const fleet = () => readJson("/v1/fleet", { headers: { Cookie: session } });
+  const user = await signedInReader(send);
+  const fleet = () => readJson("/v1/fleet", { headers: user.headers });
   const alertKinds = async () => {
-    const response = await send("/v1/alerts", { headers: { Cookie: session } });
-    expect(response.status).toBe(200);
-    const { alerts } = (await response.json()) as {
+    const { alerts } = (await user.get("/v1/alerts")) as {
       alerts: Array<{ kind: string }>;
     };
     return alerts.map(({ kind }) => kind);
@@ -1873,8 +1856,7 @@ test("counts a missing list registration confirmed connected by a direct lookup"
 });
 
 test("a rolling queue observes only the right registration for each app and keeps failures unknown", async () => {
-  const { send, readJson, observe, providers, calls, advance } =
-    await seededFixture();
+  const { send, observe, providers, calls, advance } = await seededFixture();
   observe.run(
     `UPDATE runners SET previous_queue_json = (SELECT json_object('clusterId',cluster_id,'queueId',queue_id,'queueKey',queue_key) FROM pools WHERE pool_id='pool-a')`,
   );
@@ -1893,9 +1875,8 @@ test("a rolling queue observes only the right registration for each app and keep
     id === "next"
       ? [successor]
       : [old, registration({ id: "unmanaged", bunnyAppId: "elsewhere" })];
-  const session = await signIn(send);
-  const pool = async () =>
-    (await readJson("/v1/pools/pool-a", { headers: { Cookie: session } })).pool;
+  const user = await signedInReader(send);
+  const pool = async () => (await user.get("/v1/pools/pool-a")).pool;
   const observed = await pool();
   expect(observed).toMatchObject({
     queue: "next-key",
@@ -2445,13 +2426,13 @@ test("reports a runner's release from its registrations, not the pool's target",
 });
 
 test("answers within its budget and reuses a late observation with its completion time", async () => {
-  const { send, readJson, providers, calls, advance } = await seededFixture();
-  const session = await signIn(send);
+  const { send, providers, calls, advance } = await seededFixture();
+  const user = await signedInReader(send);
   const slow = Promise.withResolvers<ReturnType<typeof overview>>();
   providers.overview = () => slow.promise;
   const started = performance.now();
   const response = await send("/v1/pools/pool-a", {
-    headers: { Cookie: session },
+    headers: user.headers,
   });
   expect(performance.now() - started).toBeLessThan(2_000);
   expect((await response.json()).pool).toMatchObject({
@@ -2463,9 +2444,7 @@ test("answers within its budget and reuses a late observation with its completio
   advance(12_000);
   slow.resolve(overview());
   await Bun.sleep(0);
-  const late = (
-    await readJson("/v1/pools/pool-a", { headers: { Cookie: session } })
-  ).pool;
+  const late = (await user.get("/v1/pools/pool-a")).pool;
   expect(late).toMatchObject({
     status: "observed",
     observed: 1,
@@ -2552,11 +2531,9 @@ test("publishes repeated slow refreshes while their replacements are pending", a
 });
 
 test("a late refresh cannot publish a runner removed by the store", async () => {
-  const { send, readJson, observe, providers, advance, calls } =
-    await seededFixture();
-  const session = await signIn(send);
-  const pool = async () =>
-    (await readJson("/v1/pools/pool-a", { headers: { Cookie: session } })).pool;
+  const { send, observe, providers, advance, calls } = await seededFixture();
+  const user = await signedInReader(send);
+  const pool = async () => (await user.get("/v1/pools/pool-a")).pool;
 
   const oldOverview = Promise.withResolvers<ReturnType<typeof overview>>();
   providers.overview = () => oldOverview.promise;
@@ -2806,19 +2783,14 @@ test("a session store failure answers 503 and leaves the viewer signed in", asyn
   const { send, statusOf, providers } = await seededFixture({
     log: (event, detail) => logged.push({ event, detail }),
   });
-  const session = await signIn(send);
+  const user = await signedInReader(send);
   providers.sessionFailure = true;
-  expect(await statusOf("/v1/fleet", { headers: { Cookie: session } })).toBe(
-    503,
-  );
+  await user.get("/v1/fleet", 503);
+  // Status only: an unexpected stream would never end.
   expect(
-    await statusOf("/v1/stream?skipInitial=1", {
-      headers: { Cookie: session },
-    }),
+    await statusOf("/v1/stream?skipInitial=1", { headers: user.headers }),
   ).toBe(503);
-  expect(await statusOf("/v1/session", { headers: { Cookie: session } })).toBe(
-    503,
-  );
+  await user.get("/v1/session", 503);
   expect(logged).toContainEqual({
     event: "fleet-unavailable",
     detail: {
@@ -2840,26 +2812,45 @@ test("a session store failure answers 503 and leaves the viewer signed in", asyn
     },
   });
   providers.sessionFailure = false;
-  expect(await statusOf("/v1/fleet", { headers: { Cookie: session } })).toBe(
-    200,
-  );
+  await user.get("/v1/fleet");
 });
 
-async function sessionWithCsrf(
-  send: Awaited<ReturnType<typeof fixture>>["send"],
+/** A signed-in user's reads. Each checks the status and answers with the body. */
+async function signedInReader(send: Send) {
+  const headers = { Cookie: await signIn(send) };
+  return {
+    headers,
+    get: (path: string, status = 200) =>
+      bodyOf(send(path, { headers }), path, status),
+  };
+}
+
+/** The same request without its CSRF token. */
+function withoutCsrf<Init extends { headers: object }>(request: Init) {
+  Reflect.deleteProperty(request.headers, "X-CSRF-Token");
+  return request;
+}
+
+async function bodyOf(
+  request: Response | Promise<Response>,
+  path: string,
+  status: number,
 ) {
-  const cookie = await signIn(send);
-  const { csrfToken } = await (
-    await send("/v1/session", { headers: { Cookie: cookie } })
-  ).json();
-  return (
-    body: unknown,
-    method = "POST",
-    extra: Record<string, string> = {},
-  ) => ({
+  const response = await request;
+  const text = await response.text();
+  expect(response.status, `${path}: ${text}`).toBe(status);
+  return text ? JSON.parse(text) : null;
+}
+
+/** The same user's writes, which carry the session's CSRF token and Origin. */
+async function signedIn(send: Send) {
+  const user = await signedInReader(send);
+  const { csrfToken } = await user.get("/v1/session");
+  type Extra = Record<string, string>;
+  const init = (body: unknown, method = "POST", extra: Extra = {}) => ({
     method,
     headers: {
-      Cookie: cookie,
+      ...user.headers,
       "X-CSRF-Token": csrfToken,
       Origin: publicUrl,
       "Content-Type": "application/json",
@@ -2867,6 +2858,30 @@ async function sessionWithCsrf(
     },
     body: JSON.stringify(body),
   });
+  const write =
+    (method: string) =>
+    (path: string, body: unknown, status = 200, extra?: Extra) =>
+      bodyOf(send(path, init(body, method, extra)), path, status);
+  const post = write("POST");
+  return {
+    ...user,
+    init,
+    post,
+    put: write("PUT"),
+    delete: write("DELETE"),
+    /** Submit a pool operation under this idempotency key. */
+    operate: (pool: string, body: object, key: string, status = 202) =>
+      post(`/v1/pools/${pool}/operations`, body, status, {
+        "Idempotency-Key": key,
+      }),
+  };
+}
+
+/** A migrated manager and its signed-in installation Admin. */
+async function adminFixture(options: Parameters<typeof fixture>[0] = {}) {
+  const f = await fixture({ grants: "1234:admin:*", ...options });
+  await f.lease.step();
+  return { f, user: await signedIn(f.send) };
 }
 
 const newPool = {
@@ -2888,13 +2903,12 @@ const newPool = {
 };
 
 test("pool placement validates the complete region list on create and partial updates", async () => {
-  const f = await fixture({ grants: "1234:admin:*" });
-  await f.lease.step();
-  const write = await sessionWithCsrf(f.send);
-  const create = (additionalRegions: unknown) =>
-    f.send(
+  const { f, user } = await adminFixture();
+  const create = (additionalRegions: unknown, status = 200) =>
+    user.post(
       "/v1/pools",
-      write({ ...newPool, region: " DE ", additionalRegions }),
+      { ...newPool, region: " DE ", additionalRegions },
+      status,
     );
   await Promise.all(
     [
@@ -2908,43 +2922,34 @@ test("pool placement validates the complete region list on create and partial up
       ["x".repeat(33)],
       Array.from({ length: 16 }, (_, i) => String(i)),
     ].map(async (invalid) => {
-      const response = await create(invalid);
-      expect(response.status).toBe(400);
-      expect(await response.json()).toMatchObject({
+      expect(await create(invalid, 400)).toMatchObject({
         error: "invalid-field",
         field: "additionalRegions",
       });
     }),
   );
-  expect((await create([" UK ", "SG"])).status).toBe(201);
+  await create([" UK ", "SG"], 201);
   const path = "/v1/pools/pool-c/configuration";
-  const edit = (body: object) => f.send(path, write(body, "PUT"));
-  expect((await edit({ revision: 0, region: "sg" })).status).toBe(400);
-  expect((await edit({ revision: 0, additionalRegions: ["DE"] })).status).toBe(
-    400,
-  );
-  expect(
-    await (await edit({ revision: 0, region: " FR " })).json(),
-  ).toMatchObject({
+  const edit = (body: object, status = 200) => user.put(path, body, status);
+  await edit({ revision: 0, region: "sg" }, 400);
+  await edit({ revision: 0, additionalRegions: ["DE"] }, 400);
+  expect(await edit({ revision: 0, region: " FR " })).toMatchObject({
     configuration: {
       revision: 1,
       region: "FR",
       additionalRegions: ["UK", "SG"],
     },
   });
-  expect(
-    await (await edit({ revision: 1, additionalRegions: ["NY"] })).json(),
-  ).toMatchObject({
+  expect(await edit({ revision: 1, additionalRegions: ["NY"] })).toMatchObject({
     configuration: { revision: 2, additionalRegions: ["NY"] },
   });
-  const headers = write(null).headers;
-  expect(await f.readJson("/v1/fleet", { headers })).toMatchObject({
+  expect(await user.get("/v1/fleet")).toMatchObject({
     pools: [{ id: newPool.id, region: "FR", additionalRegions: ["NY"] }],
   });
-  expect((await edit({ revision: 2, additionalRegions: [] })).status).toBe(200);
-  expect(
-    (await f.readJson(path, { headers })).configuration,
-  ).not.toHaveProperty("additionalRegions");
+  await edit({ revision: 2, additionalRegions: [] });
+  expect((await user.get(path)).configuration).not.toHaveProperty(
+    "additionalRegions",
+  );
   expect(
     f.readRow("SELECT config_revision FROM pools WHERE pool_id='pool-c'"),
   ).toEqual({ config_revision: 3 });
@@ -2952,25 +2957,21 @@ test("pool placement validates the complete region list on create and partial up
 
 test("GitHub-only setup skips Buildkite checks, persists across reads and never dispatches to Buildkite", async () => {
   const preflight = mock(async () => Response.json({}));
-  const f = await fixture({
-    grants: "1234:admin:*",
+  const { f, user } = await adminFixture({
     writes: true,
     preflightFetch: preflight,
     poolArchiveEnabled: true,
   });
-  await f.lease.step();
-  const write = await sessionWithCsrf(f.send);
   const { clusterId, queueId, queueKey, agentToken, ...pool } = newPool;
-  const create = (body: object) => f.send("/v1/pools", write(body));
+  const create = (body: object, status = 200) =>
+    user.post("/v1/pools", body, status);
   for (const routingBackend of [undefined, "buildkite", "shared"]) {
     expect(
-      await (
-        await create({ ...newPool, routingBackend, agentToken: undefined })
-      ).json(),
+      await create({ ...newPool, routingBackend, agentToken: undefined }, 400),
     ).toMatchObject({ error: "invalid-field", field: "agentToken" });
   }
   expect(
-    await (await create({ ...newPool, routingBackend: "other" })).json(),
+    await create({ ...newPool, routingBackend: "other" }, 400),
   ).toMatchObject({ field: "routingBackend" });
   const github = { ...pool, routingBackend: "github" };
   for (const fields of [
@@ -2980,36 +2981,30 @@ test("GitHub-only setup skips Buildkite checks, persists across reads and never 
     { agentToken },
     { generateAgentToken: true },
   ]) {
-    expect((await create({ ...github, ...fields })).status).toBe(400);
+    await create({ ...github, ...fields }, 400);
   }
-  const created = await create(github);
-  expect(created.status).toBe(201);
-  expect(await created.json()).not.toHaveProperty("agentTokenPreflight");
+  expect(await create(github, 201)).not.toHaveProperty("agentTokenPreflight");
   const path = "/v1/pools/pool-c/configuration";
-  const headers = write(null).headers;
-  const configuration = await f.readJson(path, { headers });
+  const configuration = await user.get(path);
   expect(configuration.configuration).toMatchObject({
     routingBackend: "github",
     clusterId: null,
     queueId: null,
     queueKey: null,
   });
-  expect(
-    await f.statusOf(
-      path,
-      write({ revision: 0, agentToken, confirmedQueueToken: true }, "PUT"),
-    ),
-  ).toBe(400);
-  expect(await f.readJson("/v1/fleet", { headers })).toMatchObject({
+  await user.put(
+    path,
+    { revision: 0, agentToken, confirmedQueueToken: true },
+    400,
+  );
+  expect(await user.get("/v1/fleet")).toMatchObject({
     pools: [{ id: pool.id, routingBackend: "github", queueAgents: [] }],
   });
-  const scale = await f.send(
-    "/v1/pools/pool-c/operations",
-    write({ action: "scale", runners: 1, revision: 0 }, "POST", {
-      "Idempotency-Key": "scale-github-1",
-    }),
+  await user.operate(
+    "pool-c",
+    { action: "scale", runners: 1, revision: 0 },
+    "scale-github-1",
   );
-  expect(scale.status).toBe(202);
   expect(f.store.listPools("*")).toMatchObject([
     { routingBackend: "github", queueId: null },
   ]);
@@ -3019,9 +3014,7 @@ test("GitHub-only setup skips Buildkite checks, persists across reads and never 
   f.observe.run(
     "UPDATE operations SET finished_at = 1, phase = 'done' WHERE pool_id = 'pool-c'",
   );
-  expect(
-    await f.statusOf("/v1/pools/pool-c", write({ revision: 1 }, "DELETE")),
-  ).toBe(204);
+  await user.delete("/v1/pools/pool-c", { revision: 1 }, 204);
   expect(
     f.readRow(
       "SELECT encrypted_agent_token FROM pools WHERE pool_id = 'pool-c'",
@@ -3031,9 +3024,9 @@ test("GitHub-only setup skips Buildkite checks, persists across reads and never 
 
 test("route edits are fenced by live runners and revision, and remove or restore all queue credentials together", async () => {
   const f = await seededFixture({ grants: "1234:admin:*" });
-  const write = await sessionWithCsrf(f.send);
+  const user = await signedIn(f.send);
   const edit = (pool: string, body: object) =>
-    f.readJson(`/v1/pools/${pool}/configuration`, write(body, "PUT"));
+    f.readJson(`/v1/pools/${pool}/configuration`, user.init(body, "PUT"));
   const move = { revision: 0, routingBackend: "github" };
   expect(await edit("pool-a", move)).toEqual({ error: "pool-not-empty" });
   expect(await edit("pool-b", move)).toMatchObject({
@@ -3094,8 +3087,7 @@ test.each([401, 403])(
   "pool creation cannot save an agent token rejected with HTTP %i",
   async (status) => {
     const log = mock(() => {});
-    const f = await fixture({
-      grants: "1234:admin:*",
+    const { f, user } = await adminFixture({
       log,
       preflightFetch: async (url) => {
         if (url.pathname === "/v3/token")
@@ -3109,9 +3101,7 @@ test.each([401, 403])(
         throw new Error("Unexpected request");
       },
     });
-    await f.lease.step();
-    const write = await sessionWithCsrf(f.send);
-    const rejected = await f.send("/v1/pools", write(newPool));
+    const rejected = await f.send("/v1/pools", user.init(newPool));
     expect(rejected.status).toBe(422);
     const body = await rejected.text();
     expect(body).not.toContain(newPool.agentToken);
@@ -3142,8 +3132,7 @@ test("the manager preflights both initial saves and token-only rotations against
   let identityQueueId = queueId;
   let identityStatus = 200;
   let scopeForbidden = false;
-  const f = await fixture({
-    grants: "1234:admin:*",
+  const { f, user } = await adminFixture({
     log,
     preflightFetch: async (url, init) => {
       requests.push(url.pathname);
@@ -3181,9 +3170,7 @@ test("the manager preflights both initial saves and token-only rotations against
       throw new Error("Unexpected request");
     },
   });
-  await f.lease.step();
-  const write = await sessionWithCsrf(f.send);
-  const created = await f.send("/v1/pools", write(newPool));
+  const created = await f.send("/v1/pools", user.init(newPool));
   expect(created.status).toBe(201);
   const createdBody = await created.text();
   expect(JSON.parse(createdBody).agentTokenPreflight).toEqual({
@@ -3200,7 +3187,7 @@ test("the manager preflights both initial saves and token-only rotations against
   const rotate = () =>
     f.send(
       `/v1/pools/${newPool.id}/configuration`,
-      write(
+      user.init(
         {
           revision: 0,
           agentToken: replacement,
@@ -3425,25 +3412,27 @@ test("pool setup discovers authorized provider choices and a pinned image withou
   );
   expect(missing.status).toBe(503);
   expect(await missing.json()).toEqual({ error: "image-digest-unavailable" });
-  const write = await sessionWithCsrf(f.send);
+  const user = await signedIn(f.send);
   seed(f.observe);
-  const save = (additionalRegions: string[]) =>
-    f.send(
+  const save = (additionalRegions: string[], status = 200) =>
+    user.put(
       "/v1/pools/pool-a/configuration",
-      write({ revision: 0, additionalRegions }, "PUT"),
+      { revision: 0, additionalRegions },
+      status,
     );
-  expect(await (await save(["ZZ"])).json()).toMatchObject({
+  expect(await save(["ZZ"], 400)).toMatchObject({
     error: "invalid-field",
     field: "additionalRegions",
   });
   expect(
-    await f.readJson(
+    await user.post(
       "/v1/pools",
-      write({ ...newPool, additionalRegions: ["ZZ"] }),
+      { ...newPool, additionalRegions: ["ZZ"] },
+      400,
     ),
   ).toMatchObject({ error: "invalid-field", field: "additionalRegions" });
   // A listed region can be temporarily full. Accept its ID from page two.
-  expect((await save(["ny"])).status).toBe(200);
+  await save(["ny"]);
   const rejected = await f.send(
     "/v1/setup/image-digest?registryId=https%3A%2F%2Flocalhost&namespace=jatmn&name=runner&tag=0.2.0",
     { headers },
@@ -3460,14 +3449,14 @@ test("pool setup discovers authorized provider choices and a pinned image withou
     },
   });
   await scoped.lease.step();
-  const scopedHeaders = { Cookie: await signIn(scoped.send) };
+  const scopedUser = await signedInReader(scoped.send);
   for (const denied of [
     path,
     "/v1/setup/image-repositories",
     "/v1/setup/image-tags",
     "/v1/setup/image-digest",
   ]) {
-    expect(await scoped.statusOf(denied, { headers: scopedHeaders })).toBe(403);
+    await scopedUser.get(denied, 403);
   }
 });
 
@@ -3475,8 +3464,7 @@ test("only explicit authorized pool creation generates a verified queue token an
   const cluster = `/v2/organizations/example-org/clusters/${newPool.clusterId}`;
   let attempts = 0;
   const token = "fixture-private-generated-token";
-  const f = await fixture({
-    grants: "1234:admin:*",
+  const { f, user } = await adminFixture({
     writes: true,
     setupFetch: async (url, init) => {
       if (url.pathname === `${cluster}/queues/${queueId}`)
@@ -3496,31 +3484,22 @@ test("only explicit authorized pool creation generates a verified queue token an
       );
     },
   });
-  await f.lease.step();
-  const write = await sessionWithCsrf(f.send);
   const generate = {
     ...newPool,
     agentToken: undefined,
     generateAgentToken: true,
   };
+  await user.post("/v1/pools", generate, 401, {
+    Origin: "https://foreign.example",
+  });
   expect(
-    await f.statusOf(
-      "/v1/pools",
-      write(generate, "POST", { Origin: "https://foreign.example" }),
-    ),
-  ).toBe(401);
-  const mismatched = await f.send(
-    "/v1/pools",
-    write({ ...generate, queueKey: "other" }),
-  );
-  expect(await mismatched.json()).toEqual({
+    await user.post("/v1/pools", { ...generate, queueKey: "other" }, 409),
+  ).toEqual({
     error: "queue-key-mismatch",
     field: "queueKey",
   });
   expect(attempts).toBe(0);
-  const created = await f.send("/v1/pools", write(generate));
-  expect(created.status).toBe(201);
-  expect(await created.json()).toEqual({
+  expect(await user.post("/v1/pools", generate, 201)).toEqual({
     poolId: "pool-c",
     revision: 0,
     scalingPolicy: "missing",
@@ -3535,7 +3514,7 @@ test("only explicit authorized pool creation generates a verified queue token an
   expect(
     await new SecretBox(f.parts.config.secretsKey).open("pool-c", sealed),
   ).toBe(token);
-  expect(await f.statusOf("/v1/pools", write(generate))).toBe(409);
+  await user.post("/v1/pools", generate, 409);
   expect(attempts).toBe(1);
 });
 
@@ -3585,12 +3564,12 @@ test("shared pool creation claims prevent concurrent token creation and conflict
   );
   await f.lease.stop();
   await other.lease.step();
-  const write = await sessionWithCsrf(f.send);
+  const user = await signedIn(f.send);
   const sendOther = (path: string, body: object, method = "POST") =>
     other.app(
       new Request(
         `http://10.0.0.5:3000${path}`,
-        write(body, method, { Host: "ci-admin.example.test" }),
+        user.init(body, method, { Host: "ci-admin.example.test" }),
       ),
       "203.0.113.1",
     );
@@ -3599,17 +3578,16 @@ test("shared pool creation claims prevent concurrent token creation and conflict
     agentToken: undefined,
     generateAgentToken: true,
   };
-  expect(
-    await f.statusOf(
-      "/v1/pools",
-      write({ ...newPool, id: "rename-me", namePattern: "unrelated-%02d" }),
-    ),
-  ).toBe(201);
+  await user.post(
+    "/v1/pools",
+    { ...newPool, id: "rename-me", namePattern: "unrelated-%02d" },
+    201,
+  );
   f.observe.run(
     "INSERT INTO pool_creation_claims VALUES (?, 'ci-linux-', 'expired-owner', ?)",
     [newPool.id, f.parts.now!()],
   );
-  const first = f.send("/v1/pools", write(generate));
+  const first = f.send("/v1/pools", user.init(generate));
   await Promise.race([
     mintStarted.promise,
     first.then(() => {
@@ -3716,13 +3694,13 @@ test.each(["provider response lost", "pool save failed"] as const)(
         return await runBatch(statements);
       };
     }
-    const write = await sessionWithCsrf(f.send);
+    const user = await signedIn(f.send);
     const generate = {
       ...newPool,
       agentToken: undefined,
       generateAgentToken: true,
     };
-    const first = f.send("/v1/pools", write(generate));
+    const first = f.send("/v1/pools", user.init(generate));
     // Let both requests pass the initial checks before the first claim is taken.
     await Promise.race([
       firstInventory.promise,
@@ -3730,7 +3708,7 @@ test.each(["provider response lost", "pool save failed"] as const)(
         throw new Error("first request skipped inventory");
       }),
     ]);
-    const second = f.send("/v1/pools", write(generate));
+    const second = f.send("/v1/pools", user.init(generate));
     try {
       await Promise.race([
         competingInventory.promise,
@@ -3771,8 +3749,7 @@ test.each(["provider response lost", "pool save failed"] as const)(
 test("a rejected scope or uncertain provider response leaves the pool unsaved and does not retry token creation", async () => {
   let status = 422;
   let attempts = 0;
-  const f = await fixture({
-    grants: "1234:admin:*",
+  const { f, user } = await adminFixture({
     writes: true,
     setupFetch: async (url) => {
       if (url.pathname.endsWith(`/queues/${queueId}`))
@@ -3785,42 +3762,32 @@ test("a rejected scope or uncertain provider response leaves the pool unsaved an
       );
     },
   });
-  await f.lease.step();
-  const write = await sessionWithCsrf(f.send);
   const generate = {
     ...newPool,
     agentToken: undefined,
     generateAgentToken: true,
   };
-  const refused = await f.send("/v1/pools", write(generate));
-  expect(refused.status).toBe(422);
-  expect(await refused.json()).toEqual({
+  expect(await user.post("/v1/pools", generate, 422)).toEqual({
     error: "agent-token-creation-refused",
   });
   status = 201;
-  const unconfirmed = await f.send("/v1/pools", write(generate));
-  expect(unconfirmed.status).toBe(503);
-  expect(await unconfirmed.json()).toEqual({
+  expect(await user.post("/v1/pools", generate, 503)).toEqual({
     error: "agent-token-creation-unconfirmed",
   });
   expect(attempts).toBe(2);
   expect(f.store.listPools("*")).toEqual([]);
-  expect(await f.statusOf("/v1/pools", write(newPool))).toBe(409);
+  await user.post("/v1/pools", newPool, 409);
   f.advance(30_000);
-  expect(await f.statusOf("/v1/pools", write(newPool))).toBe(201);
+  await user.post("/v1/pools", newPool, 201);
   expect(attempts).toBe(2);
 });
 
 test("pool creation refuses a pattern that would allocate an existing Bunny app name", async () => {
-  const f = await fixture({ grants: "1234:admin:*" });
-  await f.lease.step();
-  const write = await sessionWithCsrf(f.send);
+  const { f, user } = await adminFixture();
   f.parts.bunny.listApps = async () => [
     { id: "manual-app", name: "ci-linux-01", status: "active" },
   ];
-  const response = await f.send("/v1/pools", write(newPool));
-  expect(response.status).toBe(409);
-  expect(await response.json()).toEqual({
+  expect(await user.post("/v1/pools", newPool, 409)).toEqual({
     error: "name-pattern-app-conflict",
     field: "namePattern",
   });
@@ -3831,9 +3798,7 @@ test("pool creation refuses a pattern that would allocate an existing Bunny app 
   f.parts.bunny.listApps = async () => {
     throw new ProviderError("unavailable");
   };
-  const unavailable = await f.send("/v1/pools", write(newPool));
-  expect(unavailable.status).toBe(503);
-  expect(await unavailable.json()).toEqual({
+  expect(await user.post("/v1/pools", newPool, 503)).toEqual({
     error: "app-inventory-unavailable",
     field: "namePattern",
   });
@@ -3846,22 +3811,20 @@ test("pool creation refuses a pattern that would allocate an existing Bunny app 
     { id: "unrelated-2", name: "ci-linux-001", status: "active" },
     { id: "unrelated-3", name: "ci-linux-00", status: "active" },
   ];
-  expect(await f.statusOf("/v1/pools", write(newPool))).toBe(201);
+  await user.post("/v1/pools", newPool, 201);
   f.parts.bunny.listApps = async () => {
     throw new ProviderError("unavailable");
   };
-  const duplicate = await f.send("/v1/pools", write(newPool));
-  expect(duplicate.status).toBe(409);
-  expect(await duplicate.json()).toEqual({ error: "pool-exists" });
+  expect(await user.post("/v1/pools", newPool, 409)).toEqual({
+    error: "pool-exists",
+  });
 });
 
 test("pool configuration validates only changed patterns against Bunny app names", async () => {
-  const f = await fixture({ grants: "1234:admin:*" });
-  await f.lease.step();
-  const write = await sessionWithCsrf(f.send);
-  expect(await f.statusOf("/v1/pools", write(newPool))).toBe(201);
+  const { f, user } = await adminFixture();
+  await user.post("/v1/pools", newPool, 201);
   const edit = (body: object) =>
-    f.send("/v1/pools/pool-c/configuration", write(body, "PUT"));
+    f.send("/v1/pools/pool-c/configuration", user.init(body, "PUT"));
   const revised = { revision: 0, namePattern: "worker-%02d-test" };
   const persisted = () =>
     f.readRow(
@@ -3926,11 +3889,8 @@ test("pool configuration validates only changed patterns against Bunny app names
 test.each(["create", "rename"] as const)(
   "a late inventory response cannot commit an expired pool %s",
   async (action) => {
-    const f = await fixture({ grants: "1234:admin:*", poolSaveBudgetMs: 30 });
-    await f.lease.step();
-    const write = await sessionWithCsrf(f.send);
-    if (action === "rename")
-      expect(await f.statusOf("/v1/pools", write(newPool))).toBe(201);
+    const { f, user } = await adminFixture({ poolSaveBudgetMs: 30 });
+    if (action === "rename") await user.post("/v1/pools", newPool, 201);
     const inventoryStarted = Promise.withResolvers<void>();
     const inventory = Promise.withResolvers<[]>();
     f.parts.bunny.listApps = () => {
@@ -3939,10 +3899,10 @@ test.each(["create", "rename"] as const)(
     };
     const request =
       action === "create"
-        ? f.send("/v1/pools", write(newPool))
+        ? f.send("/v1/pools", user.init(newPool))
         : f.send(
             "/v1/pools/pool-c/configuration",
-            write({ revision: 0, namePattern: "worker-%d" }, "PUT"),
+            user.init({ revision: 0, namePattern: "worker-%d" }, "PUT"),
           );
     await inventoryStarted.promise;
     const first = await Promise.race([
@@ -3970,9 +3930,7 @@ test.each(["create", "rename"] as const)(
 );
 
 test("an expired pool save cancels Bunny inventory retries", async () => {
-  const f = await fixture({ grants: "1234:admin:*", poolSaveBudgetMs: 30 });
-  await f.lease.step();
-  const write = await sessionWithCsrf(f.send);
+  const { f, user } = await adminFixture({ poolSaveBudgetMs: 30 });
   // Use the production pagination and retry client. Only the provider transport is faked.
   const attempts: AbortSignal[] = [];
   const listAppsSettled = Promise.withResolvers<void>();
@@ -3999,9 +3957,7 @@ test("an expired pool save cancels Bunny inventory retries", async () => {
       listAppsSettled.resolve();
     }
   };
-  const response = await f.send("/v1/pools", write(newPool));
-  expect(response.status).toBe(503);
-  expect(await response.json()).toEqual({
+  expect(await user.post("/v1/pools", newPool, 503)).toEqual({
     error: "app-inventory-unavailable",
     field: "namePattern",
   });
@@ -4014,10 +3970,8 @@ test("an expired pool save cancels Bunny inventory retries", async () => {
 });
 
 test("cancelling a pool rename aborts the active inventory fetch", async () => {
-  const f = await fixture({ grants: "1234:admin:*", poolSaveBudgetMs: 150 });
-  await f.lease.step();
-  const write = await sessionWithCsrf(f.send);
-  expect(await f.statusOf("/v1/pools", write(newPool))).toBe(201);
+  const { f, user } = await adminFixture({ poolSaveBudgetMs: 150 });
+  await user.post("/v1/pools", newPool, 201);
   const started = Promise.withResolvers<AbortSignal>();
   const finish = Promise.withResolvers<Response>();
   const bunny = new BunnyClient({
@@ -4036,7 +3990,7 @@ test("cancelling a pool rename aborts the active inventory fetch", async () => {
   f.parts.bunny.listApps = bunny.listApps.bind(bunny);
   const client = new AbortController();
   const pending = f.send("/v1/pools/pool-c/configuration", {
-    ...write({ revision: 0, namePattern: "worker-%d" }, "PUT"),
+    ...user.init({ revision: 0, namePattern: "worker-%d" }, "PUT"),
     signal: client.signal,
   });
   const fetching = await started.promise;
@@ -4056,23 +4010,29 @@ test("cancelling a pool rename aborts the active inventory fetch", async () => {
 
 test("an ineligible pool rename reports its store conflict before requesting Bunny inventory", async () => {
   const f = await seededFixture({ grants: "1234:admin:*" });
-  const write = await sessionWithCsrf(f.send);
+  const user = await signedIn(f.send);
   let reads = 0;
   f.parts.bunny.listApps = async () => {
     reads++;
     throw new ProviderError("unavailable");
   };
-  const edit = (poolId: string, namePattern: string, revision = 0) =>
-    f.send(
+  const edit = (
+    poolId: string,
+    namePattern: string,
+    revision = 0,
+    status = 200,
+  ) =>
+    user.put(
       `/v1/pools/${poolId}/configuration`,
-      write({ revision, namePattern }, "PUT"),
+      { revision, namePattern },
+      status,
     );
-  const overlap = await edit("pool-b", "ci-other-%d");
-  expect(overlap.status).toBe(409);
-  expect(await overlap.json()).toEqual({ error: "prefix-overlap" });
-  const stale = await edit("pool-b", "worker-%d", 1);
-  expect(stale.status).toBe(409);
-  expect(await stale.json()).toEqual({ error: "revision-conflict" });
+  expect(await edit("pool-b", "ci-other-%d", 0, 409)).toEqual({
+    error: "prefix-overlap",
+  });
+  expect(await edit("pool-b", "worker-%d", 1, 409)).toEqual({
+    error: "revision-conflict",
+  });
   expect(reads).toBe(0);
   // Live runners and active operations no longer hold a rename, which goes on to the inventory check.
   f.observe
@@ -4080,9 +4040,7 @@ test("an ineligible pool rename reports its store conflict before requesting Bun
     affects_capacity, target_json, initiator_type, initiator_id, reason, policy_revision, phase, next_at, deadline)
     VALUES ('pending-rename', 'pool-a', 'pending-rename', 'h', 0, 'scale', 1, '{}',
       'github', '1234', 'manual', 0, 'apply', 1, 2)`);
-  const live = await edit("pool-a", "worker-%d");
-  expect(live.status).toBe(503);
-  expect(await live.json()).toMatchObject({
+  expect(await edit("pool-a", "worker-%d", 0, 503)).toMatchObject({
     error: "app-inventory-unavailable",
   });
   expect(reads).toBe(1);
@@ -4090,7 +4048,7 @@ test("an ineligible pool rename reports its store conflict before requesting Bun
 
 test("a fleet-capacity save kicks the control loop with the committed limits", async () => {
   const f = await seededFixture({ grants: "1234:admin:*" });
-  const write = await sessionWithCsrf(f.send);
+  const user = await signedIn(f.send);
   const kick = spyOn(f.loop, "kick");
   cleanup.push(() => kick.mockRestore());
 
@@ -4104,17 +4062,16 @@ test("a fleet-capacity save kicks the control loop with the committed limits", a
     );
     return [];
   };
-  expect(
-    await f.statusOf("/v1/policies/fleet", { headers: write(null).headers }),
-  ).toBe(200);
+  await user.get("/v1/policies/fleet");
   expect(kick).not.toHaveBeenCalled();
 
-  const saved = await f.send(
-    "/v1/policies/fleet",
-    write({ applicationQuota: 10, fleetCeiling: 4, revision: 0 }, "PUT"),
-  );
-  expect(saved.status).toBe(200);
-  expect(await saved.json()).toEqual({ revision: 1 });
+  expect(
+    await user.put("/v1/policies/fleet", {
+      applicationQuota: 10,
+      fleetCeiling: 4,
+      revision: 0,
+    }),
+  ).toEqual({ revision: 1 });
   expect(kick).toHaveBeenCalledTimes(1);
   expect(await observed.promise).toEqual({
     revision: 1,
@@ -4122,39 +4079,36 @@ test("a fleet-capacity save kicks the control loop with the committed limits", a
     fleetCeiling: 4,
   });
 
-  const stale = await f.send(
-    "/v1/policies/fleet",
-    write({ applicationQuota: 9, fleetCeiling: 2, revision: 0 }, "PUT"),
-  );
-  expect(stale.status).toBe(409);
-  expect(await stale.json()).toMatchObject({
+  expect(
+    await user.put(
+      "/v1/policies/fleet",
+      { applicationQuota: 9, fleetCeiling: 2, revision: 0 },
+      409,
+    ),
+  ).toMatchObject({
     error: "revision-conflict",
     revision: 1,
     applicationQuota: 10,
     fleetCeiling: 4,
   });
-  const invalid = await f.send(
+  await user.put(
     "/v1/policies/fleet",
-    write({ applicationQuota: -1, fleetCeiling: 4, revision: 1 }, "PUT"),
+    { applicationQuota: -1, fleetCeiling: 4, revision: 1 },
+    400,
   );
-  expect(invalid.status).toBe(400);
   expect(kick).toHaveBeenCalledTimes(1);
 });
 
 test("an Admin creates a pool, sets the fleet capacity and scales it through the engine", async () => {
-  const f = await fixture({ grants: "1234:admin:*", writes: true });
-  await f.lease.step();
-  const write = await sessionWithCsrf(f.send);
+  const { f, user } = await adminFixture({ writes: true });
 
-  const created = await f.send("/v1/pools", write(newPool));
-  expect(created.status).toBe(201);
-  expect(await created.json()).toEqual({
+  expect(await user.post("/v1/pools", newPool, 201)).toEqual({
     poolId: "pool-c",
     revision: 0,
     scalingPolicy: "missing",
     agentTokenPreflight: { status: "verified", warnings: [] },
   });
-  expect(await f.statusOf("/v1/pools", write(newPool))).toBe(409);
+  await user.post("/v1/pools", newPool, 409);
   const stored = f.readRow(
     "SELECT encrypted_agent_token AS token FROM pools WHERE pool_id = 'pool-c'",
   ) as { token: Uint8Array };
@@ -4162,60 +4116,56 @@ test("an Admin creates a pool, sets the fleet capacity and scales it through the
     "fixture-private-agent-token",
   );
 
+  expect(await user.get("/v1/policies/fleet")).toMatchObject({ revision: 0 });
   expect(
-    await f.readJson("/v1/policies/fleet", { headers: write(null).headers }),
-  ).toMatchObject({ revision: 0 });
-  const policy = await f.send(
+    await user.put("/v1/policies/fleet", {
+      applicationQuota: 10,
+      fleetCeiling: 4,
+      revision: 0,
+    }),
+  ).toEqual({ revision: 1 });
+  await user.put(
     "/v1/policies/fleet",
-    write({ applicationQuota: 10, fleetCeiling: 4, revision: 0 }, "PUT"),
+    { applicationQuota: 10, fleetCeiling: 4, revision: 0 },
+    409,
   );
-  expect(await policy.json()).toEqual({ revision: 1 });
-  expect(
-    await f.statusOf(
-      "/v1/policies/fleet",
-      write({ applicationQuota: 10, fleetCeiling: 4, revision: 0 }, "PUT"),
-    ),
-  ).toBe(409);
 
   const scale = () =>
-    f.send(
-      "/v1/pools/pool-c/operations",
-      write({ action: "scale", runners: 1, revision: 1 }, "POST", {
-        "Idempotency-Key": "scale-request-1",
-      }),
+    user.operate(
+      "pool-c",
+      { action: "scale", runners: 1, revision: 1 },
+      "scale-request-1",
     );
-  const accepted = await scale();
-  expect(accepted.status).toBe(202);
-  const { operationId } = await accepted.json();
+  const { operationId } = await scale();
   // The same key and payload return the original operation, even after the revision moved.
-  expect(await (await scale()).json()).toEqual({ operationId, replayed: true });
-  const stale = await f.send(
-    "/v1/pools/pool-c/operations",
-    write({ action: "scale", runners: 2, revision: 1 }, "POST", {
-      "Idempotency-Key": "scale-request-2",
-    }),
+  expect(await scale()).toEqual({ operationId, replayed: true });
+  await user.operate(
+    "pool-c",
+    { action: "scale", runners: 2, revision: 1 },
+    "scale-request-2",
+    409,
   );
-  expect(stale.status).toBe(409);
 
   // Above the pool's operating maximum is refused, not clamped.
-  const tooMany = await f.send(
-    "/v1/pools/pool-c/operations",
-    write({ action: "scale", runners: 4, revision: 2 }, "POST", {
-      "Idempotency-Key": "scale-request-3",
-    }),
-  );
-  expect(tooMany.status).toBe(422);
-  expect(await tooMany.json()).toEqual({
+  expect(
+    await user.operate(
+      "pool-c",
+      { action: "scale", runners: 4, revision: 2 },
+      "scale-request-3",
+      422,
+    ),
+  ).toEqual({
     error: "exceeds-operating-maximum",
     field: "runners",
   });
   // A pool whose name prefix overlaps another's could plan the same app name.
-  const overlapping = await f.send(
-    "/v1/pools",
-    write({ ...newPool, id: "pool-d", namePattern: "ci-linux-1%d" }),
-  );
-  expect(overlapping.status).toBe(409);
-  expect(await overlapping.json()).toEqual({
+  expect(
+    await user.post(
+      "/v1/pools",
+      { ...newPool, id: "pool-d", namePattern: "ci-linux-1%d" },
+      409,
+    ),
+  ).toEqual({
     error: "name-pattern-overlaps",
     field: "namePattern",
   });
@@ -4224,21 +4174,21 @@ test("an Admin creates a pool, sets the fleet capacity and scales it through the
   expect(f.created).toEqual([
     { id: "app-1", name: "ci-linux-01", status: "active" },
   ]);
-  const fleet = await f.readJson("/v1/fleet", { headers: write(null).headers });
+  const fleet = await user.get("/v1/fleet");
   expect(fleet.limits.account).toMatchObject({
     inventory: { count: 1 },
     pendingCreates: 0,
     occupiedRunners: 1,
   });
   // Retirement deletes apps, so it waits until the operator records every pilot check.
-  const fewer = await f.send(
-    "/v1/pools/pool-c/operations",
-    write({ action: "scale", runners: 0, revision: 2 }, "POST", {
-      "Idempotency-Key": "scale-request-4",
-    }),
-  );
-  expect(fewer.status).toBe(409);
-  expect(await fewer.json()).toEqual({
+  expect(
+    await user.operate(
+      "pool-c",
+      { action: "scale", runners: 0, revision: 2 },
+      "scale-request-4",
+      409,
+    ),
+  ).toEqual({
     error: "retirement-not-verified",
     missing: [
       "registration-mapping",
@@ -4254,17 +4204,14 @@ test("an Admin creates a pool, sets the fleet capacity and scales it through the
     }
   ).id;
   for (const action of ["retire-runner", "replace-runner"]) {
-    const refused = await f.send(
-      "/v1/pools/pool-c/operations",
-      write({ action, runnerId, revision: 2 }, "POST", {
-        "Idempotency-Key": `${action}-request`,
-      }),
+    await user.operate(
+      "pool-c",
+      { action, runnerId, revision: 2 },
+      `${action}-request`,
+      409,
     );
-    expect(refused.status).toBe(409);
   }
-  const status = await f.readJson(`/v1/operations/${operationId}`, {
-    headers: { Cookie: write(null).headers.Cookie },
-  });
+  const status = await user.get(`/v1/operations/${operationId}`);
   expect(status.operation).toMatchObject({
     id: operationId,
     poolId: "pool-c",
@@ -4276,35 +4223,23 @@ test("an Admin creates a pool, sets the fleet capacity and scales it through the
 });
 
 test("operation routes enforce role, pool grant, CSRF and staged writes before the store", async () => {
-  const readOnly = await fixture({
+  const readOnly = await seededFixture({
     grants: "1234:read-only:pool-a",
     writes: true,
   });
-  await readOnly.lease.step();
-  seed(readOnly.observe);
-  let write = await sessionWithCsrf(readOnly.send);
-  const scale = (body: object, init = write) =>
-    readOnly.send(
-      "/v1/pools/pool-a/operations",
-      init({ action: "scale", runners: 1, revision: 0, ...body }, "POST", {
-        "Idempotency-Key": "scale-request-1",
-      }),
-    );
-  expect((await scale({})).status).toBe(403);
-  expect(await readOnly.statusOf("/v1/pools", write(newPool))).toBe(403);
+  const scale = { action: "scale", runners: 1, revision: 0 };
+  const key = "scale-request-1";
+  const reader = await signedIn(readOnly.send);
+  await reader.operate("pool-a", scale, key, 403);
+  await reader.post("/v1/pools", newPool, 403);
   await readOnly.pump.stop();
 
-  const manager = await fixture({
+  const manager = await seededFixture({
     grants: "1234:manager:pool-a",
     writes: false,
   });
-  await manager.lease.step();
-  seed(manager.observe);
-  write = await sessionWithCsrf(manager.send);
-  const fleet = await manager.send("/v1/fleet", {
-    headers: { Cookie: write(null).headers.Cookie },
-  });
-  expect(await fleet.json()).toMatchObject({
+  const user = await signedIn(manager.send);
+  expect(await user.get("/v1/fleet")).toMatchObject({
     runnerActions: {
       writesEnabled: false,
       missingRetirementChecks: [
@@ -4317,41 +4252,20 @@ test("operation routes enforce role, pool grant, CSRF and staged writes before t
     },
     pools: [{ id: "pool-a", revision: 0 }],
   });
-  const managerScale = (
-    path: string,
-    init = write({ action: "scale", runners: 1, revision: 0 }, "POST", {
-      "Idempotency-Key": "scale-request-1",
-    }),
-  ) => manager.send(path, init);
-  expect(
-    await (await managerScale("/v1/pools/pool-a/operations")).json(),
-  ).toEqual({ error: "writes-disabled" });
-  expect((await managerScale("/v1/pools/pool-b/operations")).status).toBe(403);
-  const withoutCsrf = write(
-    { action: "scale", runners: 1, revision: 0 },
-    "POST",
-    { "Idempotency-Key": "scale-request-1" },
-  );
-  delete (withoutCsrf.headers as Record<string, string>)["X-CSRF-Token"];
-  expect(
-    (await managerScale("/v1/pools/pool-a/operations", withoutCsrf)).status,
-  ).toBe(401);
-  expect(
-    (
-      await managerScale(
-        "/v1/pools/pool-a/operations",
-        write({ action: "scale", runners: 1, revision: 0 }, "POST"),
-      )
-    ).status,
-  ).toBe(400);
+  expect(await user.operate("pool-a", scale, key, 403)).toEqual({
+    error: "writes-disabled",
+  });
+  await user.operate("pool-b", scale, key, 403);
+  const path = "/v1/pools/pool-a/operations";
   expect(
     await manager.statusOf(
-      "/v1/pools/pool-a/operations",
-      write({ action: "delete-everything", revision: 0 }, "POST", {
-        "Idempotency-Key": "scale-request-1",
-      }),
+      path,
+      withoutCsrf(user.init(scale, "POST", { "Idempotency-Key": key })),
     ),
-  ).toBe(400);
+  ).toBe(401);
+  await user.post(path, scale, 400);
+  const unknown = { action: "delete-everything", revision: 0 };
+  await user.operate("pool-a", unknown, key, 400);
   expect(manager.readRow("SELECT count(*) AS n FROM operations")).toEqual({
     n: 0,
   });
@@ -4372,114 +4286,79 @@ test("operation routes enforce role, pool grant, CSRF and staged writes before t
     deadline: 1,
   });
   expect(other.status).toBe("accepted");
-  const hidden = await manager.send(
-    `/v1/operations/${(other as { operationId: string }).operationId}`,
-    { headers: { Cookie: write(null).headers.Cookie } },
-  );
-  expect(hidden.status).toBe(404);
-  const hiddenRetry = await manager.send(
-    `/v1/operations/${(other as { operationId: string }).operationId}/retry-smoke`,
-    write({}),
-  );
-  expect(hiddenRetry.status).toBe(404);
+  const hidden = `/v1/operations/${(other as { operationId: string }).operationId}`;
+  await user.get(hidden, 404);
+  await user.post(`${hidden}/retry-smoke`, {}, 404);
   await manager.pump.stop();
 });
 
 test("Force update is a replace-runner the operation routes authorize, gate and record with its initiator", async () => {
+  type User = Awaited<ReturnType<typeof signedIn>>;
+  const replace = {
+    action: "replace-runner",
+    runnerId: "runner-a",
+    revision: 0,
+  };
   const force = (
-    f: Awaited<ReturnType<typeof fixture>>,
-    write: Awaited<ReturnType<typeof sessionWithCsrf>>,
+    user: User,
     body: object,
+    status: number,
     key = "force-request-1",
-  ) =>
-    f.send(
-      "/v1/pools/pool-a/operations",
-      write(
-        {
-          action: "replace-runner",
-          runnerId: "runner-a",
-          revision: 0,
-          ...body,
-        },
-        "POST",
-        { "Idempotency-Key": key },
-      ),
-    );
+  ) => user.operate("pool-a", { ...replace, ...body }, key, status);
   const manager = "1234:manager:pool-a";
-  async function denied(options: Parameters<typeof fixture>[0]) {
-    const f = await fixture(options);
-    await f.lease.step();
-    seed(f.observe);
+  const verified = [...pilotGates];
+  async function denied(
+    options: Parameters<typeof fixture>[0],
+    status: number,
+  ) {
+    const f = await seededFixture(options);
     try {
-      return await force(f, await sessionWithCsrf(f.send), { force: true });
+      return await force(await signedIn(f.send), { force: true }, status);
     } finally {
       await f.pump.stop();
     }
   }
-  const readOnly = await denied({
-    grants: "1234:read-only:pool-a",
-    writes: true,
-    verified: [...pilotGates],
+  await denied(
+    { grants: "1234:read-only:pool-a", writes: true, verified },
+    403,
+  );
+  expect(await denied({ grants: manager, writes: false }, 403)).toEqual({
+    error: "writes-disabled",
   });
-  expect(readOnly.status).toBe(403);
-  const staged = await denied({ grants: manager, writes: false });
-  expect(await staged.json()).toEqual({ error: "writes-disabled" });
-  const unverified = await denied({ grants: manager, writes: true });
-  expect(unverified.status).toBe(409);
+  await denied({ grants: manager, writes: true }, 409);
 
-  const f = await seededFixture({
-    grants: manager,
-    writes: true,
-    verified: [...pilotGates],
-  });
+  const f = await seededFixture({ grants: manager, writes: true, verified });
   await f.loop.stop();
   await f.pump.stop();
-  const write = await sessionWithCsrf(f.send);
+  const user = await signedIn(f.send);
   // Only replace-runner takes force, and only as a boolean.
-  expect((await force(f, write, { force: "yes" })).status).toBe(400);
+  await force(user, { force: "yes" }, 400);
+  await force(
+    user,
+    { action: "retire-runner", force: true },
+    400,
+    "force-request-2",
+  );
+  // Without CSRF the session is not used.
   expect(
     await f.statusOf(
       "/v1/pools/pool-a/operations",
-      write(
-        {
-          action: "retire-runner",
-          runnerId: "runner-a",
-          revision: 0,
-          force: true,
-        },
-        "POST",
-        { "Idempotency-Key": "force-request-2" },
+      withoutCsrf(
+        user.init({ ...replace, force: true }, "POST", {
+          "Idempotency-Key": "force-request-3",
+        }),
       ),
     ),
-  ).toBe(400);
-  // Without CSRF the session is not used.
-  const withoutCsrf = write(
-    {
-      action: "replace-runner",
-      runnerId: "runner-a",
-      revision: 0,
-      force: true,
-    },
-    "POST",
-    { "Idempotency-Key": "force-request-3" },
-  );
-  delete (withoutCsrf.headers as Record<string, string>)["X-CSRF-Token"];
-  expect(await f.statusOf("/v1/pools/pool-a/operations", withoutCsrf)).toBe(
-    401,
-  );
+  ).toBe(401);
   expect(f.readRow("SELECT count(*) AS n FROM operations")).toEqual({ n: 0 });
 
   const cleanupRequest = {
     action: "retire-runner",
     removeFailedQueueSuccessor: true,
   };
-  expect(
-    (await force(f, write, { removeFailedQueueSuccessor: true })).status,
-  ).toBe(400);
-  expect((await force(f, write, cleanupRequest)).status).toBe(409);
-  const accepted = await force(f, write, { force: true });
-  expect(accepted.status).toBe(202);
-  const { operationId } = (await accepted.json()) as { operationId: string };
+  await force(user, { removeFailedQueueSuccessor: true }, 400);
+  await force(user, cleanupRequest, 409);
+  const { operationId } = await force(user, { force: true }, 202);
   expect(
     f.readRows(
       "SELECT id, kind, runner_id, target_json, initiator_type, initiator_id, reason FROM operations",
@@ -4496,11 +4375,11 @@ test("Force update is a replace-runner the operation routes authorize, gate and 
     },
   ]);
   // The same key replays the same forced request; a different body under it conflicts.
-  expect(await (await force(f, write, { force: true })).json()).toEqual({
+  expect(await force(user, { force: true }, 202)).toEqual({
     operationId,
     replayed: true,
   });
-  expect((await force(f, write, {})).status).toBe(409);
+  await force(user, {}, 409);
 
   // A confirmed retry of a release change can retire first but must still test the successor.
   f.observe.run("UPDATE operations SET phase = 'done', finished_at = 1");
@@ -4508,8 +4387,7 @@ test("Force update is a replace-runner the operation routes authorize, gate and 
     "UPDATE pools SET image_digest = ?, image_namespace = 'example', image_name = 'runner' WHERE pool_id = 'pool-a'",
     [`sha256:${"b".repeat(64)}`],
   );
-  const retry = await force(f, write, { revision: 1 }, "release-retry");
-  expect(retry.status).toBe(202);
+  await force(user, { revision: 1 }, 202, "release-retry");
   expect(
     f.readRow(
       "SELECT json_extract(target_json, '$.upgrade') AS upgrade, json_extract(target_json, '$.retireFirst') AS retireFirst FROM operations WHERE request_key='release-retry'",
@@ -4526,14 +4404,14 @@ test("Force update is a replace-runner the operation routes authorize, gate and 
     .run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at)
     SELECT 'failed', pool_id, 2, 'ci-02', 'app-new', 'sha256:fixture', 'starting', id || ':2', 2
     FROM operations WHERE request_key='release-retry'`);
-  const remove = () =>
+  const remove = (status: number) =>
     force(
-      f,
-      write,
+      user,
       { ...cleanupRequest, runnerId: "failed", revision: 2 },
+      status,
       "cleanup-1",
     );
-  expect((await remove()).status).toBe(202);
+  await remove(202);
   expect(
     f.readRow(
       "SELECT kind, target_json FROM operations WHERE request_key='cleanup-1'",
@@ -4543,15 +4421,15 @@ test("Force update is a replace-runner the operation routes authorize, gate and 
     target_json: '{"runnerId":"failed","removeFailedQueueSuccessor":true}',
   });
   f.observe.run("UPDATE runners SET state='ready' WHERE runner_id='failed'");
-  expect(await (await remove()).json()).toMatchObject({ replayed: true });
+  expect(await remove(202)).toMatchObject({ replayed: true });
 
   // Only a failed smoke check runs again, once, under a new Buildkite request ID.
-  const smokeRetry = (id: string) =>
-    f.send(`/v1/operations/${id}/retry-smoke`, write({}));
+  const smokeRetry = (id: string, status: number) =>
+    user.post(`/v1/operations/${id}/retry-smoke`, {}, status);
   const upgrade = f.readRow(
     "SELECT id FROM operations WHERE request_key='release-retry'",
   ) as { id: string };
-  expect((await smokeRetry(upgrade.id)).status).toBe(409);
+  await smokeRetry(upgrade.id, 409);
   f.observe.run(
     "UPDATE operations SET phase='done', finished_at=3 WHERE request_key='cleanup-1'",
   );
@@ -4561,7 +4439,7 @@ test("Force update is a replace-runner the operation routes authorize, gate and 
     WHERE id=?`,
     [upgrade.id],
   );
-  expect((await smokeRetry("missing-operation")).status).toBe(404);
+  await smokeRetry("missing-operation", 404);
   // The engine would withhold the build for an initiator who lost the pool, so the route refuses it.
   const initiator = (id: string) =>
     f.observe.run("UPDATE operations SET initiator_id=? WHERE id=?", [
@@ -4569,14 +4447,14 @@ test("Force update is a replace-runner the operation routes authorize, gate and 
       upgrade.id,
     ]);
   initiator("999");
-  expect(await (await smokeRetry(upgrade.id)).json()).toEqual({
+  expect(await smokeRetry(upgrade.id, 409)).toEqual({
     error: "smoke-retry-initiator-unauthorized",
   });
   initiator("1234");
-  expect(await (await smokeRetry(upgrade.id)).json()).toEqual({
+  expect(await smokeRetry(upgrade.id, 202)).toEqual({
     operationId: upgrade.id,
   });
-  expect((await smokeRetry(upgrade.id)).status).toBe(409);
+  await smokeRetry(upgrade.id, 409);
   const progress = f.readRow(
     "SELECT json_extract(progress_json, '$.target.requestId') AS requestId, json_extract(progress_json, '$.triggerPending') AS pending FROM operations WHERE id=?",
     upgrade.id,
@@ -4588,10 +4466,11 @@ test("Force update is a replace-runner the operation routes authorize, gate and 
 });
 
 test("fleet pauses require an installation grant and a current full preview", async () => {
-  const scoped = await fixture({ grants: "1234:manager:pool-a", writes: true });
-  await scoped.lease.step();
-  seed(scoped.observe);
-  const restricted = await sessionWithCsrf(scoped.send);
+  const scoped = await seededFixture({
+    grants: "1234:manager:pool-a",
+    writes: true,
+  });
+  const restricted = await signedIn(scoped.send);
   const empty = await runnerSetDigest([]);
   const preview = [
     {
@@ -4602,32 +4481,27 @@ test("fleet pauses require an installation grant and a current full preview", as
     { id: "pool-b", revision: 0, runnerDigest: empty },
   ];
   const path = "/v1/fleet/operations";
-  expect(
-    await scoped.statusOf(
-      path,
-      restricted({ action: "pause", pools: preview }),
-    ),
-  ).toBe(403);
+  await restricted.post(path, { action: "pause", pools: preview }, 403);
 
   const f = await seededFixture({ grants: "1234:manager:*", writes: true });
-  const write = await sessionWithCsrf(f.send);
-  const post = (action: string, pools = preview) =>
-    f.send(path, write({ action, pools }));
-  expect((await post("stop")).status).toBe(403);
-  expect((await post("pause", preview.slice(0, 1))).status).toBe(409);
-  expect(
-    (
-      await post("pause", [
-        {
-          ...preview[0]!,
-          runnerDigest: await runnerSetDigest(["replaced-runner"]),
-        },
-        preview[1]!,
-      ])
-    ).status,
-  ).toBe(409);
-  expect((await post("pause")).status).toBe(202);
-  expect((await post("pause")).status).toBe(409);
+  const user = await signedIn(f.send);
+  const post = (action: string, pools = preview, status = 200) =>
+    user.post(path, { action, pools }, status);
+  await post("stop", preview, 403);
+  await post("pause", preview.slice(0, 1), 409);
+  await post(
+    "pause",
+    [
+      {
+        ...preview[0]!,
+        runnerDigest: await runnerSetDigest(["replaced-runner"]),
+      },
+      preview[1]!,
+    ],
+    409,
+  );
+  await post("pause", preview, 202);
+  await post("pause", preview, 409);
   expect(
     f.readRows("SELECT pool_id, runner_id, kind, reason FROM operations"),
   ).toEqual([
@@ -4648,36 +4522,28 @@ test("fleet stop skips archived pools and drains an active pool with no scaling 
     verified: [...pilotGates],
     poolArchiveEnabled: true,
   });
-  const write = await sessionWithCsrf(f.send);
-  expect(
-    await f.statusOf(
-      "/v1/pools",
-      write({ ...newPool, namePattern: "aux-%02d" }),
-    ),
-  ).toBe(201);
-  expect(
-    await f.statusOf("/v1/pools/pool-c", write({ revision: 0 }, "DELETE")),
-  ).toBe(204);
-  expect(
-    await f.statusOf(
-      "/v1/fleet/operations",
-      write({
-        action: "stop",
-        pools: [
-          {
-            id: "pool-a",
-            revision: 0,
-            runnerDigest: await runnerSetDigest(["runner-a"]),
-          },
-          {
-            id: "pool-b",
-            revision: 0,
-            runnerDigest: await runnerSetDigest([]),
-          },
-        ],
-      }),
-    ),
-  ).toBe(202);
+  const user = await signedIn(f.send);
+  await user.post("/v1/pools", { ...newPool, namePattern: "aux-%02d" }, 201);
+  await user.delete("/v1/pools/pool-c", { revision: 0 }, 204);
+  await user.post(
+    "/v1/fleet/operations",
+    {
+      action: "stop",
+      pools: [
+        {
+          id: "pool-a",
+          revision: 0,
+          runnerDigest: await runnerSetDigest(["runner-a"]),
+        },
+        {
+          id: "pool-b",
+          revision: 0,
+          runnerDigest: await runnerSetDigest([]),
+        },
+      ],
+    },
+    202,
+  );
   expect(
     f.readRows(
       "SELECT override_kind, override_until FROM pools ORDER BY pool_id",
@@ -4735,33 +4601,30 @@ test("force stop needs an installation Admin, a CSRF token and the retirement ch
   ];
 
   // An installation Manager may pause the fleet but not force stop it.
-  const manager = await fixture({
+  const manager = await seededFixture({
     grants: "1234:manager:*",
     writes: true,
     verified: [...pilotGates],
   });
-  await manager.lease.step();
-  seed(manager.observe);
-  const managerWrite = await sessionWithCsrf(manager.send);
-  const refused = await manager.send(
-    path,
-    managerWrite({ action: "force-stop", pools: preview }),
-  );
-  expect(refused.status).toBe(403);
-  expect(await refused.json()).toMatchObject({ error: "forbidden" });
+  const managerUser = await signedIn(manager.send);
+  expect(
+    await managerUser.post(path, { action: "force-stop", pools: preview }, 403),
+  ).toMatchObject({ error: "forbidden" });
   expect(poolStops(manager.observe)).toEqual(untouched);
   await manager.pump.stop();
 
-  const unverified = await fixture({ grants: "1234:admin:*", writes: true });
-  await unverified.lease.step();
-  seed(unverified.observe);
-  const unverifiedWrite = await sessionWithCsrf(unverified.send);
-  const missingChecks = await unverified.send(
-    path,
-    unverifiedWrite({ action: "force-stop", pools: preview }),
-  );
-  expect(missingChecks.status).toBe(409);
-  expect(await missingChecks.json()).toMatchObject({
+  const unverified = await seededFixture({
+    grants: "1234:admin:*",
+    writes: true,
+  });
+  const unverifiedUser = await signedIn(unverified.send);
+  expect(
+    await unverifiedUser.post(
+      path,
+      { action: "force-stop", pools: preview },
+      409,
+    ),
+  ).toMatchObject({
     error: "retirement-not-verified",
   });
   await unverified.pump.stop();
@@ -4771,23 +4634,23 @@ test("force stop needs an installation Admin, a CSRF token and the retirement ch
     writes: true,
     verified: [...pilotGates],
   });
-  const write = await sessionWithCsrf(f.send);
-  const withoutCsrf = write({ action: "force-stop", pools: preview });
-  delete (withoutCsrf.headers as Record<string, string>)["X-CSRF-Token"];
-  expect(await f.statusOf(path, withoutCsrf)).toBe(401);
-  const wrongCsrf = write({ action: "force-stop", pools: preview });
+  const user = await signedIn(f.send);
+  expect(
+    await f.statusOf(
+      path,
+      withoutCsrf(user.init({ action: "force-stop", pools: preview })),
+    ),
+  ).toBe(401);
+  const wrongCsrf = user.init({ action: "force-stop", pools: preview });
   (wrongCsrf.headers as Record<string, string>)["X-CSRF-Token"] = "A".repeat(
     43,
   );
   expect(await f.statusOf(path, wrongCsrf)).toBe(401);
   expect(poolStops(f.observe)).toEqual(untouched);
 
-  const saved = await f.send(
-    path,
-    write({ action: "force-stop", pools: preview }),
-  );
-  expect(saved.status).toBe(202);
-  expect(await saved.json()).toEqual({ action: "force-stop", pools: 2 });
+  expect(
+    await user.post(path, { action: "force-stop", pools: preview }, 202),
+  ).toEqual({ action: "force-stop", pools: 2 });
   // Every pool stays stopped, with no expiry, and its drain removes runners at once.
   expect(poolStops(f.observe)).toEqual([
     {
@@ -4814,9 +4677,7 @@ test("force stop needs an installation Admin, a CSRF token and the retirement ch
       target_json: '{"runners":0,"fleetStop":true}',
     },
   ]);
-
-  const headers = { Cookie: write(null).headers.Cookie };
-  const activity = await f.readJson("/v1/activity", { headers });
+  const activity = await user.get("/v1/activity");
   expect(
     activity.activity
       .filter(({ kind }: { kind: string }) => kind === "settings")
@@ -4847,18 +4708,23 @@ test("pool power is scoped and revision-checked, including for a pool without a 
   });
   await f.loop.stop();
   await f.pump.stop();
-  const write = await sessionWithCsrf(f.send);
-  const power = (off: boolean, revision: number, poolId = "pool-a") =>
-    f.send(`/v1/pools/${poolId}/power`, write({ off, revision }, "PUT"));
-  expect((await power(true, 0, "pool-b")).status).toBe(404);
-  const missingCsrf = write({ off: true, revision: 0 }, "PUT");
-  delete (missingCsrf.headers as Record<string, string>)["X-CSRF-Token"];
-  expect(await f.statusOf("/v1/pools/pool-a/power", missingCsrf)).toBe(401);
-  expect((await power(true, 1)).status).toBe(409);
-  expect((await power(true, 0)).status).toBe(202);
-
-  const headers = { Cookie: write(null).headers.Cookie };
-  const fleet = await f.readJson("/v1/fleet", { headers });
+  const user = await signedIn(f.send);
+  const power = (
+    off: boolean,
+    revision: number,
+    status = 202,
+    poolId = "pool-a",
+  ) => user.put(`/v1/pools/${poolId}/power`, { off, revision }, status);
+  await power(true, 0, 404, "pool-b");
+  expect(
+    await f.statusOf(
+      "/v1/pools/pool-a/power",
+      withoutCsrf(user.init({ off: true, revision: 0 }, "PUT")),
+    ),
+  ).toBe(401);
+  await power(true, 1, 409);
+  await power(true, 0);
+  const fleet = await user.get("/v1/fleet");
   expect(fleet.pools).toMatchObject([
     {
       id: "pool-a",
@@ -4867,10 +4733,11 @@ test("pool power is scoped and revision-checked, including for a pool without a 
       power: { off: true, remaining: 1 },
     },
   ]);
-  expect((await power(false, 0)).status).toBe(409);
-  const on = await power(false, 1);
-  expect(on.status).toBe(202);
-  expect(await on.json()).toEqual({ off: false, scalingPolicy: "missing" });
+  await power(false, 0, 409);
+  expect(await power(false, 1)).toEqual({
+    off: false,
+    scalingPolicy: "missing",
+  });
   expect(
     f.readRows(
       "SELECT pool_id, power_off, schedule_json, override_kind FROM pools ORDER BY pool_id",
@@ -4889,7 +4756,7 @@ test("pool power is scoped and revision-checked, including for a pool without a 
       override_kind: null,
     },
   ]);
-  const activity = await f.readJson("/v1/activity", { headers });
+  const activity = await user.get("/v1/activity");
   expect(
     activity.activity.filter(({ action }: { action: string }) =>
       action.startsWith("power-"),
@@ -4899,27 +4766,21 @@ test("pool power is scoped and revision-checked, including for a pool without a 
     { action: "power-off", poolId: "pool-a", actor: "github:1234" },
   ]);
 
-  const reader = await fixture();
-  await reader.lease.step();
-  seed(reader.observe);
-  const readOnly = await sessionWithCsrf(reader.send);
-  expect(
-    await reader.statusOf(
-      "/v1/pools/pool-a/power",
-      readOnly({ off: true, revision: 0 }, "PUT"),
-    ),
-  ).toBe(403);
+  const reader = await seededFixture();
+  const readOnlyUser = await signedIn(reader.send);
+  await readOnlyUser.put(
+    "/v1/pools/pool-a/power",
+    { off: true, revision: 0 },
+    403,
+  );
   await reader.pump.stop();
 });
 
 test("fleet stop confirms a large fleet within the manager body limit", async () => {
-  const f = await fixture({
-    grants: "1234:admin:*",
+  const { f, user } = await adminFixture({
     writes: true,
     verified: [...pilotGates],
   });
-  await f.lease.step();
-  const write = await sessionWithCsrf(f.send);
   const inventories = Array.from({ length: 17 }, (_, pool) => ({
     id: `fleet-${pool}`,
     revision: 0,
@@ -4960,9 +4821,7 @@ test("fleet stop confirms a large fleet within the manager body limit", async ()
   expect(JSON.stringify({ action: "stop", pools }).length).toBeLessThan(
     64 * 1024,
   );
-  expect(
-    await f.statusOf("/v1/fleet/operations", write({ action: "stop", pools })),
-  ).toBe(202);
+  await user.post("/v1/fleet/operations", { action: "stop", pools }, 202);
   expect(
     f.readRow(
       "SELECT count(*) AS n FROM pools WHERE override_kind = 'stop' AND override_until IS NULL",
@@ -5016,32 +4875,30 @@ test("a live Buildkite queue move verifies both queues and keeps token repair sc
   });
   await f.loop.stop();
   await f.lease.step();
-  const write = await sessionWithCsrf(f.send);
-  await f.send(
-    "/v1/policies/fleet",
-    write({ applicationQuota: 10, fleetCeiling: 4, revision: 0 }, "PUT"),
+  const user = await signedIn(f.send);
+  await user.put("/v1/policies/fleet", {
+    applicationQuota: 10,
+    fleetCeiling: 4,
+    revision: 0,
+  });
+  await user.post(
+    "/v1/pools",
+    { ...newPool, scalingPolicy: fixedPolicy.policy },
+    201,
   );
-  expect(
-    await f.statusOf(
-      "/v1/pools",
-      write({ ...newPool, scalingPolicy: fixedPolicy.policy }),
-    ),
-  ).toBe(201);
   f.observe
     .run(`INSERT INTO runners (runner_id,pool_id,slot,planned_name,app_id,release_digest,state,create_request_key,created_at)
     SELECT 'runner-a',pool_id,1,'ci-linux-01','app-a',image_digest,'starting','request-a',1 FROM pools WHERE pool_id='pool-c'`);
-  const edit = (changes: object) =>
-    f.send(
+  const edit = (changes: object, status = 200) =>
+    user.put(
       "/v1/pools/pool-c/configuration",
-      write(
-        {
-          revision: 0,
-          agentToken: "fixture-rotated",
-          confirmedQueueToken: true,
-          ...changes,
-        },
-        "PUT",
-      ),
+      {
+        revision: 0,
+        agentToken: "fixture-rotated",
+        confirmedQueueToken: true,
+        ...changes,
+      },
+      status,
     );
   const move = { queue, rollQueue: true };
   allowed = [queue.queueId];
@@ -5055,57 +4912,55 @@ test("a live Buildkite queue move verifies both queues and keeps token repair sc
       { ...move, queue: { ...queue, queueId: queueId.toUpperCase() } },
       { ...move, queue: { ...queue, queueKey: queueKey.toUpperCase() } },
     ].map(async (bad) => {
-      expect((await edit(bad)).status).toBe(400);
+      await edit(bad, 400);
     }),
   );
-  expect((await edit({ ...move, confirmedQueueToken: false })).status).toBe(
-    400,
-  );
-  expect(await (await edit({ ...move, revision: 1 })).json()).toEqual({
+  await edit({ ...move, confirmedQueueToken: false }, 400);
+  expect(await edit({ ...move, revision: 1 }, 409)).toEqual({
     error: "revision-conflict",
   });
   sourceKey = "renamed";
-  expect(await (await edit(move)).json()).toMatchObject({
+  expect(await edit(move, 409)).toMatchObject({
     error: "queue-key-mismatch",
   });
   sourceKey = queueKey;
-  expect(await (await edit(move)).json()).toMatchObject({
+  expect(await edit(move, 409)).toMatchObject({
     error: "pool-not-empty",
     message: expect.stringContaining("ready"),
   });
   f.observe.run("UPDATE runners SET state='ready'");
-  expect(await (await edit({ queue })).json()).toEqual({
+  expect(await edit({ queue }, 409)).toEqual({
     error: "pool-not-empty",
   });
   allowed = [queueId, queue.queueId];
-  expect((await edit(move)).status).toBe(422);
+  await edit(move, 422);
   allowed = [queue.queueId];
   paused = true;
-  expect(await (await edit(move)).json()).toMatchObject({
+  expect(await edit(move, 422)).toMatchObject({
     error: "agent-token-queue-dispatch",
   });
   paused = false;
   f.observe.run(
     "UPDATE capacity_policy SET operating_maximum=1 WHERE scope_id='pool-c'",
   );
-  const full = await edit(move);
-  expect(full.status).toBe(409);
-  expect(await full.json()).toMatchObject({ error: "queue-change-capacity" });
+  expect(await edit(move, 409)).toMatchObject({
+    error: "queue-change-capacity",
+  });
   f.observe.run(
     "UPDATE capacity_policy SET operating_maximum=2 WHERE scope_id='pool-c'",
   );
   const previousQueue = { clusterId, queueId, queueKey, runners: 1 };
-  expect(await (await edit(move)).json()).toMatchObject({
+  expect(await edit(move)).toMatchObject({
     configuration: { ...queue, revision: 1, previousQueue },
   });
-  expect((await edit({ ...move, revision: 1 })).status).toBe(409);
+  await edit({ ...move, revision: 1 }, 409);
   paused = true;
   allowed = [queueId, queue.queueId];
-  expect(await (await edit({ revision: 1 })).json()).toMatchObject({
+  expect(await edit({ revision: 1 }, 422)).toMatchObject({
     error: "agent-token-queue-scope-required",
   });
   allowed = [queue.queueId];
-  expect(await (await edit({ revision: 1 })).json()).toMatchObject({
+  expect(await edit({ revision: 1 })).toMatchObject({
     configuration: { ...queue, revision: 2, previousQueue },
     agentTokenPreflight: {
       status: "verified",
@@ -5120,7 +4975,7 @@ test("an empty pool can be reconfigured with scoped roles and a fresh queue toke
     queueId: crypto.randomUUID(),
     queueKey: "changed",
   };
-  const f = await fixture({
+  const f = await seededFixture({
     grants: "1234:admin:*",
     preflightFetch: async (url) => {
       if (url.pathname === "/v3/token") return Response.json({});
@@ -5141,62 +4996,50 @@ test("an empty pool can be reconfigured with scoped roles and a fresh queue toke
       throw new Error("Unexpected request");
     },
   });
-  await f.lease.step();
-  seed(f.observe);
-  const write = await sessionWithCsrf(f.send);
-  expect(
-    await f.statusOf(
-      "/v1/pools",
-      write({ ...newPool, namePattern: "aux-%02d" }),
-    ),
-  ).toBe(201);
-  const edit = (pool: string, body: object) =>
-    f.send(`/v1/pools/${pool}/configuration`, write(body, "PUT"));
+  const user = await signedIn(f.send);
+  await user.post("/v1/pools", { ...newPool, namePattern: "aux-%02d" }, 201);
+  const edit = (pool: string, body: object, status = 200) =>
+    user.put(`/v1/pools/${pool}/configuration`, body, status);
   const path = "/v1/pools/pool-c/configuration";
   const token = "rotated-private-queue-token";
+  await edit("pool-c", { revision: 0, queue, agentToken: token }, 400);
   expect(
-    (await edit("pool-c", { revision: 0, queue, agentToken: token })).status,
-  ).toBe(400);
-  expect(
-    await (
-      await edit("pool-c", {
+    await edit(
+      "pool-c",
+      {
         revision: 0,
         queue: { ...queue, queueKey: "different" },
         agentToken: token,
         confirmedQueueToken: true,
-      })
-    ).json(),
+      },
+      422,
+    ),
   ).toMatchObject({
     error: "agent-token-queue-key-mismatch",
     field: "queueKey",
   });
   // Live runners still hold a queue switch, but no longer any other runner setup change.
   expect(
-    await (
-      await edit("pool-a", {
-        revision: 0,
-        queue,
-        agentToken: token,
-        confirmedQueueToken: true,
-      })
-    ).json(),
+    await edit(
+      "pool-a",
+      { revision: 0, queue, agentToken: token, confirmedQueueToken: true },
+      409,
+    ),
   ).toEqual({ error: "pool-not-empty" });
-  expect(
-    await (await edit("pool-a", { revision: 0, region: "UK" })).json(),
-  ).toMatchObject({
+  expect(await edit("pool-a", { revision: 0, region: "UK" })).toMatchObject({
     configuration: { revision: 1, region: "UK" },
     rollout: { runners: 1, outdated: 1 },
   });
-  const updated = await edit("pool-c", {
-    revision: 0,
-    region: "UK",
-    namePattern: "worker-%02d",
-    queue,
-    agentToken: token,
-    confirmedQueueToken: true,
-  });
-  expect(updated.status).toBe(200);
-  expect(await updated.json()).toMatchObject({
+  expect(
+    await edit("pool-c", {
+      revision: 0,
+      region: "UK",
+      namePattern: "worker-%02d",
+      queue,
+      agentToken: token,
+      confirmedQueueToken: true,
+    }),
+  ).toMatchObject({
     configuration: {
       ...queue,
       revision: 1,
@@ -5206,10 +5049,10 @@ test("an empty pool can be reconfigured with scoped roles and a fresh queue toke
     podCeiling: minimumPodResourceCeiling,
     agentTokenPreflight: { status: "unverified" },
   });
-  expect(
-    await (await edit("pool-c", { revision: 0, region: "DE" })).json(),
-  ).toEqual({ error: "revision-conflict" });
-  const cookie = write(null).headers.Cookie;
+  expect(await edit("pool-c", { revision: 0, region: "DE" }, 409)).toEqual({
+    error: "revision-conflict",
+  });
+  const cookie = user.headers.Cookie;
   const result = await f.send(path, { headers: { Cookie: cookie } });
   expect(await result.text()).not.toContain(token);
   async function expectConfigurationActivity(response: Response) {
@@ -5260,48 +5103,33 @@ test("an empty pool can be reconfigured with scoped roles and a fresh queue toke
     await scoped.lease.stop();
   }
 
-  const manager = await fixture({ grants: "1234:manager:pool-a" });
-  await manager.lease.step();
-  seed(manager.observe);
-  const managerWrite = await sessionWithCsrf(manager.send);
-  expect(
-    await manager.statusOf(
-      "/v1/pools/pool-a/configuration",
-      managerWrite({ revision: 0, region: "UK" }, "PUT"),
-    ),
-  ).toBe(403);
-  expect(
-    await manager.statusOf(
-      "/v1/pools/pool-a/configuration",
-      managerWrite({ revision: 0, additionalRegions: ["UK"] }, "PUT"),
-    ),
-  ).toBe(403);
-  expect(
-    await manager.statusOf(
-      "/v1/pools/pool-a/configuration",
-      managerWrite({ revision: 0, queue, rollQueue: true }, "PUT"),
-    ),
-  ).toBe(403);
-  expect(
-    await manager.statusOf(path, {
-      headers: { Cookie: managerWrite(null).headers.Cookie },
-    }),
-  ).toBe(404);
+  const manager = await seededFixture({ grants: "1234:manager:pool-a" });
+  const managerUser = await signedIn(manager.send);
+  await managerUser.put(
+    "/v1/pools/pool-a/configuration",
+    { revision: 0, region: "UK" },
+    403,
+  );
+  await managerUser.put(
+    "/v1/pools/pool-a/configuration",
+    { revision: 0, additionalRegions: ["UK"] },
+    403,
+  );
+  await managerUser.put(
+    "/v1/pools/pool-a/configuration",
+    { revision: 0, queue, rollQueue: true },
+    403,
+  );
+  await managerUser.get(path, 404);
 });
 
 test("staging an archive-aware manager leaves existing pools untouched", async () => {
   const f = await seededFixture({ grants: "1234:admin:*" });
-  const write = await sessionWithCsrf(f.send);
-  const attempt = await f.send(
-    "/v1/pools/pool-b",
-    write({ revision: 0 }, "DELETE"),
-  );
-  expect(attempt.status).toBe(403);
-  expect(await attempt.json()).toEqual({ error: "pool-archive-disabled" });
-  const fleet = await f.send("/v1/fleet", {
-    headers: { Cookie: write(null).headers.Cookie },
+  const user = await signedIn(f.send);
+  expect(await user.delete("/v1/pools/pool-b", { revision: 0 }, 403)).toEqual({
+    error: "pool-archive-disabled",
   });
-  expect(await fleet.json()).toMatchObject({
+  expect(await user.get("/v1/fleet")).toMatchObject({
     poolArchiveEnabled: false,
     archivedPools: [],
     pools: [{ id: "pool-a" }, { id: "pool-b" }],
@@ -5313,16 +5141,11 @@ test("an Admin can delete an empty pool and an archive-aware rollback keeps it a
     grants: "1234:admin:*",
     poolArchiveEnabled: true,
   });
-  const write = await sessionWithCsrf(f.send);
-  expect(
-    await f.statusOf(
-      "/v1/pools",
-      write({ ...newPool, namePattern: "aux-%02d" }),
-    ),
-  ).toBe(201);
-  const remove = (pool: string, revision: number) =>
-    f.send(`/v1/pools/${pool}`, write({ revision }, "DELETE"));
-  expect(await (await remove("pool-c", 1)).json()).toEqual({
+  const user = await signedIn(f.send);
+  await user.post("/v1/pools", { ...newPool, namePattern: "aux-%02d" }, 201);
+  const remove = (pool: string, revision: number, status = 200) =>
+    user.delete(`/v1/pools/${pool}`, { revision }, status);
+  expect(await remove("pool-c", 1, 409)).toEqual({
     error: "revision-conflict",
   });
   const operation = f.store.submitOperation({
@@ -5341,9 +5164,7 @@ test("an Admin can delete an empty pool and an archive-aware rollback keeps it a
   });
   expect(operation.status).toBe("accepted");
   // Unfinished work holds the archive: the pool turns off and waits for it.
-  const waiting = await remove("pool-c", 1);
-  expect(waiting.status).toBe(202);
-  expect(await waiting.json()).toEqual({ deleting: true });
+  expect(await remove("pool-c", 1, 202)).toEqual({ deleting: true });
   expect(f.store.listPools("*").map(({ poolId }) => poolId)).toEqual([
     "pool-a",
     "pool-b",
@@ -5354,26 +5175,15 @@ test("an Admin can delete an empty pool and an archive-aware rollback keeps it a
       "UPDATE operations SET phase = 'done', finished_at = ? WHERE pool_id = 'pool-c'",
     )
     .run(1_800_000_000_000);
-  expect((await remove("pool-c", 2)).status).toBe(204);
-  expect((await remove("pool-c", 3)).status).toBe(404);
+  await remove("pool-c", 2, 204);
+  await remove("pool-c", 3, 404);
   const configuration = (poolId: string) => `/v1/pools/${poolId}/configuration`;
-  expect(
-    await f.statusOf(configuration("pool-c"), {
-      headers: { Cookie: write(null).headers.Cookie },
-    }),
-  ).toBe(404);
-  expect(
-    await f.statusOf(
-      configuration("pool-c"),
-      write({ revision: 3, region: "UK" }, "PUT"),
-    ),
-  ).toBe(404);
-  expect(
-    await f.statusOf(
-      configuration("pool-b"),
-      write({ revision: 0, namePattern: "aux-%02d" }, "PUT"),
-    ),
-  ).toBe(200);
+  await user.get(configuration("pool-c"), 404);
+  await user.put(configuration("pool-c"), { revision: 3, region: "UK" }, 404);
+  await user.put(configuration("pool-b"), {
+    revision: 0,
+    namePattern: "aux-%02d",
+  });
   expect(f.store.listPools("*").map(({ poolId }) => poolId)).toEqual([
     "pool-a",
     "pool-b",
@@ -5386,10 +5196,7 @@ test("an Admin can delete an empty pool and an archive-aware rollback keeps it a
   expect(
     f.readRow("SELECT phase FROM operations WHERE pool_id = 'pool-c'"),
   ).toEqual({ phase: "done" });
-  const fleet = await f.send("/v1/fleet", {
-    headers: { Cookie: write(null).headers.Cookie },
-  });
-  expect(await fleet.json()).toMatchObject({
+  expect(await user.get("/v1/fleet")).toMatchObject({
     poolArchiveEnabled: true,
     archivedPools: ["pool-c"],
   });
@@ -5401,7 +5208,7 @@ test("an Admin can delete an empty pool and an archive-aware rollback keeps it a
     VALUES ('old-manager', 'pool-c', 'old-manager', 'old-manager', 3, 'scale', 1, '{}', 'system',
       'control-loop', 'test', 0, 'inspect', 0, 0)`);
   expect(replayOldManager).toThrow("pool is archived");
-  expect(await f.statusOf("/v1/pools", write(newPool))).toBe(409);
+  await user.post("/v1/pools", newPool, 409);
 
   await f.lease.stop();
   const rollback = createManager({
@@ -5415,7 +5222,7 @@ test("an Admin can delete an empty pool and an archive-aware rollback keeps it a
   const request = new Request(`${publicUrl}/v1/fleet`, {
     headers: {
       Host: "ci-admin.example.test",
-      Cookie: write(null).headers.Cookie,
+      Cookie: user.headers.Cookie,
     },
   });
   const response = await rollback.app(request, "203.0.113.1");
@@ -5428,19 +5235,12 @@ test("an Admin can delete an empty pool and an archive-aware rollback keeps it a
 });
 
 test("deleting a pool with runners drains them through the Off path, then archives it and keeps its history", async () => {
-  const manager = await fixture({
+  const manager = await seededFixture({
     grants: "1234:manager:*",
     poolArchiveEnabled: true,
   });
-  await manager.lease.step();
-  seed(manager.observe);
-  const managerWrite = await sessionWithCsrf(manager.send);
-  expect(
-    await manager.statusOf(
-      "/v1/pools/pool-a",
-      managerWrite({ revision: 0 }, "DELETE"),
-    ),
-  ).toBe(403);
+  const managerUser = await signedIn(manager.send);
+  await managerUser.delete("/v1/pools/pool-a", { revision: 0 }, 403);
   await manager.pump.stop();
 
   const f = await fixture({
@@ -5452,36 +5252,32 @@ test("deleting a pool with runners drains them through the Off path, then archiv
   await f.lease.step();
   seedUsage(f.observe);
   await f.loop.stop();
-  const write = await sessionWithCsrf(f.send);
-  const headers = { Cookie: write(null).headers.Cookie };
-  const missingCsrf = write({ revision: 0 }, "DELETE");
-  delete (missingCsrf.headers as Record<string, string>)["X-CSRF-Token"];
-  expect(await f.statusOf("/v1/pools/pool-a", missingCsrf)).toBe(401);
+  const user = await signedIn(f.send);
+  expect(
+    await f.statusOf(
+      "/v1/pools/pool-a",
+      withoutCsrf(user.init({ revision: 0 }, "DELETE")),
+    ),
+  ).toBe(401);
   expect(f.readRows("SELECT power_off FROM pools")).toEqual([
     { power_off: 0 },
     { power_off: 0 },
   ]);
 
-  const deleting = await f.send(
-    "/v1/pools/pool-a",
-    write({ revision: 0 }, "DELETE"),
-  );
-  expect(deleting.status).toBe(202);
-  expect(await deleting.json()).toEqual({ deleting: true });
+  expect(await user.delete("/v1/pools/pool-a", { revision: 0 }, 202)).toEqual({
+    deleting: true,
+  });
   // The pool stays listed, off and marked as deleting, and can't be turned back on.
-  const listed = await f.readJson("/v1/fleet", { headers });
+  const listed = await user.get("/v1/fleet");
   expect(listed.pools).toMatchObject([
     { id: "pool-a", deleting: true, power: { off: true, remaining: 1 } },
     { id: "pool-b", power: { off: false } },
   ]);
   expect(listed.pools[1].deleting).toBeUndefined();
-  const turnOn = await f.send(
-    "/v1/pools/pool-a/power",
-    write({ off: false, revision: 1 }, "PUT"),
-  );
-  expect(turnOn.status).toBe(409);
-  expect(await turnOn.json()).toEqual({ error: "pool-deleting" });
-  const activity = await f.readJson("/v1/activity", { headers });
+  expect(
+    await user.put("/v1/pools/pool-a/power", { off: false, revision: 1 }, 409),
+  ).toEqual({ error: "pool-deleting" });
+  const activity = await user.get("/v1/activity");
   expect(
     activity.activity.filter(({ action }: { action: string }) =>
       action.startsWith("power-"),
@@ -5518,7 +5314,7 @@ test("deleting a pool with runners drains them through the Off path, then archiv
     { pool_id: "pool-a", archived: 1, archived_by: "1234" },
     { pool_id: "pool-b", archived: 0, archived_by: null },
   ]);
-  const fleet = await f.readJson("/v1/fleet", { headers });
+  const fleet = await user.get("/v1/fleet");
   expect(fleet).toMatchObject({
     archivedPools: ["pool-a"],
     pools: [{ id: "pool-b" }],
@@ -5532,11 +5328,11 @@ test("deleting a pool with runners drains them through the Off path, then archiv
           (SELECT count(*) FROM metric_buckets WHERE scope_id = 'pod-a') AS buckets,
           (SELECT count(*) FROM cost_snapshots WHERE pool_id = 'pool-a') AS costs`),
   ).toEqual({ runners: 1, pods: 1, buckets: 3, costs: 2 });
-  const usage = await f.readJson("/v1/usage", { headers });
+  const usage = await user.get("/v1/usage");
   expect(
     usage.estimate.pools.map(({ poolId }: { poolId: string }) => poolId),
   ).toEqual(["pool-a", "pool-b"]);
-  expect(await f.statusOf("/v1/usage?pool=pool-a", { headers })).toBe(200);
+  await user.get("/v1/usage?pool=pool-a");
 });
 
 test("an authorized replay returns its operation even after the pool has grown", async () => {
@@ -5545,82 +5341,71 @@ test("an authorized replay returns its operation even after the pool has grown",
   // Saving fleet limits kicks a budget evaluation that can defer the scale-up.
   await f.loop.stop();
   await f.lease.step();
-  const write = await sessionWithCsrf(f.send);
-  await f.send("/v1/pools", write(newPool));
-  await f.send(
-    "/v1/policies/fleet",
-    write({ applicationQuota: 10, fleetCeiling: 4, revision: 0 }, "PUT"),
-  );
+  const user = await signedIn(f.send);
+  await user.post("/v1/pools", newPool, 201);
+  await user.put("/v1/policies/fleet", {
+    applicationQuota: 10,
+    fleetCeiling: 4,
+    revision: 0,
+  });
   const toZero = () =>
-    f.send(
-      "/v1/pools/pool-c/operations",
-      write({ action: "scale", runners: 0, revision: 1 }, "POST", {
-        "Idempotency-Key": "scale-to-zero",
-      }),
+    user.operate(
+      "pool-c",
+      { action: "scale", runners: 0, revision: 1 },
+      "scale-to-zero",
     );
-  const first = await toZero();
-  expect(first.status).toBe(202);
-  const { operationId } = await first.json();
+  const { operationId } = await toZero();
   await f.pump.pass();
-  expect(
-    await f.statusOf(
-      "/v1/pools/pool-c/operations",
-      write({ action: "scale", runners: 1, revision: 2 }, "POST", {
-        "Idempotency-Key": "scale-to-one",
-      }),
-    ),
-  ).toBe(202);
+  await user.operate(
+    "pool-c",
+    { action: "scale", runners: 1, revision: 2 },
+    "scale-to-one",
+  );
   await f.pump.pass();
   expect(f.created).toHaveLength(1);
   // The pool now has a runner, so a new scale-to-zero would be refused, but this is the same request.
-  expect(await (await toZero()).json()).toEqual({
+  expect(await toZero()).toEqual({
     operationId,
     replayed: true,
   });
-  const changed = await f.send(
-    "/v1/pools/pool-c/operations",
-    write({ action: "scale", runners: 2, revision: 3 }, "POST", {
-      "Idempotency-Key": "scale-to-zero",
-    }),
-  );
-  expect(changed.status).toBe(409);
-  expect(await changed.json()).toMatchObject({ error: "conflict-request_key" });
+  expect(
+    await user.operate(
+      "pool-c",
+      { action: "scale", runners: 2, revision: 3 },
+      "scale-to-zero",
+      409,
+    ),
+  ).toMatchObject({ error: "conflict-request_key" });
 });
 
 test("with every pilot check recorded, a Manager can scale down, retire and replace runners", async () => {
-  const f = await fixture({
-    grants: "1234:admin:*",
+  const { f, user } = await adminFixture({
     writes: true,
     verified: [...pilotGates],
   });
-  await f.lease.step();
-  const write = await sessionWithCsrf(f.send);
-  expect(await f.statusOf("/v1/pools", write(newPool))).toBe(201);
-  await f.send(
-    "/v1/policies/fleet",
-    write({ applicationQuota: 10, fleetCeiling: 4, revision: 0 }, "PUT"),
-  );
+  await user.post("/v1/pools", newPool, 201);
+  await user.put("/v1/policies/fleet", {
+    applicationQuota: 10,
+    fleetCeiling: 4,
+    revision: 0,
+  });
   f.observe
     .run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at)
     VALUES ('runner-1', 'pool-c', 1, 'ci-linux-01', 'app-9', 'd', 'ready', 'k', 1)`);
-  const down = await f.send(
-    "/v1/pools/pool-c/operations",
-    write({ action: "scale", runners: 0, revision: 1 }, "POST", {
-      "Idempotency-Key": "scale-down-1",
-    }),
+  await user.operate(
+    "pool-c",
+    { action: "scale", runners: 0, revision: 1 },
+    "scale-down-1",
   );
-  expect(down.status).toBe(202);
   // The capacity fence lets one capacity operation run at a time.
-  const retire = await f.send(
-    "/v1/pools/pool-c/operations",
-    write(
+  expect(
+    await user.operate(
+      "pool-c",
       { action: "retire-runner", runnerId: "runner-1", revision: 2 },
-      "POST",
-      { "Idempotency-Key": "retire-1" },
+      "retire-1",
+      409,
     ),
-  );
-  expect(retire.status).toBe(409);
-  expect(await retire.json()).toMatchObject({
+  ).toMatchObject({
     error: "conflict-active_operation",
   });
   // Once the pool is free, retire and replace are accepted.
@@ -5629,26 +5414,26 @@ test("with every pilot check recorded, a Manager can scale down, retire and repl
     ["retire-runner", "retire-2", 2],
     ["replace-runner", "replace-1", 3],
   ] as const) {
-    const accepted = await f.send(
-      "/v1/pools/pool-c/operations",
-      write({ action, runnerId: "runner-1", revision }, "POST", {
-        "Idempotency-Key": key,
-      }),
+    await user.operate(
+      "pool-c",
+      { action, runnerId: "runner-1", revision },
+      key,
     );
-    expect(accepted.status).toBe(202);
     f.observe.run("UPDATE operations SET phase = 'deferred', finished_at = 1");
   }
   // A queue key the drain can't bind to is refused when the pool is created.
-  const dotted = await f.send(
-    "/v1/pools",
-    write({
-      ...newPool,
-      id: "pool-dot",
-      namePattern: "dot-%02d",
-      queueKey: "ci.linux",
-    }),
-  );
-  expect(await dotted.json()).toEqual({
+  expect(
+    await user.post(
+      "/v1/pools",
+      {
+        ...newPool,
+        id: "pool-dot",
+        namePattern: "dot-%02d",
+        queueKey: "ci.linux",
+      },
+      400,
+    ),
+  ).toEqual({
     error: "invalid-field",
     field: "queueKey",
   });
@@ -5656,14 +5441,13 @@ test("with every pilot check recorded, a Manager can scale down, retire and repl
 });
 
 test("the control loop turns a stored scaling policy into a system operation the engine runs", async () => {
-  const f = await fixture({ grants: "1234:admin:*", writes: true });
-  await f.lease.step();
-  const write = await sessionWithCsrf(f.send);
-  await f.send("/v1/pools", write(newPool));
-  await f.send(
-    "/v1/policies/fleet",
-    write({ applicationQuota: 10, fleetCeiling: 4, revision: 0 }, "PUT"),
-  );
+  const { f, user } = await adminFixture({ writes: true });
+  await user.post("/v1/pools", newPool, 201);
+  await user.put("/v1/policies/fleet", {
+    applicationQuota: 10,
+    fleetCeiling: 4,
+    revision: 0,
+  });
   // The policy editors land in the next step; store a Fixed policy directly.
   f.observe
     .run(`INSERT INTO capacity_policy (scope_kind, scope_id, revision, admin_ceiling, operating_maximum, scaling_json,
@@ -5696,45 +5480,34 @@ test("GitHub routing and Queue scaling work together on creation, policy saves a
   const f = await fixture({ grants: "1234:admin:*" });
   await f.loop.stop();
   await f.lease.step();
-  const write = await sessionWithCsrf(f.send);
+  const user = await signedIn(f.send);
   const { clusterId, queueId, queueKey, agentToken, ...pool } = newPool;
   const github = { ...pool, routingBackend: "github" };
-  const create = (body: object) => f.send("/v1/pools", write(body));
+  const create = (body: object, status = 200) =>
+    user.post("/v1/pools", body, status);
   const settings = async () =>
-    (
-      await f.readJson("/v1/pools/pool-c/settings", {
-        headers: write(null).headers,
-      })
-    ).settings;
-  const route = (revision: number) =>
-    f.send(
+    (await user.get("/v1/pools/pool-c/settings")).settings;
+  const route = (revision: number, status = 200) =>
+    user.put(
       "/v1/pools/pool-c/configuration",
-      write({ routingBackend: "github", revision }, "PUT"),
+      { routingBackend: "github", revision },
+      status,
     );
-  const save = (revision: number, policy: object) =>
-    f.send(
-      "/v1/pools/pool-c/scaling-policy",
-      write({ revision, policy }, "PUT"),
-    );
-  expect(
-    (await create({ ...github, scalingPolicy: queueScaling })).status,
-  ).toBe(201);
+  const save = (revision: number, policy: object, status = 200) =>
+    user.put("/v1/pools/pool-c/scaling-policy", { revision, policy }, status);
+  await create({ ...github, scalingPolicy: queueScaling }, 201);
   expect(await settings()).toMatchObject({
     routingBackend: "github",
     scaling: { mode: "queue" },
   });
-  expect(
-    (
-      await save(1, {
-        mode: "fixed",
-        fixedCount: 1,
-        shutdownQuietMinutes: 0,
-        runnerRefreshMinutes: null,
-      })
-    ).status,
-  ).toBe(200);
-  expect((await save(2, queueScaling)).status).toBe(200);
-  expect((await route(2)).status).toBe(200);
+  await save(1, {
+    mode: "fixed",
+    fixedCount: 1,
+    shutdownQuietMinutes: 0,
+    runnerRefreshMinutes: null,
+  });
+  await save(2, queueScaling);
+  await route(2);
   expect(await settings()).toMatchObject({
     routingBackend: "github",
     policyRevision: 3,
@@ -5746,86 +5519,74 @@ test("Queue scaling reserves its Buildkite queue across creation, policy edits a
   const f = await fixture({ grants: "1234:admin:*" });
   await f.loop.stop();
   await f.lease.step();
-  const write = await sessionWithCsrf(f.send);
+  const user = await signedIn(f.send);
   const other = {
     ...newPool,
     id: "pool-d",
     namePattern: "other-%02d",
     queueId: queueId.toUpperCase(),
   };
-  const create = (pool: object) => f.send("/v1/pools", write(pool));
-  const save = (revision: number, policy: object) =>
-    f.send(
-      "/v1/pools/pool-c/scaling-policy",
-      write({ revision, policy }, "PUT"),
-    );
-  const move = (revision: number, id: string) =>
-    f.send(
+  const create = (pool: object, status = 200) =>
+    user.post("/v1/pools", pool, status);
+  const save = (revision: number, policy: object, status = 200) =>
+    user.put("/v1/pools/pool-c/scaling-policy", { revision, policy }, status);
+  const move = (revision: number, id: string, status = 200) =>
+    user.put(
       "/v1/pools/pool-d/configuration",
-      write(
-        {
-          revision,
-          queue: {
-            clusterId: newPool.clusterId,
-            queueId: id,
-            queueKey: newPool.queueKey,
-          },
-          agentToken: other.agentToken,
-          confirmedQueueToken: true,
+      {
+        revision,
+        queue: {
+          clusterId: newPool.clusterId,
+          queueId: id,
+          queueKey: newPool.queueKey,
         },
-        "PUT",
-      ),
+        agentToken: other.agentToken,
+        confirmedQueueToken: true,
+      },
+      status,
     );
-  expect((await create(newPool)).status).toBe(201);
+  await create(newPool, 201);
   expect(
-    await (await create({ ...other, scalingPolicy: queueScaling })).json(),
+    await create({ ...other, scalingPolicy: queueScaling }, 422),
   ).toMatchObject({ error: "queue-in-use" });
-  expect((await create(other)).status).toBe(201);
-  expect(await (await save(1, queueScaling)).json()).toMatchObject({
+  await create(other, 201);
+  expect(await save(1, queueScaling, 422)).toMatchObject({
     error: "queue-in-use",
     field: "mode",
   });
-  expect((await move(0, crypto.randomUUID())).status).toBe(200);
-  expect((await save(1, queueScaling)).status).toBe(200);
-  const refused = await move(1, queueId);
-  expect(refused.status).toBe(422);
-  expect(await refused.json()).toMatchObject({
+  await move(0, crypto.randomUUID());
+  await save(1, queueScaling);
+  expect(await move(1, queueId, 422)).toMatchObject({
     error: "queue-in-use",
     field: "queueId",
   });
   expect(
-    await (
-      await create({ ...newPool, id: "pool-e", namePattern: "third-%02d" })
-    ).json(),
+    await create({ ...newPool, id: "pool-e", namePattern: "third-%02d" }, 422),
   ).toMatchObject({ error: "queue-in-use" });
-  expect(
-    (
-      await save(2, {
-        mode: "fixed",
-        fixedCount: 1,
-        shutdownQuietMinutes: 0,
-        runnerRefreshMinutes: null,
-      })
-    ).status,
-  ).toBe(200);
-  expect((await move(1, queueId)).status).toBe(200);
+  await save(2, {
+    mode: "fixed",
+    fixedCount: 1,
+    shutdownQuietMinutes: 0,
+    runnerRefreshMinutes: null,
+  });
+  await move(1, queueId);
 });
 
 test("Activity reports the agent warning when both agent status and queue metrics fail", async () => {
   const f = await fixture({ grants: "1234:admin:*" });
   await f.loop.stop();
   await f.lease.step();
-  const write = await sessionWithCsrf(f.send);
-  expect(
-    await f.statusOf(
-      "/v1/pools",
-      write({ ...newPool, scalingPolicy: queueScaling }),
-    ),
-  ).toBe(201);
-  await f.send(
-    "/v1/policies/fleet",
-    write({ applicationQuota: 10, fleetCeiling: 4, revision: 0 }, "PUT"),
+  const user = await signedIn(f.send);
+  await user.post(
+    "/v1/pools",
+    { ...newPool, scalingPolicy: queueScaling },
+    201,
   );
+  await user.put("/v1/policies/fleet", {
+    applicationQuota: 10,
+    fleetCeiling: 4,
+    revision: 0,
+  });
   f.observe
     .run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at)
     VALUES ('runner-a', 'pool-c', 1, 'ci-linux-01', 'app-a', 'sha256:fixture', 'ready', 'request-a', 1)`);
@@ -5837,10 +5598,7 @@ test("Activity reports the agent warning when both agent status and queue metric
   Object.assign(f.parts.buildkite, { getQueueDemand });
   await f.loop.pass();
   expect(getQueueDemand).toHaveBeenCalled();
-  const response = await f.send("/v1/alerts", {
-    headers: { Cookie: write(null).headers.Cookie },
-  });
-  expect((await response.json()).alerts).toContainEqual(
+  expect((await user.get("/v1/alerts")).alerts).toContainEqual(
     expect.objectContaining({
       kind: "loop-buildkite-unavailable",
       poolId: "pool-c",
@@ -5851,21 +5609,16 @@ test("Activity reports the agent warning when both agent status and queue metric
 });
 
 test("Create pool can save an initial scaling policy, checked against the ceiling", async () => {
-  const f = await fixture({ grants: "1234:admin:*", writes: true });
-  await f.lease.step();
-  const write = await sessionWithCsrf(f.send);
+  const { f, user } = await adminFixture({ writes: true });
   const policy = {
     mode: "fixed",
     fixedCount: 4,
     shutdownQuietMinutes: 10,
     runnerRefreshMinutes: null,
   };
-  const refused = await f.send(
-    "/v1/pools",
-    write({ ...newPool, scalingPolicy: policy }),
-  );
-  expect(refused.status).toBe(400);
-  expect(await refused.json()).toEqual({
+  expect(
+    await user.post("/v1/pools", { ...newPool, scalingPolicy: policy }, 400),
+  ).toEqual({
     error: "invalid-field",
     field: "scalingPolicy.fixedCount",
     message: "Enter a whole number between 1 and 3.",
@@ -5874,26 +5627,25 @@ test("Create pool can save an initial scaling policy, checked against the ceilin
     f.readRow("SELECT pool_id FROM pools WHERE pool_id = ?", newPool.id),
   ).toBeNull();
 
-  const created = await f.send(
-    "/v1/pools",
-    write({ ...newPool, scalingPolicy: { ...policy, fixedCount: 1 } }),
-  );
-  expect(created.status).toBe(201);
-  expect(await created.json()).toMatchObject({
+  expect(
+    await user.post(
+      "/v1/pools",
+      { ...newPool, scalingPolicy: { ...policy, fixedCount: 1 } },
+      201,
+    ),
+  ).toMatchObject({
     poolId: "pool-c",
     scalingPolicy: "saved",
   });
-  const settings = await f.send("/v1/pools/pool-c/settings", {
-    headers: { Cookie: write(null).headers.Cookie },
-  });
-  expect((await settings.json()).settings).toMatchObject({
+  expect((await user.get("/v1/pools/pool-c/settings")).settings).toMatchObject({
     policyRevision: 1,
     scaling: { mode: "fixed", fixedCount: 1 },
   });
-  await f.send(
-    "/v1/policies/fleet",
-    write({ applicationQuota: 10, fleetCeiling: 4, revision: 0 }, "PUT"),
-  );
+  await user.put("/v1/policies/fleet", {
+    applicationQuota: 10,
+    fleetCeiling: 4,
+    revision: 0,
+  });
   await f.loop.pass();
   expect(
     f.readRows("SELECT kind, initiator_type AS initiator FROM operations"),
@@ -5906,8 +5658,7 @@ test("the fleet says when the operating maximum holds a pool below its scaling p
   const f = await fixture({ grants: "1234:admin:*", writes: true });
   await f.loop.stop();
   await f.lease.step();
-  const write = await sessionWithCsrf(f.send);
-  const headers = { Cookie: write(null).headers.Cookie };
+  const user = await signedIn(f.send);
   const policy = {
     mode: "fixed",
     fixedCount: 3,
@@ -5915,37 +5666,25 @@ test("the fleet says when the operating maximum holds a pool below its scaling p
     runnerRefreshMinutes: null,
   };
   try {
-    expect(
-      await f.statusOf(
-        "/v1/pools",
-        write({ ...newPool, scalingPolicy: policy }),
-      ),
-    ).toBe(201);
-    expect(
-      await f.statusOf(
-        "/v1/policies/fleet",
-        write({ applicationQuota: 10, fleetCeiling: 4, revision: 0 }, "PUT"),
-      ),
-    ).toBe(200);
+    await user.post("/v1/pools", { ...newPool, scalingPolicy: policy }, 201);
+    await user.put("/v1/policies/fleet", {
+      applicationQuota: 10,
+      fleetCeiling: 4,
+      revision: 0,
+    });
     await f.loop.pass();
-    expect(
-      (await f.readJson("/v1/fleet", { headers })).pools[0],
-    ).not.toHaveProperty("capped");
+    expect((await user.get("/v1/fleet")).pools[0]).not.toHaveProperty("capped");
 
-    expect(
-      await f.statusOf(
-        "/v1/pools/pool-c/operating-limit",
-        write({ revision: 1, operatingMaximum: 2 }, "PUT"),
-      ),
-    ).toBe(200);
+    await user.put("/v1/pools/pool-c/operating-limit", {
+      revision: 1,
+      operatingMaximum: 2,
+    });
     await f.loop.pass();
-    expect((await f.readJson("/v1/fleet", { headers })).pools[0]).toMatchObject(
-      {
-        desired: 2,
-        limitingPolicy: "operatingMaximum",
-        capped: { requested: 3, maximum: 2 },
-      },
-    );
+    expect((await user.get("/v1/fleet")).pools[0]).toMatchObject({
+      desired: 2,
+      limitingPolicy: "operatingMaximum",
+      capped: { requested: 3, maximum: 2 },
+    });
   } finally {
     await f.pump.stop();
   }
@@ -5955,38 +5694,30 @@ test("turning a pool on reports its saved scaling policy, not the controller's l
   const f = await fixture({ grants: "1234:admin:*", writes: true });
   await f.loop.stop();
   await f.lease.step();
-  const write = await sessionWithCsrf(f.send);
-  const headers = { Cookie: write(null).headers.Cookie };
-  const power = (off: boolean, revision: number) =>
-    f.send("/v1/pools/pool-c/power", write({ off, revision }, "PUT"));
+  const user = await signedIn(f.send);
+  const power = (off: boolean, revision: number, status = 200) =>
+    user.put("/v1/pools/pool-c/power", { off, revision }, status);
   try {
-    expect(await f.statusOf("/v1/pools", write(newPool))).toBe(201);
+    await user.post("/v1/pools", newPool, 201);
     await f.loop.pass();
-    expect((await power(true, 0)).status).toBe(202);
-    expect(
-      await f.statusOf(
-        "/v1/pools/pool-c/scaling-policy",
-        write(
-          {
-            revision: 1,
-            policy: {
-              mode: "fixed",
-              fixedCount: 1,
-              shutdownQuietMinutes: 10,
-              runnerRefreshMinutes: null,
-            },
-          },
-          "PUT",
-        ),
-      ),
-    ).toBe(200);
-    const [pool] = (await f.readJson("/v1/fleet", { headers })).pools;
+    await power(true, 0, 202);
+    await user.put("/v1/pools/pool-c/scaling-policy", {
+      revision: 1,
+      policy: {
+        mode: "fixed",
+        fixedCount: 1,
+        shutdownQuietMinutes: 10,
+        runnerRefreshMinutes: null,
+      },
+    });
+    const [pool] = (await user.get("/v1/fleet")).pools;
     expect(pool.control.policyNotice.issues).toContain(
       "missing-scaling-policy",
     );
-    const on = await power(false, pool.revision);
-    expect(on.status).toBe(202);
-    expect(await on.json()).toEqual({ off: false, scalingPolicy: "saved" });
+    expect(await power(false, pool.revision, 202)).toEqual({
+      off: false,
+      scalingPolicy: "saved",
+    });
   } finally {
     await f.pump.stop();
   }
@@ -5997,40 +5728,32 @@ test("fleet desired follows saved policy while an admitted runner is still start
   // Drive the actual passes directly so each request sees a known point in the loop.
   await f.loop.stop();
   await f.lease.step();
-  const write = await sessionWithCsrf(f.send);
+  const user = await signedIn(f.send);
   const get = async (path: string) => {
     const response = await f.send(path, {
-      headers: { Cookie: write(null).headers.Cookie },
+      headers: user.headers,
     });
     expect(response.status).toBe(200);
     return response.json();
   };
   const saveFixed = async (fixedCount: number, revision: number) => {
-    const response = await f.send(
-      "/v1/pools/pool-c/scaling-policy",
-      write(
-        {
-          revision,
-          policy: {
-            mode: "fixed",
-            fixedCount,
-            shutdownQuietMinutes: 10,
-            runnerRefreshMinutes: null,
-          },
-        },
-        "PUT",
-      ),
-    );
-    expect(response.status).toBe(200);
+    await user.put("/v1/pools/pool-c/scaling-policy", {
+      revision,
+      policy: {
+        mode: "fixed",
+        fixedCount,
+        shutdownQuietMinutes: 10,
+        runnerRefreshMinutes: null,
+      },
+    });
   };
   try {
-    expect(await f.statusOf("/v1/pools", write(newPool))).toBe(201);
-    expect(
-      await f.statusOf(
-        "/v1/policies/fleet",
-        write({ applicationQuota: 10, fleetCeiling: 2, revision: 0 }, "PUT"),
-      ),
-    ).toBe(200);
+    await user.post("/v1/pools", newPool, 201);
+    await user.put("/v1/policies/fleet", {
+      applicationQuota: 10,
+      fleetCeiling: 2,
+      revision: 0,
+    });
     await saveFixed(1, 1);
     await f.loop.pass();
     const submitted = await get("/v1/pools/pool-c");
@@ -6056,18 +5779,10 @@ test("fleet desired follows saved policy while an admitted runner is still start
     });
 
     const { settings } = await get("/v1/pools/pool-c/settings");
-    expect(
-      await f.statusOf(
-        "/v1/pools/pool-c/override",
-        write(
-          {
-            override: { kind: "stop" },
-            settingsVersion: settings.settingsVersion,
-          },
-          "PUT",
-        ),
-      ),
-    ).toBe(200);
+    await user.put("/v1/pools/pool-c/override", {
+      override: { kind: "stop" },
+      settingsVersion: settings.settingsVersion,
+    });
     await f.loop.pass();
     expect((await get("/v1/fleet")).totals).toMatchObject({
       desiredRunners: 0,
@@ -6092,46 +5807,31 @@ test("fleet desired counts shared capacity only once", async () => {
   const f = await fixture({ grants: "1234:admin:*" });
   await f.loop.stop();
   await f.lease.step();
-  const write = await sessionWithCsrf(f.send);
+  const user = await signedIn(f.send);
   for (const [id, namePattern] of [
     ["pool-c", "ci-linux-%02d"],
     ["pool-d", "ci-other-%02d"],
   ] as const) {
-    expect(
-      await f.statusOf("/v1/pools", write({ ...newPool, id, namePattern })),
-    ).toBe(201);
+    await user.post("/v1/pools", { ...newPool, id, namePattern }, 201);
   }
-  expect(
-    await f.statusOf(
-      "/v1/policies/fleet",
-      write({ applicationQuota: 10, fleetCeiling: 2, revision: 0 }, "PUT"),
-    ),
-  ).toBe(200);
+  await user.put("/v1/policies/fleet", {
+    applicationQuota: 10,
+    fleetCeiling: 2,
+    revision: 0,
+  });
   for (const id of ["pool-c", "pool-d"]) {
-    expect(
-      await f.statusOf(
-        `/v1/pools/${id}/scaling-policy`,
-        write(
-          {
-            revision: 1,
-            policy: {
-              mode: "fixed",
-              fixedCount: 2,
-              shutdownQuietMinutes: 10,
-              runnerRefreshMinutes: null,
-            },
-          },
-          "PUT",
-        ),
-      ),
-    ).toBe(200);
+    await user.put(`/v1/pools/${id}/scaling-policy`, {
+      revision: 1,
+      policy: {
+        mode: "fixed",
+        fixedCount: 2,
+        shutdownQuietMinutes: 10,
+        runnerRefreshMinutes: null,
+      },
+    });
   }
   await f.loop.pass();
-  const response = await f.send("/v1/fleet", {
-    headers: { Cookie: write(null).headers.Cookie },
-  });
-  expect(response.status).toBe(200);
-  const fleet = await response.json();
+  const fleet = await user.get("/v1/fleet");
   expect(fleet.pools).toMatchObject([
     { id: "pool-c", desired: 2, inFlight: 0 },
     { id: "pool-d", desired: 2, inFlight: 0 },
@@ -6145,37 +5845,24 @@ test.each(["fleet", "pool"] as const)(
     const f = await fixture({ grants: "1234:admin:*" });
     await f.loop.stop();
     await f.lease.step();
-    const write = await sessionWithCsrf(f.send);
-    expect(await f.statusOf("/v1/pools", write(newPool))).toBe(201);
-    expect(
-      await f.statusOf(
-        "/v1/policies/fleet",
-        write({ applicationQuota: 10, fleetCeiling: 4, revision: 0 }, "PUT"),
-      ),
-    ).toBe(200);
-    expect(
-      await f.statusOf(
-        "/v1/pools/pool-c/scaling-policy",
-        write(
-          {
-            revision: 1,
-            policy: {
-              mode: "fixed",
-              fixedCount: 2,
-              shutdownQuietMinutes: 10,
-              runnerRefreshMinutes: null,
-            },
-          },
-          "PUT",
-        ),
-      ),
-    ).toBe(200);
+    const user = await signedIn(f.send);
+    await user.post("/v1/pools", newPool, 201);
+    await user.put("/v1/policies/fleet", {
+      applicationQuota: 10,
+      fleetCeiling: 4,
+      revision: 0,
+    });
+    await user.put("/v1/pools/pool-c/scaling-policy", {
+      revision: 1,
+      policy: {
+        mode: "fixed",
+        fixedCount: 2,
+        shutdownQuietMinutes: 10,
+        runnerRefreshMinutes: null,
+      },
+    });
     const target = async () => {
-      const response = await f.send("/v1/pools/pool-c", {
-        headers: { Cookie: write(null).headers.Cookie },
-      });
-      expect(response.status).toBe(200);
-      return (await response.json()).pool.desired;
+      return (await user.get("/v1/pools/pool-c")).pool.desired;
     };
     await f.loop.pass();
     expect(await target()).toBe(2);
@@ -6184,21 +5871,14 @@ test.each(["fleet", "pool"] as const)(
       scopeKind === "fleet"
         ? ["*", "/v1/budgets/fleet"]
         : ["pool-c", "/v1/budgets/pools/pool-c"];
-    const saved = await f.send(
-      path,
-      write(
-        {
-          revision: 0,
-          mode: "shutdown",
-          limitMicrodollars: 1_000_000,
-          reserveMicrodollars: 0,
-          warningMicrodollars: null,
-          runnerAllowanceMicrodollars: 0,
-        },
-        "PUT",
-      ),
-    );
-    expect(saved.status).toBe(200);
+    await user.put(path, {
+      revision: 0,
+      mode: "shutdown",
+      limitMicrodollars: 1_000_000,
+      reserveMicrodollars: 0,
+      warningMicrodollars: null,
+      runnerAllowanceMicrodollars: 0,
+    });
     const targetAfterEdit = await target();
     const now = 1_800_000_000_000;
     const periodStartMs = Date.UTC(2027, 0, 1);
@@ -6242,11 +5922,11 @@ test.each(["fleet", "pool"] as const)(
         "UPDATE budget_state SET usage_json = ? WHERE scope_kind = ? AND scope_id = ?",
         [usage, scopeKind, scopeId],
       );
-      const released = await f.send(
-        `${path}/release-hold`,
-        write({ confirmed: true, policyRevision: 1, holdGeneration: 1 }),
-      );
-      expect(released.status).toBe(200);
+      await user.post(`${path}/release-hold`, {
+        confirmed: true,
+        policyRevision: 1,
+        holdGeneration: 1,
+      });
       expect(await target()).toBeNull();
     } finally {
       agentsReady.resolve();
@@ -6269,27 +5949,21 @@ const fixedPolicy = {
   revision: 1,
 };
 
-async function poolSettingsSession(
-  send: Awaited<ReturnType<typeof fixture>>["send"],
-) {
-  const write = await sessionWithCsrf(send);
-  const settings = async () => {
-    const response = await send("/v1/pools/pool-c/settings", {
-      headers: { Cookie: write(null).headers.Cookie },
-    });
-    return (await response.json()).settings;
-  };
-  const put = (setting: string, body: unknown) =>
-    send(`/v1/pools/pool-c/${setting}`, write(body, "PUT"));
+async function poolSettingsSession(send: Send) {
+  const user = await signedIn(send);
+  const settings = async () =>
+    (await user.get("/v1/pools/pool-c/settings")).settings;
+  const put = (setting: string, body: unknown, status = 200) =>
+    user.put(`/v1/pools/pool-c/${setting}`, body, status);
   const editAvailability = async (
     setting: "schedule" | "override",
     value: unknown,
-  ) =>
-    put(setting, {
-      [setting]: value,
-      settingsVersion: (await settings()).settingsVersion,
-    });
-  return { write, settings, put, editAvailability };
+    status = 200,
+  ) => {
+    const { settingsVersion } = await settings();
+    return put(setting, { [setting]: value, settingsVersion }, status);
+  };
+  return { user, settings, put, editAvailability };
 }
 
 async function poolSettingsFixture(
@@ -6298,7 +5972,7 @@ async function poolSettingsFixture(
   const f = await fixture({ grants: "1234:admin:*", ...options });
   await f.lease.step();
   const session = await poolSettingsSession(f.send);
-  await f.send("/v1/pools", session.write(newPool));
+  await session.user.post("/v1/pools", newPool, 201);
   return { f, ...session };
 }
 
@@ -6329,16 +6003,13 @@ test("pool settings editors check role, revision and limits, and a lower ceiling
   const stale = first.settingsVersion;
   // Schedules and manual starts act through the scaling policy, so they wait for one.
   expect(
-    await (await put("schedule", { schedule, settingsVersion: stale })).json(),
+    await put("schedule", { schedule, settingsVersion: stale }, 422),
   ).toEqual({ error: "scaling-policy-required" });
-  expect(
-    (
-      await put("override", {
-        override: { kind: "stop" },
-        settingsVersion: stale,
-      })
-    ).status,
-  ).toBe(422);
+  await put(
+    "override",
+    { override: { kind: "stop" }, settingsVersion: stale },
+    422,
+  );
   const poolRevision = () =>
     (
       admin.readRow("SELECT revision FROM pools WHERE pool_id = 'pool-c'") as {
@@ -6347,63 +6018,48 @@ test("pool settings editors check role, revision and limits, and a lower ceiling
     ).revision;
   const before = poolRevision();
   expect(
-    (await (await put("scaling-policy", fixedPolicy)).json()).settings,
+    (await put("scaling-policy", fixedPolicy, 200)).settings,
   ).toMatchObject({ policyRevision: 2 });
   // A capacity change also advances the pool revision, so an operation computed from the old policy is refused.
   expect(poolRevision()).toBe(before + 1);
   const saved = await put("schedule", { schedule, settingsVersion: stale });
-  expect(saved.status).toBe(200);
-  expect((await saved.json()).settings).toMatchObject({
+  expect(saved.settings).toMatchObject({
     schedule,
     nextTransition: { kind: expect.any(String) },
     history: [{ kind: "schedule", actor: "github:1234" }],
   });
   // An editor that read the settings before that change gets a conflict, not a silent overwrite.
+  await put("schedule", { schedule, settingsVersion: stale }, 409);
   expect(
-    (await put("schedule", { schedule, settingsVersion: stale })).status,
-  ).toBe(409);
-  expect(
-    await (
-      await editAvailability("schedule", { ...schedule, endMinute: 480 })
-    ).json(),
+    await editAvailability("schedule", { ...schedule, endMinute: 480 }, 400),
   ).toMatchObject({ error: "invalid-field", field: "endMinute" });
-  expect(
-    (await editAvailability("schedule", { ...schedule, openingTarget: 4 }))
-      .status,
-  ).toBe(422);
+  await editAvailability("schedule", { ...schedule, openingTarget: 4 }, 422);
 
-  const opened = await (
-    await editAvailability("override", { kind: "open", count: 1 })
-  ).json();
+  const opened = await editAvailability(
+    "override",
+    { kind: "open", count: 1 },
+    200,
+  );
   expect(opened.settings.override).toEqual({
     kind: "open",
     count: 1,
     until: opened.settings.nextTransition.at,
   });
-  expect(
-    (await editAvailability("override", { kind: "open", count: 9 })).status,
-  ).toBe(400);
+  await editAvailability("override", { kind: "open", count: 9 }, 400);
 
   // Operations advance the pool revision; they don't make a settings edit conflict.
   admin.observe.run(
     "UPDATE pools SET revision = revision + 5 WHERE pool_id = 'pool-c'",
   );
-  expect((await editAvailability("override", null)).status).toBe(200);
+  await editAvailability("override", null);
 
+  await put("operating-limit", { operatingMaximum: 4, revision: 2 }, 400);
   expect(
-    (await put("operating-limit", { operatingMaximum: 4, revision: 2 })).status,
-  ).toBe(400);
-  expect(
-    (
-      await (
-        await put("operating-limit", { operatingMaximum: 2, revision: 2 })
-      ).json()
-    ).settings,
+    (await put("operating-limit", { operatingMaximum: 2, revision: 2 }, 200))
+      .settings,
   ).toMatchObject({ policyRevision: 3, operatingMaximum: 2 });
   // A stale capacity revision is a conflict.
-  expect(
-    (await put("operating-limit", { operatingMaximum: 1, revision: 2 })).status,
-  ).toBe(409);
+  await put("operating-limit", { operatingMaximum: 1, revision: 2 }, 409);
   const busy = {
     mode: "activity",
     idleMin: 1,
@@ -6413,16 +6069,15 @@ test("pool settings editors check role, revision and limits, and a lower ceiling
     runnerRefreshMinutes: null,
   };
   expect(
-    await (await put("scaling-policy", { policy: busy, revision: 3 })).json(),
+    await put("scaling-policy", { policy: busy, revision: 3 }, 400),
   ).toMatchObject({ field: "busyTarget" });
   expect(
     (
-      await (
-        await put("scaling-policy", {
-          policy: { ...busy, busyTarget: 2 },
-          revision: 3,
-        })
-      ).json()
+      await put(
+        "scaling-policy",
+        { policy: { ...busy, busyTarget: 2 }, revision: 3 },
+        200,
+      )
     ).settings,
   ).toMatchObject({
     policyRevision: 4,
@@ -6431,9 +6086,8 @@ test("pool settings editors check role, revision and limits, and a lower ceiling
   });
 
   // An Admin may lower the ceiling below saved values; they are kept and shown clamped.
-  const lowered = (
-    await (await put("ceiling", { adminCeiling: 1, revision: 4 })).json()
-  ).settings;
+  const lowered = (await put("ceiling", { adminCeiling: 1, revision: 4 }, 200))
+    .settings;
   expect(lowered).toMatchObject({
     policyRevision: 5,
     adminCeiling: 1,
@@ -6448,32 +6102,27 @@ test("pool settings editors check role, revision and limits, and a lower ceiling
   ).toEqual({ n: 5 });
 
   // Turning the schedule off keeps the pool open or stopped as it is now.
-  const off = (await (await editAvailability("schedule", null)).json())
-    .settings;
+  const off = (await editAvailability("schedule", null, 200)).settings;
   expect(off.schedule).toBeNull();
   expect(off.override).toMatchObject({ until: null });
   expect(off.override.kind).toBe(off.availability.open ? "open" : "stop");
   await admin.pump.stop();
 
-  const manager = await fixture({
+  const manager = await seededFixture({
     grants: "1234:manager:pool-a",
     writes: false,
   });
-  await manager.lease.step();
-  seed(manager.observe);
-  const write = await sessionWithCsrf(manager.send);
-  expect(
-    await manager.statusOf(
-      "/v1/pools/pool-a/ceiling",
-      write({ adminCeiling: 5, revision: 0 }, "PUT"),
-    ),
-  ).toBe(403);
-  expect(
-    await manager.statusOf(
-      "/v1/pools/pool-b/schedule",
-      write({ schedule: null, settingsVersion: "x" }, "PUT"),
-    ),
-  ).toBe(404);
+  const user = await signedIn(manager.send);
+  await user.put(
+    "/v1/pools/pool-a/ceiling",
+    { adminCeiling: 5, revision: 0 },
+    403,
+  );
+  await user.put(
+    "/v1/pools/pool-b/schedule",
+    { schedule: null, settingsVersion: "x" },
+    404,
+  );
   await manager.pump.stop();
 });
 
@@ -6482,19 +6131,15 @@ test("the manager surfaces an invalid scaling policy in the fleet, alerts and Ac
     event: string;
     detail?: Record<string, string | number> | undefined;
   }> = [];
-  const f = await fixture({
-    grants: "1234:admin:*",
+  const { f, user } = await adminFixture({
     log: (event, detail) => events.push({ event, detail }),
   });
-  await f.lease.step();
-  const write = await sessionWithCsrf(f.send);
-  const headers = { Cookie: write(null).headers.Cookie };
   const read = async (path: string) => {
-    const response = await f.send(path, { headers });
+    const response = await f.send(path, { headers: user.headers });
     expect(response.status).toBe(200);
     return response.json();
   };
-  expect(await f.statusOf("/v1/pools", write(newPool))).toBe(201);
+  await user.post("/v1/pools", newPool, 201);
   await f.loop.pass();
   expect((await read("/v1/fleet")).pools).toMatchObject([
     {
@@ -6549,10 +6194,9 @@ test("the manager surfaces an invalid scaling policy in the fleet, alerts and Ac
 
   const editable = (await read("/v1/pools/pool-c/settings")).settings;
   expect(editable).toMatchObject({ scalingInvalid: true, scaling: null });
-  const saved = await f.send(
-    "/v1/pools/pool-c/scaling-policy",
-    write(
-      {
+  expect(
+    (
+      await user.put("/v1/pools/pool-c/scaling-policy", {
         policy: {
           mode: "fixed",
           fixedCount: 1,
@@ -6560,12 +6204,9 @@ test("the manager surfaces an invalid scaling policy in the fleet, alerts and Ac
           runnerRefreshMinutes: null,
         },
         revision: editable.policyRevision,
-      },
-      "PUT",
-    ),
-  );
-  expect(saved.status).toBe(200);
-  expect((await saved.json()).settings).toMatchObject({
+      })
+    ).settings,
+  ).toMatchObject({
     policyRevision: editable.policyRevision + 1,
     scaling: { fixedCount: 1 },
   });
@@ -6605,12 +6246,8 @@ test("a failed Bunny startup inventory check is logged and visible to installati
       },
     });
     await f.lease.step();
-    const cookie = await signIn(f.send);
-    const response = await f.send("/v1/alerts", {
-      headers: { Cookie: cookie },
-    });
-    expect(response.status).toBe(200);
-    const { alerts } = await response.json();
+    const user = await signedInReader(f.send);
+    const { alerts } = await user.get("/v1/alerts");
     const startup = alerts.find(
       ({ kind }: { kind: string }) => kind === "inventory-startup-failed",
     );
@@ -6633,20 +6270,16 @@ test.each([false, true])(
       event: string;
       detail?: Record<string, string | number> | undefined;
     }> = [];
-    const f = await fixture({
-      grants: "1234:admin:*",
+    const { f, user } = await adminFixture({
       writes: true,
       log: (event, detail) => events.push({ event, detail }),
     });
-    await f.lease.step();
-    const write = await sessionWithCsrf(f.send);
-    expect(await f.statusOf("/v1/pools", write(newPool))).toBe(201);
-    expect(
-      await f.statusOf(
-        "/v1/policies/fleet",
-        write({ applicationQuota: 10, fleetCeiling: 4, revision: 0 }, "PUT"),
-      ),
-    ).toBe(200);
+    await user.post("/v1/pools", newPool, 201);
+    await user.put("/v1/policies/fleet", {
+      applicationQuota: 10,
+      fleetCeiling: 4,
+      revision: 0,
+    });
 
     const inventory = f.parts.bunny.listApps;
     const started = Promise.withResolvers<void>();
@@ -6659,11 +6292,7 @@ test.each([false, true])(
     const probe = f.checkInventoryAtStartup();
     await started.promise;
     const alertKinds = async (): Promise<string[]> => {
-      const response = await f.send("/v1/alerts", {
-        headers: { Cookie: write(null).headers.Cookie },
-      });
-      expect(response.status).toBe(200);
-      return (await response.json()).alerts.map(
+      return (await user.get("/v1/alerts")).alerts.map(
         ({ kind }: { kind: string }) => kind,
       );
     };
@@ -6675,13 +6304,11 @@ test.each([false, true])(
         expect(await alertKinds()).toContain("inventory-startup-failed");
       }
       f.parts.bunny.listApps = inventory;
-      const accepted = await f.send(
-        "/v1/pools/pool-c/operations",
-        write({ action: "scale", runners: 1, revision: 1 }, "POST", {
-          "Idempotency-Key": "recovered-inventory",
-        }),
+      await user.operate(
+        "pool-c",
+        { action: "scale", runners: 1, revision: 1 },
+        "recovered-inventory",
       );
-      expect(accepted.status).toBe(202);
       await f.pump.pass();
       expect(f.created).toHaveLength(1);
       if (lateFailure) {
@@ -6712,9 +6339,8 @@ test("an expired manual stop isn't revived when the schedule is saved", async ()
   const { f, put, editAvailability } = await poolSettingsFixture();
   await put("scaling-policy", fixedPolicy);
   await editAvailability("schedule", dailySchedule);
-  const stopped = (
-    await (await editAvailability("override", { kind: "stop" })).json()
-  ).settings;
+  const stopped = (await editAvailability("override", { kind: "stop" }))
+    .settings;
   // Past the override's end, the schedule decides again.
   f.advance(stopped.override.until - 1_800_000_000_000 + 60_000);
   // Sessions last an hour, so sign in again after the jump.
@@ -6727,7 +6353,7 @@ test("an expired manual stop isn't revived when the schedule is saved", async ()
     ...dailySchedule,
     openingTarget: 2,
   });
-  expect((await resaved.json()).settings).toMatchObject({
+  expect(resaved.settings).toMatchObject({
     override: null,
     availability: { open: true, source: "schedule" },
   });
@@ -6735,30 +6361,21 @@ test("an expired manual stop isn't revived when the schedule is saved", async ()
 });
 
 test("saving a schedule preserves a fleet stop until an operator clears it", async () => {
-  const { f, write, put, editAvailability } = await poolSettingsFixture({
+  const { f, user, put, editAvailability } = await poolSettingsFixture({
     writes: true,
     verified: [...pilotGates],
   });
   await put("scaling-policy", fixedPolicy);
   const pool = (await f.store.listPools("*"))[0]!;
-  expect(
-    await f.statusOf(
-      "/v1/fleet/operations",
-      write({
-        action: "stop",
-        pools: [
-          {
-            id: pool.poolId,
-            revision: pool.revision,
-            runnerDigest: await runnerSetDigest([]),
-          },
-        ],
-      }),
-    ),
-  ).toBe(202);
+  const { poolId: id, revision } = pool;
+  const runnerDigest = await runnerSetDigest([]);
+  await user.post(
+    "/v1/fleet/operations",
+    { action: "stop", pools: [{ id, revision, runnerDigest }] },
+    202,
+  );
   const saved = await editAvailability("schedule", dailySchedule);
-  expect(saved.status).toBe(200);
-  expect((await saved.json()).settings).toMatchObject({
+  expect(saved.settings).toMatchObject({
     override: { kind: "stop", until: null },
     availability: { open: false },
   });
@@ -6767,7 +6384,7 @@ test("saving a schedule preserves a fleet stop until an operator clears it", asy
   expect(
     f.readRows("SELECT kind FROM operations WHERE affects_capacity = 1"),
   ).toEqual([]);
-  expect((await editAvailability("override", null)).status).toBe(200);
+  await editAvailability("override", null);
   expect(
     f.readRow(
       "SELECT stop_reason, stop_intent_at FROM pools WHERE pool_id = 'pool-c'",
@@ -6780,8 +6397,7 @@ test("an ordinary stop expires at the first opening when an operator enables sch
   const { f, settings, put, editAvailability } = await poolSettingsFixture();
   await put("scaling-policy", fixedPolicy);
   const stopped = await editAvailability("override", { kind: "stop" });
-  expect(stopped.status).toBe(200);
-  expect((await stopped.json()).settings.override).toEqual({
+  expect(stopped.settings.override).toEqual({
     kind: "stop",
     count: null,
     until: null,
@@ -6792,8 +6408,7 @@ test("an ordinary stop expires at the first opening when an operator enables sch
     startMinute: 481,
     endMinute: 540,
   });
-  expect(saved.status).toBe(200);
-  expect((await saved.json()).settings).toMatchObject({
+  expect(saved.settings).toMatchObject({
     override: { kind: "stop", until: 1_800_000_060_000 },
     availability: { open: false },
   });
@@ -7062,11 +6677,9 @@ test("a restricted caller's stored fleet history is unknown where its pools were
           expected_minutes, complete_minutes, fetched_at) VALUES ('five-minute', 'pool', '${pool}', 'cpuCores', ${at}, 1, 1, NULL, 5, 4, ${at + 420_000})`);
     }
   }
-  const session = await signIn(f.send);
+  const user = await signedInReader(f.send);
   const points = (
-    await f.readJson("/v1/metrics?metric=cpuCores&scope=fleet&preset=24h", {
-      headers: { Cookie: session },
-    })
+    await user.get("/v1/metrics?metric=cpuCores&scope=fleet&preset=24h")
   ).points as Array<{ average: number | null; completeMinutes: number }>;
   expect(points.length).toBeGreaterThan(50);
   expect(
@@ -7182,8 +6795,8 @@ test("usage is estimated only from the caller's pools, beside Bunny's newest mon
   f.observe
     .run(`INSERT INTO rate_cards (effective_from, cpu_core_hour, ram_block_hour, egress_gb, actor_id, changed_at)
     VALUES (0, 20000, 1000, 10000, '1', 0)`);
-  const session = await signIn(f.send);
-  const response = await f.send("/v1/usage", { headers: { Cookie: session } });
+  const user = await signedInReader(f.send);
+  const response = await f.send("/v1/usage", { headers: user.headers });
   isPrivate(response);
   const body = await response.json();
   expect(body.period).toEqual({
@@ -7206,21 +6819,11 @@ test("usage is estimated only from the caller's pools, beside Bunny's newest mon
   ).toEqual(["pool-a"]);
   // The provider figure is each app's newest sample, never a sum over samples.
   expect(body.provider).toMatchObject({ monthlyCost: 1.5, apps: 1 });
-  expect(
-    await f.statusOf("/v1/usage?pool=pool-b", { headers: { Cookie: session } }),
-  ).toBe(404);
+  await user.get("/v1/usage?pool=pool-b", 404);
   for (const month of ["2027-02", "2025-12", "2027-13", "january"]) {
-    expect(
-      await f.statusOf(`/v1/usage?month=${month}`, {
-        headers: { Cookie: session },
-      }),
-    ).toBe(400);
+    await user.get(`/v1/usage?month=${month}`, 400);
   }
-  expect(
-    await f.statusOf("/v1/usage?month=2026-12", {
-      headers: { Cookie: session },
-    }),
-  ).toBe(200);
+  await user.get("/v1/usage?month=2026-12");
   expect(await f.statusOf("/v1/usage")).toBe(401);
 });
 
@@ -7233,16 +6836,9 @@ test("fresh install prices usage with built-in Bunny default rates, and Admins c
   };
   const readOnly = await fixture({ grants: "1234:manager:*" });
   await readOnly.lease.step();
-  const managerWrite = await sessionWithCsrf(readOnly.send);
-  expect(
-    await readOnly.statusOf("/v1/rate-card", managerWrite(card, "PUT")),
-  ).toBe(403);
-  expect(
-    await readOnly.statusOf(
-      "/v1/rate-card/retire",
-      managerWrite({ effectiveFrom: 0 }, "POST"),
-    ),
-  ).toBe(403);
+  const managerUser = await signedIn(readOnly.send);
+  await managerUser.put("/v1/rate-card", card, 403);
+  await managerUser.post("/v1/rate-card/retire", { effectiveFrom: 0 }, 403);
 
   const f = await fixture({
     grants: "1234:admin:*",
@@ -7250,8 +6846,8 @@ test("fresh install prices usage with built-in Bunny default rates, and Admins c
   });
   await f.lease.step();
   seedUsage(f.observe);
-  const write = await sessionWithCsrf(f.send);
-  const session = write({}).headers.Cookie;
+  const user = await signedIn(f.send);
+  const session = user.headers.Cookie;
 
   // Fresh install (zero custom cards): immediately priced using built-in Bunny default rates.
   // Both pools: 6 core-hours * 20_000 + 2 RAM block-hours * 313 = 120_626 microdollars.
@@ -7279,30 +6875,13 @@ test("fresh install prices usage with built-in Bunny default rates, and Admins c
   });
 
   // Validation and method checks.
-  expect(
-    await f.statusOf(
-      "/v1/rate-card",
-      write({ ...card, cpuCoreHour: -1 }, "PUT"),
-    ),
-  ).toBe(400);
-  expect(await f.statusOf("/v1/rate-card", write(card, "POST"))).toBe(405);
-  expect(
-    await f.statusOf(
-      "/v1/rate-card/retire",
-      write({ effectiveFrom: 0 }, "PUT"),
-    ),
-  ).toBe(405);
-  expect(
-    await f.statusOf(
-      "/v1/rate-card/retire",
-      write({ effectiveFrom: 0 }, "POST"),
-    ),
-  ).toBe(404);
+  await user.put("/v1/rate-card", { ...card, cpuCoreHour: -1 }, 400);
+  await user.post("/v1/rate-card", card, 405);
+  await user.put("/v1/rate-card/retire", { effectiveFrom: 0 }, 405);
+  await user.post("/v1/rate-card/retire", { effectiveFrom: 0 }, 404);
 
   // Adding a custom card overrides built-in defaults.
-  const added = await f.send("/v1/rate-card", write(card, "PUT"));
-  expect(added.status).toBe(200);
-  expect(await added.json()).toMatchObject({
+  expect(await user.put("/v1/rate-card", card)).toMatchObject({
     action: "added",
     rateCards: [
       expect.objectContaining({
@@ -7324,20 +6903,16 @@ test("fresh install prices usage with built-in Bunny default rates, and Admins c
   expect(afterAdd.provider.monthlyCost).toBe(10.5);
 
   // Plain PUT at an existing effectiveFrom returns 409 instead of silently replacing.
-  const duplicate = await f.send(
-    "/v1/rate-card",
-    write({ ...card, cpuCoreHour: 30_000 }, "PUT"),
-  );
-  expect(duplicate.status).toBe(409);
-  expect(await duplicate.json()).toEqual({ error: "rate-card-exists" });
+  expect(
+    await user.put("/v1/rate-card", { ...card, cpuCoreHour: 30_000 }, 409),
+  ).toEqual({ error: "rate-card-exists" });
 
   // Explicit replace at the same effectiveFrom succeeds, archives the previous card, and updates pricing.
-  const replaced = await f.send(
-    "/v1/rate-card",
-    write({ ...card, cpuCoreHour: 30_000, replaceEffectiveFrom: 0 }, "PUT"),
-  );
-  expect(replaced.status).toBe(200);
-  const replacedBody = await replaced.json();
+  const replacedBody = await user.put("/v1/rate-card", {
+    ...card,
+    cpuCoreHour: 30_000,
+    replaceEffectiveFrom: 0,
+  });
   expect(replacedBody).toMatchObject({
     action: "replaced",
     rateCards: [
@@ -7360,12 +6935,9 @@ test("fresh install prices usage with built-in Bunny default rates, and Admins c
   });
 
   // Retiring the custom card archives it in history and reverts usage pricing back to Bunny default.
-  const retired = await f.send(
-    "/v1/rate-card/retire",
-    write({ effectiveFrom: 0 }, "POST"),
-  );
-  expect(retired.status).toBe(200);
-  const retiredBody = await retired.json();
+  const retiredBody = await user.post("/v1/rate-card/retire", {
+    effectiveFrom: 0,
+  });
   expect(retiredBody.rateCards).toEqual([]);
   expect(retiredBody.rateCardHistory).toMatchObject([
     { effectiveFrom: 0, cpuCoreHour: 30_000, status: "retired" },
@@ -7396,11 +6968,9 @@ test("fresh install prices usage with built-in Bunny default rates, and Admins c
 test("startup records one audit event when the built-in Bunny default rate card changes and stays quiet otherwise", async () => {
   const f = await fixture({ grants: "1234:admin:*" });
   await f.lease.step();
-  const session = await signIn(f.send);
+  const user = await signedInReader(f.send);
   // First boot initialized builtin_rate_card_state without recording a spurious update event.
-  const before = await f.readJson("/v1/activity", {
-    headers: { Cookie: session },
-  });
+  const before = await user.get("/v1/activity");
   expect(
     before.activity.filter(
       (e: { action: string }) => e.action === "default-rate-card-updated",
@@ -7474,10 +7044,8 @@ test("usage counts the hour being measured from five-minute buckets even when th
       `INSERT INTO metric_watermarks (name, position) VALUES ('${name}', ${position})`,
     );
   }
-  const write = await sessionWithCsrf(f.send);
-  const body = await f.readJson("/v1/usage", {
-    headers: { Cookie: write({}).headers.Cookie },
-  });
+  const user = await signedIn(f.send);
+  const body = await user.get("/v1/usage");
   expect(body.estimate).toMatchObject({
     through: hourStart + 35 * 60_000,
     lastCollectedAt: now - 20_000,
@@ -7492,13 +7060,12 @@ test("usage counts the hour being measured from five-minute buckets even when th
   expect(body.estimate.totals.coreHours).toBeCloseTo(35 / 60);
   // Rate cards start on the hour.
   const card = { cpuCoreHour: 1, ramBlockHour: 1, egressGb: 1 };
-  expect(
-    await f.statusOf(
-      "/v1/rate-card",
-      write({ ...card, effectiveFrom: hourStart + 60_000 }, "PUT"),
-    ),
-  ).toBe(400);
-  const added = await f.readJson("/v1/rate-card", write(card, "PUT"));
+  await user.put(
+    "/v1/rate-card",
+    { ...card, effectiveFrom: hourStart + 60_000 },
+    400,
+  );
+  const added = await user.put("/v1/rate-card", card);
   expect(added.rateCards[0].effectiveFrom).toBe(
     Math.floor(now / 3_600_000) * 3_600_000,
   );
@@ -7514,23 +7081,17 @@ test("a live runner's pod unseen since last month still counts as missing this m
   f.observe
     .run(`INSERT INTO metric_watermarks (name, position) VALUES ('rollup:five-minute', ${1_800_000_000_000 - 300_000}),
     ('collected:app-a', ${lastMonth + 60_000})`);
-  const session = await signIn(f.send);
-  const { estimate } = await f.readJson("/v1/usage", {
-    headers: { Cookie: session },
-  });
+  const user = await signedInReader(f.send);
+  const { estimate } = await user.get("/v1/usage");
   expect(estimate.totals.expectedPodMinutes).toBeGreaterThan(14 * 24 * 60);
   expect(estimate.totals.completePodMinutes).toBe(0);
   expect(estimate.complete).toBe(false);
 });
 
 test("budgets: Admins edit them, only all-pool callers see the fleet's, and a hold is released only with fresh usage", async () => {
-  const viewer = await fixture({ grants: "1234:read-only:pool-a" });
-  await viewer.lease.step();
-  seed(viewer.observe);
-  const viewerWrite = await sessionWithCsrf(viewer.send);
-  const listed = await viewer.readJson("/v1/budgets", {
-    headers: { Cookie: viewerWrite({}).headers.Cookie },
-  });
+  const viewer = await seededFixture({ grants: "1234:read-only:pool-a" });
+  const viewerUser = await signedIn(viewer.send);
+  const listed = await viewerUser.get("/v1/budgets");
   expect(listed.budgets.map(({ scope }: { scope: object }) => scope)).toEqual([
     { kind: "pool", poolId: "pool-a" },
   ]);
@@ -7541,39 +7102,27 @@ test("budgets: Admins edit them, only all-pool callers see the fleet's, and a ho
     reserveMicrodollars: 0,
     warningMicrodollars: null,
   };
-  expect(
-    await viewer.statusOf("/v1/budgets/pools/pool-a", viewerWrite(body, "PUT")),
-  ).toBe(403);
-  expect(
-    await viewer.statusOf("/v1/budgets/pools/pool-b", viewerWrite(body, "PUT")),
-  ).toBe(404);
+  await viewerUser.put("/v1/budgets/pools/pool-a", body, 403);
+  await viewerUser.put("/v1/budgets/pools/pool-b", body, 404);
 
   const f = await seededFixture({ grants: "1234:admin:*" });
-  const write = await sessionWithCsrf(f.send);
-  const put = (path: string, value: unknown) =>
-    f.send(path, write(value, "PUT"));
-  expect(
-    (
-      await put("/v1/budgets/fleet", {
-        ...body,
-        runnerAllowanceMicrodollars: -1,
-      })
-    ).status,
-  ).toBe(400);
-  expect(
-    (
-      await put("/v1/budgets/pools/pool-a", {
-        ...body,
-        runnerAllowanceMicrodollars: 5,
-      })
-    ).status,
-  ).toBe(400);
-  const saved = await (
-    await put("/v1/budgets/fleet", {
-      ...body,
-      runnerAllowanceMicrodollars: 100_000,
-    })
-  ).json();
+  const user = await signedIn(f.send);
+  const put = (path: string, value: unknown, status = 200) =>
+    user.put(path, value, status);
+  await put(
+    "/v1/budgets/fleet",
+    { ...body, runnerAllowanceMicrodollars: -1 },
+    400,
+  );
+  await put(
+    "/v1/budgets/pools/pool-a",
+    { ...body, runnerAllowanceMicrodollars: 5 },
+    400,
+  );
+  const saved = await put("/v1/budgets/fleet", {
+    ...body,
+    runnerAllowanceMicrodollars: 100_000,
+  });
   expect(saved.budget).toMatchObject({
     scope: { kind: "fleet" },
     policy: {
@@ -7585,14 +7134,11 @@ test("budgets: Admins edit them, only all-pool callers see the fleet's, and a ho
     usageStatus: "missing",
     history: [{ kind: "policy-changed", actor: "github:1234" }],
   });
-  expect(
-    (
-      await put("/v1/budgets/fleet", {
-        ...body,
-        runnerAllowanceMicrodollars: 0,
-      })
-    ).status,
-  ).toBe(409);
+  await put(
+    "/v1/budgets/fleet",
+    { ...body, runnerAllowanceMicrodollars: 0 },
+    409,
+  );
 
   // A latched hold, judged on usage the control loop measured a minute ago. Stop the loop the saves kicked,
   // so it doesn't re-measure the empty test store over this state.
@@ -7621,15 +7167,15 @@ test("budgets: Admins edit them, only all-pool callers see the fleet's, and a ho
       hold_generation = excluded.hold_generation, usage_json = excluded.usage_json, version = excluded.version`,
     [hold, usage(1_200_000), now],
   );
-  const release = (value: unknown) =>
-    f.send("/v1/budgets/fleet/release-hold", write(value, "POST"));
+  const release = (value: unknown, status = 200) =>
+    user.post("/v1/budgets/fleet/release-hold", value, status);
   const ack = { confirmed: true, policyRevision: 1, holdGeneration: 3 };
-  expect((await release({ ...ack, confirmed: false })).status).toBe(400);
-  expect(
-    await (await release({ ...ack, holdGeneration: 2 })).json(),
-  ).toMatchObject({ error: "conflict" });
+  await release({ ...ack, confirmed: false }, 400);
+  expect(await release({ ...ack, holdGeneration: 2 }, 409)).toMatchObject({
+    error: "conflict",
+  });
   // Still over the limit: the hold stays.
-  expect(await (await release(ack)).json()).toMatchObject({
+  expect(await release(ack, 409)).toMatchObject({
     error: "still-exhausted",
   });
   // Raising the limit doesn't release it either; the release then needs the new revision.
@@ -7639,18 +7185,18 @@ test("budgets: Admins edit them, only all-pool callers see the fleet's, and a ho
     limitMicrodollars: 5_000_000,
     runnerAllowanceMicrodollars: 0,
   });
-  expect(await (await release(ack)).json()).toMatchObject({
+  expect(await release(ack, 409)).toMatchObject({
     error: "conflict",
   });
   // Stale usage can't release a hold.
   f.observe.run("UPDATE budget_state SET usage_json = ?", [
     usage(1_200_000, now - 30 * 60_000),
   ]);
-  expect(
-    await (await release({ ...ack, policyRevision: 2 })).json(),
-  ).toMatchObject({ error: "usage-unavailable" });
+  expect(await release({ ...ack, policyRevision: 2 }, 409)).toMatchObject({
+    error: "usage-unavailable",
+  });
   f.observe.run("UPDATE budget_state SET usage_json = ?", [usage(1_200_000)]);
-  const released = await (await release({ ...ack, policyRevision: 2 })).json();
+  const released = await release({ ...ack, policyRevision: 2 });
   expect(released.budget).toMatchObject({
     hold: null,
     holdGeneration: 3,
@@ -7660,23 +7206,17 @@ test("budgets: Admins edit them, only all-pool callers see the fleet's, and a ho
       expect.anything(),
     ],
   });
-  expect((await release({ ...ack, policyRevision: 2 })).status).toBe(409);
+  await release({ ...ack, policyRevision: 2 }, 409);
 
   const manager = await fixture({ grants: "1234:manager:*" });
   await manager.lease.step();
-  const managerWrite = await sessionWithCsrf(manager.send);
-  expect(
-    await manager.statusOf(
-      "/v1/budgets/fleet",
-      managerWrite({ ...body, runnerAllowanceMicrodollars: 0 }, "PUT"),
-    ),
-  ).toBe(403);
-  expect(
-    await manager.statusOf(
-      "/v1/budgets/fleet/release-hold",
-      managerWrite(ack, "POST"),
-    ),
-  ).toBe(403);
+  const managerUser = await signedIn(manager.send);
+  await managerUser.put(
+    "/v1/budgets/fleet",
+    { ...body, runnerAllowanceMicrodollars: 0 },
+    403,
+  );
+  await managerUser.post("/v1/budgets/fleet/release-hold", ack, 403);
 });
 
 test("telemetry takes only a live runner's own token, for its own pod, and shows as reported by the runner", async () => {
@@ -7941,15 +7481,9 @@ test("a flood of made-up telemetry tokens is limited before it loads the databas
 });
 
 test("logs need the pool's view-logs grant, are bounded, and are passed through uncached", async () => {
-  const readOnly = await fixture({ grants: "1234:read-only:pool-a" });
-  await readOnly.lease.step();
-  seed(readOnly.observe);
-  const viewer = await signIn(readOnly.send);
-  expect(
-    await readOnly.statusOf("/v1/runners/runner-a/logs", {
-      headers: { Cookie: viewer },
-    }),
-  ).toBe(403);
+  const readOnly = await seededFixture({ grants: "1234:read-only:pool-a" });
+  const viewerUser = await signedInReader(readOnly.send);
+  await viewerUser.get("/v1/runners/runner-a/logs", 403);
 
   const f = await seededFixture({ grants: "1234:manager:pool-a" });
   f.observe
@@ -7961,10 +7495,10 @@ test("logs need the pool's view-logs grant, are bounded, and are passed through 
     queries.push({ appId, ...query }),
     logs(appId, query)
   );
-  const session = await signIn(f.send);
+  const user = await signedInReader(f.send);
   const get = (query: string) =>
     f.send(`/v1/runners/runner-a/logs${query}`, {
-      headers: { Cookie: session },
+      headers: user.headers,
     });
   const response = await get("?pod=pod-1&search=error&limit=50");
   isPrivate(response);
@@ -7995,11 +7529,7 @@ test("logs need the pool's view-logs grant, are bounded, and are passed through 
   }
   expect(queries).toHaveLength(1);
   expect((await get(`?from=0&to=${2 * 86_400_000}`)).status).toBe(400);
-  expect(
-    await f.statusOf("/v1/runners/runner-b/logs", {
-      headers: { Cookie: session },
-    }),
-  ).toBe(404);
+  await user.get("/v1/runners/runner-b/logs", 404);
   expect(await f.statusOf("/v1/runners/runner-a/logs")).toBe(401);
 });
 
@@ -8019,7 +7549,7 @@ test("activity and alerts show only the caller's pools, and the fleet budget onl
   f.observe
     .run(`INSERT INTO budget_state (scope_kind, scope_id, hold_json, hold_generation, usage_json, evaluated_at, version)
     VALUES ('fleet', '*', '{"mode":"block","latchedAtMs":1,"periodStartMs":1,"policyRevision":1,"reason":"exhausted","spendMicrodollars":1,"coveredThroughMs":1}', 1, NULL, ${now}, 1)`);
-  const session = await signIn(f.send);
+  const user = await signedInReader(f.send);
   for (const [kind, id] of [
     ["pool", "pool-a"],
     ["pool", "pool-b"],
@@ -8029,9 +7559,7 @@ test("activity and alerts show only the caller's pools, and the fleet budget onl
       .run(`INSERT INTO capacity_policy (scope_kind, scope_id, revision, admin_ceiling, actor_type, actor_id, changed_at)
       VALUES ('${kind}', '${id}', 1, 3, 'github', '1234', ${now - 1})`);
   }
-  const activity = (
-    await f.readJson("/v1/activity", { headers: { Cookie: session } })
-  ).activity;
+  const activity = (await user.get("/v1/activity")).activity;
   expect(
     activity.map(({ kind, poolId }: { kind: string; poolId: string }) => [
       kind,
@@ -8046,9 +7574,10 @@ test("activity and alerts show only the caller's pools, and the fleet budget onl
     action: "scale",
     operation: { id: "op-pool-a", phase: "apply", finished: false },
   });
-  const alerts = (
-    await f.readJson("/v1/alerts", { headers: { Cookie: session } })
-  ).alerts as Array<{ kind: string; poolId?: string }>;
+  const alerts = (await user.get("/v1/alerts")).alerts as Array<{
+    kind: string;
+    poolId?: string;
+  }>;
   expect(
     alerts.some(
       ({ kind, poolId }) => kind === "operation-overdue" && poolId === "pool-a",
@@ -8085,9 +7614,7 @@ test("activity and alerts show only the caller's pools, and the fleet budget onl
     .run(`WITH RECURSIVE n (i) AS (SELECT 2002 UNION ALL SELECT i + 1 FROM n WHERE i < 22100)
     INSERT INTO operation_events (operation_id, sequence, occurred_at, initiator_type, initiator_id, from_phase, to_phase, outcome_code)
     SELECT 'op-pool-b', i, ${now}, 'github', '1234', 'apply', 'apply', 'readback-pending' FROM n`);
-  const crowded = (
-    await f.readJson("/v1/activity", { headers: { Cookie: session } })
-  ).activity;
+  const crowded = (await user.get("/v1/activity")).activity;
   expect(crowded[0]).toMatchObject({
     kind: "operation",
     operation: { id: "op-pool-a" },
@@ -8162,7 +7689,7 @@ const releaseDigest = (c: string) => "sha256:" + c.repeat(64);
 
 test("Releases discovers exact pilot pins from the granted pool's saved registry without a published release", async () => {
   const calls: unknown[] = [];
-  const f = await fixture({
+  const f = await seededFixture({
     grants: "1234:manager:pool-a",
     setupFetch: async (url, init) => {
       const body = JSON.parse(String(init.body));
@@ -8191,17 +7718,16 @@ test("Releases discovers exact pilot pins from the granted pool's saved registry
       );
     },
   });
-  await f.lease.step();
-  seed(f.observe);
   f.observe.run(
     "UPDATE pools SET registry_id='github', image_namespace='example', image_name='ci/runner', image_digest=? WHERE pool_id='pool-a'",
     [releaseDigest("a")],
   );
-  const session = await sessionWithCsrf(f.send);
-  const headers = { Cookie: session({}).headers.Cookie };
-  await f.send("/v1/releases", { headers });
+  const user = await signedIn(f.send);
+  await user.get("/v1/releases");
   expect(calls).toEqual([]);
-  const response = await f.send("/v1/releases?discover=1", { headers });
+  const response = await f.send("/v1/releases?discover=1", {
+    headers: user.headers,
+  });
   expect(response.headers.get("cache-control")).toContain("no-store");
   const view = await response.json();
   expect(view).toMatchObject({
@@ -8264,9 +7790,7 @@ test("releases: everyone sees the latest release and their pools; only an Admin 
     },
   } satisfies import("../../../packages/providers/releases.ts").PublishedRelease;
 
-  const viewer = await fixture({ grants: "1234:manager:pool-a" });
-  await viewer.lease.step();
-  seed(viewer.observe);
+  const viewer = await seededFixture({ grants: "1234:manager:pool-a" });
   // Pool A runs the project's runner image; pool B another, which a project release can't replace.
   viewer.observe.run(
     "UPDATE pools SET image_namespace = 'jatmn', image_name = 'runner', image_digest = ? WHERE pool_id = 'pool-a'",
@@ -8274,10 +7798,8 @@ test("releases: everyone sees the latest release and their pools; only an Admin 
   );
   viewer.providers.release = async () => published;
   await viewer.releaseWatcher.check();
-  const viewerWrite = await sessionWithCsrf(viewer.send);
-  const listed = await viewer.readJson("/v1/releases", {
-    headers: { Cookie: viewerWrite({}).headers.Cookie },
-  });
+  const viewerUser = await signedIn(viewer.send);
+  const listed = await viewerUser.get("/v1/releases");
   expect(listed).toMatchObject({
     latest: {
       version: "0.2.0",
@@ -8300,18 +7822,8 @@ test("releases: everyone sees the latest release and their pools; only an Admin 
     ],
   });
   const change = { revision: 0, version: "0.2.0", digest: digest("b") };
-  expect(
-    await viewer.statusOf(
-      "/v1/pools/pool-a/release",
-      viewerWrite(change, "PUT"),
-    ),
-  ).toBe(403);
-  expect(
-    await viewer.statusOf(
-      "/v1/pools/pool-b/release",
-      viewerWrite(change, "PUT"),
-    ),
-  ).toBe(404);
+  await viewerUser.put("/v1/pools/pool-a/release", change, 403);
+  await viewerUser.put("/v1/pools/pool-b/release", change, 404);
 
   const f = await fixture({ grants: "1234:admin:*" });
   // Version 2 originally allowed an image path without a digest.
@@ -8348,19 +7860,17 @@ test("releases: everyone sees the latest release and their pools; only an Admin 
     [digest("a")],
   );
   await f.loop.stop();
-  const write = await sessionWithCsrf(f.send);
+  const user = await signedIn(f.send);
   const put = (value: unknown, headers?: Record<string, string>) =>
     f.send("/v1/pools/pool-a/release", {
-      ...write(value, "PUT"),
+      ...user.init(value, "PUT"),
       ...(headers
-        ? { headers: { ...write(value, "PUT").headers, ...headers } }
+        ? { headers: { ...user.init(value, "PUT").headers, ...headers } }
         : {}),
     });
   // A failed check is reported, with no release to offer.
   await f.releaseWatcher.check();
-  const failed = await f.readJson("/v1/releases", {
-    headers: { Cookie: write({}).headers.Cookie },
-  });
+  const failed = await user.get("/v1/releases");
   expect(failed).toMatchObject({ latest: null, error: "no-release" });
   expect(failed.pools.map(({ poolId }: { poolId: string }) => poolId)).toEqual([
     "pool-a",
@@ -8369,12 +7879,10 @@ test("releases: everyone sees the latest release and their pools; only an Admin 
 
   f.providers.release = async () => published;
   await f.releaseWatcher.check();
-  const withLegacyPool = await f.readJson("/v1/releases", {
-    headers: { Cookie: write({}).headers.Cookie },
-  });
+  const withLegacyPool = await user.get("/v1/releases");
   const refusedLegacy = await f.send(
     "/v1/pools/pool-b/release",
-    write(change, "PUT"),
+    user.init(change, "PUT"),
   );
   expect({
     pool: withLegacyPool.pools[1],
@@ -8385,12 +7893,13 @@ test("releases: everyone sees the latest release and their pools; only an Admin 
     status: 409,
     result: { error: "release-not-pullable" },
   });
-  const unpinned = await f.send(
-    "/v1/pools/pool-b/release",
-    write({ ...change, digest: digest("c") }, "PUT"),
-  );
-  expect(unpinned.status).toBe(409);
-  expect(await unpinned.json()).toMatchObject({
+  expect(
+    await user.put(
+      "/v1/pools/pool-b/release",
+      { ...change, digest: digest("c") },
+      409,
+    ),
+  ).toMatchObject({
     error: "release-not-pullable",
   });
   expect(
@@ -8411,9 +7920,7 @@ test("releases: everyone sees the latest release and their pools; only an Admin 
     [digest("a")],
   );
 
-  const offered = await f.readJson("/v1/releases", {
-    headers: { Cookie: write({}).headers.Cookie },
-  });
+  const offered = await user.get("/v1/releases");
   expect(
     offered.pools.map(
       ({
@@ -8430,9 +7937,9 @@ test("releases: everyone sees the latest release and their pools; only an Admin 
   ]);
 
   // Pool B pulls through another registry, so the published digest is refused there.
-  expect(
-    await f.readJson("/v1/pools/pool-b/release", write(change, "PUT")),
-  ).toMatchObject({ error: "release-not-pullable" });
+  expect(await user.put("/v1/pools/pool-b/release", change, 409)).toMatchObject(
+    { error: "release-not-pullable" },
+  );
 
   for (const [field, value] of [
     ["version", "v0.2.0"],
@@ -8511,11 +8018,7 @@ test("releases: everyone sees the latest release and their pools; only an Admin 
       "SELECT count(*) AS n FROM pool_releases WHERE pool_id = 'pool-a'",
     ),
   ).toEqual({ n: 5 });
-  const activity = (
-    await f.readJson("/v1/activity", {
-      headers: { Cookie: write({}).headers.Cookie },
-    })
-  ).activity;
+  const activity = (await user.get("/v1/activity")).activity;
   expect(
     activity
       .filter(({ kind }: { kind: string }) => kind === "release")
@@ -8535,18 +8038,18 @@ test("a pin-only rollback saves during a smoke pipeline outage", async () => {
     "UPDATE runners SET release_digest = ? WHERE pool_id = 'pool-a'",
     [before],
   );
-  const write = await sessionWithCsrf(f.send);
-  const put = (revision: number, version: string, digest: string) =>
-    f.send(
-      "/v1/pools/pool-a/release",
-      write({ revision, version, digest }, "PUT"),
-    );
-  expect((await put(0, "0.2.0", after)).status).toBe(200);
+  const user = await signedIn(f.send);
+  const put = (
+    revision: number,
+    version: string,
+    digest: string,
+    status = 200,
+  ) =>
+    user.put("/v1/pools/pool-a/release", { revision, version, digest }, status);
+  await put(0, "0.2.0", after);
   f.providers.smokePipelineUnavailable = true;
-  expect((await put(1, "0.3.0", `sha256:${"c".repeat(64)}`)).status).toBe(503);
-  const rollback = await put(1, "0.1.0", before);
-  expect(rollback.status).toBe(200);
-  expect((await rollback.json()).pool).toMatchObject({
+  await put(1, "0.3.0", `sha256:${"c".repeat(64)}`, 503);
+  expect((await put(1, "0.1.0", before)).pool).toMatchObject({
     digest: before,
     version: "0.1.0",
     revision: 2,
@@ -8808,7 +8311,7 @@ test("the loop samples only managed registrations and collects their job facts o
   const now = 1_800_000_000_000;
   const foreignAgent = "1a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
   const lookedUp: string[] = [];
-  const f = await fixture({
+  const f = await seededFixture({
     analyticsJobs: async ({ id, graphqlId }) => {
       lookedUp.push(id);
       expect(graphqlId).toBe("QWdlbnQ=");
@@ -8827,8 +8330,6 @@ test("the loop samples only managed registrations and collects their job facts o
       };
     },
   });
-  await f.lease.step();
-  seed(f.observe);
   f.observe.run(
     "UPDATE runners SET created_at = ? WHERE runner_id = 'runner-a'",
     [now - 30_000],
@@ -9073,8 +8574,7 @@ test("the analytics collector caps each slot and rotates through matched registr
 
 test("pool create and configuration validate runner resources against Bunny's account ceiling", async () => {
   let reads = 0;
-  const f = await fixture({
-    grants: "1234:admin:*",
+  const { user } = await adminFixture({
     setupFetch: async (url, init) => {
       expect(init.method).toBe("GET");
       if (url.pathname === "/mc/regions")
@@ -9089,65 +8589,52 @@ test("pool create and configuration validate runner resources against Bunny's ac
       });
     },
   });
-  await f.lease.step();
-  const write = await sessionWithCsrf(f.send);
-  const create = (runnerResources: unknown) =>
-    f.send("/v1/pools", write({ ...newPool, runnerResources }));
+  const create = (runnerResources: unknown, status = 200) =>
+    user.post("/v1/pools", { ...newPool, runnerResources }, status);
   const poolPath = `/v1/pools/${newPool.id}`;
   const configPath = `${poolPath}/configuration`;
-  const headers = { Cookie: write(null).headers.Cookie };
 
   for (const cpuMillis of [0, -1, 0.5, 1_001, "500", null]) {
-    const response = await create({ limits: { cpuMillis }, overrides: [] });
-    expect(response.status).toBe(400);
-    expect(await response.json()).toEqual({
-      error: "invalid-field",
-      field: "runnerResources.limits.cpuMillis",
-    });
+    expect(await create({ limits: { cpuMillis }, overrides: [] }, 400)).toEqual(
+      { error: "invalid-field", field: "runnerResources.limits.cpuMillis" },
+    );
   }
   for (const memoryMiB of [0, 0.5, 4_097]) {
-    expect(
-      (await create({ limits: {}, overrides: [{ slot: 1, memoryMiB }] }))
-        .status,
-    ).toBe(400);
+    await create({ limits: {}, overrides: [{ slot: 1, memoryMiB }] }, 400);
   }
   const initial = {
     limits: { cpuMillis: 1_000, memoryMiB: 4_096 },
     overrides: [{ slot: 2, cpuMillis: 750 }],
   };
-  expect((await create(initial)).status).toBe(201);
-  const configuration = await f.send(configPath, { headers });
-  expect(await configuration.json()).toMatchObject({
+  await create(initial, 201);
+  expect(await user.get(configPath)).toMatchObject({
     configuration: { runnerResources: initial },
     podCeiling: { cpuMillis: 1_000, memoryBytes: 4 * 2 ** 30 },
   });
 
-  const edit = (runnerResources: unknown, revision = 0) =>
-    f.send(configPath, write({ runnerResources, revision }, "PUT"));
-  expect(
-    (
-      await edit({
-        limits: {},
-        overrides: [
-          { slot: 1, cpuMillis: 500 },
-          { slot: 1, memoryMiB: 512 },
-        ],
-      })
-    ).status,
-  ).toBe(400);
-  expect(
-    (await edit({ limits: { memoryMiB: 4_097 }, overrides: [] })).status,
-  ).toBe(400);
+  const edit = (runnerResources: unknown, revision = 0, status = 200) =>
+    user.put(configPath, { runnerResources, revision }, status);
+  await edit(
+    {
+      limits: {},
+      overrides: [
+        { slot: 1, cpuMillis: 500 },
+        { slot: 1, memoryMiB: 512 },
+      ],
+    },
+    0,
+    400,
+  );
+  await edit({ limits: { memoryMiB: 4_097 }, overrides: [] }, 0, 400);
   const next = {
     limits: { cpuMillis: 750 },
     overrides: [{ slot: 1, memoryMiB: 512 }],
   };
-  expect(await (await edit(next)).json()).toMatchObject({
+  expect(await edit(next, 0)).toMatchObject({
     configuration: { revision: 1, runnerResources: next },
   });
 
-  const fleet = await f.send("/v1/fleet", { headers });
-  expect(await fleet.json()).toMatchObject({
+  expect(await user.get("/v1/fleet")).toMatchObject({
     pools: [
       {
         resourceLimits: next.limits,
@@ -9155,9 +8642,9 @@ test("pool create and configuration validate runner resources against Bunny's ac
       },
     ],
   });
-  expect((await edit({ limits: {}, overrides: [] })).status).toBe(409);
-  expect((await edit({ limits: {}, overrides: [] }, 1)).status).toBe(200);
-  expect(await f.readJson(configPath, { headers })).toMatchObject({
+  await edit({ limits: {}, overrides: [] }, 0, 409);
+  await edit({ limits: {}, overrides: [] }, 1);
+  expect(await user.get(configPath)).toMatchObject({
     configuration: { runnerResources: { limits: {}, overrides: [] } },
   });
   // The configuration update stays local; the only provider HTTP was the account-ceiling GET.
@@ -9182,24 +8669,23 @@ test("validation retains a verified app allocation when the Bunny account ceilin
   });
   await f.lease.step();
   seed(f.observe);
-  const write = await sessionWithCsrf(f.send);
-  const headers = { Cookie: write(null).headers.Cookie };
-  expect(await f.statusOf("/v1/fleet", { headers })).toBe(200);
+  const user = await signedIn(f.send);
+  await user.get("/v1/fleet");
   f.advance(31_000);
-  const setup = await f.send("/v1/pools/pool-a/configuration", { headers });
-  expect(await setup.json()).toMatchObject({
+  expect(await user.get("/v1/pools/pool-a/configuration")).toMatchObject({
     podCeiling: { cpuMillis: 1_000, memoryBytes: 4 * 2 ** 30 },
   });
 
-  const invalid = await f.send(
-    "/v1/pools",
-    write({
-      ...newPool,
-      runnerResources: { limits: { cpuMillis: 1_001 }, overrides: [] },
-    }),
-  );
-  expect(invalid.status).toBe(400);
-  expect(await invalid.json()).toEqual({
+  expect(
+    await user.post(
+      "/v1/pools",
+      {
+        ...newPool,
+        runnerResources: { limits: { cpuMillis: 1_001 }, overrides: [] },
+      },
+      400,
+    ),
+  ).toEqual({
     error: "invalid-field",
     field: "runnerResources.limits.cpuMillis",
   });
@@ -9207,8 +8693,7 @@ test("validation retains a verified app allocation when the Bunny account ceilin
 
 test("uses trial bounds until a Bunny ceiling is verified and retains verified bounds when the read fails", async () => {
   let available = false;
-  const f = await fixture({
-    grants: "1234:admin:*",
+  const { f, user } = await adminFixture({
     setupFetch: async (url) => {
       expect(url.pathname).toBe("/mc/limits");
       return available
@@ -9219,40 +8704,37 @@ test("uses trial bounds until a Bunny ceiling is verified and retains verified b
         : Response.json({}, { status: 403 });
     },
   });
-  await f.lease.step();
-  const write = await sessionWithCsrf(f.send);
-  const headers = { Cookie: write(null).headers.Cookie };
-  const create = (limits: object) =>
-    f.send(
+  const create = (limits: object, status = 200) =>
+    user.post(
       "/v1/pools",
-      write({ ...newPool, runnerResources: { limits, overrides: [] } }),
+      { ...newPool, runnerResources: { limits, overrides: [] } },
+      status,
     );
   const request = {
     limits: {},
     overrides: [{ slot: 1, cpuMillis: 2_000, memoryMiB: 8_192 }],
   };
-  const edit = (revision: number) =>
-    f.send(
+  const edit = (revision: number, status = 200) =>
+    user.put(
       `/v1/pools/${newPool.id}/configuration`,
-      write({ runnerResources: request, revision }, "PUT"),
+      { runnerResources: request, revision },
+      status,
     );
 
-  expect((await create({ cpuMillis: 1_001 })).status).toBe(400);
-  expect((await create({ memoryMiB: 4_097 })).status).toBe(400);
-  expect((await create({ cpuMillis: 1_000, memoryMiB: 4_096 })).status).toBe(
-    201,
-  );
-  expect((await edit(0)).status).toBe(400);
+  await create({ cpuMillis: 1_001 }, 400);
+  await create({ memoryMiB: 4_097 }, 400);
+  await create({ cpuMillis: 1_000, memoryMiB: 4_096 }, 201);
+  await edit(0, 400);
 
   available = true;
   f.advance(31_000);
   const config = `/v1/pools/${newPool.id}/configuration`;
-  expect(await f.readJson(config, { headers })).toMatchObject({
+  expect(await user.get(config)).toMatchObject({
     podCeiling: { cpuMillis: 8_000, memoryBytes: 32 * 2 ** 30 },
   });
   available = false;
   f.advance(31_000);
-  expect(await (await edit(0)).json()).toMatchObject({
+  expect(await edit(0)).toMatchObject({
     configuration: { revision: 1, runnerResources: request },
   });
 });
@@ -9283,13 +8765,9 @@ test.each(["denied", "partial"])(
     f.created.push(app);
     f.parts.bunny.getApp = async () => ({ ...app, containers: [] });
     const remove = spyOn(f.parts.bunnyWrite, "deleteApp");
-    const write = await sessionWithCsrf(f.send);
+    const user = await signedIn(f.send);
     const ceiling = async () =>
-      (
-        await f.readJson("/v1/pools/pool-a/configuration", {
-          headers: { Cookie: write(null).headers.Cookie },
-        })
-      ).podCeiling;
+      (await user.get("/v1/pools/pool-a/configuration")).podCeiling;
     const previous = await ceiling();
     expect(previous).toEqual({ cpuMillis: 8000, memoryBytes: 32 * 2 ** 30 });
     fresh = false;
@@ -9299,20 +8777,16 @@ test.each(["denied", "partial"])(
       await f.lease.step();
       expect(await ceiling()).toEqual(previous);
     }
-    const response = await f.send(
-      "/v1/pools/pool-a/operations",
-      write(
-        {
-          action: "replace-runner",
-          runnerId: "runner-a",
-          revision: 0,
-          force: true,
-        },
-        "POST",
-        { "Idempotency-Key": "stale-limits-request" },
-      ),
+    await user.operate(
+      "pool-a",
+      {
+        action: "replace-runner",
+        runnerId: "runner-a",
+        revision: 0,
+        force: true,
+      },
+      "stale-limits-request",
     );
-    expect(response.status).toBe(202);
     await f.pump.pass();
     await f.pump.stop();
     expect(f.readRow("SELECT phase, error_code FROM operations")).toEqual({
@@ -9349,25 +8823,24 @@ test("verified account ceilings take precedence over later app allocations, per 
   });
   await f.lease.step();
   seed(f.observe);
-  const write = await sessionWithCsrf(f.send);
-  const headers = { Cookie: write(null).headers.Cookie };
+  const user = await signedIn(f.send);
   const config = "/v1/pools/pool-b/configuration";
-  const ceiling = async () =>
-    (await f.readJson(config, { headers })).podCeiling;
-  const fleet = () => f.send("/v1/fleet", { headers });
-  const edit = (limits: object) =>
-    f.send(
+  const ceiling = async () => (await user.get(config)).podCeiling;
+  const fleet = (status = 200) => user.get("/v1/fleet", status);
+  const edit = (limits: object, status = 200) =>
+    user.put(
       config,
-      write({ revision: 0, runnerResources: { limits, overrides: [] } }, "PUT"),
+      { revision: 0, runnerResources: { limits, overrides: [] } },
+      status,
     );
 
   expect(await ceiling()).toEqual(minimumPodResourceCeiling);
-  expect((await fleet()).status).toBe(200);
+  await fleet();
   expect(await ceiling()).toEqual({
     cpuMillis: 1_000,
     memoryBytes: 32 * 2 ** 30,
   });
-  expect(await (await edit({ cpuMillis: 2_000 })).json()).toEqual({
+  expect(await edit({ cpuMillis: 2_000 }, 400)).toEqual({
     error: "invalid-field",
     field: "runnerResources.limits.cpuMillis",
   });
@@ -9377,9 +8850,9 @@ test("verified account ceilings take precedence over later app allocations, per 
   expect(await ceiling()).toEqual(minimumPodResourceCeiling);
   available = false;
   f.advance(31_000);
-  expect((await fleet()).status).toBe(200);
+  await fleet();
   expect(await ceiling()).toEqual(minimumPodResourceCeiling);
-  expect(await (await edit({ memoryMiB: 8_192 })).json()).toEqual({
+  expect(await edit({ memoryMiB: 8_192 }, 400)).toEqual({
     error: "invalid-field",
     field: "runnerResources.limits.memoryMiB",
   });
@@ -9398,19 +8871,17 @@ test("resource edits close the grandfather gap and reject over-limit saved limit
     "UPDATE pools SET runner_resources_json = ? WHERE pool_id = ?",
     [JSON.stringify(saved), "pool-b"],
   );
-  const write = await sessionWithCsrf(f.send);
+  const user = await signedIn(f.send);
   const config = "/v1/pools/pool-b/configuration";
-  const edit = (runnerResources: object, revision = 0) =>
-    f.send(config, write({ revision, runnerResources }, "PUT"));
+  const edit = (runnerResources: object, revision = 0, status = 200) =>
+    user.put(config, { revision, runnerResources }, status);
 
   // Under trial pod maximum (1 vCPU / 4 GiB), keeping over-limit saved values is rejected (no grandfather bypass).
   const keepOverLimit = {
     limits: { cpuMillis: 2_000, memoryMiB: 4_096 },
     overrides: [{ slot: 1, cpuMillis: 3_000 }],
   };
-  const rejected = await edit(keepOverLimit);
-  expect(rejected.status).toBe(400);
-  expect(await rejected.json()).toEqual({
+  expect(await edit(keepOverLimit, 0, 400)).toEqual({
     error: "invalid-field",
     field: "runnerResources.limits.cpuMillis",
   });
@@ -9420,9 +8891,7 @@ test("resource edits close the grandfather gap and reject over-limit saved limit
     limits: { cpuMillis: 1_000, memoryMiB: 4_096 },
     overrides: [{ slot: 1, cpuMillis: 500, memoryMiB: 2_048 }],
   };
-  const response = await edit(withinLimit);
-  expect(response.status).toBe(200);
-  expect(await response.json()).toMatchObject({
+  expect(await edit(withinLimit)).toMatchObject({
     configuration: { revision: 1, runnerResources: withinLimit },
     podCeiling: minimumPodResourceCeiling,
   });
@@ -9431,7 +8900,7 @@ test("resource edits close the grandfather gap and reject over-limit saved limit
     ...withinLimit,
     overrides: [{ slot: 2, cpuMillis: 1_001 }],
   };
-  expect(await (await edit(overOverride, 1)).json()).toEqual({
+  expect(await edit(overOverride, 1, 400)).toEqual({
     error: "invalid-field",
     field: "runnerResources.overrides.cpuMillis",
   });
@@ -9439,21 +8908,21 @@ test("resource edits close the grandfather gap and reject over-limit saved limit
     ...withinLimit,
     limits: { ...withinLimit.limits, cpuMillis: 1_001 },
   };
-  expect(await (await edit(overDefault, 1)).json()).toEqual({
+  expect(await edit(overDefault, 1, 400)).toEqual({
     error: "invalid-field",
     field: "runnerResources.limits.cpuMillis",
   });
-  expect(await (await edit(saved)).json()).toEqual({
+  expect(await edit(saved, 0, 409)).toEqual({
     error: "revision-conflict",
   });
-  expect(await (await edit(saved, 1)).json()).toEqual({
+  expect(await edit(saved, 1, 400)).toEqual({
     error: "invalid-field",
     field: "runnerResources.limits.cpuMillis",
   });
 });
 
 test("pool configuration API validates and persists extra containers and persistent volumes against active pod maximum", async () => {
-  const f = await fixture({
+  const f = await seededFixture({
     grants: "1234:admin:*",
     setupFetch: async (url) => {
       if (url.pathname.endsWith("/mc/limits")) {
@@ -9465,16 +8934,14 @@ test("pool configuration API validates and persists extra containers and persist
       return Response.json({}, { status: 404 });
     },
   });
-  await f.lease.step();
-  seed(f.observe);
-  const write = await sessionWithCsrf(f.send);
+  const user = await signedIn(f.send);
   const config = "/v1/pools/pool-b/configuration";
   const pgDigest = `sha256:${"f".repeat(64)}`;
 
   // Over summed CPU maximum (7 + 2 = 9 > 8 cores) is rejected with exact message.
-  const overSum = await f.send(
-    config,
-    write(
+  expect(
+    await user.put(
+      config,
       {
         revision: 0,
         runnerResources: {
@@ -9497,19 +8964,17 @@ test("pool configuration API validates and persists extra containers and persist
           },
         ],
       },
-      "PUT",
+      400,
     ),
-  );
-  expect(overSum.status).toBe(400);
-  expect(await overSum.json()).toMatchObject({
+  ).toMatchObject({
     error: "invalid-field",
     field: "extraContainers",
   });
 
   // Over volume cap (>2 volumes) is rejected.
-  const overVols = await f.send(
-    config,
-    write(
+  expect(
+    await user.put(
+      config,
       {
         revision: 0,
         volumes: [
@@ -9518,11 +8983,9 @@ test("pool configuration API validates and persists extra containers and persist
           { name: "v3", sizeGb: 10 },
         ],
       },
-      "PUT",
+      400,
     ),
-  );
-  expect(overVols.status).toBe(400);
-  expect(await overVols.json()).toMatchObject({
+  ).toMatchObject({
     error: "invalid-field",
     field: "volumes",
   });
@@ -9531,7 +8994,7 @@ test("pool configuration API validates and persists extra containers and persist
   const secretPassword = "pg-super-secret-value-98765";
   const savedRes = await f.send(
     config,
-    write(
+    user.init(
       {
         revision: 0,
         runnerResources: {
@@ -9601,20 +9064,21 @@ test("pool configuration API validates and persists extra containers and persist
     expect(row.json).not.toContain(secretPassword);
     expect(row.json).not.toContain("v1:");
   }
-
-  // GET configuration and GET /v1/fleet never return plaintext sidecar secrets or ciphertexts.
-  const headers = { Cookie: write(null).headers.Cookie };
-  const getConfigText = await (await f.send(config, { headers })).text();
+  const getConfigText = await (
+    await f.send(config, { headers: user.headers })
+  ).text();
   expect(getConfigText).not.toContain(secretPassword);
   expect(getConfigText).not.toContain("v1:");
-  const fleetText = await (await f.send("/v1/fleet", { headers })).text();
+  const fleetText = await (
+    await f.send("/v1/fleet", { headers: user.headers })
+  ).text();
   expect(fleetText).not.toContain(secretPassword);
   expect(fleetText).not.toContain("v1:");
 
   // Editing container CPU/memory with keepEnvironmentKeys preserves the encrypted secret value without re-entering it.
   const editRes = await f.send(
     config,
-    write(
+    user.init(
       {
         revision: 1,
         extraContainers: [
@@ -9672,22 +9136,19 @@ test("pool create and configuration routes reject multi-agent spawn > 1 while st
       }),
     ],
   );
-  const write = await sessionWithCsrf(f.send);
-  const headers = { Cookie: write(null).headers.Cookie };
+  const user = await signedIn(f.send);
 
   // Existing legacy row still reads cleanly with spawn stripped.
-  const cfgRes = await f.send("/v1/pools/pool-b/configuration", { headers });
-  expect(cfgRes.status).toBe(200);
-  const cfgBody = await cfgRes.json();
+  const cfgBody = await user.get("/v1/pools/pool-b/configuration");
   expect(cfgBody.configuration.runnerResources).toEqual({
     limits: { cpuMillis: 500, memoryMiB: 1_024 },
     overrides: [],
   });
 
   // PUT rejects top-level spawn > 1, runnerResources.limits.spawn > 1, and extra container BUILDKITE_AGENT_SPAWN="2".
-  const rejectTop = await f.send(
-    "/v1/pools/pool-b/configuration",
-    write(
+  expect(
+    await user.put(
+      "/v1/pools/pool-b/configuration",
       {
         revision: 0,
         spawn: 2,
@@ -9696,18 +9157,16 @@ test("pool create and configuration routes reject multi-agent spawn > 1 while st
           overrides: [],
         },
       },
-      "PUT",
+      400,
     ),
-  );
-  expect(rejectTop.status).toBe(400);
-  expect(await rejectTop.json()).toMatchObject({
+  ).toMatchObject({
     error: "invalid-field",
     field: "spawn",
   });
 
-  const rejectNested = await f.send(
-    "/v1/pools/pool-b/configuration",
-    write(
+  expect(
+    await user.put(
+      "/v1/pools/pool-b/configuration",
       {
         revision: 0,
         runnerResources: {
@@ -9715,18 +9174,16 @@ test("pool create and configuration routes reject multi-agent spawn > 1 while st
           overrides: [],
         },
       },
-      "PUT",
+      400,
     ),
-  );
-  expect(rejectNested.status).toBe(400);
-  expect(await rejectNested.json()).toMatchObject({
+  ).toMatchObject({
     error: "invalid-field",
     field: "runnerResources.limits.agentSpawn",
   });
 
-  const rejectExtraEnv = await f.send(
-    "/v1/pools/pool-b/configuration",
-    write(
+  expect(
+    await user.put(
+      "/v1/pools/pool-b/configuration",
       {
         revision: 0,
         extraContainers: [
@@ -9745,39 +9202,38 @@ test("pool create and configuration routes reject multi-agent spawn > 1 while st
           },
         ],
       },
-      "PUT",
+      400,
     ),
-  );
-  expect(rejectExtraEnv.status).toBe(400);
-  expect(await rejectExtraEnv.json()).toMatchObject({
+  ).toMatchObject({
     error: "invalid-field",
     field: "extraContainers[0].environment",
   });
 
   // POST /v1/pools rejects spawnCount > 1 with HTTP 400.
-  const rejectCreate = await f.send(
-    "/v1/pools",
-    write({
-      id: "pool-multi-spawn",
-      spawnCount: 2,
-      namePattern: "multi-%02d",
-      clusterId: "11111111-1111-4111-8111-111111111111",
-      queueId: "22222222-2222-4222-8222-222222222222",
-      queueKey: "ci-multi",
-      region: "DE",
-      registryId: "1",
-      agentToken: "bkua_fixture_token",
-      image: {
-        namespace: "jatmn",
-        name: "runner",
-        tag: "0.2.0",
-        digest: `sha256:${"a".repeat(64)}`,
+  expect(
+    await user.post(
+      "/v1/pools",
+      {
+        id: "pool-multi-spawn",
+        spawnCount: 2,
+        namePattern: "multi-%02d",
+        clusterId: "11111111-1111-4111-8111-111111111111",
+        queueId: "22222222-2222-4222-8222-222222222222",
+        queueKey: "ci-multi",
+        region: "DE",
+        registryId: "1",
+        agentToken: "bkua_fixture_token",
+        image: {
+          namespace: "jatmn",
+          name: "runner",
+          tag: "0.2.0",
+          digest: `sha256:${"a".repeat(64)}`,
+        },
+        adminCeiling: 2,
       },
-      adminCeiling: 2,
-    }),
-  );
-  expect(rejectCreate.status).toBe(400);
-  expect(await rejectCreate.json()).toMatchObject({
+      400,
+    ),
+  ).toMatchObject({
     error: "invalid-field",
     field: "spawnCount",
   });
@@ -9799,18 +9255,17 @@ test("unknown Bunny account limits use the same trial ceiling fallback across Fl
       }),
     ],
   );
-  const write = await sessionWithCsrf(f.send);
-  const headers = { Cookie: write(null).headers.Cookie };
+  const user = await signedIn(f.send);
 
   // Configuration, Fleet, and Alerts all agree on minimumPodResourceCeiling (1 vCPU / 4 GiB) and immediately flag pool-b BEFORE any scale-up.
-  const cfg = await f.readJson("/v1/pools/pool-b/configuration", { headers });
+  const cfg = await user.get("/v1/pools/pool-b/configuration");
   expect(cfg.podCeiling).toEqual(minimumPodResourceCeiling);
 
-  const fleetRes = await f.readJson("/v1/pools/pool-b", { headers });
+  const fleetRes = await user.get("/v1/pools/pool-b");
   expect(fleetRes.pool.podCeiling).toEqual(minimumPodResourceCeiling);
   expect(fleetRes.pool.podLimitsExceeded?.length).toBeGreaterThan(0);
 
-  const alertsRes = await f.readJson("/v1/alerts?pool=pool-b", { headers });
+  const alertsRes = await user.get("/v1/alerts?pool=pool-b");
   expect(alertsRes.alerts).toContainEqual(
     expect.objectContaining({
       kind: "pod-limits-exceeded",
@@ -9823,8 +9278,8 @@ test("unknown Bunny account limits use the same trial ceiling fallback across Fl
 test("alert acknowledge and dismiss routes enforce CSRF, origin, and admin role end-to-end", async () => {
   const f = await seededFixture({ grants: "1234:admin:*,5678:manager:*" });
   f.providers.overview = async () => overview("unknown-pod");
-  const adminWrite = await sessionWithCsrf(f.send);
-  const cookie = adminWrite(null).headers.Cookie;
+  const admin = await signedIn(f.send);
+  const cookie = admin.headers.Cookie;
 
   // Trigger an open alert through GET /v1/alerts.
   const first = await f.readJson("/v1/alerts", { headers: { Cookie: cookie } });
@@ -9849,7 +9304,7 @@ test("alert acknowledge and dismiss routes enforce CSRF, origin, and admin role 
   const wrongOrigin = await f.send("/v1/alerts/acknowledge", {
     method: "POST",
     headers: {
-      ...adminWrite({ keys: [unregistered.key] }, "POST").headers,
+      ...admin.init({ keys: [unregistered.key] }, "POST").headers,
       Origin: "https://evil.example.test",
     },
     body: JSON.stringify({ keys: [unregistered.key] }),
@@ -9857,12 +9312,9 @@ test("alert acknowledge and dismiss routes enforce CSRF, origin, and admin role 
   expect(wrongOrigin.status).toBe(401);
 
   // Valid CSRF + admin session acknowledges and updates openCount immediately.
-  const ackRes = await f.send(
-    "/v1/alerts/acknowledge",
-    adminWrite({ keys: [unregistered.key] }, "POST"),
-  );
-  expect(ackRes.status).toBe(200);
-  const acked = await ackRes.json();
+  const acked = await admin.post("/v1/alerts/acknowledge", {
+    keys: [unregistered.key],
+  });
   expect(
     acked.alerts.find((a: { key: string }) => a.key === unregistered.key),
   ).toMatchObject({
@@ -9872,11 +9324,7 @@ test("alert acknowledge and dismiss routes enforce CSRF, origin, and admin role 
   expect(acked.openCount).toBe(first.openCount - 1);
 
   // Valid CSRF + admin session dismisses the alert, removing it from subsequent GET /v1/alerts.
-  const dismissRes = await f.send(
-    "/v1/alerts/dismiss",
-    adminWrite({ keys: [unregistered.key] }, "POST"),
-  );
-  expect(dismissRes.status).toBe(200);
+  await admin.post("/v1/alerts/dismiss", { keys: [unregistered.key] });
   const afterDismiss = await f.readJson("/v1/alerts", {
     headers: { Cookie: cookie },
   });
@@ -10000,8 +9448,8 @@ test("GET /v1/fleet includes each pool's scalingMode and effectiveOperatingMaxim
       }),
     ],
   );
-  const write = await sessionWithCsrf(f.send);
-  const cookie = write(null).headers.Cookie;
+  const user = await signedIn(f.send);
+  const cookie = user.headers.Cookie;
   const fleet = await f.readJson("/v1/fleet", { headers: { Cookie: cookie } });
   expect(fleet.pools).toContainEqual(
     expect.objectContaining({
@@ -10190,12 +9638,10 @@ test("startup Bunny permission probe logs missing Statistics with runbook, expos
   });
 
   await f.lease.step();
-  const adminCookie = await signIn(f.send);
-  const policyRes = await f.send("/v1/policies/fleet", {
-    headers: { Cookie: adminCookie },
-  });
-  expect(policyRes.status).toBe(200);
-  expect((await policyRes.json()).bunnyPermissions).toMatchObject({
+  const admin = await signedInReader(f.send);
+  expect(
+    (await admin.get("/v1/policies/fleet")).bunnyPermissions,
+  ).toMatchObject({
     probedAppId: "app-1",
     missingPermissions: ["Statistics"],
     checks: [
@@ -10224,11 +9670,7 @@ test("startup Bunny permission probe logs missing Statistics with runbook, expos
     ],
   });
 
-  const alertsRes = await f.send("/v1/alerts", {
-    headers: { Cookie: adminCookie },
-  });
-  expect(alertsRes.status).toBe(200);
-  expect((await alertsRes.json()).alerts).toContainEqual(
+  expect((await admin.get("/v1/alerts")).alerts).toContainEqual(
     expect.objectContaining({
       key: "bunny-statistics-permission-missing",
       kind: "bunny-statistics-permission-missing",
@@ -10259,28 +9701,20 @@ test("startup Bunny permission probe logs missing Statistics with runbook, expos
   };
   await poolViewer.checkInventoryAtStartup();
   await poolViewer.lease.step();
-  const poolCookie = await signIn(poolViewer.send);
-  const poolAlerts = await poolViewer.readJson("/v1/alerts", {
-    headers: { Cookie: poolCookie },
-  });
+  const poolUser = await signedInReader(poolViewer.send);
+  const poolAlerts = await poolUser.get("/v1/alerts");
   expect(
     poolAlerts.alerts.some(
       (a: { kind: string }) => a.kind === "bunny-statistics-permission-missing",
     ),
   ).toBe(false);
-  expect(
-    await poolViewer.statusOf("/v1/policies/fleet", {
-      headers: { Cookie: poolCookie },
-    }),
-  ).toBe(403);
+  await poolUser.get("/v1/policies/fleet", 403);
 
   // After rotating the Bunny key, clicking Re-check permissions updates Settings health and resolves the alert.
   statsForbidden = false;
-  const recheckRes = await f.send("/v1/policies/fleet?checkPermissions=1", {
-    headers: { Cookie: adminCookie },
-  });
-  expect(recheckRes.status).toBe(200);
-  expect((await recheckRes.json()).bunnyPermissions).toMatchObject({
+  expect(
+    (await admin.get("/v1/policies/fleet?checkPermissions=1")).bunnyPermissions,
+  ).toMatchObject({
     probedAppId: "app-1",
     missingPermissions: [],
     checks: [
@@ -10290,9 +9724,7 @@ test("startup Bunny permission probe logs missing Statistics with runbook, expos
       { id: "getSummary", status: "ok" },
     ],
   });
-  const afterRecheck = await f.readJson("/v1/alerts", {
-    headers: { Cookie: adminCookie },
-  });
+  const afterRecheck = await admin.get("/v1/alerts");
   expect(
     afterRecheck.alerts.some(
       (a: { kind: string }) => a.kind === "bunny-statistics-permission-missing",
@@ -10318,12 +9750,10 @@ test("zero-app startup skips per-app probes, live 403 collection raises the spec
   f.parts.bunny.listApps = async () => [];
   await f.checkInventoryAtStartup();
   await f.lease.step();
-  const cookie = await signIn(f.send);
+  const user = await signedInReader(f.send);
 
   // Zero-app account: no false alarm at startup.
-  const initialPolicy = await f.readJson("/v1/policies/fleet", {
-    headers: { Cookie: cookie },
-  });
+  const initialPolicy = await user.get("/v1/policies/fleet");
   expect(initialPolicy.bunnyPermissions).toMatchObject({
     probedAppId: null,
     missingPermissions: [],
@@ -10334,9 +9764,7 @@ test("zero-app startup skips per-app probes, live 403 collection raises the spec
       { id: "getSummary", status: "skipped" },
     ],
   });
-  const initialAlerts = await f.readJson("/v1/alerts", {
-    headers: { Cookie: cookie },
-  });
+  const initialAlerts = await user.get("/v1/alerts");
   expect(
     initialAlerts.alerts.some(
       (a: { kind: string }) => a.kind === "bunny-statistics-permission-missing",
@@ -10373,9 +9801,7 @@ test("zero-app startup skips per-app probes, live 403 collection raises the spec
   await f.loop.pass();
   await f.loop.stop();
 
-  const duringForbidden = await f.readJson("/v1/alerts", {
-    headers: { Cookie: cookie },
-  });
+  const duringForbidden = await user.get("/v1/alerts");
   expect(duringForbidden.alerts).toContainEqual(
     expect.objectContaining({
       kind: "bunny-statistics-permission-missing",
@@ -10398,9 +9824,7 @@ test("zero-app startup skips per-app probes, live 403 collection raises the spec
       poolId: "pool-b",
     }),
   );
-  const policyDuringForbidden = await f.readJson("/v1/policies/fleet", {
-    headers: { Cookie: cookie },
-  });
+  const policyDuringForbidden = await user.get("/v1/policies/fleet");
   expect(policyDuringForbidden.bunnyPermissions.missingPermissions).toEqual([
     "Statistics",
   ]);
@@ -10410,9 +9834,7 @@ test("zero-app startup skips per-app probes, live 403 collection raises the spec
 
   // Live 200 metrics recovery clears the stale missing-permission flag and resolves the alert.
   forbiddenA = false;
-  const f2 = await fixture({ grants: "1234:admin:*" });
-  await f2.lease.step();
-  seed(f2.observe);
+  const f2 = await seededFixture({ grants: "1234:admin:*" });
   let statsBlocked = true;
   f2.parts.bunny.getCharts = async () => {
     if (statsBlocked) throw keyForbidden();
@@ -10431,24 +9853,22 @@ test("zero-app startup skips per-app probes, live 403 collection raises the spec
     if (statsBlocked) throw keyForbidden();
     return { monthlyCost: 1.0 };
   };
-  const cookie2 = await signIn(f2.send);
+  const second = await signedInReader(f2.send);
   await f2.loop.pass();
   // Wait for background metrics/cost jobs to settle without permanently stopping the loop.
   await Bun.sleep(20);
   expect(
-    (await f2.readJson("/v1/policies/fleet", { headers: { Cookie: cookie2 } }))
-      .bunnyPermissions.missingPermissions,
+    (await second.get("/v1/policies/fleet")).bunnyPermissions
+      .missingPermissions,
   ).toEqual(["Statistics"]);
   statsBlocked = false;
   await f2.loop.pass();
   await f2.loop.stop();
   expect(
-    (await f2.readJson("/v1/policies/fleet", { headers: { Cookie: cookie2 } }))
-      .bunnyPermissions.missingPermissions,
+    (await second.get("/v1/policies/fleet")).bunnyPermissions
+      .missingPermissions,
   ).toEqual([]);
-  const recoveredAlerts = await f2.readJson("/v1/alerts", {
-    headers: { Cookie: cookie2 },
-  });
+  const recoveredAlerts = await second.get("/v1/alerts");
   expect(
     recoveredAlerts.alerts.some(
       (a: { kind: string }) => a.kind === "bunny-statistics-permission-missing",
@@ -10479,14 +9899,12 @@ test("manager wires sliding session timeouts and rejects invalid session env var
       }),
       "203.0.113.1",
     );
-  const session = await signIn(send);
+  const user = await signedInReader(send);
 
   // Advance 5400s (> 1h throttle, < 7200s idle): /v1/fleet slides the DB session, then /v1/session refreshes the cookie.
   f.advance(5_400_000);
-  expect(
-    (await send("/v1/fleet", { headers: { Cookie: session } })).status,
-  ).toBe(200);
-  const refreshed = await send("/v1/session", { headers: { Cookie: session } });
+  await user.get("/v1/fleet");
+  const refreshed = await send("/v1/session", { headers: user.headers });
   expect(refreshed.status).toBe(200);
   expect(refreshed.headers.get("Cache-Control")).toBe("private, no-store");
   expect(
@@ -10498,7 +9916,7 @@ test("manager wires sliding session timeouts and rejects invalid session env var
   // Past the initial 7200s idle window (now at 9000s, right at the 1h throttle boundary), the slid session is still valid.
   f.advance(3_600_000);
   const atThrottle = await send("/v1/session", {
-    headers: { Cookie: session },
+    headers: user.headers,
   });
   expect(atThrottle.status).toBe(200);
   expect(
@@ -10510,7 +9928,7 @@ test("manager wires sliding session timeouts and rejects invalid session env var
   // One second past the 1h throttle boundary (now at 9001s), the session slides up to the 14400s absolute cap.
   f.advance(1_000);
   const pastInitialIdle = await send("/v1/session", {
-    headers: { Cookie: session },
+    headers: user.headers,
   });
   expect(pastInitialIdle.status).toBe(200);
   expect(
@@ -10521,9 +9939,7 @@ test("manager wires sliding session timeouts and rejects invalid session env var
 
   // At the 14400s absolute lifetime cap, the session expires even with activity.
   f.advance(5_399_000);
-  expect(
-    (await send("/v1/session", { headers: { Cookie: session } })).status,
-  ).toBe(401);
+  await user.get("/v1/session", 401);
   await custom.lease.stop();
 
   const baseEnv: Record<string, string> = {
@@ -10657,22 +10073,20 @@ test("sign-in callback warms the observation cache so the first Fleet load after
   });
 
   // Sign-in triggers background observation warmup for granted pools.
-  const session = await signIn(f.send);
+  const user = await signedInReader(f.send);
   await Bun.sleep(15);
   expect(f.calls.agents).toBe(1);
   expect(f.calls.overview).toBe(1);
 
   // First /v1/fleet after sign-in hits the warm cache without extra provider calls.
-  const res = await f.send("/v1/fleet", { headers: { Cookie: session } });
-  expect(res.status).toBe(200);
-  expect((await res.json()).pools[0].status).toBe("observed");
+  expect((await user.get("/v1/fleet")).pools[0].status).toBe("observed");
   expect(f.calls.agents).toBe(1);
   expect(f.calls.overview).toBe(1);
 });
 
 test("surfaces pool-level providerAuthErrors on Bunny and Buildkite 401/403 without leaking secrets", async () => {
   const f = await seededFixture({ grants: "1234:read-only:pool-a" });
-  const session = await signIn(f.send);
+  const user = await signedInReader(f.send);
 
   f.providers.overview = async () => {
     throw new ProviderError("unauthorized", 401);
@@ -10680,9 +10094,7 @@ test("surfaces pool-level providerAuthErrors on Bunny and Buildkite 401/403 with
   f.providers.agents = async () => {
     throw new ProviderError("forbidden", 403);
   };
-  const res = await f.send("/v1/fleet", { headers: { Cookie: session } });
-  expect(res.status).toBe(200);
-  const body = await res.json();
+  const body = await user.get("/v1/fleet");
   expect(body.pools[0].providerAuthErrors).toEqual([
     { provider: "bunny", status: 401 },
     { provider: "buildkite", status: 403 },
@@ -10692,9 +10104,7 @@ test("surfaces pool-level providerAuthErrors on Bunny and Buildkite 401/403 with
   f.advance(10_000);
   f.providers.overview = async () => overview();
   f.providers.agents = async () => [registration()];
-  const recovered = await f.readJson("/v1/fleet", {
-    headers: { Cookie: session },
-  });
+  const recovered = await user.get("/v1/fleet");
   expect(recovered.pools[0].providerAuthErrors).toBeUndefined();
 });
 
@@ -10707,7 +10117,7 @@ test("isolates period job count query failures so GET /v1/fleet still succeeds w
     grants: "1234:admin:*",
     log: (event, detail) => logged.push({ event, detail }),
   });
-  const session = await signIn(f.send);
+  const user = await signedInReader(f.send);
 
   const origRunBatch = f.parts.store.runBatch;
   f.parts.store.runBatch = (statements) => {
@@ -10717,11 +10127,7 @@ test("isolates period job count query failures so GET /v1/fleet still succeeds w
     return origRunBatch(statements);
   };
 
-  const res = await f.send("/v1/fleet?period=24h", {
-    headers: { Cookie: session },
-  });
-  expect(res.status).toBe(200);
-  const body = await res.json();
+  const body = await user.get("/v1/fleet?period=24h");
   expect(body.pools.length).toBeGreaterThan(0);
   expect(body.totals.jobsRun).toBeNull();
   expect(body.pools[0].jobs.jobsRun).toBeNull();
@@ -10781,8 +10187,7 @@ test("remote builder validates endpoints and credential keys, seals at rest, pre
      VALUES ('pool', 'pool-b', 1, 2, 2, 'github', '1234', 1000)`,
   );
 
-  const write = await sessionWithCsrf(f.send);
-  const headers = { Cookie: write(null).headers.Cookie };
+  const user = await signedIn(f.send);
   const config = "/v1/pools/pool-b/configuration";
 
   // Reject malformed endpoints, embedded credentials, control chars, shell metachars, and disallowed env keys with 400 invalid-remote-builder.
@@ -10812,7 +10217,7 @@ test("remote builder validates endpoints and credential keys, seals at rest, pre
   ]) {
     const res = await f.send(
       config,
-      write({ revision: 0, remoteBuilder: badPayload }, "PUT"),
+      user.init({ revision: 0, remoteBuilder: badPayload }, "PUT"),
     );
     expect(res.status, `should reject ${JSON.stringify(badPayload)}`).toBe(400);
     expect(await res.json()).toMatchObject({ error: "invalid-remote-builder" });
@@ -10825,7 +10230,7 @@ test("remote builder validates endpoints and credential keys, seals at rest, pre
     "-----BEGIN CERTIFICATE-----\nBUILDKIT-CLIENT-CERT-42\n-----END CERTIFICATE-----";
   const saveRes = await f.send(
     config,
-    write(
+    user.init(
       {
         revision: 0,
         remoteBuilder: {
@@ -10883,10 +10288,14 @@ test("remote builder validates endpoints and credential keys, seals at rest, pre
     expect(row.json).not.toContain("TOP-SECRET-BUILDKIT-KEY-42");
     expect(row.json).not.toContain("v1:");
   }
-  const getConfigText = await (await f.send(config, { headers })).text();
+  const getConfigText = await (
+    await f.send(config, { headers: user.headers })
+  ).text();
   expect(getConfigText).not.toContain("TOP-SECRET-BUILDKIT-KEY-42");
   expect(getConfigText).not.toContain("v1:");
-  const fleetText = await (await f.send("/v1/fleet", { headers })).text();
+  const fleetText = await (
+    await f.send("/v1/fleet", { headers: user.headers })
+  ).text();
   expect(fleetText).not.toContain("TOP-SECRET-BUILDKIT-KEY-42");
   expect(fleetText).not.toContain("v1:");
   expect(
@@ -10904,11 +10313,7 @@ test("remote builder validates endpoints and credential keys, seals at rest, pre
   });
 
   // Unrelated pool edit (region only) preserves existing remote_builder_json untouched.
-  const regionRes = await f.send(
-    config,
-    write({ revision: 1, region: "NY" }, "PUT"),
-  );
-  expect(regionRes.status).toBe(200);
+  await user.put(config, { revision: 1, region: "NY" });
   const afterRegion = f.readRow(
     "SELECT remote_builder_json AS json FROM pools WHERE pool_id = 'pool-b'",
   ) as { json: string };
@@ -10919,7 +10324,7 @@ test("remote builder validates endpoints and credential keys, seals at rest, pre
     "-----BEGIN CERTIFICATE-----\nBUILDKIT-CLIENT-CERT-ROTATED\n-----END CERTIFICATE-----";
   const editRes = await f.send(
     config,
-    write(
+    user.init(
       {
         revision: 2,
         remoteBuilder: {
@@ -10939,9 +10344,10 @@ test("remote builder validates endpoints and credential keys, seals at rest, pre
 
   // Scale pool-b to 1 runner via manager API + pump and confirm createRunnerApp receives DOCKER_HOST, BUILDKIT_HOST, and decrypted credentials.
   const scaleRes = await f.send("/v1/pools/pool-b/operations", {
-    ...write({ action: "scale", runners: 1, revision: 3 }, "POST"),
+    ...user.init({ action: "scale", runners: 1, revision: 3 }, "POST"),
     headers: {
-      ...write({ action: "scale", runners: 1, revision: 3 }, "POST").headers,
+      ...user.init({ action: "scale", runners: 1, revision: 3 }, "POST")
+        .headers,
       "Idempotency-Key": "remote-builder-scale-0001",
     },
   });
@@ -10974,12 +10380,10 @@ test("remote builder validates endpoints and credential keys, seals at rest, pre
       revision: number;
     }
   ).revision;
-  const clearRes = await f.send(
-    config,
-    write({ revision: currentRev, remoteBuilder: null }, "PUT"),
-  );
-  expect(clearRes.status).toBe(200);
-  const clearedCfg = await clearRes.json();
+  const clearedCfg = await user.put(config, {
+    revision: currentRev,
+    remoteBuilder: null,
+  });
   expect(clearedCfg.configuration.remoteBuilder).toBeUndefined();
   const clearedRow = f.readRow(
     "SELECT remote_builder_json AS json FROM pools WHERE pool_id = 'pool-b'",
@@ -10988,17 +10392,13 @@ test("remote builder validates endpoints and credential keys, seals at rest, pre
 });
 
 test("POST /v1/pools/plan computes packing plans from live provider limits and pool configuration persists maxRunnersPerPod", async () => {
-  const f = await fixture({
-    grants: "1234:admin:*",
+  const { f, user } = await adminFixture({
     setupFetch: async () =>
       Response.json({
         maxCpuMilliCoresPerPod: 8_000,
         maxMemoryBytesPerPod: 32 * 2 ** 30,
       }),
   });
-  await f.lease.step();
-  const write = await sessionWithCsrf(f.send);
-  const headers = { Cookie: write(null).headers.Cookie };
 
   // Unauthenticated request gets 401.
   expect(
@@ -11010,12 +10410,13 @@ test("POST /v1/pools/plan computes packing plans from live provider limits and p
   ).toBe(401);
 
   // 10 Standard runners (2 vCPU / 8 GiB) on 8 vCPU / 32 GiB -> 3×3 primary + 1×1 remainder.
-  const planRes = await f.send(
-    "/v1/pools/plan",
-    write({ runnerCount: 10, presetId: "standard", region: "DE" }),
-  );
-  expect(planRes.status).toBe(200);
-  expect(await planRes.json()).toMatchObject({
+  expect(
+    await user.post("/v1/pools/plan", {
+      runnerCount: 10,
+      presetId: "standard",
+      region: "DE",
+    }),
+  ).toMatchObject({
     podCeiling: { cpuMillis: 8_000, memoryBytes: 32 * 2 ** 30 },
     plan: {
       ok: true,
@@ -11050,7 +10451,7 @@ test("POST /v1/pools/plan computes packing plans from live provider limits and p
     ["github", "shared"].map(async (routingBackend) => {
       const response = await f.send(
         "/v1/pools/plan",
-        write({
+        user.init({
           runnerCount: 10,
           presetId: "standard",
           routingBackend,
@@ -11072,9 +10473,8 @@ test("POST /v1/pools/plan computes packing plans from live provider limits and p
   }
 
   // Sidecar + maxRunnersPerPod respected.
-  const sidecarPlanRes = await f.send(
-    "/v1/pools/plan",
-    write({
+  expect(
+    await user.post("/v1/pools/plan", {
       runnerCount: 5,
       presetId: "standard",
       maxRunnersPerPod: 2,
@@ -11082,9 +10482,7 @@ test("POST /v1/pools/plan computes packing plans from live provider limits and p
         { name: "postgres", cpuMillis: 1_000, memoryMiB: 2_048 },
       ],
     }),
-  );
-  expect(sidecarPlanRes.status).toBe(200);
-  expect(await sidecarPlanRes.json()).toMatchObject({
+  ).toMatchObject({
     plan: {
       ok: true,
       effectiveMaxRunnersPerPod: 2,
@@ -11111,51 +10509,46 @@ test("POST /v1/pools/plan computes packing plans from live provider limits and p
   });
 
   // Size exceeding live pod limit returns 422 size-exceeds-pod-limit.
-  const tooLargeRes = await f.send(
-    "/v1/pools/plan",
-    write({
-      runnerCount: 2,
-      cpuCores: 10,
-      memoryMiB: 8_192,
-    }),
-  );
-  expect(tooLargeRes.status).toBe(422);
-  expect(await tooLargeRes.json()).toMatchObject({
+  expect(
+    await user.post(
+      "/v1/pools/plan",
+      { runnerCount: 2, cpuCores: 10, memoryMiB: 8_192 },
+      422,
+    ),
+  ).toMatchObject({
     error: "size-exceeds-pod-limit",
   });
 
   // Creating a pool persists runnerResources.maxRunnersPerPod without any new SQLite migration, and PUT updates/clears it.
-  const createRes = await f.send(
+  await user.post(
     "/v1/pools",
-    write({
+    {
       ...newPool,
       runnerResources: {
         limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
         overrides: [],
         maxRunnersPerPod: 2,
       },
-    }),
-  );
-  expect(createRes.status).toBe(201);
-  const cfgGet = await f.send(`/v1/pools/${newPool.id}/configuration`, {
-    headers,
-  });
-  expect(cfgGet.status).toBe(200);
-  expect(await cfgGet.json()).toMatchObject({
-    configuration: {
-      runnerResources: {
-        limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
-        overrides: [],
-        maxRunnersPerPod: 2,
-      },
     },
-    maxReplicasPerAppPerRegion: 10,
-  });
+    201,
+  );
+  expect(await user.get(`/v1/pools/${newPool.id}/configuration`)).toMatchObject(
+    {
+      configuration: {
+        runnerResources: {
+          limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
+          overrides: [],
+          maxRunnersPerPod: 2,
+        },
+      },
+      maxReplicasPerAppPerRegion: 10,
+    },
+  );
 
   // Rejects invalid maxRunnersPerPod (0).
-  const invalidPut = await f.send(
-    `/v1/pools/${newPool.id}/configuration`,
-    write(
+  expect(
+    await user.put(
+      `/v1/pools/${newPool.id}/configuration`,
       {
         revision: 0,
         runnerResources: {
@@ -11164,32 +10557,24 @@ test("POST /v1/pools/plan computes packing plans from live provider limits and p
           maxRunnersPerPod: 0,
         },
       },
-      "PUT",
+      400,
     ),
-  );
-  expect(invalidPut.status).toBe(400);
-  expect(await invalidPut.json()).toMatchObject({
+  ).toMatchObject({
     error: "invalid-field",
     field: "runnerResources.maxRunnersPerPod",
   });
 
   // Updating maxRunnersPerPod persists cleanly.
-  const validPut = await f.send(
-    `/v1/pools/${newPool.id}/configuration`,
-    write(
-      {
-        revision: 0,
-        runnerResources: {
-          limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
-          overrides: [],
-          maxRunnersPerPod: 1,
-        },
+  expect(
+    await user.put(`/v1/pools/${newPool.id}/configuration`, {
+      revision: 0,
+      runnerResources: {
+        limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
+        overrides: [],
+        maxRunnersPerPod: 1,
       },
-      "PUT",
-    ),
-  );
-  expect(validPut.status).toBe(200);
-  expect(await validPut.json()).toMatchObject({
+    }),
+  ).toMatchObject({
     configuration: {
       revision: 1,
       runnerResources: {
@@ -11202,12 +10587,9 @@ test("POST /v1/pools/plan computes packing plans from live provider limits and p
   });
 
   // Memory-only POST /v1/pools/plan (no CPU or preset) derives proportional CPU (4 GiB/vCPU) -> 3/pod × 3 + 1/pod × 1.
-  const memoryOnlyRes = await f.send(
-    "/v1/pools/plan",
-    write({ runnerCount: 10, memoryMiB: 8_192 }),
-  );
-  expect(memoryOnlyRes.status).toBe(200);
-  expect(await memoryOnlyRes.json()).toMatchObject({
+  expect(
+    await user.post("/v1/pools/plan", { runnerCount: 10, memoryMiB: 8_192 }),
+  ).toMatchObject({
     plan: {
       ok: true,
       runnerCpuMillis: 2_000,
@@ -11245,18 +10627,17 @@ test("createManager wires live readPodPackingLimits into ControlLoop and Operati
     return origCreate(request);
   };
   await f.lease.step();
-  const write = await sessionWithCsrf(f.send);
+  const user = await signedIn(f.send);
 
   // Fleet allows 20 runners across 10 apps; pool requests 10 Standard runners (2 vCPU / 8 GiB) with Fixed=10.
-  expect(
-    await f.statusOf(
-      "/v1/policies/fleet",
-      write({ applicationQuota: 10, fleetCeiling: 20, revision: 0 }, "PUT"),
-    ),
-  ).toBe(200);
-  const createPoolRes = await f.send(
+  await user.put("/v1/policies/fleet", {
+    applicationQuota: 10,
+    fleetCeiling: 20,
+    revision: 0,
+  });
+  await user.post(
     "/v1/pools",
-    write({
+    {
       ...newPool,
       id: "pool-packed",
       namePattern: "packed-%02d",
@@ -11271,9 +10652,9 @@ test("createManager wires live readPodPackingLimits into ControlLoop and Operati
         shutdownQuietMinutes: 0,
         runnerRefreshMinutes: null,
       },
-    }),
+    },
+    201,
   );
-  expect(createPoolRes.status).toBe(201);
 
   // Control loop runs with live readPodPackingLimits wired from manager -> submits scale op with packed app plan!
   await f.loop.pass();
@@ -11302,28 +10683,24 @@ test("createManager wires live readPodPackingLimits into ControlLoop and Operati
 });
 
 test("a pool created with a legacy imageVariant runs the shared runner image and stores no variant", async () => {
-  const f = await fixture({
-    grants: "1234:admin:*",
+  const { f, user } = await adminFixture({
     writes: true,
     verified: [...pilotGates],
   });
-  await f.lease.step();
-  const write = await sessionWithCsrf(f.send);
-  const cookie = write(null).headers.Cookie;
+  const cookie = user.headers.Cookie;
 
   // An older dashboard may still send imageVariant; the manager ignores it.
-  expect(
-    await f.statusOf(
-      "/v1/pools",
-      write({
-        ...newPool,
-        id: "pool-rust",
-        registryId: "registry",
-        namePattern: "rust-%02d",
-        imageVariant: "rust",
-      }),
-    ),
-  ).toBe(201);
+  await user.post(
+    "/v1/pools",
+    {
+      ...newPool,
+      id: "pool-rust",
+      registryId: "registry",
+      namePattern: "rust-%02d",
+      imageVariant: "rust",
+    },
+    201,
+  );
   const configuration = await f.readJson("/v1/pools/pool-rust/configuration", {
     headers: { Cookie: cookie },
   });
@@ -11333,16 +10710,15 @@ test("a pool created with a legacy imageVariant runs the shared runner image and
     fleet.pools.find((p: { id: string }) => p.id === "pool-rust"),
   ).not.toHaveProperty("imageVariant");
 
-  expect(
-    await f.statusOf(
-      "/v1/policies/fleet",
-      write({ revision: 0, applicationQuota: 10, fleetCeiling: 5 }, "PUT"),
-    ),
-  ).toBe(200);
+  await user.put("/v1/policies/fleet", {
+    revision: 0,
+    applicationQuota: 10,
+    fleetCeiling: 5,
+  });
   const scale = await f.send("/v1/pools/pool-rust/operations", {
-    ...write({ action: "scale", runners: 1, revision: 1 }),
+    ...user.init({ action: "scale", runners: 1, revision: 1 }),
     headers: {
-      ...write({ action: "scale", runners: 1, revision: 1 }).headers,
+      ...user.init({ action: "scale", runners: 1, revision: 1 }).headers,
       "Idempotency-Key": "scale-shared-image-1",
     },
   });
@@ -11631,21 +11007,13 @@ test("an unconfigured manager leaves GitHub webhooks off and requires an install
   for (const grants of ["1234:admin:pool-a", "1234:manager:*"]) {
     const f = await fixture({ grants });
     await f.lease.step();
-    const editor = await sessionWithCsrf(f.send);
+    const editor = await signedIn(f.send);
     expect(await f.statusOf("/github/events", { method: "POST" })).toBe(404);
     expect(await f.statusOf(appSettings)).toBe(401);
-    expect(await f.statusOf(appSettings, { headers: editor({}).headers })).toBe(
-      403,
-    );
-    expect(
-      await f.statusOf(appSettings + "?unrouted=1", {
-        headers: editor({}).headers,
-      }),
-    ).toBe(403);
-    expect(await f.statusOf(appSettings, editor({}))).toBe(403);
-    expect(
-      await f.statusOf(appSettings, editor({}, "POST", { "X-CSRF-Token": "" })),
-    ).toBe(401);
+    await editor.get(appSettings, 403);
+    await editor.get(appSettings + "?unrouted=1", 403);
+    await editor.post(appSettings, {}, 403);
+    await editor.post(appSettings, {}, 401, { "X-CSRF-Token": "" });
   }
 });
 
@@ -11741,15 +11109,14 @@ test("GitHub App settings discover selected repositories, isolate token permissi
     },
   });
   await f.lease.step();
-  const editor = await sessionWithCsrf(f.send);
-  const read = () => f.readJson(appSettings, { headers: editor({}).headers });
+  const editor = await signedIn(f.send);
+  const read = () => f.readJson(appSettings, { headers: editor.headers });
   const change = async (body: object, status = 200) => {
-    const response = await f.send(
+    const data = await editor.post(
       appSettings,
-      editor({ revision: (await read()).revision, ...body }),
+      { revision: (await read()).revision, ...body },
+      status,
     );
-    expect(response.status).toBe(status);
-    const data = await response.json();
     expect(JSON.stringify(data)).not.toMatch(
       /PRIVATE KEY|fixture-webhook|fixture-installation|private-provider-detail|metadata-10|456/,
     );
@@ -12085,25 +11452,20 @@ test("a GitHub-only manager gives up its lease when a Buildkite route appears be
 });
 
 test("a GitHub-only manager rejects token and queue edits on a stored Buildkite route before renewal", async () => {
-  const f = await fixture({
+  const { f, user } = await adminFixture({
     githubOnly: true,
-    grants: "1234:admin:*",
     writes: true,
   });
-  await f.lease.step();
-  const write = await sessionWithCsrf(f.send);
   seed(f.observe);
   const { clusterId, queueId, queueKey, agentToken } = newPool;
   for (const queue of [undefined, { clusterId, queueId, queueKey }]) {
-    const response = await f.send(
-      "/v1/pools/pool-b/configuration",
-      write(
+    expect(
+      await user.put(
+        "/v1/pools/pool-b/configuration",
         { revision: 0, agentToken, queue, confirmedQueueToken: true },
-        "PUT",
+        409,
       ),
-    );
-    expect(response.status).toBe(409);
-    expect(await response.json()).toMatchObject({
+    ).toMatchObject({
       error: "buildkite-not-configured",
       field: "routingBackend",
     });
@@ -12153,43 +11515,38 @@ test("a GitHub-only manager scales from zero and dispatches jobs for two reposit
   f.observe.run(
     "INSERT INTO github_repositories (repository_id, installation_id, full_name, private, enabled) VALUES (1, 10, 'dev/private', 1, 1)",
   );
-  const write = await sessionWithCsrf(f.send);
-  const read = (path: string) =>
-    f.readJson(path, { headers: write({}).headers });
-  expect(
-    await f.statusOf(
-      "/v1/policies/fleet",
-      write({ applicationQuota: 10, fleetCeiling: 4, revision: 0 }, "PUT"),
-    ),
-  ).toBe(200);
+  const user = await signedIn(f.send);
+  const read = (path: string) => f.readJson(path, { headers: user.headers });
+  await user.put("/v1/policies/fleet", {
+    applicationQuota: 10,
+    fleetCeiling: 4,
+    revision: 0,
+  });
   expect(await read("/v1/setup/pool-options")).toMatchObject({
     buildkiteConfigured: false,
     clusters: null,
     canGenerateAgentToken: false,
   });
   for (const routingBackend of [undefined, "shared"]) {
-    const result = await f.send(
-      "/v1/pools",
-      write({ ...newPool, routingBackend }),
-    );
-    expect(await result.json()).toMatchObject({
+    expect(
+      await user.post("/v1/pools", { ...newPool, routingBackend }, 409),
+    ).toMatchObject({
       error: "buildkite-not-configured",
     });
   }
   const { clusterId, queueId, queueKey, agentToken, ...pool } = newPool;
+  await user.post(
+    "/v1/pools",
+    {
+      ...pool,
+      routingBackend: "github",
+      scalingPolicy: { ...queueScaling, busyTarget: 1 },
+    },
+    201,
+  );
   expect(
-    await f.statusOf(
-      "/v1/pools",
-      write({
-        ...pool,
-        routingBackend: "github",
-        scalingPolicy: { ...queueScaling, busyTarget: 1 },
-      }),
-    ),
-  ).toBe(201);
-  const change = await f.send(
-    "/v1/pools/pool-c/configuration",
-    write(
+    await user.put(
+      "/v1/pools/pool-c/configuration",
       {
         revision: 0,
         routingBackend: "shared",
@@ -12197,10 +11554,9 @@ test("a GitHub-only manager scales from zero and dispatches jobs for two reposit
         agentToken,
         confirmedQueueToken: true,
       },
-      "PUT",
+      409,
     ),
-  );
-  expect(await change.json()).toMatchObject({
+  ).toMatchObject({
     error: "buildkite-not-configured",
   });
   const post = async (id: number, action = "queued", fields = {}) => {
@@ -13233,9 +12589,9 @@ test("GitHub label routes use live pool priority, repository selection and a sco
     "1234:admin:*",
   );
   seed(f.observe);
-  const editor = await sessionWithCsrf(f.send);
+  const editor = await signedIn(f.send);
   const read = (suffix = "") =>
-    f.readJson(appSettings + suffix, { headers: editor({}).headers });
+    f.readJson(appSettings + suffix, { headers: editor.headers });
   expect((await read()).routes).toEqual([]);
   f.observe.run(
     "UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'",
@@ -13264,10 +12620,8 @@ test("GitHub label routes use live pool priority, repository selection and a sco
       labelSets,
       repositories,
     };
-    const response = await f.send(appSettings, editor(data));
-    expect(response.status).toBe(status);
-    if (status === 200)
-      expect(await f.statusOf(appSettings, editor(data))).toBe(409);
+    await editor.post(appSettings, data, status);
+    if (status === 200) await editor.post(appSettings, data, 409);
   };
   await set("pool-b", 1, [["linux"]], [], 409);
   await set("light", 1, [["linux", "LINUX"]], [], 400);
@@ -13528,14 +12882,13 @@ async function dispatchFixture(
 
 test("pool priority orders GitHub and Buildkite together in Jobs and supervisor claims", async () => {
   const f = await dispatchFixture();
-  const edit = await sessionWithCsrf(f.send);
-  const read = (path: string) =>
-    f.readJson(path, { headers: edit({}).headers });
+  const editor = await signedIn(f.send);
+  const read = (path: string) => f.readJson(path, { headers: editor.headers });
   const settings = async (fields: object) => {
     const { routes, revision } = await read(appSettings);
     return await f.statusOf(
       appSettings,
-      edit({ ...routes[0], action: "routing", revision, ...fields }),
+      editor.init({ ...routes[0], action: "routing", revision, ...fields }),
     );
   };
   expect((await read(appSettings)).routes[0]).toMatchObject({
@@ -13579,31 +12932,32 @@ test("pool priority orders GitHub and Buildkite together in Jobs and supervisor 
   f.advance(16_000);
   const queue = async () => (await read("/v1/jobs?pool=pool-a")).waiting;
   const ids = async () => (await queue()).map((job: { id: string }) => job.id);
-  const move = async (
+  const move = (
     receiptId: number,
     direction: string,
     poolId = "pool-a",
-  ) => f.send("/v1/jobs/reorder", edit({ receiptId, direction, poolId }));
+    status = 200,
+  ) =>
+    editor.post("/v1/jobs/reorder", { receiptId, direction, poolId }, status);
   expect(await ids()).toEqual(["130", "126", jobId, "140"]);
   const low = (await queue())[0].receiptId;
-  expect((await move(low, "down")).status).toBe(409);
+  await move(low, "down", "pool-a", 409);
   expect(await settings({ priorityEnabled: true })).toBe(200);
   expect(await ids()).toEqual(["140", "126", jobId, "130"]);
   expect(await settings({ honorBuildkitePriority: true })).toBe(200);
   expect(await ids()).toEqual([jobId, "140", "126", "130"]);
   const bk = (await queue())[0].receiptId;
-  expect(
-    await f.statusOf(
-      "/v1/jobs/reorder",
-      edit({ jobId, pipelineSlug: "ci", buildNumber: 1, direction: "down" }),
-    ),
-  ).toBe(409);
-  expect((await move(low, "top", "pool-b")).status).toBe(409);
-  expect((await move(bk, "down")).status).toBe(200);
+  await editor.post(
+    "/v1/jobs/reorder",
+    { jobId, pipelineSlug: "ci", buildNumber: 1, direction: "down" },
+    409,
+  );
+  await move(low, "top", "pool-b", 409);
+  await move(bk, "down");
   expect(await ids()).toEqual(["140", jobId, "126", "130"]);
-  expect((await move(low, "up")).status).toBe(200);
+  await move(low, "up");
   expect(await ids()).toEqual(["140", jobId, "130", "126"]);
-  expect((await move(low, "top")).status).toBe(200);
+  await move(low, "top");
   f.advance(6000);
   expect(await ids()).toEqual(["130", "140", jobId, "126"]);
   expect(
@@ -13614,7 +12968,7 @@ test("pool priority orders GitHub and Buildkite together in Jobs and supervisor 
   ).toEqual({ priority_source: "manual", priority_set_by: 1234 });
   expect((await f.a()).status).toBe(200);
   expect(f.registrations[0]?.labels).toContain("magickites-priority-low");
-  expect((await move(low, "down")).status).toBe(409);
+  await move(low, "down", "pool-a", 409);
   expect(providerWrite).not.toHaveBeenCalled();
 });
 
@@ -13623,19 +12977,17 @@ test("moving one receipt in a FIFO tie preserves ordinary priority for later Git
   f.observe.run(
     "UPDATE pools SET priority_enabled = 1 WHERE pool_id = 'pool-a'",
   );
-  const edit = await sessionWithCsrf(f.send);
-  const queue = async () =>
-    (await f.readJson("/v1/jobs?pool=pool-a", { headers: edit({}).headers }))
-      .waiting;
+  const editor = await signedIn(f.send);
+  const queue = async () => (await editor.get("/v1/jobs?pool=pool-a")).waiting;
   const ids = async () =>
     (await queue()).map((row: { id: string }) => Number(row.id));
   for (const id of [101, 102, 103, 104, 105, 106]) await f.postJob(id);
   const receiptId = (await queue())[5].receiptId;
-  const move = await f.send(
-    "/v1/jobs/reorder",
-    edit({ poolId: "pool-a", receiptId, direction: "up" }),
-  );
-  expect(move.status).toBe(200);
+  await editor.post("/v1/jobs/reorder", {
+    poolId: "pool-a",
+    receiptId,
+    direction: "up",
+  });
   expect(await ids()).toEqual([101, 102, 103, 104, 106, 105]);
   expect(
     f.readRows(
@@ -13659,7 +13011,7 @@ test("shared Jobs scopes receipts by pool and keeps tagged Buildkite work visibl
   f.observe.run(
     "UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-b'",
   );
-  const edit = await sessionWithCsrf(f.send);
+  const editor = await signedIn(f.send);
   const client = new BuildkiteReadClient({
     organization: "org",
     token: "fixture",
@@ -13685,8 +13037,7 @@ test("shared Jobs scopes receipts by pool and keeps tagged Buildkite work visibl
   await f.postJob(123);
   f.advance(16_000);
   const queue = async (path: string) =>
-    (await f.readJson("/v1/jobs" + path, { headers: edit({}).headers }))
-      .waiting;
+    (await editor.get("/v1/jobs" + path)).waiting;
   const all = await queue("");
   expect(all).toContainEqual(
     expect.objectContaining({
@@ -13717,10 +13068,9 @@ for (const targetAge of [59_000, 61_000]) {
     f.observe.run(
       "UPDATE pools SET priority_enabled = 1, priority_aging_minutes = 1 WHERE pool_id = 'pool-a'",
     );
-    const edit = await sessionWithCsrf(f.send);
+    const editor = await signedIn(f.send);
     const queue = async () =>
-      (await f.readJson("/v1/jobs?pool=pool-a", { headers: edit({}).headers }))
-        .waiting;
+      (await editor.get("/v1/jobs?pool=pool-a")).waiting;
     const now = f.parts.now!();
     const movedAt = now - 57_000;
     await f.postJob(110, "queued", {
@@ -13731,11 +13081,11 @@ for (const targetAge of [59_000, 61_000]) {
       labels: [...f.labels, "magickites-priority-low"],
     });
     const receiptId = (await queue())[1].receiptId;
-    const move = await f.send(
-      "/v1/jobs/reorder",
-      edit({ poolId: "pool-a", receiptId, direction: "up" }),
-    );
-    expect(move.status).toBe(200);
+    await editor.post("/v1/jobs/reorder", {
+      poolId: "pool-a",
+      receiptId,
+      direction: "up",
+    });
     const check = async (priority: number) => {
       expect(await queue()).toMatchObject([
         { id: "111", priority, prioritySource: "manual", queuedAt: movedAt },
@@ -13778,21 +13128,20 @@ test("GitHub priority ages once, keeps ordinary jobs eligible, and preserves JIT
 
 test("GitHub priority cannot promote a held job or bypass an overlapping hold", async () => {
   const f = await dispatchFixture();
-  const edit = await sessionWithCsrf(f.send);
-  const read = (path: string) =>
-    f.readJson(path, { headers: edit({}).headers });
+  const editor = await signedIn(f.send);
+  const read = (path: string) => f.readJson(path, { headers: editor.headers });
   const { routes, revision } = await read(appSettings);
-  const updated = await f.send(
-    appSettings,
-    edit({
-      ...routes[0],
-      revision,
-      action: "routing",
-      priorityEnabled: true,
-      forkPolicy: "require-approval",
-    }),
-  );
-  expect((await updated.json()).routes[0]).toMatchObject({
+  expect(
+    (
+      await editor.post(appSettings, {
+        ...routes[0],
+        revision,
+        action: "routing",
+        priorityEnabled: true,
+        forkPolicy: "require-approval",
+      })
+    ).routes[0],
+  ).toMatchObject({
     priorityEnabled: true,
     forkPolicy: "require-approval",
   });
@@ -13819,20 +13168,13 @@ test("GitHub priority cannot promote a held job or bypass an overlapping hold", 
     policy_result: "needs-approval",
   });
   await f.postJob(121, "queued", { labels });
-  expect(
-    await f.statusOf(
-      "/v1/jobs/reorder",
-      edit({
-        poolId: "pool-a",
-        receiptId: pending.receipt,
-        direction: "top",
-      }),
-    ),
-  ).toBe(409);
+  await editor.post(
+    "/v1/jobs/reorder",
+    { poolId: "pool-a", receiptId: pending.receipt, direction: "top" },
+    409,
+  );
   expect((await f.a()).status).toBe(204);
-  expect(
-    await f.statusOf(heldPath, edit({ ...pending, action: "approve" })),
-  ).toBe(200);
+  await editor.post(heldPath, { ...pending, action: "approve" });
   expect(state()).toEqual({
     state: "waiting",
     priority: 1,
@@ -14052,7 +13394,7 @@ test("supervisor FIFO claims the earlier shared job, fences both runners and rec
       });
     },
   });
-  const { headers } = (await sessionWithCsrf(f.send))({});
+  const { headers } = await signedInReader(f.send);
   // A long job can finish after its last queue sighting is already a day old.
   f.observe.run(
     "UPDATE queue_receipts SET observed_at = 0 WHERE buildkite_id = ?",
@@ -14196,20 +13538,16 @@ test("supervisor FIFO races, expiry, stale observations and policy holds never d
 
 test("supervisor FIFO defaults to best effort and accepts only unique per-job labels in strict mode", async () => {
   const f = await dispatchFixture();
-  const editor = await sessionWithCsrf(f.send);
-  const read = () => f.readJson(appSettings, { headers: editor({}).headers });
+  const editor = await signedIn(f.send);
+  const read = () => f.readJson(appSettings, { headers: editor.headers });
   const directory = await read();
   expect(directory.routes[0].strictFifo).toBe(false);
-  const update = await f.send(
-    appSettings,
-    editor({
-      ...directory.routes[0],
-      strictFifo: true,
-      action: "routing",
-      revision: directory.revision,
-    }),
-  );
-  expect(update.status).toBe(200);
+  await editor.post(appSettings, {
+    ...directory.routes[0],
+    strictFifo: true,
+    action: "routing",
+    revision: directory.revision,
+  });
   expect((await read()).routes[0].strictFifo).toBe(true);
   const labels = [...f.labels, "magickites-job-456-test"];
   await f.postJob(120);
@@ -14401,18 +13739,15 @@ test("supervisor FIFO grants one bounded grace period for the actual GitHub star
 });
 
 test("runner size settings save through the manager with a session and CSRF token", async () => {
-  const { send, statusOf, admin } = await accessFixture();
+  const { statusOf, admin } = await accessFixture();
   const path = "/v1/settings/runner-sizes";
   const small = { name: "Small", cpuMillis: 1_000, memoryMiB: 3_072 };
   expect(await statusOf(path)).toBe(401);
   const body = { revision: 0, namedSizes: [small], hiddenPresets: ["xl"] };
-  const unsigned = admin(body, "PUT");
-  delete (unsigned.headers as Record<string, string>)["X-CSRF-Token"];
+  const unsigned = withoutCsrf(admin.init(body, "PUT"));
   expect(await statusOf(path, unsigned)).toBe(401);
-  const saved = await send(path, admin(body, "PUT"));
-  expect(saved.status).toBe(200);
-  const read = await send(path, { headers: admin({}).headers });
-  expect(await read.json()).toMatchObject({
+  await admin.put(path, body);
+  expect(await admin.get(path)).toMatchObject({
     revision: 1,
     namedSizes: [small],
     hiddenPresets: ["xl"],
@@ -14422,7 +13757,7 @@ test("runner size settings save through the manager with a session and CSRF toke
 test("API usage reports only safe quota numbers and counts to installation admins without requesting provider data", async () => {
   const { send, statusOf, store, parts, admin, calls } = await accessFixture();
   const path = "/v1/settings/api-usage";
-  const headers = admin({}).headers;
+  const { headers } = admin;
   const usage = createApiUsage(store, parts.now);
   let attempts = 0;
   const buildkite = new BuildkiteReadClient({
@@ -14514,15 +13849,13 @@ test("API usage reports only safe quota numbers and counts to installation admin
   expect(calls).toEqual(before);
   const restricted = await fixture({ grants: "1234:admin:pool-a,200:admin:*" });
   await restricted.lease.step();
-  const cookie = await signIn(restricted.send);
-  expect(await restricted.statusOf(path, { headers: { Cookie: cookie } })).toBe(
-    403,
-  );
+  const user = await signedInReader(restricted.send);
+  await user.get(path, 403);
 });
 
 test("a Buildkite token without GraphQL access raises one alert at startup, stops polling Buildkite and shows the cause in API usage", async () => {
   const f = await accessFixture();
-  const headers = f.admin({}).headers;
+  const { headers } = f.admin;
   const usage = createApiUsage(f.store, f.parts.now);
   const requests: string[] = [];
   const client = new BuildkiteReadClient({
@@ -14742,10 +14075,13 @@ test("GitHub policy applies repository defaults, pool settings, admin overrides 
       "UPDATE github_repositories SET fork_policy_override = 'contributors-only'",
     ),
   );
-  const editor = await sessionWithCsrf(f.send);
-  const read = () => f.readJson(appSettings, { headers: editor({}).headers });
+  const editor = await signedIn(f.send);
+  const read = () => f.readJson(appSettings, { headers: editor.headers });
   const change = async (body: object) =>
-    f.send(appSettings, editor({ revision: (await read()).revision, ...body }));
+    f.send(
+      appSettings,
+      editor.init({ revision: (await read()).revision, ...body }),
+    );
   const state = () =>
     f.readRow(
       "SELECT state, policy_result, trigger_event FROM routed_jobs WHERE external_id = '120'",
@@ -15336,10 +14672,10 @@ test("GitHub policy uses the comment or review author and the pull author, never
 
 test("GitHub policy distinguishes GitHub waiting, approval and terminal rejection with exact pool grants", async () => {
   const f = await dispatchFixture();
-  const editor = await sessionWithCsrf(f.send);
-  const read = () => f.readJson(heldPath, { headers: editor({}).headers });
-  const decision = (row: object, action: string) =>
-    f.send(heldPath, editor({ ...row, action }));
+  const editor = await signedIn(f.send);
+  const read = () => f.readJson(heldPath, { headers: editor.headers });
+  const decision = (row: object, action: string, status = 200) =>
+    editor.post(heldPath, { ...row, action }, status);
   f.observe.run(
     "UPDATE pools SET fork_policy = 'require-approval' WHERE pool_id = 'pool-a'",
   );
@@ -15347,7 +14683,7 @@ test("GitHub policy distinguishes GitHub waiting, approval and terminal rejectio
   const waiting = (await read()).jobs[0];
   expect(waiting).toMatchObject({ reason: "github-waiting", id: 120 });
   expect(f.readRows("SELECT state FROM dispatch_queue")).toEqual([]);
-  expect((await decision(waiting, "approve")).status).toBe(409);
+  await decision(waiting, "approve", 409);
   await f.postJob(120, "queued", { run_id: 457 });
   const pending = (await read()).jobs[0];
   expect(pending).toMatchObject({ reason: "needs-approval", poolId: "pool-a" });
@@ -15356,16 +14692,15 @@ test("GitHub policy distinguishes GitHub waiting, approval and terminal rejectio
   expect(f.readRows("SELECT state FROM dispatch_queue")).toEqual([
     { state: "approval" },
   ]);
-  expect(
-    (await decision({ ...pending, poolId: "pool-b" }, "approve")).status,
-  ).toBe(409);
-  expect(
-    (await decision({ ...pending, revision: pending.revision + 1 }, "approve"))
-      .status,
-  ).toBe(409);
+  await decision({ ...pending, poolId: "pool-b" }, "approve", 409);
+  await decision(
+    { ...pending, revision: pending.revision + 1 },
+    "approve",
+    409,
+  );
   expect(wake).not.toHaveBeenCalled();
-  expect((await decision(pending, "approve")).status).toBe(200);
-  expect((await decision(pending, "reject")).status).toBe(409);
+  await decision(pending, "approve");
+  await decision(pending, "reject", 409);
   expect(wake).toHaveBeenCalledTimes(1);
   expect(
     f.readRow("SELECT approved_by, approved_at, state FROM routed_jobs"),
@@ -15378,11 +14713,11 @@ test("GitHub policy distinguishes GitHub waiting, approval and terminal rejectio
   const second = (await read()).jobs.find(
     (job: { id: number }) => job.id === 121,
   );
-  expect((await decision(second, "reject")).status).toBe(200);
+  await decision(second, "reject");
   f.observe.run(
     "UPDATE pools SET fork_policy = 'allow-all' WHERE pool_id = 'pool-a'",
   );
-  expect((await decision(second, "approve")).status).toBe(409);
+  await decision(second, "approve", 409);
   expect((await read()).jobs).toMatchObject([
     {
       id: 121,
@@ -15430,13 +14765,10 @@ test("GitHub policy checks per-pool permission before approving, listing or reje
       }),
     );
     await f.githubApp.processPending();
-    const editor = await sessionWithCsrf(f.send);
-    const headers = editor({}).headers;
-    const list = await f.readJson(heldPath, { headers });
+    const editor = await signedIn(f.send);
+    const list = await editor.get(heldPath);
     expect(list.jobs).toHaveLength(visible ? 1 : 0);
-    expect(await f.statusOf(heldPath + "?pool=pool-a", { headers })).toBe(
-      visible ? 200 : 403,
-    );
+    await editor.get(heldPath + "?pool=pool-a", visible ? 200 : 403);
     const body = {
       action: "approve",
       id: 123,
@@ -15444,10 +14776,8 @@ test("GitHub policy checks per-pool permission before approving, listing or reje
       revision: 0,
       poolId: "pool-a",
     };
-    expect(
-      await f.statusOf(heldPath, editor(body, "POST", { "X-CSRF-Token": "" })),
-    ).toBe(401);
-    expect(await f.statusOf(heldPath, editor(body))).toBe(status);
+    await editor.post(heldPath, body, 401, { "X-CSRF-Token": "" });
+    await editor.post(heldPath, body, status);
   }
 });
 
@@ -15774,9 +15104,7 @@ test("GitHub policy resolves an unlinked fork by owner and branch only with one 
 });
 
 test("GitHub pool creation commits the selected route atomically with the App revision", async () => {
-  const f = await fixture({ grants: "1234:admin:*" });
-  await f.lease.step();
-  const write = await sessionWithCsrf(f.send);
+  const { f, user } = await adminFixture();
   const { clusterId, queueId, queueKey, agentToken, ...pool } = newPool;
   const settings = {
     revision: 0,
@@ -15788,12 +15116,13 @@ test("GitHub pool creation commits the selected route atomically with the App re
     forkPolicy: "require-approval",
     repositories: [7],
   };
-  const create = (githubRouting: object) =>
-    f.send(
+  const create = (githubRouting: object, status = 200) =>
+    user.post(
       "/v1/pools",
-      write({ ...pool, routingBackend: "github", githubRouting }),
+      { ...pool, routingBackend: "github", githubRouting },
+      status,
     );
-  expect((await create(settings)).status).toBe(400);
+  await create(settings, 400);
   expect(f.store.listPools("*")).toHaveLength(0);
   f.observe.run(
     "INSERT INTO github_installations VALUES (1, 'org', 'Organization', NULL)",
@@ -15801,9 +15130,7 @@ test("GitHub pool creation commits the selected route atomically with the App re
   f.observe.run(
     "INSERT INTO github_repositories (repository_id, installation_id, full_name, private) VALUES (7, 1, 'org/app', 1)",
   );
-  const staleApp = await create({ ...settings, revision: 1 });
-  expect(staleApp.status).toBe(409);
-  expect(await staleApp.json()).toMatchObject({
+  expect(await create({ ...settings, revision: 1 }, 409)).toMatchObject({
     error: "revision-conflict",
     field: "githubRouting",
     message: "GitHub settings changed. Reopen New pool and try again.",
@@ -15820,18 +15147,14 @@ test("GitHub pool creation commits the selected route atomically with the App re
     }
     return runBatch(statements);
   };
-  const staleAccess = await create(settings);
-  expect(staleAccess.status).toBe(409);
-  expect(await staleAccess.json()).toEqual({
+  expect(await create(settings, 409)).toEqual({
     error: "revision-conflict",
     message: "Access changed. Refresh and try again.",
   });
   expect(f.store.listPools("*")).toHaveLength(0);
-  expect((await create(settings)).status).toBe(201);
+  await create(settings, 201);
   const { revision, ...expected } = settings;
-  expect(
-    await f.readJson(appSettings, { headers: write(null).headers }),
-  ).toMatchObject({
+  expect(await user.get(appSettings)).toMatchObject({
     revision: 1,
     routes: [{ ...expected, poolId: pool.id, poolRevision: 0 }],
   });
@@ -15843,7 +15166,7 @@ test("Fleet separates supervisor reservations from the actual GitHub job in Jobs
     "UPDATE runners SET supervised = 1, supervisor_seen_at = ? WHERE pool_id = 'pool-a'",
     [f.parts.now!()],
   );
-  const { headers } = (await sessionWithCsrf(f.send))({});
+  const { headers } = await signedInReader(f.send);
   const read = (path: string) => f.readJson(path, { headers });
   await f.postJob(120);
   await f.postJob(121);
