@@ -1,9 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
 import type { BudgetEvaluation } from "./budget.ts";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { SqliteControlStore } from "./sqlite.ts";
 import { GuardFailedError } from "./batch.ts";
 import {
   commitOperationStep,
@@ -17,6 +13,7 @@ import {
   recordBudgetEvaluations,
   setBudgetPolicy,
 } from "./budget.ts";
+import { openControlStore } from "./tests/open-control-store.ts";
 
 const cleanup: Array<() => void> = [];
 afterEach(() => {
@@ -51,17 +48,9 @@ const exhaustedHold = (now: number, spendMicrodollars: number) => ({
 });
 
 async function fixture() {
-  const directory = mkdtempSync(join(tmpdir(), "budget-store-"));
-  cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
   const now = 1_800_000_000_000;
-  const store = new SqliteControlStore(
-    join(directory, "store.sqlite"),
-    () => now,
-    { synchronous: "OFF", journalMode: "MEMORY" },
-  );
-  cleanup.push(() => store.close());
+  const { store } = openControlStore("budget-store", () => now, cleanup);
   const lease = store.claimLease("budget-test", 86_400_000)!;
-  store.applyMigrations(lease);
   const addPool = (letter: string, queueId: string, queueKey: string) =>
     createPool(store, {
       poolId: `pool-${letter}`,

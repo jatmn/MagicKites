@@ -1,8 +1,4 @@
-import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import {
   issueRunnerCredential,
   mintRunnerToken,
@@ -15,7 +11,6 @@ import {
   readPoolReleases,
   setPoolRelease,
 } from "../store/releases.ts";
-import { SqliteControlStore } from "../store/sqlite.ts";
 import { readAnalyticsEvents } from "../store/analytics-events.ts";
 import {
   createPool,
@@ -35,6 +30,7 @@ import {
   podPackingLimitsFromCeiling,
 } from "../store/runner-resources.ts";
 import { pilotGates } from "../engine/engine.ts";
+import { openControlStore } from "../store/tests/open-control-store.ts";
 
 const queueId = "4f7a3c2e-1b2d-4e5f-8a9b-0c1d2e3f4a5b";
 const digest = `sha256:${"b".repeat(64)}`;
@@ -73,26 +69,13 @@ async function fixture(
   scaling: object | null,
   options: { schedule?: object; ceiling?: number } = {},
 ) {
-  const directory = mkdtempSync(join(tmpdir(), "loop-"));
-  cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
-  const filename = join(directory, "store.sqlite");
   // Monday 2026-11-30 10:00 UTC.
   let now = Date.parse("2026-11-30T10:00:00Z");
-  const store = new SqliteControlStore(filename, () => now, {
-    synchronous: "OFF",
-    journalMode: "MEMORY",
-  });
-  const observe = new Database(filename);
-  observe.run("PRAGMA synchronous = OFF");
-  cleanup.push(
-    () => observe.close(),
-    () => store.close(),
-  );
+  const { store, observe } = openControlStore("loop", () => now, cleanup);
   let lease: { holderId: string; fence: number } | null = store.claimLease(
     "loop-test",
     86_400_000,
   )!;
-  store.applyMigrations(lease);
   await createPool(store, {
     ...poolInput("pool-a", queueId, "ci-linux", "ci", now),
     adminCeiling: options.ceiling ?? 3,

@@ -1,12 +1,8 @@
-import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { SqliteControlStore } from "../store/sqlite.ts";
 import { createPool, setFleetCapacity } from "../store/operations.ts";
 import { latestCostSnapshots } from "../store/usage.ts";
 import { collectCostSnapshots, type UsageDependencies } from "./usage.ts";
+import { openControlStore } from "../store/tests/open-control-store.ts";
 
 const minute = 60_000;
 const digest = `sha256:${"b".repeat(64)}`;
@@ -16,22 +12,9 @@ afterEach(() => {
 });
 
 async function fixture() {
-  const directory = mkdtempSync(join(tmpdir(), "usage-"));
-  cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
-  const filename = join(directory, "store.sqlite");
   let now = Date.parse("2026-11-30T10:00:30Z");
-  const store = new SqliteControlStore(filename, () => now, {
-    synchronous: "OFF",
-    journalMode: "MEMORY",
-  });
-  const observe = new Database(filename);
-  observe.run("PRAGMA synchronous = OFF");
-  cleanup.push(
-    () => observe.close(),
-    () => store.close(),
-  );
+  const { store, observe } = openControlStore("usage", () => now, cleanup);
   const lease = store.claimLease("usage-test", 86_400_000)!;
-  store.applyMigrations(lease);
   await createPool(store, {
     poolId: "pool-a",
     orgSlug: "org",

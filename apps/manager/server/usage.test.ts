@@ -1,14 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { GitHubGrants } from "../auth/grants.ts";
 import { readAnalyticsValues } from "../../../packages/control/store/analytics.ts";
 import { readUsageHistory } from "../../../packages/control/store/usage-history.ts";
 import { createPool } from "../../../packages/control/store/operations.ts";
-import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
 import { recordJobResources } from "../../../packages/control/store/telemetry.ts";
 import { createUsageRoutes } from "./usage.ts";
+import { openControlStore } from "../../../packages/control/store/tests/open-control-store.ts";
 
 const cleanup: Array<() => void> = [];
 afterEach(() => {
@@ -46,15 +43,8 @@ const insightPools = (body: {
 }) => body.jobInsights.pools.map((p) => p.poolId);
 
 async function setup() {
-  const dir = mkdtempSync(join(tmpdir(), "usage-routes-"));
-  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
-  const store = new SqliteControlStore(join(dir, "store.sqlite"), () => now, {
-    synchronous: "OFF",
-    journalMode: "MEMORY",
-  });
-  cleanup.push(() => store.close());
-  const lease = store.claimLease("usage-route-test", day)!;
-  store.applyMigrations(lease);
+  const { store } = openControlStore("usage-routes", () => now, cleanup);
+  store.claimLease("usage-route-test", day);
 
   for (const [i, poolId] of ["pool-a", "pool-b"].entries()) {
     await createPool(store, {

@@ -1,10 +1,5 @@
-import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { analyticsSeriesLimit } from "../../../packages/control/store/analytics.ts";
-import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
 import type {
   BatchRunner,
   BatchStatement,
@@ -20,6 +15,7 @@ import { combineGrants, GitHubGrants } from "../auth/grants.ts";
 import type { PoolSnapshot } from "../fleet/routes.ts";
 import { AnalyticsLive } from "./analytics-live.ts";
 import { readAnalytics } from "./analytics.ts";
+import { openControlStore } from "../../../packages/control/store/tests/open-control-store.ts";
 
 const minute = 60_000;
 const hour = 60 * minute;
@@ -34,18 +30,11 @@ type Owner = { pool?: string; runner?: string; size?: string };
 
 /** A migrated store with one runner in each of pools a and b, and row builders for its history. */
 function openStore() {
-  const directory = mkdtempSync(join(tmpdir(), "analytics-test-"));
-  cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
-  const path = join(directory, "analytics.db");
-  const store = new SqliteControlStore(path, () => now, {
-    synchronous: "OFF",
-    journalMode: "MEMORY",
-  });
-  cleanup.push(() => store.close());
-  const db = new Database(path);
-  cleanup.push(() => db.close());
-  db.run("PRAGMA synchronous = OFF");
-  store.applyMigrations(store.claimLease("holder", 60_000)!);
+  const { store, observe: db } = openControlStore(
+    "analytics-test",
+    () => now,
+    cleanup,
+  );
   for (const pool of ["a", "b"]) {
     db.run(
       `INSERT INTO pools (pool_id, org_slug, cluster_id, queue_id, queue_key, region, registry_id, name_pattern, encrypted_agent_token, desired_version)
