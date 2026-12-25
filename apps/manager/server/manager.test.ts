@@ -550,10 +550,13 @@ function seed(observe: Database, routing?: "shared") {
 }
 
 /** A migrated store holding pool-a, its runner and pool-b. */
-async function seededFixture(options: Parameters<typeof fixture>[0] = {}) {
+async function seededFixture(
+  options: Parameters<typeof fixture>[0] = {},
+  routing?: "shared",
+) {
   const f = await fixture(options);
   await f.lease.step();
-  seed(f.observe);
+  seed(f.observe, routing);
   return f;
 }
 
@@ -11422,13 +11425,13 @@ test("an installation Admin added in Users sees the domain checklist", async () 
 
 test("supervisor requests bind the live runner, app, scope and canonical HTTPS origin across rotation", async () => {
   const logs: unknown[] = [];
-  const f = await seededFixture({
-    extraHosts: ["old.example.org"],
-    runnerHttpsProxyIps: ["203.0.113.1"],
-    log: (event, detail) => logs.push([event, detail]),
-  });
-  f.observe.run(
-    "UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'",
+  const f = await seededFixture(
+    {
+      extraHosts: ["old.example.org"],
+      runnerHttpsProxyIps: ["203.0.113.1"],
+      log: (event, detail) => logs.push([event, detail]),
+    },
+    "shared",
   );
   const first = mintRunnerToken();
   const proof = { hash: first.hash, runnerId: "runner-a", appId: "app-a" };
@@ -11557,9 +11560,9 @@ test("GitHub runner authorization does not survive pool archive or app reassignm
 });
 
 test("repeated rejected supervisor requests at a shared proxy do not consume a different runner's renewal", async () => {
-  const f = await seededFixture({ runnerHttpsProxyIps: ["203.0.113.1"] });
-  f.observe.run(
-    "UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'",
+  const f = await seededFixture(
+    { runnerHttpsProxyIps: ["203.0.113.1"] },
+    "shared",
   );
   const first = mintRunnerToken();
   await f.store.runBatch([issueRunnerCredential("runner-a", first.hash)]);
@@ -11582,10 +11585,7 @@ test("repeated rejected supervisor requests at a shared proxy do not consume a d
 
 test("supervisor lookup failures share a peer budget while known runners still renew and revalidate", async () => {
   const peers = ["203.0.113.1", "203.0.113.2"];
-  const f = await seededFixture({ runnerHttpsProxyIps: peers });
-  f.observe.run(
-    "UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'",
-  );
+  const f = await seededFixture({ runnerHttpsProxyIps: peers }, "shared");
   const first = mintRunnerToken();
   await f.store.runBatch([issueRunnerCredential("runner-a", first.hash)]);
   const renew = (token: string, peer = peers[0]!) =>
