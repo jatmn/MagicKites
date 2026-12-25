@@ -83,10 +83,59 @@ function request(path: string, init?: RequestInit) {
   return new Request(new URL(path, publicUrl), init);
 }
 
-function cookie(response: Response, name: string): string {
+const withSession = (path: string, session: string) =>
+  request(path, { headers: { Cookie: session } });
+const readSession = (session: string) => withSession("/v1/session", session);
+const readPools = (session: string) => withSession("/v1/pools", session);
+
+async function readCsrf(auth: GitHubAuth, session: string) {
+  const response = await auth.handle(readSession(session));
+  return ((await response.json()) as { csrfToken: string }).csrfToken;
+}
+
+/** An unsafe request, same-origin unless `origin` says otherwise. */
+const unsafe = (
+  path: string,
+  session: string,
+  csrf?: string,
+  origin: string | undefined = publicUrl,
+) =>
+  request(path, {
+    method: "POST",
+    headers: {
+      Cookie: session,
+      ...(origin ? { Origin: origin } : {}),
+      ...(csrf ? { "X-CSRF-Token": csrf } : {}),
+    },
+  });
+const logout = (session: string, csrf?: string, origin?: string) =>
+  unsafe("/auth/logout", session, csrf, origin);
+
+const sha256 = (value: string) =>
+  createHash("sha256").update(value).digest("base64url");
+const manager = {
+  githubUserId: 101,
+  login: "renamed-account",
+  role: "manager",
+} as const;
+
+function cookie(response: Response, name = "__Host-bk-bunny-session"): string {
   return response.headers
     .getSetCookie()
     .find((value) => value.startsWith(`${name}=`))!;
+}
+
+async function expectUnavailable(response: Response) {
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({
+    error: "authentication-unavailable",
+  });
+  expect(cookie(response)).toBeUndefined();
+}
+
+function expectUncached(response: Response) {
+  expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+  expect(response.headers.getSetCookie()).toEqual([]);
 }
 
 async function start(auth: GitHubAuth, cookieHeader = "") {
@@ -120,21 +169,25 @@ function callback(state: string, transaction: string, extraParams = "") {
   );
 }
 
-async function signIn(auth: GitHubAuth) {
-  const transaction = await start(auth);
+async function completeSignIn(auth: GitHubAuth, extraParams?: string) {
+  const flow = await start(auth);
   const response = await auth.handle(
-    callback(
-      transaction.state,
-      transaction.transaction,
-      "&returnTo=https://elsewhere.invalid/",
-    ),
+    callback(flow.state, flow.transaction, extraParams),
   );
-  const rawCookie = cookie(response, "__Host-bk-bunny-session");
+  return { ...flow, response };
+}
+
+async function signIn(auth: GitHubAuth) {
+  const { response, ...flow } = await completeSignIn(
+    auth,
+    "&returnTo=https://elsewhere.invalid/",
+  );
+  const rawCookie = cookie(response);
   expect(response.status).toBe(302);
   expect(response.headers.get("Location")).toBe("/");
   expect(response.headers.get("Cache-Control")).toBe("private, no-store");
   expect(response.headers.getSetCookie()).toEqual([rawCookie]);
-  return { ...transaction, rawCookie, session: rawCookie.split(";")[0]! };
+  return { ...flow, rawCookie, session: rawCookie.split(";")[0]! };
 }
 
 function assertCookieSecurity(header: string) {
@@ -201,8 +254,7 @@ test("rejects wrong canonical hosts and unsupported routes before exchange or se
   for (const [incoming, status] of invalid) {
     const response = await auth.handle(incoming);
     expect(response.status).toBe(status);
-    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
-    expect(response.headers.getSetCookie()).toEqual([]);
+    expectUncached(response);
   }
   expect(
     await auth.readPrincipal(
@@ -237,8 +289,7 @@ test("rejects mismatched, altered, duplicated and expired OAuth transactions bef
   for (const [handler, incoming] of invalid) {
     const response = await handler.handle(incoming);
     expect(response.status).toBe(400);
-    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
-    expect(response.headers.getSetCookie()).toEqual([]);
+    expectUncached(response);
   }
   expect(requests).toEqual([]);
 });
@@ -251,21 +302,12 @@ test("two sign-ins in one browser can complete in either order", async () => {
     for (const attempt of latestFirst ? [latest, older] : [older, latest]) {
       const response = await auth.handle(callback(attempt.state, cookieHeader));
       expect(response.status).toBe(302);
-      expect(response.headers.getSetCookie()).toEqual([
-        cookie(response, "__Host-bk-bunny-session"),
-      ]);
+      expect(response.headers.getSetCookie()).toEqual([cookie(response)]);
     }
   }
-  expect(requests.map(({ url }) => url)).toEqual([
-    tokenUrl,
-    userUrl,
-    tokenUrl,
-    userUrl,
-    tokenUrl,
-    userUrl,
-    tokenUrl,
-    userUrl,
-  ]);
+  expect(requests.map(({ url }) => url)).toEqual(
+    Array.from({ length: 4 }, () => [tokenUrl, userUrl]).flat(),
+  );
 });
 
 test("abandoned OAuth starts stay within the cookie budget and leave the session usable", async () => {
@@ -283,24 +325,17 @@ test("abandoned OAuth starts stay within the cookie budget and leave the session
 
   for (let index = 0; index < 10; index++) {
     const rejected = await auth.handle(
-      request("/auth/github/start", { headers: { Cookie: cookieHeader() } }),
+      withSession("/auth/github/start", cookieHeader()),
     );
     expect(rejected.status).toBe(429);
     expect(await rejected.json()).toEqual({
       error: "too-many-oauth-transactions",
     });
-    expect(rejected.headers.getSetCookie()).toEqual([]);
-    expect(rejected.headers.get("Cache-Control")).toBe("private, no-store");
+    expectUncached(rejected);
   }
 
   expect(Buffer.byteLength(cookieHeader())).toBeLessThan(1.2 * 1024);
-  expect(
-    (
-      await auth.handle(
-        request("/v1/session", { headers: { Cookie: cookieHeader() } }),
-      )
-    ).status,
-  ).toBe(200);
+  expect((await auth.handle(readSession(cookieHeader()))).status).toBe(200);
   expect(requests).toEqual([]);
 });
 
@@ -360,9 +395,7 @@ test("a delayed callback response leaves a replacement OAuth transaction usable"
       callback(replacement.state, cookieHeader()),
     );
     expect(response.status).toBe(302);
-    expect(completed.headers.getSetCookie()).toEqual([
-      cookie(completed, "__Host-bk-bunny-session"),
-    ]);
+    expect(completed.headers.getSetCookie()).toEqual([cookie(completed)]);
   } finally {
     releaseExchange.resolve();
     await inFlight;
@@ -374,11 +407,9 @@ test("rejects cancellation or an invalid code without writing an OAuth cookie", 
   const cancelled = await start(auth);
   const invalidCode = await start(auth);
   const incoming = [
-    request(
+    withSession(
       `/auth/github/callback?state=${cancelled.state}&error=access_denied`,
-      {
-        headers: { Cookie: cancelled.transaction },
-      },
+      cancelled.transaction,
     ),
     callback(invalidCode.state, invalidCode.transaction, "&code=other"),
   ];
@@ -407,43 +438,32 @@ test("exchanges the PKCE verifier once and stores only the hashed opaque session
   expect(body.get("client_secret")).toBe(clientSecret);
   expect(body.get("redirect_uri")).toBe(publicUrl + "/auth/github/callback");
   expect(body.get("code")).toBe("fixture-code");
-  expect(createHash("sha256").update(verifier).digest("base64url")).toBe(
-    location.searchParams.get("code_challenge")!,
-  );
+  expect(sha256(verifier)).toBe(location.searchParams.get("code_challenge")!);
   expect(new Headers(requests[1]!.init.headers).get("Authorization")).toBe(
     `Bearer ${tokenFixture}`,
   );
 
-  const key = createHash("sha256").update(rawSessionToken).digest("base64url");
-  const expectedCsrf = createHash("sha256")
-    .update(`csrf-token:${rawSessionToken}`)
-    .digest("base64url");
-  const expectedVerifier = createHash("sha256")
-    .update(expectedCsrf)
-    .digest("base64url");
+  const key = sha256(rawSessionToken);
+  const expectedCsrf = sha256(`csrf-token:${rawSessionToken}`);
   expect([...records.keys()]).toEqual([key]);
   expect(records.get(key)).toMatchObject({
     tokenHash: key,
-    csrfVerifier: expectedVerifier,
+    csrfVerifier: sha256(expectedCsrf),
     githubUserId: 101,
     login: "renamed-account",
     expiresAt: now + defaultIdleSeconds * 1000,
     absoluteExpiresAt: now + defaultMaxSeconds * 1000,
     revokedAt: null,
   });
-  const signedIn = await auth.handle(
-    request("/v1/session", { headers: { Cookie: session } }),
-  );
+  const signedIn = await auth.handle(readSession(session));
   expect(signedIn.status).toBe(200);
   expect(signedIn.headers.get("Cache-Control")).toBe("private, no-store");
-  const refreshedCookie = cookie(signedIn, "__Host-bk-bunny-session");
+  const refreshedCookie = cookie(signedIn);
   expect(refreshedCookie).toContain(`Max-Age=${defaultIdleSeconds}`);
   assertCookieSecurity(refreshedCookie);
   const payload = (await signedIn.json()) as { csrfToken: string };
   expect(payload).toMatchObject({
-    githubUserId: 101,
-    login: "renamed-account",
-    role: "manager",
+    ...manager,
     pools: ["linux"],
     csrfToken: expectedCsrf,
     capabilities: {
@@ -476,21 +496,12 @@ test("exchanges the PKCE verifier once and stores only the hashed opaque session
   expect(stored).not.toContain(tokenFixture);
   expect(stored).not.toContain("ignore-this");
   expect(JSON.stringify(payload)).not.toContain(key);
-  expect(
-    await auth.readPrincipal(
-      request("/v1/pools", { headers: { Cookie: session } }),
-    ),
-  ).toEqual({
-    githubUserId: 101,
-    login: "renamed-account",
-    role: "manager",
-  });
+  expect(await auth.readPrincipal(readPools(session))).toEqual(manager);
 });
 
 test("denies an unenrolled numeric ID", async () => {
   const { auth, records } = fixture(102);
-  const flow = await start(auth);
-  const response = await auth.handle(callback(flow.state, flow.transaction));
+  const { response } = await completeSignIn(auth);
   expect(response.status).toBe(403);
   expect(response.headers.getSetCookie()).toEqual([]);
   expect(records.size).toBe(0);
@@ -516,19 +527,17 @@ test("provider and storage failures expose safe error responses", async () => {
     [unavailableProvider, 502, "github-authentication-failed"],
     [unavailableStore, 503, "authentication-unavailable"],
   ] as const) {
-    const flow = await start(auth);
-    const response = await auth.handle(callback(flow.state, flow.transaction));
+    const { response } = await completeSignIn(auth);
     expect(response.status).toBe(status);
     expect(await response.json()).toEqual({ error });
-    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
-    expect(response.headers.getSetCookie()).toEqual([]);
+    expectUncached(response);
   }
 });
 
 test("session reads apply the current grant and absolute expiry", async () => {
   const { auth, options } = fixture();
   const { session } = await signIn(auth);
-  const incoming = request("/v1/session", { headers: { Cookie: session } });
+  const incoming = readSession(session);
   const restricted = new GitHubAuth({
     ...options,
     grants: new GitHubGrants("101:read-only:windows"),
@@ -565,30 +574,15 @@ test("a session lookup outage denies protected requests and returns a safe sessi
       },
     },
   });
-  const headers = { Cookie: session };
-
-  const response = await unavailable.handle(
-    request("/v1/session", { headers }),
-  );
-  expect(response.status).toBe(503);
-  expect(await response.json()).toEqual({
-    error: "authentication-unavailable",
-  });
+  await expectUnavailable(await unavailable.handle(readSession(session)));
   // Protected routes answer 503 rather than treating the viewer as signed out.
-  await expect(
-    unavailable.readPrincipal(request("/v1/pools", { headers })),
-  ).rejects.toThrow();
+  await expect(unavailable.readPrincipal(readPools(session))).rejects.toThrow();
 });
 
 test("stalled session operations time out without reporting success", async () => {
   const { auth, options } = fixture();
   const { session } = await signIn(auth);
-  const sessionRequest = request("/v1/session", {
-    headers: { Cookie: session },
-  });
-  const { csrfToken } = (await (await auth.handle(sessionRequest)).json()) as {
-    csrfToken: string;
-  };
+  const csrfToken = await readCsrf(auth, session);
   const signals: Array<AbortSignal | undefined> = [];
   const stall = (signal?: AbortSignal) => {
     signals.push(signal);
@@ -618,37 +612,25 @@ test("stalled session operations time out without reporting success", async () =
     },
   });
   const attempt = await start(unavailable);
-  const logout = request("/auth/logout", {
-    method: "POST",
-    headers: { Cookie: session, Origin: publicUrl, "X-CSRF-Token": csrfToken },
-  });
 
   const deadline = Promise.withResolvers<null>();
   const timer = setTimeout(() => deadline.resolve(null), 1_000);
   try {
     const requests = Promise.all([
       unavailable.handle(callback(attempt.state, attempt.transaction)),
-      unavailable.handle(sessionRequest),
-      unavailable
-        .readPrincipal(request("/v1/pools", { headers: { Cookie: session } }))
-        .then(
-          () => "resolved",
-          (error: Error) => error.message,
-        ),
-      unavailableLogout.handle(logout),
+      unavailable.handle(readSession(session)),
+      unavailable.readPrincipal(readPools(session)).then(
+        () => "resolved",
+        (error: Error) => error.message,
+      ),
+      unavailableLogout.handle(logout(session, csrfToken)),
     ]);
     const responses = await Promise.race([requests, deadline.promise]);
     // Parallel /v1/session + readPrincipal share one in-flight store lookup (create + find + revoke = 3).
     expect(signals).toHaveLength(3);
     expect(responses).not.toBeNull();
     const [login, sessionRead, principal, signOut] = responses!;
-    for (const response of [login, sessionRead, signOut]) {
-      expect(response.status).toBe(503);
-      expect(await response.json()).toEqual({
-        error: "authentication-unavailable",
-      });
-      expect(cookie(response, "__Host-bk-bunny-session")).toBeUndefined();
-    }
+    await Promise.all([login, sessionRead, signOut].map(expectUnavailable));
     // A timed-out lookup rejects, so a protected route answers 503.
     expect(principal).toBe("Session store operation timed out");
     expect(signals.every((signal) => signal?.aborted)).toBe(true);
@@ -661,79 +643,41 @@ test("logout requires the canonical Origin and CSRF for that session before revo
   const { auth, records } = fixture();
   const first = await signIn(auth);
   const second = await signIn(auth);
-  const sessionRequest = request("/v1/session", {
-    headers: { Cookie: first.session },
-  });
-  const sessionResponse = await auth.handle(sessionRequest);
-  const { csrfToken } = (await sessionResponse.json()) as { csrfToken: string };
+  const csrfToken = await readCsrf(auth, first.session);
 
-  const logout = (session: string, origin?: string, csrf?: string) =>
-    auth.handle(
-      request("/auth/logout", {
-        method: "POST",
-        headers: {
-          Cookie: session,
-          ...(origin ? { Origin: origin } : {}),
-          ...(csrf ? { "X-CSRF-Token": csrf } : {}),
-        },
-      }),
-    );
-
-  expect((await logout(first.session, undefined, csrfToken)).status).toBe(403);
-  expect(
-    (await logout(first.session, "https://other.example.org", csrfToken))
-      .status,
-  ).toBe(403);
-  expect((await logout(first.session, publicUrl)).status).toBe(403);
-  expect((await logout(second.session, publicUrl, csrfToken)).status).toBe(403);
+  const rejected = await Promise.all(
+    [
+      logout(first.session, csrfToken, ""),
+      logout(first.session, csrfToken, "https://other.example.org"),
+      logout(first.session),
+      logout(second.session, csrfToken),
+    ].map(async (incoming) => (await auth.handle(incoming)).status),
+  );
+  expect(rejected).toEqual([403, 403, 403, 403]);
   expect(
     [...records.values()].every((record) => record.revokedAt === null),
   ).toBe(true);
 
-  const success = await logout(first.session, publicUrl, csrfToken);
+  const success = await auth.handle(logout(first.session, csrfToken));
   expect(success.status).toBe(204);
   expect(success.headers.get("Cache-Control")).toBe("private, no-store");
-  expect(cookie(success, "__Host-bk-bunny-session")).toContain("Max-Age=0");
-  expect((await auth.handle(sessionRequest)).status).toBe(401);
-  expect(
-    (
-      await auth.handle(
-        request("/v1/session", { headers: { Cookie: second.session } }),
-      )
-    ).status,
-  ).toBe(200);
+  expect(cookie(success)).toContain("Max-Age=0");
+  expect((await auth.handle(readSession(first.session))).status).toBe(401);
+  expect((await auth.handle(readSession(second.session))).status).toBe(200);
 });
 
 test("logging out after grant removal keeps the session revoked after restoration", async () => {
   const { auth, options } = fixture();
   const { session } = await signIn(auth);
-  const sessionRequest = request("/v1/session", {
-    headers: { Cookie: session },
-  });
-  const { csrfToken } = (await (await auth.handle(sessionRequest)).json()) as {
-    csrfToken: string;
-  };
+  const csrfToken = await readCsrf(auth, session);
   const removed = new GitHubAuth({ ...options, grants: new GitHubGrants("") });
-  expect((await removed.handle(sessionRequest)).status).toBe(401);
+  expect((await removed.handle(readSession(session))).status).toBe(401);
 
-  const logout = await removed.handle(
-    request("/auth/logout", {
-      method: "POST",
-      headers: {
-        Cookie: session,
-        Origin: publicUrl,
-        "X-CSRF-Token": csrfToken,
-      },
-    }),
-  );
-  expect(logout.status).toBe(204);
-  expect(cookie(logout, "__Host-bk-bunny-session")).toContain("Max-Age=0");
-  expect((await auth.handle(sessionRequest)).status).toBe(401);
-  expect(
-    await auth.readPrincipal(
-      request("/v1/pools", { headers: { Cookie: session } }),
-    ),
-  ).toBeNull();
+  const response = await removed.handle(logout(session, csrfToken));
+  expect(response.status).toBe(204);
+  expect(cookie(response)).toContain("Max-Age=0");
+  expect((await auth.handle(readSession(session))).status).toBe(401);
+  expect(await auth.readPrincipal(readPools(session))).toBeNull();
 });
 
 test("rejects invalid HTTPS origins and session keys at setup", () => {
@@ -757,50 +701,27 @@ test("a direct unsafe application request requires same-origin, session-bound CS
   const { auth } = fixture();
   const first = await signIn(auth);
   const second = await signIn(auth);
-  const response = await auth.handle(
-    request("/v1/session", { headers: { Cookie: first.session } }),
-  );
-  const { csrfToken } = (await response.json()) as { csrfToken: string };
+  const csrfToken = await readCsrf(auth, first.session);
 
-  const mutation = (cookie: string, headers: Record<string, string>) =>
+  const mutate = (session: string, csrf?: string, origin?: string) =>
     auth.readPrincipal(
-      request("/v1/pools/linux/operations", {
-        method: "POST",
-        headers: { Cookie: cookie, ...headers },
-      }),
+      unsafe("/v1/pools/linux/operations", session, csrf, origin),
     );
-  expect(await mutation(first.session, {})).toBeNull();
   expect(
-    await mutation(first.session, { "X-CSRF-Token": csrfToken }),
-  ).toBeNull();
-  expect(await mutation(first.session, { Origin: publicUrl })).toBeNull();
-  expect(
-    await mutation(first.session, {
-      Origin: "https://other.example.org",
-      "X-CSRF-Token": csrfToken,
-    }),
-  ).toBeNull();
-  expect(
-    await mutation(second.session, {
-      Origin: publicUrl,
-      "X-CSRF-Token": csrfToken,
-    }),
-  ).toBeNull();
-  expect(
-    await mutation(first.session, {
-      Origin: publicUrl,
-      "X-CSRF-Token": csrfToken,
-    }),
-  ).toMatchObject({
-    githubUserId: 101,
-    role: "manager",
-  });
+    await Promise.all([
+      mutate(first.session, undefined, ""),
+      mutate(first.session, csrfToken, ""),
+      mutate(first.session),
+      mutate(first.session, csrfToken, "https://other.example.org"),
+      mutate(second.session, csrfToken),
+    ]),
+  ).toEqual([null, null, null, null, null]);
+  expect(await mutate(first.session, csrfToken)).toEqual(manager);
 });
 
 test("rejects a GitHub token with prior scopes before using it", async () => {
   const { auth, records, requests } = fixture(101, "repo,user");
-  const flow = await start(auth);
-  const response = await auth.handle(callback(flow.state, flow.transaction));
+  const { response } = await completeSignIn(auth);
   expect(response.status).toBe(502);
   expect(await response.json()).toEqual({
     error: "github-authentication-failed",
@@ -816,37 +737,28 @@ test("parses session cookies cleanly across surrounding cookies and rejects dupl
 
   // Surrounding cookies and whitespace still resolve the session.
   expect(
-    await auth.readPrincipal(
-      request("/v1/pools", {
-        headers: { Cookie: `other=1;  ${session} ; trailing=2;` },
-      }),
-    ),
-  ).toEqual({ githubUserId: 101, login: "renamed-account", role: "manager" });
+    await auth.readPrincipal(readPools(`other=1;  ${session} ; trailing=2;`)),
+  ).toEqual(manager);
   expect(lookups).toHaveLength(1);
 
   // Explicit default HTTPS port matches canonical origin and reuses the short-lived session cache.
   expect(
     await auth.readPrincipal(
-      new Request("https://ci-admin.example.org:443/v1/pools", {
-        headers: { Cookie: session },
-      }),
+      withSession("https://ci-admin.example.org:443/v1/pools", session),
     ),
-  ).toEqual({ githubUserId: 101, login: "renamed-account", role: "manager" });
+  ).toEqual(manager);
   expect(lookups).toHaveLength(1);
 
   // Duplicate session cookie and spoofed-prefix origin are rejected before any store lookup.
   expect(
-    await auth.readPrincipal(
-      request("/v1/pools", {
-        headers: { Cookie: `${session}; ${session}` },
-      }),
-    ),
+    await auth.readPrincipal(readPools(`${session}; ${session}`)),
   ).toBeNull();
   expect(
     await auth.readPrincipal(
-      new Request("https://ci-admin.example.org.evil.invalid/v1/pools", {
-        headers: { Cookie: session },
-      }),
+      withSession(
+        "https://ci-admin.example.org.evil.invalid/v1/pools",
+        session,
+      ),
     ),
   ).toBeNull();
   expect(lookups).toHaveLength(1);
@@ -875,8 +787,8 @@ test("parallel /v1/session and readPrincipal share one store lookup and logout i
   findCalls = 0;
 
   // Fire /v1/session and readPrincipal (/v1/fleet) concurrently: must perform ONE store lookup.
-  const sessionReq = request("/v1/session", { headers: { Cookie: session } });
-  const fleetReq = request("/v1/fleet", { headers: { Cookie: session } });
+  const sessionReq = readSession(session);
+  const fleetReq = withSession("/v1/fleet", session);
   const pendingSession = auth.handle(sessionReq);
   const pendingPrincipal = auth.readPrincipal(fleetReq);
   gate.resolve();
@@ -904,32 +816,19 @@ test("parallel /v1/session and readPrincipal share one store lookup and logout i
   expect(findCalls).toBe(2);
 
   // Logout immediately invalidates the cached token (even within the 5s window).
-  const logoutRes = await auth.handle(
-    request("/auth/logout", {
-      method: "POST",
-      headers: {
-        Cookie: session,
-        Origin: publicUrl,
-        "X-CSRF-Token": csrfToken,
-      },
-    }),
-  );
+  const logoutRes = await auth.handle(logout(session, csrfToken));
   expect(logoutRes.status).toBe(204);
   expect((await auth.handle(sessionReq)).status).toBe(401);
   expect(await auth.readPrincipal(fleetReq)).toBeNull();
 });
 
 test("OAuth callback logs step timings, invokes onSignIn, and enforces overall deadline with HTML error page", async () => {
-  const logged: Array<{
-    event: string;
-    detail?: Record<string, string | number>;
-  }> = [];
+  const logged: unknown[] = [];
   const signedIn: Array<{ githubUserId: number; login: string }> = [];
   const { options } = fixture();
   const auth = new GitHubAuth({
     ...options,
-    log: (event, detail) =>
-      logged.push(detail === undefined ? { event } : { event, detail }),
+    log: (event, detail) => logged.push({ event, detail }),
     onSignIn: (identity) => signedIn.push(identity),
   });
   await signIn(auth);
@@ -948,15 +847,11 @@ test("OAuth callback logs step timings, invokes onSignIn, and enforces overall d
   );
 
   // Stalled GitHub token exchange hits the overall callback deadline and returns a clear HTML error page.
-  const slowLogged: Array<{
-    event: string;
-    detail?: Record<string, string | number>;
-  }> = [];
+  const slowLogged: unknown[] = [];
   const slowAuth = new GitHubAuth({
     ...options,
     oauthCallbackTimeoutMs: 60,
-    log: (event, detail) =>
-      slowLogged.push(detail === undefined ? { event } : { event, detail }),
+    log: (event, detail) => slowLogged.push({ event, detail }),
     fetch: (_url, init) =>
       new Promise<Response>((_, reject) => {
         init.signal?.addEventListener(
@@ -995,43 +890,29 @@ test("slides active sessions past the 7-day idle window with a 1-hour write thro
   let currentTime = now;
   const auth = new GitHubAuth({ ...options, now: () => currentTime });
   const { session } = await signIn(auth);
-  const headers = { Cookie: session };
   const [key] = [...records.keys()];
+  const storedExpiry = () => records.get(key!)?.expiresAt;
 
   // Within 1 hour: readPrincipal and GET /v1/session do not touch the store.
   currentTime = now + 30 * 60 * 1_000;
-  expect(await auth.readPrincipal(request("/v1/pools", { headers }))).toEqual({
-    githubUserId: 101,
-    login: "renamed-account",
-    role: "manager",
-  });
+  expect(await auth.readPrincipal(readPools(session))).toEqual(manager);
   expect(touches).toHaveLength(0);
 
   currentTime = now + 60 * 60 * 1_000;
-  const atThrottleBoundary = await auth.handle(
-    request("/v1/session", { headers }),
-  );
+  const atThrottleBoundary = await auth.handle(readSession(session));
   expect(atThrottleBoundary.status).toBe(200);
   expect(touches).toHaveLength(0);
-  expect(cookie(atThrottleBoundary, "__Host-bk-bunny-session")).toContain(
+  expect(cookie(atThrottleBoundary)).toContain(
     `Max-Age=${defaultIdleSeconds - 3_600}`,
   );
 
   // Past 1 hour: readPrincipal extends stored expiry once; an immediate follow-up hits cache without double-touching.
   currentTime = now + 60 * 60 * 1_000 + 1;
-  expect(
-    await auth.readPrincipal(request("/v1/pools", { headers })),
-  ).not.toBeNull();
+  expect(await auth.readPrincipal(readPools(session))).not.toBeNull();
   expect(touches).toHaveLength(1);
-  expect(records.get(key!)?.expiresAt).toBe(
-    currentTime + defaultIdleSeconds * 1000,
-  );
-  expect(
-    await auth.readPrincipal(request("/v1/pools", { headers })),
-  ).not.toBeNull();
-  const cachedAfterTouch = await auth.handle(
-    request("/v1/session", { headers }),
-  );
+  expect(storedExpiry()).toBe(currentTime + defaultIdleSeconds * 1000);
+  expect(await auth.readPrincipal(readPools(session))).not.toBeNull();
+  const cachedAfterTouch = await auth.handle(readSession(session));
   expect(cachedAfterTouch.status).toBe(200);
   expect(cachedAfterTouch.headers.get("Server-Timing")).toContain(
     'desc="cache"',
@@ -1044,7 +925,7 @@ test("slides active sessions past the 7-day idle window with a 1-hour write thro
   // Periodic activity carries the session past the original 7-day idle expiry and refreshes cookie Max-Age.
   for (let day = 5; day <= 25; day += 5) {
     currentTime = now + day * 86_400_000;
-    const response = await auth.handle(request("/v1/session", { headers }));
+    const response = await auth.handle(readSession(session));
     expect(response.status).toBe(200);
     expect(response.headers.get("Cache-Control")).toBe("private, no-store");
     const expectedExpiresAt = Math.min(
@@ -1055,23 +936,21 @@ test("slides active sessions past the 7-day idle window with a 1-hour write thro
     expect(await response.json()).toMatchObject({
       expiresAt: expectedExpiresAt,
     });
-    const refreshed = cookie(response, "__Host-bk-bunny-session");
+    const refreshed = cookie(response);
     expect(refreshed).toContain(`Max-Age=${expectedMaxAge}`);
     assertCookieSecurity(refreshed);
-    expect(records.get(key!)?.expiresAt).toBe(expectedExpiresAt);
+    expect(storedExpiry()).toBe(expectedExpiresAt);
   }
 
   // On day 25 the remaining lifetime is 5 days (clamped to the 30-day absolute cap, not 7 days).
-  expect(records.get(key!)?.expiresAt).toBe(now + defaultMaxSeconds * 1000);
+  expect(storedExpiry()).toBe(now + defaultMaxSeconds * 1000);
 
   // At day 30, continuous activity still hits the absolute cap and ends the session.
   currentTime = now + defaultMaxSeconds * 1000;
-  const expired = await auth.handle(request("/v1/session", { headers }));
+  const expired = await auth.handle(readSession(session));
   expect(expired.status).toBe(401);
-  expect(cookie(expired, "__Host-bk-bunny-session")).toBeUndefined();
-  expect(
-    await auth.readPrincipal(request("/v1/pools", { headers })),
-  ).toBeNull();
+  expect(cookie(expired)).toBeUndefined();
+  expect(await auth.readPrincipal(readPools(session))).toBeNull();
 });
 
 test("a failed or timed-out session touch behaves like a store error and does not sign the user out", async () => {
@@ -1079,7 +958,6 @@ test("a failed or timed-out session touch behaves like a store error and does no
   let currentTime = now;
   const auth = new GitHubAuth({ ...options, now: () => currentTime });
   const { session } = await signIn(auth);
-  const headers = { Cookie: session };
 
   currentTime = now + 2 * 3_600_000;
   const failingTouch = new GitHubAuth({
@@ -1092,17 +970,10 @@ test("a failed or timed-out session touch behaves like a store error and does no
       },
     },
   });
-  const response = await failingTouch.handle(
-    request("/v1/session", { headers }),
+  await expectUnavailable(await failingTouch.handle(readSession(session)));
+  await expect(failingTouch.readPrincipal(readPools(session))).rejects.toThrow(
+    "write unavailable",
   );
-  expect(response.status).toBe(503);
-  expect(await response.json()).toEqual({
-    error: "authentication-unavailable",
-  });
-  expect(cookie(response, "__Host-bk-bunny-session")).toBeUndefined();
-  await expect(
-    failingTouch.readPrincipal(request("/v1/pools", { headers })),
-  ).rejects.toThrow("write unavailable");
 
   let observedSignal: AbortSignal | undefined;
   const stalledTouch = new GitHubAuth({
@@ -1117,14 +988,7 @@ test("a failed or timed-out session touch behaves like a store error and does no
       },
     },
   });
-  const timedOut = await stalledTouch.handle(
-    request("/v1/session", { headers }),
-  );
-  expect(timedOut.status).toBe(503);
-  expect(await timedOut.json()).toEqual({
-    error: "authentication-unavailable",
-  });
-  expect(cookie(timedOut, "__Host-bk-bunny-session")).toBeUndefined();
+  await expectUnavailable(await stalledTouch.handle(readSession(session)));
   expect(observedSignal?.aborted).toBe(true);
 });
 
@@ -1142,37 +1006,24 @@ test("supports custom idleSeconds and maxSeconds and never extends pre-migration
 
   // Minimum 900s idle window still slides on activity and caps at maxSeconds (1800s).
   currentTime = now + 600_000;
-  const renewed = await custom.handle(
-    request("/v1/session", { headers: { Cookie: session } }),
-  );
+  const renewed = await custom.handle(readSession(session));
   expect(renewed.status).toBe(200);
   expect(touches).toHaveLength(1);
-  expect(cookie(renewed, "__Host-bk-bunny-session")).toContain("Max-Age=900");
+  expect(cookie(renewed)).toContain("Max-Age=900");
 
   currentTime = now + 1_200_000;
-  const nearCap = await custom.handle(
-    request("/v1/session", { headers: { Cookie: session } }),
-  );
+  const nearCap = await custom.handle(readSession(session));
   expect(nearCap.status).toBe(200);
-  expect(cookie(nearCap, "__Host-bk-bunny-session")).toContain("Max-Age=600");
+  expect(cookie(nearCap)).toContain("Max-Age=600");
 
   currentTime = now + 1_800_000;
-  expect(
-    (
-      await custom.handle(
-        request("/v1/session", { headers: { Cookie: session } }),
-      )
-    ).status,
-  ).toBe(401);
+  expect((await custom.handle(readSession(session))).status).toBe(401);
 
   // Pre-migration session (absoluteExpiresAt === expiresAt) stays valid until expiry without sliding past it.
   currentTime = now;
-  const { session: legacySession } = await signIn(
-    new GitHubAuth({ ...options, now: () => currentTime }),
-  );
-  const legacyKey = createHash("sha256")
-    .update(legacySession.split("=")[1]!)
-    .digest("base64url");
+  const standard = () => new GitHubAuth({ ...options, now: () => currentTime });
+  const { session: legacySession } = await signIn(standard());
+  const legacyKey = sha256(legacySession.split("=")[1]!);
   const legacyRecord = records.get(legacyKey)!;
   const legacyExpiry = now + 3_600_000;
   records.set(legacyKey, {
@@ -1183,25 +1034,16 @@ test("supports custom idleSeconds and maxSeconds and never extends pre-migration
   touches.length = 0;
 
   currentTime = now + 1_800_000;
-  const activeLegacy = await new GitHubAuth({
-    ...options,
-    now: () => currentTime,
-  }).handle(request("/v1/session", { headers: { Cookie: legacySession } }));
+  const activeLegacy = await standard().handle(readSession(legacySession));
   expect(activeLegacy.status).toBe(200);
   expect(touches).toHaveLength(0);
   expect(records.get(legacyKey)?.expiresAt).toBe(legacyExpiry);
-  expect(cookie(activeLegacy, "__Host-bk-bunny-session")).toContain(
-    "Max-Age=1800",
-  );
+  expect(cookie(activeLegacy)).toContain("Max-Age=1800");
 
   currentTime = legacyExpiry;
-  expect(
-    (
-      await new GitHubAuth({ ...options, now: () => currentTime }).handle(
-        request("/v1/session", { headers: { Cookie: legacySession } }),
-      )
-    ).status,
-  ).toBe(401);
+  expect((await standard().handle(readSession(legacySession))).status).toBe(
+    401,
+  );
 
   expect(() => new GitHubAuth({ ...options, idleSeconds: 0 })).toThrow(
     "Invalid SESSION_IDLE_TIMEOUT_SECONDS",
@@ -1216,24 +1058,13 @@ test("logout does not extend the session before revoking it", async () => {
   let currentTime = now;
   const auth = new GitHubAuth({ ...options, now: () => currentTime });
   const { session } = await signIn(auth);
-  const { csrfToken } = (await (
-    await auth.handle(request("/v1/session", { headers: { Cookie: session } }))
-  ).json()) as { csrfToken: string };
+  const csrfToken = await readCsrf(auth, session);
   touches.length = 0;
 
   currentTime = now + 2 * 3_600_000;
-  const response = await auth.handle(
-    request("/auth/logout", {
-      method: "POST",
-      headers: {
-        Cookie: session,
-        Origin: publicUrl,
-        "X-CSRF-Token": csrfToken,
-      },
-    }),
-  );
+  const response = await auth.handle(logout(session, csrfToken));
   expect(response.status).toBe(204);
-  expect(cookie(response, "__Host-bk-bunny-session")).toContain("Max-Age=0");
+  expect(cookie(response)).toContain("Max-Age=0");
   expect(touches).toHaveLength(0);
 });
 
@@ -1292,9 +1123,7 @@ test("invite start requires a same-origin POST and binds only the digest to a va
   expect(accepted).toEqual([]);
   expect(requests).toEqual([]);
   expect((await auth.handle(callback(state, transaction))).status).toBe(302);
-  expect(accepted).toEqual([
-    createHash("sha256").update(invite).digest("base64url"),
-  ]);
+  expect(accepted).toEqual([sha256(invite)]);
   expect(JSON.stringify(logs)).not.toContain(invite);
   for (const { url, init } of requests) {
     expect(url).not.toContain(invite);
