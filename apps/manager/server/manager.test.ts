@@ -113,6 +113,29 @@ function scheduleBuildkiteJobs(
   parts.buildkite.listLiveJobs = client.listLiveJobs.bind(client);
 }
 
+const emptyCharts = {
+  instances: [],
+  cpuPercent: [],
+  ramBytes: [],
+  trafficBytes: [],
+  ephemeralStorageBytes: [],
+  ephemeralStorageLimitBytes: [],
+  volumeCapacity: [],
+  releases: [],
+};
+
+/** An account that allows pods of 8 vCPU and 32 GiB. */
+const largePodLimits = () =>
+  Response.json({
+    maxCpuMilliCoresPerPod: 8_000,
+    maxMemoryBytesPerPod: 32 * 2 ** 30,
+  });
+
+type LoggedEvent = {
+  event: string;
+  detail?: Record<string, string | number> | undefined;
+};
+
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 });
@@ -239,16 +262,7 @@ async function fixture(
     sessionFailure: false,
     smokePipelineUnavailable: false,
     charts: () =>
-      Promise.resolve({
-        instances: [],
-        cpuPercent: [],
-        ramBytes: [],
-        trafficBytes: [],
-        ephemeralStorageBytes: [],
-        ephemeralStorageLimitBytes: [],
-        volumeCapacity: [],
-        releases: [],
-      }) as ReturnType<
+      Promise.resolve(emptyCharts) as ReturnType<
         import("../../../packages/providers/bunny.ts").BunnyClient["getCharts"]
       >,
     release: async (): Promise<
@@ -365,9 +379,7 @@ async function fixture(
       ),
       checkKeyScopes: async () => [],
       listApps: async () => created.map((app) => ({ ...app })),
-      getApp: async () => {
-        throw new ProviderError("not-found");
-      },
+      getApp: failing("not-found"),
       getCharts: async () => providers.charts(),
       getSummary: async () => ({ monthlyCost: 1.25 }),
       getLogs: async (appId, query) => providers.logs(appId, query),
@@ -539,6 +551,13 @@ async function fixture(
     },
   };
 }
+
+/** A provider call that always fails with this error. */
+const failing =
+  (...error: ConstructorParameters<typeof ProviderError>) =>
+  async (): Promise<never> => {
+    throw new ProviderError(...error);
+  };
 
 /** The Bunny key is valid but lacks the scope for this call. */
 const keyForbidden = () =>
@@ -793,11 +812,7 @@ test("a queued scale operation rechecks the initiating team's current grants bef
   // Hold the scheduled pass until after the team has been edited.
   f.pump.kick = () => {};
   await f.admin.post("/v1/pools", newPool, 201);
-  await f.admin.put("/v1/policies/fleet", {
-    applicationQuota: 10,
-    fleetCeiling: 4,
-    revision: 0,
-  });
+  await f.admin.put("/v1/policies/fleet", fleetLimits(4));
   await f.edit({
     action: "add",
     login: "pending",
@@ -1229,9 +1244,7 @@ test("powered-off Jobs distinguishes external capacity, empty queues and a faile
   ]);
 
   f.advance(16_000);
-  f.providers.agents = async () => {
-    throw new ProviderError("unavailable");
-  };
+  f.providers.agents = failing("unavailable");
   expect(await waiting()).toMatchObject([
     { waitingReason: "Waiting in Buildkite" },
     { waitingReason: "Waiting in Buildkite" },
@@ -1244,9 +1257,7 @@ test("keeps provider gaps distinct from confirmed absence", async () => {
   const pool = async () =>
     (await readJson("/v1/pools/pool-a", { headers: { Cookie: session } })).pool;
 
-  providers.agents = async () => {
-    throw new ProviderError("unavailable");
-  };
+  providers.agents = failing("unavailable");
   expect(await pool()).toMatchObject({
     queueAgents: null,
     runners: [{ pods: [{ agent: "unknown" }] }],
@@ -1296,9 +1307,7 @@ test("keeps provider gaps distinct from confirmed absence", async () => {
   expect((await pool()).runners[0].pods[0].agent).toBe("unknown");
   // A 404 shows only that one registration is gone, not that the pod has none.
   advance(10_000);
-  providers.agent = async () => {
-    throw new ProviderError("not-found");
-  };
+  providers.agent = failing("not-found");
   expect((await pool()).runners[0].pods[0].agent).toBe("unknown");
   advance(10_000);
   const directReads = calls.direct;
@@ -1322,9 +1331,7 @@ test("keeps provider gaps distinct from confirmed absence", async () => {
   // A runner whose app is already gone has no pods; the rest of the pool stays observed.
   advance(10_000);
   providers.agents = async () => [registration()];
-  providers.overview = async () => {
-    throw new ProviderError("not-found");
-  };
+  providers.overview = failing("not-found");
   expect(await pool()).toMatchObject({
     status: "observed",
     observed: 1,
@@ -1335,9 +1342,7 @@ test("keeps provider gaps distinct from confirmed absence", async () => {
   advance(10_000);
   const observedAt = (await pool()).lastObservedAt;
   advance(10_000);
-  providers.overview = async () => {
-    throw new ProviderError("unauthorized");
-  };
+  providers.overview = failing("unauthorized");
   expect(await pool()).toMatchObject({
     status: "unknown",
     lastObservedAt: observedAt,
@@ -1375,6 +1380,12 @@ test("rate-limits sign-in starts and repeated denials per client address", async
     expect(await statusOf("/v1/session", { peer: "198.51.100.9" })).toBe(401);
   }
   const junk = { Cookie: `__Host-bk-bunny-session=${"A".repeat(43)}` };
+  const statuses = (paths: string[]) =>
+    Promise.all(
+      paths.map((path) =>
+        statusOf("/v1/" + path, { peer: "198.51.100.9", headers: junk }),
+      ),
+    );
   // Logout rejects these requests before reading the session.
   for (let attempt = 0; attempt < 120; attempt++) {
     expect(
@@ -1411,18 +1422,9 @@ test("rate-limits sign-in starts and repeated denials per client address", async
   expect(
     await statusOf("/v1/pools/pool-a/settings", { peer: "198.51.100.9" }),
   ).toBe(401);
-  expect(
-    await statusOf("/v1/metrics", { peer: "198.51.100.9", headers: junk }),
-  ).toBe(429);
-  expect(
-    await statusOf("/v1/stream", { peer: "198.51.100.9", headers: junk }),
-  ).toBe(429);
-  expect(
-    await statusOf("/v1/usage", { peer: "198.51.100.9", headers: junk }),
-  ).toBe(429);
-  expect(
-    await statusOf("/v1/budgets", { peer: "198.51.100.9", headers: junk }),
-  ).toBe(429);
+  expect(await statuses(["metrics", "stream", "usage", "budgets"])).toEqual(
+    Array(4).fill(429),
+  );
   expect(
     await statusOf("/v1/telemetry", {
       method: "POST",
@@ -1430,15 +1432,9 @@ test("rate-limits sign-in starts and repeated denials per client address", async
       headers: junk,
     }),
   ).toBe(400);
-  expect(
-    await statusOf("/v1/activity", { peer: "198.51.100.9", headers: junk }),
-  ).toBe(429);
-  expect(
-    await statusOf("/v1/releases", { peer: "198.51.100.9", headers: junk }),
-  ).toBe(429);
-  expect(
-    await statusOf("/v1/session", { peer: "198.51.100.9", headers: junk }),
-  ).toBe(429);
+  expect(await statuses(["activity", "releases", "session"])).toEqual(
+    Array(3).fill(429),
+  );
   expect(await statusOf("/v1/session", { peer: "198.51.100.9" })).toBe(401);
   expect(await statusOf("/auth/github/start", { peer: "198.51.100.9" })).toBe(
     302,
@@ -1684,9 +1680,7 @@ test("uses detailed agent status and keeps the matched container identity during
   expect(await alertKinds()).toContain("agent-disconnected");
 
   advance(10_000);
-  providers.status = async () => {
-    throw new ProviderError("unavailable");
-  };
+  providers.status = failing("unavailable");
   const unavailable = await fleet();
   const [pod] = unavailable.pools[0].runners[0].pods;
   expect(pod).toMatchObject({
@@ -1748,9 +1742,7 @@ test("preserves last-known agent and runner snapshots across brief Buildkite and
   // 2. Buildkite list fails 40s later: agentsReadable is false and agents-unknown alert fires,
   //    while lastKnownAgent preserves the idle observation and its timestamp.
   advance(40_000);
-  providers.agents = async () => {
-    throw new ProviderError("unavailable");
-  };
+  providers.agents = failing("unavailable");
   const bkDown = await fleet();
   expect(bkDown.pools[0]).toMatchObject({
     status: "observed",
@@ -1780,9 +1772,7 @@ test("preserves last-known agent and runner snapshots across brief Buildkite and
   // 3. Buildkite list returns, but GraphQL status fails: lastKnownAgent still retains the last confirmed idle state.
   advance(10_000);
   providers.agents = async () => [registration()];
-  providers.status = async () => {
-    throw new ProviderError("unavailable");
-  };
+  providers.status = failing("unavailable");
   const statusDown = await fleet();
   expect(statusDown.pools[0].runners[0].pods[0]).toMatchObject({
     agentStatusUnavailable: true,
@@ -1808,9 +1798,7 @@ test("preserves last-known agent and runner snapshots across brief Buildkite and
   const lastBunnyAt = statusDown.pools[0].lastObservedAt;
   advance(20_000);
   providers.status = async () => healthyStatus;
-  providers.overview = async () => {
-    throw new ProviderError("unavailable");
-  };
+  providers.overview = failing("unavailable");
   const bunnyDown = await fleet();
   expect(bunnyDown.pools[0]).toMatchObject({
     status: "unknown",
@@ -2373,9 +2361,7 @@ test("Fleet retains the recorded release during a manager read failure and times
     "UPDATE runners SET release_version = '0.1.0-pilot.4', state = 'starting'",
   );
   observe.run("UPDATE pools SET desired_version = '0.2.0'");
-  providers.agents = async () => {
-    throw new ProviderError("invalid-response");
-  };
+  providers.agents = failing("invalid-response");
   const session = await signIn(send);
   const fleet = () => readJson("/v1/fleet", { headers: { Cookie: session } });
   const first = await fleet();
@@ -2703,10 +2689,7 @@ test("a slow session lookup shrinks the provider wait so the fleet request still
 test("slow session and pool reads end in a 503 within the request budget", async () => {
   const f = await seededFixture();
   const session = await signIn(f.send);
-  const logged: Array<{
-    event: string;
-    detail?: Record<string, string | number> | undefined;
-  }> = [];
+  const logged: LoggedEvent[] = [];
   const slow = createManager({
     ...f.parts,
     fleetBudgetMs: 100,
@@ -2798,10 +2781,7 @@ test("database reads that finish in time still leave room for a partial response
 });
 
 test("a session store failure answers 503 and leaves the viewer signed in", async () => {
-  const logged: Array<{
-    event: string;
-    detail?: Record<string, string | number> | undefined;
-  }> = [];
+  const logged: LoggedEvent[] = [];
   const { send, statusOf, providers } = await seededFixture({
     log: (event, detail) => logged.push({ event, detail }),
   });
@@ -2905,6 +2885,20 @@ async function adminFixture(options: Parameters<typeof fixture>[0] = {}) {
   await f.lease.step();
   return { f, user: await signedIn(f.send) };
 }
+
+/** The first save of the fleet's capacity, on an account that allows 10 apps. */
+const fleetLimits = (fleetCeiling: number) => ({
+  applicationQuota: 10,
+  fleetCeiling,
+  revision: 0,
+});
+
+const fixedScaling = (fixedCount: number, shutdownQuietMinutes = 10) => ({
+  mode: "fixed",
+  fixedCount,
+  shutdownQuietMinutes,
+  runnerRefreshMinutes: null,
+});
 
 const newPool = {
   id: "pool-c",
@@ -3817,9 +3811,7 @@ test("pool creation refuses a pattern that would allocate an existing Bunny app 
     f.readRow("SELECT pool_id FROM pools WHERE pool_id = 'pool-c'"),
   ).toBeNull();
 
-  f.parts.bunny.listApps = async () => {
-    throw new ProviderError("unavailable");
-  };
+  f.parts.bunny.listApps = failing("unavailable");
   expect(await user.post("/v1/pools", newPool, 503)).toEqual({
     error: "app-inventory-unavailable",
     field: "namePattern",
@@ -3834,9 +3826,7 @@ test("pool creation refuses a pattern that would allocate an existing Bunny app 
     { id: "unrelated-3", name: "ci-linux-00", status: "active" },
   ];
   await user.post("/v1/pools", newPool, 201);
-  f.parts.bunny.listApps = async () => {
-    throw new ProviderError("unavailable");
-  };
+  f.parts.bunny.listApps = failing("unavailable");
   expect(await user.post("/v1/pools", newPool, 409)).toEqual({
     error: "pool-exists",
   });
@@ -3863,9 +3853,7 @@ test("pool configuration validates only changed patterns against Bunny app names
   });
   expect(persisted()).toEqual({ pattern: newPool.namePattern, revision: 0 });
 
-  f.parts.bunny.listApps = async () => {
-    throw new ProviderError("unavailable");
-  };
+  f.parts.bunny.listApps = failing("unavailable");
   const unavailable = await edit(revised);
   expect(unavailable.status).toBe(503);
   expect(await unavailable.json()).toEqual({
@@ -4087,13 +4075,9 @@ test("a fleet-capacity save kicks the control loop with the committed limits", a
   await user.get("/v1/policies/fleet");
   expect(kick).not.toHaveBeenCalled();
 
-  expect(
-    await user.put("/v1/policies/fleet", {
-      applicationQuota: 10,
-      fleetCeiling: 4,
-      revision: 0,
-    }),
-  ).toEqual({ revision: 1 });
+  expect(await user.put("/v1/policies/fleet", fleetLimits(4))).toEqual({
+    revision: 1,
+  });
   expect(kick).toHaveBeenCalledTimes(1);
   expect(await observed.promise).toEqual({
     revision: 1,
@@ -4139,18 +4123,10 @@ test("an Admin creates a pool, sets the fleet capacity and scales it through the
   );
 
   expect(await user.get("/v1/policies/fleet")).toMatchObject({ revision: 0 });
-  expect(
-    await user.put("/v1/policies/fleet", {
-      applicationQuota: 10,
-      fleetCeiling: 4,
-      revision: 0,
-    }),
-  ).toEqual({ revision: 1 });
-  await user.put(
-    "/v1/policies/fleet",
-    { applicationQuota: 10, fleetCeiling: 4, revision: 0 },
-    409,
-  );
+  expect(await user.put("/v1/policies/fleet", fleetLimits(4))).toEqual({
+    revision: 1,
+  });
+  await user.put("/v1/policies/fleet", fleetLimits(4), 409);
 
   const scale = () =>
     user.operate(
@@ -4898,11 +4874,7 @@ test("a live Buildkite queue move verifies both queues and keeps token repair sc
   await f.loop.stop();
   await f.lease.step();
   const user = await signedIn(f.send);
-  await user.put("/v1/policies/fleet", {
-    applicationQuota: 10,
-    fleetCeiling: 4,
-    revision: 0,
-  });
+  await user.put("/v1/policies/fleet", fleetLimits(4));
   await user.post(
     "/v1/pools",
     { ...newPool, scalingPolicy: fixedPolicy.policy },
@@ -5363,11 +5335,7 @@ test("an authorized replay returns its operation even after the pool has grown",
   await f.lease.step();
   const user = await signedIn(f.send);
   await user.post("/v1/pools", newPool, 201);
-  await user.put("/v1/policies/fleet", {
-    applicationQuota: 10,
-    fleetCeiling: 4,
-    revision: 0,
-  });
+  await user.put("/v1/policies/fleet", fleetLimits(4));
   const toZero = () =>
     user.operate(
       "pool-c",
@@ -5404,11 +5372,7 @@ test("with every pilot check recorded, a Manager can scale down, retire and repl
     verified: [...pilotGates],
   });
   await user.post("/v1/pools", newPool, 201);
-  await user.put("/v1/policies/fleet", {
-    applicationQuota: 10,
-    fleetCeiling: 4,
-    revision: 0,
-  });
+  await user.put("/v1/policies/fleet", fleetLimits(4));
   f.observe
     .run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at)
     VALUES ('runner-1', 'pool-c', 1, 'ci-linux-01', 'app-9', 'd', 'ready', 'k', 1)`);
@@ -5463,11 +5427,7 @@ test("with every pilot check recorded, a Manager can scale down, retire and repl
 test("the control loop turns a stored scaling policy into a system operation the engine runs", async () => {
   const { f, user } = await adminFixture({ writes: true });
   await user.post("/v1/pools", newPool, 201);
-  await user.put("/v1/policies/fleet", {
-    applicationQuota: 10,
-    fleetCeiling: 4,
-    revision: 0,
-  });
+  await user.put("/v1/policies/fleet", fleetLimits(4));
   // The policy editors land in the next step; store a Fixed policy directly.
   f.observe
     .run(`INSERT INTO capacity_policy (scope_kind, scope_id, revision, admin_ceiling, operating_maximum, scaling_json,
@@ -5520,12 +5480,7 @@ test("GitHub routing and Queue scaling work together on creation, policy saves a
     routingBackend: "github",
     scaling: { mode: "queue" },
   });
-  await save(1, {
-    mode: "fixed",
-    fixedCount: 1,
-    shutdownQuietMinutes: 0,
-    runnerRefreshMinutes: null,
-  });
+  await save(1, fixedScaling(1, 0));
   await save(2, queueScaling);
   await route(2);
   expect(await settings()).toMatchObject({
@@ -5583,12 +5538,7 @@ test("Queue scaling reserves its Buildkite queue across creation, policy edits a
   expect(
     await create({ ...newPool, id: "pool-e", namePattern: "third-%02d" }, 422),
   ).toMatchObject({ error: "queue-in-use" });
-  await save(2, {
-    mode: "fixed",
-    fixedCount: 1,
-    shutdownQuietMinutes: 0,
-    runnerRefreshMinutes: null,
-  });
+  await save(2, fixedScaling(1, 0));
   await move(1, queueId);
 });
 
@@ -5602,11 +5552,7 @@ test("Activity reports the agent warning when both agent status and queue metric
     { ...newPool, scalingPolicy: queueScaling },
     201,
   );
-  await user.put("/v1/policies/fleet", {
-    applicationQuota: 10,
-    fleetCeiling: 4,
-    revision: 0,
-  });
+  await user.put("/v1/policies/fleet", fleetLimits(4));
   f.observe
     .run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at)
     VALUES ('runner-a', 'pool-c', 1, 'ci-linux-01', 'app-a', 'sha256:fixture', 'ready', 'request-a', 1)`);
@@ -5630,12 +5576,7 @@ test("Activity reports the agent warning when both agent status and queue metric
 
 test("Create pool can save an initial scaling policy, checked against the ceiling", async () => {
   const { f, user } = await adminFixture({ writes: true });
-  const policy = {
-    mode: "fixed",
-    fixedCount: 4,
-    shutdownQuietMinutes: 10,
-    runnerRefreshMinutes: null,
-  };
+  const policy = fixedScaling(4);
   expect(
     await user.post("/v1/pools", { ...newPool, scalingPolicy: policy }, 400),
   ).toEqual({
@@ -5661,11 +5602,7 @@ test("Create pool can save an initial scaling policy, checked against the ceilin
     policyRevision: 1,
     scaling: { mode: "fixed", fixedCount: 1 },
   });
-  await user.put("/v1/policies/fleet", {
-    applicationQuota: 10,
-    fleetCeiling: 4,
-    revision: 0,
-  });
+  await user.put("/v1/policies/fleet", fleetLimits(4));
   await f.loop.pass();
   expect(
     f.readRows("SELECT kind, initiator_type AS initiator FROM operations"),
@@ -5679,19 +5616,10 @@ test("the fleet says when the operating maximum holds a pool below its scaling p
   await f.loop.stop();
   await f.lease.step();
   const user = await signedIn(f.send);
-  const policy = {
-    mode: "fixed",
-    fixedCount: 3,
-    shutdownQuietMinutes: 10,
-    runnerRefreshMinutes: null,
-  };
+  const policy = fixedScaling(3);
   try {
     await user.post("/v1/pools", { ...newPool, scalingPolicy: policy }, 201);
-    await user.put("/v1/policies/fleet", {
-      applicationQuota: 10,
-      fleetCeiling: 4,
-      revision: 0,
-    });
+    await user.put("/v1/policies/fleet", fleetLimits(4));
     await f.loop.pass();
     expect((await user.get("/v1/fleet")).pools[0]).not.toHaveProperty("capped");
 
@@ -5723,12 +5651,7 @@ test("turning a pool on reports its saved scaling policy, not the controller's l
     await power(true, 0, 202);
     await user.put("/v1/pools/pool-c/scaling-policy", {
       revision: 1,
-      policy: {
-        mode: "fixed",
-        fixedCount: 1,
-        shutdownQuietMinutes: 10,
-        runnerRefreshMinutes: null,
-      },
+      policy: fixedScaling(1),
     });
     const [pool] = (await user.get("/v1/fleet")).pools;
     expect(pool.control.policyNotice.issues).toContain(
@@ -5759,21 +5682,12 @@ test("fleet desired follows saved policy while an admitted runner is still start
   const saveFixed = async (fixedCount: number, revision: number) => {
     await user.put("/v1/pools/pool-c/scaling-policy", {
       revision,
-      policy: {
-        mode: "fixed",
-        fixedCount,
-        shutdownQuietMinutes: 10,
-        runnerRefreshMinutes: null,
-      },
+      policy: fixedScaling(fixedCount),
     });
   };
   try {
     await user.post("/v1/pools", newPool, 201);
-    await user.put("/v1/policies/fleet", {
-      applicationQuota: 10,
-      fleetCeiling: 2,
-      revision: 0,
-    });
+    await user.put("/v1/policies/fleet", fleetLimits(2));
     await saveFixed(1, 1);
     await f.loop.pass();
     const submitted = await get("/v1/pools/pool-c");
@@ -5834,20 +5748,11 @@ test("fleet desired counts shared capacity only once", async () => {
   ] as const) {
     await user.post("/v1/pools", { ...newPool, id, namePattern }, 201);
   }
-  await user.put("/v1/policies/fleet", {
-    applicationQuota: 10,
-    fleetCeiling: 2,
-    revision: 0,
-  });
+  await user.put("/v1/policies/fleet", fleetLimits(2));
   for (const id of ["pool-c", "pool-d"]) {
     await user.put(`/v1/pools/${id}/scaling-policy`, {
       revision: 1,
-      policy: {
-        mode: "fixed",
-        fixedCount: 2,
-        shutdownQuietMinutes: 10,
-        runnerRefreshMinutes: null,
-      },
+      policy: fixedScaling(2),
     });
   }
   await f.loop.pass();
@@ -5867,19 +5772,10 @@ test.each(["fleet", "pool"] as const)(
     await f.lease.step();
     const user = await signedIn(f.send);
     await user.post("/v1/pools", newPool, 201);
-    await user.put("/v1/policies/fleet", {
-      applicationQuota: 10,
-      fleetCeiling: 4,
-      revision: 0,
-    });
+    await user.put("/v1/policies/fleet", fleetLimits(4));
     await user.put("/v1/pools/pool-c/scaling-policy", {
       revision: 1,
-      policy: {
-        mode: "fixed",
-        fixedCount: 2,
-        shutdownQuietMinutes: 10,
-        runnerRefreshMinutes: null,
-      },
+      policy: fixedScaling(2),
     });
     const target = async () => {
       return (await user.get("/v1/pools/pool-c")).pool.desired;
@@ -5960,12 +5856,7 @@ test.each(["fleet", "pool"] as const)(
 );
 
 const fixedPolicy = {
-  policy: {
-    mode: "fixed",
-    fixedCount: 1,
-    shutdownQuietMinutes: 10,
-    runnerRefreshMinutes: null,
-  },
+  policy: fixedScaling(1),
   revision: 1,
 };
 
@@ -6145,10 +6036,7 @@ test("pool settings editors check role, revision and limits, and a lower ceiling
 });
 
 test("the manager surfaces an invalid scaling policy in the fleet, alerts and Activity while allowing it to be replaced", async () => {
-  const events: Array<{
-    event: string;
-    detail?: Record<string, string | number> | undefined;
-  }> = [];
+  const events: LoggedEvent[] = [];
   const { f, user } = await adminFixture({
     log: (event, detail) => events.push({ event, detail }),
   });
@@ -6215,12 +6103,7 @@ test("the manager surfaces an invalid scaling policy in the fleet, alerts and Ac
   expect(
     (
       await user.put("/v1/pools/pool-c/scaling-policy", {
-        policy: {
-          mode: "fixed",
-          fixedCount: 1,
-          shutdownQuietMinutes: 0,
-          runnerRefreshMinutes: null,
-        },
+        policy: fixedScaling(1, 0),
         revision: editable.policyRevision,
       })
     ).settings,
@@ -6241,10 +6124,7 @@ test("the manager surfaces an invalid scaling policy in the fleet, alerts and Ac
 
 test("a failed Bunny startup inventory check is logged and visible to installation-wide viewers before any operation", async () => {
   for (const grants of ["1234:admin:*", "1234:read-only:pool-a"]) {
-    const events: Array<{
-      event: string;
-      detail?: Record<string, string | number> | undefined;
-    }> = [];
+    const events: LoggedEvent[] = [];
     const f = await fixture({
       grants,
       log: (event, detail) => events.push({ event, detail }),
@@ -6284,20 +6164,13 @@ test("a failed Bunny startup inventory check is logged and visible to installati
 test.each([false, true])(
   "a successful operation inventory read clears the startup warning (late failure: %s)",
   async (lateFailure) => {
-    const events: Array<{
-      event: string;
-      detail?: Record<string, string | number> | undefined;
-    }> = [];
+    const events: LoggedEvent[] = [];
     const { f, user } = await adminFixture({
       writes: true,
       log: (event, detail) => events.push({ event, detail }),
     });
     await user.post("/v1/pools", newPool, 201);
-    await user.put("/v1/policies/fleet", {
-      applicationQuota: 10,
-      fleetCeiling: 4,
-      revision: 0,
-    });
+    await user.put("/v1/policies/fleet", fleetLimits(4));
 
     const inventory = f.parts.bunny.listApps;
     const started = Promise.withResolvers<void>();
@@ -8411,9 +8284,7 @@ test("a job read only establishes coverage for a completed sample with the same 
     });
   };
   f.advance(interval);
-  await collect(async () => {
-    throw new ProviderError("unavailable");
-  });
+  await collect(failing("unavailable"));
   expect(covered()).toEqual([]);
 
   f.advance(interval);
@@ -8698,12 +8569,7 @@ test("uses trial bounds until a Bunny ceiling is verified and retains verified b
   const { f, user } = await adminFixture({
     setupFetch: async (url) => {
       expect(url.pathname).toBe("/mc/limits");
-      return available
-        ? Response.json({
-            maxCpuMilliCoresPerPod: 8_000,
-            maxMemoryBytesPerPod: 32 * 2 ** 30,
-          })
-        : Response.json({}, { status: 403 });
+      return available ? largePodLimits() : Response.json({}, { status: 403 });
     },
   });
   const create = (limits: object, status = 200) =>
@@ -8928,69 +8794,58 @@ test("pool configuration API validates and persists extra containers and persist
     grants: "1234:admin:*",
     setupFetch: async (url) => {
       if (url.pathname.endsWith("/mc/limits")) {
-        return Response.json({
-          maxCpuMilliCoresPerPod: 8_000,
-          maxMemoryBytesPerPod: 32 * 2 ** 30,
-        });
+        return largePodLimits();
       }
       return Response.json({}, { status: 404 });
     },
   });
   const user = await signedIn(f.send);
   const config = "/v1/pools/pool-b/configuration";
-  const pgDigest = `sha256:${"f".repeat(64)}`;
+  const refuses = async (change: object, field: string) =>
+    expect(
+      await user.put(config, { revision: 0, ...change }, 400),
+    ).toMatchObject({ error: "invalid-field", field });
+  const postgres = {
+    name: "postgres",
+    registryId: "dockerhub",
+    image: {
+      namespace: "library",
+      name: "postgres",
+      tag: "16-alpine",
+      digest: `sha256:${"f".repeat(64)}`,
+    },
+  };
 
   // Over summed CPU maximum (7 + 2 = 9 > 8 cores) is rejected with exact message.
-  expect(
-    await user.put(
-      config,
-      {
-        revision: 0,
-        runnerResources: {
-          limits: { cpuMillis: 7_000, memoryMiB: 16_384 },
-          overrides: [],
-        },
-        extraContainers: [
-          {
-            name: "postgres",
-            registryId: "dockerhub",
-            image: {
-              namespace: "library",
-              name: "postgres",
-              tag: "16-alpine",
-              digest: pgDigest,
-            },
-            cpuMillis: 2_000,
-            memoryMiB: 4_096,
-            readinessProbe: { type: "tcp", port: 5432 },
-          },
-        ],
+  await refuses(
+    {
+      runnerResources: {
+        limits: { cpuMillis: 7_000, memoryMiB: 16_384 },
+        overrides: [],
       },
-      400,
-    ),
-  ).toMatchObject({
-    error: "invalid-field",
-    field: "extraContainers",
-  });
+      extraContainers: [
+        {
+          ...postgres,
+          cpuMillis: 2_000,
+          memoryMiB: 4_096,
+          readinessProbe: { type: "tcp", port: 5432 },
+        },
+      ],
+    },
+    "extraContainers",
+  );
 
   // Over volume cap (>2 volumes) is rejected.
-  expect(
-    await user.put(
-      config,
-      {
-        revision: 0,
-        volumes: [
-          { name: "v1", sizeGb: 10 },
-          { name: "v2", sizeGb: 10 },
-          { name: "v3", sizeGb: 10 },
-        ],
-      },
-      400,
-    ),
-  ).toMatchObject({
-    error: "invalid-field",
-    field: "volumes",
-  });
+  await refuses(
+    {
+      volumes: [
+        { name: "v1", sizeGb: 10 },
+        { name: "v2", sizeGb: 10 },
+        { name: "v3", sizeGb: 10 },
+      ],
+    },
+    "volumes",
+  );
 
   // Valid multi-container + volume layout persists encrypted at rest, never returns plaintext secrets, and preserves secrets across edits.
   const secretPassword = "pg-super-secret-value-98765";
@@ -9005,14 +8860,7 @@ test("pool configuration API validates and persists extra containers and persist
         },
         extraContainers: [
           {
-            name: "postgres",
-            registryId: "dockerhub",
-            image: {
-              namespace: "library",
-              name: "postgres",
-              tag: "16-alpine",
-              digest: pgDigest,
-            },
+            ...postgres,
             environment: {
               POSTGRES_USER: "ci",
               POSTGRES_PASSWORD: secretPassword,
@@ -9085,14 +8933,7 @@ test("pool configuration API validates and persists extra containers and persist
         revision: 1,
         extraContainers: [
           {
-            name: "postgres",
-            registryId: "dockerhub",
-            image: {
-              namespace: "library",
-              name: "postgres",
-              tag: "16-alpine",
-              digest: pgDigest,
-            },
+            ...postgres,
             keepEnvironmentKeys: ["POSTGRES_PASSWORD"],
             environment: { POSTGRES_USER: "ci_rotated" },
             cpuMillis: 1_500,
@@ -9138,6 +8979,14 @@ test("pool create and configuration routes reject multi-agent spawn > 1 while st
     }),
   );
   const user = await signedIn(f.send);
+  const refuses = async (change: object, field: string) =>
+    expect(
+      await user.put(
+        "/v1/pools/pool-b/configuration",
+        { revision: 0, ...change },
+        400,
+      ),
+    ).toMatchObject({ error: "invalid-field", field });
 
   // Existing legacy row still reads cleanly with spawn stripped.
   const cfgBody = await user.get("/v1/pools/pool-b/configuration");
@@ -9147,68 +8996,47 @@ test("pool create and configuration routes reject multi-agent spawn > 1 while st
   });
 
   // PUT rejects top-level spawn > 1, runnerResources.limits.spawn > 1, and extra container BUILDKITE_AGENT_SPAWN="2".
-  expect(
-    await user.put(
-      "/v1/pools/pool-b/configuration",
-      {
-        revision: 0,
-        spawn: 2,
-        runnerResources: {
-          limits: { cpuMillis: 500, memoryMiB: 1_024 },
-          overrides: [],
-        },
+  await refuses(
+    {
+      spawn: 2,
+      runnerResources: {
+        limits: { cpuMillis: 500, memoryMiB: 1_024 },
+        overrides: [],
       },
-      400,
-    ),
-  ).toMatchObject({
-    error: "invalid-field",
-    field: "spawn",
-  });
+    },
+    "spawn",
+  );
 
-  expect(
-    await user.put(
-      "/v1/pools/pool-b/configuration",
-      {
-        revision: 0,
-        runnerResources: {
-          limits: { cpuMillis: 500, memoryMiB: 1_024, agentSpawn: 3 },
-          overrides: [],
-        },
+  await refuses(
+    {
+      runnerResources: {
+        limits: { cpuMillis: 500, memoryMiB: 1_024, agentSpawn: 3 },
+        overrides: [],
       },
-      400,
-    ),
-  ).toMatchObject({
-    error: "invalid-field",
-    field: "runnerResources.limits.agentSpawn",
-  });
+    },
+    "runnerResources.limits.agentSpawn",
+  );
 
-  expect(
-    await user.put(
-      "/v1/pools/pool-b/configuration",
-      {
-        revision: 0,
-        extraContainers: [
-          {
-            name: "sidecar",
-            registryId: "dockerhub",
-            image: {
-              namespace: "library",
-              name: "postgres",
-              tag: "16-alpine",
-              digest: `sha256:${"c".repeat(64)}`,
-            },
-            environment: { BUILDKITE_AGENT_SPAWN: "2" },
-            cpuMillis: 500,
-            memoryMiB: 1_024,
+  await refuses(
+    {
+      extraContainers: [
+        {
+          name: "sidecar",
+          registryId: "dockerhub",
+          image: {
+            namespace: "library",
+            name: "postgres",
+            tag: "16-alpine",
+            digest: `sha256:${"c".repeat(64)}`,
           },
-        ],
-      },
-      400,
-    ),
-  ).toMatchObject({
-    error: "invalid-field",
-    field: "extraContainers[0].environment",
-  });
+          environment: { BUILDKITE_AGENT_SPAWN: "2" },
+          cpuMillis: 500,
+          memoryMiB: 1_024,
+        },
+      ],
+    },
+    "extraContainers[0].environment",
+  );
 
   // POST /v1/pools rejects spawnCount > 1 with HTTP 400.
   expect(
@@ -9421,9 +9249,7 @@ test("fleet limits reuse inventory, count packed runners and scope account usage
         applicationQuota: 2,
         inventory: { count: 3 },
       });
-      f.parts.bunny.listApps = async () => {
-        throw new ProviderError("forbidden", 403);
-      };
+      f.parts.bunny.listApps = failing("forbidden", 403);
       await f.checkInventoryAtStartup();
       const failed = await f.readJson("/v1/fleet", { headers });
       expect(failed.limits.account.inventory).toBeNull();
@@ -9468,10 +9294,7 @@ test("GET /v1/fleet includes each pool's scalingMode and effectiveOperatingMaxim
 });
 
 test("Bunny scope checks isolate keys and refresh every time, but warn only on changes or recurrence", async () => {
-  const events: Array<{
-    event: string;
-    detail?: Record<string, string | number> | undefined;
-  }> = [];
+  const events: LoggedEvent[] = [];
   const f = await fixture({
     grants: "1234:admin:*",
     log: (event, detail) => events.push({ event, detail }),
@@ -9588,10 +9411,7 @@ test("Bunny scope checks isolate keys and refresh every time, but warn only on c
 });
 
 test("startup Bunny permission probe logs missing Statistics with runbook, exposes Settings health check, alerts installation viewers, and clears after re-check", async () => {
-  const events: Array<{
-    event: string;
-    detail?: Record<string, string | number> | undefined;
-  }> = [];
+  const events: LoggedEvent[] = [];
   const f = await fixture({
     grants: "1234:admin:*",
     log: (event, detail) => events.push({ event, detail }),
@@ -9608,16 +9428,7 @@ test("startup Bunny permission probe logs missing Statistics with runbook, expos
   });
   f.parts.bunny.getCharts = async () => {
     if (statsForbidden) throw keyForbidden();
-    return {
-      instances: [],
-      cpuPercent: [],
-      ramBytes: [],
-      trafficBytes: [],
-      ephemeralStorageBytes: [],
-      ephemeralStorageLimitBytes: [],
-      volumeCapacity: [],
-      releases: [],
-    };
+    return emptyCharts;
   };
   f.parts.bunny.getSummary = async () => {
     if (statsForbidden) throw keyForbidden();
@@ -9739,10 +9550,7 @@ test("startup Bunny permission probe logs missing Statistics with runbook, expos
 });
 
 test("zero-app startup skips per-app probes, live 403 collection raises the specific Statistics alert (keeping transient errors), and live 200 clears it", async () => {
-  const events: Array<{
-    event: string;
-    detail?: Record<string, string | number> | undefined;
-  }> = [];
+  const events: LoggedEvent[] = [];
   const f = await fixture({
     grants: "1234:admin:*",
     log: (event, detail) => events.push({ event, detail }),
@@ -9782,16 +9590,7 @@ test("zero-app startup skips per-app probes, live 403 collection raises the spec
     if (appId === "app-a" && forbiddenA) throw keyForbidden();
     if (appId === "app-b" && forbiddenA)
       throw new ProviderError("unavailable", 503);
-    return {
-      instances: [],
-      cpuPercent: [],
-      ramBytes: [],
-      trafficBytes: [],
-      ephemeralStorageBytes: [],
-      ephemeralStorageLimitBytes: [],
-      volumeCapacity: [],
-      releases: [],
-    };
+    return emptyCharts;
   };
   f.parts.bunny.getSummary = async (appId) => {
     if (appId === "app-a" && forbiddenA) throw keyForbidden();
@@ -9838,16 +9637,7 @@ test("zero-app startup skips per-app probes, live 403 collection raises the spec
   let statsBlocked = true;
   f2.parts.bunny.getCharts = async () => {
     if (statsBlocked) throw keyForbidden();
-    return {
-      instances: [],
-      cpuPercent: [],
-      ramBytes: [],
-      trafficBytes: [],
-      ephemeralStorageBytes: [],
-      ephemeralStorageLimitBytes: [],
-      volumeCapacity: [],
-      releases: [],
-    };
+    return emptyCharts;
   };
   f2.parts.bunny.getSummary = async () => {
     if (statsBlocked) throw keyForbidden();
@@ -9977,10 +9767,7 @@ test("manager wires sliding session timeouts and rejects invalid session env var
 });
 
 test("GET /v1/fleet combines pools, control facts, capacity, and archived pools into one runBatch round trip and emits Server-Timing + fleet-request log", async () => {
-  const logged: Array<{
-    event: string;
-    detail?: Record<string, string | number> | undefined;
-  }> = [];
+  const logged: LoggedEvent[] = [];
   const f = await seededFixture({
     grants: "1234:admin:*",
     log: (event, detail) => logged.push({ event, detail }),
@@ -10088,12 +9875,8 @@ test("surfaces pool-level providerAuthErrors on Bunny and Buildkite 401/403 with
   const f = await seededFixture({ grants: "1234:read-only:pool-a" });
   const user = await signedInReader(f.send);
 
-  f.providers.overview = async () => {
-    throw new ProviderError("unauthorized", 401);
-  };
-  f.providers.agents = async () => {
-    throw new ProviderError("forbidden", 403);
-  };
+  f.providers.overview = failing("unauthorized", 401);
+  f.providers.agents = failing("forbidden", 403);
   const body = await user.get("/v1/fleet");
   expect(body.pools[0].providerAuthErrors).toEqual([
     { provider: "bunny", status: 401 },
@@ -10109,10 +9892,7 @@ test("surfaces pool-level providerAuthErrors on Bunny and Buildkite 401/403 with
 });
 
 test("isolates period job count query failures so GET /v1/fleet still succeeds with jobsRun null", async () => {
-  const logged: Array<{
-    event: string;
-    detail?: Record<string, string | number> | undefined;
-  }> = [];
+  const logged: LoggedEvent[] = [];
   const f = await seededFixture({
     grants: "1234:admin:*",
     log: (event, detail) => logged.push({ event, detail }),
@@ -10139,20 +9919,14 @@ test("isolates period job count query failures so GET /v1/fleet still succeeds w
 });
 
 test("remote builder validates endpoints and credential keys, seals at rest, preserves on edit, clears cleanly, and injects env into createRunnerApp", async () => {
-  const logged: Array<{
-    event: string;
-    detail?: Record<string, string | number> | undefined;
-  }> = [];
+  const logged: LoggedEvent[] = [];
   const f = await fixture({
     grants: "1234:admin:*",
     writes: true,
     log: (event, detail) => logged.push({ event, detail }),
     setupFetch: async (url) => {
       if (url.pathname.endsWith("/mc/limits")) {
-        return Response.json({
-          maxCpuMilliCoresPerPod: 8_000,
-          maxMemoryBytesPerPod: 32 * 2 ** 30,
-        });
+        return largePodLimits();
       }
       return Response.json({}, { status: 404 });
     },
@@ -10393,11 +10167,7 @@ test("remote builder validates endpoints and credential keys, seals at rest, pre
 
 test("POST /v1/pools/plan computes packing plans from live provider limits and pool configuration persists maxRunnersPerPod", async () => {
   const { f, user } = await adminFixture({
-    setupFetch: async () =>
-      Response.json({
-        maxCpuMilliCoresPerPod: 8_000,
-        maxMemoryBytesPerPod: 32 * 2 ** 30,
-      }),
+    setupFetch: async () => largePodLimits(),
   });
 
   // Unauthenticated request gets 401.
@@ -10615,11 +10385,7 @@ test("createManager wires live readPodPackingLimits into ControlLoop and Operati
   const f = await fixture({
     grants: "1234:admin:*",
     writes: true,
-    setupFetch: async () =>
-      Response.json({
-        maxCpuMilliCoresPerPod: 8_000,
-        maxMemoryBytesPerPod: 32 * 2 ** 30,
-      }),
+    setupFetch: async () => largePodLimits(),
   });
   const origCreate = f.parts.bunnyWrite.createRunnerApp;
   f.parts.bunnyWrite.createRunnerApp = async (request) => {
@@ -10630,11 +10396,7 @@ test("createManager wires live readPodPackingLimits into ControlLoop and Operati
   const user = await signedIn(f.send);
 
   // Fleet allows 20 runners across 10 apps; pool requests 10 Standard runners (2 vCPU / 8 GiB) with Fixed=10.
-  await user.put("/v1/policies/fleet", {
-    applicationQuota: 10,
-    fleetCeiling: 20,
-    revision: 0,
-  });
+  await user.put("/v1/policies/fleet", fleetLimits(20));
   await user.post(
     "/v1/pools",
     {
@@ -10646,12 +10408,7 @@ test("createManager wires live readPodPackingLimits into ControlLoop and Operati
         limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
         overrides: [],
       },
-      scalingPolicy: {
-        mode: "fixed",
-        fixedCount: 10,
-        shutdownQuietMinutes: 0,
-        runnerRefreshMinutes: null,
-      },
+      scalingPolicy: fixedScaling(10, 0),
     },
     201,
   );
@@ -10710,11 +10467,7 @@ test("a pool created with a legacy imageVariant runs the shared runner image and
     fleet.pools.find((p: { id: string }) => p.id === "pool-rust"),
   ).not.toHaveProperty("imageVariant");
 
-  await user.put("/v1/policies/fleet", {
-    revision: 0,
-    applicationQuota: 10,
-    fleetCeiling: 5,
-  });
+  await user.put("/v1/policies/fleet", fleetLimits(5));
   const scale = await f.send("/v1/pools/pool-rust/operations", {
     ...user.init({ action: "scale", runners: 1, revision: 1 }),
     headers: {
@@ -11517,11 +11270,7 @@ test("a GitHub-only manager scales from zero and dispatches jobs for two reposit
   );
   const user = await signedIn(f.send);
   const read = (path: string) => f.readJson(path, { headers: user.headers });
-  await user.put("/v1/policies/fleet", {
-    applicationQuota: 10,
-    fleetCeiling: 4,
-    revision: 0,
-  });
+  await user.put("/v1/policies/fleet", fleetLimits(4));
   expect(await read("/v1/setup/pool-options")).toMatchObject({
     buildkiteConfigured: false,
     clusters: null,
