@@ -2,6 +2,8 @@ import { expect, setSystemTime, test } from "bun:test";
 import {
   BuildkiteReadClient,
   BuildkiteWriteClient,
+  type AgentTokenWarningCode,
+  type BuildkiteRegistration,
   type BuildkiteLiveJob,
 } from "./buildkite.ts";
 import type { ApiMeter, ProviderFetch } from "./http.ts";
@@ -36,34 +38,73 @@ function firstRegistration() {
   };
 }
 
-async function withFixture(
-  handler: (request: Request) => Response | Promise<Response>,
-  exercise: (client: BuildkiteReadClient) => Promise<void>,
-  meter?: ApiMeter,
+type Handler = (request: Request) => Response | Promise<Response>;
+
+/** Serve provider requests locally, reporting the origin each was meant for. */
+async function serve(
+  handler: Handler,
+  exercise: (fetch: ProviderFetch) => Promise<void>,
 ) {
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: handler });
-  const fetch: ProviderFetch = (upstream, init) => {
-    const headers = new Headers(init.headers);
-    headers.set("X-Fixture-Origin", upstream.origin);
-    const local = new URL(server.url);
-    local.pathname = upstream.pathname;
-    local.search = upstream.search;
-    return globalThis.fetch(local, { ...init, headers });
-  };
-
   try {
-    await exercise(
+    await exercise((upstream, init) => {
+      const headers = new Headers(init.headers);
+      headers.set("X-Fixture-Origin", upstream.origin);
+      const local = new URL(server.url);
+      local.pathname = upstream.pathname;
+      local.search = upstream.search;
+      return globalThis.fetch(local, { ...init, headers });
+    });
+  } finally {
+    await server.stop(true);
+  }
+}
+
+const withFixture = (
+  handler: Handler,
+  exercise: (client: BuildkiteReadClient) => Promise<void>,
+  meter?: ApiMeter,
+) =>
+  serve(handler, (fetch) =>
+    exercise(
       new BuildkiteReadClient({
         organization,
         token,
         fetch,
         ...(meter ? { meter } : {}),
       }),
-    );
-  } finally {
-    await server.stop(true);
-  }
-}
+    ),
+  );
+
+const expectFailure = (read: Promise<unknown>, kind = "invalid-response") =>
+  expect(read).rejects.toMatchObject({ kind });
+
+type ReplyExtras = { errors?: unknown[]; headers?: Record<string, string> };
+
+const graphql = async (request: Request) =>
+  (await request.json()) as {
+    query: string;
+    variables: Record<string, unknown>;
+  };
+
+const agentsPage = (agents: unknown[], next?: string) =>
+  Response.json(agents, {
+    headers: next ? { Link: `<${next}>; rel="next"` } : {},
+  });
+
+const projectedAgent: BuildkiteRegistration = {
+  id: firstId,
+  graphqlId,
+  name: "ci-linux-01",
+  queue: "ci-linux",
+  connectionState: "connected",
+  bunnyAppId: "app-01",
+  bunnyPodId: "pod-01",
+  bunnyRegion: "R1",
+  runnerRelease: "0.1.0-pilot.1",
+  jobId,
+  lastJobFinishedAt: "2026-11-28T08:00:00Z",
+};
 
 test("follows same-queue pagination and projects only needed registration data", async () => {
   const requests: (string | null)[][] = [];
@@ -85,9 +126,7 @@ test("follows same-queue pagination and projects only needed registration data",
         const link = `<${next}>; title="more, then done"; rel="prev next", <${next}>; rel="last"`;
         return Response.json(
           [{ ...firstRegistration(), creator: { email: "ignored" } }],
-          {
-            headers: { Link: link },
-          },
+          { headers: { Link: link } },
         );
       }
       return Response.json([
@@ -106,19 +145,7 @@ test("follows same-queue pagination and projects only needed registration data",
     },
     async (client) => {
       const agents = await client.listAgents(queueId);
-      expect(agents[0]).toEqual({
-        id: firstId,
-        graphqlId,
-        name: "ci-linux-01",
-        queue: "ci-linux",
-        connectionState: "connected",
-        bunnyAppId: "app-01",
-        bunnyPodId: "pod-01",
-        bunnyRegion: "R1",
-        runnerRelease: "0.1.0-pilot.1",
-        jobId,
-        lastJobFinishedAt: "2026-11-28T08:00:00Z",
-      });
+      expect(agents[0]).toEqual(projectedAgent);
       expect(agents[1]).toMatchObject({
         id: secondId,
         bunnyAppId: "app-02",
@@ -189,14 +216,10 @@ test.each([
     await withFixture(
       () => {
         requests += 1;
-        return Response.json([firstRegistration()], {
-          headers: { Link: `<${next}>; rel="next"` },
-        });
+        return agentsPage([firstRegistration()], next);
       },
       async (client) => {
-        await expect(client.listAgents(queueId)).rejects.toMatchObject({
-          kind: "invalid-response",
-        });
+        await expectFailure(client.listAgents(queueId));
       },
     );
     expect(requests).toBe(1);
@@ -204,34 +227,25 @@ test.each([
 );
 
 test("an agent's running job carries the pipeline and build a forced replacement cancels it by", async () => {
-  await withFixture(
-    () =>
-      Response.json({
-        ...firstRegistration(),
-        job: {
-          id: jobId,
-          graphql_id: "fixture-graphql-job",
-          build_url: `https://api.buildkite.com/v2/organizations/${organization}/pipelines/example-pipeline/builds/42`,
-        },
-      }),
-    async (client) => {
-      expect((await client.getAgent(firstId)).job).toEqual({
+  const build_url = `https://api.buildkite.com/v2/organizations/${organization}/pipelines/example-pipeline/builds/42`;
+  const job = { id: jobId, graphql_id: "fixture-graphql-job", build_url };
+  await withRegistration(
+    unexpectedRead,
+    async (_client, agent) => {
+      expect(agent.job).toEqual({
         pipelineSlug: "example-pipeline",
         buildNumber: 42,
         jobId,
         graphqlId: "fixture-graphql-job",
       });
     },
+    { ...firstRegistration(), job },
   );
   // A job without a build it can be canceled through has no reference.
-  await withFixture(
-    () => Response.json(firstRegistration()),
-    async (client) => {
-      const agent = await client.getAgent(firstId);
-      expect(agent.jobId).toBe(jobId);
-      expect(agent.job).toBeUndefined();
-    },
-  );
+  await withRegistration(unexpectedRead, async (_client, agent) => {
+    expect(agent.jobId).toBe(jobId);
+    expect(agent.job).toBeUndefined();
+  });
 });
 
 test("loads an offline agent directly by its immutable ID", async () => {
@@ -290,10 +304,9 @@ test("reconciles known IDs skipped when a registration disappears between pages"
       const items = registrations.slice((page - 1) * perPage, page * perPage);
       if (page === 1) {
         registrations = registrations.slice(1);
-        const next = `<${restOrigin}${agentsPath}?page=2>; rel="next"`;
-        return Response.json(items, { headers: { Link: next } });
+        return agentsPage(items, `${restOrigin}${agentsPath}?page=2`);
       }
-      return Response.json(items);
+      return agentsPage(items);
     },
     async (client) => {
       const { listed, directlyChecked } = await client.reconcileAgents(
@@ -321,9 +334,10 @@ test("propagates a failed direct read during agent reconciliation", async () => 
         ? Response.json([])
         : new Response(null, { status: 403 }),
     async (client) => {
-      await expect(
+      await expectFailure(
         client.reconcileAgents(queueId, [secondId]),
-      ).rejects.toMatchObject({ kind: "forbidden" });
+        "forbidden",
+      );
     },
   );
 });
@@ -342,6 +356,34 @@ function graphqlAgent() {
   };
 }
 
+const agentReply = (
+  fields: Record<string, unknown> = {},
+  { errors, headers = {} }: ReplyExtras = {},
+) =>
+  Response.json(
+    { data: { agent: { ...graphqlAgent(), ...fields } }, errors },
+    { headers },
+  );
+
+const jobEdges = (nodes: unknown[]) => nodes.map((node) => ({ node }));
+
+const unexpectedRead = () => new Response("unexpected", { status: 500 });
+
+/** Read the first registration over REST, then answer GraphQL with `reply`. */
+const withRegistration = (
+  reply: Handler,
+  exercise: (
+    client: BuildkiteReadClient,
+    registration: BuildkiteRegistration,
+  ) => Promise<void>,
+  registration: object = firstRegistration(),
+) =>
+  withFixture(
+    (request) =>
+      request.method === "GET" ? Response.json(registration) : reply(request),
+    async (client) => exercise(client, await client.getAgent(firstId)),
+  );
+
 test("uses a scoped GraphQL read to keep a restricted busy agent distinct from idle and offline", async () => {
   const activitySamples = [
     { isRunningJob: true },
@@ -355,9 +397,8 @@ test("uses a scoped GraphQL read to keep a restricted busy agent distinct from i
   const graphRequests: (string | null)[][] = [];
   const requestBodies: unknown[] = [];
 
-  await withFixture(
+  await withRegistration(
     async (request) => {
-      if (request.method === "GET") return Response.json(firstRegistration());
       const sample = activitySamples[graphRequests.length];
       graphRequests.push([
         new URL(request.url).pathname,
@@ -366,12 +407,9 @@ test("uses a scoped GraphQL read to keep a restricted busy agent distinct from i
         request.headers.get("Content-Type"),
       ]);
       requestBodies.push(await request.json());
-      return Response.json({
-        data: { agent: { ...graphqlAgent(), ...sample } },
-      });
+      return agentReply(sample);
     },
-    async (client) => {
-      const registration = await client.getAgent(firstId);
+    async (client, registration) => {
       const statuses = [];
       for (const _sample of activitySamples)
         statuses.push(await client.getAgentStatus(registration));
@@ -413,52 +451,36 @@ test("uses a scoped GraphQL read to keep a restricted busy agent distinct from i
 
 test("accepts a null pause timeout only when the GraphQL agent is unpaused", async () => {
   let paused = false;
-  await withFixture(
-    (request) => {
-      if (request.method === "GET") return Response.json(firstRegistration());
-      const agent = {
-        ...graphqlAgent(),
+  await withRegistration(
+    () =>
+      agentReply({
         paused,
         pausedAt: null,
         pausedNote: null,
         pausedTimeoutInMinutes: null,
-      };
-      return Response.json({ data: { agent } });
-    },
-    async (client) => {
-      const registration = await client.getAgent(firstId);
+      }),
+    async (client, registration) => {
       expect(await client.getAgentStatus(registration)).toMatchObject({
         activity: { kind: "idle" },
         paused: false,
         pausedTimeoutInMinutes: null,
       });
       paused = true;
-      await expect(client.getAgentStatus(registration)).rejects.toMatchObject({
-        kind: "invalid-response",
-      });
+      await expectFailure(client.getAgentStatus(registration));
     },
   );
 });
 
 test("rejects mismatched and partial GraphQL results without returning error payloads", async () => {
   const graphResponses = [
-    { data: { agent: { ...graphqlAgent(), uuid: secondId } } },
-    {
-      data: { agent: graphqlAgent() },
-      errors: [{ message: "private provider error" }],
-    },
+    agentReply({ uuid: secondId }),
+    agentReply({}, { errors: [{ message: "private provider error" }] }),
   ];
 
-  await withFixture(
-    (request) => {
-      if (request.method === "GET") return Response.json(firstRegistration());
-      return Response.json(graphResponses.shift());
-    },
-    async (client) => {
-      const registration = await client.getAgent(firstId);
-      await expect(client.getAgentStatus(registration)).rejects.toMatchObject({
-        kind: "invalid-response",
-      });
+  await withRegistration(
+    () => graphResponses.shift() ?? unexpectedRead(),
+    async (client, registration) => {
+      await expectFailure(client.getAgentStatus(registration));
       await expect(client.getAgentStatus(registration)).rejects.toThrow(
         "Provider read failed (invalid-response)",
       );
@@ -466,47 +488,60 @@ test("rejects mismatched and partial GraphQL results without returning error pay
   );
 });
 
+const startedAt = "2026-11-28T08:01:00Z";
+const runnableAt = "2026-11-28T08:00:00Z";
+const finishedAt = "2026-11-28T08:03:00Z";
+const finishedNode = {
+  uuid: jobId,
+  agent: { uuid: firstId },
+  runnableAt,
+  startedAt,
+  finishedAt,
+  state: "FINISHED",
+  passed: false,
+  softFailed: true,
+  build: { uuid: secondId, number: 7, branch: "fix/tests" },
+  pipeline: {
+    name: "App CI",
+    slug: "app",
+    repository: { url: "git@github.com:org/app.git" },
+  },
+  label: null,
+  step: { key: "unit" },
+  url: "https://buildkite.com/org/app/builds/7#" + jobId,
+  exitStatus: "0",
+};
+const canceledNode = {
+  ...finishedNode,
+  uuid: canceledJobId,
+  state: "CANCELED",
+  finishedAt: null,
+  canceledAt: finishedAt,
+  exitStatus: "-1",
+  signal: "SIGTERM",
+  signalReason: "AGENT_STOP",
+  build: { ...finishedNode.build, canceledBy: { name: "Example User" } },
+};
+
 test("reads completed command facts only from the requested Buildkite registration", async () => {
-  const startedAt = "2026-11-28T08:01:00Z";
-  const runnableAt = "2026-11-28T08:00:00Z";
-  const finishedAt = "2026-11-28T08:03:00Z";
-  const node = {
-    uuid: jobId,
-    agent: { uuid: firstId },
-    runnableAt,
-    startedAt,
-    finishedAt,
-    state: "FINISHED",
-    passed: false,
-    softFailed: true,
-    build: { uuid: secondId, number: 7, branch: "fix/tests" },
-    pipeline: {
-      name: "App CI",
-      slug: "app",
-      repository: { url: "git@github.com:org/app.git" },
-    },
-    label: null,
-    step: { key: "unit" },
-    url: "https://buildkite.com/org/app/builds/7#" + jobId,
-    exitStatus: "0",
-  };
-  const canceled = {
-    ...node,
-    uuid: canceledJobId,
-    state: "CANCELED",
-    finishedAt: null,
-    canceledAt: finishedAt,
-    exitStatus: "-1",
-    signal: "SIGTERM",
-    signalReason: "AGENT_STOP",
-    build: { ...node.build, canceledBy: { name: "Example User" } },
+  const node = finishedNode;
+  const projected = {
+    source: "buildkite" as const,
+    buildId: secondId,
+    buildNumber: 7,
+    branch: "fix/tests",
+    pipelineName: "App CI",
+    pipelineSlug: "app",
+    repository: "org/app",
+    label: "unit",
+    webUrl: node.url,
+    runnableAt: Date.parse(runnableAt),
+    startedAt: Date.parse(startedAt),
+    finishedAt: Date.parse(finishedAt),
   };
   await withFixture(
     async (request) => {
-      const body = (await request.json()) as {
-        query: string;
-        variables: Record<string, string>;
-      };
+      const body = await graphql(request);
       if (body.query.includes("SharedAnalyticsJobs")) {
         expect(body.variables).toEqual({
           s0: organization + "/" + jobId,
@@ -523,7 +558,7 @@ test("reads completed command facts only from the requested Buildkite registrati
         return Response.json({
           data: {
             j0: { ...node, agent },
-            j2: { ...canceled, agent },
+            j2: { ...canceledNode, agent },
             j3: { ...node, uuid: secondId, state: "RUNNING", agent },
             j4: { ...node, uuid: firstId, agent },
             j5: {
@@ -544,22 +579,16 @@ test("reads completed command facts only from the requested Buildkite registrati
       expect(body.query).toContain(
         "label url exitStatus signal signalReason step { key }",
       );
-      return Response.json({
-        data: {
-          agent: {
-            id: graphqlId,
-            uuid: firstId,
-            connectedAt: runnableAt,
-            jobs: {
-              pageInfo: { hasNextPage: true },
-              edges: [
-                { node },
-                { node: { ...node, agent: { uuid: secondId } } },
-                { node: { ...node, state: "RUNNING" } },
-                { node: canceled },
-              ],
-            },
-          },
+      return agentReply({
+        connectedAt: runnableAt,
+        jobs: {
+          pageInfo: { hasNextPage: true },
+          edges: jobEdges([
+            node,
+            { ...node, agent: { uuid: secondId } },
+            { ...node, state: "RUNNING" },
+            canceledNode,
+          ]),
         },
       });
     },
@@ -569,44 +598,22 @@ test("reads completed command facts only from the requested Buildkite registrati
         complete: false,
         jobs: [
           {
-            source: "buildkite",
-            buildId: secondId,
-            buildNumber: 7,
-            branch: "fix/tests",
-            pipelineName: "App CI",
-            pipelineSlug: "app",
-            repository: "org/app",
-            label: "unit",
-            webUrl: node.url,
+            ...projected,
             exitStatus: 0,
             signal: null,
             signalReason: null,
             canceledBy: null,
             id: jobId,
             outcome: "soft-failed",
-            runnableAt: Date.parse(runnableAt),
-            startedAt: Date.parse(startedAt),
-            finishedAt: Date.parse(finishedAt),
           },
           {
-            source: "buildkite",
-            buildId: secondId,
-            buildNumber: 7,
-            branch: "fix/tests",
-            pipelineName: "App CI",
-            pipelineSlug: "app",
-            repository: "org/app",
-            label: "unit",
-            webUrl: node.url,
+            ...projected,
             exitStatus: -1,
             signal: "SIGTERM",
             signalReason: "agent_stop",
             canceledBy: "Example User",
             id: canceledJobId,
             outcome: "canceled",
-            runnableAt: Date.parse(runnableAt),
-            startedAt: Date.parse(startedAt),
-            finishedAt: Date.parse(finishedAt),
           },
         ],
       });
@@ -638,14 +645,12 @@ test("reads completed command facts only from the requested Buildkite registrati
 test("reserves low GraphQL quota for status reads and stops retrying analytics", async () => {
   let statusReads = 0;
   let jobReads = 0;
-  await withFixture(
+  await withRegistration(
     async (request) => {
-      if (request.method === "GET") return Response.json(firstRegistration());
-      const { query } = (await request.json()) as { query: string };
-      if (query.includes("AgentStatus")) {
+      if ((await graphql(request)).query.includes("AgentStatus")) {
         statusReads++;
-        return Response.json(
-          { data: { agent: graphqlAgent() } },
+        return agentReply(
+          {},
           {
             headers: {
               "RateLimit-User-Remaining": "900",
@@ -660,16 +665,11 @@ test("reserves low GraphQL quota for status reads and stops retrying analytics",
         { status: 429, headers: { "Retry-After": "0" } },
       );
     },
-    async (client) => {
-      const registration = await client.getAgent(firstId);
-      await expect(client.getAgentJobs(registration)).rejects.toMatchObject({
-        kind: "rate-limited",
-      });
+    async (client, registration) => {
+      await expectFailure(client.getAgentJobs(registration), "rate-limited");
       expect(jobReads).toBe(1);
       await client.getAgentStatus(registration);
-      await expect(client.getAgentJobs(registration)).rejects.toMatchObject({
-        kind: "rate-limited",
-      });
+      await expectFailure(client.getAgentJobs(registration), "rate-limited");
       await client.getAgentStatus(registration);
       expect(statusReads).toBe(2);
       expect(jobReads).toBe(1);
@@ -677,13 +677,11 @@ test("reserves low GraphQL quota for status reads and stops retrying analytics",
   );
 
   for (const remaining of ["3950", "4160"]) {
-    await withFixture(
+    await withRegistration(
       async (request) => {
-        if (request.method === "GET") return Response.json(firstRegistration());
-        const { query } = (await request.json()) as { query: string };
-        expect(query).toContain("AgentStatus");
-        return Response.json(
-          { data: { agent: graphqlAgent() } },
+        expect((await graphql(request)).query).toContain("AgentStatus");
+        return agentReply(
+          {},
           {
             headers: {
               "RateLimit-Remaining": remaining,
@@ -692,12 +690,9 @@ test("reserves low GraphQL quota for status reads and stops retrying analytics",
           },
         );
       },
-      async (client) => {
-        const registration = await client.getAgent(firstId);
+      async (client, registration) => {
         await client.getAgentStatus(registration);
-        await expect(client.getAgentJobs(registration)).rejects.toMatchObject({
-          kind: "rate-limited",
-        });
+        await expectFailure(client.getAgentJobs(registration), "rate-limited");
       },
     );
   }
@@ -732,17 +727,26 @@ const preflightScope = {
 const preflightQueuePath = `/v2/organizations/${organization}/clusters/${preflightQueue.clusterId}/queues/${queueId}`;
 const preflightScopePath = `/v2/organizations/${organization}/clusters/${preflightQueue.clusterId}/tokens/${secondId}`;
 
-function preflightFixture({
-  identity = () => Response.json(preflightIdentity),
-  queue = () => Response.json(preflightQueueEntry),
-  scope = () => Response.json(preflightScope),
-  tokenReadTimeoutMs,
-}: {
-  identity?: (signal: AbortSignal) => Promise<Response> | Response;
-  queue?: () => Response;
-  scope?: () => Response;
-  tokenReadTimeoutMs?: number;
-} = {}) {
+/** A bare status, the valid record with fields changed, or a whole response. */
+type PreflightReply =
+  | number
+  | Record<string, unknown>
+  | ((signal: AbortSignal) => Promise<Response> | Response);
+
+async function preflight(
+  {
+    identity = {},
+    queue = {},
+    scope = {},
+    tokenReadTimeoutMs,
+  }: {
+    identity?: PreflightReply;
+    queue?: PreflightReply;
+    scope?: PreflightReply;
+    tokenReadTimeoutMs?: number;
+  } = {},
+  purpose?: "queue-move",
+) {
   const reads: string[] = [];
   const agentToken = "fake-agent-credential";
   const client = new BuildkiteReadClient({
@@ -751,38 +755,68 @@ function preflightFixture({
     ...(tokenReadTimeoutMs !== undefined ? { tokenReadTimeoutMs } : {}),
     async fetch(url, init) {
       reads.push(url.pathname);
+      const answer = (record: object, reply: PreflightReply) => {
+        if (typeof reply === "function") return reply(init.signal!);
+        return typeof reply === "number"
+          ? new Response(null, { status: reply })
+          : Response.json({ ...record, ...reply });
+      };
       expect(init.method).toBe("GET");
       expect(init.redirect).toBe("error");
       const authorization = new Headers(init.headers).get("Authorization");
       if (url.pathname === "/v3/token") {
         expect(url.origin).toBe(restOrigin.replace("api.", "agent."));
         expect(authorization).toBe(`Token ${agentToken}`);
-        return identity(init.signal!);
+        return answer(preflightIdentity, identity);
       }
       expect(url.origin).toBe(restOrigin);
       expect(authorization).toBe(`Bearer ${token}`);
-      if (url.pathname === preflightQueuePath) return queue();
+      if (url.pathname === preflightQueuePath)
+        return answer(preflightQueueEntry, queue);
       expect(url.pathname).toBe(preflightScopePath);
       expect(url.searchParams.get("include_revoked")).toBe("true");
-      return scope();
+      return answer(preflightScope, scope);
     },
   });
-  return {
-    reads,
-    run: (purpose?: "queue-move") =>
-      client.preflightAgentToken(
-        agentToken,
-        preflightQueue,
-        new AbortController().signal,
-        () => Date.UTC(2030, 0, 1),
-        purpose,
-      ),
-  };
+  const result = await client.preflightAgentToken(
+    agentToken,
+    preflightQueue,
+    new AbortController().signal,
+    () => Date.UTC(2030, 0, 1),
+    purpose,
+  );
+  return { reads, result };
 }
 
+type PreflightWarning = [code: AgentTokenWarningCode, text: string];
+
+/** Every warning appears as text and, in the same order, as a coded detail. */
+function preflightWarnings(...expected: PreflightWarning[]) {
+  const messages = expected.map(([, text]) => expect.stringContaining(text));
+  return {
+    warnings: messages,
+    warningDetails: expected.map(([code], index) => ({
+      code,
+      message: messages[index],
+    })),
+  };
+}
+const unverifiedRegistration: PreflightWarning = [
+  "token-unverified",
+  "first runner registration",
+];
+const dispatchPaused: PreflightWarning = [
+  "queue-dispatch-paused",
+  "dispatch is paused",
+];
+const unverifiedRestrictions: PreflightWarning = [
+  "token-unverified",
+  "could not verify the agent token’s restrictions",
+];
+
 test("preflights a token through read-only identity, queue and token scope requests", async () => {
-  const { reads, run } = preflightFixture();
-  expect(await run()).toEqual({ status: "verified", warnings: [] });
+  const { reads, result } = await preflight();
+  expect(result).toEqual({ status: "verified", warnings: [] });
   expect(reads.sort()).toEqual(
     ["/v3/token", preflightQueuePath, preflightScopePath].sort(),
   );
@@ -792,253 +826,155 @@ test.each([
   [
     "wrong organization",
     { organization_slug: "other-fixture-org" },
-    "agent-token-organization-mismatch",
+    "organization-mismatch",
   ],
-  ["wrong cluster", { cluster_uuid: jobId }, "agent-token-cluster-mismatch"],
+  ["wrong cluster", { cluster_uuid: jobId }, "cluster-mismatch"],
   [
     "wrong identity queue key",
     { organization_queue_key: "other-fixture-queue" },
-    "agent-token-queue-mismatch",
+    "queue-mismatch",
   ],
   [
     "unclustered token",
     { token_type: "unclustered", cluster_uuid: "" },
-    "agent-token-unclustered",
+    "unclustered",
   ],
-  [
-    "legacy token",
-    { token_type: "legacy", cluster_uuid: "" },
-    "agent-token-unclustered",
-  ],
-] as const)(
-  "rejects %s before the token scope read",
-  async (_case, fields, code) => {
-    const { reads, run } = preflightFixture({
-      identity: () => Response.json({ ...preflightIdentity, ...fields }),
-    });
-    expect(await run()).toMatchObject({ status: "rejected", code });
-    expect(reads).not.toContain(preflightScopePath);
-  },
-);
+  ["legacy token", { token_type: "legacy", cluster_uuid: "" }, "unclustered"],
+])("rejects %s before the token scope read", async (_case, identity, code) => {
+  const { reads, result } = await preflight({ identity });
+  expect(result).toMatchObject({
+    status: "rejected",
+    code: `agent-token-${code}`,
+  });
+  expect(reads).not.toContain(preflightScopePath);
+});
 
 test("rejects a mismatched identity queue UUID even when scope is forbidden and the key is absent", async () => {
-  const { reads, run } = preflightFixture({
-    identity: () =>
-      Response.json({
-        ...preflightIdentity,
-        organization_queue_key: "",
-        organization_queue_uuid: jobId,
-      }),
-    scope: () => new Response(null, { status: 403 }),
+  const { reads, result } = await preflight({
+    identity: { organization_queue_key: "", organization_queue_uuid: jobId },
+    scope: 403,
   });
-  expect(await run()).toMatchObject({
+  expect(result).toMatchObject({
     status: "rejected",
     code: "agent-token-queue-mismatch",
   });
   expect(reads).not.toContain(preflightScopePath);
 });
 
-test("marks a malformed identity queue UUID as unverified", async () => {
-  const { reads, run } = preflightFixture({
-    identity: () =>
-      Response.json({
-        ...preflightIdentity,
-        organization_queue_uuid: "malformed-queue-uuid",
-      }),
-  });
-  expect(await run()).toMatchObject({ status: "unverified" });
-  expect(reads).toContain(preflightScopePath);
-});
-
 test.each([
+  ["absent queue", { identity: 503, queue: 404 }, "queue-missing"],
+  ["hosted queue", { identity: 503, queue: { hosted: true } }, "queue-hosted"],
   [
-    "absent queue",
-    () => new Response(null, { status: 404 }),
-    "agent-token-queue-missing",
-  ],
-  [
-    "hosted queue",
-    () => Response.json({ ...preflightQueueEntry, hosted: true }),
-    "agent-token-queue-hosted",
-  ],
-  [
-    "queue key changed",
-    () => Response.json({ ...preflightQueueEntry, key: "changed" }),
-    "agent-token-queue-key-mismatch",
+    "changed queue key",
+    { identity: 503, queue: { key: "changed" } },
+    "queue-key-mismatch",
   ],
   [
     "wrong queue record",
-    () => Response.json({ ...preflightQueueEntry, id: jobId }),
-    "agent-token-queue-unavailable",
+    { identity: 503, queue: { id: jobId } },
+    "queue-unavailable",
   ],
-] as const)(
-  "rejects %s despite an unavailable identity endpoint",
-  async (_case, queue, code) => {
-    const { run } = preflightFixture({
-      identity: () => new Response(null, { status: 503 }),
-      queue,
-    });
-    expect(await run()).toMatchObject({ status: "rejected", code });
-  },
-);
-
-test.each([
   [
     "revoked token",
-    { revoked_at: "2029-01-01T00:00:00Z" },
-    "agent-token-revoked",
+    { scope: { revoked_at: "2029-01-01T00:00:00Z" } },
+    "revoked",
   ],
   [
     "revoked agent access",
-    { agent_access_revoked_at: "2029-01-01T00:00:00Z" },
-    "agent-token-revoked",
+    { scope: { agent_access_revoked_at: "2029-01-01T00:00:00Z" } },
+    "revoked",
   ],
   [
     "expired token",
-    { expires_at: "2030-01-01T00:00:00Z" },
-    "agent-token-expired",
+    { scope: { expires_at: "2030-01-01T00:00:00Z" } },
+    "expired",
   ],
-  ["queue denied", { allowed_queue_ids: [jobId] }, "agent-token-queue-denied"],
-  ["empty queue scope", { allowed_queue_ids: [] }, "agent-token-queue-denied"],
-] as const)(
-  "rejects %s from token restrictions",
-  async (_case, fields, code) => {
-    const { run } = preflightFixture({
-      scope: () => Response.json({ ...preflightScope, ...fields }),
+  ["queue denied", { scope: { allowed_queue_ids: [jobId] } }, "queue-denied"],
+  ["empty queue scope", { scope: { allowed_queue_ids: [] } }, "queue-denied"],
+  ["identity HTTP 401", { identity: 401 }, "auth-401"],
+  ["identity HTTP 403", { identity: 403 }, "auth-403"],
+])(
+  "rejects %s from the queue, token restrictions or a refused identity",
+  async (_case, replies, code) => {
+    expect((await preflight(replies)).result).toMatchObject({
+      status: "rejected",
+      code: `agent-token-${code}`,
     });
-    expect(await run()).toMatchObject({ status: "rejected", code });
   },
 );
 
 test("queue moves require verified, exclusive run_jobs scope and enabled dispatch", async () => {
-  expect(await preflightFixture().run("queue-move")).toMatchObject({
+  expect((await preflight({}, "queue-move")).result).toMatchObject({
     status: "verified",
     queueMoveReady: true,
   });
+  const scopeRequired = { code: "agent-token-queue-scope-required" };
+  const unavailable = {
+    code: "agent-token-queue-unavailable",
+    field: "agentToken",
+  };
   await Promise.all(
-    [
-      { allow_all_queues: true },
-      { allowed_queue_ids: [queueId, jobId] },
-      { allowed_queue_ids: null },
-      { permissions: [] },
-      { permissions: null },
-    ].map(async (scope) => {
-      const check = preflightFixture({
-        scope: () => Response.json({ ...preflightScope, ...scope }),
-      });
-      expect(await check.run("queue-move")).toMatchObject({
+    (
+      [
+        [{ scope: { allow_all_queues: true } }, scopeRequired],
+        [{ scope: { allowed_queue_ids: [queueId, jobId] } }, scopeRequired],
+        [{ scope: { allowed_queue_ids: null } }, scopeRequired],
+        [{ scope: { permissions: [] } }, scopeRequired],
+        [{ scope: { permissions: null } }, scopeRequired],
+        [{ queue: { dispatch_paused: true } }, { field: "queueId" }],
+        [{ queue: { dispatch_paused: undefined } }, { field: "queueId" }],
+        [{ scope: 503 }, unavailable],
+        [{ identity: 429 }, unavailable],
+        [{ identity: () => Response.json({}) }, {}],
+      ] as const
+    ).map(async ([replies, expected]) => {
+      expect((await preflight(replies, "queue-move")).result).toMatchObject({
         status: "rejected",
-        code: "agent-token-queue-scope-required",
+        ...expected,
       });
     }),
   );
-  await Promise.all(
-    [true, undefined].map(async (dispatch_paused) => {
-      const check = preflightFixture({
-        queue: () => Response.json({ ...preflightQueueEntry, dispatch_paused }),
-      });
-      expect(await check.run("queue-move")).toMatchObject({
-        status: "rejected",
-        field: "queueId",
-      });
-    }),
-  );
-  for (const result of await Promise.all([
-    preflightFixture({ scope: () => new Response(null, { status: 503 }) }).run(
-      "queue-move",
-    ),
-    preflightFixture({
-      identity: () => new Response(null, { status: 429 }),
-    }).run("queue-move"),
-  ]))
-    expect(result).toMatchObject({
-      status: "rejected",
-      code: "agent-token-queue-unavailable",
-      field: "agentToken",
-    });
-  expect(
-    await preflightFixture({
-      scope: () => new Response(null, { status: 503 }),
-    }).run(),
-  ).toMatchObject({
+  expect((await preflight({ scope: 503 })).result).toMatchObject({
     status: "unverified",
-  });
-  const unverified = preflightFixture({ identity: () => Response.json({}) });
-  expect(await unverified.run("queue-move")).toMatchObject({
-    status: "rejected",
   });
 });
 
 test("allows all-queue access and warns about paused dispatch, job permissions and egress", async () => {
-  const { run } = preflightFixture({
-    identity: () =>
-      Response.json({ ...preflightIdentity, organization_queue_key: "" }),
-    queue: () =>
-      Response.json({ ...preflightQueueEntry, dispatch_paused: true }),
-    scope: () =>
-      Response.json({
-        ...preflightScope,
-        allow_all_queues: true,
-        allowed_queue_ids: [],
-        permissions: [],
-        allowed_ip_addresses: "fake-allow-list",
-      }),
+  const { result } = await preflight({
+    identity: { organization_queue_key: "" },
+    queue: { dispatch_paused: true },
+    scope: {
+      allow_all_queues: true,
+      allowed_queue_ids: [],
+      permissions: [],
+      allowed_ip_addresses: "fake-allow-list",
+    },
   });
-  expect(await run()).toEqual({
+  expect(result).toEqual({
     status: "verified",
-    warnings: [
-      expect.stringContaining("dispatch is paused"),
-      expect.stringContaining("run_jobs"),
-      expect.stringContaining("egress"),
-    ],
-    warningDetails: [
-      {
-        code: "queue-dispatch-paused",
-        message: expect.stringContaining("dispatch is paused"),
-      },
-      {
-        code: "token-missing-run-jobs",
-        message: expect.stringContaining("run_jobs"),
-      },
-      {
-        code: "token-ip-allow-list",
-        message: expect.stringContaining("egress"),
-      },
-    ],
+    ...preflightWarnings(
+      dispatchPaused,
+      ["token-missing-run-jobs", "run_jobs"],
+      ["token-ip-allow-list", "egress"],
+    ),
   });
 });
 
 test.each(["0.0.0.0/0", " 0.0.0.0/0, 0.0.0.0/0 "])(
   "omits the egress warning for unrestricted IPv4 (%s)",
-  async (allowed) => {
-    const { run } = preflightFixture({
-      scope: () =>
-        Response.json({ ...preflightScope, allowed_ip_addresses: allowed }),
-    });
-    expect(await run()).toEqual({ status: "verified", warnings: [] });
-  },
-);
-
-test.each([401, 403])(
-  "distinguishes identity HTTP %i from unavailable verification",
-  async (status) => {
-    const { run } = preflightFixture({
-      identity: () => new Response(null, { status }),
-    });
-    expect(await run()).toMatchObject({
-      status: "rejected",
-      code: `agent-token-auth-${status}`,
-    });
+  async (allowed_ip_addresses) => {
+    const { result } = await preflight({ scope: { allowed_ip_addresses } });
+    expect(result).toEqual({ status: "verified", warnings: [] });
   },
 );
 
 test.each([201, 404, 503])(
   "allows unverified saves after identity HTTP %i and still checks the queue",
   async (status) => {
-    const { reads, run } = preflightFixture({
+    const { reads, result } = await preflight({
       identity: () => Response.json(preflightIdentity, { status }),
     });
-    expect(await run()).toMatchObject({
+    expect(result).toMatchObject({
       status: "unverified",
       warnings: expect.arrayContaining([
         expect.stringContaining("first runner registration"),
@@ -1050,7 +986,7 @@ test.each([201, 404, 503])(
 );
 
 test("lets the identity read time out without cancelling the queue check", async () => {
-  const { reads, run } = preflightFixture({
+  const { reads, result } = await preflight({
     tokenReadTimeoutMs: 50,
     identity: (signal) =>
       new Promise((_resolve, reject) => {
@@ -1059,110 +995,63 @@ test("lets the identity read time out without cancelling the queue check", async
         });
       }),
   });
-  expect(await run()).toMatchObject({ status: "unverified" });
+  expect(result).toMatchObject({ status: "unverified" });
   expect(reads).toContain(preflightQueuePath);
 });
 
-test("treats identity transport and schema failures as unverified", async () => {
-  const networkFailure = preflightFixture({
+test("treats an identity transport failure as unverified", async () => {
+  const { result } = await preflight({
     identity: () => {
       throw new Error("fixture network error");
     },
   });
-  expect(await networkFailure.run()).toMatchObject({ status: "unverified" });
-
-  const partial = preflightFixture({
-    identity: () =>
-      Response.json({
-        ...preflightIdentity,
-        organization_slug: undefined,
-        organization_queue_key: {},
-      }),
-  });
-  expect(await partial.run()).toMatchObject({ status: "unverified" });
-  expect(partial.reads).toContain(preflightScopePath);
-
-  const unknownType = preflightFixture({
-    identity: () =>
-      Response.json({ ...preflightIdentity, token_type: "unknown" }),
-  });
-  expect(await unknownType.run()).toMatchObject({ status: "unverified" });
-  expect(unknownType.reads).toContain(preflightScopePath);
+  expect(result).toMatchObject({ status: "unverified" });
 });
+
+test.each([
+  ["queue UUID", { organization_queue_uuid: "malformed-queue-uuid" }],
+  [
+    "organization and queue key",
+    { organization_slug: undefined, organization_queue_key: {} },
+  ],
+  ["token type", { token_type: "unknown" }],
+])(
+  "marks a malformed identity %s as unverified after the token scope read",
+  async (_case, identity) => {
+    const { reads, result } = await preflight({ identity });
+    expect(result).toMatchObject({ status: "unverified" });
+    expect(reads).toContain(preflightScopePath);
+  },
+);
 
 test.each([403, 404])(
   "marks token scope HTTP %i as not verifiable",
-  async (status) => {
-    const { run } = preflightFixture({
-      scope: () => new Response(null, { status }),
-    });
-    expect(await run()).toMatchObject({
+  async (scope) => {
+    expect((await preflight({ scope })).result).toEqual({
       status: "unverified",
-      warnings: expect.arrayContaining([
-        expect.stringContaining(
-          "could not verify the agent token’s restrictions",
-        ),
-      ]),
-      warningDetails: [
-        {
-          code: "token-unverified",
-          message: expect.stringContaining("first runner registration"),
-        },
-        {
-          code: "token-unverified",
-          message: expect.stringContaining(
-            "could not verify the agent token’s restrictions",
-          ),
-        },
-      ],
+      ...preflightWarnings(unverifiedRegistration, unverifiedRestrictions),
     });
   },
 );
 
 test("emits stable warningDetails codes aligned 1-to-1 with every preflight warning", async () => {
-  const unverifiedIdentity = preflightFixture({
-    identity: () => new Response(null, { status: 503 }),
-    queue: () =>
-      Response.json({ ...preflightQueueEntry, dispatch_paused: true }),
+  const { result } = await preflight({
+    identity: 503,
+    queue: { dispatch_paused: true },
   });
-  const unverifiedResult = await unverifiedIdentity.run();
-  expect(unverifiedResult).toEqual({
+  expect(result).toEqual({
     status: "unverified",
-    warnings: [
-      expect.stringContaining("first runner registration"),
-      expect.stringContaining("dispatch is paused"),
-      expect.stringContaining("could not verify the agent token’s identity"),
-      expect.stringContaining(
-        "could not verify the agent token’s restrictions",
-      ),
-    ],
-    warningDetails: [
-      {
-        code: "token-unverified",
-        message: expect.stringContaining("first runner registration"),
-      },
-      {
-        code: "queue-dispatch-paused",
-        message: expect.stringContaining("dispatch is paused"),
-      },
-      {
-        code: "token-unverified",
-        message: expect.stringContaining(
-          "could not verify the agent token’s identity",
-        ),
-      },
-      {
-        code: "token-unverified",
-        message: expect.stringContaining(
-          "could not verify the agent token’s restrictions",
-        ),
-      },
-    ],
+    ...preflightWarnings(
+      unverifiedRegistration,
+      dispatchPaused,
+      ["token-unverified", "could not verify the agent token’s identity"],
+      unverifiedRestrictions,
+    ),
   });
-  if (unverifiedResult.status !== "rejected") {
-    expect(
-      unverifiedResult.warningDetails?.map(({ message }) => message),
-    ).toEqual(unverifiedResult.warnings);
+  if (result.status !== "rejected") {
+    expect(result.warningDetails?.map(({ message }) => message)).toEqual(
+      result.warnings,
+    );
   }
 });
 
@@ -1189,10 +1078,7 @@ test("queue scaling reads only matched, unpaused self-hosted queue metrics", asy
           graphql_id: graphqlId,
           key: node.key,
         });
-      const body = (await request.json()) as {
-        query: string;
-        variables: unknown;
-      };
+      const body = await graphql(request);
       expect(body.variables).toEqual({ id: graphqlId });
       expect(body.query).toContain("waitingJobsCount");
       return Response.json({ data: { node: current } });
@@ -1217,9 +1103,7 @@ test("queue scaling reads only matched, unpaused self-hosted queue metrics", asy
         { metrics: { ...metrics, runningJobsCount: -1 } },
       ]) {
         current = { ...node, ...change };
-        await expect(read()).rejects.toMatchObject({
-          kind: "invalid-response",
-        });
+        await expectFailure(read());
       }
     },
   );
@@ -1227,14 +1111,10 @@ test("queue scaling reads only matched, unpaused self-hosted queue metrics", asy
 
 test("status aliases share one request and reject mismatched agent identities independently", async () => {
   let reads = 0;
-  await withFixture(
+  await withRegistration(
     async (request) => {
-      if (request.method === "GET") return Response.json(firstRegistration());
       reads++;
-      const payload = (await request.json()) as {
-        query: string;
-        variables: unknown;
-      };
+      const payload = await graphql(request);
       expect(payload.query).toContain("a1: agent(slug: $s1)");
       expect(payload.variables).toEqual({
         s0: organization + "/" + firstId,
@@ -1244,8 +1124,7 @@ test("status aliases share one request and reject mismatched agent identities in
         data: { a0: graphqlAgent(), a1: graphqlAgent() },
       });
     },
-    async (client) => {
-      const first = await client.getAgent(firstId);
+    async (client, first) => {
       const result = await client.getAgentStatuses([
         first,
         { ...first, id: secondId },
@@ -1257,15 +1136,12 @@ test("status aliases share one request and reject mismatched agent identities in
   );
 });
 
+const relayAgentId = (id: string) =>
+  Buffer.from(`Agent---${id}`, "utf8").toString("base64");
+
 test("lists and reads real Buildkite REST agent payloads without graphql_id and verifies GraphQL status and jobs", async () => {
-  const derivedFirstGraphqlId = Buffer.from(
-    `Agent---${firstId}`,
-    "utf8",
-  ).toString("base64");
-  const derivedSecondGraphqlId = Buffer.from(
-    `Agent---${secondId}`,
-    "utf8",
-  ).toString("base64");
+  const derivedFirstGraphqlId = relayAgentId(firstId);
+  const derivedSecondGraphqlId = relayAgentId(secondId);
   // Real Buildkite REST v2 agent responses omit graphql_id.
   const realisticFirst = {
     id: firstId,
@@ -1300,6 +1176,19 @@ test("lists and reads real Buildkite REST agent payloads without graphql_id and 
     job: null,
     meta_data: ["queue=ci-linux", "bunny-app-id=app-02", "bunny-pod-id=pod-02"],
   };
+  const unpaused = {
+    ...graphqlAgent(),
+    paused: false,
+    pausedAt: null,
+    pausedNote: null,
+    pausedTimeoutInMinutes: null,
+  };
+  const busyAgent = {
+    ...unpaused,
+    id: derivedFirstGraphqlId,
+    isRunningJob: true,
+    job: { uuid: jobId },
+  };
 
   await withFixture(
     async (request) => {
@@ -1312,83 +1201,33 @@ test("lists and reads real Buildkite REST agent payloads without graphql_id and 
           return Response.json(realisticSecond);
         return new Response(null, { status: 404 });
       }
-      const payload = (await request.json()) as {
-        query: string;
-        variables: Record<string, string>;
-      };
+      const payload = await graphql(request);
       if (payload.query.includes("AgentAnalyticsJobs")) {
-        return Response.json({
-          data: {
-            agent: {
-              id: derivedFirstGraphqlId,
-              uuid: firstId,
-              connectedAt: "2026-11-28T07:00:00Z",
-              jobs: { pageInfo: { hasNextPage: false }, edges: [] },
-            },
-          },
+        return agentReply({
+          id: derivedFirstGraphqlId,
+          connectedAt: "2026-11-28T07:00:00Z",
+          jobs: { pageInfo: { hasNextPage: false }, edges: [] },
         });
       }
       if (payload.query.includes("AgentStatuses")) {
         return Response.json({
           data: {
-            a0: {
-              ...graphqlAgent(),
-              id: derivedFirstGraphqlId,
-              uuid: firstId,
-              isRunningJob: true,
-              job: { uuid: jobId },
-              paused: false,
-              pausedAt: null,
-              pausedNote: null,
-              pausedTimeoutInMinutes: null,
-            },
+            a0: busyAgent,
             a1: {
-              ...graphqlAgent(),
+              ...unpaused,
               id: derivedSecondGraphqlId,
               uuid: secondId,
               connectionState: "DISCONNECTED",
-              isRunningJob: false,
-              job: null,
-              paused: false,
-              pausedAt: null,
-              pausedNote: null,
-              pausedTimeoutInMinutes: null,
             },
           },
         });
       }
-      return Response.json({
-        data: {
-          agent: {
-            ...graphqlAgent(),
-            id: derivedFirstGraphqlId,
-            uuid: firstId,
-            isRunningJob: true,
-            job: { uuid: jobId },
-            paused: false,
-            pausedAt: null,
-            pausedNote: null,
-            pausedTimeoutInMinutes: null,
-          },
-        },
-      });
+      return agentReply(busyAgent);
     },
     async (client) => {
       const listed = await client.listAgents(queueId);
       expect(listed).toEqual([
-        {
-          id: firstId,
-          graphqlId: derivedFirstGraphqlId,
-          name: "ci-linux-01",
-          queue: "ci-linux",
-          connectionState: "connected",
-          bunnyAppId: "app-01",
-          bunnyPodId: "pod-01",
-          bunnyRegion: "R1",
-          runnerRelease: "0.1.0-pilot.1",
-          jobId,
-          lastJobFinishedAt: "2026-11-28T08:00:00Z",
-        },
+        { ...projectedAgent, graphqlId: derivedFirstGraphqlId },
       ]);
 
       const single = await client.getAgent(firstId);
@@ -1446,36 +1285,18 @@ test.each([
     await withFixture(
       () =>
         Response.json([{ ...firstRegistration(), graphql_id: badGraphqlId }]),
-      async (client) => {
-        await expect(client.listAgents(queueId)).rejects.toMatchObject({
-          kind: "invalid-response",
-        });
-      },
+      (client) => expectFailure(client.listAgents(queueId)),
     );
   },
 );
 
 test("rejects GraphQL status whose global ID does not match the derived Relay agent ID", async () => {
   const { graphql_id: _omitted, ...withoutGraphqlId } = firstRegistration();
-  await withFixture(
-    (request) => {
-      if (request.method === "GET") return Response.json(withoutGraphqlId);
-      return Response.json({
-        data: {
-          agent: {
-            ...graphqlAgent(),
-            id: Buffer.from(`Agent---${secondId}`, "utf8").toString("base64"),
-            uuid: firstId,
-          },
-        },
-      });
-    },
-    async (client) => {
-      const registration = await client.getAgent(firstId);
-      await expect(client.getAgentStatus(registration)).rejects.toMatchObject({
-        kind: "invalid-response",
-      });
-    },
+  await withRegistration(
+    () => agentReply({ id: relayAgentId(secondId) }),
+    (client, registration) =>
+      expectFailure(client.getAgentStatus(registration)),
+    withoutGraphqlId,
   );
 });
 
@@ -1505,13 +1326,14 @@ test("listAgents respects AbortSignal and first-page timeout budget", async () =
   await started.promise;
   controller.abort();
   await aborted.promise;
-  await expect(pending).rejects.toMatchObject({ kind: "unavailable" });
+  await expectFailure(pending, "unavailable");
 
   // First-page timeout budget aborts a stalled page 1 promptly.
   const t0 = performance.now();
-  await expect(
+  await expectFailure(
     client.listAgents(queueId, { firstPageTimeoutMs: 60, totalBudgetMs: 120 }),
-  ).rejects.toMatchObject({ kind: "unavailable" });
+    "unavailable",
+  );
   expect(performance.now() - t0).toBeLessThan(500);
 });
 
@@ -1525,11 +1347,11 @@ test("listAgents stops at interactive maxPages and continues remaining pages in 
     (request) => {
       const page = new URL(request.url).searchParams.get("page") ?? "1";
       pagesSeen.push(page);
-      if (page === "1") {
-        return Response.json([firstRegistration()], {
-          headers: { Link: `<${restOrigin}${agentsPath}?page=2>; rel="next"` },
-        });
-      }
+      if (page === "1")
+        return agentsPage(
+          [firstRegistration()],
+          `${restOrigin}${agentsPath}?page=2`,
+        );
       return Response.json([
         { ...firstRegistration(), id: secondId, name: "ci-linux-02" },
       ]);
@@ -1555,15 +1377,11 @@ test("listAgents defaults to complete pagination for control-loop/engine callers
       const page = Number(new URL(request.url).searchParams.get("page") ?? "1");
       pagesSeen.push(page);
       const id = `00000000-0000-4000-8000-${String(page).padStart(12, "0")}`;
-      const headers: Record<string, string> =
-        page < totalPages
-          ? {
-              Link: `<${restOrigin}${agentsPath}?page=${page + 1}>; rel="next"`,
-            }
-          : {};
-      return Response.json(
+      return agentsPage(
         [{ ...firstRegistration(), id, name: `ci-linux-${page}` }],
-        { headers },
+        page < totalPages
+          ? `${restOrigin}${agentsPath}?page=${page + 1}`
+          : undefined,
       );
     },
     async (client) => {
@@ -1574,30 +1392,22 @@ test("listAgents defaults to complete pagination for control-loop/engine callers
   expect(pagesSeen).toEqual([1, 2, 3, 4, 5, 6, 7]);
 });
 
-async function withWriteFixture(
-  handler: (request: Request) => Response | Promise<Response>,
+const withWriteFixture = (
+  handler: Handler,
   exercise: (client: BuildkiteWriteClient) => Promise<void>,
-) {
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: handler });
-  const fetch: ProviderFetch = (upstream, init) => {
-    const headers = new Headers(init.headers);
-    headers.set("X-Fixture-Origin", upstream.origin);
-    const local = new URL(server.url);
-    local.pathname = upstream.pathname;
-    local.search = upstream.search;
-    return globalThis.fetch(local, { ...init, headers });
-  };
-  try {
-    await exercise(new BuildkiteWriteClient({ organization, token, fetch }));
-  } finally {
-    await server.stop(true);
-  }
-}
+) =>
+  serve(handler, (fetch) =>
+    exercise(new BuildkiteWriteClient({ organization, token, fetch })),
+  );
 
 function liveJob(
   id: string,
   state: string,
-  fields: Record<string, unknown> = {},
+  {
+    build,
+    pipeline,
+    ...fields
+  }: Record<string, unknown> & { build?: object; pipeline?: object } = {},
 ) {
   return {
     id: `Job---${id.slice(-3)}`,
@@ -1623,11 +1433,13 @@ function liveJob(
       number: 42,
       url: "https://buildkite.com/runner-pilot/app/builds/42",
       state: "RUNNING",
+      ...build,
     },
     pipeline: {
       slug: "app",
       name: "App CI",
       repository: { url: "https://token-secret@github.com/acme/app.git" },
+      ...pipeline,
     },
     ...fields,
   };
@@ -1639,54 +1451,49 @@ const liveQueues = [
 ];
 const liveQueueGraphqlId = "ClusterQueue---302";
 
+const queueLookup = (...nodes: { id: string; uuid: string }[]) =>
+  Response.json({
+    data: {
+      organization: {
+        cluster: { queues: { edges: jobEdges(nodes) } },
+      },
+    },
+  });
+
 /** Answer the cluster queue lookup that scopes live job reads. */
-function withLiveFixture(
-  handler: (request: Request) => Response | Promise<Response>,
+const withLiveFixture = (
+  handler: (
+    body: Awaited<ReturnType<typeof graphql>>,
+    request: Request,
+  ) => Response,
   exercise: (client: BuildkiteReadClient) => Promise<void>,
   meter?: ApiMeter,
-) {
-  return withFixture(
+) =>
+  withFixture(
     async (request) => {
-      const { query } = (await request.clone().json()) as { query: string };
-      if (!query.includes("LiveJobQueues")) return handler(request);
-      return Response.json({
-        data: {
-          organization: {
-            cluster: {
-              queues: {
-                edges: [
-                  {
-                    node: {
-                      id: liveQueueGraphqlId,
-                      uuid: liveQueueId,
-                    },
-                  },
-                ],
-              },
-            },
-          },
-        },
-      });
+      const body = await graphql(request);
+      return body.query.includes("LiveJobQueues")
+        ? queueLookup({ id: liveQueueGraphqlId, uuid: liveQueueId })
+        : handler(body, request);
     },
     exercise,
     meter,
   );
-}
 
 function liveJobsPage(
   nodes: unknown[],
-  pageInfo: { hasNextPage: boolean; endCursor: string | null } = {
-    hasNextPage: false,
-    endCursor: null,
-  },
+  {
+    endCursor = null,
+    errors,
+    headers = {},
+  }: ReplyExtras & { endCursor?: string | null } = {},
 ) {
-  return Response.json({
-    data: {
-      organization: {
-        jobs: { pageInfo, edges: nodes.map((node) => ({ node })) },
-      },
-    },
-  });
+  const pageInfo = { hasNextPage: endCursor !== null, endCursor };
+  const jobs = { pageInfo, edges: jobEdges(nodes) };
+  return Response.json(
+    { data: { organization: { jobs } }, errors },
+    { headers },
+  );
 }
 
 test("listLiveJobs reads running, waiting and recent failed jobs over GraphQL instead of the REST builds list", async () => {
@@ -1699,17 +1506,14 @@ test("listLiveJobs reads running, waiting and recent failed jobs over GraphQL in
   const laterPassedId = "00000000-0000-4000-8000-000000000207";
   const requests: string[] = [];
   const observations: string[] = [];
+  const buildUrl = "https://buildkite.com/runner-pilot/app/builds/42";
 
   await withLiveFixture(
-    async (request) => {
+    ({ query, variables }, request) => {
       const url = new URL(request.url);
       requests.push(
         `${request.method} ${request.headers.get("X-Fixture-Origin")}${url.pathname}`,
       );
-      const { query, variables } = (await request.json()) as {
-        query: string;
-        variables: Record<string, unknown>;
-      };
       expect(variables).toEqual({
         slug: organization,
         queues: [liveQueueGraphqlId],
@@ -1721,7 +1525,7 @@ test("listLiveJobs reads running, waiting and recent failed jobs over GraphQL in
         return liveJobsPage([
           liveJob(runningId, "RUNNING", {
             label: ":test_tube: Unit tests",
-            url: `https://buildkite.com/runner-pilot/app/builds/42#${runningId}`,
+            url: `${buildUrl}#${runningId}`,
             agentQueryRules: ["arch=amd64"],
             runnableAt: "2026-12-15T10:00:00Z",
             startedAt: "2026-12-15T10:00:10Z",
@@ -1767,28 +1571,20 @@ test("listLiveJobs reads running, waiting and recent failed jobs over GraphQL in
             url: "https://buildkite.com/runner-pilot/app/builds/41",
             state: "FAILED",
           },
-          pipeline: {
-            slug: "app",
-            name: "App CI",
-            repository: { url: "git@github.com:acme/app.git" },
-          },
+          pipeline: { repository: { url: "git@github.com:acme/app.git" } },
         }),
         liveJob(canceledId, "CANCELED", {
           label: "E2E",
           canceledAt: "2026-12-15T09:55:00Z",
           signal: "SIGTERM",
           signalReason: "CANCEL",
-          build: {
-            ...liveJob(canceledId, "").build,
-            state: "CANCELED",
-            canceledBy: { name: "Example User" },
-          },
+          build: { state: "CANCELED", canceledBy: { name: "Example User" } },
         }),
         liveJob(passedId, "FINISHED", { passed: true }),
         // A failure whose build passed after a retry isn't a recent failure.
         liveJob(laterPassedId, "FINISHED", {
           finishedAt: "2026-12-15T09:58:00Z",
-          build: { ...liveJob(laterPassedId, "").build, state: "PASSED" },
+          build: { state: "PASSED" },
         }),
       ]);
     },
@@ -1813,38 +1609,42 @@ test("listLiveJobs reads running, waiting and recent failed jobs over GraphQL in
         queuedAt: Date.parse("2026-12-15T10:00:00Z"),
         startedAt: Date.parse("2026-12-15T10:00:10Z"),
         stepKey: "unit",
-        webUrl: `https://buildkite.com/runner-pilot/app/builds/42#${runningId}`,
+        webUrl: `${buildUrl}#${runningId}`,
       });
       expect(snapshot.running[0]).not.toHaveProperty("acquisitionOrder");
+      const queue = "ci-linux";
       expect(
-        snapshot.waiting.map((job) => [job.id, job.priority, job.webUrl]),
+        snapshot.waiting.map((job) => ({
+          id: job.id,
+          priority: job.priority,
+          webUrl: job.webUrl,
+          queue: job.queue,
+          queueId: job.queueId,
+          order: job.acquisitionOrder,
+        })),
       ).toEqual([
-        [
-          waitHighId,
-          10,
-          `https://buildkite.com/runner-pilot/app/builds/42#${waitHighId}`,
-        ],
-        [
-          waitLowId,
-          0,
-          `https://buildkite.com/runner-pilot/app/builds/42#${waitLowId}`,
-        ],
-      ]);
-      expect(snapshot.waiting.map((job) => job.queue)).toEqual([
-        "ci-linux",
-        "ci-linux",
-      ]);
-      expect(snapshot.waiting.map((job) => job.queueId)).toEqual([
-        undefined,
-        liveQueueId,
+        {
+          id: waitHighId,
+          priority: 10,
+          webUrl: `${buildUrl}#${waitHighId}`,
+          queue,
+          queueId: undefined,
+          order: 2,
+        },
+        {
+          id: waitLowId,
+          priority: 0,
+          webUrl: `${buildUrl}#${waitLowId}`,
+          queue,
+          queueId: liveQueueId,
+          order: 1,
+        },
       ]);
       expect(snapshot.recentFailed[1]).toMatchObject({
         queue: "ci-linux",
         queueId: liveQueueId,
       });
-      expect(snapshot.waiting.map((job) => job.acquisitionOrder)).toEqual([
-        2, 1,
-      ]);
+
       expect(
         snapshot.recentFailed.map((j) => ({
           id: j.id,
@@ -1903,8 +1703,7 @@ test("listLiveJobs resolves queue labels without making unsupported jobs acquira
     }),
   ];
   await withLiveFixture(
-    async (request) =>
-      liveJobsPage((await request.text()).includes("SCHEDULED") ? jobs : []),
+    ({ query }) => liveJobsPage(query.includes("SCHEDULED") ? jobs : []),
     async (client) => {
       const { waiting } = await client.listLiveJobs({ queues: liveQueues });
       expect(waiting.map((job) => job.queue)).toEqual([
@@ -1919,38 +1718,21 @@ test("listLiveJobs resolves queue labels without making unsupported jobs acquira
   );
 });
 
-function queueEdge(id: string, uuid: string) {
-  return { node: { id, uuid } };
-}
-
 test("listLiveJobs reads only the pools' cluster queues and looks up their GraphQL IDs once", async () => {
   const lookups: unknown[] = [];
   const scopes: unknown[] = [];
   await withFixture(
     async (request) => {
-      const { query, variables } = (await request.json()) as {
-        query: string;
-        variables: Record<string, unknown>;
-      };
+      const { query, variables } = await graphql(request);
       if (!query.includes("LiveJobQueues")) {
         scopes.push(variables.queues);
         return liveJobsPage([]);
       }
       lookups.push(variables.cluster);
-      return Response.json({
-        data: {
-          organization: {
-            cluster: {
-              queues: {
-                edges: [
-                  queueEdge("ClusterQueue---other", firstId),
-                  queueEdge(liveQueueGraphqlId, liveQueueId.toUpperCase()),
-                ],
-              },
-            },
-          },
-        },
-      });
+      return queueLookup(
+        { id: "ClusterQueue---other", uuid: firstId },
+        { id: liveQueueGraphqlId, uuid: liveQueueId.toUpperCase() },
+      );
     },
     async (client) => {
       // Without pools there is nothing to ask Buildkite.
@@ -1980,11 +1762,9 @@ test("listLiveJobs reports a token that can't use GraphQL or see the organizatio
   ] as const;
   await Promise.all(
     cases.map(([response, kind]) =>
-      withFixture(response, async (client) => {
-        await expect(
-          client.listLiveJobs({ queues: liveQueues }),
-        ).rejects.toMatchObject({ kind });
-      }),
+      withFixture(response, (client) =>
+        expectFailure(client.listLiveJobs({ queues: liveQueues }), kind),
+      ),
     ),
   );
 });
@@ -2000,8 +1780,7 @@ test("listLiveJobs reuses recent failures for a minute and waits near the GraphQ
   try {
     at("10:00:00");
     await withLiveFixture(
-      async (request) => {
-        const { query } = (await request.json()) as { query: string };
+      ({ query }) => {
         const failed = query.includes("passed: false");
         reads.push(
           failed
@@ -2010,21 +1789,17 @@ test("listLiveJobs reuses recent failures for a minute and waits near the GraphQ
               ? "running"
               : "waiting",
         );
-        const page = await liveJobsPage(
+        return liveJobsPage(
           failed
-            ? [
-                liveJob(failedId, "FINISHED", {
-                  build: { ...liveJob(failedId, "").build, state: "FAILED" },
-                }),
-              ]
+            ? [liveJob(failedId, "FINISHED", { build: { state: "FAILED" } })]
             : [],
-        ).json();
-        return Response.json(page, {
-          headers: {
-            "RateLimit-User-Remaining": remaining,
-            "RateLimit-User-Reset": "120",
+          {
+            headers: {
+              "RateLimit-User-Remaining": remaining,
+              "RateLimit-User-Reset": "120",
+            },
           },
-        });
+        );
       },
       async (client) => {
         const failedReads = () => reads.filter((r) => r === "failed").length;
@@ -2073,120 +1848,106 @@ test("listLiveJobs reuses recent failures for a minute and waits near the GraphQ
   }
 });
 
+const appJob = (buildNumber: number) => ({
+  pipelineSlug: "app",
+  buildNumber,
+  jobId,
+});
+const appJobPath = (buildNumber: number) =>
+  `/v2/organizations/${organization}/pipelines/app/builds/${buildNumber}/jobs/${jobId}`;
+
+/** Answer each write by the last part of its path and list what was sent. */
+async function recordWrites(
+  answers: Record<
+    string,
+    (body: { priority?: number } | null, path: string) => Response
+  >,
+  exercise: (client: BuildkiteWriteClient) => Promise<void>,
+) {
+  const sent: { request: string; body: unknown }[] = [];
+  await withWriteFixture(async (request) => {
+    const path = new URL(request.url).pathname;
+    const text = await request.text();
+    const body = text ? JSON.parse(text) : null;
+    sent.push({ request: `${request.method} ${path}`, body });
+    const answer = answers[path.slice(path.lastIndexOf("/") + 1)];
+    return answer ? answer(body, path) : unexpectedRead();
+  }, exercise);
+  return sent;
+}
+const noContent = () => new Response(null, { status: 204 });
+
+/** Buildkite's answer when a job is queued again on the build's page. */
+const requeued = (id: string, build: number) => ({
+  id,
+  web_url: `https://buildkite.com/runner-pilot/app/builds/${build}#${id}`,
+});
+
 test("reprioritizeJob succeeds in place, signals unsupported-in-place, and falls back to cancel+requeue when allowed", async () => {
   const newJobId = "00000000-0000-4000-8000-000000000399";
-  const calls: Array<{ method: string; path: string; body: unknown }> = [];
   let inPlaceSupported = true;
 
-  await withWriteFixture(
-    async (request) => {
-      const url = new URL(request.url);
-      const text = await request.text();
-      const body = text ? JSON.parse(text) : null;
-      calls.push({ method: request.method, path: url.pathname, body });
-
-      if (url.pathname.endsWith("/priority")) {
-        if (inPlaceSupported)
-          return Response.json({
-            id: jobId,
-            priority: (body as { priority: number }).priority,
-          });
-        return Response.json({ message: "Not supported" }, { status: 404 });
-      }
-      if (url.pathname.endsWith("/cancel")) {
-        return new Response(null, { status: 204 });
-      }
-      if (url.pathname.endsWith("/retry")) {
-        return Response.json({
-          id: newJobId,
-          web_url: `https://buildkite.com/runner-pilot/app/builds/42#${newJobId}`,
-        });
-      }
-      return new Response("unexpected", { status: 500 });
+  const sent = await recordWrites(
+    {
+      priority: (body) =>
+        inPlaceSupported
+          ? Response.json({ id: jobId, priority: body?.priority })
+          : Response.json({ message: "Not supported" }, { status: 404 }),
+      cancel: noContent,
+      retry: () => Response.json(requeued(newJobId, 42)),
     },
     async (client) => {
-      const inPlace = await client.reprioritizeJob({
-        pipelineSlug: "app",
-        buildNumber: 42,
-        jobId,
-        priority: 25,
-      });
-      expect(inPlace).toEqual({
+      const reprioritize = (priority: number, allowFallback?: boolean) =>
+        client.reprioritizeJob({
+          ...appJob(42),
+          priority,
+          ...(allowFallback ? { allowFallback } : {}),
+        });
+      expect(await reprioritize(25)).toEqual({
         status: "reprioritized",
         priority: 25,
         fallbackUsed: false,
       });
 
       inPlaceSupported = false;
-      const needsConfirm = await client.reprioritizeJob({
-        pipelineSlug: "app",
-        buildNumber: 42,
-        jobId,
-        priority: 50,
-      });
-      expect(needsConfirm).toMatchObject({
+      expect(await reprioritize(50)).toMatchObject({
         status: "unsupported-in-place",
         priority: 50,
         fallbackUsed: false,
       });
 
-      const fallback = await client.reprioritizeJob({
-        pipelineSlug: "app",
-        buildNumber: 42,
-        jobId,
-        priority: 50,
-        allowFallback: true,
-      });
-      expect(fallback).toEqual({
+      expect(await reprioritize(50, true)).toEqual({
         status: "reprioritized",
         priority: 50,
         fallbackUsed: true,
         newJobId,
-        newJobUrl: `https://buildkite.com/runner-pilot/app/builds/42#${newJobId}`,
+        newJobUrl: requeued(newJobId, 42).web_url,
       });
     },
   );
 
-  expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([
-    `PUT /v2/organizations/${organization}/pipelines/app/builds/42/jobs/${jobId}/priority`,
-    `PUT /v2/organizations/${organization}/pipelines/app/builds/42/jobs/${jobId}/priority`,
-    `PUT /v2/organizations/${organization}/pipelines/app/builds/42/jobs/${jobId}/priority`,
-    `PUT /v2/organizations/${organization}/pipelines/app/builds/42/jobs/${jobId}/cancel`,
-    `PUT /v2/organizations/${organization}/pipelines/app/builds/42/jobs/${jobId}/retry`,
+  expect(sent.map(({ request }) => request)).toEqual([
+    `PUT ${appJobPath(42)}/priority`,
+    `PUT ${appJobPath(42)}/priority`,
+    `PUT ${appJobPath(42)}/priority`,
+    `PUT ${appJobPath(42)}/cancel`,
+    `PUT ${appJobPath(42)}/retry`,
   ]);
-  expect(calls.at(-1)?.body).toEqual({ priority: 50 });
+  expect(sent.at(-1)?.body).toEqual({ priority: 50 });
 });
 
 test("cancelJob falls back to GraphQL mutation when REST cancel returns 404", async () => {
-  const seen: string[] = [];
-  await withWriteFixture(
-    async (request) => {
-      const url = new URL(request.url);
-      seen.push(`${request.method} ${url.pathname}`);
-      if (url.pathname.endsWith("/cancel"))
-        return new Response(null, { status: 404 });
-      if (url.pathname === "/v1") {
-        return Response.json({
-          data: {
-            jobTypeCommandCancel: {
-              jobTypeCommand: { uuid: jobId, state: "CANCELED" },
-            },
-          },
-        });
-      }
-      return new Response(null, { status: 500 });
+  const jobTypeCommand = { uuid: jobId, state: "CANCELED" };
+  const sent = await recordWrites(
+    {
+      cancel: () => new Response(null, { status: 404 }),
+      v1: () =>
+        Response.json({ data: { jobTypeCommandCancel: { jobTypeCommand } } }),
     },
-    async (client) => {
-      await client.cancelJob({
-        pipelineSlug: "app",
-        buildNumber: 7,
-        jobId,
-        graphqlId: "Job---gql",
-      });
-    },
+    (client) => client.cancelJob({ ...appJob(7), graphqlId: "Job---gql" }),
   );
-  expect(seen).toEqual([
-    `PUT /v2/organizations/${organization}/pipelines/app/builds/7/jobs/${jobId}/cancel`,
+  expect(sent.map(({ request }) => request)).toEqual([
+    `PUT ${appJobPath(7)}/cancel`,
     "POST /v1",
   ]);
 });
@@ -2195,32 +1956,19 @@ test("retryJob and retryFailedJobsInBuild support normal and high priority retri
   const secondJob = "00000000-0000-4000-8000-000000000402";
   const retriedA = "00000000-0000-4000-8000-000000000501";
   const retriedB = "00000000-0000-4000-8000-000000000502";
-  const bodies: unknown[] = [];
 
-  await withWriteFixture(
-    async (request) => {
-      const url = new URL(request.url);
-      const text = await request.text();
-      bodies.push(text ? JSON.parse(text) : null);
-      if (url.pathname.includes(jobId)) {
-        return Response.json({
-          id: retriedA,
-          web_url: `https://buildkite.com/runner-pilot/app/builds/9#${retriedA}`,
-        });
-      }
-      if (url.pathname.includes(secondJob)) {
-        return Response.json({
-          id: retriedB,
-          web_url: `https://buildkite.com/runner-pilot/app/builds/9#${retriedB}`,
-        });
-      }
-      return new Response(null, { status: 404 });
+  const sent = await recordWrites(
+    {
+      retry: (_body, path) => {
+        const id = path.includes(jobId)
+          ? retriedA
+          : path.includes(secondJob) && retriedB;
+        return id ? Response.json(requeued(id, 9)) : unexpectedRead();
+      },
     },
     async (client) => {
       const single = await client.retryJob({
-        pipelineSlug: "app",
-        buildNumber: 9,
-        jobId,
+        ...appJob(9),
         highPriority: true,
       });
       expect(single).toEqual({
@@ -2228,7 +1976,7 @@ test("retryJob and retryFailedJobsInBuild support normal and high priority retri
         originalJobId: jobId,
         buildNumber: 9,
         pipelineSlug: "app",
-        webUrl: `https://buildkite.com/runner-pilot/app/builds/9#${retriedA}`,
+        webUrl: requeued(retriedA, 9).web_url,
         priority: 100,
         highPriority: true,
       });
@@ -2244,7 +1992,7 @@ test("retryJob and retryFailedJobsInBuild support normal and high priority retri
     },
   );
 
-  expect(bodies).toEqual([{ priority: 100 }, null, null]);
+  expect(sent.map(({ body }) => body)).toEqual([{ priority: 100 }, null, null]);
 });
 
 test("listLiveJobs follows GraphQL cursors to find the oldest waiting job", async () => {
@@ -2253,28 +2001,18 @@ test("listLiveJobs follows GraphQL cursors to find the oldest waiting job", asyn
   const cursors: unknown[] = [];
 
   await withLiveFixture(
-    async (request) => {
-      const { query, variables } = (await request.json()) as {
-        query: string;
-        variables: Record<string, unknown>;
-      };
+    ({ query, variables }) => {
       if (!query.includes("SCHEDULED")) return liveJobsPage([]);
       cursors.push(variables.after);
-      if (variables.after === undefined) {
-        return liveJobsPage(
-          [
-            liveJob(newerJob, "SCHEDULED", {
-              runnableAt: "2026-12-15T10:10:00Z",
-            }),
-          ],
-          { hasNextPage: true, endCursor: "cursor-1" },
-        );
-      }
-      return liveJobsPage([
-        liveJob(oldestJob, "SCHEDULED", {
-          runnableAt: "2026-12-15T09:00:00Z",
-        }),
-      ]);
+      const first = variables.after === undefined;
+      return liveJobsPage(
+        [
+          liveJob(first ? newerJob : oldestJob, "SCHEDULED", {
+            runnableAt: `2026-12-15T${first ? "10:10" : "09:00"}:00Z`,
+          }),
+        ],
+        { endCursor: first ? "cursor-1" : null },
+      );
     },
     async (client) => {
       const snapshot = await client.listLiveJobs({ queues: liveQueues });
@@ -2285,22 +2023,15 @@ test("listLiveJobs follows GraphQL cursors to find the oldest waiting job", asyn
 });
 
 test("reprioritizeJob returns structured requeue-failed status when fallback cancel succeeds but retry fails", async () => {
-  await withWriteFixture(
-    (request) => {
-      const url = new URL(request.url);
-      if (url.pathname.endsWith("/priority"))
-        return Response.json({ message: "Not found" }, { status: 404 });
-      if (url.pathname.endsWith("/cancel"))
-        return new Response(null, { status: 204 });
-      if (url.pathname.endsWith("/retry"))
-        return Response.json({ message: "Unprocessable" }, { status: 422 });
-      return new Response(null, { status: 500 });
+  await recordWrites(
+    {
+      priority: () => Response.json({ message: "Not found" }, { status: 404 }),
+      cancel: noContent,
+      retry: () => Response.json({ message: "Unprocessable" }, { status: 422 }),
     },
     async (client) => {
       const result = await client.reprioritizeJob({
-        pipelineSlug: "app",
-        buildNumber: 42,
-        jobId,
+        ...appJob(42),
         priority: 20,
         allowFallback: true,
       });
@@ -2378,57 +2109,34 @@ const unrelatedError = {
   message: "Field error",
   path: ["agent", "jobs", "edges", 0, "node", "pipeline"],
 };
+const canceledByPath = [
+  "agent",
+  "jobs",
+  "edges",
+  0,
+  "node",
+  "build",
+  "canceledBy",
+];
 
 function canceledAgentJobs(errors: unknown[]) {
-  const startedAt = "2026-11-28T08:01:00Z";
-  return Response.json({
-    data: {
-      agent: {
-        id: graphqlId,
-        uuid: firstId,
-        connectedAt: startedAt,
-        jobs: {
-          pageInfo: { hasNextPage: false },
-          edges: [
-            {
-              node: {
-                uuid: canceledJobId,
-                agent: { uuid: firstId },
-                runnableAt: startedAt,
-                startedAt,
-                finishedAt: null,
-                canceledAt: "2026-11-28T08:03:00Z",
-                state: "CANCELED",
-                passed: false,
-                softFailed: false,
-                label: "Unit tests",
-                url: "https://buildkite.com/org/app/builds/7#" + canceledJobId,
-                exitStatus: "-1",
-                signal: "SIGTERM",
-                signalReason: "CANCEL",
-                step: null,
-                build: {
-                  number: 7,
-                  uuid: secondId,
-                  branch: "main",
-                  canceledBy: null,
-                },
-                pipeline: { name: "App CI", slug: "app", repository: null },
-              },
-            },
-          ],
-        },
-      },
-    },
-    errors,
-  });
+  const node = {
+    ...canceledNode,
+    label: "Unit tests",
+    signalReason: "CANCEL",
+    step: null,
+    softFailed: false,
+    build: { ...finishedNode.build, canceledBy: null },
+    pipeline: { ...finishedNode.pipeline, repository: null },
+  };
+  const jobs = { pageInfo: { hasNextPage: false }, edges: jobEdges([node]) };
+  return agentReply({ connectedAt: startedAt, jobs }, { errors });
 }
 
 test("a GraphQL error only on the build's cancel actor keeps the agent's jobs without an actor", async () => {
-  const path = ["agent", "jobs", "edges", 0, "node", "build", "canceledBy"];
   const responses = [
-    [actorError(path)],
-    [actorError(path), actorError([...path, "name"])],
+    [actorError(canceledByPath)],
+    [actorError(canceledByPath), actorError([...canceledByPath, "name"])],
   ].map((errors) =>
     withFixture(
       () => canceledAgentJobs(errors),
@@ -2449,15 +2157,7 @@ test("a GraphQL error only on the build's cancel actor keeps the agent's jobs wi
 });
 
 test("any other GraphQL error still fails the agent jobs read", async () => {
-  const actor = actorError([
-    "agent",
-    "jobs",
-    "edges",
-    0,
-    "node",
-    "build",
-    "canceledBy",
-  ]);
+  const actor = actorError(canceledByPath);
   const responses = [
     [unrelatedError],
     [actor, unrelatedError],
@@ -2484,30 +2184,15 @@ test("a GraphQL error only on the cancel actor keeps recent failures, and any ot
     canceledAt: "2026-12-15T09:55:00Z",
     signal: "SIGTERM",
     signalReason: "CANCEL",
-    build: {
-      ...liveJob(canceledId, "").build,
-      state: "CANCELED",
-      canceledBy: null,
-    },
+    build: { state: "CANCELED", canceledBy: null },
   });
   const read = async (errors: unknown[]) => {
     let failed: BuildkiteLiveJob[] = [];
     await withLiveFixture(
-      async (request) => {
-        const { query } = (await request.json()) as { query: string };
-        if (!query.includes("passed: false")) return liveJobsPage([]);
-        return Response.json({
-          data: {
-            organization: {
-              jobs: {
-                pageInfo: { hasNextPage: false, endCursor: null },
-                edges: [{ node }],
-              },
-            },
-          },
-          errors,
-        });
-      },
+      ({ query }) =>
+        query.includes("passed: false")
+          ? liveJobsPage([node], { errors })
+          : liveJobsPage([]),
       async (client) => {
         failed = (await client.listLiveJobs({ queues: liveQueues }))
           .recentFailed;
