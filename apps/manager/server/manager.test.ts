@@ -507,6 +507,12 @@ async function fixture(
     (await send(...request)).status;
   const readJson = async (...request: Parameters<typeof send>) =>
     (await send(...request)).json();
+  const setRow =
+    (table: string, key: string) =>
+    (id: string, set: string, ...values: SQLQueryBindings[]) => {
+      const edit = observe.query(`UPDATE ${table} SET ${set} WHERE ${key} = ?`);
+      expect(edit.run(...values, id).changes).toBe(1);
+    };
   return {
     ...manager,
     parts,
@@ -522,6 +528,9 @@ async function fixture(
     readRow: (sql: string, ...values: SQLQueryBindings[]) =>
       observe.query(sql).get(...values),
     directory,
+    /** Change one seeded row: `setPool("pool-a", "region = ?", "UK")`. */
+    setPool: setRow("pools", "pool_id"),
+    setRunner: setRow("runners", "runner_id"),
     created,
     createdRequests,
     now: () => now,
@@ -5315,9 +5324,7 @@ test("deleting a pool with runners drains them through the Off path, then archiv
   f.observe.run(
     "UPDATE operations SET phase = 'done', finished_at = 1800000000000",
   );
-  f.observe.run(
-    "UPDATE runners SET state = 'deleted', deleted_at = 1800000000000 WHERE runner_id = 'runner-a'",
-  );
+  f.setRunner("runner-a", "state = 'deleted', deleted_at = 1800000000000");
   await f.loop.pass();
   expect(
     f.readRows(
@@ -6061,9 +6068,7 @@ test("pool settings editors check role, revision and limits, and a lower ceiling
   await editAvailability("override", { kind: "open", count: 9 }, 400);
 
   // Operations advance the pool revision; they don't make a settings edit conflict.
-  admin.observe.run(
-    "UPDATE pools SET revision = revision + 5 WHERE pool_id = 'pool-c'",
-  );
+  admin.setPool("pool-c", "revision = revision + 5");
   await editAvailability("override", null);
 
   await put("operating-limit", { operatingMaximum: 4, revision: 2 }, 400);
@@ -6787,9 +6792,7 @@ test("regional transfer costs use measured pods even when runner placement and p
   const f = await fixture({ grants: "1234:read-only:pool-a" });
   await f.lease.step();
   seedUsage(f.observe);
-  f.observe.run(
-    "UPDATE runners SET planned_region = 'BR' WHERE runner_id = 'runner-a'",
-  );
+  f.setRunner("runner-a", "planned_region = 'BR'");
   f.observe.run("UPDATE pods SET region = 'SG' WHERE pod_id = 'pod-a'");
   f.observe.run(
     "UPDATE metric_buckets SET average = 1e9 / 60 WHERE metric = 'outboundBytes' AND scope_id = 'pod-a'",
@@ -7432,9 +7435,7 @@ test("telemetry takes only a live runner's own token, for its own pod, and shows
   for (let n = 0; n < 4; n++) statuses.push((await report(sample)).status);
   expect(statuses).toContain(429);
   // A deleted runner's token stops working.
-  f.observe.run(
-    "UPDATE runners SET state = 'deleted', deleted_at = 2 WHERE runner_id = 'runner-a'",
-  );
+  f.setRunner("runner-a", "state = 'deleted', deleted_at = 2");
   f.advance(60_000);
   expect((await report(sample)).status).toBe(401);
 });
@@ -7848,9 +7849,7 @@ test("releases: everyone sees the latest release and their pools; only an Admin 
     "INSERT INTO schema_migrations (version, applied_at) VALUES (1, 1), (2, 1)",
   );
   seed(f.observe);
-  f.observe.run(
-    "UPDATE pools SET image_namespace = 'jatmn', image_name = 'runner' WHERE pool_id = 'pool-b'",
-  );
+  f.setPool("pool-b", "image_namespace = 'jatmn', image_name = 'runner'");
   await f.lease.step();
   expect(
     f.readRow(
@@ -7861,11 +7860,9 @@ test("releases: everyone sees the latest release and their pools; only an Admin 
     image_name: "runner",
     image_digest: null,
   });
-  expect(() =>
-    f.observe.run(
-      "UPDATE pools SET image_name = 'other' WHERE pool_id = 'pool-b'",
-    ),
-  ).toThrow("pools_image_pin_complete");
+  expect(() => f.setPool("pool-b", "image_name = 'other'")).toThrow(
+    "pools_image_pin_complete",
+  );
   // Pool A was created with a tag that isn't SemVer.
   f.observe.run(
     `UPDATE pools SET desired_version = 'v0.1.0', image_namespace = 'jatmn', image_name = 'runner',
@@ -8124,9 +8121,7 @@ test("analytics scopes every dimension, estimate, comparison and historic Activi
   f.observe
     .run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at, release_version)
     VALUES ('runner-b', 'pool-b', 1, 'other-company-ci', 'app-b', 'sha256:fixture-b', 'ready', 'request-b', 1, 'secret-release')`);
-  f.observe.run(
-    "UPDATE runners SET release_version = '1.2.3' WHERE runner_id = 'runner-a'",
-  );
+  f.setRunner("runner-a", "release_version = '1.2.3'");
   const now = 1_800_000_000_000;
   const start = now - 3_600_000;
   const priorStart = start - 3_600_000;
@@ -8343,10 +8338,7 @@ test("the loop samples only managed registrations and collects their job facts o
       };
     },
   });
-  f.observe.run(
-    "UPDATE runners SET created_at = ? WHERE runner_id = 'runner-a'",
-    [now - 30_000],
-  );
+  f.setRunner("runner-a", "created_at = ?", now - 30_000);
   f.providers.agents = async () => [
     registration(),
     registration({
@@ -8446,10 +8438,7 @@ test("job coverage leaves slots with potentially expired Buildkite history unkno
   const recent = now - interval;
   const connectedAt = expired - interval;
   const f = await seededFixture();
-  f.observe.run(
-    "UPDATE runners SET created_at = ? WHERE runner_id = 'runner-a'",
-    [connectedAt - 1],
-  );
+  f.setRunner("runner-a", "created_at = ?", connectedAt - 1);
   const agent = { id: "fixture-agent", graphqlId: "fixture-graphql" };
   f.observe.run(
     `INSERT INTO pool_activity (pool_id, generation, state, observed_at, snapshot_json)
@@ -9139,15 +9128,14 @@ test("pool configuration API validates and persists extra containers and persist
 test("pool create and configuration routes reject multi-agent spawn > 1 while staying backward-compatible with legacy DB rows", async () => {
   const f = await seededFixture({ grants: "1234:admin:*", writes: true });
   // Simulate a legacy DB row that stored spawn > 1 in runner_resources_json.
-  f.observe.run(
-    "UPDATE pools SET runner_resources_json = ? WHERE pool_id = 'pool-b'",
-    [
-      JSON.stringify({
-        spawn: 4,
-        limits: { cpuMillis: 500, memoryMiB: 1_024, spawn: 4 },
-        overrides: [],
-      }),
-    ],
+  f.setPool(
+    "pool-b",
+    "runner_resources_json = ?",
+    JSON.stringify({
+      spawn: 4,
+      limits: { cpuMillis: 500, memoryMiB: 1_024, spawn: 4 },
+      overrides: [],
+    }),
   );
   const user = await signedIn(f.send);
 
@@ -9259,14 +9247,13 @@ test("unknown Bunny account limits use the same trial ceiling fallback across Fl
     setupFetch: async () => Response.json({}, { status: 403 }),
   });
   // Seed pool-b with 2 vCPU / 8 GiB (no active runners, so no app overview has been observed yet).
-  f.observe.run(
-    "UPDATE pools SET runner_resources_json = ? WHERE pool_id = 'pool-b'",
-    [
-      JSON.stringify({
-        limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
-        overrides: [],
-      }),
-    ],
+  f.setPool(
+    "pool-b",
+    "runner_resources_json = ?",
+    JSON.stringify({
+      limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
+      overrides: [],
+    }),
   );
   const user = await signedIn(f.send);
 
@@ -12600,9 +12587,7 @@ test("GitHub label routes use live pool priority, repository selection and a sco
   const read = (suffix = "") =>
     f.readJson(appSettings + suffix, { headers: editor.headers });
   expect((await read()).routes).toEqual([]);
-  f.observe.run(
-    "UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'",
-  );
+  f.setPool("pool-a", "routing_backend = 'shared'");
   f.observe
     .run(`INSERT INTO pools (pool_id, routing_backend, region, registry_id, name_pattern, desired_version)
     VALUES ('light', 'github', 'DE', 'registry', 'light-%d', '0.1.0')`);
@@ -12723,16 +12708,12 @@ test("GitHub label routes use live pool priority, repository selection and a sco
   ]);
   f.observe.run("UPDATE github_repositories SET enabled = 0");
   expect((await read("?unrouted=1")).jobs).toEqual([]);
-  f.observe.run(
-    "UPDATE pools SET routing_backend = 'buildkite' WHERE pool_id = 'pool-a'",
-  );
+  f.setPool("pool-a", "routing_backend = 'buildkite'");
   expect(
     f.readRows("SELECT * FROM pool_label_routes WHERE pool_id = 'pool-a'"),
   ).toEqual([]);
   expect((await read()).routes).toEqual([]);
-  f.observe.run(
-    "UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'",
-  );
+  f.setPool("pool-a", "routing_backend = 'shared'");
   expect((await read()).routes).toMatchObject([
     { poolId: "pool-a", position: 2, labelSets: [heavy], repositories: [2] },
   ]);
@@ -12824,14 +12805,12 @@ async function dispatchFixture(
     true,
   );
   seed(f.observe);
-  f.observe.run(
-    "UPDATE pools SET routing_backend = 'shared', cluster_id = ? WHERE pool_id = 'pool-a'",
-    [newPool.clusterId],
+  f.setPool(
+    "pool-a",
+    "routing_backend = 'shared', cluster_id = ?",
+    newPool.clusterId,
   );
-  f.observe.run(
-    "UPDATE pools SET queue_key = 'other', queue_id = ? WHERE pool_id = 'pool-b'",
-    [otherQueueId],
-  );
+  f.setPool("pool-b", "queue_key = 'other', queue_id = ?", otherQueueId);
   f.observe
     .run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state,
       create_request_key, created_at) VALUES ('runner-b', 'pool-a', 2, 'ci-02', 'app-b', 'digest', 'ready', 'request-b', 1)`);
@@ -12974,9 +12953,7 @@ test("pool priority orders GitHub and Buildkite together in Jobs and supervisor 
 
 test("moving one receipt in a FIFO tie preserves ordinary priority for later GitHub arrivals", async () => {
   const f = await dispatchFixture();
-  f.observe.run(
-    "UPDATE pools SET priority_enabled = 1 WHERE pool_id = 'pool-a'",
-  );
+  f.setPool("pool-a", "priority_enabled = 1");
   const editor = await signedIn(f.send);
   const queue = async () => (await editor.get("/v1/jobs?pool=pool-a")).waiting;
   const ids = async () =>
@@ -13000,17 +12977,13 @@ test("moving one receipt in a FIFO tie preserves ordinary priority for later Git
   expect(await ids()).toEqual([107, 101, 102, 103, 104, 106, 105]);
   expect((await f.a()).status).toBe(200);
   expect(f.registrations[0]?.labels).toContain("magickites-priority-high");
-  f.observe.run(
-    "UPDATE pools SET priority_enabled = 0 WHERE pool_id = 'pool-a'",
-  );
+  f.setPool("pool-a", "priority_enabled = 0");
   expect(await ids()).toEqual([101, 102, 103, 104, 105, 106]);
 });
 
 test("shared Jobs scopes receipts by pool and keeps tagged Buildkite work visible outside dispatch", async () => {
   const f = await dispatchFixture();
-  f.observe.run(
-    "UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-b'",
-  );
+  f.setPool("pool-b", "routing_backend = 'shared'");
   const editor = await signedIn(f.send);
   scheduleBuildkiteJobs(f.parts, () => [
     {
@@ -13057,9 +13030,7 @@ test("shared Jobs scopes receipts by pool and keeps tagged Buildkite work visibl
 for (const targetAge of [59_000, 61_000]) {
   test(`GitHub manual priority stays beside a target aged ${targetAge}ms across both aging thresholds`, async () => {
     const f = await dispatchFixture();
-    f.observe.run(
-      "UPDATE pools SET priority_enabled = 1, priority_aging_minutes = 1 WHERE pool_id = 'pool-a'",
-    );
+    f.setPool("pool-a", "priority_enabled = 1, priority_aging_minutes = 1");
     const editor = await signedIn(f.send);
     const queue = async () =>
       (await editor.get("/v1/jobs?pool=pool-a")).waiting;
@@ -13101,9 +13072,7 @@ for (const targetAge of [59_000, 61_000]) {
 
 test("GitHub priority ages once, keeps ordinary jobs eligible, and preserves JIT labels", async () => {
   const f = await dispatchFixture();
-  f.observe.run(
-    "UPDATE pools SET priority_enabled = 1, priority_aging_minutes = 1 WHERE pool_id = 'pool-a'",
-  );
+  f.setPool("pool-a", "priority_enabled = 1, priority_aging_minutes = 1");
   await f.postJob(121, "queued", {
     labels: [...f.labels, "magickites-priority-low"],
     created_at: new Date(f.parts.now!() - 180_000).toISOString(),
@@ -13213,9 +13182,7 @@ test("priority labels preserve strict GitHub matching, subset holds and the 100-
 
 test("supervisor FIFO claims the earlier shared job, fences both runners and reconciles the actual GitHub start", async () => {
   const f = await dispatchFixture();
-  f.observe.run(
-    "UPDATE runners SET supervised = 1 WHERE runner_id = 'runner-a'",
-  );
+  f.setRunner("runner-a", "supervised = 1");
   const tokens: Record<string, unknown>[] = [];
   const purposes: string[] = [];
   const options = {
@@ -13918,9 +13885,7 @@ test("supervisor cleanup retires only a missing app's own JIT registration, tole
   const cleanup = () => f.githubApp.cleanupJit(f.lease.lease!);
   await cleanup();
   expect(f.deletions).toEqual([]);
-  f.observe.run(
-    "UPDATE runners SET app_missing = 1 WHERE runner_id = 'runner-a'",
-  );
+  f.setRunner("runner-a", "app_missing = 1");
   expect(
     f.readRow("SELECT state FROM routed_jobs WHERE external_id = '121'"),
   ).toEqual({ state: "completed" });
@@ -13947,10 +13912,7 @@ test("supervisor cleanup retires only a missing app's own JIT registration, tole
 test("supervisor cleanup retries an undeliverable JIT registration after the drain wins the handoff", async () => {
   let errors = 1;
   const f = await dispatchFixture(
-    () =>
-      f.observe.run(
-        "UPDATE runners SET state = 'draining' WHERE runner_id = 'runner-a'",
-      ),
+    () => f.setRunner("runner-a", "state = 'draining'"),
     () => new Response(null, { status: errors-- ? 503 : 204 }),
   );
   await f.postJob(121);
@@ -14552,17 +14514,13 @@ test("GitHub policy uses the comment or review author and the pull author, never
     })),
   );
   expect(checked.sort()).toEqual(["guest", "guest", "owner", "owner", "owner"]);
-  f.observe.run(
-    "UPDATE pools SET fork_policy = 'block-forks' WHERE pool_id = 'pool-a'",
-  );
+  f.setPool("pool-a", "fork_policy = 'block-forks'");
   expect(
     f.readRows(
       "SELECT job_id FROM github_policy WHERE policy_result = 'allowed' ORDER BY job_id",
     ),
   ).toEqual([{ job_id: 205 }, { job_id: 206 }, { job_id: 207 }]);
-  f.observe.run(
-    "UPDATE pools SET fork_policy = 'require-approval' WHERE pool_id = 'pool-a'",
-  );
+  f.setPool("pool-a", "fork_policy = 'require-approval'");
   expect(
     f.readRows(
       "SELECT job_id FROM github_policy WHERE policy_result = 'allowed' ORDER BY job_id",
@@ -14576,9 +14534,7 @@ test("GitHub policy distinguishes GitHub waiting, approval and terminal rejectio
   const read = () => f.readJson(heldPath, { headers: editor.headers });
   const decision = (row: object, action: string, status = 200) =>
     editor.post(heldPath, { ...row, action }, status);
-  f.observe.run(
-    "UPDATE pools SET fork_policy = 'require-approval' WHERE pool_id = 'pool-a'",
-  );
+  f.setPool("pool-a", "fork_policy = 'require-approval'");
   await f.postJob(120, "waiting", { run_id: 457 });
   const waiting = (await read()).jobs[0];
   expect(waiting).toMatchObject({ reason: "github-waiting", id: 120 });
@@ -14614,9 +14570,7 @@ test("GitHub policy distinguishes GitHub waiting, approval and terminal rejectio
     (job: { id: number }) => job.id === 121,
   );
   await decision(second, "reject");
-  f.observe.run(
-    "UPDATE pools SET fork_policy = 'allow-all' WHERE pool_id = 'pool-a'",
-  );
+  f.setPool("pool-a", "fork_policy = 'allow-all'");
   await decision(second, "approve", 409);
   expect((await read()).jobs).toMatchObject([
     {
@@ -14655,8 +14609,9 @@ test("GitHub policy checks per-pool permission before approving, listing or reje
       true,
     );
     seed(f.observe);
-    f.observe.run(
-      "UPDATE pools SET routing_backend = 'shared', fork_policy = 'require-approval' WHERE pool_id = 'pool-a'",
+    f.setPool(
+      "pool-a",
+      "routing_backend = 'shared', fork_policy = 'require-approval'",
     );
     await f.post(
       "workflow_job",
