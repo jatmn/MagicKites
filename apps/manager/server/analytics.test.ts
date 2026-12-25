@@ -985,7 +985,7 @@ test("sparse metrics are not falsely series-limited by dense sibling metrics", a
     db.run(
       `INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at, release_version)
         VALUES (?, 'a', ?, ?, ?, 'sha256:fixture', 'ready', ?, 1, '1.0.0')`,
-      [rid, i + 10, `ci-${i}`, `app-${i}`, `key-${i}`],
+      [rid, i + 10, `ci-${i}`, `app-${rid}`, `key-${i}`],
     );
     pod(pid, rid, from, to - minute);
     usage("hourly", pid, from, [1, 1, 1], 0);
