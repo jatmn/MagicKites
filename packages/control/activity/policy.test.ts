@@ -6,6 +6,7 @@ import {
   poolDemand,
   PolicyFieldError,
   shutdownQuietDeadline,
+  type PoolObservation,
   type PoolActivity,
 } from "./policy.ts";
 
@@ -24,6 +25,23 @@ function time(localHHmm: string) {
   return Date.parse(`2026-11-28T${localHHmm}:00Z`);
 }
 
+/** A complete observation with no jobs, unless the case says otherwise. */
+const observe = (
+  previous: PoolActivity | null,
+  observation: Partial<PoolObservation> & { observedAt: number },
+) =>
+  observePool(
+    previous,
+    {
+      complete: true,
+      activeJobIds: [],
+      hiddenActiveJob: false,
+      latestFinish: null,
+      ...observation,
+    },
+    2 * minute,
+  );
+
 function sample(
   previous: PoolActivity | null,
   observedAt: number,
@@ -31,18 +49,16 @@ function sample(
   jobIds: string[] = [],
   complete = true,
 ) {
-  return observePool(
-    previous,
-    {
-      observedAt,
-      complete,
-      activeJobIds: jobIds,
-      hiddenActiveJob: false,
-      latestFinish,
-    },
-    2 * minute,
-  );
+  return observe(previous, {
+    observedAt,
+    complete,
+    activeJobIds: jobIds,
+    latestFinish,
+  });
 }
+
+const quietDeadline = (activity: PoolActivity, since: number, now: number) =>
+  shutdownQuietDeadline(activity, policy, since, now, 2 * minute);
 
 function demand(
   activity: PoolActivity | null,
@@ -141,30 +157,16 @@ test("a new job arriving at the timer boundary invalidates the due reduction", (
     count: 5,
     reason: "busy",
   });
-  expect(
-    shutdownQuietDeadline(
-      current,
-      policy,
-      time("10:25"),
-      time("10:30"),
-      2 * minute,
-    ),
-  ).toBeNull();
+  expect(quietDeadline(current, time("10:25"), time("10:30"))).toBeNull();
 
   for (let at = time("10:31"); at < time("10:34"); at += minute) {
     current = sample(current, at, time("09:30"), ["job-2"]);
   }
   current = sample(current, time("10:34"), time("10:34"));
   expect(demand(current, time("10:34"), 5).nextAt).toBe(time("11:34"));
-  expect(
-    shutdownQuietDeadline(
-      current,
-      policy,
-      time("10:25"),
-      time("10:34"),
-      2 * minute,
-    ),
-  ).toBe(time("10:44"));
+  expect(quietDeadline(current, time("10:25"), time("10:34"))).toBe(
+    time("10:44"),
+  );
 });
 
 test("a completion between polls advances activity without an observed running job", () => {
@@ -179,46 +181,37 @@ test("a completion between polls advances activity without an observed running j
 test("a distinct job with the same finish time restarts both idle timers once", () => {
   const finish = time("10:00");
   const observedAt = finish + 500;
-  const observation = {
-    observedAt: finish,
-    complete: true,
-    activeJobIds: [],
-    hiddenActiveJob: false,
-    latestFinish: finish,
-    latestFinishJobIds: ["job-a"],
-  };
-  const initial = observePool(null, observation, 2 * minute);
-  const previous = observePool(
-    initial,
-    { ...observation, observedAt },
-    2 * minute,
+  const finished = (
+    before: PoolActivity | null,
+    at: number,
+    ...latestFinishJobIds: string[]
+  ) =>
+    observe(before, {
+      observedAt: at,
+      latestFinish: finish,
+      latestFinishJobIds,
+    });
+  const previous = finished(
+    finished(null, finish, "job-a"),
+    observedAt,
+    "job-a",
   );
-  const current = observePool(
-    previous,
-    {
-      ...observation,
-      observedAt,
-      latestFinishJobIds: ["job-b"],
-    },
-    2 * minute,
-  );
+  const current = finished(previous, observedAt, "job-b");
 
   expect(current.generation).toBe(previous.generation + 1);
   expect(demand(current, observedAt, 5).nextAt).toBe(observedAt + 60 * minute);
-  expect(
-    shutdownQuietDeadline(current, policy, finish, observedAt, 2 * minute),
-  ).toBe(observedAt + 10 * minute);
+  expect(quietDeadline(current, finish, observedAt)).toBe(
+    observedAt + 10 * minute,
+  );
 
   const restored: PoolActivity = JSON.parse(JSON.stringify(current));
   const noIdentities = sample(restored, time("10:01"), finish);
-  const repeated = observePool(
+  const repeated = finished(
     noIdentities,
-    {
-      ...observation,
-      observedAt: time("10:02"),
-      latestFinishJobIds: ["job-b", "job-a", "job-a"],
-    },
-    2 * minute,
+    time("10:02"),
+    "job-b",
+    "job-a",
+    "job-a",
   );
   expect(repeated.generation).toBe(current.generation);
   expect(repeated.idleSince).toBe(observedAt);
@@ -228,15 +221,7 @@ test("a partial completion history cannot start either idle timer early", () => 
   const busy = sample(null, time("10:00"), null, ["job-a", "job-b"]);
   const idle = sample(busy, time("10:02"), time("10:00") + 30_000);
   expect(demand(idle, time("10:02"), 5).nextAt).toBe(time("11:02"));
-  expect(
-    shutdownQuietDeadline(
-      idle,
-      policy,
-      time("10:00"),
-      time("10:02"),
-      2 * minute,
-    ),
-  ).toBe(time("10:12"));
+  expect(quietDeadline(idle, time("10:00"), time("10:02"))).toBe(time("10:12"));
 
   const later = sample(idle, time("10:03"), time("10:01"));
   expect(later.idleSince).toBe(time("10:02"));
@@ -245,16 +230,15 @@ test("a partial completion history cannot start either idle timer early", () => 
 test("incomplete activity can request growth and holds already committed capacity", () => {
   const now = time("10:00");
   const active = sample(null, now, null, ["job"], false);
-  expect(demand(active, now, 2)).toEqual({
-    count: 5,
-    reason: "busy",
-    nextAt: null,
-  });
-  expect(demand(active, now, 8)).toEqual({
-    count: 8,
-    reason: "busy",
-    nextAt: null,
-  });
+  for (const [managed, count] of [
+    [2, 5],
+    [8, 8],
+  ] as const)
+    expect(demand(active, now, managed)).toEqual({
+      count,
+      reason: "busy",
+      nextAt: null,
+    });
 });
 
 test("same-time observations can establish idleness after a job or incomplete poll", () => {
@@ -281,9 +265,7 @@ test.each([{ state: "unknown" as const }, { complete: false }])(
       idleSince: time("08:00"),
       ...change,
     };
-    expect(
-      shutdownQuietDeadline(activity, policy, time("09:00"), now, 2 * minute),
-    ).toBeNull();
+    expect(quietDeadline(activity, time("09:00"), now)).toBeNull();
     expect(demand(activity, now, 5)).toEqual({
       count: 5,
       reason: "unknown",
@@ -305,29 +287,14 @@ test("a missing observation or long gap requires a fresh quiet interval", () => 
   expect(demand(recovered, time("10:02"), 5).nextAt).toBe(time("11:02"));
   const afterGap = sample(recovered, time("10:10"), time("09:30"));
   expect(demand(afterGap, time("10:10"), 5).nextAt).toBe(time("11:10"));
-  expect(
-    shutdownQuietDeadline(
-      afterGap,
-      policy,
-      time("10:12"),
-      time("10:13"),
-      2 * minute,
-    ),
-  ).toBeNull();
+  expect(quietDeadline(afterGap, time("10:12"), time("10:13"))).toBeNull();
 });
 
 test("a known but restricted active job prevents cooldown", () => {
-  const activity = observePool(
-    null,
-    {
-      observedAt: time("10:00"),
-      complete: true,
-      activeJobIds: [],
-      hiddenActiveJob: true,
-      latestFinish: null,
-    },
-    2 * minute,
-  );
+  const activity = observe(null, {
+    observedAt: time("10:00"),
+    hiddenActiveJob: true,
+  });
   expect(demand(activity, time("10:00"), 2)).toMatchObject({
     count: 5,
     reason: "busy",
@@ -372,18 +339,10 @@ test("clamps growth and reductions against pool, fleet, account and budget limit
 });
 
 test("observePool does not retain stray latestFinishJobIds from input sample", () => {
-  const withoutFinish = observePool(
-    null,
-    {
-      observedAt: time("10:00"),
-      complete: true,
-      activeJobIds: [],
-      hiddenActiveJob: false,
-      latestFinish: null,
-      latestFinishJobIds: ["orphan"],
-    },
-    2 * minute,
-  );
+  const withoutFinish = observe(null, {
+    observedAt: time("10:00"),
+    latestFinishJobIds: ["orphan"],
+  });
   expect(withoutFinish.latestFinish).toBeNull();
   expect(withoutFinish.latestFinishJobIds).toBeUndefined();
   expect("latestFinishJobIds" in withoutFinish).toBe(false);
@@ -393,18 +352,11 @@ test("observePool does not retain stray latestFinishJobIds from input sample", (
     time("10:00"),
     time("10:00"),
   );
-  const olderSample = observePool(
-    legacyPrevious,
-    {
-      observedAt: time("10:01"),
-      complete: true,
-      activeJobIds: [],
-      hiddenActiveJob: false,
-      latestFinish: time("09:55"),
-      latestFinishJobIds: ["orphan-older"],
-    },
-    2 * minute,
-  );
+  const olderSample = observe(legacyPrevious, {
+    observedAt: time("10:01"),
+    latestFinish: time("09:55"),
+    latestFinishJobIds: ["orphan-older"],
+  });
   expect(olderSample.latestFinish).toBe(time("10:00"));
   expect(olderSample.latestFinishJobIds).toBeUndefined();
   expect("latestFinishJobIds" in olderSample).toBe(false);
