@@ -662,12 +662,17 @@ const busyAgent: PoolAgent = {
 };
 
 /** The sample pool's first runner alone, with one pod unless `pod` is null. */
-function runnerRow(
-  runner: Partial<PoolRunner>,
-  pod: Partial<RunnerPod> | null = {},
-  container: Partial<RunnerPod["containers"][number]> = {},
-  poolChange: Partial<Pool> = {},
-) {
+function runnerRow({
+  runner = {},
+  pod = {},
+  container = {},
+  pool: poolChange = {},
+}: {
+  runner?: Partial<PoolRunner>;
+  pod?: Partial<RunnerPod> | null;
+  container?: Partial<RunnerPod["containers"][number]>;
+  pool?: Partial<Pool>;
+}) {
   const [pool] = samplePools();
   const base = pool!.runners![0]!;
   const basePod = base.pods[0]!;
@@ -678,62 +683,65 @@ function runnerRow(
   return row!;
 }
 
-test.each<[string, Parameters<typeof runnerRow>, Partial<RunnerLifecycle>]>([
+test.each<[string, Parameters<typeof runnerRow>[0], Partial<RunnerLifecycle>]>([
   [
     "queued without a pod",
-    [{ state: "creating" }, null],
+    { runner: { state: "creating" }, pod: null },
     { label: "Queued", stale: false },
   ],
   [
     "starting without a pod",
-    [{ state: "starting" }, null],
+    { runner: { state: "starting" }, pod: null },
     { label: "Creating runner", stale: false },
   ],
   [
     "a container being created",
-    [
-      { state: "starting" },
-      { status: "Pending" },
-      { status: "ContainerCreating", ready: false },
-    ],
+    {
+      runner: { state: "starting" },
+      pod: { status: "Pending" },
+      container: { status: "ContainerCreating", ready: false },
+    },
     { label: "Creating runner" },
   ],
   [
     "an image being pulled",
-    [
-      { state: "starting" },
-      { status: "Pending" },
-      { status: "PullingImage", ready: false },
-    ],
+    {
+      runner: { state: "starting" },
+      pod: { status: "Pending" },
+      container: { status: "PullingImage", ready: false },
+    },
     { label: "Pulling image", tone: "active" },
   ],
   [
     "a container initializing",
-    [
-      { state: "starting" },
-      { status: "Starting" },
-      { status: "Initializing", ready: false },
-    ],
+    {
+      runner: { state: "starting" },
+      pod: { status: "Starting" },
+      container: { status: "Initializing", ready: false },
+    },
     { label: "Booting", tone: "active" },
   ],
   [
     "a ready pod waiting for Buildkite",
-    [{ state: "starting" }, { status: "Running", agent: "unknown" }],
+    {
+      runner: { state: "starting" },
+      pod: { status: "Running", agent: "unknown" },
+    },
     { label: "Connecting to Buildkite", tone: "active" },
   ],
   [
     "a connected agent without a job",
-    [{ state: "ready" }, { agent: idleAgent }],
+    { runner: { state: "ready" }, pod: { agent: idleAgent } },
     { label: "Idle", tone: "good", stale: false },
   ],
   [
     "a connected agent with a job",
-    [{ state: "ready" }, { agent: busyAgent }],
+    { runner: { state: "ready" }, pod: { agent: busyAgent } },
     { label: "Running job", tone: "active", stale: false },
   ],
   [
     "a draining runner with a job",
-    [{ state: "draining" }, { agent: busyAgent }],
+    { runner: { state: "draining" }, pod: { agent: busyAgent } },
     {
       label: "Shutting down",
       tone: "attention",
@@ -742,48 +750,51 @@ test.each<[string, Parameters<typeof runnerRow>, Partial<RunnerLifecycle>]>([
   ],
   [
     "a paused agent",
-    [{ state: "ready" }, { agent: { ...idleAgent, paused: true } }],
+    {
+      runner: { state: "ready" },
+      pod: { agent: { ...idleAgent, paused: true } },
+    },
     { label: "Shutting down", tone: "attention", detail: "Runner paused" },
   ],
   [
     "a runner being deleted",
-    [{ state: "deleting" }, { status: "Running" }],
+    { runner: { state: "deleting" }, pod: { status: "Running" } },
     { label: "Stopped", detail: "Removing runner" },
   ],
   [
     "a cleanly stopped pod",
-    [
-      { state: "ready" },
-      { status: "Stopped" },
-      { status: "Exited", ready: false, exitCode: 0 },
-    ],
+    {
+      runner: { state: "ready" },
+      pod: { status: "Stopped" },
+      container: { status: "Exited", ready: false, exitCode: 0 },
+    },
     { label: "Stopped", tone: "inactive", detail: "Exited" },
   ],
   [
     "a failed image pull",
-    [
-      { state: "starting" },
-      { status: "Pending" },
-      { status: "ImagePullBackOff", ready: false },
-    ],
+    {
+      runner: { state: "starting" },
+      pod: { status: "Pending" },
+      container: { status: "ImagePullBackOff", ready: false },
+    },
     { label: "Failed", tone: "critical", detail: "Image pull failed" },
   ],
   [
     "a crash loop",
-    [
-      { state: "ready" },
-      { status: "Running" },
-      { status: "CrashLoopBackOff", ready: false },
-    ],
+    {
+      runner: { state: "ready" },
+      pod: { status: "Running" },
+      container: { status: "CrashLoopBackOff", ready: false },
+    },
     { label: "Failed", tone: "critical", detail: "Restarting repeatedly" },
   ],
   [
     "an out-of-memory exit",
-    [
-      { state: "ready" },
-      { status: "Running" },
-      { ready: false, exitCode: 137 },
-    ],
+    {
+      runner: { state: "ready" },
+      pod: { status: "Running" },
+      container: { ready: false, exitCode: 137 },
+    },
     {
       label: "Failed",
       tone: "critical",
@@ -792,7 +803,7 @@ test.each<[string, Parameters<typeof runnerRow>, Partial<RunnerLifecycle>]>([
   ],
   [
     "a registration timeout",
-    [{ state: "starting", upgradeRegistrationTimedOut: true }],
+    { runner: { state: "starting", upgradeRegistrationTimedOut: true } },
     {
       label: "Failed",
       tone: "critical",
@@ -801,28 +812,27 @@ test.each<[string, Parameters<typeof runnerRow>, Partial<RunnerLifecycle>]>([
   ],
   [
     "a ready runner neither Bunny nor Buildkite has reported",
-    [{ state: "ready" }, null],
+    { runner: { state: "ready" }, pod: null },
     {
       label: "Status unavailable",
       detail: "Not yet reported by Bunny or Buildkite",
     },
   ],
-])("derives the lifecycle of %s", (_case, args, lifecycle) => {
-  const row = runnerRow(...args);
+])("derives the lifecycle of %s", (_case, change, lifecycle) => {
+  const row = runnerRow(change);
   expect(row).toMatchObject({ state: lifecycle.label, lifecycle });
 });
 
 test("preserves stale last-known lifecycle state with age during transient Buildkite or Bunny outages", () => {
   // Buildkite list fails, last agent observed 40s ago.
-  const listOutage = runnerRow(
-    { state: "ready" },
-    {
+  const listOutage = runnerRow({
+    runner: { state: "ready" },
+    pod: {
       agent: "unknown",
       lastKnownAgent: { agent: idleAgent, observedAt: now - 40_000 },
     },
-    {},
-    { agentsReadable: false },
-  );
+    pool: { agentsReadable: false },
+  });
   expect(listOutage).toMatchObject({
     worker: "bk-1",
     agent: null,
@@ -840,14 +850,14 @@ test("preserves stale last-known lifecycle state with age during transient Build
 
   // Buildkite status read fails while REST still lists the agent.
   expect(
-    runnerRow(
-      { state: "ready" },
-      {
+    runnerRow({
+      runner: { state: "ready" },
+      pod: {
         agent: { ...idleAgent, activity: "unknown", paused: null },
         agentStatusUnavailable: true,
         lastKnownAgent: { agent: busyAgent, observedAt: now - 25_000 },
       },
-    ),
+    }),
   ).toMatchObject({
     state: "Running job",
     lifecycle: {
@@ -858,20 +868,21 @@ test("preserves stale last-known lifecycle state with age during transient Build
   });
 
   // Bunny fails, so the server sends the runners it last observed 30s ago.
-  const { runner } = runnerRow({ state: "ready" }, { agent: busyAgent });
+  const { runner } = runnerRow({
+    runner: { state: "ready" },
+    pod: { agent: busyAgent },
+  });
   expect(
-    runnerRow(
-      {},
-      null,
-      {},
-      {
+    runnerRow({
+      pod: null,
+      pool: {
         status: "unknown",
         observed: null,
         runners: null,
         lastObservedAt: now - 30_000,
         lastKnownRunners: [runner],
       },
-    ),
+    }),
   ).toMatchObject({
     worker: "bk-2",
     state: "Running job",
