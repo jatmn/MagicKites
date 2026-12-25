@@ -1,14 +1,12 @@
 import { PoolOverview } from "./pool-overview.tsx";
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import {
-  createFleetRoutes,
-  type PoolSnapshot,
-} from "../manager/fleet/routes.ts";
+import type { PoolSnapshot } from "../manager/fleet/routes.ts";
 import {
   containerRows,
   sameRunnerRow,
   selectRows,
+  type ContainerRow,
   type FleetResponse,
   type Pool,
 } from "./fleet-model.ts";
@@ -46,40 +44,48 @@ import {
   defaultPodResourceCeiling,
   minimumPodResourceCeiling,
 } from "../../packages/control/store/runner-resources.ts";
+import {
+  readFleet,
+  requestFleet,
+  snapshotContainer,
+  snapshotPod,
+  snapshotPool,
+  snapshotRunner,
+} from "./tests/fleet-snapshots.ts";
+import { hides, shows } from "./tests/markup.ts";
 
-type FleetReaders = Omit<
-  Parameters<typeof createFleetRoutes>[0],
-  "authorize" | "readTargetLimit"
->;
+const mib = 2 ** 20;
+const gib = 2 ** 30;
 
-function requestFleet(readers: FleetReaders) {
-  const route = createFleetRoutes({
-    authorize: async () => ({ githubUserId: 1, pools: "*" }),
-    readTargetLimit: async () => null,
-    ...readers,
+/** A pod on Bunny's default 8-core, 32 GB maximum with one running container. */
+const podOn = (
+  id: string,
+  pod: Parameters<typeof snapshotPod>[1] = {},
+  container: Parameters<typeof snapshotContainer>[1] = {},
+) =>
+  snapshotPod(id, {
+    cpuLimitCores: 8,
+    ramLimitBytes: 32 * gib,
+    containers: [snapshotContainer(`c-${id}`, container)],
+    ...pod,
   });
-  return route(new Request("https://example.invalid/v1/fleet"));
-}
 
-async function readFleet(readers: FleetReaders): Promise<FleetResponse> {
-  return (await requestFleet(readers)).json();
-}
+const renderDiagnostics = (row: ContainerRow) =>
+  renderToStaticMarkup(<RunnerDiagnostics row={row} />);
+const renderDetail = (row: ContainerRow, viewLogs = false) =>
+  renderToStaticMarkup(<RunnerDetail row={row} viewLogs={viewLogs} />);
 
-const podDefaults = {
-  region: "DE",
-  firstSeenAt: null,
-  status: "running",
-  agent: null,
-  cpuLimitCores: 8,
-  ramLimitBytes: 32 * 2 ** 30,
-  ephemeralBytes: null,
-  ephemeralLimitBytes: null,
-  egressBytesPerSecond: null,
-};
-
-function readyContainer(id: string) {
-  return { id, name: "runner", ready: true, restarts: 0, exitCode: null };
-}
+/** The rows a runner table filter keeps, by worker name. */
+const filterRows = (
+  rows: ContainerRow[],
+  filter: Partial<typeof initialRunnerTableState.filter>,
+) =>
+  selectRows(
+    rows,
+    { ...initialRunnerTableState.filter, ...filter },
+    "worker",
+    "ascending",
+  );
 
 function renderRunnerTable(
   pools: readonly Pool[],
@@ -138,41 +144,30 @@ test("renders observed usage against configured runner limits without leaking Bu
     readJobCounts: async () =>
       new Map([["pool", { jobsRun: 14, passed: 12, failed: 2 }]]),
     readPools: async () => [
-      {
-        id: "pool",
+      snapshotPool("pool", {
         revision: 0,
         name: "Pool",
-        queue: "queue",
         region: "region",
         desired: 3,
         effectiveOperatingMaximum: 6,
         inFlight: 1,
-        lastObservedAt: null,
-        queueAgents: [],
         resourceLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
         current: {
           runners: [
-            {
-              id: "runner",
+            snapshotRunner("runner", {
               name: "Runner",
-              state: "ready",
-              release: "",
-              digest: null,
               resourceLimits: { cpuMillis: 1_250, memoryMiB: 512 },
               pods: [
-                {
-                  ...podDefaults,
-                  id: "pod",
+                podOn("pod", {
                   region: "region",
                   cpuCores: 0.5,
-                  ramBytes: 256 * 2 ** 20,
-                  containers: [readyContainer("container")],
-                },
+                  ramBytes: 256 * mib,
+                }),
               ],
-            },
+            }),
           ],
         },
-      },
+      }),
     ],
   });
   const rows = containerRows(pools);
@@ -199,19 +194,14 @@ test("renders observed usage against configured runner limits without leaking Bu
   expect(renderRunnerTable(pools, [unplanned])).toContain(
     "Region not recorded",
   );
-  const diagnostics = renderToStaticMarkup(
-    <RunnerDiagnostics row={unplanned} />,
-  );
+  const diagnostics = renderDiagnostics(unplanned);
   expect(diagnostics).not.toContain("Planned region");
   expect(diagnostics).toContain("Not recorded");
-  const detail = renderToStaticMarkup(<RunnerDiagnostics row={first} />);
-  expect(detail).toContain("Custom · 1.25 cores / 512 MB");
-  expect(detail).toContain("0.5 cores / 1.25 cores · 40%");
-  expect(detail).toContain("256 MB / 512 MB · 50%");
-  expect(detail).not.toContain("Bunny per pod");
-  const runnerPage = renderToStaticMarkup(
-    <RunnerDetail row={first} viewLogs={false} />,
-  );
+  const detail = renderDiagnostics(first);
+  shows(detail, "Custom · 1.25 cores / 512 MB", "0.5 cores / 1.25 cores · 40%");
+  shows(detail, "256 MB / 512 MB · 50%");
+  hides(detail, "Bunny per pod");
+  const runnerPage = renderDetail(first);
   expect(statCard(runnerPage, "CPU")).toEqual({
     value: "0.5",
     detail: "0.5 cores / 1.25 cores · 40%",
@@ -222,13 +212,10 @@ test("renders observed usage against configured runner limits without leaking Bu
     period: "24h",
     onPeriodChange: () => {},
   });
-  expect(pool).toContain('id="pools-heading"');
-  expect(pool).toContain('href="#/pools"');
+  shows(pool, 'id="pools-heading"', 'href="#/pools"');
   expect(pool.match(/data-slot="stat-card"/g)).toHaveLength(6);
-  expect(pool).toContain("Standard · 2 cores / 8 GB");
-  expect(pool).toContain("1 × Custom");
-  expect(pool).toContain("0.5 cores");
-  expect(pool).toContain(">0.5 cores / 1.25 cores · 40%<");
+  shows(pool, "Standard · 2 cores / 8 GB", "1 × Custom", "0.5 cores");
+  shows(pool, ">0.5 cores / 1.25 cores · 40%<");
   // The CPU headline is the number alone; the unit stays in the detail.
   expect(statCard(pool, "CPU")).toEqual({
     value: "0.5",
@@ -258,10 +245,8 @@ test("renders observed usage against configured runner limits without leaking Bu
   expect(pool).toContain(
     'aria-label="Pool CPU use" aria-valuemin="0" aria-valuemax="1.25" aria-valuenow="0.5"',
   );
-  expect(pool).not.toContain("% of limit");
-  expect(pool).toContain("256 MB");
-  expect(pool).toContain("Jobs in period");
-  expect(pool).toContain("12 passed, 2 failed");
+  hides(pool, "% of limit");
+  shows(pool, "256 MB", "Jobs in period", "12 passed, 2 failed");
   const pending = renderToStaticMarkup(
     <PoolOverview pool={first.pool} period="7d" />,
   );
@@ -273,72 +258,40 @@ test("renders observed usage against configured runner limits without leaking Bu
 test("shows near and over-limit diagnostics with actual usage, and filters runners by Size", async () => {
   const fleet = await readFleet({
     readPools: async () => [
-      {
-        id: "pool-mix",
+      snapshotPool("pool-mix", {
         revision: 1,
         name: "Mixed pool",
-        queue: "ci-mix",
-        region: "DE",
         desired: 3,
         effectiveOperatingMaximum: 5,
         inFlight: 3,
         lastObservedAt: Date.now(),
-        queueAgents: [],
         resourceLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
         current: {
           runners: [
-            {
-              id: "r-near",
-              name: "ci-near",
-              state: "ready",
+            snapshotRunner("r-near", {
               release: "1.0.0",
-              digest: null,
               resourceLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
-              pods: [
-                {
-                  ...podDefaults,
-                  id: "pod-near",
-                  // 1.9 / 2.0 = 95% (>90% attention), even though Bunny pod ceiling is 8 vCPU.
-                  cpuCores: 1.9,
-                  ramBytes: 4 * 2 ** 30,
-                  containers: [readyContainer("c-near")],
-                },
-              ],
-            },
-            {
-              id: "r-over",
-              name: "ci-over",
-              state: "ready",
+              // 1.9 / 2.0 = 95% (>90% attention), even though Bunny pod ceiling is 8 vCPU.
+              pods: [podOn("near", { cpuCores: 1.9, ramBytes: 4 * gib })],
+            }),
+            snapshotRunner("r-over", {
               release: "1.0.0",
-              digest: null,
               resourceLimits: { cpuMillis: 1_000, memoryMiB: 5_120 },
-              pods: [
-                {
-                  ...podDefaults,
-                  id: "pod-over",
-                  // 1.2 / 1.0 = 120% (>100%: bar capped at value="1" while label displays 1.2 cores / 1 core (120%)).
-                  cpuCores: 1.2,
-                  ramBytes: 6 * 2 ** 30,
-                  containers: [readyContainer("c-over")],
-                },
-              ],
-            },
+              // 1.2 / 1.0 = 120% (>100%: bar capped at value="1" while label displays 1.2 cores / 1 core (120%)).
+              pods: [podOn("over", { cpuCores: 1.2, ramBytes: 6 * gib })],
+            }),
           ],
         },
-      },
+      }),
     ],
   });
   const rows = containerRows(fleet.pools);
   const html = renderRunnerTable(fleet.pools, rows);
 
-  expect(html).toContain("Standard · 2 cores / 8 GB");
-  expect(html).toContain("Slim · 1 core / 5 GB");
-  const details = rows
-    .map((row) => renderToStaticMarkup(<RunnerDiagnostics row={row} />))
-    .join("");
-  expect(details).toContain("1.9 cores / 2 cores · 95%");
-  expect(details).toContain("Near limit");
-  expect(details).toContain("1.2 cores / 1 core · 120%");
+  shows(html, "Standard · 2 cores / 8 GB", "Slim · 1 core / 5 GB");
+  const details = rows.map(renderDiagnostics).join("");
+  shows(details, "1.9 cores / 2 cores · 95%", "Near limit");
+  shows(details, "1.2 cores / 1 core · 120%");
   // Over the limit, the gauge stays within its range and the text states the real share.
   expect(details).toContain(
     'aria-valuemax="1" aria-valuenow="1" aria-valuetext="1.2 cores / 1 core · 120%" data-slot="utilization-gauge" data-level="high"',
@@ -347,12 +300,7 @@ test("shows near and over-limit diagnostics with actual usage, and filters runne
   expect(html).toContain(">All sizes</option>");
 
   // Size filter narrows rows to the chosen size.
-  const onlySlim = selectRows(
-    rows,
-    { ...initialRunnerTableState.filter, size: "Slim · 1 core / 5 GB" },
-    "worker",
-    "ascending",
-  );
+  const onlySlim = filterRows(rows, { size: "Slim · 1 core / 5 GB" });
   expect(onlySlim.map((r) => r.runner.id)).toEqual(["r-over"]);
 
   // Pool card shows runner count by size.
@@ -360,12 +308,44 @@ test("shows near and over-limit diagnostics with actual usage, and filters runne
   expect(poolHtml).toContain("1 × Slim, 1 × Standard");
 });
 
+/** One reporting pool with one busy runner, no limits and no job history. */
+const totals = {
+  desiredRunners: null,
+  inFlightRunners: 0,
+  observedRunners: 1,
+  activeRunners: 1,
+  observedPools: 1,
+  unreportingPools: 0,
+  totalPools: 1,
+  readyPods: 1,
+  connectedAgents: 1,
+  busyAgents: 1,
+  idleAgents: 0,
+  pausedAgents: 0,
+  startingRunners: 0,
+  drainingRunners: 0,
+  unregisteredPods: 0,
+  totalRestarts: 0,
+  jobsRunningNow: 1,
+  jobsRun: null,
+  jobsPassed: null,
+  jobsFailed: null,
+  cpuCores: null,
+  cpuLimitCores: null,
+  cpuUtilizationRatio: null,
+  ramBytes: gib,
+  ramLimitBytes: null,
+  ramUtilizationRatio: null,
+  egressBytesPerSecond: 0,
+};
+
 test("FleetTotals displays partial-fleet counts with coverage tip, visible reasons when zero report, and URL-synced period routes", () => {
   const partialHtml = renderToStaticMarkup(
     <FleetTotals
       period="7d"
       onPeriodChange={() => {}}
       values={{
+        ...totals,
         desiredRunners: 4,
         inFlightRunners: 2,
         observedRunners: 2,
@@ -375,14 +355,7 @@ test("FleetTotals displays partial-fleet counts with coverage tip, visible reaso
         totalPools: 3,
         readyPods: 2,
         connectedAgents: 2,
-        busyAgents: 1,
         idleAgents: 1,
-        pausedAgents: 0,
-        startingRunners: 0,
-        drainingRunners: 0,
-        unregisteredPods: 0,
-        totalRestarts: 0,
-        jobsRunningNow: 1,
         jobsRun: 42,
         jobsPassed: 40,
         jobsFailed: 2,
@@ -391,20 +364,16 @@ test("FleetTotals displays partial-fleet counts with coverage tip, visible reaso
         cpuUtilizationRatio: 1.5 / 16,
         configuredCpuCores: 4,
         configuredCpuUtilizationRatio: 1.5 / 4,
-        ramBytes: 4 * 2 ** 30,
-        ramLimitBytes: 64 * 2 ** 30,
+        ramBytes: 4 * gib,
+        ramLimitBytes: 64 * gib,
         ramUtilizationRatio: 4 / 64,
-        configuredRamBytes: 16 * 2 ** 30,
+        configuredRamBytes: 16 * gib,
         configuredRamUtilizationRatio: 4 / 16,
-        egressBytesPerSecond: 0,
       }}
     />,
   );
-  expect(partialHtml).toContain("1 pool not reporting");
-  expect(partialHtml).toContain("Jobs run (7 d)");
-  expect(partialHtml).toContain(">42<");
-  expect(partialHtml).toContain("40 passed, 2 failed");
-  expect(partialHtml).toContain(">1.5 cores / 4 cores · 37.5%<");
+  shows(partialHtml, "1 pool not reporting", "Jobs run (7 d)", ">42<");
+  shows(partialHtml, "40 passed, 2 failed", ">1.5 cores / 4 cores · 37.5%<");
   expect(statCard(partialHtml, "CPU").value).toBe("1.5");
   expect(statCard(partialHtml, "Memory").value).toBe("4 GB");
   expect(partialHtml).toContain(
@@ -416,8 +385,7 @@ test("FleetTotals displays partial-fleet counts with coverage tip, visible reaso
     <FleetTotals
       period="24h"
       values={{
-        desiredRunners: null,
-        inFlightRunners: 0,
+        ...totals,
         observedRunners: null,
         activeRunners: null,
         observedPools: 0,
@@ -433,26 +401,17 @@ test("FleetTotals displays partial-fleet counts with coverage tip, visible reaso
         unregisteredPods: null,
         totalRestarts: null,
         jobsRunningNow: null,
-        jobsRun: null,
-        jobsPassed: null,
-        jobsFailed: null,
-        cpuCores: null,
-        cpuLimitCores: null,
-        cpuUtilizationRatio: null,
         configuredCpuCores: null,
         configuredCpuUtilizationRatio: null,
         ramBytes: null,
-        ramLimitBytes: null,
-        ramUtilizationRatio: null,
         configuredRamBytes: null,
         configuredRamUtilizationRatio: null,
         egressBytesPerSecond: null,
       }}
     />,
   );
-  expect(zeroHtml).toContain("2 pools not reporting");
-  expect(zeroHtml).toContain("No pools reporting");
-  expect(zeroHtml).toContain("No job history yet");
+  shows(zeroHtml, "2 pools not reporting", "No pools reporting");
+  shows(zeroHtml, "No job history yet");
   // The KPI cards give reasons; the traffic card below states its own.
   const zeroCards = zeroHtml.split('<section data-slot="card"')[0] ?? "";
   expect(zeroCards).not.toContain("unavailable");
@@ -460,84 +419,78 @@ test("FleetTotals displays partial-fleet counts with coverage tip, visible reaso
 
   // Period query parameter round-trips cleanly through dashboard navigation helpers.
   expect(dashboardHref({ section: "fleet", period: "24h" })).toBe("#/fleet");
-  expect(dashboardHref({ section: "fleet", period: "7d" })).toBe(
-    "#/fleet?period=7d",
-  );
-  expect(dashboardHref({ section: "pools", period: "30d" })).toBe(
-    "#/pools?period=30d",
-  );
-  expect(
-    dashboardHref({ section: "pools", poolId: "pool-a", period: "1h" }),
-  ).toBe("#/pools/pool-a?period=1h");
-  expect(parseDashboardRoute("#/fleet?period=7d")).toEqual({
-    section: "fleet",
-    period: "7d",
-  });
-  expect(parseDashboardRoute("#/pools?period=30d")).toEqual({
-    section: "pools",
-    period: "30d",
-  });
-  expect(parseDashboardRoute("#/pools/pool-a?period=1h")).toEqual({
-    section: "pools",
-    poolId: "pool-a",
-    period: "1h",
-  });
+  for (const [href, route] of [
+    ["#/fleet?period=7d", { section: "fleet", period: "7d" }],
+    ["#/pools?period=30d", { section: "pools", period: "30d" }],
+    [
+      "#/pools/pool-a?period=1h",
+      { section: "pools", poolId: "pool-a", period: "1h" },
+    ],
+  ] as const) {
+    expect(dashboardHref(route)).toBe(href);
+    expect(parseDashboardRoute(href)).toEqual(route);
+  }
 });
 
-test("the resource editor accepts fractional cores and whole MiB within the ceiling", () => {
+/** The CPU and memory inputs of a limits editor as submitted. */
+function limitFields(cpu?: string, memory?: string, prefix = "limit") {
   const fields = new FormData();
-  expect(
-    readResourceLimits(fields, "limit", defaultPodResourceCeiling),
-  ).toEqual({});
-  fields.set("limitCpu", "1.001");
-  fields.set("limitMemory", "512");
-  expect(
-    readResourceLimits(fields, "limit", defaultPodResourceCeiling),
-  ).toEqual({ cpuMillis: 1_001, memoryMiB: 512 });
-  fields.set("limitCpu", "0.0005");
-  expect(() =>
-    readResourceLimits(fields, "limit", defaultPodResourceCeiling),
-  ).toThrow("increments");
-  fields.set("limitCpu", "8");
-  fields.set("limitMemory", "32769");
-  expect(() =>
-    readResourceLimits(fields, "limit", defaultPodResourceCeiling),
-  ).toThrow("whole MB");
-  fields.set("limitMemory", "1.5");
-  expect(() =>
-    readResourceLimits(fields, "limit", defaultPodResourceCeiling),
-  ).toThrow("whole MB");
+  if (cpu !== undefined) fields.set(`${prefix}Cpu`, cpu);
+  if (memory !== undefined) fields.set(`${prefix}Memory`, memory);
+  return fields;
+}
+
+const renderLimits = (
+  props: Partial<Parameters<typeof ResourceLimitFields>[0]>,
+) =>
+  renderToStaticMarkup(
+    <ResourceLimitFields
+      ceiling={defaultPodResourceCeiling}
+      prefix="poolLimit"
+      {...props}
+    />,
+  );
+
+const readLimits = (cpu?: string, memory?: string) =>
+  readResourceLimits(
+    limitFields(cpu, memory),
+    "limit",
+    defaultPodResourceCeiling,
+  );
+
+test("the resource editor accepts fractional cores and whole MiB within the ceiling", () => {
+  expect(readLimits()).toEqual({});
+  expect(readLimits("1.001", "512")).toEqual({
+    cpuMillis: 1_001,
+    memoryMiB: 512,
+  });
+  expect(() => readLimits("0.0005", "512")).toThrow("increments");
+  expect(() => readLimits("8", "32769")).toThrow("whole MB");
+  expect(() => readLimits("8", "1.5")).toThrow("whole MB");
 });
 
 test("closed grandfather gap: over-limit saved limits are rejected on save and input max stays capped at active runner maximum", () => {
   const saved = { cpuMillis: 2_000, memoryMiB: 8_192 };
-  const fields = new FormData();
-  fields.set("limitCpu", "2");
-  fields.set("limitMemory", "8192");
-  const editor = renderToStaticMarkup(
-    <ResourceLimitFields
-      ceiling={minimumPodResourceCeiling}
-      limits={saved}
-      prefix="limit"
-    />,
-  );
-  expect(editor).toContain('max="1"');
-  expect(editor).toContain('max="4096"');
-  expect(editor).toContain("Above Bunny&#x27;s maximum");
-  expect(editor).toContain("10 GB per runner");
-  expect(() =>
-    readResourceLimits(fields, "limit", minimumPodResourceCeiling, saved),
-  ).toThrow("increments");
-  fields.set("limitCpu", "1");
-  fields.set("limitMemory", "4096");
-  expect(
-    readResourceLimits(fields, "limit", minimumPodResourceCeiling, saved),
-  ).toEqual({ cpuMillis: 1_000, memoryMiB: 4_096 });
+  const read = (cpu: string, memory: string) =>
+    readResourceLimits(
+      limitFields(cpu, memory),
+      "limit",
+      minimumPodResourceCeiling,
+      saved,
+    );
+  const editor = renderLimits({
+    ceiling: minimumPodResourceCeiling,
+    limits: saved,
+    prefix: "limit",
+  });
+  shows(editor, 'max="1"', 'max="4096"', "Above Bunny&#x27;s maximum");
+  shows(editor, "10 GB per runner");
+  expect(() => read("2", "8192")).toThrow("increments");
+  expect(read("1", "4096")).toEqual({ cpuMillis: 1_000, memoryMiB: 4_096 });
 });
 
 test("a refused limit is marked next to its own input", () => {
-  const fields = new FormData();
-  fields.set("limitCpu", "0.0005");
+  const fields = limitFields("0.0005");
   let refused: (Error & { field?: string }) | undefined;
   try {
     readResourceLimits(fields, "limit", defaultPodResourceCeiling);
@@ -545,13 +498,10 @@ test("a refused limit is marked next to its own input", () => {
     refused = error as Error & { field?: string };
   }
   expect(refused?.field).toBe("limitCpu");
-  const editor = renderToStaticMarkup(
-    <ResourceLimitFields
-      ceiling={defaultPodResourceCeiling}
-      prefix="limit"
-      errors={{ limitCpu: refused!.message }}
-    />,
-  );
+  const editor = renderLimits({
+    prefix: "limit",
+    errors: { limitCpu: refused!.message },
+  });
   expect(editor).toMatch(
     /<input[^>]* aria-invalid="true" aria-describedby="limitCpu-error"[^>]* name="limitCpu"/,
   );
@@ -620,32 +570,20 @@ test("presets match GitHub runner shapes, disable sizes above pod maximum with r
     poolMaxMemoryMiB: 65_536,
   });
 
-  const html = renderToStaticMarkup(
-    <ResourceLimitFields
-      ceiling={defaultPodResourceCeiling}
-      limits={{ cpuMillis: 2_000, memoryMiB: 8_192 }}
-      prefix="poolLimit"
-      maxRunners={3}
-    />,
-  );
-  expect(html).toContain("Resulting runner size");
-  expect(html).toContain("Good size");
-  expect(html).toContain("Slim · 1 core / 5 GB");
-  expect(html).toContain("(like ubuntu-slim)");
-  expect(html).toContain("Standard · 2 cores / 8 GB");
-  expect(html).toContain("(like ubuntu-latest (private))");
-  expect(html).toContain("Large · 4 cores / 16 GB");
-  expect(html).toContain("(like ubuntu-latest (public) / 4-core)");
-  expect(html).toContain("XL · 8 cores / 32 GB");
-  expect(html).toContain("(like 8-core larger)");
-  expect(html).toContain("10 GB per runner");
-  expect(html).toContain("128 × 64 MB blocks");
-  expect(html).toContain("25% of Bunny&#x27;s maximum CPU");
-  expect(html).toContain("25% of Bunny&#x27;s maximum memory");
-  expect(html).toContain("Pool total (3 runners)");
-  expect(html).toContain("6 cores · 24 GB");
-  expect(html).toContain("min-h-7 px-2.5 py-1 text-[length:var(--text-xs)]");
-  expect(html).not.toContain("!min-h-7");
+  const html = renderLimits({
+    limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
+    maxRunners: 3,
+  });
+  shows(html, "Resulting runner size", "Good size", "Slim · 1 core / 5 GB");
+  shows(html, "(like ubuntu-slim)", "Standard · 2 cores / 8 GB");
+  shows(html, "(like ubuntu-latest (private))", "Large · 4 cores / 16 GB");
+  shows(html, "(like ubuntu-latest (public) / 4-core)", "XL · 8 cores / 32 GB");
+  shows(html, "(like 8-core larger)", "10 GB per runner", "128 × 64 MB blocks");
+  shows(html, "25% of Bunny&#x27;s maximum CPU");
+  shows(html, "25% of Bunny&#x27;s maximum memory", "Pool total (3 runners)");
+  shows(html, "6 cores · 24 GB");
+  shows(html, "min-h-7 px-2.5 py-1 text-[length:var(--text-xs)]");
+  hides(html, "!min-h-7");
   expect(runnerLimitsGuideUrl).toBe(
     "https://github.com/jatmn/MagicKites/blob/main/docs/runner-limits.md",
   );
@@ -658,80 +596,58 @@ test("presets match GitHub runner shapes, disable sizes above pod maximum with r
   expect(html.replace(/<[^>]+>/g, " ").toLowerCase()).not.toContain("ceiling");
 
   // On a 4 core / 32 GB account, XL is disabled with an exact reason.
-  const fourCoreHtml = renderToStaticMarkup(
-    <ResourceLimitFields
-      ceiling={{ cpuMillis: 4_000, memoryBytes: 32 * 2 ** 30 }}
-      prefix="poolLimit"
-    />,
-  );
+  const fourCoreHtml = renderLimits({
+    ceiling: { cpuMillis: 4_000, memoryBytes: 32 * gib },
+  });
   expect(fourCoreHtml).toMatch(
     /<button[^>]*disabled=""[^>]*aria-label="XL · 8 cores \/ 32 GB \(like 8-core larger\) — Above Bunny&#x27;s maximum CPU \(4 cores\)"/,
   );
 });
 
+const readCpuOnly = (
+  cpu: string,
+  prefix: string,
+  ...rest: [
+    ceiling?: Parameters<typeof readResourceLimits>[2],
+    saved?: Parameters<typeof readResourceLimits>[3],
+    options?: Parameters<typeof readResourceLimits>[4],
+  ]
+) => {
+  const [ceiling = defaultPodResourceCeiling, ...others] = rest;
+  const fields = limitFields(cpu, "", prefix);
+  return readResourceLimits(fields, prefix, ceiling, ...others);
+};
+
 test("custom CPU-only entry defaults memory to 4 GiB per vCPU for pools while overrides still inherit pool memory", () => {
-  const poolFields = new FormData();
-  poolFields.set("poolLimitCpu", "4");
-  poolFields.set("poolLimitMemory", "");
-  expect(
-    readResourceLimits(poolFields, "poolLimit", defaultPodResourceCeiling),
-  ).toEqual({
+  expect(readCpuOnly("4", "poolLimit")).toEqual({
     cpuMillis: 4_000,
     memoryMiB: 16_384,
   });
 
   // Caps to pod maximum memory if 4 GiB/vCPU exceeds account pod maximum memory.
   expect(
-    readResourceLimits(poolFields, "poolLimit", {
-      cpuMillis: 4_000,
-      memoryBytes: 8 * 2 ** 30,
-    }),
-  ).toEqual({
-    cpuMillis: 4_000,
-    memoryMiB: 8_192,
-  });
+    readCpuOnly("4", "poolLimit", { cpuMillis: 4_000, memoryBytes: 8 * gib }),
+  ).toEqual({ cpuMillis: 4_000, memoryMiB: 8_192 });
 
   // Legacy CPU-only saved pool limit stays untouched during unrelated edits.
-  const untouched = new FormData();
-  untouched.set("poolLimitCpu", "2");
-  untouched.set("poolLimitMemory", "");
   expect(
-    readResourceLimits(untouched, "poolLimit", defaultPodResourceCeiling, {
-      cpuMillis: 2_000,
-    }),
+    readCpuOnly("2", "poolLimit", undefined, { cpuMillis: 2_000 }),
   ).toEqual({
     cpuMillis: 2_000,
   });
 
   // Runner overrides leave blank memory omitted so it inherits the pool limit.
-  const overrideFields = new FormData();
-  overrideFields.set("override0Cpu", "3");
-  overrideFields.set("override0Memory", "");
   expect(
-    readResourceLimits(
-      overrideFields,
-      "override0",
-      defaultPodResourceCeiling,
-      undefined,
-      { defaultMemoryForCpu: false },
-    ),
-  ).toEqual({
-    cpuMillis: 3_000,
-  });
+    readCpuOnly("3", "override0", undefined, undefined, {
+      defaultMemoryForCpu: false,
+    }),
+  ).toEqual({ cpuMillis: 3_000 });
 
   // Untouched legacy CPU-only saved pool limit displays Bunny's maximum memory (matching what runs and saves unchanged).
-  const legacyCpuOnlyHtml = renderToStaticMarkup(
-    <ResourceLimitFields
-      ceiling={defaultPodResourceCeiling}
-      limits={{ cpuMillis: 4_000 }}
-      prefix="poolLimit"
-    />,
-  );
-  expect(legacyCpuOnlyHtml).toContain("32 GB (Bunny&#x27;s maximum)");
-  expect(legacyCpuOnlyHtml).toContain(
-    'placeholder="Bunny&#x27;s maximum (not set)"',
-  );
-  expect(legacyCpuOnlyHtml).not.toContain("default 4 GB/core");
+  const legacyCpuOnlyHtml = renderLimits({ limits: { cpuMillis: 4_000 } });
+  shows(legacyCpuOnlyHtml, "32 GB (Bunny&#x27;s maximum)");
+  shows(legacyCpuOnlyHtml, 'placeholder="Bunny&#x27;s maximum (not set)"');
+  hides(legacyCpuOnlyHtml, "default 4 GB/core");
 
   // New/edited CPU-only pool envelope previews the 4 GiB/vCPU default.
   expect(
@@ -761,35 +677,17 @@ test("custom CPU-only entry defaults memory to 4 GiB per vCPU for pools while ov
 });
 
 test("invalid resource limits show invalid sizing and overrides inherit pool limits without a pod-ceiling clear button", () => {
-  expect(
-    computeResourceEnvelope(
-      { cpuText: "0.0005", memoryText: "512" },
-      defaultPodResourceCeiling,
-    ),
-  ).toMatchObject({
-    effectiveCpuCores: null,
-    effectiveMemoryMiB: 512,
-    sizing: "invalid",
-  });
-  expect(
-    computeResourceEnvelope(
-      { cpuText: "2", memoryText: "1.5" },
-      defaultPodResourceCeiling,
-    ),
-  ).toMatchObject({
-    effectiveCpuCores: 2,
-    effectiveMemoryMiB: null,
-    sizing: "invalid",
-  });
-  expect(
-    computeResourceEnvelope(
-      { cpuText: "-1", memoryText: "512" },
-      defaultPodResourceCeiling,
-    ),
-  ).toMatchObject({
-    effectiveCpuCores: null,
-    sizing: "invalid",
-  });
+  for (const [cpuText, memoryText, sizes] of [
+    ["0.0005", "512", { effectiveCpuCores: null, effectiveMemoryMiB: 512 }],
+    ["2", "1.5", { effectiveCpuCores: 2, effectiveMemoryMiB: null }],
+    ["-1", "512", { effectiveCpuCores: null }],
+  ] as const)
+    expect(
+      computeResourceEnvelope(
+        { cpuText, memoryText },
+        defaultPodResourceCeiling,
+      ),
+    ).toMatchObject({ ...sizes, sizing: "invalid" });
 
   const inherited = computeResourceEnvelope(
     { cpuText: "3", memoryText: "" },
@@ -805,169 +703,127 @@ test("invalid resource limits show invalid sizing and overrides inherit pool lim
     sizing: "right-sized",
   });
 
-  const overridePartial = renderToStaticMarkup(
-    <ResourceLimitFields
-      ceiling={defaultPodResourceCeiling}
-      limits={{ cpuMillis: 3_000 }}
-      prefix="override0"
-      isOverride
-      inheritedLimits={{ cpuMillis: 2_000, memoryMiB: 2_048 }}
-    />,
-  );
-  expect(overridePartial).not.toContain("Use Bunny&#x27;s maximum");
-  expect(overridePartial).toContain("2 GB (from pool)");
-  expect(overridePartial).toContain("Good size");
+  const overridePartial = renderLimits({
+    limits: { cpuMillis: 3_000 },
+    prefix: "override0",
+    isOverride: true,
+    inheritedLimits: { cpuMillis: 2_000, memoryMiB: 2_048 },
+  });
+  hides(overridePartial, "Use Bunny&#x27;s maximum");
+  shows(overridePartial, "2 GB (from pool)", "Good size");
 
-  const overrideBlank = renderToStaticMarkup(
-    <ResourceLimitFields
-      ceiling={defaultPodResourceCeiling}
-      prefix="override1"
-      isOverride
-      inheritedLimits={{}}
-    />,
-  );
+  const overrideBlank = renderLimits({
+    prefix: "override1",
+    isOverride: true,
+    inheritedLimits: {},
+  });
   expect(overrideBlank).not.toContain("Use Bunny&#x27;s maximum");
   expect(overrideBlank).toContain("Set at least one limit");
   expect(overrideBlank).not.toContain("Close to Bunny&#x27;s maximum");
 
-  const invalidRender = renderToStaticMarkup(
-    <ResourceLimitFields
-      ceiling={defaultPodResourceCeiling}
-      limits={{ cpuMillis: 0, memoryMiB: 512 }}
-      prefix="poolLimit"
-    />,
-  );
+  const invalidRender = renderLimits({
+    limits: { cpuMillis: 0, memoryMiB: 512 },
+  });
   expect(invalidRender).toContain("Invalid limit");
   expect(invalidRender).not.toContain("Good size");
+});
+
+/** A connected agent, busy when it has a job. */
+const agentOn = (
+  id: string,
+  job: {
+    id: string;
+    label: string;
+    startedAt: number;
+    webUrl: string;
+  } | null = null,
+) => ({
+  id: `agent-${id}`,
+  name: `bk-${id}`,
+  connection: "connected" as const,
+  activity: job ? ("busy" as const) : ("idle" as const),
+  paused: false,
+  job,
 });
 
 test("renders real runner lifecycle states, job links, failure reasons, and stale last-known age consistently in RunnerTable and RunnerDetail", async () => {
   const now = Date.now();
   const jobUrl = "https://buildkite.com/acme/pipeline/builds/42#job-1";
+  // Two cores without memory readings, before Buildkite answered.
+  const unread = {
+    status: "Running",
+    agent: "unknown" as const,
+    cpuLimitCores: 2,
+    ramLimitBytes: null,
+  };
   const { pools } = await readFleet({
     readPools: async () => [
-      {
-        id: "pool-live",
+      snapshotPool("pool-live", {
         revision: 1,
         name: "Live pool",
-        queue: "ci-linux",
-        region: "DE",
         inFlight: 4,
         lastObservedAt: now,
-        queueAgents: [],
         current: {
           agentsReadable: true,
           runners: [
-            {
-              plannedRegion: "la",
-              id: "r-queued",
+            snapshotRunner("r-queued", {
               name: "ci-queued",
-              state: "creating",
-              release: "",
-              digest: null,
-              pods: [],
-            },
-            {
               plannedRegion: "la",
-              id: "r-pulling",
+              state: "creating",
+            }),
+            snapshotRunner("r-pulling", {
               name: "ci-pulling",
+              plannedRegion: "la",
               state: "starting",
-              release: "",
-              digest: null,
               pods: [
-                {
-                  ...podDefaults,
-                  id: "pod-pull",
-                  status: "Pending",
-                  agent: "unknown",
-                  cpuCores: null,
-                  cpuLimitCores: 2,
-                  ramBytes: null,
-                  ramLimitBytes: null,
-                  containers: [
-                    {
-                      id: "c-pull",
-                      name: "runner",
-                      status: "PullingImage",
-                      ready: false,
-                      restarts: 0,
-                      exitCode: null,
-                    },
-                  ],
-                },
+                podOn(
+                  "pull",
+                  { ...unread, status: "Pending" },
+                  { status: "PullingImage", ready: false },
+                ),
               ],
-            },
-            {
-              id: "r-busy",
+            }),
+            snapshotRunner("r-busy", {
               name: "ci-busy",
-              state: "ready",
               release: "0.2.0",
-              digest: null,
               pods: [
-                {
-                  ...podDefaults,
-                  id: "pod-busy",
-                  firstSeenAt: now - 60_000,
-                  status: "Running",
-                  agent: {
-                    id: "agent-busy",
-                    name: "bk-busy",
-                    connection: "connected",
-                    activity: "busy",
-                    paused: false,
-                    job: {
+                podOn(
+                  "busy",
+                  {
+                    ...unread,
+                    firstSeenAt: now - 60_000,
+                    agent: agentOn("busy", {
                       id: "job-1",
                       label: "Build & test",
                       startedAt: now - 10_000,
                       webUrl: jobUrl,
-                    },
+                    }),
+                    cpuCores: 1,
                   },
-                  cpuCores: 1,
-                  cpuLimitCores: 2,
-                  ramBytes: null,
-                  ramLimitBytes: null,
-                  containers: [
-                    { ...readyContainer("c-busy"), status: "Running" },
-                  ],
-                },
+                  { status: "Running" },
+                ),
               ],
-            },
-            {
-              id: "r-failed",
+            }),
+            snapshotRunner("r-failed", {
               name: "ci-failed",
-              state: "ready",
               release: "0.2.0",
-              digest: null,
               pods: [
-                {
-                  ...podDefaults,
-                  region: "LA",
-                  id: "pod-failed",
-                  firstSeenAt: now - 120_000,
-                  status: "Running",
-                  agent: "unknown",
-                  cpuCores: null,
-                  cpuLimitCores: 2,
-                  ramBytes: null,
-                  ramLimitBytes: null,
-                  containers: [
-                    {
-                      id: "c-failed",
-                      name: "runner",
-                      status: "CrashLoopBackOff",
-                      ready: false,
-                      restarts: 3,
-                      exitCode: 137,
-                    },
-                  ],
-                },
+                podOn(
+                  "failed",
+                  { ...unread, region: "LA", firstSeenAt: now - 120_000 },
+                  {
+                    status: "CrashLoopBackOff",
+                    ready: false,
+                    restarts: 3,
+                    exitCode: 137,
+                  },
+                ),
               ],
-            },
+            }),
           ],
         },
-      },
-      {
-        id: "pool-stale",
+      }),
+      snapshotPool("pool-stale", {
         revision: 1,
         name: "Stale pool",
         queue: "ci-stale",
@@ -978,103 +834,64 @@ test("renders real runner lifecycle states, job links, failure reasons, and stal
         current: {
           agentsReadable: false,
           runners: [
-            {
-              id: "r-stale",
+            snapshotRunner("r-stale", {
               name: "ci-stale",
-              state: "ready",
               release: "0.2.0",
-              digest: null,
               pods: [
-                {
-                  ...podDefaults,
-                  id: "pod-stale",
-                  region: "NY",
-                  firstSeenAt: now - 300_000,
-                  status: "Running",
-                  agent: "unknown",
-                  lastKnownAgent: {
-                    observedAt: now - 40_000,
-                    agent: {
-                      id: "agent-stale",
-                      name: "bk-stale",
-                      connection: "connected",
-                      activity: "idle",
-                      paused: false,
-                      job: null,
+                podOn(
+                  "stale",
+                  {
+                    ...unread,
+                    region: "NY",
+                    firstSeenAt: now - 300_000,
+                    lastKnownAgent: {
+                      observedAt: now - 40_000,
+                      agent: agentOn("stale"),
                     },
+                    cpuCores: 0.1,
                   },
-                  cpuCores: 0.1,
-                  cpuLimitCores: 2,
-                  ramBytes: null,
-                  ramLimitBytes: null,
-                  containers: [
-                    { ...readyContainer("c-stale"), status: "Running" },
-                  ],
-                },
+                  { status: "Running" },
+                ),
               ],
-            },
+            }),
           ],
         },
-      },
+      }),
     ],
   });
   const rows = containerRows(pools, now);
   const tableHtml = renderRunnerTable(pools, rows);
-  expect(rows.find((row) => row.runner.id === "r-queued")?.pod.region).toBe(
-    "la",
-  );
-  expect(rows.find((row) => row.runner.id === "r-pulling")?.pod.region).toBe(
-    "DE",
-  );
+  const rowOf = (id: string) => rows.find((row) => row.runner.id === id)!;
+  expect(rowOf("r-queued").pod.region).toBe("la");
+  expect(rowOf("r-pulling").pod.region).toBe("DE");
   expect(tableHtml).toContain("Planned · la");
   expect(tableHtml.match(/<option value="la"/gi)).toHaveLength(1);
   for (const region of ["la", "LA"]) {
-    const filter = { ...initialRunnerTableState.filter, region };
-    const selected = selectRows(rows, filter, "worker", "ascending");
+    const selected = filterRows(rows, { region });
     expect(selected.map((row) => row.worker)).toEqual([
       "ci-failed",
       "ci-queued",
     ]);
   }
-  expect(tableHtml).toContain("Queued");
-  expect(tableHtml).toContain("Pulling image");
-  expect(tableHtml).toContain("Running job");
-  expect(tableHtml).toContain(`href="${jobUrl}"`);
-  expect(tableHtml).toContain("Build &amp; test");
-  expect(tableHtml).toContain("Failed");
-  expect(tableHtml).toContain("Restarting repeatedly");
+  shows(tableHtml, "Queued", "Pulling image", "Running job");
+  shows(tableHtml, `href="${jobUrl}"`, "Build &amp; test", "Failed");
+  shows(tableHtml, "Restarting repeatedly");
   expect(tableHtml).toMatch(/Idle, last seen 4\d s ago/);
   expect(tableHtml).toContain('data-tone="attention"');
   expect(tableHtml).toContain("MagicKites couldn&#x27;t read Buildkite agents");
 
-  const staleRow = rows.find((row) => row.runner.id === "r-stale")!;
-  const staleDetailHtml = renderToStaticMarkup(
-    <RunnerDetail row={staleRow} viewLogs={false} />,
-  );
+  const staleDetailHtml = renderDetail(rowOf("r-stale"));
   expect(staleDetailHtml).toMatch(/Idle, last seen 4\d s ago/);
-  expect(staleDetailHtml).toContain('data-tone="attention"');
-  expect(staleDetailHtml).toContain(
-    "MagicKites couldn&#x27;t read Buildkite agents",
-  );
-  expect(renderToStaticMarkup(<RunnerDiagnostics row={staleRow} />)).toContain(
-    "Last checked",
-  );
+  shows(staleDetailHtml, 'data-tone="attention"');
+  shows(staleDetailHtml, "MagicKites couldn&#x27;t read Buildkite agents");
+  expect(renderDiagnostics(rowOf("r-stale"))).toContain("Last checked");
 
-  const failedRow = rows.find((row) => row.runner.id === "r-failed")!;
-  const failedDetailHtml = renderToStaticMarkup(
-    <RunnerDetail row={failedRow} viewLogs={false} />,
-  );
-  expect(failedDetailHtml).toContain("Failed");
-  expect(failedDetailHtml).toContain("Restarting repeatedly");
+  const failedDetailHtml = renderDetail(rowOf("r-failed"));
+  shows(failedDetailHtml, "Failed", "Restarting repeatedly");
 
-  const queuedRow = rows.find((row) => row.runner.id === "r-queued")!;
-  const queuedDetailHtml = renderToStaticMarkup(
-    <RunnerDetail row={queuedRow} viewLogs={true} />,
-  );
+  const queuedDetailHtml = renderDetail(rowOf("r-queued"), true);
   expect(queuedDetailHtml).toContain("Queued");
-  expect(renderToStaticMarkup(<RunnerDiagnostics row={queuedRow} />)).toContain(
-    "Not created yet",
-  );
+  expect(renderDiagnostics(rowOf("r-queued"))).toContain("Not created yet");
   expect(queuedDetailHtml).not.toContain("Show recent logs");
 });
 
@@ -1082,7 +899,7 @@ test("surfaces limit enforcement state in fleet table, pool overview, and pool d
   const now = Date.now();
   const baseReported = {
     receivedAt: now,
-    memoryBytes: 64 * 2 ** 20,
+    memoryBytes: 64 * mib,
     memoryPressure: null,
     oomKills: 0,
     throttledSeconds: 0,
@@ -1107,41 +924,33 @@ test("surfaces limit enforcement state in fleet table, pool overview, and pool d
     settings: Pick<PoolSnapshot, "resourceLimits">,
     runners: [runner: string, pod: string][],
   ): PoolSnapshot {
-    const key = name.toLowerCase();
-    return {
-      id: `pool-${key}`,
+    return snapshotPool(`pool-${name.toLowerCase()}`, {
       revision: 1,
       name: `${name} pool`,
-      queue: `q-${key}`,
-      region: "DE",
       inFlight: runners.length,
       lastObservedAt: now,
-      queueAgents: [],
       ...settings,
       current: {
-        runners: runners.map(([runner, pod]) => ({
-          id: `r-${runner}`,
-          name: `ci-${runner}`,
-          state: "ready",
-          release: "0.2.0",
-          digest: null,
-          ...settings,
-          pods: [
-            {
-              ...podDefaults,
-              id: pod,
-              firstSeenAt: now - 30_000,
-              status: "Running",
-              cpuCores: 0.5,
-              ramBytes: 256 * 2 ** 20,
-              containers: [
-                { ...readyContainer(`c-${pod}`), status: "Running" },
-              ],
-            },
-          ],
-        })),
+        runners: runners.map(([runner, pod]) =>
+          snapshotRunner(`r-${runner}`, {
+            release: "0.2.0",
+            ...settings,
+            pods: [
+              podOn(
+                pod,
+                {
+                  firstSeenAt: now - 30_000,
+                  status: "Running",
+                  cpuCores: 0.5,
+                  ramBytes: 256 * mib,
+                },
+                { status: "Running" },
+              ),
+            ],
+          }),
+        ),
       },
-    };
+    });
   }
 
   const { pools } = await readFleet({
@@ -1164,27 +973,22 @@ test("surfaces limit enforcement state in fleet table, pool overview, and pool d
   });
 
   // 1. All active runners reporting cgroup-v2 or supervisor -> Enforced.
-  const enforcedPool = pools.find((p) => p.id === "pool-enforced")!;
-  const enforcedPanel = renderPoolPanel(enforcedPool);
-  expect(enforcedPanel).not.toContain("Limits not enforced");
-  expect(enforcedPanel).not.toContain(">Enforced<");
+  const panelOf = (id: string) =>
+    renderPoolPanel(pools.find((pool) => pool.id === id)!);
+  const enforcedPanel = panelOf("pool-enforced");
+  hides(enforcedPanel, "Limits not enforced", ">Enforced<");
 
   // 2. Any runner reporting none -> Not enforced (never looks active/enforced).
-  const unenforcedPool = pools.find((p) => p.id === "pool-unenforced")!;
-  const unenforcedPanel = renderPoolPanel(unenforcedPool);
+  const unenforcedPanel = panelOf("pool-unenforced");
   expect(unenforcedPanel).toContain("Limits not enforced");
   expect(unenforcedPanel).not.toContain(">Enforced<");
 
   // 3. Any runner missing telemetry -> Not checked (never Enforced).
-  const unreportedPool = pools.find((p) => p.id === "pool-unreported")!;
-  const unreportedPanel = renderPoolPanel(unreportedPool);
-  expect(unreportedPanel).not.toContain("Not checked");
-  expect(unreportedPanel).not.toContain("Limits not enforced");
-  expect(unreportedPanel).not.toContain(">Enforced<");
+  const unreportedPanel = panelOf("pool-unreported");
+  hides(unreportedPanel, "Not checked", "Limits not enforced", ">Enforced<");
 
   // 4. Pool with no configured limits -> no enforcement row.
-  const unlimitedPool = pools.find((p) => p.id === "pool-unlimited")!;
-  const unlimitedPanel = renderPoolPanel(unlimitedPool);
+  const unlimitedPanel = panelOf("pool-unlimited");
   expect(unlimitedPanel).not.toContain("Limit enforcement");
 
   // 5. Only failed enforcement needs attention in the directory.
@@ -1196,9 +1000,7 @@ test("surfaces limit enforcement state in fleet table, pool overview, and pool d
 
   // Per-runner enforcement is shown in the technical details.
   const rows = containerRows(pools, now);
-  const table = rows
-    .map((row) => renderToStaticMarkup(<RunnerDiagnostics row={row} />))
-    .join("");
+  const table = rows.map(renderDiagnostics).join("");
   const labels = table.replace(/<span aria-hidden="true"[^>]*><\/span>/g, "");
   expect(labels).toContain(
     'title="Enforced (cgroup v2) · Measured inside the runner">Enforced</span>',
@@ -1225,83 +1027,63 @@ test("surfaces limit enforcement state in fleet table, pool overview, and pool d
 
 test("flags grandfathered over-limit pools in Fleet, marks runners unhealthy when an extra container fails, and renders PoolLayoutFields headroom without ceiling prose", async () => {
   const now = Date.now();
-  const pgDigest = `sha256:${"d".repeat(64)}`;
+  const postgres = {
+    name: "postgres",
+    registryId: "dockerhub",
+    image: {
+      namespace: "library",
+      name: "postgres",
+      tag: "16-alpine",
+      digest: `sha256:${"d".repeat(64)}`,
+    },
+  };
   const fleetData = await readFleet({
     readPodCeiling: async () => minimumPodResourceCeiling,
     readPools: async () => [
-      {
-        id: "pool-over",
+      snapshotPool("pool-over", {
         revision: 3,
         name: "Over-limit pool",
-        queue: "ci-pg",
-        region: "DE",
         inFlight: 1,
         lastObservedAt: now,
-        queueAgents: [],
         resourceLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
         runnerResources: {
           limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
           overrides: [],
         },
-        extraContainers: [
-          {
-            name: "postgres",
-            registryId: "dockerhub",
-            image: {
-              namespace: "library",
-              name: "postgres",
-              tag: "16-alpine",
-              digest: pgDigest,
-            },
-            cpuMillis: 1_000,
-            memoryMiB: 2_048,
-          },
-        ],
+        extraContainers: [{ ...postgres, cpuMillis: 1_000, memoryMiB: 2_048 }],
         volumes: [{ name: "pgdata", sizeGb: 20 }],
         current: {
           agentsReadable: true,
           runners: [
-            {
-              id: "r-multi",
+            snapshotRunner("r-multi", {
               name: "ci-pg-01",
-              state: "ready",
               release: "0.2.0",
-              digest: pgDigest,
+              digest: postgres.image.digest,
               pods: [
-                {
-                  ...podDefaults,
-                  id: "pod-multi",
+                podOn("multi", {
                   firstSeenAt: now - 30_000,
                   status: "Running",
-                  agent: {
-                    id: "a-1",
-                    name: "ci-pg-01",
-                    connection: "connected",
-                    activity: "idle",
-                    paused: false,
-                    job: null,
-                  },
+                  agent: agentOn("multi"),
                   cpuCores: 0.5,
-                  ramBytes: 256 * 2 ** 20,
-                  ephemeralBytes: Math.round(8.5 * 2 ** 30),
-                  ephemeralLimitBytes: 10 * 2 ** 30,
+                  ramBytes: 256 * mib,
+                  ephemeralBytes: Math.round(8.5 * gib),
+                  ephemeralLimitBytes: 10 * gib,
                   containers: [
-                    { ...readyContainer("c-runner"), status: "Running" },
-                    {
-                      id: "c-pg",
+                    snapshotContainer("c-runner", { status: "Running" }),
+                    snapshotContainer("c-pg", {
                       name: "postgres",
                       status: "CrashLoopBackOff",
                       ready: false,
                       restarts: 2,
                       exitCode: 1,
-                    },
+                    }),
                   ],
-                },
+                }),
               ],
-            },
+            }),
           ],
         },
-      },
+      }),
     ],
   });
   const { pools } = fleetData;
@@ -1311,11 +1093,8 @@ test("flags grandfathered over-limit pools in Fleet, marks runners unhealthy whe
   const attentionHtml = renderToStaticMarkup(
     <FleetAttention data={fleetData} canCreate={false} />,
   );
-  expect(attentionHtml).toContain(
-    "Over-limit pool: saved limits exceed active maximum",
-  );
-  expect(attentionHtml).toContain('data-slot="attention-item"');
-  expect(attentionHtml).toContain("#/pools/pool-over");
+  shows(attentionHtml, "Over-limit pool: saved limits exceed active maximum");
+  shows(attentionHtml, 'data-slot="attention-item"', "#/pools/pool-over");
   expect(summarizeFleetHealth(fleetData, undefined)).toMatchObject({
     label: "Critical",
     tone: "critical",
@@ -1329,9 +1108,8 @@ test("flags grandfathered over-limit pools in Fleet, marks runners unhealthy whe
   );
 
   const panelHtml = renderPoolPanel(pools[0]!);
-  expect(panelHtml).toContain("Saved limits exceed Bunny’s maximum");
-  expect(panelHtml).not.toContain("Services per runner");
-  expect(panelHtml).not.toContain("Persistent volumes");
+  shows(panelHtml, "Saved limits exceed Bunny’s maximum");
+  hides(panelHtml, "Services per runner", "Persistent volumes");
   expect(panelHtml.replace(/<[^>]+>/g, " ").toLowerCase()).not.toContain(
     "ceiling",
   );
@@ -1344,13 +1122,9 @@ test("flags grandfathered over-limit pools in Fleet, marks runners unhealthy whe
     "Service postgres: Restarting repeatedly",
   );
 
-  const detailHtml = renderToStaticMarkup(
-    <RunnerDiagnostics row={runnerRow} />,
-  );
-  expect(detailHtml).toContain('data-slot="card-title">Services</h2>');
-  expect(detailHtml).toContain("postgres");
-  expect(detailHtml).toContain("CrashLoopBackOff");
-  expect(detailHtml).toContain("Restarts: 2");
+  const detailHtml = renderDiagnostics(runnerRow);
+  shows(detailHtml, 'data-slot="card-title">Services</h2>', "postgres");
+  shows(detailHtml, "CrashLoopBackOff", "Restarts: 2");
 
   // PoolLayoutFields shows live spare capacity, fixed 10 GB disk, 10 MB/s, $0.10/GB-month, and exact over-limit errors.
   const layoutHtml = renderToStaticMarkup(
@@ -1359,14 +1133,7 @@ test("flags grandfathered over-limit pools in Fleet, marks runners unhealthy whe
       runnerLimits={{ cpuMillis: 7_000, memoryMiB: 28_672 }}
       extraContainers={[
         {
-          name: "postgres",
-          registryId: "dockerhub",
-          image: {
-            namespace: "library",
-            name: "postgres",
-            tag: "16-alpine",
-            digest: pgDigest,
-          },
+          ...postgres,
           keepEnvironmentKeys: ["POSTGRES_PASSWORD"],
           cpuMillis: 2_000,
           memoryMiB: 8_192,
@@ -1379,18 +1146,13 @@ test("flags grandfathered over-limit pools in Fleet, marks runners unhealthy whe
       onVolumesChange={() => {}}
     />,
   );
-  expect(layoutHtml).toContain("Above Bunny&#x27;s maximum");
-  expect(layoutHtml).toContain("9 cores of 8 cores");
-  expect(layoutHtml).toContain("1 of 2 configured");
+  shows(layoutHtml, "Above Bunny&#x27;s maximum", "9 cores of 8 cores");
+  shows(layoutHtml, "1 of 2 configured");
   expect(layoutHtml).not.toMatch(/<p[ >]/);
-  expect(layoutHtml).toContain("10 GB per service");
-  expect(layoutHtml).toContain("10 GB (fixed per service)");
-  expect(layoutHtml).toContain("Look up exact version");
-  expect(layoutHtml).toContain("Saved variables (values hidden");
-  expect(layoutHtml).toContain("POSTGRES_PASSWORD");
-  expect(layoutHtml).toContain("10 MB/s read/write");
-  expect(layoutHtml).toContain("$0.10/GB-month");
-  expect(layoutHtml).toContain("$2.50/mo per replica");
+  shows(layoutHtml, "10 GB per service", "10 GB (fixed per service)");
+  shows(layoutHtml, "Look up exact version", "Saved variables (values hidden");
+  shows(layoutHtml, "POSTGRES_PASSWORD", "10 MB/s read/write");
+  shows(layoutHtml, "$0.10/GB-month", "$2.50/mo per replica");
   expect(layoutHtml).toContain(
     "Total CPU (9 cores across runner and extra services) is above Bunny&#x27;s maximum (8 cores).",
   );
@@ -1409,70 +1171,38 @@ test("FleetTotals displays partial configured-limit coverage, canceled jobs, and
         ],
       ]),
     readPools: async () => [
-      {
-        id: "pool-configured",
+      snapshotPool("pool-configured", {
         revision: 1,
         name: "Configured",
-        queue: "ci-cfg",
-        region: "DE",
         desired: 1,
         inFlight: 1,
         lastObservedAt: Date.now(),
-        queueAgents: [],
         resourceLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
         current: {
           runners: [
-            {
-              id: "r1",
-              name: "ci-1",
-              state: "ready",
+            snapshotRunner("r1", {
               release: "1.0.0",
-              digest: null,
               resourceLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
-              pods: [
-                {
-                  ...podDefaults,
-                  id: "p1",
-                  cpuCores: 1.5,
-                  ramBytes: 4 * 2 ** 30,
-                  containers: [readyContainer("c1")],
-                },
-              ],
-            },
+              pods: [podOn("p1", { cpuCores: 1.5, ramBytes: 4 * gib })],
+            }),
           ],
         },
-      },
-      {
-        id: "pool-unconfigured",
+      }),
+      snapshotPool("pool-unconfigured", {
         revision: 1,
         name: "Unconfigured",
-        queue: "ci-uncfg",
-        region: "DE",
         desired: 1,
         inFlight: 1,
         lastObservedAt: Date.now(),
-        queueAgents: [],
         current: {
           runners: [
-            {
-              id: "r2",
-              name: "ci-2",
-              state: "ready",
+            snapshotRunner("r2", {
               release: "1.0.0",
-              digest: null,
-              pods: [
-                {
-                  ...podDefaults,
-                  id: "p2",
-                  cpuCores: 3.0,
-                  ramBytes: 12 * 2 ** 30,
-                  containers: [readyContainer("c2")],
-                },
-              ],
-            },
+              pods: [podOn("p2", { cpuCores: 3.0, ramBytes: 12 * gib })],
+            }),
           ],
         },
-      },
+      }),
     ],
   });
   const totalsHtml = renderToStaticMarkup(
@@ -1485,57 +1215,37 @@ test("FleetTotals displays partial configured-limit coverage, canceled jobs, and
   expect(totalsHtml).toContain(
     "1.5 cores used against 2 cores configured across 1 of 2 runners",
   );
-  expect(totalsHtml).toContain(
-    "4 GB used against 8 GB configured across 1 of 2 runners",
-  );
-  expect(totalsHtml).toContain("1.5 cores / 2 cores · 75% (partial)");
-  expect(totalsHtml).toContain("4 GB / 8 GB · 50% (partial)");
-  expect(totalsHtml).toContain(
-    'data-slot="utilization-gauge" data-level="elevated"',
-  );
-  expect(totalsHtml).toContain("10 passed, 2 failed, 3 canceled");
-  expect(totalsHtml).not.toContain('data-metric="jobs"');
+  shows(totalsHtml, "4 GB used against 8 GB configured across 1 of 2 runners");
+  shows(totalsHtml, "1.5 cores / 2 cores · 75% (partial)");
+  shows(totalsHtml, "4 GB / 8 GB · 50% (partial)");
+  shows(totalsHtml, 'data-slot="utilization-gauge" data-level="elevated"');
+  shows(totalsHtml, "10 passed, 2 failed, 3 canceled");
+  hides(totalsHtml, 'data-metric="jobs"');
 
   const poolHtml = renderPoolPanel(fleet.pools[0]!, { period: "24h" });
   expect(poolHtml).toContain("10 passed, 2 failed, 3 canceled");
 
   // RunnerDetail matches Fleet/Pool configured-limit rules for both configured and unconfigured pools.
   const rows = containerRows(fleet.pools);
-  const configuredDetail = renderToStaticMarkup(
-    <RunnerDiagnostics row={rows[0]!} />,
-  );
-  expect(configuredDetail).toContain("CPU used / limit");
-  expect(configuredDetail).toContain("Memory used / limit");
-  expect(configuredDetail).toContain("1.5 cores / 2 cores · 75%");
-  expect(configuredDetail).toContain("4 GB / 8 GB · 50%");
-  expect(configuredDetail).not.toContain("Bunny maximum");
+  const configuredDetail = renderDiagnostics(rows[0]!);
+  shows(configuredDetail, "CPU used / limit", "Memory used / limit");
+  shows(configuredDetail, "1.5 cores / 2 cores · 75%", "4 GB / 8 GB · 50%");
+  hides(configuredDetail, "Bunny maximum");
 
-  const byMaximum = selectRows(
-    rows,
-    { ...initialRunnerTableState.filter, size: "Bunny maximum" },
-    "worker",
-    "ascending",
-  );
+  const byMaximum = filterRows(rows, { size: "Bunny maximum" });
   expect(byMaximum.map((row) => row.runner.id)).toEqual(["r2"]);
-  const unconfiguredDetail = renderToStaticMarkup(
-    <RunnerDetail row={rows[1]!} viewLogs={false} />,
-  );
-  expect(unconfiguredDetail).toContain(">CPU<");
-  expect(unconfiguredDetail).toContain(">Memory<");
-  expect(unconfiguredDetail).not.toContain("No limit set");
-  expect(unconfiguredDetail).toContain("Bunny maximum");
-  expect(unconfiguredDetail).toContain("3 cores / 8 cores");
-  expect(unconfiguredDetail).toContain("12 GB / 32 GB");
+  const unconfiguredDetail = renderDetail(rows[1]!);
+  shows(unconfiguredDetail, ">CPU<", ">Memory<");
+  hides(unconfiguredDetail, "No limit set");
+  shows(unconfiguredDetail, "Bunny maximum", "3 cores / 8 cores");
+  shows(unconfiguredDetail, "12 GB / 32 GB");
 });
 
 test("Fleet distinguishes an unreadable Buildkite queue from runner startup and shows recorded data", async () => {
   const fleet = await readFleet({
     readPools: async () => [
-      {
-        id: "pilot",
+      snapshotPool("pilot", {
         name: "Pilot",
-        queue: "ci",
-        region: "DE",
         inFlight: 1,
         lastObservedAt: 1,
         queueAgents: null,
@@ -1543,39 +1253,26 @@ test("Fleet distinguishes an unreadable Buildkite queue from runner startup and 
         current: {
           agentsReadable: false,
           runners: [
-            {
-              id: "runner",
-              name: "runner-test-01",
+            snapshotRunner("runner", {
               state: "starting",
-              release: "",
               recordedRelease: "0.1.0-pilot.4",
-              digest: null,
               resourceLimits: { cpuMillis: 1_000 },
               pods: [
-                {
-                  ...podDefaults,
-                  id: "pod",
-                  status: "Running",
-                  agent: "unknown",
-                  cpuCores: null,
-                  ramBytes: 0,
-                  containers: [
-                    {
-                      id: "c",
-                      name: "runner",
-                      ready: true,
-                      restarts: 2,
-                      exitCode: 137,
-                      reason: "OOMKilled",
-                      restartObservedAt: 1_800_000_000_000,
-                    },
-                  ],
-                },
+                podOn(
+                  "pod",
+                  { status: "Running", agent: "unknown", ramBytes: 0 },
+                  {
+                    restarts: 2,
+                    exitCode: 137,
+                    reason: "OOMKilled",
+                    restartObservedAt: 1_800_000_000_000,
+                  },
+                ),
               ],
-            },
+            }),
           ],
         },
-      },
+      }),
     ],
   });
   expect(summarizeFleetHealth(fleet, undefined).label).toBe("Attention");
@@ -1598,50 +1295,38 @@ test("Fleet distinguishes an unreadable Buildkite queue from runner startup and 
   );
   const rows = containerRows(fleet.pools);
   const table = renderRunnerTable(fleet.pools, rows);
-  const detail = renderToStaticMarkup(
-    <RunnerDetail row={rows[0]!} viewLogs={false} />,
-  );
+  const detail = renderDetail(rows[0]!);
   for (const html of [table, detail]) {
     expect(html).toContain("0.1.0-pilot.4");
     expect(html).toContain("MagicKites couldn&#x27;t read Buildkite agents");
     expect(html).not.toContain("Connecting to Buildkite");
   }
-  expect(detail).toContain("1 core");
-  expect(detail).toContain("8 GB");
-  const diagnostics = rows
-    .map((row) => renderToStaticMarkup(<RunnerDiagnostics row={row} />))
-    .join("");
-  expect(diagnostics).toContain("OOMKilled");
-  expect(diagnostics).toContain(new Date(1_800_000_000_000).toISOString());
+  shows(detail, "1 core", "8 GB");
+  const diagnostics = rows.map(renderDiagnostics).join("");
+  shows(diagnostics, "OOMKilled", new Date(1_800_000_000_000).toISOString());
   expect(table).not.toContain(">Not checked<");
   expect(detail).not.toContain("Idle");
-  expect(
-    selectRows(
-      rows,
-      { ...initialRunnerTableState.filter, release: "0.1.0-pilot.4" },
-      "worker",
-      "ascending",
-    ),
-  ).toHaveLength(1);
+  expect(filterRows(rows, { release: "0.1.0-pilot.4" })).toHaveLength(1);
 });
 
 test("RemoteBuilderFields renders plain-language no-Docker note, preserves masked credentials, validates endpoints, and clears cleanly", async () => {
-  const initialDraft = remoteBuilderDraftFromConfig({
+  const hosts = {
     dockerHost: "tcp://docker.internal:2376",
     buildkitHost: "tls://buildkit.internal:1234",
+  };
+  const initialDraft = remoteBuilderDraftFromConfig({
+    ...hosts,
     credentialsConfigured: true,
     credentialKeys: ["BUILDKIT_TLS_CA", "BUILDKIT_TLS_KEY"],
   });
   expect(initialDraft).toEqual({
-    dockerHost: "tcp://docker.internal:2376",
-    buildkitHost: "tls://buildkit.internal:1234",
+    ...hosts,
     keepCredentialKeys: ["BUILDKIT_TLS_CA", "BUILDKIT_TLS_KEY"],
     credentialRows: [],
   });
   expect(validateRemoteBuilderDraft(initialDraft)).toEqual([]);
   expect(buildRemoteBuilderPayload(initialDraft)).toEqual({
-    dockerHost: "tcp://docker.internal:2376",
-    buildkitHost: "tls://buildkit.internal:1234",
+    ...hosts,
     keepCredentialKeys: ["BUILDKIT_TLS_CA", "BUILDKIT_TLS_KEY"],
   });
 
@@ -1653,8 +1338,7 @@ test("RemoteBuilderFields renders plain-language no-Docker note, preserves maske
     ],
   };
   expect(buildRemoteBuilderPayload(rotatedDraft)).toEqual({
-    dockerHost: "tcp://docker.internal:2376",
-    buildkitHost: "tls://buildkit.internal:1234",
+    ...hosts,
     keepCredentialKeys: ["BUILDKIT_TLS_CA"],
     credentials: { BUILDKIT_TLS_KEY: "new-key-value" },
   });
@@ -1694,32 +1378,24 @@ test("RemoteBuilderFields renders plain-language no-Docker note, preserves maske
   // Keep configured endpoints off Overview and never expose stored secrets.
   const response = await requestFleet({
     readPools: async () => [
-      {
-        id: "pool-bk",
+      snapshotPool("pool-bk", {
         revision: 1,
         name: "BuildKit pool",
-        queue: "ci-build",
-        region: "DE",
-        inFlight: 0,
         lastObservedAt: Date.now(),
-        queueAgents: [],
         remoteBuilder: {
           buildkitHost: "tls://buildkit.internal:1234",
           credentials: { BUILDKIT_TLS_KEY: "should-never-leak" },
           sealedCredentials: "v1:should-never-leak",
         },
-        current: { runners: [] },
-      },
+      }),
     ],
   });
   const fleetText = await response.text();
-  expect(fleetText).not.toContain("should-never-leak");
-  expect(fleetText).not.toContain("v1:");
+  hides(fleetText, "should-never-leak", "v1:");
   const fleet = JSON.parse(fleetText) as FleetResponse;
   const panelHtml = renderPoolPanel(fleet.pools[0]!);
   expect(fleetText).toContain("tls://buildkit.internal:1234");
-  expect(panelHtml).not.toContain("tls://buildkit.internal:1234");
-  expect(panelHtml).not.toContain("Remote image builder");
+  hides(panelHtml, "tls://buildkit.internal:1234", "Remote image builder");
 
   // Add builder credential button is disabled once every allowlisted credential key is already used across saved and pending rows.
   const allKeysUsedHtml = renderToStaticMarkup(
@@ -1748,33 +1424,12 @@ test("RemoteBuilderFields renders plain-language no-Docker note, preserves maske
 
 test("CPU KPI headlines show only the number and keep the unit in the detail without a limit", () => {
   const values = {
+    ...totals,
     desiredRunners: 1,
-    inFlightRunners: 0,
-    observedRunners: 1,
-    activeRunners: 1,
-    observedPools: 1,
-    unreportingPools: 0,
-    totalPools: 1,
-    readyPods: 1,
-    connectedAgents: 1,
-    busyAgents: 1,
-    idleAgents: 0,
-    pausedAgents: 0,
-    startingRunners: 0,
-    drainingRunners: 0,
-    unregisteredPods: 0,
-    totalRestarts: 0,
-    jobsRunningNow: 1,
     jobsRun: 3,
     jobsPassed: 3,
     jobsFailed: 0,
     cpuCores: 0.02,
-    cpuLimitCores: null,
-    cpuUtilizationRatio: null,
-    ramBytes: 2 ** 30,
-    ramLimitBytes: null,
-    ramUtilizationRatio: null,
-    egressBytesPerSecond: 0,
   };
   const html = renderToStaticMarkup(
     <FleetTotals period="24h" values={values} />,
