@@ -55,6 +55,33 @@ function fixture(respond: (seen: Seen) => Response | Promise<Response>) {
   return { seen, fetch };
 }
 
+function bunnyFixture(
+  respond: Parameters<typeof fixture>[0],
+  options: { writeTimeoutMs?: number } = {},
+) {
+  const { seen, fetch } = fixture(respond);
+  const accessKey = "fixture-access-key";
+  return {
+    seen,
+    client: new BunnyWriteClient({ accessKey, fetch, ...options }),
+  };
+}
+
+const buildkiteOptions = {
+  organization: "example-org",
+  token: "fixture-token",
+};
+function buildkiteFixture(respond: Parameters<typeof fixture>[0]) {
+  const { seen, fetch } = fixture(respond);
+  return {
+    seen,
+    client: new BuildkiteWriteClient({ ...buildkiteOptions, fetch }),
+  };
+}
+
+const reply = (body: unknown, status: number) => () =>
+  Response.json(body, { status });
+
 const digest = `sha256:${"a".repeat(64)}`;
 const runner: RunnerAppRequest = {
   name: "ci-linux-03",
@@ -74,6 +101,18 @@ const runner: RunnerAppRequest = {
   terminationGracePeriodSeconds: 60,
 };
 
+const postgresDigest = `sha256:${"b".repeat(64)}`;
+const postgres = {
+  name: "postgres",
+  registryId: "dockerhub",
+  image: {
+    namespace: "library",
+    name: "postgres",
+    tag: "16-alpine",
+    digest: postgresDigest,
+  },
+};
+
 async function writeFailure(
   promise: Promise<unknown>,
 ): Promise<ProviderWriteError> {
@@ -87,13 +126,7 @@ async function writeFailure(
 }
 
 test("creates one single-replica runner app with resource limits only in its environment", async () => {
-  const { seen, fetch } = fixture(() =>
-    Response.json({ id: "app-123" }, { status: 201 }),
-  );
-  const client = new BunnyWriteClient({
-    accessKey: "fixture-access-key",
-    fetch,
-  });
+  const { seen, client } = bunnyFixture(reply({ id: "app-123" }, 201));
   expect(
     await client.createRunnerApp({
       ...runner,
@@ -147,28 +180,24 @@ test("creates one single-replica runner app with resource limits only in its env
   });
 });
 
-test("classifies creation failures without retrying or keeping provider text", async () => {
-  let response = () =>
-    Response.json(
-      { title: "Application count limit is reached." },
-      { status: 409 },
-    );
-  const { seen, fetch } = fixture(() => response());
-  const client = new BunnyWriteClient({
-    accessKey: "fixture-access-key",
-    fetch,
-  });
+const nameError = (message: string) => ({
+  errors: [{ field: "name", message }],
+});
 
-  const quota = await writeFailure(client.createRunnerApp(runner));
-  expect(quota).toMatchObject({
-    kind: "quota",
-    status: 409,
-    details: { uncertain: false },
-  });
-  expect(quota.message).toBe("Provider write failed (quota)");
-
-  response = () =>
-    Response.json(
+// Any response that may have saved an app is uncertain.
+test.each<
+  [string, () => Response, string, number, ProviderWriteError["details"]]
+>([
+  [
+    "an exhausted quota",
+    reply({ title: "Application count limit is reached." }, 409),
+    "quota",
+    409,
+    { uncertain: false },
+  ],
+  [
+    "invalid input with its safe field names",
+    reply(
       {
         title: "Invalid input.",
         errors: [
@@ -179,74 +208,105 @@ test("classifies creation failures without retrying or keeping provider text", a
           { field: "bad field\nwith newline", message: "ignored" },
         ],
       },
-      { status: 400 },
-    );
-  const invalid = await writeFailure(client.createRunnerApp(runner));
-  expect(invalid).toMatchObject({
-    kind: "invalid-request",
-    status: 400,
-    details: {
-      uncertain: false,
-      fields: ["containerTemplates[0].imageRegistryId"],
-    },
-  });
-  expect(JSON.stringify(invalid)).not.toContain("fixture-private-agent-token");
-
-  response = () =>
-    Response.json(
-      { title: "Unexpected server error.", id: "app-partial" },
-      { status: 500 },
-    );
-  expect(await writeFailure(client.createRunnerApp(runner))).toMatchObject({
-    kind: "unavailable",
-    status: 500,
-    details: { uncertain: true, appId: "app-partial" },
-  });
-
-  response = () =>
-    new Response(
-      JSON.stringify({
-        errors: [{ field: "name", message: "x".repeat(20_000) }],
+      400,
+    ),
+    "invalid-request",
+    400,
+    { uncertain: false, fields: ["containerTemplates[0].imageRegistryId"] },
+  ],
+  [
+    "a server error naming a partial app",
+    reply({ title: "Unexpected server error.", id: "app-partial" }, 500),
+    "unavailable",
+    500,
+    { uncertain: true, appId: "app-partial" },
+  ],
+  [
+    "a validation error naming a partial app",
+    reply({ title: "Unprocessable entity.", id: "app-partial" }, 422),
+    "invalid-request",
+    422,
+    { uncertain: true, appId: "app-partial" },
+  ],
+  [
+    "a partial app with an unsafe ID",
+    reply({ id: "app.123" }, 422),
+    "invalid-request",
+    422,
+    { uncertain: true },
+  ],
+  [
+    "a partial app with an overlong ID",
+    reply({ id: "a".repeat(129) }, 422),
+    "invalid-request",
+    422,
+    { uncertain: true },
+  ],
+  [
+    "an oversized error body, dropped unread, that can't rule out a partial save",
+    reply(nameError("x".repeat(20_000)), 422),
+    "invalid-request",
+    422,
+    { uncertain: true },
+  ],
+  [
+    "a readable validation failure with no app ID",
+    reply(nameError("too long"), 422),
+    "invalid-request",
+    422,
+    { uncertain: false, fields: ["name"] },
+  ],
+  [
+    "an error that declares no JSON body",
+    () =>
+      new Response("Bad request", {
+        status: 400,
+        headers: { "Content-Type": "text/plain" },
       }),
-      {
-        status: 422,
-        headers: { "Content-Type": "application/json" },
-      },
-    );
-  // An oversized error body is dropped unread, so it can't rule out a partial save.
-  expect((await writeFailure(client.createRunnerApp(runner))).details).toEqual({
-    uncertain: true,
-  });
-
-  // A readable validation failure with no app ID stays certain.
-  response = () =>
-    Response.json(
-      { errors: [{ field: "name", message: "too long" }] },
-      { status: 422 },
-    );
-  expect((await writeFailure(client.createRunnerApp(runner))).details).toEqual({
-    uncertain: false,
-    fields: ["name"],
-  });
-
-  // So does an error that declares no JSON body.
-  response = () =>
-    new Response("Bad request", {
-      status: 400,
-      headers: { "Content-Type": "text/plain" },
-    });
-  expect((await writeFailure(client.createRunnerApp(runner))).details).toEqual({
-    uncertain: false,
-  });
-
-  response = () => new Response("not json", { status: 201 });
-  expect(await writeFailure(client.createRunnerApp(runner))).toMatchObject({
-    kind: "invalid-response",
-    details: { uncertain: true },
-  });
-  // One request per call, whatever the outcome.
-  expect(seen).toHaveLength(7);
-});
+    "invalid-request",
+    400,
+    { uncertain: false },
+  ],
+  [
+    "a request timeout",
+    () => new Response(null, { status: 408 }),
+    "unavailable",
+    408,
+    { uncertain: true },
+  ],
+  [
+    "a success that isn't JSON",
+    () => new Response("not json", { status: 201 }),
+    "invalid-response",
+    201,
+    { uncertain: true },
+  ],
+  [
+    "a success without an app ID",
+    reply({}, 200),
+    "invalid-response",
+    200,
+    { uncertain: true },
+  ],
+  [
+    "an oversized success",
+    reply({ id: "app-1", padding: "x".repeat(70_000) }, 201),
+    "invalid-response",
+    201,
+    { uncertain: true },
+  ],
+])(
+  "classifies %s without retrying or keeping provider text",
+  async (_label, response, kind, status, details) => {
+    const { seen, client } = bunnyFixture(response);
+    const error = await writeFailure(client.createRunnerApp(runner));
+    expect(error).toMatchObject({ kind, status });
+    expect(error.details).toEqual(details);
+    expect(error.message).toBe(`Provider write failed (${kind})`);
+    expect(JSON.stringify(error)).not.toContain("fixture-private-agent-token");
+    expect(seen).toHaveLength(1);
+  },
+);
 
 test("reports a lost connection as an uncertain write", async () => {
   const client = new BunnyWriteClient({
@@ -264,25 +324,23 @@ test("reports a lost connection as an uncertain write", async () => {
 
 test("the write deadline covers stalled headers and response bodies", async () => {
   const silent = Promise.withResolvers<Response>();
-  const { seen, fetch } = fixture(({ method, body }) => {
-    if (method === "DELETE") return silent.promise;
-    const status =
-      (body as RunnerAppRequest).name === "ci-stalled-error" ? 422 : 201;
-    const stream = new ReadableStream({
-      start(controller) {
-        controller.enqueue(new TextEncoder().encode('{"id":"app-123"'));
-      },
-    });
-    return new Response(stream, {
-      status,
-      headers: { "Content-Type": "application/json" },
-    });
-  });
-  const client = new BunnyWriteClient({
-    accessKey: "fixture-access-key",
-    fetch,
-    writeTimeoutMs: 50,
-  });
+  const { seen, client } = bunnyFixture(
+    ({ method, body }) => {
+      if (method === "DELETE") return silent.promise;
+      const status =
+        (body as RunnerAppRequest).name === "ci-stalled-error" ? 422 : 201;
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"id":"app-123"'));
+        },
+      });
+      return new Response(stream, {
+        status,
+        headers: { "Content-Type": "application/json" },
+      });
+    },
+    { writeTimeoutMs: 50 },
+  );
   const startedAt = performance.now();
   try {
     const [headers, successBody, errorBody] = await Promise.all([
@@ -331,14 +389,37 @@ test.each([
   ],
   ["a tag ending with a separator", { image: { ...runner.image, tag: "v1." } }],
   ["a tag with three separators", { image: { ...runner.image, tag: "a...b" } }],
+  [
+    "more than two volumes",
+    { volumes: ["a", "b", "c"].map((name) => ({ name, sizeGb: 1 })) },
+  ],
+  ["a volume above 100 GB", { volumes: [{ name: "big", sizeGb: 101 }] }],
+  [
+    "an extra container with the reserved runner name",
+    { extraContainers: [{ ...postgres, name: "runner" }] },
+  ],
+  [
+    "a mount of an undeclared volume",
+    {
+      extraContainers: [
+        {
+          ...postgres,
+          volumeMounts: [{ volumeName: "missing", mountPath: "/data" }],
+        },
+      ],
+    },
+  ],
+  ["zero runner containers", { runnerContainers: 0 }],
+  ["zero replicas", { replicas: 0 }],
+  [
+    "an extra container colliding with a packed runner",
+    {
+      runnerContainers: 3,
+      extraContainers: [{ ...postgres, name: "runner-2" }],
+    },
+  ],
 ])("rejects %s before sending anything", async (_label, change) => {
-  const { seen, fetch } = fixture(() =>
-    Response.json({ id: "never" }, { status: 201 }),
-  );
-  const client = new BunnyWriteClient({
-    accessKey: "fixture-access-key",
-    fetch,
-  });
+  const { seen, client } = bunnyFixture(reply({ id: "never" }, 201));
   const error = await writeFailure(
     client.createRunnerApp({ ...runner, ...change } as RunnerAppRequest),
   );
@@ -351,13 +432,7 @@ test.each([
 });
 
 test("accepts supported lowercase image names and tagged variants", async () => {
-  const { seen, fetch } = fixture(() =>
-    Response.json({ id: "app-1" }, { status: 201 }),
-  );
-  const client = new BunnyWriteClient({
-    accessKey: "fixture-access-key",
-    fetch,
-  });
+  const { seen, client } = bunnyFixture(reply({ id: "app-1" }, 201));
   for (const image of [
     { ...runner.image, name: "build__kite" },
     { ...runner.image, name: "build--kite", namespace: "team/ci" },
@@ -370,56 +445,6 @@ test("accepts supported lowercase image names and tagged variants", async () => 
   expect(seen).toHaveLength(3);
 });
 
-test("treats any response that may have saved an app as uncertain", async () => {
-  let response = () =>
-    Response.json(
-      { title: "Unprocessable entity.", id: "app-partial" },
-      { status: 422 },
-    );
-  const { fetch } = fixture(() => response());
-  const client = new BunnyWriteClient({
-    accessKey: "fixture-access-key",
-    fetch,
-  });
-  expect(await writeFailure(client.createRunnerApp(runner))).toMatchObject({
-    kind: "invalid-request",
-    status: 422,
-    details: { uncertain: true, appId: "app-partial" },
-  });
-
-  for (const id of ["app.123", "a".repeat(129)]) {
-    response = () => Response.json({ id }, { status: 422 });
-    expect(
-      (await writeFailure(client.createRunnerApp(runner))).details,
-    ).toEqual({ uncertain: true });
-  }
-
-  response = () => Response.json({}, { status: 200 });
-  expect(await writeFailure(client.createRunnerApp(runner))).toMatchObject({
-    kind: "invalid-response",
-    status: 200,
-    details: { uncertain: true },
-  });
-
-  response = () => new Response(null, { status: 408 });
-  expect(await writeFailure(client.createRunnerApp(runner))).toMatchObject({
-    kind: "unavailable",
-    status: 408,
-    details: { uncertain: true },
-  });
-
-  response = () =>
-    Response.json(
-      { id: "app-1", padding: "x".repeat(70_000) },
-      { status: 201 },
-    );
-  expect(await writeFailure(client.createRunnerApp(runner))).toMatchObject({
-    kind: "invalid-response",
-    status: 201,
-    details: { uncertain: true },
-  });
-});
-
 test("never follows a redirect with the access key", async () => {
   let redirected = 0;
   const other = Bun.serve({
@@ -428,17 +453,13 @@ test("never follows a redirect with the access key", async () => {
     fetch: () => (redirected++, new Response(null, { status: 204 })),
   });
   try {
-    const { fetch } = fixture(
+    const { client } = bunnyFixture(
       () =>
         new Response(null, {
           status: 307,
           headers: { Location: `${other.url}apps` },
         }),
     );
-    const client = new BunnyWriteClient({
-      accessKey: "fixture-access-key",
-      fetch,
-    });
     expect(await writeFailure(client.deleteApp("app-123"))).toMatchObject({
       details: { uncertain: true },
     });
@@ -450,11 +471,7 @@ test("never follows a redirect with the access key", async () => {
 
 test("deletes one app by ID and reports an app that is already gone", async () => {
   let status = 200;
-  const { seen, fetch } = fixture(() => new Response(null, { status }));
-  const client = new BunnyWriteClient({
-    accessKey: "fixture-access-key",
-    fetch,
-  });
+  const { seen, client } = bunnyFixture(() => new Response(null, { status }));
   await client.deleteApp("app-123");
   expect(seen.map(({ method, url }) => [method, url])).toEqual([
     ["DELETE", "https://api.bunny.net/mc/apps/app-123"],
@@ -481,12 +498,9 @@ const agentId = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
 
 test("pauses and resumes one registration with a finite timeout", async () => {
   let status = 204;
-  const { seen, fetch } = fixture(() => new Response(null, { status }));
-  const client = new BuildkiteWriteClient({
-    organization: "example-org",
-    token: "fixture-token",
-    fetch,
-  });
+  const { seen, client } = buildkiteFixture(
+    () => new Response(null, { status }),
+  );
   await client.pauseAgent(agentId, {
     note: "magickites operation op-1",
     timeoutInMinutes: 90,
@@ -539,12 +553,9 @@ test("pauses and resumes one registration with a finite timeout", async () => {
 });
 
 test("sends explicit MAX_PAUSE_TIMEOUT_MINUTES for sustained intake pause and omits timeout_in_minutes only when unset", async () => {
-  const { seen, fetch } = fixture(() => new Response(null, { status: 204 }));
-  const client = new BuildkiteWriteClient({
-    organization: "example-org",
-    token: "fixture-token",
-    fetch,
-  });
+  const { seen, client } = buildkiteFixture(
+    () => new Response(null, { status: 204 }),
+  );
   await client.pauseAgent(agentId, {
     note: "magickites:intake-paused",
     timeoutInMinutes: MAX_PAUSE_TIMEOUT_MINUTES,
@@ -567,12 +578,9 @@ test.each([
   [agentId, { note: "line\nbreak", timeoutInMinutes: 5 }],
   ["not-a-uuid", { note: "op", timeoutInMinutes: 5 }],
 ])("rejects pause %s %o before sending anything", async (id, request) => {
-  const { seen, fetch } = fixture(() => new Response(null, { status: 204 }));
-  const client = new BuildkiteWriteClient({
-    organization: "example-org",
-    token: "fixture-token",
-    fetch,
-  });
+  const { seen, client } = buildkiteFixture(
+    () => new Response(null, { status: 204 }),
+  );
   expect(await writeFailure(client.pauseAgent(id, request))).toMatchObject({
     kind: "invalid-request",
     details: { uncertain: false },
@@ -615,11 +623,7 @@ test("a write is sent once even when the provider drops a reused connection", as
       details: { uncertain: true },
     });
     await (await globalThis.fetch(origin)).text();
-    const buildkite = new BuildkiteWriteClient({
-      organization: "example-org",
-      token: "fixture-token",
-      fetch,
-    });
+    const buildkite = new BuildkiteWriteClient({ ...buildkiteOptions, fetch });
     expect(await writeFailure(buildkite.resumeAgent(agentId))).toMatchObject({
       details: { uncertain: true },
     });
@@ -629,29 +633,25 @@ test("a write is sent once even when the provider drops a reused connection", as
   }
 });
 
-test("createRunnerApp adds extra containers and persistent volumes when configured and keeps single-container requests unchanged", async () => {
-  const { seen, fetch } = fixture(() =>
-    Response.json({ id: "app-multi" }, { status: 201 }),
-  );
-  const client = new BunnyWriteClient({
-    accessKey: "fixture-access-key",
-    fetch,
-  });
-  const pgDigest = `sha256:${"b".repeat(64)}`;
+const sentApp = (request: Seen | undefined) =>
+  request?.body as {
+    autoScaling: { min: number; max: number };
+    volumes: unknown[];
+    containerTemplates: {
+      name: string;
+      imageTag: string;
+      environmentVariables: { name: string; value: string }[];
+    }[];
+  };
 
+test("createRunnerApp adds extra containers and persistent volumes when configured and keeps single-container requests unchanged", async () => {
+  const { seen, client } = bunnyFixture(reply({ id: "app-multi" }, 201));
   expect(
     await client.createRunnerApp({
       ...runner,
       extraContainers: [
         {
-          name: "postgres",
-          registryId: "dockerhub",
-          image: {
-            namespace: "library",
-            name: "postgres",
-            tag: "16-alpine",
-            digest: pgDigest,
-          },
+          ...postgres,
           environment: { POSTGRES_PASSWORD: "ci" },
           cpuMillis: 1_000,
           memoryMiB: 2_048,
@@ -674,10 +674,7 @@ test("createRunnerApp adds extra containers and persistent volumes when configur
   ).toEqual({ id: "app-multi" });
 
   expect(seen).toHaveLength(1);
-  const body = seen[0]!.body as {
-    containerTemplates: Array<Record<string, unknown>>;
-    volumes: Array<Record<string, unknown>>;
-  };
+  const body = sentApp(seen[0]);
   expect(body.volumes).toEqual([
     { name: "cache", size: 20 },
     { name: "pgdata", size: 10 },
@@ -692,7 +689,7 @@ test("createRunnerApp adds extra containers and persistent volumes when configur
     imageNamespace: "library",
     imageName: "postgres",
     imageTag: "16-alpine",
-    imageDigest: pgDigest,
+    imageDigest: postgresDigest,
     imageRegistryId: "dockerhub",
     environmentVariables: [{ name: "POSTGRES_PASSWORD", value: "ci" }],
     volumeMounts: [{ name: "pgdata", mountPath: "/var/lib/postgresql/data" }],
@@ -705,134 +702,56 @@ test("createRunnerApp adds extra containers and persistent volumes when configur
       },
     },
   });
-
-  // Rejects > 2 volumes, > 100 GB volume, reserved "runner" extra container name, or unreferenced volume mount.
-  expect(
-    await writeFailure(
-      client.createRunnerApp({
-        ...runner,
-        volumes: [
-          { name: "a", sizeGb: 1 },
-          { name: "b", sizeGb: 1 },
-          { name: "c", sizeGb: 1 },
-        ],
-      }),
-    ),
-  ).toMatchObject({ kind: "invalid-request", details: { uncertain: false } });
-  expect(
-    await writeFailure(
-      client.createRunnerApp({
-        ...runner,
-        volumes: [{ name: "big", sizeGb: 101 }],
-      }),
-    ),
-  ).toMatchObject({ kind: "invalid-request", details: { uncertain: false } });
-  expect(
-    await writeFailure(
-      client.createRunnerApp({
-        ...runner,
-        extraContainers: [
-          {
-            name: "runner",
-            registryId: "dockerhub",
-            image: {
-              namespace: "library",
-              name: "postgres",
-              tag: "16",
-              digest: pgDigest,
-            },
-          },
-        ],
-      }),
-    ),
-  ).toMatchObject({ kind: "invalid-request", details: { uncertain: false } });
-  expect(
-    await writeFailure(
-      client.createRunnerApp({
-        ...runner,
-        extraContainers: [
-          {
-            name: "postgres",
-            registryId: "dockerhub",
-            image: {
-              namespace: "library",
-              name: "postgres",
-              tag: "16",
-              digest: pgDigest,
-            },
-            volumeMounts: [{ volumeName: "missing", mountPath: "/data" }],
-          },
-        ],
-      }),
-    ),
-  ).toMatchObject({ kind: "invalid-request", details: { uncertain: false } });
-  expect(seen).toHaveLength(1);
-
-  expect(
-    allContainersMatchDigests(
-      [
-        { name: "runner", imageDigest: runner.image.digest! },
-        { name: "postgres", imageDigest: pgDigest },
-      ],
-      runner.image.digest,
-      [{ name: "postgres", image: { digest: pgDigest } }],
-    ),
-  ).toBe(true);
-  expect(
-    allContainersMatchDigests(
-      [
-        { name: "runner", imageDigest: runner.image.digest! },
-        { name: "postgres", imageDigest: "sha256:" + "c".repeat(64) },
-      ],
-      runner.image.digest,
-      [{ name: "postgres", image: { digest: pgDigest } }],
-    ),
-  ).toBe(false);
 });
 
+const sidecar = { name: "postgres", imageDigest: postgresDigest };
+const pinned = (name: string) => ({ name, imageDigest: digest });
+test.each([
+  ["a runner and its sidecar", [pinned("runner"), sidecar], digest, true],
+  [
+    "a sidecar with another digest",
+    [pinned("runner"), { ...sidecar, imageDigest: "sha256:" + "c".repeat(64) }],
+    digest,
+    false,
+  ],
+  [
+    "packed runners and their sidecar",
+    [pinned("runner-1"), pinned("runner-2"), pinned("runner-3"), sidecar],
+    digest,
+    true,
+  ],
+  [
+    "a sidecar beside an unpinned runner",
+    [{ name: "runner", imageDigest: "sha256:" + "d".repeat(64) }, sidecar],
+    undefined,
+    true,
+  ],
+])(
+  "allContainersMatchDigests checks %s",
+  (_label, containers, runnerDigest, expected) => {
+    expect(
+      allContainersMatchDigests(containers, runnerDigest, [
+        { name: "postgres", image: { digest: postgresDigest } },
+      ]),
+    ).toBe(expected);
+  },
+);
+
 test("createRunnerApp packs multiple runner containers and replicas while preserving single-container apps", async () => {
-  const seen: unknown[] = [];
-  const pgDigest = `sha256:${"e".repeat(64)}`;
-  const client = new BunnyWriteClient({
-    accessKey: "bunny-key",
-    fetch: async (_input, init) => {
-      seen.push(JSON.parse(String(init?.body)));
-      return Response.json(
-        { id: `app-packed-${seen.length}` },
-        { status: 201 },
-      );
-    },
-  });
+  const { seen, client } = bunnyFixture(reply({ id: "app-packed" }, 201));
 
   // Packed multi-container + multi-replica app (3 runner containers × 3 replicas + sidecar).
   await client.createRunnerApp({
     ...runner,
     runnerContainers: 3,
     replicas: 3,
-    extraContainers: [
-      {
-        name: "postgres",
-        registryId: "dockerhub",
-        image: {
-          namespace: "library",
-          name: "postgres",
-          tag: "16-alpine",
-          digest: pgDigest,
-        },
-      },
-    ],
+    extraContainers: [postgres],
   });
 
   // Single-runner app keeps exact legacy shape ("runner", min: 1, max: 1).
   await client.createRunnerApp({ ...runner, runnerContainers: 1, replicas: 1 });
 
-  const packed = seen[0] as {
-    autoScaling: { min: number; max: number };
-    containerTemplates: Array<{
-      name: string;
-      environmentVariables: Array<{ name: string; value: string }>;
-    }>;
-  };
+  const packed = sentApp(seen[0]);
   expect(packed.autoScaling).toEqual({ min: 3, max: 3 });
   expect(packed.containerTemplates.map((t) => t.name)).toEqual([
     "runner-1",
@@ -850,66 +769,13 @@ test("createRunnerApp packs multiple runner containers and replicas while preser
     expect(env.BUILDKITE_AGENT_SPAWN).toBe("1");
   }
 
-  const single = seen[1] as {
-    autoScaling: { min: number; max: number };
-    containerTemplates: Array<{ name: string }>;
-  };
+  const single = sentApp(seen[1]);
   expect(single.autoScaling).toEqual({ min: 1, max: 1 });
   expect(single.containerTemplates.map((t) => t.name)).toEqual(["runner"]);
-
-  // Rejects invalid runnerContainers, invalid replicas, and extra container colliding with runner-2.
-  expect(
-    await writeFailure(
-      client.createRunnerApp({ ...runner, runnerContainers: 0 }),
-    ),
-  ).toMatchObject({ kind: "invalid-request", details: { uncertain: false } });
-  expect(
-    await writeFailure(client.createRunnerApp({ ...runner, replicas: 0 })),
-  ).toMatchObject({ kind: "invalid-request", details: { uncertain: false } });
-  expect(
-    await writeFailure(
-      client.createRunnerApp({
-        ...runner,
-        runnerContainers: 3,
-        extraContainers: [
-          {
-            name: "runner-2",
-            registryId: "dockerhub",
-            image: {
-              namespace: "library",
-              name: "postgres",
-              tag: "16-alpine",
-              digest: pgDigest,
-            },
-          },
-        ],
-      }),
-    ),
-  ).toMatchObject({ kind: "invalid-request", details: { uncertain: false } });
-
-  // allContainersMatchDigests handles packed runner-1..runner-3 + sidecars.
-  expect(
-    allContainersMatchDigests(
-      [
-        { name: "runner-1", imageDigest: runner.image.digest! },
-        { name: "runner-2", imageDigest: runner.image.digest! },
-        { name: "runner-3", imageDigest: runner.image.digest! },
-        { name: "postgres", imageDigest: pgDigest },
-      ],
-      runner.image.digest,
-      [{ name: "postgres", image: { digest: pgDigest } }],
-    ),
-  ).toBe(true);
 });
 
 test("createRunnerApp omits imageDigest for tag-derived non-default variants without a pinned digest", async () => {
-  const { seen, fetch } = fixture(() =>
-    Response.json({ id: "app-rust" }, { status: 201 }),
-  );
-  const client = new BunnyWriteClient({
-    accessKey: "fixture-access-key",
-    fetch,
-  });
+  const { seen, client } = bunnyFixture(reply({ id: "app-rust" }, 201));
   expect(
     await client.createRunnerApp({
       ...runner,
@@ -921,22 +787,7 @@ test("createRunnerApp omits imageDigest for tag-derived non-default variants wit
     }),
   ).toEqual({ id: "app-rust" });
   expect(seen).toHaveLength(1);
-  const template = (
-    seen[0]!.body as { containerTemplates: Array<Record<string, unknown>> }
-  ).containerTemplates[0]!;
-  expect(template.imageTag).toBe("0.1.0-rust");
+  const template = sentApp(seen[0]).containerTemplates[0];
+  expect(template?.imageTag).toBe("0.1.0-rust");
   expect(template).not.toHaveProperty("imageDigest");
-
-  // Unpinned runner digests still verify sidecar digests cleanly when runnerDigest is omitted.
-  const pgDigest = `sha256:${"b".repeat(64)}`;
-  expect(
-    allContainersMatchDigests(
-      [
-        { name: "runner", imageDigest: "sha256:" + "d".repeat(64) },
-        { name: "postgres", imageDigest: pgDigest },
-      ],
-      undefined,
-      [{ name: "postgres", image: { digest: pgDigest } }],
-    ),
-  ).toBe(true);
 });

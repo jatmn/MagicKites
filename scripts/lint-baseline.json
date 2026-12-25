@@ -679,7 +679,7 @@
       "unicorn(consistent-function-scoping)": 1
     },
     "packages/providers/bunny.test.ts": {
-      "typescript(no-non-null-assertion)": 7
+      "typescript(no-non-null-assertion)": 1
     },
     "packages/providers/bunny.ts": {
       "eslint(no-await-in-loop)": 1,
@@ -711,9 +711,8 @@
       "typescript(no-non-null-assertion)": 2
     },
     "packages/providers/writes.test.ts": {
-      "eslint(no-await-in-loop)": 2,
-      "typescript(no-non-null-assertion)": 15,
-      "unicorn(consistent-function-scoping)": 2
+      "eslint(no-await-in-loop)": 1,
+      "typescript(no-non-null-assertion)": 7
     },
     "scripts/pullfrog-command-check.mjs": {
       "eslint(no-await-in-loop)": 4
