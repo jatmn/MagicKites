@@ -3,12 +3,31 @@ import {
   formatMicrodollars,
   formatMicrodollarsPrecise,
 } from "../../web/format.ts";
+import { csvCell as sharedCsvCell } from "../../web/analytics-model.ts";
 import {
+  buildUsageCsv,
+  buildUsageJson,
+  computeBudgetRunway,
   coveragePercent,
+  csvCell,
+  dailyBurnRate,
+  describeBudgetStanding,
   describeForecast,
+  detectSpendAnomaly,
   parseDollars,
   recentMonths,
+  regionalEgressForCode,
 } from "../../web/usage-model.ts";
+
+const hour = 3_600_000;
+const day = 86_400_000;
+const start = Date.UTC(2026, 10, 1);
+const end = Date.UTC(2026, 11, 1);
+
+const spendDay = (offset: number, total: number) => ({
+  dayStart: start + offset * day,
+  cost: { total },
+});
 
 test("formats microdollars and parses typed dollar prices exactly", () => {
   expect(formatMicrodollars(52_000)).toBe("$0.05");
@@ -50,8 +69,7 @@ test("offers the current and previous twelve UTC months", () => {
   ]);
 });
 
-test("describes a budget's standing, hold or why new runners wait", async () => {
-  const { describeBudgetStanding } = await import("../../web/usage-model.ts");
+test("describes a budget's standing, hold or why new runners wait", () => {
   const base = {
     scope: { kind: "fleet" as const },
     holdGeneration: 0,
@@ -76,6 +94,15 @@ test("describes a budget's standing, hold or why new runners wait", async () => 
     },
     usageStatus: "fresh" as const,
   };
+  const hold = {
+    latchedAtMs: Date.UTC(2027, 0, 2, 3, 4),
+    reason: "exhausted" as const,
+    spendMicrodollars: 1,
+  };
+  const unlimited = {
+    ...base,
+    policy: { ...base.policy, limitMicrodollars: null },
+  };
   expect(describeBudgetStanding(base)).toBe(
     "Spent $0.60 of $1.00 · $0.40 left for new runners.",
   );
@@ -85,36 +112,14 @@ test("describes a budget's standing, hold or why new runners wait", async () => 
     "New runners wait: the estimate hasn't been checked against Bunny's bill yet",
   );
   expect(
-    describeBudgetStanding({
-      ...base,
-      hold: {
-        mode: "shutdown",
-        latchedAtMs: Date.UTC(2027, 0, 2, 3, 4),
-        reason: "exhausted",
-        spendMicrodollars: 1,
-      },
-    }),
+    describeBudgetStanding({ ...base, hold: { mode: "shutdown", ...hold } }),
   ).toBe(
     "Spending stopped since 2027-01-02 03:04 UTC: runners shutting down. Spent $0.60 of $1.00.",
   );
-  expect(
-    describeBudgetStanding({
-      ...base,
-      policy: { ...base.policy, limitMicrodollars: null },
-    }),
-  ).toBe("No limit set.");
+  expect(describeBudgetStanding(unlimited)).toBe("No limit set.");
   // A spending stop stays in force after its limit is removed.
   expect(
-    describeBudgetStanding({
-      ...base,
-      policy: { ...base.policy, limitMicrodollars: null },
-      hold: {
-        mode: "block",
-        latchedAtMs: Date.UTC(2027, 0, 2, 3, 4),
-        reason: "exhausted",
-        spendMicrodollars: 1,
-      },
-    }),
+    describeBudgetStanding({ ...unlimited, hold: { mode: "block", ...hold } }),
   ).toContain("Spending stopped since 2027-01-02 03:04 UTC");
   expect(
     describeBudgetStanding({ ...base, effectiveAllowanceMicrodollars: 0 }),
@@ -150,18 +155,17 @@ test("describes a budget's standing, hold or why new runners wait", async () => 
   ).toContain("Spending stopped since 2026-12-28 14:30 UTC");
 });
 
-test("computes runway, detects anomalies, maps regional egress, and exports CSV/JSON", async () => {
-  const {
-    buildUsageCsv,
-    buildUsageJson,
-    computeBudgetRunway,
-    dailyBurnRate,
-    detectSpendAnomaly,
-    regionalEgressForCode,
-  } = await import("../../web/usage-model.ts");
-  const day = 86_400_000;
-  const start = Date.UTC(2026, 10, 1);
-  const end = Date.UTC(2026, 11, 1);
+test.each([
+  ["DE", { zone: "Europe and North America", microdollarsPerGb: 10_000 }],
+  ["SG", { zone: "Asia and Oceania", microdollarsPerGb: 30_000 }],
+  ["BR", { zone: "South America", microdollarsPerGb: 45_000 }],
+  ["ZA", { zone: "Middle East and Africa", microdollarsPerGb: 60_000 }],
+  ["XX", null],
+] as const)("maps the egress price of region %s", (code, expected) => {
+  expect(regionalEgressForCode(code)).toEqual(expected);
+});
+
+test("computes runway, detects anomalies, and exports CSV/JSON", () => {
   const days = [
     ...Array.from({ length: 7 }, (_, i) => ({
       dayStart: start + i * day,
@@ -199,70 +203,25 @@ test("computes runway, detects anomalies, maps regional egress, and exports CSV/
     projectedOverrunMicrodollars: 15_800_000,
   });
 
-  expect(regionalEgressForCode("DE")).toEqual({
-    zone: "Europe and North America",
-    microdollarsPerGb: 10_000,
-  });
-  expect(regionalEgressForCode("SG")).toEqual({
-    zone: "Asia and Oceania",
-    microdollarsPerGb: 30_000,
-  });
-  expect(regionalEgressForCode("BR")).toEqual({
-    zone: "South America",
-    microdollarsPerGb: 45_000,
-  });
-  expect(regionalEgressForCode("ZA")).toEqual({
-    zone: "Middle East and Africa",
-    microdollarsPerGb: 60_000,
-  });
-  expect(regionalEgressForCode("XX")).toBeNull();
-
+  const totals = {
+    runnerHours: 10,
+    coreHours: 10,
+    ramGbHours: 10,
+    egressGb: 4.5,
+    cost: {
+      cpu: 7_600_000,
+      ram: 1_000_000,
+      egress: 800_000,
+      total: 9_400_000,
+    },
+  };
   const report = {
     period: { start, end, current: true },
     estimate: {
       through,
-      totals: {
-        runnerHours: 10,
-        coreHours: 10,
-        ramGbHours: 10,
-        egressGb: 4.5,
-        cost: {
-          cpu: 7_600_000,
-          ram: 1_000_000,
-          egress: 800_000,
-          total: 9_400_000,
-        },
-      },
-      pools: [
-        {
-          poolId: "pool-a",
-          runnerHours: 10,
-          coreHours: 10,
-          ramGbHours: 10,
-          egressGb: 4.5,
-          cost: {
-            cpu: 7_600_000,
-            ram: 1_000_000,
-            egress: 800_000,
-            total: 9_400_000,
-          },
-        },
-      ],
-      regions: [
-        {
-          region: "DE",
-          runnerHours: 10,
-          coreHours: 10,
-          ramGbHours: 10,
-          egressGb: 4.5,
-          cost: {
-            cpu: 7_600_000,
-            ram: 1_000_000,
-            egress: 800_000,
-            total: 9_400_000,
-          },
-        },
-      ],
+      totals,
+      pools: [{ poolId: "pool-a", ...totals }],
+      regions: [{ region: "DE", ...totals }],
       days,
       forecast: {
         monthEndMicrodollars: 35_800_000,
@@ -290,63 +249,54 @@ test("computes runway, detects anomalies, maps regional egress, and exports CSV/
   expect(json.sizes).toEqual([]);
 });
 
-test("dailyBurnRate, computeBudgetRunway, and detectSpendAnomaly cover all edge cases", async () => {
-  const { computeBudgetRunway, dailyBurnRate, detectSpendAnomaly } =
-    await import("../../web/usage-model.ts");
-  const hour = 3_600_000;
-  const day = 86_400_000;
-  const from = Date.UTC(2026, 10, 1);
-  const periodEnd = Date.UTC(2026, 11, 1);
-
+test("dailyBurnRate prefers the forecast and falls back to complete priced days", () => {
   // Forecast daily average takes precedence when present.
   expect(
     dailyBurnRate({
       forecast: { dailyAverageMicrodollars: 1_250_000 },
-      days: [{ dayStart: from, cost: { total: 5_000_000 } }],
-      through: from + 2 * day,
+      days: [spendDay(0, 5_000_000)],
+      through: start + 2 * day,
     }),
   ).toBe(1_250_000);
 
   // Fallback averages up to 7 trailing complete priced UTC days, ignoring unpriced-only and in-progress days.
   const days = [
-    ...Array.from({ length: 9 }, (_, i) => ({
-      dayStart: from + i * day,
-      cost: { total: (i + 1) * 1_000_000 },
-    })),
-    {
-      dayStart: from + 9 * day,
-      cost: { total: 0 },
-      pricedMinutes: { any: 0 },
-      unpricedPodMinutes: 60,
-    },
-    { dayStart: from + 10 * day, cost: { total: 99_000_000 } },
+    ...Array.from({ length: 9 }, (_, i) => spendDay(i, (i + 1) * 1_000_000)),
+    { ...spendDay(9, 0), pricedMinutes: { any: 0 }, unpricedPodMinutes: 60 },
+    spendDay(10, 99_000_000),
   ];
   expect(
     dailyBurnRate({
       forecast: null,
       days,
-      through: from + 10 * day + 12 * hour,
+      through: start + 10 * day + 12 * hour,
     }),
   ).toBe(6_000_000);
   expect(
     dailyBurnRate({
       forecast: null,
-      days: [{ dayStart: from, cost: { total: 1_000_000 } }],
-      through: from + 12 * hour,
+      days: [spendDay(0, 1_000_000)],
+      through: start + 12 * hour,
     }),
   ).toBeNull();
+});
 
-  // Runway statuses: on-track, projected-overrun, zero-burn, exceeded, insufficient-data.
-  const midMonth = from + 10 * day;
-  expect(
-    computeBudgetRunway({
-      limitMicrodollars: 100_000_000,
-      spendMicrodollars: 20_000_000,
-      dailyAverageMicrodollars: 2_000_000,
-      nowMs: midMonth,
-      periodEndMs: periodEnd,
-    }),
-  ).toEqual({
+/** The runway on the eleventh day of the month. */
+const runway = (
+  limitMicrodollars: number | null,
+  spendMicrodollars: number,
+  dailyAverageMicrodollars: number | null,
+) =>
+  computeBudgetRunway({
+    limitMicrodollars,
+    spendMicrodollars,
+    dailyAverageMicrodollars,
+    nowMs: start + 10 * day,
+    periodEndMs: end,
+  });
+
+test("computeBudgetRunway reports each status", () => {
+  expect(runway(100_000_000, 20_000_000, 2_000_000)).toEqual({
     dailyBurnRateMicrodollars: 2_000_000,
     projectedMonthEndMicrodollars: 60_000_000,
     projectedOverrunMicrodollars: 0,
@@ -354,15 +304,7 @@ test("dailyBurnRate, computeBudgetRunway, and detectSpendAnomaly cover all edge 
     daysUntilExhaustion: 40,
     status: "on-track",
   });
-  expect(
-    computeBudgetRunway({
-      limitMicrodollars: 100_000_000,
-      spendMicrodollars: 50_000_000,
-      dailyAverageMicrodollars: 5_000_000,
-      nowMs: midMonth,
-      periodEndMs: periodEnd,
-    }),
-  ).toEqual({
+  expect(runway(100_000_000, 50_000_000, 5_000_000)).toEqual({
     dailyBurnRateMicrodollars: 5_000_000,
     projectedMonthEndMicrodollars: 150_000_000,
     projectedOverrunMicrodollars: 50_000_000,
@@ -370,63 +312,30 @@ test("dailyBurnRate, computeBudgetRunway, and detectSpendAnomaly cover all edge 
     daysUntilExhaustion: 10,
     status: "projected-overrun",
   });
-  expect(
-    computeBudgetRunway({
-      limitMicrodollars: 100_000_000,
-      spendMicrodollars: 10_000_000,
-      dailyAverageMicrodollars: 0,
-      nowMs: midMonth,
-      periodEndMs: periodEnd,
-    }),
-  ).toMatchObject({ status: "on-track", daysUntilExhaustion: null });
-  expect(
-    computeBudgetRunway({
-      limitMicrodollars: 100_000_000,
-      spendMicrodollars: 105_000_000,
-      dailyAverageMicrodollars: 5_000_000,
-      nowMs: midMonth,
-      periodEndMs: periodEnd,
-    }),
-  ).toMatchObject({
+  expect(runway(100_000_000, 10_000_000, 0)).toMatchObject({
+    status: "on-track",
+    daysUntilExhaustion: null,
+  });
+  expect(runway(100_000_000, 105_000_000, 5_000_000)).toMatchObject({
     status: "exceeded",
     daysUntilExhaustion: 0,
     projectedOverrunMicrodollars: 105_000_000,
   });
-  expect(
-    computeBudgetRunway({
-      limitMicrodollars: null,
-      spendMicrodollars: 10_000_000,
-      dailyAverageMicrodollars: 1_000_000,
-      nowMs: midMonth,
-      periodEndMs: periodEnd,
-    }).status,
-  ).toBe("insufficient-data");
-  expect(
-    computeBudgetRunway({
-      limitMicrodollars: 100_000_000,
-      spendMicrodollars: 10_000_000,
-      dailyAverageMicrodollars: null,
-      nowMs: midMonth,
-      periodEndMs: periodEnd,
-    }).status,
-  ).toBe("insufficient-data");
+  expect(runway(null, 10_000_000, 1_000_000).status).toBe("insufficient-data");
+  expect(runway(100_000_000, 10_000_000, null).status).toBe(
+    "insufficient-data",
+  );
+});
 
-  // Spend anomaly detection: >= 2x baseline AND >= $0.50 floor, excluding in-progress day.
-  const baseline = Array.from({ length: 7 }, (_, i) => ({
-    dayStart: from + i * day,
-    cost: { total: 1_000_000 },
-  }));
+test("detectSpendAnomaly needs 2x the baseline and $0.50 more, on a complete day", () => {
+  const baseline = Array.from({ length: 7 }, (_, i) => spendDay(i, 1_000_000));
   expect(
     detectSpendAnomaly(
-      [
-        ...baseline,
-        { dayStart: from + 7 * day, cost: { total: 2_400_000 } },
-        { dayStart: from + 8 * day, cost: { total: 500_000 } },
-      ],
-      from + 8 * day + 4 * hour,
+      [...baseline, spendDay(7, 2_400_000), spendDay(8, 500_000)],
+      start + 8 * day + 4 * hour,
     ),
   ).toEqual({
-    dayStart: from + 7 * day,
+    dayStart: start + 7 * day,
     spendMicrodollars: 2_400_000,
     baselineAverageMicrodollars: 1_000_000,
     baselineDays: 7,
@@ -434,37 +343,25 @@ test("dailyBurnRate, computeBudgetRunway, and detectSpendAnomaly cover all edge 
     multiplier: 2.4,
   });
   expect(
-    detectSpendAnomaly(
-      [...baseline, { dayStart: from + 7 * day, cost: { total: 1_990_000 } }],
-      from + 8 * day,
-    ),
+    detectSpendAnomaly([...baseline, spendDay(7, 1_990_000)], start + 8 * day),
   ).toBeNull();
   // Micro-spend noise below $0.50 floor does not trigger.
   expect(
     detectSpendAnomaly(
-      [
-        { dayStart: from, cost: { total: 100_000 } },
-        { dayStart: from + day, cost: { total: 400_000 } },
-      ],
-      from + 2 * day,
+      [spendDay(0, 100_000), spendDay(1, 400_000)],
+      start + 2 * day,
     ),
   ).toBeNull();
   // Exact 2x + $0.50 threshold triggers.
   expect(
     detectSpendAnomaly(
-      [
-        { dayStart: from, cost: { total: 500_000 } },
-        { dayStart: from + day, cost: { total: 1_000_000 } },
-      ],
-      from + 2 * day,
+      [spendDay(0, 500_000), spendDay(1, 1_000_000)],
+      start + 2 * day,
     ),
   ).toMatchObject({ multiplier: 2, deltaMicrodollars: 500_000 });
 });
 
-test("neutralizes CSV formula prefixes (including leading whitespace) while preserving negative numbers", async () => {
-  const { csvCell: sharedCsvCell } =
-    await import("../../web/analytics-model.ts");
-  const { buildUsageCsv, csvCell } = await import("../../web/usage-model.ts");
+test("neutralizes CSV formula prefixes (including leading whitespace) while preserving negative numbers", () => {
   expect(csvCell).toBe(sharedCsvCell);
   expect(csvCell(null)).toBe("");
   expect(csvCell(undefined)).toBe("");
@@ -484,7 +381,6 @@ test("neutralizes CSV formula prefixes (including leading whitespace) while pres
   expect(csvCell("-1.25")).toBe("-1.25");
   expect(csvCell(-42)).toBe("-42");
 
-  const start = Date.UTC(2026, 10, 1);
   const zeroTotals = {
     runnerHours: 0,
     coreHours: 0,
@@ -493,9 +389,9 @@ test("neutralizes CSV formula prefixes (including leading whitespace) while pres
     cost: { cpu: 0, ram: 0, egress: 0, total: 0 },
   };
   const csv = buildUsageCsv({
-    period: { start, end: Date.UTC(2026, 11, 1), current: true },
+    period: { start, end, current: true },
     estimate: {
-      through: start + 86_400_000,
+      through: start + day,
       totals: zeroTotals,
       pools: [
         { poolId: "=1+1", ...zeroTotals },
