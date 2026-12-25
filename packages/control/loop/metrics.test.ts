@@ -20,6 +20,77 @@ afterEach(() => {
   for (const step of cleanup.splice(0).reverse()) step();
 });
 
+type BucketQuery = Parameters<typeof readBuckets>[1];
+
+const poolInput = (poolId: string, name: string, now: number) => ({
+  poolId,
+  orgSlug: "org",
+  clusterId: "c",
+  queueId: "4f7a3c2e-1b2d-4e5f-8a9b-0c1d2e3f4a5b",
+  queueKey: name,
+  region: "DE",
+  registryId: "1",
+  namePattern: `${name}-%02d`,
+  encryptedAgentToken: new Uint8Array([1]),
+  desiredVersion: "0.2.0",
+  image: { namespace: "jatmn", name: "runner", digest },
+  adminCeiling: 3,
+  actorId: "1",
+  now,
+  namePrefix: `${name}-`,
+});
+
+function addRunner(
+  observe: Database,
+  runnerId: string,
+  poolId: string,
+  slot: number,
+  name: string,
+  appId: string,
+  deletedAt: number | null = null,
+) {
+  observe.run(
+    `INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key,
+    created_at, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+    [
+      runnerId,
+      poolId,
+      slot,
+      name,
+      appId,
+      digest,
+      deletedAt === null ? "ready" : "deleted",
+      `k-${runnerId}`,
+      deletedAt,
+    ],
+  );
+}
+
+const overview = (cpuCores: number | null) => ({
+  status: "active",
+  activeInstances: 1,
+  desiredInstances: 1,
+  limits: { cpuCores, ramBytes: 1, outboundBytesPerSecond: null },
+  regions: [],
+});
+/** Charts whose CPU, memory, traffic and disk all report the same series. */
+const charts = (
+  series: Array<{
+    pod: string;
+    region: string;
+    buckets: Array<{ at: string; value: number }>;
+  }>,
+) => ({
+  instances: [],
+  cpuPercent: series,
+  ramBytes: series,
+  trafficBytes: series,
+  ephemeralStorageBytes: series,
+  ephemeralStorageLimitBytes: [],
+  volumeCapacity: [],
+  releases: [],
+});
+
 async function fixture() {
   const directory = mkdtempSync(join(tmpdir(), "metrics-"));
   cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
@@ -37,23 +108,7 @@ async function fixture() {
   );
   const lease = store.claimLease("metrics-test", 86_400_000)!;
   store.applyMigrations(lease);
-  await createPool(store, {
-    poolId: "pool-a",
-    orgSlug: "org",
-    clusterId: "c",
-    queueId: "4f7a3c2e-1b2d-4e5f-8a9b-0c1d2e3f4a5b",
-    queueKey: "ci",
-    region: "DE",
-    registryId: "1",
-    namePattern: "ci-%02d",
-    encryptedAgentToken: new Uint8Array([1]),
-    desiredVersion: "0.2.0",
-    image: { namespace: "jatmn", name: "runner", digest },
-    adminCeiling: 3,
-    actorId: "1",
-    now,
-    namePrefix: "ci-",
-  });
+  await createPool(store, poolInput("pool-a", "ci", now));
   await setFleetCapacity(store, {
     applicationQuota: 10,
     fleetCeiling: 10,
@@ -61,8 +116,7 @@ async function fixture() {
     actorId: "1",
     now,
   });
-  observe.run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key,
-    created_at) VALUES ('runner-1', 'pool-a', 1, 'ci-01', 'app-1', '${digest}', 'ready', 'k', 1)`);
+  addRunner(observe, "runner-1", "pool-a", 1, "ci-01", "app-1");
 
   // Bunny reports CPU as a percent of an 8-core allocation; the newest minute is still open.
   let cpuAllocation: number | null = 8;
@@ -75,17 +129,7 @@ async function fixture() {
       getApp: async () => {
         throw new Error("unexpected app lookup");
       },
-      getOverview: async () => ({
-        status: "active",
-        activeInstances: 1,
-        desiredInstances: 1,
-        limits: {
-          cpuCores: cpuAllocation,
-          ramBytes: 1,
-          outboundBytesPerSecond: null,
-        },
-        regions: [],
-      }),
+      getOverview: async () => overview(cpuAllocation),
       getCharts: async (_appId, query) => {
         const buckets = [...chartValues]
           .filter(
@@ -93,24 +137,39 @@ async function fixture() {
               at >= query.from.getTime() - minute && at <= query.to.getTime(),
           )
           .map(([at, value]) => ({ at: new Date(at).toISOString(), value }));
-        const series = [{ pod: "pod-1", region: "DE", buckets }];
-        return {
-          instances: [],
-          cpuPercent: series,
-          ramBytes: series,
-          trafficBytes: series,
-          ephemeralStorageBytes: series,
-          ephemeralStorageLimitBytes: [],
-          volumeCapacity: [],
-          releases: [],
-        };
+        return charts([{ pod: "pod-1", region: "DE", buckets }]);
       },
     },
   };
+  /** One metric's stored minutes for every pool. */
+  const minutes = (
+    metric: "cpuCores" | "ramBytes",
+    from: number,
+    to: number = now,
+  ) => readPodMinutes(store, { poolIds: "*", metric, from, to });
+  /** One scope's stored buckets, `from` for `length` minutes. */
+  const buckets = (
+    tier: BucketQuery["tier"],
+    scopeKind: BucketQuery["scopeKind"],
+    scopeId: string,
+    from: number,
+    length: number,
+    metric: BucketQuery["metric"] = "cpuCores",
+  ) =>
+    readBuckets(store, {
+      tier,
+      scopeKind,
+      scopeIds: [scopeId],
+      metric,
+      from,
+      to: from + length * minute,
+    });
   return {
     store,
     observe,
     deps,
+    minutes,
+    buckets,
     chartValues,
     setAllocation(value: number | null) {
       cpuAllocation = value;
@@ -138,12 +197,7 @@ test("invalid CPU points are logged once and per-app reads report a sanitized fa
     failed: 0,
     failedPools: ["pool-a"],
   });
-  const { rows } = await readPodMinutes(f.store, {
-    poolIds: "*",
-    metric: "cpuCores",
-    from: at - minute,
-    to: f.now,
-  });
+  const { rows } = await f.minutes("cpuCores", at - minute);
   expect(rows.map(({ value }) => value)).toEqual([null, null]);
   expect(logs).toEqual([
     ["metrics-cpu-conversion-error", { pool: "pool-a", app: "app-1" }],
@@ -174,12 +228,7 @@ test("stores provider minutes per pod, with CPU in cores and the open minute par
     failed: 0,
     failedPools: [],
   });
-  const { pods, rows } = await readPodMinutes(f.store, {
-    poolIds: "*",
-    metric: "cpuCores",
-    from: minuteStart(5),
-    to: f.now,
-  });
+  const { pods, rows } = await f.minutes("cpuCores", minuteStart(5));
   expect(
     rows.map(({ minuteStart: at, value, partial }) => [at, value, partial]),
   ).toEqual([
@@ -194,12 +243,7 @@ test("stores provider minutes per pod, with CPU in cores and the open minute par
   f.chartValues.set(minuteStart(0), 75);
   f.advance(40_000);
   await collectMetrics(f.deps);
-  const revised = await readPodMinutes(f.store, {
-    poolIds: "*",
-    metric: "cpuCores",
-    from: minuteStart(5),
-    to: f.now,
-  });
+  const revised = await f.minutes("cpuCores", minuteStart(5));
   expect(
     revised.rows.find(({ minuteStart: at }) => at === minuteStart(0)),
   ).toMatchObject({ value: 6, partial: false });
@@ -209,21 +253,11 @@ test("stores provider minutes per pod, with CPU in cores and the open minute par
   f.advance(minute);
   f.chartValues.set(minuteStart(-1), 10);
   await collectMetrics(f.deps);
-  const missing = await readPodMinutes(f.store, {
-    poolIds: "*",
-    metric: "cpuCores",
-    from: minuteStart(5),
-    to: f.now,
-  });
+  const missing = await f.minutes("cpuCores", minuteStart(5));
   expect(
     missing.rows.find(({ minuteStart: at }) => at === minuteStart(-1))?.value,
   ).toBeNull();
-  const ram = await readPodMinutes(f.store, {
-    poolIds: "*",
-    metric: "ramBytes",
-    from: minuteStart(5),
-    to: f.now,
-  });
+  const ram = await f.minutes("ramBytes", minuteStart(5));
   expect(
     ram.rows.find(({ minuteStart: at }) => at === minuteStart(-1))?.value,
   ).toBe(10);
@@ -242,14 +276,7 @@ test("rolls closed five-minute buckets up for the fleet, pool and pod, and resum
   }
   f.advance(2 * minute);
   expect(await rollupTiers(f.deps)).toBeGreaterThan(0);
-  const pool = await readBuckets(f.store, {
-    tier: "five-minute",
-    scopeKind: "pool",
-    scopeIds: ["pool-a"],
-    metric: "cpuCores",
-    from: start,
-    to: start + 10 * minute,
-  });
+  const pool = await f.buckets("five-minute", "pool", "pool-a", start, 10);
   expect(
     pool.map(({ bucketStart, average, peak, completeMinutes }) => [
       bucketStart,
@@ -265,16 +292,7 @@ test("rolls closed five-minute buckets up for the fleet, pool and pod, and resum
     ["fleet", "*"],
     ["pod", "pod-1"],
   ] as const) {
-    expect(
-      await readBuckets(f.store, {
-        tier: "five-minute",
-        scopeKind: kind,
-        scopeIds: [id],
-        metric: "cpuCores",
-        from: start,
-        to: start + 10 * minute,
-      }),
-    ).toHaveLength(2);
+    expect(await f.buckets("five-minute", kind, id, start, 10)).toHaveLength(2);
   }
   // A second run writes nothing new.
   expect(await rollupTiers(f.deps)).toBe(0);
@@ -298,9 +316,7 @@ test("pruning removes minutes past 48 hours", async () => {
 /** Two ready runners whose charts report one core per minute, with a switch to fail an app's reads. */
 async function twoRunners() {
   const f = await fixture();
-  f.observe
-    .run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key,
-    created_at) VALUES ('runner-2', 'pool-a', 2, 'ci-02', 'app-2', '${digest}', 'ready', 'k2', 1)`);
+  addRunner(f.observe, "runner-2", "pool-a", 2, "ci-02", "app-2");
   const failing = new Set<string>();
   const missing = new Set<string>();
   let allocation = 1;
@@ -315,17 +331,7 @@ async function twoRunners() {
         if (missing.has(appId)) throw new ProviderError("not-found", 404);
         throw new Error("unexpected app lookup");
       },
-      getOverview: async () => ({
-        status: "active",
-        activeInstances: 1,
-        desiredInstances: 1,
-        limits: {
-          cpuCores: allocation,
-          ramBytes: 1,
-          outboundBytesPerSecond: null,
-        },
-        regions: [],
-      }),
+      getOverview: async () => overview(allocation),
       getCharts: async (appId, query) => {
         if (missing.has(appId)) throw new ProviderError("not-found", 404);
         if (failing.has(appId)) throw new Error("unavailable");
@@ -347,16 +353,7 @@ async function twoRunners() {
           region: "DE",
           buckets: reversed ? buckets.reverse() : buckets,
         }));
-        return {
-          instances: [],
-          cpuPercent: series,
-          ramBytes: series,
-          trafficBytes: series,
-          ephemeralStorageBytes: series,
-          ephemeralStorageLimitBytes: [],
-          volumeCapacity: [],
-          releases: [],
-        };
+        return charts(series);
       },
     },
   };
@@ -376,14 +373,13 @@ async function twoRunners() {
   }
   const fleet = async (from: number, to: number) =>
     (
-      await readBuckets(f.store, {
-        tier: "five-minute",
-        scopeKind: "fleet",
-        scopeIds: ["*"],
-        metric: "cpuCores",
-        from: start + from * minute,
-        to: start + to * minute,
-      })
+      await f.buckets(
+        "five-minute",
+        "fleet",
+        "*",
+        start + from * minute,
+        to - from,
+      )
     ).map(({ bucketStart, average, completeMinutes, expectedMinutes }) => [
       (bucketStart - start) / minute,
       average,
@@ -491,19 +487,10 @@ test("unchanged minutes aren't rewritten, and an unusable CPU allocation keeps t
 
   f.setCpuAllocation(0);
   await f.run(5, 7);
-  const ram = await readPodMinutes(f.store, {
-    poolIds: "*",
-    metric: "ramBytes",
-    from: f.start + 5 * minute,
-    to: f.start + 6 * minute,
-  });
+  const from = f.start + 5 * minute;
+  const ram = await f.minutes("ramBytes", from, from + minute);
   expect(ram.rows.length).toBeGreaterThan(0);
-  const cpu = await readPodMinutes(f.store, {
-    poolIds: "*",
-    metric: "cpuCores",
-    from: f.start + 5 * minute,
-    to: f.start + 6 * minute,
-  });
+  const cpu = await f.minutes("cpuCores", from, from + minute);
   expect(cpu.rows.every(({ value }) => value === null)).toBe(true);
 });
 
@@ -558,16 +545,9 @@ test("a read that no longer lists a pod ends it and recomputes the buckets rolle
     [5, 1, 5, 5],
   ]);
   // The recomputed buckets have no row for the gone pod.
-  expect(
-    await readBuckets(f.store, {
-      tier: "five-minute",
-      scopeKind: "pod",
-      scopeIds: ["pod-2"],
-      metric: "cpuCores",
-      from: f.start,
-      to: f.start + 10 * minute,
-    }),
-  ).toEqual([]);
+  expect(await f.buckets("five-minute", "pod", "pod-2", f.start, 10)).toEqual(
+    [],
+  );
 });
 
 test("a pod's memory total is its block-minutes, the same in five-minute and hourly buckets", async () => {
@@ -585,20 +565,13 @@ test("a pod's memory total is its block-minutes, the same in five-minute and hou
     await collectMetrics(f.deps);
     await rollupTiers(f.deps);
   }
-  const query = {
-    scopeKind: "pod" as const,
-    scopeIds: ["pod-1"],
-    metric: "ramBytes" as const,
-    from: hourStart,
-    to: hourStart + 60 * minute,
-  };
-  const fives = await readBuckets(f.store, { tier: "five-minute", ...query });
-  expect(fives.reduce((sum, { total }) => sum + total!, 0)).toBe(90);
-  expect(
-    (await readBuckets(f.store, { tier: "hourly", ...query })).map(
-      ({ total }) => total,
-    ),
-  ).toEqual([90]);
+  const totals = async (tier: "five-minute" | "hourly") =>
+    (await f.buckets(tier, "pod", "pod-1", hourStart, 60, "ramBytes")).map(
+      ({ total }) => total!,
+    );
+  const fives = await totals("five-minute");
+  expect(fives.reduce((sum, total) => sum + total, 0)).toBe(90);
+  expect(await totals("hourly")).toEqual([90]);
 }, 30_000);
 
 test("a rewind never rewrites a bucket older than the minutes can rebuild", async () => {
@@ -612,16 +585,9 @@ test("a rewind never rewrites a bucket older than the minutes can rebuild", asyn
     `INSERT INTO metric_watermarks (name, position) VALUES ('rollup:daily', ${old})`,
   );
   await rollupTiers(f.deps);
-  expect(
-    await readBuckets(f.store, {
-      tier: "daily",
-      scopeKind: "fleet",
-      scopeIds: ["*"],
-      metric: "cpuCores",
-      from: old,
-      to: old + day,
-    }),
-  ).toEqual([expect.objectContaining({ average: 2, completeMinutes: 1440 })]);
+  expect(await f.buckets("daily", "fleet", "*", old, 24 * 60)).toEqual([
+    expect.objectContaining({ average: 2, completeMinutes: 1440 }),
+  ]);
 });
 
 test("catch-up still writes a bucket whose every minute is kept, and keeps a live app's last collection", async () => {
@@ -642,16 +608,9 @@ test("catch-up still writes a bucket whose every minute is kept, and keeps a liv
     `INSERT INTO metric_watermarks (name, position) VALUES ('rollup:hourly', ${hour}), ('collected:app-1', ${stale}), ('collected:app-gone', ${stale})`,
   );
   await rollupTiers(f.deps);
-  expect(
-    await readBuckets(f.store, {
-      tier: "hourly",
-      scopeKind: "pool",
-      scopeIds: ["pool-a"],
-      metric: "cpuCores",
-      from: hour,
-      to: hour + 60 * minute,
-    }),
-  ).toEqual([expect.objectContaining({ average: 2, completeMinutes: 60 })]);
+  expect(await f.buckets("hourly", "pool", "pool-a", hour, 60)).toEqual([
+    expect.objectContaining({ average: 2, completeMinutes: 60 }),
+  ]);
   // runner-1 is still ready, so its app's three-day-old collection mark survives pruning; an app no runner has loses its.
   expect(
     f.observe
@@ -682,13 +641,7 @@ test("collectMetrics caches positive CPU limits per app within TTL and invalidat
     ...f.deps.bunny,
     getOverview: async () => {
       overviewCalls++;
-      return {
-        status: "active",
-        activeInstances: 1,
-        desiredInstances: 1,
-        limits: { cpuCores, ramBytes: 1, outboundBytesPerSecond: null },
-        regions: [],
-      };
+      return overview(cpuCores);
     },
   };
   f.chartValues.set(base - minute, 50);
@@ -701,32 +654,18 @@ test("collectMetrics caches positive CPU limits per app within TTL and invalidat
   cpuCores = 8;
   await collectMetrics(f.deps);
   expect(overviewCalls).toBe(1);
-  const beforeExpiry = await readPodMinutes(f.store, {
-    poolIds: "*",
-    metric: "cpuCores",
-    from: base,
-    to: base + minute,
-  });
-  expect(
-    beforeExpiry.rows.find(({ minuteStart }) => minuteStart === base)?.value,
-  ).toBe(2);
+  const cpuAt = async (at: number) =>
+    (await f.minutes("cpuCores", at, at + minute)).rows.find(
+      ({ minuteStart }) => minuteStart === at,
+    )?.value;
+  expect(await cpuAt(base)).toBe(2);
 
   // Past 10-minute TTL, getOverview refreshes and picks up the new 8-core limit.
   f.advance(10 * minute);
   f.chartValues.set(base + 10 * minute, 50);
   await collectMetrics(f.deps);
   expect(overviewCalls).toBe(2);
-  const afterExpiry = await readPodMinutes(f.store, {
-    poolIds: "*",
-    metric: "cpuCores",
-    from: base + 10 * minute,
-    to: base + 11 * minute,
-  });
-  expect(
-    afterExpiry.rows.find(
-      ({ minuteStart }) => minuteStart === base + 10 * minute,
-    )?.value,
-  ).toBe(4);
+  expect(await cpuAt(base + 10 * minute)).toBe(4);
 
   // Null allocations are never cached, so the next pass fetches again.
   cpuCores = null;
@@ -741,28 +680,13 @@ test("collectMetrics caches positive CPU limits per app within TTL and invalidat
 test("rollupTiers pre-partitions across multiple pools and pods and prunes stale activity, reservations, and job_resources", async () => {
   const f = await fixture();
   await createPool(f.store, {
-    poolId: "pool-b",
-    orgSlug: "org",
-    clusterId: "c",
+    ...poolInput("pool-b", "b", f.now),
     queueId: "5f7a3c2e-1b2d-4e5f-8a9b-0c1d2e3f4a5b",
     queueKey: "ci-b",
     region: "US",
-    registryId: "1",
-    namePattern: "b-%02d",
-    encryptedAgentToken: new Uint8Array([1]),
-    desiredVersion: "0.2.0",
-    image: { namespace: "jatmn", name: "runner", digest },
-    adminCeiling: 3,
-    actorId: "1",
-    now: f.now,
-    namePrefix: "b-",
   });
-  f.observe
-    .run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key,
-    created_at) VALUES ('runner-2', 'pool-b', 1, 'b-01', 'app-2', '${digest}', 'ready', 'k2', 1)`);
-  f.observe
-    .run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key,
-    created_at, deleted_at) VALUES ('runner-gone', 'pool-a', 2, 'ci-02', 'app-gone', '${digest}', 'deleted', 'k3', 1, 100)`);
+  addRunner(f.observe, "runner-2", "pool-b", 1, "b-01", "app-2");
+  addRunner(f.observe, "runner-gone", "pool-a", 2, "ci-02", "app-gone", 100);
   const start = Date.parse("2026-11-30T09:50:00Z");
   f.observe
     .run(`INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at)
@@ -792,51 +716,13 @@ test("rollupTiers pre-partitions across multiple pools and pods and prunes stale
            ('00000000-0000-4000-8000-000000000002', 'runner-1', 'pool-a', 'pod-1', 1, 2, ${f.now - day})`);
 
   await rollupTiers(f.deps);
-  const fleet = await readBuckets(f.store, {
-    tier: "five-minute",
-    scopeKind: "fleet",
-    scopeIds: ["*"],
-    metric: "cpuCores",
-    from: start,
-    to: start + 5 * minute,
-  });
-  const poolA = await readBuckets(f.store, {
-    tier: "five-minute",
-    scopeKind: "pool",
-    scopeIds: ["pool-a"],
-    metric: "cpuCores",
-    from: start,
-    to: start + 5 * minute,
-  });
-  const poolB = await readBuckets(f.store, {
-    tier: "five-minute",
-    scopeKind: "pool",
-    scopeIds: ["pool-b"],
-    metric: "cpuCores",
-    from: start,
-    to: start + 5 * minute,
-  });
-  const pod1 = await readBuckets(f.store, {
-    tier: "five-minute",
-    scopeKind: "pod",
-    scopeIds: ["pod-1"],
-    metric: "cpuCores",
-    from: start,
-    to: start + 5 * minute,
-  });
-  const pod2 = await readBuckets(f.store, {
-    tier: "five-minute",
-    scopeKind: "pod",
-    scopeIds: ["pod-2"],
-    metric: "cpuCores",
-    from: start,
-    to: start + 5 * minute,
-  });
-  expect(fleet[0]?.average).toBe(8);
-  expect(poolA[0]?.average).toBe(2);
-  expect(poolB[0]?.average).toBe(6);
-  expect(pod1[0]?.average).toBe(2);
-  expect(pod2[0]?.average).toBe(6);
+  const average = async (kind: BucketQuery["scopeKind"], id: string) =>
+    (await f.buckets("five-minute", kind, id, start, 5))[0]?.average;
+  expect(await average("fleet", "*")).toBe(8);
+  expect(await average("pool", "pool-a")).toBe(2);
+  expect(await average("pool", "pool-b")).toBe(6);
+  expect(await average("pod", "pod-1")).toBe(2);
+  expect(await average("pod", "pod-2")).toBe(6);
 
   expect(
     f.observe.query("SELECT runner_id FROM runner_activity").all(),
