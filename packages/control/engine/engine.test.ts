@@ -6929,8 +6929,6 @@ test("engine provisions packed multi-container runner apps with replicas, enforc
 
 test("the control loop promotes a packed app that registers every agent after its registration timeout", async () => {
   const f = await fixture({ quota: 10, fleetCeiling: 20, poolCeiling: 10 });
-  const [pool] = f.store.listPools(["pool-a"]);
-  if (!pool) throw new Error("pool-a is missing");
   await f.configure({
     runnerResources: {
       limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
