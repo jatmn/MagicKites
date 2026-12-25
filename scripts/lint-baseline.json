@@ -554,8 +554,8 @@
       "eslint(no-await-in-loop)": 6,
       "eslint(no-shadow)": 1,
       "oxc(no-map-spread)": 1,
-      "typescript(no-non-null-assertion)": 17,
-      "unicorn(no-array-sort)": 4
+      "typescript(no-non-null-assertion)": 16,
+      "unicorn(no-array-sort)": 3
     },
     "packages/control/store/bunny.ts": {
       "eslint(no-await-in-loop)": 2,
