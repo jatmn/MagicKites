@@ -310,10 +310,8 @@
     },
     "apps/web/main.test.tsx": {
       "eslint(no-await-in-loop)": 1,
-      "oxc(no-map-spread)": 1,
-      "typescript(no-non-null-assertion)": 64,
-      "unicorn(no-array-reverse)": 5,
-      "unicorn(no-useless-spread)": 1
+      "typescript(no-non-null-assertion)": 6,
+      "unicorn(no-array-reverse)": 1
     },
     "apps/web/main.tsx": {
       "eslint(no-shadow)": 7,
