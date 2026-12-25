@@ -1,7 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { clearToasts, getToastSnapshot } from "./ui/toast.tsx";
-import { isValidElement, type ReactElement } from "react";
 import {
   describePolicyIssues,
   type PoolPolicyIssue,
@@ -27,6 +26,8 @@ import {
 import type { FleetResponse, Pool } from "./fleet-model.ts";
 import { queries } from "./queries.ts";
 import { setDeletedPools } from "./deleted-pools.ts";
+import { reactElements } from "./tests/find-react-element.ts";
+import { hides, shows } from "./tests/markup.ts";
 
 const originalFetch = globalThis.fetch;
 afterEach(() => {
@@ -35,20 +36,25 @@ afterEach(() => {
   setDeletedPools([]);
 });
 
+const seenOnce = {
+  status: "open",
+  count: 1,
+  firstSeenAt: 1_800_000_000_000,
+  lastSeenAt: 1_800_000_000_000,
+  acknowledgedBy: null,
+  acknowledgedAt: null,
+  resolvedAt: null,
+} as const;
 const basePayload: AlertsPayload = {
   alerts: [
     {
+      ...seenOnce,
       key: "container-restarts:pool-a:pod-1",
       kind: "container-restarts",
       severity: "warning",
-      status: "open",
       message: "ci-01's container has restarted 4 times.",
       count: 3,
-      firstSeenAt: 1_800_000_000_000,
       lastSeenAt: 1_800_000_120_000,
-      acknowledgedBy: null,
-      acknowledgedAt: null,
-      resolvedAt: null,
       poolId: "pool-a",
       poolName: "Linux AMD64",
       runnerId: "runner-1",
@@ -57,53 +63,41 @@ const basePayload: AlertsPayload = {
       link: "#/pools/pool-a",
     },
     {
+      ...seenOnce,
       key: "heartbeat-late",
       kind: "heartbeat-late",
       severity: "critical",
-      status: "open",
       message: "The control loop last ran 5 minutes ago.",
-      count: 1,
       firstSeenAt: 1_800_000_060_000,
       lastSeenAt: 1_800_000_060_000,
-      acknowledgedBy: null,
-      acknowledgedAt: null,
-      resolvedAt: null,
       link: "#/activity",
     },
     {
+      ...seenOnce,
       key: "scaling-paused:pool-off",
       kind: "scaling-paused",
       severity: "info",
-      status: "open",
       message:
         "Automatic scaling for Stopped Pool is paused because no scaling policy is saved.",
-      count: 1,
-      firstSeenAt: 1_800_000_000_000,
-      lastSeenAt: 1_800_000_000_000,
-      acknowledgedBy: null,
-      acknowledgedAt: null,
-      resolvedAt: null,
       poolId: "pool-off",
       poolName: "Stopped Pool",
       link: "#/pools/pool-off",
     },
     {
+      ...seenOnce,
       key: "budget-warning:fleet",
       kind: "budget-warning",
       severity: "warning",
       status: "acknowledged",
       message: "The fleet budget has passed its warning level.",
-      count: 1,
-      firstSeenAt: 1_800_000_000_000,
-      lastSeenAt: 1_800_000_000_000,
       acknowledgedBy: "alice",
       acknowledgedAt: 1_800_000_090_000,
-      resolvedAt: null,
       link: "#/usage/budgets",
     },
   ],
   resolved: [
     {
+      ...seenOnce,
       key: "provider-stale:pool-b",
       kind: "provider-stale",
       severity: "warning",
@@ -112,8 +106,6 @@ const basePayload: AlertsPayload = {
       count: 2,
       firstSeenAt: 1_799_999_000_000,
       lastSeenAt: 1_799_999_500_000,
-      acknowledgedBy: null,
-      acknowledgedAt: null,
       resolvedAt: 1_800_000_030_000,
       poolId: "pool-b",
       poolName: "ARM64",
@@ -146,6 +138,32 @@ const viewer: AlertSession = {
   capabilities: { pool: ["view-status"], installation: [] },
 };
 
+const renderAlerts = (
+  data: AlertsPayload = basePayload,
+  session: AlertSession | null = fleetAdmin,
+  initialFilter?: "acknowledged" | "resolved",
+) =>
+  renderToStaticMarkup(
+    <AlertsPanel
+      data={data}
+      session={session}
+      onUpdated={() => {}}
+      {...(initialFilter && { initialFilter })}
+    />,
+  );
+
+const attentionItems = (
+  alerts: AlertView[],
+  session: AlertSession | null,
+  fleet: FleetResponse | null = null,
+) => collectFleetAttentionItems(fleet, { alerts }, undefined, session);
+
+const anyAlert = {
+  kind: "test",
+  message: "Example",
+  severity: "info" as const,
+};
+
 test("pool alerts open the existing pool named new, never the creation form", () => {
   const alert = {
     kind: "container-restarts",
@@ -175,72 +193,43 @@ test("heartbeat links name the Alerts destination", () => {
   }
 });
 
+const renderRepeated = (times: { firstSeenAt?: number; lastSeenAt?: number }) =>
+  renderAlerts({ alerts: [{ ...anyAlert, count: 2, ...times }] }, viewer);
+
 test("repeated alerts label the first observation without inventing a second time", () => {
-  const alert = { kind: "test", message: "Example", severity: "info" as const };
-  function render(times: { firstSeenAt?: number; lastSeenAt?: number }) {
-    return renderToStaticMarkup(
-      <AlertsPanel
-        data={{ alerts: [{ ...alert, count: 2, ...times }] }}
-        session={viewer}
-        onUpdated={() => {}}
-      />,
-    );
-  }
   for (const times of [
     { firstSeenAt: 0 },
     { firstSeenAt: 0, lastSeenAt: 0 },
     { firstSeenAt: 0, lastSeenAt: Number.NaN },
   ]) {
-    const html = render(times);
+    const html = renderRepeated(times);
     expect(html).toContain("First seen");
     expect(html).not.toContain("Last seen");
     expect(html.match(/<time /g)).toHaveLength(1);
     expect(html).toContain("1970-01-01T00:00:00.000Z");
   }
-  const lastOnly = render({ lastSeenAt: 0 });
+  const lastOnly = renderRepeated({ lastSeenAt: 0 });
   expect(lastOnly).not.toContain("First seen");
   expect(lastOnly).toContain("Last seen");
-  expect(render({})).toContain("Alert time not reported");
+  expect(renderRepeated({})).toContain("Alert time not reported");
 });
 
 test("AlertsPanel renders status filter counts, occurrence badges, pool/runner pills, links, and admin actions", () => {
-  const html = renderToStaticMarkup(
-    <AlertsPanel
-      data={basePayload}
-      session={fleetAdmin}
-      onUpdated={() => {}}
-    />,
-  );
-  expect(html).toContain("Open 2 · 1 info");
-  expect(html).toContain("Acknowledged 1");
-  expect(html).toContain("Resolved 1");
-  expect(html).toContain('data-tone="attention"');
-  expect(html).toContain('data-tone="critical"');
-  expect(html).toContain('data-tone="neutral"');
-  expect(html).toContain("×3");
-  expect(html).toContain("First seen");
-  expect(html).toContain("Last seen");
-  expect(html).toContain("Linux AMD64");
-  expect(html).toContain("ci-01");
-  expect(html).toContain('href="#/pools/pool-a"');
+  const html = renderAlerts();
+  shows(html, "Open 2 · 1 info", "Acknowledged 1", "Resolved 1");
+  shows(html, 'data-tone="attention"', 'data-tone="critical"');
+  shows(html, 'data-tone="neutral"', "×3", "First seen", "Last seen");
+  shows(html, "Linux AMD64", "ci-01", 'href="#/pools/pool-a"');
   // A runner problem opens that runner's details.
-  expect(html).toContain('href="#/runners/runner-1?pod=pod-1"');
-  expect(html).toContain("View ci-01 →");
-  expect(html).toContain("Info");
-  expect(html).toContain("Stopped Pool");
-  expect(html).toContain("Acknowledge all");
-  expect(html).toContain("Dismiss all");
+  shows(html, 'href="#/runners/runner-1?pod=pod-1"', "View ci-01 →", "Info");
+  shows(html, "Stopped Pool", "Acknowledge all", "Dismiss all");
   expect(html).toContain(
     "Acknowledge alert: ci-01&#x27;s container has restarted 4 times.",
   );
-  expect(html).toContain(
-    "Dismiss alert: The control loop last ran 5 minutes ago.",
-  );
+  shows(html, "Dismiss alert: The control loop last ran 5 minutes ago.");
   // Info alert offers Dismiss, not Acknowledge.
-  expect(html).not.toContain(
-    "Acknowledge alert: Automatic scaling for Stopped Pool",
-  );
-  expect(html).toContain("Dismiss alert: Automatic scaling for Stopped Pool");
+  hides(html, "Acknowledge alert: Automatic scaling for Stopped Pool");
+  shows(html, "Dismiss alert: Automatic scaling for Stopped Pool");
   // Bulk actions keep their text; each row has icon-only ✓ and ✕ with a tooltip and a full accessible name.
   const rowButtons = [
     ...html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g),
@@ -257,16 +246,9 @@ test("AlertsPanel renders status filter counts, occurrence badges, pool/runner p
 
 test("AlertsPanel names a deleted pool and its runner as labels with a tip, not dead links", () => {
   setDeletedPools(["pool-a"]);
-  const html = renderToStaticMarkup(
-    <AlertsPanel
-      data={basePayload}
-      session={fleetAdmin}
-      onUpdated={() => {}}
-    />,
-  );
-  expect(html).not.toContain('href="#/pools/pool-a"');
-  expect(html).not.toContain('href="#/runners/runner-1');
-  expect(html).not.toContain("View ci-01 →");
+  const html = renderAlerts();
+  hides(html, 'href="#/pools/pool-a"', 'href="#/runners/runner-1');
+  hides(html, "View ci-01 →");
   expect(html).toMatch(
     /data-hint="Pool deleted"[^>]*><span[^>]*data-deleted="pool"[^>]*>Linux AMD64<\/span>/,
   );
@@ -274,66 +256,36 @@ test("AlertsPanel names a deleted pool and its runner as labels with a tip, not 
     /data-hint="Runner deleted"[^>]*><span[^>]*data-deleted="runner"[^>]*>ci-01<\/span>/,
   );
   // Live pools keep their links.
-  expect(html).toContain('href="#/pools/pool-off');
-  expect(html).toContain("Stopped Pool</a>");
+  shows(html, 'href="#/pools/pool-off', "Stopped Pool</a>");
 });
 
 test("AlertsPanel hides mutation buttons for read-only viewers and scopes them for pool admins", () => {
-  const viewerHtml = renderToStaticMarkup(
-    <AlertsPanel data={basePayload} session={viewer} onUpdated={() => {}} />,
-  );
-  expect(viewerHtml).not.toContain("Acknowledge all");
-  expect(viewerHtml).not.toContain("Dismiss all");
-  expect(viewerHtml).not.toContain("alert-actions");
-  expect(viewerHtml).toContain("View ci-01 →");
+  const viewerHtml = renderAlerts(basePayload, viewer);
+  hides(viewerHtml, "Acknowledge all", "Dismiss all", "alert-actions");
+  shows(viewerHtml, "View ci-01 →");
 
-  const poolAdminHtml = renderToStaticMarkup(
-    <AlertsPanel data={basePayload} session={poolAdmin} onUpdated={() => {}} />,
-  );
+  const poolAdminHtml = renderAlerts(basePayload, poolAdmin);
   expect(poolAdminHtml).toContain(
     "Acknowledge alert: ci-01&#x27;s container has restarted 4 times.",
   );
   expect(poolAdminHtml).not.toContain(
     "Acknowledge alert: The control loop last ran 5 minutes ago.",
   );
-  expect(poolAdminHtml).not.toContain(
-    "Dismiss alert: Automatic scaling for Stopped Pool",
-  );
+  hides(poolAdminHtml, "Dismiss alert: Automatic scaling for Stopped Pool");
 });
 
 test("AlertsPanel renders Acknowledged and Resolved views with actor, timestamps, and contextual links", () => {
-  const ackHtml = renderToStaticMarkup(
-    <AlertsPanel
-      data={basePayload}
-      session={fleetAdmin}
-      onUpdated={() => {}}
-      initialFilter="acknowledged"
-    />,
-  );
-  expect(ackHtml).toContain("The fleet budget has passed its warning level.");
-  expect(ackHtml).toContain("Acknowledged by alice");
-  expect(ackHtml).toContain('href="#/costs/budgets"');
-  expect(ackHtml).toContain("View budgets →");
-  expect(ackHtml).toContain('data-tone="muted"');
-  expect(ackHtml).toContain("Dismiss all");
-  expect(ackHtml).not.toContain("Acknowledge all");
+  const ackHtml = renderAlerts(basePayload, fleetAdmin, "acknowledged");
+  shows(ackHtml, "The fleet budget has passed its warning level.");
+  shows(ackHtml, "Acknowledged by alice", 'href="#/costs/budgets"');
+  shows(ackHtml, "View budgets →", 'data-tone="muted"', "Dismiss all");
+  hides(ackHtml, "Acknowledge all");
 
-  const resolvedHtml = renderToStaticMarkup(
-    <AlertsPanel
-      data={basePayload}
-      session={fleetAdmin}
-      onUpdated={() => {}}
-      initialFilter="resolved"
-    />,
-  );
-  expect(resolvedHtml).toContain(
-    "Pool ARM64&#x27;s observations are out of date.",
-  );
-  expect(resolvedHtml).toContain('data-tone="muted"');
-  expect(resolvedHtml).toContain("Resolved");
-  expect(resolvedHtml).toContain("×2");
-  expect(resolvedHtml).toContain('href="#/pools/pool-b"');
-  expect(resolvedHtml).not.toContain("alert-actions");
+  const resolvedHtml = renderAlerts(basePayload, fleetAdmin, "resolved");
+  shows(resolvedHtml, "Pool ARM64&#x27;s observations are out of date.");
+  shows(resolvedHtml, 'data-tone="muted"', "Resolved", "×2");
+  shows(resolvedHtml, 'href="#/pools/pool-b"');
+  hides(resolvedHtml, "alert-actions");
 });
 
 test("sendAlertMutation sends CSRF-protected POST requests for single and bulk actions and surfaces failures", async () => {
@@ -347,12 +299,7 @@ test("sendAlertMutation sends CSRF-protected POST requests for single and bulk a
     input: string | URL | Request,
     init?: RequestInit,
   ) => {
-    const url =
-      typeof input === "string"
-        ? input
-        : input instanceof URL
-          ? input.toString()
-          : input.url;
+    const url = String(input);
     const headers = new Headers(init?.headers);
     requests.push({
       url,
@@ -389,47 +336,35 @@ test("sendAlertMutation sends CSRF-protected POST requests for single and bulk a
 });
 
 test("AlertsPanel renders collapsed technical details disclosure when technicalDetail is provided", () => {
-  const html = renderToStaticMarkup(
-    <AlertsPanel
-      data={{
-        alerts: [
-          {
-            key: "inventory-startup-failed",
-            kind: "inventory-startup-failed",
-            severity: "warning",
-            status: "open",
-            message:
-              "MagicKites couldn't list your Bunny apps: Bunny rejected the API key. Check that its Bunny key has Read access for all apps.",
-            technicalDetail: "forbidden · HTTP 403 · scopedApiKey.forbidden",
-            link: "#/settings",
-          },
-        ],
-        openCount: 1,
-        criticalOpenCount: 0,
-        counts: { open: 1, acknowledged: 0, resolved: 0, info: 0 },
-      }}
-      session={fleetAdmin}
-      onUpdated={() => {}}
-    />,
-  );
-  expect(html).toContain('data-slot="technical-details-trigger"');
-  expect(html).toContain('aria-expanded="false"');
-  expect(html).toContain("Technical details");
-  expect(html).toContain("forbidden · HTTP 403 · scopedApiKey.forbidden");
+  const html = renderAlerts({
+    alerts: [
+      {
+        key: "inventory-startup-failed",
+        kind: "inventory-startup-failed",
+        severity: "warning",
+        status: "open",
+        message:
+          "MagicKites couldn't list your Bunny apps: Bunny rejected the API key. Check that its Bunny key has Read access for all apps.",
+        technicalDetail: "forbidden · HTTP 403 · scopedApiKey.forbidden",
+        link: "#/settings",
+      },
+    ],
+    openCount: 1,
+    criticalOpenCount: 0,
+    counts: { open: 1, acknowledged: 0, resolved: 0, info: 0 },
+  });
+  shows(html, 'data-slot="technical-details-trigger"', 'aria-expanded="false"');
+  shows(html, "Technical details");
+  shows(html, "forbidden · HTTP 403 · scopedApiKey.forbidden");
 });
 
 test("Alerts and exports distinguish a timestamp of zero from a missing time", () => {
-  const alert = { kind: "test", message: "Example", severity: "info" as const };
-  const html = renderToStaticMarkup(
-    <AlertsPanel
-      data={{ alerts: [{ ...alert, lastSeenAt: 0 }, alert] }}
-      session={viewer}
-      onUpdated={() => {}}
-    />,
+  const html = renderAlerts(
+    { alerts: [{ ...anyAlert, lastSeenAt: 0 }, anyAlert] },
+    viewer,
   );
   expect(html.match(/<time /g)).toHaveLength(1);
-  expect(html).toContain("1970-01-01T00:00:00.000Z");
-  expect(html).toContain("Alert time not reported");
+  shows(html, "1970-01-01T00:00:00.000Z", "Alert time not reported");
   const event = {
     at: Number.NaN,
     actor: "system:manager",
@@ -442,33 +377,23 @@ test("Alerts and exports distinguish a timestamp of zero from a missing time", (
 });
 
 test("Alerts renders a single empty state with no write controls", () => {
-  const html = renderToStaticMarkup(
-    <AlertsPanel
-      session={fleetAdmin}
-      data={{ alerts: [] }}
-      onUpdated={() => {}}
-    />,
-  );
-  expect(html).toContain(">No open alerts<");
-  expect(html).not.toContain("Dismiss");
-  expect(html).not.toContain("Acknowledge all");
+  const html = renderAlerts({ alerts: [] });
+  shows(html, ">No open alerts<");
+  hides(html, "Dismiss", "Acknowledge all");
 });
 
 test("Settings alerts offer only destinations available to this viewer", () => {
   const alerts = [
-    "github-reconcile-stale",
-    "quota-hold",
-    "inventory-startup-failed",
-    "bunny-statistics-permission-missing",
-    "buildkite-jobs-unavailable",
-  ].map((kind) => ({
+    ["github-reconcile-stale", "#/settings"],
+    ["quota-hold", "#/settings"],
+    ["inventory-startup-failed", "#/settings"],
+    ["bunny-statistics-permission-missing", "#/settings"],
+    ["buildkite-jobs-unavailable", "#/settings/api-usage"],
+  ].map(([kind = "", link = ""]) => ({
     kind,
     message: kind,
     severity: "warning" as const,
-    link:
-      kind === "buildkite-jobs-unavailable"
-        ? "#/settings/api-usage"
-        : "#/settings",
+    link,
   }));
   const admin = {
     ...fleetAdmin,
@@ -492,19 +417,11 @@ test("Settings alerts offer only destinations available to this viewer", () => {
     expect(
       alerts.map((alert) => safeAlertLink(alert, session)?.href ?? null),
     ).toEqual(expected);
-    const items = collectFleetAttentionItems(
-      null,
-      { alerts },
-      undefined,
-      session,
-    );
-    expect(items.map((item) => item.href)).toEqual(
+    expect(attentionItems(alerts, session).map((item) => item.href)).toEqual(
       expected.map((href) => href ?? "#/activity"),
     );
-    const html = renderToStaticMarkup(
-      <AlertsPanel data={{ alerts }} session={session} onUpdated={() => {}} />,
-    );
-    for (const alert of alerts) expect(html).toContain(alert.message);
+    const html = renderAlerts({ alerts }, session);
+    shows(html, ...alerts.map((alert) => alert.message));
     expect(
       [...html.matchAll(/href="(#\/settings[^"]*)"/g)].map((m) => m[1]),
     ).toEqual(expected.filter((href) => href !== null));
@@ -557,32 +474,27 @@ const policyAlert = (...issues: PoolPolicyIssue[]) =>
   });
 
 test("each alert type opens the exact page where it is inspected or fixed, within the viewer's access", () => {
+  const pool = "#/pools/pool-a";
+  const scaling = `${pool}/settings/scaling`;
+  const settingsAlert = {
+    severity: "warning",
+    message: "Bunny key.",
+    link: "#/settings",
+  } as const;
   const cases: Array<[AlertView, string, string]> = [
     [
       policyAlert("missing-scaling-policy", "missing-pool-ceiling"),
-      "#/pools/pool-a/settings/scaling",
-      "#/pools/pool-a",
+      scaling,
+      pool,
     ],
-    [
-      policyAlert("invalid-scaling-policy"),
-      "#/pools/pool-a/settings/scaling",
-      "#/pools/pool-a",
-    ],
+    [policyAlert("invalid-scaling-policy"), scaling, pool],
     [
       policyAlert("missing-pool-ceiling", "missing-fleet-ceiling"),
-      "#/pools/pool-a/settings/capacity",
-      "#/pools/pool-a",
+      `${pool}/settings/capacity`,
+      pool,
     ],
-    [
-      policyAlert("missing-fleet-ceiling"),
-      "#/settings/limits",
-      "#/pools/pool-a",
-    ],
-    [
-      poolAlert("pod-limits-exceeded"),
-      "#/pools/pool-a/runner-setup",
-      "#/pools/pool-a",
-    ],
+    [policyAlert("missing-fleet-ceiling"), "#/settings/limits", pool],
+    [poolAlert("pod-limits-exceeded"), `${pool}/runner-setup`, pool],
     [
       poolAlert("container-restarts", {
         runnerId: "runner-1",
@@ -609,21 +521,16 @@ test("each alert type opens the exact page where it is inspected or fixed, withi
     ],
     [
       {
+        ...settingsAlert,
         kind: "quota-hold",
         severity: "critical",
         message: "Quota.",
-        link: "#/settings",
       },
       "#/settings/limits",
       "#/activity",
     ],
     [
-      {
-        kind: "inventory-startup-failed",
-        severity: "warning",
-        message: "Bunny key.",
-        link: "#/settings",
-      },
+      { ...settingsAlert, kind: "inventory-startup-failed" },
       "#/settings/bunny",
       "#/activity",
     ],
@@ -631,14 +538,7 @@ test("each alert type opens the exact page where it is inspected or fixed, withi
   for (const [alert, fix, viewing] of cases) {
     expect(safeAlertLink(alert, fixer)?.href).toBe(fix);
     // Viewers without access to the fix page get the pool, or Alerts, never a refusal.
-    expect(
-      collectFleetAttentionItems(
-        null,
-        { alerts: [alert] },
-        undefined,
-        viewer,
-      )[0]?.href,
-    ).toBe(viewing);
+    expect(attentionItems([alert], viewer)[0]?.href).toBe(viewing);
   }
   expect(
     safeAlertLink(policyAlert("missing-scaling-policy"), fixer)?.label,
@@ -698,34 +598,27 @@ function fleetOf(pools: Pool[]): FleetResponse {
   };
 }
 
-const poolC = { ...basePool, id: "pool-c", name: "Capped" };
+const poolOf = (
+  id: string,
+  name: string,
+  problem: Partial<Pool> = {},
+): Pool => ({ ...basePool, id, name, ...problem });
+const poolC = poolOf("pool-c", "Capped");
 const cappedPool = { ...poolC, capped: { requested: 4, maximum: 2 } };
 
 const problemFleet = fleetOf([
-  {
-    ...basePool,
+  poolOf("pool-a", "Linux AMD64", {
     control: { policyNotice: { at: 1, issues: ["missing-scaling-policy"] } },
-  },
-  {
-    ...basePool,
-    id: "pool-b",
-    name: "Fleet capped",
+  }),
+  poolOf("pool-b", "Fleet capped", {
     control: { policyNotice: { at: 1, issues: ["missing-fleet-ceiling"] } },
-  },
+  }),
   cappedPool,
-  {
-    ...basePool,
-    id: "pool-d",
-    name: "Too big",
-    podLimitsExceeded: ["CPU above 2 cores"],
-  },
-  {
-    ...basePool,
-    id: "pool-e",
-    name: "Bunny key",
+  poolOf("pool-d", "Too big", { podLimitsExceeded: ["CPU above 2 cores"] }),
+  poolOf("pool-e", "Bunny key", {
     providerAuthErrors: [{ provider: "bunny", status: 401 }],
-  },
-  { ...basePool, id: "pool-f", name: "No agents", agentsReadable: false },
+  }),
+  poolOf("pool-f", "No agents", { agentsReadable: false }),
 ]);
 
 const fixHrefs = (session: AlertSession | null) =>
@@ -765,12 +658,7 @@ test("unreadable agents merge with their alert, keeping Bunny access separate", 
     },
   ]);
   const alert = poolAlert("agents-unknown");
-  const items = collectFleetAttentionItems(
-    fleet,
-    { alerts: [alert] },
-    undefined,
-    fixer,
-  );
+  const items = attentionItems([alert], fixer, fleet);
   expect(items.map((item) => [item.label, item.href, item.alert?.key])).toEqual(
     [
       ["Linux AMD64: Bunny API token rejected", "#/settings/bunny", undefined],
@@ -782,19 +670,6 @@ test("unreadable agents merge with their alert, keeping Bunny access separate", 
     ],
   );
 });
-
-function findButtons(
-  node: unknown,
-  found: ReactElement[] = [],
-): ReactElement[] {
-  if (Array.isArray(node)) for (const child of node) findButtons(child, found);
-  else if (isValidElement(node)) {
-    const props = node.props as { onClick?: unknown; children?: unknown };
-    if (typeof props.onClick === "function") found.push(node);
-    findButtons(props.children, found);
-  }
-  return found;
-}
 
 test("Fleet Needs attention acknowledges and dismisses alerts like Alerts, merged with the pool's own item", () => {
   const policy = policyAlert("missing-scaling-policy");
@@ -808,12 +683,7 @@ test("Fleet Needs attention acknowledges and dismisses alerts like Alerts, merge
     message: "ci-01 is restarting.",
   });
   const fleet = fleetOf(problemFleet.pools.slice(0, 1));
-  const items = collectFleetAttentionItems(
-    fleet,
-    { alerts: [policy, runner] },
-    undefined,
-    fixer,
-  );
+  const items = attentionItems([policy, runner], fixer, fleet);
   // The pool's policy item and its alert show once, carrying the alert for its actions.
   expect(items.map((item) => [item.id, item.alert?.key])).toEqual([
     ["alert:container-restarts:pool-a:pod-1", runner.key],
@@ -836,9 +706,7 @@ test("Fleet Needs attention acknowledges and dismisses alerts like Alerts, merge
       expect(html).toContain(
         `aria-label="Acknowledge alert: ${name}" title="Acknowledge"`,
       );
-      expect(html).toContain(
-        `aria-label="Dismiss alert: ${name}" title="Dismiss"`,
-      );
+      shows(html, `aria-label="Dismiss alert: ${name}" title="Dismiss"`);
     }
     expect(html).not.toContain(">Acknowledge<");
     // The same permission check as Alerts: read-only viewers and other pools' admins get no actions.
@@ -853,18 +721,16 @@ test("Fleet Needs attention acknowledges and dismisses alerts like Alerts, merge
 
     // ✓ and ✕ send the alert's key, and the manager's answer updates Fleet at once.
     const sent: Array<[string, readonly string[]]> = [];
-    const buttons = findButtons(
-      AlertRowActions({
-        alert: runner,
-        actionKey: runnerKey,
-        busy: false,
-        mutate: async (action, keys) => {
-          sent.push([action, keys]);
-        },
-      }),
-    );
-    for (const button of buttons)
-      (button.props as { onClick: () => void }).onClick();
+    const actions = AlertRowActions({
+      alert: runner,
+      actionKey: runnerKey,
+      busy: false,
+      mutate: async (action, keys) => {
+        sent.push([action, keys]);
+      },
+    });
+    for (const { props } of reactElements(actions))
+      if (typeof props.onClick === "function") props.onClick();
     expect(sent).toEqual([
       ["acknowledge", [runnerKey]],
       ["dismiss", [runnerKey]],
@@ -877,10 +743,8 @@ test("Fleet Needs attention acknowledges and dismisses alerts like Alerts, merge
     expect(status).toContain("Capped: limited to 2 of 4 runners");
     expect(status).not.toContain("<button");
     const after = render(fixer, fleetOf([...fleet.pools, poolC]));
-    expect(after).not.toContain("Pool status");
-    expect(after).not.toContain("limited to");
-    expect(after).not.toContain("ci-01 is restarting.");
-    expect(after).toContain("Linux AMD64: scaling settings need review");
+    hides(after, "Pool status", "limited to", "ci-01 is restarting.");
+    shows(after, "Linux AMD64: scaling settings need review");
   } finally {
     queries.removeQueries({ queryKey: ["manager-panel", "/v1/alerts"] });
   }

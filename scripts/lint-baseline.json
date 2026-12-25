@@ -253,7 +253,7 @@
       "unicorn(no-array-sort)": 1
     },
     "apps/web/fleet-resources.test.tsx": {
-      "typescript(no-non-null-assertion)": 20,
+      "typescript(no-non-null-assertion)": 15,
       "unicorn(no-useless-spread)": 1
     },
     "apps/web/fleet-view.tsx": {
@@ -305,8 +305,7 @@
     },
     "apps/web/jobs.test.tsx": {
       "oxc(no-map-spread)": 1,
-      "typescript(no-non-null-assertion)": 36,
-      "unicorn(consistent-function-scoping)": 1
+      "typescript(no-non-null-assertion)": 14
     },
     "apps/web/main.test.tsx": {
       "eslint(no-await-in-loop)": 1,
