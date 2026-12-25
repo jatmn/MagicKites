@@ -13,7 +13,8 @@ import { join } from "node:path";
 
 const reporter = new URL("../runner/telemetry.sh", import.meta.url).pathname;
 const mark = new URL("../runner/telemetry-mark.sh", import.meta.url).pathname;
-const job = "0f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f";
+const jobId = (n: number) => `${n}f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f`;
+const job = jobId(0);
 const token = "fixture-telemetry-token";
 const cleanup: string[] = [];
 afterEach(() => {
@@ -103,8 +104,42 @@ printf 204
         (event) =>
           `BK_BUNNY_TELEMETRY_STATE="${dirs.state}" BK_BUNNY_TELEMETRY_CGROUP="${dirs.cgroup}" BUILDKITE_JOB_ID=${job} sh "${mark}" ${event}`,
       )
-      .join("\n");
-  return { ...dirs, root, run, payloads, marks };
+      .join("; ");
+  /** Run some rounds, each with its shell step (if any) before the next, and return what was sent. */
+  const play = (
+    rounds: number,
+    steps: string[],
+    env: Record<string, string> = {},
+  ) => {
+    const step = join(root, "step.sh");
+    const cases = steps.map((script, i) => `${i + 1}) ${script} ;;`);
+    writeFileSync(step, ["case $1 in", ...cases, "esac"].join("\n"));
+    const result = run({
+      BK_BUNNY_TELEMETRY_ROUNDS: String(rounds),
+      ON_POST: step,
+      ...env,
+    });
+    expect(result.exitCode).toBe(0);
+    return { sent: payloads(), error: result.stderr.toString() };
+  };
+  /** Run the hooks' mark script for the first job. */
+  const callMark = (args: string[], env: Record<string, string> = {}) =>
+    Bun.spawnSync(["sh", mark, ...args], {
+      env: {
+        PATH: process.env.PATH,
+        BK_BUNNY_TELEMETRY_STATE: dirs.state,
+        BUILDKITE_JOB_ID: job,
+        ...env,
+      },
+    }).exitCode;
+  /** A cgroup of the job's own, with one counter file. */
+  const jobCgroup = (file: string, text: string) => {
+    const leaf = join(dirs.cgroup, "job");
+    mkdirSync(leaf);
+    writeFileSync(join(leaf, file), text);
+    return leaf;
+  };
+  return { ...dirs, root, run, payloads, marks, play, callMark, jobCgroup };
 }
 
 test("does nothing unless the manager set it up", () => {
@@ -144,29 +179,19 @@ test("reports the container's numbers and leftover executables, with the token o
 
 test("reports back-to-back jobs once each, measuring the one it saw run, and keeps records until they are taken", () => {
   const f = fixture();
-  const other = "1f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f";
-  const step = join(f.root, "step.sh");
-  writeFileSync(
-    step,
-    `case $1 in
-  1) ${f.marks(job, "job-start", "checkout-start", "checkout-end").replaceAll("\n", "; ")} ;;
-  2) printf '6000000\\n' > "${f.cgroup}/memory.current"; ${f.marks(job, "finished").replaceAll("\n", "; ")}; ${f.marks(other, "job-start", "finished").replaceAll("\n", "; ")} ;;
-esac
-exit 0
-`,
-  );
+  const other = jobId(1);
   // The third report isn't taken, the fourth is.
-  const result = f.run({
-    BK_BUNNY_TELEMETRY_ROUNDS: "5",
-    ON_POST: step,
-    FAIL_CALLS: "3",
-  });
-  expect(result.exitCode).toBe(0);
-  expect(result.stderr.toString()).toContain(
-    "Runner telemetry report failed (HTTP 503).",
+  const { sent, error } = f.play(
+    5,
+    [
+      f.marks(job, "job-start", "checkout-start", "checkout-end"),
+      `printf '6000000\\n' > "${f.cgroup}/memory.current"; ${f.marks(job, "finished")}; ${f.marks(other, "job-start", "finished")}`,
+    ],
+    { FAIL_CALLS: "3" },
   );
-  expect(result.stderr.toString()).not.toContain(token);
-  const [first, second, third, fourth, fifth] = f.payloads();
+  expect(error).toContain("Runner telemetry report failed (HTTP 503).");
+  expect(error).not.toContain(token);
+  const [first, second, third, fourth, fifth] = sent;
   expect(first).toMatchObject({ job: null, finished: [] });
   expect(second).toMatchObject({
     job: { id: job, peakMemoryBytes: 1000, cpuSeconds: 0 },
@@ -198,23 +223,13 @@ exit 0
 
 test("a job's record keeps its own counters when the next job starts before the next report", () => {
   const f = fixture();
-  const next = "2f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f";
-  const step = join(f.root, "step.sh");
+  const next = jobId(2);
   const cpu = (usec: number) =>
     `printf 'usage_usec ${usec}\\nthrottled_usec 1500000\\n' > "${f.cgroup}/cpu.stat"`;
-  writeFileSync(
-    step,
-    `case $1 in
-  1) ${f.marks(job, "job-start").replaceAll("\n", "; ")} ;;
-  2) ${cpu(7_000_000)}; ${f.marks(job, "finished").replaceAll("\n", "; ")}; ${cpu(9_000_000)}; ${f.marks(next, "job-start").replaceAll("\n", "; ")} ;;
-esac
-exit 0
-`,
-  );
-  expect(
-    f.run({ BK_BUNNY_TELEMETRY_ROUNDS: "3", ON_POST: step }).exitCode,
-  ).toBe(0);
-  const third = f.payloads()[2];
+  const third = f.play(3, [
+    f.marks(job, "job-start"),
+    `${cpu(7_000_000)}; ${f.marks(job, "finished")}; ${cpu(9_000_000)}; ${f.marks(next, "job-start")}`,
+  ]).sent[2];
   // Two seconds of CPU were the first job's; the next job's are its own, and the builds directory is now the next job's.
   expect(third.finished).toEqual([
     expect.objectContaining({ id: job, cpuSeconds: 2, diskGrowthBytes: null }),
@@ -224,25 +239,11 @@ exit 0
 
 test("a short job between two reports keeps the builds directory out of the previous job's record", () => {
   const f = fixture();
-  const short = "3f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f";
-  const step = join(f.root, "step.sh");
-  writeFileSync(
-    step,
-    `case $1 in
-  1) ${f.marks(job, "job-start").replaceAll("\n", "; ")} ;;
-  2) ${f.marks(job, "finished").replaceAll("\n", "; ")}; ${f.marks(short, "job-start", "finished").replaceAll("\n", "; ")} ;;
-esac
-exit 0
-`,
-  );
-  expect(
-    f.run({ BK_BUNNY_TELEMETRY_ROUNDS: "3", ON_POST: step }).exitCode,
-  ).toBe(0);
-  const records = f.payloads()[2].finished as Array<{
-    id: string;
-    diskGrowthBytes: number | null;
-    cpuSeconds: number | null;
-  }>;
+  const { sent } = f.play(3, [
+    f.marks(job, "job-start"),
+    `${f.marks(job, "finished")}; ${f.marks(jobId(3), "job-start", "finished")}`,
+  ]);
+  const records = sent[2].finished as Array<{ id: string }>;
   expect(records.find(({ id }) => id === job)).toMatchObject({
     diskGrowthBytes: null,
     cpuSeconds: 0,
@@ -251,31 +252,20 @@ exit 0
 
 test("a job that starts during the builds-directory walk keeps its writes out of the previous job's record", () => {
   const f = fixture();
-  const next = "4f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f";
   const flag = join(f.root, "start-during-du");
   // A du that, once flagged, starts the next job while it walks the tree.
   writeFileSync(
     join(f.bin, "du"),
     `#!/bin/sh
-if [ -f "${flag}" ]; then rm -f "${flag}"; ${f.marks(next, "job-start").replaceAll("\n", "; ")}; fi
+if [ -f "${flag}" ]; then rm -f "${flag}"; ${f.marks(jobId(4), "job-start")}; fi
 printf '8\\t%s\\n' "$3"
 `,
     { mode: 0o755 },
   );
-  const step = join(f.root, "step.sh");
-  writeFileSync(
-    step,
-    `case $1 in
-  1) ${f.marks(job, "job-start").replaceAll("\n", "; ")} ;;
-  2) ${f.marks(job, "finished").replaceAll("\n", "; ")}; : > "${flag}" ;;
-esac
-exit 0
-`,
-  );
-  expect(
-    f.run({ BK_BUNNY_TELEMETRY_ROUNDS: "3", ON_POST: step }).exitCode,
-  ).toBe(0);
-  const third = f.payloads()[2];
+  const third = f.play(3, [
+    f.marks(job, "job-start"),
+    `${f.marks(job, "finished")}; : > "${flag}"`,
+  ]).sent[2];
   expect(third.finished).toEqual([
     expect.objectContaining({ id: job, cpuSeconds: 0, diskGrowthBytes: null }),
   ]);
@@ -291,19 +281,12 @@ test("a hook's temporary job file is left for the hook to rename", () => {
 
 test("an outage longer than three jobs still sends every record, three at a time", () => {
   const f = fixture();
-  const ids = [1, 2, 3, 4].map(
-    (n) => `${n}f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f`,
-  );
-  const step = join(f.root, "step.sh");
-  writeFileSync(
-    step,
-    `[ "$1" = 1 ] && { ${ids.map((id) => f.marks(id, "job-start", "finished").replaceAll("\n", "; ")).join("; ")}; }; exit 0\n`,
-  );
-  expect(
-    f.run({ BK_BUNNY_TELEMETRY_ROUNDS: "5", ON_POST: step, FAIL_CALLS: "2" })
-      .exitCode,
-  ).toBe(0);
-  const [, second, third, fourth, fifth] = f.payloads();
+  const ids = [1, 2, 3, 4].map(jobId);
+  const [, second, third, fourth, fifth] = f.play(
+    5,
+    [ids.map((id) => f.marks(id, "job-start", "finished")).join("; ")],
+    { FAIL_CALLS: "2" },
+  ).sent;
   const sent = (payload: { finished: Array<{ id: string }> }) =>
     payload.finished.map(({ id }) => id);
   expect(sent(second)).toHaveLength(3);
@@ -315,16 +298,9 @@ test("an outage longer than three jobs still sends every record, three at a time
 
 test("a record the manager refuses as malformed is dropped rather than resent forever", () => {
   const f = fixture();
-  const step = join(f.root, "step.sh");
-  writeFileSync(
-    step,
-    `[ "$1" = 1 ] && { ${f.marks(job, "job-start", "finished").replaceAll("\n", "; ")}; }; exit 0\n`,
-  );
-  expect(
-    f.run({ BK_BUNNY_TELEMETRY_ROUNDS: "3", ON_POST: step, REFUSE_CALLS: "2" })
-      .exitCode,
-  ).toBe(0);
-  const [, second, third] = f.payloads();
+  const [, second, third] = f.play(3, [f.marks(job, "job-start", "finished")], {
+    REFUSE_CALLS: "2",
+  }).sent;
   expect(second.finished).toHaveLength(1);
   expect(third.finished).toEqual([]);
 });
@@ -334,21 +310,14 @@ test("the hooks' mark script keeps one file per job, and does nothing with telem
   // The reporter's config and jobs directory mark telemetry as on.
   writeFileSync(join(f.state, "curl.conf"), "");
   mkdirSync(join(f.state, "jobs"));
-  const call = (event: string, env: Record<string, string> = {}) =>
-    Bun.spawnSync(["sh", mark, event], {
-      env: {
-        PATH: process.env.PATH,
-        BK_BUNNY_TELEMETRY_STATE: f.state,
-        BUILDKITE_JOB_ID: job,
-        ...env,
-      },
-    }).exitCode;
   // The hook can report a skipped write once telemetry is enabled.
-  expect(call("checkout-start")).toBe(1);
-  expect(call("job-start")).toBe(0);
+  expect(f.callMark(["checkout-start"])).toBe(1);
+  expect(f.callMark(["job-start"])).toBe(0);
   expect(readFileSync(join(f.state, "current"), "utf8")).toBe(`${job}\n`);
-  expect(call("checkout-start")).toBe(0);
-  expect(call("finished", { BK_BUNNY_TELEMETRY_CGROUP: f.cgroup })).toBe(0);
+  expect(f.callMark(["checkout-start"])).toBe(0);
+  expect(
+    f.callMark(["finished"], { BK_BUNNY_TELEMETRY_CGROUP: f.cgroup }),
+  ).toBe(0);
   const lines = readFileSync(join(f.state, "jobs", job), "utf8")
     .trim()
     .split("\n");
@@ -368,12 +337,12 @@ test("the hooks' mark script keeps one file per job, and does nothing with telem
   ]);
   expect(existsSync(join(f.state, "current"))).toBe(false);
   // A job ID that isn't one is ignored; so is everything with telemetry off.
-  expect(call("job-start", { BUILDKITE_JOB_ID: "../../etc" })).toBe(0);
+  expect(f.callMark(["job-start"], { BUILDKITE_JOB_ID: "../../etc" })).toBe(0);
   expect(readdirSync(join(f.state, "jobs"))).toEqual([job]);
   rmSync(join(f.state, "curl.conf"));
   expect(
-    call("job-start", {
-      BUILDKITE_JOB_ID: "2f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f",
+    f.callMark(["job-start"], {
+      BUILDKITE_JOB_ID: jobId(2),
     }),
   ).toBe(0);
   expect(readdirSync(join(f.state, "jobs"))).toEqual([job]);
@@ -401,31 +370,22 @@ test("each global hook marks its own job phase", () => {
 
 test("reports the supervised job's own OOM delta even if it ended between samples", () => {
   const f = fixture();
-  const leaf = join(f.cgroup, "job");
-  mkdirSync(leaf);
-  const oomEvents = join(leaf, "memory.events");
-  writeFileSync(oomEvents, "oom_kill 2\n");
+  const leaf = f.jobCgroup("memory.events", "oom_kill 2\n");
   writeFileSync(join(f.state, "curl.conf"), "");
   mkdirSync(join(f.state, "jobs"));
-  const call = (...args: string[]) =>
-    Bun.spawnSync(["sh", mark, ...args], {
-      env: {
-        PATH: process.env.PATH,
-        BK_BUNNY_TELEMETRY_STATE: f.state,
-        BK_BUNNY_TELEMETRY_CGROUP: f.cgroup,
-        BK_BUNNY_JOB_MEMORY_CGROUP: leaf,
-        BUILDKITE_JOB_ID: job,
-      },
-    }).exitCode;
-  expect(call("job-start")).toBe(0);
-  expect(call("finished")).toBe(0);
+  const env = {
+    BK_BUNNY_TELEMETRY_CGROUP: f.cgroup,
+    BK_BUNNY_JOB_MEMORY_CGROUP: leaf,
+  };
+  expect(f.callMark(["job-start"], env)).toBe(0);
+  expect(f.callMark(["finished"], env)).toBe(0);
   expect(readFileSync(join(f.state, "current"), "utf8")).toBe(`${job}\n`);
   expect(readFileSync(join(f.state, "jobs", job), "utf8")).not.toContain(
     "finished=",
   );
 
-  writeFileSync(oomEvents, "oom_kill 5\n");
-  expect(call("finished", leaf)).toBe(0);
+  writeFileSync(join(leaf, "memory.events"), "oom_kill 5\n");
+  expect(f.callMark(["finished", leaf], env)).toBe(0);
   expect(existsSync(join(f.state, "current"))).toBe(false);
   expect(f.run().exitCode).toBe(0);
   expect(f.payloads()[0]).toMatchObject({
@@ -450,32 +410,22 @@ test.each([
   "uses matching quota counters with CPU attachment %s and memory supervision %s",
   (attached, supervised) => {
     const f = fixture();
-    const leaf = join(f.cgroup, "job");
-    mkdirSync(leaf);
-    const stat = join(leaf, "cpu.stat");
-    writeFileSync(stat, `throttled_usec ${4_500_000}\n`);
-    const step = join(f.root, "step");
-    writeFileSync(
-      step,
-      `
-${attached ? "" : "unset BK_BUNNY_JOB_CPU_CGROUP"}
-${supervised ? `export BK_BUNNY_JOB_MEMORY_CGROUP="${leaf}"` : ""}
-case "$1" in
-  1) ${f.marks(job, "job-start")} ;;
-  2) printf 'throttled_usec %s\\n' ${7_500_000} > "${stat}"
+    const leaf = f.jobCgroup("cpu.stat", `throttled_usec ${4_500_000}\n`);
+    const setup = [
+      attached ? "" : "unset BK_BUNNY_JOB_CPU_CGROUP; ",
+      supervised ? `export BK_BUNNY_JOB_MEMORY_CGROUP="${leaf}"; ` : "",
+    ].join("");
+    const [first, running, finished] = f.play(
+      3,
+      [
+        setup + f.marks(job, "job-start"),
+        `${setup} printf 'throttled_usec %s\\n' ${7_500_000} > "${join(leaf, "cpu.stat")}"
      printf 'usage_usec %s\\nthrottled_usec %s\\n' ${5_000_000} ${2_500_000} > "${join(f.cgroup, "cpu.stat")}"
      ${supervised ? "unset BK_BUNNY_JOB_CPU_CGROUP;" : ""}
-     ${f.marks(job, "finished")}${supervised ? ` "${leaf}"` : ""} ;;
-esac
-`,
-    );
-    const result = f.run({
-      ON_POST: step,
-      BK_BUNNY_TELEMETRY_ROUNDS: "3",
-      BK_BUNNY_JOB_CPU_CGROUP: leaf,
-    });
-    expect(result.exitCode).toBe(0);
-    const [first, running, finished] = f.payloads();
+     ${f.marks(job, "finished")}${supervised ? ` "${leaf}"` : ""}`,
+      ],
+      { BK_BUNNY_JOB_CPU_CGROUP: leaf },
+    ).sent;
     expect(running.sample.throttledSeconds).toBe(attached ? 4.5 : 1.5);
     expect(finished.sample.throttledSeconds).toBe(attached ? 7.5 : 2.5);
     expect(first.sample).toMatchObject({
@@ -490,30 +440,16 @@ esac
 
 test("a brief job that cannot attach switches the sampled counter back to the pod", () => {
   const f = fixture();
-  const leaf = join(f.cgroup, "job");
-  mkdirSync(leaf);
-  writeFileSync(join(leaf, "cpu.stat"), `throttled_usec ${4_500_000}\n`);
-  const step = join(f.root, "step");
-  const unattached = crypto.randomUUID();
-  writeFileSync(
-    step,
-    `case "$1" in
-  1)
-     ${f.marks(job, "job-start", "finished")}
-     ;;
-  2) unset BK_BUNNY_JOB_CPU_CGROUP
-     ${f.marks(unattached, "job-start", "finished")}
-     ;;
-esac
-`,
+  const leaf = f.jobCgroup("cpu.stat", `throttled_usec ${4_500_000}\n`);
+  const { sent } = f.play(
+    3,
+    [
+      f.marks(job, "job-start", "finished"),
+      `unset BK_BUNNY_JOB_CPU_CGROUP; ${f.marks(jobId(1), "job-start", "finished")}`,
+    ],
+    { BK_BUNNY_JOB_CPU_CGROUP: leaf },
   );
-  const result = f.run({
-    ON_POST: step,
-    BK_BUNNY_TELEMETRY_ROUNDS: "3",
-    BK_BUNNY_JOB_CPU_CGROUP: leaf,
-  });
-  expect(result.exitCode).toBe(0);
-  expect(f.payloads().map(({ sample }) => sample.throttledSeconds)).toEqual([
+  expect(sent.map(({ sample }) => sample.throttledSeconds)).toEqual([
     1.5, 4.5, 1.5,
   ]);
 });
@@ -549,68 +485,39 @@ test("reports supervisor stats and enforcement mode when cgroup v2 files are abs
   const emptyCgroup = join(f.root, "no-cgroup");
   mkdirSync(emptyCgroup);
   const supFile = join(f.state, "supervisor.state");
-  const shortJob = "5f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f";
-  const step = join(f.root, "step.sh");
-  writeFileSync(
-    step,
-    `case "$1" in
-  1)
-    cat > "${supFile}" <<'EOF'
-enforcement=supervisor
-job_id=${job}
-active=1
-rss_bytes=33554432
-peak_rss_bytes=50331648
-oom_kills=1
-cpu_usec=2500000
-throttled_usec=750000
-throttled_seconds=0.750
-EOF
-    BK_BUNNY_TELEMETRY_STATE="${f.state}" BK_BUNNY_TELEMETRY_CGROUP="${emptyCgroup}" BK_BUNNY_LIMIT_SUPERVISED=1 BUILDKITE_JOB_ID=${job} sh "${mark}" job-start
-    ;;
-  2)
-    # pre-exit skips when limit-supervised=1 so bunny-limit-job writes the final metrics.
-    BK_BUNNY_TELEMETRY_STATE="${f.state}" BK_BUNNY_TELEMETRY_CGROUP="${emptyCgroup}" BUILDKITE_JOB_ID=${job} sh "${mark}" finished
-    cat > "${supFile}" <<'EOF'
-enforcement=supervisor
-job_id=${job}
-active=0
-rss_bytes=0
-peak_rss_bytes=67108864
-oom_kills=1
-cpu_usec=3200000
-throttled_usec=1250000
-throttled_seconds=1.250
-EOF
-    BK_BUNNY_TELEMETRY_STATE="${f.state}" BK_BUNNY_TELEMETRY_CGROUP="${emptyCgroup}" BUILDKITE_JOB_ID=${job} sh "${mark}" finished --supervisor "${supFile}"
-    # Also simulate a short supervised job that starts and finishes between samples.
-    cat > "${supFile}" <<'EOF'
-enforcement=supervisor
-job_id=${shortJob}
-active=0
-rss_bytes=0
-peak_rss_bytes=16777216
-oom_kills=2
-cpu_usec=500000
-throttled_usec=250000
-throttled_seconds=0.250
-EOF
-    BK_BUNNY_TELEMETRY_STATE="${f.state}" BK_BUNNY_TELEMETRY_CGROUP="${emptyCgroup}" BK_BUNNY_LIMIT_SUPERVISED=1 BUILDKITE_JOB_ID=${shortJob} sh "${mark}" job-start
-    BK_BUNNY_TELEMETRY_STATE="${f.state}" BK_BUNNY_TELEMETRY_CGROUP="${emptyCgroup}" BUILDKITE_JOB_ID=${shortJob} sh "${mark}" finished --supervisor "${supFile}"
-    ;;
-esac
-exit 0
-`,
-  );
-
-  const result = f.run({
-    BK_BUNNY_TELEMETRY_CGROUP: emptyCgroup,
-    BK_BUNNY_LIMIT_ENFORCEMENT: "supervisor",
-    BK_BUNNY_TELEMETRY_ROUNDS: "3",
-    ON_POST: step,
-  });
-  expect(result.exitCode).toBe(0);
-  const [idle, running, finished] = f.payloads();
+  const shortJob = jobId(5);
+  // Write the state file bunny-limit-job keeps, one key=value per line.
+  const supervisor = (id: string, values: (number | string)[]) => {
+    const [active, rss, peak, oomKills, cpu, throttled, seconds] = values;
+    return `printf '%s\\n' enforcement=supervisor job_id=${id} active=${active} rss_bytes=${rss} peak_rss_bytes=${peak} oom_kills=${oomKills} cpu_usec=${cpu} throttled_usec=${throttled} throttled_seconds=${seconds} > "${supFile}"`;
+  };
+  const markJob = (id: string, args: string, env = "") =>
+    `BK_BUNNY_TELEMETRY_STATE="${f.state}" BK_BUNNY_TELEMETRY_CGROUP="${emptyCgroup}" ${env} BUILDKITE_JOB_ID=${id} sh "${mark}" ${args}`;
+  const supervised = "BK_BUNNY_LIMIT_SUPERVISED=1";
+  const finish = `finished --supervisor "${supFile}"`;
+  const [idle, running, finished] = f.play(
+    3,
+    [
+      [
+        supervisor(job, [1, 33554432, 50331648, 1, 2500000, 750000, "0.750"]),
+        markJob(job, "job-start", supervised),
+      ].join("\n"),
+      [
+        // pre-exit skips when limit-supervised=1 so bunny-limit-job writes the final metrics.
+        markJob(job, "finished"),
+        supervisor(job, [0, 0, 67108864, 1, 3200000, 1250000, "1.250"]),
+        markJob(job, finish),
+        // Also simulate a short supervised job that starts and finishes between samples.
+        supervisor(shortJob, [0, 0, 16777216, 2, 500000, 250000, "0.250"]),
+        markJob(shortJob, "job-start", supervised),
+        markJob(shortJob, finish),
+      ].join("\n"),
+    ],
+    {
+      BK_BUNNY_TELEMETRY_CGROUP: emptyCgroup,
+      BK_BUNNY_LIMIT_ENFORCEMENT: "supervisor",
+    },
+  ).sent;
   expect(idle.sample).toMatchObject({
     memoryBytes: null,
     oomKills: null,
@@ -699,15 +606,7 @@ esac
   expect(result.exitCode).toBe(0);
   expect(result.stderr.toString()).toBe("");
   // The hooks use this file as their telemetry-enabled marker. It must never hold a supervisor token.
-  expect(
-    Bun.spawnSync(["sh", mark, "job-start"], {
-      env: {
-        PATH: process.env.PATH,
-        BK_BUNNY_TELEMETRY_STATE: f.state,
-        BUILDKITE_JOB_ID: job,
-      },
-    }).exitCode,
-  ).toBe(0);
+  expect(f.callMark(["job-start"])).toBe(0);
   expect(readFileSync(join(f.state, "current"), "utf8")).toBe(`${job}\n`);
   expect(readFileSync(join(f.state, "curl.conf"), "utf8")).toBe("");
   expect(readFileSync(join(f.posts, "requests"), "utf8")).toBe(

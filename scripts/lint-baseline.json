@@ -724,7 +724,7 @@
       "unicorn(no-array-reverse)": 1
     },
     "tests/runner-entrypoint.test.ts": {
-      "eslint(no-await-in-loop)": 3,
+      "eslint(no-await-in-loop)": 1,
       "eslint(no-shadow)": 1,
       "typescript(no-non-null-assertion)": 1,
       "unicorn(consistent-function-scoping)": 1,
@@ -732,7 +732,7 @@
     },
     "tests/runner-github-actions.test.ts": {
       "eslint(no-await-in-loop)": 1,
-      "typescript(no-non-null-assertion)": 6,
+      "typescript(no-non-null-assertion)": 2,
       "unicorn(no-array-reverse)": 1
     },
     "tests/runner-supervisor.test.ts": {
