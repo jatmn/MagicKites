@@ -125,7 +125,7 @@
       "eslint(no-shadow)": 1
     },
     "apps/manager/server/manager.test.ts": {
-      "eslint(no-await-in-loop)": 112,
+      "eslint(no-await-in-loop)": 105,
       "eslint(no-shadow)": 11,
       "typescript(no-explicit-any)": 2,
       "typescript(no-non-null-assertion)": 123,
