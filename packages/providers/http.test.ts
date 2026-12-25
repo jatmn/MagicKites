@@ -91,7 +91,7 @@ function streaming(
   let cancelled = false;
   return {
     options: {
-      url: new URL("https://provider.example/test"),
+      url: new URL("https://provider.example.org/test"),
       fetch: async () =>
         new Response(
           new ReadableStream<Uint8Array>({
