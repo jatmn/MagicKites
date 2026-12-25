@@ -295,36 +295,69 @@ const runway = (
     periodEndMs: end,
   });
 
-test("computeBudgetRunway reports each status", () => {
-  expect(runway(100_000_000, 20_000_000, 2_000_000)).toEqual({
-    dailyBurnRateMicrodollars: 2_000_000,
-    projectedMonthEndMicrodollars: 60_000_000,
-    projectedOverrunMicrodollars: 0,
-    daysRemainingInPeriod: 20,
-    daysUntilExhaustion: 40,
-    status: "on-track",
-  });
-  expect(runway(100_000_000, 50_000_000, 5_000_000)).toEqual({
-    dailyBurnRateMicrodollars: 5_000_000,
-    projectedMonthEndMicrodollars: 150_000_000,
-    projectedOverrunMicrodollars: 50_000_000,
-    daysRemainingInPeriod: 20,
-    daysUntilExhaustion: 10,
-    status: "projected-overrun",
-  });
-  expect(runway(100_000_000, 10_000_000, 0)).toMatchObject({
-    status: "on-track",
-    daysUntilExhaustion: null,
-  });
-  expect(runway(100_000_000, 105_000_000, 5_000_000)).toMatchObject({
-    status: "exceeded",
-    daysUntilExhaustion: 0,
-    projectedOverrunMicrodollars: 105_000_000,
-  });
-  expect(runway(null, 10_000_000, 1_000_000).status).toBe("insufficient-data");
-  expect(runway(100_000_000, 10_000_000, null).status).toBe(
-    "insufficient-data",
-  );
+test.each([
+  [
+    "a steady burn within the limit",
+    100_000_000,
+    20_000_000,
+    2_000_000,
+    {
+      dailyBurnRateMicrodollars: 2_000_000,
+      projectedMonthEndMicrodollars: 60_000_000,
+      projectedOverrunMicrodollars: 0,
+      daysRemainingInPeriod: 20,
+      daysUntilExhaustion: 40,
+      status: "on-track",
+    },
+  ],
+  [
+    "a burn that passes the limit this month",
+    100_000_000,
+    50_000_000,
+    5_000_000,
+    {
+      dailyBurnRateMicrodollars: 5_000_000,
+      projectedMonthEndMicrodollars: 150_000_000,
+      projectedOverrunMicrodollars: 50_000_000,
+      daysRemainingInPeriod: 20,
+      daysUntilExhaustion: 10,
+      status: "projected-overrun",
+    },
+  ],
+  [
+    "no burn",
+    100_000_000,
+    10_000_000,
+    0,
+    expect.objectContaining({ status: "on-track", daysUntilExhaustion: null }),
+  ],
+  [
+    "a limit already passed",
+    100_000_000,
+    105_000_000,
+    5_000_000,
+    expect.objectContaining({
+      status: "exceeded",
+      daysUntilExhaustion: 0,
+      projectedOverrunMicrodollars: 105_000_000,
+    }),
+  ],
+  [
+    "no limit",
+    null,
+    10_000_000,
+    1_000_000,
+    expect.objectContaining({ status: "insufficient-data" }),
+  ],
+  [
+    "no burn rate",
+    100_000_000,
+    10_000_000,
+    null,
+    expect.objectContaining({ status: "insufficient-data" }),
+  ],
+])("computeBudgetRunway reports %s", (_, limit, spend, average, expected) => {
+  expect(runway(limit, spend, average)).toEqual(expected);
 });
 
 test("detectSpendAnomaly needs 2x the baseline and $0.50 more, on a complete day", () => {
