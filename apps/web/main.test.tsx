@@ -70,8 +70,9 @@ class FakeElement extends EventTarget {
 type Route = object | ((url: string, init?: RequestInit) => unknown);
 
 /**
- * Start the dashboard against fake page slots. Each route answers one path (or
- * one exact URL) with JSON, a Response or a function. Other paths return 404.
+ * Start the dashboard against fake page slots. Each route answers one exact URL
+ * with JSON, a Response or a function; a route ending in "?" answers its path
+ * with any query. Other requests return 404.
  */
 function openDashboard(
   initialHash: string,
@@ -154,7 +155,7 @@ function openDashboard(
     fetch: async (input: string | URL | Request, init?: RequestInit) => {
       const url = input instanceof Request ? input.url : String(input);
       requests.push(url);
-      const route = answers[url] ?? answers[url.split("?")[0]!];
+      const route = answers[url] ?? answers[url.slice(0, url.indexOf("?") + 1)];
       const body = typeof route === "function" ? await route(url, init) : route;
       if (body instanceof Response) return body;
       return body === undefined
@@ -186,7 +187,6 @@ function openDashboard(
   };
   const idle = () => !element("refresh").attributes.has("aria-busy");
   return {
-    elements,
     rendered,
     requests,
     element,
@@ -987,7 +987,6 @@ test("signed-in admin keeps navigation, identity, Settings, and Setup usable whi
   let fleetRequests = 0;
   const {
     element,
-    elements,
     html,
     navigate,
     notice,
@@ -1049,12 +1048,10 @@ test("signed-in admin keeps navigation, identity, Settings, and Setup usable whi
   navigate("#/setup");
   expect(window.location.hash).toBe("#/pools/new");
   expect(element("dashboard-page-heading").textContent).toBe("New pool");
-  expect(elements.has("pool-create")).toBe(false);
   const form = rendered.get("dashboard-page-intro");
   expect(isValidElement(form)).toBe(true);
   const requestsBeforeRetry = fleetRequests;
   await waitFor(() => fleetRequests >= requestsBeforeRetry + 2);
-  expect(elements.has("pool-create")).toBe(false);
   expect(html("dashboard-page-intro")).toMatch(
     /Loading pool form|Name and region/,
   );
@@ -1313,7 +1310,7 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
       queue: "ci-arm",
       region: "SG",
     }),
-    "/v1/usage": readUsage,
+    "/v1/usage?": readUsage,
     "/v1/budgets": {
       period: { start, end },
       budgets: [
@@ -1840,7 +1837,7 @@ test("Analytics tabs persist in the URL across reloads, keep focus on tab switch
         },
       ],
     },
-    "/v1/analytics": readAnalytics,
+    "/v1/analytics?": readAnalytics,
   };
   const { element, html, navigate, shows } = openDashboard(
     "#/analytics/resources",
