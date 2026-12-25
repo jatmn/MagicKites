@@ -497,7 +497,7 @@
     "packages/control/loop/loop.test.ts": {
       "eslint(no-await-in-loop)": 11,
       "eslint(no-shadow)": 2,
-      "typescript(no-non-null-assertion)": 58,
+      "typescript(no-non-null-assertion)": 25,
       "unicorn(no-array-reverse)": 1,
       "unicorn(no-array-sort)": 1
     },
