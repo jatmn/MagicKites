@@ -11752,6 +11752,8 @@ test("GitHub webhook backs off both queues, protects pending receipts and stops 
     },
     (event) => logs.push(event),
   );
+  // This manager's background pass could claim the retries meant for its replacement.
+  f.loop.wake = () => {};
   const install = { action: "created", installation: { id: 20, app_id: 456 } };
   await f.post("installation", install, "pending");
   await f.post("workflow_job", jobPayload("queued"), "job");
