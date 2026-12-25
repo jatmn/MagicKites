@@ -47,7 +47,7 @@
     },
     "apps/manager/server/activity.test.ts": {
       "eslint(no-await-in-loop)": 1,
-      "typescript(no-non-null-assertion)": 6,
+      "typescript(no-non-null-assertion)": 5,
       "unicorn(no-array-reverse)": 1
     },
     "apps/manager/server/activity.ts": {
