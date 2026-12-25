@@ -12,6 +12,8 @@ import {
   poolIdleTotal,
   sizing,
   suggestedCooldown,
+  type ScaleToZeroActionState,
+  type SizingResult,
 } from "./savings-model.ts";
 import { activeRateCard } from "./usage-model.ts";
 
@@ -39,6 +41,34 @@ function series(width: number, values: (number | null)[]): AnalyticsResponse {
   };
 }
 
+/** A sizing backed only by Bunny metrics, unless `fields` say otherwise. */
+const fromMetrics = (
+  peak: number,
+  suggested: number,
+  fields: Partial<SizingResult> = {},
+): SizingResult => ({
+  peak,
+  metricPeak: peak,
+  suggested,
+  metricSuggested: suggested,
+  metricSamples: 6,
+  jobSamples: 0,
+  measuredRunners: 1,
+  confidence: "high",
+  source: "metrics",
+  ...fields,
+});
+const fromJobs = (peak: number, suggested: number, jobSamples: number) =>
+  fromMetrics(peak, suggested, {
+    metricPeak: null,
+    metricSuggested: null,
+    metricSamples: 0,
+    jobSamples,
+    measuredRunners: 0,
+    confidence: "partial",
+    source: "job-telemetry",
+  });
+
 test("match whole hourly price buckets to both half-hour job counts and keep zero distinct from unknown", () => {
   expect(costPerPass(series(60, [9, 12]), series(30, [2, 1, null, 6]))).toEqual(
     { amount: 3, buckets: 1, count: 3 },
@@ -54,31 +84,13 @@ test("sizing handles long-lived pools with high confidence and ephemeral/limited
 
   // Dense >=6 intervals with all active runners measured yields high confidence and pure metricSamples.
   const pool = series(60, [1, 1, 1, 1, 1, 2]);
-  expect(sizing(pool, runners, 1024, 64)).toEqual({
-    peak: 2048,
-    metricPeak: 2048,
-    suggested: 2560,
-    metricSuggested: 2560,
-    metricSamples: 6,
-    jobSamples: 0,
-    measuredRunners: 1,
-    confidence: "high",
-    source: "metrics",
-  });
+  expect(sizing(pool, runners, 1024, 64)).toEqual(fromMetrics(2048, 2560));
 
   // Short-lived ephemeral runner (<6 intervals) still produces a recommendation with partial confidence.
   const ephemeral = series(60, [1.5, 2, null]);
-  expect(sizing(ephemeral, [], 1024, 64)).toEqual({
-    peak: 2048,
-    metricPeak: 2048,
-    suggested: 2560,
-    metricSuggested: 2560,
-    metricSamples: 2,
-    jobSamples: 0,
-    measuredRunners: 1,
-    confidence: "partial",
-    source: "metrics",
-  });
+  expect(sizing(ephemeral, [], 1024, 64)).toEqual(
+    fromMetrics(2048, 2560, { metricSamples: 2, confidence: "partial" }),
+  );
 
   // Newly started runner not yet in measuredIds or missingRunners downgrades confidence to partial instead of returning null.
   expect(
@@ -94,56 +106,27 @@ test("sizing handles long-lived pools with high confidence and ephemeral/limited
   // Runner-reported job telemetry peak provides advisory sizing with null metricPeak and separate jobSamples.
   expect(
     sizing(undefined, [], 1024, 64, { telemetryPeak: 1500, telemetryJobs: 8 }),
-  ).toEqual({
-    peak: 1500,
-    metricPeak: null,
-    suggested: 1920,
-    metricSuggested: null,
-    metricSamples: 0,
-    jobSamples: 8,
-    measuredRunners: 0,
-    confidence: "partial",
-    source: "job-telemetry",
-  });
+  ).toEqual(fromJobs(1500, 1920, 8));
 
   // Combined mode keeps metricPeak/metricSamples separate from telemetry peak/jobSamples.
   expect(
     sizing(pool, runners, 1024, 64, { telemetryPeak: 3000, telemetryJobs: 4 }),
-  ).toEqual({
-    peak: 3000,
-    metricPeak: 2048,
-    suggested: 3776,
-    metricSuggested: 2560,
-    metricSamples: 6,
-    jobSamples: 4,
-    measuredRunners: 1,
-    confidence: "high",
-    source: "combined",
-  });
+  ).toEqual(
+    fromMetrics(3000, 3776, {
+      metricPeak: 2048,
+      metricSuggested: 2560,
+      jobSamples: 4,
+      source: "combined",
+    }),
+  );
 });
 
 test("evaluateRightSizing enforces trust boundaries, OOM/throttling guardrails, and pod-ceiling handling", () => {
-  const cpuPeak = {
-    peak: 800,
-    metricPeak: 800,
-    suggested: 1000,
-    metricSuggested: 1000,
-    metricSamples: 12,
-    jobSamples: 0,
-    measuredRunners: 1,
-    confidence: "high" as const,
-    source: "metrics" as const,
-  };
-  const ramPeak = {
-    peak: 1024,
-    metricPeak: 1024,
-    suggested: 1280,
-    metricSuggested: 1280,
-    metricSamples: 12,
-    jobSamples: 0,
-    measuredRunners: 1,
-    confidence: "high" as const,
-    source: "metrics" as const,
+  const cpuPeak = fromMetrics(800, 1000, { metricSamples: 12 });
+  const ramPeak = fromMetrics(1024, 1280, { metricSamples: 12 });
+  const pricedHours = {
+    rateCard: { cpuCoreHour: 20_000, ramBlockHour: 1_000 },
+    monthlyRunnerHours: 100,
   };
 
   // Over-provisioned pool with clean telemetry recommends shrinking and estimates monthly envelope savings from Bunny metrics.
@@ -151,8 +134,7 @@ test("evaluateRightSizing enforces trust boundaries, OOM/throttling guardrails, 
     cpu: cpuPeak,
     ram: ramPeak,
     limits: { cpuMillis: 4000, memoryMiB: 4096 },
-    rateCard: { cpuCoreHour: 20_000, ramBlockHour: 1_000 },
-    monthlyRunnerHours: 100,
+    ...pricedHours,
   });
   expect(over.cpu).toMatchObject({
     status: "over-provisioned",
@@ -173,31 +155,10 @@ test("evaluateRightSizing enforces trust boundaries, OOM/throttling guardrails, 
 
   // Runner-reported job telemetry alone (no Bunny metric buckets) NEVER classifies as over-provisioned or estimates dollar savings.
   const telemetryOnly = evaluateRightSizing({
-    cpu: {
-      peak: 500,
-      metricPeak: null,
-      suggested: 700,
-      metricSuggested: null,
-      metricSamples: 0,
-      jobSamples: 6,
-      measuredRunners: 0,
-      confidence: "partial",
-      source: "job-telemetry",
-    },
-    ram: {
-      peak: 512,
-      metricPeak: null,
-      suggested: 640,
-      metricSuggested: null,
-      metricSamples: 0,
-      jobSamples: 6,
-      measuredRunners: 0,
-      confidence: "partial",
-      source: "job-telemetry",
-    },
+    cpu: fromJobs(500, 700, 6),
+    ram: fromJobs(512, 640, 6),
     limits: { cpuMillis: 4000, memoryMiB: 4096 },
-    rateCard: { cpuCoreHour: 20_000, ramBlockHour: 1_000 },
-    monthlyRunnerHours: 100,
+    ...pricedHours,
   });
   expect(telemetryOnly.cpu.status).toBe("advisory-only");
   expect(telemetryOnly.ram.status).toBe("advisory-only");
@@ -224,8 +185,7 @@ test("evaluateRightSizing enforces trust boundaries, OOM/throttling guardrails, 
     limits: { cpuMillis: 2000, memoryMiB: 2048 },
     podCeiling: { cpuMillis: 8000, memoryBytes: 32 * 1024 ** 3 },
     insights: riskyInsights,
-    rateCard: { cpuCoreHour: 20_000, ramBlockHour: 1_000 },
-    monthlyRunnerHours: 100,
+    ...pricedHours,
   });
   expect(risky.ram).toMatchObject({ status: "oom-risk", atCeiling: false });
   expect(risky.ram.recommendedMiB).toBeGreaterThan(2048);
@@ -259,177 +219,155 @@ test("evaluateRightSizing enforces trust boundaries, OOM/throttling guardrails, 
   expect(atCeiling.cpu.warning).toContain("already at Bunny's maximum CPU");
 });
 
-test("evaluateScaleToZeroAction enforces visibility rules across scaling modes, maximums, and idle metrics", () => {
+const scaleToZero = {
+  kind: "action",
+  label: "Scale to zero",
+  detail: "after 2 min idle",
+} as const;
+const status = (
+  reason: Extract<ScaleToZeroActionState, { kind: "status" }>["reason"],
+  text: string,
+): ScaleToZeroActionState => ({ kind: "status", reason, text });
+const alreadyScalesToZero = status(
+  "already-scale-to-zero",
+  "Already scales to zero",
+);
+const maximumZero = status("maximum-zero", "Set maximum runners first");
+const noIdleData = status("no-idle-data", "No idle data yet");
+const unmeasured = { spendUsd: null, idleWasteUsd: null };
+
+type ScaleToZeroCase = [
+  name: string,
+  ...input: Parameters<typeof evaluateScaleToZeroAction>,
+  expected: ScaleToZeroActionState,
+];
+const scaleToZeroCases: ScaleToZeroCase[] = [
   // Actionable: observed idle waste > 0, not on queue mode, runner maximum >= 1.
-  expect(
-    evaluateScaleToZeroAction(
-      {
-        scalingMode: "fixed",
-        effectiveOperatingMaximum: 3,
-        desired: 3,
-        observed: 3,
-      },
-      {
-        spendUsd: 12,
-        idleWasteUsd: 8,
-        busyCostUsd: 4,
-        passedJobs: 3,
-        failedJobs: 0,
-      },
-    ),
-  ).toEqual({
-    kind: "action",
-    label: "Scale to zero",
-    detail: "after 2 min idle",
-  });
-
-  expect(
-    evaluateScaleToZeroAction(
-      {
-        scalingMode: "activity",
-        effectiveOperatingMaximum: 2,
-        desired: 1,
-        observed: 1,
-      },
-      { spendUsd: 6, idleWasteUsd: 1.5, busyCostUsd: 4.5 },
-    ),
-  ).toEqual({
-    kind: "action",
-    label: "Scale to zero",
-    detail: "after 2 min idle",
-  });
-
-  // Already scales to zero: queue mode never renders an action button, even when busy or with historical idle waste.
-  expect(
-    evaluateScaleToZeroAction(
-      {
-        scalingMode: "queue",
-        effectiveOperatingMaximum: 4,
-        desired: 2,
-        observed: 2,
-      },
-      { spendUsd: 10, idleWasteUsd: 1.25, busyCostUsd: 8.75 },
-    ),
-  ).toEqual({
-    kind: "status",
-    reason: "already-scale-to-zero",
-    text: "Already scales to zero",
-  });
-
-  expect(
-    evaluateScaleToZeroAction(
-      {
-        scalingMode: "queue",
-        effectiveOperatingMaximum: 0,
-        desired: 0,
-        observed: 0,
-      },
-      { spendUsd: null, idleWasteUsd: null },
-    ),
-  ).toEqual({
-    kind: "status",
-    reason: "already-scale-to-zero",
-    text: "Already scales to zero",
-  });
-
+  [
+    "a fixed pool with idle waste",
+    {
+      scalingMode: "fixed",
+      effectiveOperatingMaximum: 3,
+      desired: 3,
+      observed: 3,
+    },
+    {
+      spendUsd: 12,
+      idleWasteUsd: 8,
+      busyCostUsd: 4,
+      passedJobs: 3,
+      failedJobs: 0,
+    },
+    scaleToZero,
+  ],
+  [
+    "an activity pool with idle waste",
+    {
+      scalingMode: "activity",
+      effectiveOperatingMaximum: 2,
+      desired: 1,
+      observed: 1,
+    },
+    { spendUsd: 6, idleWasteUsd: 1.5, busyCostUsd: 4.5 },
+    scaleToZero,
+  ],
+  // Queue mode never renders an action button, even when busy or with historical idle waste.
+  [
+    "a busy queue pool with idle waste",
+    {
+      scalingMode: "queue",
+      effectiveOperatingMaximum: 4,
+      desired: 2,
+      observed: 2,
+    },
+    { spendUsd: 10, idleWasteUsd: 1.25, busyCostUsd: 8.75 },
+    alreadyScalesToZero,
+  ],
+  [
+    "an empty queue pool with a zero maximum",
+    {
+      scalingMode: "queue",
+      effectiveOperatingMaximum: 0,
+      desired: 0,
+      observed: 0,
+    },
+    unmeasured,
+    alreadyScalesToZero,
+  ],
   // Maximum runners is 0 (no policy or fixed policy): cannot apply busyTarget >= 1.
-  expect(
-    evaluateScaleToZeroAction(
-      { scalingMode: null, effectiveOperatingMaximum: 0 },
-      { spendUsd: null, idleWasteUsd: null },
-    ),
-  ).toEqual({
-    kind: "status",
-    reason: "maximum-zero",
-    text: "Set maximum runners first",
-  });
-
-  expect(
-    evaluateScaleToZeroAction(
-      { scalingMode: "fixed", effectiveOperatingMaximum: 0 },
-      { spendUsd: 9, idleWasteUsd: 5 },
-    ),
-  ).toEqual({
-    kind: "status",
-    reason: "maximum-zero",
-    text: "Set maximum runners first",
-  });
-
-  expect(
-    evaluateScaleToZeroAction(
-      {
-        control: {
-          policyNotice: {
-            issues: ["missing-scaling-policy", "missing-pool-ceiling"],
-          },
+  [
+    "a pool without a policy",
+    { scalingMode: null, effectiveOperatingMaximum: 0 },
+    unmeasured,
+    maximumZero,
+  ],
+  [
+    "a fixed pool with a zero maximum",
+    { scalingMode: "fixed", effectiveOperatingMaximum: 0 },
+    { spendUsd: 9, idleWasteUsd: 5 },
+    maximumZero,
+  ],
+  [
+    "a pool whose policy notice reports no maximum",
+    {
+      control: {
+        policyNotice: {
+          issues: ["missing-scaling-policy", "missing-pool-ceiling"],
         },
       },
-      { spendUsd: null, idleWasteUsd: null },
-    ),
-  ).toEqual({
-    kind: "status",
-    reason: "maximum-zero",
-    text: "Set maximum runners first",
-  });
-
-  // No spend / no observed idle measurements yet -> "No idle data yet".
-  expect(
-    evaluateScaleToZeroAction(
-      { scalingMode: "fixed", effectiveOperatingMaximum: 2 },
-      { spendUsd: null, idleWasteUsd: null },
-    ),
-  ).toEqual({
-    kind: "status",
-    reason: "no-idle-data",
-    text: "No idle data yet",
-  });
-
-  expect(
-    evaluateScaleToZeroAction(
-      { scalingMode: "fixed", effectiveOperatingMaximum: 2 },
-      {
-        spendUsd: 0,
-        idleWasteUsd: 0,
-        busyCostUsd: 0,
-        passedJobs: 0,
-        failedJobs: 0,
-      },
-    ),
-  ).toEqual({
-    kind: "status",
-    reason: "no-idle-data",
-    text: "No idle data yet",
-  });
-
-  // Observed usage with zero idle waste -> "No idle waste".
-  expect(
-    evaluateScaleToZeroAction(
-      { scalingMode: "fixed", effectiveOperatingMaximum: 2 },
-      {
-        spendUsd: 6,
-        idleWasteUsd: 0,
-        busyCostUsd: 6,
-        passedJobs: 12,
-        failedJobs: 0,
-      },
-    ),
-  ).toEqual({ kind: "status", reason: "no-idle-waste", text: "No idle waste" });
-});
+    },
+    unmeasured,
+    maximumZero,
+  ],
+  // No spend / no observed idle measurements yet.
+  [
+    "a pool without measurements",
+    { scalingMode: "fixed", effectiveOperatingMaximum: 2 },
+    unmeasured,
+    noIdleData,
+  ],
+  [
+    "a pool measured at zero everywhere",
+    { scalingMode: "fixed", effectiveOperatingMaximum: 2 },
+    {
+      spendUsd: 0,
+      idleWasteUsd: 0,
+      busyCostUsd: 0,
+      passedJobs: 0,
+      failedJobs: 0,
+    },
+    noIdleData,
+  ],
+  [
+    "a busy pool with zero idle waste",
+    { scalingMode: "fixed", effectiveOperatingMaximum: 2 },
+    {
+      spendUsd: 6,
+      idleWasteUsd: 0,
+      busyCostUsd: 6,
+      passedJobs: 12,
+      failedJobs: 0,
+    },
+    status("no-idle-waste", "No idle waste"),
+  ],
+];
+test.each(scaleToZeroCases)(
+  "evaluateScaleToZeroAction classifies %s",
+  (_name, pool, metrics, expected) => {
+    expect(evaluateScaleToZeroAction(pool, metrics)).toEqual(expected);
+  },
+);
 
 test("buildPoolLeaderboard sorts pools by idle waste descending and handles partial analytics", () => {
-  const poolSeries = (entries: Array<[string, number[]]>) => ({
-    from: 0,
-    to: 3600_000,
-    width: 3600_000,
-    rateCardMissing: false,
-    previous: null,
-    events: [],
-    moreEvents: false,
-    current: entries.map(([id, vals]) => ({
-      id,
-      label: id,
-      points: vals.map((value, i) => ({ at: i * 3600_000, value, samples: 1 })),
-    })),
+  const poolSeries = (lean: number, idle: number) => ({
+    ...series(3600_000, [0]),
+    current: Object.entries({ "pool-lean": lean, "pool-idle": idle }).map(
+      ([id, value]) => ({
+        id,
+        label: id,
+        points: [{ at: 0, value, samples: 1 }],
+      }),
+    ),
   });
   const pools = [
     {
@@ -460,30 +398,12 @@ test("buildPoolLeaderboard sorts pools by idle waste descending and handles part
     },
   ];
   const rows = buildPoolLeaderboard(pools, {
-    cost: poolSeries([
-      ["pool-lean", [4]],
-      ["pool-idle", [10]],
-    ]),
-    idleCost: poolSeries([
-      ["pool-lean", [0.5]],
-      ["pool-idle", [7.5]],
-    ]),
-    busyCost: poolSeries([
-      ["pool-lean", [3.5]],
-      ["pool-idle", [2.5]],
-    ]),
-    passed: poolSeries([
-      ["pool-lean", [8]],
-      ["pool-idle", [2]],
-    ]),
-    failed: poolSeries([
-      ["pool-lean", [0]],
-      ["pool-idle", [2]],
-    ]),
-    perBuildMinute: poolSeries([
-      ["pool-lean", [0.02]],
-      ["pool-idle", [0.15]],
-    ]),
+    cost: poolSeries(4, 10),
+    idleCost: poolSeries(0.5, 7.5),
+    busyCost: poolSeries(3.5, 2.5),
+    passed: poolSeries(8, 2),
+    failed: poolSeries(0, 2),
+    perBuildMinute: poolSeries(0.02, 0.15),
   });
   expect(rows.map((r) => r.poolId)).toEqual([
     "pool-idle",
@@ -499,11 +419,7 @@ test("buildPoolLeaderboard sorts pools by idle waste descending and handles part
     costPerJobUsd: 2.5,
     costPerBuildMinuteUsd: 0.15,
     scalingSummary: "Active (target 3)",
-    scaleToZeroAction: {
-      kind: "action",
-      label: "Scale to zero",
-      detail: "after 2 min idle",
-    },
+    scaleToZeroAction: scaleToZero,
   });
   expect(rows[1]).toMatchObject({
     spendUsd: 4,
@@ -511,21 +427,13 @@ test("buildPoolLeaderboard sorts pools by idle waste descending and handles part
     idlePercent: 13,
     costPerJobUsd: 0.5,
     scalingSummary: "Scale-to-zero (idle)",
-    scaleToZeroAction: {
-      kind: "status",
-      reason: "already-scale-to-zero",
-      text: "Already scales to zero",
-    },
+    scaleToZeroAction: alreadyScalesToZero,
   });
   expect(rows[2]).toMatchObject({
     spendUsd: null,
     idleWasteUsd: null,
     scalingSummary: "Powered off",
-    scaleToZeroAction: {
-      kind: "status",
-      reason: "no-idle-data",
-      text: "No idle data yet",
-    },
+    scaleToZeroAction: noIdleData,
   });
 });
 
@@ -603,63 +511,24 @@ test("formatTransferGb adapts between KB, MB, and GB and never formats nonzero t
   }
 });
 
-test("formatTransferCost displays < $0.01 with exact hover precision below one cent and two decimals at or above one cent", () => {
-  expect(formatTransferCost(0)).toEqual({
-    text: "$0.00",
-    exact: "$0.00",
-    subCent: false,
-  });
-  expect(formatTransferCost(-100)).toEqual({
-    text: "$0.00",
-    exact: "$0.00",
-    subCent: false,
-  });
-  expect(formatTransferCost(0.4)).toEqual({
-    text: "< $0.01",
-    exact: "< $0.000001",
-    subCent: true,
-  });
-  expect(formatTransferCost(2)).toEqual({
-    text: "< $0.01",
-    exact: "$0.000002",
-    subCent: true,
-  });
-  expect(formatTransferCost(500)).toEqual({
-    text: "< $0.01",
-    exact: "$0.0005",
-    subCent: true,
-  });
-  expect(formatTransferCost(9_999)).toEqual({
-    text: "< $0.01",
-    exact: "$0.009999",
-    subCent: true,
-  });
-  expect(formatTransferCost(9_999.6)).toEqual({
-    text: "$0.01",
-    exact: "$0.01",
-    subCent: false,
-  });
-  expect(formatTransferCost(10_000)).toEqual({
-    text: "$0.01",
-    exact: "$0.01",
-    subCent: false,
-  });
-  expect(formatTransferCost(15_000)).toEqual({
-    text: "$0.02",
-    exact: "$0.015",
-    subCent: false,
-  });
-  expect(formatTransferCost(124_000)).toEqual({
-    text: "$0.12",
-    exact: "$0.124",
-    subCent: false,
-  });
-  expect(formatTransferCost(1_250_000)).toEqual({
-    text: "$1.25",
-    exact: "$1.25",
-    subCent: false,
-  });
-});
+test.each([
+  [0, "$0.00", "$0.00", false],
+  [-100, "$0.00", "$0.00", false],
+  [0.4, "< $0.01", "< $0.000001", true],
+  [2, "< $0.01", "$0.000002", true],
+  [500, "< $0.01", "$0.0005", true],
+  [9_999, "< $0.01", "$0.009999", true],
+  [9_999.6, "$0.01", "$0.01", false],
+  [10_000, "$0.01", "$0.01", false],
+  [15_000, "$0.02", "$0.015", false],
+  [124_000, "$0.12", "$0.124", false],
+  [1_250_000, "$1.25", "$1.25", false],
+])(
+  "formatTransferCost displays %d microdollars as %s with exact hover text %s",
+  (microdollars, text, exact, subCent) => {
+    expect(formatTransferCost(microdollars)).toEqual({ text, exact, subCent });
+  },
+);
 
 test("buildRegionalTransferComparison handles empty, low-traffic, multi-region, custom-rate, and unsaved states", () => {
   // Zero traffic -> compact empty state.

@@ -16,6 +16,30 @@ import {
   formatBucket,
 } from "./format.ts";
 
+type Line = AnalyticsResponse["current"][number];
+const line = (label: string, points: Line["points"], id = label): Line => ({
+  id,
+  label,
+  points,
+});
+const stored = (
+  to: number,
+  width: number,
+  current: Line[],
+  fields: Partial<AnalyticsResponse> = {},
+): AnalyticsResponse => ({
+  from: 0,
+  to,
+  width,
+  source: "stored",
+  current,
+  previous: null,
+  events: [],
+  moreEvents: false,
+  rateCardMissing: false,
+  ...fields,
+});
+
 test("keeps missing data as gaps and distinguishes measured zeros", () => {
   const lines = historyLines([
     { bucketStart: 0, average: 1, peak: 2 },
@@ -97,32 +121,18 @@ test("formats executive durations and percentages cleanly", () => {
   expect(formatPercent(undefined)).toBe("—");
 });
 
+const fleetLine = (source: "live" | "stored", value: number) => {
+  const points = [{ at: 0, to: 10_000, value, samples: 1 }];
+  const current = [line("Visible fleet", points, "*")];
+  return stored(60_000, 10_000, current, { source });
+};
+
 test("deduplicates overlapping live cpuPeak/ramPeak lines while keeping both for stored data", () => {
-  const makeReport = (
-    source: "live" | "stored",
-    val: number,
-  ): AnalyticsResponse => ({
-    from: 0,
-    to: 60_000,
-    width: 10_000,
-    source,
-    current: [
-      {
-        id: "*",
-        label: "Visible fleet",
-        points: [{ at: 0, to: 10_000, value: val, samples: 1 }],
-      },
-    ],
-    previous: null,
-    events: [],
-    moreEvents: false,
-    rateCardMissing: false,
-  });
   const liveMerged = mergeChartReports(
     ["cpuCores", "cpuPeak"],
     {
-      cpuCores: makeReport("live", 1.5),
-      cpuPeak: makeReport("live", 1.5),
+      cpuCores: fleetLine("live", 1.5),
+      cpuPeak: fleetLine("live", 1.5),
     },
     [],
   );
@@ -132,8 +142,8 @@ test("deduplicates overlapping live cpuPeak/ramPeak lines while keeping both for
   const storedMerged = mergeChartReports(
     ["cpuCores", "cpuPeak"],
     {
-      cpuCores: makeReport("stored", 1.5),
-      cpuPeak: makeReport("stored", 3.2),
+      cpuCores: fleetLine("stored", 1.5),
+      cpuPeak: fleetLine("stored", 3.2),
     },
     [],
   );
@@ -147,23 +157,8 @@ test("deduplicates overlapping live cpuPeak/ramPeak lines while keeping both for
 test("exports structured JSON report preserving runnerReported metadata", () => {
   expect(isRunnerReportedMetric("oomKills")).toBe(true);
   expect(isRunnerReportedMetric("cpuCores")).toBe(false);
-  const report: AnalyticsResponse = {
-    from: 1000,
-    to: 2000,
-    width: 1000,
-    source: "stored",
-    current: [
-      {
-        id: "a",
-        label: "a",
-        points: [{ at: 1000, to: 2000, value: 2, samples: 1 }],
-      },
-    ],
-    previous: null,
-    events: [],
-    moreEvents: false,
-    rateCardMissing: false,
-  };
+  const points = [{ at: 1000, to: 2000, value: 2, samples: 1 }];
+  const report = stored(2000, 1000, [line("a", points)], { from: 1000 });
   const parsed = JSON.parse(
     analyticsJsonReport({
       exportedAt: "2026-01-01T00:00:00.000Z",
@@ -196,48 +191,27 @@ const point = (at: number, value: number | null) => ({
 });
 
 test("runner-count series for one size spec merge under its canonical key and label", () => {
-  const report: AnalyticsResponse = {
-    from: 0,
-    to: 900_000,
-    width: 300_000,
-    source: "stored",
-    current: [
-      {
-        id: "Custom · 1 vCPU / 1 GiB",
-        label: "Custom · 1 vCPU / 1 GiB",
-        points: [point(0, 1), point(300_000, 1), point(600_000, null)],
-      },
-      {
-        id: "Custom · 1 core / 1 GB",
-        label: "Custom · 1 core / 1 GB",
-        points: [point(0, null), point(300_000, 1), point(600_000, 2)],
-      },
-      {
-        id: "Standard · 2 cores / 8 GB",
-        label: "Standard · 2 cores / 8 GB",
-        points: [point(0, 2)],
-      },
+  const legacy = "Custom · 1 vCPU / 1 GiB";
+  const canonical = "Custom · 1 core / 1 GB";
+  const report = stored(
+    900_000,
+    300_000,
+    [
+      line(legacy, [point(0, 1), point(300_000, 1), point(600_000, null)]),
+      line(canonical, [point(0, null), point(300_000, 1), point(600_000, 2)]),
+      line("Standard · 2 cores / 8 GB", [point(0, 2)]),
     ],
-    previous: {
-      from: -900_000,
-      to: 0,
-      series: [
-        {
-          id: "Custom · 1 vCPU / 1 GiB",
-          label: "Custom · 1 vCPU / 1 GiB",
-          points: [point(-900_000, 1)],
-        },
-        {
-          id: "Custom · 1 core / 1 GB",
-          label: "Custom · 1 core / 1 GB",
-          points: [point(-900_000, 3)],
-        },
-      ],
+    {
+      previous: {
+        from: -900_000,
+        to: 0,
+        series: [
+          line(legacy, [point(-900_000, 1)]),
+          line(canonical, [point(-900_000, 3)]),
+        ],
+      },
     },
-    events: [],
-    moreEvents: false,
-    rateCardMissing: false,
-  };
+  );
   const merged = mergeRunnerSizeSeries(report);
   expect(
     merged.current.map(({ id, label, points }) => ({
