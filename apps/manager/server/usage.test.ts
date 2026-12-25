@@ -16,11 +16,34 @@ afterEach(() => {
 });
 
 const day = 86_400_000;
+const mebibyte = 1024 * 1024;
 const now = Date.UTC(2026, 11, 15, 12, 0, 0);
 
 function jobId(n: number): string {
   return `11111111-1111-4111-8111-${String(n).padStart(12, "0")}`;
 }
+
+/** One minute of telemetry from a pool's only runner. */
+const telemetry = (
+  n: number,
+  pool: "a" | "b",
+  readings: Omit<
+    Parameters<typeof recordJobResources>[1][number],
+    "jobId" | "runnerId" | "poolId" | "podId" | "startedAt" | "finishedAt"
+  >,
+) => ({
+  jobId: jobId(n),
+  runnerId: `runner-pool-${pool}`,
+  poolId: `pool-${pool}`,
+  podId: `pod-${pool}`,
+  startedAt: n * 1000,
+  finishedAt: n * 1000 + 60,
+  ...readings,
+});
+
+const insightPools = (body: {
+  jobInsights: { pools: Array<{ poolId: string }> };
+}) => body.jobInsights.pools.map((p) => p.poolId);
 
 async function setup() {
   const dir = mkdtempSync(join(tmpdir(), "usage-routes-"));
@@ -70,14 +93,8 @@ async function setup() {
   await recordJobResources(
     store,
     [
-      {
-        jobId: jobId(1),
-        runnerId: "runner-pool-a",
-        poolId: "pool-a",
-        podId: "pod-a",
-        startedAt: 1000,
-        finishedAt: 1060,
-        peakMemoryBytes: 512 * 1024 * 1024,
+      telemetry(1, "a", {
+        peakMemoryBytes: 512 * mebibyte,
         cpuSeconds: 90,
         diskGrowthBytes: 1024,
         oomKills: 1,
@@ -85,15 +102,9 @@ async function setup() {
         checkoutSeconds: 5,
         artifactSeconds: 3,
         reportedAt: now - 2 * day,
-      },
-      {
-        jobId: jobId(2),
-        runnerId: "runner-pool-b",
-        poolId: "pool-b",
-        podId: "pod-b",
-        startedAt: 2000,
-        finishedAt: 2060,
-        peakMemoryBytes: 256 * 1024 * 1024,
+      }),
+      telemetry(2, "b", {
+        peakMemoryBytes: 256 * mebibyte,
         cpuSeconds: 30,
         diskGrowthBytes: 2048,
         oomKills: 0,
@@ -101,16 +112,10 @@ async function setup() {
         checkoutSeconds: 2,
         artifactSeconds: 1,
         reportedAt: now - day,
-      },
+      }),
       // Prior month telemetry (Nov 28 UTC: within trailing 7 days of Dec 1 00:00 UTC).
-      {
-        jobId: jobId(3),
-        runnerId: "runner-pool-a",
-        poolId: "pool-a",
-        podId: "pod-a",
-        startedAt: 3000,
-        finishedAt: 3060,
-        peakMemoryBytes: 1024 * 1024 * 1024,
+      telemetry(3, "a", {
+        peakMemoryBytes: 1024 * mebibyte,
         cpuSeconds: 120,
         diskGrowthBytes: 4096,
         oomKills: 0,
@@ -118,7 +123,7 @@ async function setup() {
         checkoutSeconds: 4,
         artifactSeconds: 2,
         reportedAt: Date.UTC(2026, 10, 28, 12, 0, 0),
-      },
+      }),
     ],
     now,
   );
@@ -141,11 +146,18 @@ async function setup() {
     },
   });
 
-  return { route, store };
+  /** Request usage as a GitHub user ID, or signed out with "". */
+  const get = (user: string, query = "") =>
+    route(
+      new Request("https://manager.test/v1/usage" + query, {
+        headers: user ? { "X-Test-User": user } : {},
+      }),
+    );
+  return { get, store };
 }
 
 test("GET /v1/usage scopes volume estimates and 7-day job insights by pool and period", async () => {
-  const { route, store } = await setup();
+  const { get, store } = await setup();
   // A 20 GB app was confirmed a day after intent and deleted after ten days of December.
   // Pool B predates allocation records.
   await store.runBatch([
@@ -163,28 +175,9 @@ test("GET /v1/usage scopes volume estimates and 7-day job insights by pool and p
   ]);
 
   // Installation admin sees both pools' current 7-day job insights.
-  const adminRes = await route(
-    new Request("https://manager.test/v1/usage", {
-      headers: { "X-Test-User": "1" },
-    }),
-  );
+  const adminRes = await get("1");
   expect(adminRes.status).toBe(200);
-  const adminBody = (await adminRes.json()) as {
-    period: { current: boolean };
-    jobInsights: {
-      source: string;
-      windowDays: number;
-      from: number;
-      to: number;
-      pools: Array<{
-        poolId: string;
-        jobCount: number;
-        oomKills: number;
-        throttledJobs: number;
-        maxPeakMemoryBytes: number;
-      }>;
-    };
-  };
+  const adminBody = await adminRes.json();
   expect(adminBody.period.current).toBe(true);
   expect(adminBody).toMatchObject({
     volumeEstimate: { gbHours: 4800, unknownApps: 1 },
@@ -196,26 +189,19 @@ test("GET /v1/usage scopes volume estimates and 7-day job insights by pool and p
     from: now - 7 * day,
     to: now,
   });
-  expect(adminBody.jobInsights.pools.map((p) => p.poolId)).toEqual([
-    "pool-a",
-    "pool-b",
-  ]);
+  expect(insightPools(adminBody)).toEqual(["pool-a", "pool-b"]);
   expect(adminBody.jobInsights.pools[0]).toMatchObject({
     poolId: "pool-a",
     jobCount: 1,
     oomKills: 1,
     throttledJobs: 1,
-    maxPeakMemoryBytes: 512 * 1024 * 1024,
+    maxPeakMemoryBytes: 512 * mebibyte,
   });
 
   // Pool-scoped viewer sees only pool-a in jobInsights and gets 404 for pool-b.
-  const scopedRes = await route(
-    new Request("https://manager.test/v1/usage", {
-      headers: { "X-Test-User": "2" },
-    }),
-  );
+  const scopedRes = await get("2");
   expect(scopedRes.status).toBe(200);
-  const scopedBody = (await scopedRes.json()) as typeof adminBody;
+  const scopedBody = await scopedRes.json();
   expect(scopedBody).toMatchObject({
     volumeEstimate: {
       gbHours: 4800,
@@ -223,32 +209,18 @@ test("GET /v1/usage scopes volume estimates and 7-day job insights by pool and p
       unknownApps: 0,
     },
   });
-  expect(scopedBody.jobInsights.pools.map((p) => p.poolId)).toEqual(["pool-a"]);
+  expect(insightPools(scopedBody)).toEqual(["pool-a"]);
 
-  const legacy = await route(
-    new Request("https://manager.test/v1/usage?pool=pool-b", {
-      headers: { "X-Test-User": "1" },
-    }),
-  );
+  const legacy = await get("1", "?pool=pool-b");
   expect(await legacy.json()).toMatchObject({
     volumeEstimate: { gbHours: null, costMicrodollars: null, unknownApps: 1 },
   });
-
-  const deniedPool = await route(
-    new Request("https://manager.test/v1/usage?pool=pool-b", {
-      headers: { "X-Test-User": "2" },
-    }),
-  );
-  expect(deniedPool.status).toBe(404);
+  expect((await get("2", "?pool=pool-b")).status).toBe(404);
 
   // Historical month (2026-11) scopes jobInsights to the trailing 7 days ending at period.endMs (Dec 1 00:00 UTC).
-  const novRes = await route(
-    new Request("https://manager.test/v1/usage?month=2026-11", {
-      headers: { "X-Test-User": "1" },
-    }),
-  );
+  const novRes = await get("1", "?month=2026-11");
   expect(novRes.status).toBe(200);
-  const novBody = (await novRes.json()) as typeof adminBody;
+  const novBody = await novRes.json();
   expect(novBody.period.current).toBe(false);
   expect(novBody).toMatchObject({
     volumeEstimate: { gbHours: 7200, costMicrodollars: 1_000_000 },
@@ -259,39 +231,27 @@ test("GET /v1/usage scopes volume estimates and 7-day job insights by pool and p
   expect(novBody.jobInsights.pools[0]).toMatchObject({
     poolId: "pool-a",
     jobCount: 1,
-    maxPeakMemoryBytes: 1024 * 1024 * 1024,
+    maxPeakMemoryBytes: 1024 * mebibyte,
   });
 
   // Unauthenticated and ungranted requests still enforce auth boundaries.
-  expect(
-    (await route(new Request("https://manager.test/v1/usage"))).status,
-  ).toBe(401);
-  expect(
-    (
-      await route(
-        new Request("https://manager.test/v1/usage", {
-          headers: { "X-Test-User": "999" },
-        }),
-      )
-    ).status,
-  ).toBe(403);
+  expect((await get("")).status).toBe(401);
+  expect((await get("999")).status).toBe(403);
 });
 
 test("Costs history uses scoped pod lifetimes, monthly prices and completed jobs across sources", async () => {
-  const { route, store } = await setup();
+  const { get, store } = await setup();
   const month = Date.UTC(2026, 11, 1);
   const minute = 60_000;
   const hour = 60 * minute;
-  const get = (user = "1", params = "") =>
-    route(
-      new Request("https://manager.test/v1/usage?history=1" + params, {
-        headers: user ? { "X-Test-User": user } : {},
-      }),
-    );
-  expect((await get("")).status).toBe(401);
-  expect((await get("999")).status).toBe(403);
-  expect((await get("2", "&pool=pool-b")).status).toBe(404);
-  expect(await (await get()).json()).toMatchObject({ months: [], series: [] });
+  const history = (user = "1", params = "") => get(user, "?history=1" + params);
+  expect((await history("")).status).toBe(401);
+  expect((await history("999")).status).toBe(403);
+  expect((await history("2", "&pool=pool-b")).status).toBe(404);
+  expect(await (await history()).json()).toMatchObject({
+    months: [],
+    series: [],
+  });
 
   await store.runBatch([
     {
@@ -337,7 +297,7 @@ test("Costs history uses scoped pod lifetimes, monthly prices and completed jobs
       args: { $month: month, $now: now },
     },
   ]);
-  const all = await (await get()).json();
+  const all = await (await history()).json();
   expect(all.months).toHaveLength(2);
   expect(all.months[0]).toMatchObject({
     month: "2026-12",
@@ -360,7 +320,7 @@ test("Costs history uses scoped pod lifetimes, monthly prices and completed jobs
     partial: true,
     cost: null,
   });
-  const scoped = await (await get("2")).json();
+  const scoped = await (await history("2")).json();
   expect(scoped.months[0]).toMatchObject({
     month: "2026-12",
     peak: 1,
@@ -374,14 +334,8 @@ test("Costs history uses scoped pod lifetimes, monthly prices and completed jobs
     busyCost: 0,
   });
   expect(JSON.stringify(scoped)).not.toContain("pool-b");
-  expect(await (await get("1", "&pool=pool-a")).json()).toEqual(scoped);
-  const overview = await (
-    await route(
-      new Request("https://manager.test/v1/usage?pool=pool-a", {
-        headers: { "X-Test-User": "2" },
-      }),
-    )
-  ).json();
+  expect(await (await history("1", "&pool=pool-a")).json()).toEqual(scoped);
+  const overview = await (await get("2", "?pool=pool-a")).json();
   expect(scoped.months[0].cost).toBe(overview.estimate.totals.cost.total);
   await store.runBatch([
     {
@@ -393,7 +347,7 @@ test("Costs history uses scoped pod lifetimes, monthly prices and completed jobs
       args: { $oldest: Date.UTC(2025, 11, 1), $other: Date.UTC(2026, 2, 1) },
     },
   ]);
-  const stalled = await (await get("2")).json();
+  const stalled = await (await history("2")).json();
   expect(stalled.months).toHaveLength(3);
   expect(stalled.months[0]).toMatchObject({
     partial: true,
@@ -413,15 +367,10 @@ test("Costs history uses scoped pod lifetimes, monthly prices and completed jobs
 });
 
 test("Costs History includes retained days before the picker and clips the oldest overview", async () => {
-  const { route, store } = await setup();
+  const { get, store } = await setup();
   const from = now - 400 * day;
   const hour = 3_600_000;
-  const request = (params: string) =>
-    route(
-      new Request("https://manager.test/v1/usage?" + params, {
-        headers: { "X-Test-User": "2" },
-      }),
-    );
+  const request = (params: string) => get("2", "?" + params);
   await store.runBatch([
     {
       sql: "UPDATE runners SET created_at = $start, app_acknowledged_at = $start, volume_gb = 10 WHERE pool_id = 'pool-a'",

@@ -38,21 +38,33 @@ function makeLease(fence: number, leaseUntil = 130_000): ManagerLease {
   return { holderId: "manager-a", fence, leaseUntil };
 }
 
+/** A leading pump whose only store call is `runBatch`. */
+const pumpOf = (runBatch: EngineDependencies["store"]["runBatch"]) =>
+  new OperationPump({ engine: makeEngine(runBatch), holdsLease: () => true });
+
+/** A store that grants every lease request, unless the case says otherwise. */
+const leaseStore = (overrides: Partial<LeaseStore> = {}): LeaseStore => ({
+  claimLease: () => makeLease(1),
+  renewLease: () => makeLease(1),
+  releaseLease: () => true,
+  applyMigrations: () => true,
+  ...overrides,
+});
+const keeperOf = (store: LeaseStore) =>
+  new LeaseKeeper({ store, holderId: "manager-a" });
+
 test("OperationPump duplicate start() is idempotent and never overlaps passes", async () => {
   const gate = Promise.withResolvers<void>();
   let active = 0;
   let maxActive = 0;
   let calls = 0;
-  const pump = new OperationPump({
-    engine: makeEngine(async () => {
-      active++;
-      maxActive = Math.max(maxActive, active);
-      calls++;
-      if (calls === 1) await gate.promise;
-      active--;
-      return [[]];
-    }),
-    holdsLease: () => true,
+  const pump = pumpOf(async () => {
+    active++;
+    maxActive = Math.max(maxActive, active);
+    calls++;
+    if (calls === 1) await gate.promise;
+    active--;
+    return [[]];
   });
 
   jest.useFakeTimers({ now: 100_000 });
@@ -82,12 +94,9 @@ test("OperationPump duplicate start() is idempotent and never overlaps passes", 
 
 test("OperationPump repeated kick() while an immediate timer is armed does not duplicate runs or re-arm", async () => {
   let calls = 0;
-  const pump = new OperationPump({
-    engine: makeEngine(async () => {
-      calls++;
-      return [[]];
-    }),
-    holdsLease: () => true,
+  const pump = pumpOf(async () => {
+    calls++;
+    return [[]];
   });
 
   jest.useFakeTimers({ now: 100_000 });
@@ -129,13 +138,10 @@ test("OperationPump repeated kick() while an immediate timer is armed does not d
 test("OperationPump stop(0) returns immediately and clears pending retries cleanly", async () => {
   const gate = Promise.withResolvers<void>();
   let calls = 0;
-  const pump = new OperationPump({
-    engine: makeEngine(async () => {
-      calls++;
-      await gate.promise;
-      return [[]];
-    }),
-    holdsLease: () => true,
+  const pump = pumpOf(async () => {
+    calls++;
+    await gate.promise;
+    return [[]];
   });
 
   jest.useFakeTimers({ now: 100_000 });
@@ -170,30 +176,106 @@ test("OperationPump stop(0) returns immediately and clears pending retries clean
   }
 });
 
+test("the pump yields at the batch boundary, follows a near deadline and caps idle sleep", async () => {
+  const pending = [
+    { id: "one", due: 100_000 },
+    { id: "two", due: 100_000 },
+    { id: "three", due: 103_000 },
+  ];
+  const reads: number[] = [];
+  const steps: string[] = [];
+  // A due operation can have finished by the time the engine loads it.
+  const engine = makeEngine(async (statements) => {
+    if (statements.length === 1) {
+      reads.push(Date.now());
+      return [pending.slice(0, Number(statements[0]?.args?.$limit))];
+    }
+    const next = pending.shift();
+    if (!next) throw new Error("No operation is pending");
+    steps.push(next.id);
+    return statements.map(() => []);
+  });
+  const pump = new OperationPump({
+    engine,
+    holdsLease: () => true,
+    batchSize: 1,
+  });
+  jest.useFakeTimers({ now: 100_000 });
+  try {
+    pump.start();
+    await elapse(0);
+    const first = Date.now();
+    expect(steps).toEqual(["one"]);
+    await elapse(49);
+    expect(steps).toEqual(["one"]);
+    await elapse(1);
+    expect(steps).toEqual(["one", "two"]);
+    await elapse(103_000 - Date.now());
+    expect(steps).toEqual(["one", "two", "three"]);
+    await elapse(30_000);
+    expect(reads).toEqual([first, first + 50, 103_000, 133_000]);
+    pump.kick();
+    await elapse(0);
+    expect(reads).toHaveLength(5);
+    await pump.pass();
+    expect(reads).toHaveLength(6);
+    await elapse(30_000);
+    expect(reads).toHaveLength(7);
+  } finally {
+    await pump.stop();
+    jest.useRealTimers();
+  }
+});
+
+test("OperationPump.pass() never overlaps an in-flight kicked pass", async () => {
+  const gate = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  let active = 0;
+  let maxActive = 0;
+  let calls = 0;
+  const pump = pumpOf(async () => {
+    active++;
+    maxActive = Math.max(maxActive, active);
+    calls++;
+    if (calls === 1) {
+      started.resolve();
+      await gate.promise;
+    }
+    active--;
+    return [[]];
+  });
+  jest.useFakeTimers();
+  try {
+    pump.kick();
+    await elapse(0);
+    await started.promise;
+    const direct = pump.pass();
+    await elapse(5);
+    expect(maxActive).toBe(1);
+    gate.resolve();
+    await direct;
+    expect(maxActive).toBe(1);
+    expect(calls).toBe(2);
+  } finally {
+    await pump.stop();
+    jest.useRealTimers();
+  }
+});
+
 test("LeaseKeeper step() is a no-op after stop() and stop() aborts mid-renewal/mid-claim", async () => {
   // After stop(), step() performs no store operations.
   let calls = 0;
-  const idleStore: LeaseStore = {
-    claimLease: () => {
+  const counted =
+    <T>(reply: T) =>
+    () => {
       calls++;
-      return makeLease(1);
-    },
-    renewLease: () => {
-      calls++;
-      return makeLease(1);
-    },
-    releaseLease: () => {
-      calls++;
-      return true;
-    },
-    applyMigrations: () => {
-      calls++;
-      return true;
-    },
-  };
-  const stoppedKeeper = new LeaseKeeper({
-    store: idleStore,
-    holderId: "manager-a",
+      return reply;
+    };
+  const stoppedKeeper = keeperOf({
+    claimLease: counted(makeLease(1)),
+    renewLease: counted(makeLease(1)),
+    releaseLease: counted(true),
+    applyMigrations: counted(true),
   });
   await stoppedKeeper.stop();
   await stoppedKeeper.step();
@@ -203,17 +285,11 @@ test("LeaseKeeper step() is a no-op after stop() and stop() aborts mid-renewal/m
   // Stopping while a renewal fails must not re-claim a fresh lease.
   const renewGate = Promise.withResolvers<ManagerLease | null>();
   let claimCount = 0;
-  const midRenewalStore: LeaseStore = {
-    claimLease: () => {
-      claimCount++;
-      return makeLease(claimCount);
-    },
-    renewLease: () => renewGate.promise,
-    releaseLease: () => true,
-    applyMigrations: () => true,
-  };
   const midRenewal = new LeaseKeeper({
-    store: midRenewalStore,
+    store: leaseStore({
+      claimLease: () => makeLease(++claimCount),
+      renewLease: () => renewGate.promise,
+    }),
     holderId: "manager-a",
     ttlMs: 30_000,
     intervalMs: 10_000,
@@ -241,20 +317,19 @@ test("LeaseKeeper step() is a no-op after stop() and stop() aborts mid-renewal/m
   const claimGate = Promise.withResolvers<ManagerLease | null>();
   let migrations = 0;
   const released: number[] = [];
-  const midClaimStore: LeaseStore = {
-    claimLease: () => claimGate.promise,
-    renewLease: () => null,
-    releaseLease: (lease) => {
-      released.push(lease.fence);
-      return true;
-    },
-    applyMigrations: () => {
-      migrations++;
-      return true;
-    },
-  };
   const midClaim = new LeaseKeeper({
-    store: midClaimStore,
+    store: {
+      claimLease: () => claimGate.promise,
+      renewLease: () => null,
+      releaseLease: (lease) => {
+        released.push(lease.fence);
+        return true;
+      },
+      applyMigrations: () => {
+        migrations++;
+        return true;
+      },
+    },
     holderId: "manager-a",
     ttlMs: 30_000,
     intervalMs: 10_000,
@@ -282,13 +357,12 @@ test("LeaseKeeper identity-checked lease clearing does not clobber a newer lease
   const staleRenew = Promise.withResolvers<ManagerLease | null>();
   let renewCalls = 0;
   let claimCalls = 0;
-  const store: LeaseStore = {
-    claimLease: () => (++claimCalls === 1 ? lease1 : null),
-    renewLease: () => (++renewCalls === 1 ? staleRenew.promise : lease2),
-    releaseLease: () => true,
-    applyMigrations: () => true,
-  };
-  const keeper = new LeaseKeeper({ store, holderId: "manager-a" });
+  const keeper = keeperOf(
+    leaseStore({
+      claimLease: () => (++claimCalls === 1 ? lease1 : null),
+      renewLease: () => (++renewCalls === 1 ? staleRenew.promise : lease2),
+    }),
+  );
   await keeper.step();
   expect(keeper.lease).toBe(lease1);
 
@@ -306,16 +380,14 @@ test("LeaseKeeper identity-checked lease clearing does not clobber a newer lease
 test("LeaseKeeper concurrent stop() calls share a single releaseLease() and both wait for it", async () => {
   const releaseGate = Promise.withResolvers<boolean>();
   let releaseCalls = 0;
-  const store: LeaseStore = {
-    claimLease: () => makeLease(1),
-    renewLease: () => makeLease(1),
-    releaseLease: () => {
-      releaseCalls++;
-      return releaseGate.promise;
-    },
-    applyMigrations: () => true,
-  };
-  const keeper = new LeaseKeeper({ store, holderId: "manager-a" });
+  const keeper = keeperOf(
+    leaseStore({
+      releaseLease: () => {
+        releaseCalls++;
+        return releaseGate.promise;
+      },
+    }),
+  );
   await keeper.step();
   expect(keeper.lease?.fence).toBe(1);
 

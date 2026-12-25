@@ -2,17 +2,14 @@ import { expect, test } from "bun:test";
 import { brotliDecompressSync } from "node:zlib";
 import { createManagerApp, RateLimiter } from "./app.ts";
 
-function app() {
-  const seen: string[] = [];
-  const handler = async (request: Request) => {
-    seen.push(request.url);
-    return Response.json(
-      {},
-      { headers: { "Cache-Control": "public, max-age=60" } },
-    );
-  };
+const host = "ci-admin.example.test";
+type Assets = Parameters<typeof createManagerApp>[0]["assets"];
+type Handler = Parameters<typeof createManagerApp>[0]["fleet"];
+
+/** The manager with one handler behind every route. */
+function managerApp(handler: Handler, assets: Assets = new Map()) {
   const fetch = createManagerApp({
-    publicUrl: "https://ci-admin.example.test",
+    publicUrl: `https://${host}`,
     auth: handler,
     fleet: handler,
     operations: handler,
@@ -24,20 +21,54 @@ function app() {
     activity: handler,
     stream: handler,
     releases: handler,
-    assets: new Map(),
+    assets,
     ready: () => true,
     limits: {
       login: new RateLimiter(30, 60_000),
       denied: new RateLimiter(120, 60_000),
     },
   });
-  const send = (target: string) =>
-    fetch(
-      new Request(target, { headers: { Host: "ci-admin.example.test" } }),
-      "peer",
+  return (target: string, headers: Record<string, string> = {}) =>
+    fetch(new Request(target, { headers: { Host: host, ...headers } }), "peer");
+}
+
+function app() {
+  const seen: string[] = [];
+  const send = managerApp(async (request) => {
+    seen.push(request.url);
+    return Response.json(
+      {},
+      { headers: { "Cache-Control": "public, max-age=60" } },
     );
+  });
   return { seen, send };
 }
+
+const failing = (message: string) => async () => {
+  throw new Error(message);
+};
+
+/** A pool as the store lists it, with its runners in the first slots. */
+const listedPool = (
+  letter: string,
+  queue: number,
+  runners: Array<{ runnerId: string; plannedName: string; appId: string }>,
+  poolId = `pool-${letter}`,
+) => ({
+  poolId,
+  revision: 1,
+  queueId: `q-${queue}`,
+  queueKey: `ci-${letter}`,
+  region: "DE",
+  namePattern: `${letter}-%d`,
+  desiredVersion: "0.2.0",
+  runners: runners.map((runner, i) => ({
+    ...runner,
+    slot: i + 1,
+    releaseDigest: "sha256:fixture",
+    state: "ready",
+  })),
+});
 
 test("hands every handler a URL on PUBLIC_URL, whatever the request line says", async () => {
   const { seen, send } = app();
@@ -82,36 +113,18 @@ test("compresses static assets and large JSON responses when Accept-Encoding inc
         note: "runner capacity snapshot",
       })),
     };
-    const jsonHandler = async () => Response.json(largePayload);
-    const fetch = createManagerApp({
-      publicUrl: "https://ci-admin.example.test",
-      auth: jsonHandler,
-      fleet: jsonHandler,
-      operations: jsonHandler,
-      policies: jsonHandler,
-      metrics: jsonHandler,
-      usage: jsonHandler,
-      budgets: jsonHandler,
-      telemetry: jsonHandler,
-      activity: jsonHandler,
-      stream: jsonHandler,
-      releases: jsonHandler,
-      assets,
-      ready: () => true,
-      limits: {
-        login: new RateLimiter(30, 60_000),
-        denied: new RateLimiter(120, 60_000),
-      },
-    });
+    const request = managerApp(async () => Response.json(largePayload), assets);
     const send = (path: string, encoding?: string) =>
-      fetch(
-        new Request(`http://10.0.0.5:3000${path}`, {
-          headers: {
-            Host: "ci-admin.example.test",
-            ...(encoding ? { "Accept-Encoding": encoding } : {}),
-          },
-        }),
-        "peer",
+      request(
+        `http://10.0.0.5:3000${path}`,
+        encoding ? { "Accept-Encoding": encoding } : {},
+      );
+    const unzipped = async (
+      response: Response,
+      decompress: (body: Uint8Array<ArrayBuffer>) => Uint8Array,
+    ) =>
+      new TextDecoder().decode(
+        decompress(new Uint8Array(await response.arrayBuffer())),
       );
 
     const plainAsset = await send("/main-abcd1234.js");
@@ -121,20 +134,12 @@ test("compresses static assets and large JSON responses when Accept-Encoding inc
     const brAsset = await send("/main-abcd1234.js", "gzip, br");
     expect(brAsset.headers.get("Content-Encoding")).toBe("br");
     expect(brAsset.headers.get("Vary")).toContain("Accept-Encoding");
-    expect(
-      new TextDecoder().decode(
-        brotliDecompressSync(new Uint8Array(await brAsset.arrayBuffer())),
-      ),
-    ).toBe(js);
+    expect(await unzipped(brAsset, brotliDecompressSync)).toBe(js);
 
     const gzipAsset = await send("/main-abcd1234.js", "gzip");
     expect(gzipAsset.headers.get("Content-Encoding")).toBe("gzip");
     expect(gzipAsset.headers.get("Vary")).toContain("Accept-Encoding");
-    expect(
-      new TextDecoder().decode(
-        Bun.gunzipSync(new Uint8Array(await gzipAsset.arrayBuffer())),
-      ),
-    ).toBe(js);
+    expect(await unzipped(gzipAsset, Bun.gunzipSync)).toBe(js);
 
     const qPreferredGzip = await send(
       "/main-abcd1234.js",
@@ -148,13 +153,9 @@ test("compresses static assets and large JSON responses when Accept-Encoding inc
     const gzipApi = await send("/v1/fleet", "gzip");
     expect(gzipApi.headers.get("Content-Encoding")).toBe("gzip");
     expect(gzipApi.headers.get("Cache-Control")).toBe("private, no-store");
-    expect(
-      JSON.parse(
-        new TextDecoder().decode(
-          Bun.gunzipSync(new Uint8Array(await gzipApi.arrayBuffer())),
-        ),
-      ),
-    ).toEqual(largePayload);
+    expect(JSON.parse(await unzipped(gzipApi, Bun.gunzipSync))).toEqual(
+      largePayload,
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -178,9 +179,7 @@ test("stopping the control loop waits for a stuck pass only as long as it is tol
   const { ControlLoop } = await import("./loop.ts");
   const reading = Promise.withResolvers<void>();
   const stalled = Promise.withResolvers<never>();
-  const unexpected = async () => {
-    throw new Error("unexpected call during stalled read");
-  };
+  const unexpected = failing("unexpected call during stalled read");
   const loop = new ControlLoop({
     loop: {
       store: {
@@ -217,41 +216,22 @@ test("createFleetReader caps concurrent Bunny getOverview calls at 6 across over
   let peak = 0;
   let completed = 0;
   let triggeredSecondWave = false;
-  const makeRunners = (prefix: string, count: number) =>
-    Array.from({ length: count }, (_, i) => ({
-      runnerId: `${prefix}-runner-${i}`,
-      slot: i + 1,
-      plannedName: `${prefix}-${i}`,
-      appId: `${prefix}-app-${i}`,
-      releaseDigest: "sha256:fixture",
-      state: "ready",
-    }));
-  const poolA = {
-    poolId: "pool-a",
-    revision: 1,
-    queueId: "q-1",
-    queueKey: "ci-a",
-    region: "DE",
-    namePattern: "a-%d",
-    desiredVersion: "0.2.0",
-    runners: makeRunners("a", 12),
-  };
-  const poolB = {
-    poolId: "pool-b",
-    revision: 1,
-    queueId: "q-2",
-    queueKey: "ci-b",
-    region: "DE",
-    namePattern: "b-%d",
-    desiredVersion: "0.2.0",
-    runners: makeRunners("b", 12),
-  };
+  const poolOf12 = (letter: string, queue: number) =>
+    listedPool(
+      letter,
+      queue,
+      Array.from({ length: 12 }, (_, i) => ({
+        runnerId: `${letter}-runner-${i}`,
+        plannedName: `${letter}-${i}`,
+        appId: `${letter}-app-${i}`,
+      })),
+    );
+  const poolA = poolOf12("a", 1);
+  const poolB = poolOf12("b", 2);
   let secondWave: Promise<Awaited<ReturnType<typeof readPools>>> | undefined;
   const readPools = createFleetReader({
     store: {
-      runBatch: async () => {
-        throw new Error("unexpected supervisor read");
-      },
+      runBatch: failing("unexpected supervisor read"),
       listPools: (selection) =>
         selection === "*"
           ? [poolA, poolB]
@@ -279,12 +259,8 @@ test("createFleetReader caps concurrent Bunny getOverview calls at 6 across over
     },
     buildkite: {
       listAgents: async () => [],
-      getAgent: async () => {
-        throw new Error("unused");
-      },
-      getAgentStatus: async () => {
-        throw new Error("unused");
-      },
+      getAgent: failing("unused"),
+      getAgentStatus: failing("unused"),
     },
   });
   const [a] = await readPools({ poolIds: ["pool-a"] });
@@ -307,6 +283,8 @@ test("startup readiness serves 503 starting for API calls and auto-retrying HTML
     () => failed,
     ["old.example.org"],
   );
+  const boot = (path: string, headers = { Host: host }, handler = starting) =>
+    handler(new Request("http://10.0.0.5:3000" + path, { headers }));
   const alias = (path: string) =>
     starting(
       new Request("http://manager" + path, {
@@ -324,17 +302,11 @@ test("startup readiness serves 503 starting for API calls and auto-retrying HTML
   failed = false;
 
   // Rejects foreign Host even while booting.
-  const wrongHost = await starting(
-    new Request("http://10.0.0.5:3000/", { headers: { Host: "evil.example" } }),
-  );
-  expect(wrongHost.status).toBe(421);
+  expect((await boot("/", { Host: "evil.example" })).status).toBe(421);
 
   // Browser navigation gets an auto-retrying HTML Starting page.
-  const htmlRes = await starting(
-    new Request("http://10.0.0.5:3000/", {
-      headers: { Host: "ci-admin.example.test", Accept: "text/html" },
-    }),
-  );
+  const browser = { Host: host, Accept: "text/html" };
+  const htmlRes = await boot("/", browser);
   expect(htmlRes.status).toBe(503);
   expect(htmlRes.headers.get("Retry-After")).toBe("5");
   expect(htmlRes.headers.get("Content-Type")).toContain("text/html");
@@ -346,24 +318,17 @@ test("startup readiness serves 503 starting for API calls and auto-retrying HTML
     "https://ci-admin.example.test",
     () => true,
   );
-  const headers = { Host: "ci-admin.example.test" };
-  expect(
-    await (
-      await blocked(new Request("http://10.0.0.5:3000/", { headers }))
-    ).text(),
-  ).toContain("could not connect to its database");
-  expect(
-    await (
-      await blocked(new Request("http://10.0.0.5:3000/v1/session", { headers }))
-    ).json(),
-  ).toEqual({ error: "starting", reason: "startup-database-failed" });
+  const blockedAt = (path: string) => boot(path, { Host: host }, blocked);
+  expect(await (await blockedAt("/")).text()).toContain(
+    "could not connect to its database",
+  );
+  expect(await (await blockedAt("/v1/session")).json()).toEqual({
+    error: "starting",
+    reason: "startup-database-failed",
+  });
 
   // API calls and /readyz get structured 503 starting JSON.
-  const fleetRes = await starting(
-    new Request("http://10.0.0.5:3000/v1/fleet", {
-      headers: { Host: "ci-admin.example.test" },
-    }),
-  );
+  const fleetRes = await boot("/v1/fleet");
   expect(fleetRes.status).toBe(503);
   expect(fleetRes.headers.get("Retry-After")).toBe("5");
   expect(await fleetRes.json()).toEqual({
@@ -372,11 +337,7 @@ test("startup readiness serves 503 starting for API calls and auto-retrying HTML
   });
 
   for (const path of ["/v1/session", "/readyz"]) {
-    const res = await starting(
-      new Request(`http://10.0.0.5:3000${path}`, {
-        headers: { Host: "ci-admin.example.test" },
-      }),
-    );
+    const res = await boot(path);
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual({ error: "starting", reason: "starting" });
   }
@@ -453,47 +414,22 @@ test("startup readiness serves 503 starting for API calls and auto-retrying HTML
 
 test("createFleetReader settles promptly even when provider reads reject asynchronously", async () => {
   const { createFleetReader } = await import("./observe.ts");
-  const pool = {
-    poolId: "pool-reject",
-    revision: 1,
-    queueId: "q-1",
-    queueKey: "ci-a",
-    region: "DE",
-    namePattern: "a-%d",
-    desiredVersion: "0.2.0",
-    runners: [
-      {
-        runnerId: "r-1",
-        slot: 1,
-        plannedName: "a-1",
-        appId: "app-1",
-        releaseDigest: "sha256:fixture",
-        state: "ready",
-      },
-    ],
-  };
+  const pool = listedPool(
+    "a",
+    1,
+    [{ runnerId: "r-1", plannedName: "a-1", appId: "app-1" }],
+    "pool-reject",
+  );
   const readPools = createFleetReader({
     store: {
       listPools: () => [pool],
-      runBatch: async () => {
-        throw new Error("unexpected supervisor read");
-      },
+      runBatch: failing("unexpected supervisor read"),
     },
-    bunny: {
-      getOverview: async () => {
-        throw new Error("unexpected bunny crash");
-      },
-    },
+    bunny: { getOverview: failing("unexpected bunny crash") },
     buildkite: {
-      listAgents: async () => {
-        throw new Error("unexpected buildkite crash");
-      },
-      getAgent: async () => {
-        throw new Error("unexpected");
-      },
-      getAgentStatus: async () => {
-        throw new Error("unexpected");
-      },
+      listAgents: failing("unexpected buildkite crash"),
+      getAgent: failing("unexpected"),
+      getAgentStatus: failing("unexpected"),
     },
     responseBudgetMs: 2_000,
   });

@@ -1,7 +1,5 @@
 import { expect, jest, test } from "bun:test";
-import type { EngineDependencies } from "../../../packages/control/engine/engine.ts";
 import { ControlLoop } from "./loop.ts";
-import { OperationPump } from "./pump.ts";
 
 // Let the async pass and its finalizer settle before advancing to the next deadline.
 const nextTurn = setImmediate;
@@ -11,12 +9,26 @@ async function elapse(ms: number) {
   await settle();
 }
 
+const unexpected = async () => {
+  throw new Error("unexpected provider read");
+};
+
+/** Loop dependencies that record each pass and stop it before any read. */
+const loopOf = (passes: number[]) => ({
+  store: { runBatch: unexpected, submitOperation: unexpected },
+  lease: () => {
+    passes.push(Date.now());
+    return null;
+  },
+  buildkite: { listAgents: unexpected, getAgentStatus: unexpected },
+  writesEnabled: false,
+  verified: new Set<never>(),
+  now: () => Date.now(),
+});
+
 test("hints during a pass coalesce with rechecks without increasing collection frequency", async () => {
   const passes: number[] = [];
   const collections = { metrics: 0, costs: 0, analytics: 0 };
-  const unexpected = async () => {
-    throw new Error("unexpected provider read");
-  };
   const collector = (name: keyof typeof collections) => ({
     // Stop each background job at its first store read, before any provider work.
     store: {
@@ -30,17 +42,7 @@ test("hints during a pass coalesce with rechecks without increasing collection f
   });
   let leader = false;
   const loop = new ControlLoop({
-    loop: {
-      store: { runBatch: unexpected, submitOperation: unexpected },
-      lease: () => {
-        passes.push(Date.now());
-        return null;
-      },
-      buildkite: { listAgents: unexpected, getAgentStatus: unexpected },
-      writesEnabled: false,
-      verified: new Set(),
-      now: () => Date.now(),
-    },
+    loop: loopOf(passes),
     metrics: {
       ...collector("metrics"),
       bunny: {
@@ -123,21 +125,8 @@ test("hints during a pass coalesce with rechecks without increasing collection f
 
 test("a hint during an unhinted pass waits 30 seconds from that pass start", async () => {
   const passes: number[] = [];
-  const unexpected = async () => {
-    throw new Error("unexpected provider read");
-  };
   const loop = new ControlLoop({
-    loop: {
-      store: { runBatch: unexpected, submitOperation: unexpected },
-      lease: () => {
-        passes.push(Date.now());
-        return null;
-      },
-      buildkite: { listAgents: unexpected, getAgentStatus: unexpected },
-      writesEnabled: false,
-      verified: new Set(),
-      now: () => Date.now(),
-    },
+    loop: loopOf(passes),
     holdsLease: () => true,
     onSubmitted: () => {},
   });
@@ -155,125 +144,5 @@ test("a hint during an unhinted pass waits 30 seconds from that pass start", asy
   } finally {
     await loop.stop();
     jest.useRealTimers();
-  }
-});
-
-test("the pump yields at the batch boundary, follows a near deadline and caps idle sleep", async () => {
-  const pending = [
-    { id: "one", due: 100_000 },
-    { id: "two", due: 100_000 },
-    { id: "three", due: 103_000 },
-  ];
-  const reads: number[] = [];
-  const steps: string[] = [];
-  // A due operation can have finished by the time the engine loads it.
-  const unused = () => {
-    throw new Error("operation already finished");
-  };
-  const engine: EngineDependencies = {
-    bunny: { listApps: unused, getApp: unused, getOverview: unused },
-    bunnyWrite: { createRunnerApp: unused, deleteApp: unused },
-    buildkite: { listAgents: unused, getAgent: unused, getAgentStatus: unused },
-    buildkiteWrite: { pauseAgent: unused, resumeAgent: unused },
-    writesEnabled: false,
-    verified: new Set(),
-    terminationGracePeriodSeconds: 60,
-    openAgentToken: unused,
-    authorized: unused,
-    newId: unused,
-    now: () => Date.now(),
-    lease: () => ({ holderId: "leader", fence: 1 }),
-    store: {
-      runBatch: async (statements) => {
-        if (statements.length === 1) {
-          reads.push(Date.now());
-          return [pending.slice(0, Number(statements[0]!.args!.$limit))];
-        }
-        steps.push(pending.shift()!.id);
-        return statements.map(() => []);
-      },
-    },
-  };
-  const pump = new OperationPump({
-    engine,
-    holdsLease: () => true,
-    batchSize: 1,
-  });
-  jest.useFakeTimers({ now: 100_000 });
-  try {
-    pump.start();
-    await elapse(0);
-    const first = Date.now();
-    expect(steps).toEqual(["one"]);
-    await elapse(49);
-    expect(steps).toEqual(["one"]);
-    await elapse(1);
-    expect(steps).toEqual(["one", "two"]);
-    await elapse(103_000 - Date.now());
-    expect(steps).toEqual(["one", "two", "three"]);
-    await elapse(30_000);
-    expect(reads).toEqual([first, first + 50, 103_000, 133_000]);
-    pump.kick();
-    await elapse(0);
-    expect(reads).toHaveLength(5);
-    await pump.pass();
-    expect(reads).toHaveLength(6);
-    await elapse(30_000);
-    expect(reads).toHaveLength(7);
-  } finally {
-    await pump.stop();
-    jest.useRealTimers();
-  }
-});
-
-test("OperationPump.pass() never overlaps an in-flight kicked pass", async () => {
-  const gate = Promise.withResolvers<void>();
-  const started = Promise.withResolvers<void>();
-  let active = 0;
-  let maxActive = 0;
-  let calls = 0;
-  const unused = () => {
-    throw new Error("unused");
-  };
-  const engine: EngineDependencies = {
-    bunny: { listApps: unused, getApp: unused, getOverview: unused },
-    bunnyWrite: { createRunnerApp: unused, deleteApp: unused },
-    buildkite: { listAgents: unused, getAgent: unused, getAgentStatus: unused },
-    buildkiteWrite: { pauseAgent: unused, resumeAgent: unused },
-    writesEnabled: false,
-    verified: new Set(),
-    terminationGracePeriodSeconds: 60,
-    openAgentToken: unused,
-    authorized: unused,
-    newId: unused,
-    now: () => Date.now(),
-    lease: () => ({ holderId: "leader", fence: 1 }),
-    store: {
-      runBatch: async () => {
-        active++;
-        maxActive = Math.max(maxActive, active);
-        calls++;
-        if (calls === 1) {
-          started.resolve();
-          await gate.promise;
-        }
-        active--;
-        return [[]];
-      },
-    },
-  };
-  const pump = new OperationPump({ engine, holdsLease: () => true });
-  try {
-    pump.kick();
-    await started.promise;
-    const direct = pump.pass();
-    await Bun.sleep(5);
-    expect(maxActive).toBe(1);
-    gate.resolve();
-    await direct;
-    expect(maxActive).toBe(1);
-    expect(calls).toBe(2);
-  } finally {
-    await pump.stop();
   }
 });

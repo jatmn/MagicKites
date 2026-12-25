@@ -1,8 +1,29 @@
 import { expect, test } from "bun:test";
 import { GitHubGrants } from "../auth/grants.ts";
-import { setBudgetPolicy } from "../../../packages/control/store/budget.ts";
+import type { BudgetMode } from "../../../packages/control/budget/budget.ts";
+import {
+  setBudgetPolicy,
+  type BudgetScopeKey,
+} from "../../../packages/control/store/budget.ts";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
 import { createBudgetRoutes } from "./budgets.ts";
+
+const pool = (id: string) => ({ kind: "pool", id }) as const;
+
+/** A hold latched one second into a period. */
+const exhausted = (
+  mode: string,
+  periodStartMs: number,
+  spendMicrodollars: number,
+) => ({
+  mode,
+  latchedAtMs: periodStartMs + 1_000,
+  periodStartMs,
+  policyRevision: 1,
+  reason: "exhausted",
+  spendMicrodollars,
+  coveredThroughMs: periodStartMs + 1_000,
+});
 
 test("GET /v1/budgets derives utilizationRatio, remainingMicrodollars, and holdFromPriorPeriod safely", async () => {
   const now = Date.UTC(2027, 1, 15, 12, 0, 0);
@@ -32,83 +53,37 @@ test("GET /v1/budgets derives utilizationRatio, remainingMicrodollars, and holdF
       })),
     );
 
-    await setBudgetPolicy(store, {
-      scope: { kind: "fleet", id: "*" },
-      expectedRevision: 0,
-      mode: "block",
-      limitMicrodollars: 1_000_000,
-      reserveMicrodollars: 100_000,
-      warningMicrodollars: null,
-      runnerAllowanceMicrodollars: 50_000,
-      actorId: "1234",
-      now,
-    });
-    await setBudgetPolicy(store, {
-      scope: { kind: "pool", id: "pool-ok" },
-      expectedRevision: 0,
-      mode: "warn",
-      limitMicrodollars: 500_000,
-      reserveMicrodollars: 0,
-      warningMicrodollars: null,
-      runnerAllowanceMicrodollars: 0,
-      actorId: "1234",
-      now,
-    });
-    await setBudgetPolicy(store, {
-      scope: { kind: "pool", id: "pool-reserve" },
-      expectedRevision: 0,
-      mode: "warn",
-      limitMicrodollars: 500_000,
-      reserveMicrodollars: 150_000,
-      warningMicrodollars: null,
-      runnerAllowanceMicrodollars: 0,
-      actorId: "1234",
-      now,
-    });
-    await setBudgetPolicy(store, {
-      scope: { kind: "pool", id: "pool-incomplete" },
-      expectedRevision: 0,
-      mode: "block",
-      limitMicrodollars: 500_000,
-      reserveMicrodollars: 0,
-      warningMicrodollars: null,
-      runnerAllowanceMicrodollars: 0,
-      actorId: "1234",
-      now,
-    });
-    await setBudgetPolicy(store, {
-      scope: { kind: "pool", id: "pool-wrong-period" },
-      expectedRevision: 0,
-      mode: "block",
-      limitMicrodollars: 100_000,
-      reserveMicrodollars: 0,
-      warningMicrodollars: null,
-      runnerAllowanceMicrodollars: 0,
-      actorId: "1234",
-      now,
-    });
-    await setBudgetPolicy(store, {
-      scope: { kind: "pool", id: "pool-over" },
-      expectedRevision: 0,
-      mode: "shutdown",
-      limitMicrodollars: 200_000,
-      reserveMicrodollars: 0,
-      warningMicrodollars: null,
-      runnerAllowanceMicrodollars: 0,
-      actorId: "1234",
-      now,
-    });
-    await setBudgetPolicy(store, {
-      scope: { kind: "pool", id: "pool-zero" },
-      expectedRevision: 0,
-      mode: "block",
-      limitMicrodollars: 0,
-      reserveMicrodollars: 0,
-      warningMicrodollars: null,
-      runnerAllowanceMicrodollars: 0,
-      actorId: "1234",
-      now,
-    });
+    const setPolicy = (
+      scope: BudgetScopeKey,
+      mode: BudgetMode,
+      limitMicrodollars: number,
+      reserveMicrodollars = 0,
+      runnerAllowanceMicrodollars = 0,
+    ) =>
+      setBudgetPolicy(store, {
+        scope,
+        expectedRevision: 0,
+        mode,
+        limitMicrodollars,
+        reserveMicrodollars,
+        warningMicrodollars: null,
+        runnerAllowanceMicrodollars,
+        actorId: "1234",
+        now,
+      });
+    await setPolicy(
+      { kind: "fleet", id: "*" },
+      "block",
+      1_000_000,
+      100_000,
+      50_000,
+    );
+    await setPolicy(pool("pool-ok"), "warn", 500_000);
+    await setPolicy(pool("pool-reserve"), "warn", 500_000, 150_000);
+    await setPolicy(pool("pool-incomplete"), "block", 500_000);
+    await setPolicy(pool("pool-wrong-period"), "block", 100_000);
+    await setPolicy(pool("pool-over"), "shutdown", 200_000);
+    await setPolicy(pool("pool-zero"), "block", 0);
 
     const stateStatement = (
       kind: string,
@@ -130,98 +105,56 @@ test("GET /v1/budgets derives utilizationRatio, remainingMicrodollars, and holdF
       },
     });
 
+    // Complete current-period usage, unless the case says otherwise.
+    const spent = (spendMicrodollars: number, changes: object = {}) => ({
+      periodStartMs: febStart,
+      coveredThroughMs: now - 60_000,
+      spendMicrodollars,
+      complete: true,
+      source: "validated-estimate",
+      ...changes,
+    });
     await store.runBatch([
       // Fleet: complete current-period spend (250k) + active reservation (50k) against 1M limit, with a prior-period hold.
       stateStatement(
         "fleet",
         "*",
-        {
-          mode: "block",
-          latchedAtMs: janStart + 1_000,
-          periodStartMs: janStart,
-          policyRevision: 1,
-          reason: "exhausted",
-          spendMicrodollars: 1_000_000,
-          coveredThroughMs: janStart + 1_000,
-        },
-        {
-          periodStartMs: febStart,
-          coveredThroughMs: now - 60_000,
-          spendMicrodollars: 250_000,
-          complete: true,
-          source: "validated-estimate",
-        },
+        exhausted("block", janStart, 1_000_000),
+        spent(250_000),
       ),
       // pool-ok: complete current-period spend (100k) + active reservation (50k) against 500k limit, no hold.
-      stateStatement("pool", "pool-ok", null, {
-        periodStartMs: febStart,
-        coveredThroughMs: now - 60_000,
-        spendMicrodollars: 100_000,
-        complete: true,
-        source: "validated-estimate",
-      }),
+      stateStatement("pool", "pool-ok", null, spent(100_000)),
       // pool-reserve: warn-mode pool with 150k reserve and 100k spend against 500k limit -> 400k remaining
       // (warn mode applies no reserve headroom during admission).
-      stateStatement("pool", "pool-reserve", null, {
-        periodStartMs: febStart,
-        coveredThroughMs: now - 60_000,
-        spendMicrodollars: 100_000,
-        complete: true,
-        source: "validated-estimate",
-      }),
+      stateStatement("pool", "pool-reserve", null, spent(100_000)),
       // pool-incomplete: incomplete usage (complete: false) must not report 0% used / 100% remaining.
-      stateStatement("pool", "pool-incomplete", null, {
-        periodStartMs: febStart,
-        coveredThroughMs: now - 60_000,
-        spendMicrodollars: 0,
-        complete: false,
-        source: "validated-estimate",
-      }),
+      stateStatement(
+        "pool",
+        "pool-incomplete",
+        null,
+        spent(0, { complete: false }),
+      ),
       // pool-wrong-period: prior-month usage must not report current-month utilization.
-      stateStatement("pool", "pool-wrong-period", null, {
-        periodStartMs: janStart,
-        coveredThroughMs: janStart + 60_000,
-        spendMicrodollars: 90_000,
-        complete: true,
-        source: "validated-estimate",
-      }),
+      stateStatement(
+        "pool",
+        "pool-wrong-period",
+        null,
+        spent(90_000, {
+          periodStartMs: janStart,
+          coveredThroughMs: janStart + 60_000,
+        }),
+      ),
       // pool-over: overspent (250k on 200k limit) with a current-period hold.
       stateStatement(
         "pool",
         "pool-over",
-        {
-          mode: "shutdown",
-          latchedAtMs: febStart + 1_000,
-          periodStartMs: febStart,
-          policyRevision: 1,
-          reason: "exhausted",
-          spendMicrodollars: 250_000,
-          coveredThroughMs: febStart + 1_000,
-        },
-        {
-          periodStartMs: febStart,
-          coveredThroughMs: now - 60_000,
-          spendMicrodollars: 250_000,
-          complete: true,
-          source: "validated-estimate",
-        },
+        exhausted("shutdown", febStart, 250_000),
+        spent(250_000),
       ),
       // pool-zero: zero limit leaves utilizationRatio null and remainingMicrodollars 0.
-      stateStatement("pool", "pool-zero", null, {
-        periodStartMs: febStart,
-        coveredThroughMs: now - 60_000,
-        spendMicrodollars: 0,
-        complete: true,
-        source: "validated-estimate",
-      }),
+      stateStatement("pool", "pool-zero", null, spent(0)),
       // pool-nolimit: no limit configured leaves utilizationRatio and remainingMicrodollars null.
-      stateStatement("pool", "pool-nolimit", null, {
-        periodStartMs: febStart,
-        coveredThroughMs: now - 60_000,
-        spendMicrodollars: 50_000,
-        complete: true,
-        source: "validated-estimate",
-      }),
+      stateStatement("pool", "pool-nolimit", null, spent(50_000)),
       {
         sql: `INSERT INTO operations (id, pool_id, request_key, request_hash, expected_revision, kind, affects_capacity,
                 target_json, initiator_type, initiator_id, reason, policy_revision, phase, next_at, deadline)
@@ -265,47 +198,22 @@ test("GET /v1/budgets derives utilizationRatio, remainingMicrodollars, and holdF
       ]),
     );
 
-    // Fleet: 1_000_000 limit - 100_000 reserve - 250_000 spend - 50_000 reserved = 600_000 spendable remaining.
-    expect(byKey.get("fleet")).toMatchObject({
-      utilizationRatio: 0.3,
-      remainingMicrodollars: 600_000,
-      holdFromPriorPeriod: true,
-    });
-    expect(byKey.get("pool-ok")).toMatchObject({
-      utilizationRatio: 0.3,
-      remainingMicrodollars: 350_000,
-      holdFromPriorPeriod: false,
-    });
-    expect(byKey.get("pool-reserve")).toMatchObject({
-      utilizationRatio: 0.2,
-      remainingMicrodollars: 400_000,
-      holdFromPriorPeriod: false,
-    });
-    expect(byKey.get("pool-incomplete")).toMatchObject({
-      utilizationRatio: null,
-      remainingMicrodollars: null,
-      holdFromPriorPeriod: false,
-    });
-    expect(byKey.get("pool-wrong-period")).toMatchObject({
-      utilizationRatio: null,
-      remainingMicrodollars: null,
-      holdFromPriorPeriod: false,
-    });
-    expect(byKey.get("pool-over")).toMatchObject({
-      utilizationRatio: 1.25,
-      remainingMicrodollars: 0,
-      holdFromPriorPeriod: false,
-    });
-    expect(byKey.get("pool-zero")).toMatchObject({
-      utilizationRatio: null,
-      remainingMicrodollars: 0,
-      holdFromPriorPeriod: false,
-    });
-    expect(byKey.get("pool-nolimit")).toMatchObject({
-      utilizationRatio: null,
-      remainingMicrodollars: null,
-      holdFromPriorPeriod: false,
-    });
+    for (const [key, ratio, remaining, prior] of [
+      // Fleet: 1_000_000 limit - 100_000 reserve - 250_000 spend - 50_000 reserved = 600_000 spendable remaining.
+      ["fleet", 0.3, 600_000, true],
+      ["pool-ok", 0.3, 350_000, false],
+      ["pool-reserve", 0.2, 400_000, false],
+      ["pool-incomplete", null, null, false],
+      ["pool-wrong-period", null, null, false],
+      ["pool-over", 1.25, 0, false],
+      ["pool-zero", null, 0, false],
+      ["pool-nolimit", null, null, false],
+    ] as const)
+      expect(byKey.get(key), key).toMatchObject({
+        utilizationRatio: ratio,
+        remainingMicrodollars: remaining,
+        holdFromPriorPeriod: prior,
+      });
   } finally {
     store.close();
   }
