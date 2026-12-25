@@ -365,6 +365,16 @@ const agentReply = (
     { headers },
   );
 
+/** The analytics read of one agent, with only the fields that query selects. */
+const agentJobsReply = (
+  agent: { connectedAt: string; jobs: object; id?: string },
+  errors?: unknown[],
+) =>
+  Response.json({
+    data: { agent: { id: graphqlId, uuid: firstId, ...agent } },
+    errors,
+  });
+
 const jobEdges = (nodes: unknown[]) => nodes.map((node) => ({ node }));
 
 const unexpectedRead = () => new Response("unexpected", { status: 500 });
@@ -579,7 +589,7 @@ test("reads completed command facts only from the requested Buildkite registrati
       expect(body.query).toContain(
         "label url exitStatus signal signalReason step { key }",
       );
-      return agentReply({
+      return agentJobsReply({
         connectedAt: runnableAt,
         jobs: {
           pageInfo: { hasNextPage: true },
@@ -1203,7 +1213,7 @@ test("lists and reads real Buildkite REST agent payloads without graphql_id and 
       }
       const payload = await graphql(request);
       if (payload.query.includes("AgentAnalyticsJobs")) {
-        return agentReply({
+        return agentJobsReply({
           id: derivedFirstGraphqlId,
           connectedAt: "2026-11-28T07:00:00Z",
           jobs: { pageInfo: { hasNextPage: false }, edges: [] },
@@ -2130,7 +2140,7 @@ function canceledAgentJobs(errors: unknown[]) {
     pipeline: { ...finishedNode.pipeline, repository: null },
   };
   const jobs = { pageInfo: { hasNextPage: false }, edges: jobEdges([node]) };
-  return agentReply({ connectedAt: startedAt, jobs }, { errors });
+  return agentJobsReply({ connectedAt: startedAt, jobs }, errors);
 }
 
 test("a GraphQL error only on the build's cancel actor keeps the agent's jobs without an actor", async () => {
