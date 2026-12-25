@@ -21,7 +21,7 @@
       "unicorn(consistent-function-scoping)": 1
     },
     "apps/manager/fleet/fleet-model.test.ts": {
-      "typescript(no-non-null-assertion)": 89,
+      "typescript(no-non-null-assertion)": 59,
       "unicorn(consistent-function-scoping)": 1,
       "unicorn(prefer-array-find)": 1
     },
