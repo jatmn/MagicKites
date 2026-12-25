@@ -2900,6 +2900,18 @@ const fixedScaling = (fixedCount: number, shutdownQuietMinutes = 10) => ({
   runnerRefreshMinutes: null,
 });
 
+/** The first save of pool-b's configuration is refused for this field. */
+const refusesConfiguration =
+  (user: Awaited<ReturnType<typeof signedIn>>) =>
+  async (change: object, field: string) =>
+    expect(
+      await user.put(
+        "/v1/pools/pool-b/configuration",
+        { revision: 0, ...change },
+        400,
+      ),
+    ).toMatchObject({ error: "invalid-field", field });
+
 const newPool = {
   id: "pool-c",
   clusterId: "1f7a3c2e-1b2d-4e5f-8a9b-0c1d2e3f4a5b",
@@ -8801,10 +8813,7 @@ test("pool configuration API validates and persists extra containers and persist
   });
   const user = await signedIn(f.send);
   const config = "/v1/pools/pool-b/configuration";
-  const refuses = async (change: object, field: string) =>
-    expect(
-      await user.put(config, { revision: 0, ...change }, 400),
-    ).toMatchObject({ error: "invalid-field", field });
+  const refuses = refusesConfiguration(user);
   const postgres = {
     name: "postgres",
     registryId: "dockerhub",
@@ -8979,14 +8988,7 @@ test("pool create and configuration routes reject multi-agent spawn > 1 while st
     }),
   );
   const user = await signedIn(f.send);
-  const refuses = async (change: object, field: string) =>
-    expect(
-      await user.put(
-        "/v1/pools/pool-b/configuration",
-        { revision: 0, ...change },
-        400,
-      ),
-    ).toMatchObject({ error: "invalid-field", field });
+  const refuses = refusesConfiguration(user);
 
   // Existing legacy row still reads cleanly with spawn stripped.
   const cfgBody = await user.get("/v1/pools/pool-b/configuration");
