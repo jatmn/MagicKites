@@ -103,512 +103,155 @@ function requireToken(name: string): ThemeTokenPair {
   return pair;
 }
 
-const contrastChecks: ReadonlyArray<{
-  fg: string;
-  bg: string;
-  min: number;
-  label: string;
-}> = [
+type ContrastPair = readonly [fg: string, bg: string, label: string];
+
+const textPairs: readonly ContrastPair[] = [
   // Body & muted text (WCAG AA >= 4.5:1)
-  { fg: "--ink", bg: "--page", min: 4.5, label: "Primary text on page" },
-  { fg: "--ink", bg: "--paper", min: 4.5, label: "Primary text on card/panel" },
-  {
-    fg: "--ink",
-    bg: "--surface",
-    min: 4.5,
-    label: "Primary text on inset surface",
-  },
-  {
-    fg: "--ink",
-    bg: "--input-bg",
-    min: 4.5,
-    label: "Input text on input background",
-  },
-  {
-    fg: "--ink",
-    bg: "--control",
-    min: 4.5,
-    label: "Secondary button and help tip text on control fill",
-  },
-  {
-    fg: "--ink",
-    bg: "--warn-soft",
-    min: 4.5,
-    label: "Alert body text on warning surface",
-  },
-  {
-    fg: "--ink",
-    bg: "--error-soft",
-    min: 4.5,
-    label: "Alert body text on critical surface",
-  },
-  { fg: "--muted", bg: "--page", min: 4.5, label: "Muted text on page" },
-  { fg: "--muted", bg: "--paper", min: 4.5, label: "Muted text on card/panel" },
-  {
-    fg: "--muted",
-    bg: "--surface",
-    min: 4.5,
-    label: "Muted text on inset surface",
-  },
-  {
-    fg: "--muted",
-    bg: "--input-bg",
-    min: 4.5,
-    label: "Placeholder/muted text on input background",
-  },
+  ["--ink", "--page", "Primary text on page"],
+  ["--ink", "--paper", "Primary text on card/panel"],
+  ["--ink", "--surface", "Primary text on inset surface"],
+  ["--ink", "--input-bg", "Input text on input background"],
+  ["--ink", "--control", "Secondary button and help tip text on control fill"],
+  ["--ink", "--warn-soft", "Alert body text on warning surface"],
+  ["--ink", "--error-soft", "Alert body text on critical surface"],
+  ["--muted", "--page", "Muted text on page"],
+  ["--muted", "--paper", "Muted text on card/panel"],
+  ["--muted", "--surface", "Muted text on inset surface"],
+  ["--muted", "--input-bg", "Placeholder/muted text on input background"],
 
   // Sidebar text (WCAG AA >= 4.5:1)
-  {
-    fg: "--sidebar-ink",
-    bg: "--sidebar",
-    min: 4.5,
-    label: "Sidebar primary text",
-  },
-  {
-    fg: "--sidebar-ink",
-    bg: "--sidebar-surface",
-    min: 4.5,
-    label: "Sidebar role chip text",
-  },
-  {
-    fg: "--sidebar-ink",
-    bg: "--sidebar-hover",
-    min: 4.5,
-    label: "Sidebar hovered link text",
-  },
-  {
-    fg: "--sidebar-ink",
-    bg: "--sidebar-control-bg",
-    min: 4.5,
-    label: "Sidebar theme select text",
-  },
-  {
-    fg: "--sidebar-muted",
-    bg: "--sidebar",
-    min: 4.5,
-    label: "Sidebar nav link & label text",
-  },
-  {
-    fg: "--sidebar-active-ink",
-    bg: "--sidebar-active-bg",
-    min: 4.5,
-    label: "Sidebar active nav link text",
-  },
-  {
-    fg: "--accent",
-    bg: "--sidebar",
-    min: 4.5,
-    label: "Sidebar ghost/sign-out link text",
-  },
+  ["--sidebar-ink", "--sidebar", "Sidebar primary text"],
+  ["--sidebar-ink", "--sidebar-surface", "Sidebar role chip text"],
+  ["--sidebar-ink", "--sidebar-hover", "Sidebar hovered link text"],
+  ["--sidebar-ink", "--sidebar-control-bg", "Sidebar theme select text"],
+  ["--sidebar-muted", "--sidebar", "Sidebar nav link & label text"],
+  [
+    "--sidebar-active-ink",
+    "--sidebar-active-bg",
+    "Sidebar active nav link text",
+  ],
+  ["--accent", "--sidebar", "Sidebar ghost/sign-out link text"],
 
   // Actions: primary, secondary, destructive
-  {
-    fg: "--action-ink",
-    bg: "--action",
-    min: 4.5,
-    label: "Primary button text",
-  },
-  {
-    fg: "--action-ink",
-    bg: "--action-hover",
-    min: 4.5,
-    label: "Primary button hover text",
-  },
-  {
-    fg: "--action",
-    bg: "--paper",
-    min: 3.0,
-    label: "Primary button boundary on card",
-  },
-  {
-    fg: "--action",
-    bg: "--surface",
-    min: 3.0,
-    label: "Primary button boundary on inset",
-  },
-  {
-    fg: "--danger-ink",
-    bg: "--danger",
-    min: 4.5,
-    label: "Destructive button text",
-  },
-  {
-    fg: "--danger-ink",
-    bg: "--danger-hover",
-    min: 4.5,
-    label: "Destructive button hover text",
-  },
-  {
-    fg: "--danger",
-    bg: "--paper",
-    min: 3.0,
-    label: "Destructive button boundary on card",
-  },
-  {
-    fg: "--danger",
-    bg: "--surface",
-    min: 3.0,
-    label: "Destructive button boundary on inset",
-  },
+  ["--action-ink", "--action", "Primary button text"],
+  ["--action-ink", "--action-hover", "Primary button hover text"],
+  ["--danger-ink", "--danger", "Destructive button text"],
+  ["--danger-ink", "--danger-hover", "Destructive button hover text"],
 
   // Status text (WCAG AA >= 4.5:1)
-  { fg: "--accent", bg: "--page", min: 4.5, label: "Good/accent text on page" },
-  {
-    fg: "--accent",
-    bg: "--paper",
-    min: 4.5,
-    label: "Good/accent text on card",
-  },
-  {
-    fg: "--accent",
-    bg: "--surface",
-    min: 4.5,
-    label: "Good/accent text on inset",
-  },
-  {
-    fg: "--accent",
-    bg: "--accent-soft",
-    min: 4.5,
-    label: "Good badge/pill text",
-  },
-  { fg: "--info", bg: "--page", min: 4.5, label: "Active/info text on page" },
-  { fg: "--info", bg: "--paper", min: 4.5, label: "Active/info text on card" },
-  {
-    fg: "--info",
-    bg: "--surface",
-    min: 4.5,
-    label: "Active/info text on inset",
-  },
-  {
-    fg: "--info",
-    bg: "--info-soft",
-    min: 4.5,
-    label: "Active badge/notice text",
-  },
-  {
-    fg: "--warn",
-    bg: "--page",
-    min: 4.5,
-    label: "Attention/warn text on page",
-  },
-  {
-    fg: "--warn",
-    bg: "--paper",
-    min: 4.5,
-    label: "Attention/warn text on card",
-  },
-  {
-    fg: "--warn",
-    bg: "--surface",
-    min: 4.5,
-    label: "Attention/warn text on inset",
-  },
-  {
-    fg: "--warn",
-    bg: "--warn-soft",
-    min: 4.5,
-    label: "Attention badge/notice text",
-  },
-  {
-    fg: "--quiet",
-    bg: "--page",
-    min: 4.5,
-    label: "Inactive/quiet text on page",
-  },
-  {
-    fg: "--quiet",
-    bg: "--paper",
-    min: 4.5,
-    label: "Inactive/quiet text on card",
-  },
-  {
-    fg: "--quiet",
-    bg: "--surface",
-    min: 4.5,
-    label: "Inactive/quiet text on inset",
-  },
-  {
-    fg: "--quiet",
-    bg: "--quiet-soft",
-    min: 4.5,
-    label: "Inactive badge/pill text",
-  },
-  {
-    fg: "--error",
-    bg: "--page",
-    min: 4.5,
-    label: "Critical/error text on page",
-  },
-  {
-    fg: "--error",
-    bg: "--paper",
-    min: 4.5,
-    label: "Critical/error text on card",
-  },
-  {
-    fg: "--error",
-    bg: "--surface",
-    min: 4.5,
-    label: "Critical/error text on inset",
-  },
-  {
-    fg: "--error",
-    bg: "--error-soft",
-    min: 4.5,
-    label: "Critical badge/notice text",
-  },
+  ["--accent", "--page", "Good/accent text on page"],
+  ["--accent", "--paper", "Good/accent text on card"],
+  ["--accent", "--surface", "Good/accent text on inset"],
+  ["--accent", "--accent-soft", "Good badge/pill text"],
+  ["--info", "--page", "Active/info text on page"],
+  ["--info", "--paper", "Active/info text on card"],
+  ["--info", "--surface", "Active/info text on inset"],
+  ["--info", "--info-soft", "Active badge/notice text"],
+  ["--warn", "--page", "Attention/warn text on page"],
+  ["--warn", "--paper", "Attention/warn text on card"],
+  ["--warn", "--surface", "Attention/warn text on inset"],
+  ["--warn", "--warn-soft", "Attention badge/notice text"],
+  ["--quiet", "--page", "Inactive/quiet text on page"],
+  ["--quiet", "--paper", "Inactive/quiet text on card"],
+  ["--quiet", "--surface", "Inactive/quiet text on inset"],
+  ["--quiet", "--quiet-soft", "Inactive badge/pill text"],
+  ["--error", "--page", "Critical/error text on page"],
+  ["--error", "--paper", "Critical/error text on card"],
+  ["--error", "--surface", "Critical/error text on inset"],
+  ["--error", "--error-soft", "Critical badge/notice text"],
 
   // Notices and digest pills can contain secondary text or links.
   ...["--warn-soft", "--error-soft", "--info-soft", "--quiet-soft"].flatMap(
     (bg) =>
-      ["--muted", "--accent"].map((fg) => ({
+      ["--muted", "--accent"].map((fg): ContrastPair => [
         fg,
         bg,
-        min: 4.5,
-        label: "Secondary text or link on a tinted surface",
-      })),
+        "Secondary text or link on a tinted surface",
+      ]),
   ),
+];
+
+const boundaryPairs: readonly ContrastPair[] = [
+  // Primary and destructive button boundaries (WCAG 1.4.11 >= 3.0:1)
+  ["--action", "--paper", "Primary button boundary on card"],
+  ["--action", "--surface", "Primary button boundary on inset"],
+  ["--danger", "--paper", "Destructive button boundary on card"],
+  ["--danger", "--surface", "Destructive button boundary on inset"],
 
   // Meaningful control boundaries (WCAG 1.4.11 >= 3.0:1). Decorative
   // separators do not identify a control or convey a state.
-  {
-    fg: "--field-border",
-    bg: "--page",
-    min: 3.0,
-    label: "Control border on page",
-  },
-  {
-    fg: "--field-border",
-    bg: "--paper",
-    min: 3.0,
-    label: "Control/input border on card",
-  },
-  {
-    fg: "--field-border",
-    bg: "--surface",
-    min: 3.0,
-    label: "Control/input border on inset",
-  },
-  {
-    fg: "--field-border",
-    bg: "--input-bg",
-    min: 3.0,
-    label: "Input border on input background",
-  },
-  {
-    fg: "--field-border",
-    bg: "--control",
-    min: 3.0,
-    label: "Secondary button border on control fill",
-  },
-  {
-    fg: "--sidebar-control-border",
-    bg: "--sidebar",
-    min: 3.0,
-    label: "Sidebar select border on sidebar",
-  },
-  {
-    fg: "--sidebar-control-border",
-    bg: "--sidebar-control-bg",
-    min: 3.0,
-    label: "Sidebar select border on select bg",
-  },
-  {
-    fg: "--sidebar-active-border",
-    bg: "--sidebar",
-    min: 3.0,
-    label: "Sidebar active item border on sidebar",
-  },
-  {
-    fg: "--sidebar-active-border",
-    bg: "--sidebar-active-bg",
-    min: 3.0,
-    label: "Sidebar active item border on active fill",
-  },
+  ["--field-border", "--page", "Control border on page"],
+  ["--field-border", "--paper", "Control/input border on card"],
+  ["--field-border", "--surface", "Control/input border on inset"],
+  ["--field-border", "--input-bg", "Input border on input background"],
+  ["--field-border", "--control", "Secondary button border on control fill"],
+  ["--sidebar-control-border", "--sidebar", "Sidebar select border on sidebar"],
+  [
+    "--sidebar-control-border",
+    "--sidebar-control-bg",
+    "Sidebar select border on select bg",
+  ],
+  [
+    "--sidebar-active-border",
+    "--sidebar",
+    "Sidebar active item border on sidebar",
+  ],
+  [
+    "--sidebar-active-border",
+    "--sidebar-active-bg",
+    "Sidebar active item border on active fill",
+  ],
 
   // Focus ring (WCAG 1.4.11 >= 3.0:1)
-  { fg: "--focus", bg: "--page", min: 3.0, label: "Focus ring on page" },
-  { fg: "--focus", bg: "--paper", min: 3.0, label: "Focus ring on card" },
-  { fg: "--focus", bg: "--surface", min: 3.0, label: "Focus ring on inset" },
-  { fg: "--focus", bg: "--sidebar", min: 3.0, label: "Focus ring on sidebar" },
-  { fg: "--focus", bg: "--input-bg", min: 3.0, label: "Focus ring on input" },
+  ["--focus", "--page", "Focus ring on page"],
+  ["--focus", "--paper", "Focus ring on card"],
+  ["--focus", "--surface", "Focus ring on inset"],
+  ["--focus", "--sidebar", "Focus ring on sidebar"],
+  ["--focus", "--input-bg", "Focus ring on input"],
 
   // Selection indicators and switch tracks (WCAG 1.4.11 >= 3.0:1)
-  {
-    fg: "--accent-border",
-    bg: "--page",
-    min: 3.0,
-    label: "Good border on page",
-  },
-  {
-    fg: "--accent-border",
-    bg: "--paper",
-    min: 3.0,
-    label: "Good border on card",
-  },
-  {
-    fg: "--accent-border",
-    bg: "--surface",
-    min: 3.0,
-    label: "Good border on inset",
-  },
-  {
-    fg: "--accent-border",
-    bg: "--accent-soft",
-    min: 3.0,
-    label: "Good border on good fill",
-  },
-  {
-    fg: "--warn-border",
-    bg: "--page",
-    min: 3.0,
-    label: "Attention border on page",
-  },
-  {
-    fg: "--warn-border",
-    bg: "--paper",
-    min: 3.0,
-    label: "Attention border on card",
-  },
-  {
-    fg: "--warn-border",
-    bg: "--surface",
-    min: 3.0,
-    label: "Attention border on inset",
-  },
-  {
-    fg: "--warn-border",
-    bg: "--warn-soft",
-    min: 3.0,
-    label: "Attention border on attention fill",
-  },
-  {
-    fg: "--quiet-border",
-    bg: "--page",
-    min: 3.0,
-    label: "Inactive border on page",
-  },
-  {
-    fg: "--quiet-border",
-    bg: "--paper",
-    min: 3.0,
-    label: "Inactive border on card",
-  },
-  {
-    fg: "--quiet-border",
-    bg: "--surface",
-    min: 3.0,
-    label: "Inactive border on inset",
-  },
-  {
-    fg: "--quiet-border",
-    bg: "--quiet-soft",
-    min: 3.0,
-    label: "Inactive border on inactive fill",
-  },
+  ["--accent-border", "--page", "Good border on page"],
+  ["--accent-border", "--paper", "Good border on card"],
+  ["--accent-border", "--surface", "Good border on inset"],
+  ["--accent-border", "--accent-soft", "Good border on good fill"],
+  ["--warn-border", "--page", "Attention border on page"],
+  ["--warn-border", "--paper", "Attention border on card"],
+  ["--warn-border", "--surface", "Attention border on inset"],
+  ["--warn-border", "--warn-soft", "Attention border on attention fill"],
+  ["--quiet-border", "--page", "Inactive border on page"],
+  ["--quiet-border", "--paper", "Inactive border on card"],
+  ["--quiet-border", "--surface", "Inactive border on inset"],
+  ["--quiet-border", "--quiet-soft", "Inactive border on inactive fill"],
 
   // Meters, power switch thumbs, and analytics chart series (WCAG 1.4.11 >= 3.0:1)
-  {
-    fg: "--accent",
-    bg: "--meter-track",
-    min: 3.0,
-    label: "CPU meter bar on meter track",
-  },
-  {
-    fg: "--info",
-    bg: "--meter-track",
-    min: 3.0,
-    label: "Jobs meter bar on meter track",
-  },
-  {
-    fg: "--metric-ram",
-    bg: "--meter-track",
-    min: 3.0,
-    label: "RAM meter bar on meter track",
-  },
-  {
-    fg: "--warn-border",
-    bg: "--meter-track",
-    min: 3.0,
-    label: "Elevated utilization gauge and bar on meter track",
-  },
-  {
-    fg: "--error",
-    bg: "--meter-track",
-    min: 3.0,
-    label: "High utilization gauge and bar on meter track",
-  },
-  {
-    fg: "--paper",
-    bg: "--quiet-border",
-    min: 3.0,
-    label: "Power switch off thumb on track",
-  },
-  {
-    fg: "--action-ink",
-    bg: "--accent-border",
-    min: 3.0,
-    label: "Power switch on thumb on track",
-  },
-  {
-    fg: "--action-ink",
-    bg: "--warn-border",
-    min: 3.0,
-    label: "Power switch draining thumb on track",
-  },
-  {
-    fg: "--analytics-series-1",
-    bg: "--surface",
-    min: 3.0,
-    label: "Analytics series 1 on chart surface",
-  },
-  {
-    fg: "--analytics-series-2",
-    bg: "--surface",
-    min: 3.0,
-    label: "Analytics series 2 on chart surface",
-  },
-  {
-    fg: "--analytics-series-3",
-    bg: "--surface",
-    min: 3.0,
-    label: "Analytics series 3 on chart surface",
-  },
-  {
-    fg: "--analytics-series-4",
-    bg: "--surface",
-    min: 3.0,
-    label: "Analytics series 4 on chart surface",
-  },
-  {
-    fg: "--analytics-series-5",
-    bg: "--surface",
-    min: 3.0,
-    label: "Analytics series 5 on chart surface",
-  },
-  {
-    fg: "--analytics-series-6",
-    bg: "--surface",
-    min: 3.0,
-    label: "Analytics series 6 on chart surface",
-  },
-  {
-    fg: "--analytics-series-7",
-    bg: "--surface",
-    min: 3.0,
-    label: "Analytics series 7 on chart surface",
-  },
-  {
-    fg: "--analytics-series-8",
-    bg: "--surface",
-    min: 3.0,
-    label: "Analytics series 8 on chart surface",
-  },
+  ["--accent", "--meter-track", "CPU meter bar on meter track"],
+  ["--info", "--meter-track", "Jobs meter bar on meter track"],
+  ["--metric-ram", "--meter-track", "RAM meter bar on meter track"],
+  [
+    "--warn-border",
+    "--meter-track",
+    "Elevated utilization gauge and bar on meter track",
+  ],
+  ["--error", "--meter-track", "High utilization gauge and bar on meter track"],
+  ["--paper", "--quiet-border", "Power switch off thumb on track"],
+  ["--action-ink", "--accent-border", "Power switch on thumb on track"],
+  ["--action-ink", "--warn-border", "Power switch draining thumb on track"],
+  ["--analytics-series-1", "--surface", "Analytics series 1 on chart surface"],
+  ["--analytics-series-2", "--surface", "Analytics series 2 on chart surface"],
+  ["--analytics-series-3", "--surface", "Analytics series 3 on chart surface"],
+  ["--analytics-series-4", "--surface", "Analytics series 4 on chart surface"],
+  ["--analytics-series-5", "--surface", "Analytics series 5 on chart surface"],
+  ["--analytics-series-6", "--surface", "Analytics series 6 on chart surface"],
+  ["--analytics-series-7", "--surface", "Analytics series 7 on chart surface"],
+  ["--analytics-series-8", "--surface", "Analytics series 8 on chart surface"],
 ];
 
 test("every documented light and dark token pair meets WCAG contrast requirements", () => {
   const failures: string[] = [];
-  for (const { fg, bg, min, label } of contrastChecks) {
+  for (const [min, [fg, bg, label]] of [
+    ...textPairs.map((pair) => [4.5, pair] as const),
+    ...boundaryPairs.map((pair) => [3, pair] as const),
+  ]) {
     const fgPair = requireToken(fg);
     const bgPair = requireToken(bg);
     const lightRatio = contrastRatio(fgPair.light, bgPair.light);

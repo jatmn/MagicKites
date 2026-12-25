@@ -272,8 +272,7 @@
       "typescript(no-non-null-assertion)": 1
     },
     "apps/web/history-model.test.ts": {
-      "typescript(no-non-null-assertion)": 8,
-      "unicorn(consistent-function-scoping)": 1
+      "typescript(no-non-null-assertion)": 8
     },
     "apps/web/history.test.tsx": {
       "react-hooks(rules-of-hooks)": 1,

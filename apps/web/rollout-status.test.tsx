@@ -43,6 +43,28 @@ const session = (capabilities: string[]) => ({
   csrfToken: "synthetic-csrf",
   capabilities: { pool: capabilities, installation: [] },
 });
+const renderAlert = (value: RolloutView, capabilities = ["replace-runner"]) =>
+  renderToStaticMarkup(
+    <PoolRolloutAlert
+      poolId="linux"
+      revision={4}
+      rollout={value}
+      session={session(capabilities)}
+    />,
+  );
+
+/** Answer every request with `reply` and return the list of requests sent. */
+function answerFetch(reply: (init: RequestInit) => Response) {
+  const sent: { url: string; init: RequestInit }[] = [];
+  globalThis.fetch = Object.assign(
+    async (url: string | URL | Request, init: RequestInit = {}) => {
+      sent.push({ url: String(url), init });
+      return reply(init);
+    },
+    originalFetch,
+  );
+  return sent;
+}
 
 type RolloutCase = [Partial<RolloutView>, string, RegExp];
 const waiting = (reason: string, detail: RegExp): RolloutCase => [
@@ -131,14 +153,7 @@ test("the pool notice shows progress, the blocker in a tip and a retry only for 
     state: "waiting-for-busy",
     runnerIds: ["runner-01"],
   });
-  const html = renderToStaticMarkup(
-    <PoolRolloutAlert
-      poolId="linux"
-      revision={4}
-      rollout={busy}
-      session={session(["view-policy", "replace-runner"])}
-    />,
-  );
+  const html = renderAlert(busy, ["view-policy", "replace-runner"]);
   expect(html).toContain('data-slot="alert"');
   expect(html).toContain("Updating · 1 of 2 runners");
   expect(html).toContain("Waiting for a busy runner");
@@ -147,15 +162,7 @@ test("the pool notice shows progress, the blocker in a tip and a retry only for 
   expect(html).toMatch(
     /data-hint="No outdated runner is idle\. The update continues when one is\."[\s\S]*<button[^>]*aria-label="Retry update for pool linux"[^>]*disabled=""/,
   );
-  const readOnly = renderToStaticMarkup(
-    <PoolRolloutAlert
-      poolId="linux"
-      revision={4}
-      rollout={busy}
-      session={session(["view-policy"])}
-    />,
-  );
-  expect(readOnly).not.toContain("Retry update");
+  expect(renderAlert(busy, ["view-policy"])).not.toContain("Retry update");
 });
 
 test("a retry is offered for an idle outdated runner and confirms that it may remove the runner first", () => {
@@ -164,15 +171,7 @@ test("a retry is offered for an idle outdated runner and confirms that it may re
   expect(retryUnavailable(rollout({ state: "replacing" }))).toMatch(
     /already being replaced/,
   );
-  const html = renderToStaticMarkup(
-    <PoolRolloutAlert
-      poolId="linux"
-      revision={4}
-      rollout={idle}
-      session={session(["replace-runner"])}
-    />,
-  );
-  expect(html).toMatch(
+  expect(renderAlert(idle)).toMatch(
     /<button[^>]*aria-label="Retry update for pool linux"(?![^>]*disabled)[^>]*>/,
   );
   const confirm = retryConfirmation("linux", "runner-02");
@@ -184,20 +183,11 @@ test("a retry is offered for an idle outdated runner and confirms that it may re
 });
 
 test("a confirmed retry sends one authorized replace-runner operation for the idle runner", async () => {
-  const sent: { url: string; init: RequestInit }[] = [];
-  globalThis.fetch = Object.assign(
-    async (url: string | URL | Request, init?: RequestInit) => {
-      sent.push({ url: String(url), init: init ?? {} });
-      return Response.json({ operationId: "op-1" }, { status: 202 });
-    },
-    originalFetch,
+  const sent = answerFetch(() =>
+    Response.json({ operationId: "op-1" }, { status: 202 }),
   );
-  const message = await submitRolloutRetry(
-    "linux",
-    4,
-    "runner-02",
-    session(["replace-runner"]),
-  );
+  const editor = session(["replace-runner"]);
+  const message = await submitRolloutRetry("linux", 4, "runner-02", editor);
   expect(message).toBe("Replacing runner-02.");
   expect(sent).toHaveLength(1);
   const [{ url, init }] = sent as [(typeof sent)[number]];
@@ -221,16 +211,13 @@ test("a confirmed retry sends one authorized replace-runner operation for the id
     ],
     "runner-c": [409, "retirement-not-verified", /safety checks/],
   } as const;
-  globalThis.fetch = Object.assign(
-    async (_url: string | URL | Request, request?: RequestInit) => {
-      const { runnerId } = JSON.parse(String(request?.body)) as {
-        runnerId: keyof typeof refusals;
-      };
-      const [status, error] = refusals[runnerId];
-      return Response.json({ error }, { status });
-    },
-    originalFetch,
-  );
+  answerFetch(({ body }) => {
+    const { runnerId } = JSON.parse(String(body)) as {
+      runnerId: keyof typeof refusals;
+    };
+    const [status, error] = refusals[runnerId];
+    return Response.json({ error }, { status });
+  });
   const messages = await Promise.all(
     Object.keys(refusals).map((runnerId) =>
       submitRolloutRetry("linux", 4, runnerId, session([])),
@@ -241,16 +228,6 @@ test("a confirmed retry sends one authorized replace-runner operation for the id
     expect(messages[index]).toMatch(text),
   );
 });
-
-const renderAlert = (value: RolloutView, capabilities = ["replace-runner"]) =>
-  renderToStaticMarkup(
-    <PoolRolloutAlert
-      poolId="linux"
-      revision={4}
-      rollout={value}
-      session={session(capabilities)}
-    />,
-  );
 
 test("Force update shows only where a busy or paused runner holds the rollout up, for runner managers", () => {
   const busy = rollout({
@@ -312,24 +289,14 @@ test("Force update confirmation names the runner and the job it ends", () => {
 });
 
 test("a confirmed Force update sends the same replace-runner operation with force set", async () => {
-  const sent: RequestInit[] = [];
-  globalThis.fetch = Object.assign(
-    async (_url: string | URL | Request, request?: RequestInit) => {
-      sent.push(request ?? {});
-      return Response.json({ operationId: "op-2" }, { status: 202 });
-    },
-    originalFetch,
+  const sent = answerFetch(() =>
+    Response.json({ operationId: "op-2" }, { status: 202 }),
   );
-  expect(
-    await submitRolloutRetry(
-      "linux",
-      4,
-      "runner-01",
-      session(["replace-runner"]),
-      true,
-    ),
-  ).toBe("Replacing runner-01.");
-  const [request] = sent;
+  const editor = session(["replace-runner"]);
+  expect(await submitRolloutRetry("linux", 4, "runner-01", editor, true)).toBe(
+    "Replacing runner-01.",
+  );
+  const request = sent[0]?.init;
   expect(JSON.parse(String(request?.body))).toEqual({
     action: "replace-runner",
     runnerId: "runner-01",
@@ -364,17 +331,12 @@ test("only a failed smoke check offers Retry smoke check, which posts to its ope
   expect(smokeRetryTarget(cantRun)).toBeUndefined();
   expect(renderAlert(cantRun)).not.toMatch(button);
 
-  const sent: { url: string; init: RequestInit }[] = [];
   let status = 202;
   let error = "smoke-retry-unavailable";
-  globalThis.fetch = Object.assign(
-    async (url: string | URL | Request, init?: RequestInit) => {
-      sent.push({ url: String(url), init: init ?? {} });
-      return status === 202
-        ? Response.json({ operationId: "op-smoke" }, { status })
-        : Response.json({ error }, { status });
-    },
-    originalFetch,
+  const sent = answerFetch(() =>
+    status === 202
+      ? Response.json({ operationId: "op-smoke" }, { status })
+      : Response.json({ error }, { status }),
   );
   const editor = session(["replace-runner"]);
   expect(await submitSmokeRetry("op-smoke", editor)).toBe(
@@ -395,6 +357,11 @@ test("only a failed smoke check offers Retry smoke check, which posts to its ope
     /started this update no longer has access/,
   );
 });
+
+const notice = (poolId: string, capability: string) =>
+  renderToStaticMarkup(
+    <PoolRolloutNotice poolId={poolId} session={session([capability])} />,
+  );
 
 test("the pool's runner pages read the rollout from the shared releases query", () => {
   const view: ReleasesView = {
@@ -424,19 +391,9 @@ test("the pool's runner pages read the rollout from the shared releases query", 
     ],
   };
   queries.setQueryData(["manager-releases", "pools"], view);
-  const shown = renderToStaticMarkup(
-    <PoolRolloutNotice poolId="linux" session={session(["view-policy"])} />,
-  );
+  const shown = notice("linux", "view-policy");
   expect(shown).toContain("Waiting for paused runners");
   expect(shown).toContain("Updating · 1 of 2 runners");
-  expect(
-    renderToStaticMarkup(
-      <PoolRolloutNotice poolId="linux" session={session(["view-status"])} />,
-    ),
-  ).toBe("");
-  expect(
-    renderToStaticMarkup(
-      <PoolRolloutNotice poolId="gpu" session={session(["view-policy"])} />,
-    ),
-  ).toBe("");
+  expect(notice("linux", "view-status")).toBe("");
+  expect(notice("gpu", "view-policy")).toBe("");
 });
