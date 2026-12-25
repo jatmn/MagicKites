@@ -519,26 +519,6 @@ async function createTestHarness(
   };
   let route = createJobsRoutes(routeOptions);
 
-  const post = (
-    path: string,
-    body: unknown,
-    userId = 100,
-    csrf = "valid-csrf",
-    signal?: AbortSignal,
-  ) =>
-    route(
-      new Request(`https://ci.example.test${path}`, {
-        method: "POST",
-        ...(signal ? { signal } : {}),
-        headers: {
-          "Content-Type": "application/json",
-          "X-Test-User": String(userId),
-          ...(csrf ? { "X-CSRF-Token": csrf } : {}),
-        },
-        body: JSON.stringify(body),
-      }),
-    );
-
   const get = (path: string, userId = 100, signal?: AbortSignal) =>
     route(
       new Request(`https://ci.example.test${path}`, {
@@ -552,9 +532,21 @@ async function createTestHarness(
     action: string,
     body: unknown,
     userId = 200,
-    csrf?: string,
+    csrf = "valid-csrf",
     signal?: AbortSignal,
-  ) => post(`/v1/jobs/${action}`, body, userId, csrf, signal);
+  ) =>
+    route(
+      new Request(`https://ci.example.test/v1/jobs/${action}`, {
+        method: "POST",
+        ...(signal ? { signal } : {}),
+        headers: {
+          "Content-Type": "application/json",
+          "X-Test-User": String(userId),
+          ...(csrf ? { "X-CSRF-Token": csrf } : {}),
+        },
+        body: JSON.stringify(body),
+      }),
+    );
   const read = async (path: string, userId = 200) =>
     (await get(path, userId)).json();
   const jobs = (userId = 200, poolId?: string): Promise<JobsSnapshot> =>
@@ -599,7 +591,6 @@ async function createTestHarness(
     liveSnapshot,
     calls,
     get,
-    post,
     setInPlaceReorder: (v: boolean) => {
       inPlaceReorder = v;
     },
