@@ -83,63 +83,79 @@ test("classifies authorization and malformed responses without exposing provider
   });
 });
 
-test("drains small retryable error bodies to EOF and cancels oversized error streams cleanly", async () => {
-  let smallDrained = false;
-  let calls = 0;
-  const mockFetch = async () => {
-    calls++;
-    if (calls === 1) {
-      let sent = false;
-      const stream = new ReadableStream<Uint8Array>({
-        pull(controller) {
-          if (!sent) {
-            sent = true;
-            controller.enqueue(new TextEncoder().encode("rate-limited-secret"));
-          } else {
-            smallDrained = true;
-            controller.close();
-          }
-        },
-      });
-      return new Response(stream, {
-        status: 429,
-        headers: { "Retry-After": "0" },
-      });
-    }
-    return Response.json({ ok: true });
+/** A provider whose reply body streams from `source`, recording whether the client cancelled it. */
+function streaming(
+  source: UnderlyingDefaultSource<Uint8Array>,
+  init: ResponseInit,
+) {
+  let cancelled = false;
+  return {
+    options: {
+      url: new URL("https://provider.example.org/test"),
+      fetch: async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            ...source,
+            cancel(reason) {
+              cancelled = true;
+              return source.cancel?.(reason);
+            },
+          }),
+          init,
+        ),
+      headers: {},
+    },
+    wasCancelled: () => cancelled,
   };
+}
 
+const plainText = (status: number) => ({
+  status,
+  headers: { "Content-Type": "text/plain" },
+});
+
+test("drains small retryable error bodies to EOF and cancels oversized error streams cleanly", async () => {
+  let drained = false;
+  let sent = false;
+  let calls = 0;
+  const small = streaming(
+    {
+      pull(controller) {
+        if (!sent) {
+          sent = true;
+          controller.enqueue(new TextEncoder().encode("rate-limited-secret"));
+        } else {
+          drained = true;
+          controller.close();
+        }
+      },
+    },
+    { status: 429, headers: { "Retry-After": "0" } },
+  );
   expect(
     await readProviderJson({
-      url: new URL("https://provider.example/test"),
-      fetch: mockFetch,
-      headers: {},
+      ...small.options,
+      fetch: async () =>
+        ++calls === 1 ? small.options.fetch() : Response.json({ ok: true }),
     }),
   ).toEqual({ ok: true });
-  expect(smallDrained).toBe(true);
+  expect(drained).toBe(true);
 
-  let cancelled = false;
   let chunksPulled = 0;
-  const oversizedFetch = async () => {
-    const stream = new ReadableStream<Uint8Array>({
+  const oversized = streaming(
+    {
       pull(controller) {
         chunksPulled++;
         controller.enqueue(new Uint8Array(8 * 1024));
       },
-      cancel() {
-        cancelled = true;
-      },
-    });
-    return new Response(stream, { status: 403 });
-  };
-  await expect(
-    readProviderJson({
-      url: new URL("https://provider.example/test"),
-      fetch: oversizedFetch,
-      headers: {},
-    }),
-  ).rejects.toMatchObject({ kind: "forbidden", status: 403 });
-  expect(cancelled).toBe(true);
+    },
+    { status: 403 },
+  );
+  await expect(readProviderJson(oversized.options)).rejects.toMatchObject({
+    kind: "forbidden",
+    status: 403,
+  });
+  expect(oversized.wasCancelled()).toBe(true);
   expect(chunksPulled).toBeLessThanOrEqual(4);
 });
 
@@ -166,51 +182,29 @@ test("sendProviderWrite decodes bounded JSON and handles 204 responses cleanly",
 });
 
 test("aborts stalled non-JSON error streams when signal fires and cancels them on writes", async () => {
-  let readStreamCancelled = false;
   const controller = new AbortController();
-  const stalledReadFetch = async () => {
-    const stream = new ReadableStream<Uint8Array>({
+  const read = streaming(
+    {
       start() {
         setTimeout(() => controller.abort(), 20);
       },
-      cancel() {
-        readStreamCancelled = true;
-      },
-    });
-    return new Response(stream, {
-      status: 400,
-      headers: { "Content-Type": "text/plain" },
-    });
-  };
+    },
+    plainText(400),
+  );
   await expect(
     readProviderJson({
-      url: new URL("https://provider.example/stalled"),
-      fetch: stalledReadFetch,
-      headers: {},
+      ...read.options,
       signal: controller.signal,
       errorCode: { status: 400, read: () => undefined },
     }),
   ).rejects.toMatchObject({ kind: "unavailable" });
-  expect(readStreamCancelled).toBe(true);
+  expect(read.wasCancelled()).toBe(true);
 
-  let writeStreamCancelled = false;
-  const stalledWriteFetch = async () => {
-    const stream = new ReadableStream<Uint8Array>({
-      cancel() {
-        writeStreamCancelled = true;
-      },
-    });
-    return new Response(stream, {
-      status: 400,
-      headers: { "Content-Type": "text/plain" },
-    });
-  };
+  const write = streaming({}, plainText(400));
   await expect(
     sendProviderWrite({
-      url: new URL("https://provider.example/stalled-write"),
+      ...write.options,
       method: "POST",
-      fetch: stalledWriteFetch,
-      headers: {},
       body: { name: "runner-1" },
       inspectError: () => ({}),
     }),
@@ -219,64 +213,29 @@ test("aborts stalled non-JSON error streams when signal fires and cancels them o
     status: 400,
     details: { uncertain: false },
   });
-  expect(writeStreamCancelled).toBe(true);
+  expect(write.wasCancelled()).toBe(true);
 });
 
-test("cancels stalled error bodies within the short drain budget without obscuring the provider status", async () => {
-  let streamCancelled = false;
-  const stalled403Fetch = async () => {
-    const stream = new ReadableStream<Uint8Array>({
-      cancel() {
-        streamCancelled = true;
-      },
-    });
-    return new Response(stream, {
-      status: 403,
-      headers: { "Content-Type": "text/plain" },
-    });
-  };
-
+test.each<[string, UnderlyingDefaultSource<Uint8Array>]>([
+  [
+    "cancels stalled error bodies within the short drain budget without obscuring the provider status",
+    {},
+  ],
+  [
+    "does not hang past the drain budget when error-body cancel() never settles",
+    { cancel: () => new Promise<void>(() => {}) },
+  ],
+])("%s", async (_name, source) => {
+  const stalled = streaming(source, plainText(403));
   const startedAt = performance.now();
-  await expect(
-    readProviderJson({
-      url: new URL("https://provider.example/stalled-403"),
-      fetch: stalled403Fetch,
-      headers: {},
-    }),
-  ).rejects.toMatchObject({ kind: "forbidden", status: 403 });
+  await expect(readProviderJson(stalled.options)).rejects.toMatchObject({
+    kind: "forbidden",
+    status: 403,
+  });
   const elapsedMs = performance.now() - startedAt;
 
-  expect(streamCancelled).toBe(true);
+  expect(stalled.wasCancelled()).toBe(true);
   // Must cancel on the short 250ms drain budget rather than waiting for the 5s attempt timeout.
-  expect(elapsedMs).toBeLessThan(2_000);
-});
-
-test("does not hang past the drain budget when error-body cancel() never settles", async () => {
-  let cancelCalled = false;
-  const hungCancelFetch = async () => {
-    const stream = new ReadableStream<Uint8Array>({
-      cancel() {
-        cancelCalled = true;
-        return new Promise<void>(() => {});
-      },
-    });
-    return new Response(stream, {
-      status: 403,
-      headers: { "Content-Type": "text/plain" },
-    });
-  };
-
-  const startedAt = performance.now();
-  await expect(
-    readProviderJson({
-      url: new URL("https://provider.example/hung-cancel-403"),
-      fetch: hungCancelFetch,
-      headers: {},
-    }),
-  ).rejects.toMatchObject({ kind: "forbidden", status: 403 });
-  const elapsedMs = performance.now() - startedAt;
-
-  expect(cancelCalled).toBe(true);
   expect(elapsedMs).toBeLessThan(2_000);
 });
 
