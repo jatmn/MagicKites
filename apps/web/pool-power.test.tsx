@@ -1,20 +1,12 @@
 import { afterEach, expect, mock, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { isValidElement, type ReactElement, type ReactNode } from "react";
+import type { ReactElement, ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { GitHubGrants } from "../manager/auth/grants.ts";
-import { createFleetRoutes } from "../manager/fleet/routes.ts";
-import { createOperationRoutes } from "../manager/server/operations.ts";
-import { createPool } from "../../packages/control/store/operations.ts";
-import { SqliteControlStore } from "../../packages/control/store/sqlite.ts";
 import { queries } from "./queries.ts";
 import { PoolDeleteConfirmation } from "./pool-delete.tsx";
 import { Button, DataTable } from "./ui/index.ts";
 import { PoolDirectory } from "./dashboard-pages.tsx";
-import type { FleetResponse, Pool } from "./fleet-model.ts";
+import type { Pool } from "./fleet-model.ts";
 import {
   PoolPowerSwitch,
   PoolsPanel,
@@ -22,96 +14,58 @@ import {
   type PoolWithPower,
   type PowerControls,
 } from "./fleet-view.tsx";
+import { reactElements } from "./tests/find-react-element.ts";
+import {
+  readFleet,
+  snapshotPool,
+  snapshotRunner,
+} from "./tests/fleet-snapshots.ts";
+import { hides, shows } from "./tests/markup.ts";
+import {
+  createSamplePool,
+  jsonRequest,
+  openStore,
+  operationRoutes,
+} from "./tests/pool-store.ts";
 
 const cleanup: Array<() => void> = [];
 afterEach(() => {
   for (const step of cleanup.splice(0).reverse()) step();
 });
 
-function findAll(
-  node: ReactNode,
-  match: (element: ReactElement<Record<string, unknown>>) => boolean,
-  found: Array<ReactElement<Record<string, unknown>>> = [],
-): Array<ReactElement<Record<string, unknown>>> {
-  if (Array.isArray(node)) {
-    for (const child of node) findAll(child, match, found);
-    return found;
-  }
-  if (!isValidElement<Record<string, unknown>>(node)) return found;
-  if (match(node)) found.push(node);
-  if (typeof node.type === "function") {
-    findAll(
-      (node.type as (props: unknown) => ReactNode)(node.props),
-      match,
-      found,
-    );
-    return found;
-  }
-  return findAll(node.props.children as ReactNode, match, found);
-}
-
-async function samplePools(): Promise<[Pool, Pool, Pool, Pool]> {
-  const route = createFleetRoutes({
-    authorize: async () => ({ githubUserId: 1, pools: "*" }),
-    readTargetLimit: async () => null,
+async function samplePools() {
+  const { pools } = await readFleet({
     readPools: async () => [
-      {
-        id: "pool-on",
+      snapshotPool("pool-on", {
         revision: 2,
         name: "Linux On",
-        queue: "ci-on",
-        region: "DE",
         inFlight: 1,
         desired: 1,
-        lastObservedAt: null,
-        queueAgents: [],
-        current: { runners: [] },
         power: { off: false, remaining: 0 },
-      },
-      {
-        id: "pool-off",
+      }),
+      snapshotPool("pool-off", {
         revision: 4,
         name: "Linux Off",
-        queue: "ci-off",
         region: "NY",
-        inFlight: 0,
         desired: 0,
-        lastObservedAt: null,
-        queueAgents: [],
-        current: { runners: [] },
         power: { off: true, remaining: 0 },
-      },
-      {
-        id: "pool-draining",
+      }),
+      snapshotPool("pool-draining", {
         revision: 5,
         name: "Linux Draining",
-        queue: "ci-drain",
         region: "SG",
         inFlight: 2,
         desired: 0,
-        lastObservedAt: null,
-        queueAgents: [],
-        current: { runners: [] },
         power: { off: true, remaining: 2 },
-      },
-      {
-        id: "pool-unpowered",
+      }),
+      snapshotPool("pool-unpowered", {
         revision: 1,
         name: "Legacy Pool",
-        queue: "ci-legacy",
-        region: "DE",
-        inFlight: 0,
         desired: 0,
-        lastObservedAt: null,
-        queueAgents: [],
-        current: { runners: [] },
-      },
+      }),
     ],
   });
-  const response = (await (
-    await route(new Request("https://example.invalid/v1/fleet"))
-  ).json()) as FleetResponse;
-  return response.pools as [Pool, Pool, Pool, Pool];
+  return pools as [Pool, Pool, Pool, Pool];
 }
 
 function makeControls(overrides: Partial<PowerControls> = {}): PowerControls {
@@ -123,6 +77,29 @@ function makeControls(overrides: Partial<PowerControls> = {}): PowerControls {
     ...overrides,
   };
 }
+
+const panelOf = (pool: PoolWithPower, power: PowerControls) => (
+  <PoolsPanel
+    key={pool.id}
+    pool={pool}
+    status=""
+    actions={{ deleting: new Set(), power }}
+  />
+);
+const renderPanels = (power: PowerControls, ...pools: PoolWithPower[]) =>
+  renderToStaticMarkup(<>{pools.map((pool) => panelOf(pool, power))}</>);
+
+type Element = ReactElement<Record<string, unknown>>;
+const press = ({ props }: Element) => (props.onClick as () => void)();
+
+/** The power switch a component draws, with its handler. */
+function switchIn(node: ReactNode): Element {
+  for (const element of reactElements(node, { expand: true }))
+    if (element.props.role === "switch") return element;
+  throw new Error("No power switch");
+}
+const powerSwitch = (pool: PoolWithPower, controls: PowerControls) =>
+  switchIn(<PoolPowerSwitch pool={pool} controls={controls} />);
 
 test("Pools links one compact status row per pool with a power switch in each powered row", async () => {
   const pools = await samplePools();
@@ -157,26 +134,19 @@ test("Pools links one compact status row per pool with a power switch in each po
     "Memory",
     "Version",
   ]);
-  expect(html).toContain('href="#/pools/pool-on"');
-  expect(html).toContain('href="#/pools/new"');
+  shows(html, 'href="#/pools/pool-on"', 'href="#/pools/new"');
   expect(html.match(/button primary/g)).toHaveLength(1);
   expect(html).toContain('aria-label="Search pools"');
   expect(html).toContain('aria-label="Filter pools by status"');
   expect(html).toMatch(/aria-label="Off \/ Shutting down"[^>]*>Off<\/button>/);
   expect(html.match(/aria-pressed="true"/g)).toHaveLength(1);
   expect(html.match(/aria-pressed="false"/g)).toHaveLength(3);
-  expect(html).toContain(">Idle<");
-  expect(html).toContain(">Off</span>");
-  expect(html).toContain(">Shutting down</span>");
-  expect(html).toContain(">0.2.0<");
-  expect(html).not.toContain(">0.3.0<");
+  shows(html, ">Idle<", ">Off</span>", ">Shutting down</span>", ">0.2.0<");
+  hides(html, ">0.3.0<");
   // Without power controls the switches show state but stay read-only.
   expect(html.match(/role="switch"/g)).toHaveLength(3);
   expect(html.match(/data-readonly="true"/g)).toHaveLength(3);
-  expect(html).not.toContain("Runners checked");
-  expect(html).not.toContain("Settings for");
-  expect(html).not.toContain("mini-metric");
-  expect(html).not.toContain("ci-on");
+  hides(html, "Runners checked", "Settings for", "mini-metric", "ci-pool-on");
   expect(renderToStaticMarkup(<PoolDirectory pools={[]} />)).not.toContain(
     "#/pools/new",
   );
@@ -186,17 +156,12 @@ test("renders one inline power switch with On, Off and Draining states on pool d
   const [poolOn, poolOff, poolDraining, poolUnpowered] = await samplePools();
   const controls = makeControls();
 
-  const listHtml = renderToStaticMarkup(
-    <>
-      {[poolOn, poolOff, poolDraining, poolUnpowered].map((pool) => (
-        <PoolsPanel
-          key={pool.id}
-          pool={pool}
-          status=""
-          actions={{ deleting: new Set(), power: controls }}
-        />
-      ))}
-    </>,
+  const listHtml = renderPanels(
+    controls,
+    poolOn,
+    poolOff,
+    poolDraining,
+    poolUnpowered,
   );
 
   // Each powered pool has a switch. Pools without a power state have none.
@@ -218,18 +183,13 @@ test("renders one inline power switch with On, Off and Draining states on pool d
     ],
   ] as const) {
     const control = switches[index];
-    expect(control).toContain(`aria-checked="${checked}"`);
-    expect(control).toContain(`data-state="${state}"`);
-    expect(control).toContain(`aria-label="${name}"`);
-    expect(control).toContain(`>${label}</span></button>`);
+    shows(control, `aria-checked="${checked}"`, `data-state="${state}"`);
+    shows(control, `aria-label="${name}"`, `>${label}</span></button>`);
   }
 
   // No separate power status labels or legacy buttons beside the switch.
-  expect(listHtml).not.toContain("Turn pool off");
-  expect(listHtml).not.toContain("Turn pool on");
-  expect(listHtml).not.toContain("Pool on.");
-  expect(listHtml).not.toContain("Pool off.");
-  expect(listHtml).not.toContain("Powered off");
+  hides(listHtml, "Turn pool off", "Turn pool on", "Pool on.", "Pool off.");
+  hides(listHtml, "Powered off");
   // A page heading can display the state once. The switch adds no duplicate status badge.
   expect(
     listHtml.match(
@@ -243,23 +203,14 @@ test("renders one inline power switch with On, Off and Draining states on pool d
     [poolOff, "off", "false", "Off"],
     [poolDraining, "draining", "false", "Shutting down"],
   ] as const) {
-    const detailHtml = renderToStaticMarkup(
-      <PoolsPanel
-        pool={pool}
-        status=""
-        actions={{ deleting: new Set(), power: controls }}
-      />,
-    );
+    const detailHtml = renderPanels(controls, pool);
     expect(detailHtml.match(/role="switch"/g)).toHaveLength(1);
     expect(detailHtml).toMatch(
       new RegExp(
         `role="switch"[^>]*aria-checked="${checked}"[^>]*data-state="${state}"[^>]*>.*?>${label}<\\/span><\\/button>`,
       ),
     );
-    expect(detailHtml).not.toContain("Pool on.");
-    expect(detailHtml).not.toContain("Pool off.");
-    expect(detailHtml).not.toContain("Turn pool off");
-    expect(detailHtml).not.toContain("Turn pool on");
+    hides(detailHtml, "Pool on.", "Pool off.", "Turn pool off", "Turn pool on");
     expect(
       detailHtml.match(
         /<span data-slot="status-badge"[^>]*>(?:<span[^>]*><\/span>)?(Off|Shutting down)<\/span>/g,
@@ -267,14 +218,7 @@ test("renders one inline power switch with On, Off and Draining states on pool d
     ).toHaveLength(state === "on" ? 0 : 1);
   }
 
-  const unpoweredDetail = renderToStaticMarkup(
-    <PoolsPanel
-      pool={poolUnpowered}
-      status=""
-      actions={{ deleting: new Set(), power: controls }}
-    />,
-  );
-  expect(unpoweredDetail).not.toContain('role="switch"');
+  hides(renderPanels(controls, poolUnpowered), 'role="switch"');
 });
 
 test("gates power switching by stop-pool / start-pool capabilities, null revision, and pending state", async () => {
@@ -282,28 +226,12 @@ test("gates power switching by stop-pool / start-pool capabilities, null revisio
 
   // Read-only viewer: state stays visible in pool detail, switch is disabled and non-interactive.
   const viewer = makeControls({ allowed: () => false });
-  const viewerList = renderToStaticMarkup(
-    <>
-      {[poolOn, poolOff, poolDraining].map((pool) => (
-        <PoolsPanel
-          key={pool.id}
-          pool={pool}
-          status=""
-          actions={{ deleting: new Set(), power: viewer }}
-        />
-      ))}
-    </>,
-  );
+  const viewerList = renderPanels(viewer, poolOn, poolOff, poolDraining);
   expect(viewerList.match(/data-readonly="true"/g)).toHaveLength(3);
   expect(viewerList.match(/<button[^>]* disabled=""/g)).toHaveLength(3);
-  expect(viewerList).toContain(">On</span>");
-  expect(viewerList).toContain(">Off</span>");
-  expect(viewerList).toContain(">Shutting down</span>");
+  shows(viewerList, ">On</span>", ">Off</span>", ">Shutting down</span>");
 
-  const viewerSwitch = findAll(
-    <PoolPowerSwitch pool={poolOn} controls={viewer} />,
-    (el) => el.props.role === "switch",
-  )[0]!;
+  const viewerSwitch = powerSwitch(poolOn, viewer);
   expect(viewerSwitch.props.disabled).toBe(true);
   expect(viewerSwitch.props.onClick).toBeUndefined();
 
@@ -312,22 +240,13 @@ test("gates power switching by stop-pool / start-pool capabilities, null revisio
     allowed: (off) => !off,
     change: mock(() => {}),
   });
-  const onSwitch = findAll(
-    <PoolPowerSwitch pool={poolOn} controls={stopOnly} />,
-    (el) => el.props.role === "switch",
-  )[0]!;
-  const offSwitch = findAll(
-    <PoolPowerSwitch pool={poolOff} controls={stopOnly} />,
-    (el) => el.props.role === "switch",
-  )[0]!;
-  const drainSwitch = findAll(
-    <PoolPowerSwitch pool={poolDraining} controls={stopOnly} />,
-    (el) => el.props.role === "switch",
-  )[0]!;
+  const onSwitch = powerSwitch(poolOn, stopOnly);
+  const offSwitch = powerSwitch(poolOff, stopOnly);
+  const drainSwitch = powerSwitch(poolDraining, stopOnly);
   expect(onSwitch.props.disabled).toBe(false);
   expect(offSwitch.props.disabled).toBe(true);
   expect(drainSwitch.props.disabled).toBe(true);
-  (onSwitch.props.onClick as () => void)();
+  press(onSwitch);
   expect(stopOnly.change).toHaveBeenCalledWith(poolOn, false, poolOn.revision);
 
   // Only start-pool: can turn Off or Draining pool on, cannot turn On pool off.
@@ -335,17 +254,11 @@ test("gates power switching by stop-pool / start-pool capabilities, null revisio
     allowed: (off) => off,
     change: mock(() => {}),
   });
-  const startOnSwitch = findAll(
-    <PoolPowerSwitch pool={poolOn} controls={startOnly} />,
-    (el) => el.props.role === "switch",
-  )[0]!;
-  const startDrainSwitch = findAll(
-    <PoolPowerSwitch pool={poolDraining} controls={startOnly} />,
-    (el) => el.props.role === "switch",
-  )[0]!;
+  const startOnSwitch = powerSwitch(poolOn, startOnly);
+  const startDrainSwitch = powerSwitch(poolDraining, startOnly);
   expect(startOnSwitch.props.disabled).toBe(true);
   expect(startDrainSwitch.props.disabled).toBe(false);
-  (startDrainSwitch.props.onClick as () => void)();
+  press(startDrainSwitch);
   expect(startOnly.change).toHaveBeenCalledWith(
     poolDraining,
     true,
@@ -354,10 +267,7 @@ test("gates power switching by stop-pool / start-pool capabilities, null revisio
 
   // Null revision disables the switch even when capabilities allow it.
   const noRevision: PoolWithPower = { ...poolOn, revision: null };
-  const noRevSwitch = findAll(
-    <PoolPowerSwitch pool={noRevision} controls={makeControls()} />,
-    (el) => el.props.role === "switch",
-  )[0]!;
+  const noRevSwitch = powerSwitch(noRevision, makeControls());
   expect(noRevSwitch.props.disabled).toBe(true);
   expect(noRevSwitch.props.onClick).toBeUndefined();
 
@@ -367,22 +277,13 @@ test("gates power switching by stop-pool / start-pool capabilities, null revisio
       [poolOn.id, { pending: true, message: "Turning pool off…" }],
     ]),
   });
-  const pendingSwitch = findAll(
-    <PoolPowerSwitch pool={poolOn} controls={pendingControls} />,
-    (el) => el.props.role === "switch",
-  )[0]!;
+  const pendingSwitch = powerSwitch(poolOn, pendingControls);
   expect(pendingSwitch.props.disabled).toBe(true);
   expect(pendingSwitch.props["aria-busy"]).toBe(true);
   expect(pendingSwitch.props["data-pending"]).toBe("true");
   expect(pendingSwitch.props.onClick).toBeUndefined();
 
-  const pendingDetailHtml = renderToStaticMarkup(
-    <PoolsPanel
-      pool={poolOn}
-      status=""
-      actions={{ deleting: new Set(), power: pendingControls }}
-    />,
-  );
+  const pendingDetailHtml = renderPanels(pendingControls, poolOn);
   expect(pendingDetailHtml).toContain('aria-busy="true"');
   expect(pendingDetailHtml).toContain('role="status">Turning pool off…</p>');
 });
@@ -396,117 +297,38 @@ test("shows the draining blocked note when provider writes are off or retirement
   const writesOffMsg =
     "Runners will shut down once changes to Bunny are turned on.";
 
-  const drainingDetail = renderToStaticMarkup(
-    <PoolsPanel
-      pool={poolDraining}
-      status=""
-      actions={{ deleting: new Set(), power: writesOff }}
-    />,
+  shows(
+    renderPanels(writesOff, poolDraining),
+    `data-tone="warning">${writesOffMsg}</p>`,
   );
-  expect(drainingDetail).toContain(`data-tone="warning">${writesOffMsg}</p>`);
 
   // Not shown when the pool is On or already Off with zero remaining runners.
-  expect(
-    renderToStaticMarkup(
-      <>
-        {[poolOn, poolOff].map((pool) => (
-          <PoolsPanel
-            key={pool.id}
-            pool={pool}
-            status=""
-            actions={{ deleting: new Set(), power: writesOff }}
-          />
-        ))}
-      </>,
-    ),
-  ).not.toContain(writesOffMsg);
-  expect(
-    renderToStaticMarkup(
-      <PoolsPanel
-        pool={poolOff}
-        status=""
-        actions={{ deleting: new Set(), power: writesOff }}
-      />,
-    ),
-  ).not.toContain(writesOffMsg);
+  hides(renderPanels(writesOff, poolOn, poolOff), writesOffMsg);
 
   // Also shows missing safety checks warning when writes are enabled.
   const unverified = makeControls({
     gates: { writesEnabled: true, missingRetirementChecks: ["pool-draining"] },
   });
-  const unverifiedMsg =
-    "Runner removal safety checks must pass before this pool shuts down.";
-  expect(
-    renderToStaticMarkup(
-      <PoolsPanel
-        pool={poolDraining}
-        status=""
-        actions={{ deleting: new Set(), power: unverified }}
-      />,
-    ),
-  ).toContain(unverifiedMsg);
+  shows(
+    renderPanels(unverified, poolDraining),
+    "Runner removal safety checks must pass before this pool shuts down.",
+  );
 });
 
 test("toggling the switch sends PUT /v1/pools/{id}/power through the manager operation route", async () => {
-  const directory = mkdtempSync(join(tmpdir(), "pool-power-"));
-  cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
-  const store = new SqliteControlStore(
-    join(directory, "store.sqlite"),
-    undefined,
-    { synchronous: "OFF" },
-  );
-  cleanup.push(() => store.close());
-  store.applyMigrations(store.claimLease("pool-power-test", 60_000)!);
-  await createPool(store, {
-    poolId: "pool-a",
-    orgSlug: "org",
-    clusterId: "cluster",
-    queueId: "queue",
-    queueKey: "ci-linux",
-    region: "DE",
-    registryId: "1",
-    namePattern: "ci-%02d",
-    encryptedAgentToken: new Uint8Array([1]),
-    desiredVersion: "0.2.0",
-    image: {
-      namespace: "jatmn",
-      name: "runner",
-      digest: `sha256:${"b".repeat(64)}`,
-    },
-    adminCeiling: 4,
-    actorId: "1234",
-    now: Date.now(),
-    namePrefix: "ci-",
-  });
-
-  const admin = { githubUserId: 1234, login: "admin", role: "admin" } as const;
-  const grants = new GitHubGrants("1234:admin:*");
-  const operations = createOperationRoutes({
-    readPrincipal: async () => admin,
-    grants,
-    store,
-    writesEnabled: true,
-    operationAuthorized: async () => true,
-    verified: new Set(),
-    organization: "org",
-    secrets: undefined as never,
-    listApps: async () => [],
-    preflightAgentToken: undefined as never,
-    queueKey: undefined as never,
-  });
+  const { store } = openStore("pool-power-test", cleanup);
+  await createSamplePool(store, 4);
+  const operations = operationRoutes(store);
+  const storedPool = () => store.listPools("*")[0]!;
 
   let pendingResponse: Promise<Response> | null = null;
   const controls = makeControls({
     change: (pool, off, revision) => {
       pendingResponse = operations(
-        new Request(
-          `https://example.invalid/v1/pools/${encodeURIComponent(pool.id)}/power`,
-          {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ off: !off, revision }),
-          },
-        ),
+        jsonRequest("PUT", `/v1/pools/${encodeURIComponent(pool.id)}/power`, {
+          off: !off,
+          revision,
+        }),
       );
     },
   });
@@ -516,107 +338,48 @@ test("toggling the switch sends PUT /v1/pools/{id}/power through the manager ope
     ...template,
     id: "pool-a",
     name: "Pool A",
-    revision: store.listPools("*")[0]!.revision,
+    revision: storedPool().revision,
     power: { off: false, remaining: 0 },
   };
 
   // Toggle off from PoolsPanel (detail page) using the shared switch.
-  const panelSwitch = findAll(
-    <PoolsPanel
-      pool={initialPool}
-      status=""
-      actions={{ deleting: new Set(), power: controls }}
-    />,
-    (el) => el.props.role === "switch",
-  )[0]!;
-  (panelSwitch.props.onClick as () => void)();
+  const panelSwitch = switchIn(panelOf(initialPool, controls));
+  press(panelSwitch);
   const offResponse = await pendingResponse!;
   expect(offResponse.status).toBe(202);
   expect(await powerChangeMessage(offResponse, false)).toBe(
     "Pool turned off. Follow shutdown progress here.",
   );
-  expect(store.listPools("*")[0]!.powerOff).toBe(true);
+  expect(storedPool().powerOff).toBe(true);
 
   // Toggle back on from the shared PoolPowerSwitch on the pool detail page.
   pendingResponse = null;
   const offPool: PoolWithPower = {
     ...initialPool,
-    revision: store.listPools("*")[0]!.revision,
+    revision: storedPool().revision,
     power: { off: true, remaining: 0 },
   };
-  const listSwitch = findAll(
-    <PoolPowerSwitch pool={offPool} controls={controls} />,
-    (el) => el.props.role === "switch",
-  )[0]!;
-  (listSwitch.props.onClick as () => void)();
+  const listSwitch = powerSwitch(offPool, controls);
+  press(listSwitch);
   const onResponse = await pendingResponse!;
   expect(onResponse.status).toBe(202);
   expect(await powerChangeMessage(onResponse, true)).toBe(
     "Pool turned on. No scaling settings are saved, so no runners will start.",
   );
-  expect(store.listPools("*")[0]!.powerOff).toBeUndefined();
+  expect(storedPool().powerOff).toBeUndefined();
 });
 
-/** Elements in a tree as written, without calling components, so a closed-over dialog can be inspected. */
-function elementsIn(
-  node: ReactNode,
-  found: Array<ReactElement<Record<string, unknown>>> = [],
-): Array<ReactElement<Record<string, unknown>>> {
-  if (Array.isArray(node)) {
-    for (const child of node) elementsIn(child, found);
-    return found;
-  }
-  if (!isValidElement<Record<string, unknown>>(node)) return found;
-  found.push(node);
-  return elementsIn(node.props.children as ReactNode, found);
-}
-
-const readyRunner = (id: string, name: string) => ({
-  id,
-  name,
-  state: "ready",
-  release: "0.2.0",
-  digest: null,
-  pods: [],
-});
-
+/** Text in a tree as written, without calling components, so a closed-over dialog can be inspected. */
 const textOf = (node: ReactNode): string =>
-  elementsIn(node)
+  [...reactElements(node)]
     .flatMap(({ props }) =>
       typeof props.children === "string" ? [props.children] : [],
     )
     .join(" ");
 
 test("pool settings delete a pool only after a confirmation that names it and its runners", async () => {
-  const directory = mkdtempSync(join(tmpdir(), "pool-delete-"));
-  cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
-  const file = join(directory, "store.sqlite");
-  const store = new SqliteControlStore(file, undefined, { synchronous: "OFF" });
-  cleanup.push(() => store.close());
-  const lease = store.claimLease("pool-delete-test", 60_000);
-  if (!lease) throw new Error("No lease");
-  store.applyMigrations(lease);
-  await createPool(store, {
-    poolId: "pool-a",
-    orgSlug: "org",
-    clusterId: "cluster",
-    queueId: "queue",
-    queueKey: "ci-linux",
-    region: "DE",
-    registryId: "1",
-    namePattern: "ci-%02d",
-    encryptedAgentToken: new Uint8Array([1]),
-    desiredVersion: "0.2.0",
-    image: {
-      namespace: "jatmn",
-      name: "runner",
-      digest: `sha256:${"b".repeat(64)}`,
-    },
-    adminCeiling: 4,
-    actorId: "1234",
-    now: Date.now(),
-    namePrefix: "ci-",
-  });
+  const { store, file } = openStore("pool-delete-test", cleanup);
+  await createSamplePool(store, 4);
   const observe = new Database(file);
   cleanup.push(() => observe.close());
   for (const slot of [1, 2])
@@ -629,64 +392,36 @@ test("pool settings delete a pool only after a confirmation that names it and it
     if (!stored) throw new Error("No stored pool");
     return stored;
   };
-  const operations = createOperationRoutes({
-    readPrincipal: async () =>
-      ({ githubUserId: 1234, login: "admin", role: "admin" }) as const,
-    grants: new GitHubGrants("1234:admin:*"),
-    store,
-    writesEnabled: true,
-    operationAuthorized: async () => true,
-    verified: new Set(),
-    organization: "org",
-    secrets: undefined as never,
-    listApps: async () => [],
-    preflightAgentToken: undefined as never,
-    queueKey: undefined as never,
-    poolArchiveEnabled: true,
-  });
+  const operations = operationRoutes(store, { poolArchiveEnabled: true });
   const sent: Array<Promise<Response>> = [];
   const remove = (pool: Pool) =>
     sent.push(
       operations(
-        new Request(
-          `https://example.invalid/v1/pools/${encodeURIComponent(pool.id)}`,
-          {
-            method: "DELETE",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ revision: pool.revision }),
-          },
-        ),
+        jsonRequest("DELETE", `/v1/pools/${encodeURIComponent(pool.id)}`, {
+          revision: pool.revision,
+        }),
       ),
     );
 
-  const route = createFleetRoutes({
-    authorize: async () => ({ githubUserId: 1234, pools: "*" }),
-    readTargetLimit: async () => null,
-    readPools: async () => [
-      {
-        id: "pool-a",
-        revision: storedPool().revision,
-        name: "pool-a",
-        queue: "ci-linux",
-        region: "DE",
-        inFlight: 2,
-        lastObservedAt: null,
-        queueAgents: [],
-        current: {
-          runners: [
-            readyRunner("runner-1", "ci-01"),
-            readyRunner("runner-2", "ci-02"),
-          ],
-        },
-        power: { off: false, remaining: 2 },
-      },
-    ],
-  });
-  const [pool] = (
-    (await (
-      await route(new Request("https://example.invalid/v1/fleet"))
-    ).json()) as FleetResponse
-  ).pools as [Pool];
+  const { pools } = await readFleet(
+    {
+      readPools: async () => [
+        snapshotPool("pool-a", {
+          revision: storedPool().revision,
+          inFlight: 2,
+          current: {
+            runners: [
+              snapshotRunner("runner-1", { name: "ci-01", release: "0.2.0" }),
+              snapshotRunner("runner-2", { name: "ci-02", release: "0.2.0" }),
+            ],
+          },
+          power: { off: false, remaining: 2 },
+        }),
+      ],
+    },
+    { githubUserId: 1234, pools: "*" },
+  );
+  const [pool] = pools as [Pool];
   const panel = (
     subpage: "settings" | undefined,
     target: Pool = pool,
@@ -727,24 +462,26 @@ test("pool settings delete a pool only after a confirmation that names it and it
     "removes its 2 runners and their Bunny apps",
   );
   expect(textOf(dialog)).toContain("history under its name");
-  const runnerTable = elementsIn(dialog).find(({ type }) => type === DataTable);
+  const runnerTable = [...reactElements(dialog)].find(
+    ({ type }) => type === DataTable,
+  );
   expect(runnerTable?.props.caption).toBe("Runners to remove");
   expect(runnerTable?.props.rows).toEqual(["ci-01", "ci-02"]);
   const button = (label: string) => {
-    const found = elementsIn(dialog).find(
+    const found = [...reactElements(dialog)].find(
       ({ type, props }) => type === Button && props.children === label,
     );
     if (!found) throw new Error(`No ${label} button`);
     return found;
   };
   expect(button("Delete pool").props.variant).toBe("destructive");
-  (button("Keep pool").props.onClick as () => void)();
+  press(button("Keep pool"));
   expect(cancel).toHaveBeenCalledTimes(1);
   // Nothing is sent before the user confirms.
   expect(sent).toHaveLength(0);
   expect(storedPool().powerOff).toBeUndefined();
 
-  (button("Delete pool").props.onClick as () => void)();
+  press(button("Delete pool"));
   expect(sent).toHaveLength(1);
   const [request] = sent;
   if (!request) throw new Error("No DELETE request");
@@ -761,9 +498,7 @@ test("pool settings delete a pool only after a confirmation that names it and it
   const deletingHtml = panel("settings", deleting);
   expect(deletingHtml).toContain(">Deleting<");
   expect(deletingHtml).toMatch(/<button[^>]*disabled=""[^>]*>.*?Delete pool/);
-  expect(deletingHtml).toContain(
-    "It leaves the pool list once its runners are gone.",
-  );
+  shows(deletingHtml, "It leaves the pool list once its runners are gone.");
   expect(renderToStaticMarkup(<PoolDirectory pools={[deleting]} />)).toContain(
     ">Deleting<",
   );
