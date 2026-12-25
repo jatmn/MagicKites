@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { GitHubGrants } from "../manager/auth/grants.ts";
 import { createPolicyRoutes } from "../manager/server/policies.ts";
@@ -36,48 +37,35 @@ function stripMarkdownCode(markdown: string): string {
   return markdown.replace(/```[\s\S]*?```/g, " ").replace(/`[^`]*`/g, " ");
 }
 
+function renderWithoutCeiling(element: ReactElement): string {
+  const html = renderToStaticMarkup(element);
+  expect(visibleText(html).toLowerCase()).not.toContain("ceiling");
+  return html;
+}
+
 test("operator-facing UI components and messages use maximum wording instead of ceiling", () => {
+  const meter = (
+    runners: number,
+    fleetCeiling: number | null,
+    applicationQuota: number,
+    observedRunners = runners,
+  ) =>
+    renderWithoutCeiling(
+      <FleetCeilingMeter
+        snapshot={{ inFlightRunners: runners, observedRunners }}
+        fleetCeiling={fleetCeiling}
+        applicationQuota={applicationQuota}
+      />,
+    );
   const meterStates = [
-    renderToStaticMarkup(
-      <FleetCeilingMeter
-        snapshot={{ inFlightRunners: 0, observedRunners: 0 }}
-        fleetCeiling={null}
-        applicationQuota={10}
-      />,
-    ),
-    renderToStaticMarkup(
-      <FleetCeilingMeter
-        snapshot={{ inFlightRunners: 0, observedRunners: 0 }}
-        fleetCeiling={0}
-        applicationQuota={10}
-      />,
-    ),
-    renderToStaticMarkup(
-      <FleetCeilingMeter
-        snapshot={{ inFlightRunners: 10, observedRunners: 10 }}
-        fleetCeiling={10}
-        applicationQuota={12}
-      />,
-    ),
-    renderToStaticMarkup(
-      <FleetCeilingMeter
-        snapshot={{ inFlightRunners: 17, observedRunners: 16 }}
-        fleetCeiling={20}
-        applicationQuota={18}
-      />,
-    ),
-    renderToStaticMarkup(
-      <FleetCeilingMeter
-        snapshot={{ inFlightRunners: 2, observedRunners: 2 }}
-        fleetCeiling={20}
-        applicationQuota={25}
-      />,
-    ),
+    meter(0, null, 10),
+    meter(0, 0, 10),
+    meter(10, 10, 12),
+    meter(17, 20, 18, 16),
+    meter(2, 20, 25),
   ];
-  for (const html of meterStates) {
-    expect(visibleText(html).toLowerCase()).not.toContain("ceiling");
+  for (const html of meterStates)
     expect(html.toLowerCase()).not.toContain('aria-label="fleet ceiling');
-  }
   expect(meterStates[0]).toContain("Maximum not set");
   expect(meterStates[1]).toContain("Maximum set to 0");
   expect(meterStates[2]).toContain("At the maximum");
@@ -141,7 +129,7 @@ test("operator-facing UI components and messages use maximum wording instead of 
       },
     ],
   };
-  const poolHtml = renderToStaticMarkup(
+  const poolHtml = renderWithoutCeiling(
     <PoolsPanel
       pool={pool}
       status=""
@@ -156,7 +144,6 @@ test("operator-facing UI components and messages use maximum wording instead of 
       }}
     />,
   );
-  expect(visibleText(poolHtml).toLowerCase()).not.toContain("ceiling");
   expect(poolHtml).toContain(
     "no maximum runners limit is set and no fleet maximum runners limit is set",
   );
@@ -172,8 +159,7 @@ test("operator-facing UI components and messages use maximum wording instead of 
     container: pool.runners![0]!.pods[0]!.containers[0]!,
     agent: null,
   };
-  const detailHtml = renderToStaticMarkup(<RunnerDiagnostics row={row} />);
-  expect(visibleText(detailHtml).toLowerCase()).not.toContain("ceiling");
+  const detailHtml = renderWithoutCeiling(<RunnerDiagnostics row={row} />);
   expect(detailHtml).toContain("CPU used / limit");
   expect(detailHtml).toContain("Memory used / limit");
   expect(detailHtml).not.toContain("CPU used / Bunny pod maximum");
@@ -201,44 +187,25 @@ test("operator-facing UI components and messages use maximum wording instead of 
         },
       },
     };
-    const reportedHtml = renderToStaticMarkup(
+    const reportedHtml = renderWithoutCeiling(
       <RunnerDiagnostics row={reportedRow} />,
     );
-    expect(visibleText(reportedHtml).toLowerCase()).not.toContain("ceiling");
     expect(reportedHtml).toContain(expectedLabel);
   }
 
-  const limitStates = [
-    renderToStaticMarkup(
+  const limits = (cpuMillis: number) =>
+    renderWithoutCeiling(
       <ResourceLimitFields
         ceiling={defaultPodResourceCeiling}
-        limits={{ cpuMillis: 2_000, memoryMiB: 4_096 }}
+        limits={{ cpuMillis, memoryMiB: 4_096 }}
         prefix="p"
         maxRunners={2}
       />,
-    ),
-    renderToStaticMarkup(
-      <ResourceLimitFields
-        ceiling={defaultPodResourceCeiling}
-        limits={{ cpuMillis: 7_500, memoryMiB: 4_096 }}
-        prefix="p"
-        maxRunners={2}
-      />,
-    ),
-    renderToStaticMarkup(
-      <ResourceLimitFields
-        ceiling={defaultPodResourceCeiling}
-        limits={{ cpuMillis: 9_000, memoryMiB: 4_096 }}
-        prefix="p"
-        maxRunners={2}
-      />,
-    ),
-  ];
-  for (const html of limitStates) {
-    expect(visibleText(html).toLowerCase()).not.toContain("ceiling");
-  }
-  expect(limitStates[1]).toContain("Close to Bunny&#x27;s maximum");
-  expect(limitStates[2]).toContain("Above Bunny&#x27;s maximum");
+    );
+  // An ordinary limit has nothing to warn about.
+  limits(2_000);
+  expect(limits(7_500)).toContain("Close to Bunny&#x27;s maximum");
+  expect(limits(9_000)).toContain("Above Bunny&#x27;s maximum");
 
   const sizingKey = [
     "savings",
@@ -267,7 +234,7 @@ test("operator-facing UI components and messages use maximum wording instead of 
     avgArtifactSeconds: 1,
     maxDiskGrowthBytes: 0,
   };
-  const sizingHtml = renderToStaticMarkup(
+  const sizingHtml = renderWithoutCeiling(
     <RunnerSizing
       poolId="pool-term"
       runners={[]}
@@ -275,7 +242,6 @@ test("operator-facing UI components and messages use maximum wording instead of 
       jobInsights={insights}
     />,
   );
-  expect(visibleText(sizingHtml).toLowerCase()).not.toContain("ceiling");
   expect(sizingHtml).toContain("Bunny&#x27;s maximum CPU");
   expect(sizingHtml).toContain("Bunny&#x27;s maximum memory");
 
@@ -285,50 +251,33 @@ test("operator-facing UI components and messages use maximum wording instead of 
       "pool-a",
     ).toLowerCase(),
   ).not.toContain("ceiling");
-  const deferredPool = describeActivity({
+  const activity = {
     at: 1,
-    kind: "operation",
+    kind: "operation" as const,
     poolId: "pool-a",
     actor: "system:control-loop",
-    action: "scale",
-    operation: {
-      id: "op1",
-      phase: "deferred",
-      reason: "loop",
-      target: { runners: 3 },
-      errorCode: "pool-ceiling",
-      finished: true,
-      uncertain: false,
-      lastOutcome: "pool-ceiling",
-    },
-  });
-  const deferredFleet = describeActivity({
-    at: 1,
-    kind: "operation",
-    poolId: "pool-a",
-    actor: "system:control-loop",
-    action: "scale",
-    operation: {
-      id: "op2",
-      phase: "deferred",
-      reason: "loop",
-      target: { runners: 3 },
-      errorCode: "fleet-ceiling",
-      finished: true,
-      uncertain: false,
-      lastOutcome: "fleet-ceiling",
-    },
-  });
-  expect(deferredPool.toLowerCase()).not.toContain("ceiling");
-  expect(deferredFleet.toLowerCase()).not.toContain("ceiling");
-  expect(deferredPool).toContain("pool maximum runners reached");
-  expect(deferredFleet).toContain("fleet maximum runners reached");
+  };
+  for (const scope of ["pool", "fleet"]) {
+    const deferred = describeActivity({
+      ...activity,
+      action: "scale",
+      operation: {
+        id: "op1",
+        phase: "deferred",
+        reason: "loop",
+        target: { runners: 3 },
+        errorCode: `${scope}-ceiling`,
+        finished: true,
+        uncertain: false,
+        lastOutcome: `${scope}-ceiling`,
+      },
+    });
+    expect(deferred.toLowerCase()).not.toContain("ceiling");
+    expect(deferred).toContain(`${scope} maximum runners reached`);
+  }
   expect(
     describeActivity({
-      at: 1,
-      kind: "operation",
-      poolId: "pool-a",
-      actor: "system:control-loop",
+      ...activity,
       action: "replace-runner",
       operation: {
         id: "op3",
@@ -427,12 +376,7 @@ test("policy schedule validation message uses maximum runners right now while pr
     }),
   );
   expect(response.status).toBe(422);
-  const body = (await response.json()) as {
-    error: string;
-    field: string;
-    message: string;
-  };
-  expect(body).toEqual({
+  expect(await response.json()).toEqual({
     error: "exceeds-operating-maximum",
     field: "openingTarget",
     message: "Enter at most 2, the pool's maximum runners right now.",
@@ -468,11 +412,14 @@ test("operator documentation prose avoids ceiling wording and defines the limits
     "utf8",
   );
   expect(managed).toContain("## Limits glossary");
-  expect(managed).toContain("**Maximum runners**");
-  expect(managed).toContain("**Maximum runners right now**");
-  expect(managed).toContain("**Fleet maximum runners**");
-  expect(managed).toContain("**Maximum CPU**");
-  expect(managed).toContain("**Maximum memory**");
+  for (const term of [
+    "Maximum runners",
+    "Maximum runners right now",
+    "Fleet maximum runners",
+    "Maximum CPU",
+    "Maximum memory",
+  ])
+    expect(managed).toContain(`**${term}**`);
 
   const readme = readFileSync(join(root, "README.md"), "utf8");
   expect(readme).toContain("docs/managed-deployment.md#limits-glossary");
