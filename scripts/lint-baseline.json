@@ -104,7 +104,7 @@
     "apps/manager/server/jobs.test.ts": {
       "eslint(no-await-in-loop)": 10,
       "oxc(no-map-spread)": 1,
-      "typescript(no-non-null-assertion)": 7,
+      "typescript(no-non-null-assertion)": 6,
       "unicorn(no-array-fill-with-reference-type)": 1,
       "unicorn(no-array-reverse)": 1
     },
