@@ -2,9 +2,9 @@
   "formatScope": "all",
   "oxlint": {
     "apps/manager/auth/github.test.ts": {
-      "eslint(no-await-in-loop)": 17,
-      "eslint(no-shadow)": 3,
-      "typescript(no-non-null-assertion)": 21
+      "eslint(no-await-in-loop)": 15,
+      "eslint(no-shadow)": 2,
+      "typescript(no-non-null-assertion)": 19
     },
     "apps/manager/auth/github.ts": {
       "typescript(no-non-null-assertion)": 2
