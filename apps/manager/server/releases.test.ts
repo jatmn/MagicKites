@@ -668,9 +668,9 @@ test("GET /v1/releases answers from the last discovery and never waits on a slow
 
   // Discovery runs as its own request. While it waits on the registry, stored reads still answer first.
   const order: string[] = [];
-  const discovering = f.view(3, "?discover=1").then((view) => {
+  const discovering = f.get(3, "?discover=1").then((response) => {
     order.push("discover");
-    return view;
+    return response.json();
   });
   await listing.promise;
   const during = await f.view(3);
