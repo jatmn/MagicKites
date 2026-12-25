@@ -24,20 +24,19 @@ const agent = {
   pausedNote: "internal note",
 } as const;
 const queueAgent = { ...agent, podId: "pod-1", region: "DE", managed: true };
+const container = {
+  id: "container-1",
+  name: "runner",
+  ready: true,
+  restarts: 0,
+  exitCode: null,
+};
 const pod = {
   id: "pod-1",
   region: "DE",
   firstSeenAt: now - 100_000,
   status: "ready",
-  containers: [
-    {
-      id: "container-1",
-      name: "runner",
-      ready: true,
-      restarts: 0,
-      exitCode: null,
-    },
-  ],
+  containers: [container],
   agent,
   cpuCores: 1,
   cpuLimitCores: 2,
@@ -88,17 +87,27 @@ const unavailable: PoolSnapshot = {
   current: null,
 };
 
-type Scope = Parameters<
-  Parameters<typeof createFleetRoutes>[0]["readPools"]
->[0];
+type Options = Parameters<typeof createFleetRoutes>[0];
+type Scope = Parameters<Options["readPools"]>[0];
+
+/** Read routes as a viewer of every pool, unless `options` says otherwise. */
+function routes(options: Partial<Options>) {
+  const fetch = createFleetRoutes({
+    authorize: async () => ({ githubUserId, pools: "*" }),
+    readTargetLimit: async () => null,
+    readPools: async () => [],
+    ...options,
+  });
+  return (path = "/v1/fleet", method = "GET") =>
+    fetch(new Request(`https://ci.example.test${path}`, { method }));
+}
 
 function fixture(
   scope: Scope | null,
   snapshots: readonly PoolSnapshot[] = [allowedPool, privatePool, unavailable],
 ) {
   const queries: Scope[] = [];
-  const fetch = createFleetRoutes({
-    readTargetLimit: async () => null,
+  const read = routes({
     authorize: async () =>
       scope && {
         githubUserId,
@@ -111,10 +120,39 @@ function fixture(
       return snapshots;
     },
   });
-  const read = (path: string, method = "GET") =>
-    fetch(new Request(`https://ci.example.test${path}`, { method }));
   return { read, queries };
 }
+
+async function readFleet(
+  snapshots: readonly PoolSnapshot[],
+  scope: Scope = { allPools: true },
+) {
+  const response = await fixture(scope, snapshots).read("/v1/fleet");
+  isPrivate(response, 200);
+  return response.json();
+}
+
+function recordLogs() {
+  const logged: unknown[] = [];
+  const log: Options["log"] = (event, detail) => logged.push({ event, detail });
+  return { logged, log };
+}
+const unavailableLog = (
+  path: string,
+  stage: string,
+  reason: string,
+  error: string,
+) => ({
+  event: "fleet-unavailable",
+  detail: { level: "warn", path, stage, reason, error },
+});
+
+const privateText = [
+  "fixture-private-token",
+  "internal note",
+  "private script",
+  "private job output",
+];
 
 function isPrivate(response: Response, status: number) {
   expect(response.status).toBe(status);
@@ -173,22 +211,15 @@ test("includes only server-scoped pools in the fleet totals and strips private f
   expect(data.pools.map(({ id }: { id: string }) => id)).toEqual(["pool-a"]);
   expect(data.pools[0].runners[0].pods[0].agent.job.webUrl).toBe(job.webUrl);
   expect(queries).toEqual([{ poolIds: ["pool-a"] }]);
-  for (const hidden of [
-    "Hidden pool",
-    "fixture-private-token",
-    "internal note",
-    "private script",
-    "private job output",
-  ]) {
+  for (const hidden of ["Hidden pool", ...privateText])
     expect(text).not.toContain(hidden);
-  }
 });
 
 test("hidden occupancy does not affect a pool-scoped fleet target", async () => {
   let outsideOccupancy = 1;
   let sharedReads = 0;
   let secondTarget = 2;
-  const fetch = createFleetRoutes({
+  const readRoute = routes({
     authorize: async () => ({ githubUserId, pools: ["pool-a", "pool-c"] }),
     readPools: async () => [
       allowedPool,
@@ -201,9 +232,7 @@ test("hidden occupancy does not affect a pool-scoped fleet target", async () => 
     },
   });
   const read = async () => {
-    const response = await fetch(
-      new Request("https://ci.example.test/v1/fleet"),
-    );
+    const response = await readRoute();
     isPrivate(response, 200);
     return response.json();
   };
@@ -263,9 +292,7 @@ test("aggregates reporting pools during partial outages and returns null only wh
   expect(queries).toEqual([{ allPools: true }]);
 
   // When zero pools report, fleet totals return null with unreportingPools equal to totalPools.
-  const allUnavailable = await (
-    await fixture({ allPools: true }, [unavailable]).read("/v1/fleet")
-  ).json();
+  const allUnavailable = await readFleet([unavailable]);
   expect(allUnavailable.totals).toMatchObject({
     observedPools: 0,
     unreportingPools: 1,
@@ -309,8 +336,7 @@ test("reports unknown agent state separately from an unregistered pod and saniti
     ],
     current: { runners: [{ ...runner, pods }] },
   };
-  const { read } = fixture({ allPools: true }, [pool]);
-  const data = await (await read("/v1/fleet")).json();
+  const data = await readFleet([pool]);
   expect(data.totals).toMatchObject({
     connectedAgents: 2,
     busyAgents: null,
@@ -341,8 +367,7 @@ test("counts each registration once when more than one pool uses the queue", asy
     queueAgents: [{ ...queueAgent, managed: false }],
     current: null,
   };
-  const { read } = fixture({ allPools: true }, [allowedPool, sharedQueue]);
-  const data = await (await read("/v1/fleet")).json();
+  const data = await readFleet([allowedPool, sharedQueue]);
   expect(data.totals).toMatchObject({
     connectedAgents: 1,
     busyAgents: 1,
@@ -367,8 +392,7 @@ test("keeps pod observations when the registration lookup is unavailable", async
     queueAgents: null,
     current: { runners: [{ ...runner, pods }], agentsReadable: false },
   };
-  const { read } = fixture({ allPools: true }, [pool]);
-  const data = await (await read("/v1/fleet")).json();
+  const data = await readFleet([pool]);
   expect(data.totals).toMatchObject({
     observedPools: 1,
     observedRunners: 1,
@@ -395,22 +419,15 @@ test("returns private empty and sanitized error responses", async () => {
   expect(await empty.json()).toEqual({ pools: [] });
   expect(queries).toEqual([]);
 
-  const logged: Array<{
-    event: string;
-    detail?: Record<string, string | number>;
-  }> = [];
-  const deniedBackEnd = createFleetRoutes({
-    readTargetLimit: async () => null,
+  const { logged, log } = recordLogs();
+  const deniedBackEnd = routes({
     authorize: async () => ({ githubUserId, pools: ["pool-a"] }),
     readPools: async () => {
       throw new Error("private provider body");
     },
-    log: (event, detail) =>
-      logged.push(detail === undefined ? { event } : { event, detail }),
+    log,
   });
-  const response = await deniedBackEnd(
-    new Request("https://ci.example.test/v1/pools"),
-  );
+  const response = await deniedBackEnd("/v1/pools");
   isPrivate(response, 503);
   expect(await response.json()).toEqual({
     error: "fleet-unavailable",
@@ -419,67 +436,32 @@ test("returns private empty and sanitized error responses", async () => {
   expect(response.headers.get("Retry-After")).toBe("5");
   expect(response.headers.get("Server-Timing")).toContain("total;dur=");
   expect(logged).toEqual([
-    {
-      event: "fleet-unavailable",
-      detail: {
-        level: "warn",
-        path: "/v1/pools",
-        stage: "read-pools",
-        reason: "internal",
-        error: "Error",
-      },
-    },
+    unavailableLog("/v1/pools", "read-pools", "internal", "Error"),
   ]);
   expect(JSON.stringify(logged)).not.toContain("private provider body");
 
   logged.length = 0;
-  const detailResponse = await deniedBackEnd(
-    new Request("https://ci.example.test/v1/pools/pool-a"),
-  );
-  isPrivate(detailResponse, 503);
+  isPrivate(await deniedBackEnd("/v1/pools/pool-a"), 503);
   expect(logged).toEqual([
-    {
-      event: "fleet-unavailable",
-      detail: {
-        level: "warn",
-        path: "/v1/pools/:id",
-        stage: "read-pools",
-        reason: "internal",
-        error: "Error",
-      },
-    },
+    unavailableLog("/v1/pools/:id", "read-pools", "internal", "Error"),
   ]);
   expect(JSON.stringify(logged)).not.toContain("pool-a");
 
   logged.length = 0;
-  const brokenAuth = createFleetRoutes({
-    readTargetLimit: async () => null,
+  const brokenAuth = routes({
     authorize: async () => {
       throw new TypeError("secret session token");
     },
-    readPools: async () => [],
-    log: (event, detail) =>
-      logged.push(detail === undefined ? { event } : { event, detail }),
+    log,
   });
-  const authFailed = await brokenAuth(
-    new Request("https://ci.example.test/v1/fleet"),
-  );
+  const authFailed = await brokenAuth();
   isPrivate(authFailed, 503);
   expect(await authFailed.json()).toEqual({
     error: "fleet-unavailable",
     reason: "internal",
   });
   expect(logged).toEqual([
-    {
-      event: "fleet-unavailable",
-      detail: {
-        level: "warn",
-        path: "/v1/fleet",
-        stage: "authorize",
-        reason: "internal",
-        error: "TypeError",
-      },
-    },
+    unavailableLog("/v1/fleet", "authorize", "internal", "TypeError"),
   ]);
   expect(JSON.stringify(logged)).not.toContain("secret session token");
 });
@@ -512,8 +494,7 @@ test("counts only connected queue agents and excludes offline and unknown entrie
       },
     ],
   };
-  const { read } = fixture({ allPools: true }, [pool]);
-  const data = await (await read("/v1/fleet")).json();
+  const data = await readFleet([pool]);
   expect(data.totals).toMatchObject({
     connectedAgents: 2,
     busyAgents: 1,
@@ -527,8 +508,8 @@ test("computes startingRunners, totalRestarts, egressBytesPerSecond and utilizat
     ...pod,
     id: "pod-1",
     containers: [
-      { id: "c-1", name: "runner", ready: true, restarts: 2, exitCode: null },
-      { id: "c-2", name: "sidecar", ready: true, restarts: 1, exitCode: null },
+      { ...container, id: "c-1", restarts: 2 },
+      { ...container, id: "c-2", name: "sidecar", restarts: 1 },
     ],
     cpuCores: 1.5,
     cpuLimitCores: 2,
@@ -539,9 +520,7 @@ test("computes startingRunners, totalRestarts, egressBytesPerSecond and utilizat
   const startingPod = {
     ...pod,
     id: "pod-2",
-    containers: [
-      { id: "c-3", name: "runner", ready: false, restarts: 0, exitCode: null },
-    ],
+    containers: [{ ...container, id: "c-3", ready: false }],
     cpuCores: 0.5,
     cpuLimitCores: 2,
     ramBytes: 256,
@@ -570,15 +549,7 @@ test("computes startingRunners, totalRestarts, egressBytesPerSecond and utilizat
             {
               ...pod,
               id: "pod-hidden",
-              containers: [
-                {
-                  id: "c-h",
-                  name: "runner",
-                  ready: true,
-                  restarts: 99,
-                  exitCode: null,
-                },
-              ],
+              containers: [{ ...container, id: "c-h", restarts: 99 }],
               cpuCores: 8,
               cpuLimitCores: 8,
               ramBytes: 4_096,
@@ -592,11 +563,9 @@ test("computes startingRunners, totalRestarts, egressBytesPerSecond and utilizat
   };
 
   // Pool-scoped viewer sees only their authorized pool's KPIs (creating and starting both count toward startingRunners).
-  const scoped = await (
-    await fixture({ poolIds: ["pool-a"] }, [scopedPool, hiddenPool]).read(
-      "/v1/fleet",
-    )
-  ).json();
+  const scoped = await readFleet([scopedPool, hiddenPool], {
+    poolIds: ["pool-a"],
+  });
   expect(scoped.totals).toMatchObject({
     observedRunners: 3,
     startingRunners: 2,
@@ -615,15 +584,7 @@ test("computes startingRunners, totalRestarts, egressBytesPerSecond and utilizat
   // Missing container restarts, missing egress, or incomplete pool observations stay null rather than zero.
   const partialPod = {
     ...startingPod,
-    containers: [
-      {
-        id: "c-3",
-        name: "runner",
-        ready: true,
-        restarts: null,
-        exitCode: null,
-      },
-    ],
+    containers: [{ ...container, id: "c-3", restarts: null }],
     egressBytesPerSecond: null,
   };
   const partialPool: PoolSnapshot = {
@@ -632,9 +593,7 @@ test("computes startingRunners, totalRestarts, egressBytesPerSecond and utilizat
       runners: [{ ...runner, state: "starting", pods: [busyPod, partialPod] }],
     },
   };
-  const partial = await (
-    await fixture({ allPools: true }, [partialPool]).read("/v1/fleet")
-  ).json();
+  const partial = await readFleet([partialPool]);
   expect(partial.totals).toMatchObject({
     startingRunners: 1,
     totalRestarts: null,
@@ -644,11 +603,7 @@ test("computes startingRunners, totalRestarts, egressBytesPerSecond and utilizat
   });
 
   // Partial fleet observation keeps totals from reporting pools and tracks unreportingPools.
-  const incomplete = await (
-    await fixture({ allPools: true }, [scopedPool, unavailable]).read(
-      "/v1/fleet",
-    )
-  ).json();
+  const incomplete = await readFleet([scopedPool, unavailable]);
   expect(incomplete.totals).toMatchObject({
     observedPools: 1,
     unreportingPools: 1,
@@ -672,9 +627,7 @@ test("computes startingRunners, totalRestarts, egressBytesPerSecond and utilizat
       ],
     },
   };
-  const zeroLimit = await (
-    await fixture({ allPools: true }, [zeroLimitPool]).read("/v1/fleet")
-  ).json();
+  const zeroLimit = await readFleet([zeroLimitPool]);
   expect(zeroLimit.totals).toMatchObject({
     cpuCores: 1.5,
     cpuLimitCores: 0,
@@ -763,142 +716,86 @@ test("projects sanitized lastKnownAgent and lastKnownRunners during provider out
       },
     ],
   });
-  for (const hidden of [
-    "fixture-private-token",
-    "internal note",
-    "private script",
-    "private job output",
-  ]) {
-    expect(text).not.toContain(hidden);
-  }
+  for (const hidden of privateText) expect(text).not.toContain(hidden);
 });
 
 test("projects pool scalingMode and effectiveOperatingMaximum when supplied", async () => {
-  const queuePool: PoolSnapshot = {
-    ...allowedPool,
+  const queueMode = {
     id: "pool-queue",
     scalingMode: "queue",
     effectiveOperatingMaximum: 4,
-  };
-  const zeroMaxPool: PoolSnapshot = {
-    ...allowedPool,
+  } as const;
+  const zeroMaximum = {
     id: "pool-zero",
     scalingMode: null,
     effectiveOperatingMaximum: 0,
   };
-  const response = await fixture({ allPools: true }, [
-    queuePool,
-    zeroMaxPool,
-  ]).read("/v1/fleet");
-  isPrivate(response, 200);
-  const data = await response.json();
-  expect(data.pools).toContainEqual(
-    expect.objectContaining({
-      id: "pool-queue",
-      scalingMode: "queue",
-      effectiveOperatingMaximum: 4,
-    }),
-  );
-  expect(data.pools).toContainEqual(
-    expect.objectContaining({
-      id: "pool-zero",
-      scalingMode: null,
-      effectiveOperatingMaximum: 0,
-    }),
-  );
+  const data = await readFleet([
+    { ...allowedPool, ...queueMode },
+    { ...allowedPool, ...zeroMaximum },
+  ]);
+  expect(data.pools).toContainEqual(expect.objectContaining(queueMode));
+  expect(data.pools).toContainEqual(expect.objectContaining(zeroMaximum));
 });
 
-test("classifies every structured 503 reason without leaking secrets, URLs, or raw DB errors", async () => {
-  const cases: Array<{
-    label: string;
-    error: Error;
-    expectedReason: string;
-    expectedRetryAfter: string;
-  }> = [
-    {
-      label: "store-unavailable",
-      error: Object.assign(
-        new Error("SQLITE_CORRUPT at https://secret-db.internal:8080"),
-        { name: "BunnyControlStoreError", code: "NETWORK" },
-      ),
-      expectedReason: "store-unavailable",
-      expectedRetryAfter: "5",
-    },
-    {
-      label: "store-timeout",
-      error: Object.assign(new Error("timed out connecting to db.internal"), {
-        name: "BunnyControlStoreError",
-        code: "TIMEOUT",
-      }),
-      expectedReason: "store-timeout",
-      expectedRetryAfter: "5",
-    },
-    {
-      label: "provider-auth",
-      error: Object.assign(new Error("Bearer super-secret-token rejected"), {
-        name: "ProviderError",
-        kind: "unauthorized",
-        status: 401,
-      }),
-      expectedReason: "provider-auth",
-      expectedRetryAfter: "5",
-    },
-    {
-      label: "rate-limited",
-      error: Object.assign(new Error("Buildkite 429"), {
-        name: "ProviderError",
-        kind: "rate-limited",
-        status: 429,
-        retryAfterMs: 12_000,
-      }),
-      expectedReason: "rate-limited",
-      expectedRetryAfter: "12",
-    },
-    {
-      label: "starting",
-      error: new FleetUnavailableError("starting"),
-      expectedReason: "starting",
-      expectedRetryAfter: "5",
-    },
-    {
-      label: "budget",
-      error: new FleetUnavailableError("budget"),
-      expectedReason: "budget",
-      expectedRetryAfter: "5",
-    },
-    {
-      label: "internal",
-      error: new TypeError(
-        "Cannot read properties of undefined (reading 'secret-db.internal')",
-      ),
-      expectedReason: "internal",
-      expectedRetryAfter: "5",
-    },
-  ];
+const providerError = (message: string, fields: object) =>
+  Object.assign(new Error(message), { name: "ProviderError", ...fields });
+const storeError = (message: string, code: string) =>
+  Object.assign(new Error(message), { name: "BunnyControlStoreError", code });
 
-  for (const { error, expectedReason, expectedRetryAfter } of cases) {
-    const logged: Array<{
-      event: string;
-      detail?: Record<string, string | number>;
-    }> = [];
-    const route = createFleetRoutes({
-      authorize: async () => ({ githubUserId, pools: "*" }),
-      readTargetLimit: async () => null,
+test.each([
+  [
+    "store-unavailable",
+    storeError("SQLITE_CORRUPT at https://secret-db.internal:8080", "NETWORK"),
+    "5",
+  ],
+  [
+    "store-timeout",
+    storeError("timed out connecting to db.internal", "TIMEOUT"),
+    "5",
+  ],
+  [
+    "provider-auth",
+    providerError("Bearer super-secret-token rejected", {
+      kind: "unauthorized",
+      status: 401,
+    }),
+    "5",
+  ],
+  [
+    "rate-limited",
+    providerError("Buildkite 429", {
+      kind: "rate-limited",
+      status: 429,
+      retryAfterMs: 12_000,
+    }),
+    "12",
+  ],
+  ["starting", new FleetUnavailableError("starting"), "5"],
+  ["budget", new FleetUnavailableError("budget"), "5"],
+  [
+    "internal",
+    new TypeError(
+      "Cannot read properties of undefined (reading 'secret-db.internal')",
+    ),
+    "5",
+  ],
+])(
+  "classifies a %s 503 without leaking secrets, URLs, or raw DB errors",
+  async (reason, error, retryAfter) => {
+    const { logged, log } = recordLogs();
+    const response = await routes({
       readPools: async () => {
         throw error;
       },
-      log: (event, detail) =>
-        logged.push(detail === undefined ? { event } : { event, detail }),
-    });
-    const response = await route(
-      new Request("https://ci.example.test/v1/fleet"),
-    );
+      log,
+    })();
     isPrivate(response, 503);
-    expect(response.headers.get("Retry-After")).toBe(expectedRetryAfter);
+    expect(response.headers.get("Retry-After")).toBe(retryAfter);
     const bodyText = await response.text();
     expect(JSON.parse(bodyText)).toEqual({
       error: "fleet-unavailable",
-      reason: expectedReason,
+      reason,
     });
     for (const secret of [
       "secret-db.internal",
@@ -910,25 +807,23 @@ test("classifies every structured 503 reason without leaking secrets, URLs, or r
       expect(JSON.stringify(logged)).not.toContain(secret);
     }
     expect(logged).toEqual([
-      {
-        event: "fleet-unavailable",
-        detail: {
-          level: "warn",
-          path: "/v1/fleet",
-          stage: "read-pools",
-          reason: expectedReason,
-          error: error.name,
-        },
-      },
+      unavailableLog("/v1/fleet", "read-pools", reason, error.name),
     ]);
-  }
-});
+  },
+);
 
 test("uses readFleetSnapshot for single-batch reads, emits Server-Timing, and projects stale & provider auth info", async () => {
   let snapshotCalls = 0;
   let legacyCalls = 0;
-  const route = createFleetRoutes({
-    authorize: async () => ({ githubUserId, pools: "*" }),
+  const observationStale = {
+    observedAt: now - 15_000,
+    ageMs: 15_000,
+    refreshing: true,
+  };
+  const providerAuthErrors: PoolSnapshot["providerAuthErrors"] = [
+    { provider: "buildkite", status: 401 },
+  ];
+  const read = routes({
     readPools: async () => {
       legacyCalls++;
       return [];
@@ -945,24 +840,14 @@ test("uses readFleetSnapshot for single-batch reads, emits Server-Timing, and pr
       snapshotCalls++;
       expect(opts).toEqual({ includeTargetLimit: true, includeArchived: true });
       return {
-        pools: [
-          {
-            ...allowedPool,
-            observationStale: {
-              observedAt: now - 15_000,
-              ageMs: 15_000,
-              refreshing: true,
-            },
-            providerAuthErrors: [{ provider: "buildkite", status: 401 }],
-          },
-        ],
+        pools: [{ ...allowedPool, observationStale, providerAuthErrors }],
         targetLimit: 4,
         archivedPools: ["pool-old"],
         timings: { storeMs: 3.4, observeMs: 11.2 },
       };
     },
   });
-  const response = await route(new Request("https://ci.example.test/v1/fleet"));
+  const response = await read();
   isPrivate(response, 200);
   expect(snapshotCalls).toBe(1);
   expect(legacyCalls).toBe(0);
@@ -983,11 +868,38 @@ test("uses readFleetSnapshot for single-batch reads, emits Server-Timing, and pr
   ]);
 });
 
+const GiB = 2 ** 30;
+const unlimitedPod = { ...pod, cpuLimitCores: 8, ramLimitBytes: 32 * GiB };
+/** A pool and runner limited to 2 cores and 8 GiB, whose pod may use more. */
+function configuredPool(usage: {
+  cpuCores: number;
+  ramBytes: number;
+}): PoolSnapshot {
+  const resourceLimits = { cpuMillis: 2_000, memoryMiB: 8_192 };
+  const pods = [{ ...unlimitedPod, ...usage }];
+  return {
+    ...allowedPool,
+    resourceLimits,
+    current: { runners: [{ ...runner, resourceLimits, pods }] },
+  };
+}
+const unconfiguredPool = (unconfiguredPod: typeof pod): PoolSnapshot => ({
+  ...privatePool,
+  id: "pool-unconfigured",
+  current: {
+    runners: [
+      {
+        ...runner,
+        id: "runner-u",
+        pods: [{ ...unconfiguredPod, id: "pod-u" }],
+      },
+    ],
+  },
+});
+
 test("supports selectable job count periods (1h/24h/7d/30d), rejects invalid periods, and computes configured fleet limits", async () => {
   const seenPeriods: string[] = [];
-  const route = createFleetRoutes({
-    authorize: async () => ({ githubUserId, pools: "*" }),
-    readTargetLimit: async () => null,
+  const read = routes({
     readJobCounts: async (_scope, period) => {
       seenPeriods.push(period);
       if (period === "7d")
@@ -999,40 +911,17 @@ test("supports selectable job count periods (1h/24h/7d/30d), rejects invalid per
       ]);
     },
     readPools: async () => [
-      {
-        ...allowedPool,
-        resourceLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
-        current: {
-          runners: [
-            {
-              ...runner,
-              resourceLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
-              pods: [
-                {
-                  ...pod,
-                  cpuCores: 1.5,
-                  cpuLimitCores: 8,
-                  ramBytes: 4 * 2 ** 30,
-                  ramLimitBytes: 32 * 2 ** 30,
-                },
-              ],
-            },
-          ],
-        },
-      },
-      { ...privatePool, id: "pool-b" },
+      configuredPool({ cpuCores: 1.5, ramBytes: 4 * GiB }),
+      privatePool,
     ],
   });
 
   // Invalid period returns 400 before hitting providers.
-  isPrivate(
-    await route(new Request("https://ci.example.test/v1/fleet?period=99d")),
-    400,
-  );
+  isPrivate(await read("/v1/fleet?period=99d"), 400);
   expect(seenPeriods).toEqual([]);
 
   // Default period is 24h, and passed + failed + canceled reconciles to jobsRun.
-  const defRes = await route(new Request("https://ci.example.test/v1/fleet"));
+  const defRes = await read();
   isPrivate(defRes, 200);
   const defData = await defRes.json();
   expect(defData.period).toBe("24h");
@@ -1066,9 +955,7 @@ test("supports selectable job count periods (1h/24h/7d/30d), rejects invalid per
   );
 
   // Explicit 7d period forwards to readJobCounts and updates totals & per-pool jobs.
-  const weekRes = await route(
-    new Request("https://ci.example.test/v1/fleet?period=7d"),
-  );
+  const weekRes = await read("/v1/fleet?period=7d");
   isPrivate(weekRes, 200);
   const weekData = await weekRes.json();
   expect(weekData.period).toBe("7d");
@@ -1089,58 +976,10 @@ test("supports selectable job count periods (1h/24h/7d/30d), rejects invalid per
 });
 
 test("partial configured limits aggregate only configured pods with matched numerators and report unconfigured counts", async () => {
-  const mixedRoute = createFleetRoutes({
-    authorize: async () => ({ githubUserId, pools: "*" }),
-    readTargetLimit: async () => null,
-    readPools: async () => [
-      {
-        ...allowedPool,
-        resourceLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
-        current: {
-          runners: [
-            {
-              ...runner,
-              resourceLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
-              pods: [
-                {
-                  ...pod,
-                  cpuCores: 1,
-                  cpuLimitCores: 8,
-                  ramBytes: 4 * 2 ** 30,
-                  ramLimitBytes: 32 * 2 ** 30,
-                },
-              ],
-            },
-          ],
-        },
-      },
-      {
-        ...privatePool,
-        id: "pool-unconfigured",
-        current: {
-          runners: [
-            {
-              ...runner,
-              id: "runner-u",
-              pods: [
-                {
-                  ...pod,
-                  id: "pod-u",
-                  cpuCores: 3,
-                  cpuLimitCores: 8,
-                  ramBytes: 12 * 2 ** 30,
-                  ramLimitBytes: 32 * 2 ** 30,
-                },
-              ],
-            },
-          ],
-        },
-      },
-    ],
-  });
-  const mixed = await (
-    await mixedRoute(new Request("https://ci.example.test/v1/fleet"))
-  ).json();
+  const mixed = await readFleet([
+    configuredPool({ cpuCores: 1, ramBytes: 4 * GiB }),
+    unconfiguredPool({ ...unlimitedPod, cpuCores: 3, ramBytes: 12 * GiB }),
+  ]);
   // Numerator (1 core / 4 GiB) and denominator (2 cores / 8 GiB) cover ONLY the configured runner, never blanking the fleet.
   expect(mixed.totals).toMatchObject({
     cpuCores: 4,
@@ -1158,30 +997,9 @@ test("partial configured limits aggregate only configured pods with matched nume
   });
 
   // Only when ZERO observed pods have configured limits do configuredCpuCores / configuredRamBytes become null.
-  const noneRoute = createFleetRoutes({
-    authorize: async () => ({ githubUserId, pools: "*" }),
-    readTargetLimit: async () => null,
-    readPools: async () => [
-      {
-        ...privatePool,
-        id: "pool-unconfigured",
-        current: {
-          runners: [
-            {
-              ...runner,
-              id: "runner-u",
-              pods: [
-                { ...pod, id: "pod-u", cpuCores: 2, ramBytes: 4 * 2 ** 30 },
-              ],
-            },
-          ],
-        },
-      },
-    ],
-  });
-  const none = await (
-    await noneRoute(new Request("https://ci.example.test/v1/fleet"))
-  ).json();
+  const none = await readFleet([
+    unconfiguredPool({ ...pod, cpuCores: 2, ramBytes: 4 * GiB }),
+  ]);
   expect(none.totals).toMatchObject({
     configuredUsedCpuCores: null,
     configuredCpuCores: null,

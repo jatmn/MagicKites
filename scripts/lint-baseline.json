@@ -29,7 +29,6 @@
       "unicorn(no-array-sort)": 1
     },
     "apps/manager/fleet/routes.test.ts": {
-      "eslint(no-await-in-loop)": 2,
       "eslint(no-shadow)": 1
     },
     "apps/manager/fleet/routes.ts": {
