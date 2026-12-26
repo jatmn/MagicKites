@@ -10274,6 +10274,9 @@ test("createManager wires live readPodPackingLimits into ControlLoop and Operati
     },
     201,
   );
+  const [packed] = (await user.get("/v1/fleet")).pools;
+  expect(packed.id).toBe("pool-packed");
+  expect(packed).not.toHaveProperty("imageVariant");
 
   // Control loop runs with live readPodPackingLimits wired from manager -> submits scale op with packed app plan!
   await f.loop.pass();

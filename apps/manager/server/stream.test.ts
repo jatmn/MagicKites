@@ -110,7 +110,11 @@ test("streams deduped alerts frames alongside fleet and activity", async () => {
   const { reader, next } = await open({
     fleet: async () => Response.json({ pools: [] }),
     activity: async () => Response.json({ activity: [] }),
-    alerts: async () => Response.json({ alerts }),
+    alerts: async () =>
+      Response.json({
+        alerts,
+        openCount: alerts.filter(({ status }) => status === "open").length,
+      }),
     intervalMs: 15,
     lifetimeMs: 500,
   });
@@ -125,11 +129,15 @@ test("streams deduped alerts frames alongside fleet and activity", async () => {
 
     // Any change emits a new alerts frame: an added, acknowledged or dismissed alert.
     alerts = [{ kind: "a-1", status: "open" }, ...alerts];
-    expect(await nextAlerts(next, 3)).toContain('"a-1"');
+    const added = await nextAlerts(next, 3);
+    expect(added).toContain('"a-1"');
+    expect(added).toContain('"openCount":2');
     alerts = [{ kind: "a-1", status: "acknowledged" }, ...alerts.slice(1)];
-    expect(await nextAlerts(next, 3)).toContain('"acknowledged"');
+    const acknowledged = await nextAlerts(next, 3);
+    expect(acknowledged).toContain('"acknowledged"');
+    expect(acknowledged).toContain('"openCount":1');
     alerts = [];
-    expect(await nextAlerts(next, 3)).toContain('"alerts":[]');
+    expect(await nextAlerts(next, 3)).toContain('{"alerts":[],"openCount":0}');
   } finally {
     await reader.cancel();
   }

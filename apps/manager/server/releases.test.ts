@@ -695,6 +695,7 @@ test("GET /v1/releases answers from the last discovery and never waits on a slow
   expect((await f.view(3)).pools).toMatchObject([
     { poolId: "pool-a", revision: 1 },
   ]);
+  expect((await f.view(2)).pools).toEqual([]);
 });
 
 type Fixture = Awaited<ReturnType<typeof createFixture>>;
