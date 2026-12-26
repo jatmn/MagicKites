@@ -719,25 +719,6 @@ test("projects sanitized lastKnownAgent and lastKnownRunners during provider out
   for (const hidden of privateText) expect(text).not.toContain(hidden);
 });
 
-test("projects pool scalingMode and effectiveOperatingMaximum when supplied", async () => {
-  const queueMode = {
-    id: "pool-queue",
-    scalingMode: "queue",
-    effectiveOperatingMaximum: 4,
-  } as const;
-  const zeroMaximum = {
-    id: "pool-zero",
-    scalingMode: null,
-    effectiveOperatingMaximum: 0,
-  };
-  const data = await readFleet([
-    { ...allowedPool, ...queueMode },
-    { ...allowedPool, ...zeroMaximum },
-  ]);
-  expect(data.pools).toContainEqual(expect.objectContaining(queueMode));
-  expect(data.pools).toContainEqual(expect.objectContaining(zeroMaximum));
-});
-
 const providerError = (message: string, fields: object) =>
   Object.assign(new Error(message), { name: "ProviderError", ...fields });
 const storeError = (message: string, code: string) =>

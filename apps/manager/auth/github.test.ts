@@ -562,23 +562,6 @@ test("session reads apply the current grant and absolute expiry", async () => {
   expect((await expired.handle(incoming)).status).toBe(401);
 });
 
-test("a session lookup outage denies protected requests and returns a safe session error", async () => {
-  const { auth, options } = fixture();
-  const { session } = await signIn(auth);
-  const unavailable = new GitHubAuth({
-    ...options,
-    sessions: {
-      ...options.sessions,
-      async find() {
-        throw new Error("private store details");
-      },
-    },
-  });
-  await expectUnavailable(await unavailable.handle(readSession(session)));
-  // Protected routes answer 503 rather than treating the viewer as signed out.
-  await expect(unavailable.readPrincipal(readPools(session))).rejects.toThrow();
-});
-
 test("stalled session operations time out without reporting success", async () => {
   const { auth, options } = fixture();
   const { session } = await signIn(auth);

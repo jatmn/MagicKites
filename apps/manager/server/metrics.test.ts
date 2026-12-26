@@ -434,4 +434,19 @@ test("GET /v1/metrics enforces RBAC across single-pool, multi-pool summed fleet,
     // Only hour 00:00 (1 + 2) had every granted pool complete, so the 2h display total stays unknown.
     point(feb1, [3, null, null], 120, 60),
   ]);
+
+  // Each pool measured four of five minutes. Which ones isn't stored, so their sum is unknown, not zero.
+  const partial: Parameters<typeof f.seedBuckets>[2] = [
+    ["five-minute", "cpuCores", feb1 + hourMs, 1, 1, null, 4],
+  ];
+  await f.seedBuckets("pool", "pool-a", partial);
+  await f.seedBuckets("pool", "pool-b", partial);
+  const recent = "metric=cpuCores&scope=fleet&preset=24h";
+  const at = async (user: number) =>
+    (await f.read(user, recent)).points.filter(
+      ({ bucketStart }) => bucketStart === feb1 + hourMs,
+    );
+  expect(await at(3)).toEqual([point(feb1 + hourMs, [null, null, null], 5, 0)]);
+  // One pool needs no sum and keeps its measured minutes.
+  expect(await at(2)).toEqual([point(feb1 + hourMs, [1, 1, null], 5, 4)]);
 });

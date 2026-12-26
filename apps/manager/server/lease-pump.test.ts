@@ -53,45 +53,6 @@ const leaseStore = (overrides: Partial<LeaseStore> = {}): LeaseStore => ({
 const keeperOf = (store: LeaseStore) =>
   new LeaseKeeper({ store, holderId: "manager-a" });
 
-test("OperationPump duplicate start() is idempotent and never overlaps passes", async () => {
-  const gate = Promise.withResolvers<void>();
-  let active = 0;
-  let maxActive = 0;
-  let calls = 0;
-  const pump = pumpOf(async () => {
-    active++;
-    maxActive = Math.max(maxActive, active);
-    calls++;
-    if (calls === 1) await gate.promise;
-    active--;
-    return [[]];
-  });
-
-  jest.useFakeTimers({ now: 100_000 });
-  try {
-    pump.start();
-    pump.start();
-    pump.start();
-    await elapse(1);
-    expect(calls).toBe(1);
-    expect(maxActive).toBe(1);
-
-    // Calling start() again while a pass is in flight must not schedule an overlapping pass.
-    pump.start();
-    await elapse(1);
-    expect(calls).toBe(1);
-    expect(maxActive).toBe(1);
-
-    gate.resolve();
-    await settle();
-    expect(calls).toBe(1);
-    expect(maxActive).toBe(1);
-  } finally {
-    await pump.stop();
-    jest.useRealTimers();
-  }
-});
-
 test("OperationPump repeated kick() while an immediate timer is armed does not duplicate runs or re-arm", async () => {
   let calls = 0;
   const pump = pumpOf(async () => {
@@ -146,6 +107,11 @@ test("OperationPump stop(0) returns immediately and clears pending retries clean
 
   jest.useFakeTimers({ now: 100_000 });
   try {
+    // Repeated starts, before or during a pass, never add a second one.
+    pump.start();
+    pump.start();
+    await elapse(1);
+    expect(calls).toBe(1);
     pump.start();
     await elapse(1);
     expect(calls).toBe(1);
