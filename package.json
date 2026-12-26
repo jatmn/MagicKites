@@ -11,6 +11,6 @@
   },
   "devDependencies": {
     "bun-types": "1.5.0",
-    "oxlint": "1.98.0"
+    "oxlint": "1.99.0"
   }
 }
