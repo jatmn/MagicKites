@@ -2263,8 +2263,10 @@ test("failing live job reads back off, alert only once they repeat, and recover"
   let reads = 0;
   let failure: ProviderError | null = new ProviderError("unavailable");
   const h = await createTestHarness({
-    listLiveJobs: async () => {
+    // Like BuildkiteReadClient, the method needs its object.
+    async listLiveJobs(this: unknown) {
       reads++;
+      if (this === undefined) throw new TypeError("unbound listLiveJobs");
       if (failure) throw failure;
       return h.liveSnapshot;
     },
@@ -2299,17 +2301,6 @@ test("failing live job reads back off, alert only once they repeat, and recover"
   expect(await poll()).toBe(200);
   expect(reads).toBe(5);
   expect(h.route.liveJobsAlert()).toBeNull();
-});
-
-test("live job reads keep the Buildkite client as the method receiver", async () => {
-  const h = await createTestHarness({
-    // Like BuildkiteReadClient, the method needs its object.
-    async listLiveJobs(this: unknown) {
-      if (this === undefined) throw new TypeError("unbound listLiveJobs");
-      return h.liveSnapshot;
-    },
-  });
-  expect((await h.get("/v1/jobs", 100)).status).toBe(200);
 });
 
 test("a GraphQL quota pause shows the last snapshot but claims wait, and job actions read through any backoff", async () => {

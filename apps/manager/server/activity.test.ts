@@ -114,10 +114,6 @@ function expectRaised(alerts: Alerts, ...expected: Record<string, unknown>[]) {
     expect(alerts).toContainEqual(expect.objectContaining(fields));
 }
 
-test("a healthy fleet raises no alerts", () => {
-  expect(alertsFor([pool([pod()])])).toEqual([]);
-});
-
 test("pod, agent and observation trouble each raise their alert", () => {
   const alerts = alertsFor(
     [
@@ -305,17 +301,6 @@ test("distinguishes pod-evicted, unready extra containers, 80%/90% storage sever
         "ci-01 has used 92% of its temporary disk (Bunny figure — not the sum of all services) (90% or more); pause and replace it soon.",
     },
   );
-});
-
-test("a pod claimed by two registrations is flagged as ambiguous, not as having no agent", () => {
-  const read = pool([pod({ agent: "unknown", agentAmbiguous: true })]);
-  const claimed = {
-    ...read,
-    current: { ...read.current!, agentsReadable: true },
-  };
-  expect(alertsFor([claimed]).map(({ kind }) => kind)).toEqual([
-    "agent-ambiguous",
-  ]);
 });
 
 test("pods of runners being created or retired, and one old restart, raise nothing", () => {

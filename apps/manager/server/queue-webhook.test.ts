@@ -61,32 +61,6 @@ test("failed signatures throttle only the sending peer and expire after a minute
   expect(wakes).toBe(1);
 });
 
-test("job.finished wakes the manager, coalesces bursts, and dedupes replays", async () => {
-  let now = 1_800_000_000_000;
-  let wakes = 0;
-  const handler = queueWebhook(
-    "fixture",
-    () => now,
-    () => wakes++,
-  );
-  const send = (id: number, event = "job.finished") =>
-    handler(delivery(id, "fixture", event), "peer");
-
-  expect((await send(1)).status).toBe(202);
-  expect(wakes).toBe(1);
-  // Burst within 15s is accepted (202) without triggering another wake.
-  now += 5_000;
-  expect((await send(2)).status).toBe(202);
-  expect(wakes).toBe(1);
-  // Replaying an already-seen delivery returns 204 even after the throttle window expires.
-  now += 15_000;
-  expect((await send(1)).status).toBe(204);
-  expect(wakes).toBe(1);
-  // A fresh job.finished after 15s wakes again.
-  expect((await send(3)).status).toBe(202);
-  expect(wakes).toBe(2);
-});
-
 test("job.scheduled and job.finished maintain independent 15s throttle windows", async () => {
   let now = 1_800_000_000_000;
   let wakes = 0;

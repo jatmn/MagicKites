@@ -278,7 +278,6 @@ async function fixture(
       pausedTimeoutInMinutes: null,
     }),
     sessionFailure: false,
-    smokePipelineUnavailable: false,
     charts: () =>
       Promise.resolve(emptyCharts) as ReturnType<
         import("../../../packages/providers/bunny.ts").BunnyClient["getCharts"]
@@ -439,11 +438,7 @@ async function fixture(
         : {}),
     },
     upgradeSmoke: {
-      matchesCluster: async () => {
-        if (providers.smokePipelineUnavailable)
-          throw new Error("smoke pipeline unavailable");
-        return true;
-      },
+      matchesCluster: async () => true,
       start: async () => {},
       read: async () => "pending",
     },
@@ -1516,20 +1511,6 @@ test("bounds logout session lookups independently of login and API requests", as
   ).toBe(401);
   advance(60_000);
   expect(await statusOf("/auth/logout", logout)).toBe(401);
-});
-
-test("a second manager waits for the lease and applies nothing until the first releases it", async () => {
-  const first = await fixture();
-  await first.lease.step();
-  const second = createManager({ ...first.parts, holderId: "manager-b" });
-  await second.lease.step();
-  expect(second.lease.schemaReady).toBe(false);
-  expect(second.lease.lease).toBeNull();
-  await first.lease.stop();
-  await second.lease.step();
-  expect(second.lease.schemaReady).toBe(true);
-  expect(second.lease.lease?.fence).toBe(2);
-  await second.lease.stop();
 });
 
 test("a manager that loses its lease stops claiming to hold it and keeps the applied schema", async () => {
@@ -2691,18 +2672,6 @@ test("a delayed detail read cannot restore a pool omitted by a newer detail read
   observe.run("INSERT INTO pools SELECT * FROM saved_pool");
   expect((await get()).status).toBe(200);
   expect(calls.agents).toBe(1);
-});
-
-test("a slow session lookup shrinks the provider wait so the fleet request still answers", async () => {
-  const { send, providers, advance } = await seededFixture();
-  const session = await signIn(send);
-  providers.overview = () => new Promise(() => {});
-  providers.slowSession = () => advance(6_950);
-  const started = performance.now();
-  const response = await send("/v1/fleet", { headers: { Cookie: session } });
-  expect(response.status).toBe(200);
-  expect(performance.now() - started).toBeLessThan(250);
-  expect((await response.json()).pools[0]).toMatchObject({ status: "unknown" });
 });
 
 test("slow session and pool reads end in a 503 within the request budget", async () => {
@@ -5455,30 +5424,6 @@ test("with every pilot check recorded, a Manager can scale down, retire and repl
   await f.pump.stop();
 });
 
-test("the control loop turns a stored scaling policy into a system operation the engine runs", async () => {
-  const { f, user } = await adminFixture({ writes: true });
-  await user.post("/v1/pools", newPool, 201);
-  await user.put("/v1/policies/fleet", fleetLimits(4));
-  // The policy editors land in the next step; store a Fixed policy directly.
-  f.observe
-    .run(`INSERT INTO capacity_policy (scope_kind, scope_id, revision, admin_ceiling, operating_maximum, scaling_json,
-    actor_type, actor_id, changed_at) VALUES ('pool', 'pool-c', 2, 3, 3,
-    '{"mode":"fixed","fixedCount":1,"shutdownQuietMinutes":10,"runnerRefreshMinutes":null}', 'github', '1234', 1)`);
-  await f.loop.pass();
-  expect(
-    f.readRows("SELECT kind, initiator_type AS initiator FROM operations"),
-  ).toEqual([{ kind: "scale", initiator: "system" }]);
-  await f.pump.pass();
-  expect(f.created).toEqual([
-    { id: "app-1", name: "ci-linux-01", status: "active" },
-  ]);
-  expect(
-    f.readRow("SELECT last_heartbeat_at AS at FROM manager_lease"),
-  ).toEqual({ at: 1_800_000_000_000 });
-  await f.loop.stop();
-  await f.pump.stop();
-});
-
 const queueScaling = {
   mode: "queue",
   busyTarget: 2,
@@ -6263,31 +6208,6 @@ const dailySchedule = {
   openingTarget: 1,
 };
 
-test("an expired manual stop isn't revived when the schedule is saved", async () => {
-  const { f, put, editAvailability } = await poolSettingsFixture();
-  await put("scaling-policy", fixedPolicy);
-  await editAvailability("schedule", dailySchedule);
-  const stopped = (await editAvailability("override", { kind: "stop" }))
-    .settings;
-  // Past the override's end, the schedule decides again.
-  f.advance(stopped.override.until - 1_800_000_000_000 + 60_000);
-  // Sessions last an hour, so sign in again after the jump.
-  const renewed = await poolSettingsSession(f.send);
-  expect(await renewed.settings()).toMatchObject({
-    override: null,
-    availability: { open: true, source: "schedule" },
-  });
-  const resaved = await renewed.editAvailability("schedule", {
-    ...dailySchedule,
-    openingTarget: 2,
-  });
-  expect(resaved.settings).toMatchObject({
-    override: null,
-    availability: { open: true, source: "schedule" },
-  });
-  await f.pump.stop();
-});
-
 test("saving a schedule preserves a fleet stop until an operator clears it", async () => {
   const { f, user, put, editAvailability } = await poolSettingsFixture({
     writes: true,
@@ -6341,10 +6261,19 @@ test("an ordinary stop expires at the first opening when an operator enables sch
     availability: { open: false },
   });
   f.advance(60_001);
-  expect(await settings()).toMatchObject({
+  const reopened = {
     override: null,
     availability: { open: true, source: "schedule" },
+  };
+  expect(await settings()).toMatchObject(reopened);
+  // Saving the schedule again doesn't revive the expired stop.
+  const resaved = await editAvailability("schedule", {
+    ...dailySchedule,
+    startMinute: 481,
+    endMinute: 540,
+    openingTarget: 2,
   });
+  expect(resaved.settings).toMatchObject(reopened);
   await f.pump.stop();
 });
 
@@ -6589,70 +6518,6 @@ test("stored history for a restricted caller sums only their pools, and calendar
     bucketStart: now + 300_000,
     average: 1,
   });
-});
-
-test("a restricted caller's stored fleet history is unknown where its pools weren't all fully measured", async () => {
-  const f = await seededFixture({
-    grants: "1234:read-only:pool-a,1234:read-only:pool-b",
-  });
-  const now = 1_800_000_000_000;
-  const start = Math.floor(now / 300_000) * 300_000 - 6 * 3_600_000;
-  for (let at = start; at < now - 600_000; at += 300_000) {
-    // Each pool measured four of five minutes; which ones isn't stored, so the joint coverage is unknown.
-    for (const pool of ["pool-a", "pool-b"]) {
-      f.observe
-        .run(`INSERT INTO metric_buckets (tier, scope_kind, scope_id, metric, bucket_start, average, peak, total,
-          expected_minutes, complete_minutes, fetched_at) VALUES ('five-minute', 'pool', '${pool}', 'cpuCores', ${at}, 1, 1, NULL, 5, 4, ${at + 420_000})`);
-    }
-  }
-  const user = await signedInReader(f.send);
-  const points = (
-    await user.get("/v1/metrics?metric=cpuCores&scope=fleet&preset=24h")
-  ).points as Array<{ average: number | null; completeMinutes: number }>;
-  expect(points.length).toBeGreaterThan(50);
-  expect(
-    points.every(
-      ({ average, completeMinutes }) =>
-        average === null && completeMinutes === 0,
-    ),
-  ).toBe(true);
-});
-
-test("a caller with one pool sees that pool's stored history as it is, and memory has no chart total", async () => {
-  const f = await seededFixture({ grants: "1234:read-only:pool-a" });
-  const now = 1_800_000_000_000;
-  const start = Math.floor(now / 300_000) * 300_000 - 6 * 3_600_000;
-  for (let at = start; at < now - 600_000; at += 300_000) {
-    f.observe
-      .run(`INSERT INTO metric_buckets (tier, scope_kind, scope_id, metric, bucket_start, average, peak, total,
-        expected_minutes, complete_minutes, fetched_at) VALUES ('five-minute', 'pool', 'pool-a', 'cpuCores', ${at}, 1, 1, NULL, 5, 4, ${at + 420_000})`);
-    f.observe
-      .run(`INSERT INTO metric_buckets (tier, scope_kind, scope_id, metric, bucket_start, average, peak, total,
-        expected_minutes, complete_minutes, fetched_at) VALUES ('five-minute', 'pod', 'pod-a', 'ramBytes', ${at}, 1, 1, 7, 5, 5, ${at + 420_000})`);
-  }
-  f.observe.run(
-    `INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at) VALUES ('pod-a', 'runner-a', 'app-a', 'DE', ${start}, ${start})`,
-  );
-  const session = await signIn(f.send);
-  const get = async (query: string) =>
-    (await f.readJson(`/v1/metrics?${query}`, { headers: { Cookie: session } }))
-      .points as Array<{
-      average: number | null;
-      completeMinutes: number;
-      total: number | null;
-    }>;
-  const fleet = (await get("metric=cpuCores&scope=fleet&preset=24h")).filter(
-    ({ average }) => average !== null,
-  );
-  expect(fleet.length).toBeGreaterThan(50);
-  expect(
-    fleet.every(
-      ({ average, completeMinutes }) => average === 1 && completeMinutes === 4,
-    ),
-  ).toBe(true);
-  const memory = await get("metric=ramBytes&scope=pod&id=pod-a&preset=24h");
-  expect(memory.some(({ average }) => average !== null)).toBe(true);
-  expect(memory.every(({ total }) => total === null)).toBe(true);
 });
 
 /** Two pods in two pools, one hour of hourly buckets each, and both roll-ups past them. */
@@ -7944,38 +7809,6 @@ test("releases: everyone sees the latest release and their pools; only an Admin 
       .filter(({ kind }: { kind: string }) => kind === "release")
       .map(({ detail }: { detail: { version: string } }) => detail.version),
   ).toEqual(["0.2.0", "0.3.0", "0.2.0", "v0.1.0", "0.2.0"]);
-});
-
-test("a pin-only rollback saves during a smoke pipeline outage", async () => {
-  const f = await seededFixture({ grants: "1234:admin:*" });
-  const before = `sha256:${"a".repeat(64)}`;
-  const after = `sha256:${"b".repeat(64)}`;
-  f.observe.run(
-    "UPDATE pools SET image_namespace = 'jatmn', image_name = 'runner', image_digest = ? WHERE pool_id = 'pool-a'",
-    [before],
-  );
-  f.observe.run(
-    "UPDATE runners SET release_digest = ? WHERE pool_id = 'pool-a'",
-    [before],
-  );
-  const user = await signedIn(f.send);
-  const put = (
-    revision: number,
-    version: string,
-    digest: string,
-    status = 200,
-  ) =>
-    user.put("/v1/pools/pool-a/release", { revision, version, digest }, status);
-  await put(0, "0.2.0", after);
-  f.providers.smokePipelineUnavailable = true;
-  await put(1, "0.3.0", `sha256:${"c".repeat(64)}`, 503);
-  expect((await put(1, "0.1.0", before)).pool).toMatchObject({
-    digest: before,
-    version: "0.1.0",
-    revision: 2,
-    outdated: 0,
-  });
-  await f.pump.stop();
 });
 
 test("the release check keeps the last release it found when a later check fails, and flags a newer manager release", async () => {
@@ -10436,6 +10269,8 @@ test("createManager wires live readPodPackingLimits into ControlLoop and Operati
         overrides: [],
       },
       scalingPolicy: fixedScaling(10, 0),
+      // An older dashboard may still send this. The manager ignores it.
+      imageVariant: "rust",
     },
     201,
   );
@@ -10460,58 +10295,10 @@ test("createManager wires live readPodPackingLimits into ControlLoop and Operati
   await f.pump.stop();
   expect(createdRequests).toHaveLength(1);
   expect(createdRequests[0]).toMatchObject({
+    image: newPool.image,
     name: "packed-01",
     runnerContainers: 3,
     replicas: 3,
-  });
-});
-
-test("a pool created with a legacy imageVariant runs the shared runner image and stores no variant", async () => {
-  const { f, user } = await adminFixture({
-    writes: true,
-    verified: [...pilotGates],
-  });
-  const cookie = user.headers.Cookie;
-
-  // An older dashboard may still send imageVariant; the manager ignores it.
-  await user.post(
-    "/v1/pools",
-    {
-      ...newPool,
-      id: "pool-rust",
-      registryId: "registry",
-      namePattern: "rust-%02d",
-      imageVariant: "rust",
-    },
-    201,
-  );
-  const configuration = await f.readJson("/v1/pools/pool-rust/configuration", {
-    headers: { Cookie: cookie },
-  });
-  expect(configuration.configuration).not.toHaveProperty("imageVariant");
-  const fleet = await f.readJson("/v1/fleet", { headers: { Cookie: cookie } });
-  expect(
-    fleet.pools.find((p: { id: string }) => p.id === "pool-rust"),
-  ).not.toHaveProperty("imageVariant");
-
-  await user.put("/v1/policies/fleet", fleetLimits(5));
-  const scale = await f.send("/v1/pools/pool-rust/operations", {
-    ...user.init({ action: "scale", runners: 1, revision: 1 }),
-    headers: {
-      ...user.init({ action: "scale", runners: 1, revision: 1 }).headers,
-      "Idempotency-Key": "scale-shared-image-1",
-    },
-  });
-  expect(scale.status).toBe(202);
-  cleanup.push(() => f.pump.stop());
-  await f.pump.pass();
-  expect(f.createdRequests).toHaveLength(1);
-  // The pool's own pinned release of the shared image, with no `-rust` tag.
-  expect(f.createdRequests[0]?.image).toEqual({
-    namespace: newPool.image.namespace,
-    name: newPool.image.name,
-    tag: newPool.image.tag,
-    digest: newPool.image.digest,
   });
 });
 

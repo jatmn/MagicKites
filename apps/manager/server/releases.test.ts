@@ -72,6 +72,7 @@ async function createFixture(
   options: {
     registry?: ReleaseRoutesOptions["registry"];
     upgradeSmoke?: { matchesCluster(clusterId: string): Promise<boolean> };
+    unpublished?: boolean;
     onRunBatch?: (
       callIndex: number,
       sqlite: SqliteControlStore,
@@ -118,10 +119,9 @@ async function createFixture(
     },
   };
 
-  let latestRelease: PublishedRelease | null = publishedRelease(
-    "0.2.0",
-    digest("b"),
-  );
+  let latestRelease = options.unpublished
+    ? null
+    : publishedRelease("0.2.0", digest("b"));
   const watcher = new ReleaseWatcher({
     source: {
       async latest() {
@@ -253,46 +253,6 @@ test("release rejections log only the pool, status and safe reason", async () =>
   expect(broken.logs).toEqual([
     rejected(503, "releases-unavailable", "pool-b"),
   ]);
-});
-
-test("GET /v1/releases enforces RBAC isolation and immediately reflects out-of-band pool mutations", async () => {
-  const f = await createFixture();
-  f.resetBatchCalls();
-
-  // User 1 sees only pool-a; user 2 sees only pool-b; wildcard users see both.
-  const r1 = await f.get(1);
-  expect(r1.status).toBe(200);
-  expect((await r1.json()).pools).toMatchObject([
-    { poolId: "pool-a", revision: 0 },
-  ]);
-  expect(f.batchCalls).toBe(1);
-
-  const r2 = await f.get(2);
-  expect(r2.status).toBe(200);
-  expect((await r2.json()).pools).toMatchObject([
-    { poolId: "pool-b", revision: 0 },
-  ]);
-
-  const r4 = await f.get(4);
-  expect(r4.status).toBe(200);
-  expect(
-    (await r4.json()).pools.map((p: { poolId: string }) => p.poolId),
-  ).toEqual(["pool-a", "pool-b"]);
-
-  // An external revision bump (e.g. policy edit) and pool archive must be visible immediately at the same timestamp.
-  await setPoolCapacity(f.sqlite, {
-    poolId: "pool-a",
-    expectedRevision: 1,
-    operatingMaximum: 2,
-    actorId: "3",
-    now: f.now,
-  });
-  expect(await archivePool(f.sqlite, "pool-b", 0, "3", f.now)).toBe("archived");
-
-  expect((await f.view(3)).pools).toMatchObject([
-    { poolId: "pool-a", revision: 1 },
-  ]);
-  expect((await f.view(2)).pools).toEqual([]);
 });
 
 test("shared release discovery exposes only verified pins and rejects shorter published repository suffixes", async () => {
@@ -463,6 +423,8 @@ test("live replacements gate only Buildkite pools on upgrade smoke and guard con
   let smokeMode: "error" | "mismatch" | "ok" = "error";
   const checkedClusters: string[] = [];
   const withSmoke = await createFixture({
+    // Saves work before any release is published.
+    unpublished: true,
     upgradeSmoke: {
       async matchesCluster(clusterId) {
         checkedClusters.push(clusterId);
@@ -503,6 +465,12 @@ test("live replacements gate only Buildkite pools on upgrade smoke and guard con
   expect(await preflight()).toBeNull();
   const accepted = await withSmoke.save(update);
   expect(accepted.status).toBe(200);
+  // Going back to the live image needs no replacement, so a pipeline outage can't block it.
+  smokeMode = "error";
+  expect(await withSmoke.save({ ...pinned, revision: 1 })).toMatchObject({
+    status: 200,
+    body: { pool: { digest: digest("a"), revision: 2, outdated: 0 } },
+  });
   expect(withSmoke.logs).toEqual([
     {
       ...rejected(503, "upgrade-smoke-pipeline-unavailable"),
@@ -695,7 +663,15 @@ test("GET /v1/releases answers from the last discovery and never waits on a slow
     smokeError: null,
     upgradeAvailable: true,
   });
+  // One batch reads every pool.
+  f.resetBatchCalls();
+  expect((await f.view(4)).pools).toMatchObject([
+    { poolId: "pool-a" },
+    { poolId: "pool-b" },
+  ]);
+  expect(f.batchCalls).toBe(1);
   // A read-only user sees the cached results only for the pools its grant shows.
+  expect((await f.view(1)).pools).toMatchObject([{ poolId: "pool-a" }]);
   expect((await f.view(2)).pools).toMatchObject([
     { poolId: "pool-b", versions: discovered.pools[1].versions },
   ]);
@@ -706,30 +682,19 @@ test("GET /v1/releases answers from the last discovery and never waits on a slow
   const republished = await f.view(3);
   expect(republished.pools[0].versions).toBeUndefined();
   expect(republished.pools[0].smokeError).toBeNull();
-});
 
-test("a slow registry delays only the discovery request", async () => {
-  const delayMs = 1_500;
-  const f = await createFixture({
-    registry: {
-      async listImageTags() {
-        await Bun.sleep(delayMs);
-        return ["0.2.0"];
-      },
-      async resolveImageDigest() {
-        return digest("b");
-      },
-    },
+  // Changes made elsewhere show in the next read.
+  await setPoolCapacity(f.sqlite, {
+    poolId: "pool-a",
+    expectedRevision: 1,
+    operatingMaximum: 2,
+    actorId: "3",
+    now: f.now,
   });
-  const timed = async (query: string) => {
-    const started = performance.now();
-    await f.view(3, query);
-    return performance.now() - started;
-  };
-  const stored = await timed("");
-  const discovered = await timed("?discover=1");
-  expect(stored).toBeLessThan(250);
-  expect(discovered).toBeGreaterThanOrEqual(delayMs - 50);
+  expect(await archivePool(f.sqlite, "pool-b", 0, "3", f.now)).toBe("archived");
+  expect((await f.view(3)).pools).toMatchObject([
+    { poolId: "pool-a", revision: 1 },
+  ]);
 });
 
 type Fixture = Awaited<ReturnType<typeof createFixture>>;

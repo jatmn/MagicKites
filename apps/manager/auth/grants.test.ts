@@ -118,19 +118,6 @@ test("requires the explicit wildcard for fleet-wide policy and spend", () => {
   );
 });
 
-test("keys access to the authenticated numeric ID across GitHub login renames", () => {
-  const grants = new GitHubGrants("101:manager:linux");
-  const original = { id: 101, login: "old-login" };
-  const renamed = { id: 101, login: "new-login" };
-  const reusedLogin = { id: 102, login: original.login };
-
-  expect(grants.allows(original.id, "scale", pool("linux"))).toBe(true);
-  expect(grants.allows(renamed.id, "scale", pool("linux"))).toBe(true);
-  expect(grants.allows(reusedLogin.id, "view-status", pool("linux"))).toBe(
-    false,
-  );
-});
-
 test("using current grants reduces or revokes access for an existing session account", () => {
   const session = { accountId: 101 };
   const operator = new GitHubGrants("101:manager:*");

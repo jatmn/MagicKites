@@ -106,16 +106,11 @@ test("dedupe=1 emits a lightweight heartbeat when the fleet snapshot has not cha
 });
 
 test("streams deduped alerts frames alongside fleet and activity", async () => {
-  let alertCount = 1;
+  let alerts = [{ kind: "a-0", status: "open" }];
   const { reader, next } = await open({
     fleet: async () => Response.json({ pools: [] }),
     activity: async () => Response.json({ activity: [] }),
-    alerts: async () =>
-      Response.json({
-        alerts: Array.from({ length: alertCount }, (_, i) => ({
-          kind: `a-${i}`,
-        })),
-      }),
+    alerts: async () => Response.json({ alerts }),
     intervalMs: 15,
     lifetimeMs: 500,
   });
@@ -128,9 +123,13 @@ test("streams deduped alerts frames alongside fleet and activity", async () => {
     // Unchanged tick emits heartbeat and skips duplicate activity/alerts frames.
     expect(await next()).toBe("event: heartbeat\ndata: {}\n\n");
 
-    // Changing alerts emits a new alerts frame on the next tick.
-    alertCount = 2;
+    // Any change emits a new alerts frame: an added, acknowledged or dismissed alert.
+    alerts = [{ kind: "a-1", status: "open" }, ...alerts];
     expect(await nextAlerts(next, 3)).toContain('"a-1"');
+    alerts = [{ kind: "a-1", status: "acknowledged" }, ...alerts.slice(1)];
+    expect(await nextAlerts(next, 3)).toContain('"acknowledged"');
+    alerts = [];
+    expect(await nextAlerts(next, 3)).toContain('"alerts":[]');
   } finally {
     await reader.cancel();
   }
@@ -231,55 +230,4 @@ test("skipInitial=1 without an authorize callback still awaits fleet snapshot an
   const denied = await route(streamRequest("?dedupe=1&skipInitial=1"));
   expect(denied.status).toBe(401);
   expect(fleetCalls).toBe(1);
-});
-
-test("stream emits updated alerts frame with decremented openCount after alert acknowledge or dismiss", async () => {
-  let state: "open" | "acknowledged" | "dismissed" = "open";
-  const { reader, next } = await open({
-    fleet: async () => Response.json({ pools: [] }),
-    alerts: async () =>
-      Response.json({
-        alerts:
-          state === "dismissed"
-            ? []
-            : [
-                {
-                  key: "pod-failing:pool-a:pod-1",
-                  kind: "pod-failing",
-                  severity: "critical",
-                  status: state,
-                  message: "Pod failed.",
-                },
-              ],
-        resolved: [],
-        openCount: state === "open" ? 1 : 0,
-        criticalOpenCount: state === "open" ? 1 : 0,
-        counts: {
-          open: state === "open" ? 1 : 0,
-          acknowledged: state === "acknowledged" ? 1 : 0,
-          resolved: 0,
-          info: 0,
-        },
-      }),
-    intervalMs: 15,
-    lifetimeMs: 500,
-  });
-  try {
-    const initial = [await next(), await next()];
-    expect(initial.find(isAlerts)).toContain('"openCount":1');
-
-    // Acknowledging emits a new deduped alerts frame with openCount 0.
-    state = "acknowledged";
-    const ackFrame = await nextAlerts(next, 4);
-    expect(ackFrame).toContain('"status":"acknowledged"');
-    expect(ackFrame).toContain('"openCount":0');
-
-    // Dismissing emits a new alerts frame removing the alert.
-    state = "dismissed";
-    const dismissFrame = await nextAlerts(next, 4);
-    expect(dismissFrame).toContain('"alerts":[]');
-    expect(dismissFrame).toContain('"openCount":0');
-  } finally {
-    await reader.cancel();
-  }
 });
