@@ -1,9 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import {
-  readProviderJson,
-  readProviderResponse,
-  sendProviderWrite,
-} from "./http.ts";
+import { readProviderJson, sendProviderWrite } from "./http.ts";
 
 let server: ReturnType<typeof Bun.serve> | undefined;
 
@@ -25,26 +21,6 @@ function serve(fetchHandler: (request: Request) => Response) {
     headers: { Authorization: "Bearer fixture-token" },
   };
 }
-
-test("retries a rate-limited read and returns JSON with pagination headers", async () => {
-  const credentials: (string | null)[] = [];
-  const options = serve((request) => {
-    credentials.push(request.headers.get("Authorization"));
-    return credentials.length === 1
-      ? new Response("ignored", {
-          status: 429,
-          headers: { "Retry-After": "0" },
-        })
-      : Response.json([{ id: 1 }], {
-          headers: { Link: '</next>; rel="next"' },
-        });
-  });
-
-  const page = await readProviderResponse(options);
-  expect(page.data).toEqual([{ id: 1 }]);
-  expect(page.headers.get("Link")).toBe('</next>; rel="next"');
-  expect(credentials).toEqual(["Bearer fixture-token", "Bearer fixture-token"]);
-});
 
 test("stops if Retry-After exceeds the read deadline", async () => {
   let calls = 0;

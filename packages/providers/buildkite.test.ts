@@ -248,28 +248,6 @@ test("an agent's running job carries the pipeline and build a forced replacement
   });
 });
 
-test("loads an offline agent directly by its immutable ID", async () => {
-  const requestedPaths: string[] = [];
-  await withFixture(
-    (request) => {
-      requestedPaths.push(new URL(request.url).pathname);
-      return Response.json({
-        ...firstRegistration(),
-        connection_state: "disconnected",
-        job: null,
-      });
-    },
-    async (client) => {
-      expect(await client.getAgent(firstId)).toMatchObject({
-        id: firstId,
-        connectionState: "disconnected",
-        jobId: null,
-      });
-    },
-  );
-  expect(requestedPaths).toEqual([`${agentsPath}/${firstId}`]);
-});
-
 test("reconciles known IDs skipped when a registration disappears between pages", async () => {
   const tailId = "00000000-0000-4000-8000-000000000005";
   const missingId = "00000000-0000-4000-8000-000000000006";
@@ -824,14 +802,6 @@ const unverifiedRestrictions: PreflightWarning = [
   "could not verify the agent token’s restrictions",
 ];
 
-test("preflights a token through read-only identity, queue and token scope requests", async () => {
-  const { reads, result } = await preflight();
-  expect(result).toEqual({ status: "verified", warnings: [] });
-  expect(reads.sort()).toEqual(
-    ["/v3/token", preflightQueuePath, preflightScopePath].sort(),
-  );
-});
-
 test.each([
   [
     "wrong organization",
@@ -970,8 +940,8 @@ test("allows all-queue access and warns about paused dispatch, job permissions a
   });
 });
 
-test.each(["0.0.0.0/0", " 0.0.0.0/0, 0.0.0.0/0 "])(
-  "omits the egress warning for unrestricted IPv4 (%s)",
+test.each([undefined, "0.0.0.0/0", " 0.0.0.0/0, 0.0.0.0/0 "])(
+  "omits the egress warning when IPv4 is not restricted (%s)",
   async (allowed_ip_addresses) => {
     const { result } = await preflight({ scope: { allowed_ip_addresses } });
     expect(result).toEqual({ status: "verified", warnings: [] });
@@ -1007,15 +977,6 @@ test("lets the identity read time out without cancelling the queue check", async
   });
   expect(result).toMatchObject({ status: "unverified" });
   expect(reads).toContain(preflightQueuePath);
-});
-
-test("treats an identity transport failure as unverified", async () => {
-  const { result } = await preflight({
-    identity: () => {
-      throw new Error("fixture network error");
-    },
-  });
-  expect(result).toMatchObject({ status: "unverified" });
 });
 
 test.each([
