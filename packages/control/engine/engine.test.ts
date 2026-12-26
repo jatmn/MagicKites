@@ -6843,6 +6843,18 @@ test("legacy reporting runners refresh once with aliases and a usable base image
   // A new public URL also replaces the runner, once.
   f.deps.telemetryUrl = "https://new.example.org/v1/telemetry";
   const moved = { ...loop, telemetryUrl: f.deps.telemetryUrl };
+  // Without a configured image there is nothing to replace it with.
+  const [image = []] = f.observe
+    .query("SELECT image_namespace, image_name, image_digest FROM pools")
+    .values() as (string | null)[][];
+  const setImage = (values: typeof image) =>
+    f.observe.run(
+      "UPDATE pools SET image_namespace = ?, image_name = ?, image_digest = ?",
+      values,
+    );
+  setImage([null, null, null]);
+  expect((await runPass(moved))[0]?.outcome).toBe("no-policy");
+  setImage(image);
   const [domainMove] = await runPass(moved);
   expect(domainMove?.outcome).toBe("submitted");
   await run(f, domainMove!.operationId!);

@@ -3,7 +3,7 @@ import {
   issueRunnerCredential,
   mintRunnerToken,
 } from "../store/runner-credentials.ts";
-import { setPoolCapacity } from "../store/policy.ts";
+import { setPoolCapacity, setPoolPower } from "../store/policy.ts";
 import { setBudgetPolicy } from "../store/budget.ts";
 import { retireRateCard, saveRateCard } from "../store/usage.ts";
 import {
@@ -416,6 +416,31 @@ test("without a scaling policy a pass observes and records its heartbeat but sub
   expect(f.row("SELECT last_heartbeat_at AS at FROM manager_lease")).toEqual({
     at: f.now,
   });
+});
+
+test("turning a pool off holds its target at zero and turning it on reuses its saved policy", async () => {
+  const policy = fixed(2, { shutdownQuietMinutes: 5 });
+  const f = await fixture(policy);
+  expect(await f.pass()).toMatchObject({ target: 2, outcome: "submitted" });
+  const revision = f.store.listPools("*")[0]?.revision ?? 0;
+  expect(
+    await setPoolPower(f.store, "pool-a", revision, true, "1234", f.now),
+  ).toMatchObject({ outcome: "saved" });
+  expect(f.row("SELECT deadline, reason FROM operations")).toEqual({
+    deadline: f.now,
+    reason: "superseded",
+  });
+  f.finishAll("deferred");
+  expect(await f.pass()).toMatchObject({ target: 0, outcome: "steady" });
+  expect(
+    await setPoolPower(f.store, "pool-a", revision + 1, false, "1234", f.now),
+  ).toMatchObject({ outcome: "saved" });
+  expect(await f.pass()).toMatchObject({ target: 2, outcome: "submitted" });
+  expect(
+    f.row(
+      "SELECT operating_maximum, scaling_json FROM capacity_policy WHERE scope_id = 'pool-a' AND revision = 2",
+    ),
+  ).toEqual({ operating_maximum: 3, scaling_json: JSON.stringify(policy) });
 });
 
 test("an existing scaling policy still needs a pool ceiling", async () => {
