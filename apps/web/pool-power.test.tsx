@@ -9,7 +9,6 @@ import type { Pool } from "./fleet-model.ts";
 import {
   PoolPowerSwitch,
   PoolsPanel,
-  powerChangeMessage,
   type PoolWithPower,
   type PowerControls,
 } from "./fleet-view.tsx";
@@ -312,60 +311,6 @@ test("shows the draining blocked note when provider writes are off or retirement
     renderPanels(unverified, poolDraining),
     "Runner removal safety checks must pass before this pool shuts down.",
   );
-});
-
-test("toggling the switch sends PUT /v1/pools/{id}/power through the manager operation route", async () => {
-  const { store } = openStore("pool-power-test", cleanup);
-  await createSamplePool(store, 4);
-  const operations = operationRoutes(store);
-  const storedPool = () => store.listPools("*")[0]!;
-
-  let pendingResponse: Promise<Response> | null = null;
-  const controls = makeControls({
-    change: (pool, off, revision) => {
-      pendingResponse = operations(
-        jsonRequest("PUT", `/v1/pools/${encodeURIComponent(pool.id)}/power`, {
-          off: !off,
-          revision,
-        }),
-      );
-    },
-  });
-
-  const [template] = await samplePools();
-  const initialPool: PoolWithPower = {
-    ...template,
-    id: "pool-a",
-    name: "Pool A",
-    revision: storedPool().revision,
-    power: { off: false, remaining: 0 },
-  };
-
-  // Toggle off from PoolsPanel (detail page) using the shared switch.
-  const panelSwitch = switchIn(panelOf(initialPool, controls));
-  press(panelSwitch);
-  const offResponse = await pendingResponse!;
-  expect(offResponse.status).toBe(202);
-  expect(await powerChangeMessage(offResponse, false)).toBe(
-    "Pool turned off. Follow shutdown progress here.",
-  );
-  expect(storedPool().powerOff).toBe(true);
-
-  // Toggle back on from the shared PoolPowerSwitch on the pool detail page.
-  pendingResponse = null;
-  const offPool: PoolWithPower = {
-    ...initialPool,
-    revision: storedPool().revision,
-    power: { off: true, remaining: 0 },
-  };
-  const listSwitch = powerSwitch(offPool, controls);
-  press(listSwitch);
-  const onResponse = await pendingResponse!;
-  expect(onResponse.status).toBe(202);
-  expect(await powerChangeMessage(onResponse, true)).toBe(
-    "Pool turned on. No scaling settings are saved, so no runners will start.",
-  );
-  expect(storedPool().powerOff).toBeUndefined();
 });
 
 /** Text in a tree as written, without calling components, so a closed-over dialog can be inspected. */

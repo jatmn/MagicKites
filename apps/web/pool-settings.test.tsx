@@ -1664,7 +1664,9 @@ test("Runner setup builds sizes, detail cards, help tips and Advanced from share
     "XL",
   ]);
   for (const [, , attributes] of presets) {
-    shows(attributes, "min-h-11 w-full flex-col", "aria-pressed=");
+    shows(attributes, "min-h-11 w-full flex-col items-start", "text-left");
+    shows(attributes, "aria-pressed=");
+    hides(attributes, "min-h-9");
   }
   expect(presets[1]?.[1]).toBe("Recommended for Pullfrog");
   expect(presets[2]?.[4]).toBe("2 cores / 8 GB");

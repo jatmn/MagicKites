@@ -5975,7 +5975,13 @@ test("pool settings editors check role, revision and limits, and a lower ceiling
   expect(
     await editAvailability("schedule", { ...schedule, endMinute: 480 }, 400),
   ).toMatchObject({ error: "invalid-field", field: "endMinute" });
-  await editAvailability("schedule", { ...schedule, openingTarget: 4 }, 422);
+  expect(
+    await editAvailability("schedule", { ...schedule, openingTarget: 4 }, 422),
+  ).toEqual({
+    error: "exceeds-operating-maximum",
+    field: "openingTarget",
+    message: "Enter at most 3, the pool's maximum runners right now.",
+  });
 
   const opened = await editAvailability(
     "override",

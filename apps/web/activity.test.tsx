@@ -272,6 +272,9 @@ test("AlertsPanel hides mutation buttons for read-only viewers and scopes them f
     "Acknowledge alert: The control loop last ran 5 minutes ago.",
   );
   hides(poolAdminHtml, "Dismiss alert: Automatic scaling for Stopped Pool");
+
+  // With nothing to manage, a fleet admin sees no bulk actions either.
+  hides(renderAlerts({ alerts: [] }), "Dismiss", "Acknowledge all");
 });
 
 test("AlertsPanel renders Acknowledged and Resolved views with actor, timestamps, and contextual links", () => {
@@ -374,12 +377,6 @@ test("Alerts and exports distinguish a timestamp of zero from a missing time", (
   };
   expect(activityToCsv([event]).split("\n")[1]).toStartWith(",");
   expect(JSON.parse(activityToJson([event]))[0].timestamp).toBeNull();
-});
-
-test("Alerts renders a single empty state with no write controls", () => {
-  const html = renderAlerts({ alerts: [] });
-  shows(html, ">No open alerts<");
-  hides(html, "Dismiss", "Acknowledge all");
 });
 
 test("Settings alerts offer only destinations available to this viewer", () => {

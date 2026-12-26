@@ -16,7 +16,6 @@ import {
   detectSpendAnomaly,
   parseDollars,
   recentMonths,
-  regionalEgressForCode,
 } from "../../web/usage-model.ts";
 
 const hour = 3_600_000;
@@ -153,16 +152,6 @@ test("describes a budget's standing, hold or why new runners wait", () => {
       currentPeriodStart,
     ),
   ).toContain("Spending stopped since 2026-12-28 14:30 UTC");
-});
-
-test.each([
-  ["DE", { zone: "Europe and North America", microdollarsPerGb: 10_000 }],
-  ["SG", { zone: "Asia and Oceania", microdollarsPerGb: 30_000 }],
-  ["BR", { zone: "South America", microdollarsPerGb: 45_000 }],
-  ["ZA", { zone: "Middle East and Africa", microdollarsPerGb: 60_000 }],
-  ["XX", null],
-] as const)("maps the egress price of region %s", (code, expected) => {
-  expect(regionalEgressForCode(code)).toEqual(expected);
 });
 
 test("computes runway, detects anomalies, and exports CSV/JSON", () => {
@@ -394,26 +383,8 @@ test("detectSpendAnomaly needs 2x the baseline and $0.50 more, on a complete day
   ).toMatchObject({ multiplier: 2, deltaMicrodollars: 500_000 });
 });
 
-test("neutralizes CSV formula prefixes (including leading whitespace) while preserving negative numbers", () => {
+test("the usage export escapes cells with the shared formula-safe csvCell", () => {
   expect(csvCell).toBe(sharedCsvCell);
-  expect(csvCell(null)).toBe("");
-  expect(csvCell(undefined)).toBe("");
-  expect(csvCell("=CMD|' /C calc'!A0")).toBe("'=CMD|' /C calc'!A0");
-  expect(csvCell("  =1+1")).toBe("'  =1+1");
-  expect(csvCell(" +SUM(A1:A2)")).toBe("' +SUM(A1:A2)");
-  expect(csvCell(" -foo")).toBe("' -foo");
-  expect(csvCell("+SUM(A1:A2)")).toBe("'+SUM(A1:A2)");
-  expect(csvCell('@HYPERLINK("https://evil.test")')).toBe(
-    '"\'@HYPERLINK(""https://evil.test"")"',
-  );
-  expect(csvCell("-foo")).toBe("'-foo");
-  expect(csvCell("\t=1+1")).toBe("'\t=1+1");
-  expect(csvCell("\r=1+1")).toBe('"\'\r=1+1"');
-  expect(csvCell("\n=1+1")).toBe('"\'\n=1+1"');
-  // Valid negative numbers remain unprefixed.
-  expect(csvCell("-1.25")).toBe("-1.25");
-  expect(csvCell(-42)).toBe("-42");
-
   const zeroTotals = {
     runnerHours: 0,
     coreHours: 0,

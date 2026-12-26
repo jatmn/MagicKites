@@ -378,29 +378,6 @@ test("retains the runner name and pod measurements while Buildkite connection is
   });
 });
 
-test("includes shutting-down runners with unavailable connection in the Shutting down filter", () => {
-  const [pool] = samplePools();
-  if (!pool) throw new Error("expected sample pool");
-  const [runner] = (pool.runners ?? []).filter(
-    (entry) => entry.state === "draining",
-  );
-  if (!runner) throw new Error("expected draining runner");
-  const pods = runner.pods.map((pod) =>
-    Object.assign({}, pod, { agent: "unknown" as const }),
-  );
-  const rows = containerRows([{ ...pool, runners: [{ ...runner, pods }] }]);
-
-  const draining = selectRows(
-    rows,
-    { ...filters, state: "Shutting down" },
-    "worker",
-    "ascending",
-  );
-  expect(draining.map(({ worker, agent }) => ({ worker, agent }))).toEqual([
-    { worker: "ci-3", agent: null },
-  ]);
-});
-
 test("links jobs only to the credential-free HTTPS Buildkite origin", () => {
   const buildUrl = "https://buildkite.com/acme/example/builds/1#job";
   expect(safeJobUrl(buildUrl)).toBe(buildUrl);
@@ -582,11 +559,15 @@ test("formats durations, compares rows for memoization, and exports CSV/JSON saf
   expect(csvCell).toBe(sharedCsvCell);
   expect(csvCell(null)).toBe("");
   expect(csvCell(undefined)).toBe("");
-  expect(csvCell(" =SUM(A1)")).toBe("' =SUM(A1)");
+  for (const text of ["=1+1", " =1+1", "+1+1", " +1+1", "-cmd", " -cmd"])
+    expect(csvCell(text)).toBe(`'${text}`);
+  expect(csvCell('@LINK("x")')).toBe('"\'@LINK(""x"")"');
+  expect(csvCell("\t=1+1")).toBe("'\t=1+1");
   expect(csvCell("\t+1+1")).toBe("'\t+1+1");
+  expect(csvCell("\r=1+1")).toBe('"\'\r=1+1"');
   expect(csvCell("\n=1+1")).toBe('"\'\n=1+1"');
-  expect(csvCell(" -cmd")).toBe("' -cmd");
   expect(csvCell("-42.5")).toBe("-42.5");
+  expect(csvCell(-42)).toBe("-42");
   const json = JSON.parse(runnersToJson([formulaRow])) as Array<{
     worker: string;
     job: { label: string };
@@ -761,6 +742,15 @@ test.each<[string, Parameters<typeof runnerRow>[0], Partial<RunnerLifecycle>]>([
     },
   ],
   [
+    "a draining runner whose agent is unconfirmed",
+    { runner: { state: "draining" }, pod: { agent: "unknown" } },
+    {
+      label: "Shutting down",
+      tone: "attention",
+      detail: "Buildkite connection not confirmed",
+    },
+  ],
+  [
     "a paused agent",
     {
       runner: { state: "ready" },
@@ -830,10 +820,14 @@ test.each<[string, Parameters<typeof runnerRow>[0], Partial<RunnerLifecycle>]>([
       detail: "Not yet reported by Bunny or Buildkite",
     },
   ],
-])("derives the lifecycle of %s", (_case, change, lifecycle) => {
-  const row = runnerRow(change);
-  expect(row).toMatchObject({ state: lifecycle.label, lifecycle });
-});
+])(
+  "derives the lifecycle of %s and filters by its state",
+  (_case, change, lifecycle) => {
+    const row = runnerRow(change);
+    expect(row).toMatchObject({ state: lifecycle.label, lifecycle });
+    expect(selectIds([row], { state: row.state })).toHaveLength(1);
+  },
+);
 
 test("preserves stale last-known lifecycle state with age during transient Buildkite or Bunny outages", () => {
   // Buildkite list fails, last agent observed 40s ago.

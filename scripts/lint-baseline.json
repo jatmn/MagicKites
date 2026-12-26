@@ -21,8 +21,7 @@
     },
     "apps/manager/fleet/fleet-model.test.ts": {
       "typescript(no-non-null-assertion)": 59,
-      "unicorn(consistent-function-scoping)": 1,
-      "unicorn(prefer-array-find)": 1
+      "unicorn(consistent-function-scoping)": 1
     },
     "apps/manager/fleet/maintenance-preview.ts": {
       "unicorn(no-array-sort)": 1
@@ -336,7 +335,6 @@
       "eslint(no-shadow)": 1
     },
     "apps/web/pool-power.test.tsx": {
-      "typescript(no-non-null-assertion)": 3,
       "unicorn(no-array-reverse)": 1
     },
     "apps/web/pool-settings.test.tsx": {
@@ -398,7 +396,7 @@
       "unicorn(no-array-sort)": 1
     },
     "apps/web/terminology.test.tsx": {
-      "typescript(no-non-null-assertion)": 10,
+      "typescript(no-non-null-assertion)": 9,
       "unicorn(no-array-reverse)": 1
     },
     "apps/web/theme-contrast.test.ts": {
@@ -428,8 +426,7 @@
       "unicorn(no-array-sort)": 2
     },
     "apps/web/users.test.tsx": {
-      "typescript(no-non-null-assertion)": 4,
-      "unicorn(consistent-function-scoping)": 1
+      "typescript(no-non-null-assertion)": 4
     },
     "packages/control/activity/policy.ts": {
       "unicorn(no-array-sort)": 3
