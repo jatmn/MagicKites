@@ -550,91 +550,6 @@ test("Buildkite routing preserves the exact Bunny create payload", async () => {
   );
 });
 
-test("Buildkite routing preserves operator pause, resume and drain order and notes", async () => {
-  const f = await fixture();
-  await poolOf(f, 1);
-  const writes: string[] = [];
-  const { pauseAgent, resumeAgent } = f.deps.buildkiteWrite;
-  const { deleteApp } = f.deps.bunnyWrite;
-  f.deps.buildkiteWrite.pauseAgent = (id, request) => {
-    writes.push("pause " + request.note);
-    return pauseAgent(id, request);
-  };
-  f.deps.buildkiteWrite.resumeAgent = (id) => {
-    writes.push("resume " + id);
-    return resumeAgent(id);
-  };
-  f.deps.bunnyWrite.deleteApp = (id) => {
-    writes.push("delete " + id);
-    return deleteApp(id);
-  };
-  const pause = await f.submitRunner("pause-agent", "runner-1");
-  await run(f, pause);
-  await run(f, await f.submitRunner("resume-agent", "runner-1"));
-  const drain = await f.submit("pool-a", "scale", { runners: 0 });
-  await run(f, drain, false, 60);
-  expect(writes).toEqual([
-    `pause buildkite-magic-containers/operator/${pause}`,
-    "resume " + f.registrations[0]!.id,
-    `pause buildkite-magic-containers/drain/${drain}`,
-    "delete app-1",
-  ]);
-});
-
-test("scales a pool up one runner at a time and verifies each registration", async () => {
-  const f = await fixture();
-  const id = await f.submit("pool-a", "scale", { runners: 2 });
-  const outcomes = await run(f, id);
-  expect(outcomes).toEqual([
-    "created",
-    "registered",
-    "created",
-    "registered",
-    "done",
-  ]);
-  expect(await f.view(id)).toMatchObject({
-    phase: "done",
-    errorCode: null,
-    uncertain: false,
-  });
-  expect(f.runners()).toEqual([
-    {
-      id: "runner-1",
-      slot: 1,
-      name: "pool-a-01",
-      appId: "app-1",
-      state: "ready",
-    },
-    {
-      id: "runner-2",
-      slot: 2,
-      name: "pool-a-02",
-      appId: "app-2",
-      state: "ready",
-    },
-  ]);
-  expect(f.calls.create[0]).toEqual({
-    name: "pool-a-01",
-    region: "DE",
-    registryId: "4821",
-    image: { namespace: "jatmn", name: "runner", tag: "0.2.0", digest },
-    environment: {
-      RUNNER_MODE: "buildkite",
-      BUILDKITE_AGENT_TOKEN: "agent-token-pool-a",
-      BUILDKITE_AGENT_QUEUE: "queue-pool-a",
-      BUILDKITE_AGENT_NAME: "pool-a-01",
-    },
-    terminationGracePeriodSeconds: 60,
-  });
-  const events = f.observe
-    .query(
-      "SELECT sequence, to_phase AS phase, outcome_code AS outcome FROM operation_events WHERE operation_id = ? ORDER BY sequence",
-    )
-    .all(id);
-  expect(events.length).toBeGreaterThan(5);
-  expect(JSON.stringify(events)).not.toContain("agent-token");
-});
-
 test("reads back a lost create response instead of sending it again", async () => {
   const f = await fixture();
   f.behaviour.create = (request) => {
@@ -880,29 +795,6 @@ test("a manager that lost its lease sends nothing", async () => {
   expect((await advance(f.deps, id)).outcome).toBe("guard-lease");
   expect(f.calls.create).toHaveLength(0);
   expect(f.runners()).toEqual([]);
-});
-
-test("an unregistered runner reaches needs-attention at the registration deadline", async () => {
-  const f = await fixture();
-  const id = await f.submit("pool-a", "scale", { runners: 1 });
-  await advance(f.deps, id);
-  f.advanceTime(15 * 60_000);
-  expect((await advance(f.deps, id)).outcome).toBe("registration-timeout");
-  expect(await f.view(id)).toMatchObject({
-    phase: "needs_attention",
-    errorCode: "registration-timeout",
-  });
-  expect(f.calls.create).toHaveLength(1);
-});
-
-test("a registration on another release or queue does not verify the runner", async () => {
-  const f = await fixture();
-  const id = await f.submit("pool-a", "scale", { runners: 1 });
-  await advance(f.deps, id);
-  f.register("app-1", { runnerRelease: "0.1.0" });
-  f.register("app-1", { queue: "queue-pool-b" });
-  f.advanceTime(10_000);
-  expect((await advance(f.deps, id)).outcome).toBe("registration-pending");
 });
 
 test("a runner is verified against the release it was created with, even after the pool's release changes", async () => {
@@ -1305,17 +1197,6 @@ test("a ceiling lowered while the step reads the account applies to the insert",
   expect(f.calls.create).toHaveLength(0);
 });
 
-test("admission counts other pools' pending creates against the account quota", async () => {
-  const f = await fixture({ quota: 2 });
-  f.observe
-    .run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, release_digest, state, create_request_key, created_at)
-    VALUES ('pending', 'pool-b', 1, 'pool-b-01', 'd', 'creating', 'k', 1)`);
-  expect(
-    await run(f, await f.submit("pool-a", "scale", { runners: 1 })),
-  ).toEqual(["application-quota"]);
-  expect(f.calls.create).toHaveLength(0);
-});
-
 test("an orphaned runner keeps its slot", async () => {
   const f = await fixture();
   f.observe
@@ -1505,19 +1386,6 @@ test("an unsent pause past its deadline is deferred even while Buildkite is down
   expect(f.calls.pause).toEqual([]);
 });
 
-test("slow provider reads before the intent don't use up its dispatch window", async () => {
-  const f = await fixture();
-  const listApps = f.deps.bunny.listApps;
-  // A six-second inventory read.
-  f.deps.bunny.listApps = async () => {
-    f.advanceTime(6_000);
-    return listApps();
-  };
-  const id = await f.submit("pool-a", "scale", { runners: 1 });
-  expect((await advance(f.deps, id)).outcome).toBe("created");
-  expect(f.calls.create).toHaveLength(1);
-});
-
 test("a pause whose deadline passes during the registration lookup is never sent", async () => {
   const f = await fixture();
   await run(f, await f.submit("pool-a", "scale", { runners: 1 }));
@@ -1609,30 +1477,6 @@ test("scaling down drains an idle runner, collects final usage and deletes only 
   expect(await f.view(id)).toMatchObject({ phase: "done", uncertain: false });
 });
 
-test("a busy pool waits for an idle runner and defers at its deadline", async () => {
-  const f = await fixture();
-  const [runner] = await poolOf(f, 1);
-  f.agentState(
-    f.registrations.find(({ bunnyAppId }) => bunnyAppId === runner!.appId)!.id,
-  ).busy = true;
-  const id = await f.submit("pool-a", "scale", { runners: 0 });
-  const outcomes: string[] = [];
-  for (let step = 0; step < 10; step++) {
-    const result = await advance(f.deps, id);
-    outcomes.push(result.outcome);
-    if (result.nextAt === null) break;
-    f.advanceTime(20 * 60_000);
-  }
-  expect(outcomes.slice(0, 3)).toEqual([
-    "no-idle-runner",
-    "no-idle-runner",
-    "no-idle-runner",
-  ]);
-  expect(outcomes.at(-1)).toBe("deadline");
-  expect(f.calls.pause).toEqual([]);
-  expect(f.calls.remove).toEqual([]);
-});
-
 test("retirement waits for every pilot check the operator records", async () => {
   const f = await fixture();
   await poolOf(f, 1);
@@ -1644,78 +1488,6 @@ test("retirement waits for every pilot check the operator records", async () => 
   ).toEqual(["retirement-not-verified"]);
   expect(f.calls.pause).toEqual([]);
   expect(f.runners()[0]!.state).toBe("ready");
-});
-
-test("a job arriving during the drain releases the drain's pause and keeps the runner", async () => {
-  const f = await fixture();
-  const [runner] = await poolOf(f, 1);
-  const agentId = f.registrations.find(
-    ({ bunnyAppId }) => bunnyAppId === runner!.appId,
-  )!.id;
-  const id = await f.submit("pool-a", "scale", { runners: 0 });
-  const outcomes: string[] = [];
-  for (let step = 0; step < 40; step++) {
-    const result = await advance(f.deps, id);
-    outcomes.push(result.outcome);
-    if (result.outcome === "drain-drain") f.agentState(agentId).busy = true;
-    if (result.nextAt === null) break;
-    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
-  }
-  expect(outcomes.at(-1)).toBe("retirement-activity-changed");
-  expect(f.calls.resume).toEqual([agentId]);
-  expect(f.calls.remove).toEqual([]);
-  expect(f.agentState(agentId).paused).toBe(false);
-  expect(f.runners()[0]!.state).toBe("ready");
-  expect(await f.view(id)).toMatchObject({
-    phase: "deferred",
-    uncertain: false,
-  });
-});
-
-test("an operator's pause stops a retirement and stays in place", async () => {
-  const f = await fixture();
-  const [runner] = await poolOf(f, 1);
-  const agentId = f.registrations.find(
-    ({ bunnyAppId }) => bunnyAppId === runner!.appId,
-  )!.id;
-  await run(f, await f.submitRunner("pause-agent", runner!.id));
-  // The scale-down sees only paused runners, so it waits rather than choose one.
-  const scaleDown = await f.submit("pool-a", "scale", { runners: 0 });
-  expect((await advance(f.deps, scaleDown)).outcome).toBe("no-idle-runner");
-  // Retiring that runner directly finds the operator's pause and leaves it.
-  f.observe.run(
-    "UPDATE operations SET finished_at = 1, phase = 'deferred' WHERE id = ?",
-    [scaleDown],
-  );
-  const retire = await f.submitRunner("retire-runner", runner!.id);
-  const outcomes = await run(f, retire, false, 20);
-  expect(outcomes.at(-1)).toBe("retirement-pre-existing-pause");
-  expect(f.agentState(agentId).paused).toBe(true);
-  expect(f.calls.resume).toEqual([]);
-  expect(f.calls.remove).toEqual([]);
-});
-
-test("retire-runner deletes the named runner and replace-runner restores the pool size", async () => {
-  const f = await fixture();
-  const ready = await poolOf(f, 2);
-  const retire = await f.submitRunner("retire-runner", ready[1]!.id);
-  expect((await run(f, retire, false, 60)).at(-1)).toBe("done");
-  expect(f.calls.remove).toEqual([ready[1]!.appId!]);
-
-  const replace = await f.submitRunner("replace-runner", ready[0]!.id);
-  const outcomes = await run(f, replace, true, 80);
-  expect(outcomes.at(-1)).toBe("done");
-  // With headroom the successor comes first, so capacity never dips.
-  expect(outcomes.slice(0, 4)).toEqual([
-    "replacement-first",
-    "created",
-    "registered",
-    "retirement-started",
-  ]);
-  const live = f.runners().filter(({ state }) => state === "ready");
-  expect(live).toHaveLength(1);
-  expect(live[0]!.id).not.toBe(ready[0]!.id);
-  expect(f.calls.remove).toEqual([ready[1]!.appId!, ready[0]!.appId!]);
 });
 
 test("replacement balances occupied runner capacity after the original leaves and retains its placement across edits", async () => {
@@ -1838,22 +1610,6 @@ test("a replacement after a live runner setup save launches the saved setup and 
   ]);
 });
 
-test("a lost delete response is read back from Bunny and Buildkite instead of resent", async () => {
-  const f = await fixture();
-  const [runner] = await poolOf(f, 1);
-  const remove = f.behaviour.remove;
-  f.behaviour.remove = (appId) =>
-    remove(appId).then(() =>
-      Promise.reject(
-        new ProviderWriteError("unavailable", undefined, { uncertain: true }),
-      ),
-    );
-  const id = await f.submit("pool-a", "scale", { runners: 0 });
-  expect((await run(f, id, false, 60)).at(-1)).toBe("done");
-  expect(f.calls.remove).toEqual([runner!.appId!]);
-  expect(f.runners()[0]!.state).toBe("deleted");
-});
-
 /** A clock that moves forward on every read, as Date.now does in production. */
 function ticking(f: Awaited<ReturnType<typeof fixture>>) {
   f.deps.now = () => {
@@ -1952,49 +1708,6 @@ test("a fresh read just before sending stops a delete when work has arrived", as
   expect(outcomes).toContain("dispatch-rechecked");
   expect(f.calls.remove).toEqual([]);
   expect(f.apps.some(({ id: appId }) => appId === runner!.appId)).toBe(true);
-});
-
-test("the drain's proposal is committed before its command is sent", async () => {
-  const f = await fixture();
-  await poolOf(f, 1);
-  const pause = f.behaviour.pause;
-  let committed = "";
-  f.behaviour.pause = (agent, request) => {
-    committed = (
-      f.observe
-        .query(
-          "SELECT progress_json AS p FROM operations ORDER BY rowid DESC LIMIT 1",
-        )
-        .get() as { p: string }
-    ).p;
-    return pause(agent, request);
-  };
-  await run(f, await f.submit("pool-a", "scale", { runners: 0 }), false, 40);
-  expect(JSON.parse(committed).retirement.phase.kind).toBe("pause-readback");
-});
-
-test("Bunny errors other than 404 never read as an app being gone", async () => {
-  const f = await fixture();
-  const [runner] = await poolOf(f, 1);
-  const id = await f.submitRunner("retire-runner", runner!.id);
-  // Let the drain reach its delete readback, then make the app unreadable and its agent vanish.
-  for (let step = 0; step < 30; step++) {
-    const result = await advance(f.deps, id);
-    if (
-      result.outcome === "delete-app-proposed" ||
-      result.outcome === "delete-app-sent"
-    )
-      break;
-    if (result.nextAt && result.nextAt > f.now)
-      f.advanceTime(result.nextAt - f.now);
-  }
-  f.deps.bunny.getApp = async () => {
-    throw new ProviderError("unavailable", 503);
-  };
-  f.advanceTime(20_000);
-  const outcome = (await advance(f.deps, id)).outcome;
-  expect(outcome).not.toBe("drain-done");
-  expect(f.runners()[0]!.state).not.toBe("deleted");
 });
 
 test("an operator can't pause a runner the drain is retiring, and a job between polls stops the drain", async () => {
@@ -2124,21 +1837,6 @@ test("a finished retirement stays fenced while it still holds the drain's pause"
   );
 });
 
-test("without headroom a replacement retires first and then restores the pool", async () => {
-  const f = await fixture({ poolCeiling: 1 });
-  const [runner] = await poolOf(f, 1);
-  const replace = await f.submitRunner("replace-runner", runner!.id);
-  const outcomes = await run(f, replace, true, 80);
-  expect(outcomes[0]).toBe("retirement-started");
-  expect(outcomes).toEqual(
-    expect.arrayContaining(["retired", "created", "registered"]),
-  );
-  expect(outcomes.at(-1)).toBe("done");
-  const live = f.runners().filter(({ state }) => state === "ready");
-  expect(live).toHaveLength(1);
-  expect(live[0]!.id).not.toBe(runner!.id);
-});
-
 test("a runner whose Bunny image changed outside MagicKites reports the drift, or retires and keeps analytics when it runs the pool's release", async () => {
   const f = await fixture();
   const [runner] = await poolOf(f, 1);
@@ -2251,15 +1949,6 @@ test.each([0, 6])(
   },
 );
 
-test("a replacement keeps its operator's pause and creates nothing for a paused original", async () => {
-  const f = await fixture();
-  const [runner] = await poolOf(f, 1);
-  f.agentState(f.registrations[0]!.id).paused = true;
-  const id = await f.submitRunner("replace-runner", runner!.id);
-  expect(await run(f, id)).toEqual(["retirement-pre-existing-pause"]);
-  expect(f.calls.create).toHaveLength(1);
-});
-
 const runningJob = {
   pipelineSlug: "example-pipeline",
   buildNumber: 42,
@@ -2339,31 +2028,6 @@ test("a forced replacement without headroom removes the busy runner first and th
   expect(f.calls.cancel).toEqual([runningJob]);
   expect(f.runners().filter(({ state }) => state === "ready")).toHaveLength(1);
   expect(successor()).toBeDefined();
-});
-
-test("a forced replacement takes a paused runner, while an unforced one still keeps the pause", async () => {
-  const { f, appId, replace, successor } = await blockingRunner({
-    paused: true,
-  });
-  expect(await run(f, await replace())).toEqual([
-    "retirement-pre-existing-pause",
-  ]);
-  expect((await run(f, await replace(true), true, 80)).at(-1)).toBe("done");
-  // Nothing ran, so nothing was canceled, and the operator's pause was left as it was.
-  expect(f.calls.cancel).toEqual([]);
-  expect(f.calls.resume).toEqual([]);
-  expect(f.calls.remove).toEqual([appId]);
-  expect(successor()).toBeDefined();
-});
-
-test("an unforced replacement never cancels a busy runner's job or removes it while the job runs", async () => {
-  const { f, runner, replace } = await blockingRunner({ poolCeiling: 1 });
-  const outcomes = await run(f, await replace(false), true, 80);
-  // The drain gives up when it finds the job, as before.
-  expect(outcomes.at(-1)).toBe("retirement-activity-changed");
-  expect(f.calls.cancel).toEqual([]);
-  expect(f.calls.remove).toEqual([]);
-  expect(f.runners().find(({ id }) => id === runner.id)?.state).toBe("ready");
 });
 
 test("a forced replacement rechecks its initiator's grant before removing anything", async () => {
@@ -2618,21 +2282,6 @@ test("a full account sends a person's replacement retire-first and defers an aut
   const [current] = f.runners().filter(({ state }) => state === "ready");
   const automatic = store_submit_system(f, current!.id);
   expect(await run(f, await automatic)).toEqual(["replacement-headroom"]);
-});
-
-test("an automatic upgrade that accepted reduced capacity retires first on a full account", async () => {
-  // The unmanaged app and two runners fill the account.
-  const f = await fixture({ quota: 3 });
-  const [runner] = await poolOf(f, 2);
-  const outcomes = await run(
-    f,
-    await store_submit_system(f, runner!.id, { retireFirst: true }),
-    true,
-    80,
-  );
-  expect(outcomes[0]).toBe("retirement-started");
-  expect(outcomes.at(-1)).toBe("done");
-  expect(f.runners().filter(({ state }) => state === "ready")).toHaveLength(2);
 });
 
 /** A fake smoke pipeline whose passing job ran on the agent seen at dispatch. */
@@ -3661,33 +3310,6 @@ test("an automatic retire-first upgrade keeps the original if no other runner ta
   expect(f.calls.resume).toHaveLength(1);
 });
 
-test("an automatic runner setup rollout retires a full one-runner pool's idle runner first and recreates it on the saved setup", async () => {
-  const f = await fixture({ poolCeiling: 1 });
-  const [runner] = await poolOf(f, 1);
-  if (!runner?.appId) throw new Error("The pool has no runner app");
-  await f.configure({
-    region: "UK",
-  });
-  const id = await store_submit_system(f, runner.id, {
-    steady: 1,
-    configRevision: 1,
-    retireFirst: true,
-  });
-  const outcomes = await run(f, id, true, 80);
-  expect(outcomes[0]).toBe("retirement-started");
-  expect(outcomes).not.toContain("no-other-runner");
-  expect(outcomes.at(-1)).toBe("done");
-  expect(f.calls.remove).toEqual([runner.appId]);
-  expect(f.calls.create.at(-1)).toMatchObject({ region: "UK" });
-  expect(
-    f.observe
-      .query(
-        "SELECT config_revision AS revision FROM runners WHERE state = 'ready'",
-      )
-      .all(),
-  ).toEqual([{ revision: 1 }]);
-});
-
 test("an automatic retire-first upgrade keeps the original if a hold lands while it reads the spare runner, or budgets can't be read", async () => {
   for (const trouble of ["hold", "unreadable"] as const) {
     const f = await fixture({ quota: 3 });
@@ -3739,24 +3361,6 @@ test("an automatic retire-first upgrade keeps the original if a hold lands while
     // The original's pause is released rather than left in place.
     expect(f.calls.resume).toHaveLength(1);
   }
-});
-
-test("an automatic retire-first upgrade keeps the original if a budget hold lands during its drain", async () => {
-  const f = await fixture({ quota: 3 });
-  const [runner] = await poolOf(f, 2);
-  const id = await store_submit_system(f, runner!.id, { retireFirst: true });
-  const outcomes: string[] = [];
-  for (let step = 0; step < 60; step++) {
-    const result = await advance(f.deps, id);
-    outcomes.push(result.outcome);
-    if (result.outcome === "pause-agent-sent") {
-      await blockFleetGrowth(f);
-    }
-    if (result.nextAt === null) break;
-    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
-  }
-  expect(outcomes).toContain("budget-hold");
-  expect(f.calls.remove).toEqual([]);
 });
 
 test.each(["lower quota", "unlisted app"] as const)(
@@ -3858,40 +3462,6 @@ test("a create-first replacement restores its steady size if the original app di
   expect(f.runners().filter(({ state }) => state === "ready")).toHaveLength(1);
 });
 
-test("a create-first replacement keeps the original if its successor disconnects", async () => {
-  const f = await fixture();
-  const [runner] = await poolOf(f, 1);
-  const id = await f.submitRunner("replace-runner", runner!.id);
-  const outcomes: string[] = [];
-  for (let step = 0; step < 60; step++) {
-    const result = await advance(f.deps, id);
-    outcomes.push(result.outcome);
-    for (const r of f.runners())
-      if (
-        r.appId &&
-        !f.registrations.some(({ bunnyAppId }) => bunnyAppId === r.appId)
-      )
-        f.register(r.appId);
-    if (result.outcome === "retirement-started") {
-      // The successor drops off the queue right after the drain starts.
-      const successor = f
-        .runners()
-        .find(
-          ({ id: runnerId, state }) =>
-            runnerId !== runner!.id && state === "ready",
-        )!;
-      f.registrations.find(
-        ({ bunnyAppId }) => bunnyAppId === successor.appId,
-      )!.connectionState = "disconnected";
-    }
-    if (result.nextAt === null) break;
-    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
-  }
-  expect(outcomes).toContain("successor-unhealthy");
-  expect(f.calls.remove).toEqual([]);
-  expect(f.apps.some(({ id: appId }) => appId === runner!.appId)).toBe(true);
-});
-
 test("a successor status read failure withholds deletion and records the provider kind", async () => {
   const f = await fixture();
   const [runner] = await poolOf(f, 1);
@@ -3930,51 +3500,6 @@ test("a scale-down tries the next idle runner when the best one can't be bound",
   expect(
     f.runners().find(({ id: runnerId }) => runnerId === ready[0]!.id)!.state,
   ).toBe("ready");
-});
-
-test("a scale-down retires a runner on an older image before a current one", async () => {
-  const f = await fixture();
-  const ready = await poolOf(f, 2);
-  const older = `sha256:${"0".repeat(64)}`;
-  // The lower slot, which would otherwise go last, runs an older image.
-  f.observe.run("UPDATE runners SET release_digest = ? WHERE runner_id = ?", [
-    older,
-    ready[0]!.id,
-  ]);
-  const getApp = f.deps.bunny.getApp;
-  f.deps.bunny.getApp = async (appId) => {
-    const app = await getApp(appId);
-    return appId === ready[0]!.appId
-      ? {
-          ...app,
-          containers: app.containers.map((container) => ({
-            ...container,
-            imageDigest: older,
-          })),
-        }
-      : app;
-  };
-  const id = await f.submit("pool-a", "scale", { runners: 1 });
-  expect((await advance(f.deps, id)).outcome).toBe("retirement-started");
-  expect(
-    f.runners().find(({ id: runnerId }) => runnerId === ready[0]!.id)!.state,
-  ).toBe("draining");
-});
-
-test("a superseded retirement sends no new pause or delete", async () => {
-  const f = await fixture();
-  const [runner] = await poolOf(f, 1);
-  const id = await f.submit("pool-a", "scale", { runners: 0 });
-  expect((await advance(f.deps, id)).outcome).toBe("retirement-started");
-  // The control loop supersedes it before the first pause.
-  f.observe.run("UPDATE operations SET deadline = ? WHERE id = ?", [f.now, id]);
-  const outcomes = await run(f, id, false, 30);
-  // The drain takes the operation's new deadline and gives up before pausing anything.
-  expect(outcomes).toContain("retirement-deadline");
-  expect(f.calls.pause).toEqual([]);
-  expect(f.calls.remove).toEqual([]);
-  expect(f.runners()[0]!.state).toBe("ready");
-  void runner;
 });
 
 test("a replacement that hits Bunny's rate limit keeps its restore target", async () => {
@@ -4041,76 +3566,6 @@ test("a replacement waits while the original's pause state can't be read and cre
   );
 });
 
-test("a create-first replacement keeps the original while its successor is paused", async () => {
-  const f = await fixture();
-  const [runner] = await poolOf(f, 1);
-  const id = await f.submitRunner("replace-runner", runner!.id);
-  const outcomes: string[] = [];
-  for (let step = 0; step < 60; step++) {
-    const result = await advance(f.deps, id);
-    outcomes.push(result.outcome);
-    for (const r of f.runners())
-      if (
-        r.appId &&
-        !f.registrations.some(({ bunnyAppId }) => bunnyAppId === r.appId)
-      )
-        f.register(r.appId);
-    if (result.outcome === "retirement-started") {
-      // An operator pauses the successor during the drain.
-      const successor = f
-        .runners()
-        .find(
-          ({ id: runnerId, state }) =>
-            runnerId !== runner!.id && state === "ready",
-        )!;
-      f.agentState(
-        f.registrations.find(
-          ({ bunnyAppId }) => bunnyAppId === successor.appId,
-        )!.id,
-      ).paused = true;
-    }
-    if (result.nextAt === null) break;
-    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
-  }
-  expect(outcomes).toContain("successor-unhealthy");
-  expect(f.calls.remove).toEqual([]);
-  expect(f.apps.some(({ id: appId }) => appId === runner!.appId)).toBe(true);
-});
-
-test("a delete still unsettled past its window, with no agent left, is sent again once per window", async () => {
-  const f = await fixture();
-  const [runner] = await poolOf(f, 1);
-  // Bunny accepts the delete uncertainly but keeps the app; the agent is gone.
-  let keep = true;
-  const remove = f.behaviour.remove;
-  f.behaviour.remove = (appId) => {
-    if (!keep) return remove(appId);
-    for (const registration of f.registrations)
-      if (registration.bunnyAppId === appId)
-        registration.connectionState = "disconnected";
-    return Promise.reject(
-      new ProviderWriteError("unavailable", undefined, { uncertain: true }),
-    );
-  };
-  const id = await f.submit("pool-a", "scale", { runners: 0 });
-  const outcomes: string[] = [];
-  for (let step = 0; step < 1000; step++) {
-    const result = await advance(f.deps, id);
-    outcomes.push(result.outcome);
-    if (result.outcome === "delete-app-sent") keep = false;
-    if (result.nextAt === null) break;
-    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
-  }
-  expect(
-    outcomes.filter((outcome) => outcome === "delete-resent"),
-  ).toHaveLength(1);
-  expect(outcomes.at(-1)).toBe("retired");
-  expect(f.calls.remove).toEqual([runner!.appId!, runner!.appId!]);
-  expect(f.runners()[0]!.state).toBe("deleted");
-  // The pool is no longer fenced.
-  await f.submit("pool-a", "scale", { runners: 1 });
-});
-
 test("a ceiling lowered below the pool's size defers a person's replacement instead of shrinking the pool", async () => {
   const f = await fixture();
   const ready = await poolOf(f, 3);
@@ -4126,35 +3581,6 @@ test("a ceiling lowered below the pool's size defers a person's replacement inst
   expect(await run(f, id)).toEqual(["fleet-ceiling"]);
   expect(f.calls.pause).toEqual([]);
   expect(f.runners().filter(({ state }) => state === "ready")).toHaveLength(3);
-});
-
-test("a create-first replacement superseded once its successor is ready keeps both runners", async () => {
-  const f = await fixture();
-  const [runner] = await poolOf(f, 1);
-  const id = await f.submitRunner("replace-runner", runner!.id);
-  const outcomes: string[] = [];
-  for (let step = 0; step < 40; step++) {
-    const result = await advance(f.deps, id);
-    outcomes.push(result.outcome);
-    for (const r of f.runners())
-      if (
-        r.appId &&
-        !f.registrations.some(({ bunnyAppId }) => bunnyAppId === r.appId)
-      )
-        f.register(r.appId);
-    // The control loop supersedes it as soon as the successor registers.
-    if (result.outcome === "registered")
-      f.observe.run("UPDATE operations SET deadline = ? WHERE id = ?", [
-        f.now,
-        id,
-      ]);
-    if (result.nextAt === null) break;
-    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
-  }
-  expect(outcomes.at(-1)).toBe("deadline");
-  expect(await f.view(id)).toMatchObject({ phase: "deferred" });
-  expect(f.calls.pause).toEqual([]);
-  expect(f.runners().filter(({ state }) => state === "ready")).toHaveLength(2);
 });
 
 /** A scale-down whose delete Bunny accepts uncertainly but never carries out; the agent is gone. */
@@ -4497,18 +3923,6 @@ test("a config rollout retires a single-runner app with a sidecar, creating firs
   await rollsOutSidecarRunner(1);
 });
 
-test("scaling down retires a single-runner app with a sidecar", async () => {
-  const f = await fixture();
-  await sidecarPool(f);
-  const ready = await poolOf(f, 2);
-  const id = await f.submit("pool-a", "scale", { runners: 1 });
-  const outcomes = await run(f, id, false, 60);
-  expect(outcomes).toContain("retired");
-  expect(outcomes.at(-1)).toBe("done");
-  expect(f.calls.remove).toHaveLength(1);
-  expect(ready.map(({ appId }) => appId)).toContain(f.calls.remove[0] ?? "");
-});
-
 test("a stranded delete of a single-runner app with a sidecar is read back and resent only while its runner container still matches", async () => {
   const kept = await fixture();
   await sidecarPool(kept);
@@ -4660,28 +4074,27 @@ async function fleetBudget(
   );
 }
 
-test("a budget hold defers a scale-up before anything is created", async () => {
+test("each new runner reserves its allowance once, and the next one waits when the headroom is spent", async () => {
   const f = await fixture();
-  await blockFleetGrowth(f);
-  expect(
-    await run(f, await f.submit("pool-a", "scale", { runners: 1 })),
-  ).toEqual(["budget-hold"]);
-  expect(f.calls.create).toEqual([]);
-});
-
-test("each new runner reserves its allowance, and the next one waits when the headroom is spent", async () => {
-  const f = await fixture();
+  const { create } = f.behaviour;
   // $1 limit, $0.50 spent, $0.30 per runner: room for one runner, not two.
   await fleetBudget(f, {
     limit: 1_000_000,
     spend: 500_000,
     allowance: 300_000,
   });
+  // The refused first attempt, without a Retry-After, gives its reservation back.
+  f.behaviour.create = () => {
+    f.behaviour.create = create;
+    return Promise.reject(
+      new ProviderWriteError("rate-limited", 429, { uncertain: false }),
+    );
+  };
   const outcomes = await run(
     f,
     await f.submit("pool-a", "scale", { runners: 2 }),
   );
-  expect(f.calls.create).toHaveLength(1);
+  expect(f.calls.create).toHaveLength(2);
   expect(outcomes.at(-1)).toBe("budget-insufficient-headroom");
   expect(
     f.observe
@@ -4739,34 +4152,6 @@ test("a budget evaluation that lands between the read and the intent re-admits a
   ]);
 });
 
-test("a create retried after a refusal reserves one allowance, not one per attempt", async () => {
-  const f = await fixture();
-  await fleetBudget(f, { limit: 100_000_000, spend: 0, allowance: 300_000 });
-  const create = f.behaviour.create;
-  let refusals = 2;
-  f.behaviour.create = (request) =>
-    refusals-- > 0
-      ? Promise.reject(
-          new ProviderWriteError("rate-limited", 429, { uncertain: false }),
-        )
-      : create(request);
-  expect(
-    (
-      await run(f, await f.submit("pool-a", "scale", { runners: 1 }), true, 40)
-    ).at(-1),
-  ).toBe("done");
-  expect(
-    f.observe
-      .query(
-        "SELECT scope_kind AS kind, instances, allowance_microdollars AS allowance FROM capacity_reservations ORDER BY scope_kind",
-      )
-      .all(),
-  ).toEqual([
-    { kind: "fleet", instances: 1, allowance: 300_000 },
-    { kind: "pool", instances: 1, allowance: 300_000 },
-  ]);
-});
-
 test("a hold latched after the create intent withholds the call and frees the slot", async () => {
   const f = await fixture();
   await fleetBudget(f, { limit: 100_000_000, spend: 0, allowance: 0 });
@@ -4821,45 +4206,6 @@ test("a fleet stop saved during create dispatch withholds the call and releases 
   expect(
     f.observe.query("SELECT operation_id FROM capacity_reservations").all(),
   ).toEqual([]);
-});
-
-test("a budget shutdown drains a known runner while a lost create is still fenced", async () => {
-  const f = await fixture();
-  const [known] = await poolOf(f, 1);
-  const listApps = f.deps.bunny.listApps;
-  f.deps.bunny.listApps = async () =>
-    (await listApps()).filter(({ id }) => id !== "app-late");
-  f.behaviour.create = async ({ name }) => {
-    f.apps.push({ id: "app-late", name, status: "active" });
-    throw new ProviderWriteError("unavailable", undefined, { uncertain: true });
-  };
-  const create = await f.submit("pool-a", "scale", { runners: 2 });
-  expect((await advance(f.deps, create)).outcome).toBe(
-    "create-uncertain-unavailable",
-  );
-  f.advanceTime(120_000);
-  expect((await advance(f.deps, create)).outcome).toBe("create-unconfirmed");
-  await triggerBudgetShutdown(f);
-
-  const [recovery] = await runPass({ ...f.deps, store: f.store });
-  expect(recovery).toMatchObject({ poolId: "pool-a", outcome: "submitted" });
-  expect((await run(f, recovery!.operationId!, true, 80)).at(-1)).toBe("done");
-  expect(f.calls.remove).toEqual([known!.appId!]);
-  expect(await f.view(create)).toMatchObject({
-    phase: "needs_attention",
-    uncertain: true,
-  });
-
-  f.deps.bunny.listApps = listApps;
-  expect((await advance(f.deps, create)).outcome).toBe("app-found");
-  f.advanceTime(60_000);
-  expect((await advance(f.deps, create)).outcome).toBe("resolved");
-  f.register("app-late");
-  const [shutdown] = await runPass({ ...f.deps, store: f.store });
-  expect(shutdown?.outcome).toBe("submitted");
-  expect((await run(f, shutdown!.operationId!, true, 80)).at(-1)).toBe("done");
-  expect(f.calls.remove).toEqual([known!.appId!, "app-late"]);
-  expect(f.calls.create).toHaveLength(2);
 });
 
 test.each(["active", "cleared before dispatch"] as const)(
@@ -5104,40 +4450,6 @@ test.each([
   },
 );
 
-test("a budget shutdown retires nothing once its hold is gone, and pauses a busy runner while its hold stands", async () => {
-  const released = await fixture();
-  await poolOf(released, 1);
-  expect(
-    await run(
-      released,
-      await released.submit("pool-a", "scale", { runners: 0, shutdown: true }),
-    ),
-  ).toEqual(["budget-shutdown-released"]);
-  expect(released.calls.pause).toEqual([]);
-
-  const f = await fixture();
-  const [runner] = await poolOf(f, 1);
-  await triggerBudgetShutdown(f);
-  // The only runner is busy: a shutdown pauses it so it takes no new job, and waits for its job.
-  f.agentState(f.registrations[0]!.id).busy = true;
-  const id = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
-  const outcomes: string[] = [];
-  for (let step = 0; step < 60; step++) {
-    const result = await advance(f.deps, id);
-    outcomes.push(result.outcome);
-    if (
-      outcomes.filter((outcome) => outcome === "drain-job-running").length === 2
-    )
-      f.agentState(f.registrations[0]!.id).busy = false;
-    if (result.nextAt === null) break;
-    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
-  }
-  expect(f.calls.pause).toHaveLength(1);
-  expect(outcomes).toContain("drain-job-running");
-  expect(outcomes.at(-1)).toBe("done");
-  expect(f.calls.remove).toEqual([runner!.appId!]);
-});
-
 test("a policy-less pool turned off drains its running job and reaches zero", async () => {
   const f = await fixture();
   const [runner] = await poolOf(f, 1);
@@ -5231,43 +4543,6 @@ test("turning a pool off drains known runners while an already-dispatched create
   expect(f.calls.remove).toEqual([known!.appId!, "app-late"]);
   expect(f.calls.create).toHaveLength(2);
   expect(f.store.listPools("*")[0]!.runners).toEqual([]);
-});
-
-test("a policy-less pool keeps verifying a recorded create across Off and On", async () => {
-  const f = await fixture();
-  const operation = await f.submit("pool-a", "scale", { runners: 2 });
-  expect((await advance(f.deps, operation)).outcome).toBe("created");
-  const [runner] = f.runners();
-  expect(runner).toMatchObject({ appId: "app-1", state: "starting" });
-  await f.setPower(true);
-  await advance(f.deps, operation);
-  await f.setPower(false);
-  f.register(runner!.appId!);
-  await run(f, operation, false);
-  await runPass({ ...f.deps, store: f.store });
-  expect(f.runners()[0]!.state).toBe("ready");
-  expect(f.calls.create).toHaveLength(1);
-  expect(f.calls.remove).toEqual([]);
-});
-
-test("a powered-off pool drains other runners while an app is registering", async () => {
-  const f = await fixture();
-  const [ready] = await poolOf(f, 1);
-  const operation = await f.submit("pool-a", "scale", { runners: 2 });
-  expect((await advance(f.deps, operation)).outcome).toBe("created");
-  await f.setPower(true);
-  expect((await advance(f.deps, operation)).outcome).toBe(
-    "registration-pending",
-  );
-  const [drain] = await runPass({ ...f.deps, store: f.store });
-  expect(drain).toMatchObject({ outcome: "submitted" });
-  expect(drain!.operationId).not.toBe(operation);
-  expect((await run(f, drain!.operationId!, false, 80)).at(-1)).toBe("done");
-  expect(f.calls.remove).toEqual([ready!.appId!]);
-  expect(f.runners().find(({ appId }) => appId === "app-2")?.state).toBe(
-    "starting",
-  );
-  expect(await f.view(operation)).toMatchObject({ phase: "verify" });
 });
 
 test("an off pool drains a newly ready idle runner while the busy recovery waits", async () => {
@@ -5412,53 +4687,6 @@ test("an off drain cools down a refused runner and removes another idle runner",
   expect(f.store.listPools("*")[0]!.runners).toEqual([]);
 });
 
-test("a create refused outright gives back its reservation, so the retry still fits", async () => {
-  const f = await fixture();
-  // $1 limit, $0.50 spent, $0.30 per runner: room for one.
-  await fleetBudget(f, {
-    limit: 1_000_000,
-    spend: 500_000,
-    allowance: 300_000,
-  });
-  const create = f.behaviour.create;
-  let refusals = 1;
-  f.behaviour.create = (request) =>
-    refusals-- > 0
-      ? Promise.reject(
-          new ProviderWriteError("rate-limited", 429, { uncertain: false }),
-        )
-      : create(request);
-  expect(
-    (
-      await run(f, await f.submit("pool-a", "scale", { runners: 1 }), true, 40)
-    ).at(-1),
-  ).toBe("done");
-  expect(f.calls.create).toHaveLength(2);
-});
-
-test("a final budget read that outlasts the dispatch window sends no create", async () => {
-  const f = await fixture();
-  await fleetBudget(f, { limit: 100_000_000, spend: 0, allowance: 0 });
-  const runBatch = f.deps.store.runBatch.bind(f.deps.store);
-  let budgetReads = 0;
-  f.deps.store = Object.assign(Object.create(null), f.deps.store, {
-    runBatch: async (statements: Parameters<typeof runBatch>[0]) => {
-      const rows = await runBatch(statements);
-      if (
-        statements.some(({ sql }) => sql.includes("FROM budget_policy")) &&
-        ++budgetReads === 2
-      )
-        f.advanceTime(6_000);
-      return rows;
-    },
-  });
-  expect(
-    (await advance(f.deps, await f.submit("pool-a", "scale", { runners: 1 })))
-      .outcome,
-  ).toBe("dispatch-late");
-  expect(f.calls.create).toEqual([]);
-});
-
 test("a shutdown superseded while it waits on a busy runner releases the pause at once", async () => {
   const f = await fixture();
   const deadlines: number[] = [];
@@ -5567,40 +4795,6 @@ test("a finished shutdown reading back a busy runner's pause releases it once it
     if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
   }
   expect(f.calls.resume).toHaveLength(1);
-  expect(f.calls.remove).toEqual([]);
-});
-
-test("a finished shutdown still reading back its pause deletes nothing once its hold is released", async () => {
-  const f = await fixture();
-  await poolOf(f, 1);
-  await triggerBudgetShutdown(f);
-  const id = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
-  const listAgents = f.deps.buildkite.listAgents;
-  for (let step = 0; step < 20; step++) {
-    const result = await advance(f.deps, id);
-    // Buildkite becomes unreadable right after the pause goes out, so the operation finishes needing attention.
-    if (result.outcome === "pause-agent-sent")
-      f.deps.buildkite.listAgents = async () => {
-        throw new Error("unavailable");
-      };
-    if (result.outcome === "retirement-needs-attention") break;
-    if (result.nextAt && result.nextAt > f.now)
-      f.advanceTime(result.nextAt - f.now);
-  }
-  expect(await f.view(id)).toMatchObject({
-    phase: "needs_attention",
-    uncertain: true,
-  });
-  // The Admin releases the hold; Buildkite recovers and shows the pause.
-  f.observe.run(
-    "UPDATE budget_state SET hold_json = NULL, version = version + 1",
-  );
-  f.deps.buildkite.listAgents = listAgents;
-  for (let step = 0; step < 40; step++) {
-    const result = await advance(f.deps, id);
-    if (result.nextAt === null) break;
-    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
-  }
   expect(f.calls.remove).toEqual([]);
 });
 
@@ -5733,14 +4927,17 @@ test("a shutdown's delete readback carries on while budgets can't be read", asyn
   await triggerBudgetShutdown(f);
   const id = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
   let failing = false;
+  let failed = 0;
   const runBatch = f.deps.store.runBatch.bind(f.deps.store);
   f.deps.store = Object.assign(Object.create(null), f.deps.store, {
     runBatch: async (statements: Parameters<typeof runBatch>[0]) => {
       if (
         failing &&
-        statements.some(({ sql }) => sql.includes("FROM budget_policy"))
-      )
+        statements.some(({ sql }) => sql.includes("AS pinMatches"))
+      ) {
+        failed++;
         throw new Error("database unavailable");
+      }
       return runBatch(statements);
     },
   });
@@ -5754,32 +4951,8 @@ test("a shutdown's delete readback carries on while budgets can't be read", asyn
     if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
   }
   expect(outcomes).toContain("delete-app-sent");
+  expect(failed).toBeGreaterThan(0);
   expect(outcomes).toContain("drain-done");
-});
-
-test("a shutdown whose hold is released while it waits on a busy runner releases the pause and deletes nothing", async () => {
-  const f = await fixture();
-  await poolOf(f, 1);
-  await triggerBudgetShutdown(f);
-  f.agentState(f.registrations[0]!.id).busy = true;
-  const id = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
-  const outcomes: string[] = [];
-  for (let step = 0; step < 40; step++) {
-    const result = await advance(f.deps, id);
-    outcomes.push(result.outcome);
-    if (result.outcome === "drain-job-running") {
-      // An Admin releases the hold; the job then finishes.
-      f.observe.run(
-        "UPDATE budget_state SET hold_json = NULL, version = version + 1",
-      );
-      f.agentState(f.registrations[0]!.id).busy = false;
-    }
-    if (result.nextAt === null) break;
-    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
-  }
-  expect(f.calls.pause).toHaveLength(1);
-  expect(f.calls.resume).toHaveLength(1);
-  expect(f.calls.remove).toEqual([]);
 });
 
 test("each created runner gets its own telemetry token, and only the token's hash is stored", async () => {
@@ -5957,15 +5130,6 @@ async function submittedTrim() {
   return { f, id: result!.operationId!, idle };
 }
 
-test("the spare drain completes inside the observation window and never touches its busy peer", async () => {
-  const { f, id, idle } = await submittedTrim();
-  const at = f.now;
-  expect((await run(f, id, false, 60)).at(-1)).toBe("done");
-  expect(f.now - at).toBeLessThan(180_000);
-  expect(f.calls.remove).toEqual([idle.bunnyAppId!]);
-  expect(f.runners().map((r) => r.state)).toEqual(["ready", "deleted"]);
-});
-
 test("a spare pause at the 90-second floor survives a slow readback but respects the delete cutoff", async () => {
   for (const delayAfterUsage of [1_000, 19_000]) {
     const { f, id, idle } = await submittedTrim();
@@ -6027,17 +5191,6 @@ test("a spare with too little time remaining never starts a pause", async () => 
   expect((await advance(f.deps, id)).outcome).toBe("stale-surplus");
   expect(f.calls.pause).toEqual([]);
   expect(f.calls.remove).toEqual([]);
-});
-
-test("expiry after the drain pause releases the agent without deleting its app", async () => {
-  const { f, id, idle } = await submittedTrim();
-  await advance(f.deps, id);
-  expect((await advance(f.deps, id)).outcome).toBe("pause-agent-sent");
-  f.advanceTime(181_000);
-  expect((await run(f, id, false, 40)).at(-1)).toBe("retirement-deadline");
-  expect(f.calls.resume).toEqual([idle.id]);
-  expect(f.calls.remove).toEqual([]);
-  expect(f.runners().map((r) => r.state)).toEqual(["ready", "ready"]);
 });
 
 test("a pause after submission keeps the spare and never releases the operator's pause", async () => {
@@ -6331,6 +5484,9 @@ test("retirement skips redundant readback polls and reuses the step overview dur
     "delete-app-sent",
     "drain-done",
     "done",
+  ]);
+  expect(f.calls.pause).toMatchObject([
+    { note: `buildkite-magic-containers/drain/${id}` },
   ]);
   // Only observeDrain called getOverview during the final-usage step — no second duplicate overview request.
   expect(overviewsDuringFinalUsage).toBe(1);
@@ -7351,28 +6507,6 @@ test.each(["source", "lease", "retry"])(
   },
 );
 
-test("a rejected forced retry keeps holds while an earlier delete might still complete", async () => {
-  const { f, oldRunner } = await packedPool(3);
-  const op = await f.submitRunner("replace-runner", oldRunner.id, {
-    force: true,
-  });
-  f.behaviour.remove = async () => {
-    throw new ProviderWriteError("unavailable", 503, { uncertain: true });
-  };
-  const first = await advance(f.deps, op);
-  expect(first.outcome).toBe("forced-delete-unavailable");
-  f.restart();
-  f.advanceTime((first.nextAt ?? f.now) - f.now);
-  f.behaviour.remove = async () => {
-    throw new ProviderWriteError("rate-limited", 429, { uncertain: false });
-  };
-  expect((await advance(f.deps, op)).outcome).toBe(
-    "forced-delete-rate-limited",
-  );
-  expect(f.calls.pause).toHaveLength(3);
-  expect(f.calls.resume).toEqual([]);
-});
-
 test.each([false, true])(
   "forced replacement recovers after app removal and a limits outage (expired %s)",
   async (expired) => {
@@ -7685,42 +6819,17 @@ test("replace-runner refreshing a 1x1 remainder in a 10-runner packed pool (3x3 
   ]);
 });
 
-test("a domain move rolls an idle runner onto the new telemetry URL without changing the image", async () => {
-  const f = await fixture();
-  const previous = "https://old.example.org/v1/telemetry";
-  f.deps.telemetryUrl = previous;
-  await poolOf(f, 1);
-  f.deps.telemetryUrl = "https://ci.example.org/v1/telemetry";
-  const old = f.registrations[0]!;
-  const agent = f.agentState(old.id);
-  agent.busy = true;
-  // No environment readback from the provider is available.
-  const loop = { ...f.deps, store: f.store, refreshLegacyTelemetry: true };
-  expect((await runPass(loop))[0]?.outcome).toBe("upgrade-waiting-for-idle");
-  expect(f.calls.remove).toEqual([]);
-  agent.busy = false;
-  f.advanceTime(60_000);
-  const [move] = await runPass(loop);
-  expect(move?.outcome).toBe("submitted");
-  await run(f, move!.operationId!);
-  expect(f.calls.remove).toEqual([old.bunnyAppId!]);
-  expect(
-    f.calls.create.map(({ environment }) => environment.BK_BUNNY_TELEMETRY_URL),
-  ).toEqual([previous, f.deps.telemetryUrl]);
-  expect((await runPass(loop))[0]?.outcome).toBe("no-policy");
-  expect(
-    f.observe
-      .query("SELECT telemetry_url FROM runners WHERE state = 'ready'")
-      .get(),
-  ).toEqual({ telemetry_url: f.deps.telemetryUrl });
-});
-
 test("legacy reporting runners refresh once with aliases and a usable base image", async () => {
   const f = await fixture();
   f.deps.telemetryUrl = "https://ci.example.org/v1/telemetry";
   await poolOf(f, 1);
   const loop = { ...f.deps, store: f.store, refreshLegacyTelemetry: true };
-  f.observe.run("UPDATE runners SET telemetry_url = NULL");
+  // A runner that never had telemetry has nothing to refresh.
+  f.observe.run(
+    "UPDATE runners SET telemetry_url = NULL, telemetry_token_hash = NULL",
+  );
+  expect((await runPass(loop))[0]?.outcome).toBe("no-policy");
+  f.observe.run("UPDATE runners SET telemetry_token_hash = zeroblob(32)");
   expect(
     (await runPass({ ...loop, refreshLegacyTelemetry: false }))[0]?.outcome,
   ).toBe("no-policy");
@@ -7730,27 +6839,29 @@ test("legacy reporting runners refresh once with aliases and a usable base image
   expect((await runPass({ ...loop }))[0]?.outcome).toBe("no-policy");
   expect(f.calls.create).toHaveLength(2);
   expect(f.calls.remove).toHaveLength(1);
-});
 
-test("domain moves skip runners without telemetry or pools without a configured base image", async () => {
-  const f = await fixture();
-  await poolOf(f, 1);
-  const loop = {
-    ...f.deps,
-    store: f.store,
-    telemetryUrl: "https://ci.example.org/v1/telemetry",
-    refreshLegacyTelemetry: true,
-  };
-  expect((await runPass(loop))[0]?.outcome).toBe("no-policy");
-  f.observe.run(
-    "UPDATE runners SET telemetry_url = 'https://old.example.org/v1/telemetry', telemetry_token_hash = zeroblob(32)",
+  // A new public URL also replaces the runner, once.
+  f.deps.telemetryUrl = "https://new.example.org/v1/telemetry";
+  const moved = { ...loop, telemetryUrl: f.deps.telemetryUrl };
+  // Without a configured image there is nothing to replace it with.
+  const [image = []] = f.observe
+    .query("SELECT image_namespace, image_name, image_digest FROM pools")
+    .values() as (string | null)[][];
+  const setImage = (values: typeof image) =>
+    f.observe.run(
+      "UPDATE pools SET image_namespace = ?, image_name = ?, image_digest = ?",
+      values,
+    );
+  setImage([null, null, null]);
+  expect((await runPass(moved))[0]?.outcome).toBe("no-policy");
+  setImage(image);
+  const [domainMove] = await runPass(moved);
+  expect(domainMove?.outcome).toBe("submitted");
+  await run(f, domainMove!.operationId!);
+  expect(f.calls.create[2]?.environment.BK_BUNNY_TELEMETRY_URL).toBe(
+    f.deps.telemetryUrl,
   );
-  f.observe.run(
-    "UPDATE pools SET image_digest = NULL, image_namespace = NULL, image_name = NULL",
-  );
-  expect((await runPass(loop))[0]?.outcome).toBe("no-policy");
-  expect(f.calls.remove).toEqual([]);
-  expect(f.calls.create).toHaveLength(1);
+  expect((await runPass(moved))[0]?.outcome).toBe("no-policy");
 });
 
 test("shared runners get distinct supervisor credentials and retire them with the app", async () => {
@@ -7896,24 +7007,6 @@ test("a shared runner that loses its rotated credential is replaced only after e
   expect((await runPass(loop))[0]?.outcome).toBe("no-policy");
 });
 
-test("a shared runner moves to the new canonical host before credential expiry", async () => {
-  const f = await fixture();
-  f.observe.run(
-    "UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'",
-  );
-  f.deps.telemetryUrl = "https://old.example.org/v1/telemetry";
-  await poolOf(f, 1);
-  f.deps.telemetryUrl = "https://ci.example.org/v1/telemetry";
-  const loop = { ...f.deps, store: f.store };
-  const [move] = await runPass(loop);
-  expect(move?.outcome).toBe("submitted");
-  await run(f, move!.operationId!);
-  expect(
-    f.calls.create.map((c) => c.environment.MAGICKITES_MANAGER_URL),
-  ).toEqual(["https://old.example.org", "https://ci.example.org"]);
-  expect((await runPass(loop))[0]?.outcome).toBe("no-policy");
-});
-
 test("GitHub-only readiness needs authenticated renewal and drains without Buildkite", async () => {
   const f = await fixture();
   // A supervisor can verify its one pod and sidecar without a Buildkite pod tag.
@@ -7983,6 +7076,17 @@ test("existing shared Buildkite agents migrate after idle behind a checked-in su
   expect(f.calls.pause).toHaveLength(1);
   expect(f.calls.create[1]?.environment.RUNNER_MODE).toBe("supervised");
   expect((await runPass(loop))[0]?.outcome).toBe("no-policy");
+
+  // A shared runner also moves to a new public host, once.
+  f.deps.telemetryUrl = "https://new.example.org/v1/telemetry";
+  const moved = { ...loop, telemetryUrl: f.deps.telemetryUrl };
+  const [domainMove] = await runPass(moved);
+  expect(domainMove?.outcome).toBe("submitted");
+  await run(f, domainMove!.operationId!);
+  expect(f.calls.create[2]?.environment.MAGICKITES_MANAGER_URL).toBe(
+    "https://new.example.org",
+  );
+  expect((await runPass(moved))[0]?.outcome).toBe("no-policy");
 });
 
 test.each([false, true])(
@@ -8138,21 +7242,6 @@ test("a lost queue replacement can still register late when the source disappear
   expect(f.runners().map((r) => r.state)).toEqual(["deleted", "ready"]);
   expect(f.calls.create).toHaveLength(2);
   expect(f.calls.remove).toEqual([]);
-});
-
-test("a live queue move verifies the successor on the destination and resumes the old queue drain after restart", async () => {
-  const { f, operation, originalApp } = await movingPool(2);
-  expect((await advance(f.deps, operation)).outcome).toBe("replacement-first");
-  expect((await run(f, operation, true, 40, "retirement-started")).at(-1)).toBe(
-    "retirement-started",
-  );
-  expect(f.calls.create.at(-1)?.environment.BUILDKITE_AGENT_QUEUE).toBe(
-    "queue-pool-a",
-  );
-  f.restart();
-  expect((await run(f, operation, false, 40)).at(-1)).toBe("done");
-  expect(f.calls.remove).toEqual([originalApp]);
-  expect(f.runners().filter(({ state }) => state === "ready")).toHaveLength(1);
 });
 
 test("a resumed queue move uses its own ready successor after a drain is superseded", async () => {

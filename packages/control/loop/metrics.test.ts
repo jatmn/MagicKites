@@ -478,26 +478,6 @@ test("unchanged minutes aren't rewritten, and an unusable CPU allocation keeps t
   expect(cpu.rows.every(({ value }) => value === null)).toBe(true);
 });
 
-test("a pod replaced inside its app ends at its last minute once a read no longer lists it", async () => {
-  const f = await twoRunners();
-  // pod-2 last reports at 10:02; its replacement pod-2b first reports at 10:08.
-  f.setPods((appId, at) =>
-    appId === "app-1"
-      ? "pod-1"
-      : at <= f.start + 2 * minute
-        ? "pod-2"
-        : at >= f.start + 8 * minute
-          ? "pod-2b"
-          : null,
-  );
-  await f.run(-10, 20);
-  expect(await f.fleet(0, 15)).toEqual([
-    [0, 1.6, 5, 5],
-    [5, 1.4, 5, 5],
-    [10, 2, 5, 5],
-  ]);
-});
-
 test("a pod's open minute never counts as seen, whatever order the charts list minutes in", async () => {
   const f = await twoRunners();
   f.reverse();

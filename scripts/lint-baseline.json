@@ -444,10 +444,10 @@
       "unicorn(no-array-sort)": 8
     },
     "packages/control/engine/engine.test.ts": {
-      "eslint(no-await-in-loop)": 71,
+      "eslint(no-await-in-loop)": 58,
       "eslint(no-shadow)": 4,
       "oxc(no-map-spread)": 1,
-      "typescript(no-non-null-assertion)": 464,
+      "typescript(no-non-null-assertion)": 386,
       "unicorn(consistent-function-scoping)": 2,
       "unicorn(no-array-reverse)": 1,
       "unicorn(prefer-array-find)": 1
@@ -472,9 +472,9 @@
       "unicorn(no-array-sort)": 1
     },
     "packages/control/loop/loop.test.ts": {
-      "eslint(no-await-in-loop)": 11,
+      "eslint(no-await-in-loop)": 10,
       "eslint(no-shadow)": 2,
-      "typescript(no-non-null-assertion)": 25,
+      "typescript(no-non-null-assertion)": 20,
       "unicorn(no-array-reverse)": 1,
       "unicorn(no-array-sort)": 1
     },
