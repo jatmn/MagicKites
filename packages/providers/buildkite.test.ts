@@ -943,8 +943,15 @@ test("allows all-queue access and warns about paused dispatch, job permissions a
 test.each([undefined, "0.0.0.0/0", " 0.0.0.0/0, 0.0.0.0/0 "])(
   "omits the egress warning when IPv4 is not restricted (%s)",
   async (allowed_ip_addresses) => {
-    const { result } = await preflight({ scope: { allowed_ip_addresses } });
+    const { reads, result } = await preflight({
+      scope: { allowed_ip_addresses },
+    });
     expect(result).toEqual({ status: "verified", warnings: [] });
+    expect(reads.toSorted()).toEqual([
+      preflightQueuePath,
+      preflightScopePath,
+      "/v3/token",
+    ]);
   },
 );
 
@@ -965,19 +972,33 @@ test.each([201, 404, 503])(
   },
 );
 
-test("lets the identity read time out without cancelling the queue check", async () => {
-  const { reads, result } = await preflight({
-    tokenReadTimeoutMs: 50,
-    identity: (signal) =>
+test.each<[string, PreflightReply]>([
+  [
+    "time out",
+    (signal) =>
       new Promise((_resolve, reject) => {
         signal.addEventListener("abort", () => reject(signal.reason), {
           once: true,
         });
       }),
-  });
-  expect(result).toMatchObject({ status: "unverified" });
-  expect(reads).toContain(preflightQueuePath);
-});
+  ],
+  [
+    "lose its connection",
+    () => {
+      throw new Error("fixture network error");
+    },
+  ],
+])(
+  "lets the identity read %s without cancelling the queue check",
+  async (_case, identity) => {
+    const { reads, result } = await preflight({
+      tokenReadTimeoutMs: 50,
+      identity,
+    });
+    expect(result).toMatchObject({ status: "unverified" });
+    expect(reads).toContain(preflightQueuePath);
+  },
+);
 
 test.each([
   ["queue UUID", { organization_queue_uuid: "malformed-queue-uuid" }],

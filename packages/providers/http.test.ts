@@ -1,5 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
-import { readProviderJson, sendProviderWrite } from "./http.ts";
+import {
+  readProviderJson,
+  readProviderResponse,
+  sendProviderWrite,
+} from "./http.ts";
 
 let server: ReturnType<typeof Bun.serve> | undefined;
 
@@ -93,7 +97,7 @@ const plainText = (status: number) => ({
 test("drains small retryable error bodies to EOF and cancels oversized error streams cleanly", async () => {
   let drained = false;
   let sent = false;
-  let calls = 0;
+  const credentials: (string | null)[] = [];
   const small = streaming(
     {
       pull(controller) {
@@ -108,13 +112,18 @@ test("drains small retryable error bodies to EOF and cancels oversized error str
     },
     { status: 429, headers: { "Retry-After": "0" } },
   );
-  expect(
-    await readProviderJson({
-      ...small.options,
-      fetch: async () =>
-        ++calls === 1 ? small.options.fetch() : Response.json({ ok: true }),
-    }),
-  ).toEqual({ ok: true });
+  const { data, headers } = await readProviderResponse({
+    ...small.options,
+    headers: { Authorization: "Bearer fixture-token" },
+    fetch: async (_url, init) =>
+      credentials.push(new Headers(init.headers).get("Authorization")) === 1
+        ? small.options.fetch()
+        : Response.json({ ok: true }, { headers: { Link: "</next>" } }),
+  });
+  expect(data).toEqual({ ok: true });
+  // The retry keeps its credentials and returns its own headers.
+  expect(headers.get("Link")).toBe("</next>");
+  expect(credentials).toEqual(["Bearer fixture-token", "Bearer fixture-token"]);
   expect(drained).toBe(true);
 
   let chunksPulled = 0;
