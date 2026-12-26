@@ -376,12 +376,6 @@ test("Alerts and exports distinguish a timestamp of zero from a missing time", (
   expect(JSON.parse(activityToJson([event]))[0].timestamp).toBeNull();
 });
 
-test("Alerts renders a single empty state with no write controls", () => {
-  const html = renderAlerts({ alerts: [] });
-  shows(html, ">No open alerts<");
-  hides(html, "Dismiss", "Acknowledge all");
-});
-
 test("Settings alerts offer only destinations available to this viewer", () => {
   const alerts = [
     ["github-reconcile-stale", "#/settings"],

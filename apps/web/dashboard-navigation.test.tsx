@@ -188,6 +188,7 @@ describe("dashboard navigation routes and redirects (#268)", () => {
       'href="#/pools" data-section="pools" aria-current="location"',
     );
     expect(html).toContain('href="#/analytics"');
+    expect(html).toContain('href="#/users"');
 
     const limitedHtml = renderToStaticMarkup(
       <DashboardNav
@@ -258,6 +259,9 @@ test("Pools in the sidebar expands to the pools and pages the user can open", ()
       ),
     );
   const list = nav("#/pools");
+  // Usage access alone doesn't show the page that needs manage-users.
+  expect(list).toContain('href="#/usage"');
+  expect(list).not.toContain('href="#/users"');
   expect(list).toContain(
     '<a href="#/pools" data-section="pools" aria-current="page">',
   );

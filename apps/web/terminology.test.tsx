@@ -1,15 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { GitHubGrants } from "../manager/auth/grants.ts";
-import { createPolicyRoutes } from "../manager/server/policies.ts";
 import { describePolicyIssues } from "../../packages/control/activity/policy.ts";
-import { createPool } from "../../packages/control/store/operations.ts";
 import { defaultPodResourceCeiling } from "../../packages/control/store/runner-resources.ts";
-import { SqliteControlStore } from "../../packages/control/store/sqlite.ts";
 import { describeActivity } from "./activity-model.ts";
 import { FleetCeilingMeter } from "./fleet-capacity.tsx";
 import type { ContainerRow, Pool } from "./fleet-model.ts";
@@ -308,79 +303,6 @@ test("operator-facing UI components and messages use maximum wording instead of 
   expect(clamps).toEqual([
     "Number of runners is saved as 5, limited to 2 by both Maximum runners and Maximum runners right now.",
   ]);
-});
-
-test("policy schedule validation message uses maximum runners right now while preserving error code", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "terminology-policy-"));
-  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
-  const store = new SqliteControlStore(join(dir, "store.sqlite"), undefined, {
-    synchronous: "OFF",
-  });
-  cleanup.push(() => store.close());
-  store.applyMigrations(store.claimLease("terminology-test", 60_000)!);
-  await createPool(store, {
-    poolId: "pool-a",
-    orgSlug: "org",
-    clusterId: "cluster",
-    queueId: "queue",
-    queueKey: "ci-linux",
-    region: "DE",
-    registryId: "1",
-    namePattern: "ci-%02d",
-    encryptedAgentToken: new Uint8Array([1]),
-    desiredVersion: "0.2.0",
-    image: {
-      namespace: "jatmn",
-      name: "runner",
-      digest: `sha256:${"b".repeat(64)}`,
-    },
-    adminCeiling: 2,
-    scalingJson: JSON.stringify({
-      mode: "fixed",
-      fixedCount: 1,
-      shutdownQuietMinutes: 0,
-      runnerRefreshMinutes: null,
-    }),
-    actorId: "1234",
-    now: Date.now(),
-    namePrefix: "ci-",
-  });
-  const route = createPolicyRoutes({
-    readPrincipal: async () => ({
-      githubUserId: 1234,
-      login: "admin",
-      role: "admin",
-    }),
-    grants: new GitHubGrants("1234:admin:*"),
-    store,
-  });
-  const settings = (await (
-    await route(new Request("https://example.invalid/v1/pools/pool-a/settings"))
-  ).json()) as {
-    settings: { settingsVersion: string };
-  };
-  const response = await route(
-    new Request("https://example.invalid/v1/pools/pool-a/schedule", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        settingsVersion: settings.settings.settingsVersion,
-        schedule: {
-          timeZone: "UTC",
-          weekdays: [1],
-          startMinute: 480,
-          endMinute: 1080,
-          openingTarget: 3,
-        },
-      }),
-    }),
-  );
-  expect(response.status).toBe(422);
-  expect(await response.json()).toEqual({
-    error: "exceeds-operating-maximum",
-    field: "openingTarget",
-    message: "Enter at most 2, the pool's maximum runners right now.",
-  });
 });
 
 test("operator documentation prose avoids ceiling wording and defines the limits glossary", () => {

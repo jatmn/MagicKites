@@ -3,26 +3,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { combineGrants, GitHubGrants } from "../manager/auth/grants.ts";
 import { poolCapabilities } from "./settings.ts";
 import { canManageAlert } from "./activity-model.ts";
-import { DashboardNav } from "./dashboard-pages.tsx";
 import { canManagePoolJobs } from "./jobs-model.ts";
 import { queries } from "./queries.ts";
 import Users, { type Directory } from "./users.tsx";
 import { AccessEditor } from "./users-editor.tsx";
 import { usersPages } from "./dashboard-navigation.ts";
 import { inviteUrl, startInvite } from "./invite.ts";
-
-test("Users navigation requires installation user management", () => {
-  const nav = (manageUsers: boolean) =>
-    renderToStaticMarkup(
-      <DashboardNav
-        route={{ section: "fleet" }}
-        canSeeUsage
-        manageUsers={manageUsers}
-      />,
-    );
-  expect(nav(false)).not.toContain('href="#/users"');
-  expect(nav(true)).toContain('href="#/users"');
-});
 
 test("uniform manager grants keep their label and restrict controls to assigned pools", () => {
   const env = new GitHubGrants("101:manager:linux").summarize(101)!;

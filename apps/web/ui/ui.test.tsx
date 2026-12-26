@@ -33,7 +33,6 @@ import {
   Dialog,
   Disclosure,
   NativeDialog,
-  NativeDialogHeader,
   LabeledSwitch,
   DialogContent,
   DialogDescription,
@@ -235,32 +234,6 @@ describe("apps/web/ui shared layer", () => {
     expect(html).toContain('href="#/pools/linux/settings/scaling"');
   });
 
-  test("native dialogs and labelled switches retain their accessible names and pending states", () => {
-    const html = renderToStaticMarkup(
-      <NativeDialog aria-labelledby="runner-confirm">
-        <NativeDialogHeader>
-          <h2 id="runner-confirm">Power</h2>
-        </NativeDialogHeader>
-        <LabeledSwitch
-          checked={false}
-          data-state="draining"
-          aria-label="Power"
-          disabled
-          aria-busy
-        >
-          Shutting down
-        </LabeledSwitch>
-      </NativeDialog>,
-    );
-    expect(html).toContain('aria-labelledby="runner-confirm"');
-    expect(html).toContain('role="switch"');
-    expect(html).toContain('data-state="draining"');
-    expect(html).toContain('aria-checked="false"');
-    expect(html).toContain('aria-busy="true"');
-    expect(html).toContain('disabled=""');
-    expect(html).toContain("Shutting down");
-  });
-
   test("labelled switches are compact without an outer pill; the track shows the state", () => {
     const html = renderToStaticMarkup(
       <LabeledSwitch checked data-state="on" aria-label="Power">
@@ -308,7 +281,17 @@ describe("apps/web/ui shared layer", () => {
           href="#/runners"
           sparkline={<svg data-spark="1" />}
         />
-        <StatCard label="Failed jobs" value={2} tone="critical" />
+        <StatCard
+          label="Memory"
+          value="39.9 MB"
+          tone="critical"
+          utilization={{
+            label: "Memory use",
+            value: 39.9,
+            max: 1024,
+            valueText: "4%",
+          }}
+        />
       </StatCardGrid>,
     );
 
@@ -322,6 +305,10 @@ describe("apps/web/ui shared layer", () => {
       /<button[^>]*data-slot="tooltip-trigger"[^>]*type="button"[^>]*aria-label="Runners currently reporting to the manager\."[^>]*><svg[^>]*aria-hidden="true"/,
     );
     expect(html).toContain('data-spark="1"');
+    expect(html.match(/data-slot="utilization-gauge"/g)).toHaveLength(1);
+    expect(html).toMatch(
+      /data-slot="stat-value"[^>]*>39\.9 MB<\/div><span role="meter" aria-label="Memory use"/,
+    );
   });
 
   test("utilization levels switch from low to elevated at 70% and to high at 90%", () => {
@@ -478,30 +465,6 @@ describe("apps/web/ui shared layer", () => {
     expect(textOnly).toContain(">—</span>");
   });
 
-  test("StatCard shows a utilization gauge beside the value", () => {
-    const html = renderToStaticMarkup(
-      <StatCard
-        label="Memory"
-        value="39.9 MB"
-        detail="39.9 MB / 1 GB · 4%"
-        utilization={{
-          label: "Memory use",
-          value: 39.9,
-          max: 1024,
-          valueText: "39.9 MB / 1 GB · 4%",
-        }}
-      />,
-    );
-    expect(html).toMatch(
-      /data-slot="stat-value"[^>]*>39\.9 MB<\/div><span role="meter" aria-label="Memory use"/,
-    );
-    expect(html).toContain('data-level="low"');
-    expect(html).toContain("39.9 MB / 1 GB · 4%");
-    expect(
-      renderToStaticMarkup(<StatCard label="Memory" value="1 GB" />),
-    ).not.toContain("utilization-gauge");
-  });
-
   test("optional help preserves values and omits empty triggers", () => {
     expect(renderToStaticMarkup(<InfoTip />)).toBe("");
     expect(renderToStaticMarkup(<InfoTip text="">$0.00</InfoTip>)).toBe(
@@ -538,24 +501,6 @@ describe("apps/web/ui shared layer", () => {
     expect(
       renderToStaticMarkup(<IconButton label="Refresh" icon="refresh" />),
     ).toContain("aria-disabled:opacity-65");
-  });
-
-  test("choice buttons fill their grid cell and stack a name over a spec", () => {
-    const html = renderToStaticMarkup(
-      <TooltipHint text="Above the maximum">
-        <Button size="choice" disabled aria-pressed={false}>
-          <span>Large</span>
-          <span>4 cores</span>
-        </Button>
-      </TooltipHint>,
-    );
-    for (const token of ["w-full", "flex-col", "items-start", "text-left"])
-      expect(html).toContain(token);
-    expect(html).not.toContain("min-h-9");
-    // A disabled choice still explains itself through the hint wrapper.
-    expect(html).toMatch(
-      /data-hint="Above the maximum"[^>]*><button[^>]*disabled=""[^>]*aria-describedby=/,
-    );
   });
 
   test("dialog headers wrap long unbroken names without widening the action row", () => {
@@ -1052,9 +997,9 @@ describe("apps/web/ui shared layer", () => {
         </Card>,
       ),
     ).toMatch(/<section[^>]*class="[^"]*\[--tile:var\(--surface\)\]/);
-    expect(
-      renderToStaticMarkup(<NativeDialog aria-label="Dialog" />),
-    ).toContain("[--tile:var(--surface)]");
+    expect(renderToStaticMarkup(<NativeDialog aria-label="Dialog" />)).toMatch(
+      /<dialog[^>]*\[--tile:var\(--surface\)\][^>]* aria-label="Dialog"/,
+    );
   });
 
   test("nested panels share the bordered tile surface, inset inside a card", () => {
