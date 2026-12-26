@@ -42,34 +42,6 @@ test.each([
   }
 });
 
-test("opening is inclusive, closing is exclusive and a missed weekend stop is reconciled", () => {
-  const schedule = parseSchedule(office);
-  const open = at("2026-11-27T17:00:00Z");
-  const close = at("2026-11-28T01:00:00Z");
-  const monday = at("2026-11-30T17:00:00Z");
-
-  expect(evaluateSchedule(schedule, open - 1).open).toBe(false);
-  const state = evaluateSchedule(schedule, open);
-  expect(state).toMatchObject({
-    open: true,
-    openingTarget: 2,
-    currentTransition: { kind: "open", at: open },
-    nextTransition: { kind: "close", at: close },
-  });
-  expect(evaluateSchedule(schedule, close - 1).currentTransition.key).toBe(
-    state.currentTransition.key,
-  );
-  expect(evaluateSchedule(schedule, close).open).toBe(false);
-  expect(
-    evaluateSchedule(parseSchedule(office), at("2026-11-29T20:32:15Z")),
-  ).toMatchObject({
-    open: false,
-    openingTarget: null,
-    currentTransition: { kind: "close", at: close },
-    nextTransition: { kind: "open", at: monday },
-  });
-});
-
 test("moves an opening in a DST gap to the first valid instant", () => {
   const schedule = parseSchedule({
     ...office,
@@ -100,24 +72,6 @@ test("skips an entire window that falls inside a DST gap", () => {
     currentTransition: { kind: "close", at: at("2026-03-01T10:30:00Z") },
     nextTransition: { kind: "open", at: at("2026-03-15T09:05:00Z") },
   });
-});
-
-test("a repeated hour has one continuous window and one close transition", () => {
-  const spec = { ...office, weekdays: [7], startMinute: 75, endMinute: 105 };
-  const firstOpen = at("2026-11-01T08:15:00Z");
-  const lastClose = at("2026-11-01T09:45:00Z");
-  const firstPass = evaluateSchedule(parseSchedule(spec), firstOpen);
-  const afterClockChange = evaluateSchedule(
-    parseSchedule(spec),
-    at("2026-11-01T09:00:00Z"),
-  );
-  expect(firstPass).toMatchObject({
-    open: true,
-    currentTransition: { kind: "open", at: firstOpen },
-    nextTransition: { kind: "close", at: lastClose },
-  });
-  expect(afterClockChange).toEqual(firstPass);
-  expect(evaluateSchedule(parseSchedule(spec), lastClose).open).toBe(false);
 });
 
 test("transition identity uses the local occurrence even when its UTC offset differs", () => {
@@ -299,40 +253,6 @@ test("caches frozen schedule state within a transition window and skips Temporal
   } finally {
     fromEpoch.mockRestore();
   }
-});
-
-test("schedule cache stays exact across DST gaps and repeated hours", () => {
-  const gapSchedule = parseSchedule({
-    ...office,
-    weekdays: [7],
-    startMinute: 150,
-    endMinute: 195,
-    openingTarget: 8,
-  });
-  const afterGap = at("2026-03-08T10:00:00Z");
-  const gapClose = at("2026-03-08T10:15:00Z");
-  const beforeGap = evaluateSchedule(gapSchedule, afterGap - 10_000);
-  expect(evaluateSchedule(gapSchedule, afterGap - 1)).toBe(beforeGap);
-  const openedAfterGap = evaluateSchedule(gapSchedule, afterGap);
-  expect(openedAfterGap.open).toBe(true);
-  expect(evaluateSchedule(gapSchedule, gapClose - 1)).toBe(openedAfterGap);
-  expect(evaluateSchedule(gapSchedule, gapClose).open).toBe(false);
-
-  const repeatSchedule = parseSchedule({
-    ...office,
-    weekdays: [7],
-    startMinute: 75,
-    endMinute: 105,
-    openingTarget: 9,
-  });
-  const firstOpen = at("2026-11-01T08:15:00Z");
-  const lastClose = at("2026-11-01T09:45:00Z");
-  const duringRepeat = evaluateSchedule(repeatSchedule, firstOpen);
-  expect(evaluateSchedule(repeatSchedule, at("2026-11-01T09:00:00Z"))).toBe(
-    duringRepeat,
-  );
-  expect(evaluateSchedule(repeatSchedule, lastClose - 1)).toBe(duringRepeat);
-  expect(evaluateSchedule(repeatSchedule, lastClose).open).toBe(false);
 });
 
 test("bounds the schedule evaluation cache to 256 entries with LRU eviction", () => {

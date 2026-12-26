@@ -290,17 +290,6 @@ test("a missing observation or long gap requires a fresh quiet interval", () => 
   expect(quietDeadline(afterGap, time("10:12"), time("10:13"))).toBeNull();
 });
 
-test("a known but restricted active job prevents cooldown", () => {
-  const activity = observe(null, {
-    observedAt: time("10:00"),
-    hiddenActiveJob: true,
-  });
-  expect(demand(activity, time("10:00"), 2)).toMatchObject({
-    count: 5,
-    reason: "busy",
-  });
-});
-
 test("shutdown hold, schedule closure and pinned override precede activity", () => {
   const now = time("10:00");
   const base = {

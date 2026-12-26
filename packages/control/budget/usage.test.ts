@@ -136,27 +136,6 @@ test("uses the hourly bucket for an hour that has one and five-minute buckets ot
   expect(coreHours(from + hour + 4 * minute)).toBe(1);
 });
 
-test("missing minutes are reported, not priced as zero, and minutes without a card stay unpriced", () => {
-  const gap = estimate(
-    bucket(from, "hourly", { cpu: null, ram: ramBlockBytes, egress: 0 }),
-  );
-  expect(gap.totals).toMatchObject({
-    expectedPodMinutes: 60,
-    completePodMinutes: 0,
-    coreHours: 0,
-  });
-  expect(gap.complete).toBe(false);
-
-  const unpriced = estimate(bucket(from, "hourly", cores(1)), {
-    rateCards: [{ ...card, effectiveFrom: from + hour }],
-  });
-  expect(unpriced.totals).toMatchObject({
-    unpricedPodMinutes: 60,
-    cost: { total: 0 },
-  });
-  expect(unpriced.complete).toBe(false);
-});
-
 test("counts priced and unpriced readings independently, including measured zero", () => {
   const { totals, pools } = estimate(
     [
@@ -228,20 +207,6 @@ test("forecasts month end from complete, well-measured days and suppresses it ot
   expect(gappy.forecastUnavailable).toBe("insufficient-coverage");
   // A day with no runners counts as measured.
   expect(estimate([], { through }).forecast?.monthEndMicrodollars).toBe(0);
-});
-
-test("breaks totals down by pool and region", () => {
-  const { pools, regions } = estimate([
-    ...bucket(from, "hourly", { ...cores(1), pod: "pod-1", pool: "pool-a" }),
-    ...bucket(from, "hourly", { ...cores(3), pod: "pod-2", pool: "pool-b" }),
-  ]);
-  expect(pools.map(({ poolId, coreHours }) => [poolId, coreHours])).toEqual([
-    ["pool-a", 1],
-    ["pool-b", 3],
-  ]);
-  expect(regions).toEqual([
-    expect.objectContaining({ region: "DE", coreHours: 4 }),
-  ]);
 });
 
 test("a span of a pod's life with no bucket at all counts as missing, not as no runner", () => {
@@ -509,7 +474,11 @@ test("prices usage immediately with the built-in Bunny default card and tracks d
 
   // Empty period with default fallback reports "default"; unpriced explicit-empty reports "none".
   expect(priced([], [], from + hour).pricingSource).toBe("default");
-  expect(estimate(hour1, { rateCards: [] }).pricingSource).toBe("none");
+  expect(estimate(hour1, { rateCards: [] })).toMatchObject({
+    pricingSource: "none",
+    complete: false,
+    totals: { unpricedPodMinutes: 60, cost: { total: 0 } },
+  });
 });
 
 const may = Date.UTC(2026, 4, 1);

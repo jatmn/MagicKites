@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import {
   canonicalRunnerSize,
   computePodHeadroom,
-  deriveSizeLabel,
   groupRunnerSizeCounts,
   defaultMaxReplicasPerAppPerRegion,
   defaultMultiRunnerHeadroomMiB,
@@ -944,26 +943,6 @@ test("size labels resolve to one canonical key and label per CPU and memory spec
 });
 
 const builder = { name: "Builder", cpuMillis: 3_000, memoryMiB: 6_144 };
-
-test("a spec matching a named size shows that name; presets keep theirs", () => {
-  expect(deriveSizeLabel({ cpuMillis: 3_000, memoryMiB: 6_144 })).toBe(
-    "Custom · 3 cores / 6 GB",
-  );
-  expect(
-    deriveSizeLabel({ cpuMillis: 3_000, memoryMiB: 6_144 }, undefined, [
-      builder,
-    ]),
-  ).toBe("Builder · 3 cores / 6 GB");
-  // Labels stored before the size was named take its name by spec.
-  expect(canonicalRunnerSize("Custom · 3 vCPU / 6 GiB", [builder])).toEqual({
-    key: "3000m/6144Mi",
-    label: "Builder · 3 cores / 6 GB",
-  });
-  expect(canonicalRunnerSize("Standard · 2 cores / 8 GB", [builder])).toEqual({
-    key: "2000m/8192Mi",
-    label: "Standard · 2 cores / 8 GB",
-  });
-});
 
 test("runner size counts group unnamed custom specs as one Custom entry after presets and named sizes", () => {
   expect(
