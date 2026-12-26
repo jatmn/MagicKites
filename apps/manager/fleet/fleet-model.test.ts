@@ -820,10 +820,14 @@ test.each<[string, Parameters<typeof runnerRow>[0], Partial<RunnerLifecycle>]>([
       detail: "Not yet reported by Bunny or Buildkite",
     },
   ],
-])("derives the lifecycle of %s", (_case, change, lifecycle) => {
-  const row = runnerRow(change);
-  expect(row).toMatchObject({ state: lifecycle.label, lifecycle });
-});
+])(
+  "derives the lifecycle of %s and filters by its state",
+  (_case, change, lifecycle) => {
+    const row = runnerRow(change);
+    expect(row).toMatchObject({ state: lifecycle.label, lifecycle });
+    expect(selectIds([row], { state: row.state })).toHaveLength(1);
+  },
+);
 
 test("preserves stale last-known lifecycle state with age during transient Buildkite or Bunny outages", () => {
   // Buildkite list fails, last agent observed 40s ago.

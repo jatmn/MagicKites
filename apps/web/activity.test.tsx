@@ -272,6 +272,9 @@ test("AlertsPanel hides mutation buttons for read-only viewers and scopes them f
     "Acknowledge alert: The control loop last ran 5 minutes ago.",
   );
   hides(poolAdminHtml, "Dismiss alert: Automatic scaling for Stopped Pool");
+
+  // With nothing to manage, a fleet admin sees no bulk actions either.
+  hides(renderAlerts({ alerts: [] }), "Dismiss", "Acknowledge all");
 });
 
 test("AlertsPanel renders Acknowledged and Resolved views with actor, timestamps, and contextual links", () => {
