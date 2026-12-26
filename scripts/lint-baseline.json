@@ -646,8 +646,7 @@
     "packages/providers/buildkite.test.ts": {
       "eslint(no-await-in-loop)": 3,
       "eslint(no-underscore-dangle)": 1,
-      "typescript(no-non-null-assertion)": 5,
-      "unicorn(no-array-sort)": 2
+      "typescript(no-non-null-assertion)": 5
     },
     "packages/providers/buildkite.ts": {
       "eslint(no-await-in-loop)": 7,
