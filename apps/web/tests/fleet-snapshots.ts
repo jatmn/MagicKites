@@ -2,12 +2,15 @@ import {
   createFleetRoutes,
   type PoolSnapshot,
 } from "../../manager/fleet/routes.ts";
-import type { FleetResponse } from "../fleet-model.ts";
+import { defaultPodResourceCeiling } from "../../../packages/control/store/runner-resources.ts";
+import type { FleetResponse, Pool } from "../fleet-model.ts";
 
 type Options = Parameters<typeof createFleetRoutes>[0];
 type Runner = NonNullable<PoolSnapshot["current"]>["runners"][number];
 type Pod = Runner["pods"][number];
 type Container = Pod["containers"][number];
+type DashboardRunner = NonNullable<Pool["runners"]>[number];
+type DashboardPod = DashboardRunner["pods"][number];
 
 /** Request /v1/fleet from the manager route over the given readers. */
 export function requestFleet(
@@ -95,3 +98,81 @@ export const snapshotContainer = (
   exitCode: null,
   ...container,
 });
+
+/**
+ * An observed pool with one runner in flight, as the dashboard receives it. It
+ * has only the required fields and an empty runner list.
+ */
+export const dashboardPool = (id: string, pool: Partial<Pool> = {}): Pool => ({
+  id,
+  revision: 1,
+  name: id,
+  queue: "ci-linux",
+  region: "DE",
+  podCeiling: defaultPodResourceCeiling,
+  desired: 1,
+  inFlight: 1,
+  observed: 1,
+  status: "observed",
+  lastObservedAt: null,
+  agentsReadable: true,
+  queueAgents: [],
+  runners: [],
+  ...pool,
+});
+
+/** A ready runner without pods, as the dashboard receives it. */
+export const dashboardRunner = (
+  id: string,
+  runner: Partial<DashboardRunner> = {},
+): DashboardRunner => ({ ...snapshotRunner(id), pods: [], ...runner });
+
+/** A running pod whose runner has not reported, as the dashboard receives it. */
+export const dashboardPod = (
+  id: string,
+  pod: Partial<DashboardPod> = {},
+): DashboardPod => ({
+  ...snapshotPod(id),
+  containers: [],
+  reported: null,
+  ...pod,
+});
+
+/** Totals of one pool whose only runner is idle and uses half of its limits. */
+export const fleetTotals = (
+  totals: Partial<FleetResponse["totals"]> = {},
+): FleetResponse["totals"] => ({
+  desiredRunners: 1,
+  inFlightRunners: 1,
+  observedRunners: 1,
+  observedPools: 1,
+  totalPools: 1,
+  readyPods: 1,
+  connectedAgents: 1,
+  busyAgents: 0,
+  idleAgents: 1,
+  pausedAgents: 0,
+  startingRunners: 0,
+  drainingRunners: 0,
+  unregisteredPods: 0,
+  totalRestarts: 0,
+  cpuCores: 1,
+  cpuLimitCores: 2,
+  cpuUtilizationRatio: 0.5,
+  ramBytes: 1024 ** 3,
+  ramLimitBytes: 2 * 1024 ** 3,
+  ramUtilizationRatio: 0.5,
+  egressBytesPerSecond: 0,
+  ...totals,
+});
+
+/** Pool actions for a viewer who may not change power. */
+export const viewerActions = {
+  deleting: new Set<string>(),
+  power: {
+    changes: new Map(),
+    gates: undefined,
+    allowed: () => false,
+    change: () => {},
+  },
+};

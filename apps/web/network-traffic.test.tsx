@@ -4,12 +4,13 @@ import type {
   AnalyticsDashboardResponse,
   AnalyticsResponse,
 } from "../../packages/metrics/analytics.ts";
-import type { FleetResponse } from "./fleet-model.ts";
 import { FleetTotals } from "./fleet-view.tsx";
 import { AnalyticsDashboard } from "./history.tsx";
 import { sumMeasuredPoints } from "./analytics-model.ts";
 import { NetworkTrafficCard, trafficRows } from "./network-traffic.tsx";
 import { queries } from "./queries.ts";
+import { hides, shows } from "./tests/markup.ts";
+import { fleetTotals } from "./tests/fleet-snapshots.ts";
 
 afterEach(() => {
   queries.clear();
@@ -63,30 +64,15 @@ function renderOverview() {
   );
 }
 
-const totals: FleetResponse["totals"] = {
-  desiredRunners: 1,
-  inFlightRunners: 1,
-  observedRunners: 1,
+const totals = fleetTotals({
   activeRunners: 1,
-  observedPools: 1,
-  totalPools: 1,
-  readyPods: 1,
-  connectedAgents: 1,
-  busyAgents: 0,
-  idleAgents: 1,
-  pausedAgents: 0,
-  startingRunners: 0,
-  drainingRunners: 0,
-  unregisteredPods: 0,
-  totalRestarts: 0,
   cpuCores: 0.5,
   cpuLimitCores: 8,
   cpuUtilizationRatio: 0.5 / 8,
   ramBytes: 2 ** 30,
   ramLimitBytes: 32 * 2 ** 30,
   ramUtilizationRatio: 1 / 32,
-  egressBytesPerSecond: 0,
-};
+});
 
 test("traffic rows split outbound into billable and non-billable and keep unreported inbound volume unavailable", () => {
   const [sent, received] = trafficRows(1.25);
@@ -116,8 +102,7 @@ test("traffic rows split outbound into billable and non-billable and keep unrepo
     html.match(/aria-label="Bunny doesn&#x27;t report data received"/g),
   ).toHaveLength(2);
   // The inbound note is fine print under the table with an inline pricing link, not a notice block.
-  expect(html).not.toContain('data-slot="empty-state"');
-  expect(html).not.toContain('data-slot="button"');
+  hides(html, 'data-slot="empty-state"', 'data-slot="button"');
   expect(html).toMatch(
     /<\/table><\/div><p data-slot="data-table-footnote" class="[^"]*text-\[length:var\(--text-xs\)\][^"]*">Data received isn’t reported by Bunny\. It is never billed\. <a href="https:\/\/bunny\.net\/docs\/magic-containers\/pricing" target="_blank" rel="noopener noreferrer">Bunny pricing<\/a><\/p>/,
   );
@@ -155,10 +140,8 @@ test("Fleet overview totals outbound traffic over the selected period", () => {
   );
   expect(text).toContain("Network traffic (7 d)");
   // One bucket had no reading, so the measured total is marked partial.
-  expect(text).toContain(
-    "Sent out (outbound) 1.25 GB (partial) 0 MB 1.25 GB (partial)",
-  );
-  expect(text).toContain("Received (inbound) 0 MB — —");
+  shows(text, "Sent out (outbound) 1.25 GB (partial) 0 MB 1.25 GB (partial)");
+  shows(text, "Received (inbound) 0 MB — —");
   expect(text).toContain(
     "Data received isn’t reported by Bunny. It is never billed. Bunny pricing",
   );

@@ -1,7 +1,11 @@
 import { poolSettingsSections } from "./dashboard-navigation.ts";
 import { analyticsReport, analyticsSeries } from "./tests/analytics-report.ts";
 import { reactElements } from "./tests/find-react-element.ts";
-import { readFleet, snapshotPool } from "./tests/fleet-snapshots.ts";
+import {
+  readFleet,
+  snapshotPool,
+  viewerActions,
+} from "./tests/fleet-snapshots.ts";
 import { hides, shows } from "./tests/markup.ts";
 import {
   adminAccess,
@@ -261,13 +265,6 @@ const poolSession = (
   capabilities: { pool, installation },
 });
 
-const power = {
-  changes: new Map(),
-  gates: undefined,
-  allowed: () => false,
-  change: () => {},
-};
-
 test("the pool card's scaling warnings open that pool's settings", async () => {
   const [missing, capped] = await scalingPools();
   const policyViewer = poolSession("manager", ["view-status", "view-policy"]);
@@ -276,7 +273,7 @@ test("the pool card's scaling warnings open that pool's settings", async () => {
       pool={pool}
       status=""
       session={session}
-      actions={{ deleting: new Set(), power }}
+      actions={viewerActions}
     />
   );
   expect(renderToStaticMarkup(panel(missing, policyViewer))).toContain(
@@ -314,7 +311,7 @@ test("a pool page shows its policy notice and the matching policy alert once, wi
         "manage-alerts",
       ])}
       alerts={{ alerts: [policyAlert] }}
-      actions={{ deleting: new Set(), power }}
+      actions={viewerActions}
     />,
   );
   expect(html.match(/data-slot="attention-item"/g)).toHaveLength(1);
@@ -1626,9 +1623,8 @@ test("Runner setup reports remaining old runners and locks routing while allowin
   );
   shows(html, "Paused at save", "Saved with 1 warning");
   expect(html.replace(/<[^>]+>/g, "")).toContain("2 runners still on ci-old");
-  expect(html).toContain("ci-linux");
-  expect(html).not.toContain("old-id");
-  expect(html).toContain("destination queue with run_jobs permission");
+  shows(html, "ci-linux", "destination queue with run_jobs permission");
+  hides(html, "old-id");
   const field = (name: string) =>
     html.match(new RegExp(`<(?:select|input)[^>]*name="${name}"[^>]*>`))?.[0];
   for (const name of ["routingBackend", "clusterId", "queueId", "queueKey"]) {
@@ -1712,9 +1708,8 @@ test("Runner setup builds sizes, detail cards, help tips and Advanced from share
 
 test("Runner setup saves on a running pool and shows the rollout like a release update", () => {
   const idle = renderRunnerSetup({}, { rollout: { runners: 3, outdated: 0 } });
-  expect(idle).not.toContain("Stop the pool");
-  expect(idle).toContain("Changes roll out to runners as they become idle.");
-  expect(idle).not.toContain("Updating");
+  hides(idle, "Stop the pool", "Updating");
+  shows(idle, "Changes roll out to runners as they become idle.");
   expect(idle).not.toMatch(/<fieldset[^>]* disabled=""/);
   const rolling = renderRunnerSetup(
     {},

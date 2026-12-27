@@ -10,6 +10,7 @@ import {
 } from "./dashboard-navigation.ts";
 import { DashboardNav } from "./dashboard-pages.tsx";
 import { poolPageAccess } from "./settings.ts";
+import { hides, shows } from "./tests/markup.ts";
 
 describe("dashboard navigation routes and redirects (#268)", () => {
   test("parses and round-trips every route in the #268 information architecture", () => {
@@ -163,32 +164,12 @@ describe("dashboard navigation routes and redirects (#268)", () => {
       <DashboardNav route={{ section: "setup" }} canSeeUsage manageUsers />,
     );
 
-    for (const label of [
-      "Overview",
-      "Fleet",
-      "Runners",
-      "Pools",
-      "Jobs",
-      "Activity",
-      "Alerts",
-      "Releases",
-      "Insights",
-      "Analytics",
-      "Costs",
-      "Savings",
-      "Admin",
-      "Settings",
-      "Users",
-    ]) {
-      expect(html).toContain(label);
-    }
-    expect(html).not.toContain("New pool");
-    expect(html).not.toContain('href="#/setup"');
-    expect(html).toContain(
-      'href="#/pools" data-section="pools" aria-current="location"',
-    );
-    expect(html).toContain('href="#/analytics"');
-    expect(html).toContain('href="#/users"');
+    shows(html, "Overview", "Fleet", "Runners", "Pools", "Jobs", "Activity");
+    shows(html, "Alerts", "Releases", "Insights", "Analytics", "Costs");
+    shows(html, "Savings", "Admin", "Settings", "Users");
+    shows(html, 'href="#/pools" data-section="pools" aria-current="location"');
+    shows(html, 'href="#/analytics"', 'href="#/users"');
+    hides(html, "New pool", 'href="#/setup"');
 
     const limitedHtml = renderToStaticMarkup(
       <DashboardNav
@@ -197,9 +178,7 @@ describe("dashboard navigation routes and redirects (#268)", () => {
         manageUsers={false}
       />,
     );
-    expect(limitedHtml).not.toContain('href="#/usage"');
-    expect(limitedHtml).not.toContain('href="#/savings"');
-    expect(limitedHtml).not.toContain('href="#/users"');
+    hides(limitedHtml, 'href="#/usage"', 'href="#/savings"', 'href="#/users"');
     expect(limitedHtml).toContain(
       'href="#/runners" data-section="runners" aria-current="location"',
     );
@@ -260,11 +239,9 @@ test("Pools in the sidebar expands to the pools and pages the user can open", ()
     );
   const list = nav("#/pools");
   // Usage access alone doesn't show the page that needs manage-users.
-  expect(list).toContain('href="#/usage"');
-  expect(list).not.toContain('href="#/users"');
-  expect(list).toContain(
-    '<a href="#/pools" data-section="pools" aria-current="page">',
-  );
+  shows(list, 'href="#/usage"');
+  shows(list, '<a href="#/pools" data-section="pools" aria-current="page">');
+  hides(list, 'href="#/users"');
   expect(list).toMatch(
     /<button type="button" aria-expanded="true" aria-controls="([^"]+)" aria-label="Pools submenu">.*<ul id="\1">/,
   );
@@ -291,8 +268,7 @@ test("Pools in the sidebar expands to the pools and pages the user can open", ()
   expect(visible).toContain(
     '<a href="#/pools/linux-a/settings/scaling" data-section="pool:linux-a:settings" aria-current="page">',
   );
-  expect(visible).not.toContain("#/pools/linux-a/runner-setup");
-  expect(visible).not.toContain("#/pools/arm-b");
+  hides(visible, "#/pools/linux-a/runner-setup", "#/pools/arm-b");
   expect(html).toContain('href="#/pools/arm-b/runner-setup"');
   expect(html).not.toContain('href="#/pools/arm-b/settings');
   expect(html.match(/aria-current="page"/g)).toHaveLength(1);

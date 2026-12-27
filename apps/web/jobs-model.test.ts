@@ -14,6 +14,7 @@ import {
   type RecentFailedJobView,
 } from "./jobs-model.ts";
 import { formatWaitSeconds } from "./format.ts";
+import { noEndingDetails } from "./tests/finished-jobs.ts";
 
 test.each([
   [{ hasMatchingPool: false }, "No pool matches this job's tags"],
@@ -113,13 +114,7 @@ test("formatWaitSeconds, safeExternalJobUrl, and groupFailedJobsByBuild handle e
     retryEligible: true,
     retriedInJobId: null,
     retriedInJobUrl: null,
-    conclusion: null,
-    failedStep: null,
-    signal: null,
-    signalReason: null,
-    canceledBy: null,
-    memoryKills: null,
-    canceledInMagicKites: null,
+    ...noEndingDetails,
     endingRecorded: true,
   };
   const groups = groupFailedJobsByBuild([
@@ -170,13 +165,7 @@ const ended = (fields: Partial<EndedJob>): EndedJob => ({
   label: "Unit tests",
   exitStatus: null,
   webUrl: buildkiteUrl,
-  conclusion: null,
-  failedStep: null,
-  signal: null,
-  signalReason: null,
-  canceledBy: null,
-  memoryKills: null,
-  canceledInMagicKites: null,
+  ...noEndingDetails,
   endingRecorded: true,
   ...fields,
 });
@@ -359,13 +348,7 @@ test("endedJob reads a recent Buildkite failure like a history row", () => {
     exitStatus: null,
     webUrl: buildkiteUrl,
     label: "Unit tests",
-    conclusion: null,
-    failedStep: null,
-    signal: null,
-    signalReason: null,
-    canceledBy: null,
-    memoryKills: null,
-    canceledInMagicKites: null,
+    ...noEndingDetails,
     endingRecorded: true,
   } as unknown as RecentFailedJobView;
   expect(endedJob(job)).toMatchObject({

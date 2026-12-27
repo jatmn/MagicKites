@@ -14,6 +14,8 @@ import type { JobsResponse, JobsSession } from "./jobs-model.ts";
 import { JobsPanel } from "./jobs.tsx";
 import { queries } from "./queries.ts";
 import { Sheet } from "./ui/index.ts";
+import { hides, shows } from "./tests/markup.ts";
+import { noEndingDetails } from "./tests/finished-jobs.ts";
 
 const actions = (run: number, job: number) =>
   `https://github.com/example/app/actions/runs/${run}/job/${job}`;
@@ -140,16 +142,11 @@ test("Jobs lists a blocked fork and the overlap jobs it holds with statuses, cou
     ),
   ).toHaveLength(2);
   // A PR-related job links its pull request. Others link the Actions job.
-  expect(html).toContain(
-    link("https://github.com/example/app/pull/7", "PR #7"),
-  );
-  expect(html).toContain(
-    link("https://github.com/example/app/pull/8", "PR #8"),
-  );
-  expect(html).toContain(link(actions(502, 202), "Actions job"));
-  expect(html).not.toContain(link(actions(503, 203), "Actions job"));
-  expect(html).toContain('aria-label="Details for example/app #201"');
-  expect(html).not.toContain(">Review<");
+  shows(html, link("https://github.com/example/app/pull/7", "PR #7"));
+  shows(html, link("https://github.com/example/app/pull/8", "PR #8"));
+  shows(html, link(actions(502, 202), "Actions job"));
+  shows(html, 'aria-label="Details for example/app #201"');
+  hides(html, link(actions(503, 203), "Actions job"), ">Review<");
   // Trigger evidence moved into the detail view.
   expect(html).not.toContain('data-slot="technical-details"');
 
@@ -169,14 +166,11 @@ test("the job detail view shows the blocker chain, policy evidence and GitHub li
       <JobDetailsBody {...holdDetails(overlap(202, null), holds)} />
     </Sheet>,
   );
-  expect(held).toContain("Blocked by 1 queued job");
-  expect(held).toContain(link(actions(501, 201), "test #201"));
-  expect(held).toContain(
-    link("https://github.com/example/app/pull/7", "PR #7"),
-  );
-  expect(held).toContain("self-hosted, linux, x64, magickites");
-  expect(held).toContain("Fork or unknown head repository");
-  expect(held).toContain(link(actions(502, 202), "Actions job"));
+  shows(held, "Blocked by 1 queued job", link(actions(501, 201), "test #201"));
+  shows(held, link("https://github.com/example/app/pull/7", "PR #7"));
+  shows(held, "self-hosted, linux, x64, magickites");
+  shows(held, "Fork or unknown head repository");
+  shows(held, link(actions(502, 202), "Actions job"));
   // Only the blocking fork job is PR-related.
   expect(held.match(/>PR #/g)).toHaveLength(1);
   expect(held).toContain(
@@ -188,23 +182,13 @@ test("the job detail view shows the blocker chain, policy evidence and GitHub li
       <JobDetailsBody {...holdDetails(fork, holds)} />
     </Sheet>,
   );
-  expect(blocked).toContain(">Blocked<");
-  expect(blocked).toContain("Holding 2 jobs");
-  expect(blocked).toContain(link(actions(502, 202), "build #202"));
-  expect(blocked).toContain(link(actions(503, 203), "build #203"));
-  expect(blocked).toContain(
-    link("https://github.com/example/app/pull/7", "PR #7"),
-  );
-  for (const evidence of [
-    "block-forks",
-    "pull_request",
-    "contributor",
-    "NONE",
-    "contributor/app",
-    ">Fork<",
-  ])
-    expect(blocked).toContain(evidence);
-  expect(blocked).not.toContain("Blocked by");
+  shows(blocked, ">Blocked<", "Holding 2 jobs");
+  shows(blocked, link(actions(502, 202), "build #202"));
+  shows(blocked, link(actions(503, 203), "build #203"));
+  shows(blocked, link("https://github.com/example/app/pull/7", "PR #7"));
+  shows(blocked, "block-forks", "pull_request", "contributor", "NONE");
+  shows(blocked, "contributor/app", ">Fork<");
+  hides(blocked, "Blocked by");
 });
 
 test("label holds name the reserved label", () => {
@@ -248,11 +232,9 @@ test("Approvals lists pending decisions with plain trigger text and PR or Action
   expect(html).toContain("octo · issue_comment");
   expect(html).not.toContain('data-slot="technical-details"');
   expect(html.match(/>Awaiting approval</g)).toHaveLength(2);
-  expect(html).toContain(link(actions(501, 42), "example/app #42"));
-  expect(html).toContain(
-    link("https://github.com/example/app/pull/7", "PR #7"),
-  );
-  expect(html).toContain(link(actions(501, 43), "example/app #43"));
+  shows(html, link(actions(501, 42), "example/app #42"));
+  shows(html, link("https://github.com/example/app/pull/7", "PR #7"));
+  shows(html, link(actions(501, 43), "example/app #43"));
   expect(html.match(/>PR #/g)).toHaveLength(1);
   expect(html.match(/>Approve</g)).toHaveLength(2);
   expect(render("other")).not.toContain(">Approve<");
@@ -307,13 +289,7 @@ test("History links a finished GitHub job's pull request, or its Actions job wit
     durationMs: 100,
     outcome: "passed" as const,
     exitStatus: null,
-    conclusion: null,
-    failedStep: null,
-    signal: null,
-    signalReason: null,
-    canceledBy: null,
-    memoryKills: null,
-    canceledInMagicKites: null,
+    ...noEndingDetails,
     endingRecorded: true,
   };
   const html = renderToStaticMarkup(
@@ -330,11 +306,9 @@ test("History links a finished GitHub job's pull request, or its Actions job wit
       ]}
     />,
   );
-  expect(html).toContain(
-    link("https://github.com/example/app/pull/8", "GitHub PR #8"),
-  );
-  expect(html).not.toContain(actions(503, 203));
-  expect(html).toContain(link(actions(502, 202), "GitHub"));
+  shows(html, link("https://github.com/example/app/pull/8", "GitHub PR #8"));
+  shows(html, link(actions(502, 202), "GitHub"));
+  hides(html, actions(503, 203));
 });
 
 test("Activity names the manager who dismissed a held GitHub job", () => {

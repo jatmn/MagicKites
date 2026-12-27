@@ -1,4 +1,12 @@
 import { settingsPages } from "./dashboard-navigation.ts";
+import { hides as omits, shows as contains } from "./tests/markup.ts";
+import {
+  dashboardPool,
+  fleetTotals,
+  snapshotContainer,
+  dashboardPod,
+  dashboardRunner,
+} from "./tests/fleet-snapshots.ts";
 import {
   expectSettingsTemplate,
   renderLoadedSettings,
@@ -254,66 +262,30 @@ const settingsLimits = {
 
 const healthyFleet: FleetResponse = {
   access: { githubUserId: 1234, pools: "*" },
-  totals: {
+  totals: fleetTotals({
     desiredRunners: 2,
-    inFlightRunners: 1,
-    observedRunners: 1,
-    observedPools: 1,
-    totalPools: 1,
-    readyPods: 1,
-    connectedAgents: 1,
     busyAgents: 1,
     idleAgents: 0,
-    pausedAgents: 0,
-    startingRunners: 0,
-    drainingRunners: 0,
-    unregisteredPods: 0,
-    totalRestarts: 0,
-    cpuCores: 1,
-    cpuLimitCores: 2,
-    cpuUtilizationRatio: 0.5,
     ramBytes: 512 * 1024 * 1024,
     ramLimitBytes: 1024 * 1024 * 1024,
-    ramUtilizationRatio: 0.5,
     egressBytesPerSecond: 100,
-  },
+  }),
   pools: [
-    {
-      id: "pool-a",
-      revision: 1,
+    dashboardPool("pool-a", {
       name: "Linux AMD64",
-      queue: "ci-linux",
-      region: "DE",
       podCeiling: { cpuMillis: 2_000, memoryBytes: 2 * 1024 ** 3 },
       desired: 2,
-      inFlight: 1,
-      observed: 1,
-      status: "observed",
       lastObservedAt: 1_800_000_000_000,
-      agentsReadable: true,
-      queueAgents: [],
       runners: [
-        {
-          id: "runner-1",
+        dashboardRunner("runner-1", {
           name: "ci-01",
-          state: "ready",
           release: "0.2.0",
           digest: `sha256:${"a".repeat(64)}`,
           pods: [
-            {
-              id: "pod-1",
-              region: "DE",
+            dashboardPod("pod-1", {
               firstSeenAt: 1_799_999_000_000,
               status: "Running",
-              containers: [
-                {
-                  id: "c-1",
-                  name: "runner",
-                  ready: true,
-                  restarts: 0,
-                  exitCode: null,
-                },
-              ],
+              containers: [snapshotContainer("c-1")],
               agent: {
                 id: "agent-1",
                 name: "ci-01",
@@ -331,15 +303,12 @@ const healthyFleet: FleetResponse = {
               cpuLimitCores: 2,
               ramBytes: 512 * 1024 * 1024,
               ramLimitBytes: 1024 * 1024 * 1024,
-              ephemeralBytes: null,
-              ephemeralLimitBytes: null,
               egressBytesPerSecond: 100,
-              reported: null,
-            },
+            }),
           ],
-        },
+        }),
       ],
-    },
+    }),
   ],
   runnerActions: { writesEnabled: true, missingRetirementChecks: [] },
 };
@@ -418,30 +387,24 @@ test("runner links select the correct pod and container and gate logs and action
   navigate("#/runners/runner-1?pod=second&container=database");
   await shows("detail-content", "2 cores");
   const detail = html("detail-content");
-  expect(detail).toContain(
-    'href="#/jobs/history?pool=pool-a&amp;runner=runner-1"',
-  );
-  expect(detail).toContain('href="#/runners/runner-1/history"');
-  expect(detail).not.toContain("Runner history range");
-  expect(detail).toContain(">Logs<");
-  expect(detail).not.toContain("Show recent logs");
+  contains(detail, 'href="#/jobs/history?pool=pool-a&amp;runner=runner-1"');
+  contains(detail, 'href="#/runners/runner-1/history"', ">Logs<");
+  omits(detail, "Runner history range", "Show recent logs");
   expect(html("runner-actions")).toContain(">Pause runner<");
   navigate("#/runners/runner-1/history");
   const history = html("detail-content");
-  expect(history).toContain("Each point = 1 min");
-  expect(history).toContain("Activity markers (1)");
-  expect(history).toContain("Last 5 minutes");
-  expect(history).not.toContain(">Logs<");
+  contains(history, "Each point = 1 min", "Activity markers (1)");
+  contains(history, "Last 5 minutes");
+  omits(history, ">Logs<");
   expect(html("runner-actions")).toBe("");
   navigate("#/runners/runner-1?pod=gone&container=database");
   expect(html("detail-content")).toContain("Runner no longer listed");
   expect(html("runner-actions")).toBe("");
   navigate("#/runners/failed");
   const actions = html("runner-actions");
-  expect(actions).toContain("Remove failed replacement");
-  expect(actions).toContain("can trigger an automatic retry");
-  expect(actions).not.toContain(" disabled=");
-  expect(actions).not.toContain("must be connected");
+  contains(actions, "Remove failed replacement");
+  contains(actions, "can trigger an automatic retry");
+  omits(actions, " disabled=", "must be connected");
 });
 
 test("Pools shows a first-load Buildkite failure once above all affected pools", async () => {
@@ -480,9 +443,8 @@ test("Pools shows a first-load Buildkite failure once above all affected pools",
   const first = directory();
   expect(first.match(/GraphQL/g)).toHaveLength(1);
   expect(first.indexOf("GraphQL")).toBeLessThan(first.indexOf("<table"));
-  expect(first).toContain("Linux ARM");
-  expect(first).not.toContain("Job details unavailable");
-  expect(first).not.toContain("Settings for");
+  contains(first, "Linux ARM");
+  omits(first, "Job details unavailable", "Settings for");
 
   readable = true;
   refresh();
@@ -532,9 +494,7 @@ test("Pools rows turn a pool off through the shared power flow only after confir
   );
   expect(row).not.toContain('data-readonly="true"');
   // Each tag explains itself on hover, including the provider tag.
-  expect(row).toContain(
-    'data-hint="Runs Buildkite jobs from this pool&#x27;s queue."',
-  );
+  contains(row, 'data-hint="Runs Buildkite jobs from this pool&#x27;s queue."');
   expect(row).toMatch(
     /data-hint="Runners are ready and waiting for jobs\."[^>]*><span[^>]*><span[^>]*><\/span>Idle<\/span>/,
   );
@@ -630,8 +590,7 @@ test("the Settings header follows pool power from on through draining to off wit
   power = { off: true, remaining: 1 };
   refresh();
   await shows("pools-panel", "Shutting down 1 runner");
-  expect(html()).toContain("</span>Shutting down</span>");
-  expect(html()).toContain('aria-checked="false"');
+  contains(html(), "</span>Shutting down</span>", 'aria-checked="false"');
   power = { off: true, remaining: 0 };
   refresh();
   await shows("pools-panel", "</span>Off</span>");
@@ -724,14 +683,13 @@ test("a capped pool links to its own runner limit alongside app, region and pod 
   const limits = html("settings-content");
   expect(limits).toContain('aria-label="Limits"');
   const readings = limits.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
-  expect(readings).toContain("16 of 20 4 slots remaining");
-  expect(readings).toContain("3 of 3 0 slots remaining");
+  contains(readings, "16 of 20 4 slots remaining", "3 of 3 0 slots remaining");
   expect(readings).toContain(
     "16 of 16 5 of 5 2 of 2 2 cores of 4 cores 10 GB of 16 GB 9 GB of 10 GB",
   );
-  expect(readings).toContain("Replicas by app and region");
-  expect(readings).toContain("Regional replica limit reached");
-  expect(readings).toContain("Disk use at 90% or higher");
+  contains(readings, "Replicas by app and region");
+  contains(readings, "Regional replica limit reached");
+  contains(readings, "Disk use at 90% or higher");
   expect(limits).toContain('href="#/pools/pool-a/settings/capacity"');
   expect(limits).not.toContain("Unavailable");
   expect(limits.match(/data-slot="table-row"/g)).toHaveLength(2);
@@ -789,11 +747,9 @@ test("Limits counts packed runner reservations, sidecars and planner headroom ev
       .replace(/<[^>]*>/g, " ")
       .replace(/\s+/g, " ");
   const packed = readings("buildkite");
-  expect(packed).toContain("4 cores of 4 cores");
-  expect(packed).toContain("16 GB of 16 GB");
+  contains(packed, "4 cores of 4 cores", "16 GB of 16 GB");
   const single = readings("github");
-  expect(single).toContain("1 of 1");
-  expect(single).toContain("8 GB of 16 GB");
+  contains(single, "1 of 1", "8 GB of 16 GB");
 });
 
 test("Limits explains incomplete provider readings without treating them as zero usage", () => {
@@ -826,12 +782,9 @@ test("Limits explains incomplete provider readings without treating them as zero
     />,
   );
   expect(html.match(/Bunny denied app access/g)).toHaveLength(1);
-  expect(html).toContain("Maximum 5 · usage missing");
-  expect(html).not.toContain("Unavailable");
-  expect(html).toContain("No current Bunny inventory");
-  expect(html).toContain("Maximum not set");
-  expect(html).not.toContain("0 of 5");
-  expect(html).not.toContain("Room available");
+  contains(html, "Maximum 5 · usage missing", "No current Bunny inventory");
+  contains(html, "Maximum not set");
+  omits(html, "Unavailable", "0 of 5", "Room available");
 });
 
 for (const { destination, pool, scopes } of [
@@ -959,11 +912,9 @@ test("New pool scopes pending responses and saved warnings to one sign-in, even 
   expect(window.location.hash).toBe("#/pools/pool-a/settings/scaling");
   navigate(window.location.hash);
   await waitFor(idle);
-  expect(html(intro)).toContain(
-    "Pool created. Use Refresh to load scaling settings.",
-  );
-  expect(html(intro)).toContain(warning);
-  expect(html(intro)).not.toContain("access");
+  contains(html(intro), "Pool created. Use Refresh to load scaling settings.");
+  contains(html(intro), warning);
+  omits(html(intro), "access");
   fleet = healthyFleet;
   await refreshed();
   expect(html(intro)).not.toContain("Pool created.");
@@ -1009,11 +960,8 @@ test("signed-in admin keeps navigation, identity, Settings, and Setup usable whi
   await notice("Runner status is still loading. Retrying…");
   expect(element("dashboard-navigation").hidden).toBe(false);
   const navHtml = html("dashboard-navigation");
-  expect(navHtml).toContain('href="#/pools"');
-  expect(navHtml).toContain('href="#/runners"');
-  expect(navHtml).toContain('href="#/settings"');
-  expect(navHtml).not.toContain('href="#/setup"');
-  expect(navHtml).not.toContain('href="#/pools/new"');
+  contains(navHtml, 'href="#/pools"', 'href="#/runners"', 'href="#/settings"');
+  omits(navHtml, 'href="#/setup"', 'href="#/pools/new"');
   expect(element("identity").hidden).toBe(false);
   expect(element("account-name").textContent).toBe("alice");
   expect(element("account-role").textContent).toBe("Admin");
@@ -1026,8 +974,7 @@ test("signed-in admin keeps navigation, identity, Settings, and Setup usable whi
   expect(element("dashboard-page-heading").textContent).toBe("Settings");
   expect(sectionSlot("settings").hidden).toBe(false);
   expect(html("settings-heading")).toContain("General");
-  expect(html("settings-content")).toContain("Installation name");
-  expect(html("settings-content")).toContain("Manager version");
+  contains(html("settings-content"), "Installation name", "Manager version");
   expect(html("settings-menu").match(/href="#\/settings/g)).toHaveLength(9);
   expect(html("fleet-capacity")).toBe("");
   navigate("#/settings/limits");
@@ -1075,9 +1022,8 @@ test("signed-in admin keeps navigation, identity, Settings, and Setup usable whi
   navigate("#/runners/runner-1");
   await shows("detail-content", "Technical details");
   expect(html("runner-table")).toBe("");
-  expect(html("detail-content")).toContain("ci-01");
-  expect(html("detail-content")).not.toContain("Runner ID");
-  expect(html("detail-content")).not.toContain(">Logs<");
+  contains(html("detail-content"), "ci-01");
+  omits(html("detail-content"), "Runner ID", ">Logs<");
   expect(html("runner-actions")).toBe("");
   navigate("#/runners/gone");
   expect(html("detail-content")).toContain("Runner no longer listed");
@@ -1321,27 +1267,21 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
   await shows("usage", "Fleet (every pool)");
   const budgetsHtml = html("usage");
   expect(window.location.hash).toBe("#/costs/budgets");
-  expect(budgetsHtml).toContain("Monthly budgets");
-  expect(budgetsHtml).toContain("Pool pool-a");
-  expect(budgetsHtml).toContain("Pool pool-b");
-  expect(budgetsHtml).not.toContain("Month (UTC)");
-  expect(budgetsHtml).not.toContain("Export");
-  expect(budgetsHtml).not.toContain('role="tablist"');
+  contains(budgetsHtml, "Monthly budgets", "Pool pool-a", "Pool pool-b");
+  omits(budgetsHtml, "Month (UTC)", "Export", 'role="tablist"');
   expect(usageRequests).toHaveLength(0);
   navigate("#/usage/overview");
   await shows("usage", "Projected month");
-  expect(html("usage")).toContain('href="#/costs/budgets"');
-  expect(html("usage")).toContain("Month (UTC)");
+  contains(html("usage"), 'href="#/costs/budgets"', "Month (UTC)");
   const headingFocusBefore = element("dashboard-page-heading").focusCalls;
   const fetchesBeforeTabSwitch = usageRequests.length;
   navigate("#/usage/by-pool");
   expect(element("dashboard-page-heading").focusCalls).toBe(headingFocusBefore);
   expect(usageRequests.length).toBe(fetchesBeforeTabSwitch);
   const byPoolHtml = html("usage");
-  expect(byPoolHtml).toContain('href="#/usage/by-pool" aria-selected="true"');
-  expect(byPoolHtml).not.toContain("Monthly budgets");
-  expect(byPoolHtml).toContain("pool-a");
-  expect(byPoolHtml).toContain("pool-b");
+  contains(byPoolHtml, 'href="#/usage/by-pool" aria-selected="true"', "pool-a");
+  contains(byPoolHtml, "pool-b");
+  omits(byPoolHtml, "Monthly budgets");
 
   // 3. Changing the shared Pool filter on By pool applies across By region and Budgets tabs.
   const selectPool = handler(
@@ -1372,9 +1312,8 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
   navigate("#/usage/budgets");
   await shows("usage", "Fleet (every pool)");
   const filteredBudgetsHtml = html("usage");
-  expect(filteredBudgetsHtml).toContain("Fleet (every pool)");
-  expect(filteredBudgetsHtml).toContain("Pool pool-a");
-  expect(filteredBudgetsHtml).not.toContain("Pool pool-b");
+  contains(filteredBudgetsHtml, "Fleet (every pool)", "Pool pool-a");
+  omits(filteredBudgetsHtml, "Pool pool-b");
 
   // Returning from prices must not expose stale budgets or export a prior total.
   const beforePrices = usageRequests.length;
@@ -1464,8 +1403,7 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
   expect(reloaded.html("usage")).toMatch(
     /id="usage-tab-by-region" role="tab"[^>]*href="#\/usage\/by-region" aria-selected="true"/,
   );
-  expect(reloaded.html("usage")).toContain("Export CSV");
-  expect(reloaded.html("usage")).toContain("Export JSON");
+  contains(reloaded.html("usage"), "Export CSV", "Export JSON");
 });
 
 test("Alerts stays live while Activity log alone shows events and exports", async () => {
@@ -1501,10 +1439,8 @@ test("Alerts stays live while Activity log alone shows events and exports", asyn
   const log = html("activity");
   expect(element("alerts").hidden).toBe(true);
   expect(html("alerts")).toBe("");
-  expect(log).toContain("Export activity as JSON");
-  expect(log).toContain('href="#/pools/%6Eew"');
-  expect(log).toContain("View details");
-  expect(log).toContain("omitted some event times");
+  contains(log, "Export activity as JSON", 'href="#/pools/%6Eew"');
+  contains(log, "View details", "omitted some event times");
   expect(log.match(/<time /g)).toHaveLength(1);
   for (const title of ["Time", "Event", "Pool", "Details"])
     expect(log).toContain(`>${title}</th>`);
@@ -1625,12 +1561,10 @@ test("header and nav alert badges count only open unacknowledged non-info alerts
   const header = html("fleet-update");
   expect(header.match(/href="#\/activity"/g)).toHaveLength(2);
   expect(header.match(/data-tone="critical"/g)).toHaveLength(2);
-  expect(header).toContain("Critical");
-  expect(header).toContain('aria-label="1 open alert (1 critical)"');
-  expect(header).toContain(">1 open alert</span>");
-  expect(header).not.toContain("Runners working");
-  expect(html("alerts")).toContain("Open 1 · 1 info");
-  expect(html("alerts")).toContain("×2");
+  contains(header, "Critical", 'aria-label="1 open alert (1 critical)"');
+  contains(header, ">1 open alert</span>");
+  omits(header, "Runners working");
+  contains(html("alerts"), "Open 1 · 1 info", "×2");
 
   // Acknowledge the open alert via the panel's onUpdated callback (after sendAlertMutation) -> the count and fleet health change immediately.
   const onUpdated = handler("alerts", "onUpdated");
@@ -1653,8 +1587,7 @@ test("header and nav alert badges count only open unacknowledged non-info alerts
   );
   expect(html("fleet-update")).toContain("Healthy");
   expect(html("fleet-update")).not.toContain("1 critical");
-  expect(html("alerts")).toContain("Open 0 · 1 info");
-  expect(html("alerts")).toContain("Acknowledged 2");
+  contains(html("alerts"), "Open 0 · 1 info", "Acknowledged 2");
   expect(sentMutations[0]).toEqual({
     url: "/v1/alerts/acknowledge",
     method: "POST",
@@ -1673,9 +1606,8 @@ test("fleet heartbeats cannot clear a failed alert stream until its snapshot ret
   );
   const header = () => html("fleet-update");
   await shows("fleet-update", "Checking alerts");
-  expect(header()).not.toContain("Healthy");
-  expect(header()).not.toContain("Attention");
-  expect(header()).toContain('aria-label="Fleet health Checking');
+  omits(header(), "Healthy", "Attention");
+  contains(header(), 'aria-label="Fleet health Checking');
   expect(header().match(/data-tone="inactive"/g)).toHaveLength(2);
   alerts.resolve(new Response(null, { status: 503 }));
   await shows("fleet-update", "Alerts failed to load");
@@ -1685,8 +1617,7 @@ test("fleet heartbeats cannot clear a failed alert stream until its snapshot ret
   expect(header()).toContain("Healthy");
   stream.dispatchEvent(new Event("alerts-unavailable"));
   stream.dispatchEvent(new Event("heartbeat"));
-  expect(header()).toContain("Attention");
-  expect(header()).toContain("0 open alerts at last check");
+  contains(header(), "Attention", "0 open alerts at last check");
   expect(html("dashboard-page-intro")).toMatch(
     /href="#\/activity"[^>]*>Couldn’t refresh alerts\. Check Alerts\.<\/a>/,
   );
@@ -1845,11 +1776,10 @@ test("Analytics tabs persist in the URL across reloads, keep focus on tab switch
   expect(resourcesHtml).toMatch(
     /id="analytics-tab-resources" role="tab"[^>]*href="#\/analytics\/resources" aria-selected="true"/,
   );
-  expect(resourcesHtml).toContain('id="analytics-panel-resources"');
-  expect(resourcesHtml).toContain("<h3>Custom metric</h3>");
-  expect(resourcesHtml).toContain('aria-expanded="false"');
-  expect(resourcesHtml).not.toContain('class="analytics-filter-bar ');
-  expect(resourcesHtml).toContain("Full range");
+  contains(resourcesHtml, 'id="analytics-panel-resources"');
+  contains(resourcesHtml, "<h3>Custom metric</h3>", 'aria-expanded="false"');
+  contains(resourcesHtml, "Full range");
+  omits(resourcesHtml, 'class="analytics-filter-bar ');
   // Chart options and exports open the shared DropdownMenu, not a raw <details> box.
   expect(resourcesHtml).toMatch(
     /<button(?=[^>]*aria-haspopup="menu")[^>]*title="Chart options and exports"/,
@@ -1874,10 +1804,9 @@ test("Analytics tabs persist in the URL across reloads, keep focus on tab switch
   expect(attention).toBeLessThan(
     overviewHtml.indexOf('class="analytics-spark-tile '),
   );
-  expect(overviewHtml).toContain("Linux AMD64 has 3 waiting jobs.");
-  expect(overviewHtml).toContain('class="analytics-spark-tile ');
-  expect(overviewHtml).toContain("Queue wait");
-  expect(overviewHtml).not.toContain("Unknown");
+  contains(overviewHtml, "Linux AMD64 has 3 waiting jobs.");
+  contains(overviewHtml, 'class="analytics-spark-tile ', "Queue wait");
+  omits(overviewHtml, "Unknown");
 
   // 2b. Regions tab links to the regional transfer comparison in Costs.
   navigate("#/analytics/regions");
@@ -2046,9 +1975,7 @@ test("malformed /v1/fleet response shows an error banner, logs to console, and d
   );
 
   await waitFor(() => element("notice").dataset.tone === "error");
-  expect(element("notice").textContent).toContain(
-    "couldn't read MagicKites' response",
-  );
+  contains(element("notice").textContent, "couldn't read MagicKites' response");
   expect(logged).toHaveBeenCalled();
   // Sidebar remains usable and no silent auto-retry occurs.
   expect(element("dashboard-navigation").hidden).toBe(false);
@@ -2083,9 +2010,7 @@ test("fleet-access-changed triggers an immediate re-read, and pool provider auth
       element("notice").textContent.includes("Buildkite API token rejected"),
   );
   expect(element("notice").dataset.tone).toBe("error");
-  expect(html("dashboard-page-intro")).toContain(
-    "Buildkite API token rejected",
-  );
+  contains(html("dashboard-page-intro"), "Buildkite API token rejected");
 });
 
 test("structured 503 store-timeout renders plain-language database timeout banner and 401 from /v1/fleet shows sign-in prompt", async () => {
@@ -2245,17 +2170,15 @@ test("Settings links each page and isolates a mixed viewer’s limits from insta
   expect(element("settings-trailing").hidden).toBe(false);
   expect(content()).not.toContain("Add custom prices");
   navigate("#/settings/limits");
-  expect(content()).toContain("Linux AMD64");
-  expect(content()).not.toContain("Other pool");
-  expect(content()).not.toContain("Save fleet capacity");
+  contains(content(), "Linux AMD64");
+  omits(content(), "Other pool", "Save fleet capacity");
   expect(html("fleet-capacity")).toBe("");
   expect(html("fleet-maintenance")).toBe("");
   expect(heading.focusCalls).toBe(before);
   navigate("#/settings/buildkite");
   await shows("settings-content", "Enable GraphQL");
   expect(content()).not.toContain("Queues connected");
-  expect(requests).not.toContain("/v1/policies/fleet");
-  expect(requests).not.toContain("/v1/setup/pool-options");
+  omits(requests, "/v1/policies/fleet", "/v1/setup/pool-options");
 });
 
 test("Bunny sign-in renewal resets price edits but keeps Costs fresh for the same account", async () => {
@@ -2351,8 +2274,6 @@ test("Failed Buildkite setup retries keep the current queue diagnosis", async ()
     },
   });
   const failed = render();
-  expect(failed).toContain(diagnosis);
-  expect(failed).toContain("Couldn’t check Buildkite clusters.");
-  expect(failed).toContain("Retry");
-  expect(failed).not.toContain("BUILDKITE_ORG");
+  contains(failed, diagnosis, "Couldn’t check Buildkite clusters.", "Retry");
+  omits(failed, "BUILDKITE_ORG");
 });

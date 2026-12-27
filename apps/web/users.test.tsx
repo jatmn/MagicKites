@@ -9,6 +9,7 @@ import Users, { type Directory } from "./users.tsx";
 import { AccessEditor } from "./users-editor.tsx";
 import { usersPages } from "./dashboard-navigation.ts";
 import { inviteUrl, startInvite } from "./invite.ts";
+import { hides, shows } from "./tests/markup.ts";
 
 test("uniform manager grants keep their label and restrict controls to assigned pools", () => {
   const env = new GitHubGrants("101:manager:linux").summarize(101)!;
@@ -168,9 +169,8 @@ test("Users routes render one directory table, hiding numeric IDs and grant synt
           pools={pools}
         />,
       );
-      expect(html).toContain('data-slot="side-menu"');
-      expect(html).toContain(`href="#/users/${id}" aria-current="page"`);
-      expect(html).toContain(`>${label}</h2>`);
+      shows(html, 'data-slot="side-menu"');
+      shows(html, `href="#/users/${id}" aria-current="page"`, `>${label}</h2>`);
       // Invites and Access requests explain themselves in one help tip by the title.
       const help = {
         requests:
@@ -197,30 +197,25 @@ test("Users routes render one directory table, hiding numeric IDs and grant synt
         expect(table).toContain(
           "Manager, Admin (permission set), Deploy (permission set)",
         );
-        expect(table).toContain(">Admin</td>");
-        expect(table).toContain("Installation and all pools, Linux builds");
-        expect(table).toContain('aria-label="Details for alex"');
+        shows(table, ">Admin</td>", "Installation and all pools, Linux builds");
+        shows(table, 'aria-label="Details for alex"');
         expect(table.match(/>Suspend<\/button>/g)).toHaveLength(1);
         expect(table.match(/>Remove<\/button>/g)).toHaveLength(1);
         expect(table).toContain("Last admin");
       } else if (id === "requests") {
-        expect(table).toContain(">sam<");
-        expect(table).toContain('aria-label="Details for sam"');
-        expect(table).toContain(">Approve</button>");
+        shows(table, ">sam<", 'aria-label="Details for sam"');
+        shows(table, ">Approve</button>");
         expect(table).toMatch(/class="[^"]*danger[^"]*">Ignore<\/button>/);
       } else if (id === "teams") {
-        expect(table).toContain("Builders");
-        expect(table).toContain("Deploy (permission set) · Linux builds");
+        shows(table, "Builders", "Deploy (permission set) · Linux builds");
       } else if (id === "permissions") {
         expect(table).toMatch(/data-slot="status-badge"[^>]*>Manage users</);
       } else if (id === "invites") {
-        expect(table).toContain("Single-use link");
-        expect(table).toContain("Expired");
+        shows(table, "Single-use link", "Expired");
         expect(table).toMatch(/class="[^"]*danger[^"]*">Revoke<\/button>/);
       } else {
-        expect(table).toContain(">alex<");
-        expect(table).toContain("Updated grants");
-        expect(table).toContain('data-slot="details-sheet-trigger"');
+        shows(table, ">alex<", "Updated grants");
+        shows(table, 'data-slot="details-sheet-trigger"');
       }
     }
     const renderEditor = (options: typeof pools) =>
@@ -238,14 +233,11 @@ test("Users routes render one directory table, hiding numeric IDs and grant synt
     expect(pending).toContain('value="linux" selected="">linux</option>');
     expect(pending).not.toMatch(/<input[^>]+name="pool"/);
     const form = renderEditor(pools);
-    expect(form).toContain('value="linux" selected="">Linux builds</option>');
-    expect(form).not.toContain(">linux</option>");
-    expect(form).toContain("Team · Builders");
-    expect(form).toContain("Deploy (permission set) · Linux builds");
-    expect(form).toContain('value="*" selected="">Installation and all pools');
-    expect(form).toContain("Enter pool ID");
-    expect(form).toContain("Remove grant");
-    expect(form).not.toContain("7251846");
+    shows(form, 'value="linux" selected="">Linux builds</option>');
+    shows(form, "Team · Builders", "Deploy (permission set) · Linux builds");
+    shows(form, 'value="*" selected="">Installation and all pools');
+    shows(form, "Enter pool ID", "Remove grant");
+    hides(form, ">linux</option>", "7251846");
     // Shared card and form layout: one form section, each grant on a nested
     // panel, and Technical details on the shared styled disclosure at the end.
     expect(form.match(/data-slot="form-section"/g)).toHaveLength(1);

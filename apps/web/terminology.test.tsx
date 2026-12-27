@@ -7,7 +7,7 @@ import { describePolicyIssues } from "../../packages/control/activity/policy.ts"
 import { defaultPodResourceCeiling } from "../../packages/control/store/runner-resources.ts";
 import { describeActivity } from "./activity-model.ts";
 import { FleetCeilingMeter } from "./fleet-capacity.tsx";
-import type { ContainerRow, Pool } from "./fleet-model.ts";
+import type { ContainerRow } from "./fleet-model.ts";
 import { PoolsPanel } from "./fleet-view.tsx";
 import { queries } from "./queries.ts";
 import { RunnerDiagnostics } from "./runner-detail.tsx";
@@ -15,6 +15,14 @@ import { ResourceLimitFields } from "./runner-resource-fields.tsx";
 import { RunnerSizing } from "./savings.tsx";
 import { describeScalingClamps } from "./settings-model.ts";
 import type { PoolJobInsightsView } from "./usage-model.ts";
+import { hides, shows } from "./tests/markup.ts";
+import {
+  dashboardPool,
+  snapshotContainer,
+  dashboardPod,
+  dashboardRunner,
+  viewerActions,
+} from "./tests/fleet-snapshots.ts";
 
 const cleanup: Array<() => void> = [];
 afterEach(() => {
@@ -66,17 +74,12 @@ test("operator-facing UI components and messages use maximum wording instead of 
   expect(meterStates[2]).toContain("At the maximum");
   expect(meterStates[3]).toContain("Close to the maximum (85% or more)");
 
-  const pool: Pool = {
-    id: "pool-a",
+  const pool = dashboardPool("pool-a", {
     revision: 2,
     name: "Pool A",
-    queue: "ci-linux",
-    region: "DE",
-    status: "observed",
     desired: 2,
     inFlight: 2,
     observed: 2,
-    lastObservedAt: null,
     capped: { requested: 4, maximum: 2 },
     control: {
       policyNotice: {
@@ -84,60 +87,25 @@ test("operator-facing UI components and messages use maximum wording instead of 
         issues: ["missing-pool-ceiling", "missing-fleet-ceiling"],
       },
     },
-    podCeiling: defaultPodResourceCeiling,
-    agentsReadable: true,
-    queueAgents: [],
     runners: [
-      {
-        id: "r1",
+      dashboardRunner("r1", {
         name: "ci-01",
-        state: "ready",
         release: "0.2.0",
-        digest: null,
         resourceLimits: { cpuMillis: 2_000, memoryMiB: 4_096 },
         pods: [
-          {
-            id: "pod-1",
-            region: "DE",
-            firstSeenAt: null,
-            status: "running",
-            agent: null,
-            reported: null,
+          dashboardPod("pod-1", {
             cpuCores: 0.5,
             cpuLimitCores: 8,
             ramBytes: 512 * 2 ** 20,
             ramLimitBytes: 32 * 2 ** 30,
-            ephemeralBytes: null,
-            ephemeralLimitBytes: null,
-            egressBytesPerSecond: null,
-            containers: [
-              {
-                id: "c1",
-                name: "runner",
-                ready: true,
-                restarts: 0,
-                exitCode: null,
-              },
-            ],
-          },
+            containers: [snapshotContainer("c1")],
+          }),
         ],
-      },
+      }),
     ],
-  };
+  });
   const poolHtml = renderWithoutCeiling(
-    <PoolsPanel
-      pool={pool}
-      status=""
-      actions={{
-        deleting: new Set(),
-        power: {
-          changes: new Map(),
-          gates: undefined,
-          allowed: () => false,
-          change: () => {},
-        },
-      }}
-    />,
+    <PoolsPanel pool={pool} status="" actions={viewerActions} />,
   );
   expect(poolHtml).toContain(
     "no maximum runners limit is set and no fleet maximum runners limit is set",
@@ -155,10 +123,9 @@ test("operator-facing UI components and messages use maximum wording instead of 
     agent: null,
   };
   const detailHtml = renderWithoutCeiling(<RunnerDiagnostics row={row} />);
-  expect(detailHtml).toContain("CPU used / limit");
-  expect(detailHtml).toContain("Memory used / limit");
-  expect(detailHtml).not.toContain("CPU used / Bunny pod maximum");
-  expect(detailHtml).not.toContain("RAM used / Bunny pod maximum");
+  shows(detailHtml, "CPU used / limit", "Memory used / limit");
+  hides(detailHtml, "CPU used / Bunny pod maximum");
+  hides(detailHtml, "RAM used / Bunny pod maximum");
 
   for (const [mode, expectedLabel] of [
     ["supervisor", "Enforced by runner"],
@@ -237,8 +204,7 @@ test("operator-facing UI components and messages use maximum wording instead of 
       jobInsights={insights}
     />,
   );
-  expect(sizingHtml).toContain("Bunny&#x27;s maximum CPU");
-  expect(sizingHtml).toContain("Bunny&#x27;s maximum memory");
+  shows(sizingHtml, "Bunny&#x27;s maximum CPU", "Bunny&#x27;s maximum memory");
 
   expect(
     describePolicyIssues(

@@ -1,8 +1,14 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { defaultPodResourceCeiling } from "../../packages/control/store/runner-resources.ts";
-import type { ContainerRow, Pool } from "./fleet-model.ts";
+import type { ContainerRow } from "./fleet-model.ts";
 import { RunnerDetail, RunnerDiagnostics } from "./runner-detail.tsx";
+import { hides, shows } from "./tests/markup.ts";
+import {
+  dashboardPool,
+  snapshotContainer,
+  dashboardPod,
+  dashboardRunner,
+} from "./tests/fleet-snapshots.ts";
 
 function makeRow(
   reported: ContainerRow["pod"]["reported"],
@@ -11,58 +17,27 @@ function makeRow(
     memoryMiB: 4_096,
   },
 ): ContainerRow {
-  const pool: Pool = {
-    id: "pool-a",
-    revision: 1,
+  const pool = dashboardPool("pool-a", {
     name: "Pool A",
-    queue: "ci-linux",
-    region: "DE",
-    status: "observed",
-    desired: 1,
-    inFlight: 1,
-    observed: 1,
-    lastObservedAt: null,
-    podCeiling: defaultPodResourceCeiling,
     resourceLimits,
-    agentsReadable: true,
-    queueAgents: [],
     runners: [
-      {
-        id: "r-1",
+      dashboardRunner("r-1", {
         name: "ci-01",
-        state: "ready",
         release: "0.2.0",
-        digest: null,
         resourceLimits,
         pods: [
-          {
-            id: "pod-1",
-            region: "DE",
-            firstSeenAt: null,
-            status: "running",
-            agent: null,
+          dashboardPod("pod-1", {
             reported,
             cpuCores: 0.5,
             cpuLimitCores: 8,
             ramBytes: 256 * 2 ** 20,
             ramLimitBytes: 32 * 2 ** 30,
-            ephemeralBytes: null,
-            ephemeralLimitBytes: null,
-            egressBytesPerSecond: null,
-            containers: [
-              {
-                id: "c-1",
-                name: "runner",
-                ready: true,
-                restarts: 0,
-                exitCode: null,
-              },
-            ],
-          },
+            containers: [snapshotContainer("c-1")],
+          }),
         ],
-      },
+      }),
     ],
-  };
+  });
   const runner = pool.runners![0]!;
   const pod = runner.pods[0]!;
   return {
@@ -94,13 +69,11 @@ test("distinguishes Job memory in use from Runner memory in use and reports plai
       row={makeRow({ ...baseReported, limitEnforcement: "supervisor" })}
     />,
   );
-  expect(supervisorHtml).toContain("<dt>Job memory in use</dt><dd>64 MB</dd>");
-  expect(supervisorHtml).toContain(
-    "<dt>Memory pressure (10 s)</dt><dd>12%</dd>",
-  );
-  expect(supervisorHtml).not.toContain("Container memory");
-  expect(supervisorHtml).toContain("Enforced by runner");
-  expect(supervisorHtml).toContain('data-slot="status-badge" data-tone="good"');
+  shows(supervisorHtml, "<dt>Job memory in use</dt><dd>64 MB</dd>");
+  shows(supervisorHtml, "<dt>Memory pressure (10 s)</dt><dd>12%</dd>");
+  shows(supervisorHtml, "Enforced by runner");
+  shows(supervisorHtml, 'data-slot="status-badge" data-tone="good"');
+  hides(supervisorHtml, "Container memory");
   expect(supervisorHtml.toLowerCase()).not.toContain("ceiling");
 
   for (const mode of ["cgroup-v2", "none", undefined] as const) {
@@ -130,10 +103,8 @@ test("distinguishes Job memory in use from Runner memory in use and reports plai
 
 test("shows Awaiting limit report (never Enforced) when limits are configured but runner telemetry has not arrived yet", () => {
   const html = renderToStaticMarkup(<RunnerDiagnostics row={makeRow(null)} />);
-  expect(html).toContain("<dt>Limit enforcement</dt>");
-  expect(html).toContain(">Awaiting limit report<");
-  expect(html).not.toContain(">Enforced<");
-  expect(html).not.toContain("Not enforced");
+  shows(html, "<dt>Limit enforcement</dt>", ">Awaiting limit report<");
+  hides(html, ">Enforced<", "Not enforced");
 });
 
 test("unready runner with unknown status explains the missing report and preserves read errors", () => {
@@ -149,8 +120,7 @@ test("unready runner with unknown status explains the missing report and preserv
   const html = renderToStaticMarkup(
     <RunnerDetail row={row} viewLogs={false} />,
   );
-  expect(html).toContain(">Unknown<");
-  expect(html).toContain(fallback);
+  shows(html, ">Unknown<", fallback);
   const failed = renderToStaticMarkup(
     <RunnerDetail
       row={{ ...row, pool: { ...row.pool, agentsReadable: false } }}
@@ -281,8 +251,7 @@ test("Runner details split the runner's own report into focused widgets", () => 
       /data-slot="card-title">[^<]*<\/h2><button[^>]*aria-label="Reported by the runner itself/,
     );
   }
-  expect(cards.get("Job usage")).toContain("128 MB");
-  expect(cards.get("Job usage")).toContain("3.3 CPU-seconds");
+  shows(cards.get("Job usage"), "128 MB", "3.3 CPU-seconds");
   expect(cards.get("Disk &amp; cleanup")).toContain("<dd>Passed</dd>");
   expect(cards.get("Disk &amp; cleanup")).toContain("<dd>sleep</dd>");
 });

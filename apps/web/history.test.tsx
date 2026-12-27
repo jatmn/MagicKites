@@ -23,7 +23,7 @@ import {
   collectFleetAttentionItems,
   FleetStatusLinks,
 } from "./dashboard-pages.tsx";
-import type { FleetResponse, Pool } from "./fleet-model.ts";
+import type { FleetResponse } from "./fleet-model.ts";
 import {
   AnalyticsPanel,
   AnalyticsTabs,
@@ -41,6 +41,7 @@ import {
 import { poolActivityChart } from "./pool-overview.tsx";
 import { queries } from "./queries.ts";
 import { setRunnerSizeCatalog } from "./runner-size-catalog.ts";
+import { dashboardPool, fleetTotals } from "./tests/fleet-snapshots.ts";
 import { analyticsReport, analyticsSeries } from "./tests/analytics-report.ts";
 import { hides, shows } from "./tests/markup.ts";
 import { TabBar } from "./ui/tabs.tsx";
@@ -107,68 +108,48 @@ const emptyReport = analyticsReport({
   source: "stored",
 });
 
-const activePool: Pool = {
-  id: "pool-a",
-  revision: 1,
+const activePool = dashboardPool("pool-a", {
   name: "Linux AMD64",
-  queue: "ci-linux",
-  region: "DE",
   podCeiling: { cpuMillis: 2_000, memoryBytes: 2 * 1024 ** 3 },
   desired: 5,
   inFlight: 4,
   observed: 4,
-  status: "observed",
   lastObservedAt: Date.UTC(2026, 11, 15, 0, 0),
-  agentsReadable: true,
-  queueAgents: [],
-  runners: [],
-};
+});
 
 const activeFleet: FleetResponse = {
   access: { githubUserId: 1, pools: "*" },
-  totals: {
+  totals: fleetTotals({
     desiredRunners: 5,
     inFlightRunners: 4,
     observedRunners: 4,
-    observedPools: 1,
-    totalPools: 1,
     readyPods: 3,
     connectedAgents: 3,
     busyAgents: 2,
-    idleAgents: 1,
-    pausedAgents: 0,
     startingRunners: 1,
     drainingRunners: 1,
-    unregisteredPods: 0,
-    totalRestarts: 0,
     cpuCores: 2,
     cpuLimitCores: 4,
-    cpuUtilizationRatio: 0.5,
     ramBytes: 2 * 1024 ** 3,
     ramLimitBytes: 8 * 1024 ** 3,
     ramUtilizationRatio: 0.25,
-    egressBytesPerSecond: 0,
-  },
+  }),
   pools: [activePool],
 };
 
 const missingTotalsFleet: FleetResponse = {
   access: { githubUserId: 1, pools: "*" },
-  totals: {
+  totals: fleetTotals({
     desiredRunners: 2,
     inFlightRunners: 0,
     observedRunners: 0,
     observedPools: 0,
-    totalPools: 1,
     readyPods: 0,
     connectedAgents: null,
     busyAgents: null,
     idleAgents: null,
     pausedAgents: null,
-    startingRunners: 0,
     drainingRunners: null,
-    unregisteredPods: 0,
-    totalRestarts: 0,
     cpuCores: null,
     cpuLimitCores: null,
     cpuUtilizationRatio: null,
@@ -176,7 +157,7 @@ const missingTotalsFleet: FleetResponse = {
     ramLimitBytes: null,
     ramUtilizationRatio: null,
     egressBytesPerSecond: null,
-  },
+  }),
   pools: [
     {
       ...activePool,

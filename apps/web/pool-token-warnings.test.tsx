@@ -5,6 +5,7 @@ import {
   PoolTokenWarnings,
   preflightWarningDetails,
 } from "./pool-token-warnings.tsx";
+import { shows } from "./tests/markup.ts";
 
 test("preflightWarningDetails prefers structured warningDetails and falls back to plain warnings", () => {
   expect(
@@ -25,49 +26,29 @@ test("preflightWarningDetails prefers structured warningDetails and falls back t
 });
 
 test("classifyPoolTokenWarning prefers stable codes over English prose and falls back for unknown codes", () => {
-  expect(
-    classifyPoolTokenWarning(
-      "Arbitrary future rewording",
+  for (const [code, expected] of [
+    [
       "token-missing-run-jobs",
-    ),
-  ).toMatchObject({
-    label: "Token permissions",
-    tone: "critical",
-  });
-  expect(
-    classifyPoolTokenWarning("Arbitrary future rewording", "token-unverified"),
-  ).toMatchObject({
-    label: "Token check",
-    tone: "attention",
-    unverified: true,
-  });
-  expect(
-    classifyPoolTokenWarning(
-      "Arbitrary future rewording",
-      "queue-dispatch-paused",
-    ),
-  ).toMatchObject({
-    label: "Paused at save",
-    tone: "attention",
-  });
-  expect(
-    classifyPoolTokenWarning(
-      "Arbitrary future rewording",
+      { label: "Token permissions", tone: "critical" },
+    ],
+    [
+      "token-unverified",
+      { label: "Token check", tone: "attention", unverified: true },
+    ],
+    ["queue-dispatch-paused", { label: "Paused at save", tone: "attention" }],
+    [
       "token-ip-allow-list",
-    ),
-  ).toMatchObject({
-    label: "Allowed IP addresses",
-    tone: "attention",
-  });
-  expect(
-    classifyPoolTokenWarning(
-      "Arbitrary future rewording",
+      { label: "Allowed IP addresses", tone: "attention" },
+    ],
+    [
       "scaling-policy-unconfirmed",
-    ),
-  ).toMatchObject({
-    label: "Scaling settings",
-    tone: "attention",
-  });
+      { label: "Scaling settings", tone: "attention" },
+    ],
+  ] as const)
+    expect(
+      classifyPoolTokenWarning("Arbitrary future rewording", code),
+      code,
+    ).toMatchObject(expected);
   // Unknown code falls back to prose matching.
   expect(
     classifyPoolTokenWarning(
@@ -101,14 +82,8 @@ test("PoolTokenWarnings renders structured warningDetails including scaling-poli
       ]}
     />,
   );
-  expect(html).toContain("Action required");
-  expect(html).toContain("Saved with 2 warnings");
-  expect(html).toContain("Token permissions");
-  expect(html).toContain("Scaling settings");
-  expect(html).toContain("Reworded permission notice.");
-  expect(html).toContain("Reworded scaling notice.");
-  expect(html).toContain("Turn on the Run jobs permission");
-  expect(html).toContain(
-    "Open the pool&#x27;s Settings and save scaling settings",
-  );
+  shows(html, "Action required", "Saved with 2 warnings", "Token permissions");
+  shows(html, "Scaling settings", "Reworded permission notice.");
+  shows(html, "Reworded scaling notice.", "Turn on the Run jobs permission");
+  shows(html, "Open the pool&#x27;s Settings and save scaling settings");
 });

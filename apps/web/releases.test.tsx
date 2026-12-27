@@ -8,6 +8,7 @@ import {
   ReleaseTechnicalDetails,
 } from "./releases.tsx";
 import type { PoolReleaseView, ReleasesView } from "./releases-model.ts";
+import { hides, shows } from "./tests/markup.ts";
 
 const digest = (c: string) => `sha256:${c.repeat(64)}`;
 const admin = [
@@ -74,23 +75,14 @@ test("Releases is one table with automatic pilot choices even without GitHub rel
   expect(html.match(/<table\b/g)).toHaveLength(1);
   expect(html.match(/<tr\b/g)).toHaveLength(3);
   expect(html.match(/<th\b/g)).toHaveLength(7);
-  for (const label of [
-    "Current version",
-    "Newest version",
-    "Update available",
-    "Updating · 1 of 2 runners",
-    "Shutting down",
-    "Roll back",
-    "Search pools or versions",
-    "Filter by version status",
-  ])
-    expect(html).toContain(label);
+  shows(html, "Current version", "Newest version", "Update available");
+  shows(html, "Updating · 1 of 2 runners", "Shutting down", "Roll back");
+  shows(html, "Search pools or versions", "Filter by version status");
   // Technical details open with one click: a plain toggle, not a menu.
   expect(html).toMatch(
     /<button[^>]*aria-label="Technical details for pool linux" aria-expanded="false"[^>]*>Technical details<\/button>/,
   );
-  expect(html).not.toContain('aria-haspopup="menu"');
-  expect(html).not.toContain(">More<");
+  hides(html, 'aria-haspopup="menu"', ">More<");
   expect(html).toMatch(
     /<option[^>]*selected=""[^>]*>1\.2\.0-pilot\.10<\/option><option[^>]*>1\.2\.0-pilot\.2 \(current\)/,
   );
@@ -102,8 +94,7 @@ test("Releases is one table with automatic pilot choices even without GitHub rel
 test("an incomplete list shows a verified update but requires an explicit choice", () => {
   const html = render([{ ...pool, discoveryError: "partial" }]);
   const table = html.slice(html.indexOf("<table"));
-  expect(table).toContain("Update available");
-  expect(table).toContain("1.2.0-pilot.10");
+  shows(table, "Update available", "1.2.0-pilot.10");
   expect(table).toMatch(
     /<option[^>]*selected=""[^>]*>Choose version<\/option>/,
   );
@@ -133,10 +124,8 @@ test("manual pins and saved drafts live only inside the Technical details row", 
   expect(html).toContain('data-slot="detail-list"');
   // The detail row is not itself a disclosure: its toggle sits in the pool's row.
   expect(html).not.toMatch(/data-slot="(?:disclosure|technical-details)/);
-  expect(html).toContain(digest("a"));
-  expect(html).toContain('value="1.4.0"');
-  expect(html).toContain(`value="${digest("e")}"`);
-  expect(html).toContain('pattern="sha256:[0-9a-f]{64}"');
+  shows(html, digest("a"), 'value="1.4.0"', `value="${digest("e")}"`);
+  shows(html, 'pattern="sha256:[0-9a-f]{64}"');
   expect(html).toMatch(/<button[^>]*disabled=""[^>]*>[\s\S]*Set version/);
   expect(html).not.toMatch(/<input[^>]* disabled=""/);
   expect(details(false)).not.toContain("<form");
@@ -158,9 +147,8 @@ test("scoped release grants gate each pool and each operation separately", () =>
   const [, linuxRow, gpuRow] = html.split("<tr ").slice(1);
   expect(linuxRow).toContain("Roll back");
   expect(linuxRow).not.toMatch(/<a |Version for pool|>Update</);
-  expect(gpuRow).toContain("Version for pool gpu");
-  expect(gpuRow).toContain(">Update<");
-  expect(gpuRow).not.toContain("Roll back");
+  shows(gpuRow, "Version for pool gpu", ">Update<");
+  hides(gpuRow, "Roll back");
   const restricted = render([pool], { capabilities: ["upgrade", "rollback"] });
   expect(restricted).not.toMatch(/Roll back|Version for pool|>Update</);
 });
@@ -213,13 +201,11 @@ test("a custom pin, no image and incomplete discovery never imply up to date", (
     },
   ]);
   const table = html.slice(html.indexOf("<table"));
-  expect(table).toContain("Pinned");
-  expect(table).toContain("Image needed");
+  shows(table, "Pinned", "Image needed");
   expect(table).not.toMatch(
     /Up to date|Version for pool gpu|Version for pool incomplete/,
   );
-  expect(html).toContain("Pin a runner image");
-  expect(html).toContain("Publish a version tag");
+  shows(html, "Pin a runner image", "Publish a version tag");
 });
 
 test("filters and pending updates are independent by pool", () => {
@@ -247,8 +233,7 @@ test("Technical details open as a full-width row directly beneath their pool's r
   );
   expect(details).toMatch(/^[^>]*id="release-details-linux"/);
   expect(details).toMatch(/<td[^>]*colSpan="7"/i);
-  expect(details).toContain(digest("a"));
-  expect(details).toContain("Set version");
+  shows(details, digest("a"), "Set version");
   expect(details).not.toMatch(/data-slot="(?:disclosure|technical-details)/);
   expect(gpuRow).toMatch(
     /<button[^>]*aria-label="Technical details for pool gpu" aria-expanded="false"/,
@@ -260,9 +245,8 @@ test("Technical details open as a full-width row directly beneath their pool's r
 
 test("the table shows the stored release state while versions are still being discovered", () => {
   const html = render([{ ...undiscovered, upgradeAvailable: false }]);
-  expect(html).toContain("<table");
-  expect(html).not.toContain("Loading versions");
-  expect(html).toContain('aria-label="Checking the registry for versions"');
+  shows(html, "<table", 'aria-label="Checking the registry for versions"');
+  hides(html, "Loading versions");
   // Not yet discovered is not a discovery failure.
   expect(html).not.toMatch(/Couldn’t load versions|data-tone="attention"/);
 });
@@ -291,9 +275,8 @@ test("an updating pool shows its rollout blocker beside its progress, with a ret
     });
   const html = show([...admin, "replace-runner"]);
   const row = html.split("<tr ")[2] ?? "";
-  expect(row).toContain("Updating · 1 of 2 runners");
-  expect(row).toContain("Waiting for a busy runner");
-  expect(row).toContain("linux-01 is running a job.");
+  shows(row, "Updating · 1 of 2 runners", "Waiting for a busy runner");
+  shows(row, "linux-01 is running a job.");
   expect(row).toMatch(
     /aria-label="Retry update for pool linux"[^>]*disabled=""/,
   );
@@ -420,10 +403,8 @@ test("a failed discovery shows a retryable error instead of checking forever", a
   const html = renderToStaticMarkup(<ReleaseDetails {...props} />);
   expect(html).toContain("Couldn’t check the registry for new versions");
   expect(html).toMatch(/<button[^>]*>Retry<\/button>/);
-  expect(html).toContain(
-    'aria-label="Couldn’t check the registry for versions"',
-  );
-  expect(html).not.toContain("Checking the registry for versions");
+  shows(html, 'aria-label="Couldn’t check the registry for versions"');
+  hides(html, "Checking the registry for versions");
   // Retry runs discovery again and clears the error once it answers.
   registryUp = true;
   props.retry?.();

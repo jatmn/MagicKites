@@ -10,7 +10,7 @@ import { FleetAttention, PoolDirectory } from "./dashboard-pages.tsx";
 import { DashboardShell } from "./dashboard-shell.tsx";
 import { DialogHeading } from "./dialog-view.tsx";
 import { BunnyPermissionsHealth } from "./fleet-capacity.tsx";
-import { containerRows, type FleetResponse, type Pool } from "./fleet-model.ts";
+import { containerRows, type FleetResponse } from "./fleet-model.ts";
 import {
   PoolsPanel,
   RunnerTable,
@@ -45,6 +45,15 @@ import { bunnyDefaultRateCardFallback } from "./usage-model.ts";
 import { RateCardForm, PriceSettings } from "./bunny-prices.tsx";
 import { Budgets } from "./budgets.tsx";
 import { type UsageResponse } from "./usage.tsx";
+import { hides, shows } from "./tests/markup.ts";
+import { noEndingDetails } from "./tests/finished-jobs.ts";
+import {
+  dashboardPool,
+  fleetTotals,
+  snapshotContainer,
+  dashboardPod,
+  dashboardRunner,
+} from "./tests/fleet-snapshots.ts";
 
 /** Plain-language copy policy (#165) applied to icon-button labels and tooltips. */
 const bannedJargon = new RegExp(
@@ -140,39 +149,25 @@ function findElement(
 
 const noop = () => {};
 
-const samplePool: Pool = {
-  id: "pool-a",
+const samplePool = dashboardPool("pool-a", {
   revision: 3,
   name: "Linux AMD64",
-  queue: "ci-linux",
-  region: "DE",
-  status: "observed",
   desired: 2,
-  inFlight: 1,
   observed: 0,
   lastObservedAt: 1_700_000_000_000,
-  podCeiling: defaultPodResourceCeiling,
   power: { off: false, remaining: 0 },
   capped: { requested: 4, maximum: 2 },
   control: {
     policyNotice: { at: 1_700_000_000_000, issues: ["missing-scaling-policy"] },
   },
-  agentsReadable: true,
-  queueAgents: [],
   runners: [
-    {
-      id: "runner-1",
+    dashboardRunner("runner-1", {
       name: "ci-01",
-      state: "ready",
       release: "0.3.0",
-      digest: null,
       resourceLimits: { cpuMillis: 2_000, memoryMiB: 4_096 },
       pods: [
-        {
-          id: "pod-1",
-          region: "DE",
+        dashboardPod("pod-1", {
           firstSeenAt: 1_700_000_000_000,
-          status: "running",
           agent: {
             id: "agent-1",
             name: "ci-01",
@@ -186,54 +181,27 @@ const samplePool: Pool = {
               webUrl: "https://buildkite.com/acme/app/builds/42#job-1",
             },
           },
-          reported: null,
           cpuCores: 1,
           cpuLimitCores: 2,
           ramBytes: 2 * 1024 ** 3,
           ramLimitBytes: 4 * 1024 ** 3,
-          ephemeralBytes: null,
-          ephemeralLimitBytes: null,
-          egressBytesPerSecond: null,
-          containers: [
-            {
-              id: "c-1",
-              name: "runner",
-              ready: true,
-              restarts: 0,
-              exitCode: null,
-            },
-          ],
-        },
+          containers: [snapshotContainer("c-1")],
+        }),
       ],
-    },
+    }),
   ],
-};
+});
 
 const sampleFleet: FleetResponse = {
   access: { githubUserId: 1, pools: "*" },
-  totals: {
+  totals: fleetTotals({
     desiredRunners: 2,
-    inFlightRunners: 1,
-    observedRunners: 1,
-    observedPools: 1,
-    totalPools: 1,
-    readyPods: 1,
-    connectedAgents: 1,
     busyAgents: 1,
     idleAgents: 0,
-    pausedAgents: 0,
-    startingRunners: 0,
-    drainingRunners: 0,
-    unregisteredPods: 0,
-    totalRestarts: 0,
-    cpuCores: 1,
-    cpuLimitCores: 2,
-    cpuUtilizationRatio: 0.5,
     ramBytes: 2 * 1024 ** 3,
     ramLimitBytes: 4 * 1024 ** 3,
-    ramUtilizationRatio: 0.5,
     egressBytesPerSecond: null,
-  },
+  }),
   pools: [samplePool],
 };
 
@@ -316,13 +284,7 @@ const sampleJobs: JobsResponse = {
       retryEligible: true,
       retriedInJobId: null,
       retriedInJobUrl: null,
-      conclusion: null,
-      failedStep: null,
-      signal: null,
-      signalReason: null,
-      canceledBy: null,
-      memoryKills: null,
-      canceledInMagicKites: null,
+      ...noEndingDetails,
       endingRecorded: true,
     },
   ],
@@ -954,9 +916,8 @@ test("icon buttons enforce unified 24x24 icon set, context sizes (row/card/toolb
   // Single unified icon set in icons.tsx
   for (const name of Object.keys(iconPaths) as IconName[]) {
     const svg = renderToStaticMarkup(<Icon name={name} />);
-    expect(svg).toContain('viewBox="0 0 24 24"');
-    expect(svg).toContain('aria-hidden="true"');
-    expect(svg).toContain('stroke="currentColor"');
+    shows(svg, 'viewBox="0 0 24 24"', 'aria-hidden="true"');
+    shows(svg, 'stroke="currentColor"');
   }
 
   // Context sizes map cleanly to CSS classes and SVG dimensions
@@ -968,10 +929,9 @@ test("icon buttons enforce unified 24x24 icon set, context sizes (row/card/toolb
     const html = renderToStaticMarkup(
       <IconButton icon={icon} size={size} label={label} />,
     );
-    expect(html).toContain(`icon-button-${size}`);
-    expect(html).toContain(`width="${pixels}" height="${pixels}"`);
-    expect(html).toContain("focus-visible:outline-3");
-    expect(html).toContain("focus-visible:outline-[var(--focus)]");
+    shows(html, `icon-button-${size}`, `width="${pixels}" height="${pixels}"`);
+    shows(html, "focus-visible:outline-3");
+    shows(html, "focus-visible:outline-[var(--focus)]");
   }
 
   // ActionButton renders icon + text consistently
@@ -980,9 +940,8 @@ test("icon buttons enforce unified 24x24 icon set, context sizes (row/card/toolb
       Save settings
     </ActionButton>,
   );
-  expect(actionHtml).toContain("action-button");
-  expect(actionHtml).toContain('aria-hidden="true"');
-  expect(actionHtml).toContain("<span>Save settings</span>");
+  shows(actionHtml, "action-button", 'aria-hidden="true"');
+  shows(actionHtml, "<span>Save settings</span>");
 
   // RunnerTable renders ONE runner link and ONE external job link per row (no duplicate controls)
   const rows = containerRows([samplePool]);
@@ -1109,8 +1068,7 @@ test("Radix job action menus expose labelled triggers and keep actions closed un
     const trigger = html
       .match(/<button[^>]*>/g)
       ?.find((button) => button.includes(`aria-label="Actions for ${job}"`));
-    expect(trigger).toContain('aria-haspopup="menu"');
-    expect(trigger).toContain('aria-expanded="false"');
+    shows(trigger, 'aria-haspopup="menu"', 'aria-expanded="false"');
   }
   expect(html).not.toContain('role="menuitem"');
   const busy = renderToStaticMarkup(
@@ -1125,7 +1083,6 @@ test("Radix job action menus expose labelled triggers and keep actions closed un
       </DropdownMenuContent>
     </DropdownMenu>,
   );
-  expect(busy).toContain('disabled=""');
-  expect(busy).toContain('aria-expanded="false"');
-  expect(busy).not.toContain("Cancel");
+  shows(busy, 'disabled=""', 'aria-expanded="false"');
+  hides(busy, "Cancel");
 });

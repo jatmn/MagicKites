@@ -18,6 +18,8 @@ import {
 import type { ContainerRow } from "./fleet-model.ts";
 import type { JobsResponse } from "./jobs-model.ts";
 import { queries } from "./queries.ts";
+import { hides, shows } from "./tests/markup.ts";
+import { noEndingDetails } from "./tests/finished-jobs.ts";
 
 const original = globalThis.fetch;
 afterEach(() => {
@@ -42,13 +44,7 @@ const job: BuildJob = {
   sizeLabel: "Small",
   outcome: "failed",
   exitStatus: 1,
-  conclusion: null,
-  failedStep: null,
-  signal: null,
-  signalReason: null,
-  canceledBy: null,
-  memoryKills: null,
-  canceledInMagicKites: null,
+  ...noEndingDetails,
   endingRecorded: true,
   queuedAt: 0,
   startedAt: 2000,
@@ -107,36 +103,16 @@ test("parallel pools share a waterfall origin, registration is nested, totals co
     const html = renderToStaticMarkup(
       <BuildReport build={build} report={report} timeline={timeline} />,
     );
-    for (const text of [
-      "App CI #42",
-      "pool-a",
-      "pool-b",
-      "Passed",
-      "Failed",
-      "Timing and IDs",
-      'href="' + job.webUrl + '"',
-      'href="#/jobs/history?pool=pool-a&amp;runner=runner-a"',
-      'data-tone="good"',
-      'data-tone="critical"',
-      'data-slot="table"',
-    ]) {
-      expect(html).toContain(text);
-    }
+    shows(html, "App CI #42", "pool-a", "pool-b", "Passed", "Failed");
+    shows(html, "Timing and IDs", 'href="' + job.webUrl + '"');
+    shows(html, 'href="#/jobs/history?pool=pool-a&amp;runner=runner-a"');
+    shows(html, 'data-tone="good"', 'data-tone="critical"');
+    shows(html, 'data-slot="table"');
     expect(html.match(/<th\b/g)?.length).toBeLessThanOrEqual(7);
     if (timeline) {
-      for (const text of [
-        "Code download",
-        "Running",
-        "250 ms",
-        "750 ms",
-        "7 s",
-        "Runner startup",
-        "File transfer",
-      ])
-        expect(html).toContain(text);
-      expect(html).toContain('x="25%" width="15%"');
-      expect(html).toContain('x="2.5%" width="5%"');
-      expect(html).toContain('x="40%" width="60%"');
+      shows(html, "Code download", "Running", "250 ms", "750 ms", "7 s");
+      shows(html, "Runner startup", "File transfer", 'x="25%" width="15%"');
+      shows(html, 'x="2.5%" width="5%"', 'x="40%" width="60%"');
     } else expect(html).not.toContain('data-slot="phase-timeline"');
   }
 });
@@ -179,8 +155,7 @@ test("runner links respect the recorded pod, exclude sidecars and offer a choice
   expect(
     buildRunners(attempt, runnerContainers(rows)).map((row) => row.worker),
   ).toEqual(["pod-a-runner-1", "pod-a-runner-2"]);
-  expect(packed).not.toContain("cache");
-  expect(packed).not.toContain("pod-b");
+  hides(packed, "cache", "pod-b");
 });
 
 test("retries remain distinct and take precedence over stale live data while waiting and running use snapshot time", () => {
@@ -306,9 +281,7 @@ test("retries remain distinct and take precedence over stale live data while wai
       }}
     />,
   );
-  expect(html).toContain("pod-a-runner");
-  expect(html).toContain("pod-b-runner");
-  expect(html).toContain("Known agent");
+  shows(html, "pod-a-runner", "pod-b-runner", "Known agent");
   const report = buildReport(build, [job], snapshot);
   expect(report.rows.map((row) => row.id)).toEqual([
     job.id,
@@ -353,13 +326,7 @@ test("retries remain distinct and take precedence over stale live data while wai
     retryEligible: true,
     retriedInJobId: null,
     retriedInJobUrl: null,
-    conclusion: null,
-    failedStep: null,
-    signal: null,
-    signalReason: null,
-    canceledBy: null,
-    memoryKills: null,
-    canceledInMagicKites: null,
+    ...noEndingDetails,
     endingRecorded: true,
   };
   const withFailure = buildReport(build, [job], {
@@ -402,11 +369,9 @@ test("missing measurements stay unknown and inconsistent measurements do not pro
   const html = renderToStaticMarkup(
     <BuildReport build={build} report={report} timeline />,
   );
-  expect(html).toContain("Unknown · no telemetry");
-  expect(html).toContain("Unknown · phases exceed run");
-  expect(html).toContain("1 of 2 jobs timed");
-  expect(html).not.toContain("<title>Code download</title>");
-  expect(html).not.toContain("NaN");
+  shows(html, "Unknown · no telemetry", "Unknown · phases exceed run");
+  shows(html, "1 of 2 jobs timed");
+  hides(html, "<title>Code download</title>", "NaN");
 });
 
 test("each page checks grants, automatic reads are bounded and a saved cursor can continue", async () => {
